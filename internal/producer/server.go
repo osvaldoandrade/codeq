@@ -22,8 +22,8 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
 	"github.com/osvaldoandrade/codeq/internal/authstatus"
 	"github.com/osvaldoandrade/codeq/internal/metrics"
-	"github.com/osvaldoandrade/codeq/internal/producer/producerpb"
 	"github.com/osvaldoandrade/codeq/internal/services"
+	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )

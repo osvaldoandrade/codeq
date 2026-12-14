@@ -67,7 +67,7 @@ type ReaperOptions struct {
 	DLQCallback func(ctx context.Context, t domain.Task, rec domain.ResultRecord)
 	// LeaderGate, when set, is consulted at the start of every reaper
 	// tick. When it returns false the tick is a no-op. Wired by
-	// pkg/app/application_pebble.go to raft.DB.IsLeader when raft is
+	// internal/bootstrap/server/application_pebble.go to raft.DB.IsLeader when raft is
 	// enabled; nil otherwise (single-node deployments run every tick).
 	LeaderGate func() bool
 	// LeaderReady, when set, runs after LeaderGate passes; an error skips

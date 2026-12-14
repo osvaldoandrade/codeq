@@ -8,7 +8,7 @@ codeq ships two complementary perf harnesses:
   production smoke test.
 - **In-process Go benchmarks** in [`internal/bench/`](../internal/bench/)
   — drive the producer + worker streams directly against an embedded
-  `pkg/app.Application` (loopback gRPC, no Docker). These are the
+  `internal/bootstrap/server.Application` (loopback gRPC, no Docker). These are the
   canonical numbers cited throughout the docs.
 
 Use k6 to check API-shaped regressions (request latency, error budget,
@@ -32,7 +32,7 @@ graph LR
     WSAT[TestSaturation_StreamPath]
   end
   subgraph InProc[in-process server]
-    APP[pkg/app.Application]
+    APP[internal/bootstrap/server.Application]
     GRPC[gRPC stream loopback]
     PEB[Pebble shards]
   end
@@ -107,7 +107,7 @@ RATE=1000 DURATION=1h WORKER_VUS=300 \
 
 ## In-process Go benchmarks
 
-These benchmarks boot a real `pkg/app.Application` with Pebble in a
+These benchmarks boot a real `internal/bootstrap/server.Application` with Pebble in a
 `t.TempDir()`, wire producer + worker gRPC clients on loopback, and
 report tasks/s for a fixed window. They run without Docker, k6, or any
 external broker. This is where the throughput numbers cited in

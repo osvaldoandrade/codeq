@@ -14,8 +14,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
-	"github.com/osvaldoandrade/codeq/internal/safeint"
-	"github.com/osvaldoandrade/codeq/internal/worker/workerpb"
+	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 )
 
 // Handler processes one task and returns the disposition. Implementations
@@ -327,8 +326,8 @@ func (s *session) slotLoop(ctx context.Context, h Handler) {
 		if err := s.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Ready{
 			Ready: &workerpb.Ready{
 				Commands:     s.cfg.Commands,
-				LeaseSeconds: safeint.Int32(s.cfg.LeaseSeconds),
-				Count:        safeint.Int32(batchSize),
+				LeaseSeconds: wireInt32(s.cfg.LeaseSeconds),
+				Count:        wireInt32(batchSize),
 			},
 		}}); err != nil {
 			s.log.Warn("workerclient: send ready", "err", err)
@@ -431,7 +430,7 @@ func (s *session) applyResult(taskID string, r Result) error {
 		return s.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Nack{
 			Nack: &workerpb.Nack{
 				TaskId:       taskID,
-				DelaySeconds: safeint.Int32(r.delaySeconds),
+				DelaySeconds: wireInt32(r.delaySeconds),
 				Reason:       r.reason,
 			},
 		}})

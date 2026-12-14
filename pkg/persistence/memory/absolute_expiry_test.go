@@ -1,4 +1,3 @@
-// Package memory provides the non-durable test persistence plugin.
 package memory
 
 import (

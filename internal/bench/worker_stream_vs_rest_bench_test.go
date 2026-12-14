@@ -18,7 +18,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/osvaldoandrade/codeq/pkg/app"
+	"github.com/osvaldoandrade/codeq/internal/bootstrap/server"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/workerclient"
@@ -109,11 +109,11 @@ func newPebbleAppForBench(tb testing.TB, streamAddr string) *httptest.Server {
 	if err := cfg.Validate(); err != nil {
 		tb.Fatalf("validate cfg: %v", err)
 	}
-	a, err := app.NewApplication(cfg)
+	a, err := server.NewApplication(cfg)
 	if err != nil {
 		tb.Fatalf("NewApplication: %v", err)
 	}
-	app.SetupMappings(a)
+	server.SetupMappings(a)
 	srv := httptest.NewServer(a.Engine)
 	tb.Cleanup(func() {
 		srv.Close()
