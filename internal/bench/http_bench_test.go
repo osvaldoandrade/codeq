@@ -11,7 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/osvaldoandrade/codeq/pkg/app"
+	"github.com/osvaldoandrade/codeq/internal/bootstrap/server"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static" // Register static auth provider.
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -27,7 +27,7 @@ const (
 	benchPersistenceBackend = "pebble"
 )
 
-func newBenchApp(b *testing.B) *app.Application {
+func newBenchApp(b *testing.B) *server.Application {
 	b.Helper()
 	gin.SetMode(gin.ReleaseMode)
 
@@ -83,11 +83,11 @@ func newBenchApp(b *testing.B) *app.Application {
 	cfg.ProducerAuthConfig = producerAuthCfg
 	cfg.WorkerAuthConfig = workerAuthCfg
 
-	a, err := app.NewApplication(cfg)
+	a, err := server.NewApplication(cfg)
 	if err != nil {
 		b.Fatalf("app init: %v", err)
 	}
-	app.SetupMappings(a)
+	server.SetupMappings(a)
 	b.Cleanup(func() { _ = a.TracingShutdown(context.Background()) })
 	return a
 }

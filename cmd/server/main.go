@@ -12,13 +12,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/bootstrap/server"
 	"github.com/osvaldoandrade/codeq/internal/memlimit"
-	"github.com/osvaldoandrade/codeq/pkg/app"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/jwks"   // Register default JWKS auth provider
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/multi"  // Register bounded multi-provider auth
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static" // Register static token auth provider (dev/local)
 	"github.com/osvaldoandrade/codeq/pkg/config"
-	_ "github.com/osvaldoandrade/codeq/pkg/persistence/memory" // Register memory persistence plugin (testing)
 )
 
 func getenv(key, def string) string {
@@ -49,12 +48,12 @@ func main() {
 	fmt.Fprintf(os.Stderr, "[INFO] memory: container limit=%d (%s), go soft limit=%d (%s)\n",
 		mem.LimitBytes, mem.LimitSource, mem.GoLimitBytes, mem.GoLimitSource)
 
-	application, err := app.NewApplication(cfg)
+	application, err := server.NewApplication(cfg)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "[ERROR] init app:", err)
 		os.Exit(1)
 	}
-	app.SetupMappings(application)
+	server.SetupMappings(application)
 
 	addr := fmt.Sprintf(":%d", cfg.Port)
 	srv := &http.Server{

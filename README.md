@@ -90,8 +90,8 @@ slots). Numbers are machine-dependent — re-run them yourself.
 | Mode                          | Throughput (create + claim + complete)        | Bench source                                       |
 |-------------------------------|-----------------------------------------------|----------------------------------------------------|
 | Single node, gRPC stream      | **76,639 tasks/s**                            | `internal/bench/profile_full_cycle_test.go`        |
-| 3-node Raft, gRPC stream      | **~9–10k cycles/s** (after the #595 coalescer)| `pkg/app/raft_grpc_bench_test.go`                  |
-| 3-node Raft, HTTP REST        | **~3.9k cycles/s** (1-shard and 4-shard)      | `pkg/app/raft_smart_routing_bench_test.go`         |
+| 3-node Raft, gRPC stream      | **~9–10k cycles/s** (after the #595 coalescer)| `internal/bootstrap/server/raft_grpc_bench_test.go`                  |
+| 3-node Raft, HTTP REST        | **~3.9k cycles/s** (1-shard and 4-shard)      | `internal/bootstrap/server/raft_smart_routing_bench_test.go`         |
 
 Raft costs 7.5–9× the single-node throughput: every write pays one round-trip
 across `:7000` plus a majority disk fsync. Pick Raft when you need fault
@@ -358,6 +358,7 @@ and topology, not throughput — measure each candidate on your own workload.
 cmd/                  CLI entrypoints (codeq, codeq-cli, server)
 internal/             unexported packages
   bench/              throughput + latency benchmarks (source of truth for perf claims)
+  bootstrap/server/   application wiring (single, sharded, raft)
   cluster/            consistent-hash ring + gRPC router (legacy; use raft for HA)
   controllers/        HTTP handlers (Gin)
   middleware/         auth, tracing, rate-limit, tenant extraction
@@ -367,7 +368,8 @@ internal/             unexported packages
   services/           scheduler, results, callbacks, subscriptions
   worker/             worker gRPC stream server (:9091)
 pkg/                  public packages
-  app/                application bootstrap (single, sharded, raft)
+  api/                gRPC stubs for the producer and worker stream protocols
+  app/                deprecated aliases for the wiring; removed after one release
   auth/               JWT + tenant scoping
   config/             config parsing, mode mutual-exclusion checks
   domain/             task model
