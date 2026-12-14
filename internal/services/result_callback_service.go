@@ -19,9 +19,9 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/osvaldoandrade/codeq/internal/metrics"
+	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
+	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
-	"github.com/osvaldoandrade/codeq/internal/tracing"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 

@@ -9,8 +9,8 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/worker"
 	"github.com/osvaldoandrade/codeq/internal/services"
-	"github.com/osvaldoandrade/codeq/internal/worker"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"

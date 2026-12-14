@@ -4,6 +4,10 @@ import "context"
 
 // ShardSupplier provides shard routing for queue operations.
 // Implementations must be thread-safe and deterministic.
+//
+// Deprecated: the server shards by task ID inside the Pebble adapter and
+// consults no ShardSupplier. The interface is kept for one release so
+// existing importers keep compiling.
 type ShardSupplier interface {
 	// QueueShards returns all shard identifiers where queues for this command may exist.
 	// Used for operations that must inspect multiple shards, such as queue stats aggregation.

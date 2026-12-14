@@ -13,8 +13,8 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/cluster/clusterpb"
 	"github.com/osvaldoandrade/codeq/internal/repository"
-	pebblerepo "github.com/osvaldoandrade/codeq/internal/repository/pebble"
 	"github.com/osvaldoandrade/codeq/internal/safeint"
+	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -41,7 +41,7 @@ import (
 // / "not-owner" / "not-in-progress" string sentinels the rest of the
 // codebase already inspects.
 type TaskRouter struct {
-	local *pebblerepo.TaskRepository
+	local *pebblestore.TaskRepository
 	ring  *LocalRing
 	pool  *ClientPool
 	// cache is optional; when non-nil the router consults the peer
@@ -57,7 +57,7 @@ type TaskRouter struct {
 // NewTaskRouter constructs the router. local must be the same Pebble
 // repository the local gRPC server delegates to so requests that hash
 // back to self short-circuit the network path.
-func NewTaskRouter(local *pebblerepo.TaskRepository, ring *LocalRing, pool *ClientPool) *TaskRouter {
+func NewTaskRouter(local *pebblestore.TaskRepository, ring *LocalRing, pool *ClientPool) *TaskRouter {
 	return &TaskRouter{local: local, ring: ring, pool: pool}
 }
 
@@ -223,7 +223,7 @@ func (r *TaskRouter) newTaskID(cmd domain.Command, tenantID, deduplicationKey st
 	if deduplicationKey == "" {
 		return r.ring.GenerateLocalID(uuid.NewString), nil
 	}
-	owner := r.ring.Owner(string(pebblerepo.KeyDedupe(cmd, tenantID, deduplicationKey)))
+	owner := r.ring.Owner(string(pebblestore.KeyDedupe(cmd, tenantID, deduplicationKey)))
 	id, ok := r.ring.GenerateOwnedID(owner, uuid.NewString)
 	if !ok {
 		return "", fmt.Errorf("pick a task id owned by %s for a deduplication key", owner.ID)

@@ -8,14 +8,13 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
-	pebblerepo "github.com/osvaldoandrade/codeq/internal/repository/pebble"
 )
 
 var testNow = time.Date(2026, time.July, 20, 12, 0, 0, 0, time.UTC)
 
 func TestTopicStoreLifecycleRestartAndTenantIsolation(t *testing.T) {
 	dir := t.TempDir()
-	db, err := pebblerepo.Open(pebblerepo.Options{Path: dir})
+	db, err := Open(Options{Path: dir})
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -48,7 +47,7 @@ func TestTopicStoreLifecycleRestartAndTenantIsolation(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("close before restart: %v", err)
 	}
-	db, err = pebblerepo.Open(pebblerepo.Options{Path: dir})
+	db, err = Open(Options{Path: dir})
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
@@ -225,7 +224,7 @@ func (db *memoryDB) Get(key []byte) ([]byte, error) {
 	}
 	value, ok := db.data[string(key)]
 	if !ok {
-		return nil, pebblerepo.ErrNotFound
+		return nil, ErrNotFound
 	}
 	return append([]byte(nil), value...), nil
 }

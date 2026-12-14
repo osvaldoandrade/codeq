@@ -19,7 +19,7 @@ func newProgressRouter(t *testing.T) (*TaskRouter, *testNode, *testNode) {
 	b := newTestNode(t, "node-b")
 	t.Cleanup(a.stop)
 	t.Cleanup(b.stop)
-	ring := NewLocalRing(NewRing([]Node{a.node, b.node}), "node-a")
+	ring := mustLocalRing(mustRing([]Node{a.node, b.node}), "node-a")
 	pool := poolWithBufnet([]*testNode{a, b})
 	t.Cleanup(func() { _ = pool.Close() })
 	for i := range ring.nodes {

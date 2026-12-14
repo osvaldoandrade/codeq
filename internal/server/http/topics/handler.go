@@ -12,7 +12,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
-	"github.com/osvaldoandrade/codeq/internal/middleware"
+	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 )
 
 const (

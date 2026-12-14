@@ -27,7 +27,7 @@ func newDLQRouter(t *testing.T) (*TaskRouter, *testNode, *testNode) {
 	t.Cleanup(b.stop)
 	pool := poolWithBufnet([]*testNode{a, b})
 	t.Cleanup(func() { _ = pool.Close() })
-	ring := NewLocalRing(NewRing([]Node{a.node, b.node}), "node-a")
+	ring := mustLocalRing(mustRing([]Node{a.node, b.node}), "node-a")
 	for i := range ring.nodes {
 		ring.nodes[i].GRPCAddr = "passthrough:///" + ring.nodes[i].GRPCAddr
 		ring.byID[ring.nodes[i].ID] = ring.nodes[i]

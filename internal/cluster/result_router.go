@@ -8,7 +8,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/cluster/clusterpb"
 	"github.com/osvaldoandrade/codeq/internal/repository"
-	pebblerepo "github.com/osvaldoandrade/codeq/internal/repository/pebble"
+	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -18,14 +18,14 @@ import (
 // local when owner==self, gRPCs when not. Batch ops group by owner and
 // fan out per group to keep one batch atomic per shard.
 type ResultRouter struct {
-	local *pebblerepo.ResultRepository
+	local *pebblestore.ResultRepository
 	ring  *LocalRing
 	pool  *ClientPool
 	cache *BloomCache
 }
 
 // NewResultRouter wires the router on top of a local ResultRepository.
-func NewResultRouter(local *pebblerepo.ResultRepository, ring *LocalRing, pool *ClientPool) *ResultRouter {
+func NewResultRouter(local *pebblestore.ResultRepository, ring *LocalRing, pool *ClientPool) *ResultRouter {
 	return &ResultRouter{local: local, ring: ring, pool: pool}
 }
 

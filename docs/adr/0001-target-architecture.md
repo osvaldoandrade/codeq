@@ -49,14 +49,12 @@ internal/                  private implementation
   application/             use-cases (TaskCreator, TaskClaimer, ...)
   storage/
     adapter/pebble/        Pebble adapter
-    adapter/pebble/        Pebble adapter
   cluster/                 routing, ring, bloom, raft group coordination
-  replication/             Raft FSM, log/snapshot stores, mux transport
+  raft/                    Raft FSM, log/snapshot stores, mux transport
   server/
     http/<resource>/       HTTP handlers grouped by resource
     grpc/<service>/        gRPC stream servers
     middleware/            request id, auth, tenant, tracing, ...
-  config/                  loader (flag > env > yaml > default)
   bootstrap/server/        wiring helpers invoked by cmd/server
   cli/                     CLI commands, profile loader, output formatting
   observability/
@@ -95,8 +93,8 @@ knows the full dependency graph.
 
 **The rules are enforced**, not aspirational: `depguard` in
 `.golangci.yml` (PR #713) blocks imports that violate the layering. The
-coverage floor in `.testcoverage.yml` (PR #714) enforces a 95% floor on
-`internal/core` and 80–85% on storage and transport.
+coverage floors in `.testcoverage.yml` enforce 90% per file on
+`internal/core` and the floors listed there for the other stable layers.
 
 ## Consequences
 
@@ -126,6 +124,45 @@ New obligations:
   an ADR.
 - Every domain decision (state machine, invariant, error category)
   lives in `internal/core`, not in services or handlers.
+
+## Migration status
+
+Updated 2026-12-14.
+
+Done:
+
+- `pkg/` imports nothing from `internal/` (enforced by `depguard`); the gRPC
+  stubs are public in `pkg/api`. `pkg/app` and `pkg/persistence` remain as
+  deprecated packages for one release.
+- `cmd/codeq` and `cmd/server` are thin; the CLI lives in `internal/cli` and
+  the wiring in `internal/bootstrap/server`.
+- One Pebble package, `internal/storage/adapter/pebble`, split by
+  responsibility. Its constructors return errors; no production code panics.
+- Transport is under `internal/server` (`http/<resource>`, `grpc/<service>`,
+  `middleware`). Handlers declare the scheduler methods they call instead of
+  taking the scheduler's full interface.
+- `internal/observability/{metrics,tracing}`; `pkg/config` is the only reader
+  of the server's environment.
+- `internal/core/task` holds the task rules that need no storage.
+
+Not done, and why:
+
+- **The task state machine is still in the Pebble adapter and
+  `internal/services`.** Claim, nack, lease expiry and delayed promotion are
+  written against Pebble batches and the in-memory dispatch state. Extracting
+  them into `internal/core` and `internal/application` changes the hot path
+  and needs its own design and benchmarks (epics #646, #650).
+- **`pkg/config.Config` is still one flat struct.** Grouping its fields per
+  subsystem changes the YAML schema and every reader; it needs a
+  compatibility plan (epic #651). The loader stays in `pkg/config`.
+- **`internal/server/http/tasks` is one package** for tasks, results, queues
+  and the dead-letter API. They share the binding-scope and idempotency
+  helpers; splitting them further needs those helpers extracted first.
+- **Prometheus collectors are package-level variables registered at init.**
+  This is the client library's standard pattern; an injected registry would
+  touch every call site for no behavior change.
+- **`internal/core/queuetopic` allows priority 10** while tasks and schedules
+  allow 0–9 (`internal/core/task`). Whether that is intended is undecided.
 
 ## Alternatives considered
 

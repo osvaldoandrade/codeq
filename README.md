@@ -47,8 +47,8 @@ flowchart LR
 Ports and protocols:
 
 - `:8080` — HTTP/JSON API (Gin), used by `codeq-cli`, curl, and dashboards.
-- `:9092` — producer gRPC bidirectional stream (`internal/producer/server.go`).
-- `:9091` — worker gRPC bidirectional stream (`internal/worker/server.go`).
+- `:9092` — producer gRPC bidirectional stream (`internal/server/grpc/producer/server.go`).
+- `:9091` — worker gRPC bidirectional stream (`internal/server/grpc/worker/server.go`).
 - `:7000` — Raft transport, multiplexed across shards by a 4-byte big-endian
   group-ID prefix (`internal/raft/mux_transport.go`).
 
@@ -61,7 +61,7 @@ once a majority quorum acks, the FSM applies it to Pebble — `SetRepr` then
 
 When `sharding.numShards > 1`, the repository routes each task to shard
 `FNV-1a-64(taskID) % N`
-(`internal/repository/pebble/sharded_task_repository.go:58-64`). Each shard
+(`internal/storage/adapter/pebble/sharded_task_repository.go:58-64`). Each shard
 owns its own Pebble DB, its own WAL, and its own group-commit coalescer. This
 buys write parallelism on multi-core hardware without crossing the network.
 
@@ -72,7 +72,7 @@ fsync/apply:
 
 - The Pebble coalescer merges up to **64** in-flight batches per commit
   (`maxMergeBatch`, `commitChanBuf = 1024`,
-  `internal/repository/pebble/db.go:117-128`).
+  `internal/storage/adapter/pebble/db.go:117-128`).
 - The Raft apply loop is the single owner of `raft.Apply`; it drains up to
   **128** queued batches, merges them with `SetRepr`, and replays them in one
   `raft.Apply` call (`raftMergeBatch`, `internal/raft/db.go:142-154` and
@@ -355,18 +355,23 @@ and topology, not throughput — measure each candidate on your own workload.
 ## Repo layout
 
 ```text
-cmd/                  CLI entrypoints (codeq, codeq-cli, server)
+cmd/                  thin entrypoints (codeq CLI, server)
 internal/             unexported packages
   bench/              throughput + latency benchmarks (source of truth for perf claims)
   bootstrap/server/   application wiring (single, sharded, raft)
+  cli/                codeq CLI commands, profile config, installer
   cluster/            consistent-hash ring + gRPC router (legacy; use raft for HA)
-  controllers/        HTTP handlers (Gin)
-  middleware/         auth, tracing, rate-limit, tenant extraction
-  producer/           producer gRPC stream server (:9092)
+  core/               domain rules with no storage or transport imports
+  application/        use-cases (schedules, topics)
   raft/               replicated log, FSM, mux transport (:7000)
-  repository/         Pebble persistence + sharded repository
+  repository/         storage contracts consumed by the services
+  server/
+    http/             HTTP handlers by resource (tasks, subscriptions, topics, schedules, raftstatus)
+    grpc/             producer (:9092) and worker (:9091) stream servers
+    middleware/       auth, tracing, rate-limit, tenant extraction
+  observability/      Prometheus collectors and OpenTelemetry setup
   services/           scheduler, results, callbacks, subscriptions
-  worker/             worker gRPC stream server (:9091)
+  storage/adapter/pebble/  Pebble persistence: tasks, results, subscriptions, topics, schedules
 pkg/                  public packages
   api/                gRPC stubs for the producer and worker stream protocols
   app/                deprecated aliases for the wiring; removed after one release

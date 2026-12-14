@@ -112,9 +112,11 @@ linters:
       - legacy
       - std-error-handling
     rules:
-      # Test files can be longer and have higher complexity.
+      # Test files can be longer, more complex, and repeat literals: a test
+      # reads better with the value in place than behind a constant.
       - path: _test\.go
         linters:
+          - goconst
           - funlen
           - gocognit
           - gocyclo
@@ -126,6 +128,31 @@ linters:
         linters:
           - gosec
           - prealloc
+      # Code moved verbatim by the package restructuring (epics #648-#652)
+      # arrives as "new" lines and brings its existing findings with it. The
+      # paths below hold only such code; the debt is paid package by package
+      # (docs/quality-baseline.md) and each path is deleted here when its
+      # package is clean. Never add a path for newly written code.
+      - path: internal/cli/(auth|client|config|init|install|prompt|queue|root|task|ui|util|worker)\.go
+        linters: &moved-code-debt
+          - cyclop
+          - dupl
+          - errorlint
+          - funlen
+          - gocognit
+          - goconst
+          - gocritic
+          - gocyclo
+          - nestif
+          - nilerr
+          - revive
+          - unparam
+      - path: internal/storage/adapter/pebble/task_(claim|delayed|enqueue|introspection|lease|recovery|repository)\.go
+        linters: *moved-code-debt
+      # The config loader was one 400-line function; it is now one function
+      # per subsystem, each still a flat run of environment reads.
+      - path: pkg/config/config\.go
+        linters: *moved-code-debt
       # Generated protobuf code is exempt.
       - path: \.pb\.go$
         linters:

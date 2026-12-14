@@ -161,10 +161,10 @@ was slow and the per-row pattern turned a backlog into an outage.
 ## References
 
 - ADR 0010 (absolute task expiry), ADR 0012 (acknowledged absolute tasks).
-- `internal/repository/pebble/absolute_expiry.go` (`purgeAbsoluteRows`,
+- `internal/storage/adapter/pebble/absolute_expiry.go` (`purgeAbsoluteRows`,
   `absoluteRetirement`, `sweepAbsolute`) and `task_repository.go` (`Claim`,
   `retireHeld`, `ClaimMany`, `moveDueDelayedForTenant`, `dropExpiredBodies`).
-- Tests: `internal/repository/pebble/claim_expired_batch_test.go`,
+- Tests: `internal/storage/adapter/pebble/claim_expired_batch_test.go`,
   `claim_expiry_frontier_test.go`; benchmark
   `claim_expired_batch_bench_test.go`.
 - Installation notes: `code-cloud-deployment`

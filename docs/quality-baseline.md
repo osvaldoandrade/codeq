@@ -35,7 +35,7 @@ Measured on 2026-12-14, the gate profile (`make test`) is 71.4% (7,591 of
 the stable layers listed under `override` in `.testcoverage.yml`
 (`internal/core`, `internal/server/http`, the auth packages, the clients and
 the small pure helpers). The lowest packages are `pkg/domain` (21%),
-`internal/cluster` (44%) and `internal/worker` (44%); #654 owns raising them.
+`internal/cluster` (44%) and `internal/server/grpc/worker` (44%); #654 owns raising them.
 
 ## Gosec
 

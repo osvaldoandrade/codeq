@@ -1,0 +1,314 @@
+package pebble
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"sync"
+	"time"
+
+	"github.com/bytedance/sonic"
+	pebbledb "github.com/cockroachdb/pebble"
+	"github.com/google/uuid"
+
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
+	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
+	"github.com/osvaldoandrade/codeq/internal/repository"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+)
+
+// Enqueue creates a task and returns it, or returns the task an idempotency
+// or deduplication key resolves to. See EnqueueWithID.
+func (r *TaskRepository) Enqueue(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, error) {
+	task, _, err := r.EnqueueWithReady(ctx, cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, taskID, visibleAt, tenantID)
+	return task, err
+}
+
+// EnqueueWithReady is Enqueue with a fresh task ID, unless taskID names the
+// task. It also reports whether the new task is immediately ready to claim.
+func (r *TaskRepository) EnqueueWithReady(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, bool, error) {
+	if taskID != "" {
+		if idempotencyKey != "" {
+			return nil, false, domain.ErrTaskIDWithIdempotency
+		}
+		if deduplicationKey != "" {
+			return nil, false, domain.ErrTaskIDWithDeduplication
+		}
+		return r.EnqueueNamed(ctx, taskID, cmd, payload, priority, webhook, maxAttempts, visibleAt, tenantID)
+	}
+	return r.EnqueueWithID(ctx, uuid.NewString(), cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, visibleAt, tenantID)
+}
+
+// EnqueueNamed creates a task under an ID the client chose. If a task with
+// that ID exists, a caller of its tenant gets it back unchanged and any other
+// caller gets domain.ErrTaskIDConflict without the task. The ID's stripe is
+// held from the lookup to the commit, so two creates of one ID never both write.
+func (r *TaskRepository) EnqueueNamed(ctx context.Context, id string, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, visibleAt time.Time, tenantID string) (*domain.Task, bool, error) {
+	absolute, err := r.db.validateExpiryIntent(ctx, cmd, tenantID)
+	if err != nil {
+		return nil, false, err
+	}
+	mu := r.idempoStripe(string(KeyTask(id)))
+	mu.Lock()
+	defer mu.Unlock()
+	existing, err := r.db.Get(KeyTask(id))
+	switch {
+	case err == nil:
+		var task domain.Task
+		if uerr := sonic.Unmarshal(existing, &task); uerr != nil {
+			return nil, false, fmt.Errorf("decode task %s: %w", id, uerr)
+		}
+		if task.TenantID != tenantID {
+			return nil, false, domain.ErrTaskIDConflict
+		}
+		if absolute || task.ExpiresAt != nil {
+			if task.ExpiresAt == nil || task.Command != cmd || task.Payload != payload {
+				return nil, false, domain.ErrTaskIDConflict
+			}
+			if err := r.db.checkTaskExpiry(&task); err != nil {
+				return nil, false, err
+			}
+			confirmed, err := r.confirmAbsoluteReplay(ctx, &task)
+			return confirmed, false, err
+		}
+		return &task, false, nil
+	case !errors.Is(err, ErrNotFound):
+		return nil, false, fmt.Errorf("task id lookup: %w", err)
+	}
+	if err := r.db.replayRetired(id, tenantID, cmd, payload); err != nil {
+		return nil, false, err
+	}
+	return r.EnqueueWithID(ctx, id, cmd, payload, priority, webhook, maxAttempts, "", "", visibleAt, tenantID)
+}
+
+// EnqueueWithID is the cluster-aware variant: callers (cluster.Router) pre-pick
+// the task ID at the routing boundary so the (id → owner shard) mapping
+// resolved by the consistent-hash ring is honored. Local callers can pass
+// uuid.NewString() and get the original semantics.
+func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey string, visibleAt time.Time, tenantID string) (*domain.Task, bool, error) {
+	if _, err := r.db.validateExpiryIntent(ctx, cmd, tenantID); err != nil {
+		return nil, false, err
+	}
+	var dedupeKey []byte
+	if deduplicationKey != "" {
+		dedupeKey = KeyDedupe(cmd, tenantID, deduplicationKey)
+	}
+	unlock, err := r.lockCreateKey(idempotencyKey, dedupeKey)
+	if err != nil {
+		return nil, false, err
+	}
+	defer unlock()
+	if existing, found, err := r.precheckCreate(ctx, cmd, payload, tenantID, idempotencyKey, deduplicationKey, dedupeKey); found || err != nil {
+		return existing, false, err
+	}
+	// Replays above wrote nothing; only a genuinely new task meets the
+	// data-volume guard, before any absolute-expiry metadata is reserved.
+	if err := r.db.admitCreate(); err != nil {
+		return nil, false, err
+	}
+
+	now := r.now()
+	task := &domain.Task{
+		ID:          id,
+		Command:     cmd,
+		Payload:     payload,
+		Priority:    coretask.NormalizePriority(priority),
+		Webhook:     webhook,
+		MaxAttempts: maxAttempts,
+		Status:      domain.StatusPending,
+		TenantID:    tenantID,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+
+		DeduplicationKey: deduplicationKey,
+	}
+	if err := r.db.acceptTaskExpiry(ctx, task); err != nil {
+		return nil, false, err
+	}
+	delayed := !visibleAt.IsZero() && visibleAt.After(now)
+	task.LastKnownLocation = coretask.EnqueueLocation(delayed)
+
+	pendingSeq, err := r.commitEnqueue(task, visibleAt, delayed, idempotencyKey, dedupeKey)
+	if err != nil {
+		return nil, false, err
+	}
+	r.announceEnqueue(task, delayed, pendingSeq)
+	return task, !delayed, nil
+}
+
+// announceEnqueue runs after the enqueue batch commits. It publishes the ID
+// on the fast-path hint queue (or counts the delayed entry) and updates the
+// metrics. If the queue happens to be full (cap reached) the hint is
+// dropped — the pending key is durable in Pebble and the overflowed queue is
+// refilled from it by a claim once it drains. A drop here costs a bounded
+// scan, not correctness.
+func (r *TaskRepository) announceEnqueue(task *domain.Task, delayed bool, pendingSeq uint64) {
+	metrics.TaskCreatedTotal.WithLabelValues(string(task.Command)).Inc()
+	if delayed {
+		r.NoteDelayed(task.Command, task.TenantID)
+		return
+	}
+	r.publishPending(task.Command, task.TenantID, task.Priority, pendingSeq, task.ID)
+	metrics.QueueDepth.WithLabelValues(string(task.Command), "ready").Inc()
+}
+
+// precheckCreate runs, under the create key's stripe, the checks a create
+// makes before writing: an idempotent replay, the leader gate, then a task
+// already waiting with the deduplication key. found reports that the create
+// must return existing instead of writing a task.
+func (r *TaskRepository) precheckCreate(ctx context.Context, cmd domain.Command, payload, tenantID, idempotencyKey, deduplicationKey string, dedupeKey []byte) (*domain.Task, bool, error) {
+	if idempotencyKey != "" {
+		if replay, found, err := r.replayIdempotencyKey(ctx, idempotencyKey, tenantID); found || err != nil {
+			if err == nil && coretask.AbsoluteReplayChanged(replay, cmd, payload) {
+				return nil, false, domain.ErrTaskIDConflict
+			}
+			return replay, found, err
+		}
+	}
+	if err := r.ensureLeaderDispatch(ctx); err != nil {
+		return nil, false, err
+	}
+	if dedupeKey == nil {
+		return nil, false, nil
+	}
+	existing, err := r.waitingDuplicate(dedupeKey, cmd, tenantID, deduplicationKey)
+	if err == nil {
+		existing, err = r.confirmWaitingReplay(ctx, existing, cmd, payload)
+	}
+	return existing, existing != nil, err
+}
+
+func (r *TaskRepository) confirmWaitingReplay(ctx context.Context, existing *domain.Task, cmd domain.Command, payload string) (*domain.Task, error) {
+	if existing == nil || existing.ExpiresAt == nil {
+		return existing, nil
+	}
+	if coretask.AbsoluteReplayChanged(existing, cmd, payload) {
+		return nil, domain.ErrTaskIDConflict
+	}
+	return r.confirmAbsoluteReplay(ctx, existing)
+}
+
+// replayIdempotencyKey looks up the task an idempotency key maps to. If it
+// exists, found is true and the original task is returned to a caller of the
+// same tenant only (mirrors the Redis behavior so SDKs see the same
+// idempotent contract regardless of backend); a caller of another tenant gets
+// domain.ErrIdempotencyConflict and never the task. A key that maps to a
+// deleted task is not found, and the caller recreates it.
+func (r *TaskRepository) replayIdempotencyKey(ctx context.Context, idempotencyKey, tenantID string) (*domain.Task, bool, error) {
+	existing, err := r.db.Get(KeyIdempo(idempotencyKey))
+	if errors.Is(err, ErrNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("idempo lookup: %w", err)
+	}
+	if task, ferr := r.Get(ctx, string(existing)); ferr == nil {
+		replay, rerr := repository.ReplayIdempotent(task, tenantID)
+		if rerr == nil && replay.ExpiresAt != nil {
+			replay, rerr = r.confirmAbsoluteReplay(ctx, replay)
+		}
+		return replay, true, rerr
+	}
+	// Idempo points to a deleted task: fall through and recreate.
+	return nil, false, nil
+}
+
+// setEnqueueMappings adds the deduplication and idempotency mappings of a new
+// task to its enqueue batch. The idempotency mapping goes last so a
+// successful commit makes the whole tuple visible.
+func setEnqueueMappings(b *pebbledb.Batch, id, idempotencyKey string, dedupeKey []byte) error {
+	if dedupeKey != nil {
+		if err := b.Set(dedupeKey, []byte(id), nil); err != nil {
+			return err
+		}
+	}
+	if idempotencyKey != "" {
+		return b.Set(KeyIdempo(idempotencyKey), []byte(id), nil)
+	}
+	return nil
+}
+
+// commitEnqueue writes a new task in one batch: its body, TTL entry, pending
+// or delayed bucket, and the deduplication and idempotency mappings when
+// present. It returns the pending sequence number (zero for a delayed task).
+func (r *TaskRepository) commitEnqueue(task *domain.Task, visibleAt time.Time, delayed bool, idempotencyKey string, dedupeKey []byte) (uint64, error) {
+	taskJSON, _ := sonic.Marshal(task)
+
+	b := r.db.Batch()
+	defer b.Close()
+
+	// Persist task body.
+	if err := b.Set(KeyTask(task.ID), taskJSON, nil); err != nil {
+		return 0, err
+	}
+	// TTL index (used by CleanupExpired reaper).
+	ttlScore := taskTTLScore(task, task.CreatedAt.Add(taskRetention))
+	if err := b.Set(KeyTTLIndex(ttlScore, task.ID), nil, nil); err != nil {
+		return 0, err
+	}
+	// Pending vs delayed bucket.
+	var pendingSeq uint64
+	if delayed {
+		score := unixSeconds(visibleAt)
+		if err := b.Set(KeyDelayed(task.Command, task.TenantID, score, task.ID), nil, nil); err != nil {
+			return 0, err
+		}
+	} else {
+		pendingSeq = r.db.NextSeq()
+		if err := b.Set(KeyPending(task.Command, task.TenantID, task.Priority, pendingSeq, task.ID), nil, nil); err != nil {
+			return 0, err
+		}
+	}
+	if err := setEnqueueMappings(b, task.ID, idempotencyKey, dedupeKey); err != nil {
+		return 0, err
+	}
+
+	if err := r.db.CommitBatch(b); err != nil {
+		return 0, fmt.Errorf("commit enqueue: %w", err)
+	}
+	return pendingSeq, nil
+}
+
+// lockCreateKey holds the stripe of the create's idempotency or
+// deduplication key from its lookup to its commit, and returns the unlock.
+// A create carries at most one of the two keys; taking two stripes could
+// deadlock on one non-reentrant mutex, so both together are refused.
+func (r *TaskRepository) lockCreateKey(idempotencyKey string, dedupeKey []byte) (func(), error) {
+	var key string
+	switch {
+	case idempotencyKey != "" && dedupeKey != nil:
+		return nil, domain.ErrDeduplicationWithIdempotency
+	case idempotencyKey != "":
+		key = idempotencyKey
+	case dedupeKey != nil:
+		key = string(dedupeKey)
+	default:
+		return func() {}, nil
+	}
+	mu := r.idempoStripe(key)
+	mu.Lock()
+	return mu.Unlock, nil
+}
+
+func (r *TaskRepository) idempoStripe(key string) *sync.Mutex {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(key))
+	return &r.idempoStripes[h.Sum32()%uint32(len(r.idempoStripes))]
+}
+
+// publishPending pushes a (seq, id) hint onto the per-queue FIFO. A full
+// (or already overflowed) queue drops the hint: the pending key is already
+// durable, the queue is marked overflowed, and a claim that drains the queue
+// refills it from Pebble in key order (refillLocked).
+//
+// While a Raft rebuild has not finished, the hint is skipped on purpose:
+// the rebuild scans Pebble and would otherwise pair with this send.
+func (r *TaskRepository) publishPending(cmd domain.Command, tenantID string, prio int, seq uint64, id string) {
+	r.dispatchMu.Lock()
+	defer r.dispatchMu.Unlock()
+	if r.db.repl != nil && !r.dispatchReady {
+		return
+	}
+	r.sendHintLocked(cmd, tenantID, prio, seq, id)
+}
