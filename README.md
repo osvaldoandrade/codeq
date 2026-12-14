@@ -47,8 +47,8 @@ flowchart LR
 Ports and protocols:
 
 - `:8080` — HTTP/JSON API (Gin), used by `codeq-cli`, curl, and dashboards.
-- `:9092` — producer gRPC bidirectional stream (`internal/producer/server.go`).
-- `:9091` — worker gRPC bidirectional stream (`internal/worker/server.go`).
+- `:9092` — producer gRPC bidirectional stream (`internal/server/grpc/producer/server.go`).
+- `:9091` — worker gRPC bidirectional stream (`internal/server/grpc/worker/server.go`).
 - `:7000` — Raft transport, multiplexed across shards by a 4-byte big-endian
   group-ID prefix (`internal/raft/mux_transport.go`).
 
@@ -361,14 +361,16 @@ internal/             unexported packages
   bootstrap/server/   application wiring (single, sharded, raft)
   cli/                codeq CLI commands, profile config, installer
   cluster/            consistent-hash ring + gRPC router (legacy; use raft for HA)
-  controllers/        HTTP handlers (Gin)
-  middleware/         auth, tracing, rate-limit, tenant extraction
-  producer/           producer gRPC stream server (:9092)
+  core/               domain rules with no storage or transport imports
+  application/        use-cases (schedules, topics)
   raft/               replicated log, FSM, mux transport (:7000)
   repository/         storage contracts consumed by the services
-  storage/adapter/pebble/  Pebble persistence: tasks, results, subscriptions, topics, schedules
+  server/
+    http/             HTTP handlers by resource (tasks, subscriptions, topics, schedules, raftstatus)
+    grpc/             producer (:9092) and worker (:9091) stream servers
+    middleware/       auth, tracing, rate-limit, tenant extraction
   services/           scheduler, results, callbacks, subscriptions
-  worker/             worker gRPC stream server (:9091)
+  storage/adapter/pebble/  Pebble persistence: tasks, results, subscriptions, topics, schedules
 pkg/                  public packages
   api/                gRPC stubs for the producer and worker stream protocols
   app/                deprecated aliases for the wiring; removed after one release

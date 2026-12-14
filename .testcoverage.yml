@@ -31,7 +31,7 @@ override:
     threshold: 90
   - path: ^internal/application/topics/
     threshold: 95
-  - path: ^internal/server/http/
+  - path: ^internal/server/http/(topics|schedules)/
     threshold: 90
   - path: ^internal/(authclaims|authstatus|leaderforward|backoff|memlimit|ratelimit|safeint)/
     threshold: 88
