@@ -35,7 +35,7 @@ func startWorkerStreamServer(
 		return nil, nil
 	}
 	if workerValidator == nil {
-		return nil, fmt.Errorf("workerStreamAddr set but no worker validator configured")
+		return nil, errors.New("workerStreamAddr set but no worker validator configured")
 	}
 
 	lis, err := net.Listen("tcp", addr)

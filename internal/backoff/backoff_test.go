@@ -176,7 +176,7 @@ func TestComputeJitterVariation(t *testing.T) {
 	// With different seeds, we should get different values (very high probability)
 	// Run multiple times to ensure we see variation
 	different := false
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		v1 := Compute("exp_full_jitter", 5, 1000, i, rng1)
 		v2 := Compute("exp_full_jitter", 5, 1000, i, rng2)
 		if v1 != v2 {

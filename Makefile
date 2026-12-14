@@ -74,7 +74,7 @@ vet: ## Run go vet, including the tagged performance scenarios.
 # Linters with no finding anywhere in the repository. They are enforced on
 # every line, not only on new ones, so a clean category cannot regress. Add a
 # linter here in the PR that takes its count to zero.
-ZERO_LINTERS := bodyclose,copyloopvar,depguard,errcheck,errorlint,exhaustive,gocritic,govet,ineffassign,misspell,nakedret,nilerr,nolintlint,prealloc,staticcheck,thelper,unconvert,unparam,unused,usetesting,whitespace
+ZERO_LINTERS := bodyclose,copyloopvar,depguard,errcheck,errorlint,exhaustive,gocritic,govet,ineffassign,intrange,misspell,nakedret,nilerr,nolintlint,perfsprint,prealloc,sloglint,staticcheck,thelper,unconvert,unparam,unused,usestdlibvars,usetesting,whitespace
 
 .PHONY: lint lint-zero lint-audit
 lint: tools-lint lint-zero ## Reject new lint findings, and any finding of a clean linter.

@@ -125,7 +125,7 @@ func BenchmarkHTTP_CreateClaimComplete(b *testing.B) {
 	resultBody := []byte(`{"status":"COMPLETED","result":{"ok":true}}`)
 
 	// Prefill queue to keep create -> notify path from dominating the benchmark (depth stays > 1).
-	for i := 0; i < prefill; i++ {
+	for range prefill {
 		status, resp := doJSONRequest(b, a.Engine, http.MethodPost, "/v1/codeq/tasks", benchProducerToken, createBody)
 		if status != http.StatusAccepted {
 			b.Fatalf("prefill create status %d body=%s", status, string(resp))
@@ -133,7 +133,7 @@ func BenchmarkHTTP_CreateClaimComplete(b *testing.B) {
 	}
 
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		status, resp := doJSONRequest(b, a.Engine, http.MethodPost, "/v1/codeq/tasks", benchProducerToken, createBody)
 		if status != http.StatusAccepted {
 			b.Fatalf("create status %d body=%s", status, string(resp))
@@ -170,7 +170,7 @@ func BenchmarkScheduler_CreateOnly(b *testing.B) {
 	}
 
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		_, err := a.Scheduler.CreateTask(ctx, domain.CmdGenerateMaster, `{"bench":true}`, 0, "", 0, "", "", "", time.Time{}, 0, benchTenant)
 		if err != nil {
 			b.Fatalf("CreateTask: %v", err)
@@ -183,7 +183,7 @@ func BenchmarkScheduler_CreateClaimComplete(b *testing.B) {
 	ctx := context.Background()
 
 	const prefill = 100
-	for i := 0; i < prefill; i++ {
+	for range prefill {
 		_, err := a.Scheduler.CreateTask(ctx, domain.CmdGenerateMaster, `{"bench":true}`, 0, "", 0, "", "", "", time.Time{}, 0, benchTenant)
 		if err != nil {
 			b.Fatalf("prefill CreateTask: %v", err)
@@ -191,7 +191,7 @@ func BenchmarkScheduler_CreateClaimComplete(b *testing.B) {
 	}
 
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		_, err := a.Scheduler.CreateTask(ctx, domain.CmdGenerateMaster, `{"bench":true}`, 0, "", 0, "", "", "", time.Time{}, 0, benchTenant)
 		if err != nil {
 			b.Fatalf("CreateTask: %v", err)

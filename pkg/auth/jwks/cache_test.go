@@ -311,7 +311,7 @@ func TestStallKeepsLastGoodSetWithinBoundThen503(t *testing.T) {
 
 	// Failing refreshes are spaced by the minimum interval.
 	before := h.jwks.fetches.Load()
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		if _, err := h.v.Validate(h.token(t, keys[0], "k1")); err != nil {
 			t.Fatalf("cached valid token rejected: %v", err)
 		}
@@ -368,7 +368,7 @@ func TestColdStartFailureIs503WithoutLeakingDetails(t *testing.T) {
 		t.Fatalf("error leaks the JWKS location: %q", err.Error())
 	}
 	// Further requests inside the interval do not reach the provider.
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		requireUnavailable(t, mustErr(h.v.Validate(h.token(t, keys[0], "k1"))))
 	}
 	if got := h.jwks.fetches.Load(); got != 1 {

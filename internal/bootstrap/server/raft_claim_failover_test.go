@@ -70,7 +70,7 @@ func TestRaftClaimAfterLeaderLoss(t *testing.T) {
 func claimTaskIDs(t *testing.T, n *raftTestNode, max int) map[string]struct{} {
 	t.Helper()
 	out := make(map[string]struct{})
-	for i := 0; i < max; i++ {
+	for range max {
 		req, err := http.NewRequest(http.MethodPost, n.server.URL+"/v1/codeq/tasks/claim", strings.NewReader(`{"commands":["GENERATE_MASTER"],"leaseSeconds":30}`))
 		if err != nil {
 			t.Fatalf("claim request: %v", err)

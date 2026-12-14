@@ -38,7 +38,7 @@ func sampleTask(payloadSize int) domain.Task {
 func benchSonicMarshal(b *testing.B, task domain.Task) {
 	b.Helper()
 	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		_, err := sonic.Marshal(task)
 		if err != nil {
 			b.Fatal(err)
@@ -49,7 +49,7 @@ func benchSonicMarshal(b *testing.B, task domain.Task) {
 func benchStdMarshal(b *testing.B, task domain.Task) {
 	b.Helper()
 	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		_, err := json.Marshal(task)
 		if err != nil {
 			b.Fatal(err)
@@ -74,7 +74,7 @@ func benchSonicUnmarshal(b *testing.B, task domain.Task) {
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		var t domain.Task
 		if err := sonic.Unmarshal(data, &t); err != nil {
 			b.Fatal(err)
@@ -90,7 +90,7 @@ func benchStdUnmarshal(b *testing.B, task domain.Task) {
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		var t domain.Task
 		if err := json.Unmarshal(data, &t); err != nil {
 			b.Fatal(err)

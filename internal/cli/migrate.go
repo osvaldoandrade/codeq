@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -17,7 +18,7 @@ Split a single node across Pebble shards with persistenceConfig.numShards.
 That layout is local to the process and is not a Redis backend map.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			fmt.Fprintln(cmd.ErrOrStderr(), ui.info("CodeQ persists on Pebble."))
-			return fmt.Errorf("redis shard migration has been removed")
+			return errors.New("redis shard migration has been removed")
 		},
 	}
 }

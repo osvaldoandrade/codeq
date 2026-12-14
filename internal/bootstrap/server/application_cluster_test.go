@@ -121,7 +121,7 @@ func TestClusterRouting_TwoNodeRoundtrip(t *testing.T) {
 
 	// Create N tasks via node A's REST API.
 	const N = 50
-	for i := 0; i < N; i++ {
+	for i := range N {
 		body := fmt.Sprintf(`{"command":"GENERATE_MASTER","payload":{"i":%d},"priority":5}`, i)
 		req, _ := http.NewRequest(http.MethodPost, a.URL+"/v1/codeq/tasks", strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer dev-token")
@@ -219,7 +219,7 @@ func TestClusterGetResult_AnyNode(t *testing.T) {
 	// Submit ~30 tasks so we're statistically guaranteed some land on
 	// each node (256-vnode ring + uuid IDs).
 	ids := make([]string, 0, 30)
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		body := fmt.Sprintf(`{"command":"GENERATE_MASTER","payload":{"i":%d},"priority":5}`, i)
 		req, _ := http.NewRequest(http.MethodPost, a.URL+"/v1/codeq/tasks", strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer dev-token")

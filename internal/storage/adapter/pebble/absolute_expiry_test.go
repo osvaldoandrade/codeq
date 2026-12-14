@@ -5,7 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -341,7 +341,7 @@ func TestAbsoluteExpiryLateBatchCannotResurrectAfterConcurrentCleanup(t *testing
 
 func TestAbsoluteExpiryCapacityDoesNotAffectLegacy(t *testing.T) {
 	db, repo, _, clock := absoluteFixture(t)
-	if e := db.Set([]byte(absoluteCountKey), []byte(fmt.Sprint(maxAbsoluteIdentities))); e != nil {
+	if e := db.Set([]byte(absoluteCountKey), []byte(strconv.Itoa(maxAbsoluteIdentities))); e != nil {
 		t.Fatal(e)
 	}
 	ctx := domain.WithTaskExpiry(context.Background(), time.Unix(0, clock.Load()).Add(time.Hour))

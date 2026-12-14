@@ -114,7 +114,7 @@ func TestAbsoluteExpiryHTTPBudgetReturnsActionable429AndPreservesLegacy(t *testi
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode != 429 || response.Header.Get("Retry-After") != "30" {
+	if response.StatusCode != http.StatusTooManyRequests || response.Header.Get("Retry-After") != "30" {
 		t.Fatalf("budget status=%d retry=%q", response.StatusCode, response.Header.Get("Retry-After"))
 	}
 	if status, raw := doJSON(t, ctx, http.MethodPost, srv.URL+"/v1/codeq/tasks", "dev-token", map[string]any{keyCommand: "ordinary", keyPayload: map[string]int{"keep": 1}}, nil); status != 202 {

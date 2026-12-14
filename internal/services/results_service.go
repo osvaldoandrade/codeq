@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path"
@@ -43,7 +44,7 @@ func NewResultsService(repo repository.ResultRepository, uploader providers.Uplo
 func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.SubmitResultRequest) (*domain.ResultRecord, error) {
 	task, err := s.repo.GetTask(ctx, taskID)
 	if err != nil {
-		return nil, fmt.Errorf("task not found")
+		return nil, errors.New("task not found")
 	}
 
 	taskCtx := tracing.ContextWithRemoteParent(ctx, task.TraceParent, task.TraceState)
@@ -59,11 +60,11 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 
 	if task.WorkerID != "" && req.WorkerID != "" && task.WorkerID != req.WorkerID {
 		span.SetStatus(codes.Error, "not-owner")
-		return nil, fmt.Errorf("not-owner")
+		return nil, errors.New("not-owner")
 	}
 	if task.Status != domain.StatusInProgress {
 		span.SetStatus(codes.Error, "not-in-progress")
-		return nil, fmt.Errorf("not-in-progress")
+		return nil, errors.New("not-in-progress")
 	}
 
 	var outs []domain.ArtifactOut
@@ -142,16 +143,16 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 	case domain.StatusCompleted:
 		if req.Result == nil {
 			span.SetStatus(codes.Error, "result required")
-			return nil, fmt.Errorf("result required when status=COMPLETED")
+			return nil, errors.New("result required when status=COMPLETED")
 		}
 	case domain.StatusFailed:
 		if strings.TrimSpace(req.Error) == "" {
 			span.SetStatus(codes.Error, "error required")
-			return nil, fmt.Errorf("error required when status=FAILED")
+			return nil, errors.New("error required when status=FAILED")
 		}
 	default:
 		span.SetStatus(codes.Error, "invalid status")
-		return nil, fmt.Errorf("invalid status")
+		return nil, errors.New("invalid status")
 	}
 
 	rec := domain.ResultRecord{
@@ -191,9 +192,9 @@ func (s *resultsService) Get(ctx context.Context, taskID string) (*domain.Result
 	if err != nil {
 		// Handle case where task exists but result doesn't
 		if task != nil {
-			return nil, task, fmt.Errorf("result not found")
+			return nil, task, errors.New("result not found")
 		}
-		return nil, nil, fmt.Errorf("task not found")
+		return nil, nil, errors.New("task not found")
 	}
 	return res, task, nil
 }

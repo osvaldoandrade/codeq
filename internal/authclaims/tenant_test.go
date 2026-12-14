@@ -60,7 +60,7 @@ func TestResolveTenantIDCompatibilityMatrix(t *testing.T) {
 func TestResolveTenantIDAliasOrderDoesNotChangeResult(t *testing.T) {
 	t.Parallel()
 	aliases := []string{claimTID, testClaimTenantID, claimTenantIDSnake, testClaimOrganizationID, testClaimOrganizationPath}
-	for seed := int64(0); seed < 100; seed++ {
+	for seed := range int64(100) {
 		rand.New(rand.NewSource(seed)).Shuffle(len(aliases), func(left, right int) {
 			aliases[left], aliases[right] = aliases[right], aliases[left]
 		})

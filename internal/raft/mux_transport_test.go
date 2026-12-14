@@ -169,7 +169,7 @@ func TestMux_ConcurrentTraffic(t *testing.T) {
 	// fail if it doesn't match the expected group tag.
 	acceptLoop := func(layer hraft.StreamLayer, want byte) {
 		defer wg.Done()
-		for i := 0; i < perGroup; i++ {
+		for range perGroup {
 			conn, err := layer.Accept()
 			if err != nil {
 				t.Errorf("accept: %v", err)
@@ -192,7 +192,7 @@ func TestMux_ConcurrentTraffic(t *testing.T) {
 	// Dialers.
 	dialLoop := func(layer hraft.StreamLayer, tag byte) {
 		defer wg.Done()
-		for i := 0; i < perGroup; i++ {
+		for range perGroup {
 			conn, err := layer.Dial(target, time.Second)
 			if err != nil {
 				t.Errorf("dial: %v", err)

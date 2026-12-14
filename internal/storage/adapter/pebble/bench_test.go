@@ -30,7 +30,7 @@ func BenchmarkClaimNoDelayed(b *testing.B) {
 	cmd := domain.CmdGenerateMaster
 
 	// Pre-fill enough pending tasks to outlast the bench.
-	for i := 0; i < b.N+1; i++ {
+	for i := range b.N + 1 {
 		if _, err := repo.Enqueue(ctx, cmd, `{"x":1}`, 5, "", 3, "", "", "", time.Time{}, ""); err != nil {
 			b.Fatalf("seed enqueue %d: %v", i, err)
 		}
@@ -38,7 +38,7 @@ func BenchmarkClaimNoDelayed(b *testing.B) {
 
 	b.ResetTimer()
 	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
+	for i := range b.N {
 		t, _, err := repo.Claim(ctx, "w", []domain.Command{cmd}, 60, 50, 3, "")
 		if err != nil {
 			b.Fatalf("claim %d: %v", i, err)
@@ -76,7 +76,7 @@ func BenchmarkBatchSaveAndUpdate(b *testing.B) {
 	// so each iteration only measures the save+complete batch.
 	totalTasks := b.N * batchSize
 	ids := make([]string, totalTasks)
-	for i := 0; i < totalTasks; i++ {
+	for i := range totalTasks {
 		t, err := taskRepo.Enqueue(ctx, cmd, `{"x":1}`, 5, "", 3, "", "", "", time.Time{}, "")
 		if err != nil {
 			b.Fatalf("seed enqueue %d: %v", i, err)
@@ -90,7 +90,7 @@ func BenchmarkBatchSaveAndUpdate(b *testing.B) {
 
 	b.ResetTimer()
 	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
+	for i := range b.N {
 		batchIDs := ids[i*batchSize : (i+1)*batchSize]
 		records := make([]domain.ResultRecord, batchSize)
 		updates := make([]domain.TaskCompleteUpdate, batchSize)
@@ -184,7 +184,7 @@ func BenchmarkClaimNoDelayed_IterForced(b *testing.B) {
 	repo.reconcile.interval = time.Hour
 	cmd := domain.CmdGenerateMaster
 
-	for i := 0; i < b.N+1; i++ {
+	for i := range b.N + 1 {
 		if _, err := repo.Enqueue(ctx, cmd, `{"x":1}`, 5, "", 3, "", "", "", time.Time{}, ""); err != nil {
 			b.Fatalf("seed enqueue %d: %v", i, err)
 		}
@@ -193,7 +193,7 @@ func BenchmarkClaimNoDelayed_IterForced(b *testing.B) {
 	counter := repo.delayedCounter(cmd, "")
 	b.ResetTimer()
 	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
+	for i := range b.N {
 		counter.Store(1) // force iter open even though no real delayed work
 		t, _, err := repo.Claim(ctx, "w", []domain.Command{cmd}, 60, 50, 3, "")
 		if err != nil {

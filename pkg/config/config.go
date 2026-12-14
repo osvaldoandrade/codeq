@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -243,7 +244,7 @@ func applyEnvAndDefaults(c *Config) {
 	if c.ProducerAuthProvider == "" && c.IdentityJwksURL != "" {
 		c.ProducerAuthProvider = "jwks"
 		if c.ProducerAuthConfig == nil {
-			cfg := map[string]interface{}{
+			cfg := map[string]any{
 				"jwksUrl":     c.IdentityJwksURL,
 				"issuer":      c.IdentityIssuer,
 				"audience":    c.IdentityAudience,
@@ -257,7 +258,7 @@ func applyEnvAndDefaults(c *Config) {
 	if c.WorkerAuthProvider == "" && c.WorkerJwksURL != "" {
 		c.WorkerAuthProvider = "jwks"
 		if c.WorkerAuthConfig == nil {
-			cfg := map[string]interface{}{
+			cfg := map[string]any{
 				"jwksUrl":     c.WorkerJwksURL,
 				"issuer":      c.WorkerIssuer,
 				"audience":    c.WorkerAudience,
@@ -669,7 +670,7 @@ func applyDefaults(c *Config) {
 
 func (c *Config) Validate() error {
 	if c.AbsoluteIdentityBudget < 0 {
-		return fmt.Errorf("absoluteExpiryMaxIdentitiesPerShard must be positive")
+		return errors.New("absoluteExpiryMaxIdentitiesPerShard must be positive")
 	}
 	errs := validateStorage(c)
 	env := strings.ToLower(strings.TrimSpace(c.Env))

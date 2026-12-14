@@ -21,7 +21,7 @@ func (r *TaskRepository) Heartbeat(ctx context.Context, taskID string, workerID 
 	taskJSON, err := r.db.Get(KeyTask(taskID))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return fmt.Errorf("not-found")
+			return errors.New("not-found")
 		}
 		return err
 	}
@@ -33,7 +33,7 @@ func (r *TaskRepository) Heartbeat(ctx context.Context, taskID string, workerID 
 		return err
 	}
 	if t.WorkerID != workerID {
-		return fmt.Errorf("not-owner")
+		return errors.New("not-owner")
 	}
 
 	now := r.now()
@@ -79,7 +79,7 @@ func (r *TaskRepository) Progress(ctx context.Context, taskID string, workerID s
 	taskJSON, err := r.db.Get(KeyTask(taskID))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return fmt.Errorf("not-found")
+			return errors.New("not-found")
 		}
 		return err
 	}
@@ -91,10 +91,10 @@ func (r *TaskRepository) Progress(ctx context.Context, taskID string, workerID s
 		return err
 	}
 	if t.WorkerID != workerID {
-		return fmt.Errorf("not-owner")
+		return errors.New("not-owner")
 	}
 	if t.Status != domain.StatusInProgress {
-		return fmt.Errorf("not-in-progress")
+		return errors.New("not-in-progress")
 	}
 
 	t.Progress = progress
@@ -119,7 +119,7 @@ func (r *TaskRepository) Abandon(ctx context.Context, taskID string, workerID st
 	taskJSON, err := r.db.Get(KeyTask(taskID))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return fmt.Errorf("not-found")
+			return errors.New("not-found")
 		}
 		return err
 	}
@@ -131,10 +131,10 @@ func (r *TaskRepository) Abandon(ctx context.Context, taskID string, workerID st
 		return err
 	}
 	if workerID != "" && t.WorkerID != workerID {
-		return fmt.Errorf("not-owner")
+		return errors.New("not-owner")
 	}
 	if t.Status != domain.StatusInProgress {
-		return fmt.Errorf("not-in-progress")
+		return errors.New("not-in-progress")
 	}
 
 	now := r.now()
@@ -174,7 +174,7 @@ func (r *TaskRepository) Nack(ctx context.Context, taskID string, workerID strin
 	taskJSON, err := r.db.Get(KeyTask(taskID))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return 0, false, fmt.Errorf("not-found")
+			return 0, false, errors.New("not-found")
 		}
 		return 0, false, err
 	}
@@ -186,10 +186,10 @@ func (r *TaskRepository) Nack(ctx context.Context, taskID string, workerID strin
 		return 0, false, err
 	}
 	if workerID != "" && t.WorkerID != workerID {
-		return 0, false, fmt.Errorf("not-owner")
+		return 0, false, errors.New("not-owner")
 	}
 	if t.Status != domain.StatusInProgress {
-		return 0, false, fmt.Errorf("not-in-progress")
+		return 0, false, errors.New("not-in-progress")
 	}
 	if t.MaxAttempts <= 0 {
 		t.MaxAttempts = maxAttemptsDefault

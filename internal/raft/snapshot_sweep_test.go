@@ -187,7 +187,7 @@ func TestSweepingStoreConcurrentSnapshotsNeverSweepEachOther(t *testing.T) {
 	var wg sync.WaitGroup
 	ids := make([]string, writers)
 	errs := make(chan error, writers)
-	for i := 0; i < writers; i++ {
+	for i := range writers {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()

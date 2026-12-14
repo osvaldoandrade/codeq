@@ -59,7 +59,7 @@ func TestRaft3NodeFailover(t *testing.T) {
 	//    travels: REST → leader → raft.Apply → FSM Apply on all 3
 	//    nodes → response.
 	taskIDs := make([]string, 0, 20)
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		id := createTaskOnLeader(t, leader, fmt.Sprintf(`{"i":%d}`, i))
 		taskIDs = append(taskIDs, id)
 	}
@@ -304,7 +304,7 @@ func pickThreeFreePorts(t *testing.T) [3]string {
 		// ":port" then fail with "address already in use".
 		l, err := net.Listen("tcp", ":0")
 		if err != nil {
-			for j := 0; j < i; j++ {
+			for j := range i {
 				_ = listeners[j].Close()
 			}
 			t.Fatalf("net.Listen: %v", err)

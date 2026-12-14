@@ -32,7 +32,7 @@ func (r *ResultRepository) GetTask(ctx context.Context, id string) (*domain.Task
 	v, err := r.db.Get(KeyTask(id))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return nil, fmt.Errorf("not-found")
+			return nil, errors.New("not-found")
 		}
 		return nil, err
 	}
@@ -54,7 +54,7 @@ func (r *ResultRepository) SaveResult(ctx context.Context, rec domain.ResultReco
 	taskJSON, err := r.db.Get(KeyTask(rec.TaskID))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return fmt.Errorf("not-found")
+			return errors.New("not-found")
 		}
 		return err
 	}
@@ -97,7 +97,7 @@ func (r *ResultRepository) GetResult(ctx context.Context, id string) (*domain.Re
 	v, err := r.db.Get(KeyResult(id))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return nil, fmt.Errorf("not-found")
+			return nil, errors.New("not-found")
 		}
 		return nil, err
 	}
@@ -111,11 +111,11 @@ func (r *ResultRepository) GetResult(ctx context.Context, id string) (*domain.Re
 func (r *ResultRepository) GetTaskAndResult(ctx context.Context, id string) (*domain.Task, *domain.ResultRecord, error) {
 	t, terr := r.GetTask(ctx, id)
 	if terr != nil {
-		return nil, nil, fmt.Errorf("task not-found")
+		return nil, nil, errors.New("task not-found")
 	}
 	rec, rerr := r.GetResult(ctx, id)
 	if rerr != nil {
-		return t, nil, fmt.Errorf("result not-found")
+		return t, nil, errors.New("result not-found")
 	}
 	return t, rec, nil
 }
@@ -127,7 +127,7 @@ func (r *ResultRepository) UpdateTaskOnComplete(ctx context.Context, id string, 
 	taskJSON, err := r.db.Get(KeyTask(id))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return fmt.Errorf("not-found")
+			return errors.New("not-found")
 		}
 		return err
 	}
