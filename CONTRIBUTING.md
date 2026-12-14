@@ -165,10 +165,10 @@ go test ./pkg/domain/... -v
 
 ### Integration Tests
 
-Integration tests are in `pkg/app/integration_test.go`:
+Integration tests are in `internal/bootstrap/server/integration_test.go`:
 
 ````bash
-go test ./pkg/app/... -v
+go test ./internal/bootstrap/server/... -v
 ````
 
 **Note**: integration tests open a Pebble store under `t.TempDir()`; no external process is required.

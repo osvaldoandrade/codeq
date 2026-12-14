@@ -6,8 +6,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// RaftGroupStatus is the local mirror of the pkg/app.RaftGroupStatus
-// interface, kept here to avoid importing pkg/app from internal/.
+// RaftGroupStatus is the local mirror of the bootstrap/server.RaftGroupStatus
+// interface, kept here to avoid importing the wiring package.
 // Both types satisfy each other structurally because Go interfaces
 // are nominal-by-method.
 type RaftGroupStatus interface {

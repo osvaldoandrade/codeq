@@ -14,8 +14,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
-	"github.com/osvaldoandrade/codeq/internal/worker/workerpb"
-	"github.com/osvaldoandrade/codeq/pkg/app"
+	"github.com/osvaldoandrade/codeq/internal/bootstrap/server"
+	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -75,7 +75,7 @@ func TestWorkerStream_HelloAndClaim(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
 	}
-	a, err := app.NewApplication(cfg)
+	a, err := server.NewApplication(cfg)
 	if err != nil {
 		t.Fatalf("NewApplication: %v", err)
 	}
@@ -84,7 +84,7 @@ func TestWorkerStream_HelloAndClaim(t *testing.T) {
 		defer cancel()
 		_ = a.TracingShutdown(ctx)
 	}()
-	app.SetupMappings(a)
+	server.SetupMappings(a)
 
 	httpSrv := httptest.NewServer(a.Engine)
 	defer httpSrv.Close()

@@ -39,6 +39,7 @@ cmd/                       thin entrypoints (≤300 LOC each)
 
 pkg/                       public, stable surface — contracts only
   domain/                  DTOs (Task, ResultRecord, QueueStats, ...)
+  api/                     gRPC stubs of the producer and worker protocols
   auth/                    Validator interface + Claims
   producerclient/          gRPC + HTTP SDK
   workerclient/            gRPC + HTTP SDK

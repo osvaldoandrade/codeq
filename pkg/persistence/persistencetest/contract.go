@@ -1,6 +1,8 @@
 // Package persistencetest provides shared contract tests that any persistence
 // plugin implementation must pass. These tests verify interface compliance and
 // behavioral consistency across all backends.
+//
+// Deprecated: see package persistence.
 package persistencetest
 
 import (

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/pkg/app"
+	"github.com/osvaldoandrade/codeq/internal/bootstrap/server"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
@@ -73,11 +73,11 @@ func newFixture(t *testing.T) *fixture {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
 	}
-	a, err := app.NewApplication(cfg)
+	a, err := server.NewApplication(cfg)
 	if err != nil {
 		t.Fatalf("NewApplication: %v", err)
 	}
-	app.SetupMappings(a)
+	server.SetupMappings(a)
 	httpSrv := httptest.NewServer(a.Engine)
 	time.Sleep(150 * time.Millisecond)
 	return &fixture{
