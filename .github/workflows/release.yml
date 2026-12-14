@@ -39,7 +39,7 @@ jobs:
 
       - name: Test
         # Only test/build the CLI so the release pipeline doesn't depend on any private server-side modules.
-        run: go test ./cmd/codeq/...
+        run: go test ./cmd/codeq/... ./internal/cli/...
 
       - name: Build binaries
         shell: bash
