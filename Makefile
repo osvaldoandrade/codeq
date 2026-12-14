@@ -22,6 +22,9 @@ GOSEC_VERSION            := v2.28.0
 GO_TEST_COVERAGE_VERSION := v2.11.4
 
 TOOL_BIN := $(CURDIR)/$(BIN_DIR)/tools
+# Analyzers refuse code newer than the Go that built them, so the pinned
+# tools are compiled with the repository toolchain, not the system one.
+TOOL_GO  := GOTOOLCHAIN=go$(shell cat .go-version) GOBIN=$(TOOL_BIN) $(GO)
 export PATH := $(TOOL_BIN):$(PATH)
 
 .DEFAULT_GOAL := help
@@ -111,9 +114,13 @@ bench: ## Run benchmarks.
 
 ##@ Security
 
-.PHONY: sec
-sec: tools-sec ## Run security scanners (govulncheck + gosec).
+.PHONY: sec vuln gosec
+sec: vuln gosec ## Run security scanners (govulncheck + gosec).
+
+vuln: $(TOOL_BIN)/govulncheck ## Report known vulnerabilities reachable from the code.
 	@govulncheck $(PKGS)
+
+gosec: $(TOOL_BIN)/gosec ## Reject unsuppressed medium/high gosec findings.
 	@gosec -quiet -track-suppressions -nosec-require-justification \
 		-nosec-require-rules -severity=medium -confidence=medium $(PKGS)
 
@@ -141,28 +148,28 @@ tools-sec: $(TOOL_BIN)/govulncheck $(TOOL_BIN)/gosec
 
 $(TOOL_BIN)/golangci-lint:
 	@mkdir -p $(TOOL_BIN)
-	GOBIN=$(TOOL_BIN) $(GO) install \
+	$(TOOL_GO) install \
 		github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 
 $(TOOL_BIN)/gofumpt:
 	@mkdir -p $(TOOL_BIN)
-	GOBIN=$(TOOL_BIN) $(GO) install mvdan.cc/gofumpt@$(GOFUMPT_VERSION)
+	$(TOOL_GO) install mvdan.cc/gofumpt@$(GOFUMPT_VERSION)
 
 $(TOOL_BIN)/gci:
 	@mkdir -p $(TOOL_BIN)
-	GOBIN=$(TOOL_BIN) $(GO) install github.com/daixiang0/gci@$(GCI_VERSION)
+	$(TOOL_GO) install github.com/daixiang0/gci@$(GCI_VERSION)
 
 $(TOOL_BIN)/govulncheck:
 	@mkdir -p $(TOOL_BIN)
-	GOBIN=$(TOOL_BIN) $(GO) install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+	$(TOOL_GO) install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 
 $(TOOL_BIN)/gosec:
 	@mkdir -p $(TOOL_BIN)
-	GOBIN=$(TOOL_BIN) $(GO) install github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION)
+	$(TOOL_GO) install github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION)
 
 $(TOOL_BIN)/go-test-coverage:
 	@mkdir -p $(TOOL_BIN)
-	GOBIN=$(TOOL_BIN) $(GO) install \
+	$(TOOL_GO) install \
 		github.com/vladopajic/go-test-coverage/v2@$(GO_TEST_COVERAGE_VERSION)
 
 ##@ Housekeeping
