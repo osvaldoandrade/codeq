@@ -30,11 +30,12 @@ reads, closing the race exposed by the promoted gate.
 
 ## Coverage
 
-The maintained full-suite profile is 48.8% (3,897 of 7,991 statements).
-`pkg/producerclient` is 72.2% and `pkg/workerclient` is 77.9%. The required
-floor starts at 48% total. #654 introduces package/file floors only as their
-dedicated suites stabilize; this avoids claiming per-package enforcement that
-the current aggregate profile cannot express reliably.
+Measured on 2026-12-14, the gate profile (`make test`) is 71.4% (7,591 of
+10,635 statements). The required total floor is 68%. Per-file floors apply to
+the stable layers listed under `override` in `.testcoverage.yml`
+(`internal/core`, `internal/server/http`, the auth packages, the clients and
+the small pure helpers). The lowest packages are `pkg/domain` (21%),
+`internal/cluster` (44%) and `internal/worker` (44%); #654 owns raising them.
 
 ## Gosec
 

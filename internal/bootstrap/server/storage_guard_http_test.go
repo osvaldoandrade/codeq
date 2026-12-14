@@ -15,6 +15,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/osvaldoandrade/codeq/internal/storage/diskguard"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -157,18 +158,12 @@ func TestPebbleSizedFromMemoryLimitAndEngineMetricsExported(t *testing.T) {
 	if got, _ := gaugeValue(t, "codeq_pebble_memtable_bytes", "0"); got != 16<<20 {
 		t.Fatalf("memtable = %v, want 16 MiB", got)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	wait.Until(t, 5*time.Second, "the engine metrics to be published", func() bool {
 		_, debt := gaugeValue(t, "codeq_pebble_compaction_debt_bytes", "0")
 		_, l0 := gaugeValue(t, "codeq_pebble_l0_files", "0")
-		if usage, _ := gaugeValue(t, "codeq_pebble_disk_usage_bytes", "0"); debt && l0 && usage > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("engine metrics were not published")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		usage, _ := gaugeValue(t, "codeq_pebble_disk_usage_bytes", "0")
+		return debt && l0 && usage > 0
+	})
 }
 
 // gaugeValue reads one gauge from the default registry; shard filters the

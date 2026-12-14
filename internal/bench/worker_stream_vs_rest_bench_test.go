@@ -1,3 +1,5 @@
+//go:build bench
+
 package bench
 
 import (
@@ -28,7 +30,7 @@ import (
 // continuously-fed queue, two worker paths. Each path runs for a fixed
 // wall-clock window and we report tasks completed per second.
 //
-//	go test -run='^TestThroughput' -count=1 -timeout=180s ./internal/bench/...
+//	go test -tags=bench -run='^TestThroughput' -count=1 -timeout=180s ./internal/bench/...
 //
 // These are regular Tests (not Benchmarks) because Go bench's b.N
 // convergence interacts badly with a producer/consumer harness whose

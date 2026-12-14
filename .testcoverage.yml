@@ -1,8 +1,8 @@
 # Coverage thresholds enforced by go-test-coverage in CI.
 # See https://github.com/vladopajic/go-test-coverage
 #
-# Thresholds are tightened after the refactor epics complete; they start
-# permissive and become binding as test gaps are filled (epic #654).
+# File floors are binding for the layers listed under `override`; the
+# rest are covered by the total until their suites stabilize (epic #654).
 
 profile: coverage.out
 local-prefix: github.com/osvaldoandrade/codeq
@@ -15,9 +15,29 @@ exclude:
     - cmd/.*/main\.go$
     - ^internal/bench/
 
-# The checked-in baseline ratchets overall coverage. Package/file floors are
-# introduced by #654 only after each package has a stable dedicated suite.
+# Floors sit a few points under the measured value (2026-12-14: 71.3% total),
+# so a normal change passes and a real regression fails. Raise a floor in the
+# PR that raises the coverage; never lower one to make a PR pass.
 threshold:
   file: 0
   package: 0
-  total: 48
+  total: 68
+
+# Floors for the layers whose suites are stable. The tool applies an override
+# to every file whose path matches, so each file in these packages must meet
+# the floor on its own; a new file there needs tests in the same PR.
+override:
+  - path: ^internal/core/
+    threshold: 90
+  - path: ^internal/application/topics/
+    threshold: 95
+  - path: ^internal/server/http/
+    threshold: 90
+  - path: ^internal/(authclaims|authstatus|leaderforward|backoff|memlimit|ratelimit|shard|safeint)/
+    threshold: 88
+  - path: ^internal/tracing/
+    threshold: 85
+  - path: ^pkg/auth/(jwks|multi)/
+    threshold: 88
+  - path: ^pkg/(producerclient|workerclient)/
+    threshold: 60

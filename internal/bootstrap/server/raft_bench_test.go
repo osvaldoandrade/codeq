@@ -1,3 +1,5 @@
+//go:build bench
+
 package server
 
 import (
@@ -23,7 +25,7 @@ import (
 //
 // Skipped under -short. Run with:
 //
-//	go test -v -run TestRaftBench_VsSingleNode -count=1 -timeout=120s ./internal/bootstrap/server
+//	go test -tags=bench -v -run TestRaftBench_VsSingleNode -count=1 -timeout=120s ./internal/bootstrap/server
 //
 // Plan target (M1.T10): raft path ≥ 30k tasks/s. In practice on a
 // loopback 3-node cluster the figure depends heavily on the host;

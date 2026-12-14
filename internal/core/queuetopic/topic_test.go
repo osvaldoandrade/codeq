@@ -21,6 +21,7 @@ const (
 )
 
 func TestNewNormalizesValidTopic(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 7, 20, 12, 30, 0, 0, time.FixedZone("local", -3*60*60))
 	policy := Policy{
 		PriorityTiers:      []int{5, 1, 3},
@@ -57,6 +58,7 @@ func TestNewNormalizesValidTopic(t *testing.T) {
 }
 
 func TestNewRejectsInvalidContracts(t *testing.T) {
+	t.Parallel()
 	valid := Policy{PriorityTiers: []int{0, 3}, MaxAttempts: 5, DeadLetterTopicRef: testDeadLetter}
 	tests := []struct {
 		name      string
@@ -98,6 +100,7 @@ func TestNewRejectsInvalidContracts(t *testing.T) {
 }
 
 func TestTypedErrors(t *testing.T) {
+	t.Parallel()
 	tests := []error{
 		&NotFoundError{TopicID: testPhysicalTopicID},
 		&ConflictError{TopicID: testPhysicalTopicID},

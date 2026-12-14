@@ -14,6 +14,7 @@ import (
 )
 
 func TestStreamMapsUnavailableAndRefusalToFixedStatuses(t *testing.T) {
+	t.Parallel()
 	unavailable := fmt.Errorf("wrapped: %w", &auth.UnavailableError{RetryAfter: 7 * time.Second})
 	if st := status.Convert(Stream(unavailable)); st.Code() != codes.Unavailable || st.Message() != msgUnavailable {
 		t.Fatalf("unavailable mapped to %v %q", st.Code(), st.Message())
@@ -31,6 +32,7 @@ func TestStreamMapsUnavailableAndRefusalToFixedStatuses(t *testing.T) {
 // Review P3-7: a stream client gets the same retry delay an HTTP client reads
 // from Retry-After, as a google.rpc.RetryInfo status detail.
 func TestStreamUnavailableCarriesRetryInfo(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		retry time.Duration
 		want  time.Duration

@@ -1,3 +1,5 @@
+//go:build bench
+
 package server
 
 import (
@@ -31,7 +33,7 @@ import (
 //
 // Skipped under -short. Run with:
 //
-//	go test -v -run='^TestRaftBench_GRPC$' -count=1 -timeout=180s ./internal/bootstrap/server
+//	go test -tags=bench -v -run='^TestRaftBench_GRPC$' -count=1 -timeout=180s ./internal/bootstrap/server
 func TestRaftBench_GRPC(t *testing.T) {
 	if testing.Short() {
 		t.Skip("bench is long; run without -short")

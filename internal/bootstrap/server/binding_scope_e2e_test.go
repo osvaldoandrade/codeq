@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/jwks"   // Register JWKS provider
@@ -115,7 +116,7 @@ func newBindingSuite(t *testing.T, fsync ...bool) *bindingSuite {
 	server := httptest.NewServer(application.Engine)
 	t.Cleanup(server.Close)
 	s.base = server.URL
-	time.Sleep(150 * time.Millisecond) // let the gRPC listeners accept
+	wait.Listening(t, s.workerAddr, s.prodAddr)
 	return s
 }
 

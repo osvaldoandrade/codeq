@@ -164,7 +164,7 @@ go mod download && go mod verify
 go build -v -o server ./cmd/server
 go build -v -o codeq ./cmd/cli
 go test -v -coverprofile=coverage.out ./internal/backoff ./internal/repository ./internal/services ./pkg/domain ./pkg/config
-go test -bench=. -benchmem ./internal/bench
+go test -tags=bench -bench=. -benchmem ./internal/bench
 ```
 
 ## Success Metrics

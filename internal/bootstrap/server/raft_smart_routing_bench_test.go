@@ -1,3 +1,5 @@
+//go:build bench
+
 package server
 
 import (
@@ -30,7 +32,7 @@ import (
 //
 // Skipped under -short. Run with:
 //
-//	go test -v -run TestRaftBench_SmartRouting -count=1 -timeout=120s ./internal/bootstrap/server
+//	go test -tags=bench -v -run TestRaftBench_SmartRouting -count=1 -timeout=120s ./internal/bootstrap/server
 func TestRaftBench_SmartRouting(t *testing.T) {
 	if testing.Short() {
 		t.Skip("bench is long; run without -short")

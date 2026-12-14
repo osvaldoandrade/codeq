@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/bootstrap/server"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
@@ -79,7 +80,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	server.SetupMappings(a)
 	httpSrv := httptest.NewServer(a.Engine)
-	time.Sleep(150 * time.Millisecond)
+	wait.Listening(t, streamAddr)
 	return &fixture{
 		streamAddr: streamAddr,
 		httpURL:    httpSrv.URL,

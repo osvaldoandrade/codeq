@@ -19,7 +19,7 @@ Each step can be optimized.
 ### Identify Bottlenecks
 1. Profile claim operation:
 ```bash
-go test -bench=BenchmarkClaim -cpuprofile=claim.prof -benchmem ./internal/bench
+go test -tags=bench -bench=BenchmarkClaim -cpuprofile=claim.prof -benchmem ./internal/bench
 go tool pprof claim.prof
 # Look for: SCAN time, HGET roundtrips, Lua script overhead
 ```
