@@ -18,7 +18,8 @@ import (
 // claim path or its Pebble write loop.
 //
 // Skip with -short. Run with:
-//   go test -run='^TestSaturation_StreamPath' -count=1 -timeout=300s ./internal/bench/...
+//
+//	go test -run='^TestSaturation_StreamPath' -count=1 -timeout=300s ./internal/bench/...
 func TestSaturation_StreamPath(t *testing.T) {
 	if testing.Short() {
 		t.Skip("saturation test is long; run without -short")

@@ -299,7 +299,10 @@ func pickThreeFreePorts(t *testing.T) [3]string {
 	listeners := make([]net.Listener, 3)
 	ports := [3]string{}
 	for i := range listeners {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
+		// Reserve on the wildcard address: a port that is free on loopback
+		// can still be taken on another interface, and the tests that bind
+		// ":port" then fail with "address already in use".
+		l, err := net.Listen("tcp", ":0")
 		if err != nil {
 			for j := 0; j < i; j++ {
 				_ = listeners[j].Close()

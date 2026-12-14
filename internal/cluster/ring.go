@@ -13,7 +13,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"sort"
-	"sync"
 )
 
 // Node describes one peer in the cluster.
@@ -27,10 +26,10 @@ type Node struct {
 // |nodes|). Thread-safe for concurrent Owner / All calls; mutation is
 // not supported after construction (config is static).
 type Ring struct {
-	nodes []Node            // sorted by ID for stable iteration
-	byID  map[string]Node   // O(1) lookup by node ID
+	nodes []Node          // sorted by ID for stable iteration
+	byID  map[string]Node // O(1) lookup by node ID
 
-	vhashes []uint64         // sorted virtual-node hash positions
+	vhashes []uint64          // sorted virtual-node hash positions
 	vowner  map[uint64]string // vhash → node ID
 
 	// vnodes determines load smoothness. 128 virtual nodes per real node
@@ -103,7 +102,7 @@ func (r *Ring) Size() int { return len(r.nodes) }
 // vhash composes a stable hash for the v-th virtual instance of nodeID.
 // We use SHA-256 (truncated to 64 bits) because plain FNV-1a over
 // "nodeID || smallInteger" inputs produces visibly clustered outputs —
-// neighbouring v values share most of the hash state, so a few nodes
+// neighboring v values share most of the hash state, so a few nodes
 // end up dominating large arcs of the ring. SHA's avalanche property
 // fixes this. Cost is paid once at startup.
 func vhash(nodeID string, v int) uint64 {
@@ -152,7 +151,6 @@ func strconvAppendInt(prefix []byte, n int64) []byte {
 type LocalRing struct {
 	*Ring
 	selfID string
-	mu     sync.Mutex // reserved for future hot-reload
 }
 
 // NewLocalRing wraps a Ring with the local node identity. selfID must

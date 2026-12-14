@@ -320,7 +320,7 @@ func grpcWarmup(sessions []*producerclient.Session, timeout time.Duration) []str
 // runGRPCCycle drives sustained load through both stream paths. Producer
 // goroutines pipeline ProduceBatch calls round-robin across all node
 // sessions. Worker clients drain in parallel via Run with BatchSize per
-// slot. Both batched paths amortise raft Apply cost across N tasks via
+// slot. Both batched paths amortize raft Apply cost across N tasks via
 // the per-shard apply coalescer.
 //
 // `produceBatch` controls how many creates each producer goroutine

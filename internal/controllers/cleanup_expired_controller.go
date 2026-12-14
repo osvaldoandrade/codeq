@@ -4,9 +4,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/services"
-
 	"github.com/gin-gonic/gin"
+
+	"github.com/osvaldoandrade/codeq/internal/services"
 )
 
 type cleanupExpiredController struct{ svc services.SchedulerService }

@@ -76,7 +76,7 @@ type pebbleConfig struct {
 	Path          string `json:"path"`
 	FsyncOnCommit bool   `json:"fsyncOnCommit"`
 	// NumShards enables Phase 8 single-node sharding. 0/1 keeps the
-	// historical single-DB behaviour. N>1 opens N independent Pebble
+	// historical single-DB behavior. N>1 opens N independent Pebble
 	// instances under Path/shard<i>/ and routes every task's keys by
 	// hash(task_id) % N. Compaction, commit pipeline, and write
 	// concurrency all parallelise across shards.

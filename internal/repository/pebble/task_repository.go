@@ -365,7 +365,7 @@ func (r *TaskRepository) EnqueueNamed(ctx context.Context, id string, cmd domain
 
 // EnqueueWithID is the cluster-aware variant: callers (cluster.Router) pre-pick
 // the task ID at the routing boundary so the (id → owner shard) mapping
-// resolved by the consistent-hash ring is honoured. Local callers can pass
+// resolved by the consistent-hash ring is honored. Local callers can pass
 // uuid.NewString() and get the original semantics.
 func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey string, visibleAt time.Time, tenantID string) (*domain.Task, bool, error) {
 	if _, err := r.db.validateExpiryIntent(ctx, cmd, tenantID); err != nil {
@@ -1064,7 +1064,7 @@ func (r *TaskRepository) discardPendingHint(key []byte) error {
 // writes ALL state transitions for the batch in a single Pebble batch
 // with one commit. Compared to N sequential Claim calls this saves
 // (N-1) batch.Close + (N-1) coalescer trips through the channel +
-// reduces the total fsync amplification by amortising the commit's
+// reduces the total fsync amplification by amortizing the commit's
 // fixed cost across N tasks. Drops invalid pending hints (ghost, bad
 // JSON, status != PENDING) into the same batch so the channel and
 // disk stay in sync without an extra round-trip.
@@ -1288,37 +1288,6 @@ func (r *TaskRepository) retireClaimManyRows(expired []*domain.Task, expiredAt [
 	return err
 }
 
-// findPendingKey scans the per-prio pending prefix looking for an entry
-// whose trailing id matches. The seq we wrote at Enqueue time isn't
-// carried through the channel hint, so we have to discover it here. The
-// scan is bounded by the few entries that happen to share this id —
-// normally exactly one.
-func (r *TaskRepository) findPendingKey(cmd domain.Command, tenantID string, priority int, id string) ([]byte, bool) {
-	lower, upper := PrefixPendingPrio(cmd, tenantID, priority)
-	it, err := r.db.Iter(lower, upper)
-	if err != nil {
-		return nil, false
-	}
-	defer it.Close()
-	idBytes := []byte(id)
-	for valid := it.First(); valid; valid = it.Next() {
-		k := it.Key()
-		if bytesHasSuffix(k, idBytes) {
-			out := append([]byte(nil), k...)
-			return out, true
-		}
-	}
-	return nil, false
-}
-
-// dropPendingByID deletes any pending entry for id within (cmd, tenant,
-// prio) — used to clean up ghost references discovered during claim.
-func (r *TaskRepository) dropPendingByID(cmd domain.Command, tenantID string, priority int, id string) {
-	if k, ok := r.findPendingKey(cmd, tenantID, priority, id); ok {
-		_ = r.db.Delete(k)
-	}
-}
-
 // indexOf is a small helper that returns the first index of sub within s,
 // or -1. We have bytes.Index in the std library but inlining keeps this
 // hot path free of import drift.
@@ -1354,10 +1323,6 @@ func splitN(s []byte, sep byte, n int) [][]byte {
 	}
 	out = append(out, s[start:])
 	return out
-}
-
-func bytesHasSuffix(s, suffix []byte) bool {
-	return len(s) >= len(suffix) && string(s[len(s)-len(suffix):]) == string(suffix)
 }
 
 // encodeLease / parseLease / KeyLease retired in Phase 6 / M2 — lease

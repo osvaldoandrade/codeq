@@ -75,8 +75,8 @@ linters:
           allow:
             - $gostd
             - github.com/google/uuid
-            - github.com/osvaldoandrade/codeq/pkg/types
-            - github.com/osvaldoandrade/codeq/pkg/plugin
+            - github.com/osvaldoandrade/codeq/pkg/domain
+            - github.com/osvaldoandrade/codeq/pkg/auth
             - github.com/osvaldoandrade/codeq/internal/core
           deny:
             - pkg: database/sql
@@ -87,8 +87,6 @@ linters:
               desc: "domain must not depend on transport"
             - pkg: github.com/gin-gonic/gin
               desc: "domain must not depend on web framework"
-            - pkg: github.com/go-redis/redis/v8
-              desc: "domain must not depend on Redis client"
             - pkg: github.com/cockroachdb/pebble
               desc: "domain must not depend on Pebble"
             - pkg: github.com/hashicorp/raft
@@ -97,12 +95,13 @@ linters:
         # Enforced incrementally as pkg/ is reshaped (epic #647).
         pkg-public:
           files:
-            - "**/pkg/types/**/*.go"
-            - "**/pkg/plugin/**/*.go"
+            - "**/pkg/domain/**/*.go"
+            - "**/pkg/persistence/**/*.go"
             - "**/pkg/auth/**/*.go"
           allow:
             - $gostd
             - github.com/google/uuid
+            - github.com/golang-jwt/jwt/v5
             - github.com/osvaldoandrade/codeq/pkg
           deny:
             - pkg: github.com/osvaldoandrade/codeq/internal

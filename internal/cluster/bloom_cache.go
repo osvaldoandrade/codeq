@@ -64,7 +64,7 @@ func (c *BloomCache) Replace(peerID string, bits []byte, k uint32, count, seq ui
 
 // Gossiper periodically polls every peer's BloomSnapshot RPC and feeds
 // the response back into the cache. One goroutine per Gossiper; it
-// stops cleanly when ctx is cancelled.
+// stops cleanly when ctx is canceled.
 type Gossiper struct {
 	ring     *LocalRing
 	pool     *ClientPool
