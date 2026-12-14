@@ -29,7 +29,8 @@ import (
 // rotated nodes manually on every retry.
 //
 // Skipped under -short. Run with:
-//   go test -v -run TestRaftBench_SmartRouting -count=1 -timeout=120s ./pkg/app
+//
+//	go test -v -run TestRaftBench_SmartRouting -count=1 -timeout=120s ./pkg/app
 func TestRaftBench_SmartRouting(t *testing.T) {
 	if testing.Short() {
 		t.Skip("bench is long; run without -short")

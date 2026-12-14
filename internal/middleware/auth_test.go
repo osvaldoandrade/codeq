@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/jwks" // Register JWKS provider
 	"github.com/osvaldoandrade/codeq/pkg/config"
-
-	"github.com/gin-gonic/gin"
 )
 
 type testEnv struct {

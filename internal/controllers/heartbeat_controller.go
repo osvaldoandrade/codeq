@@ -3,10 +3,10 @@ package controllers
 import (
 	"net/http"
 
+	"github.com/gin-gonic/gin"
+
 	"github.com/osvaldoandrade/codeq/internal/middleware"
 	"github.com/osvaldoandrade/codeq/internal/services"
-
-	"github.com/gin-gonic/gin"
 )
 
 type heartbeatController struct{ svc services.SchedulerService }

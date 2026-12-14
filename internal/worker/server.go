@@ -79,7 +79,7 @@ type streamSession struct {
 
 	// sendCh is the writer's inbox. Buffered so per-event goroutines
 	// pushing acks don't block during transient Send latency; on
-	// overflow the producer falls through to ctx-cancelled or the
+	// overflow the producer falls through to ctx-canceled or the
 	// channel close path.
 	sendCh chan *workerpb.ServerEvent
 	// sendErr captures the first Send failure so subsequent senders bail
@@ -381,7 +381,7 @@ func (s *Server) handleReadyBatch(ctx context.Context, sess *streamSession, comm
 
 // handleResultBatch is the batched submit path. Eliminates the per-task
 // Send + Pebble commit overhead that handleResult pays for each result,
-// by funnelling all N results through ResultsService.BatchSubmit (one
+// by funneling all N results through ResultsService.BatchSubmit (one
 // GetTasksBatch + one BatchUpdateTasksOnComplete on Pebble). Acks come
 // back as a single ResultAckBatch matching the input order so the
 // client can correlate without extra bookkeeping.

@@ -14,10 +14,10 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
-	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
-	"github.com/osvaldoandrade/codeq/pkg/app"
-	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/internal/worker/workerpb"
+	"github.com/osvaldoandrade/codeq/pkg/app"
+	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
+	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
 // freePort returns an OS-assigned ephemeral port. Tiny race window

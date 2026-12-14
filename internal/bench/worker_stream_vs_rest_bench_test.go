@@ -127,7 +127,7 @@ func newPebbleAppForBench(tb testing.TB, streamAddr string) *httptest.Server {
 	return srv
 }
 
-// runProducer feeds the queue continuously until ctx is cancelled. The
+// runProducer feeds the queue continuously until ctx is canceled. The
 // initial burst frontloads enough work so workers never see an empty
 // queue at startup, then the producer keeps topping up at a high rate.
 func runProducer(t *testing.T, ctx context.Context, baseURL string, initial int) (created *atomic.Int64) {
