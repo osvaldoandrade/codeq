@@ -355,10 +355,11 @@ and topology, not throughput — measure each candidate on your own workload.
 ## Repo layout
 
 ```text
-cmd/                  CLI entrypoints (codeq, codeq-cli, server)
+cmd/                  thin entrypoints (codeq CLI, server)
 internal/             unexported packages
   bench/              throughput + latency benchmarks (source of truth for perf claims)
   bootstrap/server/   application wiring (single, sharded, raft)
+  cli/                codeq CLI commands, profile config, installer
   cluster/            consistent-hash ring + gRPC router (legacy; use raft for HA)
   controllers/        HTTP handlers (Gin)
   middleware/         auth, tracing, rate-limit, tenant extraction
