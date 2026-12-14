@@ -34,7 +34,7 @@ func setupEnv(t *testing.T) *testEnv {
 		t.Fatalf("rsa key gen: %v", err)
 	}
 	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := base64.RawURLEncoding.EncodeToString(privKey.PublicKey.N.Bytes())
+		n := base64.RawURLEncoding.EncodeToString(privKey.N.Bytes())
 		e := base64.RawURLEncoding.EncodeToString([]byte{0x01, 0x00, 0x01})
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"keys": []map[string]any{{"kty": "RSA", "kid": "kid-1", "n": n, "e": e}},

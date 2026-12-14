@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -157,7 +158,7 @@ func TestMemoryPluginNotFound(t *testing.T) {
 
 	// Try to get non-existent task
 	_, err = taskStorage.Get(ctx, "non-existent")
-	if err != persistence.ErrNotFound {
+	if !errors.Is(err, persistence.ErrNotFound) {
 		t.Errorf("Expected ErrNotFound, got %v", err)
 	}
 }

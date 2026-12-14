@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -40,7 +41,7 @@ func startProducerStreamServer(
 	grpcSrv := grpc.NewServer()
 	producerpb.RegisterProducerStreamServer(grpcSrv, server)
 	go func() {
-		if err := grpcSrv.Serve(lis); err != nil && err != grpc.ErrServerStopped {
+		if err := grpcSrv.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			logger.Error("producer gRPC server stopped", "err", err)
 		}
 	}()

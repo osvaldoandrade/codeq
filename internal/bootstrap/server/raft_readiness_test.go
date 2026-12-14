@@ -40,12 +40,12 @@ func TestRaftReadinessRequiresRealQuorumWhileHTTPRemainsLive(t *testing.T) {
 		}
 	}
 	wait.Until(t, 5*time.Second, "the leader without quorum to report not ready", func() bool {
-		response, err = http.Get(leader.server.URL + "/readyz/raft")
+		probe, err := http.Get(leader.server.URL + "/readyz/raft")
 		if err != nil {
 			t.Fatal(err)
 		}
-		response.Body.Close()
-		return response.StatusCode == http.StatusServiceUnavailable
+		_ = probe.Body.Close()
+		return probe.StatusCode == http.StatusServiceUnavailable
 	})
 	for _, n := range nodes {
 		response, err = http.Get(n.server.URL + "/readyz/raft")

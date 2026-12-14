@@ -108,7 +108,7 @@ func TestWorkerStream_HelloAndClaim(t *testing.T) {
 	resp.Body.Close()
 
 	// Worker side: open gRPC stream.
-	conn, err := grpc.Dial(streamAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient(streamAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatalf("dial worker gRPC: %v", err)
 	}

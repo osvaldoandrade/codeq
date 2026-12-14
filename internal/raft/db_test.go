@@ -112,7 +112,7 @@ func TestDB_NextSeqMonotonic(t *testing.T) {
 	a := d.NextSeq()
 	b := d.NextSeq()
 	c := d.NextSeq()
-	if !(b == a+1 && c == b+1) {
+	if b != a+1 || c != b+1 {
 		t.Errorf("NextSeq not monotonic: %d %d %d", a, b, c)
 	}
 }
