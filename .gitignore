@@ -35,3 +35,6 @@ coverage/
 build-steps.log
 /codeq
 /server
+
+# Local build output and pinned dev tools (make build, make tools)
+/bin/

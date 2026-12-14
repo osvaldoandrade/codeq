@@ -120,7 +120,7 @@ sec: tools-sec ## Run security scanners (govulncheck + gosec).
 ##@ CI
 
 .PHONY: ci
-ci: vet lint test cover-check sec ## Full PR gate.
+ci: tidy-check vet lint test cover-check sec ## Full PR gate.
 
 ##@ Tooling
 
@@ -170,6 +170,10 @@ $(TOOL_BIN)/go-test-coverage:
 .PHONY: tidy
 tidy: ## go mod tidy.
 	$(GO) mod tidy
+
+.PHONY: tidy-check
+tidy-check: ## Fail when go.mod or go.sum differ from go mod tidy.
+	$(GO) mod tidy -diff
 
 .PHONY: clean
 clean: ## Remove build artifacts and coverage outputs.
