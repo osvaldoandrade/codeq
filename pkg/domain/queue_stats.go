@@ -1,5 +1,6 @@
 package domain
 
+// QueueStats counts the tasks of one command by where they wait.
 type QueueStats struct {
 	Command    Command `json:"command"`
 	Ready      int64   `json:"ready"`
