@@ -13,6 +13,16 @@ import (
 // Execute runs the command tree against os.Args and exits non-zero when a
 // command fails.
 func Execute() {
+	root, ui := newRootCmd()
+	if err := root.Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, ui.err("[ERROR]"), err.Error())
+		os.Exit(1)
+	}
+}
+
+// newRootCmd builds the command tree. Defaults come from the environment,
+// then the saved profile, then flags.
+func newRootCmd() (*cobra.Command, *ui) {
 	baseURL := getenv("CODEQ_BASE_URL", "http://localhost:8080")
 	producerToken := getenv("CODEQ_PRODUCER_TOKEN", "producer-token")
 	workerToken := getenv("CODEQ_WORKER_TOKEN", "")
@@ -112,8 +122,5 @@ func Execute() {
 	root.AddCommand(installCmd(ui))
 	root.AddCommand(migrateCmd(ui))
 
-	if err := root.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, ui.err("[ERROR]"), err.Error())
-		os.Exit(1)
-	}
+	return root, ui
 }
