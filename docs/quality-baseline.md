@@ -1,37 +1,54 @@
 # Quality regression baseline
 
-Measured on 2026-07-20 at `3d91502` with Go 1.26.5. This file is an
-inventory and ratchet starting point, not a claim that the existing debt is
-acceptable. Issue #654 owns incremental coverage growth.
+First measured on 2026-07-20 at `3d91502`; the lint and coverage sections
+were re-measured on 2026-12-14 with Go 1.26.12. This file is an inventory
+and a ratchet, not a claim that the remaining debt is acceptable.
 
 ## Lint
 
-The full golangci-lint v2.12.2 audit reports 1,264 findings:
+Measured on 2026-12-14 with golangci-lint v2.12.2. The July baseline was
+1,264 findings; the inventory is now 302.
 
 | Category | Count | Disposition |
 | --- | ---: | --- |
-| goconst | 503 | refactor debt; fix by touched package |
-| revive | 305 | exported API/comment debt; fix by touched package |
-| gci/gofumpt/misspell | 114 | mechanical fix |
-| gocognit/gocyclo/cyclop/nestif/funlen | 110 | complexity debt; refactor with behavior tests |
-| errorlint/errcheck/nilerr | 70 | correctness debt; fix, never suppress broadly |
-| staticcheck/unused/unparam/ineffassign/unconvert | 65 | correctness/dead-code debt; fix by package |
-| dupl/gocritic/copyloopvar/prealloc/bodyclose/exhaustive/depguard | 37 | mixed correctness/design debt; inspect individually |
-| golangci gosec analyzer | 60 | duplicate security surface; canonical disposition is the standalone Gosec inventory below |
+| revive (missing doc comments) | 133 | internal exported identifiers; document by touched package |
+| goconst | 77 | repeated literals in production code; fix by touched package |
+| gocognit/gocyclo/cyclop/nestif/funlen | 85 | complexity debt; refactor with behavior tests |
+| dupl | 7 | inspect individually |
+| everything else | 0 | enforced on every line by `make lint-zero` |
 
-The required lint job evaluates only issues introduced after the PR base SHA.
-The complete audit remains warn-only and visible. This blocks new debt without
-pretending that 1,264 findings disappeared.
+Three gates apply:
 
-The required race suite runs with `-short`; benchmark/profile/load scenarios
-remain isolated in the benchmark workflow so they cannot exhaust ephemeral
-ports or distort functional coverage. The Bloom snapshot now uses atomic-only
-reads, closing the race exposed by the promoted gate.
+- **`make lint-zero`** runs the linters that have no finding anywhere
+  (`ZERO_LINTERS` in the Makefile: bodyclose, errcheck, errorlint,
+  exhaustive, gocritic, govet, ineffassign, intrange, nilerr, perfsprint,
+  staticcheck, unparam, unused and the rest of that list) against all code.
+  A clean category cannot regress. When a category above reaches zero, the
+  same PR adds its linter to `ZERO_LINTERS`.
+- **`make lint`** (required) runs `lint-zero` and then rejects any finding
+  introduced after the PR base, for every enabled linter.
+- **`make lint-audit`** (warn-only) prints the whole inventory.
+
+69 of the 302 findings sit in files that were moved verbatim by the package
+restructuring (the CLI, the split task repository, the config loader).
+`.golangci.yml` excludes exactly those files from the complexity, duplication
+and documentation linters so the moves did not fail the delta gate; each path
+is deleted from the exclusion when its package is clean.
+
+Policy decisions recorded here because they change the counts: `goconst`,
+`unparam` and `prealloc` do not apply to `_test.go` files, a `switch` with a
+`default` branch counts as exhaustive, and the deprecated `pkg/persistence`
+packages are exempt from `revive`. The `modernize` linter is not enabled
+because it panics on this code base in v2.12.2.
+
+The required race suite runs with `-short`; performance scenarios are behind
+the `bench` build tag and run in the benchmark workflow.
 
 ## Coverage
 
-Measured on 2026-12-14, the gate profile (`make test`) is 71.4% (7,591 of
-10,635 statements). The required total floor is 68%. Per-file floors apply to
+Measured on 2026-12-14, the gate profile (`make test`) is 68.9% (8,000 of
+11,612 statements); the CLI, previously excluded as a `main` package, is now
+counted. The required total floor is 68%. Per-file floors apply to
 the stable layers listed under `override` in `.testcoverage.yml`
 (`internal/core`, `internal/server/http`, the auth packages, the clients and
 the small pure helpers). The lowest packages are `pkg/domain` (21%),

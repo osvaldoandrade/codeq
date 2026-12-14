@@ -32,6 +32,8 @@ type validator struct {
 	cfg validatorConfig
 }
 
+// NewValidatorFromJSON builds the static validator from its JSON
+// configuration: one fixed token and the claims every holder of it gets.
 func NewValidatorFromJSON(raw json.RawMessage) (auth.Validator, error) {
 	raw = json.RawMessage(strings.TrimSpace(string(raw)))
 	if len(raw) == 0 {
@@ -67,6 +69,7 @@ func NewValidatorFromJSON(raw json.RawMessage) (auth.Validator, error) {
 	return &validator{cfg: cfg}, nil
 }
 
+// Validate accepts exactly the configured token and returns its claims.
 func (v *validator) Validate(token string) (*auth.Claims, error) {
 	if strings.TrimSpace(token) != v.cfg.Token {
 		return nil, errors.New("invalid token")

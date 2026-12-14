@@ -166,6 +166,10 @@ linters:
         text: "SA1019:"
         linters:
           - staticcheck
+      # Documenting a package that is about to be deleted is wasted effort.
+      - path: pkg/persistence/
+        linters:
+          - revive
       # Generated protobuf code is exempt.
       - path: \.pb\.go$
         linters:
