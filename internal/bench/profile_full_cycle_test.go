@@ -1,3 +1,5 @@
+//go:build bench
+
 package bench
 
 import (
@@ -28,7 +30,7 @@ import (
 //
 // Run with:
 //
-//	go test -v -run='^TestProfile_FullCycle' -count=1 -timeout=180s ./internal/bench/...
+//	go test -tags=bench -v -run='^TestProfile_FullCycle' -count=1 -timeout=180s ./internal/bench/...
 //
 // Skip with -short.
 func TestProfile_FullCycle(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -88,6 +89,8 @@ func bootClusterNode(t *testing.T, selfID string, allNodes []config.ClusterNodeS
 	SetupMappings(app)
 
 	srv := httptest.NewServer(app.Engine)
+	// NewApplication returns before the cluster gRPC server accepts.
+	wait.Listening(t, selfGRPC)
 	t.Cleanup(func() {
 		srv.Close()
 		if app.TracingShutdown != nil {
@@ -115,10 +118,6 @@ func TestClusterRouting_TwoNodeRoundtrip(t *testing.T) {
 	}
 	a := bootClusterNode(t, "node-a", nodes, t.TempDir())
 	_ = bootClusterNode(t, "node-b", nodes, t.TempDir())
-
-	// Give gRPC servers a beat to bind (NewApplication returns before
-	// Serve has accepted, in practice). Less than 1s typically.
-	time.Sleep(150 * time.Millisecond)
 
 	// Create N tasks via node A's REST API.
 	const N = 50
@@ -218,7 +217,6 @@ func TestClusterGetResult_AnyNode(t *testing.T) {
 	}
 	a := bootClusterNode(t, "node-a", nodes, t.TempDir())
 	b := bootClusterNode(t, "node-b", nodes, t.TempDir())
-	time.Sleep(150 * time.Millisecond)
 
 	// Submit ~30 tasks so we're statistically guaranteed some land on
 	// each node (256-vnode ring + uuid IDs).

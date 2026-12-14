@@ -125,7 +125,7 @@ come from.
 | [`producer_stream_saturation_test.go`](../internal/bench/producer_stream_saturation_test.go) | `TestSaturation_ProducerStreamPath` | Producer concurrency sweep |
 | [`worker_stream_vs_rest_bench_test.go`](../internal/bench/worker_stream_vs_rest_bench_test.go) | `TestThroughput_StreamPath` / `_RESTPath` | Side-by-side worker stream vs REST |
 | [`cluster_throughput_test.go`](../internal/bench/cluster_throughput_test.go) | `TestClusterThroughput_StairStep` / `_VsSingleNode` | Multi-node consistent-hash cluster |
-| [`http_bench_test.go`](../internal/bench/http_bench_test.go) | `BenchmarkHTTP_CreateClaimComplete` | In-process HTTP cycle on Pebble (`go test -bench`) |
+| [`http_bench_test.go`](../internal/bench/http_bench_test.go) | `BenchmarkHTTP_CreateClaimComplete` | In-process HTTP cycle on Pebble (`go test -tags=bench -bench`) |
 
 ### Tuning env vars
 
@@ -146,7 +146,7 @@ to reproduce the numbers in
 
 ```bash
 PHASE8_SHARDS=4 PHASE6_BATCH=32 PHASE6_PROD_BATCH=8 \
-  go test -v -run='^TestProfile_FullCycle$' -count=1 -timeout=180s ./internal/bench/...
+  go test -tags=bench -v -run='^TestProfile_FullCycle$' -count=1 -timeout=180s ./internal/bench/...
 ```
 
 This is the harness cited in
@@ -165,20 +165,20 @@ Worker saturation sweep (1 → 512 concurrency, batched):
 
 ```bash
 PHASE6_BATCH=32 \
-  go test -v -run='^TestSaturation_StreamPath$' -count=1 -timeout=300s ./internal/bench/...
+  go test -tags=bench -v -run='^TestSaturation_StreamPath$' -count=1 -timeout=300s ./internal/bench/...
 ```
 
 Producer-only batched stream:
 
 ```bash
 PHASE8_SHARDS=4 PHASE6_PROD_BATCH=8 \
-  go test -v -run='^TestProducerThroughput_StreamBatchPath$' -count=1 -timeout=120s ./internal/bench/...
+  go test -tags=bench -v -run='^TestProducerThroughput_StreamBatchPath$' -count=1 -timeout=120s ./internal/bench/...
 ```
 
 In-process HTTP cycle on Pebble:
 
 ```bash
-go test ./internal/bench -bench BenchmarkHTTP_CreateClaimComplete -benchtime=30s
+go test -tags=bench ./internal/bench -bench BenchmarkHTTP_CreateClaimComplete -benchtime=30s
 ```
 
 > **Note**: most `Test*` benchmarks skip under `-short`. Always omit

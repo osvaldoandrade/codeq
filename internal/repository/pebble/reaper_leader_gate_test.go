@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -85,15 +86,10 @@ func TestReaper_LeaderGate_RunsTickWhenLeader(t *testing.T) {
 	})
 	go r.Start(subCtx)
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	wait.Until(t, 2*time.Second, "the leader's reaper to move the task to the DLQ", func() bool {
 		got, err := repo.Get(context.Background(), id)
-		if err == nil && got.LastKnownLocation == domain.LocationDLQ {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatal("reaper with leader=true never moved task to DLQ")
+		return err == nil && got.LastKnownLocation == domain.LocationDLQ
+	})
 }
 
 // TestReaper_NilGate_RunsAlways: backward-compat path. LeaderGate=nil
@@ -114,13 +110,8 @@ func TestReaper_NilGate_RunsAlways(t *testing.T) {
 	})
 	go r.Start(subCtx)
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	wait.Until(t, 2*time.Second, "the ungated reaper to move the task to the DLQ", func() bool {
 		got, err := repo.Get(context.Background(), id)
-		if err == nil && got.LastKnownLocation == domain.LocationDLQ {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatal("reaper with nil gate never moved task to DLQ")
+		return err == nil && got.LastKnownLocation == domain.LocationDLQ
+	})
 }

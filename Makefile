@@ -12,6 +12,9 @@ COVER_HTML     := coverage.html
 BIN_DIR        := bin
 LDFLAGS        ?= -s -w
 BUILD_TAGS     ?=
+# Performance scenarios (internal/bench and the raft bench/profile tests) are
+# behind this tag so a plain `go test ./...` never runs them.
+BENCH_TAG      := bench
 BASE_REV       ?= origin/main
 
 GOLANGCI_LINT_VERSION    := v2.12.2
@@ -65,8 +68,8 @@ fmt: tools-lint ## Format code (gofumpt + gci + goimports); generated files are 
 	@golangci-lint fmt $(PKGS)
 
 .PHONY: vet
-vet: ## Run go vet.
-	$(GO) vet $(PKGS)
+vet: ## Run go vet, including the tagged performance scenarios.
+	$(GO) vet -tags=$(BENCH_TAG) $(PKGS)
 
 .PHONY: lint lint-audit
 lint: tools-lint ## Reject lint findings introduced after BASE_REV.
@@ -82,9 +85,13 @@ test: ## Run unit tests with race detector.
 	$(GO) test -short -race -shuffle=on -count=1 -timeout=15m \
 		-coverprofile=$(COVER_PROFILE) -covermode=atomic $(PKGS)
 
-.PHONY: test-short tenant-fuzz tenant-mutation
+.PHONY: test-short fuzz tenant-fuzz tenant-mutation
 test-short: ## Run short unit tests (no race, faster local loop).
 	$(GO) test -short -count=1 -timeout=5m $(PKGS)
+
+fuzz: tenant-fuzz ## Run every fuzz target for a short, fixed time.
+	$(GO) test ./internal/leaderforward -run '^$$' -fuzz '^FuzzForwardTarget$$' -fuzztime=10s
+	$(GO) test ./internal/application/schedules -run '^$$' -fuzz '^FuzzParseCron$$' -fuzztime=10s
 
 tenant-fuzz: ## Fuzz canonical and legacy tenant claim resolution.
 	$(GO) test ./internal/authclaims -run '^$$' -fuzz '^FuzzResolveTenantID$$' -fuzztime=10s
@@ -93,8 +100,9 @@ tenant-mutation: ## Mutation-test the tenant claim security boundary.
 	$(GO) run github.com/go-gremlins/gremlins/cmd/gremlins@v0.6.0 unleash ./internal/authclaims --workers=2 --threshold-efficacy=80 --threshold-mcover=80
 
 .PHONY: test-integration
-test-integration: ## Run integration tests (-tags=integration).
-	$(GO) test -tags=integration -race -count=1 -timeout=20m $(PKGS)
+test-integration: ## Run only the end-to-end packages (real HTTP, gRPC, Pebble and Raft).
+	$(GO) test -race -count=1 -timeout=20m \
+		./internal/bootstrap/server/... ./pkg/producerclient/... ./pkg/workerclient/...
 
 .PHONY: cover cover-check
 cover: test cover-check ## Run tests and enforce coverage thresholds.
@@ -109,7 +117,7 @@ cover-html: test ## Open the coverage report in a browser.
 
 .PHONY: bench
 bench: ## Run benchmarks.
-	$(GO) test -run=^$$ -bench=. -benchmem -timeout=30m $(PKGS)
+	$(GO) test -tags=$(BENCH_TAG) -run=^$$ -bench=. -benchmem -timeout=30m $(PKGS)
 
 ##@ Protobuf
 

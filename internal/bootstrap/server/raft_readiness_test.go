@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
 func TestRaftReadinessRequiresRealQuorumWhileHTTPRemainsLive(t *testing.T) {
@@ -37,21 +39,14 @@ func TestRaftReadinessRequiresRealQuorumWhileHTTPRemainsLive(t *testing.T) {
 			}
 		}
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	wait.Until(t, 5*time.Second, "the leader without quorum to report not ready", func() bool {
 		response, err = http.Get(leader.server.URL + "/readyz/raft")
 		if err != nil {
 			t.Fatal(err)
 		}
 		response.Body.Close()
-		if response.StatusCode == http.StatusServiceUnavailable {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("leader without quorum remained ready")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return response.StatusCode == http.StatusServiceUnavailable
+	})
 	for _, n := range nodes {
 		response, err = http.Get(n.server.URL + "/readyz/raft")
 		if err != nil {

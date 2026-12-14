@@ -58,7 +58,7 @@ for range 1000 {
 
 ### Measurement Strategy
 ```bash
-go test -bench=BenchmarkMapAllocation -benchmem ./internal/bench
+go test -tags=bench -bench=BenchmarkMapAllocation -benchmem ./internal/bench
 # Compare: allocs/op and total memory allocated
 ```
 

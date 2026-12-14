@@ -60,17 +60,17 @@ BenchmarkHTTP_CreateClaimComplete-4        1226   2886357 ns/op   1961360 B/op  
 
 ### Quick run (default)
 ```bash
-go test -bench=. -benchmem ./internal/bench
+go test -tags=bench -bench=. -benchmem ./internal/bench
 ```
 
 ### Production-like (10s iterations, 3 runs for stability)
 ```bash
-go test -bench=. -benchmem -benchtime=10s -count=3 ./internal/bench
+go test -tags=bench -bench=. -benchmem -benchtime=10s -count=3 ./internal/bench
 ```
 
 ### With CPU profiling
 ```bash
-go test -bench=. -benchmem -cpuprofile=cpu.prof ./internal/bench
+go test -tags=bench -bench=. -benchmem -cpuprofile=cpu.prof ./internal/bench
 go tool pprof cpu.prof
 ```
 

@@ -31,6 +31,7 @@ func validSpec() Spec {
 }
 
 func TestNewNormalizesAndComputesFirstSlot(t *testing.T) {
+	t.Parallel()
 	s, err := New(testTenant, "nightly-sync", validSpec(), fakeParser, testNow)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -50,6 +51,7 @@ func TestNewNormalizesAndComputesFirstSlot(t *testing.T) {
 }
 
 func TestNewRejectsInvalidSpecs(t *testing.T) {
+	t.Parallel()
 	mutate := func(f func(*Spec)) Spec { s := validSpec(); f(&s); return s }
 	for _, tc := range []struct {
 		name, tenant, schedule string
@@ -78,6 +80,7 @@ func TestNewRejectsInvalidSpecs(t *testing.T) {
 }
 
 func TestSameSpecAndTiming(t *testing.T) {
+	t.Parallel()
 	a, _ := New(testTenant, "x", validSpec(), fakeParser, testNow)
 	b, _ := New(testTenant, "x", validSpec(), fakeParser, testNow.Add(time.Hour))
 	if !SameSpec(a.Spec, b.Spec) {
@@ -100,6 +103,7 @@ func TestSameSpecAndTiming(t *testing.T) {
 // Slot keys are distinct per schedule and slot, start with NUL so no client
 // or binding idempotency key can equal them, and ignore the slot's zone.
 func TestSlotKey(t *testing.T) {
+	t.Parallel()
 	slot := time.Date(2026, 10, 8, 10, 8, 0, 0, time.UTC)
 	k := SlotKey("tenant-a.x", slot)
 	if !strings.HasPrefix(k, "\x00") {

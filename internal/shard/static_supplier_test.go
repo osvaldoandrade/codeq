@@ -6,6 +6,7 @@ import (
 )
 
 func TestNewDefaultShardSupplier(t *testing.T) {
+	t.Parallel()
 	s := NewDefaultShardSupplier()
 	ctx := context.Background()
 
@@ -27,6 +28,7 @@ func TestNewDefaultShardSupplier(t *testing.T) {
 }
 
 func TestStaticShardSupplier_DefaultShardFallback(t *testing.T) {
+	t.Parallel()
 	s, err := NewStaticShardSupplier(StaticConfig{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -43,6 +45,7 @@ func TestStaticShardSupplier_DefaultShardFallback(t *testing.T) {
 }
 
 func TestStaticShardSupplier_CommandMapping(t *testing.T) {
+	t.Parallel()
 	s, err := NewStaticShardSupplier(StaticConfig{
 		DefaultShard: "primary",
 		CommandMappings: map[string]string{
@@ -80,6 +83,7 @@ func TestStaticShardSupplier_CommandMapping(t *testing.T) {
 }
 
 func TestStaticShardSupplier_CaseInsensitiveCommand(t *testing.T) {
+	t.Parallel()
 	s, err := NewStaticShardSupplier(StaticConfig{
 		DefaultShard: "primary",
 		CommandMappings: map[string]string{
@@ -101,6 +105,7 @@ func TestStaticShardSupplier_CaseInsensitiveCommand(t *testing.T) {
 }
 
 func TestStaticShardSupplier_TenantOverride(t *testing.T) {
+	t.Parallel()
 	s, err := NewStaticShardSupplier(StaticConfig{
 		DefaultShard: "primary",
 		CommandMappings: map[string]string{
@@ -135,6 +140,7 @@ func TestStaticShardSupplier_TenantOverride(t *testing.T) {
 }
 
 func TestStaticShardSupplier_QueueShards_MultiShard(t *testing.T) {
+	t.Parallel()
 	s, err := NewStaticShardSupplier(StaticConfig{
 		DefaultShard: "primary",
 		CommandMappings: map[string]string{
@@ -163,6 +169,7 @@ func TestStaticShardSupplier_QueueShards_MultiShard(t *testing.T) {
 }
 
 func TestStaticShardSupplier_QueueShards_SingleShard(t *testing.T) {
+	t.Parallel()
 	s, err := NewStaticShardSupplier(StaticConfig{
 		DefaultShard: "primary",
 	})
@@ -182,6 +189,7 @@ func TestStaticShardSupplier_QueueShards_SingleShard(t *testing.T) {
 }
 
 func TestStaticShardSupplier_Validate(t *testing.T) {
+	t.Parallel()
 	s, err := NewStaticShardSupplier(StaticConfig{
 		DefaultShard: "primary",
 		CommandMappings: map[string]string{
@@ -234,6 +242,7 @@ func TestStaticShardSupplier_Validate(t *testing.T) {
 }
 
 func TestStaticShardSupplier_TwoOrMoreShards(t *testing.T) {
+	t.Parallel()
 	// Validates the acceptance criterion: Support for 2+ shards validated
 	s, err := NewStaticShardSupplier(StaticConfig{
 		DefaultShard: "shard-a",

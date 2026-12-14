@@ -1,3 +1,5 @@
+//go:build bench
+
 package bench
 
 import (
@@ -14,7 +16,7 @@ import (
 // TestSaturation_ProducerStreamPath sweeps producer Concurrency to find
 // the per-process create throughput ceiling.
 //
-//	go test -run='^TestSaturation_ProducerStreamPath' -count=1 -timeout=300s ./internal/bench/...
+//	go test -tags=bench -run='^TestSaturation_ProducerStreamPath' -count=1 -timeout=300s ./internal/bench/...
 func TestSaturation_ProducerStreamPath(t *testing.T) {
 	if testing.Short() {
 		t.Skip("saturation test is long; run without -short")

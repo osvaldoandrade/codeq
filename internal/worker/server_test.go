@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/osvaldoandrade/codeq/internal/bootstrap/server"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -89,9 +90,8 @@ func TestWorkerStream_HelloAndClaim(t *testing.T) {
 	httpSrv := httptest.NewServer(a.Engine)
 	defer httpSrv.Close()
 
-	// Allow the gRPC server a beat to bind. NewApplication returns before
-	// Serve has accepted, in practice.
-	time.Sleep(150 * time.Millisecond)
+	// NewApplication returns before the gRPC server accepts.
+	wait.Listening(t, streamAddr)
 
 	// Producer side: classic HTTP path, doesn't change.
 	body := `{"command":"GENERATE_MASTER","payload":{"k":"v"},"priority":5}`
