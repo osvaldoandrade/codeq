@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"math/rand"
 	"net/http"
@@ -283,5 +282,5 @@ func TestReproDelayedResultFailures(t *testing.T) {
 	}
 
 	// Allow the slog "DEFAULT" stderr to flush.
-	_ = fmt.Sprintf("")
+	_ = ""
 }

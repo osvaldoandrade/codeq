@@ -41,6 +41,9 @@ linters:
     - whitespace
 
   settings:
+    exhaustive:
+      # A switch with a default branch has decided what every other value does.
+      default-signifies-exhaustive: true
     cyclop:
       max-complexity: 10
       package-average: 6.0
@@ -117,6 +120,7 @@ linters:
       - path: _test\.go
         linters:
           - goconst
+          - unparam
           - funlen
           - gocognit
           - gocyclo
@@ -132,27 +136,31 @@ linters:
       # arrives as "new" lines and brings its existing findings with it. The
       # paths below hold only such code; the debt is paid package by package
       # (docs/quality-baseline.md) and each path is deleted here when its
-      # package is clean. Never add a path for newly written code.
+      # package is clean. Never add a path for newly written code. Only
+      # complexity, duplication and documentation findings are deferred:
+      # the correctness linters are clean everywhere and stay enforced.
       - path: internal/cli/(auth|client|config|init|install|prompt|queue|root|task|ui|util|worker)\.go
         linters: &moved-code-debt
           - cyclop
           - dupl
-          - errorlint
           - funlen
           - gocognit
           - goconst
-          - gocritic
           - gocyclo
           - nestif
-          - nilerr
           - revive
-          - unparam
       - path: internal/storage/adapter/pebble/task_(claim|delayed|enqueue|introspection|lease|recovery|repository)\.go
         linters: *moved-code-debt
       # The config loader was one 400-line function; it is now one function
       # per subsystem, each still a flat run of environment reads.
       - path: pkg/config/config\.go
         linters: *moved-code-debt
+      # The deprecated persistence plugin necessarily imports its own
+      # deprecated packages until it is removed (epic #647).
+      - path: pkg/persistence/
+        text: "SA1019:"
+        linters:
+          - staticcheck
       # Generated protobuf code is exempt.
       - path: \.pb\.go$
         linters:

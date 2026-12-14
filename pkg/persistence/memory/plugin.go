@@ -415,7 +415,7 @@ func (s *subscriptionStorage) GetByWorker(ctx context.Context, workerID string) 
 	// This is a simplified implementation for the in-memory plugin
 	// In a real system, subscriptions would track which worker created them
 	// For now, return all subscriptions (acceptable for testing scenarios)
-	var result []*domain.Subscription
+	result := make([]*domain.Subscription, 0, len(s.plugin.subscriptions))
 	for _, sub := range s.plugin.subscriptions {
 		subCopy := *sub
 		result = append(result, &subCopy)

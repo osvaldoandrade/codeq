@@ -121,7 +121,6 @@ func TestClusterRouting_TwoNodeRoundtrip(t *testing.T) {
 
 	// Create N tasks via node A's REST API.
 	const N = 50
-	createdIDs := make([]string, 0, N)
 	for i := 0; i < N; i++ {
 		body := fmt.Sprintf(`{"command":"GENERATE_MASTER","payload":{"i":%d},"priority":5}`, i)
 		req, _ := http.NewRequest(http.MethodPost, a.URL+"/v1/codeq/tasks", strings.NewReader(body))
@@ -144,7 +143,6 @@ func TestClusterRouting_TwoNodeRoundtrip(t *testing.T) {
 		if ack.ID == "" {
 			t.Fatalf("create response missing id")
 		}
-		createdIDs = append(createdIDs, ack.ID)
 	}
 
 	// Claim every task back through node A. Scatter-gather should surface

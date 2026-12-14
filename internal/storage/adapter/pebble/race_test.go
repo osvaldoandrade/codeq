@@ -35,9 +35,8 @@ func TestConcurrentClaimNeverDoubleAssigns(t *testing.T) {
 	// a "due now" score. Concurrent claims then race on the same
 	// delayed range during moveDueDelayedForTenant.
 	const N = 200
-	ids := make([]string, 0, N)
 	for range N {
-		enq, err := repo.Enqueue(ctx, cmd, `{}`, 0, "", 3, "", "", "", time.Time{}, "")
+		_, err := repo.Enqueue(ctx, cmd, `{}`, 0, "", 3, "", "", "", time.Time{}, "")
 		if err != nil {
 			t.Fatalf("enqueue: %v", err)
 		}
@@ -48,7 +47,6 @@ func TestConcurrentClaimNeverDoubleAssigns(t *testing.T) {
 		if _, _, err := repo.Nack(ctx, got.ID, "seed", 0, 5, "reset"); err != nil {
 			t.Fatalf("seed nack: %v", err)
 		}
-		ids = append(ids, enq.ID)
 	}
 
 	// Sleep just past the 0-delay so the delayed bucket entries are

@@ -2,6 +2,7 @@ package raft
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 
@@ -67,7 +68,7 @@ func TestFSM_Apply_DeleteRemovesKey(t *testing.T) {
 		t.Fatalf("Apply returned %v", res)
 	}
 	_, _, err := db.Get([]byte("codeq/tasks/x"))
-	if err != pebbledb.ErrNotFound {
+	if !errors.Is(err, pebbledb.ErrNotFound) {
 		t.Errorf("post-delete Get: want ErrNotFound, got %v", err)
 	}
 }
@@ -89,7 +90,7 @@ func TestFSM_Apply_MixedSetDelete_Atomic(t *testing.T) {
 	}
 
 	// Old key gone.
-	if _, _, err := db.Get([]byte("codeq/q/old")); err != pebbledb.ErrNotFound {
+	if _, _, err := db.Get([]byte("codeq/q/old")); !errors.Is(err, pebbledb.ErrNotFound) {
 		t.Errorf("old key: want ErrNotFound, got %v", err)
 	}
 	// New key + task body present.
@@ -112,7 +113,7 @@ func TestFSM_Apply_NonLogCommandIsNoop(t *testing.T) {
 	if res := f.Apply(&hraft.Log{Type: hraft.LogNoop, Data: repr}); res != nil {
 		t.Errorf("LogNoop Apply: want nil, got %v", res)
 	}
-	if _, _, err := db.Get([]byte("codeq/tasks/never")); err != pebbledb.ErrNotFound {
+	if _, _, err := db.Get([]byte("codeq/tasks/never")); !errors.Is(err, pebbledb.ErrNotFound) {
 		t.Errorf("LogNoop should not have applied; got err=%v", err)
 	}
 }

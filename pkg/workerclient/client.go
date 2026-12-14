@@ -277,7 +277,7 @@ func (s *session) readLoop(ctx context.Context) error {
 		ev, err := s.stream.Recv()
 		if err != nil {
 			if errors.Is(err, io.EOF) || ctx.Err() != nil {
-				return nil
+				return nil //nolint:nilerr // a closed stream or a canceled context ends the loop normally
 			}
 			return fmt.Errorf("workerclient: stream recv: %w", err)
 		}

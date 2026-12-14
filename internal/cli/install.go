@@ -344,7 +344,7 @@ func writeDockerInstallBundle(opts installOptions, profile installProfile, outDi
 
 func writeHelmInstallBundle(opts installOptions, profile installProfile, outDir string) (installBundle, error) {
 	valuesPath := filepath.Join(outDir, "values.yaml")
-	values, warnings := renderHelmInstallValues(opts, profile)
+	values := renderHelmInstallValues(opts, profile)
 	if err := os.WriteFile(valuesPath, []byte(values), 0o600); err != nil {
 		return installBundle{}, err
 	}
@@ -357,7 +357,6 @@ func writeHelmInstallBundle(opts installOptions, profile installProfile, outDir 
 			"--create-namespace",
 			"-f", valuesPath,
 		},
-		Warnings: warnings,
 	}, nil
 }
 
@@ -469,8 +468,7 @@ func renderDockerInstallEnv(opts installOptions, profile installProfile) string 
 	return strings.Join(lines, "\n") + "\n"
 }
 
-func renderHelmInstallValues(opts installOptions, profile installProfile) (string, []string) {
-	var warnings []string
+func renderHelmInstallValues(opts installOptions, profile installProfile) string {
 	imageRepo, imageTag := splitImageRef(opts.Image)
 
 	envMode := "prod"
@@ -559,7 +557,7 @@ persistence:
 		profile.Name != "dev", profile.MinReplicas, profile.MaxReplicas, profile.TargetCPU,
 		profile.CPURequest, profile.MemoryRequest, profile.CPULimit, profile.MemoryLimit,
 		profile.ArtifactsEnabled, emptyOr(profile.ArtifactsSize, "1Gi"),
-		ingressBlock, extraEnv), warnings
+		ingressBlock, extraEnv)
 }
 
 func validateExecutableInstall(opts installOptions, profile installProfile) error {

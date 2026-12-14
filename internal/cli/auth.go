@@ -164,7 +164,7 @@ func authCmd(profileName *string, iamBaseURL *string, iamAPIKey *string, ui *ui)
 
 			loginCfg := prof.Auth.Login
 			if loginCfg.URLTemplate == "" {
-				loginCfg = defaultLoginConfig(prof.IAMBaseURL, prof.IAMAPIKey)
+				loginCfg = defaultLoginConfig(prof.IAMBaseURL)
 			}
 			if strings.TrimSpace(loginURL) != "" {
 				loginCfg.URLTemplate = loginURL
@@ -204,7 +204,7 @@ func authCmd(profileName *string, iamBaseURL *string, iamAPIKey *string, ui *ui)
 
 			exchangeCfg := prof.Auth.Exchange
 			if exchangeCfg.URLTemplate == "" {
-				exchangeCfg = defaultExchangeConfig(prof.IAMBaseURL, prof.IAMAPIKey)
+				exchangeCfg = defaultExchangeConfig(prof.IAMBaseURL)
 			}
 			if strings.TrimSpace(exchangeURL) != "" {
 				exchangeCfg.URLTemplate = exchangeURL
@@ -305,11 +305,11 @@ func authCmd(profileName *string, iamBaseURL *string, iamAPIKey *string, ui *ui)
 			prof := cfg.Profiles[active]
 			loginCfg := prof.Auth.Login
 			if loginCfg.URLTemplate == "" {
-				loginCfg = defaultLoginConfig(prof.IAMBaseURL, prof.IAMAPIKey)
+				loginCfg = defaultLoginConfig(prof.IAMBaseURL)
 			}
 			exchangeCfg := prof.Auth.Exchange
 			if exchangeCfg.URLTemplate == "" {
-				exchangeCfg = defaultExchangeConfig(prof.IAMBaseURL, prof.IAMAPIKey)
+				exchangeCfg = defaultExchangeConfig(prof.IAMBaseURL)
 			}
 
 			fmt.Printf("%s Profile: %s\n", ui.title("codeq"), active)
@@ -368,7 +368,7 @@ func authCmd(profileName *string, iamBaseURL *string, iamAPIKey *string, ui *ui)
 	return auth
 }
 
-func defaultLoginConfig(iamBaseURL, apiKey string) loginConfig {
+func defaultLoginConfig(iamBaseURL string) loginConfig {
 	base := strings.TrimRight(iamBaseURL, "/")
 	if base == "" {
 		base = defaultIAMBaseURL
@@ -383,7 +383,7 @@ func defaultLoginConfig(iamBaseURL, apiKey string) loginConfig {
 	}
 }
 
-func defaultExchangeConfig(iamBaseURL, apiKey string) exchangeConfig {
+func defaultExchangeConfig(iamBaseURL string) exchangeConfig {
 	base := strings.TrimRight(iamBaseURL, "/")
 	if base == "" {
 		base = defaultIAMBaseURL
@@ -400,7 +400,7 @@ func defaultExchangeConfig(iamBaseURL, apiKey string) exchangeConfig {
 
 func iamLoginGeneric(cfg loginConfig, iamBaseURL, apiKey, email, password string) (string, error) {
 	if strings.TrimSpace(cfg.URLTemplate) == "" {
-		cfg = defaultLoginConfig(iamBaseURL, apiKey)
+		cfg = defaultLoginConfig(iamBaseURL)
 	}
 	if cfg.Method == "" {
 		cfg.Method = "POST"
@@ -457,7 +457,7 @@ func iamLoginGeneric(cfg loginConfig, iamBaseURL, apiKey, email, password string
 
 func iamExchange(cfg exchangeConfig, iamBaseURL, apiKey, idToken string) (string, error) {
 	if strings.TrimSpace(cfg.URLTemplate) == "" {
-		cfg = defaultExchangeConfig(iamBaseURL, apiKey)
+		cfg = defaultExchangeConfig(iamBaseURL)
 	}
 	if cfg.Method == "" {
 		cfg.Method = "POST"

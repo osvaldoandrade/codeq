@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -254,8 +255,7 @@ func pickContiguousFreePorts(t *testing.T, n int) int {
 		}
 		_, portStr, _ := net.SplitHostPort(l.Addr().String())
 		_ = l.Close()
-		var base int
-		fmt.Sscanf(portStr, "%d", &base)
+		base, _ := strconv.Atoi(portStr)
 		if base < startRange || base > endRange-n {
 			// Re-roll into the high range
 			base = startRange + (base % (endRange - startRange))

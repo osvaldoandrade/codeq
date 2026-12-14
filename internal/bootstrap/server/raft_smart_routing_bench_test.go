@@ -269,6 +269,7 @@ func newSmartClient(timeout time.Duration) *http.Client {
 }
 
 func smartPost(t *testing.T, client *http.Client, url, body string, timeout time.Duration) string {
+	t.Helper()
 	deadline := time.Now()
 	if timeout > 0 {
 		deadline = deadline.Add(timeout)

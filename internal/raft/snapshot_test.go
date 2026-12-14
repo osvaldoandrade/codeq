@@ -2,6 +2,7 @@ package raft
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
 	pebbledb "github.com/cockroachdb/pebble"
@@ -68,7 +69,7 @@ func TestSnapshot_RoundTrip(t *testing.T) {
 	}
 	// Non-prefix key from the source must NOT have leaked into dst.
 	_, _, err := dst.Get([]byte("raft/log/bogus"))
-	if err != pebbledb.ErrNotFound {
+	if !errors.Is(err, pebbledb.ErrNotFound) {
 		t.Errorf("non-prefix key should not appear in restored db (got err=%v)", err)
 	}
 }
@@ -92,7 +93,7 @@ func TestSnapshot_RestoreWipesExistingState(t *testing.T) {
 	}
 	for _, key := range []string{"codeq/tasks/stale-1", "codeq/tasks/stale-2"} {
 		_, _, err := dst.Get([]byte(key))
-		if err != pebbledb.ErrNotFound {
+		if !errors.Is(err, pebbledb.ErrNotFound) {
 			t.Errorf("stale key %s should be wiped (err=%v)", key, err)
 		}
 	}
@@ -123,7 +124,7 @@ func TestSnapshot_EmptySource(t *testing.T) {
 		t.Fatalf("readSnapshot: %v", err)
 	}
 	_, _, err := dst.Get([]byte("codeq/tasks/should-be-wiped"))
-	if err != pebbledb.ErrNotFound {
+	if !errors.Is(err, pebbledb.ErrNotFound) {
 		t.Errorf("dst should be empty after restoring an empty snapshot (err=%v)", err)
 	}
 }

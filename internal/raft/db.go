@@ -328,7 +328,7 @@ func openInternal(ctx context.Context, cfg Config, pdb *pebbledb.DB, ownPebble b
 	go d.forwardLeaderChanges()
 	go d.applyLoop()
 	if err := d.recoverSeq(); err != nil {
-		_ = d.shutdownRaftOnly()
+		d.shutdownRaftOnly()
 		return nil, fmt.Errorf("recover seq: %w", err)
 	}
 
@@ -339,7 +339,7 @@ func openInternal(ctx context.Context, cfg Config, pdb *pebbledb.DB, ownPebble b
 // shutdownRaftOnly stops raft+transport without closing pebble. Used
 // when openInternal needs to back out an error before the caller takes
 // ownership of the DB.
-func (d *DB) shutdownRaftOnly() error {
+func (d *DB) shutdownRaftOnly() {
 	select {
 	case <-d.stopCh:
 	default:
@@ -351,7 +351,6 @@ func (d *DB) shutdownRaftOnly() error {
 	if closer, ok := d.trans.(interface{ Close() error }); ok {
 		_ = closer.Close()
 	}
-	return nil
 }
 
 // forwardLeaderChanges relays raft's LeaderCh to our buffered chan so

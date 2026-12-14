@@ -106,10 +106,16 @@ func TestDedupeLifecycle(t *testing.T) {
 		repo      func(*testing.T) dedupeRepo
 		claimMany bool
 	}{
-		{"single/claim", func(t *testing.T) dedupeRepo { return NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5) }, false},
-		{"single/claim-many", func(t *testing.T) dedupeRepo { return NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5) }, true},
-		{"sharded/claim", func(t *testing.T) dedupeRepo { return newShardedDedupeRepo(t) }, false},
-		{"sharded/claim-many", func(t *testing.T) dedupeRepo { return newShardedDedupeRepo(t) }, true},
+		{"single/claim", func(t *testing.T) dedupeRepo {
+			t.Helper()
+			return NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
+		}, false},
+		{"single/claim-many", func(t *testing.T) dedupeRepo {
+			t.Helper()
+			return NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
+		}, true},
+		{"sharded/claim", func(t *testing.T) dedupeRepo { t.Helper(); return newShardedDedupeRepo(t) }, false},
+		{"sharded/claim-many", func(t *testing.T) dedupeRepo { t.Helper(); return newShardedDedupeRepo(t) }, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -208,9 +214,10 @@ func TestDedupeConcurrentCreatesWriteOneTask(t *testing.T) {
 		repo func(*testing.T) repository.TaskRepository
 	}{
 		{"single", func(t *testing.T) repository.TaskRepository {
+			t.Helper()
 			return NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
 		}},
-		{"sharded", func(t *testing.T) repository.TaskRepository { return newShardedDedupeRepo(t) }},
+		{"sharded", func(t *testing.T) repository.TaskRepository { t.Helper(); return newShardedDedupeRepo(t) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := tc.repo(t)

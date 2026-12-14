@@ -35,6 +35,7 @@ const (
 )
 
 func newPebbleAppForProducer(tb testing.TB, streamAddr string) *httptest.Server {
+	tb.Helper()
 	return newPebbleAppForProducerWithWorker(tb, streamAddr, "")
 }
 

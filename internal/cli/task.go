@@ -92,7 +92,7 @@ func taskCmd(baseURL, producerToken, workerToken *string, admin *bool, ui *ui) *
 			var out taskResp
 			if err := json.Unmarshal(resp, &out); err != nil {
 				fmt.Println(string(resp))
-				return nil
+				return nil //nolint:nilerr // a reply that is not the expected JSON is still shown to the operator
 			}
 			fmt.Printf("%s Task created: %s\n", ui.ok("[OK]"), out.ID)
 			return nil

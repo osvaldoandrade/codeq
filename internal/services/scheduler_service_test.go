@@ -533,7 +533,7 @@ func TestNewSchedulerServiceDefaults(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			now := func() time.Time { return time.Now() }
+			now := time.Now
 			svc := NewSchedulerService(repo, notifier, nil, time.UTC, now, 60, 50, tt.maxAttemptsInput, tt.backoffPolicyInput, tt.backoffBaseInput, tt.backoffMaxInput)
 			if svc == nil {
 				t.Fatal("Expected service to be non-nil")

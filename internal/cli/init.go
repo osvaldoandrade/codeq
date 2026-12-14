@@ -69,10 +69,10 @@ func initCmd(profileName *string, iamBaseURL *string, iamAPIKey *string, ui *ui)
 			prof.IAMBaseURL = strings.TrimSpace(iamURL)
 			prof.IAMAPIKey = strings.TrimSpace(iamKey)
 			if prof.Auth.Login.URLTemplate == "" {
-				prof.Auth.Login = defaultLoginConfig(prof.IAMBaseURL, prof.IAMAPIKey)
+				prof.Auth.Login = defaultLoginConfig(prof.IAMBaseURL)
 			}
 			if prof.Auth.Exchange.URLTemplate == "" {
-				prof.Auth.Exchange = defaultExchangeConfig(prof.IAMBaseURL, prof.IAMAPIKey)
+				prof.Auth.Exchange = defaultExchangeConfig(prof.IAMBaseURL)
 			}
 			if producerToken != "" {
 				prof.ProducerToken = strings.TrimSpace(producerToken)

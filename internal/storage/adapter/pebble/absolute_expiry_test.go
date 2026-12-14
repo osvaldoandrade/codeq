@@ -74,13 +74,13 @@ func (f expiryPolicyReader) Get(ctx context.Context, tenant, name string) (queue
 	return f(ctx, tenant, name)
 }
 
-func absoluteFixture(t testing.TB) (*DB, *TaskRepository, *ResultRepository, *atomic.Int64) {
-	t.Helper()
-	db, err := Open(Options{Path: t.TempDir(), FsyncOnCommit: true})
+func absoluteFixture(tb testing.TB) (*DB, *TaskRepository, *ResultRepository, *atomic.Int64) {
+	tb.Helper()
+	db, err := Open(Options{Path: tb.TempDir(), FsyncOnCommit: true})
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close() })
+	tb.Cleanup(func() { _ = db.Close() })
 	clock := &atomic.Int64{}
 	clock.Store(time.Now().UTC().UnixNano())
 	db.expiryNow = func() time.Time { return time.Unix(0, clock.Load()).UTC() }

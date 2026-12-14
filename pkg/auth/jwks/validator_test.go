@@ -20,7 +20,7 @@ func TestJWKSValidator(t *testing.T) {
 	}
 
 	jwksServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := base64.RawURLEncoding.EncodeToString(privKey.PublicKey.N.Bytes())
+		n := base64.RawURLEncoding.EncodeToString(privKey.N.Bytes())
 		e := base64.RawURLEncoding.EncodeToString([]byte{0x01, 0x00, 0x01})
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"keys": []map[string]any{
@@ -90,7 +90,7 @@ func TestJWKSValidatorInvalidIssuer(t *testing.T) {
 	}
 
 	jwksServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := base64.RawURLEncoding.EncodeToString(privKey.PublicKey.N.Bytes())
+		n := base64.RawURLEncoding.EncodeToString(privKey.N.Bytes())
 		e := base64.RawURLEncoding.EncodeToString([]byte{0x01, 0x00, 0x01})
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"keys": []map[string]any{
@@ -138,7 +138,7 @@ func TestJWKSValidatorInvalidAudience(t *testing.T) {
 	}
 
 	jwksServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := base64.RawURLEncoding.EncodeToString(privKey.PublicKey.N.Bytes())
+		n := base64.RawURLEncoding.EncodeToString(privKey.N.Bytes())
 		e := base64.RawURLEncoding.EncodeToString([]byte{0x01, 0x00, 0x01})
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"keys": []map[string]any{
@@ -186,7 +186,7 @@ func TestJWKSValidatorExpiredToken(t *testing.T) {
 	}
 
 	jwksServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := base64.RawURLEncoding.EncodeToString(privKey.PublicKey.N.Bytes())
+		n := base64.RawURLEncoding.EncodeToString(privKey.N.Bytes())
 		e := base64.RawURLEncoding.EncodeToString([]byte{0x01, 0x00, 0x01})
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"keys": []map[string]any{

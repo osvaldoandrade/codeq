@@ -76,10 +76,10 @@ func newRootCmd() (*cobra.Command, *ui) {
 			}
 		}
 		if prof.Auth.Login.URLTemplate == "" {
-			prof.Auth.Login = defaultLoginConfig(prof.IAMBaseURL, prof.IAMAPIKey)
+			prof.Auth.Login = defaultLoginConfig(prof.IAMBaseURL)
 		}
 		if prof.Auth.Exchange.URLTemplate == "" {
-			prof.Auth.Exchange = defaultExchangeConfig(prof.IAMBaseURL, prof.IAMAPIKey)
+			prof.Auth.Exchange = defaultExchangeConfig(prof.IAMBaseURL)
 		}
 		if !flags.Changed("producer-token") {
 			if v := strings.TrimSpace(os.Getenv("CODEQ_PRODUCER_TOKEN")); v != "" {
