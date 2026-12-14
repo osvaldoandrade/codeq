@@ -195,7 +195,7 @@ const (
 //
 // Use OpenWithPebble when the calling layer already owns a *pebble.DB
 // it wants to attach raft replication to (the codeq integration path —
-// see pkg/app/application_pebble.go).
+// see internal/bootstrap/server/application_pebble.go).
 func Open(ctx context.Context, cfg Config) (*DB, error) {
 	if cfg.Path == "" {
 		return nil, fmt.Errorf("raft: Path is required")
@@ -694,7 +694,7 @@ func (d *DB) CommitBatch(b *pebbledb.Batch) error {
 // Replicate ships a serialized pebble.Batch through raft and waits for
 // it to commit + apply locally. This is the public entry point for
 // callers that own their own pebble (via OpenWithPebble) and only want
-// the replication primitive — the codeq integration in pkg/app uses
+// the replication primitive — the codeq integration in internal/bootstrap/server uses
 // this from internal/repository/pebble.DB to keep the existing
 // repository surface unchanged while writes flow through raft.
 //

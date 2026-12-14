@@ -14,7 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/osvaldoandrade/codeq/pkg/app"
+	"github.com/osvaldoandrade/codeq/internal/bootstrap/server"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
@@ -136,11 +136,11 @@ func bootClusterFleet(t *testing.T, n int) []*clusterNode {
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("validate %s: %v", spec.ID, err)
 		}
-		a, err := app.NewApplication(cfg)
+		a, err := server.NewApplication(cfg)
 		if err != nil {
 			t.Fatalf("NewApplication %s: %v", spec.ID, err)
 		}
-		app.SetupMappings(a)
+		server.SetupMappings(a)
 		httpSrv := httptest.NewServer(a.Engine)
 		nd := &clusterNode{
 			id:           spec.ID,

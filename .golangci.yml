@@ -91,18 +91,14 @@ linters:
               desc: "domain must not depend on Pebble"
             - pkg: github.com/hashicorp/raft
               desc: "domain must not depend on Raft"
-        # pkg/ must contain only stable contracts and DTOs; no internal imports.
-        # Enforced incrementally as pkg/ is reshaped (epic #647).
+        # pkg/ is the public surface: it never imports internal/. pkg/app is
+        # the one exception, a deprecated alias package that is removed after
+        # its one-release window (epic #656).
         pkg-public:
           files:
-            - "**/pkg/domain/**/*.go"
-            - "**/pkg/persistence/**/*.go"
-            - "**/pkg/auth/**/*.go"
-          allow:
-            - $gostd
-            - github.com/google/uuid
-            - github.com/golang-jwt/jwt/v5
-            - github.com/osvaldoandrade/codeq/pkg
+            - "**/pkg/**/*.go"
+            - "!**/pkg/app/**"
+            - "!$test"
           deny:
             - pkg: github.com/osvaldoandrade/codeq/internal
               desc: "pkg/ must not depend on internal/"

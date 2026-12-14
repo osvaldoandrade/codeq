@@ -23,8 +23,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/osvaldoandrade/codeq/internal/producer/producerpb"
-	"github.com/osvaldoandrade/codeq/internal/safeint"
+	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 )
 
 // Config controls Client behavior. Addr and Token are required.
@@ -324,12 +323,12 @@ func (s *Session) Produce(ctx context.Context, req CreateRequest) (string, error
 			Seq:            seq,
 			Command:        req.Command,
 			Payload:        req.Payload,
-			Priority:       safeint.Int32(req.Priority),
+			Priority:       wireInt32(req.Priority),
 			Webhook:        req.Webhook,
-			MaxAttempts:    safeint.Int32(req.MaxAttempts),
+			MaxAttempts:    wireInt32(req.MaxAttempts),
 			IdempotencyKey: req.IdempotencyKey,
 			RunAt:          runAt,
-			DelaySeconds:   safeint.Int32(req.DelaySeconds),
+			DelaySeconds:   wireInt32(req.DelaySeconds),
 			TraceParent:    req.TraceParent,
 			TraceState:     req.TraceState,
 
@@ -396,12 +395,12 @@ func (s *Session) ProduceBatch(ctx context.Context, reqs []CreateRequest) ([]Bat
 			Seq:            seq,
 			Command:        req.Command,
 			Payload:        req.Payload,
-			Priority:       safeint.Int32(req.Priority),
+			Priority:       wireInt32(req.Priority),
 			Webhook:        req.Webhook,
-			MaxAttempts:    safeint.Int32(req.MaxAttempts),
+			MaxAttempts:    wireInt32(req.MaxAttempts),
 			IdempotencyKey: req.IdempotencyKey,
 			RunAt:          runAt,
-			DelaySeconds:   safeint.Int32(req.DelaySeconds),
+			DelaySeconds:   wireInt32(req.DelaySeconds),
 			TraceParent:    req.TraceParent,
 			TraceState:     req.TraceState,
 
