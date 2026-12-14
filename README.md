@@ -369,6 +369,7 @@ internal/             unexported packages
     http/             HTTP handlers by resource (tasks, subscriptions, topics, schedules, raftstatus)
     grpc/             producer (:9092) and worker (:9091) stream servers
     middleware/       auth, tracing, rate-limit, tenant extraction
+  observability/      Prometheus collectors and OpenTelemetry setup
   services/           scheduler, results, callbacks, subscriptions
   storage/adapter/pebble/  Pebble persistence: tasks, results, subscriptions, topics, schedules
 pkg/                  public packages

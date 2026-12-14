@@ -16,7 +16,7 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
-	"github.com/osvaldoandrade/codeq/internal/metrics"
+	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 

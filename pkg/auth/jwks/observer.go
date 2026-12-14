@@ -71,7 +71,7 @@ var currentObserver atomic.Pointer[observerHolder]
 
 // SetObserver installs the process-wide observer for every JWKS validator;
 // nil restores the no-op observer. The server installs a Prometheus observer
-// from internal/metrics.
+// from internal/observability/metrics.
 func SetObserver(o Observer) {
 	if o == nil {
 		o = noopObserver{}

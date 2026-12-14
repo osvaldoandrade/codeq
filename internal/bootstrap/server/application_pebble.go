@@ -22,7 +22,8 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/cluster/clusterpb"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/memlimit"
-	"github.com/osvaldoandrade/codeq/internal/metrics"
+	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
+	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
 	"github.com/osvaldoandrade/codeq/internal/providers"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
@@ -109,6 +110,8 @@ type pebbleRuntime struct {
 	topicStore   *pebblestore.TopicStore
 	guard        *diskguard.Guard
 	monitorDone  chan struct{}
+	// stopTracing flushes and stops the span exporter; nil until startTracing.
+	stopTracing func(context.Context) error
 	// pressure is used only by the storage monitor goroutine.
 	pressure *memlimit.PressureMonitor
 }
@@ -600,6 +603,7 @@ func serveClusterGRPC(srv *grpc.Server, lis net.Listener, logger *slog.Logger) {
 
 func (rt *pebbleRuntime) finish() (*Application, error) {
 	rt.limiter = ratelimit.NewInMemoryLimiter()
+	rt.startTracing()
 	notifier, cleanup, callback := rt.notificationServices()
 	rt.startReapers(callback)
 	scheduler := services.NewSchedulerService(
@@ -620,6 +624,37 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 		return nil, err
 	}
 	return rt.openStreams(app, scheduler, results)
+}
+
+// startTracing installs the trace-context propagator and, when tracing is
+// enabled, the span exporter. It runs before any service that propagates or
+// records trace context is built. Setup fails open, so a collector that is
+// down never stops the server from starting.
+func (rt *pebbleRuntime) startTracing() {
+	stop, err := tracing.Setup(context.Background(), tracing.Config{
+		Enabled:      rt.cfg.TracingEnabled,
+		ServiceName:  rt.cfg.TracingServiceName,
+		OTLPEndpoint: rt.cfg.TracingOtlpEndpoint,
+		OTLPInsecure: rt.cfg.TracingOtlpInsecure,
+		SampleRatio:  rt.cfg.TracingSampleRatio,
+	}, rt.logger)
+	if err != nil {
+		rt.logger.Warn("tracing setup failed; continuing without tracing", "err", err)
+		return
+	}
+	rt.stopTracing = stop
+}
+
+// flushTracing exports the spans still buffered. It runs once the servers
+// have stopped, so the spans of the last requests are included.
+func (rt *pebbleRuntime) flushTracing(ctx context.Context) {
+	if rt.stopTracing == nil {
+		return
+	}
+	if err := rt.stopTracing(ctx); err != nil {
+		rt.logger.Warn("tracing shutdown", "err", err)
+	}
+	rt.stopTracing = nil
 }
 
 func (rt *pebbleRuntime) notificationServices() (services.NotifierService, services.SubscriptionCleanupService, services.ResultCallbackService) {
@@ -901,6 +936,7 @@ func (rt *pebbleRuntime) shutdown(ctx context.Context, worker, producer *grpcSer
 	stopGRPCServer(ctx, &grpcServerHandle{srv: rt.grpcSrv, lis: rt.grpcLis})
 	stopGRPCServer(ctx, worker)
 	stopGRPCServer(ctx, producer)
+	rt.flushTracing(ctx)
 	if rt.pool != nil {
 		_ = rt.pool.Close()
 	}
@@ -923,6 +959,7 @@ func (rt *pebbleRuntime) closeAfterFailure() {
 	if rt.grpcLis != nil {
 		_ = rt.grpcLis.Close()
 	}
+	rt.flushTracing(context.Background())
 	if rt.pool != nil {
 		_ = rt.pool.Close()
 	}

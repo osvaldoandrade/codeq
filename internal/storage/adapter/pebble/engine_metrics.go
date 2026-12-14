@@ -1,6 +1,6 @@
 package pebble
 
-import "github.com/osvaldoandrade/codeq/internal/metrics"
+import "github.com/osvaldoandrade/codeq/internal/observability/metrics"
 
 // EngineStats is the bounded subset of Pebble health the server exports.
 type EngineStats struct {

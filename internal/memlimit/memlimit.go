@@ -22,7 +22,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/osvaldoandrade/codeq/internal/metrics"
+	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 )
 
 const (
