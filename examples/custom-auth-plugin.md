@@ -104,7 +104,7 @@ To use this plugin in your CodeQ instance:
 
 2. **Update middleware to use the plugin**:
    ```go
-   // In internal/middleware/auth.go
+   // In internal/server/middleware/auth.go
    import "github.com/yourorg/codeq/pkg/auth/apikey"
    
    func newProducerValidator(cfg *config.Config) (auth.Validator, error) {

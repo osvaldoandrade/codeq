@@ -17,7 +17,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	_ "github.com/osvaldoandrade/codeq/internal/metrics" // registers codeq_leader_forward_total
-	"github.com/osvaldoandrade/codeq/internal/middleware"
+	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 )
 
 const (
