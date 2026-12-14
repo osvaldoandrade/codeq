@@ -52,7 +52,7 @@ func TestShardedIdempotencyIsTenantBound(t *testing.T) {
 	for i := range shards {
 		shards[i] = NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
 	}
-	assertTenantBoundIdempotency(t, NewShardedTaskRepository(shards))
+	assertTenantBoundIdempotency(t, mustShardedTasks(shards))
 }
 
 func TestEnqueueWithIDIdempotencyIsTenantBound(t *testing.T) {

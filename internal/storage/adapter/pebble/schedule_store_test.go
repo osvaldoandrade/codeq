@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
-	pebblerepo "github.com/osvaldoandrade/codeq/internal/repository/pebble"
 )
 
 const (
@@ -49,9 +48,9 @@ func mustSchedule(t *testing.T, tenant, name string, spec schedule.Spec, now tim
 	return sc
 }
 
-func openScheduleDB(t *testing.T, dir string) *pebblerepo.DB {
+func openScheduleDB(t *testing.T, dir string) *DB {
 	t.Helper()
-	db, err := pebblerepo.Open(pebblerepo.Options{Path: dir})
+	db, err := Open(Options{Path: dir})
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

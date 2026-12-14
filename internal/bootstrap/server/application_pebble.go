@@ -28,9 +28,8 @@ import (
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/repository"
-	pebblerepo "github.com/osvaldoandrade/codeq/internal/repository/pebble"
 	"github.com/osvaldoandrade/codeq/internal/services"
-	topicpebble "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
+	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/storage/diskguard"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -92,13 +91,13 @@ type pebbleRuntime struct {
 	logger       *slog.Logger
 	webhook      *http.Client
 	opts         []ApplicationOption
-	dbs          []*pebblerepo.DB
+	dbs          []*pebblestore.DB
 	raftNodes    []*raftpkg.DB
 	mux          *raftpkg.MuxAcceptor
 	bgCtx        context.Context
 	bgCancel     context.CancelFunc
-	taskShards   []*pebblerepo.TaskRepository
-	resultShards []*pebblerepo.ResultRepository
+	taskShards   []*pebblestore.TaskRepository
+	resultShards []*pebblestore.ResultRepository
 	taskRepo     repository.TaskRepository
 	resultRepo   repository.ResultRepository
 	subRepo      repository.SubscriptionRepository
@@ -107,7 +106,7 @@ type pebbleRuntime struct {
 	grpcLis      net.Listener
 	pool         *cluster.ClientPool
 	limiter      *ratelimit.InMemoryLimiter
-	topicStore   *topicpebble.TopicStore
+	topicStore   *pebblestore.TopicStore
 	guard        *diskguard.Guard
 	monitorDone  chan struct{}
 	// pressure is used only by the storage monitor goroutine.
@@ -213,7 +212,7 @@ func (rt *pebbleRuntime) openStorageGuard() error {
 }
 
 // pebbleSizing derives per-shard Pebble memory from the container limit.
-func (rt *pebbleRuntime) pebbleSizing() pebblerepo.Options {
+func (rt *pebbleRuntime) pebbleSizing() pebblestore.Options {
 	mc := rt.cfg.Memory
 	limit, source, err := memlimit.Resolve(mc.LimitBytes, memlimit.Source{})
 	if err != nil {
@@ -230,7 +229,7 @@ func (rt *pebbleRuntime) pebbleSizing() pebblerepo.Options {
 		metrics.PebbleCacheCapacityBytes.WithLabelValues(shard).Set(float64(plan.CacheBytesPerShard))
 		metrics.PebbleMemTableBytes.WithLabelValues(shard).Set(float64(plan.MemTableBytesPerShard))
 	}
-	return pebblerepo.Options{
+	return pebblestore.Options{
 		CacheBytes:            plan.CacheBytesPerShard,
 		MemTableBytes:         plan.MemTableBytesPerShard,
 		L0StopWritesThreshold: mc.PebbleL0StopWritesThreshold,
@@ -256,8 +255,8 @@ func (rt *pebbleRuntime) reportSizingFloors(plan memlimit.Plan) {
 		"pebbleWorstCaseBytes", plan.PebbleBytes())
 }
 
-func openPebbleShards(pc pebbleConfig, sizing pebblerepo.Options) ([]*pebblerepo.DB, error) {
-	dbs := make([]*pebblerepo.DB, 0, pc.NumShards)
+func openPebbleShards(pc pebbleConfig, sizing pebblestore.Options) ([]*pebblestore.DB, error) {
+	dbs := make([]*pebblestore.DB, 0, pc.NumShards)
 	for i := range pc.NumShards {
 		db, err := openOnePebbleShard(pc, sizing, i)
 		if err != nil {
@@ -278,7 +277,7 @@ func shardDataPath(pc pebbleConfig, idx int) string {
 	return pc.Path
 }
 
-func openOnePebbleShard(pc pebbleConfig, sizing pebblerepo.Options, idx int) (*pebblerepo.DB, error) {
+func openOnePebbleShard(pc pebbleConfig, sizing pebblestore.Options, idx int) (*pebblestore.DB, error) {
 	shardPath := shardDataPath(pc, idx)
 	if pc.NumShards > 1 {
 		if err := os.MkdirAll(shardPath, 0o700); err != nil {
@@ -287,14 +286,14 @@ func openOnePebbleShard(pc pebbleConfig, sizing pebblerepo.Options, idx int) (*p
 	}
 	sizing.Path = shardPath
 	sizing.FsyncOnCommit = pc.FsyncOnCommit
-	db, err := pebblerepo.Open(sizing)
+	db, err := pebblestore.Open(sizing)
 	if err != nil {
 		return nil, fmt.Errorf("open pebble shard %d: %w", idx, err)
 	}
 	return db, nil
 }
 
-func closePebbleDBs(dbs []*pebblerepo.DB) {
+func closePebbleDBs(dbs []*pebblestore.DB) {
 	for _, db := range dbs {
 		_ = db.Close()
 	}
@@ -423,7 +422,7 @@ func openMuxAcceptor(cfg *config.Config) (*raftpkg.MuxAcceptor, error) {
 	return acc, nil
 }
 
-func openRaftShard(ctx context.Context, cfg *config.Config, pc pebbleConfig, mux *raftpkg.MuxAcceptor, idx int, shardDB *pebblerepo.DB, snapshotRetain int) (*raftpkg.DB, error) {
+func openRaftShard(ctx context.Context, cfg *config.Config, pc pebbleConfig, mux *raftpkg.MuxAcceptor, idx int, shardDB *pebblestore.DB, snapshotRetain int) (*raftpkg.DB, error) {
 	shardPath := shardDataPath(pc, idx)
 	raftCfg := raftpkg.Config{
 		Path:          shardPath,
@@ -503,7 +502,7 @@ func applyOffsetShard(cfg *config.Config, idx int, raftCfg *raftpkg.Config) erro
 }
 
 func (rt *pebbleRuntime) routeRepositories() error {
-	rt.topicStore = topicpebble.NewTopicStore(rt.dbs[0], rt.dbs[1:]...)
+	rt.topicStore = pebblestore.NewTopicStore(rt.dbs[0], rt.dbs[1:]...)
 	for i, db := range rt.dbs {
 		db.SetTopicPolicyReader(rt.topicStore)
 		if rt.guard != nil {
@@ -513,21 +512,32 @@ func (rt *pebbleRuntime) routeRepositories() error {
 			return err
 		}
 	}
-	rt.taskShards = make([]*pebblerepo.TaskRepository, len(rt.dbs))
-	rt.resultShards = make([]*pebblerepo.ResultRepository, len(rt.dbs))
+	rt.taskShards = make([]*pebblestore.TaskRepository, len(rt.dbs))
+	rt.resultShards = make([]*pebblestore.ResultRepository, len(rt.dbs))
 	for i, db := range rt.dbs {
-		rt.taskShards[i] = pebblerepo.NewTaskRepository(db, rt.loc, rt.cfg.BackoffPolicy, rt.cfg.BackoffBaseSeconds, rt.cfg.BackoffMaxSeconds)
-		rt.resultShards[i] = pebblerepo.NewResultRepository(db, rt.loc)
+		taskShard, err := pebblestore.OpenTaskRepository(db, rt.loc, rt.cfg.BackoffPolicy, rt.cfg.BackoffBaseSeconds, rt.cfg.BackoffMaxSeconds)
+		if err != nil {
+			return fmt.Errorf("shard %d: %w", i, err)
+		}
+		rt.taskShards[i] = taskShard
+		rt.resultShards[i] = pebblestore.NewResultRepository(db, rt.loc)
 	}
 	rt.taskRepo = rt.taskShards[0]
 	rt.resultRepo = rt.resultShards[0]
-	rt.subRepo = pebblerepo.NewSubscriptionRepository(rt.dbs[0], rt.loc)
+	rt.subRepo = pebblestore.NewSubscriptionRepository(rt.dbs[0], rt.loc)
 	if rt.pc.NumShards > 1 {
 		if rt.cfg.Cluster.Enabled {
 			return fmt.Errorf("pebble: cluster mode + intra-process shards not supported (pick one)")
 		}
-		rt.taskRepo = pebblerepo.NewShardedTaskRepository(rt.taskShards)
-		rt.resultRepo = pebblerepo.NewShardedResultRepository(rt.resultShards)
+		shardedTasks, err := pebblestore.NewShardedTaskRepository(rt.taskShards)
+		if err != nil {
+			return err
+		}
+		shardedResults, err := pebblestore.NewShardedResultRepository(rt.resultShards)
+		if err != nil {
+			return err
+		}
+		rt.taskRepo, rt.resultRepo = shardedTasks, shardedResults
 		rt.logger.Info("pebble shards enabled", "shards", rt.pc.NumShards)
 		return nil
 	}
@@ -545,7 +555,14 @@ func (rt *pebbleRuntime) startCluster() error {
 	for _, n := range rt.cfg.Cluster.Nodes {
 		nodes = append(nodes, cluster.Node{ID: n.ID, GRPCAddr: n.GRPCAddr})
 	}
-	ring := cluster.NewLocalRing(cluster.NewRing(nodes), rt.cfg.Cluster.SelfID)
+	allNodes, err := cluster.NewRing(nodes)
+	if err != nil {
+		return err
+	}
+	ring, err := cluster.NewLocalRing(allNodes, rt.cfg.Cluster.SelfID)
+	if err != nil {
+		return err
+	}
 	rt.pool = cluster.NewClientPool()
 	localBloom := cluster.NewBloom(1_000_000, 0.001)
 	bloomCache := cluster.NewBloomCache(1_000_000, 0.001)
@@ -619,7 +636,7 @@ func (rt *pebbleRuntime) notificationServices() (services.NotifierService, servi
 }
 
 func (rt *pebbleRuntime) startReapers(callback services.ResultCallbackService) {
-	opts := pebblerepo.ReaperOptions{
+	opts := pebblestore.ReaperOptions{
 		BackoffPolicy:      rt.cfg.BackoffPolicy,
 		BackoffBaseSeconds: rt.cfg.BackoffBaseSeconds,
 		BackoffMaxSeconds:  rt.cfg.BackoffMaxSeconds,
@@ -641,7 +658,7 @@ func (rt *pebbleRuntime) startReapers(callback services.ResultCallbackService) {
 			// (ADR 0015), never on a state older than the committed log.
 			shardOpts.LeaderReady = repo.EnsureLeaderDispatch
 		}
-		pebblerepo.NewReaper(shardDB, rt.loc, rt.logger, shardOpts).Start(rt.bgCtx)
+		pebblestore.NewReaper(shardDB, rt.loc, rt.logger, shardOpts).Start(rt.bgCtx)
 	}
 }
 
@@ -657,9 +674,9 @@ func (rt *pebbleRuntime) startSchedules(notifier services.NotifierService, callb
 	if rt.cfg.Raft.Enabled && strings.TrimSpace(rt.cfg.Raft.ScheduleCatalogProtocol) != "v1" {
 		return schedulesapp.NewUnavailableService("raft.scheduleCatalogProtocol=v1 is required for replicated schedules")
 	}
-	store := topicpebble.NewScheduleStore(rt.dbs[0])
+	store := pebblestore.NewScheduleStore(rt.dbs[0])
 	var tasks repository.TaskRepository = rt.taskShards[0]
-	if sharded, ok := rt.taskRepo.(*pebblerepo.ShardedTaskRepository); ok {
+	if sharded, ok := rt.taskRepo.(*pebblestore.ShardedTaskRepository); ok {
 		tasks = sharded.OnShard(0)
 	}
 	creator := services.NewSchedulerService(
@@ -798,7 +815,7 @@ func (rt *pebbleRuntime) startStorageMonitor() {
 }
 
 func (rt *pebbleRuntime) observeEngines() {
-	var dispatch pebblerepo.DispatchFootprint
+	var dispatch pebblestore.DispatchFootprint
 	for i, db := range rt.dbs {
 		shard := strconv.Itoa(i)
 		db.ObserveEngineMetrics(shard)
@@ -820,7 +837,7 @@ func (rt *pebbleRuntime) observeEngines() {
 // in an OOM kill without a single log line (ADR 0015). Logs are the only
 // telemetry some installations keep, so the warning carries the dispatch
 // footprint that explains most leader-only heap.
-func (rt *pebbleRuntime) observeMemoryPressure(now time.Time, dispatch pebblerepo.DispatchFootprint) {
+func (rt *pebbleRuntime) observeMemoryPressure(now time.Time, dispatch pebblestore.DispatchFootprint) {
 	if rt.pressure == nil {
 		rt.pressure = memlimit.NewPressureMonitor()
 	}

@@ -49,12 +49,13 @@ type ShardedTaskRepository struct {
 }
 
 // NewShardedTaskRepository builds the wrapper over a pre-constructed
-// slice of per-shard TaskRepositories. Caller owns DB lifecycles.
-func NewShardedTaskRepository(shards []*TaskRepository) *ShardedTaskRepository {
+// slice of per-shard TaskRepositories. Caller owns DB lifecycles. It needs at
+// least one shard.
+func NewShardedTaskRepository(shards []*TaskRepository) (*ShardedTaskRepository, error) {
 	if len(shards) == 0 {
-		panic("pebble: ShardedTaskRepository requires at least one shard")
+		return nil, errors.New("pebble: ShardedTaskRepository requires at least one shard")
 	}
-	return &ShardedTaskRepository{shards: shards}
+	return &ShardedTaskRepository{shards: shards}, nil
 }
 
 // shardOf returns the shard index for the given key (task ID or any

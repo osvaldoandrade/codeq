@@ -67,8 +67,8 @@ func TestAbsoluteExpiryRaftRestartKeepsRetirement(t *testing.T) {
 func TestAbsoluteExpiryShardedCleanupPreservesIsolation(t *testing.T) {
 	dbA, repoA, resultsA, clockA := absoluteFixture(t)
 	dbB, repoB, resultsB, clockB := absoluteFixture(t)
-	repo := NewShardedTaskRepository([]*TaskRepository{repoA, repoB})
-	results := NewShardedResultRepository([]*ResultRepository{resultsA, resultsB})
+	repo := mustShardedTasks([]*TaskRepository{repoA, repoB})
+	results := mustShardedResults([]*ResultRepository{resultsA, resultsB})
 	seen := map[int]bool{}
 	for i := 0; len(seen) < 2 && i < 100; i++ {
 		id := "logs-sharded-" + time.Unix(int64(i), 0).Format("150405")

@@ -24,7 +24,7 @@ func TestAbsoluteExpiryCrossNodeCreateClaimAndReplay(t *testing.T) {
 	b.db.SetTopicPolicyReader(absoluteTopicReader{})
 	pool := poolWithBufnet([]*testNode{a, b})
 	defer pool.Close()
-	ring := NewLocalRing(NewRing([]Node{a.node, b.node}), a.node.ID)
+	ring := mustLocalRing(mustRing([]Node{a.node, b.node}), a.node.ID)
 	for i := range ring.nodes {
 		ring.nodes[i].GRPCAddr = "passthrough:///" + ring.nodes[i].GRPCAddr
 		ring.byID[ring.nodes[i].ID] = ring.nodes[i]

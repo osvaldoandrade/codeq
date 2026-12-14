@@ -1,0 +1,349 @@
+package pebble
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/bytedance/sonic"
+
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+)
+
+// taskRepo is the Pebble-backed implementation of repository.TaskRepository.
+// Hot-path operations build a single pebble.Batch so all writes for one
+// logical action land atomically. Reads bypass batching (Pebble's MVCC
+// snapshot semantics already give us point-in-time consistency).
+//
+// Concurrency: pebble.DB is goroutine-safe. The only mutable state owned
+// here besides the underlying DB is the reconcileTracker (atomic CAS) and
+// the seq counter on DB itself (atomic add).
+type TaskRepository struct {
+	db                 *DB
+	tz                 *time.Location
+	backoffPolicy      string
+	backoffBaseSeconds int
+	backoffMaxSeconds  int
+
+	reconcile reconcileTracker
+
+	// queues is the claim fast path: one FIFO of (seq, id) hints per
+	// (cmd, tenant, prio). Producers enqueue to Pebble AND publish the hint;
+	// consumers pop it and commit the claim batch. Every access holds
+	// dispatchMu (see hintQueue), so a plain map suffices.
+	//
+	// A queue exists only while it holds hints. A claim that probes a
+	// priority nobody published to allocates nothing, and a queue that
+	// drains is dropped, so the memory is proportional to the hints held
+	// (ADR 0015). The previous fixed 100k-slot channel per tuple, created
+	// for every priority a claim probed, retained 24 MiB of pointer-bearing
+	// heap per claimed topic on the leader and pushed it into continuous GC
+	// at its soft memory limit.
+	//
+	// Crash recovery: on Open we scan every pending key under
+	// codeq/q/.../pending/* and re-seed the matching queue, so the fast
+	// path is never out of sync with the durable state after a restart.
+	queues map[string]*hintQueue
+
+	// delayedCount tracks the count of delayed entries per (cmd, tenant).
+	// Incremented when Enqueue/Nack writes to a delayed bucket and
+	// decremented by moveDueDelayedForTenant after each successful sweep.
+	// moveDueDelayedForTenant uses this as a fast-path skip: counter==0
+	// → return without opening the Pebble iter. Under steady-state load
+	// most claims have no delayed work to do, and the iter was responsible
+	// for ~27% of heap allocations in the Phase 0 profile.
+	delayedCount sync.Map // key string (cmd \x00 tenant) → *atomic.Int64
+
+	// delayedMoveFlag single-flights moveDueDelayedForTenant per (cmd,
+	// tenant) via CAS, NOT a mutex. Without it, two concurrent Claims
+	// can read the same delayed range, both write a new KeyPending for
+	// every id, both publish a hint — and the same task ends up
+	// double-claimed by two workers. With it, only the first goroutine
+	// to flip the flag actually sweeps; losers skip the move and fall
+	// through to the channel pop. The active sweeper publishes hints
+	// that the losers can consume, so throughput is preserved.
+	delayedMoveFlag sync.Map // key string (cmd \x00 tenant) → *atomic.Int32
+
+	// leases is an alias for db.Leases — the Phase 6 / M2 in-memory
+	// replacement for KeyLease. Held here so the hot-path callers
+	// don't dereference through r.db on every claim. Initialized in
+	// NewTaskRepository.
+	leases *leaseTable
+
+	// idempoStripes serialize create-with-key on this process, for both the
+	// idempotency and the deduplication key (lockCreateKey). The lookup and
+	// the batch that records the key are not one Pebble compare-and-swap, so
+	// two creates that both miss the key would both commit a task.
+	idempoStripes [32]sync.Mutex
+
+	// dispatchMu guards the hint queues, queued/inflight sets, and the
+	// leadership-rebuild flag. Lock order: dispatchMu, then leaseTable.mu.
+	// Never acquire dispatchMu while holding leaseTable.mu.
+	dispatchMu    sync.Mutex
+	dispatchCond  *sync.Cond
+	dispatchReady bool
+	rebuilding    bool
+	rebuiltEpoch  uint64
+	queued        map[string]struct{}
+	inflight      map[string]struct{}
+
+	// overflow lists the queues whose durable pending keys may hold tasks
+	// their hint queue does not: a hint was refused at hintCap (ADR 0015).
+	// While a queue is listed it accepts no new hint, so FIFO order stays
+	// the order of its pending keys; a claim that finds it empty refills it
+	// from Pebble (refillLocked), and it leaves the list once a refill
+	// reaches the end of its keys. Guarded by dispatchMu.
+	overflow map[string]overflowQueue
+	// hintCap is the per-queue hint cap: maxHintsPerQueue, lowered by tests.
+	hintCap int
+	// footprint mirrors the sizes of the dispatch index so DispatchFootprint
+	// never waits on dispatchMu, which a rebuild holds for a whole scan.
+	footprint dispatchCounters
+
+	// clock, when set, replaces time.Now for now(). Tests use it to move
+	// the absolute-expiry clock at the instant a lease is stamped;
+	// production leaves it nil.
+	clock func() time.Time
+}
+
+// hintQueue is the FIFO of pending hints of one (cmd, tenant, prio). It is
+// guarded by TaskRepository.dispatchMu. Each hint carries both the seq we
+// used at Enqueue time and the id, so the consumer can rebuild the exact
+// pending key (KeyPending uses (cmd, tenant, prio, seq, id)) and delete it
+// in one shot — no range scan required. Its backing array grows with the
+// hints it holds and is released once it drains.
+type hintQueue struct {
+	items []pendingHint
+	head  int
+}
+
+// hintQueueCompactAt is the consumed prefix length after which pop copies
+// the live hints down, so a long-lived busy queue does not keep its whole
+// history reachable.
+const hintQueueCompactAt = 1024
+
+func (q *hintQueue) len() int { return len(q.items) - q.head }
+
+func (q *hintQueue) push(h pendingHint) { q.items = append(q.items, h) }
+
+// pop removes the oldest hint. The consumed slot is cleared so its id string
+// is not kept reachable by the backing array.
+func (q *hintQueue) pop() (pendingHint, bool) {
+	if q.head >= len(q.items) {
+		return pendingHint{}, false
+	}
+	h := q.items[q.head]
+	q.items[q.head] = pendingHint{}
+	q.head++
+	switch {
+	case q.head == len(q.items):
+		q.items, q.head = nil, 0
+	case q.head >= hintQueueCompactAt && 2*q.head >= len(q.items):
+		q.items = append([]pendingHint(nil), q.items[q.head:]...)
+		q.head = 0
+	}
+	return h, true
+}
+
+// pendingHint travels through the fast-path hint queue between a producer
+// (Enqueue / Abandon / MoveDueDelayed) and a consumer (Claim).
+type pendingHint struct {
+	seq uint64
+	id  string
+}
+
+// maxHintsPerQueue bounds how many task IDs one (cmd, tenant, prio) queue
+// stages in memory, as the former channel capacity did. A hint refused at the
+// cap, whether published or met by a rebuild, leaves its pending key durable
+// and marks the queue overflowed: claims refill it from Pebble in key order
+// once it drains (refillLocked). Memory is paid per hint held (about 24
+// bytes plus the id), never per probed tuple.
+const maxHintsPerQueue = 100_000
+
+// overflowQueue names the (cmd, tenant, prio) of an overflowed hint queue so
+// a refill can scan its pending keys.
+type overflowQueue struct {
+	cmd      domain.Command
+	tenantID string
+	prio     int
+}
+
+// dispatchCounters are the sizes of the dispatch index, stored under
+// dispatchMu after every change and read without it.
+type dispatchCounters struct {
+	queues, hints, inflight, overflowed atomic.Int64
+}
+
+const (
+	minPriority         = 0
+	maxPriority         = 9
+	taskRetention       = 24 * time.Hour
+	defaultInspectLimit = 200
+
+	// defaultReconcileInterval matches the redis-backed repo; lease-expiry
+	// repair runs at most once per interval per (cmd, tenant). On the Pebble
+	// path the cost difference is smaller (no network) but we keep the same
+	// behavior so semantics are uniform.
+	defaultReconcileInterval = 500 * time.Millisecond
+)
+
+// reconcileTracker mirrors the Redis-side implementation: atomic CAS on a
+// per-(cmd,tenant) last-run timestamp.
+type reconcileTracker struct {
+	interval time.Duration
+	last     sync.Map // key: cmd + "\x00" + tenantID → *int64
+}
+
+func (rt *reconcileTracker) shouldRun(cmd domain.Command, tenantID string) bool {
+	if rt.interval <= 0 {
+		return true
+	}
+	key := string(cmd) + "\x00" + tenantID
+	now := time.Now().UnixNano()
+	threshold := now - int64(rt.interval)
+	raw, _ := rt.last.LoadOrStore(key, new(int64))
+	ptr := raw.(*int64)
+	last := atomic.LoadInt64(ptr)
+	if last > threshold {
+		return false
+	}
+	return atomic.CompareAndSwapInt64(ptr, last, now)
+}
+
+// OpenTaskRepository wires an open Pebble DB into the TaskRepository contract
+// and rebuilds the in-memory dispatch state from what is on disk. tz is used
+// for the "now" timestamps embedded in task JSON.
+func OpenTaskRepository(db *DB, tz *time.Location, backoffPolicy string, backoffBaseSeconds, backoffMaxSeconds int) (*TaskRepository, error) {
+	return openTaskRepository(db, tz, backoffPolicy, backoffBaseSeconds, backoffMaxSeconds, maxHintsPerQueue)
+}
+
+// newTaskRepository is NewTaskRepository with the per-queue hint cap; tests
+// lower it to exercise overflow without 100,000 tasks.
+func openTaskRepository(db *DB, tz *time.Location, backoffPolicy string, backoffBaseSeconds, backoffMaxSeconds, hintCap int) (*TaskRepository, error) {
+	if backoffBaseSeconds <= 0 {
+		backoffBaseSeconds = 5
+	}
+	if backoffMaxSeconds <= 0 {
+		backoffMaxSeconds = 900
+	}
+	if backoffPolicy == "" {
+		backoffPolicy = "exp_full_jitter"
+	}
+	r := &TaskRepository{
+		db:                 db,
+		tz:                 tz,
+		backoffPolicy:      backoffPolicy,
+		backoffBaseSeconds: backoffBaseSeconds,
+		backoffMaxSeconds:  backoffMaxSeconds,
+		reconcile:          reconcileTracker{interval: defaultReconcileInterval},
+		leases:             db.Leases,
+		queues:             make(map[string]*hintQueue),
+		queued:             make(map[string]struct{}),
+		inflight:           make(map[string]struct{}),
+		overflow:           make(map[string]overflowQueue),
+		hintCap:            hintCap,
+	}
+	r.dispatchCond = sync.NewCond(&r.dispatchMu)
+	// Re-seed in-memory hint queues from any pending keys that survived a
+	// previous shutdown. Has to happen before any handler starts serving
+	// claims; that's why we do it in the constructor. A queue deeper than
+	// the cap is seeded up to it and refilled by claims, never an error.
+	if err := r.recoverQueues(); err != nil {
+		return nil, fmt.Errorf("pebble queue recovery: %w", err)
+	}
+	if err := r.recoverDelayedCounts(); err != nil {
+		return nil, fmt.Errorf("pebble delayed-count recovery: %w", err)
+	}
+	// Phase 6 / M2: in-memory lease table replaces the on-disk
+	// KeyLease index. Best-effort recovery — if it fails the worst
+	// case is reaper noticing lease expiry one tick later than ideal.
+	if err := r.recoverLeases(); err != nil {
+		return nil, fmt.Errorf("pebble lease recovery: %w", err)
+	}
+	r.noteFootprintLocked()
+	if src, ok := r.db.repl.(leadershipSource); ok {
+		// goroutine: exits when LeaderObservation closes (raft.DB.Close).
+		go r.watchLeadership(src)
+	}
+	return r, nil
+}
+
+func (r *TaskRepository) now() time.Time {
+	if r.clock != nil {
+		return r.clock().In(r.tz)
+	}
+	return time.Now().In(r.tz)
+}
+
+func normalizePriority(p int) int {
+	if p < minPriority {
+		return minPriority
+	}
+	if p > maxPriority {
+		return maxPriority
+	}
+	return p
+}
+
+func (r *TaskRepository) Get(ctx context.Context, taskID string) (*domain.Task, error) {
+	v, err := r.db.Get(KeyTask(taskID))
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, fmt.Errorf("not-found")
+		}
+		return nil, err
+	}
+	var t domain.Task
+	if err := sonic.Unmarshal(v, &t); err != nil {
+		return nil, fmt.Errorf("unmarshal task: %w", err)
+	}
+	if err := r.db.checkTaskExpiry(&t); err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+// queueKey is the stable string identifier used to look up the per-queue
+// hint FIFO. Uses the same normalization as the on-disk keys (cmdSeg
+// lowercases, tenantSeg maps "" → "_") so that recoverQueues — which
+// parses the (cmd, tenant) tuple out of disk keys — and producer-side
+// publishes coming in with the raw API cmd resolve to the same queue.
+// Without this, recovered hints land on a different map entry from the one
+// Claim later reads from, stranding the IDs.
+func queueKey(cmd domain.Command, tenantID string, prio int) string {
+	return cmdSeg(cmd) + "\x00" + tenantSeg(tenantID) + "\x00" + strconv.Itoa(prio)
+}
+
+// delayedMoveFlagFor returns the per-(cmd, tenantID) CAS flag used to
+// single-flight moveDueDelayedForTenant. Same normalization rules as
+// delayedCounter / queueKey so concurrent callers converge on the
+// same atomic.
+func (r *TaskRepository) delayedMoveFlagFor(cmd domain.Command, tenantID string) *atomic.Int32 {
+	k := cmdSeg(cmd) + "\x00" + tenantSeg(tenantID)
+	if v, ok := r.delayedMoveFlag.Load(k); ok {
+		return v.(*atomic.Int32)
+	}
+	f := new(atomic.Int32)
+	actual, _ := r.delayedMoveFlag.LoadOrStore(k, f)
+	return actual.(*atomic.Int32)
+}
+
+// delayedCounter returns the atomic counter of delayed entries for
+// (cmd, tenantID). Lazy initialized; safe for concurrent producers.
+// Normalizes the lookup key via cmdSeg/tenantSeg so producer-side
+// increments (called with raw API cmd) and recoverDelayedCounts
+// (which parses cmd from the lowercased on-disk key) hit the same
+// counter object.
+func (r *TaskRepository) delayedCounter(cmd domain.Command, tenantID string) *atomic.Int64 {
+	k := cmdSeg(cmd) + "\x00" + tenantSeg(tenantID)
+	if v, ok := r.delayedCount.Load(k); ok {
+		return v.(*atomic.Int64)
+	}
+	n := new(atomic.Int64)
+	actual, _ := r.delayedCount.LoadOrStore(k, n)
+	return actual.(*atomic.Int64)
+}

@@ -607,7 +607,7 @@ func newShardedDLQRepo(t *testing.T, n int) (*ShardedTaskRepository, []*TaskRepo
 	for i := range shards {
 		shards[i] = NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
 	}
-	return NewShardedTaskRepository(shards), shards
+	return mustShardedTasks(shards), shards
 }
 
 func TestShardedDLQOperationsRouteToTheOwningShard(t *testing.T) {

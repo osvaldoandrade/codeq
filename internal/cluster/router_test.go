@@ -12,7 +12,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/osvaldoandrade/codeq/internal/cluster/clusterpb"
-	pebblerepo "github.com/osvaldoandrade/codeq/internal/repository/pebble"
+	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -22,20 +22,23 @@ import (
 type testNode struct {
 	node   Node
 	dialer func(context.Context, string) (net.Conn, error)
-	repo   *pebblerepo.TaskRepository
-	db     *pebblerepo.DB
+	repo   *pebblestore.TaskRepository
+	db     *pebblestore.DB
 	stop   func()
 }
 
 func newTestNode(t *testing.T, id string, fsync ...bool) *testNode {
 	t.Helper()
 	dir := t.TempDir()
-	db, err := pebblerepo.Open(pebblerepo.Options{Path: dir, FsyncOnCommit: len(fsync) > 0 && fsync[0]})
+	db, err := pebblestore.Open(pebblestore.Options{Path: dir, FsyncOnCommit: len(fsync) > 0 && fsync[0]})
 	if err != nil {
 		t.Fatalf("open pebble: %v", err)
 	}
-	repo := pebblerepo.NewTaskRepository(db, time.UTC, "fixed", 1, 5)
-	results := pebblerepo.NewResultRepository(db, time.UTC)
+	repo, err := pebblestore.OpenTaskRepository(db, time.UTC, "fixed", 1, 5)
+	if err != nil {
+		t.Fatalf("open task repository: %v", err)
+	}
+	results := pebblestore.NewResultRepository(db, time.UTC)
 
 	lis := bufconn.Listen(1 << 20)
 	gs := grpc.NewServer()
@@ -81,7 +84,7 @@ func TestRouterEnqueueBiasesLocal(t *testing.T) {
 	t.Cleanup(a.stop)
 	t.Cleanup(b.stop)
 
-	ring := NewLocalRing(NewRing([]Node{a.node, b.node}), "node-a")
+	ring := mustLocalRing(mustRing([]Node{a.node, b.node}), "node-a")
 	pool := poolWithBufnet([]*testNode{a, b})
 	defer pool.Close()
 
@@ -128,7 +131,7 @@ func TestRouterEnqueueForwardsCrossNodeID(t *testing.T) {
 	t.Cleanup(a.stop)
 	t.Cleanup(b.stop)
 
-	ring := NewLocalRing(NewRing([]Node{a.node, b.node}), "node-a")
+	ring := mustLocalRing(mustRing([]Node{a.node, b.node}), "node-a")
 	pool := poolWithBufnet([]*testNode{a, b})
 	defer pool.Close()
 	for i := range ring.Ring.nodes {
@@ -167,7 +170,7 @@ func TestRouterClaimScatterGather(t *testing.T) {
 	t.Cleanup(a.stop)
 	t.Cleanup(b.stop)
 
-	ring := NewLocalRing(NewRing([]Node{a.node, b.node}), "node-a")
+	ring := mustLocalRing(mustRing([]Node{a.node, b.node}), "node-a")
 	pool := poolWithBufnet([]*testNode{a, b})
 	defer pool.Close()
 	for i := range ring.Ring.nodes {
@@ -207,7 +210,7 @@ func TestRouterListTasksWalksEveryNode(t *testing.T) {
 	t.Cleanup(a.stop)
 	pool := poolWithBufnet([]*testNode{a, b})
 	defer pool.Close()
-	ring := NewLocalRing(NewRing([]Node{a.node, b.node}), "node-a")
+	ring := mustLocalRing(mustRing([]Node{a.node, b.node}), "node-a")
 	for i := range ring.nodes {
 		ring.nodes[i].GRPCAddr = "passthrough:///" + ring.nodes[i].GRPCAddr
 		ring.byID[ring.nodes[i].ID] = ring.nodes[i]
@@ -215,7 +218,7 @@ func TestRouterListTasksWalksEveryNode(t *testing.T) {
 	router := NewTaskRouter(a.repo, ring, pool)
 
 	want := map[string]bool{}
-	for i, repo := range []*pebblerepo.TaskRepository{a.repo, a.repo, b.repo, b.repo, b.repo} {
+	for i, repo := range []*pebblestore.TaskRepository{a.repo, a.repo, b.repo, b.repo, b.repo} {
 		task, err := repo.Enqueue(ctx, domain.CmdGenerateMaster, `{}`, 5, "", 3, "", "", "", time.Time{}, "tenant-a")
 		if err != nil {
 			t.Fatalf("enqueue %d: %v", i, err)
@@ -274,21 +277,21 @@ func TestRouterDeduplicationKeyRoutesToKeyOwner(t *testing.T) {
 	defer pool.Close()
 
 	routers := make(map[string]*TaskRouter, len(nodes))
-	repos := map[string]*pebblerepo.TaskRepository{dedupeNodeA: a.repo, dedupeNodeB: b.repo}
+	repos := map[string]*pebblestore.TaskRepository{dedupeNodeA: a.repo, dedupeNodeB: b.repo}
 	for _, n := range nodes {
-		ring := NewLocalRing(NewRing([]Node{a.node, b.node}), n.node.ID)
+		ring := mustLocalRing(mustRing([]Node{a.node, b.node}), n.node.ID)
 		for i := range ring.nodes {
 			ring.nodes[i].GRPCAddr = "passthrough:///" + ring.nodes[i].GRPCAddr
 			ring.byID[ring.nodes[i].ID] = ring.nodes[i]
 		}
 		routers[n.node.ID] = NewTaskRouter(n.repo, ring, pool)
 	}
-	ring := NewRing([]Node{a.node, b.node})
+	ring := mustRing([]Node{a.node, b.node})
 
 	keys := map[string]string{}
 	for i := 0; len(keys) < 2 && i < 1000; i++ {
 		key := fmt.Sprintf("sync-%d", i)
-		owner := ring.Owner(string(pebblerepo.KeyDedupe(domain.CmdGenerateMaster, "tenant-a", key))).ID
+		owner := ring.Owner(string(pebblestore.KeyDedupe(domain.CmdGenerateMaster, "tenant-a", key))).ID
 		if _, ok := keys[owner]; !ok {
 			keys[owner] = key
 		}

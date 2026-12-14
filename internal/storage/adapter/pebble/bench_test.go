@@ -16,7 +16,7 @@ import (
 // Phase 0 profiling pinned this at ~27% of all heap allocs. With the
 // counter check this drops to a single atomic load per Claim.
 //
-// Run: go test -bench BenchmarkClaimNoDelayed -benchmem ./internal/repository/pebble/
+// Run: go test -bench BenchmarkClaimNoDelayed -benchmem ./internal/storage/adapter/pebble/
 func BenchmarkClaimNoDelayed(b *testing.B) {
 	ctx := context.Background()
 	dir := b.TempDir()
@@ -57,7 +57,7 @@ func BenchmarkClaimNoDelayed(b *testing.B) {
 // BatchUpdateTasksOnComplete batch. Keep this benchmark green to catch
 // regressions in either part of the path.
 //
-// Run: go test -bench BenchmarkBatchSaveAndUpdate -benchmem ./internal/repository/pebble/
+// Run: go test -bench BenchmarkBatchSaveAndUpdate -benchmem ./internal/storage/adapter/pebble/
 func BenchmarkBatchSaveAndUpdate(b *testing.B) {
 	ctx := context.Background()
 	dir := b.TempDir()
@@ -143,7 +143,7 @@ func BenchmarkEnqueueParallel_Direct(b *testing.B) {
 // coalescer collapses N concurrent commits into one, so we'd expect this
 // benchmark to scale near-linearly with -cpu up to maxMergeBatch.
 //
-// Run: go test -bench BenchmarkEnqueueParallel -benchmem -cpu 1,4,16 ./internal/repository/pebble/
+// Run: go test -bench BenchmarkEnqueueParallel -benchmem -cpu 1,4,16 ./internal/storage/adapter/pebble/
 func BenchmarkEnqueueParallel(b *testing.B) {
 	ctx := context.Background()
 	dir := b.TempDir()
