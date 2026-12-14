@@ -102,7 +102,7 @@ func TestTopicStoreConcurrentUpdatesAreSerialized(t *testing.T) {
 	const updates = 32
 	errCh := make(chan error, updates)
 	var wg sync.WaitGroup
-	for i := 0; i < updates; i++ {
+	for i := range updates {
 		wg.Add(1)
 		go func(maxConsumers int) {
 			defer wg.Done()

@@ -25,18 +25,22 @@ linters:
     - gosec
     - govet
     - ineffassign
+    - intrange
     - misspell
     - nakedret
     - nestif
     - nilerr
     - nolintlint
+    - perfsprint
     - prealloc
     - revive
+    - sloglint
     - staticcheck
     - thelper
     - unconvert
     - unparam
     - unused
+    - usestdlibvars
     - usetesting
     - whitespace
 
@@ -120,6 +124,7 @@ linters:
       - path: _test\.go
         linters:
           - goconst
+          - prealloc
           - unparam
           - funlen
           - gocognit

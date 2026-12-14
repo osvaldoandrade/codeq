@@ -21,10 +21,10 @@ func (m mapValidator) Validate(token string) (*auth.Claims, error) {
 func TestAuthenticateRefusesBindingScopedTokens(t *testing.T) {
 	binding := &auth.Claims{
 		Subject: "codefoundry:workload:a:b:c:d", EventTypes: []string{"topic-a"},
-		Scopes: []string{"codeq:claim"}, Raw: map[string]interface{}{authclaims.BindingClaim: map[string]interface{}{}},
+		Scopes: []string{"codeq:claim"}, Raw: map[string]any{authclaims.BindingClaim: map[string]any{}},
 	}
-	publish := &auth.Claims{Subject: "p", Scopes: []string{authclaims.PublishScope}, Raw: map[string]interface{}{"tid": "conveste"}}
-	legacy := &auth.Claims{Subject: "legacy-producer", Raw: map[string]interface{}{"tenantId": "local-tenant"}}
+	publish := &auth.Claims{Subject: "p", Scopes: []string{authclaims.PublishScope}, Raw: map[string]any{"tid": "conveste"}}
+	legacy := &auth.Claims{Subject: "legacy-producer", Raw: map[string]any{"tenantId": "local-tenant"}}
 	s := &Server{
 		Validator:             mapValidator{"binding": binding},
 		ProducerValidator:     mapValidator{"publish": publish, "legacy": legacy},

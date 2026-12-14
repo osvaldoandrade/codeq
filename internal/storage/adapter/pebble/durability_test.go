@@ -159,7 +159,7 @@ func TestAbsoluteExpiryAmbiguousReplayNeedsDurableFence(t *testing.T) {
 	owner.fail.Store(true)
 	deadline := time.Unix(0, clock.Load()).Add(time.Hour)
 	ctx := domain.WithTaskExpiry(context.Background(), deadline)
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := range 2 {
 		task, err := repo.Enqueue(ctx, absoluteTestTopic, `{"batch":"ambiguous"}`, 0, "", 100, "", "", "logs-ambiguous", time.Time{}, "tenant-a")
 		if err == nil || task != nil {
 			t.Fatalf("attempt%d falsely confirmed memory state=%+v %v", attempt, task, err)

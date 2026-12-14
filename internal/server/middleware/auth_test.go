@@ -53,7 +53,7 @@ func setupEnv(t *testing.T) *testEnv {
 
 	// Setup auth providers config (normally done by LoadConfig)
 	cfg.ProducerAuthProvider = "jwks"
-	cfg.ProducerAuthConfig, _ = json.Marshal(map[string]interface{}{
+	cfg.ProducerAuthConfig, _ = json.Marshal(map[string]any{
 		"jwksUrl":     cfg.IdentityJwksURL,
 		"issuer":      cfg.IdentityIssuer,
 		"audience":    cfg.IdentityAudience,
@@ -61,7 +61,7 @@ func setupEnv(t *testing.T) *testEnv {
 		"httpTimeout": 5 * time.Second,
 	})
 	cfg.WorkerAuthProvider = "jwks"
-	cfg.WorkerAuthConfig, _ = json.Marshal(map[string]interface{}{
+	cfg.WorkerAuthConfig, _ = json.Marshal(map[string]any{
 		"jwksUrl":     cfg.WorkerJwksURL,
 		"issuer":      cfg.WorkerIssuer,
 		"audience":    cfg.WorkerAudience,

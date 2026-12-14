@@ -115,7 +115,7 @@ func runMultiShardCycle(ctx context.Context, nodes []*raftTestNode, concurrency 
 	var wg sync.WaitGroup
 	client := &http.Client{Timeout: 5 * time.Second}
 	var counter atomic.Int64
-	for g := 0; g < concurrency; g++ {
+	for g := range concurrency {
 		wg.Add(1)
 		go func(id int) {
 			defer wg.Done()
@@ -163,7 +163,7 @@ func postWithRetry(ctx context.Context, client *http.Client, nodes []*raftTestNo
 	if strings.HasPrefix(body, `{"commands":`) {
 		path = "/v1/codeq/tasks/claim"
 	}
-	for attempt := 0; attempt < 10; attempt++ {
+	for range 10 {
 		if ctx.Err() != nil {
 			return ""
 		}
@@ -191,7 +191,7 @@ func postWithRetry(ctx context.Context, client *http.Client, nodes []*raftTestNo
 
 func submitWithRetry(ctx context.Context, client *http.Client, nodes []*raftTestNode, counter *atomic.Int64, taskID string) {
 	body := `{"status":"COMPLETED","result":{"ok":true}}`
-	for attempt := 0; attempt < 10; attempt++ {
+	for range 10 {
 		if ctx.Err() != nil {
 			return
 		}

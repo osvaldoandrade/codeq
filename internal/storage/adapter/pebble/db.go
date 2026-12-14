@@ -501,7 +501,7 @@ func (d *DB) commitBatchRaw(b *pebbledb.Batch) error {
 	select {
 	case d.commitCh <- req:
 	case <-d.stopCh:
-		return fmt.Errorf("db closed")
+		return errors.New("db closed")
 	}
 	return <-req.done
 }
@@ -527,7 +527,7 @@ func (d *DB) commitLoop() {
 			for {
 				select {
 				case req := <-d.commitCh:
-					req.done <- fmt.Errorf("db closed")
+					req.done <- errors.New("db closed")
 				default:
 					return
 				}
@@ -577,7 +577,7 @@ func (d *DB) Iter(lower, upper []byte) (*pebbledb.Iterator, error) {
 // the engine without touching real data.
 func (d *DB) Health(ctx context.Context) error {
 	if d == nil || d.db == nil {
-		return fmt.Errorf("db not open")
+		return errors.New("db not open")
 	}
 	_, _, err := d.db.Get([]byte("codeq/__health__"))
 	if err != nil && !errors.Is(err, pebbledb.ErrNotFound) {

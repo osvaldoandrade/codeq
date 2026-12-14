@@ -236,7 +236,7 @@ func validateDesired(topic queuetopic.Topic) error {
 		return err
 	}
 	if topic.TopicID != queuetopic.PhysicalID(topic.TenantID, topic.TopicName) {
-		return fmt.Errorf("queue topic identity does not match physical id")
+		return errors.New("queue topic identity does not match physical id")
 	}
 	return nil
 }

@@ -24,7 +24,7 @@ func TestRingDistributionEvenness(t *testing.T) {
 	r := mustRing(nodes)
 	const N = 100_000
 	counts := make(map[string]int, len(nodes))
-	for i := 0; i < N; i++ {
+	for i := range N {
 		counts[r.Owner(fmt.Sprintf("task-%d", i)).ID]++
 	}
 	avg := float64(N) / float64(len(nodes))
@@ -41,7 +41,7 @@ func TestRingMinimalReshuffleOnAdd(t *testing.T) {
 	after := mustRing([]Node{{ID: "n1"}, {ID: "n2"}, {ID: "n3"}, {ID: "n4"}})
 	const N = 10_000
 	moved := 0
-	for i := 0; i < N; i++ {
+	for i := range N {
 		k := fmt.Sprintf("task-%d", i)
 		if before.Owner(k).ID != after.Owner(k).ID {
 			moved++

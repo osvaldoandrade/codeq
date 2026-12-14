@@ -551,7 +551,7 @@ func renderTemplate(tpl string, vars map[string]string) (string, error) {
 func extractToken(body []byte, path string) (string, error) {
 	var v any
 	if err := json.Unmarshal(body, &v); err != nil {
-		return "", fmt.Errorf("invalid JSON response")
+		return "", errors.New("invalid JSON response")
 	}
 	curr := v
 	for _, p := range strings.Split(path, ".") {
@@ -560,15 +560,15 @@ func extractToken(body []byte, path string) (string, error) {
 		}
 		m, ok := curr.(map[string]any)
 		if !ok {
-			return "", fmt.Errorf("token path not found")
+			return "", errors.New("token path not found")
 		}
 		curr, ok = m[p]
 		if !ok {
-			return "", fmt.Errorf("token path not found")
+			return "", errors.New("token path not found")
 		}
 	}
 	if s, ok := curr.(string); ok && strings.TrimSpace(s) != "" {
 		return s, nil
 	}
-	return "", fmt.Errorf("token not found at path")
+	return "", errors.New("token not found at path")
 }

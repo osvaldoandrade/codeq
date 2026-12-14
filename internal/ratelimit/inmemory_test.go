@@ -29,7 +29,7 @@ func TestInMemoryLimiter_BlocksAfterBurst(t *testing.T) {
 
 	b := Bucket{RequestsPerMinute: 60, BurstSize: 3} // 1 token/sec, capacity 3
 	// Consume the burst.
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		dec, _ := l.Allow(context.Background(), "producer", "subj", b)
 		if !dec.Allowed {
 			t.Errorf("burst %d: want allowed, got blocked", i)
@@ -62,7 +62,7 @@ func TestInMemoryLimiter_RefillsAfterWindow(t *testing.T) {
 	}
 	// Advance 2 seconds → refill 2 tokens → allow 2 more.
 	now = now.Add(2 * time.Second)
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		dec, _ := l.Allow(context.Background(), "producer", "subj", b)
 		if !dec.Allowed {
 			t.Errorf("refill %d: want allowed, got blocked (RetryAfter=%v)", i, dec.RetryAfter)
@@ -126,7 +126,7 @@ func TestInMemoryLimiter_CapacityChangeClamps(t *testing.T) {
 	// Initialize bucket at capacity=100 (use 1 token to register state).
 	_, _ = l.Allow(context.Background(), "producer", "subj", big)
 	// Reconfigure to capacity=2 — token count should clamp.
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		dec, _ := l.Allow(context.Background(), "producer", "subj", small)
 		if !dec.Allowed {
 			t.Errorf("after clamp, call %d should still allow", i)
@@ -150,11 +150,11 @@ func TestInMemoryLimiter_ConcurrentSameSubject(t *testing.T) {
 	var wg sync.WaitGroup
 	const concurrency = 32
 	const perGoroutine = 100
-	for g := 0; g < concurrency; g++ {
+	for range concurrency {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for i := 0; i < perGoroutine; i++ {
+			for range perGoroutine {
 				dec, _ := l.Allow(context.Background(), "producer", "shared-subj", b)
 				mu.Lock()
 				if dec.Allowed {

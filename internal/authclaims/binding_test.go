@@ -26,15 +26,15 @@ func bindingClaims(policy BindingPolicy) *auth.Claims {
 	if policy == PolicySubscribe {
 		aud, scope = BindingWorkerAudience, workerScopeString
 	}
-	raw := map[string]interface{}{
+	raw := map[string]any{
 		"iss":         "https://tikti.example",
 		"aud":         aud,
 		"sub":         "codefoundry:workload:conveste-hostgator:workload-conveste:cflow:6f9a",
 		"tid":         testTenant,
 		"scope":       scope,
-		"eventTypes":  []interface{}{testTopic},
+		"eventTypes":  []any{testTopic},
 		"cluster_ref": "conveste-hostgator",
-		BindingClaim: map[string]interface{}{
+		BindingClaim: map[string]any{
 			"uid": "7b1f5c2e-1111-4222-8333-944445555666", "generation": float64(3),
 			"policy": string(policy), "topicId": testTopicID,
 		},
@@ -42,13 +42,13 @@ func bindingClaims(policy BindingPolicy) *auth.Claims {
 	return claimsFromRaw(raw)
 }
 
-func claimsFromRaw(raw map[string]interface{}) *auth.Claims {
+func claimsFromRaw(raw map[string]any) *auth.Claims {
 	claims := &auth.Claims{Raw: raw, IssuedAt: bindingTestNow.Add(-10 * time.Second), ExpiresAt: bindingTestNow.Add(290 * time.Second)}
 	claims.Subject, _ = raw["sub"].(string)
 	switch aud := raw["aud"].(type) {
 	case string:
 		claims.Audience = []string{aud}
-	case []interface{}:
+	case []any:
 		for _, a := range aud {
 			if s, ok := a.(string); ok {
 				claims.Audience = append(claims.Audience, s)
@@ -58,7 +58,7 @@ func claimsFromRaw(raw map[string]interface{}) *auth.Claims {
 	if scope, ok := raw["scope"].(string); ok {
 		claims.Scopes = strings.Fields(scope)
 	}
-	if events, ok := raw["eventTypes"].([]interface{}); ok {
+	if events, ok := raw["eventTypes"].([]any); ok {
 		for _, e := range events {
 			if s, ok := e.(string); ok {
 				claims.EventTypes = append(claims.EventTypes, s)
@@ -68,14 +68,14 @@ func claimsFromRaw(raw map[string]interface{}) *auth.Claims {
 	return claims
 }
 
-func mutate(policy BindingPolicy, change func(raw map[string]interface{})) *auth.Claims {
+func mutate(policy BindingPolicy, change func(raw map[string]any)) *auth.Claims {
 	claims := bindingClaims(policy)
 	change(claims.Raw)
 	return claimsFromRaw(claims.Raw)
 }
 
-func binding(raw map[string]interface{}) map[string]interface{} {
-	return raw[BindingClaim].(map[string]interface{})
+func binding(raw map[string]any) map[string]any {
+	return raw[BindingClaim].(map[string]any)
 }
 
 func TestResolveBindingScopeAcceptsBothPolicies(t *testing.T) {
@@ -98,9 +98,9 @@ func TestResolveBindingScopeAcceptsBothPolicies(t *testing.T) {
 
 func TestResolveBindingScopeAcceptsScopeOrderAndAudienceArray(t *testing.T) {
 	t.Parallel()
-	claims := mutate(PolicySubscribe, func(raw map[string]interface{}) {
+	claims := mutate(PolicySubscribe, func(raw map[string]any) {
 		raw["scope"] = "codeq:result codeq:nack codeq:heartbeat codeq:claim codeq:abandon"
-		raw["aud"] = []interface{}{BindingWorkerAudience}
+		raw["aud"] = []any{BindingWorkerAudience}
 	})
 	if _, err := ResolveBindingScope(claims, bindingTestNow); err != nil {
 		t.Fatalf("unexpected denial: %v", err)
@@ -112,60 +112,60 @@ func TestResolveBindingScopeRefusals(t *testing.T) {
 	cases := []struct {
 		name   string
 		policy BindingPolicy
-		change func(raw map[string]interface{})
+		change func(raw map[string]any)
 		reason string
 	}{
-		{"binding not object", PolicyPublish, func(r map[string]interface{}) { r[BindingClaim] = "x" }, ReasonMalformedBinding},
-		{"binding unknown key", PolicyPublish, func(r map[string]interface{}) { binding(r)["extra"] = true }, ReasonMalformedBinding},
-		{"binding missing uid", PolicyPublish, func(r map[string]interface{}) { delete(binding(r), "uid") }, ReasonMalformedBinding},
-		{"binding empty uid", PolicyPublish, func(r map[string]interface{}) { binding(r)["uid"] = "" }, ReasonMalformedBinding},
-		{"binding long uid", PolicyPublish, func(r map[string]interface{}) { binding(r)["uid"] = strings.Repeat("a", 129) }, ReasonMalformedBinding},
-		{"binding uid with space", PolicyPublish, func(r map[string]interface{}) { binding(r)["uid"] = "a b" }, ReasonMalformedBinding},
-		{"binding zero generation", PolicyPublish, func(r map[string]interface{}) { binding(r)["generation"] = float64(0) }, ReasonMalformedBinding},
-		{"binding fractional generation", PolicyPublish, func(r map[string]interface{}) { binding(r)["generation"] = 1.5 }, ReasonMalformedBinding},
-		{"binding string generation", PolicyPublish, func(r map[string]interface{}) { binding(r)["generation"] = "1" }, ReasonMalformedBinding},
-		{"binding unknown policy", PolicyPublish, func(r map[string]interface{}) { binding(r)["policy"] = "Admin" }, ReasonMalformedBinding},
-		{"role claim", PolicyPublish, func(r map[string]interface{}) { r["role"] = "ADMIN" }, ReasonForbiddenClaim},
-		{"tenant_epoch claim", PolicyPublish, func(r map[string]interface{}) { r["tenant_epoch"] = "x" }, ReasonForbiddenClaim},
-		{"topic_controller claim", PolicySubscribe, func(r map[string]interface{}) { r["topic_controller"] = true }, ReasonForbiddenClaim},
-		{"missing tid", PolicyPublish, func(r map[string]interface{}) { delete(r, "tid") }, ReasonTenant},
-		{"invalid tid", PolicyPublish, func(r map[string]interface{}) { r["tid"] = "Conveste" }, ReasonTenant},
-		{"padded tid", PolicyPublish, func(r map[string]interface{}) { r["tid"] = " conveste" }, ReasonTenant},
-		{"tenant alias same value", PolicyPublish, func(r map[string]interface{}) { r["tenantId"] = testTenant }, ReasonTenant},
-		{"organization alias", PolicySubscribe, func(r map[string]interface{}) { r["organization_id"] = "other" }, ReasonTenant},
-		{"wildcard event type", PolicySubscribe, func(r map[string]interface{}) { r["eventTypes"] = []interface{}{"*"} }, ReasonEventTypes},
-		{"two event types", PolicySubscribe, func(r map[string]interface{}) {
-			r["eventTypes"] = []interface{}{testTopic, "other"}
+		{"binding not object", PolicyPublish, func(r map[string]any) { r[BindingClaim] = "x" }, ReasonMalformedBinding},
+		{"binding unknown key", PolicyPublish, func(r map[string]any) { binding(r)["extra"] = true }, ReasonMalformedBinding},
+		{"binding missing uid", PolicyPublish, func(r map[string]any) { delete(binding(r), "uid") }, ReasonMalformedBinding},
+		{"binding empty uid", PolicyPublish, func(r map[string]any) { binding(r)["uid"] = "" }, ReasonMalformedBinding},
+		{"binding long uid", PolicyPublish, func(r map[string]any) { binding(r)["uid"] = strings.Repeat("a", 129) }, ReasonMalformedBinding},
+		{"binding uid with space", PolicyPublish, func(r map[string]any) { binding(r)["uid"] = "a b" }, ReasonMalformedBinding},
+		{"binding zero generation", PolicyPublish, func(r map[string]any) { binding(r)["generation"] = float64(0) }, ReasonMalformedBinding},
+		{"binding fractional generation", PolicyPublish, func(r map[string]any) { binding(r)["generation"] = 1.5 }, ReasonMalformedBinding},
+		{"binding string generation", PolicyPublish, func(r map[string]any) { binding(r)["generation"] = "1" }, ReasonMalformedBinding},
+		{"binding unknown policy", PolicyPublish, func(r map[string]any) { binding(r)["policy"] = "Admin" }, ReasonMalformedBinding},
+		{"role claim", PolicyPublish, func(r map[string]any) { r["role"] = "ADMIN" }, ReasonForbiddenClaim},
+		{"tenant_epoch claim", PolicyPublish, func(r map[string]any) { r["tenant_epoch"] = "x" }, ReasonForbiddenClaim},
+		{"topic_controller claim", PolicySubscribe, func(r map[string]any) { r["topic_controller"] = true }, ReasonForbiddenClaim},
+		{"missing tid", PolicyPublish, func(r map[string]any) { delete(r, "tid") }, ReasonTenant},
+		{"invalid tid", PolicyPublish, func(r map[string]any) { r["tid"] = "Conveste" }, ReasonTenant},
+		{"padded tid", PolicyPublish, func(r map[string]any) { r["tid"] = " conveste" }, ReasonTenant},
+		{"tenant alias same value", PolicyPublish, func(r map[string]any) { r["tenantId"] = testTenant }, ReasonTenant},
+		{"organization alias", PolicySubscribe, func(r map[string]any) { r["organization_id"] = "other" }, ReasonTenant},
+		{"wildcard event type", PolicySubscribe, func(r map[string]any) { r["eventTypes"] = []any{"*"} }, ReasonEventTypes},
+		{"two event types", PolicySubscribe, func(r map[string]any) {
+			r["eventTypes"] = []any{testTopic, "other"}
 		}, ReasonEventTypes},
-		{"no event types", PolicyPublish, func(r map[string]interface{}) { r["eventTypes"] = []interface{}{} }, ReasonEventTypes},
-		{"hidden non-string event", PolicyPublish, func(r map[string]interface{}) {
-			r["eventTypes"] = []interface{}{testTopic, float64(1)}
+		{"no event types", PolicyPublish, func(r map[string]any) { r["eventTypes"] = []any{} }, ReasonEventTypes},
+		{"hidden non-string event", PolicyPublish, func(r map[string]any) {
+			r["eventTypes"] = []any{testTopic, float64(1)}
 		}, ReasonEventTypes},
-		{"event types not array", PolicyPublish, func(r map[string]interface{}) { r["eventTypes"] = testTopic }, ReasonEventTypes},
-		{"event type with dot", PolicyPublish, func(r map[string]interface{}) {
-			r["eventTypes"] = []interface{}{testTopicID}
+		{"event types not array", PolicyPublish, func(r map[string]any) { r["eventTypes"] = testTopic }, ReasonEventTypes},
+		{"event type with dot", PolicyPublish, func(r map[string]any) {
+			r["eventTypes"] = []any{testTopicID}
 			binding(r)["topicId"] = "conveste.conveste.cflow-executar"
 		}, ReasonEventTypes},
-		{"topic other tenant", PolicyPublish, func(r map[string]interface{}) { binding(r)["topicId"] = "other.cflow-executar" }, ReasonTopicMismatch},
-		{"topic other name", PolicyPublish, func(r map[string]interface{}) { binding(r)["topicId"] = "conveste.other" }, ReasonTopicMismatch},
-		{"publish with worker audience", PolicyPublish, func(r map[string]interface{}) { r["aud"] = BindingWorkerAudience }, ReasonAudience},
-		{"subscribe with producer audience", PolicySubscribe, func(r map[string]interface{}) { r["aud"] = BindingProducerAudience }, ReasonAudience},
-		{"two audiences", PolicyPublish, func(r map[string]interface{}) {
-			r["aud"] = []interface{}{BindingProducerAudience, "code-admin-api"}
+		{"topic other tenant", PolicyPublish, func(r map[string]any) { binding(r)["topicId"] = "other.cflow-executar" }, ReasonTopicMismatch},
+		{"topic other name", PolicyPublish, func(r map[string]any) { binding(r)["topicId"] = "conveste.other" }, ReasonTopicMismatch},
+		{"publish with worker audience", PolicyPublish, func(r map[string]any) { r["aud"] = BindingWorkerAudience }, ReasonAudience},
+		{"subscribe with producer audience", PolicySubscribe, func(r map[string]any) { r["aud"] = BindingProducerAudience }, ReasonAudience},
+		{"two audiences", PolicyPublish, func(r map[string]any) {
+			r["aud"] = []any{BindingProducerAudience, "code-admin-api"}
 		}, ReasonAudience},
-		{"publish plus admin scope", PolicyPublish, func(r map[string]interface{}) { r["scope"] = "codeq:publish codeq:admin" }, ReasonScopes},
-		{"publish duplicate scope", PolicyPublish, func(r map[string]interface{}) { r["scope"] = "codeq:publish codeq:publish" }, ReasonScopes},
-		{"subscribe with subscribe scope", PolicySubscribe, func(r map[string]interface{}) {
+		{"publish plus admin scope", PolicyPublish, func(r map[string]any) { r["scope"] = "codeq:publish codeq:admin" }, ReasonScopes},
+		{"publish duplicate scope", PolicyPublish, func(r map[string]any) { r["scope"] = "codeq:publish codeq:publish" }, ReasonScopes},
+		{"subscribe with subscribe scope", PolicySubscribe, func(r map[string]any) {
 			r["scope"] = workerScopeString + " codeq:subscribe"
 		}, ReasonScopes},
-		{"subscribe missing heartbeat", PolicySubscribe, func(r map[string]interface{}) {
+		{"subscribe missing heartbeat", PolicySubscribe, func(r map[string]any) {
 			r["scope"] = "codeq:abandon codeq:claim codeq:nack codeq:result"
 		}, ReasonScopes},
-		{"subscribe with publish scope set", PolicySubscribe, func(r map[string]interface{}) { r["scope"] = PublishScope }, ReasonScopes},
-		{"scope array", PolicyPublish, func(r map[string]interface{}) { r["scope"] = []interface{}{PublishScope} }, ReasonScopes},
-		{"legacy subject", PolicySubscribe, func(r map[string]interface{}) { r["sub"] = "codecloud-worker" }, ReasonSubject},
-		{"bare prefix subject", PolicySubscribe, func(r map[string]interface{}) { r["sub"] = BindingSubjectPrefix }, ReasonSubject},
-		{"subject with newline", PolicySubscribe, func(r map[string]interface{}) { r["sub"] = BindingSubjectPrefix + "a\nb" }, ReasonSubject},
+		{"subscribe with publish scope set", PolicySubscribe, func(r map[string]any) { r["scope"] = PublishScope }, ReasonScopes},
+		{"scope array", PolicyPublish, func(r map[string]any) { r["scope"] = []any{PublishScope} }, ReasonScopes},
+		{"legacy subject", PolicySubscribe, func(r map[string]any) { r["sub"] = "codecloud-worker" }, ReasonSubject},
+		{"bare prefix subject", PolicySubscribe, func(r map[string]any) { r["sub"] = BindingSubjectPrefix }, ReasonSubject},
+		{"subject with newline", PolicySubscribe, func(r map[string]any) { r["sub"] = BindingSubjectPrefix + "a\nb" }, ReasonSubject},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -233,15 +233,15 @@ func TestResolveBindingScopeRefusesStaticShapedClaims(t *testing.T) {
 
 func TestRequiresBindingScope(t *testing.T) {
 	t.Parallel()
-	legacyAdmin := &auth.Claims{Scopes: []string{"codeq:admin"}, Raw: map[string]interface{}{"role": "ADMIN", "tenantId": "local-tenant"}}
-	legacyWorker := &auth.Claims{Scopes: strings.Fields(workerScopeString), EventTypes: []string{"*"}, Raw: map[string]interface{}{}}
-	topicController := &auth.Claims{Scopes: []string{"codeq:topics:manage"}, Raw: map[string]interface{}{"tenant_epoch": "x"}}
+	legacyAdmin := &auth.Claims{Scopes: []string{"codeq:admin"}, Raw: map[string]any{"role": "ADMIN", "tenantId": "local-tenant"}}
+	legacyWorker := &auth.Claims{Scopes: strings.Fields(workerScopeString), EventTypes: []string{"*"}, Raw: map[string]any{}}
+	topicController := &auth.Claims{Scopes: []string{"codeq:topics:manage"}, Raw: map[string]any{"tenant_epoch": "x"}}
 	for name, claims := range map[string]*auth.Claims{"nil": nil, "admin": legacyAdmin, "worker": legacyWorker, "topic": topicController} {
 		if RequiresBindingScope(claims) {
 			t.Fatalf("%s must not require the binding contract", name)
 		}
 	}
-	markerOnly := &auth.Claims{Raw: map[string]interface{}{BindingClaim: nil}}
+	markerOnly := &auth.Claims{Raw: map[string]any{BindingClaim: nil}}
 	if !RequiresBindingScope(markerOnly) {
 		t.Fatal("any codeq_binding claim must require the binding contract")
 	}

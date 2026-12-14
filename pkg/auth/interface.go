@@ -15,7 +15,7 @@ type Claims struct {
 	IssuedAt   time.Time
 	Scopes     []string
 	EventTypes []string
-	Raw        map[string]interface{}
+	Raw        map[string]any
 }
 
 // HasScope checks if the claims contain a specific scope

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -450,7 +451,7 @@ func renderDockerInstallEnv(opts installOptions, profile installProfile) string 
 		envKV("WORKER_AUDIENCE", emptyOr(opts.WorkerAudience, "codeq-worker")),
 		envKV("WEBHOOK_HMAC_SECRET", opts.WebhookHmacSecret),
 		envKV("DEFAULT_LEASE_SECONDS", "300"),
-		envKV("REQUEUE_INSPECT_LIMIT", fmt.Sprintf("%d", profile.RequeueInspectLimit)),
+		envKV("REQUEUE_INSPECT_LIMIT", strconv.Itoa(profile.RequeueInspectLimit)),
 		envKV("MAX_ATTEMPTS_DEFAULT", "5"),
 		envKV("BACKOFF_POLICY", "exp_full_jitter"),
 		envKV("BACKOFF_BASE_SECONDS", "5"),

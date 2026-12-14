@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -17,7 +18,7 @@ import (
 // pre-grab N free ports and pass them explicitly via Raft.Peers.
 func bindAddrForShard(baseAddr string, shardIdx int) (string, error) {
 	if baseAddr == "" {
-		return "", fmt.Errorf("bindAddrForShard: empty base address")
+		return "", errors.New("bindAddrForShard: empty base address")
 	}
 	host, portStr, err := net.SplitHostPort(baseAddr)
 	if err != nil {

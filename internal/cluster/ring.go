@@ -61,7 +61,7 @@ func NewRing(nodes []Node) (*Ring, error) {
 
 	for _, n := range r.nodes {
 		r.byID[n.ID] = n
-		for v := 0; v < vnodes; v++ {
+		for v := range vnodes {
 			h := vhash(n.ID, v)
 			r.vhashes = append(r.vhashes, h)
 			r.vowner[h] = n.ID

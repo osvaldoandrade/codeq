@@ -61,7 +61,7 @@ func NewBloom(n uint64, _ float64) *Bloom {
 // Add inserts key into the filter. Safe for concurrent use.
 func (b *Bloom) Add(key string) {
 	h1, h2 := doubleHash(key)
-	for i := uint32(0); i < b.k; i++ {
+	for i := range b.k {
 		idx := (h1 + uint64(i)*h2) % b.m
 		wordIdx := idx / 64
 		bit := uint64(1) << (idx % 64)
@@ -82,7 +82,7 @@ func (b *Bloom) Add(key string) {
 // state strictly before that Add returned, which is consistent.
 func (b *Bloom) MaybeHas(key string) bool {
 	h1, h2 := doubleHash(key)
-	for i := uint32(0); i < b.k; i++ {
+	for i := range b.k {
 		idx := (h1 + uint64(i)*h2) % b.m
 		wordIdx := idx / 64
 		bit := uint64(1) << (idx % 64)

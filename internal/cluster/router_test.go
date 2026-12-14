@@ -141,7 +141,7 @@ func TestRouterEnqueueForwardsCrossNodeID(t *testing.T) {
 
 	// Find an id whose owner is node-b by sampling.
 	var crossNodeID string
-	for i := 0; i < 1000; i++ {
+	for i := range 1000 {
 		id := fmt.Sprintf("cross-%d", i)
 		if ring.Owner(id).ID == "node-b" {
 			crossNodeID = id

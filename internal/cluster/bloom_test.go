@@ -23,13 +23,13 @@ func TestBloomFPRateWithinTarget(t *testing.T) {
 	const expectedItems = 10_000
 	b := NewBloom(expectedItems, 0.001)
 
-	for i := 0; i < expectedItems; i++ {
+	for i := range expectedItems {
 		b.Add(fmt.Sprintf("present-%d", i))
 	}
 
 	const probes = 50_000
 	fps := 0
-	for i := 0; i < probes; i++ {
+	for i := range probes {
 		if b.MaybeHas(fmt.Sprintf("absent-%d", i)) {
 			fps++
 		}
@@ -43,14 +43,14 @@ func TestBloomFPRateWithinTarget(t *testing.T) {
 
 func TestBloomSnapshotRestoreRoundtrip(t *testing.T) {
 	src := NewBloom(1_000, 0.001)
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		src.Add(fmt.Sprintf("id-%d", i))
 	}
 	bits, k, count, seq := src.Snapshot()
 
 	dst := NewBloom(1_000, 0.001)
 	dst.Restore(bits, k, count, seq)
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		if !dst.MaybeHas(fmt.Sprintf("id-%d", i)) {
 			t.Fatalf("restore lost item %d", i)
 		}
@@ -82,7 +82,7 @@ func TestBloomCacheShortCircuitsAfterReplace(t *testing.T) {
 		// This may occasionally false-positive at the FP rate; we re-run
 		// with a few different keys to make the test stable.
 		var fps int
-		for i := 0; i < 100; i++ {
+		for i := range 100 {
 			if c.MaybeHas("peer-1", fmt.Sprintf("never-added-%d", i)) {
 				fps++
 			}

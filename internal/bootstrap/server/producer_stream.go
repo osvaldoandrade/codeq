@@ -29,7 +29,7 @@ func startProducerStreamServer(
 		return nil, nil
 	}
 	if producerValidator == nil {
-		return nil, fmt.Errorf("producerStreamAddr set but no producer validator configured")
+		return nil, errors.New("producerStreamAddr set but no producer validator configured")
 	}
 
 	lis, err := net.Listen("tcp", addr)

@@ -130,7 +130,7 @@ func TestAbsoluteExpiryRetirementWhileOverflowed(t *testing.T) {
 			repo := newTaskRepository(db, time.UTC, "fixed", 1, 5, overflowCap)
 			base := time.Unix(0, clock.Load()).UTC()
 			var expired, live []string
-			for i := 0; i < 4; i++ {
+			for i := range 4 {
 				e, l := "expiring-"+string(rune('a'+i)), "live-"+string(rune('a'+i))
 				enqueueAbsoluteAt(t, repo, e, base.Add(time.Minute))
 				enqueueAbsoluteAt(t, repo, l, base.Add(10*time.Minute))

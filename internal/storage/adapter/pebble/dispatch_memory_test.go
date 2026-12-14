@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -45,7 +46,7 @@ func TestClaimProbesRetainNoDispatchMemory(t *testing.T) {
 	ctx := context.Background()
 	const topics = 13
 	before := retainedHeap()
-	for i := 0; i < topics; i++ {
+	for i := range topics {
 		cmd := domain.Command(fmt.Sprintf("topic-%02d", i))
 		if _, ok, err := repo.Claim(ctx, "worker", []domain.Command{cmd}, 60, 200, 5, "conveste"); err != nil || ok {
 			t.Fatalf("claim %s on an empty topic: ok=%v err=%v", cmd, ok, err)
@@ -73,7 +74,7 @@ func TestHintQueueReleasedWhenDrained(t *testing.T) {
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 	ctx := context.Background()
 	cmd := domain.Command("drain-topic")
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if _, err := repo.Enqueue(ctx, cmd, fmt.Sprintf(`{"n":%d}`, i), 3, "", 5, "", "", "", time.Time{}, "tenant-a"); err != nil {
 			t.Fatal(err)
 		}
@@ -81,7 +82,7 @@ func TestHintQueueReleasedWhenDrained(t *testing.T) {
 	if f := repo.DispatchFootprint(); f.Queues != 1 || f.Hints != 3 {
 		t.Fatalf("after three enqueues footprint=%+v, want one queue with three hints", f)
 	}
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if _, ok, err := repo.Claim(ctx, "worker", []domain.Command{cmd}, 60, 200, 5, "tenant-a"); err != nil || !ok {
 			t.Fatalf("claim %d: ok=%v err=%v", i, ok, err)
 		}
@@ -103,15 +104,15 @@ func TestHintQueueFIFOAcrossCompaction(t *testing.T) {
 	q := &hintQueue{}
 	next, want := 0, 0
 	push := func(n int) {
-		for i := 0; i < n; i++ {
-			q.push(pendingHint{seq: uint64(next), id: fmt.Sprint(next)})
+		for range n {
+			q.push(pendingHint{seq: uint64(next), id: strconv.Itoa(next)})
 			next++
 		}
 	}
 	pop := func(n int) {
-		for i := 0; i < n; i++ {
+		for range n {
 			h, ok := q.pop()
-			if !ok || h.seq != uint64(want) || h.id != fmt.Sprint(want) {
+			if !ok || h.seq != uint64(want) || h.id != strconv.Itoa(want) {
 				t.Fatalf("pop %d = %+v ok=%v", want, h, ok)
 			}
 			want++
@@ -122,7 +123,7 @@ func TestHintQueueFIFOAcrossCompaction(t *testing.T) {
 	if q.head >= hintQueueCompactAt {
 		t.Fatalf("consumed prefix of %d not compacted", q.head)
 	}
-	for i := 0; i < q.head; i++ {
+	for i := range q.head {
 		if q.items[i].id != "" {
 			t.Fatalf("popped slot %d still references %q", i, q.items[i].id)
 		}
@@ -145,7 +146,7 @@ func TestHintQueueRefusesBeyondCap(t *testing.T) {
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 	repo.dispatchMu.Lock()
 	defer repo.dispatchMu.Unlock()
-	for i := 0; i < maxHintsPerQueue; i++ {
+	for i := range maxHintsPerQueue {
 		if !repo.sendHintLocked("cap-topic", "tenant-a", 0, uint64(i+1), fmt.Sprintf("id-%d", i)) {
 			t.Fatalf("hint %d refused below the cap", i)
 		}
@@ -170,11 +171,11 @@ func TestDispatchConcurrentPublishAndClaimLeavesNothing(t *testing.T) {
 	const producers, perProducer, claimers = 4, 50, 4
 	cmds := []domain.Command{"race-a", "race-b"}
 	var wg sync.WaitGroup
-	for p := 0; p < producers; p++ {
+	for p := range producers {
 		wg.Add(1)
 		go func(p int) {
 			defer wg.Done()
-			for i := 0; i < perProducer; i++ {
+			for i := range perProducer {
 				if _, err := repo.Enqueue(ctx, cmds[i%2], fmt.Sprintf(`{"p":%d,"i":%d}`, p, i), i%10, "", 5, "", "", "", time.Time{}, "tenant-a"); err != nil {
 					t.Error(err)
 					return
@@ -186,7 +187,7 @@ func TestDispatchConcurrentPublishAndClaimLeavesNothing(t *testing.T) {
 	var count atomic.Int64
 	done := make(chan struct{})
 	deadline := time.Now().Add(30 * time.Second)
-	for c := 0; c < claimers; c++ {
+	for range claimers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

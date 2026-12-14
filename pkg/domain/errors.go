@@ -59,7 +59,7 @@ func ValidTaskID(id string) bool {
 	if id == "" || len(id) > maxTaskIDLength {
 		return false
 	}
-	for i := 0; i < len(id); i++ {
+	for i := range len(id) {
 		if !taskIDByte(id[i], i == 0) {
 			return false
 		}

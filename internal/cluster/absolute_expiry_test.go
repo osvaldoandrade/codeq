@@ -31,7 +31,7 @@ func TestAbsoluteExpiryCrossNodeCreateClaimAndReplay(t *testing.T) {
 	}
 	router := NewTaskRouter(a.repo, ring, pool)
 	var id string
-	for i := 0; i < 1000; i++ {
+	for i := range 1000 {
 		candidate := fmt.Sprintf("logs-cross-%d", i)
 		if ring.Owner(candidate).ID == b.node.ID {
 			id = candidate
