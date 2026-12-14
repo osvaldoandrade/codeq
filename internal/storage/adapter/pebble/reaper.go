@@ -9,7 +9,7 @@ import (
 	"github.com/bytedance/sonic"
 
 	"github.com/osvaldoandrade/codeq/internal/backoff"
-	"github.com/osvaldoandrade/codeq/internal/metrics"
+	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 

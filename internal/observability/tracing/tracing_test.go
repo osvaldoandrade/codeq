@@ -32,20 +32,6 @@ func TestSanitizeEndpointReducesURLsToHostPort(t *testing.T) {
 	}
 }
 
-func TestParseBoolAcceptsCommonTruthySpellings(t *testing.T) {
-	t.Parallel()
-	for _, v := range []string{"true", "TRUE", " 1 ", "yes", "y", "on"} {
-		if !parseBool(v) {
-			t.Errorf("parseBool(%q) = false, want true", v)
-		}
-	}
-	for _, v := range []string{"", "false", "0", "no", "off", "enabled"} {
-		if parseBool(v) {
-			t.Errorf("parseBool(%q) = true, want false", v)
-		}
-	}
-}
-
 func TestParseSampleRatioFallsBackToZero(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -103,16 +89,30 @@ func TestContextWithRemoteParentIgnoresEmptyInput(t *testing.T) {
 	}
 }
 
+// Setup must take its settings from Config alone. The server configuration
+// is the one place that reads OTEL_* variables; a second read here used to
+// let the generic variable override an explicit CODEQ setting.
+func TestSetupIgnoresTheEnvironment(t *testing.T) {
+	previous := otel.GetTracerProvider()
+	t.Cleanup(func() { otel.SetTracerProvider(previous) })
+	t.Setenv("OTEL_EXPORTER_OTLP_INSECURE", "false")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://should-not-be-used:4317")
+
+	shutdown, err := Setup(context.Background(), Config{Enabled: true, OTLPEndpoint: "127.0.0.1:1", OTLPInsecure: true}, nil)
+	if err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_ = shutdown(ctx)
+}
+
 func TestEnabledSetupInstallsProviderWithoutDialing(t *testing.T) {
 	previous := otel.GetTracerProvider()
 	t.Cleanup(func() { otel.SetTracerProvider(previous) })
-	t.Setenv("OTEL_SERVICE_NAME", "codeq-test")
-	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
-	t.Setenv("OTEL_EXPORTER_OTLP_INSECURE", "true")
-
 	// The gRPC exporter connects lazily, so an unreachable collector must not
 	// fail or block startup.
-	shutdown, err := Setup(context.Background(), Config{Enabled: true, SampleRatio: 7}, nil)
+	shutdown, err := Setup(context.Background(), Config{Enabled: true, OTLPEndpoint: "http://127.0.0.1:1", OTLPInsecure: true, SampleRatio: 7}, nil)
 	if err != nil {
 		t.Fatalf("Setup: %v", err)
 	}

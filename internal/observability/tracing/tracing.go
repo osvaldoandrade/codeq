@@ -1,3 +1,5 @@
+// Package tracing sets up OpenTelemetry tracing and carries W3C trace
+// context across the HTTP and task boundaries.
 package tracing
 
 import (
@@ -5,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 
@@ -18,6 +19,9 @@ import (
 	"google.golang.org/grpc/credentials"
 )
 
+// Config is the tracing setup. Every field comes from the server
+// configuration (pkg/config), which is the only place that reads the
+// environment; an empty ServiceName or OTLPEndpoint falls back to a default.
 type Config struct {
 	Enabled     bool
 	ServiceName string
@@ -28,6 +32,9 @@ type Config struct {
 	SampleRatio float64
 }
 
+// Setup installs the global tracer provider and propagator and returns the
+// function that flushes and stops the exporter. With tracing disabled it
+// still installs the propagator, so trace context keeps flowing through.
 func Setup(ctx context.Context, cfg Config, logger *slog.Logger) (func(context.Context) error, error) {
 	if logger == nil {
 		logger = slog.Default()
@@ -42,25 +49,16 @@ func Setup(ctx context.Context, cfg Config, logger *slog.Logger) (func(context.C
 
 	serviceName := strings.TrimSpace(cfg.ServiceName)
 	if serviceName == "" {
-		serviceName = strings.TrimSpace(os.Getenv("OTEL_SERVICE_NAME"))
-	}
-	if serviceName == "" {
 		serviceName = "codeq"
 	}
 
 	endpoint := strings.TrimSpace(cfg.OTLPEndpoint)
-	if endpoint == "" {
-		endpoint = strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"))
-	}
 	if endpoint == "" {
 		endpoint = "localhost:4317"
 	}
 	endpoint = sanitizeEndpoint(endpoint)
 
 	insecure := cfg.OTLPInsecure
-	if v := strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_INSECURE")); v != "" {
-		insecure = parseBool(v)
-	}
 
 	sampleRatio := cfg.SampleRatio
 	if sampleRatio <= 0 || sampleRatio > 1 {
@@ -124,11 +122,6 @@ func sanitizeEndpoint(raw string) string {
 		}
 	}
 	return strings.TrimSuffix(raw, "/")
-}
-
-func parseBool(v string) bool {
-	v = strings.TrimSpace(strings.ToLower(v))
-	return v == "true" || v == "1" || v == "yes" || v == "y" || v == "on"
 }
 
 // TraceContextStrings returns the W3C trace context strings for the current span in ctx.
