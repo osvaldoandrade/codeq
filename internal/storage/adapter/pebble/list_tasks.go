@@ -8,6 +8,7 @@ import (
 
 	"github.com/bytedance/sonic"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -27,8 +28,8 @@ func stateRanges(cmd domain.Command, tenantID string, state domain.QueueState) (
 	var lower, upper []byte
 	switch state {
 	case domain.QueueStateReady:
-		ranges := make([]keyRange, 0, maxPriority-minPriority+1)
-		for p := maxPriority; p >= minPriority; p-- {
+		ranges := make([]keyRange, 0, coretask.MaxPriority-coretask.MinPriority+1)
+		for p := coretask.MaxPriority; p >= coretask.MinPriority; p-- {
 			lo, hi := PrefixPendingPrio(cmd, tenantID, p)
 			ranges = append(ranges, keyRange{lo, hi})
 		}

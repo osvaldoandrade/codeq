@@ -6,6 +6,7 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -39,7 +40,7 @@ func (r *TaskRepository) confirmAbsoluteReplay(ctx context.Context, task *domain
 		return nil, err
 	}
 	if current.Status == domain.StatusPending && current.LastKnownLocation == domain.LocationPending {
-		priority := normalizePriority(current.Priority)
+		priority := coretask.NormalizePriority(current.Priority)
 		lo, hi := PrefixPendingPrio(current.Command, current.TenantID, priority)
 		key, err := r.findIndexEntry(lo, hi, current.ID)
 		if err != nil {

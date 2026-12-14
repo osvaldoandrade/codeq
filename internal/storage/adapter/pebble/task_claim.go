@@ -10,6 +10,7 @@ import (
 	"github.com/bytedance/sonic"
 	pebbledb "github.com/cockroachdb/pebble"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -121,7 +122,7 @@ func (r *TaskRepository) retireHeld(held *expiredHints) error {
 // adds the id to the inprog set, updates the task body, and writes the
 // lease — all in one batch so we never observe a half-moved task.
 func (r *TaskRepository) popFromAnyPriority(ctx context.Context, workerID string, cmd domain.Command, leaseSeconds int, tenantID string, remaining *int, held *expiredHints) (*domain.Task, bool, error) {
-	for p := maxPriority; p >= minPriority && *remaining > 0; p-- {
+	for p := coretask.MaxPriority; p >= coretask.MinPriority && *remaining > 0; p-- {
 		t, ok, err := r.tryPopPriority(ctx, workerID, cmd, p, leaseSeconds, tenantID, remaining, held)
 		if err != nil {
 			return nil, false, err
@@ -370,7 +371,7 @@ func (r *TaskRepository) ClaimMany(ctx context.Context, workerID string, command
 	// Stop when we hit max or every queue is empty in this pass.
 collect:
 	for _, cmd := range commands {
-		for p := maxPriority; p >= minPriority && len(hints) < max; p-- {
+		for p := coretask.MaxPriority; p >= coretask.MinPriority && len(hints) < max; p-- {
 			for len(hints) < max {
 				h, ok := r.popHint(cmd, tenantID, p)
 				if !ok {

@@ -179,8 +179,6 @@ type dispatchCounters struct {
 }
 
 const (
-	minPriority         = 0
-	maxPriority         = 9
 	taskRetention       = 24 * time.Hour
 	defaultInspectLimit = 200
 
@@ -277,16 +275,6 @@ func (r *TaskRepository) now() time.Time {
 		return r.clock().In(r.tz)
 	}
 	return time.Now().In(r.tz)
-}
-
-func normalizePriority(p int) int {
-	if p < minPriority {
-		return minPriority
-	}
-	if p > maxPriority {
-		return maxPriority
-	}
-	return p
 }
 
 func (r *TaskRepository) Get(ctx context.Context, taskID string) (*domain.Task, error) {

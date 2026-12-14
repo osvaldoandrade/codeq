@@ -9,6 +9,7 @@ import (
 
 	"github.com/bytedance/sonic"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -143,7 +144,7 @@ func (r *TaskRepository) Abandon(ctx context.Context, taskID string, workerID st
 	t.LeaseUntil = ""
 	t.UpdatedAt = now
 	updated, _ := sonic.Marshal(&t)
-	prio := normalizePriority(t.Priority)
+	prio := coretask.NormalizePriority(t.Priority)
 	seq := r.db.NextSeq()
 
 	b := r.db.Batch()
@@ -279,7 +280,7 @@ func (r *TaskRepository) requeueNow(t *domain.Task, taskID string) (int, bool, e
 	t.Error = ""
 	t.UpdatedAt = now
 	updated, _ := sonic.Marshal(t)
-	prio := normalizePriority(t.Priority)
+	prio := coretask.NormalizePriority(t.Priority)
 	seq := r.db.NextSeq()
 
 	b := r.db.Batch()
