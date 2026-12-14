@@ -48,6 +48,7 @@ func keySubEvent(cmd domain.Command, expiresAtUnix uint64, id string) []byte {
 	k = append(k, id...)
 	return k
 }
+
 func prefixSubEvent(cmd domain.Command) (lower, upper []byte) {
 	p := []byte(pSubEvent + strings.ToLower(string(cmd)) + "/")
 	return p, prefixUpper(p)

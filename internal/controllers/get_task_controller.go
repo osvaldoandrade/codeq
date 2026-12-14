@@ -3,9 +3,9 @@ package controllers
 import (
 	"net/http"
 
-	"github.com/osvaldoandrade/codeq/internal/services"
-
 	"github.com/gin-gonic/gin"
+
+	"github.com/osvaldoandrade/codeq/internal/services"
 )
 
 type getTaskController struct{ svc services.SchedulerService }

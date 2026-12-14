@@ -19,7 +19,7 @@ import (
 //   - No counting; deletions aren't supported. Operators control
 //     accumulated FP rate via Reset() (e.g. coupled with a CleanupExpired
 //     sweep) or by sizing m generously vs expected throughput.
-//   - Snapshot serialises the word array to little-endian bytes for the
+//   - Snapshot serializes the word array to little-endian bytes for the
 //     wire. Restore copies bytes back, validating size + k.
 type Bloom struct {
 	m     uint64 // bit count (multiple of 64)
@@ -102,7 +102,7 @@ func (b *Bloom) Reset() {
 	b.seq.Add(1)
 }
 
-// Snapshot returns the bit array serialised to little-endian bytes plus
+// Snapshot returns the bit array serialized to little-endian bytes plus
 // the filter parameters. The byte slice is independent — callers may
 // mutate freely without racing the live filter.
 func (b *Bloom) Snapshot() (bits []byte, k uint32, count uint64, seq uint64) {

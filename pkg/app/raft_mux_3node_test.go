@@ -152,4 +152,3 @@ func startMuxRaftNodeBound(t *testing.T, id, bindAddr string, peers map[string]s
 		bindAddr: bindAddr,
 	}
 }
-

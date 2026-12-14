@@ -41,13 +41,13 @@ import (
 const phase4RunDuration = 6 * time.Second
 
 type clusterNode struct {
-	id            string
-	httpURL       string
-	producerAddr  string
-	workerAddr    string
-	pebblePath    string
-	tracingClose  func(context.Context) error
-	httpSrv       *httptest.Server
+	id           string
+	httpURL      string
+	producerAddr string
+	workerAddr   string
+	pebblePath   string
+	tracingClose func(context.Context) error
+	httpSrv      *httptest.Server
 }
 
 func freeAddr(tb testing.TB) (string, int) {

@@ -22,7 +22,8 @@ import (
 // difference is purely the raft.Apply overhead per write.
 //
 // Skipped under -short. Run with:
-//   go test -v -run TestRaftBench_VsSingleNode -count=1 -timeout=120s ./pkg/app
+//
+//	go test -v -run TestRaftBench_VsSingleNode -count=1 -timeout=120s ./pkg/app
 //
 // Plan target (M1.T10): raft path ≥ 30k tasks/s. In practice on a
 // loopback 3-node cluster the figure depends heavily on the host;
@@ -170,7 +171,7 @@ func runCycleBench(t *testing.T, server *httptest.Server, warmup, window time.Du
 }
 
 // runCycleLoop spawns `concurrency` goroutines that each loop
-// create → claim → submit-result until ctx is cancelled. ops, when
+// create → claim → submit-result until ctx is canceled. ops, when
 // non-nil, counts every completed cycle.
 func runCycleLoop(ctx context.Context, client *http.Client, server *httptest.Server, concurrency int, ops *atomic.Int64) {
 	var wg sync.WaitGroup

@@ -19,7 +19,6 @@ func TestSubscriptionServiceCreateSuccess(t *testing.T) {
 	ctx, svc := setupSubscriptionServiceTest(t)
 
 	sub, err := svc.Create(ctx, "https://example.com/callback", []domain.Command{domain.CmdGenerateMaster}, "fanout", "", 3600, 30)
-
 	if err != nil {
 		t.Fatalf("Create failed: %v", err)
 	}
@@ -73,7 +72,6 @@ func TestSubscriptionServiceCreateDefaultEventTypes(t *testing.T) {
 	ctx, svc := setupSubscriptionServiceTest(t)
 
 	sub, err := svc.Create(ctx, "https://example.com/callback", []domain.Command{}, "fanout", "", 3600, 30)
-
 	if err != nil {
 		t.Fatalf("Create failed: %v", err)
 	}
@@ -86,7 +84,6 @@ func TestSubscriptionServiceCreateDefaultDeliveryMode(t *testing.T) {
 	ctx, svc := setupSubscriptionServiceTest(t)
 
 	sub, err := svc.Create(ctx, "https://example.com/callback", []domain.Command{domain.CmdGenerateMaster}, "", "", 3600, 30)
-
 	if err != nil {
 		t.Fatalf("Create failed: %v", err)
 	}
@@ -125,7 +122,6 @@ func TestSubscriptionServiceCreateGroupModeWithGroupID(t *testing.T) {
 	ctx, svc := setupSubscriptionServiceTest(t)
 
 	sub, err := svc.Create(ctx, "https://example.com/callback", []domain.Command{domain.CmdGenerateMaster}, "group", "worker-group-1", 3600, 30)
-
 	if err != nil {
 		t.Fatalf("Create failed: %v", err)
 	}
@@ -141,7 +137,6 @@ func TestSubscriptionServiceCreateHashMode(t *testing.T) {
 	ctx, svc := setupSubscriptionServiceTest(t)
 
 	sub, err := svc.Create(ctx, "https://example.com/callback", []domain.Command{domain.CmdGenerateMaster}, "hash", "", 3600, 30)
-
 	if err != nil {
 		t.Fatalf("Create failed: %v", err)
 	}
@@ -158,7 +153,6 @@ func TestSubscriptionServiceHeartbeat(t *testing.T) {
 
 	// Heartbeat
 	updated, err := svc.Heartbeat(ctx, sub.ID, 7200)
-
 	if err != nil {
 		t.Fatalf("Heartbeat failed: %v", err)
 	}

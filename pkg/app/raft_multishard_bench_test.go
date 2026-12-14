@@ -24,7 +24,8 @@ import (
 // three writes that route to potentially three different shards.
 //
 // Skipped under -short. Run with:
-//   go test -v -run TestRaftBench_MultiShardScale -count=1 -timeout=120s ./pkg/app
+//
+//	go test -v -run TestRaftBench_MultiShardScale -count=1 -timeout=120s ./pkg/app
 func TestRaftBench_MultiShardScale(t *testing.T) {
 	if testing.Short() {
 		t.Skip("bench is long; run without -short")
@@ -210,4 +211,3 @@ func submitWithRetry(ctx context.Context, client *http.Client, nodes []*raftTest
 		resp.Body.Close()
 	}
 }
-

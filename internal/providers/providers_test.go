@@ -15,7 +15,6 @@ func TestLocalUploaderUploadBytes(t *testing.T) {
 
 	data := []byte("test content")
 	url, err := uploader.UploadBytes(ctx, "test/file.txt", "text/plain", data)
-
 	if err != nil {
 		t.Fatalf("UploadBytes failed: %v", err)
 	}
@@ -44,7 +43,6 @@ func TestLocalUploaderCreatesDirectories(t *testing.T) {
 
 	data := []byte("nested file")
 	_, err := uploader.UploadBytes(ctx, "deep/nested/path/file.txt", "text/plain", data)
-
 	if err != nil {
 		t.Fatalf("UploadBytes failed: %v", err)
 	}
@@ -80,4 +78,3 @@ func TestLocalUploaderRejectsSymlinkParent(t *testing.T) {
 		t.Fatal("expected symlink parent to be rejected")
 	}
 }
-

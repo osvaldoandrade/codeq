@@ -48,7 +48,7 @@ type Server struct {
 	// LocalBloom is the per-node bloom of locally-stored task IDs.
 	// Enqueue (the one path that introduces new IDs to this node) adds
 	// the id here after a successful local write. BloomSnapshot returns
-	// its serialised state for peer gossip.
+	// its serialized state for peer gossip.
 	LocalBloom *Bloom
 }
 
@@ -62,7 +62,7 @@ func (s *Server) Enqueue(ctx context.Context, req *clusterpb.EnqueueRequest) (*c
 		ctx = domain.WithTaskExpiry(ctx, req.ExpiresAt.AsTime())
 	}
 	// Type-assert so we can use the cluster-aware EnqueueWithID — the
-	// router pre-picked the task ID at the hash boundary, we MUST honour it.
+	// router pre-picked the task ID at the hash boundary, we MUST honor it.
 	local, ok := s.Tasks.(interface {
 		EnqueueWithID(ctx context.Context, id string, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey string, visibleAt time.Time, tenantID string) (*domain.Task, bool, error)
 		EnqueueNamed(ctx context.Context, id string, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, visibleAt time.Time, tenantID string) (*domain.Task, bool, error)

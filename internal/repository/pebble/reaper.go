@@ -135,7 +135,7 @@ func NewReaper(db *DB, tz *time.Location, logger *slog.Logger, opts ReaperOption
 	}
 }
 
-// Start runs the reaper loops until ctx is cancelled. Returns nil when
+// Start runs the reaper loops until ctx is canceled. Returns nil when
 // shutdown is graceful; logs and continues on individual tick errors so
 // transient failures don't take the reaper offline.
 func (r *Reaper) Start(ctx context.Context) {
@@ -243,7 +243,7 @@ func (r *Reaper) clock() time.Time {
 
 // StartReapersForShards is the Phase 8 helper: spawns one Reaper per
 // shard, each sweeping its own DB. Sharing one reaper across shards
-// would serialise their sweeps and undo the parallelism, so we keep
+// would serialize their sweeps and undo the parallelism, so we keep
 // them independent.
 func StartReapersForShards(ctx context.Context, dbs []*DB, tz *time.Location, logger *slog.Logger, opts ReaperOptions) {
 	for _, db := range dbs {

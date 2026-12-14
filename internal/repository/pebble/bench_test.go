@@ -6,6 +6,7 @@ import (
 	"time"
 
 	pebbledb "github.com/cockroachdb/pebble"
+
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 

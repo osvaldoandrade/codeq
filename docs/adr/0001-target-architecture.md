@@ -38,8 +38,7 @@ cmd/                       thin entrypoints (≤300 LOC each)
   codeq/                   composition root for the CLI
 
 pkg/                       public, stable surface — contracts only
-  types/                   DTOs (Task, ResultRecord, QueueStats, ...)
-  plugin/                  storage and extension interfaces
+  domain/                  DTOs (Task, ResultRecord, QueueStats, ...)
   auth/                    Validator interface + Claims
   producerclient/          gRPC + HTTP SDK
   workerclient/            gRPC + HTTP SDK
@@ -71,12 +70,11 @@ internal/                  private implementation
 cmd/ ──▶ internal/bootstrap ──▶ internal/{server,application,storage,cluster}
                                           │
                                           ▼
-                                  internal/core ──▶ pkg/types
-                                                    pkg/plugin
+                                  internal/core ──▶ pkg/domain
                                                     pkg/auth
 ```
 
-- `internal/core` imports only stdlib and `pkg/{types,plugin,auth}`.
+- `internal/core` imports only stdlib and `pkg/{domain,auth}`.
 - `internal/application` imports `internal/core` and consumer-side
   interfaces it defines for storage and transport collaborators.
 - `internal/storage/adapter/*` and `internal/server/*` implement

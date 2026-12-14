@@ -13,16 +13,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/metrics"
-	"github.com/osvaldoandrade/codeq/internal/ratelimit"
-	"github.com/osvaldoandrade/codeq/internal/tracing"
-	"github.com/osvaldoandrade/codeq/pkg/domain"
-
 	"github.com/bytedance/sonic"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/osvaldoandrade/codeq/internal/metrics"
+	"github.com/osvaldoandrade/codeq/internal/ratelimit"
+	"github.com/osvaldoandrade/codeq/internal/tracing"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 type ResultCallbackService interface {

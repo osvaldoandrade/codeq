@@ -54,7 +54,7 @@ type Config struct {
 	// Result per cycle). >1 enables Phase 6 / Q2 batching: each cycle
 	// pulls up to BatchSize Tasks via Ready{count=BatchSize} → server
 	// replies with TaskBatch, and the resulting Results are sent back
-	// as one ResultBatch. Amortises gRPC framing + Pebble commit cost
+	// as one ResultBatch. Amortizes gRPC framing + Pebble commit cost
 	// across the batch.
 	BatchSize int
 
@@ -124,7 +124,7 @@ func (c *Client) Close() error {
 }
 
 // Run opens a stream, completes the Hello handshake, and dispatches
-// tasks to h until ctx is cancelled or a fatal stream error occurs.
+// tasks to h until ctx is canceled or a fatal stream error occurs.
 // The returned error is the cause of termination — nil only when the
 // server cleanly closed the stream.
 func (c *Client) Run(ctx context.Context, h Handler) error {
@@ -142,7 +142,7 @@ func (c *Client) Run(ctx context.Context, h Handler) error {
 }
 
 // session bundles the per-Run mutable state. One session per Run call.
-// Sends are funnelled through a single writer goroutine reading from
+// Sends are funneled through a single writer goroutine reading from
 // sendCh instead of a mutex around stream.Send: profile (Phase 6)
 // pinned the client-side sendMu at ~26% of the mutex profile under
 // 128-slot load, with the per-slot Ready/Result loops fighting each

@@ -255,9 +255,9 @@ func TestDB_SeqRecoveryOnReopen(t *testing.T) {
 	//   codeq/q/<cmd>/<tenant>/pending/<prio_be1>/<seq_be8>/<id>
 	key := make([]byte, 0, 64)
 	key = append(key, "codeq/q/CMD/T1/pending/"...)
-	key = append(key, byte(0))           // prio
-	key = append(key, byte('/'))         // sep
-	for i := 7; i >= 0; i-- {            // seq=42 BE
+	key = append(key, byte(0))   // prio
+	key = append(key, byte('/')) // sep
+	for i := 7; i >= 0; i-- {    // seq=42 BE
 		key = append(key, byte((uint64(42)>>(8*i))&0xff))
 	}
 	key = append(key, byte('/'))
