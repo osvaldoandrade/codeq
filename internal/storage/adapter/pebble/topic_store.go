@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
-	pebblerepo "github.com/osvaldoandrade/codeq/internal/repository/pebble"
 )
 
 const topicKeyPrefix = "codeq/admin/topics/"
@@ -33,8 +32,8 @@ type TopicStore struct {
 }
 
 // NewTopicStore builds a tenant-scoped topic catalog over Pebble.
-func NewTopicStore(db *pebblerepo.DB, otherShards ...*pebblerepo.DB) *TopicStore {
-	dbs := append([]*pebblerepo.DB{db}, otherShards...)
+func NewTopicStore(db *DB, otherShards ...*DB) *TopicStore {
+	dbs := append([]*DB{db}, otherShards...)
 	return &TopicStore{db: db, durable: func() bool {
 		for _, shard := range dbs {
 			if !shard.DurableWrites() {
@@ -205,7 +204,7 @@ func (s *TopicStore) requireEmptyAbsoluteCustody(ctx context.Context, topic queu
 
 func (s *TopicStore) read(topicID string) (queuetopic.Topic, bool, error) {
 	payload, err := s.db.Get(topicKey(topicID))
-	if errors.Is(err, pebblerepo.ErrNotFound) {
+	if errors.Is(err, ErrNotFound) {
 		return queuetopic.Topic{}, false, nil
 	}
 	if err != nil {

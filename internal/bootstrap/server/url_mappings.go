@@ -6,10 +6,12 @@ import (
 
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
-	"github.com/osvaldoandrade/codeq/internal/controllers"
-	"github.com/osvaldoandrade/codeq/internal/middleware"
+	raftstatushttp "github.com/osvaldoandrade/codeq/internal/server/http/raftstatus"
 	scheduleshttp "github.com/osvaldoandrade/codeq/internal/server/http/schedules"
+	subscriptionshttp "github.com/osvaldoandrade/codeq/internal/server/http/subscriptions"
+	taskshttp "github.com/osvaldoandrade/codeq/internal/server/http/tasks"
 	topicshttp "github.com/osvaldoandrade/codeq/internal/server/http/topics"
+	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 )
 
 func SetupMappings(app *Application) {
@@ -26,28 +28,28 @@ func SetupMappings(app *Application) {
 	// unauthenticated request and the leader counts the request once.
 	fwd := app.LeaderForward
 	{
-		producer.POST("/tasks", fwd.Single(), middleware.RateLimitProducer(app.RateLimiter, app.Config), controllers.NewCreateTaskController(app.Scheduler).Handle)
-		producer.POST("/tasks/batch", fwd.Batch(), middleware.RateLimitProducer(app.RateLimiter, app.Config), controllers.NewBatchCreateTaskController(app.Scheduler).Handle)
+		producer.POST("/tasks", fwd.Single(), middleware.RateLimitProducer(app.RateLimiter, app.Config), taskshttp.NewCreateTaskController(app.Scheduler).Handle)
+		producer.POST("/tasks/batch", fwd.Batch(), middleware.RateLimitProducer(app.RateLimiter, app.Config), taskshttp.NewBatchCreateTaskController(app.Scheduler).Handle)
 
-		worker.POST("/tasks/claim", middleware.RequireWorkerScope("codeq:claim"), fwd.Claim(), middleware.RateLimitWorkerClaim(app.RateLimiter, app.Config), controllers.NewClaimTaskController(app.Scheduler).Handle)
-		worker.POST("/tasks/claim/batch", middleware.RequireWorkerScope("codeq:claim"), fwd.Batch(), middleware.RateLimitWorkerClaim(app.RateLimiter, app.Config), controllers.NewBatchClaimTaskController(app.Scheduler).Handle)
-		worker.POST("/tasks/:id/heartbeat", middleware.RequireWorkerScope("codeq:heartbeat"), fwd.Single(), controllers.NewHeartbeatController(app.Scheduler).Handle)
-		worker.POST("/tasks/:id/progress", middleware.RequireWorkerScope("codeq:heartbeat"), fwd.Single(), controllers.NewProgressController(app.Scheduler).Handle)
-		worker.POST("/tasks/:id/abandon", middleware.RequireWorkerScope("codeq:abandon"), fwd.Single(), controllers.NewAbandonController(app.Scheduler).Handle)
-		worker.POST("/tasks/:id/nack", middleware.RequireWorkerScope("codeq:nack"), fwd.Single(), controllers.NewNackController(app.Scheduler).Handle)
-		worker.POST("/tasks/:id/result", middleware.RequireWorkerScope("codeq:result"), fwd.Single(), controllers.NewSubmitResultController(app.Results).Handle)
-		worker.POST("/tasks/batch/results", middleware.RequireWorkerScope("codeq:result"), fwd.Batch(), controllers.NewBatchSubmitResultController(app.Results).Handle)
-		worker.POST("/workers/subscriptions", middleware.RequireWorkerScope("codeq:subscribe"), controllers.NewCreateSubscriptionController(app.Subs).Handle)
-		worker.POST("/workers/subscriptions/:id/heartbeat", middleware.RequireWorkerScope("codeq:subscribe"), controllers.NewHeartbeatSubscriptionController(app.Subs).Handle)
+		worker.POST("/tasks/claim", middleware.RequireWorkerScope("codeq:claim"), fwd.Claim(), middleware.RateLimitWorkerClaim(app.RateLimiter, app.Config), taskshttp.NewClaimTaskController(app.Scheduler).Handle)
+		worker.POST("/tasks/claim/batch", middleware.RequireWorkerScope("codeq:claim"), fwd.Batch(), middleware.RateLimitWorkerClaim(app.RateLimiter, app.Config), taskshttp.NewBatchClaimTaskController(app.Scheduler).Handle)
+		worker.POST("/tasks/:id/heartbeat", middleware.RequireWorkerScope("codeq:heartbeat"), fwd.Single(), taskshttp.NewHeartbeatController(app.Scheduler).Handle)
+		worker.POST("/tasks/:id/progress", middleware.RequireWorkerScope("codeq:heartbeat"), fwd.Single(), taskshttp.NewProgressController(app.Scheduler).Handle)
+		worker.POST("/tasks/:id/abandon", middleware.RequireWorkerScope("codeq:abandon"), fwd.Single(), taskshttp.NewAbandonController(app.Scheduler).Handle)
+		worker.POST("/tasks/:id/nack", middleware.RequireWorkerScope("codeq:nack"), fwd.Single(), taskshttp.NewNackController(app.Scheduler).Handle)
+		worker.POST("/tasks/:id/result", middleware.RequireWorkerScope("codeq:result"), fwd.Single(), taskshttp.NewSubmitResultController(app.Results).Handle)
+		worker.POST("/tasks/batch/results", middleware.RequireWorkerScope("codeq:result"), fwd.Batch(), taskshttp.NewBatchSubmitResultController(app.Results).Handle)
+		worker.POST("/workers/subscriptions", middleware.RequireWorkerScope("codeq:subscribe"), subscriptionshttp.NewCreateSubscriptionController(app.Subs).Handle)
+		worker.POST("/workers/subscriptions/:id/heartbeat", middleware.RequireWorkerScope("codeq:subscribe"), subscriptionshttp.NewHeartbeatSubscriptionController(app.Subs).Handle)
 
-		anyAuth.GET("/tasks/:id", controllers.NewGetTaskController(app.Scheduler).Handle)
-		anyAuth.GET("/tasks/:id/result", controllers.NewGetResultController(app.Results).Handle)
+		anyAuth.GET("/tasks/:id", taskshttp.NewGetTaskController(app.Scheduler).Handle)
+		anyAuth.GET("/tasks/:id/result", taskshttp.NewGetResultController(app.Results).Handle)
 
 		// Raft status — local-node view of per-shard leadership.
 		// Public (anyAuth) so ops tooling and Prometheus scrapers
 		// can poll without an admin token. The payload reveals no
 		// task data, only routing metadata (peer IDs + bind addrs).
-		anyAuth.GET("/raft/status", controllers.NewRaftStatusController(adaptRaftGroups(app.RaftGroups)).Handle)
+		anyAuth.GET("/raft/status", raftstatushttp.NewRaftStatusController(adaptRaftGroups(app.RaftGroups)).Handle)
 
 		admin := producer.Group("/admin", middleware.RequireAdmin())
 		topicAdmin := producer.Group("/admin", middleware.RequireTopicAdmin())
@@ -68,28 +70,28 @@ func SetupMappings(app *Application) {
 		admin.GET("/schedules/:name", scheduleHandler.Get)
 		admin.GET("/schedules", scheduleHandler.List)
 		admin.DELETE("/schedules/:name", fwd.Single(), scheduleHandler.Delete)
-		admin.GET("/queues", controllers.NewQueuesAdminController(app.Scheduler).Handle)
-		admin.GET("/queues/:command/tasks", controllers.NewListTasksController(app.Scheduler).Handle)
+		admin.GET("/queues", taskshttp.NewQueuesAdminController(app.Scheduler).Handle)
+		admin.GET("/queues/:command/tasks", taskshttp.NewListTasksController(app.Scheduler).Handle)
 		// Dead-letter administration (ADR 0009). By-ID writes forward like
 		// any single-task write; the bulk requeue is gated like a batch.
-		admin.POST("/tasks/:id/requeue", fwd.Single(), controllers.NewRequeueTaskController(app.Scheduler).Handle)
-		admin.DELETE("/tasks/:id", fwd.Single(), controllers.NewDeleteTaskController(app.Scheduler).Handle)
-		admin.POST("/queues/:command/dlq/requeue", fwd.Batch(), controllers.NewRequeueDLQController(app.Scheduler).Handle)
-		topicAdmin.GET("/queues/:command", controllers.NewQueueStatsController(app.Scheduler).Handle)
+		admin.POST("/tasks/:id/requeue", fwd.Single(), taskshttp.NewRequeueTaskController(app.Scheduler).Handle)
+		admin.DELETE("/tasks/:id", fwd.Single(), taskshttp.NewDeleteTaskController(app.Scheduler).Handle)
+		admin.POST("/queues/:command/dlq/requeue", fwd.Batch(), taskshttp.NewRequeueDLQController(app.Scheduler).Handle)
+		topicAdmin.GET("/queues/:command", taskshttp.NewQueueStatsController(app.Scheduler).Handle)
 
 		// Novo: limpeza administrativa de tasks expiradas no índice Z
-		admin.POST("/tasks/cleanup", middleware.RateLimitAdminCleanup(app.RateLimiter, app.Config), controllers.NewCleanupExpiredController(app.Scheduler).Handle)
+		admin.POST("/tasks/cleanup", middleware.RateLimitAdminCleanup(app.RateLimiter, app.Config), taskshttp.NewCleanupExpiredController(app.Scheduler).Handle)
 	}
 }
 
 // adaptRaftGroups converts the public app.RaftGroupStatus slice to the
 // controllers package's mirror interface. Both have the same method
 // set so the conversion is a no-op wrapper.
-func adaptRaftGroups(in []RaftGroupStatus) []controllers.RaftGroupStatus {
+func adaptRaftGroups(in []RaftGroupStatus) []raftstatushttp.RaftGroupStatus {
 	if len(in) == 0 {
 		return nil
 	}
-	out := make([]controllers.RaftGroupStatus, len(in))
+	out := make([]raftstatushttp.RaftGroupStatus, len(in))
 	for i, g := range in {
 		out[i] = g
 	}

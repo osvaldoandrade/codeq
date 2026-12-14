@@ -3,7 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -222,7 +222,55 @@ func LoadConfigOptional(filePath string) (*Config, error) {
 	return &c, nil
 }
 
+// applyEnvAndDefaults overlays environment variables on the loaded file and
+// then fills defaults. Order matters: an override must land before the
+// default that would otherwise replace an empty value.
 func applyEnvAndDefaults(c *Config) {
+	applyServerEnv(c)
+	applyClusterEnv(c)
+	applyRaftEnv(c)
+	applyTracingEnv(c)
+	applyIdentityEnv(c)
+	applyTaskPolicyEnv(c)
+	applyDefaults(c)
+	applyStorageEnvAndDefaults(c)
+
+	slog.Info("configuration loaded",
+		"port", c.Port, "persistence", c.PersistenceProvider, "identity", c.IdentityServiceURL,
+		"timezone", c.Timezone, "leaseSeconds", c.DefaultLeaseSeconds, "inspectLimit", c.RequeueInspectLimit)
+
+	// Backward compatibility: auto-configure auth providers if not explicitly set
+	if c.ProducerAuthProvider == "" && c.IdentityJwksURL != "" {
+		c.ProducerAuthProvider = "jwks"
+		if c.ProducerAuthConfig == nil {
+			cfg := map[string]interface{}{
+				"jwksUrl":     c.IdentityJwksURL,
+				"issuer":      c.IdentityIssuer,
+				"audience":    c.IdentityAudience,
+				"clockSkew":   time.Duration(c.AllowedClockSkewSeconds) * time.Second,
+				"httpTimeout": 5 * time.Second,
+			}
+			c.ProducerAuthConfig, _ = json.Marshal(cfg)
+		}
+	}
+
+	if c.WorkerAuthProvider == "" && c.WorkerJwksURL != "" {
+		c.WorkerAuthProvider = "jwks"
+		if c.WorkerAuthConfig == nil {
+			cfg := map[string]interface{}{
+				"jwksUrl":     c.WorkerJwksURL,
+				"issuer":      c.WorkerIssuer,
+				"audience":    c.WorkerAudience,
+				"clockSkew":   time.Duration(c.AllowedClockSkewSeconds) * time.Second,
+				"httpTimeout": 5 * time.Second,
+			}
+			c.WorkerAuthConfig, _ = json.Marshal(cfg)
+		}
+	}
+}
+
+// applyServerEnv reads the listener and persistence overrides.
+func applyServerEnv(c *Config) {
 	if v := os.Getenv("PORT"); v != "" {
 		if p, err := strconv.Atoi(v); err == nil {
 			c.Port = p
@@ -240,6 +288,10 @@ func applyEnvAndDefaults(c *Config) {
 	if v := os.Getenv("PRODUCER_STREAM_ADDR"); v != "" {
 		c.ProducerStreamAddr = v
 	}
+}
+
+// applyClusterEnv reads the cluster overrides.
+func applyClusterEnv(c *Config) {
 	// Cluster overrides. CLUSTER_NODES is "id1=addr1,id2=addr2,..." which
 	// is friendlier in env vars / docker compose than nested YAML.
 	if v := os.Getenv("CLUSTER_ENABLED"); v != "" {
@@ -271,6 +323,10 @@ func applyEnvAndDefaults(c *Config) {
 			c.Cluster.Nodes = nodes
 		}
 	}
+}
+
+// applyRaftEnv reads the Raft overrides.
+func applyRaftEnv(c *Config) {
 	// Raft overrides. RAFT_PEERS uses the same "id=addr,id=addr,..."
 	// shape as CLUSTER_NODES so deployment manifests look consistent.
 	if v := os.Getenv("RAFT_ENABLED"); v != "" {
@@ -353,6 +409,10 @@ func applyEnvAndDefaults(c *Config) {
 	if v := os.Getenv("RAFT_SCHEDULE_CATALOG_PROTOCOL"); v != "" {
 		c.Raft.ScheduleCatalogProtocol = strings.TrimSpace(v)
 	}
+}
+
+// applyTracingEnv reads the tracing overrides; the CODEQ-specific variable wins over the generic OTEL_ one.
+func applyTracingEnv(c *Config) {
 	if v := os.Getenv("TRACING_ENABLED"); v != "" {
 		c.TracingEnabled = strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes")
 	}
@@ -376,6 +436,10 @@ func applyEnvAndDefaults(c *Config) {
 			c.TracingSampleRatio = f
 		}
 	}
+}
+
+// applyIdentityEnv reads the identity, auth provider and artifact overrides.
+func applyIdentityEnv(c *Config) {
 	if v := os.Getenv("IDENTITY_SERVICE_URL"); v != "" {
 		c.IdentityServiceURL = v
 	}
@@ -409,6 +473,10 @@ func applyEnvAndDefaults(c *Config) {
 	if v := os.Getenv("LOCAL_ARTIFACTS_DIR"); v != "" {
 		c.LocalArtifactsDir = v
 	}
+}
+
+// applyTaskPolicyEnv reads the retry, lease, webhook and subscription overrides.
+func applyTaskPolicyEnv(c *Config) {
 	if v := os.Getenv("MAX_ATTEMPTS_DEFAULT"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			c.MaxAttemptsDefault = n
@@ -479,7 +547,10 @@ func applyEnvAndDefaults(c *Config) {
 			c.ResultWebhookMaxBackoffSeconds = n
 		}
 	}
+}
 
+// applyDefaults fills every setting the file and the environment left empty.
+func applyDefaults(c *Config) {
 	if c.Port == 0 {
 		c.Port = 8080
 	}
@@ -493,11 +564,11 @@ func applyEnvAndDefaults(c *Config) {
 		c.TracingSampleRatio = 1.0
 	}
 	if c.IdentityServiceURL == "" {
-		log.Println("Warning: IdentityServiceURL not set, using default")
+		slog.Warn("identityServiceUrl is not set; using the default")
 		c.IdentityServiceURL = "http://api.codecompany.ai"
 	}
 	if c.IdentityServiceApiKey == "" {
-		log.Println("Warning: IdentityServiceApiKey not set (dev only)")
+		slog.Warn("identityServiceApiKey is not set; acceptable in dev only")
 	}
 	if c.IdentityJwksURL == "" && c.IdentityServiceURL != "" {
 		c.IdentityJwksURL = strings.TrimRight(c.IdentityServiceURL, "/") + "/v1/.well-known/jwks.json"
@@ -593,40 +664,6 @@ func applyEnvAndDefaults(c *Config) {
 	}
 	if c.RateLimit.Admin.BurstSize < 0 {
 		c.RateLimit.Admin.BurstSize = 0
-	}
-
-	applyStorageEnvAndDefaults(c)
-
-	log.Printf("Scheduler Config: {Port:%d Persistence:%s Identity:%s TZ:%s Lease:%ds Inspect:%d}\n",
-		c.Port, c.PersistenceProvider, c.IdentityServiceURL, c.Timezone, c.DefaultLeaseSeconds, c.RequeueInspectLimit)
-
-	// Backward compatibility: auto-configure auth providers if not explicitly set
-	if c.ProducerAuthProvider == "" && c.IdentityJwksURL != "" {
-		c.ProducerAuthProvider = "jwks"
-		if c.ProducerAuthConfig == nil {
-			cfg := map[string]interface{}{
-				"jwksUrl":     c.IdentityJwksURL,
-				"issuer":      c.IdentityIssuer,
-				"audience":    c.IdentityAudience,
-				"clockSkew":   time.Duration(c.AllowedClockSkewSeconds) * time.Second,
-				"httpTimeout": 5 * time.Second,
-			}
-			c.ProducerAuthConfig, _ = json.Marshal(cfg)
-		}
-	}
-
-	if c.WorkerAuthProvider == "" && c.WorkerJwksURL != "" {
-		c.WorkerAuthProvider = "jwks"
-		if c.WorkerAuthConfig == nil {
-			cfg := map[string]interface{}{
-				"jwksUrl":     c.WorkerJwksURL,
-				"issuer":      c.WorkerIssuer,
-				"audience":    c.WorkerAudience,
-				"clockSkew":   time.Duration(c.AllowedClockSkewSeconds) * time.Second,
-				"httpTimeout": 5 * time.Second,
-			}
-			c.WorkerAuthConfig, _ = json.Marshal(cfg)
-		}
 	}
 }
 

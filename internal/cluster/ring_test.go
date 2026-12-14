@@ -7,7 +7,7 @@ import (
 )
 
 func TestRingOwnerStable(t *testing.T) {
-	r := NewRing([]Node{
+	r := mustRing([]Node{
 		{ID: "a", GRPCAddr: "a:9000"},
 		{ID: "b", GRPCAddr: "b:9000"},
 		{ID: "c", GRPCAddr: "c:9000"},
@@ -21,7 +21,7 @@ func TestRingOwnerStable(t *testing.T) {
 
 func TestRingDistributionEvenness(t *testing.T) {
 	nodes := []Node{{ID: "n1"}, {ID: "n2"}, {ID: "n3"}, {ID: "n4"}}
-	r := NewRing(nodes)
+	r := mustRing(nodes)
 	const N = 100_000
 	counts := make(map[string]int, len(nodes))
 	for i := 0; i < N; i++ {
@@ -37,8 +37,8 @@ func TestRingDistributionEvenness(t *testing.T) {
 }
 
 func TestRingMinimalReshuffleOnAdd(t *testing.T) {
-	before := NewRing([]Node{{ID: "n1"}, {ID: "n2"}, {ID: "n3"}})
-	after := NewRing([]Node{{ID: "n1"}, {ID: "n2"}, {ID: "n3"}, {ID: "n4"}})
+	before := mustRing([]Node{{ID: "n1"}, {ID: "n2"}, {ID: "n3"}})
+	after := mustRing([]Node{{ID: "n1"}, {ID: "n2"}, {ID: "n3"}, {ID: "n4"}})
 	const N = 10_000
 	moved := 0
 	for i := 0; i < N; i++ {
@@ -55,8 +55,8 @@ func TestRingMinimalReshuffleOnAdd(t *testing.T) {
 }
 
 func TestLocalRingIsLocal(t *testing.T) {
-	r := NewRing([]Node{{ID: "a"}, {ID: "b"}, {ID: "c"}})
-	lr := NewLocalRing(r, "b")
+	r := mustRing([]Node{{ID: "a"}, {ID: "b"}, {ID: "c"}})
+	lr := mustLocalRing(r, "b")
 	// "task-42" deterministically resolves to some node; only b should match locally.
 	owner := r.Owner("task-42").ID
 	if lr.IsLocal("task-42") != (owner == "b") {
@@ -65,7 +65,7 @@ func TestLocalRingIsLocal(t *testing.T) {
 }
 
 func TestGenerateOwnedID(t *testing.T) {
-	r := NewRing([]Node{{ID: "a"}, {ID: "b"}, {ID: "c"}})
+	r := mustRing([]Node{{ID: "a"}, {ID: "b"}, {ID: "c"}})
 	for _, owner := range r.All() {
 		n := 0
 		id, ok := r.GenerateOwnedID(owner, func() string { n++; return fmt.Sprintf("id-%d", n) })

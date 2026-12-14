@@ -9,10 +9,11 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/osvaldoandrade/codeq/internal/core/task"
 )
 
 const (
-	maxPriority     = 9
 	maxAttempts     = 100
 	maxNameLength   = 63
 	fieldCron       = "cron"
@@ -200,7 +201,7 @@ func validateTask(spec Spec) error {
 	if spec.Command == "" {
 		return &ValidationError{Field: fieldCommand, Message: "is required"}
 	}
-	if spec.Priority < 0 || spec.Priority > maxPriority {
+	if spec.Priority < 0 || spec.Priority > task.MaxPriority {
 		return &ValidationError{Field: fieldPriority, Message: "must be between 0 and 9"}
 	}
 	if spec.MaxAttempts < 0 || spec.MaxAttempts > maxAttempts {

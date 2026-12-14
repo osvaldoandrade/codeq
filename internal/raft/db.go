@@ -1,5 +1,5 @@
 // Package raft provides a Pebble-backed, Raft-replicated KV with the
-// same surface as internal/repository/pebble.DB. Writes flow through
+// same surface as internal/storage/adapter/pebble.DB. Writes flow through
 // raft.Apply and land in the local Pebble store via the FSM; reads are
 // local (and may be stale on followers).
 package raft
@@ -136,7 +136,7 @@ var ErrNotLeader = errors.New("raft: not leader")
 var ErrNotFound = pebbledb.ErrNotFound
 
 // DB is a Pebble store with raft replication. Reads are local; writes
-// go through the FSM. The API mirrors internal/repository/pebble.DB so
+// go through the FSM. The API mirrors internal/storage/adapter/pebble.DB so
 // the rest of codeq can swap one for the other.
 type DB struct {
 	pebble    *pebbledb.DB
@@ -563,7 +563,7 @@ func (d *DB) WaitFollower(ctx context.Context) error {
 func (d *DB) NextSeq() uint64 { return d.seq.Add(1) }
 
 // recoverSeq scans pending keys to seed the seq counter. Mirrors the
-// logic in internal/repository/pebble/db.go::recoverSeq — the seq
+// logic in internal/storage/adapter/pebble/db.go::recoverSeq — the seq
 // suffix lives at a fixed offset inside the pending key.
 func (d *DB) recoverSeq() error {
 	const pendingMarker = "/pending/"
@@ -695,7 +695,7 @@ func (d *DB) CommitBatch(b *pebbledb.Batch) error {
 // it to commit + apply locally. This is the public entry point for
 // callers that own their own pebble (via OpenWithPebble) and only want
 // the replication primitive — the codeq integration in internal/bootstrap/server uses
-// this from internal/repository/pebble.DB to keep the existing
+// this from internal/storage/adapter/pebble.DB to keep the existing
 // repository surface unchanged while writes flow through raft.
 //
 // Returns ErrNotLeader if this node isn't the leader, or wraps the
@@ -847,7 +847,7 @@ func (d *DB) Delete(key []byte) error {
 
 // Compile-time check that *DB satisfies the repository-layer
 // Replicator contract. Kept here (not in pebble/) to avoid pulling
-// pebblerepo into the raft package's import graph.
+// pebblestore into the raft package's import graph.
 type pebbleReplicator interface {
 	IsLeader() bool
 	Replicate(repr []byte) error

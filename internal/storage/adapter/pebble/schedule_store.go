@@ -12,7 +12,6 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
-	pebblerepo "github.com/osvaldoandrade/codeq/internal/repository/pebble"
 )
 
 const scheduleKeyPrefix = "codeq/admin/schedules/"
@@ -31,7 +30,7 @@ type ScheduleStore struct {
 }
 
 // NewScheduleStore builds a tenant-scoped schedule catalog over Pebble.
-func NewScheduleStore(db *pebblerepo.DB) *ScheduleStore {
+func NewScheduleStore(db *DB) *ScheduleStore {
 	return &ScheduleStore{db: db}
 }
 
@@ -189,7 +188,7 @@ func (s *ScheduleStore) write(sc schedule.Schedule) error {
 
 func (s *ScheduleStore) read(id string) (schedule.Schedule, bool, error) {
 	payload, err := s.db.Get(scheduleKey(id))
-	if errors.Is(err, pebblerepo.ErrNotFound) {
+	if errors.Is(err, ErrNotFound) {
 		return schedule.Schedule{}, false, nil
 	}
 	if err != nil {

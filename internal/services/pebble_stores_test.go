@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/repository"
-	pebblerepo "github.com/osvaldoandrade/codeq/internal/repository/pebble"
+	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 )
 
 type pebbleStores struct {
@@ -16,14 +16,18 @@ type pebbleStores struct {
 
 func openPebbleStores(t *testing.T) pebbleStores {
 	t.Helper()
-	db, err := pebblerepo.Open(pebblerepo.Options{Path: t.TempDir()})
+	db, err := pebblestore.Open(pebblestore.Options{Path: t.TempDir()})
 	if err != nil {
 		t.Fatalf("pebble open: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	tasks, err := pebblestore.OpenTaskRepository(db, time.UTC, "exp_full_jitter", 1, 10)
+	if err != nil {
+		t.Fatalf("open task repository: %v", err)
+	}
 	return pebbleStores{
-		tasks:   pebblerepo.NewTaskRepository(db, time.UTC, "exp_full_jitter", 1, 10),
-		results: pebblerepo.NewResultRepository(db, time.UTC),
-		subs:    pebblerepo.NewSubscriptionRepository(db, time.UTC),
+		tasks:   tasks,
+		results: pebblestore.NewResultRepository(db, time.UTC),
+		subs:    pebblestore.NewSubscriptionRepository(db, time.UTC),
 	}
 }

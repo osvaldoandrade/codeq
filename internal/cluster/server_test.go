@@ -11,7 +11,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/osvaldoandrade/codeq/internal/cluster/clusterpb"
-	pebblerepo "github.com/osvaldoandrade/codeq/internal/repository/pebble"
+	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -22,14 +22,17 @@ func startTestServer(t *testing.T) (string, func(context.Context, string) (net.C
 	t.Helper()
 	lis := bufconn.Listen(1 << 20)
 
-	db, err := pebblerepo.Open(pebblerepo.Options{Path: t.TempDir()})
+	db, err := pebblestore.Open(pebblestore.Options{Path: t.TempDir()})
 	if err != nil {
 		t.Fatalf("open pebble: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	repo := pebblerepo.NewTaskRepository(db, time.UTC, "fixed", 1, 5)
-	results := pebblerepo.NewResultRepository(db, time.UTC)
+	repo, err := pebblestore.OpenTaskRepository(db, time.UTC, "fixed", 1, 5)
+	if err != nil {
+		t.Fatalf("open task repository: %v", err)
+	}
+	results := pebblestore.NewResultRepository(db, time.UTC)
 
 	server := &Server{
 		NodeID:  "node-a",

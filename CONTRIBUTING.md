@@ -71,21 +71,30 @@ go test ./pkg/...
 
 ````
 codeq/
-├── cmd/codeq/          # CLI application entry point
-├── pkg/                # Public Go packages
-│   ├── app/           # Application wiring
-│   ├── config/        # Configuration management
-│   └── domain/        # Domain models
-├── internal/           # Private packages (server-side)
-│   ├── controllers/   # HTTP request handlers
-│   ├── middleware/    # Auth, logging, etc.
-│   ├── repository/    # Data access layer
-│   └── services/      # Business logic
-├── docs/              # Technical specification
-├── wiki/              # User-facing documentation
-├── helm/              # Kubernetes deployment
-└── npm/               # NPM package wrapper
+├── cmd/                  # Thin entrypoints: codeq (CLI) and server
+├── pkg/                  # Public Go packages; never import internal/
+│   ├── api/             # gRPC stubs of the producer and worker protocols
+│   ├── auth/            # Validator interface and providers
+│   ├── config/          # Configuration
+│   ├── domain/          # Task model shared with clients
+│   ├── producerclient/  # Go producer SDK
+│   └── workerclient/    # Go worker SDK
+├── internal/             # Private implementation
+│   ├── core/            # Domain rules; no storage or transport imports
+│   ├── application/     # Use-cases
+│   ├── services/        # Scheduler, results, callbacks, subscriptions
+│   ├── storage/         # Pebble adapter
+│   ├── server/          # HTTP handlers, gRPC servers, middleware
+│   ├── bootstrap/       # Wiring invoked by cmd/server
+│   └── cli/             # CLI commands
+├── docs/                 # ADRs and technical notes
+├── helm/                 # Kubernetes deployment
+└── npm/                  # NPM package wrapper
 ````
+
+The dependency direction is one-way and enforced by `depguard`
+(`docs/adr/0001-target-architecture.md`): `cmd` → `internal/bootstrap` →
+`internal/{server,application,storage}` → `internal/core` → `pkg/domain`.
 
 ## Making Changes
 
