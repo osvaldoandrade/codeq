@@ -68,7 +68,7 @@ func workerCmd(baseURL, producerToken, workerToken *string, admin *bool, ui *ui)
 				progressbar.OptionShowCount(),
 				progressbar.OptionClearOnFinish(),
 			)
-			for i := 0; i < concurrency; i++ {
+			for range concurrency {
 				_ = bar.Add(1)
 			}
 			fmt.Printf("%s Worker connected. Listening... (token: %s)\n", ui.info("[INFO]"), tokenSource)
@@ -77,7 +77,7 @@ func workerCmd(baseURL, producerToken, workerToken *string, admin *bool, ui *ui)
 			defer cancel()
 
 			var wg sync.WaitGroup
-			for i := 0; i < concurrency; i++ {
+			for range concurrency {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()

@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -18,6 +19,8 @@ import (
 // providerPebble is the only persistence backend CodeQ opens.
 const providerPebble = "pebble"
 
+// Config is the server configuration: the YAML file, overlaid by environment
+// variables, with defaults filled in. Validate reports every problem at once.
 type Config struct {
 	TopicControllerAuthorityURL        string          `yaml:"topicControllerAuthorityUrl"`
 	Port                               int             `yaml:"port"`
@@ -174,6 +177,8 @@ type RaftConfig struct {
 	TrailingLogs int `yaml:"trailingLogs"`
 }
 
+// RateLimitConfig holds one token bucket per kind of caller. A bucket with
+// zero RequestsPerMinute is disabled.
 type RateLimitConfig struct {
 	Producer RateLimitBucketConfig `yaml:"producer"`
 	Worker   RateLimitBucketConfig `yaml:"worker"`
@@ -181,11 +186,14 @@ type RateLimitConfig struct {
 	Admin    RateLimitBucketConfig `yaml:"admin"`
 }
 
+// RateLimitBucketConfig is the refill rate and burst of one token bucket.
 type RateLimitBucketConfig struct {
 	RequestsPerMinute int `yaml:"requestsPerMinute"`
 	BurstSize         int `yaml:"burstSize"`
 }
 
+// LoadConfig reads the YAML file at filePath, then applies environment
+// overrides and defaults. A missing file is an error; see LoadConfigOptional.
 func LoadConfig(filePath string) (*Config, error) {
 	// #nosec G304 -- filePath is explicitly selected by the operator at startup.
 	data, err := os.ReadFile(filePath)
@@ -243,7 +251,7 @@ func applyEnvAndDefaults(c *Config) {
 	if c.ProducerAuthProvider == "" && c.IdentityJwksURL != "" {
 		c.ProducerAuthProvider = "jwks"
 		if c.ProducerAuthConfig == nil {
-			cfg := map[string]interface{}{
+			cfg := map[string]any{
 				"jwksUrl":     c.IdentityJwksURL,
 				"issuer":      c.IdentityIssuer,
 				"audience":    c.IdentityAudience,
@@ -257,7 +265,7 @@ func applyEnvAndDefaults(c *Config) {
 	if c.WorkerAuthProvider == "" && c.WorkerJwksURL != "" {
 		c.WorkerAuthProvider = "jwks"
 		if c.WorkerAuthConfig == nil {
-			cfg := map[string]interface{}{
+			cfg := map[string]any{
 				"jwksUrl":     c.WorkerJwksURL,
 				"issuer":      c.WorkerIssuer,
 				"audience":    c.WorkerAudience,
@@ -669,7 +677,7 @@ func applyDefaults(c *Config) {
 
 func (c *Config) Validate() error {
 	if c.AbsoluteIdentityBudget < 0 {
-		return fmt.Errorf("absoluteExpiryMaxIdentitiesPerShard must be positive")
+		return errors.New("absoluteExpiryMaxIdentitiesPerShard must be positive")
 	}
 	errs := validateStorage(c)
 	env := strings.ToLower(strings.TrimSpace(c.Env))

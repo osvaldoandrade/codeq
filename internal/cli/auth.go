@@ -164,7 +164,7 @@ func authCmd(profileName *string, iamBaseURL *string, iamAPIKey *string, ui *ui)
 
 			loginCfg := prof.Auth.Login
 			if loginCfg.URLTemplate == "" {
-				loginCfg = defaultLoginConfig(prof.IAMBaseURL, prof.IAMAPIKey)
+				loginCfg = defaultLoginConfig(prof.IAMBaseURL)
 			}
 			if strings.TrimSpace(loginURL) != "" {
 				loginCfg.URLTemplate = loginURL
@@ -204,7 +204,7 @@ func authCmd(profileName *string, iamBaseURL *string, iamAPIKey *string, ui *ui)
 
 			exchangeCfg := prof.Auth.Exchange
 			if exchangeCfg.URLTemplate == "" {
-				exchangeCfg = defaultExchangeConfig(prof.IAMBaseURL, prof.IAMAPIKey)
+				exchangeCfg = defaultExchangeConfig(prof.IAMBaseURL)
 			}
 			if strings.TrimSpace(exchangeURL) != "" {
 				exchangeCfg.URLTemplate = exchangeURL
@@ -305,11 +305,11 @@ func authCmd(profileName *string, iamBaseURL *string, iamAPIKey *string, ui *ui)
 			prof := cfg.Profiles[active]
 			loginCfg := prof.Auth.Login
 			if loginCfg.URLTemplate == "" {
-				loginCfg = defaultLoginConfig(prof.IAMBaseURL, prof.IAMAPIKey)
+				loginCfg = defaultLoginConfig(prof.IAMBaseURL)
 			}
 			exchangeCfg := prof.Auth.Exchange
 			if exchangeCfg.URLTemplate == "" {
-				exchangeCfg = defaultExchangeConfig(prof.IAMBaseURL, prof.IAMAPIKey)
+				exchangeCfg = defaultExchangeConfig(prof.IAMBaseURL)
 			}
 
 			fmt.Printf("%s Profile: %s\n", ui.title("codeq"), active)
@@ -368,7 +368,7 @@ func authCmd(profileName *string, iamBaseURL *string, iamAPIKey *string, ui *ui)
 	return auth
 }
 
-func defaultLoginConfig(iamBaseURL, apiKey string) loginConfig {
+func defaultLoginConfig(iamBaseURL string) loginConfig {
 	base := strings.TrimRight(iamBaseURL, "/")
 	if base == "" {
 		base = defaultIAMBaseURL
@@ -383,7 +383,7 @@ func defaultLoginConfig(iamBaseURL, apiKey string) loginConfig {
 	}
 }
 
-func defaultExchangeConfig(iamBaseURL, apiKey string) exchangeConfig {
+func defaultExchangeConfig(iamBaseURL string) exchangeConfig {
 	base := strings.TrimRight(iamBaseURL, "/")
 	if base == "" {
 		base = defaultIAMBaseURL
@@ -400,7 +400,7 @@ func defaultExchangeConfig(iamBaseURL, apiKey string) exchangeConfig {
 
 func iamLoginGeneric(cfg loginConfig, iamBaseURL, apiKey, email, password string) (string, error) {
 	if strings.TrimSpace(cfg.URLTemplate) == "" {
-		cfg = defaultLoginConfig(iamBaseURL, apiKey)
+		cfg = defaultLoginConfig(iamBaseURL)
 	}
 	if cfg.Method == "" {
 		cfg.Method = "POST"
@@ -457,7 +457,7 @@ func iamLoginGeneric(cfg loginConfig, iamBaseURL, apiKey, email, password string
 
 func iamExchange(cfg exchangeConfig, iamBaseURL, apiKey, idToken string) (string, error) {
 	if strings.TrimSpace(cfg.URLTemplate) == "" {
-		cfg = defaultExchangeConfig(iamBaseURL, apiKey)
+		cfg = defaultExchangeConfig(iamBaseURL)
 	}
 	if cfg.Method == "" {
 		cfg.Method = "POST"
@@ -551,7 +551,7 @@ func renderTemplate(tpl string, vars map[string]string) (string, error) {
 func extractToken(body []byte, path string) (string, error) {
 	var v any
 	if err := json.Unmarshal(body, &v); err != nil {
-		return "", fmt.Errorf("invalid JSON response")
+		return "", errors.New("invalid JSON response")
 	}
 	curr := v
 	for _, p := range strings.Split(path, ".") {
@@ -560,15 +560,15 @@ func extractToken(body []byte, path string) (string, error) {
 		}
 		m, ok := curr.(map[string]any)
 		if !ok {
-			return "", fmt.Errorf("token path not found")
+			return "", errors.New("token path not found")
 		}
 		curr, ok = m[p]
 		if !ok {
-			return "", fmt.Errorf("token path not found")
+			return "", errors.New("token path not found")
 		}
 	}
 	if s, ok := curr.(string); ok && strings.TrimSpace(s) != "" {
 		return s, nil
 	}
-	return "", fmt.Errorf("token not found at path")
+	return "", errors.New("token not found at path")
 }

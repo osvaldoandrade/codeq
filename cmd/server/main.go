@@ -1,3 +1,4 @@
+// Command server runs the codeQ service.
 package main
 
 import (

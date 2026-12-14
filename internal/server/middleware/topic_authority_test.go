@@ -46,7 +46,7 @@ func TestTopicControllerChecksTenantLifetimeOnEveryUse(t *testing.T) {
 	tenant, epoch, active := testTenantPayments, strings.Repeat("a", 64), true
 	authority := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/internal/codeq/topic-authority" || r.Header.Get("Authorization") != "Bearer test-only" {
-			w.WriteHeader(403)
+			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": "codeq-topic-authority/v1", "tenantId": tenant, "tenantEpoch": epoch, "active": active})
@@ -59,7 +59,7 @@ func TestTopicControllerChecksTenantLifetimeOnEveryUse(t *testing.T) {
 	e := gin.New()
 	e.GET("/v1/codeq/admin/topics/:topicName", AuthMiddleware(topicProofValidator{}, cfg), RequireTopicAdmin(), func(c *gin.Context) { c.Status(204) })
 	request := func() int {
-		r := httptest.NewRequest("GET", "/v1/codeq/admin/topics/jobs", nil)
+		r := httptest.NewRequest(http.MethodGet, "/v1/codeq/admin/topics/jobs", nil)
 		r.Header.Set("Authorization", "Bearer test-only")
 		w := httptest.NewRecorder()
 		e.ServeHTTP(w, r)

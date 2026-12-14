@@ -3,7 +3,7 @@ package pebble
 import (
 	"context"
 	"errors"
-	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -96,7 +96,7 @@ func bucketLabel(k string) string {
 	switch typ {
 	case "pending":
 		if len(parts) >= 4 && len(parts[3]) >= 1 {
-			label += ":pending:" + fmt.Sprintf("%d", int(parts[3][0]))
+			label += ":pending:" + strconv.Itoa(int(parts[3][0]))
 		}
 	case "inprog", "delayed", "dlq":
 		label += ":" + typ

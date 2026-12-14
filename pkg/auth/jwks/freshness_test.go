@@ -108,7 +108,7 @@ func TestPastGraceStaleSetOnlyAfterFailedRefresh(t *testing.T) {
 			token := h.token(t, keys[0], "k1")
 			before := h.jwks.fetches.Load()
 			started = time.Now()
-			for i := 0; i < 10; i++ {
+			for range 10 {
 				if _, err := h.v.Validate(token); err != nil {
 					t.Fatalf("outage: cached key rejected: %v", err)
 				}
@@ -145,7 +145,7 @@ func TestUnknownKidIssuedAfterFetchIsRetryable(t *testing.T) {
 	h.clock.Advance(10 * time.Second)
 
 	// Many forged kids with a fresh iat: 503 each, no fetch.
-	for i := 0; i < 50; i++ {
+	for i := range 50 {
 		kid := "forged-" + big.NewInt(int64(i)).String()
 		retry := requireUnavailable(t, mustErr(h.v.Validate(h.tokenIssuedAt(t, keys[1], kid, h.clock.Now()))))
 		if retry < time.Second || retry > h.v.minRefreshInterval {

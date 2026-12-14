@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -34,7 +35,7 @@ func startWorkerStreamServer(
 		return nil, nil
 	}
 	if workerValidator == nil {
-		return nil, fmt.Errorf("workerStreamAddr set but no worker validator configured")
+		return nil, errors.New("workerStreamAddr set but no worker validator configured")
 	}
 
 	lis, err := net.Listen("tcp", addr)
@@ -56,7 +57,7 @@ func startWorkerStreamServer(
 	grpcSrv := grpc.NewServer()
 	workerpb.RegisterWorkerStreamServer(grpcSrv, server)
 	go func() {
-		if err := grpcSrv.Serve(lis); err != nil && err != grpc.ErrServerStopped {
+		if err := grpcSrv.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			logger.Error("worker gRPC server stopped", "err", err)
 		}
 	}()

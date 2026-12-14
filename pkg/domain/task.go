@@ -6,15 +6,22 @@ import (
 	"time"
 )
 
+// Command names the kind of work a task asks for. It selects the queue the
+// task waits in and the workers that may claim it.
 type Command string
 
+// Commands used by the first producers of codeq. Any string is a valid
+// Command; these two exist as constants for the code that names them.
 const (
 	CmdGenerateMaster   Command = "GENERATE_MASTER"
 	CmdGenerateCreative Command = "GENERATE_CREATIVE"
 )
 
+// TaskStatus is the lifecycle state of a task.
 type TaskStatus string
 
+// A task is PENDING until claimed, IN_PROGRESS while a worker holds its
+// lease, and ends COMPLETED or FAILED when a result is submitted.
 const (
 	StatusPending    TaskStatus = "PENDING"
 	StatusInProgress TaskStatus = "IN_PROGRESS"
@@ -22,8 +29,12 @@ const (
 	StatusFailed     TaskStatus = "FAILED"
 )
 
+// TaskLocation records the queue structure a task was last written to. It is
+// a hint for targeted admin cleanup and is not authoritative.
 type TaskLocation string
 
+// The values keep the names of the structures of the original Redis backend;
+// they are part of the stored task format.
 const (
 	LocationPending    TaskLocation = "PENDING_LIST"
 	LocationDelayed    TaskLocation = "DELAYED_ZSET"
@@ -32,6 +43,9 @@ const (
 	LocationNone       TaskLocation = "NONE"
 )
 
+// Task is one unit of work: what to run (Command, Payload), how urgently
+// (Priority), who holds it (WorkerID, LeaseUntil) and how it has fared so far
+// (Status, Attempts, Error).
 type Task struct {
 	ID       string  `json:"id"`
 	Command  Command `json:"command"`
@@ -72,8 +86,14 @@ var (
 	_ encoding.TextMarshaler   = TaskStatus("")
 )
 
+// MarshalBinary encodes the command as its string.
 func (c Command) MarshalBinary() ([]byte, error) { return []byte(string(c)), nil }
-func (c Command) MarshalText() ([]byte, error)   { return []byte(string(c)), nil }
 
+// MarshalText encodes the command as its string.
+func (c Command) MarshalText() ([]byte, error) { return []byte(string(c)), nil }
+
+// MarshalBinary encodes the status as its string.
 func (s TaskStatus) MarshalBinary() ([]byte, error) { return []byte(string(s)), nil }
-func (s TaskStatus) MarshalText() ([]byte, error)   { return []byte(string(s)), nil }
+
+// MarshalText encodes the status as its string.
+func (s TaskStatus) MarshalText() ([]byte, error) { return []byte(string(s)), nil }

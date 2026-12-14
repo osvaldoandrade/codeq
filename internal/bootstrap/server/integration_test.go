@@ -31,7 +31,7 @@ func TestHTTPIntegrationFlow(t *testing.T) {
 	}
 	const kid = "test-kid"
 	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := base64.RawURLEncoding.EncodeToString(privKey.PublicKey.N.Bytes())
+		n := base64.RawURLEncoding.EncodeToString(privKey.N.Bytes())
 		eBytes := []byte{0x01, 0x00, 0x01}
 		e := base64.RawURLEncoding.EncodeToString(eBytes)
 		w.Header().Set("Content-Type", "application/json")
@@ -87,7 +87,7 @@ func TestHTTPIntegrationFlow(t *testing.T) {
 
 	// Setup auth providers config (normally done by LoadConfig)
 	cfg.ProducerAuthProvider = "jwks"
-	cfg.ProducerAuthConfig, _ = json.Marshal(map[string]interface{}{
+	cfg.ProducerAuthConfig, _ = json.Marshal(map[string]any{
 		"jwksUrl":     cfg.IdentityJwksURL,
 		"issuer":      cfg.IdentityIssuer,
 		"audience":    cfg.IdentityAudience,
@@ -95,7 +95,7 @@ func TestHTTPIntegrationFlow(t *testing.T) {
 		"httpTimeout": 5 * time.Second,
 	})
 	cfg.WorkerAuthProvider = "jwks"
-	cfg.WorkerAuthConfig, _ = json.Marshal(map[string]interface{}{
+	cfg.WorkerAuthConfig, _ = json.Marshal(map[string]any{
 		"jwksUrl":     cfg.WorkerJwksURL,
 		"issuer":      cfg.WorkerIssuer,
 		"audience":    cfg.WorkerAudience,
@@ -198,6 +198,7 @@ func assertMetricsExposed(t *testing.T, baseURL string) {
 	if err != nil {
 		t.Fatalf("metrics request: %v", err)
 	}
+	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("metrics status %d body=%s", resp.StatusCode, string(b))
@@ -406,6 +407,7 @@ func doJSON(t *testing.T, ctx context.Context, method, url, token string, body a
 	if err != nil {
 		t.Fatalf("request error: %v", err)
 	}
+	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	if out != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		_ = json.Unmarshal(b, out)
@@ -424,7 +426,7 @@ func TestHTTPIntegrationFlow_Sharded(t *testing.T) {
 	}
 	const kid = "test-kid-shard"
 	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := base64.RawURLEncoding.EncodeToString(privKey.PublicKey.N.Bytes())
+		n := base64.RawURLEncoding.EncodeToString(privKey.N.Bytes())
 		eBytes := []byte{0x01, 0x00, 0x01}
 		e := base64.RawURLEncoding.EncodeToString(eBytes)
 		w.Header().Set("Content-Type", "application/json")
@@ -466,7 +468,7 @@ func TestHTTPIntegrationFlow_Sharded(t *testing.T) {
 	}
 
 	cfg.ProducerAuthProvider = "jwks"
-	cfg.ProducerAuthConfig, _ = json.Marshal(map[string]interface{}{
+	cfg.ProducerAuthConfig, _ = json.Marshal(map[string]any{
 		"jwksUrl":     cfg.IdentityJwksURL,
 		"issuer":      cfg.IdentityIssuer,
 		"audience":    cfg.IdentityAudience,
@@ -474,7 +476,7 @@ func TestHTTPIntegrationFlow_Sharded(t *testing.T) {
 		"httpTimeout": 5 * time.Second,
 	})
 	cfg.WorkerAuthProvider = "jwks"
-	cfg.WorkerAuthConfig, _ = json.Marshal(map[string]interface{}{
+	cfg.WorkerAuthConfig, _ = json.Marshal(map[string]any{
 		"jwksUrl":     cfg.WorkerJwksURL,
 		"issuer":      cfg.WorkerIssuer,
 		"audience":    cfg.WorkerAudience,

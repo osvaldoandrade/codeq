@@ -19,7 +19,7 @@ func BenchmarkGCPressure_SustainedEnqueue(b *testing.B) {
 	ctx := context.Background()
 
 	// Warm up: let the runtime settle.
-	for i := 0; i < 50; i++ {
+	for range 50 {
 		_, _ = a.Scheduler.CreateTask(ctx, domain.CmdGenerateMaster, `{"warmup":true}`, 0, "", 0, "", "", "", time.Time{}, 0, benchTenant)
 	}
 	runtime.GC()
@@ -29,7 +29,7 @@ func BenchmarkGCPressure_SustainedEnqueue(b *testing.B) {
 
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		_, err := a.Scheduler.CreateTask(ctx, domain.CmdGenerateMaster, `{"gc":true}`, 0, "", 0, "", "", "", time.Time{}, 0, benchTenant)
 		if err != nil {
 			b.Fatalf("CreateTask: %v", err)
@@ -52,7 +52,7 @@ func BenchmarkGCPressure_ClaimSubmitCycle(b *testing.B) {
 
 	// Keep queue filled so claims always succeed.
 	const prefill = 500
-	for i := 0; i < prefill; i++ {
+	for range prefill {
 		_, err := a.Scheduler.CreateTask(ctx, domain.CmdGenerateMaster, `{"pre":true}`, 0, "", 0, "", "", "", time.Time{}, 0, benchTenant)
 		if err != nil {
 			b.Fatalf("prefill CreateTask: %v", err)
@@ -65,7 +65,7 @@ func BenchmarkGCPressure_ClaimSubmitCycle(b *testing.B) {
 
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		// Replenish queue to keep depth > 0.
 		_, _ = a.Scheduler.CreateTask(ctx, domain.CmdGenerateMaster, `{"gc":true}`, 0, "", 0, "", "", "", time.Time{}, 0, benchTenant)
 

@@ -25,13 +25,13 @@ func TestExtractTenantID(t *testing.T) {
 		wantErr error
 	}{
 		{name: "nil claims", claims: nil, wantErr: authclaims.ErrTenantMissing},
-		{name: "canonical tid", claims: &auth.Claims{Subject: testSubject, Raw: map[string]interface{}{testClaimTID: " payments "}}, want: testTenantPayments},
-		{name: "matching aliases", claims: &auth.Claims{Subject: testSubject, Raw: map[string]interface{}{testClaimTID: testTenantPayments, testClaimTenantID: testTenantPayments}}, want: testTenantPayments},
-		{name: "conflicting alias", claims: &auth.Claims{Subject: testSubject, Raw: map[string]interface{}{testClaimTID: testTenantPayments, testClaimTenantID: testTenantIdentity}}, wantErr: authclaims.ErrTenantConflict},
-		{name: "firebase tenantId", claims: &auth.Claims{Raw: map[string]interface{}{testClaimTenantID: testTenantIdentity}}, want: testTenantIdentity},
-		{name: "snake case tenant", claims: &auth.Claims{Raw: map[string]interface{}{"tenant_id": "analytics"}}, want: "analytics"},
-		{name: "organization", claims: &auth.Claims{Raw: map[string]interface{}{"organizationId": "platform"}}, want: "platform"},
-		{name: "subject fallback", claims: &auth.Claims{Subject: "single-tenant", Raw: map[string]interface{}{}}, want: "single-tenant"},
+		{name: "canonical tid", claims: &auth.Claims{Subject: testSubject, Raw: map[string]any{testClaimTID: " payments "}}, want: testTenantPayments},
+		{name: "matching aliases", claims: &auth.Claims{Subject: testSubject, Raw: map[string]any{testClaimTID: testTenantPayments, testClaimTenantID: testTenantPayments}}, want: testTenantPayments},
+		{name: "conflicting alias", claims: &auth.Claims{Subject: testSubject, Raw: map[string]any{testClaimTID: testTenantPayments, testClaimTenantID: testTenantIdentity}}, wantErr: authclaims.ErrTenantConflict},
+		{name: "firebase tenantId", claims: &auth.Claims{Raw: map[string]any{testClaimTenantID: testTenantIdentity}}, want: testTenantIdentity},
+		{name: "snake case tenant", claims: &auth.Claims{Raw: map[string]any{"tenant_id": "analytics"}}, want: "analytics"},
+		{name: "organization", claims: &auth.Claims{Raw: map[string]any{"organizationId": "platform"}}, want: "platform"},
+		{name: "subject fallback", claims: &auth.Claims{Subject: "single-tenant", Raw: map[string]any{}}, want: "single-tenant"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

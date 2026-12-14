@@ -275,7 +275,7 @@ func (v *Validator) ValidateContext(ctx context.Context, tokenString string) (*a
 	}
 	var keyErr error
 	claims := jwt.MapClaims{}
-	token, err := v.parser.ParseWithClaims(tokenString, claims, func(token *jwt.Token) (interface{}, error) {
+	token, err := v.parser.ParseWithClaims(tokenString, claims, func(token *jwt.Token) (any, error) {
 		kid, _ := token.Header["kid"].(string)
 		if kid == "" {
 			keyErr = invalid("missing kid")
@@ -362,7 +362,7 @@ func buildClaims(claims jwt.MapClaims) *auth.Claims {
 	if scope, ok := claims["scope"].(string); ok {
 		result.Scopes = strings.Fields(scope)
 	}
-	if eventTypes, ok := claims["eventTypes"].([]interface{}); ok {
+	if eventTypes, ok := claims["eventTypes"].([]any); ok {
 		for _, et := range eventTypes {
 			if etStr, ok := et.(string); ok {
 				result.EventTypes = append(result.EventTypes, etStr)

@@ -198,7 +198,7 @@ const (
 // see internal/bootstrap/server/application_pebble.go).
 func Open(ctx context.Context, cfg Config) (*DB, error) {
 	if cfg.Path == "" {
-		return nil, fmt.Errorf("raft: Path is required")
+		return nil, errors.New("raft: Path is required")
 	}
 	pOpts := &pebbledb.Options{Cache: pebbledb.NewCache(256 << 20)}
 	for i := range pOpts.Levels {
@@ -228,20 +228,20 @@ func Open(ctx context.Context, cfg Config) (*DB, error) {
 // so they don't collide (codeq/* user state, raft/log/*, raft/stable/*).
 func OpenWithPebble(ctx context.Context, cfg Config, pdb *pebbledb.DB) (*DB, error) {
 	if pdb == nil {
-		return nil, fmt.Errorf("raft: pdb is required")
+		return nil, errors.New("raft: pdb is required")
 	}
 	return openInternal(ctx, cfg, pdb, false)
 }
 
 func openInternal(ctx context.Context, cfg Config, pdb *pebbledb.DB, ownPebble bool) (*DB, error) {
 	if cfg.SelfID == "" {
-		return nil, fmt.Errorf("raft: SelfID is required")
+		return nil, errors.New("raft: SelfID is required")
 	}
 	if cfg.BindAddr == "" {
-		return nil, fmt.Errorf("raft: BindAddr is required")
+		return nil, errors.New("raft: BindAddr is required")
 	}
 	if cfg.Path == "" {
-		return nil, fmt.Errorf("raft: Path is required (for snapshot dir)")
+		return nil, errors.New("raft: Path is required (for snapshot dir)")
 	}
 
 	d := &DB{
@@ -328,7 +328,7 @@ func openInternal(ctx context.Context, cfg Config, pdb *pebbledb.DB, ownPebble b
 	go d.forwardLeaderChanges()
 	go d.applyLoop()
 	if err := d.recoverSeq(); err != nil {
-		_ = d.shutdownRaftOnly()
+		d.shutdownRaftOnly()
 		return nil, fmt.Errorf("recover seq: %w", err)
 	}
 
@@ -339,7 +339,7 @@ func openInternal(ctx context.Context, cfg Config, pdb *pebbledb.DB, ownPebble b
 // shutdownRaftOnly stops raft+transport without closing pebble. Used
 // when openInternal needs to back out an error before the caller takes
 // ownership of the DB.
-func (d *DB) shutdownRaftOnly() error {
+func (d *DB) shutdownRaftOnly() {
 	select {
 	case <-d.stopCh:
 	default:
@@ -351,7 +351,6 @@ func (d *DB) shutdownRaftOnly() error {
 	if closer, ok := d.trans.(interface{ Close() error }); ok {
 		_ = closer.Close()
 	}
-	return nil
 }
 
 // forwardLeaderChanges relays raft's LeaderCh to our buffered chan so
@@ -421,7 +420,7 @@ func (d *DB) LeadershipEpoch() uint64 { return d.leadGen.Load() }
 // Pebble to rebuild the dispatch index.
 func (d *DB) Barrier(ctx context.Context) error {
 	if d == nil || d.raft == nil {
-		return fmt.Errorf("raft: db not open")
+		return errors.New("raft: db not open")
 	}
 	if !d.IsLeader() {
 		return ErrNotLeader
@@ -610,7 +609,7 @@ func beUint64(b []byte) uint64 {
 // Health is a cheap liveness probe.
 func (d *DB) Health(ctx context.Context) error {
 	if d == nil || d.pebble == nil {
-		return fmt.Errorf("db not open")
+		return errors.New("db not open")
 	}
 	_, closer, err := d.pebble.Get([]byte("codeq/__health__"))
 	if errors.Is(err, pebbledb.ErrNotFound) {
@@ -719,7 +718,7 @@ func (d *DB) Replicate(repr []byte) error {
 	select {
 	case d.applyCh <- req:
 	case <-d.stopCh:
-		return fmt.Errorf("raft: db closing")
+		return errors.New("raft: db closing")
 	}
 	return <-req.done
 }
@@ -753,7 +752,7 @@ func (d *DB) applyLoop() {
 			for {
 				select {
 				case req := <-d.applyCh:
-					req.done <- fmt.Errorf("raft: db closing")
+					req.done <- errors.New("raft: db closing")
 				default:
 					return
 				}

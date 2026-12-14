@@ -47,7 +47,7 @@ func seedOldRetention(t *testing.T, shardPath string) *hraft.FileSnapshotStore {
 func reclaimRuntime(path string, shards int, raftEnabled bool) *pebbleRuntime {
 	cfg := &config.Config{}
 	cfg.Raft.Enabled = raftEnabled
-	return &pebbleRuntime{cfg: cfg, pc: pebbleConfig{Path: path, NumShards: shards}, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	return &pebbleRuntime{cfg: cfg, pc: pebbleConfig{Path: path, NumShards: shards}, logger: slog.New(slog.DiscardHandler)}
 }
 
 func snapshotCount(t *testing.T, store *hraft.FileSnapshotStore) int {

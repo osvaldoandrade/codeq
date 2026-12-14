@@ -18,7 +18,7 @@ const overflowCap = 3
 func enqueueN(t *testing.T, repo *TaskRepository, cmd domain.Command, n int) []string {
 	t.Helper()
 	ids := make([]string, 0, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		task, err := repo.Enqueue(context.Background(), cmd, fmt.Sprintf(`{"i":%d}`, i), 4, "", 5, "", "", "", time.Time{}, "tenant-a")
 		if err != nil {
 			t.Fatalf("enqueue %d: %v", i, err)
@@ -33,7 +33,7 @@ func enqueueN(t *testing.T, repo *TaskRepository, cmd domain.Command, n int) []s
 func claimAll(t *testing.T, repo *TaskRepository, cmd domain.Command) []string {
 	t.Helper()
 	var got []string
-	for i := 0; i < 1000; i++ {
+	for range 1000 {
 		task, ok, err := repo.Claim(context.Background(), "worker", []domain.Command{cmd}, 60, 200, 5, "tenant-a")
 		if err != nil {
 			t.Fatalf("claim: %v", err)
@@ -126,7 +126,7 @@ func TestPublishBeyondCapRefillsInOrder(t *testing.T) {
 		t.Fatalf("after 5 publishes: %+v", f)
 	}
 	var got []string
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		task, ok, err := repo.Claim(context.Background(), "worker", []domain.Command{cmd}, 60, 200, 5, "tenant-a")
 		if err != nil || !ok {
 			t.Fatalf("claim %d: ok=%v err=%v", i, ok, err)
@@ -190,11 +190,11 @@ func TestOverflowConcurrentPublishAndClaimDeliversEveryTaskOnce(t *testing.T) {
 	const producers, perProducer, claimers = 4, 40, 4
 	cmds := []domain.Command{"of-a", "of-b"}
 	var wg sync.WaitGroup
-	for p := 0; p < producers; p++ {
+	for p := range producers {
 		wg.Add(1)
 		go func(p int) {
 			defer wg.Done()
-			for i := 0; i < perProducer; i++ {
+			for i := range perProducer {
 				if _, err := repo.Enqueue(ctx, cmds[i%2], fmt.Sprintf(`{"p":%d,"i":%d}`, p, i), i%3, "", 5, "", "", "", time.Time{}, "tenant-a"); err != nil {
 					t.Error(err)
 					return
@@ -206,7 +206,7 @@ func TestOverflowConcurrentPublishAndClaimDeliversEveryTaskOnce(t *testing.T) {
 	var count atomic.Int64
 	done := make(chan struct{})
 	deadline := time.Now().Add(30 * time.Second)
-	for c := 0; c < claimers; c++ {
+	for c := range claimers {
 		wg.Add(1)
 		go func(c int) {
 			defer wg.Done()

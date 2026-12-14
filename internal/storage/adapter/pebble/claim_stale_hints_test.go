@@ -26,7 +26,7 @@ func TestClaimSkipsExpiredHintsBeforeFreshTask(t *testing.T) {
 				return task
 			}
 			const expired = 40
-			for i := 0; i < expired; i++ {
+			for i := range expired {
 				enqueue(fmt.Sprintf("old-%d", i), base.Add(time.Minute))
 			}
 			clock.Store(base.Add(61 * time.Second).UnixNano())
@@ -100,7 +100,7 @@ func TestClaimInspectionBudgetCountsReservedHints(t *testing.T) {
 	db := openTestDB(t)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 	const cmd domain.Command = "cf-logs"
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		task := enqueueClaimHint(t, repo, cmd, "tenant-a", 3)
 		if !repo.tryReserve(task.ID) {
 			t.Fatal("reserve")

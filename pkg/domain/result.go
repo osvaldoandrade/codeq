@@ -2,6 +2,8 @@ package domain
 
 import "time"
 
+// SubmitResultRequest is what a worker reports when it finishes a task. A
+// COMPLETED result carries Result; a FAILED one carries Error.
 type SubmitResultRequest struct {
 	WorkerID  string         `json:"workerId,omitempty"`
 	Status    TaskStatus     `json:"status" binding:"required"`
@@ -10,6 +12,8 @@ type SubmitResultRequest struct {
 	Artifacts []ArtifactIn   `json:"artifacts,omitempty"`
 }
 
+// ArtifactIn is a file a worker attaches to a result, either inline
+// (ContentBase64) or by reference (URL).
 type ArtifactIn struct {
 	Name          string `json:"name" binding:"required"`
 	URL           string `json:"url,omitempty"`
@@ -17,11 +21,13 @@ type ArtifactIn struct {
 	ContentType   string `json:"contentType,omitempty"`
 }
 
+// ArtifactOut is a stored artifact as returned to the producer.
 type ArtifactOut struct {
 	Name string `json:"name"`
 	URL  string `json:"url"`
 }
 
+// ResultRecord is the stored outcome of a task.
 type ResultRecord struct {
 	TaskID      string         `json:"taskId"`
 	Status      TaskStatus     `json:"status"`

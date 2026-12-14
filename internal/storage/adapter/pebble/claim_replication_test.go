@@ -36,7 +36,7 @@ func TestClaimReapedHintsDoNotReplicateMissingKeys(t *testing.T) {
 		}
 		return task
 	}
-	for i := 0; i < 40; i++ {
+	for i := range 40 {
 		enqueue(fmt.Sprintf("expired-%03d", i), base.Add(time.Minute))
 	}
 	clock.Store(base.Add(61 * time.Second).UnixNano())

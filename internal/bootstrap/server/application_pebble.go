@@ -41,13 +41,13 @@ import (
 // before any side-effect (listen, dial) so misconfigurations fail fast.
 func validateClusterConfig(c config.ClusterConfig) error {
 	if c.SelfID == "" {
-		return fmt.Errorf("cluster.selfId is required when cluster.enabled=true")
+		return errors.New("cluster.selfId is required when cluster.enabled=true")
 	}
 	if c.GRPCAddr == "" {
-		return fmt.Errorf("cluster.grpcAddr is required when cluster.enabled=true")
+		return errors.New("cluster.grpcAddr is required when cluster.enabled=true")
 	}
 	if len(c.Nodes) == 0 {
-		return fmt.Errorf("cluster.nodes is empty")
+		return errors.New("cluster.nodes is empty")
 	}
 	seen := make(map[string]bool, len(c.Nodes))
 	selfFound := false
@@ -530,7 +530,7 @@ func (rt *pebbleRuntime) routeRepositories() error {
 	rt.subRepo = pebblestore.NewSubscriptionRepository(rt.dbs[0], rt.loc)
 	if rt.pc.NumShards > 1 {
 		if rt.cfg.Cluster.Enabled {
-			return fmt.Errorf("pebble: cluster mode + intra-process shards not supported (pick one)")
+			return errors.New("pebble: cluster mode + intra-process shards not supported (pick one)")
 		}
 		shardedTasks, err := pebblestore.NewShardedTaskRepository(rt.taskShards)
 		if err != nil {

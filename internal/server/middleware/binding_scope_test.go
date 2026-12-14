@@ -63,9 +63,9 @@ func testBindingClaims(policy authclaims.BindingPolicy, eventType string) *auth.
 		EventTypes: []string{eventType},
 		IssuedAt:   now.Add(-5 * time.Second),
 		ExpiresAt:  now.Add(295 * time.Second),
-		Raw: map[string]interface{}{
-			claimAud: aud, testClaimTID: tenant, claimScope: scope, claimEventTypes: []interface{}{eventType},
-			authclaims.BindingClaim: map[string]interface{}{
+		Raw: map[string]any{
+			claimAud: aud, testClaimTID: tenant, claimScope: scope, claimEventTypes: []any{eventType},
+			authclaims.BindingClaim: map[string]any{
 				"uid": "uid-1", "generation": float64(1), "policy": string(policy), "topicId": tenant + "." + eventType,
 			},
 		},
@@ -73,14 +73,14 @@ func testBindingClaims(policy authclaims.BindingPolicy, eventType string) *auth.
 }
 
 func legacyProducerClaims() *auth.Claims {
-	return &auth.Claims{Subject: "codecloud-producer", Raw: map[string]interface{}{claimRole: roleAdmin, testClaimTenantID: "local-tenant"}}
+	return &auth.Claims{Subject: "codecloud-producer", Raw: map[string]any{claimRole: roleAdmin, testClaimTenantID: "local-tenant"}}
 }
 
 func legacyWorkerClaims() *auth.Claims {
 	return &auth.Claims{
 		Subject: "codecloud-worker", EventTypes: []string{"*"},
 		Scopes: promotedWorkerScopes,
-		Raw:    map[string]interface{}{testClaimTenantID: "local-tenant"},
+		Raw:    map[string]any{testClaimTenantID: "local-tenant"},
 	}
 }
 
@@ -239,7 +239,7 @@ func TestInvalidBindingTokenDeniedOnEveryRoute(t *testing.T) {
 	badSubscribe := testBindingClaims(authclaims.PolicySubscribe, "*")
 	f.worker["bad-subscribe"] = badSubscribe
 	noEvents := testBindingClaims(authclaims.PolicySubscribe, "cflow-executar")
-	noEvents.EventTypes, noEvents.Raw[claimEventTypes] = nil, []interface{}{}
+	noEvents.EventTypes, noEvents.Raw[claimEventTypes] = nil, []any{}
 	f.worker["no-events"] = noEvents
 	publishWithoutBinding := legacyProducerClaims()
 	publishWithoutBinding.Scopes = []string{authclaims.PublishScope}

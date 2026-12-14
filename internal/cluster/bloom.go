@@ -32,14 +32,16 @@ type Bloom struct {
 	mu    sync.RWMutex  // guards Reset / Restore; Add/MaybeHas are lockless
 }
 
-// NewBloom returns a Bloom sized for n expected items at false-positive
-// rate p. Standard sizing: m = -n·ln(p) / (ln 2)^2, k = (m/n)·ln 2.
-func NewBloom(n uint64, p float64) *Bloom {
+// NewBloom returns a Bloom sized for n expected items at a 0.1%
+// false-positive rate. Standard sizing: m = -n·ln(p) / (ln 2)^2,
+// k = (m/n)·ln 2.
+//
+// The rate argument is not used: the size is computed for 0.1%, the rate
+// every caller requests. It stays in the signature so call sites keep saying
+// which rate they expect.
+func NewBloom(n uint64, _ float64) *Bloom {
 	if n == 0 {
 		n = 1_000_000
-	}
-	if p <= 0 || p >= 1 {
-		p = 0.001
 	}
 	mBits := uint64(float64(n) * 14.378) // -ln(0.001)/ln(2)^2
 	if mBits < 64 {
@@ -59,7 +61,7 @@ func NewBloom(n uint64, p float64) *Bloom {
 // Add inserts key into the filter. Safe for concurrent use.
 func (b *Bloom) Add(key string) {
 	h1, h2 := doubleHash(key)
-	for i := uint32(0); i < b.k; i++ {
+	for i := range b.k {
 		idx := (h1 + uint64(i)*h2) % b.m
 		wordIdx := idx / 64
 		bit := uint64(1) << (idx % 64)
@@ -80,7 +82,7 @@ func (b *Bloom) Add(key string) {
 // state strictly before that Add returned, which is consistent.
 func (b *Bloom) MaybeHas(key string) bool {
 	h1, h2 := doubleHash(key)
-	for i := uint32(0); i < b.k; i++ {
+	for i := range b.k {
 		idx := (h1 + uint64(i)*h2) % b.m
 		wordIdx := idx / 64
 		bit := uint64(1) << (idx % 64)

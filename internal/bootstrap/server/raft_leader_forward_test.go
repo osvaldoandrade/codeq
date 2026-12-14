@@ -293,7 +293,7 @@ func (c *fwdCluster) claim(node int, token string, wait int) fwdResp {
 	return c.call(node, http.MethodPost, pathClaim, token, map[string]any{fwdLease: 60, "waitSeconds": wait}, nil)
 }
 
-func batchItems(r fwdResp, label string, t *testing.T) []map[string]any {
+func batchItems(t *testing.T, r fwdResp, label string) []map[string]any {
 	t.Helper()
 	list, _ := r.body[fwdResults].([]any)
 	out := make([]map[string]any, 0, len(list))
@@ -339,7 +339,7 @@ func TestLeaderForward_FollowerWritesBatchesAndClaims(t *testing.T) {
 		}
 		r := c.call(f[0], http.MethodPost, fwdBatchPath, fwdToken, map[string]any{keyTasks: items}, nil)
 		c.expect(r, http.StatusOK, "", "batch create via follower")
-		for _, it := range batchItems(r, "batch create", t) {
+		for _, it := range batchItems(t, r, "batch create") {
 			if it["error"] != nil || it["task"] == nil {
 				t.Fatalf("batch create item failed through follower: %s", r.raw)
 			}
@@ -356,7 +356,7 @@ func TestLeaderForward_FollowerWritesBatchesAndClaims(t *testing.T) {
 		}
 		r = c.call(f[0], http.MethodPost, fwdBatchResult, fwdToken, map[string]any{fwdResults: results}, nil)
 		c.expect(r, http.StatusOK, "", "batch results via follower")
-		for _, it := range batchItems(r, "batch results", t) {
+		for _, it := range batchItems(t, r, "batch results") {
 			if it["error"] != nil {
 				t.Fatalf("batch result item failed through follower: %s", r.raw)
 			}
@@ -491,7 +491,7 @@ func TestLeaderForward_MuxMultiShard(t *testing.T) {
 	for _, f := range c.others(leader) {
 		r := c.call(f, http.MethodPost, fwdBatchPath, fwdToken, map[string]any{keyTasks: items}, nil)
 		c.expect(r, http.StatusOK, "", "multi-group batch via follower")
-		for _, it := range batchItems(r, "multi-group batch", t) {
+		for _, it := range batchItems(t, r, "multi-group batch") {
 			if it["error"] != nil {
 				t.Fatalf("whole-batch forward produced a per-item failure: %s", r.raw)
 			}
@@ -515,13 +515,13 @@ func TestLeaderForward_MuxMultiShard(t *testing.T) {
 		switch {
 		case leads[n] > 0:
 			c.expect(r, http.StatusOK, "", "partial leader keeps per-item semantics")
-			for _, it := range batchItems(r, "partial leader", t) {
+			for _, it := range batchItems(t, r, "partial leader") {
 				if e, _ := it["error"].(string); it["task"] == nil && !strings.Contains(e, "not leader") {
 					t.Fatalf("unexpected per-item error: %s", r.raw)
 				}
 			}
 		case r.status == http.StatusOK:
-			for _, it := range batchItems(r, "forwarded", t) {
+			for _, it := range batchItems(t, r, "forwarded") {
 				if it["error"] != nil {
 					t.Fatalf("forwarded batch item failed: %s", r.raw)
 				}
@@ -548,6 +548,7 @@ func TestLeaderForward_BindingTokensReauthorizedOnLeader(t *testing.T) {
 	t.Cleanup(jwks.Close)
 	s := &bindingSuite{t: t, key: key}
 	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: func(t *testing.T) *config.Config {
+		t.Helper()
 		s.t = t
 		return s.config(jwks.URL)
 	}})

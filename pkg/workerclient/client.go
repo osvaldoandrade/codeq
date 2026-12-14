@@ -231,7 +231,7 @@ func (s *session) run(ctx context.Context, h Handler) error {
 	// N slots in parallel, each looping: Ready → Task → Handler → Result.
 	var wg sync.WaitGroup
 	wg.Add(s.cfg.Concurrency)
-	for i := 0; i < s.cfg.Concurrency; i++ {
+	for range s.cfg.Concurrency {
 		go func() {
 			defer wg.Done()
 			s.slotLoop(ctx, h)
@@ -277,7 +277,7 @@ func (s *session) readLoop(ctx context.Context) error {
 		ev, err := s.stream.Recv()
 		if err != nil {
 			if errors.Is(err, io.EOF) || ctx.Err() != nil {
-				return nil
+				return nil //nolint:nilerr // a closed stream or a canceled context ends the loop normally
 			}
 			return fmt.Errorf("workerclient: stream recv: %w", err)
 		}
@@ -439,7 +439,7 @@ func (s *session) applyResult(taskID string, r Result) error {
 			Abandon: &workerpb.Abandon{TaskId: taskID},
 		}})
 	default:
-		return fmt.Errorf("workerclient: invalid Result (zero value?)")
+		return errors.New("workerclient: invalid Result (zero value?)")
 	}
 }
 

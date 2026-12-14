@@ -182,7 +182,7 @@ func submitTasksAcrossNodes(t *testing.T, nodes []*raftTestNode, n int, timeout 
 	}
 	out := make([]string, 0, n)
 	var counter atomic.Int64
-	for i := 0; i < n; i++ {
+	for i := range n {
 		body := fmt.Sprintf(`{"command":"GENERATE_MASTER","payload":{"i":%d},"priority":5}`, i)
 		id, err := createOnAny(t, nodes, body, timeout, &counter)
 		if err != nil {

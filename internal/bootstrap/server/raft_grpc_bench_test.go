@@ -77,7 +77,7 @@ func TestRaftBench_GRPC(t *testing.T) {
 			}
 		})
 		for i, n := range nodes {
-			for j := 0; j < sessionsPerNode; j++ {
+			for j := range sessionsPerNode {
 				pcli, err := producerclient.New(producerclient.Config{
 					Addr:  n.producerAddr,
 					Token: "dev-token",
@@ -357,7 +357,7 @@ func runGRPCCycle(
 	body := []byte(`{"bench":true}`)
 	var counter atomic.Uint64
 	if produceBatch <= 1 {
-		for g := 0; g < concurrency; g++ {
+		for range concurrency {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
@@ -388,7 +388,7 @@ func runGRPCCycle(
 				Payload: body,
 			}
 		}
-		for g := 0; g < concurrency; g++ {
+		for range concurrency {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()

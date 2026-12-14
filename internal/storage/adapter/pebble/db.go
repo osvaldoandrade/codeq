@@ -379,7 +379,7 @@ func beUint64(b []byte) uint64 {
 // Get returns the value at key. Returns (nil, ErrNotFound) on miss.
 func (d *DB) Get(key []byte) ([]byte, error) {
 	v, closer, err := d.db.Get(key)
-	if err == pebbledb.ErrNotFound {
+	if errors.Is(err, pebbledb.ErrNotFound) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
@@ -396,7 +396,7 @@ func (d *DB) Get(key []byte) ([]byte, error) {
 // Exists, so we do a Get and discard.
 func (d *DB) Has(key []byte) (bool, error) {
 	_, closer, err := d.db.Get(key)
-	if err == pebbledb.ErrNotFound {
+	if errors.Is(err, pebbledb.ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
@@ -501,7 +501,7 @@ func (d *DB) commitBatchRaw(b *pebbledb.Batch) error {
 	select {
 	case d.commitCh <- req:
 	case <-d.stopCh:
-		return fmt.Errorf("db closed")
+		return errors.New("db closed")
 	}
 	return <-req.done
 }
@@ -527,7 +527,7 @@ func (d *DB) commitLoop() {
 			for {
 				select {
 				case req := <-d.commitCh:
-					req.done <- fmt.Errorf("db closed")
+					req.done <- errors.New("db closed")
 				default:
 					return
 				}
@@ -577,10 +577,10 @@ func (d *DB) Iter(lower, upper []byte) (*pebbledb.Iterator, error) {
 // the engine without touching real data.
 func (d *DB) Health(ctx context.Context) error {
 	if d == nil || d.db == nil {
-		return fmt.Errorf("db not open")
+		return errors.New("db not open")
 	}
 	_, _, err := d.db.Get([]byte("codeq/__health__"))
-	if err != nil && err != pebbledb.ErrNotFound {
+	if err != nil && !errors.Is(err, pebbledb.ErrNotFound) {
 		return err
 	}
 	_ = ctx

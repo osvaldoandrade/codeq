@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -344,7 +345,7 @@ func writeDockerInstallBundle(opts installOptions, profile installProfile, outDi
 
 func writeHelmInstallBundle(opts installOptions, profile installProfile, outDir string) (installBundle, error) {
 	valuesPath := filepath.Join(outDir, "values.yaml")
-	values, warnings := renderHelmInstallValues(opts, profile)
+	values := renderHelmInstallValues(opts, profile)
 	if err := os.WriteFile(valuesPath, []byte(values), 0o600); err != nil {
 		return installBundle{}, err
 	}
@@ -357,7 +358,6 @@ func writeHelmInstallBundle(opts installOptions, profile installProfile, outDir 
 			"--create-namespace",
 			"-f", valuesPath,
 		},
-		Warnings: warnings,
 	}, nil
 }
 
@@ -451,7 +451,7 @@ func renderDockerInstallEnv(opts installOptions, profile installProfile) string 
 		envKV("WORKER_AUDIENCE", emptyOr(opts.WorkerAudience, "codeq-worker")),
 		envKV("WEBHOOK_HMAC_SECRET", opts.WebhookHmacSecret),
 		envKV("DEFAULT_LEASE_SECONDS", "300"),
-		envKV("REQUEUE_INSPECT_LIMIT", fmt.Sprintf("%d", profile.RequeueInspectLimit)),
+		envKV("REQUEUE_INSPECT_LIMIT", strconv.Itoa(profile.RequeueInspectLimit)),
 		envKV("MAX_ATTEMPTS_DEFAULT", "5"),
 		envKV("BACKOFF_POLICY", "exp_full_jitter"),
 		envKV("BACKOFF_BASE_SECONDS", "5"),
@@ -469,8 +469,7 @@ func renderDockerInstallEnv(opts installOptions, profile installProfile) string 
 	return strings.Join(lines, "\n") + "\n"
 }
 
-func renderHelmInstallValues(opts installOptions, profile installProfile) (string, []string) {
-	var warnings []string
+func renderHelmInstallValues(opts installOptions, profile installProfile) string {
 	imageRepo, imageTag := splitImageRef(opts.Image)
 
 	envMode := "prod"
@@ -559,7 +558,7 @@ persistence:
 		profile.Name != "dev", profile.MinReplicas, profile.MaxReplicas, profile.TargetCPU,
 		profile.CPURequest, profile.MemoryRequest, profile.CPULimit, profile.MemoryLimit,
 		profile.ArtifactsEnabled, emptyOr(profile.ArtifactsSize, "1Gi"),
-		ingressBlock, extraEnv), warnings
+		ingressBlock, extraEnv)
 }
 
 func validateExecutableInstall(opts installOptions, profile installProfile) error {

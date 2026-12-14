@@ -37,7 +37,7 @@ func TestRebuildDispatchRestoresPendingHints(t *testing.T) {
 	repo.dispatchMu.Unlock()
 
 	got := map[string]struct{}{}
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		task, ok, err := repo.Claim(ctx, "w", []domain.Command{cmd}, 30, 10, 3, "")
 		if err != nil || !ok {
 			t.Fatalf("claim %d after rebuild: ok=%v err=%v", i, ok, err)

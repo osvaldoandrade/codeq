@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -28,7 +29,7 @@ func startProducerStreamServer(
 		return nil, nil
 	}
 	if producerValidator == nil {
-		return nil, fmt.Errorf("producerStreamAddr set but no producer validator configured")
+		return nil, errors.New("producerStreamAddr set but no producer validator configured")
 	}
 
 	lis, err := net.Listen("tcp", addr)
@@ -40,7 +41,7 @@ func startProducerStreamServer(
 	grpcSrv := grpc.NewServer()
 	producerpb.RegisterProducerStreamServer(grpcSrv, server)
 	go func() {
-		if err := grpcSrv.Serve(lis); err != nil && err != grpc.ErrServerStopped {
+		if err := grpcSrv.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			logger.Error("producer gRPC server stopped", "err", err)
 		}
 	}()

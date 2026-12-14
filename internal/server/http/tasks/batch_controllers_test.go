@@ -230,7 +230,7 @@ func TestBatchCreateTask_PartialFailure(t *testing.T) {
 		createFunc: func(_ context.Context, _ domain.Command, _ string, _ int, _ string, _ int, _ string, _ string, _ string, _ time.Time, _ int, _ string) (*domain.Task, error) {
 			callCount++
 			if callCount == 2 {
-				return nil, fmt.Errorf("invalid command")
+				return nil, errors.New("invalid command")
 			}
 			return &domain.Task{ID: fmt.Sprintf("task-%d", callCount), Status: domain.StatusPending}, nil
 		},
@@ -429,7 +429,7 @@ func TestBatchClaimTask_ForbiddenCommand(t *testing.T) {
 func TestBatchClaimTask_ErrorReported(t *testing.T) {
 	svc := &mockSchedulerService{
 		claimFunc: func(_ context.Context, _ string, _ []domain.Command, _ int, _ int, _ string) (*domain.Task, bool, error) {
-			return nil, false, fmt.Errorf("redis connection failed")
+			return nil, false, errors.New("redis connection failed")
 		},
 	}
 	ctrl := NewBatchClaimTaskController(svc)
@@ -450,7 +450,7 @@ func TestBatchClaimTask_PartialErrorReported(t *testing.T) {
 		claimFunc: func(_ context.Context, _ string, _ []domain.Command, _ int, _ int, _ string) (*domain.Task, bool, error) {
 			callCount++
 			if callCount > 2 {
-				return nil, false, fmt.Errorf("connection lost")
+				return nil, false, errors.New("connection lost")
 			}
 			return &domain.Task{ID: fmt.Sprintf("task-%d", callCount), Status: domain.StatusInProgress}, true, nil
 		},
@@ -524,7 +524,7 @@ func TestBatchSubmitResult_PartialFailure(t *testing.T) {
 	svc := &mockResultsService{
 		submitFunc: func(_ context.Context, taskID string, req domain.SubmitResultRequest) (*domain.ResultRecord, error) {
 			if taskID == "t2" {
-				return nil, fmt.Errorf("task not found")
+				return nil, errors.New("task not found")
 			}
 			return &domain.ResultRecord{TaskID: taskID, Status: req.Status}, nil
 		},

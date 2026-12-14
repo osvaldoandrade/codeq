@@ -33,7 +33,7 @@ func TestNewResultsService(t *testing.T) {
 	repo := openPebbleStores(t).results
 	uploader := &mockResultsUploader{}
 	logger := slog.Default()
-	now := func() time.Time { return time.Now() }
+	now := time.Now
 
 	svc := NewResultsService(repo, uploader, nil, logger, now, time.UTC)
 	if svc == nil {
@@ -45,7 +45,7 @@ func TestResultsServiceGetTaskNotFound(t *testing.T) {
 	repo := openPebbleStores(t).results
 	uploader := &mockResultsUploader{}
 	logger := slog.Default()
-	now := func() time.Time { return time.Now() }
+	now := time.Now
 
 	svc := NewResultsService(repo, uploader, nil, logger, now, time.UTC)
 
@@ -66,7 +66,7 @@ func TestResultsServiceGetResultNotFound(t *testing.T) {
 	repo := stores.results
 	uploader := &mockResultsUploader{}
 	logger := slog.Default()
-	now := func() time.Time { return time.Now() }
+	now := time.Now
 
 	svc := NewResultsService(repo, uploader, nil, logger, now, time.UTC)
 
@@ -97,7 +97,7 @@ func TestResultsServiceBatchSubmit(t *testing.T) {
 	resultRepo := stores.results
 	uploader := &mockResultsUploader{}
 	logger := slog.Default()
-	now := func() time.Time { return time.Now() }
+	now := time.Now
 
 	svc := NewResultsService(resultRepo, uploader, nil, logger, now, time.UTC)
 

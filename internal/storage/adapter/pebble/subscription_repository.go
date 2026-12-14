@@ -244,7 +244,7 @@ func (r *subscriptionRepo) Get(ctx context.Context, id string) (*domain.Subscrip
 	v, err := r.db.Get(keySub(id))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return nil, fmt.Errorf("not-found")
+			return nil, errors.New("not-found")
 		}
 		return nil, err
 	}

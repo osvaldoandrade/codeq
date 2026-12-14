@@ -34,7 +34,7 @@ func setupEnv(t *testing.T) *testEnv {
 		t.Fatalf("rsa key gen: %v", err)
 	}
 	jwksSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := base64.RawURLEncoding.EncodeToString(privKey.PublicKey.N.Bytes())
+		n := base64.RawURLEncoding.EncodeToString(privKey.N.Bytes())
 		e := base64.RawURLEncoding.EncodeToString([]byte{0x01, 0x00, 0x01})
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"keys": []map[string]any{{"kty": "RSA", "kid": "kid-1", "n": n, "e": e}},
@@ -53,7 +53,7 @@ func setupEnv(t *testing.T) *testEnv {
 
 	// Setup auth providers config (normally done by LoadConfig)
 	cfg.ProducerAuthProvider = "jwks"
-	cfg.ProducerAuthConfig, _ = json.Marshal(map[string]interface{}{
+	cfg.ProducerAuthConfig, _ = json.Marshal(map[string]any{
 		"jwksUrl":     cfg.IdentityJwksURL,
 		"issuer":      cfg.IdentityIssuer,
 		"audience":    cfg.IdentityAudience,
@@ -61,7 +61,7 @@ func setupEnv(t *testing.T) *testEnv {
 		"httpTimeout": 5 * time.Second,
 	})
 	cfg.WorkerAuthProvider = "jwks"
-	cfg.WorkerAuthConfig, _ = json.Marshal(map[string]interface{}{
+	cfg.WorkerAuthConfig, _ = json.Marshal(map[string]any{
 		"jwksUrl":     cfg.WorkerJwksURL,
 		"issuer":      cfg.WorkerIssuer,
 		"audience":    cfg.WorkerAudience,

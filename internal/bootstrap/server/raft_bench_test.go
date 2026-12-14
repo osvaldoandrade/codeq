@@ -177,7 +177,7 @@ func runCycleBench(t *testing.T, server *httptest.Server, warmup, window time.Du
 // non-nil, counts every completed cycle.
 func runCycleLoop(ctx context.Context, client *http.Client, server *httptest.Server, concurrency int, ops *atomic.Int64) {
 	var wg sync.WaitGroup
-	for g := 0; g < concurrency; g++ {
+	for g := range concurrency {
 		wg.Add(1)
 		go func(id int) {
 			defer wg.Done()

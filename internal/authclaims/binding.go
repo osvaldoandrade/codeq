@@ -136,12 +136,12 @@ func ResolveBindingScope(claims *auth.Claims, now time.Time) (*BindingScope, err
 	return scope, nil
 }
 
-func parseBindingObject(raw map[string]interface{}) (*BindingScope, error) {
+func parseBindingObject(raw map[string]any) (*BindingScope, error) {
 	value, present := raw[BindingClaim]
 	if !present {
 		return nil, deny(ReasonMissingBinding)
 	}
-	object, ok := value.(map[string]interface{})
+	object, ok := value.(map[string]any)
 	if !ok || !exactBindingKeys(object) {
 		return nil, deny(ReasonMalformedBinding)
 	}
@@ -159,7 +159,7 @@ func validBindingPolicy(policy string) bool {
 	return BindingPolicy(policy) == PolicyPublish || BindingPolicy(policy) == PolicySubscribe
 }
 
-func exactBindingKeys(object map[string]interface{}) bool {
+func exactBindingKeys(object map[string]any) bool {
 	if len(object) != len(bindingKeys) {
 		return false
 	}
@@ -171,7 +171,7 @@ func exactBindingKeys(object map[string]interface{}) bool {
 	return true
 }
 
-func bindingGeneration(value interface{}) (int64, bool) {
+func bindingGeneration(value any) (int64, bool) {
 	number, ok := value.(float64)
 	if !ok || number < 1 || number > maxSafeJSONInteger || number != math.Trunc(number) {
 		return 0, false
@@ -218,7 +218,7 @@ func checkBindingTenant(claims *auth.Claims, scope *BindingScope) error {
 // checkBindingEventType requires exactly one concrete event type in both the
 // raw claim and the parsed claims, so dropped non-string entries cannot hide.
 func checkBindingEventType(claims *auth.Claims, scope *BindingScope) error {
-	raw, ok := claims.Raw["eventTypes"].([]interface{})
+	raw, ok := claims.Raw["eventTypes"].([]any)
 	if !ok || len(raw) != 1 || len(claims.EventTypes) != 1 {
 		return deny(ReasonEventTypes)
 	}
@@ -250,7 +250,7 @@ func checkBindingAudience(claims *auth.Claims, scope *BindingScope) error {
 		if aud != expected {
 			return deny(ReasonAudience)
 		}
-	case []interface{}:
+	case []any:
 		if len(aud) != 1 || aud[0] != expected {
 			return deny(ReasonAudience)
 		}

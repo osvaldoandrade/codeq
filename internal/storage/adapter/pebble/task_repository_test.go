@@ -138,7 +138,7 @@ func TestNackEventuallyDLQ(t *testing.T) {
 	// Each Claim and each Nack increment attempts. With maxAttempts=3 the
 	// sequence is: claim(1)→nack(2,<3)→delayed → claim(3)→nack(4,>=3)→DLQ.
 	_, _ = repo.Enqueue(ctx, cmd, `{"x":1}`, 5, "", 3, "", "", "", time.Time{}, "")
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		c, _, err := repo.Claim(ctx, "w", []domain.Command{cmd}, 60, 50, 3, "")
 		if err != nil {
 			t.Fatalf("claim %d: %v", i, err)
@@ -231,7 +231,7 @@ func TestDelayedCounterRecovery(t *testing.T) {
 	}
 	repo1 := NewTaskRepository(db1, time.UTC, "fixed", 1, 5)
 	cmd := domain.CmdGenerateMaster
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if _, err := repo1.Enqueue(ctx, cmd, `{"x":1}`, 5, "", 3, "", "", "", time.Now().Add(time.Hour), ""); err != nil {
 			t.Fatalf("seed enqueue %d: %v", i, err)
 		}

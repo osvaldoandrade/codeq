@@ -3,7 +3,6 @@ package memory
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 	"time"
 
@@ -183,11 +182,11 @@ func (s *taskStorage) UpdateLease(ctx context.Context, taskID string, workerID s
 
 	l, exists := s.plugin.leases[taskID]
 	if !exists {
-		return fmt.Errorf("lease not found")
+		return errors.New("lease not found")
 	}
 
 	if l.workerID != workerID {
-		return fmt.Errorf("lease owned by different worker")
+		return errors.New("lease owned by different worker")
 	}
 
 	l.expiresAt = time.Now().Add(time.Duration(extendSeconds) * time.Second)
@@ -204,7 +203,7 @@ func (s *taskStorage) AbandonLease(ctx context.Context, taskID string, workerID 
 	}
 
 	if l.workerID != workerID {
-		return fmt.Errorf("lease owned by different worker")
+		return errors.New("lease owned by different worker")
 	}
 
 	delete(s.plugin.leases, taskID)
@@ -415,7 +414,7 @@ func (s *subscriptionStorage) GetByWorker(ctx context.Context, workerID string) 
 	// This is a simplified implementation for the in-memory plugin
 	// In a real system, subscriptions would track which worker created them
 	// For now, return all subscriptions (acceptable for testing scenarios)
-	var result []*domain.Subscription
+	result := make([]*domain.Subscription, 0, len(s.plugin.subscriptions))
 	for _, sub := range s.plugin.subscriptions {
 		subCopy := *sub
 		result = append(result, &subCopy)

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -100,7 +101,7 @@ func TestRaft_MultiShard_1Node(t *testing.T) {
 	// settling shard until every group has a leader. This matches the
 	// expected client behavior.
 	ids := make([]string, 0, 40)
-	for i := 0; i < 40; i++ {
+	for i := range 40 {
 		body := fmt.Sprintf(`{"command":"GENERATE_MASTER","payload":{"i":%d},"priority":5}`, i)
 		id, err := createTaskWithRetry(t, srv.URL, body, 3*time.Second)
 		if err != nil {
@@ -247,22 +248,21 @@ func pickContiguousFreePorts(t *testing.T, n int) int {
 	t.Helper()
 	const startRange = 25000
 	const endRange = 30000
-	for attempt := 0; attempt < 32; attempt++ {
+	for range 32 {
 		l, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatalf("seed listener: %v", err)
 		}
 		_, portStr, _ := net.SplitHostPort(l.Addr().String())
 		_ = l.Close()
-		var base int
-		fmt.Sscanf(portStr, "%d", &base)
+		base, _ := strconv.Atoi(portStr)
 		if base < startRange || base > endRange-n {
 			// Re-roll into the high range
 			base = startRange + (base % (endRange - startRange))
 		}
 		listeners := make([]net.Listener, 0, n)
 		ok := true
-		for i := 0; i < n; i++ {
+		for i := range n {
 			ll, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", base+i))
 			if err != nil {
 				ok = false

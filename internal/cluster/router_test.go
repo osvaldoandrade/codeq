@@ -89,9 +89,9 @@ func TestRouterEnqueueBiasesLocal(t *testing.T) {
 	defer pool.Close()
 
 	// Force the pool to use "passthrough://<addr>" form so the context dialer is invoked.
-	for i := range ring.Ring.nodes {
+	for i := range ring.nodes {
 		ring.Ring.nodes[i].GRPCAddr = "passthrough:///" + ring.Ring.nodes[i].GRPCAddr
-		ring.Ring.byID[ring.Ring.nodes[i].ID] = ring.Ring.nodes[i]
+		ring.byID[ring.Ring.nodes[i].ID] = ring.nodes[i]
 	}
 
 	router := NewTaskRouter(a.repo, ring, pool)
@@ -134,14 +134,14 @@ func TestRouterEnqueueForwardsCrossNodeID(t *testing.T) {
 	ring := mustLocalRing(mustRing([]Node{a.node, b.node}), "node-a")
 	pool := poolWithBufnet([]*testNode{a, b})
 	defer pool.Close()
-	for i := range ring.Ring.nodes {
+	for i := range ring.nodes {
 		ring.Ring.nodes[i].GRPCAddr = "passthrough:///" + ring.Ring.nodes[i].GRPCAddr
-		ring.Ring.byID[ring.Ring.nodes[i].ID] = ring.Ring.nodes[i]
+		ring.byID[ring.Ring.nodes[i].ID] = ring.nodes[i]
 	}
 
 	// Find an id whose owner is node-b by sampling.
 	var crossNodeID string
-	for i := 0; i < 1000; i++ {
+	for i := range 1000 {
 		id := fmt.Sprintf("cross-%d", i)
 		if ring.Owner(id).ID == "node-b" {
 			crossNodeID = id
@@ -173,9 +173,9 @@ func TestRouterClaimScatterGather(t *testing.T) {
 	ring := mustLocalRing(mustRing([]Node{a.node, b.node}), "node-a")
 	pool := poolWithBufnet([]*testNode{a, b})
 	defer pool.Close()
-	for i := range ring.Ring.nodes {
+	for i := range ring.nodes {
 		ring.Ring.nodes[i].GRPCAddr = "passthrough:///" + ring.Ring.nodes[i].GRPCAddr
-		ring.Ring.byID[ring.Ring.nodes[i].ID] = ring.Ring.nodes[i]
+		ring.byID[ring.Ring.nodes[i].ID] = ring.nodes[i]
 	}
 
 	router := NewTaskRouter(a.repo, ring, pool)

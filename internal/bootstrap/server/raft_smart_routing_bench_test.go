@@ -204,7 +204,7 @@ func smartSubmit(t *testing.T, nodes []*smartNode, n int, timeout time.Duration)
 	client := newSmartClient(3 * time.Second)
 	var counter atomic.Int64
 	out := make([]string, 0, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		node := nodes[int(counter.Add(1))%len(nodes)]
 		body := fmt.Sprintf(`{"command":"GENERATE_MASTER","payload":{"probe":%d},"priority":5}`, i)
 		id := smartPost(t, client, node.server.URL+"/v1/codeq/tasks", body, timeout)
@@ -221,7 +221,7 @@ func smartSubmit(t *testing.T, nodes []*smartNode, n int, timeout time.Duration)
 func runSmartCycle(ctx context.Context, nodes []*smartNode, concurrency int, ops *atomic.Int64) {
 	var wg sync.WaitGroup
 	var counter atomic.Int64
-	for g := 0; g < concurrency; g++ {
+	for g := range concurrency {
 		wg.Add(1)
 		go func(id int) {
 			defer wg.Done()
@@ -269,6 +269,7 @@ func newSmartClient(timeout time.Duration) *http.Client {
 }
 
 func smartPost(t *testing.T, client *http.Client, url, body string, timeout time.Duration) string {
+	t.Helper()
 	deadline := time.Now()
 	if timeout > 0 {
 		deadline = deadline.Add(timeout)

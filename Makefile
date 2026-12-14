@@ -71,9 +71,18 @@ fmt: tools-lint ## Format code (gofumpt + gci + goimports); generated files are 
 vet: ## Run go vet, including the tagged performance scenarios.
 	$(GO) vet -tags=$(BENCH_TAG) $(PKGS)
 
-.PHONY: lint lint-audit
-lint: tools-lint ## Reject lint findings introduced after BASE_REV.
+# Linters with no finding anywhere in the repository. They are enforced on
+# every line, not only on new ones, so a clean category cannot regress. Add a
+# linter here in the PR that takes its count to zero.
+ZERO_LINTERS := bodyclose,copyloopvar,depguard,errcheck,errorlint,exhaustive,gocritic,govet,ineffassign,intrange,misspell,nakedret,nilerr,nolintlint,perfsprint,prealloc,sloglint,staticcheck,thelper,unconvert,unparam,unused,usestdlibvars,usetesting,whitespace
+
+.PHONY: lint lint-zero lint-audit
+lint: tools-lint lint-zero ## Reject new lint findings, and any finding of a clean linter.
 	@golangci-lint run --timeout=5m --new-from-rev=$(BASE_REV) $(PKGS)
+
+lint-zero: tools-lint ## Reject any finding of the linters that are clean repository-wide.
+	@golangci-lint run --timeout=5m --enable-only $(ZERO_LINTERS) $(PKGS)
+	@golangci-lint fmt --diff $(PKGS) | (! grep -q .) || (echo "run 'make fmt'" && exit 1)
 
 lint-audit: tools-lint ## Report the complete pre-existing lint inventory.
 	@golangci-lint run --timeout=5m --issues-exit-code=0 $(PKGS)

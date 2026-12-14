@@ -54,7 +54,7 @@ func (h *batchSubmitResultController) Handle(c *gin.Context) {
 	// Convert to service batch items
 	items := make([]domain.BatchSubmitItem, len(req.Results))
 	for i, item := range req.Results {
-		item.SubmitResultRequest.WorkerID = claims.Subject
+		item.WorkerID = claims.Subject
 		items[i] = domain.BatchSubmitItem{
 			TaskID:              item.TaskID,
 			SubmitResultRequest: item.SubmitResultRequest,

@@ -43,7 +43,7 @@ func ResolveTenantID(claims *auth.Claims) (string, error) {
 	return validateFallbackSubject(claims.Subject)
 }
 
-func resolveAliases(raw map[string]interface{}) (string, bool, error) {
+func resolveAliases(raw map[string]any) (string, bool, error) {
 	selected := ""
 	for _, name := range tenantClaimNames {
 		value, present := raw[name]
