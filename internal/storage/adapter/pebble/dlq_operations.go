@@ -10,6 +10,7 @@ import (
 	"github.com/bytedance/sonic"
 	pebbledb "github.com/cockroachdb/pebble"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -167,7 +168,7 @@ func (r *TaskRepository) stageRequeue(b *pebbledb.Batch, task *domain.Task, dlqK
 	return seq, errors.Join(
 		b.Delete(dlqKey, nil),
 		b.Delete(KeyResult(task.ID), nil),
-		b.Set(KeyPending(task.Command, task.TenantID, normalizePriority(task.Priority), seq, task.ID), nil, nil),
+		b.Set(KeyPending(task.Command, task.TenantID, coretask.NormalizePriority(task.Priority), seq, task.ID), nil, nil),
 		b.Set(KeyTask(task.ID), body, nil),
 	)
 }
@@ -175,7 +176,7 @@ func (r *TaskRepository) stageRequeue(b *pebbledb.Batch, task *domain.Task, dlqK
 // publishRequeued makes a committed requeue claimable. The caller must have
 // released the task first: a hint for an in-flight task is not sent.
 func (r *TaskRepository) publishRequeued(task *domain.Task, seq uint64) {
-	r.publishPending(task.Command, task.TenantID, normalizePriority(task.Priority), seq, task.ID)
+	r.publishPending(task.Command, task.TenantID, coretask.NormalizePriority(task.Priority), seq, task.ID)
 	metrics.QueueDepth.WithLabelValues(string(task.Command), "ready").Inc()
 }
 
@@ -406,7 +407,7 @@ func (r *TaskRepository) deleteReserved(ctx context.Context, taskID string) (*re
 // sequence is not in the body, so it is found in the task's own priority
 // bucket.
 func (r *TaskRepository) deleteReady(b *pebbledb.Batch, task *domain.Task) (*readyEntry, error) {
-	prio := normalizePriority(task.Priority)
+	prio := coretask.NormalizePriority(task.Priority)
 	lower, upper := PrefixPendingPrio(task.Command, task.TenantID, prio)
 	key, err := r.findIndexEntry(lower, upper, task.ID)
 	if err != nil {

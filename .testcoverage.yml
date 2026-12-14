@@ -33,7 +33,7 @@ override:
     threshold: 95
   - path: ^internal/server/http/
     threshold: 90
-  - path: ^internal/(authclaims|authstatus|leaderforward|backoff|memlimit|ratelimit|shard|safeint)/
+  - path: ^internal/(authclaims|authstatus|leaderforward|backoff|memlimit|ratelimit|safeint)/
     threshold: 88
   - path: ^internal/tracing/
     threshold: 85

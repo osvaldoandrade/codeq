@@ -12,6 +12,7 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 	"github.com/google/uuid"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/metrics"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -112,7 +113,7 @@ func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domai
 		ID:          id,
 		Command:     cmd,
 		Payload:     payload,
-		Priority:    normalizePriority(priority),
+		Priority:    coretask.NormalizePriority(priority),
 		Webhook:     webhook,
 		MaxAttempts: maxAttempts,
 		Status:      domain.StatusPending,
@@ -126,7 +127,7 @@ func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domai
 		return nil, false, err
 	}
 	delayed := !visibleAt.IsZero() && visibleAt.After(now)
-	task.LastKnownLocation = enqueueLocation(delayed)
+	task.LastKnownLocation = coretask.EnqueueLocation(delayed)
 
 	pendingSeq, err := r.commitEnqueue(task, visibleAt, delayed, idempotencyKey, dedupeKey)
 	if err != nil {
@@ -134,13 +135,6 @@ func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domai
 	}
 	r.announceEnqueue(task, delayed, pendingSeq)
 	return task, !delayed, nil
-}
-
-func enqueueLocation(delayed bool) domain.TaskLocation {
-	if delayed {
-		return domain.LocationDelayed
-	}
-	return domain.LocationPending
 }
 
 // announceEnqueue runs after the enqueue batch commits. It publishes the ID
@@ -166,7 +160,7 @@ func (r *TaskRepository) announceEnqueue(task *domain.Task, delayed bool, pendin
 func (r *TaskRepository) precheckCreate(ctx context.Context, cmd domain.Command, payload, tenantID, idempotencyKey, deduplicationKey string, dedupeKey []byte) (*domain.Task, bool, error) {
 	if idempotencyKey != "" {
 		if replay, found, err := r.replayIdempotencyKey(ctx, idempotencyKey, tenantID); found || err != nil {
-			if err == nil && absoluteReplayChanged(replay, cmd, payload) {
+			if err == nil && coretask.AbsoluteReplayChanged(replay, cmd, payload) {
 				return nil, false, domain.ErrTaskIDConflict
 			}
 			return replay, found, err
@@ -189,14 +183,10 @@ func (r *TaskRepository) confirmWaitingReplay(ctx context.Context, existing *dom
 	if existing == nil || existing.ExpiresAt == nil {
 		return existing, nil
 	}
-	if absoluteReplayChanged(existing, cmd, payload) {
+	if coretask.AbsoluteReplayChanged(existing, cmd, payload) {
 		return nil, domain.ErrTaskIDConflict
 	}
 	return r.confirmAbsoluteReplay(ctx, existing)
-}
-
-func absoluteReplayChanged(task *domain.Task, cmd domain.Command, payload string) bool {
-	return task != nil && task.ExpiresAt != nil && (task.Command != cmd || task.Payload != payload)
 }
 
 // replayIdempotencyKey looks up the task an idempotency key maps to. If it
