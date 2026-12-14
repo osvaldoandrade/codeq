@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -212,16 +213,11 @@ func TestRunnerStartStopsWithContext(t *testing.T) {
 	r.interval = 5 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	r.Start(ctx)
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	wait.Until(t, 2*time.Second, "the runner to fire once", func() bool {
 		creator.mu.Lock()
-		n := len(creator.calls)
-		creator.mu.Unlock()
-		if n > 0 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		defer creator.mu.Unlock()
+		return len(creator.calls) > 0
+	})
 	cancel()
 	creator.mu.Lock()
 	defer creator.mu.Unlock()

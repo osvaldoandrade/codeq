@@ -8,7 +8,7 @@ Profile hot paths efficiently using Go's built-in pprof tool integrated with the
 ### 1. CPU Profiling
 ```bash
 # Add to your benchmark test or run server with CPU profile
-go test -bench=. -benchcpu -cpuprofile=cpu.prof ./internal/bench
+go test -tags=bench -bench=. -benchcpu -cpuprofile=cpu.prof ./internal/bench
 go tool pprof cpu.prof
 
 # Interactive commands in pprof:
@@ -20,7 +20,7 @@ go tool pprof cpu.prof
 ### 2. Memory Profiling
 ```bash
 # Memory allocations and heap usage
-go test -bench=. -benchmem -memprofile=mem.prof ./internal/bench
+go test -tags=bench -bench=. -benchmem -memprofile=mem.prof ./internal/bench
 go tool pprof mem.prof
 
 # Interactive commands:
@@ -76,7 +76,7 @@ defer bufferPool.Put(buf)
 ### GC Pressure Monitoring
 ```bash
 # Run benchmark with GC stats
-GODEBUG=gctrace=1 go test -bench=. -benchmem ./internal/bench
+GODEBUG=gctrace=1 go test -tags=bench -bench=. -benchmem ./internal/bench
 # Look for GC frequency and pause time
 ```
 

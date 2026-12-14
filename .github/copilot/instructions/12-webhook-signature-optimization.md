@@ -87,14 +87,14 @@ Improvement: 23% latency reduction, 33% allocation reduction
 ### Before Optimization
 ```bash
 # Baseline metrics
-go test -bench=BenchmarkWebhookSignature_FormatWithSprintf -benchmem ./internal/bench
+go test -tags=bench -bench=BenchmarkWebhookSignature_FormatWithSprintf -benchmem ./internal/bench
 # Expected: ~14,500 ns/op, 3 allocs/op
 ```
 
 ### After Optimization
 ```bash
 # Optimized metrics
-go test -bench=BenchmarkWebhookSignature_FormatWithStrconv -benchmem ./internal/bench
+go test -tags=bench -bench=BenchmarkWebhookSignature_FormatWithStrconv -benchmem ./internal/bench
 # Expected: ~11,200 ns/op, 2 allocs/op
 
 # Calculate improvement:

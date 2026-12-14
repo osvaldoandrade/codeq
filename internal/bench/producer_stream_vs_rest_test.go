@@ -1,3 +1,5 @@
+//go:build bench
+
 package bench
 
 import (
@@ -25,7 +27,7 @@ import (
 // Phase 3 throughput tests: same Pebble-backed Application, two
 // producer paths. Each runs for a fixed window and reports creates/s.
 //
-//	go test -run='^TestProducerThroughput' -count=1 -timeout=180s ./internal/bench/...
+//	go test -tags=bench -run='^TestProducerThroughput' -count=1 -timeout=180s ./internal/bench/...
 
 const (
 	phase3Concurrency = 32

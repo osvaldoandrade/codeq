@@ -6,6 +6,7 @@ import (
 )
 
 func TestAbsoluteExpiryPolicyValidationAndEquality(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	base := Policy{PriorityTiers: []int{0}, MaxAttempts: 100, DeadLetterTopicRef: "logs-dlq", RetentionSeconds: 3600, AbsoluteExpiry: true}
 	for _, tc := range []struct {

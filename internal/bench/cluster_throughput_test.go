@@ -1,3 +1,5 @@
+//go:build bench
+
 package bench
 
 import (
@@ -26,7 +28,7 @@ import (
 // Phase 3 producer stream simultaneously, and report aggregate
 // tasks-completed-per-second.
 //
-//	go test -run='^TestClusterThroughput' -count=1 -timeout=240s ./internal/bench/...
+//	go test -tags=bench -run='^TestClusterThroughput' -count=1 -timeout=240s ./internal/bench/...
 //
 // Each node:
 //   - has its own Pebble directory

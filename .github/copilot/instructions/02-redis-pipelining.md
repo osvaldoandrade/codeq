@@ -103,13 +103,13 @@ Options: &redis.Options{
 
 ### Baseline: Individual Commands
 ```bash
-go test -bench=BenchmarkTaskClaim -benchmem -benchtime=10s ./internal/bench
+go test -tags=bench -bench=BenchmarkTaskClaim -benchmem -benchtime=10s ./internal/bench
 # Record: ops/sec, ns/op, allocs/op
 ```
 
 ### After Pipelining
 ```bash
-go test -bench=BenchmarkTaskClaimPipelined -benchmem -benchtime=10s ./internal/bench
+go test -tags=bench -bench=BenchmarkTaskClaimPipelined -benchmem -benchtime=10s ./internal/bench
 # Compare: ops/sec should increase 3-5x, ns/op should decrease proportionally
 ```
 

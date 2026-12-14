@@ -75,7 +75,7 @@ func BenchmarkJsonUnmarshal(b *testing.B) {
     }
 }
 
-go test -bench=BenchmarkJson -benchmem -benchtime=10s ./internal/bench
+go test -tags=bench -bench=BenchmarkJson -benchmem -benchtime=10s ./internal/bench
 # Record: ns/op, allocs/op
 ```
 
@@ -89,7 +89,7 @@ func BenchmarkSonicUnmarshal(b *testing.B) {
     }
 }
 
-go test -bench=BenchmarkSonic -benchmem -benchtime=10s ./internal/bench
+go test -tags=bench -bench=BenchmarkSonic -benchmem -benchtime=10s ./internal/bench
 # Compare: Should see 2-3x improvement in ns/op, 40-50% fewer allocs
 ```
 
@@ -133,7 +133,7 @@ grep -r "type.*struct" pkg/ internal/ | grep -v " *}" | head -10
 ### Memory Profile Impact
 ```bash
 # Check memory usage after optimization
-GODEBUG=gctrace=1 go test -bench=. ./internal/bench
+GODEBUG=gctrace=1 go test -tags=bench -bench=. ./internal/bench
 # Look for: reduced GC frequency, faster GC pause times
 ```
 

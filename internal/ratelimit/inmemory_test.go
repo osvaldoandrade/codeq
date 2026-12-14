@@ -8,6 +8,7 @@ import (
 )
 
 func TestInMemoryLimiter_Disabled(t *testing.T) {
+	t.Parallel()
 	l := NewInMemoryLimiter()
 	defer l.Close()
 	dec, err := l.Allow(context.Background(), "producer", "subj", Bucket{})
@@ -20,6 +21,7 @@ func TestInMemoryLimiter_Disabled(t *testing.T) {
 }
 
 func TestInMemoryLimiter_BlocksAfterBurst(t *testing.T) {
+	t.Parallel()
 	l := NewInMemoryLimiter()
 	defer l.Close()
 	frozen := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -44,6 +46,7 @@ func TestInMemoryLimiter_BlocksAfterBurst(t *testing.T) {
 }
 
 func TestInMemoryLimiter_RefillsAfterWindow(t *testing.T) {
+	t.Parallel()
 	l := NewInMemoryLimiter()
 	defer l.Close()
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -68,6 +71,7 @@ func TestInMemoryLimiter_RefillsAfterWindow(t *testing.T) {
 }
 
 func TestInMemoryLimiter_IsolatesPerSubject(t *testing.T) {
+	t.Parallel()
 	l := NewInMemoryLimiter()
 	defer l.Close()
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -89,6 +93,7 @@ func TestInMemoryLimiter_IsolatesPerSubject(t *testing.T) {
 }
 
 func TestInMemoryLimiter_IsolatesPerScope(t *testing.T) {
+	t.Parallel()
 	l := NewInMemoryLimiter()
 	defer l.Close()
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -109,6 +114,7 @@ func TestInMemoryLimiter_IsolatesPerScope(t *testing.T) {
 }
 
 func TestInMemoryLimiter_CapacityChangeClamps(t *testing.T) {
+	t.Parallel()
 	l := NewInMemoryLimiter()
 	defer l.Close()
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -133,6 +139,7 @@ func TestInMemoryLimiter_CapacityChangeClamps(t *testing.T) {
 }
 
 func TestInMemoryLimiter_ConcurrentSameSubject(t *testing.T) {
+	t.Parallel()
 	l := NewInMemoryLimiter()
 	defer l.Close()
 
@@ -170,6 +177,7 @@ func TestInMemoryLimiter_ConcurrentSameSubject(t *testing.T) {
 }
 
 func TestInMemoryLimiter_JanitorReapsIdle(t *testing.T) {
+	t.Parallel()
 	l := NewInMemoryLimiter()
 	defer l.Close()
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

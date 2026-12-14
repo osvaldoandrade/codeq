@@ -4,7 +4,7 @@ run:
   timeout: 5m
   tests: true
   build-tags:
-    - integration
+    - bench
 
 linters:
   default: none
@@ -33,9 +33,11 @@ linters:
     - prealloc
     - revive
     - staticcheck
+    - thelper
     - unconvert
     - unparam
     - unused
+    - usetesting
     - whitespace
 
   settings:

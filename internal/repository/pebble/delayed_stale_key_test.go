@@ -7,6 +7,7 @@ import (
 
 	"github.com/bytedance/sonic"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -116,17 +117,10 @@ func TestMoveDueDelayedKeepsReclaimedTaskAfterDuplicateRequeue(t *testing.T) {
 	f.claim(t, "w2")
 
 	// Wait until the second key's one-second score is due.
-	deadline := time.Now().Add(3 * time.Second)
-	for {
+	wait.Until(t, 3*time.Second, "the second delayed key to become due", func() bool {
 		dl, du := PrefixDelayedUpTo(f.cmd, "", unixSeconds(time.Now()))
-		if f.count(t, dl, du) > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("second delayed key never became due")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return f.count(t, dl, du) > 0
+	})
 	f.move(t)
 
 	got := f.body(t)

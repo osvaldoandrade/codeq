@@ -6,6 +6,7 @@ import (
 )
 
 func TestComputeFixed(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		baseSeconds int
@@ -34,6 +35,7 @@ func TestComputeFixed(t *testing.T) {
 }
 
 func TestComputeLinear(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		baseSeconds int
@@ -61,6 +63,7 @@ func TestComputeLinear(t *testing.T) {
 }
 
 func TestComputeExponential(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		baseSeconds int
@@ -89,6 +92,7 @@ func TestComputeExponential(t *testing.T) {
 }
 
 func TestComputeExpEqualJitter(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		baseSeconds int
@@ -115,6 +119,7 @@ func TestComputeExpEqualJitter(t *testing.T) {
 }
 
 func TestComputeExpFullJitter(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		baseSeconds int
@@ -141,6 +146,7 @@ func TestComputeExpFullJitter(t *testing.T) {
 }
 
 func TestComputeDefaultPolicy(t *testing.T) {
+	t.Parallel()
 	// Default (unknown policy) should behave like exp_full_jitter
 	rng := rand.New(rand.NewSource(42))
 	got := Compute("unknown_policy", 5, 1000, 2, rng)
@@ -150,6 +156,7 @@ func TestComputeDefaultPolicy(t *testing.T) {
 }
 
 func TestComputeNilRng(t *testing.T) {
+	t.Parallel()
 	// Should use default rng when nil is passed
 	got := Compute("fixed", 5, 10, 0, nil)
 	if got != 5 {
@@ -158,6 +165,7 @@ func TestComputeNilRng(t *testing.T) {
 }
 
 func TestComputeJitterVariation(t *testing.T) {
+	t.Parallel()
 	// Test that jitter policies produce different values with different seeds
 	rng1 := rand.New(rand.NewSource(1))
 	rng2 := rand.New(rand.NewSource(2))
@@ -191,6 +199,7 @@ func TestComputeJitterVariation(t *testing.T) {
 }
 
 func TestMin(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		a, b int
 		want int
@@ -211,6 +220,7 @@ func TestMin(t *testing.T) {
 }
 
 func TestMax(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		a, b int
 		want int
@@ -231,6 +241,7 @@ func TestMax(t *testing.T) {
 }
 
 func TestComputeZeroMaxDelay(t *testing.T) {
+	t.Parallel()
 	// Edge case: when maxDelay calculation results in 0 or negative
 	rng := rand.New(rand.NewSource(42))
 

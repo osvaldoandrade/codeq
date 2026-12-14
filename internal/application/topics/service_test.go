@@ -36,6 +36,7 @@ func (s *fakeStore) Delete(_ context.Context, tenantID, topicName string) error 
 }
 
 func TestServiceUseCases(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 7, 20, 12, 0, 0, 0, time.UTC)
 	store := &fakeStore{created: true}
 	service := NewService(store, func() time.Time { return now })
@@ -72,6 +73,7 @@ func TestServiceUseCases(t *testing.T) {
 }
 
 func TestServicePropagatesStoreErrors(t *testing.T) {
+	t.Parallel()
 	want := errors.New("storage failed")
 	store := &fakeStore{err: want}
 	service := NewService(store, nil)
@@ -89,6 +91,7 @@ func TestServicePropagatesStoreErrors(t *testing.T) {
 }
 
 func TestUnavailableServiceFailsClosed(t *testing.T) {
+	t.Parallel()
 	service := NewUnavailableService("raft replication unavailable")
 	policy := queuetopic.Policy{PriorityTiers: []int{0}, MaxAttempts: 1, DeadLetterTopicRef: testDeadLetterTopic}
 
