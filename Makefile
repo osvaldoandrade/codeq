@@ -15,11 +15,12 @@ BUILD_TAGS     ?=
 BASE_REV       ?= origin/main
 
 GOLANGCI_LINT_VERSION    := v2.12.2
-GOFUMPT_VERSION          := v0.7.0
-GCI_VERSION              := v0.13.5
 GOVULNCHECK_VERSION      := v1.1.4
 GOSEC_VERSION            := v2.28.0
 GO_TEST_COVERAGE_VERSION := v2.11.4
+BUF_VERSION              := v1.76.0
+PROTOC_GEN_GO_VERSION    := v1.36.12
+PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
 
 TOOL_BIN := $(CURDIR)/$(BIN_DIR)/tools
 # Analyzers refuse code newer than the Go that built them, so the pinned
@@ -60,10 +61,8 @@ install: ## Install both binaries into $$GOBIN.
 ##@ Quality
 
 .PHONY: fmt
-fmt: tools-fmt ## Format code (gofumpt + gci + goimports).
-	@gofumpt -l -w .
-	@gci write --skip-generated -s standard -s default \
-		-s 'prefix(github.com/osvaldoandrade/codeq)' .
+fmt: tools-lint ## Format code (gofumpt + gci + goimports); generated files are left alone.
+	@golangci-lint fmt $(PKGS)
 
 .PHONY: vet
 vet: ## Run go vet.
@@ -112,6 +111,15 @@ cover-html: test ## Open the coverage report in a browser.
 bench: ## Run benchmarks.
 	$(GO) test -run=^$$ -bench=. -benchmem -timeout=30m $(PKGS)
 
+##@ Protobuf
+
+.PHONY: proto proto-check
+proto: tools-proto ## Regenerate the gRPC stubs from the .proto files.
+	@buf generate
+
+proto-check: proto ## Fail when the checked-in stubs differ from the .proto files.
+	@git diff --exit-code -- '*.pb.go'
+
 ##@ Security
 
 .PHONY: sec vuln gosec
@@ -132,16 +140,16 @@ ci: tidy-check vet lint test cover-check sec ## Full PR gate.
 ##@ Tooling
 
 .PHONY: tools
-tools: tools-fmt tools-lint tools-cover tools-sec ## Install all dev tools.
-
-.PHONY: tools-fmt
-tools-fmt: $(TOOL_BIN)/gofumpt $(TOOL_BIN)/gci
+tools: tools-lint tools-cover tools-sec tools-proto ## Install all dev tools.
 
 .PHONY: tools-lint
 tools-lint: $(TOOL_BIN)/golangci-lint
 
 .PHONY: tools-cover
 tools-cover: $(TOOL_BIN)/go-test-coverage
+
+.PHONY: tools-proto
+tools-proto: $(TOOL_BIN)/buf $(TOOL_BIN)/protoc-gen-go $(TOOL_BIN)/protoc-gen-go-grpc
 
 .PHONY: tools-sec
 tools-sec: $(TOOL_BIN)/govulncheck $(TOOL_BIN)/gosec
@@ -150,14 +158,6 @@ $(TOOL_BIN)/golangci-lint:
 	@mkdir -p $(TOOL_BIN)
 	$(TOOL_GO) install \
 		github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
-
-$(TOOL_BIN)/gofumpt:
-	@mkdir -p $(TOOL_BIN)
-	$(TOOL_GO) install mvdan.cc/gofumpt@$(GOFUMPT_VERSION)
-
-$(TOOL_BIN)/gci:
-	@mkdir -p $(TOOL_BIN)
-	$(TOOL_GO) install github.com/daixiang0/gci@$(GCI_VERSION)
 
 $(TOOL_BIN)/govulncheck:
 	@mkdir -p $(TOOL_BIN)
@@ -171,6 +171,19 @@ $(TOOL_BIN)/go-test-coverage:
 	@mkdir -p $(TOOL_BIN)
 	$(TOOL_GO) install \
 		github.com/vladopajic/go-test-coverage/v2@$(GO_TEST_COVERAGE_VERSION)
+
+$(TOOL_BIN)/buf:
+	@mkdir -p $(TOOL_BIN)
+	$(TOOL_GO) install github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
+
+$(TOOL_BIN)/protoc-gen-go:
+	@mkdir -p $(TOOL_BIN)
+	$(TOOL_GO) install google.golang.org/protobuf/cmd/protoc-gen-go@$(PROTOC_GEN_GO_VERSION)
+
+$(TOOL_BIN)/protoc-gen-go-grpc:
+	@mkdir -p $(TOOL_BIN)
+	$(TOOL_GO) install \
+		google.golang.org/grpc/cmd/protoc-gen-go-grpc@$(PROTOC_GEN_GO_GRPC_VERSION)
 
 ##@ Housekeeping
 
