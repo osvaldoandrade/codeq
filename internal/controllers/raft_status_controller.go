@@ -43,9 +43,9 @@ type raftGroupView struct {
 }
 
 type raftStatusResponse struct {
-	Enabled   bool             `json:"enabled"`
-	NumGroups int              `json:"numGroups"`
-	Groups    []raftGroupView  `json:"groups,omitempty"`
+	Enabled   bool            `json:"enabled"`
+	NumGroups int             `json:"numGroups"`
+	Groups    []raftGroupView `json:"groups,omitempty"`
 }
 
 // Handle answers GET /v1/codeq/raft/status. Returns 200 always — the

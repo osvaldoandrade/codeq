@@ -62,7 +62,7 @@ redisAddr: "localhost:6379"
   invalid indentation here
   more bad yaml
 `
-	if err := os.WriteFile(configPath, []byte(invalidYAML), 0644); err != nil {
+	if err := os.WriteFile(configPath, []byte(invalidYAML), 0o644); err != nil {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
@@ -86,7 +86,7 @@ identityServiceUrl: "http://identity:8080"
 logLevel: "info"
 env: "test"
 `
-	if err := os.WriteFile(configPath, []byte(validYAML), 0644); err != nil {
+	if err := os.WriteFile(configPath, []byte(validYAML), 0o644); err != nil {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
@@ -132,7 +132,7 @@ redisPassword: "file-password"
 identityServiceUrl: "http://file-identity:8080"
 logLevel: "info"
 `
-	if err := os.WriteFile(configPath, []byte(configYAML), 0644); err != nil {
+	if err := os.WriteFile(configPath, []byte(configYAML), 0o644); err != nil {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
@@ -204,7 +204,7 @@ sharding:
   tenantOverrides:
     "tenant-premium": "premium-shard"
 `
-	if err := os.WriteFile(configPath, []byte(configYAML), 0644); err != nil {
+	if err := os.WriteFile(configPath, []byte(configYAML), 0o644); err != nil {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 
@@ -275,7 +275,7 @@ sharding:
       db: 1
       poolSize: 30
 `
-	if err := os.WriteFile(configPath, []byte(configYAML), 0644); err != nil {
+	if err := os.WriteFile(configPath, []byte(configYAML), 0o644); err != nil {
 		t.Fatalf("Failed to write test file: %v", err)
 	}
 

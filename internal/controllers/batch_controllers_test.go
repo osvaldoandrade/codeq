@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
 	"github.com/osvaldoandrade/codeq/internal/services"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
-
-	"github.com/gin-gonic/gin"
 )
 
 // --- mock services ---
@@ -71,15 +71,18 @@ func (m *mockSchedulerService) Abandon(context.Context, string, string) error { 
 func (m *mockSchedulerService) NackTask(context.Context, string, string, int, string) (int, bool, error) {
 	return 0, false, nil
 }
+
 func (m *mockSchedulerService) GetTask(ctx context.Context, id string) (*domain.Task, error) {
 	if m.getTaskFunc != nil {
 		return m.getTaskFunc(ctx, id)
 	}
 	return nil, nil
 }
+
 func (m *mockSchedulerService) AdminQueues(context.Context) (map[string]any, error) {
 	return nil, nil
 }
+
 func (m *mockSchedulerService) QueueStats(context.Context, domain.Command, string) (*domain.QueueStats, error) {
 	return nil, nil
 }

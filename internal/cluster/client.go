@@ -15,7 +15,7 @@ import (
 // share connections via gRPC's built-in multiplexing — we don't create
 // a connection per RPC. Pool is goroutine-safe.
 type ClientPool struct {
-	mu   sync.Mutex
+	mu    sync.Mutex
 	dials map[string]*grpc.ClientConn // node ID → conn
 
 	// dialOpts allow tests/embedders to inject credentials, interceptors,
@@ -74,7 +74,6 @@ func (p *ClientPool) CallEach(ctx context.Context, nodes []Node, fn func(ctx con
 	var wg sync.WaitGroup
 	wg.Add(len(nodes))
 	for i, n := range nodes {
-		i, n := i, n
 		go func() {
 			defer wg.Done()
 			c, err := p.Client(n)

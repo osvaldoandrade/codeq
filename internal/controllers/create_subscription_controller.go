@@ -3,10 +3,10 @@ package controllers
 import (
 	"net/http"
 
+	"github.com/gin-gonic/gin"
+
 	"github.com/osvaldoandrade/codeq/internal/services"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
-
-	"github.com/gin-gonic/gin"
 )
 
 type createSubscriptionController struct{ svc services.SubscriptionService }

@@ -51,7 +51,7 @@ func New(scheduler services.SchedulerService, validator auth.Validator, logger *
 	}
 }
 
-// streamSession is the per-connection state. Sends are funnelled through
+// streamSession is the per-connection state. Sends are funneled through
 // a dedicated writer goroutine reading from sendCh, mirroring the worker
 // server (Phase 6 / M1) — profile showed sendMu mutex contention was the
 // single largest source of delay across all the stream sessions.
@@ -69,7 +69,7 @@ type streamSession struct {
 // sendChanBuffer caps how many CreateAcks queue ahead of the writer.
 // A producer pipelining N CreateTask events in flight will generate at
 // most N acks in close succession; 256 keeps the writer-side queue
-// shallow without forcing handlers to block on ctx-cancelled paths.
+// shallow without forcing handlers to block on ctx-canceled paths.
 const sendChanBuffer = 256
 
 func newStreamSession(ctx context.Context, stream producerpb.ProducerStream_StreamServer) *streamSession {
@@ -288,7 +288,7 @@ func (s *Server) handleCreateBatch(ctx context.Context, sess *streamSession, req
 	// (one goroutine per task) showed up under runtime.newstack in the
 	// profile: ~8 goroutine spawns per Recv, each one allocating its
 	// own stack and contending on the Pebble commit coalescer that
-	// already serialises commits. Doing the work inline lets a single
+	// already serializes commits. Doing the work inline lets a single
 	// goroutine accumulate all N CreateTask invocations and emit one
 	// CreateAckBatch — same wire shape, no fan-out overhead.
 	acks := make([]*producerpb.CreateAck, len(req.Tasks))

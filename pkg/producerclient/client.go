@@ -141,7 +141,7 @@ type Session struct {
 
 // sendChanBufferClient is sized to absorb N pipelined CreateTask events
 // from many goroutines. 256 keeps the writer's queue shallow while
-// avoiding ctx-cancelled errors during transient gRPC flush latency.
+// avoiding ctx-canceled errors during transient gRPC flush latency.
 const sendChanBufferClient = 256
 
 // ackResult is what slot goroutines receive from the reader.
@@ -152,7 +152,7 @@ type ackResult struct {
 
 // Connect opens the stream, completes the Hello handshake, and starts
 // the reader goroutine. The returned Session lives until the parent
-// context is cancelled or Close is called.
+// context is canceled or Close is called.
 func (c *Client) Connect(ctx context.Context) (*Session, error) {
 	// Use a derived context so we can cancel the stream on Close
 	// independently of the caller's parent.
@@ -296,7 +296,7 @@ func (s *Session) deliver(ack *producerpb.CreateAck) {
 	case ch <- res:
 	default:
 		// Buffered channel cap=1, should never be full unless caller
-		// already moved on (e.g. ctx cancelled) and channel was drained.
+		// already moved on (e.g. ctx canceled) and channel was drained.
 	}
 }
 
@@ -366,7 +366,7 @@ func (s *Session) Produce(ctx context.Context, req CreateRequest) (string, error
 // goroutine fan-out on the server (vs N event handlers), one
 // CreateAckBatch on the wire (vs N CreateAcks). The server still
 // processes each task in parallel internally so per-task latency is
-// not serialised.
+// not serialized.
 func (s *Session) ProduceBatch(ctx context.Context, reqs []CreateRequest) ([]BatchResult, error) {
 	if len(reqs) == 0 {
 		return nil, nil

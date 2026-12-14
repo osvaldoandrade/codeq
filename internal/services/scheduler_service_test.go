@@ -71,7 +71,6 @@ func TestCreateTaskSuccess(t *testing.T) {
 	ctx, svc := setupSchedulerTest(t)
 
 	task, err := svc.CreateTask(ctx, domain.CmdGenerateMaster, `{"key":"value"}`, 5, "https://example.com/webhook", 3, "", "", "", time.Time{}, 0, "")
-
 	if err != nil {
 		t.Fatalf("CreateTask failed: %v", err)
 	}
@@ -128,7 +127,6 @@ func TestCreateTaskDefaultMaxAttempts(t *testing.T) {
 	ctx, svc := setupSchedulerTest(t)
 
 	task, err := svc.CreateTask(ctx, domain.CmdGenerateMaster, `{"key":"value"}`, 5, "", 0, "", "", "", time.Time{}, 0, "")
-
 	if err != nil {
 		t.Fatalf("CreateTask failed: %v", err)
 	}
@@ -141,7 +139,6 @@ func TestCreateTaskWithDelay(t *testing.T) {
 	ctx, svc := setupSchedulerTest(t)
 
 	task, err := svc.CreateTask(ctx, domain.CmdGenerateMaster, `{"key":"value"}`, 5, "", 3, "", "", "", time.Time{}, 60, "")
-
 	if err != nil {
 		t.Fatalf("CreateTask failed: %v", err)
 	}
@@ -156,7 +153,6 @@ func TestCreateTaskWithRunAt(t *testing.T) {
 
 	runAt := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
 	task, err := svc.CreateTask(ctx, domain.CmdGenerateMaster, `{"key":"value"}`, 5, "", 3, "", "", "", runAt, 0, "")
-
 	if err != nil {
 		t.Fatalf("CreateTask failed: %v", err)
 	}
@@ -196,7 +192,6 @@ func TestClaimTaskSuccess(t *testing.T) {
 
 	// Claim the task
 	task, ok, err := svc.ClaimTask(ctx, "worker-1", []domain.Command{domain.CmdGenerateMaster}, 60, 0, "")
-
 	if err != nil {
 		t.Fatalf("ClaimTask failed: %v", err)
 	}
@@ -260,7 +255,6 @@ func TestClaimTaskDefaultCommands(t *testing.T) {
 
 	// Claim with empty commands (should default)
 	task, ok, err := svc.ClaimTask(ctx, "worker-1", []domain.Command{}, 60, 0, "")
-
 	if err != nil {
 		t.Fatalf("ClaimTask failed: %v", err)
 	}
@@ -351,7 +345,6 @@ func TestNackTaskSuccess(t *testing.T) {
 
 	// Nack
 	delay, dlq, err := svc.NackTask(ctx, task.ID, "worker-1", 0, "test error")
-
 	if err != nil {
 		t.Fatalf("NackTask failed: %v", err)
 	}
@@ -405,7 +398,6 @@ func TestNackTaskWithExplicitDelay(t *testing.T) {
 
 	// Nack with explicit delay
 	delay, _, err := svc.NackTask(ctx, task.ID, "worker-1", 30, "test error")
-
 	if err != nil {
 		t.Fatalf("NackTask failed: %v", err)
 	}
@@ -426,7 +418,6 @@ func TestNackTaskDelayExceedsMax(t *testing.T) {
 
 	// Nack with delay exceeding max (900 seconds)
 	delay, _, err := svc.NackTask(ctx, task.ID, "worker-1", 10000, "test error")
-
 	if err != nil {
 		t.Fatalf("NackTask failed: %v", err)
 	}
@@ -443,7 +434,6 @@ func TestGetTask(t *testing.T) {
 
 	// Get the task
 	task, err := svc.GetTask(ctx, created.ID)
-
 	if err != nil {
 		t.Fatalf("GetTask failed: %v", err)
 	}
@@ -456,7 +446,6 @@ func TestAdminQueues(t *testing.T) {
 	ctx, svc := setupSchedulerTest(t)
 
 	queues, err := svc.AdminQueues(ctx)
-
 	if err != nil {
 		t.Fatalf("AdminQueues failed: %v", err)
 	}
@@ -473,7 +462,6 @@ func TestQueueStats(t *testing.T) {
 
 	// Get stats
 	stats, err := svc.QueueStats(ctx, domain.CmdGenerateMaster, "")
-
 	if err != nil {
 		t.Fatalf("QueueStats failed: %v", err)
 	}
@@ -490,7 +478,6 @@ func TestCleanupExpired(t *testing.T) {
 
 	// Cleanup with future date
 	deleted, err := svc.CleanupExpired(ctx, 10, time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC))
-
 	if err != nil {
 		t.Fatalf("CleanupExpired failed: %v", err)
 	}
@@ -504,7 +491,6 @@ func TestCleanupExpiredDefaultLimit(t *testing.T) {
 
 	// Cleanup with zero limit (should use default 1000)
 	deleted, err := svc.CleanupExpired(ctx, 0, time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC))
-
 	if err != nil {
 		t.Fatalf("CleanupExpired failed: %v", err)
 	}
@@ -518,7 +504,6 @@ func TestCleanupExpiredZeroBefore(t *testing.T) {
 
 	// Cleanup with zero time (should use current time from now())
 	deleted, err := svc.CleanupExpired(ctx, 10, time.Time{})
-
 	if err != nil {
 		t.Fatalf("CleanupExpired failed: %v", err)
 	}

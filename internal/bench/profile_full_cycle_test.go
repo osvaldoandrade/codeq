@@ -176,7 +176,7 @@ func writeProfile(path, kind string) error {
 }
 
 // startProducerLoad launches `n` goroutines that pump creates through
-// the producer session until ctx is cancelled. Returns the counter that
+// the producer session until ctx is canceled. Returns the counter that
 // tracks accepted creates. PHASE6_PROD_BATCH env > 1 switches each
 // goroutine to ProduceBatch with that batch size — the Phase 6 / Q3
 // producer-side batch path.
@@ -229,7 +229,7 @@ func startProducerLoad(t *testing.T, sess *producerclient.Session, ctx context.C
 }
 
 // startWorkerLoad runs workerclient.Run with a counting handler until
-// ctx is cancelled. Returns the counter for completed tasks. The
+// ctx is canceled. Returns the counter for completed tasks. The
 // `concurrency` argument is ignored — workerclient.Config.Concurrency
 // owns the slot count for the session.
 func startWorkerLoad(t *testing.T, cli *workerclient.Client, ctx context.Context, _ int) *atomic.Int64 {

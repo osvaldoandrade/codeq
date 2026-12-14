@@ -20,13 +20,15 @@ import (
 // /tmp/codeq-raft-profiles/.
 //
 // Run with:
-//   go test -v -run='^TestRaftProfile_4Shard$' -count=1 -timeout=180s ./pkg/app
+//
+//	go test -v -run='^TestRaftProfile_4Shard$' -count=1 -timeout=180s ./pkg/app
 //
 // Then:
-//   go tool pprof -top -cum /tmp/codeq-raft-profiles/cpu.pb.gz
-//   go tool pprof -top -cum /tmp/codeq-raft-profiles/mutex.pb.gz
-//   go tool pprof -top -cum /tmp/codeq-raft-profiles/block.pb.gz
-//   go tool pprof -alloc_space -top -cum /tmp/codeq-raft-profiles/alloc.pb.gz
+//
+//	go tool pprof -top -cum /tmp/codeq-raft-profiles/cpu.pb.gz
+//	go tool pprof -top -cum /tmp/codeq-raft-profiles/mutex.pb.gz
+//	go tool pprof -top -cum /tmp/codeq-raft-profiles/block.pb.gz
+//	go tool pprof -alloc_space -top -cum /tmp/codeq-raft-profiles/alloc.pb.gz
 //
 // Skipped under -short.
 func TestRaftProfile_4Shard(t *testing.T) {

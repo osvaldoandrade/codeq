@@ -5,11 +5,11 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/gin-gonic/gin"
+
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
-
-	"github.com/gin-gonic/gin"
 )
 
 // AnyAuthMiddleware creates middleware that accepts either worker or producer tokens

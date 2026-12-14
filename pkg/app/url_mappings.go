@@ -1,15 +1,15 @@
 package app
 
 import (
+	"github.com/gin-gonic/gin"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
 	"github.com/osvaldoandrade/codeq/internal/controllers"
 	"github.com/osvaldoandrade/codeq/internal/middleware"
 	scheduleshttp "github.com/osvaldoandrade/codeq/internal/server/http/schedules"
 	topicshttp "github.com/osvaldoandrade/codeq/internal/server/http/topics"
-
-	"github.com/gin-gonic/gin"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 func SetupMappings(app *Application) {

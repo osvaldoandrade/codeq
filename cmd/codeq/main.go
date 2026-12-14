@@ -1667,16 +1667,6 @@ func producerAuthToken(producer, worker string) string {
 	return ""
 }
 
-func workerAuthToken(worker, producer string) string {
-	if strings.TrimSpace(worker) != "" {
-		return worker
-	}
-	if strings.TrimSpace(producer) != "" {
-		return producer
-	}
-	return ""
-}
-
 func splitEvents(s string) []string {
 	var out []string
 	for _, e := range strings.Split(s, ",") {
@@ -1933,46 +1923,6 @@ func extractToken(body []byte, path string) (string, error) {
 		return s, nil
 	}
 	return "", fmt.Errorf("token not found at path")
-}
-
-func iamLogin(baseURL, apiKey, email, password string) (string, error) {
-	u := strings.TrimRight(baseURL, "/") + "/signInWithPassword?key=" + url.QueryEscape(apiKey)
-	body := map[string]string{"email": email, "password": password}
-	b, _ := json.Marshal(body)
-	req, err := http.NewRequest(http.MethodPost, u, bytes.NewReader(b))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		out, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("login failed (%d): %s", resp.StatusCode, string(out))
-	}
-	var out struct {
-		IDToken string `json:"idToken"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return "", err
-	}
-	if out.IDToken == "" {
-		return "", errors.New("login returned empty token")
-	}
-	return out.IDToken, nil
-}
-
-func iamLoginURL(loginURL, email, password string) (string, error) {
-	return iamLoginGeneric(loginConfig{
-		URLTemplate:  loginURL,
-		Method:       "POST",
-		ContentType:  "application/json",
-		TokenPath:    "idToken",
-		BodyTemplate: `{"email":"{{email}}","password":"{{password}}"}`,
-	}, "", "", email, password)
 }
 
 func promptSecret(label string) (string, error) {
