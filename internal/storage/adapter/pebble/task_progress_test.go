@@ -96,7 +96,7 @@ func TestShardedProgressRoutesToOwningShard(t *testing.T) {
 	for i := range shards {
 		shards[i] = NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
 	}
-	sharded := NewShardedTaskRepository(shards)
+	sharded := mustShardedTasks(shards)
 	for i := range 8 {
 		task := claimForProgress(t, sharded, progressWorker)
 		value := json.RawMessage(fmt.Sprintf(`{"step":%d}`, i))

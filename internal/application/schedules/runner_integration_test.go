@@ -8,16 +8,15 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
-	pebblerepo "github.com/osvaldoandrade/codeq/internal/repository/pebble"
 	"github.com/osvaldoandrade/codeq/internal/services"
-	schedulestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
+	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // flakyAdvance fails the first Advance, as a crash or a lost leadership
 // between creating a slot's task and recording the slot would.
 type flakyAdvance struct {
-	*schedulestore.ScheduleStore
+	*pebblestore.ScheduleStore
 	once sync.Once
 }
 
@@ -36,14 +35,17 @@ func (f *flakyAdvance) Advance(ctx context.Context, id string, version int64, fi
 // holds exactly one task for the slot.
 func TestRunnerOneTaskPerSlotWithRealStorage(t *testing.T) {
 	ctx := context.Background()
-	db, err := pebblerepo.Open(pebblerepo.Options{Path: t.TempDir()})
+	db, err := pebblestore.Open(pebblestore.Options{Path: t.TempDir()})
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	repo := pebblerepo.NewTaskRepository(db, time.UTC, "fixed", 1, 5)
+	repo, err := pebblestore.OpenTaskRepository(db, time.UTC, "fixed", 1, 5)
+	if err != nil {
+		t.Fatalf("open task repository: %v", err)
+	}
 	scheduler := services.NewSchedulerService(repo, nil, nil, time.UTC, time.Now, 60, 50, 5, "fixed", 1, 5)
-	store := &flakyAdvance{ScheduleStore: schedulestore.NewScheduleStore(db)}
+	store := &flakyAdvance{ScheduleStore: pebblestore.NewScheduleStore(db)}
 
 	clk := &clock{t: runnerStart}
 	desired, err := schedule.New("tenant-a", "sync", schedule.Spec{Cron: "* * * * *", Command: "SYNC", Payload: []byte(`{"full":true}`)}, ParseCron, clk.now())

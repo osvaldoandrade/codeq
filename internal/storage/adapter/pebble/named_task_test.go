@@ -74,7 +74,7 @@ func TestShardedNamedTaskLifecycle(t *testing.T) {
 	for i := range shards {
 		shards[i] = NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
 	}
-	sharded := NewShardedTaskRepository(shards)
+	sharded := mustShardedTasks(shards)
 	assertNamedTaskLifecycle(t, sharded)
 
 	// Every named task lives on the shard its ID hashes to; cover all shards.

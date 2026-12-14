@@ -147,6 +147,8 @@ linters:
           - nilerr
           - revive
           - unparam
+      - path: internal/storage/adapter/pebble/task_(claim|delayed|enqueue|introspection|lease|recovery|repository)\.go
+        linters: *moved-code-debt
       # Generated protobuf code is exempt.
       - path: \.pb\.go$
         linters:

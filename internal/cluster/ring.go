@@ -12,6 +12,8 @@ package cluster
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"sort"
 )
 
@@ -37,11 +39,10 @@ type Ring struct {
 	vnodes int
 }
 
-// NewRing builds a ring from the given nodes. Panics if nodes is empty
-// (caller's responsibility to validate first).
-func NewRing(nodes []Node) *Ring {
+// NewRing builds a ring from the given nodes. It needs at least one node.
+func NewRing(nodes []Node) (*Ring, error) {
 	if len(nodes) == 0 {
-		panic("cluster.NewRing: nodes must not be empty")
+		return nil, errors.New("cluster ring: nodes must not be empty")
 	}
 	// 256 virtual replicas per real node keeps the standard deviation of
 	// share under ~5% for N in [3, 16] (verified empirically by the
@@ -67,7 +68,7 @@ func NewRing(nodes []Node) *Ring {
 		}
 	}
 	sort.Slice(r.vhashes, func(i, j int) bool { return r.vhashes[i] < r.vhashes[j] })
-	return r
+	return r, nil
 }
 
 // Owner returns the node that owns the given key (typically a task ID).
@@ -155,11 +156,11 @@ type LocalRing struct {
 
 // NewLocalRing wraps a Ring with the local node identity. selfID must
 // match one of the nodes in the ring.
-func NewLocalRing(ring *Ring, selfID string) *LocalRing {
+func NewLocalRing(ring *Ring, selfID string) (*LocalRing, error) {
 	if _, ok := ring.Node(selfID); !ok {
-		panic("cluster.NewLocalRing: selfID " + selfID + " not present in ring")
+		return nil, fmt.Errorf("cluster ring: self id %q is not one of the ring's nodes", selfID)
 	}
-	return &LocalRing{Ring: ring, selfID: selfID}
+	return &LocalRing{Ring: ring, selfID: selfID}, nil
 }
 
 // SelfID returns the local node's ID.

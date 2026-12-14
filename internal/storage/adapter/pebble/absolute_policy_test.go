@@ -8,12 +8,11 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
-	pebblerepo "github.com/osvaldoandrade/codeq/internal/repository/pebble"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 func TestAbsolutePolicyMonotonicFloor(t *testing.T) {
-	db, err := pebblerepo.Open(pebblerepo.Options{Path: t.TempDir(), FsyncOnCommit: true})
+	db, err := Open(Options{Path: t.TempDir(), FsyncOnCommit: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,9 +54,9 @@ func TestAbsolutePolicyMonotonicFloor(t *testing.T) {
 }
 
 func TestAbsolutePolicyCustodyIncludesOtherShardsAndEventuallyRetires(t *testing.T) {
-	dbs := make([]*pebblerepo.DB, 2)
+	dbs := make([]*DB, 2)
 	for i := range dbs {
-		db, err := pebblerepo.Open(pebblerepo.Options{Path: t.TempDir(), FsyncOnCommit: true})
+		db, err := Open(Options{Path: t.TempDir(), FsyncOnCommit: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -79,7 +78,7 @@ func TestAbsolutePolicyCustodyIncludesOtherShardsAndEventuallyRetires(t *testing
 	if _, _, _, err = store.Upsert(context.Background(), desired); err != nil {
 		t.Fatal(err)
 	}
-	repo := pebblerepo.NewTaskRepository(dbs[1], time.UTC, "fixed", 1, 5)
+	repo := NewTaskRepository(dbs[1], time.UTC, "fixed", 1, 5)
 	deadline := time.Now().Add(time.Hour)
 	task, err := repo.Enqueue(domain.WithTaskExpiry(context.Background(), deadline), "events", `{"private":"body"}`, 0, "", 3, "", "", "logs-other-shard", time.Time{}, "acme")
 	if err != nil {

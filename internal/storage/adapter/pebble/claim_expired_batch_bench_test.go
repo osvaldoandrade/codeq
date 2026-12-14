@@ -52,7 +52,7 @@ func seedExpiredHeads(tb testing.TB, repo *TaskRepository, clock *atomic.Int64, 
 // writes one claim submits (v0.5.12: 201, one per expired head plus the
 // lease; v0.5.13: 2).
 //
-// Run: go test -run '^$' -bench BenchmarkClaimBehindExpiredHeads -benchtime 10x ./internal/repository/pebble/
+// Run: go test -run '^$' -bench BenchmarkClaimBehindExpiredHeads -benchtime 10x ./internal/storage/adapter/pebble/
 func BenchmarkClaimBehindExpiredHeads(b *testing.B) {
 	const expired = 200
 	for _, mode := range []struct {

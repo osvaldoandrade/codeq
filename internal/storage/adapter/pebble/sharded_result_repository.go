@@ -3,6 +3,7 @@ package pebble
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"strings"
@@ -27,11 +28,13 @@ type ShardedResultRepository struct {
 	shards []*ResultRepository
 }
 
-func NewShardedResultRepository(shards []*ResultRepository) *ShardedResultRepository {
+// NewShardedResultRepository builds the wrapper over per-shard repositories.
+// It needs at least one shard.
+func NewShardedResultRepository(shards []*ResultRepository) (*ShardedResultRepository, error) {
 	if len(shards) == 0 {
-		panic("pebble: ShardedResultRepository requires at least one shard")
+		return nil, errors.New("pebble: ShardedResultRepository requires at least one shard")
 	}
-	return &ShardedResultRepository{shards: shards}
+	return &ShardedResultRepository{shards: shards}, nil
 }
 
 func (s *ShardedResultRepository) shardOf(key string) int {

@@ -206,7 +206,7 @@ func TestShardedListWalksEveryShard(t *testing.T) {
 	for i := range shards {
 		shards[i] = NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
 	}
-	repo := NewShardedTaskRepository(shards)
+	repo := mustShardedTasks(shards)
 	want := map[string]bool{}
 	for range 25 {
 		want[mustEnqueue(t, repo, 5, time.Time{}, listTenant).ID] = true

@@ -61,7 +61,7 @@ once a majority quorum acks, the FSM applies it to Pebble — `SetRepr` then
 
 When `sharding.numShards > 1`, the repository routes each task to shard
 `FNV-1a-64(taskID) % N`
-(`internal/repository/pebble/sharded_task_repository.go:58-64`). Each shard
+(`internal/storage/adapter/pebble/sharded_task_repository.go:58-64`). Each shard
 owns its own Pebble DB, its own WAL, and its own group-commit coalescer. This
 buys write parallelism on multi-core hardware without crossing the network.
 
@@ -72,7 +72,7 @@ fsync/apply:
 
 - The Pebble coalescer merges up to **64** in-flight batches per commit
   (`maxMergeBatch`, `commitChanBuf = 1024`,
-  `internal/repository/pebble/db.go:117-128`).
+  `internal/storage/adapter/pebble/db.go:117-128`).
 - The Raft apply loop is the single owner of `raft.Apply`; it drains up to
   **128** queued batches, merges them with `SetRepr`, and replays them in one
   `raft.Apply` call (`raftMergeBatch`, `internal/raft/db.go:142-154` and
@@ -365,7 +365,8 @@ internal/             unexported packages
   middleware/         auth, tracing, rate-limit, tenant extraction
   producer/           producer gRPC stream server (:9092)
   raft/               replicated log, FSM, mux transport (:7000)
-  repository/         Pebble persistence + sharded repository
+  repository/         storage contracts consumed by the services
+  storage/adapter/pebble/  Pebble persistence: tasks, results, subscriptions, topics, schedules
   services/           scheduler, results, callbacks, subscriptions
   worker/             worker gRPC stream server (:9091)
 pkg/                  public packages

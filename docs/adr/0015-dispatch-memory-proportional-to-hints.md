@@ -247,10 +247,10 @@ priority). Otherwise drain the deep queue first, or roll forward.
 
 - Conveste `codecloud-queue` logs and Cloud Monitoring, 2026-11-08 20:30 to
   2026-11-09 21:00 UTC (CFP-070 coordinator evidence).
-- `internal/repository/pebble/dispatch_memory_test.go`
+- `internal/storage/adapter/pebble/dispatch_memory_test.go`
   (`TestClaimProbesRetainNoDispatchMemory` fails on v0.5.13 with 297 MiB
   retained).
-- `internal/repository/pebble/dispatch_overflow_test.go`
+- `internal/storage/adapter/pebble/dispatch_overflow_test.go`
   (`TestRestartWithMorePendingThanCapSeedsCapAndDrainsInOrder`,
   `TestRebuildWithMorePendingThanCapSucceeds`,
   `TestPublishBeyondCapRefillsInOrder`,
@@ -266,7 +266,7 @@ priority). Otherwise drain the deep queue first, or roll forward.
   (`TestRaftFailoverOverOverflowedQueueKeepsFIFO`: three in-process voters,
   the leader closes over a backlog deeper than the cap, and a follower that
   never enqueued wins).
-- `internal/repository/pebble/reaper_leader_ready_test.go`
+- `internal/storage/adapter/pebble/reaper_leader_ready_test.go`
   (`TestReaperWarnsWhenDeferredForAMinute`), `reaper_progress_test.go`,
   `internal/memlimit/pressure_test.go`
   (`TestGCBusyMetricsExcludeIdleMarkAndExist`).

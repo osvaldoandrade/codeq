@@ -28,7 +28,7 @@ func newShardedDedupeRepo(t *testing.T) *ShardedTaskRepository {
 	for i := range shards {
 		shards[i] = NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
 	}
-	return NewShardedTaskRepository(shards)
+	return mustShardedTasks(shards)
 }
 
 func enqueueDedupe(t *testing.T, repo repository.TaskRepository, cmd domain.Command, tenant, key string, visibleAt time.Time) *domain.Task {
