@@ -1,3 +1,5 @@
+//go:build bench
+
 package bench
 
 import (
@@ -27,7 +29,7 @@ import (
 // the exact status-code distribution and identify which error the
 // server is returning. Run with:
 //
-//	go test -v -run='^TestReproDelayedResultFailures' -count=1 -timeout=180s ./internal/bench/...
+//	go test -tags=bench -v -run='^TestReproDelayedResultFailures' -count=1 -timeout=180s ./internal/bench/...
 func TestReproDelayedResultFailures(t *testing.T) {
 	if testing.Short() {
 		t.Skip("repro is long; run without -short")

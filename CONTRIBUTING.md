@@ -155,23 +155,31 @@ goimports -w ./...
 
 ## Testing
 
-### Unit Tests
+### Test suites
 
-Write unit tests for new functionality:
+| Command | What it runs |
+| --- | --- |
+| `make test-short` | Every package, no race detector; the fast local loop. |
+| `make test` | The PR gate: race detector, shuffled order, coverage profile. |
+| `make test-integration` | Only the end-to-end packages (real HTTP, gRPC, Pebble and Raft). |
+| `make bench` | Benchmarks, including the scenarios behind the `bench` build tag. |
+| `make fuzz` | Every fuzz target for a short, fixed time. |
+| `make cover` | `make test` plus the floors in `.testcoverage.yml`. |
 
-````bash
-go test ./pkg/domain/... -v
-````
+End-to-end tests open a Pebble store under `t.TempDir()`; no external process is required.
 
-### Integration Tests
+### Writing tests
 
-Integration tests are in `internal/bootstrap/server/integration_test.go`:
-
-````bash
-go test ./internal/bootstrap/server/... -v
-````
-
-**Note**: integration tests open a Pebble store under `t.TempDir()`; no external process is required.
+- **Do not sleep to wait for something.** Use `internal/testutil/wait`:
+  `wait.Until(t, timeout, "what you wait for", cond)` for a condition and
+  `wait.Listening(t, addr)` for a server started in a goroutine. A fixed sleep
+  is either too short on a loaded CI runner or wasted time everywhere else.
+- **Mark pure tests parallel.** A test that touches no process-wide state
+  (environment, global registries, fixed ports) starts with `t.Parallel()`.
+- **Performance scenarios carry `//go:build bench`**, so a plain
+  `go test ./...` never runs them. Run one with `go test -tags=bench ...`.
+- **Files under the paths listed in `.testcoverage.yml` have a coverage
+  floor per file.** A new file there needs its tests in the same PR.
 
 ### Manual Testing
 
@@ -220,7 +228,7 @@ RATE=1000 DURATION=10m WORKER_VUS=200 \
 **Run Go benchmarks** (fast, in-memory):
 
 ````bash
-go test ./internal/bench -bench . -benchtime=30s
+go test -tags=bench ./internal/bench -bench . -benchtime=30s
 ````
 
 See [`docs/26-load-testing.md`](docs/26-load-testing.md) and [`loadtest/README.md`](loadtest/README.md) for comprehensive documentation on all load testing scenarios and performance benchmarking.

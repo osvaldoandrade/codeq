@@ -4,6 +4,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
 // TestRaft_Mux_WildcardBindAdvertisesOwnPeerAddress runs the production
@@ -31,8 +33,7 @@ func TestRaft_Mux_WildcardBindAdvertisesOwnPeerAddress(t *testing.T) {
 		}
 	})
 
-	deadline := time.Now().Add(15 * time.Second)
-	for {
+	wait.Until(t, 15*time.Second, "voters to agree on one leader per shard", func() bool {
 		agreed := true
 		for shard := 0; shard < numShards && agreed; shard++ {
 			leader := ""
@@ -50,14 +51,8 @@ func TestRaft_Mux_WildcardBindAdvertisesOwnPeerAddress(t *testing.T) {
 				}
 			}
 		}
-		if agreed {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("voters did not agree on one leader per shard")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return agreed
+	})
 
 	for _, n := range nodes {
 		st := getStatus(t, n.server.URL)

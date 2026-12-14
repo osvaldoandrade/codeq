@@ -97,7 +97,7 @@ Sum results
 go test ./internal/repository -count=3 -v
 
 # Run benchmarks if available
-go test -bench=. -benchmem -benchtime=5s ./internal/bench 2>&1 | grep -E "^BenchmarkAdmin|^BenchmarkQueue|^BenchmarkSave"
+go test -tags=bench -bench=. -benchmem -benchtime=5s ./internal/bench 2>&1 | grep -E "^BenchmarkAdmin|^BenchmarkQueue|^BenchmarkSave"
 
 # Record baseline numbers in build-steps.log
 echo "Baseline measurements captured"
@@ -192,7 +192,7 @@ gofmt -w ./internal/repository
 ### Performance Verification
 ```bash
 # Run benchmarks to observe improvements
-go test -bench=. -benchmem -benchtime=10s ./internal/bench
+go test -tags=bench -bench=. -benchmem -benchtime=10s ./internal/bench
 
 # Compare before/after with pprof
 go tool pprof -http=:8080 cpu.prof

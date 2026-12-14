@@ -79,6 +79,7 @@ func binding(raw map[string]interface{}) map[string]interface{} {
 }
 
 func TestResolveBindingScopeAcceptsBothPolicies(t *testing.T) {
+	t.Parallel()
 	for _, policy := range []BindingPolicy{PolicyPublish, PolicySubscribe} {
 		scope, err := ResolveBindingScope(bindingClaims(policy), bindingTestNow)
 		if err != nil {
@@ -96,6 +97,7 @@ func TestResolveBindingScopeAcceptsBothPolicies(t *testing.T) {
 }
 
 func TestResolveBindingScopeAcceptsScopeOrderAndAudienceArray(t *testing.T) {
+	t.Parallel()
 	claims := mutate(PolicySubscribe, func(raw map[string]interface{}) {
 		raw["scope"] = "codeq:result codeq:nack codeq:heartbeat codeq:claim codeq:abandon"
 		raw["aud"] = []interface{}{BindingWorkerAudience}
@@ -106,6 +108,7 @@ func TestResolveBindingScopeAcceptsScopeOrderAndAudienceArray(t *testing.T) {
 }
 
 func TestResolveBindingScopeRefusals(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		policy BindingPolicy
@@ -172,6 +175,7 @@ func TestResolveBindingScopeRefusals(t *testing.T) {
 }
 
 func TestResolveBindingScopeLifetime(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		iat, exp time.Duration
@@ -206,6 +210,7 @@ func TestResolveBindingScopeLifetime(t *testing.T) {
 }
 
 func TestResolveBindingScopeRefusesPublishWithoutBinding(t *testing.T) {
+	t.Parallel()
 	claims := bindingClaims(PolicyPublish)
 	delete(claims.Raw, BindingClaim)
 	if !RequiresBindingScope(claims) {
@@ -218,6 +223,7 @@ func TestResolveBindingScopeRefusesPublishWithoutBinding(t *testing.T) {
 }
 
 func TestResolveBindingScopeRefusesStaticShapedClaims(t *testing.T) {
+	t.Parallel()
 	// A static validator returns no audience, no expiry and no raw scope.
 	claims := bindingClaims(PolicyPublish)
 	claims.Audience = nil
@@ -226,6 +232,7 @@ func TestResolveBindingScopeRefusesStaticShapedClaims(t *testing.T) {
 }
 
 func TestRequiresBindingScope(t *testing.T) {
+	t.Parallel()
 	legacyAdmin := &auth.Claims{Scopes: []string{"codeq:admin"}, Raw: map[string]interface{}{"role": "ADMIN", "tenantId": "local-tenant"}}
 	legacyWorker := &auth.Claims{Scopes: strings.Fields(workerScopeString), EventTypes: []string{"*"}, Raw: map[string]interface{}{}}
 	topicController := &auth.Claims{Scopes: []string{"codeq:topics:manage"}, Raw: map[string]interface{}{"tenant_epoch": "x"}}

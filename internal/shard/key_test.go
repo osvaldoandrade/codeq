@@ -3,6 +3,7 @@ package shard
 import "testing"
 
 func TestShardKeySegment(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		shardID string
@@ -25,6 +26,7 @@ func TestShardKeySegment(t *testing.T) {
 }
 
 func TestQueueKeyPending(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		command  string
@@ -71,6 +73,7 @@ func TestQueueKeyPending(t *testing.T) {
 }
 
 func TestQueueKeyInProgress(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		command  string
@@ -103,6 +106,7 @@ func TestQueueKeyInProgress(t *testing.T) {
 }
 
 func TestQueueKeyDelayed(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		command  string
@@ -131,6 +135,7 @@ func TestQueueKeyDelayed(t *testing.T) {
 }
 
 func TestQueueKeyDLQ(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		command  string
@@ -159,6 +164,7 @@ func TestQueueKeyDLQ(t *testing.T) {
 }
 
 func TestBackwardCompatibility_KeysMatchLegacyFormat(t *testing.T) {
+	t.Parallel()
 	// Verify that keys generated with empty/default shard match existing format exactly.
 	// This is critical for backward compatibility with existing deployments.
 	legacy := map[string]string{

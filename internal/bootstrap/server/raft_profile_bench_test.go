@@ -1,3 +1,5 @@
+//go:build bench
+
 package server
 
 import (
@@ -21,7 +23,7 @@ import (
 //
 // Run with:
 //
-//	go test -v -run='^TestRaftProfile_4Shard$' -count=1 -timeout=180s ./internal/bootstrap/server
+//	go test -tags=bench -v -run='^TestRaftProfile_4Shard$' -count=1 -timeout=180s ./internal/bootstrap/server
 //
 // Then:
 //

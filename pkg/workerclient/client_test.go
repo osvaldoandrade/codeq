@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/bootstrap/server"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/workerclient"
@@ -85,8 +86,7 @@ func newFixture(t *testing.T) *fixture {
 
 	httpSrv := httptest.NewServer(a.Engine)
 
-	// Give the gRPC listener a beat to bind.
-	time.Sleep(150 * time.Millisecond)
+	wait.Listening(t, streamAddr)
 
 	return &fixture{
 		httpURL:    httpSrv.URL,
