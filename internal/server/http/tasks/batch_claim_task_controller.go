@@ -5,6 +5,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -41,30 +42,15 @@ func (h *batchClaimTaskController) Handle(c *gin.Context) {
 		return
 	}
 
-	allowed := map[domain.Command]bool{}
-	hasWildcard := false
-	for _, ev := range claims.EventTypes {
-		if ev == "*" {
-			hasWildcard = true
-			break
-		}
-		allowed[domain.Command(ev)] = true
-	}
+	// A wildcard grant never matches a reserved cf- command (ADR-0032 §4.8).
+	grant := commandgrant.FromEventTypes(claims.EventTypes)
 	if len(req.Commands) > 0 {
-		if !hasWildcard {
-			for _, cmd := range req.Commands {
-				if !allowed[cmd] {
-					c.JSON(http.StatusForbidden, gin.H{"error": "event type not allowed"})
-					return
-				}
-			}
+		if !grant.AllowsAll(req.Commands) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "event type not allowed"})
+			return
 		}
-	} else {
-		if !hasWildcard {
-			for cmd := range allowed {
-				req.Commands = append(req.Commands, cmd)
-			}
-		}
+	} else if !grant.Wildcard() {
+		req.Commands = grant.Explicit()
 	}
 
 	tenantID := ""

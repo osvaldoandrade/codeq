@@ -24,6 +24,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
 	"github.com/osvaldoandrade/codeq/internal/authstatus"
+	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/safeint"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
@@ -89,8 +90,9 @@ type streamSession struct {
 	workerID string
 	tenantID string
 	claims   *auth.Claims
-	commands []domain.Command // resolved from scope/eventTypes claim
-	hasWild  bool
+	// grant is resolved from the eventTypes claim; a wildcard never
+	// matches a reserved cf- command (ADR-0032 §4.8).
+	grant commandgrant.Grant
 
 	// sendCh is the writer's inbox. Buffered so per-event goroutines
 	// pushing acks don't block during transient Send latency; on
@@ -285,13 +287,7 @@ func (s *Server) handleHello(stream workerpb.WorkerStream_StreamServer) (*stream
 	sess.workerID = workerID
 	sess.tenantID = tenantID
 	sess.claims = claims
-	for _, ev := range claims.EventTypes {
-		if ev == "*" {
-			sess.hasWild = true
-			continue
-		}
-		sess.commands = append(sess.commands, domain.Command(ev))
-	}
+	sess.grant = commandgrant.FromEventTypes(claims.EventTypes)
 
 	if err := sess.send(&workerpb.ServerEvent{
 		Event: &workerpb.ServerEvent_HelloAck{
@@ -577,14 +573,15 @@ func (s *Server) promoteProducer(ctx context.Context, token string, workerErr er
 		raw = map[string]any{}
 	}
 	return &auth.Claims{
-		Subject:    pclaims.Subject,
-		Email:      pclaims.Email,
-		Issuer:     "producer",
-		Audience:   []string{s.WorkerAudience},
-		ExpiresAt:  pclaims.ExpiresAt,
-		IssuedAt:   pclaims.IssuedAt,
-		Scopes:     []string{"codeq:claim", "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result", "codeq:subscribe"},
-		EventTypes: []string{"*"},
+		Subject:   pclaims.Subject,
+		Email:     pclaims.Email,
+		Issuer:    "producer",
+		Audience:  []string{s.WorkerAudience},
+		ExpiresAt: pclaims.ExpiresAt,
+		IssuedAt:  pclaims.IssuedAt,
+		Scopes:    []string{"codeq:claim", "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result", "codeq:subscribe"},
+		// The wildcard never matches a reserved cf- command (commandgrant).
+		EventTypes: []string{commandgrant.Wildcard},
 		Raw:        raw,
 	}, nil
 }
@@ -603,40 +600,33 @@ func validateWorkerClaims(claims *auth.Claims) error {
 }
 
 // resolveCommands intersects the worker's requested commands with the
-// event types it was issued. Wildcard scope passes everything through.
+// event types it was issued. A wildcard session passes ordinary commands
+// through and filters out every reserved cf- command it does not name
+// (ADR-0032 §4.8); an explicit session is refused any command it does not name.
 func (s *Server) resolveCommands(sess *streamSession, requested []string) ([]domain.Command, bool) {
 	if len(requested) == 0 {
-		if sess.hasWild {
-			return nil, true // claim repo treats nil as "any"
+		if sess.grant.Wildcard() {
+			// The scheduler substitutes its fixed default commands for nil;
+			// none is reserved.
+			return nil, true
 		}
-		return sess.commands, len(sess.commands) > 0
+		named := sess.grant.Explicit()
+		return named, len(named) > 0
 	}
-	if sess.hasWild {
-		out := make([]domain.Command, 0, len(requested))
-		for _, c := range requested {
-			if c = strings.TrimSpace(c); c != "" {
-				out = append(out, domain.Command(c))
-			}
+	cmds := make([]domain.Command, 0, len(requested))
+	for _, c := range requested {
+		if c = strings.TrimSpace(c); c != "" {
+			cmds = append(cmds, domain.Command(c))
 		}
+	}
+	if sess.grant.Wildcard() {
+		out := sess.grant.Filter(cmds)
 		return out, len(out) > 0
 	}
-	allowed := make(map[domain.Command]bool, len(sess.commands))
-	for _, c := range sess.commands {
-		allowed[c] = true
+	if !sess.grant.AllowsAll(cmds) {
+		return nil, false
 	}
-	out := make([]domain.Command, 0, len(requested))
-	for _, c := range requested {
-		c = strings.TrimSpace(c)
-		if c == "" {
-			continue
-		}
-		dc := domain.Command(c)
-		if !allowed[dc] {
-			return nil, false
-		}
-		out = append(out, dc)
-	}
-	return out, len(out) > 0
+	return cmds, len(cmds) > 0
 }
 
 func (s *streamSession) send(ev *workerpb.ServerEvent) error {

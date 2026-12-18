@@ -6,6 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
+	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -101,14 +102,15 @@ func promoteProducerToWorker(c *gin.Context, header string, producerValidator au
 		return nil, http.StatusUnauthorized, nil
 	}
 	return &auth.Claims{
-		Subject:    pclaims.Subject,
-		Email:      pclaims.Email,
-		Issuer:     "producer",
-		Audience:   []string{cfg.WorkerAudience},
-		ExpiresAt:  pclaims.ExpiresAt,
-		IssuedAt:   pclaims.IssuedAt,
-		Scopes:     append([]string(nil), promotedWorkerScopes...),
-		EventTypes: []string{"*"},
+		Subject:   pclaims.Subject,
+		Email:     pclaims.Email,
+		Issuer:    "producer",
+		Audience:  []string{cfg.WorkerAudience},
+		ExpiresAt: pclaims.ExpiresAt,
+		IssuedAt:  pclaims.IssuedAt,
+		Scopes:    append([]string(nil), promotedWorkerScopes...),
+		// The wildcard never matches a reserved cf- command (commandgrant).
+		EventTypes: []string{commandgrant.Wildcard},
 		Raw:        pclaims.Raw,
 	}, http.StatusOK, nil
 }
