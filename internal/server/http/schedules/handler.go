@@ -13,6 +13,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 const (
@@ -45,6 +46,12 @@ func (h *Handler) Upsert(c *gin.Context) {
 	var spec schedule.Spec
 	if err := decodeSpec(c, &spec); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{errorKey: "invalid request body: " + err.Error()})
+		return
+	}
+	// A schedule is a deferred create: a reserved cf- command needs a grant
+	// that names it, and codeq:admin is no such grant (CFP-122 contracts §8).
+	if cmd := domain.Command(spec.Command); !middleware.ProducerCommandGrant(c).MayCreate(cmd) {
+		middleware.DenyReservedCreate(c, cmd, nil)
 		return
 	}
 	sc, created, err := h.service.Upsert(c.Request.Context(), middleware.GetTenantID(c), c.Param(nameParam), spec)

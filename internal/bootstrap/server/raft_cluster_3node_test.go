@@ -136,6 +136,9 @@ func (n *raftTestNode) shutdown() error {
 	return nil
 }
 
+// startRaftNode starts one node. Its producer token names cf-logs for the
+// absolute-expiry failover test: an ADMIN role alone never creates a reserved
+// cf- command (CFP-122 contracts §8).
 func startRaftNode(t *testing.T, id string, peers map[string]string, bootstrap bool, fsync ...bool) *raftTestNode {
 	t.Helper()
 	pcfg, _ := json.Marshal(map[string]any{topicPersistencePathKey: t.TempDir() + "/pebble", "fsyncOnCommit": len(fsync) > 0 && fsync[0]})
@@ -161,7 +164,7 @@ func startRaftNode(t *testing.T, id string, peers map[string]string, bootstrap b
 		ResultWebhookBaseBackoffSeconds:    1,
 		ResultWebhookMaxBackoffSeconds:     2,
 		ProducerAuthProvider:               "static",
-		ProducerAuthConfig:                 json.RawMessage(`{"token":"dev-token","subject":"producer-dev","email":"dev@codeq.local","raw":{"role":"ADMIN","tenantId":"dev-tenant"}}`),
+		ProducerAuthConfig:                 json.RawMessage(`{"token":"dev-token","subject":"producer-dev","email":"dev@codeq.local","eventTypes":["cf-logs"],"raw":{"role":"ADMIN","tenantId":"dev-tenant"}}`),
 		WorkerAuthProvider:                 "static",
 		WorkerAuthConfig:                   json.RawMessage(`{"token":"dev-token","subject":"worker-dev","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],"eventTypes":["*"],"raw":{"tenantId":"dev-tenant"}}`),
 		PersistenceProvider:                "pebble",

@@ -39,7 +39,7 @@ func (h *batchCreateTaskController) Handle(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "batch size exceeds maximum of 100"})
 		return
 	}
-	if denyBindingBatch(c, req.Tasks) {
+	if denyBindingBatch(c, req.Tasks) || denyReservedBatch(c, req.Tasks) {
 		return
 	}
 	scope, _ := middleware.GetBindingScope(c)
@@ -119,6 +119,20 @@ func denyBindingBatch(c *gin.Context, tasks []createReq) bool {
 	for i, t := range tasks {
 		if code, reason := publishDenial(scope, t.Command, t.Webhook); code != "" {
 			middleware.DenyBinding(c, scope, http.StatusForbidden, code, reason, gin.H{"index": i})
+			return true
+		}
+	}
+	return false
+}
+
+// denyReservedBatch refuses the whole batch before any enqueue when one item
+// names a reserved cf- command the producer's grant does not name, with that
+// item's index (CFP-122 contracts §8).
+func denyReservedBatch(c *gin.Context, tasks []createReq) bool {
+	grant := middleware.ProducerCommandGrant(c)
+	for i, t := range tasks {
+		if !grant.MayCreate(t.Command) {
+			middleware.DenyReservedCreate(c, t.Command, gin.H{"index": i})
 			return true
 		}
 	}

@@ -21,6 +21,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
 	"github.com/osvaldoandrade/codeq/internal/authstatus"
+	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -63,6 +64,8 @@ type streamSession struct {
 	stream   producerpb.ProducerStream_StreamServer
 	tenantID string
 	subject  string
+	// grant decides which reserved cf- commands the stream may create.
+	grant commandgrant.Grant
 
 	ctx        context.Context
 	sendCh     chan *producerpb.ServerEvent
@@ -210,6 +213,7 @@ func (s *Server) handleHello(stream producerpb.ProducerStream_StreamServer) (*st
 	sess := newStreamSession(stream.Context(), stream)
 	sess.tenantID = tenantID
 	sess.subject = claims.Subject
+	sess.grant = commandgrant.FromEventTypes(claims.EventTypes)
 	if err := sess.send(&producerpb.ServerEvent{Event: &producerpb.ServerEvent_HelloAck{
 		HelloAck: &producerpb.HelloAck{TenantId: sess.tenantID, Subject: sess.subject},
 	}}); err != nil {
@@ -234,6 +238,9 @@ func (s *Server) processCreate(ctx context.Context, sess *streamSession, req *pr
 	cmd := domain.Command(strings.TrimSpace(req.Command))
 	if cmd == "" {
 		return &producerpb.CreateAck{Seq: req.Seq, Ok: false, ErrorMessage: "command is required"}
+	}
+	if !sess.grant.MayCreate(cmd) {
+		return s.reservedRefusal(sess, req.Seq, cmd)
 	}
 	if req.DelaySeconds < 0 {
 		return &producerpb.CreateAck{Seq: req.Seq, Ok: false, ErrorMessage: "delaySeconds must be >= 0"}
@@ -295,14 +302,65 @@ func (s *Server) handleCreateBatch(ctx context.Context, sess *streamSession, req
 	// already serializes commits. Doing the work inline lets a single
 	// goroutine accumulate all N CreateTask invocations and emit one
 	// CreateAckBatch — same wire shape, no fan-out overhead.
-	acks := make([]*producerpb.CreateAck, len(req.Tasks))
-	for i, t := range req.Tasks {
-		acks[i] = s.processCreate(ctx, sess, t)
-	}
 	_ = sess.send(&producerpb.ServerEvent{Event: &producerpb.ServerEvent_CreateAckBatch{
-		CreateAckBatch: &producerpb.CreateAckBatch{Acks: acks},
+		CreateAckBatch: &producerpb.CreateAckBatch{Acks: s.processBatch(ctx, sess, req.Tasks)},
 	}})
 }
+
+// processBatch creates every task of a batch, or none: a batch holding a
+// reserved cf- command the session's grant does not name is refused whole
+// before any create (CFP-122 contracts §8). The refused item's ack carries
+// event_type_not_allowed; every other item's ack carries batch_refused.
+func (s *Server) processBatch(ctx context.Context, sess *streamSession, tasks []*producerpb.CreateTask) []*producerpb.CreateAck {
+	acks := make([]*producerpb.CreateAck, len(tasks))
+	refused := false
+	for i, t := range tasks {
+		if t == nil {
+			continue
+		}
+		if cmd := domain.Command(strings.TrimSpace(t.Command)); !sess.grant.MayCreate(cmd) {
+			acks[i] = s.reservedRefusal(sess, t.Seq, cmd)
+			refused = true
+		}
+	}
+	if refused {
+		for i, t := range tasks {
+			if acks[i] != nil {
+				continue
+			}
+			var seq uint64
+			if t != nil {
+				seq = t.Seq
+			}
+			acks[i] = &producerpb.CreateAck{Seq: seq, Ok: false, ErrorMessage: errBatchRefused}
+		}
+		return acks
+	}
+	for i, t := range tasks {
+		acks[i] = s.processCreate(ctx, sess, t)
+	}
+	return acks
+}
+
+// reservedRefusal is the ack of a create the session's grant may not make,
+// with one secret-free audit line.
+func (s *Server) reservedRefusal(sess *streamSession, seq uint64, cmd domain.Command) *producerpb.CreateAck {
+	logged := string(cmd)
+	if len(logged) > maxLoggedCommand {
+		logged = logged[:maxLoggedCommand]
+	}
+	s.Logger.Warn("reserved command create refused",
+		"event", "codeq_reserved_command_create_denied",
+		"route", "grpc_producer_stream", "tenantId", sess.tenantID, "command", logged)
+	return &producerpb.CreateAck{Seq: seq, Ok: false, ErrorMessage: errEventTypeNotAllowed}
+}
+
+// Stable refusal codes of a reserved cf- create on the stream.
+const (
+	errEventTypeNotAllowed = "event_type_not_allowed"
+	errBatchRefused        = "batch_refused"
+	maxLoggedCommand       = 128
+)
 
 // pre-flight check that the gRPC server interface is satisfied.
 var _ producerpb.ProducerStreamServer = (*Server)(nil)

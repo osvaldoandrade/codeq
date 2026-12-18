@@ -92,3 +92,34 @@ func TestExplicitDeduplicatesAndKeepsOrder(t *testing.T) {
 		t.Fatal("Explicit() returned the internal slice")
 	}
 }
+
+// Access-security finding 7 (CFP-122 contracts §8): a create of a reserved
+// command needs a grant that names it exactly; the wildcard and an absent
+// grant (legacy producer, codeq:admin) never create one.
+func TestMayCreate(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		eventTypes []string
+		cmd        domain.Command
+		want       bool
+	}{
+		{"wildcard ordinary", []string{Wildcard}, "GENERATE_MASTER", true},
+		{"no grant ordinary", nil, "GENERATE_MASTER", true},
+		{"other name ordinary", []string{"topic-a"}, "topic-b", true},
+		{"wildcard reserved", []string{Wildcard}, "cf-logs", false},
+		{"wildcard reserved upper", []string{Wildcard}, "CF-Communications", false},
+		{"wildcard reserved padded", []string{Wildcard}, "  cf-logs ", false},
+		{"no grant reserved", nil, "cf-communications", false},
+		{"empty grant reserved", []string{""}, "cf-logs", false},
+		{"other reserved name", []string{"cf-logs"}, "cf-communications", false},
+		{"wildcard plus other name", []string{Wildcard, "cf-logs"}, "cf-communications", false},
+		{"case differs from grant", []string{"cf-logs"}, "CF-LOGS", false},
+		{"exact logs", []string{"cf-logs"}, "cf-logs", true},
+		{"exact communications", []string{"cf-communications"}, "cf-communications", true},
+		{"exact with wildcard", []string{Wildcard, "cf-logs"}, "cf-logs", true},
+	} {
+		if got := FromEventTypes(tc.eventTypes).MayCreate(tc.cmd); got != tc.want {
+			t.Errorf("%s: MayCreate(%q) with %q = %v, want %v", tc.name, tc.cmd, tc.eventTypes, got, tc.want)
+		}
+	}
+}

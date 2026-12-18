@@ -51,6 +51,12 @@ func (h *createTaskController) Handle(c *gin.Context) {
 			return
 		}
 	}
+	// A reserved cf- command needs a grant that names it; the wildcard and
+	// codeq:admin never create one (CFP-122 contracts §8).
+	if !middleware.ProducerCommandGrant(c).MayCreate(req.Command) {
+		middleware.DenyReservedCreate(c, req.Command, nil)
+		return
+	}
 	if !validIdempotencyKey(req.Idempotency) {
 		c.JSON(http.StatusBadRequest, gin.H{errorField: errInvalidIdempotency})
 		return

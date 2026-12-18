@@ -234,7 +234,9 @@ func newAbsoluteExpiryServer(t *testing.T, budget int) *httptest.Server {
 	cfg := newTopicPebbleConfig(t, path)
 	cfg.PersistenceConfig, _ = json.Marshal(map[string]any{topicPersistencePathKey: path, "fsyncOnCommit": true})
 	cfg.AbsoluteIdentityBudget = budget
-	cfg.ProducerAuthConfig = json.RawMessage(`{"token":"dev-token","subject":"producer-dev","raw":{"role":"ADMIN","tenantId":"dev-tenant"}}`)
+	// The producer names cf-logs: an ADMIN role alone never creates a
+	// reserved cf- command (CFP-122 contracts §8).
+	cfg.ProducerAuthConfig = json.RawMessage(`{"token":"dev-token","subject":"producer-dev","eventTypes":["cf-logs"],"raw":{"role":"ADMIN","tenantId":"dev-tenant"}}`)
 	a, err := NewApplication(cfg)
 	if err != nil {
 		t.Fatal(err)

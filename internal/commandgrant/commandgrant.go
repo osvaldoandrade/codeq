@@ -1,10 +1,13 @@
-// Package commandgrant decides which task commands a worker's event-type
-// grant may claim. It is the single rule every claim path (HTTP claim,
-// HTTP batch claim and the gRPC worker stream) applies.
+// Package commandgrant decides which task commands a token's event-type
+// grant may claim or create. It is the single rule every claim path (HTTP
+// claim, HTTP batch claim and the gRPC worker stream) and every create path
+// (HTTP create and batch create, the gRPC producer stream and schedule
+// upserts) applies.
 //
 // Commands beginning with ReservedPrefix carry per-tenant platform tasks
 // (cf-logs, cf-communications). A Wildcard grant never matches them: only a
-// grant that names the command exactly may claim it (platform ADR-0032 §4.8).
+// grant that names the command exactly may claim (platform ADR-0032 §4.8) or
+// create (CFP-122 contracts §8, access-security finding 7) one.
 package commandgrant
 
 import (
@@ -99,4 +102,18 @@ func (g Grant) Filter(requested []domain.Command) []domain.Command {
 		out = append(out, cmd)
 	}
 	return out
+}
+
+// MayCreate reports whether a producer holding the grant may create a task
+// with cmd. A non-reserved command is not restricted by the grant (legacy
+// producer tokens carry no event types; binding tokens are restricted by
+// their own Publish rule). A reserved command needs a grant that names it
+// exactly: the Wildcard, an empty grant and every admin role or scope never
+// create one, so a tenant-held codeq:admin token cannot forge platform tasks.
+func (g Grant) MayCreate(cmd domain.Command) bool {
+	if !IsReserved(cmd) {
+		return true
+	}
+	_, ok := g.named[cmd]
+	return ok
 }
