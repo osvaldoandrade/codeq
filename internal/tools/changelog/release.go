@@ -13,6 +13,9 @@ import (
 const (
 	changelogFile = "CHANGELOG.md"
 	upgradingFile = "UPGRADING.md"
+	// chartFile names the release that the Helm chart installs, so it moves
+	// with the release.
+	chartFile = "helm/codeq/Chart.yaml"
 )
 
 // Headings and lines of an UPGRADING.md section.
@@ -40,27 +43,39 @@ func (e *duplicateSection) Error() string {
 	return fmt.Sprintf("%s already has a section for %s", e.file, e.version)
 }
 
+// missingField stops a release whose chart does not say which release it is
+// for: it would be published as an older one.
+type missingField struct {
+	file  string
+	field string
+}
+
+func (e *missingField) Error() string {
+	return fmt.Sprintf("%s has no line that begins with %q", e.file, e.field+":")
+}
+
 // halfWritten is a failure that came after the release began to write. What
 // it wrote stays on disk, so the message says how to get back.
 type halfWritten struct{ cause error }
 
 func (e *halfWritten) Error() string {
 	return e.cause.Error() + "\nthe release is half written: restore " + changelogFile + ", " +
-		upgradingFile + " and " + fragmentsDir + " from git, fix the cause and run it again"
+		upgradingFile + ", " + chartFile + " and " + fragmentsDir + " from git, fix the cause and run it again"
 }
 
 func (e *halfWritten) Unwrap() error { return e.cause }
 
-// document is one of the two files a release rewrites.
+// document is one of the files a release rewrites.
 type document struct {
 	name  string
 	lines []string
 }
 
 // release moves the fragments into a new section of CHANGELOG.md and of
-// UPGRADING.md. Both documents are built, and opened for writing, before
-// either is changed, and the fragments are deleted last: a release that is
-// refused, or that cannot write a document, changes nothing.
+// UPGRADING.md, and gives the Helm chart the version of the release. Every
+// document is built, and opened for writing, before any is changed, and the
+// fragments are deleted last: a release that is refused, or that cannot write a
+// document, changes nothing.
 func release(repo *os.Root, opts options, stdout io.Writer) error {
 	fragments, err := loadFragments(repo)
 	if err != nil {
@@ -83,11 +98,12 @@ func release(repo *os.Root, opts options, stdout io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "%s and %s: added the section of %s (%s) from %s, now deleted\n",
 		changelogFile, upgradingFile, opts.version, opts.date, countFragments(len(fragments)))
+	fmt.Fprintf(stdout, "%s: the chart installs %s\n", chartFile, opts.version)
 	return nil
 }
 
 // releaseDocuments returns both documents with the section of the release
-// added. It writes nothing.
+// added, and the metadata of the chart with its version. It writes nothing.
 func releaseDocuments(repo *os.Root, opts options, fragments []fragment) ([]document, error) {
 	changelog, err := readLines(repo, changelogFile)
 	if err != nil {
@@ -97,16 +113,37 @@ func releaseDocuments(repo *os.Root, opts options, fragments []fragment) ([]docu
 	if err != nil {
 		return nil, err
 	}
+	chart, err := readLines(repo, chartFile)
+	if err != nil {
+		return nil, err
+	}
 	if changelog, err = addChangelogSection(changelog, opts.version, opts.date, fragments); err != nil {
 		return nil, err
 	}
 	if upgrading, err = addUpgradeSection(upgrading, opts.version, fragments); err != nil {
 		return nil, err
 	}
+	if err = setChartVersion(chart, opts.version); err != nil {
+		return nil, err
+	}
 	return []document{
 		{name: changelogFile, lines: changelog},
 		{name: upgradingFile, lines: upgrading},
+		{name: chartFile, lines: chart},
 	}, nil
+}
+
+// setChartVersion writes a version into the lines of a Chart.yaml: as the one
+// of the chart, and as the one of the server that it installs.
+func setChartVersion(chart []string, version string) error {
+	for _, field := range []string{"version", "appVersion"} {
+		line := slices.IndexFunc(chart, func(line string) bool { return strings.HasPrefix(line, field+":") })
+		if line < 0 {
+			return &missingField{file: chartFile, field: field}
+		}
+		chart[line] = fmt.Sprintf("%s: %q", field, version)
+	}
+	return nil
 }
 
 // addChangelogSection inserts the section of a release above the previous

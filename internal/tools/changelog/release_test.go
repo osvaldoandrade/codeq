@@ -28,7 +28,8 @@ func TestReleaseThenNotes(t *testing.T) {
 	if first.status != exitOK || first.stderr != "" {
 		t.Fatalf("release 0.5.16: status %d, stderr:\n%s", first.status, first.stderr)
 	}
-	if want := "CHANGELOG.md and UPGRADING.md: added the section of 0.5.16 (2026-12-26) from 3 fragments, now deleted\n"; first.stdout != want {
+	if want := "CHANGELOG.md and UPGRADING.md: added the section of 0.5.16 (2026-12-26) from 3 fragments, now deleted\n" +
+		"helm/codeq/Chart.yaml: the chart installs 0.5.16\n"; first.stdout != want {
 		t.Errorf("release 0.5.16 printed %q, want %q", first.stdout, want)
 	}
 	const firstChangelog = `## [0.5.16] - 2026-12-26
@@ -63,6 +64,7 @@ No incompatible changes.
 `
 	requireFile(t, dir, changelogFile, changelogIntro+"\n"+firstChangelog)
 	requireFile(t, dir, upgradingFile, upgradingIntro+"\n"+firstUpgrading)
+	requireFile(t, dir, chartFile, strings.ReplaceAll(chartText, "0.1.0", "0.5.16"))
 	if left := fragmentFiles(t, dir); !slices.Equal(left, []string{fragmentsReadme}) {
 		t.Errorf("changelog.d after the release holds %v, want only the README", left)
 	}
@@ -157,6 +159,7 @@ No incompatible changes.
 	// order of the upgrade, so its newest section is last.
 	requireFile(t, dir, changelogFile, changelogIntro+"\n"+secondChangelog+"\n"+firstChangelog)
 	requireFile(t, dir, upgradingFile, upgradingIntro+"\n"+firstUpgrading+"\n"+secondUpgrading)
+	requireFile(t, dir, chartFile, strings.ReplaceAll(chartText, "0.1.0", "0.6.0"))
 	if left := fragmentFiles(t, dir); !slices.Equal(left, []string{fragmentsReadme}) {
 		t.Errorf("changelog.d after the second release holds %v, want only the README", left)
 	}
@@ -245,7 +248,8 @@ func TestReleaseIsDatedTodayByDefault(t *testing.T) {
 	if got.status != exitOK {
 		t.Fatalf("status %d, stderr:\n%s", got.status, got.stderr)
 	}
-	if want := "CHANGELOG.md and UPGRADING.md: added the section of 1.2.3 (2026-12-26) from 1 fragment, now deleted\n"; got.stdout != want {
+	if want := "CHANGELOG.md and UPGRADING.md: added the section of 1.2.3 (2026-12-26) from 1 fragment, now deleted\n" +
+		"helm/codeq/Chart.yaml: the chart installs 1.2.3\n"; got.stdout != want {
 		t.Errorf("release printed %q, want %q", got.stdout, want)
 	}
 	if got := readFile(t, dir, changelogFile); !strings.Contains(got, "\n## [1.2.3] - 2026-12-26\n") {
@@ -315,6 +319,19 @@ func TestReleaseRefusedChangesNothing(t *testing.T) {
 			prepare:   func(t *testing.T, dir string) { t.Helper(); removeFile(t, dir, upgradingFile) },
 			stderr:    "is --dir the repository root?",
 		},
+		"the chart is missing": {
+			fragments: valid,
+			prepare:   func(t *testing.T, dir string) { t.Helper(); removeFile(t, dir, chartFile) },
+			stderr:    "is --dir the repository root?",
+		},
+		"the chart does not name its release": {
+			fragments: valid,
+			prepare: func(t *testing.T, dir string) {
+				t.Helper()
+				writeFile(t, dir, chartFile, strings.ReplaceAll(chartText, "appVersion:", "# appVersion:"))
+			},
+			stderr: "changelog: helm/codeq/Chart.yaml has no line that begins with \"appVersion:\"\n",
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -330,7 +347,7 @@ func TestReleaseRefusedChangesNothing(t *testing.T) {
 			if !strings.Contains(got.stderr, tc.stderr) {
 				t.Errorf("stderr %q does not contain %q", got.stderr, tc.stderr)
 			}
-			for _, doc := range []string{changelogFile, upgradingFile} {
+			for _, doc := range []string{changelogFile, upgradingFile, chartFile} {
 				if _, err := os.Stat(filepath.Join(dir, doc)); err != nil {
 					continue // the case removed it
 				}
@@ -404,10 +421,10 @@ func TestReleaseRefusesAVersionThatHasASection(t *testing.T) {
 	})
 }
 
-// A release that cannot write one of its documents changes neither of them
-// and keeps the fragments, so it can be run again. Both are opened before
-// either is changed: the second being read-only must not leave the first
-// with a section that the next run would refuse.
+// A release that cannot write one of its documents changes none of them and
+// keeps the fragments, so it can be run again. All are opened before any is
+// changed: a later one being read-only must not leave the first with a section
+// that the next run would refuse.
 func TestReleaseChangesNothingWhenADocumentIsReadOnly(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() == 0 {
@@ -417,7 +434,7 @@ func TestReleaseChangesNothingWhenADocumentIsReadOnly(t *testing.T) {
 		"added-1-thing.md":      "- A thing.\n",
 		"upcoming-2-removal.md": "- The next release removes a thing.\n",
 	}
-	for _, readOnly := range []string{changelogFile, upgradingFile} {
+	for _, readOnly := range []string{changelogFile, upgradingFile, chartFile} {
 		t.Run(readOnly, func(t *testing.T) {
 			t.Parallel()
 			dir := newRepo(t, fragments)
@@ -457,7 +474,7 @@ func TestReleaseSaysWhenItIsHalfWritten(t *testing.T) {
 		t.Fatalf("status %d, stdout %q; want status %d and nothing on stdout", got.status, got.stdout, exitFailed)
 	}
 	lines := strings.Split(strings.TrimSuffix(got.stderr, "\n"), "\n")
-	hint := "changelog: the release is half written: restore CHANGELOG.md, UPGRADING.md and changelog.d from git, fix the cause and run it again"
+	hint := "changelog: the release is half written: restore CHANGELOG.md, UPGRADING.md, helm/codeq/Chart.yaml and changelog.d from git, fix the cause and run it again"
 	if len(lines) != 2 || !strings.Contains(lines[0], "added-1-thing.md") || lines[1] != hint {
 		t.Errorf("want the cause, then how to get back; got:\n%s", got.stderr)
 	}
