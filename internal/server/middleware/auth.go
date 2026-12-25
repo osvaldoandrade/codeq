@@ -62,6 +62,7 @@ var (
 	errInvalidAuthorization = domain.ErrUnauthorized.Withf("invalid Authorization header (use 'Bearer <token>')")
 	errMissingEventTypes    = domain.ErrUnauthorized.Withf("the token has no eventTypes")
 	errMissingScope         = domain.ErrUnauthorized.Withf("the token has no scope")
+	errMissingSubject       = domain.ErrUnauthorized.Withf("a worker token must name its subject")
 	errInvalidToken         = domain.ErrUnauthorized.Withf("invalid token")
 )
 

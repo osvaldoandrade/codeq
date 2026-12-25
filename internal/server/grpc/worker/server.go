@@ -312,6 +312,11 @@ func (s *Server) handleHello(stream workerpb.WorkerStream_StreamServer) (*stream
 	if workerID == "" {
 		workerID = claims.Subject
 	}
+	// A lease belongs to a worker inside a tenant (ADR 0018 rule 2), so a
+	// session acts for a worker that has a name.
+	if strings.TrimSpace(workerID) == "" {
+		return nil, status.Error(codes.Unauthenticated, "a worker token must name its subject, or Hello its worker_id")
+	}
 	tenantID, err := authclaims.ResolveTenantID(claims)
 	if err != nil {
 		return nil, status.Error(codes.PermissionDenied, "invalid tenant claims")

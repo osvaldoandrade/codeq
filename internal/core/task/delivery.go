@@ -92,13 +92,13 @@ type Finished struct {
 
 // SubmitterMay reports why workerID may not finish t, a task of its tenant. The
 // lease itself does not matter: as long as nobody has taken the task back, the
-// work of its last holder is done and nobody else does it. An empty workerID
-// skips the comparison of the worker.
+// work of its last holder is done and nobody else does it. No workerID stands for
+// any other worker: an empty one holds nothing (ADR 0018 rule 2).
 func SubmitterMay(t *domain.Task, workerID string) error {
 	if t.Status != domain.StatusInProgress {
 		return domain.ErrTaskNotInProgress
 	}
-	if t.WorkerID != "" && workerID != "" && t.WorkerID != workerID {
+	if t.WorkerID != "" && t.WorkerID != workerID {
 		return domain.ErrNotLeaseOwner
 	}
 	return nil

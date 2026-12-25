@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -19,7 +20,9 @@ const workerClaimScope = "codeq:claim"
 // token promoted by ALLOW_PRODUCER_AS_WORKER (unchanged legacy behavior).
 var promotedWorkerScopes = []string{workerClaimScope, "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result", "codeq:subscribe"}
 
-// WorkerAuthMiddleware creates worker authentication middleware with the provided validators
+// WorkerAuthMiddleware authenticates the worker routes. A worker token must name
+// its subject: over HTTP that is the worker, the one who holds a lease (ADR 0018
+// rule 2).
 func WorkerAuthMiddleware(workerValidator, producerValidator auth.Validator, cfg *config.Config) gin.HandlerFunc {
 	if workerValidator == nil {
 		return func(c *gin.Context) {
@@ -55,6 +58,10 @@ func WorkerAuthMiddleware(workerValidator, producerValidator auth.Validator, cfg
 			}
 		}
 		if !authorizeBindingScope(c, claims) {
+			return
+		}
+		if strings.TrimSpace(claims.Subject) == "" {
+			apierror.Write(c, errMissingSubject)
 			return
 		}
 		c.Set("workerClaims", claims)

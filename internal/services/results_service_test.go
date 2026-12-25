@@ -180,7 +180,7 @@ func TestResultsServiceSubmit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("enqueue pending: %v", err)
 	}
-	if _, err := svc.Submit(ctx, pending.ID, domain.SubmitResultRequest{TenantID: tenantID, Status: domain.StatusCompleted, Result: map[string]any{"ok": true}}); !errors.Is(err, domain.ErrTaskNotInProgress) {
+	if _, err := svc.Submit(ctx, pending.ID, domain.SubmitResultRequest{WorkerID: workerID, TenantID: tenantID, Status: domain.StatusCompleted, Result: map[string]any{"ok": true}}); !errors.Is(err, domain.ErrTaskNotInProgress) {
 		t.Fatalf("pending submit: %v", err)
 	}
 	if _, err := svc.Submit(ctx, claimed.ID, domain.SubmitResultRequest{WorkerID: "other", TenantID: tenantID, Status: domain.StatusCompleted, Result: map[string]any{"ok": true}}); !errors.Is(err, domain.ErrNotLeaseOwner) {
