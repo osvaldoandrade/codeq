@@ -1,0 +1,32 @@
+# Changelog fragments
+
+A pull request that changes what users or operators see adds one file here.
+Nobody edits `CHANGELOG.md` in a pull request, so pull requests that land in
+parallel do not conflict.
+
+```
+changelog.d/<category>-<issue>-<slug>.md
+```
+
+- `<category>`: `security`, `breaking`, `added`, `changed`, `deprecated`,
+  `removed`, `fixed`, or `upcoming` for a change announced for the next
+  release.
+- `<issue>`: the number of the issue.
+- `<slug>`: a few lowercase words, digits and dashes.
+
+The file holds one or more markdown bullets and nothing else. A bullet starts
+with `- `; the lines that continue it start with two spaces.
+
+```markdown
+- `defer` gives a task back with a delay and does not count the delivery
+  against `maxAttempts`.
+```
+
+Write for the person who runs or calls codeQ: what changed and, when it
+matters, what they have to do. A `breaking` fragment says what breaks and what
+to do about it. An `upcoming` fragment says what the next release will change
+and what to do now.
+
+`make changelog-check` validates the files and is part of `make ci`. At
+release time `make changelog-release VERSION=x.y.z` moves them into
+`CHANGELOG.md` and `UPGRADING.md` and deletes them.

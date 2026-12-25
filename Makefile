@@ -149,10 +149,20 @@ gosec: $(TOOL_BIN)/gosec ## Reject unsuppressed medium/high gosec findings.
 	@gosec -quiet -track-suppressions -nosec-require-justification \
 		-nosec-require-rules -severity=medium -confidence=medium $(PKGS)
 
+##@ Changelog
+
+.PHONY: changelog-check changelog-release
+changelog-check: ## Validate the fragments in changelog.d.
+	@$(GO) run ./internal/tools/changelog check
+
+changelog-release: ## Move the fragments into CHANGELOG.md and UPGRADING.md (VERSION=x.y.z).
+	@test -n "$(VERSION)" || { echo "usage: make changelog-release VERSION=x.y.z" >&2; exit 2; }
+	@$(GO) run ./internal/tools/changelog release "$(VERSION)"
+
 ##@ CI
 
 .PHONY: ci
-ci: tidy-check vet lint test cover-check sec ## Full PR gate.
+ci: tidy-check changelog-check vet lint test cover-check sec ## Full PR gate.
 
 ##@ Tooling
 
