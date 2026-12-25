@@ -38,6 +38,9 @@ func SetupMappings(app *Application) {
 	{
 		producer.POST("/tasks", payload, fwd.Single(), middleware.RateLimitProducer(app.RateLimiter, app.Config), taskshttp.NewCreateTaskController(app.Scheduler).Handle)
 		producer.POST("/tasks/batch", payload, fwd.Batch(), middleware.RateLimitProducer(app.RateLimiter, app.Config), taskshttp.NewBatchCreateTaskController(app.Scheduler, declared).Handle)
+		// Whoever may create a task may cancel it, so the handler decides once
+		// it knows the command; codeq:tasks:cancel opens the other commands.
+		producer.POST("/tasks/:id/cancel", middleware.RequireAvailable(app.Scheduler.CancellationAvailable), control, fwd.Single(), middleware.RateLimitCancel(app.RateLimiter, app.Config), taskshttp.NewCancelTaskController(app.Scheduler).Handle)
 
 		worker.POST("/tasks/claim", middleware.RequireWorkerScope("codeq:claim"), control, fwd.Claim(), middleware.RateLimitWorkerClaim(app.RateLimiter, app.Config), taskshttp.NewClaimTaskController(app.Scheduler).Handle)
 		worker.POST("/tasks/claim/batch", middleware.RequireWorkerScope("codeq:claim"), control, fwd.Batch(), middleware.RateLimitWorkerClaim(app.RateLimiter, app.Config), taskshttp.NewBatchClaimTaskController(app.Scheduler, declared).Handle)
@@ -100,7 +103,7 @@ func SetupMappings(app *Application) {
 		// Pause, resume and purge (ADR 0020). A pause is one record and forwards
 		// like a single write; a purge is gated like the bulk requeue.
 		queueControl := admin(middleware.RequireScope(auth.ScopeQueuesManage))
-		queueControl.Use(taskshttp.RequireQueueControl(app.Queues))
+		queueControl.Use(middleware.RequireAvailable(app.Queues.Available))
 		queueControl.POST("/queues/:command/pause", control, fwd.Single(), taskshttp.NewPauseQueueController(app.Queues).Handle)
 		queueControl.POST("/queues/:command/resume", control, fwd.Single(), taskshttp.NewResumeQueueController(app.Queues).Handle)
 		queueControl.POST("/queues/:command/purge", control, fwd.Batch(), taskshttp.NewPurgeQueueController(app.Queues).Handle)

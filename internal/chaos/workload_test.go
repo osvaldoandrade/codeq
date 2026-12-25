@@ -13,12 +13,14 @@ import (
 
 const (
 	producers = 2
+	// withdrawers are further producers, who cancel every task they create.
+	withdrawers = 3
 	// slotsPerWorker is how many tasks one worker identity handles at once.
 	slotsPerWorker = 2
-	// createPatience bounds how long a create that names its task is sent
-	// again while its outcome stays unknown: long enough to outlast an
+	// patience bounds how long a create that names its task, or a cancel, is
+	// sent again while its outcome stays unknown: long enough to outlast an
 	// election, so that a retry is the first request a new leader sees.
-	createPatience = 3 * time.Second
+	patience = 3 * time.Second
 	// dedupKeys is small on purpose: creates must collide on a key.
 	dedupKeys = 4
 	// probeTimeout bounds one create of a probe.
@@ -68,8 +70,8 @@ func (p *picker) node() string {
 
 func (p *picker) move() { p.at = (p.at + 1 + p.rng.IntN(len(p.nodes)-1)) % len(p.nodes) }
 
-// workload is the clients of a run: producers, workers, a reader of each
-// schedule and an operator who pauses queues.
+// workload is the clients of a run: producers, some of whom cancel what they
+// create, workers, a reader of each schedule and an operator who pauses queues.
 type workload struct {
 	api   *api
 	seed  uint64
@@ -79,6 +81,10 @@ type workload struct {
 	stopWorking   chan struct{}
 	// calm makes the workers finish every task they claim, for the drain.
 	calm atomic.Bool
+	// cancels says that the cluster has acknowledged a cancel. Before that a
+	// node can run a release that does not know the status CANCELLED, and for
+	// which a result with it is not a valid request.
+	cancels atomic.Bool
 
 	producing sync.WaitGroup
 	working   sync.WaitGroup
@@ -105,6 +111,10 @@ func startWorkload(a *api, seed uint64, nodes []string) *workload {
 	for p := range producers {
 		w.producing.Add(1)
 		go w.produce(p, w.client())
+	}
+	for p := range withdrawers {
+		w.producing.Add(1)
+		go w.withdraw(p, w.client())
 	}
 	for _, command := range scheduleCommands {
 		w.producing.Add(1)
@@ -203,10 +213,12 @@ func (w *workload) produce(p int, api *api) {
 	}
 }
 
-func createOnce(api *api, client string, pick *picker, spec createSpec) {
-	if op := api.Create(client, pick.node(), spec); op.Outcome.Again() {
+func createOnce(api *api, client string, pick *picker, spec createSpec) Op {
+	op := api.Create(client, pick.node(), spec)
+	if op.Outcome.Again() {
 		pick.move()
 	}
+	return op
 }
 
 // createRetrying sends a create that names its task until the server
@@ -214,28 +226,113 @@ func createOnce(api *api, client string, pick *picker, spec createSpec) {
 // the answer, to another node. The copies are the point: the server must
 // answer each of them with the one task of the create.
 func (w *workload) createRetrying(api *api, client string, pick *picker, rng *rand.Rand, spec createSpec) {
-	if !w.createUntilAnswered(api, client, pick, rng, spec) || rng.IntN(4) != 0 {
-		return
+	send := func(node string) Op { return api.Create(client, node, spec) }
+	if w.untilAnswered(pick, rng, send).Outcome == Ack {
+		w.maybeOnceMore(pick, rng, send)
 	}
-	if !pause(w.stopProducing, between(rng, 0, 300*time.Millisecond)) {
-		return
-	}
-	pick.move()
-	w.createUntilAnswered(api, client, pick, rng, spec)
 }
 
-// createUntilAnswered reports whether the create was acknowledged.
-func (w *workload) createUntilAnswered(api *api, client string, pick *picker, rng *rand.Rand, spec createSpec) bool {
-	for started := time.Now(); time.Since(started) < createPatience; {
-		if outcome := api.Create(client, pick.node(), spec).Outcome; !outcome.Again() {
-			return outcome == Ack
+// maybeOnceMore sends one in four operations again after their answer, to
+// another node.
+func (w *workload) maybeOnceMore(pick *picker, rng *rand.Rand, send func(node string) Op) {
+	if rng.IntN(4) == 0 && pause(w.stopProducing, between(rng, 0, 300*time.Millisecond)) {
+		pick.move()
+		w.untilAnswered(pick, rng, send)
+	}
+}
+
+// untilAnswered sends an operation, each time to another node, until the server
+// answers it or the client loses patience. It returns the last copy.
+func (w *workload) untilAnswered(pick *picker, rng *rand.Rand, send func(node string) Op) Op {
+	for started := time.Now(); ; {
+		op := send(pick.node())
+		if !op.Outcome.Again() {
+			return op
 		}
 		pick.move()
-		if !pause(w.stopProducing, between(rng, 20*time.Millisecond, 100*time.Millisecond)) {
-			return false
+		if !pause(w.stopProducing, between(rng, 20*time.Millisecond, 100*time.Millisecond)) || time.Since(started) >= patience {
+			return op
 		}
 	}
-	return false
+}
+
+// withdraw creates tasks until told to stop and cancels each of them soon
+// afterwards: while it waits, while a worker holds it, or too late.
+func (w *workload) withdraw(p int, api *api) {
+	defer w.producing.Done()
+	client := fmt.Sprintf("withdrawer-%d", p+1)
+	rng := stream(w.seed, client)
+	pick := newPicker(rng, w.nodes)
+	for n := 0; !stopped(w.stopProducing); n++ {
+		spec := unwanted(rng, fmt.Sprintf("w%d-%06d", p+1, n))
+		if id := w.createUnwanted(api, client, pick, rng, spec); id != "" {
+			// A delay is counted in whole seconds, so the longer wait ends as
+			// often before the delay is over as after it.
+			wait := between(rng, 0, 250*time.Millisecond)
+			if spec.DelaySeconds > 0 {
+				wait = between(rng, 0, time.Second)
+			}
+			if !pause(w.stopProducing, wait) {
+				return
+			}
+			w.cancel(api, client, pick, rng, id)
+		}
+		if !pause(w.stopProducing, between(rng, 30*time.Millisecond, 90*time.Millisecond)) {
+			return
+		}
+	}
+}
+
+// unwanted is a create of any kind that the workload has. Some of the tasks
+// wait before anybody may claim them: while no node is down, a claim is faster
+// than the cancel of a task that is ready at once.
+func unwanted(rng *rand.Rand, logical string) createSpec {
+	spec := createSpec{Logical: logical, Command: commandMain}
+	if rng.IntN(3) == 0 {
+		spec.DelaySeconds = 1
+	}
+	switch roll := rng.IntN(100); {
+	case roll < 40:
+		spec.TaskID = "t-" + logical
+	case roll < 60:
+		spec.IdemKey = "i-" + logical
+	case roll < 80:
+		spec.Command, spec.DedupKey = commandDedup, fmt.Sprintf("k%d", rng.IntN(dedupKeys))
+	default:
+		spec.Poison = rng.IntN(3) == 0
+	}
+	return spec
+}
+
+// createUnwanted creates the task and returns the ID to cancel, or "" when the
+// client does not know it. A client that named the task cancels it even if it
+// never heard whether the create arrived.
+func (w *workload) createUnwanted(api *api, client string, pick *picker, rng *rand.Rand, spec createSpec) string {
+	send := func(node string) Op { return api.Create(client, node, spec) }
+	var op Op
+	if spec.TaskID != "" || spec.IdemKey != "" {
+		op = w.untilAnswered(pick, rng, send)
+	} else {
+		op = createOnce(api, client, pick, spec)
+	}
+	if op.Outcome == Ack {
+		return op.Task.ID
+	}
+	return spec.TaskID
+}
+
+// cancel sends a cancel until the server answers it, and now and then once more
+// after that. The second one asks for another reason, which must not replace
+// the first.
+func (w *workload) cancel(api *api, client string, pick *picker, rng *rand.Rand, id string) {
+	ask := func() func(node string) Op {
+		token := api.NewToken(client)
+		return func(node string) Op { return api.Cancel(client, node, id, token) }
+	}
+	if w.untilAnswered(pick, rng, ask()).Outcome == Ack {
+		w.cancels.Store(true)
+		w.maybeOnceMore(pick, rng, ask())
+	}
 }
 
 // watchSchedule reads the schedule of a command a few times per second, from
@@ -340,7 +437,7 @@ func (k *worker) misbehave(c *claimed) {
 		// submit then: the result meets the requeue of the expired lease.
 		time.Sleep(time.Until(c.sent.Add((leaseSeconds-1)*time.Second + between(k.rng, 0, 1600*time.Millisecond))))
 		k.finish(c, StatusCompleted)
-	case roll < 70:
+	case roll < 50:
 		// Most work is quick; some takes a good part of the lease.
 		work := between(k.rng, 0, 150*time.Millisecond)
 		if k.rng.IntN(10) == 0 {
@@ -348,6 +445,14 @@ func (k *worker) misbehave(c *claimed) {
 		}
 		time.Sleep(work)
 		k.finish(c, StatusCompleted)
+	case roll < 67:
+		k.attend(c)
+	case roll < 70:
+		// Drop the task without having heard of a cancel. The server must
+		// refuse that unless somebody has sent one.
+		if !k.w.cancels.Load() || k.finish(c, StatusCancelled) == Rejected {
+			k.finish(c, StatusCompleted)
+		}
 	case roll < 74:
 		k.finish(c, StatusFailed)
 	case roll < 84:
@@ -371,17 +476,41 @@ func (k *worker) misbehave(c *claimed) {
 	}
 }
 
-// finish submits a result and sends it again, with the same marker, until the
-// server acknowledges or rejects it.
-func (k *worker) finish(c *claimed, status string) {
-	token := k.api.NewToken(k.client)
-	for range 3 {
-		if !k.api.Result(k.client, k.pick.node(), k.id, c, status, token).Outcome.Again() {
+// attend works in steps and sends a heartbeat after each. When the server says
+// that somebody wants the task cancelled, the worker mostly stops there; now and
+// then it is about to finish and does so.
+func (k *worker) attend(c *claimed) {
+	for range 1 + k.rng.IntN(4) {
+		time.Sleep(between(k.rng, 50*time.Millisecond, 250*time.Millisecond))
+		beat := k.api.Heartbeat(k.client, k.pick.node(), k.id, c)
+		switch {
+		case beat.Outcome == Rejected:
+			// The delivery is over, and the task with it for this worker.
 			return
+		case beat.Outcome.Again():
+			k.pick.move()
+		case beat.CancelRequested && k.rng.IntN(4) != 0:
+			k.finish(c, StatusCancelled)
+			return
+		}
+	}
+	k.finish(c, StatusCompleted)
+}
+
+// finish submits a result and sends it again, with the same marker, until the
+// server acknowledges or rejects it. It returns the outcome of the last copy.
+func (k *worker) finish(c *claimed, status string) Outcome {
+	token := k.api.NewToken(k.client)
+	outcome := Unknown
+	for range 3 {
+		outcome = k.api.Result(k.client, k.pick.node(), k.id, c, status, token).Outcome
+		if !outcome.Again() {
+			break
 		}
 		k.pick.move()
 		time.Sleep(between(k.rng, 50*time.Millisecond, 150*time.Millisecond))
 	}
+	return outcome
 }
 
 // Probe asks every node at once, again and again, to create a task, until

@@ -179,6 +179,7 @@ func (r *TaskRepository) stageRequeue(b *pebbledb.Batch, task *domain.Task, dlqK
 	task.LeaseUntil = ""
 	task.ResultKey = ""
 	task.Progress = nil
+	coretask.ForgetCancel(task)
 	task.UpdatedAt = r.now()
 	body, err := sonic.Marshal(task)
 	if err != nil {
@@ -356,8 +357,7 @@ func (r *TaskRepository) deleteReserved(ctx context.Context, taskID string) erro
 		return domain.ErrTaskInProgress
 	}
 	if coretask.AwaitsDelayedMove(task) {
-		// The sweep counts the entries it removes, so it must not meet this
-		// one while it is deleted.
+		// No sweep until the entry is counted out; see noteLeft.
 		unlockDelayed, err := r.lockDelayed(ctx, task.Command, task.TenantID)
 		if err != nil {
 			return err
@@ -372,18 +372,20 @@ func (r *TaskRepository) deleteReserved(ctx context.Context, taskID string) erro
 	if task, err = r.Get(ctx, taskID); err != nil {
 		return err
 	}
+	entry, err := r.waitingEntry(task)
+	if err != nil {
+		return err
+	}
 	b := r.db.Batch()
 	defer b.Close()
-	switch err := r.stageDelete(b, task); {
-	case err != nil:
-		return err
-	case task.Status != domain.StatusPending:
-		return r.db.CommitBatch(b)
-	case task.LastKnownLocation == domain.LocationDelayed:
-		return r.deleteDelayed(b, task)
-	default:
-		return r.deleteReady(b, task)
+	err = errors.Join(r.stageDelete(b, task), stageDequeue(b, entry))
+	if err == nil {
+		err = r.db.CommitBatch(b)
 	}
+	if err == nil && entry != nil {
+		r.noteLeft(task)
+	}
+	return err
 }
 
 // stageDelete adds to b the removal of a task that no worker holds: its body,
@@ -403,48 +405,41 @@ func (r *TaskRepository) stageDelete(b *pebbledb.Batch, task *domain.Task) error
 	)
 }
 
-// deleteReady adds the task's pending entry to b and commits. The entry's
-// sequence is not in the body, so it is found in the task's own priority
-// bucket.
-func (r *TaskRepository) deleteReady(b *pebbledb.Batch, task *domain.Task) error {
-	lower, upper := PrefixPendingPrio(task.Command, task.TenantID, coretask.NormalizePriority(task.Priority))
-	key, err := r.findIndexEntry(lower, upper, task.ID)
-	if err != nil {
-		return err
+// ---------- leaving a queue without a claim ----------
+
+// waitingEntry returns the key of the queue entry of t, pending or delayed. It
+// is nil for a task that does not wait, and for one that has no entry. The
+// sequence or the score in the key is not in the body, so this scans the task's
+// own bucket.
+func (r *TaskRepository) waitingEntry(t *domain.Task) ([]byte, error) {
+	if t.Status != domain.StatusPending {
+		return nil, nil
 	}
-	if key == nil {
-		return r.db.CommitBatch(b)
+	lower, upper := PrefixPendingPrio(t.Command, t.TenantID, coretask.NormalizePriority(t.Priority))
+	if t.LastKnownLocation == domain.LocationDelayed {
+		lower, upper = PrefixDelayed(t.Command, t.TenantID)
 	}
-	if err := b.Delete(key, nil); err != nil {
-		return err
-	}
-	if err := r.db.CommitBatch(b); err != nil {
-		return err
-	}
-	metrics.QueueDepth.WithLabelValues(string(task.Command), "ready").Dec()
-	return nil
+	return r.findIndexEntry(lower, upper, t.ID)
 }
 
-// deleteDelayed adds the task's delayed entry to b and commits. The caller
-// holds the delayed-move flag of the bucket.
-func (r *TaskRepository) deleteDelayed(b *pebbledb.Batch, task *domain.Task) error {
-	lower, upper := PrefixDelayed(task.Command, task.TenantID)
-	key, err := r.findIndexEntry(lower, upper, task.ID)
-	if err != nil {
-		return err
+// stageDequeue adds to b the removal of entry, as waitingEntry returned it.
+func stageDequeue(b *pebbledb.Batch, entry []byte) error {
+	if entry == nil {
+		return nil
 	}
-	if key != nil {
-		if err := b.Delete(key, nil); err != nil {
-			return err
-		}
+	return b.Delete(entry, nil)
+}
+
+// noteLeft counts a queue entry out, once its removal is committed. t shows where
+// it waited. For a delayed task the caller holds the delayed-move flag of the
+// bucket since before the commit. A sweep in between would find no delayed task
+// left and set their count to zero, and the next one would be counted out instead.
+func (r *TaskRepository) noteLeft(t *domain.Task) {
+	if t.LastKnownLocation == domain.LocationDelayed {
+		r.addDelayed(t.Command, t.TenantID, -1)
+		return
 	}
-	if err := r.db.CommitBatch(b); err != nil {
-		return err
-	}
-	if key != nil {
-		r.addDelayed(task.Command, task.TenantID, -1)
-	}
-	return nil
+	metrics.QueueDepth.WithLabelValues(string(t.Command), "ready").Dec()
 }
 
 // findIndexEntry returns the key of id in [lower, upper), whose keys are

@@ -81,6 +81,7 @@ refused like any other create.
 | The body of every request that carries no payload, such as a claim, a heartbeat, a topic or a schedule | 1 MiB | `413 payload_too_large` |
 | A progress value | 64 KiB of compact JSON | `413 payload_too_large` |
 | The `metadata` of a task | 16 entries, with keys of 64 characters and values of 256 bytes ([the rule](../README.md#put-metadata-on-a-task)) | `400 invalid_request` |
+| `reason` of a cancel | 1024 bytes | `400 invalid_request` |
 | A page of a task listing | 500 tasks | `400 invalid_request` |
 | What a listing with a `metadata` filter reads | The page ends after 5,000 tasks, however few of them match, and has a `nextCursor` | none |
 | What a listing of `completed`, `failed` or `cancelled` tasks looks at | The page ends after 10,000 finished tasks of a shard, however few of them have that status, and has a `nextCursor` | none |

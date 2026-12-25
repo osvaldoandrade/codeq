@@ -81,6 +81,14 @@ func wantsAllTenants(c *gin.Context) (bool, error) {
 	}
 }
 
+// MayCancel reports whether the caller may cancel a task of cmd (ADR 0019):
+// whoever may create the task, and whoever holds codeq:tasks:cancel, by itself or
+// as an administrator. That the task belongs to the caller's tenant, and to the
+// topic of a binding-scoped token, is for the handler to check.
+func MayCancel(c *gin.Context, cmd domain.Command) bool {
+	return ProducerCommandGrant(c).MayCreate(cmd) || holdsScope(c, auth.ScopeTasksCancel)
+}
+
 // holdsScope reports whether the caller holds scope, by itself or as an
 // administrator.
 func holdsScope(c *gin.Context, scope string) bool {

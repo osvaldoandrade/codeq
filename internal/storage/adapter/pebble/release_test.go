@@ -66,7 +66,7 @@ func TestReleaseLeavesALaterDeliveryAlone(t *testing.T) {
 		}, domain.ErrNotLeaseOwner},
 		"its worker sent a heartbeat": {func(t *testing.T, f *countFixture, claimed *domain.Task) {
 			t.Helper()
-			if err := f.repo.Heartbeat(ctx, claimed.ID, countWorker, countTenant, 600); err != nil {
+			if _, err := f.repo.Heartbeat(ctx, claimed.ID, countWorker, countTenant, 600); err != nil {
 				t.Fatalf("heartbeat: %v", err)
 			}
 		}, domain.ErrNotLeaseOwner},

@@ -156,6 +156,12 @@ func isManualRun(route string) bool {
 	return strings.HasPrefix(route, pathAdmin+"/schedules/") && path.Base(route) == "run"
 }
 
+// isCancel reports whether a path is the route that cancels a task, which came
+// with v0.7.0 too.
+func isCancel(route string) bool {
+	return strings.HasPrefix(route, pathTasks) && path.Base(route) == "cancel"
+}
+
 // asBuild answers GET /version the way the given release does, and has no
 // route that came after it.
 func asBuild(engine http.Handler, b build) http.HandlerFunc {
@@ -163,7 +169,7 @@ func asBuild(engine http.Handler, b build) http.HandlerFunc {
 		switch {
 		case r.URL.Path == "/version" && b == noRoute:
 			http.NotFound(w, r)
-		case b != current && (isQueueControl(r.URL.Path) || isManualRun(r.URL.Path)):
+		case b != current && (isQueueControl(r.URL.Path) || isManualRun(r.URL.Path) || isCancel(r.URL.Path)):
 			http.NotFound(w, r)
 		case r.URL.Path == "/version" && b == buildOnly:
 			_, _ = w.Write([]byte(`{"version":"0.6.0","commit":"abc","builtAt":"unknown","goVersion":"go1.26"}`))

@@ -32,8 +32,8 @@ type TaskRepository struct {
 
 	reconcile reconcileTracker
 
-	// leaseDeadLetter is told of the tasks a claim dead-letters because it
-	// found their last lease expired (SetDeadLetterCallback).
+	// leaseDeadLetter is told of the tasks a claim ends because it found their
+	// lease expired (SetDeadLetterCallback).
 	leaseDeadLetter DeadLetterCallback
 
 	// queues is the claim fast path: one FIFO of (seq, id) hints per
@@ -295,8 +295,8 @@ func openTaskRepository(db *DB, tz *time.Location, backoffPolicy string, backoff
 	return r, nil
 }
 
-// SetDeadLetterCallback sets what is told of a task whose last lease ran out
-// when a claim finds it. Whether a claim or the reaper finds it is a matter of
+// SetDeadLetterCallback sets what is told of a task that ends because a claim
+// finds its lease expired. Whether a claim or the reaper finds it is a matter of
 // timing, so both get the same callback (ReaperOptions.DLQCallback). It must run
 // before the first claim.
 func (r *TaskRepository) SetDeadLetterCallback(fn DeadLetterCallback) { r.leaseDeadLetter = fn }

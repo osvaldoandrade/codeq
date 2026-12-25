@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -71,8 +72,8 @@ type refusal struct {
 
 // contractTasks are the tasks the walk sends requests about, one per state
 // that decides an answer. All of them belong to the tenant of the static
-// tokens but foreign.
-type contractTasks struct{ pending, held, finished, foreign string }
+// tokens but foreign and reserved, whose command takes a grant.
+type contractTasks struct{ pending, held, finished, foreign, reserved string }
 
 func (s *bindingSuite) contractTasks() contractTasks {
 	s.t.Helper()
@@ -88,6 +89,7 @@ func (s *bindingSuite) contractTasks() contractTasks {
 	named := s.call(http.MethodPost, pathTasks, s.producerToken(isoTenantA), map[string]any{keyCommand: command, keyPayload: 1, fwdTaskID: "taken-by-another-tenant"})
 	s.expect(named, http.StatusAccepted, "", "a named task of another tenant")
 	out.foreign, _ = named.body[keyID].(string)
+	out.reserved = s.createTask(s.scopedToken(isoTenantA, nil, []string{"cf-contract"}), "cf-contract")
 	return out
 }
 
@@ -127,6 +129,7 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 		return sized(s.t, size, func(pad string) any { return map[string]any{keyCommand: "c", keyPayload: pad} })
 	}
 	malformed := json.RawMessage(`[1]`)
+	cancel := func(id string) string { return pathTasks + "/" + id + "/cancel" }
 	policy := map[string]any{"priorityTiers": []int{0}, "maxAttempts": 1, "deadLetterTopicRef": "dlq"}
 	out := map[string][]refusal{
 		"POST /v1/codeq/tasks": {
@@ -140,6 +143,14 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 		"POST /v1/codeq/tasks/batch": {
 			{name: "no tasks", path: pathTasksBatch, token: admin, body: map[string]any{keyTasks: []any{}}, code: domain.ErrInvalidRequest},
 			{name: "reserved command", path: pathTasksBatch, token: producer, body: map[string]any{keyTasks: []any{map[string]any{keyCommand: "cf-reserved"}}}, code: domain.ErrEventTypeNotAllowed},
+		},
+		"POST /v1/codeq/tasks/:id/cancel": {
+			{name: "unknown task", path: cancel("no-such-task"), token: admin, code: domain.ErrTaskNotFound},
+			{name: "task of another tenant", path: cancel(tasks.foreign), token: admin, code: domain.ErrTaskNotFound},
+			{name: "finished task", path: cancel(tasks.finished), token: admin, code: domain.ErrTaskAlreadyFinished},
+			{name: "reserved command", path: cancel(tasks.reserved), token: producer, code: domain.ErrEventTypeNotAllowed},
+			{name: "malformed body", path: cancel(tasks.pending), token: admin, body: malformed, code: domain.ErrInvalidRequest},
+			{name: "reason over its limit", path: cancel(tasks.pending), token: admin, body: map[string]any{"reason": strings.Repeat("r", coretask.MaxCancelReason+1)}, code: domain.ErrInvalidRequest},
 		},
 		"POST /v1/codeq/tasks/claim": {
 			{name: "malformed body", path: pathClaim, token: worker, body: malformed, code: domain.ErrInvalidRequest},

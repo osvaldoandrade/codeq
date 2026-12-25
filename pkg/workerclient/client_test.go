@@ -116,6 +116,28 @@ func (f *fixture) enqueue(t *testing.T, body string) {
 	}
 }
 
+// call sends a request to the HTTP API and returns the status and the task in the
+// answer.
+func (f *fixture) call(t *testing.T, method, path, body string) (int, domain.Task) {
+	t.Helper()
+	req, err := http.NewRequest(method, f.httpURL+"/v1/codeq/tasks"+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer dev-token")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	var task domain.Task
+	if err := json.NewDecoder(resp.Body).Decode(&task); err != nil {
+		t.Fatalf("%s %s: %d: %v", method, path, resp.StatusCode, err)
+	}
+	return resp.StatusCode, task
+}
+
 func TestClient_RunCompletedHappyPath(t *testing.T) {
 	f := newFixture(t)
 	defer f.stop()
@@ -286,6 +308,67 @@ func TestClient_RunDefer(t *testing.T) {
 					}
 				case <-ctx.Done():
 					t.Fatalf("delivery %d never came", i+1)
+				}
+			}
+		})
+	}
+}
+
+// TestClient_RunStopsACancelledTask: the context of the handler ends as soon as
+// somebody cancels its task, with the reason as its cause, and Cancelled ends the
+// task. Another task of the same batch is not touched.
+func TestClient_RunStopsACancelledTask(t *testing.T) {
+	for _, batchSize := range []int{1, 4} {
+		t.Run(fmt.Sprintf("batch size %d", batchSize), func(t *testing.T) {
+			f := newFixture(t)
+			defer f.stop()
+			f.enqueue(t, `{"command":"GENERATE_MASTER","payload":"runs until it is stopped","taskId":"stopped","priority":5}`)
+			f.enqueue(t, `{"command":"GENERATE_MASTER","payload":"other","taskId":"other"}`)
+
+			c, err := workerclient.New(workerclient.Config{
+				Addr: f.streamAddr, Token: "dev-token", Commands: []string{"GENERATE_MASTER"}, BatchSize: batchSize, LeaseSeconds: 60,
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			defer c.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), wait.DefaultTimeout)
+			defer cancel()
+
+			started, cause := make(chan struct{}, 1), make(chan error, 1)
+			go func() {
+				_ = c.Run(ctx, func(ctx context.Context, task workerclient.Task) workerclient.Result {
+					if task.ID != "stopped" {
+						return workerclient.Completed(map[string]any{"ok": true})
+					}
+					started <- struct{}{}
+					<-ctx.Done()
+					cause <- context.Cause(ctx)
+					if errors.Is(context.Cause(ctx), workerclient.ErrCancelRequested) {
+						return workerclient.Cancelled()
+					}
+					return workerclient.Abandon()
+				})
+			}()
+			select {
+			case <-started:
+			case <-ctx.Done():
+				t.Fatal("the task was not delivered")
+			}
+			if status, task := f.call(t, http.MethodPost, "/stopped/cancel", `{"reason":"the user closed the export"}`); status != http.StatusOK || task.Status != domain.StatusInProgress {
+				t.Fatalf("cancel: %d %+v", status, task)
+			}
+			if err := <-cause; !errors.Is(err, workerclient.ErrCancelRequested) || !strings.Contains(err.Error(), "the user closed the export") {
+				t.Fatalf("the context of the handler ended with %v", err)
+			}
+			for id, want := range map[string]domain.TaskStatus{"stopped": domain.StatusCancelled, "other": domain.StatusCompleted} {
+				var task domain.Task
+				wait.Until(t, wait.DefaultTimeout, "task "+id+" to end", func() bool {
+					_, task = f.call(t, http.MethodGet, "/"+id, "")
+					return task.Status.Finished()
+				})
+				if task.Status != want || (want == domain.StatusCancelled) != (task.Error == "the user closed the export") {
+					t.Errorf("task %s: %s with the error %q, want %s", id, task.Status, task.Error, want)
 				}
 			}
 		})

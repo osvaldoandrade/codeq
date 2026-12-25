@@ -2,7 +2,8 @@
 // Workers open a long-lived bidirectional stream, send Hello once to
 // authenticate, then loop sending Ready/Result/Nack/Defer/Heartbeat/Abandon
 // events. The server pushes Task assignments down the same stream when
-// claims succeed. This removes the per-call HTTP middleware tax that
+// claims succeed, and a TaskCancel when somebody asks to cancel a task the
+// worker holds. This removes the per-call HTTP middleware tax that
 // dominated CPU at peak load after Phase 1.2.
 package worker
 
@@ -45,7 +46,7 @@ type Scheduler interface {
 	// The lease-holder operations take the session's worker ID and tenant:
 	// the worker ID a client sends in Hello is a label inside the tenant of
 	// its token, never an identity on its own (ADR 0018 rule 2).
-	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error
+	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (cancelRequested bool, err error)
 	NackTask(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack) (coretask.Returned, error)
 	DeferTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (coretask.Returned, error)
 	Abandon(ctx context.Context, taskID, workerID, tenantID string) (coretask.Returned, error)
@@ -71,6 +72,9 @@ type Server struct {
 	// Limits bounds the items of one message and the payload of its results.
 	// The zero value bounds neither.
 	Limits limits.Limits
+	// Sessions gets every stream while it is open, so that its worker can be
+	// told of a cancel request. nil means that nobody tells the workers.
+	Sessions *Sessions
 }
 
 // New builds a Server.
@@ -185,6 +189,9 @@ func (s *Server) Stream(stream workerpb.WorkerStream_StreamServer) error {
 	// otherwise the gRPC runtime can reap the stream while a final Send
 	// is still in flight.
 	defer sess.closeWriter()
+	// From here on the worker hears of cancel requests for the tasks it holds.
+	s.Sessions.add(sess)
+	defer s.Sessions.remove(sess) // before the writer closes
 
 	// Readys wait for a task until the worker closes its side of the stream.
 	// After that it could not report a result, and a Ready that went on
@@ -518,7 +525,7 @@ func submissionOf(sess *streamSession, req *workerpb.Result) (domain.SubmitResul
 		TenantID: sess.tenantID,
 		Error:    req.Error,
 	}
-	if out.Status != domain.StatusCompleted && out.Status != domain.StatusFailed {
+	if !out.Status.Finished() {
 		return out, errInvalidStatus
 	}
 	if len(req.ResultJson) > 0 && sonic.Unmarshal(req.ResultJson, &out.Result) != nil {
@@ -567,7 +574,8 @@ func nackOf(req *workerpb.Nack) coretask.Nack {
 }
 
 func (s *Server) handleHeartbeat(ctx context.Context, sess *streamSession, req *workerpb.Heartbeat) {
-	if err := s.Scheduler.Heartbeat(ctx, req.TaskId, sess.workerID, sess.tenantID, int(req.ExtendSeconds)); err != nil {
+	cancelRequested, err := s.Scheduler.Heartbeat(ctx, req.TaskId, sess.workerID, sess.tenantID, int(req.ExtendSeconds))
+	if err != nil {
 		e := s.refusal(ctx, sess, err)
 		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_HeartbeatAck{
 			HeartbeatAck: &workerpb.HeartbeatAck{TaskId: req.TaskId, Code: e.Code, ErrorMessage: e.Error()},
@@ -575,7 +583,7 @@ func (s *Server) handleHeartbeat(ctx context.Context, sess *streamSession, req *
 		return
 	}
 	_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_HeartbeatAck{
-		HeartbeatAck: &workerpb.HeartbeatAck{TaskId: req.TaskId, Ok: true},
+		HeartbeatAck: &workerpb.HeartbeatAck{TaskId: req.TaskId, Ok: true, CancelRequested: cancelRequested},
 	}})
 }
 
@@ -689,6 +697,14 @@ func (s *streamSession) send(ev *workerpb.ServerEvent) error {
 	}
 }
 
+// offer hands ev to the writer if it can take it now, and drops it otherwise.
+func (s *streamSession) offer(ev *workerpb.ServerEvent) {
+	select {
+	case s.sendCh <- ev:
+	default:
+	}
+}
+
 // sendError reports a failure that belongs to no ack.
 func (s *streamSession) sendError(e *domain.Error) error {
 	return s.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_Error{
@@ -749,7 +765,7 @@ var (
 	errAlreadyAuthenticated = domain.ErrInvalidRequest.Withf("the stream is already authenticated: Hello is only its first message")
 	errUnknownEvent         = domain.ErrInvalidRequest.Withf("unknown event")
 	errNilResult            = domain.ErrInvalidRequest.Withf("empty result")
-	errInvalidStatus        = domain.ErrInvalidRequest.Withf("invalid 'status' (use COMPLETED or FAILED)")
+	errInvalidStatus        = domain.ErrInvalidRequest.Withf("invalid 'status' (use COMPLETED, FAILED or CANCELLED)")
 	errInvalidResultJSON    = domain.ErrInvalidRequest.Withf("invalid 'result_json' (use one JSON object)")
 )
 

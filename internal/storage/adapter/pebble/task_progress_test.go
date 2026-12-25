@@ -50,7 +50,7 @@ func TestProgressLeaseHolderWritesAndKeepsItAcrossNack(t *testing.T) {
 	if err != nil || strings.Contains(string(raw), `"progress"`) {
 		t.Fatalf("task body before any report must omit progress: %s (err %v)", raw, err)
 	}
-	if err := repo.Progress(ctx, task.ID, progressWorker, "", json.RawMessage(`{"done":3,"total":10}`)); err != nil {
+	if _, err := repo.Progress(ctx, task.ID, progressWorker, "", json.RawMessage(`{"done":3,"total":10}`)); err != nil {
 		t.Fatalf("owner progress: %v", err)
 	}
 	got, _ := repo.Get(ctx, task.ID)
@@ -59,7 +59,7 @@ func TestProgressLeaseHolderWritesAndKeepsItAcrossNack(t *testing.T) {
 		t.Fatalf("progress changed lease state: %+v", got)
 	}
 
-	if err := repo.Progress(ctx, task.ID, progressOther, "", json.RawMessage(`99`)); !errors.Is(err, domain.ErrNotLeaseOwner) {
+	if _, err := repo.Progress(ctx, task.ID, progressOther, "", json.RawMessage(`99`)); !errors.Is(err, domain.ErrNotLeaseOwner) {
 		t.Fatalf("other worker: err %v, want ErrNotLeaseOwner", err)
 	}
 	if _, err := repo.Nack(ctx, task.ID, progressWorker, "", coretask.Nack{Reason: "retry"}, coretask.Limits{MaxAttempts: 3}); err != nil {
@@ -70,7 +70,7 @@ func TestProgressLeaseHolderWritesAndKeepsItAcrossNack(t *testing.T) {
 	// Nobody holds a pending task. That is the answer for every worker, the
 	// one that held the task before included.
 	for _, worker := range []string{"", progressWorker, progressOther} {
-		if err := repo.Progress(ctx, task.ID, worker, "", json.RawMessage(`1`)); !errors.Is(err, domain.ErrTaskNotInProgress) {
+		if _, err := repo.Progress(ctx, task.ID, worker, "", json.RawMessage(`1`)); !errors.Is(err, domain.ErrTaskNotInProgress) {
 			t.Fatalf("pending task, worker %q: err %v, want ErrTaskNotInProgress", worker, err)
 		}
 	}
@@ -80,7 +80,7 @@ func TestProgressLeaseHolderWritesAndKeepsItAcrossNack(t *testing.T) {
 		t.Fatalf("re-claim: ok=%v err=%v", ok, err)
 	}
 	wantProgress(t, again, `{"done":3,"total":10}`)
-	if err := repo.Progress(ctx, task.ID, progressOther, "", json.RawMessage(`"half"`)); err != nil {
+	if _, err := repo.Progress(ctx, task.ID, progressOther, "", json.RawMessage(`"half"`)); err != nil {
 		t.Fatalf("new owner progress: %v", err)
 	}
 	got, _ = repo.Get(ctx, task.ID)
@@ -89,7 +89,7 @@ func TestProgressLeaseHolderWritesAndKeepsItAcrossNack(t *testing.T) {
 
 func TestProgressUnknownTask(t *testing.T) {
 	repo := NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
-	if err := repo.Progress(context.Background(), "missing", progressWorker, "", json.RawMessage(`1`)); !errors.Is(err, domain.ErrTaskNotFound) {
+	if _, err := repo.Progress(context.Background(), "missing", progressWorker, "", json.RawMessage(`1`)); !errors.Is(err, domain.ErrTaskNotFound) {
 		t.Fatalf("err %v, want ErrTaskNotFound", err)
 	}
 }
@@ -104,7 +104,7 @@ func TestShardedProgressRoutesToOwningShard(t *testing.T) {
 	for i := range 8 {
 		task := claimForProgress(t, sharded, progressWorker)
 		value := json.RawMessage(fmt.Sprintf(`{"step":%d}`, i))
-		if err := sharded.Progress(ctx, task.ID, progressWorker, "", value); err != nil {
+		if _, err := sharded.Progress(ctx, task.ID, progressWorker, "", value); err != nil {
 			t.Fatalf("sharded progress: %v", err)
 		}
 		got, err := shards[sharded.shardOf(task.ID)].Get(ctx, task.ID)
@@ -113,7 +113,7 @@ func TestShardedProgressRoutesToOwningShard(t *testing.T) {
 		}
 		wantProgress(t, got, string(value))
 	}
-	if err := sharded.Progress(ctx, "missing", progressWorker, "", json.RawMessage(`1`)); !errors.Is(err, domain.ErrTaskNotFound) {
+	if _, err := sharded.Progress(ctx, "missing", progressWorker, "", json.RawMessage(`1`)); !errors.Is(err, domain.ErrTaskNotFound) {
 		t.Fatalf("sharded unknown: err %v, want ErrTaskNotFound", err)
 	}
 }

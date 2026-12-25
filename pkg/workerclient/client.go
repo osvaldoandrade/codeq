@@ -28,6 +28,12 @@ import (
 // tracer provider (otel.SetTracerProvider) gets one span around each call, a
 // child of the span that created the task. Without a provider nothing is
 // recorded, and the requests a handler makes with ctx still carry the trace.
+//
+// ctx ends when the handler returns, when Run ends, and when somebody asks to
+// cancel the task, possibly before the handler is called. In the last case its
+// cause is ErrCancelRequested, and a handler that stops for it returns
+// Cancelled. One that goes on returns what became of the work, and that is how
+// the task ends.
 type Handler func(ctx context.Context, t Task) Result
 
 // Config controls Client behavior. Addr and Token are required; the
@@ -175,9 +181,12 @@ type session struct {
 	// task path). For BatchSize>1 it contains up to BatchSize tasks
 	// from a single TaskBatch — kept together so the slot can issue
 	// one ResultBatch in response without serial Send overhead.
-	batchCh chan []*workerpb.Task
+	batchCh chan []*heldTask
 	log     *slog.Logger
 	tracer  trace.Tracer
+	// held are the tasks that came through batchCh, for the cancels that come
+	// after them.
+	held heldTasks
 
 	ctx        context.Context
 	sendCh     chan *workerpb.WorkerEvent
@@ -194,7 +203,7 @@ func newSession(ctx context.Context, cfg Config, stream workerpb.WorkerStream_St
 	s := &session{
 		cfg:        cfg,
 		stream:     stream,
-		batchCh:    make(chan []*workerpb.Task),
+		batchCh:    make(chan []*heldTask),
 		log:        cfg.Logger,
 		tracer:     otel.Tracer(tracerName),
 		ctx:        ctx,
@@ -304,20 +313,15 @@ func (s *session) readLoop(ctx context.Context) error {
 		}
 		switch e := ev.Event.(type) {
 		case *workerpb.ServerEvent_Task:
-			select {
-			case s.batchCh <- []*workerpb.Task{e.Task.Task}:
-			case <-ctx.Done():
+			if !s.assign(ctx, []*workerpb.Task{e.Task.Task}) {
 				return nil
 			}
 		case *workerpb.ServerEvent_TaskBatch:
-			if len(e.TaskBatch.Tasks) == 0 {
-				continue
-			}
-			select {
-			case s.batchCh <- e.TaskBatch.Tasks:
-			case <-ctx.Done():
+			if len(e.TaskBatch.Tasks) > 0 && !s.assign(ctx, e.TaskBatch.Tasks) {
 				return nil
 			}
+		case *workerpb.ServerEvent_TaskCancel:
+			s.held.stop(e.TaskCancel.TaskId, e.TaskCancel.Reason)
 		case *workerpb.ServerEvent_Error:
 			s.log.Warn("workerclient: server error event",
 				"code", e.Error.Code, "msg", e.Error.Message)
@@ -329,6 +333,17 @@ func (s *session) readLoop(ctx context.Context) error {
 		default:
 			s.logRefusedAck(ev)
 		}
+	}
+}
+
+// assign hands the tasks of one assignment to a slot, and reports false when ctx
+// ends first.
+func (s *session) assign(ctx context.Context, tasks []*workerpb.Task) bool {
+	select {
+	case s.batchCh <- s.held.take(ctx, tasks):
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 
@@ -407,7 +422,7 @@ func (s *session) slotLoop(ctx context.Context, h Handler) {
 			if !ok {
 				return
 			}
-			s.dispatchBatch(ctx, h, batch)
+			s.dispatchBatch(h, batch)
 		case <-ctx.Done():
 			return
 		}
@@ -416,38 +431,25 @@ func (s *session) slotLoop(ctx context.Context, h Handler) {
 
 // dispatchBatch invokes the handler for every task in the batch and
 // coalesces the results into one ResultBatch send when len(batch)>1.
-// Splits Result vs Nack vs Defer vs Abandon per result kind: only
-// "Completed" and "Failed" carry through the batch path because
-// BatchSubmit on the server only handles Submit. The others are rare
-// under load and fall back to per-message sends.
-func (s *session) dispatchBatch(ctx context.Context, h Handler, batch []*workerpb.Task) {
+// Only the results that end a task carry through the batch path, because
+// BatchSubmit on the server only handles Submit. Nack, Defer and Abandon are
+// rare under load and fall back to per-message sends.
+func (s *session) dispatchBatch(h Handler, batch []*heldTask) {
 	if len(batch) == 1 {
-		s.dispatch(ctx, h, batch[0])
+		s.dispatch(h, batch[0])
 		return
 	}
 	results := make([]*workerpb.Result, 0, len(batch))
-	for _, pt := range batch {
-		res := s.handle(ctx, h, protoToTask(pt))
-		switch res.kind {
-		case resultCompleted:
-			var payload []byte
-			if res.body != nil {
-				if b, err := sonic.Marshal(res.body); err == nil {
-					payload = b
-				}
-			}
-			results = append(results, &workerpb.Result{
-				TaskId: pt.Id, Status: "COMPLETED", ResultJson: payload,
-			})
-		case resultFailed:
-			results = append(results, &workerpb.Result{
-				TaskId: pt.Id, Status: "FAILED", Error: res.err,
-			})
-		default:
-			// Nack / Defer / Abandon don't go through BatchSubmit on the server;
-			// send per-task so they take the rare-path handler.
-			_ = s.applyResult(pt.Id, res)
+	for _, task := range batch {
+		res := s.runHandler(h, task)
+		if !res.ends() {
+			_ = s.applyResult(task.Id, res)
+			continue
 		}
+		// Unlike a task that came alone, one of a batch ends without its body
+		// when the body does not marshal.
+		end, _ := endOf(task.Id, res)
+		results = append(results, end)
 	}
 	if len(results) > 0 {
 		if err := s.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_ResultBatch{
@@ -458,40 +460,44 @@ func (s *session) dispatchBatch(ctx context.Context, h Handler, batch []*workerp
 	}
 }
 
-func (s *session) dispatch(ctx context.Context, h Handler, pt *workerpb.Task) {
-	res := s.handle(ctx, h, protoToTask(pt))
-	if err := s.applyResult(pt.Id, res); err != nil {
+// runHandler runs h for a task, which a cancel reaches until h returns.
+func (s *session) runHandler(h Handler, task *heldTask) Result {
+	defer s.held.settle(task)
+	return s.handle(task.ctx, h, protoToTask(task.Task))
+}
+
+func (s *session) dispatch(h Handler, task *heldTask) {
+	res := s.runHandler(h, task)
+	if err := s.applyResult(task.Id, res); err != nil {
 		s.log.Warn("workerclient: apply result",
-			"taskId", pt.Id, "kind", res.kind, "err", err)
+			"taskId", task.Id, "kind", res.kind, "err", err)
 	}
 }
 
+// endOf is the message for a result that ends the task. With an error it is
+// complete but for the body.
+func endOf(taskID string, r Result) (*workerpb.Result, error) {
+	end := &workerpb.Result{TaskId: taskID, Status: string(endings[r.kind]), Error: r.err}
+	if r.body == nil {
+		return end, nil
+	}
+	body, err := sonic.Marshal(r.body)
+	if err != nil {
+		return end, fmt.Errorf("marshal result body: %w", err)
+	}
+	end.ResultJson = body
+	return end, nil
+}
+
 func (s *session) applyResult(taskID string, r Result) error {
-	switch r.kind {
-	case resultCompleted:
-		var payload []byte
-		if r.body != nil {
-			b, err := sonic.Marshal(r.body)
-			if err != nil {
-				return fmt.Errorf("marshal result body: %w", err)
-			}
-			payload = b
+	if r.ends() {
+		end, err := endOf(taskID, r)
+		if err != nil {
+			return err
 		}
-		return s.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Result{
-			Result: &workerpb.Result{
-				TaskId:     taskID,
-				Status:     "COMPLETED",
-				ResultJson: payload,
-			},
-		}})
-	case resultFailed:
-		return s.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Result{
-			Result: &workerpb.Result{
-				TaskId: taskID,
-				Status: "FAILED",
-				Error:  r.err,
-			},
-		}})
+		return s.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Result{Result: end}})
+	}
+	switch r.kind {
 	case resultNacked:
 		return s.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Nack{
 			Nack: &workerpb.Nack{

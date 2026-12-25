@@ -54,10 +54,18 @@ windows that only exist while a message is on its way.
   acknowledged. Some creates come in pairs that share a `deduplicationKey`.
   A few tasks are "poison": workers always nack them, so they must end in the
   dead-letter queue.
+- Three more producers create tasks of the same kinds and cancel each of them
+  within a second. A third of these tasks start with a delay, so that a cancel
+  finds some of them waiting, some in the hands of a worker and some finished.
+  A cancel is sent again while its outcome is unknown, and one in four once
+  more, with another reason, after it was acknowledged.
 - Eight worker loops under four worker identities claim with long-poll and
   then complete, fail, nack or abandon the task, or stop answering so the
   lease expires. Some of those come back after the lease is gone and submit
-  a result anyway, and some finish just as their lease runs out.
+  a result anyway, and some finish just as their lease runs out. Some send
+  heartbeats while they work and mostly submit `CANCELLED` when the answer
+  tells them of a cancel. A few submit `CANCELLED` without having heard of
+  one, which the server must refuse unless there is one.
 - Two schedules with `@every 1s` enqueue into a command of their own each: one
   with the defaults, and one with `catchUp` `all`, which has to make up for
   every slot that came while nobody led ([schedules](schedules.md)).
@@ -83,16 +91,17 @@ from every node's own store, and checks:
 
 | | Invariant | Checked as |
 |---|---|---|
-| I1 | An acknowledged create is never lost | every task whose create got a 2xx is on every node, finished (`COMPLETED`, or `FAILED` by a worker's result or by running out of attempts), with a result some worker submitted; once a result is acknowledged the task is not delivered or finished again, whether or not its lease still stood |
-| I2 | Only the lease holder finishes a task | no second delivery while an earlier lease certainly stands; no result, nack or abandon accepted from a worker while another certainly holds the lease; no two deliveries both finished |
+| I1 | An acknowledged create is never lost | every task whose create got a 2xx is on every node, finished (`COMPLETED`, `FAILED` by a worker's result or by running out of attempts, or `CANCELLED`), with a result some worker submitted; once a result is acknowledged it is how the task ends, and the task is not delivered or finished again, whether or not its lease still stood |
+| I2 | Only the lease holder finishes a task | no second delivery while an earlier lease certainly stands; no result, nack, abandon or heartbeat accepted from a worker while another certainly holds the lease; no two deliveries both finished |
 | I3 | Idempotent creates | every copy of a create with a `taskId` or `idempotencyKey` is answered with one and the same task; no task changes its creation time |
-| I4 | Deduplication | no task is created with a `deduplicationKey` while another of that key still waits for its first claim; no create is answered with a task that was already claimed |
+| I4 | Deduplication | no task is created with a `deduplicationKey` while another of that key still waits for its first claim; no create is answered with a task that was already claimed or cancelled |
 | I5 | One task per schedule slot | a schedule's record names one task per slot and no task for two slots, and every task it names is still there; with the defaults no two tasks are created in one second, and the record accounts for every task; with `catchUp` `all` there are as many tasks as slots, however many of them share a second; each schedule fires again after the heal |
 | I6 | Progress | after every fault that leaves a majority running and connected, a create is acknowledged within 15 s (`-chaos.recovery`) |
 | I7 | Convergence | every node returns the same tasks, results and queue counters, and the same queues as paused |
 | I8 | A store never goes back | a node that returned a schedule after one slot never returns it after an earlier one, not after a restart either |
 | I9 | Failures are honest | no request is answered `400` or `500`: all of them are valid, so what a fault causes is a `502`, `503` or `504`; a create of which every copy was refused, `leader_unavailable` included, made no task |
 | I10 | A paused queue hands out nothing | no task of a queue is delivered while the queue certainly is paused; an acknowledged pause lasts until somebody resumes the queue |
+| I11 | A cancel holds | after an acknowledged cancel no claim returns the task; when the answer says `CANCELLED`, the task was under no valid lease and ends that way; when it shows a request, the request stays on the task, every later heartbeat tells the worker of it, and without a result from the worker the task ends `CANCELLED`; nothing ends `CANCELLED` that nobody cancelled; a cancel finds every task whose create was acknowledged before |
 
 "Certainly" matters for I2: delivery is at least once, so a second delivery
 after a lease expired or was given back is correct. The checker flags a
@@ -113,9 +122,10 @@ an acknowledged task that no node can read afterwards: what a server that
 acknowledges before it commits would leave behind. After every scenario that
 passes, the harness also damages a copy of what it recorded and requires the
 checker to notice: it removes an acknowledged task from the final state, gives a
-slot of the second schedule a second task, and moves a delivery into one of the
-pauses. A scenario in which no pause was acknowledged twice fails, unless the
-cluster refuses pauses to the end.
+slot of the second schedule a second task, moves a delivery into one of the
+pauses, and lets a worker claim a task after its cancel. A scenario in which no
+pause was acknowledged twice, or no waiting task was cancelled, fails, unless the
+cluster refuses such requests to the end.
 
 ## Scenarios
 
@@ -207,5 +217,6 @@ the server.
 - Membership changes during a fault (needs #784).
 - Pausing or one-way isolating the leader, which the proxy and the cluster
   already support.
-- More than one Pebble shard, the gRPC streams, absolute-expiry topics.
+- More than one Pebble shard, the gRPC streams (and with them the `TaskCancel`
+  event), absolute-expiry topics.
 - A soak of hours and its report.

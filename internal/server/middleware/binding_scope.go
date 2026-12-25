@@ -43,6 +43,7 @@ var (
 		{http.MethodPost, routeTasks + "/batch"}:         publishOnly,
 		{http.MethodGet, routeTaskByID}:                  bothPolicies,
 		{http.MethodGet, routeTaskByID + "/result"}:      bothPolicies,
+		{http.MethodPost, routeTaskByID + "/cancel"}:     publishOnly,
 		{http.MethodPost, routeTasksClaim}:               subscribeOnly,
 		{http.MethodPost, routeTasksClaim + "/batch"}:    subscribeOnly,
 		{http.MethodPost, routeTaskByID + "/heartbeat"}:  subscribeOnly,

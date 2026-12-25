@@ -93,9 +93,12 @@ message Ready {
 
 // Result is the worker submitting completion for a previously-assigned
 // task. The server applies it and may respond with a ResultAck. Status
-// is one of COMPLETED / FAILED — the proto uses the same string values
-// as the REST API for parity. FAILED ends the task whatever its attempts: it
-// is dead-lettered with error, and an administrator can requeue it.
+// is one of COMPLETED / FAILED / CANCELLED — the proto uses the same string
+// values as the REST API for parity. FAILED ends the task whatever its
+// attempts: it is dead-lettered with error, and an administrator can requeue
+// it. CANCELLED ends a task that somebody has asked to cancel (see TaskCancel)
+// and is refused with the code cancel_not_requested for any other. A worker that
+// has done the work all the same submits COMPLETED: the result is what happened.
 message Result {
   string task_id = 1;
   string status = 2;
@@ -133,7 +136,8 @@ message Defer {
   string reason = 3;
 }
 
-// Heartbeat extends the worker's lease on a task it's still processing.
+// Heartbeat extends the worker's lease on a task it's still processing. The ack
+// says whether somebody has asked to cancel the task.
 message Heartbeat {
   string task_id = 1;
   int32 extend_seconds = 2;
@@ -214,6 +218,26 @@ message HeartbeatAck {
   bool ok = 2;
   string error_message = 3; // "<code>: <text>"
   string code = 4;          // see ResultAck.code
+  // cancel_requested reports that somebody has asked to cancel the task, as
+  // TaskCancel does. The lease is extended all the same.
+  bool cancel_requested = 5;
+}
+
+// TaskCancel tells the worker that somebody has asked to cancel a task it holds.
+// The worker keeps the lease and should stop working on the task and submit a
+// Result with the status CANCELLED. A Nack, a Defer, an Abandon and the end of
+// the lease end the task CANCELLED too, and nobody gets it again.
+//
+// The server sends it to every stream of the worker that holds the lease, as
+// long as the stream is open on the node that takes the cancel. It is not sent
+// again, except when the cancel is repeated, and HeartbeatAck says the same. It
+// can come before the assignment of its task, when both are sent at the same
+// moment, and after the worker has settled the task. A client that does not know
+// the event may ignore it.
+message TaskCancel {
+  string task_id = 1;
+  // reason is what the caller of the cancel gave as one, possibly nothing.
+  string reason = 2;
 }
 
 message NackAck {
@@ -270,6 +294,7 @@ message ServerEvent {
     TaskBatch task_batch = 8;
     ResultAckBatch result_ack_batch = 9;
     DeferAck defer_ack = 10;
+    TaskCancel task_cancel = 11;
   }
 }
 

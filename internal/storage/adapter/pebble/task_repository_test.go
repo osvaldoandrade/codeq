@@ -47,7 +47,7 @@ func TestEnqueueClaimComplete(t *testing.T) {
 		t.Fatalf("expected worker w1, got %s", got.WorkerID)
 	}
 
-	if err := repo.Heartbeat(ctx, got.ID, "w1", "", 120); err != nil {
+	if _, err := repo.Heartbeat(ctx, got.ID, "w1", "", 120); err != nil {
 		t.Fatalf("heartbeat: %v", err)
 	}
 }

@@ -135,19 +135,35 @@ func TestRequireWorkerScope(t *testing.T) {
 	}
 }
 
-// emptyBucket is a limiter that allows nothing.
-type emptyBucket struct{}
+// emptyBuckets is a limiter that allows nothing. It notes the buckets it is
+// asked for.
+type emptyBuckets struct{ asked []string }
 
-func (emptyBucket) Allow(context.Context, string, string, ratelimit.Bucket) (ratelimit.Decision, error) {
+func (l *emptyBuckets) Allow(_ context.Context, scope, key string, _ ratelimit.Bucket) (ratelimit.Decision, error) {
+	l.asked = append(l.asked, scope+" "+key)
 	return ratelimit.Decision{RetryAfter: 2 * time.Second}, nil
 }
 
+// TestRateLimitAnswersWithTheCodeAndItsDetails also checks that a cancel counts
+// against the bucket of the creates of the same producer.
 func TestRateLimitAnswersWithTheCodeAndItsDetails(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.RateLimit.Producer = config.RateLimitBucketConfig{RequestsPerMinute: 1, BurstSize: 1}
-	rec := runAuth(t, RateLimitProducer(emptyBucket{}, cfg), bearerX)
-	want := `{"error":"rate_limited","message":"too many requests","operation":"create_task","retryAfterSeconds":2,"scope":"producer"}`
-	if rec.Code != http.StatusTooManyRequests || rec.Body.String() != want || rec.Header().Get("Retry-After") != "2" {
-		t.Fatalf("got %d %s (Retry-After %q), want 429 %s", rec.Code, rec.Body.String(), rec.Header().Get("Retry-After"), want)
+	limiter := &emptyBuckets{}
+	for _, tc := range []struct {
+		operation string
+		limit     gin.HandlerFunc
+	}{
+		{"create_task", RateLimitProducer(limiter, cfg)},
+		{"cancel_task", RateLimitCancel(limiter, cfg)},
+	} {
+		rec := runAuth(t, tc.limit, bearerX)
+		want := `{"error":"rate_limited","message":"too many requests","operation":"` + tc.operation + `","retryAfterSeconds":2,"scope":"producer"}`
+		if rec.Code != http.StatusTooManyRequests || rec.Body.String() != want || rec.Header().Get("Retry-After") != "2" {
+			t.Fatalf("got %d %s (Retry-After %q), want 429 %s", rec.Code, rec.Body.String(), rec.Header().Get("Retry-After"), want)
+		}
+	}
+	if len(limiter.asked) != 2 || limiter.asked[0] != limiter.asked[1] {
+		t.Fatalf("the buckets are %q, want the same one twice", limiter.asked)
 	}
 }

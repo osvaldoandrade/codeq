@@ -43,10 +43,13 @@ type TaskRepository interface {
 	// an unknown task does, before anything else about it is examined. A
 	// task nobody holds then fails with domain.ErrTaskNotInProgress, and one
 	// that another worker holds with domain.ErrNotLeaseOwner.
-	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error
+	//
+	// Heartbeat and Progress tell the worker whether somebody has asked to
+	// cancel its task. The other two end such a task CANCELLED (ADR 0019).
+	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (cancelRequested bool, err error)
 	// Progress stores the progress value reported by the worker holding the
 	// lease of an in-progress task.
-	Progress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error
+	Progress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) (cancelRequested bool, err error)
 	// Nack gives back a task whose run failed. The task waits for its next
 	// delivery or, when this was the last one, is dead-lettered.
 	Nack(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack, limits coretask.Limits) (coretask.Returned, error)
@@ -79,11 +82,11 @@ type TaskRepository interface {
 	// finished tasks a bounded number of entries, so its page may be short, or
 	// empty, and still have a cursor.
 	ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, metadata map[string]string, limit int, cursor string) (*domain.TaskPage, error)
-	// CleanupFinished removes up to limit finished (completed or failed)
-	// tasks of one tenant whose retention ended at or before the given time,
-	// with their results. It leaves every other task, and every retention
-	// entry of another tenant, in place. The sweep across tenants belongs to
-	// the background reaper and is not part of this contract.
+	// CleanupFinished removes up to limit finished tasks of one tenant whose
+	// retention ended at or before the given time, with their results. It
+	// leaves every other task, and every retention entry of another tenant, in
+	// place. The sweep across tenants belongs to the background reaper and is
+	// not part of this contract.
 	CleanupFinished(ctx context.Context, tenantID string, limit int, before time.Time) (int, error)
 	// RequeueDLQTask moves one dead-lettered task back to the ready queue
 	// of its priority with no attempts and no error. It fails with
@@ -106,6 +109,12 @@ type TaskRepository interface {
 	// called has committed or given the task back. Claims see at once that a
 	// queue is paused, so after it no lease of a paused queue begins.
 	AwaitClaims(ctx context.Context) error
+	// CancelTask cancels the task that c names: one that waits ends CANCELLED
+	// at once, and one that a worker holds shows the request and ends as the
+	// worker settles it. It fails with domain.ErrTaskNotFound or
+	// domain.ErrTaskAlreadyFinished; repeating a cancel changes nothing. See
+	// ADR 0019.
+	CancelTask(ctx context.Context, c coretask.Cancel) (coretask.Cancelled, error)
 }
 
 // ResultRepository stores task results and the completion transition. A

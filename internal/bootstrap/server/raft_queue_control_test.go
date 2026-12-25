@@ -151,25 +151,7 @@ func TestPauseReachesTheLeadersOfAllShards(t *testing.T) {
 	for range 16 {
 		waiting[c.create(first, fwdToken, fwdCommand)] = true
 	}
-	// One node leads every group after the start. The two that are left when it
-	// stops usually share them.
-	c.nodes[first].stop()
-	nodes := c.others(first)
-	var leads []int
-	wait.Until(t, 20*time.Second, "both to know the new leader of every group", func() bool {
-		var known bool
-		leads, known = c.settled()
-		for _, node := range nodes {
-			for _, group := range c.nodes[node].app.RaftGroups {
-				if id, _ := group.LeaderInfo(); id == c.nodes[first].id {
-					return false
-				}
-			}
-		}
-		return known
-	})
-	t.Logf("groups led by each node: %v", leads)
-
+	nodes := c.stopLeaderOfAll(first)
 	paused := c.control(nodes[0], pauseAction)
 	for _, node := range nodes {
 		c.waitPaused(node, paused.body)

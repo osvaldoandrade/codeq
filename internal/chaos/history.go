@@ -22,6 +22,10 @@ const (
 	KindNack Kind = "nack"
 	// KindAbandon is a POST /tasks/{id}/abandon.
 	KindAbandon Kind = "abandon"
+	// KindHeartbeat is a POST /tasks/{id}/heartbeat.
+	KindHeartbeat Kind = "heartbeat"
+	// KindCancel is a POST /tasks/{id}/cancel.
+	KindCancel Kind = "cancel"
 	// KindSchedule is a read of a schedule the run created.
 	KindSchedule Kind = "schedule"
 	// KindPauseQueue is a POST /admin/queues/{command}/pause, and
@@ -66,7 +70,12 @@ const (
 	StatusInProgress = "IN_PROGRESS"
 	StatusCompleted  = "COMPLETED"
 	StatusFailed     = "FAILED"
+	StatusCancelled  = "CANCELLED"
 )
+
+// codeTaskNotFound is the error code of a 404 about a task, which sets it apart
+// from the 404 of a server that does not have the route.
+const codeTaskNotFound = "task_not_found"
 
 // FaultFinalHeal is the fault the harness records once every fault is
 // undone and no further one follows.
@@ -90,6 +99,10 @@ type Task struct {
 	Error       string    `json:"error,omitempty"`
 	CreatedAt   time.Time `json:"createdAt"`
 	UpdatedAt   time.Time `json:"updatedAt"`
+	// CancelRequestedAt and CancelReason are there once a cancel found the
+	// task in the hands of a worker.
+	CancelRequestedAt string `json:"cancelRequestedAt,omitempty"`
+	CancelReason      string `json:"cancelReason,omitempty"`
 }
 
 // same reports whether two views describe the same stored task.
@@ -101,10 +114,16 @@ func (t Task) same(o Task) bool {
 	return t == o
 }
 
+// claims is how often the task was claimed. A delivery that was given back
+// unused is no attempt any more; it counts as a deferral.
+func (t Task) claims() int { return t.Attempts + t.Deferrals }
+
 // Result is a stored result as a server returned it.
 type Result struct {
 	Status string `json:"status"`
-	// Token is the marker the submitting worker put in the result body.
+	// Token is the marker of whoever ended the task: the submitting worker put
+	// it in the result body, or in the error of a result that is not COMPLETED,
+	// and a client in the reason of its cancel.
 	Token string `json:"token,omitempty"`
 	Error string `json:"error,omitempty"`
 }
@@ -148,8 +167,8 @@ type Op struct {
 	// Command is the command of a create, or the one that the schedule of a
 	// read enqueues into. Every schedule of a run has a command of its own.
 	Command string `json:"command,omitempty"`
-	// TaskID is the ID a create chose, or the task a result, nack or
-	// abandon acts on.
+	// TaskID is the ID a create chose, or the task any other operation acts
+	// on.
 	TaskID   string `json:"taskId,omitempty"`
 	IdemKey  string `json:"idempotencyKey,omitempty"`
 	DedupKey string `json:"deduplicationKey,omitempty"`
@@ -157,15 +176,19 @@ type Op struct {
 	// Worker is the identity the server knows the worker by.
 	Worker       string `json:"worker,omitempty"`
 	LeaseSeconds int    `json:"leaseSeconds,omitempty"`
-	// Delivery names one acknowledged claim. A result, nack or abandon
-	// carries the delivery it acts for.
+	// Delivery names one acknowledged claim. A result, nack, abandon or
+	// heartbeat carries the delivery it acts for.
 	Delivery string `json:"delivery,omitempty"`
 
-	// ResultStatus is COMPLETED or FAILED; Token is unique per submission.
+	// ResultStatus is COMPLETED, FAILED or CANCELLED. Token is unique per
+	// submission and per cancel; the copies of one share it.
 	ResultStatus string `json:"resultStatus,omitempty"`
 	Token        string `json:"token,omitempty"`
+	// CancelRequested is what the server told the worker with the answer to a
+	// heartbeat: somebody has asked to cancel the task.
+	CancelRequested bool `json:"cancelRequested,omitempty"`
 
-	// Task is the task the server returned for a create or a claim.
+	// Task is the task the server returned for a create, a claim or a cancel.
 	Task *Task `json:"task,omitempty"`
 	// Schedule is what the read of a schedule returned.
 	Schedule *ScheduleView `json:"schedule,omitempty"`

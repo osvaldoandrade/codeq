@@ -21,6 +21,14 @@ type hbReq struct {
 	ExtendSeconds int `json:"extendSeconds,omitempty"`
 }
 
+// leaseResp answers a heartbeat and a progress report. CancelRequested is there
+// once somebody has asked to cancel the task: the worker keeps the lease and
+// should stop and say so with a CANCELLED result (ADR 0019).
+type leaseResp struct {
+	OK              bool `json:"ok"`
+	CancelRequested bool `json:"cancelRequested,omitempty"`
+}
+
 // Handle answers 200, or the error of a lease-holder operation: 404
 // task_not_found, 409 task_not_in_progress or 403 not_lease_owner.
 func (h *heartbeatController) Handle(c *gin.Context) {
@@ -38,9 +46,10 @@ func (h *heartbeatController) Handle(c *gin.Context) {
 	if denyUnlessBindingOwner(c, taskID, schedulerLookup(h.svc.GetTask)) {
 		return
 	}
-	if err := h.svc.Heartbeat(c.Request.Context(), taskID, claims.Subject, middleware.GetTenantID(c), req.ExtendSeconds); err != nil {
+	cancelRequested, err := h.svc.Heartbeat(c.Request.Context(), taskID, claims.Subject, middleware.GetTenantID(c), req.ExtendSeconds)
+	if err != nil {
 		respondError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"ok": true})
+	c.JSON(http.StatusOK, leaseResp{OK: true, CancelRequested: cancelRequested})
 }

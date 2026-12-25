@@ -125,6 +125,7 @@ func purgeChange(state domain.QueueState) func(*changeFixture, changed) error {
 var (
 	completeIt = change{"result", submitChange(domain.StatusCompleted)}
 	failIt     = change{"failed result", submitChange(domain.StatusFailed)}
+	stopIt     = change{"cancelled result", submitChange(domain.StatusCancelled)}
 	batchIt    = change{"batch of results", func(f *changeFixture, task changed) error {
 		out := f.results.FinishMany(context.Background(), []coretask.Submission{
 			submissionBy(countWorker, countTenant, "no-such-task", domain.StatusCompleted),
@@ -135,10 +136,12 @@ var (
 	nackIt     = change{"nack", nackChange(0)}
 	nackLater  = change{"nack with a delay", nackChange(4)}
 	progressIt = change{"progress", func(f *changeFixture, task changed) error {
-		return f.repo.Progress(context.Background(), task.id, countWorker, countTenant, []byte(`{"step":1}`))
+		_, err := f.repo.Progress(context.Background(), task.id, countWorker, countTenant, []byte(`{"step":1}`))
+		return err
 	}}
 	heartbeatIt = change{"heartbeat", func(f *changeFixture, task changed) error {
-		return f.repo.Heartbeat(context.Background(), task.id, countWorker, countTenant, 600)
+		_, err := f.repo.Heartbeat(context.Background(), task.id, countWorker, countTenant, 600)
+		return err
 	}}
 	deferIt = change{"defer", func(f *changeFixture, task changed) error {
 		_, err := f.repo.Defer(context.Background(), task.id, countWorker, countTenant, coretask.Deferral{}, coretask.Limits{MaxAttempts: 3})
@@ -166,8 +169,12 @@ var (
 	}}
 )
 
-// The changes an administrator and retention make.
+// The changes a producer, an administrator and retention make.
 var (
+	cancelIt = change{"cancel", func(f *changeFixture, task changed) error {
+		_, err := f.repo.CancelTask(context.Background(), coretask.Cancel{TaskID: task.id, TenantID: countTenant, Command: task.cmd, Reason: cancelReason})
+		return err
+	}}
 	requeueIt = change{"requeue from the dead letters", func(f *changeFixture, task changed) error {
 		_, err := f.repo.RequeueDLQTask(context.Background(), task.id)
 		return err
@@ -254,7 +261,7 @@ var taskStates = []struct {
 			t.Helper()
 			return f.heldExpired(t, cmd)
 		},
-		[]change{completeIt, failIt, batchIt, nackIt, nackLater, deferIt, heartbeatIt, progressIt, sweepIt, repairIt, claimIt, claimManyIt, requeueIt, deleteIt, purgeReady, purgeDelayed},
+		[]change{completeIt, failIt, batchIt, nackIt, nackLater, deferIt, heartbeatIt, progressIt, sweepIt, repairIt, claimIt, claimManyIt, requeueIt, deleteIt, purgeReady, purgeDelayed, cancelIt, stopIt},
 	},
 	{
 		"its lease has run out and an old delayed entry is due",
@@ -265,7 +272,7 @@ var taskStates = []struct {
 			f.repo.NoteDelayed(cmd, countTenant)
 			return task
 		},
-		[]change{completeIt, failIt, nackIt, heartbeatIt, sweepIt, repairIt, moveIt, claimIt, requeueIt, deleteIt, purgeReady, purgeDelayed},
+		[]change{completeIt, failIt, nackIt, heartbeatIt, sweepIt, repairIt, moveIt, claimIt, requeueIt, deleteIt, purgeReady, purgeDelayed, cancelIt},
 	},
 	{
 		"its delay is over",
@@ -276,7 +283,7 @@ var taskStates = []struct {
 			f.skew += 10 * time.Second
 			return task
 		},
-		[]change{moveIt, claimIt, claimManyIt, completeIt, sweepIt, requeueIt, deleteIt, purgeReady, purgeDelayed},
+		[]change{moveIt, claimIt, claimManyIt, completeIt, sweepIt, requeueIt, deleteIt, purgeReady, purgeDelayed, cancelIt},
 	},
 	{
 		// Two requeues of one lease, one with a delay, could leave this
@@ -292,7 +299,7 @@ var taskStates = []struct {
 			f.repo.publishPending(cmd, countTenant, 0, seq, task.ID)
 			return task
 		},
-		[]change{moveIt, claimIt, claimManyIt, deleteIt, purgeReady, purgeDelayed},
+		[]change{moveIt, claimIt, claimManyIt, deleteIt, purgeReady, purgeDelayed, cancelIt},
 	},
 	{
 		"it is ready and an old in-progress entry is left",
@@ -303,7 +310,7 @@ var taskStates = []struct {
 			f.put(t, KeyInprog(cmd, countTenant, task.ID))
 			return task
 		},
-		[]change{repairIt, claimIt, claimManyIt, requeueIt, deleteIt, purgeReady},
+		[]change{repairIt, claimIt, claimManyIt, requeueIt, deleteIt, purgeReady, cancelIt},
 	},
 	{
 		"it is dead-lettered",
@@ -313,7 +320,28 @@ var taskStates = []struct {
 			finishAs(t, f.results, countWorker, countTenant, task.ID, domain.StatusFailed)
 			return task
 		},
-		[]change{requeueIt, requeueAll, deleteIt, purgeDead, purgeReady, retainIt, cleanIt, completeIt, sweepIt, claimIt},
+		[]change{requeueIt, requeueAll, deleteIt, purgeDead, purgeReady, retainIt, cleanIt, completeIt, sweepIt, claimIt, cancelIt},
+	},
+	{
+		// Whatever comes first ends it, and nothing brings it back.
+		"a cancel was requested and its lease has run out",
+		func(t *testing.T, f *changeFixture, cmd domain.Command) *domain.Task {
+			t.Helper()
+			task := f.heldAndCancelled(t, cmd)
+			f.expireLease(t, task)
+			return task
+		},
+		[]change{stopIt, completeIt, failIt, batchIt, nackIt, nackLater, deferIt, heartbeatIt, progressIt, sweepIt, repairIt, claimIt, claimManyIt, requeueIt, deleteIt, cancelIt},
+	},
+	{
+		"it is cancelled",
+		func(t *testing.T, f *changeFixture, cmd domain.Command) *domain.Task {
+			t.Helper()
+			task := f.enqueue(t, cmd, 5)
+			f.cancel(t, task, cancelReason)
+			return task
+		},
+		[]change{cancelIt, deleteIt, retainIt, cleanIt, completeIt, requeueIt, sweepIt, claimIt},
 	},
 }
 
@@ -386,8 +414,8 @@ func (f *changeFixture) describe(t *testing.T, task changed) string {
 		return fmt.Sprintf("%s, entries %v, leased %v", codeOf(err), f.entries(t, task), leased)
 	}
 	kinds := f.entries(t, task)
-	state := fmt.Sprintf("%s at %s, worker %q, lease ends %v, claimed %v, finished %v, attempts %d, deferrals %d, error %q, progress %s, result %v, entries %v, leased %v, log %v",
-		got.Status, got.LastKnownLocation, got.WorkerID, got.LeaseUntil != "", got.ClaimedAt != nil, got.FinishedAt != nil, got.Attempts, got.Deferrals, got.Error, got.Progress, stored(t, f.db, KeyResult(task.id)), kinds, leased, ends(got.AttemptLog))
+	state := fmt.Sprintf("%s at %s, worker %q, lease ends %v, claimed %v, finished %v, attempts %d, deferrals %d, error %q, cancel requested %v, progress %s, result %v, entries %v, leased %v, log %v",
+		got.Status, got.LastKnownLocation, got.WorkerID, got.LeaseUntil != "", got.ClaimedAt != nil, got.FinishedAt != nil, got.Attempts, got.Deferrals, got.Error, coretask.CancelRequested(got), got.Progress, stored(t, f.db, KeyResult(task.id)), kinds, leased, ends(got.AttemptLog))
 	if got.Status == domain.StatusPending {
 		f.skew += time.Hour // whatever it waits for is over
 		if again := f.claim(t, task.cmd); again == nil || again.ID != task.id {

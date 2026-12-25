@@ -69,8 +69,10 @@ func TestMetadataAndTraceStayWithTheTask(t *testing.T) {
 		end  func(held *domain.Task)
 	}{
 		{"nack after a heartbeat and a progress report", func(held *domain.Task) {
-			must(f.repo.Heartbeat(ctx, held.ID, countWorker, countTenant, 60))
-			must(f.repo.Progress(ctx, held.ID, countWorker, countTenant, []byte(`{"pct":50}`)))
+			_, err := f.repo.Heartbeat(ctx, held.ID, countWorker, countTenant, 60)
+			must(err)
+			_, err = f.repo.Progress(ctx, held.ID, countWorker, countTenant, []byte(`{"pct":50}`))
+			must(err)
 			nack(coretask.Nack{})(held)
 		}},
 		{"nack with a delay", nack(coretask.Nack{DelaySeconds: 30})},
@@ -186,7 +188,7 @@ func TestRollingUpgradeReadsTasksOfBothReleases(t *testing.T) {
 	}
 	f.deferTask(t, f.claim(t, cmd), 0, coretask.Limits{})
 	held := f.claim(t, cmd)
-	if err := f.repo.Progress(ctx, held.ID, countWorker, countTenant, []byte(`{"pct":50}`)); err != nil {
+	if _, err := f.repo.Progress(ctx, held.ID, countWorker, countTenant, []byte(`{"pct":50}`)); err != nil {
 		t.Fatalf("progress: %v", err)
 	}
 	stored := f.stored(t, held.ID)

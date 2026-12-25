@@ -33,8 +33,6 @@ func (f *fakeQueueControl) asked(cmd domain.Command, tenantID, by string) {
 	f.cmd, f.tenant, f.by = cmd, tenantID, by
 }
 
-func (f *fakeQueueControl) Available() error { return f.err }
-
 func (f *fakeQueueControl) Pause(_ context.Context, cmd domain.Command, tenantID, by, reason string) (domain.QueuePause, error) {
 	f.asked(cmd, tenantID, by)
 	f.reason = reason
@@ -149,30 +147,5 @@ func expectQueueErrors(t *testing.T, handle func(queueController) gin.HandlerFun
 		domain.ErrInternal:           errors.New("disk"),
 	} {
 		expectError(t, want.Code, askQueue(t, handle(&fakeQueueControl{err: err}), "SYNC", query, ""), want)
-	}
-}
-
-// The requests of a cluster that is not ready end before the next handler, which
-// is the one that sends them to the leader.
-func TestRequireQueueControl(t *testing.T) {
-	for _, tc := range []struct {
-		err    error
-		status int
-		passed bool
-	}{
-		{nil, http.StatusNoContent, true},
-		{domain.ErrFeatureUnavailable, http.StatusServiceUnavailable, false},
-	} {
-		gin.SetMode(gin.TestMode)
-		engine, passed := gin.New(), false
-		engine.POST("/", RequireQueueControl(&fakeQueueControl{err: tc.err}), func(c *gin.Context) {
-			passed = true
-			c.Status(http.StatusNoContent)
-		})
-		rec := httptest.NewRecorder()
-		engine.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", nil))
-		if rec.Code != tc.status || passed != tc.passed {
-			t.Errorf("%v: %d, passed on: %v; want %d and %v", tc.err, rec.Code, passed, tc.status, tc.passed)
-		}
 	}
 }

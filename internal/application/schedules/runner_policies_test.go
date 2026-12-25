@@ -167,10 +167,12 @@ func TestRunnerOverlapSkip(t *testing.T) {
 	tick("fired")
 	creator.status[store.sc.LastTaskID] = domain.StatusFailed
 	tick("fired")
+	creator.status[store.sc.LastTaskID] = domain.StatusCancelled
+	tick("fired")
 	delete(creator.status, store.sc.LastTaskID) // its retention is over
 	tick("fired")
-	if len(creator.byKey) != 4 {
-		t.Fatalf("%d tasks, want 4", len(creator.byKey))
+	if len(creator.byKey) != 5 {
+		t.Fatalf("%d tasks, want 5", len(creator.byKey))
 	}
 
 	// A task that cannot be read decides nothing: the slot stays due.

@@ -48,6 +48,10 @@ func TestReplicationErrorsKeepTheirCode(t *testing.T) {
 		repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 		results := NewResultRepository(db, time.UTC)
 		task := leasedTask(t, repo, "replicated", scopeTenantA)
+		waiting, err := repo.Enqueue(ctx, "waiting", `{}`, 0, "", 3, "", "", "", time.Time{}, scopeTenantA)
+		if err != nil {
+			t.Fatal(err)
+		}
 		for op, write := range map[string]func() error{
 			"Set":    func() error { return db.Set([]byte("k"), []byte("v")) },
 			"Delete": func() error { return db.Delete([]byte("k")) },
@@ -55,8 +59,22 @@ func TestReplicationErrorsKeepTheirCode(t *testing.T) {
 				_, err := repo.Enqueue(ctx, "replicated", `{}`, 0, "", 3, "", "", "", time.Time{}, scopeTenantA)
 				return err
 			},
-			"Heartbeat": func() error { return repo.Heartbeat(ctx, task.ID, scopeWorker, scopeTenantA, 60) },
-			"Progress":  func() error { return repo.Progress(ctx, task.ID, scopeWorker, scopeTenantA, json.RawMessage(`1`)) },
+			"Heartbeat": func() error {
+				_, err := repo.Heartbeat(ctx, task.ID, scopeWorker, scopeTenantA, 60)
+				return err
+			},
+			"Progress": func() error {
+				_, err := repo.Progress(ctx, task.ID, scopeWorker, scopeTenantA, json.RawMessage(`1`))
+				return err
+			},
+			"CancelTask of a held task": func() error {
+				_, err := repo.CancelTask(ctx, cancelOf(task, ""))
+				return err
+			},
+			"CancelTask of a waiting task": func() error {
+				_, err := repo.CancelTask(ctx, cancelOf(waiting, ""))
+				return err
+			},
 			"Defer": func() error {
 				_, err := repo.Defer(ctx, task.ID, scopeWorker, scopeTenantA, coretask.Deferral{}, coretask.Limits{MaxAttempts: 3})
 				return err

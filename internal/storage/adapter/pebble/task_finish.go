@@ -52,10 +52,10 @@ func (d *DB) noteClaim(t *domain.Task, at time.Time) {
 
 // stageFinish adds to b the end of the task t, whose last attempt was ended:
 // its status, with failure as its error. Nothing else gives a task a finished
-// status, whatever ended it: a result, a nack, the reaper or the lease repair
-// of a claim. So every finished task can be listed, and every failed one, and
-// no other, is dead-lettered and can be requeued (ADR 0016). ended is the zero
-// Attempt for a task that ends while it waits; the caller removes its entry
+// status, whatever ended it: a result, a nack, a cancel, the reaper or the lease
+// repair of a claim. So every finished task can be listed, and every failed one,
+// and no other, is dead-lettered and can be requeued (ADR 0016). ended is the
+// zero Attempt for a task that ends while it waits; the caller removes its entry
 // from the queue.
 func (d *DB) stageFinish(b *pebbledb.Batch, t *domain.Task, status domain.TaskStatus, failure string, ended domain.Attempt, now time.Time) error {
 	t.Status, t.LastKnownLocation, t.Error = status, domain.LocationNone, failure

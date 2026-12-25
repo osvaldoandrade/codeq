@@ -24,12 +24,16 @@ func (expiredTasks) Get(context.Context, string) (*domain.Task, error) {
 	return nil, domain.ErrTaskExpired
 }
 
-func (expiredTasks) Heartbeat(context.Context, string, string, string, int) error {
-	return domain.ErrTaskExpired
+func (expiredTasks) Heartbeat(context.Context, string, string, string, int) (bool, error) {
+	return false, domain.ErrTaskExpired
 }
 
-func (expiredTasks) Progress(context.Context, string, string, string, json.RawMessage) error {
-	return domain.ErrTaskExpired
+func (expiredTasks) Progress(context.Context, string, string, string, json.RawMessage) (bool, error) {
+	return false, domain.ErrTaskExpired
+}
+
+func (expiredTasks) CancelTask(context.Context, coretask.Cancel) (coretask.Cancelled, error) {
+	return coretask.Cancelled{}, domain.ErrTaskExpired
 }
 
 func (expiredTasks) Defer(context.Context, string, string, string, coretask.Deferral, coretask.Limits) (coretask.Returned, error) {
@@ -54,10 +58,12 @@ func (expiredTasks) EnqueueWithReady(context.Context, domain.Command, string, in
 // task to every request but the create that names it.
 func TestOnlyACreateSaysThatATaskExpired(t *testing.T) {
 	ctx := context.Background()
-	svc := NewSchedulerService(expiredTasks{}, nil, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900)
+	svc := NewSchedulerService(expiredTasks{}, nil, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900, WithCancellation(always))
 
 	got := schedulerLeaseCalls(svc, "t-1", scopeWorker, scopeTenantA)
 	_, got["get"] = svc.GetTask(ctx, "t-1")
+	_, got["cancel"] = svc.CancelTask(ctx, coretask.Cancel{TaskID: "t-1", TenantID: scopeTenantA, Command: "render"})
+	_, got["task to cancel"] = svc.TaskToCancel(ctx, "t-1")
 	_, got["requeue"] = svc.RequeueDLQTask(ctx, "t-1")
 	got["delete"] = svc.DeleteTask(ctx, "t-1")
 	for op, err := range got {

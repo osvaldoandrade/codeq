@@ -31,6 +31,7 @@ func startWorkerStreamServer(
 	results services.ResultsService,
 	workerValidator auth.Validator,
 	producerValidator auth.Validator,
+	sessions *worker.Sessions,
 	logger *slog.Logger,
 ) (*grpcServerHandle, error) {
 	addr := strings.TrimSpace(cfg.WorkerStreamAddr)
@@ -55,6 +56,7 @@ func startWorkerStreamServer(
 	)
 	server.ProducerValidator = producerValidator
 	server.Limits = declaredLimits(cfg)
+	server.Sessions = sessions
 
 	grpcSrv := grpc.NewServer(grpc.MaxRecvMsgSize(maxStreamMessageBytes(server.Limits)))
 	workerpb.RegisterWorkerStreamServer(grpcSrv, server)

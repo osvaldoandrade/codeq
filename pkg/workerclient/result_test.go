@@ -24,6 +24,10 @@ func TestResultsOnTheWire(t *testing.T) {
 			Failed("no such order"),
 			&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Result{Result: &workerpb.Result{TaskId: "t", Status: "FAILED", Error: "no such order"}}},
 		},
+		"cancelled": {
+			Cancelled(),
+			&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Result{Result: &workerpb.Result{TaskId: "t", Status: "CANCELLED"}}},
+		},
 		"nack": {
 			Nack(30, "busy"),
 			&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Nack{Nack: &workerpb.Nack{TaskId: "t", DelaySeconds: 30, Reason: "busy"}}},

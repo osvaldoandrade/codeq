@@ -16,6 +16,7 @@ import (
 
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -395,6 +396,7 @@ func isolationCases() map[string]isolationCase {
 
 		"POST /v1/codeq/tasks":             {run: (*isolationWorld).createCase},
 		"POST /v1/codeq/tasks/batch":       {run: (*isolationWorld).batchCreateCase},
+		"POST /v1/codeq/tasks/:id/cancel":  {run: (*isolationWorld).cancelCase},
 		"POST /v1/codeq/tasks/claim":       {run: (*isolationWorld).claimCase},
 		"POST /v1/codeq/tasks/claim/batch": {run: (*isolationWorld).batchClaimCase},
 
@@ -638,6 +640,15 @@ func (w *isolationWorld) batchCreateCase() {
 }
 
 // ----------------------------------------------------------------- claims
+
+// cancelCase: neither a producer of tenant B, nor its administrator, nor a token
+// that may cancel every task of tenant B learns of a task of tenant A or ends it.
+func (w *isolationWorld) cancelCase() {
+	anyOfB := w.scopedToken(isoTenantB, []string{auth.ScopeTasksCancel}, []string{"*"})
+	for _, token := range []string{w.producerB, w.adminB, anyOfB} {
+		w.expectAsMissing(token, post(taskPath("/cancel"), map[string]any{"reason": "by tenant B"}), w.tasks, uuid.NewString())
+	}
+}
 
 // claimCase: tenant B's worker, with tenant A's worker ID, asks for the
 // commands tenant A has ready tasks in. It gets what it gets for a command

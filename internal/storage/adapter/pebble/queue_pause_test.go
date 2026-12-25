@@ -165,7 +165,7 @@ func TestPausedQueueHandsOutNothing(t *testing.T) {
 				t.Fatalf("a delayed create: %v", err)
 			}
 			finishAs(t, results, countWorker, countTenant, inHand[0].ID, domain.StatusCompleted)
-			if err := f.repo.Heartbeat(ctx, inHand[1].ID, countWorker, countTenant, 60); err != nil {
+			if _, err := f.repo.Heartbeat(ctx, inHand[1].ID, countWorker, countTenant, 60); err != nil {
 				t.Fatalf("heartbeat: %v", err)
 			}
 			if _, err := f.repo.Nack(ctx, inHand[1].ID, countWorker, countTenant, coretask.Nack{}, coretask.Limits{}); err != nil {

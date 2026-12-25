@@ -3,7 +3,8 @@ package domain
 import "time"
 
 // SubmitResultRequest is what a worker reports when it finishes a task. A
-// COMPLETED result carries Result; a FAILED one carries Error.
+// COMPLETED result carries Result; a FAILED one carries Error. A CANCELLED one
+// ends a task that somebody has asked to cancel, and needs neither.
 type SubmitResultRequest struct {
 	WorkerID string `json:"workerId,omitempty"`
 	// TenantID is the tenant of the caller. The transport sets it from the

@@ -819,9 +819,12 @@ func stageAbsoluteIdentityKeysRemoval(b *pebbledb.Batch, identity *absoluteIdent
 // is a new task. Tasks retired by their deadline still keep the bounded
 // replay tombstone.
 //
-// seen is the row the acknowledgement was validated against. Under the
-// absolute lock the row is read again and must still be that in-progress,
-// unexpired, unretired incarnation; a duplicate acknowledgement, a
+// A task that ends CANCELLED goes the same way (ADR 0019): it will not run, so
+// nothing is gained by keeping it until its deadline.
+//
+// seen is the row the acknowledgement or the cancel was validated against. Under
+// the absolute lock the row is read again and must still be that unexpired,
+// unretired incarnation in the same status; a duplicate acknowledgement, a
 // re-published ID or a row retired by its deadline in between is refused
 // instead of being purged.
 func (d *DB) retireCompletedAbsolute(seen *domain.Task) error {
@@ -846,8 +849,8 @@ func (d *DB) retireCompletedAbsolute(seen *domain.Task) error {
 }
 
 // acknowledgedAbsoluteRow re-reads the row under the absolute lock and
-// returns it only while it is still the in-progress, unexpired, unretired
-// incarnation the acknowledgement was validated against.
+// returns it only while it is still the unexpired, unretired incarnation that
+// seen shows, in the same status.
 func (d *DB) acknowledgedAbsoluteRow(seen *domain.Task) (*domain.Task, error) {
 	raw, err := d.Get(KeyTask(seen.ID))
 	if errors.Is(err, ErrNotFound) {
@@ -863,7 +866,7 @@ func (d *DB) acknowledgedAbsoluteRow(seen *domain.Task) (*domain.Task, error) {
 	if err = d.checkTaskExpiry(&task); err != nil {
 		return nil, err
 	}
-	if task.ExpiresAt == nil || task.Status != domain.StatusInProgress || !task.CreatedAt.Equal(seen.CreatedAt) {
+	if task.ExpiresAt == nil || task.Status != seen.Status || !task.CreatedAt.Equal(seen.CreatedAt) {
 		return nil, domain.ErrTaskNotInProgress
 	}
 	return &task, nil

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/worker"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
@@ -70,13 +71,13 @@ func (s *interruptedClaims) lose(ctx context.Context, claimed int) {
 // TestUndeliveredClaimsAreTakenBack: the tasks are claimable again long before
 // their lease of 60 seconds ends, and none of them shows a delivery.
 func TestUndeliveredClaimsAreTakenBack(t *testing.T) {
-	worker := &interruptedClaims{}
+	claims := &interruptedClaims{}
 	streams := freeAddr(t)
 	s := newBindingSuiteWith(t, func(*config.Config) {}, func(app *Application) {
-		worker.SchedulerService, app.Scheduler = app.Scheduler, worker
+		claims.SchedulerService, app.Scheduler = app.Scheduler, claims
 		cfg := *app.Config
 		cfg.WorkerStreamAddr = streams
-		srv, err := startWorkerStreamServer(&cfg, worker, app.Results, app.WorkerValidator, app.ProducerValidator, app.Logger)
+		srv, err := startWorkerStreamServer(&cfg, claims, app.Results, app.WorkerValidator, app.ProducerValidator, worker.NewSessions(), app.Logger)
 		if err != nil {
 			t.Fatalf("worker stream: %v", err)
 		}
@@ -155,7 +156,7 @@ func TestUndeliveredClaimsAreTakenBack(t *testing.T) {
 			}
 			ctx, hangUp := context.WithCancel(context.Background())
 			defer hangUp()
-			worker.tasks, worker.hangUp = tc.tasks, hangUp
+			claims.tasks, claims.hangUp = tc.tasks, hangUp
 			tc.claim(t, ctx)
 
 			wait.Until(t, wait.DefaultTimeout, "every task of "+command+" to be claimable again", func() bool {

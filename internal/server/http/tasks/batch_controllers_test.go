@@ -45,6 +45,10 @@ type mockSchedulerService struct {
 	}
 	// released holds the claims given back because nobody received them.
 	released []*domain.Task
+	// Cancellation (ADR 0019): cancelRequested is what a heartbeat and a
+	// progress report answer.
+	cancelFunc      func(ctx context.Context, cancel coretask.Cancel) (*domain.Task, error)
+	cancelRequested bool
 }
 
 func (m *mockSchedulerService) ReleaseClaims(_ context.Context, claimed []*domain.Task) {
@@ -89,12 +93,25 @@ func (m *mockSchedulerService) ClaimManyTasks(ctx context.Context, workerID stri
 	return out, nil
 }
 
-func (m *mockSchedulerService) Heartbeat(_ context.Context, taskID, workerID, tenantID string, _ int) error {
-	return m.leaseCall("heartbeat", taskID, workerID, tenantID)
+func (m *mockSchedulerService) Heartbeat(_ context.Context, taskID, workerID, tenantID string, _ int) (bool, error) {
+	return m.cancelRequested, m.leaseCall("heartbeat", taskID, workerID, tenantID)
 }
 
-func (m *mockSchedulerService) ReportProgress(_ context.Context, taskID, workerID, tenantID string, _ json.RawMessage) error {
-	return m.leaseCall("progress", taskID, workerID, tenantID)
+func (m *mockSchedulerService) ReportProgress(_ context.Context, taskID, workerID, tenantID string, _ json.RawMessage) (bool, error) {
+	return m.cancelRequested, m.leaseCall("progress", taskID, workerID, tenantID)
+}
+
+func (m *mockSchedulerService) CancellationAvailable() error { return nil }
+
+func (m *mockSchedulerService) TaskToCancel(ctx context.Context, id string) (*domain.Task, error) {
+	return m.GetTask(ctx, id)
+}
+
+func (m *mockSchedulerService) CancelTask(ctx context.Context, cancel coretask.Cancel) (*domain.Task, error) {
+	if m.cancelFunc != nil {
+		return m.cancelFunc(ctx, cancel)
+	}
+	return nil, domain.ErrTaskNotFound
 }
 
 func (m *mockSchedulerService) Abandon(_ context.Context, taskID, workerID, tenantID string) (coretask.Returned, error) {

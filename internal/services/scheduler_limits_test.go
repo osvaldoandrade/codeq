@@ -96,12 +96,13 @@ func TestLeasesAreHeldToTheLimit(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("claim at the limit: ok=%v err=%v", ok, err)
 	}
-	refused("heartbeat", svc.Heartbeat(ctx, task.ID, scopeWorker, scopeTenantA, 601))
+	_, err = svc.Heartbeat(ctx, task.ID, scopeWorker, scopeTenantA, 601)
+	refused("heartbeat", err)
 	if after, err := svc.GetTask(ctx, task.ID); err != nil || after.LeaseUntil != task.LeaseUntil {
 		t.Fatalf("a refused heartbeat moved the lease from %s to %s (%v)", task.LeaseUntil, after.LeaseUntil, err)
 	}
 	for _, seconds := range []int{600, 0} {
-		if err := svc.Heartbeat(ctx, task.ID, scopeWorker, scopeTenantA, seconds); err != nil {
+		if _, err := svc.Heartbeat(ctx, task.ID, scopeWorker, scopeTenantA, seconds); err != nil {
 			t.Errorf("heartbeat of %d seconds: %v", seconds, err)
 		}
 	}

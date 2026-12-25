@@ -418,10 +418,9 @@ func TestShardedCleanupFinishedIsTenantScopedAcrossShards(t *testing.T) {
 // last: they end a lease they are allowed to touch.
 func leaseHolderCalls(repo repository.TaskRepository, taskID, worker, tenant string) map[string]error {
 	ctx := context.Background()
-	out := map[string]error{
-		"heartbeat": repo.Heartbeat(ctx, taskID, worker, tenant, 600),
-		"progress":  repo.Progress(ctx, taskID, worker, tenant, json.RawMessage(`{"pct":99}`)),
-	}
+	out := map[string]error{}
+	_, out["heartbeat"] = repo.Heartbeat(ctx, taskID, worker, tenant, 600)
+	_, out["progress"] = repo.Progress(ctx, taskID, worker, tenant, json.RawMessage(`{"pct":99}`))
 	_, out["defer"] = repo.Defer(ctx, taskID, worker, tenant, coretask.Deferral{}, coretask.Limits{MaxAttempts: 3})
 	_, out["nack"] = repo.Nack(ctx, taskID, worker, tenant, coretask.Nack{Reason: "boom"}, coretask.Limits{MaxAttempts: 3})
 	return out
@@ -489,13 +488,13 @@ func assertLeaseNeedsTenant(t *testing.T, repo repository.TaskRepository) {
 
 	// The holder itself keeps every operation.
 	ctx := context.Background()
-	if err := repo.Heartbeat(ctx, task.ID, scopeWorker, scopeTenantA, 600); err != nil {
+	if _, err := repo.Heartbeat(ctx, task.ID, scopeWorker, scopeTenantA, 600); err != nil {
 		t.Fatalf("holder heartbeat: %v", err)
 	}
-	if err := repo.Progress(ctx, task.ID, scopeWorker, scopeTenantA, json.RawMessage(`{"pct":10}`)); err != nil {
+	if _, err := repo.Progress(ctx, task.ID, scopeWorker, scopeTenantA, json.RawMessage(`{"pct":10}`)); err != nil {
 		t.Fatalf("holder progress: %v", err)
 	}
-	if err := repo.Progress(ctx, task.ID, "someone-else", scopeTenantA, json.RawMessage(`1`)); !errors.Is(err, domain.ErrNotLeaseOwner) {
+	if _, err := repo.Progress(ctx, task.ID, "someone-else", scopeTenantA, json.RawMessage(`1`)); !errors.Is(err, domain.ErrNotLeaseOwner) {
 		t.Fatalf("another worker of the tenant: %v, want ErrNotLeaseOwner", err)
 	}
 	if _, err := repo.Nack(ctx, task.ID, scopeWorker, scopeTenantA, coretask.Nack{Reason: "retry"}, coretask.Limits{MaxAttempts: 3}); err != nil {
@@ -529,7 +528,7 @@ func TestHeartbeatOfAnotherTenantLeavesTheLeaseTable(t *testing.T) {
 	if !ok || held.tenantID != scopeTenantA || held.workerID != scopeWorker {
 		t.Fatalf("lease entry %+v ok=%v", held, ok)
 	}
-	if err := repo.Heartbeat(context.Background(), task.ID, scopeWorker, scopeTenantB, 3600); err == nil {
+	if _, err := repo.Heartbeat(context.Background(), task.ID, scopeWorker, scopeTenantB, 3600); err == nil {
 		t.Fatal("a heartbeat for another tenant was accepted")
 	}
 	if db.Leases.Extend(task.ID, scopeWorker, scopeTenantB, held.untilU+3600) {

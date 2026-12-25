@@ -61,11 +61,12 @@ func (h *progressController) Handle(c *gin.Context) {
 	if denyUnlessBindingOwner(c, taskID, schedulerLookup(h.svc.GetTask)) {
 		return
 	}
-	if err := h.svc.ReportProgress(c.Request.Context(), taskID, claims.Subject, middleware.GetTenantID(c), progress); err != nil {
+	cancelRequested, err := h.svc.ReportProgress(c.Request.Context(), taskID, claims.Subject, middleware.GetTenantID(c), progress)
+	if err != nil {
 		respondError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"ok": true})
+	c.JSON(http.StatusOK, leaseResp{OK: true, CancelRequested: cancelRequested})
 }
 
 // decodeProgress strictly decodes a single {"progress": <JSON>} object and

@@ -4,6 +4,7 @@ package chaos
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -94,6 +95,8 @@ type wireTask struct {
 	Error             string    `json:"error"`
 	CreatedAt         time.Time `json:"createdAt"`
 	UpdatedAt         time.Time `json:"updatedAt"`
+	CancelRequestedAt string    `json:"cancelRequestedAt"`
+	CancelReason      string    `json:"cancelReason"`
 }
 
 // payload is what every create of the workload carries: the key of the
@@ -115,6 +118,7 @@ func (w wireTask) view() Task {
 		WorkerID: w.WorkerID, LeaseUntil: w.LeaseUntil, Attempts: w.Attempts, Deferrals: w.Deferrals, MaxAttempts: w.MaxAttempts,
 		DedupKey: w.DeduplicationKey, Location: w.LastKnownLocation, Error: w.Error,
 		CreatedAt: w.CreatedAt.UTC(), UpdatedAt: w.UpdatedAt.UTC(),
+		CancelRequestedAt: w.CancelRequestedAt, CancelReason: w.CancelReason,
 	}
 }
 
@@ -257,6 +261,8 @@ type createSpec struct {
 	IdemKey  string
 	DedupKey string
 	Poison   bool
+	// DelaySeconds is how long nobody may claim the task.
+	DelaySeconds int
 	// Timeout bounds the request; zero means requestTimeout.
 	Timeout time.Duration
 }
@@ -276,6 +282,9 @@ func (a *api) Create(client, node string, spec createSpec) Op {
 		if value != "" {
 			body[field] = value
 		}
+	}
+	if spec.DelaySeconds > 0 {
+		body["delaySeconds"] = spec.DelaySeconds
 	}
 	op := a.begin(Op{
 		Kind: KindCreate, Client: client, Node: node,
@@ -330,10 +339,14 @@ func (a *api) Claim(client, node string, worker int, commands []string) (Op, *cl
 	return a.record(op, ans), &claimed{delivery: op.Delivery, task: *op.Task, poison: w.payload().Poison, sent: op.Start}
 }
 
-// NewToken returns a marker for one result submission.
+// NewToken returns a marker for one result submission or one cancel.
 func (a *api) NewToken(client string) string {
 	return client + "-r" + strconv.FormatInt(a.count.tokens.Add(1), 10)
 }
+
+// tokenPrefix sets the markers of the harness apart from what the server writes
+// itself where a task or a result says why it ended.
+const tokenPrefix = "chaos: "
 
 // Result submits a result for a delivery and records it.
 func (a *api) Result(client, node string, worker int, c *claimed, status, token string) Op {
@@ -341,7 +354,7 @@ func (a *api) Result(client, node string, worker int, c *claimed, status, token 
 	if status == StatusCompleted {
 		body["result"] = map[string]any{"token": token}
 	} else {
-		body["error"] = "chaos: " + token
+		body["error"] = tokenPrefix + token
 	}
 	op := a.followup(KindResult, client, node, worker, c)
 	op.ResultStatus, op.Token = status, token
@@ -361,8 +374,32 @@ func (a *api) Abandon(client, node string, worker int, c *claimed) Op {
 	return a.record(op, a.send(node, http.MethodPost, taskPath(c.task.ID, "abandon"), workerToken(worker), nil, requestTimeout))
 }
 
+// Heartbeat asks for the whole lease of a delivery again and records it, with
+// whether the server says that somebody has asked to cancel the task.
+func (a *api) Heartbeat(client, node string, worker int, c *claimed) Op {
+	op := a.followup(KindHeartbeat, client, node, worker, c)
+	ans := a.send(node, http.MethodPost, taskPath(c.task.ID, "heartbeat"), workerToken(worker), map[string]any{"extendSeconds": leaseSeconds}, requestTimeout)
+	var body struct {
+		CancelRequested bool `json:"cancelRequested"`
+	}
+	if ans.outcome() == Ack {
+		// An answer that does not say it is not one, so its outcome is unknown.
+		ans.err = json.Unmarshal(ans.body, &body)
+	}
+	op.CancelRequested = body.CancelRequested
+	return a.record(op, ans)
+}
+
 func (a *api) followup(kind Kind, client, node string, worker int, c *claimed) Op {
 	return a.begin(Op{Kind: kind, Client: client, Node: node, Worker: workerName(worker), Delivery: c.delivery, TaskID: c.task.ID})
+}
+
+// Cancel asks to cancel a task and records it. token marks the reason.
+func (a *api) Cancel(client, node, id, token string) Op {
+	op := a.begin(Op{Kind: KindCancel, Client: client, Node: node, TaskID: id, Token: token})
+	ans := a.send(node, http.MethodPost, taskPath(id, "cancel"), producerToken, map[string]any{"reason": tokenPrefix + token}, requestTimeout)
+	op.Task = decodeTask(&ans)
+	return a.record(op, ans)
 }
 
 func taskPath(id, action string) string {
@@ -496,7 +533,8 @@ func (a *api) GetTaskAndResult(node, id string) (*Task, *Result, error) {
 		return nil, nil, err
 	}
 	t := w.Task.view()
-	return &t, &Result{Status: w.Result.Status, Token: w.Result.Result.Token, Error: w.Result.Error}, nil
+	token := cmp.Or(w.Result.Result.Token, strings.TrimPrefix(w.Result.Error, tokenPrefix))
+	return &t, &Result{Status: w.Result.Status, Token: token, Error: w.Result.Error}, nil
 }
 
 // QueueStats reads the counters of one command from one node's own store.

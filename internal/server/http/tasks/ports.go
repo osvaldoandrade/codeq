@@ -33,8 +33,8 @@ type taskReader interface {
 // inside a tenant (ADR 0018 rule 2).
 type leaseHolder interface {
 	taskReader
-	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error
-	ReportProgress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error
+	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (cancelRequested bool, err error)
+	ReportProgress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) (cancelRequested bool, err error)
 	NackTask(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack) (coretask.Returned, error)
 	DeferTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (coretask.Returned, error)
 	Abandon(ctx context.Context, taskID, workerID, tenantID string) (coretask.Returned, error)
@@ -51,8 +51,6 @@ type queueInspector interface {
 // queueController pauses, resumes and purges a queue. by is the subject of the
 // token that asks for it.
 type queueController interface {
-	// Available returns why the operations cannot be used, or nil.
-	Available() error
 	Pause(ctx context.Context, cmd domain.Command, tenantID, by, reason string) (domain.QueuePause, error)
 	Resume(ctx context.Context, cmd domain.Command, tenantID, by, reason string) error
 	Purge(ctx context.Context, cmd domain.Command, tenantID, by string, state domain.QueueState, limit int) (*domain.QueuePurge, error)

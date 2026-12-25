@@ -21,10 +21,10 @@ type dueEntry struct {
 	id  string
 }
 
-// CleanupFinished removes up to limit finished (completed or failed) tasks of
-// one tenant whose retention entry is due at or before `before`: the body,
-// its result, its dead-letter entry and that retention entry. It is the
-// cleanup a tenant may ask for.
+// CleanupFinished removes up to limit finished tasks of one tenant whose
+// retention entry is due at or before `before`: the body, its result, its
+// dead-letter entry and that retention entry. It is the cleanup a tenant may
+// ask for.
 //
 // Everything else stays: a task of another tenant and its retention entry, a
 // task that is still pending or in progress, an entry whose body is already

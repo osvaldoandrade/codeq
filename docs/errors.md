@@ -26,7 +26,7 @@ may add codes.
 | `forbidden` | 403 | The token is valid and does not allow the request, for example because a [scope](security/scopes.md) is missing. The message says what is. |
 | `binding_scope_denied` | 403 | The binding inside a binding-scoped token is not valid. |
 | `route_not_allowed` | 403 | A binding-scoped token was used on a route its policy does not cover. |
-| `event_type_not_allowed` | 403 | The token does not cover the command: a claim or a subscription outside its event types, or a create of a reserved `cf-` command. |
+| `event_type_not_allowed` | 403 | The token does not cover the command: a claim or a subscription outside its event types, or a create or a cancel of a reserved `cf-` command. |
 | `webhook_not_allowed` | 403 | A binding-scoped token tried to set a `webhook`. |
 | `not_lease_owner` | 403 | Another worker holds the lease of the task. A binding-scoped token gets it for every task it does not hold, an unknown one included. |
 | `batch_refused` | 403 | Producer stream only: another create of the batch was refused, so none of it was created. |
@@ -34,7 +34,8 @@ may add codes.
 | `task_not_found` | 404 | The tenant of the token has no such task. A task of another tenant and a task past its `expiresAt` get the same answer. |
 | `task_in_progress` | 409 | A worker holds the task, so it cannot be deleted. |
 | `task_not_in_progress` | 409 | No worker holds the task: it waits to be claimed, or it is finished. |
-| `task_already_finished` | 409 | The task ended before the request reached it. No route answers it yet; it is reserved for cancellation. |
+| `task_already_finished` | 409 | The task ended before the request to cancel it. A task that has failed is in the dead-letter queue, where `DELETE` removes it. |
+| `cancel_not_requested` | 409 | A result with the status `CANCELLED` for a task that nobody has asked to cancel. The worker still holds the task. |
 | `task_not_in_dlq` | 409 | The task is not in the dead-letter queue, so it cannot be requeued. |
 | `idempotency_conflict` | 409 | The idempotency key belongs to a task the caller may not see. |
 | `task_id_conflict` | 409 | The task ID belongs to a task of another tenant or, in a topic with an absolute deadline, to a task with other content. |
@@ -77,7 +78,9 @@ order:
 3. Another worker holds it: `403 not_lease_owner`.
 
 A worker that gets any of the three has lost the task. It should stop working
-on it. A result that arrives twice gets `task_not_in_progress` the second
+on it. A result with the status `CANCELLED` passes one more check: when nobody has
+asked to cancel the task it gets `409 cancel_not_requested`, and the worker still
+holds the task. A result that arrives twice gets `task_not_in_progress` the second
 time.
 
 The end of the lease alone refuses nothing. A worker that is late still acts on

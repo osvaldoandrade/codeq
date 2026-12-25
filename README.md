@@ -259,6 +259,51 @@ moves `expiresAt`.
 A server older than v0.6.0 answers `404` on `/defer` without the error code
 `task_not_found`. A client that has to work with both falls back to `nack`.
 
+### Cancel a task
+
+Whoever may create a task may withdraw it:
+
+```bash
+curl -X POST http://localhost:8080/v1/codeq/tasks/<id>/cancel \
+  -H 'Authorization: Bearer <producer-token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"reason":"the user closed the export"}'
+```
+
+The answer is `200` with the task. The `reason` is optional.
+
+A task that waits, ready or delayed, ends at once. Its status is `CANCELLED`, its
+`error` is the reason, its result says the same, and the result callback is sent.
+No worker gets it.
+
+A task that a worker holds stays with the worker. It is still `IN_PROGRESS`, with
+the new fields `cancelRequestedAt` and `cancelReason`, and the worker is told to
+stop: the answer to each heartbeat and progress report has
+`"cancelRequested": true`, and the worker stream pushes a `TaskCancel`. The lease
+keeps its length. How the task ends is up to the worker:
+
+| The worker | The task ends |
+|---|---|
+| submits a result with the status `CANCELLED` | `CANCELLED` |
+| was done already and submits `COMPLETED` or `FAILED` | as submitted |
+| nacks, defers or abandons it | `CANCELLED`, and is not delivered again |
+| lets the lease run out | `CANCELLED`, and is not delivered again |
+
+A worker that sends no heartbeats and uses no stream does not hear of the request
+and finishes as usual.
+
+Canceling a task again answers `200` and changes nothing. One that has completed
+or failed answers `409 task_already_finished`. A failed task is a dead letter:
+[`DELETE`](#dead-letter-administration) removes it. A cancelled task is kept for
+about a day, like every finished task. Meanwhile a create under its ID returns
+it, and [`state=cancelled`](#list-the-tasks-of-a-queue-state) lists it.
+
+A token with the scope `codeq:tasks:cancel` cancels every task of its tenant, also
+of the reserved commands it may not create. In a Raft cluster the route turns on
+by itself at [cluster version](docs/upgrading.md#the-cluster-version) 2, when no
+node runs a release before v0.7.0 any more; until then it answers `503`
+`feature_unavailable`. See [ADR 0019](docs/adr/0019-task-cancellation.md).
+
 ### See how the attempts of a task ended
 
 A task remembers its last ten attempts in `attemptLog`, the oldest first.
@@ -281,7 +326,7 @@ with its claim:
 | `deferred` | the worker gave the task back without running it; `error` is the `reason`, or `UNDELIVERED` when the claim did not reach the worker and the server took it back |
 | `abandoned` | the worker gave up the task |
 | `lease_expired` | the lease ran out |
-| `cancelled` | the task was cancelled while the worker held it |
+| `cancelled` | the task was cancelled while the worker held it; `error` is the one of the task |
 
 `n` is what `attempts` was during the attempt. An attempt that did not count
 gives its number to the next one, and a requeue from the dead-letter queue
@@ -313,12 +358,13 @@ command names.
 ### What a token may do
 
 The tenant in a token says whose tasks it works on, and its scopes say which
-routes it may call. Creating and reading tasks needs no scope. A worker needs
-one scope for each operation, such as `codeq:claim`, and the list of commands it
-may claim in `eventTypes`. One token may create tasks and work on them. The
-administrative routes below need `codeq:admin`, or the scope of their group,
-such as `codeq:schedules:manage`. [docs/security/scopes.md](docs/security/scopes.md)
-lists every scope and the routes it opens.
+routes it may call. Creating, reading and canceling tasks needs no scope. A
+worker needs one scope for each operation, such as `codeq:claim`, and the list of
+commands it may claim in `eventTypes`. One token may create tasks and work on
+them. The administrative routes below need `codeq:admin`, or the scope of their
+group, such as `codeq:schedules:manage`.
+[docs/security/scopes.md](docs/security/scopes.md) lists every scope and the
+routes it opens.
 
 ### Deduplicate while a task waits
 
@@ -468,8 +514,8 @@ to get the next page until `nextCursor` is absent. `limit` defaults to 100
 Finished tasks come in the order they finished in, the last ones first and to
 the second. `failed` shows the tasks of `dlq` in that order, because every
 failed task is dead-lettered. They are listed until retention removes them. The
-completed tasks of a topic with absolute expiry are not listed, because they
-leave nothing behind
+completed and the cancelled tasks of a topic with absolute expiry are not listed,
+because they leave nothing behind
 ([ADR 0012](docs/adr/0012-acknowledged-absolute-tasks-leave-nothing.md)). The
 three states answer `503` `feature_unavailable` below
 [cluster version](docs/upgrading.md#the-cluster-version) 2, and tasks that
@@ -689,10 +735,27 @@ taskID, _ := sess.Produce(ctx, producerclient.CreateRequest{
 ```
 
 The worker client runs a claim loop for you: pass a `Handler` to
-`workerclient.Run`, and return `Completed`, `Failed`, `Nack`,
+`workerclient.Run`, and return `Completed`, `Failed`, `Cancelled`, `Nack`,
 `NackWithBackoff`, `Defer`, or `Abandon` per task. Callers outside Go talk to
 the HTTP API on `:8080`
 ([REST API reference](https://github.com/osvaldoandrade/codeq/wiki/IO-REST-API)).
+
+The context of a handler ends when somebody cancels its task. A handler that
+passes the context on stops by itself, and tells this end from a shutdown by its
+cause:
+
+```go
+func export(ctx context.Context, t workerclient.Task) workerclient.Result {
+    err := render(ctx, t.Payload)
+    switch {
+    case errors.Is(context.Cause(ctx), workerclient.ErrCancelRequested):
+        return workerclient.Cancelled()
+    case err != nil:
+        return workerclient.Nack(0, err.Error())
+    }
+    return workerclient.Completed(nil)
+}
+```
 
 `pkg/server` runs the server itself: `cmd/server` is one call to
 `server.Main`. A program that needs its own authentication provider compiled

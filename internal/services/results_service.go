@@ -78,7 +78,7 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 	)
 	defer span.End()
 
-	if err := submitterMay(task, req.WorkerID); err != nil {
+	if err := submitterMay(task, req.WorkerID, req.Status); err != nil {
 		return nil, refused(span, err)
 	}
 
@@ -167,10 +167,12 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 	}
 	// Uploads take time, and the task may be somebody else's by now. The store
 	// looks again before it writes.
-	if _, err := s.repo.Finish(taskCtx, coretask.Submission{WorkerID: req.WorkerID, TenantID: req.TenantID, Result: rec}); err != nil {
+	finished, err := s.repo.Finish(taskCtx, coretask.Submission{WorkerID: req.WorkerID, TenantID: req.TenantID, Result: rec})
+	if err != nil {
 		span.RecordError(err)
 		return nil, refused(span, expiredIsUnknown(err))
 	}
+	rec = coretask.SettledResult(finished, rec)
 
 	reason := ""
 	if req.Status == domain.StatusFailed {
@@ -192,7 +194,7 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 var (
 	errResultRequired = domain.ErrInvalidRequest.Withf("'result' is required when 'status' is COMPLETED")
 	errErrorRequired  = domain.ErrInvalidRequest.Withf("'error' is required when 'status' is FAILED")
-	errInvalidStatus  = domain.ErrInvalidRequest.Withf("invalid 'status' (use COMPLETED or FAILED)")
+	errInvalidStatus  = domain.ErrInvalidRequest.Withf("invalid 'status' (use COMPLETED, FAILED or CANCELLED)")
 )
 
 // validateOutcome checks that a result carries what its status requires.
@@ -206,6 +208,8 @@ func validateOutcome(req domain.SubmitResultRequest) error {
 		if strings.TrimSpace(req.Error) == "" {
 			return errErrorRequired
 		}
+	case domain.StatusCancelled:
+		// Whoever asked for the cancel has said why.
 	default:
 		return errInvalidStatus
 	}
@@ -265,6 +269,7 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 			continue
 		}
 		completed++
+		submissions[j].Result = coretask.SettledResult(finished.Task, submissions[j].Result)
 		response.Result = &submissions[j].Result
 		if s.callback != nil {
 			s.callback.Send(callbackCtx, *finished.Task, submissions[j].Result)
@@ -276,12 +281,16 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 	return responses, failure
 }
 
-// submitterMay reports why workerID may not finish t, a task of its tenant.
-func submitterMay(t *domain.Task, workerID string) error {
+// submitterMay reports why workerID may not finish t, a task of its tenant, with
+// status.
+func submitterMay(t *domain.Task, workerID string, status domain.TaskStatus) error {
 	if err := namedWorker(workerID); err != nil {
 		return err
 	}
-	return coretask.SubmitterMay(t, workerID)
+	if err := coretask.SubmitterMay(t, workerID); err != nil {
+		return err
+	}
+	return coretask.OutcomeMay(t, status)
 }
 
 // invalidItem is the answer to an item that names no worker, or whose result
@@ -296,7 +305,7 @@ func (s *resultsService) invalidItem(ctx context.Context, item domain.BatchSubmi
 	if task.TenantID != item.SubmitResultRequest.TenantID {
 		return domain.ErrTaskNotFound
 	}
-	if err := submitterMay(task, item.SubmitResultRequest.WorkerID); err != nil {
+	if err := submitterMay(task, item.SubmitResultRequest.WorkerID, item.SubmitResultRequest.Status); err != nil {
 		return err
 	}
 	return invalid

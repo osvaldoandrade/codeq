@@ -1,8 +1,11 @@
 package domain
 
 import (
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestCommandMarshalBinary(t *testing.T) {
@@ -104,6 +107,20 @@ func TestTaskStatusMarshalText(t *testing.T) {
 				t.Errorf("MarshalText() = %v, want %v", string(got), tt.want)
 			}
 		})
+	}
+}
+
+// TestTaskWithoutACancelRequestKeepsItsJSON: tasks are stored in this form, and
+// an older node reads them.
+func TestTaskWithoutACancelRequestKeepsItsJSON(t *testing.T) {
+	body, err := json.Marshal(Task{ID: "t"})
+	if err != nil || strings.Contains(string(body), "cancel") {
+		t.Fatalf("a task that nobody asked to cancel: %s, %v", body, err)
+	}
+	at := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	body, err = json.Marshal(Task{ID: "t", CancelRequestedAt: &at, CancelReason: "superseded"})
+	if want := `"cancelRequestedAt":"2026-12-25T10:00:00Z","cancelReason":"superseded"`; err != nil || !strings.Contains(string(body), want) {
+		t.Fatalf("a task with a cancel request: %s, %v; want %s", body, err, want)
 	}
 }
 

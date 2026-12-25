@@ -217,10 +217,10 @@ func TestAbsoluteExpiryNeverRenewsAndRejectsLateMutations(t *testing.T) {
 	if e != nil || !ok {
 		t.Fatal(e)
 	}
-	if e = repo.Heartbeat(ctx, task.ID, absoluteTestWorker, "tenant-a", 7200); e != nil {
+	if _, e = repo.Heartbeat(ctx, task.ID, absoluteTestWorker, "tenant-a", 7200); e != nil {
 		t.Fatal(e)
 	}
-	if e = repo.Progress(ctx, task.ID, absoluteTestWorker, "tenant-a", json.RawMessage(`{"step":0}`)); e != nil {
+	if _, e = repo.Progress(ctx, task.ID, absoluteTestWorker, "tenant-a", json.RawMessage(`{"step":0}`)); e != nil {
 		t.Fatal(e)
 	}
 	got, e := repo.Get(ctx, task.ID)
@@ -245,8 +245,15 @@ func TestAbsoluteExpiryNeverRenewsAndRejectsLateMutations(t *testing.T) {
 		t.Fatalf("TTL entries=%d want1", n)
 	}
 	clock.Store(task.ExpiresAt.Add(time.Second).UnixNano())
-	for name, run := range map[string]func() error{"heartbeat": func() error { return repo.Heartbeat(ctx, task.ID, absoluteTestWorker, "tenant-a", 60) }, "progress": func() error {
-		return repo.Progress(ctx, task.ID, absoluteTestWorker, "tenant-a", json.RawMessage(`{"step":1}`))
+	for name, run := range map[string]func() error{"heartbeat": func() error {
+		_, e := repo.Heartbeat(ctx, task.ID, absoluteTestWorker, "tenant-a", 60)
+		return e
+	}, "progress": func() error {
+		_, e := repo.Progress(ctx, task.ID, absoluteTestWorker, "tenant-a", json.RawMessage(`{"step":1}`))
+		return e
+	}, "cancel": func() error {
+		_, e := repo.CancelTask(ctx, coretask.Cancel{TaskID: task.ID, TenantID: "tenant-a", Command: task.Command})
+		return e
 	}, "nack": func() error {
 		_, e := repo.Nack(ctx, task.ID, absoluteTestWorker, "tenant-a", coretask.Nack{}, coretask.Limits{MaxAttempts: 100})
 		return e

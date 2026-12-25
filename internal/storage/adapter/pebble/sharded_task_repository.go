@@ -247,12 +247,12 @@ func (s *ShardedTaskRepository) ClaimMany(ctx context.Context, workerID string, 
 }
 
 // Heartbeat routes to the shard that owns taskID.
-func (s *ShardedTaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error {
+func (s *ShardedTaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (cancelRequested bool, err error) {
 	return s.shards[s.shardOf(taskID)].Heartbeat(ctx, taskID, workerID, tenantID, extendSeconds)
 }
 
 // Progress routes to the shard that owns taskID.
-func (s *ShardedTaskRepository) Progress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error {
+func (s *ShardedTaskRepository) Progress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) (cancelRequested bool, err error) {
 	return s.shards[s.shardOf(taskID)].Progress(ctx, taskID, workerID, tenantID, progress)
 }
 
@@ -423,6 +423,11 @@ func (s *ShardedTaskRepository) RequeueDLQTask(ctx context.Context, taskID strin
 // DeleteTask routes to the shard that owns taskID.
 func (s *ShardedTaskRepository) DeleteTask(ctx context.Context, taskID string) error {
 	return s.shards[s.shardOf(taskID)].DeleteTask(ctx, taskID)
+}
+
+// CancelTask routes to the shard that owns the task.
+func (s *ShardedTaskRepository) CancelTask(ctx context.Context, c coretask.Cancel) (coretask.Cancelled, error) {
+	return s.shards[s.shardOf(c.TaskID)].CancelTask(ctx, c)
 }
 
 // RequeueDLQ walks the shards in order, requeueing up to limit tasks on the

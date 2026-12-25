@@ -263,7 +263,7 @@ type gateCase struct {
 // applied its log yet, what its predecessor acknowledged. Every operation
 // must answer as if the store were current (#814).
 func TestNewLeaderDecidesFromItsWholeLog(t *testing.T) {
-	for _, group := range [][]gateCase{createCases(), leaseCases(), resultCases(), adminCases(), catalogCases(), queueStateCases(), subscriptionCases()} {
+	for _, group := range [][]gateCase{createCases(), leaseCases(), resultCases(), cancelCases(), requestedCases(), adminCases(), catalogCases(), queueStateCases(), subscriptionCases()} {
 		for _, tc := range group {
 			t.Run(tc.name, func(t *testing.T) {
 				f := newFailover(t)
@@ -358,10 +358,12 @@ func leaseCases() []gateCase {
 	}
 	return []gateCase{
 		{name: "heartbeat", acked: heldTask, act: accepted(func(v *voter) error {
-			return v.scheduler.Heartbeat(ctx, "t1", gateWorker, gateTenant, 60)
+			_, err := v.scheduler.Heartbeat(ctx, "t1", gateWorker, gateTenant, 60)
+			return err
 		})},
 		{name: "progress", acked: heldTask, act: accepted(func(v *voter) error {
-			return v.scheduler.ReportProgress(ctx, "t1", gateWorker, gateTenant, json.RawMessage(`{"pct":10}`))
+			_, err := v.scheduler.ReportProgress(ctx, "t1", gateWorker, gateTenant, json.RawMessage(`{"pct":10}`))
+			return err
 		})},
 		{name: "abandon", acked: heldTask, act: accepted(func(v *voter) error {
 			_, err := v.scheduler.Abandon(ctx, "t1", gateWorker, gateTenant)
@@ -406,7 +408,8 @@ func resultCases() []gateCase {
 	// The repository rewrites the body it reads: progress the previous leader
 	// stored must survive the completion.
 	progressed := func(r *gateRun) {
-		r.must(r.before.tasks.Progress(ctx, "t1", gateWorker, gateTenant, json.RawMessage(`{"pct":90}`)))
+		_, err := r.before.tasks.Progress(ctx, "t1", gateWorker, gateTenant, json.RawMessage(`{"pct":90}`))
+		r.must(err)
 	}
 	keepsProgress := func(r *gateRun) {
 		r.t.Helper()
@@ -446,6 +449,134 @@ func resultCases() []gateCase {
 			r.must(err)
 			keepsProgress(r)
 		}},
+	}
+}
+
+const gateCancelReason = "recalled"
+
+func (v *voter) cancel(id string) (coretask.Cancelled, error) {
+	return v.tasks.CancelTask(context.Background(), coretask.Cancel{TaskID: id, TenantID: gateTenant, Command: gateCommand, Reason: gateCancelReason})
+}
+
+// expectCancelled checks that t1 ended CANCELLED on the new leader and waits
+// nowhere.
+func (r *gateRun) expectCancelled() {
+	r.t.Helper()
+	if got := r.after.task(r.t, "t1"); got.Status != domain.StatusCancelled || got.Error != gateCancelReason || got.WorkerID != "" {
+		r.t.Fatalf("the task is %+v, want it CANCELLED", got)
+	}
+	if n := r.after.ready(r.t); n != 0 {
+		r.t.Fatalf("%d entries wait for a cancelled task", n)
+	}
+}
+
+// cancelCases: what a cancel does depends on what the previous leader did with
+// the task last.
+func cancelCases() []gateCase {
+	created := func(r *gateRun) { r.before.create(r.t, "t1") }
+	claimed := func(r *gateRun) { r.before.claim(r.t, gateWorker) }
+	return []gateCase{
+		{name: "cancel of a task that was created", acked: created, act: func(r *gateRun) {
+			if got, err := r.after.cancel("t1"); err != nil || !got.Ended {
+				r.t.Fatalf("cancel: %+v err=%v", got, err)
+			}
+			r.expectCancelled()
+		}},
+		{name: "cancel of a task that was handed out", first: created, acked: claimed, act: func(r *gateRun) {
+			if got, err := r.after.cancel("t1"); err != nil || got.Ended {
+				r.t.Fatalf("cancel: %+v err=%v", got, err)
+			}
+			if got := r.after.task(r.t, "t1"); got.Status != domain.StatusInProgress || got.WorkerID != gateWorker || got.CancelRequestedAt == nil {
+				r.t.Fatalf("the task a worker holds: %+v", got)
+			}
+		}},
+		{
+			name:  "cancel of a task that was given back",
+			first: heldTask,
+			acked: func(r *gateRun) {
+				_, err := r.before.tasks.Defer(context.Background(), "t1", gateWorker, gateTenant, coretask.Deferral{}, coretask.Limits{})
+				r.must(err)
+			},
+			act: func(r *gateRun) {
+				if got, err := r.after.cancel("t1"); err != nil || !got.Ended {
+					r.t.Fatalf("cancel: %+v err=%v", got, err)
+				}
+				r.expectCancelled()
+			},
+		},
+		{
+			name:  "cancel of a task that was completed",
+			first: heldTask,
+			acked: func(r *gateRun) {
+				_, err := r.before.submit.Submit(context.Background(), "t1", completed(gateWorker))
+				r.must(err)
+			},
+			act: func(r *gateRun) {
+				if _, err := r.after.cancel("t1"); !errors.Is(err, domain.ErrTaskAlreadyFinished) {
+					r.t.Fatalf("cancel of a completed task: %v", err)
+				}
+			},
+		},
+	}
+}
+
+// requestedCases: the previous leader took the request to cancel the task that
+// a worker holds, and the new one settles it.
+func requestedCases() []gateCase {
+	ctx := context.Background()
+	requested := func(r *gateRun) {
+		_, err := r.before.cancel("t1")
+		r.must(err)
+	}
+	ends := func(name string, end func(r *gateRun, v *voter)) gateCase {
+		return gateCase{name: name + " after a cancel request", first: heldTask, acked: requested, act: func(r *gateRun) {
+			end(r, r.after)
+			r.expectCancelled()
+		}}
+	}
+	tells := func(name string, ask func(v *voter) (bool, error)) gateCase {
+		return gateCase{name: name + " after a cancel request", first: heldTask, acked: requested, act: func(r *gateRun) {
+			if told, err := ask(r.after); err != nil || !told {
+				r.t.Fatalf("the worker hears cancelRequested=%v err=%v", told, err)
+			}
+		}}
+	}
+	stopped := domain.SubmitResultRequest{WorkerID: gateWorker, TenantID: gateTenant, Status: domain.StatusCancelled}
+	return []gateCase{
+		tells("heartbeat", func(v *voter) (bool, error) {
+			return v.scheduler.Heartbeat(ctx, "t1", gateWorker, gateTenant, 60)
+		}),
+		tells("progress", func(v *voter) (bool, error) {
+			return v.scheduler.ReportProgress(ctx, "t1", gateWorker, gateTenant, json.RawMessage(`{"pct":10}`))
+		}),
+		ends("cancelled result", func(r *gateRun, v *voter) {
+			_, err := v.submit.Submit(ctx, "t1", stopped)
+			r.must(err)
+		}),
+		ends("batch with a cancelled result", func(r *gateRun, v *voter) {
+			got, err := v.submit.BatchSubmit(ctx, []domain.BatchSubmitItem{{TaskID: "t1", SubmitResultRequest: stopped}})
+			if err != nil || len(got) != 1 || got[0].Err != nil {
+				r.t.Fatalf("the cancelled result was refused: %+v err=%v", got, err)
+			}
+		}),
+		ends("nack", func(r *gateRun, v *voter) {
+			_, err := v.scheduler.NackTask(ctx, "t1", gateWorker, gateTenant, coretask.Nack{Reason: "retry"})
+			r.must(err)
+		}),
+		ends("defer", func(r *gateRun, v *voter) {
+			_, err := v.scheduler.DeferTask(ctx, "t1", gateWorker, gateTenant, 30, "no room")
+			r.must(err)
+		}),
+		ends("abandon", func(r *gateRun, v *voter) {
+			_, err := v.scheduler.Abandon(ctx, "t1", gateWorker, gateTenant)
+			r.must(err)
+		}),
+		ends("end of the lease", func(r *gateRun, v *voter) {
+			v.tasks.clock = func() time.Time { return time.Now().Add(time.Hour) }
+			if task, ok, err := v.tasks.Claim(ctx, "w2", []domain.Command{gateCommand}, 60, 10, 3, gateTenant); err != nil || ok {
+				r.t.Fatalf("a cancelled task was leased again: %+v err=%v", task, err)
+			}
+		}),
 	}
 }
 
@@ -862,6 +993,7 @@ func TestFollowerAnswersNotLeaderBeforeItReads(t *testing.T) {
 			_, err := v.scheduler.NackTask(ctx, "unknown", gateWorker, gateTenant, coretask.Nack{})
 			return err
 		},
+		"cancel": func() error { _, err := v.cancel("unknown"); return err },
 		"result": func() error { _, err := v.submit.Submit(ctx, "unknown", completed(gateWorker)); return err },
 		"results": func() error {
 			_, err := v.submit.BatchSubmit(ctx, []domain.BatchSubmitItem{{TaskID: "unknown", SubmitResultRequest: completed(gateWorker)}})

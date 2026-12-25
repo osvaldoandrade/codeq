@@ -65,10 +65,15 @@ type nackResp struct {
 }
 
 // returnedStatus names where a task that was given back is now: "requeued",
-// or "dlq" when it was dead-lettered.
+// "dlq" when it was dead-lettered, or "cancelled" when somebody had asked to
+// cancel it and it has ended.
 func returnedStatus(returned coretask.Returned) string {
-	if returned.DeadLettered {
+	switch {
+	case returned.DeadLettered:
 		return "dlq"
+	case returned.Cancelled:
+		return "cancelled"
+	default:
+		return "requeued"
 	}
-	return "requeued"
 }

@@ -84,6 +84,9 @@ type Returned struct {
 	// Deferred reports that the delivery was undone: it counts as a deferral
 	// and not as an attempt.
 	Deferred bool
+	// Cancelled reports that somebody had asked to cancel the task: it has
+	// ended CANCELLED and does not go back (ADR 0019).
+	Cancelled bool
 }
 
 // Deferrals is how many deliveries of the task have been undone so far.
