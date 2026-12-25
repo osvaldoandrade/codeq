@@ -142,6 +142,23 @@ survive because they are stored too (ADR 0026).
 
 Point-in-time recovery and incremental backups are out of scope.
 
+Amendment (2026-12-25), from the work on it (#785):
+
+- A shard is not one entry of the archive but several, of 4 MiB each. A tar
+  archive states the length of an entry before its content, which nobody knows
+  before the shard has been read. Put together, the parts are the stream.
+- All shards are captured before the first byte is sent, so a slow client does
+  not move them apart.
+- A restored cluster is a new cluster with an ID of its own. The records of the
+  cluster and of its members are left behind. A node of the old cluster that
+  comes back is refused.
+- Raft replicates its log and not the store. A node that began an empty log on a
+  restored store would serve the tasks, and a member added to it would never get
+  them. So the first start with Raft writes the restored state as a snapshot, and
+  the log begins behind it, at a position that no older log has reached
+  (`internal/raft/restored.go`). Until then the directory has a
+  [data format](../upgrading.md#the-data-directory) that earlier releases refuse.
+
 **Raft is durable by default.** With `raft.enabled`, `fsyncOnCommit`
 defaults to true. A single node keeps the current default, and its loss
 window is documented. An operator who accepts the risk sets

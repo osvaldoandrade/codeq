@@ -55,9 +55,10 @@
 //   - A schedule and the tasks of its slots are both in the first shard. A slot
 //     creates its task and then the schedule moves on, in two writes. A view
 //     between the two holds the task, and a schedule that is about to fire the
-//     slot again: that create finds the task by the key of the slot. The other
-//     way round, a schedule that has moved on and a task that is missing, would
-//     be a lost run. No view shows it, because the task was written first.
+//     slot again: that create finds the key of the slot, and no second task is
+//     made, not even when the first one is done and gone by then. The other way
+//     round, a schedule that has moved on and a task that is missing, would be a
+//     lost run. No view shows it, because the task was written first.
 //
 // The first shard is also captured first. It holds what is said about the
 // others, the topics, the pauses and the schedules, and that is never ahead of

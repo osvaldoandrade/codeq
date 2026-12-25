@@ -178,11 +178,15 @@ does not know:
   it acts on the result. It hands out the tasks of a paused queue, for example,
   without a word about it.
 
-The way back is then the data from before the upgrade. codeQ has no backup
-command yet ([#785](https://github.com/osvaldoandrade/codeq/issues/785)); a copy
-of the data directories taken while every node was stopped works, and loses
-what happened since. If you cannot afford that, pin the version during the
-upgrade and roll forward after the raise.
+The way back is then a [backup](recovery.md) from before the raise, and what
+happened since is lost. Take it when every node runs the new release and the
+version is still pinned: `codeq admin backup -o before-the-raise.tar`. Restore it
+with the same release and the same pin. The cluster is then at the version from
+before, and you can go back as above. If you cannot afford the loss, keep the pin
+until you are sure, and roll forward after the raise.
+
+v0.7.0 and earlier have no backup command. A copy of the data directories, taken
+while every node is stopped, works there, and loses what happened since too.
 
 ## The data directory
 
@@ -198,6 +202,17 @@ adopted by the first start, with a line in the log (`data directory adopted`).
 `lastOpen` is how a start sees that a release that does not know the marker
 has opened the store in the meantime; the marker is then written again.
 
+| `formatVersion` | Known to | What it is |
+|---|---|---|
+| 1 | v0.7.0 and later | The format of every directory that a server has created |
+| 2 | v0.8.0 and later | A directory that [a restore](recovery.md) has written. The field `restored` names the cluster the backup was taken of, and is the only difference |
+
+The node that forms a cluster with a restored directory puts the format back to 1
+at that start: the state is in its Raft log then, and the directory is like any
+other. A server without Raft keeps format 2, so it cannot go back to a release
+before v0.8.0. Such a release would form a cluster with the directory whose other
+nodes never get the restored tasks, and this is why it has to refuse it.
+
 The server checks it at every start and refuses a directory it does not fit:
 
 | Refusal | Cause | What to do |
@@ -205,7 +220,9 @@ The server checks it at every start and refuses a directory it does not fit:
 | `created with numShards 4 and the configuration says 8` | `numShards` in `persistenceConfig` was changed | Set it back. The number of shards decides where each task is stored, so it is chosen before the first start; changing it for a directory that holds data needs an offline tool, which is planned after 1.0 |
 | `is shard 1 and shard 0 belongs there` | A shard directory was renamed or mounted in the wrong place | Put each directory back |
 | `belongs to cluster A and peer codeq-1 is cluster B` | The volume of another cluster is attached | Attach the right volume. If it is lost, [replace the node](cluster-operations.md#replace-a-node) |
-| `has data format 2, written by codeQ …` | A later release wrote the store | Run a release that knows the format |
+| `has data format 2, written by codeQ …` | A later release wrote the store, or restored it from a backup | Run a release that knows the format |
+| `holds a part of a backup only` | A restore into the directory was interrupted, or is still running | Run the same `codeq-server restore` command again |
+| `holds the state of a backup, and a cluster has to begin with it` | A restored node starts with Raft and without `raft.bootstrap` | Set it on this node ([recovery](recovery.md#3-start-the-node)) |
 
 Releases before v0.7.0 accepted a new `numShards`, and the stores that the new
 number does not use stayed in the directory. The tasks in them have been out of

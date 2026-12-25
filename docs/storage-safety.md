@@ -23,6 +23,8 @@ available to the non-root process) every `checkIntervalSeconds`. At or above
 - Claims, lease renewals, progress, results, nacks, deferrals, abandons,
   deletions, cleanup, compaction and Raft replication are never refused, so the
   queue drains and space can be reclaimed.
+- A [backup](recovery.md) is refused as well, and one that is running ends. As
+  long as it runs, the store keeps what was deleted since it began.
 
 A failed sample leaves admission open (counted in `codeq_storage_stat_errors_total`).
 On Raft, the leader decides with its own volume; followers still run the
