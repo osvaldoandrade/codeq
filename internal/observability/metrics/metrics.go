@@ -51,6 +51,18 @@ var (
 		[]string{"command"},
 	)
 
+	// ClaimAttemptsTotal counts how often a claim looked for a task, by
+	// outcome: claimed, empty or error. A request that waits looks again each
+	// time it is woken, so the empty ones are the cost of idle workers.
+	ClaimAttemptsTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "claim_attempts_total",
+			Help:      "Total number of times a claim looked for a task, labeled by outcome (claimed, empty, error).",
+		},
+		[]string{labelOutcome},
+	)
+
 	TaskCompletedTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: namespace,
@@ -176,6 +188,7 @@ func init() {
 		ReaperTicks,
 		TaskCreatedTotal,
 		TaskClaimedTotal,
+		ClaimAttemptsTotal,
 		TaskCompletedTotal,
 		TaskProcessingLatencySeconds,
 		LeaseExpiredTotal,

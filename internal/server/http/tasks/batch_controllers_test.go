@@ -49,6 +49,15 @@ func (m *mockSchedulerService) ClaimTask(ctx context.Context, workerID string, c
 	return &domain.Task{ID: "task-1", Status: domain.StatusInProgress}, true, nil
 }
 
+// The HTTP handlers do not call the two waiting claims of the worker stream.
+func (m *mockSchedulerService) AwaitTask(_, _ context.Context, _ string, _ []domain.Command, _ int, _ string) (*domain.Task, error) {
+	return nil, errors.New("not used over HTTP")
+}
+
+func (m *mockSchedulerService) AwaitManyTasks(_, _ context.Context, _ string, _ []domain.Command, _, _ int, _ string) ([]*domain.Task, error) {
+	return nil, errors.New("not used over HTTP")
+}
+
 func (m *mockSchedulerService) ClaimManyTasks(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, max int, tenantID string) ([]*domain.Task, error) {
 	out := make([]*domain.Task, 0, max)
 	for range max {

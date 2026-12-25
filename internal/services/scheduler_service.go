@@ -14,7 +14,6 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
-	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -24,13 +23,22 @@ import (
 // server.
 type SchedulerService interface {
 	CreateTask(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, runAt time.Time, delaySeconds int, tenantID string) (*domain.Task, error)
+	// ClaimTask claims one task. When there is none it waits up to
+	// waitSeconds (at most 30) for one, and reports false if none came.
 	ClaimTask(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, waitSeconds int, tenantID string) (*domain.Task, bool, error)
+	// AwaitTask is ClaimTask that waits for as long as the caller says: until
+	// wait ends. The claim itself runs under ctx, so the end of the wait
+	// never interrupts one that is about to commit, and AwaitTask looks for
+	// a task at least once. It returns nil when wait ended first.
+	AwaitTask(ctx, wait context.Context, workerID string, commands []domain.Command, leaseSeconds int, tenantID string) (*domain.Task, error)
+	// AwaitManyTasks is ClaimManyTasks that waits like AwaitTask for the
+	// first task. It does not wait for the batch to fill.
+	AwaitManyTasks(ctx, wait context.Context, workerID string, commands []domain.Command, leaseSeconds int, max int, tenantID string) ([]*domain.Task, error)
 	// ClaimManyTasks pops up to max tasks in one round-trip when the
 	// underlying repo supports batched claim (Pebble does via Phase 7's
 	// ClaimMany). Falls back to looping ClaimTask for repos that don't.
 	// Returns the claimed tasks in pop order; may return fewer than max
-	// (or nil) if the queue emptied. waitSeconds=0 — caller controls
-	// polling for the batch path.
+	// (or nil) if the queue emptied. It never waits.
 	ClaimManyTasks(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, max int, tenantID string) ([]*domain.Task, error)
 	// Heartbeat, ReportProgress, Abandon and NackTask are the lease-holder
 	// operations. The holder is workerID inside tenantID (ADR 0018 rule 2).
@@ -284,93 +292,28 @@ func (s *schedulerService) CreateTask(ctx context.Context, cmd domain.Command, p
 // regardless of N, which is what makes Phase 6 Q2's worker batch
 // actually faster instead of just structurally batched.
 func (s *schedulerService) ClaimManyTasks(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, max int, tenantID string) ([]*domain.Task, error) {
-	if workerID == "" {
-		return nil, errWorkerRequired
-	}
-	if err := s.limits.ClaimLease(leaseSeconds); err != nil {
+	c, err := s.newClaim(workerID, commands, leaseSeconds, tenantID)
+	if err != nil || max <= 0 {
 		return nil, err
 	}
-	if max <= 0 {
-		return nil, nil
-	}
-	if len(commands) == 0 {
-		commands = []domain.Command{domain.CmdGenerateMaster, domain.CmdGenerateCreative}
-	}
-	if leaseSeconds <= 0 {
-		leaseSeconds = s.defaultLease
-	}
-	if bc, ok := s.repo.(batchClaimer); ok {
-		tasks, err := bc.ClaimMany(ctx, workerID, commands, leaseSeconds, max, s.requeueInspectLimit, s.maxAttemptsDefault, tenantID)
-		for _, t := range tasks {
-			metrics.TaskClaimedTotal.WithLabelValues(string(t.Command)).Inc()
-		}
-		return tasks, err
-	}
-	// Fallback: loop ClaimTask (no batch optimisation on this backend).
-	out := make([]*domain.Task, 0, max)
-	for range max {
-		t, ok, err := s.repo.Claim(ctx, workerID, commands, leaseSeconds, s.requeueInspectLimit, s.maxAttemptsDefault, tenantID)
-		if err != nil {
-			return out, err
-		}
-		if !ok || t == nil {
-			break
-		}
-		metrics.TaskClaimedTotal.WithLabelValues(string(t.Command)).Inc()
-		out = append(out, t)
-	}
-	return out, nil
+	return s.claimMany(ctx, c, max)
 }
 
+// ClaimTask claims one task, waiting up to waitSeconds for it.
 func (s *schedulerService) ClaimTask(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, waitSeconds int, tenantID string) (*domain.Task, bool, error) {
-	if workerID == "" {
-		return nil, false, errWorkerRequired
-	}
-	if err := s.limits.ClaimLease(leaseSeconds); err != nil {
+	c, err := s.newClaim(workerID, commands, leaseSeconds, tenantID)
+	if err != nil {
 		return nil, false, err
 	}
-	if len(commands) == 0 {
-		commands = []domain.Command{domain.CmdGenerateMaster, domain.CmdGenerateCreative}
-	}
-	if leaseSeconds <= 0 {
-		leaseSeconds = s.defaultLease
-	}
+	var task *domain.Task
 	if waitSeconds <= 0 {
-		task, ok, err := s.repo.Claim(ctx, workerID, commands, leaseSeconds, s.requeueInspectLimit, s.maxAttemptsDefault, tenantID)
-		if ok && task != nil {
-			metrics.TaskClaimedTotal.WithLabelValues(string(task.Command)).Inc()
-		}
-		return task, ok, err
+		task, err = s.claimOne(ctx, c)
+	} else {
+		wait, cancel := context.WithTimeout(ctx, time.Duration(min(waitSeconds, maxClaimWaitSeconds))*time.Second)
+		defer cancel()
+		task, err = s.awaitOne(ctx, wait, c)
 	}
-	if waitSeconds > 30 {
-		waitSeconds = 30
-	}
-	deadline := time.Now().Add(time.Duration(waitSeconds) * time.Second)
-	timer := time.NewTimer(0)
-	defer timer.Stop()
-	for {
-		task, ok, err := s.repo.Claim(ctx, workerID, commands, leaseSeconds, s.requeueInspectLimit, s.maxAttemptsDefault, tenantID)
-		if err != nil || ok {
-			if ok && task != nil {
-				metrics.TaskClaimedTotal.WithLabelValues(string(task.Command)).Inc()
-			}
-			return task, ok, err
-		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return nil, false, nil
-		}
-		sleep := 250 * time.Millisecond
-		if remaining < sleep {
-			sleep = remaining
-		}
-		timer.Reset(sleep)
-		select {
-		case <-ctx.Done():
-			return nil, false, ctx.Err()
-		case <-timer.C:
-		}
-	}
+	return task, task != nil, err
 }
 
 // Heartbeat extends the lease workerID of tenantID holds on a task.
