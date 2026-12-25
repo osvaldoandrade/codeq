@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
+	"github.com/osvaldoandrade/codeq/internal/testutil/metric"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -213,5 +215,77 @@ func TestResultsServiceSubmit(t *testing.T) {
 	got, taskAfter, err := svc.Get(ctx, claimed.ID)
 	if err != nil || got == nil || taskAfter.Status != domain.StatusCompleted {
 		t.Fatalf("get after submit: rec=%v task=%v err=%v", got, taskAfter, err)
+	}
+}
+
+// TestEveryResultIsCounted: a worker stream sends its results in batches, and
+// they count like the ones that come alone.
+func TestEveryResultIsCounted(t *testing.T) {
+	t.Parallel()
+	const worker = "worker"
+	ctx := context.Background()
+	outcomes := []domain.SubmitResultRequest{
+		{WorkerID: worker, Status: domain.StatusCompleted},
+		{WorkerID: worker, Status: domain.StatusFailed, Error: "it broke"},
+		// A batch submits this one alone, because its artifact has to be stored first.
+		{WorkerID: worker, Status: domain.StatusFailed, Error: "see the log", Artifacts: []domain.ArtifactIn{inlineArtifact("log.txt")}},
+	}
+	for name, submit := range map[string]func(svc ResultsService, ids []string) error{
+		"alone": func(svc ResultsService, ids []string) error {
+			for i, id := range ids {
+				if _, err := svc.Submit(ctx, id, outcomes[i]); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		"batch": func(svc ResultsService, ids []string) error {
+			var items []domain.BatchSubmitItem
+			for i, id := range ids {
+				items = append(items, domain.BatchSubmitItem{TaskID: id, SubmitResultRequest: outcomes[i]})
+			}
+			// The last one is refused and must not count.
+			items = append(items, domain.BatchSubmitItem{TaskID: "unknown", SubmitResultRequest: outcomes[0]})
+			responses, err := svc.BatchSubmit(ctx, items)
+			for _, response := range responses[:len(ids)] {
+				err = errors.Join(err, response.Err)
+			}
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			stores := openPebbleStores(t)
+			command := domain.Command("COUNTED_RESULTS_" + name)
+			var ids []string
+			for range outcomes {
+				if _, err := stores.tasks.Enqueue(ctx, command, `{}`, 0, "", 5, "", "", "", time.Time{}, ""); err != nil {
+					t.Fatal(err)
+				}
+				task, _, err := stores.tasks.Claim(ctx, worker, []domain.Command{command}, 30, 1, 5, "")
+				if err != nil || task == nil {
+					t.Fatalf("claimed %v, %v", task, err)
+				}
+				ids = append(ids, task.ID)
+			}
+			svc := NewResultsService(stores.results, &mockResultsUploader{}, nil, slog.Default(), time.Now, time.UTC)
+			if err := submit(svc, ids); err != nil {
+				t.Fatal(err)
+			}
+			for status, want := range map[domain.TaskStatus]struct {
+				reason  string
+				results float64
+			}{domain.StatusCompleted: {"", 1}, domain.StatusFailed: {coretask.ReasonFailedResult, 2}} {
+				labels := map[string]string{"command": string(command), "status": string(status)}
+				counted := metric.Process(t)
+				if n := counted.Total("codeq_task_processing_latency_seconds_count", labels); n != want.results {
+					t.Errorf("%v latencies of %s tasks, want %v", n, status, want.results)
+				}
+				labels["reason"] = want.reason
+				if n := counted.Total("codeq_task_completed_total", labels); n != want.results {
+					t.Errorf("%v %s tasks were counted for the reason %q, want %v", n, status, want.reason, want.results)
+				}
+			}
+		})
 	}
 }

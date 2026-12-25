@@ -127,20 +127,26 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 	}
 	rec = coretask.SettledResult(finished, rec)
 
-	reason := ""
-	if req.Status == domain.StatusFailed {
-		reason = coretask.ReasonFailedResult
-	}
-	metrics.TaskCompletedTotal.WithLabelValues(string(task.Command), string(req.Status), reason).Inc()
-	if d := rec.CompletedAt.Sub(task.CreatedAt).Seconds(); d >= 0 {
-		metrics.TaskProcessingLatencySeconds.WithLabelValues(string(task.Command), string(req.Status)).Observe(d)
-	}
+	countResult(finished, rec)
 
 	if s.callback != nil {
 		s.callback.Send(context.WithoutCancel(taskCtx), *task, rec)
 	}
 
 	return &rec, nil
+}
+
+// countResult counts a task that ended with the result of its worker.
+func countResult(t *domain.Task, result domain.ResultRecord) {
+	command, status := string(t.Command), string(result.Status)
+	reason := ""
+	if result.Status == domain.StatusFailed {
+		reason = coretask.ReasonFailedResult
+	}
+	metrics.TaskCompletedTotal.WithLabelValues(command, status, reason).Inc()
+	if d := result.CompletedAt.Sub(t.CreatedAt).Seconds(); d >= 0 {
+		metrics.TaskProcessingLatencySeconds.WithLabelValues(command, status).Observe(d)
+	}
 }
 
 // Results that are refused for what they say.
@@ -328,6 +334,7 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 		completed++
 		submissions[j].Result = coretask.SettledResult(finished.Task, submissions[j].Result)
 		responses[positions[j]].Result = &submissions[j].Result
+		countResult(finished.Task, submissions[j].Result)
 		if s.callback != nil {
 			s.callback.Send(callbackCtx, *finished.Task, submissions[j].Result)
 		}
