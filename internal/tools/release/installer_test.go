@@ -3,8 +3,6 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"maps"
 	"os"
 	"os/exec"
@@ -19,7 +17,6 @@ import (
 
 // The release that the tests of install.sh install.
 const (
-	testTag     = "v1.2.3"
 	testBinary  = "the program of " + testTag
 	oldBinary   = "the program that was installed before"
 	linuxBinary = "codeq-linux-amd64"
@@ -27,11 +24,6 @@ const (
 	latestWeb   = "web/api.github.com/repos/osvaldoandrade/codeq/releases/latest"
 	sumsFile    = "SHA256SUMS.txt"
 )
-
-func sumOf(content string) string {
-	sum := sha256.Sum256([]byte(content))
-	return hex.EncodeToString(sum[:])
-}
 
 // sumsOf returns the SHA256SUMS.txt of files, given as name and content.
 func sumsOf(files map[string]string) string {

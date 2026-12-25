@@ -1,0 +1,212 @@
+// Command release does the steps of a release that need more than a line of
+// shell. The workflows cut-release.yml and release.yml call it; CONTRIBUTING.md
+// ("Cutting a release") describes the whole run.
+//
+//	release ci      --commit <sha> [--start <ref>]
+//	release image   --commit <sha> --tag <tag> --image <name>
+//	release draft   --commit <sha> --tag <tag> --dir <directory> <notes.md
+//	release publish --commit <sha> --tag <tag> --image <name> --digest <digest>
+//	release latest  --tag <tag>
+//
+// ci waits until the CI workflow is green on the commit. image looks for the
+// image that an earlier run has published for the version. draft creates the
+// draft of the GitHub release, with every file of the directory attached.
+// publish gives the image its tags and publishes the draft. latest says whether
+// the version is the highest final one.
+//
+// Every command can run again after a failure, its own or that of a later step:
+// it looks at what is there and does the rest.
+//
+// What a later step of the workflow needs goes to the standard output as
+// name=value, the format of $GITHUB_OUTPUT; messages go to the standard error.
+// The environment is that of a workflow: GITHUB_REPOSITORY, GITHUB_API_URL,
+// GITHUB_ACTOR, and GITHUB_TOKEN with the permissions of the job.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/signal"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const usage = `usage: release <command> [flags]
+
+  ci       wait until CI is green on a commit (--commit, --start)
+  image    print the digest of the published image of a version (--commit, --tag, --image)
+  draft    create or complete the draft of a release (--commit, --tag, --dir; its text on stdin)
+  publish  publish the image and the draft of a release (--commit, --tag, --image, --digest)
+  latest   say whether a version is the highest final one (--tag)
+`
+
+// Exit statuses.
+const (
+	exitOK     = 0
+	exitFailed = 1 // the release cannot go on
+	exitUsage  = 2 // the command line is wrong
+)
+
+// The flags that say what the release is.
+const (
+	flagCommit = "commit"
+	flagTag    = "tag"
+	flagImage  = "image"
+	flagDigest = "digest"
+	flagDir    = "dir"
+)
+
+// usageError is a mistake in the command line.
+type usageError struct{ msg string }
+
+func (e *usageError) Error() string { return e.msg }
+
+// options is the parsed command line of one command.
+type options struct {
+	commit  string
+	version version
+	image   string // the name of the image, with its registry
+	digest  string
+	dir     string
+	start   string // the ref on which ci starts the CI workflow
+
+	wait  time.Duration // how long ci waits for a result
+	grace time.Duration // how long CI may take to start
+	poll  time.Duration // the time between two looks at CI
+}
+
+// environment is what a command works with.
+type environment struct {
+	github   *github
+	registry *registry
+	stdin    io.Reader
+	stdout   io.Writer // for the next step of the workflow
+	log      io.Writer // for people
+}
+
+// command is one subcommand and the flags it needs.
+type command struct {
+	needs []string
+	run   func(ctx context.Context, env *environment, opts options) error
+}
+
+var commands = map[string]command{
+	"ci":      {needs: []string{flagCommit}, run: requireCI},
+	"image":   {needs: []string{flagCommit, flagTag, flagImage}, run: findImage},
+	"draft":   {needs: []string{flagCommit, flagTag, flagDir}, run: draftRelease},
+	"publish": {needs: []string{flagCommit, flagTag, flagImage, flagDigest}, run: publishRelease},
+	"latest":  {needs: []string{flagTag}, run: printLatest},
+}
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// The longest request sends one file of a release.
+	client := &http.Client{Timeout: 10 * time.Minute}
+	status := run(ctx, os.Args[1:], os.Getenv, web{client: client, pause: 2 * time.Second}, os.Stdin, os.Stdout, os.Stderr)
+	stop()
+	os.Exit(status)
+}
+
+// run executes one command and returns the exit status of the process. A
+// failure is reported on stderr, one line per problem.
+func run(ctx context.Context, args []string, getenv func(string) string, conn web, stdin io.Reader, stdout, stderr io.Writer) int {
+	err := dispatch(ctx, args, getenv, conn, &environment{stdin: stdin, stdout: stdout, log: stderr})
+	var wrongUsage *usageError
+	switch {
+	case err == nil:
+		return exitOK
+	case errors.Is(err, flag.ErrHelp):
+		fmt.Fprint(stdout, usage)
+		return exitOK
+	case errors.As(err, &wrongUsage):
+		fmt.Fprintf(stderr, "release: %v\n%s", err, usage)
+		return exitUsage
+	default:
+		for line := range strings.SplitSeq(err.Error(), "\n") {
+			fmt.Fprintln(stderr, "release:", line)
+		}
+		return exitFailed
+	}
+}
+
+func dispatch(ctx context.Context, args []string, getenv func(string) string, conn web, env *environment) error {
+	if len(args) == 0 {
+		return &usageError{msg: "no command given"}
+	}
+	if args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+		return flag.ErrHelp
+	}
+	cmd, known := commands[args[0]]
+	if !known {
+		return &usageError{msg: fmt.Sprintf("unknown command %q", args[0])}
+	}
+	opts, err := parseOptions(cmd, args[1:])
+	if err != nil {
+		return err
+	}
+	env.github = &github{web: conn, api: getenv("GITHUB_API_URL"), repo: getenv("GITHUB_REPOSITORY"), token: getenv("GITHUB_TOKEN")}
+	if env.github.api == "" {
+		env.github.api = "https://api.github.com"
+	}
+	if env.github.repo == "" {
+		return &usageError{msg: "GITHUB_REPOSITORY is not set (owner/name)"}
+	}
+	if opts.image != "" {
+		host, name, _ := strings.Cut(opts.image, "/")
+		env.registry = &registry{web: conn, url: "https://" + host, name: name, user: getenv("GITHUB_ACTOR"), password: getenv("GITHUB_TOKEN")}
+	}
+	return cmd.run(ctx, env, opts)
+}
+
+// The form of what goes into a request.
+var (
+	commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	imagePattern  = regexp.MustCompile(`^[a-z0-9.-]+\.[a-z]+(/[a-z0-9._-]+)+$`)
+)
+
+func parseOptions(cmd command, args []string) (options, error) {
+	var opts options
+	var tag string
+	flags := flag.NewFlagSet("release", flag.ContinueOnError)
+	flags.SetOutput(io.Discard) // run reports the error, with the usage text
+	flags.StringVar(&opts.commit, flagCommit, "", "")
+	flags.StringVar(&tag, flagTag, "", "")
+	flags.StringVar(&opts.image, flagImage, "", "")
+	flags.StringVar(&opts.digest, flagDigest, "", "")
+	flags.StringVar(&opts.dir, flagDir, "", "")
+	flags.StringVar(&opts.start, "start", "", "")
+	flags.DurationVar(&opts.wait, "wait", time.Hour, "")
+	flags.DurationVar(&opts.grace, "grace", 2*time.Minute, "")
+	flags.DurationVar(&opts.poll, "poll", 20*time.Second, "")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return opts, err
+		}
+		return opts, &usageError{msg: err.Error()}
+	}
+	if flags.NArg() > 0 {
+		return opts, &usageError{msg: fmt.Sprintf("unexpected argument %q", flags.Arg(0))}
+	}
+	opts.version, _ = parseTag(tag)
+	valid := map[string]bool{
+		flagCommit: commitPattern.MatchString(opts.commit),
+		flagTag:    opts.version.tag != "",
+		flagImage:  imagePattern.MatchString(opts.image),
+		flagDigest: digestPattern.MatchString(opts.digest),
+		flagDir:    opts.dir != "",
+	}
+	for _, name := range cmd.needs {
+		if !valid[name] {
+			return opts, &usageError{msg: fmt.Sprintf("--%s is missing or malformed: %q", name, flags.Lookup(name).Value)}
+		}
+	}
+	return opts, nil
+}

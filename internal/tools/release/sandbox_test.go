@@ -287,16 +287,6 @@ func (o outcome) requireStatus(t *testing.T, status int) {
 	}
 }
 
-// requireContains fails the test when a text lacks one of the parts.
-func requireContains(t *testing.T, text string, parts ...string) {
-	t.Helper()
-	for _, part := range parts {
-		if !strings.Contains(text, part) {
-			t.Errorf("%q is missing in:\n%s", part, text)
-		}
-	}
-}
-
 // Every stand-in is given itself as the program that it needs, which is what a
 // lookup by name in the PATH of a sandbox would give it.
 func TestStandInsDoNotStartThemselves(t *testing.T) {
