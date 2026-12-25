@@ -106,8 +106,8 @@ func newBindingSuite(t *testing.T, fsync ...bool) *bindingSuite {
 
 // newBindingSuiteWith builds the suite after prepare has seen its
 // configuration. prepare may change a setting, or write to the data
-// directory the server is about to open.
-func newBindingSuiteWith(t *testing.T, prepare func(cfg *config.Config)) *bindingSuite {
+// directory the server is about to open. opts go to the application.
+func newBindingSuiteWith(t *testing.T, prepare func(cfg *config.Config), opts ...ApplicationOption) *bindingSuite {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -124,7 +124,7 @@ func newBindingSuiteWith(t *testing.T, prepare func(cfg *config.Config)) *bindin
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("config: %v", err)
 	}
-	application, err := NewApplication(cfg)
+	application, err := NewApplication(cfg, opts...)
 	if err != nil {
 		t.Fatalf("app: %v", err)
 	}

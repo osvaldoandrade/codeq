@@ -24,6 +24,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
+	"github.com/osvaldoandrade/codeq/internal/upcoming"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -225,6 +226,7 @@ func (s *Server) handleHello(stream producerpb.ProducerStream_StreamServer) (*st
 }
 
 func (s *Server) handleCreate(ctx context.Context, sess *streamSession, req *producerpb.CreateTask) {
+	s.warnUpcoming(sess, upcoming.BodyTooLarge(int64(len(req.GetPayload()))))
 	ack := s.processCreate(ctx, sess, req)
 	_ = sess.send(&producerpb.ServerEvent{Event: &producerpb.ServerEvent_CreateAck{CreateAck: ack}})
 }
@@ -265,6 +267,7 @@ func (s *Server) processCreate(ctx context.Context, sess *streamSession, req *pr
 		}
 		ctx = domain.WithTaskExpiry(ctx, req.ExpiresAt.AsTime())
 	}
+	s.warnUpcoming(sess, upcoming.CommandInvalid(cmd), upcoming.DelayTooLong(int(req.DelaySeconds), runAt))
 	task, err := s.Scheduler.CreateTask(
 		ctx,
 		cmd,
@@ -339,10 +342,21 @@ func (s *Server) processBatch(ctx context.Context, sess *streamSession, tasks []
 		}
 		return acks
 	}
+	var size int64
+	for _, t := range tasks {
+		size += int64(len(t.GetPayload()))
+	}
+	s.warnUpcoming(sess, upcoming.BodyTooLarge(size), upcoming.BatchTooLarge(len(tasks), upcoming.MaxBatchItems))
 	for i, t := range tasks {
 		acks[i] = s.processCreate(ctx, sess, t)
 	}
 	return acks
+}
+
+// warnUpcoming tells the operator that v0.6.0 will refuse a message of this
+// stream. The message is handled as before.
+func (s *Server) warnUpcoming(sess *streamSession, refusals ...upcoming.Refusal) {
+	upcoming.Report(s.Logger, "grpc_producer_stream", sess.tenantID, refusals...)
 }
 
 // reservedRefusal is the ack of a create the session's grant may not make,
