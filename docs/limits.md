@@ -130,8 +130,8 @@ What happens over the rate depends on the request:
 
 - A request over HTTP is refused with `429 rate_limited`, and `Retry-After` has
   the seconds to wait.
-- A create on a producer stream is refused with `rate_limited` in its ack. The
-  message has the seconds to wait.
+- A create or a publish on a producer stream is refused with `rate_limited` in its
+  ack. The message has the seconds to wait.
 - A `Ready` on a worker stream is not refused. The server holds it until the
   tenant may claim again, so the workers get their tasks more slowly.
 - A webhook that says that a queue has tasks is dropped. The one that says how a
@@ -159,8 +159,8 @@ A `Ready` that has to wait counts once.
 The same limits hold on the producer and the worker [stream](streams.md), and the
 refusal has the same code ([errors](errors.md#streams)):
 
-- `maxBodyBytes` bounds the payload of one message: `payload` of a create,
-  `result_json` and `error` of a result. The payloads of a batch count
+- `maxBodyBytes` bounds the payload of one message: `payload` of a create or a
+  publish, `result_json` and `error` of a result. The payloads of a batch count
   together, as in the body of an HTTP batch.
 - A batch over a limit is refused as a whole, with the refusal in every ack.
 - A `Ready` for more tasks than `maxClaimBatch` is refused, and

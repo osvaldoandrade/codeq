@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -11,12 +12,17 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/osvaldoandrade/codeq/internal/core/callback"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/hold"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/config"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // Publishing to a topic (ADR 0025) through the whole server.
@@ -270,6 +276,88 @@ func TestRefusedPublishReachesNobody(t *testing.T) {
 			s.expectTasks(t, fanQueue, map[string]int{keyReady: 2, keyInProgress: 1}, "a place was free")
 		})
 	}
+}
+
+// A message can come over the producer stream as well. It knows the same messages as
+// HTTP, so a repeat can take the other way, and a worker stream says which message a
+// task belongs to.
+func TestPublishOnTheStream(t *testing.T) {
+	addr, stream := withProducerStream(t)
+	s := startWakeupServerAt(t, t.TempDir(), 1, stream)
+	s.subscribe(t, nil, fanBilling, fanAudit)
+	wait.Listening(t, addr)
+	send, err := publisherAt(t.Context(), t, addr, fwdToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The stream stores a payload as it comes, and HTTP without the spaces.
+	spaced := []byte(strings.ReplaceAll(exactNumbers, ",", ", "))
+	publish := func(id string) {
+		t.Helper()
+		ack, err := send(&producerv1.Publish{Seq: 7, Topic: fanTopic, MessageId: id, Payload: spaced})
+		if err != nil || !ack.GetOk() || ack.GetSeq() != 7 || ack.GetMessageId() != id || ack.GetTaskCount() != 2 {
+			t.Fatalf("publish of %s on the stream: %v, %v", id, ack, err)
+		}
+	}
+	publish("streamed")
+	s.publish(t, map[string]any{keyMessageID: "streamed"}, fanBilling, fanAudit)
+	s.publish(t, map[string]any{keyMessageID: "posted"}, fanBilling, fanAudit)
+	publish("posted")
+	for _, queue := range []string{fanQueue, fanAuditQueue} {
+		s.expectTasks(t, queue, map[string]int{keyReady: 2}, "two messages, each published twice")
+	}
+	for topic, code := range map[string]string{fanTopic: codeTaskID, "a-topic-that-is-not-there": domain.ErrNotFound.Code} {
+		other, err := send(&producerv1.Publish{Topic: topic, MessageId: "posted", Payload: []byte(`{}`)})
+		if err != nil || other.GetOk() || other.GetRefusal().GetCode() != code || other.GetMessageId() != "posted" {
+			t.Fatalf("another message with the ID, to %s: %v, %v; want %s", topic, other, err, code)
+		}
+	}
+
+	conn, err := grpc.NewClient(s.streamAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	worker, err := workerv1.NewWorkerStreamClient(conn).Stream(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	answerTo(t, worker, &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: fwdToken}}})
+	task := answerTo(t, worker, &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{
+		Ready: &workerv1.Ready{Commands: []string{fanAuditQueue}, LeaseSeconds: 60},
+	}}).GetTask().GetTask()
+	if task.GetId() != "streamed:audit" || task.GetMessageId() != "streamed" || task.GetSubscription() != fanAudit || string(task.GetPayload()) != string(spaced) {
+		t.Fatalf("a worker of audit gets %v", task)
+	}
+}
+
+// publisherAt opens a producer stream at addr. The function it returns sends one
+// publish and gives back its ack, or the error that ended the stream.
+func publisherAt(ctx context.Context, t *testing.T, addr, token string) (func(*producerv1.Publish) (*producerv1.PublishAck, error), error) {
+	t.Helper()
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return nil, err
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	stream, err := producerv1.NewProducerStreamClient(conn).Stream(ctx)
+	if err != nil {
+		return nil, err
+	}
+	exchange := func(ev *producerv1.ProducerEvent) (*producerv1.ServerEvent, error) {
+		if err := stream.Send(ev); err != nil {
+			return nil, err
+		}
+		return stream.Recv()
+	}
+	if _, err := exchange(&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: token}}}); err != nil {
+		return nil, err
+	}
+	return func(req *producerv1.Publish) (*producerv1.PublishAck, error) {
+		ev, err := exchange(&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Publish{Publish: req}})
+		return ev.GetPublishAck(), err
+	}, nil
 }
 
 // A create goes to the queue it names. Subscriptions of the topic with that name

@@ -1,9 +1,10 @@
-// Package codeq.producer.v1 is the stream on which producers create tasks.
+// Package codeq.producer.v1 is the stream on which producers create tasks and
+// publish messages to topics.
 //
-// A producer opens one long-lived stream and says Hello. From then on it creates
-// tasks on that stream, so its token is checked once and not with every request.
-// It need not wait for an answer before it sends the next create: each one has a
-// number, and the server answers with that number.
+// A producer opens one long-lived stream and says Hello. From then on it does its
+// work on that stream, so its token is checked once and not with every request.
+// It need not wait for an answer before it sends the next create or publish: each
+// one has a number, and the server answers with that number.
 //
 // A release adds messages and fields to this package and changes none (ADR
 // 0017). A producer therefore ignores an event and a field it does not know.
@@ -24,17 +25,18 @@ import "google/protobuf/timestamp.proto";
 service ProducerStream {
   // Stream is one long-lived connection of a producer. The first message is a
   // Hello, which has to come within 10 seconds. The server answers it with a
-  // HelloAck. After that the producer sends its creates, and the server answers
-  // each one once its task is stored or refused.
+  // HelloAck. After that the producer sends its creates and publishes, and the
+  // server answers each one once its tasks are stored or it is refused.
   //
-  // The answers can come in another order than the creates; seq tells which one an
-  // answer belongs to. The producer has to read while it sends. The server works
-  // on a limited number of its messages at a time, and takes no more of them while
-  // their answers wait to be read.
+  // The answers can come in another order than the creates and publishes; seq tells
+  // which one an answer belongs to. The producer has to read while it sends. The
+  // server works on a limited number of its messages at a time, and takes no more of
+  // them while their answers wait to be read.
   //
-  // When a stream ends, a create without an answer may have been stored or not.
-  // Repeat it on the next stream only with the same task_id or idempotency_key,
-  // which gives back the task that exists.
+  // When a stream ends, a create or a publish without an answer may have been stored
+  // or not. Repeat a create on the next stream only with the same task_id or
+  // idempotency_key, which gives back the task that exists, and a publish only with
+  // the same message_id, which stores no task twice.
   //
   // When the server refuses the Hello, or its node leads no shard, it ends the
   // stream with a status that has a Refusal in its details. Any other end has none:
@@ -53,6 +55,7 @@ message ProducerEvent {
     Hello hello = 1;
     CreateTask create = 2;
     CreateTaskBatch create_batch = 3;
+    Publish publish = 4;
     CancelTask cancel = 5;
   }
 }
@@ -65,6 +68,7 @@ message ServerEvent {
     ServerError error = 3;
     CreateAckBatch create_ack_batch = 4;
     Drain drain = 5;
+    PublishAck publish_ack = 6;
     CancelAck cancel_ack = 7;
   }
 }
@@ -89,7 +93,7 @@ message Hello {
 
 // CreateTask creates one task.
 message CreateTask {
-  // seq is a number the producer chooses, another one for each create and each
+  // seq is a number the producer chooses, another one for each create, publish and
   // cancel of the stream. The ack has it.
   uint64 seq = 1;
   string command = 2;
@@ -150,6 +154,41 @@ message CreateTaskBatch {
   repeated CreateTask tasks = 1;
 }
 
+// Publish gives a message to the subscriptions of a topic (ADR 0025). Each one whose
+// filter accepts it gets a task of its own, in the queue <topic>:<subscription>. A
+// message that no subscription accepts becomes no task, and the server keeps nothing
+// of it. A CreateTask is no publish: with the name of a topic as its command it puts
+// one task in the queue of that name, whatever subscriptions the topic has.
+//
+// A field without a comment means what it means in CreateTask, for each of the tasks.
+message Publish {
+  uint64 seq = 1;
+  // topic is the name of a topic of the tenant. A topic that does not exist is
+  // refused with the code not_found.
+  string topic = 2;
+  bytes payload = 3;
+  // priority is one of the tiers in the policy of the topic.
+  int32 priority = 4;
+  string webhook = 5;
+  // max_attempts is how many times each task is delivered at most. 0 means what the
+  // policy of its subscription says.
+  int32 max_attempts = 6;
+  google.protobuf.Timestamp run_at = 8;
+  int32 delay_seconds = 9;
+  string trace_parent = 10;
+  string trace_state = 11;
+  // message_id is the ID that the producer chose for the message, by the rule for
+  // task_id and in at most 136 characters. Use it for one message only, in all topics
+  // of the tenant. The task of a subscription has the ID
+  // <message_id>:<subscription>. A repeat of the publish with the same message_id gets
+  // the first answer again and stores no task twice. Without it the server chooses
+  // one, and a publish that gets no answer cannot be repeated.
+  string message_id = 13;
+  int32 max_deferrals = 15;
+  // metadata is what the filters of the subscriptions look at.
+  map<string, string> metadata = 16;
+}
+
 // CancelTask asks to cancel a task that the producer no longer wants (ADR 0019). A
 // task that waits ends CANCELLED at once. The worker of one that is in progress is
 // told and decides how it ends. A task that has ended is refused with the code
@@ -205,6 +244,22 @@ message CreateAck {
 // same order.
 message CreateAckBatch {
   repeated CreateAck acks = 1;
+}
+
+// PublishAck answers the Publish with the same seq. ok=true means that every
+// subscription that accepts the message has its task.
+message PublishAck {
+  uint64 seq = 1;
+  bool ok = 2;
+  // message_id is the ID of the message, also when ok is false and some of its tasks
+  // may be stored: publish it again with this ID until ok is true. A refusal without
+  // message_id has stored nothing.
+  string message_id = 3;
+  // task_count is how many tasks the message became, one for each subscription that
+  // accepts it. A repeat counts the same ones as the first publish. 0 when ok is
+  // false.
+  int32 task_count = 4;
+  Refusal refusal = 15; // see CreateAck
 }
 
 // CancelAck answers the CancelTask with the same seq and says how the task is then.

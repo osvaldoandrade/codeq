@@ -159,6 +159,9 @@ The refusal is in the `refusal` of the ack, whose `ok` is false then, in the
 `ReadyRefused` that answers a `Ready`, or in a `ServerError` when the failure belongs to
 no message of the client.
 
+A `PublishAck` with a refusal has a `message_id` in the cases in which the answer over
+HTTP has a `messageId`, and it means the same.
+
 The server forgets a `Ready` that it refuses. A worker sends another one when
 `retry_after` is over, or it gets no more tasks. Without a `retry_after`, wait a little,
 and longer each time. After `invalid_request`, `event_type_not_allowed` and `forbidden`

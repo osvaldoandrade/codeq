@@ -1,9 +1,10 @@
-// Package codeq.producer.v1 is the stream on which producers create tasks.
+// Package codeq.producer.v1 is the stream on which producers create tasks and
+// publish messages to topics.
 //
-// A producer opens one long-lived stream and says Hello. From then on it creates
-// tasks on that stream, so its token is checked once and not with every request.
-// It need not wait for an answer before it sends the next create: each one has a
-// number, and the server answers with that number.
+// A producer opens one long-lived stream and says Hello. From then on it does its
+// work on that stream, so its token is checked once and not with every request.
+// It need not wait for an answer before it sends the next create or publish: each
+// one has a number, and the server answers with that number.
 //
 // A release adds messages and fields to this package and changes none (ADR
 // 0017). A producer therefore ignores an event and a field it does not know.
@@ -44,6 +45,7 @@ type ProducerEvent struct {
 	//	*ProducerEvent_Hello
 	//	*ProducerEvent_Create
 	//	*ProducerEvent_CreateBatch
+	//	*ProducerEvent_Publish
 	//	*ProducerEvent_Cancel
 	Event         isProducerEvent_Event `protobuf_oneof:"event"`
 	unknownFields protoimpl.UnknownFields
@@ -114,6 +116,15 @@ func (x *ProducerEvent) GetCreateBatch() *CreateTaskBatch {
 	return nil
 }
 
+func (x *ProducerEvent) GetPublish() *Publish {
+	if x != nil {
+		if x, ok := x.Event.(*ProducerEvent_Publish); ok {
+			return x.Publish
+		}
+	}
+	return nil
+}
+
 func (x *ProducerEvent) GetCancel() *CancelTask {
 	if x != nil {
 		if x, ok := x.Event.(*ProducerEvent_Cancel); ok {
@@ -139,6 +150,10 @@ type ProducerEvent_CreateBatch struct {
 	CreateBatch *CreateTaskBatch `protobuf:"bytes,3,opt,name=create_batch,json=createBatch,proto3,oneof"`
 }
 
+type ProducerEvent_Publish struct {
+	Publish *Publish `protobuf:"bytes,4,opt,name=publish,proto3,oneof"`
+}
+
 type ProducerEvent_Cancel struct {
 	Cancel *CancelTask `protobuf:"bytes,5,opt,name=cancel,proto3,oneof"`
 }
@@ -148,6 +163,8 @@ func (*ProducerEvent_Hello) isProducerEvent_Event() {}
 func (*ProducerEvent_Create) isProducerEvent_Event() {}
 
 func (*ProducerEvent_CreateBatch) isProducerEvent_Event() {}
+
+func (*ProducerEvent_Publish) isProducerEvent_Event() {}
 
 func (*ProducerEvent_Cancel) isProducerEvent_Event() {}
 
@@ -161,6 +178,7 @@ type ServerEvent struct {
 	//	*ServerEvent_Error
 	//	*ServerEvent_CreateAckBatch
 	//	*ServerEvent_Drain
+	//	*ServerEvent_PublishAck
 	//	*ServerEvent_CancelAck
 	Event         isServerEvent_Event `protobuf_oneof:"event"`
 	unknownFields protoimpl.UnknownFields
@@ -249,6 +267,15 @@ func (x *ServerEvent) GetDrain() *Drain {
 	return nil
 }
 
+func (x *ServerEvent) GetPublishAck() *PublishAck {
+	if x != nil {
+		if x, ok := x.Event.(*ServerEvent_PublishAck); ok {
+			return x.PublishAck
+		}
+	}
+	return nil
+}
+
 func (x *ServerEvent) GetCancelAck() *CancelAck {
 	if x != nil {
 		if x, ok := x.Event.(*ServerEvent_CancelAck); ok {
@@ -282,6 +309,10 @@ type ServerEvent_Drain struct {
 	Drain *Drain `protobuf:"bytes,5,opt,name=drain,proto3,oneof"`
 }
 
+type ServerEvent_PublishAck struct {
+	PublishAck *PublishAck `protobuf:"bytes,6,opt,name=publish_ack,json=publishAck,proto3,oneof"`
+}
+
 type ServerEvent_CancelAck struct {
 	CancelAck *CancelAck `protobuf:"bytes,7,opt,name=cancel_ack,json=cancelAck,proto3,oneof"`
 }
@@ -295,6 +326,8 @@ func (*ServerEvent_Error) isServerEvent_Event() {}
 func (*ServerEvent_CreateAckBatch) isServerEvent_Event() {}
 
 func (*ServerEvent_Drain) isServerEvent_Event() {}
+
+func (*ServerEvent_PublishAck) isServerEvent_Event() {}
 
 func (*ServerEvent_CancelAck) isServerEvent_Event() {}
 
@@ -357,7 +390,7 @@ func (x *Hello) GetToken() string {
 // CreateTask creates one task.
 type CreateTask struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// seq is a number the producer chooses, another one for each create and each
+	// seq is a number the producer chooses, another one for each create, publish and
 	// cancel of the stream. The ack has it.
 	Seq     uint64 `protobuf:"varint,1,opt,name=seq,proto3" json:"seq,omitempty"`
 	Command string `protobuf:"bytes,2,opt,name=command,proto3" json:"command,omitempty"`
@@ -616,6 +649,165 @@ func (x *CreateTaskBatch) GetTasks() []*CreateTask {
 	return nil
 }
 
+// Publish gives a message to the subscriptions of a topic (ADR 0025). Each one whose
+// filter accepts it gets a task of its own, in the queue <topic>:<subscription>. A
+// message that no subscription accepts becomes no task, and the server keeps nothing
+// of it. A CreateTask is no publish: with the name of a topic as its command it puts
+// one task in the queue of that name, whatever subscriptions the topic has.
+//
+// A field without a comment means what it means in CreateTask, for each of the tasks.
+type Publish struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Seq   uint64                 `protobuf:"varint,1,opt,name=seq,proto3" json:"seq,omitempty"`
+	// topic is the name of a topic of the tenant. A topic that does not exist is
+	// refused with the code not_found.
+	Topic   string `protobuf:"bytes,2,opt,name=topic,proto3" json:"topic,omitempty"`
+	Payload []byte `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"`
+	// priority is one of the tiers in the policy of the topic.
+	Priority int32  `protobuf:"varint,4,opt,name=priority,proto3" json:"priority,omitempty"`
+	Webhook  string `protobuf:"bytes,5,opt,name=webhook,proto3" json:"webhook,omitempty"`
+	// max_attempts is how many times each task is delivered at most. 0 means what the
+	// policy of its subscription says.
+	MaxAttempts  int32                  `protobuf:"varint,6,opt,name=max_attempts,json=maxAttempts,proto3" json:"max_attempts,omitempty"`
+	RunAt        *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=run_at,json=runAt,proto3" json:"run_at,omitempty"`
+	DelaySeconds int32                  `protobuf:"varint,9,opt,name=delay_seconds,json=delaySeconds,proto3" json:"delay_seconds,omitempty"`
+	TraceParent  string                 `protobuf:"bytes,10,opt,name=trace_parent,json=traceParent,proto3" json:"trace_parent,omitempty"`
+	TraceState   string                 `protobuf:"bytes,11,opt,name=trace_state,json=traceState,proto3" json:"trace_state,omitempty"`
+	// message_id is the ID that the producer chose for the message, by the rule for
+	// task_id and in at most 136 characters. Use it for one message only, in all topics
+	// of the tenant. The task of a subscription has the ID
+	// <message_id>:<subscription>. A repeat of the publish with the same message_id gets
+	// the first answer again and stores no task twice. Without it the server chooses
+	// one, and a publish that gets no answer cannot be repeated.
+	MessageId    string `protobuf:"bytes,13,opt,name=message_id,json=messageId,proto3" json:"message_id,omitempty"`
+	MaxDeferrals int32  `protobuf:"varint,15,opt,name=max_deferrals,json=maxDeferrals,proto3" json:"max_deferrals,omitempty"`
+	// metadata is what the filters of the subscriptions look at.
+	Metadata      map[string]string `protobuf:"bytes,16,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Publish) Reset() {
+	*x = Publish{}
+	mi := &file_codeq_producer_v1_producer_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Publish) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Publish) ProtoMessage() {}
+
+func (x *Publish) ProtoReflect() protoreflect.Message {
+	mi := &file_codeq_producer_v1_producer_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Publish.ProtoReflect.Descriptor instead.
+func (*Publish) Descriptor() ([]byte, []int) {
+	return file_codeq_producer_v1_producer_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *Publish) GetSeq() uint64 {
+	if x != nil {
+		return x.Seq
+	}
+	return 0
+}
+
+func (x *Publish) GetTopic() string {
+	if x != nil {
+		return x.Topic
+	}
+	return ""
+}
+
+func (x *Publish) GetPayload() []byte {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
+func (x *Publish) GetPriority() int32 {
+	if x != nil {
+		return x.Priority
+	}
+	return 0
+}
+
+func (x *Publish) GetWebhook() string {
+	if x != nil {
+		return x.Webhook
+	}
+	return ""
+}
+
+func (x *Publish) GetMaxAttempts() int32 {
+	if x != nil {
+		return x.MaxAttempts
+	}
+	return 0
+}
+
+func (x *Publish) GetRunAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.RunAt
+	}
+	return nil
+}
+
+func (x *Publish) GetDelaySeconds() int32 {
+	if x != nil {
+		return x.DelaySeconds
+	}
+	return 0
+}
+
+func (x *Publish) GetTraceParent() string {
+	if x != nil {
+		return x.TraceParent
+	}
+	return ""
+}
+
+func (x *Publish) GetTraceState() string {
+	if x != nil {
+		return x.TraceState
+	}
+	return ""
+}
+
+func (x *Publish) GetMessageId() string {
+	if x != nil {
+		return x.MessageId
+	}
+	return ""
+}
+
+func (x *Publish) GetMaxDeferrals() int32 {
+	if x != nil {
+		return x.MaxDeferrals
+	}
+	return 0
+}
+
+func (x *Publish) GetMetadata() map[string]string {
+	if x != nil {
+		return x.Metadata
+	}
+	return nil
+}
+
 // CancelTask asks to cancel a task that the producer no longer wants (ADR 0019). A
 // task that waits ends CANCELLED at once. The worker of one that is in progress is
 // told and decides how it ends. A task that has ended is refused with the code
@@ -636,7 +828,7 @@ type CancelTask struct {
 
 func (x *CancelTask) Reset() {
 	*x = CancelTask{}
-	mi := &file_codeq_producer_v1_producer_proto_msgTypes[5]
+	mi := &file_codeq_producer_v1_producer_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -648,7 +840,7 @@ func (x *CancelTask) String() string {
 func (*CancelTask) ProtoMessage() {}
 
 func (x *CancelTask) ProtoReflect() protoreflect.Message {
-	mi := &file_codeq_producer_v1_producer_proto_msgTypes[5]
+	mi := &file_codeq_producer_v1_producer_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -661,7 +853,7 @@ func (x *CancelTask) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelTask.ProtoReflect.Descriptor instead.
 func (*CancelTask) Descriptor() ([]byte, []int) {
-	return file_codeq_producer_v1_producer_proto_rawDescGZIP(), []int{5}
+	return file_codeq_producer_v1_producer_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *CancelTask) GetSeq() uint64 {
@@ -704,7 +896,7 @@ type Refusal struct {
 
 func (x *Refusal) Reset() {
 	*x = Refusal{}
-	mi := &file_codeq_producer_v1_producer_proto_msgTypes[6]
+	mi := &file_codeq_producer_v1_producer_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -716,7 +908,7 @@ func (x *Refusal) String() string {
 func (*Refusal) ProtoMessage() {}
 
 func (x *Refusal) ProtoReflect() protoreflect.Message {
-	mi := &file_codeq_producer_v1_producer_proto_msgTypes[6]
+	mi := &file_codeq_producer_v1_producer_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -729,7 +921,7 @@ func (x *Refusal) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Refusal.ProtoReflect.Descriptor instead.
 func (*Refusal) Descriptor() ([]byte, []int) {
-	return file_codeq_producer_v1_producer_proto_rawDescGZIP(), []int{6}
+	return file_codeq_producer_v1_producer_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *Refusal) GetCode() string {
@@ -767,7 +959,7 @@ type HelloAck struct {
 
 func (x *HelloAck) Reset() {
 	*x = HelloAck{}
-	mi := &file_codeq_producer_v1_producer_proto_msgTypes[7]
+	mi := &file_codeq_producer_v1_producer_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -779,7 +971,7 @@ func (x *HelloAck) String() string {
 func (*HelloAck) ProtoMessage() {}
 
 func (x *HelloAck) ProtoReflect() protoreflect.Message {
-	mi := &file_codeq_producer_v1_producer_proto_msgTypes[7]
+	mi := &file_codeq_producer_v1_producer_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -792,7 +984,7 @@ func (x *HelloAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HelloAck.ProtoReflect.Descriptor instead.
 func (*HelloAck) Descriptor() ([]byte, []int) {
-	return file_codeq_producer_v1_producer_proto_rawDescGZIP(), []int{7}
+	return file_codeq_producer_v1_producer_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *HelloAck) GetTenantId() string {
@@ -831,7 +1023,7 @@ type CreateAck struct {
 
 func (x *CreateAck) Reset() {
 	*x = CreateAck{}
-	mi := &file_codeq_producer_v1_producer_proto_msgTypes[8]
+	mi := &file_codeq_producer_v1_producer_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -843,7 +1035,7 @@ func (x *CreateAck) String() string {
 func (*CreateAck) ProtoMessage() {}
 
 func (x *CreateAck) ProtoReflect() protoreflect.Message {
-	mi := &file_codeq_producer_v1_producer_proto_msgTypes[8]
+	mi := &file_codeq_producer_v1_producer_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -856,7 +1048,7 @@ func (x *CreateAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateAck.ProtoReflect.Descriptor instead.
 func (*CreateAck) Descriptor() ([]byte, []int) {
-	return file_codeq_producer_v1_producer_proto_rawDescGZIP(), []int{8}
+	return file_codeq_producer_v1_producer_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *CreateAck) GetSeq() uint64 {
@@ -898,7 +1090,7 @@ type CreateAckBatch struct {
 
 func (x *CreateAckBatch) Reset() {
 	*x = CreateAckBatch{}
-	mi := &file_codeq_producer_v1_producer_proto_msgTypes[9]
+	mi := &file_codeq_producer_v1_producer_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -910,7 +1102,7 @@ func (x *CreateAckBatch) String() string {
 func (*CreateAckBatch) ProtoMessage() {}
 
 func (x *CreateAckBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_codeq_producer_v1_producer_proto_msgTypes[9]
+	mi := &file_codeq_producer_v1_producer_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -923,12 +1115,96 @@ func (x *CreateAckBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateAckBatch.ProtoReflect.Descriptor instead.
 func (*CreateAckBatch) Descriptor() ([]byte, []int) {
-	return file_codeq_producer_v1_producer_proto_rawDescGZIP(), []int{9}
+	return file_codeq_producer_v1_producer_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *CreateAckBatch) GetAcks() []*CreateAck {
 	if x != nil {
 		return x.Acks
+	}
+	return nil
+}
+
+// PublishAck answers the Publish with the same seq. ok=true means that every
+// subscription that accepts the message has its task.
+type PublishAck struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Seq   uint64                 `protobuf:"varint,1,opt,name=seq,proto3" json:"seq,omitempty"`
+	Ok    bool                   `protobuf:"varint,2,opt,name=ok,proto3" json:"ok,omitempty"`
+	// message_id is the ID of the message, also when ok is false and some of its tasks
+	// may be stored: publish it again with this ID until ok is true. A refusal without
+	// message_id has stored nothing.
+	MessageId string `protobuf:"bytes,3,opt,name=message_id,json=messageId,proto3" json:"message_id,omitempty"`
+	// task_count is how many tasks the message became, one for each subscription that
+	// accepts it. A repeat counts the same ones as the first publish. 0 when ok is
+	// false.
+	TaskCount     int32    `protobuf:"varint,4,opt,name=task_count,json=taskCount,proto3" json:"task_count,omitempty"`
+	Refusal       *Refusal `protobuf:"bytes,15,opt,name=refusal,proto3" json:"refusal,omitempty"` // see CreateAck
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PublishAck) Reset() {
+	*x = PublishAck{}
+	mi := &file_codeq_producer_v1_producer_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PublishAck) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PublishAck) ProtoMessage() {}
+
+func (x *PublishAck) ProtoReflect() protoreflect.Message {
+	mi := &file_codeq_producer_v1_producer_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PublishAck.ProtoReflect.Descriptor instead.
+func (*PublishAck) Descriptor() ([]byte, []int) {
+	return file_codeq_producer_v1_producer_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *PublishAck) GetSeq() uint64 {
+	if x != nil {
+		return x.Seq
+	}
+	return 0
+}
+
+func (x *PublishAck) GetOk() bool {
+	if x != nil {
+		return x.Ok
+	}
+	return false
+}
+
+func (x *PublishAck) GetMessageId() string {
+	if x != nil {
+		return x.MessageId
+	}
+	return ""
+}
+
+func (x *PublishAck) GetTaskCount() int32 {
+	if x != nil {
+		return x.TaskCount
+	}
+	return 0
+}
+
+func (x *PublishAck) GetRefusal() *Refusal {
+	if x != nil {
+		return x.Refusal
 	}
 	return nil
 }
@@ -952,7 +1228,7 @@ type CancelAck struct {
 
 func (x *CancelAck) Reset() {
 	*x = CancelAck{}
-	mi := &file_codeq_producer_v1_producer_proto_msgTypes[10]
+	mi := &file_codeq_producer_v1_producer_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -964,7 +1240,7 @@ func (x *CancelAck) String() string {
 func (*CancelAck) ProtoMessage() {}
 
 func (x *CancelAck) ProtoReflect() protoreflect.Message {
-	mi := &file_codeq_producer_v1_producer_proto_msgTypes[10]
+	mi := &file_codeq_producer_v1_producer_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -977,7 +1253,7 @@ func (x *CancelAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelAck.ProtoReflect.Descriptor instead.
 func (*CancelAck) Descriptor() ([]byte, []int) {
-	return file_codeq_producer_v1_producer_proto_rawDescGZIP(), []int{10}
+	return file_codeq_producer_v1_producer_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *CancelAck) GetSeq() uint64 {
@@ -1047,7 +1323,7 @@ type Drain struct {
 
 func (x *Drain) Reset() {
 	*x = Drain{}
-	mi := &file_codeq_producer_v1_producer_proto_msgTypes[11]
+	mi := &file_codeq_producer_v1_producer_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1059,7 +1335,7 @@ func (x *Drain) String() string {
 func (*Drain) ProtoMessage() {}
 
 func (x *Drain) ProtoReflect() protoreflect.Message {
-	mi := &file_codeq_producer_v1_producer_proto_msgTypes[11]
+	mi := &file_codeq_producer_v1_producer_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1072,7 +1348,7 @@ func (x *Drain) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Drain.ProtoReflect.Descriptor instead.
 func (*Drain) Descriptor() ([]byte, []int) {
-	return file_codeq_producer_v1_producer_proto_rawDescGZIP(), []int{11}
+	return file_codeq_producer_v1_producer_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *Drain) GetGraceSeconds() int32 {
@@ -1113,7 +1389,7 @@ type ServerError struct {
 
 func (x *ServerError) Reset() {
 	*x = ServerError{}
-	mi := &file_codeq_producer_v1_producer_proto_msgTypes[12]
+	mi := &file_codeq_producer_v1_producer_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1125,7 +1401,7 @@ func (x *ServerError) String() string {
 func (*ServerError) ProtoMessage() {}
 
 func (x *ServerError) ProtoReflect() protoreflect.Message {
-	mi := &file_codeq_producer_v1_producer_proto_msgTypes[12]
+	mi := &file_codeq_producer_v1_producer_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1138,7 +1414,7 @@ func (x *ServerError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServerError.ProtoReflect.Descriptor instead.
 func (*ServerError) Descriptor() ([]byte, []int) {
-	return file_codeq_producer_v1_producer_proto_rawDescGZIP(), []int{12}
+	return file_codeq_producer_v1_producer_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ServerError) GetLeaderAddr() string {
@@ -1159,20 +1435,23 @@ var File_codeq_producer_v1_producer_proto protoreflect.FileDescriptor
 
 const file_codeq_producer_v1_producer_proto_rawDesc = "" +
 	"\n" +
-	" codeq/producer/v1/producer.proto\x12\x11codeq.producer.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\x85\x02\n" +
+	" codeq/producer/v1/producer.proto\x12\x11codeq.producer.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xbd\x02\n" +
 	"\rProducerEvent\x120\n" +
 	"\x05hello\x18\x01 \x01(\v2\x18.codeq.producer.v1.HelloH\x00R\x05hello\x127\n" +
 	"\x06create\x18\x02 \x01(\v2\x1d.codeq.producer.v1.CreateTaskH\x00R\x06create\x12G\n" +
-	"\fcreate_batch\x18\x03 \x01(\v2\".codeq.producer.v1.CreateTaskBatchH\x00R\vcreateBatch\x127\n" +
+	"\fcreate_batch\x18\x03 \x01(\v2\".codeq.producer.v1.CreateTaskBatchH\x00R\vcreateBatch\x126\n" +
+	"\apublish\x18\x04 \x01(\v2\x1a.codeq.producer.v1.PublishH\x00R\apublish\x127\n" +
 	"\x06cancel\x18\x05 \x01(\v2\x1d.codeq.producer.v1.CancelTaskH\x00R\x06cancelB\a\n" +
-	"\x05event\"\x89\x03\n" +
+	"\x05event\"\xcb\x03\n" +
 	"\vServerEvent\x12:\n" +
 	"\thello_ack\x18\x01 \x01(\v2\x1b.codeq.producer.v1.HelloAckH\x00R\bhelloAck\x12=\n" +
 	"\n" +
 	"create_ack\x18\x02 \x01(\v2\x1c.codeq.producer.v1.CreateAckH\x00R\tcreateAck\x126\n" +
 	"\x05error\x18\x03 \x01(\v2\x1e.codeq.producer.v1.ServerErrorH\x00R\x05error\x12M\n" +
 	"\x10create_ack_batch\x18\x04 \x01(\v2!.codeq.producer.v1.CreateAckBatchH\x00R\x0ecreateAckBatch\x120\n" +
-	"\x05drain\x18\x05 \x01(\v2\x18.codeq.producer.v1.DrainH\x00R\x05drain\x12=\n" +
+	"\x05drain\x18\x05 \x01(\v2\x18.codeq.producer.v1.DrainH\x00R\x05drain\x12@\n" +
+	"\vpublish_ack\x18\x06 \x01(\v2\x1d.codeq.producer.v1.PublishAckH\x00R\n" +
+	"publishAck\x12=\n" +
 	"\n" +
 	"cancel_ack\x18\a \x01(\v2\x1c.codeq.producer.v1.CancelAckH\x00R\tcancelAckB\a\n" +
 	"\x05event\"\x1d\n" +
@@ -1205,7 +1484,27 @@ const file_codeq_producer_v1_producer_proto_rawDesc = "" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"F\n" +
 	"\x0fCreateTaskBatch\x123\n" +
-	"\x05tasks\x18\x01 \x03(\v2\x1d.codeq.producer.v1.CreateTaskR\x05tasks\"O\n" +
+	"\x05tasks\x18\x01 \x03(\v2\x1d.codeq.producer.v1.CreateTaskR\x05tasks\"\x87\x04\n" +
+	"\aPublish\x12\x10\n" +
+	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12\x14\n" +
+	"\x05topic\x18\x02 \x01(\tR\x05topic\x12\x18\n" +
+	"\apayload\x18\x03 \x01(\fR\apayload\x12\x1a\n" +
+	"\bpriority\x18\x04 \x01(\x05R\bpriority\x12\x18\n" +
+	"\awebhook\x18\x05 \x01(\tR\awebhook\x12!\n" +
+	"\fmax_attempts\x18\x06 \x01(\x05R\vmaxAttempts\x121\n" +
+	"\x06run_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\x05runAt\x12#\n" +
+	"\rdelay_seconds\x18\t \x01(\x05R\fdelaySeconds\x12!\n" +
+	"\ftrace_parent\x18\n" +
+	" \x01(\tR\vtraceParent\x12\x1f\n" +
+	"\vtrace_state\x18\v \x01(\tR\n" +
+	"traceState\x12\x1d\n" +
+	"\n" +
+	"message_id\x18\r \x01(\tR\tmessageId\x12#\n" +
+	"\rmax_deferrals\x18\x0f \x01(\x05R\fmaxDeferrals\x12D\n" +
+	"\bmetadata\x18\x10 \x03(\v2(.codeq.producer.v1.Publish.MetadataEntryR\bmetadata\x1a;\n" +
+	"\rMetadataEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"O\n" +
 	"\n" +
 	"CancelTask\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12\x17\n" +
@@ -1226,7 +1525,16 @@ const file_codeq_producer_v1_producer_proto_rawDesc = "" +
 	"\atask_id\x18\x03 \x01(\tR\x06taskId\x124\n" +
 	"\arefusal\x18\x0f \x01(\v2\x1a.codeq.producer.v1.RefusalR\arefusalJ\x04\b\x04\x10\x05J\x04\b\x05\x10\x06\"B\n" +
 	"\x0eCreateAckBatch\x120\n" +
-	"\x04acks\x18\x01 \x03(\v2\x1c.codeq.producer.v1.CreateAckR\x04acks\"\xe0\x01\n" +
+	"\x04acks\x18\x01 \x03(\v2\x1c.codeq.producer.v1.CreateAckR\x04acks\"\xa2\x01\n" +
+	"\n" +
+	"PublishAck\x12\x10\n" +
+	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12\x0e\n" +
+	"\x02ok\x18\x02 \x01(\bR\x02ok\x12\x1d\n" +
+	"\n" +
+	"message_id\x18\x03 \x01(\tR\tmessageId\x12\x1d\n" +
+	"\n" +
+	"task_count\x18\x04 \x01(\x05R\ttaskCount\x124\n" +
+	"\arefusal\x18\x0f \x01(\v2\x1a.codeq.producer.v1.RefusalR\arefusal\"\xe0\x01\n" +
 	"\tCancelAck\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12\x0e\n" +
 	"\x02ok\x18\x02 \x01(\bR\x02ok\x12\x17\n" +
@@ -1257,53 +1565,61 @@ func file_codeq_producer_v1_producer_proto_rawDescGZIP() []byte {
 	return file_codeq_producer_v1_producer_proto_rawDescData
 }
 
-var file_codeq_producer_v1_producer_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_codeq_producer_v1_producer_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
 var file_codeq_producer_v1_producer_proto_goTypes = []any{
 	(*ProducerEvent)(nil),         // 0: codeq.producer.v1.ProducerEvent
 	(*ServerEvent)(nil),           // 1: codeq.producer.v1.ServerEvent
 	(*Hello)(nil),                 // 2: codeq.producer.v1.Hello
 	(*CreateTask)(nil),            // 3: codeq.producer.v1.CreateTask
 	(*CreateTaskBatch)(nil),       // 4: codeq.producer.v1.CreateTaskBatch
-	(*CancelTask)(nil),            // 5: codeq.producer.v1.CancelTask
-	(*Refusal)(nil),               // 6: codeq.producer.v1.Refusal
-	(*HelloAck)(nil),              // 7: codeq.producer.v1.HelloAck
-	(*CreateAck)(nil),             // 8: codeq.producer.v1.CreateAck
-	(*CreateAckBatch)(nil),        // 9: codeq.producer.v1.CreateAckBatch
-	(*CancelAck)(nil),             // 10: codeq.producer.v1.CancelAck
-	(*Drain)(nil),                 // 11: codeq.producer.v1.Drain
-	(*ServerError)(nil),           // 12: codeq.producer.v1.ServerError
-	nil,                           // 13: codeq.producer.v1.CreateTask.MetadataEntry
-	(*timestamppb.Timestamp)(nil), // 14: google.protobuf.Timestamp
-	(*durationpb.Duration)(nil),   // 15: google.protobuf.Duration
+	(*Publish)(nil),               // 5: codeq.producer.v1.Publish
+	(*CancelTask)(nil),            // 6: codeq.producer.v1.CancelTask
+	(*Refusal)(nil),               // 7: codeq.producer.v1.Refusal
+	(*HelloAck)(nil),              // 8: codeq.producer.v1.HelloAck
+	(*CreateAck)(nil),             // 9: codeq.producer.v1.CreateAck
+	(*CreateAckBatch)(nil),        // 10: codeq.producer.v1.CreateAckBatch
+	(*PublishAck)(nil),            // 11: codeq.producer.v1.PublishAck
+	(*CancelAck)(nil),             // 12: codeq.producer.v1.CancelAck
+	(*Drain)(nil),                 // 13: codeq.producer.v1.Drain
+	(*ServerError)(nil),           // 14: codeq.producer.v1.ServerError
+	nil,                           // 15: codeq.producer.v1.CreateTask.MetadataEntry
+	nil,                           // 16: codeq.producer.v1.Publish.MetadataEntry
+	(*timestamppb.Timestamp)(nil), // 17: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),   // 18: google.protobuf.Duration
 }
 var file_codeq_producer_v1_producer_proto_depIdxs = []int32{
 	2,  // 0: codeq.producer.v1.ProducerEvent.hello:type_name -> codeq.producer.v1.Hello
 	3,  // 1: codeq.producer.v1.ProducerEvent.create:type_name -> codeq.producer.v1.CreateTask
 	4,  // 2: codeq.producer.v1.ProducerEvent.create_batch:type_name -> codeq.producer.v1.CreateTaskBatch
-	5,  // 3: codeq.producer.v1.ProducerEvent.cancel:type_name -> codeq.producer.v1.CancelTask
-	7,  // 4: codeq.producer.v1.ServerEvent.hello_ack:type_name -> codeq.producer.v1.HelloAck
-	8,  // 5: codeq.producer.v1.ServerEvent.create_ack:type_name -> codeq.producer.v1.CreateAck
-	12, // 6: codeq.producer.v1.ServerEvent.error:type_name -> codeq.producer.v1.ServerError
-	9,  // 7: codeq.producer.v1.ServerEvent.create_ack_batch:type_name -> codeq.producer.v1.CreateAckBatch
-	11, // 8: codeq.producer.v1.ServerEvent.drain:type_name -> codeq.producer.v1.Drain
-	10, // 9: codeq.producer.v1.ServerEvent.cancel_ack:type_name -> codeq.producer.v1.CancelAck
-	14, // 10: codeq.producer.v1.CreateTask.run_at:type_name -> google.protobuf.Timestamp
-	14, // 11: codeq.producer.v1.CreateTask.expires_at:type_name -> google.protobuf.Timestamp
-	13, // 12: codeq.producer.v1.CreateTask.metadata:type_name -> codeq.producer.v1.CreateTask.MetadataEntry
-	3,  // 13: codeq.producer.v1.CreateTaskBatch.tasks:type_name -> codeq.producer.v1.CreateTask
-	15, // 14: codeq.producer.v1.Refusal.retry_after:type_name -> google.protobuf.Duration
-	6,  // 15: codeq.producer.v1.CreateAck.refusal:type_name -> codeq.producer.v1.Refusal
-	8,  // 16: codeq.producer.v1.CreateAckBatch.acks:type_name -> codeq.producer.v1.CreateAck
-	14, // 17: codeq.producer.v1.CancelAck.cancel_requested_at:type_name -> google.protobuf.Timestamp
-	6,  // 18: codeq.producer.v1.CancelAck.refusal:type_name -> codeq.producer.v1.Refusal
-	6,  // 19: codeq.producer.v1.ServerError.refusal:type_name -> codeq.producer.v1.Refusal
-	0,  // 20: codeq.producer.v1.ProducerStream.Stream:input_type -> codeq.producer.v1.ProducerEvent
-	1,  // 21: codeq.producer.v1.ProducerStream.Stream:output_type -> codeq.producer.v1.ServerEvent
-	21, // [21:22] is the sub-list for method output_type
-	20, // [20:21] is the sub-list for method input_type
-	20, // [20:20] is the sub-list for extension type_name
-	20, // [20:20] is the sub-list for extension extendee
-	0,  // [0:20] is the sub-list for field type_name
+	5,  // 3: codeq.producer.v1.ProducerEvent.publish:type_name -> codeq.producer.v1.Publish
+	6,  // 4: codeq.producer.v1.ProducerEvent.cancel:type_name -> codeq.producer.v1.CancelTask
+	8,  // 5: codeq.producer.v1.ServerEvent.hello_ack:type_name -> codeq.producer.v1.HelloAck
+	9,  // 6: codeq.producer.v1.ServerEvent.create_ack:type_name -> codeq.producer.v1.CreateAck
+	14, // 7: codeq.producer.v1.ServerEvent.error:type_name -> codeq.producer.v1.ServerError
+	10, // 8: codeq.producer.v1.ServerEvent.create_ack_batch:type_name -> codeq.producer.v1.CreateAckBatch
+	13, // 9: codeq.producer.v1.ServerEvent.drain:type_name -> codeq.producer.v1.Drain
+	11, // 10: codeq.producer.v1.ServerEvent.publish_ack:type_name -> codeq.producer.v1.PublishAck
+	12, // 11: codeq.producer.v1.ServerEvent.cancel_ack:type_name -> codeq.producer.v1.CancelAck
+	17, // 12: codeq.producer.v1.CreateTask.run_at:type_name -> google.protobuf.Timestamp
+	17, // 13: codeq.producer.v1.CreateTask.expires_at:type_name -> google.protobuf.Timestamp
+	15, // 14: codeq.producer.v1.CreateTask.metadata:type_name -> codeq.producer.v1.CreateTask.MetadataEntry
+	3,  // 15: codeq.producer.v1.CreateTaskBatch.tasks:type_name -> codeq.producer.v1.CreateTask
+	17, // 16: codeq.producer.v1.Publish.run_at:type_name -> google.protobuf.Timestamp
+	16, // 17: codeq.producer.v1.Publish.metadata:type_name -> codeq.producer.v1.Publish.MetadataEntry
+	18, // 18: codeq.producer.v1.Refusal.retry_after:type_name -> google.protobuf.Duration
+	7,  // 19: codeq.producer.v1.CreateAck.refusal:type_name -> codeq.producer.v1.Refusal
+	9,  // 20: codeq.producer.v1.CreateAckBatch.acks:type_name -> codeq.producer.v1.CreateAck
+	7,  // 21: codeq.producer.v1.PublishAck.refusal:type_name -> codeq.producer.v1.Refusal
+	17, // 22: codeq.producer.v1.CancelAck.cancel_requested_at:type_name -> google.protobuf.Timestamp
+	7,  // 23: codeq.producer.v1.CancelAck.refusal:type_name -> codeq.producer.v1.Refusal
+	7,  // 24: codeq.producer.v1.ServerError.refusal:type_name -> codeq.producer.v1.Refusal
+	0,  // 25: codeq.producer.v1.ProducerStream.Stream:input_type -> codeq.producer.v1.ProducerEvent
+	1,  // 26: codeq.producer.v1.ProducerStream.Stream:output_type -> codeq.producer.v1.ServerEvent
+	26, // [26:27] is the sub-list for method output_type
+	25, // [25:26] is the sub-list for method input_type
+	25, // [25:25] is the sub-list for extension type_name
+	25, // [25:25] is the sub-list for extension extendee
+	0,  // [0:25] is the sub-list for field type_name
 }
 
 func init() { file_codeq_producer_v1_producer_proto_init() }
@@ -1315,6 +1631,7 @@ func file_codeq_producer_v1_producer_proto_init() {
 		(*ProducerEvent_Hello)(nil),
 		(*ProducerEvent_Create)(nil),
 		(*ProducerEvent_CreateBatch)(nil),
+		(*ProducerEvent_Publish)(nil),
 		(*ProducerEvent_Cancel)(nil),
 	}
 	file_codeq_producer_v1_producer_proto_msgTypes[1].OneofWrappers = []any{
@@ -1323,6 +1640,7 @@ func file_codeq_producer_v1_producer_proto_init() {
 		(*ServerEvent_Error)(nil),
 		(*ServerEvent_CreateAckBatch)(nil),
 		(*ServerEvent_Drain)(nil),
+		(*ServerEvent_PublishAck)(nil),
 		(*ServerEvent_CancelAck)(nil),
 	}
 	type x struct{}
@@ -1331,7 +1649,7 @@ func file_codeq_producer_v1_producer_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_codeq_producer_v1_producer_proto_rawDesc), len(file_codeq_producer_v1_producer_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   14,
+			NumMessages:   17,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

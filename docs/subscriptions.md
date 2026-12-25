@@ -108,6 +108,19 @@ creates one task in the queue of that name, whether the topic has subscriptions 
 not. A [schedule](schedules.md) creates its tasks in the same way, so it cannot
 publish.
 
+### On the producer stream
+
+The [producer stream](streams.md) takes a `Publish` with the same fields. Its
+`PublishAck` has the ID of the message and the number of its tasks, or a refusal with
+the code that the HTTP API has for the same failure. HTTP and the stream know the same
+messages: what was published on one can be repeated on the other.
+
+Always give a message an ID of your own here. A stream can end before the ack has
+come, and a message that the server named cannot be repeated then.
+
+Only the stream `codeq.producer.v1` has a publish. The
+[name from before v0.9.0](streams.md#from-the-names-before-v090) does not know it.
+
 ### The tasks of a message
 
 What a publisher may ask for is in the policy of the topic: its `priorityTiers`.
@@ -115,8 +128,9 @@ Everything that happens to a task afterwards is in the policy of its subscriptio
 attempts, retry, retention, dead letters, `maxConsumers` and the throttle. The
 `priorityTiers` of a subscription never refuse a message.
 
-A task of a message has two more fields, `messageId` and `subscription`. Reading it
-also shows `recipients`, the subscriptions that the message was for. A `webhook` is
+A task of a message has two more fields, `messageId` and `subscription`. A worker
+gets them with the task, over HTTP and on the worker stream. Reading the task also
+shows `recipients`, the subscriptions that the message was for. A `webhook` is
 called once for each of the tasks.
 
 When one of them is dead-lettered, its payload goes to the

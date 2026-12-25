@@ -1,9 +1,10 @@
-// Package codeq.producer.v1 is the stream on which producers create tasks.
+// Package codeq.producer.v1 is the stream on which producers create tasks and
+// publish messages to topics.
 //
-// A producer opens one long-lived stream and says Hello. From then on it creates
-// tasks on that stream, so its token is checked once and not with every request.
-// It need not wait for an answer before it sends the next create: each one has a
-// number, and the server answers with that number.
+// A producer opens one long-lived stream and says Hello. From then on it does its
+// work on that stream, so its token is checked once and not with every request.
+// It need not wait for an answer before it sends the next create or publish: each
+// one has a number, and the server answers with that number.
 //
 // A release adds messages and fields to this package and changes none (ADR
 // 0017). A producer therefore ignores an event and a field it does not know.
@@ -41,17 +42,18 @@ const (
 type ProducerStreamClient interface {
 	// Stream is one long-lived connection of a producer. The first message is a
 	// Hello, which has to come within 10 seconds. The server answers it with a
-	// HelloAck. After that the producer sends its creates, and the server answers
-	// each one once its task is stored or refused.
+	// HelloAck. After that the producer sends its creates and publishes, and the
+	// server answers each one once its tasks are stored or it is refused.
 	//
-	// The answers can come in another order than the creates; seq tells which one an
-	// answer belongs to. The producer has to read while it sends. The server works
-	// on a limited number of its messages at a time, and takes no more of them while
-	// their answers wait to be read.
+	// The answers can come in another order than the creates and publishes; seq tells
+	// which one an answer belongs to. The producer has to read while it sends. The
+	// server works on a limited number of its messages at a time, and takes no more of
+	// them while their answers wait to be read.
 	//
-	// When a stream ends, a create without an answer may have been stored or not.
-	// Repeat it on the next stream only with the same task_id or idempotency_key,
-	// which gives back the task that exists.
+	// When a stream ends, a create or a publish without an answer may have been stored
+	// or not. Repeat a create on the next stream only with the same task_id or
+	// idempotency_key, which gives back the task that exists, and a publish only with
+	// the same message_id, which stores no task twice.
 	//
 	// When the server refuses the Hello, or its node leads no shard, it ends the
 	// stream with a status that has a Refusal in its details. Any other end has none:
@@ -91,17 +93,18 @@ type ProducerStream_StreamClient = grpc.BidiStreamingClient[ProducerEvent, Serve
 type ProducerStreamServer interface {
 	// Stream is one long-lived connection of a producer. The first message is a
 	// Hello, which has to come within 10 seconds. The server answers it with a
-	// HelloAck. After that the producer sends its creates, and the server answers
-	// each one once its task is stored or refused.
+	// HelloAck. After that the producer sends its creates and publishes, and the
+	// server answers each one once its tasks are stored or it is refused.
 	//
-	// The answers can come in another order than the creates; seq tells which one an
-	// answer belongs to. The producer has to read while it sends. The server works
-	// on a limited number of its messages at a time, and takes no more of them while
-	// their answers wait to be read.
+	// The answers can come in another order than the creates and publishes; seq tells
+	// which one an answer belongs to. The producer has to read while it sends. The
+	// server works on a limited number of its messages at a time, and takes no more of
+	// them while their answers wait to be read.
 	//
-	// When a stream ends, a create without an answer may have been stored or not.
-	// Repeat it on the next stream only with the same task_id or idempotency_key,
-	// which gives back the task that exists.
+	// When a stream ends, a create or a publish without an answer may have been stored
+	// or not. Repeat a create on the next stream only with the same task_id or
+	// idempotency_key, which gives back the task that exists, and a publish only with
+	// the same message_id, which stores no task twice.
 	//
 	// When the server refuses the Hello, or its node leads no shard, it ends the
 	// stream with a status that has a Refusal in its details. Any other end has none:

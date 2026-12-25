@@ -1,7 +1,7 @@
 // Package producer implements the producer-facing streaming gRPC server.
 // Producers open a long-lived bidirectional stream, send Hello once to
-// authenticate, then pipeline CreateTask and CancelTask events. The server
-// fans out to the scheduler and acks each event by seq once durable. The
+// authenticate, then pipeline CreateTask, Publish and CancelTask events. The
+// server fans out to the scheduler and acks each event by seq once durable. The
 // tasks of a CreateTaskBatch are created together (SchedulerService.CreateTasks).
 // This removes the per-call HTTP middleware tax that dominated CPU at
 // peak load after Phase 2 lifted the worker side.
@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
@@ -58,13 +59,15 @@ type Server struct {
 	producerv1.UnimplementedProducerStreamServer
 
 	Scheduler Scheduler
+	// Messages publishes to topics.
+	Messages  MessagePublisher
 	Validator auth.Validator
 	Logger    *slog.Logger
 	// Limits bounds the payload and the items of one message. The zero value
 	// bounds neither.
 	Limits limits.Limits
-	// RateLimits bounds how many tasks a tenant creates and cancels in a time. nil
-	// does not.
+	// RateLimits bounds how much a tenant creates, publishes and cancels in a time.
+	// nil does not.
 	RateLimits *ratelimit.API
 	// Audit has the cancels of administrators, as over HTTP. nil keeps none.
 	Audit Trail
@@ -313,6 +316,8 @@ func (s *Server) take(ctx context.Context, sess *streamSession, ev *producerv1.P
 		return func() { s.handleCreate(ctx, sess, e.Create) }
 	case *producerv1.ProducerEvent_CreateBatch:
 		return func() { s.handleCreateBatch(ctx, sess, e.CreateBatch) }
+	case *producerv1.ProducerEvent_Publish:
+		return func() { s.handlePublish(ctx, sess, e.Publish) }
 	case *producerv1.ProducerEvent_Cancel:
 		return func() { s.handleCancel(ctx, sess, e.Cancel) }
 	case *producerv1.ProducerEvent_Hello:
@@ -413,7 +418,7 @@ func (s *Server) accept(ctx context.Context, sess *streamSession, req *producerv
 	}
 	cmd := domain.Command(strings.TrimSpace(req.Command))
 	if !sess.grant.MayCreate(cmd) {
-		return coretask.Create{}, s.reservedRefusal(sess, req.Seq, cmd)
+		return coretask.Create{}, refusedCreate(req.Seq, s.refuseReserved(sess, cmd))
 	}
 	if err := s.Limits.Body(int64(len(req.Payload))); err != nil {
 		return coretask.Create{}, refusedCreate(req.Seq, domain.AsError(err))
@@ -452,16 +457,9 @@ func newCreate(ctx context.Context, sess *streamSession, cmd domain.Command, req
 	if !coretask.ValidIdempotencyKey(req.IdempotencyKey) {
 		return coretask.Create{}, errInvalidIdempotency
 	}
-	var runAt time.Time
-	if req.RunAt != nil {
-		if req.RunAt.CheckValid() != nil {
-			return coretask.Create{}, errInvalidRunAt
-		}
-		runAt = req.RunAt.AsTime()
-	}
-	payload := string(req.Payload)
-	if payload == "" {
-		payload = "null"
+	runAt, err := startOf(req.RunAt)
+	if err != nil {
+		return coretask.Create{}, err
 	}
 	if req.ExpiresAt != nil {
 		if req.ExpiresAt.CheckValid() != nil {
@@ -476,13 +474,34 @@ func newCreate(ctx context.Context, sess *streamSession, cmd domain.Command, req
 	// request that asked for this one.
 	ctx = tracing.ContextWithRemoteParent(ctx, req.TraceParent, req.TraceState)
 	return coretask.Create{
-		Context: ctx, Command: cmd, Payload: payload, Priority: int(req.Priority), Webhook: req.Webhook, MaxAttempts: int(req.MaxAttempts),
+		Context: ctx, Command: cmd, Payload: storedPayload(req.Payload), Priority: int(req.Priority), Webhook: req.Webhook, MaxAttempts: int(req.MaxAttempts),
 		// The key is scoped by the tenant of the session, as on HTTP: two
 		// tenants can use the same client key (ADR 0018 rule 3).
 		IdempotencyKey:   coretask.TenantIdempotencyKey(sess.tenantID, req.IdempotencyKey),
 		DeduplicationKey: req.DeduplicationKey, TaskID: req.TaskId,
 		RunAt: runAt, DelaySeconds: int(req.DelaySeconds), TenantID: sess.tenantID,
 	}, nil
+}
+
+// startOf returns when a worker can have a task at the earliest. The zero time is
+// that of a request that does not say.
+func startOf(runAt *timestamppb.Timestamp) (time.Time, error) {
+	if runAt == nil {
+		return time.Time{}, nil
+	}
+	if runAt.CheckValid() != nil {
+		return time.Time{}, errInvalidRunAt
+	}
+	return runAt.AsTime(), nil
+}
+
+// storedPayload returns the payload of a request as it is stored. That of a request
+// without one is null.
+func storedPayload(payload []byte) string {
+	if len(payload) == 0 {
+		return "null"
+	}
+	return string(payload)
 }
 
 // handleCreateBatch creates the tasks of one message together and answers all of
@@ -517,7 +536,7 @@ func (s *Server) processBatch(ctx context.Context, sess *streamSession, tasks []
 			continue
 		}
 		if cmd := domain.Command(strings.TrimSpace(t.Command)); !sess.grant.MayCreate(cmd) {
-			acks[i] = s.reservedRefusal(sess, t.Seq, cmd)
+			acks[i] = refusedCreate(t.Seq, s.refuseReserved(sess, cmd))
 			refused = true
 		}
 	}
@@ -573,11 +592,11 @@ func (s *Server) batchOverLimit(tasks []*producerv1.CreateTask) error {
 	return s.Limits.Body(size)
 }
 
-// reservedRefusal is the ack of a create the session's grant may not make,
-// with one secret-free audit line.
-func (s *Server) reservedRefusal(sess *streamSession, seq uint64, cmd domain.Command) *producerv1.CreateAck {
+// refuseReserved refuses a create or a publish that the session's grant may not
+// make, with one secret-free audit line.
+func (s *Server) refuseReserved(sess *streamSession, cmd domain.Command) *domain.Error {
 	s.logReserved(sess, "reserved command create refused", "codeq_reserved_command_create_denied", cmd)
-	return refusedCreate(seq, domain.ErrEventTypeNotAllowed)
+	return domain.ErrEventTypeNotAllowed
 }
 
 // logReserved writes the line about a reserved command that the session's grant does

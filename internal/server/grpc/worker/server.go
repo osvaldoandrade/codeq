@@ -973,6 +973,9 @@ func taskToProto(t *domain.Task) *workerv1.Task {
 		ConcurrencyLimit: safeint.Int32(t.ConcurrencyLimit),
 		DeduplicationKey: t.DeduplicationKey,
 
+		MessageId:    t.MessageID,
+		Subscription: t.Subscription,
+
 		Progress: t.Progress,
 	}
 	if !t.CreatedAt.IsZero() {
