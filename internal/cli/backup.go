@@ -161,7 +161,7 @@ func receiveBackup(ctx context.Context, source *backupSource, file *os.File) (ar
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return archive.Manifest{}, err
 	}
-	return archive.Verify(&interruptible{ctx: ctx, r: file})
+	return archive.Verify(ctx, file)
 }
 
 // mayTakeName returns nil when a new file can have the name path.
@@ -189,17 +189,4 @@ func syncDir(dir string) {
 	}
 	_ = d.Sync()
 	_ = d.Close()
-}
-
-// interruptible is a reader that ends with a context.
-type interruptible struct {
-	ctx context.Context
-	r   io.Reader
-}
-
-func (i *interruptible) Read(p []byte) (int, error) {
-	if i.ctx.Err() != nil {
-		return 0, context.Cause(i.ctx)
-	}
-	return i.r.Read(p)
 }

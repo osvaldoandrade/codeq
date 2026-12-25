@@ -176,7 +176,7 @@ type content struct {
 func readArchive(t *testing.T, r io.Reader) content {
 	t.Helper()
 	var c content
-	m, err := archive.Read(r, func(_ int, entries statestream.Entries) error {
+	m, err := archive.Read(t.Context(), r, func(_ int, entries statestream.Entries) error {
 		keys := map[string]bool{}
 		c.keys = append(c.keys, keys)
 		for {
@@ -322,7 +322,7 @@ func TestABackupNobodyReads(t *testing.T) {
 				if next.status != http.StatusOK {
 					return false
 				}
-				_, err := archive.Verify(next.body)
+				_, err := archive.Verify(t.Context(), next.body)
 				if err != nil {
 					t.Fatalf("the backup after it: %v", err)
 				}

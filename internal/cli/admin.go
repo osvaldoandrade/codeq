@@ -95,7 +95,7 @@ func checkBackup(ctx context.Context, out io.Writer, path string) error {
 		return err
 	}
 	defer func() { _ = file.Close() }()
-	m, err := archive.Verify(&interruptible{ctx: ctx, r: file})
+	m, err := archive.Verify(ctx, file)
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
@@ -114,7 +114,7 @@ func passBackupOn(ctx context.Context, source *backupSource, out, messages io.Wr
 		return err
 	}
 	passed := io.TeeReader(backup, out)
-	m, err := archive.Verify(passed)
+	m, err := archive.Verify(ctx, passed)
 	if err == nil {
 		// The backup is complete, and the connection ends as it should.
 		_, err = io.Copy(io.Discard, passed)

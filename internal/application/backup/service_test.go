@@ -159,7 +159,7 @@ func TestABackupHoldsWhatWasThereWhenItBegan(t *testing.T) {
 	b.Close() // the second time does nothing
 
 	keys := map[int][]string{}
-	m, err := archive.Read(&out, func(shard int, entries statestream.Entries) error {
+	m, err := archive.Read(t.Context(), &out, func(shard int, entries statestream.Entries) error {
 		for {
 			key, _, err := entries.Next()
 			if errors.Is(err, io.EOF) {

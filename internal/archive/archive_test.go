@@ -72,9 +72,10 @@ func write(t *testing.T, states ...state) ([]byte, Manifest) {
 }
 
 // read returns what an archive holds.
-func read(archive []byte) ([]state, Manifest, error) {
+func read(t *testing.T, archive []byte) ([]state, Manifest, error) {
+	t.Helper()
 	var states []state
-	m, err := Read(bytes.NewReader(archive), func(index int, entries statestream.Entries) error {
+	m, err := Read(t.Context(), bytes.NewReader(archive), func(index int, entries statestream.Entries) error {
 		if index != len(states) {
 			return fmt.Errorf("shard %d comes after %d shards", index, len(states))
 		}
@@ -102,7 +103,7 @@ func TestWhatWasWrittenComesBack(t *testing.T) {
 		{"codeq/tasks/d": ""},
 	}
 	archive, m := write(t, want...)
-	got, read, err := read(archive)
+	got, read, err := read(t, archive)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +115,7 @@ func TestWhatWasWrittenComesBack(t *testing.T) {
 	if !bytes.Equal(first, second) {
 		t.Fatalf("the manifest is\n%s, want\n%s", second, first)
 	}
-	if verified, err := Verify(bytes.NewReader(archive)); err != nil || verified.NumShards != 3 {
+	if verified, err := Verify(t.Context(), bytes.NewReader(archive)); err != nil || verified.NumShards != 3 {
 		t.Fatalf("Verify = %+v, %v", verified, err)
 	}
 	if m.Shards[2].AppliedIndex != 102 || m.Bytes() != m.Shards[0].Bytes+m.Shards[1].Bytes+m.Shards[2].Bytes || !m.CapturedAt().Equal(m.Shards[0].CapturedAt) {
@@ -172,13 +173,13 @@ func TestTheArchiveIsPlainTar(t *testing.T) {
 func TestAnArchiveThatWasCutOffIsIncompleteWhereverItEnds(t *testing.T) {
 	archive, _ := write(t, withRecord(state{"codeq/tasks/a": "1"}), state{"codeq/tasks/b": "2"})
 	for n := 1; n < len(archive); n++ {
-		_, err := Verify(bytes.NewReader(archive[:n]))
+		_, err := Verify(t.Context(), bytes.NewReader(archive[:n]))
 		var incomplete *IncompleteError
 		if !errors.As(err, &incomplete) {
 			t.Fatalf("the first %d of %d bytes: %v, want an IncompleteError", n, len(archive), err)
 		}
 	}
-	if _, err := Verify(bytes.NewReader(archive)); err != nil {
+	if _, err := Verify(t.Context(), bytes.NewReader(archive)); err != nil {
 		t.Fatalf("the whole archive: %v", err)
 	}
 }
@@ -192,7 +193,7 @@ func TestNoChangedByteGoesUnnoticed(t *testing.T) {
 	for i := range archive {
 		changed := bytes.Clone(archive)
 		changed[i] ^= 0x01
-		got, manifest, err := read(changed)
+		got, manifest, err := read(t, changed)
 		if err != nil {
 			continue
 		}
@@ -292,7 +293,7 @@ func TestAnArchiveOfAnotherKindIsRefusedWithItsReason(t *testing.T) {
 		"a header that is not one of tar":  {append(bytes.Clone(archive[:1024]), bytes.Repeat([]byte("x"), 4096)...), &damaged, "no entry of the archive follows codeq-backup"},
 		"a stream that is no state stream": {rebuild(t, archive, replaced(first, "CDQS", "XXXX")), &damaged, "the state of shard 0"},
 	} {
-		_, err := Verify(bytes.NewReader(tc.archive))
+		_, err := Verify(t.Context(), bytes.NewReader(tc.archive))
 		if !errors.As(err, tc.want) {
 			t.Errorf("%s: %v, want a %T", name, err, tc.want)
 			continue
@@ -314,7 +315,7 @@ func entry(t *testing.T, archive []byte, name string) []byte {
 func TestAnArchiveWithoutAClusterRecordIsRefused(t *testing.T) {
 	archive, _ := write(t, state{"codeq/tasks/a": "1"})
 	var damaged *DamagedError
-	if _, err := Verify(bytes.NewReader(archive)); !errors.As(err, &damaged) || !strings.Contains(err.Error(), "no cluster record") {
+	if _, err := Verify(t.Context(), bytes.NewReader(archive)); !errors.As(err, &damaged) || !strings.Contains(err.Error(), "no cluster record") {
 		t.Fatalf("Verify = %v", err)
 	}
 }
@@ -322,7 +323,7 @@ func TestAnArchiveWithoutAClusterRecordIsRefused(t *testing.T) {
 func TestWhoReadsTheStateEndsItOrLeavesTheRest(t *testing.T) {
 	archive, _ := write(t, withRecord(state{"codeq/tasks/a": "1", "codeq/tasks/b": "2"}), state{"codeq/tasks/c": "3"})
 	var seen []int
-	m, err := Read(bytes.NewReader(archive), func(index int, entries statestream.Entries) error {
+	m, err := Read(t.Context(), bytes.NewReader(archive), func(index int, entries statestream.Entries) error {
 		seen = append(seen, index)
 		_, _, err := entries.Next() // and nothing more
 		return err
@@ -331,7 +332,7 @@ func TestWhoReadsTheStateEndsItOrLeavesTheRest(t *testing.T) {
 		t.Fatalf("Read = %+v, %v after the shards %v", m, err, seen)
 	}
 	errDisk := errors.New("no space left")
-	if _, err := Read(bytes.NewReader(archive), func(int, statestream.Entries) error { return errDisk }); !errors.Is(err, errDisk) {
+	if _, err := Read(t.Context(), bytes.NewReader(archive), func(int, statestream.Entries) error { return errDisk }); !errors.Is(err, errDisk) {
 		t.Fatalf("Read = %v, want the error of its reader", err)
 	}
 }
@@ -341,7 +342,7 @@ func TestADamagedStreamIsReportedWhateverItsReaderReturns(t *testing.T) {
 	archive, _ := write(t, withRecord(state{"codeq/tasks/a": "1"}))
 	broken := rebuild(t, archive, only("shard-0.snap.000000", func(c []byte) (string, []byte) { return "shard-0.snap.000000", c[:len(c)-1] }))
 	for _, result := range []error{nil, errors.New("something else")} {
-		_, err := Read(bytes.NewReader(broken), func(_ int, entries statestream.Entries) error {
+		_, err := Read(t.Context(), bytes.NewReader(broken), func(_ int, entries statestream.Entries) error {
 			for {
 				if _, _, err := entries.Next(); err != nil {
 					return result
@@ -375,7 +376,7 @@ func (d *brokenDisk) Read(p []byte) (int, error) {
 func TestAnErrorOfTheDiskIsReportedAsWhatItIs(t *testing.T) {
 	archive, _ := write(t, withRecord(state{"codeq/tasks/a": "1"}))
 	for n := range archive {
-		if _, err := Verify(&brokenDisk{r: bytes.NewReader(archive), left: n}); !errors.Is(err, errBrokenDisk) {
+		if _, err := Verify(t.Context(), &brokenDisk{r: bytes.NewReader(archive), left: n}); !errors.Is(err, errBrokenDisk) {
 			t.Fatalf("a disk that fails after %d bytes: %v", n, err)
 		}
 	}

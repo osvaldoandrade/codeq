@@ -3,6 +3,7 @@ package archive
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -26,16 +27,16 @@ const (
 
 // Verify reads an archive to its end and returns its manifest. The error says
 // what is wrong with it: a NotAnArchiveError, a FormatError, an IncompleteError
-// or a DamagedError, or the error of r.
-func Verify(r io.Reader) (Manifest, error) { return Read(r, nil) }
+// or a DamagedError, or else the error of r or the reason why ctx has ended.
+func Verify(ctx context.Context, r io.Reader) (Manifest, error) { return Read(ctx, r, nil) }
 
 // Read is Verify that hands the state of each shard to shard on the way. What
 // shard does not read, Read does. An error of shard ends it.
 //
 // Whether the archive is whole is known at its end. Whoever keeps what shard
 // was given verifies the archive before.
-func Read(r io.Reader, shard func(index int, entries statestream.Entries) error) (Manifest, error) {
-	a := reader{source: &counted{r: r}}
+func Read(ctx context.Context, r io.Reader, shard func(index int, entries statestream.Entries) error) (Manifest, error) {
+	a := reader{source: &source{ctx: ctx, r: r}}
 	a.tar = tar.NewReader(a.source)
 	if err := a.version(); err != nil {
 		return Manifest{}, err
@@ -60,7 +61,7 @@ func Read(r io.Reader, shard func(index int, entries statestream.Entries) error)
 
 // reader goes through the entries of an archive.
 type reader struct {
-	source *counted
+	source *source
 	tar    *tar.Reader
 	// entry is the name of the entry tar is at. It is ahead of the shards: the
 	// end of a stream shows by the entry behind it.
@@ -72,15 +73,20 @@ type reader struct {
 	cluster []byte
 }
 
-// counted counts the bytes that were read.
-type counted struct {
-	r io.Reader
+// source is what an archive is read from.
+type source struct {
+	ctx context.Context
+	r   io.Reader
+	// n is how many bytes were read.
 	n int64
 }
 
-func (c *counted) Read(p []byte) (int, error) {
-	n, err := c.r.Read(p)
-	c.n += int64(n)
+func (s *source) Read(p []byte) (int, error) {
+	if s.ctx.Err() != nil {
+		return 0, context.Cause(s.ctx)
+	}
+	n, err := s.r.Read(p)
+	s.n += int64(n)
 	return n, err
 }
 

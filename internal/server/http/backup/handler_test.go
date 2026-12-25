@@ -78,7 +78,7 @@ func TestTheAnswerIsTheArchive(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/x-tar" {
 		t.Fatalf("answered %d with %s", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
-	m, err := archive.Verify(resp.Body)
+	m, err := archive.Verify(t.Context(), resp.Body)
 	if err != nil || m.ClusterID != record.ID || m.Bytes() < 10<<20 {
 		t.Fatalf("the archive has the manifest %+v, %v", m, err)
 	}
@@ -105,7 +105,7 @@ func TestAClientThatStopsReadingLosesItsBackup(t *testing.T) {
 		return err == nil
 	})
 	var cut *archive.IncompleteError
-	if _, err := archive.Verify(io.MultiReader(bytes.NewReader(begin), resp.Body)); !errors.As(err, &cut) {
+	if _, err := archive.Verify(t.Context(), io.MultiReader(bytes.NewReader(begin), resp.Body)); !errors.As(err, &cut) {
 		t.Fatalf("what the client has got is an archive with the error %v", err)
 	}
 }
