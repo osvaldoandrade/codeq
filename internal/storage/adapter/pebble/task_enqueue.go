@@ -325,8 +325,10 @@ func (r *TaskRepository) commitEnqueue(task *domain.Task, visibleAt time.Time, d
 		return 0, err
 	}
 
-	// The task is new, and so is its entry.
-	if err := r.db.commitBatchKnown(context.Background(), b, true, p); err != nil {
+	// The entry of a ready task is new, because its sequence is. The key of a
+	// delayed one is the second and the ID of the task, and an entry that an
+	// older release has left behind can have the same.
+	if err := r.db.commitBatchKnown(context.Background(), b, !delayed, p); err != nil {
 		return 0, fmt.Errorf("commit enqueue: %w", err)
 	}
 	return pendingSeq, nil

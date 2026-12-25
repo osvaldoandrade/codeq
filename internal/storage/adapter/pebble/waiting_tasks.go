@@ -422,8 +422,9 @@ type countedCommit struct {
 //
 // known says that there is no need to look: every entry b adds is new, every
 // entry it removes is there, and nobody else can change them before this commit.
-// A create and a claim know that. They decide the throughput of a queue, and
-// looking would cost each of them a read.
+// A claim knows that, and so does the create of a task that is ready at once.
+// They decide the throughput of a queue, and looking would cost each of them a
+// read.
 func (s *shardCount) begin(b *pebbledb.Batch, known bool, p *place) (*countedCommit, error) {
 	changes, err := s.db.waitingEntries(b)
 	if err != nil || len(changes) == 0 {

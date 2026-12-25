@@ -719,6 +719,28 @@ func TestRecountWaitsForACommitOnItsWay(t *testing.T) {
 	requireCounted(t, "after the change of leadership", shard.db.waiting.tasks, shard.db)
 }
 
+// TestCreateOverAnEntryThatIsThere: the key of a delayed entry is the second and
+// the ID of the task, so an entry that an older release has left behind can be the
+// very one that a create adds.
+func TestCreateOverAnEntryThatIsThere(t *testing.T) {
+	for name, quota := range map[string]int64{"no quota": 0, "a quota": 10} {
+		t.Run(name, func(t *testing.T) {
+			w := newWaitingWorld(t, 1, false, quota)
+			shard, at := &w.shards[0], w.now().Add(time.Hour)
+			if err := shard.db.Set(KeyDelayed("first", "tenant-a", unixSeconds(at), "task"), nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := shard.repo.Enqueue(context.Background(), "first", `{}`, 0, "", 3, "", "", "task", at, "tenant-a"); err != nil {
+				t.Fatal(err)
+			}
+			requireCounted(t, "after the create", w.waiting, w.dbs()...)
+			if got := w.waiting.Of("first", "tenant-a"); got != (WaitingCount{Delayed: 1}) {
+				t.Fatalf("counted %+v, want the one task", got)
+			}
+		})
+	}
+}
+
 // TestLastWriteToAnEntryDecides: a batch may touch one entry several times, and
 // may write what is there already or delete what is not.
 func TestLastWriteToAnEntryDecides(t *testing.T) {
