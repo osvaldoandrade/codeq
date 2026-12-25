@@ -70,18 +70,24 @@ spec:
             {{- with .Values.extraVolumeMounts }}
 {{ toYaml . | indent 12 }}
             {{- end }}
+          # /livez answers whenever the process serves HTTP. /readyz also needs
+          # the store to answer and, in Raft mode, a known leader; a restart
+          # repairs neither, so liveness must not probe it.
           livenessProbe:
             httpGet:
-              path: /healthz
+              path: /livez
               port: {{ .Values.service.targetPort }}
             initialDelaySeconds: 10
             periodSeconds: 10
+          # The server answers /readyz within one second. A longer timeout lets
+          # the probe read that answer instead of giving up at the same moment.
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: {{ .Values.service.targetPort }}
             initialDelaySeconds: 5
             periodSeconds: 5
+            timeoutSeconds: 3
           resources:
 {{ toYaml .Values.resources | indent 12 }}
       volumes:
