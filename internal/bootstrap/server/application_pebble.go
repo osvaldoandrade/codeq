@@ -62,6 +62,7 @@ type pebbleRuntime struct {
 	dbs           []*pebblestore.DB
 	raftNodes     []*raftpkg.DB
 	mux           *raftpkg.MuxAcceptor
+	tls           *transportTLS
 	bgCtx         context.Context
 	bgCancel      context.CancelFunc
 	taskShards    []*pebblestore.TaskRepository
@@ -111,14 +112,17 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 	}
 	warnDevelopmentShortcuts(rt.logger, cfg)
 	warnAboutSettings(rt.logger, cfg)
-	// The policy is built before any store opens, so a mistake in it stops
-	// the start without side effects.
+	// The policy is built and the certificates are read before any store
+	// opens, so a mistake in them stops the start without side effects.
 	policy, err := newWebhookPolicy(cfg)
 	if err != nil {
 		return nil, err
 	}
 	rt.webhookPolicy = policy
 	rt.webhook = policy.HTTPClient(webhookTimeout)
+	if rt.tls, err = openTLS(cfg, rt.logger); err != nil {
+		return nil, err
+	}
 	pc, err := openPebbleDir(cfg)
 	if err != nil {
 		return nil, err
@@ -139,6 +143,7 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 	}
 	rt.startStorageSync()
 	rt.bgCtx, rt.bgCancel = context.WithCancel(context.Background())
+	rt.background(rt.tls.follow)
 	if err = rt.joinCluster(); err != nil {
 		rt.closeAfterFailure()
 		return nil, err
@@ -825,6 +830,7 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 		Logger:     rt.logger,
 		TZ:         rt.loc,
 		RateLimits: ratelimit.NewAPI(rt.limiter, ratelimit.Bucket(rates.Producer), ratelimit.Bucket(rates.Worker), ratelimit.Bucket(rates.Admin)),
+		HTTPTLS:    rt.tls.http,
 
 		ClusterReport: rt.member.report,
 		Fatal:         rt.member.stopped,
@@ -904,12 +910,12 @@ func installValidator(scope *auth.Scope, installed *auth.Validator, provider aut
 }
 
 func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.SchedulerService, results services.ResultsService) (*Application, error) {
-	workerStream, err := startWorkerStreamServer(rt.cfg, scheduler, results, app.RateLimits, app.WorkerValidator, app.ProducerValidator, rt.workers, rt.logger)
+	workerStream, err := startWorkerStreamServer(rt.cfg, scheduler, results, app.RateLimits, app.WorkerValidator, app.ProducerValidator, rt.workers, rt.tls.workerStream, rt.logger)
 	if err != nil {
 		rt.closeAfterFailure()
 		return nil, err
 	}
-	producerStream, err := startProducerStreamServer(rt.cfg, scheduler, app.RateLimits, app.ProducerValidator, rt.logger)
+	producerStream, err := startProducerStreamServer(rt.cfg, scheduler, app.RateLimits, app.ProducerValidator, rt.tls.producerStream, rt.logger)
 	if err != nil {
 		stopGRPCServer(context.Background(), workerStream)
 		rt.closeAfterFailure()

@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"net"
+	"slices"
 	"time"
 )
 
@@ -75,14 +76,21 @@ func (d *Dialer) DialTLS(ctx context.Context, network, addr string) (net.Conn, e
 
 const keepAlive = 30 * time.Second
 
-// ifAccepted returns the certificate when the listener takes ones of its
-// issuer, and an empty one, which presents nothing, when it does not: a
-// listener that only asks refuses a certificate of another CA, and lets a
-// client without one in.
+// ifAccepted returns the certificate when the listener would take it from a
+// client, and an empty one, which presents nothing, when it would not: a
+// listener that only asks lets a client without a certificate in and refuses
+// one with a certificate of another CA, or with one for servers only.
 func (s *Source) ifAccepted(request *tls.CertificateRequestInfo) (*tls.Certificate, error) {
-	certificate := s.current.Load().certificate
-	if request.SupportsCertificate(certificate) == nil {
-		return certificate, nil
+	c := s.current.Load()
+	if forClients(c.chain[0]) && request.SupportsCertificate(c.certificate) == nil {
+		return c.certificate, nil
 	}
 	return &tls.Certificate{}, nil
+}
+
+// forClients reports whether a client may present the certificate. One that
+// lists no use is good for all of them.
+func forClients(certificate *x509.Certificate) bool {
+	uses := certificate.ExtKeyUsage
+	return len(uses) == 0 || slices.Contains(uses, x509.ExtKeyUsageClientAuth) || slices.Contains(uses, x509.ExtKeyUsageAny)
 }

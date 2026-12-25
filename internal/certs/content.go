@@ -24,10 +24,22 @@ type Files struct {
 	// CA holds the CAs that the certificate of the other end has to chain to.
 	// It is empty when nobody is asked for one.
 	CA string
-	// Mutual is for a certificate that its holder presents both to those who
-	// connect to it and to those it connects to, all of whom trust CA: the one
-	// of a Raft node. It has to chain to CA and be good for both uses.
-	Mutual bool
+	// Uses are what the certificate has to be good for in the eyes of a peer
+	// that trusts CA. A Raft node presents its own to those who connect to it
+	// and to those it connects to. Without any the certificate may come from
+	// anywhere, a public CA included.
+	Uses []x509.ExtKeyUsage
+}
+
+// certSetting and caSetting are the keys of the files, which is how the log,
+// the metrics and the errors call them.
+func (f Files) certSetting() string { return f.Setting + ".certFile" }
+
+func (f Files) caSetting() string {
+	if f.Cert == "" {
+		return f.Setting
+	}
+	return f.Setting + ".clientCAFile"
 }
 
 // errNoCertificate is what is wrong with a file of CAs that has none.
@@ -54,13 +66,17 @@ func read(files Files) (*content, error) {
 	c := &content{}
 	var data [3][]byte
 	var errs []error
-	for i, path := range []string{files.Cert, files.Key, files.CA} {
-		if path == "" {
+	for i, file := range [3]struct{ setting, path string }{
+		{files.certSetting(), files.Cert},
+		{files.Setting + ".keyFile", files.Key},
+		{files.caSetting(), files.CA},
+	} {
+		if file.path == "" {
 			continue
 		}
 		var err error
-		if data[i], err = os.ReadFile(filepath.Clean(path)); err != nil {
-			errs = append(errs, err)
+		if data[i], err = os.ReadFile(filepath.Clean(file.path)); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", file.setting, err))
 			continue
 		}
 		c.sums[i] = sha256.Sum256(data[i])
@@ -77,11 +93,11 @@ func (c *content) parseCertificate(files Files, cert, key []byte) error {
 	}
 	certificate, err := tls.X509KeyPair(cert, key)
 	if err != nil {
-		return fmt.Errorf("%s with the key %s: %w", files.Cert, files.Key, err)
+		return fmt.Errorf("%s: %s with the key %s: %w", files.certSetting(), files.Cert, files.Key, err)
 	}
 	chain, err := x509.ParseCertificates(bytes.Join(certificate.Certificate, nil))
 	if err != nil {
-		return fmt.Errorf("%s: %w", files.Cert, err)
+		return fmt.Errorf("%s: %s: %w", files.certSetting(), files.Cert, err)
 	}
 	c.certificate, c.chain = &certificate, chain
 	return nil
@@ -98,39 +114,37 @@ func (c *content) parseCAs(files Files, data []byte) error {
 		}
 		ca, err := x509.ParseCertificate(block.Bytes)
 		if err != nil {
-			return fmt.Errorf("%s: %w", files.CA, err)
+			return fmt.Errorf("%s: %s: %w", files.caSetting(), files.CA, err)
 		}
 		c.cas = append(c.cas, ca)
 		c.pool.AddCert(ca)
 	}
 	if len(c.cas) == 0 {
-		return fmt.Errorf("%s: %w", files.CA, errNoCertificate)
+		return fmt.Errorf("%s: %s: %w", files.caSetting(), files.CA, errNoCertificate)
 	}
 	return nil
 }
 
 // check says why the certificate could not be used at the time at: it is not
-// valid then or, for a mutual one, whoever trusts the CA would refuse it.
+// valid then, or a peer that trusts the CA would refuse it.
 func (c *content) check(files Files, at time.Time) error {
 	if c.certificate == nil {
 		return nil
 	}
 	leaf := c.chain[0]
 	if at.Before(leaf.NotBefore) || at.After(leaf.NotAfter) {
-		return fmt.Errorf("%s: %w", files.Cert, x509.CertificateInvalidError{
+		return fmt.Errorf("%s: %s: %w", files.certSetting(), files.Cert, x509.CertificateInvalidError{
 			Cert: leaf, Reason: x509.Expired,
 			Detail: fmt.Sprintf("valid from %s until %s", leaf.NotBefore.Format(time.RFC3339), leaf.NotAfter.Format(time.RFC3339)),
 		})
 	}
-	if !files.Mutual {
-		return nil
-	}
-	for _, use := range []struct {
-		name  string
-		usage x509.ExtKeyUsage
-	}{{"server", x509.ExtKeyUsageServerAuth}, {"client", x509.ExtKeyUsageClientAuth}} {
-		if err := verify(c.chain, c.pool, use.usage, at); err != nil {
-			return fmt.Errorf("%s: peers that trust %s would refuse it as the certificate of a %s: %w", files.Cert, files.CA, use.name, err)
+	for _, usage := range files.Uses {
+		if err := verify(c.chain, c.pool, usage, at); err != nil {
+			end := "server"
+			if usage == x509.ExtKeyUsageClientAuth {
+				end = "client"
+			}
+			return fmt.Errorf("%s: %s: peers that trust %s would refuse it as the certificate of a %s: %w", files.certSetting(), files.Cert, files.CA, end, err)
 		}
 	}
 	return nil

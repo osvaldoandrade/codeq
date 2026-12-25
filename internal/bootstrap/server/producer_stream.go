@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -28,6 +29,7 @@ func startProducerStreamServer(
 	scheduler services.SchedulerService,
 	rates *ratelimit.API,
 	producerValidator auth.Validator,
+	security *tls.Config,
 	logger *slog.Logger,
 ) (*grpcServerHandle, error) {
 	addr := strings.TrimSpace(cfg.ProducerStreamAddr)
@@ -45,14 +47,14 @@ func startProducerStreamServer(
 
 	server := producer.New(scheduler, producerValidator, logger)
 	server.Limits, server.RateLimits = declaredLimits(cfg), rates
-	grpcSrv := grpc.NewServer(grpc.MaxRecvMsgSize(maxStreamMessageBytes(server.Limits)))
+	grpcSrv := grpc.NewServer(streamOptions(server.Limits, security)...)
 	producerpb.RegisterProducerStreamServer(grpcSrv, server)
 	go func() {
 		if err := grpcSrv.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			logger.Error("producer gRPC server stopped", "err", err)
 		}
 	}()
-	logger.Info("producer streaming gRPC enabled", "addr", addr)
+	logger.Info("producer streaming gRPC enabled", "addr", addr, "tls", security != nil)
 
 	return &grpcServerHandle{srv: grpcSrv, lis: lis}, nil
 }

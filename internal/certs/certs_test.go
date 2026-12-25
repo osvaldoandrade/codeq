@@ -21,6 +21,9 @@ import (
 
 const setting = "tls.test"
 
+// both is what the certificate of a Raft node has to be good for.
+var both = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
+
 // node is a Source with the files it reads, a clock a test can move and what
 // it logs.
 type node struct {
@@ -38,12 +41,15 @@ func newNode(t *testing.T, ca *pki.CA, name string, changes ...pki.Change) *node
 	t.Helper()
 	n := &node{ca: ca, dir: t.TempDir(), clock: time.Now()}
 	files := pki.Write(t, n.dir, ca.Issue(t, name, changes...), ca)
-	n.files = Files{Setting: setting, Cert: files.Cert, Key: files.Key, CA: files.CA, Mutual: true}
+	n.files = Files{Setting: setting, Cert: files.Cert, Key: files.Key, CA: files.CA, Uses: both}
 	source, err := open(n.files, slog.New(slog.NewJSONHandler(&n.log, nil)), func() time.Time { return n.clock })
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
 	n.Source = source
+	if first, _ := n.log.ReadString('\n'); !strings.Contains(first, `"event":"codeq_certificate_loaded"`) || !strings.Contains(first, "CN="+name) {
+		t.Errorf("the first line of the log is %q, want the certificate that was loaded", first)
+	}
 	return n
 }
 
@@ -193,13 +199,13 @@ func TestFilesThatCannotBeUsed(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			written := pki.Write(t, t.TempDir(), tc.pair, tc.cas...)
-			files := Files{Setting: setting, Cert: written.Cert, Key: written.Key, CA: written.CA, Mutual: true}
+			files := Files{Setting: setting, Cert: written.Cert, Key: written.Key, CA: written.CA, Uses: both}
 			if tc.change != nil {
 				tc.change(&files)
 			}
 			_, err := Open(files, slog.New(slog.DiscardHandler))
-			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), tc.file(files)) {
-				t.Errorf("Open = %v, want an error with %q that names %s", err, tc.want, tc.file(files))
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), tc.file(files)) || !strings.HasPrefix(err.Error(), setting+".") {
+				t.Errorf("Open = %v, want an error of %s with %q that names %s", err, setting, tc.want, tc.file(files))
 			}
 			if checked := Check(files); checked == nil || checked.Error() != err.Error() {
 				t.Errorf("Check = %v, want what Open says: %v", checked, err)
@@ -210,12 +216,15 @@ func TestFilesThatCannotBeUsed(t *testing.T) {
 		})
 	}
 
-	// Every missing file is reported at once.
-	err := Check(Files{Cert: "a.crt", Key: "a.key", CA: "ca.crt"})
-	for _, file := range []string{"a.crt", "a.key", "ca.crt"} {
-		if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), file) {
-			t.Errorf("Check = %v, want it to name %s", err, file)
+	// Every missing file is reported at once, under the key it is set with.
+	err := Check(Files{Setting: setting, Cert: "a.crt", Key: "a.key", CA: "ca.crt"})
+	for _, line := range []string{"tls.test.certFile: open a.crt: ", "tls.test.keyFile: open a.key: ", "tls.test.clientCAFile: open ca.crt: "} {
+		if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), line) {
+			t.Errorf("Check = %v, want a line %q", err, line)
 		}
+	}
+	if err := Check(Files{Setting: "raft.peerHTTPCAFile", CA: "ca.crt"}); err == nil || !strings.HasPrefix(err.Error(), "raft.peerHTTPCAFile: open ca.crt: ") {
+		t.Errorf("Check of a CA on its own = %v, want its key", err)
 	}
 }
 
@@ -230,7 +239,7 @@ func expired(c *x509.Certificate) {
 
 // A listener takes a certificate from anywhere, a public CA included, and a
 // client that checks others needs none.
-func TestOnlyAMutualCertificateHasToChainToTheCA(t *testing.T) {
+func TestACertificateThatNoPeerChecksComesFromAnywhere(t *testing.T) {
 	public, clients := pki.NewCA(t, "public"), pki.NewCA(t, "clients")
 	files := pki.Write(t, t.TempDir(), public.Issue(t, "api", pki.For(x509.ExtKeyUsageServerAuth)), clients)
 	listener, err := Open(Files{Setting: setting, Cert: files.Cert, Key: files.Key, CA: files.CA}, slog.New(slog.DiscardHandler))
@@ -509,12 +518,17 @@ func TestDialer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	own := newNode(t, cluster, "caller").Source
-	publicFiles := pki.Write(t, t.TempDir(), public.Issue(t, "caller"), cluster)
-	foreign, err := Open(Files{Setting: setting, Cert: publicFiles.Cert, Key: publicFiles.Key, CA: publicFiles.CA}, slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatal(err)
+	callerWith := func(pair pki.Pair) *Source {
+		files := pki.Write(t, t.TempDir(), pair, cluster)
+		source, err := Open(Files{Setting: setting, Cert: files.Cert, Key: files.Key, CA: files.CA}, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return source
 	}
+	own, foreign := callerWith(cluster.Issue(t, "caller")), callerWith(public.Issue(t, "caller"))
+	forServers := callerWith(cluster.Issue(t, "caller", pki.For(x509.ExtKeyUsageServerAuth)))
+	forAnything := callerWith(cluster.Issue(t, "caller", pki.For()))
 
 	peer := newNode(t, cluster, "peer")
 	listeners := make(map[tls.ClientAuthType]string)
@@ -531,7 +545,9 @@ func TestDialer(t *testing.T) {
 		"asked for, and there is none":           {Dialer{CA: ca}, listeners[tls.VerifyClientCertIfGiven], ""},
 		"asked for, and it is given":             {Dialer{CA: ca, Own: own}, listeners[tls.VerifyClientCertIfGiven], ""},
 		"asked for, and it is of another CA":     {Dialer{CA: ca, Own: foreign}, listeners[tls.VerifyClientCertIfGiven], ""},
+		"asked for, and it is for servers only":  {Dialer{CA: ca, Own: forServers}, listeners[tls.VerifyClientCertIfGiven], ""},
 		"required, and it is given":              {Dialer{CA: ca, Own: own}, listeners[tls.RequireAndVerifyClientCert], ""},
+		"required, and it lists no use":          {Dialer{CA: ca, Own: forAnything}, listeners[tls.RequireAndVerifyClientCert], ""},
 		"required, and there is none":            {Dialer{CA: ca}, listeners[tls.RequireAndVerifyClientCert], "certificate required"},
 		"a CA the system does not know":          {Dialer{}, listeners[tls.NoClientCert], "certificate"},
 		"the listener is not the host it called": {Dialer{CA: ca}, elsewhere, "127.0.0.1"},

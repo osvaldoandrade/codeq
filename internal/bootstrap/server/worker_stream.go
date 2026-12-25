@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -34,6 +35,7 @@ func startWorkerStreamServer(
 	workerValidator auth.Validator,
 	producerValidator auth.Validator,
 	sessions *worker.Sessions,
+	security *tls.Config,
 	logger *slog.Logger,
 ) (*grpcServerHandle, error) {
 	addr := strings.TrimSpace(cfg.WorkerStreamAddr)
@@ -60,14 +62,14 @@ func startWorkerStreamServer(
 	server.Limits, server.RateLimits = declaredLimits(cfg), rates
 	server.Sessions = sessions
 
-	grpcSrv := grpc.NewServer(grpc.MaxRecvMsgSize(maxStreamMessageBytes(server.Limits)))
+	grpcSrv := grpc.NewServer(streamOptions(server.Limits, security)...)
 	workerpb.RegisterWorkerStreamServer(grpcSrv, server)
 	go func() {
 		if err := grpcSrv.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			logger.Error("worker gRPC server stopped", "err", err)
 		}
 	}()
-	logger.Info("worker streaming gRPC enabled", "addr", addr)
+	logger.Info("worker streaming gRPC enabled", "addr", addr, "tls", security != nil)
 
 	return &grpcServerHandle{srv: grpcSrv, lis: lis}, nil
 }

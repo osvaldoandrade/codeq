@@ -75,7 +75,7 @@ func open(files Files, logger *slog.Logger, now func() time.Time) (*Source, erro
 		return nil, err
 	}
 	s := &Source{files: files, logger: logger, now: now, reminded: make(map[notice]time.Time)}
-	s.use(c)
+	s.use(c, "certificate files loaded", "codeq_certificate_loaded")
 	s.remind(now())
 	return s, nil
 }
@@ -103,15 +103,10 @@ func (s *Source) Reload() {
 }
 
 func (s *Source) adopt(next *content) {
-	s.use(next)
+	s.use(next, "certificate files reloaded", "codeq_certificate_reloaded")
 	s.refused = nil
 	clear(s.reminded)
 	metrics.TLSReloadsTotal.WithLabelValues(s.files.Setting, "ok").Inc()
-	attrs := []any{"event", "codeq_certificate_reloaded", "setting", s.files.Setting}
-	if len(next.chain) > 0 {
-		attrs = append(attrs, "serial", serial(next.chain[0]), "notAfter", next.chain[0].NotAfter)
-	}
-	s.logger.Info("certificate files reloaded", attrs...)
 }
 
 func (s *Source) refuse(next *content, err error) {
@@ -124,11 +119,17 @@ func (s *Source) refuse(next *content, err error) {
 		"event", "codeq_certificate_reload_failed", "setting", s.files.Setting, "err", err)
 }
 
-func (s *Source) use(c *content) {
+// use makes c what the handshakes from now on take, and says so.
+func (s *Source) use(c *content, message, event string) {
 	s.current.Store(c)
 	for setting, first := range s.expiries() {
 		metrics.TLSCertificateExpiry.WithLabelValues(setting).Set(float64(first.NotAfter.Unix()))
 	}
+	attrs := []any{"event", event, "setting", s.files.Setting}
+	if len(c.chain) > 0 {
+		attrs = append(attrs, about(c.chain[0])...)
+	}
+	s.logger.Info(message, attrs...)
 }
 
 // expiries returns, for the setting of each file in use, the certificate in it
@@ -137,14 +138,10 @@ func (s *Source) expiries() map[string]*x509.Certificate {
 	c := s.current.Load()
 	expiries := make(map[string]*x509.Certificate, 2)
 	if len(c.chain) > 0 {
-		expiries[s.files.Setting+".certFile"] = expiresFirst(c.chain)
+		expiries[s.files.certSetting()] = expiresFirst(c.chain)
 	}
 	if len(c.cas) > 0 {
-		setting := s.files.Setting
-		if len(c.chain) > 0 {
-			setting += ".clientCAFile"
-		}
-		expiries[setting] = expiresFirst(c.cas)
+		expiries[s.files.caSetting()] = expiresFirst(c.cas)
 	}
 	return expiries
 }
@@ -167,13 +164,13 @@ func (s *Source) remind(now time.Time) {
 		if left > min(certificate.NotAfter.Sub(certificate.NotBefore)/noticeShare, maxNotice) {
 			continue
 		}
-		about := notice{setting: setting, expired: left < 0}
-		if last, said := s.reminded[about]; said && now.Sub(last) < remindEvery {
+		due := notice{setting: setting, expired: left < 0}
+		if last, said := s.reminded[due]; said && now.Sub(last) < remindEvery {
 			continue
 		}
-		s.reminded[about] = now
-		attrs := []any{"setting", setting, "subject", certificate.Subject.String(), "serial", serial(certificate), "notAfter", certificate.NotAfter}
-		if about.expired {
+		s.reminded[due] = now
+		attrs := append([]any{"setting", setting}, about(certificate)...)
+		if due.expired {
 			s.logger.Error("a certificate in use has expired; connections that need it fail until its file holds a valid one",
 				append(attrs, "event", "codeq_certificate_expired")...)
 			continue
@@ -182,6 +179,8 @@ func (s *Source) remind(now time.Time) {
 	}
 }
 
-// serial returns the serial number of a certificate in hexadecimal, which is
-// how openssl and the CAs write it.
-func serial(certificate *x509.Certificate) string { return certificate.SerialNumber.Text(16) }
+// about returns what the log says of a certificate. The serial number is in
+// hexadecimal, which is how openssl and the CAs write it.
+func about(certificate *x509.Certificate) []any {
+	return []any{"subject", certificate.Subject.String(), "serial", certificate.SerialNumber.Text(16), "notAfter", certificate.NotAfter}
+}

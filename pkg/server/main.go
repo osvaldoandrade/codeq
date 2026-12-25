@@ -79,6 +79,12 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer, opts 
 // What it accepts can still fail to start for a reason outside the
 // configuration, such as a port in use.
 //
+// The certificates that the configuration names are read, and one that Run
+// could not use is refused. A certificate that is not there is accepted, since
+// a configuration is often checked on another machine than the one that will
+// serve it, and so is one that has expired, which Run would replace as soon as
+// there is a new one.
+//
 // When the configuration is invalid nothing is written, and the error joins
 // everything that is wrong with it, one line each. A deprecated setting is no
 // error, and neither is a rate limit without one of its numbers. Validate does
@@ -88,9 +94,9 @@ func Validate(w io.Writer, opts ...Option) error {
 	return newOptions(opts).validate(w, io.Discard)
 }
 
-// validate is Validate, and writes a line about each deprecated setting and each
-// rate limit that limits nothing to warnings, whether the configuration is valid
-// or not.
+// validate is Validate, and writes to warnings a line about each deprecated
+// setting, each rate limit that limits nothing, and each certificate that was
+// not there or has expired, whether the configuration is valid or not.
 func (o *options) validate(w, warnings io.Writer) error {
 	cfg, err := o.config()
 	if cfg != nil {
@@ -100,7 +106,11 @@ func (o *options) validate(w, warnings io.Writer) error {
 		for _, limit := range cfg.RateLimit.Incomplete() {
 			fmt.Fprintln(warnings, "[WARN]", limit)
 		}
-		err = errors.Join(err, bootstrap.CheckConfig(cfg, o.applicationOptions()...))
+		notes, unusable := bootstrap.CheckCertificates(cfg)
+		for _, note := range notes {
+			fmt.Fprintln(warnings, "[WARN]", note)
+		}
+		err = errors.Join(err, bootstrap.CheckConfig(cfg, o.applicationOptions()...), unusable)
 	}
 	if err != nil {
 		return err

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log/slog"
 	"time"
@@ -66,6 +67,10 @@ type Application struct {
 	// process has to stop: it met the state of another cluster, or its build
 	// cannot apply what the cluster has moved on to.
 	Fatal <-chan error
+	// HTTPTLS is for the listener that serves Engine. It is nil when the
+	// configuration has no certificate for it, and the listener then speaks
+	// plaintext.
+	HTTPTLS *tls.Config
 }
 
 // ApplicationOption configures the Application
