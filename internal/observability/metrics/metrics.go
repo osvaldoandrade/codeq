@@ -140,6 +140,20 @@ var (
 		[]string{"kind", "command", "outcome"},
 	)
 
+	// CallbackAttemptsTotal counts the attempts to deliver a callback from the
+	// outbox by outcome: delivered, rejected (the receiver answered, but not
+	// with a 2xx status), unanswered, or refused (the outbound policy does not
+	// allow the destination). WebhookDeliveriesTotal counts what came of the
+	// callback in the end.
+	CallbackAttemptsTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "callback_attempts_total",
+			Help:      "Total number of attempts to deliver a task callback, labeled by outcome (delivered, rejected, unanswered, refused).",
+		},
+		[]string{labelOutcome},
+	)
+
 	// QuotaRefusedTotal counts the tasks, schedules and topics that a quota
 	// refused. The quota is the name of its setting under limits.
 	QuotaRefusedTotal = prometheus.NewCounterVec(
@@ -262,6 +276,7 @@ func init() {
 		TaskProcessingLatencySeconds,
 		LeaseExpiredTotal,
 		WebhookDeliveriesTotal,
+		CallbackAttemptsTotal,
 		QuotaRefusedTotal,
 		RateLimitHitsTotal,
 		BindingScopeDeniedTotal,

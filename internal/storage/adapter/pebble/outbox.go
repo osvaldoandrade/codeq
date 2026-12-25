@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	pebbledb "github.com/cockroachdb/pebble"
@@ -160,18 +161,20 @@ func (o *Outbox) due(lane callback.Lane, from, now time.Time, limit int, skip fu
 }
 
 // load adds the callback at it to owed or, when its event has arrived, the removal
-// of its entry to arrived.
+// of its entry to arrived. An entry that cannot be decoded is reported and left
+// where it is, or those behind it would wait for good.
 func (o *Outbox) load(owed []callback.Owed, it *pebbledb.Iterator, eventID string, arrived *pebbledb.Batch) ([]callback.Owed, error) {
 	body, err := o.db.Get(keyOutboxBody(eventID))
 	if errors.Is(err, ErrNotFound) {
 		return owed, arrived.Delete(it.Key(), nil)
 	}
-	loaded := callback.Owed{Body: body}
-	if err == nil {
-		err = json.Unmarshal(it.Value(), &loaded.Delivery)
-	}
 	if err != nil {
 		return nil, fmt.Errorf("callback %s: %w", eventID, err)
+	}
+	loaded := callback.Owed{Body: body}
+	if err := json.Unmarshal(it.Value(), &loaded.Delivery); err != nil {
+		slog.Error("a callback cannot be read", "event", "codeq_callback_unreadable", "id", eventID, "err", err)
+		return owed, nil
 	}
 	return append(owed, loaded), nil
 }
@@ -312,7 +315,8 @@ func (o *Outbox) eachKey(ctx context.Context, prefix []byte, fn func(key []byte)
 
 // List returns up to limit callbacks of a tenant that are in state: the pending
 // ones by lane and in the order in which they are due, those that were given up by
-// their task. cursor is the one of the page before.
+// their task. cursor is the one of the page before. An entry that cannot be decoded
+// is left out, like such a task in the listing of tasks.
 func (o *Outbox) List(ctx context.Context, tenantID string, state callback.State, limit int, cursor string) (*callback.Page, error) {
 	prefix := prefixOutboxState(tenantID, state)
 	_, after, err := resumePoint([]keyRange{{prefix, prefixUpper(prefix)}}, cursor)
@@ -338,8 +342,8 @@ func (o *Outbox) List(ctx context.Context, tenantID string, state callback.State
 			break
 		}
 		var d callback.Delivery
-		if err := json.Unmarshal(it.Value(), &d); err != nil {
-			return nil, fmt.Errorf("decode callback: %w", err)
+		if json.Unmarshal(it.Value(), &d) != nil {
+			continue
 		}
 		page.Deliveries = append(page.Deliveries, d)
 		last = append(last[:0], it.Key()...)

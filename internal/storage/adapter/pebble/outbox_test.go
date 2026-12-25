@@ -214,6 +214,27 @@ func TestDueFollowsTheTime(t *testing.T) {
 	}
 }
 
+// TestAnUnreadableCallbackHoldsNobodyUp: the ones behind it in its lane are
+// delivered, and somebody who lists the callbacks sees the others.
+func TestAnUnreadableCallbackHoldsNobodyUp(t *testing.T) {
+	t.Parallel()
+	f := newOutboxFixture(t)
+	broken := f.owe(t, outboxTenant, "t-0", outboxHook, outboxEpoch)
+	f.owe(t, outboxTenant, "t-1", outboxHook, outboxEpoch.Add(time.Second))
+	if err := f.db.Set(keyOutboxDue(&broken), []byte(`{"id":`)); err != nil {
+		t.Fatal(err)
+	}
+	if got, next := f.due(t, broken.Lane(), outboxEpoch, outboxEpoch.Add(time.Minute), 1); !slices.Equal(got, []string{"t-1"}) || !next.IsZero() {
+		t.Errorf("due are %v and then %s", got, next)
+	}
+	if got := f.list(t, outboxTenant, callback.StatePending); !slices.Equal(got, []string{"t-1"}) {
+		t.Errorf("listed are %v", got)
+	}
+	if n := outboxKeys(t, f.db); n != 4 {
+		t.Errorf("%d keys are left, want all of them", n)
+	}
+}
+
 func TestOutcomeOfAnAttempt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
