@@ -3,9 +3,12 @@ package cli
 import (
 	"bytes"
 	"errors"
+	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -85,26 +88,63 @@ func TestEveryDockerBundleConfiguresTheServer(t *testing.T) {
 	}
 }
 
-func TestEveryHelmBundleConfiguresTheServer(t *testing.T) {
+// renderChart returns what helm would send to Kubernetes for the chart. It
+// skips the test where helm is not installed, except in CI.
+func renderChart(t *testing.T, args ...string) string {
+	t.Helper()
 	helm, err := exec.LookPath("helm")
 	if err != nil {
 		if os.Getenv("CI") != "" {
-			t.Fatalf("helm is needed to check the bundles: %v", err)
+			t.Fatalf("helm is needed to check the chart: %v", err)
 		}
-		t.Skip("helm is not installed; the Kubernetes bundles are not checked")
+		t.Skip("helm is not installed; the chart is not checked")
 	}
+	rendered, err := exec.CommandContext(t.Context(), helm, append([]string{"template", "codeq", shipped.Path("helm", "codeq")}, args...)...).Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		t.Fatalf("helm template: %v\n%s", err, exit.Stderr)
+	}
+	if err != nil {
+		t.Fatalf("helm template: %v", err)
+	}
+	return string(rendered)
+}
+
+// Helm deletes what a release no longer has, and the claims hold the tasks and
+// the results.
+func TestHelmKeepsTheVolumesOfTheChart(t *testing.T) {
+	kept := map[string]string{}
+	manifests := yaml.NewDecoder(strings.NewReader(renderChart(t, "--set", "persistence.artifacts.enabled=true")))
+	for {
+		var object struct {
+			Kind     string `yaml:"kind"`
+			Metadata struct {
+				Name        string            `yaml:"name"`
+				Annotations map[string]string `yaml:"annotations"`
+			} `yaml:"metadata"`
+		}
+		if err := manifests.Decode(&object); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if object.Kind == "PersistentVolumeClaim" {
+			kept[object.Metadata.Name] = object.Metadata.Annotations["helm.sh/resource-policy"]
+		}
+	}
+	if want := map[string]string{"codeq-artifacts": "keep", "codeq-pebble": "keep"}; !maps.Equal(kept, want) {
+		t.Errorf("the resource policy of the volume claims is %v, want %v", kept, want)
+	}
+}
+
+func TestEveryHelmBundleConfiguresTheServer(t *testing.T) {
 	for size, want := range installSizes {
 		t.Run(size, func(t *testing.T) {
 			values := filepath.Join(t.TempDir(), "values.yaml")
 			if err := os.WriteFile(values, []byte(bundle(t, []string{"--target", "kubernetes", "--size", size}, "values.yaml")[0]), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			rendered, err := exec.CommandContext(t.Context(), helm, "template", "codeq", shipped.Path("helm", "codeq"), "-f", values).Output()
-			var exit *exec.ExitError
-			if errors.As(err, &exit) {
-				t.Fatalf("helm template: %v\n%s", err, exit.Stderr)
-			}
-			expectServer(t, shipped.Container(t, string(rendered)), want)
+			expectServer(t, shipped.Container(t, renderChart(t, "-f", values)), want)
 		})
 	}
 }

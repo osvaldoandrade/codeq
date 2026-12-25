@@ -41,6 +41,15 @@ helm upgrade --install codeq ./helm/codeq \
 
 CodeQ persists on Pebble. The chart mounts `persistence.pebble.path` from a PVC when `persistence.pebble.enabled` is true.
 
+Helm keeps the volume claims, `codeq-pebble` with the tasks and
+`codeq-artifacts`, when you uninstall the release. An install under the same
+name and in the same namespace finds its tasks again. To delete them for good,
+delete the claims of the release, here one with the name `codeq`:
+
+```bash
+kubectl delete pvc -n codeq -l app.kubernetes.io/instance=codeq
+```
+
 ## Probes
 
 The liveness probe calls `GET /livez` and the readiness probe calls

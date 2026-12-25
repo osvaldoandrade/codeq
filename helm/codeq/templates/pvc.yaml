@@ -5,6 +5,10 @@ metadata:
   name: {{ include "codeq.fullname" . }}-artifacts
   labels:
 {{ include "codeq.labels" . | indent 4 }}
+  annotations:
+    # Helm leaves the claim, and the data on it, when a release is uninstalled
+    # or a later chart has no such claim any more.
+    helm.sh/resource-policy: keep
 spec:
   accessModes:
     - ReadWriteOnce
@@ -23,6 +27,10 @@ metadata:
   name: {{ include "codeq.fullname" . }}-pebble
   labels:
 {{ include "codeq.labels" . | indent 4 }}
+  annotations:
+    # Helm leaves the claim, and the data on it, when a release is uninstalled
+    # or a later chart has no such claim any more.
+    helm.sh/resource-policy: keep
 spec:
   accessModes:
     - ReadWriteOnce
