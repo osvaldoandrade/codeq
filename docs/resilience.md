@@ -129,9 +129,11 @@ delivery: one that was asked for and answered in that time, or whose lease the
 server began in it.
 
 And it matters for I12. A task counts as in progress from the answer to its claim
-until its worker sends something that ends the lease, or until the lease may have
-run out. That an earlier task had not ended is certain when the server accepts
-something for it later: a claim, a heartbeat, a nack, an abandon or a result.
+until its worker sends something that may end the lease, or until the lease may have
+run out. A late result for an earlier delivery ends the lease too when the same
+worker has the task again, because the server knows a worker by its name. That an
+earlier task had not ended is certain when the server accepts something for it
+later: a claim, a heartbeat, a nack, an abandon or a result.
 
 The checker (`chaos.Check`) is a pure function of the history and the final
 state. Its unit tests feed it one valid run and one run per rule, among them
