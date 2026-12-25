@@ -71,8 +71,8 @@ type Config struct {
 	WorkerAuthConfig                   json.RawMessage `yaml:"-"`
 	AllowedClockSkewSeconds            int             `yaml:"allowedClockSkewSeconds"`
 	WebhookHmacSecret                  string          `yaml:"webhookHmacSecret"`
-	SubscriptionMinIntervalSeconds     int             `yaml:"subscriptionMinIntervalSeconds"`
-	SubscriptionCleanupIntervalSeconds int             `yaml:"subscriptionCleanupIntervalSeconds"`
+	SubscriptionMinIntervalSeconds     int             `yaml:"subscriptionMinIntervalSeconds"`     // deprecated and without effect, see Deprecations
+	SubscriptionCleanupIntervalSeconds int             `yaml:"subscriptionCleanupIntervalSeconds"` // deprecated, see Deprecations
 	ResultWebhookMaxAttempts           int             `yaml:"resultWebhookMaxAttempts"`
 	ResultWebhookBaseBackoffSeconds    int             `yaml:"resultWebhookBaseBackoffSeconds"`
 	ResultWebhookMaxBackoffSeconds     int             `yaml:"resultWebhookMaxBackoffSeconds"`
@@ -96,8 +96,9 @@ type Config struct {
 	// throughput refactor.
 	ProducerStreamAddr string `yaml:"producerStreamAddr"`
 
-	// superfluous are the removed settings that the loader found and ignored;
-	// Deprecations returns them.
+	// superfluous are the settings to delete that only the loader can see: the
+	// removed ones that it found and ignored, and the deprecated ones that go
+	// away whatever their value. Deprecations returns them.
 	superfluous []Deprecation `yaml:"-"`
 }
 
@@ -239,6 +240,7 @@ func overlay(f *file, errs []error) (*Config, []error) {
 	}
 	c := f.config()
 	errs = append(errs, c.dropProducerAsWorker(f.AllowProducerAsWorker)...)
+	c.noteSubscriptionSettings(f.keys)
 	errs = append(errs, removedVariables()...)
 	errs = append(errs, applyEnvironment(c, os.Getenv)...)
 	if !usable {
@@ -390,8 +392,8 @@ func applyTaskPolicyEnv(env *environment, c *Config) {
 	env.text(&c.WorkerIssuer, "WORKER_ISSUER")
 	env.integer(&c.AllowedClockSkewSeconds, "ALLOWED_CLOCK_SKEW_SECONDS")
 	env.text(&c.WebhookHmacSecret, "WEBHOOK_HMAC_SECRET")
-	env.integer(&c.SubscriptionMinIntervalSeconds, "SUBSCRIPTION_MIN_INTERVAL_SECONDS")
-	env.integer(&c.SubscriptionCleanupIntervalSeconds, "SUBSCRIPTION_CLEANUP_INTERVAL_SECONDS")
+	env.integer(&c.SubscriptionMinIntervalSeconds, envSubscriptionMinInterval)
+	env.integer(&c.SubscriptionCleanupIntervalSeconds, envSubscriptionCleanupInterval)
 	env.integer(&c.ResultWebhookMaxAttempts, "RESULT_WEBHOOK_MAX_ATTEMPTS")
 	env.integer(&c.ResultWebhookBaseBackoffSeconds, "RESULT_WEBHOOK_BASE_BACKOFF_SECONDS")
 	env.integer(&c.ResultWebhookMaxBackoffSeconds, "RESULT_WEBHOOK_MAX_BACKOFF_SECONDS")

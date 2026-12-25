@@ -197,3 +197,65 @@ func TestTheCatalogSettingsAreDeprecated(t *testing.T) {
 		t.Errorf("deprecated settings %+v without either catalog, want the one that is gone", got)
 	}
 }
+
+// TestTheSubscriptionSettingsAreDeprecated: v0.9.0 refuses the two settings of
+// the worker subscriptions whatever their value. So each one that is there gets
+// a notice, also with the value of its default, with 0 and without a value, and
+// however it got into the file. Both work until then. A setting that is not
+// there gets no notice for its default.
+func TestTheSubscriptionSettingsAreDeprecated(t *testing.T) {
+	const (
+		minimum = "subscriptionMinIntervalSeconds"
+		cleanup = "subscriptionCleanupIntervalSeconds"
+	)
+	variables := map[string]string{minimum: "SUBSCRIPTION_MIN_INTERVAL_SECONDS", cleanup: "SUBSCRIPTION_CLEANUP_INTERVAL_SECONDS"}
+	for name, tc := range map[string]struct {
+		file        string
+		environment map[string]string
+		want        []string
+		values      [2]int
+	}{
+		"nowhere":                  {"port: 8181", nil, nil, [2]int{5, 60}},
+		"in the file":              {cleanup + ": 300\n" + minimum + ": 7", nil, []string{minimum, cleanup}, [2]int{7, 300}},
+		"the defaults in the file": {minimum + ": 5\n" + cleanup + ": 60", nil, []string{minimum, cleanup}, [2]int{5, 60}},
+		"zero":                     {minimum + ": 0", nil, []string{minimum}, [2]int{5, 60}},
+		"a key without a value":    {cleanup + ":", nil, []string{cleanup}, [2]int{5, 60}},
+		"a key that is merged in":  {"<<: {" + minimum + ": 7}", nil, []string{minimum}, [2]int{7, 60}},
+		"in the environment":       {"port: 8181", map[string]string{minimum: "7", cleanup: "0"}, []string{minimum, cleanup}, [2]int{7, 60}},
+		"in both places":           {cleanup + ": 300", map[string]string{cleanup: "90"}, []string{cleanup}, [2]int{5, 90}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cleanEnvironment(t)
+			for key, variable := range variables {
+				t.Setenv(variable, tc.environment[key])
+			}
+			path := writeConfig(t, tc.file+"\n")
+			for loader, load := range loaders {
+				cfg, err := load(path)
+				if err != nil {
+					t.Fatalf("%s: %v", loader, err)
+				}
+				if got := [2]int{cfg.SubscriptionMinIntervalSeconds, cfg.SubscriptionCleanupIntervalSeconds}; got != tc.values {
+					t.Errorf("%s: the settings are %v, want %v", loader, got, tc.values)
+				}
+				var got []string
+				for _, d := range cfg.Deprecations() {
+					got = append(got, d.Setting)
+					want := `configuration key "` + d.Setting + `" (` + variables[d.Setting] + `) is deprecated and v0.9.0 refuses to start with it`
+					if !strings.HasPrefix(d.Message, want) || !strings.Contains(d.Message, "delete this setting; see docs/worker-subscriptions.md ") || strings.Contains(d.Message, "\n") {
+						t.Errorf("%s: the message is %q, want one line that begins %q and says what to do", loader, d.Message, want)
+					}
+				}
+				if !slices.Equal(got, tc.want) {
+					t.Errorf("%s: deprecated settings %q, want %q", loader, got, tc.want)
+				}
+			}
+		})
+	}
+
+	// Whoever is about to correct the value reads that he can delete it.
+	cfg, err := Check(writeConfig(t, minimum+": soon\n"))
+	if err == nil || cfg == nil || len(cfg.Deprecations()) != 1 {
+		t.Errorf("Check = %+v, %v; want the error about the value and the notice", cfg, err)
+	}
+}

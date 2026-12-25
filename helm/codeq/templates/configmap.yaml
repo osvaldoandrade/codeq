@@ -42,8 +42,19 @@ data:
     allowedClockSkewSeconds: {{ .Values.config.allowedClockSkewSeconds }}
 
     webhookHmacSecret: {{- if .Values.secrets.enabled }} ""{{- else }} {{ .Values.secrets.webhookHmacSecret | quote }}{{- end }}
-    subscriptionMinIntervalSeconds: {{ .Values.config.subscriptionMinIntervalSeconds }}
-    subscriptionCleanupIntervalSeconds: {{ .Values.config.subscriptionCleanupIntervalSeconds }}
+    {{- /* Two deprecated settings, which the server warns about. Charts before
+    v0.8.0 had 5 and 60 here, and helm upgrade --reuse-values keeps them, though no
+    file has them to delete. They change nothing, so only other values are written. */}}
+    {{- with .Values.config.subscriptionMinIntervalSeconds }}
+    {{- if ne (toString .) "5" }}
+    subscriptionMinIntervalSeconds: {{ . }}
+    {{- end }}
+    {{- end }}
+    {{- with .Values.config.subscriptionCleanupIntervalSeconds }}
+    {{- if ne (toString .) "60" }}
+    subscriptionCleanupIntervalSeconds: {{ . }}
+    {{- end }}
+    {{- end }}
     resultWebhookMaxAttempts: {{ .Values.config.resultWebhookMaxAttempts }}
     resultWebhookBaseBackoffSeconds: {{ .Values.config.resultWebhookBaseBackoffSeconds }}
     resultWebhookMaxBackoffSeconds: {{ .Values.config.resultWebhookMaxBackoffSeconds }}
