@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [1, 2, 3]
+        runner: [1, 2]
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
         with:
@@ -22,38 +22,30 @@ jobs:
           go-version-file: .go-version
       - name: Build both
         run: |
-          base=$(git merge-base origin/main HEAD~1)
+          base=f2828ebb
           git worktree add ../base "$base"
           (cd ../base && go test -c -tags=bench -o "$RUNNER_TEMP/main.test" ./internal/bench)
           go test -c -tags=bench -o "$RUNNER_TEMP/keys.test" ./internal/bench
-          echo "main is $base, the branch is $(git rev-parse HEAD~1)"
-          grep -m1 "model name" /proc/cpuinfo; nproc
-      - name: Measure in turns
+      - name: Measure in turns and keep the profiles
         run: |
-          cd "$RUNNER_TEMP"
-          run() { # <binary> <test> [batch]
-            local log before after made ended
+          cd "$RUNNER_TEMP"; mkdir profiles
+          run() { # <binary> <round>
+            local log made ended
             log=$(mktemp)
             TIMEFORMAT='%U %S'
-            { time PHASE6_BATCH="${3:-0}" PHASE6_PROD_BATCH="${3:-0}" "./$1.test" -test.run "^$2\$" -test.v -test.count=1 > "$log" 2>&1; } 2> cpu.txt || { tail -20 "$log"; return 1; }
+            { time "./$1.test" -test.run '^TestProfile_FullCycle$' -test.v -test.count=1 > "$log" 2>&1; } 2> cpu.txt || { tail -20 "$log"; return 1; }
             made=$(sed -n 's/.*created *= *\([0-9]*\).*/\1/p' "$log")
             ended=$(sed -n 's/.*completed *= *\([0-9]*\).*/\1/p' "$log")
-            awk -v name="$1 $2 batch=${3:-0}" -v m="$made" -v d="$ended" '{ printf "RUN %s created %d completed %d cpu_us_per_task %.2f\n", name, m, d, ($1+$2)*1e6/((m+d)/2) }' cpu.txt
+            for p in cpu alloc mutex block; do cp "/tmp/codeq-profiles/$p.pb.gz" "profiles/$1-$2-$p.pb.gz"; done
+            awk -v name="$1 $2" -v m="$made" -v d="$ended" '{ printf "RUN %s created %d completed %d cpu_us_per_task %.2f\n", name, m, d, ($1+$2)*1e6/((m+d)/2) }' cpu.txt
           }
-          run main TestProfile_FullCycle > /dev/null # the first run pays for a cold machine
+          run main 0 > /dev/null; rm profiles/*
           for round in 1 2 3 4 5 6 7 8; do
             if [ $((round % 2)) = 1 ]; then set -- main keys; else set -- keys main; fi
-            for b in "$@"; do run "$b" TestProfile_FullCycle; done
-            for b in "$@"; do run "$b" TestProfile_FullCycle 16; done
-            run keys TestProfile_FullCycleKeyed
-          done | tee results.txt
-          python3 - <<'PY'
-          import collections, statistics
-          runs = collections.defaultdict(list)
-          for line in open("results.txt"):
-              if line.startswith("RUN "):
-                  f = line.split()
-                  runs[" ".join(f[1:4])].append((int(f[7]) / 20, float(f[9])))
-          for name, r in sorted(runs.items()):
-              print(f"MEDIAN {name}: {statistics.median(x[0] for x in r):.0f} tasks/s, {statistics.median(x[1] for x in r):.2f} us of CPU per task, {len(r)} runs")
-          PY
+            for b in "$@"; do run "$b" "$round"; done
+          done | tee profiles/results.txt
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        with:
+          name: profiles-${{ matrix.runner }}
+          path: ${{ runner.temp }}/profiles
+          retention-days: 1
