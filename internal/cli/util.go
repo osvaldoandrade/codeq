@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"os"
 	"strings"
 )
@@ -34,4 +35,17 @@ func emptyOr(v, fallback string) string {
 		return fallback
 	}
 	return v
+}
+
+// byteSize writes a number of bytes for people.
+func byteSize(n int64) string {
+	const step = 1024
+	if n < step {
+		return fmt.Sprintf("%d B", n)
+	}
+	size, unit := float64(n)/step, 0
+	for ; size >= step && unit < len("KMGTPE")-1; unit++ {
+		size /= step
+	}
+	return fmt.Sprintf("%.1f %ciB", size, "KMGTPE"[unit])
 }

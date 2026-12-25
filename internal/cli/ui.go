@@ -56,6 +56,7 @@ Examples:
   codeq worker start --events render_video --concurrency 5
   codeq queue inspect render_video
   codeq cluster members
+  codeq admin backup -o codeq.tar
   codeq install --target kubernetes --size small
 
 `, title, configPath())

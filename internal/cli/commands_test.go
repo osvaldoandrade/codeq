@@ -46,6 +46,14 @@ func fakeServer(t *testing.T, status int, reply string) (*httptest.Server, func(
 // and no CODEQ_* variables, so only the flags decide the behavior.
 func run(t *testing.T, args ...string) error {
 	t.Helper()
+	withoutSettings(t)
+	return execute(args...)
+}
+
+// withoutSettings leaves the test an environment without variables and a directory
+// without a profile.
+func withoutSettings(t *testing.T) {
+	t.Helper()
 	t.Setenv("CODEQ_CONFIG_DIR", t.TempDir())
 	for _, name := range []string{
 		"CODEQ_BASE_URL", "CODEQ_PRODUCER_TOKEN", "CODEQ_WORKER_TOKEN", "CODEQ_ADMIN", "CODEQ_PROFILE",
@@ -53,7 +61,6 @@ func run(t *testing.T, args ...string) error {
 	} {
 		t.Setenv(name, "")
 	}
-	return execute(args...)
 }
 
 // execute runs the CLI with args in the environment of the test.
