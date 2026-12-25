@@ -9,9 +9,10 @@
 //		server.Main()
 //	}
 //
-// Main reads the command line, which has one flag: --validate checks the
-// configuration instead of serving it. Run and Validate are the two things
-// Main does, for a program that has a command line or a context of its own.
+// Main reads the command line. The flag --validate checks the configuration
+// instead of serving it, and the command restore writes a data directory from a
+// backup. Run and Validate do the first two for a program that has a command
+// line or a context of its own.
 //
 // A provider registered with auth.RegisterProvider is selected by the
 // configuration (producerAuthProvider, workerAuthProvider) like the built-in

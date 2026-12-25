@@ -319,6 +319,12 @@ func TestTheCommandLine(t *testing.T) {
 		"an unknown flag": {[]string{"--verify"}, 2, "flag provided but not defined: -verify"},
 		"an argument":     {[]string{"serve"}, 2, "unexpected argument: serve"},
 		"one after it":    {[]string{"--validate", "codeq.yml"}, 2, "unexpected argument: codeq.yml"},
+
+		"help for a restore":             {[]string{restoreName, "--help"}, 0, "Usage: codeq-server restore --from <file>"},
+		"a restore of nothing":           {[]string{restoreName, "--data-dir", "data"}, 2, "restore needs --from and --data-dir"},
+		"a restore to nowhere":           {[]string{restoreName, "--from", "codeq.tar"}, 2, "restore needs --from and --data-dir"},
+		"a restore with something else":  {[]string{restoreName, "--from", "codeq.tar", "--data-dir", "data", "now"}, 2, "unexpected argument: now"},
+		"a restore with an unknown flag": {[]string{restoreName, "--force"}, 2, "flag provided but not defined: -force"},
 	} {
 		stdout, stderr, status := commandLine(t.Context(), c.args)
 		if status != c.status || stdout != "" || !strings.Contains(stderr, c.stderr) || !strings.Contains(stderr, "Usage: ") {

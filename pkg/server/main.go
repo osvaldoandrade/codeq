@@ -20,7 +20,8 @@ const (
 	exitUsage  = 2
 )
 
-const usage = `Usage: %s [--validate]
+const usage = `Usage: %[1]s [--validate]
+       %[1]s restore --from <file> --data-dir <directory>
 
 Serves codeQ. The configuration is the YAML file that CODEQ_CONFIG_PATH names,
 if it is set, overridden by environment variables.
@@ -28,12 +29,16 @@ if it is set, overridden by environment variables.
   --validate   check the configuration and exit: print it with its secrets
                masked, or print every error in it and exit with status 1;
                a deprecated setting is only a warning
+
+  restore      write the data directory of a node from a backup and exit; see
+               %[1]s restore --help
 `
 
 // Main is the main function of a server binary: cmd/server is a call to it.
 // It serves until the process is told to stop (see Run) or, with --validate,
-// checks the configuration (see Validate), and then exits: with status 0, 1
-// when the server or the check failed, or 2 when the command line has
+// checks the configuration (see Validate) or, with restore, writes the data
+// directory of a node from a backup (docs/recovery.md). Then it exits: with
+// status 0, 1 when what it did has failed, or 2 when the command line has
 // something else in it. Every error is one line on the standard error, and so
 // is every deprecated setting that --validate finds. The server logs those when
 // it starts.
@@ -44,32 +49,56 @@ func Main(opts ...Option) {
 // command runs the command line args, its first element the program, and
 // returns the exit status.
 func command(ctx context.Context, args []string, stdout, stderr io.Writer, opts ...Option) int {
-	flags := flag.NewFlagSet(filepath.Base(args[0]), flag.ContinueOnError)
-	flags.SetOutput(stderr)
-	flags.Usage = func() { fmt.Fprintf(stderr, usage, flags.Name()) }
-	validate := flags.Bool("validate", false, "")
-	switch err := flags.Parse(args[1:]); {
-	case errors.Is(err, flag.ErrHelp):
-		return exitOK
-	case err != nil:
-		return exitUsage
-	case flags.NArg() > 0:
-		fmt.Fprintf(stderr, "unexpected argument: %s\n", flags.Arg(0))
-		flags.Usage()
-		return exitUsage
+	program := filepath.Base(args[0])
+	if len(args) > 1 && args[1] == restoreName {
+		return restoreCommand(ctx, program, args[2:], stdout, stderr)
 	}
-
+	flags := flag.NewFlagSet(program, flag.ContinueOnError)
+	validate := flags.Bool("validate", false, "")
+	if status, ok := parse(flags, args[1:], usage, stderr); !ok {
+		return status
+	}
 	run := func() error { return Run(ctx, opts...) }
 	if *validate {
 		run = func() error { return newOptions(opts).validate(stdout, stderr) }
 	}
-	if err := run(); err != nil {
-		for line := range strings.SplitSeq(err.Error(), "\n") {
-			fmt.Fprintln(stderr, "[ERROR]", line)
-		}
-		return exitFailed
+	return outcome(run(), stderr)
+}
+
+// parse reads the flags of a command that takes nothing else. When the command
+// is not to run, ok is false and status is the one to exit with.
+func parse(flags *flag.FlagSet, args []string, usage string, stderr io.Writer) (status int, ok bool) {
+	flags.SetOutput(stderr)
+	flags.Usage = func() { fmt.Fprintf(stderr, usage, strings.Fields(flags.Name())[0]) }
+	switch err := flags.Parse(args); {
+	case errors.Is(err, flag.ErrHelp):
+		return exitOK, false
+	case err != nil:
+		return exitUsage, false
+	case flags.NArg() > 0:
+		return misused(flags, "unexpected argument: "+flags.Arg(0)), false
 	}
-	return exitOK
+	return exitOK, true
+}
+
+// misused says what is wrong with a command line and how it should be, and
+// returns the exit status.
+func misused(flags *flag.FlagSet, problem string) int {
+	fmt.Fprintln(flags.Output(), problem)
+	flags.Usage()
+	return exitUsage
+}
+
+// outcome reports the error of a command, if there is one, and returns the exit
+// status.
+func outcome(err error, stderr io.Writer) int {
+	if err == nil {
+		return exitOK
+	}
+	for line := range strings.SplitSeq(err.Error(), "\n") {
+		fmt.Fprintln(stderr, "[ERROR]", line)
+	}
+	return exitFailed
 }
 
 // Validate checks the configuration that Run with the same options would
