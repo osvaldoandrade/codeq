@@ -5,7 +5,7 @@ configuration (`producerAuthProvider`, `workerAuthProvider`). Three providers
 ship with the server: `jwks`, `multi` and `static`. To use your own, build a
 server binary that has it compiled in. You do not fork the repository: your
 program imports `pkg/auth` and `pkg/server`, registers the provider and calls
-`server.Run`.
+`server.Main`.
 
 The program this page describes is [`custom-auth/`](custom-auth). It is built,
 vetted and tested with the rest of the repository, and the excerpts below are
@@ -17,32 +17,27 @@ taken from it.
 package main
 
 import (
-	"context"
-	"fmt"
-	"os"
-
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/server"
 )
 
 func main() {
-	if err := run(context.Background()); err != nil {
-		fmt.Fprintln(os.Stderr, "[ERROR]", err)
-		os.Exit(1)
-	}
+	register()
+	server.Main()
 }
 
-func run(ctx context.Context, opts ...server.Option) error {
-	auth.RegisterProvider(providerName, newAPIKeyValidator)
-	return server.Run(ctx, opts...)
-}
+func register() { auth.RegisterProvider(providerName, newAPIKeyValidator) }
 ```
 
-`server.Run` is what `cmd/server` calls. It loads the configuration from
+`server.Main` is what `cmd/server` calls. It loads the configuration from
 `CODEQ_CONFIG_PATH` and the environment, serves the HTTP API and the gRPC
-streams, and stops on SIGINT, SIGTERM or when its context ends. The only
-difference from the stock binary is the registered provider. `main` passes no
-option; the test of the example passes its own configuration.
+streams, and stops on SIGINT or SIGTERM. The only difference from the stock
+binary is the registered provider, which `--validate` knows too: it checks a
+configuration that selects the provider and calls its factory.
+
+A program that has a command line or a context of its own calls `server.Run`
+and `server.Validate` instead, which is what `server.Main` does. The test of
+the example runs the server that way.
 
 In your own module, add the dependency and copy the two files of the example:
 
@@ -83,8 +78,9 @@ func (v *apiKeyValidator) Validate(token string) (*auth.Claims, error) {
 }
 ```
 
-An error from the factory stops the server at startup, which is where a bad
-configuration should be found.
+An error from the factory stops the server at startup, and `--validate`
+reports it before that. `--validate` promises to open nothing, so a factory
+that connects to something should do it when the first token arrives.
 
 What the server reads from the claims:
 
@@ -144,9 +140,8 @@ The example keeps its keys in the configuration in clear text, which is
 enough to show the mechanism and not how to store a secret. A real provider
 looks the key up where secrets are kept.
 
-With `env: prod` in the configuration file, the server's validation also
-requires `workerJwksUrl` and `workerIssuer`, even when another provider is
-selected and nothing reads them.
+Check the same settings without starting anything by adding `--validate` to the
+command. It prints them with the keys masked, or every error in them.
 
 ## A validator built in code
 

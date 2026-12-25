@@ -10,25 +10,16 @@
 package main
 
 import (
-	"context"
-	"fmt"
-	"os"
-
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/server"
 )
 
+// main registers the provider and hands over to the stock server: the same
+// configuration, the same --validate flag, the same routes and the same
+// shutdown as cmd/server.
 func main() {
-	if err := run(context.Background()); err != nil {
-		fmt.Fprintln(os.Stderr, "[ERROR]", err)
-		os.Exit(1)
-	}
+	register()
+	server.Main()
 }
 
-// run registers the provider and serves until ctx ends or the process is
-// told to stop. Everything else is the stock server: the same configuration,
-// the same routes and the same shutdown as cmd/server.
-func run(ctx context.Context, opts ...server.Option) error {
-	auth.RegisterProvider(providerName, newAPIKeyValidator)
-	return server.Run(ctx, opts...)
-}
+func register() { auth.RegisterProvider(providerName, newAPIKeyValidator) }

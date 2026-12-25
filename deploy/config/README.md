@@ -1,18 +1,125 @@
 # Configuration Examples
 
-`codeq.example.yml` is the canonical file-based configuration example for the
-server. It mirrors the environment variables documented in
-`docs/14-configuration.md`.
+- `codeq.example.yml` is the canonical configuration file of the server.
+- `codeq-pebble.example.yml` is a small one for development.
 
-Use it as a starting point for non-containerized deployments:
+The tests of the repository load both, start a server with each and pass a
+task from its producer to its worker. Use one as a starting point for
+non-containerized deployments:
 
 ```bash
 cp deploy/config/codeq.example.yml ./codeq.yml
+CODEQ_CONFIG_PATH=./codeq.yml codeq-server --validate
+CODEQ_CONFIG_PATH=./codeq.yml codeq-server
 ```
 
 For Docker Compose and Helm deployments, prefer the templates under
 `deploy/docker-compose` and `helm/codeq`; those paths inject configuration
 through environment variables or chart values.
+
+## The file and the environment
+
+The server takes each setting from the first of these that has it:
+
+1. its environment variable; an empty one counts as not set;
+2. the file that `CODEQ_CONFIG_PATH` names, if the variable is set;
+3. the default.
+
+A variable is named after its setting: `defaultLeaseSeconds` is
+`DEFAULT_LEASE_SECONDS`, `raft.selfId` is `RAFT_SELF_ID` and
+`storage.reserveBytes` is `STORAGE_RESERVE_BYTES`. The exceptions:
+
+- `env` is `CODEQ_ENV`, because shells use `ENV` for a purpose of their own;
+- four settings under `memory` leave the group out: `GO_MEMORY_LIMIT_FRACTION`,
+  `PEBBLE_CACHE_BYTES`, `PEBBLE_MEMTABLE_BYTES` and
+  `PEBBLE_L0_STOP_WRITES_THRESHOLD`;
+- `timezone` and the settings under `rateLimit` have no variable;
+- `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT` and
+  `OTEL_EXPORTER_OTLP_INSECURE` count when the `TRACING_` variable of the same
+  setting is not set.
+
+`raft.peers`, `raft.peerHTTPAddrs` and `raft.peerDialAddrs` are written
+`name=value,name=value` in their variables, and the lists under `webhooks`
+`value,value`.
+
+## Checking a configuration
+
+```bash
+CODEQ_CONFIG_PATH=./codeq.yml codeq-server --validate
+```
+
+Run it with the environment the server will have. A valid configuration is
+printed to the standard output, every setting with its effective value, and the
+exit status is 0. A `0` under `raft` or `memory` is a value the server works out
+when it starts. Secrets are masked: every setting with `token`, `secret`,
+`password`, `key` or `authConfig` in its name, and the user and password in a
+URL. An invalid one gives one line per error on the standard error and status 1:
+
+```
+[ERROR] ./codeq.yml: line 12: unknown key "raft.selfID"
+[ERROR] environment variable RAFT_ENABLED: "on" is not a boolean (true, 1, yes, false, 0 or no)
+[ERROR] logLevel "verbose" is not debug, info, warn or error
+```
+
+It makes the checks the server makes at startup, the ones of the auth providers
+included, and opens no store and no port. What it accepts can still fail to
+start because of the machine or the network: a port in use, also by another
+listener of the same server, a directory the server may not write, or a host
+name that does not resolve.
+
+The server refuses the same configurations when it starts:
+
+- a key it does not know, also inside `persistenceConfig`;
+- a value of the wrong type, a key given twice, a second YAML document;
+- a variable that is not the number, the boolean, the JSON or the list its
+  setting takes. A boolean is `true`, `1`, `yes`, `false`, `0` or `no`;
+- a `CODEQ_CONFIG_PATH` that names no readable file;
+- a setting that a release removed; [UPGRADING.md](../../UPGRADING.md) says
+  what replaces it;
+- a value it cannot run with, such as `logLevel: verbose`, or a `timezone` or a
+  `backoffPolicy` that does not exist.
+
+## persistenceConfig, producerAuthConfig, workerAuthConfig
+
+These three are handed to the storage and to the auth providers as JSON. The
+file can hold them as a mapping or as a string with the JSON in it:
+
+```yaml
+persistenceConfig:
+  path: /var/lib/codeq/pebble
+  numShards: 4
+```
+
+```yaml
+persistenceConfig: '{"path": "/var/lib/codeq/pebble", "numShards": 4}'
+```
+
+The variables `PERSISTENCE_CONFIG`, `PRODUCER_AUTH_CONFIG` and
+`WORKER_AUTH_CONFIG` hold the JSON, and one that is set replaces the whole block
+of the file. In a mapping, quote a token that is a number.
+
+## dev and prod
+
+`env` is `dev`, the default, or `prod`. The server logs the one it runs with
+when it starts. In `prod` it refuses to start without:
+
+- `webhookHmacSecret`;
+- `workerJwksUrl` and `workerIssuer`, when workers are authenticated by the
+  `jwks` provider. They are not needed when `workerAuthProvider` names another
+  provider, or when `workerAuthConfig` configures the key set.
+
+Producers follow the same rule with `identityJwksUrl`, which defaults to a path
+below `identityServiceUrl`. The `jwks` provider also needs `identityAudience`
+for producers, in `dev` too: the audience of their tokens, `codeq-producer` for
+the ones `codeq auth login` asks for.
+
+## Logs
+
+`logLevel` (`debug`, `info`, `warn` or `error`) and `logFormat` (`json` or
+`text`) apply to the log of the server, which goes to the standard output. Raft
+and Pebble write lines of their own to the standard error, whatever the two
+settings say. Set `GIN_MODE=release` to keep the list of routes, which the HTTP
+framework prints when the server starts, out of the standard output.
 
 ## Settings that widen access
 

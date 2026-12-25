@@ -28,6 +28,14 @@ docker compose --env-file .env.codeq \
 ```
 
 Edit `.env.codeq` before production use; the example contains placeholder
-issuer URLs and a placeholder webhook secret.
+issuer URLs and a placeholder webhook secret. `CODEQ_ENV` is `prod` there, so
+the server refuses to start while a setting of a real installation is missing.
+To check the file without starting the server:
+
+```bash
+docker compose --env-file .env.codeq \
+  -f deploy/docker-compose/production/compose.yaml \
+  run --rm codeq --validate
+```
 
 For multi-replica production, prefer the Helm chart in `helm/codeq`.

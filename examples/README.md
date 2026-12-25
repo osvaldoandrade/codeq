@@ -6,7 +6,7 @@ documentation under [`docs/`](../docs/).
 ## Contents
 
 - [`custom-auth/`](custom-auth) — a server binary with its own
-  authentication provider compiled in. It calls `pkg/server.Run`, uses only
+  authentication provider compiled in. It calls `pkg/server.Main`, uses only
   the public packages, and is built and tested with the repository.
 - [`custom-auth-plugin.md`](custom-auth-plugin.md) — walk-through of that
   program: how a provider is written, registered and selected.
