@@ -77,7 +77,10 @@ type SchedulerService interface {
 	// caller must be an operator (ADR 0018 rule 4).
 	AdminQueuesAllTenants(ctx context.Context) (map[string]any, error)
 	QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error)
-	ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, limit int, cursor string) (*domain.TaskPage, error)
+	// ListTasks returns one page of the tasks in a queue state that carry
+	// every entry of metadata; an empty metadata lists them all. A page with a
+	// cursor is not the last one, however few tasks it holds.
+	ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, metadata map[string]string, limit int, cursor string) (*domain.TaskPage, error)
 	// RequeueDLQTask moves one dead-lettered task back to the ready queue
 	// as a fresh run (ADR 0009).
 	RequeueDLQTask(ctx context.Context, taskID string) (*domain.Task, error)
@@ -525,11 +528,14 @@ const (
 )
 
 // ListTasks validates the listing request and pages the repository.
-func (s *schedulerService) ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, limit int, cursor string) (*domain.TaskPage, error) {
+func (s *schedulerService) ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, metadata map[string]string, limit int, cursor string) (*domain.TaskPage, error) {
 	if strings.TrimSpace(string(cmd)) == "" {
 		return nil, errCommandRequired
 	}
 	if _, err := domain.ParseQueueState(string(state)); err != nil {
+		return nil, err
+	}
+	if err := domain.ValidateMetadataFilter(metadata); err != nil {
 		return nil, err
 	}
 	if limit == 0 {
@@ -538,7 +544,7 @@ func (s *schedulerService) ListTasks(ctx context.Context, cmd domain.Command, te
 	if limit < 1 || limit > MaxTaskListLimit {
 		return nil, domain.ErrInvalidListLimit
 	}
-	return s.repo.ListTasks(ctx, cmd, tenantID, state, limit, cursor)
+	return s.repo.ListTasks(ctx, cmd, tenantID, state, metadata, limit, cursor)
 }
 
 // CleanupExpired removes finished tasks of one tenant past their retention.

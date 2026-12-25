@@ -62,11 +62,65 @@ func stateStatus(state domain.QueueState) domain.TaskStatus {
 	}
 }
 
-// ListTasks returns up to limit tasks of one (cmd, tenant) queue state, in
-// listing order, resuming after cursor. The cursor is the last index key a
-// page consumed; a cursor outside the listed queue state fails with
-// domain.ErrInvalidCursor, so it can never reach another tenant's keys.
-func (r *TaskRepository) ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, limit int, cursor string) (*domain.TaskPage, error) {
+// maxFilteredReads bounds the entries that one listing with a metadata filter
+// reads. No index knows the metadata, so such a listing reads the tasks of the
+// state one after the other and keeps those that match. Without a bound, a
+// filter that matches nothing would read a whole queue in one request. It is
+// ten times the largest page.
+const maxFilteredReads = 5000
+
+// listing is one page while it is being read.
+type listing struct {
+	page  *domain.TaskPage
+	limit int
+	// entries are the ones of the listed queue state.
+	entries queueEntries
+	// metadata is what a task must carry to be listed. Empty lists every task.
+	metadata map[string]string
+	// reads is how many entries a filtered listing may still read. The shards
+	// of one listing share it.
+	reads *int
+}
+
+// endsAt reports whether the page ends at last, the last index key it consumed:
+// it is full, or its filter has used up the reads. It never ends before the
+// first key, not even when an earlier shard has used them up, so every page
+// moves the cursor on.
+func (l *listing) endsAt(last []byte) bool {
+	return last != nil && (len(l.page.Tasks) >= l.limit || len(l.metadata) > 0 && *l.reads <= 0)
+}
+
+// add counts one entry as read and lists its task, if it has one that matches.
+func (l *listing) add(task *domain.Task) {
+	*l.reads--
+	if task != nil && hasMetadata(task, l.metadata) {
+		l.page.Tasks = append(l.page.Tasks, task)
+	}
+}
+
+// hasMetadata reports whether task carries every entry of want.
+func hasMetadata(task *domain.Task, want map[string]string) bool {
+	for key, value := range want {
+		if got, found := task.Metadata[key]; !found || got != value {
+			return false
+		}
+	}
+	return true
+}
+
+// ListTasks returns up to limit tasks of one (cmd, tenant) queue state that
+// carry every entry of metadata, in listing order, resuming after cursor. The
+// cursor is the last index key a page consumed; a cursor outside the listed
+// queue state fails with domain.ErrInvalidCursor, so it can never reach another
+// tenant's keys. A page with a filter ends after maxFilteredReads entries. It
+// then has a cursor, and may hold fewer tasks than limit or none.
+func (r *TaskRepository) ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, metadata map[string]string, limit int, cursor string) (*domain.TaskPage, error) {
+	reads := maxFilteredReads
+	return r.listTasks(cmd, tenantID, state, metadata, limit, cursor, &reads)
+}
+
+// listTasks is ListTasks with the reads its filter has left.
+func (r *TaskRepository) listTasks(cmd domain.Command, tenantID string, state domain.QueueState, metadata map[string]string, limit int, cursor string, reads *int) (*domain.TaskPage, error) {
 	ranges, err := stateRanges(cmd, tenantID, state)
 	if err != nil {
 		return nil, err
@@ -75,24 +129,27 @@ func (r *TaskRepository) ListTasks(ctx context.Context, cmd domain.Command, tena
 	if err != nil {
 		return nil, err
 	}
-	page := &domain.TaskPage{Tasks: []*domain.Task{}}
-	entries := r.db.entriesOf(cmd, tenantID, state)
-	for i := start; i < len(ranges) && len(page.Tasks) < limit; i++ {
-		last, more, err := r.scanRange(ranges[i], after, entries, limit, page)
+	l := &listing{page: &domain.TaskPage{Tasks: []*domain.Task{}}, limit: limit, entries: r.db.entriesOf(cmd, tenantID, state), metadata: metadata, reads: reads}
+	for i := start; i < len(ranges); i++ {
+		last, more, err := r.scanRange(ranges[i], after, l)
 		if err != nil {
 			return nil, err
 		}
 		after = nil
-		if !more && len(page.Tasks) >= limit {
-			if more, err = entries.existIn(ranges[i+1:]); err != nil {
+		if !l.endsAt(last) {
+			continue // the page goes on in the next span
+		}
+		if !more {
+			if more, err = l.entries.existIn(ranges[i+1:]); err != nil {
 				return nil, err
 			}
 		}
 		if more {
-			page.NextCursor = base64.RawURLEncoding.EncodeToString(last)
+			l.page.NextCursor = base64.RawURLEncoding.EncodeToString(last)
 		}
+		break
 	}
-	return page, nil
+	return l.page, nil
 }
 
 // resumePoint decodes a cursor into the span it falls in and the key to
@@ -113,10 +170,11 @@ func resumePoint(ranges []keyRange, cursor string) (int, []byte, error) {
 	return 0, nil, domain.ErrInvalidCursor
 }
 
-// scanRange appends to page the tasks of the entries in rg after the key
-// `after` (from the start when nil) until page holds limit tasks. It returns
-// the last index key it consumed and whether rg still holds entries past it.
-func (r *TaskRepository) scanRange(rg keyRange, after []byte, entries queueEntries, limit int, page *domain.TaskPage) ([]byte, bool, error) {
+// scanRange adds to l the tasks of its entries in rg after the key `after`
+// (from the start when nil) until the page ends. It returns the last index key
+// it consumed, nil when there was none, and whether rg still holds entries past
+// it.
+func (r *TaskRepository) scanRange(rg keyRange, after []byte, l *listing) ([]byte, bool, error) {
 	it, err := r.db.Iter(rg.lower, rg.upper)
 	if err != nil {
 		return nil, false, err
@@ -130,14 +188,14 @@ func (r *TaskRepository) scanRange(rg keyRange, after []byte, entries queueEntri
 			valid = it.Next()
 		}
 	}
-	want := stateStatus(entries.state)
+	want := stateStatus(l.entries.state)
 	var last []byte
 	for ; valid; valid = it.Next() {
-		entry, ok := entries.find(it.Key())
+		entry, ok := l.entries.find(it.Key())
 		if !ok {
-			continue
+			continue // of another queue: it is not read and is never a cursor
 		}
-		if len(page.Tasks) >= limit {
+		if l.endsAt(last) {
 			return last, true, nil
 		}
 		last = append(last[:0], it.Key()...)
@@ -145,9 +203,7 @@ func (r *TaskRepository) scanRange(rg keyRange, after []byte, entries queueEntri
 		if err != nil {
 			return nil, false, err
 		}
-		if task != nil {
-			page.Tasks = append(page.Tasks, task)
-		}
+		l.add(task)
 	}
 	return last, false, it.Error()
 }

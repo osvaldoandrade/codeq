@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -19,18 +20,19 @@ const (
 )
 
 type listCall struct {
-	cmd    domain.Command
-	tenant string
-	state  domain.QueueState
-	limit  int
-	cursor string
+	cmd      domain.Command
+	tenant   string
+	state    domain.QueueState
+	metadata map[string]string
+	limit    int
+	cursor   string
 }
 
 func serveList(t *testing.T, query string, page *domain.TaskPage, err error) (*httptest.ResponseRecorder, []listCall) {
 	t.Helper()
 	var calls []listCall
-	svc := &mockSchedulerService{listFunc: func(_ context.Context, cmd domain.Command, tenant string, state domain.QueueState, limit int, cursor string) (*domain.TaskPage, error) {
-		calls = append(calls, listCall{cmd, tenant, state, limit, cursor})
+	svc := &mockSchedulerService{listFunc: func(_ context.Context, cmd domain.Command, tenant string, state domain.QueueState, metadata map[string]string, limit int, cursor string) (*domain.TaskPage, error) {
+		calls = append(calls, listCall{cmd, tenant, state, metadata, limit, cursor})
 		return page, err
 	}}
 	gin.SetMode(gin.TestMode)
@@ -50,8 +52,8 @@ func TestListTasksControllerPassesQueryAndTenant(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}
-	want := listCall{listCommand, listTenant, domain.QueueStateInProgress, 25, "abc"}
-	if len(calls) != 1 || calls[0] != want {
+	want := listCall{listCommand, listTenant, domain.QueueStateInProgress, nil, 25, "abc"}
+	if len(calls) != 1 || !reflect.DeepEqual(calls[0], want) {
 		t.Fatalf("service calls %+v, want [%+v]", calls, want)
 	}
 	var got domain.TaskPage
@@ -71,6 +73,9 @@ func TestListTasksControllerRejectsBadInput(t *testing.T) {
 		{"non-numeric limit", "state=ready&limit=ten", nil, 0},
 		{"limit out of range", "state=ready&limit=9999", domain.ErrInvalidListLimit, 1},
 		{"foreign cursor", "state=ready&cursor=x", domain.ErrInvalidCursor, 1},
+		{"metadata key with two values", "state=ready&metadata.owner=a&metadata.owner=b", nil, 0},
+		{"value that does not decode", "state=ready&metadata.done=50%", nil, 0},
+		{"key that does not decode", "state=ready&metadata.a%zz=1", nil, 0},
 	} {
 		rec, calls := serveList(t, tc.query, nil, tc.svcErr)
 		expectCode(t, tc.name, rec, domain.ErrInvalidRequest)
@@ -80,4 +85,28 @@ func TestListTasksControllerRejectsBadInput(t *testing.T) {
 	}
 	rec, _ := serveList(t, "state=ready", nil, errors.New("disk"))
 	expectError(t, "storage error", rec, domain.ErrInternal)
+}
+
+// TestListTasksControllerPassesTheMetadataFilter: every metadata.<key>
+// parameter becomes one entry, decoded as any query parameter is, and the
+// others stay what they are.
+func TestListTasksControllerPassesTheMetadataFilter(t *testing.T) {
+	for query, want := range map[string]map[string]string{
+		"state=ready": nil,
+		"state=ready&metadata=x&metadatas.owner=y":                         nil,
+		"state=ready&metadata.owner=billing":                               {"owner": "billing"},
+		"metadata.owner=billing&state=ready&metadata.kind=invoice&limit=5": {"owner": "billing", "kind": "invoice"},
+		"state=ready&metadata.owner=billing&metadata.owner=billing":        {"owner": "billing"},
+		"state=ready&metadata.owner=":                                      {"owner": ""},
+		"state=ready&metadata.a.b%3Ac=x%20y%26z%3D%25":                     {"a.b:c": "x y&z=%"},
+		"state=ready&metadata.a%2Bb=1%2B1":                                 {"a+b": "1+1"},
+		"state=ready&metadata.metadata.owner=billing":                      {"metadata.owner": "billing"},
+		// Without a filter, gin drops a parameter that does not decode.
+		"state=ready&note=50%": nil,
+	} {
+		rec, calls := serveList(t, query, &domain.TaskPage{}, nil)
+		if rec.Code != http.StatusOK || len(calls) != 1 || !reflect.DeepEqual(calls[0].metadata, want) {
+			t.Errorf("%s: status %d, calls %+v; want the filter %v", query, rec.Code, calls, want)
+		}
+	}
 }

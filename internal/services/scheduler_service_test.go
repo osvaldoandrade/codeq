@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -570,20 +571,41 @@ func TestListTasksValidatesAndDefaults(t *testing.T) {
 		}
 	}
 
-	page, err := svc.ListTasks(ctx, domain.CmdGenerateMaster, "tenant-a", domain.QueueStateReady, 0, "")
+	page, err := svc.ListTasks(ctx, domain.CmdGenerateMaster, "tenant-a", domain.QueueStateReady, nil, 0, "")
 	if err != nil || len(page.Tasks) != DefaultTaskListLimit || page.NextCursor == "" {
 		t.Fatalf("default page = %d tasks, cursor %q, err %v; want %d and a cursor", len(page.Tasks), page.NextCursor, err, DefaultTaskListLimit)
 	}
 	for _, limit := range []int{-1, MaxTaskListLimit + 1} {
-		if _, err := svc.ListTasks(ctx, domain.CmdGenerateMaster, "tenant-a", domain.QueueStateReady, limit, ""); !errors.Is(err, domain.ErrInvalidListLimit) {
+		if _, err := svc.ListTasks(ctx, domain.CmdGenerateMaster, "tenant-a", domain.QueueStateReady, nil, limit, ""); !errors.Is(err, domain.ErrInvalidListLimit) {
 			t.Fatalf("limit %d: err %v, want ErrInvalidListLimit", limit, err)
 		}
 	}
-	if _, err := svc.ListTasks(ctx, domain.CmdGenerateMaster, "tenant-a", "pending", 10, ""); !errors.Is(err, domain.ErrInvalidQueueState) {
+	if _, err := svc.ListTasks(ctx, domain.CmdGenerateMaster, "tenant-a", "pending", nil, 10, ""); !errors.Is(err, domain.ErrInvalidQueueState) {
 		t.Fatalf("bad state: err %v, want ErrInvalidQueueState", err)
 	}
-	if _, err := svc.ListTasks(ctx, " ", "tenant-a", domain.QueueStateReady, 10, ""); err == nil {
+	if _, err := svc.ListTasks(ctx, " ", "tenant-a", domain.QueueStateReady, nil, 10, ""); err == nil {
 		t.Fatal("blank command: want an error")
+	}
+}
+
+func TestListTasksRefusesAFilterNothingCanMatch(t *testing.T) {
+	ctx, svc := setupSchedulerTest(t)
+	list := func(metadata map[string]string) error {
+		_, err := svc.ListTasks(ctx, domain.CmdGenerateMaster, "tenant-a", domain.QueueStateReady, metadata, 10, "")
+		return err
+	}
+	for name, bad := range map[string]map[string]string{
+		"empty key":            {"": "x"},
+		"character out of set": {"a b": "x"},
+		"long value":           {"owner": strings.Repeat("x", 257)},
+	} {
+		if err := list(bad); !errors.Is(err, domain.ErrInvalidRequest) {
+			t.Errorf("%s: %v, want invalid_request", name, err)
+		}
+	}
+	// The server may set reserved keys, so they can be asked for.
+	if err := list(map[string]string{"codeq.owner": "x"}); err != nil {
+		t.Errorf("reserved key: %v, want it accepted", err)
 	}
 }
 
