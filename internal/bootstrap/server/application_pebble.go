@@ -496,6 +496,7 @@ func applyOffsetShard(cfg *config.Config, idx int, raftCfg *raftpkg.Config) erro
 
 func (rt *pebbleRuntime) routeRepositories() error {
 	rt.topicStore = pebblestore.NewTopicStore(rt.dbs[0], rt.dbs[1:]...)
+	announcePolicyEnforcement(context.Background(), rt.logger, rt.dbs[0], rt.cfg.MaxAttemptsDefault)
 	for i, db := range rt.dbs {
 		db.SetTopicPolicyReader(rt.topicStore)
 		db.SetPolicyDefaults(policyDefaults(rt.cfg))
