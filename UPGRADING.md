@@ -337,6 +337,13 @@ No incompatible changes.
   logs a warning about the claims to change, at most once an hour for each tenant,
   with the event `codeq_deprecated_claim`
   ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).
+- v0.7.0 removes `allowProducerAsWorker` (`ALLOW_PRODUCER_AS_WORKER`), which lets
+  every token that may create tasks work on them too, and refuses to start while
+  it is on. Give the tokens of your workers the worker scopes they use and
+  `eventTypes`, as `docs/security/scopes.md` describes, turn the setting off while
+  you run v0.6.0, and see that your workers still get their tasks. The server logs
+  a warning at startup while it is on, with the event `codeq_deprecated_setting`
+  ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).
 - From v0.7.0 a data directory records the number of shards it was created with,
   and the server refuses to start with another `numShards`. Today it starts, and
   the tasks stored under the old number cannot be reached. If you changed
