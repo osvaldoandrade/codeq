@@ -155,6 +155,9 @@ func parseFragment(name, content string) (fragment, error) {
 		return fragment{}, &invalidFragment{file: name, reason: "the issue number is out of range"}
 	}
 	lines, reason := parseBullets(content)
+	if reason == "" {
+		reason = checkLinks(content)
+	}
 	if reason != "" {
 		return fragment{}, &invalidFragment{file: name, reason: reason}
 	}
@@ -190,6 +193,25 @@ func parseBullets(content string) (lines []string, reason string) {
 		return nil, "is empty"
 	}
 	return all[first : last+1], ""
+}
+
+var (
+	inlineCode = regexp.MustCompile("`[^`]*`")
+	linkTarget = regexp.MustCompile(`\]\(([^)\s]*)`)
+)
+
+// checkLinks returns the reason a link of a fragment is wrong, or "". The bullets
+// are also the text of the release on GitHub, where a link to a file of the
+// repository leads nowhere unless it is a whole URL.
+func checkLinks(content string) (reason string) {
+	for i, line := range splitLines(content) {
+		for _, link := range linkTarget.FindAllStringSubmatch(inlineCode.ReplaceAllString(line, ""), -1) {
+			if target := link[1]; !strings.HasPrefix(target, "https://") {
+				return fmt.Sprintf("line %d links to %q: write the whole URL (https://...), because the release page has no files of the repository", i+1, target)
+			}
+		}
+	}
+	return ""
 }
 
 // splitLines returns the lines of a document without their line endings, so a
