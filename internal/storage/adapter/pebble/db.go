@@ -13,6 +13,7 @@ import (
 	"github.com/cockroachdb/pebble/bloom"
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
+	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -283,6 +284,9 @@ func Open(opts Options) (*DB, error) {
 		// bounded by the container memory budget (see internal/memlimit).
 		MemTableSize:          opts.MemTableBytes,
 		L0StopWritesThreshold: opts.L0StopWritesThreshold,
+		// Never left to Pebble's default: see datadir.PebbleFormat for when
+		// it may be raised.
+		FormatMajorVersion: datadir.PebbleFormat,
 	}
 	// Single L0 level option to favor write throughput in our queue workload.
 	for i := range pOpts.Levels {

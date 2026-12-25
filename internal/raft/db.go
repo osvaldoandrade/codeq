@@ -17,6 +17,7 @@ import (
 	"github.com/cockroachdb/pebble/bloom"
 	hraft "github.com/hashicorp/raft"
 
+	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -242,7 +243,7 @@ func Open(ctx context.Context, cfg Config) (*DB, error) {
 	if cfg.Path == "" {
 		return nil, errors.New("raft: Path is required")
 	}
-	pOpts := &pebbledb.Options{Cache: pebbledb.NewCache(256 << 20)}
+	pOpts := &pebbledb.Options{Cache: pebbledb.NewCache(256 << 20), FormatMajorVersion: datadir.PebbleFormat}
 	for i := range pOpts.Levels {
 		pOpts.Levels[i].FilterPolicy = bloom.FilterPolicy(10)
 		pOpts.Levels[i].FilterType = pebbledb.TableFilter
