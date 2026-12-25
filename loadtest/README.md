@@ -39,7 +39,7 @@ graph LR
     PEB[Pebble shards]
   end
   K6S -->|HTTP REST| HTTP
-  HTTP --> KV
+  HTTP --> PB
   PROF --> APP
   PSAT --> APP
   WSAT --> APP
@@ -54,7 +54,7 @@ library under [`loadtest/k6/lib/`](./k6/lib/):
 
 | Script | Workload | Key env vars |
 |---|---|---|
-| `01_sustained_throughput.js` | 1000 tasks/s for 1h (default) | `RATE`, `DURATION`, `WORKER_VUS`, `CLAIM_P99_MS` |
+| `01_sustained_throughput.js` | 500 tasks/s for 5 minutes (default) | `RATE`, `DURATION`, `WORKER_VUS`, `CLAIM_P99_MS` |
 | `02_burst_10k_10s.js` | 10k tasks in 10s, then drain | `RATE`, `BURST_DURATION`, `DRAIN_DURATION`, `WORKER_VUS` |
 | `03_many_workers.js` | 100+ concurrent claimers | `WORKER_VUS`, `DURATION`, `PRODUCER_RATE` |
 | `04_prefill_queue.js` | Fills the queue with 100k+ pending, no workers | `TASKS`, `VUS` |
@@ -83,11 +83,12 @@ Run a scenario:
 $COMPOSE --profile loadtest run --rm k6 run /scripts/01_sustained_throughput.js
 ```
 
-Scale knobs via env:
+Pass the settings of a scenario with `-e`. Compose does not hand them on from your
+shell:
 
 ```bash
-RATE=1000 DURATION=1h WORKER_VUS=300 \
-  $COMPOSE --profile loadtest run --rm k6 run /scripts/01_sustained_throughput.js
+$COMPOSE --profile loadtest run --rm -e RATE=1000 -e DURATION=1h -e WORKER_VUS=300 \
+  k6 run /scripts/01_sustained_throughput.js
 ```
 
 ### Common environment variables
@@ -112,9 +113,9 @@ RATE=1000 DURATION=1h WORKER_VUS=300 \
 These benchmarks boot a real `internal/bootstrap/server.Application` with Pebble in a
 `t.TempDir()`, wire producer + worker gRPC clients on loopback, and
 report tasks/s for a fixed window. They run without Docker, k6, or any
-external broker. This is where the throughput numbers cited in
-[_STYLE.md § Comparativos](../docs/_STYLE.md#comparativos-use-verbatim-or-as-a-base)
-come from.
+external broker. The single-node figures of the
+[README](../README.md#deployment-modes-and-measured-throughput) come from
+`TestProfile_FullCycle`.
 
 ### Canonical harnesses
 
@@ -130,9 +131,7 @@ come from.
 
 ### Tuning env vars
 
-The Pebble-backed harnesses read three env vars at boot. Combine them
-to reproduce the numbers in
-[docs/30-performance-baselines.md](../docs/30-performance-baselines.md):
+The Pebble-backed harnesses read three env vars at boot:
 
 - `PHASE8_SHARDS` — number of intra-process Pebble shards (default `0`,
   meaning single shard). Set to `1`, `2`, `4`, `6`, or `8` to reproduce
@@ -141,8 +140,8 @@ to reproduce the numbers in
   `32` batches claims and ACKs, which is where the 83k full-cycle and
   23k worker-saturation numbers come from. The harness raises
   `limits.maxClaimBatch` to 100; a server refuses more than 10 by default.
-- `PHASE6_PROD_BATCH` — producer-side batch size (default `0`). `8` is
-  the configuration used for the 83k full-cycle baseline.
+- `PHASE6_PROD_BATCH` — producer-side batch size of `TestProfile_FullCycle`
+  (default `0`). `8` is the configuration used for the 83k full-cycle baseline.
 
 > **Note**: the 83k and 23k figures leave the completion out. The workers of
 > both harnesses sent completions without a result when the figures were taken,
@@ -156,8 +155,6 @@ PHASE8_SHARDS=4 PHASE6_BATCH=32 PHASE6_PROD_BATCH=8 \
   go test -tags=bench -v -run='^TestProfile_FullCycle$' -count=1 -timeout=180s ./internal/bench/...
 ```
 
-This is the harness cited in
-[_STYLE.md § Voice and tone](../docs/_STYLE.md#numbers-first-narrative-second).
 The same command writes CPU, alloc, block, and mutex profiles to
 `/tmp/codeq-profiles/`:
 
@@ -175,17 +172,17 @@ PHASE6_BATCH=32 \
   go test -tags=bench -v -run='^TestSaturation_StreamPath$' -count=1 -timeout=300s ./internal/bench/...
 ```
 
-Producer-only batched stream:
+Producer-only stream, in batches of 16:
 
 ```bash
-PHASE8_SHARDS=4 PHASE6_PROD_BATCH=8 \
+PHASE8_SHARDS=4 \
   go test -tags=bench -v -run='^TestProducerThroughput_StreamBatchPath$' -count=1 -timeout=120s ./internal/bench/...
 ```
 
 In-process HTTP cycle on Pebble:
 
 ```bash
-go test -tags=bench ./internal/bench -bench BenchmarkHTTP_CreateClaimComplete -benchtime=30s
+go test -tags=bench -run='^$' -bench=BenchmarkHTTP_CreateClaimComplete -benchtime=30s ./internal/bench
 ```
 
 > **Note**: most `Test*` benchmarks skip under `-short`. Always omit
@@ -194,11 +191,10 @@ go test -tags=bench ./internal/bench -bench BenchmarkHTTP_CreateClaimComplete -b
 
 ## Interpreting results
 
-Compare runs against the canonical table in
-[docs/30-performance-baselines.md](../docs/30-performance-baselines.md)
-and the catalog at
-[_STYLE.md § Numbers must come from measurement](../docs/_STYLE.md#7-numbers-must-come-from-measurement).
-The reference box used in those tables is a 12-core Linux host
+Compare a run with one of another commit on the same machine. The
+[README](../README.md#deployment-modes-and-measured-throughput) and
+[performance](../docs/performance.md) name the machine of each of their figures. The
+83k above comes from a 12-core Linux host
 (kernel 5.15, WSL2-compatible), Go 1.25.0, local Pebble, loopback gRPC,
 no fsync (`fsyncOnCommit: false`, the default of a server without Raft).
 
@@ -220,10 +216,3 @@ What to look for:
 > success. A `kill -9` mid-run leaves a directory under `/tmp` —
 > reclaim with `rm -rf /tmp/TestProfile_FullCycle*` if your CI runner
 > is disk-bound.
-
-## See also
-
-- [Load testing guide](../docs/26-load-testing.md) — narrative version of this page with screenshots.
-- [Performance baselines](../docs/30-performance-baselines.md) — historical numbers and CI thresholds.
-- [Performance tuning](../docs/17-performance-tuning.md) — knobs that move the bench numbers.
-- [_STYLE.md § Numbers must come from measurement](../docs/_STYLE.md#7-numbers-must-come-from-measurement) — citation format for any new throughput claim.

@@ -16,7 +16,7 @@ const HIGH_PCT = envInt("HIGH_PCT", 50);
 const MED_PCT = envInt("MED_PCT", 30);
 const LOW_PCT = envInt("LOW_PCT", 20);
 
-const HIGH_PRIORITY = envInt("HIGH_PRIORITY", 10);
+const HIGH_PRIORITY = envInt("HIGH_PRIORITY", 9);
 const MED_PRIORITY = envInt("MED_PRIORITY", 5);
 const LOW_PRIORITY = envInt("LOW_PRIORITY", 0);
 
