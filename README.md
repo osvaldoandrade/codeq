@@ -847,7 +847,8 @@ install:
 - `pkg/workerclient` — claim tasks and report how each ended, streaming on `:9091`.
 
 ```bash
-go get github.com/osvaldoandrade/codeq
+go get github.com/osvaldoandrade/codeq/pkg/producerclient \
+  github.com/osvaldoandrade/codeq/pkg/workerclient
 ```
 
 Both use the gRPC streams of the server, which are off by default: set

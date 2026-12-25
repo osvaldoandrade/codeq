@@ -42,7 +42,7 @@ the example runs the server that way.
 In your own module, add the dependency and copy the two files of the example:
 
 ```bash
-go get github.com/osvaldoandrade/codeq
+go get github.com/osvaldoandrade/codeq/pkg/server
 ```
 
 ## The provider

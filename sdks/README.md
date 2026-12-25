@@ -12,7 +12,8 @@ the main module:
 Install:
 
 ```bash
-go get github.com/osvaldoandrade/codeq
+go get github.com/osvaldoandrade/codeq/pkg/producerclient \
+  github.com/osvaldoandrade/codeq/pkg/workerclient
 ```
 
 Both streams are off until `producerStreamAddr` and `workerStreamAddr` are set on
