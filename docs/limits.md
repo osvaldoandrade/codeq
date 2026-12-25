@@ -78,9 +78,8 @@ A quota refuses only what is new:
 - Nothing is removed when you set a quota below what is there.
 
 A queue that is full makes room with every task that a worker claims. The
-answer has `Retry-After: 5`. When a schedule is due and its queue is full, the
-run is skipped: the server logs a warning with the event
-`codeq_schedule_slot_missed` and tries the next run at its own time.
+answer has `Retry-After: 5`. A schedule that is due while its queue is full
+[misses the slot](schedules.md#missed-slots) and goes on with the next one.
 
 The number of waiting tasks is exact, also right after a restart or a change of
 the leader. A node counts the shards it leads, and one node normally leads them

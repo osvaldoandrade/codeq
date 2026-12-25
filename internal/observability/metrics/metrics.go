@@ -211,9 +211,9 @@ var (
 	// (the slot could not be settled; retried on the next tick), superseded
 	// (the spec changed while firing; the next tick follows the new spec),
 	// skipped_overlap (the task of the slot before was not finished) or missed
-	// (nobody fired the slot in time and the catch-up policy gave it up; at
-	// most ten for each schedule and outage). manual counts the runs outside
-	// the slots.
+	// (nobody fired the slot in time and the catch-up policy gave it up, at
+	// most ten for each schedule and outage, or its queue was full). manual
+	// counts the runs outside the slots.
 	ScheduleFiresTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: namespace,

@@ -229,6 +229,10 @@ func (r *Runner) fire(ctx context.Context, s schedule.Schedule, now time.Time) (
 
 // settle creates the task of the due slot of s, unless the overlap policy holds
 // the slot back, and returns the entry of the slot for the history.
+//
+// A slot whose queue is full is missed, whatever the catch-up policy. As a
+// failure it would be tried on every tick and fire as soon as a worker makes
+// room, however late that is.
 func (r *Runner) settle(ctx context.Context, s schedule.Schedule) (schedule.Run, error) {
 	run := schedule.Run{Slot: s.NextRunAt, Outcome: schedule.OutcomeSkippedOverlap}
 	if s.Spec.Overlap == schedule.OverlapSkip {
@@ -241,6 +245,12 @@ func (r *Runner) settle(ctx context.Context, s schedule.Schedule) (schedule.Run,
 		delay = r.draw(s.Spec.JitterSeconds + 1)
 	}
 	task, err := createTask(ctx, r.tasks, s, schedule.SlotKey(s.ScheduleID, s.NextRunAt), delay)
+	if errors.Is(err, domain.ErrQueueFull) {
+		r.logger.Warn("the queue of a schedule is full; the slot creates no task, see docs/limits.md",
+			"event", "codeq_schedule_slot_missed", "schedule", s.ScheduleID, "slot", s.NextRunAt, "err", err)
+		run.Outcome = schedule.OutcomeMissed
+		return run, nil
+	}
 	if err != nil {
 		return run, err
 	}

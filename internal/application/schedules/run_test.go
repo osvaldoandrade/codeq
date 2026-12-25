@@ -149,11 +149,14 @@ func TestRunFailures(t *testing.T) {
 		t.Fatalf("an invalid name: %v", err)
 	}
 
-	// A create that fails is the failure of the request, and leaves no entry.
-	svc, store, tasks = newRunService(t, schedule.Spec{Cron: "@hourly", Command: "SYNC"})
-	tasks.err = down
-	if _, err := svc.Run(ctx, "tenant-a", "sync", anyCommand); !errors.Is(err, down) || store.sc.RecentRuns != nil {
-		t.Fatalf("a failed create: %v, history %+v", err, store.sc.RecentRuns)
+	// A create that fails is the failure of the request, and leaves no entry. So
+	// is one that a full queue refuses: only a slot is missed.
+	for _, failure := range []error{down, domain.ErrQueueFull.Withf("no room")} {
+		svc, store, tasks = newRunService(t, schedule.Spec{Cron: "@hourly", Command: "SYNC"})
+		tasks.err = failure
+		if _, err := svc.Run(ctx, "tenant-a", "sync", anyCommand); !errors.Is(err, failure) || store.sc.RecentRuns != nil {
+			t.Fatalf("a failed create: %v, history %+v", err, store.sc.RecentRuns)
+		}
 	}
 
 	// A history that cannot be written is not: the task exists, and an answer

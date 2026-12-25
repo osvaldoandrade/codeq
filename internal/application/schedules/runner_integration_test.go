@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
@@ -85,11 +86,14 @@ func TestRunnerOneTaskPerSlotWithRealStorage(t *testing.T) {
 }
 
 // openStorage opens the catalog and the task queue of one data directory.
-func openStorage(t *testing.T, dir string, now func() time.Time) (*pebblestore.DB, *pebblestore.ScheduleStore, *pebblestore.TaskRepository, services.SchedulerService) {
+func openStorage(t *testing.T, dir string, now func() time.Time, prepare ...func(*pebblestore.DB)) (*pebblestore.DB, *pebblestore.ScheduleStore, *pebblestore.TaskRepository, services.SchedulerService) {
 	t.Helper()
 	db, err := pebblestore.Open(pebblestore.Options{Path: dir})
 	if err != nil {
 		t.Fatalf("open: %v", err)
+	}
+	for _, step := range prepare {
+		step(db)
 	}
 	repo, err := pebblestore.OpenTaskRepository(db, time.UTC, "fixed", 1, 5)
 	if err != nil {
@@ -109,6 +113,50 @@ func putSchedule(t *testing.T, store *pebblestore.ScheduleStore, name string, sp
 		t.Fatalf("store %s: %v", name, err)
 	}
 	return stored
+}
+
+// TestRunnerGoesOnAfterAFullQueue: with the real queue at its quota a slot is
+// missed. A worker that makes room does not bring it back, and the next slot
+// fires.
+func TestRunnerGoesOnAfterAFullQueue(t *testing.T) {
+	ctx := context.Background()
+	db, store, _, scheduler := openStorage(t, t.TempDir(), time.Now, func(db *pebblestore.DB) {
+		db.CountWaitingIn(pebblestore.NewWaitingTasks(limits.Limits{MaxQueuedPerQueue: 1}))
+	})
+	t.Cleanup(func() { _ = db.Close() })
+	putSchedule(t, store, "sync", schedule.Spec{Cron: "* * * * *", Command: "SYNC"}, runnerStart)
+	clk := &clock{t: runnerStart}
+	r := NewRunner(store, scheduler, ParseCron, RunnerOptions{Now: clk.now})
+	tick := func(minute int) {
+		clk.t = runnerStart.Add(time.Duration(minute) * time.Minute)
+		r.tick(ctx)
+	}
+	claimed := func() bool {
+		_, ok, err := scheduler.ClaimTask(ctx, "worker", []domain.Command{"SYNC"}, 60, 0, "tenant-a")
+		if err != nil {
+			t.Fatalf("claim: %v", err)
+		}
+		return ok
+	}
+
+	tick(1)
+	tick(2)
+	tick(3)
+	if !claimed() {
+		t.Fatal("the first slot created no task")
+	}
+	tick(3)
+	if claimed() {
+		t.Fatal("a slot that was missed has a task")
+	}
+	tick(4)
+	if !claimed() {
+		t.Fatal("the slot after the missed ones created no task")
+	}
+	got, err := store.Get(ctx, "tenant-a", "sync")
+	if want := "10:04 fired, 10:03 missed, 10:02 missed, 10:01 fired"; err != nil || history(got) != want {
+		t.Fatalf("history %q, %v; want %q", history(got), err, want)
+	}
 }
 
 // TestJitterSpreadsTheTasksOfASlot: many schedules share a slot and a jitter of
