@@ -29,6 +29,9 @@ func (r *TaskRepository) moveDueDelayedForTenant(ctx context.Context, cmd domain
 	if r.db.waiting.of(cmd, tenantID).Delayed <= 0 {
 		return 0, nil
 	}
+	if r.crowded(refOf(cmd, tenantID)) {
+		return 0, nil // the claims take what is in line first
+	}
 	// Single-flight concurrent sweeps for the same (cmd, tenant). Two
 	// workers hitting this in parallel would otherwise read the same
 	// delayed range, each write a new KeyPending for every id with a
@@ -57,16 +60,28 @@ func (r *TaskRepository) moveDueDelayedForTenant(ctx context.Context, cmd domain
 	type entry struct {
 		delayedKey []byte
 		id         string
+		note       entryNote
 	}
 	batchEntries := make([]entry, 0, limit)
 	delayed := r.db.entriesOf(cmd, tenantID, domain.QueueStateDelayed)
+	ordered := false // asked only for a task with a concurrency key
 	for valid := it.First(); valid && len(batchEntries) < limit; valid = it.Next() {
 		if e, ok := delayed.find(it.Key()); ok {
-			batchEntries = append(batchEntries, entry{delayedKey: bytes.Clone(it.Key()), id: string(e.ID)})
+			due := entry{delayedKey: bytes.Clone(it.Key()), id: string(e.ID), note: readNote(it.Value())}
+			ordered = ordered || due.note.key != ""
+			batchEntries = append(batchEntries, due)
 		}
 	}
 	if len(batchEntries) == 0 {
 		return 0, nil
+	}
+
+	if ordered {
+		lim, err := r.db.limitsOf(ctx, cmd, tenantID)
+		if err != nil {
+			return 0, err
+		}
+		ordered = lim.keys.ordered
 	}
 
 	// The entries only say which tasks may be due. Under their stripes the
@@ -97,14 +112,11 @@ func (r *TaskRepository) moveDueDelayedForTenant(ctx context.Context, cmd domain
 	moved := 0
 	// We need to publish each moved entry on the channel *after* commit
 	// so consumers can't pick up an id whose pending key isn't durable yet.
-	type publish struct {
-		cmd      domain.Command
-		tenantID string
-		prio     int
-		seq      uint64
-		id       string
+	type moveOf struct {
+		readyTask
+		inOrder bool
 	}
-	published := make([]publish, 0, len(batchEntries))
+	published := make([]moveOf, 0, len(batchEntries))
 	movedIDs := make(map[string]struct{}, len(batchEntries))
 	// Expired rows retire together in one batch before the move commits.
 	var expired []*domain.Task
@@ -146,8 +158,10 @@ func (r *TaskRepository) moveDueDelayedForTenant(ctx context.Context, cmd domain
 			continue
 		}
 		movedIDs[e.id] = struct{}{}
-		prio := coretask.NormalizePriority(t.Priority)
-		seq := r.db.NextSeq()
+		inOrder, seq := ordered && e.note.seq != 0, e.note.seq
+		if !inOrder {
+			seq = r.db.NextSeq()
+		}
 		t.Status = domain.StatusPending
 		t.LastKnownLocation = domain.LocationPending
 		t.WorkerID = ""
@@ -157,18 +171,25 @@ func (r *TaskRepository) moveDueDelayedForTenant(ctx context.Context, cmd domain
 		if err := b.Delete(e.delayedKey, nil); err != nil {
 			return moved, err
 		}
-		if err := b.Set(KeyPending(cmd, t.TenantID, prio, seq, e.id), nil, nil); err != nil {
+		if err := setReady(b, &t, seq); err != nil {
 			return moved, err
 		}
 		if err := b.Set(KeyTask(e.id), updated, nil); err != nil {
 			return moved, err
 		}
-		published = append(published, publish{cmd: cmd, tenantID: t.TenantID, prio: prio, seq: seq, id: e.id})
+		published = append(published, moveOf{readyTask{task: &t, seq: seq}, inOrder})
 		moved++
 	}
-	// A row that did not retire keeps its delayed key for a later sweep.
-	if _, err := r.db.purgeAbsoluteRows(expired); err != nil {
+	retired, err := r.db.purgeAbsoluteRows(expired)
+	if err != nil {
 		return 0, err
+	}
+	// A row that did not retire keeps its delayed key for a later sweep.
+	kept := map[string]struct{}{}
+	for i, task := range expired {
+		if !retired[i] {
+			kept[task.ID] = struct{}{}
+		}
 	}
 	// A sweep that met only expired rows has nothing left to replicate.
 	if !b.Empty() {
@@ -177,7 +198,20 @@ func (r *TaskRepository) moveDueDelayedForTenant(ctx context.Context, cmd domain
 		}
 	}
 	for _, p := range published {
-		r.publishPending(p.cmd, p.tenantID, p.prio, p.seq, p.id)
+		if p.inOrder {
+			r.rejoin(p.task, p.seq)
+		} else {
+			r.publish(p.task, p.seq)
+		}
+	}
+	// The tasks that held their keys are in line now, so nobody passes them.
+	for _, e := range batchEntries {
+		if _, keep := kept[e.id]; e.note.held && !keep {
+			r.leases.endHold(e.id)
+		}
+	}
+	if moved > 0 {
+		r.db.NoteQueueActivity(cmd, tenantID)
 	}
 	return moved, nil
 }

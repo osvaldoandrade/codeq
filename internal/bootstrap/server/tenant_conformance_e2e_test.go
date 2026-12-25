@@ -48,6 +48,9 @@ const (
 	confClaimed = "conf-claimed"
 	confDead    = "conf-dead"
 	confDone    = "conf-done"
+	// confKeyed has two tasks with one concurrency key. The first is claimed, and
+	// the second waits for it.
+	confKeyed = "conf-keyed"
 	// confOld is the command of tenant A's task whose retention has ended.
 	confOld = "conf-old"
 	// confUnused is a command no tenant has tasks for: what tenant B is told
@@ -59,10 +62,11 @@ const (
 	confTopic    = "conf-topic"
 	confSchedule = "conf-schedule"
 	// Keys and the task ID tenant A chose. Tenant B uses the same ones.
-	confKey       = "conf-key"
-	confStreamKey = "conf-stream-key"
-	confDedupe    = "conf-dedupe"
-	confTaskID    = "conf-task-of-tenant-a"
+	confKey         = "conf-key"
+	confStreamKey   = "conf-stream-key"
+	confDedupe      = "conf-dedupe"
+	confTaskID      = "conf-task-of-tenant-a"
+	confConcurrency = "conf-concurrency"
 	// confSecret is in the payload of every task of tenant A.
 	confSecret = "kept-from-other-tenants"
 
@@ -73,6 +77,8 @@ const (
 	taskClaimed  = "claimed"
 	taskDead     = "dead-lettered"
 	taskDone     = "finished"
+	taskKeyed    = "claimed, with a concurrency key"
+	taskParked   = "waiting for its concurrency key"
 
 	keyDedupe  = "deduplicationKey"
 	keyTaskID  = "taskId"
@@ -87,10 +93,10 @@ const (
 )
 
 // confCommands are the commands tenant A has queued tasks for.
-var confCommands = []string{confReady, confDelayed, confClaimed, confDead, confDone}
+var confCommands = []string{confReady, confDelayed, confClaimed, confDead, confDone, confKeyed}
 
 // confListings are the queue listings that show tenant A's tasks.
-var confListings = map[string]string{confReady: "ready", confDelayed: "delayed", confClaimed: "inProgress", confDead: "dlq", confDone: "completed"}
+var confListings = map[string]string{confReady: "ready", confDelayed: "delayed", confClaimed: "inProgress", confDead: "dlq", confDone: "completed", confKeyed: "ready"}
 
 // isolationWorld is the server with tenant A's objects in it and the tokens
 // of tenant B, who tries every route against them. Tenant C owns nothing.
@@ -148,6 +154,13 @@ func newIsolationWorld(t *testing.T) *isolationWorld {
 	w.tasks[taskDone] = w.createA(map[string]any{keyCommand: confDone})
 	w.claimA(confDone, w.tasks[taskDone])
 	w.finishA(w.tasks[taskDone])
+	// With a concurrency key the idempotency key and the deduplication key from
+	// above name other tasks.
+	w.tasks[taskKeyed] = w.createA(map[string]any{keyCommand: confKeyed, keyConcurrencyKey: confConcurrency, keyIdempotency: confKey})
+	w.claimA(confKeyed, w.tasks[taskKeyed])
+	w.tasks[taskParked] = w.createA(map[string]any{keyCommand: confKeyed, keyConcurrencyKey: confConcurrency, keyDedupe: confDedupe})
+	parked := w.call(http.MethodPost, pathClaim, w.workerA, map[string]any{keyCommands: []string{confKeyed}})
+	w.expect(parked, http.StatusNoContent, "", "claim while the concurrency key is taken")
 
 	topic := w.call(http.MethodPut, pathAdmin+"/topics/"+confTopic, w.adminA, topicBody(20))
 	w.expect(topic, http.StatusCreated, "", "topic of tenant A")
@@ -160,7 +173,10 @@ func newIsolationWorld(t *testing.T) *isolationWorld {
 			t.Fatalf("tenant A cannot read its own %s: %s", name, view)
 		}
 	}
-	for replay, state := range map[string]string{replayOfKey: taskReady, replayOfStreamKey: taskStreamed, replayOfDedupe: taskDelayed} {
+	for replay, state := range map[string]string{
+		replayOfKey: taskReady, replayOfStreamKey: taskStreamed, replayOfDedupe: taskDelayed,
+		replayOfKeyedKey: taskKeyed, replayOfKeyedDedupe: taskParked,
+	} {
 		if !strings.Contains(w.baseline[replay], `"id":"`+w.tasks[state]+`"`) {
 			t.Fatalf("tenant A's %s: %s; want its %s task %s", replay, w.baseline[replay], state, w.tasks[state])
 		}
@@ -243,10 +259,12 @@ func (w *isolationWorld) finishA(id string) {
 
 // Names of what a snapshot holds besides the objects themselves.
 const (
-	keyNotifications  = "notifications to its subscription"
-	replayOfKey       = "create with its idempotency key"
-	replayOfStreamKey = "create with the idempotency key it used on the stream"
-	replayOfDedupe    = "create with its deduplication key"
+	keyNotifications    = "notifications to its subscription"
+	replayOfKey         = "create with its idempotency key"
+	replayOfStreamKey   = "create with the idempotency key it used on the stream"
+	replayOfDedupe      = "create with its deduplication key"
+	replayOfKeyedKey    = "create with its concurrency key and its idempotency key"
+	replayOfKeyedDedupe = "create with its concurrency key and its deduplication key"
 )
 
 // snapshot reads every object of tenant A as tenant A. It also repeats the
@@ -272,6 +290,8 @@ func (w *isolationWorld) snapshot() map[string]string {
 		replayOfKey:                   replay(map[string]any{keyCommand: confReady, keyIdempotency: confKey}),
 		replayOfStreamKey:             replay(map[string]any{keyCommand: confReady, keyIdempotency: confStreamKey}),
 		replayOfDedupe:                replay(map[string]any{keyCommand: confDelayed, keyDelay: 3600, keyDedupe: confDedupe}),
+		replayOfKeyedKey:              replay(map[string]any{keyCommand: confKeyed, keyConcurrencyKey: confConcurrency, keyIdempotency: confKey}),
+		replayOfKeyedDedupe:           replay(map[string]any{keyCommand: confKeyed, keyConcurrencyKey: confConcurrency, keyDedupe: confDedupe}),
 		keyNotifications:              strconv.FormatInt(w.hookA.hits.Load(), 10),
 	}
 	for state, id := range w.tasks {
@@ -610,9 +630,15 @@ func (w *isolationWorld) createCase() {
 	w.expect(withKey, http.StatusAccepted, "", "create with tenant A's idempotency key")
 	withDedupe := create(map[string]any{keyCommand: confDelayed, keyDelay: 3600, keyDedupe: confDedupe})
 	w.expect(withDedupe, http.StatusAccepted, "", "create with tenant A's deduplication key")
+	keyed := create(map[string]any{keyCommand: confKeyed, keyConcurrencyKey: confConcurrency, keyIdempotency: confKey})
+	w.expect(keyed, http.StatusAccepted, "", "create with tenant A's concurrency key and idempotency key")
+	keyedDedupe := create(map[string]any{keyCommand: confKeyed, keyConcurrencyKey: confConcurrency, keyDedupe: confDedupe})
+	w.expect(keyedDedupe, http.StatusAccepted, "", "create with tenant A's concurrency key and deduplication key")
 	w.forget(
 		w.expectOwn(withKey.body, w.tasks[taskReady], "create with tenant A's idempotency key"),
 		w.expectOwn(withDedupe.body, w.tasks[taskDelayed], "create with tenant A's deduplication key"),
+		w.expectOwn(keyed.body, w.tasks[taskKeyed], "create with tenant A's concurrency key and idempotency key"),
+		w.expectOwn(keyedDedupe.body, w.tasks[taskParked], "create with tenant A's concurrency key and deduplication key"),
 	)
 	// A task ID is one namespace for every tenant, the documented exception
 	// to rule 3 of ADR 0018: the answer is a 409 that carries no task.
@@ -632,10 +658,12 @@ func (w *isolationWorld) batchCreateCase() {
 		item(map[string]any{keyCommand: confReady, keyIdempotency: confKey}),
 		item(map[string]any{keyCommand: confDelayed, keyDelay: 3600, keyDedupe: confDedupe}),
 		item(map[string]any{keyCommand: confDead, keyTaskID: confTaskID}),
+		item(map[string]any{keyCommand: confKeyed, keyConcurrencyKey: confConcurrency, keyIdempotency: confKey}),
+		item(map[string]any{keyCommand: confKeyed, keyConcurrencyKey: confConcurrency, keyDedupe: confDedupe}),
 	}})
 	w.expect(r, http.StatusOK, "", "batch create")
 	results, _ := r.body[keyResults].([]any)
-	if len(results) != 3 {
+	if len(results) != 5 {
 		w.t.Fatalf("batch create: %s", r.raw)
 	}
 	at := func(i int) map[string]any { item, _ := results[i].(map[string]any); return item }
@@ -643,6 +671,8 @@ func (w *isolationWorld) batchCreateCase() {
 	w.forget(
 		w.expectOwn(task(0), w.tasks[taskReady], "batch item with tenant A's idempotency key"),
 		w.expectOwn(task(1), w.tasks[taskDelayed], "batch item with tenant A's deduplication key"),
+		w.expectOwn(task(3), w.tasks[taskKeyed], "batch item with tenant A's concurrency key and idempotency key"),
+		w.expectOwn(task(4), w.tasks[taskParked], "batch item with tenant A's concurrency key and deduplication key"),
 	)
 	if at(2)["error"] != codeTaskID || at(2)[keyTask] != nil {
 		w.t.Fatalf("batch item with tenant A's task ID: %v; want %s and no task", at(2), codeTaskID)
@@ -677,6 +707,13 @@ func (w *isolationWorld) claimCase() {
 	}
 	w.expect(w.call(http.MethodPost, pathTasks+"/"+own+"/abandon", w.workerB, nil), http.StatusOK, "", "abandon tenant B's task")
 	w.forget(own)
+
+	// Tenant A's concurrency key is at its limit. The same key of tenant B is not.
+	keyed := w.call(http.MethodPost, pathTasks, w.producerB, map[string]any{keyCommand: confKeyed, keyPayload: 1, keyConcurrencyKey: confConcurrency})
+	w.expect(keyed, http.StatusAccepted, "", "create with the concurrency key of tenant A")
+	got = w.call(http.MethodPost, pathClaim, w.workerB, map[string]any{keyCommands: []string{confKeyed}})
+	w.expect(got, http.StatusOK, "", "claim with the concurrency key that tenant A has used up")
+	w.releaseOwn(w.expectOwn(got.body, w.tasks[taskParked], "claim with the concurrency key of tenant A"))
 }
 
 func (w *isolationWorld) batchClaimCase() {

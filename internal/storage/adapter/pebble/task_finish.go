@@ -78,24 +78,18 @@ func (d *DB) stageFinish(b *pebbledb.Batch, t *domain.Task, status domain.TaskSt
 	return route, errors.Join(entries, d.stageAttemptEnd(b, t, ended, now))
 }
 
-// stageReady adds to b the move of t, which is in progress, to the tail of
-// the ready bucket of its priority.
-func (d *DB) stageReady(b *pebbledb.Batch, t *domain.Task, prio int, seq uint64, ended domain.Attempt, now time.Time) error {
+// stageReady adds to b the move of t, which is in progress, to the place seq
+// among the ready tasks of its priority.
+func (d *DB) stageReady(b *pebbledb.Batch, t *domain.Task, seq uint64, ended domain.Attempt, now time.Time) error {
 	t.Status, t.LastKnownLocation, t.Error = domain.StatusPending, domain.LocationPending, ""
-	return errors.Join(
-		b.Set(KeyPending(t.Command, t.TenantID, prio, seq, t.ID), nil, nil),
-		d.stageAttemptEnd(b, t, ended, now),
-	)
+	return errors.Join(setReady(b, t, seq), d.stageAttemptEnd(b, t, ended, now))
 }
 
 // stageDelayed adds to b the move of t, which is in progress, to the delayed
 // set until visibleAt.
-func (d *DB) stageDelayed(b *pebbledb.Batch, t *domain.Task, visibleAt time.Time, ended domain.Attempt, now time.Time) error {
+func (d *DB) stageDelayed(b *pebbledb.Batch, t *domain.Task, visibleAt time.Time, back comeback, ended domain.Attempt, now time.Time) error {
 	t.Status, t.LastKnownLocation, t.Error = domain.StatusPending, domain.LocationDelayed, ""
-	return errors.Join(
-		b.Set(KeyDelayed(t.Command, t.TenantID, unixSeconds(visibleAt), t.ID), nil, nil),
-		d.stageAttemptEnd(b, t, ended, now),
-	)
+	return errors.Join(setDelayed(b, t, visibleAt, back.seq, back.inOrder), d.stageAttemptEnd(b, t, ended, now))
 }
 
 // stageAttemptEnd adds to b the body of t without its worker and with ended in

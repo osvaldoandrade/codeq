@@ -452,6 +452,8 @@ func TestDeleteDelayedTaskWaitsForTheSweep(t *testing.T) {
 	}
 }
 
+var errRefused = errors.New("replication failed")
+
 // switchReplicator applies writes locally like a leader until fail is set.
 type switchReplicator struct {
 	db   *pebbledb.DB
@@ -462,7 +464,7 @@ func (s *switchReplicator) IsLeader() bool         { return true }
 func (s *switchReplicator) LeaderHTTPAddr() string { return "" }
 func (s *switchReplicator) Replicate(repr []byte) error {
 	if s.fail.Load() {
-		return errors.New("replication failed")
+		return errRefused
 	}
 	b := s.db.NewBatch()
 	defer b.Close()

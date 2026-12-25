@@ -26,14 +26,16 @@ func taskCmd(baseURL, producerToken, workerToken *string, admin *bool, ui *ui) *
 	}
 
 	var (
-		event          string
-		payload        string
-		priority       int
-		webhook        string
-		maxAttempts    int
-		idempotencyKey string
-		runAt          string
-		delaySeconds   int
+		event            string
+		payload          string
+		priority         int
+		webhook          string
+		maxAttempts      int
+		idempotencyKey   string
+		runAt            string
+		delaySeconds     int
+		concurrencyKey   string
+		concurrencyLimit int
 	)
 
 	create := &cobra.Command{
@@ -77,6 +79,12 @@ func taskCmd(baseURL, producerToken, workerToken *string, admin *bool, ui *ui) *
 			if delaySeconds > 0 {
 				body["delaySeconds"] = delaySeconds
 			}
+			if concurrencyKey != "" {
+				body["concurrencyKey"] = concurrencyKey
+			}
+			if concurrencyLimit != 0 {
+				body["concurrencyLimit"] = concurrencyLimit
+			}
 
 			spin := spinner.New(spinner.CharSets[14], 120*time.Millisecond)
 			spin.Suffix = " Enqueueing task..."
@@ -106,6 +114,8 @@ func taskCmd(baseURL, producerToken, workerToken *string, admin *bool, ui *ui) *
 	create.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "Idempotency key")
 	create.Flags().StringVar(&runAt, "run-at", "", "RFC3339 timestamp when the task becomes visible to workers")
 	create.Flags().IntVar(&delaySeconds, "delay-seconds", 0, "Delay in seconds before the task becomes visible to workers")
+	create.Flags().StringVar(&concurrencyKey, "concurrency-key", "", "Key of tasks of which only so many run at once, for example a customer")
+	create.Flags().IntVar(&concurrencyLimit, "concurrency-limit", 0, "How many tasks of the concurrency key run at once (1-10000, default: what the topic says, or 1)")
 
 	get := &cobra.Command{
 		Use:   "get <id>",

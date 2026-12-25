@@ -103,3 +103,10 @@ func TestTaskCarriesMetadataAndTrace(t *testing.T) {
 		t.Fatalf("task for the handler: %+v", got)
 	}
 }
+
+func TestTaskCarriesItsConcurrencyKey(t *testing.T) {
+	got := protoToTask(&workerpb.Task{ConcurrencyKey: "customer-7", ConcurrencyLimit: 2})
+	if got.ConcurrencyKey != "customer-7" || got.ConcurrencyLimit != 2 {
+		t.Fatalf("task for the handler: %+v", got)
+	}
+}

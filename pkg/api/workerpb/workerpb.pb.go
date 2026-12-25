@@ -69,9 +69,16 @@ type Task struct {
 	TraceState  string `protobuf:"bytes,19,opt,name=trace_state,json=traceState,proto3" json:"trace_state,omitempty"`
 	// dead_letter says which task this one was made of, when the server added it
 	// to a dead-letter topic. A task that somebody created has none.
-	DeadLetter    *DeadLetter `protobuf:"bytes,20,opt,name=dead_letter,json=deadLetter,proto3" json:"dead_letter,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	DeadLetter *DeadLetter `protobuf:"bytes,20,opt,name=dead_letter,json=deadLetter,proto3" json:"dead_letter,omitempty"`
+	// concurrency_key is what the task has in common with other tasks of the queue,
+	// of which only so many are in progress at once. It is empty when the producer
+	// named none.
+	ConcurrencyKey string `protobuf:"bytes,21,opt,name=concurrency_key,json=concurrencyKey,proto3" json:"concurrency_key,omitempty"`
+	// concurrency_limit is how many that are, when the producer said so and not the
+	// topic. 0 otherwise.
+	ConcurrencyLimit int32 `protobuf:"varint,22,opt,name=concurrency_limit,json=concurrencyLimit,proto3" json:"concurrency_limit,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *Task) Reset() {
@@ -242,6 +249,20 @@ func (x *Task) GetDeadLetter() *DeadLetter {
 		return x.DeadLetter
 	}
 	return nil
+}
+
+func (x *Task) GetConcurrencyKey() string {
+	if x != nil {
+		return x.ConcurrencyKey
+	}
+	return ""
+}
+
+func (x *Task) GetConcurrencyLimit() int32 {
+	if x != nil {
+		return x.ConcurrencyLimit
+	}
+	return 0
 }
 
 // DeadLetter is a task that failed in another queue of the tenant. It is still
@@ -1973,7 +1994,7 @@ var File_workerpb_proto protoreflect.FileDescriptor
 
 const file_workerpb_proto_rawDesc = "" +
 	"\n" +
-	"\x0eworkerpb.proto\x12\bworkerpb\x1a\x1fgoogle/protobuf/timestamp.proto\"\x98\x06\n" +
+	"\x0eworkerpb.proto\x12\bworkerpb\x1a\x1fgoogle/protobuf/timestamp.proto\"\xee\x06\n" +
 	"\x04Task\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\acommand\x18\x02 \x01(\tR\acommand\x12\x18\n" +
@@ -2001,7 +2022,9 @@ const file_workerpb_proto_rawDesc = "" +
 	"\vtrace_state\x18\x13 \x01(\tR\n" +
 	"traceState\x125\n" +
 	"\vdead_letter\x18\x14 \x01(\v2\x14.workerpb.DeadLetterR\n" +
-	"deadLetter\x1a;\n" +
+	"deadLetter\x12'\n" +
+	"\x0fconcurrency_key\x18\x15 \x01(\tR\x0econcurrencyKey\x12+\n" +
+	"\x11concurrency_limit\x18\x16 \x01(\x05R\x10concurrencyLimit\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xb7\x01\n" +

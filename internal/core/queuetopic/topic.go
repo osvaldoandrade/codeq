@@ -214,7 +214,7 @@ func validatePolicy(topicName string, policy Policy) error {
 	if err := validateLimits(policy); err != nil {
 		return err
 	}
-	return policy.validateDispatch()
+	return policy.validateDispatch(len(policy.PriorityTiers))
 }
 
 func validatePriorities(priorities []int, highest int) error {

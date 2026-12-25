@@ -304,6 +304,7 @@ func (s *Server) create(ctx context.Context, sess *streamSession, cmd domain.Com
 	}
 	ctx = domain.WithMaxDeferrals(ctx, int(req.MaxDeferrals))
 	ctx = domain.WithTaskMetadata(ctx, req.Metadata)
+	ctx = domain.WithConcurrency(ctx, req.ConcurrencyKey, int(req.ConcurrencyLimit))
 	// A stream has no headers per create: these fields are the trace of the
 	// request that asked for this one.
 	ctx = tracing.ContextWithRemoteParent(ctx, req.TraceParent, req.TraceState)
@@ -325,24 +326,16 @@ func (s *Server) create(ctx context.Context, sess *streamSession, cmd domain.Com
 	)
 }
 
-// handleCreateBatch fans out N CreateTasks in parallel goroutines so
-// the Pebble write loop and notifier still process them concurrently
-// (the Phase 1.1 commit coalescer merges the writes into fewer Pebble
-// commits). All N results are then bundled into one CreateAckBatch
-// so the wire-side ack is a single Send instead of N. Net effect on
-// the producer hot path: one Recv + one fan-out goroutine + one Send,
-// vs N Recv + N fan-out goroutines + N Sends.
+// handleCreateBatch creates the tasks of one message one after another and
+// answers all of them with one CreateAckBatch. Their order is part of the
+// protocol: an ordered queue delivers the tasks of a concurrency key in the order
+// of their creation (ADR 0021). It is also cheaper than a goroutine for each task.
+// Those showed up in the profile with a stack each, and all of them waited for the
+// commit coalescer of the storage, which writes one after another anyway.
 func (s *Server) handleCreateBatch(ctx context.Context, sess *streamSession, req *producerpb.CreateTaskBatch) {
 	if req == nil || len(req.Tasks) == 0 {
 		return
 	}
-	// Phase 6 / F3: process the batch serially. The previous fan-out
-	// (one goroutine per task) showed up under runtime.newstack in the
-	// profile: ~8 goroutine spawns per Recv, each one allocating its
-	// own stack and contending on the Pebble commit coalescer that
-	// already serializes commits. Doing the work inline lets a single
-	// goroutine accumulate all N CreateTask invocations and emit one
-	// CreateAckBatch — same wire shape, no fan-out overhead.
 	_ = sess.send(&producerpb.ServerEvent{Event: &producerpb.ServerEvent_CreateAckBatch{
 		CreateAckBatch: &producerpb.CreateAckBatch{Acks: s.processBatch(ctx, sess, req.Tasks)},
 	}})

@@ -71,11 +71,19 @@ message CreateTask {
   // values of at most 256 bytes. Keys that start with "codeq." are reserved for
   // the server.
   map<string, string> metadata = 16;
+  // concurrency_key is what the task has in common with other tasks of the tenant
+  // and the command, of which only so many may be in progress at once (ADR 0021):
+  // 1 to 128 characters, by the rule for task_id. idempotency_key and
+  // deduplication_key count within it.
+  string concurrency_key = 17;
+  // concurrency_limit is how many that are, from 1 to 10000. 0 means what the
+  // topic says, or 1. It needs a concurrency_key.
+  int32 concurrency_limit = 18;
 }
 
 // CreateTaskBatch is a producer pipelining N CreateTasks into a single
-// stream message. Server processes them with one fan-out goroutine
-// instead of one per CreateTask, and emits a single CreateAckBatch
+// stream message. Server creates them one after another, in their order, with
+// one goroutine instead of one per CreateTask, and emits a single CreateAckBatch
 // covering every seq. The Pebble commit coalescer (Phase 1.1) merges
 // the resulting writes into fewer commits; combined with the reduced
 // gRPC framing this is the Phase 6 / Q3 batch path for producers.

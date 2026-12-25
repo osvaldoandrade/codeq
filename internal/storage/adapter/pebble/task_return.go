@@ -132,7 +132,7 @@ func (r *TaskRepository) endLeaseBehind(id string, entry []byte, limits coretask
 		return coretask.Returned{}, r.dropEntry(entry)
 	}
 	if until, leased := storedLeaseEnd(t); leased && until > r.now().Unix() {
-		r.leases.Set(id, t.WorkerID, t.Command, t.TenantID, until)
+		r.leases.restore(t, until)
 		return coretask.Returned{}, nil
 	}
 	metrics.LeaseExpiredTotal.WithLabelValues(string(t.Command)).Inc()
@@ -192,20 +192,32 @@ func (r *TaskRepository) deadLetter(t *domain.Task, reason, detail string, ended
 // delay it is claimable as soon as this commit lands, which is what the
 // workers' protocol promises for a delay of 0. ended is the delivery that ends
 // with it.
+//
+// The task goes to the end of its queue. If the queue is ordered and the task has
+// a concurrency key, it goes back to its place in the line of the key.
 func (r *TaskRepository) requeue(t *domain.Task, delaySeconds int, ended domain.Attempt) (coretask.Returned, error) {
+	back, err := r.db.comebackOf(t)
+	if err != nil {
+		return coretask.Returned{}, err
+	}
 	b := r.db.Batch()
 	defer b.Close()
 	now := r.now()
 	var announce func()
-	var err error
 	if delaySeconds > 0 {
-		err = r.db.stageDelayed(b, t, now.Add(time.Duration(delaySeconds)*time.Second), ended, now)
-		announce = func() { r.NoteDelayed(t.Command, t.TenantID) }
+		err = r.db.stageDelayed(b, t, now.Add(time.Duration(delaySeconds)*time.Second), back, ended, now)
+		announce = func() {
+			r.db.endDelivery(t, back)
+			r.NoteDelayed(t.Command, t.TenantID)
+		}
 	} else {
 		delaySeconds = 0
-		prio, seq := coretask.NormalizePriority(t.Priority), r.db.NextSeq()
-		err = r.db.stageReady(b, t, prio, seq, ended, now)
-		announce = func() { r.publishPending(t.Command, t.TenantID, prio, seq, t.ID) }
+		seq := back.seq
+		if !back.inOrder {
+			seq = r.db.NextSeq()
+		}
+		err = r.db.stageReady(b, t, seq, ended, now)
+		announce = func() { r.publishReturned(t, seq, back.inOrder) }
 	}
 	if err != nil {
 		return coretask.Returned{}, err
@@ -213,7 +225,20 @@ func (r *TaskRepository) requeue(t *domain.Task, delaySeconds int, ended domain.
 	if err := r.db.CommitBatch(b); err != nil {
 		return coretask.Returned{}, err
 	}
-	r.leases.Delete(t.ID)
 	announce()
 	return coretask.Returned{Task: t, DelaySeconds: delaySeconds}, nil
+}
+
+// publishReturned drops the lease of t, which is ready again with the sequence
+// seq, and makes the task claimable. In an ordered line it takes its place before
+// its lease makes room for the next task of the key.
+func (r *TaskRepository) publishReturned(t *domain.Task, seq uint64, inOrder bool) {
+	if !inOrder {
+		r.leases.Delete(t.ID)
+		r.publish(t, seq)
+		return
+	}
+	r.rejoin(t, seq)
+	r.leases.Delete(t.ID)
+	r.db.NoteQueueActivity(t.Command, t.TenantID)
 }

@@ -1,9 +1,9 @@
 package pebble
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/bytedance/sonic"
 	pebbledb "github.com/cockroachdb/pebble"
@@ -11,12 +11,18 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
+// mappingOf returns the key of the deduplication mapping for the
+// DeduplicationKey of t, which is not empty.
+func mappingOf(t *domain.Task) []byte {
+	return KeyDedupeWithin(t.Command, t.TenantID, t.ConcurrencyKey, t.DeduplicationKey)
+}
+
 // waitingDuplicate returns the task that holds the deduplication mapping at
-// mappingKey if that task still waits (PENDING, ready or delayed) and belongs
-// to the same (tenant, command, key). Any other outcome returns nil and no
-// error: the mapping is free or stale (its task was claimed, finished or
+// mappingKey if that task still waits (PENDING, ready or delayed) and has the
+// names that make up the key of the mapping. Any other outcome returns nil and
+// no error: the mapping is free or stale (its task was claimed, finished or
 // reaped), and the caller overwrites it with the task it creates.
-func (r *TaskRepository) waitingDuplicate(mappingKey []byte, cmd domain.Command, tenantID, key string) (*domain.Task, error) {
+func (r *TaskRepository) waitingDuplicate(mappingKey []byte) (*domain.Task, error) {
 	id, err := r.db.Get(mappingKey)
 	if errors.Is(err, ErrNotFound) {
 		return nil, nil
@@ -35,8 +41,7 @@ func (r *TaskRepository) waitingDuplicate(mappingKey []byte, cmd domain.Command,
 	if err := sonic.Unmarshal(body, &t); err != nil {
 		return nil, fmt.Errorf("dedupe task decode: %w", err)
 	}
-	if t.Status != domain.StatusPending || t.TenantID != tenantID || t.DeduplicationKey != key ||
-		!strings.EqualFold(string(t.Command), string(cmd)) {
+	if t.Status != domain.StatusPending || !bytes.Equal(mappingOf(&t), mappingKey) {
 		return nil, nil
 	}
 	return &t, nil
@@ -56,7 +61,7 @@ func (r *TaskRepository) releaseDedupe(b *pebbledb.Batch, t *domain.Task) error 
 	if t.DeduplicationKey == "" {
 		return nil
 	}
-	key := KeyDedupe(t.Command, t.TenantID, t.DeduplicationKey)
+	key := mappingOf(t)
 	holder, err := r.db.Get(key)
 	if errors.Is(err, ErrNotFound) {
 		return nil

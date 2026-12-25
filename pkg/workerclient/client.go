@@ -562,6 +562,9 @@ func protoToTask(p *workerpb.Task) Task {
 		Metadata:     p.Metadata,
 		TraceParent:  p.TraceParent,
 		TraceState:   p.TraceState,
+
+		ConcurrencyKey:   p.ConcurrencyKey,
+		ConcurrencyLimit: int(p.ConcurrencyLimit),
 	}
 	if p.CreatedAt != nil {
 		result.CreatedAt = p.CreatedAt.AsTime()

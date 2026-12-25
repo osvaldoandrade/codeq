@@ -103,7 +103,15 @@ type Task struct {
 	CancelReason      string     `json:"cancelReason,omitempty"`
 	// DeduplicationKey collapses creates of the same (tenant, command, key)
 	// into this task while it waits to be claimed; see ADR 0004.
-	DeduplicationKey string    `json:"deduplicationKey,omitempty"`
+	DeduplicationKey string `json:"deduplicationKey,omitempty"`
+	// ConcurrencyKey names what the task shares a limit with: the tasks of its
+	// tenant and command with the same key. The task starts when fewer than
+	// ConcurrencyLimit of them are in progress. Without a limit of its own the
+	// maxInFlightPerKey of the topic applies, and without that the limit is 1.
+	// On a topic with ordered they run one at a time, in the order of their
+	// creation (ADR 0021).
+	ConcurrencyKey   string    `json:"concurrencyKey,omitempty"`
+	ConcurrencyLimit int       `json:"concurrencyLimit,omitempty"`
 	CreatedAt        time.Time `json:"createdAt"`
 	UpdatedAt        time.Time `json:"updatedAt"`
 	// FinishedAt is when the task ended. A task that has it is in the finished

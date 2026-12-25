@@ -8,6 +8,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/internal/core/task"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 func TestIdempotencyKeyForms(t *testing.T) {
@@ -28,6 +29,24 @@ func TestIdempotencyKeyForms(t *testing.T) {
 	}
 	if task.BindingIdempotencyKey("acme", "a", "k") == task.BindingIdempotencyKey("acme", "b", "k") {
 		t.Error("two topics of one tenant share a stored key")
+	}
+}
+
+func TestKeyedIdempotencyKey(t *testing.T) {
+	t.Parallel()
+	stored := task.TenantIdempotencyKey("acme", "order-42")
+	if got := task.KeyedIdempotencyKey("Render", "customer-1", stored); got != "\x00keyed\x00render\x00customer-1\x00acme\x00order-42" {
+		t.Errorf("keyed form = %q", got)
+	}
+	// A command names one queue in every spelling.
+	if task.KeyedIdempotencyKey("Render", "customer-1", stored) != task.KeyedIdempotencyKey("render", "customer-1", stored) {
+		t.Error("two spellings of a command have two stored keys")
+	}
+	if got := task.KeyedIdempotencyKey("render", "", stored); got != stored {
+		t.Errorf("without a concurrency key = %q, want %q", got, stored)
+	}
+	if got := task.KeyedIdempotencyKey("render", "customer-1", ""); got != "" {
+		t.Errorf("without an idempotency key = %q", got)
 	}
 }
 
@@ -58,6 +77,8 @@ func TestLegacyIdempotencyKey(t *testing.T) {
 		{"tenant that extends the stored one", "acme\x00k", "acme-eu", "", false},
 		{"binding form", "acme\x00invoices\x00order-42", "acme", "", false},
 		{"schedule form", schedule.SlotKey("acme.nightly", time.Unix(0, 0)), "acme", "", false},
+		{"keyed form", task.KeyedIdempotencyKey("render", "customer-1", "acme\x00order-42"), "acme", "", false},
+		{"tenant-less caller, keyed form", task.KeyedIdempotencyKey("render", "customer-1", "\x00order-42"), "", "", false},
 		{"legacy form", "order-42", "acme", "", false},
 		{"legacy key that starts like the tenant", "acme-order", "acme", "", false},
 		{"no client key after the separator", "acme\x00", "acme", "", false},
@@ -100,12 +121,21 @@ func TestIdempotencyKeyFormsNeverCollide(t *testing.T) {
 		}
 		seen[stored] = origin
 	}
+	keyed := func(stored, origin string, nuls int) {
+		t.Helper()
+		add(stored, origin, nuls)
+		for _, cmd := range []domain.Command{"k", "acme", "keyed", "render"} {
+			for _, concurrencyKey := range []string{"k", "acme", "keyed", "customer-1"} {
+				add(task.KeyedIdempotencyKey(cmd, concurrencyKey, stored), "keyed("+string(cmd)+","+concurrencyKey+","+origin+")", nuls+4)
+			}
+		}
+	}
 	for _, key := range keys {
 		add(key, "legacy("+key+")", 0)
 		for _, tenant := range labels {
-			add(task.TenantIdempotencyKey(tenant, key), "tenant("+tenant+","+key+")", 1)
+			keyed(task.TenantIdempotencyKey(tenant, key), "tenant("+tenant+","+key+")", 1)
 			for _, eventType := range labels {
-				add(task.BindingIdempotencyKey(tenant, eventType, key), "binding("+tenant+","+eventType+","+key+")", 2)
+				keyed(task.BindingIdempotencyKey(tenant, eventType, key), "binding("+tenant+","+eventType+","+key+")", 2)
 			}
 		}
 	}
@@ -118,7 +148,7 @@ func TestIdempotencyKeyFormsNeverCollide(t *testing.T) {
 }
 
 // FuzzIdempotencyKeyForms looks for two accepted inputs that share a stored
-// key, across the tenant, binding and legacy forms.
+// key, across the tenant, binding, keyed and legacy forms.
 func FuzzIdempotencyKeyForms(f *testing.F) {
 	f.Add("acme", "invoices", "order-42", "acme", "invoices", "order-42")
 	f.Add("a", "b-c", "d", "a-b", "c", "d")
@@ -151,6 +181,14 @@ func FuzzIdempotencyKeyForms(f *testing.F) {
 		}
 		if _, ok := task.LegacyIdempotencyKey(t2, tenant1); ok && tenant1 != tenant2 {
 			t.Fatalf("tenant form %q of %q read as a form of %q", t2, tenant2, tenant1)
+		}
+		// The labels serve as a command and as a concurrency key too.
+		k1, k2 := task.KeyedIdempotencyKey(domain.Command(event1), tenant2, t1), task.KeyedIdempotencyKey(domain.Command(event2), tenant1, t2)
+		if (k1 == k2) != (event1 == event2 && tenant1 == tenant2 && key1 == key2) {
+			t.Fatalf("keyed forms: %q vs %q", k1, k2)
+		}
+		if k1 == t2 || k1 == b2 || k1 == key2 || k1 == task.KeyedIdempotencyKey(domain.Command(event2), tenant1, b2) {
+			t.Fatalf("the keyed form %q is also another form of (%q,%q,%q)", k1, tenant2, event2, key2)
 		}
 	})
 }

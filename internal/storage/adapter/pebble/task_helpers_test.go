@@ -17,7 +17,7 @@ import (
 func (r *TaskRepository) popHint(ctx context.Context, cmd domain.Command, tenantID string, prio int) (pendingHint, bool) {
 	view := &queueView{lim: dispatchLimits{queue: refOf(cmd, tenantID)}}
 	h, ok := r.popHintWithinBudget(ctx, cmd, tenantID, prio, view, nil)
-	r.leases.inFlight.cancel(h.place)
+	r.giveBack(&h)
 	return h.pendingHint, ok
 }
 
@@ -61,5 +61,5 @@ func expireLeaseOf(t *testing.T, db *DB, id string) {
 	if err := db.Raw().Set(KeyTask(id), body, pebbledb.NoSync); err != nil {
 		t.Fatalf("write %s: %v", id, err)
 	}
-	db.Leases.Set(id, task.WorkerID, task.Command, task.TenantID, 1)
+	db.Leases.restore(task, 1)
 }

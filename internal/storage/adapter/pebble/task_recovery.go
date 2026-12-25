@@ -13,11 +13,14 @@ import (
 // never be claimed (the queue would stay empty until new producers pushed).
 // It calls count with every pending key and every delayed one.
 //
+// A delayed task of an ordered queue gets its hold on its concurrency key back,
+// and no new task may get the sequence it comes back with.
+//
 // A queue reaching hintCap is seeded with its oldest hintCap keys and marked
 // overflowed, as a publish refused at the cap marks it; claims refill it in
 // key order as it drains. Linear in the number of pending keys.
 func (r *TaskRepository) recoverQueues(count func(entry queuekey.Entry)) error {
-	err := r.db.eachEntry(domain.QueueStateReady, func(entry queuekey.Entry) {
+	err := r.db.eachEntry(domain.QueueStateReady, func(entry queuekey.Entry, value []byte) {
 		count(entry)
 		// Every committed seq raises the counter, the keys the cap refuses
 		// included: a new leader that enqueued nothing yet must number its
@@ -25,7 +28,12 @@ func (r *TaskRepository) recoverQueues(count func(entry queuekey.Entry)) error {
 		r.db.RaiseSeq(entry.Order)
 		// A refused hint keeps its pending key in Pebble and leaves the
 		// queue overflowed; a claim refills it once the queue drains.
-		r.sendHintLocked(domain.Command(entry.Command), string(entry.Tenant), entry.Priority, entry.Order, string(entry.ID))
+		b := bucketRef{cmd: domain.Command(entry.Command), tenantID: string(entry.Tenant), prio: entry.Priority}
+		if note := readNote(value); note.key != "" {
+			r.sendKeyedLocked(b, pendingHint{seq: entry.Order, id: string(entry.ID)}, hintKey{name: note.key, limit: note.limit})
+			return
+		}
+		r.sendHintLocked(b.cmd, b.tenantID, b.prio, entry.Order, string(entry.ID))
 	})
 	if err != nil {
 		return err
@@ -34,7 +42,14 @@ func (r *TaskRepository) recoverQueues(count func(entry queuekey.Entry)) error {
 		slog.Warn("codeq: pending tasks exceed the hint queue cap; claims refill the queues from storage in order",
 			"event", "codeq_hint_queue_overflow", "queues", n, "cap", r.hintCap)
 	}
-	return r.db.eachEntry(domain.QueueStateDelayed, count)
+	return r.db.eachEntry(domain.QueueStateDelayed, func(entry queuekey.Entry, value []byte) {
+		count(entry)
+		note := readNote(value)
+		r.db.RaiseSeq(note.seq)
+		if note.held {
+			r.leases.recoverHold(string(entry.ID), keyRef{queue: refOf(domain.Command(entry.Command), string(entry.Tenant)), name: note.key})
+		}
+	})
 }
 
 // encodeLease / parseLease / KeyLease retired in Phase 6 / M2 — lease

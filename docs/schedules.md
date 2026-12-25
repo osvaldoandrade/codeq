@@ -52,6 +52,9 @@ changes neither `cron`, `timezone` nor `paused` keeps `nextRunAt`.
 The [topic](../README.md#queue-topic-administration) of the command can say which
 priorities its tasks may have, and a `PUT` with another `priority` answers `422`.
 A schedule that is stored already goes on with its own when the topic changes.
+The tasks of a schedule have no
+[`concurrencyKey`](dispatch-limits.md#tasks-that-share-a-key). To run them one at a
+time, set [`overlap`](#overlap) to `skip`, or `maxConsumers` of the topic to 1.
 
 ## Missed slots
 

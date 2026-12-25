@@ -118,9 +118,19 @@ type CreateRequest struct {
 	// with that task's ID. Exclusive with IdempotencyKey (ADR 0004).
 	DeduplicationKey string
 	// TaskID is the ID the client chose for this task. Exclusive with
-	// IdempotencyKey and DeduplicationKey (ADR 0008).
+	// IdempotencyKey and DeduplicationKey (ADR 0008), and with ConcurrencyKey on
+	// a server with more than one shard.
 	TaskID    string
 	ExpiresAt time.Time
+	// ConcurrencyKey is what the task has in common with other tasks of the tenant
+	// and the command, of which only ConcurrencyLimit may be in progress at once
+	// (ADR 0021). IdempotencyKey and DeduplicationKey count within it. On a topic
+	// that is ordered the tasks of a key run one at a time in the order of their
+	// creation: that of a ProduceBatch, or that of Produce calls of which each
+	// waits for the one before.
+	ConcurrencyKey string
+	// ConcurrencyLimit is 1 to 10000. 0 means what the topic says, or 1.
+	ConcurrencyLimit int
 }
 
 // Session is one authenticated stream. Produce on it is safe to call
@@ -365,6 +375,8 @@ func (s *Session) Produce(ctx context.Context, req CreateRequest) (string, error
 			TaskId:           req.TaskID,
 			MaxDeferrals:     wireInt32(req.MaxDeferrals),
 			Metadata:         req.Metadata,
+			ConcurrencyKey:   req.ConcurrencyKey,
+			ConcurrencyLimit: wireInt32(req.ConcurrencyLimit),
 		},
 	}}
 	if !req.ExpiresAt.IsZero() {
@@ -393,10 +405,9 @@ func (s *Session) Produce(ctx context.Context, req CreateRequest) (string, error
 // TaskID set on success. Phase 6 / Q3 batch entry point.
 //
 // Compared to N concurrent Produce calls: one stream Send (vs N), one
-// goroutine fan-out on the server (vs N event handlers), one
-// CreateAckBatch on the wire (vs N CreateAcks). The server still
-// processes each task in parallel internally so per-task latency is
-// not serialized.
+// goroutine on the server (vs N event handlers), one CreateAckBatch on the
+// wire (vs N CreateAcks). The server creates the tasks one after another in
+// the order of reqs.
 func (s *Session) ProduceBatch(ctx context.Context, reqs []CreateRequest) ([]BatchResult, error) {
 	if len(reqs) == 0 {
 		return nil, nil
@@ -439,6 +450,8 @@ func (s *Session) ProduceBatch(ctx context.Context, reqs []CreateRequest) ([]Bat
 			TaskId:           req.TaskID,
 			MaxDeferrals:     wireInt32(req.MaxDeferrals),
 			Metadata:         req.Metadata,
+			ConcurrencyKey:   req.ConcurrencyKey,
+			ConcurrencyLimit: wireInt32(req.ConcurrencyLimit),
 		}
 		if !req.ExpiresAt.IsZero() {
 			pbTasks[i].ExpiresAt = timestamppb.New(req.ExpiresAt)

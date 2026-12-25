@@ -105,6 +105,18 @@ func KeyDedupe(cmd domain.Command, tenantID, key string) []byte {
 	return appendLengthPrefixed(k, key)
 }
 
+// KeyDedupeWithin is KeyDedupe for a task that may have a concurrency key. Within
+// one, a deduplication key counts among the tasks of that key only, because they
+// are all on one shard and it decides the create. The key is a fourth component,
+// so the mapping of a task that has one is never that of a task without.
+func KeyDedupeWithin(cmd domain.Command, tenantID, concurrencyKey, key string) []byte {
+	k := KeyDedupe(cmd, tenantID, key)
+	if concurrencyKey == "" {
+		return k
+	}
+	return appendLengthPrefixed(k, concurrencyKey)
+}
+
 func appendLengthPrefixed(dst []byte, s string) []byte {
 	dst = binary.AppendUvarint(dst, uint64(len(s)))
 	return append(dst, s...)

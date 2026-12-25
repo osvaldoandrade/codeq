@@ -12,7 +12,7 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-func setupSchedulerTest(t *testing.T) (context.Context, SchedulerService) {
+func setupSchedulerTest(t *testing.T, opts ...SchedulerOption) (context.Context, SchedulerService) {
 	t.Helper()
 	repo := openPebbleStores(t).tasks
 
@@ -21,7 +21,7 @@ func setupSchedulerTest(t *testing.T) (context.Context, SchedulerService) {
 	notifier := NewNotifierService(mockSubRepo, nil, "test-secret", 5, nil, ratelimit.Bucket{}, nil)
 
 	now := func() time.Time { return time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC) }
-	svc := NewSchedulerService(repo, notifier, nil, time.UTC, now, 60, 50, 5, "exp_full_jitter", 5, 900)
+	svc := NewSchedulerService(repo, notifier, nil, time.UTC, now, 60, 50, 5, "exp_full_jitter", 5, 900, opts...)
 
 	return context.Background(), svc
 }

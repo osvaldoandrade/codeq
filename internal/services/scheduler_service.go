@@ -150,6 +150,15 @@ func WithMaxDeferralsDefault(maxDeferrals int) SchedulerOption {
 	return func(s *schedulerService) { s.maxDeferralsDefault = maxDeferrals }
 }
 
+// WithConcurrencyKeys lets a create give its task a concurrency key while
+// available returns nil. Otherwise such a create fails with what it returns. A
+// release before v0.7.0 does not know the keys, and one of them that leads would
+// hand out more tasks of a key than its limit allows. available is asked for every
+// create with a key. Without this option every such create is accepted.
+func WithConcurrencyKeys(available func() error) SchedulerOption {
+	return func(s *schedulerService) { s.concurrencyKeys = available }
+}
+
 type schedulerService struct {
 	repo                repository.TaskRepository
 	notifier            NotifierService
@@ -165,6 +174,9 @@ type schedulerService struct {
 	backoffMaxSeconds   int
 	// cancellation says why tasks cannot be cancelled now; nil means never.
 	cancellation func() error
+	// concurrencyKeys says why no task can get a concurrency key now; nil means
+	// that every task can.
+	concurrencyKeys func() error
 	// cancelNotice is told of cancel requests; nil when nobody listens.
 	cancelNotice func(task *domain.Task)
 }
@@ -276,11 +288,21 @@ func validateTaskID(idempotencyKey, deduplicationKey, taskID string) error {
 }
 
 // validateRequested checks what a create carries in its context.
-func validateRequested(ctx context.Context) error {
+func (s *schedulerService) validateRequested(ctx context.Context) error {
 	if domain.RequestedMaxDeferrals(ctx) < 0 {
 		return errMaxDeferrals
 	}
-	return domain.ValidateMetadata(domain.RequestedTaskMetadata(ctx))
+	if err := domain.ValidateMetadata(domain.RequestedTaskMetadata(ctx)); err != nil {
+		return err
+	}
+	key, limit := domain.RequestedConcurrency(ctx)
+	if err := domain.ValidateConcurrency(key, limit); err != nil {
+		return err
+	}
+	if key == "" || s.concurrencyKeys == nil {
+		return nil
+	}
+	return s.concurrencyKeys()
 }
 
 // keepTrace returns ctx with the trace context the new task keeps. It is the
@@ -343,7 +365,7 @@ func (s *schedulerService) CreateTask(ctx context.Context, cmd domain.Command, p
 	if err != nil {
 		return nil, refused(span, err)
 	}
-	if err := validateRequested(ctx); err != nil {
+	if err := s.validateRequested(ctx); err != nil {
 		return nil, refused(span, err)
 	}
 	if maxAttempts <= 0 {

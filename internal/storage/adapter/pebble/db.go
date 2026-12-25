@@ -420,7 +420,7 @@ func (d *DB) RaiseSeq(floor uint64) {
 // checkpoint, but the workloads we care about fit comfortably.
 func (d *DB) recoverSeq() error {
 	var maxSeq uint64
-	err := d.eachEntry(domain.QueueStateReady, func(entry queuekey.Entry) { maxSeq = max(maxSeq, entry.Order) })
+	err := d.eachEntry(domain.QueueStateReady, func(entry queuekey.Entry, _ []byte) { maxSeq = max(maxSeq, entry.Order) })
 	d.seq.Store(maxSeq)
 	return err
 }

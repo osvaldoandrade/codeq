@@ -41,16 +41,20 @@ type leaseEntry struct {
 // the load-then-CAS-replace pattern, and reaper iteration cost is
 // the hot path we're trying to win back from Pebble.
 //
-// Every entry is also a place in inFlight, so every way in and out of the table
-// keeps the counts right. The caps hold what this node dispatches, so the
-// table of a shard that it does not lead does not count: its entries are those
-// of an earlier leadership, or of the store as it was opened.
+// Every entry is also a place in inFlight, and room in the concurrency key of its
+// task, so every way in and out of the table keeps the counts right. The limits
+// hold what this node dispatches, so the table of a shard that it does not lead
+// does not count: its entries are those of an earlier leadership, or of the store
+// as it was opened.
 type leaseTable struct {
 	inFlight *InFlight // set before the first use of the table
 
 	mu     sync.RWMutex
 	m      map[string]leaseEntry
 	counts bool
+	// keys is the room that the tasks take in their concurrency keys. It
+	// follows the leases as the places do.
+	keys keyRooms
 	// ended holds the tasks whose lease ended while recoverLeases runs, and is
 	// nil otherwise (recover).
 	ended map[string]struct{}
@@ -64,18 +68,33 @@ func newLeaseTable() *leaseTable {
 	}
 }
 
-// Set installs a lease that the store says exists, replacing any previous
-// entry. The caps have no say in it.
+// Set installs a lease of a task without a concurrency key, replacing any
+// previous entry. The caps have no say in it.
 func (t *leaseTable) Set(taskID, workerID string, cmd domain.Command, tenantID string, untilU int64) {
-	t.grant(taskID, leaseEntry{workerID: workerID, cmd: cmd, tenantID: tenantID, untilU: untilU})
+	t.grant(taskID, leaseEntry{workerID: workerID, cmd: cmd, tenantID: tenantID, untilU: untilU}, nil)
 }
 
 // grant installs the lease e, replacing any previous entry. A claim hands over
-// the place it took in e.place.
-func (t *leaseTable) grant(taskID string, e leaseEntry) {
+// the place it took in e.place, and the room it entered in the key of the task.
+func (t *leaseTable) grant(taskID string, e leaseEntry, room *keyLoad) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.putLocked(taskID, e)
+	t.occupyLocked(taskID, room)
+}
+
+// restore installs the lease that the store says the task has.
+func (t *leaseTable) restore(task *domain.Task, untilU int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.restoreLocked(task, untilU)
+}
+
+func (t *leaseTable) restoreLocked(task *domain.Task, untilU int64) {
+	t.putLocked(task.ID, leaseEntry{workerID: task.WorkerID, cmd: task.Command, tenantID: task.TenantID, untilU: untilU})
+	if t.counts {
+		t.occupyLocked(task.ID, t.enterAnywayLocked(keyOf(task)))
+	}
 }
 
 func (t *leaseTable) putLocked(taskID string, e leaseEntry) {
@@ -92,16 +111,37 @@ func (t *leaseTable) putLocked(taskID string, e leaseEntry) {
 	t.inFlight.giveUp(replaced)
 }
 
-// Delete drops the entry for taskID. Idempotent.
+// Delete drops the entry for taskID, and its room or its hold on its
+// concurrency key. Idempotent.
 func (t *leaseTable) Delete(taskID string) {
 	t.mu.Lock()
+	place := t.dropLocked(taskID)
+	t.endRoomLocked(taskID)
+	t.mu.Unlock()
+	t.inFlight.giveUp(place)
+}
+
+// drop is Delete for a task that is not in progress any more, says the store. If
+// it is delayed and holds its concurrency key it keeps the key.
+func (t *leaseTable) drop(taskID string) {
+	t.mu.Lock()
+	place := t.dropLocked(taskID)
+	if !t.keys.tasks[taskID].held {
+		t.endRoomLocked(taskID)
+	}
+	t.mu.Unlock()
+	t.inFlight.giveUp(place)
+}
+
+// dropLocked removes the entry for taskID and returns its place, which the
+// caller gives up.
+func (t *leaseTable) dropLocked(taskID string) *queueLoad {
 	place := t.m[taskID].place
 	delete(t.m, taskID)
 	if t.ended != nil {
 		t.ended[taskID] = struct{}{}
 	}
-	t.mu.Unlock()
-	t.inFlight.giveUp(place)
+	return place
 }
 
 // Get returns the entry and whether it exists. Reaper uses this to
@@ -185,8 +225,10 @@ func (t *leaseTable) counting() bool {
 	return t.counts
 }
 
-// uncountLocked gives up the places of every entry. Caller holds mu.
+// uncountLocked gives up the places and the room of every entry. Caller holds
+// mu.
 func (t *leaseTable) uncountLocked() {
+	t.forgetRoomsLocked()
 	for id, e := range t.m {
 		if e.place != nil {
 			t.inFlight.giveUp(e.place)
@@ -196,8 +238,8 @@ func (t *leaseTable) uncountLocked() {
 	}
 }
 
-// recovering starts a scan of the store for leases, and the returned function
-// ends it.
+// recovering starts a scan of the store for leases or holds, and the returned
+// function ends it.
 func (t *leaseTable) recovering() func() {
 	t.mu.Lock()
 	t.ended = make(map[string]struct{})
@@ -213,11 +255,11 @@ func (t *leaseTable) recovering() func() {
 // that passed the leader gate commits next to it. If the lease has ended since
 // the scan read the task, its entry would come back here after Delete took it,
 // and hold a place until the lease would have run out.
-func (t *leaseTable) recover(taskID string, e leaseEntry) {
+func (t *leaseTable) recover(task *domain.Task, untilU int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if _, over := t.ended[taskID]; !over {
-		t.putLocked(taskID, e)
+	if _, over := t.ended[task.ID]; !over {
+		t.restoreLocked(task, untilU)
 	}
 }
 
@@ -247,7 +289,8 @@ func (r *TaskRepository) recoverLeases() error {
 		r.leases = r.db.Leases
 	}
 	defer r.leases.recovering()()
-	return r.db.eachEntry(domain.QueueStateInProgress, func(entry queuekey.Entry) {
+	return r.db.eachEntry(domain.QueueStateInProgress, func(entry queuekey.Entry, value []byte) {
+		r.db.RaiseSeq(readNote(value).seq) // the task can come back with it
 		id := string(entry.ID)
 		taskJSON, err := r.db.Get(KeyTask(id))
 		if err != nil {
@@ -258,7 +301,7 @@ func (r *TaskRepository) recoverLeases() error {
 			return
 		}
 		if until, leased := storedLeaseEnd(&t); leased {
-			r.leases.recover(id, leaseEntry{workerID: t.WorkerID, cmd: t.Command, tenantID: t.TenantID, untilU: until})
+			r.leases.recover(&t, until)
 		}
 	})
 }

@@ -99,18 +99,9 @@ var bothClaims = map[string]func(*countFixture, *testing.T, domain.Command) *dom
 	"batch claim": (*countFixture).claimMany,
 }
 
-// With a cap of three, the fourth claim finds nothing until one of the three
-// tasks is settled, in whichever way, and is woken by it.
-func TestCapHoldsUntilALeaseEnds(t *testing.T) {
-	t.Parallel()
-	expired := func(end change) change {
-		return change{end.name, func(f *changeFixture, task changed) error {
-			f.runs++ // the time of the fixture moves on for good
-			f.skew += 2 * time.Minute
-			return end.run(f, task)
-		}}
-	}
-	takeBack := change{"a claim that is taken back", func(f *changeFixture, task changed) error {
+// More ways in which a delivery ends.
+var (
+	takeBackIt = change{"a claim that is taken back", func(f *changeFixture, task changed) error {
 		held, err := f.repo.Get(context.Background(), task.id)
 		if err != nil {
 			return err
@@ -118,10 +109,25 @@ func TestCapHoldsUntilALeaseEnds(t *testing.T) {
 		_, err = f.repo.Release(context.Background(), held, coretask.Limits{MaxAttempts: 3})
 		return err
 	}}
-	last := change{"the last nack", func(f *changeFixture, task changed) error {
+	lastNackIt = change{"the last nack", func(f *changeFixture, task changed) error {
 		_, err := f.repo.Nack(context.Background(), task.id, countWorker, countTenant, coretask.Nack{NotRetryable: true}, coretask.Limits{MaxAttempts: 3})
 		return err
 	}}
+)
+
+// expired is end after the lease of the task has run out.
+func expired(end change) change {
+	return change{end.name, func(f *changeFixture, task changed) error {
+		f.runs++ // the time of the fixture moves on for good
+		f.skew += 2 * time.Minute
+		return end.run(f, task)
+	}}
+}
+
+// With a cap of three, the fourth claim finds nothing until one of the three
+// tasks is settled, in whichever way, and is woken by it.
+func TestCapHoldsUntilALeaseEnds(t *testing.T) {
+	t.Parallel()
 	// Somebody has asked to cancel the task before its delivery ends. The request
 	// alone makes no room, because the worker still has the task.
 	cancelled := func(end change) change {
@@ -136,8 +142,8 @@ func TestCapHoldsUntilALeaseEnds(t *testing.T) {
 		}}
 	}
 	for _, end := range []change{
-		completeIt, failIt, batchIt, nackIt, nackLater, last, deferIt, takeBack, expired(sweepIt), expired(repairIt),
-		cancelled(stopIt), cancelled(nackIt), cancelled(deferIt), cancelled(takeBack), cancelled(expired(sweepIt)), cancelled(expired(repairIt)),
+		completeIt, failIt, batchIt, nackIt, nackLater, lastNackIt, deferIt, takeBackIt, expired(sweepIt), expired(repairIt),
+		cancelled(stopIt), cancelled(nackIt), cancelled(deferIt), cancelled(takeBackIt), cancelled(expired(sweepIt)), cancelled(expired(repairIt)),
 	} {
 		for name, claim := range bothClaims {
 			t.Run(end.name+", "+name, func(t *testing.T) {
@@ -551,33 +557,44 @@ func TestCapsApplyOnceTheyAreSwitchedOn(t *testing.T) {
 }
 
 // A result commits next to a rebuild, which had read the task before. Its lease
-// must not come back: it would hold a place until it would have run out.
+// must not come back: it would hold a place, and room in its concurrency key,
+// until it would have run out.
 func TestLeaseThatEndsDuringARebuildStaysAway(t *testing.T) {
 	t.Parallel()
 	table := newLeaseTable()
-	lease := leaseEntry{workerID: "w", cmd: waitCmd, tenantID: waitTenant, untilU: 1}
-	count := func() int { return table.inFlight.usage(refOf(waitCmd, waitTenant)).places }
+	key := keyRef{queue: refOf(waitCmd, waitTenant), name: "k"}
+	lease := func(id string) *domain.Task {
+		return &domain.Task{ID: id, Command: waitCmd, TenantID: waitTenant, WorkerID: "w", ConcurrencyKey: key.name}
+	}
+	expect := func(want int, why string) {
+		t.Helper()
+		places, room := table.inFlight.usage(key.queue).places, 0
+		if load := table.keys.loads[key]; load != nil {
+			room = load.running
+		}
+		if table.Len() != want || places != want || room != want {
+			t.Fatalf("%d leases with %d places and room for %d in their key, want %d of each: %s", table.Len(), places, room, want, why)
+		}
+	}
 
 	over := table.recovering()
-	table.recover("stays", lease)
+	table.recover(lease("stays"), 1)
 	table.Delete("ends") // the scan has read it and not yet recovered it
-	table.recover("ends", lease)
+	table.recover(lease("ends"), 1)
 	table.Delete("again")
-	table.grant("again", lease) // claimed once more by a claim under way
-	table.recover("again", lease)
+	table.restore(lease("again"), 1) // claimed once more by a claim under way
+	table.recover(lease("again"), 1)
 	over()
-	if _, held := table.Get("ends"); held || table.Len() != 2 || count() != 2 {
-		t.Fatalf("%d leases and %d places, want the 2 that did not end", table.Len(), count())
+	if _, held := table.Get("ends"); held {
+		t.Fatal("the lease that ended is back")
 	}
+	expect(2, "two did not end")
 	table.Delete("stays")
-	table.recover("stays", lease)
-	if count() != 2 {
-		t.Fatal("what ended before a scan began must not hide what the scan finds")
-	}
+	expect(1, "one more ended")
+	table.recover(lease("stays"), 1)
+	expect(2, "what ended before a scan began must not hide what the scan finds")
 	table.Clear()
-	if count() != 0 || table.Len() != 0 {
-		t.Fatalf("%d leases and %d places after the table was cleared", table.Len(), count())
-	}
+	expect(0, "the table was cleared")
 }
 
 // The metric follows the places, over every tenant of a command and through the

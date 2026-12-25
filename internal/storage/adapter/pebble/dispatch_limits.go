@@ -20,6 +20,8 @@ type dispatchLimits struct {
 	// rate is how many tasks of the queue are delivered per second, and burst
 	// how many at once after a quiet time.
 	rate, burst float64
+	// keys says how many tasks of one concurrency key may be in progress.
+	keys keyPolicy
 }
 
 // restrict reports whether any limit applies to the queue.
@@ -50,6 +52,7 @@ func (d *DB) limitsOf(ctx context.Context, cmd domain.Command, tenantID string) 
 	lim.maxInFlight = policy.MaxConsumers
 	lim.tenantMaxInFlight = d.Leases.inFlight.tenantMax
 	lim.rate, lim.burst = policy.MaxDispatchPerSecond, policy.Burst()
+	lim.keys = keyPolicy{known: true, perKey: policy.MaxInFlightPerKey, ordered: policy.Ordered}
 	return lim, nil
 }
 
@@ -76,6 +79,10 @@ func dispatchStats(ctx context.Context, shards []*TaskRepository, cmd domain.Com
 	}
 	if lim.tenantMaxInFlight > 0 {
 		stats.TenantInFlight = &used.tenantPlaces
+	}
+	for _, shard := range shards[leads:] {
+		stats.Parked += shard.parkedIn(lim.queue)
+		stats.Held += shard.leases.heldIn(lim.queue)
 	}
 	return stats, nil
 }

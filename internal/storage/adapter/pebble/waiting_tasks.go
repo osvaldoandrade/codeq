@@ -208,9 +208,21 @@ type shardCount struct {
 
 	// commits is held for reading from before a commit that changes the queue
 	// index until the numbers have followed it, and for writing while the index
-	// is counted. So a scan meets such a commit as a whole or not at all. It is
-	// taken inside TaskRepository.dispatchMu, a stripe and DB.absoluteMu, and
-	// whoever holds it takes none of them.
+	// is counted. So a scan meets such a commit as a whole or not at all, also one
+	// that began before there were numbers. It is taken inside
+	// TaskRepository.dispatchMu, a stripe and DB.absoluteMu, and whoever holds it
+	// takes none of them.
+	//
+	// A scan can wait here for as long as Raft takes for a commit. It has
+	// dispatchMu then, and for a create the stripe of a create key, but no stripe
+	// of a task; the barrier is behind it. The commit needs nothing of that to end.
+	// Its goroutine waits for the apply loop of Raft, or for commitLoop, which
+	// write to Pebble without a method of DB, and before that at most for entries
+	// that other commits hold, and those have this lock already.
+	//
+	// Only commitCounted takes it for reading, and nothing between begin and end
+	// commits again. So no goroutine has it twice, which a waiting scan would turn
+	// into a deadlock.
 	commits sync.RWMutex
 	// counted says that the numbers of this shard are in tasks. Guarded by
 	// commits.
@@ -403,7 +415,7 @@ func lastOfEach(changes []entryChange) []entryChange {
 }
 
 // countedCommit is a commit on its way and what it does to the numbers. nil is
-// a commit that does nothing to them.
+// a commit that touches no entry of a waiting task.
 type countedCommit struct {
 	shard   *shardCount
 	changes []entryChange
@@ -432,8 +444,9 @@ func (s *shardCount) begin(b *pebbledb.Batch, known bool, p *place) (*countedCom
 	}
 	s.commits.RLock()
 	if !s.counted {
-		s.commits.RUnlock()
-		return nil, nil
+		// There are no numbers to change yet. The scan that makes them can begin
+		// before this commit is done, and has to wait for it all the same.
+		return &countedCommit{shard: s}, nil
 	}
 	c := &countedCommit{shard: s, changes: changes, place: p}
 	if known {

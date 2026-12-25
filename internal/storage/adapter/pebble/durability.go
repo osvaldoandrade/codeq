@@ -37,7 +37,7 @@ func (r *TaskRepository) confirmAbsoluteReplay(ctx context.Context, task *domain
 			return nil, err
 		}
 		if key != nil {
-			r.publishPending(current.Command, current.TenantID, priority, beUint64(key[len(lo):len(lo)+8]), current.ID)
+			r.republish(current, beUint64(key[len(lo):]))
 		}
 	}
 	return current, nil

@@ -19,12 +19,18 @@ type Store interface {
 type Option func(*Service)
 
 // WithDispatchLimits tells the service whether the cluster applies the dispatch
-// limits of a policy: applied returns nil when it does, and otherwise what it is
-// waiting for. Until then a policy with a field of queuetopic.Dispatch, which
-// releases before v0.7.0 do not know, is refused with that error. Without this
-// option the fields are always accepted.
+// rate of a policy: applied returns nil when it does, and otherwise what it is
+// waiting for. Until then a policy with such a rate, which releases before v0.7.0
+// do not know, is refused with that error. Without this option it is always
+// accepted.
 func WithDispatchLimits(applied func() error) Option {
 	return func(s *Service) { s.dispatchLimits = applied }
+}
+
+// WithConcurrencyKeys is WithDispatchLimits for what a policy says about the tasks
+// of one concurrency key.
+func WithConcurrencyKeys(applied func() error) Option {
+	return func(s *Service) { s.concurrencyKeys = applied }
 }
 
 // WithEnforcement tells the service whether the cluster enforces policies:
@@ -37,10 +43,11 @@ func WithEnforcement(enforced func() error) Option {
 
 // Service coordinates validation and persistence without transport concerns.
 type Service struct {
-	store          Store
-	now            func() time.Time
-	enforced       func() error
-	dispatchLimits func() error
+	store           Store
+	now             func() time.Time
+	enforced        func() error
+	dispatchLimits  func() error
+	concurrencyKeys func() error
 }
 
 // NewService builds a topic administration service.
@@ -49,7 +56,7 @@ func NewService(store Store, now func() time.Time, opts ...Option) *Service {
 		now = time.Now
 	}
 	available := func() error { return nil }
-	s := &Service{store: store, now: now, enforced: available, dispatchLimits: available}
+	s := &Service{store: store, now: now, enforced: available, dispatchLimits: available, concurrencyKeys: available}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -59,13 +66,27 @@ func NewService(store Store, now func() time.Time, opts ...Option) *Service {
 // Upsert creates or reconciles a topic policy idempotently.
 func (s *Service) Upsert(ctx context.Context, tenantID, topicName string, policy queuetopic.Policy) (queuetopic.Topic, bool, bool, error) {
 	desired, err := s.build(tenantID, topicName, policy)
-	if err == nil && desired.Policy.Dispatch != (queuetopic.Dispatch{}) {
-		err = s.dispatchLimits()
+	if err == nil {
+		err = s.applied(desired.Policy.Dispatch)
 	}
 	if err != nil {
 		return queuetopic.Topic{}, false, false, err
 	}
 	return s.store.Upsert(ctx, desired)
+}
+
+// applied returns nil when the cluster applies every field that d sets, and
+// otherwise what it is waiting for.
+func (s *Service) applied(d queuetopic.Dispatch) error {
+	if d.MaxDispatchPerSecond != 0 {
+		if err := s.dispatchLimits(); err != nil {
+			return err
+		}
+	}
+	if d.MaxInFlightPerKey != 0 || d.Ordered {
+		return s.concurrencyKeys()
+	}
+	return nil
 }
 
 func (s *Service) build(tenantID, topicName string, policy queuetopic.Policy) (queuetopic.Topic, error) {

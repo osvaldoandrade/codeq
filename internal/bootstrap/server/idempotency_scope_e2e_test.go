@@ -54,6 +54,7 @@ func TestIdempotencyScopeE2E(t *testing.T) {
 	t.Run("binding namespaces", func(t *testing.T) { s.t = t; s.idempotencyBindingNamespaces() })
 	t.Run("batch", func(t *testing.T) { s.t = t; s.idempotencyBatch() })
 	t.Run("producer stream", func(t *testing.T) { s.t = t; s.idempotencyProducerStream() })
+	t.Run("concurrency keys", func(t *testing.T) { s.t = t; s.idempotencyWithConcurrencyKeys() })
 }
 
 func (s *bindingSuite) idempotencyTenantScope() {
@@ -234,6 +235,32 @@ func (s *bindingSuite) idempotencyProducerStream() {
 	}
 	if ack := s.streamCreate(staticProducerTok, "a\x00b"); ack.Ok || ack.Code != "invalid_request" {
 		s.t.Fatalf("NUL key on stream: %v", ack)
+	}
+}
+
+// idempotencyWithConcurrencyKeys: an idempotency key counts within the concurrency
+// key of its create, and the two transports agree on it.
+func (s *bindingSuite) idempotencyWithConcurrencyKeys() {
+	const key = "keyed-order"
+	create := func(concurrencyKey string) string {
+		s.t.Helper()
+		r := s.call(http.MethodPost, pathTasks, staticProducerTok, map[string]any{keyCommand: bindingTopic, keyPayload: 1, keyIdempotency: key, keyConcurrencyKey: concurrencyKey})
+		s.expect(r, http.StatusAccepted, "", "create with the concurrency key "+concurrencyKey)
+		id, _ := r.body[keyID].(string)
+		return id
+	}
+	tasks := map[string]string{"": create(""), "a": create("a"), "b": create("b")}
+	if tasks[""] == tasks["a"] || tasks["a"] == tasks["b"] || tasks["b"] == tasks[""] {
+		s.t.Fatalf("one task for several concurrency keys: %v", tasks)
+	}
+	for concurrencyKey, want := range tasks {
+		if again := create(concurrencyKey); again != want {
+			s.t.Fatalf("replay with the concurrency key %q returned %s, want %s", concurrencyKey, again, want)
+		}
+		ack := s.streamCreateTask(staticProducerTok, &producerpb.CreateTask{Seq: 1, Command: bindingTopic, Payload: []byte(`1`), IdempotencyKey: key, ConcurrencyKey: concurrencyKey})
+		if !ack.Ok || ack.TaskId != want {
+			s.t.Fatalf("replay on the stream with the concurrency key %q: %v, want %s", concurrencyKey, ack, want)
+		}
 	}
 }
 

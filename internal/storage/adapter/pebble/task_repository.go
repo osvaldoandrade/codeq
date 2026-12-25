@@ -90,16 +90,23 @@ type TaskRepository struct {
 	// can have more than one: when a waiting task was deleted and its ID used
 	// again, the hint of the old task may still be there next to the new one.
 	queued map[pendingHint]struct{}
+	// hintKeys holds, by task, the concurrency keys of the hints in queues whose
+	// task has one. A claim puts such a hint in the line of its key
+	// (key_lines.go).
+	hintKeys map[string]keyedHint
+	// lines holds the lines of the concurrency keys, by the key of the queue
+	// they stand next to.
+	lines map[string]*lineQueue
 	// inflight holds the tasks a claim or an administrator has in hand. No
 	// other claim takes them.
 	inflight map[string]flight
 
 	// overflow lists the queues whose durable pending keys may hold tasks
 	// their hint queue does not: a hint was refused at hintCap (ADR 0015).
-	// While a queue is listed it accepts no new hint, so FIFO order stays
-	// the order of its pending keys; a claim that finds it empty refills it
-	// from Pebble (refillLocked), and it leaves the list once a refill
-	// reaches the end of its keys. Guarded by dispatchMu.
+	// While a queue is listed it accepts no hint from behind the refused one,
+	// so FIFO order stays the order of its pending keys; a claim that finds it
+	// empty refills it from Pebble (refillLocked), and it leaves the list once
+	// a refill reaches the end of its keys. Guarded by dispatchMu.
 	overflow map[string]overflowQueue
 	// hintCap is the per-queue hint cap: maxHintsPerQueue, lowered by tests.
 	hintCap int
@@ -116,6 +123,9 @@ type TaskRepository struct {
 	// the absolute-expiry clock at the instant a lease is stamped;
 	// production leaves it nil.
 	clock func() time.Time
+	// betweenScans, when set, runs between the two scans of a rebuild. Tests
+	// let tasks change there; production leaves it nil.
+	betweenScans func()
 }
 
 // hintQueue is the FIFO of pending hints of one (cmd, tenant, prio). It is
@@ -127,6 +137,8 @@ type TaskRepository struct {
 type hintQueue struct {
 	items []pendingHint
 	head  int
+	// latest is the highest sequence the queue has had since it was empty.
+	latest uint64
 }
 
 // hintQueueCompactAt is the consumed prefix length after which pop copies
@@ -134,9 +146,18 @@ type hintQueue struct {
 // history reachable.
 const hintQueueCompactAt = 1024
 
-func (q *hintQueue) len() int { return len(q.items) - q.head }
+// len is 0 for a queue that does not exist.
+func (q *hintQueue) len() int {
+	if q == nil {
+		return 0
+	}
+	return len(q.items) - q.head
+}
 
-func (q *hintQueue) push(h pendingHint) { q.items = append(q.items, h) }
+func (q *hintQueue) push(h pendingHint) {
+	q.items = append(q.items, h)
+	q.latest = max(q.latest, h.seq)
+}
 
 // pop removes the oldest hint. The consumed slot is cleared so its id string
 // is not kept reachable by the backing array.
@@ -177,17 +198,20 @@ type pendingHint struct {
 const maxHintsPerQueue = 100_000
 
 // overflowQueue names the (cmd, tenant, prio) of an overflowed hint queue so
-// a refill can scan its pending keys.
+// a refill can scan its pending keys. from is the first sequence it has to read:
+// every entry before that has got its hint.
 type overflowQueue struct {
-	cmd      domain.Command
-	tenantID string
-	prio     int
+	bucketRef
+	from uint64
 }
 
 // dispatchCounters are the sizes of the dispatch index, stored under
 // dispatchMu after every change and read without it.
 type dispatchCounters struct {
 	queues, hints, inflight, overflowed atomic.Int64
+	// parked are the hints in the lines of concurrency keys. The lines count
+	// them.
+	parked atomic.Int64
 }
 
 const (
@@ -253,6 +277,8 @@ func openTaskRepository(db *DB, tz *time.Location, backoffPolicy string, backoff
 		leases:             db.Leases,
 		queues:             make(map[string]*hintQueue),
 		queued:             make(map[pendingHint]struct{}),
+		hintKeys:           make(map[string]keyedHint),
+		lines:              make(map[string]*lineQueue),
 		inflight:           make(map[string]flight),
 		overflow:           make(map[string]overflowQueue),
 		hintCap:            hintCap,

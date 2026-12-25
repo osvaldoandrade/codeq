@@ -539,3 +539,55 @@ func TestProduce_MaxDeferrals(t *testing.T) {
 		}
 	}
 }
+
+// TestProduce_ConcurrencyKey: the key and the limit of a create reach its task, alone
+// and per item of a batch. A limit without a key is refused.
+func TestProduce_ConcurrencyKey(t *testing.T) {
+	f := newFixture(t)
+	defer f.stop()
+	c, err := producerclient.New(producerclient.Config{Addr: f.streamAddr, Token: "dev-token"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	sess, err := c.Connect(ctx)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer sess.Close()
+
+	request := func(key string, limit int) producerclient.CreateRequest {
+		return producerclient.CreateRequest{Command: "GENERATE_MASTER", Payload: []byte(`{}`), ConcurrencyKey: key, ConcurrencyLimit: limit}
+	}
+	single, err := sess.Produce(ctx, request("alone", 7))
+	if err != nil {
+		t.Fatalf("Produce: %v", err)
+	}
+	batch, err := sess.ProduceBatch(ctx, []producerclient.CreateRequest{request("customer-1", 2), request("customer-2", 0), request("", 3)})
+	if err != nil || len(batch) != 3 || batch[0].Err != nil || batch[1].Err != nil {
+		t.Fatalf("ProduceBatch = %+v, %v", batch, err)
+	}
+	if batch[2].Err == nil || !strings.Contains(batch[2].Err.Error(), "concurrencyLimit") {
+		t.Fatalf("a limit without a key: %v, want a refusal that names it", batch[2].Err)
+	}
+	type fields struct {
+		ConcurrencyKey   string `json:"concurrencyKey"`
+		ConcurrencyLimit int    `json:"concurrencyLimit"`
+	}
+	for id, want := range map[string]fields{single: {"alone", 7}, batch[0].TaskID: {"customer-1", 2}, batch[1].TaskID: {"customer-2", 0}} {
+		req, _ := http.NewRequest(http.MethodGet, f.httpURL+"/v1/codeq/tasks/"+id, nil)
+		req.Header.Set("Authorization", "Bearer dev-token")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET task: %v", err)
+		}
+		var got fields
+		err = json.NewDecoder(resp.Body).Decode(&got)
+		_ = resp.Body.Close()
+		if err != nil || got != want {
+			t.Fatalf("GET %s = %d, %+v (%v); want %+v", id, resp.StatusCode, got, err, want)
+		}
+	}
+}
