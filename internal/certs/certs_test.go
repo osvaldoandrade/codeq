@@ -89,10 +89,14 @@ func expectEvents(t *testing.T, n *node, want ...string) {
 
 // server and peer are the two ends of a Raft connection.
 func (n *node) server() *tls.Config {
-	return n.Server(&tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequireAndVerifyClientCert})
+	accept, _ := n.Nodes(tls.VersionTLS12)
+	return accept
 }
 
-func (n *node) peer() *tls.Config { return n.Peer(&tls.Config{MinVersion: tls.VersionTLS12}) }
+func (n *node) peer() *tls.Config {
+	_, dial := n.Nodes(tls.VersionTLS12)
+	return dial
+}
 
 // connect makes one connection and sends one byte over it, which a client
 // gets only when the server took its certificate. It returns the name on the
@@ -482,11 +486,19 @@ func TestWhoIsAPeer(t *testing.T) {
 	if _, err, _ := connect(t, n.server(), plain); err == nil || !strings.Contains(err.Error(), "unknown authority") {
 		t.Errorf("a client with a certificate of another CA: %v, want it refused", err)
 	}
-	// A certificate of the cluster that may not be a server is not one.
-	client := cluster.Issue(t, "client", pki.For(x509.ExtKeyUsageClientAuth)).TLS(t)
-	posing := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{client}}
-	if _, _, err := connect(t, posing, n.peer()); err == nil || !strings.Contains(err.Error(), "incompatible key usage") {
-		t.Errorf("connecting to a server with a client certificate: %v, want it refused", err)
+	// The CA of the cluster may sign certificates for others too, such as the
+	// clients of the API or another server. Those are good for one end only,
+	// and one of a node is good for both.
+	for end, usage := range map[string]x509.ExtKeyUsage{"client": x509.ExtKeyUsageClientAuth, "server": x509.ExtKeyUsageServerAuth} {
+		other := cluster.Issue(t, "other", pki.For(usage)).TLS(t)
+		plain.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &other, nil }
+		if _, err, _ := connect(t, n.server(), plain); err == nil || !strings.Contains(err.Error(), "incompatible key usage") {
+			t.Errorf("a client with a certificate for a %s only: %v, want it refused", end, err)
+		}
+		posing := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{other}}
+		if _, _, err := connect(t, posing, n.peer()); err == nil || !strings.Contains(err.Error(), "incompatible key usage") {
+			t.Errorf("connecting to a server with a certificate for a %s only: %v, want it refused", end, err)
+		}
 	}
 }
 

@@ -89,11 +89,9 @@ func (t *transportTLS) raftSecurity(block config.TLSRaftConfig, logger *slog.Log
 		return nil
 	}
 	permissive := block.Mode == config.RaftTLSPermissive
+	accept, dial := source.Nodes(block.MinVersionID())
 	return &raftpkg.Security{
-		// A session is never resumed, so every connection shows a certificate
-		// that is checked against the CA of the moment.
-		Accept:          source.Server(&tls.Config{MinVersion: block.MinVersionID(), ClientAuth: tls.RequireAndVerifyClientCert, SessionTicketsDisabled: true}),
-		Dial:            source.Peer(&tls.Config{MinVersion: block.MinVersionID()}),
+		Accept: accept, Dial: dial,
 		AcceptPlaintext: permissive,
 		DialPlaintext:   permissive && !block.DialTLS,
 		Logger:          logger,

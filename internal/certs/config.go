@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -27,24 +28,52 @@ func (s *Source) Server(base *tls.Config) *tls.Config {
 	return listener
 }
 
-// Peer returns the configuration to connect to a node of the same cluster: it
-// presents the certificate and takes any that chains to the CA.
-func (s *Source) Peer(base *tls.Config) *tls.Config {
-	peer := base.Clone()
-	peer.Time = s.now
-	peer.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
-		return s.current.Load().certificate, nil
+// Nodes returns both ends of a connection between the nodes of a cluster:
+// accept is for the listener and dial for the connections to the peers. Each
+// end presents the certificate, and takes any other one that a node could
+// have (verifyNode).
+func (s *Source) Nodes(minVersion uint16) (accept, dial *tls.Config) {
+	accept = s.Server(&tls.Config{
+		MinVersion: minVersion, ClientAuth: tls.RequireAndVerifyClientCert, VerifyConnection: s.verifyNode,
+		// A session is never resumed, so every connection shows a certificate
+		// that is checked against the CA of the moment.
+		SessionTicketsDisabled: true,
+	})
+	dial = &tls.Config{
+		MinVersion: minVersion, Time: s.now, VerifyConnection: s.verifyNode,
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			return s.current.Load().certificate, nil
+		},
 	}
 	// The CA says who belongs to the cluster, and there is no name to compare
 	// (ADR 0022). crypto/tls checks the chain only together with a name, so its
-	// own check is off and VerifyConnection makes the one that counts. It runs
-	// in every handshake, and an error ends the connection before anything is
-	// sent on it.
-	peer.InsecureSkipVerify = true
-	peer.VerifyConnection = func(state tls.ConnectionState) error {
-		return verify(state.PeerCertificates, s.current.Load().pool, x509.ExtKeyUsageServerAuth, s.now())
+	// own check is off and verifyNode makes the one that counts. It runs in
+	// every handshake, and an error ends the connection before anything is sent
+	// on it.
+	dial.InsecureSkipVerify = true
+	return accept, dial
+}
+
+// verifyNode checks the certificate of the other end: it chains to the CA, and
+// it is good for a server and for a client, as every node's own has to be.
+//
+// The second part matters when the CA also signs the certificates of the
+// clients of the API, as it does when one block of the configuration is for
+// all listeners. Whoever has one of those is not a node, and what it is good
+// for is all that tells the two apart.
+func (s *Source) verifyNode(state tls.ConnectionState) error {
+	pool, now := s.current.Load().pool, s.now()
+	for _, usage := range []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth} {
+		err := verify(state.PeerCertificates, pool, usage, now)
+		var invalid x509.CertificateInvalidError
+		if errors.As(err, &invalid) && invalid.Reason == x509.IncompatibleUsage {
+			return fmt.Errorf("the certificate of a node is good for a server and for a client, and this one is not: %w", err)
+		}
+		if err != nil {
+			return err
+		}
 	}
-	return peer
+	return nil
 }
 
 // Dialer opens the TLS connections of the clients inside the server that call

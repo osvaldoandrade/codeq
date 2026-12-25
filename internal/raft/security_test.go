@@ -63,11 +63,8 @@ func newSecurity(t *testing.T, ca *pki.CA, log io.Writer) *Security {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Security{
-		Accept: source.Server(&tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequireAndVerifyClientCert}),
-		Dial:   source.Peer(&tls.Config{MinVersion: tls.VersionTLS12}),
-		Logger: slog.New(slog.NewJSONHandler(log, nil)),
-	}
+	accept, dial := source.Nodes(tls.VersionTLS12)
+	return &Security{Accept: accept, Dial: dial, Logger: slog.New(slog.NewJSONHandler(log, nil))}
 }
 
 // openTestTransport opens the transport of one shard, on a listener that it
@@ -291,6 +288,10 @@ func TestWhoMaySpeakRaft(t *testing.T) {
 			unknown.VerifyConnection = nil
 			posing := foreign.Dial.Clone()
 			posing.VerifyConnection = nil // it would not notice that it is in the wrong cluster
+			// A client of the API whose certificate comes from the CA of the nodes.
+			apiClient := cluster.Issue(t, "client", pki.For(x509.ExtKeyUsageClientAuth)).TLS(t)
+			client := unknown.Clone()
+			client.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &apiClient, nil }
 			for name, tc := range map[string]struct {
 				caller *Security
 				reason string
@@ -298,6 +299,7 @@ func TestWhoMaySpeakRaft(t *testing.T) {
 				"without TLS":                         {nil, errPlaintextPeer.Error()},
 				"without a certificate":               {&Security{Dial: unknown}, "didn't provide a certificate"},
 				"with the certificate of another one": {&Security{Dial: posing}, "unknown authority"},
+				"with a certificate for clients":      {&Security{Dial: client}, "good for a server and for a client, and this one is not"},
 			} {
 				security.refusals.forget()
 				failed := connections(t, "accepted", "failed")
