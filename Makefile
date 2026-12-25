@@ -10,7 +10,14 @@ PKGS           := ./...
 COVER_PROFILE  := coverage.out
 COVER_HTML     := coverage.html
 BIN_DIR        := bin
-LDFLAGS        ?= -s -w
+# Build identity of both binaries (internal/buildinfo): the server reports it
+# on GET /version and the CLI in `codeq version`. `make build VERSION=1.2.3`
+# sets the version; without VERSION it comes from `git describe`. VERSION gets
+# no default of its own: `make changelog-release` has to be told one.
+BUILD_VERSION   = $(or $(VERSION),$(shell git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null | sed 's/^v//'))
+COMMIT         ?= $(shell git rev-parse HEAD 2>/dev/null)
+BUILT_AT       ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+LDFLAGS        ?= -s -w -X main.version=$(BUILD_VERSION) -X main.commit=$(COMMIT) -X main.builtAt=$(BUILT_AT)
 BUILD_TAGS     ?=
 # Performance scenarios (internal/bench and the raft bench/profile tests) are
 # behind this tag so a plain `go test ./...` never runs them.

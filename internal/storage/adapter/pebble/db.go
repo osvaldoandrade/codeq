@@ -573,18 +573,37 @@ func (d *DB) Iter(lower, upper []byte) (*pebbledb.Iterator, error) {
 	return d.db.NewIter(&pebbledb.IterOptions{LowerBound: lower, UpperBound: upper})
 }
 
-// Health is a cheap liveness probe; reads a non-existent key to exercise
-// the engine without touching real data.
-func (d *DB) Health(ctx context.Context) error {
+// ErrClosed is returned by Health for a store that was never opened or that
+// Close has started to close.
+var ErrClosed = errors.New("pebble: store is closed")
+
+// healthKey is a key the server never writes; reading it exercises the
+// engine without touching data.
+var healthKey = []byte("codeq/__health__")
+
+// Health reports whether the store is open and answers a read. The readiness
+// probe calls it while requests are served, so it is safe to call during and
+// after Close: a closed store is an error, never Pebble's "closed" panic.
+func (d *DB) Health(context.Context) error {
 	if d == nil || d.db == nil {
-		return errors.New("db not open")
+		return ErrClosed
 	}
-	_, _, err := d.db.Get([]byte("codeq/__health__"))
-	if err != nil && !errors.Is(err, pebbledb.ErrNotFound) {
+	var err error
+	if !d.runOpen(func() { err = d.readHealthKey() }) {
+		return ErrClosed
+	}
+	return err
+}
+
+func (d *DB) readHealthKey() error {
+	_, closer, err := d.db.Get(healthKey)
+	if errors.Is(err, pebbledb.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	_ = ctx
-	return nil
+	return closer.Close()
 }
 
 // ErrNotFound is the sentinel returned by Get/Has when a key is missing.

@@ -14,12 +14,18 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/bootstrap/server"
+	"github.com/osvaldoandrade/codeq/internal/buildinfo"
 	"github.com/osvaldoandrade/codeq/internal/memlimit"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/jwks"   // Register default JWKS auth provider
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/multi"  // Register bounded multi-provider auth
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static" // Register static token auth provider (dev/local)
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
+
+// Set by the linker:
+//
+//	-ldflags "-X main.version=... -X main.commit=... -X main.builtAt=..."
+var version, commit, builtAt string
 
 func getenv(key, def string) string {
 	if v := os.Getenv(key); v != "" {
@@ -29,6 +35,9 @@ func getenv(key, def string) string {
 }
 
 func main() {
+	buildinfo.Stamp(version, commit, builtAt)
+	fmt.Fprintln(os.Stderr, "[INFO] codeq-server", buildinfo.Get())
+
 	cfgPath := getenv("CODEQ_CONFIG_PATH", "")
 
 	cfg, err := config.LoadConfigOptional(cfgPath)

@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/osvaldoandrade/codeq/internal/buildinfo"
 )
 
 // Execute runs the command tree against os.Args and exits non-zero when a
@@ -36,7 +38,10 @@ func newRootCmd() (*cobra.Command, *ui) {
 		Use:   "codeq",
 		Short: "codeQ CLI",
 		Long:  "codeQ CLI for scheduling, workers, and queue operations.",
+		// A non-empty Version makes cobra add the --version flag.
+		Version: buildinfo.Get().String(),
 	}
+	root.SetVersionTemplate(versionTemplate)
 	root.SetHelpTemplate(helpTemplate(ui))
 	root.SilenceUsage = true
 
@@ -121,6 +126,7 @@ func newRootCmd() (*cobra.Command, *ui) {
 	root.AddCommand(queueCmd(&baseURL, &producerToken, &workerToken, &admin, ui))
 	root.AddCommand(installCmd(ui))
 	root.AddCommand(migrateCmd(ui))
+	root.AddCommand(versionCmd())
 
 	return root, ui
 }

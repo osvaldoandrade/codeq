@@ -3,8 +3,11 @@ codeQ has been installed.
 Service URL (ClusterIP):
   http://{{ include "codeq.fullname" . }}:{{ .Values.service.port }}
 
-Health check:
-  /healthz
+Health (no token needed):
+  /livez     the process serves HTTP
+  /readyz    the node can serve: storage answers and, in Raft mode, a leader is known
+  /healthz   the same answer as /readyz
+  /version   version, commit, build time and Go version
 
 API base:
   /v1/codeq
