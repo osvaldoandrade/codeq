@@ -108,8 +108,9 @@ func newBindingSuite(t *testing.T, fsync ...bool) *bindingSuite {
 
 // newBindingSuiteWith builds the suite after prepare has seen its
 // configuration. prepare may change a setting, or write to the data
-// directory the server is about to open.
-func newBindingSuiteWith(t *testing.T, prepare func(cfg *config.Config)) *bindingSuite {
+// directory the server is about to open. Each of adapt sees the application
+// before its routes are mapped, and may wrap one of its services.
+func newBindingSuiteWith(t *testing.T, prepare func(cfg *config.Config), adapt ...func(*Application)) *bindingSuite {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -135,6 +136,9 @@ func newBindingSuiteWith(t *testing.T, prepare func(cfg *config.Config)) *bindin
 		defer cancel()
 		_ = application.TracingShutdown(ctx)
 	})
+	for _, fn := range adapt {
+		fn(application)
+	}
 	SetupMappings(application)
 	s.engine = application.Engine
 	s.app = application

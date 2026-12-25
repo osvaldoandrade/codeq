@@ -63,6 +63,12 @@ type SchedulerService interface {
 	DeferTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (coretask.Returned, error)
 	// Abandon is DeferTask without a delay.
 	Abandon(ctx context.Context, taskID, workerID, tenantID string) (coretask.Returned, error)
+	// ReleaseClaims gives back tasks that did not reach the worker they were
+	// claimed for, as the claim returned them. Each delivery is undone and the
+	// task can be claimed at once. It is best effort and goes on when ctx has
+	// ended, which is usually why it is called: a task it cannot give back
+	// returns when its lease ends.
+	ReleaseClaims(ctx context.Context, claimed []*domain.Task)
 	GetTask(ctx context.Context, id string) (*domain.Task, error)
 	// AdminQueues counts the queue entries of one tenant.
 	AdminQueues(ctx context.Context, tenantID string) (map[string]any, error)
@@ -385,6 +391,30 @@ func (s *schedulerService) DeferTask(ctx context.Context, taskID, workerID, tena
 // Abandon gives a task workerID of tenantID holds back to the ready queue.
 func (s *schedulerService) Abandon(ctx context.Context, taskID, workerID, tenantID string) (coretask.Returned, error) {
 	return s.DeferTask(ctx, taskID, workerID, tenantID, 0, "abandoned")
+}
+
+// releaseTimeout bounds one ReleaseClaims. Nobody waits for it, but it keeps a
+// stream or a request open.
+const releaseTimeout = 5 * time.Second
+
+// ReleaseClaims gives back claims nobody received.
+func (s *schedulerService) ReleaseClaims(ctx context.Context, claimed []*domain.Task) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+	defer cancel()
+	for _, task := range claimed {
+		returned, err := s.repo.Release(ctx, task, s.deliveryLimits())
+		_, err = s.finishReturn(ctx, returned, err)
+		if err != nil && !deliveryEnded(err) {
+			slog.WarnContext(ctx, "codeq: a claim nobody received was not given back; the task returns when its lease ends",
+				"event", "codeq_claim_release_failed", "task", task.ID, "command", string(task.Command), "tenant", task.TenantID, "error", err)
+		}
+	}
+}
+
+// deliveryEnded reports an error of a lease-holder operation that says the
+// delivery is over: the task moved on, so there is nothing left to give back.
+func deliveryEnded(err error) bool {
+	return errors.Is(err, domain.ErrTaskNotFound) || errors.Is(err, domain.ErrTaskNotInProgress) || errors.Is(err, domain.ErrNotLeaseOwner)
 }
 
 // returnDelay is the delay applied to a task that is given back: what the

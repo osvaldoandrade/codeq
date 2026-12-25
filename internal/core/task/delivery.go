@@ -93,6 +93,17 @@ func UndoDelivery(t *domain.Task, limits Limits) bool {
 	return true
 }
 
+// SameDelivery reports whether stored, a task in progress, is still in the
+// delivery that claimed shows: the task as its claim returned it. The worker is
+// not enough to tell, because one worker ID can claim a task again after its
+// lease ran out. A later delivery has other counters or, after a requeue from
+// the dead-letter queue, at least a later lease. The counters cannot change
+// while the task is held; a heartbeat moves the lease, and then somebody has
+// received the task.
+func SameDelivery(stored, claimed *domain.Task) bool {
+	return stored.Attempts == claimed.Attempts && stored.Deferrals == claimed.Deferrals && stored.LeaseUntil == claimed.LeaseUntil
+}
+
 // firstPositive returns the first value above zero, or zero when there is
 // none.
 func firstPositive(values ...int) int {

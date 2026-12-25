@@ -42,6 +42,12 @@ type mockSchedulerService struct {
 		delaySeconds int
 		reason       string
 	}
+	// released holds the claims given back because nobody received them.
+	released []*domain.Task
+}
+
+func (m *mockSchedulerService) ReleaseClaims(_ context.Context, claimed []*domain.Task) {
+	m.released = append(m.released, claimed...)
 }
 
 func (m *mockSchedulerService) CreateTask(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, runAt time.Time, delaySeconds int, tenantID string) (*domain.Task, error) {

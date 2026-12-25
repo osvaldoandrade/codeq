@@ -17,9 +17,10 @@ import (
 )
 
 // This file holds the ways a delivery ends without a result: its worker gives
-// the task back, or its lease runs out. Each of them passes the leader gate,
-// reads the task, decides with the rules of internal/core/task (ADR 0016) and
-// commits one batch, in that order.
+// the task back, the server takes back a claim it could not deliver, or the
+// lease runs out. Each of them passes the leader gate, reads the task, decides
+// with the rules of internal/core/task (ADR 0016) and commits one batch, in
+// that order.
 
 // Nack gives back a task that workerID of tenantID holds and whose run
 // failed. The task waits for its next delivery. It is dead-lettered when this
@@ -50,6 +51,35 @@ func (r *TaskRepository) Defer(ctx context.Context, taskID, workerID, tenantID s
 	if err != nil {
 		return coretask.Returned{}, err
 	}
+	return r.deferHeld(t, delaySeconds, limits)
+}
+
+// Release is Defer, without a delay, for a claim that did not reach its
+// worker. claimed is the task as the claim returned it, and only that delivery
+// is undone: when it has ended meanwhile, the task may be in the hands of the
+// same worker ID again, and Release fails with domain.ErrNotLeaseOwner.
+//
+// It runs after the request it was claimed for, when nothing else keeps the
+// store open. A store that is closing refuses it with ErrClosed.
+func (r *TaskRepository) Release(ctx context.Context, claimed *domain.Task, limits coretask.Limits) (coretask.Returned, error) {
+	var returned coretask.Returned
+	err := ErrClosed
+	r.db.runOpen(func() {
+		var t *domain.Task
+		if t, err = r.heldTask(ctx, claimed.ID, claimed.WorkerID, claimed.TenantID); err != nil {
+			return
+		}
+		if !coretask.SameDelivery(t, claimed) {
+			err = domain.ErrNotLeaseOwner
+			return
+		}
+		returned, err = r.deferHeld(t, 0, limits)
+	})
+	return returned, err
+}
+
+// deferHeld gives back the task t, which is in progress and was not run.
+func (r *TaskRepository) deferHeld(t *domain.Task, delaySeconds int, limits coretask.Limits) (coretask.Returned, error) {
 	deferred := coretask.UndoDelivery(t, limits)
 	if !deferred && coretask.AttemptsSpent(t, limits) {
 		return r.deadLetter(t, coretask.ReasonMaxDeferrals, "")

@@ -33,6 +33,7 @@ func (b failingBackend) AwaitTask(_, _ context.Context, _ string, _ []domain.Com
 func (b failingBackend) AwaitManyTasks(_, _ context.Context, _ string, _ []domain.Command, _, _ int, _ string) ([]*domain.Task, error) {
 	return nil, b.err
 }
+func (b failingBackend) ReleaseClaims(context.Context, []*domain.Task)                {}
 func (b failingBackend) Heartbeat(context.Context, string, string, string, int) error { return b.err }
 func (b failingBackend) Abandon(context.Context, string, string, string) (coretask.Returned, error) {
 	return coretask.Returned{}, b.err

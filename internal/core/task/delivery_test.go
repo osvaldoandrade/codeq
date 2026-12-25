@@ -67,3 +67,25 @@ func TestReturnedDeferrals(t *testing.T) {
 		t.Errorf("%d deferrals, want 3", got)
 	}
 }
+
+func TestSameDelivery(t *testing.T) {
+	t.Parallel()
+	claimed := domain.Task{Attempts: 2, Deferrals: 1, LeaseUntil: "2026-01-01T00:01:00Z"}
+	for name, tt := range map[string]struct {
+		change func(*domain.Task)
+		want   bool
+	}{
+		"untouched":                {func(*domain.Task) {}, true},
+		"progress was reported":    {func(t *domain.Task) { t.Progress = []byte(`1`) }, true},
+		"claimed again":            {func(t *domain.Task) { t.Attempts++ }, false},
+		"deferred, claimed again":  {func(t *domain.Task) { t.Deferrals++ }, false},
+		"requeued, claimed again":  {func(t *domain.Task) { t.LeaseUntil = "2026-01-01T00:05:00Z" }, false},
+		"its holder sent a signal": {func(t *domain.Task) { t.LeaseUntil = "2026-01-01T00:02:00Z" }, false},
+	} {
+		stored := claimed
+		tt.change(&stored)
+		if got := SameDelivery(&stored, &claimed); got != tt.want {
+			t.Errorf("%s: SameDelivery = %v, want %v", name, got, tt.want)
+		}
+	}
+}

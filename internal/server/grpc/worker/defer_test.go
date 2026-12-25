@@ -55,11 +55,12 @@ func TestDeferAckSaysWhatBecameOfTheTask(t *testing.T) {
 }
 
 // scriptedStream replays events, then ends, and records what the server
-// sends.
+// sends. refuse, when set, is the error of every Send that carries tasks.
 type scriptedStream struct {
 	grpc.ServerStream
 	ctx    context.Context
 	events []*workerpb.WorkerEvent
+	refuse error
 	mu     sync.Mutex
 	sent   []*workerpb.ServerEvent
 }
@@ -76,6 +77,9 @@ func (f *scriptedStream) Recv() (*workerpb.WorkerEvent, error) {
 }
 
 func (f *scriptedStream) Send(ev *workerpb.ServerEvent) error {
+	if f.refuse != nil && (ev.GetTask() != nil || ev.GetTaskBatch() != nil) {
+		return f.refuse
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sent = append(f.sent, ev)

@@ -20,6 +20,7 @@ type taskCreator interface {
 
 type taskClaimer interface {
 	ClaimTask(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, waitSeconds int, tenantID string) (*domain.Task, bool, error)
+	ReleaseClaims(ctx context.Context, claimed []*domain.Task)
 }
 
 type taskReader interface {

@@ -223,3 +223,51 @@ func TestNackLeavesTheDelayToOneSide(t *testing.T) {
 		t.Fatalf("nack with backoff: %+v, %v; want the 2 seconds of the policy", returned, err)
 	}
 }
+
+// TestReleaseClaims: claims nobody received go back although the caller's
+// context is over, and one whose delivery ended meanwhile does not keep the
+// ones after it.
+func TestReleaseClaims(t *testing.T) {
+	ctx := context.Background()
+	f := newDeliveryFixture(t)
+	claimed := []*domain.Task{f.held(ctx, t, 1), f.held(ctx, t, 1), f.held(ctx, t, 1)}
+	if _, err := f.NackTask(ctx, claimed[0].ID, deliveryWorker, deliveryTenant, coretask.Nack{NotRetryable: true}); err != nil {
+		t.Fatalf("nack: %v", err)
+	}
+	if err := f.Heartbeat(ctx, claimed[1].ID, deliveryWorker, deliveryTenant, 600); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	f.ReleaseClaims(gone, claimed)
+
+	for i, want := range []domain.Task{
+		{Status: domain.StatusFailed, Attempts: 1},     // dead-lettered before the release
+		{Status: domain.StatusInProgress, Attempts: 1}, // its worker has it: it sent a heartbeat
+		{Status: domain.StatusPending, Deferrals: 1},
+	} {
+		got, err := f.GetTask(ctx, claimed[i].ID)
+		if err != nil || got.Status != want.Status || got.Attempts != want.Attempts || got.Deferrals != want.Deferrals {
+			t.Errorf("task %d after the release: %+v, %v; want %s with %d attempts and %d deferrals", i, got, err, want.Status, want.Attempts, want.Deferrals)
+		}
+	}
+	if again := f.claimNext(t); again.ID != claimed[2].ID || again.Attempts != 1 {
+		t.Fatalf("claim after the release: %+v; want task %s on its first attempt", again, claimed[2].ID)
+	}
+}
+
+// TestReleaseClaimsPastTheBoundSendsTheCallback: releases use up the deferrals
+// of a task as the defers of its workers do, and the producer hears of the end.
+func TestReleaseClaimsPastTheBoundSendsTheCallback(t *testing.T) {
+	ctx := context.Background()
+	f := newDeliveryFixture(t, WithMaxDeferralsDefault(1))
+	task := f.held(ctx, t, 1)
+	f.ReleaseClaims(ctx, []*domain.Task{task})
+	if got := f.callbacks.snapshot(); len(got) != 0 {
+		t.Fatalf("the first release sent %d callbacks", len(got))
+	}
+	f.ReleaseClaims(ctx, []*domain.Task{f.claimNext(t)})
+	if got := f.callbacks.snapshot(); len(got) != 1 || got[0].task.ID != task.ID || got[0].rec.Error != coretask.ReasonMaxDeferrals {
+		t.Fatalf("callbacks %+v; want one with MAX_DEFERRALS", got)
+	}
+}

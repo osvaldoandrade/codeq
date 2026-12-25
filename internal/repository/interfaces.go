@@ -52,6 +52,11 @@ type TaskRepository interface {
 	// and counts as a deferral; once the task has used up its deferrals, a
 	// Defer is a Nack.
 	Defer(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, limits coretask.Limits) (coretask.Returned, error)
+	// Release is Defer, without a delay, for a claim that did not reach its
+	// worker. claimed is the task as the claim returned it. When that delivery
+	// has ended meanwhile it changes nothing and fails like the lease-holder
+	// operations.
+	Release(ctx context.Context, claimed *domain.Task, limits coretask.Limits) (coretask.Returned, error)
 	MoveDueDelayed(ctx context.Context, cmd domain.Command, limit int) (int, error)
 	PendingLength(ctx context.Context, cmd domain.Command) (int64, error)
 	// Get fails with domain.ErrTaskNotFound, or with domain.ErrTaskExpired

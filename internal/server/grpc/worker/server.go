@@ -40,6 +40,8 @@ type Scheduler interface {
 	// wait ends. They return nothing when wait ended first.
 	AwaitTask(ctx, wait context.Context, workerID string, commands []domain.Command, leaseSeconds int, tenantID string) (*domain.Task, error)
 	AwaitManyTasks(ctx, wait context.Context, workerID string, commands []domain.Command, leaseSeconds int, max int, tenantID string) ([]*domain.Task, error)
+	// ReleaseClaims gives back claimed tasks that did not reach the worker.
+	ReleaseClaims(ctx context.Context, claimed []*domain.Task)
 	// The lease-holder operations take the session's worker ID and tenant:
 	// the worker ID a client sends in Hello is a label inside the tenant of
 	// its token, never an identity on its own (ADR 0018 rule 2).
@@ -116,6 +118,9 @@ type streamSession struct {
 	// ctx mirrors stream.Context() so send() can fall through on
 	// cancellation without consulting stream.Context() each call.
 	ctx context.Context
+	// release gives back the tasks of an assignment that did not reach the
+	// worker; see undelivered.
+	release func(claimed []*domain.Task)
 }
 
 // sendChanBuffer bounds how many ServerEvents we'll queue ahead of the
@@ -147,11 +152,18 @@ func (s *streamSession) writeLoop() {
 		if s.sendErr.Load() != nil {
 			// Already failed; drain remaining events without sending so
 			// the producers' channel sends don't block.
+			s.undelivered(ev)
 			continue
 		}
-		if err := s.stream.Send(ev); err != nil {
-			cp := err
-			s.sendErr.Store(&cp)
+		// gRPC may take an event for a stream that is ending and drop it, so
+		// the end of the stream counts as a failed Send.
+		err := s.ctx.Err()
+		if err == nil {
+			err = s.stream.Send(ev)
+		}
+		if err != nil {
+			s.sendErr.Store(&err)
+			s.undelivered(ev)
 		}
 	}
 }
@@ -310,6 +322,7 @@ func (s *Server) handleHello(stream workerpb.WorkerStream_StreamServer) (*stream
 	sess.tenantID = tenantID
 	sess.claims = claims
 	sess.grant = commandgrant.FromEventTypes(claims.EventTypes)
+	sess.release = func(claimed []*domain.Task) { s.Scheduler.ReleaseClaims(sess.ctx, claimed) }
 
 	if err := sess.send(&workerpb.ServerEvent{
 		Event: &workerpb.ServerEvent_HelloAck{
@@ -674,14 +687,18 @@ func (s *Server) resolveCommands(sess *streamSession, requested []string) ([]dom
 	return cmds, len(cmds) > 0
 }
 
+// send hands ev to the writer. An event that can no longer be sent, now or when
+// the writer gets to it, gives back the tasks it assigns.
 func (s *streamSession) send(ev *workerpb.ServerEvent) error {
 	if errPtr := s.sendErr.Load(); errPtr != nil {
+		s.undelivered(ev)
 		return *errPtr
 	}
 	select {
 	case s.sendCh <- ev:
 		return nil
 	case <-s.ctx.Done():
+		s.undelivered(ev)
 		return s.ctx.Err()
 	}
 }

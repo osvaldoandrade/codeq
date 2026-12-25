@@ -82,6 +82,9 @@ func (h *batchClaimTaskController) Handle(c *gin.Context) {
 		c.Status(http.StatusNoContent)
 		return
 	}
+	if releaseUnreceived(c, h.svc, tasks) {
+		return
+	}
 	// The tasks claimed before a failure are leased to the caller, so they
 	// are answered together with the reason there are not more.
 	resp := gin.H{"tasks": tasks}

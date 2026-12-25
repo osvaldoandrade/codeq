@@ -232,6 +232,12 @@ the server's `backoffMaxSeconds` is shortened to it. A `nack` with
 `delaySeconds` must then be 0 or absent. The answer has the delay that was
 applied. `defer` and `nack` need the scope `codeq:nack`.
 
+A claim that does not reach its worker is given back by the server, as if the
+worker had deferred it without a delay: when the caller of `/tasks/claim` or
+`/tasks/claim/batch` hangs up, or a worker stream ends, before the tasks are
+sent. This is best effort. An answer lost on the network is not noticed, and
+its tasks come back when their leases end.
+
 A task counts how often it came back unused in `deferrals`. It may do so
 `maxDeferrals` times: set it on the create, or leave it to the server
 (`maxDeferralsDefault`, 1000). After that `defer` and `abandon` count like a
