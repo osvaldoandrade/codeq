@@ -57,8 +57,9 @@ Missing/malformed/beyond-policy deadlines return 400 (`invalid_request`); an
 expired task identity returns 410 (`task_expired`). A storage member without
 `fsyncOnCommit` refuses the create with 503 (`feature_unavailable`). To every
 other request an expired task is an unknown one: 404 (`task_not_found`).
-Absolute-task HTTP and batch payloads preserve JSON numeric precision, including
-integers above 2^53; legacy topics keep their previous numeric normalization.
+Payloads keep their numbers as they were sent, including integers above 2^53, so
+two payloads that write one number in two ways, such as `1.1` and `1.10`, are
+different content.
 
 A task that ends `CANCELLED` ([ADR 0019](adr/0019-task-cancellation.md)) is
 removed at once, as an acknowledged one is ([ADR 0012](adr/0012-acknowledged-absolute-tasks-leave-nothing.md)):

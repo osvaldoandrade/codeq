@@ -548,6 +548,10 @@ func (s *Server) handleResult(ctx context.Context, sess *streamSession, req *wor
 	}})
 }
 
+// resultJSON decodes the result of a worker and leaves its numbers as they were
+// written. A float64 would change the last digits of a whole number above 2^53.
+var resultJSON = sonic.Config{UseNumber: true}.Froze()
+
 // submissionOf is the request the results service gets for one result: the
 // worker and the tenant always come from the session.
 func submissionOf(sess *streamSession, req *workerpb.Result) (domain.SubmitResultRequest, error) {
@@ -560,7 +564,7 @@ func submissionOf(sess *streamSession, req *workerpb.Result) (domain.SubmitResul
 	if !out.Status.Finished() {
 		return out, errInvalidStatus
 	}
-	if len(req.ResultJson) > 0 && sonic.Unmarshal(req.ResultJson, &out.Result) != nil {
+	if len(req.ResultJson) > 0 && resultJSON.Unmarshal(req.ResultJson, &out.Result) != nil {
 		return out, errInvalidResultJSON
 	}
 	return out, nil

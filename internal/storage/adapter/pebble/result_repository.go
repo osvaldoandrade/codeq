@@ -59,6 +59,10 @@ func (r *ResultRepository) GetTask(ctx context.Context, id string) (*domain.Task
 	return &t, nil
 }
 
+// recordJSON decodes a stored result and leaves its numbers as the worker wrote
+// them. A float64 would change the last digits of a whole number above 2^53.
+var recordJSON = sonic.Config{UseNumber: true}.Froze()
+
 // errNoResult answers a read of a result that was never submitted.
 var errNoResult = domain.ErrNotFound.Withf("this task has no result yet")
 
@@ -82,7 +86,7 @@ func (r *ResultRepository) GetResult(ctx context.Context, id string) (*domain.Re
 		return nil, err
 	}
 	var rec domain.ResultRecord
-	if err := sonic.Unmarshal(v, &rec); err != nil {
+	if err := recordJSON.Unmarshal(v, &rec); err != nil {
 		return nil, fmt.Errorf("unmarshal result: %w", err)
 	}
 	return &rec, nil

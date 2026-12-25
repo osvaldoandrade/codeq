@@ -11,8 +11,10 @@ type SubmitResultRequest struct {
 	// verified token and it is never read from a request body: a result is
 	// accepted only for a task of this tenant, and a task of another tenant
 	// answers as an unknown task does.
-	TenantID  string         `json:"-"`
-	Status    TaskStatus     `json:"status" binding:"required"`
+	TenantID string     `json:"-"`
+	Status   TaskStatus `json:"status" binding:"required"`
+	// Result has a json.Number for each number that a worker sent, which keeps
+	// all its digits.
 	Result    map[string]any `json:"result,omitempty"`
 	Error     string         `json:"error,omitempty"`
 	Artifacts []ArtifactIn   `json:"artifacts,omitempty"`
@@ -34,7 +36,8 @@ type ArtifactOut struct {
 }
 
 // ResultRecord is the stored outcome of a task. Its JSON has no result when the
-// worker reported none.
+// worker reported none. A record that was read from the store has a json.Number
+// for each number in Result.
 type ResultRecord struct {
 	TaskID      string         `json:"taskId"`
 	Status      TaskStatus     `json:"status"`

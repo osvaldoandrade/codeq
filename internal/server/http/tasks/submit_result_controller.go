@@ -23,7 +23,7 @@ func NewSubmitResultController(s services.ResultsService) *submitResultControlle
 func (h *submitResultController) Handle(c *gin.Context) {
 	id := c.Param("id")
 	var req domain.SubmitResultRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindResults(c, &req); err != nil {
 		respondError(c, apierror.Body(err))
 		return
 	}

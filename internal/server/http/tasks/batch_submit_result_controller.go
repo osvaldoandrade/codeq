@@ -44,7 +44,7 @@ type batchSubmitResult struct {
 
 func (h *batchSubmitResultController) Handle(c *gin.Context) {
 	var req batchSubmitReq
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := bindResults(c, &req); err != nil {
 		respondError(c, apierror.Body(err))
 		return
 	}

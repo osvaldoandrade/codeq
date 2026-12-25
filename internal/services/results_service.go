@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"path"
@@ -190,14 +191,19 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 	return &rec, nil
 }
 
-// Results that say less than their status requires.
+// Results that are refused for what they say.
 var (
-	errErrorRequired = domain.ErrInvalidRequest.Withf("'error' is required when 'status' is FAILED")
-	errInvalidStatus = domain.ErrInvalidRequest.Withf("invalid 'status' (use COMPLETED, FAILED or CANCELLED)")
+	errErrorRequired  = domain.ErrInvalidRequest.Withf("'error' is required when 'status' is FAILED")
+	errInvalidStatus  = domain.ErrInvalidRequest.Withf("invalid 'status' (use COMPLETED, FAILED or CANCELLED)")
+	errNumberTooLarge = domain.ErrInvalidRequest.Withf("invalid 'result' (a number in it is larger than 1.7976931348623157e308)")
 )
 
-// validateOutcome checks that a result carries what its status requires.
+// validateOutcome checks that a result carries what its status requires, and
+// that whoever reads it can.
 func validateOutcome(req domain.SubmitResultRequest) error {
+	if !fitsDouble(req.Result) {
+		return errNumberTooLarge
+	}
 	switch req.Status {
 	case domain.StatusCompleted:
 		// Its payload is optional. A worker with nothing to report has done the
@@ -212,6 +218,30 @@ func validateOutcome(req domain.SubmitResultRequest) error {
 		return errInvalidStatus
 	}
 	return nil
+}
+
+// fitsDouble reports whether a float64 can hold every number in value, if only
+// roughly. Most JSON decoders fail on one that it cannot, and with it on the
+// whole answer or callback that has the result.
+func fitsDouble(value any) bool {
+	switch v := value.(type) {
+	case json.Number:
+		_, err := v.Float64()
+		return err == nil
+	case []any:
+		for _, item := range v {
+			if !fitsDouble(item) {
+				return false
+			}
+		}
+	case map[string]any:
+		for _, item := range v {
+			if !fitsDouble(item) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // Get returns a task and its result.

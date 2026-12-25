@@ -219,12 +219,6 @@ func TestAbsoluteExpiryHTTPKeepsLargeJSONNumbersSingleAndBatch(t *testing.T) {
 			t.Errorf("batch=%v payload precision lost: %v", batch, response.body[keyPayload])
 		}
 	}
-	// Legacy JSON normalization and null rejection remain unchanged.
-	legacy := s.call(http.MethodPost, pathTasks, s.adminToken(tenantConveste), map[string]any{keyCommand: "ordinary", keyPayload: json.RawMessage(payload)})
-	s.expect(legacy, http.StatusAccepted, "", "legacy precision compatibility")
-	if !strings.Contains(legacy.body[keyPayload].(string), "9007199254740992") {
-		t.Fatal("legacy payload normalization changed")
-	}
 	s.expect(s.call(http.MethodPost, pathTasks, publish, map[string]any{keyCommand: logsTestTopic, keyPayload: nil, logsExpiryKey: time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)}), http.StatusBadRequest, "", "null payload")
 }
 
