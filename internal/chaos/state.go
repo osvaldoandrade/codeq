@@ -1,11 +1,13 @@
 package chaos
 
-// QueueStats are the counters a node reports for one command.
+// QueueStats are the counters a node reports for one command, and whether its
+// queue is paused.
 type QueueStats struct {
 	Ready      int64 `json:"ready"`
 	Delayed    int64 `json:"delayed"`
 	InProgress int64 `json:"inProgress"`
 	DLQ        int64 `json:"dlq"`
+	Paused     bool  `json:"paused"`
 }
 
 // waiting is how many tasks the counters say are not finished.

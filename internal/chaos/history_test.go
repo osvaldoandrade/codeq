@@ -138,16 +138,23 @@ func TestSummarize(t *testing.T) {
 
 // The valid run sends one named create twice (the retry is answered with the
 // task the first copy made) and one idempotent create twice (likewise), joins
-// one deduplicated create, and delivers three tasks more than once.
+// one deduplicated create, delivers three tasks more than once, and creates one
+// task for a queue that is paused for about a second.
 func TestSummarize_CountsWhatTheRunExercised(t *testing.T) {
 	tally := Summarize(validRun().ops)
 	if tally.Resent != 2 || tally.Replayed != 2 || tally.Joined != 1 {
 		t.Errorf("resent %d, replayed %d, joined %d; want 2, 2, 1", tally.Resent, tally.Replayed, tally.Joined)
 	}
-	if tally.Deliveries != 15 || tally.Redelivered != 3 || tally.Slots != 3 {
-		t.Errorf("deliveries %d, redelivered %d, slots %d; want 15, 3, 3", tally.Deliveries, tally.Redelivered, tally.Slots)
+	if tally.Deliveries != 16 || tally.Redelivered != 3 || tally.Slots != 3 {
+		t.Errorf("deliveries %d, redelivered %d, slots %d; want 16, 3, 3", tally.Deliveries, tally.Redelivered, tally.Slots)
 	}
-	for _, want := range []string{"creates sent again: 2 (2 answered", "joined by deduplication: 1", "deliveries: 15 (3 tasks", "schedule slots seen: 3"} {
+	if tally.Held != 1 || tally.HeldFor != 980*time.Millisecond || tally.HeldBack != 1 {
+		t.Errorf("held %d queues for %s with %d creates; want 1, 980ms, 1", tally.Held, tally.HeldFor, tally.HeldBack)
+	}
+	for _, want := range []string{
+		"creates sent again: 2 (2 answered", "joined by deduplication: 1", "deliveries: 16 (3 tasks", "schedule slots seen: 3",
+		"pause-queue ack 2", "resume-queue ack 1", "pauses confirmed: 1 (980ms in all, with 1 creates",
+	} {
 		if !strings.Contains(tally.String(), want) {
 			t.Errorf("summary lacks %q:\n%s", want, tally.String())
 		}

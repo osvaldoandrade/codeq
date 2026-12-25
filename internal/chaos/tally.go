@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Tally counts the operations of a history, for the summary a scenario logs.
@@ -32,6 +33,12 @@ type Tally struct {
 	Deliveries, Redelivered int
 	// Slots is the number of slots the schedule was seen to have fired.
 	Slots int
+	// Held is the number of pauses that were confirmed, HeldFor how long they
+	// lasted in all, and HeldBack the number of creates that were acknowledged
+	// for a queue during its pause.
+	Held     int
+	HeldFor  time.Duration
+	HeldBack int
 }
 
 // Summarize tallies a history.
@@ -60,7 +67,20 @@ func Summarize(ops []Op) Tally {
 	t.Resent = moreThanOnce(sent)
 	t.Redelivered = moreThanOnce(delivered)
 	t.Slots = len(slots)
+	for _, held := range heldPauses(ops) {
+		t.countPause(held, ops)
+	}
 	return t
+}
+
+func (t *Tally) countPause(held heldPause, ops []Op) {
+	t.Held++
+	t.HeldFor += held.to.Sub(held.from)
+	for i := range ops {
+		if op := &ops[i]; op.Kind == KindCreate && op.Outcome == Ack && op.Command == held.command && held.contains(op) {
+			t.HeldBack++
+		}
+	}
 }
 
 func (t *Tally) count(op *Op) {
@@ -105,7 +125,7 @@ func moreThanOnce(seen map[string]int) int {
 func (t Tally) String() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "faults injected: %d\n", t.Faults)
-	for _, kind := range []Kind{KindCreate, KindClaim, KindResult, KindNack, KindAbandon, KindSchedule} {
+	for _, kind := range []Kind{KindCreate, KindClaim, KindResult, KindNack, KindAbandon, KindSchedule, KindPauseQueue, KindResumeQueue} {
 		c := t.Counts[kind]
 		if len(c) == 0 {
 			continue
@@ -114,6 +134,7 @@ func (t Tally) String() string {
 	}
 	fmt.Fprintf(&b, "creates sent again: %d (%d answered with the task an earlier copy made); joined by deduplication: %d\n", t.Resent, t.Replayed, t.Joined)
 	fmt.Fprintf(&b, "deliveries: %d (%d tasks delivered more than once); schedule slots seen: %d\n", t.Deliveries, t.Redelivered, t.Slots)
+	fmt.Fprintf(&b, "pauses confirmed: %d (%s in all, with %d creates for the paused queue)\n", t.Held, t.HeldFor.Round(time.Millisecond), t.HeldBack)
 	keys := sortedKeys(t.Unknown)
 	sort.SliceStable(keys, func(i, j int) bool { return t.Unknown[keys[i]] > t.Unknown[keys[j]] })
 	for _, k := range keys {

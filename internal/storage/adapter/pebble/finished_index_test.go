@@ -428,7 +428,31 @@ func TestACancelledTaskIsListedAndNotDeadLettered(t *testing.T) {
 	}
 }
 
-// TestWhatRemovesATaskRemovesItsEntry: requeue, delete and every form of
+// TestPurgedDeadLettersAreNotListed: a purge that takes several commits removes
+// the entries of its tasks and no other.
+func TestPurgedDeadLettersAreNotListed(t *testing.T) {
+	f := newFinishFixture(t)
+	const cmd, dead = domain.Command("purged"), purgeChunk + 6
+	for range dead {
+		finishAs(t, f.results, countWorker, countTenant, f.claimNew(t, cmd).ID, domain.StatusFailed)
+	}
+	completed := f.claimNew(t, cmd).ID
+	finishAs(t, f.results, countWorker, countTenant, completed, domain.StatusCompleted)
+	commits := countWrites(f.db)
+	out, err := f.repo.PurgeQueue(context.Background(), cmd, countTenant, domain.QueueStateDLQ, dead)
+	if err != nil || out.Purged != dead || out.Remaining || commits.Load() != 2 {
+		t.Fatalf("purged %+v in %d commits, %v; want %d tasks in 2", out, commits.Load(), err, dead)
+	}
+	checkFinishedIndex(t, f.db)
+	if ids := f.listed(t, cmd, domain.QueueStateFailed); len(ids) != 0 {
+		t.Errorf("listed %d purged tasks", len(ids))
+	}
+	if ids := f.listed(t, cmd, domain.QueueStateCompleted); !slices.Equal(ids, []string{completed}) {
+		t.Errorf("state=completed lists %q, want %q", ids, completed)
+	}
+}
+
+// TestWhatRemovesATaskRemovesItsEntry: requeue, delete, purge and every form of
 // retention.
 func TestWhatRemovesATaskRemovesItsEntry(t *testing.T) {
 	ctx := context.Background()
@@ -445,6 +469,10 @@ func TestWhatRemovesATaskRemovesItsEntry(t *testing.T) {
 			return err
 		}, true},
 		{"delete", func(id string, _ domain.Command) error { return f.repo.DeleteTask(ctx, id) }, false},
+		{"purge of the queue", func(_ string, cmd domain.Command) error {
+			_, err := f.repo.PurgeQueue(ctx, cmd, countTenant, domain.QueueStateDLQ, 10)
+			return err
+		}, false},
 		{"cleanup by the tenant", func(string, domain.Command) error {
 			_, err := f.repo.CleanupFinished(ctx, countTenant, 100, later())
 			return err

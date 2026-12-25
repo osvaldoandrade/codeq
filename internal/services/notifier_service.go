@@ -44,17 +44,33 @@ type notifierService struct {
 	bucket  ratelimit.Bucket
 
 	client *http.Client
+
+	isPaused func(cmd domain.Command, tenantID string) bool
+}
+
+// NotifierOption sets an optional collaborator of the notifier.
+type NotifierOption func(*notifierService)
+
+// WithPausedQueues keeps the notifier quiet about the queues that isPaused
+// names. A worker that is called finds nothing there; the resume tells the
+// subscriptions what has gathered meanwhile.
+func WithPausedQueues(isPaused func(cmd domain.Command, tenantID string) bool) NotifierOption {
+	return func(n *notifierService) { n.isPaused = isPaused }
 }
 
 // NewNotifierService builds the notifier over the subscription repository.
-func NewNotifierService(repo repository.SubscriptionRepository, logger *slog.Logger, secret string, minNotify int, limiter ratelimit.Limiter, bucket ratelimit.Bucket, client *http.Client) NotifierService {
+func NewNotifierService(repo repository.SubscriptionRepository, logger *slog.Logger, secret string, minNotify int, limiter ratelimit.Limiter, bucket ratelimit.Bucket, client *http.Client, opts ...NotifierOption) NotifierService {
 	if minNotify <= 0 {
 		minNotify = 5
 	}
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return &notifierService{repo: repo, logger: logger, secret: secret, minNotify: minNotify, limiter: limiter, bucket: bucket, client: client}
+	n := &notifierService{repo: repo, logger: logger, secret: secret, minNotify: minNotify, limiter: limiter, bucket: bucket, client: client}
+	for _, opt := range opts {
+		opt(n)
+	}
+	return n
 }
 
 // NotifyQueueReady calls back the subscriptions of tenantID for cmd.
@@ -68,6 +84,9 @@ func (n *notifierService) NotifyQueueReady(ctx context.Context, cmd domain.Comma
 	// the (command, tenant) pair that lets us bail before touching the
 	// iterator.
 	if !n.repo.HasActive(ctx, cmd, tenantID) {
+		return
+	}
+	if n.isPaused != nil && n.isPaused(cmd, tenantID) {
 		return
 	}
 	subs, err := n.repo.ListActive(ctx, cmd, tenantID, time.Now())

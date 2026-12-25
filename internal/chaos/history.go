@@ -24,6 +24,10 @@ const (
 	KindAbandon Kind = "abandon"
 	// KindSchedule is a read of the schedule the run created.
 	KindSchedule Kind = "schedule"
+	// KindPauseQueue is a POST /admin/queues/{command}/pause, and
+	// KindResumeQueue one of /resume.
+	KindPauseQueue  Kind = "pause-queue"
+	KindResumeQueue Kind = "resume-queue"
 	// KindFault is a change the nemesis made to the cluster.
 	KindFault Kind = "fault"
 )
@@ -37,7 +41,8 @@ const (
 	// Ack is a 2xx answer.
 	Ack Outcome = "ack"
 	// Rejected is an answer the server derives from its state without
-	// writing anything: not found, not the lease holder, not in progress.
+	// writing anything: not found, not the lease holder, not in progress, not
+	// offered before the whole cluster is upgraded.
 	Rejected Outcome = "rejected"
 	// NotWritten is a 503 leader_unavailable. The server says that it wrote
 	// nothing and never will, so the client may send the operation again;
@@ -150,6 +155,8 @@ type Op struct {
 	Task *Task `json:"task,omitempty"`
 	// Schedule is what a schedule read returned.
 	Schedule *ScheduleView `json:"schedule,omitempty"`
+	// PausedAt is when the pause began that the server returned for a pause.
+	PausedAt *time.Time `json:"pausedAt,omitempty"`
 
 	// Fault names what the nemesis did and Target to what.
 	Fault  string `json:"fault,omitempty"`

@@ -123,15 +123,16 @@ func (d *DB) topicCache() *topicCache {
 
 // NoteApplied tells the DB that a Raft state machine has written to its store.
 // Such a write goes past the methods of the DB on every node, so what the DB
-// remembers about the store is corrected here. repr holds the writes in the
-// form of pebble.Batch.Repr. It is nil after the whole state was replaced.
+// remembers about the store, the topics and the paused queues, is corrected
+// here. repr holds the writes in the form of pebble.Batch.Repr. It is nil after
+// the whole state was replaced.
 func (d *DB) NoteApplied(repr []byte) {
-	cache := d.topics.Load()
-	if cache == nil {
-		return // the topics are in another shard
+	known := catalogMemory{topics: d.topics.Load(), paused: d.pausedHere()}
+	if known.topics == nil && known.paused == nil {
+		return // the catalogs are in another shard
 	}
 	if repr == nil {
-		cache.reset()
+		known.replaced()
 		return
 	}
 	writes, _ := pebbledb.ReadBatch(repr)
@@ -139,21 +140,56 @@ func (d *DB) NoteApplied(repr []byte) {
 		kind, key, value, ok, err := writes.Next()
 		if err != nil {
 			// The state machine has applied the same bytes, so this does not
-			// happen. If it did, any topic might have been written.
-			cache.reset()
+			// happen. If it did, any record might have been written.
+			known.replaced()
 			return
 		}
 		if !ok {
 			return
 		}
-		if id, isTopic := bytes.CutPrefix(key, topicKeysStart); isTopic {
-			// The tenant of a topic contains no dot (queuetopic.PhysicalID).
-			tenant, name, _ := strings.Cut(string(id), ".")
-			cache.forget(topicName{tenant: tenant, name: name})
-		}
-		// A range deletion names the first key and the end of its range.
-		if kind == pebbledb.InternalKeyKindRangeDelete && bytes.Compare(key, topicKeysEnd) < 0 && bytes.Compare(value, topicKeysStart) > 0 {
-			cache.reset()
+		if kind == pebbledb.InternalKeyKindRangeDelete {
+			known.rangeDeleted(key, value)
+		} else if bytes.HasPrefix(key, catalogKeysStart) {
+			known.written(key)
 		}
 	}
+}
+
+// catalogKeysStart is what the keys of all catalogs begin with. Few writes have
+// it, and NoteApplied looks at every one.
+var catalogKeysStart = []byte(namespace + "admin/")
+
+// catalogMemory is what a DB remembers about the catalogs in its store. Either
+// field may be nil.
+type catalogMemory struct {
+	topics *topicCache
+	paused *pausedQueues
+}
+
+// written brings the memory up to date about the record at key.
+func (m catalogMemory) written(key []byte) {
+	if id, isTopic := bytes.CutPrefix(key, topicKeysStart); isTopic {
+		// The tenant of a topic contains no dot (queuetopic.PhysicalID).
+		tenant, name, _ := strings.Cut(string(id), ".")
+		m.topics.forget(topicName{tenant: tenant, name: name})
+	}
+	if ref, isState := refOfStateKey(key); isState {
+		m.paused.look(ref)
+	}
+}
+
+// rangeDeleted is written for every key from start up to end.
+func (m catalogMemory) rangeDeleted(start, end []byte) {
+	if bytes.Compare(start, topicKeysEnd) < 0 && bytes.Compare(end, topicKeysStart) > 0 {
+		m.topics.reset()
+	}
+	if bytes.Compare(start, queueStateKeysEnd) < 0 && bytes.Compare(end, queueStateKeysStart) > 0 {
+		m.paused.refresh()
+	}
+}
+
+// replaced is written for every key.
+func (m catalogMemory) replaced() {
+	m.topics.reset()
+	m.paused.refresh()
 }

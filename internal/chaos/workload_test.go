@@ -28,6 +28,10 @@ const (
 	deadlineShare = 6
 )
 
+// pausedCommands are the queues the operator pauses, the busiest one most
+// often.
+var pausedCommands = []string{commandMain, commandMain, commandDedup, commandTick}
+
 // stream returns a random source that depends only on the seed and on who
 // asks for it, so one actor's choices do not shift with another's timing.
 func stream(seed uint64, who string) *rand.Rand {
@@ -64,8 +68,8 @@ func (p *picker) node() string {
 
 func (p *picker) move() { p.at = (p.at + 1 + p.rng.IntN(len(p.nodes)-1)) % len(p.nodes) }
 
-// workload is the clients of a run: producers, workers and a reader of the
-// schedule.
+// workload is the clients of a run: producers, workers, a reader of the
+// schedule and an operator who pauses queues.
 type workload struct {
 	api   *api
 	seed  uint64
@@ -102,8 +106,9 @@ func startWorkload(a *api, seed uint64, nodes []string) *workload {
 		w.producing.Add(1)
 		go w.produce(p, w.client())
 	}
-	w.producing.Add(1)
+	w.producing.Add(2)
 	go w.watchSchedule(w.client())
+	go w.operate(w.client())
 	for id := range workerCount {
 		for slot := range slotsPerWorker {
 			w.working.Add(1)
@@ -122,8 +127,8 @@ func (w *workload) client() *api {
 	return c
 }
 
-// StopProducing ends the producers and the schedule reader and waits for
-// their last requests.
+// StopProducing ends the producers, the schedule reader and the operator and
+// waits for their last requests.
 func (w *workload) StopProducing() {
 	close(w.stopProducing)
 	w.producing.Wait()
@@ -241,6 +246,42 @@ func (w *workload) watchSchedule(api *api) {
 			return
 		}
 	}
+}
+
+// operate pauses a queue, asks after a while whether that pause still stands,
+// and resumes the queue, until told to stop. It finishes what it began, so every
+// run has a pause.
+func (w *workload) operate(api *api) {
+	defer w.producing.Done()
+	const client = "operator"
+	rng := stream(w.seed, client)
+	pick := newPicker(rng, w.nodes)
+	for {
+		command := pausedCommands[rng.IntN(len(pausedCommands))]
+		pauseIt := func(node string) Op { return api.PauseQueue(client, node, command) }
+		if insist(pick, rng, pauseIt) {
+			time.Sleep(between(rng, 500*time.Millisecond, 2*time.Second))
+			insist(pick, rng, pauseIt)
+		}
+		insist(pick, rng, func(node string) Op { return api.ResumeQueue(client, node, command) })
+		if !pause(w.stopProducing, between(rng, time.Second, 3*time.Second)) {
+			return
+		}
+	}
+}
+
+// insist sends a request to one node after another until the server answers it
+// or the time is over in which the cluster has to recover from any fault. It
+// reports whether the request was acknowledged.
+func insist(pick *picker, rng *rand.Rand, send func(node string) Op) bool {
+	for started := time.Now(); time.Since(started) < *flagRecovery; {
+		if op := send(pick.node()); !op.Outcome.Again() {
+			return op.Outcome == Ack
+		}
+		pick.move()
+		time.Sleep(between(rng, 20*time.Millisecond, 100*time.Millisecond))
+	}
+	return false
 }
 
 // work claims tasks until told to stop and does to each what a worker might:

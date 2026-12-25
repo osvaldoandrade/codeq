@@ -149,6 +149,9 @@ type DB struct {
 	// topics is the cache of the topic catalog, in the shard that holds the
 	// catalog. It is nil in the others.
 	topics atomic.Pointer[topicCache]
+	// paused is the set of paused queues, the same one in every shard of a
+	// node. It is nil until OpenQueueStateStore, and no queue is paused then.
+	paused atomic.Pointer[pausedQueues]
 
 	// finishedIndex says why the cluster does not keep the finished index and
 	// the attempt logs, or returns nil when it does. Without it the store does

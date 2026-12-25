@@ -428,6 +428,14 @@ func TestCheck_I7_NodesDisagreeOnQueue(t *testing.T) {
 	r := validRun()
 	r.final.Nodes[0].Queues[cmdMain] = QueueStats{DLQ: 2}
 	wantViolation(t, checkRun(r), i7, "nodes-disagree-on-queue")
+
+	r = validRun()
+	r.final.Nodes[2].Queues[cmdMain] = QueueStats{DLQ: 1, Paused: true}
+	rep := checkRun(r)
+	wantViolation(t, rep, i7, "nodes-disagree-on-queue")
+	if !strings.Contains(rep.Violations[0].Detail, "n3: ready 0, delayed 0, in progress 0, dlq 1, paused true") {
+		t.Fatalf("the violation does not name the node that still holds the queue back: %v", rep.Violations)
+	}
 }
 
 // A counter that still counts a finished task is a stale index entry, which
@@ -515,6 +523,82 @@ func TestCheck_I9_RefusedCreateMadeATask(t *testing.T) {
 	r.create(5040, 5090, Unknown, Op{Logical: "q"}, nil)
 	if rep := checkRun(r); !rep.OK() {
 		t.Fatalf("a task that a copy of the create may have made was reported: %v", rep.Violations)
+	}
+}
+
+// The main queue of the valid run certainly is paused from 6520 to 7500 ms.
+func TestCheck_I10_PausedQueueDelivered(t *testing.T) {
+	// delivered adds a task that waits since 6310 ms and is claimed from start
+	// to end. The server stamps the lease half way.
+	delivered := func(command string, start, end int) Report {
+		r := validRun()
+		extra := task("u-x", command, "x", 6310)
+		r.create(6300, 6320, Ack, Op{Logical: "x", Command: command}, &extra)
+		r.claim(start, end, "w2", "d-x", extra, 1)
+		r.result(end+10, end+30, Ack, "w2", "d-x", "u-x", StatusCompleted, "tok-x")
+		r.finish(extra, StatusCompleted, 1, "tok-x")
+		return checkRun(r)
+	}
+	for name, tc := range map[string]struct {
+		command    string
+		start, end int
+	}{
+		"sent and answered in the pause":     {cmdMain, 6530, 6550},
+		"sent before and leased in it":       {cmdMain, 6400, 6900},
+		"leased in it and answered after it": {cmdMain, 6600, 8000},
+	} {
+		rep := delivered(tc.command, tc.start, tc.end)
+		wantViolation(t, rep, i10, "paused-queue-delivered")
+		if len(rep.Violations) != 1 || rep.Violations[0].Task != "u-x" || !strings.Contains(rep.Violations[0].Detail, "d-x") {
+			t.Errorf("%s: want one violation about the delivery, got %v", name, rep.Violations)
+		}
+	}
+	for name, tc := range map[string]struct {
+		command    string
+		start, end int
+	}{
+		"leased before the pause and answered in it": {cmdMain, 6400, 6600},
+		"sent in the pause and leased after it":      {cmdMain, 7000, 8100},
+		"from another queue":                         {cmdDedup, 6800, 6820},
+	} {
+		if rep := delivered(tc.command, tc.start, tc.end); !rep.OK() {
+			t.Errorf("a delivery %s was reported: %v", name, rep.Violations)
+		}
+	}
+}
+
+// A pause that ends by itself: the request that should confirm it begins a new
+// one. Only a resume can explain that, and one with an unknown outcome explains
+// it whenever it was sent.
+func TestCheck_I10_AcknowledgedPauseLost(t *testing.T) {
+	pausedTwice := func(resume func(r *run)) Report {
+		r := validRun()
+		resume(r)
+		r.pauseQueue(3000, 3020, cmdTick, 3010)
+		r.pauseQueue(4000, 4020, cmdTick, 4010)
+		return checkRun(r)
+	}
+	for name, resume := range map[string]func(r *run){
+		"no resume":                     func(*run) {},
+		"a resume of another queue":     func(r *run) { r.resumeQueue(3500, 3520, Ack, cmdMain) },
+		"a resume that wrote nothing":   func(r *run) { r.resumeQueue(3500, 3520, NotWritten, cmdTick) },
+		"a resume before the pause":     func(r *run) { r.resumeQueue(2900, 2920, Ack, cmdTick) },
+		"a resume after the next pause": func(r *run) { r.resumeQueue(4100, 4120, Unknown, cmdTick) },
+	} {
+		rep := pausedTwice(resume)
+		wantViolation(t, rep, i10, "acknowledged-pause-lost")
+		if len(rep.Violations) != 1 || !strings.Contains(rep.Violations[0].Detail, cmdTick) {
+			t.Errorf("%s: want one violation about %s, got %v", name, cmdTick, rep.Violations)
+		}
+	}
+	for name, resume := range map[string]func(r *run){
+		"a resume in between":            func(r *run) { r.resumeQueue(3500, 3520, Ack, cmdTick) },
+		"a resume nobody knows about":    func(r *run) { r.resumeQueue(3500, 3520, Unknown, cmdTick) },
+		"an old resume that arrives now": func(r *run) { r.resumeQueue(2000, 2900, Unknown, cmdTick) },
+	} {
+		if rep := pausedTwice(resume); !rep.OK() {
+			t.Errorf("%s explains the new pause, and it was reported: %v", name, rep.Violations)
+		}
 	}
 }
 

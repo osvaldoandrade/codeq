@@ -59,9 +59,13 @@ windows that only exist while a message is on its way.
   lease expires. Some of those come back after the lease is gone and submit
   a result anyway, and some finish just as their lease runs out.
 - One schedule with `@every 1s` enqueues into a command of its own.
+- An operator pauses one of the three queues, sends the pause again after half
+  a second to two seconds, resumes the queue and picks the next one. The
+  producers do not know and go on.
 
-A client counts only a 2xx as an acknowledgement. 403, 404 and 409 are
-refusals. A `503 leader_unavailable` says that nothing was written: the
+A client counts only a 2xx as an acknowledgement. 403, 404, 409 and a
+`503 feature_unavailable`, the answer of a cluster that does not offer the
+request, are refusals. A `503 leader_unavailable` says that nothing was written: the
 client sends the operation again, and the checker holds the server to its
 word. Any other 5xx, a timeout and a broken connection are an **unknown
 outcome**: the operation may or may not have happened, and may still happen
@@ -83,9 +87,10 @@ from every node's own store, and checks:
 | I4 | Deduplication | no task is created with a `deduplicationKey` while another of that key still waits for its first claim; no create is answered with a task that was already claimed |
 | I5 | One task per schedule slot | no two tasks of the schedule in one second; the schedule's record names one task per slot and accounts for every task; the schedule fires again after the heal |
 | I6 | Progress | after every fault that leaves a majority running and connected, a create is acknowledged within 15 s (`-chaos.recovery`) |
-| I7 | Convergence | every node returns the same tasks, results and queue counters |
+| I7 | Convergence | every node returns the same tasks, results and queue counters, and the same queues as paused |
 | I8 | A store never goes back | a node that returned the schedule after one slot never returns it after an earlier one, not after a restart either |
 | I9 | Failures are honest | no request is answered `400` or `500`: all of them are valid, so what a fault causes is a `502`, `503` or `504`; a create of which every copy was refused, `leader_unavailable` included, made no task |
+| I10 | A paused queue hands out nothing | no task of a queue is delivered while the queue certainly is paused; an acknowledged pause lasts until somebody resumes the queue |
 
 "Certainly" matters for I2: delivery is at least once, so a second delivery
 after a lease expired or was given back is correct. The checker flags a
@@ -93,12 +98,21 @@ second delivery only when the first lease cannot have ended: its claim was
 acknowledged, its time has not run out (the server never ends a lease early),
 and its worker sent nothing back.
 
+It matters for I10 too: a request to resume whose answer was lost may arrive
+much later. To pause a paused queue changes nothing and answers with the
+instant its pause began. So when two answers name the same instant, the queue
+was paused all the time between them, and only then does the checker look for a
+delivery: one that was asked for and answered in that time, or whose lease the
+server began in it.
+
 The checker (`chaos.Check`) is a pure function of the history and the final
 state. Its unit tests feed it one valid run and one run per rule, among them
 an acknowledged task that no node can read afterwards: what a server that
 acknowledges before it commits would leave behind. After every scenario that
 passes, the harness also removes an acknowledged task from a copy of the real
-final state and requires the checker to notice.
+final state, moves a delivery of the real history into one of its pauses, and
+requires the checker to notice both. A scenario in which no pause was
+acknowledged twice fails, unless the cluster refuses pauses to the end.
 
 ## Scenarios
 

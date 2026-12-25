@@ -263,7 +263,7 @@ type gateCase struct {
 // applied its log yet, what its predecessor acknowledged. Every operation
 // must answer as if the store were current (#814).
 func TestNewLeaderDecidesFromItsWholeLog(t *testing.T) {
-	for _, group := range [][]gateCase{createCases(), leaseCases(), resultCases(), adminCases(), catalogCases(), subscriptionCases()} {
+	for _, group := range [][]gateCase{createCases(), leaseCases(), resultCases(), adminCases(), catalogCases(), queueStateCases(), subscriptionCases()} {
 		for _, tc := range group {
 			t.Run(tc.name, func(t *testing.T) {
 				f := newFailover(t)
@@ -500,6 +500,19 @@ func adminCases() []gateCase {
 			act: func(r *gateRun) {
 				if err := r.after.scheduler.DeleteTask(ctx, "t1"); !errors.Is(err, domain.ErrTaskInProgress) {
 					r.t.Fatalf("delete of a task a worker holds: %v", err)
+				}
+			},
+		},
+		{
+			name:  "purge of a queue with a held task",
+			first: func(r *gateRun) { r.before.create(r.t, "t1") },
+			acked: func(r *gateRun) { r.before.claim(r.t, gateWorker) },
+			act: func(r *gateRun) {
+				if got, err := r.after.tasks.PurgeQueue(ctx, gateCommand, gateTenant, domain.QueueStateReady, 10); err != nil || got.Purged != 0 {
+					r.t.Fatalf("purge: %+v err=%v", got, err)
+				}
+				if got := r.after.task(r.t, "t1"); got.Status != domain.StatusInProgress {
+					r.t.Fatalf("the held task after the purge: %+v", got)
 				}
 			},
 		},

@@ -485,6 +485,54 @@ tasks takes 200 requests and reads each task once, whatever matches, so filter
 a dead-letter queue or a queue of moderate depth rather than polling a deep
 one.
 
+### Pause, resume and purge a queue
+
+An admin, or a token with `codeq:queues:manage`, can hold back the tasks of a
+command while its producers go on, and can delete the tasks that wait:
+
+```bash
+# Pause. The body is optional.
+curl -X POST http://localhost:8080/v1/codeq/admin/queues/GENERATE_MASTER/pause \
+  -H 'Authorization: Bearer <admin-token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"reason":"the image service is down"}'
+
+# Resume.
+curl -X POST http://localhost:8080/v1/codeq/admin/queues/GENERATE_MASTER/resume \
+  -H 'Authorization: Bearer <admin-token>'
+
+# Delete up to `limit` waiting tasks (default 100, max 1000) of one state:
+# ready, delayed or dlq.
+curl -X POST 'http://localhost:8080/v1/codeq/admin/queues/GENERATE_MASTER/purge?state=ready&limit=500' \
+  -H 'Authorization: Bearer <admin-token>'
+```
+
+The queue is the one of the token's tenant. It needs no topic, and the queue of
+another tenant with the same command is not touched.
+
+While a queue is paused, claims and streams find it empty. Creates, schedules
+and delayed tasks go on, and a worker that holds a task can finish it. The pause
+lasts until somebody resumes the queue, through restarts and changes of leader.
+A claim that waits gets a task as soon as the queue is resumed. Subscriptions
+hear nothing during the pause and are notified at its end when tasks wait.
+`GET /v1/codeq/admin/queues/GENERATE_MASTER` shows `paused`, `pausedAt`,
+`pausedBy` (the subject of the token) and `pauseReason`. Both calls can be
+repeated: to pause a paused queue answers with the pause it already has.
+
+A purge answers `{"purged":n,"remaining":true|false}`; repeat it while
+`remaining` is true. It deletes the tasks for good, with their results, and
+frees their deduplication keys. A task a worker holds is never purged. A purge
+also takes tasks that are created while it runs, and workers go on claiming
+unless the queue is paused.
+
+In a Raft cluster the three routes turn on by themselves at
+[cluster version](docs/upgrading.md#the-cluster-version) 2, when no node runs a
+release before v0.7.0 any more; until then they answer `503`
+`feature_unavailable`. When the shards of a cluster have different leaders, a
+claim on another leader than the one of the first shard can still get a task for
+a moment after the pause was answered. See
+[ADR 0020](docs/adr/0020-enforced-queue-policy.md).
+
 ### Dead-letter administration
 
 Every task that fails is dead-lettered (`FAILED`), whatever failed it: its last

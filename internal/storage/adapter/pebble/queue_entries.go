@@ -1,6 +1,8 @@
 package pebble
 
 import (
+	"bytes"
+
 	pebbledb "github.com/cockroachdb/pebble"
 
 	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
@@ -100,6 +102,27 @@ func (q queueEntries) each(lower, upper []byte, visit func(entry queuekey.Entry)
 		}
 	}
 	return it.Error()
+}
+
+// keysAfter returns up to want keys of entries of q in span that sort after the
+// key after, from the start of span when it is nil.
+func (q queueEntries) keysAfter(span keyRange, after []byte, want int) ([][]byte, error) {
+	lower := span.lower
+	if after != nil {
+		lower = append(bytes.Clone(after), 0) // the smallest key past after
+	}
+	it, err := q.db.Iter(lower, span.upper)
+	if err != nil {
+		return nil, err
+	}
+	defer it.Close()
+	keys := make([][]byte, 0, want)
+	for valid := it.First(); valid && len(keys) < want; valid = it.Next() {
+		if _, ok := q.find(it.Key()); ok {
+			keys = append(keys, bytes.Clone(it.Key()))
+		}
+	}
+	return keys, it.Error()
 }
 
 // count returns how many entries q has.

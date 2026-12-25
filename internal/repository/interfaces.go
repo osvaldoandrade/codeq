@@ -97,6 +97,15 @@ type TaskRepository interface {
 	// domain.ErrTaskNotFound or domain.ErrTaskInProgress. See ADR 0009 for
 	// what it leaves behind.
 	DeleteTask(ctx context.Context, taskID string) error
+	// PurgeQueue deletes tasks that wait in one state of the (cmd, tenant)
+	// queue, ready, delayed or dlq, and reports whether entries remain. limit
+	// bounds the queue entries one call removes, and 0 only reports. A task
+	// that a claim has in hand stays, and so does every task in progress.
+	PurgeQueue(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, limit int) (*domain.QueuePurge, error)
+	// AwaitClaims returns once every claim that had a task in hand when it was
+	// called has committed or given the task back. Claims see at once that a
+	// queue is paused, so after it no lease of a paused queue begins.
+	AwaitClaims(ctx context.Context) error
 }
 
 // ResultRepository stores task results and the completion transition. A

@@ -424,6 +424,9 @@ func isolationCases() map[string]isolationCase {
 		"GET /v1/codeq/admin/queues":                       {run: (*isolationWorld).queueListCase},
 		"GET /v1/codeq/admin/queues/:command":              {run: (*isolationWorld).queueCountersCase},
 		"GET /v1/codeq/admin/queues/:command/tasks":        {run: (*isolationWorld).queueListingCase},
+		"POST /v1/codeq/admin/queues/:command/pause":       {run: (*isolationWorld).pauseQueueCase},
+		"POST /v1/codeq/admin/queues/:command/resume":      {run: (*isolationWorld).resumeQueueCase},
+		"POST /v1/codeq/admin/queues/:command/purge":       {run: (*isolationWorld).purgeQueueCase},
 		"POST /v1/codeq/admin/queues/:command/dlq/requeue": {run: (*isolationWorld).requeueQueueCase},
 		"POST /v1/codeq/admin/tasks/:id/requeue":           adminTask(http.MethodPost, "/requeue"),
 		"DELETE /v1/codeq/admin/tasks/:id":                 adminTask(http.MethodDelete, ""),
@@ -509,11 +512,11 @@ func TestConformanceTablesRejectWhatHasNoCase(t *testing.T) {
 	engine := gin.New()
 	noop := func(*gin.Context) {}
 	engine.GET("/v1/codeq/tasks/:id", noop)
-	engine.POST("/v1/codeq/admin/queues/:command/purge", noop)
+	engine.POST("/v1/codeq/admin/queues/:command/rename", noop)
 	engine.GET("/v1/codeq/admin/tenants", noop)
 
 	missing, stale := uncoveredRoutes(engine.Routes(), isolationCases())
-	want := []string{"GET /v1/codeq/admin/tenants", "POST /v1/codeq/admin/queues/:command/purge"}
+	want := []string{"GET /v1/codeq/admin/tenants", "POST /v1/codeq/admin/queues/:command/rename"}
 	if !slices.Equal(missing, want) {
 		t.Fatalf("routes without a case: %v, want %v", missing, want)
 	}
@@ -870,6 +873,74 @@ func (w *isolationWorld) queueListingCase() {
 	got := w.call(http.MethodGet, listing(cursor), w.adminB, nil)
 	if got.status != http.StatusBadRequest || got.status != made.status || got.raw != made.raw {
 		w.t.Fatalf("tenant A's cursor as tenant B: %d %s; want the answer for a cursor nobody was given: %d %s", got.status, got.raw, made.status, made.raw)
+	}
+}
+
+// whilePaused runs act while tenant A holds the queues of all its commands
+// paused, and requires that act changes nothing about these pauses.
+func (w *isolationWorld) whilePaused(act func()) {
+	w.t.Helper()
+	each := func(action string) {
+		for _, command := range confCommands {
+			r := w.call(http.MethodPost, pathAdminQueues+"/"+command+"/"+action, w.adminA, map[string]any{keyReason: confSecret})
+			w.expect(r, http.StatusOK, "", action+" as tenant A")
+		}
+	}
+	notified := func() string { return strconv.FormatInt(w.hookA.hits.Load(), 10) }
+	view := func() string {
+		all := []string{"notifications: " + notified()}
+		for _, command := range confCommands {
+			all = append(all, w.call(http.MethodGet, pathAdminQueues+"/"+command, w.adminA, nil).raw)
+		}
+		return strings.Join(all, "\n")
+	}
+	each("pause")
+	before := view()
+	act()
+	if after := view(); after != before || strings.Count(after, `"paused":true`) != len(confCommands) {
+		w.t.Errorf("tenant A's paused queues changed:\n before %s\n after  %s", before, after)
+	}
+	each("resume")
+	// Its own resume tells tenant A's subscription about the tasks that wait.
+	w.baseline[keyNotifications] = notified()
+}
+
+// pauseQueueCase: a pause belongs to the queue of one tenant. Tenant B, who
+// pauses the commands tenant A has paused, starts pauses of its own and learns
+// nothing about the others. They stand when tenant A resumes its queues, and
+// tenant A does not notice them.
+func (w *isolationWorld) pauseQueueCase() {
+	queue := func(command string) string { return pathAdminQueues + "/" + command }
+	w.whilePaused(func() {
+		w.expectAsUnused(http.MethodGet, queue)
+		for _, command := range append([]string{confUnused}, confCommands...) {
+			r := w.call(http.MethodPost, queue(command)+"/pause", w.adminB, map[string]any{keyReason: "by tenant B"})
+			w.expect(r, http.StatusOK, "", "pause as tenant B")
+			if by, _ := r.body["pausedBy"].(string); !strings.HasSuffix(by, isoTenantB) || r.body["pauseReason"] != "by tenant B" {
+				w.t.Errorf("tenant B paused %s and got %s, want a pause of its own", command, r.raw)
+			}
+		}
+	})
+	w.expectUnchanged()
+	for _, command := range append([]string{confUnused}, confCommands...) {
+		if state := w.call(http.MethodGet, queue(command), w.adminB, nil); state.body["paused"] != true {
+			w.t.Errorf("tenant B paused %s, tenant A resumed it, and tenant B sees %s", command, state.raw)
+		}
+		w.expect(w.call(http.MethodPost, queue(command)+"/resume", w.adminB, nil), http.StatusOK, "", "resume as tenant B")
+	}
+}
+
+func (w *isolationWorld) resumeQueueCase() {
+	w.whilePaused(func() {
+		w.expectAsUnused(http.MethodPost, func(command string) string { return pathAdminQueues + "/" + command + "/resume" })
+	})
+}
+
+func (w *isolationWorld) purgeQueueCase() {
+	for _, state := range []string{"ready", "delayed", "dlq"} {
+		w.expectAsUnused(http.MethodPost, func(command string) string {
+			return pathAdminQueues + "/" + command + "/purge?limit=1000&state=" + state
+		})
 	}
 }
 

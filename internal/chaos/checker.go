@@ -34,7 +34,7 @@ func DefaultOptions() Options {
 
 // Violation is one broken invariant.
 type Violation struct {
-	// Invariant is I1 to I9, as docs/resilience.md numbers them.
+	// Invariant is I1 to I10, as docs/resilience.md numbers them.
 	Invariant string `json:"invariant"`
 	// Rule names the check that failed; it is stable across runs.
 	Rule string `json:"rule"`
@@ -100,6 +100,7 @@ func Check(ops []Op, final FinalState, opt Options) Report {
 	c.checkConvergence()  // I7
 	c.checkForwardReads() // I8
 	c.checkFailures()     // I9
+	c.checkPauses()       // I10
 	return Report{Violations: c.out, Notes: c.notes}
 }
 
@@ -163,7 +164,7 @@ func (c *checker) index(op *Op) {
 		c.followups[op.Delivery] = append(c.followups[op.Delivery], op)
 	case KindNack, KindAbandon:
 		c.followups[op.Delivery] = append(c.followups[op.Delivery], op)
-	case KindSchedule, KindFault:
+	case KindSchedule, KindPauseQueue, KindResumeQueue, KindFault:
 	}
 }
 

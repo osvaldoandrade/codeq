@@ -364,6 +364,7 @@ func (s *scenario) drain() (time.Duration, bool) {
 	started := time.Now()
 	quiet := 0
 	for time.Since(started) < drainTimeout {
+		s.resumeQueues()
 		if s.nothingListed() {
 			quiet++
 			if quiet == 2 {
@@ -375,6 +376,19 @@ func (s *scenario) drain() (time.Duration, bool) {
 		time.Sleep(250 * time.Millisecond)
 	}
 	return time.Since(started), false
+}
+
+// resumeQueues resumes every queue that a node shows as paused. A pause that was
+// still on its way when the operator gave up on it can arrive after the last
+// resume.
+func (s *scenario) resumeQueues() {
+	for _, command := range workloadCommands {
+		for _, node := range s.cluster.ids {
+			if q, err := s.api.QueueStats(node, command); err == nil && q.Paused {
+				s.api.ResumeQueue("drain", node, command)
+			}
+		}
+	}
 }
 
 var unfinishedStates = []string{"ready", "delayed", "inProgress"}
@@ -418,6 +432,7 @@ func (s *scenario) conclude(final FinalState) verdict {
 	}
 	if report.OK() && len(s.problems) == 0 {
 		s.checkTamperingIsDetected(ops, final, opt)
+		s.checkForgedDeliveryIsDetected(ops, final, opt)
 		switch {
 		case *flagKeep:
 			s.saveArtifacts(ops, final, report)
@@ -553,6 +568,46 @@ func (s *scenario) checkTamperingIsDetected(ops []Op, final FinalState, opt Opti
 	if !hasRule(Check(ops, behind, opt), "nodes-disagree-on-task", victim) {
 		s.t.Errorf("the checker did not notice that one node holds an older state of task %s", victim)
 	}
+}
+
+// checkForgedDeliveryIsDetected does the same with the history: it moves a
+// delivery into a pause of the run, and requires the checker to notice. A run
+// without a pause has not tested I10 at all, which only a cluster that refuses
+// pauses to the end may cause.
+func (s *scenario) checkForgedDeliveryIsDetected(ops []Op, final FinalState, opt Options) {
+	held := heldPauses(ops)
+	if len(held) == 0 {
+		if refusesPauses(ops) {
+			s.t.Logf("the cluster offers no pause of a queue; the run says nothing about I10")
+		} else {
+			s.t.Errorf("no pause of a queue was confirmed; the operator did nothing")
+		}
+		return
+	}
+	for i := range ops {
+		if ops[i].Kind != KindClaim || ops[i].Outcome != Ack || ops[i].Task == nil {
+			continue
+		}
+		forged, task := append([]Op(nil), ops...), *ops[i].Task
+		task.Command = held[0].command
+		forged[i].Task, forged[i].Start, forged[i].End = &task, held[0].from, held[0].from
+		if !hasRule(Check(forged, final, opt), "paused-queue-delivered", task.ID) {
+			s.t.Errorf("the checker did not notice a delivery of task %s from a paused queue", task.ID)
+		}
+		return
+	}
+}
+
+// refusesPauses reports whether the server refused the last request to pause a
+// queue.
+func refusesPauses(ops []Op) bool {
+	refused := false
+	for i := range ops {
+		if ops[i].Kind == KindPauseQueue {
+			refused = ops[i].Outcome == Rejected
+		}
+	}
+	return refused
 }
 
 func hasRule(report Report, rule, task string) bool {

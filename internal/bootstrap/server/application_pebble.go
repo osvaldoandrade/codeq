@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
@@ -66,6 +67,7 @@ type pebbleRuntime struct {
 	subs          services.SubscriptionService
 	limiter       *ratelimit.InMemoryLimiter
 	topicStore    *pebblestore.TopicStore
+	queueStates   *pebblestore.QueueStateStore
 	guard         *diskguard.Guard
 	monitorDone   chan struct{}
 	// dataDir is the data directory, checked against numShards.
@@ -528,6 +530,11 @@ func applyOffsetShard(cfg *config.Config, idx int, raftCfg *raftpkg.Config) erro
 
 func (rt *pebbleRuntime) routeRepositories() error {
 	rt.topicStore = pebblestore.NewTopicStore(rt.dbs[0], rt.dbs[1:]...)
+	queueStates, err := pebblestore.OpenQueueStateStore(rt.dbs[0], rt.dbs[1:]...)
+	if err != nil {
+		return err
+	}
+	rt.queueStates = queueStates
 	announcePolicyEnforcement(context.Background(), rt.logger, rt.dbs[0], rt.cfg.MaxAttemptsDefault)
 	for i, db := range rt.dbs {
 		db.SetTopicPolicyReader(rt.topicStore)
@@ -592,6 +599,7 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 	go cleanup.Start(rt.bgCtx)
 	app := rt.newApplication(rt.httpEngine(), scheduler, results)
 	app.Schedules = rt.startSchedules(notifier, callback)
+	app.Queues = rt.newQueueService(notifier)
 	if err := rt.applyOptions(app); err != nil {
 		return nil, err
 	}
@@ -636,7 +644,8 @@ func (rt *pebbleRuntime) flushTracing(ctx context.Context) {
 func (rt *pebbleRuntime) notificationServices() (services.NotifierService, services.SubscriptionCleanupService, services.ResultCallbackService) {
 	rt.subs = services.NewSubscriptionService(rt.subRepo, rt.webhookPolicy)
 	bucket := ratelimit.Bucket(rt.cfg.RateLimit.Webhook)
-	notifier := services.NewNotifierService(rt.subRepo, rt.logger, rt.cfg.WebhookHmacSecret, rt.cfg.SubscriptionMinIntervalSeconds, rt.limiter, bucket, rt.webhook)
+	notifier := services.NewNotifierService(rt.subRepo, rt.logger, rt.cfg.WebhookHmacSecret, rt.cfg.SubscriptionMinIntervalSeconds, rt.limiter, bucket, rt.webhook,
+		services.WithPausedQueues(rt.queueStates.Paused))
 	cleanup := services.NewSubscriptionCleanupService(rt.subRepo, rt.logger, rt.cfg.SubscriptionCleanupIntervalSeconds)
 	callback := services.NewResultCallbackService(
 		rt.logger, rt.cfg.WebhookHmacSecret, rt.cfg.ResultWebhookMaxAttempts,
@@ -644,6 +653,15 @@ func (rt *pebbleRuntime) notificationServices() (services.NotifierService, servi
 		rt.limiter, bucket, rt.webhook,
 	)
 	return notifier, cleanup, callback
+}
+
+// newQueueService builds the service that pauses, resumes and purges queues. It
+// waits for the cluster version that introduces the record of a paused queue
+// (ADR 0020): a leader of an older release ignores the record and goes on
+// handing out the tasks.
+func (rt *pebbleRuntime) newQueueService(notifier services.NotifierService) *queuesapp.Service {
+	available := func() error { return rt.gate.Require(clusterversion.QueueState) }
+	return queuesapp.NewService(rt.queueStates, rt.taskRepo, notifier, available, rt.logger, time.Now)
 }
 
 func (rt *pebbleRuntime) startReapers(callback services.ResultCallbackService) {

@@ -110,6 +110,15 @@ func producerClaims(c *gin.Context) *auth.Claims {
 	return claims
 }
 
+// Subject returns the subject of the token of a producer or an administrator, or
+// "" when the token names none.
+func Subject(c *gin.Context) string {
+	if claims := producerClaims(c); claims != nil {
+		return claims.Subject
+	}
+	return ""
+}
+
 // missingScope is the answer to a valid token that holds none of the scopes in
 // anyOf.
 func missingScope(anyOf ...string) *domain.Error {

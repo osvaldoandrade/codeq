@@ -7,15 +7,16 @@ import (
 
 // Invariant numbers, as docs/resilience.md lists them.
 const (
-	i1 = "I1"
-	i2 = "I2"
-	i3 = "I3"
-	i4 = "I4"
-	i5 = "I5"
-	i6 = "I6"
-	i7 = "I7"
-	i8 = "I8"
-	i9 = "I9"
+	i1  = "I1"
+	i2  = "I2"
+	i3  = "I3"
+	i4  = "I4"
+	i5  = "I5"
+	i6  = "I6"
+	i7  = "I7"
+	i8  = "I8"
+	i9  = "I9"
+	i10 = "I10"
 )
 
 // checkAcknowledged is I1: every acknowledged create is, once the faults are

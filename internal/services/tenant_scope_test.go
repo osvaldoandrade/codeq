@@ -319,6 +319,34 @@ func TestNotifierReachesOnlySubscriptionsOfTheTasksTenant(t *testing.T) {
 	expect("tasks nobody subscribed to became ready", 2, 1)
 }
 
+// The subscriptions of a paused queue hear nothing, because the workers they
+// call would find nothing.
+func TestNotifierIsQuietAboutAPausedQueue(t *testing.T) {
+	ctx := context.Background()
+	stores := openPebbleStores(t)
+	paused := map[string]bool{"render of " + scopeTenantA: true}
+	notifier := NewNotifierService(stores.subs, slog.Default(), "", 5, nil, ratelimit.Bucket{}, nil,
+		WithPausedQueues(func(cmd domain.Command, tenantID string) bool { return paused[string(cmd)+" of "+tenantID] }))
+	a, b := newCallbackCounter(t), newCallbackCounter(t)
+	for tenant, receiver := range map[string]*callbackCounter{scopeTenantA: a, scopeTenantB: b} {
+		if _, err := NewSubscriptionService(stores.subs, nil).Create(ctx, tenant, receiver.server.URL, []domain.Command{"render", "export"}, "fanout", "", 3600, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	notify := func(cmd domain.Command, wantA, wantB int64) {
+		t.Helper()
+		notifier.NotifyQueueReady(ctx, cmd, scopeTenantA)
+		notifier.NotifyQueueReady(ctx, cmd, scopeTenantB)
+		if a.hits.Load() != wantA || b.hits.Load() != wantB {
+			t.Fatalf("%s: tenant A was called %d times and tenant B %d times, want %d and %d", cmd, a.hits.Load(), b.hits.Load(), wantA, wantB)
+		}
+	}
+	notify("render", 0, 1)
+	notify("export", 1, 2)
+	clear(paused)
+	notify("render", 2, 3)
+}
+
 // TestSchedulerNotifiesForTheTasksTenant: every path that makes a task ready
 // names that task's tenant to the notifier.
 func TestSchedulerNotifiesForTheTasksTenant(t *testing.T) {

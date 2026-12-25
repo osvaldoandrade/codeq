@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
@@ -37,6 +38,7 @@ type Application struct {
 	Scheduler         services.SchedulerService
 	Results           services.ResultsService
 	Subs              services.SubscriptionService
+	Queues            *queuesapp.Service
 	Topics            *topicsapp.Service
 	Schedules         *schedulesapp.Service
 	Logger            *slog.Logger
