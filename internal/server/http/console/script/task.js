@@ -67,7 +67,7 @@ function sentence(found) {
     case 'IN_PROGRESS':
       return running(found);
     case 'COMPLETED':
-      return `Completed ${ago(finishedAt ?? updatedAt)}, after ${tries}.`;
+      return `Completed ${ago(finishedAt ?? updatedAt)}, in attempt ${maxAttempts ? `${number(attempts)} of ${number(maxAttempts)}` : number(attempts)}.`;
     case 'FAILED':
       return `Failed ${ago(finishedAt ?? updatedAt)}, after ${tries}. It is a dead letter: no worker gets it again until somebody requeues it.`;
     case 'CANCELLED':
@@ -126,10 +126,10 @@ const attemptsOf = (log) => table({
   key: ({ n, endedAt }) => `${n} ${endedAt}`,
   columns: [
     { title: 'Attempt', kind: 'number', cell: ({ n }) => number(n) },
-    { title: 'Outcome', cell: ({ outcome }) => state(...(outcomes[outcome] ?? ['quiet', 'ring', outcome])) },
+    { title: 'Outcome', kind: 'how', cell: ({ outcome }) => state(...(outcomes[outcome] ?? ['quiet', 'ring', outcome])) },
     { title: 'Ended', kind: 'number', cell: ({ endedAt }) => when(endedAt) },
     { title: 'Ran for', kind: 'number', cell: ranFor },
-    { title: 'Worker', cell: ({ workerId }) => workerId && named(workerId) },
+    { title: 'Worker', kind: 'wide', cell: ({ workerId }) => workerId && named(workerId) },
     { title: 'Error', kind: 'long', cell: ({ error }) => error },
   ],
 });
@@ -146,7 +146,7 @@ function about(found) {
   const { command, metadata = {}, deadLetter } = found;
   const pairs = Object.entries(metadata);
   return [
-    section('About it', facts([
+    section('Details', facts([
       ['Queue', link('queues', { name: command }, named(command))],
       ['Created', when(found.createdAt)],
       ['Changed', when(found.updatedAt)],

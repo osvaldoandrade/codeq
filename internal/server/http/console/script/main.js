@@ -1,7 +1,7 @@
 import { go, here, onArrival } from './address.js';
 import { onRefusedToken } from './api.js';
 import { deadLetters } from './dead-letters.js';
-import { h } from './dom.js';
+import { drawing, h } from './dom.js';
 import { since } from './format.js';
 import { button, empty, facts, field, named, problem, when } from './parts.js';
 import { queues } from './queues.js';
@@ -105,7 +105,7 @@ function begin() {
   const ends = h('span', { class: 'ends', hidden: true }, 'Token ends ', when(expiresAt));
   person.replaceChildren(
     ends,
-    button(['Tenant ', named(tenantId)], undefined, { popovertarget: 'token' }),
+    button(['Tenant ', named(tenantId), ' ', drawing('down')], undefined, { popovertarget: 'token' }),
     h(
       'div', { id: 'token', popover: 'auto', class: 'menu' },
       facts([

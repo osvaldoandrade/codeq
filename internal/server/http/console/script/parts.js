@@ -69,13 +69,18 @@ export function copyButton(text, what) {
 // How much of a text that is cut in a table appears under the pointer.
 const glimpse = 1000;
 
-// table makes a table. A column has a title and a function that makes its cell. Its
-// kind is 'number', which is aligned to the right, or 'long' for a text that is cut
-// at the width that is left. sort is the address that sorts by it, and sorted how
-// the table is sorted now. The first column names the row.
+// table makes a table. A column has a title and a function that makes its cell.
+// sort is the address that sorts by it, and sorted how the table is sorted now. The
+// first column names the row. The kind of a column has one or more of these words:
 //
-// On a narrow screen a row is laid out as a block, and a browser then forgets
-// that it is a row. The roles keep it one for a screen reader.
+//   number   is aligned to the right.
+//   long     is a text that is cut at the width that is left, and most gets more
+//            of it than the others.
+//   how      is the state of the row. On a narrow screen it is next to its name.
+//   wide     takes a line for itself on a narrow screen.
+//
+// There a row is laid out as a block, and a browser then forgets that it is a row.
+// The roles keep it one for a screen reader.
 export function table({ label, columns, rows, key }) {
   const title = ({ title: text, kind, sort, sorted }) => h(
     'th', { scope: 'col', role: 'columnheader', class: kind, 'aria-sort': sorted },
@@ -87,7 +92,7 @@ export function table({ label, columns, rows, key }) {
       first ? 'th' : 'td',
       {
         scope: first && 'row', role: first ? 'rowheader' : 'cell', class: kind, 'data-label': text,
-        title: kind === 'long' && !missing(content) && content.slice(0, glimpse),
+        title: kind?.startsWith('long') && !missing(content) && content.slice(0, glimpse),
       },
       missing(content) ? none() : content,
     );
@@ -157,7 +162,7 @@ function meaning(error) {
     case 403:
       return ['This token may not do that', untouched];
     case 404:
-      return ['Not found'];
+      return ['Not found', error.code === 'task_not_found' && 'A finished task is deleted a day after its end, or when its topic says.'];
     case 409:
     case 410:
       return ['This is not possible now', untouched];
@@ -168,6 +173,10 @@ function meaning(error) {
   }
 }
 
+// full makes a sentence of a message of the server, which begins and ends like a
+// part of one.
+const full = (message) => message.charAt(0).toUpperCase() + message.slice(1) + (/[.!?]$/.test(message) ? '' : '.');
+
 // problem shows an error: what it means, what the server said, and the code and
 // the request ID, under which the log of the server has more. again repeats what
 // failed.
@@ -176,7 +185,7 @@ export function problem(error, again) {
   return h(
     'div', { class: 'problem', role: 'alert' },
     h('p', { class: 'title' }, state('bad', 'triangle', title)),
-    h('p', {}, [error.message, ...advice].filter(Boolean).join(' ')),
+    h('p', {}, [full(error.message), ...advice].filter(Boolean).join(' ')),
     (error.code || error.requestId) && h(
       'p', { class: 'hint' },
       error.code && ['Code ', named(error.code)], error.code && error.requestId && ', ',

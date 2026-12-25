@@ -41,6 +41,11 @@ func TestConsolePictures(t *testing.T) {
 		cfg.Console.Enabled = true
 		suiteData(t, cfg, func(db *pebblestore.DB, _ *pebblestore.TaskRepository) { age(t, db) })
 	})
+	// A queue is found held back by the claim that would have been next.
+	worker := s.workerToken(shopTenant, "crm-1")
+	for command, status := range map[string]int{"sync-crm": http.StatusOK, "ship-order": http.StatusNoContent} {
+		s.expect(s.call(http.MethodPost, pathClaim, worker, map[string]any{keyCommands: []string{command}, "leaseSeconds": 600}), status, "", "claim "+command)
+	}
 	b := browser.Start(t)
 	token := s.scopedToken(shopTenant, []string{auth.ScopeAdmin}, nil, func(claims map[string]any) {
 		claims[claimSubject] = "ana.souza"
@@ -75,6 +80,7 @@ func TestConsolePictures(t *testing.T) {
 	page.Click("input[type=password]", "")
 	page.Type(token)
 	page.Click("button", "Sign in")
+	page.Shows("Tenant " + shopTenant)
 	for _, view := range []struct{ name, address string }{
 		{"02-queues", "queues"},
 		{"03-queue", "queues?name=send_email"},

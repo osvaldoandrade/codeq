@@ -1,10 +1,10 @@
 import { address, go } from './address.js';
 import { call, each } from './api.js';
-import { allQueues, topicOf } from './directory.js';
 import { h } from './dom.js';
 import { number, plural, seconds } from './format.js';
 import { checkField, choiceField, editor, numberField, numbersField, textField } from './form.js';
 import { empty, facts, field, link, named, section, table, when } from './parts.js';
+import { allQueues, topicOf } from './queue-data.js';
 import { say, screen } from './screen.js';
 
 export function topics({ name, edit }) {
@@ -64,8 +64,8 @@ const overview = (all) => table({
     { title: 'Topic', cell: ({ topicName }) => link('topics', { name: topicName }, named(topicName)) },
     { title: 'Priorities', cell: ({ policy }) => policy.priorityTiers.join(', ') },
     { title: 'Attempts', kind: 'number', cell: ({ policy }) => number(policy.maxAttempts) },
-    { title: 'At once', kind: 'number', cell: ({ policy }) => policy.maxConsumers && number(policy.maxConsumers) },
-    { title: 'Per second', kind: 'number', cell: ({ policy }) => policy.maxDispatchPerSecond && number(policy.maxDispatchPerSecond) },
+    { title: 'Most in progress', kind: 'number', cell: ({ policy }) => policy.maxConsumers && number(policy.maxConsumers) },
+    { title: 'Most per second', kind: 'number', cell: ({ policy }) => policy.maxDispatchPerSecond && number(policy.maxDispatchPerSecond) },
     { title: 'Ordered', cell: ({ policy }) => policy.ordered && 'yes' },
     { title: 'Changed', kind: 'number', cell: ({ updatedAt }) => when(updatedAt) },
   ],
@@ -75,12 +75,15 @@ const none = (names) => empty(h('p', {}, names.length > 0
   ? `None of the ${plural(names.length, 'queue')} that hold a task now has a topic. They work by the settings of the server.`
   : 'No queue holds a task now, so the console knows no name to ask for.'));
 
-const remark = (names, all) => h('p', { class: 'hint' }, [
-  'The API does not list the topics, so these are the ones of the queues that hold a task now.',
-  all.length > 0 && names.length > all.length && `${plural(Math.min(names.length, most) - all.length, 'queue')} of them have no topic.`,
-  names.length > most && `Only the first ${number(most)} queues were asked for theirs.`,
-  'Open another topic by its name.',
-].filter(Boolean).join(' '));
+const remark = (names, all) => {
+  const without = Math.min(names.length, most) - all.length;
+  return h('p', { class: 'hint' }, [
+    'The API does not list the topics. These are the ones of the queues that hold a task now.',
+    all.length > 0 && without > 0 && `${plural(without, 'more queue')} ${without === 1 ? 'has' : 'have'} none.`,
+    names.length > most && `The console has asked for the first ${number(most)} queues only.`,
+    'Any other topic opens by its name.',
+  ].filter(Boolean).join(' '));
+};
 
 // ----------------------------------------------------------------- one topic
 

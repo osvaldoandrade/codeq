@@ -1,9 +1,9 @@
 import { addressable, call, each } from './api.js';
 import { ask, repeat } from './dialog.js';
-import { allQueues } from './directory.js';
 import { h } from './dom.js';
 import { number, plural } from './format.js';
 import { button, empty, link, named, state, table, when } from './parts.js';
+import { allQueues, lastFailure } from './queue-data.js';
 import { say, screen } from './screen.js';
 import { can } from './session.js';
 import { taskList } from './task-list.js';
@@ -21,7 +21,7 @@ function overview() {
       queues = (await allQueues({ signal, asked })).filter(({ dlq }) => dlq > 0).sort((a, b) => b.dlq - a.dlq);
       paint();
       await each(queues.filter(({ name }) => addressable(name)), async ({ name }) => {
-        const [{ dlq }, last] = await Promise.all([call('GET', ['admin', 'queues', name], { signal }), latest(name, signal)]);
+        const [{ dlq }, last] = await Promise.all([call('GET', ['admin', 'queues', name], { signal }), lastFailure(name, signal)]);
         read.set(name, { name, dlq, last });
       });
     },
@@ -31,18 +31,6 @@ function overview() {
         : empty(h('p', {}, 'No queue has a dead letter. A task becomes one when its last attempt has failed, and stays one for 14 days unless the topic says otherwise.')),
     }),
   });
-}
-
-// latest is the task of the queue that failed last. A cluster that keeps no list
-// of finished tasks yet has none.
-async function latest(name, signal) {
-  try {
-    const { tasks } = await call('GET', ['admin', 'queues', name, 'tasks'], { signal, query: { state: 'failed', limit: 1 } });
-    return tasks[0];
-  } catch (error) {
-    if (error.code === 'feature_unavailable') return undefined;
-    throw error;
-  }
 }
 
 const list = (queues) => table({

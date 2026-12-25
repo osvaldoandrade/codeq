@@ -36,7 +36,7 @@ export function ranFor(attempt) {
   return span(new Date(attempt.endedAt) - new Date(attempt.claimedAt));
 }
 
-const metadata = ({ metadata: pairs }) => pairs && Object.entries(pairs).map(([key, value]) => `${key}=${value}`).join('  ');
+const metadata = ({ metadata: pairs }) => pairs && Object.entries(pairs).map(([key, value]) => `${key}=${value}`).join(', ');
 
 const columns = {
   id: { title: 'Task', cell: ({ id }) => [link('tasks', { id }, named(id)), copyButton(id, 'the ID')] },
@@ -45,13 +45,13 @@ const columns = {
   failed: { title: 'Failed', kind: 'number', cell: ({ finishedAt, updatedAt }) => when(finishedAt ?? updatedAt) },
   claimed: { title: 'Claimed', kind: 'number', cell: ({ claimedAt }) => when(claimedAt) },
   lease: { title: 'Lease ends', kind: 'number', cell: ({ leaseUntil }) => when(leaseUntil) },
-  worker: { title: 'Worker', cell: ({ workerId }) => workerId && named(workerId) },
+  worker: { title: 'Worker', kind: 'wide', cell: ({ workerId }) => workerId && named(workerId) },
   priority: { title: 'Priority', kind: 'number', cell: ({ priority }) => number(priority) },
   attempts: { title: 'Attempts', kind: 'number', cell: attempts },
   took: { title: 'Ran for', kind: 'number', cell: (task) => ranFor(lastRun(task)) },
-  key: { title: 'Concurrency key', cell: ({ concurrencyKey }) => concurrencyKey && named(concurrencyKey) },
+  key: { title: 'Concurrency key', kind: 'wide', cell: ({ concurrencyKey }) => concurrencyKey && named(concurrencyKey) },
   progress: { title: 'Progress', kind: 'long', cell: ({ progress }) => progress !== undefined && JSON.stringify(progress) },
-  error: { title: 'Error', kind: 'long', cell: ({ error }) => error },
+  error: { title: 'Error', kind: 'long most', cell: ({ error }) => error },
   reason: { title: 'Reason', kind: 'long', cell: ({ error }) => error },
   metadata: { title: 'Metadata', kind: 'long', cell: metadata },
 };
@@ -65,14 +65,14 @@ const columnsOf = {
   cancelled: ['id', 'reason', 'finished', 'attempts', 'metadata'],
 };
 
-// What has to happen for a task to be in the list.
-const appears = {
-  ready: 'A task is ready when it is created without a delay, or when its delay has passed.',
-  inProgress: 'A task is in progress while a worker holds it.',
-  delayed: 'A task is delayed when it is created for later, and while it waits for its next attempt.',
-  dlq: 'A task becomes a dead letter when its last attempt has failed.',
-  completed: 'A completed task is listed until its retention ends, which is a day unless the topic says otherwise.',
-  cancelled: 'A cancelled task is listed until its retention ends, which is a day unless the topic says otherwise.',
+// What an empty list says: that there is nothing, and what makes a task appear.
+const absent = {
+  ready: ['No task of ', ' is ready. A task is ready when it is created without a delay, or when its delay has passed.'],
+  inProgress: ['No task of ', ' is in progress. A task is in progress while a worker holds it.'],
+  delayed: ['No task of ', ' is delayed. A task is delayed when it is created for later, and while it waits for its next attempt.'],
+  dlq: ['No task of ', ' is a dead letter. A task becomes one when its last attempt has failed.'],
+  completed: ['No completed task of ', ' is kept. One is listed for a day after its end, unless the topic says otherwise.'],
+  cancelled: ['No cancelled task of ', ' is kept. One is listed for a day after its end, unless the topic says otherwise.'],
 };
 
 // ---------------------------------------------------------------------- tools
@@ -132,8 +132,8 @@ export function taskList({ view, title, trail, params, queue, state, source = [s
       });
       return {
         actions: actions(stats, self, filters.length > 0),
+        tabs: tabs(queue, state, stats),
         body: [
-          tabs(queue, state, stats),
           rows || nothing({ queue, state, filtered: filters.length > 0, more: nextCursor, later: params.cursor }),
           paging(view, params, nextCursor),
         ],
@@ -155,8 +155,8 @@ function nothing({ queue, state, filtered, more, later }) {
   if (more) return empty(h('p', {}, 'None of the tasks the server has looked at so far has this metadata. The next page goes on.'));
   if (later) return empty(h('p', {}, 'The list ends here.'));
   if (filtered) return empty(h('p', {}, 'No task in this list has this metadata.'));
-  const [, title] = states.find(([key]) => key === state);
-  return empty(h('p', {}, `${title}: no task of `, named(queue), '. ', appears[state]));
+  const [before, after] = absent[state];
+  return empty(h('p', {}, before, named(queue), after));
 }
 
 function paging(view, params, next) {

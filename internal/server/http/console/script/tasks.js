@@ -1,8 +1,8 @@
 import { address, go, rename } from './address.js';
 import { deadLetters } from './dead-letters.js';
-import { allQueues } from './directory.js';
 import { h } from './dom.js';
 import { choice, field, named, section } from './parts.js';
+import { allQueues } from './queue-data.js';
 import { screen } from './screen.js';
 import { can } from './session.js';
 import { listOf, states, taskList } from './task-list.js';

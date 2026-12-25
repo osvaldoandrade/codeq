@@ -1,20 +1,43 @@
 import { call } from './api.js';
 import { who } from './session.js';
 
-// Which queues there are. The API knows it from the tasks: a queue is there while
-// it holds one that waits, is in progress or has failed.
-//
-// The server reads all of them for the answer, so it is kept for a while, and the
-// views that only need the names do with it.
+// What the API says about queues, for the views that show it.
+
 const lifetime = 60_000;
 let answered = { at: -Infinity };
 
+// allQueues lists the queues with their depths. The API knows them from the tasks:
+// a queue is there while it holds one that waits, is in progress or has failed.
+//
+// The server reads all of those tasks for the answer, so the console keeps it for a
+// while, and asks again before that only when somebody wants it to.
 export async function allQueues({ signal, asked } = {}) {
   if (asked || Date.now() - answered.at > lifetime || answered.of !== who()) {
     const counts = await call('GET', ['admin', 'queues'], { signal });
     answered = { at: Date.now(), of: who(), queues: sum(counts) };
   }
   return answered.queues;
+}
+
+// readQueue asks how a queue is doing, and for the task that is claimed next.
+export async function readQueue(name, signal) {
+  const path = ['admin', 'queues', name];
+  const stats = await call('GET', path, { signal });
+  if (stats.ready === 0) return { ...stats, name };
+  const { tasks } = await call('GET', [...path, 'tasks'], { signal, query: { state: 'ready', limit: 1 } });
+  return { ...stats, name, next: tasks[0] };
+}
+
+// lastFailure asks for the task of a queue that failed last. A cluster that keeps
+// no list of finished tasks yet has none.
+export async function lastFailure(name, signal) {
+  try {
+    const { tasks } = await call('GET', ['admin', 'queues', name, 'tasks'], { signal, query: { state: 'failed', limit: 1 } });
+    return tasks[0];
+  } catch (error) {
+    if (error.code === 'feature_unavailable') return undefined;
+    throw error;
+  }
 }
 
 // topicOf returns the name of the topic that governs a queue: the queue may have it

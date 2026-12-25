@@ -69,7 +69,8 @@ ul,
 dl,
 dd,
 pre,
-fieldset {
+fieldset,
+legend {
   margin: 0;
   padding: 0;
 }
@@ -175,6 +176,7 @@ footer {
   flex-wrap: wrap;
   align-items: center;
   gap: 0 1.5rem;
+  min-height: 2.75rem;
   border-bottom: 1px solid var(--line);
 }
 
@@ -276,8 +278,8 @@ footer {
   font-size: var(--large);
 }
 
-.condition:empty,
-.actions:empty {
+/* Nothing takes no room, and no gap next to it. */
+:is(.condition, .actions, .above, form > .hint, form > div):empty {
   display: none;
 }
 
@@ -316,7 +318,7 @@ footer {
 
 .columns {
   display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 3fr);
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
   gap: 1.5rem 3rem;
 }
 
@@ -454,10 +456,14 @@ tbody tr:hover {
 }
 
 .long {
-  width: 30%;
+  width: 25%;
   max-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.most {
+  width: 50%;
 }
 
 .action {
@@ -465,7 +471,8 @@ tbody tr:hover {
 }
 
 td.action {
-  padding-block: 0.125rem;
+  padding-block: 0;
+  vertical-align: middle;
 }
 
 /* -------------------------------------------------------------------- times */
@@ -567,6 +574,7 @@ tr:has(:focus-visible) time:not(:hover) .exact > *::before {
 button,
 .button {
   display: inline-block;
+  min-height: 1.875rem;
   padding: 0.1875rem 0.75rem;
   border: 1px solid var(--edge);
   border-radius: 4px;
@@ -603,11 +611,13 @@ button:disabled {
 }
 
 td.action button {
+  min-height: 0;
   padding-block: 0;
 }
 
 .copy,
 .close {
+  min-height: 0;
   padding: 0.125rem 0.25rem;
   border-color: transparent;
   color: var(--muted);
@@ -630,7 +640,8 @@ td.action button {
 input,
 select,
 textarea {
-  max-width: 100%;
+  min-width: 0;
+  min-height: 1.875rem;
   padding: 0.1875rem 0.5rem;
   border: 1px solid var(--edge);
   border-radius: 4px;
@@ -641,6 +652,7 @@ textarea {
 
 input[type="checkbox"],
 input[type="radio"] {
+  min-height: 0;
   margin: 0;
   accent-color: var(--accent);
 }
@@ -683,7 +695,6 @@ textarea {
 
 .tools .field:has(> .name) {
   width: 24rem;
-  max-width: 100%;
 }
 
 .tools .field:has(> select) {
@@ -887,9 +898,12 @@ dialog legend {
     grid-template-columns: repeat(2, 1fr);
   }
 
-  .tools .field,
+  .tools .field {
+    flex: 1 1 8rem;
+  }
+
   .tools .field:has(> .name) {
-    width: 100%;
+    flex-basis: 100%;
   }
 
   /* A row becomes a block, and each cell says what it is. */
@@ -921,23 +935,55 @@ dialog legend {
     white-space: normal;
   }
 
-  tbody td::before {
+  tbody :is(td, .number)::before {
     content: attr(data-label);
     color: var(--muted);
-    white-space: nowrap;
-  }
-
-  tbody :is(th, .long, .action) {
-    grid-column: 1 / -1;
-  }
-
-  tbody th {
-    justify-content: start;
   }
 
   tbody td {
     text-align: right;
     overflow-wrap: anywhere;
+  }
+
+  tbody :is(th, .long, .wide, .action) {
+    grid-column: 1 / -1;
+  }
+
+  tbody th {
+    justify-content: start;
+    gap: 0 0.5rem;
+  }
+
+  tbody .action {
+    justify-content: end;
+  }
+
+  tbody tr:has(> .how) th {
+    grid-column: 1;
+  }
+
+  tbody .how {
+    grid-area: 1 / 2;
+    justify-content: end;
+  }
+
+  tbody :is(.how, .action)::before {
+    content: none;
+  }
+
+  tbody .how .state {
+    white-space: normal;
+  }
+
+  tbody .long {
+    display: block;
+    width: auto;
+    max-width: none;
+    text-align: left;
+  }
+
+  tbody .long::before {
+    margin-right: 0.75rem;
   }
 }
 

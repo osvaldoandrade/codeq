@@ -33,9 +33,9 @@ const list = () => screen({
         key: ({ name }) => name,
         columns: [
           { title: 'Schedule', cell: ({ name }) => link('schedules', { name }, named(name)) },
-          { title: 'State', cell: condition },
-          { title: 'Rule', cell: ({ spec }) => [named(spec.cron), ' ', h('span', { class: 'hint' }, zone(spec))] },
-          { title: 'Queue', cell: ({ spec }) => named(spec.command) },
+          { title: 'State', kind: 'how', cell: condition },
+          { title: 'Rule', kind: 'wide', cell: ({ spec }) => [named(spec.cron), ' ', h('span', { class: 'hint' }, zone(spec))] },
+          { title: 'Queue', kind: 'wide', cell: ({ spec }) => named(spec.command) },
           { title: 'Next run', kind: 'number', cell: ({ nextRunAt }) => when(nextRunAt) },
           { title: 'Last run', kind: 'number', cell: ({ lastRunAt }) => when(lastRunAt) },
         ],
@@ -85,8 +85,8 @@ const lastRuns = ({ recentRuns }) => section('Last runs', recentRuns
     key: ({ slot, firedAt, taskId }) => `${slot} ${firedAt} ${taskId}`,
     columns: [
       { title: 'Time', kind: 'number', cell: ({ slot, firedAt }) => when(slot ?? firedAt) },
-      { title: 'Outcome', cell: ({ outcome }) => state(...(outcomes[outcome] ?? ['quiet', 'ring', outcome])) },
-      { title: 'Task', cell: ({ taskId }) => taskId && [link('tasks', { id: taskId }, named(taskId)), copyButton(taskId, 'the ID')] },
+      { title: 'Outcome', kind: 'how', cell: ({ outcome }) => state(...(outcomes[outcome] ?? ['quiet', 'ring', outcome])) },
+      { title: 'Task', kind: 'wide', cell: ({ taskId }) => taskId && [link('tasks', { id: taskId }, named(taskId)), copyButton(taskId, 'the ID')] },
     ],
   })
   : h('p', { class: 'hint' }, 'It has not run yet.'));

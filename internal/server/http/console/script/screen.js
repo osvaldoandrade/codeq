@@ -78,8 +78,8 @@ let live = localStorage.getItem(setting) !== 'off';
 //   tools    an element that stays as it is while the body is refreshed.
 //   load     gets what the screen shows from the API. asked says that somebody
 //            pressed "Refresh", and paint shows a part of it already.
-//   render   makes { state, actions, body } of it. It is called again with every
-//            refresh, and only what differs is changed.
+//   render   makes { state, actions, tabs, body } of it. It is called again with
+//            every refresh, and only what differs is changed.
 //   refreshes  when load runs again: 'live' is every few seconds, 'asked' only when
 //            somebody presses "Refresh", and 'never' is for a form, which must not
 //            change while it is filled in.
@@ -90,6 +90,7 @@ export function screen({ title, named: isName, trail, tools, load = () => undefi
   const status = h('span', { class: 'updated' });
   const condition = h('div', { class: 'condition' });
   const actions = h('div', { class: 'actions' });
+  const tabs = h('div', { class: 'above' });
   const body = h('div', { class: 'body' }, h('p', { class: 'hint', role: 'status' }, 'Loading …'));
   const toggle = h('input', { type: 'checkbox', checked: live });
   const refreshing = refreshes !== 'never' && h(
@@ -100,7 +101,7 @@ export function screen({ title, named: isName, trail, tools, load = () => undefi
     'div', { class: 'screen' },
     h('div', { class: 'top' }, trail && h('p', { class: 'trail' }, link(...trail)), !trail && heading, refreshing),
     trail && h('div', { class: 'title' }, heading, condition, actions),
-    tools, body,
+    tabs, tools, body,
   );
 
   let entered = false;
@@ -124,9 +125,12 @@ export function screen({ title, named: isName, trail, tools, load = () => undefi
   function paint(fresh, now = false) {
     clearTimeout(retry);
     data = fresh;
-    const { state: how, actions: buttons = [], body: content } = render(data, self);
-    const next = [h('div', { class: 'condition' }, how), h('div', { class: 'actions' }, buttons), h('div', { class: 'body' }, content)];
-    const shown = [condition, actions, body];
+    const { state: how, actions: buttons, tabs: above, body: content } = render(data, self);
+    const next = [
+      h('div', { class: 'condition' }, how), h('div', { class: 'actions' }, buttons),
+      h('div', { class: 'above' }, above), h('div', { class: 'body' }, content),
+    ];
+    const shown = [condition, actions, tabs, body];
     const waits = !now && loaded > 0 && shown.some((old, i) => inUse(old) && layout(old) !== layout(next[i]));
     if (waits) retry = setTimeout(() => paint(data), 500);
     else shown.forEach((old, i) => patch(old, next[i]));

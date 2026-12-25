@@ -2,10 +2,10 @@ import { address, rename } from './address.js';
 import { addressable, call, each } from './api.js';
 import { condition } from './condition.js';
 import { ask, repeat } from './dialog.js';
-import { allQueues, topicOf } from './directory.js';
 import { h } from './dom.js';
 import { number, plural } from './format.js';
-import { button, copyButton, empty, facts, field, link, named, section, state, table, when } from './parts.js';
+import { block, button, copyButton, empty, facts, field, link, named, section, state, table, when } from './parts.js';
+import { allQueues, lastFailure, readQueue, topicOf } from './queue-data.js';
 import { say, screen } from './screen.js';
 import { can } from './session.js';
 
@@ -17,15 +17,6 @@ const depths = [['ready', 'Ready'], ['inProgress', 'In progress'], ['delayed', '
 const amount = (n) => h('span', { class: n === 0 && 'zero' }, number(n));
 
 const shortly = ({ tone, sign, word }) => state(tone, sign, word);
-
-// readQueue asks how a queue is doing, and for the task that is claimed next.
-export async function readQueue(name, signal) {
-  const path = ['admin', 'queues', name];
-  const stats = await call('GET', path, { signal });
-  if (stats.ready === 0) return { ...stats, name };
-  const { tasks } = await call('GET', [...path, 'tasks'], { signal, query: { state: 'ready', limit: 1 } });
-  return { ...stats, name, next: tasks[0] };
-}
 
 // ------------------------------------------------------------- all the queues
 
@@ -96,9 +87,9 @@ function overview(rows, sort, filter) {
     columns: [
       { title: 'Queue', ...by('name'), cell: ({ name }) => (addressable(name) ? link('queues', { name }, named(name)) : named(name)) },
       // The list of all queues does not say whether one is paused.
-      { title: 'State', cell: (row) => ('paused' in row ? shortly(condition(row, row.next)) : '…') },
+      { title: 'State', kind: 'how', cell: (row) => ('paused' in row ? shortly(condition(row, row.next)) : '…') },
       ...depths.map(([key, title]) => ({ title, kind: 'number', ...by(key), cell: (row) => amount(row[key]) })),
-      { title: 'Next task created', kind: 'number', cell: ({ next: task }) => when(task?.createdAt) },
+      { title: 'Next task created', kind: 'number wide', cell: ({ next: task }) => when(task?.createdAt) },
     ],
   });
 }
@@ -126,7 +117,10 @@ const queue = (name) => screen({
   title: name,
   named: true,
   trail: ['queues', {}, 'Queues'],
-  load: ({ signal }) => readQueue(name, signal),
+  async load({ signal }) {
+    const stats = await readQueue(name, signal);
+    return { ...stats, last: stats.dlq > 0 && await lastFailure(name, signal) };
+  },
   render(stats, self) {
     const how = condition(stats, stats.next);
     return {
@@ -137,7 +131,7 @@ const queue = (name) => screen({
           : button('Pause …', () => pause(name, self)),
         button('Purge …', () => purge(name, stats, self), { class: 'danger' }),
       ],
-      body: [figures(stats), h('p', { class: 'sentence' }, how.sentence), limits(stats), next(stats.next), elsewhere(name)],
+      body: [figures(stats), h('p', { class: 'sentence' }, how.sentence), limits(stats), next(stats.next), lastOne(stats.last), elsewhere(name)],
     };
   },
 });
@@ -158,15 +152,18 @@ function limits(stats) {
   return known.length > 0 && section('Limits', facts(known));
 }
 
+const taskLink = ({ id }) => [link('tasks', { id }, named(id)), copyButton(id, 'the ID')];
+
 const next = (task) => task && section('Next to be claimed', facts([
-  ['Task', [link('tasks', { id: task.id }, named(task.id)), copyButton(task.id, 'the ID')]],
-  ['Created', when(task.createdAt)],
-  ['Priority', number(task.priority)],
+  ['Task', taskLink(task)], ['Created', when(task.createdAt)], ['Priority', number(task.priority)],
+]));
+
+const lastOne = (task) => task && section('Last dead letter', facts([
+  ['Task', taskLink(task)], ['Failed', when(task.finishedAt)], ['Error', task.error && block(task.error, 'the error')],
 ]));
 
 const elsewhere = (name) => section('More of this queue', h('ul', { class: 'links' }, [
   h('li', {}, link('tasks', { queue: name, state: 'completed' }, 'Completed tasks')),
-  h('li', {}, link('tasks', { queue: name, state: 'failed' }, 'Failed tasks')),
   h('li', {}, link('tasks', { queue: name, state: 'cancelled' }, 'Cancelled tasks')),
   can('codeq:admin') && topicOf(name) && h('li', {}, link('topics', { name: topicOf(name) }, 'Policy of the topic')),
 ]));

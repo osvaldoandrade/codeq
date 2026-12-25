@@ -1,4 +1,4 @@
-import { number, plural, since, span } from './format.js';
+import { number, plural, relative, since } from './format.js';
 
 // condition says how a queue is doing, from the statistics of the API and the task
 // that is claimed next: a word for a list, and a sentence about what holds the queue
@@ -15,13 +15,16 @@ export function condition(queue, next) {
 }
 
 function pausedBy({ inProgress, pausedAt, pausedBy: by, pauseReason }) {
-  const whose = [by && `by ${by}`, pausedAt && `${span(since(pausedAt))} ago`].filter(Boolean).join(', ');
-  const going = inProgress > 0 ? `What is in progress (${number(inProgress)}) goes on.` : '';
+  const pause = ['Paused', pausedAt && relative(new Date(pausedAt)), by && `by ${by}`].filter(Boolean).join(' ');
   return {
     tone: 'warn',
     sign: 'bars',
     word: 'Paused',
-    sentence: `Paused ${whose}${pauseReason ? `: ${pauseReason}` : ''}. Workers get no task of this queue until somebody resumes it. ${going}`,
+    sentence: [
+      `${pause}${pauseReason ? `: “${pauseReason}”` : ''}.`,
+      'Workers get no task of this queue until somebody resumes it.',
+      inProgress > 0 && `What is in progress (${number(inProgress)}) goes on.`,
+    ].filter(Boolean).join(' '),
   };
 }
 
