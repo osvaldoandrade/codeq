@@ -145,9 +145,12 @@ write waits for one.
 
 The factor of ten leaves a slow disk its time: Pebble's flushes and compactions
 have to be synced as well, and when they fall behind Pebble holds back every
-write. The longer gap between two syncs counts in full when the power fails, but
-hardly when the process is killed: on a busy server the log reaches the operating
-system without a sync, 32 KiB at a time, and stays there when the process dies.
+write. The longer gap between two syncs counts in full when the power fails. When
+only the process is killed, less is lost as a rule: on a busy server the log also
+reaches the operating system without a sync, 32 KiB at a time, and stays there when
+the process dies. Do not rely on that. When the disk or the processor cannot keep
+up, the log waits in the memory of the process, and a kill can take megabytes of
+it.
 
 What a crash can take with the default:
 
@@ -167,9 +170,9 @@ writes. `fsyncOnCommit: true` rules it out.
 
 `syncIntervalMs: 0` turns the background sync off. An acknowledged write then
 stays in the memory of the process until about 32 KiB of later writes push it
-out, however long that takes, and a killed process takes it along. This is what
-releases before v0.7.0 do. The server logs a warning at its start
-(`event=codeq_storage_unsynced`).
+out, or more when the disk or the processor cannot keep up. However long that
+takes, a killed process takes the write along. This is what releases before v0.7.0
+do. The server logs a warning at its start (`event=codeq_storage_unsynced`).
 
 `syncIntervalMs` is new in v0.7.0, and v0.6.x does not start with a configuration
 that has it. Set it once every node runs v0.7.0, and remove it before you go back

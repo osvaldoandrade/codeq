@@ -1,11 +1,11 @@
 // Package walsync decides when the commits of a Pebble store reach the disk.
 //
 // A commit that asks for no sync is in the write-ahead log only in name.
-// Pebble keeps the end of the log, up to a block of 32 KiB, in the memory of
-// the process until later commits fill the block, and the kernel writes what
-// it was given when it sees fit. On a quiet server an acknowledged write stays
-// in memory for as long as nothing else is written, and a process that is
-// killed takes it along (#837).
+// Pebble keeps the end of the log in the memory of the process: the last block
+// of 32 KiB until later commits fill it, and full blocks until its own writer
+// gets to them. The kernel writes what it was given when it sees fit. On a quiet
+// server an acknowledged write stays in memory for as long as nothing else is
+// written, and a process that is killed takes it along (#837).
 //
 // Whoever writes to a store commits through its one Writer, or syncs the
 // commit. A durable Writer syncs every commit. Any other notes that the store
