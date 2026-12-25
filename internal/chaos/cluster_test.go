@@ -8,8 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -20,6 +18,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/osvaldoandrade/codeq/internal/testutil/ports"
 )
 
 // Identities the nodes are configured with. Each worker has its own token,
@@ -247,7 +247,7 @@ func startCluster(binary, dir string, env *environment, delay time.Duration, log
 // layout picks the ports, creates the proxies and writes each node's
 // environment.
 func (c *Cluster) layout(binary, dir string) error {
-	ports, err := freePorts(2 * len(c.ids))
+	free, err := ports.Free(2 * len(c.ids))
 	if err != nil {
 		return err
 	}
@@ -262,7 +262,7 @@ func (c *Cluster) layout(binary, dir string) error {
 		}
 		c.nodes[id] = &node{
 			id: id, binary: binary, dir: nodeDir, log: logFile,
-			httpPort: ports[2*i], raftAddr: "127.0.0.1:" + strconv.Itoa(ports[2*i+1]),
+			httpPort: free[2*i], raftAddr: "127.0.0.1:" + strconv.Itoa(free[2*i+1]),
 		}
 	}
 	for _, from := range c.ids {
@@ -362,40 +362,6 @@ func mustJSON(v any) string {
 		panic(err)
 	}
 	return string(b)
-}
-
-var (
-	portsMu    sync.Mutex
-	portsTaken = map[int]bool{}
-)
-
-// freePorts returns n ports nothing listens on, below the range the kernel
-// hands out to outgoing connections. A node that is down keeps its ports
-// reserved in practice: no client socket of this machine can land on them
-// before the node starts again.
-func freePorts(n int) ([]int, error) {
-	portsMu.Lock()
-	defer portsMu.Unlock()
-	const low, high = 20000, 30000
-	var out []int
-	for tries := 0; len(out) < n && tries < 2000; tries++ {
-		port := low + rand.IntN(high-low)
-		if portsTaken[port] {
-			continue
-		}
-		// The HTTP listener binds every interface, the Raft one loopback.
-		l, err := net.Listen("tcp", ":"+strconv.Itoa(port))
-		if err != nil {
-			continue
-		}
-		_ = l.Close()
-		portsTaken[port] = true
-		out = append(out, port)
-	}
-	if len(out) < n {
-		return nil, fmt.Errorf("found only %d of %d free ports in %d-%d", len(out), n, low, high)
-	}
-	return out, nil
 }
 
 // waitReady waits until the node answers GET /readyz with 200: its store

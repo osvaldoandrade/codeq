@@ -4,14 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/ports"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -299,31 +300,13 @@ func readAll(r interface{ Read([]byte) (int, error) }) string {
 	return string(buf[:n])
 }
 
-// pickThreeFreePorts grabs three free TCP ports on 127.0.0.1, releases
-// them, and returns the ports as strings. Race window between release
-// and reuse is tiny on a single-machine test run; if it ever bites,
-// switch to a deterministic port range gated by the test name.
+// pickThreeFreePorts returns three ports for the nodes of a cluster. They stay
+// free until the nodes listen on them, also while a node is down.
 func pickThreeFreePorts(t *testing.T) [3]string {
 	t.Helper()
-	listeners := make([]net.Listener, 3)
-	ports := [3]string{}
-	for i := range listeners {
-		// Reserve on the wildcard address: a port that is free on loopback
-		// can still be taken on another interface, and the tests that bind
-		// ":port" then fail with "address already in use".
-		l, err := net.Listen("tcp", ":0")
-		if err != nil {
-			for j := range i {
-				_ = listeners[j].Close()
-			}
-			t.Fatalf("net.Listen: %v", err)
-		}
-		listeners[i] = l
-		_, port, _ := net.SplitHostPort(l.Addr().String())
-		ports[i] = port
+	free, err := ports.Free(3)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, l := range listeners {
-		_ = l.Close()
-	}
-	return ports
+	return [3]string{strconv.Itoa(free[0]), strconv.Itoa(free[1]), strconv.Itoa(free[2])}
 }
