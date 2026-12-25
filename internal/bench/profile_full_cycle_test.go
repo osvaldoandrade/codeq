@@ -34,11 +34,26 @@ import (
 //
 // Skip with -short.
 func TestProfile_FullCycle(t *testing.T) {
+	profileFullCycle(t, 0, "/tmp/codeq-profiles")
+}
+
+// TestProfile_FullCycleKeyed is the same cycle with a concurrency key on every
+// task (ADR 0021): a thousand keys in turn, each of which runs one task at a time.
+// Next to TestProfile_FullCycle it says what a key costs a task that hardly ever
+// waits for it.
+func TestProfile_FullCycleKeyed(t *testing.T) {
+	profileFullCycle(t, 1000, "/tmp/codeq-profiles/keyed")
+}
+
+// profileFullCycle runs the cycle with tasks of so many concurrency keys, or
+// without any, and writes the profiles to outDir.
+func profileFullCycle(t *testing.T, keys int, outDir string) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("profile is long; run without -short")
 	}
+	request := cycleRequests(keys)
 
-	outDir := "/tmp/codeq-profiles"
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		t.Fatalf("mkdir %s: %v", outDir, err)
 	}
@@ -103,7 +118,7 @@ func TestProfile_FullCycle(t *testing.T) {
 	// keys, Pebble compact a bit. Profile starts AFTER warm-up so the
 	// first few hundred ms of cold-start are not in the sample.
 	warmupCtx, warmupCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	startProducerLoad(t, prodSess, warmupCtx, 16)
+	startProducerLoad(t, prodSess, warmupCtx, 16, request)
 	startWorkerLoad(t, workerCli, warmupCtx, 64)
 	<-warmupCtx.Done()
 	warmupCancel()
@@ -123,7 +138,7 @@ func TestProfile_FullCycle(t *testing.T) {
 	}
 
 	var created, completed atomic.Int64
-	createdCounter := startProducerLoad(t, prodSess, measureCtx, 32)
+	createdCounter := startProducerLoad(t, prodSess, measureCtx, 32, request)
 	completedCounter := startWorkerLoad(t, workerCli, measureCtx, 128)
 
 	start := time.Now()
@@ -177,14 +192,32 @@ func writeProfile(path, kind string) error {
 	return p.WriteTo(f, 0)
 }
 
+// cycleRequests returns the creates of a cycle, one for each call: all alike, or
+// each with the next of so many concurrency keys.
+func cycleRequests(keys int) func() producerclient.CreateRequest {
+	names := make([]string, max(keys, 1))
+	for i := range keys {
+		names[i] = fmt.Sprintf("key-%d", i)
+	}
+	var turn atomic.Int64
+	return func() producerclient.CreateRequest {
+		req := producerclient.CreateRequest{Command: "GENERATE_MASTER", Payload: cyclePayload}
+		if keys > 0 {
+			req.ConcurrencyKey = names[turn.Add(1)%int64(keys)]
+		}
+		return req
+	}
+}
+
+var cyclePayload = []byte(`{"bench":true}`)
+
 // startProducerLoad launches `n` goroutines that pump creates through
 // the producer session until ctx is canceled. Returns the counter that
 // tracks accepted creates. PHASE6_PROD_BATCH env > 1 switches each
 // goroutine to ProduceBatch with that batch size — the Phase 6 / Q3
 // producer-side batch path.
-func startProducerLoad(t *testing.T, sess *producerclient.Session, ctx context.Context, n int) *atomic.Int64 {
+func startProducerLoad(t *testing.T, sess *producerclient.Session, ctx context.Context, n int, request func() producerclient.CreateRequest) *atomic.Int64 {
 	t.Helper()
-	body := []byte(`{"bench":true}`)
 	batchSize, _ := strconv.Atoi(os.Getenv("PHASE6_PROD_BATCH"))
 	var created atomic.Int64
 	var wg sync.WaitGroup
@@ -192,13 +225,10 @@ func startProducerLoad(t *testing.T, sess *producerclient.Session, ctx context.C
 		if batchSize > 1 {
 			wg.Go(func() {
 				reqs := make([]producerclient.CreateRequest, batchSize)
-				for i := range reqs {
-					reqs[i] = producerclient.CreateRequest{
-						Command: "GENERATE_MASTER",
-						Payload: body,
-					}
-				}
 				for ctx.Err() == nil {
+					for i := range reqs {
+						reqs[i] = request()
+					}
 					results, err := sess.ProduceBatch(ctx, reqs)
 					if err != nil {
 						return
@@ -214,11 +244,7 @@ func startProducerLoad(t *testing.T, sess *producerclient.Session, ctx context.C
 		}
 		wg.Go(func() {
 			for ctx.Err() == nil {
-				_, err := sess.Produce(ctx, producerclient.CreateRequest{
-					Command: "GENERATE_MASTER",
-					Payload: body,
-				})
-				if err != nil {
+				if _, err := sess.Produce(ctx, request()); err != nil {
 					return
 				}
 				created.Add(1)

@@ -116,8 +116,9 @@ Wire changes: `concurrencyKey` and `concurrencyLimit` on create and on
 - A consumer states its limit once and stops claiming work it cannot run.
   Sous can express a function's maximum concurrency as a key and limit.
 - The claim path gains a counter check, and a map lookup for a task with a
-  key. A gate in `internal/bench` fails a change that lowers the full-cycle
-  throughput without keys by more than 3 %.
+  key. The full cycle without keys may lose at most 3 % by it, which
+  `TestProfile_FullCycle` in `internal/bench` measures next to `main`.
+  `TestProfile_FullCycleKeyed` is the same cycle with keys.
 - Ordering costs availability: one stuck task holds its key. That is the
   contract of an ordered queue, and it is opt-in per queue.
 - A keyed task cannot use a client-chosen ID on a sharded store.
