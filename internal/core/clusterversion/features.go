@@ -106,6 +106,7 @@ var (
 	DispatchLimits  = introduce(2, "dispatch-limits", "tasks are dispatched without limits, and a topic with `maxDispatchPerSecond` answers 503")
 	Cancellation    = introduce(2, "cancellation", "a cancel answers 503")
 	QueuePolicy     = introduce(2, "queue-policy", "the policy of a topic is stored and not applied, except absolute expiry, and `retry` and `dlqRetentionSeconds` answer 503")
+	ConcurrencyKeys = introduce(2, "concurrency-keys", "a create with a `concurrencyKey`, and a topic with `maxInFlightPerKey` or `ordered`, answer 503")
 )
 
 // introduce declares a feature: the cluster version that turns it on, its

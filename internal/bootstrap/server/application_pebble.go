@@ -616,6 +616,7 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 		services.WithMaxDeferralsDefault(rt.cfg.MaxDeferralsDefault),
 		services.WithCancellation(func() error { return rt.gate.Require(clusterversion.Cancellation) }),
 		services.WithCancelNotice(rt.workers.CancelTask),
+		services.WithConcurrencyKeys(func() error { return rt.gate.Require(clusterversion.ConcurrencyKeys) }),
 	)
 	results := services.NewResultsService(
 		rt.resultRepo, providers.NewLocalUploader(rt.cfg.LocalArtifactsDir), callback, rt.logger, time.Now, rt.loc,
@@ -802,6 +803,7 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 	topics := topicsapp.NewService(
 		topicsapp.NewGatedStore(rt.topicStore, func() error { return rt.gate.Require(clusterversion.TopicCatalog) }), time.Now,
 		topicsapp.WithDispatchLimits(func() error { return rt.gate.Require(clusterversion.DispatchLimits) }),
+		topicsapp.WithConcurrencyKeys(func() error { return rt.gate.Require(clusterversion.ConcurrencyKeys) }),
 		topicsapp.WithEnforcement(func() error { return rt.gate.Require(clusterversion.QueuePolicy) }),
 	)
 	rates := rt.cfg.RateLimit

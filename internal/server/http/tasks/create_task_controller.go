@@ -42,6 +42,11 @@ type createReq struct {
 	// TaskID is the ID the client chose (ADR 0008). Exclusive with
 	// Idempotency and Deduplication.
 	TaskID string `json:"taskId,omitempty"`
+	// ConcurrencyKey is what the task has in common with other tasks of its
+	// command, of which only so many may be in progress at once (ADR 0021):
+	// ConcurrencyLimit, or what the topic says when that is zero.
+	ConcurrencyKey   string `json:"concurrencyKey,omitempty"`
+	ConcurrencyLimit int    `json:"concurrencyLimit,omitempty"`
 	// Metadata is stored and returned with the task; the bounds are those of
 	// domain.ValidateMetadata.
 	Metadata map[string]string `json:"metadata,omitempty"`
@@ -124,6 +129,7 @@ func createTask(c *gin.Context, svc taskCreator, scope *authclaims.BindingScope,
 	}
 	ctx = domain.WithMaxDeferrals(ctx, req.MaxDeferrals)
 	ctx = domain.WithTaskMetadata(ctx, req.Metadata)
+	ctx = domain.WithConcurrency(ctx, req.ConcurrencyKey, req.ConcurrencyLimit)
 	ctx = tracing.ContextWithRemoteParent(ctx, req.TraceParent, req.TraceState)
 
 	tenantID := middleware.GetTenantID(c)

@@ -127,6 +127,36 @@ func TestDispatchLimitsWaitForTheCluster(t *testing.T) {
 	}
 }
 
+// What a policy says about the tasks of one concurrency key waits for the feature
+// of that name, and for nothing else.
+func TestKeyLimitsWaitForTheCluster(t *testing.T) {
+	t.Parallel()
+	pending := map[string]error{"rate": errors.New("no rates yet"), "keys": errors.New("no keys yet")}
+	service := NewService(&fakeStore{}, nil,
+		WithDispatchLimits(func() error { return pending["rate"] }),
+		WithConcurrencyKeys(func() error { return pending["keys"] }))
+	for name, tc := range map[string]struct {
+		dispatch queuetopic.Dispatch
+		waitsFor string
+	}{
+		"nothing":        {queuetopic.Dispatch{}, ""},
+		"a rate":         {queuetopic.Dispatch{MaxDispatchPerSecond: 1, DispatchBurst: 2}, "rate"},
+		"a limit":        {queuetopic.Dispatch{MaxInFlightPerKey: 2}, "keys"},
+		"an order":       {queuetopic.Dispatch{Ordered: true}, "keys"},
+		"rate and order": {queuetopic.Dispatch{MaxDispatchPerSecond: 1, Ordered: true}, "rate"},
+	} {
+		policy := queuetopic.Policy{PriorityTiers: []int{0}, MaxAttempts: 1, Dispatch: tc.dispatch}
+		if _, _, _, err := service.Upsert(context.Background(), "payments", "events", policy); !errors.Is(err, pending[tc.waitsFor]) {
+			t.Errorf("%s: %v, want %v", name, err, pending[tc.waitsFor])
+		}
+	}
+	delete(pending, "keys")
+	policy := queuetopic.Policy{PriorityTiers: []int{0}, MaxAttempts: 1, Dispatch: queuetopic.Dispatch{Ordered: true}}
+	if _, _, _, err := service.Upsert(context.Background(), "payments", "events", policy); err != nil {
+		t.Errorf("an order that the cluster applies: %v", err)
+	}
+}
+
 func TestUnavailableServiceFailsClosed(t *testing.T) {
 	t.Parallel()
 	service := NewUnavailableService("raft replication unavailable")
