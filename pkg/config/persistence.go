@@ -16,6 +16,9 @@ const providerPebble = "pebble"
 // none. Without any persistenceConfig the loader picks a directory instead.
 const defaultPebblePath = "./codeq-pebble"
 
+// defaultSyncIntervalMS is syncIntervalMs of a persistenceConfig without one.
+const defaultSyncIntervalMS = 100
+
 const keyPersistenceConfig = "persistenceConfig"
 
 // PebbleConfig is persistenceConfig as the server reads it.
@@ -25,8 +28,15 @@ type PebbleConfig struct {
 	Path string `json:"path" yaml:"path"`
 	// FsyncOnCommit makes every commit reach the disk before it is
 	// acknowledged. Off, the default, is faster and an unclean shutdown
-	// loses the last commits.
+	// loses the commits since the last background sync, see SyncIntervalMS.
 	FsyncOnCommit bool `json:"fsyncOnCommit" yaml:"fsyncOnCommit"`
+	// SyncIntervalMS is how often, in milliseconds, commits are synced to the
+	// disk in the background while there are unsynced ones. Unset is 100. A
+	// disk that needs more than a tenth of it for a sync is synced less
+	// often. 0 never does: an acknowledged commit then stays in memory until
+	// later ones push it out, however long that takes. It has no effect with
+	// FsyncOnCommit.
+	SyncIntervalMS int `json:"syncIntervalMs" yaml:"syncIntervalMs"`
 	// NumShards is how many independent Pebble stores hold the data, under
 	// Path/shard<i>. 0 and 1 are one store in Path itself. Every task is
 	// routed by hash(task_id) % NumShards, so compaction, the commit
@@ -52,7 +62,7 @@ func (c *Config) Pebble() (PebbleConfig, error) {
 // rest of the file: a misspelled fsyncOnCommit is durability the operator
 // asked for and does not have.
 func decodePebble(data json.RawMessage) (PebbleConfig, []error) {
-	var p PebbleConfig
+	p := PebbleConfig{SyncIntervalMS: defaultSyncIntervalMS}
 	if len(data) == 0 {
 		return p, nil
 	}
@@ -75,6 +85,9 @@ func decodePebble(data json.RawMessage) (PebbleConfig, []error) {
 	var mismatch *json.UnmarshalTypeError
 	if err := json.Unmarshal(data, &p); errors.As(err, &mismatch) {
 		errs = append(errs, &ValueError{Key: keyPersistenceConfig + "." + mismatch.Field, Problem: "must be " + kindName(mismatch.Type)})
+	}
+	if p.SyncIntervalMS < 0 {
+		errs = append(errs, &ValueError{Key: keyPersistenceConfig + ".syncIntervalMs", Problem: "must not be negative"})
 	}
 	if p.NumShards < 0 {
 		errs = append(errs, &ValueError{Key: keyPersistenceConfig + ".numShards", Problem: "must not be negative"})

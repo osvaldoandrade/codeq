@@ -35,6 +35,7 @@ import (
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/internal/storage/diskguard"
+	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 	"github.com/osvaldoandrade/codeq/internal/webhookpolicy"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -75,6 +76,8 @@ type pebbleRuntime struct {
 	// workers are the open worker streams. The scheduler tells them of cancel
 	// requests.
 	workers *worker.Sessions
+	// syncs is nil when commits sync, or nothing does.
+	syncs *walsync.Loop
 	// dataDir is the data directory, checked against numShards.
 	dataDir *datadir.Directory
 	// gate answers which features the cluster may use. Whatever writes a
@@ -133,6 +136,7 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 	if err != nil {
 		return nil, err
 	}
+	rt.startStorageSync()
 	rt.bgCtx, rt.bgCancel = context.WithCancel(context.Background())
 	if err = rt.joinCluster(); err != nil {
 		rt.closeAfterFailure()
@@ -997,6 +1001,10 @@ func runEvery(ctx context.Context, interval time.Duration, fn func()) {
 //
 // Every loop that uses a store is started here. stopLoops waits for all of them
 // before a store closes, because reading a closed store is a panic.
+//
+// The loop that syncs the stores is the exception. The streams and Raft commit
+// after stopLoops too, and what they acknowledge counts on the next sync, so it
+// ends last, in closeDBs.
 func (rt *pebbleRuntime) background(start func(ctx context.Context) (wait func())) {
 	rt.loops = append(rt.loops, start(rt.bgCtx))
 }
@@ -1063,6 +1071,7 @@ func (rt *pebbleRuntime) closeMux(msg string) {
 // closeDBs closes the first store last. It holds the topics and subscriptions,
 // and what is still going on in the other shards may ask for them.
 func (rt *pebbleRuntime) closeDBs(msg string) {
+	rt.stopStorageSync()
 	for _, db := range slices.Backward(rt.dbs) {
 		if err := db.Close(); err != nil {
 			rt.logger.Warn(msg, "err", err)
