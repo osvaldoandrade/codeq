@@ -64,7 +64,7 @@ func TestCloseWaitsForAHeartbeat(t *testing.T) {
 
 	closed := make(chan error, 1)
 	go func() { closed <- node.Close() }()
-	trans := node.trans.(*heartbeatTransport)
+	trans := node.trans.(contactTransport).networkTransport.(*heartbeatTransport)
 	wait.Until(t, wait.DefaultTimeout, "the node to be closed or to wait for the write", func() bool {
 		if len(closed) > 0 {
 			return true
