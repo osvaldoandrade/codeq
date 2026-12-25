@@ -210,6 +210,8 @@ not finish a task gives it back:
 | `POST /tasks/<id>/abandon` | the worker shuts down | does not count | can be claimed at once |
 
 A lease that runs out counts like a nack; the server's backoff sets the delay.
+Until the server has taken the task back its worker can still submit the result.
+After that the result is refused with `task_not_in_progress`.
 A `nack` with `"retryable": false` dead-letters the task at once, whatever its
 attempts: use it when no other run can help. Its `reason` is then the `error`
 of the task, as it is after a last delivery.
