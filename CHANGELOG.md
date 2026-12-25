@@ -9,6 +9,553 @@ The sections are built at release time from the fragments that pull requests
 add to [`changelog.d/`](changelog.d/README.md). A pull request adds a fragment
 and leaves this file alone.
 
+## [0.6.0] - 2026-12-25
+
+### Security
+
+- A worker token must name its subject (`sub`), because a lease belongs to a
+  worker with a name. The worker routes answer `401 unauthorized` to a token
+  without one. On the worker stream `worker_id` in `Hello` can name the worker
+  instead, and a session with neither is refused with `UNAUTHENTICATED`. If your
+  workers use a custom authentication provider, check that it sets
+  `Claims.Subject`; the `static` provider always does
+  ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).
+- A topic-controller token (`codeq:topics:manage`) opens no stream. The producer
+  stream and the worker stream refuse it with `PERMISSION_DENIED`
+  ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).
+- A blank entry in the `eventTypes` of a token grants nothing. A token with only
+  blank entries is refused on the worker routes and on the worker stream, like one
+  without `eventTypes`, and a blank entry next to a command is ignored
+  ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).
+
+### Breaking changes
+
+- `attempts` counts deliveries. It is incremented once, when a task is
+  claimed; a nack and an expired lease no longer add to it. `maxAttempts: N`
+  now gives a task N deliveries, and `attempts` on a claimed task is the
+  number of the delivery in hand. Before, a task that failed on every run was
+  dead-lettered after about half as many runs: the default of 5 gave 3, and
+  `maxAttempts: 2` gave no retry. If you doubled `maxAttempts` to compensate,
+  halve it when you upgrade, and change a client that reads `attempts` as two
+  per delivery. A task in progress during the upgrade keeps the attempts it
+  has. In a Raft cluster the leader counts, so during a rolling upgrade the
+  count follows the build that leads
+  ([#740](https://github.com/osvaldoandrade/codeq/issues/740)).
+- `webhooks.denyPrivateNetworks` defaults to `true`, as v0.5.16 announced. The
+  server no longer calls a task or schedule `webhook` or a subscription
+  `callbackUrl` whose host is, or resolves to, a loopback, private (RFC 1918),
+  link-local, unique-local, carrier-grade NAT or unspecified address, and it
+  answers `400` when a client registers such an address. If your receivers are
+  inside your network, list them in `webhooks.allowedHosts`
+  (`WEBHOOKS_ALLOWED_HOSTS`: exact hosts, IP addresses or `*.suffix`, for
+  example `*.svc.cluster.local`), or set `webhooks.denyPrivateNetworks: false`
+  (`WEBHOOKS_DENY_PRIVATE_NETWORKS=false`). Once the list is not empty, only
+  listed hosts are accepted. A value you have already set is kept. Webhooks and
+  subscriptions registered before the upgrade stay; a call to a private address
+  is refused, logged and counted in
+  `codeq_webhook_deliveries_total{outcome="failure"}`
+  ([#760](https://github.com/osvaldoandrade/codeq/issues/760)).
+- Every HTTP response with a status of 400 or above now has the body
+  `{"error": "<code>", "message": "<text>"}`, the readiness probes included.
+  `error` used to be a code on some routes and a sentence on others; it is
+  always a stable `snake_case` code now, and the sentence is in `message`. A
+  client that matches the text of `error` has to match the code. The codes
+  that existed keep their spelling and their status, except `not-owner`, which
+  is `not_lease_owner`, `not-in-progress`, which is `task_not_in_progress`,
+  and `request_too_large`, which is `payload_too_large`. `docs/errors.md`
+  lists every code, its status and which requests are safe to send again
+  ([#766](https://github.com/osvaldoandrade/codeq/issues/766)).
+- Heartbeat, progress, nack, abandon and result now answer alike. An unknown
+  task is `404 task_not_found`; heartbeat and abandon answered `500`. A task
+  that nobody holds, because it was requeued or is finished, is
+  `409 task_not_in_progress` for every worker; its former holder got
+  `403 not-owner` from most routes, and a heartbeat of a finished task was
+  accepted. `403 not_lease_owner` means that another worker holds the task. A
+  worker that reads one of the three has lost the task and should stop
+  working on it
+  ([#736](https://github.com/osvaldoandrade/codeq/issues/736)).
+- In Raft mode a write that fails in replication is no longer answered with a
+  `4xx` or a `500`. A write that never entered the log is forwarded to the new
+  leader, or answered with `503 leader_unavailable` and `Retry-After`. A write
+  that did, for example because the leader lost its quorum while committing
+  it, is `504 outcome_unknown` without `Retry-After`: it may have been
+  applied, so send a create again only with the same `taskId` or
+  `idempotencyKey`
+  ([#815](https://github.com/osvaldoandrade/codeq/issues/815)).
+- An administrator route answers `403 forbidden`, no longer `401`, to a valid
+  token without administrator authority. `401 unauthorized` now always means
+  that the token itself was not accepted
+  ([#766](https://github.com/osvaldoandrade/codeq/issues/766)).
+- A failure of the storage is `500 internal`. Reading a task or a result
+  answered `404` to it, and a create or a claim `400`, so a client could take
+  a failing disk for a task that does not exist. The reason is in the log of
+  the server and no longer in the response
+  ([#766](https://github.com/osvaldoandrade/codeq/issues/766)).
+- The items of a batch create and of a batch of results have the code in
+  `error` and the text in `message`. A batch of results completes only the
+  tasks whose result was stored; it used to complete the others too
+  ([#766](https://github.com/osvaldoandrade/codeq/issues/766)).
+- A cleanup (`POST /v1/codeq/admin/tasks/cleanup`) and a subscription
+  heartbeat with a body that is not valid JSON are refused with `400`. They
+  ran with the defaults. The body is still optional
+  ([#766](https://github.com/osvaldoandrade/codeq/issues/766)).
+- On the gRPC streams `CreateAck`, `ResultAck`, `HeartbeatAck`, `NackAck` and
+  `AbandonAck` have a new field `code` with the codes of the HTTP API, and
+  `ServerError.code` holds the same codes instead of the name of a gRPC
+  status. `error_message` stays and starts with the code
+  ([#766](https://github.com/osvaldoandrade/codeq/issues/766)).
+- The Go clients return the code: the error of a refused create is a
+  `domain.Error`, which `errors.Is(err, domain.ErrTaskIDConflict)` and
+  `domain.CodeOf(err)` read. `workerclient.Client.Run` returns when the server
+  refuses its claims for what they ask, such as a command the token does not
+  cover; it used to wait forever. In `pkg/domain`, `StorageCapacityCode` is
+  removed (use `ErrStorageCapacity`) and `BatchSubmitResponse.Error` is
+  replaced by `Err`, an `error`
+  ([#766](https://github.com/osvaldoandrade/codeq/issues/766)).
+- The server refuses a request over one of its limits, and never cuts it down
+  to the limit. The defaults are a body of 1 MiB for a create, a batch create,
+  a result and a batch of results (`413 payload_too_large`), 30 days for
+  `delaySeconds` and `runAt`, and 12 hours for `leaseSeconds` of a claim and
+  `extendSeconds` of a heartbeat (`400 invalid_request`). Each limit is a
+  setting: `limits.maxBodyBytes`, `limits.maxDelaySeconds` and
+  `limits.maxLeaseSeconds`, or `LIMITS_MAX_BODY_BYTES`,
+  `LIMITS_MAX_DELAY_SECONDS` and `LIMITS_MAX_LEASE_SECONDS` in the
+  environment. If your clients need more, set the limit on every node before
+  you upgrade; earlier releases ignore the settings. On v0.5.16 the metric
+  `codeq_upcoming_refusal_total` counts the requests that need it. In Raft
+  mode a body may be at most 16 MiB. A delay or a lease of more than 292
+  years, which used to overflow and end at once, is refused with the others.
+  `docs/limits.md` has the details
+  ([#767](https://github.com/osvaldoandrade/codeq/issues/767)).
+- The batch limits, 100 creates, 100 results and 10 claims, hold on the gRPC
+  streams too, and are settings: `limits.maxCreateBatch`,
+  `limits.maxResultBatch` and `limits.maxClaimBatch`. A worker that asks for
+  more than 10 tasks in one `Ready`, such as one built with a `BatchSize` over
+  10, gets a `ServerError` and no tasks: raise `limits.maxClaimBatch` or lower
+  the size before you upgrade
+  ([#767](https://github.com/osvaldoandrade/codeq/issues/767)).
+- A task, a schedule or a topic is created only under a name of 1 to 200
+  characters from `[A-Za-z0-9._:@+-]` that starts with a letter or a digit.
+  What is stored under another name keeps working: a task can be read, claimed
+  and completed, and a schedule keeps firing. The server logs a warning with
+  the event `codeq_schedule_old_command` when such a schedule fires, at most
+  once an hour for each; store it again under another command. This release
+  also finds the waiting tasks of a command that contains `/` after a restart;
+  the releases from v0.4.0 to v0.5.17 do not
+  ([#767](https://github.com/osvaldoandrade/codeq/issues/767)).
+- A server whose `defaultLeaseSeconds` is larger than `limits.maxLeaseSeconds`,
+  or that has a limit out of range, does not start and names the setting
+  ([#767](https://github.com/osvaldoandrade/codeq/issues/767)).
+- The server refuses to start with a configuration it does not fully
+  understand. It used to ignore what it did not understand and run with the
+  default. Run `codeq-server --validate` of this release with your
+  configuration file and the environment of your server before you upgrade; it
+  lists everything below that applies to you
+  ([#770](https://github.com/osvaldoandrade/codeq/issues/770)):
+  - A key of the configuration file that is not a setting, at the top level,
+    below another key or in `persistenceConfig` (`PERSISTENCE_CONFIG`
+    included). Correct the key or delete it. A file that is more than one YAML
+    document is refused too.
+  - `CODEQ_CONFIG_PATH` naming a file that does not exist. Unset the variable
+    to run without a file.
+  - An environment variable that should be a number or a boolean and is not.
+    A boolean is `true`, `1`, `yes`, `false`, `0` or `no`; `RAFT_ENABLED=on`,
+    for example, used to mean `false`.
+  - An entry of `RAFT_PEERS`, `RAFT_PEER_HTTP_ADDRS` or `RAFT_PEER_DIAL_ADDRS`
+    that is not `id=address`. It used to be dropped.
+  - An `env` other than `dev` and `prod`. Any other value was treated as
+    `prod`, so write `prod`.
+  - A `logLevel` other than `debug`, `info`, `warn` and `error`, or a
+    `logFormat` other than `json` and `text`.
+  - A `timezone` that is not an IANA time zone, which used to mean UTC, and a
+    `backoffPolicy` other than `exp_full_jitter`, `exp_equal_jitter`,
+    `exponential`, `linear` and `fixed`, which used to mean `exp_full_jitter`.
+    To keep what your server does today, write that value.
+  - Without `raft.muxEnabled`, a peer whose port plus the index of a shard is
+    over 65535. That shard could never reach it.
+  - A command line argument other than `--validate`.
+- For programs that import `pkg/config`: `LoadConfig` and `LoadConfigOptional`
+  return the errors above, `LoadConfigOptional` no longer ignores a file that
+  does not exist, and neither function logs. `Config.Validate` joins its errors
+  one per line and drops the prefix `config validation failed`
+  ([#770](https://github.com/osvaldoandrade/codeq/issues/770)).
+- The static-ring cluster mode is removed. `cluster.enabled` selected a
+  consistent-hash ring of nodes with static membership and no replication.
+  A server now refuses to start, and names the setting, when its
+  configuration file has a top-level `cluster` key (whatever it contains,
+  `enabled: false` included) or when its environment sets `CLUSTER_ENABLED`,
+  `CLUSTER_SELF_ID`, `CLUSTER_GRPC_ADDR` or `CLUSTER_NODES` to a non-empty
+  value. Delete the key and the variables. If you ran the mode, move to Raft
+  (the `raft.*` keys; `deploy/docker-compose/raft-cluster` is a working
+  three-node example) or to a single node. There is no conversion in place,
+  because each ring node holds only the tasks whose IDs it owns: start the
+  new deployment empty, send producers to it, keep workers on the old nodes
+  until their queues are empty, then stop the old nodes.
+  `deploy/docker-compose/cluster` is gone
+  ([#771](https://github.com/osvaldoandrade/codeq/issues/771)).
+- The configuration keys `sharding`, `redisAddr` and `redisPassword` are
+  removed. The server decoded them and used none of them. A configuration
+  file that still has one of them at the top level refuses to start; delete
+  the key. A node is split into Pebble shards with `numShards` in
+  `persistenceConfig`, which is unchanged
+  ([#771](https://github.com/osvaldoandrade/codeq/issues/771)).
+- `codeq migrate-shards` and the `--redis-addr` flag of `codeq install` are
+  removed. The command only returned an error and the flag was ignored. Both
+  are errors now; take them out of your scripts
+  ([#771](https://github.com/osvaldoandrade/codeq/issues/771)).
+- The Go packages `pkg/app`, `pkg/persistence`, `pkg/persistence/memory` and
+  `pkg/persistence/persistencetest` are removed, and with them
+  `domain.ShardSupplier`, `config.ClusterConfig`, `config.ClusterNodeSpec`,
+  `config.ShardingConfig`, `config.ShardBackendConfig` and the
+  `config.Config` fields `Cluster`, `Sharding`, `RedisAddr` and
+  `RedisPassword`. A program that used `pkg/app` to build a server with its
+  own authentication provider calls the new `pkg/server.Run` instead, with
+  `server.WithProducerValidator` and `server.WithWorkerValidator` or with a
+  provider registered through `auth.RegisterProvider`;
+  `examples/custom-auth` is a complete program. `pkg/server` runs the HTTP
+  server and the shutdown itself and does not expose the application, its
+  gin engine or its services. Nothing replaces `pkg/persistence`: the server
+  persists on Pebble and reads no storage registry
+  ([#771](https://github.com/osvaldoandrade/codeq/issues/771)).
+- `config.LoadConfig` and `config.LoadConfigOptional` return a
+  `*config.RemovedKeyError` for each removed setting they find. It carries
+  the setting, the release that removed it and what replaces it
+  ([#771](https://github.com/osvaldoandrade/codeq/issues/771)).
+- With the cluster mode gone, concurrent creates that share an
+  `idempotencyKey` produce one task in every mode. The single-node and Raft
+  cases were already fixed; the ring was the last one
+  ([#734](https://github.com/osvaldoandrade/codeq/issues/734)).
+
+### Added
+
+- `POST /v1/codeq/tasks/{id}/defer` gives back a task the worker did not run,
+  with `{"delaySeconds": n, "reason": "..."}`, and the delivery does not count
+  against `maxAttempts`. It answers
+  `{"status":"deferred","delaySeconds":n,"deferrals":k}`. Only the lease holder
+  may call it, the scope `codeq:nack` is enough, and the delay and the errors
+  are those of `nack`. A server older than v0.6.0 answers `404` without the
+  code `task_not_found`, which lets a client fall back to `nack`. The worker
+  stream has `Defer` and `DeferAck`, and the Go worker client a `Defer` result
+  ([#761](https://github.com/osvaldoandrade/codeq/issues/761)).
+- `abandon` does not count as a delivery either: it is a `defer` without a
+  delay ([#761](https://github.com/osvaldoandrade/codeq/issues/761)).
+- A task has the new fields `deferrals`, how often it was given back without
+  counting, and `maxDeferrals`, how often it may be. Set `maxDeferrals` on a
+  create, on the producer stream or in the Go producer client; without it the
+  task follows the new server setting `maxDeferralsDefault`
+  (`MAX_DEFERRALS_DEFAULT`), 1000 by default. Past the bound `defer` and
+  `abandon` count like a nack, and a task dead-lettered this way has the error
+  `MAX_DEFERRALS`. This also ends the loop of a task that was claimed and
+  abandoned forever
+  ([#761](https://github.com/osvaldoandrade/codeq/issues/761)).
+- During a rolling upgrade of a Raft cluster, use `defer` and `maxDeferrals`
+  once every node runs v0.6.0. While an older node leads, `defer` answers
+  `404`, and a task that node writes loses both fields: its count starts again
+  and its bound is the server's
+  ([#761](https://github.com/osvaldoandrade/codeq/issues/761)).
+- The metric `codeq_task_deferred_total{command}` counts the deliveries that
+  were given back without counting
+  ([#761](https://github.com/osvaldoandrade/codeq/issues/761)).
+- `nack` accepts `"backoff": true`: the server chooses the delay from its
+  backoff policy (`backoffPolicy`, `backoffBaseSeconds`, `backoffMaxSeconds`)
+  and the attempts of the task, as it does for an expired lease, and answers
+  the delay it applied. `delaySeconds` must then be absent or 0; otherwise the
+  answer is `400 invalid_request`. Without the field nothing changes, and
+  `delaySeconds: 0` still makes the task claimable at once. The worker stream
+  has `Nack.backoff` and the Go worker client a `NackWithBackoff` result. An
+  older node ignores the field and requeues the task without a delay, so use it
+  once every node runs v0.6.0
+  ([#763](https://github.com/osvaldoandrade/codeq/issues/763)).
+- A token can carry the one administrative scope it needs in place of
+  `codeq:admin`: `codeq:schedules:manage` for the recurring schedules,
+  `codeq:queues:read` for the counters and task listings of the queues, and
+  `codeq:dlq:manage` to requeue, delete and clean up tasks. It may carry
+  several. `codeq:admin` and the role `ADMIN` open all of these routes as
+  before. `docs/security/scopes.md` lists every scope and the routes it opens
+  ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).
+- `GET /v1/codeq/admin/queues?allTenants=true` lists the queues of every
+  tenant. It needs the new scope `codeq:operator`, which no other scope and no
+  role includes. Give it only to whoever runs the installation
+  ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).
+- One token can create tasks and work on them. The worker routes and the worker
+  stream accept a token of the producer validator when it carries worker scopes,
+  such as `codeq:claim`, and a command grant in `eventTypes`. If your identity
+  provider already puts both into the tokens of producers, those tokens can
+  consume once you upgrade
+  ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).
+- Upgrade every node of a cluster before you issue tokens that depend on any of
+  this: an older node refuses them, and ignores `allTenants=true`
+  ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).
+- `codeq-server --validate` checks the configuration, the file and the
+  environment, without starting the server or opening a store or a port. It
+  prints every error at once and exits with status 1, or prints the effective
+  configuration as YAML, with its secrets masked, and exits with status 0
+  ([#770](https://github.com/osvaldoandrade/codeq/issues/770)).
+- The environment can now be set with `CODEQ_ENV`, as with `env` in the
+  configuration file. The value is `dev` or `prod`, and the server logs it when
+  it starts. The production compose file and the bundles that `codeq install`
+  writes for the sizes `small`, `medium` and `large` set `prod`
+  ([#770](https://github.com/osvaldoandrade/codeq/issues/770)).
+- For programs that build their own server: `server.Main` is the main function
+  of a server binary, with `--validate`, and `server.Validate` is the check
+  alone. `config.Check` loads and validates in one pass. What is wrong with a
+  configuration is reported as `config.UnknownKeyError`, `config.FileError`,
+  `config.EnvError` and `config.ValueError`, joined in one error
+  ([#770](https://github.com/osvaldoandrade/codeq/issues/770)).
+
+### Changed
+
+- Every failed task is dead-lettered. A result submitted with
+  `status: FAILED`, alone, in a batch or on the worker stream, now puts the
+  task in the dead-letter queue, as exhausted attempts and an expired last
+  lease already did: `state=dlq` lists it, the `dlq` count includes it, and
+  the single and the bulk requeue return it to ready without attempts, error
+  or result. Expect the count, and an alert on it, to show business failures
+  as well. A task that failed by its result before the upgrade has no
+  dead-letter entry and gets none: it stays readable by its ID until its
+  retention ends, and a requeue answers `409 task_not_in_dlq`. The same holds
+  for one that an older node completes while it leads during a rolling upgrade
+  ([#762](https://github.com/osvaldoandrade/codeq/issues/762)).
+- `nack` accepts `"retryable": false`, which dead-letters the task at once with
+  the reason given, whatever its attempts. Without the field nothing changes.
+  The worker stream has `Nack.retryable`, which is `true` when absent. An older
+  node ignores the field, so use it once every node runs v0.6.0
+  ([#762](https://github.com/osvaldoandrade/codeq/issues/762)).
+- The webhook of a task is called whenever its last lease runs out. It was
+  called when the background sweep found the expired lease, and not when a claim
+  on the same queue found it first, so a queue with waiting workers often failed
+  a task without telling its producer
+  ([#762](https://github.com/osvaldoandrade/codeq/issues/762)).
+- `codeq_task_completed_total` has the new label `reason`. It is empty for a
+  completed task and says why a failed one was dead-lettered: `MAX_ATTEMPTS`,
+  `LEASE_EXPIRED`, `MAX_DEFERRALS`, `NOT_RETRYABLE` or `FAILED_RESULT`. A query
+  that needs one series per command and status has to sum over it
+  ([#762](https://github.com/osvaldoandrade/codeq/issues/762)).
+- A worker that waits gets a new task within milliseconds. A claim with
+  `waitSeconds` used to look for a task every 250 ms and a `Ready` on the
+  worker stream every 50 ms. Both now sleep until a task becomes ready or a
+  delayed task is due, so idle workers cost next to nothing: each one looks
+  again every 5 seconds as a safeguard. The new metric
+  `codeq_claim_attempts_total` counts the attempts by `outcome` (`claimed`,
+  `empty`, `error`)
+  ([#764](https://github.com/osvaldoandrade/codeq/issues/764)).
+- A `Ready` on the worker stream waits until there is a task for it or the
+  worker closes its side of the stream. The server used to drop it without
+  an answer after about 30 seconds, and that slot of a Go worker then got no
+  more tasks. If your own client sends `Ready` again after a silence, stop
+  doing so: each `Ready` the server holds now gets its own task
+  ([#764](https://github.com/osvaldoandrade/codeq/issues/764)).
+- A claim with `waitSeconds` that moves to a new Raft leader in the middle of
+  its wait waits there only for the time that is left. It used to start
+  over, so a client could wait almost twice as long as it asked
+  ([#764](https://github.com/osvaldoandrade/codeq/issues/764)).
+- A claim whose worker went away before the answer was sent is taken back: the
+  task can be claimed again at once and the lost delivery counts as a deferral,
+  not against `maxAttempts`. Until now the task stayed `IN_PROGRESS` until its
+  lease ended. This covers `/tasks/claim`, long polls included, every task of
+  `/tasks/claim/batch`, and both kinds of assignment on the worker stream. It is
+  best effort: an answer lost after the server sent it still waits for the
+  lease ([#765](https://github.com/osvaldoandrade/codeq/issues/765)).
+- A batch claim on the worker stream delivers the tasks it has when one storage
+  shard fails. They were leased, and the stream answered only the error
+  ([#765](https://github.com/osvaldoandrade/codeq/issues/765)).
+
+### Deprecated
+
+- `allowProducerAsWorker` (`ALLOW_PRODUCER_AS_WORKER`) is deprecated, and v0.7.0
+  removes it. It lets every producer token of the installation consume. Give the
+  tokens that consume the worker scopes they use and `eventTypes`, then turn it
+  off; `docs/security/scopes.md` has the steps. Until then it works as before,
+  and the server logs one warning at startup, with the event
+  `codeq_deprecated_setting`. `codeq install` no longer turns it on for the size
+  `dev`, whose token is a worker's without it
+  ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).
+
+### Removed
+
+- The metric `codeq_upcoming_refusal_total` and the log event
+  `codeq_upcoming_refusal` are gone. v0.5.16 used them to announce the
+  requests that this release refuses. Remove them from your dashboards and
+  alerts: a request over a limit is now answered with an error, see
+  `docs/limits.md`
+  ([#767](https://github.com/osvaldoandrade/codeq/issues/767)).
+
+### Fixed
+
+- The retention sweep and `POST /admin/tasks/cleanup` remove the dead-letter
+  entry of a task together with the task. They left it behind, so the `dlq`
+  count of a queue kept growing with tasks that no longer existed, and an alert
+  on it fired for them. Entries that an older release left behind go with the
+  next bulk requeue of that queue
+  ([#744](https://github.com/osvaldoandrade/codeq/issues/744)).
+- The jitter of `exp_full_jitter`, the default, and `exp_equal_jitter` is
+  random. Every delay was drawn from a new source with the same seed, so tasks
+  that failed together got equal delays and retried together
+  ([#763](https://github.com/osvaldoandrade/codeq/issues/763)).
+- The exponential backoff policies stay at `backoffMaxSeconds` for a task with
+  more than about sixty attempts. The delay no longer fitted an integer, which
+  on amd64 requeued such a task without a delay or, with `exp_equal_jitter`,
+  made the server panic
+  ([#763](https://github.com/osvaldoandrade/codeq/issues/763)).
+- `persistenceConfig`, `producerAuthConfig` and `workerAuthConfig` can be
+  written in the configuration file, as a mapping or as a string that holds
+  JSON. A file with one of them did not load, which left only their
+  environment variables. The variables work as before and win over the file.
+  The examples under `deploy/config` load, and the worker of each sees the
+  tasks of its producer
+  ([#770](https://github.com/osvaldoandrade/codeq/issues/770)).
+- `logLevel` and `logFormat` take effect; the log was always JSON at `info`.
+  They can also be set with `LOG_LEVEL` and `LOG_FORMAT`, which the compose
+  files and `codeq install` already did. If your deployment sets one of them,
+  its log changes with this release: `warn`, for example, drops the `info`
+  lines ([#770](https://github.com/osvaldoandrade/codeq/issues/770)).
+- `DEFAULT_LEASE_SECONDS` and `REQUEUE_INSPECT_LIMIT`, which the compose files
+  and `codeq install` set, are read
+  ([#770](https://github.com/osvaldoandrade/codeq/issues/770)).
+- The Helm chart configures the server. The chart mounted its ConfigMap and
+  did not tell the server where, so every value under `config` was without
+  effect. It sets `CODEQ_CONFIG_PATH` now, and a change of these values
+  restarts the pods. Read your values before you upgrade, because all of them
+  take effect, `persistence.pebble.path` included, and use a server image of
+  this release or later. `config.allowProducerAsWorker` is `false` by default,
+  which is how the server has been running
+  ([#770](https://github.com/osvaldoandrade/codeq/issues/770)).
+- In `prod`, `workerJwksUrl`, `workerIssuer` and `identityJwksUrl` are required
+  only of a role whose auth provider is `jwks` and has no configuration block
+  of its own. `workerAuthProvider: jwks` and `producerAuthProvider: jwks` use
+  these settings; without a block they used to fail with `unexpected end of
+  JSON input` ([#770](https://github.com/osvaldoandrade/codeq/issues/770)).
+- The production compose file, the Helm chart and the bundles of `codeq
+  install` set the audience of the producer tokens, `codeq-producer`. Without
+  one the server stopped with `audience is required`. Set
+  `IDENTITY_AUDIENCE`, `config.identityAudience` or `--identity-audience` if
+  your issuer uses another
+  ([#770](https://github.com/osvaldoandrade/codeq/issues/770)).
+- The development stacks, `codeq install` in the size `dev` and
+  `deploy/docker-compose/local-dev`, give the producer and the worker token
+  the same tenant, `dev-tenant`. Each token had a tenant of its own, so the
+  worker never got a task and the quick start of the README ended in a `204`.
+  In a stack you generated before, add `"raw":{"tenantId":"dev-tenant"}` to
+  both tokens or generate it again
+  ([#770](https://github.com/osvaldoandrade/codeq/issues/770)).
+- A restarted Raft voter continues from what its store holds instead of
+  applying its log again. Its reads no longer go back in time, and when it is
+  elected it serves writes as soon as it has applied what it missed, not after
+  a replay that grew with the log
+  ([#813](https://github.com/osvaldoandrade/codeq/issues/813)).
+- The first start after the upgrade still applies the log once, because
+  releases before v0.6.0 do not record how far a store is. Going back to one of
+  them works as before: when this release starts again it sees that another one
+  has opened the store, and applies the log once more. The server log names
+  what a start did (`codeq_raft_resumed` or `codeq_raft_replay`) and
+  [storage safety](https://github.com/osvaldoandrade/codeq/blob/main/docs/storage-safety.md#restart-of-a-raft-voter)
+  describes it
+  ([#813](https://github.com/osvaldoandrade/codeq/issues/813)).
+- A result the server acknowledged is final. When a worker submitted its result
+  just as its lease ran out, the requeue of that lease could still be written
+  after it: the task ran again and the second result replaced the first. In a
+  rarer case the task stayed `PENDING` in no queue, and no claim ever found it.
+  All changes of one task now happen one after the other on the leader
+  ([ADR 0028](docs/adr/0028-one-change-of-a-task-at-a-time.md),
+  [#818](https://github.com/osvaldoandrade/codeq/issues/818)).
+- A task that became ready at the moment an administrator asked to requeue or
+  delete it, because its worker gave it back or its delay ended, could stay out
+  of reach of every claim until a restart or a change of leader. The request was
+  refused or did nothing, and the task was `PENDING` in its queue
+  ([#818](https://github.com/osvaldoandrade/codeq/issues/818)).
+- A result and the end of its task are written together. A failure between the
+  two used to leave a stored result on a task that was not finished
+  ([#818](https://github.com/osvaldoandrade/codeq/issues/818)).
+- The holder of a lease that has run out can still submit its result, as long as
+  the task has not been requeued. After that the answer is
+  `task_not_in_progress`
+  ([#818](https://github.com/osvaldoandrade/codeq/issues/818)).
+- A lease never ends early. `leaseUntil` has whole seconds and is now rounded
+  up; it used to be cut, so a lease could end up to a second before its time
+  ([#818](https://github.com/osvaldoandrade/codeq/issues/818)).
+- In a batch of results that names a task twice, the first result counts and the
+  second answers `task_not_in_progress`. Both used to be acknowledged, and the
+  second replaced the first
+  ([#818](https://github.com/osvaldoandrade/codeq/issues/818)).
+- `pkg/domain` no longer has `TaskCompleteUpdate` and `TaskDeleteInfo`. Only the
+  storage of the server used them
+  ([#818](https://github.com/osvaldoandrade/codeq/issues/818)).
+- Commands stored before v0.6.0 may have a slash in their name, and the queue
+  of one can look like a part of another: the entries of `jobs/acme/dlq/x` lie
+  among the dead letters of the command `jobs` of the tenant `acme`. They were
+  counted and listed with that queue, even if they were another tenant's, and
+  a requeue of its dead letters or the repair of its expired leases could take
+  them out of the index, after which no worker got the task once the server
+  had started again. Every operation on a queue now leaves the entries of
+  others alone
+  ([#828](https://github.com/osvaldoandrade/codeq/issues/828)).
+- `GET /v1/codeq/admin/queues` shows a tenant its queues of commands stored
+  before v0.6.0 whose name has a slash, such as `reports/daily`. They were
+  missing from the list, while the view of an operator across tenants had them.
+  A queue of such a name that comes up later shows within a minute
+  ([#828](https://github.com/osvaldoandrade/codeq/issues/828)).
+- A task created under the ID of a task that was deleted while it waited is
+  delivered once, by its own queue and not before its own delay ends. With
+  another command it used to go to a worker of the old command, and the workers
+  of its own command never got it. With the same command it was still counted as
+  ready after its claim, until a restart or a change of leader
+  ([#839](https://github.com/osvaldoandrade/codeq/issues/839)).
+- The first claim after many waiting tasks were deleted gets the next task. A
+  claim used to spend its inspection limit or its batch size on the deleted
+  ones, so a client that polls got empty answers while a task was ready: about
+  a hundred after 20,000 deletions, and more with batch claims
+  ([#839](https://github.com/osvaldoandrade/codeq/issues/839)).
+
+### Announced for the next release
+
+- From v0.7.0 a claim for which neither the request nor the `eventTypes` of the
+  token names a command gets `400 invalid_request`. Today a claim without commands
+  under a grant with `*` is for `GENERATE_MASTER` and `GENERATE_CREATIVE`; then `*`
+  no longer stands for any command there. Name the commands now: in each claim
+  (`commands` over HTTP and in `Ready`, `Commands` in the Go client), or in
+  `eventTypes` in place of `*`. Nothing changes for a grant without `*`. The server
+  logs a warning about the claims to change, at most once an hour for each tenant,
+  with the event `codeq_deprecated_claim`
+  ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).
+- From v0.7.0 a data directory records the number of shards it was created with,
+  and the server refuses to start with another `numShards`. Today it starts, and
+  the tasks stored under the old number cannot be reached. If you changed
+  `numShards` on a directory that held data, set it back before you upgrade
+  ([#772](https://github.com/osvaldoandrade/codeq/issues/772)).
+- From v0.7.0 the settings `raft.topicCatalogProtocol` and
+  `raft.scheduleCatalogProtocol` are deprecated: the cluster finds out by itself
+  when every node can use a feature. They keep working in v0.7.0
+  ([#772](https://github.com/osvaldoandrade/codeq/issues/772)).
+- From v0.7.0 the policy of a topic is applied to the tasks of its queue. Today
+  only the fields of absolute expiry are; the others are stored and have no
+  effect. The server logs one warning at startup for each topic whose tasks
+  will be treated differently (`event=codeq_upcoming_topic_policy`, with the
+  tenant, the topic and the fields). Look at each of them before you upgrade
+  to v0.7.0 and correct the values that were never meant to apply
+  ([#773](https://github.com/osvaldoandrade/codeq/issues/773)):
+  - `maxAttempts` becomes the default of a task created without its own.
+  - `priorityTiers` are the priorities a task may have, within 0 to 9. A create
+    with another priority answers `400`. A stored 10 is read as 9.
+  - `deadLetterTopicRef` takes effect while the topic it names exists: each
+    task that is dead-lettered then also becomes a new task of that queue, and
+    the original stays where it is. Make sure something consumes that queue.
+    A topic with `absoluteExpiry` is left out, because the copy would outlive
+    the task.
+  - `retentionSeconds` is how long a finished task and its result are kept,
+    counted from the moment it finished. Without it they are kept for 24 hours.
+    Dead-lettered tasks have a setting of their own, `dlqRetentionSeconds`.
+  - `maxConsumers` is the most tasks of the queue in progress at once.
+- From v0.7.0 a dead-lettered task is kept for 14 days, where it is kept for
+  about one day today. This holds for every queue, with a topic or without, and
+  the new policy field `dlqRetentionSeconds` changes it. Plan for the disk space
+  if many of your tasks are dead-lettered
+  ([#773](https://github.com/osvaldoandrade/codeq/issues/773)).
+- From v0.7.0 the rate limits of the API (`rateLimit.producer`,
+  `rateLimit.worker`, `rateLimit.admin`) are counted for each tenant, where they
+  are counted for each token today, and they also apply to creates and claims on
+  the gRPC streams. If you set them, check that the values fit a whole tenant
+  ([#779](https://github.com/osvaldoandrade/codeq/issues/779)).
+
 ## [0.5.17] - 2026-12-25
 
 ### Security
