@@ -40,6 +40,8 @@ import (
 //	codeq/q/<cmd>/<tenant>/delayed/<score_be8>/<id>          → ""
 //	codeq/q/<cmd>/<tenant>/dlq/<id>                          → ""
 //
+//	codeq/_cluster                              → the cluster record, first shard only (cluster_store.go)
+//
 // tenant=="" is encoded as the literal "_" so that no part of a queue key is
 // empty. Commands are lowercased. Package queuekey reads the queue keys back.
 
