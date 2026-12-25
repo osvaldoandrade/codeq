@@ -1,0 +1,147 @@
+# ADR 0023: Cluster operations: membership, leadership transfer, drain, backup and durable defaults
+
+- **Status**: Proposed
+- **Date**: 2026-12-25
+- **Deciders**: @osvaldoandrade (maintainer)
+- **Tracks**: [roadmap to 1.0](../roadmap-1.0.md) items O2–O5
+
+Code references are to `main` at `095589c`.
+
+## Context
+
+**Membership is fixed at bootstrap.** `raft.peers` is read once, when a
+node with `bootstrap: true` finds no state, and every peer becomes a voter
+(`internal/raft/db.go:298-319`). After that the configuration stored by
+Raft is the truth and nothing in codeQ can change it: no code calls
+`AddVoter`, `AddNonvoter`, `RemoveServer` or `LeadershipTransfer`. A voter
+that lost its disk can return only under the same ID and address, with an
+empty volume (`docs/storage-safety.md:109-111`). Growing a cluster,
+shrinking it, or replacing a node with a new identity has no supported
+path.
+
+**Shutdown is abrupt for the cluster.** On SIGTERM the server stops HTTP
+within 10 seconds and then runs the application shutdown within 5
+(`cmd/server/main.go:89-102`), which stops the gRPC servers and closes
+Raft and Pebble (`internal/bootstrap/server/application_pebble.go:932-947`).
+A leader does not hand over first, so every rolling restart costs an
+election timeout during which writes fail. Worker streams are cut without
+notice, and nothing marks the node unready before its listener closes.
+
+**There is no backup.** Nothing exports the state of a cluster, and no
+document says how to recover one whose quorum is lost.
+
+**Raft does not sync by default.** `fsyncOnCommit` is false unless set
+(`application_pebble.go:77`). With it off, the Raft log, the stable store
+that holds the term and the vote, and the state machine all write without
+sync (`internal/raft/log_store.go:44`, `stable_store.go:27`, `fsm.go:34`).
+A write acknowledged by a majority is then safe from a process crash, not
+from a power loss on a majority, and a voter that loses its recorded vote
+can vote twice in a term. `README.md:97` describes the cost of Raft as a
+round trip "plus a majority disk fsync".
+
+## Decision
+
+**Membership can be changed at runtime.** The routes need `codeq:operator`
+(ADR 0018), are served by the leader, are idempotent, and act on every
+shard group in turn.
+
+| Route | Effect |
+|---|---|
+| `GET /v1/codeq/admin/cluster/members` | Per group: each member's ID, Raft and HTTP address, voter or non-voter, leader flag and applied index |
+| `POST /v1/codeq/admin/cluster/members` `{id, raftAddr, httpAddr}` | Adds the node as a non-voter, waits until it has caught up, then promotes it to voter |
+| `DELETE /v1/codeq/admin/cluster/members/{id}` | Removes the node. Refused when it would leave no quorum, unless `force=true` |
+| `POST /v1/codeq/admin/cluster/transfer` `{to}` | Transfers leadership of every group, to `to` when given |
+
+A node that is to join starts with `raft.join` naming existing members and
+without `bootstrap`; it serves nothing until it is added. `raft.peers`
+keeps its one use, the first bootstrap. The HTTP address of each member,
+needed for leader forwarding, moves from `raft.peerHTTPAddrs` into a
+replicated member record, so it follows the membership. The CLI gains
+`codeq cluster members|add|remove|transfer`. Replacing a dead node is a
+remove followed by an add.
+
+**Shutdown drains.** On SIGTERM, within `shutdown.gracePeriodSeconds`
+(default 30):
+
+1. readiness answers `503`;
+2. a leader transfers leadership of its groups;
+3. the node stops granting claims and sends a `Drain` event on its worker
+   and producer streams, so clients finish what they are sending and
+   reconnect elsewhere;
+4. HTTP shuts down, background work stops, and Raft and Pebble close.
+
+Tasks in progress keep their leases, which are stored. Pending callbacks
+survive because they are stored too (ADR 0026).
+
+**Backup is online; restore is offline.**
+
+- `POST /v1/codeq/admin/cluster/backup` streams an archive: a manifest
+  (format version, codeQ version, cluster ID, number of shards, applied
+  index of each shard, time) and one stream per shard in the existing
+  snapshot format (`internal/raft/snapshot.go:67-121`), taken from a Pebble
+  snapshot after a Raft barrier so that it holds committed state only. The
+  CLI wraps it as `codeq admin backup -o <file>`.
+- Shards are captured one after another. Each is consistent in itself; the
+  archive is not one instant across shards. A task lives in one shard and
+  the catalogs live in shard 0, so no object is split.
+- `codeq-server restore --from <file> --data-dir <dir>` writes the data
+  directories of one node and refuses a directory that is not empty or a
+  manifest it does not understand. The cluster is then bootstrapped from
+  that node and the others are added through the membership routes.
+- Tasks finished after the backup run again after a restore. Delivery is
+  at least once, and the recovery guide says so.
+
+Point-in-time recovery and incremental backups are out of scope.
+
+**Raft is durable by default.** With `raft.enabled`, `fsyncOnCommit`
+defaults to true. A single node keeps the current default, and its loss
+window is documented. An operator who accepts the risk sets
+`fsyncOnCommit: false` explicitly. The README and the published
+benchmarks are corrected to state which setting each number was measured
+with.
+
+## Consequences
+
+- A cluster can grow, shrink and replace nodes without downtime, and a
+  rolling restart no longer waits for an election.
+- The Helm chart (roadmap item O6) can scale a StatefulSet by calling the
+  membership routes.
+- Operators have a recovery path that does not depend on a surviving
+  quorum.
+- **The durable default lowers throughput on existing Raft clusters at
+  the upgrade.** It is announced one release ahead (ADR 0017), with the
+  measured difference.
+- The member record is a new replicated record and needs the cluster
+  version gate of ADR 0024.
+- Streams gain a `Drain` event; older clients ignore it and are
+  disconnected as they are today.
+
+## Alternatives considered
+
+- **Edit `raft.peers` and restart every node**: this is what operators try
+  today. The stored configuration wins, so it changes nothing.
+- **Add a node directly as a voter**: an empty voter counts toward the
+  quorum before it holds the log.
+- **Remove unreachable members automatically**: a partition would shrink
+  the cluster by itself. Removal stays an operator's decision.
+- **Copy the data directory as a backup**: without a barrier it can hold a
+  torn view, and it couples the backup to the Pebble format.
+- **Sync the log and vote but not the state machine**: they share one
+  Pebble store and one write-ahead log per shard, so there is one setting.
+
+## Open questions
+
+1. Should adding a member wait for the promotion, or return at once with
+   an operation to poll?
+2. Should a backup be able to stream straight to object storage, or is a
+   local file enough for 1.0?
+3. Should the single-node default become durable too?
+4. Should `force` removal exist at all in 1.0?
+
+## References
+
+- ADR 0011 (each voter advertises its own peer address).
+- ADR 0015 (a rollback that needs a manual check first).
+- ADR 0018 (`codeq:operator`), ADR 0022 (TLS between peers), ADR 0024
+  (cluster version), ADR 0026 (stored callbacks).
+- `docs/storage-safety.md`.

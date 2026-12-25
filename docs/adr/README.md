@@ -68,3 +68,15 @@ Proposed → Accepted → (Superseded by NNNN | Deprecated)
 | [0013](0013-retire-expired-absolute-rows-in-batches.md) | Retire expired absolute rows in batches | Proposed |
 | [0014](0014-jwks-key-set-cache.md) | Cache the JWKS key set, bound its staleness and answer 503 when it is unusable | Proposed |
 | [0015](0015-dispatch-memory-proportional-to-hints.md) | Leader dispatch memory proportional to queued hints | Proposed |
+| [0016](0016-delivery-accounting.md) | Delivery accounting: attempts count deliveries, defer, dead-lettered failures | Proposed |
+| [0017](0017-v1-contract.md) | The v1 contract: errors, limits, task metadata, OpenAPI, versioned protos, removed surface | Proposed |
+| [0018](0018-tenant-isolation-and-scopes.md) | Tenant isolation and least-privilege scopes | Proposed |
+| [0019](0019-task-cancellation.md) | Task cancellation | Proposed |
+| [0020](0020-enforced-queue-policy.md) | Queue policy is enforced: retry, retention, dead-letter routing, pause and purge | Proposed |
+| [0021](0021-concurrency-limits-and-keys.md) | Concurrency limits, concurrency and ordering keys, throttling and quotas | Proposed |
+| [0022](0022-transport-security.md) | Transport security on every listener | Proposed |
+| [0023](0023-cluster-operations.md) | Cluster operations: membership, leadership transfer, drain, backup and durable defaults | Proposed |
+| [0024](0024-upgrade-contract.md) | Upgrade contract: data format marker, cluster version gate, mixed-version tests | Proposed |
+| [0025](0025-fan-out-topics.md) | Fan-out topics with subscriptions; retiring queue-ready subscriptions | Proposed |
+| [0026](0026-durable-callbacks-and-events.md) | Durable callbacks and task lifecycle events | Proposed |
+| [0027](0027-embedded-web-console.md) | Embedded web console | Proposed |

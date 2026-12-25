@@ -440,6 +440,10 @@ six sections:
   measured throughput, the cost of HA, multi-shard scaling, tuning knobs, bench
   harness.
 
+The plan to 1.0 (features, their order and the exit criteria) is in
+[docs/roadmap-1.0.md](docs/roadmap-1.0.md). Design decisions are recorded as
+[ADRs](docs/adr/README.md).
+
 ## Contributing
 
 Issues and PRs are welcome. Before opening a PR, read
