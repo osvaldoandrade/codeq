@@ -49,6 +49,10 @@ The answer has the schedule as it is stored, with `nextRunAt`, `lastRunAt` (the
 last slot that fired), `lastTaskId` (its task) and `recentRuns`. A `PUT` that
 changes neither `cron`, `timezone` nor `paused` keeps `nextRunAt`.
 
+The [topic](../README.md#queue-topic-administration) of the command can say which
+priorities its tasks may have, and a `PUT` with another `priority` answers `422`.
+A schedule that is stored already goes on with its own when the topic changes.
+
 ## Missed slots
 
 A slot fires in time when the leader gets to it within a minute and before the

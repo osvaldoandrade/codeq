@@ -50,8 +50,9 @@ workerAuthConfig:
 # === Task Scheduling ===
 defaultLeaseSeconds: 300
 requeueInspectLimit: 200
-# How many times a task that sets no maxAttempts is delivered before it is
-# dead-lettered. Env: MAX_ATTEMPTS_DEFAULT.
+# How many times a task is delivered before it is dead-lettered, when neither
+# the task nor the topic of its queue sets maxAttempts.
+# Env: MAX_ATTEMPTS_DEFAULT.
 maxAttemptsDefault: 5
 # How many times a task that sets no maxDeferrals may be given back without
 # counting as a delivery (defer, abandon). After that, giving it back counts.
@@ -87,8 +88,8 @@ limits:
 
 # === Backoff Configuration ===
 # The delay before the next delivery of a task whose lease ran out, or that was
-# nacked with "backoff": true. Policies: fixed, linear, exponential,
-# exp_equal_jitter, exp_full_jitter.
+# nacked with "backoff": true, unless the topic of its queue has a retry of its
+# own. Policies: fixed, linear, exponential, exp_equal_jitter, exp_full_jitter.
 backoffPolicy: exp_full_jitter
 backoffBaseSeconds: 5
 backoffMaxSeconds: 900

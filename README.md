@@ -221,8 +221,9 @@ dead-lettered.
 
 A claim is one delivery of the task. `attempts` is the number of the delivery
 in hand, and `maxAttempts` is how many deliveries the task gets: set it on the
-create, or leave it to the server (`maxAttemptsDefault`, 5). A worker that does
-not finish a task gives it back:
+create, or on the [topic](#queue-topic-administration) of the queue, or leave it
+to the server (`maxAttemptsDefault`, 5). A worker that does not finish a task
+gives it back:
 
 | Call | When | The delivery | The task |
 |---|---|---|---|
@@ -230,7 +231,8 @@ not finish a task gives it back:
 | `POST /tasks/<id>/defer` | the task did not run: no free slot, a busy dependency | does not count | waits `delaySeconds` |
 | `POST /tasks/<id>/abandon` | the worker shuts down | does not count | can be claimed at once |
 
-A lease that runs out counts like a nack; the server's backoff sets the delay.
+A lease that runs out counts like a nack. The `retry` of the topic sets the
+delay, or the server's backoff if there is none.
 Until the server has taken the task back its worker can still submit the result.
 After that the result is refused with `task_not_in_progress`.
 A `nack` with `"retryable": false` dead-letters the task at once, whatever its
@@ -250,10 +252,11 @@ curl -X POST http://localhost:8080/v1/codeq/tasks/<id>/defer \
 
 `delaySeconds` 0, or none, makes the task claimable at once, and a delay over
 the server's `backoffMaxSeconds` is shortened to it. A `nack` with
-`"backoff": true` leaves the delay to the server, which computes it from its
-`backoffPolicy` and the `attempts` of the task, as for an expired lease;
-`delaySeconds` must then be 0 or absent. The answer has the delay that was
-applied. `defer` and `nack` need the scope `codeq:nack`.
+`"backoff": true` leaves the delay to the server, which computes it from the
+`retry` of the topic, or else from its own `backoffPolicy`, and the `attempts`
+of the task, as for an expired lease; `delaySeconds` must then be 0 or absent.
+The answer has the delay that was applied. `defer` and `nack` need the scope
+`codeq:nack`.
 
 A claim that does not reach its worker is given back by the server, as if the
 worker had deferred it without a delay: when the caller of `/tasks/claim` or
@@ -306,9 +309,11 @@ and finishes as usual.
 
 Canceling a task again answers `200` and changes nothing. One that has completed
 or failed answers `409 task_already_finished`. A failed task is a dead letter:
-[`DELETE`](#dead-letter-administration) removes it. A cancelled task is kept for
-about a day, like every finished task. Meanwhile a create under its ID returns
-it, and [`state=cancelled`](#list-the-tasks-of-a-queue-state) lists it.
+[`DELETE`](#dead-letter-administration) removes it. A cancelled task is no dead
+letter. It is kept for the `retentionSeconds` of its
+[topic](#queue-topic-administration), like a completed one. Meanwhile a create
+under its ID returns it, and
+[`state=cancelled`](#list-the-tasks-of-a-queue-state) lists it.
 
 A token with the scope `codeq:tasks:cancel` cancels every task of its tenant, also
 of the reserved commands it may not create. In a Raft cluster the route turns on
@@ -467,16 +472,41 @@ server's span of that request.
 
 ### Queue topic administration
 
-An authenticated admin can reconcile the provider policy for a tenant-scoped
-topic. The tenant comes only from the validated token; codeq stores the physical
-identifier as `<tenant>.<topicName>`.
+A topic is the policy of the queue with its name: it governs the tasks of its
+tenant that have the name as their command, in upper or lower case. An
+authenticated admin can reconcile it. The tenant comes only from the validated
+token; codeq stores the physical identifier as `<tenant>.<topicName>`.
 
 ```bash
 curl -X PUT http://localhost:8080/v1/codeq/admin/topics/payments-events \
   -H 'Authorization: Bearer <admin-token>' \
   -H 'Content-Type: application/json' \
-  -d '{"priorityTiers":[1,3,5],"maxAttempts":5,"deadLetterTopicRef":"payments-events-dlq","retentionSeconds":604800,"maxConsumers":20}'
+  -d '{"priorityTiers":[1,3,5],"maxAttempts":5,"retry":{"policy":"exponential","baseSeconds":10,"maxSeconds":600},"deadLetterTopicRef":"payments-events-dlq","retentionSeconds":604800}'
 ```
+
+| Field | What it does | Without it |
+|---|---|---|
+| `priorityTiers` | The priorities a task may have, within 0 to 9. A create with another one answers `400` `invalid_request`. A create without a priority has 0. | Required |
+| `maxAttempts` | How many deliveries a task gets whose create does not say, 1 to 100. | Required |
+| `retry` | How long a task waits after its lease ran out, or after a `nack` with `"backoff": true`. `policy` is one of the values of `backoffPolicy`. | The backoff of the server |
+| `retentionSeconds` | How long a finished task and its result are kept, counted from when it finished. | 24 hours |
+| `dlqRetentionSeconds` | The same for a dead-lettered task. | 14 days |
+| `deadLetterTopicRef` | The topic whose queue gets a new task for each one that is [dead-lettered](#dead-letter-topics). | None |
+| `maxConsumers`, `maxDispatchPerSecond`, `dispatchBurst` | How many tasks are [in progress at once](#limit-how-much-of-a-queue-runs-at-once), and how many are delivered per second. | No limit |
+
+A queue without a topic works by the last column, with the priorities 0 to 9
+and the `maxAttemptsDefault` of the server. A changed policy applies at once,
+also to the tasks that wait and to the ones that have finished. Two things stay:
+a task keeps the `maxAttempts` it was created with, and a schedule goes on with
+the priority it was stored with. Topics with `absoluteExpiry` have rules of
+their own for retention and dead letters, see
+[docs/absolute-expiry.md](docs/absolute-expiry.md).
+
+All of this needs [cluster version](docs/upgrading.md#the-cluster-version) 2,
+which a cluster reaches when every node runs v0.7.0. Below it a topic only has
+the effects of absolute expiry, `deadLetterTopicRef` is required, and a `PUT`
+with `retry`, `dlqRetentionSeconds` or `maxDispatchPerSecond` answers `503`
+`feature_unavailable`.
 
 `PUT` is idempotent: the first write returns `201`, an identical replay returns
 `200` without changing the version, and a policy update increments the version.
@@ -613,7 +643,8 @@ why, and `state=dlq` lists them all. An admin, or a token with
 (no attempts, no deferrals, no error, no result), drain the whole dead-letter
 queue of a command, or delete a task no worker holds. The tenant comes from the
 token; a task of another tenant answers `404`.
-Like every finished task, a dead letter is kept for about a day.
+A dead letter is kept for 14 days, or for the `dlqRetentionSeconds` of its
+[topic](#queue-topic-administration).
 
 ```bash
 # Requeue one task: 200 with the task, 409 task_not_in_dlq if it is not dead-lettered.
@@ -634,6 +665,33 @@ The bulk call answers `{"requeued":n,"remaining":true|false}`; repeat it while
 see [ADR 0009](docs/adr/0009-dlq-operations.md) for what it leaves to the
 retention sweep.
 
+#### Dead-letter topics
+
+When the topic of a queue has a `deadLetterTopicRef` and the tenant has a topic
+with that name, each task that is dead-lettered also becomes a new task in the
+queue of that topic. The original stays where it is and can still be requeued;
+if it fails again, that makes another copy. The copy has the same payload and
+metadata and belongs to the same trace. It has the lowest priority its topic
+allows, the `maxAttempts` of its topic, no webhook, and a note of where it comes
+from, which its worker gets with the claim (`dead_letter` on the worker stream):
+
+```json
+"deadLetter": {"sourceCommand": "payments-events", "taskId": "4f0c…",
+               "attempts": 5, "error": "MAX_ATTEMPTS",
+               "failedAt": "2026-12-25T10:00:21.4Z"}
+```
+
+A copy that is dead-lettered can be copied in turn. `path` then lists the queues
+the payload was in before `sourceCommand`.
+
+Make sure that something consumes the queue. Topics can be created in any order:
+a reference to a topic that does not exist has no effect until it does. `PUT`
+refuses one that leads back to the topic itself, and a payload never returns to
+a queue it was in. `codeq_dead_letter_routes_total{command,outcome}` counts the
+dead letters that were `copied`, and the ones that are in their own queue only
+because of `no_topic`, `circle` or `absolute_expiry` (that topic takes tasks
+with a deadline only). The log warns of such a topic at most once an hour.
+
 ### Recurring schedules
 
 An admin, or a token with `codeq:schedules:manage`, can keep a cron rule next to
@@ -648,7 +706,8 @@ curl -X PUT http://localhost:8080/v1/codeq/admin/schedules/nightly-sync \
 ```
 
 `cron` takes the five standard fields or a descriptor (`@hourly`,
-`@every 30s`); `timezone` is an IANA name (UTC by default). The response
+`@every 30s`); `timezone` is an IANA name (UTC by default). `priority`, 0 by
+default, has to be one that the topic of the command allows. The response
 shows `nextRunAt`, `lastRunAt`, `lastTaskId` and, in `recentRuns`, what became
 of the last ten slots. `PUT` is idempotent,
 `GET /v1/codeq/admin/schedules[/{name}]` reads, `DELETE` removes, and
