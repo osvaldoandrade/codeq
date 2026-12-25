@@ -192,7 +192,8 @@ func (s *schedulerService) CreateTask(ctx context.Context, cmd domain.Command, p
 		// `ready` is true only when this insert transitioned the priority queue from 0→1
 		// (immediate tasks only). The signal comes from the LPush result inside the enqueue
 		// pipeline, so we no longer pay a separate LLEN RTT on the create hot path.
-		s.notifier.NotifyQueueReady(ctx, cmd)
+		// Only subscriptions of the task's tenant are notified.
+		s.notifier.NotifyQueueReady(ctx, cmd, tenantID)
 	}
 	return task, nil
 }
@@ -440,7 +441,7 @@ func (s *schedulerService) RequeueDLQTask(ctx context.Context, taskID string) (*
 	if err != nil {
 		return nil, err
 	}
-	s.notifyReady(ctx, task.Command)
+	s.notifyReady(ctx, task.Command, task.TenantID)
 	return task, nil
 }
 
@@ -461,7 +462,7 @@ func (s *schedulerService) RequeueDLQ(ctx context.Context, cmd domain.Command, t
 		return nil, err
 	}
 	if out.Requeued > 0 {
-		s.notifyReady(ctx, cmd)
+		s.notifyReady(ctx, cmd, tenantID)
 	}
 	return out, nil
 }
@@ -471,8 +472,9 @@ func (s *schedulerService) DeleteTask(ctx context.Context, taskID string) error 
 	return s.repo.DeleteTask(ctx, taskID)
 }
 
-func (s *schedulerService) notifyReady(ctx context.Context, cmd domain.Command) {
+// notifyReady tells the subscriptions of tenantID that cmd has ready tasks.
+func (s *schedulerService) notifyReady(ctx context.Context, cmd domain.Command, tenantID string) {
 	if s.notifier != nil {
-		s.notifier.NotifyQueueReady(ctx, cmd)
+		s.notifier.NotifyQueueReady(ctx, cmd, tenantID)
 	}
 }

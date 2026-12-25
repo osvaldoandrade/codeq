@@ -5,10 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -247,5 +253,132 @@ func TestResultOfAnotherTenantAnswersAsUnknown(t *testing.T) {
 	}
 	if calls := cb.snapshot(); len(calls) != 1 {
 		t.Fatalf("callbacks after the holder's result: %d", len(calls))
+	}
+}
+
+// callbackCounter is a callback receiver that counts the notifications it
+// gets. The notifier delivers inside NotifyQueueReady, so a count read after
+// that call returned is final.
+type callbackCounter struct {
+	server *httptest.Server
+	hits   atomic.Int64
+}
+
+func newCallbackCounter(t *testing.T) *callbackCounter {
+	t.Helper()
+	c := &callbackCounter{}
+	c.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		c.hits.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(c.server.Close)
+	return c
+}
+
+// TestNotifierReachesOnlySubscriptionsOfTheTasksTenant: two tenants subscribe
+// to the same command; a task of one notifies only that tenant's callback,
+// and a subscription stored without a tenant is notified by nobody.
+func TestNotifierReachesOnlySubscriptionsOfTheTasksTenant(t *testing.T) {
+	ctx := context.Background()
+	stores := openPebbleStores(t)
+	subs := NewSubscriptionService(stores.subs)
+	notifier := NewNotifierService(stores.subs, slog.Default(), "", 5, nil, ratelimit.Bucket{}, nil)
+	a, b, orphan := newCallbackCounter(t), newCallbackCounter(t), newCallbackCounter(t)
+
+	for tenant, receiver := range map[string]*callbackCounter{scopeTenantA: a, scopeTenantB: b} {
+		if _, err := subs.Create(ctx, tenant, receiver.server.URL, []domain.Command{"render"}, "fanout", "", 3600, 0); err != nil {
+			t.Fatalf("subscribe %s: %v", tenant, err)
+		}
+	}
+	if _, err := stores.subs.Create(ctx, domain.Subscription{CallbackURL: orphan.server.URL, EventTypes: []domain.Command{"render"}, DeliveryMode: "fanout"}, 3600); err != nil {
+		t.Fatalf("store a subscription without a tenant: %v", err)
+	}
+	expect := func(step string, wantA, wantB int64) {
+		t.Helper()
+		if a.hits.Load() != wantA || b.hits.Load() != wantB || orphan.hits.Load() != 0 {
+			t.Fatalf("%s: tenant A got %d, tenant B got %d, the tenant-less subscription got %d; want %d, %d, 0",
+				step, a.hits.Load(), b.hits.Load(), orphan.hits.Load(), wantA, wantB)
+		}
+	}
+
+	notifier.NotifyQueueReady(ctx, "render", scopeTenantA)
+	expect("a task of tenant A became ready", 1, 0)
+	notifier.NotifyQueueReady(ctx, "render", scopeTenantB)
+	expect("a task of tenant B became ready", 1, 1)
+	notifier.NotifyQueueReady(ctx, "RENDER", scopeTenantA)
+	expect("a task of tenant A became ready again", 2, 1)
+	for _, tenant := range []string{"tenant-c", ""} {
+		notifier.NotifyQueueReady(ctx, "render", tenant)
+	}
+	notifier.NotifyQueueReady(ctx, "export", scopeTenantA)
+	expect("tasks nobody subscribed to became ready", 2, 1)
+}
+
+// TestSchedulerNotifiesForTheTasksTenant: every path that makes a task ready
+// names that task's tenant to the notifier.
+func TestSchedulerNotifiesForTheTasksTenant(t *testing.T) {
+	ctx := context.Background()
+	notifier := &readyRecorder{calls: map[domain.Command]int{}}
+	svc := NewSchedulerService(openPebbleStores(t).tasks, notifier, nil, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900)
+	dead := func(tenant string) *domain.Task {
+		t.Helper()
+		task, err := svc.CreateTask(ctx, "notify", `{}`, 0, "", 1, "", "", "", time.Time{}, 0, tenant)
+		if err != nil {
+			t.Fatalf("create for %s: %v", tenant, err)
+		}
+		if _, ok, err := svc.ClaimTask(ctx, scopeWorker, []domain.Command{"notify"}, 60, 0, tenant); err != nil || !ok {
+			t.Fatalf("claim for %s: ok=%v err=%v", tenant, ok, err)
+		}
+		if _, dlq, err := svc.NackTask(ctx, task.ID, scopeWorker, tenant, 0, "boom"); err != nil || !dlq {
+			t.Fatalf("nack for %s: dlq=%v err=%v", tenant, dlq, err)
+		}
+		return task
+	}
+
+	one := dead(scopeTenantA)
+	dead(scopeTenantB)
+	if _, err := svc.RequeueDLQTask(ctx, one.ID); err != nil {
+		t.Fatalf("requeue one: %v", err)
+	}
+	if out, err := svc.RequeueDLQ(ctx, "notify", scopeTenantB, 10); err != nil || out.Requeued != 1 {
+		t.Fatalf("bulk requeue: %+v, %v", out, err)
+	}
+	// A delayed create is not ready and notifies nobody.
+	if _, err := svc.CreateTask(ctx, "notify", `{}`, 0, "", 1, "", "", "", time.Time{}, 3600, "tenant-c"); err != nil {
+		t.Fatalf("delayed create: %v", err)
+	}
+	want := []string{scopeTenantA, scopeTenantB, scopeTenantA, scopeTenantB}
+	if strings.Join(notifier.tenants, ",") != strings.Join(want, ",") {
+		t.Fatalf("notified tenants %v; want %v (two creates, one requeue, one bulk requeue)", notifier.tenants, want)
+	}
+}
+
+func TestSubscriptionServiceBindsASubscriptionToItsTenant(t *testing.T) {
+	ctx := context.Background()
+	stores := openPebbleStores(t)
+	svc := NewSubscriptionService(stores.subs)
+
+	if _, err := svc.Create(ctx, "", "https://example.com/hook", []domain.Command{"render"}, "", "", 60, 0); err == nil || err.Error() != "tenant is required" {
+		t.Fatalf("create without a tenant: %v", err)
+	}
+	sub, err := svc.Create(ctx, scopeTenantA, "https://example.com/hook", []domain.Command{"render"}, "", "", 60, 0)
+	if err != nil || sub.TenantID != scopeTenantA {
+		t.Fatalf("create = %+v, %v", sub, err)
+	}
+	stored, err := stores.subs.Get(ctx, sub.ID)
+	if err != nil || stored.TenantID != scopeTenantA {
+		t.Fatalf("stored subscription = %+v, %v; want it to carry its tenant", stored, err)
+	}
+
+	_, unknown := svc.Heartbeat(ctx, scopeTenantB, "no-such-subscription", 60)
+	if got, err := svc.Heartbeat(ctx, scopeTenantB, sub.ID, 3600); got != nil || err == nil || err.Error() != unknown.Error() {
+		t.Fatalf("heartbeat by another tenant = %+v, %v; want %v", got, err, unknown)
+	}
+	if after, err := stores.subs.Get(ctx, sub.ID); err != nil || !after.ExpiresAt.Equal(stored.ExpiresAt) {
+		t.Fatalf("the subscription changed: %+v, %v", after, err)
+	}
+	if got, err := svc.Heartbeat(ctx, scopeTenantA, sub.ID, 3600); err != nil || !got.ExpiresAt.After(stored.ExpiresAt) {
+		t.Fatalf("owner heartbeat = %+v, %v", got, err)
 	}
 }

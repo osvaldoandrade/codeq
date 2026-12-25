@@ -35,15 +35,15 @@ func (m *mockSubscriptionRepo) Get(ctx context.Context, id string) (*domain.Subs
 	return nil, nil
 }
 
-func (m *mockSubscriptionRepo) Heartbeat(ctx context.Context, id string, ttlSeconds int) (*domain.Subscription, error) {
+func (m *mockSubscriptionRepo) Heartbeat(ctx context.Context, id, tenantID string, ttlSeconds int) (*domain.Subscription, error) {
 	return nil, nil
 }
 
-func (m *mockSubscriptionRepo) ListActive(ctx context.Context, cmd domain.Command, now time.Time) ([]domain.Subscription, error) {
+func (m *mockSubscriptionRepo) ListActive(ctx context.Context, cmd domain.Command, tenantID string, now time.Time) ([]domain.Subscription, error) {
 	return nil, nil
 }
 
-func (m *mockSubscriptionRepo) HasActive(ctx context.Context, cmd domain.Command) bool {
+func (m *mockSubscriptionRepo) HasActive(ctx context.Context, cmd domain.Command, tenantID string) bool {
 	return false
 }
 
@@ -59,7 +59,7 @@ func (m *mockSubscriptionRepo) AllowNotifyBatch(ctx context.Context, subs []doma
 	return result, nil
 }
 
-func (m *mockSubscriptionRepo) NextGroupIndex(ctx context.Context, cmd domain.Command, groupID string, mod int) (int, error) {
+func (m *mockSubscriptionRepo) NextGroupIndex(ctx context.Context, cmd domain.Command, tenantID, groupID string, mod int) (int, error) {
 	return 0, nil
 }
 

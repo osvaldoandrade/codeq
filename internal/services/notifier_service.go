@@ -26,8 +26,12 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
+// NotifierService tells subscribed workers that a queue has work. A
+// subscription belongs to a tenant (ADR 0018): a task that became ready
+// notifies only the subscriptions of its own tenant.
 type NotifierService interface {
-	NotifyQueueReady(ctx context.Context, cmd domain.Command)
+	// NotifyQueueReady notifies the subscriptions of tenantID for cmd.
+	NotifyQueueReady(ctx context.Context, cmd domain.Command, tenantID string)
 }
 
 type notifierService struct {
@@ -42,6 +46,7 @@ type notifierService struct {
 	client *http.Client
 }
 
+// NewNotifierService builds the notifier over the subscription repository.
 func NewNotifierService(repo repository.SubscriptionRepository, logger *slog.Logger, secret string, minNotify int, limiter ratelimit.Limiter, bucket ratelimit.Bucket, client *http.Client) NotifierService {
 	if minNotify <= 0 {
 		minNotify = 5
@@ -52,80 +57,85 @@ func NewNotifierService(repo repository.SubscriptionRepository, logger *slog.Log
 	return &notifierService{repo: repo, logger: logger, secret: secret, minNotify: minNotify, limiter: limiter, bucket: bucket, client: client}
 }
 
-func (n *notifierService) NotifyQueueReady(ctx context.Context, cmd domain.Command) {
+// NotifyQueueReady calls back the subscriptions of tenantID for cmd.
+// Subscriptions of another tenant are never read.
+func (n *notifierService) NotifyQueueReady(ctx context.Context, cmd domain.Command, tenantID string) {
 	// Fast-path: producers running with no subscriptions registered for
 	// this command should pay zero cost here. Profile (Phase 6) showed
 	// ListActive dominating the create hot path with 22% CPU + 27% allocs
 	// even when no subs existed, because Pebble's iter open+scan+close
-	// runs for every Enqueue. HasActive is an O(1) atomic counter check
-	// (Pebble) or single ZCARD RTT (Redis) that lets us bail before
-	// touching the iterator.
-	if !n.repo.HasActive(ctx, cmd) {
+	// runs for every Enqueue. HasActive is an O(1) in-memory check for
+	// the (command, tenant) pair that lets us bail before touching the
+	// iterator.
+	if !n.repo.HasActive(ctx, cmd, tenantID) {
 		return
 	}
-	subs, err := n.repo.ListActive(ctx, cmd, time.Now())
+	subs, err := n.repo.ListActive(ctx, cmd, tenantID, time.Now())
 	if err != nil || len(subs) == 0 {
 		return
 	}
+	fanout, groups, hashMode := byDeliveryMode(subs)
 
+	// Batch throttle checks for all subscriptions (1 RTT instead of N RTTs)
+	allowed, _ := n.repo.AllowNotifyBatch(ctx, throttleCandidates(fanout, groups, hashMode))
+
+	for _, s := range fanout {
+		n.dispatchAllowed(ctx, allowed, s, cmd)
+	}
+	for groupID, list := range groups {
+		idx, err := n.repo.NextGroupIndex(ctx, cmd, tenantID, groupID, len(list))
+		if err != nil {
+			continue
+		}
+		n.dispatchAllowed(ctx, allowed, list[idx], cmd)
+	}
+	if len(hashMode) > 0 {
+		idx := int(time.Now().UTC().Unix() / 60 % int64(len(hashMode)))
+		n.dispatchAllowed(ctx, allowed, hashMode[idx], cmd)
+	}
+}
+
+// byDeliveryMode splits the subscriptions by how they are delivered. A mode
+// that is neither group nor hash is fanout.
+func byDeliveryMode(subs []domain.Subscription) (fanout []domain.Subscription, groups map[string][]domain.Subscription, hashMode []domain.Subscription) {
 	// Pre-allocate slices with capacity to avoid repeated allocations
-	fanout := make([]domain.Subscription, 0, len(subs))
-	groups := map[string][]domain.Subscription{}
-	hashMode := make([]domain.Subscription, 0, len(subs))
-
+	fanout = make([]domain.Subscription, 0, len(subs))
+	groups = map[string][]domain.Subscription{}
+	hashMode = make([]domain.Subscription, 0, len(subs))
 	for _, s := range subs {
 		switch s.DeliveryMode {
-		case "fanout":
-			fanout = append(fanout, s)
-		case "group":
+		case deliveryGroup:
 			groups[s.GroupID] = append(groups[s.GroupID], s)
-		case "hash":
+		case deliveryHash:
 			hashMode = append(hashMode, s)
 		default:
 			fanout = append(fanout, s)
 		}
 	}
+	return fanout, groups, hashMode
+}
 
-	// Batch throttle checks for all subscriptions (1 RTT instead of N RTTs)
-	allSubs := make([]domain.Subscription, 0, len(subs))
-	allSubs = append(allSubs, fanout...)
+// throttleCandidates returns the subscriptions whose notification throttle
+// is checked: every fanout subscription and the first member of each group
+// and of the hash set.
+func throttleCandidates(fanout []domain.Subscription, groups map[string][]domain.Subscription, hashMode []domain.Subscription) []domain.Subscription {
+	candidates := make([]domain.Subscription, 0, len(fanout)+len(groups)+1)
+	candidates = append(candidates, fanout...)
 	for _, list := range groups {
 		if len(list) > 0 {
-			allSubs = append(allSubs, list[0])
+			candidates = append(candidates, list[0])
 		}
 	}
 	if len(hashMode) > 0 {
-		allSubs = append(allSubs, hashMode[0])
+		candidates = append(candidates, hashMode[0])
 	}
+	return candidates
+}
 
-	allowed, _ := n.repo.AllowNotifyBatch(ctx, allSubs)
-
-	for _, s := range fanout {
-		if ok := allowed[s.ID]; ok {
-			n.dispatch(ctx, s, cmd)
-		}
-	}
-
-	for groupID, list := range groups {
-		if len(list) == 0 {
-			continue
-		}
-		idx, err := n.repo.NextGroupIndex(ctx, cmd, groupID, len(list))
-		if err != nil {
-			continue
-		}
-		s := list[idx]
-		if ok := allowed[s.ID]; ok {
-			n.dispatch(ctx, s, cmd)
-		}
-	}
-
-	if len(hashMode) > 0 {
-		idx := int(time.Now().UTC().Unix() / 60 % int64(len(hashMode)))
-		s := hashMode[idx]
-		if ok := allowed[s.ID]; ok {
-			n.dispatch(ctx, s, cmd)
-		}
+// dispatchAllowed sends the notification when the throttle allowed s.
+func (n *notifierService) dispatchAllowed(ctx context.Context, allowed map[string]bool, s domain.Subscription, cmd domain.Command) {
+	if allowed[s.ID] {
+		n.dispatch(ctx, s, cmd)
 	}
 }
 

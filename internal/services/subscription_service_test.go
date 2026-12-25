@@ -7,6 +7,10 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
+// subscriptionTestTenant owns the subscriptions these tests create: a
+// subscription belongs to the tenant of the token that created it.
+const subscriptionTestTenant = "tenant-a"
+
 func setupSubscriptionServiceTest(t *testing.T) (context.Context, SubscriptionService) {
 	t.Helper()
 	repo := openPebbleStores(t).subs
@@ -18,7 +22,7 @@ func setupSubscriptionServiceTest(t *testing.T) (context.Context, SubscriptionSe
 func TestSubscriptionServiceCreateSuccess(t *testing.T) {
 	ctx, svc := setupSubscriptionServiceTest(t)
 
-	sub, err := svc.Create(ctx, "https://example.com/callback", []domain.Command{domain.CmdGenerateMaster}, "fanout", "", 3600, 30)
+	sub, err := svc.Create(ctx, subscriptionTestTenant, "https://example.com/callback", []domain.Command{domain.CmdGenerateMaster}, "fanout", "", 3600, 30)
 	if err != nil {
 		t.Fatalf("Create failed: %v", err)
 	}
@@ -33,7 +37,7 @@ func TestSubscriptionServiceCreateSuccess(t *testing.T) {
 func TestSubscriptionServiceCreateEmptyURL(t *testing.T) {
 	ctx, svc := setupSubscriptionServiceTest(t)
 
-	_, err := svc.Create(ctx, "", []domain.Command{domain.CmdGenerateMaster}, "fanout", "", 3600, 30)
+	_, err := svc.Create(ctx, subscriptionTestTenant, "", []domain.Command{domain.CmdGenerateMaster}, "fanout", "", 3600, 30)
 
 	if err == nil {
 		t.Fatal("Expected error for empty callback URL")
@@ -57,7 +61,7 @@ func TestSubscriptionServiceCreateInvalidURL(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := svc.Create(ctx, tt.url, []domain.Command{domain.CmdGenerateMaster}, "fanout", "", 3600, 30)
+			_, err := svc.Create(ctx, subscriptionTestTenant, tt.url, []domain.Command{domain.CmdGenerateMaster}, "fanout", "", 3600, 30)
 			if err == nil {
 				t.Fatal("Expected error for invalid callback URL")
 			}
@@ -71,7 +75,7 @@ func TestSubscriptionServiceCreateInvalidURL(t *testing.T) {
 func TestSubscriptionServiceCreateDefaultEventTypes(t *testing.T) {
 	ctx, svc := setupSubscriptionServiceTest(t)
 
-	sub, err := svc.Create(ctx, "https://example.com/callback", []domain.Command{}, "fanout", "", 3600, 30)
+	sub, err := svc.Create(ctx, subscriptionTestTenant, "https://example.com/callback", []domain.Command{}, "fanout", "", 3600, 30)
 	if err != nil {
 		t.Fatalf("Create failed: %v", err)
 	}
@@ -83,7 +87,7 @@ func TestSubscriptionServiceCreateDefaultEventTypes(t *testing.T) {
 func TestSubscriptionServiceCreateDefaultDeliveryMode(t *testing.T) {
 	ctx, svc := setupSubscriptionServiceTest(t)
 
-	sub, err := svc.Create(ctx, "https://example.com/callback", []domain.Command{domain.CmdGenerateMaster}, "", "", 3600, 30)
+	sub, err := svc.Create(ctx, subscriptionTestTenant, "https://example.com/callback", []domain.Command{domain.CmdGenerateMaster}, "", "", 3600, 30)
 	if err != nil {
 		t.Fatalf("Create failed: %v", err)
 	}
@@ -95,7 +99,7 @@ func TestSubscriptionServiceCreateDefaultDeliveryMode(t *testing.T) {
 func TestSubscriptionServiceCreateInvalidDeliveryMode(t *testing.T) {
 	ctx, svc := setupSubscriptionServiceTest(t)
 
-	_, err := svc.Create(ctx, "https://example.com/callback", []domain.Command{domain.CmdGenerateMaster}, "invalid-mode", "", 3600, 30)
+	_, err := svc.Create(ctx, subscriptionTestTenant, "https://example.com/callback", []domain.Command{domain.CmdGenerateMaster}, "invalid-mode", "", 3600, 30)
 
 	if err == nil {
 		t.Fatal("Expected error for invalid delivery mode")
@@ -108,7 +112,7 @@ func TestSubscriptionServiceCreateInvalidDeliveryMode(t *testing.T) {
 func TestSubscriptionServiceCreateGroupModeWithoutGroupID(t *testing.T) {
 	ctx, svc := setupSubscriptionServiceTest(t)
 
-	_, err := svc.Create(ctx, "https://example.com/callback", []domain.Command{domain.CmdGenerateMaster}, "group", "", 3600, 30)
+	_, err := svc.Create(ctx, subscriptionTestTenant, "https://example.com/callback", []domain.Command{domain.CmdGenerateMaster}, "group", "", 3600, 30)
 
 	if err == nil {
 		t.Fatal("Expected error for group mode without groupId")
@@ -121,7 +125,7 @@ func TestSubscriptionServiceCreateGroupModeWithoutGroupID(t *testing.T) {
 func TestSubscriptionServiceCreateGroupModeWithGroupID(t *testing.T) {
 	ctx, svc := setupSubscriptionServiceTest(t)
 
-	sub, err := svc.Create(ctx, "https://example.com/callback", []domain.Command{domain.CmdGenerateMaster}, "group", "worker-group-1", 3600, 30)
+	sub, err := svc.Create(ctx, subscriptionTestTenant, "https://example.com/callback", []domain.Command{domain.CmdGenerateMaster}, "group", "worker-group-1", 3600, 30)
 	if err != nil {
 		t.Fatalf("Create failed: %v", err)
 	}
@@ -136,7 +140,7 @@ func TestSubscriptionServiceCreateGroupModeWithGroupID(t *testing.T) {
 func TestSubscriptionServiceCreateHashMode(t *testing.T) {
 	ctx, svc := setupSubscriptionServiceTest(t)
 
-	sub, err := svc.Create(ctx, "https://example.com/callback", []domain.Command{domain.CmdGenerateMaster}, "hash", "", 3600, 30)
+	sub, err := svc.Create(ctx, subscriptionTestTenant, "https://example.com/callback", []domain.Command{domain.CmdGenerateMaster}, "hash", "", 3600, 30)
 	if err != nil {
 		t.Fatalf("Create failed: %v", err)
 	}
@@ -149,10 +153,10 @@ func TestSubscriptionServiceHeartbeat(t *testing.T) {
 	ctx, svc := setupSubscriptionServiceTest(t)
 
 	// Create a subscription first
-	sub, _ := svc.Create(ctx, "https://example.com/callback", []domain.Command{domain.CmdGenerateMaster}, "fanout", "", 3600, 30)
+	sub, _ := svc.Create(ctx, subscriptionTestTenant, "https://example.com/callback", []domain.Command{domain.CmdGenerateMaster}, "fanout", "", 3600, 30)
 
 	// Heartbeat
-	updated, err := svc.Heartbeat(ctx, sub.ID, 7200)
+	updated, err := svc.Heartbeat(ctx, subscriptionTestTenant, sub.ID, 7200)
 	if err != nil {
 		t.Fatalf("Heartbeat failed: %v", err)
 	}
@@ -167,7 +171,7 @@ func TestSubscriptionServiceHeartbeat(t *testing.T) {
 func TestSubscriptionServiceHeartbeatNotFound(t *testing.T) {
 	ctx, svc := setupSubscriptionServiceTest(t)
 
-	_, err := svc.Heartbeat(ctx, "nonexistent-id", 3600)
+	_, err := svc.Heartbeat(ctx, subscriptionTestTenant, "nonexistent-id", 3600)
 
 	if err == nil {
 		t.Fatal("Expected error for nonexistent subscription")

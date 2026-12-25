@@ -9,43 +9,53 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
+// SubscriptionService manages the callback subscriptions of workers. A
+// subscription belongs to the tenant of the token that created it (ADR
+// 0018): only that tenant renews it and only its tasks notify it.
 type SubscriptionService interface {
-	Create(ctx context.Context, callbackURL string, eventTypes []domain.Command, deliveryMode string, groupID string, ttlSeconds int, minIntervalSeconds int) (*domain.Subscription, error)
-	Heartbeat(ctx context.Context, id string, ttlSeconds int) (*domain.Subscription, error)
+	// Create stores a subscription of tenantID for eventTypes.
+	Create(ctx context.Context, tenantID, callbackURL string, eventTypes []domain.Command, deliveryMode string, groupID string, ttlSeconds int, minIntervalSeconds int) (*domain.Subscription, error)
+	// Heartbeat extends a subscription of tenantID. A subscription of
+	// another tenant fails with "not-found", as an unknown one does.
+	Heartbeat(ctx context.Context, tenantID, id string, ttlSeconds int) (*domain.Subscription, error)
 }
 
 type subscriptionService struct {
 	repo repository.SubscriptionRepository
 }
 
+// NewSubscriptionService builds the subscription service over repo.
 func NewSubscriptionService(repo repository.SubscriptionRepository) SubscriptionService {
 	return &subscriptionService{repo: repo}
 }
 
-func (s *subscriptionService) Create(ctx context.Context, callbackURL string, eventTypes []domain.Command, deliveryMode string, groupID string, ttlSeconds int, minIntervalSeconds int) (*domain.Subscription, error) {
-	if callbackURL == "" {
-		return nil, errors.New("callbackUrl is required")
+// Delivery modes of a subscription.
+const (
+	deliveryFanout = "fanout"
+	deliveryGroup  = "group"
+	deliveryHash   = "hash"
+)
+
+// Create validates and stores a subscription of tenantID. The tenant comes
+// from the caller's token; a subscription without one could match no task,
+// so it is refused.
+func (s *subscriptionService) Create(ctx context.Context, tenantID, callbackURL string, eventTypes []domain.Command, deliveryMode string, groupID string, ttlSeconds int, minIntervalSeconds int) (*domain.Subscription, error) {
+	if tenantID == "" {
+		return nil, errors.New("tenant is required")
 	}
-	u, err := url.Parse(callbackURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, errors.New("invalid callback url")
+	if err := validCallbackURL(callbackURL); err != nil {
+		return nil, err
+	}
+	deliveryMode, err := validDelivery(deliveryMode, groupID)
+	if err != nil {
+		return nil, err
 	}
 	if len(eventTypes) == 0 {
 		eventTypes = []domain.Command{domain.CmdGenerateMaster, domain.CmdGenerateCreative}
 	}
-	if deliveryMode == "" {
-		deliveryMode = "fanout"
-	}
-	switch deliveryMode {
-	case "fanout", "group", "hash":
-	default:
-		return nil, errors.New("invalid deliveryMode")
-	}
-	if deliveryMode == "group" && groupID == "" {
-		return nil, errors.New("groupId is required")
-	}
 
 	sub := domain.Subscription{
+		TenantID:           tenantID,
 		CallbackURL:        callbackURL,
 		EventTypes:         eventTypes,
 		DeliveryMode:       deliveryMode,
@@ -55,6 +65,37 @@ func (s *subscriptionService) Create(ctx context.Context, callbackURL string, ev
 	return s.repo.Create(ctx, sub, ttlSeconds)
 }
 
-func (s *subscriptionService) Heartbeat(ctx context.Context, id string, ttlSeconds int) (*domain.Subscription, error) {
-	return s.repo.Heartbeat(ctx, id, ttlSeconds)
+// validCallbackURL requires an absolute http(s) URL.
+func validCallbackURL(callbackURL string) error {
+	if callbackURL == "" {
+		return errors.New("callbackUrl is required")
+	}
+	u, err := url.Parse(callbackURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("invalid callback url")
+	}
+	return nil
+}
+
+// validDelivery returns the delivery mode to store, fanout when none is
+// given, or the reason the mode and group cannot be used together.
+func validDelivery(deliveryMode, groupID string) (string, error) {
+	switch deliveryMode {
+	case "":
+		return deliveryFanout, nil
+	case deliveryFanout, deliveryHash:
+		return deliveryMode, nil
+	case deliveryGroup:
+		if groupID == "" {
+			return "", errors.New("groupId is required")
+		}
+		return deliveryMode, nil
+	default:
+		return "", errors.New("invalid deliveryMode")
+	}
+}
+
+// Heartbeat extends a subscription of tenantID.
+func (s *subscriptionService) Heartbeat(ctx context.Context, tenantID, id string, ttlSeconds int) (*domain.Subscription, error) {
+	return s.repo.Heartbeat(ctx, id, tenantID, ttlSeconds)
 }
