@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -465,6 +466,7 @@ func (s *scenario) conclude(final FinalState) verdict {
 	if report.OK() && len(s.problems) == 0 {
 		s.checkTamperingIsDetected(ops, final, opt)
 		s.checkForgedDeliveryIsDetected(ops, final, opt)
+		s.checkForgedClaimIsDetected(ops, final, opt)
 		switch {
 		case *flagKeep:
 			s.saveArtifacts(ops, final, report)
@@ -648,7 +650,7 @@ func firstRecordedTask(ops []Op, command string) string {
 func (s *scenario) checkForgedDeliveryIsDetected(ops []Op, final FinalState, opt Options) {
 	held := heldPauses(ops)
 	if len(held) == 0 {
-		if refusesPauses(ops) {
+		if refuses(ops, KindPauseQueue) {
 			s.t.Logf("the cluster offers no pause of a queue; the run says nothing about I10")
 		} else {
 			s.t.Errorf("no pause of a queue was confirmed; the operator did nothing")
@@ -669,13 +671,46 @@ func (s *scenario) checkForgedDeliveryIsDetected(ops []Op, final FinalState, opt
 	}
 }
 
-// refusesPauses reports whether the server refused the last request to pause a
-// queue.
-func refusesPauses(ops []Op) bool {
+// checkForgedClaimIsDetected lets a worker claim a task after its cancel was
+// answered CANCELLED, and requires the checker to notice. A run without such a
+// cancel has not tested I11, which only a cluster that refuses cancels to the end
+// may cause.
+func (s *scenario) checkForgedClaimIsDetected(ops []Op, final FinalState, opt Options) {
+	var cancel *Op
+	claim := -1
+	for i := range ops {
+		switch op := &ops[i]; {
+		case op.Outcome != Ack || op.Task == nil:
+		case op.Kind == KindCancel && op.Task.Status == StatusCancelled:
+			cancel = op
+		case op.Kind == KindClaim:
+			claim = i
+		}
+	}
+	if cancel == nil || claim < 0 {
+		if refuses(ops, KindCancel) {
+			s.t.Logf("the cluster cancels no task; the run says nothing about I11")
+		} else {
+			s.t.Errorf("no task was cancelled while it waited; the withdrawers did nothing")
+		}
+		return
+	}
+	forged := append([]Op(nil), ops...)
+	forged[claim].Task = cancel.Task
+	forged[claim].Start, forged[claim].End = cancel.End.Add(time.Millisecond), cancel.End.Add(2*time.Millisecond)
+	if !hasRule(Check(forged, final, opt), "delivered-after-cancel", cancel.TaskID) {
+		s.t.Errorf("the checker did not notice a delivery of the cancelled task %s", cancel.TaskID)
+	}
+}
+
+// refuses reports whether the server refused the last request of a kind because
+// the cluster does not do what it asks for: not before a later cluster version,
+// or, with a release that has no such route, not at all.
+func refuses(ops []Op, kind Kind) bool {
 	refused := false
 	for i := range ops {
-		if ops[i].Kind == KindPauseQueue {
-			refused = ops[i].Outcome == Rejected
+		if op := &ops[i]; op.Kind == kind {
+			refused = op.Error == featureUnavailable || op.Status == http.StatusNotFound && op.Error != codeTaskNotFound
 		}
 	}
 	return refused

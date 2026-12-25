@@ -41,6 +41,10 @@ type Tally struct {
 	Held     int
 	HeldFor  time.Duration
 	HeldBack int
+	// CancelledWaiting is the number of tasks that waited when they were
+	// cancelled, and CancelledHeld the number of those that a worker held.
+	// Stopped is how many of the latter their worker ended as CANCELLED.
+	CancelledWaiting, CancelledHeld, Stopped int
 }
 
 // Summarize tallies a history.
@@ -72,6 +76,7 @@ func Summarize(ops []Op) Tally {
 	for _, held := range heldPauses(ops) {
 		t.countPause(held, ops)
 	}
+	t.countCancels(ops)
 	return t
 }
 
@@ -118,6 +123,27 @@ func (f firedSlots) late() int {
 	return n
 }
 
+// countCancels counts the cancelled tasks by where the cancel found them. Only
+// a task that a worker held has a cancel request.
+func (t *Tally) countCancels(ops []Op) {
+	waiting, held := map[string]bool{}, map[string]bool{}
+	for i := range ops {
+		op := &ops[i]
+		if op.Outcome != Ack {
+			continue
+		}
+		switch {
+		case op.Kind == KindResult && op.ResultStatus == StatusCancelled:
+			t.Stopped++
+		case op.Kind == KindCancel && op.Task != nil && op.Task.CancelRequestedAt == "":
+			waiting[op.TaskID] = true
+		case op.Kind == KindCancel && op.Task != nil:
+			held[op.TaskID] = true
+		}
+	}
+	t.CancelledWaiting, t.CancelledHeld = len(waiting), len(held)
+}
+
 func (t *Tally) count(op *Op) {
 	if t.Counts[op.Kind] == nil {
 		t.Counts[op.Kind] = map[Outcome]int{}
@@ -160,7 +186,7 @@ func moreThanOnce(seen map[string]int) int {
 func (t Tally) String() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "faults injected: %d\n", t.Faults)
-	for _, kind := range []Kind{KindCreate, KindClaim, KindResult, KindNack, KindAbandon, KindSchedule, KindPauseQueue, KindResumeQueue} {
+	for _, kind := range []Kind{KindCreate, KindClaim, KindResult, KindNack, KindAbandon, KindHeartbeat, KindCancel, KindSchedule, KindPauseQueue, KindResumeQueue} {
 		c := t.Counts[kind]
 		if len(c) == 0 {
 			continue
@@ -171,6 +197,7 @@ func (t Tally) String() string {
 	fmt.Fprintf(&b, "deliveries: %d (%d tasks delivered more than once); schedule slots seen: %d (%d fired a second or more late)\n",
 		t.Deliveries, t.Redelivered, t.Slots, t.CaughtUp)
 	fmt.Fprintf(&b, "pauses confirmed: %d (%s in all, with %d creates for the paused queue)\n", t.Held, t.HeldFor.Round(time.Millisecond), t.HeldBack)
+	fmt.Fprintf(&b, "tasks cancelled while they waited: %d; while a worker held them: %d (%d of them ended by a CANCELLED result)\n", t.CancelledWaiting, t.CancelledHeld, t.Stopped)
 	keys := sortedKeys(t.Unknown)
 	sort.SliceStable(keys, func(i, j int) bool { return t.Unknown[keys[i]] > t.Unknown[keys[j]] })
 	for _, k := range keys {

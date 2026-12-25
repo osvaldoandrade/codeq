@@ -17,6 +17,7 @@ const (
 	i8  = "I8"
 	i9  = "I9"
 	i10 = "I10"
+	i11 = "I11"
 )
 
 // checkAcknowledged is I1: every acknowledged create is, once the faults are
@@ -74,16 +75,30 @@ func (c *checker) resultAcknowledged(id string) bool {
 
 // checkOutcome requires a finished task to have finished for a reason a
 // client can name: a result some worker submitted, or its attempts ran out.
+// I11 asks the same of a task that ends CANCELLED.
 func (c *checker) checkOutcome(id string) {
 	t, ok := c.final.view(id)
-	if !ok {
+	if !ok || !terminal(t.Status) {
 		return
 	}
+	c.checkResultStands(id, t)
 	switch t.Status {
 	case StatusCompleted:
 		c.checkCompleted(id)
 	case StatusFailed:
 		c.checkFailed(id, t)
+	}
+}
+
+// checkResultStands requires a task with an acknowledged result to end as that
+// result says. Neither a cancel nor the end of a lease may replace it.
+func (c *checker) checkResultStands(id string, t Task) {
+	for _, op := range c.results[id] {
+		if op.Outcome == Ack && op.ResultStatus != t.Status {
+			c.fail(i1, "acknowledged-result-replaced", id, "the server acknowledged the %s result of delivery %s at %s, yet the task ended %s",
+				op.ResultStatus, op.Delivery, stamp(op.End), t.Status)
+			return
+		}
 	}
 }
 

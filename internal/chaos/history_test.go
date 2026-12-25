@@ -160,3 +160,18 @@ func TestSummarize_CountsWhatTheRunExercised(t *testing.T) {
 		}
 	}
 }
+
+// One task waits when its cancels arrive. Three are in the hands of a worker,
+// and one of those workers stops; the cancel of a finished task counts for
+// neither.
+func TestSummarize_CountsWhereCancelsFindTheirTasks(t *testing.T) {
+	tally := Summarize(cancelledRun().ops)
+	if tally.CancelledWaiting != 1 || tally.CancelledHeld != 3 || tally.Stopped != 1 {
+		t.Errorf("waiting %d, held %d, stopped %d; want 1, 3, 1", tally.CancelledWaiting, tally.CancelledHeld, tally.Stopped)
+	}
+	for _, want := range []string{"cancel   ack 5, rejected 1, not written 0, unknown 1", "heartbeat ack 2", "cancelled while they waited: 1; while a worker held them: 3 (1 of them"} {
+		if !strings.Contains(tally.String(), want) {
+			t.Errorf("summary lacks %q:\n%s", want, tally.String())
+		}
+	}
+}

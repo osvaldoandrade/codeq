@@ -37,7 +37,7 @@ func DefaultOptions() Options {
 
 // Violation is one broken invariant.
 type Violation struct {
-	// Invariant is I1 to I10, as docs/resilience.md numbers them.
+	// Invariant is I1 to I11, as docs/resilience.md numbers them.
 	Invariant string `json:"invariant"`
 	// Rule names the check that failed; it is stable across runs.
 	Rule string `json:"rule"`
@@ -104,6 +104,7 @@ func Check(ops []Op, final FinalState, opt Options) Report {
 	c.checkForwardReads() // I8
 	c.checkFailures()     // I9
 	c.checkPauses()       // I10
+	c.checkCancels()      // I11
 	return Report{Violations: c.out, Notes: c.notes}
 }
 
@@ -119,13 +120,15 @@ type checker struct {
 	deliveries map[string][]*Op
 	// claim maps a delivery to its claim.
 	claim map[string]*Op
-	// followups maps a delivery to the results, nacks and abandons sent
-	// for it.
+	// followups maps a delivery to the results, nacks, abandons and
+	// heartbeats sent for it.
 	followups map[string][]*Op
 	// results maps a task to every result submitted for it.
 	results map[string][]*Op
-	// views maps a task to every view of it: create and claim answers,
-	// then one per node of the final state.
+	// cancels maps a task to every cancel sent for it.
+	cancels map[string][]*Op
+	// views maps a task to every view of it: create, claim and cancel
+	// answers, then one per node of the final state.
 	views map[string][]Task
 
 	out   []Violation
@@ -140,6 +143,7 @@ func newChecker(ops []Op, final FinalState, opt Options) *checker {
 		claim:      map[string]*Op{},
 		followups:  map[string][]*Op{},
 		results:    map[string][]*Op{},
+		cancels:    map[string][]*Op{},
 		views:      map[string][]Task{},
 	}
 	for i := range ops {
@@ -165,8 +169,10 @@ func (c *checker) index(op *Op) {
 	case KindResult:
 		c.results[op.TaskID] = append(c.results[op.TaskID], op)
 		c.followups[op.Delivery] = append(c.followups[op.Delivery], op)
-	case KindNack, KindAbandon:
+	case KindNack, KindAbandon, KindHeartbeat:
 		c.followups[op.Delivery] = append(c.followups[op.Delivery], op)
+	case KindCancel:
+		c.indexCancel(op)
 	case KindSchedule, KindPauseQueue, KindResumeQueue, KindFault:
 	}
 }
@@ -190,6 +196,13 @@ func (c *checker) indexClaim(op *Op) {
 	c.claim[op.Delivery] = op
 }
 
+func (c *checker) indexCancel(op *Op) {
+	c.cancels[op.TaskID] = append(c.cancels[op.TaskID], op)
+	if op.Outcome == Ack && op.Task != nil {
+		c.views[op.Task.ID] = append(c.views[op.Task.ID], *op.Task)
+	}
+}
+
 func (c *checker) fail(invariant, rule, task, format string, args ...any) {
 	c.out = append(c.out, Violation{Invariant: invariant, Rule: rule, Task: task, Detail: fmt.Sprintf(format, args...)})
 }
@@ -210,17 +223,19 @@ func (c *checker) taskIDs() []string {
 
 // leaseFloor is the earliest moment the lease of a delivery can end by
 // itself: the claim was sent at Start, and the server granted LeaseSeconds
-// from some later instant, rounded up to a whole second.
+// from some later instant, rounded up to a whole second. A heartbeat asks for
+// as many seconds again, so it only moves the end away.
 func (c *checker) leaseFloor(claim *Op) time.Time {
 	return claim.Start.Add(time.Duration(claim.LeaseSeconds)*time.Second - c.opt.LeaseSlack)
 }
 
 // releasedBefore reports whether the worker of a delivery may have given the
 // task back or finished it before t: it sent a result, nack or abandon for
-// the delivery before t and the server did not refuse it.
+// the delivery before t and the server did not refuse it. A heartbeat gives
+// nothing back.
 func (c *checker) releasedBefore(delivery string, t time.Time) bool {
 	for _, op := range c.followups[delivery] {
-		if !op.Outcome.refused() && op.Start.Before(t) {
+		if op.Kind != KindHeartbeat && !op.Outcome.refused() && op.Start.Before(t) {
 			return true
 		}
 	}
@@ -235,7 +250,7 @@ func (c *checker) heldThrough(claim *Op, from, to time.Time) bool {
 }
 
 func terminal(status string) bool {
-	return status == StatusCompleted || status == StatusFailed
+	return status == StatusCompleted || status == StatusFailed || status == StatusCancelled
 }
 
 func stamp(t time.Time) string { return t.UTC().Format("15:04:05.000") }

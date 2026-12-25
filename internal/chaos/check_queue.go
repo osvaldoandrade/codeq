@@ -8,9 +8,9 @@ import (
 )
 
 // checkDedup is I4: at most one task per (command, deduplicationKey) waits
-// for its first claim. The first claim releases the key, so a task created
-// with the key before that claim, or a create answered with a task after it,
-// breaks the rule.
+// for its first claim. The first claim releases the key, and so does a cancel
+// that comes before it. A task created with the key before that, or a create
+// answered with a task after it, breaks the rule.
 func (c *checker) checkDedup() {
 	for _, group := range c.dedupGroups() {
 		c.checkOneWaiting(group)
@@ -43,34 +43,39 @@ func (c *checker) dedupGroups() [][]Task {
 
 // checkOneWaiting compares each task of a key with the next one created: the
 // later task must not have been created before the earlier one was first
-// claimed. Both instants are the server's own, taken from its answers.
+// claimed or cancelled. Both instants are the server's own, taken from its
+// answers.
 func (c *checker) checkOneWaiting(group []Task) {
 	for i := 1; i < len(group); i++ {
 		earlier, later := group[i-1], group[i]
-		claimed, ok := c.firstClaimAt(earlier.ID)
-		if ok && later.CreatedAt.Before(claimed) {
-			c.fail(i4, "created-while-another-waited", later.ID, "created at %s with deduplicationKey %q while %s, created at %s, was not claimed until %s",
-				stamp(later.CreatedAt), later.DedupKey, earlier.ID, stamp(earlier.CreatedAt), stamp(claimed))
+		released, ok := c.keyReleasedAt(earlier.ID)
+		if ok && later.CreatedAt.Before(released) {
+			c.fail(i4, "created-while-another-waited", later.ID, "created at %s with deduplicationKey %q while %s, created at %s, waited until %s",
+				stamp(later.CreatedAt), later.DedupKey, earlier.ID, stamp(earlier.CreatedAt), stamp(released))
 		}
 	}
 }
 
-// firstClaimAt returns when the server first leased the task, if a worker
-// saw that claim: the server stamps the task with the claim's time. The first
-// claim reports one attempt and no deferral. One attempt alone does not say
-// enough, because a delivery that is given back unused is taken off the attempts
-// again.
-func (c *checker) firstClaimAt(id string) (time.Time, bool) {
+// keyReleasedAt returns when the task stopped waiting for its first claim, if a
+// client saw that. The server stamps the task with the time: in the answer to
+// that claim, or as the time of a cancel when nobody has ever claimed the task.
+func (c *checker) keyReleasedAt(id string) (time.Time, bool) {
 	for _, claim := range c.deliveries[id] {
-		if claim.Task.Attempts == 1 && claim.Task.Deferrals == 0 {
+		if claim.Task.claims() == 1 {
 			return claim.Task.UpdatedAt, true
+		}
+	}
+	for _, t := range c.views[id] {
+		if t.Status == StatusCancelled && t.claims() == 0 {
+			return t.UpdatedAt, true
 		}
 	}
 	return time.Time{}, false
 }
 
 // checkJoin requires a create with a deduplication key to be answered with a
-// task of that key which no worker had claimed before the create was sent.
+// task of that key which still waited for its first claim when the create was
+// sent.
 func (c *checker) checkJoin(op *Op) {
 	if op.Kind != KindCreate || op.Outcome != Ack || op.DedupKey == "" || op.Task == nil {
 		return
@@ -80,10 +85,23 @@ func (c *checker) checkJoin(op *Op) {
 			op.DedupKey, op.Command, op.Task.DedupKey, op.Task.Command)
 		return
 	}
+	c.checkJoinedInTime(op)
+}
+
+// checkJoinedInTime requires that no worker had claimed the task a create was
+// answered with, and that nobody had cancelled it, before the create was sent.
+func (c *checker) checkJoinedInTime(op *Op) {
 	for _, claim := range c.deliveries[op.Task.ID] {
 		if claim.End.Before(op.Start) {
 			c.fail(i4, "joined-claimed-task", op.Task.ID, "create %s sent at %s was answered with this task, which delivery %s had claimed by %s",
 				op.Logical, stamp(op.Start), claim.Delivery, stamp(claim.End))
+			return
+		}
+	}
+	for _, cancel := range c.cancels[op.Task.ID] {
+		if cancel.Outcome == Ack && cancel.End.Before(op.Start) {
+			c.fail(i4, "joined-cancelled-task", op.Task.ID, "create %s sent at %s was answered with this task, whose cancel had been acknowledged by %s",
+				op.Logical, stamp(op.Start), stamp(cancel.End))
 			return
 		}
 	}
