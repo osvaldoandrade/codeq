@@ -18,14 +18,13 @@ import (
 // log behind it would time out its barrier.
 type barrierReplicator struct {
 	*ambiguousAbsoluteReplicator
+	*leadershipFeed
 	epoch       atomic.Uint64
 	failBarrier atomic.Bool
 	barriers    atomic.Int64
-	observe     chan bool
 }
 
-func (r *barrierReplicator) LeaderObservation() <-chan bool { return r.observe }
-func (r *barrierReplicator) LeadershipEpoch() uint64        { return r.epoch.Load() }
+func (r *barrierReplicator) LeadershipEpoch() uint64 { return r.epoch.Load() }
 func (r *barrierReplicator) Barrier(context.Context) error {
 	r.barriers.Add(1)
 	if r.failBarrier.Load() {
@@ -39,11 +38,11 @@ func (r *barrierReplicator) Barrier(context.Context) error {
 // deferred, writes nothing, and runs once the barrier succeeds.
 func TestReaperDefersUntilLeaderAppliedItsLog(t *testing.T) {
 	db := openTestDB(t)
-	repl := &barrierReplicator{ambiguousAbsoluteReplicator: &ambiguousAbsoluteReplicator{db: db.Raw()}, observe: make(chan bool)}
-	t.Cleanup(func() { close(repl.observe) })
+	repl := &barrierReplicator{ambiguousAbsoluteReplicator: &ambiguousAbsoluteReplicator{db: db.Raw()}, leadershipFeed: newLeadershipFeed(t)}
 	repl.epoch.Store(1)
 	db.AttachReplicator(repl)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
+	repl.awaitListener(t)
 	ctx := context.Background()
 	cmd := domain.CmdGenerateMaster
 	task, err := repo.Enqueue(ctx, cmd, `{"k":1}`, 0, "", 5, "", "", "", time.Time{}, "")
@@ -86,12 +85,12 @@ func TestReaperDefersUntilLeaderAppliedItsLog(t *testing.T) {
 // names the sweep and the error class, never the error text.
 func TestReaperWarnsWhenDeferredForAMinute(t *testing.T) {
 	db := openTestDB(t)
-	repl := &barrierReplicator{ambiguousAbsoluteReplicator: &ambiguousAbsoluteReplicator{db: db.Raw()}, observe: make(chan bool)}
-	t.Cleanup(func() { close(repl.observe) })
+	repl := &barrierReplicator{ambiguousAbsoluteReplicator: &ambiguousAbsoluteReplicator{db: db.Raw()}, leadershipFeed: newLeadershipFeed(t)}
 	repl.epoch.Store(1)
 	repl.failBarrier.Store(true)
 	db.AttachReplicator(repl)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
+	repl.awaitListener(t)
 
 	var logs bytes.Buffer
 	clock := &atomic.Int64{}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
@@ -22,7 +21,7 @@ func TestRaftReadinessRequiresRealQuorumWhileHTTPRemainsLive(t *testing.T) {
 			}
 		}
 	})
-	leader, _ := waitForLeader(t, nodes, 5*time.Second)
+	leader, _ := waitForLeader(t, nodes, wait.DefaultTimeout)
 	response, err := http.Get(leader.server.URL + "/readyz/raft")
 	if err != nil {
 		t.Fatal(err)
@@ -39,7 +38,7 @@ func TestRaftReadinessRequiresRealQuorumWhileHTTPRemainsLive(t *testing.T) {
 			}
 		}
 	}
-	wait.Until(t, 5*time.Second, "the leader without quorum to report not ready", func() bool {
+	wait.Until(t, wait.DefaultTimeout, "the leader without quorum to report not ready", func() bool {
 		probe, err := http.Get(leader.server.URL + "/readyz/raft")
 		if err != nil {
 			t.Fatal(err)

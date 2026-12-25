@@ -9,7 +9,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/buildinfo"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
@@ -169,7 +168,7 @@ func startHealthCluster(t *testing.T) []*raftTestNode {
 // node that leads and has verified its quorum answers 200.
 func TestRaftLeaderAndFollowersAreReadyWhileOnlyTheLeaderVerifiesQuorum(t *testing.T) {
 	nodes := startHealthCluster(t)
-	waitForLeader(t, nodes, 5*time.Second)
+	waitForLeader(t, nodes, wait.DefaultTimeout)
 
 	// Leadership may still move right after the first election, so the whole
 	// cluster is observed in one pass until the pass is consistent.
@@ -199,7 +198,7 @@ func TestRaftLeaderAndFollowersAreReadyWhileOnlyTheLeaderVerifiesQuorum(t *testi
 // It is still live, so the liveness probe does not restart it.
 func TestFollowerThatLosesItsLeaderIsNotReadyButLive(t *testing.T) {
 	nodes := startHealthCluster(t)
-	leader, _ := waitForLeader(t, nodes, 5*time.Second)
+	leader, _ := waitForLeader(t, nodes, wait.DefaultTimeout)
 	var follower, other *raftTestNode
 	for _, n := range nodes {
 		switch {

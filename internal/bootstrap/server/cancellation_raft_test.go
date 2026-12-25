@@ -10,7 +10,6 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -55,17 +54,11 @@ func TestCancellationOpensWithTheLastUpgradedMember(t *testing.T) {
 // created, on whatever node, reaches the leader of that task, and so does the
 // worker that hears of the request and stops.
 func TestACancelThroughAnyNode(t *testing.T) {
-	c := startForwardCluster(t, fwdOptions{
-		shards: 6, httpPeers: true, base: staticForwardConfig,
-		// A group keeps its leader, busy machine or not.
-		raft: func(cfg *config.RaftConfig) {
-			cfg.HeartbeatMS, cfg.ElectionMS, cfg.LeaderLeaseMS = 1000, 1000, 500
-		},
-	})
+	c := startForwardCluster(t, fwdOptions{shards: 6, httpPeers: true, base: staticForwardConfig})
 	c.waitClusterVersion(clusterversion.Build().Max)
 	// The first node leads every group, and a request for any task goes there
 	// before it is looked at. The two others share the groups.
-	live := c.stopLeaderOfAll(c.waitLeaderOfAll(20 * time.Second))
+	live, _ := c.stopLeaderOfAll(c.waitLeaderOfAll(20 * time.Second))
 
 	// post repeats a request that no leader took: nothing was written.
 	post := func(node, want int, path string, body map[string]any) fwdResp {

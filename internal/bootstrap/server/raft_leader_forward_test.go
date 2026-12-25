@@ -131,8 +131,9 @@ func startForwardCluster(t *testing.T, opts fwdOptions) *fwdCluster {
 		cfg.Raft = config.RaftConfig{
 			Enabled: true, SelfID: ids[i], BindAddr: raftPeers[ids[i]], Bootstrap: i == 0, Peers: raftPeers,
 			MuxEnabled: true, TopicCatalogProtocol: "v1", ScheduleCatalogProtocol: "v1",
-			HeartbeatMS: 50, ElectionMS: 50, LeaderLeaseMS: 50, CommitMS: 10, ApplyTimeoutSeconds: 3,
+			CommitMS: 10, ApplyTimeoutSeconds: 3,
 		}
+		steadyTimeouts(&cfg.Raft)
 		if opts.httpPeers {
 			cfg.Raft.PeerHTTPAddrs = httpPeers
 		}
@@ -222,14 +223,13 @@ func (c *fwdCluster) others(leader int) []int {
 	return out
 }
 
-// stopLeaderOfAll stops the node that leads every group and returns the two that
-// are left, once both know the new leader of each. The groups elect it one by one,
-// so the two usually share them.
-func (c *fwdCluster) stopLeaderOfAll(first int) []int {
+// stopLeaderOfAll stops the node that leads every group. Once the two that are left
+// know the new leader of each group, it returns them and how many groups every node
+// leads. The groups elect it one by one, so the two usually share them.
+func (c *fwdCluster) stopLeaderOfAll(first int) (left, leads []int) {
 	c.t.Helper()
 	c.nodes[first].stop()
-	left := c.others(first)
-	var leads []int
+	left = c.others(first)
 	wait.Until(c.t, 20*time.Second, "both to know the new leader of every group", func() bool {
 		var known bool
 		leads, known = c.settled()
@@ -243,7 +243,7 @@ func (c *fwdCluster) stopLeaderOfAll(first int) []int {
 		return known
 	})
 	c.t.Logf("groups led by each node: %v", leads)
-	return left
+	return left, leads
 }
 
 type fwdResp struct {
@@ -462,8 +462,8 @@ func TestLeaderForward_FollowerWritesBatchesAndClaims(t *testing.T) {
 			}
 		}
 		// A body at the limit passes. Replicating it can cost the leader its
-		// 50 ms lease on a busy machine; the 5xx of that moment is an answer
-		// a client repeats.
+		// lease on a busy machine; the 5xx of that moment is an answer a client
+		// repeats.
 		wait.Until(t, wait.DefaultTimeout, "a body at the limit to pass through a follower", func() bool {
 			r := c.call(f[0], http.MethodPost, pathTasks, fwdToken, []byte(sized(t, limit, task)), nil)
 			if r.status >= http.StatusInternalServerError {
@@ -595,18 +595,8 @@ func TestLeaderForward_MuxMultiShard(t *testing.T) {
 		}
 	}
 
-	c.nodes[leader].stop()
-	deadline := time.Now().Add(15 * time.Second)
-	var leads []int
-	for ok := false; !ok && time.Now().Before(deadline); {
-		time.Sleep(50 * time.Millisecond)
-		leads, ok = c.settled()
-	}
-	if leads == nil {
-		t.Fatal("groups did not re-elect")
-	}
-	t.Logf("groups led per node after failover: %v", leads)
-	for _, n := range c.others(leader) {
+	left, leads := c.stopLeaderOfAll(leader)
+	for _, n := range left {
 		r := c.call(n, http.MethodPost, fwdBatchPath, fwdToken, map[string]any{keyTasks: items}, nil)
 		t.Logf("%s (leads %d): batch -> %d", c.nodes[n].id, leads[n], r.status)
 		switch {

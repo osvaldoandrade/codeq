@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -70,7 +71,7 @@ func TestRaft_MultiShard_3Node(t *testing.T) {
 	// on the next node on every ErrNotLeader, so the first few writes
 	// naturally probe until the cluster has settled. Each call gets a
 	// fresh UUID, so retries hash to a fresh shard.
-	ids := submitTasksAcrossNodes(t, survivors(), 40, 5*time.Second)
+	ids := submitTasksAcrossNodes(t, survivors(), 40, wait.DefaultTimeout)
 
 	// Every node must answer GET /tasks/:id consistently.
 	for _, n := range survivors() {
@@ -93,7 +94,7 @@ func TestRaft_MultiShard_3Node(t *testing.T) {
 	// Submit 20 more tasks against the 2 survivors. Retries on
 	// ErrNotLeader drive re-election convergence — the test doesn't
 	// need to know which shard re-elected on which survivor.
-	moreIDs := submitTasksAcrossNodes(t, survivors(), 20, 5*time.Second)
+	moreIDs := submitTasksAcrossNodes(t, survivors(), 20, wait.DefaultTimeout)
 	ids = append(ids, moreIDs...)
 
 	// Final consistency check: every surviving node sees every task.
@@ -107,7 +108,9 @@ func TestRaft_MultiShard_3Node(t *testing.T) {
 	}
 }
 
-func startMultiShardRaftNode(t *testing.T, id string, peers map[string]string, numShards int, bootstrap bool) *raftTestNode {
+// startMultiShardRaftNode starts one node with a Raft group per shard. raft, when
+// given, changes its Raft settings.
+func startMultiShardRaftNode(t *testing.T, id string, peers map[string]string, numShards int, bootstrap bool, raft ...func(*config.RaftConfig)) *raftTestNode {
 	t.Helper()
 	pebbleDir := t.TempDir() + "/pebble"
 	pcfg, _ := json.Marshal(map[string]any{
@@ -146,12 +149,13 @@ func startMultiShardRaftNode(t *testing.T, id string, peers map[string]string, n
 			BindAddr:            peers[id],
 			Bootstrap:           bootstrap,
 			Peers:               peers,
-			HeartbeatMS:         50,
-			ElectionMS:          50,
-			LeaderLeaseMS:       50,
 			CommitMS:            10,
 			ApplyTimeoutSeconds: 3,
 		},
+	}
+	steadyTimeouts(&cfg.Raft)
+	for _, change := range raft {
+		change(&cfg.Raft)
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("[%s] validate: %v", id, err)

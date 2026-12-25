@@ -4,7 +4,8 @@ import (
 	"context"
 	"net/http"
 	"testing"
-	"time"
+
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
 const dedupeRaftCommand = "SYNC_CHANNEL"
@@ -31,7 +32,7 @@ func TestRaftDeduplicationSurvivesLeaderTransfer(t *testing.T) {
 		}
 	})
 
-	leader, _ := waitForLeader(t, nodes, 5*time.Second)
+	leader, _ := waitForLeader(t, nodes, wait.DefaultTimeout)
 	first := createDeduplicated(t, leader, "channel-7")
 	if again := createDeduplicated(t, leader, "channel-7"); again != first {
 		t.Fatalf("create on the leader returned %s, want waiting task %s", again, first)
@@ -46,7 +47,7 @@ func TestRaftDeduplicationSurvivesLeaderTransfer(t *testing.T) {
 			survivors = append(survivors, node)
 		}
 	}
-	newLeader, _ := waitForLeader(t, survivors, 5*time.Second)
+	newLeader, _ := waitForLeader(t, survivors, wait.DefaultTimeout)
 	if got := createDeduplicated(t, newLeader, "channel-7"); got != first {
 		t.Fatalf("create on the new leader returned %s, want replicated waiting task %s", got, first)
 	}

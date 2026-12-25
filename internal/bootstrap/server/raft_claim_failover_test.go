@@ -5,7 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
 // TestRaftClaimAfterLeaderLoss is the dispatch contract for a 3-voter
@@ -30,7 +31,7 @@ func TestRaftClaimAfterLeaderLoss(t *testing.T) {
 		}
 	})
 
-	leader, probeID := waitForLeader(t, nodes, 5*time.Second)
+	leader, probeID := waitForLeader(t, nodes, wait.DefaultTimeout)
 	taskID := createTaskOnLeader(t, leader, `{"k":"before-failover"}`)
 	for _, n := range nodes {
 		if n == leader {
@@ -51,7 +52,7 @@ func TestRaftClaimAfterLeaderLoss(t *testing.T) {
 			survivors = append(survivors, n)
 		}
 	}
-	newLeader, freshID := waitForLeader(t, survivors, 5*time.Second)
+	newLeader, freshID := waitForLeader(t, survivors, wait.DefaultTimeout)
 	if newLeader.id == leader.id {
 		t.Fatalf("election returned the dead leader %s", leader.id)
 	}

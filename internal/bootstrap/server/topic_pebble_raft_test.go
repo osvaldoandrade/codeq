@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -107,7 +108,7 @@ func TestRaftTopicCatalogReplicationAndLeaderTransfer(t *testing.T) {
 		}
 	})
 
-	leader, _ := waitForLeader(t, nodes, 5*time.Second)
+	leader, _ := waitForLeader(t, nodes, wait.DefaultTimeout)
 	created := putTopic(t, leader, topicTestPolicy(20), http.StatusCreated)
 	if created.Version != 1 || created.TopicID != "dev-tenant.events" {
 		t.Fatalf("created = %#v", created)
@@ -142,7 +143,7 @@ func TestRaftTopicCatalogReplicationAndLeaderTransfer(t *testing.T) {
 			survivors = append(survivors, node)
 		}
 	}
-	newLeader, _ := waitForLeader(t, survivors, 5*time.Second)
+	newLeader, _ := waitForLeader(t, survivors, wait.DefaultTimeout)
 	waitTopicStatus(t, newLeader, http.StatusOK, 2)
 	postTransfer := putTopic(t, newLeader, topicTestPolicy(60), http.StatusOK)
 	if postTransfer.Version != 3 {

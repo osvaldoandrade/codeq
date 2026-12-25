@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -86,7 +87,7 @@ func TestRaft_FollowerForwardsInsteadOf307(t *testing.T) {
 
 	// Wait until any node accepts a write — at that point its raft
 	// group has elected.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(wait.DefaultTimeout)
 	leader := -1
 	for time.Now().Before(deadline) {
 		for i := range ids {
@@ -101,7 +102,7 @@ func TestRaft_FollowerForwardsInsteadOf307(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	if leader < 0 {
-		t.Fatal("no leader emerged within 5s")
+		t.Fatalf("no leader emerged within %s", wait.DefaultTimeout)
 	}
 	t.Logf("leader is %s", ids[leader])
 
@@ -191,13 +192,11 @@ func newRaftAppFor307(t *testing.T, id string, peers, httpAddrs map[string]strin
 			Bootstrap:           bootstrap,
 			Peers:               peers,
 			PeerHTTPAddrs:       httpAddrs,
-			HeartbeatMS:         50,
-			ElectionMS:          50,
-			LeaderLeaseMS:       50,
 			CommitMS:            10,
 			ApplyTimeoutSeconds: 3,
 		},
 	}
+	steadyTimeouts(&cfg.Raft)
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}

@@ -17,7 +17,8 @@ import (
 // has deleted the first task (#839). These tests do it through the production
 // server, with every way to claim a task.
 
-// clusterLeader is the leader of three Raft voters, with its worker stream.
+// clusterLeader is the leader of three Raft voters, with its worker stream. The test
+// ends with the leader it started with (steadyTimeouts).
 func clusterLeader(t *testing.T) *wakeupServer {
 	t.Helper()
 	c := startForwardCluster(t, fwdOptions{
@@ -27,10 +28,6 @@ func clusterLeader(t *testing.T) *wakeupServer {
 			cfg := staticForwardConfig(t)
 			cfg.WorkerStreamAddr = freeAddr(t)
 			return cfg
-		},
-		// The test ends with the leader it started with, busy machine or not.
-		raft: func(cfg *config.RaftConfig) {
-			cfg.HeartbeatMS, cfg.ElectionMS, cfg.LeaderLeaseMS = 1000, 1000, 500
 		},
 	})
 	leader := c.nodes[c.waitLeaderOfAll(20*time.Second)]

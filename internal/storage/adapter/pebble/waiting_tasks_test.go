@@ -174,10 +174,9 @@ func newWorldLeader(t *testing.T, db *DB) *worldLeader {
 	t.Helper()
 	leader := &worldLeader{electedReplicator: &electedReplicator{barrierReplicator: &barrierReplicator{
 		ambiguousAbsoluteReplicator: &ambiguousAbsoluteReplicator{db: db.Raw()},
-		observe:                     make(chan bool),
+		leadershipFeed:              newLeadershipFeed(t),
 	}}}
 	leader.epoch.Store(1)
-	t.Cleanup(func() { close(leader.observe) })
 	db.AttachReplicator(leader)
 	return leader
 }
@@ -895,9 +894,8 @@ func TestCountFollowsTheLeadershipOfEachShard(t *testing.T) {
 
 	repl := &electedReplicator{barrierReplicator: &barrierReplicator{
 		ambiguousAbsoluteReplicator: &ambiguousAbsoluteReplicator{db: db.Raw()},
-		observe:                     make(chan bool),
+		leadershipFeed:              newLeadershipFeed(t),
 	}}
-	t.Cleanup(func() { close(repl.observe) })
 	repl.follower.Store(true)
 	db.AttachReplicator(repl)
 	waiting := NewWaitingTasks(limits.Limits{})

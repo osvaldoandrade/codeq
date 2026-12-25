@@ -151,7 +151,7 @@ func TestPauseReachesTheLeadersOfAllShards(t *testing.T) {
 	for range 16 {
 		waiting[c.create(first, fwdToken, fwdCommand)] = true
 	}
-	nodes := c.stopLeaderOfAll(first)
+	nodes, _ := c.stopLeaderOfAll(first)
 	paused := c.control(nodes[0], pauseAction)
 	for _, node := range nodes {
 		c.waitPaused(node, paused.body)

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
@@ -164,7 +165,7 @@ func TestRaftSchedulesSurviveLeaderTransfer(t *testing.T) {
 		}
 	})
 	ctx := context.Background()
-	leader, _ := waitForLeader(t, nodes, 5*time.Second)
+	leader, _ := waitForLeader(t, nodes, wait.DefaultTimeout)
 	start := time.Now()
 	var created scheduleView
 	if status, raw := doJSON(t, ctx, http.MethodPut, leader.server.URL+scheduleEndpoint, "dev-token", map[string]any{keyCron: "@every 1s", keyCommand: scheduleCommand}, &created); status != http.StatusCreated {
@@ -181,7 +182,7 @@ func TestRaftSchedulesSurviveLeaderTransfer(t *testing.T) {
 			survivors = append(survivors, node)
 		}
 	}
-	newLeader, _ := waitForLeader(t, survivors, 5*time.Second)
+	newLeader, _ := waitForLeader(t, survivors, wait.DefaultTimeout)
 	after := waitReady(t, newLeader.server.URL, before+2, 15*time.Second)
 
 	var final scheduleView
