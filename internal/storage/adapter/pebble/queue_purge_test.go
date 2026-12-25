@@ -646,7 +646,7 @@ func TestPurgeRacingEverythingElse(t *testing.T) {
 	repo, db := newDLQRepo(t)
 	repo.reconcile.interval = 0
 	const n = 600
-	var created, purged, cancelled atomic.Int64
+	var created, taken, purged, cancelled atomic.Int64
 	var delivered sync.Map
 	stop := make(chan struct{})
 	running := func() bool {
@@ -706,6 +706,7 @@ func TestPurgeRacingEverythingElse(t *testing.T) {
 					}
 				default:
 					delivered.Store(task.ID, true)
+					taken.Add(1)
 				}
 			}
 		})
@@ -724,10 +725,8 @@ func TestPurgeRacingEverythingElse(t *testing.T) {
 		})
 	}
 	producing.Wait()
-	for deadline := time.Now().Add(20 * time.Second); ; {
-		if st := mustStats(t, repo); st.Ready == 0 && st.Delayed == 0 {
-			break
-		}
+	// An empty queue is not the end: a consumer may be about to give a task back.
+	for deadline := time.Now().Add(20 * time.Second); taken.Load()+purged.Load()+cancelled.Load() < created.Load(); {
 		if time.Now().After(deadline) {
 			t.Errorf("the queue does not drain: %+v", mustStats(t, repo))
 			break
