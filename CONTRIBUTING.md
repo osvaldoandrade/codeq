@@ -299,6 +299,25 @@ Use:
    - Documentation updates
    - Screenshots (if UI changes)
 
+### Changelog
+
+A pull request that changes what users or operators see adds one file,
+`changelog.d/<category>-<issue>-<slug>.md`, and does not edit `CHANGELOG.md`
+or `UPGRADING.md`. Pull requests that land in parallel then never conflict on
+the changelog.
+
+- The category is `security`, `breaking`, `added`, `changed`, `deprecated`,
+  `removed`, `fixed`, or `upcoming` for a change announced for the next
+  release.
+- The file holds one or more markdown bullets and no heading. Say what changed
+  and, when it matters, what the reader has to do.
+- A change that breaks clients or operators is announced one release ahead:
+  an `upcoming` fragment in the release before it, and a `breaking` fragment
+  in the pull request that makes the change.
+
+`make changelog-check` validates the fragments and is part of `make ci`.
+[`changelog.d/README.md`](changelog.d/README.md) has the details.
+
 ### PR Review Criteria
 
 - Code compiles and tests pass
@@ -316,6 +335,33 @@ Your PR will trigger automated checks:
 - **Static workflow**: Deploys documentation preview
 
 Ensure all checks pass before requesting review.
+
+### Cutting a release
+
+For maintainers. A release `x.y.z` is cut from `main`:
+
+1. Build its notes from the fragments:
+   ````bash
+   make changelog-release VERSION=x.y.z
+   ````
+   This adds the section of the release to `CHANGELOG.md` and to
+   `UPGRADING.md` and deletes the fragments it used.
+2. Commit the result, open a pull request and merge it.
+3. Run the **Cut Release** workflow with the version. It checks that
+   `CHANGELOG.md` has the section, pushes the tag `vx.y.z` and starts the
+   **Release** workflow.
+
+The Release workflow builds the CLI binaries and the server image and creates
+the GitHub release, whose body is the changelog section of the version. For a
+version without a section, the job fails before the GitHub release is created.
+
+A release candidate is a version such as `x.y.z-rc.1`. It is published as a
+prerelease and does not move the `latest` tag of the server image. Like any
+version, it needs its own section in `CHANGELOG.md` before it is cut.
+
+The npm package is published by a separate job, `publish-npm`, that runs only
+when the repository variable `PUBLISH_NPM` is `true`. A release is complete,
+and its workflow run green, without it.
 
 ## Questions?
 
