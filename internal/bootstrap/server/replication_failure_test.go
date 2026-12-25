@@ -15,6 +15,7 @@ import (
 
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
@@ -117,9 +118,9 @@ func newReplicatedApp(t *testing.T) *replicatedApp {
 		return task.ID
 	}
 	dead := claim(create())
-	_, inDLQ, err := app.Scheduler.NackTask(ctx, dead, worker, tenant, 0, "boom")
+	returned, err := app.Scheduler.NackTask(ctx, dead, worker, tenant, coretask.Nack{Reason: "boom"})
 	must(err)
-	if !inDLQ {
+	if !returned.DeadLettered {
 		t.Fatal("the last attempt did not dead-letter the task")
 	}
 	finished := claim(create())
@@ -144,6 +145,7 @@ func newReplicatedApp(t *testing.T) *replicatedApp {
 		"POST /v1/codeq/tasks/:id/progress":                  {pathTasks + "/" + held + "/progress", worker, map[string]any{keyProgress: 1}},
 		"POST /v1/codeq/tasks/:id/abandon":                   {pathTasks + "/" + held + "/abandon", worker, nil},
 		"POST /v1/codeq/tasks/:id/nack":                      {pathTasks + "/" + held + "/nack", worker, map[string]any{}},
+		"POST /v1/codeq/tasks/:id/defer":                     {pathTasks + "/" + held + "/defer", worker, map[string]any{}},
 		"POST /v1/codeq/tasks/:id/result":                    {pathTasks + "/" + held + "/result", worker, done},
 		"POST /v1/codeq/tasks/batch/results":                 {pathTasks + "/batch/results", worker, map[string]any{keyResults: []any{map[string]any{fwdTaskID: held, keyStatus: statusCompleted, keyResult: okResult}}}},
 		"POST /v1/codeq/workers/subscriptions":               {pathSubscriptions, worker, map[string]any{"callbackUrl": "https://example.com/other"}},

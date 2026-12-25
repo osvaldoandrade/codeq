@@ -196,6 +196,60 @@ curl -X POST http://localhost:8080/v1/codeq/tasks/<id>/result \
   -d '{"status":"COMPLETED","result":{"ok":true}}'
 ```
 
+### Deliveries, and giving a task back
+
+A claim is one delivery of the task. `attempts` is the number of the delivery
+in hand, and `maxAttempts` is how many deliveries the task gets: set it on the
+create, or leave it to the server (`maxAttemptsDefault`, 5). A worker that does
+not finish a task gives it back:
+
+| Call | When | The delivery | The task |
+|---|---|---|---|
+| `POST /tasks/<id>/nack` | the run failed | counts | waits `delaySeconds`; after its last delivery it is dead-lettered |
+| `POST /tasks/<id>/defer` | the task did not run: no free slot, a busy dependency | does not count | waits `delaySeconds` |
+| `POST /tasks/<id>/abandon` | the worker shuts down | does not count | can be claimed at once |
+
+A lease that runs out counts like a nack; the server's backoff sets the delay.
+Until the server has taken the task back its worker can still submit the result.
+After that the result is refused with `task_not_in_progress`.
+A `nack` with `"retryable": false` dead-letters the task at once, whatever its
+attempts: use it when no other run can help. Its `reason` is then the `error`
+of the task, as it is after a last delivery.
+
+```bash
+curl -X POST http://localhost:8080/v1/codeq/tasks/<id>/defer \
+  -H 'Authorization: Bearer <worker-token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"delaySeconds":30,"reason":"no free slot"}'
+```
+
+```json
+{"status":"deferred","delaySeconds":30,"deferrals":1}
+```
+
+`delaySeconds` 0, or none, makes the task claimable at once, and a delay over
+the server's `backoffMaxSeconds` is shortened to it. A `nack` with
+`"backoff": true` leaves the delay to the server, which computes it from its
+`backoffPolicy` and the `attempts` of the task, as for an expired lease;
+`delaySeconds` must then be 0 or absent. The answer has the delay that was
+applied. `defer` and `nack` need the scope `codeq:nack`.
+
+A claim that does not reach its worker is given back by the server, as if the
+worker had deferred it without a delay: when the caller of `/tasks/claim` or
+`/tasks/claim/batch` hangs up, or a worker stream ends, before the tasks are
+sent. This is best effort. An answer lost on the network is not noticed, and
+its tasks come back when their leases end.
+
+A task counts how often it came back unused in `deferrals`. It may do so
+`maxDeferrals` times: set it on the create, or leave it to the server
+(`maxDeferralsDefault`, 1000). After that `defer` and `abandon` count like a
+nack: `defer` answers `requeued` instead of `deferred`, and a task that is
+dead-lettered this way (`dlq`) has the error `MAX_DEFERRALS`. A deferral never
+moves `expiresAt`.
+
+A server older than v0.6.0 answers `404` on `/defer` without the error code
+`task_not_found`. A client that has to work with both falls back to `nack`.
+
 ### Errors and limits
 
 Every error response has the same body, with a stable code to match on and a
@@ -301,10 +355,14 @@ to get the next page until `nextCursor` is absent. `limit` defaults to 100
 
 ### Dead-letter administration
 
-A task whose attempts run out is dead-lettered (`FAILED`). An admin can put
-it back on its ready queue as a fresh run (no attempts, no error), drain the
-whole dead-letter queue of a command, or delete a task no worker holds. The
-tenant comes from the token; a task of another tenant answers `404`.
+Every task that fails is dead-lettered (`FAILED`), whatever failed it: its last
+delivery was nacked or its lease ran out, its worker submitted a result with
+the status `FAILED`, or it was nacked with `"retryable": false`. `error` says
+why, and `state=dlq` lists them all. An admin can put such a task back on its
+ready queue as a fresh run (no attempts, no deferrals, no error, no result),
+drain the whole dead-letter queue of a command, or delete a task no worker
+holds. The tenant comes from the token; a task of another tenant answers `404`.
+Like every finished task, a dead letter is kept for about a day.
 
 ```bash
 # Requeue one task: 200 with the task, 409 task_not_in_dlq if it is not dead-lettered.
@@ -389,8 +447,9 @@ taskID, _ := sess.Produce(ctx, producerclient.CreateRequest{
 ```
 
 The worker client runs a claim loop for you: pass a `Handler` to
-`workerclient.Run`, and return `Completed`, `Failed`, `Nack`, or `Abandon` per
-task. Callers outside Go talk to the HTTP API on `:8080`
+`workerclient.Run`, and return `Completed`, `Failed`, `Nack`,
+`NackWithBackoff`, `Defer`, or `Abandon` per task. Callers outside Go talk to
+the HTTP API on `:8080`
 ([REST API reference](https://github.com/osvaldoandrade/codeq/wiki/IO-REST-API)).
 
 `pkg/server` runs the server itself: `cmd/server` is one call to

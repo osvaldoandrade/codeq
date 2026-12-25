@@ -364,10 +364,15 @@ func leaseCases() []gateCase {
 			return v.scheduler.ReportProgress(ctx, "t1", gateWorker, gateTenant, json.RawMessage(`{"pct":10}`))
 		})},
 		{name: "abandon", acked: heldTask, act: accepted(func(v *voter) error {
-			return v.scheduler.Abandon(ctx, "t1", gateWorker, gateTenant)
+			_, err := v.scheduler.Abandon(ctx, "t1", gateWorker, gateTenant)
+			return err
+		})},
+		{name: "defer", acked: heldTask, act: accepted(func(v *voter) error {
+			_, err := v.scheduler.DeferTask(ctx, "t1", gateWorker, gateTenant, 30, "no room")
+			return err
 		})},
 		{name: "nack", acked: heldTask, act: accepted(func(v *voter) error {
-			_, _, err := v.scheduler.NackTask(ctx, "t1", gateWorker, gateTenant, 0, "retry")
+			_, err := v.scheduler.NackTask(ctx, "t1", gateWorker, gateTenant, coretask.Nack{Reason: "retry"})
 			return err
 		})},
 		{
@@ -387,7 +392,8 @@ func resultCases() []gateCase {
 	ctx := context.Background()
 	// moved gives the task to another worker after the first one lost it.
 	moved := func(r *gateRun) {
-		r.must(r.before.tasks.Abandon(ctx, "t1", gateWorker, gateTenant))
+		_, err := r.before.tasks.Defer(ctx, "t1", gateWorker, gateTenant, 0, coretask.Limits{})
+		r.must(err)
 		r.before.claim(r.t, "w2")
 	}
 	stillHeldByW2 := func(r *gateRun) {
@@ -435,17 +441,9 @@ func resultCases() []gateCase {
 			}
 			stillHeldByW2(r)
 		}},
-		{name: "stored result", first: heldTask, acked: progressed, act: func(r *gateRun) {
-			r.must(r.after.results.SaveResult(ctx, domain.ResultRecord{TaskID: "t1", Status: domain.StatusCompleted}, gateCommand, gateTenant))
-			r.must(r.after.results.UpdateTaskOnComplete(ctx, "t1", gateCommand, gateTenant, domain.StatusCompleted, ""))
-			keepsProgress(r)
-		}},
 		{name: "completion", first: heldTask, acked: progressed, act: func(r *gateRun) {
-			r.must(r.after.results.UpdateTaskOnComplete(ctx, "t1", gateCommand, gateTenant, domain.StatusCompleted, ""))
-			keepsProgress(r)
-		}},
-		{name: "batch completion", first: heldTask, acked: progressed, act: func(r *gateRun) {
-			r.must(r.after.results.BatchUpdateTasksOnComplete(ctx, []domain.TaskCompleteUpdate{{ID: "t1", Status: domain.StatusCompleted}}))
+			_, err := r.after.results.Finish(ctx, submissionBy(gateWorker, gateTenant, "t1", domain.StatusCompleted))
+			r.must(err)
 			keepsProgress(r)
 		}},
 	}
@@ -457,8 +455,8 @@ func adminCases() []gateCase {
 		_, _, err := r.before.tasks.EnqueueNamed(ctx, "t1", gateCommand, `{}`, 0, "", 1, time.Time{}, gateTenant)
 		r.must(err)
 		r.before.claim(r.t, gateWorker)
-		if _, dlq, err := r.before.tasks.Nack(ctx, "t1", gateWorker, gateTenant, 0, 1, "broken"); err != nil || !dlq {
-			r.t.Fatalf("dead-letter: dlq=%v err=%v", dlq, err)
+		if returned, err := r.before.tasks.Nack(ctx, "t1", gateWorker, gateTenant, coretask.Nack{Reason: "broken"}, coretask.Limits{MaxAttempts: 1}); err != nil || !returned.DeadLettered {
+			r.t.Fatalf("dead-letter: %+v err=%v", returned, err)
 		}
 	}
 	inTwoDays := time.Now().Add(48 * time.Hour)
@@ -825,7 +823,7 @@ func TestFollowerAnswersNotLeaderBeforeItReads(t *testing.T) {
 			return err
 		},
 		"nack": func() error {
-			_, _, err := v.scheduler.NackTask(ctx, "unknown", gateWorker, gateTenant, 0, "")
+			_, err := v.scheduler.NackTask(ctx, "unknown", gateWorker, gateTenant, coretask.Nack{})
 			return err
 		},
 		"result": func() error { _, err := v.submit.Submit(ctx, "unknown", completed(gateWorker)); return err },

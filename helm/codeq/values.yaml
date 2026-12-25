@@ -61,6 +61,7 @@ config:
   requeueInspectLimit: 200
   localArtifactsDir: "/tmp/codeq-artifacts"
   maxAttemptsDefault: 5
+  maxDeferralsDefault: 1000
   backoffPolicy: "exp_full_jitter"
   backoffBaseSeconds: 5
   backoffMaxSeconds: 900

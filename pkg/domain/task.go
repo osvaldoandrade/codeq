@@ -20,8 +20,10 @@ const (
 // TaskStatus is the lifecycle state of a task.
 type TaskStatus string
 
-// A task is PENDING until claimed, IN_PROGRESS while a worker holds its
-// lease, and ends COMPLETED or FAILED when a result is submitted.
+// A task is PENDING until claimed and IN_PROGRESS while a worker holds its
+// lease. It ends COMPLETED with a result, or FAILED, with a result that says so
+// or after its last delivery. A FAILED task waits in the dead-letter queue,
+// from where an administrator can requeue it.
 const (
 	StatusPending    TaskStatus = "PENDING"
 	StatusInProgress TaskStatus = "IN_PROGRESS"
@@ -61,11 +63,22 @@ type Task struct {
 	LastKnownLocation TaskLocation `json:"lastKnownLocation,omitempty"`
 	WorkerID          string       `json:"workerId,omitempty"`
 	LeaseUntil        string       `json:"leaseUntil,omitempty"` // RFC3339
-	Attempts          int          `json:"attempts,omitempty"`
-	MaxAttempts       int          `json:"maxAttempts,omitempty"`
-	Error             string       `json:"error,omitempty"`
-	ResultKey         string       `json:"resultKey,omitempty"`
-	TenantID          string       `json:"tenantId,omitempty"` // Tenant isolation
+	// Attempts is how many times the task was delivered. A claim adds one, so
+	// on a claimed task it is the number of the delivery in hand; a nack and
+	// an expired lease add nothing (ADR 0016).
+	Attempts int `json:"attempts,omitempty"`
+	// MaxAttempts is how many times the task is delivered at most. A delivery
+	// that fails when Attempts has reached it dead-letters the task.
+	MaxAttempts int `json:"maxAttempts,omitempty"`
+	// Deferrals is how many deliveries were given back unused, by a defer, an
+	// abandon or the server. Each one was taken off Attempts again.
+	Deferrals int `json:"deferrals,omitempty"`
+	// MaxDeferrals bounds Deferrals; past it a delivery that is given back
+	// unused counts like any other. Zero means the default of the server.
+	MaxDeferrals int    `json:"maxDeferrals,omitempty"`
+	Error        string `json:"error,omitempty"`
+	ResultKey    string `json:"resultKey,omitempty"`
+	TenantID     string `json:"tenantId,omitempty"` // Tenant isolation
 	// DeduplicationKey collapses creates of the same (tenant, command, key)
 	// into this task while it waits to be claimed; see ADR 0004.
 	DeduplicationKey string    `json:"deduplicationKey,omitempty"`

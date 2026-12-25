@@ -17,6 +17,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -762,7 +763,7 @@ func TestBatchedPurgeMatchesPerRowPath(t *testing.T) {
 	if err != nil || failed == nil {
 		t.Fatalf("claim %v", err)
 	}
-	if _, _, err = repo.Nack(ctx, failed.ID, "worker", "tenant-a", 0, 1, "boom"); err != nil {
+	if _, err = repo.Nack(ctx, failed.ID, "worker", "tenant-a", coretask.Nack{Reason: "boom"}, coretask.Limits{MaxAttempts: 1}); err != nil {
 		t.Fatal(err)
 	}
 	for _, task := range tasks[2:5] {

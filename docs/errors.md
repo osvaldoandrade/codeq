@@ -69,7 +69,8 @@ again goes on from there.
 
 ## Operations of a lease holder
 
-Heartbeat, progress, nack, abandon and result check the task in one order:
+Heartbeat, progress, nack, defer, abandon and result check the task in one
+order:
 
 1. The tenant of the token has no such task: `404 task_not_found`.
 2. Nobody holds the task: `409 task_not_in_progress`.
@@ -78,6 +79,10 @@ Heartbeat, progress, nack, abandon and result check the task in one order:
 A worker that gets any of the three has lost the task. It should stop working
 on it. A result that arrives twice gets `task_not_in_progress` the second
 time.
+
+The end of the lease alone refuses nothing. A worker that is late still acts on
+its task until the server has taken it back, and a result the server accepted
+is final.
 
 ## Batches
 
@@ -95,10 +100,10 @@ such as a missing leader.
 ## Streams
 
 The producer and the worker stream use the same codes. `CreateAck`,
-`ResultAck`, `HeartbeatAck`, `NackAck` and `AbandonAck` have a `code` when
-`ok` is false. `error_message` holds `<code>: <message>`, for clients that
-predate the field. A failure that belongs to no ack, such as a refused
-`Ready`, arrives as a `ServerError` with the same `code`.
+`ResultAck`, `HeartbeatAck`, `NackAck`, `DeferAck` and `AbandonAck` have a
+`code` when `ok` is false. `error_message` holds `<code>: <message>`, for
+clients that predate the field. A failure that belongs to no ack, such as a
+refused `Ready`, arrives as a `ServerError` with the same `code`.
 
 The stream itself ends with a gRPC status and no code: `UNAUTHENTICATED` or
 `PERMISSION_DENIED` when `Hello` was refused, `UNAVAILABLE` when the token

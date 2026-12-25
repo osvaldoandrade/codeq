@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -122,9 +123,10 @@ func schedulerLeaseCalls(scheduler SchedulerService, taskID, worker, tenant stri
 	out := map[string]error{
 		"heartbeat": scheduler.Heartbeat(ctx, taskID, worker, tenant, 600),
 		"progress":  scheduler.ReportProgress(ctx, taskID, worker, tenant, json.RawMessage(`{"pct":99}`)),
-		"abandon":   scheduler.Abandon(ctx, taskID, worker, tenant),
 	}
-	_, _, out["nack"] = scheduler.NackTask(ctx, taskID, worker, tenant, 0, "boom")
+	_, out["abandon"] = scheduler.Abandon(ctx, taskID, worker, tenant)
+	_, out["defer"] = scheduler.DeferTask(ctx, taskID, worker, tenant, 0, "busy")
+	_, out["nack"] = scheduler.NackTask(ctx, taskID, worker, tenant, coretask.Nack{Reason: "boom"})
 	return out
 }
 
@@ -155,8 +157,8 @@ func TestLeaseHolderOperationsOfAnotherTenantAnswerAsUnknown(t *testing.T) {
 	if err := scheduler.Heartbeat(context.Background(), task.ID, scopeWorker, scopeTenantA, 600); err != nil {
 		t.Fatalf("holder heartbeat: %v", err)
 	}
-	if _, dlq, err := scheduler.NackTask(context.Background(), task.ID, scopeWorker, scopeTenantA, 0, "boom"); err != nil || !dlq {
-		t.Fatalf("holder nack: dlq=%v err=%v", dlq, err)
+	if returned, err := scheduler.NackTask(context.Background(), task.ID, scopeWorker, scopeTenantA, coretask.Nack{Reason: "boom"}); err != nil || !returned.DeadLettered {
+		t.Fatalf("holder nack: dlq=%v err=%v", returned.DeadLettered, err)
 	}
 	if calls := cb.snapshot(); len(calls) != 1 || calls[0].task.ID != task.ID {
 		t.Fatalf("callbacks after the holder's nack: %+v", calls)
@@ -166,55 +168,49 @@ func TestLeaseHolderOperationsOfAnotherTenantAnswerAsUnknown(t *testing.T) {
 func TestNackTaskStillTellsOwnershipInsideTheTenant(t *testing.T) {
 	scheduler, _, _, task := leasedServices(t)
 	ctx := context.Background()
-	if _, _, err := scheduler.NackTask(ctx, task.ID, "another-worker", scopeTenantA, 0, "x"); !errors.Is(err, domain.ErrNotLeaseOwner) {
+	if _, err := scheduler.NackTask(ctx, task.ID, "another-worker", scopeTenantA, coretask.Nack{Reason: "x"}); !errors.Is(err, domain.ErrNotLeaseOwner) {
 		t.Fatalf("another worker of the tenant: %v, want ErrNotLeaseOwner", err)
 	}
-	if err := scheduler.Abandon(ctx, task.ID, scopeWorker, scopeTenantA); err != nil {
+	if _, err := scheduler.Abandon(ctx, task.ID, scopeWorker, scopeTenantA); err != nil {
 		t.Fatalf("abandon: %v", err)
 	}
 	// Nobody holds the task now, so the status answers before the worker.
 	for _, worker := range []string{scopeWorker, "another-worker"} {
-		if _, _, err := scheduler.NackTask(ctx, task.ID, worker, scopeTenantA, 0, "x"); !errors.Is(err, domain.ErrTaskNotInProgress) {
+		if _, err := scheduler.NackTask(ctx, task.ID, worker, scopeTenantA, coretask.Nack{Reason: "x"}); !errors.Is(err, domain.ErrTaskNotInProgress) {
 			t.Fatalf("nack by %s of a task nobody holds: %v, want ErrTaskNotInProgress", worker, err)
 		}
 	}
-	if _, _, err := scheduler.NackTask(ctx, task.ID, "", scopeTenantA, 0, "x"); !errors.Is(err, errWorkerRequired) {
+	if _, err := scheduler.NackTask(ctx, task.ID, "", scopeTenantA, coretask.Nack{Reason: "x"}); !errors.Is(err, errWorkerRequired) {
 		t.Fatalf("empty worker: %v", err)
 	}
 }
 
-// readFailingRepo is a task repository whose Get fails with getErr and whose
-// Nack, which it counts, fails with nackErr.
-type readFailingRepo struct {
+// nackingRepo is a task repository that can only nack, and fails with err. Any
+// other call panics.
+type nackingRepo struct {
 	repository.TaskRepository
-	getErr, nackErr error
-	nacks           int
+	err error
 }
 
-func (r *readFailingRepo) RequireCurrentLeader(context.Context, string) error { return nil }
-
-func (r *readFailingRepo) Get(context.Context, string) (*domain.Task, error) { return nil, r.getErr }
-
-func (r *readFailingRepo) Nack(context.Context, string, string, string, int, int, string) (int, bool, error) {
-	r.nacks++
-	return 0, false, r.nackErr
+func (r *nackingRepo) Nack(context.Context, string, string, string, coretask.Nack, coretask.Limits) (coretask.Returned, error) {
+	return coretask.Returned{}, r.err
 }
 
-// TestNackTaskLeavesAnExpiredTaskToTheRepository: the scheduler's own read
-// reports an expired task before the tenant can be compared, so the
-// repository, which compares the tenant first, gives the answer. Any other
-// failed read ends the call before a nack is written.
-func TestNackTaskLeavesAnExpiredTaskToTheRepository(t *testing.T) {
-	repo := &readFailingRepo{getErr: fmt.Errorf("read: %w", domain.ErrTaskExpired), nackErr: domain.ErrTaskNotFound}
-	scheduler := NewSchedulerService(repo, nil, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900)
-	ctx := context.Background()
-
-	if _, _, err := scheduler.NackTask(ctx, "expired", scopeWorker, scopeTenantB, 0, "x"); !errors.Is(err, domain.ErrTaskNotFound) || repo.nacks != 1 {
-		t.Fatalf("nack of an expired task: %v after %d repository nacks; want the repository's ErrTaskNotFound after 1", err, repo.nacks)
-	}
-	repo.getErr = errors.New("read failed")
-	if _, _, err := scheduler.NackTask(ctx, "unreadable", scopeWorker, scopeTenantA, 0, "x"); !errors.Is(err, repo.getErr) || repo.nacks != 1 {
-		t.Fatalf("nack after a failed read: %v after %d repository nacks; want the read error and no further nack", err, repo.nacks)
+// TestNackTaskLeavesTheDecisionToTheRepository: the scheduler reads nothing
+// itself. The repository compares the tenant before the deadline, so an expired
+// task of another tenant is not found, and to the tenant that owns it an
+// expired task is not found either.
+func TestNackTaskLeavesTheDecisionToTheRepository(t *testing.T) {
+	failed := errors.New("read failed")
+	for _, tc := range []struct{ answer, want error }{
+		{domain.ErrTaskNotFound, domain.ErrTaskNotFound},
+		{fmt.Errorf("read: %w", domain.ErrTaskExpired), domain.ErrTaskNotFound},
+		{failed, failed},
+	} {
+		scheduler := NewSchedulerService(&nackingRepo{err: tc.answer}, nil, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900)
+		if returned, err := scheduler.NackTask(context.Background(), "t", scopeWorker, scopeTenantB, coretask.Nack{Reason: "x"}); !errors.Is(err, tc.want) || returned.Task != nil {
+			t.Errorf("the repository answers %v: %+v, %v; want %v", tc.answer, returned, err, tc.want)
+		}
 	}
 }
 
@@ -338,8 +334,8 @@ func TestSchedulerNotifiesForTheTasksTenant(t *testing.T) {
 		if _, ok, err := svc.ClaimTask(ctx, scopeWorker, []domain.Command{"notify"}, 60, 0, tenant); err != nil || !ok {
 			t.Fatalf("claim for %s: ok=%v err=%v", tenant, ok, err)
 		}
-		if _, dlq, err := svc.NackTask(ctx, task.ID, scopeWorker, tenant, 0, "boom"); err != nil || !dlq {
-			t.Fatalf("nack for %s: dlq=%v err=%v", tenant, dlq, err)
+		if returned, err := svc.NackTask(ctx, task.ID, scopeWorker, tenant, coretask.Nack{Reason: "boom"}); err != nil || !returned.DeadLettered {
+			t.Fatalf("nack for %s: dlq=%v err=%v", tenant, returned.DeadLettered, err)
 		}
 		return task
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -33,6 +34,20 @@ type mockSchedulerService struct {
 	adminQueuesFunc func(ctx context.Context, tenantID string) (map[string]any, error)
 	cleanupFunc     func(ctx context.Context, tenantID string, limit int, before time.Time) (int, error)
 	leaseFunc       func(op, taskID, workerID, tenantID string) error
+	// returned is the outcome of nack, defer and abandon (ADR 0016); nacked
+	// and deferred are what the last nack and the last defer asked for.
+	returned coretask.Returned
+	nacked   coretask.Nack
+	deferred struct {
+		delaySeconds int
+		reason       string
+	}
+	// released holds the claims given back because nobody received them.
+	released []*domain.Task
+}
+
+func (m *mockSchedulerService) ReleaseClaims(_ context.Context, claimed []*domain.Task) {
+	m.released = append(m.released, claimed...)
 }
 
 func (m *mockSchedulerService) CreateTask(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, runAt time.Time, delaySeconds int, tenantID string) (*domain.Task, error) {
@@ -81,12 +96,18 @@ func (m *mockSchedulerService) ReportProgress(_ context.Context, taskID, workerI
 	return m.leaseCall("progress", taskID, workerID, tenantID)
 }
 
-func (m *mockSchedulerService) Abandon(_ context.Context, taskID, workerID, tenantID string) error {
-	return m.leaseCall("abandon", taskID, workerID, tenantID)
+func (m *mockSchedulerService) Abandon(_ context.Context, taskID, workerID, tenantID string) (coretask.Returned, error) {
+	return m.returned, m.leaseCall("abandon", taskID, workerID, tenantID)
 }
 
-func (m *mockSchedulerService) NackTask(_ context.Context, taskID, workerID, tenantID string, _ int, _ string) (int, bool, error) {
-	return 0, false, m.leaseCall("nack", taskID, workerID, tenantID)
+func (m *mockSchedulerService) NackTask(_ context.Context, taskID, workerID, tenantID string, nack coretask.Nack) (coretask.Returned, error) {
+	m.nacked = nack
+	return m.returned, m.leaseCall("nack", taskID, workerID, tenantID)
+}
+
+func (m *mockSchedulerService) DeferTask(_ context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (coretask.Returned, error) {
+	m.deferred.delaySeconds, m.deferred.reason = delaySeconds, reason
+	return m.returned, m.leaseCall("defer", taskID, workerID, tenantID)
 }
 
 // leaseCall reports one lease-holder operation to leaseFunc, when set.

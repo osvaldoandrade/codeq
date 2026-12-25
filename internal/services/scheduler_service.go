@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/url"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -40,18 +42,33 @@ type SchedulerService interface {
 	// Returns the claimed tasks in pop order; may return fewer than max
 	// (or nil) if the queue emptied. It never waits.
 	ClaimManyTasks(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, max int, tenantID string) ([]*domain.Task, error)
-	// Heartbeat, ReportProgress, Abandon and NackTask are the lease-holder
-	// operations. The holder is workerID inside tenantID (ADR 0018 rule 2).
-	// They fail with, in this order: domain.ErrTaskNotFound for an unknown
-	// task and for a task of another tenant, domain.ErrTaskNotInProgress for
-	// a task nobody holds, and domain.ErrNotLeaseOwner for a task another
-	// worker holds.
+	// Heartbeat, ReportProgress, NackTask, DeferTask and Abandon are the
+	// lease-holder operations. The holder is workerID inside tenantID
+	// (ADR 0018 rule 2). They fail with, in this order:
+	// domain.ErrTaskNotFound for an unknown task and for a task of another
+	// tenant, domain.ErrTaskNotInProgress for a task nobody holds, and
+	// domain.ErrNotLeaseOwner for a task another worker holds.
 	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error
 	// ReportProgress stores the progress value the lease holder reports for
 	// an in-progress task. It is validated by the caller.
 	ReportProgress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error
-	Abandon(ctx context.Context, taskID, workerID, tenantID string) error
-	NackTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (int, bool, error)
+	// NackTask gives back a task whose run failed. A delay over the maximum
+	// backoff is shortened to it. A nack that leaves the delay to the server
+	// and names one too fails with domain.ErrInvalidRequest.
+	NackTask(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack) (coretask.Returned, error)
+	// DeferTask gives back a task the worker did not run, after a delay that
+	// follows the rule of NackTask. The delivery is undone and counts as a
+	// deferral. Once the task has used up its deferrals the delivery counts,
+	// as with a nack (ADR 0016).
+	DeferTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (coretask.Returned, error)
+	// Abandon is DeferTask without a delay.
+	Abandon(ctx context.Context, taskID, workerID, tenantID string) (coretask.Returned, error)
+	// ReleaseClaims gives back tasks that did not reach the worker they were
+	// claimed for, as the claim returned them. Each delivery is undone and the
+	// task can be claimed at once. It is best effort and goes on when ctx has
+	// ended, which is usually why it is called: a task it cannot give back
+	// returns when its lease ends.
+	ReleaseClaims(ctx context.Context, claimed []*domain.Task)
 	GetTask(ctx context.Context, id string) (*domain.Task, error)
 	// AdminQueues counts the queue entries of one tenant.
 	AdminQueues(ctx context.Context, tenantID string) (map[string]any, error)
@@ -103,6 +120,13 @@ func WithLimits(l limits.Limits) SchedulerOption {
 	return func(s *schedulerService) { s.limits = l }
 }
 
+// WithMaxDeferralsDefault bounds the deferrals of a task that sets no
+// maxDeferrals of its own. Without it, or with a value that is not positive,
+// the bound is task.DefaultMaxDeferrals.
+func WithMaxDeferralsDefault(maxDeferrals int) SchedulerOption {
+	return func(s *schedulerService) { s.maxDeferralsDefault = maxDeferrals }
+}
+
 type schedulerService struct {
 	repo                repository.TaskRepository
 	notifier            NotifierService
@@ -114,6 +138,7 @@ type schedulerService struct {
 	defaultLease        int
 	requeueInspectLimit int
 	maxAttemptsDefault  int
+	maxDeferralsDefault int
 	backoffMaxSeconds   int
 }
 
@@ -176,6 +201,8 @@ var (
 	errInvalidWebhook  = domain.ErrInvalidRequest.Withf("invalid 'webhook' (use an absolute http or https URL)")
 	errCommandRequired = domain.ErrInvalidRequest.Withf("'command' is required")
 	errWorkerRequired  = domain.ErrInvalidRequest.Withf("workerId is required")
+	errDelayAndBackoff = domain.ErrInvalidRequest.Withf("'delaySeconds' must be absent or 0 when 'backoff' is true: the server chooses the delay")
+	errMaxDeferrals    = domain.ErrInvalidRequest.Withf("invalid 'maxDeferrals' (must be >= 0; 0 means the default of the server)")
 )
 
 // validateCreate rejects a create the scheduler must not enqueue: an empty
@@ -266,6 +293,9 @@ func (s *schedulerService) CreateTask(ctx context.Context, cmd domain.Command, p
 	if err != nil {
 		return nil, refused(span, err)
 	}
+	if domain.RequestedMaxDeferrals(ctx) < 0 {
+		return nil, refused(span, errMaxDeferrals)
+	}
 	if maxAttempts <= 0 {
 		maxAttempts = s.maxAttemptsDefault
 	}
@@ -332,78 +362,96 @@ func (s *schedulerService) ReportProgress(ctx context.Context, taskID, workerID,
 	return expiredIsUnknown(s.repo.Progress(ctx, taskID, workerID, tenantID, progress))
 }
 
-// Abandon gives a task workerID of tenantID holds back to the ready queue.
-func (s *schedulerService) Abandon(ctx context.Context, taskID, workerID, tenantID string) error {
-	return expiredIsUnknown(s.repo.Abandon(ctx, taskID, workerID, tenantID))
+// NackTask gives back a task workerID of tenantID holds and whose run failed.
+func (s *schedulerService) NackTask(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack) (coretask.Returned, error) {
+	if workerID == "" {
+		return coretask.Returned{}, errWorkerRequired
+	}
+	if nack.Backoff && nack.DelaySeconds != 0 {
+		return coretask.Returned{}, errDelayAndBackoff
+	}
+	nack.DelaySeconds = s.returnDelay(nack.DelaySeconds)
+	returned, err := s.repo.Nack(ctx, taskID, workerID, tenantID, nack, s.deliveryLimits())
+	return s.finishReturn(ctx, returned, err)
 }
 
-// NackTask counts a failed attempt of a task workerID of tenantID holds and
-// requeues it after delaySeconds, or dead-letters it and sends its callback.
-func (s *schedulerService) NackTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (int, bool, error) {
+// DeferTask gives back a task workerID of tenantID holds and did not run.
+func (s *schedulerService) DeferTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (coretask.Returned, error) {
 	if workerID == "" {
-		return 0, false, errWorkerRequired
+		return coretask.Returned{}, errWorkerRequired
 	}
-	// The read snapshots the task for the callback and refuses early what it
-	// can judge, so it comes behind the leader gate, like the repository's
-	// own. It reports an expired task before the tenant can be compared, so
-	// that one case is left to the repository, which compares the tenant
-	// first: an expired task of another tenant is not found.
-	if err := s.repo.RequireCurrentLeader(ctx, taskID); err != nil {
-		return 0, false, err
+	returned, err := s.repo.Defer(ctx, taskID, workerID, tenantID, s.returnDelay(delaySeconds), s.deliveryLimits())
+	if err == nil {
+		slog.DebugContext(ctx, "task given back unused", "task", taskID, "tenant", tenantID, "worker", workerID,
+			"reason", reason, "delaySeconds", returned.DelaySeconds, "deferrals", returned.Deferrals())
 	}
-	t, err := s.repo.Get(ctx, taskID)
-	switch {
-	case errors.Is(err, domain.ErrTaskExpired):
-		t = nil
-	case err != nil:
-		return 0, false, err
-	default:
-		if err := leaseHolderMay(t, workerID, tenantID); err != nil {
-			return 0, false, err
+	return s.finishReturn(ctx, returned, err)
+}
+
+// Abandon gives a task workerID of tenantID holds back to the ready queue.
+func (s *schedulerService) Abandon(ctx context.Context, taskID, workerID, tenantID string) (coretask.Returned, error) {
+	return s.DeferTask(ctx, taskID, workerID, tenantID, 0, "abandoned")
+}
+
+// releaseTimeout bounds one ReleaseClaims. Nobody waits for it, but it keeps a
+// stream or a request open.
+const releaseTimeout = 5 * time.Second
+
+// ReleaseClaims gives back claims nobody received.
+func (s *schedulerService) ReleaseClaims(ctx context.Context, claimed []*domain.Task) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+	defer cancel()
+	for _, task := range claimed {
+		returned, err := s.repo.Release(ctx, task, s.deliveryLimits())
+		_, err = s.finishReturn(ctx, returned, err)
+		if err != nil && !deliveryEnded(err) {
+			slog.WarnContext(ctx, "codeq: a claim nobody received was not given back; the task returns when its lease ends",
+				"event", "codeq_claim_release_failed", "task", task.ID, "command", string(task.Command), "tenant", task.TenantID, "error", err)
 		}
 	}
-	delaySeconds = min(max(delaySeconds, 0), s.backoffMaxSeconds)
-	attempts, terminal, err := s.repo.Nack(ctx, taskID, workerID, tenantID, delaySeconds, s.maxAttemptsDefault, reason)
+}
+
+// deliveryEnded reports an error of a lease-holder operation that says the
+// delivery is over: the task moved on, and trying again cannot help.
+func deliveryEnded(err error) bool {
+	return errors.Is(err, domain.ErrTaskNotFound) || errors.Is(err, domain.ErrTaskNotInProgress) || errors.Is(err, domain.ErrNotLeaseOwner)
+}
+
+// returnDelay is the delay applied to a task that is given back: what the
+// worker asked for, within zero and the maximum backoff.
+func (s *schedulerService) returnDelay(delaySeconds int) int {
+	return min(max(delaySeconds, 0), s.backoffMaxSeconds)
+}
+
+// deliveryLimits are the server's bounds for the tasks that set none of their
+// own.
+func (s *schedulerService) deliveryLimits() coretask.Limits {
+	return coretask.Limits{MaxAttempts: s.maxAttemptsDefault, MaxDeferrals: s.maxDeferralsDefault}
+}
+
+// finishReturn ends an operation that gave a task back. The producer of a task
+// that had its last delivery gets the result callback.
+func (s *schedulerService) finishReturn(ctx context.Context, returned coretask.Returned, err error) (coretask.Returned, error) {
 	if err != nil {
-		return attempts, terminal, expiredIsUnknown(err)
+		return coretask.Returned{}, expiredIsUnknown(err)
 	}
-	if terminal {
-		s.sendDeadLetterCallback(ctx, t, reason)
+	if returned.DeadLettered {
+		s.sendDeadLetterCallback(ctx, returned.Task)
 	}
-	return attempts, terminal, nil
+	return returned, nil
 }
 
-// leaseHolderMay reports why workerID of tenantID may not act on t as its
-// lease holder, with the errors of the repository and in the same order: the
-// tenant, then the status, then the worker.
-func leaseHolderMay(t *domain.Task, workerID, tenantID string) error {
-	switch {
-	case t.TenantID != tenantID:
-		return domain.ErrTaskNotFound
-	case t.Status != domain.StatusInProgress:
-		return domain.ErrTaskNotInProgress
-	case t.WorkerID != workerID:
-		return domain.ErrNotLeaseOwner
-	}
-	return nil
-}
-
-// sendDeadLetterCallback sends the result callback of a task its last nack
-// dead-lettered. t is the task as read before the nack; nil sends nothing.
-func (s *schedulerService) sendDeadLetterCallback(ctx context.Context, t *domain.Task, reason string) {
-	if s.callback == nil || t == nil {
+// sendDeadLetterCallback sends the result callback of the dead-lettered t.
+func (s *schedulerService) sendDeadLetterCallback(ctx context.Context, t *domain.Task) {
+	if s.callback == nil {
 		return
 	}
-	if reason == "" {
-		reason = "MAX_ATTEMPTS"
-	}
-	rec := domain.ResultRecord{
+	s.callback.Send(context.WithoutCancel(ctx), *t, domain.ResultRecord{
 		TaskID:      t.ID,
 		Status:      domain.StatusFailed,
-		Error:       reason,
+		Error:       t.Error,
 		CompletedAt: s.now().In(s.tz),
-	}
-	s.callback.Send(context.WithoutCancel(ctx), *t, rec)
+	})
 }
 
 func (s *schedulerService) GetTask(ctx context.Context, id string) (*domain.Task, error) {

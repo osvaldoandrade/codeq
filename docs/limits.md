@@ -72,4 +72,4 @@ refused like any other create.
 | A page of a task listing | 500 tasks | `400 invalid_request` |
 | A requeue of a dead-letter queue | 1000 tasks per call | `400 invalid_request` |
 | `waitSeconds` of a claim and of a result | Longer waits end after 30 and 60 seconds | none |
-| `delaySeconds` of a nack | A longer delay is `backoffMaxSeconds`; the answer says which delay was applied | none |
+| `delaySeconds` of a nack or a defer | A longer delay is `backoffMaxSeconds`; the answer says which delay was applied | none |

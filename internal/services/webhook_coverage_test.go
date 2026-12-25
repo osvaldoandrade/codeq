@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -95,12 +96,12 @@ func TestNackTerminalFiresCallback(t *testing.T) {
 	if claimed.ID != created.ID {
 		t.Fatalf("claimed wrong task: %s != %s", claimed.ID, created.ID)
 	}
-	_, terminal, err := svc.NackTask(context.Background(), claimed.ID, "w1", "", 0, "fatal")
+	returned, err := svc.NackTask(context.Background(), claimed.ID, "w1", "", coretask.Nack{Reason: "fatal"})
 	if err != nil {
 		t.Fatalf("NackTask: %v", err)
 	}
-	if !terminal {
-		t.Fatalf("expected terminal=true with maxAttempts=1")
+	if !returned.DeadLettered {
+		t.Fatalf("expected the task dead-lettered with maxAttempts=1")
 	}
 	got := cb.snapshot()
 	if len(got) != 1 {
@@ -128,9 +129,9 @@ func TestNackNonTerminalDoesNotFireCallback(t *testing.T) {
 
 	created, _ := svc.CreateTask(context.Background(), domain.CmdGenerateMaster, `{"k":1}`, 0, "https://hook.example/y", 5, "", "", "", time.Time{}, 0, "")
 	_, _, _ = svc.ClaimTask(context.Background(), "w1", []domain.Command{domain.CmdGenerateMaster}, 30, 0, "")
-	_, terminal, _ := svc.NackTask(context.Background(), created.ID, "w1", "", 1, "retry-me")
-	if terminal {
-		t.Fatalf("expected terminal=false on first Nack with maxAttempts=5")
+	returned, _ := svc.NackTask(context.Background(), created.ID, "w1", "", coretask.Nack{DelaySeconds: 1, Reason: "retry-me"})
+	if returned.DeadLettered {
+		t.Fatalf("expected the task requeued on its first Nack with maxAttempts=5")
 	}
 	if got := cb.snapshot(); len(got) != 0 {
 		t.Fatalf("expected 0 callback calls on retry, got %d", len(got))

@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/bytedance/sonic"
+	pebbledb "github.com/cockroachdb/pebble"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -46,49 +48,6 @@ func (r *ResultRepository) GetTask(ctx context.Context, id string) (*domain.Task
 		return nil, err
 	}
 	return &t, nil
-}
-
-// SaveResult writes the result record and updates the task's ResultKey
-// pointer in one batch. Returns domain.ErrTaskNotFound if the task is missing.
-//
-// It writes back the body it reads, so on Raft the read comes after the
-// leader gate: a body older than the log would undo what the previous leader
-// committed.
-func (r *ResultRepository) SaveResult(ctx context.Context, rec domain.ResultRecord, _ domain.Command, _ string) error {
-	if err := r.db.RequireCurrentLeader(ctx); err != nil {
-		return err
-	}
-	taskJSON, err := r.db.Get(KeyTask(rec.TaskID))
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return domain.ErrTaskNotFound
-		}
-		return err
-	}
-	var t domain.Task
-	if err := sonic.Unmarshal(taskJSON, &t); err != nil {
-		return fmt.Errorf("unmarshal task: %w", err)
-	}
-	if err := r.db.checkTaskExpiry(&t); err != nil {
-		return err
-	}
-	t.ResultKey = "codeq:results" // mirrors the Redis sentinel for API compat
-	taskUpdated, _ := sonic.Marshal(&t)
-	resJSON, _ := sonic.Marshal(rec)
-
-	b := r.db.Batch()
-	defer b.Close()
-	if err := b.Set(KeyResult(rec.TaskID), resJSON, nil); err != nil {
-		return err
-	}
-	if err := b.Set(KeyTask(rec.TaskID), taskUpdated, nil); err != nil {
-		return err
-	}
-	ttlScore := taskTTLScore(&t, r.now().Add(taskRetention))
-	if err := b.Set(KeyTTLIndex(ttlScore, rec.TaskID), nil, nil); err != nil {
-		return err
-	}
-	return r.db.CommitBatch(b)
 }
 
 // errNoResult answers a read of a result that was never submitted.
@@ -134,75 +93,147 @@ func (r *ResultRepository) GetTaskAndResult(ctx context.Context, id string) (*do
 	return t, rec, nil
 }
 
-// UpdateTaskOnComplete atomically finalizes a task: status update, inprog
-// removal, lease deletion. All four writes land in one batch so the claim
-// path can't observe a half-completed state. Like SaveResult it reads the
-// body it rewrites after the leader gate.
-func (r *ResultRepository) UpdateTaskOnComplete(ctx context.Context, id string, cmd domain.Command, tenantID string, status domain.TaskStatus, errorMsg string) error {
-	if err := r.db.RequireCurrentLeader(ctx); err != nil {
-		return err
-	}
-	taskJSON, err := r.db.Get(KeyTask(id))
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return domain.ErrTaskNotFound
-		}
-		return err
-	}
-	var t domain.Task
-	if err := sonic.Unmarshal(taskJSON, &t); err != nil {
-		return fmt.Errorf("unmarshal task: %w", err)
-	}
-	if err := r.db.checkTaskExpiry(&t); err != nil {
-		return err
-	}
-	if t.ExpiresAt != nil && status == domain.StatusCompleted {
-		// An acknowledged absolute task leaves nothing to retain (ADR 0012).
-		return r.db.retireCompletedAbsolute(&t)
-	}
-	t.Status = status
-	t.LastKnownLocation = domain.LocationNone
-	t.WorkerID = ""
-	t.LeaseUntil = ""
-	t.UpdatedAt = r.now()
-	if errorMsg != "" {
-		t.Error = errorMsg
-	}
-	updated, _ := sonic.Marshal(&t)
+// storedResult is the ResultKey of a task that has a result. It tells no more
+// than that; the result is stored under the ID of the task.
+const storedResult = "codeq:results"
 
-	b := r.db.Batch()
-	defer b.Close()
-	if err := b.Set(KeyTask(id), updated, nil); err != nil {
-		return err
-	}
-	if err := b.Delete(KeyInprog(cmd, tenantID, id), nil); err != nil {
-		return err
-	}
-	// Phase 6 / M2: KeyLease eliminated; the in-memory lease is
-	// cleared below after the durable commit.
-	ttlScore := taskTTLScore(&t, r.now().Add(taskRetention))
-	if err := b.Set(KeyTTLIndex(ttlScore, id), nil, nil); err != nil {
-		return err
-	}
-	if err := r.db.CommitBatch(b); err != nil {
-		return err
-	}
-	r.db.Leases.Delete(id)
-	return nil
+// Finish ends a task with the result of the worker that holds it, in one
+// commit.
+func (r *ResultRepository) Finish(ctx context.Context, submission coretask.Submission) (*domain.Task, error) {
+	out := r.FinishMany(ctx, []coretask.Submission{submission})
+	return out[0].Task, out[0].Err
 }
 
-func (r *ResultRepository) RemoveFromInprogAndClearLease(ctx context.Context, id string, cmd domain.Command, tenantID string) error {
+// FinishMany ends several tasks, each with the result of the worker that holds
+// it. Those that end like any other task share one commit. An acknowledged task
+// with an absolute deadline leaves nothing to retain (ADR 0012) and retires in
+// a commit of its own.
+func (r *ResultRepository) FinishMany(ctx context.Context, submissions []coretask.Submission) []coretask.Finished {
+	out := make([]coretask.Finished, len(submissions))
+	if err := r.db.RequireCurrentLeader(ctx); err != nil {
+		for i := range out {
+			out[i].Err = err
+		}
+		return out
+	}
+	ids := make([]string, len(submissions))
+	for i, s := range submissions {
+		ids[i] = s.Result.TaskID
+	}
+	stripes := r.db.lockTasks(ids)
+	defer stripes.Unlock()
+	taken := make(map[string]struct{}, len(submissions))
+	together := make([]int, 0, len(submissions))
+	for i, s := range submissions {
+		task, err := r.submittable(s, taken)
+		switch {
+		case err != nil:
+		case task.ExpiresAt != nil && s.Result.Status == domain.StatusCompleted:
+			err = r.db.retireCompletedAbsolute(task)
+		default:
+			together = append(together, i)
+		}
+		if err != nil {
+			task = nil
+		}
+		out[i] = coretask.Finished{Task: task, Err: err}
+	}
+	r.finishTogether(submissions, together, out)
+	return out
+}
+
+// submittable reads the task s finishes, whose stripe the caller holds, and
+// refuses a submission that may not. taken holds the tasks earlier submissions
+// of the same call finish.
+func (r *ResultRepository) submittable(s coretask.Submission, taken map[string]struct{}) (*domain.Task, error) {
+	id := s.Result.TaskID
+	task, err := r.db.inProgressTask(id, s.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	if err := coretask.SubmitterMay(task, s.WorkerID); err != nil {
+		return nil, err
+	}
+	if _, again := taken[id]; again {
+		return nil, domain.ErrTaskNotInProgress
+	}
+	taken[id] = struct{}{}
+	return task, nil
+}
+
+// finishTogether ends the tasks at the given positions of out in one commit. A
+// failure is the answer to each of them, because none was written. A deadline
+// that passes before the commit keeps only its own task back.
+func (r *ResultRepository) finishTogether(submissions []coretask.Submission, positions []int, out []coretask.Finished) {
+	err := r.commitCompletions(submissions, positions, out)
+	for errors.Is(err, domain.ErrTaskExpired) {
+		live := make([]int, 0, len(positions))
+		for _, i := range positions {
+			if expired := r.db.checkTaskExpiry(out[i].Task); expired != nil {
+				out[i] = coretask.Finished{Err: expired}
+				continue
+			}
+			live = append(live, i)
+		}
+		if len(live) == len(positions) {
+			break
+		}
+		positions = live
+		err = r.commitCompletions(submissions, positions, out)
+	}
+	for _, i := range positions {
+		if err != nil {
+			out[i] = coretask.Finished{Err: err}
+			continue
+		}
+		r.db.Leases.Delete(out[i].Task.ID)
+	}
+}
+
+// commitCompletions writes the end of the tasks at the given positions of out.
+func (r *ResultRepository) commitCompletions(submissions []coretask.Submission, positions []int, out []coretask.Finished) error {
+	if len(positions) == 0 {
+		return nil
+	}
+	now := r.now()
 	b := r.db.Batch()
 	defer b.Close()
-	if err := b.Delete(KeyInprog(cmd, tenantID, id), nil); err != nil {
-		return err
+	for _, i := range positions {
+		if err := stageCompletion(b, out[i].Task, submissions[i].Result, now); err != nil {
+			return err
+		}
 	}
-	// Phase 6 / M2: KeyLease eliminated.
-	if err := r.db.CommitBatch(b); err != nil {
-		return err
+	return r.db.CommitBatch(b)
+}
+
+// stageCompletion adds to b the end of t, which is in progress, with the
+// result its worker submitted, and starts its retention. A FAILED one goes to
+// the dead-letter queue like every other failed task. The lease is in memory;
+// the caller drops it once b is committed.
+func stageCompletion(b *pebbledb.Batch, t *domain.Task, result domain.ResultRecord, now time.Time) error {
+	record, err := sonic.Marshal(result)
+	if err != nil {
+		return fmt.Errorf("marshal result: %w", err)
 	}
-	r.db.Leases.Delete(id)
-	return nil
+	t.ResultKey = storedResult
+	kept := errors.Join(
+		b.Set(KeyResult(t.ID), record, nil),
+		b.Set(KeyTTLIndex(taskTTLScore(t, now.Add(taskRetention)), t.ID), nil, nil),
+	)
+	if result.Status == domain.StatusFailed {
+		return errors.Join(kept, stageDeadLetter(b, t, result.Error, now))
+	}
+	t.Status, t.LastKnownLocation, t.Error = result.Status, domain.LocationNone, result.Error
+	t.WorkerID, t.LeaseUntil, t.UpdatedAt = "", "", now
+	body, err := sonic.Marshal(t)
+	if err != nil {
+		return fmt.Errorf("marshal task: %w", err)
+	}
+	return errors.Join(
+		kept,
+		b.Set(KeyTask(t.ID), body, nil),
+		b.Delete(KeyInprog(t.Command, t.TenantID, t.ID), nil),
+	)
 }
 
 // DecodeBase64 mirrors the redis-side helper used by the result service
@@ -212,133 +243,4 @@ func (r *ResultRepository) DecodeBase64(str string) ([]byte, error) {
 		str += strings.Repeat("=", 4-m)
 	}
 	return base64.StdEncoding.DecodeString(str)
-}
-
-func (r *ResultRepository) GetTasksBatch(ctx context.Context, ids []string) (map[string]*domain.Task, error) {
-	out := make(map[string]*domain.Task, len(ids))
-	for _, id := range ids {
-		v, err := r.db.Get(KeyTask(id))
-		if err != nil {
-			if errors.Is(err, ErrNotFound) {
-				continue
-			}
-			return nil, fmt.Errorf("get %s: %w", id, err)
-		}
-		var t domain.Task
-		if err := sonic.Unmarshal(v, &t); err != nil {
-			return nil, fmt.Errorf("unmarshal %s: %w", id, err)
-		}
-		if err := r.db.checkTaskExpiry(&t); err != nil {
-			if errors.Is(err, domain.ErrTaskExpired) {
-				continue
-			}
-			return nil, err
-		}
-		out[id] = &t
-	}
-	return out, nil
-}
-
-// BatchUpdateTasksOnComplete finalizes every update in a single batch.
-// Mirrors the redis TxPipeline semantics: all-or-nothing. The bodies it
-// rewrites are read after the leader gate.
-func (r *ResultRepository) BatchUpdateTasksOnComplete(ctx context.Context, updates []domain.TaskCompleteUpdate) error {
-	if len(updates) == 0 {
-		return nil
-	}
-	if err := r.db.RequireCurrentLeader(ctx); err != nil {
-		return err
-	}
-	ids := make([]string, len(updates))
-	for i, u := range updates {
-		ids[i] = u.ID
-	}
-	tasks, err := r.GetTasksBatch(ctx, ids)
-	if err != nil {
-		return fmt.Errorf("batch fetch tasks: %w", err)
-	}
-
-	now := r.now()
-	b := r.db.Batch()
-	defer b.Close()
-	var acknowledged []*domain.Task
-	for _, u := range updates {
-		t, ok := tasks[u.ID]
-		if !ok {
-			return fmt.Errorf("task %s: %w", u.ID, domain.ErrTaskNotFound)
-		}
-		if t.ExpiresAt != nil && u.Status == domain.StatusCompleted {
-			// Retired individually after the rest commits (ADR 0012).
-			acknowledged = append(acknowledged, t)
-			continue
-		}
-		t.Status = u.Status
-		t.LastKnownLocation = domain.LocationNone
-		t.WorkerID = ""
-		t.LeaseUntil = ""
-		t.UpdatedAt = now
-		if u.ErrorMsg != "" {
-			t.Error = u.ErrorMsg
-		}
-		updated, _ := sonic.Marshal(t)
-		if err := b.Set(KeyTask(u.ID), updated, nil); err != nil {
-			return err
-		}
-		if err := b.Delete(KeyInprog(t.Command, t.TenantID, u.ID), nil); err != nil {
-			return err
-		}
-		// Phase 6 / M2: KeyLease eliminated.
-		if err := b.Set(KeyTTLIndex(taskTTLScore(t, now.Add(taskRetention)), u.ID), nil, nil); err != nil {
-			return err
-		}
-	}
-	committed := 0
-	if !b.Empty() {
-		if err := r.db.CommitBatch(b); err != nil {
-			return err
-		}
-		committed++
-	}
-	for _, u := range updates {
-		r.db.Leases.Delete(u.ID)
-	}
-	for _, t := range acknowledged {
-		if err := r.db.retireCompletedAbsolute(t); err != nil {
-			return partlyApplied(committed, fmt.Errorf("task %s: %w", t.ID, err))
-		}
-		committed++
-	}
-	return nil
-}
-
-// partlyApplied returns the error of a call that writes in several commits
-// and failed after the given number of them. The one error stands for every
-// item of the call, and some of the items are written, so its code is
-// domain.ErrOutcomeUnknown whatever the code of err says about the last one.
-func partlyApplied(commits int, err error) error {
-	if commits == 0 {
-		return err
-	}
-	return fmt.Errorf("after %d commits: %w: %w", commits, err, domain.ErrOutcomeUnknown)
-}
-
-func (r *ResultRepository) BatchRemoveFromInprogAndClearLease(ctx context.Context, deletes []domain.TaskDeleteInfo) error {
-	if len(deletes) == 0 {
-		return nil
-	}
-	b := r.db.Batch()
-	defer b.Close()
-	for _, d := range deletes {
-		if err := b.Delete(KeyInprog(d.Command, d.TenantID, d.ID), nil); err != nil {
-			return err
-		}
-		// Phase 6 / M2: KeyLease eliminated.
-	}
-	if err := r.db.CommitBatch(b); err != nil {
-		return err
-	}
-	for _, d := range deletes {
-		r.db.Leases.Delete(d.ID)
-	}
-	return nil
 }

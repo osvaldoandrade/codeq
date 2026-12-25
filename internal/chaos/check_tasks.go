@@ -129,16 +129,18 @@ func (c *checker) submitted(id, status string) []*Op {
 	return out
 }
 
-// checkNotRedelivered requires a task finished under a valid lease to stay
-// finished: no later claim may return it.
+// checkNotRedelivered requires a finished task to stay finished: once a result
+// is acknowledged no later claim may return the task. It does not matter whether
+// the lease still stood. The server may refuse a result that comes late, but not
+// take back one it accepted.
 func (c *checker) checkNotRedelivered(id string) {
 	for _, res := range c.results[id] {
-		if res.Outcome != Ack || !c.inLease(res) {
+		if res.Outcome != Ack {
 			continue
 		}
 		for _, claim := range c.deliveries[id] {
 			if claim.Start.After(res.End) {
-				c.fail(i1, "delivered-after-finish", id, "delivery %s finished it at %s under a valid lease, yet delivery %s claimed it at %s",
+				c.fail(i1, "delivered-after-finish", id, "the result of delivery %s was acknowledged at %s, yet delivery %s claimed it at %s",
 					res.Delivery, stamp(res.End), claim.Delivery, stamp(claim.Start))
 				return
 			}
@@ -146,17 +148,17 @@ func (c *checker) checkNotRedelivered(id string) {
 	}
 }
 
-// checkFinishedOnce requires a task finished under a valid lease to accept
-// no further result: whoever sends one after that acknowledgement, the task
-// is no longer in progress.
+// checkFinishedOnce requires a finished task to accept no further result:
+// whoever sends one after the first acknowledgement, the task is no longer in
+// progress.
 func (c *checker) checkFinishedOnce(id string) {
 	for _, first := range c.results[id] {
-		if first.Outcome != Ack || !c.inLease(first) {
+		if first.Outcome != Ack {
 			continue
 		}
 		for _, later := range c.results[id] {
 			if later.Outcome == Ack && later.Start.After(first.End) {
-				c.fail(i1, "finished-twice", id, "delivery %s finished it at %s under a valid lease, yet the result delivery %s sent at %s was acknowledged too",
+				c.fail(i1, "finished-twice", id, "the result of delivery %s was acknowledged at %s, yet the one delivery %s sent at %s was acknowledged too",
 					first.Delivery, stamp(first.End), later.Delivery, stamp(later.Start))
 				return
 			}

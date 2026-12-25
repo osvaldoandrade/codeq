@@ -16,12 +16,19 @@ type pebbleStores struct {
 
 func openPebbleStores(t *testing.T) pebbleStores {
 	t.Helper()
+	return openPebbleStoresWith(t, "exp_full_jitter")
+}
+
+// openPebbleStoresWith is openPebbleStores with a backoff policy: a base of one
+// second, and at most ten.
+func openPebbleStoresWith(t *testing.T, backoffPolicy string) pebbleStores {
+	t.Helper()
 	db, err := pebblestore.Open(pebblestore.Options{Path: t.TempDir()})
 	if err != nil {
 		t.Fatalf("pebble open: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	tasks, err := pebblestore.OpenTaskRepository(db, time.UTC, "exp_full_jitter", 1, 10)
+	tasks, err := pebblestore.OpenTaskRepository(db, time.UTC, backoffPolicy, 1, 10)
 	if err != nil {
 		t.Fatalf("open task repository: %v", err)
 	}

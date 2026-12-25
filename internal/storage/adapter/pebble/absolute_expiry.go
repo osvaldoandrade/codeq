@@ -240,11 +240,16 @@ func taskTTLScore(task *domain.Task, fallback time.Time) uint64 {
 	if task.ExpiresAt == nil {
 		return unixSeconds(fallback)
 	}
-	deadline := *task.ExpiresAt
-	if deadline.Nanosecond() != 0 {
-		deadline = deadline.Truncate(time.Second).Add(time.Second)
+	return unixSeconds(wholeSecond(*task.ExpiresAt))
+}
+
+// wholeSecond rounds t up to a whole second, the unit of the retention index
+// and of the lease table. Rounding down would end things before their time.
+func wholeSecond(t time.Time) time.Time {
+	if t.Nanosecond() == 0 {
+		return t
 	}
-	return unixSeconds(deadline)
+	return t.Truncate(time.Second).Add(time.Second)
 }
 
 func (d *DB) limitTaskLease(task *domain.Task, until time.Time) (time.Time, error) {
@@ -261,22 +266,18 @@ func (d *DB) limitTaskLease(task *domain.Task, until time.Time) (time.Time, erro
 	return until, nil
 }
 
+// taskLeaseText is the end of a lease as the task and its worker see it: the
+// second at which the server ends it. A task with an absolute deadline shows
+// the exact end, which never passes the deadline.
 func taskLeaseText(task *domain.Task, until time.Time) string {
 	if task.ExpiresAt != nil {
 		return until.UTC().Format(time.RFC3339Nano)
 	}
-	return until.UTC().Format(time.RFC3339)
+	return wholeSecond(until).UTC().Format(time.RFC3339)
 }
 
-func taskLeaseUnix(task *domain.Task, until time.Time) int64 {
-	if task.ExpiresAt == nil {
-		return until.Unix()
-	}
-	if until.Nanosecond() != 0 {
-		return until.Unix() + 1
-	}
-	return until.Unix()
-}
+// taskLeaseUnix is the end of a lease in the lease table.
+func taskLeaseUnix(until time.Time) int64 { return wholeSecond(until).Unix() }
 
 func (d *DB) readAbsoluteIdentity(id string) (*absoluteIdentity, error) {
 	body, err := d.Get(absoluteKey(id))

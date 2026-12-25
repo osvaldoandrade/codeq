@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -56,16 +57,17 @@ func TestReplicationErrorsKeepTheirCode(t *testing.T) {
 			},
 			"Heartbeat": func() error { return repo.Heartbeat(ctx, task.ID, scopeWorker, scopeTenantA, 60) },
 			"Progress":  func() error { return repo.Progress(ctx, task.ID, scopeWorker, scopeTenantA, json.RawMessage(`1`)) },
-			"Abandon":   func() error { return repo.Abandon(ctx, task.ID, scopeWorker, scopeTenantA) },
-			"Nack": func() error {
-				_, _, err := repo.Nack(ctx, task.ID, scopeWorker, scopeTenantA, 0, 3, "retry")
+			"Defer": func() error {
+				_, err := repo.Defer(ctx, task.ID, scopeWorker, scopeTenantA, 0, coretask.Limits{MaxAttempts: 3})
 				return err
 			},
-			"SaveResult": func() error {
-				return results.SaveResult(ctx, domain.ResultRecord{TaskID: task.ID}, "replicated", scopeTenantA)
+			"Nack": func() error {
+				_, err := repo.Nack(ctx, task.ID, scopeWorker, scopeTenantA, coretask.Nack{Reason: "retry"}, coretask.Limits{MaxAttempts: 3})
+				return err
 			},
-			"UpdateTaskOnComplete": func() error {
-				return results.UpdateTaskOnComplete(ctx, task.ID, "replicated", scopeTenantA, domain.StatusCompleted, "")
+			"Finish": func() error {
+				_, err := results.Finish(ctx, submissionBy(scopeWorker, scopeTenantA, task.ID, domain.StatusCompleted))
+				return err
 			},
 		} {
 			db.AttachReplicator(&failingReplicator{err: tc.err, leadsAfter: tc.leadsAfter})

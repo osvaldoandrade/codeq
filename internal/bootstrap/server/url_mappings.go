@@ -44,6 +44,7 @@ func SetupMappings(app *Application) {
 		worker.POST("/tasks/:id/progress", middleware.RequireWorkerScope("codeq:heartbeat"), control, fwd.Single(), taskshttp.NewProgressController(app.Scheduler).Handle)
 		worker.POST("/tasks/:id/abandon", middleware.RequireWorkerScope("codeq:abandon"), control, fwd.Single(), taskshttp.NewAbandonController(app.Scheduler).Handle)
 		worker.POST("/tasks/:id/nack", middleware.RequireWorkerScope("codeq:nack"), control, fwd.Single(), taskshttp.NewNackController(app.Scheduler).Handle)
+		worker.POST("/tasks/:id/defer", middleware.RequireWorkerScope("codeq:nack"), control, fwd.Single(), taskshttp.NewDeferController(app.Scheduler).Handle)
 		worker.POST("/tasks/:id/result", middleware.RequireWorkerScope("codeq:result"), payload, fwd.Single(), taskshttp.NewSubmitResultController(app.Results).Handle)
 		worker.POST("/tasks/batch/results", middleware.RequireWorkerScope("codeq:result"), payload, fwd.Batch(), taskshttp.NewBatchSubmitResultController(app.Results, declared).Handle)
 		worker.POST("/workers/subscriptions", middleware.RequireWorkerScope("codeq:subscribe"), control, subscriptionshttp.NewCreateSubscriptionController(app.Subs).Handle)

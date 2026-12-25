@@ -80,3 +80,4 @@ Proposed → Accepted → (Superseded by NNNN | Deprecated)
 | [0025](0025-fan-out-topics.md) | Fan-out topics with subscriptions; retiring queue-ready subscriptions | Accepted |
 | [0026](0026-durable-callbacks-and-events.md) | Durable callbacks and task lifecycle events | Accepted |
 | [0027](0027-embedded-web-console.md) | Embedded web console | Accepted |
+| [0028](0028-one-change-of-a-task-at-a-time.md) | One change of a task at a time | Accepted |

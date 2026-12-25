@@ -12,7 +12,7 @@ import (
 )
 
 // setupExpiredLease enqueues a task, claims it, then backdates its
-// lease entry so the reaper considers it expired.
+// lease so the reaper considers it expired.
 func setupExpiredLease(t *testing.T, db *DB, repo *TaskRepository, cmd domain.Command) string {
 	t.Helper()
 	ctx := context.Background()
@@ -23,7 +23,7 @@ func setupExpiredLease(t *testing.T, db *DB, repo *TaskRepository, cmd domain.Co
 	if _, _, err := repo.Claim(ctx, "w1", []domain.Command{cmd}, 30, 1, 1, ""); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
-	db.Leases.Set(task.ID, "w1", cmd, "", 1) // far past
+	expireLeaseOf(t, db, task.ID)
 	return task.ID
 }
 

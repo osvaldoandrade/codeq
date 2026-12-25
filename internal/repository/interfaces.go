@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -34,20 +35,28 @@ type TaskRepository interface {
 	// ClaimWaiter lets a claim wait for the queues of (commands, tenantID)
 	// when it finds nothing in them. The caller closes it.
 	ClaimWaiter(commands []domain.Command, tenantID string) ClaimWaiter
-	// Heartbeat, Progress, Abandon and Nack are the lease-holder operations.
+	// Heartbeat, Progress, Nack and Defer are the lease-holder operations.
 	// A lease belongs to a worker inside a tenant (ADR 0018 rule 2): a task
 	// that is not of tenantID fails with domain.ErrTaskNotFound, exactly as
 	// an unknown task does, before anything else about it is examined. A
 	// task nobody holds then fails with domain.ErrTaskNotInProgress, and one
-	// that another worker holds with domain.ErrNotLeaseOwner. An empty
-	// workerID skips the worker comparison of Abandon and Nack (internal
-	// lease repair); the tenant is compared on every call.
+	// that another worker holds with domain.ErrNotLeaseOwner.
 	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error
 	// Progress stores the progress value reported by the worker holding the
 	// lease of an in-progress task.
 	Progress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error
-	Abandon(ctx context.Context, taskID, workerID, tenantID string) error
-	Nack(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, maxAttemptsDefault int, reason string) (int, bool, error)
+	// Nack gives back a task whose run failed. The task waits for its next
+	// delivery or, when this was the last one, is dead-lettered.
+	Nack(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack, limits coretask.Limits) (coretask.Returned, error)
+	// Defer gives back a task the worker did not run. The delivery is undone
+	// and counts as a deferral; once the task has used up its deferrals, a
+	// Defer is a Nack.
+	Defer(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, limits coretask.Limits) (coretask.Returned, error)
+	// Release is Defer, without a delay, for a claim that did not reach its
+	// worker. claimed is the task as the claim returned it. When that delivery
+	// has ended meanwhile it changes nothing and fails like the lease-holder
+	// operations.
+	Release(ctx context.Context, claimed *domain.Task, limits coretask.Limits) (coretask.Returned, error)
 	MoveDueDelayed(ctx context.Context, cmd domain.Command, limit int) (int, error)
 	PendingLength(ctx context.Context, cmd domain.Command) (int64, error)
 	// Get fails with domain.ErrTaskNotFound, or with domain.ErrTaskExpired
@@ -87,14 +96,18 @@ type ResultRepository interface {
 	LeaderGate
 	GetTask(ctx context.Context, id string) (*domain.Task, error)
 	GetTaskAndResult(ctx context.Context, id string) (*domain.Task, *domain.ResultRecord, error)
-	SaveResult(ctx context.Context, rec domain.ResultRecord, cmd domain.Command, tenantID string) error
 	GetResult(ctx context.Context, id string) (*domain.ResultRecord, error)
-	UpdateTaskOnComplete(ctx context.Context, id string, cmd domain.Command, tenantID string, status domain.TaskStatus, errorMsg string) error
-	RemoveFromInprogAndClearLease(ctx context.Context, id string, cmd domain.Command, tenantID string) error
+	// Finish ends a task with the result of the worker that holds it. The
+	// result, the task and its queue entries change in one commit, so a result
+	// is stored exactly when its task is finished. It fails like the
+	// lease-holder operations of TaskRepository, and accepts the holder of a
+	// lease that has run out until the task is taken back.
+	Finish(ctx context.Context, submission coretask.Submission) (*domain.Task, error)
+	// FinishMany is Finish for several tasks. It answers every submission, in
+	// order: one that fails changes nothing and does not keep the others. Of
+	// two submissions for one task the first counts.
+	FinishMany(ctx context.Context, submissions []coretask.Submission) []coretask.Finished
 	DecodeBase64(s string) ([]byte, error)
-	GetTasksBatch(ctx context.Context, ids []string) (map[string]*domain.Task, error)
-	BatchUpdateTasksOnComplete(ctx context.Context, updates []domain.TaskCompleteUpdate) error
-	BatchRemoveFromInprogAndClearLease(ctx context.Context, deletes []domain.TaskDeleteInfo) error
 }
 
 // SubscriptionRepository stores worker subscriptions for queue-ready

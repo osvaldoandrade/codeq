@@ -292,6 +292,7 @@ func (s *Server) create(ctx context.Context, sess *streamSession, cmd domain.Com
 		}
 		ctx = domain.WithTaskExpiry(ctx, req.ExpiresAt.AsTime())
 	}
+	ctx = domain.WithMaxDeferrals(ctx, int(req.MaxDeferrals))
 	return s.Scheduler.CreateTask(
 		ctx,
 		cmd,

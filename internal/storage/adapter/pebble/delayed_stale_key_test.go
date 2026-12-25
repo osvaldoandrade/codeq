@@ -102,10 +102,10 @@ func TestMoveDueDelayedKeepsReclaimedTaskAfterDuplicateRequeue(t *testing.T) {
 
 	first := f.body(t)
 	second := first // the concurrent repair read the same IN_PROGRESS body
-	if err := f.reaper.requeueExpiredOne(ctx, &first, 0); err != nil {
+	if err := f.reaper.requeueExpiredOne(&first, 0); err != nil {
 		t.Fatalf("first requeue: %v", err)
 	}
-	if err := f.reaper.requeueExpiredOne(ctx, &second, 1); err != nil {
+	if err := f.reaper.requeueExpiredOne(&second, 1); err != nil {
 		t.Fatalf("second requeue: %v", err)
 	}
 	lower, upper := PrefixDelayed(f.cmd, "")
@@ -145,10 +145,7 @@ func TestMoveDueDelayedDoesNotResurrectCompletedTask(t *testing.T) {
 	ctx := context.Background()
 	f := newStaleDelayedFixture(t)
 	f.claim(t, "w1")
-	results := NewResultRepository(f.db, time.UTC)
-	if err := results.UpdateTaskOnComplete(ctx, f.id, f.cmd, "", domain.StatusCompleted, ""); err != nil {
-		t.Fatalf("complete: %v", err)
-	}
+	finishAs(t, NewResultRepository(f.db, time.UTC), "w1", "", f.id, domain.StatusCompleted)
 	f.injectDueDelayedKey(t)
 	f.move(t)
 
@@ -168,11 +165,10 @@ func TestMoveDueDelayedDoesNotResurrectCompletedTask(t *testing.T) {
 // TestMoveDueDelayedMovesTaskOnceForDuplicateDueKeys covers both keys due in
 // one pass: the task moves once and both keys are removed.
 func TestMoveDueDelayedMovesTaskOnceForDuplicateDueKeys(t *testing.T) {
-	ctx := context.Background()
 	f := newStaleDelayedFixture(t)
 	f.claim(t, "w1")
 	task := f.body(t)
-	if err := f.reaper.requeueExpiredOne(ctx, &task, 0); err != nil {
+	if err := f.reaper.requeueExpiredOne(&task, 0); err != nil {
 		t.Fatalf("requeue: %v", err)
 	}
 	f.injectDueDelayedKey(t)
@@ -196,11 +192,10 @@ func TestMoveDueDelayedMovesTaskOnceForDuplicateDueKeys(t *testing.T) {
 // TestMoveDueDelayedKeepsLegacyBodyWithoutLocation keeps moving a delayed
 // task whose body has no recorded location.
 func TestMoveDueDelayedKeepsLegacyBodyWithoutLocation(t *testing.T) {
-	ctx := context.Background()
 	f := newStaleDelayedFixture(t)
 	f.claim(t, "w1")
 	task := f.body(t)
-	if err := f.reaper.requeueExpiredOne(ctx, &task, 0); err != nil {
+	if err := f.reaper.requeueExpiredOne(&task, 0); err != nil {
 		t.Fatalf("requeue: %v", err)
 	}
 	legacy := f.body(t)

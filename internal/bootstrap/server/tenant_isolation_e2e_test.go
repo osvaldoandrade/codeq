@@ -154,6 +154,7 @@ func leaseRouteCalls(id string) map[string]struct {
 		"progress":      {pathTasks + "/" + id + "/progress", map[string]any{"progress": map[string]any{"pct": 99}}},
 		"abandon":       {pathTasks + "/" + id + "/abandon", map[string]any{}},
 		"nack":          {pathTasks + "/" + id + "/nack", map[string]any{fwdDelay: 0, "reason": "boom"}},
+		"defer":         {pathTasks + "/" + id + "/defer", map[string]any{fwdDelay: 0, "reason": "busy"}},
 		"result":        {pathTasks + "/" + id + "/result", done},
 		"batch results": {pathTasks + "/batch/results", map[string]any{keyResults: []any{map[string]any{"taskId": id, keyStatus: statusCompleted, keyResult: okResult}}}},
 	}

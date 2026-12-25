@@ -230,7 +230,7 @@ func (s *session) run(ctx context.Context, h Handler) error {
 	}
 
 	// Reader fan-outs Task assignments into taskCh. The slot that sent a
-	// result, a nack or an abandon has already moved on when its ack
+	// result, a nack, a defer or an abandon has already moved on when its ack
 	// arrives, so an ack is only looked at for a refusal to log.
 	readerErrCh := make(chan error, 1)
 	go func() {
@@ -355,6 +355,8 @@ func (s *session) logRefusedAck(ev *workerpb.ServerEvent) {
 		s.logRefusal(e.HeartbeatAck)
 	case *workerpb.ServerEvent_NackAck:
 		s.logRefusal(e.NackAck)
+	case *workerpb.ServerEvent_DeferAck:
+		s.logRefusal(e.DeferAck)
 	case *workerpb.ServerEvent_AbandonAck:
 		s.logRefusal(e.AbandonAck)
 	default:
@@ -403,10 +405,10 @@ func (s *session) slotLoop(ctx context.Context, h Handler) {
 
 // dispatchBatch invokes the handler for every task in the batch and
 // coalesces the results into one ResultBatch send when len(batch)>1.
-// Splits Result vs Nack vs Abandon per result kind: only "Completed"
-// and "Failed" carry through the batch path because BatchSubmit on
-// the server only handles Submit. Nack and Abandon are rare under
-// load and fall back to per-message sends.
+// Splits Result vs Nack vs Defer vs Abandon per result kind: only
+// "Completed" and "Failed" carry through the batch path because
+// BatchSubmit on the server only handles Submit. The others are rare
+// under load and fall back to per-message sends.
 func (s *session) dispatchBatch(ctx context.Context, h Handler, batch []*workerpb.Task) {
 	if len(batch) == 1 {
 		s.dispatch(ctx, h, batch[0])
@@ -432,7 +434,7 @@ func (s *session) dispatchBatch(ctx context.Context, h Handler, batch []*workerp
 				TaskId: pt.Id, Status: "FAILED", Error: res.err,
 			})
 		default:
-			// Nack / Abandon don't go through BatchSubmit on the server;
+			// Nack / Defer / Abandon don't go through BatchSubmit on the server;
 			// send per-task so they take the rare-path handler.
 			_ = s.applyResult(pt.Id, res)
 		}
@@ -486,6 +488,15 @@ func (s *session) applyResult(taskID string, r Result) error {
 			Nack: &workerpb.Nack{
 				TaskId:       taskID,
 				DelaySeconds: wireInt32(r.delaySeconds),
+				Backoff:      r.backoff,
+				Reason:       r.reason,
+			},
+		}})
+	case resultDeferred:
+		return s.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Defer{
+			Defer: &workerpb.Defer{
+				TaskId:       taskID,
+				DelaySeconds: wireInt32(r.delaySeconds),
 				Reason:       r.reason,
 			},
 		}})
@@ -503,15 +514,17 @@ func protoToTask(p *workerpb.Task) Task {
 		return Task{}
 	}
 	result := Task{
-		ID:          p.Id,
-		Command:     p.Command,
-		Payload:     p.Payload,
-		Priority:    int(p.Priority),
-		Attempts:    int(p.Attempts),
-		MaxAttempts: int(p.MaxAttempts),
-		TenantID:    p.TenantId,
-		Webhook:     p.Webhook,
-		LeaseUntil:  p.LeaseUntil,
+		ID:           p.Id,
+		Command:      p.Command,
+		Payload:      p.Payload,
+		Priority:     int(p.Priority),
+		Attempts:     int(p.Attempts),
+		MaxAttempts:  int(p.MaxAttempts),
+		Deferrals:    int(p.Deferrals),
+		MaxDeferrals: int(p.MaxDeferrals),
+		TenantID:     p.TenantId,
+		Webhook:      p.Webhook,
+		LeaseUntil:   p.LeaseUntil,
 	}
 	if p.CreatedAt != nil {
 		result.CreatedAt = p.CreatedAt.AsTime()

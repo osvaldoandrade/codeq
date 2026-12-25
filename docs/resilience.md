@@ -77,8 +77,8 @@ from every node's own store, and checks:
 
 | | Invariant | Checked as |
 |---|---|---|
-| I1 | An acknowledged create is never lost | every task whose create got a 2xx is on every node, finished (`COMPLETED`, or `FAILED` by a worker's result or by running out of attempts), with a result some worker submitted; a task finished under a valid lease is not delivered or finished again |
-| I2 | Only the lease holder finishes a task | no second delivery while an earlier lease certainly stands; no result, nack or abandon accepted from a worker while another certainly holds the lease; no two deliveries both finished unless the first lease had ended |
+| I1 | An acknowledged create is never lost | every task whose create got a 2xx is on every node, finished (`COMPLETED`, or `FAILED` by a worker's result or by running out of attempts), with a result some worker submitted; once a result is acknowledged the task is not delivered or finished again, whether or not its lease still stood |
+| I2 | Only the lease holder finishes a task | no second delivery while an earlier lease certainly stands; no result, nack or abandon accepted from a worker while another certainly holds the lease; no two deliveries both finished |
 | I3 | Idempotent creates | every copy of a create with a `taskId` or `idempotencyKey` is answered with one and the same task; no task changes its creation time |
 | I4 | Deduplication | no task is created with a `deduplicationKey` while another of that key still waits for its first claim; no create is answered with a task that was already claimed |
 | I5 | One task per schedule slot | no two tasks of the schedule in one second; the schedule's record names one task per slot and accounts for every task; the schedule fires again after the heal |
@@ -90,8 +90,8 @@ from every node's own store, and checks:
 "Certainly" matters for I2: delivery is at least once, so a second delivery
 after a lease expired or was given back is correct. The checker flags a
 second delivery only when the first lease cannot have ended: its claim was
-acknowledged, its time has not run out (leases are kept in whole seconds, so
-one second is allowed for that), and its worker sent nothing back.
+acknowledged, its time has not run out (the server never ends a lease early),
+and its worker sent nothing back.
 
 The checker (`chaos.Check`) is a pure function of the history and the final
 state. Its unit tests feed it one valid run and one run per rule, among them
@@ -160,20 +160,11 @@ duration to show again.
 A scenario that breaks only invariants with an open issue is reported as
 **skipped**, with the issue, and keeps its files; anything else fails it. The
 list is `knownIssues` in `internal/chaos/scenario_test.go`; an entry goes
-with the fix of its issue.
-
-| Issue | What the harness sees |
-|---|---|
-| #818 | a result that arrives as its lease runs out is acknowledged and then overwritten by the requeue of the expired lease. Usually the task runs again (note `redelivered-after-result`, one to four tasks in most scenarios); once in 24 runs of `TestChaos_PartitionLeader` it was left `PENDING` in no queue (I1) |
+with the fix of its issue. It is empty now.
 
 The report also carries **notes**: things worth a look that break no
-invariant. Besides the one above there is `stale-counter`, a queue counter
-that still counts tasks that are all finished.
-
-`redelivered-after-result` is a note and not a violation on purpose. The
-first lease had run out when the task was delivered again, and delivery at
-least once permits a second delivery after an expired lease. What makes it
-a bug is that the server had acknowledged the result.
+invariant. There is one kind, `stale-counter`: a queue counter that still
+counts tasks that are all finished.
 
 ## What the harness needs from the machine
 

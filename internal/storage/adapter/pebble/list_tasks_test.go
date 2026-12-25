@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -130,12 +131,12 @@ func TestListDLQ(t *testing.T) {
 	repo := NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 1)
 	repo.reconcile.interval = 0
 	task := mustEnqueue(t, repo, 5, time.Time{}, listTenant)
-	for i := range 2 {
+	for i := range task.MaxAttempts {
 		c, _, err := repo.Claim(ctx, "w", []domain.Command{domain.CmdGenerateMaster}, 60, 50, 3, listTenant)
 		if err != nil || c == nil {
 			t.Fatalf("claim %d: %v %v", i, c, err)
 		}
-		if _, _, err := repo.Nack(ctx, c.ID, "w", listTenant, 0, 3, "ERR"); err != nil {
+		if _, err := repo.Nack(ctx, c.ID, "w", listTenant, coretask.Nack{Reason: "ERR"}, coretask.Limits{MaxAttempts: 3}); err != nil {
 			t.Fatalf("nack %d: %v", i, err)
 		}
 	}

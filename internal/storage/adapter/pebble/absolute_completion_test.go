@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -35,12 +36,7 @@ func completeAbsolute(t *testing.T, repo *TaskRepository, results *ResultReposit
 	if err != nil || !ok || claimed.ID != id {
 		t.Fatalf("claim=%+v,%v,%v", claimed, ok, err)
 	}
-	if err = results.SaveResult(ctx, domain.ResultRecord{TaskID: id, Status: status, Result: map[string]any{"outcome": "private"}}, absoluteTestTopic, "tenant-a"); err != nil {
-		t.Fatal(err)
-	}
-	if err = results.UpdateTaskOnComplete(ctx, id, absoluteTestTopic, "tenant-a", status, "failed"); err != nil {
-		t.Fatal(err)
-	}
+	finishAs(t, results, absoluteTestWorker, "tenant-a", id, status)
 }
 
 // An acknowledged absolute task is removed entirely at once: payload, result,
@@ -101,7 +97,7 @@ func TestAbsoluteCompletionRefusesStaleAcknowledgements(t *testing.T) {
 	ctx := context.Background()
 	first := enqueueAbsolute(t, repo, clock, "logs-stale-ack", "", time.Time{}, 100)
 	completeAbsolute(t, repo, results, first.ID, domain.StatusCompleted)
-	if err := results.UpdateTaskOnComplete(ctx, first.ID, absoluteTestTopic, "tenant-a", domain.StatusCompleted, ""); err == nil {
+	if _, err := results.Finish(ctx, submissionBy(absoluteTestWorker, "tenant-a", first.ID, domain.StatusCompleted)); err == nil {
 		t.Fatal("duplicate acknowledgement of a retired task succeeded")
 	}
 	clock.Add(int64(time.Millisecond))
@@ -155,9 +151,7 @@ func TestAbsoluteCompletionOfRestoredRowKeepsCount(t *testing.T) {
 	if n, e := db.absoluteCount(); e != nil || n != 0 {
 		t.Fatalf("count before = %d, %v", n, e)
 	}
-	if err = results.UpdateTaskOnComplete(ctx, task.ID, absoluteTestTopic, "tenant-a", domain.StatusCompleted, ""); err != nil {
-		t.Fatal(err)
-	}
+	finishAs(t, results, absoluteTestWorker, "tenant-a", task.ID, domain.StatusCompleted)
 	assertNoTrace(t, db, task.ID)
 	if n, e := db.absoluteCount(); e != nil || n != 0 {
 		t.Fatalf("count after = %d, %v", n, e)
@@ -181,12 +175,13 @@ func TestAbsoluteBatchCompletionLeavesNothing(t *testing.T) {
 	if got, ok, e := repo.Claim(ctx, "w", []domain.Command{domain.CmdGenerateMaster}, 60, 100, 3, "tenant-a"); e != nil || !ok || got.ID != legacy.ID {
 		t.Fatalf("legacy claim=%+v,%v,%v", got, ok, e)
 	}
-	updates := []domain.TaskCompleteUpdate{
-		{ID: task.ID, Status: domain.StatusCompleted},
-		{ID: legacy.ID, Status: domain.StatusCompleted},
-	}
-	if err = results.BatchUpdateTasksOnComplete(ctx, updates); err != nil {
-		t.Fatal(err)
+	for i, finished := range results.FinishMany(ctx, []coretask.Submission{
+		submissionBy(absoluteTestWorker, "tenant-a", task.ID, domain.StatusCompleted),
+		submissionBy("w", "tenant-a", legacy.ID, domain.StatusCompleted),
+	}) {
+		if finished.Err != nil {
+			t.Fatalf("item %d: %v", i, finished.Err)
+		}
 	}
 	assertNoTrace(t, db, task.ID)
 	if got, e := repo.Get(ctx, legacy.ID); e != nil || got == nil || got.Status != domain.StatusCompleted {

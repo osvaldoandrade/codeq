@@ -70,8 +70,8 @@ func seedTenantQueues(t *testing.T, repo repository.TaskRepository) {
 	if err != nil || !ok {
 		t.Fatalf("claim export: ok=%v err=%v", ok, err)
 	}
-	if _, dlq, err := repo.Nack(ctx, dead.ID, scopeWorker, scopeTenantA, 0, 1, "boom"); err != nil || !dlq {
-		t.Fatalf("nack to the dead-letter queue: dlq=%v err=%v", dlq, err)
+	if returned, err := repo.Nack(ctx, dead.ID, scopeWorker, scopeTenantA, coretask.Nack{Reason: "boom"}, coretask.Limits{MaxAttempts: 1}); err != nil || !returned.DeadLettered {
+		t.Fatalf("nack to the dead-letter queue: dlq=%v err=%v", returned.DeadLettered, err)
 	}
 	if _, ok, err := repo.Claim(ctx, scopeWorker, []domain.Command{"encode"}, 60, 50, 1, scopeTenantA); err != nil || !ok {
 		t.Fatalf("claim encode: ok=%v err=%v", ok, err)
@@ -169,13 +169,7 @@ func finishTask(t *testing.T, tasks *TaskRepository, results *ResultRepository, 
 	if got, ok, err := tasks.Claim(ctx, scopeWorker, []domain.Command{cmd}, 60, 50, 3, tenant); err != nil || !ok || got.ID != id {
 		t.Fatalf("claim %s: %+v ok=%v err=%v", id, got, ok, err)
 	}
-	rec := domain.ResultRecord{TaskID: id, Status: status, Result: map[string]any{"id": id}, CompletedAt: time.Now()}
-	if err := results.SaveResult(ctx, rec, cmd, tenant); err != nil {
-		t.Fatalf("save result %s: %v", id, err)
-	}
-	if err := results.UpdateTaskOnComplete(ctx, id, cmd, tenant, status, ""); err != nil {
-		t.Fatalf("complete %s: %v", id, err)
-	}
+	finishAs(t, results, scopeWorker, tenant, id, status)
 }
 
 // retentionEntries returns the retention index keys that point at id.
@@ -337,8 +331,8 @@ func TestCleanupFinishedLeavesAbsoluteDeadlinesAlone(t *testing.T) {
 	if _, ok, err := tasks.Claim(ctx, scopeWorker, []domain.Command{absoluteTestTopic}, 60, 50, 1, scopeTenantA); err != nil || !ok {
 		t.Fatalf("claim: ok=%v err=%v", ok, err)
 	}
-	if _, dlq, err := tasks.Nack(ctx, task.ID, scopeWorker, scopeTenantA, 0, 1, "boom"); err != nil || !dlq {
-		t.Fatalf("nack: dlq=%v err=%v", dlq, err)
+	if returned, err := tasks.Nack(ctx, task.ID, scopeWorker, scopeTenantA, coretask.Nack{Reason: "boom"}, coretask.Limits{MaxAttempts: 1}); err != nil || !returned.DeadLettered {
+		t.Fatalf("nack: dlq=%v err=%v", returned.DeadLettered, err)
 	}
 	if n, err := tasks.CleanupFinished(ctx, scopeTenantA, 100, allDue()); err != nil || n != 0 {
 		t.Fatalf("cleanup removed %d, %v; want the absolute task left alone", n, err)
@@ -420,16 +414,16 @@ func TestShardedCleanupFinishedIsTenantScopedAcrossShards(t *testing.T) {
 }
 
 // leaseHolderCalls runs every lease-holder operation of repo for taskID as
-// worker of tenant and returns the error of each, by name. Nack runs last:
-// it is the only one that ends a lease it is allowed to touch.
+// worker of tenant and returns the error of each, by name. Nack and Defer run
+// last: they end a lease they are allowed to touch.
 func leaseHolderCalls(repo repository.TaskRepository, taskID, worker, tenant string) map[string]error {
 	ctx := context.Background()
 	out := map[string]error{
 		"heartbeat": repo.Heartbeat(ctx, taskID, worker, tenant, 600),
 		"progress":  repo.Progress(ctx, taskID, worker, tenant, json.RawMessage(`{"pct":99}`)),
 	}
-	out["abandon"] = repo.Abandon(ctx, taskID, worker, tenant)
-	_, _, out["nack"] = repo.Nack(ctx, taskID, worker, tenant, 0, 3, "boom")
+	_, out["defer"] = repo.Defer(ctx, taskID, worker, tenant, 0, coretask.Limits{MaxAttempts: 3})
+	_, out["nack"] = repo.Nack(ctx, taskID, worker, tenant, coretask.Nack{Reason: "boom"}, coretask.Limits{MaxAttempts: 3})
 	return out
 }
 
@@ -462,8 +456,8 @@ func taskJSON(t *testing.T, repo repository.TaskRepository, id string) string {
 
 // assertLeaseNeedsTenant holds a repository to ADR 0018 rule 2: the holder of
 // a lease is a worker inside a tenant. The same worker ID in another tenant,
-// and the internal empty worker ID with another tenant, get the answer of an
-// unknown task and change nothing.
+// and an empty worker ID with another tenant, get the answer of an unknown
+// task and change nothing.
 func assertLeaseNeedsTenant(t *testing.T, repo repository.TaskRepository) {
 	t.Helper()
 	task := leasedTask(t, repo, "lease-scope", scopeTenantA)
@@ -472,7 +466,7 @@ func assertLeaseNeedsTenant(t *testing.T, repo repository.TaskRepository) {
 	unknown := leaseHolderCalls(repo, "no-such-task", scopeWorker, scopeTenantB)
 	for _, caller := range []struct{ name, worker, tenant string }{
 		{"the same worker ID in another tenant", scopeWorker, scopeTenantB},
-		{"the internal empty worker ID with another tenant", "", scopeTenantB},
+		{"an empty worker ID with another tenant", "", scopeTenantB},
 		{"the same worker ID without a tenant", scopeWorker, ""},
 		{"a tenant that differs in case", scopeWorker, "Tenant-A"},
 	} {
@@ -483,6 +477,13 @@ func assertLeaseNeedsTenant(t *testing.T, repo repository.TaskRepository) {
 		}
 		if after := taskJSON(t, repo, task.ID); after != before {
 			t.Fatalf("task changed by %s:\n before %s\n after  %s", caller.name, before, after)
+		}
+	}
+
+	// Inside the tenant a missing worker ID holds nothing either.
+	for op, err := range leaseHolderCalls(repo, task.ID, "", scopeTenantA) {
+		if !errors.Is(err, domain.ErrNotLeaseOwner) {
+			t.Fatalf("%s without a worker ID: %v, want ErrNotLeaseOwner", op, err)
 		}
 	}
 
@@ -497,12 +498,12 @@ func assertLeaseNeedsTenant(t *testing.T, repo repository.TaskRepository) {
 	if err := repo.Progress(ctx, task.ID, "someone-else", scopeTenantA, json.RawMessage(`1`)); !errors.Is(err, domain.ErrNotLeaseOwner) {
 		t.Fatalf("another worker of the tenant: %v, want ErrNotLeaseOwner", err)
 	}
-	if _, _, err := repo.Nack(ctx, task.ID, scopeWorker, scopeTenantA, 0, 3, "retry"); err != nil {
+	if _, err := repo.Nack(ctx, task.ID, scopeWorker, scopeTenantA, coretask.Nack{Reason: "retry"}, coretask.Limits{MaxAttempts: 3}); err != nil {
 		t.Fatalf("holder nack: %v", err)
 	}
 	again := leasedTask(t, repo, "lease-scope-2", scopeTenantA)
-	if err := repo.Abandon(ctx, again.ID, scopeWorker, scopeTenantA); err != nil {
-		t.Fatalf("holder abandon: %v", err)
+	if _, err := repo.Defer(ctx, again.ID, scopeWorker, scopeTenantA, 0, coretask.Limits{MaxAttempts: 3}); err != nil {
+		t.Fatalf("holder defer: %v", err)
 	}
 }
 
@@ -543,14 +544,14 @@ func TestHeartbeatOfAnotherTenantLeavesTheLeaseTable(t *testing.T) {
 }
 
 // TestLeaseRepairStillRequeuesAnExpiredLease: the claim path repairs an
-// expired lease with the internal empty worker ID, naming the task's tenant.
+// expired lease without knowing its worker, naming the task's tenant.
 func TestLeaseRepairStillRequeuesAnExpiredLease(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 	repo.reconcile.interval = 0
 	task := leasedTask(t, repo, "lease-repair", scopeTenantA)
-	db.Leases.Set(task.ID, scopeWorker, "lease-repair", scopeTenantA, time.Now().Add(-time.Minute).Unix())
+	expireLeaseOf(t, db, task.ID)
 
 	before := taskJSON(t, repo, task.ID)
 
@@ -565,8 +566,8 @@ func TestLeaseRepairStillRequeuesAnExpiredLease(t *testing.T) {
 		t.Fatalf("claim of tenant A: %v", err)
 	}
 	got, err := repo.Get(ctx, task.ID)
-	if err != nil || got.Status != domain.StatusPending || got.WorkerID != "" || got.Attempts != task.Attempts+1 {
-		t.Fatalf("after the repair the task is %+v, %v; want it requeued with one more attempt", got, err)
+	if err != nil || got.Status != domain.StatusPending || got.WorkerID != "" || got.Attempts != task.Attempts {
+		t.Fatalf("after the repair the task is %+v, %v; want it requeued with the attempts of its claim", got, err)
 	}
 }
 

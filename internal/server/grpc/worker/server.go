@@ -1,6 +1,6 @@
 // Package worker implements the worker-facing streaming gRPC server.
 // Workers open a long-lived bidirectional stream, send Hello once to
-// authenticate, then loop sending Ready/Result/Nack/Heartbeat/Abandon
+// authenticate, then loop sending Ready/Result/Nack/Defer/Heartbeat/Abandon
 // events. The server pushes Task assignments down the same stream when
 // claims succeed. This removes the per-call HTTP middleware tax that
 // dominated CPU at peak load after Phase 1.2.
@@ -24,6 +24,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/authstatus"
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/safeint"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
@@ -39,12 +40,15 @@ type Scheduler interface {
 	// wait ends. They return nothing when wait ended first.
 	AwaitTask(ctx, wait context.Context, workerID string, commands []domain.Command, leaseSeconds int, tenantID string) (*domain.Task, error)
 	AwaitManyTasks(ctx, wait context.Context, workerID string, commands []domain.Command, leaseSeconds int, max int, tenantID string) ([]*domain.Task, error)
+	// ReleaseClaims gives back claimed tasks that did not reach the worker.
+	ReleaseClaims(ctx context.Context, claimed []*domain.Task)
 	// The lease-holder operations take the session's worker ID and tenant:
 	// the worker ID a client sends in Hello is a label inside the tenant of
 	// its token, never an identity on its own (ADR 0018 rule 2).
 	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error
-	Abandon(ctx context.Context, taskID, workerID, tenantID string) error
-	NackTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (int, bool, error)
+	NackTask(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack) (coretask.Returned, error)
+	DeferTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (coretask.Returned, error)
+	Abandon(ctx context.Context, taskID, workerID, tenantID string) (coretask.Returned, error)
 }
 
 // ResultSubmitter stores the results workers report.
@@ -114,6 +118,9 @@ type streamSession struct {
 	// ctx mirrors stream.Context() so send() can fall through on
 	// cancellation without consulting stream.Context() each call.
 	ctx context.Context
+	// release gives back the tasks of an assignment that did not reach the
+	// worker; see undelivered.
+	release func(claimed []*domain.Task)
 }
 
 // sendChanBuffer bounds how many ServerEvents we'll queue ahead of the
@@ -145,11 +152,18 @@ func (s *streamSession) writeLoop() {
 		if s.sendErr.Load() != nil {
 			// Already failed; drain remaining events without sending so
 			// the producers' channel sends don't block.
+			s.undelivered(ev)
 			continue
 		}
-		if err := s.stream.Send(ev); err != nil {
-			cp := err
-			s.sendErr.Store(&cp)
+		// gRPC may take an event for a stream that is ending and drop it, so
+		// the end of the stream counts as a failed Send.
+		err := s.ctx.Err()
+		if err == nil {
+			err = s.stream.Send(ev)
+		}
+		if err != nil {
+			s.sendErr.Store(&err)
+			s.undelivered(ev)
 		}
 	}
 }
@@ -241,6 +255,15 @@ func (s *Server) Stream(stream workerpb.WorkerStream_StreamServer) error {
 				defer wg.Done()
 				s.handleNack(ctx, sess, req)
 			}(e.Nack)
+		case *workerpb.WorkerEvent_Defer:
+			if !sess.requireScope("codeq:nack") {
+				continue
+			}
+			wg.Add(1)
+			go func(req *workerpb.Defer) {
+				defer wg.Done()
+				s.handleDefer(ctx, sess, req)
+			}(e.Defer)
 		case *workerpb.WorkerEvent_Heartbeat:
 			if !sess.requireScope("codeq:heartbeat") {
 				continue
@@ -299,6 +322,7 @@ func (s *Server) handleHello(stream workerpb.WorkerStream_StreamServer) (*stream
 	sess.tenantID = tenantID
 	sess.claims = claims
 	sess.grant = commandgrant.FromEventTypes(claims.EventTypes)
+	sess.release = func(claimed []*domain.Task) { s.Scheduler.ReleaseClaims(sess.ctx, claimed) }
 
 	if err := sess.send(&workerpb.ServerEvent{
 		Event: &workerpb.ServerEvent_HelloAck{
@@ -387,11 +411,10 @@ func (s *Server) handleReadyBatch(ctx, wait context.Context, sess *streamSession
 	}})
 }
 
-// handleResultBatch is the batched submit path. Eliminates the per-task
-// Send + Pebble commit overhead that handleResult pays for each result,
-// by funneling all N results through ResultsService.BatchSubmit (one
-// GetTasksBatch + one BatchUpdateTasksOnComplete on Pebble). Acks come
-// back as a single ResultAckBatch matching the input order so the
+// handleResultBatch is the batched submit path. All N results go through one
+// ResultsService.BatchSubmit, which finishes the tasks of a shard in one
+// commit, instead of paying a Send and a commit for each as handleResult does.
+// Acks come back as a single ResultAckBatch matching the input order so the
 // client can correlate without extra bookkeeping.
 func (s *Server) handleResultBatch(ctx context.Context, sess *streamSession, req *workerpb.ResultBatch) {
 	if req == nil || len(req.Results) == 0 {
@@ -516,7 +539,7 @@ func (s *Server) refusal(ctx context.Context, sess *streamSession, err error) *d
 }
 
 func (s *Server) handleNack(ctx context.Context, sess *streamSession, req *workerpb.Nack) {
-	applied, dlq, err := s.Scheduler.NackTask(ctx, req.TaskId, sess.workerID, sess.tenantID, int(req.DelaySeconds), req.Reason)
+	returned, err := s.Scheduler.NackTask(ctx, req.TaskId, sess.workerID, sess.tenantID, nackOf(req))
 	if err != nil {
 		e := s.refusal(ctx, sess, err)
 		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_NackAck{
@@ -525,8 +548,17 @@ func (s *Server) handleNack(ctx context.Context, sess *streamSession, req *worke
 		return
 	}
 	_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_NackAck{
-		NackAck: &workerpb.NackAck{TaskId: req.TaskId, Ok: true, AppliedDelaySeconds: safeint.Int32(applied), Dlq: dlq},
+		NackAck: &workerpb.NackAck{TaskId: req.TaskId, Ok: true, AppliedDelaySeconds: safeint.Int32(returned.DelaySeconds), Dlq: returned.DeadLettered},
 	}})
+}
+
+func nackOf(req *workerpb.Nack) coretask.Nack {
+	return coretask.Nack{
+		DelaySeconds: int(req.DelaySeconds),
+		Backoff:      req.Backoff,
+		NotRetryable: req.Retryable != nil && !*req.Retryable,
+		Reason:       req.Reason,
+	}
 }
 
 func (s *Server) handleHeartbeat(ctx context.Context, sess *streamSession, req *workerpb.Heartbeat) {
@@ -543,7 +575,7 @@ func (s *Server) handleHeartbeat(ctx context.Context, sess *streamSession, req *
 }
 
 func (s *Server) handleAbandon(ctx context.Context, sess *streamSession, req *workerpb.Abandon) {
-	if err := s.Scheduler.Abandon(ctx, req.TaskId, sess.workerID, sess.tenantID); err != nil {
+	if _, err := s.Scheduler.Abandon(ctx, req.TaskId, sess.workerID, sess.tenantID); err != nil {
 		e := s.refusal(ctx, sess, err)
 		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_AbandonAck{
 			AbandonAck: &workerpb.AbandonAck{TaskId: req.TaskId, Code: e.Code, ErrorMessage: e.Error()},
@@ -654,14 +686,18 @@ func (s *Server) resolveCommands(sess *streamSession, requested []string) ([]dom
 	return cmds, len(cmds) > 0
 }
 
+// send hands ev to the writer. An event that can no longer be sent, now or when
+// the writer gets to it, gives back the tasks it assigns.
 func (s *streamSession) send(ev *workerpb.ServerEvent) error {
 	if errPtr := s.sendErr.Load(); errPtr != nil {
+		s.undelivered(ev)
 		return *errPtr
 	}
 	select {
 	case s.sendCh <- ev:
 		return nil
 	case <-s.ctx.Done():
+		s.undelivered(ev)
 		return s.ctx.Err()
 	}
 }
@@ -697,6 +733,9 @@ func taskToProto(t *domain.Task) *workerpb.Task {
 		LeaseUntil:  t.LeaseUntil,
 		Attempts:    safeint.Int32(t.Attempts),
 		TenantId:    t.TenantID,
+
+		Deferrals:    safeint.Int32(t.Deferrals),
+		MaxDeferrals: safeint.Int32(t.MaxDeferrals),
 	}
 	if !t.CreatedAt.IsZero() {
 		pt.CreatedAt = timestamppb.New(t.CreatedAt)

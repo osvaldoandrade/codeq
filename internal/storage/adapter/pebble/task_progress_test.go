@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -61,7 +62,7 @@ func TestProgressLeaseHolderWritesAndKeepsItAcrossNack(t *testing.T) {
 	if err := repo.Progress(ctx, task.ID, progressOther, "", json.RawMessage(`99`)); !errors.Is(err, domain.ErrNotLeaseOwner) {
 		t.Fatalf("other worker: err %v, want ErrNotLeaseOwner", err)
 	}
-	if _, _, err := repo.Nack(ctx, task.ID, progressWorker, "", 0, 3, "retry"); err != nil {
+	if _, err := repo.Nack(ctx, task.ID, progressWorker, "", coretask.Nack{Reason: "retry"}, coretask.Limits{MaxAttempts: 3}); err != nil {
 		t.Fatalf("nack: %v", err)
 	}
 	got, _ = repo.Get(ctx, task.ID)

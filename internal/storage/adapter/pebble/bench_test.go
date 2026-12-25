@@ -6,7 +6,9 @@ import (
 	"time"
 
 	pebbledb "github.com/cockroachdb/pebble"
+	"github.com/google/uuid"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -49,16 +51,12 @@ func BenchmarkClaimNoDelayed(b *testing.B) {
 	}
 }
 
-// BenchmarkBatchSaveAndUpdate measures the result-submission hot path that
-// /v1/codeq/tasks/batch/results drives: GetTasksBatch + N SaveResult +
-// BatchUpdateTasksOnComplete. With the group-commit coalescer in place
-// the N SaveResult commits get merged behind the scenes, so per-batch
-// cost is dominated by the GetTasksBatch reads and the single
-// BatchUpdateTasksOnComplete batch. Keep this benchmark green to catch
-// regressions in either part of the path.
+// BenchmarkFinishMany measures the result-submission hot path that
+// /v1/codeq/tasks/batch/results and the worker stream drive: one read per
+// task and one commit for the batch.
 //
-// Run: go test -bench BenchmarkBatchSaveAndUpdate -benchmem ./internal/storage/adapter/pebble/
-func BenchmarkBatchSaveAndUpdate(b *testing.B) {
+// Run: go test -bench BenchmarkFinishMany -benchmem ./internal/storage/adapter/pebble/
+func BenchmarkFinishMany(b *testing.B) {
 	ctx := context.Background()
 	dir := b.TempDir()
 	db, err := Open(Options{Path: dir})
@@ -91,18 +89,14 @@ func BenchmarkBatchSaveAndUpdate(b *testing.B) {
 	b.ResetTimer()
 	b.ReportAllocs()
 	for i := range b.N {
-		batchIDs := ids[i*batchSize : (i+1)*batchSize]
-		records := make([]domain.ResultRecord, batchSize)
-		updates := make([]domain.TaskCompleteUpdate, batchSize)
-		for j, id := range batchIDs {
-			records[j] = domain.ResultRecord{TaskID: id, Status: domain.StatusCompleted, Artifacts: []domain.ArtifactOut{}}
-			updates[j] = domain.TaskCompleteUpdate{ID: id, Status: domain.StatusCompleted}
-			if err := resRepo.SaveResult(ctx, records[j], cmd, ""); err != nil {
-				b.Fatalf("save: %v", err)
-			}
+		submissions := make([]coretask.Submission, batchSize)
+		for j, id := range ids[i*batchSize : (i+1)*batchSize] {
+			submissions[j] = coretask.Submission{WorkerID: "w", Result: domain.ResultRecord{TaskID: id, Status: domain.StatusCompleted, Artifacts: []domain.ArtifactOut{}}}
 		}
-		if err := resRepo.BatchUpdateTasksOnComplete(ctx, updates); err != nil {
-			b.Fatalf("batch update: %v", err)
+		for _, finished := range resRepo.FinishMany(ctx, submissions) {
+			if finished.Err != nil {
+				b.Fatalf("finish: %v", finished.Err)
+			}
 		}
 	}
 }
@@ -205,5 +199,24 @@ func BenchmarkClaimNoDelayed_IterForced(b *testing.B) {
 		// Reset to 0 so the decrement-by-len in the sweep (it would have
 		// subtracted len(batchEntries)=0 anyway) doesn't underflow.
 		counter.Store(0)
+	}
+}
+
+// BenchmarkLockTask is what the stripe of a task costs a claim when nobody else
+// wants it.
+func BenchmarkLockTask(b *testing.B) {
+	db, err := Open(Options{Path: b.TempDir()})
+	if err != nil {
+		b.Fatalf("open: %v", err)
+	}
+	defer db.Close()
+	ids := make([]string, 1024)
+	for i := range ids {
+		ids[i] = uuid.NewString()
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		db.lockTask(ids[i%len(ids)]).Unlock()
 	}
 }

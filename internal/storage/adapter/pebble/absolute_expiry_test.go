@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -22,6 +23,8 @@ const (
 	absoluteTestWorker       = "worker"
 
 	absoluteDelayedScenario   = "delayed"
+	absoluteAbandonedScenario = "abandoned"
+	absoluteDeferredScenario  = "deferred"
 	absoluteFailedScenario    = "failed"
 	absoluteTestTopic         = "cf-logs"
 	absoluteCompletedScenario = "completed"
@@ -145,14 +148,9 @@ func exerciseAbsoluteState(t *testing.T, repo *TaskRepository, results *ResultRe
 	}
 	switch scenario {
 	case absoluteCompletedScenario:
-		if e := results.SaveResult(ctx, domain.ResultRecord{TaskID: task.ID, Result: map[string]any{"result": "private"}}, absoluteTestTopic, "tenant-a"); e != nil {
-			t.Fatal(e)
-		}
-		if e := results.UpdateTaskOnComplete(ctx, task.ID, absoluteTestTopic, "tenant-a", domain.StatusCompleted, ""); e != nil {
-			t.Fatal(e)
-		}
+		finishAs(t, results, absoluteTestWorker, "tenant-a", task.ID, domain.StatusCompleted)
 	case absoluteFailedScenario, absoluteNackedScenario, absoluteRequeuedScenario:
-		if _, _, e := repo.Nack(ctx, task.ID, absoluteTestWorker, "tenant-a", 60, 100, "retry"); e != nil {
+		if _, e := repo.Nack(ctx, task.ID, absoluteTestWorker, "tenant-a", coretask.Nack{DelaySeconds: 60, Reason: "retry"}, coretask.Limits{MaxAttempts: 100}); e != nil {
 			t.Fatal(e)
 		}
 		if scenario == absoluteRequeuedScenario {
@@ -160,8 +158,12 @@ func exerciseAbsoluteState(t *testing.T, repo *TaskRepository, results *ResultRe
 				t.Fatal(e)
 			}
 		}
-	case "abandoned":
-		if e := repo.Abandon(ctx, task.ID, absoluteTestWorker, "tenant-a"); e != nil {
+	case absoluteAbandonedScenario, absoluteDeferredScenario:
+		delay := 0
+		if scenario == absoluteDeferredScenario {
+			delay = 60
+		}
+		if _, e := repo.Defer(ctx, task.ID, absoluteTestWorker, "tenant-a", delay, coretask.Limits{MaxAttempts: 100}); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -170,7 +172,7 @@ func exerciseAbsoluteState(t *testing.T, repo *TaskRepository, results *ResultRe
 func TestAbsoluteExpiryPurgesEveryQueueStateAndResult(t *testing.T) {
 	// Acknowledged completion leaves nothing to expire: see
 	// TestAbsoluteCompletionLeavesNothing (ADR 0012).
-	for _, scenario := range []string{absolutePendingScenario, absoluteDelayedScenario, "in-progress", absoluteFailedScenario, absoluteNackedScenario, "abandoned", absoluteRequeuedScenario} {
+	for _, scenario := range []string{absolutePendingScenario, absoluteDelayedScenario, "in-progress", absoluteFailedScenario, absoluteNackedScenario, absoluteAbandonedScenario, absoluteDeferredScenario, absoluteRequeuedScenario} {
 		t.Run(scenario, func(t *testing.T) {
 			db, repo, results, clock := absoluteFixture(t)
 			ctx := context.Background()
@@ -218,7 +220,7 @@ func TestAbsoluteExpiryNeverRenewsAndRejectsLateMutations(t *testing.T) {
 	if e = repo.Heartbeat(ctx, task.ID, absoluteTestWorker, "tenant-a", 7200); e != nil {
 		t.Fatal(e)
 	}
-	if e = results.SaveResult(ctx, domain.ResultRecord{TaskID: task.ID}, absoluteTestTopic, "tenant-a"); e != nil {
+	if e = repo.Progress(ctx, task.ID, absoluteTestWorker, "tenant-a", json.RawMessage(`{"step":0}`)); e != nil {
 		t.Fatal(e)
 	}
 	got, e := repo.Get(ctx, task.ID)
@@ -245,8 +247,15 @@ func TestAbsoluteExpiryNeverRenewsAndRejectsLateMutations(t *testing.T) {
 	clock.Store(task.ExpiresAt.Add(time.Second).UnixNano())
 	for name, run := range map[string]func() error{"heartbeat": func() error { return repo.Heartbeat(ctx, task.ID, absoluteTestWorker, "tenant-a", 60) }, "progress": func() error {
 		return repo.Progress(ctx, task.ID, absoluteTestWorker, "tenant-a", json.RawMessage(`{"step":1}`))
-	}, "abandon": func() error { return repo.Abandon(ctx, task.ID, absoluteTestWorker, "tenant-a") }, "nack": func() error { _, _, e := repo.Nack(ctx, task.ID, absoluteTestWorker, "tenant-a", 0, 100, ""); return e }, "result": func() error {
-		return results.SaveResult(ctx, domain.ResultRecord{TaskID: task.ID}, absoluteTestTopic, "tenant-a")
+	}, "nack": func() error {
+		_, e := repo.Nack(ctx, task.ID, absoluteTestWorker, "tenant-a", coretask.Nack{}, coretask.Limits{MaxAttempts: 100})
+		return e
+	}, "defer": func() error {
+		_, e := repo.Defer(ctx, task.ID, absoluteTestWorker, "tenant-a", 0, coretask.Limits{MaxAttempts: 100})
+		return e
+	}, "result": func() error {
+		_, e := results.Finish(ctx, submissionBy(absoluteTestWorker, "tenant-a", task.ID, domain.StatusCompleted))
+		return e
 	}} {
 		if e := run(); !errors.Is(e, domain.ErrTaskExpired) {
 			t.Errorf("%s after expiry=%v", name, e)
@@ -367,9 +376,8 @@ func TestAbsoluteExpiryReducedBudgetKeepsAcceptedWork(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("accepted work blocked by lower budget: %v %v", ok, err)
 	}
-	if err = results.SaveResult(context.Background(), domain.ResultRecord{TaskID: task.ID}, absoluteTestTopic, "tenant-a"); err != nil {
-		t.Fatalf("accepted result blocked: %v", err)
-	}
+	// A failed task keeps its identity, so the budget stays exceeded.
+	finishAs(t, results, absoluteTestWorker, "tenant-a", task.ID, domain.StatusFailed)
 	ctx := domain.WithTaskExpiry(context.Background(), time.Unix(0, clock.Load()).Add(time.Hour))
 	if _, err = repo.Enqueue(ctx, absoluteTestTopic, `{}`, 0, "", 100, "", "", "logs-budget-c", time.Time{}, "tenant-a"); !errors.Is(err, domain.ErrAbsoluteExpiryCapacity) {
 		t.Fatalf("new work bypassed reduced budget: %v", err)

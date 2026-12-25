@@ -32,6 +32,10 @@ type TaskRepository struct {
 
 	reconcile reconcileTracker
 
+	// leaseDeadLetter is told of the tasks a claim dead-letters because it
+	// found their last lease expired (SetDeadLetterCallback).
+	leaseDeadLetter DeadLetterCallback
+
 	// queues is the claim fast path: one FIFO of (seq, id) hints per
 	// (cmd, tenant, prio). Producers enqueue to Pebble AND publish the hint;
 	// consumers pop it and commit the claim batch. Every access holds
@@ -90,7 +94,9 @@ type TaskRepository struct {
 	rebuilding    bool
 	rebuiltEpoch  uint64
 	queued        map[string]struct{}
-	inflight      map[string]struct{}
+	// inflight holds the tasks a claim or an administrator has in hand. No
+	// other claim takes them.
+	inflight map[string]flight
 
 	// overflow lists the queues whose durable pending keys may hold tasks
 	// their hint queue does not: a hint was refused at hintCap (ADR 0015).
@@ -245,7 +251,7 @@ func openTaskRepository(db *DB, tz *time.Location, backoffPolicy string, backoff
 		leases:             db.Leases,
 		queues:             make(map[string]*hintQueue),
 		queued:             make(map[string]struct{}),
-		inflight:           make(map[string]struct{}),
+		inflight:           make(map[string]flight),
 		overflow:           make(map[string]overflowQueue),
 		hintCap:            hintCap,
 		claimFallback:      claimFallback,
@@ -275,6 +281,12 @@ func openTaskRepository(db *DB, tz *time.Location, backoffPolicy string, backoff
 	}
 	return r, nil
 }
+
+// SetDeadLetterCallback sets what is told of a task whose last lease ran out
+// when a claim finds it. Whether a claim or the reaper finds it is a matter of
+// timing, so both get the same callback (ReaperOptions.DLQCallback). It must run
+// before the first claim.
+func (r *TaskRepository) SetDeadLetterCallback(fn DeadLetterCallback) { r.leaseDeadLetter = fn }
 
 func (r *TaskRepository) now() time.Time {
 	if r.clock != nil {

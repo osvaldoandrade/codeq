@@ -32,6 +32,9 @@ type createReq struct {
 	RunAt       string          `json:"runAt,omitempty"`
 	DelaySecs   int             `json:"delaySeconds,omitempty"`
 	ExpiresAt   string          `json:"expiresAt,omitempty"`
+	// MaxDeferrals bounds how often the task may be given back unused
+	// (ADR 0016). Zero means the default of the server.
+	MaxDeferrals int `json:"maxDeferrals,omitempty"`
 	// Deduplication collapses this create into a waiting task of the same
 	// tenant, command and key (ADR 0004).
 	Deduplication string `json:"deduplicationKey,omitempty"`
@@ -108,6 +111,7 @@ func createTask(c *gin.Context, svc taskCreator, scope *authclaims.BindingScope,
 	if err != nil {
 		return nil, err
 	}
+	ctx = domain.WithMaxDeferrals(ctx, req.MaxDeferrals)
 
 	tenantID := middleware.GetTenantID(c)
 	idempotencyKey := storageIdempotencyKey(scope, tenantID, req.Idempotency)

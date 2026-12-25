@@ -237,10 +237,13 @@ func startProducerLoad(t *testing.T, sess *producerclient.Session, ctx context.C
 func startWorkerLoad(t *testing.T, cli *workerclient.Client, ctx context.Context, _ int) *atomic.Int64 {
 	t.Helper()
 	var completed atomic.Int64
+	// The server refuses a COMPLETED without a result and the task stays in
+	// progress, so a nil body would leave the last third of the cycle out.
+	result := map[string]any{"ok": true}
 	go func() {
 		_ = cli.Run(ctx, func(_ context.Context, _ workerclient.Task) workerclient.Result {
 			completed.Add(1)
-			return workerclient.Completed(nil)
+			return workerclient.Completed(result)
 		})
 	}()
 	return &completed

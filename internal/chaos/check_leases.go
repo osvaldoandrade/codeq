@@ -14,9 +14,8 @@ func (c *checker) checkLeases() {
 
 // checkOneFinisher forbids two deliveries of one task from both having a
 // result acknowledged when the first still held its lease as the second was
-// claimed. If that lease had expired or been given back, the second delivery
-// is the redelivery at-least-once permits, and a late result of the first
-// that slips in next to it is tolerated.
+// claimed. Two acknowledged results are wrong in any case (I1, finished-twice);
+// here the second worker should not have had the task at all.
 func (c *checker) checkOneFinisher(id string) {
 	claims := c.deliveries[id]
 	for i, first := range claims {

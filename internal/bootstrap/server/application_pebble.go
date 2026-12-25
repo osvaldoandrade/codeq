@@ -569,6 +569,7 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 		rt.cfg.BackoffPolicy, rt.cfg.BackoffBaseSeconds, rt.cfg.BackoffMaxSeconds,
 		services.WithWebhookPolicy(rt.webhookPolicy),
 		services.WithLimits(declaredLimits(rt.cfg)),
+		services.WithMaxDeferralsDefault(rt.cfg.MaxDeferralsDefault),
 	)
 	results := services.NewResultsService(
 		rt.resultRepo, providers.NewLocalUploader(rt.cfg.LocalArtifactsDir), callback, rt.logger, time.Now, rt.loc,
@@ -645,6 +646,7 @@ func (rt *pebbleRuntime) startReapers(callback services.ResultCallbackService) {
 		shardOpts := opts
 		repo := rt.taskShards[i]
 		shardOpts.OnDelayed = repo.NoteDelayed
+		repo.SetDeadLetterCallback(opts.DLQCallback)
 		if rt.cfg.Raft.Enabled && rt.raftNodes[i] != nil {
 			ref := rt.raftNodes[i]
 			shardOpts.LeaderGate = ref.IsLeader

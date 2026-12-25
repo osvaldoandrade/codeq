@@ -25,6 +25,7 @@ data:
     localArtifactsDir: {{ .Values.config.localArtifactsDir | quote }}
 
     maxAttemptsDefault: {{ .Values.config.maxAttemptsDefault }}
+    maxDeferralsDefault: {{ .Values.config.maxDeferralsDefault }}
     backoffPolicy: {{ .Values.config.backoffPolicy | quote }}
     backoffBaseSeconds: {{ .Values.config.backoffBaseSeconds }}
     backoffMaxSeconds: {{ .Values.config.backoffMaxSeconds }}

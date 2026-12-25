@@ -117,7 +117,8 @@ func TestReaperReportsStalledSweep(t *testing.T) {
 	if err := db.Set(KeyTask(stuck), []byte("{not json")); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Set(KeyTTLIndex(uint64(time.Now().Add(-time.Hour).Unix()), stuck), nil); err != nil {
+	entry := KeyTTLIndex(uint64(time.Now().Add(-time.Hour).Unix()), stuck)
+	if err := db.Set(entry, nil); err != nil {
 		t.Fatal(err)
 	}
 	var logs bytes.Buffer
@@ -141,7 +142,7 @@ func TestReaperReportsStalledSweep(t *testing.T) {
 	if !strings.Contains(out, "codeq_reaper_stalled") || !strings.Contains(out, "sweep=ttl") || !strings.Contains(out, "due=1") {
 		t.Fatalf("sustained stall not reported: %s", out)
 	}
-	if exists, err := db.Has(KeyTTLIndex(uint64(time.Now().Add(-time.Hour).Unix()), stuck)); err != nil || !exists {
+	if exists, err := db.Has(entry); err != nil || !exists {
 		t.Fatalf("the stalled entry must be left in place: %v %v", exists, err)
 	}
 }

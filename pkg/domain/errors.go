@@ -140,7 +140,8 @@ var (
 	// ErrTaskAlreadyFinished: the task ended before the request reached it.
 	ErrTaskAlreadyFinished = newCode("task_already_finished", "this task has already finished")
 	// ErrTaskNotInDLQ: the task is not dead-lettered, so it cannot be
-	// requeued: its status is not FAILED, or it failed through a result.
+	// requeued: its status is not FAILED, or a server older than v0.6.0
+	// failed it through a result.
 	ErrTaskNotInDLQ = newCode("task_not_in_dlq", "this task is not in the dead-letter queue")
 	// ErrIdempotencyConflict: the idempotency key names a task the caller may
 	// not see. The caller gets neither the task nor its ID.

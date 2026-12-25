@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -19,6 +20,7 @@ type taskCreator interface {
 
 type taskClaimer interface {
 	ClaimTask(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, waitSeconds int, tenantID string) (*domain.Task, bool, error)
+	ReleaseClaims(ctx context.Context, claimed []*domain.Task)
 }
 
 type taskReader interface {
@@ -33,8 +35,9 @@ type leaseHolder interface {
 	taskReader
 	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error
 	ReportProgress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error
-	Abandon(ctx context.Context, taskID, workerID, tenantID string) error
-	NackTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (int, bool, error)
+	NackTask(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack) (coretask.Returned, error)
+	DeferTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (coretask.Returned, error)
+	Abandon(ctx context.Context, taskID, workerID, tenantID string) (coretask.Returned, error)
 }
 
 // queueInspector is the read-only admin view of the queues.

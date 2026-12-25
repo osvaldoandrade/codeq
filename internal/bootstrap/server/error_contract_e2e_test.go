@@ -154,6 +154,7 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 		"POST /v1/codeq/tasks/:id/progress":  s.leaseHolderRefusals(tasks, "progress", map[string]any{keyProgress: 1}),
 		"POST /v1/codeq/tasks/:id/abandon":   s.leaseHolderRefusals(tasks, "abandon", nil),
 		"POST /v1/codeq/tasks/:id/nack":      s.leaseHolderRefusals(tasks, "nack", map[string]any{}),
+		"POST /v1/codeq/tasks/:id/defer":     s.leaseHolderRefusals(tasks, "defer", map[string]any{}),
 		"POST /v1/codeq/tasks/:id/result":    s.leaseHolderRefusals(tasks, "result", map[string]any{keyStatus: statusCompleted, keyResult: okResult}),
 		"POST /v1/codeq/tasks/batch/results": {
 			{name: "no results", path: pathTasks + "/batch/results", token: worker, body: map[string]any{keyResults: []any{}}, code: domain.ErrInvalidRequest},

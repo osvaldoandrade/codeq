@@ -156,19 +156,19 @@ func TestCheck_I2_TwoDeliveriesFinished(t *testing.T) {
 	wantViolation(t, rep, i2, "delivered-under-valid-lease", i1)
 }
 
-// A late result that is accepted next to a legitimate redelivery is the
-// duplicate at-least-once delivery permits: the first lease may have expired
-// before the second claim.
-func TestCheck_I2_LateResultNextToRedeliveryIsTolerated(t *testing.T) {
+// The server may refuse a result that comes after the lease ran out. One that
+// it acknowledged is final like any other: nobody gets the task again, and no
+// second result is acknowledged.
+func TestCheck_I1_LateResultOnceAcknowledgedIsFinal(t *testing.T) {
 	r := validRun()
 	for i := range r.ops {
 		if r.ops[i].Token == "tok-d-late" {
 			r.ops[i].Outcome, r.ops[i].Start, r.ops[i].End = Ack, at(4400), at(4420)
 		}
 	}
-	if rep := checkRun(r); !rep.OK() {
-		t.Fatalf("a late result before a legitimate redelivery was rejected: %v", rep.Violations)
-	}
+	rep := checkRun(r)
+	wantViolation(t, rep, i1, "delivered-after-finish")
+	wantViolation(t, rep, i1, "finished-twice")
 }
 
 func TestCheck_I2_DeliveredUnderValidLease(t *testing.T) {
@@ -469,26 +469,6 @@ func TestCheck_AStoreThatWentBackInTime(t *testing.T) {
 	lagging.ops[len(lagging.ops)-1].Node = "n3"
 	if rep := checkRun(lagging); !rep.OK() || len(rep.Notes) != 0 {
 		t.Fatalf("a node that lags was reported: %v %v", rep.Violations, rep.Notes)
-	}
-}
-
-// The server acknowledged a result that came as the lease ran out, and
-// then handed the task to another worker. No rule forbids a delivery after
-// an expired lease, so this is a note; it is still a result the server had.
-func TestCheck_NotesATaskDeliveredAgainAfterItsResult(t *testing.T) {
-	r := validRun()
-	for i := range r.ops {
-		if r.ops[i].Token == "tok-d-late" {
-			r.ops[i].Outcome, r.ops[i].Start, r.ops[i].End = Ack, at(4400), at(4420)
-		}
-	}
-	rep := checkRun(r)
-	if !rep.OK() {
-		t.Fatalf("a redelivery after a late result was reported as a violation: %v", rep.Violations)
-	}
-	if len(rep.Notes) != 1 || rep.Notes[0].Kind != NoteRedeliveredAfterResult ||
-		!strings.Contains(rep.Notes[0].Detail, "1 tasks") || !strings.Contains(rep.Notes[0].Detail, "u-d") {
-		t.Fatalf("want one note about u-d, got %v", rep.Notes)
 	}
 }
 

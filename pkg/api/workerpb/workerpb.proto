@@ -4,7 +4,7 @@
 // path (one POST /claim → one POST /tasks/<id>/result per task) with a
 // single long-lived bidirectional gRPC stream per worker. Auth and
 // tenant resolution happen exactly once at stream-open; from then on
-// the worker pushes Ready/Result/Nack/Abandon/Heartbeat events and the
+// the worker pushes Ready/Result/Nack/Defer/Abandon/Heartbeat events and the
 // server pushes Task assignments down the same connection.
 //
 // The producer side (POST /tasks) is unchanged — only the worker hot
@@ -26,15 +26,23 @@ message Task {
   bytes payload = 3;
   int32 priority = 4;
   string webhook = 5;
+  // max_attempts is how many times the task is delivered at most.
   int32 max_attempts = 6;
   string status = 7;
   string worker_id = 8;
   string lease_until = 9;
+  // attempts is the number of this delivery. A nack and an expired lease do
+  // not add to it.
   int32 attempts = 10;
   string tenant_id = 11;
   google.protobuf.Timestamp created_at = 12;
   google.protobuf.Timestamp updated_at = 13;
   google.protobuf.Timestamp expires_at = 14;
+  // deferrals is how many deliveries were given back unused; none of them is
+  // in attempts.
+  int32 deferrals = 15;
+  // max_deferrals bounds deferrals. 0 means the default of the server.
+  int32 max_deferrals = 16;
 }
 
 // ---------------- Worker → Server messages ----------------
@@ -74,7 +82,8 @@ message Ready {
 // Result is the worker submitting completion for a previously-assigned
 // task. The server applies it and may respond with a ResultAck. Status
 // is one of COMPLETED / FAILED — the proto uses the same string values
-// as the REST API for parity.
+// as the REST API for parity. FAILED ends the task whatever its attempts: it
+// is dead-lettered with error, and an administrator can requeue it.
 message Result {
   string task_id = 1;
   string status = 2;
@@ -82,11 +91,33 @@ message Result {
   string error = 4;           // present when status=FAILED
 }
 
-// Nack returns the task to the queue with a delay before it becomes
-// claimable again. delay_seconds=0 means "immediately re-claimable".
+// Nack gives back a task whose run failed. It becomes claimable again after a
+// delay; delay_seconds=0 means "immediately re-claimable". After its last
+// delivery the task is dead-lettered instead, with reason as its error.
 message Nack {
   string task_id = 1;
   int32 delay_seconds = 2;
+  string reason = 3;
+  // retryable=false dead-letters the task at once, whatever its attempts: the
+  // worker knows that no delivery of it can succeed. Absent means true.
+  optional bool retryable = 4;
+  // backoff=true leaves the delay to the server, which computes it from its
+  // backoff policy and the attempts of the task; delay_seconds must then be 0.
+  // NackAck.applied_delay_seconds has the delay.
+  bool backoff = 5;
+}
+
+// Defer gives back a task the worker did not run, for example because it has
+// no room for it. The delivery does not count: it is taken off
+// Task.attempts and added to Task.deferrals. The delay follows the rule of
+// Nack. Once the task has used up its deferrals the delivery counts, as with
+// a Nack, and the last one dead-letters the task with the error
+// MAX_DEFERRALS. A server older than v0.6.0 does not know this event: it
+// answers a ServerError and the worker keeps the lease.
+message Defer {
+  string task_id = 1;
+  int32 delay_seconds = 2;
+  // reason is for the log of the server; it is not stored with the task.
   string reason = 3;
 }
 
@@ -96,8 +127,8 @@ message Heartbeat {
   int32 extend_seconds = 2;
 }
 
-// Abandon releases the lease without nacking — task goes straight back
-// to pending. Used when the worker shuts down cleanly.
+// Abandon is Defer without a delay — the task goes straight back to pending
+// and the delivery does not count. Used when the worker shuts down cleanly.
 message Abandon {
   string task_id = 1;
 }
@@ -120,6 +151,7 @@ message WorkerEvent {
     Heartbeat heartbeat = 5;
     Abandon abandon = 6;
     ResultBatch result_batch = 7;
+    Defer defer = 8;
   }
 }
 
@@ -181,6 +213,24 @@ message NackAck {
   string code = 6;          // see ResultAck.code
 }
 
+// DeferAck answers one Defer.
+message DeferAck {
+  string task_id = 1;
+  // ok=false means the task was not given back: code says why, with the error
+  // code the REST API has for the same failure, and error_message says it in
+  // words.
+  bool ok = 2;
+  string code = 3;
+  string error_message = 4;
+  // deferrals is the count of the task after this Defer. It does not grow
+  // when the task has no deferrals left and the delivery counted.
+  int32 deferrals = 5;
+  int32 applied_delay_seconds = 6;
+  // dlq reports that the task had no deferrals and no attempts left: it is
+  // dead-lettered.
+  bool dlq = 7;
+}
+
 message AbandonAck {
   string task_id = 1;
   bool ok = 2;
@@ -207,6 +257,7 @@ message ServerEvent {
     ServerError error = 7;
     TaskBatch task_batch = 8;
     ResultAckBatch result_ack_batch = 9;
+    DeferAck defer_ack = 10;
   }
 }
 

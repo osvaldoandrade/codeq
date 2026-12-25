@@ -2,6 +2,7 @@ package backoff
 
 import (
 	"math/rand"
+	"sync"
 	"testing"
 )
 
@@ -249,5 +250,78 @@ func TestComputeZeroMaxDelay(t *testing.T) {
 	got := Compute("exp_full_jitter", 0, 0, 0, rng)
 	if got < 0 || got > 1 {
 		t.Errorf("Compute with zero base and max = %d, want between 0 and 1", got)
+	}
+}
+
+var jittered = []string{"exp_full_jitter", "exp_equal_jitter"}
+
+// TestJitterOfTheProcessIsRandom: without a source of its own a caller gets
+// another delay for the same inputs, so tasks that failed together spread out.
+// One repeat proves nothing with a range this wide; 32 equal draws would.
+func TestJitterOfTheProcessIsRandom(t *testing.T) {
+	t.Parallel()
+	for _, policy := range jittered {
+		seen := map[int]bool{}
+		for range 32 {
+			seen[Compute(policy, 5, 1_000_000, 17, nil)] = true
+		}
+		if len(seen) == 1 {
+			t.Errorf("%s: 32 calls with equal inputs gave the one delay %v", policy, seen)
+		}
+	}
+}
+
+// TestInjectedSourceIsDeterministic: equal sources give equal delays, so a
+// test can pin them.
+func TestInjectedSourceIsDeterministic(t *testing.T) {
+	t.Parallel()
+	for _, policy := range jittered {
+		first, second := rand.New(rand.NewSource(7)), rand.New(rand.NewSource(7))
+		for attempts := range 20 {
+			a, b := Compute(policy, 5, 100_000, attempts, first), Compute(policy, 5, 100_000, attempts, second)
+			if a != b {
+				t.Errorf("%s after %d attempts: %d and %d from equal sources", policy, attempts, a, b)
+			}
+		}
+	}
+}
+
+// TestJitterOfTheProcessIsSafeForConcurrentUse has its teeth in the race
+// detector: every nack, claim and reaper of the process shares the source.
+func TestJitterOfTheProcessIsSafeForConcurrentUse(t *testing.T) {
+	t.Parallel()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for attempts := range 200 {
+				for _, policy := range jittered {
+					if got := Compute(policy, 5, 900, attempts, nil); got < 0 || got > 900 {
+						t.Errorf("%s after %d attempts: %d, want 0 to 900", policy, attempts, got)
+					}
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// TestDelayNeverLeavesItsBounds: a task may have any number of attempts, and
+// 2^attempts leaves the range of an int, and then of a float, long before
+// that. The delay stays at the maximum.
+func TestDelayNeverLeavesItsBounds(t *testing.T) {
+	t.Parallel()
+	const base, maximum = 5, 900
+	for _, attempts := range []int{0, 1, 7, 8, 61, 62, 63, 64, 1023, 1024, 1_000_000} {
+		for _, policy := range append([]string{"fixed", "linear", "exponential", "unknown"}, jittered...) {
+			if got := Compute(policy, base, maximum, attempts, nil); got < 0 || got > maximum {
+				t.Errorf("%s after %d attempts: %d, want 0 to %d", policy, attempts, got, maximum)
+			}
+		}
+		if got := Compute("exponential", base, maximum, attempts, nil); attempts >= 8 && got != maximum {
+			t.Errorf("exponential after %d attempts: %d, want the maximum %d", attempts, got, maximum)
+		}
+		if got := Compute("exp_equal_jitter", base, maximum, attempts, nil); attempts >= 8 && got < maximum/2 {
+			t.Errorf("exp_equal_jitter after %d attempts: %d, want at least half the maximum", attempts, got)
+		}
 	}
 }

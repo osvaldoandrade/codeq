@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -35,14 +36,19 @@ func (b *recordingBackend) Heartbeat(_ context.Context, taskID, workerID, tenant
 	return domain.ErrTaskNotFound
 }
 
-func (b *recordingBackend) Abandon(_ context.Context, taskID, workerID, tenantID string) error {
+func (b *recordingBackend) Abandon(_ context.Context, taskID, workerID, tenantID string) (coretask.Returned, error) {
 	b.note("abandon", taskID, workerID, tenantID)
-	return domain.ErrTaskNotFound
+	return coretask.Returned{}, domain.ErrTaskNotFound
 }
 
-func (b *recordingBackend) NackTask(_ context.Context, taskID, workerID, tenantID string, _ int, _ string) (int, bool, error) {
+func (b *recordingBackend) DeferTask(_ context.Context, taskID, workerID, tenantID string, _ int, _ string) (coretask.Returned, error) {
+	b.note("defer", taskID, workerID, tenantID)
+	return coretask.Returned{}, domain.ErrTaskNotFound
+}
+
+func (b *recordingBackend) NackTask(_ context.Context, taskID, workerID, tenantID string, _ coretask.Nack) (coretask.Returned, error) {
 	b.note("nack", taskID, workerID, tenantID)
-	return 0, false, domain.ErrTaskNotFound
+	return coretask.Returned{}, domain.ErrTaskNotFound
 }
 
 func (b *recordingBackend) Submit(_ context.Context, taskID string, req domain.SubmitResultRequest) (*domain.ResultRecord, error) {
@@ -101,6 +107,10 @@ func TestLeaseHolderMessagesCarryTheSessionTenant(t *testing.T) {
 	if ack := sent(t, sess).GetNackAck(); ack == nil || ack.Ok || ack.Dlq || ack.Code != domain.ErrTaskNotFound.Code {
 		t.Fatalf("nack ack %+v", ack)
 	}
+	srv.handleDefer(ctx, sess, &workerpb.Defer{TaskId: scopeTask})
+	if ack := sent(t, sess).GetDeferAck(); ack == nil || ack.Ok || ack.Dlq || ack.Code != domain.ErrTaskNotFound.Code || ack.ErrorMessage != domain.ErrTaskNotFound.Error() {
+		t.Fatalf("defer ack %+v", ack)
+	}
 	srv.handleResult(ctx, sess, completed)
 	if ack := sent(t, sess).GetResultAck(); ack == nil || ack.Ok || ack.Code != domain.ErrTaskNotFound.Code {
 		t.Fatalf("result ack %+v", ack)
@@ -112,7 +122,7 @@ func TestLeaseHolderMessagesCarryTheSessionTenant(t *testing.T) {
 	}
 
 	who := "|" + scopeTask + "|" + scopeWorker + "|" + scopeTenant
-	want := []string{"heartbeat" + who, "abandon" + who, "nack" + who, "result" + who, "result-batch" + who, "result-batch" + who}
+	want := []string{"heartbeat" + who, "abandon" + who, "nack" + who, "defer" + who, "result" + who, "result-batch" + who, "result-batch" + who}
 	if strings.Join(backend.calls, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("backend calls:\n%s\nwant:\n%s", strings.Join(backend.calls, "\n"), strings.Join(want, "\n"))
 	}

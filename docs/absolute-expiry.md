@@ -49,7 +49,7 @@ other request an expired task is an unknown one: 404 (`task_not_found`).
 Absolute-task HTTP and batch payloads preserve JSON numeric precision, including
 integers above 2^53; legacy topics keep their previous numeric normalization.
 
-Claims, heartbeat, result, retry, abandon and DLQ requeue never extend expiry.
+Claims, heartbeat, result, retry, defer, abandon and DLQ requeue never extend expiry.
 Leases are capped at the effective deadline. Reads/listing/claims hide expired
 tasks immediately; late writes fail closed. The bounded reaper removes payload,
 result, lease and queue/TTL/idempotency/deduplication references in every state.

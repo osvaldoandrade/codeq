@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/storage/diskguard"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -88,12 +89,12 @@ func TestStorageAdmissionRefusesNewTasksButKeepsDrainPaths(t *testing.T) {
 	if err := tasks.Heartbeat(ctx, claimed.ID, "w1", "tenant-a", 120); err != nil {
 		t.Fatalf("heartbeat under pressure: %v", err)
 	}
-	completeTask(t, results, claimed)
+	finishAs(t, results, "w1", "tenant-a", claimed.ID, domain.StatusCompleted)
 	other, ok, err := tasks.Claim(ctx, "w2", []domain.Command{admissionCmd}, 60, 50, 3, "tenant-a")
 	if err != nil || !ok {
 		t.Fatalf("second claim under pressure: ok=%v err=%v", ok, err)
 	}
-	if _, _, err := tasks.Nack(ctx, other.ID, "w2", "tenant-a", 0, 3, "retry"); err != nil {
+	if _, err := tasks.Nack(ctx, other.ID, "w2", "tenant-a", coretask.Nack{Reason: "retry"}, coretask.Limits{MaxAttempts: 3}); err != nil {
 		t.Fatalf("nack under pressure: %v", err)
 	}
 	if _, err := tasks.CleanupExpired(ctx, 100, time.Now().Add(365*24*time.Hour)); err != nil {
@@ -103,21 +104,6 @@ func TestStorageAdmissionRefusesNewTasksButKeepsDrainPaths(t *testing.T) {
 	gate.blocked.Store(false)
 	if _, err := tasks.Enqueue(ctx, admissionCmd, `{"n":7}`, 0, "", 3, "", "", "", time.Time{}, "tenant-a"); err != nil {
 		t.Fatalf("enqueue after recovery: %v", err)
-	}
-}
-
-func completeTask(t *testing.T, results *ResultRepository, task *domain.Task) {
-	t.Helper()
-	ctx := context.Background()
-	rec := domain.ResultRecord{TaskID: task.ID, Status: domain.StatusCompleted, Result: map[string]any{"ok": true}, CompletedAt: time.Now()}
-	if err := results.SaveResult(ctx, rec, task.Command, task.TenantID); err != nil {
-		t.Fatalf("save result under pressure: %v", err)
-	}
-	if err := results.UpdateTaskOnComplete(ctx, task.ID, task.Command, task.TenantID, domain.StatusCompleted, ""); err != nil {
-		t.Fatalf("complete under pressure: %v", err)
-	}
-	if err := results.RemoveFromInprogAndClearLease(ctx, task.ID, task.Command, task.TenantID); err != nil {
-		t.Fatalf("clear lease under pressure: %v", err)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -74,8 +75,8 @@ func TestRequeuedTaskLeavesTheDeduplicationKeyOfANewerTask(t *testing.T) {
 	if newer.ID == old.ID {
 		t.Fatalf("create after the claim joined the claimed task")
 	}
-	if _, dlq, err := repo.Nack(ctx, old.ID, dlqWorker, dlqTenant, 0, 1, dlqReason); err != nil || !dlq {
-		t.Fatalf("nack: dlq=%v err=%v", dlq, err)
+	if returned, err := repo.Nack(ctx, old.ID, dlqWorker, dlqTenant, coretask.Nack{Reason: dlqReason}, coretask.Limits{MaxAttempts: 1}); err != nil || !returned.DeadLettered {
+		t.Fatalf("nack: dlq=%v err=%v", returned.DeadLettered, err)
 	}
 
 	assertHolder := func(step string) {
@@ -99,8 +100,8 @@ func TestRequeuedTaskLeavesTheDeduplicationKeyOfANewerTask(t *testing.T) {
 	}
 	assertHolder("after claiming the requeued task")
 
-	if _, dlq, err := repo.Nack(ctx, old.ID, dlqWorker, dlqTenant, 0, 1, dlqReason); err != nil || !dlq {
-		t.Fatalf("second nack: dlq=%v err=%v", dlq, err)
+	if returned, err := repo.Nack(ctx, old.ID, dlqWorker, dlqTenant, coretask.Nack{Reason: dlqReason}, coretask.Limits{MaxAttempts: 1}); err != nil || !returned.DeadLettered {
+		t.Fatalf("second nack: dlq=%v err=%v", returned.DeadLettered, err)
 	}
 	if _, err := repo.RequeueDLQTask(ctx, old.ID); err != nil {
 		t.Fatalf("second requeue: %v", err)

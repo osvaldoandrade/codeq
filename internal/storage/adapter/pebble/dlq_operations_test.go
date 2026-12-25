@@ -13,6 +13,7 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -47,8 +48,8 @@ func deadLetter(t *testing.T, repo repository.TaskRepository, cmd domain.Command
 	if err != nil || !ok || claimed.ID != task.ID {
 		t.Fatalf("claim = %v, %v, %v; want %s", claimed, ok, err, task.ID)
 	}
-	if _, dlq, err := repo.Nack(ctx, task.ID, dlqWorker, tenant, 0, 1, dlqReason); err != nil || !dlq {
-		t.Fatalf("nack: dlq=%v err=%v", dlq, err)
+	if returned, err := repo.Nack(ctx, task.ID, dlqWorker, tenant, coretask.Nack{Reason: dlqReason}, coretask.Limits{MaxAttempts: 1}); err != nil || !returned.DeadLettered {
+		t.Fatalf("nack: dlq=%v err=%v", returned.DeadLettered, err)
 	}
 	return mustGet(t, repo, task.ID)
 }
@@ -175,8 +176,8 @@ func TestRequeueDLQTaskClearsProgress(t *testing.T) {
 	if err := repo.Progress(ctx, task.ID, dlqWorker, dlqTenant, json.RawMessage(payloadN1)); err != nil {
 		t.Fatalf("progress: %v", err)
 	}
-	if _, dlq, err := repo.Nack(ctx, task.ID, dlqWorker, dlqTenant, 0, 1, dlqReason); err != nil || !dlq {
-		t.Fatalf("nack: dlq=%v err=%v", dlq, err)
+	if returned, err := repo.Nack(ctx, task.ID, dlqWorker, dlqTenant, coretask.Nack{Reason: dlqReason}, coretask.Limits{MaxAttempts: 1}); err != nil || !returned.DeadLettered {
+		t.Fatalf("nack: dlq=%v err=%v", returned.DeadLettered, err)
 	}
 	if got := mustGet(t, repo, task.ID); string(got.Progress) != payloadN1 {
 		t.Fatalf("dead-lettered progress = %s", got.Progress)
@@ -197,11 +198,14 @@ func TestRequeueDLQTaskRefusesTasksOutsideTheDLQ(t *testing.T) {
 	if _, ok, err := repo.Claim(ctx, dlqWorker, []domain.Command{dlqCmd}, 60, 50, 3, dlqOtherTenant); err != nil || !ok {
 		t.Fatalf("claim: %v %v", ok, err)
 	}
-	if err := results.UpdateTaskOnComplete(ctx, failedByResult.ID, dlqCmd, dlqOtherTenant, domain.StatusFailed, "worker said no"); err != nil {
-		t.Fatalf("complete: %v", err)
+	finishAs(t, results, dlqWorker, dlqOtherTenant, failedByResult.ID, domain.StatusFailed)
+	// Releases before v0.6.0 wrote no dead-letter entry for such a task, and
+	// it does not get one afterwards.
+	if err := db.Delete(KeyDLQ(dlqCmd, dlqOtherTenant, failedByResult.ID)); err != nil {
+		t.Fatalf("drop the entry: %v", err)
 	}
 
-	for name, id := range map[string]string{"pending": pending.ID, "failed by result": failedByResult.ID} {
+	for name, id := range map[string]string{"pending": pending.ID, "failed by result on an older release": failedByResult.ID} {
 		before := mustGet(t, repo, id)
 		if _, err := repo.RequeueDLQTask(ctx, id); !errors.Is(err, domain.ErrTaskNotInDLQ) {
 			t.Fatalf("%s: err %v, want ErrTaskNotInDLQ", name, err)
@@ -283,7 +287,7 @@ func TestRequeueDLQDropsStaleEntries(t *testing.T) {
 	repo, db := newDLQRepo(t)
 	live := deadLetter(t, repo, dlqCmd, dlqTenant, 0)
 	reaped := deadLetter(t, repo, dlqCmd, dlqTenant, 0)
-	if err := db.Delete(KeyTask(reaped.ID)); err != nil { // what the retention sweep does
+	if err := db.Delete(KeyTask(reaped.ID)); err != nil { // what the retention sweep did before v0.6.0
 		t.Fatalf("delete body: %v", err)
 	}
 	otherTenant := deadLetter(t, repo, dlqCmd, dlqOtherTenant, 0)
@@ -356,12 +360,7 @@ func TestDeleteTaskRemovesTheTaskAndItsIndexEntries(t *testing.T) {
 	if _, ok, err := repo.Claim(ctx, dlqWorker, []domain.Command{dlqCmd}, 60, 50, 3, dlqOtherTenant); err != nil || !ok {
 		t.Fatalf("claim: %v %v", ok, err)
 	}
-	if err := results.SaveResult(ctx, domain.ResultRecord{TaskID: done.ID, Status: domain.StatusCompleted}, dlqCmd, dlqOtherTenant); err != nil {
-		t.Fatalf("save result: %v", err)
-	}
-	if err := results.UpdateTaskOnComplete(ctx, done.ID, dlqCmd, dlqOtherTenant, domain.StatusCompleted, ""); err != nil {
-		t.Fatalf("complete: %v", err)
-	}
+	finishAs(t, results, dlqWorker, dlqOtherTenant, done.ID, domain.StatusCompleted)
 	if n := repo.delayedCounter(dlqCmd, dlqTenant).Load(); n != 1 {
 		t.Fatalf("setup: delayed counter %d", n)
 	}

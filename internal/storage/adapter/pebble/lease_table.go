@@ -173,14 +173,24 @@ func (r *TaskRepository) recoverLeases() error {
 		if err := sonic.Unmarshal(taskJSON, &t); err != nil {
 			continue
 		}
-		if t.LeaseUntil == "" || t.WorkerID == "" {
-			continue
+		if until, leased := storedLeaseEnd(&t); leased {
+			r.leases.Set(id, t.WorkerID, t.Command, t.TenantID, until)
 		}
-		until, err := time.Parse(time.RFC3339, t.LeaseUntil)
-		if err != nil {
-			continue
-		}
-		r.leases.Set(id, t.WorkerID, t.Command, t.TenantID, until.Unix())
 	}
 	return it.Error()
+}
+
+// storedLeaseEnd returns when the lease in the body of t ends, in the seconds
+// the lease table counts. The table is a copy of this: whoever ends a lease
+// decides from the body. A body without a worker or without a readable end has
+// no lease to wait for.
+func storedLeaseEnd(t *domain.Task) (int64, bool) {
+	if t.LeaseUntil == "" || t.WorkerID == "" {
+		return 0, false
+	}
+	until, err := time.Parse(time.RFC3339, t.LeaseUntil)
+	if err != nil {
+		return 0, false
+	}
+	return taskLeaseUnix(until), true
 }

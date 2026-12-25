@@ -123,6 +123,7 @@ func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domai
 		CreatedAt:   now,
 		UpdatedAt:   now,
 
+		MaxDeferrals:     domain.RequestedMaxDeferrals(ctx),
 		DeduplicationKey: deduplicationKey,
 	}
 	if err := r.db.acceptTaskExpiry(ctx, task); err != nil {

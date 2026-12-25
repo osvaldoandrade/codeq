@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -54,5 +55,23 @@ func (h *claimTaskController) Handle(c *gin.Context) {
 		c.Status(http.StatusNoContent)
 		return
 	}
+	if releaseUnreceived(c, h.svc, []*domain.Task{task}) {
+		return
+	}
 	c.JSON(http.StatusOK, task)
+}
+
+// releaseUnreceived gives the claimed tasks back when the caller stopped
+// waiting before they could be answered, and reports whether it did. A claim
+// commits before its answer is written, so without this the tasks would stay
+// hidden until their leases ran out, and that would count as a delivery
+// (ADR 0016). An answer lost after this point is left to the lease.
+func releaseUnreceived(c *gin.Context, svc taskClaimer, claimed []*domain.Task) bool {
+	ctx := c.Request.Context()
+	if ctx.Err() == nil {
+		return false
+	}
+	svc.ReleaseClaims(ctx, claimed)
+	respondError(c, context.Canceled)
+	return true
 }

@@ -68,6 +68,7 @@ func streamCases() map[string]func(*isolationWorld) {
 		"worker.ready":        (*isolationWorld).workerReadyCase,
 		"worker.heartbeat":    (*isolationWorld).workerHeartbeatCase,
 		"worker.nack":         (*isolationWorld).workerNackCase,
+		"worker.defer":        (*isolationWorld).workerDeferCase,
 		"worker.abandon":      (*isolationWorld).workerAbandonCase,
 		"worker.result":       (*isolationWorld).workerResultCase,
 		"worker.result_batch": (*isolationWorld).workerResultBatchCase,
@@ -215,6 +216,14 @@ func (w *isolationWorld) workerNackCase() {
 	w.expectAcksAsMissing("Nack", func(s *workerSession, id string) (bool, string) {
 		s.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Nack{Nack: &workerpb.Nack{TaskId: id, Reason: "by tenant B"}}})
 		ack := s.next("the nack ack").GetNackAck()
+		return ack.GetOk() || ack.GetDlq(), ack.GetErrorMessage()
+	})
+}
+
+func (w *isolationWorld) workerDeferCase() {
+	w.expectAcksAsMissing("Defer", func(s *workerSession, id string) (bool, string) {
+		s.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Defer{Defer: &workerpb.Defer{TaskId: id, Reason: "by tenant B"}}})
+		ack := s.next("the defer ack").GetDeferAck()
 		return ack.GetOk() || ack.GetDlq(), ack.GetErrorMessage()
 	})
 }

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"time"
 
+	pebbledb "github.com/cockroachdb/pebble"
+
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -12,7 +14,8 @@ import (
 // log entry stays small whatever limit the caller asked for.
 const cleanupChunk = 256
 
-// dueEntry is one retention index entry and the task it points at.
+// dueEntry is one retention index entry and the finished task it pointed at
+// when the index was scanned.
 type dueEntry struct {
 	key []byte
 	id  string
@@ -20,7 +23,8 @@ type dueEntry struct {
 
 // CleanupFinished removes up to limit finished (completed or failed) tasks of
 // one tenant whose retention entry is due at or before `before`: the body,
-// its result and that entry. It is the cleanup a tenant may ask for.
+// its result, its dead-letter entry and that retention entry. It is the
+// cleanup a tenant may ask for.
 //
 // Everything else stays: a task of another tenant and its retention entry, a
 // task that is still pending or in progress, an entry whose body is already
@@ -42,10 +46,11 @@ func (r *TaskRepository) CleanupFinished(ctx context.Context, tenantID string, l
 		if err != nil {
 			return removed, err
 		}
-		if err := r.dropFinished(chunk); err != nil {
+		dropped, err := r.dropFinished(tenantID, chunk)
+		if err != nil {
 			return removed, err
 		}
-		removed += len(chunk)
+		removed += dropped
 		lower = next
 	}
 	return removed, nil
@@ -94,11 +99,11 @@ func (r *TaskRepository) finishedDue(ctx context.Context, tenantID string, lower
 		if _, again := seen[id]; !ok || again {
 			continue
 		}
-		mine, err := r.finishedTaskOf(id, tenantID)
+		task, err := r.finishedTaskOf(id, tenantID)
 		if err != nil {
 			return nil, nil, err
 		}
-		if !mine {
+		if task == nil {
 			continue
 		}
 		seen[id] = struct{}{}
@@ -107,46 +112,77 @@ func (r *TaskRepository) finishedDue(ctx context.Context, tenantID string, lower
 	return chunk, nil, it.Error()
 }
 
-// finishedTaskOf reports whether id is a finished task of tenantID that
-// retention may remove. A missing or undecodable body is not: nothing says
-// whose it was.
-func (r *TaskRepository) finishedTaskOf(id, tenantID string) (bool, error) {
+// finishedTaskOf returns the task id when it is a finished task of tenantID
+// that retention may remove, and nil otherwise. A missing or undecodable body
+// is not one: nothing says whose it was.
+func (r *TaskRepository) finishedTaskOf(id, tenantID string) (*domain.Task, error) {
 	body, err := r.db.Get(KeyTask(id))
 	if errors.Is(err, ErrNotFound) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	task, decoded := decodeTask(body)
 	if !decoded || task.TenantID != tenantID || task.ExpiresAt != nil {
-		return false, nil
+		return nil, nil
 	}
-	return task.Status == domain.StatusCompleted || task.Status == domain.StatusFailed, nil
+	if task.Status != domain.StatusCompleted && task.Status != domain.StatusFailed {
+		return nil, nil
+	}
+	return task, nil
 }
 
-// dropFinished removes the body, the result and the retention entry of every
-// task of chunk in one commit.
-func (r *TaskRepository) dropFinished(chunk []dueEntry) error {
+// dropFinished removes the tasks of chunk that are still finished in one commit
+// and returns how many there were.
+func (r *TaskRepository) dropFinished(tenantID string, chunk []dueEntry) (int, error) {
 	if len(chunk) == 0 {
-		return nil
+		return 0, nil
 	}
+	ids := make([]string, len(chunk))
+	for i, e := range chunk {
+		ids[i] = e.id
+	}
+	stripes := r.db.lockTasks(ids)
+	defer stripes.Unlock()
 	b := r.db.Batch()
 	defer b.Close()
+	dropped := make([]string, 0, len(chunk))
 	for _, e := range chunk {
-		// The result belongs to the removed body; a later task that reuses
-		// the ID must not inherit it.
-		for _, key := range [][]byte{e.key, KeyTask(e.id), KeyResult(e.id)} {
-			if err := b.Delete(key, nil); err != nil {
-				return err
-			}
+		staged, err := r.stageFinishedRemoval(b, tenantID, e)
+		if err != nil {
+			return 0, err
+		}
+		if staged {
+			dropped = append(dropped, e.id)
 		}
 	}
+	if len(dropped) == 0 {
+		return 0, nil
+	}
 	if err := r.db.CommitBatch(b); err != nil {
-		return err
+		return 0, err
 	}
-	for _, e := range chunk {
-		r.db.Leases.Delete(e.id)
+	for _, id := range dropped {
+		r.db.Leases.Delete(id)
 	}
-	return nil
+	return len(dropped), nil
+}
+
+// stageFinishedRemoval adds to b the removal of the task behind e: its body,
+// its result, its dead-letter entry and the retention entry itself. It reports
+// false for a task that was requeued since the scan, which stays.
+func (r *TaskRepository) stageFinishedRemoval(b *pebbledb.Batch, tenantID string, e dueEntry) (bool, error) {
+	task, err := r.finishedTaskOf(e.id, tenantID)
+	if err != nil || task == nil {
+		return false, err
+	}
+	return true, errors.Join(
+		b.Delete(e.key, nil),
+		b.Delete(KeyTask(e.id), nil),
+		// The result belongs to the removed body; a later task that reuses
+		// the ID must not inherit it.
+		b.Delete(KeyResult(e.id), nil),
+		dropDeadLetterEntry(b, task),
+	)
 }

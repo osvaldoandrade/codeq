@@ -108,8 +108,9 @@ func newBindingSuite(t *testing.T, fsync ...bool) *bindingSuite {
 
 // newBindingSuiteWith builds the suite after prepare has seen its
 // configuration. prepare may change a setting, or write to the data
-// directory the server is about to open.
-func newBindingSuiteWith(t *testing.T, prepare func(cfg *config.Config)) *bindingSuite {
+// directory the server is about to open. Each of adapt sees the application
+// before its routes are mapped, and may wrap one of its services.
+func newBindingSuiteWith(t *testing.T, prepare func(cfg *config.Config), adapt ...func(*Application)) *bindingSuite {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -135,6 +136,9 @@ func newBindingSuiteWith(t *testing.T, prepare func(cfg *config.Config)) *bindin
 		defer cancel()
 		_ = application.TracingShutdown(ctx)
 	})
+	for _, fn := range adapt {
+		fn(application)
+	}
 	SetupMappings(application)
 	s.engine = application.Engine
 	s.app = application
@@ -484,7 +488,7 @@ func (s *bindingSuite) workerOwnership(publish, subscribe string) {
 	otherPod := s.bindingToken(policySubscribe, tenantConveste, bindingTopic, "pod-2", nil)
 	otherTenant := s.bindingToken(policySubscribe, "other", bindingTopic, "pod-1", nil)
 	for name, token := range map[string]string{"other pod": otherPod, "other tenant": otherTenant} {
-		for _, action := range []string{"heartbeat", "abandon", "nack", keyResult} {
+		for _, action := range []string{"heartbeat", "abandon", "nack", "defer", keyResult} {
 			r = s.call(http.MethodPost, "/v1/codeq/tasks/"+id+"/"+action, token, map[string]any{keyStatus: statusCompleted, keyResult: okResult})
 			s.expect(r, http.StatusForbidden, "not_lease_owner", name+" "+action)
 		}
@@ -514,6 +518,8 @@ func (s *bindingSuite) workerOwnership(publish, subscribe string) {
 	s.expect(r, http.StatusForbidden, "not_lease_owner", "unclaimed result")
 	r = s.claim(subscribe)
 	s.expect(r, http.StatusOK, "", "claim second")
+	s.expect(s.call(http.MethodPost, "/v1/codeq/tasks/"+second+"/defer", subscribe, map[string]any{"delaySeconds": 0}), http.StatusOK, "", "owner defer")
+	s.expect(s.claim(subscribe), http.StatusOK, "", "claim the deferred task")
 	s.expect(s.call(http.MethodPost, "/v1/codeq/tasks/"+second+"/nack", subscribe, map[string]any{"delaySeconds": 5}), http.StatusOK, "", "owner nack")
 }
 

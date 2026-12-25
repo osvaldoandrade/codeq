@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -107,15 +108,15 @@ func TestNackDelayedThenReclaim(t *testing.T) {
 		t.Fatalf("claim: %v", err)
 	}
 
-	delay, dlq, err := repo.Nack(ctx, claimed.ID, "w", "", 0, 3, "EPHEMERAL")
+	returned, err := repo.Nack(ctx, claimed.ID, "w", "", coretask.Nack{Reason: "EPHEMERAL"}, coretask.Limits{MaxAttempts: 3})
 	if err != nil {
 		t.Fatalf("nack: %v", err)
 	}
-	if dlq {
+	if returned.DeadLettered {
 		t.Fatal("did not expect DLQ on first nack")
 	}
-	if delay != 0 {
-		t.Fatalf("expected delay=0, got %d", delay)
+	if returned.DelaySeconds != 0 {
+		t.Fatalf("expected delay=0, got %d", returned.DelaySeconds)
 	}
 
 	// MoveDueDelayed surfaces the just-nacked task immediately (visibleAt=now).
@@ -135,10 +136,10 @@ func TestNackEventuallyDLQ(t *testing.T) {
 	repo.reconcile.interval = 0
 	cmd := domain.CmdGenerateMaster
 
-	// Each Claim and each Nack increment attempts. With maxAttempts=3 the
-	// sequence is: claim(1)→nack(2,<3)→delayed → claim(3)→nack(4,>=3)→DLQ.
+	// Only a claim increments attempts. With maxAttempts=3 the sequence is:
+	// claim(1)→nack(1)→ready → claim(2)→nack(2)→ready → claim(3)→nack(3)→DLQ.
 	_, _ = repo.Enqueue(ctx, cmd, `{"x":1}`, 5, "", 3, "", "", "", time.Time{}, "")
-	for i := range 2 {
+	for i := range 3 {
 		c, _, err := repo.Claim(ctx, "w", []domain.Command{cmd}, 60, 50, 3, "")
 		if err != nil {
 			t.Fatalf("claim %d: %v", i, err)
@@ -146,14 +147,12 @@ func TestNackEventuallyDLQ(t *testing.T) {
 		if c == nil {
 			t.Fatalf("claim %d: no task", i)
 		}
-		dly, dlq, err := repo.Nack(ctx, c.ID, "w", "", 0, 3, "ERR")
+		returned, err := repo.Nack(ctx, c.ID, "w", "", coretask.Nack{Reason: "ERR"}, coretask.Limits{MaxAttempts: 3})
 		if err != nil {
 			t.Fatalf("nack %d: %v", i, err)
 		}
-		if i == 1 {
-			if !dlq {
-				t.Fatalf("expected DLQ on second nack cycle, got delay=%d", dly)
-			}
+		if last := i == 2; returned.DeadLettered != last {
+			t.Fatalf("nack %d: %+v, want the DLQ on the third nack only", i, returned)
 		}
 	}
 }
@@ -202,10 +201,10 @@ func TestDelayedCounterFastPath(t *testing.T) {
 
 	// delaySeconds 0 returns the task to the ready queue. It must not
 	// enter the delayed bucket.
-	if applied, _, err := repo.Nack(ctx, claimed.ID, "w", "", 0, 3, "EPHEMERAL"); err != nil {
+	if returned, err := repo.Nack(ctx, claimed.ID, "w", "", coretask.Nack{Reason: "EPHEMERAL"}, coretask.Limits{MaxAttempts: 3}); err != nil {
 		t.Fatalf("nack: %v", err)
-	} else if applied != 0 {
-		t.Fatalf("nack delay: got %d, want 0", applied)
+	} else if returned.DelaySeconds != 0 {
+		t.Fatalf("nack delay: got %d, want 0", returned.DelaySeconds)
 	}
 	if got := counter.Load(); got != 1 {
 		t.Fatalf("immediate nack must not bump the delayed counter, got %d", got)

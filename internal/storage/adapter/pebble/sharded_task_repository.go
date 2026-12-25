@@ -256,14 +256,19 @@ func (s *ShardedTaskRepository) Progress(ctx context.Context, taskID, workerID, 
 	return s.shards[s.shardOf(taskID)].Progress(ctx, taskID, workerID, tenantID, progress)
 }
 
-// Abandon routes to the shard that owns taskID.
-func (s *ShardedTaskRepository) Abandon(ctx context.Context, taskID, workerID, tenantID string) error {
-	return s.shards[s.shardOf(taskID)].Abandon(ctx, taskID, workerID, tenantID)
+// Defer routes to the shard that owns taskID.
+func (s *ShardedTaskRepository) Defer(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, limits coretask.Limits) (coretask.Returned, error) {
+	return s.shards[s.shardOf(taskID)].Defer(ctx, taskID, workerID, tenantID, delaySeconds, limits)
+}
+
+// Release routes to the shard that owns the claimed task.
+func (s *ShardedTaskRepository) Release(ctx context.Context, claimed *domain.Task, limits coretask.Limits) (coretask.Returned, error) {
+	return s.shards[s.shardOf(claimed.ID)].Release(ctx, claimed, limits)
 }
 
 // Nack routes to the shard that owns taskID.
-func (s *ShardedTaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, maxAttemptsDefault int, reason string) (int, bool, error) {
-	return s.shards[s.shardOf(taskID)].Nack(ctx, taskID, workerID, tenantID, delaySeconds, maxAttemptsDefault, reason)
+func (s *ShardedTaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack, limits coretask.Limits) (coretask.Returned, error) {
+	return s.shards[s.shardOf(taskID)].Nack(ctx, taskID, workerID, tenantID, nack, limits)
 }
 
 func (s *ShardedTaskRepository) MoveDueDelayed(ctx context.Context, cmd domain.Command, limit int) (int, error) {
