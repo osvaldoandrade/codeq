@@ -23,7 +23,6 @@ func (c *checker) checkConvergence() {
 // noteObservations records what a reader of the report should know although
 // no invariant covers it.
 func (c *checker) noteObservations() {
-	c.noteBackwardReads()
 	c.noteRefusedAsClientErrors()
 	c.noteRedeliveredAfterResult()
 }
@@ -67,10 +66,11 @@ func (c *checker) claimedAfterLateResult(id string) (result, claim *Op) {
 	return nil, nil
 }
 
-// noteBackwardReads reports a node whose own store went back in time: it
-// returned the schedule after one slot and, later, after an earlier one.
-// Reads are local and may lag; this is a store that moved backwards.
-func (c *checker) noteBackwardReads() {
+// checkForwardReads is I8: the store of a node never goes back in time, not
+// across a restart either. A node that returned the schedule after one slot
+// does not return it after an earlier one later. Reads are local and may lag
+// behind the other nodes; this compares a node with its own past.
+func (c *checker) checkForwardReads() {
 	latest := map[string]*Op{}
 	reported := map[string]bool{}
 	for i := range c.ops {
@@ -85,7 +85,7 @@ func (c *checker) noteBackwardReads() {
 		}
 		if op.Start.After(prev.End) && !reported[op.Node] {
 			reported[op.Node] = true
-			c.note(NoteStoreWentBack, "%s returned the schedule after slot %s at %s and after %s at %s: its store went back in time",
+			c.fail(i8, "store-went-back", "", "%s returned the schedule after slot %s at %s and after %s at %s: its store went back in time",
 				op.Node, stamp(prev.Schedule.LastRunAt), stamp(prev.End), earlierSlot(op.Schedule.LastRunAt), stamp(op.End))
 		}
 	}

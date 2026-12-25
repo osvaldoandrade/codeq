@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"sync/atomic"
@@ -17,6 +18,8 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 	"github.com/cockroachdb/pebble/bloom"
 	hraft "github.com/hashicorp/raft"
+
+	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 )
 
 // Config configures the raft-pebble DB. PeerAddrs lists every peer in
@@ -61,10 +64,15 @@ type Config struct {
 	// TCP listener via NewTCPTransport. Used by the per-node
 	// MuxAcceptor so every shard shares one listener.
 	StreamLayer hraft.StreamLayer
-	// BeforeApply, when set, runs before the state machine handles a
-	// committed write, with the index of its log entry. Tests hold a voter's
-	// state machine back with it, as a slow disk would; production leaves it
-	// nil.
+	// StoreMarks names this open of the Pebble store and the one before it
+	// (storeopen.Store.Marks). A voter that knows them resumes from what its
+	// store holds instead of applying its log again; see appliedKey. The zero
+	// value replays on every start and records nothing. Open fills it in.
+	StoreMarks storeopen.Marks
+	// BeforeApply, when set, runs before the state machine applies a
+	// committed write to the store, with the index of its log entry. Tests
+	// hold a voter's state machine back with it, as a slow disk would, or
+	// count what a start applies; production leaves it nil.
 	BeforeApply func(index uint64)
 }
 
@@ -149,12 +157,13 @@ var ErrNotFound = pebbledb.ErrNotFound
 // go through the FSM. The API mirrors internal/storage/adapter/pebble.DB so
 // the rest of codeq can swap one for the other.
 type DB struct {
-	pebble    *pebbledb.DB
-	ownPebble bool // true when Open() opened pebble; false when caller did
-	raft      *hraft.Raft
-	fsm       *fsm
-	trans     hraft.Transport
-	cfg       Config
+	pebble *pebbledb.DB
+	store  *storeopen.Store // set when Open() opened pebble; nil when the caller did
+	raft   *hraft.Raft
+	fsm    *fsm
+	trans  hraft.Transport
+	cfg    Config
+	start  StartPoint
 
 	seq atomic.Uint64
 
@@ -218,15 +227,17 @@ func Open(ctx context.Context, cfg Config) (*DB, error) {
 	if err := os.MkdirAll(statePath, 0o700); err != nil {
 		return nil, fmt.Errorf("mkdir state: %w", err)
 	}
-	pdb, err := pebbledb.Open(statePath, pOpts)
+	store, err := storeopen.Open(statePath, pOpts)
 	if err != nil {
 		return nil, fmt.Errorf("pebble open %s: %w", statePath, err)
 	}
-	d, err := openInternal(ctx, cfg, pdb, true)
+	cfg.StoreMarks = store.Marks()
+	d, err := openInternal(ctx, cfg, store.DB())
 	if err != nil {
-		_ = pdb.Close()
+		_ = store.Close()
 		return nil, err
 	}
+	d.store = store
 	return d, nil
 }
 
@@ -239,23 +250,20 @@ func OpenWithPebble(ctx context.Context, cfg Config, pdb *pebbledb.DB) (*DB, err
 	if pdb == nil {
 		return nil, errors.New("raft: pdb is required")
 	}
-	return openInternal(ctx, cfg, pdb, false)
+	return openInternal(ctx, cfg, pdb)
 }
 
-func openInternal(ctx context.Context, cfg Config, pdb *pebbledb.DB, ownPebble bool) (*DB, error) {
-	if cfg.SelfID == "" {
+func openInternal(ctx context.Context, cfg Config, pdb *pebbledb.DB) (*DB, error) {
+	switch {
+	case cfg.SelfID == "":
 		return nil, errors.New("raft: SelfID is required")
-	}
-	if cfg.BindAddr == "" {
+	case cfg.BindAddr == "":
 		return nil, errors.New("raft: BindAddr is required")
-	}
-	if cfg.Path == "" {
+	case cfg.Path == "":
 		return nil, errors.New("raft: Path is required (for snapshot dir)")
 	}
-
 	d := &DB{
 		pebble:       pdb,
-		ownPebble:    ownPebble,
 		cfg:          cfg,
 		leaderCh:     make(chan bool, 8),
 		stopCh:       make(chan struct{}),
@@ -263,68 +271,30 @@ func openInternal(ctx context.Context, cfg Config, pdb *pebbledb.DB, ownPebble b
 		applyStopped: make(chan struct{}),
 	}
 
-	logs := newLogStore(pdb)
-	stable := newStableStore(pdb)
-	if cfg.FsyncOnCommit {
-		logs.writeOptions = pebbledb.Sync
-		stable.writeOptions = pebbledb.Sync
-	}
 	snaps, err := newSnapshotStore(snapshotDirName(cfg.Path), cfg.snapshotRetain())
 	if err != nil {
 		return nil, fmt.Errorf("snapshot store: %w", err)
 	}
+	files := raftFiles{logs: newLogStore(pdb), stable: newStableStore(pdb), snaps: snaps}
 	d.fsm = newFSM(pdb)
 	d.fsm.beforeApply = cfg.BeforeApply
+	d.fsm.log, d.fsm.snapshots = files.logs, snaps
 	if cfg.FsyncOnCommit {
+		files.logs.writeOptions = pebbledb.Sync
+		files.stable.writeOptions = pebbledb.Sync
 		d.fsm.writeOptions = pebbledb.Sync
 	}
-
-	trans, err := openTransport(cfg)
-	if err != nil {
+	// First thing on an open store: until the record carries the mark of this
+	// open, a crash costs the next start a replay.
+	if d.start, err = d.fsm.start(cfg.StoreMarks); err != nil {
+		return nil, fmt.Errorf("state machine: %w", err)
+	}
+	if d.trans, err = openTransport(cfg); err != nil {
 		return nil, err
 	}
-	d.trans = trans
-
-	rcfg := hraft.DefaultConfig()
-	rcfg.LocalID = hraft.ServerID(cfg.SelfID)
-	rcfg.HeartbeatTimeout = cfg.heartbeat()
-	rcfg.ElectionTimeout = cfg.election()
-	rcfg.LeaderLeaseTimeout = cfg.leaderLease()
-	rcfg.CommitTimeout = cfg.commitTimeout()
-	rcfg.SnapshotInterval = cfg.snapshotInterval()
-	rcfg.SnapshotThreshold = cfg.snapshotThreshold()
-	rcfg.TrailingLogs = cfg.trailingLogs()
-	rcfg.LogOutput = os.Stderr
-
-	if cfg.Bootstrap {
-		hasState, err := hraft.HasExistingState(logs, stable, snaps)
-		if err != nil {
-			return nil, fmt.Errorf("HasExistingState: %w", err)
-		}
-		if !hasState {
-			peers := cfg.PeerAddrs
-			if len(peers) == 0 {
-				peers = map[string]string{cfg.SelfID: cfg.BindAddr}
-			}
-			var configuration hraft.Configuration
-			for id, addr := range peers {
-				configuration.Servers = append(configuration.Servers, hraft.Server{
-					Suffrage: hraft.Voter,
-					ID:       hraft.ServerID(id),
-					Address:  hraft.ServerAddress(addr),
-				})
-			}
-			if err := hraft.BootstrapCluster(rcfg, logs, stable, snaps, trans, configuration); err != nil {
-				return nil, fmt.Errorf("BootstrapCluster: %w", err)
-			}
-		}
+	if err := d.startRaft(files); err != nil {
+		return nil, err
 	}
-
-	r, err := hraft.NewRaft(rcfg, d.fsm, logs, stable, snaps, trans)
-	if err != nil {
-		return nil, fmt.Errorf("NewRaft: %w", err)
-	}
-	d.raft = r
 
 	go d.forwardLeaderChanges()
 	go d.applyLoop()
@@ -335,6 +305,79 @@ func openInternal(ctx context.Context, cfg Config, pdb *pebbledb.DB, ownPebble b
 
 	_ = ctx
 	return d, nil
+}
+
+// raftFiles is what a voter keeps on disk for Raft itself.
+type raftFiles struct {
+	logs   *logStore
+	stable *stableStore
+	snaps  hraft.SnapshotStore
+}
+
+// startRaft runs Raft over the store the state machine has just come up from.
+func (d *DB) startRaft(files raftFiles) error {
+	rcfg := hraft.DefaultConfig()
+	rcfg.LocalID = hraft.ServerID(d.cfg.SelfID)
+	rcfg.HeartbeatTimeout = d.cfg.heartbeat()
+	rcfg.ElectionTimeout = d.cfg.election()
+	rcfg.LeaderLeaseTimeout = d.cfg.leaderLease()
+	rcfg.CommitTimeout = d.cfg.commitTimeout()
+	rcfg.SnapshotInterval = d.cfg.snapshotInterval()
+	rcfg.SnapshotThreshold = d.cfg.snapshotThreshold()
+	rcfg.TrailingLogs = d.cfg.trailingLogs()
+	// Raft still takes its position from the newest snapshot and hands out
+	// the log after it; the state machine skips what the store holds.
+	rcfg.NoSnapshotRestoreOnStart = d.start.Resumed != 0
+	rcfg.LogOutput = os.Stderr
+
+	var running atomic.Pointer[hraft.Raft]
+	files.logs.cut = func(from uint64) error {
+		handedOver := uint64(math.MaxUint64) // Raft runs before NewRaft returns: assume the worst
+		if r := running.Load(); r != nil {
+			handedOver = r.AppliedIndex()
+		}
+		return d.fsm.cutLog(from, handedOver)
+	}
+	if d.cfg.Bootstrap {
+		if err := d.bootstrap(rcfg, files); err != nil {
+			return err
+		}
+	}
+	r, err := hraft.NewRaft(rcfg, d.fsm, files.logs, files.stable, files.snaps, d.trans)
+	if err != nil {
+		return fmt.Errorf("NewRaft: %w", err)
+	}
+	d.raft = r
+	running.Store(r)
+	return nil
+}
+
+// bootstrap writes the first configuration of the group into a voter that has
+// no Raft state yet.
+func (d *DB) bootstrap(rcfg *hraft.Config, files raftFiles) error {
+	hasState, err := hraft.HasExistingState(files.logs, files.stable, files.snaps)
+	if err != nil {
+		return fmt.Errorf("HasExistingState: %w", err)
+	}
+	if hasState {
+		return nil
+	}
+	peers := d.cfg.PeerAddrs
+	if len(peers) == 0 {
+		peers = map[string]string{d.cfg.SelfID: d.cfg.BindAddr}
+	}
+	var configuration hraft.Configuration
+	for id, addr := range peers {
+		configuration.Servers = append(configuration.Servers, hraft.Server{
+			Suffrage: hraft.Voter,
+			ID:       hraft.ServerID(id),
+			Address:  hraft.ServerAddress(addr),
+		})
+	}
+	if err := hraft.BootstrapCluster(rcfg, files.logs, files.stable, files.snaps, d.trans, configuration); err != nil {
+		return fmt.Errorf("BootstrapCluster: %w", err)
+	}
+	return nil
 }
 
 // shutdownRaftOnly stops raft+transport without closing pebble. Used
@@ -457,11 +500,15 @@ func (d *DB) Close() error {
 	if closer, ok := d.trans.(interface{ Close() error }); ok {
 		_ = closer.Close()
 	}
-	if d.ownPebble && d.pebble != nil {
-		return d.pebble.Close()
+	if d.store != nil {
+		return d.store.Close()
 	}
 	return nil
 }
+
+// StartPoint tells how this voter's state machine came up: resumed from its
+// store, or built again from the newest snapshot and the log.
+func (d *DB) StartPoint() StartPoint { return d.start }
 
 // Raw exposes the underlying *pebble.DB. Test/migration use only.
 func (d *DB) Raw() *pebbledb.DB { return d.pebble }

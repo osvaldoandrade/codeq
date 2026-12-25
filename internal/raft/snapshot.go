@@ -120,25 +120,8 @@ func writeSnapshot(w io.Writer, snap *pebbledb.Snapshot) error {
 	return bw.Flush()
 }
 
-// readSnapshot drains r and applies every (k, v) pair to db. Before
-// streaming new keys in it wipes the existing codeq/ range so the
-// follower's state ends up exactly matching the leader at snapshot time.
-func readSnapshot(r io.Reader, db *pebbledb.DB, options ...*pebbledb.WriteOptions) error {
-	writeOptions := pebbledb.NoSync
-	if len(options) > 0 && options[0] != nil {
-		writeOptions = options[0]
-	}
-	br := bufio.NewReader(r)
-	if err := validateSnapshotHeader(br); err != nil {
-		return err
-	}
-	// Replace, not merge: restore the leader's entire state range.
-	if err := db.DeleteRange([]byte(snapshotStatePrefix), []byte(snapshotStateEnd), writeOptions); err != nil {
-		return fmt.Errorf("snapshot wipe: %w", err)
-	}
-	return restoreSnapshotEntries(br, db, writeOptions)
-}
-
+// validateSnapshotHeader checks that br is a snapshot this build can read,
+// and leaves it at the first entry.
 func validateSnapshotHeader(br *bufio.Reader) error {
 	header := make([]byte, len(snapshotMagic))
 	if _, err := io.ReadFull(br, header); err != nil {
@@ -157,6 +140,8 @@ func validateSnapshotHeader(br *bufio.Reader) error {
 	return nil
 }
 
+// restoreSnapshotEntries writes every (k, v) pair of the stream to db, in
+// batches. The caller has emptied the state before.
 func restoreSnapshotEntries(br *bufio.Reader, db *pebbledb.DB, options *pebbledb.WriteOptions) error {
 	batch := db.NewBatch()
 	defer func() { _ = batch.Close() }()

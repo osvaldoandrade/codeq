@@ -1,8 +1,12 @@
 package raft
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
 	"io"
+	"os"
+	"sync"
 
 	pebbledb "github.com/cockroachdb/pebble"
 	hraft "github.com/hashicorp/raft"
@@ -15,7 +19,8 @@ import (
 // CommitBatch in T6). FSM.Apply turns those bytes back into a Pebble
 // batch via SetRepr and commits it. Every replica in the cluster runs
 // the same Apply on the same input, so all Pebble stores converge to
-// the same state.
+// the same state. The batch also records which entry it applied, so a
+// restarted voter resumes from what its store holds (see appliedKey).
 //
 // Snapshot captures a consistent view of the codeq/ keyspace via
 // pebble.NewSnapshot and streams it through the SnapshotSink using the
@@ -29,48 +34,113 @@ type fsm struct {
 	pebble       *pebbledb.DB
 	writeOptions *pebbledb.WriteOptions
 	beforeApply  func(index uint64) // see Config.BeforeApply
+	logOut       io.Writer
+
+	// The snapshots and the log Raft runs on: what a start compares the
+	// record with, and what rebuild reads.
+	snapshots hraft.SnapshotStore
+	log       hraft.LogStore
+
+	// mu serializes what Raft calls from its state machine goroutine (Apply,
+	// Snapshot, Restore) with cutLog, which runs on its main one. It guards
+	// everything below.
+	mu sync.Mutex
+	// opener is the mark of this open of the store, and recording is whether
+	// applied entries carry the record. It is off when the mark is unknown,
+	// and whenever the state is not what the entries up to the last applied
+	// one make it: during a restore, and after an entry could not be applied.
+	opener    uint64
+	recording bool
+	// resume is the entry the store held when it was opened, until Raft has
+	// handed out the log up to it again; zero otherwise.
+	resume entryID
+	// reached is the last write Raft has handed over, or the entry of the
+	// newest snapshot before the first one.
+	reached uint64
 }
 
 func newFSM(pebble *pebbledb.DB) *fsm {
-	return &fsm{pebble: pebble, writeOptions: pebbledb.NoSync}
+	return &fsm{pebble: pebble, writeOptions: pebbledb.NoSync, logOut: os.Stderr}
+}
+
+// hasWrites reports whether a log entry carries a batch for the state.
+// Non-LogCommand entries (LogNoop, LogBarrier, LogConfiguration) and empty
+// payloads do not, and nothing about the record depends on them.
+func hasWrites(entry *hraft.Log) bool {
+	return entry != nil && entry.Type == hraft.LogCommand && len(entry.Data) > 0
 }
 
 // Apply turns a committed raft log entry into a Pebble batch commit.
 // Returns nil on success or an error explaining the failure. The caller
 // retrieves the return value via raft.ApplyFuture.Response().
 //
-// Non-LogCommand entries (LogNoop, LogBarrier, LogConfiguration) and
-// empty payloads are no-ops — raft expects FSM.Apply to be defensive
-// against these even though the runFSM dispatcher filters most of them.
+// Entries without writes are no-ops — raft expects FSM.Apply to be defensive
+// against these even though the runFSM dispatcher filters most of them. An
+// entry the state already holds is skipped: after a restart Raft hands out
+// the log again from the newest snapshot.
 func (f *fsm) Apply(log *hraft.Log) any {
-	if log == nil || log.Type != hraft.LogCommand || len(log.Data) == 0 {
+	if !hasWrites(log) {
 		return nil
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.holds(log) {
+		return nil
+	}
+	if err := f.apply(log); err != nil {
+		return err
+	}
+	return nil
+}
+
+// apply commits the writes of one entry, and the record that the state holds
+// it, in one batch. The caller holds f.mu.
+func (f *fsm) apply(log *hraft.Log) error {
 	if f.beforeApply != nil {
 		f.beforeApply(log.Index)
 	}
 	// Copy the slice before handing it to pebble — Batch.SetRepr takes
 	// ownership of its argument and raft's log buffers are reused on
 	// the next dispatch.
-	repr := make([]byte, len(log.Data))
+	repr := make([]byte, len(log.Data), len(log.Data)+appliedRecordRoom)
 	copy(repr, log.Data)
 
 	batch := f.pebble.NewBatch()
 	defer batch.Close()
-	if err := batch.SetRepr(repr); err != nil {
+	err := batch.SetRepr(repr)
+	if err == nil && f.recording {
+		record := appliedRecord{last: entryID{index: log.Index, term: log.Term}, opener: f.opener}
+		err = batch.Set(appliedKey, record.encode(), nil)
+	}
+	if err != nil {
+		// The state lacks this entry from here on. The record stays at the
+		// one before, so the next start applies it again.
+		f.recording = false
 		return fmt.Errorf("fsm apply: SetRepr: %w", err)
 	}
 	if err := batch.Commit(f.writeOptions); err != nil {
+		f.recording = false
 		return fmt.Errorf("fsm apply: commit: %w", err)
 	}
+	f.reached = log.Index
 	return nil
 }
+
+// errResuming refuses a snapshot while Raft hands out entries the state
+// already holds. Raft labels a snapshot with the last entry it has handed
+// over, and the state is ahead of it. Raft tries again later.
+var errResuming = errors.New("the state is ahead of the log entries handed over since the start")
 
 // Snapshot returns a point-in-time snapshot of the FSM state. The
 // pebble.Snapshot is created inside Snapshot() (synchronous with the
 // raft FSM lock) and held by the returned fsmSnapshot until Persist or
 // Release runs.
 func (f *fsm) Snapshot() (hraft.FSMSnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.resume.index != 0 {
+		return nil, errResuming
+	}
 	snap := f.pebble.NewSnapshot()
 	return &fsmSnapshot{snap: snap}, nil
 }
@@ -80,8 +150,47 @@ func (f *fsm) Snapshot() (hraft.FSMSnapshot, error) {
 // format produced by writeSnapshot.
 func (f *fsm) Restore(rc io.ReadCloser) error {
 	defer rc.Close()
-	if err := readSnapshot(rc, f.pebble, f.writeOptions); err != nil {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.restore(rc)
+}
+
+// restore replaces the state with a snapshot. A stream that is no snapshot
+// of this version is refused before anything changes. From the moment the
+// state is emptied until the snapshot is loaded there is no record, so a
+// start that finds a half-loaded state restores the snapshot again; the next
+// entry applied after it makes the new record. The caller holds f.mu.
+func (f *fsm) restore(r io.Reader) error {
+	br := bufio.NewReader(r)
+	if err := validateSnapshotHeader(br); err != nil {
 		return fmt.Errorf("fsm restore: %w", err)
+	}
+	if err := f.clear(); err != nil {
+		return fmt.Errorf("fsm restore: %w", err)
+	}
+	if err := restoreSnapshotEntries(br, f.pebble, f.writeOptions); err != nil {
+		return fmt.Errorf("fsm restore: %w", err)
+	}
+	f.recording = f.opener != 0
+	return nil
+}
+
+// clear empties the state and drops the record in one batch. The caller holds
+// f.mu.
+func (f *fsm) clear() error {
+	f.resume, f.recording = entryID{}, false
+	batch := f.pebble.NewBatch()
+	defer batch.Close()
+	err := errors.Join(
+		batch.Delete(appliedKey, nil),
+		// Replace, not merge: the state ends up exactly as in the snapshot.
+		batch.DeleteRange([]byte(snapshotStatePrefix), []byte(snapshotStateEnd), nil),
+	)
+	if err == nil {
+		err = batch.Commit(f.writeOptions)
+	}
+	if err != nil {
+		return fmt.Errorf("snapshot wipe: %w", err)
 	}
 	return nil
 }

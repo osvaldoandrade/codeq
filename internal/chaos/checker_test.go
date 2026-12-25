@@ -432,31 +432,31 @@ func TestCheck_StaleCounterIsANote(t *testing.T) {
 	}
 }
 
-func TestCheck_NotesAStoreThatWentBackInTime(t *testing.T) {
+func TestCheck_AStoreThatWentBackInTime(t *testing.T) {
 	r := validRun()
 	// n2 had returned the schedule after slot 9; 300 ms later it returns
 	// it after slot 1.
 	r.fired(9700, 1, "s-1")
 	rep := checkRun(r)
-	if !rep.OK() {
-		t.Fatalf("a backward read was reported as a violation: %v", rep.Violations)
-	}
-	if len(rep.Notes) != 1 || !rep.HasNote(NoteStoreWentBack) || !strings.Contains(rep.Notes[0].String(), "store-went-back: n2 returned") {
-		t.Fatalf("want one note about n2, got %v", rep.Notes)
+	wantViolation(t, rep, i8, "store-went-back")
+	if !strings.Contains(rep.Violations[0].Detail, "n2 returned") {
+		t.Fatalf("the violation does not name n2: %v", rep.Violations)
 	}
 	// A store can go back to before the schedule's first slot.
 	blank := validRun()
 	blank.fired(9700, 0, "")
 	blank.ops[len(blank.ops)-1].Schedule.LastRunAt = time.Time{}
-	if rep := checkRun(blank); len(rep.Notes) != 1 || !strings.Contains(rep.Notes[0].Detail, "no slot at all") {
-		t.Fatalf("want a note about a store with no slot, got %v", rep.Notes)
+	rep = checkRun(blank)
+	wantViolation(t, rep, i8, "store-went-back")
+	if !strings.Contains(rep.Violations[0].Detail, "no slot at all") {
+		t.Fatalf("want a store with no slot, got %v", rep.Violations)
 	}
 	// Another node that merely lags behind is not a store going backwards.
 	lagging := validRun()
 	lagging.fired(9700, 1, "s-1")
 	lagging.ops[len(lagging.ops)-1].Node = "n3"
-	if rep := checkRun(lagging); len(rep.Notes) != 0 || rep.HasNote(NoteStoreWentBack) {
-		t.Fatalf("a node that lags was reported: %v", rep.Notes)
+	if rep := checkRun(lagging); !rep.OK() || len(rep.Notes) != 0 {
+		t.Fatalf("a node that lags was reported: %v %v", rep.Violations, rep.Notes)
 	}
 }
 
