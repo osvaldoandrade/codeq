@@ -45,6 +45,13 @@ type Task struct {
 	// DeadLetter says which task this one was made of, when the server added
 	// it to a dead-letter topic. It is nil on every other task.
 	DeadLetter *DeadLetter
+	// ConcurrencyKey is what the task has in common with other tasks of the
+	// queue, of which only so many are in progress at once. It is empty when the
+	// producer named none.
+	ConcurrencyKey string
+	// ConcurrencyLimit is how many that are, when the producer said so and not
+	// the topic. 0 otherwise.
+	ConcurrencyLimit int
 }
 
 // DeadLetter is a task that failed in another queue of the tenant. It is still

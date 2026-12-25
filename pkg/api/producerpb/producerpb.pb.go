@@ -126,9 +126,17 @@ type CreateTask struct {
 	// at most 16 entries, keys of 1 to 64 characters from [A-Za-z0-9._:@+-] and
 	// values of at most 256 bytes. Keys that start with "codeq." are reserved for
 	// the server.
-	Metadata      map[string]string `protobuf:"bytes,16,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Metadata map[string]string `protobuf:"bytes,16,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// concurrency_key is what the task has in common with other tasks of the tenant
+	// and the command, of which only so many may be in progress at once (ADR 0021):
+	// 1 to 128 characters, by the rule for task_id. idempotency_key and
+	// deduplication_key count within it.
+	ConcurrencyKey string `protobuf:"bytes,17,opt,name=concurrency_key,json=concurrencyKey,proto3" json:"concurrency_key,omitempty"`
+	// concurrency_limit is how many that are, from 1 to 10000. 0 means what the
+	// topic says, or 1. It needs a concurrency_key.
+	ConcurrencyLimit int32 `protobuf:"varint,18,opt,name=concurrency_limit,json=concurrencyLimit,proto3" json:"concurrency_limit,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *CreateTask) Reset() {
@@ -273,9 +281,23 @@ func (x *CreateTask) GetMetadata() map[string]string {
 	return nil
 }
 
+func (x *CreateTask) GetConcurrencyKey() string {
+	if x != nil {
+		return x.ConcurrencyKey
+	}
+	return ""
+}
+
+func (x *CreateTask) GetConcurrencyLimit() int32 {
+	if x != nil {
+		return x.ConcurrencyLimit
+	}
+	return 0
+}
+
 // CreateTaskBatch is a producer pipelining N CreateTasks into a single
-// stream message. Server processes them with one fan-out goroutine
-// instead of one per CreateTask, and emits a single CreateAckBatch
+// stream message. Server creates them one after another, in their order, with
+// one goroutine instead of one per CreateTask, and emits a single CreateAckBatch
 // covering every seq. The Pebble commit coalescer (Phase 1.1) merges
 // the resulting writes into fewer commits; combined with the reduced
 // gRPC framing this is the Phase 6 / Q3 batch path for producers.
@@ -776,7 +798,7 @@ const file_producerpb_proto_rawDesc = "" +
 	"\x10producerpb.proto\x12\n" +
 	"producerpb\x1a\x1fgoogle/protobuf/timestamp.proto\"\x1d\n" +
 	"\x05Hello\x12\x14\n" +
-	"\x05token\x18\x01 \x01(\tR\x05token\"\x95\x05\n" +
+	"\x05token\x18\x01 \x01(\tR\x05token\"\xeb\x05\n" +
 	"\n" +
 	"CreateTask\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12\x18\n" +
@@ -797,7 +819,9 @@ const file_producerpb_proto_rawDesc = "" +
 	"\n" +
 	"expires_at\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12#\n" +
 	"\rmax_deferrals\x18\x0f \x01(\x05R\fmaxDeferrals\x12@\n" +
-	"\bmetadata\x18\x10 \x03(\v2$.producerpb.CreateTask.MetadataEntryR\bmetadata\x1a;\n" +
+	"\bmetadata\x18\x10 \x03(\v2$.producerpb.CreateTask.MetadataEntryR\bmetadata\x12'\n" +
+	"\x0fconcurrency_key\x18\x11 \x01(\tR\x0econcurrencyKey\x12+\n" +
+	"\x11concurrency_limit\x18\x12 \x01(\x05R\x10concurrencyLimit\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"?\n" +

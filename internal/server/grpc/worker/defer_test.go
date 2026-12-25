@@ -137,6 +137,13 @@ func TestTaskToProtoCarriesTheDeadLetter(t *testing.T) {
 	}
 }
 
+func TestTaskToProtoCarriesTheConcurrencyKey(t *testing.T) {
+	got := taskToProto(&domain.Task{ConcurrencyKey: "customer-7", ConcurrencyLimit: 2})
+	if got.ConcurrencyKey != "customer-7" || got.ConcurrencyLimit != 2 {
+		t.Fatalf("task on the wire: %+v", got)
+	}
+}
+
 // TestNackOptionsOnTheWire: a client that predates retryable sends none, and
 // that must not dead-letter its tasks.
 func TestNackOptionsOnTheWire(t *testing.T) {

@@ -1,15 +1,24 @@
 package server
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+	"github.com/osvaldoandrade/codeq/pkg/producerclient"
+	"github.com/osvaldoandrade/codeq/pkg/workerclient"
 )
 
 // Concurrency keys over HTTP, the streams and Raft (ADR 0021): a key at its limit
@@ -230,6 +239,116 @@ func TestBatchCreateKeepsTheOrder(t *testing.T) {
 	}
 }
 
+// withProducerStream gives a server a producer stream and returns its address.
+func withProducerStream(t *testing.T) (string, func(*config.Config)) {
+	t.Helper()
+	addr := freeAddr(t)
+	return addr, func(cfg *config.Config) { cfg.ProducerStreamAddr = addr }
+}
+
+// producerSession opens a session with the producer client.
+func producerSession(ctx context.Context, t *testing.T, addr string) *producerclient.Session {
+	t.Helper()
+	wait.Listening(t, addr)
+	client, err := producerclient.New(producerclient.Config{Addr: addr, Token: fwdToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	session, err := client.Connect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+// keyedHandler is a worker that knows what comes next for each key. It gives some
+// tasks back the first time, and then the same task has to come again.
+type keyedHandler struct {
+	mu        sync.Mutex
+	next      map[string]int // the number of the task that is not finished yet
+	completed int
+	problems  []string
+}
+
+func (h *keyedHandler) handle(_ context.Context, task workerclient.Task) workerclient.Result {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var number int
+	if err := json.Unmarshal(task.Payload, &number); err != nil || number != h.next[task.ConcurrencyKey] || task.ConcurrencyLimit != 3 {
+		h.problems = append(h.problems, fmt.Sprintf("got task %d of %q with limit %d, want task %d (%v)", number, task.ConcurrencyKey, task.ConcurrencyLimit, h.next[task.ConcurrencyKey], err))
+	}
+	switch first := task.Attempts == 1 && task.Deferrals == 0; {
+	case first && number%4 == 0:
+		return workerclient.Nack(0, "once more")
+	case first && number%4 == 1:
+		return workerclient.Defer(0, "not now")
+	case first && number%4 == 2:
+		return workerclient.Abandon()
+	}
+	h.next[task.ConcurrencyKey]++
+	h.completed++
+	return workerclient.Completed(nil)
+}
+
+// Over both streams with the Go clients: the tasks of a batch are created in its
+// order, and an ordered queue delivers them so, however many tasks the worker takes
+// at once.
+func TestOrderedQueueOverTheStreams(t *testing.T) {
+	for name, shards := range storeSizes {
+		t.Run(name, func(t *testing.T) {
+			addr, stream := withProducerStream(t)
+			s := startWakeupServerAt(t, t.TempDir(), shards, stream)
+			s.limitQueue(t, limitedQueue, map[string]any{keyOrdered: true})
+			ctx, cancel := context.WithTimeout(context.Background(), 2*wakeupTimeout)
+			defer cancel()
+
+			const keys, each = 6, 10
+			session := producerSession(ctx, t, addr)
+			var batch []producerclient.CreateRequest
+			for i := range keys * each {
+				req := producerclient.CreateRequest{
+					Command: limitedQueue, Payload: []byte(strconv.Itoa(i / keys)),
+					ConcurrencyKey: fmt.Sprintf("key-%d", i%keys), ConcurrencyLimit: 3, // the order counts for more
+				}
+				if i >= keys {
+					batch = append(batch, req)
+				} else if _, err := session.Produce(ctx, req); err != nil {
+					t.Fatal(err)
+				}
+			}
+			results, err := session.ProduceBatch(ctx, batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, result := range results {
+				if result.Err != nil {
+					t.Fatalf("item %d: %v", i, result.Err)
+				}
+			}
+
+			worker, err := workerclient.New(workerclient.Config{
+				Addr: s.streamAddr, Token: fwdToken, Commands: []string{limitedQueue}, Concurrency: 4, BatchSize: 3, LeaseSeconds: 60,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = worker.Close() }()
+			h := &keyedHandler{next: map[string]int{}}
+			go func() { _ = worker.Run(ctx, h.handle) }()
+			wait.Until(t, wakeupTimeout, "the worker to complete every task", func() bool {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				if len(h.problems) > 0 {
+					t.Fatalf("out of order: %s", strings.Join(h.problems, "; "))
+				}
+				return h.completed == keys*each
+			})
+		})
+	}
+}
+
 // A restart loses neither the tasks that wait for their key nor the key that a
 // delayed task holds.
 func TestKeysHoldAfterARestart(t *testing.T) {
@@ -258,7 +377,8 @@ func TestKeysHoldAfterARestart(t *testing.T) {
 func TestKeysWaitForTheClusterVersion(t *testing.T) {
 	dir := t.TempDir()
 	previous := int(clusterversion.ConcurrencyKeys.Since()) - 1
-	s := startWakeupServerAt(t, dir, 1, func(cfg *config.Config) { cfg.Raft.MaxClusterVersion = &previous })
+	addr, stream := withProducerStream(t)
+	s := startWakeupServerAt(t, dir, 1, stream, func(cfg *config.Config) { cfg.Raft.MaxClusterVersion = &previous })
 	requireUnavailable := func(what string, r apiResult) {
 		t.Helper()
 		message, _ := r.body["message"].(string)
@@ -275,6 +395,12 @@ func TestKeysWaitForTheClusterVersion(t *testing.T) {
 	results, _ := batch.body["results"].([]any)
 	if batch.status != http.StatusOK || len(results) != 2 || results[0].(map[string]any)["error"] != "feature_unavailable" || results[1].(map[string]any)["task"] == nil {
 		t.Fatalf("batch at version %d: status %d, %s", previous, batch.status, batch.raw)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait.DefaultTimeout)
+	defer cancel()
+	_, err := producerSession(ctx, t, addr).Produce(ctx, producerclient.CreateRequest{Command: limitedQueue, ConcurrencyKey: "a"})
+	if refused := (*domain.Error)(nil); !errors.As(err, &refused) || refused.Code != "feature_unavailable" {
+		t.Fatalf("a create on the stream at version %d: %v", previous, err)
 	}
 	if got := s.takeAll(t, limitedQueue); len(got) != 1 {
 		t.Fatalf("took %v, want the one task without a key", got)

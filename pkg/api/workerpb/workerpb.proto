@@ -54,6 +54,13 @@ message Task {
   // dead_letter says which task this one was made of, when the server added it
   // to a dead-letter topic. A task that somebody created has none.
   DeadLetter dead_letter = 20;
+  // concurrency_key is what the task has in common with other tasks of the queue,
+  // of which only so many are in progress at once. It is empty when the producer
+  // named none.
+  string concurrency_key = 21;
+  // concurrency_limit is how many that are, when the producer said so and not the
+  // topic. 0 otherwise.
+  int32 concurrency_limit = 22;
 }
 
 // DeadLetter is a task that failed in another queue of the tenant. It is still

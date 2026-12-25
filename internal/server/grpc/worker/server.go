@@ -783,6 +783,9 @@ func taskToProto(t *domain.Task) *workerpb.Task {
 		Metadata:    t.Metadata,
 		TraceParent: t.TraceParent,
 		TraceState:  t.TraceState,
+
+		ConcurrencyKey:   t.ConcurrencyKey,
+		ConcurrencyLimit: safeint.Int32(t.ConcurrencyLimit),
 	}
 	if !t.CreatedAt.IsZero() {
 		pt.CreatedAt = timestamppb.New(t.CreatedAt)
