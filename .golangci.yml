@@ -5,6 +5,7 @@ run:
   tests: true
   build-tags:
     - bench
+    - chaos
 
 linters:
   default: none

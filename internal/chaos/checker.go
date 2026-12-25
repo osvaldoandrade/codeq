@@ -1,0 +1,261 @@
+package chaos
+
+import (
+	"fmt"
+	"sort"
+	"time"
+)
+
+// Options tunes the checker to the run it judges.
+type Options struct {
+	// LeaseSlack is how much sooner than "claim sent + lease" a lease may
+	// end. The server keeps lease deadlines in whole seconds, so a lease of
+	// n seconds can end up to one second early.
+	LeaseSlack time.Duration
+	// ClockSlack is the tolerance when two clock readings taken by
+	// different processes on the same machine are compared.
+	ClockSlack time.Duration
+	// Recovery bounds the time from a fault that leaves a majority running
+	// and connected to the next acknowledged create (I6).
+	Recovery time.Duration
+	// ScheduleCommand is the command the run's schedule enqueues. Empty
+	// means the run has no schedule and I5 is not checked.
+	ScheduleCommand string
+}
+
+// DefaultOptions are the tolerances the scenarios use.
+func DefaultOptions() Options {
+	return Options{
+		LeaseSlack: 1250 * time.Millisecond,
+		ClockSlack: 100 * time.Millisecond,
+		Recovery:   15 * time.Second,
+	}
+}
+
+// Violation is one broken invariant.
+type Violation struct {
+	// Invariant is I1 to I7, as docs/resilience.md numbers them.
+	Invariant string `json:"invariant"`
+	// Rule names the check that failed; it is stable across runs.
+	Rule string `json:"rule"`
+	// Task is the task the violation is about, when it is about one, and
+	// Related the other tasks it involves.
+	Task    string   `json:"task,omitempty"`
+	Related []string `json:"related,omitempty"`
+	Detail  string   `json:"detail"`
+}
+
+// Tasks returns every task the violation involves.
+func (v Violation) Tasks() []string {
+	if v.Task == "" {
+		return nil
+	}
+	return append([]string{v.Task}, v.Related...)
+}
+
+// String renders the violation on one line.
+func (v Violation) String() string {
+	if v.Task == "" {
+		return fmt.Sprintf("%s %s: %s", v.Invariant, v.Rule, v.Detail)
+	}
+	return fmt.Sprintf("%s %s: task %s: %s", v.Invariant, v.Rule, v.Task, v.Detail)
+}
+
+// Note is something worth a look that breaks no invariant.
+type Note struct {
+	// Kind names what was seen; it is stable across runs.
+	Kind   string `json:"kind"`
+	Detail string `json:"detail"`
+}
+
+// The kinds of note.
+const (
+	// NoteStaleCounter: a queue counter counts tasks that are all finished.
+	NoteStaleCounter = "stale-counter"
+	// NoteStoreWentBack: a node returned an older state after a newer one.
+	NoteStoreWentBack = "store-went-back"
+	// NoteClientErrorForReplication: a write that failed in replication
+	// was answered with a 4xx.
+	NoteClientErrorForReplication = "client-error-for-replication-failure"
+	// NoteRedeliveredAfterResult: a task was claimed again after the
+	// server had acknowledged a result for it.
+	NoteRedeliveredAfterResult = "redelivered-after-result"
+)
+
+// String renders the note on one line.
+func (n Note) String() string { return n.Kind + ": " + n.Detail }
+
+// Report is the verdict on one run.
+type Report struct {
+	Violations []Violation `json:"violations"`
+	Notes      []Note      `json:"notes,omitempty"`
+}
+
+// OK reports whether the run broke no invariant.
+func (r Report) OK() bool { return len(r.Violations) == 0 }
+
+// HasNote reports whether the report carries a note of the given kind.
+func (r Report) HasNote(kind string) bool {
+	for _, n := range r.Notes {
+		if n.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// Check judges a run: ops is everything the clients and the nemesis did,
+// final is what every node holds after the faults healed and the queues
+// drained. It reads nothing else, so the same inputs give the same report.
+func Check(ops []Op, final FinalState, opt Options) Report {
+	c := newChecker(ops, final, opt)
+	c.checkAcknowledged() // I1
+	c.checkLeases()       // I2
+	c.checkIdempotency()  // I3
+	c.checkDedup()        // I4
+	c.checkSchedule()     // I5
+	c.checkProgress()     // I6
+	c.checkConvergence()  // I7
+	c.noteObservations()
+	return Report{Violations: c.out, Notes: c.notes}
+}
+
+// checker holds a run indexed by task and by delivery.
+type checker struct {
+	opt   Options
+	final FinalState
+	ops   []Op
+
+	// acked maps a task to the first acknowledged create that returned it.
+	acked map[string]*Op
+	// deliveries maps a task to its acknowledged claims, oldest first.
+	deliveries map[string][]*Op
+	// claim maps a delivery to its claim.
+	claim map[string]*Op
+	// followups maps a delivery to the results, nacks and abandons sent
+	// for it.
+	followups map[string][]*Op
+	// results maps a task to every result submitted for it.
+	results map[string][]*Op
+	// views maps a task to every view of it: create and claim answers,
+	// then one per node of the final state.
+	views map[string][]Task
+
+	out   []Violation
+	notes []Note
+}
+
+func newChecker(ops []Op, final FinalState, opt Options) *checker {
+	c := &checker{
+		opt: opt, final: final, ops: ops,
+		acked:      map[string]*Op{},
+		deliveries: map[string][]*Op{},
+		claim:      map[string]*Op{},
+		followups:  map[string][]*Op{},
+		results:    map[string][]*Op{},
+		views:      map[string][]Task{},
+	}
+	for i := range ops {
+		c.index(&ops[i])
+	}
+	for _, ds := range c.deliveries {
+		sort.SliceStable(ds, func(i, j int) bool { return ds[i].Start.Before(ds[j].Start) })
+	}
+	for _, n := range final.Nodes {
+		for id, t := range n.Tasks {
+			c.views[id] = append(c.views[id], t)
+		}
+	}
+	return c
+}
+
+func (c *checker) index(op *Op) {
+	switch op.Kind {
+	case KindCreate:
+		c.indexCreate(op)
+	case KindClaim:
+		c.indexClaim(op)
+	case KindResult:
+		c.results[op.TaskID] = append(c.results[op.TaskID], op)
+		c.followups[op.Delivery] = append(c.followups[op.Delivery], op)
+	case KindNack, KindAbandon:
+		c.followups[op.Delivery] = append(c.followups[op.Delivery], op)
+	case KindSchedule, KindFault:
+	}
+}
+
+func (c *checker) indexCreate(op *Op) {
+	if op.Outcome != Ack || op.Task == nil {
+		return
+	}
+	c.views[op.Task.ID] = append(c.views[op.Task.ID], *op.Task)
+	if c.acked[op.Task.ID] == nil {
+		c.acked[op.Task.ID] = op
+	}
+}
+
+func (c *checker) indexClaim(op *Op) {
+	if op.Outcome != Ack || op.Task == nil {
+		return
+	}
+	c.views[op.Task.ID] = append(c.views[op.Task.ID], *op.Task)
+	c.deliveries[op.Task.ID] = append(c.deliveries[op.Task.ID], op)
+	c.claim[op.Delivery] = op
+}
+
+func (c *checker) fail(invariant, rule, task, format string, args ...any) {
+	c.out = append(c.out, Violation{Invariant: invariant, Rule: rule, Task: task, Detail: fmt.Sprintf(format, args...)})
+}
+
+func (c *checker) note(kind, format string, args ...any) {
+	c.notes = append(c.notes, Note{Kind: kind, Detail: fmt.Sprintf(format, args...)})
+}
+
+// taskIDs returns every task the run knows, sorted, so reports are stable.
+func (c *checker) taskIDs() []string {
+	ids := make([]string, 0, len(c.views))
+	for id := range c.views {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// leaseFloor is the earliest moment the lease of a delivery can end by
+// itself: the claim was sent at Start, and the server granted LeaseSeconds
+// from some later instant, rounded down to a whole second.
+func (c *checker) leaseFloor(claim *Op) time.Time {
+	return claim.Start.Add(time.Duration(claim.LeaseSeconds)*time.Second - c.opt.LeaseSlack)
+}
+
+// releasedBefore reports whether the worker of a delivery may have given the
+// task back or finished it before t: it sent a result, nack or abandon for
+// the delivery before t and the server did not reject it.
+func (c *checker) releasedBefore(delivery string, t time.Time) bool {
+	for _, op := range c.followups[delivery] {
+		if op.Outcome != Rejected && op.Start.Before(t) {
+			return true
+		}
+	}
+	return false
+}
+
+// heldThrough reports whether a delivery certainly held its lease for the
+// whole of [from, to]: its claim was acknowledged before from, its lease
+// cannot have expired by to, and its worker gave nothing back before to.
+func (c *checker) heldThrough(claim *Op, from, to time.Time) bool {
+	return !claim.End.After(from) && !to.After(c.leaseFloor(claim)) && !c.releasedBefore(claim.Delivery, to)
+}
+
+// inLease reports whether an operation of a delivery ended while the lease
+// of that delivery cannot have expired yet.
+func (c *checker) inLease(op *Op) bool {
+	claim := c.claim[op.Delivery]
+	return claim != nil && !op.End.After(c.leaseFloor(claim))
+}
+
+func terminal(status string) bool {
+	return status == StatusCompleted || status == StatusFailed
+}
+
+func stamp(t time.Time) string { return t.UTC().Format("15:04:05.000") }

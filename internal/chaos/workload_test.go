@@ -1,0 +1,376 @@
+//go:build chaos && unix
+
+package chaos
+
+import (
+	"fmt"
+	"hash/fnv"
+	"math/rand/v2"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	producers = 2
+	// slotsPerWorker is how many tasks one worker identity handles at once.
+	slotsPerWorker = 2
+	// createPatience bounds how long a create that names its task is sent
+	// again while its outcome stays unknown: long enough to outlast an
+	// election, so that a retry is the first request a new leader sees.
+	createPatience = 3 * time.Second
+	// dedupKeys is small on purpose: creates must collide on a key.
+	dedupKeys = 4
+	// probeTimeout bounds one create of a probe.
+	probeTimeout = 2 * time.Second
+	// deadlineShare is the percentage of deliveries a worker finishes right
+	// as their lease runs out.
+	deadlineShare = 6
+)
+
+// stream returns a random source that depends only on the seed and on who
+// asks for it, so one actor's choices do not shift with another's timing.
+func stream(seed uint64, who string) *rand.Rand {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(who))
+	return rand.New(rand.NewPCG(seed, h.Sum64()))
+}
+
+// between returns a duration in [low, high).
+func between(rng *rand.Rand, low, high time.Duration) time.Duration {
+	return low + time.Duration(rng.Int64N(int64(high-low)))
+}
+
+// picker chooses the node a client talks to. A client stays with a node
+// while it answers and moves on when it does not, as a client behind a list
+// of endpoints would; now and then it moves anyway, so that every node,
+// leader or not, keeps receiving requests.
+type picker struct {
+	rng   *rand.Rand
+	nodes []string
+	at    int
+}
+
+func newPicker(rng *rand.Rand, nodes []string) *picker {
+	return &picker{rng: rng, nodes: nodes, at: rng.IntN(len(nodes))}
+}
+
+func (p *picker) node() string {
+	if p.rng.IntN(20) == 0 {
+		p.move()
+	}
+	return p.nodes[p.at]
+}
+
+func (p *picker) move() { p.at = (p.at + 1 + p.rng.IntN(len(p.nodes)-1)) % len(p.nodes) }
+
+// workload is the clients of a run: producers, workers and a reader of the
+// schedule.
+type workload struct {
+	api   *api
+	seed  uint64
+	nodes []string
+
+	stopProducing chan struct{}
+	stopWorking   chan struct{}
+	// calm makes the workers finish every task they claim, for the drain.
+	calm atomic.Bool
+
+	producing sync.WaitGroup
+	working   sync.WaitGroup
+	// late counts results that workers send after they let a lease expire.
+	late sync.WaitGroup
+	// probing counts the creates of probes that are still in flight.
+	probing sync.WaitGroup
+
+	// Every goroutine has its own client, so each keeps its own few
+	// connections; probes holds one per node.
+	clientsMu sync.Mutex
+	clients   []*api
+	probes    map[string]*api
+}
+
+func startWorkload(a *api, seed uint64, nodes []string) *workload {
+	w := &workload{
+		api: a, seed: seed, nodes: nodes,
+		stopProducing: make(chan struct{}), stopWorking: make(chan struct{}), probes: map[string]*api{},
+	}
+	for _, node := range nodes {
+		w.probes[node] = w.client()
+	}
+	for p := range producers {
+		w.producing.Add(1)
+		go w.produce(p, w.client())
+	}
+	w.producing.Add(1)
+	go w.watchSchedule(w.client())
+	for id := range workerCount {
+		for slot := range slotsPerWorker {
+			w.working.Add(1)
+			go w.work(id, slot, w.client())
+		}
+	}
+	return w
+}
+
+// client returns a client for one goroutine of the workload.
+func (w *workload) client() *api {
+	c := w.api.session()
+	w.clientsMu.Lock()
+	w.clients = append(w.clients, c)
+	w.clientsMu.Unlock()
+	return c
+}
+
+// StopProducing ends the producers and the schedule reader and waits for
+// their last requests.
+func (w *workload) StopProducing() {
+	close(w.stopProducing)
+	w.producing.Wait()
+}
+
+// StopWorking ends the workers and waits for their last requests, the late
+// results and the probes included. After it the history is complete.
+func (w *workload) StopWorking() {
+	close(w.stopWorking)
+	w.working.Wait()
+	w.late.Wait()
+	w.probing.Wait()
+	for _, c := range w.clients {
+		c.close()
+	}
+}
+
+func stopped(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+// pause waits for d and reports false if stop closed first.
+func pause(stop <-chan struct{}, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-stop:
+		return false
+	}
+}
+
+// produce creates tasks until told to stop. Half of the creates name their
+// task, some carry an idempotency key, some come in pairs that share a
+// deduplication key, and the rest are plain. A create that names its task
+// or carries an idempotency key is sent again while its outcome is unknown,
+// and one in four is sent once more after it was acknowledged, as a client
+// behind a retrying proxy would: the server must answer every copy with the
+// one task of the create.
+func (w *workload) produce(p int, api *api) {
+	defer w.producing.Done()
+	client := fmt.Sprintf("producer-%d", p+1)
+	rng := stream(w.seed, client)
+	pick := newPicker(rng, w.nodes)
+	for n := 0; !stopped(w.stopProducing); n++ {
+		logical := fmt.Sprintf("p%d-%06d", p+1, n)
+		poison := rng.IntN(33) == 0
+		switch roll := rng.IntN(100); {
+		case roll < 50:
+			w.createRetrying(api, client, pick, rng, createSpec{Logical: logical, Command: commandMain, TaskID: "t-" + logical, Poison: poison})
+		case roll < 65:
+			w.createRetrying(api, client, pick, rng, createSpec{Logical: logical, Command: commandMain, IdemKey: "i-" + logical, Poison: poison})
+		case roll < 80:
+			key := fmt.Sprintf("k%d", rng.IntN(dedupKeys))
+			createOnce(api, client, pick, createSpec{Logical: logical, Command: commandDedup, DedupKey: key})
+			createOnce(api, client, pick, createSpec{Logical: logical + "b", Command: commandDedup, DedupKey: key})
+		default:
+			createOnce(api, client, pick, createSpec{Logical: logical, Command: commandMain, Poison: poison})
+		}
+		if !pause(w.stopProducing, between(rng, 30*time.Millisecond, 90*time.Millisecond)) {
+			return
+		}
+	}
+}
+
+func createOnce(api *api, client string, pick *picker, spec createSpec) {
+	if op := api.Create(client, pick.node(), spec); op.Outcome == Unknown {
+		pick.move()
+	}
+}
+
+// createRetrying sends a create that names its task until the server
+// answers it or the client loses patience, and now and then once more after
+// the answer, to another node. The copies are the point: the server must
+// answer each of them with the one task of the create.
+func (w *workload) createRetrying(api *api, client string, pick *picker, rng *rand.Rand, spec createSpec) {
+	if !w.createUntilAnswered(api, client, pick, rng, spec) || rng.IntN(4) != 0 {
+		return
+	}
+	if !pause(w.stopProducing, between(rng, 0, 300*time.Millisecond)) {
+		return
+	}
+	pick.move()
+	w.createUntilAnswered(api, client, pick, rng, spec)
+}
+
+// createUntilAnswered reports whether the create was acknowledged.
+func (w *workload) createUntilAnswered(api *api, client string, pick *picker, rng *rand.Rand, spec createSpec) bool {
+	for started := time.Now(); time.Since(started) < createPatience; {
+		switch api.Create(client, pick.node(), spec).Outcome {
+		case Ack:
+			return true
+		case Rejected:
+			return false
+		case Unknown:
+		}
+		pick.move()
+		if !pause(w.stopProducing, between(rng, 20*time.Millisecond, 100*time.Millisecond)) {
+			return false
+		}
+	}
+	return false
+}
+
+// watchSchedule reads the schedule a few times per second, from every node
+// in turn, to learn which task it recorded for which slot.
+func (w *workload) watchSchedule(api *api) {
+	defer w.producing.Done()
+	rng := stream(w.seed, "schedule")
+	for i := 0; !stopped(w.stopProducing); i++ {
+		api.ReadSchedule(w.nodes[i%len(w.nodes)])
+		if !pause(w.stopProducing, between(rng, 150*time.Millisecond, 350*time.Millisecond)) {
+			return
+		}
+	}
+}
+
+// work claims tasks until told to stop and does to each what a worker might:
+// finish it, fail it, nack it, give it back, or stop answering.
+func (w *workload) work(id, slot int, api *api) {
+	defer w.working.Done()
+	client := fmt.Sprintf("%s.%d", workerName(id), slot+1)
+	rng := stream(w.seed, client)
+	pick := newPicker(rng, w.nodes)
+	me := &worker{w: w, api: api, client: client, id: id, rng: rng, pick: pick}
+	commands := append([]string(nil), workloadCommands...)
+	for !stopped(w.stopWorking) {
+		// The server serves the commands of a claim in order; shuffling
+		// keeps a busy command from starving the others.
+		rng.Shuffle(len(commands), func(i, j int) { commands[i], commands[j] = commands[j], commands[i] })
+		op, got := api.Claim(client, pick.node(), id, commands)
+		if op.Outcome == Unknown {
+			pick.move()
+			pause(w.stopWorking, between(rng, 40*time.Millisecond, 120*time.Millisecond))
+			continue
+		}
+		if got != nil {
+			me.handle(got)
+		}
+	}
+}
+
+// worker is one goroutine that claims tasks under a worker identity.
+type worker struct {
+	w      *workload
+	api    *api
+	client string
+	id     int
+	rng    *rand.Rand
+	pick   *picker
+}
+
+func (k *worker) handle(c *claimed) {
+	switch {
+	case c.poison:
+		k.api.Nack(k.client, k.pick.node(), k.id, c, 0)
+	case k.w.calm.Load():
+		k.finish(c, StatusCompleted)
+	default:
+		k.misbehave(c)
+	}
+}
+
+func (k *worker) misbehave(c *claimed) {
+	switch roll := k.rng.IntN(100); {
+	case roll < deadlineShare:
+		// Work until the lease is about to end, or has just ended, and
+		// submit then: the result meets the requeue of the expired lease.
+		time.Sleep(time.Until(c.sent.Add((leaseSeconds-1)*time.Second + between(k.rng, 0, 1600*time.Millisecond))))
+		k.finish(c, StatusCompleted)
+	case roll < 70:
+		// Most work is quick; some takes a good part of the lease.
+		work := between(k.rng, 0, 150*time.Millisecond)
+		if k.rng.IntN(10) == 0 {
+			work = between(k.rng, 300*time.Millisecond, 900*time.Millisecond)
+		}
+		time.Sleep(work)
+		k.finish(c, StatusCompleted)
+	case roll < 74:
+		k.finish(c, StatusFailed)
+	case roll < 84:
+		k.api.Nack(k.client, k.pick.node(), k.id, c, k.rng.IntN(2))
+	case roll < 92:
+		k.api.Abandon(k.client, k.pick.node(), k.id, c)
+	case roll < 96:
+		// Stop answering: the lease expires and the task is redelivered.
+	default:
+		// Stop answering, then come back after the lease is gone and
+		// submit anyway. The server must refuse unless nobody else holds
+		// the task yet.
+		node, token := k.pick.node(), k.api.NewToken(k.client)
+		after := leaseSeconds*time.Second + between(k.rng, 300*time.Millisecond, 2500*time.Millisecond)
+		k.w.late.Add(1)
+		go func() {
+			defer k.w.late.Done()
+			time.Sleep(after)
+			k.api.Result(k.client, node, k.id, c, StatusCompleted, token)
+		}()
+	}
+}
+
+// finish submits a result and sends it again, with the same marker, while
+// the outcome stays unknown.
+func (k *worker) finish(c *claimed, status string) {
+	token := k.api.NewToken(k.client)
+	for range 3 {
+		if k.api.Result(k.client, k.pick.node(), k.id, c, status, token).Outcome != Unknown {
+			return
+		}
+		k.pick.move()
+		time.Sleep(between(k.rng, 50*time.Millisecond, 150*time.Millisecond))
+	}
+}
+
+// Probe asks every node at once, again and again, to create a task, until
+// one create is acknowledged or the bound passes. It reports how long the
+// first acknowledgement took. Asking all nodes at once keeps a node that
+// does not answer from hiding that another one already does.
+func (w *workload) Probe(name string, bound time.Duration) (time.Duration, bool) {
+	started := time.Now()
+	acked := make(chan struct{}, len(w.nodes))
+	done := make(chan struct{})
+	for _, node := range w.nodes {
+		w.probing.Add(1)
+		go func() {
+			defer w.probing.Done()
+			for n := 0; !stopped(done) && time.Since(started) < bound; n++ {
+				spec := createSpec{Logical: fmt.Sprintf("%s-%s-%d", name, node, n), Command: commandMain, Timeout: probeTimeout}
+				if w.probes[node].Create("probe", node, spec).Outcome == Ack {
+					acked <- struct{}{}
+					return
+				}
+				pause(done, 100*time.Millisecond)
+			}
+		}()
+	}
+	defer close(done)
+	select {
+	case <-acked:
+		return time.Since(started), true
+	case <-time.After(bound + probeTimeout):
+		return time.Since(started), false
+	}
+}

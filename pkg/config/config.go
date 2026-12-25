@@ -123,7 +123,16 @@ type RaftConfig struct {
 	// tooling and smart clients can route writes directly at the
 	// leader's HTTP listener. Optional; status reports an empty URL
 	// when a peer's HTTP addr isn't configured.
-	PeerHTTPAddrs       map[string]string `yaml:"peerHTTPAddrs"`
+	PeerHTTPAddrs map[string]string `yaml:"peerHTTPAddrs"`
+	// PeerDialAddrs maps every other peer ID to the address this node dials
+	// to reach that peer's Raft listener, in place of the peer's address
+	// in Peers. It changes only where this node connects: Peers stays the
+	// replicated configuration and the address each voter advertises.
+	// Empty (the default) dials the Peers addresses. When set it must name
+	// every peer except SelfID. It exists so a fault-injection harness can
+	// put a proxy on each link between two voters (docs/resilience.md).
+	// Env RAFT_PEER_DIAL_ADDRS, "id=host:port,...".
+	PeerDialAddrs       map[string]string `yaml:"peerDialAddrs"`
 	HeartbeatMS         int               `yaml:"heartbeatMS"`
 	ElectionMS          int               `yaml:"electionMS"`
 	LeaderLeaseMS       int               `yaml:"leaderLeaseMS"`
@@ -331,6 +340,9 @@ func applyRaftEnv(c *Config) {
 			c.Raft.PeerHTTPAddrs = http
 		}
 	}
+	if dial := parseIDAddrPairs(os.Getenv("RAFT_PEER_DIAL_ADDRS")); len(dial) > 0 {
+		c.Raft.PeerDialAddrs = dial
+	}
 	if v := os.Getenv("RAFT_HEARTBEAT_MS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			c.Raft.HeartbeatMS = n
@@ -365,6 +377,21 @@ func applyRaftEnv(c *Config) {
 	if v := os.Getenv("RAFT_SCHEDULE_CATALOG_PROTOCOL"); v != "" {
 		c.Raft.ScheduleCatalogProtocol = strings.TrimSpace(v)
 	}
+}
+
+// parseIDAddrPairs reads "id=addr,id=addr,...", the shape RAFT_PEERS uses.
+// Malformed pairs are dropped, as they are there.
+func parseIDAddrPairs(v string) map[string]string {
+	out := make(map[string]string)
+	for _, pair := range strings.Split(v, ",") {
+		id, addr, ok := strings.Cut(strings.TrimSpace(pair), "=")
+		id, addr = strings.TrimSpace(id), strings.TrimSpace(addr)
+		if !ok || id == "" || addr == "" {
+			continue
+		}
+		out[id] = addr
+	}
+	return out
 }
 
 // applyTracingEnv reads the tracing overrides; the CODEQ-specific variable wins over the generic OTEL_ one.
@@ -679,6 +706,7 @@ func (c *Config) Validate() error {
 		if len(c.Raft.Peers) > 1 {
 			errs = append(errs, validateRaftPeerAddrs(c.Raft.Peers)...)
 		}
+		errs = append(errs, validateRaftPeerDialAddrs(c.Raft)...)
 		if protocol := strings.TrimSpace(c.Raft.TopicCatalogProtocol); protocol != "" && protocol != "v1" {
 			errs = append(errs, fmt.Sprintf("raft.topicCatalogProtocol %q is unsupported (expected v1 or empty)", protocol))
 		}
@@ -719,6 +747,45 @@ func validateRaftPeerAddrs(peers map[string]string) []string {
 			continue
 		}
 		seen[key] = id
+	}
+	return errs
+}
+
+// validateRaftPeerDialAddrs requires raft.peerDialAddrs, when set, to give a
+// dialable address for every peer except this node and for nothing else. A
+// partial map would leave some links on the peers addresses, which is not
+// what a caller that reroutes its links expects.
+func validateRaftPeerDialAddrs(r RaftConfig) []string {
+	if len(r.PeerDialAddrs) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(r.Peers)+len(r.PeerDialAddrs))
+	for id := range r.Peers {
+		ids = append(ids, id)
+	}
+	for id := range r.PeerDialAddrs {
+		if _, peer := r.Peers[id]; !peer {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	var errs []string
+	for _, id := range ids {
+		addr, set := r.PeerDialAddrs[id]
+		_, peer := r.Peers[id]
+		switch {
+		case id == r.SelfID && set:
+			errs = append(errs, fmt.Sprintf("raft.peerDialAddrs[%s] names this node; it lists the other peers only", id))
+		case id == r.SelfID:
+		case !peer:
+			errs = append(errs, fmt.Sprintf("raft.peerDialAddrs[%s] is not a peer in raft.peers", id))
+		case !set:
+			errs = append(errs, fmt.Sprintf("raft.peerDialAddrs has no address for peer %s; when set it names every other peer", id))
+		default:
+			if _, problem := raftPeerAddrKey(strings.TrimSpace(addr)); problem != "" {
+				errs = append(errs, fmt.Sprintf("raft.peerDialAddrs[%s] %q %s", id, addr, problem))
+			}
+		}
 	}
 	return errs
 }

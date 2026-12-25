@@ -172,6 +172,7 @@ goimports -w ./...
 | `make test` | The PR gate: race detector, shuffled order, coverage profile. |
 | `make test-integration` | Only the end-to-end packages (real HTTP, gRPC, Pebble and Raft). |
 | `make bench` | Benchmarks, including the scenarios behind the `bench` build tag. |
+| `make test-chaos` | Fault injection on three-node clusters of real server processes; see [docs/resilience.md](docs/resilience.md). |
 | `make fuzz` | Every fuzz target for a short, fixed time. |
 | `make cover` | `make test` plus the floors in `.testcoverage.yml`. |
 
@@ -187,6 +188,9 @@ End-to-end tests open a Pebble store under `t.TempDir()`; no external process is
   (environment, global registries, fixed ports) starts with `t.Parallel()`.
 - **Performance scenarios carry `//go:build bench`**, so a plain
   `go test ./...` never runs them. Run one with `go test -tags=bench ...`.
+- **Fault-injection scenarios carry `//go:build chaos`** for the same
+  reason. A change to how the server replicates, leases or retries is run
+  against them with `make test-chaos`.
 - **Files under the paths listed in `.testcoverage.yml` have a coverage
   floor per file.** A new file there needs its tests in the same PR.
 

@@ -158,6 +158,12 @@ func parsePebbleConfig(cfg *config.Config) (pebbleConfig, error) {
 // simulate a full volume without filling the host disk.
 var storageStat diskguard.StatFunc
 
+// raftBeforeApply runs before a node applies a replicated write to its
+// store; nil in production. Tests hold one node's state machine back with it,
+// to have a leader that has not applied its log. It is read when the node
+// opens.
+var raftBeforeApply func(selfID string, index uint64)
+
 // openStorageGuard builds the data-volume guard when admission is enabled
 // (the config loader enables it by default). A failed startup check is
 // logged, never fatal: an unknown volume must not keep the node down.
@@ -422,6 +428,9 @@ func openRaftShard(ctx context.Context, cfg *config.Config, pc pebbleConfig, mux
 	if cfg.Raft.ApplyTimeoutSeconds > 0 {
 		raftCfg.ApplyTimeout = time.Duration(cfg.Raft.ApplyTimeoutSeconds) * time.Second
 	}
+	if hook := raftBeforeApply; hook != nil {
+		raftCfg.BeforeApply = func(index uint64) { hook(cfg.Raft.SelfID, index) }
+	}
 	rdb, err := raftpkg.OpenWithPebble(ctx, raftCfg, shardDB.Raw())
 	if err != nil {
 		return nil, fmt.Errorf("raft open shard %d: %w", idx, err)
@@ -461,6 +470,7 @@ func applyMuxShard(cfg *config.Config, mux *raftpkg.MuxAcceptor, idx int, raftCf
 	raftCfg.StreamLayer = sl
 	raftCfg.BindAddr = mux.Addr().String()
 	raftCfg.PeerAddrs = cfg.Raft.Peers
+	raftCfg.PeerDialAddrs = cfg.Raft.PeerDialAddrs
 	return nil
 }
 
@@ -473,8 +483,15 @@ func applyOffsetShard(cfg *config.Config, idx int, raftCfg *raftpkg.Config) erro
 	if err != nil {
 		return fmt.Errorf("raft peers shard %d: %w", idx, err)
 	}
+	// A shard's listener is its peer's base port plus the shard index, so
+	// the address this node dials for it moves by the same offset.
+	dial, err := peersForShard(cfg.Raft.PeerDialAddrs, idx)
+	if err != nil {
+		return fmt.Errorf("raft peer dial addrs shard %d: %w", idx, err)
+	}
 	raftCfg.BindAddr = addr
 	raftCfg.PeerAddrs = peers
+	raftCfg.PeerDialAddrs = dial
 	return nil
 }
 

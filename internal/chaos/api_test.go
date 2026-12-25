@@ -1,0 +1,503 @@
+//go:build chaos && unix
+
+package chaos
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"time"
+)
+
+// What the workload sends.
+const (
+	commandMain  = "chaos-main"
+	commandDedup = "chaos-dedup"
+	commandTick  = "chaos-tick"
+	scheduleName = "chaos-tick"
+
+	leaseSeconds     = 3
+	claimWaitSeconds = 1
+	// requestTimeout bounds one request. A client that waits longer than
+	// this gives up and records an unknown outcome, as a real one would.
+	requestTimeout = 4 * time.Second
+	// maxAttempts keeps a task alive through any number of nacks and
+	// expired leases a run can produce; poisonAttempts lets a task that is
+	// always nacked reach the dead-letter queue quickly.
+	maxAttempts    = 100
+	poisonAttempts = 3
+)
+
+var workloadCommands = []string{commandMain, commandDedup, commandTick}
+
+// counters are the numbers every client of a run draws from.
+type counters struct {
+	deliveries atomic.Int64
+	tokens     atomic.Int64
+}
+
+// api is the HTTP client of one goroutine of the harness. Every call that
+// the invariants are about is appended to the history; reads the harness
+// makes for itself are not. Clients of one run share the history and the
+// counters and each keep their own connections.
+type api struct {
+	cluster *Cluster
+	history *History
+	env     *environment
+	count   *counters
+	http    *http.Client
+}
+
+func newAPI(c *Cluster, h *History, env *environment) *api {
+	return &api{cluster: c, history: h, env: env, count: &counters{}, http: env.client()}
+}
+
+// session returns a client for another goroutine of the same run.
+func (a *api) session() *api {
+	s := *a
+	s.http = a.env.client()
+	return &s
+}
+
+// close gives the client's idle connections back.
+func (a *api) close() { a.http.CloseIdleConnections() }
+
+// wireTask is a task as the server encodes it.
+type wireTask struct {
+	ID                string    `json:"id"`
+	Command           string    `json:"command"`
+	Payload           string    `json:"payload"`
+	Status            string    `json:"status"`
+	WorkerID          string    `json:"workerId"`
+	LeaseUntil        string    `json:"leaseUntil"`
+	Attempts          int       `json:"attempts"`
+	MaxAttempts       int       `json:"maxAttempts"`
+	DeduplicationKey  string    `json:"deduplicationKey"`
+	LastKnownLocation string    `json:"lastKnownLocation"`
+	Error             string    `json:"error"`
+	CreatedAt         time.Time `json:"createdAt"`
+	UpdatedAt         time.Time `json:"updatedAt"`
+}
+
+// payload is what every create of the workload carries: the key of the
+// create, and whether workers must refuse the task until it is dead-lettered.
+type payload struct {
+	K      string `json:"k,omitempty"`
+	Poison bool   `json:"poison,omitempty"`
+}
+
+func (w wireTask) payload() payload {
+	var p payload
+	_ = json.Unmarshal([]byte(w.Payload), &p)
+	return p
+}
+
+func (w wireTask) view() Task {
+	return Task{
+		ID: w.ID, Command: w.Command, Logical: w.payload().K, Status: w.Status,
+		WorkerID: w.WorkerID, LeaseUntil: w.LeaseUntil, Attempts: w.Attempts, MaxAttempts: w.MaxAttempts,
+		DedupKey: w.DeduplicationKey, Location: w.LastKnownLocation, Error: w.Error,
+		CreatedAt: w.CreatedAt.UTC(), UpdatedAt: w.UpdatedAt.UTC(),
+	}
+}
+
+// answer is what came back from one request.
+type answer struct {
+	status int
+	body   []byte
+	err    error
+}
+
+// outcome classifies an answer. 403, 404 and 409 are refusals the server
+// computes from its state before it writes. Every other answer that is not a
+// 2xx leaves the outcome open: a 5xx, a timeout, a broken connection, and
+// also a 400, which the server gives for a write it could not replicate.
+func (a answer) outcome() Outcome {
+	switch {
+	case a.err != nil:
+		return Unknown
+	case a.status >= 200 && a.status < 300:
+		return Ack
+	case a.status == http.StatusForbidden || a.status == http.StatusNotFound || a.status == http.StatusConflict:
+		return Rejected
+	default:
+		return Unknown
+	}
+}
+
+var addressPattern = regexp.MustCompile(`(https?://)?(127\.0\.0\.1|localhost|\[::1\]):\d+`)
+
+// reason is a short, stable description of a failed request: the server's
+// error text, or the kind of transport failure, without addresses.
+func (a answer) reason() string {
+	if a.err != nil {
+		return transportReason(a.err)
+	}
+	if a.status >= 200 && a.status < 300 {
+		return ""
+	}
+	var body struct {
+		Error string `json:"error"`
+	}
+	text := strings.TrimSpace(string(a.body))
+	if json.Unmarshal(a.body, &body) == nil && body.Error != "" {
+		text = body.Error
+	}
+	if len(text) > 160 {
+		text = text[:160]
+	}
+	return addressPattern.ReplaceAllString(text, "<peer>")
+}
+
+func transportReason(err error) string {
+	var netErr net.Error
+	switch {
+	case outOfPorts(err):
+		return "environment: out of ephemeral ports"
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()):
+		return "timeout"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection refused"
+	case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE):
+		return "connection lost"
+	default:
+		return addressPattern.ReplaceAllString(err.Error(), "<peer>")
+	}
+}
+
+// begin waits for the run's rate limit and stamps the operation's start, so
+// that the wait is not counted as time the request spent on the wire.
+func (a *api) begin(op Op) Op {
+	a.env.throttle()
+	op.Start = time.Now()
+	return op
+}
+
+// fetch performs one read the harness makes for itself.
+func (a *api) fetch(node, path string) answer {
+	a.env.throttle()
+	return a.send(node, http.MethodGet, path, producerToken, nil, requestTimeout)
+}
+
+// send performs one request against a node. The answer's body is always
+// read to its end and closed, so the connection can carry the next request.
+func (a *api) send(node, method, path, token string, body any, timeout time.Duration) answer {
+	var reader io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return answer{err: err}
+		}
+		reader = bytes.NewReader(encoded)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, a.cluster.nodes[node].url()+path, reader)
+	if err != nil {
+		return answer{err: err}
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := a.http.Do(req)
+	if err != nil {
+		return answer{err: err}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return answer{err: err}
+	}
+	return answer{status: resp.StatusCode, body: raw}
+}
+
+// record completes op with the answer and appends it to the history.
+func (a *api) record(op Op, ans answer) Op {
+	op.End = time.Now()
+	op.Outcome, op.Status, op.Error = ans.outcome(), ans.status, ans.reason()
+	op.Seq = a.history.Append(op)
+	return op
+}
+
+// createSpec describes one create of the workload.
+type createSpec struct {
+	Logical  string
+	Command  string
+	TaskID   string
+	IdemKey  string
+	DedupKey string
+	Poison   bool
+	// Timeout bounds the request; zero means requestTimeout.
+	Timeout time.Duration
+}
+
+// Create sends one POST /tasks and records it.
+func (a *api) Create(client, node string, spec createSpec) Op {
+	attempts := maxAttempts
+	if spec.Poison {
+		attempts = poisonAttempts
+	}
+	body := map[string]any{
+		"command":     spec.Command,
+		"payload":     payload{K: spec.Logical, Poison: spec.Poison},
+		"maxAttempts": attempts,
+	}
+	for field, value := range map[string]string{"taskId": spec.TaskID, "idempotencyKey": spec.IdemKey, "deduplicationKey": spec.DedupKey} {
+		if value != "" {
+			body[field] = value
+		}
+	}
+	op := a.begin(Op{
+		Kind: KindCreate, Client: client, Node: node,
+		Logical: spec.Logical, Command: spec.Command, TaskID: spec.TaskID, IdemKey: spec.IdemKey, DedupKey: spec.DedupKey,
+	})
+	timeout := spec.Timeout
+	if timeout == 0 {
+		timeout = requestTimeout
+	}
+	ans := a.send(node, http.MethodPost, "/v1/codeq/tasks", producerToken, body, timeout)
+	op.Task = decodeTask(&ans)
+	return a.record(op, ans)
+}
+
+// decodeTask returns the task of a 2xx answer. An acknowledgement whose
+// body is not a task is not one the client can use, so it becomes unknown.
+func decodeTask(ans *answer) *Task {
+	if ans.outcome() != Ack || ans.status == http.StatusNoContent {
+		return nil
+	}
+	var w wireTask
+	if err := json.Unmarshal(ans.body, &w); err != nil || w.ID == "" {
+		ans.err = fmt.Errorf("status %d with a body that is not a task: %.80q", ans.status, ans.body)
+		return nil
+	}
+	t := w.view()
+	return &t
+}
+
+// claimed is a task a worker holds, with what the worker needs to act on it.
+type claimed struct {
+	delivery string
+	task     Task
+	poison   bool
+	// sent is when the claim was sent: the lease cannot be older.
+	sent time.Time
+}
+
+// Claim sends one long-poll claim and records it. The second value is nil
+// when the claim returned no task.
+func (a *api) Claim(client, node string, worker int, commands []string) (Op, *claimed) {
+	body := map[string]any{"commands": commands, "leaseSeconds": leaseSeconds, "waitSeconds": claimWaitSeconds}
+	op := a.begin(Op{Kind: KindClaim, Client: client, Node: node, Worker: workerName(worker), LeaseSeconds: leaseSeconds})
+	ans := a.send(node, http.MethodPost, "/v1/codeq/tasks/claim", workerToken(worker), body, requestTimeout+claimWaitSeconds*time.Second)
+	op.Task = decodeTask(&ans)
+	if op.Task == nil {
+		return a.record(op, ans), nil
+	}
+	var w wireTask
+	_ = json.Unmarshal(ans.body, &w)
+	op.Delivery = "d" + strconv.FormatInt(a.count.deliveries.Add(1), 10)
+	return a.record(op, ans), &claimed{delivery: op.Delivery, task: *op.Task, poison: w.payload().Poison, sent: op.Start}
+}
+
+// NewToken returns a marker for one result submission.
+func (a *api) NewToken(client string) string {
+	return client + "-r" + strconv.FormatInt(a.count.tokens.Add(1), 10)
+}
+
+// Result submits a result for a delivery and records it.
+func (a *api) Result(client, node string, worker int, c *claimed, status, token string) Op {
+	body := map[string]any{"status": status}
+	if status == StatusCompleted {
+		body["result"] = map[string]any{"token": token}
+	} else {
+		body["error"] = "chaos: " + token
+	}
+	op := a.followup(KindResult, client, node, worker, c)
+	op.ResultStatus, op.Token = status, token
+	return a.record(op, a.send(node, http.MethodPost, taskPath(c.task.ID, "result"), workerToken(worker), body, requestTimeout))
+}
+
+// Nack reports a failed attempt for a delivery and records it.
+func (a *api) Nack(client, node string, worker int, c *claimed, delaySeconds int) Op {
+	body := map[string]any{"delaySeconds": delaySeconds, "reason": "chaos"}
+	op := a.followup(KindNack, client, node, worker, c)
+	return a.record(op, a.send(node, http.MethodPost, taskPath(c.task.ID, "nack"), workerToken(worker), body, requestTimeout))
+}
+
+// Abandon gives a delivery back and records it.
+func (a *api) Abandon(client, node string, worker int, c *claimed) Op {
+	op := a.followup(KindAbandon, client, node, worker, c)
+	return a.record(op, a.send(node, http.MethodPost, taskPath(c.task.ID, "abandon"), workerToken(worker), nil, requestTimeout))
+}
+
+func (a *api) followup(kind Kind, client, node string, worker int, c *claimed) Op {
+	return a.begin(Op{Kind: kind, Client: client, Node: node, Worker: workerName(worker), Delivery: c.delivery, TaskID: c.task.ID})
+}
+
+func taskPath(id, action string) string {
+	return "/v1/codeq/tasks/" + url.PathEscape(id) + "/" + action
+}
+
+// wireSchedule is the part of a schedule the harness reads.
+type wireSchedule struct {
+	NextRunAt  time.Time  `json:"nextRunAt"`
+	LastRunAt  *time.Time `json:"lastRunAt"`
+	LastTaskID string     `json:"lastTaskId"`
+}
+
+// ReadSchedule reads the schedule from one node's own store and records
+// what it holds.
+func (a *api) ReadSchedule(node string) Op {
+	op := a.begin(Op{Kind: KindSchedule, Client: "schedule", Node: node})
+	ans := a.send(node, http.MethodGet, "/v1/codeq/admin/schedules/"+scheduleName, producerToken, nil, 2*time.Second)
+	var w wireSchedule
+	if ans.outcome() == Ack && json.Unmarshal(ans.body, &w) == nil {
+		op.Schedule = &ScheduleView{NextRunAt: w.NextRunAt.UTC(), LastTaskID: w.LastTaskID}
+		if w.LastRunAt != nil {
+			op.Schedule.LastRunAt = w.LastRunAt.UTC()
+		}
+	}
+	return a.record(op, ans)
+}
+
+// CreateSchedule creates the schedule of the run, one task of commandTick
+// every second, on whichever node accepts the write.
+func (a *api) CreateSchedule(timeout time.Duration) error {
+	spec := map[string]any{"cron": "@every 1s", "command": commandTick, "payload": map[string]any{"tick": true}, "maxAttempts": maxAttempts}
+	return a.untilAccepted(timeout, "create the schedule", http.MethodPut, spec)
+}
+
+// RemoveSchedule deletes the schedule, so that the queues can drain.
+func (a *api) RemoveSchedule(timeout time.Duration) error {
+	return a.untilAccepted(timeout, "delete the schedule", http.MethodDelete, nil)
+}
+
+// untilAccepted sends a write on the schedule to each node in turn until
+// one answers 2xx.
+func (a *api) untilAccepted(timeout time.Duration, what, method string, body any) error {
+	deadline := time.Now().Add(timeout)
+	for n := 0; ; n++ {
+		node := a.cluster.ids[n%len(a.cluster.ids)]
+		a.env.throttle()
+		ans := a.send(node, method, "/v1/codeq/admin/schedules/"+scheduleName, producerToken, body, requestTimeout)
+		if ans.outcome() == Ack {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("could not %s within %s: status %d: %s", what, timeout, ans.status, ans.reason())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// GetTask reads a task from one node's own store. The bool is false when
+// the node answered that it has no such task.
+func (a *api) GetTask(node, id string) (Task, bool, error) {
+	ans := a.fetch(node, "/v1/codeq/tasks/"+url.PathEscape(id))
+	switch {
+	case ans.err != nil:
+		return Task{}, false, ans.err
+	case ans.status == http.StatusNotFound:
+		return Task{}, false, nil
+	case ans.status != http.StatusOK:
+		return Task{}, false, fmt.Errorf("GET task %s on %s: status %d: %s", id, node, ans.status, ans.reason())
+	}
+	var w wireTask
+	if err := json.Unmarshal(ans.body, &w); err != nil {
+		return Task{}, false, err
+	}
+	return w.view(), true, nil
+}
+
+// GetTaskAndResult reads a task and its stored result from one node's own
+// store. A finished task costs one request: the result route returns both.
+// Either pointer is nil when the node has no such task or no result for it.
+func (a *api) GetTaskAndResult(node, id string) (*Task, *Result, error) {
+	ans := a.fetch(node, taskPath(id, "result"))
+	switch {
+	case ans.err != nil:
+		return nil, nil, ans.err
+	case ans.status == http.StatusNotFound:
+		t, found, err := a.GetTask(node, id)
+		if err != nil || !found {
+			return nil, nil, err
+		}
+		return &t, nil, nil
+	case ans.status != http.StatusOK:
+		return nil, nil, fmt.Errorf("GET result %s on %s: status %d: %s", id, node, ans.status, ans.reason())
+	}
+	var w struct {
+		Task   wireTask `json:"task"`
+		Result struct {
+			Status string `json:"status"`
+			Error  string `json:"error"`
+			Result struct {
+				Token string `json:"token"`
+			} `json:"result"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(ans.body, &w); err != nil {
+		return nil, nil, err
+	}
+	t := w.Task.view()
+	return &t, &Result{Status: w.Result.Status, Token: w.Result.Result.Token, Error: w.Result.Error}, nil
+}
+
+// QueueStats reads the counters of one command from one node's own store.
+func (a *api) QueueStats(node, command string) (QueueStats, error) {
+	ans := a.fetch(node, "/v1/codeq/admin/queues/"+command)
+	if ans.err != nil {
+		return QueueStats{}, ans.err
+	}
+	if ans.status != http.StatusOK {
+		return QueueStats{}, fmt.Errorf("GET queue %s on %s: status %d: %s", command, node, ans.status, ans.reason())
+	}
+	var q QueueStats
+	return q, json.Unmarshal(ans.body, &q)
+}
+
+// ListTasks reads every task one node lists for a command in a queue state.
+func (a *api) ListTasks(node, command, state string) ([]Task, error) {
+	var out []Task
+	cursor := ""
+	for {
+		path := "/v1/codeq/admin/queues/" + command + "/tasks?limit=500&state=" + state
+		if cursor != "" {
+			path += "&cursor=" + url.QueryEscape(cursor)
+		}
+		ans := a.fetch(node, path)
+		if ans.err != nil {
+			return nil, ans.err
+		}
+		if ans.status != http.StatusOK {
+			return nil, fmt.Errorf("list %s %s on %s: status %d: %s", command, state, node, ans.status, ans.reason())
+		}
+		var page struct {
+			Tasks      []wireTask `json:"tasks"`
+			NextCursor string     `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(ans.body, &page); err != nil {
+			return nil, err
+		}
+		for _, w := range page.Tasks {
+			out = append(out, w.view())
+		}
+		if page.NextCursor == "" {
+			return out, nil
+		}
+		cursor = page.NextCursor
+	}
+}

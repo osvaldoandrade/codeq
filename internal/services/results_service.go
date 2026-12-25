@@ -41,7 +41,12 @@ func NewResultsService(repo repository.ResultRepository, uploader providers.Uplo
 	return &resultsService{repo: repo, uploader: uploader, callback: callback, logger: logger, now: now, loc: loc}
 }
 
+// Submit stores the result of a task and finishes it. Whether it may is
+// decided from the task as stored, so the task is read behind the leader gate.
 func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.SubmitResultRequest) (*domain.ResultRecord, error) {
+	if err := s.repo.RequireCurrentLeader(ctx, taskID); err != nil {
+		return nil, err
+	}
 	task, err := s.repo.GetTask(ctx, taskID)
 	// A lease belongs to a worker inside a tenant (ADR 0018 rule 2). A task
 	// of another tenant answers as an unknown task does, before its trace
@@ -209,11 +214,11 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 	}
 
 	responses := make([]domain.BatchSubmitResponse, len(items))
-	taskIDs := make([]string, len(items))
 
-	// Collect all task IDs
-	for i, item := range items {
-		taskIDs[i] = item.TaskID
+	// Collect the IDs of the tasks this node may decide about
+	taskIDs, err := s.submittable(ctx, items, responses)
+	if err != nil {
+		return responses, err
 	}
 
 	// Batch fetch all tasks in a single pipelined operation (RTT: 1)
@@ -241,6 +246,9 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 	now := s.now().In(s.loc)
 
 	for i, item := range items {
+		if responses[i].Error != "" {
+			continue // refused by the leader gate
+		}
 		req := item.SubmitResultRequest
 
 		// A task of another tenant answers as an unknown task does.
@@ -358,4 +366,28 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 	}
 
 	return responses, nil
+}
+
+// submittable passes every item of a batch through the leader gate of its
+// task and returns the IDs that passed. A refused item gets the gate's error
+// as its response, so the items of a group led elsewhere do not hold back
+// those of the groups this node leads. When no item passed it returns the
+// first refusal.
+func (s *resultsService) submittable(ctx context.Context, items []domain.BatchSubmitItem, responses []domain.BatchSubmitResponse) ([]string, error) {
+	ids := make([]string, 0, len(items))
+	var refused error
+	for i, item := range items {
+		if err := s.repo.RequireCurrentLeader(ctx, item.TaskID); err != nil {
+			responses[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Error: err.Error()}
+			if refused == nil {
+				refused = err
+			}
+			continue
+		}
+		ids = append(ids, item.TaskID)
+	}
+	if len(ids) == 0 {
+		return nil, refused
+	}
+	return ids, nil
 }

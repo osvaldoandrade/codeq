@@ -15,14 +15,16 @@ import (
 const topicKeyPrefix = "codeq/admin/topics/"
 
 type database interface {
-	RequireWriteLeader() error
+	RequireCurrentLeader(context.Context) error
 	Get([]byte) ([]byte, error)
 	Set([]byte, []byte) error
 	Delete([]byte) error
 }
 
 // TopicStore serializes catalog read-modify-write operations on one node. In
-// raft mode the DB rejects followers and replicates the resulting Pebble batch.
+// raft mode the DB rejects followers and replicates the resulting Pebble batch,
+// and a new leader reads the catalog only once it holds what the previous
+// leaders committed.
 type TopicStore struct {
 	db       database
 	mu       sync.Mutex
@@ -224,11 +226,13 @@ func topicKey(topicID string) []byte {
 	return []byte(topicKeyPrefix + topicID)
 }
 
+// checkWrite is the leader gate in front of every read-modify-write of the
+// catalog.
 func (s *TopicStore) checkWrite(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return s.db.RequireWriteLeader()
+	return s.db.RequireCurrentLeader(ctx)
 }
 
 func validateDesired(topic queuetopic.Topic) error {

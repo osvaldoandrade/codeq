@@ -50,7 +50,14 @@ func (r *ResultRepository) GetTask(ctx context.Context, id string) (*domain.Task
 // pointer in one batch. Returns "not-found" if the task is missing — same
 // contract the redis path uses so the sharded wrapper (irrelevant here
 // since Pebble is single-instance) can detect orphan submits.
+//
+// It writes back the body it reads, so on Raft the read comes after the
+// leader gate: a body older than the log would undo what the previous leader
+// committed.
 func (r *ResultRepository) SaveResult(ctx context.Context, rec domain.ResultRecord, _ domain.Command, _ string) error {
+	if err := r.db.RequireCurrentLeader(ctx); err != nil {
+		return err
+	}
 	taskJSON, err := r.db.Get(KeyTask(rec.TaskID))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
@@ -122,8 +129,12 @@ func (r *ResultRepository) GetTaskAndResult(ctx context.Context, id string) (*do
 
 // UpdateTaskOnComplete atomically finalizes a task: status update, inprog
 // removal, lease deletion. All four writes land in one batch so the claim
-// path can't observe a half-completed state.
+// path can't observe a half-completed state. Like SaveResult it reads the
+// body it rewrites after the leader gate.
 func (r *ResultRepository) UpdateTaskOnComplete(ctx context.Context, id string, cmd domain.Command, tenantID string, status domain.TaskStatus, errorMsg string) error {
+	if err := r.db.RequireCurrentLeader(ctx); err != nil {
+		return err
+	}
 	taskJSON, err := r.db.Get(KeyTask(id))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
@@ -222,10 +233,14 @@ func (r *ResultRepository) GetTasksBatch(ctx context.Context, ids []string) (map
 }
 
 // BatchUpdateTasksOnComplete finalizes every update in a single batch.
-// Mirrors the redis TxPipeline semantics: all-or-nothing.
+// Mirrors the redis TxPipeline semantics: all-or-nothing. The bodies it
+// rewrites are read after the leader gate.
 func (r *ResultRepository) BatchUpdateTasksOnComplete(ctx context.Context, updates []domain.TaskCompleteUpdate) error {
 	if len(updates) == 0 {
 		return nil
+	}
+	if err := r.db.RequireCurrentLeader(ctx); err != nil {
+		return err
 	}
 	ids := make([]string, len(updates))
 	for i, u := range updates {

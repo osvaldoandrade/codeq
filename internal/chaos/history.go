@@ -1,0 +1,190 @@
+package chaos
+
+import (
+	"encoding/json"
+	"io"
+	"sync"
+	"time"
+)
+
+// Kind names what a client or the harness did.
+type Kind string
+
+// The operations a history records.
+const (
+	// KindCreate is a POST /tasks.
+	KindCreate Kind = "create"
+	// KindClaim is a POST /tasks/claim.
+	KindClaim Kind = "claim"
+	// KindResult is a POST /tasks/{id}/result.
+	KindResult Kind = "result"
+	// KindNack is a POST /tasks/{id}/nack.
+	KindNack Kind = "nack"
+	// KindAbandon is a POST /tasks/{id}/abandon.
+	KindAbandon Kind = "abandon"
+	// KindSchedule is a read of the schedule the run created.
+	KindSchedule Kind = "schedule"
+	// KindFault is a change the nemesis made to the cluster.
+	KindFault Kind = "fault"
+)
+
+// Outcome is what a client knows about an operation once it ended.
+type Outcome string
+
+// Only Ack is an acknowledgement. Unknown must never be read as "did not
+// happen": the server may have applied the operation, or may still apply it.
+const (
+	// Ack is a 2xx answer.
+	Ack Outcome = "ack"
+	// Rejected is an answer the server derives from its state without
+	// writing anything: not found, not the lease holder, not in progress.
+	Rejected Outcome = "rejected"
+	// Unknown is a 5xx, a timeout, a connection error or any other answer.
+	Unknown Outcome = "unknown"
+)
+
+// Task statuses, as the server spells them.
+const (
+	StatusPending    = "PENDING"
+	StatusInProgress = "IN_PROGRESS"
+	StatusCompleted  = "COMPLETED"
+	StatusFailed     = "FAILED"
+)
+
+// FaultFinalHeal is the fault the harness records once every fault is
+// undone and no further one follows.
+const FaultFinalHeal = "final-heal"
+
+// Task is a task as a server returned it.
+type Task struct {
+	ID      string `json:"id"`
+	Command string `json:"command"`
+	// Logical is the key of the create that made the task. The workload
+	// puts it in the payload, so every view of a task names its create.
+	Logical     string    `json:"logical,omitempty"`
+	Status      string    `json:"status"`
+	WorkerID    string    `json:"workerId,omitempty"`
+	LeaseUntil  string    `json:"leaseUntil,omitempty"`
+	Attempts    int       `json:"attempts,omitempty"`
+	MaxAttempts int       `json:"maxAttempts,omitempty"`
+	DedupKey    string    `json:"deduplicationKey,omitempty"`
+	Location    string    `json:"lastKnownLocation,omitempty"`
+	Error       string    `json:"error,omitempty"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+// same reports whether two views describe the same stored task.
+func (t Task) same(o Task) bool {
+	if !t.CreatedAt.Equal(o.CreatedAt) || !t.UpdatedAt.Equal(o.UpdatedAt) {
+		return false
+	}
+	t.CreatedAt, t.UpdatedAt = o.CreatedAt, o.UpdatedAt
+	return t == o
+}
+
+// Result is a stored result as a server returned it.
+type Result struct {
+	Status string `json:"status"`
+	// Token is the marker the submitting worker put in the result body.
+	Token string `json:"token,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+// ScheduleView is the firing state of the run's schedule at one read.
+type ScheduleView struct {
+	// LastRunAt is the slot fired last; zero before the first one.
+	LastRunAt  time.Time `json:"lastRunAt"`
+	LastTaskID string    `json:"lastTaskId,omitempty"`
+	NextRunAt  time.Time `json:"nextRunAt"`
+}
+
+// Op is one operation: who did what against which node, when, and what came
+// back. Fields that do not apply to the operation's kind stay empty.
+type Op struct {
+	Seq    int    `json:"seq"`
+	Kind   Kind   `json:"kind"`
+	Client string `json:"client,omitempty"`
+	Node   string `json:"node,omitempty"`
+	// Start is taken before the request is sent and End after its answer,
+	// or its failure, arrived.
+	Start   time.Time `json:"start"`
+	End     time.Time `json:"end"`
+	Outcome Outcome   `json:"outcome,omitempty"`
+	Status  int       `json:"status,omitempty"`
+	Error   string    `json:"error,omitempty"`
+
+	// Logical is the key of a create; retries of one create share it.
+	Logical string `json:"logical,omitempty"`
+	Command string `json:"command,omitempty"`
+	// TaskID is the ID a create chose, or the task a result, nack or
+	// abandon acts on.
+	TaskID   string `json:"taskId,omitempty"`
+	IdemKey  string `json:"idempotencyKey,omitempty"`
+	DedupKey string `json:"deduplicationKey,omitempty"`
+
+	// Worker is the identity the server knows the worker by.
+	Worker       string `json:"worker,omitempty"`
+	LeaseSeconds int    `json:"leaseSeconds,omitempty"`
+	// Delivery names one acknowledged claim. A result, nack or abandon
+	// carries the delivery it acts for.
+	Delivery string `json:"delivery,omitempty"`
+
+	// ResultStatus is COMPLETED or FAILED; Token is unique per submission.
+	ResultStatus string `json:"resultStatus,omitempty"`
+	Token        string `json:"token,omitempty"`
+
+	// Task is the task the server returned for a create or a claim.
+	Task *Task `json:"task,omitempty"`
+	// Schedule is what a schedule read returned.
+	Schedule *ScheduleView `json:"schedule,omitempty"`
+
+	// Fault names what the nemesis did and Target to what.
+	Fault  string `json:"fault,omitempty"`
+	Target string `json:"target,omitempty"`
+	// ExpectProgress marks a fault that leaves a majority of nodes running
+	// and connected: the cluster must accept a write again within the
+	// recovery bound.
+	ExpectProgress bool `json:"expectProgress,omitempty"`
+}
+
+// History is the append-only record of a run. It is safe for concurrent use.
+type History struct {
+	mu  sync.Mutex
+	ops []Op
+}
+
+// Append records op as the next operation and returns its sequence number.
+func (h *History) Append(op Op) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	op.Seq = len(h.ops) + 1
+	h.ops = append(h.ops, op)
+	return op.Seq
+}
+
+// Ops returns a copy of every operation recorded so far, in the order they
+// ended.
+func (h *History) Ops() []Op {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]Op(nil), h.ops...)
+}
+
+// Len reports how many operations are recorded.
+func (h *History) Len() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.ops)
+}
+
+// WriteJSONL writes ops to w, one JSON object per line.
+func WriteJSONL(w io.Writer, ops []Op) error {
+	enc := json.NewEncoder(w)
+	for i := range ops {
+		if err := enc.Encode(&ops[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}

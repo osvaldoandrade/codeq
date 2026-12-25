@@ -185,6 +185,8 @@ type readFailingRepo struct {
 	nacks           int
 }
 
+func (r *readFailingRepo) RequireCurrentLeader(context.Context, string) error { return nil }
+
 func (r *readFailingRepo) Get(context.Context, string) (*domain.Task, error) { return nil, r.getErr }
 
 func (r *readFailingRepo) Nack(context.Context, string, string, string, int, int, string) (int, bool, error) {

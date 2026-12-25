@@ -265,6 +265,10 @@ func (r *subscriptionRepo) Heartbeat(ctx context.Context, id, tenantID string, t
 	if ttlSeconds <= 0 {
 		ttlSeconds = 60
 	}
+	// The body read here names the index entries to replace.
+	if err := r.db.RequireCurrentLeader(ctx); err != nil {
+		return nil, err
+	}
 	sub, err := r.Get(ctx, id)
 	if err != nil {
 		return nil, err
@@ -379,6 +383,9 @@ func (r *subscriptionRepo) AllowNotify(ctx context.Context, id string, minInterv
 	if minIntervalSeconds <= 0 {
 		return true, nil
 	}
+	if err := r.db.RequireCurrentLeader(ctx); err != nil {
+		return false, err
+	}
 	key := keySubThrottle(id)
 	now := r.now().UnixNano()
 	minIntervalNanos := int64(minIntervalSeconds) * int64(time.Second)
@@ -430,6 +437,9 @@ func (r *subscriptionRepo) NextGroupIndex(ctx context.Context, cmd domain.Comman
 	mu.Lock()
 	defer mu.Unlock()
 
+	if err := r.db.RequireCurrentLeader(ctx); err != nil {
+		return 0, err
+	}
 	v, err := r.db.Get(key)
 	current := uint64(0)
 	if err == nil && len(v) >= 8 {
@@ -447,8 +457,17 @@ func (r *subscriptionRepo) NextGroupIndex(ctx context.Context, cmd domain.Comman
 }
 
 // CleanupExpired walks all command sub_event indexes and drops entries
-// whose score < before.Unix(). Bounded by `limit` total deletions.
+// whose score < before.Unix(). Bounded by `limit` total deletions. On Raft it
+// is the leader's work, once its store is current: a subscription renewed
+// under the previous leader may still look expired before. A follower removes
+// nothing and receives the leader's deletions.
 func (r *subscriptionRepo) CleanupExpired(ctx context.Context, limit int, before time.Time) (int, error) {
+	if err := r.db.RequireCurrentLeader(ctx); err != nil {
+		if isNotLeader(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
 	if limit <= 0 {
 		limit = 100
 	}

@@ -210,7 +210,7 @@ type memoryDB struct {
 
 func newMemoryDB() *memoryDB { return &memoryDB{data: make(map[string][]byte)} }
 
-func (db *memoryDB) RequireWriteLeader() error {
+func (db *memoryDB) RequireCurrentLeader(context.Context) error {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	return db.gateErr
