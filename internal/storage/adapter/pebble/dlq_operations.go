@@ -95,15 +95,15 @@ func (r *TaskRepository) release(taskID string) {
 	r.noteFootprintLocked()
 }
 
-// lockDelayed takes the delayed-move flag of (cmd, tenant), waiting while
-// the delayed sweep holds it, so the sweep cannot move a task out of that
-// bucket until the returned unlock runs.
-func (r *TaskRepository) lockDelayed(ctx context.Context, cmd domain.Command, tenantID string) (func(), error) {
-	flag := r.delayedMoveFlagFor(cmd, tenantID)
-	if err := r.waitUntil(ctx, func() bool { return flag.CompareAndSwap(0, 1) }); err != nil {
-		return nil, err
-	}
-	return func() { flag.Store(0) }, nil
+// lockDelayed takes the delayed tasks of (cmd, tenant), waiting while the
+// delayed sweep has them, so the sweep cannot move a task out of that bucket
+// until the returned unlock runs.
+func (r *TaskRepository) lockDelayed(ctx context.Context, cmd domain.Command, tenantID string) (unlock func(), err error) {
+	err = r.waitUntil(ctx, func() (ok bool) {
+		unlock, ok = r.takeDelayed(cmd, tenantID)
+		return ok
+	})
+	return unlock, err
 }
 
 // ---------- requeue one task ----------

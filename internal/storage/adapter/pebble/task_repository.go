@@ -56,15 +56,15 @@ type TaskRepository struct {
 	// path is never out of sync with the durable state after a restart.
 	queues map[string]*hintQueue
 
-	// delayedMoveFlag single-flights moveDueDelayedForTenant per (cmd,
-	// tenant) via CAS, NOT a mutex. Without it, two concurrent Claims
-	// can read the same delayed range, both write a new KeyPending for
-	// every id, both publish a hint — and the same task ends up
-	// double-claimed by two workers. With it, only the first goroutine
-	// to flip the flag actually sweeps; losers skip the move and fall
-	// through to the channel pop. The active sweeper publishes hints
-	// that the losers can consume, so throughput is preserved.
-	delayedMoveFlag sync.Map // key string (cmd \x00 tenant) → *atomic.Int32
+	// delayedMoves has the (cmd, tenant) whose delayed tasks somebody has
+	// taken (takeDelayed). It single-flights moveDueDelayedForTenant, and is
+	// NOT a mutex. Without it, two concurrent Claims can read the same delayed
+	// range, both write a new KeyPending for every id, both publish a hint —
+	// and the same task ends up double-claimed by two workers. With it, only
+	// the first goroutine actually sweeps; losers skip the move and fall
+	// through to the channel pop. The active sweeper publishes hints that the
+	// losers can consume, so throughput is preserved.
+	delayedMoves sync.Map // key string (cmd \x00 tenant) → struct{}
 
 	// leases is an alias for db.Leases — the Phase 6 / M2 in-memory
 	// replacement for KeyLease. Held here so the hot-path callers
@@ -224,26 +224,47 @@ const (
 )
 
 // reconcileTracker mirrors the Redis-side implementation: atomic CAS on a
-// per-(cmd,tenant) last-run timestamp.
+// per-(cmd,tenant) last-run timestamp. A timestamp older than the interval says
+// nothing any more, so forget drops it: the names of queues come from clients.
 type reconcileTracker struct {
 	interval time.Duration
-	last     sync.Map // key: cmd + "\x00" + tenantID → *int64
+	last     sync.Map     // key: cmd + "\x00" + tenantID → *int64
+	forgot   atomic.Int64 // when forget ran last
 }
 
+// forgetInterval is how often the claims make reconcileTracker forget.
+const forgetInterval = time.Minute
+
 func (rt *reconcileTracker) shouldRun(cmd domain.Command, tenantID string) bool {
+	return rt.shouldRunAt(time.Now().UnixNano(), cmd, tenantID)
+}
+
+func (rt *reconcileTracker) shouldRunAt(now int64, cmd domain.Command, tenantID string) bool {
 	if rt.interval <= 0 {
 		return true
 	}
 	key := string(cmd) + "\x00" + tenantID
-	now := time.Now().UnixNano()
 	threshold := now - int64(rt.interval)
 	raw, _ := rt.last.LoadOrStore(key, new(int64))
 	ptr := raw.(*int64)
 	last := atomic.LoadInt64(ptr)
-	if last > threshold {
+	if last > threshold || !atomic.CompareAndSwapInt64(ptr, last, now) {
 		return false
 	}
-	return atomic.CompareAndSwapInt64(ptr, last, now)
+	if forgot := rt.forgot.Load(); now-forgot >= int64(forgetInterval) && rt.forgot.CompareAndSwap(forgot, now) {
+		rt.forget(threshold)
+	}
+	return true
+}
+
+// forget drops the timestamps up to threshold.
+func (rt *reconcileTracker) forget(threshold int64) {
+	rt.last.Range(func(key, last any) bool {
+		if atomic.LoadInt64(last.(*int64)) <= threshold {
+			rt.last.Delete(key)
+		}
+		return true
+	})
 }
 
 // OpenTaskRepository wires an open Pebble DB into the TaskRepository contract
@@ -383,15 +404,14 @@ func inQueue(t *domain.Task, cmd domain.Command, tenantID string) bool {
 	return cmdSeg(t.Command) == cmdSeg(cmd) && tenantSeg(t.TenantID) == tenantSeg(tenantID)
 }
 
-// delayedMoveFlagFor returns the per-(cmd, tenantID) CAS flag used to
-// single-flight moveDueDelayedForTenant. Same normalization rules as
-// queueKey so concurrent callers converge on the same atomic.
-func (r *TaskRepository) delayedMoveFlagFor(cmd domain.Command, tenantID string) *atomic.Int32 {
+// takeDelayed takes the delayed tasks of (cmd, tenantID) until the caller
+// gives them back with free. It reports false while somebody else has them.
+// Same normalization rules as queueKey so concurrent callers converge on the
+// same entry.
+func (r *TaskRepository) takeDelayed(cmd domain.Command, tenantID string) (free func(), ok bool) {
 	k := cmdSeg(cmd) + "\x00" + tenantSeg(tenantID)
-	if v, ok := r.delayedMoveFlag.Load(k); ok {
-		return v.(*atomic.Int32)
+	if _, taken := r.delayedMoves.LoadOrStore(k, struct{}{}); taken {
+		return nil, false
 	}
-	f := new(atomic.Int32)
-	actual, _ := r.delayedMoveFlag.LoadOrStore(k, f)
-	return actual.(*atomic.Int32)
+	return func() { r.delayedMoves.Delete(k) }, true
 }

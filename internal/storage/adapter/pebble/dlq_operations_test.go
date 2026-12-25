@@ -430,25 +430,27 @@ func TestDeleteTaskWaitsForAClaimInFlight(t *testing.T) {
 	}
 }
 
-// The delayed sweep holds its bucket's flag; a delete of a delayed task in
-// that bucket waits for it.
+// The delayed sweep has the delayed tasks of its bucket; a delete of one of them
+// waits for it.
 func TestDeleteDelayedTaskWaitsForTheSweep(t *testing.T) {
 	repo, _ := newDLQRepo(t)
 	task := enqueueTask(t, repo, 0, time.Now().Add(time.Hour), dlqTenant)
-	flag := repo.delayedMoveFlagFor(dlqCmd, dlqTenant)
-	flag.Store(1)
+	free, ok := repo.takeDelayed(dlqCmd, dlqTenant)
+	if !ok {
+		t.Fatal("somebody has the delayed tasks")
+	}
 	short, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	if err := repo.DeleteTask(short, task.ID); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err %v, want the context deadline", err)
 	}
 	mustGet(t, repo, task.ID)
-	flag.Store(0)
+	free()
 	if err := repo.DeleteTask(context.Background(), task.ID); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	if flag.Load() != 0 {
-		t.Fatal("delete kept the delayed-move flag")
+	if _, ok := repo.takeDelayed(dlqCmd, dlqTenant); !ok {
+		t.Fatal("delete kept the delayed tasks")
 	}
 }
 
