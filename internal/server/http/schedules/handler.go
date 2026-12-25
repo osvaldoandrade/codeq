@@ -7,12 +7,14 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
+	"github.com/osvaldoandrade/codeq/internal/upcoming"
 	"github.com/osvaldoandrade/codeq/internal/webhookpolicy"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -55,6 +57,8 @@ func (h *Handler) Upsert(c *gin.Context) {
 		middleware.DenyReservedCreate(c, cmd, nil)
 		return
 	}
+	// The service trims the command, so its spaces are no reason to refuse it.
+	middleware.WarnUpcoming(c, upcoming.CommandInvalid(domain.Command(strings.TrimSpace(spec.Command))))
 	sc, created, err := h.service.Upsert(c.Request.Context(), middleware.GetTenantID(c), c.Param(nameParam), spec)
 	if err != nil {
 		writeError(c, err)

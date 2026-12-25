@@ -8,6 +8,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/internal/services"
+	"github.com/osvaldoandrade/codeq/internal/upcoming"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -36,7 +37,8 @@ type batchSubmitResult struct {
 
 func (h *batchSubmitResultController) Handle(c *gin.Context) {
 	var req batchSubmitReq
-	if err := c.ShouldBindJSON(&req); err != nil {
+	size, err := bindJSON(c, &req)
+	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
 		return
 	}
@@ -63,6 +65,8 @@ func (h *batchSubmitResultController) Handle(c *gin.Context) {
 			SubmitResultRequest: item.SubmitResultRequest,
 		}
 	}
+
+	middleware.WarnUpcoming(c, upcoming.BodyTooLarge(size))
 
 	// Use batch submit for optimized RTT reduction
 	responses, err := h.submitAuthorized(c, items)
