@@ -67,6 +67,9 @@ linters:
       threshold: 120
     misspell:
       locale: US
+      # The API spells the status of a withdrawn task CANCELLED (ADR 0019).
+      ignore-rules:
+        - cancelled
     revive:
       severity: warning
       rules:
