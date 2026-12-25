@@ -9,6 +9,7 @@ import (
 	"github.com/bytedance/sonic"
 
 	"github.com/osvaldoandrade/codeq/internal/backoff"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -460,17 +461,10 @@ func (r *Reaper) retireExpired(expired []*domain.Task, moved *int) error {
 }
 
 // requeueExpiredOne moves a single in-progress task back into delayed with
-// backoff (or DLQ if it has exhausted its attempts). Mirrors taskRepo.Nack
-// but skips ownership checks since we're the reaper.
+// backoff (or DLQ if this was its last delivery). Mirrors taskRepo.Nack but
+// skips ownership checks since we're the reaper.
 func (r *Reaper) requeueExpiredOne(ctx context.Context, t *domain.Task, delaySeconds int) error {
 	now := time.Now().In(r.tz)
-	t.Attempts++
-	if t.MaxAttempts <= 0 {
-		t.MaxAttempts = r.maxAttemptsDefault
-	}
-	if t.MaxAttempts <= 0 {
-		t.MaxAttempts = 1
-	}
 
 	b := r.db.Batch()
 	defer b.Close()
@@ -480,7 +474,7 @@ func (r *Reaper) requeueExpiredOne(ctx context.Context, t *domain.Task, delaySec
 	// Phase 6 / M2: KeyLease eliminated; in-memory drop happens after
 	// CommitBatch below so a failed commit doesn't lose the lease.
 
-	if t.Attempts >= t.MaxAttempts {
+	if coretask.AttemptsSpent(t, coretask.Limits{MaxAttempts: r.maxAttemptsDefault}) {
 		t.Status = domain.StatusFailed
 		t.LastKnownLocation = domain.LocationDLQ
 		t.WorkerID = ""

@@ -135,10 +135,10 @@ func TestNackEventuallyDLQ(t *testing.T) {
 	repo.reconcile.interval = 0
 	cmd := domain.CmdGenerateMaster
 
-	// Each Claim and each Nack increment attempts. With maxAttempts=3 the
-	// sequence is: claim(1)→nack(2,<3)→delayed → claim(3)→nack(4,>=3)→DLQ.
+	// Only a claim increments attempts. With maxAttempts=3 the sequence is:
+	// claim(1)→nack(1)→ready → claim(2)→nack(2)→ready → claim(3)→nack(3)→DLQ.
 	_, _ = repo.Enqueue(ctx, cmd, `{"x":1}`, 5, "", 3, "", "", "", time.Time{}, "")
-	for i := range 2 {
+	for i := range 3 {
 		c, _, err := repo.Claim(ctx, "w", []domain.Command{cmd}, 60, 50, 3, "")
 		if err != nil {
 			t.Fatalf("claim %d: %v", i, err)
@@ -150,10 +150,8 @@ func TestNackEventuallyDLQ(t *testing.T) {
 		if err != nil {
 			t.Fatalf("nack %d: %v", i, err)
 		}
-		if i == 1 {
-			if !dlq {
-				t.Fatalf("expected DLQ on second nack cycle, got delay=%d", dly)
-			}
+		if last := i == 2; dlq != last {
+			t.Fatalf("nack %d: dlq=%v delay=%d, want the DLQ on the third nack only", i, dlq, dly)
 		}
 	}
 }

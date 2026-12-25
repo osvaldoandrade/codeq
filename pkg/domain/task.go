@@ -61,11 +61,16 @@ type Task struct {
 	LastKnownLocation TaskLocation `json:"lastKnownLocation,omitempty"`
 	WorkerID          string       `json:"workerId,omitempty"`
 	LeaseUntil        string       `json:"leaseUntil,omitempty"` // RFC3339
-	Attempts          int          `json:"attempts,omitempty"`
-	MaxAttempts       int          `json:"maxAttempts,omitempty"`
-	Error             string       `json:"error,omitempty"`
-	ResultKey         string       `json:"resultKey,omitempty"`
-	TenantID          string       `json:"tenantId,omitempty"` // Tenant isolation
+	// Attempts is how many times the task was delivered. A claim adds one, so
+	// on a claimed task it is the number of the delivery in hand; a nack and
+	// an expired lease add nothing (ADR 0016).
+	Attempts int `json:"attempts,omitempty"`
+	// MaxAttempts is how many times the task is delivered at most. A delivery
+	// that fails when Attempts has reached it dead-letters the task.
+	MaxAttempts int    `json:"maxAttempts,omitempty"`
+	Error       string `json:"error,omitempty"`
+	ResultKey   string `json:"resultKey,omitempty"`
+	TenantID    string `json:"tenantId,omitempty"` // Tenant isolation
 	// DeduplicationKey collapses creates of the same (tenant, command, key)
 	// into this task while it waits to be claimed; see ADR 0004.
 	DeduplicationKey string    `json:"deduplicationKey,omitempty"`

@@ -168,10 +168,11 @@ func (r *TaskRepository) Abandon(ctx context.Context, taskID, workerID, tenantID
 	return nil
 }
 
-// Nack counts a failed attempt of a task of tenantID and requeues it, delayed
-// by delaySeconds, or dead-letters it once its attempts ran out. An empty
-// workerID skips the worker comparison (lease repair names the task's own
-// tenant); the tenant is always compared.
+// Nack gives back a task of tenantID whose run failed. It requeues the task,
+// delayed by delaySeconds, or dead-letters it when this was its last delivery;
+// the claim has already counted the delivery. An empty workerID skips the
+// worker comparison (lease repair names the task's own tenant); the tenant is
+// always compared.
 func (r *TaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, maxAttemptsDefault int, reason string) (int, bool, error) {
 	if err := r.ensureLeaderDispatch(ctx); err != nil {
 		return 0, false, err
@@ -183,16 +184,9 @@ func (r *TaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID st
 	if workerID != "" && t.WorkerID != workerID {
 		return 0, false, domain.ErrNotLeaseOwner
 	}
-	if t.MaxAttempts <= 0 {
-		t.MaxAttempts = maxAttemptsDefault
-	}
-	if t.MaxAttempts <= 0 {
-		t.MaxAttempts = 1
-	}
-	t.Attempts++
 
 	now := r.now()
-	if t.Attempts >= t.MaxAttempts {
+	if coretask.AttemptsSpent(t, coretask.Limits{MaxAttempts: maxAttemptsDefault}) {
 		if reason == "" {
 			reason = "MAX_ATTEMPTS"
 		}

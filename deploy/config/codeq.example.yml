@@ -41,6 +41,8 @@ workerAuthConfig:
 # === Task Scheduling ===
 defaultLeaseSeconds: 300
 requeueInspectLimit: 200
+# How many times a task that sets no maxAttempts is delivered before it is
+# dead-lettered. Env: MAX_ATTEMPTS_DEFAULT.
 maxAttemptsDefault: 5
 
 # === Limits ===

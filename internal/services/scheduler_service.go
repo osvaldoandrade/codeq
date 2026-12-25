@@ -337,8 +337,9 @@ func (s *schedulerService) Abandon(ctx context.Context, taskID, workerID, tenant
 	return expiredIsUnknown(s.repo.Abandon(ctx, taskID, workerID, tenantID))
 }
 
-// NackTask counts a failed attempt of a task workerID of tenantID holds and
-// requeues it after delaySeconds, or dead-letters it and sends its callback.
+// NackTask gives back a task workerID of tenantID holds and whose run failed.
+// It requeues the task after delaySeconds, or dead-letters it after its last
+// delivery and sends its callback.
 func (s *schedulerService) NackTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (int, bool, error) {
 	if workerID == "" {
 		return 0, false, errWorkerRequired

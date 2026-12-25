@@ -130,7 +130,7 @@ func TestListDLQ(t *testing.T) {
 	repo := NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 1)
 	repo.reconcile.interval = 0
 	task := mustEnqueue(t, repo, 5, time.Time{}, listTenant)
-	for i := range 2 {
+	for i := range task.MaxAttempts {
 		c, _, err := repo.Claim(ctx, "w", []domain.Command{domain.CmdGenerateMaster}, 60, 50, 3, listTenant)
 		if err != nil || c == nil {
 			t.Fatalf("claim %d: %v %v", i, c, err)

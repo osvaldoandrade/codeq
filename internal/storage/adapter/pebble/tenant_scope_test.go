@@ -565,8 +565,8 @@ func TestLeaseRepairStillRequeuesAnExpiredLease(t *testing.T) {
 		t.Fatalf("claim of tenant A: %v", err)
 	}
 	got, err := repo.Get(ctx, task.ID)
-	if err != nil || got.Status != domain.StatusPending || got.WorkerID != "" || got.Attempts != task.Attempts+1 {
-		t.Fatalf("after the repair the task is %+v, %v; want it requeued with one more attempt", got, err)
+	if err != nil || got.Status != domain.StatusPending || got.WorkerID != "" || got.Attempts != task.Attempts {
+		t.Fatalf("after the repair the task is %+v, %v; want it requeued with the attempts of its claim", got, err)
 	}
 }
 
