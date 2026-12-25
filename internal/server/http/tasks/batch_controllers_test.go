@@ -101,6 +101,12 @@ func (m *mockSchedulerService) ReportProgress(_ context.Context, taskID, workerI
 	return m.cancelRequested, m.leaseCall("progress", taskID, workerID, tenantID)
 }
 
+func (m *mockSchedulerService) CancellationAvailable() error { return nil }
+
+func (m *mockSchedulerService) TaskToCancel(ctx context.Context, id string) (*domain.Task, error) {
+	return m.GetTask(ctx, id)
+}
+
 func (m *mockSchedulerService) CancelTask(ctx context.Context, cancel coretask.Cancel) (*domain.Task, error) {
 	if m.cancelFunc != nil {
 		return m.cancelFunc(ctx, cancel)

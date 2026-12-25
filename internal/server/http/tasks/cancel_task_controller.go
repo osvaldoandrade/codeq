@@ -16,7 +16,7 @@ import (
 
 // taskWithdrawer is what the cancel route needs from the scheduler.
 type taskWithdrawer interface {
-	taskReader
+	TaskToCancel(ctx context.Context, id string) (*domain.Task, error)
 	CancelTask(ctx context.Context, cancel coretask.Cancel) (*domain.Task, error)
 }
 
@@ -43,7 +43,10 @@ func (h *cancelTaskController) Handle(c *gin.Context) {
 		respondError(c, apierror.Body(err))
 		return
 	}
-	task, err := visibleTask(c, h.svc, c.Param("id"))
+	task, err := h.svc.TaskToCancel(c.Request.Context(), c.Param("id"))
+	if err == nil && !taskVisible(c, task) {
+		err = domain.ErrTaskNotFound
+	}
 	if err != nil {
 		respondError(c, err)
 		return

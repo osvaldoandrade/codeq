@@ -25,18 +25,27 @@ func WithCancelNotice(notify func(task *domain.Task)) SchedulerOption {
 	return func(s *schedulerService) { s.cancelNotice = notify }
 }
 
-// cancels returns why no task can be cancelled now, or nil.
-func (s *schedulerService) cancels() error {
+// CancellationAvailable returns why no task can be cancelled now, or nil.
+func (s *schedulerService) CancellationAvailable() error {
 	if s.cancellation == nil {
 		return domain.ErrFeatureUnavailable
 	}
 	return s.cancellation()
 }
 
+// TaskToCancel asks the leader of the task before it reads: a node that is
+// behind would not find a task that its producer has just created.
+func (s *schedulerService) TaskToCancel(ctx context.Context, id string) (*domain.Task, error) {
+	if err := s.repo.RequireCurrentLeader(ctx, id); err != nil {
+		return nil, err
+	}
+	return s.GetTask(ctx, id)
+}
+
 // CancelTask cancels a task. The producer of one that ended with it gets the
 // result callback; the worker of one in progress is told.
 func (s *schedulerService) CancelTask(ctx context.Context, cancel coretask.Cancel) (*domain.Task, error) {
-	if err := s.cancels(); err != nil {
+	if err := s.CancellationAvailable(); err != nil {
 		return nil, err
 	}
 	if err := cancel.Validate(); err != nil {

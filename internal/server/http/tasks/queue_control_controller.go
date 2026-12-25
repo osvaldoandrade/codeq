@@ -14,19 +14,6 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// RequireQueueControl refuses a request while queues cannot be paused, resumed
-// and purged. It stands before the leader forwarding: a leader of an older
-// release does not have the routes, and its 404 would say something else.
-func RequireQueueControl(svc queueController) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		if err := svc.Available(); err != nil {
-			respondError(c, err)
-			return
-		}
-		c.Next()
-	}
-}
-
 // changeQueueReq is the body of a pause and of a resume. It is optional.
 type changeQueueReq struct {
 	Reason string `json:"reason,omitempty"`

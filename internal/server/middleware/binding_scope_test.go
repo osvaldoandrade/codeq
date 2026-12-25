@@ -112,6 +112,7 @@ func newBindingRouter(cfg *config.Config) *routerFixture {
 	anyAuth := v1.Group("", AnyAuthMiddleware(f.worker, f.producer, cfg))
 	producer.POST("/tasks", ok)
 	producer.POST("/tasks/batch", ok)
+	producer.POST("/tasks/:id/cancel", ok)
 	for _, p := range []string{"/tasks/claim", "/tasks/claim/batch", "/tasks/:id/heartbeat", "/tasks/:id/progress", "/tasks/:id/abandon", "/tasks/:id/nack", "/tasks/:id/defer", "/tasks/:id/result", "/tasks/batch/results"} {
 		worker.POST(p, ok)
 	}
@@ -156,6 +157,7 @@ type routeCase struct {
 var bindingRouteMatrix = []routeCase{
 	{http.MethodPost, routeTasks, http.StatusOK, http.StatusUnauthorized},
 	{http.MethodPost, "/v1/codeq/tasks/batch", http.StatusOK, http.StatusUnauthorized},
+	{http.MethodPost, pathTask1 + "/cancel", http.StatusOK, http.StatusUnauthorized},
 	{http.MethodGet, pathTask1, http.StatusOK, http.StatusOK},
 	{http.MethodGet, pathTask1 + "/result", http.StatusOK, http.StatusOK},
 	{http.MethodGet, "/v1/codeq/raft/status", http.StatusOK, http.StatusOK},

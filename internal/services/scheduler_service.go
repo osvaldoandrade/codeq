@@ -74,6 +74,13 @@ type SchedulerService interface {
 	// returns when its lease ends.
 	ReleaseClaims(ctx context.Context, claimed []*domain.Task)
 	GetTask(ctx context.Context, id string) (*domain.Task, error)
+	// CancellationAvailable returns nil while tasks can be cancelled, and
+	// otherwise the error of every CancelTask (WithCancellation).
+	CancellationAvailable() error
+	// TaskToCancel is GetTask for a caller that has to see a task to know
+	// whether it may cancel it. On a node that does not lead the task it names
+	// the leader.
+	TaskToCancel(ctx context.Context, id string) (*domain.Task, error)
 	// CancelTask cancels the task that cancel names, for a caller that may, and
 	// returns the task as it is then: CANCELLED when it waited, and in progress
 	// with a cancel request when a worker holds it. Repeating a cancel returns

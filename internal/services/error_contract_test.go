@@ -58,10 +58,12 @@ func (expiredTasks) EnqueueWithReady(context.Context, domain.Command, string, in
 // task to every request but the create that names it.
 func TestOnlyACreateSaysThatATaskExpired(t *testing.T) {
 	ctx := context.Background()
-	svc := NewSchedulerService(expiredTasks{}, nil, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900)
+	svc := NewSchedulerService(expiredTasks{}, nil, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900, WithCancellation(always))
 
 	got := schedulerLeaseCalls(svc, "t-1", scopeWorker, scopeTenantA)
 	_, got["get"] = svc.GetTask(ctx, "t-1")
+	_, got["cancel"] = svc.CancelTask(ctx, coretask.Cancel{TaskID: "t-1", TenantID: scopeTenantA, Command: "render"})
+	_, got["task to cancel"] = svc.TaskToCancel(ctx, "t-1")
 	_, got["requeue"] = svc.RequeueDLQTask(ctx, "t-1")
 	got["delete"] = svc.DeleteTask(ctx, "t-1")
 	for op, err := range got {

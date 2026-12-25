@@ -39,6 +39,7 @@ func TestReturnsSayWhereTheTaskWent(t *testing.T) {
 	deferred := coretask.Returned{Task: task, DelaySeconds: 30, Deferred: true}
 	counted := coretask.Returned{Task: task, DelaySeconds: 30}
 	dead := coretask.Returned{Task: task, DeadLettered: true}
+	stopped := coretask.Returned{Task: task, Cancelled: true}
 	for _, tc := range []struct {
 		name   string
 		handle func(leaseHolder) gin.HandlerFunc
@@ -52,6 +53,9 @@ func TestReturnsSayWhereTheTaskWent(t *testing.T) {
 		{"nack on the last delivery", nackHandler, dead, `{"status":"dlq","delaySeconds":0}`},
 		{"abandon", abandonHandler, coretask.Returned{Task: task, Deferred: true}, `{"status":"requeued"}`},
 		{"abandon on the last delivery", abandonHandler, dead, `{"status":"dlq"}`},
+		{"defer of a cancelled task", deferHandler, stopped, `{"status":"cancelled","delaySeconds":0,"deferrals":4}`},
+		{"nack of a cancelled task", nackHandler, stopped, `{"status":"cancelled","delaySeconds":0}`},
+		{"abandon of a cancelled task", abandonHandler, stopped, `{"status":"cancelled"}`},
 	} {
 		rec := giveBack(t, &mockSchedulerService{returned: tc.result}, tc.handle, `{}`)
 		if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != tc.want {

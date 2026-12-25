@@ -51,8 +51,6 @@ type queueInspector interface {
 // queueController pauses, resumes and purges a queue. by is the subject of the
 // token that asks for it.
 type queueController interface {
-	// Available returns why the operations cannot be used, or nil.
-	Available() error
 	Pause(ctx context.Context, cmd domain.Command, tenantID, by, reason string) (domain.QueuePause, error)
 	Resume(ctx context.Context, cmd domain.Command, tenantID, by, reason string) error
 	Purge(ctx context.Context, cmd domain.Command, tenantID, by string, state domain.QueueState, limit int) (*domain.QueuePurge, error)
