@@ -33,7 +33,6 @@ services:
     environment: &raft_env
       PORT: "8080"
       CODEQ_ENV: dev
-      GIN_MODE: release
       LOG_LEVEL: ${CODEQ_LOG_LEVEL:-warn}
       LOG_FORMAT: json
       DEFAULT_LEASE_SECONDS: "60"
