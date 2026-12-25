@@ -75,9 +75,13 @@ type pebbleRuntime struct {
 // newPebbleApplication constructs the Application stack on embedded Pebble.
 // Rate limiting is process-local (one bucket map per process).
 func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Application, error) {
+	loc, err := time.LoadLocation(cfg.Timezone)
+	if err != nil {
+		return nil, fmt.Errorf("timezone: %w", err)
+	}
 	rt := &pebbleRuntime{
 		cfg:    cfg,
-		loc:    locationOrUTC(cfg.Timezone),
+		loc:    loc,
 		logger: cfg.Logger(os.Stdout),
 		opts:   opts,
 	}
@@ -116,14 +120,6 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 		return nil, err
 	}
 	return rt.finish()
-}
-
-func locationOrUTC(name string) *time.Location {
-	loc, err := time.LoadLocation(name)
-	if err != nil || loc == nil {
-		return time.UTC
-	}
-	return loc
 }
 
 // openPebbleDir decodes the persistence settings and creates the data

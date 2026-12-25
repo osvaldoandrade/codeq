@@ -4,6 +4,8 @@ import (
 	"math/rand"
 	"sync"
 	"testing"
+
+	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
 func TestComputeFixed(t *testing.T) {
@@ -323,5 +325,34 @@ func TestDelayNeverLeavesItsBounds(t *testing.T) {
 		if got := Compute("exp_equal_jitter", base, maximum, attempts, nil); attempts >= 8 && got < maximum/2 {
 			t.Errorf("exp_equal_jitter after %d attempts: %d, want at least half the maximum", attempts, got)
 		}
+	}
+}
+
+// The configuration has to accept the policies that Compute implements and
+// refuse any other name, which Compute takes for exp_full_jitter.
+func TestTheConfigurationKnowsThePolicies(t *testing.T) {
+	t.Parallel()
+	delays := func(policy string) (out [50]int) {
+		rng := rand.New(rand.NewSource(1))
+		for i := range out {
+			out[i] = Compute(policy, 5, 900, 3, rng)
+		}
+		return out
+	}
+	accepted := func(policy string) bool {
+		cfg := config.Config{Env: "dev", WorkerAudience: "codeq-worker", BackoffPolicy: policy}
+		return cfg.Validate() == nil
+	}
+	const unknown = "unknown"
+	for _, policy := range []string{"fixed", "linear", "exponential", "exp_equal_jitter", "exp_full_jitter"} {
+		if !accepted(policy) {
+			t.Errorf("the configuration refuses %s", policy)
+		}
+		if isDefault := delays(policy) == delays(unknown); isDefault != (policy == "exp_full_jitter") {
+			t.Errorf("%s computes the delays of an unknown policy: %v", policy, isDefault)
+		}
+	}
+	if accepted(unknown) {
+		t.Error("the configuration accepts a policy that Compute does not know")
 	}
 }

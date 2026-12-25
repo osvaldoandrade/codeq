@@ -37,6 +37,7 @@ import (
 	"runtime"
 	"syscall"
 	"time"
+	_ "time/tzdata" // The time zones the server knows do not depend on the machine: an unknown one stops the start.
 
 	bootstrap "github.com/osvaldoandrade/codeq/internal/bootstrap/server"
 	"github.com/osvaldoandrade/codeq/internal/memlimit"

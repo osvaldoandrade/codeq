@@ -319,3 +319,65 @@ func TestValidate_RaftSettings(t *testing.T) {
 		}
 	}
 }
+
+// Any other name used to select a default without a word: the times of the
+// tasks were UTC, and the retries followed exp_full_jitter.
+func TestValidate_NamesTheServerDoesNotKnow(t *testing.T) {
+	for key, c := range map[string]struct {
+		set     func(*Config, string)
+		valid   []string
+		invalid []string
+	}{
+		"timezone": {
+			func(c *Config, v string) { c.Timezone = v },
+			[]string{"", "UTC", "America/Sao_Paulo", "Europe/Lisbon", "Etc/GMT+3"},
+			[]string{"America/Sao_Paolo", "GMT-3h", "Brasilia", " UTC", "../etc/passwd"},
+		},
+		"backoffPolicy": {
+			func(c *Config, v string) { c.BackoffPolicy = v },
+			[]string{"", "exp_full_jitter", "exp_equal_jitter", "exponential", "linear", "fixed"},
+			[]string{"exponential_jitter", "Fixed", "none", " fixed"},
+		},
+	} {
+		for _, value := range append(c.valid, c.invalid...) {
+			cfg := &Config{Env: "dev", WorkerAudience: "w"}
+			c.set(cfg, value)
+			want := []string{key}
+			if slices.Contains(c.valid, value) {
+				want = nil
+			}
+			if keys := invalidKeys(cfg); !slices.Equal(keys, want) {
+				t.Errorf("%s %q: refused %v, want %v", key, value, keys, want)
+			}
+		}
+	}
+}
+
+// TestMaxDeferralsDefault: 1000 unless the file or the environment says
+// otherwise. There is no unbounded setting, so a value that is not positive
+// means the default as well.
+func TestMaxDeferralsDefault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	for _, tc := range []struct {
+		name, file, env string
+		want            int
+	}{
+		{"nothing set", "port: 8080", "", 1000},
+		{"the file", "maxDeferralsDefault: 25", "", 25},
+		{"the environment wins", "maxDeferralsDefault: 25", "40", 40},
+		{"zero", "maxDeferralsDefault: 0", "", 1000},
+		{"negative", "", "-1", 1000},
+	} {
+		if err := os.WriteFile(path, []byte(tc.file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("MAX_DEFERRALS_DEFAULT", tc.env)
+		cfg, err := LoadConfig(path)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if cfg.MaxDeferralsDefault != tc.want {
+			t.Errorf("%s: maxDeferralsDefault = %d, want %d", tc.name, cfg.MaxDeferralsDefault, tc.want)
+		}
+	}
+}

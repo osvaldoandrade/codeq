@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -451,7 +452,7 @@ func applyDefaults(c *Config) {
 		c.BackoffMaxSeconds = 900
 	}
 	if c.BackoffPolicy == "" {
-		c.BackoffPolicy = "exp_full_jitter"
+		c.BackoffPolicy = backoffPolicies[0]
 	}
 	if c.PersistenceProvider == "" {
 		c.PersistenceProvider = providerPebble
@@ -523,9 +524,28 @@ func (c *Config) problems() []error {
 	errs = append(errs, validateLimits(c)...)
 	errs = append(errs, validateListeners(c)...)
 	errs = append(errs, validateLogging(c)...)
+	errs = append(errs, validateNames(c)...)
 	errs = append(errs, validateIdentity(c)...)
 	errs = append(errs, validatePersistence(c)...)
 	return append(errs, validateRaft(c)...)
+}
+
+// backoffPolicies are the values backoffPolicy takes, the first one being the
+// default. internal/backoff implements them, and has nothing to say about any
+// other name but the default.
+var backoffPolicies = []string{"exp_full_jitter", "exp_equal_jitter", "exponential", "linear", "fixed"}
+
+// validateNames checks the settings that name something the server knows. An
+// unknown name used to select a default: UTC, and exp_full_jitter.
+func validateNames(c *Config) []error {
+	var errs []error
+	if _, err := time.LoadLocation(c.Timezone); err != nil {
+		errs = append(errs, &ValueError{Key: "timezone", Problem: fmt.Sprintf("%q is not a time zone; use an IANA name, such as America/Sao_Paulo or UTC", c.Timezone)})
+	}
+	if c.BackoffPolicy != "" && !slices.Contains(backoffPolicies, c.BackoffPolicy) {
+		errs = append(errs, &ValueError{Key: "backoffPolicy", Problem: fmt.Sprintf("%q is not one of %s", c.BackoffPolicy, strings.Join(backoffPolicies, ", "))})
+	}
+	return errs
 }
 
 // validateListeners checks the form of what the server listens on. Whether a
