@@ -1,6 +1,10 @@
 package config
 
 import (
+	"fmt"
+	"os"
+	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -113,5 +117,32 @@ func TestBodyLimitInRaftMode(t *testing.T) {
 	cfg.Raft.Enabled = false
 	if err := cfg.Validate(); err != nil {
 		t.Errorf("more than 16 MiB without Raft: %v", err)
+	}
+}
+
+// TestLimitsAreDocumented holds the table of docs/limits.md to the settings:
+// every key, with its variable and its default.
+func TestLimitsAreDocumented(t *testing.T) {
+	doc, err := os.ReadFile("../../docs/limits.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaults := reflect.ValueOf(LimitsConfig{}.OrDefaults())
+	for i := range defaults.NumField() {
+		key := defaults.Type().Field(i).Tag.Get("yaml")
+		variable := "LIMITS_" + strings.ToUpper(regexp.MustCompile("([A-Z])").ReplaceAllString(key, "_$1"))
+		row := fmt.Sprintf("| `limits.%s` | `%s` | `%d`", key, variable, defaults.Field(i).Int())
+		if !strings.Contains(string(doc), row) {
+			t.Errorf("docs/limits.md has no row that starts with %s", row)
+		}
+		// The variable of the row is the one the loader reads.
+		t.Setenv(variable, "not a number")
+	}
+	cfg, err := LoadConfigOptional("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (LimitsConfig{-1, -1, -1, -1, -1, -1}); cfg.Limits != want {
+		t.Errorf("limits from malformed variables = %+v, want every one refused: %+v", cfg.Limits, want)
 	}
 }

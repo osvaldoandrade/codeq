@@ -213,6 +213,40 @@ func TestItemDescribesOneRefusalOfABatch(t *testing.T) {
 	}
 }
 
+// TestStreamDescribesAFailureAndLogsItsCause: a stream has no response to
+// write, so it gets the code and the message, and the cause goes to the log
+// with what the caller says about the stream.
+func TestStreamDescribesAFailureAndLogsItsCause(t *testing.T) {
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	disk := errors.New("disk on fire")
+	for _, tc := range []struct {
+		name   string
+		ctx    context.Context
+		err    error
+		want   *domain.Error
+		logged bool
+	}{
+		{"a refusal", t.Context(), fmt.Errorf("nack: %w", domain.ErrTaskNotInProgress), domain.ErrTaskNotInProgress, false},
+		{"a failure of the server", t.Context(), disk, domain.ErrInternal, true},
+		{"an unknown outcome", t.Context(), fmt.Errorf("%w: %w", domain.ErrOutcomeUnknown, disk), domain.ErrOutcomeUnknown, true},
+		{"a failure after the stream ended", gone, disk, domain.ErrInternal, true},
+		{"the end of the stream itself", gone, gone.Err(), domain.ErrInternal, false},
+	} {
+		var log strings.Builder
+		got := Stream(tc.ctx, slog.New(slog.NewTextHandler(&log, nil)), tc.err, "route", "grpc_worker_stream", "tenantId", "acme")
+		if got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+		if logged := strings.Contains(log.String(), "disk on fire") && strings.Contains(log.String(), "route=grpc_worker_stream tenantId=acme"); logged != tc.logged {
+			t.Errorf("%s: log %q, want the cause logged = %v", tc.name, log.String(), tc.logged)
+		}
+	}
+	if got := Stream(t.Context(), nil, domain.ErrRateLimited); got != domain.ErrRateLimited {
+		t.Errorf("without a logger: %v", got)
+	}
+}
+
 func TestBodySaysWhyABodyWasRefused(t *testing.T) {
 	type request struct {
 		Command string `json:"command" binding:"required"`

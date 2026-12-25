@@ -29,7 +29,8 @@ or database/queue credential belongs in source, logs or release evidence.
 `GET /readyz/raft` is unauthenticated, data-free readiness metadata. It returns
 `raft-readiness/v1`, `selfId`, `numGroups`, and `verifiedGroups` (zero-based shard
 indices). A leader records a shard only after a fresh Raft VerifyLeader quorum
-acknowledgement. A follower or partial local proof returns 503 with metadata;
+acknowledgement. A follower or partial local proof returns 503 (`not_ready`)
+with the same metadata;
 a leader proving every local shard returns 200. Concurrent probes are bounded,
 and the entire request has a two-second budget. This endpoint is not liveness.
 It is also not `GET /readyz`, the general readiness probe: `/readyz` answers 200

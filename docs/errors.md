@@ -1,0 +1,124 @@
+# Errors
+
+Every HTTP response with a status of 400 or above has this body:
+
+```json
+{"error": "task_not_found", "message": "no such task"}
+```
+
+- `error` is a code from the table below. A code keeps its spelling, its
+  meaning and its status. Match on it.
+- `message` says the same in words, for people. It may change in any release.
+- Some answers have more fields. `validation_failed` names the refused
+  `field`, `rate_limited` has `scope`, `operation` and `retryAfterSeconds`, a
+  refused batch create has the `index` of the item that refused it, and a
+  failed readiness probe has the result of its checks.
+
+A client should treat a code it does not know by its status: later releases
+may add codes.
+
+## Codes
+
+| Code | Status | When |
+|---|---|---|
+| `invalid_request` | 400 | The request is wrong: a malformed body, a missing or malformed field, two options that exclude each other, or a value over a [limit](limits.md). The message says what. |
+| `unauthorized` | 401 | The request has no token, or one that is not valid. |
+| `forbidden` | 403 | The token is valid and does not allow the request: a scope is missing, or the route needs an administrator. |
+| `binding_scope_denied` | 403 | The binding inside a binding-scoped token is not valid. |
+| `route_not_allowed` | 403 | A binding-scoped token was used on a route its policy does not cover. |
+| `event_type_not_allowed` | 403 | The token does not cover the command: a claim or a subscription outside its event types, or a create of a reserved `cf-` command. |
+| `webhook_not_allowed` | 403 | A binding-scoped token tried to set a `webhook`. |
+| `not_lease_owner` | 403 | Another worker holds the lease of the task. A binding-scoped token gets it for every task it does not hold, an unknown one included. |
+| `batch_refused` | 403 | Producer stream only: another create of the batch was refused, so none of it was created. |
+| `not_found` | 404 | No such route, topic, schedule or subscription, or the task has no result yet. |
+| `task_not_found` | 404 | The tenant of the token has no such task. A task of another tenant and a task past its `expiresAt` get the same answer. |
+| `task_in_progress` | 409 | A worker holds the task, so it cannot be deleted. |
+| `task_not_in_progress` | 409 | No worker holds the task: it waits to be claimed, or it is finished. |
+| `task_already_finished` | 409 | The task ended before the request reached it. No route answers it yet; it is reserved for cancellation. |
+| `task_not_in_dlq` | 409 | The task is not in the dead-letter queue, so it cannot be requeued. |
+| `idempotency_conflict` | 409 | The idempotency key belongs to a task the caller may not see. |
+| `task_id_conflict` | 409 | The task ID belongs to a task of another tenant or, in a topic with an absolute deadline, to a task with other content. |
+| `topic_in_use` | 409 | A topic with an absolute deadline still holds tasks, or the records that refuse their replay, so it cannot be deleted and its deadline policy cannot be turned off. |
+| `task_expired` | 410 | A create names a deadline that has passed, or the ID of a task that expired. |
+| `payload_too_large` | 413 | The request body is over [`limits.maxBodyBytes`](limits.md), or over the fixed limit of a route that carries no payload. |
+| `validation_failed` | 422 | A field of a topic or of a schedule breaks its rules. `field` names it. |
+| `rate_limited` | 429 | The caller sends more requests than it may. |
+| `storage_capacity` | 429 | The data volume is above its admission threshold. Only new tasks are refused, so the queue drains ([storage safety](storage-safety.md)). |
+| `absolute_expiry_capacity` | 429 | The budget for tasks with an absolute deadline is used up ([absolute expiry](absolute-expiry.md)). |
+| `internal` | 500 | The server failed. The reason is in its log, under the request ID that the response has in `X-Request-Id`. |
+| `leader_forward_interrupted` | 502 | Raft: a follower sent the request to the leader and the connection broke before the answer. |
+| `leader_unavailable` | 503 | Raft: no leader can take the request now. The write was not applied. |
+| `auth_unavailable` | 503 | The token could not be checked, because the key set of its issuer is not available. |
+| `feature_unavailable` | 503 | The installation does not offer the feature. The message names the setting that turns it on. |
+| `not_ready` | 503 | A readiness probe failed. |
+| `leader_forward_timeout` | 504 | Raft: a follower sent the request to the leader and got no answer in time. |
+| `outcome_unknown` | 504 | Raft: the write is in the log of the leader and it never became known whether it was committed, for example because the leader lost its quorum. |
+
+## Which requests to send again
+
+| Answer | Send it again? |
+|---|---|
+| `leader_unavailable`, `auth_unavailable`, `rate_limited`, `storage_capacity`, `absolute_expiry_capacity` | Yes, any request, after the seconds in `Retry-After`. Nothing was written. |
+| `outcome_unknown`, `leader_forward_timeout`, `leader_forward_interrupted` | The request may or may not have been applied. Send a create again only with the same `taskId` or `idempotencyKey`, which gives back the task if it exists. Any other request is safe to send again; a subscription created twice notifies twice until one of the two ends. These answers have no `Retry-After`. |
+| `internal` | It may help, with the same care as for an unknown outcome. |
+| Every other code | No. The same request gets the same answer until something else changes. |
+
+A request that works on many tasks, such as a requeue of a dead-letter queue
+or a cleanup, may have done a part of its work before it failed. Sending it
+again goes on from there.
+
+## Operations of a lease holder
+
+Heartbeat, progress, nack, abandon and result check the task in one order:
+
+1. The tenant of the token has no such task: `404 task_not_found`.
+2. Nobody holds the task: `409 task_not_in_progress`.
+3. Another worker holds it: `403 not_lease_owner`.
+
+A worker that gets any of the three has lost the task. It should stop working
+on it. A result that arrives twice gets `task_not_in_progress` the second
+time.
+
+## Batches
+
+`POST /v1/codeq/tasks/batch` and `POST /v1/codeq/tasks/batch/results` answer
+`200` with one entry per item. A refused item has `error` and `message` in
+place of its task or result, and the other items are not affected by it. A
+batch claim that failed after it claimed some tasks answers with those tasks
+and adds `error` and `message`.
+
+The whole batch is refused, with the body of any other error, when its body or
+its number of items is over a limit, when one item needs a permission the
+token does not have, or for a reason that has nothing to do with the items,
+such as a missing leader.
+
+## Streams
+
+The producer and the worker stream use the same codes. `CreateAck`,
+`ResultAck`, `HeartbeatAck`, `NackAck` and `AbandonAck` have a `code` when
+`ok` is false. `error_message` holds `<code>: <message>`, for clients that
+predate the field. A failure that belongs to no ack, such as a refused
+`Ready`, arrives as a `ServerError` with the same `code`.
+
+The stream itself ends with a gRPC status and no code: `UNAUTHENTICATED` or
+`PERMISSION_DENIED` when `Hello` was refused, `UNAVAILABLE` when the token
+could not be checked, and `RESOURCE_EXHAUSTED` when a message was larger than
+the listener accepts (see [limits](limits.md)).
+
+## Go
+
+`pkg/domain` has one value per code, and `errors.Is` matches it whatever the
+message says:
+
+```go
+_, err := session.Produce(ctx, request)
+switch {
+case errors.Is(err, domain.ErrTaskIDConflict):
+	// the ID is taken
+case errors.Is(err, domain.ErrOutcomeUnknown):
+	// send it again with the same task ID or idempotency key
+}
+```
+
+`domain.CodeOf(err)` returns the code of any error. The body of an HTTP error
+decodes into a `domain.Error`.

@@ -46,9 +46,10 @@ const (
 	// DefaultTimeout bounds one forwarded request (C1.5).
 	DefaultTimeout = 10 * time.Second
 
-	// MaxBodyBytes is the largest body a follower buffers for forwarding.
-	// The leader itself applies no new limit; only a request that must be
-	// forwarded and exceeds it is refused with 413.
+	// MaxBodyBytes is the largest body a follower buffers for forwarding. The
+	// configured limits.maxBodyBytes is applied before, on every node, and
+	// the configuration keeps it at or below this value in Raft mode
+	// (config.MaxRaftBodyBytes), so this bound is a second line.
 	MaxBodyBytes int64 = 16 << 20
 
 	// maxClaimWaitSeconds mirrors the scheduler's long-poll cap.

@@ -64,7 +64,8 @@ data:
   all ready, and a node that has lost its leader is not. The answer takes at
   most one second, and its body names each check:
   `{"status":"ok","checks":[{"name":"storage","status":"ok"},{"name":"raft","status":"ok"}]}`.
-  Why a check failed is in the server log. Use it for readiness probes.
+  A `503` adds the `error` and `message` of every error response. Why a check
+  failed is in the server log. Use it for readiness probes.
 - `GET /healthz` — the same answer as `/readyz`, for probes that already call
   it.
 - `GET /version` — `{"version","commit","builtAt","goVersion"}` of the running
@@ -189,6 +190,25 @@ curl -X POST http://localhost:8080/v1/codeq/tasks/<id>/result \
   -d '{"status":"COMPLETED","result":{"ok":true}}'
 ```
 
+### Errors and limits
+
+Every error response has the same body, with a stable code to match on and a
+text for people:
+
+```json
+{"error": "task_not_in_progress", "message": "this task is not in progress"}
+```
+
+The gRPC streams answer with the same codes, in the `code` field of each ack.
+[docs/errors.md](docs/errors.md) lists the codes, with their status and which
+requests are safe to send again.
+
+The server refuses a request over one of its limits: a body of a create or a
+result over 1 MiB, a delay over 30 days, a lease over 12 hours, or a batch of
+more than 100 creates, 100 results or 10 claims. Each limit is a setting of the
+`limits` group; [docs/limits.md](docs/limits.md) lists them and the rule for
+command names.
+
 ### Deduplicate while a task waits
 
 Give creates that should collapse the same `deduplicationKey`. While a task of
@@ -212,7 +232,8 @@ and on the producer stream, and cannot be combined with `idempotencyKey`
 
 Pass `taskId` to create the task under your own identifier and read it back
 by it later. Creating an ID that already exists returns that task to its own
-tenant, so a retried create is safe. Another tenant gets `409` and no task.
+tenant, so a retried create is safe. Another tenant gets `409`
+`task_id_conflict` and no task.
 
 ```bash
 curl -X POST http://localhost:8080/v1/codeq/tasks \
@@ -251,11 +272,10 @@ The catalog is durable in Pebble. In Raft mode, topic
 writes flow through the shard-0 replicated FSM, followers forward writes
 in-process to a leader configured in `RAFT_PEER_HTTP_ADDRS` (never `307`; `503`
 `leader_unavailable` when no configured leader is known; `504`/`502` without
-`Retry-After` when a forwarded request reached the leader and its outcome is
-unknown), and snapshots include
-the catalog. Keep
+`Retry-After` when the outcome of the write is unknown, see
+[docs/errors.md](docs/errors.md)), and snapshots include the catalog. Keep
 `raft.topicCatalogProtocol` empty while upgrading every peer; topic operations
-then fail closed with `503`. After every peer runs a compatible build, set the
+then fail closed with `503` `feature_unavailable`. After every peer runs a compatible build, set the
 value to `v1` consistently across the cluster (or use
 `RAFT_TOPIC_CATALOG_PROTOCOL=v1`) to enable replicated topic administration.
 

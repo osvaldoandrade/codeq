@@ -43,6 +43,25 @@ defaultLeaseSeconds: 300
 requeueInspectLimit: 200
 maxAttemptsDefault: 5
 
+# === Limits ===
+# A request over a limit is refused, never cut down to it. These are the
+# defaults. Set the same values on every node. See docs/limits.md.
+limits:
+  # Body of a create, a batch create, a result and a batch of results, in
+  # bytes. At most 16777216 (16 MiB) in Raft mode. Env: LIMITS_MAX_BODY_BYTES.
+  maxBodyBytes: 1048576
+  # How far ahead delaySeconds and runAt may put a task.
+  # Env: LIMITS_MAX_DELAY_SECONDS.
+  maxDelaySeconds: 2592000
+  # leaseSeconds of a claim and extendSeconds of a heartbeat.
+  # defaultLeaseSeconds may not be larger. Env: LIMITS_MAX_LEASE_SECONDS.
+  maxLeaseSeconds: 43200
+  # Items of one batch, over HTTP and on the gRPC streams.
+  # Env: LIMITS_MAX_CREATE_BATCH, LIMITS_MAX_RESULT_BATCH, LIMITS_MAX_CLAIM_BATCH.
+  maxCreateBatch: 100
+  maxResultBatch: 100
+  maxClaimBatch: 10
+
 # === Backoff Configuration ===
 backoffPolicy: exp_full_jitter
 backoffBaseSeconds: 5

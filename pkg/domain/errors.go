@@ -114,7 +114,7 @@ var (
 	ErrForbidden = newCode("forbidden", "the token does not allow this request")
 	// ErrBindingScopeDenied: the binding carried by the token is not valid.
 	ErrBindingScopeDenied = newCode("binding_scope_denied", "the binding of the token is not valid")
-	// ErrRouteNotAllowed: the route is closed to binding-scoped tokens.
+	// ErrRouteNotAllowed: the binding of the token does not cover the route.
 	ErrRouteNotAllowed = newCode("route_not_allowed", "the binding of the token does not cover this route")
 	// ErrEventTypeNotAllowed: the token does not cover the command.
 	ErrEventTypeNotAllowed = newCode("event_type_not_allowed", "the token does not cover this command")

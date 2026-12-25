@@ -28,6 +28,16 @@ while one is on.
 as `codeq --admin` does, has to set `devAllowRoleHeader: true`, or use a token
 that carries the `ADMIN` role or the `codeq:admin` scope.
 
+## Limits
+
+The `limits` block bounds the size of a request body, how far ahead a task may
+be scheduled, how long a lease may last and how many items a batch may hold. A
+request over a limit is refused. [docs/limits.md](../../docs/limits.md) lists
+the settings, their environment variables and their defaults.
+
+Set the same limits on every node of a cluster. To raise a limit, raise it on
+every node before a client uses it.
+
 ## Outbound policy for callbacks
 
 Clients give the server URLs to call: the `webhook` of a task or a schedule

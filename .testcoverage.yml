@@ -35,6 +35,8 @@ override:
     threshold: 90
   - path: ^internal/(authclaims|authstatus|leaderforward|backoff|memlimit|ratelimit|safeint)/
     threshold: 88
+  - path: ^internal/server/apierror/
+    threshold: 95
   - path: ^internal/observability/tracing/
     threshold: 85
   - path: ^pkg/auth/(jwks|multi)/

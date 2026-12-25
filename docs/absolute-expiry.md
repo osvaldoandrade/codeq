@@ -29,7 +29,7 @@ An authorized topic owner calls the existing
 
 On replicated installations, topic catalog protocol `v1` must already be enabled
 on all peers under its existing rollout procedure. Non-durable activation is
-422. Policy `visibilityFloor` is an optional RFC3339 timestamp: accepted tasks
+422 (`validation_failed`). Policy `visibilityFloor` is an optional RFC3339 timestamp: accepted tasks
 created at or before it are hidden and retired. The stored floor only increases.
 Changing retention preserves the old cutoff; increasing retention cannot
 resurrect existing records.
@@ -41,8 +41,11 @@ nonzero RFC3339Nano string. An absolute topic requires it. For a new task it mus
 be after creation and no later than creation plus the topic retention. A stable
 named task ID retries the same command and payload, returning the original
 `createdAt` and `expiresAt` even if the retry proposes a later deadline. Changed
-content or a conflicting tenant returns 409. Missing/malformed/beyond-policy
-deadlines return 400; an expired task identity returns 410 (`task_expired`).
+content or a conflicting tenant returns 409 (`task_id_conflict`).
+Missing/malformed/beyond-policy deadlines return 400 (`invalid_request`); an
+expired task identity returns 410 (`task_expired`). A storage member without
+`fsyncOnCommit` refuses the create with 503 (`feature_unavailable`). To every
+other request an expired task is an unknown one: 404 (`task_not_found`).
 Absolute-task HTTP and batch payloads preserve JSON numeric precision, including
 integers above 2^53; legacy topics keep their previous numeric normalization.
 
@@ -64,13 +67,14 @@ Retries do not extend it. A retired tombstone with no task row or reference
 left is only read by later sweeps, never rewritten, so the rotating scan adds
 no Raft entries or deletion tombstones while the replay window is open. Once it expires the ID may be reused: this is not
 eternal deduplication. The Logs gateway separately enforces the approved source
-timestamp/replay boundary. Topic disable/delete returns 409 while tasks or
-tombstones remain; unknown shard custody also fails closed.
+timestamp/replay boundary. Topic disable/delete returns 409 (`topic_in_use`)
+while tasks or tombstones remain; unknown shard custody also fails closed.
 
 `absoluteExpiryMaxIdentitiesPerShard` (env
 `ABSOLUTE_EXPIRY_MAX_IDENTITIES_PER_SHARD`) defaults to 1,000,000 reserved
 identities per local shard. It is an operational budget, not a product limit.
-At capacity new absolute identities receive 429 with `Retry-After: 30`; ordinary
+At capacity new absolute identities receive 429 (`absolute_expiry_capacity`)
+with `Retry-After: 30`; ordinary
 topics, existing valid retries and retirement are unaffected. Dimension it from
 batch size, acceptance rate, retention, metadata and the 48-hour replay window.
 Increasing it never authorizes additional infrastructure automatically.
