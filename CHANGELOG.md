@@ -9,6 +9,603 @@ The sections are built at release time from the fragments that pull requests
 add to [`changelog.d/`](changelog.d/README.md). A pull request adds a fragment
 and leaves this file alone.
 
+## [0.7.0] - 2026-12-25
+
+### Security
+
+- The name of an inline artifact (`contentBase64`) has to stay with its result. A
+  result with any other name, such as `../log.txt` or an empty one, is refused with
+  `400 invalid_request`. The name of a linked artifact (`url`) is free
+  ([#779](https://github.com/osvaldoandrade/codeq/issues/779)).
+
+### Breaking changes
+
+- A claim for no command gets `400 invalid_request`, and on the worker stream a
+  `ServerError` with that code. A claim is for the commands it names, or else for
+  the ones that the `eventTypes` of its token list, and `*` lists none. Until now
+  a claim without commands under a grant with `*` was for `GENERATE_MASTER` and
+  `GENERATE_CREATIVE`; with `["*", "render"]` it is for `render` now. Name the
+  commands in each claim (`commands` over HTTP and in `Ready`, `Commands` in the
+  Go client, whose `Run` returns the refusal), or list them in `eventTypes`.
+  v0.6.0 logs a warning with the event `codeq_deprecated_claim` for each tenant
+  that has claims to change
+  ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).
+- `allowProducerAsWorker` (`ALLOW_PRODUCER_AS_WORKER`) is removed. It let every
+  token that may create tasks work on them too. The server refuses to start while
+  the configuration has it on, and names the setting. Give the tokens of your
+  workers the worker scopes they use and `eventTypes`, as
+  `docs/security/scopes.md` describes, and delete the line; `false` is ignored
+  with a warning. v0.6.0 works with such tokens too, so turn the setting off
+  there first and see that your workers still get their tasks
+  ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).
+- The Helm chart and the bundles of `codeq install` no longer write
+  `allowProducerAsWorker`. The chart does not render while
+  `config.allowProducerAsWorker` is `true` in your values, and ignores `false`.
+  `true` was its default in v0.5.x, and `helm upgrade --reuse-values` keeps the
+  defaults of the old chart: add `--set config.allowProducerAsWorker=false` there
+  ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).
+- For programs that import `pkg/config`: `Config` has no field
+  `AllowProducerAsWorker`, and the `Message` of a `Deprecation` is a whole
+  sentence that names the setting
+  ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).
+- The way back to v0.6.x closes when the last node of a cluster runs this
+  release. Seconds later the cluster version rises above 1, which is what
+  v0.6.x can apply, and from then on the data can hold records that v0.6.x
+  misreads. A node without Raft is past that point as soon as it has started.
+  To keep the way back open, set `RAFT_MAX_CLUSTER_VERSION=1` on every node
+  before its first start of this release, and remove it, one node at a time,
+  when you no longer need it. Use the variable and not the key
+  `raft.maxClusterVersion`: v0.6.x refuses a configuration file with a key it
+  does not know.
+  [Upgrading a cluster](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md)
+  has the steps of the upgrade and of the way back
+  ([#772](https://github.com/osvaldoandrade/codeq/issues/772)).
+- A server refuses to start when `numShards` in `persistenceConfig` is not the
+  number its data directory was created with, as v0.6.0 announced. Earlier
+  releases started, and the tasks stored before the change were out of reach.
+  Set `numShards` back to the number the error names; it cannot be changed for a
+  directory that holds data. If you lowered it under an earlier release and have
+  run with the lower number since, keep the number and move the unused stores
+  out of the directory instead
+  ([the data directory](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-data-directory),
+  [#772](https://github.com/osvaldoandrade/codeq/issues/772)).
+
+### Added
+
+- `codeq-server --validate` names the deprecated settings of a configuration on
+  the standard error, each in a line that starts with `[WARN]`. Its output and its
+  exit status stay the same. Until now only a start showed them, in the log
+  ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).
+- A Raft cluster has a cluster version, one number that says which features
+  every member can apply. A feature that writes records the previous release
+  does not know waits for it, so nodes of two adjacent minor releases work in
+  one cluster during a rolling upgrade. The leader raises the version by
+  itself, once every member reports on `GET /version` that it supports a
+  higher one; for that every node needs the addresses of its peers in
+  `raft.peerHTTPAddrs`. A node without Raft is at the highest version at once.
+  [Upgrading a cluster](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md)
+  is the guide
+  ([#772](https://github.com/osvaldoandrade/codeq/issues/772)).
+- `raft.maxClusterVersion` (`RAFT_MAX_CLUSTER_VERSION`) holds the cluster
+  version, for an operator who wants to be able to go back to the previous
+  release. One node that sets it holds the whole cluster
+  ([#772](https://github.com/osvaldoandrade/codeq/issues/772)).
+- `GET /version` also returns `minClusterVersion`, `maxClusterVersion`,
+  `clusterVersion`, `pinnedClusterVersion`, `clusterId` and `nodeId`
+  ([#772](https://github.com/osvaldoandrade/codeq/issues/772)).
+- Queue topics and recurring schedules need no setting in a Raft cluster any
+  more. They turn on at cluster version 1, seconds after the last node runs
+  this release or a new cluster has started
+  ([#772](https://github.com/osvaldoandrade/codeq/issues/772)).
+- A server refuses to start in a cluster whose version it does not support,
+  and stops with an error when it learns of such a version while it runs. It
+  would misread the records of the newer release
+  ([#772](https://github.com/osvaldoandrade/codeq/issues/772)).
+- Every Pebble store in a data directory carries a marker: the format of the
+  data, the number of shards, which shard the store is, and the cluster it
+  belongs to. The server checks it at every start and refuses a directory
+  that does not fit its configuration, instead of serving some of the tasks.
+  A directory written by an earlier release is adopted by the first start,
+  with the line `data directory adopted` in the log
+  ([#772](https://github.com/osvaldoandrade/codeq/issues/772)).
+- A node whose data directory belongs to one Raft cluster refuses to join
+  another, for example after a volume was attached to the wrong node
+  ([#772](https://github.com/osvaldoandrade/codeq/issues/772)).
+- A topic can set the backoff of its queue with `retry`:
+  `{"policy", "baseSeconds", "maxSeconds"}`. It applies when a lease runs out
+  and to a `nack` with `"backoff": true`, in place of `backoffPolicy`,
+  `backoffBaseSeconds` and `backoffMaxSeconds` of the server
+  ([#773](https://github.com/osvaldoandrade/codeq/issues/773)).
+- A topic can say how long its dead letters are kept with `dlqRetentionSeconds`
+  ([#773](https://github.com/osvaldoandrade/codeq/issues/773)).
+- The policies of topics apply at cluster version 2, which a Raft cluster reaches
+  by itself once every node runs v0.7.0. Below it the cluster treats them as
+  v0.6.0 did, and a `PUT` with `retry` or `dlqRetentionSeconds` answers
+  `503 feature_unavailable`
+  ([#773](https://github.com/osvaldoandrade/codeq/issues/773)).
+- `POST /v1/codeq/admin/queues/{command}/pause` and `/resume` hold back the
+  tasks of a command and let them go on. While a queue is paused no claim and no
+  stream gets a task of it; creates, schedules and delayed tasks go on, and a
+  worker that holds a task can finish it. The pause lasts through restarts and
+  changes of leader. It concerns the queue of the token's tenant only, needs no
+  topic, and takes an optional `{"reason": "..."}`
+  ([#774](https://github.com/osvaldoandrade/codeq/issues/774)).
+- `GET /v1/codeq/admin/queues/{command}` has the new field `paused` and, for a
+  paused queue, `pausedAt`, `pausedBy` and `pauseReason`
+  ([#774](https://github.com/osvaldoandrade/codeq/issues/774)).
+- `POST /v1/codeq/admin/queues/{command}/purge?state=ready|delayed|dlq&limit=N`
+  deletes waiting tasks with their results and frees their deduplication keys. It
+  answers `{"purged":n,"remaining":true|false}`: repeat it while `remaining` is
+  true. The default limit is 100 and the largest 1000. A task a worker holds is
+  never purged ([#774](https://github.com/osvaldoandrade/codeq/issues/774)).
+- The three routes need the scope `codeq:queues:manage` or `codeq:admin`. In a
+  Raft cluster they answer `503 feature_unavailable` until the cluster version
+  is 2, which it reaches by itself once every node runs v0.7.0 or later
+  ([#774](https://github.com/osvaldoandrade/codeq/issues/774)).
+- `POST /v1/codeq/tasks/{id}/cancel`, with an optional `{"reason": "..."}`,
+  withdraws a task. A task that waits ends at once with the new status
+  `CANCELLED`, and its result callback is sent. A task that a worker holds stays
+  with the worker, which is told to stop and decides how the task ends; if it
+  gives the task back or lets the lease run out, the task ends `CANCELLED` and is
+  not delivered again. Whoever may create a task may cancel it, and a token with
+  the scope `codeq:tasks:cancel` may cancel every task of its tenant
+  ([#775](https://github.com/osvaldoandrade/codeq/issues/775)).
+- `CANCELLED` is a fifth status, and a final one. Clients have to expect it
+  wherever they read the status of a task or of a result, in callbacks too: a
+  client that waits only for `COMPLETED` or `FAILED` would wait forever
+  ([#775](https://github.com/osvaldoandrade/codeq/issues/775)).
+- A worker learns that its task was cancelled from `"cancelRequested": true` in
+  the answer to a heartbeat or a progress report. On the worker stream the server
+  pushes a `TaskCancel` and sets `cancel_requested` on `HeartbeatAck`. The worker
+  then submits a result with the status `CANCELLED`, which the server accepts only
+  after such a request and refuses with `409 cancel_not_requested` otherwise.
+  `nack`, `defer` and `abandon` answer `"status": "cancelled"` for such a task
+  ([#775](https://github.com/osvaldoandrade/codeq/issues/775)).
+- The Go worker client ends the context of the handler when its task is
+  cancelled, with `workerclient.ErrCancelRequested` as the cause, and has a
+  `Cancelled` result. Each handler now has a context of its own, which also ends
+  when the handler returns: work that a handler leaves behind needs another one
+  ([#775](https://github.com/osvaldoandrade/codeq/issues/775)).
+- In a Raft cluster a cancel is refused with `503 feature_unavailable` until every
+  node runs v0.7.0 or later, because an older leader would drop the request
+  ([#775](https://github.com/osvaldoandrade/codeq/issues/775)).
+- The metric `codeq_task_cancelled_total{command,phase}` counts the tasks that
+  ended `CANCELLED`, by where the cancel found them: `waiting` or `in_progress`.
+  The label `status` of `codeq_task_completed_total` can be `CANCELLED` too
+  ([#775](https://github.com/osvaldoandrade/codeq/issues/775)).
+- `maxConsumers` in the policy of a topic is applied: it is the most tasks of the
+  queue that may be in progress at once. A claim over it finds the queue empty
+  and waits, and the end of a task wakes it. Until now the field was stored and
+  had no effect, so check its value on your topics before you upgrade. Zero, or
+  no topic, is no limit. A Raft cluster applies it from cluster version 2 on,
+  which it reaches once every node runs v0.7.0 or later
+  ([#776](https://github.com/osvaldoandrade/codeq/issues/776)).
+- The new setting `limits.tenantMaxInFlight` (`LIMITS_TENANT_MAX_IN_FLIGHT`) is
+  the most tasks one tenant may have in progress in all its queues together. The
+  default of 0 is no limit. v0.6.x refuses a configuration file with a key it
+  does not know: add the key once every node runs v0.7.0 or later, and remove it
+  before a node goes back. The environment variable does no harm there
+  ([#776](https://github.com/osvaldoandrade/codeq/issues/776)).
+- `GET /v1/codeq/admin/queues/{command}` adds `inFlight`, `maxInFlight` and,
+  with a limit per tenant, `tenantInFlight` and `tenantMaxInFlight`. A node that
+  leads no shard leaves them out. The new metric `codeq_queue_inflight{command}`
+  reports the tasks in progress
+  ([#776](https://github.com/osvaldoandrade/codeq/issues/776)).
+- Tasks of a queue can share a `concurrencyKey`, for example the customer they
+  work for. At most `concurrencyLimit` of them (1 to 10000) are in progress at
+  once. Without that field the new `maxInFlightPerKey` in the policy of the topic
+  applies, and without either a key runs one task at a time. The other tasks of the
+  key wait, the tasks of other keys do not, and no worker has to give a task back.
+  Set the fields on a create, per item of a batch, on the producer stream, in the Go
+  producer client or with `codeq task create --concurrency-key`. Every claim and
+  `GET /tasks/{id}` return them
+  ([#777](https://github.com/osvaldoandrade/codeq/issues/777)).
+- `"ordered": true` in the policy of a topic delivers the tasks of a
+  `concurrencyKey` one at a time and in the order of their creation. A task that is
+  given back, or whose lease runs out, comes before the ones behind it, also while
+  it waits for its delay. Such a topic may name only one priority. To give tasks an
+  order, wait for the answer to each create or send them in one batch
+  ([#777](https://github.com/osvaldoandrade/codeq/issues/777)).
+- An `idempotencyKey` or a `deduplicationKey` next to a `concurrencyKey` counts
+  among the tasks with that key. `taskId` together with a `concurrencyKey` is refused
+  on a server with more than one shard
+  ([#777](https://github.com/osvaldoandrade/codeq/issues/777)).
+- `GET /v1/codeq/admin/queues/{command}` adds `parked`, the ready tasks that wait
+  for their key, and `held`, the delayed ones that hold it. The new metric
+  `codeq_dispatch_parked{command}` reports the first
+  ([#777](https://github.com/osvaldoandrade/codeq/issues/777)).
+- A Raft cluster takes these fields from cluster version 2 on, which it reaches once
+  every node runs v0.7.0 or later. Until then a create with a `concurrencyKey` and a
+  topic with `maxInFlightPerKey` or `ordered` are refused with `503`
+  `feature_unavailable`
+  ([#777](https://github.com/osvaldoandrade/codeq/issues/777)).
+- `maxDispatchPerSecond` in the policy of a topic is how many tasks of its queue
+  are delivered per second in the long run, and `dispatchBurst` how many may go
+  out at once after a quiet time (default: what the rate allows in one second,
+  and at least one task). A claim over the rate finds the queue empty and waits,
+  and gets its task when the next one is due. The rate is kept in memory, so a
+  new leader starts with a full burst. Below cluster version 2 a policy with
+  these fields is refused with `503` `feature_unavailable`
+  ([#778](https://github.com/osvaldoandrade/codeq/issues/778)).
+- `GET /v1/codeq/admin/queues/{command}` adds `maxDispatchPerSecond` and
+  `throttled`, and the new metric `codeq_dispatch_throttled_total{command}` counts
+  the claims that the rate held back
+  ([#778](https://github.com/osvaldoandrade/codeq/issues/778)).
+- Quotas bound what one tenant keeps on the server. `limits.maxQueuedPerQueue` is
+  for the tasks that wait in one queue, which is one command of the tenant, and a
+  create beyond it answers `429 queue_full`. `limits.maxSchedulesPerTenant` and
+  `limits.maxTopicsPerTenant` are for its schedules and topics, and a new one
+  beyond them answers `429 quota_exceeded`. All of them are off until you set
+  them. They refuse only what is new: a task that is nacked, requeued or loses its
+  lease always goes back to its queue, and a topic or a schedule that exists can
+  be stored again. A schedule that is due while its queue is full misses that
+  slot. `limits.maxSubscriptionsPerTopic` does nothing until topics have
+  subscriptions. `codeq_quota_refused_total` counts the refusals, and
+  `docs/limits.md` has the details
+  ([#779](https://github.com/osvaldoandrade/codeq/issues/779)).
+- A worker stream holds at most `limits.maxReadyPerStream` open `Ready` requests,
+  1024 unless you change it, and refuses the next one with `rate_limited`. A
+  worker has one open for each free slot, so this only concerns workers with a
+  `Concurrency` above 1024. `0` is no limit
+  ([#779](https://github.com/osvaldoandrade/codeq/issues/779)).
+- Every setting under `rateLimit` has an environment variable:
+  `rateLimit.worker.burstSize` is `RATE_LIMIT_WORKER_BURST_SIZE`. A limit with only
+  one of its two numbers limits nothing, and the server and
+  `codeq-server --validate` now warn about it
+  ([#779](https://github.com/osvaldoandrade/codeq/issues/779)).
+- v0.6 refuses a configuration with one of the new keys under `limits`. Set them
+  once every node runs v0.7.0 or later, and remove them before a node goes back
+  ([#779](https://github.com/osvaldoandrade/codeq/issues/779)).
+- A task can carry `metadata`, a map of strings next to its payload, for example
+  `{"owner": "billing"}`. Set it on a create, per item of a batch, on the
+  producer stream (`CreateTask.metadata`) or in the Go producer client.
+  `GET /tasks/{id}`, every claim, the admin listings and the worker stream
+  (`Task.metadata`) return it, and it stays with the task across retries,
+  deferrals and a requeue from the dead-letter queue. A task has at most 16
+  entries, with keys of 1 to 64 characters from `[A-Za-z0-9._:@+-]` and values of
+  at most 256 bytes. Keys that start with `codeq.` are reserved for the server.
+  Any other create answers `400 invalid_request`
+  ([#780](https://github.com/osvaldoandrade/codeq/issues/780)).
+- `GET /v1/codeq/admin/queues/{command}/tasks` accepts `metadata.<key>=<value>`,
+  once for each key, and lists the tasks that match all of them. There is no
+  index for it: a request reads at most 5,000 tasks and keeps those that match,
+  so a page can hold fewer tasks than `limit`, or none, and still have a
+  `nextCursor`. Follow the cursor until it is absent
+  ([#780](https://github.com/osvaldoandrade/codeq/issues/780)).
+- During a rolling upgrade of a Raft cluster, start to send `metadata` once every
+  node runs v0.7.0. An older node that leads ignores the field, and a task that
+  it changes loses the metadata it had. Nothing else of the task is lost
+  ([#780](https://github.com/osvaldoandrade/codeq/issues/780)).
+- A task has the new field `attemptLog` with its last ten attempts: the worker,
+  when it claimed the task, when and how the attempt ended, and the error. The
+  outcomes are `completed`, `failed`, `nack`, `deferred`, `abandoned`,
+  `lease_expired` and `cancelled`. `GET /v1/codeq/tasks/{id}` and the listings
+  return it, and a requeue from the dead-letter queue keeps it. A claim does not
+  return it, so what a worker receives stays small. The reason of a `defer`,
+  which only the debug log had, is in it too
+  ([#781](https://github.com/osvaldoandrade/codeq/issues/781)).
+- A task in progress has the new field `claimedAt`, also in the answer to a
+  claim ([#781](https://github.com/osvaldoandrade/codeq/issues/781)).
+- The log starts at cluster version 2, which a Raft cluster reaches by itself
+  once every node runs v0.7.0. The attempts before that are not in it
+  ([#781](https://github.com/osvaldoandrade/codeq/issues/781)).
+- `GET /v1/codeq/admin/queues/{command}/tasks` accepts `state=completed`,
+  `failed` and `cancelled`, and lists the tasks that finished with that status,
+  the last ones first, with the paging and the `metadata` filter of the other
+  states. `failed` lists every failed task, so it shows the tasks of `dlq` in the
+  order they failed. A page can hold fewer tasks than `limit`, or none, and still
+  have a `nextCursor`: go on until there is none
+  ([#781](https://github.com/osvaldoandrade/codeq/issues/781)).
+- The three states need cluster version 2, which a Raft cluster reaches by itself
+  once every node runs v0.7.0, and answer `503 feature_unavailable` below it.
+  Tasks that finished before that are not listed; you can still read, requeue
+  and delete them by their ID. A completed task of a topic with absolute expiry
+  is not listed either, because it leaves nothing behind
+  ([#781](https://github.com/osvaldoandrade/codeq/issues/781)).
+- A finished task has the new field `finishedAt`
+  ([#781](https://github.com/osvaldoandrade/codeq/issues/781)).
+- Each finished task takes one more entry in the store until retention removes
+  it. Together with the attempt log that is about 300 bytes for a task that
+  finishes on its first attempt
+  ([#781](https://github.com/osvaldoandrade/codeq/issues/781)).
+- A schedule can spread its tasks, choose what happens to missed slots and wait
+  for its last task. All three fields are optional, and a schedule without them
+  fires as before
+  ([#782](https://github.com/osvaldoandrade/codeq/issues/782)):
+  - `jitterSeconds` (up to 3600) delays each task by a random time, so that many
+    schedules of one slot do not run in the same second.
+  - `catchUp` says which slots still fire after nobody led for a while: `none`,
+    `one` (the first missed slot, the default) or `all`, up to `max` (10 by
+    default, at most 100). There is one task for each slot that fires, also when
+    the leader changes again.
+  - `overlap: skip` skips a slot while the task of the slot before it is
+    unfinished.
+- `POST /v1/codeq/admin/schedules/{name}/run` creates one task of a schedule now
+  and answers `202` with it. The slots of the schedule do not change, and a
+  paused schedule runs too
+  ([#782](https://github.com/osvaldoandrade/codeq/issues/782)).
+- `GET /v1/codeq/admin/schedules/{name}` shows in `recentRuns` what became of the
+  last ten slots and manual runs, and
+  `codeq_schedule_fires_total` has the new outcomes `skipped_overlap`, `missed`
+  and `manual` ([#782](https://github.com/osvaldoandrade/codeq/issues/782)).
+- In the `cron` of a schedule Sunday may be `7` as well as `0`, also in lists and
+  ranges (`5-7`), and the name of a schedule may have 200 characters instead of
+  63 ([#782](https://github.com/osvaldoandrade/codeq/issues/782)).
+- The new setting `limits.minScheduleIntervalSeconds`
+  (`LIMITS_MIN_SCHEDULE_INTERVAL_SECONDS`) bounds how often a schedule may fire.
+  A `PUT` of a rule with two slots closer together answers `400 invalid_request`;
+  schedules already stored keep firing. The default is no bound. v0.6 refuses a
+  configuration with this key: set it once every node runs v0.7.0 or later, and
+  remove it before a node goes back
+  ([#782](https://github.com/osvaldoandrade/codeq/issues/782)).
+- These additions are the feature `schedules-v2` of cluster version 2. During a
+  rolling upgrade they wait until every node runs v0.7.0: a `PUT` that uses one,
+  and a run, answer `503 feature_unavailable` until then, and no history is kept.
+  Schedules that use none of them work all along. `docs/schedules.md` describes
+  schedules in full
+  ([#782](https://github.com/osvaldoandrade/codeq/issues/782)).
+
+### Changed
+
+- As announced in v0.6.0, `deadLetterTopicRef` takes effect while the tenant
+  has a topic with that name: each task that is dead-lettered then also becomes
+  a new task of that topic, with the same payload, metadata and trace and a
+  `deadLetter` block that says where it comes from. The original stays in its own
+  dead-letter queue.
+  Make sure that something consumes the queue of the dead-letter topic, or
+  delete the topic. A topic with absolute expiry keeps its dead letters to
+  itself
+  ([#773](https://github.com/osvaldoandrade/codeq/issues/773)).
+- `deadLetterTopicRef` is optional now. Leave it out if the dead letters are to
+  stay in their own queue only. A reference to a topic that does not exist is
+  accepted and has no effect until it does, and one that leads back to the topic
+  itself answers `422 validation_failed`
+  ([#773](https://github.com/osvaldoandrade/codeq/issues/773)).
+- `codeq_dead_letter_routes_total{command,outcome}` counts the dead letters of
+  the topics that name a dead-letter topic: `copied`, or in their own queue only
+  because of `no_topic`, `circle` or `absolute_expiry`. The log warns of such a
+  topic at most once an hour
+  ([#773](https://github.com/osvaldoandrade/codeq/issues/773)).
+- As announced in v0.6.0, a task that is created without `maxAttempts` gets the
+  `maxAttempts` of the topic of its queue. It used to get `maxAttemptsDefault`,
+  5, whatever the topic said. A create that names a value is not affected, and a
+  task keeps the value it was created with, so the tasks that exist at the
+  upgrade are not affected either
+  ([#773](https://github.com/osvaldoandrade/codeq/issues/773)).
+- As announced in v0.6.0, a create whose priority is not in the `priorityTiers`
+  of the topic answers `400 invalid_request`. A create without a priority has
+  priority 0, so it is refused where 0 is not a tier: let the producer name a
+  priority, or add 0 to the tiers
+  ([#773](https://github.com/osvaldoandrade/codeq/issues/773)).
+- A `PUT` of a topic refuses 10 in `priorityTiers` with `422 validation_failed`,
+  because tasks have priorities from 0 to 9. A topic that is stored with 10
+  keeps working, and its 10 is read as 9
+  ([#773](https://github.com/osvaldoandrade/codeq/issues/773)).
+- A `PUT` of a schedule whose priority the topic of its command does not allow
+  answers `422 validation_failed`. A schedule that is stored already goes on
+  firing with its priority
+  ([#773](https://github.com/osvaldoandrade/codeq/issues/773)).
+- As announced in v0.6.0, a finished task and its result are kept for the
+  `retentionSeconds` of the topic, or for 24 hours without one, counted from the
+  moment the task finished. It used to be 24 hours from its creation in most
+  cases, so a task that had waited for 23 hours lost its result an hour after it
+  completed
+  ([#773](https://github.com/osvaldoandrade/codeq/issues/773)).
+- As announced in v0.6.0, dead-lettered tasks are kept for 14 days, or for the
+  new `dlqRetentionSeconds` of the topic. It was about a day. Expect the
+  dead-letter queues, and an alert on their size, to grow for two weeks after the
+  upgrade
+  ([#773](https://github.com/osvaldoandrade/codeq/issues/773)).
+- Tasks that finished before the upgrade go by the old rule, and topics with
+  absolute expiry do not change
+  ([#773](https://github.com/osvaldoandrade/codeq/issues/773)).
+- The rate limits of the API (`rateLimit.producer`, `rateLimit.worker` and
+  `rateLimit.admin`) count the requests of a tenant and no longer those of a
+  token, and they also count what comes over the gRPC streams. A batch create over
+  HTTP still counts once; on a producer stream every create in a batch counts, and
+  on a worker stream every `Ready`. A run of a schedule and a cancel count as a
+  create. Over the rate, a create on a stream has `rate_limited` in its ack, and a
+  `Ready` waits, so the workers get their tasks more slowly. If you set these
+  limits, check that the values fit everything a tenant sends, `rateLimit.worker`
+  above all: it now also bounds how many tasks, or batches of tasks, all the
+  stream workers of a tenant get in a minute. The example configuration had 500
+  there ([#779](https://github.com/osvaldoandrade/codeq/issues/779)).
+- The Helm chart keeps its volume claims when a release is uninstalled, and when
+  a later chart no longer has them. Until now `helm uninstall` deleted the claim
+  with the tasks. To get rid of the data, delete the claims yourself; the README
+  of the chart has the command. Upgrade to this chart before you upgrade to the
+  one of v0.8.0, which deploys codeQ differently
+  ([#788](https://github.com/osvaldoandrade/codeq/issues/788)).
+- The server no longer prints its list of routes at every start. The lines
+  started with `[GIN-debug]`, were no JSON and ignored `logLevel`. Set
+  `GIN_MODE=debug` to see them; setting `GIN_MODE=release` is not needed any
+  more ([#789](https://github.com/osvaldoandrade/codeq/issues/789)).
+
+### Deprecated
+
+- `raft.topicCatalogProtocol` and `raft.scheduleCatalogProtocol`
+  (`RAFT_TOPIC_CATALOG_PROTOCOL`, `RAFT_SCHEDULE_CATALOG_PROTOCOL`) are
+  deprecated, as v0.6.0 announced: the cluster version turns the two catalogs
+  on. In this release they work as before. The server logs a warning
+  (`codeq_deprecated_setting`) for each one that is set, and
+  `codeq-server --validate` names it. Delete them once `clusterVersion` on
+  `GET /version` is 1 or above on every node
+  ([#772](https://github.com/osvaldoandrade/codeq/issues/772)).
+
+### Fixed
+
+- A rate limit no longer forgets what a client has used up when the client is
+  quiet for ten minutes. A limit that takes longer than that to refill gave it the
+  whole `burstSize` again
+  ([#779](https://github.com/osvaldoandrade/codeq/issues/779)).
+- The server works on at most 1024 messages of a gRPC stream at a time, besides the
+  open `Ready` requests, which `limits.maxReadyPerStream` bounds. So the memory that a
+  stream takes is bounded. The server stops reading a stream when that many of its
+  messages are unanswered, and goes on when it is done with one of them. The Go
+  clients need no change. A client of your own has to read the answers while it sends,
+  see
+  [On the streams](https://github.com/osvaldoandrade/codeq/blob/main/docs/limits.md#on-the-streams)
+  ([#779](https://github.com/osvaldoandrade/codeq/issues/779)).
+- The messages of the gRPC streams take less CPU time on the server
+  ([#779](https://github.com/osvaldoandrade/codeq/issues/779)).
+- A trace no longer ends at the queue. A task keeps the W3C trace context of the
+  request that created it, in `traceParent` and `traceState`, which existed and
+  were never filled. It comes from the headers `traceparent` and `tracestate`, or
+  from the new fields `traceParent` and `traceState` of a create, which win. The
+  producer stream ignored its `trace_parent` and `trace_state` and now uses them.
+  A value that is not valid is ignored. Workers get the context with the claimed
+  task, over HTTP and in the new fields `trace_parent` and `trace_state` of the
+  worker stream's `Task`. This works with `tracingEnabled` off too
+  ([#780](https://github.com/osvaldoandrade/codeq/issues/780)).
+- The Go worker client runs each call of a handler in a span,
+  `codeq.task.handle`, that continues the trace of the task. A program that has
+  set a tracer provider with `otel.SetTracerProvider` sees one more span per task
+  after the upgrade, and the spans its handlers start join the trace of the
+  producer and follow its sampling decision. In any other program nothing is
+  recorded
+  ([#780](https://github.com/osvaldoandrade/codeq/issues/780)).
+- The result callback carries the trace its task was created in, whether a
+  result, a batch of results, a nack or an expired lease ended the task. Until
+  now it carried at most the trace of the request that ended it
+  ([#780](https://github.com/osvaldoandrade/codeq/issues/780)).
+- A Raft follower passes the trace context of a request on to the leader. It
+  dropped the headers
+  ([#780](https://github.com/osvaldoandrade/codeq/issues/780)).
+- A server that stops no longer ends in a panic (`pebble: closed`) while it is at
+  work: with producers or workers connected over gRPC, when a schedule is due,
+  when expired subscriptions are being removed, or when a new Raft leader makes
+  itself known at that moment. It finishes what is in progress before it closes
+  its stores. On a single node without `fsyncOnCommit`, the panic could lose the
+  last writes the server had acknowledged. Before you stop such a node for this
+  upgrade, stop the producers and workers that are connected to it over gRPC
+  ([#786](https://github.com/osvaldoandrade/codeq/issues/786)).
+- The log and the traces no longer hold the URL of a webhook that cannot be
+  reached, which can carry credentials in its path or its query. A result
+  callback that was given up logged the whole URL, and the error of every failed
+  attempt, in the log line of a queue-ready notification and in the spans of
+  both, repeated it. They name the host now and say in fixed words what went
+  wrong, such as "connection refused" or "no answer in time". If you keep logs or
+  traces of failed callbacks for long, look for such URLs and replace the
+  credentials they show
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- A worker can complete a task without a `result`: `{"status":"COMPLETED"}` over
+  HTTP and `workerclient.Completed(nil)` in Go, one task or a batch. The server
+  refused that with `invalid_request`, although the Go client documents nil for
+  "no payload". The client only logged a warning, so the task was delivered again
+  when its lease ended and landed in the dead-letter queue after its last attempt.
+  The fix is in the server and helps workers built with older clients too.
+  `GET /v1/codeq/tasks/{id}/result` shows such an outcome without a `result`, and
+  its callback has `"result":null`, as the one of a failed task does. `FAILED`
+  still needs an `error`
+  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- `SHA256SUMS.txt` of a release names the files as they are downloaded, so
+  `shasum -a 256 -c SHA256SUMS.txt` works next to them. The names had the prefix
+  `dist/`, and the check failed for everybody who tried it
+  ([#800](https://github.com/osvaldoandrade/codeq/issues/800)).
+- A write the server acknowledged reaches the disk shortly after, also when
+  nothing else is written. Without `fsyncOnCommit`, the default, it stayed in the
+  memory of the process until later writes pushed it out. On a quiet server a
+  task that had been acknowledged minutes ago was lost when the process was
+  killed, for example for lack of memory, and in a cluster when that happened to
+  a majority of the nodes at the same time. A killed process or a power failure
+  can now take the writes of about the last 100 ms, or of ten times what a sync
+  takes on your disk if that is longer
+  ([#837](https://github.com/osvaldoandrade/codeq/issues/837)).
+- `syncIntervalMs` in `persistenceConfig` sets how often the server syncs its
+  writes in the background, in milliseconds. The default is 100: at most ten
+  syncs per second and shard, fewer on a disk that needs more than 10 ms for one,
+  and none while nothing is written. `0` turns it off and brings the old behavior
+  back. `fsyncOnCommit: true` is still the setting that loses nothing. v0.6.x does
+  not start with a configuration that has this key: set it once every node runs
+  v0.7.0, and remove it before you go back to v0.6.x
+  ([#837](https://github.com/osvaldoandrade/codeq/issues/837)).
+- A server whose disk fails a background sync logs
+  `codeq_storage_sync_failed` and exits, instead of acknowledging writes it can
+  no longer keep. The metrics `codeq_storage_sync_total{outcome}` and
+  `codeq_storage_sync_duration_seconds` describe the syncs.
+  [Storage safety](https://github.com/osvaldoandrade/codeq/blob/main/docs/storage-safety.md#when-an-acknowledged-write-is-on-the-disk)
+  says what each setting can lose
+  ([#837](https://github.com/osvaldoandrade/codeq/issues/837)).
+- A Raft leader keeps sending entries to a follower that refused some, answered
+  too late or knew a newer term. When such an answer came at a bad moment, the
+  follower got heartbeats but no more entries until the leader changed. The
+  cluster then had one copy less than it seemed to have, with three nodes the
+  loss of the other follower stopped it, and the leader hung when it was stopped
+  ([#849](https://github.com/osvaldoandrade/codeq/issues/849)).
+- A Go worker goes on after the server has refused a claim. Each refusal cost it
+  a slot for good. Once all were gone it got no more tasks, while its stream stayed
+  open and `Run` did not return. In a Raft cluster with one shard, the default,
+  that happened to every worker whose node did not lead, and to the others when the
+  leader changed. Now a slot asks again after `Config.IdleBackoff`, which doubles up
+  to 5 seconds, and a worker goes to work when its node becomes the leader. It logs
+  once that it has to wait and once that tasks come again. This is a fix of
+  `pkg/workerclient`: build your workers with this version, whatever the version of
+  the server is
+  ([#860](https://github.com/osvaldoandrade/codeq/issues/860)).
+- `workerclient.Client.Run` returns the error `forbidden` when the token lacks the
+  scope `codeq:claim`. Such a worker went silent, and now it ends. Give its token
+  the scope, see
+  [Scopes](https://github.com/osvaldoandrade/codeq/blob/main/docs/security/scopes.md#working-on-tasks)
+  ([#860](https://github.com/osvaldoandrade/codeq/issues/860)).
+- Numbers in the payload and in the result of a task keep all their digits. A
+  create over HTTP, and a result over HTTP or on the worker stream, turned them
+  into doubles. That changed whole numbers above 2^53, such as IDs of 64 bits,
+  without an error: a worker got `1234567890123456800` in place of
+  `1234567890123456789`. Now everybody gets the number as it was written, `1.10`
+  included, and `codeq task create --payload` sends it that way. Tasks and results
+  that are stored already stay as they are. A result with a number that no double
+  can hold, such as `1e400`, is still refused with `invalid_request`; in a batch
+  that is now the answer for this item only
+  ([#870](https://github.com/osvaldoandrade/codeq/issues/870)).
+
+### Announced for the next release
+
+- From v0.8.0 the server ignores `raft.topicCatalogProtocol` and
+  `raft.scheduleCatalogProtocol`; the cluster version alone turns queue topics
+  and recurring schedules on. Before you upgrade to it, check that
+  `clusterVersion` on `GET /version` is 1 or above on every node, and delete
+  the two settings. A cluster that stays at version 0 names the reason in the
+  log of its leader (`the cluster version cannot rise yet`); most often a node
+  has no entry in `raft.peerHTTPAddrs`
+  ([#772](https://github.com/osvaldoandrade/codeq/issues/772)).
+- From v0.8.0 a Raft node that starts with an empty data directory takes no part
+  in a cluster that has been formed before until an operator adds it, with the new
+  commands `codeq cluster remove` and `codeq cluster add`. Until then it answers
+  `503`, does not vote and confirms no writes, like a node that is down. Today it
+  takes its old place by itself. It then votes although it has forgotten which
+  writes it had confirmed, and an acknowledged write can be lost when the leader
+  fails at that moment. If you replace nodes or empty their volumes with a script,
+  add the two commands to it when you upgrade. Until then follow
+  [the steps for an empty data directory](https://github.com/osvaldoandrade/codeq/blob/main/docs/storage-safety.md#a-node-that-starts-with-an-empty-data-directory).
+  A node with `raft.bootstrap` forms a new cluster only once each of its peers has
+  answered that its data directory is empty too, so start all nodes of a new cluster.
+  Nothing changes for a server without Raft and for nodes that keep their data
+  directory
+  ([#784](https://github.com/osvaldoandrade/codeq/issues/784)).
+- From v0.8.0 a server with `raft.enabled: true` syncs every commit to disk
+  unless `fsyncOnCommit` is set to `false`. Today it does so only with
+  `fsyncOnCommit: true`, and without it a power failure on several nodes at once
+  can take acknowledged writes. A commit then waits for the disks of a majority,
+  so throughput depends on how fast they sync. Try `fsyncOnCommit: true` in
+  `persistenceConfig` before you upgrade, or set it to `false` to keep what you
+  have. Nothing changes for a server without Raft
+  ([#787](https://github.com/osvaldoandrade/codeq/issues/787)).
+- From v0.8.0 the Helm chart deploys a `StatefulSet` in place of the
+  `Deployment`, `replicaCount` is 1 for a single node and 3 or 5 for a Raft
+  cluster, and `autoscaling` is gone: a data directory belongs to one process.
+  Install the chart of v0.7.0 first, because it makes Helm keep the volume with
+  your tasks. If you set `replicaCount` above 1 or `autoscaling.enabled: true`,
+  go back to one replica now; today such pods share one volume, and only one of
+  them can open it
+  ([#788](https://github.com/osvaldoandrade/codeq/issues/788)).
+- From v0.8.0 the gauge `codeq_queue_depth` is deprecated, and
+  `codeq_queue_tasks` replaces it. The old one is adjusted in memory when a task
+  is created, claimed or requeued from the dead letters, so it is wrong after a
+  restart, a `nack` or a change of the Raft leader. The new one has the counts of
+  the store, for the states `ready`, `delayed`, `in_progress` and `dlq`. v0.8.0
+  has both; change your dashboards and alerts then
+  ([#789](https://github.com/osvaldoandrade/codeq/issues/789)).
+
 ## [0.6.0] - 2026-12-25
 
 ### Security

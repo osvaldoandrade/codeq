@@ -382,3 +382,105 @@ No incompatible changes.
   are counted for each token today, and they also apply to creates and claims on
   the gRPC streams. If you set them, check that the values fit a whole tenant
   ([#779](https://github.com/osvaldoandrade/codeq/issues/779)).
+
+## 0.7.0
+
+### What breaks in this release
+
+- A claim for no command gets `400 invalid_request`, and on the worker stream a
+  `ServerError` with that code. A claim is for the commands it names, or else for
+  the ones that the `eventTypes` of its token list, and `*` lists none. Until now
+  a claim without commands under a grant with `*` was for `GENERATE_MASTER` and
+  `GENERATE_CREATIVE`; with `["*", "render"]` it is for `render` now. Name the
+  commands in each claim (`commands` over HTTP and in `Ready`, `Commands` in the
+  Go client, whose `Run` returns the refusal), or list them in `eventTypes`.
+  v0.6.0 logs a warning with the event `codeq_deprecated_claim` for each tenant
+  that has claims to change
+  ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).
+- `allowProducerAsWorker` (`ALLOW_PRODUCER_AS_WORKER`) is removed. It let every
+  token that may create tasks work on them too. The server refuses to start while
+  the configuration has it on, and names the setting. Give the tokens of your
+  workers the worker scopes they use and `eventTypes`, as
+  `docs/security/scopes.md` describes, and delete the line; `false` is ignored
+  with a warning. v0.6.0 works with such tokens too, so turn the setting off
+  there first and see that your workers still get their tasks
+  ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).
+- The Helm chart and the bundles of `codeq install` no longer write
+  `allowProducerAsWorker`. The chart does not render while
+  `config.allowProducerAsWorker` is `true` in your values, and ignores `false`.
+  `true` was its default in v0.5.x, and `helm upgrade --reuse-values` keeps the
+  defaults of the old chart: add `--set config.allowProducerAsWorker=false` there
+  ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).
+- For programs that import `pkg/config`: `Config` has no field
+  `AllowProducerAsWorker`, and the `Message` of a `Deprecation` is a whole
+  sentence that names the setting
+  ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).
+- The way back to v0.6.x closes when the last node of a cluster runs this
+  release. Seconds later the cluster version rises above 1, which is what
+  v0.6.x can apply, and from then on the data can hold records that v0.6.x
+  misreads. A node without Raft is past that point as soon as it has started.
+  To keep the way back open, set `RAFT_MAX_CLUSTER_VERSION=1` on every node
+  before its first start of this release, and remove it, one node at a time,
+  when you no longer need it. Use the variable and not the key
+  `raft.maxClusterVersion`: v0.6.x refuses a configuration file with a key it
+  does not know.
+  [Upgrading a cluster](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md)
+  has the steps of the upgrade and of the way back
+  ([#772](https://github.com/osvaldoandrade/codeq/issues/772)).
+- A server refuses to start when `numShards` in `persistenceConfig` is not the
+  number its data directory was created with, as v0.6.0 announced. Earlier
+  releases started, and the tasks stored before the change were out of reach.
+  Set `numShards` back to the number the error names; it cannot be changed for a
+  directory that holds data. If you lowered it under an earlier release and have
+  run with the lower number since, keep the number and move the unused stores
+  out of the directory instead
+  ([the data directory](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-data-directory),
+  [#772](https://github.com/osvaldoandrade/codeq/issues/772)).
+
+### What the next release will change
+
+- From v0.8.0 the server ignores `raft.topicCatalogProtocol` and
+  `raft.scheduleCatalogProtocol`; the cluster version alone turns queue topics
+  and recurring schedules on. Before you upgrade to it, check that
+  `clusterVersion` on `GET /version` is 1 or above on every node, and delete
+  the two settings. A cluster that stays at version 0 names the reason in the
+  log of its leader (`the cluster version cannot rise yet`); most often a node
+  has no entry in `raft.peerHTTPAddrs`
+  ([#772](https://github.com/osvaldoandrade/codeq/issues/772)).
+- From v0.8.0 a Raft node that starts with an empty data directory takes no part
+  in a cluster that has been formed before until an operator adds it, with the new
+  commands `codeq cluster remove` and `codeq cluster add`. Until then it answers
+  `503`, does not vote and confirms no writes, like a node that is down. Today it
+  takes its old place by itself. It then votes although it has forgotten which
+  writes it had confirmed, and an acknowledged write can be lost when the leader
+  fails at that moment. If you replace nodes or empty their volumes with a script,
+  add the two commands to it when you upgrade. Until then follow
+  [the steps for an empty data directory](https://github.com/osvaldoandrade/codeq/blob/main/docs/storage-safety.md#a-node-that-starts-with-an-empty-data-directory).
+  A node with `raft.bootstrap` forms a new cluster only once each of its peers has
+  answered that its data directory is empty too, so start all nodes of a new cluster.
+  Nothing changes for a server without Raft and for nodes that keep their data
+  directory
+  ([#784](https://github.com/osvaldoandrade/codeq/issues/784)).
+- From v0.8.0 a server with `raft.enabled: true` syncs every commit to disk
+  unless `fsyncOnCommit` is set to `false`. Today it does so only with
+  `fsyncOnCommit: true`, and without it a power failure on several nodes at once
+  can take acknowledged writes. A commit then waits for the disks of a majority,
+  so throughput depends on how fast they sync. Try `fsyncOnCommit: true` in
+  `persistenceConfig` before you upgrade, or set it to `false` to keep what you
+  have. Nothing changes for a server without Raft
+  ([#787](https://github.com/osvaldoandrade/codeq/issues/787)).
+- From v0.8.0 the Helm chart deploys a `StatefulSet` in place of the
+  `Deployment`, `replicaCount` is 1 for a single node and 3 or 5 for a Raft
+  cluster, and `autoscaling` is gone: a data directory belongs to one process.
+  Install the chart of v0.7.0 first, because it makes Helm keep the volume with
+  your tasks. If you set `replicaCount` above 1 or `autoscaling.enabled: true`,
+  go back to one replica now; today such pods share one volume, and only one of
+  them can open it
+  ([#788](https://github.com/osvaldoandrade/codeq/issues/788)).
+- From v0.8.0 the gauge `codeq_queue_depth` is deprecated, and
+  `codeq_queue_tasks` replaces it. The old one is adjusted in memory when a task
+  is created, claimed or requeued from the dead letters, so it is wrong after a
+  restart, a `nack` or a change of the Raft leader. The new one has the counts of
+  the store, for the states `ready`, `delayed`, `in_progress` and `dlq`. v0.8.0
+  has both; change your dashboards and alerts then
+  ([#789](https://github.com/osvaldoandrade/codeq/issues/789)).

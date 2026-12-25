@@ -41,6 +41,8 @@ where the design is argued.
 
 ## v0.5.16: notice and isolation
 
+Released: [v0.5.16](https://github.com/osvaldoandrade/codeq/releases/tag/v0.5.16).
+
 A small release that goes out before any incompatible change.
 
 | ID | Feature | Why | Size | ADR | Issue |
@@ -49,6 +51,8 @@ A small release that goes out before any incompatible change.
 | N2 | Tenant isolation: audit fixes and a conformance suite | The rules were never checked route by route | M | [0018](adr/0018-tenant-isolation-and-scopes.md) | #760 |
 
 ## v0.6.0: the delivery contract
+
+Released: [v0.6.0](https://github.com/osvaldoandrade/codeq/releases/tag/v0.6.0).
 
 Tracking issue: #804.
 
@@ -73,6 +77,8 @@ land first.
 Also in this release: #736 (with D7), #744 and #734 (closed by D12).
 
 ## v0.7.0: queue control
+
+Released: [v0.7.0](https://github.com/osvaldoandrade/codeq/releases/tag/v0.7.0).
 
 Tracking issue: #805.
 
