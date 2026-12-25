@@ -76,10 +76,10 @@ func TestPurgeRemovesTheTasksOfOneState(t *testing.T) {
 		deadLetter(t, repo, domain.CmdGenerateCreative, dlqTenant, 0),
 	}
 
-	if _, err := repo.PurgeQueue(context.Background(), dlqCmd, dlqTenant, domain.QueueStateInProgress, purgeAll); !errors.Is(err, domain.ErrInvalidQueueState) {
+	if _, err := repo.PurgeQueue(context.Background(), dlqCmd, dlqTenant, domain.QueueStateInProgress, purgeAll); !errors.Is(err, domain.ErrInvalidPurgeState) {
 		t.Fatalf("purge of the tasks in progress: %v", err)
 	}
-	if _, err := repo.PurgeQueue(context.Background(), dlqCmd, dlqTenant, "finished", purgeAll); !errors.Is(err, domain.ErrInvalidQueueState) {
+	if _, err := repo.PurgeQueue(context.Background(), dlqCmd, dlqTenant, "finished", purgeAll); !errors.Is(err, domain.ErrInvalidPurgeState) {
 		t.Fatalf("purge of an unknown state: %v", err)
 	}
 	want := domain.QueueStats{Command: dlqCmd, Ready: 3, Delayed: 3, InProgress: 1, DLQ: 2}
@@ -805,10 +805,10 @@ func TestShardedPurgeWalksEveryShard(t *testing.T) {
 			t.Fatalf("shard %d: %+v", i, st)
 		}
 	}
-	if _, err := sharded.PurgeQueue(context.Background(), dlqCmd, dlqTenant, "finished", 4); !errors.Is(err, domain.ErrInvalidQueueState) {
+	if _, err := sharded.PurgeQueue(context.Background(), dlqCmd, dlqTenant, "finished", 4); !errors.Is(err, domain.ErrInvalidPurgeState) {
 		t.Fatalf("purge of an unknown state: %v", err)
 	}
-	if _, err := sharded.PurgeQueue(context.Background(), dlqCmd, dlqTenant, domain.QueueStateInProgress, 4); !errors.Is(err, domain.ErrInvalidQueueState) {
+	if _, err := sharded.PurgeQueue(context.Background(), dlqCmd, dlqTenant, domain.QueueStateInProgress, 4); !errors.Is(err, domain.ErrInvalidPurgeState) {
 		t.Fatalf("purge of the tasks in progress: %v", err)
 	}
 }

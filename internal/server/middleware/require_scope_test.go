@@ -101,6 +101,18 @@ func TestAGuardWithSeveralScopesAsksForOne(t *testing.T) {
 	}
 }
 
+// The handler learns who asks from the token.
+func TestSubjectIsTheOneOfTheToken(t *testing.T) {
+	var got string
+	behind(t, RequireScope(auth.ScopeQueuesManage), &config.Config{}, producerWith(auth.ScopeQueuesManage), "", func(c *gin.Context) { got = Subject(c) })
+	if got != "someone" {
+		t.Fatalf("subject %q", got)
+	}
+	if got := Subject(&gin.Context{}); got != "" {
+		t.Fatalf("subject %q without a token", got)
+	}
+}
+
 // TestNothingImpliesTheOperator is ADR 0018 rule 4: codeq:operator is held
 // only by a token that names it.
 func TestNothingImpliesTheOperator(t *testing.T) {

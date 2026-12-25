@@ -31,8 +31,8 @@ const purgeChunk = 64
 // The claim hints of the ready tasks it removes stay in memory, as after a
 // delete. The claims that meet them drop them.
 func (r *TaskRepository) PurgeQueue(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, limit int) (*domain.QueuePurge, error) {
-	if state == domain.QueueStateInProgress {
-		return nil, domain.ErrInvalidQueueState
+	if !state.Purgeable() {
+		return nil, domain.ErrInvalidPurgeState
 	}
 	spans, err := stateRanges(cmd, tenantID, state)
 	if err != nil {

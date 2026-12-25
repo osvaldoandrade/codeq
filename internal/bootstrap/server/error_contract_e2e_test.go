@@ -203,6 +203,19 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 			{name: "unknown state", path: pathAdminQueues + "/contract/tasks?state=lost", token: admin, code: domain.ErrInvalidRequest},
 			{name: "malformed cursor", path: pathAdminQueues + "/contract/tasks?state=ready&cursor=x", token: admin, code: domain.ErrInvalidRequest},
 		},
+		"POST /v1/codeq/admin/queues/:command/pause": {
+			{name: "malformed body", path: pathAdminQueues + "/contract/pause", token: admin, body: malformed, code: domain.ErrInvalidRequest},
+			{name: "reason over the limit", path: pathAdminQueues + "/contract/pause", token: admin, body: map[string]any{keyReason: strings.Repeat("x", 501)}, code: domain.ErrInvalidRequest},
+		},
+		"POST /v1/codeq/admin/queues/:command/resume": {
+			{name: "malformed body", path: pathAdminQueues + "/contract/resume", token: admin, body: malformed, code: domain.ErrInvalidRequest},
+			{name: "no administrator", path: pathAdminQueues + "/contract/resume", token: producer, code: domain.ErrForbidden},
+		},
+		"POST /v1/codeq/admin/queues/:command/purge": {
+			{name: "no state", path: pathAdminQueues + "/contract/purge", token: admin, code: domain.ErrInvalidRequest},
+			{name: "tasks in progress", path: pathAdminQueues + "/contract/purge?state=inProgress", token: admin, code: domain.ErrInvalidRequest},
+			{name: "limit out of range", path: pathAdminQueues + "/contract/purge?state=ready&limit=5000", token: admin, code: domain.ErrInvalidRequest},
+		},
 		"POST /v1/codeq/admin/queues/:command/dlq/requeue": {
 			{name: "limit out of range", path: pathAdminQueues + "/contract/dlq/requeue?limit=5000", token: admin, code: domain.ErrInvalidRequest},
 		},

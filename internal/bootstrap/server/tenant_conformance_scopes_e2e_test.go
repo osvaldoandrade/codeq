@@ -64,6 +64,10 @@ var routeScopes = map[string][]string{
 	"GET /v1/codeq/admin/queues/:command":       {auth.ScopeQueuesRead, auth.ScopeTopicsManage},
 	"GET /v1/codeq/admin/queues/:command/tasks": {auth.ScopeQueuesRead},
 
+	"POST /v1/codeq/admin/queues/:command/pause":  {auth.ScopeQueuesManage},
+	"POST /v1/codeq/admin/queues/:command/resume": {auth.ScopeQueuesManage},
+	"POST /v1/codeq/admin/queues/:command/purge":  {auth.ScopeQueuesManage},
+
 	"POST /v1/codeq/admin/queues/:command/dlq/requeue": {auth.ScopeDLQManage},
 	"POST /v1/codeq/admin/tasks/:id/requeue":           {auth.ScopeDLQManage},
 	"DELETE /v1/codeq/admin/tasks/:id":                 {auth.ScopeDLQManage},
@@ -71,7 +75,7 @@ var routeScopes = map[string][]string{
 }
 
 // scopesWithoutARoute exist for features that are still to come.
-var scopesWithoutARoute = []string{auth.ScopeQueuesManage, auth.ScopeTasksCancel}
+var scopesWithoutARoute = []string{auth.ScopeTasksCancel}
 
 // tableScopes are the scopes of the table that a token may carry next to
 // others.

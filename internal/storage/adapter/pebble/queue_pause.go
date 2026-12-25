@@ -122,6 +122,12 @@ func (s *QueueStateStore) Resume(ctx context.Context, cmd domain.Command, tenant
 	return ended, nil
 }
 
+// Paused reports whether the queue (cmd, tenantID) is paused, as the claims of
+// this node see it.
+func (s *QueueStateStore) Paused(cmd domain.Command, tenantID string) bool {
+	return s.paused.get(cmd, tenantID).Paused
+}
+
 // lockForWrite passes the leader gate, takes the lock of the store and passes
 // the gate again: the leadership may have changed while it waited. A follower
 // is refused here, also when there is nothing to write.
