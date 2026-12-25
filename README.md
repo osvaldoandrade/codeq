@@ -472,7 +472,9 @@ six sections:
 
 The plan to 1.0 (features, their order and the exit criteria) is in
 [docs/roadmap-1.0.md](docs/roadmap-1.0.md). Design decisions are recorded as
-[ADRs](docs/adr/README.md).
+[ADRs](docs/adr/README.md). How the delivery promises are tested against
+killed, paused and partitioned nodes is in
+[docs/resilience.md](docs/resilience.md).
 
 What each release changed is in [CHANGELOG.md](CHANGELOG.md). What breaks in a
 release, and what the release after it will change, is in
