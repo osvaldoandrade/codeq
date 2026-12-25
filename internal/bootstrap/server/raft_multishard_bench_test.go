@@ -50,9 +50,9 @@ func TestRaftBench_MultiShardScale(t *testing.T) {
 		}
 		nodes := make([]*raftTestNode, numNodes)
 		for i, id := range []string{"node-2", "node-3"} {
-			nodes[i+1] = startMultiShardRaftNode(t, id, peers, numShards, false)
+			nodes[i+1] = startMultiShardRaftNode(t, id, peers, numShards, false, benchTimeouts)
 		}
-		nodes[0] = startMultiShardRaftNode(t, "node-1", peers, numShards, true)
+		nodes[0] = startMultiShardRaftNode(t, "node-1", peers, numShards, true, benchTimeouts)
 		t.Cleanup(func() {
 			for _, n := range nodes {
 				if n != nil && !n.closed.Load() {

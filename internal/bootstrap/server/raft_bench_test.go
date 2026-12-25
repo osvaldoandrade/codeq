@@ -65,7 +65,7 @@ func TestRaftBench_VsSingleNode(t *testing.T) {
 		}
 		nodes := make([]*raftTestNode, 3)
 		for i, id := range []string{"node-1", "node-2", "node-3"} {
-			nodes[i] = startRaftNode(t, id, peers, i == 0)
+			nodes[i] = startRaftNodeAt(t, t.TempDir()+"/pebble", id, peers, i == 0, false, benchTimeouts)
 		}
 		t.Cleanup(func() {
 			for _, n := range nodes {
@@ -92,6 +92,13 @@ func TestRaftBench_VsSingleNode(t *testing.T) {
 }
 
 var baselineCycles atomic.Int64
+
+// benchTimeouts are the Raft timeouts the benchmarks have always run with. They
+// set how often a leader sends heartbeats, so with others the numbers could not be
+// compared with older ones.
+func benchTimeouts(cfg *config.RaftConfig) {
+	cfg.HeartbeatMS, cfg.ElectionMS, cfg.LeaderLeaseMS = 50, 50, 50
+}
 
 // startSingleNodeBenchServer brings up a non-raft Pebble Application
 // — the baseline for the bench. Same REST surface, no replication.

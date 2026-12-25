@@ -127,10 +127,7 @@ func TestWorkersAcrossLeaderChanges(t *testing.T) {
 			cfg.WorkerStreamAddr = freeAddr(t)
 			return cfg
 		},
-		raft: func(cfg *config.RaftConfig) {
-			cfg.HeartbeatMS, cfg.ElectionMS, cfg.LeaderLeaseMS = 300, 300, 200
-			links.join(t, cfg)
-		},
+		raft: func(cfg *config.RaftConfig) { links.join(t, cfg) },
 	})
 	const slots, tasks = 3, 10
 	first := c.waitLeaderOfAll(20 * time.Second)

@@ -5,8 +5,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -53,7 +53,7 @@ func TestRaft_Mux_3Node_4Shard(t *testing.T) {
 		return out
 	}
 
-	ids := submitTasksAcrossNodes(t, survivors(), 40, 5*time.Second)
+	ids := submitTasksAcrossNodes(t, survivors(), 40, wait.DefaultTimeout)
 	for _, n := range survivors() {
 		for _, id := range ids {
 			body := getTask(t, n, id)
@@ -68,7 +68,7 @@ func TestRaft_Mux_3Node_4Shard(t *testing.T) {
 		t.Fatalf("shutdown node-1: %v", err)
 	}
 
-	moreIDs := submitTasksAcrossNodes(t, survivors(), 20, 5*time.Second)
+	moreIDs := submitTasksAcrossNodes(t, survivors(), 20, wait.DefaultTimeout)
 	ids = append(ids, moreIDs...)
 
 	for _, n := range survivors() {
@@ -128,13 +128,11 @@ func startMuxRaftNodeBound(t *testing.T, id, bindAddr string, peers map[string]s
 			Bootstrap:           bootstrap,
 			Peers:               peers,
 			MuxEnabled:          true,
-			HeartbeatMS:         50,
-			ElectionMS:          50,
-			LeaderLeaseMS:       50,
 			CommitMS:            10,
 			ApplyTimeoutSeconds: 3,
 		},
 	}
+	steadyTimeouts(&cfg.Raft)
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("[%s] validate: %v", id, err)
 	}

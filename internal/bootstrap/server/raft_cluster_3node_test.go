@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/ports"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -50,10 +51,9 @@ func TestRaft3NodeFailover(t *testing.T) {
 		}
 	})
 
-	// 3. Wait for a leader to emerge. With heartbeat=50ms,
-	//    election=50ms a single-shard cluster should elect in
-	//    ~100-300ms.
-	leader, _ := waitForLeader(t, nodes, 5*time.Second)
+	// 3. Wait for a leader to emerge. A single-shard cluster should
+	//    elect one within a second (steadyTimeouts).
+	leader, _ := waitForLeader(t, nodes, wait.DefaultTimeout)
 	t.Logf("first leader elected: %s", leader.id)
 
 	// 4. Submit tasks against the current leader. Each create call
@@ -90,7 +90,7 @@ func TestRaft3NodeFailover(t *testing.T) {
 		}
 	}
 
-	newLeader, _ := waitForLeader(t, survivors, 5*time.Second)
+	newLeader, _ := waitForLeader(t, survivors, wait.DefaultTimeout)
 	if newLeader.id == leader.id {
 		t.Fatalf("election returned the dead leader %s", leader.id)
 	}
@@ -146,18 +146,10 @@ func startRaftNode(t *testing.T, id string, peers map[string]string, bootstrap b
 }
 
 // startRaftNodeAt starts one node over the store at path, which may be the
-// store of a node that was shut down.
-func startRaftNodeAt(t *testing.T, path, id string, peers map[string]string, bootstrap, fsync bool) *raftTestNode {
+// store of a node that was shut down. raft, when given, changes its Raft settings.
+func startRaftNodeAt(t *testing.T, path, id string, peers map[string]string, bootstrap, fsync bool, raft ...func(*config.RaftConfig)) *raftTestNode {
 	t.Helper()
 	pcfg, _ := json.Marshal(map[string]any{topicPersistencePathKey: path, "fsyncOnCommit": fsync})
-	// A voter that syncs writes its term and vote to disk before it answers a
-	// candidate. On a busy disk that takes longer than the 50 ms the other
-	// clusters use, and then no candidate ever collects its votes in time.
-	timeout := 50
-	if fsync {
-		timeout = 300
-	}
-
 	cfg := &config.Config{
 		Port:                               0,
 		Timezone:                           "UTC",
@@ -190,15 +182,16 @@ func startRaftNodeAt(t *testing.T, path, id string, peers map[string]string, boo
 			BindAddr:             peers[id],
 			Bootstrap:            bootstrap,
 			Peers:                peers,
-			HeartbeatMS:          timeout,
-			ElectionMS:           timeout,
-			LeaderLeaseMS:        timeout,
 			CommitMS:             10,
 			ApplyTimeoutSeconds:  3,
 			TopicCatalogProtocol: "v1",
 
 			ScheduleCatalogProtocol: "v1",
 		},
+	}
+	steadyTimeouts(&cfg.Raft)
+	for _, change := range raft {
+		change(&cfg.Raft)
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("[%s] validate: %v", id, err)
