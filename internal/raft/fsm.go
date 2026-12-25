@@ -28,6 +28,7 @@ import (
 type fsm struct {
 	pebble       *pebbledb.DB
 	writeOptions *pebbledb.WriteOptions
+	beforeApply  func(index uint64) // see Config.BeforeApply
 }
 
 func newFSM(pebble *pebbledb.DB) *fsm {
@@ -44,6 +45,9 @@ func newFSM(pebble *pebbledb.DB) *fsm {
 func (f *fsm) Apply(log *hraft.Log) any {
 	if log == nil || log.Type != hraft.LogCommand || len(log.Data) == 0 {
 		return nil
+	}
+	if f.beforeApply != nil {
+		f.beforeApply(log.Index)
 	}
 	// Copy the slice before handing it to pebble — Batch.SetRepr takes
 	// ownership of its argument and raft's log buffers are reused on
