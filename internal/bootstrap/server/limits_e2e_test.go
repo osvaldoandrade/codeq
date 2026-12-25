@@ -80,6 +80,9 @@ func (s *bindingSuite) claimAll(command string, n int) []string {
 // payloads and on no other.
 func TestBodyLimitE2E(t *testing.T) {
 	s := newLimitedSuite(t)
+	// Fields that the server ignores: the padding of a heartbeat, and the task
+	// ID in a single result, which has it in its path.
+	s.checked.Allow("pad", fwdTaskID)
 	const command = "limits-body"
 	limit := testLimits.MaxBodyBytes
 	create := func(pad string) any { return map[string]any{keyCommand: command, keyPayload: pad} }
@@ -238,6 +241,7 @@ func TestCommandRuleE2E(t *testing.T) {
 		}
 	}
 	// The spaces around the command of a schedule are not part of it.
+	s.checked.Allow(keyCommand)
 	padded := s.call(http.MethodPut, pathAdmin+"/schedules/padded", staticProducerTok, map[string]any{"cron": "@yearly", keyCommand: " reports "})
 	s.expect(padded, http.StatusCreated, "", "schedule under a name with spaces around it")
 	if spec, _ := padded.body["spec"].(map[string]any); spec[keyCommand] != "reports" {

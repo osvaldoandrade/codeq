@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -53,7 +54,7 @@ func TestSchedulesFireOverHTTP(t *testing.T) {
 		t.Fatalf("NewApplication: %v", err)
 	}
 	SetupMappings(a)
-	srv := httptest.NewServer(a.Engine)
+	srv := httptest.NewServer(openapi.Check(t, a.Engine))
 	t.Cleanup(func() {
 		srv.Close()
 		_ = a.TracingShutdown(context.Background())
@@ -104,7 +105,7 @@ func TestSchedulesRequireAdmin(t *testing.T) {
 		t.Fatalf("NewApplication: %v", err)
 	}
 	SetupMappings(a)
-	srv := httptest.NewServer(a.Engine)
+	srv := httptest.NewServer(openapi.Check(t, a.Engine))
 	t.Cleanup(func() {
 		srv.Close()
 		_ = a.TracingShutdown(context.Background())
@@ -131,7 +132,7 @@ func TestRaftSchedulesStayClosedBelowTheirClusterVersion(t *testing.T) {
 		t.Fatalf("NewApplication: %v", err)
 	}
 	SetupMappings(a)
-	srv := httptest.NewServer(a.Engine)
+	srv := httptest.NewServer(openapi.Check(t, a.Engine))
 	t.Cleanup(func() {
 		srv.Close()
 		_ = a.TracingShutdown(context.Background())

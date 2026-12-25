@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/jwks" // Register JWKS provider
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -113,7 +114,7 @@ func TestHTTPIntegrationFlow(t *testing.T) {
 		t.Fatalf("app init: %v", err)
 	}
 	SetupMappings(app)
-	server := httptest.NewServer(app.Engine)
+	server := httptest.NewServer(openapi.Check(t, app.Engine))
 	t.Cleanup(server.Close)
 
 	workerToken := signWorkerJWT(t, privKey, kid, "codeq-test", "codeq-worker", "worker-1")
@@ -494,7 +495,9 @@ func TestHTTPIntegrationFlow_Sharded(t *testing.T) {
 		t.Fatalf("app init: %v", err)
 	}
 	SetupMappings(app)
-	server := httptest.NewServer(app.Engine)
+	checked := openapi.Check(t, app.Engine)
+	checked.Allow("webhook") // the server reads an empty one as none
+	server := httptest.NewServer(checked)
 	t.Cleanup(server.Close)
 
 	workerToken := signWorkerJWT(t, privKey, kid, "codeq-test", "codeq-worker", "worker-1")

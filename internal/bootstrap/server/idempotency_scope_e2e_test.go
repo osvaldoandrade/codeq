@@ -242,6 +242,7 @@ func (s *bindingSuite) idempotencyProducerStream() {
 // key of its create, and the two transports agree on it.
 func (s *bindingSuite) idempotencyWithConcurrencyKeys() {
 	const key = "keyed-order"
+	s.checked.Allow(keyConcurrencyKey) // the server reads an empty one as none
 	create := func(concurrencyKey string) string {
 		s.t.Helper()
 		r := s.call(http.MethodPost, pathTasks, staticProducerTok, map[string]any{keyCommand: bindingTopic, keyPayload: 1, keyIdempotency: key, keyConcurrencyKey: concurrencyKey})

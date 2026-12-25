@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 )
 
 const (
@@ -236,7 +238,7 @@ func newAbsoluteExpiryServer(t *testing.T, budget int) *httptest.Server {
 		t.Fatal(err)
 	}
 	SetupMappings(a)
-	srv := httptest.NewServer(a.Engine)
+	srv := httptest.NewServer(openapi.Check(t, a.Engine))
 	t.Cleanup(func() { srv.Close(); _ = a.TracingShutdown(context.Background()) })
 	return srv
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -196,7 +197,7 @@ func (a *replicatedApp) send(t *testing.T, method string, w writeRequest) *httpt
 	req := httptest.NewRequest(method, w.path, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+w.token)
 	rec := httptest.NewRecorder()
-	a.engine.ServeHTTP(rec, req)
+	openapi.Check(t, a.engine).ServeHTTP(rec, req)
 	return rec
 }
 

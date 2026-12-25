@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -62,7 +63,7 @@ func TestNewApplication_Pebble(t *testing.T) {
 	}()
 	SetupMappings(app)
 
-	server := httptest.NewServer(app.Engine)
+	server := httptest.NewServer(openapi.Check(t, app.Engine))
 	defer server.Close()
 
 	// Enqueue a task.

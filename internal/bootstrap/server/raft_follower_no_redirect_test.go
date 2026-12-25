@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -81,7 +82,7 @@ func TestRaft_FollowerForwardsInsteadOf307(t *testing.T) {
 		SetupMappings(app)
 		// Swap the httptest server's handler from NotFound to the app
 		// engine. The httptest server keeps its listener and URL.
-		srvs[origIdx].Config.Handler = app.Engine
+		srvs[origIdx].Config.Handler = openapi.Check(t, app.Engine)
 		apps[origIdx] = app
 	}
 

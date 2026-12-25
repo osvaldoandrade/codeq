@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -137,7 +138,7 @@ func startMuxRaftNodeBound(t *testing.T, id, bindAddr string, peers map[string]s
 		t.Fatalf("[%s] NewApplication: %v", id, err)
 	}
 	SetupMappings(app)
-	server := httptest.NewServer(app.Engine)
+	server := httptest.NewServer(openapi.Check(t, app.Engine))
 	return &raftTestNode{
 		id:       id,
 		app:      app,

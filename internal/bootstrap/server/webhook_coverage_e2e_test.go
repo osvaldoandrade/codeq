@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -76,7 +77,7 @@ func TestWebhookCoverage_E2E(t *testing.T) {
 	}()
 	SetupMappings(app)
 
-	server := httptest.NewServer(app.Engine)
+	server := httptest.NewServer(openapi.Check(t, app.Engine))
 	defer server.Close()
 
 	t.Run("BatchSubmit fans webhook for every successful result", func(t *testing.T) {

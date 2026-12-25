@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -77,7 +78,7 @@ func TestNewApplication_RaftEnabled(t *testing.T) {
 	}()
 	SetupMappings(app)
 
-	server := httptest.NewServer(app.Engine)
+	server := httptest.NewServer(openapi.Check(t, app.Engine))
 	defer server.Close()
 
 	// Give raft a moment to elect (single-node bootstrap usually elects

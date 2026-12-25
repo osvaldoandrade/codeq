@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
@@ -90,6 +91,9 @@ type bindingSuite struct {
 	producerConn, workerConn *grpc.ClientConn
 	// engine is the router the suite serves, with every registered route.
 	engine *gin.Engine
+	// checked stands in front of engine and holds every request and every
+	// answer to the OpenAPI document.
+	checked *openapi.Checked
 	// app is the server behind the router.
 	app *Application
 }
@@ -142,7 +146,8 @@ func newBindingSuiteWith(t *testing.T, prepare func(cfg *config.Config), adapt .
 	SetupMappings(application)
 	s.engine = application.Engine
 	s.app = application
-	server := httptest.NewServer(application.Engine)
+	s.checked = openapi.Check(t, application.Engine)
+	server := httptest.NewServer(s.checked)
 	t.Cleanup(server.Close)
 	s.base = server.URL
 	wait.Listening(t, s.workerAddr, s.prodAddr)

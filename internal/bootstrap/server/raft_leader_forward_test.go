@@ -20,6 +20,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -149,7 +150,7 @@ func startForwardCluster(t *testing.T, opts fwdOptions) *fwdCluster {
 		}
 		SetupMappings(app)
 		c.nodes[i].app = app
-		c.nodes[i].handler.Store(http.Handler(app.Engine))
+		c.nodes[i].handler.Store(openapi.Check(t, app.Engine))
 		// Registered after this node's TempDirs, so (LIFO) the node stops
 		// before its Pebble directory is removed.
 		node := c.nodes[i]

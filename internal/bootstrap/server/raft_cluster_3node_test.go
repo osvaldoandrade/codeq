@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/ports"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
@@ -214,7 +215,7 @@ func startRaftNodeAt(t *testing.T, path, id string, peers map[string]string, boo
 		t.Fatalf("[%s] NewApplication: %v", id, err)
 	}
 	SetupMappings(app)
-	server := httptest.NewServer(app.Engine)
+	server := httptest.NewServer(openapi.Check(t, app.Engine))
 
 	return &raftTestNode{
 		id:       id,

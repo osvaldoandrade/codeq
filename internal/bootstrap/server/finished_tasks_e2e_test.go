@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -213,7 +214,7 @@ func newFinishedServer(t *testing.T, numShards int) finishedClient {
 		t.Fatal(err)
 	}
 	SetupMappings(app)
-	server := httptest.NewServer(app.Engine)
+	server := httptest.NewServer(openapi.Check(t, app.Engine))
 	t.Cleanup(func() { server.Close(); _ = app.TracingShutdown(context.Background()) })
 	return newFinishedClient(t, server.URL)
 }
