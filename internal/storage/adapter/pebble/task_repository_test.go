@@ -286,7 +286,7 @@ func TestAdminQueuesAggregates(t *testing.T) {
 		}
 	}
 
-	out, err := repo.AdminQueues(ctx)
+	out, err := repo.AdminQueues(ctx, "")
 	if err != nil {
 		t.Fatalf("AdminQueues: %v", err)
 	}

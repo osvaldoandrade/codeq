@@ -1726,8 +1726,11 @@ func (x *ListTasksResponse) GetNextCursor() string {
 	return ""
 }
 
+// AdminQueuesRequest asks for the queue counts of one tenant held by the
+// receiving node.
 type AdminQueuesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
+	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1760,6 +1763,13 @@ func (x *AdminQueuesRequest) ProtoReflect() protoreflect.Message {
 // Deprecated: Use AdminQueuesRequest.ProtoReflect.Descriptor instead.
 func (*AdminQueuesRequest) Descriptor() ([]byte, []int) {
 	return file_clusterpb_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *AdminQueuesRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
 }
 
 type AdminQueuesResponse struct {
@@ -2563,8 +2573,9 @@ const file_clusterpb_proto_rawDesc = "" +
 	"\x11ListTasksResponse\x12%\n" +
 	"\x05tasks\x18\x01 \x03(\v2\x0f.clusterpb.TaskR\x05tasks\x12\x1f\n" +
 	"\vnext_cursor\x18\x02 \x01(\tR\n" +
-	"nextCursor\"\x14\n" +
-	"\x12AdminQueuesRequest\"\x94\x01\n" +
+	"nextCursor\"1\n" +
+	"\x12AdminQueuesRequest\x12\x1b\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\"\x94\x01\n" +
 	"\x13AdminQueuesResponse\x12B\n" +
 	"\x06counts\x18\x01 \x03(\v2*.clusterpb.AdminQueuesResponse.CountsEntryR\x06counts\x1a9\n" +
 	"\vCountsEntry\x12\x10\n" +

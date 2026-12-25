@@ -26,7 +26,9 @@ type TaskRepository interface {
 	MoveDueDelayed(ctx context.Context, cmd domain.Command, limit int) (int, error)
 	PendingLength(ctx context.Context, cmd domain.Command) (int64, error)
 	Get(ctx context.Context, taskID string) (*domain.Task, error)
-	AdminQueues(ctx context.Context) (map[string]any, error)
+	// AdminQueues counts the queue entries of one tenant, by command and
+	// queue. It counts no entry of another tenant.
+	AdminQueues(ctx context.Context, tenantID string) (map[string]any, error)
 	QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error)
 	// ListTasks returns up to limit tasks of one (cmd, tenant) queue state,
 	// resuming after cursor (empty for the first page). See ADR 0005.

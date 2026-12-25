@@ -533,8 +533,9 @@ func (r *TaskRouter) listRemote(ctx context.Context, nodeID string, req *cluster
 	return page, nil
 }
 
-func (r *TaskRouter) AdminQueues(ctx context.Context) (map[string]any, error) {
-	local, err := r.local.AdminQueues(ctx)
+// AdminQueues sums the queue counts of one tenant across every node.
+func (r *TaskRouter) AdminQueues(ctx context.Context, tenantID string) (map[string]any, error) {
+	local, err := r.local.AdminQueues(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -543,7 +544,7 @@ func (r *TaskRouter) AdminQueues(ctx context.Context) (map[string]any, error) {
 		return local, nil
 	}
 	results := r.pool.CallEach(ctx, peers, func(ctx context.Context, c clusterpb.TaskNodeClient, _ Node) (any, error) {
-		return c.AdminQueues(ctx, &clusterpb.AdminQueuesRequest{})
+		return c.AdminQueues(ctx, &clusterpb.AdminQueuesRequest{TenantId: tenantID})
 	})
 	for _, res := range results {
 		if res.Err != nil {

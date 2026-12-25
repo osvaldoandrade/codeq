@@ -29,6 +29,8 @@ type mockSchedulerService struct {
 	requeueTaskFunc func(ctx context.Context, taskID string) (*domain.Task, error)
 	requeueDLQFunc  func(ctx context.Context, cmd domain.Command, tenantID string, limit int) (*domain.DLQRequeue, error)
 	deleteTaskFunc  func(ctx context.Context, taskID string) error
+	// Tenant-scoped administration (ADR 0018).
+	adminQueuesFunc func(ctx context.Context, tenantID string) (map[string]any, error)
 }
 
 func (m *mockSchedulerService) CreateTask(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, runAt time.Time, delaySeconds int, tenantID string) (*domain.Task, error) {
@@ -79,7 +81,10 @@ func (m *mockSchedulerService) GetTask(ctx context.Context, id string) (*domain.
 	return nil, nil
 }
 
-func (m *mockSchedulerService) AdminQueues(context.Context) (map[string]any, error) {
+func (m *mockSchedulerService) AdminQueues(ctx context.Context, tenantID string) (map[string]any, error) {
+	if m.adminQueuesFunc != nil {
+		return m.adminQueuesFunc(ctx, tenantID)
+	}
 	return nil, nil
 }
 

@@ -184,7 +184,11 @@ message ListTasksResponse {
   string next_cursor = 2;
 }
 
-message AdminQueuesRequest {}
+// AdminQueuesRequest asks for the queue counts of one tenant held by the
+// receiving node.
+message AdminQueuesRequest {
+  string tenant_id = 1;
+}
 message AdminQueuesResponse {
   map<string, int64> counts = 1;
 }

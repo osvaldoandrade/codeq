@@ -280,7 +280,7 @@ func (s *Server) ListTasks(ctx context.Context, req *clusterpb.ListTasksRequest)
 }
 
 func (s *Server) AdminQueues(ctx context.Context, req *clusterpb.AdminQueuesRequest) (*clusterpb.AdminQueuesResponse, error) {
-	m, err := s.Tasks.AdminQueues(ctx)
+	m, err := s.Tasks.AdminQueues(ctx, req.TenantId)
 	if err != nil {
 		return nil, err
 	}

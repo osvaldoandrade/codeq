@@ -445,7 +445,7 @@ func TestGetTask(t *testing.T) {
 func TestAdminQueues(t *testing.T) {
 	ctx, svc := setupSchedulerTest(t)
 
-	queues, err := svc.AdminQueues(ctx)
+	queues, err := svc.AdminQueues(ctx, "")
 	if err != nil {
 		t.Fatalf("AdminQueues failed: %v", err)
 	}

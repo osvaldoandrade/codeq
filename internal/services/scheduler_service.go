@@ -35,7 +35,8 @@ type SchedulerService interface {
 	Abandon(ctx context.Context, taskID, workerID string) error
 	NackTask(ctx context.Context, taskID, workerID string, delaySeconds int, reason string) (int, bool, error)
 	GetTask(ctx context.Context, id string) (*domain.Task, error)
-	AdminQueues(ctx context.Context) (map[string]any, error)
+	// AdminQueues counts the queue entries of one tenant.
+	AdminQueues(ctx context.Context, tenantID string) (map[string]any, error)
 	QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error)
 	ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, limit int, cursor string) (*domain.TaskPage, error)
 	// RequeueDLQTask moves one dead-lettered task back to the ready queue
@@ -340,8 +341,9 @@ func (s *schedulerService) GetTask(ctx context.Context, id string) (*domain.Task
 	return s.repo.Get(ctx, id)
 }
 
-func (s *schedulerService) AdminQueues(ctx context.Context) (map[string]any, error) {
-	return s.repo.AdminQueues(ctx)
+// AdminQueues counts the queue entries of one tenant.
+func (s *schedulerService) AdminQueues(ctx context.Context, tenantID string) (map[string]any, error) {
+	return s.repo.AdminQueues(ctx, tenantID)
 }
 
 func (s *schedulerService) QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error) {
