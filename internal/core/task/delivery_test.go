@@ -103,7 +103,7 @@ func TestSubmitterMay(t *testing.T) {
 		"its holder":                      {domain.Task{Status: domain.StatusInProgress, WorkerID: "w"}, "w", nil},
 		"its holder, the lease ran out":   {domain.Task{Status: domain.StatusInProgress, WorkerID: "w", LeaseUntil: "2000-01-01T00:00:00Z"}, "w", nil},
 		"another worker":                  {domain.Task{Status: domain.StatusInProgress, WorkerID: "w"}, "v", domain.ErrNotLeaseOwner},
-		"a caller without a worker ID":    {domain.Task{Status: domain.StatusInProgress, WorkerID: "w"}, "", nil},
+		"a caller without a worker ID":    {domain.Task{Status: domain.StatusInProgress, WorkerID: "w"}, "", domain.ErrNotLeaseOwner},
 		"taken back":                      {domain.Task{Status: domain.StatusPending}, "w", domain.ErrTaskNotInProgress},
 		"finished":                        {domain.Task{Status: domain.StatusCompleted}, "w", domain.ErrTaskNotInProgress},
 		"finished, by a different worker": {domain.Task{Status: domain.StatusFailed, WorkerID: "w"}, "v", domain.ErrTaskNotInProgress},

@@ -15,7 +15,9 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
-const topicManageScope = "codeq:topics:manage"
+// topicControllerKey is set on a request whose token carries
+// codeq:topics:manage and that the authority confirmed.
+const topicControllerKey = "topicControllerAuthorized"
 
 var topicAuthorityHTTP = &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
@@ -45,7 +47,7 @@ func authorizeTopicController(c *gin.Context, cfg *config.Config, claims *auth.C
 	if !currentTopicProof(c.Request.Context(), cfg.TopicControllerAuthorityURL, headers[0], tenantID, epoch) {
 		return false
 	}
-	c.Set("topicControllerAuthorized", true)
+	c.Set(topicControllerKey, true)
 	return true
 }
 
@@ -106,16 +108,4 @@ func validTopicAuthorityOrigin(u *url.URL) bool {
 
 func validTopicAuthorityPath(u *url.URL) bool {
 	return u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && u.RawPath == "" && u.Path == "/v1/internal/codeq/topic-authority"
-}
-
-// RequireTopicAdmin accepts a live narrow topic proof or the legacy administrator authority.
-func RequireTopicAdmin() gin.HandlerFunc {
-	legacy := RequireAdmin()
-	return func(c *gin.Context) {
-		if authorized, ok := c.Get("topicControllerAuthorized"); ok && authorized == true {
-			c.Next()
-			return
-		}
-		legacy(c)
-	}
 }

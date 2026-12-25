@@ -7,7 +7,6 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
-	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -18,10 +17,8 @@ const maxLoggedCommand = 128
 // producer. Absent claims resolve to the empty grant, which creates no
 // reserved command (fail closed).
 func ProducerCommandGrant(c *gin.Context) commandgrant.Grant {
-	if v, ok := c.Get("userClaims"); ok {
-		if claims, ok := v.(*auth.Claims); ok && claims != nil {
-			return commandgrant.FromEventTypes(claims.EventTypes)
-		}
+	if claims := producerClaims(c); claims != nil {
+		return commandgrant.FromEventTypes(claims.EventTypes)
 	}
 	return commandgrant.Grant{}
 }

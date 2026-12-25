@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -39,7 +40,7 @@ func TestTopicControllerTokenCannotUseTaskOrWorkerAPI(t *testing.T) {
 type topicProofValidator struct{}
 
 func (topicProofValidator) Validate(string) (*auth.Claims, error) {
-	return &auth.Claims{Subject: "controller", Scopes: []string{topicManageScope}, Raw: map[string]any{"tid": testTenantPayments, "tenant_epoch": strings.Repeat("a", 64)}}, nil
+	return &auth.Claims{Subject: "controller", Scopes: []string{auth.ScopeTopicsManage}, Raw: map[string]any{"tid": testTenantPayments, "tenant_epoch": strings.Repeat("a", 64)}}, nil
 }
 
 func TestTopicControllerChecksTenantLifetimeOnEveryUse(t *testing.T) {
@@ -57,7 +58,7 @@ func TestTopicControllerChecksTenantLifetimeOnEveryUse(t *testing.T) {
 	defer func() { topicAuthorityHTTP = old }()
 	cfg := &config.Config{TopicControllerAuthorityURL: authority.URL + "/v1/internal/codeq/topic-authority"}
 	e := gin.New()
-	e.GET("/v1/codeq/admin/topics/:topicName", AuthMiddleware(topicProofValidator{}, cfg), RequireTopicAdmin(), func(c *gin.Context) { c.Status(204) })
+	e.GET("/v1/codeq/admin/topics/:topicName", AuthMiddleware(topicProofValidator{}, cfg), RequireScope(auth.ScopeTopicsManage), func(c *gin.Context) { c.Status(204) })
 	request := func() int {
 		r := httptest.NewRequest(http.MethodGet, "/v1/codeq/admin/topics/jobs", nil)
 		r.Header.Set("Authorization", "Bearer test-only")
@@ -85,5 +86,53 @@ func TestTopicControllerChecksTenantLifetimeOnEveryUse(t *testing.T) {
 	cfg.TopicControllerAuthorityURL = ""
 	if request() != 403 {
 		t.Fatal("disabled authority accepted")
+	}
+}
+
+// TestAConfirmedTopicControllerReachesItsRoutesAndNoOther: the authority
+// confirms the controller, and it still opens the topic routes and the counters
+// of a queue only (docs/platform-topic-authority.md).
+func TestAConfirmedTopicControllerReachesItsRoutesAndNoOther(t *testing.T) {
+	const token = "controller"
+	epoch := strings.Repeat("a", 64)
+	asked := 0
+	authority := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"schemaVersion": "codeq-topic-authority/v1", "tenantId": mwTenant, "tenantEpoch": epoch, "active": true})
+	}))
+	defer authority.Close()
+	old := topicAuthorityHTTP
+	topicAuthorityHTTP = authority.Client()
+	defer func() { topicAuthorityHTTP = old }()
+
+	its := map[string]bool{
+		"PUT " + pathTopic: true, "GET " + pathTopic: true, "DELETE " + pathTopic: true,
+		"GET " + pathAdminQueues + "/cflow-executar": true,
+	}
+	routes := append(slices.Clone(bindingRouteMatrix), routeCase{method: http.MethodGet, path: pathAdminQueues + "?allTenants=true"})
+	for _, promote := range []bool{false, true} {
+		f := newBindingRouter(&config.Config{TopicControllerAuthorityURL: authority.URL + "/v1/internal/codeq/topic-authority", AllowProducerAsWorker: promote})
+		f.producer[token] = &auth.Claims{Subject: token, Scopes: []string{auth.ScopeTopicsManage}, Raw: map[string]any{testClaimTID: mwTenant, "tenant_epoch": epoch}}
+		reached := 0
+		for _, rc := range routes {
+			want := http.StatusForbidden
+			if its[rc.method+" "+rc.path] {
+				want = http.StatusOK
+				reached++
+			}
+			if code, body := f.do(t, rc.method, rc.path, token); code != want {
+				t.Errorf("allowProducerAsWorker %v, %s %s: %d %v, want %d", promote, rc.method, rc.path, code, body, want)
+			}
+		}
+		if reached != len(its) {
+			t.Fatalf("%d of its %d routes were called", reached, len(its))
+		}
+	}
+	if asked != 2*len(its) {
+		t.Errorf("the authority was asked %d times, want once for each of the %d requests it can confirm", asked, 2*len(its))
 	}
 }

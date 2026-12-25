@@ -72,6 +72,43 @@ func TestWildcardPlusExplicitReservedGrant(t *testing.T) {
 	}
 }
 
+// TestABlankEventTypeGrantsNothing: a grant of blank entries only is no grant,
+// and a blank entry next to others adds nothing to them.
+func TestABlankEventTypeGrantsNothing(t *testing.T) {
+	blanks := []domain.Command{"", " ", "\t"}
+	for _, eventTypes := range [][]string{nil, {}, {""}, {" "}, {"", "\t", " \n"}} {
+		g := FromEventTypes(eventTypes)
+		if !None(eventTypes) || g.Wildcard() || g.Explicit() != nil {
+			t.Errorf("%q: None is %v and the grant %+v, want no grant", eventTypes, None(eventTypes), g)
+		}
+		for _, cmd := range append([]domain.Command{"render", "cf-logs"}, blanks...) {
+			if g.Allows(cmd) {
+				t.Errorf("%q allows %q", eventTypes, cmd)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		eventTypes []string
+		wildcard   bool
+		names      []domain.Command
+	}{
+		{[]string{Wildcard}, true, nil},
+		{[]string{" ", Wildcard}, true, nil},
+		{[]string{"", "render", "\t"}, false, []domain.Command{"render"}},
+		{[]string{"cf-logs", " ", Wildcard, "render"}, true, []domain.Command{"cf-logs", "render"}},
+	} {
+		g := FromEventTypes(tc.eventTypes)
+		if None(tc.eventTypes) || g.Wildcard() != tc.wildcard || !reflect.DeepEqual(g.Explicit(), tc.names) {
+			t.Errorf("%q: None is %v, the wildcard %v and the names %q; want the wildcard %v and the names %q", tc.eventTypes, None(tc.eventTypes), g.Wildcard(), g.Explicit(), tc.wildcard, tc.names)
+		}
+		for _, cmd := range blanks {
+			if !tc.wildcard && g.Allows(cmd) {
+				t.Errorf("%q allows %q", tc.eventTypes, cmd)
+			}
+		}
+	}
+}
+
 func TestFilterDropsReservedAndBlankForWildcard(t *testing.T) {
 	g := FromEventTypes([]string{Wildcard})
 	got := g.Filter([]domain.Command{"GENERATE_MASTER", "cf-logs", " ", "topic-a", "cf-communications"})

@@ -12,6 +12,7 @@ import (
 	taskshttp "github.com/osvaldoandrade/codeq/internal/server/http/tasks"
 	topicshttp "github.com/osvaldoandrade/codeq/internal/server/http/topics"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
+	"github.com/osvaldoandrade/codeq/pkg/auth"
 )
 
 // SetupMappings registers every route of the HTTP API.
@@ -59,36 +60,50 @@ func SetupMappings(app *Application) {
 		// task data, only routing metadata (peer IDs + bind addrs).
 		anyAuth.GET("/raft/status", raftstatushttp.NewRaftStatusController(adaptRaftGroups(app.RaftGroups)).Handle)
 
-		admin := producer.Group("/admin", middleware.RequireAdmin())
-		topicAdmin := producer.Group("/admin", middleware.RequireTopicAdmin())
+		// The administrative routes, one group per scope that opens them, so
+		// a route cannot be added without choosing its scope. An administrator
+		// holds every scope but codeq:operator. docs/security/scopes.md is the
+		// same table for clients.
+		admin := func(scope gin.HandlerFunc) *gin.RouterGroup { return producer.Group("/admin", scope) }
+
+		topics := admin(middleware.RequireScope(auth.ScopeTopicsManage))
 		topicService := app.Topics
 		if topicService == nil {
 			topicService = topicsapp.NewUnavailableService("topic service not configured")
 		}
 		topicHandler := topicshttp.NewHandler(topicService)
-		topicAdmin.PUT("/topics/:topicName", control, fwd.Single(), topicHandler.Upsert)
-		topicAdmin.GET("/topics/:topicName", topicHandler.Get)
-		topicAdmin.DELETE("/topics/:topicName", control, fwd.Single(), topicHandler.Delete)
+		topics.PUT("/topics/:topicName", control, fwd.Single(), topicHandler.Upsert)
+		topics.GET("/topics/:topicName", topicHandler.Get)
+		topics.DELETE("/topics/:topicName", control, fwd.Single(), topicHandler.Delete)
+
+		schedules := admin(middleware.RequireScope(auth.ScopeSchedulesManage))
 		scheduleService := app.Schedules
 		if scheduleService == nil {
 			scheduleService = schedulesapp.NewUnavailableService("schedule service not configured")
 		}
 		scheduleHandler := scheduleshttp.NewHandler(scheduleService)
-		admin.PUT("/schedules/:name", control, fwd.Single(), scheduleHandler.Upsert)
-		admin.GET("/schedules/:name", scheduleHandler.Get)
-		admin.GET("/schedules", scheduleHandler.List)
-		admin.DELETE("/schedules/:name", control, fwd.Single(), scheduleHandler.Delete)
-		admin.GET("/queues", taskshttp.NewQueuesAdminController(app.Scheduler).Handle)
-		admin.GET("/queues/:command/tasks", taskshttp.NewListTasksController(app.Scheduler).Handle)
+		schedules.PUT("/schedules/:name", control, fwd.Single(), scheduleHandler.Upsert)
+		schedules.GET("/schedules/:name", scheduleHandler.Get)
+		schedules.GET("/schedules", scheduleHandler.List)
+		schedules.DELETE("/schedules/:name", control, fwd.Single(), scheduleHandler.Delete)
+
+		queues := admin(middleware.RequireScope(auth.ScopeQueuesRead))
+		queues.GET("/queues/:command/tasks", taskshttp.NewListTasksController(app.Scheduler).Handle)
+		// The topic controller reads the counters of the topics it manages.
+		counters := admin(middleware.RequireScope(auth.ScopeQueuesRead, auth.ScopeTopicsManage))
+		counters.GET("/queues/:command", taskshttp.NewQueueStatsController(app.Scheduler).Handle)
+		// The list covers every tenant with ?allTenants=true.
+		queueList := admin(middleware.OperatorForAllTenants(middleware.RequireScope(auth.ScopeQueuesRead)))
+		queueList.GET("/queues", taskshttp.NewQueuesAdminController(app.Scheduler).Handle)
+
 		// Dead-letter administration (ADR 0009). By-ID writes forward like
 		// any single-task write; the bulk requeue is gated like a batch.
-		admin.POST("/tasks/:id/requeue", control, fwd.Single(), taskshttp.NewRequeueTaskController(app.Scheduler).Handle)
-		admin.DELETE("/tasks/:id", control, fwd.Single(), taskshttp.NewDeleteTaskController(app.Scheduler).Handle)
-		admin.POST("/queues/:command/dlq/requeue", control, fwd.Batch(), taskshttp.NewRequeueDLQController(app.Scheduler).Handle)
-		topicAdmin.GET("/queues/:command", taskshttp.NewQueueStatsController(app.Scheduler).Handle)
-
+		deadLetters := admin(middleware.RequireScope(auth.ScopeDLQManage))
+		deadLetters.POST("/tasks/:id/requeue", control, fwd.Single(), taskshttp.NewRequeueTaskController(app.Scheduler).Handle)
+		deadLetters.DELETE("/tasks/:id", control, fwd.Single(), taskshttp.NewDeleteTaskController(app.Scheduler).Handle)
+		deadLetters.POST("/queues/:command/dlq/requeue", control, fwd.Batch(), taskshttp.NewRequeueDLQController(app.Scheduler).Handle)
 		// Cleanup of the caller tenant's finished tasks past retention.
-		admin.POST("/tasks/cleanup", control, fwd.Batch(), middleware.RateLimitAdminCleanup(app.RateLimiter, app.Config), taskshttp.NewCleanupExpiredController(app.Scheduler).Handle)
+		deadLetters.POST("/tasks/cleanup", control, fwd.Batch(), middleware.RateLimitAdminCleanup(app.RateLimiter, app.Config), taskshttp.NewCleanupExpiredController(app.Scheduler).Handle)
 	}
 }
 

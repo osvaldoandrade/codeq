@@ -16,11 +16,8 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-const (
-	adminScope = "codeq:admin"
-	// roleHeader is the request header the development shortcut reads.
-	roleHeader = "X-Role"
-)
+// roleHeader is the request header the development shortcut reads.
+const roleHeader = "X-Role"
 
 // roleHeaderAllowed reports whether devAllowRoleHeader is on.
 func roleHeaderAllowed(cfg *config.Config) bool {
@@ -48,7 +45,7 @@ func AuthMiddleware(validator auth.Validator, cfg *config.Config) gin.HandlerFun
 			apierror.Write(c, errTenantClaims)
 			return
 		}
-		if claims.HasScope(topicManageScope) && !authorizeTopicController(c, cfg, claims, tenantID) {
+		if claims.HasScope(auth.ScopeTopicsManage) && !authorizeTopicController(c, cfg, claims, tenantID) {
 			apierror.Write(c, errTopicController)
 			return
 		}
@@ -65,6 +62,7 @@ var (
 	errInvalidAuthorization = domain.ErrUnauthorized.Withf("invalid Authorization header (use 'Bearer <token>')")
 	errMissingEventTypes    = domain.ErrUnauthorized.Withf("the token has no eventTypes")
 	errMissingScope         = domain.ErrUnauthorized.Withf("the token has no scope")
+	errMissingSubject       = domain.ErrUnauthorized.Withf("a worker token must name its subject")
 	errInvalidToken         = domain.ErrUnauthorized.Withf("invalid token")
 )
 
@@ -72,7 +70,7 @@ var (
 var (
 	errTenantClaims    = domain.ErrForbidden.Withf("invalid tenant claims")
 	errTopicController = domain.ErrForbidden.Withf("a topic-controller token does not allow this request")
-	errAdminOnly       = domain.ErrForbidden.Withf("this route needs an administrator token")
+	errNoWorkerScope   = domain.ErrForbidden.Withf("the token has no worker scope")
 )
 
 // A server without a validator refuses every token, and says why in its log.
@@ -95,8 +93,8 @@ func validateBearer(ctx context.Context, validator auth.Validator, authHeader st
 }
 
 // abortAuthFailure answers auth_unavailable with Retry-After when the token
-// could not be evaluated (no usable key set, ADR 0014) and unauthorized with a
-// fixed message when it was refused. Neither path accepts the request.
+// could not be evaluated (no usable key set, ADR 0014) and one of the fixed
+// answers above when it was refused. Neither path accepts the request.
 func abortAuthFailure(c *gin.Context, err error) {
 	if retry, ok := auth.RetryAfter(err); ok {
 		c.Header("Retry-After", strconv.Itoa(int(math.Ceil(retry.Seconds()))))
@@ -107,7 +105,7 @@ func abortAuthFailure(c *gin.Context, err error) {
 }
 
 func publicRefusal(err error) error {
-	for _, fixed := range []error{errMissingAuthorization, errInvalidAuthorization, errMissingEventTypes, errMissingScope} {
+	for _, fixed := range []error{errMissingAuthorization, errInvalidAuthorization, errMissingEventTypes, errMissingScope, errNoWorkerScope, errTopicController} {
 		if errors.Is(err, fixed) {
 			return fixed
 		}

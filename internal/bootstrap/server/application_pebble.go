@@ -94,6 +94,7 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 		opts:   opts,
 	}
 	warnDevelopmentShortcuts(rt.logger, cfg)
+	warnDeprecatedSettings(rt.logger, cfg)
 	// The policy is built before any store opens, so a mistake in it stops
 	// the start without side effects.
 	policy, err := newWebhookPolicy(cfg)
@@ -567,6 +568,7 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 		rt.taskRepo, notifier, callback, rt.loc, time.Now,
 		rt.cfg.DefaultLeaseSeconds, rt.cfg.RequeueInspectLimit, rt.cfg.MaxAttemptsDefault,
 		rt.cfg.BackoffPolicy, rt.cfg.BackoffBaseSeconds, rt.cfg.BackoffMaxSeconds,
+		services.WithLogger(rt.logger),
 		services.WithWebhookPolicy(rt.webhookPolicy),
 		services.WithLimits(declaredLimits(rt.cfg)),
 		services.WithMaxDeferralsDefault(rt.cfg.MaxDeferralsDefault),

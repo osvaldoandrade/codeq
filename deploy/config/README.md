@@ -23,6 +23,7 @@ while one is on.
 | Setting | Environment | What it does when `true` |
 |---|---|---|
 | `devAllowRoleHeader` | `DEV_ALLOW_ROLE_HEADER` | A request whose token carries no role takes its role from the `X-Role` request header. Any producer token can then act as an administrator of its own tenant. For local development only. |
+| `allowProducerAsWorker` | `ALLOW_PRODUCER_AS_WORKER` | Every token that the producer validator accepts can claim the tasks of its tenant. Deprecated, and removed in v0.7.0: give the tokens that work on tasks worker scopes and `eventTypes` instead ([docs/security/scopes.md](../../docs/security/scopes.md)). |
 
 `env` does not turn any of them on. A setup that sends the `X-Role` header,
 as `codeq --admin` does, has to set `devAllowRoleHeader: true`, or use a token

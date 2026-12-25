@@ -304,9 +304,20 @@ func (s *ShardedTaskRepository) Get(ctx context.Context, taskID string) (*domain
 
 // AdminQueues sums the queue counts of one tenant across the shards.
 func (s *ShardedTaskRepository) AdminQueues(ctx context.Context, tenantID string) (map[string]any, error) {
+	return s.sumQueues(func(sh *TaskRepository) (map[string]any, error) { return sh.AdminQueues(ctx, tenantID) })
+}
+
+// AdminQueuesAllTenants sums the queue counts of every tenant across the
+// shards.
+func (s *ShardedTaskRepository) AdminQueuesAllTenants(ctx context.Context) (map[string]any, error) {
+	return s.sumQueues(func(sh *TaskRepository) (map[string]any, error) { return sh.AdminQueuesAllTenants(ctx) })
+}
+
+// sumQueues adds up, by label, the queue counts each shard gives.
+func (s *ShardedTaskRepository) sumQueues(counts func(*TaskRepository) (map[string]any, error)) (map[string]any, error) {
 	out := make(map[string]any)
 	for _, sh := range s.shards {
-		m, err := sh.AdminQueues(ctx, tenantID)
+		m, err := counts(sh)
 		if err != nil {
 			return nil, err
 		}

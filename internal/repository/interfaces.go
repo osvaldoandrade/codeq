@@ -65,6 +65,10 @@ type TaskRepository interface {
 	// AdminQueues counts the queue entries of one tenant, by command and
 	// queue. It counts no entry of another tenant.
 	AdminQueues(ctx context.Context, tenantID string) (map[string]any, error)
+	// AdminQueuesAllTenants counts the queue entries of every tenant. It is
+	// the one listing that crosses tenants, so only the view of an operator
+	// may ask for it (ADR 0018 rule 4).
+	AdminQueuesAllTenants(ctx context.Context) (map[string]any, error)
 	QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error)
 	// ListTasks returns up to limit tasks of one (cmd, tenant) queue state,
 	// resuming after cursor (empty for the first page). See ADR 0005.

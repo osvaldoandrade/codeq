@@ -90,10 +90,10 @@ What the server reads from the claims:
 
 | Field | Meaning |
 |---|---|
-| `Subject` | Who the caller is. A worker's subject owns the leases of the tasks it claims. |
+| `Subject` | Who the caller is. A worker's subject owns the leases of the tasks it claims, so a worker token without one is refused. |
 | `Raw["tid"]` | The tenant every request acts in: 2 to 63 lowercase letters, digits and hyphens, starting with a letter. Set it: without a tenant claim the server takes the subject as the tenant, and a value of another shape is answered `403`. |
-| `Scopes` | For a worker, one scope per operation: `codeq:claim`, `codeq:heartbeat` (also progress), `codeq:abandon`, `codeq:nack` (also defer), `codeq:result`, `codeq:subscribe`. For a producer, `codeq:admin` opens the admin routes; creating and reading tasks needs none. |
-| `EventTypes` | The commands a worker may claim. `*` is every command except the reserved ones that start with `cf-`, which have to be named. A worker token with no scopes or no event types is refused. |
+| `Scopes` | For a worker, one scope per operation: `codeq:claim`, `codeq:heartbeat` (also progress), `codeq:abandon`, `codeq:nack` (also defer), `codeq:result`, `codeq:subscribe`. For the admin routes, the scope of one group of routes, such as `codeq:schedules:manage`, or `codeq:admin` for all of them. Creating and reading tasks needs none. `pkg/auth` has a constant for each, and [docs/security/scopes.md](../docs/security/scopes.md) lists the routes they open. |
+| `EventTypes` | The commands a worker may claim. `*` is every command except the reserved ones that start with `cf-`, which have to be named. A worker token with no scopes or no event types is refused. A key of the producer provider that has both may work too. |
 
 What the error means to the server:
 

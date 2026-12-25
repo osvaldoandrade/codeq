@@ -71,6 +71,10 @@ message Hello {
 // worker closes its side of the stream. Send one Ready per free slot and
 // do not repeat it: each Ready the server holds gets its own task.
 message Ready {
+  // commands are the ones the worker asks for. Without any, the Ready is for
+  // the ones that the eventTypes of the token list. When those hold "*" it is
+  // for GENERATE_MASTER and GENERATE_CREATIVE, which is deprecated: from
+  // v0.7.0 "*" stands for no command here, so name them.
   repeated string commands = 1;
   int32 lease_seconds = 2;
   // count = max tasks to deliver in response. 0/1 = single TaskAssignment.

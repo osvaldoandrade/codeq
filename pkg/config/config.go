@@ -64,7 +64,7 @@ type Config struct {
 	WorkerAuthProvider                 string          `yaml:"workerAuthProvider"`
 	WorkerAuthConfig                   json.RawMessage `yaml:"workerAuthConfig"`
 	AllowedClockSkewSeconds            int             `yaml:"allowedClockSkewSeconds"`
-	AllowProducerAsWorker              bool            `yaml:"allowProducerAsWorker"`
+	AllowProducerAsWorker              bool            `yaml:"allowProducerAsWorker"` // a deprecated setting, see Deprecations
 	WebhookHmacSecret                  string          `yaml:"webhookHmacSecret"`
 	SubscriptionMinIntervalSeconds     int             `yaml:"subscriptionMinIntervalSeconds"`
 	SubscriptionCleanupIntervalSeconds int             `yaml:"subscriptionCleanupIntervalSeconds"`

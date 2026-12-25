@@ -11,6 +11,7 @@
 package commandgrant
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -37,9 +38,17 @@ type Grant struct {
 	named    map[domain.Command]struct{}
 }
 
+// None reports whether event types grant no command: there are none, or only
+// blank ones, which grant nothing.
+func None(eventTypes []string) bool {
+	return !slices.ContainsFunc(eventTypes, func(ev string) bool { return !isBlank(ev) })
+}
+
+func isBlank(name string) bool { return strings.TrimSpace(name) == "" }
+
 // FromEventTypes resolves a token's event types. Wildcard sets the wildcard
-// bit; every other non-empty entry is an exact command name, deduplicated in
-// order of first appearance.
+// bit; every other entry that is not blank is an exact command name,
+// deduplicated in order of first appearance.
 func FromEventTypes(eventTypes []string) Grant {
 	g := Grant{named: make(map[domain.Command]struct{}, len(eventTypes))}
 	for _, ev := range eventTypes {
@@ -47,7 +56,7 @@ func FromEventTypes(eventTypes []string) Grant {
 			g.wildcard = true
 			continue
 		}
-		if ev == "" {
+		if isBlank(ev) {
 			continue
 		}
 		cmd := domain.Command(ev)

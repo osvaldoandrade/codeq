@@ -305,12 +305,20 @@ func (s *Server) handleHello(stream workerpb.WorkerStream_StreamServer) (*stream
 		metrics.BindingScopeDeniedTotal.WithLabelValues(authclaims.ErrStreamNotAllowed.Error(), streamRoute).Inc()
 		return nil, status.Error(codes.PermissionDenied, authclaims.ErrStreamNotAllowed.Error())
 	}
+	if errors.Is(err, authclaims.ErrTopicControllerNotAllowed) {
+		return nil, status.Error(codes.PermissionDenied, authclaims.ErrTopicControllerNotAllowed.Error())
+	}
 	if err != nil {
 		return nil, authstatus.Stream(err)
 	}
 	workerID := strings.TrimSpace(hello.Hello.WorkerId)
 	if workerID == "" {
 		workerID = claims.Subject
+	}
+	// A lease belongs to a worker inside a tenant (ADR 0018 rule 2), so a
+	// session acts for a worker that has a name.
+	if strings.TrimSpace(workerID) == "" {
+		return nil, status.Error(codes.Unauthenticated, "a worker token must name its subject, or Hello its worker_id")
 	}
 	tenantID, err := authclaims.ResolveTenantID(claims)
 	if err != nil {
@@ -587,6 +595,9 @@ func (s *Server) handleAbandon(ctx context.Context, sess *streamSession, req *wo
 	}})
 }
 
+// authenticate returns the claims a session runs under. Like the worker routes,
+// it accepts a token of the worker validator, and one of the producer validator
+// that is a worker by what it carries (authclaims.WorkerClaims).
 func (s *Server) authenticate(ctx context.Context, token string) (*auth.Claims, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
@@ -594,60 +605,43 @@ func (s *Server) authenticate(ctx context.Context, token string) (*auth.Claims, 
 	}
 
 	claims, err := auth.ValidateContext(ctx, s.Validator, token)
-	// Binding-scoped tokens are HTTP-only (platform ADR-0022 C1.2).
-	if err == nil && authclaims.RequiresBindingScope(claims) {
-		return nil, authclaims.ErrStreamNotAllowed
+	if err == nil {
+		if refused := authclaims.RefusedOnStream(claims); refused != nil {
+			return nil, refused
+		}
+		err = validateWorkerClaims(claims)
 	}
 	if err == nil {
-		if claimErr := validateWorkerClaims(claims); claimErr != nil {
-			err = claimErr
-		} else {
-			return claims, nil
-		}
+		return claims, nil
 	}
-
-	if s.AllowProducerAsWorker && s.ProducerValidator != nil {
-		return s.promoteProducer(ctx, token, err)
+	if s.ProducerValidator == nil {
+		return nil, err
 	}
-
-	return nil, err
+	return s.workerFromProducer(ctx, token, err)
 }
 
-// promoteProducer implements ALLOW_PRODUCER_AS_WORKER for a token the worker
-// validator did not accept (workerErr).
-func (s *Server) promoteProducer(ctx context.Context, token string, workerErr error) (*auth.Claims, error) {
-	pclaims, perr := auth.ValidateContext(ctx, s.ProducerValidator, token)
-	if perr == nil && authclaims.RequiresBindingScope(pclaims) {
-		// Never promote a binding-scoped or codeq:publish token.
-		return nil, authclaims.ErrStreamNotAllowed
-	}
-	if perr != nil {
+// workerFromProducer decides on a token that the worker validator did not
+// accept, for the reason workerErr.
+func (s *Server) workerFromProducer(ctx context.Context, token string, workerErr error) (*auth.Claims, error) {
+	claims, err := auth.ValidateContext(ctx, s.ProducerValidator, token)
+	if err != nil {
 		// Unavailability of either validator is Unavailable (ADR 0014).
-		return nil, auth.PreferUnavailable(workerErr, perr)
+		return nil, auth.PreferUnavailable(workerErr, err)
 	}
-	raw := pclaims.Raw
-	if raw == nil {
-		raw = map[string]any{}
+	if refused := authclaims.RefusedOnStream(claims); refused != nil {
+		return nil, refused
 	}
-	return &auth.Claims{
-		Subject:   pclaims.Subject,
-		Email:     pclaims.Email,
-		Issuer:    "producer",
-		Audience:  []string{s.WorkerAudience},
-		ExpiresAt: pclaims.ExpiresAt,
-		IssuedAt:  pclaims.IssuedAt,
-		Scopes:    []string{"codeq:claim", "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result", "codeq:subscribe"},
-		// The wildcard never matches a reserved cf- command (commandgrant).
-		EventTypes: []string{commandgrant.Wildcard},
-		Raw:        raw,
-	}, nil
+	if worker := authclaims.WorkerClaims(claims, s.AllowProducerAsWorker, s.WorkerAudience); worker != nil {
+		return worker, nil
+	}
+	return nil, workerErr
 }
 
 func validateWorkerClaims(claims *auth.Claims) error {
 	if claims == nil {
 		return errors.New("missing claims")
 	}
-	if len(claims.EventTypes) == 0 {
+	if commandgrant.None(claims.EventTypes) {
 		return errors.New("missing eventTypes")
 	}
 	if len(claims.Scopes) == 0 {

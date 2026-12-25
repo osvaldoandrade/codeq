@@ -1,7 +1,7 @@
 package middleware
 
 import (
-	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -12,14 +12,10 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
-// workerClaimScope authorizes the claim routes.
-const workerClaimScope = "codeq:claim"
-
-// promotedWorkerScopes is the full worker scope set granted to a producer
-// token promoted by ALLOW_PRODUCER_AS_WORKER (unchanged legacy behavior).
-var promotedWorkerScopes = []string{workerClaimScope, "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result", "codeq:subscribe"}
-
-// WorkerAuthMiddleware creates worker authentication middleware with the provided validators
+// WorkerAuthMiddleware authenticates the worker routes. It accepts a token of
+// the worker validator, and one of the producer validator that is a worker by
+// what it carries (authclaims.WorkerClaims). Either must name its subject: over
+// HTTP that is the worker, the one who holds a lease (ADR 0018 rule 2).
 func WorkerAuthMiddleware(workerValidator, producerValidator auth.Validator, cfg *config.Config) gin.HandlerFunc {
 	if workerValidator == nil {
 		return func(c *gin.Context) {
@@ -30,31 +26,27 @@ func WorkerAuthMiddleware(workerValidator, producerValidator auth.Validator, cfg
 	return func(c *gin.Context) {
 		header := c.GetHeader("Authorization")
 		claims, err := validateBearer(c.Request.Context(), workerValidator, header)
-		if err == nil && claims.HasScope(topicManageScope) {
+		if err == nil && claims.HasScope(auth.ScopeTopicsManage) {
 			apierror.Write(c, errTopicController)
 			return
 		}
 		// A binding-scoped worker token is judged only by the binding
-		// contract; it never falls back to producer promotion.
+		// contract; the producer validator is not asked about it.
 		if err == nil && !authclaims.RequiresBindingScope(claims) {
 			err = validateWorkerShape(claims)
 		}
 		if err != nil {
-			promoted, status, promotionErr := promoteProducerToWorker(c, header, producerValidator, cfg)
-			switch status {
-			case http.StatusOK:
-				claims = promoted
-			case http.StatusForbidden:
-				apierror.Write(c, errTopicController)
-				return
-			default:
-				// An unavailable validator is 503 (ADR 0014); refusals keep
-				// the worker validator's fixed message.
-				abortAuthFailure(c, auth.PreferUnavailable(err, promotionErr))
-				return
-			}
+			claims, err = workerFromProducer(c, header, producerValidator, cfg, err)
+		}
+		if err != nil {
+			abortAuthFailure(c, err)
+			return
 		}
 		if !authorizeBindingScope(c, claims) {
+			return
+		}
+		if strings.TrimSpace(claims.Subject) == "" {
+			apierror.Write(c, errMissingSubject)
 			return
 		}
 		c.Set("workerClaims", claims)
@@ -71,7 +63,7 @@ func WorkerAuthMiddleware(workerValidator, producerValidator auth.Validator, cfg
 }
 
 func validateWorkerShape(claims *auth.Claims) error {
-	if len(claims.EventTypes) == 0 {
+	if commandgrant.None(claims.EventTypes) {
 		return errMissingEventTypes
 	}
 	if len(claims.Scopes) == 0 {
@@ -80,40 +72,46 @@ func validateWorkerShape(claims *auth.Claims) error {
 	return nil
 }
 
-// promoteProducerToWorker implements the ALLOW_PRODUCER_AS_WORKER
-// compatibility mode. It returns http.StatusOK with promoted claims,
-// http.StatusForbidden for a topic-controller token, or
-// http.StatusUnauthorized when promotion is unavailable, together with the
-// producer validator's error (nil when promotion was not attempted).
-// Binding-scoped tokens and any token carrying codeq:publish are never
-// promoted (platform ADR-0022 C1.1).
-func promoteProducerToWorker(c *gin.Context, header string, producerValidator auth.Validator, cfg *config.Config) (*auth.Claims, int, error) {
-	if cfg == nil || !cfg.AllowProducerAsWorker || producerValidator == nil {
-		return nil, http.StatusUnauthorized, nil
-	}
-	pclaims, err := validateBearer(c.Request.Context(), producerValidator, header)
+// workerFromProducer decides on a token that the worker validator did not
+// accept, for the reason workerErr. When the producer validator accepts it,
+// authclaims.WorkerClaims says under which claims it works, if it does.
+func workerFromProducer(c *gin.Context, header string, producerValidator auth.Validator, cfg *config.Config, workerErr error) (*auth.Claims, error) {
+	claims, err := validateWith(c.Request.Context(), producerValidator, header)
 	if err != nil {
-		return nil, http.StatusUnauthorized, err
+		// An unavailable validator is 503 (ADR 0014); refusals keep the
+		// worker validator's fixed message.
+		return nil, auth.PreferUnavailable(workerErr, err)
 	}
-	if pclaims.HasScope(topicManageScope) {
-		return nil, http.StatusForbidden, nil
+	if claims.HasScope(auth.ScopeTopicsManage) {
+		return nil, errTopicController
 	}
-	if authclaims.RequiresBindingScope(pclaims) {
+	if authclaims.RequiresBindingScope(claims) {
 		RecordBindingDenial("producer_promotion", routeLabel(c))
-		return nil, http.StatusUnauthorized, nil
+		return nil, workerErr
 	}
-	return &auth.Claims{
-		Subject:   pclaims.Subject,
-		Email:     pclaims.Email,
-		Issuer:    "producer",
-		Audience:  []string{cfg.WorkerAudience},
-		ExpiresAt: pclaims.ExpiresAt,
-		IssuedAt:  pclaims.IssuedAt,
-		Scopes:    append([]string(nil), promotedWorkerScopes...),
-		// The wildcard never matches a reserved cf- command (commandgrant).
-		EventTypes: []string{commandgrant.Wildcard},
-		Raw:        pclaims.Raw,
-	}, http.StatusOK, nil
+	promote, audience := false, ""
+	if cfg != nil {
+		promote, audience = cfg.AllowProducerAsWorker, cfg.WorkerAudience
+	}
+	if worker := authclaims.WorkerClaims(claims, promote, audience); worker != nil {
+		return worker, nil
+	}
+	// The token is valid, so the answer says what it lacks, unless the worker
+	// validator could not decide about it.
+	return nil, auth.PreferUnavailable(missingForWorker(claims), workerErr)
+}
+
+// missingForWorker says what a valid token lacks to be a worker's, with the
+// codes the same token gets when the worker validator is the one to accept it.
+func missingForWorker(claims *auth.Claims) error {
+	switch {
+	case commandgrant.None(claims.EventTypes):
+		return errMissingEventTypes
+	case len(claims.Scopes) == 0:
+		return errMissingScope
+	default:
+		return errNoWorkerScope
+	}
 }
 
 func GetWorkerClaims(c *gin.Context) (*auth.Claims, bool) {

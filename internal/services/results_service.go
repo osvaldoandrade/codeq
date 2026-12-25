@@ -78,7 +78,7 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 	)
 	defer span.End()
 
-	if err := coretask.SubmitterMay(task, req.WorkerID); err != nil {
+	if err := submitterMay(task, req.WorkerID); err != nil {
 		return nil, refused(span, err)
 	}
 
@@ -230,7 +230,11 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 	for i, item := range items {
 		responses[i].TaskID = item.TaskID
 		req := item.SubmitResultRequest
-		if err := validateOutcome(req); err != nil {
+		err := namedWorker(req.WorkerID)
+		if err == nil {
+			err = validateOutcome(req)
+		}
+		if err != nil {
 			responses[i].Err = s.invalidItem(ctx, item, err)
 			continue
 		}
@@ -272,9 +276,18 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 	return responses, failure
 }
 
-// invalidItem is the answer to an item whose result says less than its status
-// requires. What is wrong with the task comes first, as in Submit. The read only
-// chooses between refusals and decides no write, so it needs no leader gate.
+// submitterMay reports why workerID may not finish t, a task of its tenant.
+func submitterMay(t *domain.Task, workerID string) error {
+	if err := namedWorker(workerID); err != nil {
+		return err
+	}
+	return coretask.SubmitterMay(t, workerID)
+}
+
+// invalidItem is the answer to an item that names no worker, or whose result
+// says less than its status requires. What is wrong with the task comes first,
+// as in Submit. The read only chooses between refusals and decides no write, so
+// it needs no leader gate.
 func (s *resultsService) invalidItem(ctx context.Context, item domain.BatchSubmitItem, invalid error) error {
 	task, err := s.repo.GetTask(ctx, item.TaskID)
 	if err != nil {
@@ -283,7 +296,7 @@ func (s *resultsService) invalidItem(ctx context.Context, item domain.BatchSubmi
 	if task.TenantID != item.SubmitResultRequest.TenantID {
 		return domain.ErrTaskNotFound
 	}
-	if err := coretask.SubmitterMay(task, item.SubmitResultRequest.WorkerID); err != nil {
+	if err := submitterMay(task, item.SubmitResultRequest.WorkerID); err != nil {
 		return err
 	}
 	return invalid

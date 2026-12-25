@@ -72,6 +72,9 @@ type SchedulerService interface {
 	GetTask(ctx context.Context, id string) (*domain.Task, error)
 	// AdminQueues counts the queue entries of one tenant.
 	AdminQueues(ctx context.Context, tenantID string) (map[string]any, error)
+	// AdminQueuesAllTenants counts the queue entries of every tenant. The
+	// caller must be an operator (ADR 0018 rule 4).
+	AdminQueuesAllTenants(ctx context.Context) (map[string]any, error)
 	QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error)
 	ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, limit int, cursor string) (*domain.TaskPage, error)
 	// RequeueDLQTask moves one dead-lettered task back to the ready queue
@@ -131,6 +134,7 @@ type schedulerService struct {
 	repo                repository.TaskRepository
 	notifier            NotifierService
 	callback            ResultCallbackService
+	withoutCommands     claimNotice
 	webhooks            WebhookPolicy
 	limits              limits.Limits
 	tz                  *time.Location
@@ -346,8 +350,22 @@ func (s *schedulerService) ClaimTask(ctx context.Context, workerID string, comma
 	return task, task != nil, err
 }
 
+// namedWorker refuses an operation on a lease that does not say which worker
+// acts. A lease belongs to a worker inside a tenant (ADR 0018 rule 2), and
+// there is no value of workerID that stands for any other worker, or for none.
+// A lease that runs out is taken back by the storage and by no operation here.
+func namedWorker(workerID string) error {
+	if strings.TrimSpace(workerID) == "" {
+		return errWorkerRequired
+	}
+	return nil
+}
+
 // Heartbeat extends the lease workerID of tenantID holds on a task.
 func (s *schedulerService) Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error {
+	if err := namedWorker(workerID); err != nil {
+		return err
+	}
 	if err := s.limits.ExtendLease(extendSeconds); err != nil {
 		return err
 	}
@@ -359,13 +377,16 @@ func (s *schedulerService) Heartbeat(ctx context.Context, taskID, workerID, tena
 
 // ReportProgress passes the validated progress value to the repository.
 func (s *schedulerService) ReportProgress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error {
+	if err := namedWorker(workerID); err != nil {
+		return err
+	}
 	return expiredIsUnknown(s.repo.Progress(ctx, taskID, workerID, tenantID, progress))
 }
 
 // NackTask gives back a task workerID of tenantID holds and whose run failed.
 func (s *schedulerService) NackTask(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack) (coretask.Returned, error) {
-	if workerID == "" {
-		return coretask.Returned{}, errWorkerRequired
+	if err := namedWorker(workerID); err != nil {
+		return coretask.Returned{}, err
 	}
 	if nack.Backoff && nack.DelaySeconds != 0 {
 		return coretask.Returned{}, errDelayAndBackoff
@@ -377,8 +398,8 @@ func (s *schedulerService) NackTask(ctx context.Context, taskID, workerID, tenan
 
 // DeferTask gives back a task workerID of tenantID holds and did not run.
 func (s *schedulerService) DeferTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (coretask.Returned, error) {
-	if workerID == "" {
-		return coretask.Returned{}, errWorkerRequired
+	if err := namedWorker(workerID); err != nil {
+		return coretask.Returned{}, err
 	}
 	returned, err := s.repo.Defer(ctx, taskID, workerID, tenantID, s.returnDelay(delaySeconds), s.deliveryLimits())
 	if err == nil {
@@ -462,6 +483,11 @@ func (s *schedulerService) GetTask(ctx context.Context, id string) (*domain.Task
 // AdminQueues counts the queue entries of one tenant.
 func (s *schedulerService) AdminQueues(ctx context.Context, tenantID string) (map[string]any, error) {
 	return s.repo.AdminQueues(ctx, tenantID)
+}
+
+// AdminQueuesAllTenants counts the queue entries of every tenant.
+func (s *schedulerService) AdminQueuesAllTenants(ctx context.Context) (map[string]any, error) {
+	return s.repo.AdminQueuesAllTenants(ctx)
 }
 
 func (s *schedulerService) QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error) {

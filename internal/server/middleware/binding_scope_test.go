@@ -80,7 +80,7 @@ func legacyProducerClaims() *auth.Claims {
 func legacyWorkerClaims() *auth.Claims {
 	return &auth.Claims{
 		Subject: "codecloud-worker", EventTypes: []string{"*"},
-		Scopes: promotedWorkerScopes,
+		Scopes: strings.Fields(bindingWorkerScopes + " codeq:subscribe"),
 		Raw:    map[string]any{testClaimTenantID: "local-tenant"},
 	}
 }
@@ -120,14 +120,14 @@ func newBindingRouter(cfg *config.Config) *routerFixture {
 	anyAuth.GET("/tasks/:id", ok)
 	anyAuth.GET("/tasks/:id/result", ok)
 	anyAuth.GET("/raft/status", ok)
-	admin := producer.Group("/admin", RequireAdmin())
-	topicAdmin := producer.Group("/admin", RequireTopicAdmin())
-	admin.GET("/queues", ok)
-	admin.POST("/tasks/cleanup", ok)
-	topicAdmin.GET("/queues/:command", ok)
-	topicAdmin.PUT("/topics/:topicName", ok)
-	topicAdmin.GET("/topics/:topicName", ok)
-	topicAdmin.DELETE("/topics/:topicName", ok)
+	admin := func(scope gin.HandlerFunc) *gin.RouterGroup { return producer.Group("/admin", scope) }
+	admin(OperatorForAllTenants(RequireScope(auth.ScopeQueuesRead))).GET("/queues", ok)
+	admin(RequireScope(auth.ScopeQueuesRead, auth.ScopeTopicsManage)).GET("/queues/:command", ok)
+	admin(RequireScope(auth.ScopeDLQManage)).POST("/tasks/cleanup", ok)
+	topics := admin(RequireScope(auth.ScopeTopicsManage))
+	topics.PUT("/topics/:topicName", ok)
+	topics.GET("/topics/:topicName", ok)
+	topics.DELETE("/topics/:topicName", ok)
 	return f
 }
 

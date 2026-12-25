@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/osvaldoandrade/codeq/internal/server/middleware"
+	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -47,6 +50,47 @@ func TestQueuesAdminControllerReportsAStorageFailure(t *testing.T) {
 	NewQueuesAdminController(svc).Handle(c)
 
 	expectError(t, "storage failure", rec, domain.ErrInternal)
+}
+
+// TestQueuesAdminControllerLooksPastTheTenantOnlyWhenLetThrough: the handler
+// goes by what the middleware decided, never by the parameter itself.
+func TestQueuesAdminControllerLooksPastTheTenantOnlyWhenLetThrough(t *testing.T) {
+	var asked []string
+	svc := &mockSchedulerService{
+		adminQueuesFunc: func(_ context.Context, tenantID string) (map[string]any, error) {
+			asked = append(asked, tenantID)
+			return map[string]any{}, nil
+		},
+		allQueuesFunc: func(context.Context) (map[string]any, error) {
+			asked = append(asked, "every tenant")
+			return map[string]any{"codeq:q:render:tenant-a:pending:0": int64(2), "codeq:q:render:tenant-b:dlq": int64(1)}, nil
+		},
+	}
+	serve := func(guards ...gin.HandlerFunc) *httptest.ResponseRecorder {
+		asked = nil
+		c, rec := newTestContext(t, jsonBody(t, map[string]any{}))
+		c.Request.URL.RawQuery = "allTenants=true"
+		c.Set("tenantID", scopeTenant)
+		c.Set("userClaims", &auth.Claims{Scopes: []string{auth.ScopeOperator}})
+		for _, guard := range guards {
+			guard(c)
+		}
+		NewQueuesAdminController(svc).Handle(c)
+		return rec
+	}
+	if rec := serve(); rec.Code != http.StatusOK || !slices.Equal(asked, []string{scopeTenant}) {
+		t.Fatalf("without the guard: status %d, asked for %q; want only the caller's tenant", rec.Code, asked)
+	}
+	rec := serve(middleware.OperatorForAllTenants(middleware.RequireScope()))
+	if rec.Code != http.StatusOK || !slices.Equal(asked, []string{"every tenant"}) {
+		t.Fatalf("an operator: status %d, asked for %q; want every tenant", rec.Code, asked)
+	}
+	if got := strings.TrimSpace(rec.Body.String()); got != `{"codeq:q:render:tenant-a:pending:0":2,"codeq:q:render:tenant-b:dlq":1}` {
+		t.Fatalf("body %s", got)
+	}
+
+	svc.allQueuesFunc = func(context.Context) (map[string]any, error) { return nil, errors.New("storage unavailable") }
+	expectError(t, "storage failure", serve(middleware.OperatorForAllTenants(middleware.RequireScope())), domain.ErrInternal)
 }
 
 type cleanupCall struct {
