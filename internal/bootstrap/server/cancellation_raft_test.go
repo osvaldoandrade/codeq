@@ -1,15 +1,16 @@
 package server
 
 import (
-	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -23,35 +24,28 @@ import (
 // the same cancel.
 func TestCancellationOpensWithTheLastUpgradedMember(t *testing.T) {
 	c, old, upgraded := startBehindAnOldLeader(t)
-	const id, command = "unwanted", "UPGRADE_CANCEL"
-	post := func(n *versionNode, path string, body map[string]any) (int, string) {
-		t.Helper()
-		return doJSON(t, context.Background(), http.MethodPost, n.server.URL+path, fwdToken, body, nil)
-	}
-	if status, raw := post(old, pathTasks, map[string]any{keyCommand: command, keyPayload: 1, fwdTaskID: id}); status != http.StatusAccepted {
-		t.Fatalf("create: %d %s", status, raw)
-	}
-	if status, raw := post(old, pathCancel(id), nil); status != http.StatusNotFound {
-		t.Fatalf("the previous release answers a cancel with %d %s; the test proves nothing", status, raw)
-	}
+	on := newFinishedClient(t, "").at
+	const id, command, cancel = "unwanted", "UPGRADE_CANCEL", "/tasks/unwanted/cancel"
+	on(old).create(id, command, 5)
+	on(old).call(http.StatusNotFound, http.MethodPost, cancel, "", nil) // otherwise the test proves nothing
 	for _, n := range upgraded {
-		status, raw := post(n, pathCancel(id), nil)
-		if status != http.StatusServiceUnavailable || !strings.Contains(raw, `"error":"`+domain.ErrFeatureUnavailable.Code+`"`) ||
+		raw := on(n).call(http.StatusServiceUnavailable, http.MethodPost, cancel, "", nil)
+		if !strings.Contains(raw, `"error":"`+domain.ErrFeatureUnavailable.Code+`"`) ||
 			!strings.Contains(raw, "cancellation needs cluster version 2 and the cluster is at 0") {
-			t.Fatalf("cancel on %s next to the previous release: %d %s, want 503 and what it waits for", n.id, status, raw)
+			t.Fatalf("cancel on %s next to the previous release: %s, want what it waits for", n.id, raw)
 		}
 	}
-	claim := map[string]any{keyCommands: []string{command}, fwdLease: 300}
-	if status, raw := post(old, pathClaim, claim); status != http.StatusOK || !strings.Contains(raw, id) || strings.Contains(raw, keyCancelRequestedAt) {
-		t.Fatalf("claim of the task that nobody could cancel: %d %s", status, raw)
+	raw := on(old).call(http.StatusOK, http.MethodPost, "/tasks/claim", fmt.Sprintf(`{"commands":[%q],"leaseSeconds":300}`, command), nil)
+	if !strings.Contains(raw, id) || strings.Contains(raw, keyCancelRequestedAt) {
+		t.Fatalf("claim of the task that nobody could cancel: %s", raw)
 	}
 
 	c.restart(old, current, nil)
 	c.waitVersion(clusterversion.Build().Max)
 	c.waitWrites()
 	for _, n := range c.nodes {
-		if status, raw := post(n, pathCancel(id), nil); status != http.StatusOK || !strings.Contains(raw, keyCancelRequestedAt) {
-			t.Fatalf("cancel on %s after the upgrade: %d %s", n.id, status, raw)
+		if raw := on(n).call(http.StatusOK, http.MethodPost, cancel, "", nil); !strings.Contains(raw, keyCancelRequestedAt) {
+			t.Fatalf("cancel on %s after the upgrade: %s", n.id, raw)
 		}
 	}
 }
@@ -61,22 +55,42 @@ func TestCancellationOpensWithTheLastUpgradedMember(t *testing.T) {
 // created, on whatever node, reaches the leader of that task, and so does the
 // worker that hears of the request and stops.
 func TestACancelThroughAnyNode(t *testing.T) {
-	c := startForwardCluster(t, fwdOptions{shards: 6, httpPeers: true, base: staticForwardConfig})
+	c := startForwardCluster(t, fwdOptions{
+		shards: 6, httpPeers: true, base: staticForwardConfig,
+		// A group keeps its leader, busy machine or not.
+		raft: func(cfg *config.RaftConfig) {
+			cfg.HeartbeatMS, cfg.ElectionMS, cfg.LeaderLeaseMS = 1000, 1000, 500
+		},
+	})
 	c.waitClusterVersion(clusterversion.Build().Max)
 	// The first node leads every group, and a request for any task goes there
 	// before it is looked at. The two others share the groups.
-	live := c.stopLeaderOfAll(c.waitLeaderOfAll(15 * time.Second))
+	live := c.stopLeaderOfAll(c.waitLeaderOfAll(20 * time.Second))
 
+	// post repeats a request that no leader took: nothing was written.
+	post := func(node, want int, path string, body map[string]any) fwdResp {
+		t.Helper()
+		var r fwdResp
+		wait.Until(t, 20*time.Second, "a leader for "+path, func() bool {
+			r = c.call(node, http.MethodPost, path, fwdToken, body, nil)
+			return r.body["error"] != fwdUnavailable
+		})
+		c.expect(r, want, "", path)
+		return r
+	}
 	reason := map[string]any{keyReason: withdrawn}
 	claim := func(id string) {
 		t.Helper()
 		// A node hands out the tasks of the groups it leads.
-		for _, node := range live {
-			if r := c.claim(node, fwdToken, 0); r.status == http.StatusOK && r.body[keyID] == id {
-				return
-			}
-		}
-		t.Fatalf("no node hands out task %s", id)
+		wait.Until(t, wait.DefaultTimeout, "a node to hand out "+id, func() bool {
+			return slices.ContainsFunc(live, func(node int) bool {
+				r := c.claim(node, fwdToken, 0)
+				if r.status == http.StatusOK && r.body[keyID] != id {
+					t.Fatalf("%s hands out %s, want %s", c.nodes[node].id, r.raw, id)
+				}
+				return r.status == http.StatusOK
+			})
+		})
 	}
 	var ended []string
 	for i := range 24 {
@@ -84,27 +98,22 @@ func TestACancelThroughAnyNode(t *testing.T) {
 		// With an ID of its own the create goes to one group, whichever node
 		// it is sent to.
 		id := fmt.Sprintf("through-any-node-%d", i)
-		r := c.call(here, http.MethodPost, pathTasks, fwdToken, map[string]any{keyCommand: fwdCommand, keyPayload: 1, fwdTaskID: id}, nil)
-		c.expect(r, http.StatusAccepted, "", "create")
+		post(here, http.StatusAccepted, pathTasks, map[string]any{keyCommand: fwdCommand, keyPayload: 1, fwdTaskID: id})
 		ended = append(ended, id)
 		if i%4 < 2 {
-			r = c.call(there, http.MethodPost, pathCancel(id), fwdToken, reason, nil)
-			if c.expect(r, http.StatusOK, "", "cancel of a waiting task"); r.body[keyStatus] != statusCancelled {
+			if r := post(there, http.StatusOK, pathCancel(id), reason); r.body[keyStatus] != statusCancelled {
 				t.Fatalf("cancel of a waiting task: %s", r.raw)
 			}
 			continue
 		}
 		claim(id)
-		r = c.call(there, http.MethodPost, pathCancel(id), fwdToken, reason, nil)
-		if c.expect(r, http.StatusOK, "", "cancel of a task in progress"); r.body[keyStatus] != statusInProgress {
+		if r := post(there, http.StatusOK, pathCancel(id), reason); r.body[keyStatus] != statusInProgress {
 			t.Fatalf("cancel of a task in progress: %s", r.raw)
 		}
-		r = c.call(here, http.MethodPost, pathTasks+"/"+id+"/heartbeat", fwdToken, map[string]any{fwdExtend: 60}, nil)
-		if c.expect(r, http.StatusOK, "", "heartbeat"); r.body[keyCancelRequested] != true {
+		if r := post(here, http.StatusOK, pathTasks+"/"+id+"/heartbeat", map[string]any{fwdExtend: 60}); r.body[keyCancelRequested] != true {
 			t.Fatalf("the heartbeat says %s, want the cancel request", r.raw)
 		}
-		r = c.call(there, http.MethodPost, pathTasks+"/"+id+"/result", fwdToken, map[string]any{keyStatus: statusCancelled}, nil)
-		c.expect(r, http.StatusOK, "", "CANCELLED result")
+		post(there, http.StatusOK, pathTasks+"/"+id+"/result", map[string]any{keyStatus: statusCancelled})
 	}
 	for _, node := range live {
 		for _, id := range ended {
@@ -113,9 +122,7 @@ func TestACancelThroughAnyNode(t *testing.T) {
 				return task[keyStatus] == statusCancelled && task[keyError] == withdrawn
 			})
 		}
-		if r := c.claim(node, fwdToken, 0); r.status != http.StatusNoContent {
-			t.Fatalf("claim after the end: %d %s", r.status, r.raw)
-		}
+		post(node, http.StatusNoContent, pathClaim, map[string]any{keyCommands: []string{fwdCommand}}) // nothing is left
 	}
 }
 
@@ -125,7 +132,7 @@ func TestACancelThroughAnyNode(t *testing.T) {
 func TestANewLeaderKeepsCancelRequests(t *testing.T) {
 	cluster := startUpgraded(t)
 	old := cluster.leader()
-	c := newFinishedClient(t, old.server.URL)
+	c := newFinishedClient(t, "").at(old)
 	const (
 		command, cancel  = "withdrawn", `{"reason":"` + withdrawn + `"}`
 		done, cancelled  = string(domain.QueueStateCompleted), string(domain.QueueStateCancelled)
