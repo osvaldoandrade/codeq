@@ -87,6 +87,7 @@ type wireTask struct {
 	WorkerID          string    `json:"workerId"`
 	LeaseUntil        string    `json:"leaseUntil"`
 	Attempts          int       `json:"attempts"`
+	Deferrals         int       `json:"deferrals"`
 	MaxAttempts       int       `json:"maxAttempts"`
 	DeduplicationKey  string    `json:"deduplicationKey"`
 	LastKnownLocation string    `json:"lastKnownLocation"`
@@ -111,7 +112,7 @@ func (w wireTask) payload() payload {
 func (w wireTask) view() Task {
 	return Task{
 		ID: w.ID, Command: w.Command, Logical: w.payload().K, Status: w.Status,
-		WorkerID: w.WorkerID, LeaseUntil: w.LeaseUntil, Attempts: w.Attempts, MaxAttempts: w.MaxAttempts,
+		WorkerID: w.WorkerID, LeaseUntil: w.LeaseUntil, Attempts: w.Attempts, Deferrals: w.Deferrals, MaxAttempts: w.MaxAttempts,
 		DedupKey: w.DeduplicationKey, Location: w.LastKnownLocation, Error: w.Error,
 		CreatedAt: w.CreatedAt.UTC(), UpdatedAt: w.UpdatedAt.UTC(),
 	}

@@ -83,6 +83,7 @@ type Task struct {
 	WorkerID    string    `json:"workerId,omitempty"`
 	LeaseUntil  string    `json:"leaseUntil,omitempty"`
 	Attempts    int       `json:"attempts,omitempty"`
+	Deferrals   int       `json:"deferrals,omitempty"`
 	MaxAttempts int       `json:"maxAttempts,omitempty"`
 	DedupKey    string    `json:"deduplicationKey,omitempty"`
 	Location    string    `json:"lastKnownLocation,omitempty"`

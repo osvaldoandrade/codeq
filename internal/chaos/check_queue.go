@@ -56,11 +56,13 @@ func (c *checker) checkOneWaiting(group []Task) {
 }
 
 // firstClaimAt returns when the server first leased the task, if a worker
-// saw that claim: the claim that reports one attempt is the first one, and
-// the server stamps the task with the claim's time.
+// saw that claim: the server stamps the task with the claim's time. The first
+// claim reports one attempt and no deferral. One attempt alone does not say
+// enough, because a delivery that is given back unused is taken off the attempts
+// again.
 func (c *checker) firstClaimAt(id string) (time.Time, bool) {
 	for _, claim := range c.deliveries[id] {
-		if claim.Task.Attempts == 1 {
+		if claim.Task.Attempts == 1 && claim.Task.Deferrals == 0 {
 			return claim.Task.UpdatedAt, true
 		}
 	}

@@ -287,6 +287,32 @@ func TestCheck_I4_FirstClaimUnseenIsInconclusive(t *testing.T) {
 	}
 }
 
+// A delivery that is given back unused is no attempt, so the claim after it
+// reports one attempt too. When that claim waited for a task it may even have been
+// sent first. It says nothing about when the key was released, whether a worker saw
+// the claim before it or the server took that one back undelivered.
+func TestCheck_I4_ClaimAfterADeferralIsNotTheFirst(t *testing.T) {
+	for _, seen := range []bool{true, false} {
+		r := validRun()
+		first, second := task("u-y1", cmdDedup, "y1", 2701), task("u-y2", cmdDedup, "y2", 2751)
+		first.DedupKey, second.DedupKey = "y", "y"
+		r.create(2700, 2720, Ack, Op{Logical: "y1", DedupKey: "y", Command: cmdDedup}, &first)
+		if seen {
+			r.claim(2733, 2749, "w1", "d-y1", first, 1)
+			r.followup(KindAbandon, 2754, 2776, Ack, "w1", "d-y1", "u-y1")
+		}
+		r.create(2750, 2776, Ack, Op{Logical: "y2", DedupKey: "y", Command: cmdDedup}, &second)
+		first.Deferrals = 1
+		r.claim(2730, 2808, "w2", "d-y2", first, 1)
+		r.result(2850, 2870, Ack, "w2", "d-y2", "u-y1", StatusCompleted, "tok-y1")
+		r.finish(first, StatusCompleted, 1, "tok-y1")
+		r.worked(2900, second)
+		if rep := checkRun(r); !rep.OK() {
+			t.Errorf("first claim seen: %v; a valid run was rejected: %v", seen, rep.Violations)
+		}
+	}
+}
+
 func TestCheck_I4_JoinedClaimedTask(t *testing.T) {
 	r := validRun()
 	// The key was released by the claim at 2120 ms; a create sent after
