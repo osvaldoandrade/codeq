@@ -155,6 +155,12 @@ var (
 	ErrTaskIDConflict = newCode("task_id_conflict", "the task ID is taken")
 	// ErrTopicInUse: the topic still holds tasks that depend on its policy.
 	ErrTopicInUse = newCode("topic_in_use", "the topic still holds tasks that depend on its policy")
+	// ErrMemberRefused: the node cannot take the part in the cluster that the
+	// request gives it.
+	ErrMemberRefused = newCode("member_refused", "the node cannot be a member of this cluster as the request describes it")
+	// ErrQuorumAtRisk: too few members would be left, or are up to date, for
+	// the change.
+	ErrQuorumAtRisk = newCode("quorum_at_risk", "the change would leave the cluster without enough members to go on")
 
 	// ErrTaskExpired: a create names a deadline that has passed, or a task
 	// that expired. A task past its deadline is task_not_found everywhere
@@ -202,6 +208,9 @@ var (
 	ErrFeatureUnavailable = newCode("feature_unavailable", "this installation does not offer the feature")
 	// ErrNotReady: a readiness probe failed.
 	ErrNotReady = newCode("not_ready", "the node cannot serve its role now")
+	// ErrMemberNotReady: the node that is being added does not answer yet, or
+	// does not have the log yet. The same request goes on from there.
+	ErrMemberNotReady = newCode("member_not_ready", "the new member is not ready yet; repeat the request")
 	// ErrLeaderForwardTimeout: the request reached the leader, which did not
 	// answer in time. The outcome is unknown.
 	ErrLeaderForwardTimeout = newCode("leader_forward_timeout", "the leader did not answer in time; the request "+maybeApplied)

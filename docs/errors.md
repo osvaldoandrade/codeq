@@ -40,6 +40,8 @@ may add codes.
 | `idempotency_conflict` | 409 | The idempotency key belongs to a task the caller may not see. |
 | `task_id_conflict` | 409 | The task ID belongs to a task of another tenant or, in a topic with an absolute deadline, to a task with other content. |
 | `topic_in_use` | 409 | A topic with an absolute deadline still holds tasks, or the records that refuse their replay, so it cannot be deleted and its deadline policy cannot be turned off. |
+| `member_refused` | 409 | Raft: the node cannot take the part in the cluster that the request gives it. It runs a release the cluster has moved past, it belongs to another cluster, another node answers its address, or it cannot lead. The message says which. |
+| `quorum_at_risk` | 409 | Raft: the change would leave a shard group with too few voters that can confirm a write, or nobody can take over the leadership. The message says who is missing. |
 | `task_expired` | 410 | A create names a deadline that has passed, or the ID of a task that expired. |
 | `payload_too_large` | 413 | The request body is over [`limits.maxBodyBytes`](limits.md), or over the fixed limit of a route that carries no payload. |
 | `validation_failed` | 422 | A field of a topic or of a schedule breaks its rules. `field` names it. |
@@ -54,6 +56,7 @@ may add codes.
 | `auth_unavailable` | 503 | The token could not be checked, because the key set of its issuer is not available. |
 | `feature_unavailable` | 503 | The installation does not offer the feature. The message names the setting that turns it on, or the [cluster version](upgrading.md#the-cluster-version) it needs. |
 | `not_ready` | 503 | A readiness probe failed. |
+| `member_not_ready` | 503 | Raft: the node that is being added does not answer yet, or has not caught up with the log yet. |
 | `leader_forward_timeout` | 504 | Raft: a follower sent the request to the leader and got no answer in time. |
 | `outcome_unknown` | 504 | Raft: the write is in the log of the leader and it never became known whether it was committed, for example because the leader lost its quorum. |
 
@@ -62,6 +65,7 @@ may add codes.
 | Answer | Send it again? |
 |---|---|
 | `leader_unavailable`, `auth_unavailable`, `rate_limited`, `queue_full`, `storage_capacity`, `absolute_expiry_capacity` | Yes, any request, after the seconds in `Retry-After`. Nothing was written. |
+| `member_not_ready` | Yes, the same request. It goes on where the last one stopped. |
 | `outcome_unknown`, `leader_forward_timeout`, `leader_forward_interrupted` | The request may or may not have been applied. Send a create again only with the same `taskId` or `idempotencyKey`, which gives back the task if it exists. Every [run of a schedule](schedules.md#run-now) creates a task, so look for that task first. Any other request is safe to send again; a subscription created twice notifies twice until one of the two ends. These answers have no `Retry-After`. |
 | `internal` | It may help, with the same care as for an unknown outcome. |
 | Every other code | No. The same request gets the same answer until something else changes. |
