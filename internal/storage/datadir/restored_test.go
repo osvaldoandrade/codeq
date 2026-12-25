@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	pebbledb "github.com/cockroachdb/pebble"
+
+	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 )
 
 var fromBackup = Restored{ClusterID: "cluster-old", Index: 812, Term: 3}
@@ -20,7 +22,7 @@ func restoreInto(t *testing.T, path string, numShards int) {
 		makeStore(t, dir, holding, 0, i)
 		store := openStore(t, dir)
 		m := Marker{NumShards: numShards, ShardIndex: i, ClusterID: "cluster-new", CreatedBy: testBuild}
-		if err := MarkRestored(store.DB(), store.Marks(), m, fromBackup); err != nil {
+		if err := MarkRestored(walsync.NewWriter(store.DB(), true), store.Marks(), m, fromBackup); err != nil {
 			t.Fatal(err)
 		}
 		closeStore(t, store)

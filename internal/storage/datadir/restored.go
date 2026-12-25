@@ -10,6 +10,7 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
+	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 )
 
 // RestoredFormatVersion is the layout of a directory whose state comes from a
@@ -43,12 +44,12 @@ func (m Marker) from(restored *Restored) Marker {
 	return m
 }
 
-// MarkRestored marks a store that a restore has filled. m says which store of
-// which cluster it is, and from says whose state it holds. marks are those of
-// this open of the store, and the caller syncs it.
-func MarkRestored(db *pebbledb.DB, marks storeopen.Marks, m Marker, from Restored) error {
+// MarkRestored marks the store of w, which a restore has filled. m says which
+// store of which cluster it is, and from says whose state it holds. marks are
+// those of this open of the store.
+func MarkRestored(w *walsync.Writer, marks storeopen.Marks, m Marker, from Restored) error {
 	m.LastOpen = marks.Current
-	return setMarker(db, m.from(&from), pebbledb.NoSync)
+	return m.from(&from).write(w.Set)
 }
 
 // EndRestored adds to b, a batch of a store with a restored state, that the
@@ -58,7 +59,7 @@ func EndRestored(db *pebbledb.DB, b *pebbledb.Batch) error {
 	if err != nil {
 		return err
 	}
-	return setMarker(b, m.from(nil), nil)
+	return m.from(nil).write(func(key, value []byte) error { return b.Set(key, value, nil) })
 }
 
 // UnfinishedRestore is the name of the file that lies in a data directory for

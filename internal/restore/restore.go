@@ -166,7 +166,7 @@ func (w writer) shard(index int, entries statestream.Entries) (err error) {
 	marker := datadir.Marker{NumShards: shards, ShardIndex: index, ClusterID: w.clusterID, CreatedBy: w.opts.Build}
 	captured := w.backup.Shards[index]
 	from := datadir.Restored{ClusterID: w.backup.ClusterID, Index: captured.AppliedIndex, Term: captured.Term}
-	if err := datadir.MarkRestored(db.Raw(), db.OpenMarks(), marker, from); err != nil {
+	if err := datadir.MarkRestored(db.Writer(), db.OpenMarks(), marker, from); err != nil {
 		return err
 	}
 	return db.Writer().Sync(func() {})

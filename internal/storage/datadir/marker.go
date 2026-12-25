@@ -75,14 +75,17 @@ func ReadMarker(db *pebbledb.DB) (m Marker, found bool, err error) {
 // writeMarker syncs whatever the store's own setting is: it happens once per
 // start, and a marker lost to a power failure would be written again from a
 // configuration that may have changed.
-func writeMarker(db *pebbledb.DB, m Marker) error { return setMarker(db, m, pebbledb.Sync) }
+func writeMarker(db *pebbledb.DB, m Marker) error {
+	return m.write(func(key, value []byte) error { return db.Set(key, value, pebbledb.Sync) })
+}
 
-func setMarker(w pebbledb.Writer, m Marker, options *pebbledb.WriteOptions) error {
+// write passes the key and the value of the marker to set.
+func (m Marker) write(set func(key, value []byte) error) error {
 	value, err := json.Marshal(m)
-	if err != nil {
-		return fmt.Errorf("write the marker of a store: %w", err)
+	if err == nil {
+		err = set(markerKey, value)
 	}
-	if err := w.Set(markerKey, value, options); err != nil {
+	if err != nil {
 		return fmt.Errorf("write the marker of a store: %w", err)
 	}
 	return nil

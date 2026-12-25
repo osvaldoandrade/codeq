@@ -64,7 +64,7 @@ func (v *raftVoter) restore(t *testing.T, content state) {
 			}
 		}
 		marker := datadir.Marker{NumShards: 1, ClusterID: "new", CreatedBy: "test"}
-		return errors.Join(b.Commit(pebbledb.Sync), b.Close(), datadir.MarkRestored(files.DB(), files.Marks(), marker, captured))
+		return errors.Join(b.Commit(pebbledb.Sync), b.Close(), datadir.MarkRestored(walsync.NewWriter(files.DB(), true), files.Marks(), marker, captured))
 	})
 }
 
