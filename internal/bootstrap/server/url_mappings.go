@@ -11,7 +11,9 @@ import (
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
+	"github.com/osvaldoandrade/codeq/internal/server/download"
 	audithttp "github.com/osvaldoandrade/codeq/internal/server/http/audit"
+	backuphttp "github.com/osvaldoandrade/codeq/internal/server/http/backup"
 	clusterhttp "github.com/osvaldoandrade/codeq/internal/server/http/cluster"
 	raftstatushttp "github.com/osvaldoandrade/codeq/internal/server/http/raftstatus"
 	scheduleshttp "github.com/osvaldoandrade/codeq/internal/server/http/schedules"
@@ -140,6 +142,10 @@ func SetupMappings(app *Application) {
 		// Cleanup of the caller tenant's finished tasks past retention.
 		deadLetters.POST("/tasks/cleanup", control, fwd.Batch(), middleware.RateLimit(app.RateLimits, ratelimit.Cleanup), taskshttp.NewCleanupExpiredController(app.Scheduler).Handle)
 
+		// A copy of everything the cluster stores, of every tenant, sent by the
+		// node that leads every shard.
+		backups := admin(middleware.RequireScope(auth.ScopeOperator))
+		backups.POST("/cluster/backup", control, fwd.Stream(download.Idle), backuphttp.NewHandler(app.Backups, download.Idle).Take)
 		// The members of the cluster (ADR 0023). The leader of the first shard
 		// group carries a change out, and waits for a node that is added.
 		clusterHandler := clusterhttp.NewHandler(app.Members)

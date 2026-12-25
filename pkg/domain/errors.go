@@ -161,6 +161,10 @@ var (
 	// ErrQuorumAtRisk: too few members would be left, or are up to date, for
 	// the change.
 	ErrQuorumAtRisk = newCode("quorum_at_risk", "the change would leave the cluster without enough members to go on")
+	// ErrBackupInProgress: the node takes one backup at a time.
+	ErrBackupInProgress = newCode("backup_in_progress", "this node is taking a backup already, and it takes one at a time")
+	// ErrLeadershipSplit: the request needs one node that leads every shard.
+	ErrLeadershipSplit = newCode("leadership_split", "the shards are led by different nodes, and the request needs one that leads them all")
 
 	// ErrTaskExpired: a create names a deadline that has passed, or a task
 	// that expired. A task past its deadline is task_not_found everywhere
@@ -184,9 +188,9 @@ var (
 	// subscriptions as it may. It refuses new ones only.
 	ErrQuotaExceeded = newCode("quota_exceeded", "the tenant has as many of these as it may")
 	// ErrStorageCapacity: the data volume of the node is above its admission
-	// threshold. It refuses new tasks only: claims, lease renewals, results,
-	// deletions, cleanup and replication go on, so the queue can drain and
-	// compaction can reclaim the space.
+	// threshold. It refuses new tasks and backups only: claims, lease renewals,
+	// results, deletions, cleanup and replication go on, so the queue can drain
+	// and compaction can reclaim the space.
 	ErrStorageCapacity = newCode("storage_capacity", "the data volume is above its admission threshold; new tasks are refused while existing ones drain")
 	// ErrAbsoluteExpiryCapacity: the budget for tasks with an absolute
 	// deadline is used up. It never blocks the cleanup that frees it.

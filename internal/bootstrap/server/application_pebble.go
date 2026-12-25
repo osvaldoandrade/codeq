@@ -649,6 +649,7 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 	app := rt.newApplication(rt.httpEngine(), scheduler, results)
 	app.Schedules = rt.startSchedules(notifier, callback)
 	app.Queues = rt.newQueueService(notifier)
+	app.Backups = rt.startBackups()
 	if err := rt.applyOptions(app); err != nil {
 		return nil, err
 	}

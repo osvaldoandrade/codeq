@@ -1,0 +1,315 @@
+package backup
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	pebbledb "github.com/cockroachdb/pebble"
+	"github.com/cockroachdb/pebble/vfs"
+
+	"github.com/osvaldoandrade/codeq/internal/archive"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/storage/statecopy"
+	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+)
+
+const (
+	thisNode  = "n1"
+	otherNode = "n2"
+)
+
+var (
+	record   = clusterversion.State{ID: "cluster-a", Version: 2}
+	captured = time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+)
+
+// fakeShard is a shard with a store in memory.
+type fakeShard struct {
+	db      *pebbledb.DB
+	record  clusterversion.State
+	leader  string
+	failure error
+	events  *[]string
+	name    string
+}
+
+func (s *fakeShard) Leader() (string, bool) { return s.leader, s.leader == thisNode }
+
+func (s *fakeShard) Capture(context.Context) (View, error) {
+	if s.failure != nil {
+		return nil, s.failure
+	}
+	*s.events = append(*s.events, "capture "+s.name)
+	return &fakeView{shard: s, state: s.db.NewSnapshot()}, nil
+}
+
+type fakeView struct {
+	shard *fakeShard
+	state *pebbledb.Snapshot
+}
+
+func (v *fakeView) Position() (index, term uint64)         { return 40 + uint64(len(v.shard.name)), 3 }
+func (v *fakeView) Cluster() (clusterversion.State, error) { return v.shard.record, nil }
+func (v *fakeView) Write(w io.Writer) error {
+	*v.shard.events = append(*v.shard.events, "send "+v.shard.name)
+	return statecopy.Write(w, v.state)
+}
+
+func (v *fakeView) Close() error {
+	*v.shard.events = append(*v.shard.events, "close "+v.shard.name)
+	return v.state.Close()
+}
+
+type fixture struct {
+	*Service
+	shards []*fakeShard
+	events []string
+	full   bool
+	stop   context.CancelFunc
+	log    bytes.Buffer
+}
+
+// newFixture is a node that leads two shards, with entries of 1 KiB in each.
+func newFixture(t *testing.T, entries int) *fixture {
+	t.Helper()
+	f := &fixture{}
+	server, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	f.stop = stop
+	opts := Options{
+		CreatedBy: archive.Build{Version: "v0.8.0"}, DataFormat: 1,
+		VolumeFull: func() bool { return f.full },
+		Now:        func() time.Time { return captured },
+		Logger:     slog.New(slog.NewTextHandler(&f.log, nil)),
+	}
+	for i := range 2 {
+		db, err := pebbledb.Open("", &pebbledb.Options{FS: vfs.NewMem()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := db.Close(); err != nil { // fails while a view is open
+				t.Error(err)
+			}
+		})
+		shard := &fakeShard{db: db, leader: thisNode, events: &f.events, name: strconv.Itoa(i)}
+		if i == 0 {
+			shard.record = record
+			f.put(t, shard, statestream.ClusterKey, string(record.Encode()))
+		}
+		for n := range entries {
+			f.put(t, shard, statestream.Prefix+"tasks/"+strconv.Itoa(n), strings.Repeat("x", 1024))
+		}
+		f.shards = append(f.shards, shard)
+		opts.Shards = append(opts.Shards, shard)
+	}
+	f.Service = NewService(server, opts)
+	return f
+}
+
+func (f *fixture) put(t *testing.T, shard *fakeShard, key, value string) {
+	t.Helper()
+	if err := shard.db.Set([]byte(key), []byte(value), pebbledb.NoSync); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *fixture) begin(t *testing.T) *Backup {
+	t.Helper()
+	b, err := f.Begin(context.Background(), "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// refused checks that no backup begins now, and that the attempt left no view
+// open and no backup in progress.
+func (f *fixture) refused(t *testing.T, want error) {
+	t.Helper()
+	if b, err := f.Begin(context.Background(), "operator"); !errors.Is(err, want) {
+		t.Fatalf("Begin = %v, %v, want %v", b, err, want)
+	}
+}
+
+func TestABackupHoldsWhatWasThereWhenItBegan(t *testing.T) {
+	f := newFixture(t, 100)
+	b := f.begin(t)
+	// The capture is done: what is written now is not in the archive, and what
+	// is deleted now is.
+	f.put(t, f.shards[1], statestream.Prefix+"tasks/late", "x")
+	if err := f.shards[0].db.Delete([]byte(statestream.Prefix+"tasks/7"), pebbledb.NoSync); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := b.Send(context.Background(), &out); err != nil {
+		t.Fatal(err)
+	}
+	b.Close()
+	b.Close() // the second time does nothing
+
+	keys := map[int][]string{}
+	m, err := archive.Read(&out, func(shard int, entries statestream.Entries) error {
+		for {
+			key, _, err := entries.Next()
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			keys[shard] = append(keys[shard], string(key))
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys[0]) != 101 || len(keys[1]) != 100 || !slices.Contains(keys[0], statestream.Prefix+"tasks/7") {
+		t.Fatalf("the shards have %d and %d entries", len(keys[0]), len(keys[1]))
+	}
+	if m.ClusterID != record.ID || m.ClusterVersion != record.Version || m.DataFormatVersion != 1 || m.CreatedBy.Version != "v0.8.0" || m.NumShards != 2 {
+		t.Fatalf("manifest %+v", m)
+	}
+	for i, s := range m.Shards {
+		if s.Index != i || s.AppliedIndex != 41 || s.Term != 3 || !s.CapturedAt.Equal(captured) {
+			t.Fatalf("shard %+v", s)
+		}
+	}
+	// Every shard is captured before one is sent, and none is held longer than
+	// it takes to send it.
+	want := []string{"capture 0", "capture 1", "send 0", "close 0", "send 1", "close 1"}
+	if !slices.Equal(f.events, want) {
+		t.Fatalf("the backup went %v, want %v", f.events, want)
+	}
+	if log := f.log.String(); !strings.Contains(log, "codeq_backup_started") || !strings.Contains(log, "by=operator") || !strings.Contains(log, "codeq_backup_sent") {
+		t.Fatalf("log: %s", log)
+	}
+}
+
+func TestANodeTakesOneBackupAtATime(t *testing.T) {
+	f := newFixture(t, 1)
+	first := f.begin(t)
+	f.refused(t, domain.ErrBackupInProgress)
+	first.Close()
+	f.begin(t).Close()
+	if want := []string{"capture 0", "capture 1", "close 0", "close 1"}; !slices.Equal(f.events, append(want, want...)) {
+		t.Fatalf("the backups went %v", f.events)
+	}
+}
+
+func TestABackupNeedsTheLeaderOfEveryShard(t *testing.T) {
+	f := newFixture(t, 1)
+	f.shards[1].leader = otherNode
+	f.refused(t, domain.ErrLeadershipSplit)
+	_, err := f.Begin(context.Background(), "operator")
+	var split *SplitError
+	if want := []Leader{{0, thisNode}, {1, otherNode}}; !errors.As(err, &split) || !slices.Equal(split.Leaders, want) {
+		t.Fatalf("the refusal names %+v", split)
+	}
+	if text := err.Error(); !strings.Contains(text, "shard 0 by n1, shard 1 by n2") {
+		t.Fatalf("the refusal says %s", text)
+	}
+	f.shards[1].leader = ""
+	f.refused(t, domain.ErrLeaderUnavailable)
+	f.shards[0].leader, f.shards[1].leader = otherNode, otherNode
+	f.refused(t, domain.ErrLeaderUnavailable)
+	if len(f.events) != 0 {
+		t.Fatalf("a refused backup did %v", f.events)
+	}
+}
+
+func TestABackupThatCannotBeginLeavesNothingBehind(t *testing.T) {
+	f := newFixture(t, 1)
+	lost := domain.ErrLeaderUnavailable.Withf("lost the lead")
+	f.shards[1].failure = lost
+	f.refused(t, lost)
+	f.shards[1].failure = nil
+	f.shards[0].record = clusterversion.State{}
+	f.refused(t, domain.ErrFeatureUnavailable)
+	f.shards[0].record = record
+	f.full = true
+	f.refused(t, domain.ErrStorageCapacity)
+	f.full = false
+	f.begin(t).Close()
+}
+
+// stepWriter lets a test act after a number of bytes.
+type stepWriter struct {
+	after int
+	then  func()
+}
+
+func (w *stepWriter) Write(p []byte) (int, error) {
+	w.after -= len(p)
+	if w.after <= 0 && w.then != nil {
+		w.then()
+		w.then = nil
+	}
+	return len(p), nil
+}
+
+func TestABackupEndsEarly(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		then func(f *fixture, client context.CancelFunc)
+		want error
+	}{
+		{"when its client leaves", func(_ *fixture, client context.CancelFunc) { client() }, context.Canceled},
+		{"when the server stops", func(f *fixture, _ context.CancelFunc) { f.stop() }, domain.ErrLeaderUnavailable},
+		{"when the volume fills up", func(f *fixture, _ context.CancelFunc) { f.full = true }, domain.ErrStorageCapacity},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, 3_000)
+			b := f.begin(t)
+			defer b.Close()
+			ctx, client := context.WithCancel(context.Background())
+			defer client()
+			w := &stepWriter{after: 1 << 20, then: func() { tc.then(f, client) }}
+			if err := b.Send(ctx, w); !errors.Is(err, tc.want) {
+				t.Fatalf("Send = %v, want %v", err, tc.want)
+			}
+			// The first shard alone has more, and nobody waits for the rest.
+			if w.after < -pieceSize {
+				t.Fatalf("%d bytes were sent after the end", -w.after)
+			}
+			if !strings.Contains(f.log.String(), "codeq_backup_failed") {
+				t.Fatalf("log: %s", f.log.String())
+			}
+		})
+	}
+}
+
+// The stores close after Wait, so nothing may read them then.
+func TestTheServerWaitsForTheBackupInProgress(t *testing.T) {
+	f := newFixture(t, 1)
+	b := f.begin(t)
+	f.stop()
+	waited := make(chan struct{})
+	go func() {
+		defer close(waited)
+		f.Wait()
+	}()
+	f.refused(t, domain.ErrLeaderUnavailable)
+	select {
+	case <-waited:
+		t.Fatal("Wait returned with a backup in progress")
+	default:
+	}
+	b.Close()
+	select {
+	case <-waited:
+	case <-time.After(wait.DefaultTimeout):
+		t.Fatal("Wait goes on after the backup has ended")
+	}
+	f.Wait() // without one it returns at once
+}

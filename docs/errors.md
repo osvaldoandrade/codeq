@@ -42,13 +42,15 @@ may add codes.
 | `topic_in_use` | 409 | A topic with an absolute deadline still holds tasks, or the records that refuse their replay, so it cannot be deleted and its deadline policy cannot be turned off. |
 | `member_refused` | 409 | Raft: the node cannot take the part in the cluster that the request gives it. It runs a release the cluster has moved past, it belongs to another cluster or has data from before this one [went on without lost members](cluster-operations.md#when-the-quorum-is-lost-for-good), another node answers its address, `raft.peerHTTPAddrs` gives it another address, it cannot lead, or it is to be given up as lost and answers. The message says which. |
 | `quorum_at_risk` | 409 | Raft: the change would leave a shard group with too few voters that can confirm a write, or nobody can take over the leadership. The message says who is missing. |
+| `backup_in_progress` | 409 | The node is taking a [backup](recovery.md) already. It takes one at a time. |
+| `leadership_split` | 409 | Raft: a [backup](recovery.md) needs one node that leads every shard, and several lead them. `leaders` has the node of each shard. |
 | `task_expired` | 410 | A create names a deadline that has passed, or the ID of a task that expired. |
 | `payload_too_large` | 413 | The request body is over [`limits.maxBodyBytes`](limits.md), or over the fixed limit of a route that carries no payload. |
 | `validation_failed` | 422 | A field of a topic or of a schedule breaks its rules. `field` names it. |
 | `rate_limited` | 429 | The tenant sends more requests than its [rate limit](limits.md#rate-limits) allows. A worker stream answers it to a `Ready` when it [holds too many](limits.md#on-the-streams) open. |
 | `queue_full` | 429 | The queue, one command of one tenant, holds as many waiting tasks as [`limits.maxQueuedPerQueue`](limits.md#quotas) allows. Only new tasks are refused: a nack, a requeue or the end of a lease always puts a task back. |
 | `quota_exceeded` | 429 | The tenant has as many topics or schedules as it may ([quotas](limits.md#quotas)). Only a new one is refused; storing one that exists always works. |
-| `storage_capacity` | 429 | The data volume is above its admission threshold. Only new tasks are refused, so the queue drains ([storage safety](storage-safety.md)). |
+| `storage_capacity` | 429 | The data volume is above its admission threshold. Only new tasks and [backups](recovery.md) are refused, so the queue drains ([storage safety](storage-safety.md)). |
 | `absolute_expiry_capacity` | 429 | The budget for tasks with an absolute deadline is used up ([absolute expiry](absolute-expiry.md)). |
 | `internal` | 500 | The server failed. The reason is in its log, under the request ID that the response has in `X-Request-Id`. |
 | `leader_forward_interrupted` | 502 | Raft: a follower sent the request to the leader and the connection broke before the answer. |

@@ -338,10 +338,10 @@ func TestReplicationFailuresAreNeverTheClientsFault(t *testing.T) {
 		}
 		for _, route := range app.engine.Routes() {
 			key := route.Method + " " + route.Path
-			// A node that is welcomed remembers that in its own directory only. The
-			// other one writes nothing but an audit record, and no request fails for
-			// the want of that.
-			if route.Method == http.MethodGet || key == welcomesMember || key == keepsRecord {
+			// A backup only reads. A node that is welcomed remembers that in its own
+			// directory only. The one that keeps a record writes nothing but that, and no
+			// request fails for the want of it.
+			if route.Method == http.MethodGet || key == takesBackup || key == welcomesMember || key == keepsRecord {
 				continue
 			}
 			write, known := app.writes[key]

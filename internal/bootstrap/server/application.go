@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
+	backupapp "github.com/osvaldoandrade/codeq/internal/application/backup"
 	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
@@ -48,6 +49,7 @@ type Application struct {
 	Topics            *topicsapp.Service
 	Schedules         *schedulesapp.Service
 	Audit             *auditapp.Trail
+	Backups           *backupapp.Service
 	Logger            *slog.Logger
 	TZ                *time.Location
 	ProducerValidator auth.Validator

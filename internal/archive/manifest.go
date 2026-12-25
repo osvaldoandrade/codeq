@@ -59,7 +59,8 @@ func (b Build) String() string {
 // Shard describes the state of one shard.
 type Shard struct {
 	Index int `json:"index"`
-	// CapturedAt is when the view of the store was taken.
+	// CapturedAt is when the capture of the shard began. The stream has every
+	// write that was acknowledged before.
 	CapturedAt time.Time `json:"capturedAt"`
 	// AppliedIndex and Term name the entry of the Raft log that made the last
 	// write in the state. Both are zero without Raft, and while nothing was
@@ -71,8 +72,8 @@ type Shard struct {
 	SHA256 string `json:"sha256"`
 }
 
-// CapturedAt is when the first shard was captured: what the archive holds of
-// any shard is at least as new.
+// CapturedAt is when the capture began. The archive has every write to any
+// shard that was acknowledged before.
 func (m Manifest) CapturedAt() time.Time {
 	if len(m.Shards) == 0 {
 		return time.Time{}
