@@ -532,6 +532,7 @@ func (rt *pebbleRuntime) routeRepositories() error {
 	for i, db := range rt.dbs {
 		db.SetTopicPolicyReader(rt.topicStore)
 		db.SetPolicyDefaults(policyDefaults(rt.cfg))
+		db.SetFinishedIndex(func() error { return rt.gate.Require(clusterversion.FinishedIndex) })
 		if rt.guard != nil {
 			db.SetCreateAdmission(rt.guard.AdmitCreate)
 		}

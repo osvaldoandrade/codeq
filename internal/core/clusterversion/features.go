@@ -100,6 +100,7 @@ var introduced []Feature
 var (
 	TopicCatalog    = introduce(1, "topic-catalog", "topic administration answers 503")
 	ScheduleCatalog = introduce(1, "schedule-catalog", "schedule administration answers 503 and no schedule fires")
+	FinishedIndex   = introduce(2, "finished-index", "the listings of finished tasks answer 503 and tasks keep no attempt log")
 )
 
 // introduce declares a feature: the cluster version that turns it on, its
