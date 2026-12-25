@@ -7,7 +7,8 @@ installed with it.
 From v0.8.0 on every release of codeQ publishes the chart as
 `oci://ghcr.io/osvaldoandrade/charts/codeq`. The two have one version: the chart
 `x.y.z` runs the server `x.y.z`. It needs Kubernetes 1.23 and Helm 3.8, or later
-ones.
+ones. [Verifying a release](../../docs/security/verifying-a-release.md) says how to
+check who built it.
 
 - [Install](#install)
 - [Configuration](#configuration), [tokens](#tokens) and [streams](#streams)

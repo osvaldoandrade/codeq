@@ -233,7 +233,7 @@ func newBuiltRelease(t *testing.T) *sandbox {
 		box.standIn(name, "program")
 	}
 	box.standIn("docker", "docker")
-	files := map[string]string{"codeq.v1.yaml": "openapi"}
+	files := map[string]string{"codeq.v1.yaml": "openapi", testChart: "the chart"}
 	for _, name := range slices.Concat(commandBinaries, serverBinaries) {
 		files[name] = "the binary " + name
 		files[name+".spdx.json"] = "what is in " + name
@@ -312,6 +312,7 @@ func TestVerifyChecksEverythingThatIsReleased(t *testing.T) {
 		"cosign verify-blob " + signer + " --bundle SHA256SUMS.txt.sigstore.json SHA256SUMS.txt",
 		"cosign verify " + signer + " " + builtImage,
 		"gh attestation verify codeq.v1.yaml" + from,
+		"gh attestation verify " + testChart + from,
 		"gh attestation verify oci://" + builtImage + from,
 		"gh attestation verify oci://" + builtImage + withSBOM + from,
 	}

@@ -1,8 +1,8 @@
 # Verifying a release
 
-How to check that a binary or an image of codeQ is the one that the release
-workflow of this repository has built, what is in it, and that it comes from
-the source of its tag.
+How to check that a binary, an image or the Helm chart of codeQ is the one that
+the release workflow of this repository has built, what is in it, and that it
+comes from the source of its tag.
 
 This holds for v0.8.0 and later. An older release has `SHA256SUMS.txt` and
 nothing else.
@@ -17,6 +17,7 @@ On the [release page](https://github.com/osvaldoandrade/codeq/releases):
 | `codeq-server-<os>-<arch>` | The server, for Linux and macOS |
 | `codeq-<os>-<arch>.spdx.json`, `codeq-server-<os>-<arch>.spdx.json` | The bill of materials (SBOM) of that binary: the modules that it is made of, with their versions |
 | `codeq-service-linux-<arch>.spdx.json` | The bill of materials of the image |
+| `codeq-<version>.tgz` | The Helm chart |
 | `SHA256SUMS.txt` | The SHA-256 checksums of all of these |
 | `SHA256SUMS.txt.sigstore.json` | The signature of `SHA256SUMS.txt` |
 
@@ -65,6 +66,17 @@ gh attestation verify "oci://ghcr.io/osvaldoandrade/codeq-service:$version" \
 The command succeeds only for a file, or an image, that the release workflow
 has built for this tag. `--format json` prints all that is known about the
 build, the commit among it.
+
+The chart that Helm installs from the registry is the file of the release. To
+check it, download it and give it to the first command, or compare its checksum:
+
+```bash
+helm pull oci://ghcr.io/osvaldoandrade/charts/codeq --version "$version"
+gh attestation verify "codeq-$version.tgz" \
+  --repo osvaldoandrade/codeq \
+  --signer-workflow osvaldoandrade/codeq/.github/workflows/release.yml \
+  --source-ref "refs/tags/v$version"
+```
 
 With [cosign](https://docs.sigstore.dev/cosign/) 3, which needs no account:
 

@@ -1,6 +1,6 @@
 - Every release publishes the Helm chart as
   `oci://ghcr.io/osvaldoandrade/charts/codeq`. It has the version of the release
-  and installs its server
+  and installs its server, and it is one of the files that the release signs
   ([#788](https://github.com/osvaldoandrade/codeq/issues/788)).
 - The Helm chart can install a Raft cluster: `replicaCount` 3 or 5, each node with
   a volume and an address of its own. `values-raft.yaml` in the chart is one to

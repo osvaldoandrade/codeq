@@ -1,0 +1,13 @@
+#!/bin/sh
+# Helm as far as it talks to a registry, which is the directory "charts" of the
+# sandbox. The command that $FAILS names does not work.
+[ -z "${IN_STAND_IN:-}" ] || { echo "$0: started by a stand-in" >&2; exit 125; }
+IN_STAND_IN=1 PATH=/nonexistent/bin
+export IN_STAND_IN PATH
+
+printf 'helm %s\n' "$*" >>"$SANDBOX/log"
+[ "$1" != "${FAILS:-}" ] || exit 1
+case "$1" in
+  pull) "$REAL_CP" "$SANDBOX/charts/${2##*/}-$4.tgz" "$6" ;;
+  push) "$REAL_CP" "$2" "$SANDBOX/charts" ;;
+esac
