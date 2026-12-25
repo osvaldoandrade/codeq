@@ -440,8 +440,9 @@ curl http://localhost:8080/v1/codeq/tasks/ws-1.export-42 -H 'Authorization: Bear
 IDs have 1–200 characters from `[A-Za-z0-9._:@+-]` and start with a letter or
 digit. `taskId` is also accepted per item in `POST /tasks/batch` and on the
 producer stream. It cannot be combined with `idempotencyKey` or
-`deduplicationKey` (`400`). See
-[ADR 0008](docs/adr/0008-client-chosen-task-ids.md).
+`deduplicationKey` (`400`). Together with a
+[`concurrencyKey`](#limit-and-order-the-tasks-of-a-key) it needs a server with a
+single shard. See [ADR 0008](docs/adr/0008-client-chosen-task-ids.md).
 
 ### Put metadata on a task
 
@@ -513,6 +514,7 @@ curl -X PUT http://localhost:8080/v1/codeq/admin/topics/payments-events \
 | `dlqRetentionSeconds` | The same for a dead-lettered task. | 14 days |
 | `deadLetterTopicRef` | The topic whose queue gets a new task for each one that is [dead-lettered](#dead-letter-topics). | None |
 | `maxConsumers`, `maxDispatchPerSecond`, `dispatchBurst` | How many tasks are [in progress at once](#limit-how-much-of-a-queue-runs-at-once), and how many are delivered per second. | No limit |
+| `maxInFlightPerKey`, `ordered` | How many tasks with the same [`concurrencyKey`](#limit-and-order-the-tasks-of-a-key) are in progress at once, and whether they run one at a time in the order of their creation. | One of each key, in no promised order |
 
 A queue without a topic works by the last column, with the priorities 0 to 9
 and the `maxAttemptsDefault` of the server. A changed policy applies at once,
@@ -525,8 +527,8 @@ their own for retention and dead letters, see
 All of this needs [cluster version](docs/upgrading.md#the-cluster-version) 2,
 which a cluster reaches when every node runs v0.7.0. Below it a topic only has
 the effects of absolute expiry, `deadLetterTopicRef` is required, and a `PUT`
-with `retry`, `dlqRetentionSeconds` or `maxDispatchPerSecond` answers `503`
-`feature_unavailable`.
+with `retry`, `dlqRetentionSeconds`, `maxDispatchPerSecond`, `maxInFlightPerKey` or
+`ordered` answers `503` `feature_unavailable`.
 
 `PUT` is idempotent: the first write returns `201`, an identical replay returns
 `200` without changing the version, and a policy update increments the version.
@@ -555,6 +557,29 @@ limit allows its task.
 `GET /v1/codeq/admin/queues/{command}` shows the tasks in progress next to the
 limits. [docs/dispatch-limits.md](docs/dispatch-limits.md) describes what counts,
 and how the limits behave in a cluster.
+
+### Limit and order the tasks of a key
+
+Tasks of a queue can share a `concurrencyKey`, for example the customer they work
+for. At most `concurrencyLimit` of them are then in progress at once:
+
+```bash
+curl -X POST http://localhost:8080/v1/codeq/tasks \
+  -H 'Authorization: Bearer <producer-token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"command":"sync-account","payload":{"page":1},"concurrencyKey":"account-42","concurrencyLimit":2}'
+```
+
+Without a `concurrencyLimit` the `maxInFlightPerKey` of the topic applies, and
+without that a key runs one task at a time. The other tasks of the key wait. They
+hold up no other key, and no worker has to give a task back.
+
+With `"ordered": true` in the policy of the topic, the tasks of a key run one at a
+time in the order of their creation, and one that failed is tried again before the
+ones behind it.
+[docs/dispatch-limits.md](docs/dispatch-limits.md#tasks-that-share-a-key) has the
+rules. Both need [cluster version](docs/upgrading.md#the-cluster-version) 2; below it
+a create with a `concurrencyKey` answers `503` `feature_unavailable`.
 
 ### List the tasks of a queue state
 
@@ -694,8 +719,9 @@ with that name, each task that is dead-lettered also becomes a new task in the
 queue of that topic. The original stays where it is and can still be requeued;
 if it fails again, that makes another copy. The copy has the same payload and
 metadata and belongs to the same trace. It has the lowest priority its topic
-allows, the `maxAttempts` of its topic, no webhook, and a note of where it comes
-from, which its worker gets with the claim (`dead_letter` on the worker stream):
+allows, the `maxAttempts` of its topic, no webhook, no `concurrencyKey`, and a note
+of where it comes from, which its worker gets with the claim (`dead_letter` on the
+worker stream):
 
 ```json
 "deadLetter": {"sourceCommand": "payments-events", "taskId": "4f0c…",

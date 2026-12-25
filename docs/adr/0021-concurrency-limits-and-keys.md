@@ -43,33 +43,45 @@ the end of a lease wakes it. The counters follow the lease table, so a cap
 survives restarts and leader changes without new stored state.
 
 **Concurrency key.** A task may carry `concurrencyKey` (up to 128
-characters) and `concurrencyLimit`. At most `concurrencyLimit` tasks with
-the same (tenant, command, key) are in progress at once. Without a limit
-on the task, the queue policy's `maxInFlightPerKey` applies, and without
-that the limit is 1.
+characters) and `concurrencyLimit` (up to 10,000). At most
+`concurrencyLimit` tasks with the same (tenant, command, key) are in
+progress at once. Without a limit on the task, the queue policy's
+`maxInFlightPerKey` applies, and without that the limit is 1. The limit of
+the task is stored with it, and the policy counts as it is when a claim
+looks. A task is measured by its own limit, but none passes an earlier one
+of its key and priority.
 
-When a claim reaches a task whose key is full, the hint is parked in a
-list for that key instead of going back to the queue. When a lease of the
-key ends, the first parked hint returns to the head of its queue. A full
-key therefore never blocks tasks of other keys, and nobody polls. Parked
-hints are leader-local state, rebuilt lazily like the hint queues, and
-they count toward the hint memory bound of ADR 0015.
+When a claim reaches a task with a key, it moves the hint to the line of
+that key, which is sorted by sequence. A line whose first task has no room
+is skipped. When a lease of the key ends, the line gets its turn back, that
+of the highest priority first, and a waiting claim is woken. A full key
+therefore never blocks tasks of other keys, and nobody polls. The lines are
+leader-local state, rebuilt lazily like the hint queues, and they count
+toward the hint memory bound of ADR 0015: the lines of a priority share
+half of it, and what a line has no memory for it reads from the store when
+its turn comes. The index entry of a waiting task names its key and its
+limit, so that a rebuild does not read the tasks.
 
 **Ordering key.** A queue policy with `ordered: true` delivers the tasks
 of one concurrency key one at a time, in the order they were enqueued. A
-task that is retried (nack, defer, expired lease) returns to the head of
-its key, so later tasks of the key wait until it completes or is
-dead-lettered. A delayed retry holds its key for the delay.
+task that is retried (nack, defer, expired lease) keeps its sequence. It is
+therefore the first of its key again, and later tasks of the key wait until
+it completes or is dead-lettered. A delayed retry holds its key for the
+delay. An ordered queue has a single priority, because a task with a higher
+one would pass the tasks before it.
 
 **Shards.** A key is counted by the leader of one shard, so every task of a
 key must live on the same shard. Tasks are routed by a hash of the task ID
 (`sharded_task_repository.go:64-68`), and lookups by ID depend on that. A
 keyed task therefore gets a server-chosen ID whose hash lands on the shard
 of its key, and a keyed create with a client-chosen ID (ADR 0008) is
-refused when the store has more than one shard. Queue and tenant caps are
-exact while one node leads every shard, which is the normal state; with
-leadership split across nodes each node enforces the cap over the shards
-it leads.
+refused when the store has more than one shard. An idempotency key or a
+deduplication key (ADR 0004) counts within the concurrency key of its
+create, because the shard that decides the create has to find it. Queue and
+tenant caps are exact while one node leads every shard, which is the normal
+state; with leadership split across nodes each node enforces the cap over
+the shards it leads. The limit and the order of a key are exact in both
+cases.
 
 **Dispatch throttle.** A queue policy sets `maxDispatchPerSecond`, with a
 burst. The leader holds a token bucket per queue, checked at claim after
@@ -90,7 +102,8 @@ a node; because writes go through the leader, the leader's bucket is the
 one that counts.
 
 **Visibility.** `GET /admin/queues/{command}` adds the tasks in progress,
-the caps, and how many hints are parked or throttled. New metrics:
+the caps, whether the throttle holds tasks back, how many tasks wait for
+their key (`parked`) and how many delayed ones hold it (`held`). New metrics:
 `codeq_queue_inflight`, `codeq_dispatch_parked`,
 `codeq_dispatch_throttled_total` and `codeq_quota_refused_total`.
 
@@ -109,8 +122,9 @@ Wire changes: `concurrencyKey` and `concurrencyLimit` on create and on
   contract of an ordered queue, and it is opt-in per queue.
 - A keyed task cannot use a client-chosen ID on a sharded store.
 - `maxConsumers` gets a meaning (open question 4 of ADR 0020).
-- Caps and throttles are exact on the leader and approximate across a
-  leader change, when one burst or a short overshoot is possible.
+- Caps and keys are exact across a leader change: a new leader reads the
+  leases from the store before it hands out a task. A throttle is not, because
+  a new leader starts with a full burst.
 
 ## Alternatives considered
 
@@ -158,6 +172,15 @@ ADR changes them.
 
    *Answer*: Server configuration is enough for 1.0. An operator route can
    be added later.
+
+6. A create can have a concurrency key next to an idempotency key or a
+   deduplication key. With more than one shard, which shard decides it?
+
+   *Answer*: The one of the concurrency key, where the task has to live. The
+   other key counts within it, and with one shard too, so that the number of
+   shards never changes what a create answers. A retry repeats the whole
+   request and finds its task. Refusing the combination would leave a keyed
+   create without a safe retry.
 
 ## References
 
