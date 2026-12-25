@@ -26,18 +26,17 @@ func TestAuthenticateRefusesBindingScopedTokens(t *testing.T) {
 	publish := &auth.Claims{Subject: "p", Scopes: []string{authclaims.PublishScope}, Raw: map[string]any{"tid": "conveste"}}
 	legacy := &auth.Claims{Subject: "legacy-producer", Raw: map[string]any{"tenantId": "local-tenant"}}
 	s := &Server{
-		Validator:             mapValidator{"binding": binding},
-		ProducerValidator:     mapValidator{"publish": publish, "legacy": legacy},
-		AllowProducerAsWorker: true,
-		WorkerAudience:        "codeq-worker",
+		Validator:         mapValidator{"binding": binding},
+		ProducerValidator: mapValidator{"publish": publish, "legacy": legacy},
 	}
 	for _, token := range []string{"binding", "publish"} {
 		if _, err := s.authenticate(context.Background(), token); !errors.Is(err, authclaims.ErrStreamNotAllowed) {
 			t.Fatalf("%s: err = %v, want ErrStreamNotAllowed", token, err)
 		}
 	}
-	claims, err := s.authenticate(context.Background(), "legacy")
-	if err != nil || len(claims.EventTypes) != 1 || claims.EventTypes[0] != "*" {
-		t.Fatalf("legacy promotion changed: %v %+v", err, claims)
+	// A producer without a binding is no worker either, for the reason that the
+	// worker validator refuses its token.
+	if claims, err := s.authenticate(context.Background(), "legacy"); claims != nil || err == nil || errors.Is(err, authclaims.ErrStreamNotAllowed) {
+		t.Fatalf("a producer without a binding: %+v, %v", claims, err)
 	}
 }

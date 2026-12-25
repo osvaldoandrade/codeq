@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
 const (
@@ -54,31 +57,49 @@ func loggedByChild(t *testing.T, helper, event string) []deprecationWarning {
 }
 
 // TestStartWarnsOnceAboutADeprecatedSetting starts the application in a child
-// process, because it logs to the standard output of the process. A deprecated
-// setting still works, so the server starts, and its log names the setting in
-// one warning. Without the setting there is none.
+// process, because it logs to the standard output of the process. The setting is
+// gone, but a configuration that has it off changes nothing, so the server
+// starts, and its log names the setting in one warning. Without the setting
+// there is none.
 func TestStartWarnsOnceAboutADeprecatedSetting(t *testing.T) {
 	if helper := os.Getenv(deprecationHelperEnv); helper != "" {
-		startWithProducerAsWorker(t, helper == "true")
+		startWithProducerAsWorker(t, helper)
 		return
 	}
 	const event = "codeq_deprecated_setting"
-	if warnings := loggedByChild(t, "false", event); len(warnings) != 0 {
+	if warnings := loggedByChild(t, "null", event); len(warnings) != 0 {
 		t.Errorf("a server without the setting warns about it: %+v", warnings)
 	}
-	warnings := loggedByChild(t, "true", event)
+	warnings := loggedByChild(t, "false", event)
 	if len(warnings) != 1 || warnings[0].Level != "WARN" || warnings[0].Setting != "allowProducerAsWorker" ||
-		!strings.HasPrefix(warnings[0].Msg, "allowProducerAsWorker is deprecated: v0.7.0 removes it.") {
+		!strings.HasPrefix(warnings[0].Msg, `configuration key "allowProducerAsWorker" was removed in v0.7.0: `) {
 		t.Errorf("warnings %+v, want one about allowProducerAsWorker", warnings)
 	}
 }
 
-// startWithProducerAsWorker is the child process of the test above.
-func startWithProducerAsWorker(t *testing.T, allow bool) {
+// startWithProducerAsWorker is the child process of the test above. It loads
+// its configuration from a file, because only the loader knows the setting.
+func startWithProducerAsWorker(t *testing.T, value string) {
 	t.Helper()
-	cfg := newTopicPebbleConfig(t, t.TempDir()+"/pebble")
-	cfg.LogLevel = levelOfWarnings
-	cfg.AllowProducerAsWorker = allow
+	dir := t.TempDir()
+	path := filepath.Join(dir, "codeq.yml")
+	file := fmt.Sprintf(`
+logLevel: %s
+localArtifactsDir: %s
+persistenceConfig: {path: %s}
+producerAuthProvider: static
+producerAuthConfig: {token: producer}
+workerAuthProvider: static
+workerAuthConfig: {token: worker}
+allowProducerAsWorker: %s
+`, levelOfWarnings, dir, filepath.Join(dir, "pebble"), value)
+	if err := os.WriteFile(path, []byte(file), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	app, err := NewApplication(cfg)
 	if err != nil {
 		t.Fatalf("NewApplication: %v", err)

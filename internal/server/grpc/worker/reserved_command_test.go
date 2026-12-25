@@ -60,20 +60,19 @@ func TestResolveCommands_ExplicitReservedGrantUnchanged(t *testing.T) {
 	}
 }
 
-func TestPromotedProducerSessionCannotResolveReservedCommands(t *testing.T) {
-	legacy := &auth.Claims{Subject: "legacy-producer", Raw: map[string]any{"tenantId": "local-tenant"}}
-	s := &Server{
-		Validator:             mapValidator{},
-		ProducerValidator:     mapValidator{"legacy": legacy},
-		AllowProducerAsWorker: true,
-		WorkerAudience:        "codeq-worker",
+// The rule holds for a worker whose token the producer validator accepted.
+func TestAWorkerWithAProducersAudienceCannotResolveReservedCommands(t *testing.T) {
+	key := &auth.Claims{
+		Subject: "api-key", Scopes: []string{auth.ScopeClaim}, EventTypes: []string{commandgrant.Wildcard},
+		Raw: map[string]any{"tenantId": "local-tenant"},
 	}
-	claims, err := s.authenticate(context.Background(), "legacy")
+	s := &Server{Validator: mapValidator{}, ProducerValidator: mapValidator{"key": key}}
+	claims, err := s.authenticate(context.Background(), "key")
 	if err != nil {
 		t.Fatalf("authenticate: %v", err)
 	}
 	sess := &streamSession{grant: commandgrant.FromEventTypes(claims.EventTypes)}
 	if _, ok := s.resolveCommands(sess, []string{"cf-logs"}); ok {
-		t.Fatal("promoted producer session resolved cf-logs")
+		t.Fatal("the wildcard of a token with a producer's audience resolved cf-logs")
 	}
 }

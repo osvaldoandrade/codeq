@@ -19,7 +19,6 @@ import (
 
 const (
 	// Wildcard is the event type that grants every non-reserved command.
-	// Legacy producer tokens promoted to worker sessions carry it.
 	Wildcard = "*"
 	// ReservedPrefix marks platform commands a Wildcard grant never matches.
 	ReservedPrefix = "cf-"

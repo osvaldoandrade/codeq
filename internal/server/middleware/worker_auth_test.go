@@ -19,12 +19,11 @@ import (
 
 // asWorker sends one request through the worker authentication and returns the
 // answer and the claims the handler would work with, nil when it was refused.
-func asWorker(t *testing.T, worker, producer auth.Validator, promote bool) (*httptest.ResponseRecorder, *auth.Claims) {
+func asWorker(t *testing.T, worker, producer auth.Validator) (*httptest.ResponseRecorder, *auth.Claims) {
 	t.Helper()
-	cfg := &config.Config{AllowProducerAsWorker: promote, WorkerAudience: testWorkerAudience}
 	var claims *auth.Claims
 	rec := runAuth(t, func(c *gin.Context) {
-		WorkerAuthMiddleware(worker, producer, cfg)(c)
+		WorkerAuthMiddleware(worker, producer)(c)
 		if !c.IsAborted() {
 			claims, _ = GetWorkerClaims(c)
 		}
@@ -58,9 +57,10 @@ func TestAnyTokenWithWorkerScopesAndAGrantIsAWorker(t *testing.T) {
 		"a grant of blank entries":      {claims: apiKey([]string{auth.ScopeClaim}, []string{"", " \t"}), refusal: errMissingEventTypes},
 		"no scope":                      {claims: apiKey(nil, []string{command}), refusal: errMissingScope},
 		"an administrator with a grant": {claims: apiKey([]string{auth.ScopeAdmin}, []string{"*"}), refusal: errNoWorkerScope},
+		"a producer of one command":     {claims: apiKey([]string{auth.ScopeSchedulesManage}, []string{command}), refusal: errNoWorkerScope},
 	} {
 		t.Run(name, func(t *testing.T) {
-			rec, got := asWorker(t, noWorker, fakeValidator{"x": tc.claims}, false)
+			rec, got := asWorker(t, noWorker, fakeValidator{"x": tc.claims})
 			if tc.refusal != nil {
 				expectRefusal(t, rec, tc.refusal)
 				return
@@ -117,20 +117,15 @@ func TestABlankGrantReadsLikeNoGrant(t *testing.T) {
 func TestAWorkerTokenNamesItsSubject(t *testing.T) {
 	refused := errValidator{err: errLeakyRefusal}
 	for _, subject := range []string{"", "  ", "\t"} {
-		worker, producer := apiKey([]string{auth.ScopeClaim}, []string{"*"}), apiKey(nil, nil)
-		worker.Subject, producer.Subject = subject, subject
-		for name, tc := range map[string]struct {
-			worker, producer auth.Validator
-			promote          bool
-		}{
-			"the worker validator accepts it":      {worker: fakeValidator{"x": worker}},
-			"the producer validator accepts it":    {worker: refused, producer: fakeValidator{"x": worker}},
-			"allowProducerAsWorker, a producer":    {worker: refused, producer: fakeValidator{"x": producer}, promote: true},
-			"allowProducerAsWorker, a worker":      {worker: refused, producer: fakeValidator{"x": worker}, promote: true},
-			"both validators, and the setting too": {worker: fakeValidator{"x": worker}, producer: fakeValidator{"x": worker}, promote: true},
+		worker := apiKey([]string{auth.ScopeClaim}, []string{"*"})
+		worker.Subject = subject
+		for name, tc := range map[string]struct{ worker, producer auth.Validator }{
+			"the worker validator accepts it":   {worker: fakeValidator{"x": worker}},
+			"the producer validator accepts it": {worker: refused, producer: fakeValidator{"x": worker}},
+			"both validators accept it":         {worker: fakeValidator{"x": worker}, producer: fakeValidator{"x": worker}},
 		} {
 			t.Run(name, func(t *testing.T) {
-				rec, claims := asWorker(t, tc.worker, tc.producer, tc.promote)
+				rec, claims := asWorker(t, tc.worker, tc.producer)
 				expectRefusal(t, rec, errMissingSubject)
 				if claims != nil {
 					t.Fatalf("subject %q works with %+v", subject, claims)
@@ -142,7 +137,7 @@ func TestAWorkerTokenNamesItsSubject(t *testing.T) {
 	// subject too.
 	nameless := testBindingClaims(authclaims.PolicySubscribe, "render")
 	nameless.Subject = ""
-	rec, _ := asWorker(t, fakeValidator{"x": nameless}, nil, false)
+	rec, _ := asWorker(t, fakeValidator{"x": nameless}, nil)
 	expectRefusal(t, rec, domain.ErrBindingScopeDenied)
 }
 
@@ -153,7 +148,7 @@ func TestEitherValidatorLeadsToTheSameAnswer(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	claimAs := func(worker, producer auth.Validator) (int, string) {
 		engine := gin.New()
-		engine.POST(routeTasksClaim, WorkerAuthMiddleware(worker, producer, &config.Config{}), RequireWorkerScope(auth.ScopeClaim), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+		engine.POST(routeTasksClaim, WorkerAuthMiddleware(worker, producer), RequireWorkerScope(auth.ScopeClaim), func(c *gin.Context) { c.Status(http.StatusNoContent) })
 		req := httptest.NewRequest(http.MethodPost, routeTasksClaim, http.NoBody)
 		req.Header.Set("Authorization", bearerX)
 		rec := httptest.NewRecorder()
@@ -186,39 +181,8 @@ func TestEitherValidatorLeadsToTheSameAnswer(t *testing.T) {
 	}
 }
 
-// TestAllowProducerAsWorkerKeepsWorking: with the deprecated setting on, every
-// token of the producer validator has all the worker scopes and the wildcard,
-// as before, and a token that was a worker without it loses nothing.
-func TestAllowProducerAsWorkerKeepsWorking(t *testing.T) {
-	all := strings.Fields(bindingWorkerScopes + " codeq:subscribe")
-	noWorker := errValidator{err: errLeakyRefusal}
-	for name, tc := range map[string]struct {
-		claims     *auth.Claims
-		eventTypes []string
-	}{
-		"a producer":                         {apiKey(nil, nil), []string{"*"}},
-		"an administrator":                   {apiKey([]string{auth.ScopeAdmin}, nil), []string{"*"}},
-		"a producer of a reserved command":   {apiKey(nil, []string{"cf-logs"}), []string{"*"}},
-		"a worker with one scope":            {apiKey([]string{auth.ScopeClaim}, []string{"render"}), []string{"*", "render"}},
-		"a worker with a reserved command":   {apiKey(all, []string{"cf-logs"}), []string{"*", "cf-logs"}},
-		"a worker scope without any command": {apiKey(all, nil), []string{"*"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			rec, got := asWorker(t, noWorker, fakeValidator{"x": tc.claims}, true)
-			if got == nil {
-				t.Fatalf("refused: %d %s", rec.Code, rec.Body)
-			}
-			scopes := slices.Sorted(slices.Values(got.Scopes))
-			if !slices.Equal(scopes, slices.Sorted(slices.Values(all))) || !slices.Equal(got.EventTypes, tc.eventTypes) || got.Subject != "api-key-1" {
-				t.Fatalf("%s works with %q for %q, want every worker scope for %q", got.Subject, got.Scopes, got.EventTypes, tc.eventTypes)
-			}
-		})
-	}
-}
-
 // TestTokensWithAContractOfTheirOwnAreNoWorkers: the topic controller and a
-// binding-scoped token stay off the worker routes whatever else they carry,
-// with the setting on or off.
+// binding-scoped token stay off the worker routes whatever else they carry.
 func TestTokensWithAContractOfTheirOwnAreNoWorkers(t *testing.T) {
 	workerScopes := strings.Fields(bindingWorkerScopes)
 	controller := apiKey([]string{auth.ScopeTopicsManage}, nil)
@@ -229,28 +193,26 @@ func TestTokensWithAContractOfTheirOwnAreNoWorkers(t *testing.T) {
 	unbound := apiKey(append(slices.Clone(workerScopes), authclaims.PublishScope), []string{"*"})
 	noWorker := errValidator{err: errLeakyRefusal}
 
-	for _, promote := range []bool{false, true} {
-		for name, claims := range map[string]*auth.Claims{"alone": controller, "with worker scopes and a grant": mixed} {
-			t.Run("topic controller "+name, func(t *testing.T) {
-				rec, _ := asWorker(t, noWorker, fakeValidator{"x": claims}, promote)
-				expectRefusal(t, rec, errTopicController)
-				// The worker validator accepting it changes nothing.
-				rec, _ = asWorker(t, fakeValidator{"x": claims}, nil, promote)
-				expectRefusal(t, rec, errTopicController)
-			})
-		}
-		for name, claims := range map[string]*auth.Claims{
-			"publish binding": publish, "publish binding with worker scopes": greedy, "publish scope without a binding": unbound,
-		} {
-			t.Run(name, func(t *testing.T) {
-				before := deniedCount(t, "producer_promotion", "unmatched")
-				rec, _ := asWorker(t, noWorker, fakeValidator{"x": claims}, promote)
-				expectRefusal(t, rec, errInvalidToken)
-				if after := deniedCount(t, "producer_promotion", "unmatched"); after != before+1 {
-					t.Fatalf("denials counted: %v, want 1", after-before)
-				}
-			})
-		}
+	for name, claims := range map[string]*auth.Claims{"alone": controller, "with worker scopes and a grant": mixed} {
+		t.Run("topic controller "+name, func(t *testing.T) {
+			rec, _ := asWorker(t, noWorker, fakeValidator{"x": claims})
+			expectRefusal(t, rec, errTopicController)
+			// The worker validator accepting it changes nothing.
+			rec, _ = asWorker(t, fakeValidator{"x": claims}, nil)
+			expectRefusal(t, rec, errTopicController)
+		})
+	}
+	for name, claims := range map[string]*auth.Claims{
+		"publish binding": publish, "publish binding with worker scopes": greedy, "publish scope without a binding": unbound,
+	} {
+		t.Run(name, func(t *testing.T) {
+			before := deniedCount(t, "producer_promotion", "unmatched")
+			rec, _ := asWorker(t, noWorker, fakeValidator{"x": claims})
+			expectRefusal(t, rec, errInvalidToken)
+			if after := deniedCount(t, "producer_promotion", "unmatched"); after != before+1 {
+				t.Fatalf("denials counted: %v, want 1", after-before)
+			}
+		})
 	}
 }
 
@@ -277,7 +239,7 @@ func TestAnUnavailableValidatorIsNoRefusal(t *testing.T) {
 		"no grant for the worker validator, one for the producer": {producer, worker, http.StatusOK},
 	} {
 		t.Run(name, func(t *testing.T) {
-			rec, claims := asWorker(t, tc.worker, tc.producer, false)
+			rec, claims := asWorker(t, tc.worker, tc.producer)
 			if rec.Code != tc.status || (claims != nil) != (tc.status == http.StatusOK) {
 				t.Fatalf("status %d with claims %+v, want %d (%s)", rec.Code, claims, tc.status, rec.Body)
 			}

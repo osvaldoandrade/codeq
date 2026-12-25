@@ -52,10 +52,8 @@ func startWorkerStreamServer(
 		workerValidator,
 		logger,
 		cfg.DefaultLeaseSeconds,
-		cfg.WorkerAudience,
 	)
 	server.ProducerValidator = producerValidator
-	server.AllowProducerAsWorker = cfg.AllowProducerAsWorker
 	server.Limits = declaredLimits(cfg)
 
 	grpcSrv := grpc.NewServer(grpc.MaxRecvMsgSize(maxStreamMessageBytes(server.Limits)))

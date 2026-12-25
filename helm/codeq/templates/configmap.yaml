@@ -1,3 +1,8 @@
+{{- /* A setting that is gone. This chart does not write it, so a release that has
+it on stops here with the reason, instead of losing it without a word. */}}
+{{- if eq (toString .Values.config.allowProducerAsWorker) "true" }}
+{{- fail "config.allowProducerAsWorker was removed in v0.7.0: it let every token that may create tasks work on them too; give the tokens of your workers the worker scopes they use and eventTypes, and delete this value or set it to false; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/main/UPGRADING.md)" }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -35,7 +40,6 @@ data:
     workerAudience: {{ .Values.config.workerAudience | quote }}
     workerIssuer: {{ .Values.config.workerIssuer | quote }}
     allowedClockSkewSeconds: {{ .Values.config.allowedClockSkewSeconds }}
-    allowProducerAsWorker: {{ .Values.config.allowProducerAsWorker }}
 
     webhookHmacSecret: {{- if .Values.secrets.enabled }} ""{{- else }} {{ .Values.secrets.webhookHmacSecret | quote }}{{- end }}
     subscriptionMinIntervalSeconds: {{ .Values.config.subscriptionMinIntervalSeconds }}

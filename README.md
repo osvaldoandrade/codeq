@@ -437,7 +437,7 @@ authenticated. [`deploy/config/codeq.example.yml`](deploy/config/codeq.example.y
 is a complete file, and [the guide next to it](deploy/config/README.md) has the
 rules.
 
-- Nothing in a configuration is ignored. A key the server does not know, a
+- Nothing in a configuration is ignored silently. A key the server does not know, a
   value of the wrong type, a variable that is not the number or the boolean it
   should be, and a `CODEQ_CONFIG_PATH` that names no readable file stop the
   start. The errors are reported together, each with its key and line or its

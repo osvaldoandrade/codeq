@@ -134,32 +134,14 @@ Two things to know about such a token:
 - Over HTTP, processes that share a token are one worker and can finish each
   other's tasks.
 
-## `allowProducerAsWorker` is deprecated
-
-`allowProducerAsWorker` (`ALLOW_PRODUCER_AS_WORKER` in the environment) lets
-every token that the producer validator accepts claim every command of its
-tenant but the reserved ones. It is one switch for the whole installation.
-v0.7.0 removes it. Until then it works as before, and a server that has it on
-logs one warning when it starts, with the event `codeq_deprecated_setting`.
-
-To do without it:
-
-1. Issue the tokens that work on tasks with the worker scopes they use and with
-   `eventTypes`.
-2. Set `allowProducerAsWorker` to `false`, or delete it. The worker routes and the
-   worker stream then refuse every producer token that does not carry both.
-
-While the setting is on it adds to what a token carries, so a scope that is
-missing shows only once it is off. Try the change in a test installation first.
-
 ## Binding-scoped tokens
 
 A binding-scoped token ([ADR 0003](../adr/0003-binding-scoped-tokens.md)) gives
 one workload one topic. Its scopes are fixed: `codeq:publish` alone to create
 tasks, or the worker scopes but `codeq:subscribe` to work on them. No scope of
-this page widens it, and neither does `allowProducerAsWorker`. A binding-scoped
-token that carries another scope, and a token with `codeq:publish` that is not
-binding-scoped, get `403 binding_scope_denied`.
+this page widens it. A binding-scoped token that carries another scope, and a
+token with `codeq:publish` that is not binding-scoped, get
+`403 binding_scope_denied`.
 
 ## Upgrading a cluster
 

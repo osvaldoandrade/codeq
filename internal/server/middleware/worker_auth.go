@@ -9,14 +9,13 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
-	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
 // WorkerAuthMiddleware authenticates the worker routes. It accepts a token of
 // the worker validator, and one of the producer validator that is a worker by
-// what it carries (authclaims.WorkerClaims). Either must name its subject: over
+// what it carries (authclaims.IsWorker). Either must name its subject: over
 // HTTP that is the worker, the one who holds a lease (ADR 0018 rule 2).
-func WorkerAuthMiddleware(workerValidator, producerValidator auth.Validator, cfg *config.Config) gin.HandlerFunc {
+func WorkerAuthMiddleware(workerValidator, producerValidator auth.Validator) gin.HandlerFunc {
 	if workerValidator == nil {
 		return func(c *gin.Context) {
 			apierror.Write(c, errNoWorkerValidator)
@@ -24,20 +23,7 @@ func WorkerAuthMiddleware(workerValidator, producerValidator auth.Validator, cfg
 	}
 
 	return func(c *gin.Context) {
-		header := c.GetHeader("Authorization")
-		claims, err := validateBearer(c.Request.Context(), workerValidator, header)
-		if err == nil && claims.HasScope(auth.ScopeTopicsManage) {
-			apierror.Write(c, errTopicController)
-			return
-		}
-		// A binding-scoped worker token is judged only by the binding
-		// contract; the producer validator is not asked about it.
-		if err == nil && !authclaims.RequiresBindingScope(claims) {
-			err = validateWorkerShape(claims)
-		}
-		if err != nil {
-			claims, err = workerFromProducer(c, header, producerValidator, cfg, err)
-		}
+		claims, err := authenticateWorker(c, workerValidator, producerValidator)
 		if err != nil {
 			abortAuthFailure(c, err)
 			return
@@ -62,6 +48,28 @@ func WorkerAuthMiddleware(workerValidator, producerValidator auth.Validator, cfg
 	}
 }
 
+// authenticateWorker returns the claims a request to a worker route works with,
+// or the reason why its token is no worker's.
+func authenticateWorker(c *gin.Context, workerValidator, producerValidator auth.Validator) (*auth.Claims, error) {
+	header := c.GetHeader("Authorization")
+	claims, err := validateBearer(c.Request.Context(), workerValidator, header)
+	if err != nil {
+		return workerFromProducer(c, header, producerValidator, err)
+	}
+	if claims.HasScope(auth.ScopeTopicsManage) {
+		return nil, errTopicController
+	}
+	// A binding-scoped worker token is judged only by the binding contract; the
+	// producer validator is not asked about it.
+	if authclaims.RequiresBindingScope(claims) {
+		return claims, nil
+	}
+	if err := validateWorkerShape(claims); err != nil {
+		return workerFromProducer(c, header, producerValidator, err)
+	}
+	return claims, nil
+}
+
 func validateWorkerShape(claims *auth.Claims) error {
 	if commandgrant.None(claims.EventTypes) {
 		return errMissingEventTypes
@@ -74,8 +82,8 @@ func validateWorkerShape(claims *auth.Claims) error {
 
 // workerFromProducer decides on a token that the worker validator did not
 // accept, for the reason workerErr. When the producer validator accepts it,
-// authclaims.WorkerClaims says under which claims it works, if it does.
-func workerFromProducer(c *gin.Context, header string, producerValidator auth.Validator, cfg *config.Config, workerErr error) (*auth.Claims, error) {
+// authclaims.IsWorker says whether it works, under its own claims.
+func workerFromProducer(c *gin.Context, header string, producerValidator auth.Validator, workerErr error) (*auth.Claims, error) {
 	claims, err := validateWith(c.Request.Context(), producerValidator, header)
 	if err != nil {
 		// An unavailable validator is 503 (ADR 0014); refusals keep the
@@ -89,12 +97,8 @@ func workerFromProducer(c *gin.Context, header string, producerValidator auth.Va
 		RecordBindingDenial("producer_promotion", routeLabel(c))
 		return nil, workerErr
 	}
-	promote, audience := false, ""
-	if cfg != nil {
-		promote, audience = cfg.AllowProducerAsWorker, cfg.WorkerAudience
-	}
-	if worker := authclaims.WorkerClaims(claims, promote, audience); worker != nil {
-		return worker, nil
+	if authclaims.IsWorker(claims) {
+		return claims, nil
 	}
 	// The token is valid, so the answer says what it lacks, unless the worker
 	// validator could not decide about it.

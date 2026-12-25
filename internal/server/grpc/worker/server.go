@@ -62,28 +62,25 @@ type ResultSubmitter interface {
 type Server struct {
 	workerpb.UnimplementedWorkerStreamServer
 
-	Scheduler             Scheduler
-	Results               ResultSubmitter
-	Validator             auth.Validator
-	ProducerValidator     auth.Validator
-	Logger                *slog.Logger
-	DefaultLease          int
-	WorkerAudience        string
-	AllowProducerAsWorker bool
+	Scheduler         Scheduler
+	Results           ResultSubmitter
+	Validator         auth.Validator
+	ProducerValidator auth.Validator
+	Logger            *slog.Logger
+	DefaultLease      int
 	// Limits bounds the items of one message and the payload of its results.
 	// The zero value bounds neither.
 	Limits limits.Limits
 }
 
 // New builds a Server.
-func New(scheduler Scheduler, results ResultSubmitter, validator auth.Validator, logger *slog.Logger, defaultLease int, audience string) *Server {
+func New(scheduler Scheduler, results ResultSubmitter, validator auth.Validator, logger *slog.Logger, defaultLease int) *Server {
 	return &Server{
-		Scheduler:      scheduler,
-		Results:        results,
-		Validator:      validator,
-		Logger:         logger,
-		DefaultLease:   defaultLease,
-		WorkerAudience: audience,
+		Scheduler:    scheduler,
+		Results:      results,
+		Validator:    validator,
+		Logger:       logger,
+		DefaultLease: defaultLease,
 	}
 }
 
@@ -597,7 +594,7 @@ func (s *Server) handleAbandon(ctx context.Context, sess *streamSession, req *wo
 
 // authenticate returns the claims a session runs under. Like the worker routes,
 // it accepts a token of the worker validator, and one of the producer validator
-// that is a worker by what it carries (authclaims.WorkerClaims).
+// that is a worker by what it carries (authclaims.IsWorker).
 func (s *Server) authenticate(ctx context.Context, token string) (*auth.Claims, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
@@ -631,8 +628,8 @@ func (s *Server) workerFromProducer(ctx context.Context, token string, workerErr
 	if refused := authclaims.RefusedOnStream(claims); refused != nil {
 		return nil, refused
 	}
-	if worker := authclaims.WorkerClaims(claims, s.AllowProducerAsWorker, s.WorkerAudience); worker != nil {
-		return worker, nil
+	if authclaims.IsWorker(claims) {
+		return claims, nil
 	}
 	return nil, workerErr
 }

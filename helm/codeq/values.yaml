@@ -75,7 +75,6 @@ config:
   workerAudience: "codeq-worker"
   workerIssuer: ""
   allowedClockSkewSeconds: 60
-  allowProducerAsWorker: false
   subscriptionMinIntervalSeconds: 5
   subscriptionCleanupIntervalSeconds: 60
   resultWebhookMaxAttempts: 5

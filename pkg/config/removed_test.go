@@ -22,6 +22,7 @@ func writeConfig(t *testing.T, body string) string {
 // running the tests may carry, so each test meets only what it sets.
 func cleanEnvironment(t *testing.T) {
 	t.Helper()
+	t.Setenv(envAllowProducerAsWorker, "")
 	for _, name := range removedEnvVars {
 		t.Setenv(name, "")
 	}
@@ -89,7 +90,7 @@ func requireRemoved(t *testing.T, err error, key string) {
 func requireMessage(t *testing.T, removed *RemovedKeyError, parts ...string) {
 	t.Helper()
 	message := removed.Error()
-	for _, part := range append([]string{removed.Key, "v0.6.0", "UPGRADING.md"}, parts...) {
+	for _, part := range append([]string{removed.Key, removed.RemovedIn, "UPGRADING.md"}, parts...) {
 		if !strings.Contains(message, part) {
 			t.Errorf("message %q does not mention %q", message, part)
 		}

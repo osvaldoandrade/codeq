@@ -108,7 +108,7 @@ func newBindingRouter(cfg *config.Config) *routerFixture {
 	}
 	v1 := f.engine.Group("/v1/codeq")
 	producer := v1.Group("", AuthMiddleware(f.producer, cfg))
-	worker := v1.Group("", WorkerAuthMiddleware(f.worker, f.producer, cfg))
+	worker := v1.Group("", WorkerAuthMiddleware(f.worker, f.producer))
 	anyAuth := v1.Group("", AnyAuthMiddleware(f.worker, f.producer, cfg))
 	producer.POST("/tasks", ok)
 	producer.POST("/tasks/batch", ok)
@@ -268,21 +268,19 @@ func TestInvalidBindingTokenDeniedOnEveryRoute(t *testing.T) {
 	}
 }
 
-func TestProducerAsWorkerNeverPromotesBindingTokens(t *testing.T) {
-	f := newBindingRouter(&config.Config{Env: envTest, AllowProducerAsWorker: true, WorkerAudience: "codeq-worker"})
+// TestAProducerTokenIsNoWorker: a token that may create tasks, with a binding or
+// without one, does not reach the worker routes.
+func TestAProducerTokenIsNoWorker(t *testing.T) {
+	f := newBindingRouter(&config.Config{Env: envTest})
 	publishWithoutBinding := legacyProducerClaims()
 	publishWithoutBinding.Scopes = []string{authclaims.PublishScope}
 	f.producer["publish-without-binding"] = publishWithoutBinding
-	for _, token := range []string{tokPublish, "publish-without-binding"} {
+	for _, token := range []string{tokPublish, "publish-without-binding", tokLegacyProducer} {
 		for _, path := range []string{routeTasksClaim, pathTask1 + "/result", pathSubscriptions} {
 			if code, body := f.do(t, http.MethodPost, path, token); code != http.StatusUnauthorized {
-				t.Fatalf("%s promoted on %s: status %d body %v", token, path, code, body)
+				t.Fatalf("%s on %s: status %d body %v, want %d", token, path, code, body, http.StatusUnauthorized)
 			}
 		}
-	}
-	// The legacy producer is still promoted, as before.
-	if code, body := f.do(t, http.MethodPost, routeTasksClaim, tokLegacyProducer); code != http.StatusOK {
-		t.Fatalf("legacy producer promotion broken: %d %v", code, body)
 	}
 }
 

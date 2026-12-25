@@ -198,7 +198,7 @@ func (f *eventStream) Send(ev *workerpb.ServerEvent) error {
 func TestServerErrorsOfTheWorkerStreamCarryACode(t *testing.T) {
 	hello := &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: "tok"}}}
 	claims := &auth.Claims{Subject: "w", Scopes: []string{"codeq:claim"}, EventTypes: []string{"render"}, Raw: map[string]any{"tenantId": "local-tenant"}}
-	srv := New(failingBackend{}, failingBackend{}, mapValidator{"tok": claims}, nil, 60, "")
+	srv := New(failingBackend{}, failingBackend{}, mapValidator{"tok": claims}, nil, 60)
 	stream := &eventStream{ctx: context.Background(), events: []*workerpb.WorkerEvent{
 		hello,
 		hello,
