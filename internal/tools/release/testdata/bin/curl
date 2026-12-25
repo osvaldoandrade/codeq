@@ -1,0 +1,28 @@
+#!/bin/sh
+# Answers https://<host>/<path> with the file web/<host>/<path> of the sandbox.
+# Without such a file it fails with status 22, like curl -f for a 404. A file
+# <path>.cut next to it ends the transfer early, which is status 18.
+[ -z "${IN_STAND_IN:-}" ] || { echo "$0: started by a stand-in" >&2; exit 125; }
+IN_STAND_IN=1 PATH=/nonexistent/bin
+export IN_STAND_IN PATH
+
+printf 'curl %s\n' "$*" >>"$SANDBOX/log"
+out=""
+url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift ;;
+    https://*) url="$1" ;;
+  esac
+  shift
+done
+file="$SANDBOX/web/${url#https://}"
+if [ ! -f "$file" ]; then
+  echo "curl: (22) The requested URL returned error: 404" >&2
+  exit 22
+fi
+"$REAL_CAT" "$file" >"$out" || exit
+if [ -f "$file.cut" ]; then
+  echo "curl: (18) transfer closed with outstanding read data remaining" >&2
+  exit 18
+fi

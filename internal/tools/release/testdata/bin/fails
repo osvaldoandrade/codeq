@@ -1,0 +1,9 @@
+#!/bin/sh
+# A program that a test does not expect to be called, or expects to fail. The
+# log has the name it was called by.
+[ -z "${IN_STAND_IN:-}" ] || { echo "$0: started by a stand-in" >&2; exit 125; }
+IN_STAND_IN=1 PATH=/nonexistent/bin
+export IN_STAND_IN PATH
+
+printf '%s %s\n' "${0##*/}" "$*" >>"$SANDBOX/log"
+exit 1

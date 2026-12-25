@@ -1,0 +1,11 @@
+#!/bin/sh
+# Runs the program of the machine whose path is in the file real/<name> of the
+# sandbox, where <name> is what this stand-in was called by. It is there for
+# programs that are scripts: a script looks for other programs in PATH, so it
+# gets the PATH of the machine back.
+[ -z "${IN_STAND_IN:-}" ] || { echo "$0: started by a stand-in" >&2; exit 125; }
+IN_STAND_IN=1 PATH="$MACHINE_PATH"
+export IN_STAND_IN PATH
+
+IFS= read -r program <"$SANDBOX/real/${0##*/}"
+exec "$program" "$@"

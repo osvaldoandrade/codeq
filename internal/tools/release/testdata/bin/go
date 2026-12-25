@@ -1,0 +1,8 @@
+#!/bin/sh
+# "Builds" the CLI, as in go build -o <file> ./cmd/codeq, by copying its source,
+# so the result tells which revision it came from.
+[ -z "${IN_STAND_IN:-}" ] || { echo "$0: started by a stand-in" >&2; exit 125; }
+IN_STAND_IN=1 PATH=/nonexistent/bin
+export IN_STAND_IN PATH
+
+"$REAL_CP" cmd/codeq/main.go "$3"

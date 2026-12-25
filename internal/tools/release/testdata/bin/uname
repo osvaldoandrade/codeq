@@ -1,0 +1,12 @@
+#!/bin/sh
+# The platform that the test names in $SYSTEM and $MACHINE.
+[ -z "${IN_STAND_IN:-}" ] || { echo "$0: started by a stand-in" >&2; exit 125; }
+IN_STAND_IN=1 PATH=/nonexistent/bin
+export IN_STAND_IN PATH
+
+case "$1" in
+  -s) echo "$SYSTEM" ;;
+  -m) echo "$MACHINE" ;;
+  -sm) echo "$SYSTEM $MACHINE" ;;
+  *) exit 1 ;;
+esac
