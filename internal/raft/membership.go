@@ -150,6 +150,8 @@ func (d *DB) Progress() Progress {
 
 // Survey tells how far the log of every member is. It returns once each of
 // them has the entry, or when the ones that do not have had time to get it.
+// enough, when not nil, ends it earlier: it says of a survey whether that one
+// will do.
 //
 // Whoever decides something from a survey writes an entry first and asks for
 // that one: a member that has it receives the log, which an answer alone does
@@ -157,14 +159,14 @@ func (d *DB) Progress() Progress {
 //
 // Only the leader knows. Another node gets the error of a write that was not
 // made.
-func (d *DB) Survey(ctx context.Context, entry uint64) (Survey, error) {
+func (d *DB) Survey(ctx context.Context, entry uint64, enough func(Survey) bool) (Survey, error) {
 	term, asked := d.LeadershipEpoch(), time.Now()
 	for {
 		if !d.leads(term) {
 			return Survey{}, notWritten(ErrNotLeader)
 		}
 		survey, settled, err := d.look(term, entry, asked)
-		if err != nil || settled {
+		if err != nil || settled || enough != nil && enough(survey) {
 			return survey, err
 		}
 		select {
@@ -183,8 +185,8 @@ func (d *DB) leads(term uint64) bool { return d.IsLeader() && d.LeadershipEpoch(
 
 // look builds a survey from the answers so far. It is settled when every
 // member has the entry, or when the time to get it is over. That time starts
-// with the first request of the leadership: a leader that has just been
-// elected has not heard from anybody.
+// when somebody asks for the entry, and not before the first request of the
+// leadership: a leader that has just been elected has not heard from anybody.
 func (d *DB) look(term, entry uint64, asked time.Time) (survey Survey, settled bool, err error) {
 	members, err := d.Configuration()
 	if err != nil {
@@ -206,7 +208,7 @@ func (d *DB) look(term, entry uint64, asked time.Time) (survey Survey, settled b
 		if began.IsZero() {
 			began = now
 		}
-		if began.Before(asked) {
+		if entry > 0 && began.Before(asked) {
 			began = asked
 		}
 		settled = settled && now.Sub(began) >= window

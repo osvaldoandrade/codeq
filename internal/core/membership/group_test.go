@@ -290,22 +290,25 @@ func TestStanding(t *testing.T) {
 func TestWhichNodeServes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		groups []Standing
-		is     Standing
-		says   string // empty when the node serves
+		name    string
+		groups  []Standing
+		joining bool
+		is      Standing
+		says    string // empty when the node serves
 	}{
-		{"a member", []Standing{Voter, Voter}, Voter, ""},
-		{"being promoted", []Standing{Voter, NonVoter}, Voter, ""},
-		{"losing its votes", []Standing{NonVoter, Voter}, Voter, ""},
-		{"never added", []Standing{NotAdded, NotAdded}, NotAdded, "waits to be added"},
-		{"a node without groups", nil, NotAdded, "waits to be added"},
-		{"being added", []Standing{NonVoter, NotAdded}, NonVoter, "has not caught up"},
-		{"catching up", []Standing{NonVoter, NonVoter}, NonVoter, "has not caught up"},
-		{"being removed", []Standing{NonVoter, Removed}, Removed, "was removed"},
-		{"removed", []Standing{Removed, Removed}, Removed, "was removed"},
+		{"a member", []Standing{Voter, Voter}, false, Voter, ""},
+		{"being promoted", []Standing{Voter, NonVoter}, false, Voter, ""},
+		{"losing its votes", []Standing{NonVoter, Voter}, false, Voter, ""},
+		{"never added", []Standing{NotAdded, NotAdded}, true, NotAdded, "waits to be added"},
+		{"a node without groups", nil, false, NotAdded, "waits to be added"},
+		{"being added", []Standing{NonVoter, NotAdded}, true, NonVoter, "has not caught up"},
+		{"catching up", []Standing{NonVoter, NonVoter}, true, NonVoter, "has not caught up"},
+		{"reading that it was a member once", []Standing{NonVoter, Voter}, true, LostState, "started with an empty data directory"},
+		{"reading that it was removed once", []Standing{Removed, NonVoter}, true, Removed, "was removed"},
+		{"being removed", []Standing{NonVoter, Removed}, false, Removed, "was removed"},
+		{"removed", []Standing{Removed, Removed}, false, Removed, "was removed"},
 	} {
-		if got := InCluster(tc.groups); got != tc.is {
+		if got := InCluster(tc.groups, tc.joining); got != tc.is {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.is)
 		}
 		err := CheckServing(tc.is)

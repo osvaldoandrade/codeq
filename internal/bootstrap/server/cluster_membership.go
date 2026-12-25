@@ -40,7 +40,7 @@ func (rt *pebbleRuntime) standing() membership.Standing {
 		}
 		groups = append(groups, standing)
 	}
-	return membership.InCluster(groups)
+	return membership.InCluster(groups, false)
 }
 
 // checkServing returns why this node must not serve requests, or nil.

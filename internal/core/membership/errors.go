@@ -34,9 +34,11 @@ type NotServingError struct {
 func (e *NotServingError) Error() string {
 	switch e.Standing {
 	case NonVoter:
-		return "this node is being added to its cluster and has not caught up yet"
+		return "this node has no vote in its cluster: it is being added and has not caught up yet, or it is being removed"
 	case Removed:
 		return "this node is not a member of its cluster: it was removed, and what it stores is out of date"
+	case LostState:
+		return "this node has a vote in its cluster and not the data that goes with it: it started with an empty data directory"
 	default:
 		return "this node belongs to no cluster yet: it waits to be added to one"
 	}
@@ -100,23 +102,109 @@ func (e *UndialableMemberError) Error() string {
 // Unwrap gives the error the code domain.ErrMemberRefused.
 func (e *UndialableMemberError) Unwrap() error { return domain.ErrMemberRefused.Withf("%s", e.Error()) }
 
-// ChangedMeanwhileError reports a step that the leader of a group did not take,
-// because the members are not the ones the step was decided on any more. Whoever
-// wanted it looks at the group again.
-type ChangedMeanwhileError struct {
+// NotTakenError reports a step that a group did not take: its members are not
+// the ones the step was decided on any more, or its leadership did not go where
+// it was sent. Whoever wanted the step looks at the group again.
+type NotTakenError struct {
 	Group int
 	Cause error
 }
 
-func (e *ChangedMeanwhileError) Error() string {
-	return fmt.Sprintf("the members of group %d have changed since: %v", e.Group, e.Cause)
+func (e *NotTakenError) Error() string {
+	return fmt.Sprintf("group %d did not take the step: %v", e.Group, e.Cause)
 }
 
-// Unwrap gives the error the code domain.ErrLeaderUnavailable, because nothing
-// was written and the same request can be repeated, and its cause.
-func (e *ChangedMeanwhileError) Unwrap() []error {
+// Unwrap gives the error the code domain.ErrLeaderUnavailable, because it can be
+// tried again, and its cause.
+func (e *NotTakenError) Unwrap() []error {
 	return []error{domain.ErrLeaderUnavailable.Withf("%s", e.Error()), e.Cause}
 }
+
+// MisdirectedStepError reports a step that reached a node of another cluster:
+// the address of the node it was meant for leads somewhere else.
+type MisdirectedStepError struct {
+	// Meant is the cluster the step names, and Here the one of this node.
+	Meant, Here string
+}
+
+func (e *MisdirectedStepError) Error() string {
+	return fmt.Sprintf("the step is for cluster %q and this node belongs to cluster %q", e.Meant, e.Here)
+}
+
+// Unwrap gives the error the code domain.ErrMemberRefused.
+func (e *MisdirectedStepError) Unwrap() error { return domain.ErrMemberRefused.Withf("%s", e.Error()) }
+
+// NoLeaderError reports a group that has no leader as far as this node knows.
+type NoLeaderError struct {
+	Group int
+}
+
+func (e *NoLeaderError) Error() string { return fmt.Sprintf("group %d has no leader now", e.Group) }
+
+// Unwrap gives the error the code domain.ErrLeaderUnavailable.
+func (e *NoLeaderError) Unwrap() error { return domain.ErrLeaderUnavailable.Withf("%s", e.Error()) }
+
+// NoAddressError reports a node that leads a group and that nobody has given an
+// HTTP address for. The change needs it, and time does not bring it.
+type NoAddressError struct {
+	ID    string
+	Group int
+}
+
+func (e *NoAddressError) Error() string {
+	return fmt.Sprintf("%s leads group %d and its HTTP address is not known: set raft.peerHTTPAddrs, or transfer the leadership", e.ID, e.Group)
+}
+
+// Unwrap gives the error the code domain.ErrFeatureUnavailable.
+func (e *NoAddressError) Unwrap() error { return domain.ErrFeatureUnavailable.Withf("%s", e.Error()) }
+
+// LeadLostError reports that the node that changes the members does not lead the
+// first group any more. Another one goes on from there.
+type LeadLostError struct{}
+
+func (*LeadLostError) Error() string { return "this node does not lead the cluster any more" }
+
+// Unwrap gives the error the code domain.ErrLeaderUnavailable.
+func (e *LeadLostError) Unwrap() error { return domain.ErrLeaderUnavailable.Withf("%s", e.Error()) }
+
+// BusyError reports that another change of the members holds this one up.
+type BusyError struct{}
+
+func (*BusyError) Error() string {
+	return "another change of the members is running; repeat the request when it has ended"
+}
+
+// Unwrap gives the error the code domain.ErrLeaderUnavailable.
+func (e *BusyError) Unwrap() error { return domain.ErrLeaderUnavailable.Withf("%s", e.Error()) }
+
+// HandedOverError reports a leader that was asked to remove itself, has given
+// the leadership away and does not know where to reach the node that has it.
+type HandedOverError struct {
+	To string
+}
+
+func (e *HandedOverError) Error() string {
+	return e.To + " leads now, its HTTP address is not known here, and it has to do the rest"
+}
+
+// Unwrap gives the error the code domain.ErrLeaderUnavailable.
+func (e *HandedOverError) Unwrap() error { return domain.ErrLeaderUnavailable.Withf("%s", e.Error()) }
+
+// UnfinishedError reports a change that stopped before every group had it. What
+// is left is a state in which the cluster serves: see InCluster. The same
+// request goes on from there.
+type UnfinishedError struct {
+	Cause error
+}
+
+func (e *UnfinishedError) Error() string {
+	return fmt.Sprintf("the change is not finished: %v; repeat the request to go on", e.Cause)
+}
+
+// Unwrap gives the error the code domain.ErrLeaderUnavailable. It leaves out the
+// cause, which can be a write without a known outcome: a client must not repeat
+// such a request, and this one it can.
+func (e *UnfinishedError) Unwrap() error { return domain.ErrLeaderUnavailable.Withf("%s", e.Error()) }
 
 // RemovedMeanwhileError reports a member that somebody removed while it was
 // being added.

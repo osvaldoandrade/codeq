@@ -1,5 +1,7 @@
 package membership
 
+import "errors"
+
 // Action is what the leader of a shard group does to its members.
 type Action string
 
@@ -28,9 +30,12 @@ type Step struct {
 	// another one refuses it: its groups have the same numbers.
 	Cluster string `json:"clusterId"`
 	// ID is the member the action is about, and RaftAddr its address in this
-	// group. A fence is about nobody.
+	// group.
 	ID       string `json:"id,omitempty"`
 	RaftAddr string `json:"raftAddr,omitempty"`
+	// For is the action that a fence prepares, for the same member. It says
+	// whose log matters: see Settled.
+	For Action `json:"for,omitempty"`
 	// After is the fence the step was decided on. The leader refuses the step
 	// when anything has changed the members since.
 	After uint64 `json:"after,omitempty"`
@@ -57,6 +62,26 @@ func (s Step) Validate() error {
 		return &InvalidMemberError{Field: "after", Problem: "must name the fence the step was decided on"}
 	}
 	return nil
+}
+
+// Settled reports whether the look at a group after a fence shows enough to
+// decide what the fence was written for. While it does not, the leader looks
+// again until every member has had the time to get the fence. So a change waits
+// for a member that is down only when it depends on that one.
+func (g Group) Settled(fence Step) bool {
+	switch fence.For {
+	case Promote:
+		// Only the time helps a member that is behind.
+		var behind *CatchingUpError
+		return !errors.As(g.CheckPromotion(fence.ID), &behind)
+	case Demote:
+		return g.CheckRemoval(fence.ID, false) == nil
+	case Transfer:
+		return g.CheckTarget(fence.ID) == nil
+	default:
+		// To learn or to remove a member needs nobody's log.
+		return true
+	}
 }
 
 // Next is what an operation does in a group once it has looked at it. The zero

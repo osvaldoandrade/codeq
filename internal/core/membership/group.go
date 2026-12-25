@@ -3,6 +3,7 @@ package membership
 import (
 	"cmp"
 	"fmt"
+	"iter"
 	"slices"
 	"strings"
 )
@@ -64,9 +65,15 @@ type Node struct {
 	ID string `json:"id"`
 	// Cluster is the ID of the cluster its data belongs to, or empty while it
 	// belongs to none.
-	Cluster string  `json:"clusterId,omitempty"`
+	Cluster string `json:"clusterId,omitempty"`
+	// Joining says that the node started with an empty data directory to be
+	// added to a cluster, and has not got the state of that cluster since.
+	Joining bool    `json:"joining,omitempty"`
 	Groups  []Group `json:"groups"`
 }
+
+// Members returns the ID of every member of any of the groups, in order.
+func (n Node) Members() iter.Seq[string] { return slices.Values(serverIDs(n.Groups)) }
 
 // Standing is what a node is in a group.
 type Standing string
@@ -83,6 +90,11 @@ const (
 	NonVoter Standing = "non-voter"
 	// Voter is a full member.
 	Voter Standing = "voter"
+	// LostState is a voter without the data that goes with its vote. A cluster
+	// goes on counting the vote of a node that lost its disk. A node that comes
+	// back with an empty one after it was removed passes through it as well,
+	// when it reads in the log of the group that it once had a vote.
+	LostState Standing = "lost-state"
 )
 
 // Standing returns what a node is among the members of the group.
@@ -110,12 +122,17 @@ func StandingIn(members int, member, voter bool) Standing {
 // group. A node that votes in one group is a member of all of them and holds
 // their state. The changes of the members see to that: a node that joins gets
 // its first vote after it has caught up with every group, and one that leaves
-// loses its last vote before it leaves the first group.
-func InCluster(groups []Standing) Standing {
+// loses its last vote before it leaves the first group. joining is Node.Joining:
+// a vote of such a node is from before it had to join.
+func InCluster(groups []Standing, joining bool) Standing {
 	for _, standing := range []Standing{Voter, Removed, NonVoter} {
-		if slices.Contains(groups, standing) {
-			return standing
+		if !slices.Contains(groups, standing) {
+			continue
 		}
+		if standing == Voter && joining {
+			return LostState
+		}
+		return standing
 	}
 	return NotAdded
 }

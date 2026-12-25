@@ -147,6 +147,10 @@ func TestCheckNode(t *testing.T) {
 	}
 	member := Group{Servers: append(group(up, up, up).Servers, Server{ID: "n4", RaftAddr: "host-4:7000", Voter: true})}
 	half := Group{Servers: append(group(up, up, up).Servers, Server{ID: "n4", RaftAddr: "host-4:7000"})}
+	joining := func(n Node) Node {
+		n.Joining = true
+		return n
+	}
 	three, own := group(up, up, up), Group{Servers: []Server{{ID: "n4", Voter: true}, {ID: "n0", Voter: true}}}
 
 	for _, tc := range []struct {
@@ -155,10 +159,12 @@ func TestCheckNode(t *testing.T) {
 		node  Node
 		known bool
 	}{
-		{"a new node", []Group{three, three}, report(Group{}, Group{}), false},
-		{"a node that is half way in", []Group{half, three}, report(half, Group{}), false},
-		{"a new member before it has heard of it", []Group{half, half}, report(Group{}, Group{}), false},
+		{"a new node", []Group{three, three}, joining(report(Group{}, Group{})), false},
+		{"a node that is half way in", []Group{half, three}, joining(report(half, Group{})), false},
+		{"a new member before it has heard of it", []Group{half, half}, joining(report(Group{}, Group{})), false},
+		{"a new member that has caught up", []Group{half, half}, report(half, half), true},
 		{"a member", []Group{member, member}, report(member, member), true},
+		{"a node that waits and was a member once", []Group{three, three}, joining(report(member, three)), true},
 		{"a node that was removed", []Group{three, three}, report(three, member), true},
 	} {
 		if tc.known {
@@ -174,8 +180,9 @@ func TestCheckNode(t *testing.T) {
 		announced *AnnouncedAddressError
 		lostState *LostStateError
 		ownGroup  *OwnGroupError
+		waits     *NotWaitingError
 	)
-	elsewhere := report(Group{}, Group{})
+	elsewhere := joining(report(Group{}, Group{}))
 	elsewhere.Groups[1].Address = "[::]:7001"
 	for _, tc := range []struct {
 		name string
@@ -186,8 +193,10 @@ func TestCheckNode(t *testing.T) {
 	}{
 		{"fewer shards", []Group{three, three}, Node{Groups: []Group{{}}}, &layout, "it has 1 shard groups and the cluster has 2"},
 		{"another address", []Group{three, three}, elsewhere, &announced, "in group 1 it announces the Raft address [::]:7001, not host-4:7001"},
-		{"a voter that has lost its disk", []Group{three, member}, report(Group{}, Group{}), &lostState, "votes in group 1 and its data directory is empty; remove n4 first"},
-		{"a group of its own", []Group{three, three}, report(Group{}, own), &ownGroup, "its group 1 has members of its own (n0, n4)"},
+		{"a voter that has lost its disk", []Group{three, member}, report(Group{}, Group{}), &lostState, "votes in group 1 and its data directory was empty when it started; remove n4 first"},
+		{"the same once it has read who votes", []Group{member, member}, joining(report(member, member)), &lostState, "votes in group 0 and its data directory was empty"},
+		{"a group of its own", []Group{three, three}, joining(report(Group{}, own)), &ownGroup, "its group 1 has members of its own (n0, n4)"},
+		{"a node that waits for another cluster", []Group{three, three}, report(Group{}, Group{}), &waits, "start it with raft.join and an empty data directory"},
 	} {
 		err := fourth.CheckNode("ours", tc.ours, tc.node, addressIn)
 		if !errors.As(err, tc.as) || !errors.Is(err, domain.ErrMemberRefused) || !strings.HasPrefix(err.Error(), "n4 cannot join: ") || !strings.Contains(err.Error(), tc.text) {
@@ -199,7 +208,7 @@ func TestCheckNode(t *testing.T) {
 func TestAStepOnOtherMembersCanBeTriedAgain(t *testing.T) {
 	t.Parallel()
 	cause := errors.New("configuration changed since 7")
-	err := &ChangedMeanwhileError{Group: 2, Cause: cause}
+	err := &NotTakenError{Group: 2, Cause: cause}
 	if !errors.Is(err, cause) || domain.CodeOf(err) != domain.ErrLeaderUnavailable.Code || !strings.Contains(err.Error(), "group 2") {
 		t.Errorf("error = %v with the code %s", err, domain.CodeOf(err))
 	}
@@ -211,5 +220,51 @@ func TestUnreachableMemberCanBeTriedAgain(t *testing.T) {
 	err := &UnreachableError{ID: "n4", Addr: "http://host-4:8080", Cause: cause}
 	if !errors.Is(err, cause) || domain.CodeOf(err) != domain.ErrMemberNotReady.Code || err.Error() != "n4 does not answer at http://host-4:8080: connection refused" {
 		t.Errorf("%v with the code %s", err, domain.CodeOf(err))
+	}
+}
+
+// A new member gets its first vote when it holds every entry it was told about
+// and keeps up with every leader.
+func TestCheckState(t *testing.T) {
+	t.Parallel()
+	at := func(applied ...uint64) []Group {
+		groups := make([]Group, len(applied))
+		for i, index := range applied {
+			groups[i] = Group{Number: i, AppliedIndex: index}
+		}
+		return groups
+	}
+	welcome := Welcome{Cluster: "ours", Entries: []uint64{50, 70}}
+	var (
+		behind *CatchingUpError
+		layout *LayoutError
+	)
+	for _, tc := range []struct {
+		name          string
+		leaders, node []Group
+		held          bool // the node holds the entries of the welcome
+		as            any
+		text          string
+	}{
+		{"everything", at(60, 80), at(60, 80), true, nil, ""},
+		{"more than the leader had said", at(60, 80), at(61, 99), true, nil, ""},
+		{"nearly everything", at(60, 80+MaxLag), at(60, 80), true, nil, ""},
+		{"not the entry of one group", at(60, 80), at(60, 69), false, &behind, "group 1 yet: its store has entry 69 and the one of the leader has 80"},
+		{"the entries, and falling behind", at(61+MaxLag, 80), at(60, 80), true, &behind, "group 0"},
+		{"fewer groups", at(60, 80), at(60), false, &layout, "1 shard groups"},
+	} {
+		if got := welcome.Held(Node{Groups: tc.node}); got != tc.held {
+			t.Errorf("%s: held = %v, want %v", tc.name, got, tc.held)
+		}
+		err := fourth.CheckState(tc.leaders, Node{Groups: tc.node}, welcome)
+		if tc.as == nil {
+			if err != nil {
+				t.Errorf("%s: %v", tc.name, err)
+			}
+			continue
+		}
+		if !errors.As(err, tc.as) || !strings.Contains(err.Error(), tc.text) {
+			t.Errorf("%s: %v, want %T that says %q", tc.name, err, tc.as, tc.text)
+		}
 	}
 }

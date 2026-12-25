@@ -126,3 +126,57 @@ func TestStepsAndReportsOnTheWire(t *testing.T) {
 		t.Errorf("node = %s, want %s", node, want)
 	}
 }
+
+// What a look at a group after a fence has to show depends on what comes next.
+func TestALookIsOverWhenTheNextStepCanBeDecided(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		group Group
+		fence Step
+		want  bool
+	}{
+		{"to learn needs nobody", group(silent, silent, silent), Step{For: Learn, ID: "n4"}, true},
+		{"to remove needs nobody", group(silent, silent, silent), Step{For: Remove, ID: "n3"}, true},
+		{"to show the group needs nobody", group(silent, silent, silent), Step{}, true},
+		{"to promote needs the member", group(up, up, up, lost), Step{For: Promote, ID: "n4"}, false},
+		{"to promote does not need the others", group(up, silent, silent, learning), Step{For: Promote, ID: "n4"}, true},
+		{"nobody waits for a member that was removed", group(up, up, up), Step{For: Promote, ID: "n4"}, true},
+		{"to demote needs the others", group(up, silent, up), Step{For: Demote, ID: "n3"}, false},
+		{"to demote does not need the member", group(up, up, silent), Step{For: Demote, ID: "n3"}, true},
+		{"to demote needs only enough of the others", group(up, up, up, silent, silent), Step{For: Demote, ID: "n5"}, true},
+		{"to transfer needs the target", group(up, silent, up), Step{For: Transfer, ID: "n2"}, false},
+		{"to transfer does not need the others", group(up, up, silent), Step{For: Transfer, ID: "n2"}, true},
+		{"to choose a target needs everybody", group(up, up, up), Step{For: Transfer}, false},
+	} {
+		if got := tc.group.Settled(tc.fence); got != tc.want {
+			t.Errorf("%s: %v", tc.name, got)
+		}
+	}
+}
+
+// A failure says whether the same request can be repeated, by its code, and
+// what to do.
+func TestErrorsOfAnOperation(t *testing.T) {
+	t.Parallel()
+	unknown := domain.ErrOutcomeUnknown.Withf("nobody knows")
+	for _, tc := range []struct {
+		err  error
+		code *domain.Error
+		says string
+	}{
+		{&NotTakenError{Group: 2, Cause: errors.New("configuration changed since 7")}, domain.ErrLeaderUnavailable, "group 2 did not take the step: configuration changed since 7"},
+		{&NoLeaderError{Group: 1}, domain.ErrLeaderUnavailable, "group 1 has no leader now"},
+		{&NoAddressError{ID: "n2", Group: 1}, domain.ErrFeatureUnavailable, "n2 leads group 1 and its HTTP address is not known: set raft.peerHTTPAddrs"},
+		{&MisdirectedStepError{Meant: "ours", Here: "theirs"}, domain.ErrMemberRefused, `for cluster "ours" and this node belongs to cluster "theirs"`},
+		{&BusyError{}, domain.ErrLeaderUnavailable, "another change of the members is running"},
+		{&LeadLostError{}, domain.ErrLeaderUnavailable, "does not lead the cluster any more"},
+		{&HandedOverError{To: "n2"}, domain.ErrLeaderUnavailable, "n2 leads now"},
+		// Whatever happened to the last step: the whole request can be repeated.
+		{&UnfinishedError{Cause: unknown}, domain.ErrLeaderUnavailable, "is not finished: outcome_unknown: nobody knows; repeat the request"},
+	} {
+		if got := domain.AsError(tc.err); got.Code != tc.code.Code || !strings.Contains(got.Message, tc.says) || !strings.Contains(tc.err.Error(), tc.says) {
+			t.Errorf("%T reaches the client as %v, want %s that says %q", tc.err, got, tc.code.Code, tc.says)
+		}
+	}
+}

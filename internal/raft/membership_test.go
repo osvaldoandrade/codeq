@@ -212,7 +212,7 @@ func TestOnlyTheLeaderChangesTheMembers(t *testing.T) {
 		"demote":   func() error { _, err := follower.DemoteVoter(ctx, leader.SelfID(), 0); return err },
 		"remove":   func() error { _, err := follower.RemoveServer(ctx, leader.SelfID(), 0); return err },
 		"transfer": func() error { return follower.TransferLeadership(ctx, follower.SelfID()) },
-		"survey":   func() error { _, err := follower.Survey(ctx, 0); return err },
+		"survey":   func() error { _, err := follower.Survey(ctx, 0, nil); return err },
 	} {
 		if err := call(); !errors.Is(err, ErrNotLeader) || !errors.Is(err, domain.ErrLeaderUnavailable) {
 			t.Errorf("%s on a follower: %v, want ErrNotLeader with leader_unavailable", name, err)
@@ -302,7 +302,7 @@ func TestSurveyTellsWhoIsThere(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	survey, err := leader.Survey(ctx, entry)
+	survey, err := leader.Survey(ctx, entry, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +320,7 @@ func TestSurveyTellsWhoIsThere(t *testing.T) {
 	if entry, err = leader.FenceConfiguration(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if survey, err = leader.Survey(ctx, entry); err != nil {
+	if survey, err = leader.Survey(ctx, entry, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, m := range survey.Members {
@@ -330,12 +330,12 @@ func TestSurveyTellsWhoIsThere(t *testing.T) {
 	}
 	// Whoever only shows the members does not wait for the one that is gone.
 	asked := time.Now()
-	if _, err := leader.Survey(ctx, 0); err != nil || time.Since(asked) > leader.cfg.answerWindow()/2 {
+	if _, err := leader.Survey(ctx, 0, nil); err != nil || time.Since(asked) > leader.cfg.answerWindow()/2 {
 		t.Errorf("a survey to look at took %s: %v", time.Since(asked), err)
 	}
 	left, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := leader.Survey(left, entry+1000); !errors.Is(err, context.Canceled) {
+	if _, err := leader.Survey(left, entry+1000, nil); !errors.Is(err, context.Canceled) {
 		t.Errorf("a survey whose caller has left: %v", err)
 	}
 }
@@ -354,7 +354,7 @@ func TestSurveyTellsWhoGetsTheLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	survey, err := leader.Survey(ctx, entry)
+	survey, err := leader.Survey(ctx, entry, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

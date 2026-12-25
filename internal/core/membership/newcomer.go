@@ -34,14 +34,19 @@ func (m Member) CheckVersion(cluster clusterversion.State, r clusterversion.Repo
 // join. ours is every group of the cluster with the ID cluster, and addressIn
 // gives the Raft address the member has in one of them.
 func (m Member) CheckNode(cluster string, ours []Group, node Node, addressIn func(group int) string) error {
-	reason := m.checkGroups(ours, node, addressIn, node.Cluster == cluster)
+	reason := checkLayout(ours, node, addressIn)
+	if reason == nil {
+		reason = m.checkPast(cluster, ours, node)
+	}
 	if reason == nil {
 		return nil
 	}
 	return &RefusedError{ID: m.ID, Reason: reason}
 }
 
-func (m Member) checkGroups(ours []Group, node Node, addressIn func(group int) string, known bool) error {
+// checkLayout decides whether the node has the groups of the cluster and the
+// addresses the cluster would reach them at.
+func checkLayout(ours []Group, node Node, addressIn func(group int) string) error {
 	if len(node.Groups) != len(ours) {
 		return &LayoutError{Theirs: len(node.Groups), Ours: len(ours)}
 	}
@@ -49,15 +54,66 @@ func (m Member) checkGroups(ours []Group, node Node, addressIn func(group int) s
 		if want := addressIn(i); !strings.EqualFold(theirs.Address, want) {
 			return &AnnouncedAddressError{Group: i, Announced: theirs.Address, Given: want}
 		}
-		standing, knowsMembers := ours[i].Standing(m.ID), theirs.Standing(m.ID) != NotAdded
-		switch {
-		case standing == Voter && !knowsMembers:
+	}
+	return nil
+}
+
+// checkPast decides whether what the node has in its data directory goes with
+// what the cluster knows about the member.
+func (m Member) checkPast(cluster string, ours []Group, node Node) error {
+	hasNothing := func(g Group) bool { return g.Standing(m.ID) == NotAdded }
+	for i, theirs := range node.Groups {
+		empty := hasNothing(theirs)
+		switch standing := ours[i].Standing(m.ID); {
+		case standing == Voter && (node.Joining || empty):
 			return &LostStateError{ID: m.ID, Group: i}
-		case standing == Removed && knowsMembers && !known:
+		case standing == Removed && !empty && node.Cluster != cluster:
 			return &OwnGroupError{Group: i, Members: theirs.ids()}
 		}
 	}
+	if !node.Joining && slices.ContainsFunc(node.Groups, hasNothing) {
+		return &NotWaitingError{}
+	}
 	return nil
+}
+
+// CheckState decides whether a new member holds the state of the cluster, so
+// that it can get its first vote: every entry of the welcome, and nearly
+// everything the leaders have. leaders holds every group as its leader reported
+// it, before node reported about itself.
+func (m Member) CheckState(leaders []Group, node Node, w Welcome) error {
+	if len(node.Groups) != len(leaders) {
+		return &RefusedError{ID: m.ID, Reason: &LayoutError{Theirs: len(node.Groups), Ours: len(leaders)}}
+	}
+	for i, leader := range leaders {
+		if at := node.Groups[i]; !CaughtUp(leader, at, w.Entries[i]) {
+			reason := fmt.Sprintf("its store has entry %d and the one of the leader has %d", at.AppliedIndex, leader.AppliedIndex)
+			return &CatchingUpError{ID: m.ID, Group: i, Reason: reason}
+		}
+	}
+	return nil
+}
+
+// Welcome tells a new member what it has to hold before it is one: an entry of
+// each group that was written after the group had it. A node that starts with an
+// empty directory can read in the log that it was a voter once, if it has been a
+// member before. When it has got past the welcome, what it reads is about now.
+type Welcome struct {
+	Cluster string   `json:"clusterId"`
+	Entries []uint64 `json:"entries"`
+}
+
+// Held reports whether a node has applied every entry of the welcome.
+func (w Welcome) Held(node Node) bool {
+	if len(w.Entries) != len(node.Groups) {
+		return false
+	}
+	for i, g := range node.Groups {
+		if g.AppliedIndex < w.Entries[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // ids returns the IDs of the members of the group.
@@ -139,7 +195,16 @@ type LostStateError struct {
 }
 
 func (e *LostStateError) Error() string {
-	return fmt.Sprintf("it votes in group %d and its data directory is empty; remove %s first, then add it", e.Group, e.ID)
+	return fmt.Sprintf("it votes in group %d and its data directory was empty when it started; remove %s first, then add it", e.Group, e.ID)
+}
+
+// NotWaitingError reports an empty node that nobody has started to join a
+// cluster. It may wait for the first node of another one to reach it, and it
+// would not know itself that a vote it reads in the log is an old one.
+type NotWaitingError struct{}
+
+func (*NotWaitingError) Error() string {
+	return "it does not wait to be added; start it with raft.join and an empty data directory"
 }
 
 // OwnGroupError reports a node that has formed a group without this cluster.
