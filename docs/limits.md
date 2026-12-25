@@ -15,7 +15,7 @@ of a body, the setting that holds it.
 
 | Setting | Environment | Default | What it bounds | Answer |
 |---|---|---|---|---|
-| `limits.maxBodyBytes` | `LIMITS_MAX_BODY_BYTES` | `1048576` (1 MiB) | The body of a create, a batch create, a result and a batch of results | `413 payload_too_large` |
+| `limits.maxBodyBytes` | `LIMITS_MAX_BODY_BYTES` | `1048576` (1 MiB) | The body of a create, a batch create, a [publish](subscriptions.md#publishing), a result and a batch of results | `413 payload_too_large` |
 | `limits.maxDelaySeconds` | `LIMITS_MAX_DELAY_SECONDS` | `2592000` (30 days) | How far ahead `delaySeconds` and `runAt` may put a task | `400 invalid_request` |
 | `limits.maxLeaseSeconds` | `LIMITS_MAX_LEASE_SECONDS` | `43200` (12 hours) | `leaseSeconds` of a claim and `extendSeconds` of a heartbeat, so the end of a lease is never further ahead | `400 invalid_request` |
 | `limits.maxCreateBatch` | `LIMITS_MAX_CREATE_BATCH` | `100` | Tasks in one batch create | `400 invalid_request` |
@@ -77,6 +77,9 @@ A quota refuses only what is new:
   `deduplicationKey` gets the task it names, also when the queue is full.
 - In a batch create, the tasks that fit are created and each of the others has
   `queue_full` in its place.
+- A [publish](subscriptions.md#when-a-publish-fails) needs room in the queue of
+  every subscription that gets the message. When one of them is full, no
+  subscription gets it.
 - A topic, a schedule or a subscription that exists can be stored again.
 - Nothing is removed when you set a quota below what is there.
 
@@ -103,7 +106,7 @@ so do HTTP and the gRPC streams.
 
 | Setting | Environment | Default | What it bounds |
 |---|---|---|---|
-| `rateLimit.producer.requestsPerMinute` | `RATE_LIMIT_PRODUCER_REQUESTS_PER_MINUTE` | `0` (none) | Creates of a tenant. A batch create over HTTP counts once, and on a producer stream every create in a batch counts. A [cancel](../README.md#cancel-a-task) and a [run of a schedule](schedules.md#run-now) count too |
+| `rateLimit.producer.requestsPerMinute` | `RATE_LIMIT_PRODUCER_REQUESTS_PER_MINUTE` | `0` (none) | Creates of a tenant. A batch create over HTTP counts once, and on a producer stream every create in a batch counts. A [publish](subscriptions.md#publishing) counts once, however many subscriptions get the message. A [cancel](../README.md#cancel-a-task) and a [run of a schedule](schedules.md#run-now) count too |
 | `rateLimit.producer.burstSize` | `RATE_LIMIT_PRODUCER_BURST_SIZE` | `0` (none) | How many of them may come at once |
 | `rateLimit.worker.requestsPerMinute` | `RATE_LIMIT_WORKER_REQUESTS_PER_MINUTE` | `0` (none) | Claims of a tenant: a claim or a batch claim over HTTP, and a `Ready` on a worker stream. Each counts once, however many tasks it asks for |
 | `rateLimit.worker.burstSize` | `RATE_LIMIT_WORKER_BURST_SIZE` | `0` (none) | How many of them may come at once |

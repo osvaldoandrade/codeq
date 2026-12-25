@@ -35,12 +35,13 @@ const (
 
 var routeScopes = map[string][]string{
 	// Creating, reading and canceling tasks asks for a valid token and no scope.
-	"POST /v1/codeq/tasks":            nil,
-	"POST /v1/codeq/tasks/batch":      nil,
-	"POST /v1/codeq/tasks/:id/cancel": nil,
-	"GET /v1/codeq/tasks/:id":         nil,
-	"GET /v1/codeq/tasks/:id/result":  nil,
-	"GET /v1/codeq/raft/status":       nil,
+	"POST /v1/codeq/tasks":                     nil,
+	"POST /v1/codeq/tasks/batch":               nil,
+	"POST /v1/codeq/topics/:topicName/publish": nil,
+	"POST /v1/codeq/tasks/:id/cancel":          nil,
+	"GET /v1/codeq/tasks/:id":                  nil,
+	"GET /v1/codeq/tasks/:id/result":           nil,
+	"GET /v1/codeq/raft/status":                nil,
 
 	"POST /v1/codeq/tasks/claim":         {auth.ScopeClaim},
 	"POST /v1/codeq/tasks/claim/batch":   {auth.ScopeClaim},

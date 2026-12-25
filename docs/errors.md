@@ -11,8 +11,9 @@ Every HTTP response with a status of 400 or above has this body:
 - `message` says the same in words, for people. It may change in any release.
 - Some answers have more fields. `validation_failed` names the refused
   `field`, `rate_limited` has `scope`, `operation` and `retryAfterSeconds`, a
-  refused batch create has the `index` of the item that refused it, and a
-  failed readiness probe has the result of its checks.
+  refused batch create has the `index` of the item that refused it, a failed
+  [publish](subscriptions.md#when-a-publish-fails) has the `messageId` to repeat it
+  with, and a failed readiness probe has the result of its checks.
 
 A client should treat a code it does not know by its status: later releases
 may add codes.
@@ -38,7 +39,7 @@ may add codes.
 | `cancel_not_requested` | 409 | A result with the status `CANCELLED` for a task that nobody has asked to cancel. The worker still holds the task. |
 | `task_not_in_dlq` | 409 | The task is not in the dead-letter queue, so it cannot be requeued. |
 | `idempotency_conflict` | 409 | The idempotency key belongs to a task the caller may not see. |
-| `task_id_conflict` | 409 | The task ID belongs to a task of another tenant. In a topic with an [absolute deadline](absolute-expiry.md) also: the create repeats an earlier one, by its task ID, `idempotencyKey` or `deduplicationKey`, and has another command or payload. |
+| `task_id_conflict` | 409 | The task ID belongs to a task of another tenant. In a topic with an [absolute deadline](absolute-expiry.md) also: the create repeats an earlier one, by its task ID, `idempotencyKey` or `deduplicationKey`, and has another command or payload. For a [publish](subscriptions.md#repeating-a-publish): the ID belongs to a message with another payload or other metadata, or a task of the message would get an ID that is taken. |
 | `topic_in_use` | 409 | The topic still has subscriptions, so it cannot be deleted and `absoluteExpiry` cannot be turned on. Or it has an absolute deadline and still holds tasks, or the records that refuse their replay, so it cannot be deleted and `absoluteExpiry` cannot be turned off. |
 | `subscription_in_use` | 409 | Tasks still wait in the [subscription](subscriptions.md#deleting), so it cannot be deleted. `purge=true` deletes them with it, and gets this answer when more of them wait than one request deletes: send it again. |
 | `member_refused` | 409 | Raft: the node cannot take the part in the cluster that the request gives it. It runs a release the cluster has moved past, it belongs to another cluster or has data from before this one [went on without lost members](cluster-operations.md#when-the-quorum-is-lost-for-good), another node answers its address, `raft.peerHTTPAddrs` gives it another address, it cannot lead, or it is to be given up as lost and answers. The message says which. |
@@ -70,7 +71,7 @@ may add codes.
 |---|---|
 | `leader_unavailable`, `not_leader`, `auth_unavailable`, `rate_limited`, `queue_full`, `storage_capacity`, `absolute_expiry_capacity` | Yes, any request, after the seconds in `Retry-After`, or in `retry_after` on a [stream](#streams). Nothing was written. After `not_leader` another node can take it at once. |
 | `member_not_ready` | Yes, the same request, after the seconds in `Retry-After`. It goes on where the last one stopped. |
-| `outcome_unknown`, `leader_forward_timeout`, `leader_forward_interrupted` | The request may or may not have been applied. Send a create again only with the same `taskId` or `idempotencyKey`, which gives back the task if it exists. Every [run of a schedule](schedules.md#run-now) creates a task, so look for that task first. Any other request is safe to send again. These answers have no `Retry-After`. |
+| `outcome_unknown`, `leader_forward_timeout`, `leader_forward_interrupted` | The request may or may not have been applied. Send a create again only with the same `taskId` or `idempotencyKey`, which gives back the task if it exists. Send a publish again with the `messageId` of the answer. Every [run of a schedule](schedules.md#run-now) creates a task, so look for that task first. Any other request is safe to send again. These answers have no `Retry-After`. |
 | `internal` | It may help, with the same care as for an unknown outcome. |
 | Every other code | No. The same request gets the same answer until something else changes. |
 

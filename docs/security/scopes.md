@@ -19,10 +19,16 @@ tasks of its own tenant.
 
 - `POST /v1/codeq/tasks`
 - `POST /v1/codeq/tasks/batch`
+- `POST /v1/codeq/topics/{topicName}/publish`
 - `POST /v1/codeq/tasks/{id}/cancel`
 - `GET /v1/codeq/tasks/{id}`
 - `GET /v1/codeq/tasks/{id}/result`
 - `GET /v1/codeq/raft/status`
+
+A token that may create tasks may [publish](../subscriptions.md#publishing) to
+the topics of its tenant. The name of a topic counts as a command here: one that
+starts with `cf-` takes a token that names the topic in `eventTypes`. A
+binding-scoped token cannot publish.
 
 A token may cancel what it may create. A task of a reserved `cf-` command takes a
 token that names the command in `eventTypes`, or one with `codeq:tasks:cancel`;

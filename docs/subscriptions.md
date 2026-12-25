@@ -58,6 +58,109 @@ The list is `{"subscriptions":[…],"nextCursor":"…"}`. It comes in pages, whi
 those of the [topics](../README.md#list-the-topics) do: pass `cursor=<nextCursor>` to
 get the next one until `nextCursor` is absent. `limit` defaults to 100 (max 500).
 
+## Publishing
+
+`POST /v1/codeq/topics/{topic}/publish` gives a message to the subscriptions of a
+topic. Each of them gets a task of its own.
+
+```bash
+curl -X POST http://localhost:8080/v1/codeq/topics/orders/publish \
+  -H 'Authorization: Bearer <producer-token>' \
+  -d '{"messageId": "order-4711", "payload": {"total": 12}, "metadata": {"region": "eu"}}'
+```
+
+```json
+{
+  "messageId": "order-4711",
+  "tasks": [
+    {"subscription": "audit", "id": "order-4711:audit"},
+    {"subscription": "billing", "id": "order-4711:billing"}
+  ]
+}
+```
+
+`202` means that every one of these tasks is stored. A message goes to the
+subscriptions that exist when it is published. When there are none, or no filter
+accepts the message, `tasks` is empty and nothing is kept of it.
+
+The body has the fields of a create, with `messageId` for `taskId` and without
+`command`:
+
+| Field | Meaning |
+|---|---|
+| `payload` | Required. Every task gets it. |
+| `messageId` | The ID of the message. It follows the rules of a [task ID](../README.md#name-the-task-yourself) and has at most 136 characters. Without one the server chooses it. |
+| `metadata` | What the filters look at. Every task gets it. |
+| `priority` | One of the `priorityTiers` of the topic. |
+| `maxAttempts` | Attempts of every task. Without it the policy of each subscription decides. |
+| `webhook`, `maxDeferrals`, `delaySeconds`, `runAt`, `traceParent`, `traceState` | As in a create, for every task. |
+
+`taskId`, `idempotencyKey`, `deduplicationKey` and `expiresAt` are refused with
+`400 invalid_request`: `messageId` is what makes a publish safe to repeat, and a
+message has no deadline.
+
+A publish takes the token of a producer ([scopes](security/scopes.md)), counts once
+for the [rate limit](limits.md#rate-limits) of the tenant, and is one request of at
+most `limits.maxBodyBytes`.
+
+`POST /v1/codeq/tasks` is not a publish. With the name of a topic as its command it
+creates one task in the queue of that name, whether the topic has subscriptions or
+not. A [schedule](schedules.md) creates its tasks in the same way, so it cannot
+publish.
+
+### The tasks of a message
+
+What a publisher may ask for is in the policy of the topic: its `priorityTiers`.
+Everything that happens to a task afterwards is in the policy of its subscription:
+attempts, retry, retention, dead letters, `maxConsumers` and the throttle. The
+`priorityTiers` of a subscription never refuse a message.
+
+A task of a message has two more fields, `messageId` and `subscription`. Reading it
+also shows `recipients`, the subscriptions that the message was for. A `webhook` is
+called once for each of the tasks.
+
+When one of them is dead-lettered, its payload goes to the
+[dead-letter topic](../README.md#dead-letter-topics) that the policy of the
+subscription names, as a task in the queue of that topic. It is not published to
+the subscriptions of that topic.
+
+### Repeating a publish
+
+Name your messages. A publish with an ID that was published before gets the first
+answer again, and no task is created twice, also when some of them have been
+finished and removed since. So repeat a publish with the same `messageId` until you
+get an answer to it.
+
+- The first publish decides who gets the message. A subscription that was created
+  later, or that has another filter now, gets nothing from a repeat.
+- The ID with another payload or other metadata answers `409 task_id_conflict`, and
+  nothing is stored. The other fields of a repeat are not compared.
+- Use an ID for one message only, in all topics of the tenant. The IDs of the
+  tasks, `<messageId>:<subscription>`, are among those of all other tasks: when
+  another task has one of them, the answer is `409 task_id_conflict` as well.
+- An ID is free again when all tasks of the message are gone, which is some time
+  after they were finished ([retention](../README.md#queue-topic-administration)). A
+  message that reached nobody leaves nothing, so its ID is free at once.
+
+### When a publish fails
+
+An error answer to a publish has the field `messageId`, with the ID that the server
+chose when the request had none. Send the message again with it, as
+[Errors](errors.md#which-requests-to-send-again) says. An error answer without
+`messageId` has stored nothing.
+
+A message is stored for all of its subscriptions or for none. That includes the
+[quota](limits.md#quotas) `limits.maxQueuedPerQueue`: when the queue of one
+subscription is full, the publish is refused with `429 queue_full` for all of them,
+and the message says which queue it is. A subscription whose workers are gone fills
+up and then stops the topic, so watch its counters, and delete the subscription or
+purge its queue when nobody needs it any more. A repeat needs room only for the
+tasks that are missing.
+
+Two metrics count the messages: `codeq_topic_published_total`, and
+`codeq_topic_fanout_tasks_total` for the tasks that they became. Both have the label
+`topic`. A repeat that stores nothing is not counted.
+
 ## The queue of a subscription
 
 Its command is `<topic>:<name>`, here `orders:billing`. Workers claim it like any

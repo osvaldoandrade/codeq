@@ -1544,6 +1544,78 @@ paths:
 
   # ---------------------------------------------------------------- messages
 
+  /v1/codeq/topics/{topicName}/publish:
+    parameters:
+      - $ref: '#/components/parameters/TopicName'
+    post:
+      operationId: publishMessage
+      tags: [messages]
+      summary: Publish a message to a topic
+      description: |
+        Gives the message to every subscription of the topic whose filter accepts it.
+        Each of them gets a task of its own in its queue, `<topic>:<name>`, and the
+        answer names these tasks. Without such a subscription the answer names none,
+        and the server keeps nothing of the message. It needs the token of a producer
+        and no scope.
+
+        Give the message a `messageId` if you may have to send it again. A repeat gets
+        the first answer again, and no task is created twice. A subscription that was
+        created in the meantime gets nothing from it.
+
+        An error answer can have a `messageId` too, which the server chose if the
+        request had none. Where the description of the answer says that some of the
+        tasks can be stored, send the message again under this ID, and the server
+        stores the others. An error answer without a `messageId` has stored nothing.
+
+        A create is no publish: with the name of the topic as its `command` it puts one
+        task in the queue of that name, whatever subscriptions the topic has.
+      security:
+        - producer: []
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+        - $ref: '#/components/parameters/Tracestate'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PublishMessage'}
+            examples:
+              named:
+                summary: A message under an ID you choose, safe to send again
+                value:
+                  messageId: order-4711
+                  payload: {total: 12}
+              filtered:
+                summary: A message with metadata for the filters to look at
+                value:
+                  messageId: order-4712
+                  payload: {total: 30}
+                  metadata: {region: eu}
+              keyed:
+                summary: One of the messages of a customer, whom an ordered subscription serves in order
+                value:
+                  messageId: order-4713
+                  payload: {total: 7}
+                  concurrencyKey: customer-42
+      responses:
+        '202':
+          description: The tasks that the message has become. All of them are stored.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PublishedMessage'}
+        '400': {$ref: '#/components/responses/InvalidMessage'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/PublishForbidden'}
+        '404': {$ref: '#/components/responses/TopicNotFound'}
+        '409': {$ref: '#/components/responses/MessageConflict'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '429': {$ref: '#/components/responses/PublishLimited'}
+        '500': {$ref: '#/components/responses/PublishFailed'}
+        '502': {$ref: '#/components/responses/PublishInterrupted'}
+        '503': {$ref: '#/components/responses/PublishUnavailable'}
+        '504': {$ref: '#/components/responses/PublishOutcomeUnknown'}
+
   /v1/codeq/admin/topics/{topicName}/subscriptions:
     parameters:
       - $ref: '#/components/parameters/TopicName'
@@ -2533,9 +2605,6 @@ paths:
               schema: {$ref: '#/components/schemas/Version'}
 
 webhooks:
-  # What the server sends to a subscription is not here, because subscriptions are
-  # deprecated.
-
   taskEnded:
     post:
       operationId: taskEnded
@@ -2842,6 +2911,21 @@ components:
               - $ref: '#/components/schemas/Error'
               - properties: {error: {enum: [invalid_request]}}
           example: {error: invalid_request, message: '''expiresAt'' is required for this topic'}
+    InvalidMessage:
+      description: |
+        `invalid_request`: the request is wrong. The message says what: a body that is
+        not JSON, a field that is missing, malformed or only there for a create, a
+        `priority` that the topic does not have, a `webhook` that the operator does not
+        allow, or a value over a
+        [limit](https://github.com/osvaldoandrade/codeq/blob/main/docs/limits.md).
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/PublishError'
+              - properties: {error: {enum: [invalid_request]}}
+          example: {error: invalid_request, message: '''payload'' is required'}
     Unauthorized:
       description: |
         `unauthorized`: the request has no token, or one that is not valid.
@@ -2915,6 +2999,27 @@ components:
                       - route_not_allowed
                       - event_type_not_allowed
                       - webhook_not_allowed
+    PublishForbidden:
+      description: |
+        The token is valid and does not allow the request.
+
+        - `forbidden`: it is not a token for creating tasks. The message says why.
+        - `binding_scope_denied`: the binding inside a binding-scoped token is not
+          valid.
+        - `route_not_allowed`: the policy of a binding-scoped token does not cover
+          this route.
+        - `event_type_not_allowed`: the name of the topic starts with `cf-`. Like a
+          command with such a name it is reserved, and `eventTypes` of the token has
+          to name it.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties:
+                  error:
+                    enum: [forbidden, binding_scope_denied, route_not_allowed, event_type_not_allowed]
     BatchCreateForbidden:
       description: |
         The token is valid and does not allow the request. Nothing was created.
@@ -3045,6 +3150,15 @@ components:
             allOf:
               - $ref: '#/components/schemas/Error'
               - properties: {error: {enum: [not_found]}}
+    TopicNotFound:
+      description: '`not_found`: the tenant of the token has no topic with this name.'
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/PublishError'
+              - properties: {error: {enum: [not_found]}}
     CreateConflict:
       description: |
         - `task_id_conflict`: the `taskId` belongs to a task of another tenant. In
@@ -3059,6 +3173,18 @@ components:
             allOf:
               - $ref: '#/components/schemas/Error'
               - properties: {error: {enum: [task_id_conflict, idempotency_conflict]}}
+    MessageConflict:
+      description: |
+        `task_id_conflict`: the `messageId` belongs to a message with another payload or
+        other metadata, or the ID of one of the tasks to another task. Nothing was
+        stored.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/PublishError'
+              - properties: {error: {enum: [task_id_conflict]}}
     TaskNotInProgress:
       description: |
         `task_not_in_progress`: no worker holds the task. It waits to be claimed,
@@ -3232,8 +3358,8 @@ components:
     PayloadTooLarge:
       description: |
         `payload_too_large`: the body is over the limit of 1 MiB. The operator can
-        change it for tasks and results (`limits.maxBodyBytes`). A progress value
-        has a limit of 64 KiB.
+        change it for tasks, messages and results (`limits.maxBodyBytes`). A progress
+        value has a limit of 64 KiB.
       headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
       content:
         application/json:
@@ -3289,6 +3415,27 @@ components:
               - $ref: '#/components/schemas/Error'
               - $ref: '#/components/schemas/RateLimit'
               - properties: {error: {enum: [rate_limited, queue_full, storage_capacity, absolute_expiry_capacity]}}
+    PublishLimited:
+      description: |
+        No subscription got the message.
+
+        - `rate_limited`: the tenant sends more requests than it may. This answer
+          also has `scope`, `operation` and `retryAfterSeconds`.
+        - `queue_full`: as many tasks wait in the queue of a subscription as the
+          operator allows. The message says which one. Each task that a worker claims
+          there makes room for another one.
+        - `storage_capacity`: the data volume of the server is nearly full. Only
+          new tasks are refused, so the queues drain.
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+        Retry-After: {$ref: '#/components/headers/Retry-After'}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/PublishError'
+              - $ref: '#/components/schemas/RateLimit'
+              - properties: {error: {enum: [rate_limited, queue_full, storage_capacity]}}
     RunLimited:
       description: |
         A run creates a task, so it can be refused like any other create.
@@ -3345,6 +3492,17 @@ components:
             allOf:
               - $ref: '#/components/schemas/Error'
               - properties: {error: {enum: [internal]}}
+    PublishFailed:
+      description: |
+        `internal`: the server failed. Its log has the reason, under the ID in
+        `X-Request-Id`. An answer with a `messageId` can have stored some of the tasks.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/PublishError'
+              - properties: {error: {enum: [internal]}}
     LeaderForwardInterrupted:
       description: |
         `leader_forward_interrupted`: a follower sent the request to the leader,
@@ -3356,6 +3514,18 @@ components:
           schema:
             allOf:
               - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [leader_forward_interrupted]}}
+    PublishInterrupted:
+      description: |
+        `leader_forward_interrupted`: a follower sent the message to the leader, and
+        the connection broke before the answer. None, some or all of the tasks can be
+        stored.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/PublishError'
               - properties: {error: {enum: [leader_forward_interrupted]}}
     AuthUnavailable:
       description: |
@@ -3495,6 +3665,25 @@ components:
             allOf:
               - $ref: '#/components/schemas/Error'
               - properties: {error: {enum: [leader_unavailable, auth_unavailable, feature_unavailable]}}
+    PublishUnavailable:
+      description: |
+        - `leader_unavailable`: the Raft cluster has no leader that can take the
+          request now. This request has stored nothing.
+        - `auth_unavailable`: the token could not be checked, because the keys of
+          its issuer are not available.
+        - `feature_unavailable`: the server does not offer the feature. The message
+          says which setting or which cluster version it needs. This answer has no
+          `Retry-After`.
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+        Retry-After: {$ref: '#/components/headers/Retry-After'}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/PublishError'
+              - properties:
+                  error: {enum: [leader_unavailable, auth_unavailable, feature_unavailable]}
     SubscriptionNotDeleted:
       description: |
         The subscription is still there. A request with `purge=true` can have deleted
@@ -3534,6 +3723,21 @@ components:
           schema:
             allOf:
               - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [leader_forward_timeout, outcome_unknown]}}
+    PublishOutcomeUnknown:
+      description: |
+        None, some or all of the tasks can be stored.
+
+        - `leader_forward_timeout`: a follower sent the message to the leader and got
+          no answer in time.
+        - `outcome_unknown`: the leader wrote the tasks to its log and lost its quorum
+          before it knew whether they are stored.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/PublishError'
               - properties: {error: {enum: [leader_forward_timeout, outcome_unknown]}}
     LeaderForwardTimeout:
       description: |
@@ -3685,7 +3889,7 @@ components:
           enum: [producer, worker, admin]
         operation:
           type: string
-          enum: [create_task, cancel_task, claim, cleanup]
+          enum: [create_task, publish, cancel_task, claim, cleanup]
         retryAfterSeconds:
           description: The value of `Retry-After`.
           type: integer
@@ -3994,7 +4198,7 @@ components:
           items: {$ref: '#/components/schemas/Attempt'}
         deadLetter: {$ref: '#/components/schemas/DeadLetter'}
         metadata:
-          description: The metadata of the create.
+          description: The metadata of the create, or of the message that the task is from.
           type: object
           additionalProperties: {type: string}
         webhook:
@@ -4973,6 +5177,150 @@ components:
 
     # -------------------------------------------------------------- messages
 
+    PublishMessage:
+      description: |
+        A message for the subscriptions of a topic. It says about each of its tasks what
+        a create says about one. `command`, `taskId`, `idempotencyKey`,
+        `deduplicationKey` and `expiresAt` are only for a create, and the server
+        refuses a message that has one of them.
+      type: object
+      required: [payload]
+      properties:
+        payload:
+          description: |
+            What the workers get as input: any JSON value except `null`. Numbers reach
+            them as they were sent, so a long ID such as `1234567890123456789` keeps
+            all its digits.
+          not: {type: 'null'}
+        messageId:
+          description: |
+            An ID of your own for the message, by the rule for commands and with 136
+            characters at most. The tenant uses it for one message only, in all of its
+            topics. The tasks get the IDs `<messageId>:<subscription>`. Without it the
+            server chooses one.
+          type: string
+          maxLength: 136
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._:@+-]*$'
+        priority:
+          description: |
+            One of the `priorityTiers` of the topic. Nothing means 0. The tasks of a
+            message with a higher priority are claimed first, except in the queue of an
+            `ordered` subscription, where all of them have the same.
+          type: integer
+          minimum: 0
+          maximum: 9
+        delaySeconds:
+          description: |
+            How long the tasks wait before they can be claimed, 30 days at most
+            (`limits.maxDelaySeconds`).
+          type: integer
+          minimum: 0
+        runAt:
+          description: |
+            When the tasks can be claimed, as an alternative to `delaySeconds` with the
+            same limit. If both are set, this one counts.
+          type: string
+          format: date-time
+        maxAttempts:
+          description: |
+            How many deliveries each of the tasks gets before it goes to the dead-letter
+            queue. Zero or nothing means the `maxAttempts` of its subscription.
+          type: integer
+          minimum: 0
+        maxDeferrals:
+          description: |
+            How often a worker may give a task back without a run. Zero or nothing means
+            the default of the server, which is 1000 unless it is configured otherwise.
+          type: integer
+          minimum: 0
+        concurrencyKey:
+          description: |
+            What the message has in common with other messages, such as the customer they
+            are about. Of the tasks with the same key in the queue of a subscription only
+            so many are
+            [in progress at once](https://github.com/osvaldoandrade/codeq/blob/main/docs/subscriptions.md#messages-that-share-a-key).
+            A server with several shards refuses a message with a key.
+          type: string
+          maxLength: 128
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._:@+-]*$'
+        concurrencyLimit:
+          description: |
+            A task of the message starts once fewer tasks with its `concurrencyKey` than
+            this are in progress in its queue. Zero or nothing means the
+            `maxInFlightPerKey` of the subscription, and 1 if there is none. It cannot be
+            used without a `concurrencyKey`.
+          type: integer
+          minimum: 0
+          maximum: 10000
+        webhook:
+          description: |
+            Where the server posts the result of each of the tasks once it is finished:
+            an absolute `http` or `https` URL that the operator allows.
+          type: string
+          format: uri
+        metadata:
+          description: |
+            Up to 16 texts that go with the message, such as a region or a kind. The
+            filters of the subscriptions look at them, and each of the tasks has them.
+          type: object
+          maxProperties: 16
+          propertyNames:
+            description: Keys that start with `codeq.` are reserved for the server.
+            maxLength: 64
+            pattern: '^[A-Za-z0-9._:@+-]+$'
+            not: {pattern: '^codeq\.'}
+          additionalProperties:
+            description: At most 256 bytes in UTF-8.
+            type: string
+            maxLength: 256
+        traceParent:
+          description: |
+            The W3C trace context of the tasks, in place of the header `traceparent`.
+            The server ignores a value that is not valid.
+          type: string
+        traceState:
+          description: The vendor part of the trace context. It counts only next to `traceParent`.
+          type: string
+    PublishedMessage:
+      type: object
+      required: [messageId, tasks]
+      properties:
+        messageId:
+          description: The ID of the message, which the server chose if the request had none.
+          type: string
+        tasks:
+          description: |
+            The tasks that the message has become, ordered by the names of the
+            subscriptions. A repeat names the ones of the first answer, also those that
+            are finished and gone.
+          type: array
+          items: {$ref: '#/components/schemas/MessageTask'}
+      examples:
+        - messageId: order-4711
+          tasks:
+            - {subscription: audit, id: 'order-4711:audit'}
+            - {subscription: billing, id: 'order-4711:billing'}
+    MessageTask:
+      type: object
+      required: [subscription, id]
+      properties:
+        subscription:
+          description: The subscription that the task is for.
+          type: string
+        id:
+          description: The ID of the task.
+          type: string
+    PublishError:
+      description: The body of an error answer to a publish.
+      allOf:
+        - $ref: '#/components/schemas/Error'
+        - type: object
+          properties:
+            messageId:
+              description: |
+                The ID of the message, which the server chose if the request had none. An
+                answer without it has stored nothing.
+              type: string
     TopicSubscription:
       description: |
         A subscription of a topic. Every message that is published to the topic, and
@@ -5382,7 +5730,7 @@ components:
               type: integer
               minimum: 0
             metadata:
-              description: The metadata of the create.
+              description: The metadata of the create, or of the message that the task is from.
               type: object
               additionalProperties: {type: string}
         result:

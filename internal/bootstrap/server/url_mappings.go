@@ -59,6 +59,9 @@ func SetupMappings(app *Application) {
 	{
 		producer.POST("/tasks", payload, fwd.Single(), limitCreate, taskshttp.NewCreateTaskController(app.Scheduler).Handle)
 		producer.POST("/tasks/batch", payload, fwd.Batch(), limitCreate, taskshttp.NewBatchCreateTaskController(app.Scheduler, declared).Handle)
+		// A publish is the create of a topic: the same producers may use it, and
+		// the same limits hold for it.
+		producer.POST("/topics/:topicName/publish", middleware.RequireAvailable(app.Messages.Available), payload, fwd.Publish(), middleware.RateLimit(app.RateLimits, ratelimit.Publish), taskshttp.NewPublishController(app.Messages).Handle)
 		// Whoever may create a task may cancel it, so the handler decides once
 		// it knows the command; codeq:tasks:cancel opens the other commands. The
 		// cancel of a token with that scope is in the audit trail, and a producer

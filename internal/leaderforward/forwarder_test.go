@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/osvaldoandrade/codeq/internal/core/leadership"
@@ -495,7 +496,7 @@ func TestClaimForwardedInTheMiddleOfItsWait(t *testing.T) {
 			t.Errorf("%s: the leader got %s, want %s", tc.name, got, tc.want)
 		}
 	}
-	if got := withWaitSeconds([]byte("not json"), 3); string(got) != "not json" {
+	if got := withField([]byte("not json"), "waitSeconds", "3"); string(got) != "not json" {
 		t.Errorf("an unreadable body was changed to %s", got)
 	}
 }
@@ -735,6 +736,90 @@ func TestAGroupThatIsBehindDoesNotRefuseTheOthers(t *testing.T) {
 	for _, gate := range []gin.HandlerFunc{f.Single(), f.Batch(), f.Claim()} {
 		if rec := do(engine(gate, nil), testRoute, `{}`, nil); rec.Code != 299 {
 			t.Fatalf("answered %d, want the local handler", rec.Code)
+		}
+	}
+}
+
+// messageOf returns the ID under which a publish reached the leader.
+func messageOf(t *testing.T, body string) string {
+	t.Helper()
+	var sent struct {
+		MessageID string `json:"messageId"`
+	}
+	if err := json.Unmarshal([]byte(body), &sent); err != nil {
+		t.Fatalf("the leader got %q: %v", body, err)
+	}
+	return sent.MessageID
+}
+
+// The leader gets every message with an ID, and everything else as it was sent.
+func TestForwardedPublishHasAMessageID(t *testing.T) {
+	leader := newLeader(t, accepted)
+	e := engine(newForwarder(t, leader.URL, []Leadership{follower(leader.URL)}, nil).Publish(), nil)
+	forwarded := func(body string) string {
+		t.Helper()
+		if rec := do(e, testRoute, body, nil); rec.Code != http.StatusAccepted {
+			t.Fatalf("%s: %d %s", body, rec.Code, rec.Body)
+		}
+		return (<-leader.seen).body
+	}
+	ids := map[string]bool{}
+	for _, body := range []string{`{"payload":{"n":1.50,"messageId":"inner"}}`, `{"payload":{"n":1.50,"messageId":"inner"},"messageId":""}`, `{"MESSAGEID":null,"payload":{"n":1.50,"messageId":"inner"}}`} {
+		got := forwarded(body)
+		id := messageOf(t, got)
+		if _, err := uuid.Parse(id); err != nil || ids[id] {
+			t.Errorf("%s got the ID %q", body, id)
+		}
+		ids[id] = true
+		if want := fmt.Sprintf(`{"messageId":%q,"payload":{"n":1.50,"messageId":"inner"}}`, id); got != want {
+			t.Errorf("the leader got %s, want %s", got, want)
+		}
+	}
+	// What the publisher named, and what the leader refuses, goes as it is.
+	for _, body := range []string{`{ "payload":1, "messageId":"order-1" }`, `{"MessageId":"order-1"}`, `{"messageId":7}`, `null`, `[]`, `{`, ``} {
+		if got := forwarded(body); got != body {
+			t.Errorf("the leader got %q, want %q", got, body)
+		}
+	}
+	// Only a publish names something.
+	single := engine(newForwarder(t, leader.URL, []Leadership{follower(leader.URL)}, nil).Single(), nil)
+	do(single, testRoute, `{"payload":1}`, nil)
+	if got := (<-leader.seen).body; got != `{"payload":1}` {
+		t.Errorf("a create reached the leader as %s", got)
+	}
+}
+
+// When the answer of the leader is lost, the message may be stored. The follower
+// tells the publisher the ID to repeat it with, the one the leader got.
+func TestLostAnswerOfAPublishNamesTheMessage(t *testing.T) {
+	leader := newLeader(t, func(w http.ResponseWriter, _ *http.Request) {
+		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+	})
+	e := engine(newForwarder(t, leader.URL, []Leadership{follower(leader.URL)}, nil).Publish(), nil)
+	for _, body := range []string{`{"payload":1}`, `{"payload":1,"messageId":"order-1"}`} {
+		rec := do(e, testRoute, body, nil)
+		var answer struct{ Error, MessageID string }
+		if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil {
+			t.Fatal(err)
+		}
+		sent := messageOf(t, (<-leader.seen).body)
+		if rec.Code != http.StatusBadGateway || answer.Error != domain.ErrLeaderForwardInterrupted.Code || answer.MessageID == "" || answer.MessageID != sent {
+			t.Errorf("%s: %d %s, and the leader got %q", body, rec.Code, rec.Body, sent)
+		}
+	}
+}
+
+// The node that stores the message chooses its ID, so the body is left alone.
+func TestPublishOnTheLeaderIsNotChanged(t *testing.T) {
+	local := func(c *gin.Context) {
+		body, _ := io.ReadAll(c.Request.Body)
+		c.String(299, "%s", body)
+	}
+	for name, f := range map[string]*Forwarder{"leader": newForwarder(t, "", []Leadership{leaderGroup}, nil), "no raft": nil} {
+		if rec := do(engine(f.Publish(), local), testRoute, `{"payload":1}`, nil); rec.Code != 299 || rec.Body.String() != `{"payload":1}` {
+			t.Errorf("%s: %d %s", name, rec.Code, rec.Body)
 		}
 	}
 }

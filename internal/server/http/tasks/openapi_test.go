@@ -18,6 +18,7 @@ func TestOpenAPIHasTheFieldsOfTheTypes(t *testing.T) {
 		"CreateTask":               createReq{},
 		"CreateTasks":              batchCreateReq{},
 		"CreatedTasks.results":     batchCreateResult{},
+		"PublishMessage":           messageReq{},
 		"CancelTask":               cancelReq{},
 		"Cleanup":                  cleanupReq{},
 		"SubmitResults":            batchSubmitReq{},

@@ -158,6 +158,14 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 			{name: "one malformed item", path: pathTasksBatch, token: admin, body: map[string]any{keyTasks: []any{map[string]any{keyCommand: "c"}, 1}}, code: domain.ErrInvalidRequest},
 			{name: "reserved command", path: pathTasksBatch, token: producer, body: map[string]any{keyTasks: []any{map[string]any{keyCommand: "cf-reserved"}}}, code: domain.ErrEventTypeNotAllowed},
 		},
+		"POST /v1/codeq/topics/:topicName/publish": {
+			{name: "unknown topic", path: publishPath("none"), token: admin, body: map[string]any{keyPayload: 1}, code: domain.ErrNotFound},
+			{name: "no payload", path: publishPath("none"), token: admin, body: map[string]any{}, code: domain.ErrInvalidRequest},
+			{name: "a key of a create", path: publishPath("none"), token: admin, body: map[string]any{keyPayload: 1, keyIdempotency: "k"}, code: domain.ErrInvalidRequest},
+			{name: "the ID of a task", path: publishPath("none"), token: admin, body: map[string]any{keyPayload: 1, fwdTaskID: "t"}, code: domain.ErrInvalidRequest},
+			{name: "body over the limit", path: publishPath("none"), token: admin, body: bearing(config.DefaultMaxBodyBytes + 1), code: domain.ErrPayloadTooLarge},
+			{name: "reserved topic", path: publishPath("cf-reserved"), token: producer, body: map[string]any{keyPayload: 1}, code: domain.ErrEventTypeNotAllowed},
+		},
 		"POST /v1/codeq/tasks/:id/cancel": {
 			{name: "unknown task", path: cancel("no-such-task"), token: admin, code: domain.ErrTaskNotFound},
 			{name: "task of another tenant", path: cancel(tasks.foreign), token: admin, code: domain.ErrTaskNotFound},

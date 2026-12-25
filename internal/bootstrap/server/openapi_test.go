@@ -19,6 +19,7 @@ import (
 	backupapp "github.com/osvaldoandrade/codeq/internal/application/backup"
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/callback"
+	"github.com/osvaldoandrade/codeq/internal/core/fanout"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/internal/readiness"
@@ -264,6 +265,8 @@ func TestOpenAPIHasTheFieldsOfTheTypes(t *testing.T) {
 		"TopicPage":           queuetopic.Page{},
 		"Topic.policy":        queuetopic.Policy{}, // a request may leave more out
 		"Retry":               queuetopic.Retry{},
+		"PublishedMessage":    fanout.Published{},
+		"MessageTask":         fanout.Copy{},
 		"SubscriptionFilter":  queuetopic.Filter{},
 		"TopicSubscription":   queuetopic.Subscription{},
 		"SubscriptionPage":    queuetopic.SubscriptionPage{},
@@ -397,7 +400,8 @@ func TestOpenAPIExamplesAreAccepted(t *testing.T) {
 		"heartbeatTask": claimed, "reportProgress": claimed, "submitResult": claimed, "submitResult cancelled": withdrawn,
 		"nackTask": claimed, "deferTask": claimed, "abandonTask": claimed,
 		"putTopicSubscription": topic, "getTopicSubscription": subscribed, "listTopicSubscriptions": subscribed,
-		"deleteTopicSubscription": subscribed, "getTaskResult": finished(statusCompleted), "requeueTask": finished("FAILED"),
+		"deleteTopicSubscription": subscribed, "publishMessage": subscribed,
+		"getTaskResult": finished(statusCompleted), "requeueTask": finished("FAILED"),
 		"getTopic":          topic,
 		"getSchedule":       stored(schedulePath("nightly-sync"), scheduleBody("examples")),
 		"runSchedule":       stored(schedulePath("nightly-sync"), scheduleBody("examples")),

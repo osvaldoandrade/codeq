@@ -21,9 +21,11 @@ type Operation struct {
 
 // The operations of the API. A cancel counts as a request of the producer, like
 // the create: when the task still waits, the server looks for it in its queue,
-// which can cost more than the create did.
+// which can cost more than the create did. A publish counts once, however many
+// subscriptions get the message.
 var (
 	CreateTask = Operation{Scope: "producer", Name: "create_task"}
+	Publish    = Operation{Scope: "producer", Name: "publish"}
 	CancelTask = Operation{Scope: "producer", Name: "cancel_task"}
 	Claim      = Operation{Scope: "worker", Name: "claim"}
 	Cleanup    = Operation{Scope: "admin", Name: "cleanup"}

@@ -171,6 +171,9 @@ const (
 	cleanupRoute            = "POST /v1/codeq/admin/tasks/cleanup"
 	cancelTaskRoute         = "POST /v1/codeq/tasks/:id/cancel"
 	redeliverRoute          = "POST /v1/codeq/admin/callbacks/:id/redeliver"
+
+	// No administrative one: a publish leaves no record, whoever sends it.
+	publishRoute = "POST /v1/codeq/topics/:topicName/publish"
 )
 
 // clusterWrites are the ones about the cluster. An administrator of a tenant
@@ -207,6 +210,7 @@ func (w *auditWorld) steps(cutoff string) []auditStep {
 		return audit.Record{Action: action, Target: target, Outcome: audit.Refused, Code: code, Detail: detail}
 	}
 	ledger := topic + "billing/subscriptions/ledger"
+	message := map[string]any{keyPayload: map[string]any{"secret": auditSecret}, keyMetadata: map[string]string{"note": auditSecret}, keyWebhook: w.webhook}
 	return []auditStep{
 		// The server's own sweep takes the same task half a minute after the
 		// start, so this comes first.
@@ -227,7 +231,9 @@ func (w *auditWorld) steps(cutoff string) []auditStep {
 		{putSubscriptionRoute, topic + "shipping/subscriptions/ledger", topicBody(20), http.StatusNotFound, refusal(audit.SubscriptionUpsert, "shipping:ledger", "not_found", nil)},
 		{putSubscriptionRoute, ledger, json.RawMessage(`[1]`), http.StatusBadRequest, audit.Record{}},
 		{deleteTopicRoute, topic + "billing" + removal, nil, http.StatusConflict, refusal(audit.TopicDelete, "billing", "topic_in_use", nil)},
-		{deleteSubscriptionRoute, ledger + removal + "&purge=true", nil, http.StatusNoContent, audit.Record{Action: audit.SubscriptionDelete, Target: "billing:ledger", VersionBefore: 2, Detail: map[string]any{"purged": 0}}},
+		{publishRoute, publishPath("billing"), message, http.StatusAccepted, audit.Record{}},
+		{deleteSubscriptionRoute, ledger + removal, nil, http.StatusConflict, refusal(audit.SubscriptionDelete, "billing:ledger", "subscription_in_use", map[string]any{"purged": 0})},
+		{deleteSubscriptionRoute, ledger + removal + "&purge=true", nil, http.StatusNoContent, audit.Record{Action: audit.SubscriptionDelete, Target: "billing:ledger", VersionBefore: 2, Detail: map[string]any{"purged": 1}}},
 		{deleteSubscriptionRoute, ledger + removal + "&purge=true", nil, http.StatusNoContent, audit.Record{}},
 		{deleteSubscriptionRoute, ledger, nil, http.StatusBadRequest, audit.Record{}},
 

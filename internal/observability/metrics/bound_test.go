@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"math"
 	"slices"
 	"strconv"
 	"sync"
@@ -115,6 +116,26 @@ func TestABoundHoldsUnderConcurrentUse(t *testing.T) {
 	}
 	if len(kept) != limit+1 {
 		t.Fatalf("%d labels for a bound of %d: %v", len(kept), limit, kept)
+	}
+}
+
+// Commands and topics are bounded by one setting, and neither takes the places of
+// the other. The bound of the process ends with this test.
+func TestTheSettingBoundsCommandsAndTopics(t *testing.T) {
+	t.Cleanup(func() { SetMaxSeries(math.MaxInt) })
+	SetMaxSeries(1)
+	for name, value := range map[string]func(string) string{
+		commandLabel: func(cmd string) string { return Command(domain.Command(cmd)) },
+		topicLabel:   Topic,
+	} {
+		value("first") // it takes the place, unless another test has it
+		before := folded(t, name)
+		if got := value("too-many"); got != Other || folded(t, name) != before+1 {
+			t.Errorf("a %s beyond the bound counts under %q", name, got)
+		}
+	}
+	if len(topics.all()) != 1 {
+		t.Errorf("the topics have the labels %q", topics.all())
 	}
 }
 

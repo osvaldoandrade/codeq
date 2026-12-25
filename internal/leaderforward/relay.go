@@ -267,6 +267,7 @@ const relayedKey = "codeq.leaderforward.relayed"
 func Relayed(c *gin.Context) bool { return c.GetBool(relayedKey) }
 
 func (f *Forwarder) newRequest(ctx context.Context, c *gin.Context, st *requestState, target string) (*http.Request, error) {
+	st.nameMessage()
 	var body io.Reader = http.NoBody
 	if len(st.body) > 0 {
 		body = bytes.NewReader(st.body)
@@ -329,10 +330,15 @@ func (f *Forwarder) refuse(c *gin.Context, result, target string, cause error) {
 	f.answer(c, result, target, domain.ErrLeaderUnavailable, 0, cause)
 }
 
-// answer records a request this node answers itself and writes the answer.
+// answer records a request this node answers itself and writes the answer, which
+// names the message if the request publishes one.
 func (f *Forwarder) answer(c *gin.Context, result, target string, refusal *domain.Error, elapsed time.Duration, cause error) {
 	f.record(c, result, target, apierror.Status(refusal.Code), elapsed, cause)
-	apierror.Write(c, refusal)
+	var message gin.H
+	if st := stateFrom(c); st != nil {
+		message = MessageField(st.messageID)
+	}
+	apierror.Write(c, refusal, message)
 }
 
 // record increments the metric and writes at most one log line. The line

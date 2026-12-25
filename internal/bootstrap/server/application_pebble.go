@@ -674,6 +674,8 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 		rt.resultRepo, providers.NewLocalUploader(rt.cfg.LocalArtifactsDir), callback, rt.logger, time.Now, rt.loc,
 	)
 	app := rt.newApplication(rt.httpEngine(), scheduler, results)
+	app.Messages = topicsapp.NewPublisher(pebblestore.NewPublisher(rt.topicStore, rt.taskShards...), rt.webhookPolicy,
+		declaredLimits(rt.cfg), rt.subscriptionsAvailable, time.Now)
 	app.Schedules = rt.startSchedules(callback)
 	app.Callbacks = rt.startCallbacks()
 	app.Queues = rt.newQueueService()

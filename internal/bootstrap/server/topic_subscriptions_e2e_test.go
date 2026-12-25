@@ -274,6 +274,7 @@ func TestSubscriptionsWaitForTheirClusterVersion(t *testing.T) {
 		{http.MethodGet, path}: nil,
 		{http.MethodGet, topicPath(fanTopic) + "/subscriptions"}: nil,
 		{http.MethodDelete, path + confirmDelete}:                nil,
+		{http.MethodPost, publishPath(fanTopic)}:                 {keyPayload: 1},
 	} {
 		s.want(t, http.StatusServiceUnavailable, "feature_unavailable", request[0], request[1], body)
 	}
