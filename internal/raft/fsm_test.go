@@ -20,7 +20,15 @@ func openFSMTestDB(t *testing.T) (*pebbledb.DB, *fsm) {
 		t.Fatalf("pebble open: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	return db, newFSM(walsync.NewWriter(db, false))
+	return db, newLoneFSM(db)
+}
+
+// newLoneFSM is a state machine over db, with the stores Raft runs on.
+func newLoneFSM(db *pebbledb.DB) *fsm {
+	w := walsync.NewWriter(db, false)
+	f := newFSM(w)
+	f.log, f.snapshots = newLogStore(w), &memSnapshots{}
+	return f
 }
 
 // buildBatchRepr returns the wire bytes for a batch the leader would

@@ -535,6 +535,7 @@ func (d *DB) Close() error {
 	if closer, ok := d.trans.(interface{ Close() error }); ok {
 		_ = closer.Close()
 	}
+	d.fsm.close()
 	if d.store != nil {
 		return d.store.Close()
 	}

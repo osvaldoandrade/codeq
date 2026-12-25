@@ -301,6 +301,16 @@ func (n *diskNode) commit(t *testing.T, index uint64) {
 			t.Fatalf("apply %d: %v", i, res)
 		}
 	}
+	n.requireHolds(t, n.handed)
+}
+
+// requireHolds checks how far the state machine says that it is, now that Raft
+// has handed over every entry up to the last one it got.
+func (n *diskNode) requireHolds(t *testing.T, want uint64) {
+	t.Helper()
+	if got := n.fsm.holdsUpTo(n.handed); got != want {
+		t.Fatalf("the state machine holds the entries up to %d of %d, want %d", got, n.handed, want)
+	}
 }
 
 // begin does what Raft does before it runs: it restores the newest snapshot,
@@ -326,6 +336,7 @@ func (n *diskNode) install(t *testing.T) {
 		t.Fatalf("restore: %v", err)
 	}
 	n.handed = meta.Index
+	n.requireHolds(t, meta.Index)
 }
 
 // snapshot takes a snapshot of the state at the last entry handed over.
@@ -444,6 +455,61 @@ func TestStartResumesAfterTheLastAppliedEntry(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Raft counts an entry as applied once it is in the queue of the state machine.
+// What the store holds ends before the first write that is still in there: 5 and
+// 11 carry no writes, and count as soon as everything before them is held.
+func TestTheStateMachineTellsWhatItHolds(t *testing.T) {
+	h := history{}.extend(1, 13)
+	n := newDiskNode(t, false)
+	defer n.close(t)
+	n.append(t, h...)
+	for _, at := range []struct{ applied, queued, holds uint64 }{
+		{0, 0, 0}, {0, 13, 0}, {3, 13, 3}, {4, 4, 4}, {4, 5, 5}, {4, 13, 5}, {10, 11, 11}, {12, 13, 12}, {13, 13, 13},
+	} {
+		n.commit(t, at.applied)
+		if got := n.fsm.holdsUpTo(at.queued); got != at.holds {
+			t.Errorf("with %d entries applied of the %d in the queue it holds %d, want %d", at.applied, at.queued, got, at.holds)
+		}
+	}
+	// The store closes after Raft, and somebody may still ask.
+	n.fsm.close()
+	if got := n.fsm.holdsUpTo(20); got != 13 {
+		t.Errorf("after Raft has closed it holds %d, want 13", got)
+	}
+}
+
+// A node that was away for long gets a snapshot. Its log keeps the old entries
+// and has a gap after them, and while the snapshot replaces the state the store
+// holds nothing.
+func TestTheStateMachineTellsWhatItHoldsAfterASnapshot(t *testing.T) {
+	h := history{}.extend(1, 30)
+	n := newDiskNode(t, false)
+	defer n.close(t)
+	n.append(t, h[:4]...)
+	n.commit(t, 4)
+	if err := n.keepSnapshot(20, 1, h[:20].snapshotAt(t)); err != nil {
+		t.Fatal(err)
+	}
+	empty := false
+	n.fsm.applied = func(writes []byte) {
+		if writes == nil && !empty { // the state has just been emptied
+			empty = true
+			n.requireHolds(t, 0)
+		}
+	}
+	n.install(t)
+	if !empty {
+		t.Fatal("the snapshot was put over the old state")
+	}
+	if err := n.logs.StoreLogs(h[20:]); err != nil {
+		t.Fatal(err)
+	}
+	if got := n.fsm.holdsUpTo(30); got != 20 {
+		t.Fatalf("after the snapshot it holds %d, want 20", got)
+	}
+	n.commit(t, 30)
 }
 
 // The record follows every write of a run and carries the mark of the open
