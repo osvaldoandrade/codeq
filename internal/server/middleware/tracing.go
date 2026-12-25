@@ -12,6 +12,19 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// TraceContextMiddleware takes the place of TracingMiddleware on a server that
+// records no spans. It only reads the W3C trace context of the request, so that
+// a task still keeps the trace of its producer and a callback still carries it.
+func TraceContextMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.GetHeader("traceparent") != "" {
+			ctx := propagation.TraceContext{}.Extract(c.Request.Context(), propagation.HeaderCarrier(c.Request.Header))
+			c.Request = c.Request.WithContext(ctx)
+		}
+		c.Next()
+	}
+}
+
 // TracingMiddleware extracts W3C trace context from incoming requests and starts a span
 // for the HTTP handler chain. This avoids depending on otelgin, while still enabling
 // distributed tracing correlation.

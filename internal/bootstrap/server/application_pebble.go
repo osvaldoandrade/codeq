@@ -693,6 +693,8 @@ func (rt *pebbleRuntime) httpEngine() *gin.Engine {
 	engine.Use(gin.CustomRecovery(answerPanic), middleware.RequestIDMiddleware())
 	if rt.cfg.TracingEnabled {
 		engine.Use(middleware.TracingMiddleware(rt.cfg.TracingServiceName))
+	} else {
+		engine.Use(middleware.TraceContextMiddleware())
 	}
 	engine.Use(middleware.LoggerMiddleware(rt.logger))
 	return engine
