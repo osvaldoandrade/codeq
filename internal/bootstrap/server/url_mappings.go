@@ -4,9 +4,11 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
+	audithttp "github.com/osvaldoandrade/codeq/internal/server/http/audit"
 	raftstatushttp "github.com/osvaldoandrade/codeq/internal/server/http/raftstatus"
 	scheduleshttp "github.com/osvaldoandrade/codeq/internal/server/http/schedules"
 	taskshttp "github.com/osvaldoandrade/codeq/internal/server/http/tasks"
@@ -67,8 +69,14 @@ func SetupMappings(app *Application) {
 		// The administrative routes, one group per scope that opens them, so
 		// a route cannot be added without choosing its scope. An administrator
 		// holds every scope but codeq:operator. docs/security/scopes.md is the
-		// same table for clients.
-		admin := func(scope gin.HandlerFunc) *gin.RouterGroup { return producer.Group("/admin", scope) }
+		// same table for clients. Every group is behind the audit trail, which
+		// records the writes under the action that adminActions gives them.
+		trail := app.Audit
+		if trail == nil {
+			trail = auditapp.NewUnavailable("audit trail not configured")
+		}
+		audited := audithttp.Record(trail, adminActions)
+		admin := func(scope gin.HandlerFunc) *gin.RouterGroup { return producer.Group("/admin", scope, audited) }
 
 		topics := admin(middleware.RequireScope(auth.ScopeTopicsManage))
 		topicService := app.Topics

@@ -28,6 +28,9 @@ const (
 	// statusClientGone marks, in logs and metrics, a request whose client
 	// left before the answer. No client ever reads it.
 	statusClientGone = 499
+
+	// answeredKey holds, on a request that Write answered, the code.
+	answeredKey = "codeq.apierror.code"
 )
 
 // statuses is the HTTP status of every code.
@@ -112,10 +115,12 @@ func Status(code string) int {
 // for the log.
 func Write(c *gin.Context, err error, extra ...gin.H) {
 	if errors.Is(err, context.Canceled) && c.Request.Context().Err() != nil {
+		c.Set(answeredKey, "")
 		c.AbortWithStatus(statusClientGone)
 		return
 	}
 	e := Item(c, err)
+	c.Set(answeredKey, e.Code)
 	body := gin.H{keyError: e.Code, keyMessage: e.Message}
 	var refused interface{ InvalidField() string }
 	if errors.As(err, &refused) {
@@ -130,6 +135,15 @@ func Write(c *gin.Context, err error, extra ...gin.H) {
 		c.Header(headerRetryAfter, delay)
 	}
 	c.AbortWithStatusJSON(Status(e.Code), body)
+}
+
+// Answered returns the code that Write answered the request with, and false
+// when Write did not answer it. The code is empty when the client had left, so
+// that nobody read an answer.
+func Answered(c *gin.Context) (string, bool) {
+	v, failed := c.Get(answeredKey)
+	code, _ := v.(string)
+	return code, failed
 }
 
 // Item returns the code and the message for one failed item of a batch whose

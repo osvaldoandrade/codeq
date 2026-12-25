@@ -196,6 +196,36 @@ func TestWriteForAClientThatLeft(t *testing.T) {
 	}
 }
 
+// TestAnsweredGivesTheCode: what runs around a handler learns how the request
+// failed without reading the answer back.
+func TestAnsweredGivesTheCode(t *testing.T) {
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, tc := range []struct {
+		name   string
+		ctx    context.Context
+		handle gin.HandlerFunc
+		code   string
+		failed bool
+	}{
+		{"a success", t.Context(), func(c *gin.Context) { c.Status(http.StatusNoContent) }, "", false},
+		{"a refusal", t.Context(), func(c *gin.Context) { Write(c, fmt.Errorf("delete: %w", domain.ErrTaskInProgress)) }, "task_in_progress", true},
+		{"a failure of the server", t.Context(), func(c *gin.Context) { Write(c, errors.New("disk on fire")) }, "internal", true},
+		{"an item of a batch that went on", t.Context(), func(c *gin.Context) { _ = Item(c, domain.ErrTaskNotFound) }, "", false},
+		{"a client that left", gone, func(c *gin.Context) { Write(c, context.Canceled) }, "", true},
+	} {
+		var code string
+		var failed bool
+		serveContext(tc.ctx, t, func(c *gin.Context) {
+			tc.handle(c)
+			code, failed = Answered(c)
+		})
+		if code != tc.code || failed != tc.failed {
+			t.Errorf("%s: Answered = %q, %v; want %q, %v", tc.name, code, failed, tc.code, tc.failed)
+		}
+	}
+}
+
 func TestWriteStopsTheRequest(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
