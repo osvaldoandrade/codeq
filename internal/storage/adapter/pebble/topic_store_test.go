@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	pebbledb "github.com/cockroachdb/pebble"
+
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 )
 
@@ -238,6 +240,12 @@ func (db *memoryDB) Set(key, value []byte) error {
 	}
 	db.data[string(key)] = append([]byte(nil), value...)
 	return nil
+}
+
+// Iter is here for the interface: a map has no order. The tests of the quota
+// use a real store.
+func (db *memoryDB) Iter(_, _ []byte) (*pebbledb.Iterator, error) {
+	return nil, errors.New("memoryDB cannot iterate")
 }
 
 func (db *memoryDB) Delete(key []byte) error {

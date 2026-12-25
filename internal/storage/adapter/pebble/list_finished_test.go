@@ -435,10 +435,8 @@ func TestWalksStepOverFinishedTasks(t *testing.T) {
 	if db.Leases.Len() != len(commands) {
 		t.Errorf("%d leases were found again, want %d", db.Leases.Len(), len(commands))
 	}
-	delayed := 0
-	repo.delayedCount.Range(func(_, _ any) bool { delayed++; return true })
-	if delayed != len(commands) {
-		t.Errorf("%d queues have delayed tasks, want %d", delayed, len(commands))
+	if counted := db.waiting.tasks.Queues(); len(counted) != len(commands) {
+		t.Errorf("tasks wait in %d queues, want %d: %+v", len(counted), len(commands), counted)
 	}
 	if queues, err := repo.AdminQueues(ctx, listTenant); err != nil || !maps.Equal(queues, want) {
 		t.Errorf("the queues of the tenant are %v, %v; want %v", queues, err, want)
@@ -450,8 +448,8 @@ func TestWalksStepOverFinishedTasks(t *testing.T) {
 		t.Errorf("the old commands are %q, %v; want %q", old, err, commands[1:])
 	}
 	for _, cmd := range commands {
-		if n := repo.delayedCounter(cmd, listTenant).Load(); n != 1 {
-			t.Errorf("%s: %d delayed tasks were counted, want 1", cmd, n)
+		if n, want := db.waiting.of(cmd, listTenant), (WaitingCount{Ready: 1, Delayed: 1}); n != want {
+			t.Errorf("%s: %+v were counted, want %+v", cmd, n, want)
 		}
 		claimed, ok, err := repo.Claim(ctx, "w", []domain.Command{cmd}, 60, 50, 3, listTenant)
 		if err != nil || !ok || claimed.ID != ready[cmd] {

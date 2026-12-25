@@ -210,20 +210,20 @@ func TestScheduleStoreConcurrentAdvanceAppliesOnce(t *testing.T) {
 
 // watchedDB counts the writes of a store.
 type watchedDB struct {
-	scheduleDatabase
+	database
 	writes int
 }
 
 func (w *watchedDB) Set(key, value []byte) error {
 	w.writes++
-	return w.scheduleDatabase.Set(key, value)
+	return w.database.Set(key, value)
 }
 
 func openWatched(t *testing.T) (*ScheduleStore, *watchedDB) {
 	t.Helper()
 	db := openScheduleDB(t, t.TempDir())
 	t.Cleanup(func() { _ = db.Close() })
-	watched := &watchedDB{scheduleDatabase: db}
+	watched := &watchedDB{database: db}
 	return &ScheduleStore{db: watched}, watched
 }
 

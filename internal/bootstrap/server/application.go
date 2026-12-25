@@ -45,7 +45,7 @@ type Application struct {
 	TZ                *time.Location
 	ProducerValidator auth.Validator
 	WorkerValidator   auth.Validator
-	RateLimiter       ratelimit.Limiter
+	RateLimits        *ratelimit.API
 	// RaftGroups, when non-nil, is the per-shard raft state in raft
 	// mode. Index = shardIdx. Empty when raft is disabled.
 	RaftGroups []RaftGroupStatus

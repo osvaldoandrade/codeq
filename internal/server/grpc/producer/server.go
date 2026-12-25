@@ -26,6 +26,7 @@ import (
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
+	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -48,6 +49,8 @@ type Server struct {
 	// Limits bounds the payload and the items of one message. The zero value
 	// bounds neither.
 	Limits limits.Limits
+	// RateLimits bounds how many tasks a tenant creates in a time. nil does not.
+	RateLimits *ratelimit.API
 }
 
 // New builds a Server. Validator is required — without it the server
@@ -245,6 +248,9 @@ func (s *Server) processCreate(ctx context.Context, sess *streamSession, req *pr
 	if req == nil {
 		return refusedCreate(0, errNilRequest)
 	}
+	if refusal := s.RateLimits.Take(ctx, ratelimit.CreateTask, sess.tenantID); refusal != nil {
+		return refusedCreate(req.Seq, refusal.Err())
+	}
 	cmd := domain.Command(strings.TrimSpace(req.Command))
 	if !sess.grant.MayCreate(cmd) {
 		return s.reservedRefusal(sess, req.Seq, cmd)
@@ -346,7 +352,9 @@ func (s *Server) handleCreateBatch(ctx context.Context, sess *streamSession, req
 // refused whole, like the same batch over HTTP. So is a batch holding a
 // reserved cf- command the session's grant does not name, before any create
 // (CFP-122 contracts §8): the refused item's ack has the code
-// event_type_not_allowed; every other item's ack has batch_refused.
+// event_type_not_allowed; every other item's ack has batch_refused. The rate of
+// the tenant counts each item by itself: those beyond it are refused, and the
+// others are created.
 func (s *Server) processBatch(ctx context.Context, sess *streamSession, tasks []*producerpb.CreateTask) []*producerpb.CreateAck {
 	acks := make([]*producerpb.CreateAck, len(tasks))
 	if err := s.batchOverLimit(tasks); err != nil {

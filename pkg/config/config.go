@@ -175,21 +175,6 @@ type RaftConfig struct {
 	TrailingLogs int `yaml:"trailingLogs"`
 }
 
-// RateLimitConfig holds one token bucket per kind of caller. A bucket with
-// zero RequestsPerMinute is disabled.
-type RateLimitConfig struct {
-	Producer RateLimitBucketConfig `yaml:"producer"`
-	Worker   RateLimitBucketConfig `yaml:"worker"`
-	Webhook  RateLimitBucketConfig `yaml:"webhook"`
-	Admin    RateLimitBucketConfig `yaml:"admin"`
-}
-
-// RateLimitBucketConfig is the refill rate and burst of one token bucket.
-type RateLimitBucketConfig struct {
-	RequestsPerMinute int `yaml:"requestsPerMinute"`
-	BurstSize         int `yaml:"burstSize"`
-}
-
 // LoadConfig reads the YAML file at filePath, overlays the environment on it
 // and fills in the defaults. A file that cannot be read is an error; see
 // LoadConfigOptional.
@@ -325,6 +310,7 @@ func applyEnvironment(c *Config, get func(string) string) []error {
 	applyStorageEnv(env, c)
 	applyWebhooksEnv(env, c)
 	applyLimitsEnv(env, c)
+	applyRateLimitEnv(env, c)
 	return env.errs
 }
 
@@ -500,32 +486,7 @@ func applyDefaults(c *Config) {
 	if c.ResultWebhookMaxBackoffSeconds <= 0 {
 		c.ResultWebhookMaxBackoffSeconds = 60
 	}
-
-	// Rate limiting is disabled by default unless explicitly configured.
-	if c.RateLimit.Producer.RequestsPerMinute < 0 {
-		c.RateLimit.Producer.RequestsPerMinute = 0
-	}
-	if c.RateLimit.Producer.BurstSize < 0 {
-		c.RateLimit.Producer.BurstSize = 0
-	}
-	if c.RateLimit.Worker.RequestsPerMinute < 0 {
-		c.RateLimit.Worker.RequestsPerMinute = 0
-	}
-	if c.RateLimit.Worker.BurstSize < 0 {
-		c.RateLimit.Worker.BurstSize = 0
-	}
-	if c.RateLimit.Webhook.RequestsPerMinute < 0 {
-		c.RateLimit.Webhook.RequestsPerMinute = 0
-	}
-	if c.RateLimit.Webhook.BurstSize < 0 {
-		c.RateLimit.Webhook.BurstSize = 0
-	}
-	if c.RateLimit.Admin.RequestsPerMinute < 0 {
-		c.RateLimit.Admin.RequestsPerMinute = 0
-	}
-	if c.RateLimit.Admin.BurstSize < 0 {
-		c.RateLimit.Admin.BurstSize = 0
-	}
+	applyRateLimitDefaults(c)
 }
 
 // Validate reports every setting the server cannot run with, joined in one

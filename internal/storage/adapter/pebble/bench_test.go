@@ -184,11 +184,13 @@ func BenchmarkClaimNoDelayed_IterForced(b *testing.B) {
 		}
 	}
 
-	counter := repo.delayedCounter(cmd, "")
+	// A delayed task that is not due forces the iter open.
+	if _, err := repo.Enqueue(ctx, cmd, `{"x":1}`, 5, "", 3, "", "", "", time.Now().Add(24*time.Hour), ""); err != nil {
+		b.Fatalf("seed delayed: %v", err)
+	}
 	b.ResetTimer()
 	b.ReportAllocs()
 	for i := range b.N {
-		counter.Store(1) // force iter open even though no real delayed work
 		t, _, err := repo.Claim(ctx, "w", []domain.Command{cmd}, 60, 50, 3, "")
 		if err != nil {
 			b.Fatalf("claim %d: %v", i, err)
@@ -196,9 +198,6 @@ func BenchmarkClaimNoDelayed_IterForced(b *testing.B) {
 		if t == nil {
 			b.Fatalf("claim %d returned no task", i)
 		}
-		// Reset to 0 so the decrement-by-len in the sweep (it would have
-		// subtracted len(batchEntries)=0 anyway) doesn't underflow.
-		counter.Store(0)
 	}
 }
 

@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	pebbledb "github.com/cockroachdb/pebble"
-
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
@@ -233,11 +231,11 @@ func (f *changeFixture) retention(id string) [][]byte {
 	return keys
 }
 
-// put writes keys past the hooks of the store, as an older release left them.
+// put writes the keys of entries that an older release left behind.
 func (f *changeFixture) put(t *testing.T, keys ...[]byte) {
 	t.Helper()
 	for _, key := range keys {
-		if err := f.db.Raw().Set(key, nil, pebbledb.NoSync); err != nil {
+		if err := f.db.Set(key, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -278,7 +276,6 @@ var taskStates = []struct {
 			t.Helper()
 			task := f.heldExpired(t, cmd)
 			f.put(t, f.overdue(task))
-			f.repo.NoteDelayed(cmd, countTenant)
 			return task
 		},
 		[]change{completeIt, failIt, nackIt, heartbeatIt, sweepIt, repairIt, moveIt, claimIt, requeueIt, deleteIt, purgeReady, purgeDelayed, cancelIt},
@@ -559,7 +556,6 @@ func TestDelayedMoveKeepsTheEntryOfALaterRequeue(t *testing.T) {
 	held := f.heldExpired(t, cmd)
 	entry := KeyDelayed(cmd, countTenant, unixSeconds(second), held.ID)
 	f.put(t, entry)
-	f.repo.NoteDelayed(cmd, countTenant)
 
 	task := changed{id: held.ID, cmd: cmd}
 	moveErr, requeueErr := interleave(f.db, func() error { return moveIt.run(f, task) }, func() error { return sweepIt.run(f, task) })

@@ -19,7 +19,7 @@ const (
 	// the schedule has OverlapSkip.
 	OutcomeSkippedOverlap Outcome = "skipped_overlap"
 	// OutcomeMissed: nobody fired the slot in time, and the catch-up policy
-	// gave it up.
+	// gave it up. Or its queue was full.
 	OutcomeMissed Outcome = "missed"
 	// OutcomeManual: somebody ran the schedule by hand, outside its slots.
 	OutcomeManual Outcome = "manual"

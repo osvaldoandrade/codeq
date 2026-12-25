@@ -86,8 +86,8 @@ func (p *purge) empty(ctx context.Context, span keyRange) error {
 // when there was none.
 func (p *purge) chunk(ctx context.Context, span keyRange, after []byte) ([]byte, error) {
 	if p.entries.state == domain.QueueStateDelayed {
-		// The delayed move counts the entries it removes, and so does this. Two
-		// that met the same entry would both count it.
+		// The delayed move works through the same entries. It stays away while
+		// its flag is taken, instead of waiting for tasks that are gone then.
 		unlock, err := p.lockDelayed(ctx, p.cmd, p.tenantID)
 		if err != nil {
 			return nil, err
@@ -179,12 +179,8 @@ func (p *purge) waitsHere(t *domain.Task) bool {
 func (p *purge) count(entries, tasks int) {
 	p.left -= entries
 	p.purged += tasks
-	switch p.entries.state {
-	case domain.QueueStateReady:
+	if p.entries.state == domain.QueueStateReady {
 		metrics.QueueDepth.WithLabelValues(string(p.cmd), "ready").Sub(float64(tasks))
-	case domain.QueueStateDelayed:
-		p.addDelayed(p.cmd, p.tenantID, -int64(entries))
-	default:
 	}
 }
 

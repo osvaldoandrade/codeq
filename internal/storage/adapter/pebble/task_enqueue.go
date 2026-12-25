@@ -150,7 +150,12 @@ func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domai
 	delayed := !visibleAt.IsZero() && visibleAt.After(now)
 	task.LastKnownLocation = coretask.EnqueueLocation(delayed)
 
-	pendingSeq, err := r.commitEnqueue(task, visibleAt, delayed, idempotencyKey, dedupeKey)
+	place, err := r.db.waiting.tasks.takePlace(ctx, cmd, tenantID)
+	if err != nil {
+		return nil, false, err
+	}
+	defer place.giveBack()
+	pendingSeq, err := r.commitEnqueue(task, visibleAt, delayed, idempotencyKey, dedupeKey, place)
 	if err != nil {
 		return nil, false, err
 	}
@@ -159,11 +164,11 @@ func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domai
 }
 
 // announceEnqueue runs after the enqueue batch commits. It publishes the ID
-// on the fast-path hint queue (or counts the delayed entry) and updates the
-// metrics. If the queue happens to be full (cap reached) the hint is
-// dropped — the pending key is durable in Pebble and the overflowed queue is
-// refilled from it by a claim once it drains. A drop here costs a bounded
-// scan, not correctness.
+// on the fast-path hint queue (or tells the claims that wait for the queue when
+// the delayed task is due) and updates the metrics. If the hint queue happens to
+// be full (cap reached) the hint is dropped — the pending key is durable in
+// Pebble and the overflowed queue is refilled from it by a claim once it drains.
+// A drop here costs a bounded scan, not correctness.
 func (r *TaskRepository) announceEnqueue(task *domain.Task, delayed bool, pendingSeq uint64) {
 	metrics.TaskCreatedTotal.WithLabelValues(string(task.Command)).Inc()
 	if delayed {
@@ -288,8 +293,9 @@ func setEnqueueMappings(b *pebbledb.Batch, id, idempotencyKey string, dedupeKey 
 
 // commitEnqueue writes a new task in one batch: its body, time entry, pending
 // or delayed bucket, and the deduplication and idempotency mappings when
-// present. It returns the pending sequence number (zero for a delayed task).
-func (r *TaskRepository) commitEnqueue(task *domain.Task, visibleAt time.Time, delayed bool, idempotencyKey string, dedupeKey []byte) (uint64, error) {
+// present. The task takes the place p in its queue. It returns the pending
+// sequence number (zero for a delayed task).
+func (r *TaskRepository) commitEnqueue(task *domain.Task, visibleAt time.Time, delayed bool, idempotencyKey string, dedupeKey []byte, p *place) (uint64, error) {
 	taskJSON, _ := sonic.Marshal(task)
 
 	b := r.db.Batch()
@@ -319,7 +325,8 @@ func (r *TaskRepository) commitEnqueue(task *domain.Task, visibleAt time.Time, d
 		return 0, err
 	}
 
-	if err := r.db.CommitBatch(b); err != nil {
+	// The task is new, and so is its entry.
+	if err := r.db.commitBatchKnown(context.Background(), b, true, p); err != nil {
 		return 0, fmt.Errorf("commit enqueue: %w", err)
 	}
 	return pendingSeq, nil

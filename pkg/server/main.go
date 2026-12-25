@@ -81,18 +81,24 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer, opts 
 //
 // When the configuration is invalid nothing is written, and the error joins
 // everything that is wrong with it, one line each. A deprecated setting is no
-// error, and Validate does not mention it; config.Config.Deprecations does.
+// error, and neither is a rate limit without one of its numbers. Validate does
+// not mention them; config.Config.Deprecations and
+// config.RateLimitConfig.Incomplete do.
 func Validate(w io.Writer, opts ...Option) error {
 	return newOptions(opts).validate(w, io.Discard)
 }
 
-// validate is Validate, and writes a line about each deprecated setting to
-// warnings, whether the configuration is valid or not.
+// validate is Validate, and writes a line about each deprecated setting and each
+// rate limit that limits nothing to warnings, whether the configuration is valid
+// or not.
 func (o *options) validate(w, warnings io.Writer) error {
 	cfg, err := o.config()
 	if cfg != nil {
 		for _, d := range cfg.Deprecations() {
 			fmt.Fprintln(warnings, "[WARN]", d.Message)
+		}
+		for _, limit := range cfg.RateLimit.Incomplete() {
+			fmt.Fprintln(warnings, "[WARN]", limit)
 		}
 		err = errors.Join(err, bootstrap.CheckConfig(cfg, o.applicationOptions()...))
 	}

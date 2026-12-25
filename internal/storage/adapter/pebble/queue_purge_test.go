@@ -103,7 +103,7 @@ func TestPurgeRemovesTheTasksOfOneState(t *testing.T) {
 			t.Fatalf("second purge of %s: %+v", state, got)
 		}
 	}
-	if n := repo.delayedCounter(dlqCmd, dlqTenant).Load(); n != 0 {
+	if n := delayedIn(repo, dlqCmd, dlqTenant); n != 0 {
 		t.Fatalf("%d delayed tasks are still counted", n)
 	}
 	if got, ok := claimOne(t, repo); ok {
@@ -301,8 +301,8 @@ func TestPurgeHoldsTheStripesOfItsTasks(t *testing.T) {
 	}
 }
 
-// The delayed move and a purge both count the delayed entries they remove. The
-// flag of the queue keeps the move out until the purge has committed.
+// The delayed move and a purge work through the same entries. The flag of the
+// queue keeps the move out until the purge has committed.
 func TestPurgeKeepsTheDelayedMoveOut(t *testing.T) {
 	repo, db := newDLQRepo(t)
 	enqueueTask(t, repo, 0, inAnHour(), dlqTenant)
@@ -372,11 +372,6 @@ func TestPurgeDropsLeftovers(t *testing.T) {
 				}
 				leftovers++
 			}
-			if state == domain.QueueStateDelayed {
-				for range leftovers {
-					repo.NoteDelayed(dlqCmd, dlqTenant)
-				}
-			}
 
 			// A leftover is work too: a call removes no more entries than its limit.
 			if got := mustPurge(t, repo, state, leftovers-1); got.Purged != 0 || !got.Remaining {
@@ -393,7 +388,7 @@ func TestPurgeDropsLeftovers(t *testing.T) {
 					t.Errorf("the task that is %s: %+v, %v", name, got, err)
 				}
 			}
-			if n := repo.delayedCounter(dlqCmd, dlqTenant).Load(); n != mustStats(t, repo).Delayed {
+			if n := delayedIn(repo, dlqCmd, dlqTenant); n != mustStats(t, repo).Delayed {
 				t.Errorf("%d delayed entries are counted and %d stored", n, mustStats(t, repo).Delayed)
 			}
 		})
@@ -463,12 +458,11 @@ func TestPurgeCountsATaskWithTwoEntriesOnce(t *testing.T) {
 	if err := db.Set(KeyDelayed(dlqCmd, dlqTenant, unixSeconds(time.Now()), delayed.ID), nil); err != nil {
 		t.Fatal(err)
 	}
-	repo.NoteDelayed(dlqCmd, dlqTenant)
 	if got := mustPurge(t, repo, domain.QueueStateDelayed, purgeAll); got.Purged != 1 || got.Remaining {
 		t.Fatalf("purged %+v", got)
 	}
 	requireGone(t, repo, delayed.ID)
-	if n := repo.delayedCounter(dlqCmd, dlqTenant).Load(); n != 0 {
+	if n := delayedIn(repo, dlqCmd, dlqTenant); n != 0 {
 		t.Fatalf("%d delayed entries are counted and none is stored", n)
 	}
 }
@@ -614,7 +608,7 @@ func TestFailedPurgeLeavesEveryTaskClaimable(t *testing.T) {
 	}
 	repl.fail.Store(false)
 	mustGet(t, repo, delayed.ID)
-	if n := repo.delayedCounter(dlqCmd, dlqTenant).Load(); n != 1 {
+	if n := delayedIn(repo, dlqCmd, dlqTenant); n != 1 {
 		t.Fatalf("%d delayed tasks are counted, want 1", n)
 	}
 	for range 3 {
@@ -750,7 +744,7 @@ func TestPurgeRacingEverythingElse(t *testing.T) {
 	if st := mustStats(t, repo); st.InProgress != kept || st.Ready != 0 || st.Delayed != 0 {
 		t.Errorf("counters %+v, want %d in progress", st, kept)
 	}
-	if f, n := repo.DispatchFootprint(), repo.delayedCounter(dlqCmd, dlqTenant).Load(); f.InFlight != 0 || n != 0 {
+	if f, n := repo.DispatchFootprint(), delayedIn(repo, dlqCmd, dlqTenant); f.InFlight != 0 || n != 0 {
 		t.Errorf("left in memory: %+v, %d delayed", f, n)
 	}
 }

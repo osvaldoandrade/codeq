@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"sync/atomic"
 	"time"
 
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
@@ -92,6 +91,7 @@ func (r *TaskRepository) completeRebuild(ctx context.Context) error {
 	if err == nil {
 		r.rebuiltEpoch = epoch
 		r.dispatchReady = true
+		r.db.waiting.leadership.Store(epoch + 1)
 		// The rebuild may have found tasks an earlier leader accepted.
 		r.db.activity.signalAll()
 	}
@@ -141,7 +141,9 @@ func (r *TaskRepository) watchLeadership(src leadershipSource) {
 		if !leader && !src.IsLeader() {
 			r.dispatchMu.Lock()
 			r.dispatchReady = false
-			r.leases.setCounting(false) // the new leader counts them now
+			// The new leader counts them now.
+			r.leases.setCounting(false)
+			r.db.waiting.forget()
 			r.dispatchCond.Broadcast()
 			r.dispatchMu.Unlock()
 			// Waiting claims learn that this node no longer serves them
@@ -202,11 +204,7 @@ func dispatchErrorClass(err error) string {
 func (r *TaskRepository) rebuildLocked() error {
 	defer r.noteFootprintLocked()
 	r.drainHintsLocked()
-	if err := r.recoverQueues(); err != nil {
-		return err
-	}
-	r.resetDelayedLocked()
-	if err := r.recoverDelayedCounts(); err != nil {
+	if err := r.db.waiting.recount(r.recoverQueues); err != nil {
 		return err
 	}
 	r.leases.Clear()
@@ -225,13 +223,6 @@ func (r *TaskRepository) drainHintsLocked() {
 	for id, f := range r.inflight {
 		r.inflight[id] = flight{own: f.own}
 	}
-}
-
-func (r *TaskRepository) resetDelayedLocked() {
-	r.delayedCount.Range(func(_, v any) bool {
-		v.(*atomic.Int64).Store(0)
-		return true
-	})
 }
 
 // sendHintLocked publishes one hint. The queue of (cmd, tenant, prio) is
@@ -596,46 +587,14 @@ func (r *TaskRepository) finishHint(cmd domain.Command, tenantID string, prio in
 	}
 }
 
-// NoteDelayed records one replicated delayed key in the process-local
-// counter. The reaper and Nack both land here so a leadership rebuild,
-// which sets the counter from a disk scan, cannot interleave with the
-// increment. If claims wait for the queue, its alarm is set for the new key
-// when no other is due before it.
+// NoteDelayed is told of every new delayed key, once it is committed. If claims
+// wait for the queue, its alarm is set for the new key when no other is due
+// before it.
 func (r *TaskRepository) NoteDelayed(cmd domain.Command, tenantID string) {
-	r.addDelayed(cmd, tenantID, 1)
 	if r.db.activity.waiting.Load() == 0 {
 		return
 	}
 	if ref := refOf(cmd, tenantID); r.db.activity.waitedFor(ref) {
 		r.watchDelayed(ref)
 	}
-}
-
-func (r *TaskRepository) addDelayed(cmd domain.Command, tenantID string, delta int64) {
-	r.dispatchMu.Lock()
-	c := r.delayedCounter(cmd, tenantID)
-	if n := c.Add(delta); n < 0 {
-		c.Store(0)
-	}
-	r.dispatchMu.Unlock()
-}
-
-func (r *TaskRepository) zeroDelayedIfEmpty(cmd domain.Command, tenantID string) {
-	if r.hasDelayed(cmd, tenantID) {
-		return
-	}
-	r.dispatchMu.Lock()
-	defer r.dispatchMu.Unlock()
-	if r.hasDelayed(cmd, tenantID) {
-		return
-	}
-	k := cmdSeg(cmd) + "\x00" + tenantSeg(tenantID)
-	if v, ok := r.delayedCount.Load(k); ok {
-		v.(*atomic.Int64).Store(0)
-	}
-}
-
-func (r *TaskRepository) hasDelayed(cmd domain.Command, tenantID string) bool {
-	found, err := r.db.entriesOf(cmd, tenantID, domain.QueueStateDelayed).exist()
-	return found || err != nil
 }

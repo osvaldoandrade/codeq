@@ -1,7 +1,7 @@
 // Package limits owns the limits a codeQ installation declares: how large a
 // request may be, how far ahead a task may be scheduled, how long a lease may
-// last, how many items one batch may hold and how often a schedule may fire
-// (docs/limits.md).
+// last, how many items one batch may hold, how often a schedule may fire, and the
+// quotas: how much a tenant may keep on the server (docs/limits.md).
 //
 // A request over a limit is refused, never cut down to the limit: a client
 // that asked for a lease of a day and silently got half of it would lose its
@@ -16,7 +16,8 @@ import (
 )
 
 // Limits are the declared limits. The server fills every field from its
-// configuration; a field of zero limits nothing.
+// configuration; a field of zero limits nothing. The fields have the names of
+// the settings.
 type Limits struct {
 	// MaxBodyBytes bounds the payload one request carries: the body of a
 	// create, a batch create, a result and a batch of results, and on the
@@ -41,6 +42,15 @@ type Limits struct {
 	// (docs/dispatch-limits.md), and the store that dispatches the tasks
 	// applies it.
 	TenantMaxInFlight int
+	// MaxReadyPerStream bounds the Ready requests one worker stream holds open.
+	MaxReadyPerStream int64
+
+	// The quotas bound what a tenant keeps on the server: the tasks that wait
+	// in one queue, its schedules, its topics, and the subscriptions of a topic.
+	MaxQueuedPerQueue        int64
+	MaxSchedulesPerTenant    int64
+	MaxTopicsPerTenant       int64
+	MaxSubscriptionsPerTopic int64
 }
 
 // Body refuses a request that carries size bytes.
@@ -122,4 +132,44 @@ func (l Limits) ScheduleInterval(interval time.Duration) error {
 		return nil
 	}
 	return domain.ErrInvalidRequest.Withf("the closest two slots are %d seconds apart, under the limit of %d (limits.minScheduleIntervalSeconds)", int(interval.Seconds()), l.MinScheduleIntervalSeconds)
+}
+
+// Ready refuses one more Ready on a worker stream that holds open of them.
+func (l Limits) Ready(open int64) error {
+	if l.MaxReadyPerStream <= 0 || open < l.MaxReadyPerStream {
+		return nil
+	}
+	return domain.ErrRateLimited.Withf("the stream holds %d open 'Ready' requests, the limit (limits.maxReadyPerStream)", open)
+}
+
+// Task refuses a new task for a queue in which waiting tasks wait already. It
+// is for new tasks only. A task that is on the server goes back to its queue
+// after a nack, a defer, an expired lease or a requeue, however full that is.
+func (l Limits) Task(waiting int64) error {
+	if l.MaxQueuedPerQueue <= 0 || waiting < l.MaxQueuedPerQueue {
+		return nil
+	}
+	return domain.ErrQueueFull.Withf("%d tasks wait in this queue, which may hold %d (limits.maxQueuedPerQueue)", waiting, l.MaxQueuedPerQueue)
+}
+
+// Schedule refuses a new schedule for a tenant that has n of them.
+func (l Limits) Schedule(n int64) error {
+	return quota("the tenant", "schedules", n, l.MaxSchedulesPerTenant, "limits.maxSchedulesPerTenant")
+}
+
+// Topic refuses a new topic for a tenant that has n of them.
+func (l Limits) Topic(n int64) error {
+	return quota("the tenant", "topics", n, l.MaxTopicsPerTenant, "limits.maxTopicsPerTenant")
+}
+
+// Subscription refuses a new subscription of a topic that has n of them.
+func (l Limits) Subscription(n int64) error {
+	return quota("the topic", "subscriptions", n, l.MaxSubscriptionsPerTopic, "limits.maxSubscriptionsPerTopic")
+}
+
+func quota(owner, things string, n, limit int64, setting string) error {
+	if limit <= 0 || n < limit {
+		return nil
+	}
+	return domain.ErrQuotaExceeded.Withf("%s has %d %s and may have %d (%s)", owner, n, things, limit, setting)
 }

@@ -364,7 +364,7 @@ func TestDeleteTaskRemovesTheTaskAndItsIndexEntries(t *testing.T) {
 		t.Fatalf("claim: %v %v", ok, err)
 	}
 	finishAs(t, results, dlqWorker, dlqOtherTenant, done.ID, domain.StatusCompleted)
-	if n := repo.delayedCounter(dlqCmd, dlqTenant).Load(); n != 1 {
+	if n := delayedIn(repo, dlqCmd, dlqTenant); n != 1 {
 		t.Fatalf("setup: delayed counter %d", n)
 	}
 
@@ -388,7 +388,7 @@ func TestDeleteTaskRemovesTheTaskAndItsIndexEntries(t *testing.T) {
 	if st := mustStats(t, repo); st != (domain.QueueStats{Command: dlqCmd}) {
 		t.Fatalf("stats after deleting everything %+v", st)
 	}
-	if n := repo.delayedCounter(dlqCmd, dlqTenant).Load(); n != 0 {
+	if n := delayedIn(repo, dlqCmd, dlqTenant); n != 0 {
 		t.Fatalf("delayed counter %d after deleting the delayed task", n)
 	}
 	if _, ok := claimOne(t, repo); ok {

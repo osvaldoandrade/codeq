@@ -56,15 +56,6 @@ type TaskRepository struct {
 	// path is never out of sync with the durable state after a restart.
 	queues map[string]*hintQueue
 
-	// delayedCount tracks the count of delayed entries per (cmd, tenant).
-	// Incremented when Enqueue/Nack writes to a delayed bucket and
-	// decremented by moveDueDelayedForTenant after each successful sweep.
-	// moveDueDelayedForTenant uses this as a fast-path skip: counter==0
-	// → return without opening the Pebble iter. Under steady-state load
-	// most claims have no delayed work to do, and the iter was responsible
-	// for ~27% of heap allocations in the Phase 0 profile.
-	delayedCount sync.Map // key string (cmd \x00 tenant) → *atomic.Int64
-
 	// delayedMoveFlag single-flights moveDueDelayedForTenant per (cmd,
 	// tenant) via CAS, NOT a mutex. Without it, two concurrent Claims
 	// can read the same delayed range, both write a new KeyPending for
@@ -270,6 +261,7 @@ func openTaskRepository(db *DB, tz *time.Location, backoffPolicy string, backoff
 		delayedRecheck:     delayedRecheck,
 	}
 	r.dispatchCond = sync.NewCond(&r.dispatchMu)
+	r.db.waiting.lead = r.ensureLeaderDispatch
 	// A member of a Raft group dispatches nothing before it leads, and then it
 	// rebuilds all of this from the log it has applied.
 	r.leases.setCounting(db.repl == nil)
@@ -278,11 +270,13 @@ func openTaskRepository(db *DB, tz *time.Location, backoffPolicy string, backoff
 	// previous shutdown. Has to happen before any handler starts serving
 	// claims; that's why we do it in the constructor. A queue deeper than
 	// the cap is seeded up to it and refilled by claims, never an error.
-	if err := r.recoverQueues(); err != nil {
+	if err := r.db.waiting.recount(r.recoverQueues); err != nil {
 		return nil, fmt.Errorf("pebble queue recovery: %w", err)
 	}
-	if err := r.recoverDelayedCounts(); err != nil {
-		return nil, fmt.Errorf("pebble delayed-count recovery: %w", err)
+	if r.db.repl != nil {
+		// This node may not lead the shard. If it does, the rebuild in front of
+		// the first operation counts the tasks.
+		r.db.waiting.forget()
 	}
 	// Phase 6 / M2: in-memory lease table replaces the on-disk
 	// KeyLease index. Best-effort recovery — if it fails the worst
@@ -367,8 +361,7 @@ func inQueue(t *domain.Task, cmd domain.Command, tenantID string) bool {
 
 // delayedMoveFlagFor returns the per-(cmd, tenantID) CAS flag used to
 // single-flight moveDueDelayedForTenant. Same normalization rules as
-// delayedCounter / queueKey so concurrent callers converge on the
-// same atomic.
+// queueKey so concurrent callers converge on the same atomic.
 func (r *TaskRepository) delayedMoveFlagFor(cmd domain.Command, tenantID string) *atomic.Int32 {
 	k := cmdSeg(cmd) + "\x00" + tenantSeg(tenantID)
 	if v, ok := r.delayedMoveFlag.Load(k); ok {
@@ -377,20 +370,4 @@ func (r *TaskRepository) delayedMoveFlagFor(cmd domain.Command, tenantID string)
 	f := new(atomic.Int32)
 	actual, _ := r.delayedMoveFlag.LoadOrStore(k, f)
 	return actual.(*atomic.Int32)
-}
-
-// delayedCounter returns the atomic counter of delayed entries for
-// (cmd, tenantID). Lazy initialized; safe for concurrent producers.
-// Normalizes the lookup key via cmdSeg/tenantSeg so producer-side
-// increments (called with raw API cmd) and recoverDelayedCounts
-// (which parses cmd from the lowercased on-disk key) hit the same
-// counter object.
-func (r *TaskRepository) delayedCounter(cmd domain.Command, tenantID string) *atomic.Int64 {
-	k := cmdSeg(cmd) + "\x00" + tenantSeg(tenantID)
-	if v, ok := r.delayedCount.Load(k); ok {
-		return v.(*atomic.Int64)
-	}
-	n := new(atomic.Int64)
-	actual, _ := r.delayedCount.LoadOrStore(k, n)
-	return actual.(*atomic.Int64)
 }

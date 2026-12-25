@@ -388,7 +388,9 @@ The server refuses a request over one of its limits: a body of a create or a
 result over 1 MiB, a delay over 30 days, a lease over 12 hours, or a batch of
 more than 100 creates, 100 results or 10 claims. Each limit is a setting of the
 `limits` group; [docs/limits.md](docs/limits.md) lists them and the rule for
-command names.
+command names. It also has the quotas and the rate limits, which bound what one
+tenant keeps on the server and how many requests it sends. They are off until
+you set them.
 
 ### What a token may do
 
@@ -629,8 +631,10 @@ The queue is the one of the token's tenant. It needs no topic, and the queue of
 another tenant with the same command is not touched.
 
 While a queue is paused, claims and streams find it empty. Creates, schedules
-and delayed tasks go on, and a worker that holds a task can finish it. The pause
-lasts until somebody resumes the queue, through restarts and changes of leader.
+and delayed tasks go on, until the queue is full if it has a
+[quota](docs/limits.md#quotas), and a worker that holds a task can finish it. The
+pause lasts until somebody resumes the queue, through restarts and changes of
+leader.
 A claim that waits gets a task as soon as the queue is resumed. Subscriptions
 hear nothing during the pause and are notified at its end when tasks wait.
 `GET /v1/codeq/admin/queues/GENERATE_MASTER` shows `paused`, `pausedAt`,

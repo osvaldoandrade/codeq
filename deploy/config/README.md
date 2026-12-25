@@ -33,7 +33,7 @@ A variable is named after its setting: `defaultLeaseSeconds` is
 - four settings under `memory` leave the group out: `GO_MEMORY_LIMIT_FRACTION`,
   `PEBBLE_CACHE_BYTES`, `PEBBLE_MEMTABLE_BYTES` and
   `PEBBLE_L0_STOP_WRITES_THRESHOLD`;
-- `timezone` and the settings under `rateLimit` have no variable;
+- `timezone` has no variable;
 - `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT` and
   `OTEL_EXPORTER_OTLP_INSECURE` count when the `TRACING_` variable of the same
   setting is not set.
@@ -63,7 +63,9 @@ URL. An invalid one gives one line per error on the standard error and status 1:
 
 A deprecated setting is no error. It gives a line that starts with `[WARN]` on the
 standard error and changes neither the output nor the status. The server logs
-the same when it starts, with the event `codeq_deprecated_setting`.
+the same when it starts, with the event `codeq_deprecated_setting`. A limit under
+`rateLimit` with only one of its two numbers, which limits nothing, gives such a
+line too, with the event `codeq_rate_limit_incomplete`.
 
 It makes the checks the server makes at startup, the ones of the auth providers
 included, and opens no store and no port. What it accepts can still fail to
@@ -155,7 +157,9 @@ that carries the `ADMIN` role or the `codeq:admin` scope.
 
 The `limits` block bounds the size of a request body, how far ahead a task may
 be scheduled, how long a lease may last, how many items a batch may hold and how
-often a schedule may fire. A request over a limit is refused.
+often a schedule may fire. It also has the quotas: how many tasks may wait in one
+queue and how many schedules and topics a tenant may have. A request over a limit
+is refused.
 [docs/limits.md](../../docs/limits.md) lists the settings, their environment
 variables and their defaults.
 

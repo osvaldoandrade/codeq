@@ -40,8 +40,9 @@ type taskStripes struct {
 	seed maphash.Seed
 	mu   [taskStripeCount]sync.Mutex
 	// onWait, when set, runs before a caller waits: for a stripe, for the
-	// in-flight mark of a task or for the delayed-move flag of a queue. Tests
-	// use it to order two changes of one task; production leaves it nil.
+	// in-flight mark of a task, for the delayed-move flag of a queue or for an
+	// index entry that another commit removes. Tests use it to order two
+	// changes of one task; production leaves it nil.
 	onWait func()
 }
 
