@@ -274,7 +274,7 @@ const builtImage = testImage + "@sha256:0123"
 
 func (s *sandbox) verify() outcome {
 	s.t.Helper()
-	return s.script([]string{needProgram(s.t, "bash")}, "scripts/release/verify.sh", s.path("dist"), builtImage)
+	return s.script(needProgram(s.t, "bash"), "scripts/release/verify.sh", s.path("dist"), builtImage)
 }
 
 func TestVerifyChecksEverythingThatIsReleased(t *testing.T) {
@@ -371,7 +371,7 @@ func TestEveryBinaryAndTheImageAreDescribed(t *testing.T) {
 	box := newBuiltRelease(t)
 	box.standIn("syft", "syft")
 	box.write("found", foundCodeQ)
-	bash := []string{needProgram(t, "bash")}
+	bash := needProgram(t, "bash")
 	box.script(bash, "scripts/release/sbom.sh", testTag, "dist", builtImage, "sboms").requireStatus(t, 0)
 
 	var want, files []string
@@ -417,7 +417,7 @@ func newPackage(t *testing.T) *sandbox {
 
 func (s *sandbox) publishNpm(tag string) outcome {
 	s.t.Helper()
-	return s.script([]string{needProgram(s.t, "bash")}, "scripts/release/publish-npm.sh", tag)
+	return s.script(needProgram(s.t, "bash"), "scripts/release/publish-npm.sh", tag)
 }
 
 // npm moves the dist-tag of a version that is published. "latest", which a

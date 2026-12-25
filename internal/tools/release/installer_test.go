@@ -238,7 +238,7 @@ func TestInstallerRefusesWhatItCannotCheck(t *testing.T) {
 			[]string{"the checksum of " + linuxBinary + " could not be computed"},
 		},
 		"a checksum tool that says nothing": {
-			func(box *sandbox) { box.remove("bin/shasum"); box.link("sha256sum", needProgram(box.t, "true")) },
+			func(box *sandbox) { box.remove("bin/shasum"); box.standIn("sha256sum", "program") },
 			[]string{"expected: " + sumOf(testBinary)},
 		},
 	}
@@ -368,14 +368,14 @@ func TestInstallerDoesNothingWhenItArrivesCutOff(t *testing.T) {
 	}
 	box := newInstall(t)
 	for _, cut := range cuts {
-		box.run(strings.NewReader(string(data[:cut])), posix...)
+		box.run(strings.NewReader(string(data[:cut])), posix)
 		if calls := box.calls(); len(calls) != 0 {
 			t.Fatalf("the first %d bytes of the script run %q", cut, calls)
 		}
 	}
 	box.requireInstalled(oldBinary)
 
-	box.run(strings.NewReader(string(data)), posix...).requireStatus(t, 0)
+	box.run(strings.NewReader(string(data)), posix).requireStatus(t, 0)
 	box.requireInstalled(testBinary)
 }
 

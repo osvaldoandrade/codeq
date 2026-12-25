@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -41,24 +40,22 @@ func needProgram(t *testing.T, name string) string {
 }
 
 // posix is the shell for the cases that one shell is enough for.
-var posix = []string{"/bin/sh"}
+const posix = "/bin/sh"
 
-// shells returns the command lines of the shells that "sh" means on most
-// systems, as far as this machine has them: bash on macOS, dash on Debian and
-// Ubuntu, busybox on Alpine.
-func shells(t *testing.T) map[string][]string {
+// shells returns the paths of the shells that "sh" means on most systems, as far
+// as this machine has them: bash on macOS, dash on Debian and Ubuntu. The one of
+// Alpine, busybox, is left out: a busybox can run programs of its own in place
+// of those in PATH, and then nothing can stand in for them.
+func shells(t *testing.T) map[string]string {
 	t.Helper()
-	found := make(map[string][]string)
+	found := make(map[string]string)
 	for _, name := range []string{"bash", "dash"} {
 		path, err := exec.LookPath(name)
 		if err == nil {
-			found[name] = []string{path}
+			found[name] = path
 		} else if inCI() {
 			t.Fatalf("%s is needed in CI: %v", name, err)
 		}
-	}
-	if path, err := exec.LookPath("busybox"); err == nil {
-		found["busybox"] = []string{path, "sh"}
 	}
 	if len(found) == 0 {
 		found["sh"] = posix
@@ -259,10 +256,10 @@ func (s *sandbox) run(stdin io.Reader, command ...string) outcome {
 	return outcome{status: cmd.ProcessState.ExitCode(), stdout: stdout.String(), stderr: stderr.String()}
 }
 
-// script runs a script of the repository with the given shell.
-func (s *sandbox) script(shell []string, path string, args ...string) outcome {
+// script runs a script of the repository with a shell.
+func (s *sandbox) script(shell, path string, args ...string) outcome {
 	s.t.Helper()
-	return s.run(nil, slices.Concat(shell, []string{shipped.Path(filepath.FromSlash(path))}, args)...)
+	return s.run(nil, append([]string{shell, shipped.Path(filepath.FromSlash(path))}, args...)...)
 }
 
 // git runs the git of the machine in a directory of the sandbox and returns
