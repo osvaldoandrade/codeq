@@ -33,7 +33,8 @@ import (
 type fsm struct {
 	pebble       *pebbledb.DB
 	writeOptions *pebbledb.WriteOptions
-	beforeApply  func(index uint64) // see Config.BeforeApply
+	beforeApply  func(index uint64)  // see Config.BeforeApply
+	applied      func(writes []byte) // see Config.Applied
 	logOut       io.Writer
 
 	// The snapshots and the log Raft runs on: what a start compares the
@@ -123,7 +124,15 @@ func (f *fsm) apply(log *hraft.Log) error {
 		return fmt.Errorf("fsm apply: commit: %w", err)
 	}
 	f.reached = log.Index
+	f.noteApplied(log.Data)
 	return nil
+}
+
+// noteApplied reports a change of the store. nil stands for any change.
+func (f *fsm) noteApplied(writes []byte) {
+	if f.applied != nil {
+		f.applied(writes)
+	}
 }
 
 // errResuming refuses a snapshot while Raft hands out entries the state
@@ -168,7 +177,9 @@ func (f *fsm) restore(r io.Reader) error {
 	if err := f.clear(); err != nil {
 		return fmt.Errorf("fsm restore: %w", err)
 	}
-	if err := restoreSnapshotEntries(br, f.pebble, f.writeOptions); err != nil {
+	err := restoreSnapshotEntries(br, f.pebble, f.writeOptions)
+	f.noteApplied(nil) // a reader may have seen the state while it was empty
+	if err != nil {
 		return fmt.Errorf("fsm restore: %w", err)
 	}
 	f.recording = f.opener != 0
@@ -189,6 +200,7 @@ func (f *fsm) clear() error {
 	if err == nil {
 		err = batch.Commit(f.writeOptions)
 	}
+	f.noteApplied(nil)
 	if err != nil {
 		return fmt.Errorf("snapshot wipe: %w", err)
 	}

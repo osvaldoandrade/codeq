@@ -60,6 +60,27 @@ func TestNewNormalizesValidTopic(t *testing.T) {
 	}
 }
 
+func TestWithDefaultsFillsOnlyWhatThePolicyLeavesOpen(t *testing.T) {
+	t.Parallel()
+	server := Policy{MaxAttempts: 5, RetentionSeconds: DefaultRetentionSeconds}
+	if got := (Policy{}).WithDefaults(server); got.MaxAttempts != 5 || got.RetentionSeconds != 86400 {
+		t.Errorf("a queue without a topic works under %+v", got)
+	}
+	topic := Policy{PriorityTiers: []int{3}, MaxAttempts: 10, DeadLetterTopicRef: testDeadLetter, RetentionSeconds: 60, MaxConsumers: 2, AbsoluteExpiry: true}
+	if got := topic.WithDefaults(server); !SamePolicy(got, topic) {
+		t.Errorf("a default replaced what the topic sets: %+v", got)
+	}
+	topic.RetentionSeconds = 0
+	if got := topic.WithDefaults(server); got.MaxAttempts != 10 || got.RetentionSeconds != 86400 || topic.RetentionSeconds != 0 {
+		t.Errorf("a topic without a retention works under %+v and is now %+v", got, topic)
+	}
+	// Restrictions and features come from a topic only.
+	server = topic
+	if got := (Policy{}).WithDefaults(server); got.PriorityTiers != nil || got.DeadLetterTopicRef != "" || got.MaxConsumers != 0 || got.AbsoluteExpiry {
+		t.Errorf("a queue without a topic is restricted: %+v", got)
+	}
+}
+
 func TestNewRejectsInvalidContracts(t *testing.T) {
 	t.Parallel()
 	valid := Policy{PriorityTiers: []int{0, 3}, MaxAttempts: 5, DeadLetterTopicRef: testDeadLetter}
