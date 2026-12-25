@@ -419,7 +419,6 @@ func renderDockerInstallEnv(opts installOptions, profile installProfile) string 
 	identityURL := opts.IdentityServiceURL
 	workerJwksURL := opts.WorkerJwksURL
 	workerIssuer := opts.WorkerIssuer
-	allowProducerAsWorker := "false"
 	producerAuthProvider := ""
 	producerAuthConfig := ""
 	workerAuthProvider := ""
@@ -430,7 +429,6 @@ func renderDockerInstallEnv(opts installOptions, profile installProfile) string 
 		identityURL = "http://api.codecompany.ai"
 		workerJwksURL = ""
 		workerIssuer = ""
-		allowProducerAsWorker = "true"
 		producerAuthProvider = "static"
 		producerAuthConfig = `{"token":"dev-token","subject":"producer-dev","email":"dev@codeq.local","raw":{"role":"ADMIN"}}`
 		workerAuthProvider = "static"
@@ -454,7 +452,7 @@ func renderDockerInstallEnv(opts installOptions, profile installProfile) string 
 		envKV("BACKOFF_POLICY", "exp_full_jitter"),
 		envKV("BACKOFF_BASE_SECONDS", "5"),
 		envKV("BACKOFF_MAX_SECONDS", "900"),
-		envKV("ALLOW_PRODUCER_AS_WORKER", allowProducerAsWorker),
+		envKV("ALLOW_PRODUCER_AS_WORKER", "false"),
 		envKV("PRODUCER_AUTH_PROVIDER", producerAuthProvider),
 		envKV("PRODUCER_AUTH_CONFIG", producerAuthConfig),
 		envKV("WORKER_AUTH_PROVIDER", workerAuthProvider),
@@ -472,12 +470,10 @@ func renderHelmInstallValues(opts installOptions, profile installProfile) string
 
 	envMode := "prod"
 	logLevel := "info"
-	allowProducerAsWorker := false
 	extraEnv := "extraEnv: []\n"
 	if profile.DevAuth {
 		envMode = "dev"
 		logLevel = "debug"
-		allowProducerAsWorker = true
 		extraEnv = `extraEnv:
   - name: PRODUCER_AUTH_PROVIDER
     value: static
@@ -518,7 +514,7 @@ config:
   workerJwksUrl: %q
   workerIssuer: %q
   workerAudience: %q
-  allowProducerAsWorker: %t
+  allowProducerAsWorker: false
   defaultLeaseSeconds: 300
   requeueInspectLimit: %d
   maxAttemptsDefault: 5
@@ -552,7 +548,7 @@ persistence:
 %s
 %s`, imageRepo, imageTag, profile.Replicas, envMode, logLevel,
 		opts.IdentityServiceURL, opts.WorkerJwksURL, opts.WorkerIssuer, emptyOr(opts.WorkerAudience, "codeq-worker"),
-		allowProducerAsWorker, profile.RequeueInspectLimit, opts.WebhookHmacSecret,
+		profile.RequeueInspectLimit, opts.WebhookHmacSecret,
 		profile.Name != "dev", profile.MinReplicas, profile.MaxReplicas, profile.TargetCPU,
 		profile.CPURequest, profile.MemoryRequest, profile.CPULimit, profile.MemoryLimit,
 		profile.ArtifactsEnabled, emptyOr(profile.ArtifactsSize, "1Gi"),

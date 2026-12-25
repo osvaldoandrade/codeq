@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,6 +86,41 @@ func TestDockerEnvForDevUsesStaticAuth(t *testing.T) {
 	}
 	if got := envValue(t, env, "WORKER_AUDIENCE"); got != "custom" {
 		t.Errorf("WORKER_AUDIENCE = %q, want the value the operator gave", got)
+	}
+}
+
+// TestNoBundleTurnsOnADeprecatedSetting: the development token is a worker's
+// by its own scopes and event types, so no bundle needs every producer token
+// to be one.
+func TestNoBundleTurnsOnADeprecatedSetting(t *testing.T) {
+	t.Parallel()
+	for _, size := range []string{"dev", "small", "medium", "large"} {
+		opts, profile := installOptions{Image: "codeq:1"}, mustProfile(t, size)
+		if got := envValue(t, renderDockerInstallEnv(opts, profile), "ALLOW_PRODUCER_AS_WORKER"); got != "false" {
+			t.Errorf("%s, docker: ALLOW_PRODUCER_AS_WORKER = %q, want false", size, got)
+		}
+		var values struct {
+			Config struct {
+				AllowProducerAsWorker *bool `yaml:"allowProducerAsWorker"`
+			} `yaml:"config"`
+		}
+		if err := yaml.Unmarshal([]byte(renderHelmInstallValues(opts, profile)), &values); err != nil {
+			t.Fatalf("%s: %v", size, err)
+		}
+		if got := values.Config.AllowProducerAsWorker; got == nil || *got {
+			t.Errorf("%s, kubernetes: allowProducerAsWorker = %v, want an explicit false", size, got)
+		}
+	}
+	dev := renderDockerInstallEnv(installOptions{Image: "codeq:dev"}, mustProfile(t, "dev"))
+	var worker struct{ Token, Subject string }
+	var producer struct{ Token, Subject string }
+	for key, into := range map[string]any{"WORKER_AUTH_CONFIG": &worker, "PRODUCER_AUTH_CONFIG": &producer} {
+		if err := json.Unmarshal([]byte(envValue(t, dev, key)), into); err != nil {
+			t.Fatalf("%s: %v", key, err)
+		}
+	}
+	if worker.Token == "" || worker.Token != producer.Token {
+		t.Errorf("the development tokens are %q for workers and %q for producers, want one token for both", worker.Token, producer.Token)
 	}
 }
 
