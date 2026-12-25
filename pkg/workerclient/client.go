@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/bytedance/sonic"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
@@ -21,6 +23,11 @@ import (
 // Handler processes one task and returns the disposition. Implementations
 // must be safe for concurrent invocation — Client.Run will fan out up to
 // Config.Concurrency calls in parallel.
+//
+// ctx is in the trace the task was created in. A program that has set a
+// tracer provider (otel.SetTracerProvider) gets one span around each call, a
+// child of the span that created the task. Without a provider nothing is
+// recorded, and the requests a handler makes with ctx still carry the trace.
 type Handler func(ctx context.Context, t Task) Result
 
 // Config controls Client behavior. Addr and Token are required; the
@@ -170,6 +177,7 @@ type session struct {
 	// one ResultBatch in response without serial Send overhead.
 	batchCh chan []*workerpb.Task
 	log     *slog.Logger
+	tracer  trace.Tracer
 
 	ctx        context.Context
 	sendCh     chan *workerpb.WorkerEvent
@@ -188,6 +196,7 @@ func newSession(ctx context.Context, cfg Config, stream workerpb.WorkerStream_St
 		stream:     stream,
 		batchCh:    make(chan []*workerpb.Task),
 		log:        cfg.Logger,
+		tracer:     otel.Tracer(tracerName),
 		ctx:        ctx,
 		sendCh:     make(chan *workerpb.WorkerEvent, sendChanBufferClient),
 		writerDone: make(chan struct{}),
@@ -418,8 +427,7 @@ func (s *session) dispatchBatch(ctx context.Context, h Handler, batch []*workerp
 	}
 	results := make([]*workerpb.Result, 0, len(batch))
 	for _, pt := range batch {
-		t := protoToTask(pt)
-		res := h(ctx, t)
+		res := s.handle(ctx, h, protoToTask(pt))
 		switch res.kind {
 		case resultCompleted:
 			var payload []byte
@@ -451,8 +459,7 @@ func (s *session) dispatchBatch(ctx context.Context, h Handler, batch []*workerp
 }
 
 func (s *session) dispatch(ctx context.Context, h Handler, pt *workerpb.Task) {
-	t := protoToTask(pt)
-	res := h(ctx, t)
+	res := s.handle(ctx, h, protoToTask(pt))
 	if err := s.applyResult(pt.Id, res); err != nil {
 		s.log.Warn("workerclient: apply result",
 			"taskId", pt.Id, "kind", res.kind, "err", err)
@@ -527,6 +534,9 @@ func protoToTask(p *workerpb.Task) Task {
 		TenantID:     p.TenantId,
 		Webhook:      p.Webhook,
 		LeaseUntil:   p.LeaseUntil,
+		Metadata:     p.Metadata,
+		TraceParent:  p.TraceParent,
+		TraceState:   p.TraceState,
 	}
 	if p.CreatedAt != nil {
 		result.CreatedAt = p.CreatedAt.AsTime()

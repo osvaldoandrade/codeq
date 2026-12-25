@@ -105,8 +105,12 @@ type CreateTask struct {
 	IdempotencyKey string                 `protobuf:"bytes,7,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	RunAt          *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=run_at,json=runAt,proto3" json:"run_at,omitempty"`
 	DelaySeconds   int32                  `protobuf:"varint,9,opt,name=delay_seconds,json=delaySeconds,proto3" json:"delay_seconds,omitempty"`
-	TraceParent    string                 `protobuf:"bytes,10,opt,name=trace_parent,json=traceParent,proto3" json:"trace_parent,omitempty"` // W3C trace context (optional)
-	TraceState     string                 `protobuf:"bytes,11,opt,name=trace_state,json=traceState,proto3" json:"trace_state,omitempty"`
+	// trace_parent and trace_state are the W3C trace context the task belongs to,
+	// spelled like the headers traceparent and tracestate. The worker and the
+	// result callback continue that trace. A trace_parent that is not valid counts
+	// as absent, and so does a trace_state without one.
+	TraceParent string `protobuf:"bytes,10,opt,name=trace_parent,json=traceParent,proto3" json:"trace_parent,omitempty"`
+	TraceState  string `protobuf:"bytes,11,opt,name=trace_state,json=traceState,proto3" json:"trace_state,omitempty"`
 	// deduplication_key collapses this create into a task of the same tenant,
 	// command and key that still waits to be claimed (ADR 0004). Exclusive
 	// with idempotency_key.
@@ -117,7 +121,12 @@ type CreateTask struct {
 	ExpiresAt *timestamppb.Timestamp `protobuf:"bytes,14,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
 	// max_deferrals bounds how often the task may be given back unused before
 	// giving it back counts as a delivery. 0 means the default of the server.
-	MaxDeferrals  int32 `protobuf:"varint,15,opt,name=max_deferrals,json=maxDeferrals,proto3" json:"max_deferrals,omitempty"`
+	MaxDeferrals int32 `protobuf:"varint,15,opt,name=max_deferrals,json=maxDeferrals,proto3" json:"max_deferrals,omitempty"`
+	// metadata is stored with the task and returned to every reader and worker:
+	// at most 16 entries, keys of 1 to 64 characters from [A-Za-z0-9._:@+-] and
+	// values of at most 256 bytes. Keys that start with "codeq." are reserved for
+	// the server.
+	Metadata      map[string]string `protobuf:"bytes,16,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -255,6 +264,13 @@ func (x *CreateTask) GetMaxDeferrals() int32 {
 		return x.MaxDeferrals
 	}
 	return 0
+}
+
+func (x *CreateTask) GetMetadata() map[string]string {
+	if x != nil {
+		return x.Metadata
+	}
+	return nil
 }
 
 // CreateTaskBatch is a producer pipelining N CreateTasks into a single
@@ -760,7 +776,7 @@ const file_producerpb_proto_rawDesc = "" +
 	"\x10producerpb.proto\x12\n" +
 	"producerpb\x1a\x1fgoogle/protobuf/timestamp.proto\"\x1d\n" +
 	"\x05Hello\x12\x14\n" +
-	"\x05token\x18\x01 \x01(\tR\x05token\"\x96\x04\n" +
+	"\x05token\x18\x01 \x01(\tR\x05token\"\x95\x05\n" +
 	"\n" +
 	"CreateTask\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12\x18\n" +
@@ -780,7 +796,11 @@ const file_producerpb_proto_rawDesc = "" +
 	"\atask_id\x18\r \x01(\tR\x06taskId\x129\n" +
 	"\n" +
 	"expires_at\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12#\n" +
-	"\rmax_deferrals\x18\x0f \x01(\x05R\fmaxDeferrals\"?\n" +
+	"\rmax_deferrals\x18\x0f \x01(\x05R\fmaxDeferrals\x12@\n" +
+	"\bmetadata\x18\x10 \x03(\v2$.producerpb.CreateTask.MetadataEntryR\bmetadata\x1a;\n" +
+	"\rMetadataEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"?\n" +
 	"\x0fCreateTaskBatch\x12,\n" +
 	"\x05tasks\x18\x01 \x03(\v2\x16.producerpb.CreateTaskR\x05tasks\"\xb7\x01\n" +
 	"\rProducerEvent\x12)\n" +
@@ -824,7 +844,7 @@ func file_producerpb_proto_rawDescGZIP() []byte {
 	return file_producerpb_proto_rawDescData
 }
 
-var file_producerpb_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_producerpb_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_producerpb_proto_goTypes = []any{
 	(*Hello)(nil),                 // 0: producerpb.Hello
 	(*CreateTask)(nil),            // 1: producerpb.CreateTask
@@ -835,27 +855,29 @@ var file_producerpb_proto_goTypes = []any{
 	(*ServerError)(nil),           // 6: producerpb.ServerError
 	(*CreateAckBatch)(nil),        // 7: producerpb.CreateAckBatch
 	(*ServerEvent)(nil),           // 8: producerpb.ServerEvent
-	(*timestamppb.Timestamp)(nil), // 9: google.protobuf.Timestamp
+	nil,                           // 9: producerpb.CreateTask.MetadataEntry
+	(*timestamppb.Timestamp)(nil), // 10: google.protobuf.Timestamp
 }
 var file_producerpb_proto_depIdxs = []int32{
-	9,  // 0: producerpb.CreateTask.run_at:type_name -> google.protobuf.Timestamp
-	9,  // 1: producerpb.CreateTask.expires_at:type_name -> google.protobuf.Timestamp
-	1,  // 2: producerpb.CreateTaskBatch.tasks:type_name -> producerpb.CreateTask
-	0,  // 3: producerpb.ProducerEvent.hello:type_name -> producerpb.Hello
-	1,  // 4: producerpb.ProducerEvent.create:type_name -> producerpb.CreateTask
-	2,  // 5: producerpb.ProducerEvent.create_batch:type_name -> producerpb.CreateTaskBatch
-	5,  // 6: producerpb.CreateAckBatch.acks:type_name -> producerpb.CreateAck
-	4,  // 7: producerpb.ServerEvent.hello_ack:type_name -> producerpb.HelloAck
-	5,  // 8: producerpb.ServerEvent.create_ack:type_name -> producerpb.CreateAck
-	6,  // 9: producerpb.ServerEvent.error:type_name -> producerpb.ServerError
-	7,  // 10: producerpb.ServerEvent.create_ack_batch:type_name -> producerpb.CreateAckBatch
-	3,  // 11: producerpb.ProducerStream.Stream:input_type -> producerpb.ProducerEvent
-	8,  // 12: producerpb.ProducerStream.Stream:output_type -> producerpb.ServerEvent
-	12, // [12:13] is the sub-list for method output_type
-	11, // [11:12] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	10, // 0: producerpb.CreateTask.run_at:type_name -> google.protobuf.Timestamp
+	10, // 1: producerpb.CreateTask.expires_at:type_name -> google.protobuf.Timestamp
+	9,  // 2: producerpb.CreateTask.metadata:type_name -> producerpb.CreateTask.MetadataEntry
+	1,  // 3: producerpb.CreateTaskBatch.tasks:type_name -> producerpb.CreateTask
+	0,  // 4: producerpb.ProducerEvent.hello:type_name -> producerpb.Hello
+	1,  // 5: producerpb.ProducerEvent.create:type_name -> producerpb.CreateTask
+	2,  // 6: producerpb.ProducerEvent.create_batch:type_name -> producerpb.CreateTaskBatch
+	5,  // 7: producerpb.CreateAckBatch.acks:type_name -> producerpb.CreateAck
+	4,  // 8: producerpb.ServerEvent.hello_ack:type_name -> producerpb.HelloAck
+	5,  // 9: producerpb.ServerEvent.create_ack:type_name -> producerpb.CreateAck
+	6,  // 10: producerpb.ServerEvent.error:type_name -> producerpb.ServerError
+	7,  // 11: producerpb.ServerEvent.create_ack_batch:type_name -> producerpb.CreateAckBatch
+	3,  // 12: producerpb.ProducerStream.Stream:input_type -> producerpb.ProducerEvent
+	8,  // 13: producerpb.ProducerStream.Stream:output_type -> producerpb.ServerEvent
+	13, // [13:14] is the sub-list for method output_type
+	12, // [12:13] is the sub-list for method input_type
+	12, // [12:12] is the sub-list for extension type_name
+	12, // [12:12] is the sub-list for extension extendee
+	0,  // [0:12] is the sub-list for field type_name
 }
 
 func init() { file_producerpb_proto_init() }
@@ -880,7 +902,7 @@ func file_producerpb_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_producerpb_proto_rawDesc), len(file_producerpb_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   9,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

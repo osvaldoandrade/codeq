@@ -49,7 +49,11 @@ message CreateTask {
   string idempotency_key = 7;
   google.protobuf.Timestamp run_at = 8;
   int32 delay_seconds = 9;
-  string trace_parent = 10;     // W3C trace context (optional)
+  // trace_parent and trace_state are the W3C trace context the task belongs to,
+  // spelled like the headers traceparent and tracestate. The worker and the
+  // result callback continue that trace. A trace_parent that is not valid counts
+  // as absent, and so does a trace_state without one.
+  string trace_parent = 10;
   string trace_state = 11;
   // deduplication_key collapses this create into a task of the same tenant,
   // command and key that still waits to be claimed (ADR 0004). Exclusive
@@ -62,6 +66,11 @@ message CreateTask {
   // max_deferrals bounds how often the task may be given back unused before
   // giving it back counts as a delivery. 0 means the default of the server.
   int32 max_deferrals = 15;
+  // metadata is stored with the task and returned to every reader and worker:
+  // at most 16 entries, keys of 1 to 64 characters from [A-Za-z0-9._:@+-] and
+  // values of at most 256 bytes. Keys that start with "codeq." are reserved for
+  // the server.
+  map<string, string> metadata = 16;
 }
 
 // CreateTaskBatch is a producer pipelining N CreateTasks into a single

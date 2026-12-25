@@ -58,7 +58,15 @@ type Task struct {
 	// in attempts.
 	Deferrals int32 `protobuf:"varint,15,opt,name=deferrals,proto3" json:"deferrals,omitempty"`
 	// max_deferrals bounds deferrals. 0 means the default of the server.
-	MaxDeferrals  int32 `protobuf:"varint,16,opt,name=max_deferrals,json=maxDeferrals,proto3" json:"max_deferrals,omitempty"`
+	MaxDeferrals int32 `protobuf:"varint,16,opt,name=max_deferrals,json=maxDeferrals,proto3" json:"max_deferrals,omitempty"`
+	// metadata is what the producer says about the task next to its payload. It
+	// is the same on every delivery.
+	Metadata map[string]string `protobuf:"bytes,17,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// trace_parent and trace_state are the W3C trace context the task was created
+	// in. A worker continues the trace by making the span of its run a child of
+	// it. Both are empty when the task has none.
+	TraceParent   string `protobuf:"bytes,18,opt,name=trace_parent,json=traceParent,proto3" json:"trace_parent,omitempty"`
+	TraceState    string `protobuf:"bytes,19,opt,name=trace_state,json=traceState,proto3" json:"trace_state,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -203,6 +211,27 @@ func (x *Task) GetMaxDeferrals() int32 {
 		return x.MaxDeferrals
 	}
 	return 0
+}
+
+func (x *Task) GetMetadata() map[string]string {
+	if x != nil {
+		return x.Metadata
+	}
+	return nil
+}
+
+func (x *Task) GetTraceParent() string {
+	if x != nil {
+		return x.TraceParent
+	}
+	return ""
+}
+
+func (x *Task) GetTraceState() string {
+	if x != nil {
+		return x.TraceState
+	}
+	return ""
 }
 
 // Hello is the FIRST message a worker MUST send on a freshly-opened
@@ -1751,7 +1780,7 @@ var File_workerpb_proto protoreflect.FileDescriptor
 
 const file_workerpb_proto_rawDesc = "" +
 	"\n" +
-	"\x0eworkerpb.proto\x12\bworkerpb\x1a\x1fgoogle/protobuf/timestamp.proto\"\xa6\x04\n" +
+	"\x0eworkerpb.proto\x12\bworkerpb\x1a\x1fgoogle/protobuf/timestamp.proto\"\xe1\x05\n" +
 	"\x04Task\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\acommand\x18\x02 \x01(\tR\acommand\x12\x18\n" +
@@ -1773,7 +1802,14 @@ const file_workerpb_proto_rawDesc = "" +
 	"\n" +
 	"expires_at\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12\x1c\n" +
 	"\tdeferrals\x18\x0f \x01(\x05R\tdeferrals\x12#\n" +
-	"\rmax_deferrals\x18\x10 \x01(\x05R\fmaxDeferrals\":\n" +
+	"\rmax_deferrals\x18\x10 \x01(\x05R\fmaxDeferrals\x128\n" +
+	"\bmetadata\x18\x11 \x03(\v2\x1c.workerpb.Task.MetadataEntryR\bmetadata\x12!\n" +
+	"\ftrace_parent\x18\x12 \x01(\tR\vtraceParent\x12\x1f\n" +
+	"\vtrace_state\x18\x13 \x01(\tR\n" +
+	"traceState\x1a;\n" +
+	"\rMetadataEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\":\n" +
 	"\x05Hello\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x1b\n" +
 	"\tworker_id\x18\x02 \x01(\tR\bworkerId\"^\n" +
@@ -1890,7 +1926,7 @@ func file_workerpb_proto_rawDescGZIP() []byte {
 	return file_workerpb_proto_rawDescData
 }
 
-var file_workerpb_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
+var file_workerpb_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
 var file_workerpb_proto_goTypes = []any{
 	(*Task)(nil),                  // 0: workerpb.Task
 	(*Hello)(nil),                 // 1: workerpb.Hello
@@ -1913,41 +1949,43 @@ var file_workerpb_proto_goTypes = []any{
 	(*AbandonAck)(nil),            // 18: workerpb.AbandonAck
 	(*ServerError)(nil),           // 19: workerpb.ServerError
 	(*ServerEvent)(nil),           // 20: workerpb.ServerEvent
-	(*timestamppb.Timestamp)(nil), // 21: google.protobuf.Timestamp
+	nil,                           // 21: workerpb.Task.MetadataEntry
+	(*timestamppb.Timestamp)(nil), // 22: google.protobuf.Timestamp
 }
 var file_workerpb_proto_depIdxs = []int32{
-	21, // 0: workerpb.Task.created_at:type_name -> google.protobuf.Timestamp
-	21, // 1: workerpb.Task.updated_at:type_name -> google.protobuf.Timestamp
-	21, // 2: workerpb.Task.expires_at:type_name -> google.protobuf.Timestamp
-	3,  // 3: workerpb.ResultBatch.results:type_name -> workerpb.Result
-	1,  // 4: workerpb.WorkerEvent.hello:type_name -> workerpb.Hello
-	2,  // 5: workerpb.WorkerEvent.ready:type_name -> workerpb.Ready
-	3,  // 6: workerpb.WorkerEvent.result:type_name -> workerpb.Result
-	4,  // 7: workerpb.WorkerEvent.nack:type_name -> workerpb.Nack
-	6,  // 8: workerpb.WorkerEvent.heartbeat:type_name -> workerpb.Heartbeat
-	7,  // 9: workerpb.WorkerEvent.abandon:type_name -> workerpb.Abandon
-	8,  // 10: workerpb.WorkerEvent.result_batch:type_name -> workerpb.ResultBatch
-	5,  // 11: workerpb.WorkerEvent.defer:type_name -> workerpb.Defer
-	0,  // 12: workerpb.TaskAssignment.task:type_name -> workerpb.Task
-	0,  // 13: workerpb.TaskBatch.tasks:type_name -> workerpb.Task
-	14, // 14: workerpb.ResultAckBatch.acks:type_name -> workerpb.ResultAck
-	10, // 15: workerpb.ServerEvent.hello_ack:type_name -> workerpb.HelloAck
-	11, // 16: workerpb.ServerEvent.task:type_name -> workerpb.TaskAssignment
-	14, // 17: workerpb.ServerEvent.result_ack:type_name -> workerpb.ResultAck
-	15, // 18: workerpb.ServerEvent.heartbeat_ack:type_name -> workerpb.HeartbeatAck
-	16, // 19: workerpb.ServerEvent.nack_ack:type_name -> workerpb.NackAck
-	18, // 20: workerpb.ServerEvent.abandon_ack:type_name -> workerpb.AbandonAck
-	19, // 21: workerpb.ServerEvent.error:type_name -> workerpb.ServerError
-	12, // 22: workerpb.ServerEvent.task_batch:type_name -> workerpb.TaskBatch
-	13, // 23: workerpb.ServerEvent.result_ack_batch:type_name -> workerpb.ResultAckBatch
-	17, // 24: workerpb.ServerEvent.defer_ack:type_name -> workerpb.DeferAck
-	9,  // 25: workerpb.WorkerStream.Stream:input_type -> workerpb.WorkerEvent
-	20, // 26: workerpb.WorkerStream.Stream:output_type -> workerpb.ServerEvent
-	26, // [26:27] is the sub-list for method output_type
-	25, // [25:26] is the sub-list for method input_type
-	25, // [25:25] is the sub-list for extension type_name
-	25, // [25:25] is the sub-list for extension extendee
-	0,  // [0:25] is the sub-list for field type_name
+	22, // 0: workerpb.Task.created_at:type_name -> google.protobuf.Timestamp
+	22, // 1: workerpb.Task.updated_at:type_name -> google.protobuf.Timestamp
+	22, // 2: workerpb.Task.expires_at:type_name -> google.protobuf.Timestamp
+	21, // 3: workerpb.Task.metadata:type_name -> workerpb.Task.MetadataEntry
+	3,  // 4: workerpb.ResultBatch.results:type_name -> workerpb.Result
+	1,  // 5: workerpb.WorkerEvent.hello:type_name -> workerpb.Hello
+	2,  // 6: workerpb.WorkerEvent.ready:type_name -> workerpb.Ready
+	3,  // 7: workerpb.WorkerEvent.result:type_name -> workerpb.Result
+	4,  // 8: workerpb.WorkerEvent.nack:type_name -> workerpb.Nack
+	6,  // 9: workerpb.WorkerEvent.heartbeat:type_name -> workerpb.Heartbeat
+	7,  // 10: workerpb.WorkerEvent.abandon:type_name -> workerpb.Abandon
+	8,  // 11: workerpb.WorkerEvent.result_batch:type_name -> workerpb.ResultBatch
+	5,  // 12: workerpb.WorkerEvent.defer:type_name -> workerpb.Defer
+	0,  // 13: workerpb.TaskAssignment.task:type_name -> workerpb.Task
+	0,  // 14: workerpb.TaskBatch.tasks:type_name -> workerpb.Task
+	14, // 15: workerpb.ResultAckBatch.acks:type_name -> workerpb.ResultAck
+	10, // 16: workerpb.ServerEvent.hello_ack:type_name -> workerpb.HelloAck
+	11, // 17: workerpb.ServerEvent.task:type_name -> workerpb.TaskAssignment
+	14, // 18: workerpb.ServerEvent.result_ack:type_name -> workerpb.ResultAck
+	15, // 19: workerpb.ServerEvent.heartbeat_ack:type_name -> workerpb.HeartbeatAck
+	16, // 20: workerpb.ServerEvent.nack_ack:type_name -> workerpb.NackAck
+	18, // 21: workerpb.ServerEvent.abandon_ack:type_name -> workerpb.AbandonAck
+	19, // 22: workerpb.ServerEvent.error:type_name -> workerpb.ServerError
+	12, // 23: workerpb.ServerEvent.task_batch:type_name -> workerpb.TaskBatch
+	13, // 24: workerpb.ServerEvent.result_ack_batch:type_name -> workerpb.ResultAckBatch
+	17, // 25: workerpb.ServerEvent.defer_ack:type_name -> workerpb.DeferAck
+	9,  // 26: workerpb.WorkerStream.Stream:input_type -> workerpb.WorkerEvent
+	20, // 27: workerpb.WorkerStream.Stream:output_type -> workerpb.ServerEvent
+	27, // [27:28] is the sub-list for method output_type
+	26, // [26:27] is the sub-list for method input_type
+	26, // [26:26] is the sub-list for extension type_name
+	26, // [26:26] is the sub-list for extension extendee
+	0,  // [0:26] is the sub-list for field type_name
 }
 
 func init() { file_workerpb_proto_init() }
@@ -1984,7 +2022,7 @@ func file_workerpb_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_workerpb_proto_rawDesc), len(file_workerpb_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   21,
+			NumMessages:   22,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
