@@ -53,8 +53,12 @@ var knownIssues = map[string]knownIssue{
 	"task-created-twice":        {issue: issueStaleLeaderCreates},
 	"create-made-two-tasks":     {issue: issueStaleLeaderCreates},
 	"idempotency-key-two-tasks": {issue: issueStaleLeaderCreates},
-	"two-tasks-in-one-slot":     {issue: issueStaleLeaderCreates},
-	"task-without-slot":         {issue: issueStaleLeaderCreates},
+	// A slot the new leader fires again shows as one of three rules: the
+	// two tasks fall in one second, or the second task has no slot left,
+	// or the schedule was read once with each task as the slot's own.
+	"two-tasks-in-one-slot": {issue: issueStaleLeaderCreates},
+	"task-without-slot":     {issue: issueStaleLeaderCreates},
+	"slot-has-two-tasks":    {issue: issueStaleLeaderCreates},
 	// A restarted node applies its whole log again. If it is elected
 	// meanwhile, no write is acknowledged until it is done, which on a log
 	// of minutes takes longer than the recovery bound.
