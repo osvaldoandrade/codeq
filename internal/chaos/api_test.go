@@ -292,6 +292,8 @@ type claimed struct {
 	delivery string
 	task     Task
 	poison   bool
+	// sent is when the claim was sent: the lease cannot be older.
+	sent time.Time
 }
 
 // Claim sends one long-poll claim and records it. The second value is nil
@@ -307,7 +309,7 @@ func (a *api) Claim(client, node string, worker int, commands []string) (Op, *cl
 	var w wireTask
 	_ = json.Unmarshal(ans.body, &w)
 	op.Delivery = "d" + strconv.FormatInt(a.count.deliveries.Add(1), 10)
-	return a.record(op, ans), &claimed{delivery: op.Delivery, task: *op.Task, poison: w.payload().Poison}
+	return a.record(op, ans), &claimed{delivery: op.Delivery, task: *op.Task, poison: w.payload().Poison, sent: op.Start}
 }
 
 // NewToken returns a marker for one result submission.

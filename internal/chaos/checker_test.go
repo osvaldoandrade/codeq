@@ -47,12 +47,32 @@ func TestCheck_I1_AcknowledgedTaskLostOnOneNode(t *testing.T) {
 
 func TestCheck_I1_TaskNotFinished(t *testing.T) {
 	r := validRun()
+	// The create was acknowledged and no worker ever received the task.
+	stuck := task("u-z", cmdMain, "z", 5000)
+	r.create(4990, 5010, Ack, Op{Logical: "z"}, &stuck)
+	r.finish(stuck, StatusPending, 0, "")
+	rep := checkRun(r)
+	wantViolation(t, rep, i1, "task-not-finished")
+	if !strings.Contains(rep.Violations[0].Detail, "create acknowledged: true") {
+		t.Fatalf("the violation hides that the create was acknowledged: %s", rep.Violations[0])
+	}
+}
+
+// The server acknowledged the result and the task is back to waiting: a
+// lease-expiry requeue computed from the task as it was before the result
+// overwrote the completion.
+func TestCheck_I1_AcknowledgedResultUndone(t *testing.T) {
+	r := validRun()
 	r.eachNode(func(n *NodeState) {
-		stuck := n.Tasks["u-c"]
-		stuck.Status = StatusPending
-		n.Tasks["u-c"] = stuck
+		reopened := n.Tasks["u-d"]
+		reopened.Status, reopened.Location = StatusPending, "DELAYED_ZSET"
+		n.Tasks["u-d"] = reopened
 	})
-	wantViolation(t, checkRun(r), i1, "task-not-finished")
+	rep := checkRun(r)
+	wantViolation(t, rep, i1, "acknowledged-result-undone")
+	if len(rep.Violations) != 1 {
+		t.Fatalf("want the one violation, got %v", rep.Violations)
+	}
 }
 
 // A task whose create was never acknowledged is not promised to exist, but
@@ -437,6 +457,26 @@ func TestCheck_NotesAStoreThatWentBackInTime(t *testing.T) {
 	lagging.ops[len(lagging.ops)-1].Node = "n3"
 	if rep := checkRun(lagging); len(rep.Notes) != 0 || rep.HasNote(NoteStoreWentBack) {
 		t.Fatalf("a node that lags was reported: %v", rep.Notes)
+	}
+}
+
+// The server acknowledged a result that came as the lease ran out, and
+// then handed the task to another worker. No rule forbids a delivery after
+// an expired lease, so this is a note; it is still a result the server had.
+func TestCheck_NotesATaskDeliveredAgainAfterItsResult(t *testing.T) {
+	r := validRun()
+	for i := range r.ops {
+		if r.ops[i].Token == "tok-d-late" {
+			r.ops[i].Outcome, r.ops[i].Start, r.ops[i].End = Ack, at(4400), at(4420)
+		}
+	}
+	rep := checkRun(r)
+	if !rep.OK() {
+		t.Fatalf("a redelivery after a late result was reported as a violation: %v", rep.Violations)
+	}
+	if len(rep.Notes) != 1 || rep.Notes[0].Kind != NoteRedeliveredAfterResult ||
+		!strings.Contains(rep.Notes[0].Detail, "1 tasks") || !strings.Contains(rep.Notes[0].Detail, "u-d") {
+		t.Fatalf("want one note about u-d, got %v", rep.Notes)
 	}
 }
 

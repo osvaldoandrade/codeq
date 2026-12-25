@@ -23,6 +23,9 @@ const (
 	dedupKeys = 4
 	// probeTimeout bounds one create of a probe.
 	probeTimeout = 2 * time.Second
+	// deadlineShare is the percentage of deliveries a worker finishes right
+	// as their lease runs out.
+	deadlineShare = 6
 )
 
 // stream returns a random source that depends only on the seed and on who
@@ -292,6 +295,11 @@ func (k *worker) handle(c *claimed) {
 
 func (k *worker) misbehave(c *claimed) {
 	switch roll := k.rng.IntN(100); {
+	case roll < deadlineShare:
+		// Work until the lease is about to end, or has just ended, and
+		// submit then: the result meets the requeue of the expired lease.
+		time.Sleep(time.Until(c.sent.Add((leaseSeconds-1)*time.Second + between(k.rng, 0, 1600*time.Millisecond))))
+		k.finish(c, StatusCompleted)
 	case roll < 70:
 		// Most work is quick; some takes a good part of the lease.
 		work := between(k.rng, 0, 150*time.Millisecond)

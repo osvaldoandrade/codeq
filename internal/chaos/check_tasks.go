@@ -44,10 +44,29 @@ func (c *checker) checkReadable(id string) {
 	if acked && len(missing) > 0 {
 		c.fail(i1, "acked-task-missing", id, "its create was acknowledged, but %s cannot read it", strings.Join(missing, ", "))
 	}
-	if len(unfinished) > 0 {
-		c.fail(i1, "task-not-finished", id, "not finished after the queues drained (%s; create acknowledged: %t)",
-			strings.Join(unfinished, ", "), acked)
+	if len(unfinished) == 0 {
+		return
 	}
+	// A task the server said was finished is its own case: the server did
+	// not lose track of the task, it took an acknowledged result back.
+	if c.resultAcknowledged(id) {
+		c.fail(i1, "acknowledged-result-undone", id, "the server acknowledged a result for it, yet it is not finished after the queues drained (%s)",
+			strings.Join(unfinished, ", "))
+		return
+	}
+	c.fail(i1, "task-not-finished", id, "not finished after the queues drained (%s; create acknowledged: %t)",
+		strings.Join(unfinished, ", "), acked)
+}
+
+// resultAcknowledged reports whether the server acknowledged a result for
+// the task.
+func (c *checker) resultAcknowledged(id string) bool {
+	for _, op := range c.results[id] {
+		if op.Outcome == Ack {
+			return true
+		}
+	}
+	return false
 }
 
 // checkOutcome requires a finished task to have finished for a reason a

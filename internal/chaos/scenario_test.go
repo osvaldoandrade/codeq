@@ -59,11 +59,15 @@ var knownIssues = map[string]knownIssue{
 	// meanwhile, no write is acknowledged until it is done, which on a log
 	// of minutes takes longer than the recovery bound.
 	"no-write-after-fault": {issue: issueReplayAfterRestart, withNote: NoteStoreWentBack},
+	// The requeue of an expired lease overwrites a result the server has
+	// just acknowledged, and can leave the task in no queue at all.
+	"acknowledged-result-undone": {issue: issueResultUndone},
 }
 
 const (
 	issueReplayAfterRestart = "https://github.com/osvaldoandrade/codeq/issues/813"
 	issueStaleLeaderCreates = "https://github.com/osvaldoandrade/codeq/issues/814"
+	issueResultUndone       = "https://github.com/osvaldoandrade/codeq/issues/818"
 )
 
 // scenario is one run: a cluster, its clients, and the nemesis's view.

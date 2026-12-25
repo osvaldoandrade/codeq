@@ -57,7 +57,7 @@ windows that only exist while a message is on its way.
 - Eight worker loops under four worker identities claim with long-poll and
   then complete, fail, nack or abandon the task, or stop answering so the
   lease expires. Some of those come back after the lease is gone and submit
-  a result anyway.
+  a result anyway, and some finish just as their lease runs out.
 - One schedule with `@every 1s` enqueues into a command of its own.
 
 A client counts only a 2xx as an acknowledgement. A 5xx, a timeout, a broken
@@ -161,11 +161,17 @@ with the fix of its issue.
 |---|---|
 | #814 | after a leader change, a create with a `taskId` writes the task again, a create with an `idempotencyKey` makes a second task, and a schedule slot fires twice (I3, I5). Most runs of `TestChaos_KillLeader` hit it |
 | #813 | a restarted node applies its whole log again: its store goes back in time (note `store-went-back`), and while such a node is the new leader no write is acknowledged. With 20 s of faults that takes 2 to 3 s; with minutes of faults it passes the 15 s of I6 |
+| #818 | a result that arrives as its lease runs out is acknowledged and then overwritten by the requeue of the expired lease. Usually the task runs again (note `redelivered-after-result`, one or two tasks per run); once in about twenty runs of `TestChaos_PartitionLeader` it was left `PENDING` in no queue (I1) |
 | #815 | writes that fail in replication are answered 400 or 500 (note `client-error-for-replication-failure`). The harness counts them as unknown outcomes, so no invariant fails for it |
 
 The report also carries **notes**: things worth a look that break no
-invariant. Besides the two above there is `stale-counter`, a queue counter
+invariant. Besides the three above there is `stale-counter`, a queue counter
 that still counts tasks that are all finished.
+
+`redelivered-after-result` is a note and not a violation on purpose. The
+first lease had run out when the task was delivered again, and delivery at
+least once permits a second delivery after an expired lease. What makes it
+a bug is that the server had acknowledged the result.
 
 ## What the harness needs from the machine
 

@@ -77,6 +77,9 @@ const (
 	// NoteClientErrorForReplication: a write that failed in replication
 	// was answered with a 4xx.
 	NoteClientErrorForReplication = "client-error-for-replication-failure"
+	// NoteRedeliveredAfterResult: a task was claimed again after the
+	// server had acknowledged a result for it.
+	NoteRedeliveredAfterResult = "redelivered-after-result"
 )
 
 // String renders the note on one line.
