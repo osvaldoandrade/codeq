@@ -20,6 +20,7 @@ func TestCheckAcceptsEveryCategory(t *testing.T) {
 		"upcoming-8-durable.md":       "- Raft will sync to disk by default.\n",
 		"added-9-saved-with-crlf.md":  "- Saved on Windows,\r\n  with a continuation.\r\n",
 		"added-10-0-digits-2-slug.md": "- Digits and dashes are fine in a slug.   \n",
+		"added-12-links.md":           "- See [the\n  guide](https://example.com/guide#a), or `tasks[](docs)` in code.\n",
 		// Neither is a fragment: the README describes the convention, and
 		// hidden files are left behind by editors and file managers.
 		".DS_Store":              "\x00\x01",
@@ -31,7 +32,7 @@ func TestCheckAcceptsEveryCategory(t *testing.T) {
 	if got.status != exitOK || got.stderr != "" {
 		t.Fatalf("status %d, stderr:\n%s", got.status, got.stderr)
 	}
-	if want := "changelog.d: 10 fragments ok\n"; got.stdout != want {
+	if want := "changelog.d: 11 fragments ok\n"; got.stdout != want {
 		t.Errorf("stdout %q, want %q", got.stdout, want)
 	}
 }
@@ -74,6 +75,10 @@ func TestCheckNamesEveryBadFile(t *testing.T) {
 		"added-21-one-space.md":             {content: "- A thing,\n continued with one space.\n", reason: "line 2 is neither a bullet"},
 		"added-22-prose-after.md":           {content: "- A thing.\n\nA paragraph.\n", reason: "line 3 is neither a bullet"},
 		"added-23-heading-after.md":         {content: "- A thing.\n## More\n- Another.\n", reason: "line 2 is neither a bullet"},
+		"added-26-link.md": {
+			content: "- A thing, see\n  [the guide](docs/guide.md#a-thing) and\n  [another](https://example.com/x).\n",
+			reason:  `line 2 links to "docs/guide.md#a-thing": write the whole URL`,
+		},
 		// A hidden markdown file is checked like any other: skipped, it would
 		// never be released.
 		".fixed-25-hidden.md": {content: "- A thing.\n", reason: badName},

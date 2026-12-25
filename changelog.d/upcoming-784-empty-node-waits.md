@@ -6,7 +6,7 @@
   writes it had confirmed, and an acknowledged write can be lost when the leader
   fails at that moment. If you replace nodes or empty their volumes with a script,
   add the two commands to it when you upgrade. Until then follow
-  [the steps for an empty data directory](docs/storage-safety.md#a-node-that-starts-with-an-empty-data-directory).
+  [the steps for an empty data directory](https://github.com/osvaldoandrade/codeq/blob/main/docs/storage-safety.md#a-node-that-starts-with-an-empty-data-directory).
   Nothing changes for a new cluster, for a server without Raft, and for nodes that
   keep their data directory
   ([#784](https://github.com/osvaldoandrade/codeq/issues/784)).

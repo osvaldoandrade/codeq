@@ -27,6 +27,10 @@ matters, what they have to do. A `breaking` fragment says what breaks and what
 to do about it. An `upcoming` fragment says what the next release will change
 and what to do now.
 
+Write a link as a whole URL
+(`https://github.com/osvaldoandrade/codeq/blob/main/docs/...`): the bullets are
+also the text of the release on GitHub, where a relative link leads nowhere.
+
 `make changelog-check` validates the files and is part of `make ci`. At
 release time `make changelog-release VERSION=x.y.z` moves them into
 `CHANGELOG.md` and `UPGRADING.md` and deletes them.
