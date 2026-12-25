@@ -1,5 +1,10 @@
 // Package workerpb defines the external worker streaming protocol.
 //
+// It is the old name of codeq.worker.v1 (api/proto/codeq/worker/v1), which has
+// everything that is here with the same field numbers. v0.9.0 serves both names,
+// and the release after it serves only the new one and drops this package. Do not
+// use it in new code. What is added here has to be added there too.
+//
 // Goal: replace the per-call HTTP round-trip on the claim+result hot
 // path (one POST /claim → one POST /tasks/<id>/result per task) with a
 // single long-lived bidirectional gRPC stream per worker. Auth and

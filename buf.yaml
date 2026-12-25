@@ -1,4 +1,6 @@
 version: v2
 modules:
+  - path: api/proto
+  # The packages of before v0.9.0. The release after it removes them.
   - path: pkg/api/producerpb
   - path: pkg/api/workerpb
