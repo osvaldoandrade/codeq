@@ -26,7 +26,11 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
+// ResultCallbackService calls the webhook of a task that has ended.
 type ResultCallbackService interface {
+	// Send delivers rec in the background. The request carries the trace
+	// context task was created in, whoever ended the task: a worker, a batch
+	// of results or the server itself.
 	Send(ctx context.Context, task domain.Task, rec domain.ResultRecord)
 }
 
@@ -83,7 +87,18 @@ func (s *resultCallbackService) Send(ctx context.Context, task domain.Task, rec 
 	}
 
 	b, _ := sonic.Marshal(payload)
-	go s.sendWithRetry(context.WithoutCancel(ctx), task.Command, task.Webhook, b)
+	go s.sendWithRetry(inTraceOf(context.WithoutCancel(ctx), &task), task.Command, task.Webhook, b)
+}
+
+// inTraceOf returns ctx in the trace that task was created in. A span of that
+// trace that is active already stays the parent of what follows, as the span of
+// a submitted result does. A task without a trace context leaves ctx as it is.
+func inTraceOf(ctx context.Context, task *domain.Task) context.Context {
+	created := tracing.ContextWithRemoteParent(ctx, task.TraceParent, task.TraceState)
+	if trace.SpanContextFromContext(created).TraceID() == trace.SpanContextFromContext(ctx).TraceID() {
+		return ctx
+	}
+	return created
 }
 
 func (s *resultCallbackService) sendWithRetry(ctx context.Context, cmd domain.Command, url string, body []byte) {
