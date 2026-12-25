@@ -60,9 +60,9 @@ func TestTraceContextMiddlewareReadsTheHeaders(t *testing.T) {
 func TestTracingMiddlewareRunsTheRequestInASpan(t *testing.T) {
 	recorded := spans.Record(t)
 	got := serveTraced(t, TracingMiddleware("codeq"), map[string]string{"traceparent": spans.TraceParent})
-	all := recorded.GetSpans()
+	all := spans.InTrace(recorded, spans.TraceID)
 	if len(all) != 1 || all[0].Name != "HTTP GET /tasks/:id" || spans.Parent(all[0].Parent) != spans.TraceParent {
-		t.Fatalf("recorded %+v, want the span of the request below the one of the client", all)
+		t.Fatalf("in the trace of the client %+v, want the span of the request below the one of the client", all)
 	}
 	if spans.Parent(got) != spans.Parent(all[0].SpanContext) {
 		t.Fatalf("the handler sees %q, want the span of the request", spans.Parent(got))

@@ -121,9 +121,10 @@ func TestCallbacksContinueTheTraceOfTheirTask(t *testing.T) {
 	}
 }
 
+// named returns the recorded spans called name in the trace of the producer.
 func named(recorded *tracetest.InMemoryExporter, name string) tracetest.SpanStubs {
 	var out tracetest.SpanStubs
-	for _, span := range recorded.GetSpans() {
+	for _, span := range spans.InTrace(recorded, spans.TraceID) {
 		if span.Name == name {
 			out = append(out, span)
 		}
