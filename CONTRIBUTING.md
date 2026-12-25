@@ -350,6 +350,8 @@ For maintainers. A release `x.y.z` is cut from `main`:
    ````
    This adds the section of the release to `CHANGELOG.md` and to
    `UPGRADING.md` and deletes the fragments it used.
+   For a minor release, also close its cluster version in the golden list of
+   `internal/core/clusterversion/features_test.go`: `make ci` fails until it is.
 2. Commit the result, open a pull request and merge it.
 3. Run the **Cut Release** workflow with the version. It checks that
    `CHANGELOG.md` has the section, pushes the tag `vx.y.z` and starts the
