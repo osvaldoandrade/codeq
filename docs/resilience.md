@@ -159,9 +159,9 @@ with the fix of its issue.
 
 | Issue | What the harness sees |
 |---|---|
-| #814 | after a leader change, a create with a `taskId` writes the task again, a create with an `idempotencyKey` makes a second task, and a schedule slot fires twice (I3, I5). Most runs of `TestChaos_KillLeader` hit it |
+| #814 | after a leader change, a create with a `taskId` writes the task again, a create with an `idempotencyKey` makes a second task, and a schedule slot fires twice (I3, I5). About half the runs of `TestChaos_KillLeader` hit it, and some of `TestChaos_RestartLoop` |
 | #813 | a restarted node applies its whole log again: its store goes back in time (note `store-went-back`), and while such a node is the new leader no write is acknowledged. With 20 s of faults that takes 2 to 3 s; with minutes of faults it passes the 15 s of I6 |
-| #818 | a result that arrives as its lease runs out is acknowledged and then overwritten by the requeue of the expired lease. Usually the task runs again (note `redelivered-after-result`, one or two tasks per run); once in about twenty runs of `TestChaos_PartitionLeader` it was left `PENDING` in no queue (I1) |
+| #818 | a result that arrives as its lease runs out is acknowledged and then overwritten by the requeue of the expired lease. Usually the task runs again (note `redelivered-after-result`, one to four tasks in most scenarios); once in 24 runs of `TestChaos_PartitionLeader` it was left `PENDING` in no queue (I1) |
 | #815 | writes that fail in replication are answered 400 or 500 (note `client-error-for-replication-failure`). The harness counts them as unknown outcomes, so no invariant fails for it |
 
 The report also carries **notes**: things worth a look that break no

@@ -93,28 +93,37 @@ func outOfPorts(err error) bool {
 }
 
 const (
-	// portProbe is how many connections must open at once before the
-	// machine counts as having ports again.
+	// portProbe is how many connections must open at once for one probe
+	// to pass.
 	portProbe = 48
+	// portCalm is how many probes in a row must pass, portPause apart,
+	// before the machine counts as having ports again. Whoever used them
+	// up tends to do so in bursts, and one probe between two bursts would
+	// send the next attempt straight into the second.
+	portCalm  = 5
+	portPause = 1500 * time.Millisecond
 	// portWait bounds the wait for that.
 	portWait = 2 * time.Minute
 )
 
-// waitForPorts waits until the machine hands out local ports again, and
-// reports whether it did within portWait.
+// waitForPorts waits until the machine has handed out local ports for
+// portCalm probes in a row, and reports whether it did within portWait.
 func waitForPorts(t *testing.T) bool {
 	t.Helper()
 	started := time.Now()
-	for {
-		if portsAvailable() {
-			t.Logf("environment: local ports are available again after %s", time.Since(started).Round(time.Second))
-			return true
-		}
+	for calm := 0; calm < portCalm; {
 		if time.Since(started) > portWait {
 			return false
 		}
-		time.Sleep(3 * time.Second)
+		if portsAvailable() {
+			calm++
+		} else {
+			calm = 0
+		}
+		time.Sleep(portPause)
 	}
+	t.Logf("environment: local ports are available again after %s", time.Since(started).Round(time.Second))
+	return true
 }
 
 // portsAvailable opens portProbe connections to a listener of its own and
