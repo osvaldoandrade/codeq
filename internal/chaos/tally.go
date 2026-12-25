@@ -2,6 +2,7 @@ package chaos
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -45,10 +46,16 @@ type Tally struct {
 	// cancelled, and CancelledHeld the number of those that a worker held.
 	// Stopped is how many of the latter their worker ended as CANCELLED.
 	CancelledWaiting, CancelledHeld, Stopped int
+	// Keyed is the number of deliveries of tasks with a concurrency key whose lease
+	// certainly stood for a time, and Filled the number of those that left their key
+	// no room for another task, where its limit is two or more. BackInLine is how
+	// often a task of the ordered queue was delivered again while a later one of its
+	// key waited.
+	Keyed, Filled, BackInLine int
 }
 
-// Summarize tallies a history.
-func Summarize(ops []Op) Tally {
+// Summarize tallies the history of a run with the given options.
+func Summarize(ops []Op, opt Options) Tally {
 	t := Tally{Counts: map[Kind]map[Outcome]int{}, Unknown: map[string]int{}}
 	sent := map[string]int{}
 	delivered := map[string]int{}
@@ -77,6 +84,7 @@ func Summarize(ops []Op) Tally {
 		t.countPause(held, ops)
 	}
 	t.countCancels(ops)
+	t.countKeys(newChecker(ops, FinalState{}, opt))
 	return t
 }
 
@@ -144,6 +152,41 @@ func (t *Tally) countCancels(ops []Op) {
 	t.CancelledWaiting, t.CancelledHeld = len(waiting), len(held)
 }
 
+// countKeys counts what the tasks with a concurrency key did.
+func (t *Tally) countKeys(c *checker) {
+	for _, holds := range c.keyHolds() {
+		t.Keyed += len(holds)
+		for i := range holds {
+			if others, limit := c.alongside(holds, i); limit > 1 && len(others)+1 >= limit {
+				t.Filled++
+			}
+		}
+	}
+	for _, line := range c.sequences() {
+		for i := range line {
+			t.BackInLine += c.returnsBefore(line[i], line[i+1:])
+		}
+	}
+}
+
+// returnsBefore counts how often a task was delivered again while one behind it
+// waited.
+func (c *checker) returnsBefore(s sequenced, behind []sequenced) int {
+	n := 0
+	for i, claim := range c.deliveries[s.task.ID] {
+		if i > 0 && slices.ContainsFunc(behind, func(later sequenced) bool { return later.waitedDuring(claim) }) {
+			n++
+		}
+	}
+	return n
+}
+
+// waitedDuring reports whether the task was there before a claim and not handed out
+// until after it.
+func (s sequenced) waitedDuring(claim *Op) bool {
+	return s.answered.Before(claim.Start) && (s.delivered.IsZero() || s.delivered.After(claim.End))
+}
+
 func (t *Tally) count(op *Op) {
 	if t.Counts[op.Kind] == nil {
 		t.Counts[op.Kind] = map[Outcome]int{}
@@ -198,6 +241,7 @@ func (t Tally) String() string {
 		t.Deliveries, t.Redelivered, t.Slots, t.CaughtUp)
 	fmt.Fprintf(&b, "pauses confirmed: %d (%s in all, with %d creates for the paused queue)\n", t.Held, t.HeldFor.Round(time.Millisecond), t.HeldBack)
 	fmt.Fprintf(&b, "tasks cancelled while they waited: %d; while a worker held them: %d (%d of them ended by a CANCELLED result)\n", t.CancelledWaiting, t.CancelledHeld, t.Stopped)
+	fmt.Fprintf(&b, "deliveries with a concurrency key: %d (%d filled a key with a limit above one); ordered tasks delivered again while a later one waited: %d\n", t.Keyed, t.Filled, t.BackInLine)
 	keys := sortedKeys(t.Unknown)
 	sort.SliceStable(keys, func(i, j int) bool { return t.Unknown[keys[i]] > t.Unknown[keys[j]] })
 	for _, k := range keys {

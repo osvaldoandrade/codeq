@@ -118,7 +118,7 @@ func TestSummarize(t *testing.T) {
 		{Kind: KindResult, Outcome: Rejected, Status: 403},
 		{Kind: KindFault, Fault: "kill"},
 	}
-	tally := Summarize(ops)
+	tally := Summarize(ops, DefaultOptions())
 	if tally.Faults != 1 || tally.Counts[KindCreate][Ack] != 1 || tally.Counts[KindCreate][Unknown] != 3 || tally.Counts[KindCreate][NotWritten] != 1 || tally.Counts[KindResult][Rejected] != 1 {
 		t.Fatalf("Summarize = %+v", tally)
 	}
@@ -141,7 +141,7 @@ func TestSummarize(t *testing.T) {
 // three slots and nine; five of the nine had to wait until the slot after them
 // had come as well.
 func TestSummarize_CountsWhatTheRunExercised(t *testing.T) {
-	tally := Summarize(validRun().ops)
+	tally := Summarize(validRun().ops, bothSchedules())
 	if tally.Resent != 2 || tally.Replayed != 2 || tally.Joined != 1 {
 		t.Errorf("resent %d, replayed %d, joined %d; want 2, 2, 1", tally.Resent, tally.Replayed, tally.Joined)
 	}
@@ -165,7 +165,7 @@ func TestSummarize_CountsWhatTheRunExercised(t *testing.T) {
 // and one of those workers stops; the cancel of a finished task counts for
 // neither.
 func TestSummarize_CountsWhereCancelsFindTheirTasks(t *testing.T) {
-	tally := Summarize(cancelledRun().ops)
+	tally := Summarize(cancelledRun().ops, bothSchedules())
 	if tally.CancelledWaiting != 1 || tally.CancelledHeld != 3 || tally.Stopped != 1 {
 		t.Errorf("waiting %d, held %d, stopped %d; want 1, 3, 1", tally.CancelledWaiting, tally.CancelledHeld, tally.Stopped)
 	}
@@ -173,5 +173,24 @@ func TestSummarize_CountsWhereCancelsFindTheirTasks(t *testing.T) {
 		if !strings.Contains(tally.String(), want) {
 			t.Errorf("summary lacks %q:\n%s", want, tally.String())
 		}
+	}
+}
+
+// Nine tasks with a concurrency key are handed out. Twice that is the second of the
+// two that may run, and twice the first task of the ordered key comes back to the
+// front of its line.
+func TestSummarize_CountsWhatTheKeysDid(t *testing.T) {
+	opt := bothSchedules()
+	opt.OrderedCommand = cmdOrdered
+	tally := Summarize(keyedRun().ops, opt)
+	if tally.Keyed != 9 || tally.Filled != 2 || tally.BackInLine != 2 {
+		t.Errorf("keyed %d, filled %d, back in line %d; want 9, 2, 2", tally.Keyed, tally.Filled, tally.BackInLine)
+	}
+	if want := "concurrency key: 9 (2 filled a key with a limit above one); ordered tasks delivered again while a later one waited: 2"; !strings.Contains(tally.String(), want) {
+		t.Errorf("summary lacks %q:\n%s", want, tally.String())
+	}
+	// Without an ordered queue nothing is in line.
+	if tally := Summarize(keyedRun().ops, bothSchedules()); tally.Keyed != 9 || tally.BackInLine != 0 {
+		t.Errorf("keyed %d, back in line %d without an ordered queue; want 9, 0", tally.Keyed, tally.BackInLine)
 	}
 }

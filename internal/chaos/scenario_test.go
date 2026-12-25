@@ -53,6 +53,9 @@ type plan struct {
 	// The nemesis creates the others, for a cluster that cannot have them when
 	// it starts.
 	schedules []string
+	// ordered says that the ordered queue exists from the start. Like a schedule,
+	// it is created by the nemesis if not.
+	ordered bool
 	// tags are the build tags of the scenario, for the line that says how to
 	// run it again: chaos when empty.
 	tags string
@@ -73,8 +76,10 @@ type scenario struct {
 	rng      *rand.Rand
 	deadline time.Time
 
-	// schedules are the commands of the schedules that were created.
+	// schedules are the commands of the schedules that were created, and ordered
+	// says that the queue of commandOrdered is an ordered one.
 	schedules []string
+	ordered   bool
 
 	// problems are failures of the run that are not broken invariants: a
 	// fault the harness could not inject, a node that exited by itself.
@@ -131,7 +136,7 @@ const (
 // runScenario runs the nemesis against a cluster of the server under test.
 func runScenario(t *testing.T, nemesis func(s *scenario)) {
 	t.Helper()
-	runPlan(t, plan{schedules: scheduleCommands, nemesis: nemesis})
+	runPlan(t, plan{schedules: scheduleCommands, ordered: true, nemesis: nemesis})
 }
 
 // runPlan runs a scenario and reports its verdict. An attempt during
@@ -195,19 +200,42 @@ func attemptScenario(t *testing.T, p plan) verdict {
 		}
 	}
 	s.work = startWorkload(s.api, seed, cluster.ids)
-	if took, ok := s.work.Probe("warmup", *flagRecovery); !ok {
+	if err := s.warmUp(p.ordered); err != nil {
 		s.work.StopProducing()
 		s.work.StopWorking()
 		if s.outOfPorts() {
 			return s.discard()
 		}
-		t.Fatalf("the cluster acknowledged no write within %s of starting, before any fault", took.Round(time.Millisecond))
+		t.Fatalf("%v", err)
 	}
 
 	s.deadline = time.Now().Add(*flagDuration)
 	p.nemesis(s)
 	final := s.finale()
 	return s.conclude(final)
+}
+
+// warmUp waits for the first acknowledged write, before any fault, and creates the
+// ordered queue if the scenario starts with one.
+func (s *scenario) warmUp(ordered bool) error {
+	if took, ok := s.work.Probe("warmup", *flagRecovery); !ok {
+		return fmt.Errorf("the cluster acknowledged no write within %s of starting, before any fault", took.Round(time.Millisecond))
+	}
+	if ordered {
+		return s.orderQueue()
+	}
+	return nil
+}
+
+// orderQueue makes the queue of commandOrdered an ordered one and starts the
+// producers that rely on its order. From then on the checker holds the queue to it.
+func (s *scenario) orderQueue() error {
+	if err := s.api.CreateOrderedTopic(startTimeout); err != nil {
+		return err
+	}
+	s.ordered = true
+	s.work.startSequencers()
+	return nil
 }
 
 // outOfPorts reports whether the operating system refused a local port to
@@ -439,18 +467,10 @@ func (s *scenario) nothingListed() bool {
 func (s *scenario) conclude(final FinalState) verdict {
 	t := s.t
 	ops := s.history.Ops()
-	opt := DefaultOptions()
-	opt.Recovery = *flagRecovery
-	for _, command := range s.schedules {
-		if command == commandCatchUp {
-			opt.CatchUpCommand = command
-		} else {
-			opt.ScheduleCommand = command
-		}
-	}
+	opt := s.options()
 	report := Check(ops, final, opt)
 
-	t.Logf("%d operations, %d tasks, %s\n%s", len(ops), countTasks(final), s.recoverySummary(), Summarize(ops))
+	t.Logf("%d operations, %d tasks, %s\n%s", len(ops), countTasks(final), s.recoverySummary(), Summarize(ops, opt))
 	if s.outOfPorts() {
 		t.Logf("environment: out of ephemeral ports. The attempt's %d violations and %d problems are not reported: "+
 			"connections failed for a reason that is neither the server nor an injected fault", len(report.Violations), len(s.problems))
@@ -467,6 +487,8 @@ func (s *scenario) conclude(final FinalState) verdict {
 		s.checkTamperingIsDetected(ops, final, opt)
 		s.checkForgedDeliveryIsDetected(ops, final, opt)
 		s.checkForgedClaimIsDetected(ops, final, opt)
+		s.checkCrowdedKeyIsDetected(ops, final, opt)
+		s.checkBrokenOrderIsDetected(ops, final, opt)
 		switch {
 		case *flagKeep:
 			s.saveArtifacts(ops, final, report)
@@ -486,6 +508,23 @@ func (s *scenario) conclude(final FinalState) verdict {
 	t.Fatalf("seed %d: %d invariant violations, %d problems. History, final state and node logs: %s\n%s",
 		s.seed, len(report.Violations), len(s.problems), s.dir, strings.Join(s.problems, "\n"))
 	return judged
+}
+
+// options are what the checker has to know of this run.
+func (s *scenario) options() Options {
+	opt := DefaultOptions()
+	opt.Recovery = *flagRecovery
+	for _, command := range s.schedules {
+		if command == commandCatchUp {
+			opt.CatchUpCommand = command
+		} else {
+			opt.ScheduleCommand = command
+		}
+	}
+	if s.ordered {
+		opt.OrderedCommand = commandOrdered
+	}
+	return opt
 }
 
 // onlyKnownIssues reports whether every violation is explained by an open
@@ -565,7 +604,7 @@ func (s *scenario) saveArtifacts(ops []Op, final FinalState, report Report) {
 		for _, n := range report.Notes {
 			fmt.Fprintln(f, "note:", n)
 		}
-		_, err := fmt.Fprintf(f, "\n%s", Summarize(ops))
+		_, err := fmt.Fprintf(f, "\n%s", Summarize(ops, s.options()))
 		return err
 	})
 }
@@ -701,6 +740,55 @@ func (s *scenario) checkForgedClaimIsDetected(ops []Op, final FinalState, opt Op
 	if !hasRule(Check(forged, final, opt), "delivered-after-cancel", cancel.TaskID) {
 		s.t.Errorf("the checker did not notice a delivery of the cancelled task %s", cancel.TaskID)
 	}
+}
+
+// checkCrowdedKeyIsDetected hands out, together with a task of a concurrency key, as
+// many others of the key as may be in progress at once, and requires the checker to
+// notice the one that is too many.
+func (s *scenario) checkCrowdedKeyIsDetected(ops []Op, final FinalState, opt Options) {
+	c := newChecker(ops, final, opt)
+	holds := c.keyHolds()
+	if len(holds) == 0 {
+		s.t.Errorf("no task with a concurrency key was delivered; the crowd and the sequencers did nothing")
+		return
+	}
+	claim := holds[0][0].claim
+	forged := append([]Op(nil), ops...)
+	for n := range c.keyLimit(claim.Task) {
+		more, task := *claim, *claim.Task
+		task.ID = fmt.Sprintf("%s-more-%d", task.ID, n+1)
+		more.Task, more.Delivery = &task, fmt.Sprintf("%s-more-%d", claim.Delivery, n+1)
+		forged = append(forged, more)
+	}
+	if !hasRule(Check(forged, final, opt), "key-over-its-limit", claim.Task.ID) {
+		s.t.Errorf("the checker did not notice one task too many of the key of task %s", claim.Task.ID)
+	}
+}
+
+// checkBrokenOrderIsDetected hands out a task of the ordered queue before the one
+// in front of it has ended, and requires the checker to notice.
+func (s *scenario) checkBrokenOrderIsDetected(ops []Op, final FinalState, opt Options) {
+	c := newChecker(ops, final, opt)
+	for _, line := range c.sequences() {
+		for i, later := range line {
+			for _, earlier := range line[:i] {
+				if later.delivered.IsZero() || earlier.alive == nil || !earlier.answered.Before(later.sent) {
+					continue
+				}
+				forged := append([]Op(nil), ops...)
+				claim := &forged[slices.IndexFunc(ops, func(op Op) bool {
+					return op.Kind == KindClaim && op.Task != nil && op.Task.ID == later.task.ID && op.End.Equal(later.delivered)
+				})]
+				claim.End = earlier.alive.Start.Add(-time.Millisecond)
+				claim.Start = claim.End.Add(-time.Millisecond)
+				if !hasRule(Check(forged, final, opt), "delivered-out-of-order", later.task.ID) {
+					s.t.Errorf("the checker did not notice that task %s was delivered before %s had ended", later.task.ID, earlier.task.ID)
+				}
+				return
+			}
+		}
+	}
+	s.t.Errorf("no two tasks of a key of the ordered queue were delivered one after the other; the sequencers did nothing")
 }
 
 // refuses reports whether the server refused the last request of a kind because

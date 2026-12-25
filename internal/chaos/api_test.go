@@ -28,6 +28,10 @@ const (
 	// Each of these is the command of a schedule, and the schedule's name.
 	commandTick    = "chaos-tick"
 	commandCatchUp = "chaos-catch-up"
+	// The tasks of these two share concurrency keys. commandOrdered is the name of
+	// a topic too, which makes its queue an ordered one.
+	commandKeyed   = "chaos-keyed"
+	commandOrdered = "chaos-ordered"
 
 	leaseSeconds     = 3
 	claimWaitSeconds = 1
@@ -42,7 +46,7 @@ const (
 )
 
 var (
-	workloadCommands = []string{commandMain, commandDedup, commandTick, commandCatchUp}
+	workloadCommands = []string{commandMain, commandDedup, commandTick, commandCatchUp, commandKeyed, commandOrdered}
 	// scheduleCommands are the ones that schedules enqueue into.
 	scheduleCommands = []string{commandTick, commandCatchUp}
 )
@@ -97,6 +101,8 @@ type wireTask struct {
 	UpdatedAt         time.Time `json:"updatedAt"`
 	CancelRequestedAt string    `json:"cancelRequestedAt"`
 	CancelReason      string    `json:"cancelReason"`
+	ConcurrencyKey    string    `json:"concurrencyKey"`
+	ConcurrencyLimit  int       `json:"concurrencyLimit"`
 }
 
 // payload is what every create of the workload carries: the key of the
@@ -119,6 +125,7 @@ func (w wireTask) view() Task {
 		DedupKey: w.DeduplicationKey, Location: w.LastKnownLocation, Error: w.Error,
 		CreatedAt: w.CreatedAt.UTC(), UpdatedAt: w.UpdatedAt.UTC(),
 		CancelRequestedAt: w.CancelRequestedAt, CancelReason: w.CancelReason,
+		ConcurrencyKey: w.ConcurrencyKey, ConcurrencyLimit: w.ConcurrencyLimit,
 	}
 }
 
@@ -260,6 +267,9 @@ type createSpec struct {
 	TaskID   string
 	IdemKey  string
 	DedupKey string
+	// Key is the concurrency key and KeyLimit its limit; zero sends none.
+	Key      string
+	KeyLimit int
 	Poison   bool
 	// DelaySeconds is how long nobody may claim the task.
 	DelaySeconds int
@@ -278,13 +288,17 @@ func (a *api) Create(client, node string, spec createSpec) Op {
 		"payload":     payload{K: spec.Logical, Poison: spec.Poison},
 		"maxAttempts": attempts,
 	}
-	for field, value := range map[string]string{"taskId": spec.TaskID, "idempotencyKey": spec.IdemKey, "deduplicationKey": spec.DedupKey} {
+	for field, value := range map[string]string{
+		"taskId": spec.TaskID, "idempotencyKey": spec.IdemKey, "deduplicationKey": spec.DedupKey, "concurrencyKey": spec.Key,
+	} {
 		if value != "" {
 			body[field] = value
 		}
 	}
-	if spec.DelaySeconds > 0 {
-		body["delaySeconds"] = spec.DelaySeconds
+	for field, value := range map[string]int{"delaySeconds": spec.DelaySeconds, "concurrencyLimit": spec.KeyLimit} {
+		if value > 0 {
+			body[field] = value
+		}
 	}
 	op := a.begin(Op{
 		Kind: KindCreate, Client: client, Node: node,
@@ -429,28 +443,35 @@ func (a *api) CreateSchedule(command string, timeout time.Duration) error {
 	if command == commandCatchUp {
 		spec["catchUp"] = map[string]any{"policy": "all", "max": 100}
 	}
-	return a.untilAccepted(timeout, http.MethodPut, command, spec)
+	return a.untilAccepted(timeout, http.MethodPut, schedulePath(command), spec)
 }
 
 // RemoveSchedule deletes the schedule of a command, so that the queues can
 // drain.
 func (a *api) RemoveSchedule(command string, timeout time.Duration) error {
-	return a.untilAccepted(timeout, http.MethodDelete, command, nil)
+	return a.untilAccepted(timeout, http.MethodDelete, schedulePath(command), nil)
 }
 
-// untilAccepted sends a write on the schedule of a command to each node in turn
-// until one answers 2xx.
-func (a *api) untilAccepted(timeout time.Duration, method, command string, body any) error {
+// CreateOrderedTopic makes the queue of commandOrdered an ordered one, through
+// whichever node accepts the write.
+func (a *api) CreateOrderedTopic(timeout time.Duration) error {
+	policy := map[string]any{"priorityTiers": []int{0}, "maxAttempts": maxAttempts, "ordered": true}
+	return a.untilAccepted(timeout, http.MethodPut, "/v1/codeq/admin/topics/"+commandOrdered, policy)
+}
+
+// untilAccepted sends a write of the operator to each node in turn until one
+// answers 2xx.
+func (a *api) untilAccepted(timeout time.Duration, method, path string, body any) error {
 	deadline := time.Now().Add(timeout)
 	for n := 0; ; n++ {
 		node := a.cluster.ids[n%len(a.cluster.ids)]
 		a.env.throttle()
-		ans := a.send(node, method, schedulePath(command), producerToken, body, requestTimeout)
+		ans := a.send(node, method, path, producerToken, body, requestTimeout)
 		if ans.outcome() == Ack {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("could not %s the schedule of %s within %s: status %d: %s", method, command, timeout, ans.status, ans.reason())
+			return fmt.Errorf("could not %s %s within %s: status %d: %s", method, path, timeout, ans.status, ans.reason())
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

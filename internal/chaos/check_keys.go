@@ -62,28 +62,35 @@ func (c *checker) keyHolds() [][]hold {
 }
 
 // checkKeyLimit looks at each moment in which one more task of a key was
-// certainly in progress, and counts the others that certainly still were. A task
-// starts when fewer tasks of its key are in progress than its own limit, so there
-// are never more of them than the highest of their limits. That one task has two
-// leases at once is for I2 to say.
+// certainly in progress.
 func (c *checker) checkKeyLimit(holds []hold) {
 	for i, h := range holds {
-		limit, others := c.keyLimit(h.claim.Task), map[string]bool{}
-		for _, before := range holds[:i] {
-			if before.to.After(h.from) && before.claim.Task.ID != h.claim.Task.ID {
-				limit = max(limit, c.keyLimit(before.claim.Task))
-				others[before.claim.Task.ID] = true
-			}
-		}
+		others, limit := c.alongside(holds, i)
 		if len(others) < limit {
 			continue
 		}
-		ids := sortedKeys(others)
 		c.fail(i12, "key-over-its-limit", h.claim.Task.ID, "delivery %s of concurrencyKey %q of %s was answered at %s while %d other tasks of the key were in progress; its limit is %d",
-			h.claim.Delivery, h.claim.Task.ConcurrencyKey, h.claim.Task.Command, stamp(h.from), len(ids), limit)
-		c.out[len(c.out)-1].Related = ids
+			h.claim.Delivery, h.claim.Task.ConcurrencyKey, h.claim.Task.Command, stamp(h.from), len(others), limit)
+		c.out[len(c.out)-1].Related = others
 		return
 	}
+}
+
+// alongside returns the other tasks of a key that certainly were in progress when
+// holds[i] began, and how many of them may be at once. A task starts when fewer
+// tasks of its key are in progress than its own limit, so there are never more of
+// them than the highest of their limits. That one task has two leases at once is
+// for I2 to say.
+func (c *checker) alongside(holds []hold, i int) (others []string, limit int) {
+	h, ids := holds[i], map[string]bool{}
+	limit = c.keyLimit(h.claim.Task)
+	for _, before := range holds[:i] {
+		if before.to.After(h.from) && before.claim.Task.ID != h.claim.Task.ID {
+			limit = max(limit, c.keyLimit(before.claim.Task))
+			ids[before.claim.Task.ID] = true
+		}
+	}
+	return sortedKeys(ids), limit
 }
 
 // keyLimit is how many tasks of its key may be in progress with t.

@@ -15,6 +15,9 @@ const (
 	producers = 2
 	// withdrawers are further producers, who cancel every task they create.
 	withdrawers = 3
+	// sequencers are the producers of the ordered queue. Each has a concurrency key
+	// of its own.
+	sequencers = 3
 	// slotsPerWorker is how many tasks one worker identity handles at once.
 	slotsPerWorker = 2
 	// patience bounds how long a create that names its task, or a cancel, is
@@ -23,6 +26,10 @@ const (
 	patience = 3 * time.Second
 	// dedupKeys is small on purpose: creates must collide on a key.
 	dedupKeys = 4
+	// sharedKeys are the concurrency keys of commandKeyed, few for the same reason,
+	// and sharedLimit how many tasks of one may be in progress.
+	sharedKeys  = 3
+	sharedLimit = 2
 	// probeTimeout bounds one create of a probe.
 	probeTimeout = 2 * time.Second
 	// deadlineShare is the percentage of deliveries a worker finishes right
@@ -32,7 +39,7 @@ const (
 
 // pausedCommands are the queues the operator pauses, the busiest one most
 // often.
-var pausedCommands = []string{commandMain, commandMain, commandDedup, commandTick}
+var pausedCommands = []string{commandMain, commandMain, commandDedup, commandTick, commandOrdered}
 
 // stream returns a random source that depends only on the seed and on who
 // asks for it, so one actor's choices do not shift with another's timing.
@@ -71,7 +78,8 @@ func (p *picker) node() string {
 func (p *picker) move() { p.at = (p.at + 1 + p.rng.IntN(len(p.nodes)-1)) % len(p.nodes) }
 
 // workload is the clients of a run: producers, some of whom cancel what they
-// create, workers, a reader of each schedule and an operator who pauses queues.
+// create and some of whom share concurrency keys, workers, a reader of each schedule
+// and an operator who pauses queues.
 type workload struct {
 	api   *api
 	seed  uint64
@@ -116,6 +124,8 @@ func startWorkload(a *api, seed uint64, nodes []string) *workload {
 		w.producing.Add(1)
 		go w.withdraw(p, w.client())
 	}
+	w.producing.Add(1)
+	go w.crowd(w.client())
 	for _, command := range scheduleCommands {
 		w.producing.Add(1)
 		go w.watchSchedule(command, w.client())
@@ -129,6 +139,14 @@ func startWorkload(a *api, seed uint64, nodes []string) *workload {
 		}
 	}
 	return w
+}
+
+// startSequencers starts the producers of the ordered queue, once it is one.
+func (w *workload) startSequencers() {
+	for p := range sequencers {
+		w.producing.Add(1)
+		go w.sequence(p, w.client())
+	}
 }
 
 // client returns a client for one goroutine of the workload.
@@ -283,6 +301,48 @@ func (w *workload) withdraw(p int, api *api) {
 	}
 }
 
+// crowd creates tasks that share a concurrency key, more of them at a time than the
+// limit of the key lets run, until told to stop.
+func (w *workload) crowd(api *api) {
+	defer w.producing.Done()
+	const client = "crowd"
+	rng := stream(w.seed, client)
+	pick := newPicker(rng, w.nodes)
+	for n := 0; !stopped(w.stopProducing); n++ {
+		key, size := sharedKey(rng), sharedLimit+2+rng.IntN(3)
+		for i := 0; i < size && !stopped(w.stopProducing); i++ {
+			createOnce(api, client, pick, createSpec{Logical: fmt.Sprintf("c-%06d-%d", n, i), Command: commandKeyed, Key: key, KeyLimit: sharedLimit})
+		}
+		pause(w.stopProducing, between(rng, time.Second, 2*time.Second))
+	}
+}
+
+func sharedKey(rng *rand.Rand) string { return fmt.Sprintf("shared-%d", rng.IntN(sharedKeys)+1) }
+
+// sequence creates the tasks of one key of the ordered queue until told to stop. It
+// waits for the answer to each before it sends the next one: only such creates have
+// an order. They come in groups of three, so that a task that fails, or comes back,
+// has others behind it, and the key catches up between two groups. The limits must
+// make no difference.
+func (w *workload) sequence(p int, api *api) {
+	defer w.producing.Done()
+	client := fmt.Sprintf("sequencer-%d", p+1)
+	rng := stream(w.seed, client)
+	pick := newPicker(rng, w.nodes)
+	for n := 0; !stopped(w.stopProducing); n++ {
+		logical := fmt.Sprintf("s%d-%06d", p+1, n)
+		w.createRetrying(api, client, pick, rng, createSpec{
+			Logical: logical, Command: commandOrdered, IdemKey: "i-" + logical,
+			Key: fmt.Sprintf("line-%d", p+1), KeyLimit: rng.IntN(3), Poison: rng.IntN(20) == 0,
+		})
+		wait := between(rng, 50*time.Millisecond, 150*time.Millisecond)
+		if n%3 == 2 {
+			wait = between(rng, 2500*time.Millisecond, 4500*time.Millisecond)
+		}
+		pause(w.stopProducing, wait)
+	}
+}
+
 // unwanted is a create of any kind that the workload has. Some of the tasks
 // wait before anybody may claim them: while no node is down, a claim is faster
 // than the cancel of a task that is ready at once.
@@ -300,6 +360,10 @@ func unwanted(rng *rand.Rand, logical string) createSpec {
 		spec.Command, spec.DedupKey = commandDedup, fmt.Sprintf("k%d", rng.IntN(dedupKeys))
 	default:
 		spec.Poison = rng.IntN(3) == 0
+	}
+	if spec.Command == commandMain && spec.TaskID == "" && rng.IntN(3) == 0 {
+		// A cancel also has to give a place in line back, and room for a key.
+		spec.Command, spec.Key, spec.KeyLimit = commandKeyed, sharedKey(rng), sharedLimit
 	}
 	return spec
 }

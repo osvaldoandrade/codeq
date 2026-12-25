@@ -368,9 +368,10 @@ func (u *upgrade) requireCatalogs(open bool) {
 	}
 }
 
-// createSchedules creates the schedules the cluster does not have yet. The one
-// of commandCatchUp needs the cluster version that this build raises it to.
-func (u *upgrade) createSchedules() bool {
+// createTheRest creates the schedules and the ordered queue the cluster does not
+// have yet. The schedule of commandCatchUp and the queue need the cluster version
+// that this build raises it to.
+func (u *upgrade) createTheRest() bool {
 	for _, command := range scheduleCommands {
 		if slices.Contains(u.schedules, command) {
 			continue
@@ -379,6 +380,10 @@ func (u *upgrade) createSchedules() bool {
 			u.problem("%v", err)
 			return false
 		}
+	}
+	if err := u.orderQueue(); err != nil {
+		u.problem("%v", err)
+		return false
 	}
 	return true
 }
@@ -425,7 +430,7 @@ func TestUpgrade_NodeByNodeThenTheRaise(t *testing.T) {
 			return
 		}
 		u.requireCatalogs(true)
-		if u.createSchedules() {
+		if u.createTheRest() {
 			u.phase("three new nodes after the raise")
 		}
 	})
@@ -456,7 +461,7 @@ func TestUpgrade_RollBackBeforeTheRaise(t *testing.T) {
 				return
 			}
 		}
-		if !u.replaceAll(u.current, envPin) || !u.awaitVersion(clusterversion.Build().Max) || !u.createSchedules() ||
+		if !u.replaceAll(u.current, envPin) || !u.awaitVersion(clusterversion.Build().Max) || !u.createTheRest() ||
 			!u.phase("three new nodes after the raise") {
 			return
 		}
