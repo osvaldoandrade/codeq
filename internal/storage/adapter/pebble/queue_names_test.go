@@ -164,7 +164,7 @@ func (q queueFixture) expectFound(t *testing.T, repo *TaskRepository, when strin
 	if _, held := repo.db.Leases.Get(q.leased); !held {
 		t.Errorf("%q of %q, %s: the lease was not found", q.cmd, q.tenant, when)
 	}
-	if n := repo.delayedCounter(q.cmd, q.tenant).Load(); n != 1 {
+	if n := delayedIn(repo, q.cmd, q.tenant); n != 1 {
 		t.Errorf("%q of %q, %s: %d delayed tasks found, want 1", q.cmd, q.tenant, when, n)
 	}
 	if hint, ok := repo.popHint(context.Background(), q.cmd, q.tenant, 3); !ok || hint.id != q.ready {

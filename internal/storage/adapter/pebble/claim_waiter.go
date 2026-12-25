@@ -171,7 +171,7 @@ func (r *TaskRepository) signalUnseen(commands []domain.Command, tenantID string
 // not to the claim: with one per claim, every waiting claim would wake for the
 // same task, and would have to be told of each earlier one.
 func (r *TaskRepository) expectDelayed(ref queueRef, noAlarm bool) {
-	if noAlarm && r.delayedCounter(ref.cmd, ref.tenant).Load() > 0 {
+	if noAlarm && r.db.waiting.of(ref.cmd, ref.tenant).Delayed > 0 {
 		r.watchDelayed(ref)
 	}
 }

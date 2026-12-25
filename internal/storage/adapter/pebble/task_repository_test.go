@@ -160,11 +160,11 @@ func TestNackEventuallyDLQ(t *testing.T) {
 // TestDelayedCounterFastPath verifies the moveDueDelayedForTenant fast
 // path: with zero delayed entries for a (cmd, tenant) the iter is
 // skipped entirely. We can't observe the skip directly (it's an internal
-// alloc win), but we can pin the externally-visible invariants: counter
-// stays at zero with no delayed activity, counter goes up when Nack/
-// Enqueue write to delayed, and goes back to zero after a successful
-// sweep. A regression in any of these would re-introduce the Phase-0
-// alloc hotspot or — worse — leave real delayed tasks stranded.
+// alloc win), but we can pin the externally-visible invariants: the count
+// stays at zero with no delayed activity, goes up when Nack/Enqueue write
+// to delayed, and goes back to zero after a successful sweep. A regression
+// in any of these would re-introduce the Phase-0 alloc hotspot or — worse —
+// leave real delayed tasks stranded.
 func TestDelayedCounterFastPath(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDB(t)
@@ -172,8 +172,7 @@ func TestDelayedCounterFastPath(t *testing.T) {
 	repo.reconcile.interval = 0
 	cmd := domain.CmdGenerateMaster
 
-	counter := repo.delayedCounter(cmd, "")
-	if got := counter.Load(); got != 0 {
+	if got := delayedIn(repo, cmd, ""); got != 0 {
 		t.Fatalf("initial counter must be zero, got %d", got)
 	}
 
@@ -182,7 +181,7 @@ func TestDelayedCounterFastPath(t *testing.T) {
 	if _, err := repo.Enqueue(ctx, cmd, `{"x":1}`, 5, "", 3, "", "", "", time.Time{}, ""); err != nil {
 		t.Fatalf("enqueue: %v", err)
 	}
-	if got := counter.Load(); got != 0 {
+	if got := delayedIn(repo, cmd, ""); got != 0 {
 		t.Fatalf("pending enqueue must not bump delayed counter, got %d", got)
 	}
 
@@ -190,7 +189,7 @@ func TestDelayedCounterFastPath(t *testing.T) {
 	if _, err := repo.Enqueue(ctx, cmd, `{"x":2}`, 5, "", 3, "", "", "", time.Now().Add(time.Hour), ""); err != nil {
 		t.Fatalf("delayed enqueue: %v", err)
 	}
-	if got := counter.Load(); got != 1 {
+	if got := delayedIn(repo, cmd, ""); got != 1 {
 		t.Fatalf("delayed enqueue must bump counter to 1, got %d", got)
 	}
 
@@ -206,14 +205,14 @@ func TestDelayedCounterFastPath(t *testing.T) {
 	} else if returned.DelaySeconds != 0 {
 		t.Fatalf("nack delay: got %d, want 0", returned.DelaySeconds)
 	}
-	if got := counter.Load(); got != 1 {
+	if got := delayedIn(repo, cmd, ""); got != 1 {
 		t.Fatalf("immediate nack must not bump the delayed counter, got %d", got)
 	}
 	again, ok, err := repo.Claim(ctx, "w", []domain.Command{cmd}, 60, 50, 3, "")
 	if err != nil || !ok || again.ID != claimed.ID {
 		t.Fatalf("immediate requeue: ok=%v id=%v err=%v", ok, again, err)
 	}
-	if got := counter.Load(); got != 1 {
+	if got := delayedIn(repo, cmd, ""); got != 1 {
 		t.Fatalf("future delayed task must remain, got %d", got)
 	}
 }
@@ -235,7 +234,7 @@ func TestDelayedCounterRecovery(t *testing.T) {
 			t.Fatalf("seed enqueue %d: %v", i, err)
 		}
 	}
-	if got := repo1.delayedCounter(cmd, "").Load(); got != 3 {
+	if got := delayedIn(repo1, cmd, ""); got != 3 {
 		t.Fatalf("seed counter must be 3, got %d", got)
 	}
 	_ = db1.Close()
@@ -246,7 +245,7 @@ func TestDelayedCounterRecovery(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db2.Close() })
 	repo2 := NewTaskRepository(db2, time.UTC, "fixed", 1, 5)
-	if got := repo2.delayedCounter(cmd, "").Load(); got != 3 {
+	if got := delayedIn(repo2, cmd, ""); got != 3 {
 		t.Fatalf("recovered counter must be 3, got %d", got)
 	}
 }

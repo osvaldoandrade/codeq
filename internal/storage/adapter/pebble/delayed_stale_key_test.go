@@ -87,7 +87,6 @@ func (f staleDelayedFixture) injectDueDelayedKey(t *testing.T) {
 	if err := f.db.CommitBatch(b); err != nil {
 		t.Fatalf("commit delayed key: %v", err)
 	}
-	f.repo.NoteDelayed(f.cmd, "")
 }
 
 // TestMoveDueDelayedKeepsReclaimedTaskAfterDuplicateRequeue reproduces the

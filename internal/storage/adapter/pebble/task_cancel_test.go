@@ -146,7 +146,7 @@ func TestCancelEndsAWaitingTask(t *testing.T) {
 			if ended := f.expectCancelled(t, task.ID, cancelReason); len(ended.AttemptLog) != 0 {
 				t.Errorf("the log of a task that nobody held is %+v", ended.AttemptLog)
 			}
-			if got := f.repo.delayedCounter(cmd, countTenant).Load(); got != 0 {
+			if got := delayedIn(f.repo, cmd, countTenant); got != 0 {
 				t.Errorf("%d delayed tasks are counted, want none", got)
 			}
 			counts.waiting++
@@ -557,7 +557,7 @@ func TestCancelOfAnAbsoluteTaskLeavesNothing(t *testing.T) {
 			if n, err := db.absoluteCount(); err != nil || n != 0 {
 				t.Fatalf("%d identities, %v; want none", n, err)
 			}
-			if got := repo.delayedCounter(absoluteTestTopic, tenant).Load(); got != 0 {
+			if got := delayedIn(repo, absoluteTestTopic, tenant); got != 0 {
 				t.Errorf("%d delayed tasks are counted, want none", got)
 			}
 			if got := cancelCountsOf(t, absoluteTestTopic).ready; tc.visible == 0 && got != before-1 {
@@ -645,7 +645,7 @@ func TestCancelFollowsATaskThatMoves(t *testing.T) {
 			if ended := f.expectCancelled(t, task.ID, cancelReason); len(ended.AttemptLog) != 1 || ended.AttemptLog[0].Outcome == domain.AttemptCancelled {
 				t.Errorf("the log is %+v; want only the attempt before the cancel", ended.AttemptLog)
 			}
-			if got := f.repo.delayedCounter(task.Command, countTenant).Load(); got != 0 {
+			if got := delayedIn(f.repo, task.Command, countTenant); got != 0 {
 				t.Errorf("%d delayed tasks are counted, want none", got)
 			}
 		})
@@ -734,10 +734,10 @@ func TestCancelAndSweepCountATaskOnce(t *testing.T) {
 	}
 }
 
-// TestNoSweepBeforeADelayedTaskIsCountedOut: a sweep that finds a queue without
-// delayed tasks sets their count to zero. Whatever takes the last one out counts it
-// out after the commit. If a sweep came in between, the next delayed task would be
-// counted out in its place, and no claim would look for it when its time comes.
+// TestNoSweepBeforeADelayedTaskIsCountedOut: a claim looks for due tasks only in a
+// queue that counts delayed ones. Here the last one leaves, and before whoever takes
+// it out knows, a sweep finds the queue empty and the next one comes. If that one
+// were counted out in its place, no claim would look for it when its time comes.
 func TestNoSweepBeforeADelayedTaskIsCountedOut(t *testing.T) {
 	ctx := context.Background()
 	for name, takeOut := range map[string]func(f *changeFixture, task *domain.Task) error{
@@ -829,7 +829,7 @@ func TestCancelAndPurgeCountATaskOnce(t *testing.T) {
 					counts.waiting++
 					counts.ended++
 				}
-				if got := f.repo.delayedCounter(cmd, countTenant).Load(); got != 0 {
+				if got := delayedIn(f.repo, cmd, countTenant); got != 0 {
 					t.Errorf("%d delayed tasks are counted, want none", got)
 				}
 				if got := cancelCountsOf(t, cmd); got != counts {

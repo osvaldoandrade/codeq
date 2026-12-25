@@ -309,7 +309,6 @@ func TestDueEntryOfAnotherQueueIsDropped(t *testing.T) {
 	if err := f.db.Set(entry, nil); err != nil {
 		t.Fatal(err)
 	}
-	f.repo.NoteDelayed(left, countTenant)
 	f.createNamed(t, id, now, 0, time.Now().Add(30*time.Second))
 
 	f.expectClaim(t, "claim", []domain.Command{left, now})

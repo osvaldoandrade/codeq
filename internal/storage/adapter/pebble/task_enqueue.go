@@ -159,11 +159,11 @@ func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domai
 }
 
 // announceEnqueue runs after the enqueue batch commits. It publishes the ID
-// on the fast-path hint queue (or counts the delayed entry) and updates the
-// metrics. If the queue happens to be full (cap reached) the hint is
-// dropped — the pending key is durable in Pebble and the overflowed queue is
-// refilled from it by a claim once it drains. A drop here costs a bounded
-// scan, not correctness.
+// on the fast-path hint queue (or tells the claims that wait for the queue when
+// the delayed task is due) and updates the metrics. If the hint queue happens to
+// be full (cap reached) the hint is dropped — the pending key is durable in
+// Pebble and the overflowed queue is refilled from it by a claim once it drains.
+// A drop here costs a bounded scan, not correctness.
 func (r *TaskRepository) announceEnqueue(task *domain.Task, delayed bool, pendingSeq uint64) {
 	metrics.TaskCreatedTotal.WithLabelValues(string(task.Command)).Inc()
 	if delayed {
@@ -319,7 +319,8 @@ func (r *TaskRepository) commitEnqueue(task *domain.Task, visibleAt time.Time, d
 		return 0, err
 	}
 
-	if err := r.db.CommitBatch(b); err != nil {
+	// The task is new, and so is its entry.
+	if err := r.db.commitBatchKnown(context.Background(), b, true); err != nil {
 		return 0, fmt.Errorf("commit enqueue: %w", err)
 	}
 	return pendingSeq, nil

@@ -26,8 +26,7 @@ func (r *TaskRepository) moveDueDelayedForTenant(ctx context.Context, cmd domain
 	// the Pebble iter entirely. Phase 0 profile showed this iter accounted
 	// for ~27% of heap allocs because Claim invokes it on every call even
 	// when there's nothing to move.
-	counter := r.delayedCounter(cmd, tenantID)
-	if counter.Load() == 0 {
+	if r.db.waiting.of(cmd, tenantID).Delayed <= 0 {
 		return 0, nil
 	}
 	// Single-flight concurrent sweeps for the same (cmd, tenant). Two
@@ -67,7 +66,6 @@ func (r *TaskRepository) moveDueDelayedForTenant(ctx context.Context, cmd domain
 		}
 	}
 	if len(batchEntries) == 0 {
-		r.zeroDelayedIfEmpty(cmd, tenantID)
 		return 0, nil
 	}
 
@@ -168,15 +166,9 @@ func (r *TaskRepository) moveDueDelayedForTenant(ctx context.Context, cmd domain
 		published = append(published, publish{cmd: cmd, tenantID: t.TenantID, prio: prio, seq: seq, id: e.id})
 		moved++
 	}
-	retired, err := r.db.purgeAbsoluteRows(expired)
-	if err != nil {
+	// A row that did not retire keeps its delayed key for a later sweep.
+	if _, err := r.db.purgeAbsoluteRows(expired); err != nil {
 		return 0, err
-	}
-	kept := map[string]struct{}{}
-	for i, task := range expired {
-		if !retired[i] {
-			kept[task.ID] = struct{}{}
-		}
 	}
 	// A sweep that met only expired rows has nothing left to replicate.
 	if !b.Empty() {
@@ -184,18 +176,6 @@ func (r *TaskRepository) moveDueDelayedForTenant(ctx context.Context, cmd domain
 			return 0, err
 		}
 	}
-	// Every batchEntries item removed a key from the delayed bucket —
-	// some via successful move (counted in `moved`), some via ghost
-	// drop or retirement. Counter must track total deletions so it stays
-	// in sync with the on-disk reality; a row that did not retire keeps
-	// its delayed key.
-	removed := 0
-	for _, e := range batchEntries {
-		if _, keep := kept[e.id]; !keep {
-			removed++
-		}
-	}
-	r.addDelayed(cmd, tenantID, -int64(removed))
 	for _, p := range published {
 		r.publishPending(p.cmd, p.tenantID, p.prio, p.seq, p.id)
 	}

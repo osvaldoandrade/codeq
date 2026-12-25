@@ -139,6 +139,9 @@ type DB struct {
 	// stripes keep two changes of one task apart (lockTask).
 	stripes taskStripes
 
+	// waiting counts the tasks of this shard that wait for a worker.
+	waiting *shardCount
+
 	// Absolute-only coordination. Legacy batches never acquire this lock.
 	absoluteMu         sync.Mutex
 	policyReader       TopicPolicyReader
@@ -334,6 +337,7 @@ func Open(opts Options) (*DB, error) {
 	}
 	wrapper.stripes.seed = maphash.MakeSeed()
 	wrapper.ShareInFlight(wrapper.Leases.inFlight)
+	wrapper.CountWaitingIn(NewWaitingTasks())
 	if err := wrapper.recoverSeq(); err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("recover seq: %w", err)
@@ -466,40 +470,24 @@ func (d *DB) replicate(b *pebbledb.Batch) error {
 	return err
 }
 
-// Set writes a single key/value. With a replicator attached the write
-// flows through Replicate (raft) as a 1-op batch; otherwise it commits
-// directly with the configured fsync policy.
+// Set writes a single key/value, as a batch of one operation.
 func (d *DB) Set(key, value []byte) error {
-	d.noteWrite()
-	if d.repl != nil {
-		if err := d.RequireWriteLeader(); err != nil {
-			return err
-		}
-		b := d.db.NewBatch()
-		defer b.Close()
-		if err := b.Set(key, value, nil); err != nil {
-			return err
-		}
-		return d.replicate(b)
+	b := d.db.NewBatch()
+	defer b.Close()
+	if err := b.Set(key, value, nil); err != nil {
+		return err
 	}
-	return d.db.Set(key, value, d.writeOptions())
+	return d.commitBatchRaw(b)
 }
 
-// Delete removes a key. Same semantics as Set re: replication.
+// Delete removes a key, as a batch of one operation.
 func (d *DB) Delete(key []byte) error {
-	d.noteWrite()
-	if d.repl != nil {
-		if err := d.RequireWriteLeader(); err != nil {
-			return err
-		}
-		b := d.db.NewBatch()
-		defer b.Close()
-		if err := b.Delete(key, nil); err != nil {
-			return err
-		}
-		return d.replicate(b)
+	b := d.db.NewBatch()
+	defer b.Close()
+	if err := b.Delete(key, nil); err != nil {
+		return err
 	}
-	return d.db.Delete(key, d.writeOptions())
+	return d.commitBatchRaw(b)
 }
 
 // Batch returns a fresh batch the caller can populate and commit. Callers
@@ -526,6 +514,12 @@ func (d *DB) CommitBatch(b *pebbledb.Batch) error {
 // after that coordination, before committing a lease nobody can receive.
 // Once replication starts, its durable outcome remains authoritative.
 func (d *DB) commitBatchContext(ctx context.Context, b *pebbledb.Batch) error {
+	return d.commitBatchKnown(ctx, b, false)
+}
+
+// commitBatchKnown is commitBatchContext for a caller that may know what b does
+// to the queue index. For known see shardCount.begin.
+func (d *DB) commitBatchKnown(ctx context.Context, b *pebbledb.Batch, known bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -539,15 +533,29 @@ func (d *DB) commitBatchContext(ctx context.Context, b *pebbledb.Batch) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	err = d.commitBatchRaw(b)
+	err = d.commitCounted(b, known)
 	if err == nil && unlock != nil {
 		d.observeAbsoluteCount()
 	}
 	return err
 }
 
-func (d *DB) commitBatchRaw(b *pebbledb.Batch) error {
+func (d *DB) commitBatchRaw(b *pebbledb.Batch) error { return d.commitCounted(b, false) }
+
+// commitCounted is the one way a write leaves this DB, and the numbers of
+// waiting tasks follow it. For known see shardCount.begin.
+func (d *DB) commitCounted(b *pebbledb.Batch, known bool) error {
 	d.noteWrite()
+	counted, err := d.waiting.begin(d, b, known)
+	if err != nil {
+		return err
+	}
+	err = d.write(b)
+	counted.end(err == nil)
+	return err
+}
+
+func (d *DB) write(b *pebbledb.Batch) error {
 	if d.repl != nil {
 		if err := d.RequireWriteLeader(); err != nil {
 			return err

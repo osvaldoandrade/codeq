@@ -61,6 +61,7 @@ func testRawDurableDB(t *testing.T, fs vfs.FS, path string) (*DB, func()) {
 		t.Fatal(err)
 	}
 	db := &DB{store: store, db: store.DB(), commitCh: make(chan *commitReq, commitChanBuf), stopCh: make(chan struct{}), stopped: make(chan struct{}), Leases: newLeaseTable(), fsyncOnCommit: true}
+	db.CountWaitingIn(NewWaitingTasks())
 	go db.commitLoop()
 	var once sync.Once
 	closeDB := func() { once.Do(func() { _ = db.Close() }) }
