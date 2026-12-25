@@ -20,4 +20,5 @@ var (
 	errInvalidDelay       = domain.ErrInvalidRequest.Withf("invalid 'delaySeconds' (must be >= 0)")
 	errInvalidExpiresAt   = domain.ErrInvalidRequest.Withf("invalid 'expiresAt' (use RFC3339Nano)")
 	errInvalidBefore      = domain.ErrInvalidRequest.Withf("invalid 'before' (use RFC3339)")
+	errInvalidQuery       = domain.ErrInvalidRequest.Withf("invalid query string (percent-encode the values)")
 )

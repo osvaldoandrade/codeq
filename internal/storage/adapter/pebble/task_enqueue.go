@@ -111,12 +111,16 @@ func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domai
 	}
 
 	now := r.now()
+	traceParent, traceState := domain.TaskTraceContext(ctx)
 	task := &domain.Task{
 		ID:          id,
 		Command:     cmd,
 		Payload:     payload,
 		Priority:    coretask.NormalizePriority(priority),
 		Webhook:     webhook,
+		Metadata:    domain.RequestedTaskMetadata(ctx),
+		TraceParent: traceParent,
+		TraceState:  traceState,
 		MaxAttempts: maxAttempts,
 		Status:      domain.StatusPending,
 		TenantID:    tenantID,

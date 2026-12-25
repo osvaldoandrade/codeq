@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
+	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -38,9 +39,11 @@ const (
 	unknownRoute      = "unknown"
 )
 
-// forwardedRequestHeaders are the only request headers sent to the leader.
-// Authorization and the dev-only X-Role are the leader's authentication
-// input; X-Request-Id keeps one correlation ID across both hops.
+// forwardedRequestHeaders are the request headers sent to the leader as they
+// came. Authorization and the dev-only X-Role are the leader's authentication
+// input. newRequest adds X-Request-Id, which keeps one correlation ID across
+// both hops, and the trace context, so that a task created through a follower
+// keeps the trace of its producer. No other header is sent.
 var forwardedRequestHeaders = []string{"Authorization", "Content-Type", "X-Role"}
 
 // relayedResponseHeaders are the only leader response headers copied back.
@@ -149,6 +152,7 @@ func (f *Forwarder) newRequest(ctx context.Context, c *gin.Context, st *requestS
 	if id := c.GetString("request_id"); id != "" {
 		req.Header.Set("X-Request-Id", id)
 	}
+	tracing.InjectHeaders(ctx, req.Header)
 	req.Header.Set(HeaderForwarded, "1")
 	return req, nil
 }

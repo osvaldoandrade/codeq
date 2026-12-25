@@ -30,6 +30,14 @@ type Task struct {
 	LeaseUntil   string
 	CreatedAt    time.Time
 	ExpiresAt    *time.Time
+	// Metadata is what the producer says about the task next to its payload.
+	// It is the same on every delivery.
+	Metadata map[string]string
+	// TraceParent and TraceState are the W3C trace context the task was
+	// created in, or empty. The context of the handler continues it already;
+	// they are here for a handler that passes it on in its own way.
+	TraceParent string
+	TraceState  string
 }
 
 // resultKind discriminates the ways a handler can dispose of a task.

@@ -24,7 +24,7 @@ import (
 type mockSchedulerService struct {
 	createFunc func(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, runAt time.Time, delaySeconds int, tenantID string) (*domain.Task, error)
 	claimFunc  func(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, waitSeconds int, tenantID string) (*domain.Task, bool, error)
-	listFunc   func(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, limit int, cursor string) (*domain.TaskPage, error)
+	listFunc   func(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, metadata map[string]string, limit int, cursor string) (*domain.TaskPage, error)
 	// DLQ administration (ADR 0009).
 	getTaskFunc     func(ctx context.Context, id string) (*domain.Task, error)
 	requeueTaskFunc func(ctx context.Context, taskID string) (*domain.Task, error)
@@ -144,9 +144,9 @@ func (m *mockSchedulerService) QueueStats(context.Context, domain.Command, strin
 	return nil, nil
 }
 
-func (m *mockSchedulerService) ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, limit int, cursor string) (*domain.TaskPage, error) {
+func (m *mockSchedulerService) ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, metadata map[string]string, limit int, cursor string) (*domain.TaskPage, error) {
 	if m.listFunc != nil {
-		return m.listFunc(ctx, cmd, tenantID, state, limit, cursor)
+		return m.listFunc(ctx, cmd, tenantID, state, metadata, limit, cursor)
 	}
 	return &domain.TaskPage{Tasks: []*domain.Task{}}, nil
 }

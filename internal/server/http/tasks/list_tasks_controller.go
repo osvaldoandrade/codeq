@@ -2,6 +2,8 @@ package tasks
 
 import (
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -13,14 +15,18 @@ import (
 
 type listTasksController struct{ svc queueInspector }
 
+// metadataParam starts the name of a query parameter that filters a listing by
+// metadata: metadata.owner=billing lists the tasks whose owner is billing.
+const metadataParam = "metadata."
+
 // NewListTasksController serves GET /admin/queues/:command/tasks: one page
 // of the tasks in a queue state of the caller's tenant (ADR 0005).
 func NewListTasksController(svc queueInspector) *listTasksController {
 	return &listTasksController{svc}
 }
 
-// Handle validates the state, limit and cursor query parameters and answers
-// 200 with a domain.TaskPage, or 400 for invalid input.
+// Handle validates the state, metadata, limit and cursor query parameters and
+// answers 200 with a domain.TaskPage, or 400 for invalid input.
 func (h *listTasksController) Handle(c *gin.Context) {
 	cmd := strings.TrimSpace(c.Param("command"))
 	if cmd == "" {
@@ -32,6 +38,11 @@ func (h *listTasksController) Handle(c *gin.Context) {
 		respondError(c, err)
 		return
 	}
+	metadata, err := metadataFilter(c.Request.URL.RawQuery)
+	if err != nil {
+		respondError(c, err)
+		return
+	}
 	limit := 0
 	if raw := c.Query("limit"); raw != "" {
 		if limit, err = strconv.Atoi(raw); err != nil {
@@ -39,10 +50,37 @@ func (h *listTasksController) Handle(c *gin.Context) {
 			return
 		}
 	}
-	page, err := h.svc.ListTasks(c.Request.Context(), domain.Command(cmd), middleware.GetTenantID(c), state, limit, c.Query("cursor"))
+	page, err := h.svc.ListTasks(c.Request.Context(), domain.Command(cmd), middleware.GetTenantID(c), state, metadata, limit, c.Query("cursor"))
 	if err != nil {
 		respondError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, page)
+}
+
+// metadataFilter returns the metadata that the listed tasks must carry, or nil
+// when the query names none. What would silently list other tasks than the
+// caller asked for is refused: a filter in a query that does not decode, whose
+// bad parameter would otherwise be dropped, and a key with two values, which no
+// task can have.
+func metadataFilter(rawQuery string) (map[string]string, error) {
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil && strings.Contains(rawQuery, metadataParam) {
+		return nil, errInvalidQuery
+	}
+	var filter map[string]string
+	for name, values := range query {
+		key, found := strings.CutPrefix(name, metadataParam)
+		if !found {
+			continue
+		}
+		if slices.ContainsFunc(values, func(value string) bool { return value != values[0] }) {
+			return nil, domain.ErrInvalidRequest.Withf("'%s%.64s' has more than one value (a task has one value for each key)", metadataParam, key)
+		}
+		if filter == nil {
+			filter = map[string]string{}
+		}
+		filter[key] = values[0]
+	}
+	return filter, nil
 }

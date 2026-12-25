@@ -18,7 +18,7 @@ const (
 )
 
 type lister interface {
-	ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, limit int, cursor string) (*domain.TaskPage, error)
+	ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, metadata map[string]string, limit int, cursor string) (*domain.TaskPage, error)
 }
 
 func mustEnqueue(t *testing.T, repo repository.TaskRepository, prio int, visibleAt time.Time, tenant string) *domain.Task {
@@ -34,6 +34,12 @@ func mustEnqueue(t *testing.T, repo repository.TaskRepository, prio int, visible
 // in listing order, failing on a repeated ID or a runaway cursor.
 func listAll(t *testing.T, l lister, state domain.QueueState, tenant string, pageSize int) []string {
 	t.Helper()
+	return listMatching(t, l, state, tenant, nil, pageSize)
+}
+
+// listMatching is listAll for the tasks that carry metadata.
+func listMatching(t *testing.T, l lister, state domain.QueueState, tenant string, metadata map[string]string, pageSize int) []string {
+	t.Helper()
 	var ids []string
 	seen := map[string]bool{}
 	cursor := ""
@@ -41,7 +47,7 @@ func listAll(t *testing.T, l lister, state domain.QueueState, tenant string, pag
 		if pages > 1000 {
 			t.Fatal("listing never ended")
 		}
-		page, err := l.ListTasks(context.Background(), domain.CmdGenerateMaster, tenant, state, pageSize, cursor)
+		page, err := l.ListTasks(context.Background(), domain.CmdGenerateMaster, tenant, state, metadata, pageSize, cursor)
 		if err != nil {
 			t.Fatalf("list %s page %d: %v", state, pages, err)
 		}
@@ -140,7 +146,7 @@ func TestListDLQ(t *testing.T) {
 			t.Fatalf("nack %d: %v", i, err)
 		}
 	}
-	page, err := repo.ListTasks(ctx, domain.CmdGenerateMaster, listTenant, domain.QueueStateDLQ, 10, "")
+	page, err := repo.ListTasks(ctx, domain.CmdGenerateMaster, listTenant, domain.QueueStateDLQ, nil, 10, "")
 	if err != nil || len(page.Tasks) != 1 || page.Tasks[0].ID != task.ID || page.Tasks[0].Status != domain.StatusFailed {
 		t.Fatalf("dlq page = %+v, %v; want the failed task %s", page, err, task.ID)
 	}
@@ -158,11 +164,11 @@ func TestListSkipsStaleEntriesAndEndsCleanly(t *testing.T) {
 	assertIDs(t, listAll(t, repo, domain.QueueStateReady, listTenant, 1), idsOf(a, b))
 
 	// A page that ends exactly on the last entry returns no cursor.
-	page, err := repo.ListTasks(context.Background(), domain.CmdGenerateMaster, listTenant, domain.QueueStateReady, 3, "")
+	page, err := repo.ListTasks(context.Background(), domain.CmdGenerateMaster, listTenant, domain.QueueStateReady, nil, 3, "")
 	if err != nil || len(page.Tasks) != 2 || page.NextCursor != "" {
 		t.Fatalf("full listing = %d tasks, cursor %q, err %v; want 2 and no cursor", len(page.Tasks), page.NextCursor, err)
 	}
-	empty, err := repo.ListTasks(context.Background(), domain.CmdGenerateMaster, listTenant, domain.QueueStateDelayed, 3, "")
+	empty, err := repo.ListTasks(context.Background(), domain.CmdGenerateMaster, listTenant, domain.QueueStateDelayed, nil, 3, "")
 	if err != nil || len(empty.Tasks) != 0 || empty.NextCursor != "" || empty.Tasks == nil {
 		t.Fatalf("empty listing = %+v, %v; want an empty, non-nil page", empty, err)
 	}
@@ -177,7 +183,7 @@ func TestListIsTenantScopedAndRejectsForeignCursors(t *testing.T) {
 
 	assertIDs(t, listAll(t, repo, domain.QueueStateReady, listOtherTenant, 10), idsOf(theirs))
 
-	page, err := repo.ListTasks(ctx, domain.CmdGenerateMaster, listTenant, domain.QueueStateReady, 1, "")
+	page, err := repo.ListTasks(ctx, domain.CmdGenerateMaster, listTenant, domain.QueueStateReady, nil, 1, "")
 	if err != nil || page.NextCursor == "" || page.Tasks[0].ID != mine.ID {
 		t.Fatalf("first page = %+v, %v", page, err)
 	}
@@ -193,11 +199,11 @@ func TestListIsTenantScopedAndRejectsForeignCursors(t *testing.T) {
 		{"task key", listTenant, domain.QueueStateReady, base64.RawURLEncoding.EncodeToString(KeyTask(theirs.ID))},
 	}
 	for _, f := range foreign {
-		if _, err := repo.ListTasks(ctx, domain.CmdGenerateMaster, f.tenant, f.state, 10, f.cursor); !errors.Is(err, domain.ErrInvalidCursor) {
+		if _, err := repo.ListTasks(ctx, domain.CmdGenerateMaster, f.tenant, f.state, nil, 10, f.cursor); !errors.Is(err, domain.ErrInvalidCursor) {
 			t.Fatalf("%s: err %v, want ErrInvalidCursor", f.name, err)
 		}
 	}
-	if _, err := repo.ListTasks(ctx, domain.CmdGenerateMaster, listTenant, "pending", 10, ""); !errors.Is(err, domain.ErrInvalidQueueState) {
+	if _, err := repo.ListTasks(ctx, domain.CmdGenerateMaster, listTenant, "pending", nil, 10, ""); !errors.Is(err, domain.ErrInvalidQueueState) {
 		t.Fatalf("unknown state: err %v, want ErrInvalidQueueState", err)
 	}
 }
@@ -223,7 +229,7 @@ func TestShardedListWalksEveryShard(t *testing.T) {
 			}
 		}
 	}
-	if _, err := repo.ListTasks(context.Background(), domain.CmdGenerateMaster, listTenant, domain.QueueStateReady, 5, "bm90LWpzb24"); !errors.Is(err, domain.ErrInvalidCursor) {
+	if _, err := repo.ListTasks(context.Background(), domain.CmdGenerateMaster, listTenant, domain.QueueStateReady, nil, 5, "bm90LWpzb24"); !errors.Is(err, domain.ErrInvalidCursor) {
 		t.Fatalf("garbage sharded cursor: err %v, want ErrInvalidCursor", err)
 	}
 }
@@ -256,19 +262,19 @@ func TestListIsReadOnlyAndRepeatable(t *testing.T) {
 	mustEnqueue(t, repo, 5, time.Now().Add(time.Hour), listTenant)
 	before := storeContents(t, db)
 
-	first, err := repo.ListTasks(ctx, domain.CmdGenerateMaster, listTenant, domain.QueueStateReady, 2, "")
+	first, err := repo.ListTasks(ctx, domain.CmdGenerateMaster, listTenant, domain.QueueStateReady, nil, 2, "")
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
 	for _, state := range []domain.QueueState{domain.QueueStateReady, domain.QueueStateDelayed, domain.QueueStateInProgress, domain.QueueStateDLQ} {
 		for range 3 {
-			if _, err := repo.ListTasks(ctx, domain.CmdGenerateMaster, listTenant, state, 2, ""); err != nil {
+			if _, err := repo.ListTasks(ctx, domain.CmdGenerateMaster, listTenant, state, nil, 2, ""); err != nil {
 				t.Fatalf("list %s: %v", state, err)
 			}
 		}
 	}
 	for i := range 3 {
-		again, err := repo.ListTasks(ctx, domain.CmdGenerateMaster, listTenant, domain.QueueStateReady, 2, "")
+		again, err := repo.ListTasks(ctx, domain.CmdGenerateMaster, listTenant, domain.QueueStateReady, nil, 2, "")
 		if err != nil || again.NextCursor != first.NextCursor || len(again.Tasks) != len(first.Tasks) {
 			t.Fatalf("repeat %d differs: %+v vs %+v (%v)", i, again, first, err)
 		}
@@ -277,8 +283,8 @@ func TestListIsReadOnlyAndRepeatable(t *testing.T) {
 				t.Fatalf("repeat %d position %d: %s vs %s", i, j, again.Tasks[j].ID, first.Tasks[j].ID)
 			}
 		}
-		next1, err1 := repo.ListTasks(ctx, domain.CmdGenerateMaster, listTenant, domain.QueueStateReady, 2, first.NextCursor)
-		next2, err2 := repo.ListTasks(ctx, domain.CmdGenerateMaster, listTenant, domain.QueueStateReady, 2, first.NextCursor)
+		next1, err1 := repo.ListTasks(ctx, domain.CmdGenerateMaster, listTenant, domain.QueueStateReady, nil, 2, first.NextCursor)
+		next2, err2 := repo.ListTasks(ctx, domain.CmdGenerateMaster, listTenant, domain.QueueStateReady, nil, 2, first.NextCursor)
 		if err1 != nil || err2 != nil || next1.Tasks[0].ID != next2.Tasks[0].ID || next1.NextCursor != next2.NextCursor {
 			t.Fatalf("same cursor gave different pages: %+v / %+v (%v %v)", next1, next2, err1, err2)
 		}

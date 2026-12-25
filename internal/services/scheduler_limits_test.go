@@ -123,7 +123,7 @@ func TestOldCommandsKeepWorking(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create under %q: %v", cmd, err)
 		}
-		if page, err := svc.ListTasks(ctx, cmd, scopeTenantA, domain.QueueStateReady, 10, ""); err != nil || len(page.Tasks) != 1 {
+		if page, err := svc.ListTasks(ctx, cmd, scopeTenantA, domain.QueueStateReady, nil, 10, ""); err != nil || len(page.Tasks) != 1 {
 			t.Errorf("list of %q: %+v, %v; want its task", cmd, page, err)
 		}
 		if claimed, ok, err := svc.ClaimTask(ctx, scopeWorker, []domain.Command{cmd}, 60, 0, scopeTenantA); err != nil || !ok || claimed.ID != task.ID {

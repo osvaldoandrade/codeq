@@ -54,8 +54,15 @@ type Task struct {
 	Payload  string  `json:"payload"` // JSON string opaco
 	Priority int     `json:"priority,omitempty"`
 	Webhook  string  `json:"webhook,omitempty"`
-	// TraceParent/TraceState store W3C trace context for correlating the task lifecycle across requests.
-	// When tracing is enabled, codeQ persists these fields and propagates them in outgoing webhooks.
+	// Metadata is what the producer says about the task next to its payload,
+	// such as an owner or a correlation ID (ValidateMetadata has its bounds).
+	// It never changes: every reader and every worker gets it as it was
+	// created, and a listing can be filtered by it.
+	Metadata map[string]string `json:"metadata,omitempty"`
+	// TraceParent and TraceState are the W3C trace context the task was
+	// created in: the one its create names, or the one of that request. The
+	// worker and the result callback continue it. Both are kept whether or not
+	// this server records spans itself.
 	TraceParent string     `json:"traceParent,omitempty"`
 	TraceState  string     `json:"traceState,omitempty"`
 	Status      TaskStatus `json:"status"`

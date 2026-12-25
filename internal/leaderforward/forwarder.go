@@ -8,8 +8,8 @@
 //
 //   - the target is accepted only when it is exactly one of the configured
 //     RAFT_PEER_HTTP_ADDRS values and is not this node's own URL;
-//   - method, path, query, the buffered body and Authorization are preserved,
-//     and X-CodeQ-Forwarded: 1 is added;
+//   - method, path, query, the buffered body, Authorization and the trace
+//     context are preserved, and X-CodeQ-Forwarded: 1 is added;
 //   - redirects are never followed and a 3xx answer is never relayed;
 //   - a request that already carries X-CodeQ-Forwarded is never forwarded
 //     again and gets 503 leader_unavailable with Retry-After: 1;

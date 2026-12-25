@@ -723,6 +723,10 @@ func taskToProto(t *domain.Task) *workerpb.Task {
 
 		Deferrals:    safeint.Int32(t.Deferrals),
 		MaxDeferrals: safeint.Int32(t.MaxDeferrals),
+
+		Metadata:    t.Metadata,
+		TraceParent: t.TraceParent,
+		TraceState:  t.TraceState,
 	}
 	if !t.CreatedAt.IsZero() {
 		pt.CreatedAt = timestamppb.New(t.CreatedAt)

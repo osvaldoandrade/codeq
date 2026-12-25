@@ -21,6 +21,7 @@ import (
 
 	_ "github.com/osvaldoandrade/codeq/internal/observability/metrics" // registers codeq_leader_forward_total
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
+	"github.com/osvaldoandrade/codeq/internal/testutil/spans"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -185,6 +186,26 @@ func TestForwardPreservesRequestAndRelaysAnswer(t *testing.T) {
 		if s.header.Get(h) != "" {
 			t.Fatalf("header %s must not be forwarded", h)
 		}
+	}
+}
+
+// TestForwardKeepsTheTraceContext: the leader gets the trace context the
+// request has on this node, so that what the leader does continues the trace.
+func TestForwardKeepsTheTraceContext(t *testing.T) {
+	spans.Discard(t)
+	leader := newLeader(t, accepted)
+	f := newForwarder(t, leader.URL, []Leadership{follower(leader.URL)}, nil)
+	gin.SetMode(gin.TestMode)
+	e := gin.New()
+	e.Use(middleware.TraceContextMiddleware())
+	e.POST(testRoute, f.Single(), func(*gin.Context) { t.Error("follower ran the controller") })
+	do(e, testRoute, `{}`, map[string]string{"traceparent": spans.TraceParent, "tracestate": spans.TraceState})
+	if got := (<-leader.seen).header; got.Get("traceparent") != spans.TraceParent || got.Get("tracestate") != spans.TraceState {
+		t.Fatalf("the leader got the trace context %q %q", got.Get("traceparent"), got.Get("tracestate"))
+	}
+	do(e, testRoute, `{}`, nil)
+	if got := (<-leader.seen).header; got.Get("traceparent") != "" || got.Get("tracestate") != "" {
+		t.Fatalf("a request without a trace reached the leader with %q %q", got.Get("traceparent"), got.Get("tracestate"))
 	}
 }
 

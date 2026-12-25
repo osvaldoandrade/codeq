@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
+	"strings"
 	"testing"
 	"time"
 
@@ -133,6 +135,27 @@ func TestCreateTaskKeepsItsMaxDeferrals(t *testing.T) {
 	_, err := f.CreateTask(domain.WithMaxDeferrals(ctx, -1), deliveryCommand, `{}`, 0, "", 1, "", "", "", time.Time{}, 0, deliveryTenant)
 	if !errors.Is(err, errMaxDeferrals) || !errors.Is(err, domain.ErrInvalidRequest) {
 		t.Fatalf("a negative maxDeferrals: %v, want errMaxDeferrals", err)
+	}
+}
+
+func TestCreateTaskStoresItsMetadata(t *testing.T) {
+	ctx := context.Background()
+	f := newDeliveryFixture(t)
+	metadata := map[string]string{"owner": "billing", "note": ""}
+	if task := f.held(domain.WithTaskMetadata(ctx, metadata), t, 1); !maps.Equal(task.Metadata, metadata) {
+		t.Fatalf("claimed task has metadata %v, want %v", task.Metadata, metadata)
+	}
+	for name, bad := range map[string]map[string]string{
+		"reserved key": {"codeq.owner": "x"},
+		"long value":   {"owner": strings.Repeat("x", 257)},
+	} {
+		task, err := f.CreateTask(domain.WithTaskMetadata(ctx, bad), deliveryCommand, `{}`, 0, "", 1, "", "", "", time.Time{}, 0, deliveryTenant)
+		if task != nil || !errors.Is(err, domain.ErrInvalidRequest) || !strings.Contains(err.Error(), "metadata") {
+			t.Errorf("%s: %+v, %v; want invalid_request about the metadata", name, task, err)
+		}
+	}
+	if _, ok, err := f.ClaimTask(ctx, deliveryWorker, []domain.Command{deliveryCommand}, 60, 0, deliveryTenant); ok || err != nil {
+		t.Fatalf("a refused create left a task behind (%v)", err)
 	}
 }
 

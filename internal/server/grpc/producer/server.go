@@ -25,6 +25,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
+	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -296,6 +297,10 @@ func (s *Server) create(ctx context.Context, sess *streamSession, cmd domain.Com
 		ctx = domain.WithTaskExpiry(ctx, req.ExpiresAt.AsTime())
 	}
 	ctx = domain.WithMaxDeferrals(ctx, int(req.MaxDeferrals))
+	ctx = domain.WithTaskMetadata(ctx, req.Metadata)
+	// A stream has no headers per create: these fields are the trace of the
+	// request that asked for this one.
+	ctx = tracing.ContextWithRemoteParent(ctx, req.TraceParent, req.TraceState)
 	return s.Scheduler.CreateTask(
 		ctx,
 		cmd,

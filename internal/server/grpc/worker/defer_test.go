@@ -116,6 +116,13 @@ func TestTaskToProtoCarriesTheAccounting(t *testing.T) {
 	}
 }
 
+func TestTaskToProtoCarriesMetadataAndTrace(t *testing.T) {
+	got := taskToProto(&domain.Task{Metadata: map[string]string{"owner": "billing"}, TraceParent: "parent", TraceState: "state"})
+	if len(got.Metadata) != 1 || got.Metadata["owner"] != "billing" || got.TraceParent != "parent" || got.TraceState != "state" {
+		t.Fatalf("task on the wire: %+v", got)
+	}
+}
+
 // TestNackOptionsOnTheWire: a client that predates retryable sends none, and
 // that must not dead-letter its tasks.
 func TestNackOptionsOnTheWire(t *testing.T) {

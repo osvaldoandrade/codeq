@@ -43,6 +43,14 @@ message Task {
   int32 deferrals = 15;
   // max_deferrals bounds deferrals. 0 means the default of the server.
   int32 max_deferrals = 16;
+  // metadata is what the producer says about the task next to its payload. It
+  // is the same on every delivery.
+  map<string, string> metadata = 17;
+  // trace_parent and trace_state are the W3C trace context the task was created
+  // in. A worker continues the trace by making the span of its run a child of
+  // it. Both are empty when the task has none.
+  string trace_parent = 18;
+  string trace_state = 19;
 }
 
 // ---------------- Worker → Server messages ----------------

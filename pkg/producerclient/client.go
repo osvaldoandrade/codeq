@@ -104,8 +104,15 @@ type CreateRequest struct {
 	IdempotencyKey string
 	RunAt          time.Time
 	DelaySeconds   int
-	TraceParent    string
-	TraceState     string
+	// TraceParent and TraceState are the W3C trace context the task belongs
+	// to, spelled like the headers traceparent and tracestate. The worker and
+	// the result callback continue that trace. A value that is not valid is
+	// ignored.
+	TraceParent string
+	TraceState  string
+	// Metadata is stored with the task and returned to every reader and
+	// worker. domain.ValidateMetadata checks its bounds, as the server does.
+	Metadata map[string]string
 	// DeduplicationKey collapses the create into a task of the same tenant,
 	// command and key that still waits to be claimed; the server then acks
 	// with that task's ID. Exclusive with IdempotencyKey (ADR 0004).
@@ -357,6 +364,7 @@ func (s *Session) Produce(ctx context.Context, req CreateRequest) (string, error
 			DeduplicationKey: req.DeduplicationKey,
 			TaskId:           req.TaskID,
 			MaxDeferrals:     wireInt32(req.MaxDeferrals),
+			Metadata:         req.Metadata,
 		},
 	}}
 	if !req.ExpiresAt.IsZero() {
@@ -430,6 +438,7 @@ func (s *Session) ProduceBatch(ctx context.Context, reqs []CreateRequest) ([]Bat
 			DeduplicationKey: req.DeduplicationKey,
 			TaskId:           req.TaskID,
 			MaxDeferrals:     wireInt32(req.MaxDeferrals),
+			Metadata:         req.Metadata,
 		}
 		if !req.ExpiresAt.IsZero() {
 			pbTasks[i].ExpiresAt = timestamppb.New(req.ExpiresAt)

@@ -113,7 +113,7 @@ func TestEveryFailedTaskIsDeadLettered(t *testing.T) {
 				if keys := indexKeys(t, f.db, created.ID); len(keys) != 1 || keys[0] != string(KeyDLQ(cmd, countTenant, created.ID)) {
 					t.Fatalf("index entries %q; want the dead-letter entry only", keys)
 				}
-				page, err := f.repo.ListTasks(ctx, cmd, countTenant, domain.QueueStateDLQ, 10, "")
+				page, err := f.repo.ListTasks(ctx, cmd, countTenant, domain.QueueStateDLQ, nil, 10, "")
 				if err != nil || len(page.Tasks) != 1 || page.Tasks[0].ID != created.ID {
 					t.Fatalf("state=dlq lists %+v, %v; want the failed task", page, err)
 				}

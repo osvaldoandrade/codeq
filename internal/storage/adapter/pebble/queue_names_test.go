@@ -254,7 +254,7 @@ func TestAQueueTouchesOnlyItsOwnEntries(t *testing.T) {
 			for state, id := range map[domain.QueueState]string{
 				domain.QueueStateReady: q.ready, domain.QueueStateDelayed: q.later, domain.QueueStateInProgress: q.leased, domain.QueueStateDLQ: q.failed,
 			} {
-				page, err := repo.ListTasks(ctx, q.cmd, q.tenant, state, 1, "")
+				page, err := repo.ListTasks(ctx, q.cmd, q.tenant, state, nil, 1, "")
 				if err != nil || len(page.Tasks) != 1 || page.Tasks[0].ID != id || page.NextCursor != "" {
 					t.Fatalf("%s: listing of %s of %q of %q: %+v, %v; want %s alone", when, state, q.cmd, q.tenant, page, err, id)
 				}
