@@ -309,6 +309,44 @@ func TestTimeoutAndClaimWaitExtension(t *testing.T) {
 	}
 }
 
+// A node that loses the leadership forwards the claims that wait on it. The
+// new leader is asked for the rest of the wait only, so the caller never waits
+// longer than waitSeconds; every other field reaches it as it was sent.
+func TestClaimForwardedInTheMiddleOfItsWait(t *testing.T) {
+	const sent = `{"waitSeconds":10,"commands":["a","b"],"leaseSeconds":60}`
+	cases := []struct {
+		name, body string
+		waited     time.Duration
+		want       string
+	}{
+		{"on arrival", sent, 0, sent},
+		{"within the first second", sent, 900 * time.Millisecond, sent},
+		{"later", sent, 3500 * time.Millisecond, `{"commands":["a","b"],"leaseSeconds":60,"waitSeconds":7}`},
+		{"when it is over", sent, 11 * time.Second, `{"commands":["a","b"],"leaseSeconds":60,"waitSeconds":0}`},
+		{"above the cap", `{"waitSeconds":300}`, 5 * time.Second, `{"waitSeconds":25}`},
+		{"field in another case", `{"WaitSeconds":10}`, 4 * time.Second, `{"waitSeconds":6}`},
+		{"without a wait", `{"leaseSeconds":60}`, 5 * time.Second, `{"leaseSeconds":60}`},
+	}
+	for _, tc := range cases {
+		leader := newLeader(t, accepted)
+		f := newForwarder(t, leader.URL, []Leadership{leaderGroup}, nil)
+		e := engine(f.Claim(), func(c *gin.Context) {
+			st := stateFrom(c)
+			st.arrived = st.arrived.Add(-tc.waited)
+			HandleNotLeader(c, hintErr(leader.URL))
+		})
+		if rec := do(e, testRoute+"/claim", tc.body, nil); rec.Code != http.StatusAccepted {
+			t.Fatalf("%s: %d %s", tc.name, rec.Code, rec.Body.String())
+		}
+		if got := (<-leader.seen).body; got != tc.want {
+			t.Errorf("%s: the leader got %s, want %s", tc.name, got, tc.want)
+		}
+	}
+	if got := withWaitSeconds([]byte("not json"), 3); string(got) != "not json" {
+		t.Errorf("an unreadable body was changed to %s", got)
+	}
+}
+
 func TestClaimWaitSeconds(t *testing.T) {
 	cases := map[string]int{`{"waitSeconds":10}`: 10, `{"waitSeconds":45}`: 30, `{"waitSeconds":-3}`: 0, `{}`: 0, `not json`: 0, ``: 0}
 	for body, want := range cases {

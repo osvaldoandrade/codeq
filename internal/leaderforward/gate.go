@@ -7,6 +7,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -18,10 +21,13 @@ const stateContextKey = "codeq.leaderforward"
 
 // requestState is the per-request forwarding context stored in gin.
 type requestState struct {
-	fwd         *Forwarder
-	body        []byte
-	overflow    bool
+	fwd      *Forwarder
+	body     []byte
+	overflow bool
+	// waitSeconds is how long a long-poll claim may still wait, counted from
+	// arrived. Zero for every other request.
 	waitSeconds int
+	arrived     time.Time
 }
 
 // routeKind selects the pre-dispatch leadership rule of a route.
@@ -76,7 +82,7 @@ func (f *Forwarder) middleware(kind routeKind, longPoll bool) gin.HandlerFunc {
 		}
 		st.fwd = f
 		if longPoll && !st.overflow {
-			st.waitSeconds = claimWaitSeconds(st.body)
+			st.waitSeconds, st.arrived = claimWaitSeconds(st.body), time.Now()
 		}
 		c.Set(stateContextKey, st)
 		v := f.leadership()
@@ -212,6 +218,40 @@ func claimWaitSeconds(body []byte) int {
 		return 0
 	}
 	return min(req.WaitSeconds, maxClaimWaitSeconds)
+}
+
+// spendWait takes the time a long-poll claim has already waited on this node
+// off the wait its leader is asked for. A claim whose node loses the
+// leadership is forwarded in the middle of its wait, and its caller must not
+// wait longer than it asked. A request forwarded on arrival is not changed.
+func (st *requestState) spendWait(now time.Time) {
+	spent := int(now.Sub(st.arrived) / time.Second)
+	if st.waitSeconds == 0 || spent <= 0 {
+		return
+	}
+	st.waitSeconds = max(st.waitSeconds-spent, 0)
+	st.body = withWaitSeconds(st.body, st.waitSeconds)
+}
+
+// withWaitSeconds sets waitSeconds in the body of a claim and keeps every
+// other field as it was sent.
+func withWaitSeconds(body []byte, seconds int) []byte {
+	const field = "waitSeconds"
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil {
+		return body
+	}
+	for name := range fields {
+		if strings.EqualFold(name, field) { // as the claim handler reads it
+			delete(fields, name)
+		}
+	}
+	fields[field] = json.RawMessage(strconv.Itoa(seconds))
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return body
+	}
+	return out
 }
 
 // WriteError answers a request that failed with err. It is what every handler

@@ -62,6 +62,7 @@ func (f *Forwarder) forward(c *gin.Context, st *requestState, target string) {
 
 func (f *Forwarder) relay(c *gin.Context, st *requestState, target string) {
 	start := time.Now()
+	st.spendWait(start)
 	timeout := f.timeout + time.Duration(st.waitSeconds)*time.Second
 	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
 	defer cancel()
