@@ -136,6 +136,33 @@ func (q queueEntries) each(lower, upper []byte, visit func(entry queuekey.Entry)
 	return it.Error()
 }
 
+// queueStates are the states of a queued task.
+var queueStates = [...]domain.QueueState{domain.QueueStateReady, domain.QueueStateDelayed, domain.QueueStateInProgress, domain.QueueStateDLQ}
+
+// eachQueued calls visit with every entry of a queue, whatever its state is. The
+// entry is valid until visit returns. All of them are read at one moment: a task
+// that goes from one state to another meanwhile is met exactly once.
+func (d *DB) eachQueued(cmd domain.Command, tenantID string, visit func(entry queuekey.Entry)) error {
+	it, err := d.Iter(nil, nil)
+	if err != nil {
+		return err
+	}
+	defer it.Close()
+	for _, state := range queueStates {
+		queue := d.entriesOf(cmd, tenantID, state)
+		it.SetBounds(queue.bounds()) // it still sees the store as it was at first
+		for valid := it.First(); valid; valid = it.Next() {
+			if entry, ok := queue.find(it.Key()); ok {
+				visit(entry)
+			}
+		}
+		if err := it.Error(); err != nil {
+			return err // the next state would hide it
+		}
+	}
+	return nil
+}
+
 // keysAfter returns up to want keys of entries of q in span that sort after the
 // key after, from the start of span when it is nil.
 func (q queueEntries) keysAfter(span keyRange, after []byte, want int) ([][]byte, error) {

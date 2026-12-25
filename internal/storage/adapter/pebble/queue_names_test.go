@@ -9,6 +9,7 @@ import (
 	"math"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -399,5 +400,53 @@ func TestQueueListLearnsOfOldCommandsAgain(t *testing.T) {
 	}
 	if got := queueCounts(t, repo, "acme"); len(got) != 0 {
 		t.Errorf("got %v after the entry was removed", got)
+	}
+}
+
+// A task that a worker takes and gives back while somebody counts is in one queue
+// all the time, never in none and never in two.
+func TestAMovingTaskIsCountedOnce(t *testing.T) {
+	for _, cmd := range []domain.Command{"MOVES", "jobs/moves"} {
+		f := newCountFixture(t)
+		f.enqueue(t, cmd, 5)
+		done := make(chan struct{})
+		var worker sync.WaitGroup
+		worker.Go(func() {
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				task, ok, err := f.repo.Claim(context.Background(), countWorker, []domain.Command{cmd}, 60, 50, 3, countTenant)
+				if err == nil && ok {
+					_, err = f.repo.Defer(context.Background(), task.ID, countWorker, countTenant, coretask.Deferral{}, coretask.Limits{MaxAttempts: 5, MaxDeferrals: math.MaxInt})
+				}
+				if err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+		for range 300 {
+			stats, err := f.repo.QueueStats(t.Context(), cmd, countTenant)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stats.Ready+stats.InProgress+stats.Delayed != 1 {
+				t.Errorf("%s: of one task, the statistics have %d ready, %d in progress and %d delayed", cmd, stats.Ready, stats.InProgress, stats.Delayed)
+				break
+			}
+			queues, err := f.repo.AdminQueues(t.Context(), countTenant)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(queues) != 1 {
+				t.Errorf("%s: the listing has the queues %v for one task", cmd, queues)
+				break
+			}
+		}
+		close(done)
+		worker.Wait()
 	}
 }

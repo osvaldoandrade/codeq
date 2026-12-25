@@ -32,26 +32,15 @@ func (r *TaskRepository) QueueStats(ctx context.Context, cmd domain.Command, ten
 
 func (r *TaskRepository) countStates(cmd domain.Command, tenantID string) (*domain.QueueStats, error) {
 	stats := &domain.QueueStats{Command: cmd, QueuePause: r.db.queuePause(cmd, tenantID)}
-	for _, in := range []struct {
-		state domain.QueueState
-		count *int64
-	}{
-		{domain.QueueStateReady, &stats.Ready},
-		{domain.QueueStateInProgress, &stats.InProgress},
-		{domain.QueueStateDelayed, &stats.Delayed},
-		{domain.QueueStateDLQ, &stats.DLQ},
-	} {
-		n, err := r.db.entriesOf(cmd, tenantID, in.state).count()
-		if err != nil {
-			return nil, err
-		}
-		*in.count = n
+	counts := map[domain.QueueState]*int64{
+		domain.QueueStateReady: &stats.Ready, domain.QueueStateInProgress: &stats.InProgress,
+		domain.QueueStateDelayed: &stats.Delayed, domain.QueueStateDLQ: &stats.DLQ,
+	}
+	if err := r.db.eachQueued(cmd, tenantID, func(entry queuekey.Entry) { *counts[entry.State]++ }); err != nil {
+		return nil, err
 	}
 	return stats, nil
 }
-
-// queueStates are the states of a queued task.
-var queueStates = [...]domain.QueueState{domain.QueueStateReady, domain.QueueStateDelayed, domain.QueueStateInProgress, domain.QueueStateDLQ}
 
 // AdminQueues counts the queue entries of one tenant per command and queue.
 // Queue keys are ordered by command and then by tenant, so the walk seeks to
@@ -70,13 +59,8 @@ func (r *TaskRepository) AdminQueues(ctx context.Context, tenantID string) (map[
 		return nil, err
 	}
 	for _, cmd := range old {
-		for _, state := range queueStates {
-			queue := r.db.entriesOf(cmd, tenantID, state)
-			lower, upper := queue.bounds()
-			err := queue.each(lower, upper, func(entry queuekey.Entry) bool { countIn(out, entry); return true })
-			if err != nil {
-				return nil, err
-			}
+		if err := r.db.eachQueued(cmd, tenantID, func(entry queuekey.Entry) { countIn(out, entry) }); err != nil {
+			return nil, err
 		}
 	}
 	return out, nil
