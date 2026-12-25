@@ -7,6 +7,8 @@
   fails at that moment. If you replace nodes or empty their volumes with a script,
   add the two commands to it when you upgrade. Until then follow
   [the steps for an empty data directory](https://github.com/osvaldoandrade/codeq/blob/main/docs/storage-safety.md#a-node-that-starts-with-an-empty-data-directory).
-  Nothing changes for a new cluster, for a server without Raft, and for nodes that
-  keep their data directory
+  A node with `raft.bootstrap` forms a new cluster only once each of its peers has
+  answered that its data directory is empty too, so start all nodes of a new cluster.
+  Nothing changes for a server without Raft and for nodes that keep their data
+  directory
   ([#784](https://github.com/osvaldoandrade/codeq/issues/784)).
