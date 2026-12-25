@@ -3,7 +3,7 @@ package domain
 import "time"
 
 // SubmitResultRequest is what a worker reports when it finishes a task. A
-// COMPLETED result carries Result; a FAILED one carries Error. A CANCELLED one
+// COMPLETED result can carry Result; a FAILED one carries Error. A CANCELLED one
 // ends a task that somebody has asked to cancel, and needs neither.
 type SubmitResultRequest struct {
 	WorkerID string `json:"workerId,omitempty"`
@@ -33,7 +33,8 @@ type ArtifactOut struct {
 	URL  string `json:"url"`
 }
 
-// ResultRecord is the stored outcome of a task.
+// ResultRecord is the stored outcome of a task. Its JSON has no result when the
+// worker reported none.
 type ResultRecord struct {
 	TaskID      string         `json:"taskId"`
 	Status      TaskStatus     `json:"status"`

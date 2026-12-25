@@ -128,6 +128,11 @@ slots). Numbers are machine-dependent — re-run them yourself.
 | 3-node Raft, gRPC stream      | **~9–10k cycles/s** (after the #595 coalescer)| `internal/bootstrap/server/raft_grpc_bench_test.go`                  |
 | 3-node Raft, HTTP REST        | **~3.9k cycles/s** (1-shard and 4-shard)      | `internal/bootstrap/server/raft_smart_routing_bench_test.go`         |
 
+The two gRPC figures leave the completion out. When they were taken, the workers
+of those benchmarks sent completions without a result, and the server refused
+them. The benchmarks complete their tasks now, so new runs cannot be compared
+with these two.
+
 Raft costs 7.5–9× the single-node throughput: every write pays one round-trip
 across `:7000` plus a majority disk fsync. Pick Raft when you need fault
 tolerance (`f = 1` with `N = 3`); pick single-node, optionally sharded, when
@@ -204,6 +209,13 @@ curl -X POST http://localhost:8080/v1/codeq/tasks/<id>/result \
   -H 'Content-Type: application/json' \
   -d '{"status":"COMPLETED","result":{"ok":true}}'
 ```
+
+`result` is a JSON object and optional: `{"status":"COMPLETED"}` completes a
+task that has nothing to report. `GET /v1/codeq/tasks/<id>/result` then shows the
+outcome without a `result`, and the callback to the task's `webhook` has
+`"result":null`. A worker ends a task that no other run can help with
+`{"status":"FAILED","error":"..."}`. That needs the `error`, and the task is
+dead-lettered.
 
 ### Deliveries, and giving a task back
 
@@ -774,8 +786,10 @@ own `main`; see [examples/custom-auth](examples/custom-auth).
 | Single-node throughput (full cycle) | 76,639 tasks/s (gRPC)          | not measured here | not measured here | not measured here | n/a (no task semantics)  |
 
 Only the codeq number is from an in-tree benchmark
-(`internal/bench/profile_full_cycle_test.go`). The other rows describe storage
-and topology, not throughput — measure each candidate on your own workload.
+(`internal/bench/profile_full_cycle_test.go`), and it leaves the completion out
+([why](#deployment-modes-and-measured-throughput)). The other rows describe
+storage and topology, not throughput — measure each candidate on your own
+workload.
 
 ## Repo layout
 

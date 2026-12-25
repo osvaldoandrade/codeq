@@ -186,9 +186,6 @@ func TestResultsServiceSubmit(t *testing.T) {
 	if _, err := svc.Submit(ctx, claimed.ID, domain.SubmitResultRequest{WorkerID: "other", TenantID: tenantID, Status: domain.StatusCompleted, Result: map[string]any{"ok": true}}); !errors.Is(err, domain.ErrNotLeaseOwner) {
 		t.Fatalf("wrong worker: %v", err)
 	}
-	if _, err := svc.Submit(ctx, claimed.ID, domain.SubmitResultRequest{WorkerID: workerID, TenantID: tenantID, Status: domain.StatusCompleted}); !errors.Is(err, errResultRequired) {
-		t.Fatalf("missing result: %v", err)
-	}
 	if _, err := svc.Submit(ctx, claimed.ID, domain.SubmitResultRequest{WorkerID: workerID, TenantID: tenantID, Status: domain.StatusFailed}); !errors.Is(err, errErrorRequired) {
 		t.Fatalf("missing error: %v", err)
 	}
