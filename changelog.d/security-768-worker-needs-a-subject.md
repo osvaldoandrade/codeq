@@ -8,3 +8,7 @@
 - A topic-controller token (`codeq:topics:manage`) opens no stream. The producer
   stream and the worker stream refuse it with `PERMISSION_DENIED`
   ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).
+- A blank entry in the `eventTypes` of a token grants nothing. A token with only
+  blank entries is refused on the worker routes and on the worker stream, like one
+  without `eventTypes`, and a blank entry next to a command is ignored
+  ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).

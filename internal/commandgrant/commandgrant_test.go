@@ -72,15 +72,39 @@ func TestWildcardPlusExplicitReservedGrant(t *testing.T) {
 	}
 }
 
-func TestAGrantThatCoversNoCommandIsEmpty(t *testing.T) {
-	for _, eventTypes := range [][]string{nil, {}, {""}, {"", ""}} {
-		if g := FromEventTypes(eventTypes); !g.Empty() {
-			t.Errorf("%q: not empty, %+v", eventTypes, g)
+// TestABlankEventTypeGrantsNothing: a grant of blank entries only is no grant,
+// and a blank entry next to others adds nothing to them.
+func TestABlankEventTypeGrantsNothing(t *testing.T) {
+	blanks := []domain.Command{"", " ", "\t"}
+	for _, eventTypes := range [][]string{nil, {}, {""}, {" "}, {"", "\t", " \n"}} {
+		g := FromEventTypes(eventTypes)
+		if !None(eventTypes) || g.Wildcard() || g.Explicit() != nil {
+			t.Errorf("%q: None is %v and the grant %+v, want no grant", eventTypes, None(eventTypes), g)
+		}
+		for _, cmd := range append([]domain.Command{"render", "cf-logs"}, blanks...) {
+			if g.Allows(cmd) {
+				t.Errorf("%q allows %q", eventTypes, cmd)
+			}
 		}
 	}
-	for _, eventTypes := range [][]string{{Wildcard}, {"render"}, {"", "cf-logs"}} {
-		if g := FromEventTypes(eventTypes); g.Empty() {
-			t.Errorf("%q: empty", eventTypes)
+	for _, tc := range []struct {
+		eventTypes []string
+		wildcard   bool
+		names      []domain.Command
+	}{
+		{[]string{Wildcard}, true, nil},
+		{[]string{" ", Wildcard}, true, nil},
+		{[]string{"", "render", "\t"}, false, []domain.Command{"render"}},
+		{[]string{"cf-logs", " ", Wildcard, "render"}, true, []domain.Command{"cf-logs", "render"}},
+	} {
+		g := FromEventTypes(tc.eventTypes)
+		if None(tc.eventTypes) || g.Wildcard() != tc.wildcard || !reflect.DeepEqual(g.Explicit(), tc.names) {
+			t.Errorf("%q: None is %v, the wildcard %v and the names %q; want the wildcard %v and the names %q", tc.eventTypes, None(tc.eventTypes), g.Wildcard(), g.Explicit(), tc.wildcard, tc.names)
+		}
+		for _, cmd := range blanks {
+			if !tc.wildcard && g.Allows(cmd) {
+				t.Errorf("%q allows %q", tc.eventTypes, cmd)
+			}
 		}
 	}
 }

@@ -57,7 +57,7 @@ func TestWorkerClaims(t *testing.T) {
 		},
 		"no scope and no grant":         {claims: producerToken(nil, nil), promoted: []string{"*"}},
 		"worker scopes without a grant": {claims: producerToken(all, nil), promoted: []string{"*"}},
-		"a grant that names nothing":    {claims: producerToken(all, []string{""}), promoted: []string{"*"}},
+		"a grant of blank entries":      {claims: producerToken(all, []string{"", " "}), promoted: []string{"*"}},
 		"an administrator with a grant": {claims: producerToken([]string{auth.ScopeAdmin}, []string{"*"}), promoted: []string{"*"}},
 		// Its event types let it create the command. Without a worker scope
 		// they never let it claim one, whatever the setting.

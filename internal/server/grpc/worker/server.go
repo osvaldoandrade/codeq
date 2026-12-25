@@ -641,7 +641,7 @@ func validateWorkerClaims(claims *auth.Claims) error {
 	if claims == nil {
 		return errors.New("missing claims")
 	}
-	if len(claims.EventTypes) == 0 {
+	if commandgrant.None(claims.EventTypes) {
 		return errors.New("missing eventTypes")
 	}
 	if len(claims.Scopes) == 0 {

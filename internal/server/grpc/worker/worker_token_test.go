@@ -66,6 +66,8 @@ func TestTheStreamTakesTheTokensTheWorkerRoutesTake(t *testing.T) {
 		"a grant without the scope to claim":             {claims: producerClaims([]string{auth.ScopeNack}, []string{render}), command: render, code: "forbidden"},
 		"no worker scope":                                {claims: producerClaims([]string{auth.ScopeAdmin}, []string{render}), command: render, ends: codes.Unauthenticated},
 		"no grant":                                       {claims: producerClaims(workerScopes, nil), command: render, ends: codes.Unauthenticated},
+		"a grant of blank entries":                       {claims: producerClaims(workerScopes, []string{"", " "}), command: render, ends: codes.Unauthenticated},
+		"a blank entry next to a command":                {claims: producerClaims(workerScopes, []string{" ", render}), command: render},
 		"a producer, setting on":                         {claims: producerClaims(nil, nil), promote: true, command: export},
 		"a worker, setting on":                           {claims: producerClaims(workerScopes, []string{"cf-logs"}), promote: true, command: "cf-logs"},
 		"a binding":                                      {claims: binding, command: render, ends: codes.PermissionDenied},
@@ -89,10 +91,19 @@ func TestTheStreamTakesTheTokensTheWorkerRoutesTake(t *testing.T) {
 			}
 		})
 	}
-	// A topic controller is kept out by its own contract, so the worker
-	// validator accepting its token changes nothing.
-	if _, err := open(t, mapValidator{tokenOfTest: controller}, nil, false, render); status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("a topic controller the worker validator accepts: %v, want %s", err, codes.PermissionDenied)
+	// Which validator accepted a token changes none of this.
+	for name, tc := range map[string]struct {
+		claims *auth.Claims
+		ends   codes.Code
+	}{
+		"a topic controller":              {controller, codes.PermissionDenied},
+		"no grant":                        {producerClaims(workerScopes, nil), codes.Unauthenticated},
+		"a grant of blank entries":        {producerClaims(workerScopes, []string{"", " "}), codes.Unauthenticated},
+		"a blank entry next to a command": {producerClaims(workerScopes, []string{" ", render}), codes.OK},
+	} {
+		if _, err := open(t, mapValidator{tokenOfTest: tc.claims}, nil, false, render); status.Code(err) != tc.ends {
+			t.Errorf("%s, accepted by the worker validator: %v, want %s", name, err, tc.ends)
+		}
 	}
 }
 

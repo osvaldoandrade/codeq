@@ -60,6 +60,5 @@ func WorkerClaims(claims *auth.Claims, promote bool, audience string) *auth.Clai
 // isWorker reports whether a token has a worker scope and a grant that covers
 // at least one command.
 func isWorker(claims *auth.Claims) bool {
-	return slices.ContainsFunc(workerScopes, claims.HasScope) &&
-		!commandgrant.FromEventTypes(claims.EventTypes).Empty()
+	return slices.ContainsFunc(workerScopes, claims.HasScope) && !commandgrant.None(claims.EventTypes)
 }

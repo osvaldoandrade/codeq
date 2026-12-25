@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
+	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -24,7 +25,7 @@ func AnyAuthMiddleware(workerValidator, producerValidator auth.Validator, cfg *c
 			}
 			// A binding candidate accepted by the worker validator is judged
 			// here so an invalid one is refused instead of retried as producer.
-			if len(claims.EventTypes) > 0 || authclaims.RequiresBindingScope(claims) {
+			if !commandgrant.None(claims.EventTypes) || authclaims.RequiresBindingScope(claims) {
 				anyAuthWorker(c, claims)
 				return
 			}

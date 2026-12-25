@@ -51,9 +51,11 @@ func TestAnyTokenWithWorkerScopesAndAGrantIsAWorker(t *testing.T) {
 		"an administrator that may work too": {
 			claims: apiKey([]string{auth.ScopeAdmin, auth.ScopeClaim}, []string{"*"}),
 		},
+		"a blank entry next to a command": {claims: apiKey([]string{auth.ScopeClaim}, []string{" ", command})},
+
 		"a producer":                    {claims: apiKey(nil, nil), refusal: errMissingEventTypes},
 		"no grant":                      {claims: apiKey([]string{auth.ScopeClaim}, nil), refusal: errMissingEventTypes},
-		"a grant that names nothing":    {claims: apiKey([]string{auth.ScopeClaim}, []string{""}), refusal: errMissingEventTypes},
+		"a grant of blank entries":      {claims: apiKey([]string{auth.ScopeClaim}, []string{"", " \t"}), refusal: errMissingEventTypes},
 		"no scope":                      {claims: apiKey(nil, []string{command}), refusal: errMissingScope},
 		"an administrator with a grant": {claims: apiKey([]string{auth.ScopeAdmin}, []string{"*"}), refusal: errNoWorkerScope},
 	} {
@@ -67,6 +69,46 @@ func TestAnyTokenWithWorkerScopesAndAGrantIsAWorker(t *testing.T) {
 				t.Fatalf("status %d, works with %+v, want its own claims %+v (%s)", rec.Code, got, tc.claims, rec.Body)
 			}
 		})
+	}
+}
+
+// TestABlankGrantReadsLikeNoGrant: the routes that take a worker or a producer
+// ask the grant which one a token is. A blank grant makes nobody a worker, as
+// no grant does not, and the producer validator decides.
+func TestABlankGrantReadsLikeNoGrant(t *testing.T) {
+	refused := errValidator{err: errLeakyRefusal}
+	for name, tc := range map[string]struct {
+		eventTypes []string
+		worker     bool
+	}{
+		"no grant":                        {nil, false},
+		"a grant of blank entries":        {[]string{"", " "}, false},
+		"a command":                       {[]string{"render"}, true},
+		"a blank entry next to a command": {[]string{" ", "render"}, true},
+	} {
+		token := fakeValidator{"x": apiKey([]string{auth.ScopeClaim}, tc.eventTypes)}
+		as := func(producer auth.Validator) (*httptest.ResponseRecorder, any) {
+			var kind any
+			rec := runAuth(t, func(c *gin.Context) {
+				AnyAuthMiddleware(token, producer, &config.Config{})(c)
+				kind, _ = c.Get("authType")
+			}, bearerX)
+			return rec, kind
+		}
+		if tc.worker {
+			if rec, kind := as(refused); kind != "worker" {
+				t.Errorf("%s: %d as %v, want a worker (%s)", name, rec.Code, kind, rec.Body)
+			}
+			continue
+		}
+		rec, kind := as(refused)
+		expectRefusal(t, rec, errInvalidToken)
+		if kind != nil {
+			t.Errorf("%s: goes on as %v", name, kind)
+		}
+		if rec, kind := as(token); kind != "producer" {
+			t.Errorf("%s, accepted by both validators: %d as %v, want a producer (%s)", name, rec.Code, kind, rec.Body)
+		}
 	}
 }
 
@@ -128,6 +170,8 @@ func TestEitherValidatorLeadsToTheSameAnswer(t *testing.T) {
 	}{
 		"nothing":                        {apiKey(nil, nil), http.StatusUnauthorized},
 		"worker scopes without a grant":  {apiKey([]string{auth.ScopeClaim}, nil), http.StatusUnauthorized},
+		"worker scopes and blank grants": {apiKey([]string{auth.ScopeClaim}, []string{"", " "}), http.StatusUnauthorized},
+		"a blank grant and a command":    {apiKey([]string{auth.ScopeClaim}, []string{" ", "render"}), http.StatusNoContent},
 		"a grant without a scope":        {apiKey(nil, grant), http.StatusUnauthorized},
 		"a grant and an unrelated scope": {apiKey([]string{auth.ScopeSchedulesManage}, grant), http.StatusForbidden},
 		"a grant and another operation":  {apiKey([]string{auth.ScopeNack}, grant), http.StatusForbidden},

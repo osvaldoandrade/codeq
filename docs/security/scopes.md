@@ -93,7 +93,7 @@ Besides its scopes, a worker token needs two things:
 
 - A command grant: the claim `eventTypes`, a list of the commands it may claim.
   `*` stands for every command except the reserved ones that start with `cf-`,
-  which have to be named.
+  which have to be named. A blank entry grants nothing.
 - A subject: the claim `sub`. A lease belongs to a worker inside a tenant, and
   over HTTP the subject is that worker. On the stream, `worker_id` in `Hello`
   can name the worker instead.

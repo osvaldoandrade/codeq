@@ -63,7 +63,7 @@ func WorkerAuthMiddleware(workerValidator, producerValidator auth.Validator, cfg
 }
 
 func validateWorkerShape(claims *auth.Claims) error {
-	if len(claims.EventTypes) == 0 {
+	if commandgrant.None(claims.EventTypes) {
 		return errMissingEventTypes
 	}
 	if len(claims.Scopes) == 0 {
@@ -105,7 +105,7 @@ func workerFromProducer(c *gin.Context, header string, producerValidator auth.Va
 // codes the same token gets when the worker validator is the one to accept it.
 func missingForWorker(claims *auth.Claims) error {
 	switch {
-	case commandgrant.FromEventTypes(claims.EventTypes).Empty():
+	case commandgrant.None(claims.EventTypes):
 		return errMissingEventTypes
 	case len(claims.Scopes) == 0:
 		return errMissingScope
