@@ -473,6 +473,127 @@ func TestPurgeCountsATaskWithTwoEntriesOnce(t *testing.T) {
 	}
 }
 
+// ---------------- claims after a purge ----------------
+
+// The ID of a purged task is free. A task that is created under it is another
+// task: it is delivered once, to a worker of its own command, and leaves nothing
+// in the ready index.
+func TestIDsOfPurgedTasksCanBeUsedAgain(t *testing.T) {
+	const otherCmd = domain.CmdGenerateCreative
+	ctx := context.Background()
+	type place struct {
+		cmd  domain.Command
+		prio int
+	}
+	before := place{dlqCmd, 3}
+	again := map[string]place{
+		"in-the-same-place":   before,
+		"at-another-priority": {dlqCmd, 7},
+		"in-another-queue":    {otherCmd, 3},
+	}
+	for name, tc := range map[string]struct {
+		batch bool // the workers claim in batches
+		early bool // the tasks are created while the purge still has the old ones in hand
+	}{
+		"claim":                         {},
+		"batch claim":                   {batch: true},
+		"created before the purge ends": {early: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := openTestDB(t)
+			replicator := &applyingReplicator{ambiguousAbsoluteReplicator: &ambiguousAbsoluteReplicator{db: db.Raw()}}
+			db.AttachReplicator(replicator)
+			repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
+			create := func(id string, at place) {
+				if _, _, err := repo.EnqueueNamed(ctx, id, at.cmd, `{}`, at.prio, "", 3, time.Time{}, dlqTenant); err != nil {
+					t.Errorf("create %s: %v", id, err)
+				}
+			}
+			createAgain := func() {
+				replicator.applied = nil
+				for id, at := range again {
+					create(id, at)
+				}
+			}
+			for id := range again {
+				create(id, before)
+			}
+			if tc.early {
+				replicator.applied = createAgain
+			}
+			// With room for more it would go on and purge the new ones too.
+			if got := mustPurge(t, repo, domain.QueueStateReady, len(again)); got.Purged != len(again) || got.Remaining != tc.early {
+				t.Fatalf("purge: %+v", got)
+			}
+			if !tc.early {
+				createAgain()
+			}
+
+			delivered := map[string][]place{}
+			for range 2 * len(again) { // a claim may meet only what the purge left
+				for _, cmd := range []domain.Command{dlqCmd, otherCmd} {
+					for _, task := range claimSome(t, repo, cmd, tc.batch) {
+						delivered[task.ID] = append(delivered[task.ID], place{cmd, task.Priority})
+					}
+				}
+			}
+			for id, want := range again {
+				if !slices.Equal(delivered[id], []place{want}) {
+					t.Errorf("%s was delivered at %v, want once at %v", id, delivered[id], want)
+				}
+				if kinds := indexKeys(t, db, id); len(kinds) != 1 {
+					t.Errorf("%s has the entries %q, want the one in progress", id, kinds)
+				}
+			}
+		})
+	}
+}
+
+// A claim goes past what a purge leaves in memory and does not count it: the
+// first one gets a task that was created since, however many were purged.
+func TestFirstClaimAfterAPurgeGetsTheNewTask(t *testing.T) {
+	for name, batch := range map[string]bool{"claim": false, "batch claim": true} {
+		t.Run(name, func(t *testing.T) {
+			repo, _ := newDLQRepo(t)
+			const n = 2 * claimInspects
+			for range n {
+				enqueueTask(t, repo, 0, time.Time{}, dlqTenant)
+			}
+			if got := mustPurge(t, repo, domain.QueueStateReady, purgeAll); got.Purged != n || got.Remaining {
+				t.Fatalf("purge: %+v", got)
+			}
+			created := enqueueTask(t, repo, 0, time.Time{}, dlqTenant)
+			if got := claimSome(t, repo, dlqCmd, batch); len(got) != 1 || got[0].ID != created.ID {
+				t.Fatalf("the first claim after the purge got %+v, want %s", got, created.ID)
+			}
+		})
+	}
+}
+
+// claimInspects is the number of hints a claim of claimSome may look at. It is
+// more than the tasks a batch claim asks for.
+const claimInspects = 50
+
+func claimSome(t *testing.T, repo *TaskRepository, cmd domain.Command, batch bool) []*domain.Task {
+	t.Helper()
+	commands := []domain.Command{cmd}
+	if batch {
+		tasks, err := repo.ClaimMany(context.Background(), dlqWorker, commands, 60, 10, claimInspects, 3, dlqTenant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tasks
+	}
+	task, ok, err := repo.Claim(context.Background(), dlqWorker, commands, 60, claimInspects, 3, dlqTenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		return nil
+	}
+	return []*domain.Task{task}
+}
+
 // ---------------- failures ----------------
 
 func TestFailedPurgeLeavesEveryTaskClaimable(t *testing.T) {
