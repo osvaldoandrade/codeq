@@ -4,7 +4,7 @@
 // path (one POST /claim → one POST /tasks/<id>/result per task) with a
 // single long-lived bidirectional gRPC stream per worker. Auth and
 // tenant resolution happen exactly once at stream-open; from then on
-// the worker pushes Ready/Result/Nack/Abandon/Heartbeat events and the
+// the worker pushes Ready/Result/Nack/Defer/Abandon/Heartbeat events and the
 // server pushes Task assignments down the same connection.
 //
 // The producer side (POST /tasks) is unchanged — only the worker hot

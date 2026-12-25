@@ -43,6 +43,8 @@ message CreateTask {
   bytes payload = 3;            // opaque JSON, server-side stored as-is
   int32 priority = 4;
   string webhook = 5;
+  // max_attempts is how many times the task is delivered at most. 0 means the
+  // default of the server.
   int32 max_attempts = 6;
   string idempotency_key = 7;
   google.protobuf.Timestamp run_at = 8;
@@ -57,6 +59,9 @@ message CreateTask {
   // Exclusive with idempotency_key and deduplication_key.
   string task_id = 13;
   google.protobuf.Timestamp expires_at = 14;
+  // max_deferrals bounds how often the task may be given back unused before
+  // giving it back counts as a delivery. 0 means the default of the server.
+  int32 max_deferrals = 15;
 }
 
 // CreateTaskBatch is a producer pipelining N CreateTasks into a single

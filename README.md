@@ -428,8 +428,8 @@ taskID, _ := sess.Produce(ctx, producerclient.CreateRequest{
 ```
 
 The worker client runs a claim loop for you: pass a `Handler` to
-`workerclient.Run`, and return `Completed`, `Failed`, `Nack`, or `Abandon` per
-task. Callers outside Go talk to the HTTP API on `:8080`
+`workerclient.Run`, and return `Completed`, `Failed`, `Nack`, `Defer`, or
+`Abandon` per task. Callers outside Go talk to the HTTP API on `:8080`
 ([REST API reference](https://github.com/osvaldoandrade/codeq/wiki/IO-REST-API)).
 
 `pkg/server` runs the server itself: `cmd/server` is one call to

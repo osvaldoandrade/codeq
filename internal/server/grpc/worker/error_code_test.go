@@ -38,6 +38,10 @@ func (b failingBackend) Abandon(context.Context, string, string, string) (coreta
 	return coretask.Returned{}, b.err
 }
 
+func (b failingBackend) DeferTask(context.Context, string, string, string, int, string) (coretask.Returned, error) {
+	return coretask.Returned{}, b.err
+}
+
 func (b failingBackend) NackTask(context.Context, string, string, string, coretask.Nack) (coretask.Returned, error) {
 	return coretask.Returned{}, b.err
 }
@@ -80,6 +84,9 @@ func refusals(t *testing.T, backend failingBackend, logger *slog.Logger) map[str
 	srv.handleNack(ctx, sess, &workerpb.Nack{TaskId: "t"})
 	nack := sent(t, sess).GetNackAck()
 	out["nack"] = [2]string{nack.GetCode(), nack.GetErrorMessage()}
+	srv.handleDefer(ctx, sess, &workerpb.Defer{TaskId: "t"})
+	deferred := sent(t, sess).GetDeferAck()
+	out["defer"] = [2]string{deferred.GetCode(), deferred.GetErrorMessage()}
 	srv.handleResult(ctx, sess, completed("t"))
 	result := sent(t, sess).GetResultAck()
 	out["result"] = [2]string{result.GetCode(), result.GetErrorMessage()}

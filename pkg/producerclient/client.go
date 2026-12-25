@@ -91,11 +91,16 @@ func (c *Client) Close() error {
 // CreateRequest mirrors the REST POST /tasks body. Command and Payload
 // are the only required fields; the rest default to zero.
 type CreateRequest struct {
-	Command        string
-	Payload        []byte
-	Priority       int
-	Webhook        string
-	MaxAttempts    int
+	Command  string
+	Payload  []byte
+	Priority int
+	Webhook  string
+	// MaxAttempts is how many times the task is delivered at most. 0 means
+	// the default of the server.
+	MaxAttempts int
+	// MaxDeferrals bounds how often the task may be given back unused before
+	// giving it back counts as a delivery. 0 means the default of the server.
+	MaxDeferrals   int
 	IdempotencyKey string
 	RunAt          time.Time
 	DelaySeconds   int
@@ -351,6 +356,7 @@ func (s *Session) Produce(ctx context.Context, req CreateRequest) (string, error
 
 			DeduplicationKey: req.DeduplicationKey,
 			TaskId:           req.TaskID,
+			MaxDeferrals:     wireInt32(req.MaxDeferrals),
 		},
 	}}
 	if !req.ExpiresAt.IsZero() {
@@ -423,6 +429,7 @@ func (s *Session) ProduceBatch(ctx context.Context, reqs []CreateRequest) ([]Bat
 
 			DeduplicationKey: req.DeduplicationKey,
 			TaskId:           req.TaskID,
+			MaxDeferrals:     wireInt32(req.MaxDeferrals),
 		}
 		if !req.ExpiresAt.IsZero() {
 			pbTasks[i].ExpiresAt = timestamppb.New(req.ExpiresAt)

@@ -4,7 +4,7 @@
 // path (one POST /claim → one POST /tasks/<id>/result per task) with a
 // single long-lived bidirectional gRPC stream per worker. Auth and
 // tenant resolution happen exactly once at stream-open; from then on
-// the worker pushes Ready/Result/Nack/Abandon/Heartbeat events and the
+// the worker pushes Ready/Result/Nack/Defer/Abandon/Heartbeat events and the
 // server pushes Task assignments down the same connection.
 //
 // The producer side (POST /tasks) is unchanged — only the worker hot
@@ -36,21 +36,29 @@ const (
 )
 
 type Task struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Command       string                 `protobuf:"bytes,2,opt,name=command,proto3" json:"command,omitempty"`
-	Payload       []byte                 `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"`
-	Priority      int32                  `protobuf:"varint,4,opt,name=priority,proto3" json:"priority,omitempty"`
-	Webhook       string                 `protobuf:"bytes,5,opt,name=webhook,proto3" json:"webhook,omitempty"`
-	MaxAttempts   int32                  `protobuf:"varint,6,opt,name=max_attempts,json=maxAttempts,proto3" json:"max_attempts,omitempty"`
-	Status        string                 `protobuf:"bytes,7,opt,name=status,proto3" json:"status,omitempty"`
-	WorkerId      string                 `protobuf:"bytes,8,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
-	LeaseUntil    string                 `protobuf:"bytes,9,opt,name=lease_until,json=leaseUntil,proto3" json:"lease_until,omitempty"`
-	Attempts      int32                  `protobuf:"varint,10,opt,name=attempts,proto3" json:"attempts,omitempty"`
-	TenantId      string                 `protobuf:"bytes,11,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
-	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,13,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	ExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,14,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Id       string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Command  string                 `protobuf:"bytes,2,opt,name=command,proto3" json:"command,omitempty"`
+	Payload  []byte                 `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"`
+	Priority int32                  `protobuf:"varint,4,opt,name=priority,proto3" json:"priority,omitempty"`
+	Webhook  string                 `protobuf:"bytes,5,opt,name=webhook,proto3" json:"webhook,omitempty"`
+	// max_attempts is how many times the task is delivered at most.
+	MaxAttempts int32  `protobuf:"varint,6,opt,name=max_attempts,json=maxAttempts,proto3" json:"max_attempts,omitempty"`
+	Status      string `protobuf:"bytes,7,opt,name=status,proto3" json:"status,omitempty"`
+	WorkerId    string `protobuf:"bytes,8,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
+	LeaseUntil  string `protobuf:"bytes,9,opt,name=lease_until,json=leaseUntil,proto3" json:"lease_until,omitempty"`
+	// attempts is the number of this delivery. A nack and an expired lease do
+	// not add to it.
+	Attempts  int32                  `protobuf:"varint,10,opt,name=attempts,proto3" json:"attempts,omitempty"`
+	TenantId  string                 `protobuf:"bytes,11,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	CreatedAt *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	UpdatedAt *timestamppb.Timestamp `protobuf:"bytes,13,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	ExpiresAt *timestamppb.Timestamp `protobuf:"bytes,14,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	// deferrals is how many deliveries were given back unused; none of them is
+	// in attempts.
+	Deferrals int32 `protobuf:"varint,15,opt,name=deferrals,proto3" json:"deferrals,omitempty"`
+	// max_deferrals bounds deferrals. 0 means the default of the server.
+	MaxDeferrals  int32 `protobuf:"varint,16,opt,name=max_deferrals,json=maxDeferrals,proto3" json:"max_deferrals,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -181,6 +189,20 @@ func (x *Task) GetExpiresAt() *timestamppb.Timestamp {
 		return x.ExpiresAt
 	}
 	return nil
+}
+
+func (x *Task) GetDeferrals() int32 {
+	if x != nil {
+		return x.Deferrals
+	}
+	return 0
+}
+
+func (x *Task) GetMaxDeferrals() int32 {
+	if x != nil {
+		return x.MaxDeferrals
+	}
+	return 0
 }
 
 // Hello is the FIRST message a worker MUST send on a freshly-opened
@@ -389,8 +411,9 @@ func (x *Result) GetError() string {
 	return ""
 }
 
-// Nack returns the task to the queue with a delay before it becomes
-// claimable again. delay_seconds=0 means "immediately re-claimable".
+// Nack gives back a task whose run failed. It becomes claimable again after a
+// delay; delay_seconds=0 means "immediately re-claimable". After its last
+// delivery the task is dead-lettered instead, with reason as its error.
 type Nack struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TaskId        string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
@@ -451,6 +474,74 @@ func (x *Nack) GetReason() string {
 	return ""
 }
 
+// Defer gives back a task the worker did not run, for example because it has
+// no room for it. The delivery does not count: it is taken off
+// Task.attempts and added to Task.deferrals. The delay follows the rule of
+// Nack. Once the task has used up its deferrals the delivery counts, as with
+// a Nack, and the last one dead-letters the task with the error
+// MAX_DEFERRALS. A server older than v0.6.0 does not know this event: it
+// answers a ServerError and the worker keeps the lease.
+type Defer struct {
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	TaskId       string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	DelaySeconds int32                  `protobuf:"varint,2,opt,name=delay_seconds,json=delaySeconds,proto3" json:"delay_seconds,omitempty"`
+	// reason is for the log of the server; it is not stored with the task.
+	Reason        string `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Defer) Reset() {
+	*x = Defer{}
+	mi := &file_workerpb_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Defer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Defer) ProtoMessage() {}
+
+func (x *Defer) ProtoReflect() protoreflect.Message {
+	mi := &file_workerpb_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Defer.ProtoReflect.Descriptor instead.
+func (*Defer) Descriptor() ([]byte, []int) {
+	return file_workerpb_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *Defer) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+func (x *Defer) GetDelaySeconds() int32 {
+	if x != nil {
+		return x.DelaySeconds
+	}
+	return 0
+}
+
+func (x *Defer) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
 // Heartbeat extends the worker's lease on a task it's still processing.
 type Heartbeat struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -462,7 +553,7 @@ type Heartbeat struct {
 
 func (x *Heartbeat) Reset() {
 	*x = Heartbeat{}
-	mi := &file_workerpb_proto_msgTypes[5]
+	mi := &file_workerpb_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -474,7 +565,7 @@ func (x *Heartbeat) String() string {
 func (*Heartbeat) ProtoMessage() {}
 
 func (x *Heartbeat) ProtoReflect() protoreflect.Message {
-	mi := &file_workerpb_proto_msgTypes[5]
+	mi := &file_workerpb_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -487,7 +578,7 @@ func (x *Heartbeat) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Heartbeat.ProtoReflect.Descriptor instead.
 func (*Heartbeat) Descriptor() ([]byte, []int) {
-	return file_workerpb_proto_rawDescGZIP(), []int{5}
+	return file_workerpb_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *Heartbeat) GetTaskId() string {
@@ -504,8 +595,8 @@ func (x *Heartbeat) GetExtendSeconds() int32 {
 	return 0
 }
 
-// Abandon releases the lease without nacking — task goes straight back
-// to pending. Used when the worker shuts down cleanly.
+// Abandon is Defer without a delay — the task goes straight back to pending
+// and the delivery does not count. Used when the worker shuts down cleanly.
 type Abandon struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TaskId        string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
@@ -515,7 +606,7 @@ type Abandon struct {
 
 func (x *Abandon) Reset() {
 	*x = Abandon{}
-	mi := &file_workerpb_proto_msgTypes[6]
+	mi := &file_workerpb_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -527,7 +618,7 @@ func (x *Abandon) String() string {
 func (*Abandon) ProtoMessage() {}
 
 func (x *Abandon) ProtoReflect() protoreflect.Message {
-	mi := &file_workerpb_proto_msgTypes[6]
+	mi := &file_workerpb_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -540,7 +631,7 @@ func (x *Abandon) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Abandon.ProtoReflect.Descriptor instead.
 func (*Abandon) Descriptor() ([]byte, []int) {
-	return file_workerpb_proto_rawDescGZIP(), []int{6}
+	return file_workerpb_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *Abandon) GetTaskId() string {
@@ -564,7 +655,7 @@ type ResultBatch struct {
 
 func (x *ResultBatch) Reset() {
 	*x = ResultBatch{}
-	mi := &file_workerpb_proto_msgTypes[7]
+	mi := &file_workerpb_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -576,7 +667,7 @@ func (x *ResultBatch) String() string {
 func (*ResultBatch) ProtoMessage() {}
 
 func (x *ResultBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_workerpb_proto_msgTypes[7]
+	mi := &file_workerpb_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -589,7 +680,7 @@ func (x *ResultBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResultBatch.ProtoReflect.Descriptor instead.
 func (*ResultBatch) Descriptor() ([]byte, []int) {
-	return file_workerpb_proto_rawDescGZIP(), []int{7}
+	return file_workerpb_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ResultBatch) GetResults() []*Result {
@@ -610,6 +701,7 @@ type WorkerEvent struct {
 	//	*WorkerEvent_Heartbeat
 	//	*WorkerEvent_Abandon
 	//	*WorkerEvent_ResultBatch
+	//	*WorkerEvent_Defer
 	Event         isWorkerEvent_Event `protobuf_oneof:"event"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -617,7 +709,7 @@ type WorkerEvent struct {
 
 func (x *WorkerEvent) Reset() {
 	*x = WorkerEvent{}
-	mi := &file_workerpb_proto_msgTypes[8]
+	mi := &file_workerpb_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -629,7 +721,7 @@ func (x *WorkerEvent) String() string {
 func (*WorkerEvent) ProtoMessage() {}
 
 func (x *WorkerEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_workerpb_proto_msgTypes[8]
+	mi := &file_workerpb_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -642,7 +734,7 @@ func (x *WorkerEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkerEvent.ProtoReflect.Descriptor instead.
 func (*WorkerEvent) Descriptor() ([]byte, []int) {
-	return file_workerpb_proto_rawDescGZIP(), []int{8}
+	return file_workerpb_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *WorkerEvent) GetEvent() isWorkerEvent_Event {
@@ -715,6 +807,15 @@ func (x *WorkerEvent) GetResultBatch() *ResultBatch {
 	return nil
 }
 
+func (x *WorkerEvent) GetDefer() *Defer {
+	if x != nil {
+		if x, ok := x.Event.(*WorkerEvent_Defer); ok {
+			return x.Defer
+		}
+	}
+	return nil
+}
+
 type isWorkerEvent_Event interface {
 	isWorkerEvent_Event()
 }
@@ -747,6 +848,10 @@ type WorkerEvent_ResultBatch struct {
 	ResultBatch *ResultBatch `protobuf:"bytes,7,opt,name=result_batch,json=resultBatch,proto3,oneof"`
 }
 
+type WorkerEvent_Defer struct {
+	Defer *Defer `protobuf:"bytes,8,opt,name=defer,proto3,oneof"`
+}
+
 func (*WorkerEvent_Hello) isWorkerEvent_Event() {}
 
 func (*WorkerEvent_Ready) isWorkerEvent_Event() {}
@@ -761,6 +866,8 @@ func (*WorkerEvent_Abandon) isWorkerEvent_Event() {}
 
 func (*WorkerEvent_ResultBatch) isWorkerEvent_Event() {}
 
+func (*WorkerEvent_Defer) isWorkerEvent_Event() {}
+
 type HelloAck struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	WorkerId      string                 `protobuf:"bytes,1,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
@@ -771,7 +878,7 @@ type HelloAck struct {
 
 func (x *HelloAck) Reset() {
 	*x = HelloAck{}
-	mi := &file_workerpb_proto_msgTypes[9]
+	mi := &file_workerpb_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -783,7 +890,7 @@ func (x *HelloAck) String() string {
 func (*HelloAck) ProtoMessage() {}
 
 func (x *HelloAck) ProtoReflect() protoreflect.Message {
-	mi := &file_workerpb_proto_msgTypes[9]
+	mi := &file_workerpb_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -796,7 +903,7 @@ func (x *HelloAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HelloAck.ProtoReflect.Descriptor instead.
 func (*HelloAck) Descriptor() ([]byte, []int) {
-	return file_workerpb_proto_rawDescGZIP(), []int{9}
+	return file_workerpb_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *HelloAck) GetWorkerId() string {
@@ -824,7 +931,7 @@ type TaskAssignment struct {
 
 func (x *TaskAssignment) Reset() {
 	*x = TaskAssignment{}
-	mi := &file_workerpb_proto_msgTypes[10]
+	mi := &file_workerpb_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -836,7 +943,7 @@ func (x *TaskAssignment) String() string {
 func (*TaskAssignment) ProtoMessage() {}
 
 func (x *TaskAssignment) ProtoReflect() protoreflect.Message {
-	mi := &file_workerpb_proto_msgTypes[10]
+	mi := &file_workerpb_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -849,7 +956,7 @@ func (x *TaskAssignment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskAssignment.ProtoReflect.Descriptor instead.
 func (*TaskAssignment) Descriptor() ([]byte, []int) {
-	return file_workerpb_proto_rawDescGZIP(), []int{10}
+	return file_workerpb_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *TaskAssignment) GetTask() *Task {
@@ -872,7 +979,7 @@ type TaskBatch struct {
 
 func (x *TaskBatch) Reset() {
 	*x = TaskBatch{}
-	mi := &file_workerpb_proto_msgTypes[11]
+	mi := &file_workerpb_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -884,7 +991,7 @@ func (x *TaskBatch) String() string {
 func (*TaskBatch) ProtoMessage() {}
 
 func (x *TaskBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_workerpb_proto_msgTypes[11]
+	mi := &file_workerpb_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -897,7 +1004,7 @@ func (x *TaskBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskBatch.ProtoReflect.Descriptor instead.
 func (*TaskBatch) Descriptor() ([]byte, []int) {
-	return file_workerpb_proto_rawDescGZIP(), []int{11}
+	return file_workerpb_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *TaskBatch) GetTasks() []*Task {
@@ -918,7 +1025,7 @@ type ResultAckBatch struct {
 
 func (x *ResultAckBatch) Reset() {
 	*x = ResultAckBatch{}
-	mi := &file_workerpb_proto_msgTypes[12]
+	mi := &file_workerpb_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -930,7 +1037,7 @@ func (x *ResultAckBatch) String() string {
 func (*ResultAckBatch) ProtoMessage() {}
 
 func (x *ResultAckBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_workerpb_proto_msgTypes[12]
+	mi := &file_workerpb_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -943,7 +1050,7 @@ func (x *ResultAckBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResultAckBatch.ProtoReflect.Descriptor instead.
 func (*ResultAckBatch) Descriptor() ([]byte, []int) {
-	return file_workerpb_proto_rawDescGZIP(), []int{12}
+	return file_workerpb_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ResultAckBatch) GetAcks() []*ResultAck {
@@ -973,7 +1080,7 @@ type ResultAck struct {
 
 func (x *ResultAck) Reset() {
 	*x = ResultAck{}
-	mi := &file_workerpb_proto_msgTypes[13]
+	mi := &file_workerpb_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -985,7 +1092,7 @@ func (x *ResultAck) String() string {
 func (*ResultAck) ProtoMessage() {}
 
 func (x *ResultAck) ProtoReflect() protoreflect.Message {
-	mi := &file_workerpb_proto_msgTypes[13]
+	mi := &file_workerpb_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -998,7 +1105,7 @@ func (x *ResultAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResultAck.ProtoReflect.Descriptor instead.
 func (*ResultAck) Descriptor() ([]byte, []int) {
-	return file_workerpb_proto_rawDescGZIP(), []int{13}
+	return file_workerpb_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ResultAck) GetTaskId() string {
@@ -1041,7 +1148,7 @@ type HeartbeatAck struct {
 
 func (x *HeartbeatAck) Reset() {
 	*x = HeartbeatAck{}
-	mi := &file_workerpb_proto_msgTypes[14]
+	mi := &file_workerpb_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1053,7 +1160,7 @@ func (x *HeartbeatAck) String() string {
 func (*HeartbeatAck) ProtoMessage() {}
 
 func (x *HeartbeatAck) ProtoReflect() protoreflect.Message {
-	mi := &file_workerpb_proto_msgTypes[14]
+	mi := &file_workerpb_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1066,7 +1173,7 @@ func (x *HeartbeatAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatAck.ProtoReflect.Descriptor instead.
 func (*HeartbeatAck) Descriptor() ([]byte, []int) {
-	return file_workerpb_proto_rawDescGZIP(), []int{14}
+	return file_workerpb_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *HeartbeatAck) GetTaskId() string {
@@ -1111,7 +1218,7 @@ type NackAck struct {
 
 func (x *NackAck) Reset() {
 	*x = NackAck{}
-	mi := &file_workerpb_proto_msgTypes[15]
+	mi := &file_workerpb_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1123,7 +1230,7 @@ func (x *NackAck) String() string {
 func (*NackAck) ProtoMessage() {}
 
 func (x *NackAck) ProtoReflect() protoreflect.Message {
-	mi := &file_workerpb_proto_msgTypes[15]
+	mi := &file_workerpb_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1136,7 +1243,7 @@ func (x *NackAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NackAck.ProtoReflect.Descriptor instead.
 func (*NackAck) Descriptor() ([]byte, []int) {
-	return file_workerpb_proto_rawDescGZIP(), []int{15}
+	return file_workerpb_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *NackAck) GetTaskId() string {
@@ -1181,6 +1288,106 @@ func (x *NackAck) GetCode() string {
 	return ""
 }
 
+// DeferAck answers one Defer.
+type DeferAck struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	TaskId string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	// ok=false means the task was not given back: code says why, with the error
+	// code the REST API has for the same failure, and error_message says it in
+	// words.
+	Ok           bool   `protobuf:"varint,2,opt,name=ok,proto3" json:"ok,omitempty"`
+	Code         string `protobuf:"bytes,3,opt,name=code,proto3" json:"code,omitempty"`
+	ErrorMessage string `protobuf:"bytes,4,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	// deferrals is the count of the task after this Defer. It does not grow
+	// when the task has no deferrals left and the delivery counted.
+	Deferrals           int32 `protobuf:"varint,5,opt,name=deferrals,proto3" json:"deferrals,omitempty"`
+	AppliedDelaySeconds int32 `protobuf:"varint,6,opt,name=applied_delay_seconds,json=appliedDelaySeconds,proto3" json:"applied_delay_seconds,omitempty"`
+	// dlq reports that the task had no deferrals and no attempts left: it is
+	// dead-lettered.
+	Dlq           bool `protobuf:"varint,7,opt,name=dlq,proto3" json:"dlq,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeferAck) Reset() {
+	*x = DeferAck{}
+	mi := &file_workerpb_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeferAck) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeferAck) ProtoMessage() {}
+
+func (x *DeferAck) ProtoReflect() protoreflect.Message {
+	mi := &file_workerpb_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeferAck.ProtoReflect.Descriptor instead.
+func (*DeferAck) Descriptor() ([]byte, []int) {
+	return file_workerpb_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *DeferAck) GetTaskId() string {
+	if x != nil {
+		return x.TaskId
+	}
+	return ""
+}
+
+func (x *DeferAck) GetOk() bool {
+	if x != nil {
+		return x.Ok
+	}
+	return false
+}
+
+func (x *DeferAck) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+func (x *DeferAck) GetErrorMessage() string {
+	if x != nil {
+		return x.ErrorMessage
+	}
+	return ""
+}
+
+func (x *DeferAck) GetDeferrals() int32 {
+	if x != nil {
+		return x.Deferrals
+	}
+	return 0
+}
+
+func (x *DeferAck) GetAppliedDelaySeconds() int32 {
+	if x != nil {
+		return x.AppliedDelaySeconds
+	}
+	return 0
+}
+
+func (x *DeferAck) GetDlq() bool {
+	if x != nil {
+		return x.Dlq
+	}
+	return false
+}
+
 type AbandonAck struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TaskId        string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
@@ -1193,7 +1400,7 @@ type AbandonAck struct {
 
 func (x *AbandonAck) Reset() {
 	*x = AbandonAck{}
-	mi := &file_workerpb_proto_msgTypes[16]
+	mi := &file_workerpb_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1205,7 +1412,7 @@ func (x *AbandonAck) String() string {
 func (*AbandonAck) ProtoMessage() {}
 
 func (x *AbandonAck) ProtoReflect() protoreflect.Message {
-	mi := &file_workerpb_proto_msgTypes[16]
+	mi := &file_workerpb_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1218,7 +1425,7 @@ func (x *AbandonAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AbandonAck.ProtoReflect.Descriptor instead.
 func (*AbandonAck) Descriptor() ([]byte, []int) {
-	return file_workerpb_proto_rawDescGZIP(), []int{16}
+	return file_workerpb_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *AbandonAck) GetTaskId() string {
@@ -1262,7 +1469,7 @@ type ServerError struct {
 
 func (x *ServerError) Reset() {
 	*x = ServerError{}
-	mi := &file_workerpb_proto_msgTypes[17]
+	mi := &file_workerpb_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1274,7 +1481,7 @@ func (x *ServerError) String() string {
 func (*ServerError) ProtoMessage() {}
 
 func (x *ServerError) ProtoReflect() protoreflect.Message {
-	mi := &file_workerpb_proto_msgTypes[17]
+	mi := &file_workerpb_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1287,7 +1494,7 @@ func (x *ServerError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServerError.ProtoReflect.Descriptor instead.
 func (*ServerError) Descriptor() ([]byte, []int) {
-	return file_workerpb_proto_rawDescGZIP(), []int{17}
+	return file_workerpb_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ServerError) GetMessage() string {
@@ -1317,6 +1524,7 @@ type ServerEvent struct {
 	//	*ServerEvent_Error
 	//	*ServerEvent_TaskBatch
 	//	*ServerEvent_ResultAckBatch
+	//	*ServerEvent_DeferAck
 	Event         isServerEvent_Event `protobuf_oneof:"event"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1324,7 +1532,7 @@ type ServerEvent struct {
 
 func (x *ServerEvent) Reset() {
 	*x = ServerEvent{}
-	mi := &file_workerpb_proto_msgTypes[18]
+	mi := &file_workerpb_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1336,7 +1544,7 @@ func (x *ServerEvent) String() string {
 func (*ServerEvent) ProtoMessage() {}
 
 func (x *ServerEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_workerpb_proto_msgTypes[18]
+	mi := &file_workerpb_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1349,7 +1557,7 @@ func (x *ServerEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServerEvent.ProtoReflect.Descriptor instead.
 func (*ServerEvent) Descriptor() ([]byte, []int) {
-	return file_workerpb_proto_rawDescGZIP(), []int{18}
+	return file_workerpb_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *ServerEvent) GetEvent() isServerEvent_Event {
@@ -1440,6 +1648,15 @@ func (x *ServerEvent) GetResultAckBatch() *ResultAckBatch {
 	return nil
 }
 
+func (x *ServerEvent) GetDeferAck() *DeferAck {
+	if x != nil {
+		if x, ok := x.Event.(*ServerEvent_DeferAck); ok {
+			return x.DeferAck
+		}
+	}
+	return nil
+}
+
 type isServerEvent_Event interface {
 	isServerEvent_Event()
 }
@@ -1480,6 +1697,10 @@ type ServerEvent_ResultAckBatch struct {
 	ResultAckBatch *ResultAckBatch `protobuf:"bytes,9,opt,name=result_ack_batch,json=resultAckBatch,proto3,oneof"`
 }
 
+type ServerEvent_DeferAck struct {
+	DeferAck *DeferAck `protobuf:"bytes,10,opt,name=defer_ack,json=deferAck,proto3,oneof"`
+}
+
 func (*ServerEvent_HelloAck) isServerEvent_Event() {}
 
 func (*ServerEvent_Task) isServerEvent_Event() {}
@@ -1498,11 +1719,13 @@ func (*ServerEvent_TaskBatch) isServerEvent_Event() {}
 
 func (*ServerEvent_ResultAckBatch) isServerEvent_Event() {}
 
+func (*ServerEvent_DeferAck) isServerEvent_Event() {}
+
 var File_workerpb_proto protoreflect.FileDescriptor
 
 const file_workerpb_proto_rawDesc = "" +
 	"\n" +
-	"\x0eworkerpb.proto\x12\bworkerpb\x1a\x1fgoogle/protobuf/timestamp.proto\"\xe3\x03\n" +
+	"\x0eworkerpb.proto\x12\bworkerpb\x1a\x1fgoogle/protobuf/timestamp.proto\"\xa6\x04\n" +
 	"\x04Task\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\acommand\x18\x02 \x01(\tR\acommand\x12\x18\n" +
@@ -1522,7 +1745,9 @@ const file_workerpb_proto_rawDesc = "" +
 	"\n" +
 	"updated_at\x18\r \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x129\n" +
 	"\n" +
-	"expires_at\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\":\n" +
+	"expires_at\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12\x1c\n" +
+	"\tdeferrals\x18\x0f \x01(\x05R\tdeferrals\x12#\n" +
+	"\rmax_deferrals\x18\x10 \x01(\x05R\fmaxDeferrals\":\n" +
 	"\x05Hello\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x1b\n" +
 	"\tworker_id\x18\x02 \x01(\tR\bworkerId\"^\n" +
@@ -1539,6 +1764,10 @@ const file_workerpb_proto_rawDesc = "" +
 	"\x04Nack\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12#\n" +
 	"\rdelay_seconds\x18\x02 \x01(\x05R\fdelaySeconds\x12\x16\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"]\n" +
+	"\x05Defer\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12#\n" +
+	"\rdelay_seconds\x18\x02 \x01(\x05R\fdelaySeconds\x12\x16\n" +
 	"\x06reason\x18\x03 \x01(\tR\x06reason\"K\n" +
 	"\tHeartbeat\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12%\n" +
@@ -1546,7 +1775,7 @@ const file_workerpb_proto_rawDesc = "" +
 	"\aAbandon\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\"9\n" +
 	"\vResultBatch\x12*\n" +
-	"\aresults\x18\x01 \x03(\v2\x10.workerpb.ResultR\aresults\"\xda\x02\n" +
+	"\aresults\x18\x01 \x03(\v2\x10.workerpb.ResultR\aresults\"\x83\x03\n" +
 	"\vWorkerEvent\x12'\n" +
 	"\x05hello\x18\x01 \x01(\v2\x0f.workerpb.HelloH\x00R\x05hello\x12'\n" +
 	"\x05ready\x18\x02 \x01(\v2\x0f.workerpb.ReadyH\x00R\x05ready\x12*\n" +
@@ -1554,7 +1783,8 @@ const file_workerpb_proto_rawDesc = "" +
 	"\x04nack\x18\x04 \x01(\v2\x0e.workerpb.NackH\x00R\x04nack\x123\n" +
 	"\theartbeat\x18\x05 \x01(\v2\x13.workerpb.HeartbeatH\x00R\theartbeat\x12-\n" +
 	"\aabandon\x18\x06 \x01(\v2\x11.workerpb.AbandonH\x00R\aabandon\x12:\n" +
-	"\fresult_batch\x18\a \x01(\v2\x15.workerpb.ResultBatchH\x00R\vresultBatchB\a\n" +
+	"\fresult_batch\x18\a \x01(\v2\x15.workerpb.ResultBatchH\x00R\vresultBatch\x12'\n" +
+	"\x05defer\x18\b \x01(\v2\x0f.workerpb.DeferH\x00R\x05deferB\a\n" +
 	"\x05event\"D\n" +
 	"\bHelloAck\x12\x1b\n" +
 	"\tworker_id\x18\x01 \x01(\tR\bworkerId\x12\x1b\n" +
@@ -1581,7 +1811,15 @@ const file_workerpb_proto_rawDesc = "" +
 	"\rerror_message\x18\x03 \x01(\tR\ferrorMessage\x122\n" +
 	"\x15applied_delay_seconds\x18\x04 \x01(\x05R\x13appliedDelaySeconds\x12\x10\n" +
 	"\x03dlq\x18\x05 \x01(\bR\x03dlq\x12\x12\n" +
-	"\x04code\x18\x06 \x01(\tR\x04code\"n\n" +
+	"\x04code\x18\x06 \x01(\tR\x04code\"\xd0\x01\n" +
+	"\bDeferAck\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x0e\n" +
+	"\x02ok\x18\x02 \x01(\bR\x02ok\x12\x12\n" +
+	"\x04code\x18\x03 \x01(\tR\x04code\x12#\n" +
+	"\rerror_message\x18\x04 \x01(\tR\ferrorMessage\x12\x1c\n" +
+	"\tdeferrals\x18\x05 \x01(\x05R\tdeferrals\x122\n" +
+	"\x15applied_delay_seconds\x18\x06 \x01(\x05R\x13appliedDelaySeconds\x12\x10\n" +
+	"\x03dlq\x18\a \x01(\bR\x03dlq\"n\n" +
 	"\n" +
 	"AbandonAck\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x0e\n" +
@@ -1590,7 +1828,7 @@ const file_workerpb_proto_rawDesc = "" +
 	"\x04code\x18\x04 \x01(\tR\x04code\";\n" +
 	"\vServerError\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x12\x12\n" +
-	"\x04code\x18\x02 \x01(\tR\x04code\"\x82\x04\n" +
+	"\x04code\x18\x02 \x01(\tR\x04code\"\xb5\x04\n" +
 	"\vServerEvent\x121\n" +
 	"\thello_ack\x18\x01 \x01(\v2\x12.workerpb.HelloAckH\x00R\bhelloAck\x12.\n" +
 	"\x04task\x18\x02 \x01(\v2\x18.workerpb.TaskAssignmentH\x00R\x04task\x124\n" +
@@ -1603,7 +1841,9 @@ const file_workerpb_proto_rawDesc = "" +
 	"\x05error\x18\a \x01(\v2\x15.workerpb.ServerErrorH\x00R\x05error\x124\n" +
 	"\n" +
 	"task_batch\x18\b \x01(\v2\x13.workerpb.TaskBatchH\x00R\ttaskBatch\x12D\n" +
-	"\x10result_ack_batch\x18\t \x01(\v2\x18.workerpb.ResultAckBatchH\x00R\x0eresultAckBatchB\a\n" +
+	"\x10result_ack_batch\x18\t \x01(\v2\x18.workerpb.ResultAckBatchH\x00R\x0eresultAckBatch\x121\n" +
+	"\tdefer_ack\x18\n" +
+	" \x01(\v2\x12.workerpb.DeferAckH\x00R\bdeferAckB\a\n" +
 	"\x05event2J\n" +
 	"\fWorkerStream\x12:\n" +
 	"\x06Stream\x12\x15.workerpb.WorkerEvent\x1a\x15.workerpb.ServerEvent(\x010\x01B2Z0github.com/osvaldoandrade/codeq/pkg/api/workerpbb\x06proto3"
@@ -1620,60 +1860,64 @@ func file_workerpb_proto_rawDescGZIP() []byte {
 	return file_workerpb_proto_rawDescData
 }
 
-var file_workerpb_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
+var file_workerpb_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
 var file_workerpb_proto_goTypes = []any{
 	(*Task)(nil),                  // 0: workerpb.Task
 	(*Hello)(nil),                 // 1: workerpb.Hello
 	(*Ready)(nil),                 // 2: workerpb.Ready
 	(*Result)(nil),                // 3: workerpb.Result
 	(*Nack)(nil),                  // 4: workerpb.Nack
-	(*Heartbeat)(nil),             // 5: workerpb.Heartbeat
-	(*Abandon)(nil),               // 6: workerpb.Abandon
-	(*ResultBatch)(nil),           // 7: workerpb.ResultBatch
-	(*WorkerEvent)(nil),           // 8: workerpb.WorkerEvent
-	(*HelloAck)(nil),              // 9: workerpb.HelloAck
-	(*TaskAssignment)(nil),        // 10: workerpb.TaskAssignment
-	(*TaskBatch)(nil),             // 11: workerpb.TaskBatch
-	(*ResultAckBatch)(nil),        // 12: workerpb.ResultAckBatch
-	(*ResultAck)(nil),             // 13: workerpb.ResultAck
-	(*HeartbeatAck)(nil),          // 14: workerpb.HeartbeatAck
-	(*NackAck)(nil),               // 15: workerpb.NackAck
-	(*AbandonAck)(nil),            // 16: workerpb.AbandonAck
-	(*ServerError)(nil),           // 17: workerpb.ServerError
-	(*ServerEvent)(nil),           // 18: workerpb.ServerEvent
-	(*timestamppb.Timestamp)(nil), // 19: google.protobuf.Timestamp
+	(*Defer)(nil),                 // 5: workerpb.Defer
+	(*Heartbeat)(nil),             // 6: workerpb.Heartbeat
+	(*Abandon)(nil),               // 7: workerpb.Abandon
+	(*ResultBatch)(nil),           // 8: workerpb.ResultBatch
+	(*WorkerEvent)(nil),           // 9: workerpb.WorkerEvent
+	(*HelloAck)(nil),              // 10: workerpb.HelloAck
+	(*TaskAssignment)(nil),        // 11: workerpb.TaskAssignment
+	(*TaskBatch)(nil),             // 12: workerpb.TaskBatch
+	(*ResultAckBatch)(nil),        // 13: workerpb.ResultAckBatch
+	(*ResultAck)(nil),             // 14: workerpb.ResultAck
+	(*HeartbeatAck)(nil),          // 15: workerpb.HeartbeatAck
+	(*NackAck)(nil),               // 16: workerpb.NackAck
+	(*DeferAck)(nil),              // 17: workerpb.DeferAck
+	(*AbandonAck)(nil),            // 18: workerpb.AbandonAck
+	(*ServerError)(nil),           // 19: workerpb.ServerError
+	(*ServerEvent)(nil),           // 20: workerpb.ServerEvent
+	(*timestamppb.Timestamp)(nil), // 21: google.protobuf.Timestamp
 }
 var file_workerpb_proto_depIdxs = []int32{
-	19, // 0: workerpb.Task.created_at:type_name -> google.protobuf.Timestamp
-	19, // 1: workerpb.Task.updated_at:type_name -> google.protobuf.Timestamp
-	19, // 2: workerpb.Task.expires_at:type_name -> google.protobuf.Timestamp
+	21, // 0: workerpb.Task.created_at:type_name -> google.protobuf.Timestamp
+	21, // 1: workerpb.Task.updated_at:type_name -> google.protobuf.Timestamp
+	21, // 2: workerpb.Task.expires_at:type_name -> google.protobuf.Timestamp
 	3,  // 3: workerpb.ResultBatch.results:type_name -> workerpb.Result
 	1,  // 4: workerpb.WorkerEvent.hello:type_name -> workerpb.Hello
 	2,  // 5: workerpb.WorkerEvent.ready:type_name -> workerpb.Ready
 	3,  // 6: workerpb.WorkerEvent.result:type_name -> workerpb.Result
 	4,  // 7: workerpb.WorkerEvent.nack:type_name -> workerpb.Nack
-	5,  // 8: workerpb.WorkerEvent.heartbeat:type_name -> workerpb.Heartbeat
-	6,  // 9: workerpb.WorkerEvent.abandon:type_name -> workerpb.Abandon
-	7,  // 10: workerpb.WorkerEvent.result_batch:type_name -> workerpb.ResultBatch
-	0,  // 11: workerpb.TaskAssignment.task:type_name -> workerpb.Task
-	0,  // 12: workerpb.TaskBatch.tasks:type_name -> workerpb.Task
-	13, // 13: workerpb.ResultAckBatch.acks:type_name -> workerpb.ResultAck
-	9,  // 14: workerpb.ServerEvent.hello_ack:type_name -> workerpb.HelloAck
-	10, // 15: workerpb.ServerEvent.task:type_name -> workerpb.TaskAssignment
-	13, // 16: workerpb.ServerEvent.result_ack:type_name -> workerpb.ResultAck
-	14, // 17: workerpb.ServerEvent.heartbeat_ack:type_name -> workerpb.HeartbeatAck
-	15, // 18: workerpb.ServerEvent.nack_ack:type_name -> workerpb.NackAck
-	16, // 19: workerpb.ServerEvent.abandon_ack:type_name -> workerpb.AbandonAck
-	17, // 20: workerpb.ServerEvent.error:type_name -> workerpb.ServerError
-	11, // 21: workerpb.ServerEvent.task_batch:type_name -> workerpb.TaskBatch
-	12, // 22: workerpb.ServerEvent.result_ack_batch:type_name -> workerpb.ResultAckBatch
-	8,  // 23: workerpb.WorkerStream.Stream:input_type -> workerpb.WorkerEvent
-	18, // 24: workerpb.WorkerStream.Stream:output_type -> workerpb.ServerEvent
-	24, // [24:25] is the sub-list for method output_type
-	23, // [23:24] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	6,  // 8: workerpb.WorkerEvent.heartbeat:type_name -> workerpb.Heartbeat
+	7,  // 9: workerpb.WorkerEvent.abandon:type_name -> workerpb.Abandon
+	8,  // 10: workerpb.WorkerEvent.result_batch:type_name -> workerpb.ResultBatch
+	5,  // 11: workerpb.WorkerEvent.defer:type_name -> workerpb.Defer
+	0,  // 12: workerpb.TaskAssignment.task:type_name -> workerpb.Task
+	0,  // 13: workerpb.TaskBatch.tasks:type_name -> workerpb.Task
+	14, // 14: workerpb.ResultAckBatch.acks:type_name -> workerpb.ResultAck
+	10, // 15: workerpb.ServerEvent.hello_ack:type_name -> workerpb.HelloAck
+	11, // 16: workerpb.ServerEvent.task:type_name -> workerpb.TaskAssignment
+	14, // 17: workerpb.ServerEvent.result_ack:type_name -> workerpb.ResultAck
+	15, // 18: workerpb.ServerEvent.heartbeat_ack:type_name -> workerpb.HeartbeatAck
+	16, // 19: workerpb.ServerEvent.nack_ack:type_name -> workerpb.NackAck
+	18, // 20: workerpb.ServerEvent.abandon_ack:type_name -> workerpb.AbandonAck
+	19, // 21: workerpb.ServerEvent.error:type_name -> workerpb.ServerError
+	12, // 22: workerpb.ServerEvent.task_batch:type_name -> workerpb.TaskBatch
+	13, // 23: workerpb.ServerEvent.result_ack_batch:type_name -> workerpb.ResultAckBatch
+	17, // 24: workerpb.ServerEvent.defer_ack:type_name -> workerpb.DeferAck
+	9,  // 25: workerpb.WorkerStream.Stream:input_type -> workerpb.WorkerEvent
+	20, // 26: workerpb.WorkerStream.Stream:output_type -> workerpb.ServerEvent
+	26, // [26:27] is the sub-list for method output_type
+	25, // [25:26] is the sub-list for method input_type
+	25, // [25:25] is the sub-list for extension type_name
+	25, // [25:25] is the sub-list for extension extendee
+	0,  // [0:25] is the sub-list for field type_name
 }
 
 func init() { file_workerpb_proto_init() }
@@ -1681,7 +1925,7 @@ func file_workerpb_proto_init() {
 	if File_workerpb_proto != nil {
 		return
 	}
-	file_workerpb_proto_msgTypes[8].OneofWrappers = []any{
+	file_workerpb_proto_msgTypes[9].OneofWrappers = []any{
 		(*WorkerEvent_Hello)(nil),
 		(*WorkerEvent_Ready)(nil),
 		(*WorkerEvent_Result)(nil),
@@ -1689,8 +1933,9 @@ func file_workerpb_proto_init() {
 		(*WorkerEvent_Heartbeat)(nil),
 		(*WorkerEvent_Abandon)(nil),
 		(*WorkerEvent_ResultBatch)(nil),
+		(*WorkerEvent_Defer)(nil),
 	}
-	file_workerpb_proto_msgTypes[18].OneofWrappers = []any{
+	file_workerpb_proto_msgTypes[20].OneofWrappers = []any{
 		(*ServerEvent_HelloAck)(nil),
 		(*ServerEvent_Task)(nil),
 		(*ServerEvent_ResultAck)(nil),
@@ -1700,6 +1945,7 @@ func file_workerpb_proto_init() {
 		(*ServerEvent_Error)(nil),
 		(*ServerEvent_TaskBatch)(nil),
 		(*ServerEvent_ResultAckBatch)(nil),
+		(*ServerEvent_DeferAck)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1707,7 +1953,7 @@ func file_workerpb_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_workerpb_proto_rawDesc), len(file_workerpb_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   19,
+			NumMessages:   21,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

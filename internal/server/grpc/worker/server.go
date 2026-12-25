@@ -1,6 +1,6 @@
 // Package worker implements the worker-facing streaming gRPC server.
 // Workers open a long-lived bidirectional stream, send Hello once to
-// authenticate, then loop sending Ready/Result/Nack/Heartbeat/Abandon
+// authenticate, then loop sending Ready/Result/Nack/Defer/Heartbeat/Abandon
 // events. The server pushes Task assignments down the same stream when
 // claims succeed. This removes the per-call HTTP middleware tax that
 // dominated CPU at peak load after Phase 1.2.
@@ -44,8 +44,9 @@ type Scheduler interface {
 	// the worker ID a client sends in Hello is a label inside the tenant of
 	// its token, never an identity on its own (ADR 0018 rule 2).
 	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error
-	Abandon(ctx context.Context, taskID, workerID, tenantID string) (coretask.Returned, error)
 	NackTask(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack) (coretask.Returned, error)
+	DeferTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (coretask.Returned, error)
+	Abandon(ctx context.Context, taskID, workerID, tenantID string) (coretask.Returned, error)
 }
 
 // ResultSubmitter stores the results workers report.
@@ -242,6 +243,15 @@ func (s *Server) Stream(stream workerpb.WorkerStream_StreamServer) error {
 				defer wg.Done()
 				s.handleNack(ctx, sess, req)
 			}(e.Nack)
+		case *workerpb.WorkerEvent_Defer:
+			if !sess.requireScope("codeq:nack") {
+				continue
+			}
+			wg.Add(1)
+			go func(req *workerpb.Defer) {
+				defer wg.Done()
+				s.handleDefer(ctx, sess, req)
+			}(e.Defer)
 		case *workerpb.WorkerEvent_Heartbeat:
 			if !sess.requireScope("codeq:heartbeat") {
 				continue
@@ -702,6 +712,9 @@ func taskToProto(t *domain.Task) *workerpb.Task {
 		LeaseUntil:  t.LeaseUntil,
 		Attempts:    safeint.Int32(t.Attempts),
 		TenantId:    t.TenantID,
+
+		Deferrals:    safeint.Int32(t.Deferrals),
+		MaxDeferrals: safeint.Int32(t.MaxDeferrals),
 	}
 	if !t.CreatedAt.IsZero() {
 		pt.CreatedAt = timestamppb.New(t.CreatedAt)

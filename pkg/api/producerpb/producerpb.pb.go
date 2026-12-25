@@ -93,12 +93,14 @@ func (x *Hello) GetToken() string {
 // run_at and delay_seconds mirror the REST API: at most one should be
 // set; if both are absent the task is immediately claimable.
 type CreateTask struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	Seq            uint64                 `protobuf:"varint,1,opt,name=seq,proto3" json:"seq,omitempty"`
-	Command        string                 `protobuf:"bytes,2,opt,name=command,proto3" json:"command,omitempty"`
-	Payload        []byte                 `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"` // opaque JSON, server-side stored as-is
-	Priority       int32                  `protobuf:"varint,4,opt,name=priority,proto3" json:"priority,omitempty"`
-	Webhook        string                 `protobuf:"bytes,5,opt,name=webhook,proto3" json:"webhook,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Seq      uint64                 `protobuf:"varint,1,opt,name=seq,proto3" json:"seq,omitempty"`
+	Command  string                 `protobuf:"bytes,2,opt,name=command,proto3" json:"command,omitempty"`
+	Payload  []byte                 `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"` // opaque JSON, server-side stored as-is
+	Priority int32                  `protobuf:"varint,4,opt,name=priority,proto3" json:"priority,omitempty"`
+	Webhook  string                 `protobuf:"bytes,5,opt,name=webhook,proto3" json:"webhook,omitempty"`
+	// max_attempts is how many times the task is delivered at most. 0 means the
+	// default of the server.
 	MaxAttempts    int32                  `protobuf:"varint,6,opt,name=max_attempts,json=maxAttempts,proto3" json:"max_attempts,omitempty"`
 	IdempotencyKey string                 `protobuf:"bytes,7,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	RunAt          *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=run_at,json=runAt,proto3" json:"run_at,omitempty"`
@@ -111,8 +113,11 @@ type CreateTask struct {
 	DeduplicationKey string `protobuf:"bytes,12,opt,name=deduplication_key,json=deduplicationKey,proto3" json:"deduplication_key,omitempty"`
 	// task_id, when set, is the ID the client chose for this task (ADR 0008).
 	// Exclusive with idempotency_key and deduplication_key.
-	TaskId        string                 `protobuf:"bytes,13,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
-	ExpiresAt     *timestamppb.Timestamp `protobuf:"bytes,14,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	TaskId    string                 `protobuf:"bytes,13,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	ExpiresAt *timestamppb.Timestamp `protobuf:"bytes,14,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	// max_deferrals bounds how often the task may be given back unused before
+	// giving it back counts as a delivery. 0 means the default of the server.
+	MaxDeferrals  int32 `protobuf:"varint,15,opt,name=max_deferrals,json=maxDeferrals,proto3" json:"max_deferrals,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -243,6 +248,13 @@ func (x *CreateTask) GetExpiresAt() *timestamppb.Timestamp {
 		return x.ExpiresAt
 	}
 	return nil
+}
+
+func (x *CreateTask) GetMaxDeferrals() int32 {
+	if x != nil {
+		return x.MaxDeferrals
+	}
+	return 0
 }
 
 // CreateTaskBatch is a producer pipelining N CreateTasks into a single
@@ -748,7 +760,7 @@ const file_producerpb_proto_rawDesc = "" +
 	"\x10producerpb.proto\x12\n" +
 	"producerpb\x1a\x1fgoogle/protobuf/timestamp.proto\"\x1d\n" +
 	"\x05Hello\x12\x14\n" +
-	"\x05token\x18\x01 \x01(\tR\x05token\"\xf1\x03\n" +
+	"\x05token\x18\x01 \x01(\tR\x05token\"\x96\x04\n" +
 	"\n" +
 	"CreateTask\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12\x18\n" +
@@ -767,7 +779,8 @@ const file_producerpb_proto_rawDesc = "" +
 	"\x11deduplication_key\x18\f \x01(\tR\x10deduplicationKey\x12\x17\n" +
 	"\atask_id\x18\r \x01(\tR\x06taskId\x129\n" +
 	"\n" +
-	"expires_at\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"?\n" +
+	"expires_at\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12#\n" +
+	"\rmax_deferrals\x18\x0f \x01(\x05R\fmaxDeferrals\"?\n" +
 	"\x0fCreateTaskBatch\x12,\n" +
 	"\x05tasks\x18\x01 \x03(\v2\x16.producerpb.CreateTaskR\x05tasks\"\xb7\x01\n" +
 	"\rProducerEvent\x12)\n" +

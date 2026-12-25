@@ -242,6 +242,56 @@ func TestClient_RunFailedAndNackAndAbandon(t *testing.T) {
 	}
 }
 
+// TestClient_RunDefer: a deferred delivery does not count. The handler sees
+// the task again with the same attempt and one more deferral, alone and in a
+// batch.
+func TestClient_RunDefer(t *testing.T) {
+	for _, batchSize := range []int{1, 4} {
+		t.Run(fmt.Sprintf("batch size %d", batchSize), func(t *testing.T) {
+			f := newFixture(t)
+			defer f.stop()
+			// The second task makes the first one arrive in a batch.
+			f.enqueue(t, `{"command":"GENERATE_MASTER","payload":"deferred","priority":5,"maxAttempts":1,"maxDeferrals":9}`)
+			f.enqueue(t, `{"command":"GENERATE_MASTER","payload":"other"}`)
+
+			c, err := workerclient.New(workerclient.Config{
+				Addr: f.streamAddr, Token: "dev-token", Commands: []string{"GENERATE_MASTER"}, BatchSize: batchSize, LeaseSeconds: 60,
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			defer c.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), wait.DefaultTimeout)
+			defer cancel()
+
+			const deferrals = 3
+			deliveries := make(chan workerclient.Task, 16)
+			go func() {
+				_ = c.Run(ctx, func(_ context.Context, task workerclient.Task) workerclient.Result {
+					if !strings.Contains(string(task.Payload), "deferred") {
+						return workerclient.Completed(nil)
+					}
+					deliveries <- task
+					if task.Deferrals < deferrals {
+						return workerclient.Defer(-1, "no room yet")
+					}
+					return workerclient.Completed(nil)
+				})
+			}()
+			for i := range deferrals + 1 {
+				select {
+				case task := <-deliveries:
+					if task.Attempts != 1 || task.MaxAttempts != 1 || task.Deferrals != i || task.MaxDeferrals != 9 {
+						t.Fatalf("delivery %d: %+v; want attempt 1 of 1 and %d deferrals of 9", i+1, task, i)
+					}
+				case <-ctx.Done():
+					t.Fatalf("delivery %d never came", i+1)
+				}
+			}
+		})
+	}
+}
+
 func TestClient_HandshakeRejectsBadToken(t *testing.T) {
 	f := newFixture(t)
 	defer f.stop()

@@ -485,3 +485,57 @@ func TestProduce_TaskID(t *testing.T) {
 		t.Fatal("Produce with an invalid task id must fail")
 	}
 }
+
+// TestProduce_MaxDeferrals sets the bound of a task over the producer stream,
+// alone and per item of a batch, and reads it back over REST.
+func TestProduce_MaxDeferrals(t *testing.T) {
+	f := newFixture(t)
+	defer f.stop()
+	c, err := producerclient.New(producerclient.Config{Addr: f.streamAddr, Token: "dev-token"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	sess, err := c.Connect(ctx)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer sess.Close()
+
+	request := func(maxDeferrals int) producerclient.CreateRequest {
+		return producerclient.CreateRequest{Command: "GENERATE_MASTER", Payload: []byte(`{}`), MaxDeferrals: maxDeferrals}
+	}
+	want := map[string]int{}
+	single, err := sess.Produce(ctx, request(7))
+	if err != nil {
+		t.Fatalf("Produce: %v", err)
+	}
+	want[single] = 7
+	batch, err := sess.ProduceBatch(ctx, []producerclient.CreateRequest{request(3), request(0), request(-1)})
+	if err != nil || len(batch) != 3 || batch[0].Err != nil || batch[1].Err != nil {
+		t.Fatalf("ProduceBatch = %+v, %v", batch, err)
+	}
+	if batch[2].Err == nil || !strings.Contains(batch[2].Err.Error(), "maxDeferrals") {
+		t.Fatalf("a negative maxDeferrals: %v, want a refusal that names it", batch[2].Err)
+	}
+	want[batch[0].TaskID], want[batch[1].TaskID] = 3, 0
+
+	for id, maxDeferrals := range want {
+		httpReq, _ := http.NewRequest(http.MethodGet, f.httpURL+"/v1/codeq/tasks/"+id, nil)
+		httpReq.Header.Set("Authorization", "Bearer dev-token")
+		resp, err := http.DefaultClient.Do(httpReq)
+		if err != nil {
+			t.Fatalf("GET task: %v", err)
+		}
+		var task struct {
+			MaxDeferrals int `json:"maxDeferrals"`
+		}
+		err = json.NewDecoder(resp.Body).Decode(&task)
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK || task.MaxDeferrals != maxDeferrals {
+			t.Fatalf("GET %s = %d, maxDeferrals %d (%v); want %d", id, resp.StatusCode, task.MaxDeferrals, err, maxDeferrals)
+		}
+	}
+}

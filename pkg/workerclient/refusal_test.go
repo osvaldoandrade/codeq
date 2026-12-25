@@ -35,6 +35,7 @@ func TestRefusedAcksAreLoggedWithTheirCode(t *testing.T) {
 		"result":       {Event: &workerpb.ServerEvent_ResultAck{ResultAck: refused}},
 		"result batch": {Event: &workerpb.ServerEvent_ResultAckBatch{ResultAckBatch: &workerpb.ResultAckBatch{Acks: []*workerpb.ResultAck{{TaskId: "t-1", Ok: true}, refused}}}},
 		"nack":         {Event: &workerpb.ServerEvent_NackAck{NackAck: &workerpb.NackAck{TaskId: "t-2", Code: refused.Code}}},
+		"defer":        {Event: &workerpb.ServerEvent_DeferAck{DeferAck: &workerpb.DeferAck{TaskId: "t-2", Code: refused.Code}}},
 		"abandon":      {Event: &workerpb.ServerEvent_AbandonAck{AbandonAck: &workerpb.AbandonAck{TaskId: "t-2", Code: refused.Code}}},
 		"heartbeat":    {Event: &workerpb.ServerEvent_HeartbeatAck{HeartbeatAck: &workerpb.HeartbeatAck{TaskId: "t-2", Code: refused.Code}}},
 	} {
