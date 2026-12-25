@@ -688,6 +688,7 @@ func answerPanic(c *gin.Context, recovered any) {
 }
 
 func (rt *pebbleRuntime) httpEngine() *gin.Engine {
+	hideRouteList()
 	engine := gin.New()
 	engine.NoRoute(func(c *gin.Context) { apierror.Write(c, errNoRoute) })
 	engine.Use(gin.CustomRecovery(answerPanic), middleware.RequestIDMiddleware())

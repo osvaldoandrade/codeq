@@ -77,7 +77,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          shasum -a 256 dist/* > dist/SHA256SUMS.txt
+          # The list has the names people download the files under, so that
+          # "shasum -a 256 -c SHA256SUMS.txt" works next to them.
+          cd dist
+          shasum -a 256 -- * > "$RUNNER_TEMP/SHA256SUMS.txt"
+          mv "$RUNNER_TEMP/SHA256SUMS.txt" .
+          shasum -a 256 -c SHA256SUMS.txt
 
       - name: GitHub Release
         uses: softprops/action-gh-release@v2

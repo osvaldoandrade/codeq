@@ -118,8 +118,8 @@ the ones `codeq auth login` asks for.
 `logLevel` (`debug`, `info`, `warn` or `error`) and `logFormat` (`json` or
 `text`) apply to the log of the server, which goes to the standard output. Raft
 and Pebble write lines of their own to the standard error, whatever the two
-settings say. Set `GIN_MODE=release` to keep the list of routes, which the HTTP
-framework prints when the server starts, out of the standard output.
+settings say. Set `GIN_MODE=debug` to have the HTTP framework print the list of
+routes to the standard output when the server starts.
 
 ## Settings that widen access
 
