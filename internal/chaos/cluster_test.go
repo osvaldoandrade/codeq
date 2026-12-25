@@ -332,7 +332,7 @@ func (c *Cluster) environment(id string) []string {
 		"PRODUCER_AUTH_PROVIDER=static",
 		"PRODUCER_AUTH_CONFIG=" + mustJSON(map[string]any{
 			"token": producerToken, "subject": "chaos-producer", "email": "chaos@codeq.local",
-			"raw": map[string]any{"role": "ADMIN", "tid": tenant}, "eventTypes": []string{"*"}, "scopes": []string{"codeq:admin"},
+			"raw": map[string]any{"role": "ADMIN", "tid": tenant}, "eventTypes": []string{"*"}, "scopes": []string{"codeq:admin", "codeq:operator"},
 		}),
 		"WORKER_AUTH_PROVIDER=multi",
 		"WORKER_AUTH_CONFIG=" + mustJSON(map[string]any{"providers": workers}),

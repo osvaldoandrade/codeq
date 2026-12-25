@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 )
 
 // Every scenario keeps a majority of nodes running and connected at all
@@ -160,6 +162,33 @@ func TestChaos_FollowerCatchUp(t *testing.T) {
 				return
 			}
 			if !s.awaitCaughtUp(follower, finished) {
+				return
+			}
+			s.dwell(500*time.Millisecond, 1500*time.Millisecond)
+		}
+	})
+}
+
+// A node is cut off and removed while it cannot hear of it, comes back as it
+// was, and is then replaced: it starts with an empty disk and is added while
+// another link is cut. What was removed must disturb nobody, and what was
+// added must hold everything once it is asked.
+func TestChaos_ReplaceMember(t *testing.T) {
+	if clusterversion.Build().Max < 3 && *flagServer == "" {
+		t.Skip("this build runs at no cluster version that keeps a record of its members")
+	}
+	runScenario(t, func(s *scenario) {
+		for round := 0; s.running(); round++ {
+			leader := s.leader()
+			if leader == "" {
+				return
+			}
+			node := leader
+			if round%2 == 1 {
+				node = s.pick(s.cluster.Others(leader))
+			}
+			rest := s.cluster.Others(node)
+			if !s.removeBehindItsBack(node, rest) || !s.replaceDuringACut(round, node, rest) {
 				return
 			}
 			s.dwell(500*time.Millisecond, 1500*time.Millisecond)
