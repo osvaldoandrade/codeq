@@ -142,6 +142,11 @@ to reproduce the numbers in
 - `PHASE6_PROD_BATCH` — producer-side batch size (default `0`). `8` is
   the configuration used for the 83k full-cycle baseline.
 
+> **Note**: the 83k and 23k figures leave the completion out. The workers of
+> both harnesses sent completions without a result when the figures were taken,
+> and the server refused them. The harnesses complete their tasks now, so new
+> runs cannot be compared with these figures.
+
 ### Reproducing the 83k tasks/s baseline
 
 ```bash

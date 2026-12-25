@@ -214,6 +214,41 @@ func TestBatchSubmitReturnsTheErrorThatStoppedEveryItem(t *testing.T) {
 	}
 }
 
+// TestACompletionNeedsNoPayload: a worker with nothing to report completes its
+// tasks, alone and in a batch. The record and the callback get no payload that
+// nobody sent.
+func TestACompletionNeedsNoPayload(t *testing.T) {
+	ctx := context.Background()
+	stores, items := claimedBatch(t, 3)
+	for i := range items {
+		items[i].SubmitResultRequest.Result = nil
+	}
+	callbacks := &captureCallback{}
+	svc := NewResultsService(stores.results, nil, callbacks, slog.Default(), time.Now, time.UTC)
+
+	if _, err := svc.Submit(ctx, items[0].TaskID, items[0].SubmitResultRequest); err != nil {
+		t.Fatalf("a completion without a payload: %v", err)
+	}
+	if out, err := svc.BatchSubmit(ctx, items[1:]); err != nil || out[0].Err != nil || out[1].Err != nil {
+		t.Fatalf("a batch of completions without a payload: %+v, %v", out, err)
+	}
+	for _, item := range items {
+		rec, task, err := svc.Get(ctx, item.TaskID)
+		if err != nil || task.Status != domain.StatusCompleted || rec.Status != domain.StatusCompleted || rec.Result != nil {
+			t.Errorf("task %+v with the result %+v, %v; want it completed without a payload", task, rec, err)
+		}
+	}
+	sent := callbacks.snapshot()
+	if len(sent) != len(items) {
+		t.Fatalf("%d callbacks, want one per task", len(sent))
+	}
+	for _, call := range sent {
+		if call.rec.Result != nil {
+			t.Errorf("the callback of %s got the payload %v", call.task.ID, call.rec.Result)
+		}
+	}
+}
+
 // TestBatchSubmitLooksAtTheTaskFirst: an item whose result is incomplete says
 // what is wrong with its task before it says what is wrong with the result, as
 // a single result does.
@@ -224,7 +259,7 @@ func TestBatchSubmitLooksAtTheTaskFirst(t *testing.T) {
 		t.Fatalf("defer: %v", err)
 	}
 	for i := range items {
-		items[i].SubmitResultRequest.Result = nil
+		items[i].SubmitResultRequest.Status = domain.StatusFailed
 	}
 	items[1].SubmitResultRequest.TenantID = scopeTenantB
 	items[2].SubmitResultRequest.WorkerID = "another-worker"
@@ -232,7 +267,7 @@ func TestBatchSubmitLooksAtTheTaskFirst(t *testing.T) {
 	unknown.TaskID = "no-such-task"
 	svc := NewResultsService(stores.results, nil, nil, slog.Default(), time.Now, time.UTC)
 
-	wants := []error{errResultRequired, domain.ErrTaskNotFound, domain.ErrNotLeaseOwner, domain.ErrTaskNotInProgress, domain.ErrTaskNotFound}
+	wants := []error{errErrorRequired, domain.ErrTaskNotFound, domain.ErrNotLeaseOwner, domain.ErrTaskNotInProgress, domain.ErrTaskNotFound}
 	out, err := svc.BatchSubmit(ctx, append(items, unknown))
 	if err != nil || len(out) != len(wants) {
 		t.Fatalf("batch: %+v, %v", out, err)

@@ -102,8 +102,8 @@ message Ready {
 message Result {
   string task_id = 1;
   string status = 2;
-  bytes result_json = 3;     // present when status=COMPLETED
-  string error = 4;           // present when status=FAILED
+  bytes result_json = 3;     // a JSON object, optional when status=COMPLETED
+  string error = 4;           // required when status=FAILED
 }
 
 // Nack gives back a task whose run failed. It becomes claimable again after a

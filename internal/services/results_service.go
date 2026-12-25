@@ -192,18 +192,16 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 
 // Results that say less than their status requires.
 var (
-	errResultRequired = domain.ErrInvalidRequest.Withf("'result' is required when 'status' is COMPLETED")
-	errErrorRequired  = domain.ErrInvalidRequest.Withf("'error' is required when 'status' is FAILED")
-	errInvalidStatus  = domain.ErrInvalidRequest.Withf("invalid 'status' (use COMPLETED, FAILED or CANCELLED)")
+	errErrorRequired = domain.ErrInvalidRequest.Withf("'error' is required when 'status' is FAILED")
+	errInvalidStatus = domain.ErrInvalidRequest.Withf("invalid 'status' (use COMPLETED, FAILED or CANCELLED)")
 )
 
 // validateOutcome checks that a result carries what its status requires.
 func validateOutcome(req domain.SubmitResultRequest) error {
 	switch req.Status {
 	case domain.StatusCompleted:
-		if req.Result == nil {
-			return errResultRequired
-		}
+		// Its payload is optional. A worker with nothing to report has done the
+		// task all the same, and after a refusal it would be done again.
 	case domain.StatusFailed:
 		if strings.TrimSpace(req.Error) == "" {
 			return errErrorRequired
