@@ -284,7 +284,7 @@ func TestVerifyChecksEverythingThatIsReleased(t *testing.T) {
 	calls := box.calls()
 	const (
 		signer   = "--certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity https://github.com/osvaldoandrade/codeq/.github/workflows/release.yml@refs/tags/v1.2.3"
-		from     = " --repo osvaldoandrade/codeq --signer-workflow osvaldoandrade/codeq/.github/workflows/release.yml"
+		from     = " --repo osvaldoandrade/codeq --signer-workflow osvaldoandrade/codeq/.github/workflows/release.yml --source-ref refs/tags/v1.2.3"
 		withSBOM = " --predicate-type https://spdx.dev/Document/v2.3"
 	)
 	want := []string{

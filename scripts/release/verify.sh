@@ -34,7 +34,9 @@ cosign verify "${signer[@]}" "$image" >/dev/null
 
 # attested <file or oci://image> [<option of gh>...]
 attested() {
-  gh attestation verify "$@" --repo "$GITHUB_REPOSITORY" --signer-workflow "${GITHUB_WORKFLOW_REF%@*}"
+  # Without the list of the files, which it is called in a loop over.
+  gh attestation verify "$@" --repo "$GITHUB_REPOSITORY" \
+    --signer-workflow "${GITHUB_WORKFLOW_REF%@*}" --source-ref "${GITHUB_WORKFLOW_REF#*@}" </dev/null
 }
 sbom=(--predicate-type https://spdx.dev/Document/v2.3)
 
