@@ -288,8 +288,8 @@ not exist.
 ### Documentation Locations
 
 - `/docs/`: Technical specifications (architecture, API, internals)
-- `/wiki/`: User-facing guides (getting started, tutorials, use cases)
 - `README.md`: Project overview, quick start
+- The [wiki](https://github.com/osvaldoandrade/codeq/wiki): Concepts and guides. It is a repository of its own that no pull request reaches; [`docs/wiki-review.md`](docs/wiki-review.md) lists what is wrong there
 - Code comments: Implementation details, rationale
 
 ## Submitting Changes
@@ -373,6 +373,8 @@ minor release from its branch `release/x.y`:
    `UPGRADING.md` and deletes the fragments it used.
    For a minor release, also close its cluster version in the golden list of
    `internal/core/clusterversion/features_test.go`: `make ci` fails until it is.
+   Then correct the wiki as [`docs/wiki-review.md`](docs/wiki-review.md) describes:
+   nothing fails when it is wrong.
 2. Commit the result, open a pull request and merge it.
 3. Run the **Cut Release** workflow on that branch, with the version:
    ````bash

@@ -799,10 +799,9 @@ to them at version 2, when no node runs a release before v0.7.0 any more. See
 [ADR 0006](docs/adr/0006-recurring-schedules.md).
 
 For high-throughput producers and workers, use the gRPC streaming API — a
-long-lived bidirectional stream amortizes auth and pipelines acks. See the
-[Producer Stream](https://github.com/osvaldoandrade/codeq/wiki/IO-Producer-Stream)
-and [Worker Stream](https://github.com/osvaldoandrade/codeq/wiki/IO-Worker-Stream)
-wiki pages.
+long-lived bidirectional stream amortizes auth and pipelines acks. The
+[Go SDK](#go-sdk) has a client for each side, and the protocol is in the proto files
+under [`pkg/api`](pkg/api).
 
 ## Configuration
 
@@ -883,8 +882,8 @@ taskID, _ := sess.Produce(ctx, producerclient.CreateRequest{
 The worker client runs a claim loop for you: pass a `Handler` to
 the `Run` of a client, and return `Completed`, `Failed`, `Cancelled`, `Nack`,
 `NackWithBackoff`, `Defer`, or `Abandon` per task. Callers outside Go talk to
-the HTTP API on `:8080`
-([REST API reference](https://github.com/osvaldoandrade/codeq/wiki/IO-REST-API)).
+the HTTP API on `:8080`: the [quick start](#quick-start) shows its requests, and
+[docs/errors.md](docs/errors.md) has its error codes.
 
 The context of a handler ends when somebody cancels its task. A handler that
 passes the context on stops by itself, and tells this end from a shutdown by its
@@ -910,7 +909,9 @@ The worker client does not extend the lease of a task while a handler runs. Set
 A worker gets its tasks from the node it is connected to. In a Raft cluster a node
 hands out the tasks of the shards it leads, so connect a worker to every node. While
 its node leads none, the worker waits. When that changes it goes to work, after five
-seconds at the latest.
+seconds at the latest. A producer has to connect to the leader: any other node refuses
+its creates with `leader_unavailable`. Over HTTP a node forwards them to the leader,
+whose address it has from `raft.peerHTTPAddrs`.
 
 `pkg/server` runs the server itself: `cmd/server` is one call to
 `server.Main`. A program that needs its own authentication provider compiled
@@ -972,10 +973,9 @@ helm/codeq/           Helm chart and size profiles
 npm/                  npm distribution wrapper for the codeq CLI
 ```
 
-For high availability, use Raft replication — see
-[Raft Replication](https://github.com/osvaldoandrade/codeq/wiki/IO-Raft-Replication)
-and
-[Cluster-Level Failover](https://github.com/osvaldoandrade/codeq/wiki/Concepts-Cluster-Level-Failover).
+For high availability, use Raft replication: the
+[Compose files of a cluster](deploy/docker-compose/raft-cluster/README.md) start three
+nodes and show what happens when the leader dies.
 
 ## Install the CLI
 
@@ -1006,15 +1006,17 @@ them.
 To generate a Docker or Kubernetes install bundle, run `codeq install`. It
 defaults to the prebuilt `ghcr.io/osvaldoandrade/codeq-service` image — no
 local build step — and accepts `--target docker|kubernetes`, `--size
-dev|small|medium|large`, and `--execute` to launch immediately. See the
-[Get Started](https://github.com/osvaldoandrade/codeq/wiki/Get-Started-Run-Locally)
-wiki page for the full CLI surface.
+dev|small|medium|large`, and `--execute` to launch immediately. `codeq --help` lists
+the other commands, and `codeq <command> --help` the flags of one.
 
 ## Documentation
 
-The full documentation lives in the
-[**codeQ wiki**](https://github.com/osvaldoandrade/codeq/wiki) — 43 pages across
-six sections:
+The documents in [`docs/`](docs) change together with the code. The
+[**codeQ wiki**](https://github.com/osvaldoandrade/codeq/wiki) explains more of the
+ideas behind it, but it was last changed in May 2026 and describes the server of that
+time. Where the two disagree, this repository is right, and
+[docs/wiki-review.md](docs/wiki-review.md) lists what is wrong on each page. The wiki
+has 43 pages across six sections:
 
 - [Get Started](https://github.com/osvaldoandrade/codeq/wiki/Get-Started-Overview) —
   install, run locally, run in Docker, Docker Compose, Kubernetes.
@@ -1050,8 +1052,7 @@ cluster without downtime, and until when you can go back, is in
 
 Issues and PRs are welcome. Before opening a PR, read
 [CONTRIBUTING.md](CONTRIBUTING.md). Report a vulnerability in private, as
-[SECURITY.md](SECURITY.md) describes. The full documentation lives at
-[github.com/osvaldoandrade/codeq/wiki](https://github.com/osvaldoandrade/codeq/wiki).
+[SECURITY.md](SECURITY.md) describes.
 
 ## License
 
