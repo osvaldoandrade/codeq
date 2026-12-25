@@ -22,6 +22,9 @@ type grpcServerHandle struct {
 	lis net.Listener
 }
 
+// errNoWorkerValidator refuses a worker stream that could authenticate nobody.
+var errNoWorkerValidator = errors.New("workerStreamAddr set but no worker validator configured")
+
 func startWorkerStreamServer(
 	cfg *config.Config,
 	scheduler services.SchedulerService,
@@ -35,7 +38,7 @@ func startWorkerStreamServer(
 		return nil, nil
 	}
 	if workerValidator == nil {
-		return nil, errors.New("workerStreamAddr set but no worker validator configured")
+		return nil, errNoWorkerValidator
 	}
 
 	lis, err := net.Listen("tcp", addr)

@@ -1,31 +1,37 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
-
-	"gopkg.in/yaml.v3"
 )
 
-// providerPebble is the only persistence backend CodeQ opens.
-const providerPebble = "pebble"
+// DefaultIdentityServiceURL is the identity service of a configuration that
+// names none.
+const DefaultIdentityServiceURL = "http://api.codecompany.ai"
 
 // Config is the server configuration: the YAML file, overlaid by environment
 // variables, with defaults filled in. Validate reports every problem at once.
+//
+// A field is a setting of the file under the key in its yaml tag, and the
+// loader refuses a key that no field has. The three json.RawMessage fields
+// have a tag of their own in the type file: the key is the name of the field
+// with a lower-case first letter, and its value a mapping or a string that
+// holds JSON.
 type Config struct {
 	TopicControllerAuthorityURL string          `yaml:"topicControllerAuthorityUrl"`
 	Port                        int             `yaml:"port"`
 	PersistenceProvider         string          `yaml:"persistenceProvider"`
-	PersistenceConfig           json.RawMessage `yaml:"persistenceConfig"`
+	PersistenceConfig           json.RawMessage `yaml:"-"`
 	TracingEnabled              bool            `yaml:"tracingEnabled"`
 	TracingServiceName          string          `yaml:"tracingServiceName"`
 	TracingOtlpEndpoint         string          `yaml:"tracingOtlpEndpoint"`
@@ -37,7 +43,7 @@ type Config struct {
 	IdentityIssuer              string          `yaml:"identityIssuer"`
 	IdentityAudience            string          `yaml:"identityAudience"`
 	ProducerAuthProvider        string          `yaml:"producerAuthProvider"`
-	ProducerAuthConfig          json.RawMessage `yaml:"producerAuthConfig"`
+	ProducerAuthConfig          json.RawMessage `yaml:"-"`
 	Timezone                    string          `yaml:"timezone"`
 	LogLevel                    string          `yaml:"logLevel"`
 	LogFormat                   string          `yaml:"logFormat"`
@@ -62,7 +68,7 @@ type Config struct {
 	WorkerAudience                     string          `yaml:"workerAudience"`
 	WorkerIssuer                       string          `yaml:"workerIssuer"`
 	WorkerAuthProvider                 string          `yaml:"workerAuthProvider"`
-	WorkerAuthConfig                   json.RawMessage `yaml:"workerAuthConfig"`
+	WorkerAuthConfig                   json.RawMessage `yaml:"-"`
 	AllowedClockSkewSeconds            int             `yaml:"allowedClockSkewSeconds"`
 	AllowProducerAsWorker              bool            `yaml:"allowProducerAsWorker"` // a deprecated setting, see Deprecations
 	WebhookHmacSecret                  string          `yaml:"webhookHmacSecret"`
@@ -100,7 +106,9 @@ type Config struct {
 // followers).
 //
 // SelfID must appear in Peers. BindAddr is the listen address for the
-// raft TCP transport (separate from the gRPC / HTTP listeners).
+// raft TCP transport (separate from the gRPC / HTTP listeners). Raft
+// announces it to the peers, so a wildcard such as ":7000" works only with
+// MuxEnabled, which announces the entry of the node in Peers instead.
 // Bootstrap must be true on exactly ONE node during initial cluster
 // formation; subsequent restarts ignore it because raft already has
 // state on disk.
@@ -110,7 +118,7 @@ type Config struct {
 type RaftConfig struct {
 	Enabled   bool              `yaml:"enabled"`
 	SelfID    string            `yaml:"selfId"`
-	BindAddr  string            `yaml:"bindAddr"` // e.g. ":7000"
+	BindAddr  string            `yaml:"bindAddr"` // e.g. "10.0.0.1:7000"
 	Bootstrap bool              `yaml:"bootstrap"`
 	Peers     map[string]string `yaml:"peers"` // id → bindAddr (including self)
 	// MuxEnabled puts every Pebble shard's raft group on a single TCP
@@ -171,373 +179,222 @@ type RateLimitBucketConfig struct {
 	BurstSize         int `yaml:"burstSize"`
 }
 
-// LoadConfig reads the YAML file at filePath, then applies environment
-// overrides and defaults. A missing file is an error; see LoadConfigOptional.
-// A file or an environment that still sets a removed setting fails with a
-// RemovedKeyError.
+// LoadConfig reads the YAML file at filePath, overlays the environment on it
+// and fills in the defaults. A file that cannot be read is an error; see
+// LoadConfigOptional.
+//
+// Nothing the configuration says is dropped without a word. A key that is
+// not a setting, a value of the wrong type, a variable that cannot be read
+// and a setting that a release removed all fail the load, and the error
+// joins every one of them, one per line: UnknownKeyError, FileError,
+// EnvError and RemovedKeyError.
 func LoadConfig(filePath string) (*Config, error) {
-	// #nosec G304 -- filePath is explicitly selected by the operator at startup.
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		return nil, err
-	}
-	var c Config
-	if err := yaml.Unmarshal(data, &c); err != nil {
-		return nil, err
-	}
-	if err := refuseRemoved(data); err != nil {
-		return nil, err
-	}
-	applyEnvAndDefaults(&c)
-	return &c, nil
+	return loaded(overlay(readFile(filePath)))
 }
 
-// LoadConfigOptional loads configuration from a YAML file if present, then applies env overrides and defaults.
-// If filePath is empty or the file does not exist, it still returns a usable config based on env+defaults.
-// Like LoadConfig, it fails with a RemovedKeyError on a removed setting.
+// LoadConfigOptional is LoadConfig for a configuration that may have no file:
+// with an empty filePath it is the environment and the defaults. A filePath
+// that names a file has to be readable, because a server that ignored a
+// missing one would run with settings nobody chose.
 func LoadConfigOptional(filePath string) (*Config, error) {
-	var c Config
-	var data []byte
-	if strings.TrimSpace(filePath) != "" {
-		var err error
-		// #nosec G304 -- filePath is explicitly selected by the operator at startup.
-		data, err = os.ReadFile(filePath)
-		if err != nil {
-			if !os.IsNotExist(err) {
-				return nil, err
-			}
-		} else {
-			if err := yaml.Unmarshal(data, &c); err != nil {
-				return nil, err
-			}
-		}
-	}
-	if err := refuseRemoved(data); err != nil {
-		return nil, err
-	}
-
-	applyEnvAndDefaults(&c)
-	return &c, nil
+	return loaded(load(filePath))
 }
 
-// applyEnvAndDefaults overlays environment variables on the loaded file and
-// then fills defaults. Order matters: an override must land before the
-// default that would otherwise replace an empty value.
-func applyEnvAndDefaults(c *Config) {
-	applyServerEnv(c)
-	applyRaftEnv(c)
-	applyTracingEnv(c)
-	applyIdentityEnv(c)
-	applyTaskPolicyEnv(c)
+func loaded(c *Config, errs []error) (*Config, error) {
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	return c, nil
+}
+
+// Check is LoadConfigOptional and Validate in one pass: err joins what is
+// wrong with the file, with the environment and with the values, so an
+// operator sees all of it at once. The Config is returned with an error too,
+// holding what could be read, for a caller that has more to check; it is fit
+// to serve only when err is nil. It is nil when the file cannot be read or is
+// not YAML.
+func Check(filePath string) (*Config, error) {
+	c, errs := load(filePath)
+	if c != nil {
+		errs = append(errs, c.problems()...)
+	}
+	return c, errors.Join(errs...)
+}
+
+func load(filePath string) (*Config, []error) {
+	if strings.TrimSpace(filePath) == "" {
+		return overlay(&Config{}, nil)
+	}
+	return overlay(readFile(filePath))
+}
+
+// overlay applies the environment and the defaults to c, the settings of the
+// file, and adds what is wrong with the environment to errs. The environment
+// is checked even when there is no Config to apply it to, because a file is
+// missing, say: its mistakes are its own.
+//
+// Order matters: a variable must land before the default that would otherwise
+// replace an empty value.
+func overlay(c *Config, errs []error) (*Config, []error) {
+	usable := c != nil
+	if !usable {
+		c = &Config{}
+	}
+	errs = append(errs, removedVariables()...)
+	errs = append(errs, applyEnvironment(c, os.Getenv)...)
+	if !usable {
+		return nil, errs
+	}
 	applyDefaults(c)
-	applyStorageEnvAndDefaults(c)
-	applyWebhooksEnvAndDefaults(c)
-	applyLimitsEnvAndDefaults(c)
+	applyStorageDefaults(c)
+	applyWebhooksDefaults(c)
+	applyLimitsDefaults(c)
+	applyAuthDefaults(c)
+	return c, errs
+}
 
-	slog.Info("configuration loaded",
-		"port", c.Port, "persistence", c.PersistenceProvider, "identity", c.IdentityServiceURL,
-		"timezone", c.Timezone, "leaseSeconds", c.DefaultLeaseSeconds, "inspectLimit", c.RequeueInspectLimit)
+// providerJWKS is the auth provider of a role that names none and has the
+// URL of a key set.
+const providerJWKS = "jwks"
 
-	// Backward compatibility: auto-configure auth providers if not explicitly set
+// applyAuthDefaults selects the jwks provider for a role that has the URL of
+// a key set and names no provider, which is how one was written before there
+// were others. The settings of the role are the provider's configuration
+// unless it has a block of its own.
+func applyAuthDefaults(c *Config) {
 	if c.ProducerAuthProvider == "" && c.IdentityJwksURL != "" {
-		c.ProducerAuthProvider = "jwks"
-		if c.ProducerAuthConfig == nil {
-			cfg := map[string]any{
-				"jwksUrl":     c.IdentityJwksURL,
-				"issuer":      c.IdentityIssuer,
-				"audience":    c.IdentityAudience,
-				"clockSkew":   time.Duration(c.AllowedClockSkewSeconds) * time.Second,
-				"httpTimeout": 5 * time.Second,
-			}
-			c.ProducerAuthConfig, _ = json.Marshal(cfg)
-		}
+		c.ProducerAuthProvider = providerJWKS
 	}
-
+	if c.ProducerAuthProvider == providerJWKS && c.ProducerAuthConfig == nil {
+		c.ProducerAuthConfig = c.producerKeySet()
+	}
 	if c.WorkerAuthProvider == "" && c.WorkerJwksURL != "" {
-		c.WorkerAuthProvider = "jwks"
-		if c.WorkerAuthConfig == nil {
-			cfg := map[string]any{
-				"jwksUrl":     c.WorkerJwksURL,
-				"issuer":      c.WorkerIssuer,
-				"audience":    c.WorkerAudience,
-				"clockSkew":   time.Duration(c.AllowedClockSkewSeconds) * time.Second,
-				"httpTimeout": 5 * time.Second,
-			}
-			c.WorkerAuthConfig, _ = json.Marshal(cfg)
-		}
+		c.WorkerAuthProvider = providerJWKS
+	}
+	if c.WorkerAuthProvider == providerJWKS && c.WorkerAuthConfig == nil {
+		c.WorkerAuthConfig = c.workerKeySet()
 	}
 }
 
-// applyServerEnv reads the listener and persistence overrides.
-func applyServerEnv(c *Config) {
-	if v := os.Getenv("PORT"); v != "" {
-		if p, err := strconv.Atoi(v); err == nil {
-			c.Port = p
-		}
-	}
-	if v := os.Getenv("PERSISTENCE_PROVIDER"); v != "" {
-		c.PersistenceProvider = v
-	}
-	if v := os.Getenv("PERSISTENCE_CONFIG"); v != "" {
-		c.PersistenceConfig = json.RawMessage(v)
-	}
-	if v := os.Getenv("DEV_ALLOW_ROLE_HEADER"); v != "" {
-		c.DevAllowRoleHeader = strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes")
-	}
-	if v := os.Getenv("WORKER_STREAM_ADDR"); v != "" {
-		c.WorkerStreamAddr = v
-	}
-	if v := os.Getenv("PRODUCER_STREAM_ADDR"); v != "" {
-		c.ProducerStreamAddr = v
-	}
+// producerKeySet is the configuration of the jwks provider that the identity
+// settings stand for.
+func (c *Config) producerKeySet() json.RawMessage {
+	return c.keySet(c.IdentityJwksURL, c.IdentityIssuer, c.IdentityAudience)
 }
 
-// applyRaftEnv reads the Raft overrides.
-func applyRaftEnv(c *Config) {
-	// Raft overrides. RAFT_PEERS and RAFT_PEER_HTTP_ADDRS are
-	// "id=addr,id=addr,...", which is friendlier in env vars and docker
-	// compose than nested YAML.
-	if v := os.Getenv("RAFT_ENABLED"); v != "" {
-		c.Raft.Enabled = strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes")
-	}
-	if v := os.Getenv("RAFT_SELF_ID"); v != "" {
-		c.Raft.SelfID = v
-	}
-	if v := os.Getenv("RAFT_BIND_ADDR"); v != "" {
-		c.Raft.BindAddr = v
-	}
-	if v := os.Getenv("RAFT_BOOTSTRAP"); v != "" {
-		c.Raft.Bootstrap = strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes")
-	}
-	if v := os.Getenv("RAFT_PEERS"); v != "" {
-		peers := make(map[string]string)
-		for _, pair := range strings.Split(v, ",") {
-			pair = strings.TrimSpace(pair)
-			if pair == "" {
-				continue
-			}
-			eq := strings.Index(pair, "=")
-			if eq <= 0 || eq == len(pair)-1 {
-				continue
-			}
-			peers[strings.TrimSpace(pair[:eq])] = strings.TrimSpace(pair[eq+1:])
-		}
-		if len(peers) > 0 {
-			c.Raft.Peers = peers
-		}
-	}
-	if v := os.Getenv("RAFT_PEER_HTTP_ADDRS"); v != "" {
-		http := make(map[string]string)
-		for _, pair := range strings.Split(v, ",") {
-			pair = strings.TrimSpace(pair)
-			if pair == "" {
-				continue
-			}
-			eq := strings.Index(pair, "=")
-			if eq <= 0 || eq == len(pair)-1 {
-				continue
-			}
-			http[strings.TrimSpace(pair[:eq])] = strings.TrimSpace(pair[eq+1:])
-		}
-		if len(http) > 0 {
-			c.Raft.PeerHTTPAddrs = http
-		}
-	}
-	if dial := parseIDAddrPairs(os.Getenv("RAFT_PEER_DIAL_ADDRS")); len(dial) > 0 {
-		c.Raft.PeerDialAddrs = dial
-	}
-	if v := os.Getenv("RAFT_HEARTBEAT_MS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			c.Raft.HeartbeatMS = n
-		}
-	}
-	if v := os.Getenv("RAFT_ELECTION_MS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			c.Raft.ElectionMS = n
-		}
-	}
-	if v := os.Getenv("RAFT_LEADER_LEASE_MS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			c.Raft.LeaderLeaseMS = n
-		}
-	}
-	if v := os.Getenv("RAFT_COMMIT_MS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			c.Raft.CommitMS = n
-		}
-	}
-	if v := os.Getenv("RAFT_APPLY_TIMEOUT_SECONDS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			c.Raft.ApplyTimeoutSeconds = n
-		}
-	}
-	if v := os.Getenv("RAFT_MUX_ENABLED"); v != "" {
-		c.Raft.MuxEnabled = strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes")
-	}
-	if v := os.Getenv("RAFT_TOPIC_CATALOG_PROTOCOL"); v != "" {
-		c.Raft.TopicCatalogProtocol = strings.TrimSpace(v)
-	}
-	if v := os.Getenv("RAFT_SCHEDULE_CATALOG_PROTOCOL"); v != "" {
-		c.Raft.ScheduleCatalogProtocol = strings.TrimSpace(v)
-	}
+// workerKeySet is the configuration of the jwks provider that the worker
+// settings stand for.
+func (c *Config) workerKeySet() json.RawMessage {
+	return c.keySet(c.WorkerJwksURL, c.WorkerIssuer, c.WorkerAudience)
 }
 
-// parseIDAddrPairs reads "id=addr,id=addr,...", the shape RAFT_PEERS uses.
-// Malformed pairs are dropped, as they are there.
-func parseIDAddrPairs(v string) map[string]string {
-	out := make(map[string]string)
-	for _, pair := range strings.Split(v, ",") {
-		id, addr, ok := strings.Cut(strings.TrimSpace(pair), "=")
-		id, addr = strings.TrimSpace(id), strings.TrimSpace(addr)
-		if !ok || id == "" || addr == "" {
-			continue
-		}
-		out[id] = addr
-	}
-	return out
+func (c *Config) keySet(jwksURL, issuer, audience string) json.RawMessage {
+	block, _ := json.Marshal(map[string]any{
+		"jwksUrl":     jwksURL,
+		"issuer":      issuer,
+		"audience":    audience,
+		"clockSkew":   time.Duration(c.AllowedClockSkewSeconds) * time.Second,
+		"httpTimeout": 5 * time.Second,
+	})
+	return block
+}
+
+// applyEnvironment overlays every variable the server reads on c and returns
+// what is wrong with them. The functions it calls hold one line per variable.
+func applyEnvironment(c *Config, get func(string) string) []error {
+	env := &environment{get: get}
+	applyServerEnv(env, c)
+	applyRaftEnv(env, c)
+	applyTracingEnv(env, c)
+	applyIdentityEnv(env, c)
+	applyTaskPolicyEnv(env, c)
+	applyStorageEnv(env, c)
+	applyWebhooksEnv(env, c)
+	applyLimitsEnv(env, c)
+	return env.errs
+}
+
+// applyServerEnv reads the listener, environment, logging and persistence
+// overrides. The variable is CODEQ_ENV because ENV belongs to the shell.
+func applyServerEnv(env *environment, c *Config) {
+	env.integer(&c.Port, "PORT")
+	env.text(&c.Env, "CODEQ_ENV")
+	env.text(&c.LogLevel, "LOG_LEVEL")
+	env.text(&c.LogFormat, "LOG_FORMAT")
+	env.text(&c.PersistenceProvider, "PERSISTENCE_PROVIDER")
+	env.block(&c.PersistenceConfig, "PERSISTENCE_CONFIG")
+	env.boolean(&c.DevAllowRoleHeader, "DEV_ALLOW_ROLE_HEADER")
+	env.text(&c.WorkerStreamAddr, "WORKER_STREAM_ADDR")
+	env.text(&c.ProducerStreamAddr, "PRODUCER_STREAM_ADDR")
+}
+
+// applyRaftEnv reads the Raft overrides. RAFT_PEERS, RAFT_PEER_HTTP_ADDRS and
+// RAFT_PEER_DIAL_ADDRS are "id=addr,id=addr,...".
+func applyRaftEnv(env *environment, c *Config) {
+	env.boolean(&c.Raft.Enabled, "RAFT_ENABLED")
+	env.text(&c.Raft.SelfID, "RAFT_SELF_ID")
+	env.text(&c.Raft.BindAddr, "RAFT_BIND_ADDR")
+	env.boolean(&c.Raft.Bootstrap, "RAFT_BOOTSTRAP")
+	env.pairs(&c.Raft.Peers, "RAFT_PEERS")
+	env.pairs(&c.Raft.PeerHTTPAddrs, "RAFT_PEER_HTTP_ADDRS")
+	env.pairs(&c.Raft.PeerDialAddrs, "RAFT_PEER_DIAL_ADDRS")
+	env.positive(&c.Raft.HeartbeatMS, "RAFT_HEARTBEAT_MS")
+	env.positive(&c.Raft.ElectionMS, "RAFT_ELECTION_MS")
+	env.positive(&c.Raft.LeaderLeaseMS, "RAFT_LEADER_LEASE_MS")
+	env.positive(&c.Raft.CommitMS, "RAFT_COMMIT_MS")
+	env.positive(&c.Raft.ApplyTimeoutSeconds, "RAFT_APPLY_TIMEOUT_SECONDS")
+	env.boolean(&c.Raft.MuxEnabled, "RAFT_MUX_ENABLED")
+	env.text(&c.Raft.TopicCatalogProtocol, "RAFT_TOPIC_CATALOG_PROTOCOL")
+	env.text(&c.Raft.ScheduleCatalogProtocol, "RAFT_SCHEDULE_CATALOG_PROTOCOL")
+	env.integer(&c.Raft.SnapshotRetain, "RAFT_SNAPSHOT_RETAIN")
+	env.integer(&c.Raft.TrailingLogs, "RAFT_TRAILING_LOGS")
 }
 
 // applyTracingEnv reads the tracing overrides; the CODEQ-specific variable wins over the generic OTEL_ one.
-func applyTracingEnv(c *Config) {
-	if v := os.Getenv("TRACING_ENABLED"); v != "" {
-		c.TracingEnabled = strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes")
-	}
-	if v := os.Getenv("TRACING_SERVICE_NAME"); v != "" {
-		c.TracingServiceName = v
-	} else if v := os.Getenv("OTEL_SERVICE_NAME"); v != "" {
-		c.TracingServiceName = v
-	}
-	if v := os.Getenv("TRACING_OTLP_ENDPOINT"); v != "" {
-		c.TracingOtlpEndpoint = v
-	} else if v := os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"); v != "" {
-		c.TracingOtlpEndpoint = v
-	}
-	if v := os.Getenv("TRACING_OTLP_INSECURE"); v != "" {
-		c.TracingOtlpInsecure = strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes")
-	} else if v := os.Getenv("OTEL_EXPORTER_OTLP_INSECURE"); v != "" {
-		c.TracingOtlpInsecure = strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes")
-	}
-	if v := os.Getenv("TRACING_SAMPLE_RATIO"); v != "" {
-		if f, err := strconv.ParseFloat(v, 64); err == nil {
-			c.TracingSampleRatio = f
-		}
-	}
+func applyTracingEnv(env *environment, c *Config) {
+	env.boolean(&c.TracingEnabled, "TRACING_ENABLED")
+	env.text(&c.TracingServiceName, "TRACING_SERVICE_NAME", "OTEL_SERVICE_NAME")
+	env.text(&c.TracingOtlpEndpoint, "TRACING_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_ENDPOINT")
+	env.boolean(&c.TracingOtlpInsecure, "TRACING_OTLP_INSECURE", "OTEL_EXPORTER_OTLP_INSECURE")
+	env.number(&c.TracingSampleRatio, "TRACING_SAMPLE_RATIO")
 }
 
 // applyIdentityEnv reads the identity, auth provider and artifact overrides.
-func applyIdentityEnv(c *Config) {
-	if v := os.Getenv("IDENTITY_SERVICE_URL"); v != "" {
-		c.IdentityServiceURL = v
-	}
-	if v := os.Getenv("IDENTITY_SERVICE_API_KEY"); v != "" {
-		c.IdentityServiceApiKey = v
-	}
-	if v := os.Getenv("IDENTITY_JWKS_URL"); v != "" {
-		c.IdentityJwksURL = v
-	}
-	if v := os.Getenv("IDENTITY_ISSUER"); v != "" {
-		c.IdentityIssuer = v
-	}
-	if v := os.Getenv("IDENTITY_AUDIENCE"); v != "" {
-		c.IdentityAudience = v
-	}
-	if v := os.Getenv("TOPIC_CONTROLLER_AUTHORITY_URL"); v != "" {
-		c.TopicControllerAuthorityURL = v
-	}
-	if v := os.Getenv("PRODUCER_AUTH_PROVIDER"); v != "" {
-		c.ProducerAuthProvider = v
-	}
-	if v := os.Getenv("PRODUCER_AUTH_CONFIG"); v != "" {
-		c.ProducerAuthConfig = json.RawMessage(v)
-	}
-	if v := os.Getenv("WORKER_AUTH_PROVIDER"); v != "" {
-		c.WorkerAuthProvider = v
-	}
-	if v := os.Getenv("WORKER_AUTH_CONFIG"); v != "" {
-		c.WorkerAuthConfig = json.RawMessage(v)
-	}
-	if v := os.Getenv("LOCAL_ARTIFACTS_DIR"); v != "" {
-		c.LocalArtifactsDir = v
-	}
+func applyIdentityEnv(env *environment, c *Config) {
+	env.text(&c.IdentityServiceURL, "IDENTITY_SERVICE_URL")
+	env.text(&c.IdentityServiceApiKey, "IDENTITY_SERVICE_API_KEY")
+	env.text(&c.IdentityJwksURL, "IDENTITY_JWKS_URL")
+	env.text(&c.IdentityIssuer, "IDENTITY_ISSUER")
+	env.text(&c.IdentityAudience, "IDENTITY_AUDIENCE")
+	env.text(&c.TopicControllerAuthorityURL, "TOPIC_CONTROLLER_AUTHORITY_URL")
+	env.text(&c.ProducerAuthProvider, "PRODUCER_AUTH_PROVIDER")
+	env.block(&c.ProducerAuthConfig, "PRODUCER_AUTH_CONFIG")
+	env.text(&c.WorkerAuthProvider, "WORKER_AUTH_PROVIDER")
+	env.block(&c.WorkerAuthConfig, "WORKER_AUTH_CONFIG")
+	env.text(&c.LocalArtifactsDir, "LOCAL_ARTIFACTS_DIR")
 }
 
 // applyTaskPolicyEnv reads the retry, lease, webhook and subscription overrides.
-func applyTaskPolicyEnv(c *Config) {
-	if v := os.Getenv("MAX_ATTEMPTS_DEFAULT"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			c.MaxAttemptsDefault = n
-		}
-	}
-	if v := os.Getenv("MAX_DEFERRALS_DEFAULT"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			c.MaxDeferralsDefault = n
-		}
-	}
-	if v := os.Getenv("ABSOLUTE_EXPIRY_MAX_IDENTITIES_PER_SHARD"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			c.AbsoluteIdentityBudget = n
-		} else {
-			c.AbsoluteIdentityBudget = -1
-		}
-	}
-	if v := os.Getenv("BACKOFF_POLICY"); v != "" {
-		c.BackoffPolicy = v
-	}
-	if v := os.Getenv("BACKOFF_BASE_SECONDS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			c.BackoffBaseSeconds = n
-		}
-	}
-	if v := os.Getenv("BACKOFF_MAX_SECONDS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			c.BackoffMaxSeconds = n
-		}
-	}
-	if v := os.Getenv("WORKER_JWKS_URL"); v != "" {
-		c.WorkerJwksURL = v
-	}
-	if v := os.Getenv("WORKER_AUDIENCE"); v != "" {
-		c.WorkerAudience = v
-	}
-	if v := os.Getenv("WORKER_ISSUER"); v != "" {
-		c.WorkerIssuer = v
-	}
-	if v := os.Getenv("ALLOWED_CLOCK_SKEW_SECONDS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			c.AllowedClockSkewSeconds = n
-		}
-	}
-	if v := os.Getenv("ALLOW_PRODUCER_AS_WORKER"); v != "" {
-		c.AllowProducerAsWorker = strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes")
-	}
-	if v := os.Getenv("WEBHOOK_HMAC_SECRET"); v != "" {
-		c.WebhookHmacSecret = v
-	}
-	if v := os.Getenv("SUBSCRIPTION_MIN_INTERVAL_SECONDS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			c.SubscriptionMinIntervalSeconds = n
-		}
-	}
-	if v := os.Getenv("SUBSCRIPTION_CLEANUP_INTERVAL_SECONDS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			c.SubscriptionCleanupIntervalSeconds = n
-		}
-	}
-	if v := os.Getenv("RESULT_WEBHOOK_MAX_ATTEMPTS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			c.ResultWebhookMaxAttempts = n
-		}
-	}
-	if v := os.Getenv("RESULT_WEBHOOK_BASE_BACKOFF_SECONDS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			c.ResultWebhookBaseBackoffSeconds = n
-		}
-	}
-	if v := os.Getenv("RESULT_WEBHOOK_MAX_BACKOFF_SECONDS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			c.ResultWebhookMaxBackoffSeconds = n
-		}
-	}
+func applyTaskPolicyEnv(env *environment, c *Config) {
+	env.integer(&c.DefaultLeaseSeconds, "DEFAULT_LEASE_SECONDS")
+	env.integer(&c.RequeueInspectLimit, "REQUEUE_INSPECT_LIMIT")
+	env.integer(&c.MaxAttemptsDefault, "MAX_ATTEMPTS_DEFAULT")
+	env.integer(&c.MaxDeferralsDefault, "MAX_DEFERRALS_DEFAULT")
+	env.integer(&c.AbsoluteIdentityBudget, "ABSOLUTE_EXPIRY_MAX_IDENTITIES_PER_SHARD")
+	env.text(&c.BackoffPolicy, "BACKOFF_POLICY")
+	env.integer(&c.BackoffBaseSeconds, "BACKOFF_BASE_SECONDS")
+	env.integer(&c.BackoffMaxSeconds, "BACKOFF_MAX_SECONDS")
+	env.text(&c.WorkerJwksURL, "WORKER_JWKS_URL")
+	env.text(&c.WorkerAudience, "WORKER_AUDIENCE")
+	env.text(&c.WorkerIssuer, "WORKER_ISSUER")
+	env.integer(&c.AllowedClockSkewSeconds, "ALLOWED_CLOCK_SKEW_SECONDS")
+	env.boolean(&c.AllowProducerAsWorker, "ALLOW_PRODUCER_AS_WORKER")
+	env.text(&c.WebhookHmacSecret, "WEBHOOK_HMAC_SECRET")
+	env.integer(&c.SubscriptionMinIntervalSeconds, "SUBSCRIPTION_MIN_INTERVAL_SECONDS")
+	env.integer(&c.SubscriptionCleanupIntervalSeconds, "SUBSCRIPTION_CLEANUP_INTERVAL_SECONDS")
+	env.integer(&c.ResultWebhookMaxAttempts, "RESULT_WEBHOOK_MAX_ATTEMPTS")
+	env.integer(&c.ResultWebhookBaseBackoffSeconds, "RESULT_WEBHOOK_BASE_BACKOFF_SECONDS")
+	env.integer(&c.ResultWebhookMaxBackoffSeconds, "RESULT_WEBHOOK_MAX_BACKOFF_SECONDS")
 }
 
 // applyDefaults fills every setting the file and the environment left empty.
@@ -555,11 +412,7 @@ func applyDefaults(c *Config) {
 		c.TracingSampleRatio = 1.0
 	}
 	if c.IdentityServiceURL == "" {
-		slog.Warn("identityServiceUrl is not set; using the default")
-		c.IdentityServiceURL = "http://api.codecompany.ai"
-	}
-	if c.IdentityServiceApiKey == "" {
-		slog.Warn("identityServiceApiKey is not set; acceptable in dev only")
+		c.IdentityServiceURL = DefaultIdentityServiceURL
 	}
 	if c.IdentityJwksURL == "" && c.IdentityServiceURL != "" {
 		c.IdentityJwksURL = strings.TrimRight(c.IdentityServiceURL, "/") + "/v1/.well-known/jwks.json"
@@ -571,13 +424,13 @@ func applyDefaults(c *Config) {
 		c.Timezone = "America/Sao_Paulo"
 	}
 	if c.LogLevel == "" {
-		c.LogLevel = "info"
+		c.LogLevel = logLevelInfo
 	}
 	if c.LogFormat == "" {
-		c.LogFormat = "json"
+		c.LogFormat = logFormatJSON
 	}
 	if c.Env == "" {
-		c.Env = "dev"
+		c.Env = envDev
 	}
 	if c.DefaultLeaseSeconds <= 0 {
 		c.DefaultLeaseSeconds = 300
@@ -601,7 +454,7 @@ func applyDefaults(c *Config) {
 		c.BackoffMaxSeconds = 900
 	}
 	if c.BackoffPolicy == "" {
-		c.BackoffPolicy = "exp_full_jitter"
+		c.BackoffPolicy = backoffPolicies[0]
 	}
 	if c.PersistenceProvider == "" {
 		c.PersistenceProvider = providerPebble
@@ -661,75 +514,197 @@ func applyDefaults(c *Config) {
 	}
 }
 
+// Validate reports every setting the server cannot run with, joined in one
+// error: a ValueError each, and an UnknownKeyError for a key of
+// persistenceConfig that is not one of its settings.
 func (c *Config) Validate() error {
-	if c.AbsoluteIdentityBudget < 0 {
-		return errors.New("absoluteExpiryMaxIdentitiesPerShard must be positive")
-	}
-	errs := append(validateStorage(c), validateLimits(c)...)
-	env := strings.ToLower(strings.TrimSpace(c.Env))
-	dev := env == "dev"
+	return errors.Join(c.problems()...)
+}
 
-	if c.WorkerJwksURL == "" {
-		if !dev {
-			errs = append(errs, "workerJwksUrl is required in non-dev")
-		}
-	} else {
-		u, err := url.Parse(c.WorkerJwksURL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			errs = append(errs, "workerJwksUrl must be a valid http(s) URL")
+func (c *Config) problems() []error {
+	errs := validateStorage(c)
+	errs = append(errs, validateLimits(c)...)
+	errs = append(errs, validateListeners(c)...)
+	errs = append(errs, validateLogging(c)...)
+	errs = append(errs, validateNames(c)...)
+	errs = append(errs, validateIdentity(c)...)
+	errs = append(errs, validatePersistence(c)...)
+	return append(errs, validateRaft(c)...)
+}
+
+// backoffPolicies are the values backoffPolicy takes, the first one being the
+// default. internal/backoff implements them, and has nothing to say about any
+// other name but the default.
+var backoffPolicies = []string{"exp_full_jitter", "exp_equal_jitter", "exponential", "linear", "fixed"}
+
+// validateNames checks the settings that name something the server knows. An
+// unknown name used to select a default: UTC, and exp_full_jitter.
+func validateNames(c *Config) []error {
+	var errs []error
+	if _, err := time.LoadLocation(c.Timezone); err != nil {
+		errs = append(errs, &ValueError{Key: "timezone", Problem: fmt.Sprintf("%q is not a time zone; use an IANA name, such as America/Sao_Paulo or UTC", c.Timezone)})
+	}
+	if c.BackoffPolicy != "" && !slices.Contains(backoffPolicies, c.BackoffPolicy) {
+		errs = append(errs, &ValueError{Key: "backoffPolicy", Problem: fmt.Sprintf("%q is not one of %s", c.BackoffPolicy, strings.Join(backoffPolicies, ", "))})
+	}
+	return errs
+}
+
+// validateListeners checks the form of what the server listens on. Whether a
+// port is free is only known when it is opened.
+func validateListeners(c *Config) []error {
+	var errs []error
+	if c.Port < 0 || c.Port > maxPort {
+		errs = append(errs, &ValueError{Key: "port", Problem: fmt.Sprintf("%d is not a port number", c.Port)})
+	}
+	// The server trims the addresses of the streams and takes the one of Raft
+	// as it is.
+	addrs := []struct{ key, addr string }{
+		{"workerStreamAddr", strings.TrimSpace(c.WorkerStreamAddr)},
+		{"producerStreamAddr", strings.TrimSpace(c.ProducerStreamAddr)},
+	}
+	if c.Raft.Enabled && strings.TrimSpace(c.Raft.BindAddr) != "" {
+		addrs = append(addrs, struct{ key, addr string }{"raft.bindAddr", c.Raft.BindAddr})
+	}
+	for _, a := range addrs {
+		if problem := listenerProblem(a.addr); a.addr != "" && problem != "" {
+			errs = append(errs, &ValueError{Key: a.key, Problem: fmt.Sprintf("%q %s", a.addr, problem)})
 		}
 	}
-	if c.WorkerIssuer == "" && !dev {
-		errs = append(errs, "workerIssuer is required in non-dev")
+	return errs
+}
+
+// listenerProblem says why no server can listen on addr. Whether this one can,
+// because the host is one of its own and the port is free, only it can tell.
+func listenerProblem(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || strings.TrimSpace(host) != host {
+		return "is not host:port"
+	}
+	if _, err := net.LookupPort("tcp", port); err != nil {
+		return "has an invalid port"
+	}
+	return ""
+}
+
+const maxPort = 65535
+
+// The values env takes. An empty one, in a Config built in code, is held to
+// the rules of prod.
+const (
+	envDev  = "dev"
+	envProd = "prod"
+)
+
+// validateIdentity checks what the server needs to know its callers and to
+// sign its calls.
+func validateIdentity(c *Config) []error {
+	var errs []error
+	switch normalizeWord(c.Env) {
+	case envDev, envProd, "":
+	default:
+		errs = append(errs, &ValueError{Key: "env", Problem: fmt.Sprintf("%q is not dev or prod", c.Env)})
+	}
+	if c.WorkerJwksURL != "" && !isHTTPURL(c.WorkerJwksURL) {
+		errs = append(errs, &ValueError{Key: keyWorkerJwksURL, Problem: "must be a valid http(s) URL"})
 	}
 	if c.WorkerAudience == "" {
-		errs = append(errs, "workerAudience is required")
+		errs = append(errs, &ValueError{Key: "workerAudience", Problem: "is required"})
 	}
-	if c.IdentityJwksURL == "" && !dev {
-		errs = append(errs, "identityJwksUrl is required in non-dev")
+	if normalizeWord(c.Env) != envDev {
+		errs = append(errs, missingInProd(c)...)
 	}
+	return errs
+}
 
-	webhooksEnabled := c.SubscriptionMinIntervalSeconds > 0 || c.ResultWebhookMaxAttempts > 0
-	if webhooksEnabled && strings.TrimSpace(c.WebhookHmacSecret) == "" && !dev {
-		errs = append(errs, "webhookHmacSecret is required when webhooks are enabled")
-	}
+const keyWorkerJwksURL = "workerJwksUrl"
 
-	provider := c.PersistenceProvider
+// missingInProd reports the settings of a real installation that are empty.
+// In dev they may be.
+func missingInProd(c *Config) []error {
+	const (
+		otherWorkerProvider   = "unless workerAuthProvider selects a provider other than jwks"
+		otherProducerProvider = "unless producerAuthProvider selects a provider other than jwks"
+	)
+	workers := usesKeySet(c.WorkerAuthProvider, c.WorkerAuthConfig, c.workerKeySet())
+	producers := usesKeySet(c.ProducerAuthProvider, c.ProducerAuthConfig, c.producerKeySet())
+	webhooks := c.SubscriptionMinIntervalSeconds > 0 || c.ResultWebhookMaxAttempts > 0
+	var errs []error
+	for _, setting := range []struct {
+		needed     bool
+		key, value string
+		when       string
+	}{
+		{workers, keyWorkerJwksURL, c.WorkerJwksURL, otherWorkerProvider},
+		{workers, "workerIssuer", c.WorkerIssuer, otherWorkerProvider},
+		{producers, "identityJwksUrl", c.IdentityJwksURL, otherProducerProvider},
+		{webhooks, "webhookHmacSecret", c.WebhookHmacSecret, "when webhooks are enabled"},
+	} {
+		if setting.needed && strings.TrimSpace(setting.value) == "" {
+			errs = append(errs, &ValueError{Key: setting.key, Problem: "is required in prod " + setting.when})
+		}
+	}
+	return errs
+}
+
+func isHTTPURL(v string) bool {
+	u, err := url.Parse(v)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+// usesKeySet reports whether a role needs the settings of a key set: its
+// provider is jwks, or it has none and these settings are what selects one.
+// A jwks provider with a block of its own does not read them, and neither
+// does any other provider. settings is what the role's settings stand for:
+// the loader puts it in block when there is no block.
+func usesKeySet(provider string, block, settings json.RawMessage) bool {
 	if provider == "" {
-		provider = providerPebble
+		return true
 	}
-	if provider != providerPebble {
-		errs = append(errs, fmt.Sprintf("persistenceProvider %q is not supported; CodeQ persists on pebble", c.PersistenceProvider))
-	}
+	return provider == providerJWKS && (block == nil || bytes.Equal(block, settings))
+}
 
-	if c.Raft.Enabled {
-		if strings.TrimSpace(c.Raft.SelfID) == "" {
-			errs = append(errs, "raft.selfId is required when raft is enabled")
-		}
-		if strings.TrimSpace(c.Raft.BindAddr) == "" {
-			errs = append(errs, "raft.bindAddr is required when raft is enabled")
-		}
-		if c.Raft.SelfID != "" && len(c.Raft.Peers) > 0 {
-			if _, ok := c.Raft.Peers[c.Raft.SelfID]; !ok {
-				errs = append(errs, fmt.Sprintf("raft.selfId %q not present in raft.peers", c.Raft.SelfID))
-			}
-		}
-		if len(c.Raft.Peers) > 1 {
-			errs = append(errs, validateRaftPeerAddrs(c.Raft.Peers)...)
-		}
-		errs = append(errs, validateRaftPeerDialAddrs(c.Raft)...)
-		if protocol := strings.TrimSpace(c.Raft.TopicCatalogProtocol); protocol != "" && protocol != "v1" {
-			errs = append(errs, fmt.Sprintf("raft.topicCatalogProtocol %q is unsupported (expected v1 or empty)", protocol))
-		}
-		if protocol := strings.TrimSpace(c.Raft.ScheduleCatalogProtocol); protocol != "" && protocol != "v1" {
-			errs = append(errs, fmt.Sprintf("raft.scheduleCatalogProtocol %q is unsupported (expected v1 or empty)", protocol))
-		}
+func validatePersistence(c *Config) []error {
+	if c.PersistenceProvider != "" && c.PersistenceProvider != providerPebble {
+		return []error{&ValueError{
+			Key:     "persistenceProvider",
+			Problem: fmt.Sprintf("%q is not supported; CodeQ persists on pebble", c.PersistenceProvider),
+		}}
 	}
+	_, errs := decodePebble(c.PersistenceConfig)
+	return errs
+}
 
-	if len(errs) > 0 {
-		return fmt.Errorf("config validation failed: %s", strings.Join(errs, "; "))
+func validateRaft(c *Config) []error {
+	if !c.Raft.Enabled {
+		return nil
 	}
-	return nil
+	var errs []error
+	if strings.TrimSpace(c.Raft.SelfID) == "" {
+		errs = append(errs, &ValueError{Key: "raft.selfId", Problem: "is required when raft is enabled"})
+	}
+	if strings.TrimSpace(c.Raft.BindAddr) == "" {
+		errs = append(errs, &ValueError{Key: "raft.bindAddr", Problem: "is required when raft is enabled"})
+	}
+	if c.Raft.SelfID != "" && len(c.Raft.Peers) > 0 {
+		if _, ok := c.Raft.Peers[c.Raft.SelfID]; !ok {
+			errs = append(errs, &ValueError{Key: "raft.selfId", Problem: fmt.Sprintf("%q not present in raft.peers", c.Raft.SelfID)})
+		}
+	}
+	if len(c.Raft.Peers) > 1 {
+		errs = append(errs, validateRaftPeerAddrs(c.Raft.Peers)...)
+	}
+	errs = append(errs, validateRaftPeerDialAddrs(c.Raft)...)
+	errs = append(errs, validateProtocol("raft.topicCatalogProtocol", c.Raft.TopicCatalogProtocol)...)
+	return append(errs, validateProtocol("raft.scheduleCatalogProtocol", c.Raft.ScheduleCatalogProtocol)...)
+}
+
+// validateProtocol checks a setting that gates a replicated catalog.
+func validateProtocol(key, protocol string) []error {
+	if protocol = strings.TrimSpace(protocol); protocol == "" || protocol == "v1" {
+		return nil
+	}
+	return []error{&ValueError{Key: key, Problem: fmt.Sprintf("%q is unsupported (expected v1 or empty)", protocol)}}
 }
 
 // validateRaftPeerAddrs requires every voter of a multi-voter group to have
@@ -738,23 +713,26 @@ func (c *Config) Validate() error {
 // whose advertised address matches the recorded one, so two voters sharing
 // an address (or announcing a wildcard such as "[::]:7000") can both win the
 // same term.
-func validateRaftPeerAddrs(peers map[string]string) []string {
+func validateRaftPeerAddrs(peers map[string]string) []error {
 	ids := make([]string, 0, len(peers))
 	for id := range peers {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	var errs []string
+	var errs []error
 	seen := make(map[string]string, len(peers))
 	for _, id := range ids {
 		addr := strings.TrimSpace(peers[id])
 		key, problem := raftPeerAddrKey(addr)
 		if problem != "" {
-			errs = append(errs, fmt.Sprintf("raft.peers[%s] %q %s", id, addr, problem))
+			errs = append(errs, &ValueError{Key: fmt.Sprintf("raft.peers[%s]", id), Problem: fmt.Sprintf("%q %s", addr, problem)})
 			continue
 		}
 		if other, dup := seen[key]; dup {
-			errs = append(errs, fmt.Sprintf("raft.peers[%s] and raft.peers[%s] share address %q; each voter needs its own", other, id, addr))
+			errs = append(errs, &ValueError{
+				Key:     fmt.Sprintf("raft.peers[%s]", other),
+				Problem: fmt.Sprintf("and raft.peers[%s] share address %q; each voter needs its own", id, addr),
+			})
 			continue
 		}
 		seen[key] = id
@@ -766,7 +744,7 @@ func validateRaftPeerAddrs(peers map[string]string) []string {
 // dialable address for every peer except this node and for nothing else. A
 // partial map would leave some links on the peers addresses, which is not
 // what a caller that reroutes its links expects.
-func validateRaftPeerDialAddrs(r RaftConfig) []string {
+func validateRaftPeerDialAddrs(r RaftConfig) []error {
 	if len(r.PeerDialAddrs) == 0 {
 		return nil
 	}
@@ -780,21 +758,22 @@ func validateRaftPeerDialAddrs(r RaftConfig) []string {
 		}
 	}
 	sort.Strings(ids)
-	var errs []string
+	const key = "raft.peerDialAddrs"
+	var errs []error
 	for _, id := range ids {
 		addr, set := r.PeerDialAddrs[id]
 		_, peer := r.Peers[id]
 		switch {
 		case id == r.SelfID && set:
-			errs = append(errs, fmt.Sprintf("raft.peerDialAddrs[%s] names this node; it lists the other peers only", id))
+			errs = append(errs, &ValueError{Key: key, Problem: fmt.Sprintf("names this node, %s; it lists the other peers only", id)})
 		case id == r.SelfID:
 		case !peer:
-			errs = append(errs, fmt.Sprintf("raft.peerDialAddrs[%s] is not a peer in raft.peers", id))
+			errs = append(errs, &ValueError{Key: key, Problem: fmt.Sprintf("names %s, which is not a peer in raft.peers", id)})
 		case !set:
-			errs = append(errs, fmt.Sprintf("raft.peerDialAddrs has no address for peer %s; when set it names every other peer", id))
+			errs = append(errs, &ValueError{Key: key, Problem: fmt.Sprintf("has no address for peer %s; when set it names every other peer", id)})
 		default:
 			if _, problem := raftPeerAddrKey(strings.TrimSpace(addr)); problem != "" {
-				errs = append(errs, fmt.Sprintf("raft.peerDialAddrs[%s] %q %s", id, addr, problem))
+				errs = append(errs, &ValueError{Key: fmt.Sprintf("%s[%s]", key, id), Problem: fmt.Sprintf("%q %s", addr, problem)})
 			}
 		}
 	}
@@ -814,7 +793,7 @@ func raftPeerAddrKey(addr string) (key, problem string) {
 	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
 		return "", "is a wildcard address; each voter needs its own reachable address"
 	}
-	if p, err := strconv.Atoi(port); err != nil || p < 1 || p > 65535 {
+	if p, err := strconv.Atoi(port); err != nil || p < 1 || p > maxPort {
 		return "", "has an invalid port"
 	}
 	return strings.ToLower(net.JoinHostPort(host, port)), ""

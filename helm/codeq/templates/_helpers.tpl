@@ -11,6 +11,11 @@
 {{- end -}}
 {{- end -}}
 
+{{/* Where the configuration file is mounted, and where the server looks for it. */}}
+{{- define "codeq.configPath" -}}
+/app/etc/scheduler-api.yaml
+{{- end -}}
+
 {{- define "codeq.labels" -}}
 app.kubernetes.io/name: {{ include "codeq.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}

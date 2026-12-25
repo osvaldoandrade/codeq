@@ -53,6 +53,7 @@ func TestWebhookCoverage_E2E(t *testing.T) {
 		ResultWebhookMaxAttempts:           1,
 		ResultWebhookBaseBackoffSeconds:    1,
 		ResultWebhookMaxBackoffSeconds:     2,
+		Webhooks:                           localReceivers(),
 		ProducerAuthProvider:               "static",
 		ProducerAuthConfig:                 json.RawMessage(`{"token":"dev-token","subject":"producer-dev","email":"dev@codeq.local","raw":{"role":"ADMIN","tenantId":"dev-tenant"}}`),
 		WorkerAuthProvider:                 "static",

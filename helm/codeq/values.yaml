@@ -50,12 +50,18 @@ extraEnvFrom: []
 extraVolumes: []
 extraVolumeMounts: []
 
+# The configuration file of the server, one key per setting. The pods restart
+# when it changes. A variable in extraEnv overrides the setting it stands for.
 config:
+  # The server listens on this port: keep service.targetPort equal to it.
   port: 8080
   identityServiceUrl: "http://api.codecompany.ai"
+  identityAudience: "codeq-producer"
   timezone: "America/Sao_Paulo"
   logLevel: "info"
   logFormat: "json"
+  # dev or prod. In prod the server refuses to start without the settings of a
+  # real installation, such as workerJwksUrl, workerIssuer and a webhook secret.
   env: "dev"
   defaultLeaseSeconds: 300
   requeueInspectLimit: 200
@@ -69,7 +75,7 @@ config:
   workerAudience: "codeq-worker"
   workerIssuer: ""
   allowedClockSkewSeconds: 60
-  allowProducerAsWorker: true
+  allowProducerAsWorker: false
   subscriptionMinIntervalSeconds: 5
   subscriptionCleanupIntervalSeconds: 60
   resultWebhookMaxAttempts: 5

@@ -9,12 +9,16 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
+// localReceivers lets a server call the receivers of a test, which listen on
+// the loopback interface. The default refuses them.
+func localReceivers() config.WebhooksConfig {
+	deny := false
+	return config.WebhooksConfig{DenyPrivateNetworks: &deny}
+}
+
 func TestNewWebhookPolicyFollowsTheSettings(t *testing.T) {
-	deny := true
-	policy, err := newWebhookPolicy(&config.Config{Webhooks: config.WebhooksConfig{
-		AllowedSchemes:      []string{"https"},
-		DenyPrivateNetworks: &deny,
-	}})
+	// Private networks are denied unless the settings say otherwise.
+	policy, err := newWebhookPolicy(&config.Config{Webhooks: config.WebhooksConfig{AllowedSchemes: []string{"https"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,14 +31,14 @@ func TestNewWebhookPolicyFollowsTheSettings(t *testing.T) {
 			t.Errorf("Check(%s) = %v, want allowed=%v", raw, err, allowed)
 		}
 	}
-	// No webhooks block: every http(s) destination, as before the policy.
-	open, err := newWebhookPolicy(&config.Config{})
+	// An explicit false allows every http(s) destination.
+	open, err := newWebhookPolicy(&config.Config{Webhooks: localReceivers()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, raw := range []string{"http://127.0.0.1:9000/hook", "https://hooks.example.com/a"} {
 		if err := open.Check(raw); err != nil {
-			t.Errorf("default policy refused %s: %v", raw, err)
+			t.Errorf("denyPrivateNetworks: false refused %s: %v", raw, err)
 		}
 	}
 }

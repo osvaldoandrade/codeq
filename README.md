@@ -151,7 +151,8 @@ codeq install --execute
 `codeq install` writes a Docker bundle (defaulting to the prebuilt
 `ghcr.io/osvaldoandrade/codeq-service` image), and `--execute` runs
 `docker compose up` for you. The server comes up on `http://localhost:8080`
-with Pebble at `./data`.
+with Pebble at `./data`. This is a development stack: the producer token and the
+worker token are both `dev-token`.
 
 Create a task over HTTP:
 
@@ -423,6 +424,40 @@ long-lived bidirectional stream amortizes auth and pipelines acks. See the
 and [Worker Stream](https://github.com/osvaldoandrade/codeq/wiki/IO-Worker-Stream)
 wiki pages.
 
+## Configuration
+
+The server reads the YAML file that `CODEQ_CONFIG_PATH` names, if it is set,
+then environment variables, which win over the file. Most settings have a
+default; what a server needs to be told is how its producers and workers are
+authenticated. [`deploy/config/codeq.example.yml`](deploy/config/codeq.example.yml)
+is a complete file, and [the guide next to it](deploy/config/README.md) has the
+rules.
+
+- Nothing in a configuration is ignored. A key the server does not know, a
+  value of the wrong type, a variable that is not the number or the boolean it
+  should be, and a `CODEQ_CONFIG_PATH` that names no readable file stop the
+  start. The errors are reported together, each with its key and line or its
+  variable.
+- `env` (`CODEQ_ENV`) is `dev`, the default, or `prod`, which refuses to start
+  without the settings of a real installation.
+- `logLevel` (`LOG_LEVEL`: `debug`, `info`, `warn` or `error`) and `logFormat`
+  (`LOG_FORMAT`: `json` or `text`) decide what the server logs and how.
+
+`--validate` checks a configuration without starting the server. Run it with
+the environment the server will have:
+
+```bash
+CODEQ_CONFIG_PATH=./codeq.yml codeq-server --validate
+
+# The same with the image, before you upgrade to it:
+docker run --rm -v "$PWD/codeq.yml:/codeq.yml:ro" -e CODEQ_CONFIG_PATH=/codeq.yml \
+  ghcr.io/osvaldoandrade/codeq-service:0.6.0 --validate
+```
+
+It prints the effective configuration, with its secrets masked, and exits with
+status 0; or it prints every error and exits with status 1. It opens no store
+and no port.
+
 ## Go SDK
 
 The Go SDK ships inside the main module — there is no separate package to
@@ -466,8 +501,8 @@ the HTTP API on `:8080`
 ([REST API reference](https://github.com/osvaldoandrade/codeq/wiki/IO-REST-API)).
 
 `pkg/server` runs the server itself: `cmd/server` is one call to
-`server.Run`. A program that needs its own authentication provider compiled
-in registers it with `auth.RegisterProvider` and calls `server.Run` from its
+`server.Main`. A program that needs its own authentication provider compiled
+in registers it with `auth.RegisterProvider` and calls `server.Main` from its
 own `main`; see [examples/custom-auth](examples/custom-auth).
 
 ## Comparison

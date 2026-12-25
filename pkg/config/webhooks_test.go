@@ -20,14 +20,14 @@ func TestWebhooksDefaults(t *testing.T) {
 		if len(cfg.Webhooks.AllowedHosts) != 0 {
 			t.Errorf("%s: allowedHosts = %v, want none (any host)", name, cfg.Webhooks.AllowedHosts)
 		}
-		// Not set: private networks are not denied in this release.
-		if cfg.Webhooks.DenyPrivateNetworks != nil || cfg.Webhooks.DenyPrivate() {
-			t.Errorf("%s: denyPrivateNetworks = %v, want it unset and resolved to false", name, cfg.Webhooks.DenyPrivateNetworks)
+		// Not set: private networks are denied, and --validate shows it.
+		if deny := cfg.Webhooks.DenyPrivateNetworks; deny == nil || !*deny || !cfg.Webhooks.DenyPrivate() {
+			t.Errorf("%s: denyPrivateNetworks = %v, want true", name, deny)
 		}
 	}
-	// A Config built in code has no policy to speak of either.
-	if (WebhooksConfig{}).DenyPrivate() {
-		t.Error("the zero WebhooksConfig denies private networks")
+	// So does a Config built in code that says nothing about it.
+	if !(WebhooksConfig{}).DenyPrivate() {
+		t.Error("the zero WebhooksConfig allows private networks")
 	}
 }
 
@@ -53,8 +53,7 @@ webhooks:
 		t.Error("denyPrivateNetworks: true was not read")
 	}
 
-	// An explicit false is remembered as set, so it survives the release
-	// that changes the default.
+	// An explicit false is kept.
 	cfg, err = LoadConfig(writeConfig(t, "webhooks:\n  denyPrivateNetworks: false\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -81,6 +80,17 @@ func TestWebhooksEnvOverrides(t *testing.T) {
 	}
 	if !cfg.Webhooks.DenyPrivate() {
 		t.Error("WEBHOOKS_DENY_PRIVATE_NETWORKS=true did not override the file")
+	}
+
+	// A list with nothing in it does not empty the one of the file: without
+	// allowed hosts any host is allowed.
+	t.Setenv("WEBHOOKS_ALLOWED_HOSTS", " , ")
+	if cfg, err = LoadConfig(path); err != nil || strings.Join(cfg.Webhooks.AllowedHosts, ",") != "from-file.example" {
+		t.Errorf("allowedHosts = %v, %v; want the list of the file", cfg, err)
+	}
+	t.Setenv("WEBHOOKS_DENY_PRIVATE_NETWORKS", "off")
+	if _, err := LoadConfig(path); len(errorsOf[*EnvError](err)) != 1 {
+		t.Errorf("WEBHOOKS_DENY_PRIVATE_NETWORKS=off: error = %v, want one", err)
 	}
 
 	for value, want := range map[string]bool{"false": false, "0": false, "no": false, "TRUE": true, "1": true, "yes": true} {

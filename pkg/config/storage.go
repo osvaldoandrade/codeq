@@ -1,11 +1,6 @@
 package config
 
-import (
-	"fmt"
-	"os"
-	"strconv"
-	"strings"
-)
+import "fmt"
 
 // Storage and memory safety defaults applied by the config loaders. A
 // Config built in code without the loader keeps the guard disabled (zero
@@ -62,26 +57,21 @@ type MemoryConfig struct {
 	PebbleL0StopWritesThreshold int `yaml:"pebbleL0StopWritesThreshold"`
 }
 
-// applyStorageEnvAndDefaults is called by applyEnvAndDefaults. A malformed
-// value becomes -1 so Validate rejects it instead of silently defaulting.
-func applyStorageEnvAndDefaults(c *Config) {
-	envFloat("STORAGE_ADMISSION_MAX_USED_FRACTION", &c.Storage.AdmissionMaxUsedFraction)
-	if v, ok := lookupNonEmpty("STORAGE_RESERVE_BYTES"); ok {
-		n, err := strconv.ParseInt(v, 10, 64)
-		if err != nil {
-			n = -1
-		}
-		c.Storage.ReserveBytes = &n
-	}
-	envInt("STORAGE_CHECK_INTERVAL_SECONDS", &c.Storage.CheckIntervalSeconds)
-	envInt64("MEMORY_LIMIT_BYTES", &c.Memory.LimitBytes)
-	envFloat("GO_MEMORY_LIMIT_FRACTION", &c.Memory.GoMemoryLimitFraction)
-	envInt64("PEBBLE_CACHE_BYTES", &c.Memory.PebbleCacheBytes)
-	envInt64("PEBBLE_MEMTABLE_BYTES", &c.Memory.PebbleMemTableBytes)
-	envInt("PEBBLE_L0_STOP_WRITES_THRESHOLD", &c.Memory.PebbleL0StopWritesThreshold)
-	envInt("RAFT_SNAPSHOT_RETAIN", &c.Raft.SnapshotRetain)
-	envInt("RAFT_TRAILING_LOGS", &c.Raft.TrailingLogs)
+// applyStorageEnv reads the data volume and memory overrides.
+func applyStorageEnv(env *environment, c *Config) {
+	env.number(&c.Storage.AdmissionMaxUsedFraction, "STORAGE_ADMISSION_MAX_USED_FRACTION")
+	env.optionalInteger64(&c.Storage.ReserveBytes, "STORAGE_RESERVE_BYTES")
+	env.integer(&c.Storage.CheckIntervalSeconds, "STORAGE_CHECK_INTERVAL_SECONDS")
+	env.integer64(&c.Memory.LimitBytes, "MEMORY_LIMIT_BYTES")
+	env.number(&c.Memory.GoMemoryLimitFraction, "GO_MEMORY_LIMIT_FRACTION")
+	env.integer64(&c.Memory.PebbleCacheBytes, "PEBBLE_CACHE_BYTES")
+	env.integer64(&c.Memory.PebbleMemTableBytes, "PEBBLE_MEMTABLE_BYTES")
+	env.integer(&c.Memory.PebbleL0StopWritesThreshold, "PEBBLE_L0_STOP_WRITES_THRESHOLD")
+}
 
+// applyStorageDefaults fills the storage, memory and Raft retention settings
+// the file and the environment left empty.
+func applyStorageDefaults(c *Config) {
 	if c.Storage.AdmissionMaxUsedFraction == 0 {
 		c.Storage.AdmissionMaxUsedFraction = DefaultStorageAdmissionMaxUsedFraction
 	}
@@ -99,65 +89,31 @@ func applyStorageEnvAndDefaults(c *Config) {
 	setDefaultInt(&c.Raft.TrailingLogs, DefaultRaftTrailingLogs)
 }
 
-// validateStorage reports out-of-range storage, memory and Raft retention
-// settings. Zero always means "default/derived" and is valid.
-func validateStorage(c *Config) []string {
-	var errs []string
-	add := func(bad bool, msg string) {
+// validateStorage reports out-of-range storage, memory, expiry budget and
+// Raft retention settings. Zero always means "default/derived" and is valid.
+func validateStorage(c *Config) []error {
+	var errs []error
+	add := func(bad bool, key, problem string) {
 		if bad {
-			errs = append(errs, msg)
+			errs = append(errs, &ValueError{Key: key, Problem: problem})
 		}
 	}
-	add(!fractionOK(c.Storage.AdmissionMaxUsedFraction), "storage.admissionMaxUsedFraction must be within (0, 1]")
-	add(c.Storage.ReserveBytes != nil && *c.Storage.ReserveBytes < 0, "storage.reserveBytes must be >= 0")
-	add(c.Storage.CheckIntervalSeconds < 0, "storage.checkIntervalSeconds must be >= 1")
-	add(c.Memory.LimitBytes < 0, "memory.limitBytes must be >= 0")
-	add(!fractionOK(c.Memory.GoMemoryLimitFraction), "memory.goMemoryLimitFraction must be within (0, 1]")
-	add(c.Memory.PebbleCacheBytes < 0, "memory.pebbleCacheBytes must be >= 0")
+	add(c.AbsoluteIdentityBudget < 0, "absoluteExpiryMaxIdentitiesPerShard", "must be positive")
+	add(!fractionOK(c.Storage.AdmissionMaxUsedFraction), "storage.admissionMaxUsedFraction", "must be within (0, 1]")
+	add(c.Storage.ReserveBytes != nil && *c.Storage.ReserveBytes < 0, "storage.reserveBytes", "must be >= 0")
+	add(c.Storage.CheckIntervalSeconds < 0, "storage.checkIntervalSeconds", "must be >= 1")
+	add(c.Memory.LimitBytes < 0, "memory.limitBytes", "must be >= 0")
+	add(!fractionOK(c.Memory.GoMemoryLimitFraction), "memory.goMemoryLimitFraction", "must be within (0, 1]")
+	add(c.Memory.PebbleCacheBytes < 0, "memory.pebbleCacheBytes", "must be >= 0")
 	add(c.Memory.PebbleMemTableBytes < 0 || c.Memory.PebbleMemTableBytes >= maxPebbleMemTableBytes,
-		fmt.Sprintf("memory.pebbleMemTableBytes must be within [0, %d)", maxPebbleMemTableBytes))
-	add(c.Memory.PebbleL0StopWritesThreshold < 0, "memory.pebbleL0StopWritesThreshold must be >= 1")
-	add(c.Raft.SnapshotRetain < 0, "raft.snapshotRetain must be >= 1 (or 0 for auto)")
-	add(c.Raft.TrailingLogs < 0, "raft.trailingLogs must be >= 1")
+		"memory.pebbleMemTableBytes", fmt.Sprintf("must be within [0, %d)", maxPebbleMemTableBytes))
+	add(c.Memory.PebbleL0StopWritesThreshold < 0, "memory.pebbleL0StopWritesThreshold", "must be >= 1")
+	add(c.Raft.SnapshotRetain < 0, "raft.snapshotRetain", "must be >= 1 (or 0 for auto)")
+	add(c.Raft.TrailingLogs < 0, "raft.trailingLogs", "must be >= 1")
 	return errs
 }
 
 func fractionOK(f float64) bool { return f >= 0 && f <= 1 }
-
-func lookupNonEmpty(key string) (string, bool) {
-	v := strings.TrimSpace(os.Getenv(key))
-	return v, v != ""
-}
-
-func envInt(key string, dst *int) {
-	if v, ok := lookupNonEmpty(key); ok {
-		n, err := strconv.Atoi(v)
-		if err != nil {
-			n = -1
-		}
-		*dst = n
-	}
-}
-
-func envInt64(key string, dst *int64) {
-	if v, ok := lookupNonEmpty(key); ok {
-		n, err := strconv.ParseInt(v, 10, 64)
-		if err != nil {
-			n = -1
-		}
-		*dst = n
-	}
-}
-
-func envFloat(key string, dst *float64) {
-	if v, ok := lookupNonEmpty(key); ok {
-		f, err := strconv.ParseFloat(v, 64)
-		if err != nil {
-			f = -1
-		}
-		*dst = f
-	}
-}
 
 func setDefaultInt(dst *int, def int) {
 	if *dst == 0 {

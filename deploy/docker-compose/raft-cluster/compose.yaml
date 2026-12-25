@@ -32,7 +32,7 @@ services:
       - "8080:8080"
     environment: &raft_env
       PORT: "8080"
-      ENV: dev
+      CODEQ_ENV: dev
       GIN_MODE: release
       LOG_LEVEL: ${CODEQ_LOG_LEVEL:-warn}
       LOG_FORMAT: json
@@ -43,6 +43,8 @@ services:
       BACKOFF_BASE_SECONDS: "5"
       BACKOFF_MAX_SECONDS: "900"
       WEBHOOK_HMAC_SECRET: dev-cluster-secret
+      # A development stack: receivers in this network are welcome.
+      WEBHOOKS_DENY_PRIVATE_NETWORKS: "false"
       LOCAL_ARTIFACTS_DIR: /var/lib/codeq/artifacts
       WORKER_AUDIENCE: codeq-worker
       PERSISTENCE_PROVIDER: pebble

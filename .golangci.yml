@@ -165,8 +165,8 @@ linters:
           - revive
       - path: internal/storage/adapter/pebble/task_(claim|delayed|enqueue|introspection|lease|recovery|repository)\.go
         linters: *moved-code-debt
-      # The config loader was one 400-line function; it is now one function
-      # per subsystem, each still a flat run of environment reads.
+      # applyDefaults is one flat run of defaults, and an exported field of
+      # Config keeps its name because programs set it.
       - path: pkg/config/config\.go
         linters: *moved-code-debt
       # Generated protobuf code is exempt.

@@ -2,7 +2,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"os"
 
@@ -18,8 +17,5 @@ var version, commit, builtAt string
 func main() {
 	buildinfo.Stamp(version, commit, builtAt)
 	fmt.Fprintln(os.Stderr, "[INFO] codeq-server", buildinfo.Get())
-	if err := server.Run(context.Background()); err != nil {
-		fmt.Fprintln(os.Stderr, "[ERROR]", err)
-		os.Exit(1)
-	}
+	server.Main()
 }

@@ -23,7 +23,7 @@ func raftDialConfig(dial map[string]string) *Config {
 }
 
 func TestLoadConfigOptional_RaftPeerDialAddrs(t *testing.T) {
-	t.Setenv("RAFT_PEER_DIAL_ADDRS", " codeq-1 = 127.0.0.1:17001 ,codeq-2=127.0.0.1:17002,broken,=nokey,noaddr=,")
+	t.Setenv("RAFT_PEER_DIAL_ADDRS", " codeq-1 = 127.0.0.1:17001 ,codeq-2=127.0.0.1:17002,")
 	cfg, err := LoadConfigOptional("")
 	if err != nil {
 		t.Fatalf("LoadConfigOptional: %v", err)
@@ -35,6 +35,16 @@ func TestLoadConfigOptional_RaftPeerDialAddrs(t *testing.T) {
 	for id, addr := range want {
 		if got := cfg.Raft.PeerDialAddrs[id]; got != addr {
 			t.Errorf("PeerDialAddrs[%s] = %q, want %q", id, got, addr)
+		}
+	}
+}
+
+func TestLoadConfigOptional_RaftPeerDialAddrsRefusesMalformed(t *testing.T) {
+	for _, value := range []string{"codeq-1=127.0.0.1:17001,broken", "codeq-1=127.0.0.1:17001,=nokey", "codeq-1=127.0.0.1:17001,noaddr="} {
+		t.Setenv("RAFT_PEER_DIAL_ADDRS", value)
+		_, err := LoadConfigOptional("")
+		if invalid := errorsOf[*EnvError](err); len(invalid) != 1 || invalid[0].Name != "RAFT_PEER_DIAL_ADDRS" {
+			t.Errorf("%q: error = %v, want one for RAFT_PEER_DIAL_ADDRS", value, err)
 		}
 	}
 }

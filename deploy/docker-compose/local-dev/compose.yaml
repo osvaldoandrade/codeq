@@ -13,14 +13,16 @@ services:
       - PORT=8080
       - PERSISTENCE_PROVIDER=pebble
       - PERSISTENCE_CONFIG={"path":"/var/lib/codeq/pebble"}
-      - ENV=dev
+      - CODEQ_ENV=dev
       - LOG_LEVEL=debug
       - LOG_FORMAT=text
       - LOCAL_ARTIFACTS_DIR=/app/.artifacts
+      # Webhook receivers on this machine or in this network are welcome.
+      - WEBHOOKS_DENY_PRIVATE_NETWORKS=${WEBHOOKS_DENY_PRIVATE_NETWORKS:-false}
       - PRODUCER_AUTH_PROVIDER=${PRODUCER_AUTH_PROVIDER:-static}
-      - PRODUCER_AUTH_CONFIG=${PRODUCER_AUTH_CONFIG:-{"token":"dev-token","subject":"producer-dev","email":"dev@codeq.local","raw":{"role":"ADMIN"}}}
+      - PRODUCER_AUTH_CONFIG=${PRODUCER_AUTH_CONFIG:-{"token":"dev-token","subject":"producer-dev","email":"dev@codeq.local","raw":{"role":"ADMIN","tenantId":"dev-tenant"}}}
       - WORKER_AUTH_PROVIDER=${WORKER_AUTH_PROVIDER:-static}
-      - WORKER_AUTH_CONFIG=${WORKER_AUTH_CONFIG:-{"token":"dev-token","subject":"worker-dev","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],"eventTypes":["*"]}}
+      - WORKER_AUTH_CONFIG=${WORKER_AUTH_CONFIG:-{"token":"dev-token","subject":"worker-dev","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],"eventTypes":["*"],"raw":{"tenantId":"dev-tenant"}}}
       - TRACING_ENABLED=${TRACING_ENABLED:-false}
       - TRACING_SERVICE_NAME=${TRACING_SERVICE_NAME:-codeq}
       - TRACING_OTLP_ENDPOINT=${TRACING_OTLP_ENDPOINT:-jaeger:4317}

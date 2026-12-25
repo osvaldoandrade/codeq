@@ -1,9 +1,5 @@
 package config
 
-import (
-	"strings"
-)
-
 // WebhooksConfig is the outbound policy for the URLs clients ask the server
 // to call: the webhook of a task or a schedule and the callback URL of a
 // subscription. The server applies it when such a URL is registered and
@@ -21,8 +17,7 @@ type WebhooksConfig struct {
 	// DenyPrivateNetworks refuses a destination that AllowedHosts does not
 	// name when it is, or resolves to, a loopback, private, link-local,
 	// unique-local, carrier-grade NAT or unspecified address. Unset is
-	// false in this release and true from v0.6.0; set it to keep either
-	// behavior across the upgrade. Env WEBHOOKS_DENY_PRIVATE_NETWORKS.
+	// true. Env WEBHOOKS_DENY_PRIVATE_NETWORKS.
 	DenyPrivateNetworks *bool `yaml:"denyPrivateNetworks"`
 }
 
@@ -36,37 +31,24 @@ const (
 // webhooks.allowedSchemes is not set.
 func DefaultWebhookSchemes() []string { return []string{webhookSchemeHTTP, webhookSchemeHTTPS} }
 
-// DenyPrivate resolves DenyPrivateNetworks: false while it is not set.
+// DenyPrivate resolves DenyPrivateNetworks: true while it is not set.
 func (w WebhooksConfig) DenyPrivate() bool {
-	return w.DenyPrivateNetworks != nil && *w.DenyPrivateNetworks
+	return w.DenyPrivateNetworks == nil || *w.DenyPrivateNetworks
 }
 
-// applyWebhooksEnvAndDefaults is called by applyEnvAndDefaults. The values
-// are validated when the server builds its policy from them, so a mistake
-// stops the start with the name of the setting.
-func applyWebhooksEnvAndDefaults(c *Config) {
-	if v, ok := lookupNonEmpty("WEBHOOKS_ALLOWED_SCHEMES"); ok {
-		c.Webhooks.AllowedSchemes = splitList(v)
-	}
-	if v, ok := lookupNonEmpty("WEBHOOKS_ALLOWED_HOSTS"); ok {
-		c.Webhooks.AllowedHosts = splitList(v)
-	}
-	if v, ok := lookupNonEmpty("WEBHOOKS_DENY_PRIVATE_NETWORKS"); ok {
-		deny := strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes")
-		c.Webhooks.DenyPrivateNetworks = &deny
-	}
+// applyWebhooksEnv reads the overrides of the outbound policy.
+func applyWebhooksEnv(env *environment, c *Config) {
+	env.list(&c.Webhooks.AllowedSchemes, "WEBHOOKS_ALLOWED_SCHEMES")
+	env.list(&c.Webhooks.AllowedHosts, "WEBHOOKS_ALLOWED_HOSTS")
+	env.optionalBoolean(&c.Webhooks.DenyPrivateNetworks, "WEBHOOKS_DENY_PRIVATE_NETWORKS")
+}
+
+// applyWebhooksDefaults fills in the outbound policy. Its values are validated
+// when the server builds the policy from them, before it opens anything.
+func applyWebhooksDefaults(c *Config) {
 	if len(c.Webhooks.AllowedSchemes) == 0 {
 		c.Webhooks.AllowedSchemes = DefaultWebhookSchemes()
 	}
-}
-
-// splitList splits a comma-separated environment value, dropping blanks.
-func splitList(v string) []string {
-	out := make([]string, 0, strings.Count(v, ",")+1)
-	for part := range strings.SplitSeq(v, ",") {
-		if part = strings.TrimSpace(part); part != "" {
-			out = append(out, part)
-		}
-	}
-	return out
+	deny := c.Webhooks.DenyPrivate()
+	c.Webhooks.DenyPrivateNetworks = &deny
 }

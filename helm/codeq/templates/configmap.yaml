@@ -12,6 +12,7 @@ data:
       path: {{ .Values.persistence.pebble.path | quote }}
 
     identityServiceUrl: {{ .Values.config.identityServiceUrl | quote }}
+    identityAudience: {{ .Values.config.identityAudience | quote }}
     identityServiceApiKey: {{- if .Values.secrets.enabled }} ""{{- else }} {{ .Values.secrets.identityServiceApiKey | quote }}{{- end }}
 
     logLevel: {{ .Values.config.logLevel | quote }}

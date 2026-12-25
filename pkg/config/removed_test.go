@@ -2,10 +2,8 @@ package config
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -29,21 +27,33 @@ func cleanEnvironment(t *testing.T) {
 	}
 }
 
-// removedKeys returns every RemovedKeyError joined in err.
-func removedKeys(err error) []*RemovedKeyError {
+// errorsOf returns every error of type E joined in err, in order.
+func errorsOf[E error](err error) []E {
 	var joined interface{ Unwrap() []error }
 	if errors.As(err, &joined) {
-		var all []*RemovedKeyError
+		var all []E
 		for _, inner := range joined.Unwrap() {
-			all = append(all, removedKeys(inner)...)
+			all = append(all, errorsOf[E](inner)...)
 		}
 		return all
 	}
-	var removed *RemovedKeyError
-	if errors.As(err, &removed) {
-		return []*RemovedKeyError{removed}
+	var found E
+	if errors.As(err, &found) {
+		return []E{found}
 	}
 	return nil
+}
+
+// removedKeys returns every RemovedKeyError joined in err.
+func removedKeys(err error) []*RemovedKeyError { return errorsOf[*RemovedKeyError](err) }
+
+// invalidKeys returns the settings Validate refuses in cfg.
+func invalidKeys(cfg *Config) []string {
+	var keys []string
+	for _, invalid := range errorsOf[*ValueError](cfg.Validate()) {
+		keys = append(keys, invalid.Key)
+	}
+	return keys
 }
 
 // loaders are the two ways a configuration file is loaded; both must refuse
@@ -277,9 +287,6 @@ func TestLoadRefusesARemovedKeyHoweverItIsWritten(t *testing.T) {
 	}
 }
 
-// Only the top level of the file holds settings. The same word below
-// another key, or inside a longer key, is not the removed setting, and the
-// loader stays lenient about keys it does not know.
 func TestLoadAcceptsACleanConfiguration(t *testing.T) {
 	cleanEnvironment(t)
 	documents := map[string]string{
@@ -299,16 +306,9 @@ rateLimit:
 storage:
   admissionMaxUsedFraction: 0.9
 `,
-		"nested word":  "raft:\n  cluster: ignored\n  sharding: ignored\nrateLimit:\n  redisAddr: ignored\n  redisPassword: ignored\n",
-		"longer key":   "clusterName: prod\nclusters: 3\nshardingMode: x\nredisAddress: y\n",
-		"other case":   "Cluster: {}\nSharding: {}\nredisaddr: x\nRedisPassword: y\n",
-		"quoted merge": "\"<<\": {cluster: {enabled: true}}\n",
-		// Only the plain "<<" merges. With a tag on another key, or a string
-		// tag on "<<", the decoder sees an unknown key and so does the loader.
-		"tagged merge":   "!!str <<: {cluster: {enabled: true}}\n",
-		"merge tag only": "!!merge other: {cluster: {enabled: true}}\n",
-		"empty file":     "",
-		"comment only":   "# nothing set\n",
+		"empty file":   "",
+		"comment only": "# nothing set\n",
+		"separators":   "---\nport: 8080\n---\n",
 	}
 	for name, document := range documents {
 		for loaderName, load := range loaders {
@@ -325,87 +325,58 @@ storage:
 	}
 }
 
-// A file the decoder refuses reports the decoder's error and no removed key,
-// whether it does not parse or parses and has a value of the wrong type.
-func TestLoadReportsTheDecodeErrorBeforeRemovedKeys(t *testing.T) {
+// Only the top level of the file holds the removed settings. The same word
+// below another key, or inside a longer key, never was one: it is refused as
+// any key the server does not know, without advice about the old setting.
+func TestAWordOfARemovedKeyElsewhereIsAnUnknownKey(t *testing.T) {
 	cleanEnvironment(t)
-	documents := map[string]string{
-		"does not parse": "cluster:\n  enabled: true\n bad indentation\n",
-		"wrong type":     "port: not-a-number\ncluster:\n  enabled: true\n",
+	documents := map[string]struct{ document, key string }{
+		"nested cluster":  {"raft:\n  cluster: x\n", "raft.cluster"},
+		"nested redis":    {"rateLimit:\n  redisAddr: x\n", "rateLimit.redisAddr"},
+		"longer key":      {"clusterName: prod\n", "clusterName"},
+		"another case":    {"Cluster: {}\n", "Cluster"},
+		"a quoted merge":  {"\"<<\": {cluster: {enabled: true}}\n", "<<"},
+		"a list of rings": {"clusters: [a, b]\n", "clusters"},
+		// Only the plain "<<" merges. With a tag on another key, or a string
+		// tag on "<<", the decoder sees an unknown key and so does the loader.
+		"tagged merge":   {"!!str <<: {cluster: {enabled: true}}\n", "<<"},
+		"merge tag only": {"!!merge other: {cluster: {enabled: true}}\n", "other"},
 	}
-	for name, document := range documents {
-		path := writeConfig(t, document)
+	for name, c := range documents {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadConfig(writeConfig(t, c.document))
+			if found := removedKeys(err); len(found) != 0 {
+				t.Errorf("reported as removed settings: %v", err)
+			}
+			var unknown *UnknownKeyError
+			if !errors.As(err, &unknown) || unknown.Key != c.key {
+				t.Errorf("error = %v, want an unknown key %q", err, c.key)
+			}
+		})
+	}
+}
+
+// A file that does not parse reports the parse error alone: what its keys are
+// is anybody's guess. One that parses reports every mistake, a value of the
+// wrong type and a removed key alike.
+func TestLoadReportsARemovedKeyWithEveryMistakeButBrokenSyntax(t *testing.T) {
+	cleanEnvironment(t)
+	for name, c := range map[string]struct {
+		document string
+		removed  int
+	}{
+		"does not parse": {"cluster:\n  enabled: true\n bad indentation\n", 0},
+		"wrong type":     {"port: not-a-number\ncluster:\n  enabled: true\n", 1},
+	} {
+		path := writeConfig(t, c.document)
 		for loaderName, load := range loaders {
 			_, err := load(path)
-			if err == nil {
-				t.Fatalf("%s: %s accepted the file", name, loaderName)
+			if found := errorsOf[*FileError](err); len(found) != 1 {
+				t.Errorf("%s: %s returned %v, want one error of the decoder", name, loaderName, err)
 			}
-			if found := removedKeys(err); len(found) != 0 {
-				t.Errorf("%s: %s reported %v before the decoder's error", name, loaderName, found)
+			if found := removedKeys(err); len(found) != c.removed {
+				t.Errorf("%s: %s reported %v, want %d removed keys", name, loaderName, found, c.removed)
 			}
 		}
-	}
-}
-
-// The example configurations shipped under deploy/ must not teach a setting
-// that stops the server from starting.
-func TestTheShippedExampleConfigurationsSetNoRemovedKey(t *testing.T) {
-	cleanEnvironment(t)
-	examples, err := filepath.Glob(filepath.Join("..", "..", "deploy", "config", "*.yml"))
-	if err != nil || len(examples) == 0 {
-		t.Fatalf("no example configuration found under deploy/config: %v", err)
-	}
-	for _, path := range examples {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read %s: %v", path, err)
-		}
-		if len(topLevelKeys(data)) == 0 {
-			t.Errorf("%s: no top-level key was read; the check below would pass on anything", path)
-		}
-		if err := refuseRemoved(data); err != nil {
-			t.Errorf("%s: %v", path, err)
-		}
-	}
-}
-
-func TestTopLevelKeys(t *testing.T) {
-	cases := map[string]struct {
-		document string
-		want     string
-	}{
-		"document order":     {"port: 1\ncluster: {}\nenv: dev\n", "port,cluster,env"},
-		"first document":     {"port: 1\n---\ncluster: {}\n", "port"},
-		"merge then own key": {"base: &base\n  env: dev\n<<: *base\nport: 1\n", "base,env,port"},
-		"key that is a list": {"? [a, b]\n: 1\nport: 1\n", "port"},
-		"not a mapping":      {"- cluster\n", ""},
-		"null":               {"~\n", ""},
-		"empty":              {"", ""},
-		"does not parse":     {"port: [1\n", ""},
-	}
-	for name, c := range cases {
-		if got := strings.Join(topLevelKeys([]byte(c.document)), ","); got != c.want {
-			t.Errorf("%s: keys = %q, want %q", name, got, c.want)
-		}
-	}
-}
-
-// The decoder follows a merge however deep it is nested, so the walk does
-// too; it ends only where an anchor contains itself.
-func TestTopLevelKeysFollowsNestedMergesAndEndsOnACycle(t *testing.T) {
-	var nested strings.Builder
-	nested.WriteString("l0: &l0\n  deepest: 1\n")
-	const levels = 40
-	for level := 1; level <= levels; level++ {
-		fmt.Fprintf(&nested, "l%d: &l%d\n  <<: *l%d\n", level, level, level-1)
-	}
-	fmt.Fprintf(&nested, "<<: *l%d\n", levels)
-	if keys := topLevelKeys([]byte(nested.String())); !slices.Contains(keys, "deepest") {
-		t.Errorf("a key %d merges deep was not read: %v", levels, keys)
-	}
-
-	cyclic := "loop: &loop\n  <<: *loop\n  cluster: {}\n<<: *loop\nport: 1\n"
-	if got := strings.Join(topLevelKeys([]byte(cyclic)), ","); got != "loop,cluster,port" {
-		t.Errorf("keys of a self-containing anchor = %q, want loop,cluster,port", got)
 	}
 }

@@ -13,12 +13,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 const (
 	deprecationHelperEnv = "CODEQ_TEST_DEPRECATION_HELPER"
 	deprecationDoneLog   = "DEPRECATION_HELPER_DONE"
+	// levelOfWarnings is the logLevel of a server that logs its warnings. The
+	// other servers of these tests log errors only.
+	levelOfWarnings = "warn"
 )
 
 // deprecationWarning is a log line about something deprecated.
@@ -78,6 +82,7 @@ func TestStartWarnsOnceAboutADeprecatedSetting(t *testing.T) {
 func startWithProducerAsWorker(t *testing.T, allow bool) {
 	t.Helper()
 	cfg := newTopicPebbleConfig(t, t.TempDir()+"/pebble")
+	cfg.LogLevel = levelOfWarnings
 	cfg.AllowProducerAsWorker = allow
 	app, err := NewApplication(cfg)
 	if err != nil {
@@ -93,7 +98,7 @@ func startWithProducerAsWorker(t *testing.T, allow bool) {
 func TestAServerWarnsAboutClaimsWithoutCommands(t *testing.T) {
 	const worker = "worker-without-commands"
 	if os.Getenv(deprecationHelperEnv) != "" {
-		s := newBindingSuite(t)
+		s := newBindingSuiteWith(t, func(cfg *config.Config) { cfg.LogLevel = levelOfWarnings })
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		claim := func(tenant string, grant ...string) {

@@ -37,10 +37,7 @@ var client = &http.Client{
 }
 
 // exampleConfig is a single node on a temporary data directory that
-// authenticates producers and workers with the example's provider. Outside
-// the dev environment the validation asks for the issuer and key-set
-// settings of the built-in JWKS provider even when another provider is
-// selected; nothing reads them here.
+// authenticates producers and workers with the example's provider.
 func exampleConfig(t *testing.T, port int) *config.Config {
 	t.Helper()
 	persistence, err := json.Marshal(map[string]string{"path": filepath.Join(t.TempDir(), "pebble")})
@@ -62,9 +59,6 @@ func exampleConfig(t *testing.T, port int) *config.Config {
 		BackoffMaxSeconds:                  3,
 		WebhookHmacSecret:                  "secret",
 		WorkerAudience:                     "codeq-worker",
-		WorkerIssuer:                       "https://issuer.example.com",
-		WorkerJwksURL:                      "https://issuer.example.com/.well-known/jwks.json",
-		IdentityJwksURL:                    "https://issuer.example.com/.well-known/jwks.json",
 		SubscriptionMinIntervalSeconds:     5,
 		SubscriptionCleanupIntervalSeconds: 60,
 		ResultWebhookMaxAttempts:           3,
@@ -95,12 +89,13 @@ func freePort(t *testing.T) int {
 // once /metrics answers, with the function that stops it.
 func startExample(t *testing.T) (baseURL string, stop func() error) {
 	t.Helper()
+	register()
 	for attempt := 1; ; attempt++ {
 		port := freePort(t)
 		cfg := exampleConfig(t, port)
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
-		go func() { done <- run(ctx, server.WithConfig(cfg)) }()
+		go func() { done <- server.Run(ctx, server.WithConfig(cfg)) }()
 
 		baseURL = fmt.Sprintf("http://127.0.0.1:%d", port)
 		err := waitForMetrics(baseURL, done)
@@ -224,6 +219,25 @@ func TestTheExampleServesAndAuthenticatesWithItsProvider(t *testing.T) {
 
 	if err := stop(); err != nil {
 		t.Fatalf("the example returned %v when stopped, want nil", err)
+	}
+}
+
+// The provider is compiled into the program, so the program can check a
+// configuration that selects it. The keys are secrets, although this provider
+// has them in the place of a name.
+func TestTheExampleChecksItsConfiguration(t *testing.T) {
+	register()
+	cfg := exampleConfig(t, 0)
+	var out strings.Builder
+	if err := server.Validate(&out, server.WithConfig(cfg)); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	if !strings.Contains(out.String(), "producerAuthProvider: "+providerName) || strings.Contains(out.String(), producerKey) {
+		t.Errorf("want the provider and none of its keys:\n%s", out.String())
+	}
+	cfg.WorkerAuthConfig = json.RawMessage(`{"keys":{}}`)
+	if err := server.Validate(io.Discard, server.WithConfig(cfg)); err == nil || !strings.Contains(err.Error(), "no keys configured") {
+		t.Errorf("Validate = %v, want the error of the provider", err)
 	}
 }
 

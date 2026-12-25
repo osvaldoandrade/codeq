@@ -1,11 +1,8 @@
 package config
 
 import (
-	"errors"
 	"fmt"
 	"os"
-
-	"gopkg.in/yaml.v3"
 )
 
 // upgradingDoc is where each removal is explained to operators.
@@ -109,23 +106,10 @@ var removedEnvSetting = removedSetting{
 		"replicate with Raft (the RAFT_* variables) or run a single node, and unset this variable",
 }
 
-// mergeTag is the tag of the YAML merge key, "<<".
-const mergeTag = "!!merge"
-
-// refuseRemoved fails when the configuration file or the environment still
-// sets a removed setting. data is the file as read, nil when there is none.
-// The YAML decoder cannot report these keys itself: it ignores every key
-// that has no field in Config.
-func refuseRemoved(data []byte) error {
+// removedVariables returns an error for every removed variable the environment
+// still sets. The keys of the file are looked at by checkKeys.
+func removedVariables() []error {
 	var errs []error
-	reported := make(map[string]bool)
-	for _, key := range topLevelKeys(data) {
-		// A key written in place and merged in is still one setting.
-		if setting, removed := removedYAMLKeys[key]; removed && !reported[key] {
-			reported[key] = true
-			errs = append(errs, setting.errorFor(key, false))
-		}
-	}
 	for _, name := range removedEnvVars {
 		// An empty variable sets nothing, as for every variable the
 		// loader reads.
@@ -133,73 +117,9 @@ func refuseRemoved(data []byte) error {
 			errs = append(errs, removedEnvSetting.errorFor(name, true))
 		}
 	}
-	return errors.Join(errs...)
+	return errs
 }
 
 func (s removedSetting) errorFor(key string, env bool) *RemovedKeyError {
 	return &RemovedKeyError{Key: key, Env: env, RemovedIn: s.removedIn, Replacement: s.replacement, Hint: s.hint}
-}
-
-// topLevelKeys returns the keys of the document's root mapping in document
-// order, including the keys a YAML merge ("<<") brings to the top level,
-// because the decoder applies those to Config too. A document that does not
-// parse yields no keys; the caller has already reported that error.
-func topLevelKeys(data []byte) []string {
-	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil || len(doc.Content) == 0 {
-		return nil
-	}
-	walk := keyWalk{seen: make(map[*yaml.Node]bool)}
-	walk.mapping(doc.Content[0])
-	return walk.keys
-}
-
-// keyWalk collects the keys of a mapping and of the mappings merged into it.
-type keyWalk struct {
-	keys []string
-	// seen ends the walk at an anchor that contains itself.
-	seen map[*yaml.Node]bool
-}
-
-func (w *keyWalk) mapping(node *yaml.Node) {
-	if node.Kind == yaml.AliasNode && node.Alias != nil {
-		node = node.Alias
-	}
-	if node.Kind != yaml.MappingNode || w.seen[node] {
-		return
-	}
-	w.seen[node] = true
-	for i := 0; i+1 < len(node.Content); i += 2 {
-		key, value := node.Content[i], node.Content[i+1]
-		if isMergeKey(key) {
-			w.merged(value)
-			continue
-		}
-		// The key is read the way the decoder reads it, so an alias is
-		// followed and a tagged scalar is converted. A key that is no
-		// string for the decoder names no setting.
-		var name string
-		if key.Decode(&name) == nil {
-			w.keys = append(w.keys, name)
-		}
-	}
-}
-
-// isMergeKey reports whether key is the YAML merge key. It is the decoder's
-// own test: the scalar "<<" that no tag turns into something else.
-func isMergeKey(key *yaml.Node) bool {
-	return key.Kind == yaml.ScalarNode && key.Value == "<<" &&
-		(key.Tag == "" || key.Tag == "!" || key.ShortTag() == mergeTag)
-}
-
-// merged reads the value of a merge key: one mapping, or a sequence of
-// mappings, each usually given as an alias.
-func (w *keyWalk) merged(value *yaml.Node) {
-	if value.Kind == yaml.SequenceNode {
-		for _, item := range value.Content {
-			w.mapping(item)
-		}
-		return
-	}
-	w.mapping(value)
 }

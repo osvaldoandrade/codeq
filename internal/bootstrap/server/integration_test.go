@@ -65,7 +65,7 @@ func TestHTTPIntegrationFlow(t *testing.T) {
 		Timezone:                           "UTC",
 		LogLevel:                           "error",
 		LogFormat:                          "json",
-		Env:                                "test",
+		Env:                                "prod",
 		DefaultLeaseSeconds:                60,
 		RequeueInspectLimit:                50,
 		LocalArtifactsDir:                  "/tmp/codeq-artifacts-test",
@@ -83,6 +83,7 @@ func TestHTTPIntegrationFlow(t *testing.T) {
 		ResultWebhookMaxAttempts:           3,
 		ResultWebhookBaseBackoffSeconds:    1,
 		ResultWebhookMaxBackoffSeconds:     2,
+		Webhooks:                           localReceivers(),
 	}
 
 	// Setup auth providers config (normally done by LoadConfig)
@@ -447,7 +448,7 @@ func TestHTTPIntegrationFlow_Sharded(t *testing.T) {
 		Timezone:                           "UTC",
 		LogLevel:                           "error",
 		LogFormat:                          "json",
-		Env:                                "test",
+		Env:                                "prod",
 		DefaultLeaseSeconds:                60,
 		RequeueInspectLimit:                50,
 		LocalArtifactsDir:                  "/tmp/codeq-artifacts-test-shard",

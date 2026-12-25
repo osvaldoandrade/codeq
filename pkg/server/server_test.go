@@ -1,11 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -504,6 +507,30 @@ func TestRunIgnoresNilOptions(t *testing.T) {
 	}
 }
 
+// Pebble ends the process after it has written why to the log package. That
+// must not depend on logLevel.
+func TestTheLogPackageKeepsItsOutput(t *testing.T) {
+	previous, out, flags := slog.Default(), log.Writer(), log.Flags()
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		log.SetOutput(out)
+		log.SetFlags(flags)
+	})
+	var lines, structured bytes.Buffer
+	log.SetOutput(&lines)
+	log.SetFlags(log.Lshortfile)
+
+	setDefaultLogger((&config.Config{LogLevel: "error"}).Logger(&structured))
+	log.Print("disk full")
+	slog.Error("refused")
+	if got := lines.String(); !strings.HasPrefix(got, "server_test.go:") || !strings.HasSuffix(got, "disk full\n") {
+		t.Errorf("the log package wrote %q, want its own line to its own output", got)
+	}
+	if got := structured.String(); !strings.Contains(got, `"msg":"refused"`) || strings.Contains(got, "disk full") {
+		t.Errorf("log/slog wrote %q, want only its line", got)
+	}
+}
+
 // serverEnvironment sets the variables of a single node with static
 // providers on dataDir and clears those of the developer's shell that would
 // change what the test loads.
@@ -515,6 +542,9 @@ func serverEnvironment(t *testing.T, dataDir string) {
 	}
 	for name, value := range map[string]string{
 		"CODEQ_CONFIG_PATH":        "",
+		"CODEQ_ENV":                "",
+		"LOG_LEVEL":                "",
+		"LOG_FORMAT":               "",
 		"PORT":                     "",
 		"PERSISTENCE_PROVIDER":     "",
 		"PERSISTENCE_CONFIG":       string(persistence),
@@ -650,7 +680,8 @@ func TestRunRefusesARemovedSetting(t *testing.T) {
 
 func TestRunRejectsAnInvalidConfiguration(t *testing.T) {
 	cfg := testConfig(t)
-	cfg.Env = "prod" // production needs the worker issuer and key set, which are not set
+	cfg.Env = "prod"
+	cfg.WebhookHmacSecret = "" // which production needs
 	cfg.WorkerAudience = ""
 	err := returned(t, WithConfig(cfg))
 	var removed *config.RemovedKeyError

@@ -1,6 +1,8 @@
 package config
 
 import (
+	"errors"
+	"strings"
 	"testing"
 )
 
@@ -94,20 +96,37 @@ func TestLoadConfigOptional_RaftPeerHTTPAddrs(t *testing.T) {
 	}
 }
 
-func TestLoadConfigOptional_RaftPeersIgnoresMalformed(t *testing.T) {
-	t.Setenv("RAFT_PEERS", "node-1=ok:7000,malformed-no-equals,=missing-id,trailing-empty=,node-2=ok:7001,")
+// A peer that is dropped leaves a smaller group than the operator wrote, with
+// another quorum, so an entry that cannot be read fails the load.
+func TestLoadConfigOptional_RaftPeersRefusesMalformed(t *testing.T) {
+	for name, value := range map[string]string{
+		"no equals sign": "node-1=ok:7000,malformed-no-equals",
+		"no id":          "node-1=ok:7000,=missing-id",
+		"no address":     "node-1=ok:7000,trailing-empty=",
+	} {
+		t.Setenv("RAFT_PEERS", value)
+		_, err := LoadConfigOptional("")
+		var invalid *EnvError
+		if !errors.As(err, &invalid) || invalid.Name != "RAFT_PEERS" || !strings.Contains(invalid.Problem, "entry 2") {
+			t.Errorf("%s: error = %v, want an EnvError for the second entry of RAFT_PEERS", name, err)
+		}
+	}
+}
+
+func TestLoadConfigOptional_RaftPeersSkipsBlankEntries(t *testing.T) {
+	t.Setenv("RAFT_PEERS", " node-1 = ok:7000 ,, node-2=ok:7001,")
 	cfg, err := LoadConfigOptional("")
 	if err != nil {
 		t.Fatalf("LoadConfigOptional: %v", err)
 	}
-	if got := cfg.Raft.Peers["node-1"]; got != "ok:7000" {
-		t.Errorf("node-1: want ok:7000, got %q", got)
+	if len(cfg.Raft.Peers) != 2 || cfg.Raft.Peers["node-1"] != "ok:7000" || cfg.Raft.Peers["node-2"] != "ok:7001" {
+		t.Errorf("Peers = %v, want the two entries", cfg.Raft.Peers)
 	}
-	if got := cfg.Raft.Peers["node-2"]; got != "ok:7001" {
-		t.Errorf("node-2: want ok:7001, got %q", got)
-	}
-	// Malformed entries are silently dropped.
-	if len(cfg.Raft.Peers) != 2 {
-		t.Errorf("len(Peers): want 2 (malformed dropped), got %d: %+v", len(cfg.Raft.Peers), cfg.Raft.Peers)
+
+	// Blanks only are no list: they do not empty the one of the file.
+	t.Setenv("RAFT_PEERS", " , ")
+	cfg, err = LoadConfig(writeConfig(t, "raft:\n  peers: {node-7: \"ok:7007\"}\n"))
+	if err != nil || cfg.Raft.Peers["node-7"] != "ok:7007" {
+		t.Errorf("Peers = %v, %v; want the peers of the file", cfg, err)
 	}
 }

@@ -1,16 +1,17 @@
 // Package server runs a codeQ server.
 //
 // It is the one public entry point that composes the server. cmd/server is a
-// call to Run, and a program that needs something compiled in, most often an
-// authentication provider, is its own main that calls Run too:
+// call to Main, and a program that needs something compiled in, most often an
+// authentication provider, is its own main that calls Main too:
 //
 //	func main() {
 //		auth.RegisterProvider("apikey", newAPIKeyValidator)
-//		if err := server.Run(context.Background()); err != nil {
-//			fmt.Fprintln(os.Stderr, "[ERROR]", err)
-//			os.Exit(1)
-//		}
+//		server.Main()
 //	}
+//
+// Main reads the command line, which has one flag: --validate checks the
+// configuration instead of serving it. Run and Validate are the two things
+// Main does, for a program that has a command line or a context of its own.
 //
 // A provider registered with auth.RegisterProvider is selected by the
 // configuration (producerAuthProvider, workerAuthProvider) like the built-in
@@ -27,6 +28,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	_ "net/http/pprof" // #nosec G108 -- opt-in pprof uses a separate loopback listener by default.
@@ -35,6 +38,7 @@ import (
 	"runtime"
 	"syscall"
 	"time"
+	_ "time/tzdata" // The time zones the server knows do not depend on the machine: an unknown one stops the start.
 
 	bootstrap "github.com/osvaldoandrade/codeq/internal/bootstrap/server"
 	"github.com/osvaldoandrade/codeq/internal/memlimit"
@@ -128,15 +132,18 @@ func WithWorkerValidator(v auth.Validator) Option {
 //
 // Unless WithConfig is given, the configuration is the file named by
 // CODEQ_CONFIG_PATH, if any, overlaid by the environment and the defaults
-// (config.LoadConfigOptional). Run sets the Go soft memory limit of the
-// process from the container limit, listens on the configured port and, when
-// CODEQ_PPROF=1, serves net/http/pprof on CODEQ_PPROF_ADDR (127.0.0.1:6060
-// by default) with mutex and block profiling on.
+// (config.Check). Run treats the process as its own: it logs to the standard
+// output at the configured logLevel and in the configured logFormat, makes
+// that logger the default of log/slog, sets the Go soft memory limit from the
+// container limit, listens on the configured port and, when CODEQ_PPROF=1,
+// serves net/http/pprof on CODEQ_PPROF_ADDR (127.0.0.1:6060 by default) with
+// mutex and block profiling on.
 //
-// Run returns an error when the configuration cannot be loaded, is invalid
-// or still sets a removed setting (a config.RemovedKeyError), when the
-// server cannot be built, and when the HTTP listener cannot be opened or
-// fails. Everything Run opened is closed before it returns.
+// Run returns an error when the configuration cannot be loaded or is invalid
+// (it joins everything that is wrong with it, a config.RemovedKeyError for a
+// setting that no longer exists included), when the server cannot be built,
+// and when the HTTP listener cannot be opened or fails. Everything Run opened
+// is closed before it returns.
 func Run(ctx context.Context, opts ...Option) error {
 	if ctx.Err() != nil {
 		return nil
@@ -144,7 +151,12 @@ func Run(ctx context.Context, opts ...Option) error {
 	o := newOptions(opts)
 	cfg, err := o.config()
 	if err != nil {
-		return err
+		return fmt.Errorf("invalid configuration:\n%w", err)
+	}
+	logger := cfg.Logger(os.Stdout)
+	setDefaultLogger(logger)
+	if o.cfg == nil {
+		logConfiguration(logger, cfg)
 	}
 	setMemoryLimit(cfg)
 
@@ -209,20 +221,41 @@ func serve(ctx context.Context, srv *http.Server, lis net.Listener, drain time.D
 	return nil
 }
 
-// config returns the configuration to serve, validated.
+// config returns the configuration to serve. Like config.Check, it returns
+// what it could read together with the error that says what is wrong with it.
 func (o *options) config() (*config.Config, error) {
-	cfg := o.cfg
-	if cfg == nil {
-		loaded, err := config.LoadConfigOptional(os.Getenv("CODEQ_CONFIG_PATH"))
-		if err != nil {
-			return nil, fmt.Errorf("load config: %w", err)
-		}
-		cfg = loaded
+	if o.cfg != nil {
+		return o.cfg, o.cfg.Validate()
 	}
-	if err := cfg.Validate(); err != nil {
-		return nil, fmt.Errorf("invalid config: %w", err)
+	return config.Check(os.Getenv("CODEQ_CONFIG_PATH"))
+}
+
+// setDefaultLogger makes logger the default of log/slog, where the middleware,
+// the stores and the JWKS validator log.
+//
+// The log package keeps the output it has. slog.SetDefault would pass its
+// lines on to logger as information, and libraries write there what went
+// wrong: Pebble reports a fatal error that way and ends the process, which at
+// logLevel: warn would then end without a word.
+func setDefaultLogger(logger *slog.Logger) {
+	out, flags := log.Writer(), log.Flags()
+	slog.SetDefault(logger)
+	log.SetOutput(out)
+	log.SetFlags(flags)
+}
+
+// logConfiguration logs what was loaded: the settings that decide how the
+// server behaves and the ones it runs without.
+func logConfiguration(logger *slog.Logger, cfg *config.Config) {
+	if cfg.IdentityServiceURL == config.DefaultIdentityServiceURL {
+		logger.Warn("identityServiceUrl is the built-in default", "identityServiceUrl", cfg.IdentityServiceURL)
 	}
-	return cfg, nil
+	if cfg.IdentityServiceApiKey == "" {
+		logger.Warn("identityServiceApiKey is not set; acceptable in dev only")
+	}
+	logger.Info("configuration loaded",
+		"env", cfg.Env, "port", cfg.Port, "persistence", cfg.PersistenceProvider, "identity", cfg.IdentityServiceURL,
+		"timezone", cfg.Timezone, "leaseSeconds", cfg.DefaultLeaseSeconds, "inspectLimit", cfg.RequeueInspectLimit)
 }
 
 func (o *options) applicationOptions() []bootstrap.ApplicationOption {
