@@ -152,8 +152,8 @@ one at a time and in the order of their creation, whatever limits they have:
   start before it is due. Once it is due, it is the next one.
 - Different keys have no order among each other, and tasks without a key have
   none.
-- `priorityTiers` has a single priority, and `maxInFlightPerKey` is not more than
-  1. A `PUT` with anything else answers `422 validation_failed`.
+- `priorityTiers` has a single priority, and `maxInFlightPerKey` is at most one. A
+  `PUT` with anything else answers `422 validation_failed`.
 
 The order is that of the creates a producer has waited for: two creates that are on
 their way at the same time have none. Wait for the answer to one before you send
