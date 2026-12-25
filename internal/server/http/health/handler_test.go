@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/buildinfo"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/readiness"
 )
 
@@ -24,7 +25,10 @@ func (p *fixedProber) Probe(context.Context) readiness.Report {
 	return p.report
 }
 
-var testBuild = buildinfo.Info{Version: "1.2.3", Commit: "0123abc", BuiltAt: "2026-12-25T10:00:00Z", GoVersion: "go1.26.12"}
+var testVersion = Version{
+	Info:   buildinfo.Info{Version: "1.2.3", Commit: "0123abc", BuiltAt: "2026-12-25T10:00:00Z", GoVersion: "go1.26.12"},
+	Report: clusterversion.Report{Min: 1, Max: 4, Current: 3, ClusterID: "c-1", NodeID: "node-2"},
+}
 
 // get serves one request the way the server routes it: no authentication
 // middleware in front of any of the four endpoints.
@@ -32,7 +36,7 @@ func get(t *testing.T, prober Prober, target string) *httptest.ResponseRecorder 
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
-	handler := NewHandler(prober, func() buildinfo.Info { return testBuild })
+	handler := NewHandler(prober, func() Version { return testVersion })
 	engine.GET("/livez", handler.Live)
 	engine.GET("/readyz", handler.Ready)
 	engine.GET("/healthz", handler.Ready)
@@ -106,7 +110,7 @@ func TestLiveAnswersOKWithoutProbingTheNode(t *testing.T) {
 	}
 }
 
-func TestVersionAnswersTheBuildAndNothingElse(t *testing.T) {
+func TestVersionAnswersTheBuildAndTheClusterVersionsAndNothingElse(t *testing.T) {
 	prober := &fixedProber{report: readiness.Report{Status: readiness.StatusUnavailable}}
 
 	response := get(t, prober, "/version")
@@ -114,17 +118,20 @@ func TestVersionAnswersTheBuildAndNothingElse(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /version = %d %s", response.Code, response.Body.String())
 	}
-	var body map[string]string
+	var body map[string]any
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatalf("body %s: %v", response.Body.String(), err)
 	}
-	want := map[string]string{"version": "1.2.3", "commit": "0123abc", "builtAt": "2026-12-25T10:00:00Z", "goVersion": "go1.26.12"}
+	want := map[string]any{
+		"version": "1.2.3", "commit": "0123abc", "builtAt": "2026-12-25T10:00:00Z", "goVersion": "go1.26.12",
+		"minClusterVersion": 1.0, "maxClusterVersion": 4.0, "clusterVersion": 3.0, "clusterId": "c-1", "nodeId": "node-2",
+	}
 	if len(body) != len(want) {
 		t.Fatalf("body = %v, want exactly the keys of %v", body, want)
 	}
 	for key, value := range want {
 		if body[key] != value {
-			t.Errorf("body[%q] = %q, want %q", key, body[key], value)
+			t.Errorf("body[%q] = %v, want %v", key, body[key], value)
 		}
 	}
 	if prober.probes != 0 {

@@ -10,6 +10,7 @@ import (
 
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/readiness"
@@ -54,6 +55,13 @@ type Application struct {
 	// Readiness decides GET /readyz and GET /healthz: the storage check, the
 	// Raft check in Raft mode, and a draining flag that nothing sets yet.
 	Readiness *readiness.State
+	// ClusterReport is what GET /version says about this node as a member of
+	// its cluster.
+	ClusterReport func() clusterversion.Report
+	// Fatal receives an error when the node can no longer run and the
+	// process has to stop: it met the state of another cluster, or its build
+	// cannot apply what the cluster has moved on to.
+	Fatal <-chan error
 }
 
 // ApplicationOption configures the Application

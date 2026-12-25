@@ -302,6 +302,7 @@ func TestCheckReportsTheLoadAndTheValuesTogether(t *testing.T) {
 
 func TestValidate_RaftSettings(t *testing.T) {
 	valid := RaftConfig{Enabled: true, SelfID: "a", BindAddr: "10.0.0.1:7000", Peers: map[string]string{"a": "10.0.0.1:7000"}}
+	zero, below := 0, -1
 	for name, c := range map[string]struct {
 		change func(*RaftConfig)
 		want   []string
@@ -311,6 +312,10 @@ func TestValidate_RaftSettings(t *testing.T) {
 		"nothing but on":      {func(r *RaftConfig) { *r = RaftConfig{Enabled: true} }, []string{"raft.selfId", "raft.bindAddr"}},
 		"not among the peers": {func(r *RaftConfig) { r.SelfID = "b" }, []string{"raft.selfId"}},
 		"unknown protocols":   {func(r *RaftConfig) { r.TopicCatalogProtocol, r.ScheduleCatalogProtocol = "v2", "v3" }, []string{"raft.topicCatalogProtocol", "raft.scheduleCatalogProtocol"}},
+		"pinned at zero":      {func(r *RaftConfig) { r.MaxClusterVersion = &zero }, nil},
+		"pinned below zero":   {func(r *RaftConfig) { r.MaxClusterVersion = &below }, []string{"raft.maxClusterVersion"}},
+		// The pin holds back a node without Raft too.
+		"off, pinned below zero": {func(r *RaftConfig) { *r = RaftConfig{MaxClusterVersion: &below} }, []string{"raft.maxClusterVersion"}},
 	} {
 		cfg := &Config{Env: "dev", WorkerAudience: "w", Raft: valid}
 		c.change(&cfg.Raft)

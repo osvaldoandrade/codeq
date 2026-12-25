@@ -8,18 +8,19 @@ import (
 	"net/http"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/memlimit"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
+	"github.com/osvaldoandrade/codeq/internal/peerversion"
 	"github.com/osvaldoandrade/codeq/internal/providers"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
@@ -28,6 +29,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
+	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/internal/storage/diskguard"
 	"github.com/osvaldoandrade/codeq/internal/webhookpolicy"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -66,6 +68,16 @@ type pebbleRuntime struct {
 	topicStore    *pebblestore.TopicStore
 	guard         *diskguard.Guard
 	monitorDone   chan struct{}
+	// dataDir is the data directory, checked against numShards.
+	dataDir *datadir.Directory
+	// gate answers which features the cluster may use. Whatever writes a
+	// record the previous release does not know asks it (clusterversion).
+	gate *clusterversion.Gate
+	// member is this node as a member of its cluster, and peers asks the
+	// other members which versions they support.
+	member     *clusterMember
+	peers      *peerversion.Client
+	raiserDone chan struct{}
 	// stopTracing flushes and stops the span exporter; nil until startTracing.
 	stopTracing func(context.Context) error
 	// pressure is used only by the storage monitor goroutine.
@@ -100,17 +112,24 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 		return nil, err
 	}
 	rt.pc = pc
+	if err = rt.openDataDirectory(); err != nil {
+		return nil, err
+	}
 	// The guard runs before Pebble opens so a critically full volume
 	// releases its reserve and the store can open and compact.
 	if err = rt.openStorageGuard(); err != nil {
 		return nil, err
 	}
 	rt.reclaimSnapshotSpace()
-	rt.dbs, err = openPebbleShards(pc, rt.pebbleSizing())
+	rt.dbs, err = openPebbleShards(pc, rt.pebbleSizing(), rt.dataDir)
 	if err != nil {
 		return nil, err
 	}
 	rt.bgCtx, rt.bgCancel = context.WithCancel(context.Background())
+	if err = rt.joinCluster(); err != nil {
+		rt.closeAfterFailure()
+		return nil, err
+	}
 	if err = rt.openRaft(); err != nil {
 		rt.closeAfterFailure()
 		return nil, err
@@ -213,13 +232,15 @@ func (rt *pebbleRuntime) reportSizingFloors(plan memlimit.Plan) {
 	metrics.MemoryPebbleSizingFloored.Set(1)
 	rt.logger.Warn("memory limit is below the safe floor for the configured Pebble shards; "+
 		"per-shard cache/memtable sizes were raised to their floors. Raise the container memory "+
-		"request/limit to at least minSafeLimitBytes or reduce numShards",
+		"request/limit to at least minSafeLimitBytes; numShards can only be reduced with a new data directory",
 		"limitBytes", plan.LimitBytes, "shards", plan.Shards, "minSafeLimitBytes", plan.MinSafeLimitBytes,
 		"cacheBytesPerShard", plan.CacheBytesPerShard, "memTableBytesPerShard", plan.MemTableBytesPerShard,
 		"pebbleWorstCaseBytes", plan.PebbleBytes())
 }
 
-func openPebbleShards(pc pebbleConfig, sizing pebblestore.Options) ([]*pebblestore.DB, error) {
+// openPebbleShards opens the stores in order and checks the marker of each
+// before it opens the next, so a directory that is refused gains no store.
+func openPebbleShards(pc pebbleConfig, sizing pebblestore.Options, dir *datadir.Directory) ([]*pebblestore.DB, error) {
 	dbs := make([]*pebblestore.DB, 0, pc.NumShards)
 	for i := range pc.NumShards {
 		db, err := openOnePebbleShard(pc, sizing, i)
@@ -228,6 +249,10 @@ func openPebbleShards(pc pebbleConfig, sizing pebblestore.Options) ([]*pebblesto
 			return nil, err
 		}
 		dbs = append(dbs, db)
+		if _, err := dir.Claim(i, db.Raw(), db.OpenMarks()); err != nil {
+			closePebbleDBs(dbs)
+			return nil, err
+		}
 	}
 	return dbs, nil
 }
@@ -235,10 +260,7 @@ func openPebbleShards(pc pebbleConfig, sizing pebblestore.Options) ([]*pebblesto
 // shardDataPath is the Pebble directory of one shard; Raft keeps its log
 // in that store and its snapshots under it.
 func shardDataPath(pc pebbleConfig, idx int) string {
-	if pc.NumShards > 1 {
-		return fmt.Sprintf("%s/shard%d", pc.Path, idx)
-	}
-	return pc.Path
+	return datadir.ShardPath(pc.Path, pc.NumShards, idx)
 }
 
 func openOnePebbleShard(pc pebbleConfig, sizing pebblestore.Options, idx int) (*pebblestore.DB, error) {
@@ -268,6 +290,10 @@ func (rt *pebbleRuntime) openRaft() error {
 	if !rt.cfg.Raft.Enabled {
 		return nil
 	}
+	rt.peers = newPeers(rt.cfg)
+	if err := rt.checkPeers(); err != nil {
+		return err
+	}
 	mux, err := openMuxAcceptor(rt.cfg)
 	if err != nil {
 		return err
@@ -276,7 +302,12 @@ func (rt *pebbleRuntime) openRaft() error {
 	retain := rt.snapshotRetain()
 	metrics.RaftSnapshotRetain.Set(float64(retain))
 	for i, shardDB := range rt.dbs {
-		rdb, err := openRaftShard(rt.bgCtx, rt.cfg, rt.pc, mux, i, shardDB, retain)
+		var guard *raftpkg.KeyGuard
+		if i == 0 {
+			// The cluster record lives in the first shard.
+			guard = rt.member.guard()
+		}
+		rdb, err := openRaftShard(rt.bgCtx, rt.cfg, rt.pc, mux, i, shardDB, retain, guard)
 		if err != nil {
 			return err
 		}
@@ -400,7 +431,7 @@ func openMuxAcceptor(cfg *config.Config) (*raftpkg.MuxAcceptor, error) {
 	return acc, nil
 }
 
-func openRaftShard(ctx context.Context, cfg *config.Config, pc pebbleConfig, mux *raftpkg.MuxAcceptor, idx int, shardDB *pebblestore.DB, snapshotRetain int) (*raftpkg.DB, error) {
+func openRaftShard(ctx context.Context, cfg *config.Config, pc pebbleConfig, mux *raftpkg.MuxAcceptor, idx int, shardDB *pebblestore.DB, snapshotRetain int, guard *raftpkg.KeyGuard) (*raftpkg.DB, error) {
 	raftCfg := raftSettings(cfg)
 	raftCfg.Path = shardDataPath(pc, idx)
 	raftCfg.FsyncOnCommit = pc.FsyncOnCommit
@@ -408,6 +439,7 @@ func openRaftShard(ctx context.Context, cfg *config.Config, pc pebbleConfig, mux
 	raftCfg.SnapshotRetain = snapshotRetain
 	raftCfg.StoreMarks = shardDB.OpenMarks()
 	raftCfg.Applied = shardDB.NoteApplied
+	raftCfg.Guard = guard
 	if err := applyShardTransport(cfg, mux, idx, &raftCfg); err != nil {
 		return nil, err
 	}
@@ -642,14 +674,11 @@ func (rt *pebbleRuntime) startReapers(callback services.ResultCallbackService) {
 }
 
 // startSchedules wires the recurring schedule catalog on the first shard
-// and, when this deployment can fire each slot exactly once, starts the
-// runner gated on that shard's leadership (ADR 0006). Scheduled tasks are
-// created on the first shard too, so the runner never depends on the
-// leaders of the other shards.
+// and starts the runner gated on that shard's leadership (ADR 0006). Both
+// wait for the cluster version that introduces the replicated catalog.
+// Scheduled tasks are created on the first shard too, so the runner never
+// depends on the leaders of the other shards.
 func (rt *pebbleRuntime) startSchedules(notifier services.NotifierService, callback services.ResultCallbackService) *schedulesapp.Service {
-	if rt.cfg.Raft.Enabled && strings.TrimSpace(rt.cfg.Raft.ScheduleCatalogProtocol) != "v1" {
-		return schedulesapp.NewUnavailableService("raft.scheduleCatalogProtocol=v1 is required for replicated schedules")
-	}
 	store := pebblestore.NewScheduleStore(rt.dbs[0])
 	var tasks repository.TaskRepository = rt.taskShards[0]
 	if sharded, ok := rt.taskRepo.(*pebblestore.ShardedTaskRepository); ok {
@@ -665,12 +694,19 @@ func (rt *pebbleRuntime) startSchedules(notifier services.NotifierService, callb
 		rt.cfg.DefaultLeaseSeconds, rt.cfg.RequeueInspectLimit, rt.cfg.MaxAttemptsDefault,
 		rt.cfg.BackoffPolicy, rt.cfg.BackoffBaseSeconds, rt.cfg.BackoffMaxSeconds,
 	)
-	opts := schedulesapp.RunnerOptions{Logger: rt.logger}
-	if rt.cfg.Raft.Enabled && len(rt.raftNodes) > 0 && rt.raftNodes[0] != nil {
-		opts.LeaderGate = rt.raftNodes[0].IsLeader
-	}
+	opts := schedulesapp.RunnerOptions{Logger: rt.logger, LeaderGate: rt.firesSchedules}
 	schedulesapp.NewRunner(store, creator, schedulesapp.ParseCron, opts).Start(rt.bgCtx)
-	return schedulesapp.NewService(store, schedulesapp.ParseCron, time.Now, schedulesapp.WithWebhookPolicy(rt.webhookPolicy))
+	available := func() error { return rt.gate.Require(clusterversion.ScheduleCatalog) }
+	return schedulesapp.NewService(schedulesapp.NewGatedStore(store, available), schedulesapp.ParseCron, time.Now,
+		schedulesapp.WithWebhookPolicy(rt.webhookPolicy))
+}
+
+// firesSchedules reports whether this node is the one that fires schedules.
+func (rt *pebbleRuntime) firesSchedules() bool {
+	if !rt.gate.Enabled(clusterversion.ScheduleCatalog) {
+		return false
+	}
+	return !rt.cfg.Raft.Enabled || rt.raftNodes[0].IsLeader()
 }
 
 // errNoRoute answers a path, or a method, that the API does not have.
@@ -699,22 +735,20 @@ func (rt *pebbleRuntime) httpEngine() *gin.Engine {
 }
 
 func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.SchedulerService, results services.ResultsService) *Application {
-	topicService := topicsapp.NewService(rt.topicStore, time.Now)
-	if rt.cfg.Raft.Enabled && strings.TrimSpace(rt.cfg.Raft.TopicCatalogProtocol) != "v1" {
-		topicService = topicsapp.NewUnavailableService(
-			"raft.topicCatalogProtocol=v1 is required for replicated topic catalog writes",
-		)
-	}
+	topics := topicsapp.NewGatedStore(rt.topicStore, func() error { return rt.gate.Require(clusterversion.TopicCatalog) })
 	app := &Application{
 		Config:      rt.cfg,
 		Engine:      engine,
 		Scheduler:   scheduler,
 		Results:     results,
 		Subs:        rt.subs,
-		Topics:      topicService,
+		Topics:      topicsapp.NewService(topics, time.Now),
 		Logger:      rt.logger,
 		TZ:          rt.loc,
 		RateLimiter: rt.limiter,
+
+		ClusterReport: rt.member.report,
+		Fatal:         rt.member.stopped,
 	}
 	rt.attachRaft(app)
 	app.Readiness = rt.newReadiness(app.RaftGroups)
@@ -806,12 +840,13 @@ func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.Schedu
 		return rt.shutdown(ctx, workerStream, producerStream)
 	}
 	rt.startStorageMonitor()
+	rt.startRaiser()
 	return app, nil
 }
 
 // startStorageMonitor samples the data volume (when guarded) and Pebble
-// engine health on a timer. It is the last startup step so every failure
-// path before it never has to stop it.
+// engine health on a timer. Like the raiser, it starts after every step that
+// can fail, so no failure path has to stop it.
 func (rt *pebbleRuntime) startStorageMonitor() {
 	rt.monitorDone = make(chan struct{})
 	go func() {
@@ -912,6 +947,7 @@ func (rt *pebbleRuntime) shutdown(ctx context.Context, worker, producer *grpcSer
 	stopGRPCServer(ctx, producer)
 	rt.flushTracing(ctx)
 	rt.closeRaft("raft close")
+	rt.stopRaiser()
 	rt.closeMux("mux acceptor close")
 	rt.closeDBs("pebble close")
 	return nil

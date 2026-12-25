@@ -1,6 +1,6 @@
-// Package health serves the endpoints an orchestrator and an operator call
-// without a token: the liveness and readiness probes and the build version.
-// None of them returns tenant data.
+// Package health serves the endpoints an orchestrator, an operator and the
+// other nodes of a cluster call without a token: the liveness and readiness
+// probes and the version. None of them returns tenant data.
 package health
 
 import (
@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/buildinfo"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/readiness"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -21,15 +22,24 @@ type Prober interface {
 	Probe(ctx context.Context) readiness.Report
 }
 
-// Handler answers the probes and the version request.
-type Handler struct {
-	prober Prober
-	build  func() buildinfo.Info
+// Version is the body of GET /version: the build of the running binary, the
+// cluster versions it supports and the one its cluster is at. The leader of
+// a Raft cluster reads the same body from every member before it raises the
+// version (internal/peerversion).
+type Version struct {
+	buildinfo.Info
+	clusterversion.Report
 }
 
-// NewHandler builds the handler. build is read on every version request.
-func NewHandler(prober Prober, build func() buildinfo.Info) *Handler {
-	return &Handler{prober: prober, build: build}
+// Handler answers the probes and the version request.
+type Handler struct {
+	prober  Prober
+	version func() Version
+}
+
+// NewHandler builds the handler. version is read on every version request.
+func NewHandler(prober Prober, version func() Version) *Handler {
+	return &Handler{prober: prober, version: version}
 }
 
 // Live answers GET /livez with 200 whenever the process serves HTTP. It
@@ -57,10 +67,10 @@ func (h *Handler) Ready(c *gin.Context) {
 	apierror.Write(c, domain.ErrNotReady, fields)
 }
 
-// Version answers GET /version with the build of the running binary.
+// Version answers GET /version.
 func (h *Handler) Version(c *gin.Context) {
 	noStore(c)
-	c.JSON(http.StatusOK, h.build())
+	c.JSON(http.StatusOK, h.version())
 }
 
 // noStore keeps an intermediary from answering a probe with an old state.

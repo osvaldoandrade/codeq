@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/buildinfo"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
@@ -116,17 +117,23 @@ func TestVersionEndpointAndMetricReportTheStampedBuild(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("GET /version = %d %s", status, body)
 	}
-	var got map[string]string
+	var got map[string]any
 	if err := json.Unmarshal([]byte(body), &got); err != nil {
 		t.Fatalf("body %s: %v", body, err)
 	}
-	want := map[string]string{"version": "1.2.3", "commit": "0123abc", "builtAt": "2026-12-25T10:00:00Z", "goVersion": runtime.Version()}
-	if len(got) != len(want) {
+	// A node without Raft is at the newest version its build supports, in a
+	// cluster of its own.
+	newest := float64(clusterversion.Build().Max)
+	want := map[string]any{
+		"version": "1.2.3", "commit": "0123abc", "builtAt": "2026-12-25T10:00:00Z", "goVersion": runtime.Version(),
+		"minClusterVersion": float64(clusterversion.Min), "maxClusterVersion": newest, "clusterVersion": newest, "clusterId": got["clusterId"],
+	}
+	if id, _ := got["clusterId"].(string); len(got) != len(want) || id == "" {
 		t.Fatalf("GET /version = %s, want exactly the keys of %v", body, want)
 	}
 	for key, value := range want {
 		if got[key] != value {
-			t.Errorf("version[%q] = %q, want %q", key, got[key], value)
+			t.Errorf("version[%q] = %v, want %v", key, got[key], value)
 		}
 	}
 

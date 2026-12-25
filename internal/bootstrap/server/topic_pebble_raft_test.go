@@ -57,9 +57,12 @@ func TestPebbleTopicCatalogSurvivesApplicationRestart(t *testing.T) {
 	}
 }
 
-func TestRaftTopicCatalogRequiresExplicitProtocol(t *testing.T) {
+// The pin keeps a single voter, which would raise the version at once, below
+// the one that opens the catalog.
+func TestRaftTopicCatalogStaysClosedBelowItsClusterVersion(t *testing.T) {
 	ports := pickThreeFreePorts(t)
 	cfg := newTopicPebbleConfig(t, t.TempDir()+"/pebble")
+	held := 0
 	cfg.Raft = config.RaftConfig{
 		Enabled:             true,
 		SelfID:              topicNodeOne,
@@ -71,6 +74,7 @@ func TestRaftTopicCatalogRequiresExplicitProtocol(t *testing.T) {
 		LeaderLeaseMS:       50,
 		CommitMS:            10,
 		ApplyTimeoutSeconds: 3,
+		MaxClusterVersion:   &held,
 	}
 	app, err := NewApplication(cfg)
 	if err != nil {
