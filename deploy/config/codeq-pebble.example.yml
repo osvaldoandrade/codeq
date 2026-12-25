@@ -94,6 +94,11 @@ backoffBaseSeconds: 5             # base delay for backoff calculation
 #   maxSchedulesPerTenant: 0
 #   maxTopicsPerTenant: 0
 
+# How long the record of an administrative action is kept. This is the default;
+# see docs/audit.md.
+# audit:
+#   retentionSeconds: 7776000  # 90 days
+
 # Authentication: one fixed token for producers and one for workers, both in
 # the same tenant, because a worker only sees the tasks of its own. This is for
 # development: anybody who has the token is that producer or worker.

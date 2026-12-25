@@ -80,6 +80,7 @@ type Config struct {
 	Raft                               RaftConfig      `yaml:"raft"`
 	Webhooks                           WebhooksConfig  `yaml:"webhooks"`
 	Limits                             LimitsConfig    `yaml:"limits"`
+	Audit                              AuditConfig     `yaml:"audit"`
 	Storage                            StorageConfig   `yaml:"storage"`
 	Memory                             MemoryConfig    `yaml:"memory"`
 	// WorkerStreamAddr enables the bidirectional worker gRPC stream when
@@ -249,6 +250,7 @@ func overlay(f *file, errs []error) (*Config, []error) {
 	applyStorageDefaults(c)
 	applyWebhooksDefaults(c)
 	applyLimitsDefaults(c)
+	applyAuditDefaults(c)
 	applyAuthDefaults(c)
 	return c, errs
 }
@@ -312,6 +314,7 @@ func applyEnvironment(c *Config, get func(string) string) []error {
 	applyWebhooksEnv(env, c)
 	applyLimitsEnv(env, c)
 	applyRateLimitEnv(env, c)
+	applyAuditEnv(env, c)
 	return env.errs
 }
 
@@ -500,6 +503,7 @@ func (c *Config) Validate() error {
 func (c *Config) problems() []error {
 	errs := validateStorage(c)
 	errs = append(errs, validateLimits(c)...)
+	errs = append(errs, validateAudit(c)...)
 	errs = append(errs, validateListeners(c)...)
 	errs = append(errs, validateLogging(c)...)
 	errs = append(errs, validateNames(c)...)

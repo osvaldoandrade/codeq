@@ -46,6 +46,7 @@ type Reaper struct {
 	ttlInterval   time.Duration // how often to scan ttl_index
 	leaseBatch    int           // max leases to inspect per tick
 	ttlBatch      int           // max ttl entries to clean per tick
+	audit         auditWalk
 
 	// now is the clock of the reaper; nil means time.Now. Tests set it.
 	now func() time.Time
@@ -65,6 +66,9 @@ type ReaperOptions struct {
 	BackoffBaseSeconds int
 	BackoffMaxSeconds  int
 	MaxAttemptsDefault int
+	// AuditRetention is how long the record of an administrative action is
+	// kept. Zero keeps every record.
+	AuditRetention time.Duration
 	// DLQCallback fires when a task ends due to lease expiry: it is moved to
 	// DLQ after max attempts, or cancelled. Optional. A claim can find the lease expired
 	// before the reaper does: give the repository the same callback with
@@ -157,6 +161,7 @@ func NewReaper(db *DB, tz *time.Location, logger *slog.Logger, opts ReaperOption
 		leaseBatch:         opts.LeaseBatch,
 		ttlBatch:           opts.TTLBatch,
 		retention:          newRetentionWalk(db),
+		audit:              auditWalk{db: db, keep: opts.AuditRetention},
 	}
 }
 
@@ -170,6 +175,9 @@ func (r *Reaper) Start(ctx context.Context) (wait func()) {
 	loops.Go(func() { r.loop(ctx, r.leaseInterval, r.leaseSweep, sweepLease) })
 	loops.Go(func() { r.loop(ctx, r.ttlInterval, r.ttlSweep, sweepTTLLabel) })
 	loops.Go(func() { r.loop(ctx, r.ttlInterval, r.retentionSweep, sweepRetention) })
+	if r.audit.keep > 0 {
+		loops.Go(func() { r.loop(ctx, r.ttlInterval, r.auditSweep, sweepAudit) })
+	}
 	return loops.Wait
 }
 
@@ -178,10 +186,16 @@ func (r *Reaper) retentionSweep(ctx context.Context) (sweepResult, error) {
 	return r.retention.run(ctx, r.clock())
 }
 
+// auditSweep removes the audit records that were kept long enough.
+func (r *Reaper) auditSweep(ctx context.Context) (sweepResult, error) {
+	return r.audit.run(ctx, r.clock())
+}
+
 const (
 	sweepLease     = "lease"
 	sweepTTLLabel  = "ttl"
 	sweepRetention = "retention"
+	sweepAudit     = "audit"
 
 	outcomeIdle     = "idle"
 	outcomeProgress = "progress"

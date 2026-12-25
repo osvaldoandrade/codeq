@@ -137,6 +137,22 @@ that counter.
 Every record is also one line in the log of the node that ran the action, at the
 level `info` and with `"event":"codeq_audit"`.
 
+## How long a record is kept
+
+| Setting | Environment | Default |
+|---|---|---|
+| `audit.retentionSeconds` | `AUDIT_RETENTION_SECONDS` | `7776000`, 90 days |
+
+A record that is older is removed. A node looks for such records every 30 seconds
+and removes them in small steps, so one can stay a little longer. The leader of a
+shard goes by its own setting: set the same value on every node, and set it in the
+file only once all of them run v0.8.0 or later, because an older release refuses a
+file with a key it does not know.
+
+No setting keeps the records for good. If you have to, collect the log lines with
+`"event":"codeq_audit"`, which have every field of a record, or read the listing
+regularly with `since`.
+
 ## Upgrading
 
 A cluster writes records from

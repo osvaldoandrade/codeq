@@ -694,18 +694,24 @@ func (rt *pebbleRuntime) newQueueService(notifier services.NotifierService) *que
 	return queuesapp.NewService(rt.queueStates, rt.taskRepo, notifier, available, rt.logger, time.Now)
 }
 
-func (rt *pebbleRuntime) startReapers(notifier services.NotifierService, callback services.ResultCallbackService) {
-	opts := pebblestore.ReaperOptions{
+// reaperOptions returns what the reapers of all shards have in common.
+func (rt *pebbleRuntime) reaperOptions(callback services.ResultCallbackService) pebblestore.ReaperOptions {
+	return pebblestore.ReaperOptions{
 		BackoffPolicy:      rt.cfg.BackoffPolicy,
 		BackoffBaseSeconds: rt.cfg.BackoffBaseSeconds,
 		BackoffMaxSeconds:  rt.cfg.BackoffMaxSeconds,
 		MaxAttemptsDefault: rt.cfg.MaxAttemptsDefault,
+		AuditRetention:     time.Duration(rt.cfg.Audit.OrDefaults().RetentionSeconds) * time.Second,
 		DLQCallback: func(ctx context.Context, task domain.Task, rec domain.ResultRecord) {
 			if callback != nil {
 				callback.Send(ctx, task, rec)
 			}
 		},
 	}
+}
+
+func (rt *pebbleRuntime) startReapers(notifier services.NotifierService, callback services.ResultCallbackService) {
+	opts := rt.reaperOptions(callback)
 	for i, shardDB := range rt.dbs {
 		shardOpts := opts
 		repo := rt.taskShards[i]

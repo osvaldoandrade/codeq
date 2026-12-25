@@ -35,6 +35,12 @@ func auditPrefix(tenantID string) []byte {
 	return []byte(auditKeyPrefix + tenantSeg(tenantID) + "/")
 }
 
+// auditPrefixOf returns the part of a key that is the auditPrefix of its tenant.
+func auditPrefixOf(key []byte) []byte {
+	tenant := bytes.IndexByte(key[len(auditKeyPrefix):], '/')
+	return key[:len(auditKeyPrefix)+tenant+1]
+}
+
 func auditKey(record audit.Record) []byte {
 	key := append(auditPrefix(record.TenantID), auditTime(record.At)...)
 	return append(append(key, '/'), record.ID...)
@@ -232,8 +238,7 @@ func auditStreams(ctx context.Context, it *pebbledb.Iterator, query audit.Query,
 func auditPrefixes(it *pebbledb.Iterator) ([][]byte, error) {
 	var prefixes [][]byte
 	for valid := it.First(); valid; valid = it.SeekGE(prefixEnd(prefixes[len(prefixes)-1])) {
-		tenant, _, _ := bytes.Cut(it.Key()[len(auditKeyPrefix):], []byte{'/'})
-		prefixes = append(prefixes, []byte(auditKeyPrefix+string(tenant)+"/"))
+		prefixes = append(prefixes, bytes.Clone(auditPrefixOf(it.Key())))
 	}
 	return prefixes, it.Error()
 }
