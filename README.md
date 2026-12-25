@@ -324,6 +324,53 @@ producer stream. It cannot be combined with `idempotencyKey` or
 `deduplicationKey` (`400`). See
 [ADR 0008](docs/adr/0008-client-chosen-task-ids.md).
 
+### Put metadata on a task
+
+`metadata` is a map of strings next to the payload: an owner, a kind, a
+correlation ID. The server stores it and does not interpret it.
+`GET /tasks/<id>`, every claim, the listings and the worker stream return it
+with the task, so a worker reads it without parsing the payload, and a listing
+can be [filtered by it](#list-the-tasks-of-a-queue-state).
+
+```bash
+curl -X POST http://localhost:8080/v1/codeq/tasks \
+  -H 'Authorization: Bearer <producer-token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"command":"SEND_INVOICE","payload":{"invoiceId":"42"},"metadata":{"owner":"billing","kind":"invoice"}}'
+```
+
+A task has at most 16 entries. A key has 1–64 characters from
+`[A-Za-z0-9._:@+-]`, a value has at most 256 bytes, and keys that start with
+`codeq.` are reserved for the server. Any other create answers
+`400 invalid_request`. The metadata of a task never changes: retries and a
+requeue from the dead-letter queue keep it, and a create that returns an
+existing task leaves that task as it is. `metadata` is also accepted per item in
+`POST /tasks/batch` and on the producer stream.
+
+### Follow a trace through the queue
+
+A task keeps the [W3C trace context](https://www.w3.org/TR/trace-context/) of
+the request that created it. Send the `traceparent` header with the create, as
+any traced client does, or name the context in the fields `traceParent` and
+`traceState` of the task; the fields win over the headers. A producer stream has
+no headers for each task, so there the fields `trace_parent` and `trace_state`
+are the only way. A `traceParent` that is not valid is ignored.
+
+The claimed task has both values, over HTTP and on the worker stream. A worker
+continues the trace by making its span a child of them. The Go worker client
+does that by itself: once the program has set a tracer provider
+(`otel.SetTracerProvider`), each call of the handler runs in a span named
+`codeq.task.handle`, and the context the handler gets carries it. The result
+callback carries the trace on in its own `traceparent` header.
+
+The spans of a worker follow the sampling decision of the trace, as they do
+behind any traced service: with the default sampler of OpenTelemetry a worker
+records the tasks whose trace was sampled where it began.
+
+None of this needs `tracingEnabled`. With that setting the server also exports
+spans of its own, and a task whose create names no trace context hangs below the
+server's span of that request.
+
 ### Queue topic administration
 
 An authenticated admin can reconcile the provider policy for a tenant-scoped
@@ -368,6 +415,24 @@ curl 'http://localhost:8080/v1/codeq/admin/queues/GENERATE_MASTER/tasks?state=in
 The response is `{"tasks":[…],"nextCursor":"…"}`; pass `cursor=<nextCursor>`
 to get the next page until `nextCursor` is absent. `limit` defaults to 100
 (max 500). See [ADR 0005](docs/adr/0005-list-tasks-by-queue-state.md).
+
+`metadata.<key>=<value>` lists only the tasks with that
+[metadata](#put-metadata-on-a-task). Repeat it with other keys to narrow the
+listing: a task has to match all of them, exactly. Percent-encode a `+` or a `%`
+in a key or a value.
+
+```bash
+curl 'http://localhost:8080/v1/codeq/admin/queues/SEND_INVOICE/tasks?state=dlq&metadata.owner=billing&metadata.kind=invoice' \
+  -H 'Authorization: Bearer <admin-token>'
+```
+
+No index knows the metadata. The server reads the tasks of the state one after
+the other and keeps those that match, at most 5,000 in one request. A filtered
+page can therefore hold fewer than `limit` tasks, or none, and still have a
+`nextCursor`: only its absence ends the listing. Walking a queue of a million
+tasks takes 200 requests and reads each task once, whatever matches, so filter
+a dead-letter queue or a queue of moderate depth rather than polling a deep
+one.
 
 ### Dead-letter administration
 
