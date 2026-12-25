@@ -14,10 +14,6 @@
   The worker stream has `Nack.retryable`, which is `true` when absent. An older
   node ignores the field, so use it once every node runs v0.6.0
   ([#762](https://github.com/osvaldoandrade/codeq/issues/762)).
-- The retention sweep and `POST /admin/tasks/cleanup` remove the dead-letter
-  entry of a task together with the task. They left it behind, so the `dlq`
-  count kept tasks that no longer existed until a bulk requeue dropped them
-  ([#762](https://github.com/osvaldoandrade/codeq/issues/762)).
 - The webhook of a task is called whenever its last lease runs out. It was
   called when the background sweep found the expired lease, and not when a claim
   on the same queue found it first, so a queue with waiting workers often failed

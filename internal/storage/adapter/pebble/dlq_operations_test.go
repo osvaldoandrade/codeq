@@ -287,7 +287,7 @@ func TestRequeueDLQDropsStaleEntries(t *testing.T) {
 	repo, db := newDLQRepo(t)
 	live := deadLetter(t, repo, dlqCmd, dlqTenant, 0)
 	reaped := deadLetter(t, repo, dlqCmd, dlqTenant, 0)
-	if err := db.Delete(KeyTask(reaped.ID)); err != nil { // what the retention sweep does
+	if err := db.Delete(KeyTask(reaped.ID)); err != nil { // what the retention sweep did before v0.6.0
 		t.Fatalf("delete body: %v", err)
 	}
 	otherTenant := deadLetter(t, repo, dlqCmd, dlqOtherTenant, 0)

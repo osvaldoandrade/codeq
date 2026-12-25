@@ -335,6 +335,43 @@ func TestExpiredLastLeaseCallsTheWebhook(t *testing.T) {
 	}
 }
 
+// TestRetentionForgetsDeadLetters: once retention has removed a dead-lettered
+// task, the dead-letter count of its queue forgets it, and nothing answers for
+// a removed task any more (#744). That the stored result goes as well shows only
+// in the store: TestCleanupFinishedRemovesOnlyTheTenantsFinishedTasks.
+func TestRetentionForgetsDeadLetters(t *testing.T) {
+	const failing, completing = "old-failure", "old-success"
+	var failed, completed string
+	s := newBindingSuiteWith(t, func(cfg *config.Config) {
+		failed = seedTaskCreatedLongAgo(t, cfg, failing, "local-tenant")
+		completed = seedTaskCreatedLongAgo(t, cfg, completing, "local-tenant")
+	})
+	s.deliver(failing, failed, 1, 0)
+	s.giveBack("nack", failed, map[string]any{"retryable": false}, `{"status":"dlq","delaySeconds":0}`)
+	s.deliver(completing, completed, 1, 0)
+	result := pathTasks + "/" + completed + "/result"
+	s.expect(s.call(http.MethodPost, result, staticWorkerTok, map[string]any{keyStatus: statusCompleted, keyResult: okResult}), http.StatusOK, "", "result")
+
+	deadLetters := func() any {
+		t.Helper()
+		stats := s.call(http.MethodGet, pathAdminQueues+"/"+failing, staticProducerTok, nil)
+		s.expect(stats, http.StatusOK, "", "queue counters")
+		return stats.body["dlq"]
+	}
+	if n := deadLetters(); n != float64(1) {
+		t.Fatalf("%v dead letters before the cleanup, want 1", n)
+	}
+	s.expect(s.call(http.MethodGet, result, staticProducerTok, nil), http.StatusOK, "", "result before the cleanup")
+
+	s.expect(s.call(http.MethodPost, pathCleanup, staticProducerTok, map[string]any{keyLimit: 100}), http.StatusOK, "", "cleanup")
+	for _, gone := range []string{pathTasks + "/" + failed, pathTasks + "/" + completed, result} {
+		s.expect(s.call(http.MethodGet, gone, staticProducerTok, nil), http.StatusNotFound, "", gone+" after the cleanup")
+	}
+	if n := deadLetters(); n != float64(0) {
+		t.Fatalf("%v dead letters after the cleanup, want none", n)
+	}
+}
+
 // TestNackBackoffE2E: with "backoff": true the server chooses the delay from
 // its policy and the attempts, answers the one it applied and holds the task
 // for that long.
