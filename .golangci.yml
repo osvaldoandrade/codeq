@@ -103,13 +103,10 @@ linters:
         # pkg/ is the public surface: it never imports internal/. pkg/server
         # is the one exception: it is the composition entry point, the only
         # public package that builds a server out of the internal ones.
-        # pkg/app is a deprecated alias package that is removed after its
-        # one-release window (epic #656).
         pkg-public:
           files:
             - "**/pkg/**/*.go"
             - "!**/pkg/server/**"
-            - "!**/pkg/app/**"
             - "!$test"
           deny:
             - pkg: github.com/osvaldoandrade/codeq/internal

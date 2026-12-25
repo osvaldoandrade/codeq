@@ -84,9 +84,9 @@ func SetupMappings(app *Application) {
 	}
 }
 
-// adaptRaftGroups converts the public app.RaftGroupStatus slice to the
-// controllers package's mirror interface. Both have the same method
-// set so the conversion is a no-op wrapper.
+// adaptRaftGroups converts the RaftGroupStatus slice to the controllers
+// package's mirror interface. Both have the same method set so the
+// conversion is a no-op wrapper.
 func adaptRaftGroups(in []RaftGroupStatus) []raftstatushttp.RaftGroupStatus {
 	if len(in) == 0 {
 		return nil

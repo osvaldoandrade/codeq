@@ -375,11 +375,11 @@ internal/             unexported packages
   storage/adapter/pebble/  Pebble persistence: tasks, results, subscriptions, topics, schedules
 pkg/                  public packages
   api/                gRPC stubs for the producer and worker stream protocols
-  app/                deprecated aliases for the wiring; removed after one release
   auth/               JWT + tenant scoping
   config/             config parsing and validation
   domain/             task model
   producerclient/     Go producer SDK
+  server/             public entry point that runs a server (cmd/server calls it)
   workerclient/       Go worker SDK
 deploy/               docker-compose and Kubernetes config
 examples/             example applications and integration patterns
