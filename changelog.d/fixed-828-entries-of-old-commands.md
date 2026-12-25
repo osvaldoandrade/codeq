@@ -7,3 +7,8 @@
   had started again. Every operation on a queue now leaves the entries of
   others alone
   ([#828](https://github.com/osvaldoandrade/codeq/issues/828)).
+- `GET /v1/codeq/admin/queues` shows a tenant its queues of commands stored
+  before v0.6.0 whose name has a slash, such as `reports/daily`. They were
+  missing from the list, while the view of an operator across tenants had them.
+  A queue of such a name that comes up later shows within a minute
+  ([#828](https://github.com/osvaldoandrade/codeq/issues/828)).

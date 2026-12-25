@@ -114,6 +114,8 @@ type DB struct {
 	// mode (the standalone path the bench harness uses). Set by
 	// AttachReplicator after construction.
 	repl Replicator
+	// old names the commands that a tenant's queue list has to look for.
+	old oldCommandList
 	// gate keeps a new leader from deciding writes before its store holds
 	// what the previous leaders committed (RequireCurrentLeader).
 	gate leaderGate

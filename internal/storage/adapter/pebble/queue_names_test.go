@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"math"
 	"strings"
 	"testing"
@@ -289,4 +291,104 @@ func TestAQueueTouchesOnlyItsOwnEntries(t *testing.T) {
 		queues[i].failed, queues[i].ready = requeued.ID, q.failed
 	}
 	expectAll("after the requeue of dead letters")
+}
+
+// TestQueueListShowsEveryQueueOfATenant: the list of a tenant has its queues
+// under every name, and nothing of another tenant.
+func TestQueueListShowsEveryQueueOfATenant(t *testing.T) {
+	_, repo, queues := awkwardStore(t)
+	want, all := map[string]map[string]int64{}, map[string]int64{}
+	for _, q := range queues {
+		label := "codeq:q:" + string(q.cmd)
+		if q.tenant != "" {
+			label += ":" + q.tenant
+		}
+		if want[q.tenant] == nil {
+			want[q.tenant] = map[string]int64{}
+		}
+		for _, state := range []string{":pending:3", ":delayed", ":inprog", ":dlq"} {
+			want[q.tenant][label+state] = 1
+			all[label+state]++
+		}
+	}
+	for tenant, queues := range want {
+		if got := queueCounts(t, repo, tenant); !maps.Equal(got, queues) {
+			t.Errorf("%q has %d counts, want %d", tenant, len(got), len(queues))
+			for label := range queues {
+				if got[label] != 1 {
+					t.Errorf("  %s is %d, want 1", label, got[label])
+				}
+			}
+			for label := range got {
+				if queues[label] == 0 {
+					t.Errorf("  %s is of another tenant", label)
+				}
+			}
+		}
+	}
+	if got := allQueueCounts(t, repo); !maps.Equal(got, all) {
+		t.Errorf("across tenants: %d counts, want %d", len(got), len(all))
+	}
+}
+
+// TestQueueListFindsOldCommandsInACrowd: the entries of an old command are
+// found among the many of a queue whose prefix they lie below, and none of
+// those are counted for the wrong tenant.
+func TestQueueListFindsOldCommandsInACrowd(t *testing.T) {
+	db := openTestDB(t)
+	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
+	set := func(key []byte) {
+		t.Helper()
+		if err := db.Set(key, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const crowd = 300
+	for i := range crowd {
+		id := fmt.Sprintf("t%04d", i)
+		set(KeyDLQ("jobs", "eu", id))
+		set(KeyInprog("jobs", "eu", id))
+		set(KeyDelayed("jobs", "eu", uint64(i), id))
+		set(KeyPending("jobs", "eu", i%10, uint64(i), id))
+	}
+	// Scores that are no time lie among and behind the names of old commands.
+	// No release writes them, and still the walk has to get past them.
+	for i, score := range []uint64{10 << 56, 'e' << 56, math.MaxUint64 - 1, math.MaxUint64} {
+		set(KeyDelayed("jobs", "eu", score, fmt.Sprintf("late%d", i)))
+	}
+	want := map[string]int64{}
+	for _, cmd := range []domain.Command{"a", "jobs", "jobs/eu", "jobs/eu/pending", "jobs/eu/delayed/x", "jobs/eu/inprog/t0200", "jobs/eu/dlq/t0150", "/jobs", "zz"} {
+		set(KeyDLQ(cmd, "acme", "a1"))
+		want["codeq:q:"+string(cmd)+":acme:dlq"] = 1
+	}
+	if got := queueCounts(t, repo, "acme"); !maps.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if got := queueCounts(t, repo, "eu"); got["codeq:q:jobs:eu:dlq"] != crowd || got["codeq:q:jobs:eu:pending:9"] != crowd/10 || got["codeq:q:jobs:eu:delayed"] != crowd+4 || len(got) != 13 {
+		t.Errorf("the crowd: %v", got)
+	}
+}
+
+// TestQueueListLearnsOfOldCommandsAgain: the names of old commands are kept
+// for a while, and one that comes up later shows after that.
+func TestQueueListLearnsOfOldCommandsAgain(t *testing.T) {
+	db := openTestDB(t)
+	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
+	if got := queueCounts(t, repo, "acme"); len(got) != 0 {
+		t.Fatalf("an empty store has %v", got)
+	}
+	if err := db.Set(KeyDLQ("jobs/daily", "acme", "a1"), nil); err != nil {
+		t.Fatal(err)
+	}
+	db.old.asOf = db.old.asOf.Add(-oldCommandsFor)
+	if got := queueCounts(t, repo, "acme"); got["codeq:q:jobs/daily:acme:dlq"] != 1 || len(got) != 1 {
+		t.Errorf("got %v, want the queue of the old command", got)
+	}
+	// The last entry goes: the name is still known and has nothing to count.
+	if err := db.Delete(KeyDLQ("jobs/daily", "acme", "a1")); err != nil {
+		t.Fatal(err)
+	}
+	if got := queueCounts(t, repo, "acme"); len(got) != 0 {
+		t.Errorf("got %v after the entry was removed", got)
+	}
 }
