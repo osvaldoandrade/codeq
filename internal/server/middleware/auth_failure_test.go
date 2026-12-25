@@ -147,18 +147,11 @@ func (l *emptyBuckets) Allow(_ context.Context, scope, key string, _ ratelimit.B
 // TestRateLimitAnswersWithTheCodeAndItsDetails also checks that a cancel counts
 // against the bucket of the creates of the same producer.
 func TestRateLimitAnswersWithTheCodeAndItsDetails(t *testing.T) {
-	cfg := &config.Config{}
-	cfg.RateLimit.Producer = config.RateLimitBucketConfig{RequestsPerMinute: 1, BurstSize: 1}
 	limiter := &emptyBuckets{}
-	for _, tc := range []struct {
-		operation string
-		limit     gin.HandlerFunc
-	}{
-		{"create_task", RateLimitProducer(limiter, cfg)},
-		{"cancel_task", RateLimitCancel(limiter, cfg)},
-	} {
-		rec := runAuth(t, tc.limit, bearerX)
-		want := `{"error":"rate_limited","message":"too many requests","operation":"` + tc.operation + `","retryAfterSeconds":2,"scope":"producer"}`
+	limits := ratelimit.NewAPI(limiter, ratelimit.Bucket{RequestsPerMinute: 1, BurstSize: 1}, ratelimit.Bucket{}, ratelimit.Bucket{})
+	for _, op := range []ratelimit.Operation{ratelimit.CreateTask, ratelimit.CancelTask} {
+		rec := runAuth(t, RateLimit(limits, op), bearerX)
+		want := `{"error":"rate_limited","message":"the tenant sends more requests than it may (rateLimit.producer); try again in 2 seconds","operation":"` + op.Name + `","retryAfterSeconds":2,"scope":"producer"}`
 		if rec.Code != http.StatusTooManyRequests || rec.Body.String() != want || rec.Header().Get("Retry-After") != "2" {
 			t.Fatalf("got %d %s (Retry-After %q), want 429 %s", rec.Code, rec.Body.String(), rec.Header().Get("Retry-After"), want)
 		}

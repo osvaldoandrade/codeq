@@ -9,6 +9,7 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/producer"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
@@ -25,6 +26,7 @@ var errNoProducerValidator = errors.New("producerStreamAddr set but no producer 
 func startProducerStreamServer(
 	cfg *config.Config,
 	scheduler services.SchedulerService,
+	rates *ratelimit.API,
 	producerValidator auth.Validator,
 	logger *slog.Logger,
 ) (*grpcServerHandle, error) {
@@ -42,7 +44,7 @@ func startProducerStreamServer(
 	}
 
 	server := producer.New(scheduler, producerValidator, logger)
-	server.Limits = declaredLimits(cfg)
+	server.Limits, server.RateLimits = declaredLimits(cfg), rates
 	grpcSrv := grpc.NewServer(grpc.MaxRecvMsgSize(maxStreamMessageBytes(server.Limits)))
 	producerpb.RegisterProducerStreamServer(grpcSrv, server)
 	go func() {

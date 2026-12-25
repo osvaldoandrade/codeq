@@ -27,6 +27,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
+	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/safeint"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
@@ -72,6 +73,9 @@ type Server struct {
 	// Limits bounds the items of one message and the payload of its results.
 	// The zero value bounds neither.
 	Limits limits.Limits
+	// RateLimits bounds how many Readys of a tenant claim in a time. The others
+	// wait. nil does not bound them.
+	RateLimits *ratelimit.API
 	// Sessions gets every stream while it is open, so that its worker can be
 	// told of a cancel request. nil means that nobody tells the workers.
 	Sessions *Sessions
@@ -358,6 +362,12 @@ func (s *Server) handleReady(ctx, wait context.Context, sess *streamSession, req
 	}
 	if err := s.Limits.ClaimBatch(int(req.Count)); err != nil {
 		_ = sess.sendError(domain.AsError(err))
+		return
+	}
+	// A Ready over the rate of the tenant is held and not refused: a worker built
+	// with v0.6 does not repeat one that was refused, and its slot gets no more
+	// tasks. Nobody waits for an answer when the wait ends first.
+	if s.RateLimits.Wait(wait, ratelimit.Claim, sess.tenantID) != nil {
 		return
 	}
 	lease := int(req.LeaseSeconds)

@@ -67,14 +67,17 @@ func (s *awaitScheduler) AwaitManyTasks(ctx, wait context.Context, _ string, _ [
 
 // openReadyStream runs Stream for an authenticated worker. ended receives what
 // Stream returned.
-func openReadyStream(t *testing.T, scheduler Scheduler) (stream *readyStream, hangUp context.CancelFunc, ended <-chan error) {
+func openReadyStream(t *testing.T, scheduler Scheduler, configure ...func(*Server)) (stream *readyStream, hangUp context.CancelFunc, ended <-chan error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	stream = &readyStream{ctx: ctx, in: make(chan *workerpb.WorkerEvent, 8), sent: make(chan *workerpb.ServerEvent, 8)}
 	srv := New(scheduler, nil, mapValidator{readyToken: &auth.Claims{
-		Subject: "w", EventTypes: []string{"*"}, Scopes: []string{"codeq:claim"}, Raw: map[string]any{"tenantId": "tenant-a"},
+		Subject: "w", EventTypes: []string{"*"}, Scopes: []string{"codeq:claim", "codeq:result", "codeq:heartbeat"}, Raw: map[string]any{"tenantId": "tenant-a"},
 	}}, nil, 60)
+	for _, set := range configure {
+		set(srv)
+	}
 	done := make(chan error, 1)
 	go func() { done <- srv.Stream(stream) }()
 	stream.in <- &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: readyToken}}}

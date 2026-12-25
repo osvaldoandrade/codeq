@@ -6,6 +6,7 @@ import (
 
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
+	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	raftstatushttp "github.com/osvaldoandrade/codeq/internal/server/http/raftstatus"
 	scheduleshttp "github.com/osvaldoandrade/codeq/internal/server/http/schedules"
 	subscriptionshttp "github.com/osvaldoandrade/codeq/internal/server/http/subscriptions"
@@ -35,15 +36,17 @@ func SetupMappings(app *Application) {
 	// forwards an unauthenticated request and the leader counts the request
 	// once.
 	fwd := app.LeaderForward
+	limitCreate := middleware.RateLimit(app.RateLimits, ratelimit.CreateTask)
+	limitClaim := middleware.RateLimit(app.RateLimits, ratelimit.Claim)
 	{
-		producer.POST("/tasks", payload, fwd.Single(), middleware.RateLimitProducer(app.RateLimiter, app.Config), taskshttp.NewCreateTaskController(app.Scheduler).Handle)
-		producer.POST("/tasks/batch", payload, fwd.Batch(), middleware.RateLimitProducer(app.RateLimiter, app.Config), taskshttp.NewBatchCreateTaskController(app.Scheduler, declared).Handle)
+		producer.POST("/tasks", payload, fwd.Single(), limitCreate, taskshttp.NewCreateTaskController(app.Scheduler).Handle)
+		producer.POST("/tasks/batch", payload, fwd.Batch(), limitCreate, taskshttp.NewBatchCreateTaskController(app.Scheduler, declared).Handle)
 		// Whoever may create a task may cancel it, so the handler decides once
 		// it knows the command; codeq:tasks:cancel opens the other commands.
-		producer.POST("/tasks/:id/cancel", middleware.RequireAvailable(app.Scheduler.CancellationAvailable), control, fwd.Single(), middleware.RateLimitCancel(app.RateLimiter, app.Config), taskshttp.NewCancelTaskController(app.Scheduler).Handle)
+		producer.POST("/tasks/:id/cancel", middleware.RequireAvailable(app.Scheduler.CancellationAvailable), control, fwd.Single(), middleware.RateLimit(app.RateLimits, ratelimit.CancelTask), taskshttp.NewCancelTaskController(app.Scheduler).Handle)
 
-		worker.POST("/tasks/claim", middleware.RequireWorkerScope("codeq:claim"), control, fwd.Claim(), middleware.RateLimitWorkerClaim(app.RateLimiter, app.Config), taskshttp.NewClaimTaskController(app.Scheduler).Handle)
-		worker.POST("/tasks/claim/batch", middleware.RequireWorkerScope("codeq:claim"), control, fwd.Batch(), middleware.RateLimitWorkerClaim(app.RateLimiter, app.Config), taskshttp.NewBatchClaimTaskController(app.Scheduler, declared).Handle)
+		worker.POST("/tasks/claim", middleware.RequireWorkerScope("codeq:claim"), control, fwd.Claim(), limitClaim, taskshttp.NewClaimTaskController(app.Scheduler).Handle)
+		worker.POST("/tasks/claim/batch", middleware.RequireWorkerScope("codeq:claim"), control, fwd.Batch(), limitClaim, taskshttp.NewBatchClaimTaskController(app.Scheduler, declared).Handle)
 		worker.POST("/tasks/:id/heartbeat", middleware.RequireWorkerScope("codeq:heartbeat"), control, fwd.Single(), taskshttp.NewHeartbeatController(app.Scheduler).Handle)
 		worker.POST("/tasks/:id/progress", middleware.RequireWorkerScope("codeq:heartbeat"), control, fwd.Single(), taskshttp.NewProgressController(app.Scheduler).Handle)
 		worker.POST("/tasks/:id/abandon", middleware.RequireWorkerScope("codeq:abandon"), control, fwd.Single(), taskshttp.NewAbandonController(app.Scheduler).Handle)
@@ -89,7 +92,8 @@ func SetupMappings(app *Application) {
 		schedules.GET("/schedules/:name", scheduleHandler.Get)
 		schedules.GET("/schedules", scheduleHandler.List)
 		schedules.DELETE("/schedules/:name", control, fwd.Single(), scheduleHandler.Delete)
-		schedules.POST("/schedules/:name/run", control, middleware.RequireAvailable(scheduleService.RunAvailable), fwd.Single(), scheduleHandler.Run)
+		// A run creates a task, so it counts as a create.
+		schedules.POST("/schedules/:name/run", control, middleware.RequireAvailable(scheduleService.RunAvailable), fwd.Single(), limitCreate, scheduleHandler.Run)
 
 		queues := admin(middleware.RequireScope(auth.ScopeQueuesRead))
 		queues.GET("/queues/:command/tasks", taskshttp.NewListTasksController(app.Scheduler).Handle)
@@ -115,7 +119,7 @@ func SetupMappings(app *Application) {
 		deadLetters.DELETE("/tasks/:id", control, fwd.Single(), taskshttp.NewDeleteTaskController(app.Scheduler).Handle)
 		deadLetters.POST("/queues/:command/dlq/requeue", control, fwd.Batch(), taskshttp.NewRequeueDLQController(app.Scheduler).Handle)
 		// Cleanup of the caller tenant's finished tasks past retention.
-		deadLetters.POST("/tasks/cleanup", control, fwd.Batch(), middleware.RateLimitAdminCleanup(app.RateLimiter, app.Config), taskshttp.NewCleanupExpiredController(app.Scheduler).Handle)
+		deadLetters.POST("/tasks/cleanup", control, fwd.Batch(), middleware.RateLimit(app.RateLimits, ratelimit.Cleanup), taskshttp.NewCleanupExpiredController(app.Scheduler).Handle)
 	}
 }
 

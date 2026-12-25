@@ -128,7 +128,9 @@ func (s *resultCallbackService) sendWithRetry(ctx context.Context, cmd domain.Co
 					break
 				}
 				metrics.RateLimitHitsTotal.WithLabelValues("webhook", "task_result").Inc()
-				if sleepOrDone(ctxAttempt, dec.RetryAfter) != nil {
+				// Every callback to this URL waits for the same token, so none
+				// looks for it more often than once a second.
+				if sleepOrDone(ctxAttempt, max(dec.RetryAfter, time.Second)) != nil {
 					span.End()
 					return
 				}

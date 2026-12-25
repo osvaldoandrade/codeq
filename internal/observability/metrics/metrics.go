@@ -153,7 +153,7 @@ var (
 		prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "rate_limit_hits_total",
-			Help:      "Total number of rate limit rejections, labeled by scope and operation.",
+			Help:      "Total number of requests over a rate limit, labeled by scope and operation. A Ready on a worker stream waits for its turn, any other request is refused.",
 		},
 		[]string{"scope", "operation"},
 	)
