@@ -40,6 +40,17 @@ func (e *duplicateSection) Error() string {
 	return fmt.Sprintf("%s already has a section for %s", e.file, e.version)
 }
 
+// halfWritten is a failure that came after the release began to write. What
+// it wrote stays on disk, so the message says how to get back.
+type halfWritten struct{ cause error }
+
+func (e *halfWritten) Error() string {
+	return e.cause.Error() + "\nthe release is half written: restore " + changelogFile + ", " +
+		upgradingFile + " and " + fragmentsDir + " from git, fix the cause and run it again"
+}
+
+func (e *halfWritten) Unwrap() error { return e.cause }
+
 // document is one of the two files a release rewrites.
 type document struct {
 	name  string
@@ -47,8 +58,9 @@ type document struct {
 }
 
 // release moves the fragments into a new section of CHANGELOG.md and of
-// UPGRADING.md. Both documents are built before either is written, and the
-// fragments are deleted last, so a refused release changes nothing.
+// UPGRADING.md. Both documents are built, and opened for writing, before
+// either is changed, and the fragments are deleted last: a release that is
+// refused, or that cannot write a document, changes nothing.
 func release(repo *os.Root, opts options, stdout io.Writer) error {
 	fragments, err := loadFragments(repo)
 	if err != nil {
@@ -61,14 +73,12 @@ func release(repo *os.Root, opts options, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	for _, doc := range documents {
-		if err = writeLines(repo, doc.name, doc.lines); err != nil {
-			return err
-		}
+	if err = writeDocuments(repo, documents); err != nil {
+		return err
 	}
 	for _, f := range fragments {
 		if err = repo.Remove(fragmentsDir + "/" + f.file); err != nil {
-			return err
+			return &halfWritten{cause: err}
 		}
 	}
 	fmt.Fprintf(stdout, "%s and %s: added the section of %s (%s) from %s, now deleted\n",
@@ -196,16 +206,39 @@ func readLines(repo *os.Root, name string) ([]string, error) {
 	return splitLines(string(data)), nil
 }
 
-// writeLines replaces the content of a document that already exists. It never
-// creates one: both documents are part of the repository, and a missing one
-// means --dir is not the repository root.
-func writeLines(repo *os.Root, name string, lines []string) error {
-	file, err := repo.OpenFile(name, os.O_WRONLY|os.O_TRUNC, 0)
-	if err != nil {
+// writeDocuments replaces the content of documents that already exist. It
+// never creates one: both are part of the repository, and a missing one means
+// --dir is not the repository root. Every document is opened before any is
+// changed, so one that cannot be written stops the release with nothing
+// changed.
+func writeDocuments(repo *os.Root, documents []document) error {
+	files := make([]*os.File, 0, len(documents))
+	defer func() {
+		for _, file := range files {
+			_ = file.Close() // rewrite closed it already, unless a step before it failed
+		}
+	}()
+	for _, doc := range documents {
+		file, err := repo.OpenFile(doc.name, os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		files = append(files, file)
+	}
+	for i, doc := range documents {
+		if err := rewrite(files[i], doc.lines); err != nil {
+			return &halfWritten{cause: err}
+		}
+	}
+	return nil
+}
+
+// rewrite replaces the content of an open document and closes it.
+func rewrite(file *os.File, lines []string) error {
+	if err := file.Truncate(0); err != nil {
 		return err
 	}
-	if _, err = file.WriteString(strings.Join(trimBlank(lines), "\n") + "\n"); err != nil {
-		_ = file.Close()
+	if _, err := file.WriteString(strings.Join(trimBlank(lines), "\n") + "\n"); err != nil {
 		return err
 	}
 	return file.Close()

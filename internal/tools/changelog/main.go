@@ -46,6 +46,9 @@ const (
 // dateLayout is the date of a release heading, as in Keep a Changelog.
 const dateLayout = "2006-01-02"
 
+// dateFlag is the flag of release that sets that date.
+const dateFlag = "date"
+
 // versionPattern is the rule the Cut Release workflow applies to its input.
 var versionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$`)
 
@@ -148,7 +151,7 @@ func parseOptions(name string, cmd command, args []string, now func() time.Time)
 	flags.SetOutput(io.Discard) // run reports the error together with the usage
 	flags.StringVar(&opts.dir, "dir", ".", "repository root")
 	if cmd.takesDate {
-		flags.StringVar(&opts.date, "date", "", "release date, YYYY-MM-DD (default: today)")
+		flags.StringVar(&opts.date, dateFlag, "", "release date, YYYY-MM-DD (default: today)")
 	}
 	positional, err := parseInterleaved(flags, args)
 	if err != nil {
@@ -168,7 +171,7 @@ func parseOptions(name string, cmd command, args []string, now func() time.Time)
 		return options{}, &usageError{msg: name + " takes no argument"}
 	}
 	if cmd.takesDate {
-		if opts.date, err = releaseDate(opts.date, now); err != nil {
+		if opts.date, err = releaseDate(flags, opts.date, now); err != nil {
 			return options{}, err
 		}
 	}
@@ -202,9 +205,12 @@ func parseVersion(arg string) (string, error) {
 	return version, nil
 }
 
-// releaseDate validates the date given on the command line, or returns today.
-func releaseDate(date string, now func() time.Time) (string, error) {
-	if date == "" {
+// releaseDate validates the date given on the command line, or returns today
+// when the flag is absent. A flag given with no value is a mistake, not today.
+func releaseDate(flags *flag.FlagSet, date string, now func() time.Time) (string, error) {
+	given := false
+	flags.Visit(func(f *flag.Flag) { given = given || f.Name == dateFlag })
+	if !given {
 		return now().Format(dateLayout), nil
 	}
 	if _, err := time.Parse(dateLayout, date); err != nil {

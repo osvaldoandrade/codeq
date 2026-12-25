@@ -188,6 +188,116 @@ on two lines.`,
 ---
 After the rule, on two lines.`,
 		},
+		// Only a marker of the same character, at least as long and alone on
+		// its line, closes a fenced block.
+		"a longer fence holds a shorter one": {
+			in: "- An example:\n" +
+				"  ````markdown\n" +
+				"  ```yaml\n" +
+				"  cluster:\n" +
+				"    enabled: true\n" +
+				"  ```\n" +
+				"  ````\n" +
+				"  after the block,\n" +
+				"  wrapped.",
+			want: "- An example:\n" +
+				"  ````markdown\n" +
+				"  ```yaml\n" +
+				"  cluster:\n" +
+				"    enabled: true\n" +
+				"  ```\n" +
+				"  ````\n" +
+				"  after the block, wrapped.",
+		},
+		"a backtick fence holds a line of tildes": {
+			in: "- Backticks around tildes:\n" +
+				"  ```\n" +
+				"  line one\n" +
+				"  ~~~ banner\n" +
+				"  line two\n" +
+				"  line three\n" +
+				"  ```\n" +
+				"- A later bullet that is\n" +
+				"  wrapped.",
+			want: "- Backticks around tildes:\n" +
+				"  ```\n" +
+				"  line one\n" +
+				"  ~~~ banner\n" +
+				"  line two\n" +
+				"  line three\n" +
+				"  ```\n" +
+				"- A later bullet that is wrapped.",
+		},
+		"a tilde fence holds a line of backticks": {
+			in: "- Tildes around backticks:\n" +
+				"  ~~~\n" +
+				"  line one\n" +
+				"  ```\n" +
+				"  line two\n" +
+				"  line three\n" +
+				"  ~~~\n" +
+				"- A later bullet that is\n" +
+				"  wrapped.",
+			want: "- Tildes around backticks:\n" +
+				"  ~~~\n" +
+				"  line one\n" +
+				"  ```\n" +
+				"  line two\n" +
+				"  line three\n" +
+				"  ~~~\n" +
+				"- A later bullet that is wrapped.",
+		},
+		"a marker with text after it does not close a fence, a longer one does": {
+			in: "```\n" +
+				"line one\n" +
+				"```yaml\n" +
+				"line two\n" +
+				"`````\n" +
+				"text after the block,\n" +
+				"wrapped.",
+			want: "```\n" +
+				"line one\n" +
+				"```yaml\n" +
+				"line two\n" +
+				"`````\n" +
+				"text after the block, wrapped.",
+		},
+		"three backticks that open inline code are text": {
+			in:   "- The marker\n  ```a``` opens no block,\n  so this line is joined.",
+			want: "- The marker ```a``` opens no block, so this line is joined.",
+		},
+		"a table needs no outer pipes": {
+			in: `- The limits:
+  key | default
+  --- | ---
+  body | 1 MiB
+  lease | 12 h
+- The next bullet,
+  wrapped.
+
+Left | Right
+:--- | ---:
+a | b
+
+Text after the table,
+wrapped.`,
+			want: `- The limits:
+  key | default
+  --- | ---
+  body | 1 MiB
+  lease | 12 h
+- The next bullet, wrapped.
+
+Left | Right
+:--- | ---:
+a | b
+
+Text after the table, wrapped.`,
+		},
+		"a pipe in a sentence makes no table": {
+			in:   "- Run\n  `codeq task list | jq .` and\n  read the output.",
+			want: "- Run `codeq task list | jq .` and read the output.",
+		},
 		"nothing": {in: "", want: ""},
 	}
 	for name, tc := range cases {

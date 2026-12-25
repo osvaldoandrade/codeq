@@ -74,6 +74,9 @@ func TestCheckNamesEveryBadFile(t *testing.T) {
 		"added-21-one-space.md":             {content: "- A thing,\n continued with one space.\n", reason: "line 2 is neither a bullet"},
 		"added-22-prose-after.md":           {content: "- A thing.\n\nA paragraph.\n", reason: "line 3 is neither a bullet"},
 		"added-23-heading-after.md":         {content: "- A thing.\n## More\n- Another.\n", reason: "line 2 is neither a bullet"},
+		// A hidden markdown file is checked like any other: skipped, it would
+		// never be released.
+		".fixed-25-hidden.md": {content: "- A thing.\n", reason: badName},
 	}
 	fragments := map[string]string{"fixed-30-fine.md": "- This one is fine.\n"}
 	for name, f := range bad {

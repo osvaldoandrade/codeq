@@ -124,10 +124,17 @@ jobs:
             exit 1
           fi
           VERSION="${RELEASE_TAG#v}"
+          # A release candidate is published under the dist-tag "next". The
+          # default, "latest", is what a plain npm install resolves, and it
+          # stays on the last final release.
+          DIST_TAG=latest
+          if [[ "${VERSION}" == *-rc.* ]]; then
+            DIST_TAG=next
+          fi
           cd npm
           npm version --no-git-tag-version "$VERSION"
           npm pack --dry-run
-          npm publish --access public --provenance
+          npm publish --access public --provenance --tag "$DIST_TAG"
 
       - name: Smoke test npm install
         shell: bash
