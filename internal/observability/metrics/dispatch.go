@@ -12,8 +12,12 @@ var (
 	// queue or a tenant bounds. A claim counts from the moment it goes for a
 	// task.
 	QueueInFlight = prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: namespace, Name: "queue_inflight", Help: "Tasks that workers hold, per command, on the node that leads them."}, []string{commandLabel})
+	// DispatchThrottledTotal counts the claims that maxDispatchPerSecond turned
+	// away, or left with fewer tasks than they asked for. A claim that waits
+	// counts each time it looks.
+	DispatchThrottledTotal = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: namespace, Name: "dispatch_throttled_total", Help: "Claim attempts that the dispatch rate of a queue turned away or cut short, per command."}, []string{commandLabel})
 )
 
 func init() {
-	prometheus.MustRegister(QueueInFlight)
+	prometheus.MustRegister(QueueInFlight, DispatchThrottledTotal)
 }

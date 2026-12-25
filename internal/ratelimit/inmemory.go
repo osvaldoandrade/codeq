@@ -47,10 +47,8 @@ type InMemoryLimiter struct {
 }
 
 type memBucketState struct {
-	mu       sync.Mutex
-	tokens   float64
-	capacity float64
-	lastTS   time.Time
+	mu sync.Mutex
+	*TokenBucket
 }
 
 // NewInMemoryLimiter constructs an in-memory limiter and starts a
@@ -96,50 +94,25 @@ func (l *InMemoryLimiter) Allow(ctx context.Context, scope string, subject strin
 	ratePerSec := float64(bucket.RequestsPerMinute) / 60.0
 	capacity := float64(bucket.BurstSize)
 
-	state := l.bucketFor(key, capacity)
+	state := l.bucketFor(key, ratePerSec, capacity)
 	state.mu.Lock()
 	defer state.mu.Unlock()
 
-	// Capacity can change on the fly (operator reconfig). Clamp tokens
-	// to the new ceiling on every Allow so a downward change takes
-	// effect without restart.
-	if state.capacity != capacity {
-		state.capacity = capacity
-		if state.tokens > capacity {
-			state.tokens = capacity
-		}
-	}
-
+	// Capacity can change on the fly (operator reconfig), and a downward
+	// change takes effect without restart.
 	now := l.now()
-	elapsed := now.Sub(state.lastTS).Seconds()
-	if elapsed > 0 {
-		state.tokens = math.Min(capacity, state.tokens+elapsed*ratePerSec)
-	}
-	state.lastTS = now
-
-	if state.tokens >= 1.0 {
-		state.tokens -= 1.0
+	state.Configure(ratePerSec, capacity, now)
+	if state.Take(now) {
 		_ = ctx
 		return Decision{Allowed: true}, nil
 	}
-	// Not enough tokens. Compute the wait until the bucket refills
-	// enough for one token; round up to the next second so clients
-	// don't poll busy.
-	var retryAfter time.Duration
-	if ratePerSec > 0 {
-		needed := 1.0 - state.tokens
-		secs := math.Ceil(needed / ratePerSec)
-		if secs < 1 {
-			secs = 1
-		}
-		retryAfter = time.Duration(secs) * time.Second
-	} else {
-		retryAfter = 60 * time.Second
-	}
-	return Decision{Allowed: false, RetryAfter: retryAfter}, nil
+	// Not enough tokens. Round the wait for the next one up to whole
+	// seconds so clients don't poll busy.
+	secs := math.Ceil(state.Wait(now).Seconds())
+	return Decision{Allowed: false, RetryAfter: time.Duration(secs) * time.Second}, nil
 }
 
-func (l *InMemoryLimiter) bucketFor(key string, capacity float64) *memBucketState {
+func (l *InMemoryLimiter) bucketFor(key string, ratePerSec, capacity float64) *memBucketState {
 	l.mu.RLock()
 	state, ok := l.buckets[key]
 	l.mu.RUnlock()
@@ -151,11 +124,7 @@ func (l *InMemoryLimiter) bucketFor(key string, capacity float64) *memBucketStat
 	if state, ok = l.buckets[key]; ok {
 		return state
 	}
-	state = &memBucketState{
-		tokens:   capacity,
-		capacity: capacity,
-		lastTS:   l.now(),
-	}
+	state = &memBucketState{TokenBucket: NewTokenBucket(ratePerSec, capacity, l.now())}
 	l.buckets[key] = state
 	return state
 }
@@ -184,7 +153,7 @@ func (l *InMemoryLimiter) gcOnce(idleThreshold time.Duration) {
 	l.mu.Lock()
 	for key, state := range l.buckets {
 		state.mu.Lock()
-		idle := state.lastTS.Before(cutoff)
+		idle := state.filled.Before(cutoff)
 		state.mu.Unlock()
 		if idle {
 			delete(l.buckets, key)

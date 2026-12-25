@@ -286,7 +286,7 @@ func TestCapSurvivesRestartAndChangeOfLeader(t *testing.T) {
 			waitEnqueue(t, repo, cmd, time.Time{})
 		}
 		take(t, repo, 2)
-		counted := func() int { n, _ := db.Leases.inFlight.usage(refOf(cmd, waitTenant)); return n }
+		counted := func() int { return db.Leases.inFlight.usage(refOf(cmd, waitTenant)).places }
 		if counted() != 2 {
 			t.Fatalf("the leader counts %d tasks in flight, want 2", counted())
 		}
@@ -541,7 +541,7 @@ func TestLeaseThatEndsDuringARebuildStaysAway(t *testing.T) {
 	t.Parallel()
 	table := newLeaseTable()
 	lease := leaseEntry{workerID: "w", cmd: waitCmd, tenantID: waitTenant, untilU: 1}
-	count := func() int { n, _ := table.inFlight.usage(refOf(waitCmd, waitTenant)); return n }
+	count := func() int { return table.inFlight.usage(refOf(waitCmd, waitTenant)).places }
 
 	over := table.recovering()
 	table.recover("stays", lease)
@@ -597,15 +597,17 @@ func TestInFlightForgetsIdleQueues(t *testing.T) {
 	for i := range 5 * tidyQueues {
 		cmd := domain.Command(fmt.Sprintf("queue-%d", i))
 		lim := dispatchLimits{queue: refOf(cmd, fmt.Sprintf("t%d", i%7))}
-		if room := f.giveUp(f.take(cmd, lim)); room != nil {
-			t.Fatalf("nobody was turned away from %v", room)
+		place, refused := f.take(cmd, lim)
+		if refused != notRefused {
+			t.Fatalf("a queue without a limit turned a claim away: %v", refused)
 		}
+		f.giveUp(place)
 	}
 	if len(f.queues) > tidyQueues || len(f.tenants) > 7 {
 		t.Fatalf("%d queues and %d tenants are kept", len(f.queues), len(f.tenants))
 	}
-	if ofQueue, ofTenant := f.usage(refOf("busy", "t0")); ofQueue != 1 || ofTenant != 1 || busy.places != 1 {
-		t.Fatalf("the busy queue has %d tasks, its tenant %d", ofQueue, ofTenant)
+	if used := f.usage(refOf("busy", "t0")); used.places != 1 || used.tenantPlaces != 1 || busy.places != 1 {
+		t.Fatalf("the busy queue and its tenant: %+v", used)
 	}
 }
 
@@ -634,8 +636,8 @@ func TestCapsUnderLoad(t *testing.T) {
 				cappedRound(t, repo, mustShardedResults(results), round, queueCap, tenantCap)
 				requireNobodyWaits(t, repos...)
 				for _, cmd := range []domain.Command{waitCmd, waitOtherCmd} {
-					if ofQueue, ofTenant := shared.usage(refOf(cmd, waitTenant)); ofQueue != 0 || ofTenant != 0 {
-						t.Fatalf("round %d: %d tasks of %s and %d of the tenant count after all are done", round, ofQueue, cmd, ofTenant)
+					if used := shared.usage(refOf(cmd, waitTenant)); used != (queueUsage{}) {
+						t.Fatalf("round %d: %+v of %s count after all tasks are done", round, used, cmd)
 					}
 				}
 				if t.Failed() {

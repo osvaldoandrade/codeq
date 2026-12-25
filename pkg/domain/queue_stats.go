@@ -26,4 +26,8 @@ type DispatchStats struct {
 	// tenant, with limits.tenantMaxInFlight as the most.
 	TenantInFlight    *int `json:"tenantInFlight,omitempty"`
 	TenantMaxInFlight int  `json:"tenantMaxInFlight,omitempty"`
+	// MaxDispatchPerSecond is the rate at which tasks are delivered in the long
+	// run. Throttled says that tasks are ready and the next one waits for it.
+	MaxDispatchPerSecond float64 `json:"maxDispatchPerSecond,omitempty"`
+	Throttled            bool    `json:"throttled,omitempty"`
 }

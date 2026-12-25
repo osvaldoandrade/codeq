@@ -321,7 +321,7 @@ func Open(opts Options) (*DB, error) {
 		fsyncOnCommit: opts.FsyncOnCommit,
 	}
 	wrapper.stripes.seed = maphash.MakeSeed()
-	wrapper.Leases.wake = wrapper.wakeQueue
+	wrapper.ShareInFlight(wrapper.Leases.inFlight)
 	if err := wrapper.recoverSeq(); err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("recover seq: %w", err)

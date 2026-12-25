@@ -3,6 +3,7 @@ package pebble
 import (
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -11,7 +12,8 @@ import (
 )
 
 // InFlight counts the tasks that workers hold, per queue and per tenant, and
-// turns a claim away when one more would pass a cap (ADR 0021).
+// turns a claim away when one more would pass a cap (ADR 0021). It also keeps
+// the throttle of each queue, which a claim has to pass in the same step.
 //
 // It counts places. A claim takes a place in the same step that compares the
 // count with the caps, before it takes a hint, so claims that run side by side
@@ -36,6 +38,10 @@ type InFlight struct {
 	// tenantMax caps the places of one tenant over all its queues; zero is no
 	// cap, and then tenants are not counted.
 	tenantMax int
+	// wake wakes a claim that waits for a queue. It runs without mu. now is
+	// time.Now outside of tests. Both are set before the first use.
+	wake func(queueRef)
+	now  func() time.Time
 
 	// mu is taken last, inside TaskRepository.dispatchMu and leaseTable.mu.
 	mu      sync.Mutex
@@ -53,6 +59,7 @@ type queueLoad struct {
 	// turnedAway says that the cap of the queue turned a claim away since the
 	// last place was given up.
 	turnedAway bool
+	throttle   *throttle // nil without a rate
 	gauge      prometheus.Gauge
 }
 
@@ -64,6 +71,15 @@ type tenantLoad struct {
 	turnedAway map[queueRef]struct{}
 }
 
+// refusal says which limit turned a claim away.
+type refusal int
+
+const (
+	notRefused refusal = iota
+	overCap
+	outOfTokens
+)
+
 // tidyQueues is the smallest number of queues InFlight tidies up at. Below it
 // the counters of idle queues cost less than making them again for each task.
 const tidyQueues = 1024
@@ -73,6 +89,8 @@ const tidyQueues = 1024
 func NewInFlight(tenantMax int) *InFlight {
 	return &InFlight{
 		tenantMax: tenantMax,
+		wake:      func(queueRef) {},
+		now:       time.Now,
 		queues:    make(map[queueRef]*queueLoad),
 		tenants:   make(map[string]*tenantLoad),
 		tidyAt:    tidyQueues,
@@ -82,32 +100,43 @@ func NewInFlight(tenantMax int) *InFlight {
 // ShareInFlight makes the store count its leases in f, together with the other
 // shards of the server. Like AttachReplicator it runs before the store has a
 // repository.
-func (d *DB) ShareInFlight(f *InFlight) { d.Leases.inFlight = f }
+//
+// Claims are woken through the store that came last. Any of them will do,
+// because a claim waits on every shard, and one that goes away again passes the
+// wake-up on in all of them.
+func (d *DB) ShareInFlight(f *InFlight) {
+	f.wake = d.wakeQueue
+	d.Leases.inFlight = f
+}
 
-// take takes a place for a claim, or returns nil when a cap turns it away.
-// command is the queue as the claim spells it, for the metric.
-func (f *InFlight) take(command domain.Command, lim dispatchLimits) *queueLoad {
+// take takes a place for a claim, and a token when the queue has a rate. It
+// returns nil when a limit turns the claim away. command is the queue as the
+// claim spells it, for the metric.
+func (f *InFlight) take(command domain.Command, lim dispatchLimits) (*queueLoad, refusal) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	q := f.loadLocked(command, lim.queue)
-	if !q.admitsLocked(lim) {
-		return nil
+	if refused := f.refusalLocked(q, lim); refused != notRefused {
+		return nil, refused
+	}
+	if q.throttle != nil {
+		q.throttle.bucket.Take(f.now())
 	}
 	q.enterLocked()
-	return q
+	return q, notRefused
 }
 
-// hasRoom reports whether take would give out a place now.
-func (f *InFlight) hasRoom(command domain.Command, lim dispatchLimits) bool {
-	if !lim.capped() {
-		return true
+// refuses reports whether take would turn a claim away now, and why.
+func (f *InFlight) refuses(command domain.Command, lim dispatchLimits) refusal {
+	if !lim.restrict() {
+		return notRefused
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.loadLocked(command, lim.queue).admitsLocked(lim)
+	return f.refusalLocked(f.loadLocked(command, lim.queue), lim)
 }
 
-// add counts a lease that exists already, whatever the caps say.
+// add counts a lease that exists already, whatever the limits say.
 func (f *InFlight) add(command domain.Command, queue queueRef) *queueLoad {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -116,14 +145,87 @@ func (f *InFlight) add(command domain.Command, queue queueRef) *queueLoad {
 	return q
 }
 
-// giveUp gives a place back and returns the queues in which a claim that was
-// turned away may succeed now. It does nothing without a place.
-func (f *InFlight) giveUp(q *queueLoad) []queueRef {
+// giveUp gives back the place of a lease that ended, and wakes the claims that
+// were turned away for want of it. It does nothing without a place.
+func (f *InFlight) giveUp(q *queueLoad) {
 	if q == nil {
-		return nil
+		return
 	}
 	f.mu.Lock()
+	room := q.leaveLocked()
+	f.mu.Unlock()
+	f.wakeAll(room)
+}
+
+// cancel gives back a place that led to no task, and the token with it: nothing
+// was delivered.
+func (f *InFlight) cancel(q *queueLoad) {
+	if q == nil {
+		return
+	}
+	f.mu.Lock()
+	room := q.leaveLocked()
+	if f.returnTokenLocked(q) {
+		room = append(room, q.queue)
+	}
+	f.mu.Unlock()
+	f.wakeAll(room)
+}
+
+func (f *InFlight) wakeAll(queues []queueRef) {
+	for _, queue := range queues {
+		f.wake(queue)
+	}
+}
+
+// queueUsage is how much of its limits a queue uses.
+type queueUsage struct {
+	places       int
+	tenantPlaces int // counted only with a cap per tenant
+	outOfTokens  bool
+}
+
+func (f *InFlight) usage(queue queueRef) queueUsage {
+	f.mu.Lock()
 	defer f.mu.Unlock()
+	var u queueUsage
+	if q := f.queues[queue]; q != nil {
+		u.places = q.places
+		u.outOfTokens = q.throttle != nil && q.throttle.bucket.Wait(f.now()) > 0
+	}
+	if t := f.tenants[queue.tenant]; t != nil {
+		u.tenantPlaces = t.places
+	}
+	return u
+}
+
+// refusalLocked reports which limit leaves no room for one more task, and sees
+// to it that a claim is woken when there is. The caller holds InFlight.mu.
+func (f *InFlight) refusalLocked(q *queueLoad, lim dispatchLimits) refusal {
+	switch {
+	case lim.maxInFlight > 0 && q.places >= lim.maxInFlight:
+		q.turnedAway = true
+		return overCap
+	case lim.tenantMaxInFlight > 0 && q.tenant != nil && q.tenant.places >= lim.tenantMaxInFlight:
+		q.tenant.turnedAway[q.queue] = struct{}{}
+		return overCap
+	case !f.hasTokenLocked(q, lim):
+		return outOfTokens
+	}
+	return notRefused
+}
+
+func (q *queueLoad) enterLocked() {
+	q.places++
+	q.gauge.Inc()
+	if q.tenant != nil {
+		q.tenant.places++
+	}
+}
+
+// leaveLocked gives up a place and returns the queues in which a claim that was
+// turned away may succeed now.
+func (q *queueLoad) leaveLocked() []queueRef {
 	q.places--
 	q.gauge.Dec()
 	var room []queueRef
@@ -142,42 +244,6 @@ func (f *InFlight) giveUp(q *queueLoad) []queueRef {
 		clear(t.turnedAway)
 	}
 	return room
-}
-
-// usage returns how many tasks the workers of a queue hold and, with a cap per
-// tenant, how many those of its tenant do.
-func (f *InFlight) usage(queue queueRef) (ofQueue, ofTenant int) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if q := f.queues[queue]; q != nil {
-		ofQueue = q.places
-	}
-	if t := f.tenants[queue.tenant]; t != nil {
-		ofTenant = t.places
-	}
-	return ofQueue, ofTenant
-}
-
-// admitsLocked reports whether the caps leave room for one more task and notes
-// when they do not. The caller holds InFlight.mu.
-func (q *queueLoad) admitsLocked(lim dispatchLimits) bool {
-	switch {
-	case lim.maxInFlight > 0 && q.places >= lim.maxInFlight:
-		q.turnedAway = true
-	case lim.tenantMaxInFlight > 0 && q.tenant != nil && q.tenant.places >= lim.tenantMaxInFlight:
-		q.tenant.turnedAway[q.queue] = struct{}{}
-	default:
-		return true
-	}
-	return false
-}
-
-func (q *queueLoad) enterLocked() {
-	q.places++
-	q.gauge.Inc()
-	if q.tenant != nil {
-		q.tenant.places++
-	}
 }
 
 // loadLocked returns the counters of a queue. They stay when the last task
@@ -203,19 +269,19 @@ func (f *InFlight) loadLocked(command domain.Command, queue queueRef) *queueLoad
 	return q
 }
 
-// dropIdleLocked drops the counters of every queue and tenant without a task.
-// Nobody holds a place in them, so nobody misses them. It runs when the number
-// of queues has doubled since it ran last: the memory follows the queues in
-// use, and one queue more costs the same on average however many there are.
+// dropIdleLocked drops the counters of every queue without a task, unless its
+// tokens still have to come back: a new bucket would be full. It runs when the
+// number of queues has doubled since it ran last: the memory follows the queues
+// in use, and one queue more costs the same on average however many there are.
 func (f *InFlight) dropIdleLocked() {
+	now := f.now()
+	clear(f.tenants)
 	for queue, q := range f.queues {
-		if q.places == 0 {
+		if q.places == 0 && (q.throttle == nil || q.throttle.bucket.Full(now)) {
 			delete(f.queues, queue)
-		}
-	}
-	for tenant, t := range f.tenants {
-		if t.places == 0 {
-			delete(f.tenants, tenant)
+		} else if q.tenant != nil {
+			// Whoever holds a place counts in this one, so it has to stay.
+			f.tenants[queue.tenant] = q.tenant
 		}
 	}
 	f.tidyAt = max(tidyQueues, 2*len(f.queues))

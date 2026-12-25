@@ -22,6 +22,8 @@ const (
 	limitedQueue      = "limited"
 	limitedOtherQueue = "limited-too"
 	keyMaxConsumers   = "maxConsumers"
+	keyMaxDispatch    = "maxDispatchPerSecond"
+	keyDispatchBurst  = "dispatchBurst"
 	keyInFlight       = "inFlight"
 	keyMaxInFlight    = "maxInFlight"
 	keyInProgress     = "inProgress"
@@ -74,6 +76,18 @@ func (s *wakeupServer) takeAll(t *testing.T, commands ...string) []string {
 		ids = append(ids, id)
 	}
 	return ids
+}
+
+// takeWaiting claims one task of a queue and waits for it, though less long than
+// a claim that nobody wakes.
+func (s *wakeupServer) takeWaiting(t *testing.T, command string, ids ...string) string {
+	t.Helper()
+	got := make(chan delivery, 1)
+	go func() {
+		status, id := s.post(t, pathClaim, map[string]any{keyCommands: []string{command}, fwdLease: 60, keyWaitSeconds: 20})
+		got <- delivery{status, id, time.Now()}
+	}()
+	return requireDelivered(t, got, ids...)
 }
 
 // settle ends the delivery of a task: result, nack, defer or abandon.
@@ -234,6 +248,47 @@ func TestCapHoldsAfterARestart(t *testing.T) {
 	requireDelivered(t, waiting, all...)
 }
 
+// A server whose version is pinned below the limits, to be able to go back,
+// takes the policies that the previous release takes and dispatches as it did. A
+// policy with a rate has to wait. Without the pin the limits apply, also those
+// that were stored before.
+func TestLimitsWaitForTheClusterVersion(t *testing.T) {
+	dir := t.TempDir()
+	previous := int(clusterversion.DispatchLimits.Since()) - 1
+	s := startWakeupServerAt(t, dir, 1, func(cfg *config.Config) { cfg.Raft.MaxClusterVersion = &previous })
+	s.limitQueue(t, limitedQueue, map[string]any{keyMaxConsumers: 1})
+	s.fill(t, limitedQueue, 4)
+	if got := s.takeAll(t, limitedQueue); len(got) != 4 {
+		t.Fatalf("took %d of 4 tasks: a limit applies at version %d", len(got), previous)
+	}
+	s.expectStats(t, limitedQueue, map[string]any{keyInFlight: 4, keyMaxInFlight: nil})
+
+	rate := limitedPolicy(map[string]any{keyMaxDispatch: 0.001})
+	refused := s.call(t, http.MethodPut, pathTopic(limitedOtherQueue), rate)
+	if message, _ := refused.body["message"].(string); refused.status != http.StatusServiceUnavailable || refused.body["error"] != "feature_unavailable" ||
+		!strings.Contains(message, "dispatch-limits") {
+		t.Fatalf("a rate at version %d: status %d, %s", previous, refused.status, refused.raw)
+	}
+	if r := s.call(t, http.MethodGet, pathTopic(limitedOtherQueue), nil); r.status != http.StatusNotFound {
+		t.Fatalf("the refused policy: status %d, %s", r.status, r.raw)
+	}
+	s.stop()
+
+	s = startWakeupServerAt(t, dir, 1)
+	s.fill(t, limitedQueue, 1)
+	if id := s.take(t, limitedQueue); id != "" {
+		t.Fatalf("took %s with four tasks in progress and a limit of 1", id)
+	}
+	s.expectStats(t, limitedQueue, map[string]any{keyInFlight: 4, keyMaxInFlight: 1})
+	if r := s.call(t, http.MethodPut, pathTopic(limitedOtherQueue), rate); r.status != http.StatusCreated {
+		t.Fatalf("a rate after the pin is gone: status %d, %s", r.status, r.raw)
+	}
+	s.fill(t, limitedOtherQueue, 2)
+	if got := s.takeAll(t, limitedOtherQueue); len(got) != 1 {
+		t.Fatalf("took %d tasks at once at a rate with a burst of 1", len(got))
+	}
+}
+
 // waitClusterVersion waits until every node is at version v.
 func (c *fwdCluster) waitClusterVersion(v clusterversion.Version) {
 	c.t.Helper()
@@ -354,6 +409,61 @@ func TestClusterAppliesNoCapsBeforeEveryNodeKnowsThem(t *testing.T) {
 	}
 }
 
+// A claim over the rate waits and gets its task when the next token comes, not
+// when it looks again on its own. The deliveries stay at the rate and the burst.
+func TestThrottleSpacesOutDeliveries(t *testing.T) {
+	const rate, burst = 4, 3
+	s := startWakeupServer(t, 2)
+	s.limitQueue(t, limitedQueue, map[string]any{keyMaxDispatch: rate, keyDispatchBurst: burst})
+	ids := s.fill(t, limitedQueue, 12)
+	start := time.Now()
+	delivered := func(n int) {
+		t.Helper()
+		if allowed := burst + rate*time.Since(start).Seconds(); float64(n) > allowed {
+			t.Fatalf("%d deliveries, and %.2f are allowed after %s", n, allowed, time.Since(start))
+		}
+	}
+	for n := range 7 {
+		s.takeWaiting(t, limitedQueue, ids...)
+		delivered(n + 1)
+	}
+	stream := s.openStream(t)
+	for n := 7; n < len(ids); {
+		stream.readyFor(t, 10, limitedQueue)
+		got := stream.next(t, wakeupFallback/2).GetTaskBatch().GetTasks()
+		if len(got) == 0 {
+			t.Fatal("the stream was answered without a task")
+		}
+		n += len(got)
+		delivered(n)
+	}
+}
+
+// The statistics say that a queue waits for its rate, and the metric counts the
+// claims that did.
+func TestThrottlingIsReported(t *testing.T) {
+	const command, series = "limited-rate", `codeq_dispatch_throttled_total{command="limited-rate"}`
+	s := startWakeupServer(t, 2)
+	before := s.metric(t, series)
+	// The next token is a quarter of an hour away.
+	s.limitQueue(t, command, map[string]any{keyMaxDispatch: 0.001})
+	s.expectStats(t, command, map[string]any{keyMaxDispatch: 0.001, "throttled": nil})
+	s.fill(t, command, 2)
+	s.expectStats(t, command, map[string]any{"throttled": nil})
+	if len(s.takeAll(t, command)) != 1 {
+		t.Fatal("a burst of one task did not deliver one")
+	}
+	if got := s.metric(t, series) - before; got != 1 {
+		t.Fatalf("%s rose by %v with one claim that found no token", series, got)
+	}
+	s.expectStats(t, command, map[string]any{keyInFlight: 1, "throttled": true})
+	s.limitQueue(t, command, nil)
+	if len(s.takeAll(t, command)) != 1 {
+		t.Fatal("the queue is throttled without a rate")
+	}
+	s.expectStats(t, command, map[string]any{keyMaxDispatch: nil, "throttled": nil})
+}
+
 // The metric counts the tasks in progress per command.
 func TestInFlightMetricIsExposed(t *testing.T) {
 	const command, series = "limited-metric", `codeq_queue_inflight{command="limited-metric"}`
@@ -372,7 +482,8 @@ func TestInFlightMetricIsExposed(t *testing.T) {
 	}
 }
 
-// metric returns the value of one series of GET /metrics.
+// metric returns the value of one series of GET /metrics, or zero when the
+// server has not reported it yet.
 func (s *wakeupServer) metric(t *testing.T, series string) float64 {
 	t.Helper()
 	resp, err := s.client.Get(s.url + "/metrics")
@@ -393,6 +504,5 @@ func (s *wakeupServer) metric(t *testing.T, series string) float64 {
 			return n
 		}
 	}
-	t.Fatalf("GET /metrics has no series %s", series)
 	return 0
 }

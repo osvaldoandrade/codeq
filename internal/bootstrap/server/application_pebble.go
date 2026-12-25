@@ -769,14 +769,17 @@ func (rt *pebbleRuntime) httpEngine() *gin.Engine {
 }
 
 func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.SchedulerService, results services.ResultsService) *Application {
-	topics := topicsapp.NewGatedStore(rt.topicStore, func() error { return rt.gate.Require(clusterversion.TopicCatalog) })
+	topics := topicsapp.NewService(
+		topicsapp.NewGatedStore(rt.topicStore, func() error { return rt.gate.Require(clusterversion.TopicCatalog) }), time.Now,
+		topicsapp.WithDispatchLimits(func() error { return rt.gate.Require(clusterversion.DispatchLimits) }),
+	)
 	app := &Application{
 		Config:      rt.cfg,
 		Engine:      engine,
 		Scheduler:   scheduler,
 		Results:     results,
 		Subs:        rt.subs,
-		Topics:      topicsapp.NewService(topics, time.Now),
+		Topics:      topics,
 		Logger:      rt.logger,
 		TZ:          rt.loc,
 		RateLimiter: rt.limiter,

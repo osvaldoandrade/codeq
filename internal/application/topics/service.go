@@ -15,23 +15,43 @@ type Store interface {
 	Delete(context.Context, string, string) error
 }
 
+// Option sets an optional collaborator of the Service.
+type Option func(*Service)
+
+// WithDispatchLimits tells the service whether the cluster applies the dispatch
+// limits of a policy: applied returns nil when it does, and otherwise what it is
+// waiting for. Until then a policy with a field of queuetopic.Dispatch, which
+// releases before v0.7.0 do not know, is refused with that error. Without this
+// option the fields are always accepted.
+func WithDispatchLimits(applied func() error) Option {
+	return func(s *Service) { s.dispatchLimits = applied }
+}
+
 // Service coordinates validation and persistence without transport concerns.
 type Service struct {
-	store Store
-	now   func() time.Time
+	store          Store
+	now            func() time.Time
+	dispatchLimits func() error
 }
 
 // NewService builds a topic administration service.
-func NewService(store Store, now func() time.Time) *Service {
+func NewService(store Store, now func() time.Time, opts ...Option) *Service {
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{store: store, now: now}
+	s := &Service{store: store, now: now, dispatchLimits: func() error { return nil }}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 // Upsert creates or reconciles a topic policy idempotently.
 func (s *Service) Upsert(ctx context.Context, tenantID, topicName string, policy queuetopic.Policy) (queuetopic.Topic, bool, bool, error) {
 	desired, err := queuetopic.New(tenantID, topicName, policy, s.now())
+	if err == nil && desired.Policy.Dispatch != (queuetopic.Dispatch{}) {
+		err = s.dispatchLimits()
+	}
 	if err != nil {
 		return queuetopic.Topic{}, false, false, err
 	}

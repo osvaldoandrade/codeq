@@ -26,7 +26,7 @@ func (r *TaskRepository) QueueStats(ctx context.Context, cmd domain.Command, ten
 	if err != nil {
 		return nil, err
 	}
-	stats.DispatchStats, err = dispatchStats(ctx, []*TaskRepository{r}, cmd, tenantID)
+	stats.DispatchStats, err = dispatchStats(ctx, []*TaskRepository{r}, cmd, tenantID, stats.Ready)
 	return stats, err
 }
 

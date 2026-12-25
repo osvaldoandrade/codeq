@@ -15,8 +15,9 @@ import (
 // popHint takes the oldest hint of a queue, as a claim without limits does, and
 // leaves it in flight.
 func (r *TaskRepository) popHint(ctx context.Context, cmd domain.Command, tenantID string, prio int) (pendingHint, bool) {
-	h, ok := r.popHintWithinBudget(ctx, cmd, tenantID, prio, dispatchLimits{queue: refOf(cmd, tenantID)}, nil)
-	r.leases.giveUp(h.place)
+	view := &queueView{lim: dispatchLimits{queue: refOf(cmd, tenantID)}}
+	h, ok := r.popHintWithinBudget(ctx, cmd, tenantID, prio, view, nil)
+	r.leases.inFlight.cancel(h.place)
 	return h.pendingHint, ok
 }
 

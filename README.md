@@ -440,8 +440,10 @@ node of the cluster still runs a release before v0.7.0, topic operations answer
 
 `maxConsumers` in the policy of a topic is the most tasks of its queue that may
 be in progress at once, and `limits.tenantMaxInFlight` in the configuration is
-the same for all queues of a tenant together. A claim over a limit is not
-refused: it waits, and the end of a task wakes it.
+the same for all queues of a tenant together. `maxDispatchPerSecond` is how many
+tasks of the queue are delivered per second, with a burst of `dispatchBurst` after
+a quiet time. A claim over a limit is not refused: it waits, and is woken when the
+limit allows its task.
 `GET /v1/codeq/admin/queues/{command}` shows the tasks in progress next to the
 limits. [docs/dispatch-limits.md](docs/dispatch-limits.md) describes what counts,
 and how the limits behave in a cluster.

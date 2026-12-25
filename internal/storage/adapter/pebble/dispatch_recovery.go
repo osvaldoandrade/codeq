@@ -383,22 +383,58 @@ func (r *TaskRepository) readyPriorities(cmd domain.Command, tenantID string) pr
 		// queue reads the limits again and reports the error.
 		lim = dispatchLimits{queue: refOf(cmd, tenantID)}
 	}
-	return r.readyWithin(cmd, tenantID, lim)
+	ready, _ := r.readyWithin(cmd, tenantID, lim)
+	return ready
 }
 
 // readyWithin is readyPriorities for a caller that knows the limits of the
 // queue. A paused queue looks empty whatever its limits say, and the resume
-// wakes a claim for it (pausedQueues). When a cap leaves no room the queue looks
-// empty too, and the end of the next lease wakes a claim for it (InFlight).
-func (r *TaskRepository) readyWithin(cmd domain.Command, tenantID string, lim dispatchLimits) prioritySet {
+// wakes a claim for it (pausedQueues). When a limit leaves no room the queue
+// looks empty too, and a claim is woken for it once there is room (InFlight).
+// readyWithin also says which limit it was.
+func (r *TaskRepository) readyWithin(cmd domain.Command, tenantID string, lim dispatchLimits) (prioritySet, refusal) {
 	if r.db.queuePause(cmd, tenantID).Paused {
-		return 0
+		return 0, notRefused
 	}
 	ready := r.hintedPriorities(cmd, tenantID)
-	if ready != 0 && !r.leases.inFlight.hasRoom(cmd, lim) {
-		return 0
+	if ready == 0 {
+		return 0, notRefused
 	}
-	return ready
+	if refused := r.leases.inFlight.refuses(cmd, lim); refused != notRefused {
+		return 0, refused
+	}
+	return ready, notRefused
+}
+
+// queueView is a queue as one claim finds it.
+type queueView struct {
+	lim dispatchLimits
+	// ready are the priorities that may have a task for the claim. There are
+	// none once a limit has turned the claim away.
+	ready prioritySet
+}
+
+// lookAt is the first look of a claim at a queue.
+func (r *TaskRepository) lookAt(ctx context.Context, cmd domain.Command, tenantID string) (queueView, error) {
+	lim, err := r.db.limitsOf(ctx, cmd, tenantID)
+	if err != nil {
+		return queueView{}, err
+	}
+	view := queueView{lim: lim}
+	var refused refusal
+	if view.ready, refused = r.readyWithin(cmd, tenantID, lim); refused != notRefused {
+		view.turnAway(cmd, refused)
+	}
+	return view, nil
+}
+
+// turnAway ends the look of a claim at the queue: a limit that leaves no room
+// for this task leaves none for a task of another priority.
+func (v *queueView) turnAway(cmd domain.Command, refused refusal) {
+	v.ready = 0
+	if refused == outOfTokens {
+		metrics.DispatchThrottledTotal.WithLabelValues(string(cmd)).Inc()
+	}
 }
 
 // hintedPriorities returns the priorities of (cmd, tenant) that have hints, in
@@ -430,13 +466,13 @@ type takenHint struct {
 }
 
 // popHintWithinBudget takes the oldest hint of (cmd, tenant, prio) that is
-// not already in flight, and a place for its task. When a cap leaves no place
+// not already in flight, and a place for its task. When a limit leaves no place
 // the hint stays where it is. A nil budget preserves the batch-claim traversal.
 // Single claims account for every removed hint, including a reserved task,
 // before inspecting its body. A queue that drains is dropped, so an idle
 // tuple holds no memory and a probe of an empty priority allocates nothing;
 // an overflowed queue is refilled from Pebble when it is found empty.
-func (r *TaskRepository) popHintWithinBudget(ctx context.Context, cmd domain.Command, tenantID string, prio int, lim dispatchLimits, remaining *int) (takenHint, bool) {
+func (r *TaskRepository) popHintWithinBudget(ctx context.Context, cmd domain.Command, tenantID string, prio int, view *queueView, remaining *int) (takenHint, bool) {
 	key := queueKey(cmd, tenantID, prio)
 	r.dispatchMu.Lock()
 	defer r.dispatchMu.Unlock()
@@ -455,7 +491,9 @@ func (r *TaskRepository) popHintWithinBudget(ctx context.Context, cmd domain.Com
 		h := takenHint{pendingHint: next}
 		_, busy := r.inflight[h.id]
 		if !busy {
-			if h.place = r.leases.inFlight.take(cmd, lim); h.place == nil {
+			var refused refusal
+			if h.place, refused = r.leases.inFlight.take(cmd, view.lim); refused != notRefused {
+				view.turnAway(cmd, refused)
 				return takenHint{}, false
 			}
 		}

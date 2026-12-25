@@ -103,7 +103,7 @@ var (
 	FinishedIndex   = introduce(2, "finished-index", "the listings of finished tasks answer 503 and tasks keep no attempt log")
 	QueueState      = introduce(2, "queue-state", "pausing, resuming and purging a queue answers 503")
 	SchedulesV2     = introduce(2, "schedules-v2", "a manual run, and a schedule that uses a part new in v0.7.0, answer 503; no history is kept")
-	DispatchLimits  = introduce(2, "dispatch-limits", "tasks are dispatched without limits")
+	DispatchLimits  = introduce(2, "dispatch-limits", "tasks are dispatched without limits, and a topic with `maxDispatchPerSecond` answers 503")
 )
 
 // introduce declares a feature: the cluster version that turns it on, its

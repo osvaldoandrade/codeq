@@ -344,7 +344,7 @@ func (s *ShardedTaskRepository) QueueStats(ctx context.Context, cmd domain.Comma
 		out.QueuePause = st.QueuePause // the shards share one set of paused queues
 	}
 	var err error
-	out.DispatchStats, err = dispatchStats(ctx, s.shards, cmd, tenantID)
+	out.DispatchStats, err = dispatchStats(ctx, s.shards, cmd, tenantID, out.Ready)
 	return out, err
 }
 

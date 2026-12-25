@@ -126,16 +126,15 @@ func (r *TaskRepository) retireHeld(held *expiredHints) error {
 // adds the id to the inprog set, updates the task body, and writes the
 // lease — all in one batch so we never observe a half-moved task.
 func (r *TaskRepository) popFromAnyPriority(ctx context.Context, workerID string, cmd domain.Command, leaseSeconds int, tenantID string, remaining *int, held *expiredHints) (*domain.Task, bool, error) {
-	lim, err := r.db.limitsOf(ctx, cmd, tenantID)
+	view, err := r.lookAt(ctx, cmd, tenantID)
 	if err != nil {
 		return nil, false, err
 	}
-	ready := r.readyWithin(cmd, tenantID, lim)
 	for p := coretask.MaxPriority; p >= coretask.MinPriority && *remaining > 0; p-- {
-		if !ready.has(p) {
+		if !view.ready.has(p) {
 			continue
 		}
-		t, ok, err := r.tryPopPriority(ctx, workerID, cmd, p, leaseSeconds, tenantID, lim, remaining, held)
+		t, ok, err := r.tryPopPriority(ctx, workerID, cmd, p, leaseSeconds, tenantID, &view, remaining, held)
 		if err != nil {
 			return nil, false, err
 		}
@@ -146,9 +145,9 @@ func (r *TaskRepository) popFromAnyPriority(ctx context.Context, workerID string
 	return nil, false, ctx.Err()
 }
 
-func (r *TaskRepository) tryPopPriority(ctx context.Context, workerID string, cmd domain.Command, priority, leaseSeconds int, tenantID string, lim dispatchLimits, remaining *int, held *expiredHints) (*domain.Task, bool, error) {
+func (r *TaskRepository) tryPopPriority(ctx context.Context, workerID string, cmd domain.Command, priority, leaseSeconds int, tenantID string, view *queueView, remaining *int, held *expiredHints) (*domain.Task, bool, error) {
 	for *remaining > 0 {
-		h, ok := r.popHintWithinBudget(ctx, cmd, tenantID, priority, lim, remaining)
+		h, ok := r.popHintWithinBudget(ctx, cmd, tenantID, priority, view, remaining)
 		if !ok {
 			return nil, false, ctx.Err()
 		}
@@ -160,7 +159,7 @@ func (r *TaskRepository) tryPopPriority(ctx context.Context, workerID string, cm
 		}
 		if result != claimTaken {
 			// Before the next hint: this claim may need the place itself.
-			r.leases.giveUp(h.place)
+			r.leases.inFlight.cancel(h.place)
 		}
 		if err == nil && result == claimExpired {
 			// The hint stays in flight until its row retires with the rest.
@@ -355,7 +354,7 @@ func (r *TaskRepository) dropEntry(key []byte) error {
 }
 
 // batchHint is a hint a batch claim has in hand, with the key of its entry and
-// the place taken under the caps for its task.
+// the place taken for its task.
 type batchHint struct {
 	heldHint
 	entry []byte
@@ -365,7 +364,7 @@ type batchHint struct {
 // popBatch pops up to max hints, highest priority first within each command,
 // and takes the stripes of their tasks. Every hint it returns leads to an entry.
 // The others are finished and replaced, so there are fewer than max only when
-// the queues have no more, or when a cap leaves no room for more.
+// the queues have no more, or when a limit leaves no room for more.
 //
 // What counts is the entry as it is under the stripe (see completeClaim), and
 // the stripes of a claim are taken in one call. So when some hints of a batch led
@@ -410,26 +409,25 @@ func (r *TaskRepository) popBatch(ctx context.Context, commands []domain.Command
 // putDown finishes a hint that a batch claim had in hand. Its place goes to
 // others, unless a lease has it.
 func (r *TaskRepository) putDown(tenantID string, h batchHint, republish bool) {
-	r.leases.giveUp(h.place)
+	r.leases.inFlight.cancel(h.place)
 	r.finishHint(h.cmd, tenantID, h.priority, h.hint, republish)
 }
 
 // fillBatch pops hints until there are max of them, the queues have no more, or
-// a cap leaves no room for more. If check is set it adds only hints that lead to
-// an entry.
+// a limit leaves no room for more. If check is set it adds only hints that lead
+// to an entry.
 func (r *TaskRepository) fillBatch(ctx context.Context, hints []batchHint, commands []domain.Command, tenantID string, max int, check bool) ([]batchHint, error) {
 	for _, cmd := range commands {
 		if len(hints) == max {
 			break
 		}
-		lim, err := r.db.limitsOf(ctx, cmd, tenantID)
+		view, err := r.lookAt(ctx, cmd, tenantID)
 		if err != nil {
 			return hints, err
 		}
-		ready := r.readyWithin(cmd, tenantID, lim)
 		for p := coretask.MaxPriority; p >= coretask.MinPriority; p-- {
-			for ready.has(p) && len(hints) < max {
-				h, ok := r.popHintWithinBudget(ctx, cmd, tenantID, p, lim, nil)
+			for view.ready.has(p) && len(hints) < max {
+				h, ok := r.popHintWithinBudget(ctx, cmd, tenantID, p, &view, nil)
 				if !ok {
 					break
 				}

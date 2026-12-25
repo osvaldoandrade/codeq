@@ -46,10 +46,7 @@ type leaseEntry struct {
 // table of a shard that it does not lead does not count: its entries are those
 // of an earlier leadership, or of the store as it was opened.
 type leaseTable struct {
-	// inFlight and wake are set before the first use of the table. wake tells
-	// the claims that wait for a queue that a cap may have room again.
-	inFlight *InFlight
-	wake     func(queueRef)
+	inFlight *InFlight // set before the first use of the table
 
 	mu     sync.RWMutex
 	m      map[string]leaseEntry
@@ -62,7 +59,6 @@ type leaseTable struct {
 func newLeaseTable() *leaseTable {
 	return &leaseTable{
 		inFlight: NewInFlight(0),
-		wake:     func(queueRef) {},
 		m:        make(map[string]leaseEntry, 1024),
 		counts:   true,
 	}
@@ -78,12 +74,11 @@ func (t *leaseTable) Set(taskID, workerID string, cmd domain.Command, tenantID s
 // the place it took in e.place.
 func (t *leaseTable) grant(taskID string, e leaseEntry) {
 	t.mu.Lock()
-	room := t.putLocked(taskID, e)
-	t.mu.Unlock()
-	t.wakeAll(room)
+	defer t.mu.Unlock()
+	t.putLocked(taskID, e)
 }
 
-func (t *leaseTable) putLocked(taskID string, e leaseEntry) []queueRef {
+func (t *leaseTable) putLocked(taskID string, e leaseEntry) {
 	delete(t.ended, taskID)
 	replaced := t.m[taskID].place
 	if t.counts && e.place == nil {
@@ -94,7 +89,7 @@ func (t *leaseTable) putLocked(taskID string, e leaseEntry) []queueRef {
 		replaced, e.place = e.place, nil
 	}
 	t.m[taskID] = e
-	return t.inFlight.giveUp(replaced)
+	t.inFlight.giveUp(replaced)
 }
 
 // Delete drops the entry for taskID. Idempotent.
@@ -106,18 +101,7 @@ func (t *leaseTable) Delete(taskID string) {
 		t.ended[taskID] = struct{}{}
 	}
 	t.mu.Unlock()
-	t.giveUp(place)
-}
-
-// giveUp gives back a place that no lease has, or that the lease of a task no
-// longer needs, and wakes the claims that waited for it.
-func (t *leaseTable) giveUp(place *queueLoad) { t.wakeAll(t.inFlight.giveUp(place)) }
-
-// wakeAll runs without mu: a woken claim may look at the table at once.
-func (t *leaseTable) wakeAll(queues []queueRef) {
-	for _, queue := range queues {
-		t.wake(queue)
-	}
+	t.inFlight.giveUp(place)
 }
 
 // Get returns the entry and whether it exists. Reaper uses this to
@@ -177,23 +161,20 @@ func (t *leaseTable) Clear() {
 		return
 	}
 	t.mu.Lock()
-	room := t.uncountLocked()
+	defer t.mu.Unlock()
+	t.uncountLocked()
 	t.m = make(map[string]leaseEntry, 1024)
-	t.mu.Unlock()
-	t.wakeAll(room)
 }
 
 // setCounting says whether the leases of the table count toward the caps, which
 // they do while this node leads the shard.
 func (t *leaseTable) setCounting(counts bool) {
 	t.mu.Lock()
-	var room []queueRef
+	defer t.mu.Unlock()
 	if !counts {
-		room = t.uncountLocked()
+		t.uncountLocked()
 	}
 	t.counts = counts
-	t.mu.Unlock()
-	t.wakeAll(room)
 }
 
 // counting reports whether this node dispatches the tasks of the shard and
@@ -205,16 +186,14 @@ func (t *leaseTable) counting() bool {
 }
 
 // uncountLocked gives up the places of every entry. Caller holds mu.
-func (t *leaseTable) uncountLocked() []queueRef {
-	var room []queueRef
+func (t *leaseTable) uncountLocked() {
 	for id, e := range t.m {
 		if e.place != nil {
-			room = append(room, t.inFlight.giveUp(e.place)...)
+			t.inFlight.giveUp(e.place)
 			e.place = nil
 			t.m[id] = e
 		}
 	}
-	return room
 }
 
 // recovering starts a scan of the store for leases, and the returned function
@@ -236,12 +215,10 @@ func (t *leaseTable) recovering() func() {
 // and hold a place until the lease would have run out.
 func (t *leaseTable) recover(taskID string, e leaseEntry) {
 	t.mu.Lock()
-	var room []queueRef
+	defer t.mu.Unlock()
 	if _, over := t.ended[taskID]; !over {
-		room = t.putLocked(taskID, e)
+		t.putLocked(taskID, e)
 	}
-	t.mu.Unlock()
-	t.wakeAll(room)
 }
 
 // Len returns the current entry count. Used by tests and metrics.
