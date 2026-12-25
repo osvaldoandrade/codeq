@@ -25,7 +25,8 @@ type RemovedKeyError struct {
 	// RemovedIn is the release that removed the setting.
 	RemovedIn string
 	// Replacement is the configuration key that takes over, or empty when
-	// nothing replaces the setting and it is only to be deleted.
+	// none does: Hint says whether there is something else to do than to
+	// delete the setting.
 	Replacement string
 	// Hint tells the operator what to do.
 	Hint string
@@ -48,28 +49,32 @@ type removedSetting struct {
 
 const (
 	releaseV060     = "v0.6.0"
+	releaseV070     = "v0.7.0"
 	replacementRaft = "raft"
 )
 
 // The removed top-level keys of the configuration file.
 const (
-	keyCluster       = "cluster"
-	keySharding      = "sharding"
-	keyRedisAddr     = "redisAddr"
-	keyRedisPassword = "redisPassword"
+	keyCluster               = "cluster"
+	keySharding              = "sharding"
+	keyRedisAddr             = "redisAddr"
+	keyRedisPassword         = "redisPassword"
+	keyAllowProducerAsWorker = "allowProducerAsWorker"
 )
 
 // The removed environment variables.
 const (
-	envClusterEnabled  = "CLUSTER_ENABLED"
-	envClusterSelfID   = "CLUSTER_SELF_ID"
-	envClusterGRPCAddr = "CLUSTER_GRPC_ADDR"
-	envClusterNodes    = "CLUSTER_NODES"
+	envClusterEnabled        = "CLUSTER_ENABLED"
+	envClusterSelfID         = "CLUSTER_SELF_ID"
+	envClusterGRPCAddr       = "CLUSTER_GRPC_ADDR"
+	envClusterNodes          = "CLUSTER_NODES"
+	envAllowProducerAsWorker = "ALLOW_PRODUCER_AS_WORKER"
 )
 
 // removedYAMLKeys are the top-level keys of the configuration file that no
 // longer exist. Their presence is refused whatever the value: "cluster:
-// {enabled: false}" still describes a mode the server no longer has.
+// {enabled: false}" still describes a mode the server no longer has. The
+// exception is allowProducerAsWorker; see dropProducerAsWorker.
 var removedYAMLKeys = map[string]removedSetting{
 	keyCluster: {
 		removedIn:   releaseV060,
@@ -115,6 +120,65 @@ func removedVariables() []error {
 		// loader reads.
 		if os.Getenv(name) != "" {
 			errs = append(errs, removedEnvSetting.errorFor(name, true))
+		}
+	}
+	return errs
+}
+
+// What an operator reads about allowProducerAsWorker, a switch for the whole
+// installation, when the configuration has it on and when it has it off.
+var (
+	producerAsWorkerOn = removedSetting{
+		removedIn: releaseV070,
+		hint: "it let every token that may create tasks work on them too; give the tokens of your workers " +
+			"the worker scopes they use and eventTypes, and delete this setting",
+	}
+	producerAsWorkerOff = removedSetting{
+		removedIn: releaseV070,
+		hint:      "it is off, which is how the server works without it; delete this setting",
+	}
+)
+
+// dropProducerAsWorker decides what comes of a configuration that still has
+// allowProducerAsWorker: in the file, or as a variable, which wins over the
+// file as for every setting. With the setting on, the server would do less
+// than the configuration says, so that is an error. With the setting off
+// nothing changes, and Deprecations tells the operator to delete it. It names
+// every place that has the setting: a true in the file that a variable turns
+// off has to go together with the variable.
+//
+// Every other removed setting is refused whatever its value, "cluster:
+// {enabled: false}" included. The difference is deliberate: no installer ever
+// wrote a cluster key, but up to v0.6.0 the Helm chart and codeq install wrote
+// this setting whether or not anybody asked for it. Refusing their false would
+// stop operators who never chose it.
+func (c *Config) dropProducerAsWorker(inFile *bool) []error {
+	env := &environment{get: os.Getenv}
+	var inEnvironment *bool
+	env.optionalBoolean(&inEnvironment, envAllowProducerAsWorker)
+
+	on := inFile != nil && *inFile
+	if inEnvironment != nil {
+		on = *inEnvironment
+	}
+	errs := env.errs
+	for _, place := range []struct {
+		name  string
+		env   bool
+		value *bool
+	}{
+		{keyAllowProducerAsWorker, false, inFile},
+		{envAllowProducerAsWorker, true, inEnvironment},
+	} {
+		switch {
+		case place.value == nil:
+		case !on:
+			c.superfluous = append(c.superfluous, Deprecation{
+				Setting: keyAllowProducerAsWorker,
+				Message: producerAsWorkerOff.errorFor(place.name, place.env).Error(),
+			})
+		case *place.value:
+			errs = append(errs, producerAsWorkerOn.errorFor(place.name, place.env))
 		}
 	}
 	return errs

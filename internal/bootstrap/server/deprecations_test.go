@@ -5,16 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"os/exec"
-	"slices"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/pkg/config"
-	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 const (
@@ -26,7 +24,7 @@ const (
 )
 
 // deprecationWarning is a log line about something deprecated.
-type deprecationWarning struct{ Level, Msg, Event, Setting, TenantID, WorkerID string }
+type deprecationWarning struct{ Level, Msg, Event, Setting, TenantID string }
 
 // loggedByChild runs the calling test again in a child process, with helper in
 // its environment, and returns what it logged with event. A server logs to the
@@ -59,72 +57,53 @@ func loggedByChild(t *testing.T, helper, event string) []deprecationWarning {
 }
 
 // TestStartWarnsOnceAboutADeprecatedSetting starts the application in a child
-// process, because it logs to the standard output of the process. A deprecated
-// setting still works, so the server starts, and its log names the setting in
-// one warning. Without the setting there is none.
+// process, because it logs to the standard output of the process. The setting is
+// gone, but a configuration that has it off changes nothing, so the server
+// starts, and its log names the setting in one warning. Without the setting
+// there is none.
 func TestStartWarnsOnceAboutADeprecatedSetting(t *testing.T) {
 	if helper := os.Getenv(deprecationHelperEnv); helper != "" {
-		startWithProducerAsWorker(t, helper == "true")
+		startWithProducerAsWorker(t, helper)
 		return
 	}
 	const event = "codeq_deprecated_setting"
-	if warnings := loggedByChild(t, "false", event); len(warnings) != 0 {
+	if warnings := loggedByChild(t, "null", event); len(warnings) != 0 {
 		t.Errorf("a server without the setting warns about it: %+v", warnings)
 	}
-	warnings := loggedByChild(t, "true", event)
+	warnings := loggedByChild(t, "false", event)
 	if len(warnings) != 1 || warnings[0].Level != "WARN" || warnings[0].Setting != "allowProducerAsWorker" ||
-		!strings.HasPrefix(warnings[0].Msg, "allowProducerAsWorker is deprecated: v0.7.0 removes it.") {
+		!strings.HasPrefix(warnings[0].Msg, `configuration key "allowProducerAsWorker" was removed in v0.7.0: `) {
 		t.Errorf("warnings %+v, want one about allowProducerAsWorker", warnings)
 	}
 }
 
-// startWithProducerAsWorker is the child process of the test above.
-func startWithProducerAsWorker(t *testing.T, allow bool) {
+// startWithProducerAsWorker is the child process of the test above. It loads
+// its configuration from a file, because only the loader knows the setting.
+func startWithProducerAsWorker(t *testing.T, value string) {
 	t.Helper()
-	cfg := newTopicPebbleConfig(t, t.TempDir()+"/pebble")
-	cfg.LogLevel = levelOfWarnings
-	cfg.AllowProducerAsWorker = allow
+	dir := t.TempDir()
+	path := filepath.Join(dir, "codeq.yml")
+	file := fmt.Sprintf(`
+logLevel: %s
+localArtifactsDir: %s
+persistenceConfig: {path: %s}
+producerAuthProvider: static
+producerAuthConfig: {token: producer}
+workerAuthProvider: static
+workerAuthConfig: {token: worker}
+allowProducerAsWorker: %s
+`, levelOfWarnings, dir, filepath.Join(dir, "pebble"), value)
+	if err := os.WriteFile(path, []byte(file), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	app, err := NewApplication(cfg)
 	if err != nil {
 		t.Fatalf("NewApplication: %v", err)
 	}
 	fmt.Println(deprecationDoneLog)
 	_ = app.TracingShutdown(context.Background())
-}
-
-// TestAServerWarnsAboutClaimsWithoutCommands: the server that takes the claims
-// logs one warning for each tenant that makes them, over HTTP and on the stream
-// together, and none for a tenant whose claims are for named commands.
-func TestAServerWarnsAboutClaimsWithoutCommands(t *testing.T) {
-	const worker = "worker-without-commands"
-	if os.Getenv(deprecationHelperEnv) != "" {
-		s := newBindingSuiteWith(t, func(cfg *config.Config) { cfg.LogLevel = levelOfWarnings })
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		claim := func(tenant string, grant ...string) {
-			for _, way := range s.claimsWithoutCommands(ctx) {
-				for _, command := range []domain.Command{domain.CmdGenerateMaster, "listed"} {
-					s.createTask(s.producerToken(tenant), string(command))
-				}
-				way.claim(s.workerToken(tenant, worker, grant...))
-			}
-		}
-		claim(isoTenantA, "*")
-		claim(isoTenantB, "listed", "*")
-		claim("tenant-with-a-list", "listed")
-		s.expect(s.call(http.MethodPost, pathClaim, s.workerToken("tenant-that-names", worker), map[string]any{keyCommands: []string{"listed"}}), http.StatusNoContent, "", "a claim that names a command")
-		fmt.Println(deprecationDoneLog)
-		return
-	}
-	var tenants []string
-	for _, w := range loggedByChild(t, "claims", "codeq_deprecated_claim") {
-		if w.Level != "WARN" || w.WorkerID != worker || !strings.Contains(w.Msg, "v0.7.0") {
-			t.Errorf("warning %+v, want one about v0.7.0 that names %s", w, worker)
-		}
-		tenants = append(tenants, w.TenantID)
-	}
-	slices.Sort(tenants)
-	if want := []string{isoTenantA, isoTenantB}; !slices.Equal(tenants, want) {
-		t.Errorf("warnings about %q, want one about each of %q", tenants, want)
-	}
 }

@@ -11,6 +11,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/shipped"
+	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/server"
 )
 
@@ -20,10 +21,10 @@ import (
 // installSizes are the sizes of codeq install and what the server has to make
 // of each.
 var installSizes = map[string]map[string]any{
-	"dev":    {"env": "dev", "logLevel": "debug", "requeueInspectLimit": 200, "producerAuthProvider": "static", "workerAuthProvider": "static", "allowProducerAsWorker": false},
-	"small":  {"env": "prod", "logLevel": "info", "requeueInspectLimit": 200, "producerAuthProvider": "jwks", "workerAuthProvider": "jwks", "allowProducerAsWorker": false},
-	"medium": {"env": "prod", "logLevel": "info", "requeueInspectLimit": 500, "producerAuthProvider": "jwks", "workerAuthProvider": "jwks", "allowProducerAsWorker": false},
-	"large":  {"env": "prod", "logLevel": "info", "requeueInspectLimit": 1000, "producerAuthProvider": "jwks", "workerAuthProvider": "jwks", "allowProducerAsWorker": false},
+	"dev":    {"env": "dev", "logLevel": "debug", "requeueInspectLimit": 200, "producerAuthProvider": "static", "workerAuthProvider": "static"},
+	"small":  {"env": "prod", "logLevel": "info", "requeueInspectLimit": 200, "producerAuthProvider": "jwks", "workerAuthProvider": "jwks"},
+	"medium": {"env": "prod", "logLevel": "info", "requeueInspectLimit": 500, "producerAuthProvider": "jwks", "workerAuthProvider": "jwks"},
+	"large":  {"env": "prod", "logLevel": "info", "requeueInspectLimit": 1000, "producerAuthProvider": "jwks", "workerAuthProvider": "jwks"},
 }
 
 // bundle runs codeq install with args and returns the content of the file it
@@ -64,6 +65,14 @@ func expectServer(t *testing.T, env map[string]string, want map[string]any) {
 		if got[key] != value {
 			t.Errorf("%s = %v, want %v", key, got[key], value)
 		}
+	}
+	// What codeQ installs has no setting that the operator should delete.
+	cfg, err := config.LoadConfigOptional(os.Getenv("CODEQ_CONFIG_PATH"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old := cfg.Deprecations(); len(old) != 0 {
+		t.Errorf("the bundle has deprecated settings: %+v", old)
 	}
 	// Only a development stack posts to receivers next to it.
 	webhooks, _ := got["webhooks"].(map[string]any)

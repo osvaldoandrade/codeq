@@ -88,8 +88,8 @@ includes (ADR 0018, [scopes](scopes.md)).
 - Static tokens expose only operator-configured raw claims and use the same
   resolver; they are not a production identity substitute.
 - A token of the producer validator that works on tasks, by its own worker scopes
-  and command grant or by `allowProducerAsWorker`, keeps its validated raw claims,
-  and the same resolver runs again at the worker boundary.
+  and command grant, keeps its validated raw claims, and the same resolver runs
+  again at the worker boundary.
 - HTTP and both gRPC handshakes reject invalid tenant claims before scheduling,
   claiming, results, subscriptions, or topic administration can execute.
 

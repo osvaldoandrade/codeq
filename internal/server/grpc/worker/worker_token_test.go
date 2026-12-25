@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -11,8 +12,10 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
+	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // The worker stream takes the tokens the worker routes take (ADR 0018 rule
@@ -24,10 +27,10 @@ const tokenOfTest = "tok"
 // open sends Hello with a token that worker and producer resolve and then asks
 // for tasks of one command. It returns the codes of the errors the server
 // reported on the stream and how the stream ended.
-func open(t *testing.T, worker, producer auth.Validator, promote bool, command string) ([]string, error) {
+func open(t *testing.T, worker, producer auth.Validator, command string) ([]string, error) {
 	t.Helper()
-	srv := New(failingBackend{}, failingBackend{}, worker, nil, 60, "codeq-worker")
-	srv.ProducerValidator, srv.AllowProducerAsWorker = producer, promote
+	srv := New(failingBackend{}, failingBackend{}, worker, nil, 60)
+	srv.ProducerValidator = producer
 	stream := &eventStream{ctx: context.Background(), events: []*workerpb.WorkerEvent{
 		{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: tokenOfTest}}},
 		{Event: &workerpb.WorkerEvent_Ready{Ready: &workerpb.Ready{Commands: []string{command}}}},
@@ -47,38 +50,34 @@ func producerClaims(scopes, eventTypes []string) *auth.Claims {
 }
 
 func TestTheStreamTakesTheTokensTheWorkerRoutesTake(t *testing.T) {
-	const render, export = "render", "export"
+	const render, export, reserved = "render", "export", "cf-logs"
 	workerScopes := []string{auth.ScopeClaim, auth.ScopeResult}
 	controller := producerClaims(append(slices.Clone(workerScopes), auth.ScopeTopicsManage), []string{"*"})
 	binding := producerClaims([]string{authclaims.PublishScope}, []string{render})
 	refused := mapValidator{}
 	for name, tc := range map[string]struct {
 		claims  *auth.Claims
-		promote bool
 		command string
 		// ends is the status of the stream; code is what a Ready got on a
 		// stream that opened, "" for a claim that was made.
 		ends codes.Code
 		code string
 	}{
-		"worker scopes and a grant":                      {claims: producerClaims(workerScopes, []string{render}), command: render},
-		"a command outside the grant":                    {claims: producerClaims(workerScopes, []string{render}), command: export, code: "event_type_not_allowed"},
-		"a grant without the scope to claim":             {claims: producerClaims([]string{auth.ScopeNack}, []string{render}), command: render, code: "forbidden"},
-		"no worker scope":                                {claims: producerClaims([]string{auth.ScopeAdmin}, []string{render}), command: render, ends: codes.Unauthenticated},
-		"no grant":                                       {claims: producerClaims(workerScopes, nil), command: render, ends: codes.Unauthenticated},
-		"a grant of blank entries":                       {claims: producerClaims(workerScopes, []string{"", " "}), command: render, ends: codes.Unauthenticated},
-		"a blank entry next to a command":                {claims: producerClaims(workerScopes, []string{" ", render}), command: render},
-		"a producer, setting on":                         {claims: producerClaims(nil, nil), promote: true, command: export},
-		"a worker, setting on":                           {claims: producerClaims(workerScopes, []string{"cf-logs"}), promote: true, command: "cf-logs"},
-		"a binding":                                      {claims: binding, command: render, ends: codes.PermissionDenied},
-		"a binding, setting on":                          {claims: binding, promote: true, command: render, ends: codes.PermissionDenied},
-		"a topic controller":                             {claims: controller, command: render, ends: codes.PermissionDenied},
-		"a topic controller, setting on":                 {claims: controller, promote: true, command: render, ends: codes.PermissionDenied},
-		"the producer of a reserved command, setting on": {claims: producerClaims(nil, []string{"cf-logs"}), promote: true, command: "cf-logs", code: "event_type_not_allowed"},
-		"an administrator with a grant, setting on":      {claims: producerClaims([]string{auth.ScopeAdmin}, []string{render}), promote: true, command: export},
+		"worker scopes and a grant":          {claims: producerClaims(workerScopes, []string{render}), command: render},
+		"a reserved command in the grant":    {claims: producerClaims(workerScopes, []string{reserved}), command: reserved},
+		"a command outside the grant":        {claims: producerClaims(workerScopes, []string{render}), command: export, code: "event_type_not_allowed"},
+		"a grant without the scope to claim": {claims: producerClaims([]string{auth.ScopeNack}, []string{render}), command: render, code: "forbidden"},
+		"a producer":                         {claims: producerClaims(nil, nil), command: render, ends: codes.Unauthenticated},
+		"the producer of a reserved command": {claims: producerClaims(nil, []string{reserved}), command: reserved, ends: codes.Unauthenticated},
+		"no worker scope":                    {claims: producerClaims([]string{auth.ScopeAdmin}, []string{render}), command: render, ends: codes.Unauthenticated},
+		"no grant":                           {claims: producerClaims(workerScopes, nil), command: render, ends: codes.Unauthenticated},
+		"a grant of blank entries":           {claims: producerClaims(workerScopes, []string{"", " "}), command: render, ends: codes.Unauthenticated},
+		"a blank entry next to a command":    {claims: producerClaims(workerScopes, []string{" ", render}), command: render},
+		"a binding":                          {claims: binding, command: render, ends: codes.PermissionDenied},
+		"a topic controller":                 {claims: controller, command: render, ends: codes.PermissionDenied},
 	} {
 		t.Run(name, func(t *testing.T) {
-			refusals, err := open(t, refused, mapValidator{tokenOfTest: tc.claims}, tc.promote, tc.command)
+			refusals, err := open(t, refused, mapValidator{tokenOfTest: tc.claims}, tc.command)
 			if status.Code(err) != tc.ends {
 				t.Fatalf("the stream ended with %v, want %s", err, tc.ends)
 			}
@@ -101,8 +100,55 @@ func TestTheStreamTakesTheTokensTheWorkerRoutesTake(t *testing.T) {
 		"a grant of blank entries":        {producerClaims(workerScopes, []string{"", " "}), codes.Unauthenticated},
 		"a blank entry next to a command": {producerClaims(workerScopes, []string{" ", render}), codes.OK},
 	} {
-		if _, err := open(t, mapValidator{tokenOfTest: tc.claims}, nil, false, render); status.Code(err) != tc.ends {
+		if _, err := open(t, mapValidator{tokenOfTest: tc.claims}, nil, render); status.Code(err) != tc.ends {
 			t.Errorf("%s, accepted by the worker validator: %v, want %s", name, err, tc.ends)
+		}
+	}
+}
+
+// claimRecorder keeps the commands of every claim the stream makes.
+type claimRecorder struct {
+	failingBackend
+	one, many [][]domain.Command
+}
+
+func (r *claimRecorder) AwaitTask(_, _ context.Context, _ string, commands []domain.Command, _ int, _ string) (*domain.Task, error) {
+	r.one = append(r.one, commands)
+	return &domain.Task{ID: "t"}, nil
+}
+
+func (r *claimRecorder) AwaitManyTasks(_, _ context.Context, _ string, commands []domain.Command, _, _ int, _ string) ([]*domain.Task, error) {
+	r.many = append(r.many, commands)
+	return []*domain.Task{{ID: "t"}}, nil
+}
+
+// TestAReadyIsForWhatItRequestsOrWhatTheGrantNames: a Ready that names no
+// command is for the ones the grant names, for one task and for several. The
+// wildcard names none, so nothing stands in for them.
+func TestAReadyIsForWhatItRequestsOrWhatTheGrantNames(t *testing.T) {
+	for name, tc := range map[string]struct {
+		eventTypes, requested []string
+		want                  []domain.Command
+	}{
+		"it names a command":              {[]string{"a", "b"}, []string{"b"}, []domain.Command{"b"}},
+		"it names none":                   {[]string{"a", "b"}, nil, []domain.Command{"a", "b"}},
+		"it names only blanks":            {[]string{"a", " "}, []string{"", " "}, []domain.Command{"a"}},
+		"the wildcard, and it names one":  {[]string{"*"}, []string{" a "}, []domain.Command{"a"}},
+		"the wildcard, and it names none": {[]string{"*"}, nil, nil},
+		"the wildcard next to a name":     {[]string{"*", "cf-logs"}, nil, []domain.Command{"cf-logs"}},
+	} {
+		rec := &claimRecorder{}
+		srv := &Server{Scheduler: rec, Results: rec}
+		sess := scopedSession(t)
+		sess.grant = commandgrant.FromEventTypes(tc.eventTypes)
+		for _, count := range []int32{1, 3} {
+			srv.handleReady(context.Background(), context.Background(), sess, &workerpb.Ready{Commands: tc.requested, Count: count})
+			if e := sent(t, sess).GetError(); e != nil {
+				t.Errorf("%s, count %d: refused with %v", name, count, e)
+			}
+		}
+		if want := [][]domain.Command{tc.want}; !reflect.DeepEqual(rec.one, want) || !reflect.DeepEqual(rec.many, want) {
+			t.Errorf("%s: one task of %q and several of %q, want %q", name, rec.one, rec.many, tc.want)
 		}
 	}
 }
@@ -130,12 +176,9 @@ func TestASessionActsForAWorkerWithAName(t *testing.T) {
 	} {
 		claims := producerClaims([]string{auth.ScopeClaim}, []string{command})
 		claims.Subject = tc.subject
-		producer := producerClaims(nil, nil)
-		producer.Subject = tc.subject
 		for name, srv := range map[string]*Server{
 			"the worker validator accepts it":   {Validator: mapValidator{tokenOfTest: claims}},
 			"the producer validator accepts it": {Validator: mapValidator{}, ProducerValidator: mapValidator{tokenOfTest: claims}},
-			"allowProducerAsWorker":             {Validator: mapValidator{}, ProducerValidator: mapValidator{tokenOfTest: producer}, AllowProducerAsWorker: true},
 		} {
 			got, err := hello(srv, tc.workerID)
 			wantStatus := codes.OK
@@ -171,7 +214,7 @@ func TestAnUnavailableValidatorEndsTheStreamAsUnavailable(t *testing.T) {
 		"neither accepts it":                                 {mapValidator{}, mapValidator{}, codes.Unauthenticated},
 		"nobody else to ask":                                 {mapValidator{}, nil, codes.Unauthenticated},
 	} {
-		if _, err := open(t, tc.worker, tc.producer, false, "render"); status.Code(err) != tc.want {
+		if _, err := open(t, tc.worker, tc.producer, "render"); status.Code(err) != tc.want {
 			t.Errorf("%s: %v, want %s", name, err, tc.want)
 		}
 	}

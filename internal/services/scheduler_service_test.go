@@ -211,11 +211,11 @@ func TestClaimManyTasks(t *testing.T) {
 	if _, err := svc.ClaimManyTasks(ctx, "", nil, 60, 1, ""); err == nil {
 		t.Fatal("expected error for empty worker id")
 	}
-	none, err := svc.ClaimManyTasks(ctx, "worker-1", nil, 60, 0, "")
+	none, err := svc.ClaimManyTasks(ctx, "worker-1", []domain.Command{domain.CmdGenerateMaster}, 60, 0, "")
 	if err != nil || none != nil {
 		t.Fatalf("max<=0: tasks=%v err=%v", none, err)
 	}
-	tasks, err := svc.ClaimManyTasks(ctx, "worker-1", nil, 0, 2, "")
+	tasks, err := svc.ClaimManyTasks(ctx, "worker-1", []domain.Command{domain.CmdGenerateMaster}, 0, 2, "")
 	if err != nil {
 		t.Fatalf("claim many: %v", err)
 	}
@@ -239,19 +239,32 @@ func TestClaimTaskEmptyWorkerID(t *testing.T) {
 	}
 }
 
-func TestClaimTaskDefaultCommands(t *testing.T) {
+// TestAClaimNamesACommand: no command is built in, so a claim that names none is
+// refused, also when a task of one of the first commands of codeQ is ready.
+func TestAClaimNamesACommand(t *testing.T) {
 	ctx, svc := setupSchedulerTest(t)
-
-	// Create tasks for both default commands
-	_, _ = svc.CreateTask(ctx, domain.CmdGenerateMaster, `{"key":"value"}`, 5, "", 3, "", "", "", time.Time{}, 0, "")
-
-	// Claim with empty commands (should default)
-	task, ok, err := svc.ClaimTask(ctx, "worker-1", []domain.Command{}, 60, 0, "")
-	if err != nil {
-		t.Fatalf("ClaimTask failed: %v", err)
+	ready := map[domain.Command]bool{domain.CmdGenerateMaster: true, domain.CmdGenerateCreative: true}
+	for cmd := range ready {
+		if _, err := svc.CreateTask(ctx, cmd, `{"key":"value"}`, 5, "", 3, "", "", "", time.Time{}, 0, ""); err != nil {
+			t.Fatalf("create %s: %v", cmd, err)
+		}
 	}
-	if ok && task == nil {
-		t.Fatal("Expected task to be non-nil when ok is true")
+	for _, commands := range [][]domain.Command{nil, {}, {""}, {" ", "\t"}} {
+		task, ok, err := svc.ClaimTask(ctx, "worker-1", commands, 60, 0, "")
+		if !errors.Is(err, errClaimForNothing) || !errors.Is(err, domain.ErrInvalidRequest) || ok || task != nil {
+			t.Errorf("a claim for %q: task %v, %v; want %v", commands, task, err, errClaimForNothing)
+		}
+		tasks, err := svc.ClaimManyTasks(ctx, "worker-1", commands, 60, 2, "")
+		if !errors.Is(err, errClaimForNothing) || len(tasks) != 0 {
+			t.Errorf("a claim of two tasks for %q: %v, %v; want %v", commands, tasks, err, errClaimForNothing)
+		}
+	}
+	// The refused claims took nothing, and a blank next to a name is no obstacle.
+	for cmd := range ready {
+		task, ok, err := svc.ClaimTask(ctx, "worker-1", []domain.Command{"", cmd}, 60, 0, "")
+		if err != nil || !ok || task.Command != cmd {
+			t.Fatalf("a claim for %s: %v, %v, %v", cmd, task, ok, err)
+		}
 	}
 }
 

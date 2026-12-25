@@ -62,28 +62,25 @@ type ResultSubmitter interface {
 type Server struct {
 	workerpb.UnimplementedWorkerStreamServer
 
-	Scheduler             Scheduler
-	Results               ResultSubmitter
-	Validator             auth.Validator
-	ProducerValidator     auth.Validator
-	Logger                *slog.Logger
-	DefaultLease          int
-	WorkerAudience        string
-	AllowProducerAsWorker bool
+	Scheduler         Scheduler
+	Results           ResultSubmitter
+	Validator         auth.Validator
+	ProducerValidator auth.Validator
+	Logger            *slog.Logger
+	DefaultLease      int
 	// Limits bounds the items of one message and the payload of its results.
 	// The zero value bounds neither.
 	Limits limits.Limits
 }
 
 // New builds a Server.
-func New(scheduler Scheduler, results ResultSubmitter, validator auth.Validator, logger *slog.Logger, defaultLease int, audience string) *Server {
+func New(scheduler Scheduler, results ResultSubmitter, validator auth.Validator, logger *slog.Logger, defaultLease int) *Server {
 	return &Server{
-		Scheduler:      scheduler,
-		Results:        results,
-		Validator:      validator,
-		Logger:         logger,
-		DefaultLease:   defaultLease,
-		WorkerAudience: audience,
+		Scheduler:    scheduler,
+		Results:      results,
+		Validator:    validator,
+		Logger:       logger,
+		DefaultLease: defaultLease,
 	}
 }
 
@@ -597,7 +594,7 @@ func (s *Server) handleAbandon(ctx context.Context, sess *streamSession, req *wo
 
 // authenticate returns the claims a session runs under. Like the worker routes,
 // it accepts a token of the worker validator, and one of the producer validator
-// that is a worker by what it carries (authclaims.WorkerClaims).
+// that is a worker by what it carries (authclaims.IsWorker).
 func (s *Server) authenticate(ctx context.Context, token string) (*auth.Claims, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
@@ -631,8 +628,8 @@ func (s *Server) workerFromProducer(ctx context.Context, token string, workerErr
 	if refused := authclaims.RefusedOnStream(claims); refused != nil {
 		return nil, refused
 	}
-	if worker := authclaims.WorkerClaims(claims, s.AllowProducerAsWorker, s.WorkerAudience); worker != nil {
-		return worker, nil
+	if authclaims.IsWorker(claims) {
+		return claims, nil
 	}
 	return nil, workerErr
 }
@@ -650,25 +647,21 @@ func validateWorkerClaims(claims *auth.Claims) error {
 	return nil
 }
 
-// resolveCommands intersects the worker's requested commands with the
-// event types it was issued. A wildcard session passes ordinary commands
-// through and filters out every reserved cf- command it does not name
-// (ADR-0032 §4.8); an explicit session is refused any command it does not name.
+// resolveCommands returns the commands a Ready is for: the ones it requests or,
+// when it requests none, the ones the grant of the session lists. It is empty
+// when neither names a command, which the scheduler refuses. A wildcard session
+// passes ordinary commands through and filters out every reserved cf- command
+// it does not name (ADR-0032 §4.8); an explicit session is refused any command
+// it does not name.
 func (s *Server) resolveCommands(sess *streamSession, requested []string) ([]domain.Command, bool) {
-	if len(requested) == 0 {
-		if sess.grant.Wildcard() {
-			// The scheduler substitutes its fixed default commands for nil;
-			// none is reserved.
-			return nil, true
-		}
-		named := sess.grant.Explicit()
-		return named, len(named) > 0
-	}
 	cmds := make([]domain.Command, 0, len(requested))
 	for _, c := range requested {
 		if c = strings.TrimSpace(c); c != "" {
 			cmds = append(cmds, domain.Command(c))
 		}
+	}
+	if cmds = sess.grant.ForClaim(cmds); len(cmds) == 0 {
+		return nil, true
 	}
 	if sess.grant.Wildcard() {
 		out := sess.grant.Filter(cmds)
@@ -677,7 +670,7 @@ func (s *Server) resolveCommands(sess *streamSession, requested []string) ([]dom
 	if !sess.grant.AllowsAll(cmds) {
 		return nil, false
 	}
-	return cmds, len(cmds) > 0
+	return cmds, true
 }
 
 // send hands ev to the writer. An event that can no longer be sent, now or when

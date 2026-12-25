@@ -70,7 +70,6 @@ type Config struct {
 	WorkerAuthProvider                 string          `yaml:"workerAuthProvider"`
 	WorkerAuthConfig                   json.RawMessage `yaml:"-"`
 	AllowedClockSkewSeconds            int             `yaml:"allowedClockSkewSeconds"`
-	AllowProducerAsWorker              bool            `yaml:"allowProducerAsWorker"` // a deprecated setting, see Deprecations
 	WebhookHmacSecret                  string          `yaml:"webhookHmacSecret"`
 	SubscriptionMinIntervalSeconds     int             `yaml:"subscriptionMinIntervalSeconds"`
 	SubscriptionCleanupIntervalSeconds int             `yaml:"subscriptionCleanupIntervalSeconds"`
@@ -96,6 +95,10 @@ type Config struct {
 	// events, server acks asynchronously by seq. Phase 3 of the
 	// throughput refactor.
 	ProducerStreamAddr string `yaml:"producerStreamAddr"`
+
+	// superfluous are the removed settings that the loader found and ignored;
+	// Deprecations returns them.
+	superfluous []Deprecation `yaml:"-"`
 }
 
 // RaftConfig enables in-process raft replication on top of the embedded
@@ -187,7 +190,8 @@ type RateLimitBucketConfig struct {
 // not a setting, a value of the wrong type, a variable that cannot be read
 // and a setting that a release removed all fail the load, and the error
 // joins every one of them, one per line: UnknownKeyError, FileError,
-// EnvError and RemovedKeyError.
+// EnvError and RemovedKeyError. A removed setting that the server can ignore,
+// because it asks for what the server does anyway, is one of Deprecations.
 func LoadConfig(filePath string) (*Config, error) {
 	return loaded(overlay(readFile(filePath)))
 }
@@ -223,23 +227,25 @@ func Check(filePath string) (*Config, error) {
 
 func load(filePath string) (*Config, []error) {
 	if strings.TrimSpace(filePath) == "" {
-		return overlay(&Config{}, nil)
+		return overlay(&file{}, nil)
 	}
 	return overlay(readFile(filePath))
 }
 
-// overlay applies the environment and the defaults to c, the settings of the
+// overlay applies the environment and the defaults to f, the settings of the
 // file, and adds what is wrong with the environment to errs. The environment
-// is checked even when there is no Config to apply it to, because a file is
-// missing, say: its mistakes are its own.
+// is checked even when f is nil, because the file is missing, say: its
+// mistakes are its own.
 //
 // Order matters: a variable must land before the default that would otherwise
 // replace an empty value.
-func overlay(c *Config, errs []error) (*Config, []error) {
-	usable := c != nil
+func overlay(f *file, errs []error) (*Config, []error) {
+	usable := f != nil
 	if !usable {
-		c = &Config{}
+		f = &file{}
 	}
+	c := f.config()
+	errs = append(errs, c.dropProducerAsWorker(f.AllowProducerAsWorker)...)
 	errs = append(errs, removedVariables()...)
 	errs = append(errs, applyEnvironment(c, os.Getenv)...)
 	if !usable {
@@ -388,7 +394,6 @@ func applyTaskPolicyEnv(env *environment, c *Config) {
 	env.text(&c.WorkerAudience, "WORKER_AUDIENCE")
 	env.text(&c.WorkerIssuer, "WORKER_ISSUER")
 	env.integer(&c.AllowedClockSkewSeconds, "ALLOWED_CLOCK_SKEW_SECONDS")
-	env.boolean(&c.AllowProducerAsWorker, "ALLOW_PRODUCER_AS_WORKER")
 	env.text(&c.WebhookHmacSecret, "WEBHOOK_HMAC_SECRET")
 	env.integer(&c.SubscriptionMinIntervalSeconds, "SUBSCRIPTION_MIN_INTERVAL_SECONDS")
 	env.integer(&c.SubscriptionCleanupIntervalSeconds, "SUBSCRIPTION_CLEANUP_INTERVAL_SECONDS")

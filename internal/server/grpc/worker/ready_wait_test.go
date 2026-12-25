@@ -74,7 +74,7 @@ func openReadyStream(t *testing.T, scheduler Scheduler) (stream *readyStream, ha
 	stream = &readyStream{ctx: ctx, in: make(chan *workerpb.WorkerEvent, 8), sent: make(chan *workerpb.ServerEvent, 8)}
 	srv := New(scheduler, nil, mapValidator{readyToken: &auth.Claims{
 		Subject: "w", EventTypes: []string{"*"}, Scopes: []string{"codeq:claim"}, Raw: map[string]any{"tenantId": "tenant-a"},
-	}}, nil, 60, "codeq-worker")
+	}}, nil, 60)
 	done := make(chan error, 1)
 	go func() { done <- srv.Stream(stream) }()
 	stream.in <- &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: readyToken}}}

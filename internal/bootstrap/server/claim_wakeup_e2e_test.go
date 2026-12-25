@@ -110,7 +110,7 @@ func (s *wakeupServer) longPoll(t *testing.T, seconds int) <-chan delivery {
 	before := claimAttempts(t)
 	got := make(chan delivery, 1)
 	go func() {
-		status, id := s.post(t, pathClaim, map[string]any{fwdLease: 60, keyWaitSeconds: seconds})
+		status, id := s.post(t, pathClaim, map[string]any{keyCommands: []string{fwdCommand}, fwdLease: 60, keyWaitSeconds: seconds})
 		got <- delivery{status, id, time.Now()}
 	}()
 	waitForIdleClaims(t, before, 1)

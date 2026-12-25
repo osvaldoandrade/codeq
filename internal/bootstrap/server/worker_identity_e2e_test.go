@@ -14,7 +14,6 @@ import (
 
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
-	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -28,23 +27,10 @@ func (s *bindingSuite) namelessTokens() map[string]string {
 	scopes, everyCommand := strings.Fields(isoWorkerScopes), []string{"*"}
 	without := func(claims map[string]any) { delete(claims, claimSubject) }
 	forWorkers := func(claims map[string]any) { claims[claimAudience] = topicTestWorkerAudience }
-	tokens := map[string]string{
+	return map[string]string{
 		"a worker's audience":            s.scopedToken(isoTenantA, scopes, everyCommand, forWorkers, without),
 		"a producer's audience":          s.scopedToken(isoTenantA, scopes, everyCommand, without),
 		"a worker's audience and blanks": s.scopedToken(isoTenantA, scopes, everyCommand, forWorkers, func(claims map[string]any) { claims[claimSubject] = "  " }),
-	}
-	if s.app.Config.AllowProducerAsWorker {
-		tokens["a producer, by allowProducerAsWorker"] = s.scopedToken(isoTenantA, nil, nil, without)
-	}
-	return tokens
-}
-
-// workerSuites are a server with allowProducerAsWorker off and one with it on.
-func workerSuites(t *testing.T) map[string]*bindingSuite {
-	t.Helper()
-	return map[string]*bindingSuite{
-		"setting off": newBindingSuite(t),
-		"setting on":  newBindingSuiteWith(t, func(cfg *config.Config) { cfg.AllowProducerAsWorker = true }),
 	}
 }
 
@@ -63,47 +49,43 @@ func (s *bindingSuite) hold(worker string) string {
 
 func TestWorkerRoutesAskForASubject(t *testing.T) {
 	const holder = "worker-with-a-name"
-	for name, s := range workerSuites(t) {
-		t.Run(name, func(t *testing.T) {
-			s.t = t
-			id := s.hold(holder)
-			read := func() string {
-				return s.call(http.MethodGet, pathTasks+"/"+id, s.adminToken(isoTenantA), nil).raw
+	s := newBindingSuite(t)
+	id := s.hold(holder)
+	read := func() string {
+		return s.call(http.MethodGet, pathTasks+"/"+id, s.adminToken(isoTenantA), nil).raw
+	}
+	before := read()
+	for from, token := range s.namelessTokens() {
+		refused := func(r apiResult, route string) {
+			t.Helper()
+			s.expect(r, http.StatusUnauthorized, domain.ErrUnauthorized.Code, from+", "+route)
+			if r.body["message"] != "a worker token must name its subject" {
+				t.Errorf("%s, %s: %s", from, route, r.raw)
 			}
-			before := read()
-			for from, token := range s.namelessTokens() {
-				refused := func(r apiResult, route string) {
-					t.Helper()
-					s.expect(r, http.StatusUnauthorized, domain.ErrUnauthorized.Code, from+", "+route)
-					if r.body["message"] != "a worker token must name its subject" {
-						t.Errorf("%s, %s: %s", from, route, r.raw)
-					}
-				}
-				// Every worker route there is, by the table of scopes.
-				asked := 0
-				for _, row := range slices.Sorted(maps.Keys(routeScopes)) {
-					if len(routeScopes[row]) == 0 || strings.Contains(row, adminPrefix) {
-						continue
-					}
-					refused(s.request(row, token), row)
-					asked++
-				}
-				if asked < 10 {
-					t.Fatalf("%d worker routes were called, want at least 10", asked)
-				}
-				// The operations of a lease holder, on a task that is held.
-				for op, call := range leaseRouteCalls(id) {
-					refused(s.call(http.MethodPost, call.path, token, call.body), op)
-				}
+		}
+		// Every worker route there is, by the table of scopes.
+		asked := 0
+		for _, row := range slices.Sorted(maps.Keys(routeScopes)) {
+			if len(routeScopes[row]) == 0 || strings.Contains(row, adminPrefix) {
+				continue
 			}
-			if after := read(); after != before {
-				t.Fatalf("the task changed:\n before %s\n after  %s", before, after)
-			}
-			calls, named := leaseRouteCalls(id), s.workerToken(isoTenantA, holder)
-			for _, op := range []string{"heartbeat", "progress", "result"} {
-				s.expect(s.call(http.MethodPost, calls[op].path, named, calls[op].body), http.StatusOK, "", "the holder, "+op)
-			}
-		})
+			refused(s.request(row, token), row)
+			asked++
+		}
+		if asked < 10 {
+			t.Fatalf("%d worker routes were called, want at least 10", asked)
+		}
+		// The operations of a lease holder, on a task that is held.
+		for op, call := range leaseRouteCalls(id) {
+			refused(s.call(http.MethodPost, call.path, token, call.body), op)
+		}
+	}
+	if after := read(); after != before {
+		t.Fatalf("the task changed:\n before %s\n after  %s", before, after)
+	}
+	calls, named := leaseRouteCalls(id), s.workerToken(isoTenantA, holder)
+	for _, op := range []string{"heartbeat", "progress", "result"} {
+		s.expect(s.call(http.MethodPost, calls[op].path, named, calls[op].body), http.StatusOK, "", "the holder, "+op)
 	}
 }
 
@@ -173,51 +155,47 @@ func leaseEvents(id string) map[string]struct {
 
 func TestWorkerStreamAsksForAWorker(t *testing.T) {
 	const holder = "worker-with-a-name"
-	for name, s := range workerSuites(t) {
-		t.Run(name, func(t *testing.T) {
-			s.t = t
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			id := s.hold(holder)
-			for from, token := range s.namelessTokens() {
-				for _, workerID := range []string{"", "  "} {
-					if _, _, err := s.streamAs(ctx, token, workerID); status.Code(err) != codes.Unauthenticated {
-						t.Errorf("%s, Hello with worker_id %q: %v, want %s", from, workerID, err, codes.Unauthenticated)
-					}
-				}
-				// Hello names the worker, and every operation is that worker's.
-				stream, as, err := s.streamAs(ctx, token, "another-worker")
-				if err != nil || as != "another-worker" {
-					t.Fatalf("%s, Hello that names a worker: %q, %v", from, as, err)
-				}
-				for op, message := range leaseEvents(id) {
-					if err := stream.Send(message.event); err != nil {
-						t.Fatalf("%s, %s: %v", from, op, err)
-					}
-					event, err := stream.Recv()
-					if err != nil {
-						t.Fatalf("%s, %s: %v", from, op, err)
-					}
-					if code, answered := message.answer(event); !answered || code != domain.ErrNotLeaseOwner.Code {
-						t.Errorf("%s, %s by a worker that does not hold the task: %v, want %s", from, op, event, domain.ErrNotLeaseOwner.Code)
-					}
-				}
-				_ = stream.CloseSend()
+	s := newBindingSuite(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	id := s.hold(holder)
+	for from, token := range s.namelessTokens() {
+		for _, workerID := range []string{"", "  "} {
+			if _, _, err := s.streamAs(ctx, token, workerID); status.Code(err) != codes.Unauthenticated {
+				t.Errorf("%s, Hello with worker_id %q: %v, want %s", from, workerID, err, codes.Unauthenticated)
 			}
-
-			// The subject names the worker when Hello does not.
-			stream, as, err := s.streamAs(ctx, s.scopedToken(isoTenantA, []string{auth.ScopeResult}, []string{"*"}, func(claims map[string]any) { claims[claimSubject] = holder }), "")
-			if err != nil || as != holder {
-				t.Fatalf("a token that names its subject: %q, %v", as, err)
-			}
-			message := leaseEvents(id)["result"]
+		}
+		// Hello names the worker, and every operation is that worker's.
+		stream, as, err := s.streamAs(ctx, token, "another-worker")
+		if err != nil || as != "another-worker" {
+			t.Fatalf("%s, Hello that names a worker: %q, %v", from, as, err)
+		}
+		for op, message := range leaseEvents(id) {
 			if err := stream.Send(message.event); err != nil {
-				t.Fatal(err)
+				t.Fatalf("%s, %s: %v", from, op, err)
 			}
 			event, err := stream.Recv()
-			if code, answered := message.answer(event); err != nil || !answered || code != "" {
-				t.Fatalf("the holder's result: %v, %v", event, err)
+			if err != nil {
+				t.Fatalf("%s, %s: %v", from, op, err)
 			}
-		})
+			if code, answered := message.answer(event); !answered || code != domain.ErrNotLeaseOwner.Code {
+				t.Errorf("%s, %s by a worker that does not hold the task: %v, want %s", from, op, event, domain.ErrNotLeaseOwner.Code)
+			}
+		}
+		_ = stream.CloseSend()
+	}
+
+	// The subject names the worker when Hello does not.
+	stream, as, err := s.streamAs(ctx, s.scopedToken(isoTenantA, []string{auth.ScopeResult}, []string{"*"}, func(claims map[string]any) { claims[claimSubject] = holder }), "")
+	if err != nil || as != holder {
+		t.Fatalf("a token that names its subject: %q, %v", as, err)
+	}
+	message := leaseEvents(id)["result"]
+	if err := stream.Send(message.event); err != nil {
+		t.Fatal(err)
+	}
+	event, err := stream.Recv()
+	if code, answered := message.answer(event); err != nil || !answered || code != "" {
+		t.Fatalf("the holder's result: %v, %v", event, err)
 	}
 }

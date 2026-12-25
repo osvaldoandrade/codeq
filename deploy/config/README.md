@@ -61,6 +61,10 @@ URL. An invalid one gives one line per error on the standard error and status 1:
 [ERROR] logLevel "verbose" is not debug, info, warn or error
 ```
 
+A deprecated setting is no error. It gives a line that starts with `[WARN]` on the
+standard error and changes neither the output nor the status. The server logs
+the same when it starts, with the event `codeq_deprecated_setting`.
+
 It makes the checks the server makes at startup, the ones of the auth providers
 included, and opens no store and no port. What it accepts can still fail to
 start because of the machine or the network: a port in use, also by another
@@ -74,8 +78,8 @@ The server refuses the same configurations when it starts:
 - a variable that is not the number, the boolean, the JSON or the list its
   setting takes. A boolean is `true`, `1`, `yes`, `false`, `0` or `no`;
 - a `CODEQ_CONFIG_PATH` that names no readable file;
-- a setting that a release removed; [UPGRADING.md](../../UPGRADING.md) says
-  what replaces it;
+- a setting that a release removed, unless it asks for what the server does
+  anyway; [UPGRADING.md](../../UPGRADING.md) says what replaces it;
 - a value it cannot run with, such as `logLevel: verbose`, or a `timezone` or a
   `backoffPolicy` that does not exist.
 
@@ -123,16 +127,15 @@ routes to the standard output when the server starts.
 
 ## Settings that widen access
 
-Nothing that widens access is on by default. Each of these is off unless the
-file or the environment sets it, and the server logs a warning at startup
-while one is on.
+Nothing that widens access is on by default. The one setting for it is off
+unless the file or the environment sets it, and the server logs a warning at
+startup while it is on.
 
 | Setting | Environment | What it does when `true` |
 |---|---|---|
 | `devAllowRoleHeader` | `DEV_ALLOW_ROLE_HEADER` | A request whose token carries no role takes its role from the `X-Role` request header. Any producer token can then act as an administrator of its own tenant. For local development only. |
-| `allowProducerAsWorker` | `ALLOW_PRODUCER_AS_WORKER` | Every token that the producer validator accepts can claim the tasks of its tenant. Deprecated, and removed in v0.7.0: give the tokens that work on tasks worker scopes and `eventTypes` instead ([docs/security/scopes.md](../../docs/security/scopes.md)). |
 
-`env` does not turn any of them on. A setup that sends the `X-Role` header,
+`env` does not turn it on. A setup that sends the `X-Role` header,
 as `codeq --admin` does, has to set `devAllowRoleHeader: true`, or use a token
 that carries the `ADMIN` role or the `codeq:admin` scope.
 

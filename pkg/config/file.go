@@ -18,11 +18,15 @@ import (
 // three that yaml.v3 cannot decode into their type there, json.RawMessage.
 // A setting added to Config with a yaml tag is known to the strict decoder
 // and to MaskedYAML without another line.
+//
+// AllowProducerAsWorker is not a setting any more, but a file may still have
+// it; see dropProducerAsWorker.
 type file struct {
-	Config             `yaml:",inline"`
-	PersistenceConfig  jsonBlock `yaml:"persistenceConfig"`
-	ProducerAuthConfig jsonBlock `yaml:"producerAuthConfig"`
-	WorkerAuthConfig   jsonBlock `yaml:"workerAuthConfig"`
+	Config                `yaml:",inline"`
+	PersistenceConfig     jsonBlock `yaml:"persistenceConfig"`
+	ProducerAuthConfig    jsonBlock `yaml:"producerAuthConfig"`
+	WorkerAuthConfig      jsonBlock `yaml:"workerAuthConfig"`
+	AllowProducerAsWorker *bool     `yaml:"allowProducerAsWorker,omitempty"`
 }
 
 func (f *file) config() *Config {
@@ -96,11 +100,11 @@ func textualize(node *yaml.Node) {
 	}
 }
 
-// readFile reads the configuration file at path. The Config is nil when the
-// file gives nothing to go on with, because it cannot be read or is not
-// YAML; otherwise it holds the settings that could be read, whatever else is
-// wrong with the file.
-func readFile(path string) (*Config, []error) {
+// readFile reads the configuration file at path. It returns nil when the file
+// gives nothing to go on with, because it cannot be read or is not YAML;
+// otherwise the result holds the settings that could be read, whatever else
+// is wrong with the file.
+func readFile(path string) (*file, []error) {
 	// #nosec G304 -- path is explicitly selected by the operator at startup.
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -109,13 +113,13 @@ func readFile(path string) (*Config, []error) {
 	return parseFile(path, data)
 }
 
-func parseFile(path string, data []byte) (*Config, []error) {
+func parseFile(path string, data []byte) (*file, []error) {
 	var f file
 	errs, usable := decodeStrict(path, data, &f)
 	if !usable {
 		return nil, errs
 	}
-	return f.config(), errs
+	return &f, errs
 }
 
 // decodeStrict reads the YAML document in data, the content of the file at

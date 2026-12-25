@@ -48,20 +48,17 @@ func (h *batchClaimTaskController) Handle(c *gin.Context) {
 
 	// A wildcard grant never matches a reserved cf- command (ADR-0032 §4.8).
 	grant := commandgrant.FromEventTypes(claims.EventTypes)
-	if len(req.Commands) > 0 {
-		if !grant.AllowsAll(req.Commands) {
-			respondError(c, domain.ErrEventTypeNotAllowed)
-			return
-		}
-	} else if !grant.Wildcard() {
-		req.Commands = grant.Explicit()
+	commands := grant.ForClaim(req.Commands)
+	if !grant.AllowsAll(commands) {
+		respondError(c, domain.ErrEventTypeNotAllowed)
+		return
 	}
 
 	tenantID := middleware.GetTenantID(c)
 	var tasks []*domain.Task
 	var claimErr error
 	for range req.Count {
-		task, ok, err := h.svc.ClaimTask(c.Request.Context(), claims.Subject, req.Commands, req.LeaseSeconds, 0, tenantID)
+		task, ok, err := h.svc.ClaimTask(c.Request.Context(), claims.Subject, commands, req.LeaseSeconds, 0, tenantID)
 		if err != nil {
 			claimErr = err
 			break

@@ -172,6 +172,10 @@ curl -X POST http://localhost:8080/v1/codeq/tasks/claim \
   -d '{"commands":["GENERATE_MASTER"],"leaseSeconds":120,"waitSeconds":10}'
 ```
 
+A claim is for the `commands` it names. Without any it is for the ones in the
+`eventTypes` of the worker's token. `*` there names none, so such a worker has to
+name them.
+
 `waitSeconds` (up to 30) holds the request while there is nothing to claim. A
 claim that waits does not poll: it is answered as soon as a task becomes ready
 or a delayed task is due, and with `204` when the time is up. On the worker
@@ -433,7 +437,7 @@ authenticated. [`deploy/config/codeq.example.yml`](deploy/config/codeq.example.y
 is a complete file, and [the guide next to it](deploy/config/README.md) has the
 rules.
 
-- Nothing in a configuration is ignored. A key the server does not know, a
+- Nothing in a configuration is ignored silently. A key the server does not know, a
   value of the wrong type, a variable that is not the number or the boolean it
   should be, and a `CODEQ_CONFIG_PATH` that names no readable file stop the
   start. The errors are reported together, each with its key and line or its
@@ -455,8 +459,8 @@ docker run --rm -v "$PWD/codeq.yml:/codeq.yml:ro" -e CODEQ_CONFIG_PATH=/codeq.ym
 ```
 
 It prints the effective configuration, with its secrets masked, and exits with
-status 0; or it prints every error and exits with status 1. It opens no store
-and no port.
+status 0; or it prints every error and exits with status 1. A deprecated setting
+gives a warning and does not change the status. It opens no store and no port.
 
 ## Go SDK
 

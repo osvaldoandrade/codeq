@@ -104,7 +104,8 @@ plain: visible
 }
 
 // The output shows what the server runs with: every setting is in it, with
-// the defaults it was given, the ones of persistenceConfig included.
+// the defaults it was given, the ones of persistenceConfig included. The
+// removed switch, which the loader still reads, is not a setting.
 func TestMaskedYAMLHasEverySetting(t *testing.T) {
 	cleanEnvironment(t)
 	t.Setenv("PERSISTENCE_CONFIG", `{"numShards":4}`)
@@ -119,7 +120,9 @@ func TestMaskedYAMLHasEverySetting(t *testing.T) {
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)
-	if want := sortedKeys(settingsOf(reflect.TypeFor[file]())); !slices.Equal(keys, want) {
+	read := settingsOf(reflect.TypeFor[file]())
+	delete(read, keyAllowProducerAsWorker)
+	if want := sortedKeys(read); !slices.Equal(keys, want) {
 		t.Errorf("settings = %v\nwant %v", keys, want)
 	}
 	var tree yaml.Node

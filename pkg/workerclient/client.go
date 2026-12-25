@@ -38,10 +38,9 @@ type Config struct {
 	WorkerID string
 
 	// Commands restricts what this worker pulls. nil/empty means the
-	// commands that the token's eventTypes claim lists. With "*" in that
-	// claim it means GENERATE_MASTER and GENERATE_CREATIVE, but only until
-	// v0.7.0. Name them here: the server then refuses a claim when neither
-	// this nor the token names a command, and Run returns the reason.
+	// commands that the token's eventTypes claim lists. "*" lists none, so
+	// with a token that has nothing else Commands is required: the server
+	// refuses a claim for no command, and Run returns the reason.
 	Commands []string
 
 	// Concurrency is the number of in-flight tasks the client maintains.

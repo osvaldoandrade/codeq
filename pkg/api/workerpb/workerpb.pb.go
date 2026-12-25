@@ -279,9 +279,9 @@ func (x *Hello) GetWorkerId() string {
 type Ready struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// commands are the ones the worker asks for. Without any, the Ready is for
-	// the ones that the eventTypes of the token list. When those hold "*" it is
-	// for GENERATE_MASTER and GENERATE_CREATIVE, which is deprecated: from
-	// v0.7.0 "*" stands for no command here, so name them.
+	// the ones that the eventTypes of the token list. "*" lists none, so a worker
+	// with that grant alone names them here: a Ready for no command is answered
+	// with ServerError{code: "invalid_request"}.
 	Commands     []string `protobuf:"bytes,1,rep,name=commands,proto3" json:"commands,omitempty"`
 	LeaseSeconds int32    `protobuf:"varint,2,opt,name=lease_seconds,json=leaseSeconds,proto3" json:"lease_seconds,omitempty"`
 	// count = max tasks to deliver in response. 0/1 = single TaskAssignment.

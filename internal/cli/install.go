@@ -405,7 +405,6 @@ services:
       BACKOFF_POLICY: ${BACKOFF_POLICY}
       BACKOFF_BASE_SECONDS: ${BACKOFF_BASE_SECONDS}
       BACKOFF_MAX_SECONDS: ${BACKOFF_MAX_SECONDS}
-      ALLOW_PRODUCER_AS_WORKER: ${ALLOW_PRODUCER_AS_WORKER}
       PRODUCER_AUTH_PROVIDER: ${PRODUCER_AUTH_PROVIDER:-}
       PRODUCER_AUTH_CONFIG: ${PRODUCER_AUTH_CONFIG:-}
       WORKER_AUTH_PROVIDER: ${WORKER_AUTH_PROVIDER:-}
@@ -477,7 +476,6 @@ func renderDockerInstallEnv(opts installOptions, profile installProfile) string 
 		envKV("BACKOFF_POLICY", "exp_full_jitter"),
 		envKV("BACKOFF_BASE_SECONDS", "5"),
 		envKV("BACKOFF_MAX_SECONDS", "900"),
-		envKV("ALLOW_PRODUCER_AS_WORKER", "false"),
 		envKV("PRODUCER_AUTH_PROVIDER", producerAuthProvider),
 		envKV("PRODUCER_AUTH_CONFIG", producerAuthConfig),
 		envKV("WORKER_AUTH_PROVIDER", workerAuthProvider),
@@ -542,7 +540,6 @@ config:
   workerJwksUrl: %q
   workerIssuer: %q
   workerAudience: %q
-  allowProducerAsWorker: false
   defaultLeaseSeconds: 300
   requeueInspectLimit: %d
   maxAttemptsDefault: 5

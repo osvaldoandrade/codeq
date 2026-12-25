@@ -214,7 +214,7 @@ func TestAwaitTask(t *testing.T) {
 		svc, spy := newSpyService(t, nil)
 		got := make(chan *domain.Task, 1)
 		go func() {
-			task, err := svc.AwaitTask(context.Background(), context.Background(), awaitWorker, nil, 0, "")
+			task, err := svc.AwaitTask(context.Background(), context.Background(), awaitWorker, awaitCommands, 0, "")
 			if err != nil {
 				t.Error(err)
 			}
@@ -262,18 +262,23 @@ func TestRefusedClaimNeitherLooksNorWaits(t *testing.T) {
 	svc, spy := newSpyService(t, nil, WithLimits(declared))
 	createAwaited(t, svc) // a claim that is not refused takes it
 	background := context.Background()
+	waiting, cancel := context.WithTimeout(background, 20*time.Second)
+	defer cancel()
 	for name, tc := range map[string]struct {
-		worker string
-		lease  int
-		want   error
+		worker   string
+		commands []domain.Command
+		lease    int
+		want     error
 	}{
-		"no worker":            {"", awaitLease, errWorkerRequired},
-		"lease over the limit": {awaitWorker, awaitLease + 1, declared.ClaimLease(awaitLease + 1)},
+		"no worker":            {"", awaitCommands, awaitLease, errWorkerRequired},
+		"lease over the limit": {awaitWorker, awaitCommands, awaitLease + 1, declared.ClaimLease(awaitLease + 1)},
+		"no command":           {awaitWorker, nil, awaitLease, errClaimForNothing},
+		"only blank commands":  {awaitWorker, []domain.Command{"", " ", "\t"}, awaitLease, errClaimForNothing},
 	} {
-		_, _, one := svc.ClaimTask(background, tc.worker, awaitCommands, tc.lease, 20, "")
-		_, many := svc.ClaimManyTasks(background, tc.worker, awaitCommands, tc.lease, 2, "")
-		_, awaited := svc.AwaitTask(background, background, tc.worker, awaitCommands, tc.lease, "")
-		_, awaitedMany := svc.AwaitManyTasks(background, background, tc.worker, awaitCommands, tc.lease, 2, "")
+		_, _, one := svc.ClaimTask(background, tc.worker, tc.commands, tc.lease, 20, "")
+		_, many := svc.ClaimManyTasks(background, tc.worker, tc.commands, tc.lease, 2, "")
+		_, awaited := svc.AwaitTask(background, waiting, tc.worker, tc.commands, tc.lease, "")
+		_, awaitedMany := svc.AwaitManyTasks(background, waiting, tc.worker, tc.commands, tc.lease, 2, "")
 		for i, err := range []error{one, many, awaited, awaitedMany} {
 			if !errors.Is(err, domain.ErrInvalidRequest) || err.Error() != tc.want.Error() {
 				t.Errorf("%s, claim %d: %v, want %v", name, i, err, tc.want)

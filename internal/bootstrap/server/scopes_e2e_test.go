@@ -12,7 +12,6 @@ import (
 
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
-	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -126,16 +125,12 @@ func TestAllTenantsViewIsForOperators(t *testing.T) {
 }
 
 // TestOneTokenCreatesAndWorks: a token for the audience of the producers that
-// carries worker scopes and a command grant creates a task and works on it,
-// with allowProducerAsWorker off, over HTTP and on the worker stream. It works
-// with what it carries and nothing more, and a producer token without the two
-// does not work at all.
+// carries worker scopes and a command grant creates a task and works on it, over
+// HTTP and on the worker stream. It works with what it carries and nothing more,
+// and a producer token without the two does not work at all.
 func TestOneTokenCreatesAndWorks(t *testing.T) {
 	const command = "both-ways"
 	s := newBindingSuite(t)
-	if s.app.Config.AllowProducerAsWorker {
-		t.Fatal("the suite runs with allowProducerAsWorker on")
-	}
 	workerScopes := strings.Fields(isoWorkerScopes)
 	key := s.scopedToken(isoTenantA, workerScopes, []string{command})
 
@@ -204,35 +199,4 @@ func (s *bindingSuite) streamClaim(token, command string) (*workerpb.Task, error
 		s.t.Fatalf("the stream answered a Ready with %v", event)
 	}
 	return event.GetTask().GetTask(), nil
-}
-
-// TestAllowProducerAsWorkerStillWorks: the deprecated setting does what it
-// did, on both transports, and takes nothing from a token that has worker
-// scopes and a grant of its own.
-func TestAllowProducerAsWorkerStillWorks(t *testing.T) {
-	const command, reserved = "promoted", "cf-logs"
-	s := newBindingSuiteWith(t, func(cfg *config.Config) { cfg.AllowProducerAsWorker = true })
-	producer := s.producerToken(isoTenantA)
-	key := s.scopedToken(isoTenantA, []string{auth.ScopeClaim}, []string{reserved})
-	claim := func(token, command string) apiResult {
-		return s.call(http.MethodPost, pathClaim, token, map[string]any{keyCommands: []string{command}})
-	}
-
-	id := s.createTask(producer, command)
-	s.expect(claim(producer, command), http.StatusOK, "", "a producer claims")
-	s.expect(s.call(http.MethodPost, pathTasks+"/"+id+"/result", producer, map[string]any{keyStatus: statusCompleted, keyResult: okResult}), http.StatusOK, "", "and reports a result")
-	s.expect(claim(producer, reserved), http.StatusForbidden, domain.ErrEventTypeNotAllowed.Code, "a producer claims a reserved command")
-	id = s.createTask(producer, command)
-	if task, err := s.streamClaim(producer, command); err != nil || task.GetId() != id {
-		t.Fatalf("a producer claims on the stream: %v, %v; want task %s", task, err, id)
-	}
-
-	own := s.createTask(key, reserved)
-	if r := claim(key, reserved); r.status != http.StatusOK || r.body[keyID] != own {
-		t.Fatalf("a worker claims the command it names: %d %s, want task %s", r.status, r.raw, own)
-	}
-	id = s.createTask(producer, command)
-	if r := claim(key, command); r.status != http.StatusOK || r.body[keyID] != id {
-		t.Fatalf("and any other through the setting: %d %s, want task %s", r.status, r.raw, id)
-	}
 }

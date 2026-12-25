@@ -21,8 +21,8 @@ func (narrowValidator) Validate(string) (*auth.Claims, error) {
 }
 
 func TestTopicControllerTokenCannotUseTaskOrWorkerAPI(t *testing.T) {
-	cfg := &config.Config{AllowProducerAsWorker: true}
-	for name, mw := range map[string]gin.HandlerFunc{"producer": AuthMiddleware(narrowValidator{}, cfg), "reader": AnyAuthMiddleware(nil, narrowValidator{}, cfg), "worker": WorkerAuthMiddleware(narrowValidator{}, narrowValidator{}, cfg)} {
+	cfg := &config.Config{}
+	for name, mw := range map[string]gin.HandlerFunc{"producer": AuthMiddleware(narrowValidator{}, cfg), "reader": AnyAuthMiddleware(nil, narrowValidator{}, cfg), "worker": WorkerAuthMiddleware(narrowValidator{}, narrowValidator{})} {
 		t.Run(name, func(t *testing.T) {
 			e := gin.New()
 			e.POST("/v1/codeq/tasks", mw, func(c *gin.Context) { c.Status(204) })
@@ -114,25 +114,23 @@ func TestAConfirmedTopicControllerReachesItsRoutesAndNoOther(t *testing.T) {
 		"GET " + pathAdminQueues + "/cflow-executar": true,
 	}
 	routes := append(slices.Clone(bindingRouteMatrix), routeCase{method: http.MethodGet, path: pathAdminQueues + "?allTenants=true"})
-	for _, promote := range []bool{false, true} {
-		f := newBindingRouter(&config.Config{TopicControllerAuthorityURL: authority.URL + "/v1/internal/codeq/topic-authority", AllowProducerAsWorker: promote})
-		f.producer[token] = &auth.Claims{Subject: token, Scopes: []string{auth.ScopeTopicsManage}, Raw: map[string]any{testClaimTID: mwTenant, "tenant_epoch": epoch}}
-		reached := 0
-		for _, rc := range routes {
-			want := http.StatusForbidden
-			if its[rc.method+" "+rc.path] {
-				want = http.StatusOK
-				reached++
-			}
-			if code, body := f.do(t, rc.method, rc.path, token); code != want {
-				t.Errorf("allowProducerAsWorker %v, %s %s: %d %v, want %d", promote, rc.method, rc.path, code, body, want)
-			}
+	f := newBindingRouter(&config.Config{TopicControllerAuthorityURL: authority.URL + "/v1/internal/codeq/topic-authority"})
+	f.producer[token] = &auth.Claims{Subject: token, Scopes: []string{auth.ScopeTopicsManage}, Raw: map[string]any{testClaimTID: mwTenant, "tenant_epoch": epoch}}
+	reached := 0
+	for _, rc := range routes {
+		want := http.StatusForbidden
+		if its[rc.method+" "+rc.path] {
+			want = http.StatusOK
+			reached++
 		}
-		if reached != len(its) {
-			t.Fatalf("%d of its %d routes were called", reached, len(its))
+		if code, body := f.do(t, rc.method, rc.path, token); code != want {
+			t.Errorf("%s %s: %d %v, want %d", rc.method, rc.path, code, body, want)
 		}
 	}
-	if asked != 2*len(its) {
-		t.Errorf("the authority was asked %d times, want once for each of the %d requests it can confirm", asked, 2*len(its))
+	if reached != len(its) {
+		t.Fatalf("%d of its %d routes were called", reached, len(its))
+	}
+	if asked != len(its) {
+		t.Errorf("the authority was asked %d times, want once for each of the %d requests it can confirm", asked, len(its))
 	}
 }

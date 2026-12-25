@@ -96,7 +96,7 @@ func TestDeferNeedsTheNackScope(t *testing.T) {
 			{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: "tok"}}},
 			{Event: &workerpb.WorkerEvent_Defer{Defer: &workerpb.Defer{TaskId: scopeTask}}},
 		}}
-		if err := New(backend, nil, mapValidator{"tok": claims}, nil, 60, "").Stream(stream); err != nil {
+		if err := New(backend, nil, mapValidator{"tok": claims}, nil, 60).Stream(stream); err != nil {
 			t.Fatalf("%s: %v", scope, err)
 		}
 		if len(stream.sent) != 2 {

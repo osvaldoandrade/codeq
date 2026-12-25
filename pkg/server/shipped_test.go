@@ -169,10 +169,10 @@ func TestTheDevelopmentComposeFilesAreValid(t *testing.T) {
 	}
 }
 
-// chart renders the Helm chart of the repository and returns the environment
-// of its container. A machine without helm skips the test, except in CI,
-// where a check that does not run would look like one that passes.
-func chart(t *testing.T, args ...string) map[string]string {
+// render renders the Helm chart of the repository and returns the manifests, or
+// what helm says when it refuses to. A machine without helm skips the test,
+// except in CI, where a check that does not run would look like one that passes.
+func render(t *testing.T, args ...string) (manifests, refusal string) {
 	t.Helper()
 	helm, err := exec.LookPath("helm")
 	if err != nil {
@@ -184,12 +184,22 @@ func chart(t *testing.T, args ...string) map[string]string {
 	rendered, err := exec.CommandContext(t.Context(), helm, append([]string{"template", "codeq", shipped.Path("helm", "codeq")}, args...)...).Output()
 	if err != nil {
 		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			t.Fatalf("helm template: %v\n%s", err, exit.Stderr)
+		if errors.As(err, &exit) && len(exit.Stderr) > 0 {
+			return "", string(exit.Stderr)
 		}
 		t.Fatalf("helm template: %v", err)
 	}
-	return shipped.Container(t, string(rendered))
+	return string(rendered), ""
+}
+
+// chart renders the chart and returns the environment of its container.
+func chart(t *testing.T, args ...string) map[string]string {
+	t.Helper()
+	manifests, refusal := render(t, args...)
+	if refusal != "" {
+		t.Fatalf("helm template: %s", refusal)
+	}
+	return shipped.Container(t, manifests)
 }
 
 // The server of the chart runs with the values of the chart: all of them are
@@ -242,6 +252,22 @@ func TestTheChartConfiguresTheServer(t *testing.T) {
 	expect(t, got, want)
 	block, _ = got["persistenceConfig"].(map[string]any)
 	expect(t, block, map[string]any{"path": "/data/pebble"})
+}
+
+// The chart does not write allowProducerAsWorker any more, and a release that
+// has it on hears what to do instead of losing it without a word. The default of
+// an older chart, which helm upgrade --reuse-values keeps, is in no file to
+// delete it from: true in v0.5.x, false in v0.6.0. So false is accepted.
+func TestTheChartRefusesAllowProducerAsWorkerWhenItIsOn(t *testing.T) {
+	for _, set := range []string{"--set", "--set-string"} {
+		_, refusal := render(t, set, "config.allowProducerAsWorker=true")
+		for _, part := range []string{"config.allowProducerAsWorker was removed in v0.7.0", "worker scopes", "eventTypes", "delete this value or set it to false", "UPGRADING.md"} {
+			if !strings.Contains(refusal, part) {
+				t.Errorf("%s: helm refuses true with %q, want it to say %q", set, refusal, part)
+			}
+		}
+		validated(t, chart(t, set, "config.allowProducerAsWorker=false"))
+	}
 }
 
 func TestTheChartInProduction(t *testing.T) {

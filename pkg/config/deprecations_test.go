@@ -1,65 +1,161 @@
 package config
 
 import (
+	"errors"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
 func TestNothingIsDeprecatedByDefault(t *testing.T) {
-	t.Setenv("ALLOW_PRODUCER_AS_WORKER", "")
+	cleanEnvironment(t)
 	loaded, err := LoadConfigOptional("")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, cfg := range map[string]*Config{"zero": {}, "defaults": loaded, "every other shortcut": {DevAllowRoleHeader: true}} {
+	for name, cfg := range map[string]*Config{"zero": {}, "defaults": loaded, "a shortcut": {DevAllowRoleHeader: true}} {
 		if got := cfg.Deprecations(); len(got) != 0 {
 			t.Errorf("%s: %+v, want no deprecated setting", name, got)
 		}
 	}
 }
 
-// TestAllowProducerAsWorkerIsDeprecated: the notice reaches the operator
-// however the setting was turned on, and says when it goes, what takes its
-// place and where that is described.
-func TestAllowProducerAsWorkerIsDeprecated(t *testing.T) {
-	for _, tc := range []struct {
-		name, file, env string
-		used            bool
+// producerSwitch is a configuration with allowProducerAsWorker in the file, as
+// the variable or in both. An empty field leaves it out.
+type producerSwitch struct{ file, env string }
+
+// load loads the configuration with each loader that can: LoadConfig needs a
+// file.
+func (s producerSwitch) load(t *testing.T) map[string]func() (*Config, error) {
+	t.Helper()
+	cleanEnvironment(t)
+	t.Setenv(envAllowProducerAsWorker, s.env)
+	if s.file == "" {
+		return map[string]func() (*Config, error){"no file": func() (*Config, error) { return LoadConfigOptional("") }}
+	}
+	path := writeConfig(t, "port: 8181\nallowProducerAsWorker: "+s.file+"\n")
+	calls := make(map[string]func() (*Config, error), len(loaders))
+	for name, load := range loaders {
+		calls[name] = func() (*Config, error) { return load(path) }
+	}
+	return calls
+}
+
+// The server cannot do what allowProducerAsWorker asks for when it is on, so
+// that configuration does not load. The error names each place that has to
+// change, and what does the job now.
+func TestAllowProducerAsWorkerIsRefusedWhenItIsOn(t *testing.T) {
+	const key, variable = "allowProducerAsWorker", "ALLOW_PRODUCER_AS_WORKER"
+	for name, tc := range map[string]struct {
+		producerSwitch
+		want []string
 	}{
-		{name: "file", file: "true", used: true},
-		{name: "environment", env: "true", used: true},
-		{name: "environment over the file", file: "true", env: "false"},
-		{name: "off in the file", file: "false"},
-		{name: "off in the environment", env: "false"},
+		"in the file":                         {producerSwitch{file: "true"}, []string{key}},
+		"in the environment":                  {producerSwitch{env: "true"}, []string{variable}},
+		"in the environment, in another word": {producerSwitch{env: " Yes "}, []string{variable}},
+		"in both":                             {producerSwitch{file: "true", env: "1"}, []string{key, variable}},
+		"in the environment, not in the file": {producerSwitch{file: "false", env: "true"}, []string{variable}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("ALLOW_PRODUCER_AS_WORKER", tc.env)
-			path := ""
-			if tc.file != "" {
-				path = writeConfig(t, "env: dev\nallowProducerAsWorker: "+tc.file+"\n")
-			}
-			cfg, err := LoadConfigOptional(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got := cfg.Deprecations()
-			if cfg.AllowProducerAsWorker != tc.used || (len(got) == 1) != tc.used || len(got) > 1 {
-				t.Fatalf("setting %v, deprecated settings %+v; want in use: %v", cfg.AllowProducerAsWorker, got, tc.used)
-			}
-			if !tc.used {
-				return
-			}
-			if got[0].Setting != "allowProducerAsWorker" {
-				t.Errorf("setting %q", got[0].Setting)
-			}
-			for _, want := range []string{"v0.7.0", "worker scopes", "eventTypes", "docs/security/scopes.md"} {
-				if !strings.Contains(got[0].Message, want) {
-					t.Errorf("message does not mention %q: %s", want, got[0].Message)
+		t.Run(name, func(t *testing.T) {
+			for loader, load := range tc.load(t) {
+				cfg, err := load()
+				if cfg != nil {
+					t.Fatalf("%s: the configuration was loaded: %+v", loader, cfg)
+				}
+				var got []string
+				for _, removed := range removedKeys(err) {
+					got = append(got, removed.Key)
+					if removed.Env != (removed.Key == variable) || removed.RemovedIn != "v0.7.0" || removed.Replacement != "" {
+						t.Errorf("%s: removed = %+v, want a setting of v0.7.0 that no other key replaces", loader, removed)
+					}
+					requireMessage(t, removed, "worker scopes", "eventTypes", "delete this setting")
+				}
+				if !slices.Equal(got, tc.want) {
+					t.Errorf("%s: refused for %q, want %q (%v)", loader, got, tc.want, err)
 				}
 			}
-			if err := cfg.Validate(); err != nil {
-				t.Errorf("a deprecated setting still works, and Validate refuses it: %v", err)
+		})
+	}
+	// A file that is not there does not hide what the environment says.
+	cleanEnvironment(t)
+	t.Setenv(variable, "true")
+	for _, load := range loaders {
+		_, err := load(filepath.Join(t.TempDir(), "missing.yml"))
+		requireRemoved(t, err, variable)
+	}
+}
+
+// Off is how the server works without the setting, so nothing changes and the
+// configuration loads. Deprecations names each line there is to delete. An
+// empty one says nothing.
+func TestAllowProducerAsWorkerIsSuperfluousWhenItIsOff(t *testing.T) {
+	const inFile, inEnvironment = `configuration key "allowProducerAsWorker"`, `environment variable "ALLOW_PRODUCER_AS_WORKER"`
+	for name, tc := range map[string]struct {
+		producerSwitch
+		want []string
+	}{
+		"in the file":                         {producerSwitch{file: "false"}, []string{inFile}},
+		"in the environment":                  {producerSwitch{env: "false"}, []string{inEnvironment}},
+		"in the environment, in another word": {producerSwitch{env: " No "}, []string{inEnvironment}},
+		"in both":                             {producerSwitch{file: "false", env: "0"}, []string{inFile, inEnvironment}},
+		// The variable wins. The line in the file goes with it: alone it
+		// would turn the setting on.
+		"in the environment, not in the file": {producerSwitch{file: "true", env: "false"}, []string{inFile, inEnvironment}},
+		"nowhere":                             {},
+		"an empty key":                        {producerSwitch{file: "null"}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for loader, load := range tc.load(t) {
+				cfg, err := load()
+				if err != nil {
+					t.Fatalf("%s: %v", loader, err)
+				}
+				got := cfg.Deprecations()
+				if len(got) != len(tc.want) {
+					t.Fatalf("%s: deprecated settings %+v, want %q", loader, got, tc.want)
+				}
+				for i, d := range got {
+					want := tc.want[i] + " was removed in v0.7.0: it is off, which is how the server works without it; delete this setting; see UPGRADING.md "
+					if d.Setting != "allowProducerAsWorker" || !strings.HasPrefix(d.Message, want) {
+						t.Errorf("%s: %+v, want the setting and a message that begins %q", loader, d, want)
+					}
+				}
+				if err := cfg.Validate(); err != nil {
+					t.Errorf("%s: Validate refuses it: %v", loader, err)
+				}
+				if out, _ := masked(t, cfg); strings.Contains(out, "allowProducerAsWorker") {
+					t.Errorf("%s: the effective configuration still has the setting:\n%s", loader, out)
+				}
 			}
 		})
+	}
+}
+
+// A value that is neither on nor off is a mistake, as in every boolean.
+func TestAllowProducerAsWorkerIsABoolean(t *testing.T) {
+	for _, value := range []string{"maybe", "[true]", "2"} {
+		for loader, load := range (producerSwitch{file: value}).load(t) {
+			var problem *FileError
+			if _, err := load(); !errors.As(err, &problem) || !strings.HasPrefix(problem.Problem, "line 2: ") || strings.Contains(err.Error(), "\n") {
+				t.Errorf("%s, %s in the file: %v, want the error about line 2 alone", loader, value, err)
+			}
+		}
+	}
+	for loader, load := range (producerSwitch{file: "false", env: "on"}).load(t) {
+		var problem *EnvError
+		if _, err := load(); !errors.As(err, &problem) || problem.Name != "ALLOW_PRODUCER_AS_WORKER" || strings.Contains(err.Error(), "\n") {
+			t.Errorf("%s, on in the environment: %v, want the error about the variable alone", loader, err)
+		}
+	}
+}
+
+// An operator who checks a configuration sees what there is to delete next to
+// what there is to correct.
+func TestCheckKeepsTheNoticesOfAnInvalidConfiguration(t *testing.T) {
+	cleanEnvironment(t)
+	cfg, err := Check(writeConfig(t, "prot: 8080\nallowProducerAsWorker: false\n"))
+	if err == nil || cfg == nil || len(cfg.Deprecations()) != 1 {
+		t.Fatalf("Check = %+v, %v; want the error and one deprecated setting", cfg, err)
 	}
 }

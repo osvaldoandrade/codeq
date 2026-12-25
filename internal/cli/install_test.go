@@ -63,8 +63,7 @@ func TestDockerEnvForProductionCarriesNoDevCredentials(t *testing.T) {
 	for key, want := range map[string]string{
 		"CODEQ_ENV": "prod", "CODEQ_IMAGE": opts.Image, "IDENTITY_SERVICE_URL": opts.IdentityServiceURL,
 		"WORKER_JWKS_URL": opts.WorkerJwksURL, "WORKER_ISSUER": opts.WorkerIssuer, "WORKER_AUDIENCE": "codeq-worker",
-		"WEBHOOK_HMAC_SECRET": "s3cret", "ALLOW_PRODUCER_AS_WORKER": "false",
-		"PRODUCER_AUTH_PROVIDER": "", "WORKER_AUTH_PROVIDER": "", "PERSISTENCE_PROVIDER": "pebble",
+		"WEBHOOK_HMAC_SECRET": "s3cret", "PRODUCER_AUTH_PROVIDER": "", "WORKER_AUTH_PROVIDER": "", "PERSISTENCE_PROVIDER": "pebble",
 	} {
 		if got := envValue(t, env, key); got != want {
 			t.Errorf("%s = %q, want %q", key, got, want)
@@ -89,26 +88,21 @@ func TestDockerEnvForDevUsesStaticAuth(t *testing.T) {
 	}
 }
 
-// TestNoBundleTurnsOnADeprecatedSetting: the development token is a worker's
-// by its own scopes and event types, so no bundle needs every producer token
-// to be one.
-func TestNoBundleTurnsOnADeprecatedSetting(t *testing.T) {
+// TestNoBundleHasAllowProducerAsWorker: the setting is gone, and an operator
+// who installs a bundle should find nothing in it to delete. The development
+// token is a worker's by its own scopes and event types.
+func TestNoBundleHasAllowProducerAsWorker(t *testing.T) {
 	t.Parallel()
 	for _, size := range []string{"dev", "small", "medium", "large"} {
 		opts, profile := installOptions{Image: "codeq:1"}, mustProfile(t, size)
-		if got := envValue(t, renderDockerInstallEnv(opts, profile), "ALLOW_PRODUCER_AS_WORKER"); got != "false" {
-			t.Errorf("%s, docker: ALLOW_PRODUCER_AS_WORKER = %q, want false", size, got)
-		}
-		var values struct {
-			Config struct {
-				AllowProducerAsWorker *bool `yaml:"allowProducerAsWorker"`
-			} `yaml:"config"`
-		}
-		if err := yaml.Unmarshal([]byte(renderHelmInstallValues(opts, profile)), &values); err != nil {
-			t.Fatalf("%s: %v", size, err)
-		}
-		if got := values.Config.AllowProducerAsWorker; got == nil || *got {
-			t.Errorf("%s, kubernetes: allowProducerAsWorker = %v, want an explicit false", size, got)
+		for file, content := range map[string]string{
+			"compose.yaml": renderDockerInstallCompose(),
+			".env":         renderDockerInstallEnv(opts, profile),
+			"values.yaml":  renderHelmInstallValues(opts, profile),
+		} {
+			if strings.Contains(content, "ALLOW_PRODUCER_AS_WORKER") || strings.Contains(content, "allowProducerAsWorker") {
+				t.Errorf("%s: %s has the setting that v0.7.0 removed", size, file)
+			}
 		}
 	}
 	dev := renderDockerInstallEnv(installOptions{Image: "codeq:dev"}, mustProfile(t, "dev"))

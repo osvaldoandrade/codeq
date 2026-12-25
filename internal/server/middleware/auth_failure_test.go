@@ -24,10 +24,7 @@ import (
 // reach a response body.
 var errLeakyRefusal = fmt.Errorf("%w: failed to fetch JWKS: dial tcp http://tikti.codecloud-identity.svc/v1/.well-known/jwks.json: invalid issuer: https://issuer.internal", auth.ErrInvalidToken)
 
-const (
-	bearerX            = "Bearer x"
-	testWorkerAudience = "codeq-worker-test"
-)
+const bearerX = "Bearer x"
 
 var leakMarkers = []string{"tikti", "well-known", "iss" + "uer", "dial"}
 
@@ -66,7 +63,7 @@ func expectRefusal(t *testing.T, rec *httptest.ResponseRecorder, want *domain.Er
 }
 
 func TestAuthFailuresUseFixedBodiesAndDistinctStatuses(t *testing.T) {
-	cfg := &config.Config{Env: "prod", AllowProducerAsWorker: true, WorkerAudience: testWorkerAudience}
+	cfg := &config.Config{Env: "prod"}
 	refused := errValidator{err: errLeakyRefusal}
 	down := errValidator{err: unavailable(12300 * time.Millisecond)}
 
@@ -82,9 +79,9 @@ func TestAuthFailuresUseFixedBodiesAndDistinctStatuses(t *testing.T) {
 		{"producer missing header", AuthMiddleware(refused, cfg), "", http.StatusUnauthorized, errMissingAuthorization, ""},
 		{"producer bad scheme", AuthMiddleware(refused, cfg), "Basic x", http.StatusUnauthorized, errInvalidAuthorization, ""},
 		{"producer unavailable", AuthMiddleware(down, cfg), bearerX, http.StatusServiceUnavailable, domain.ErrAuthUnavailable, "13"},
-		{"worker refusal", WorkerAuthMiddleware(refused, refused, cfg), bearerX, http.StatusUnauthorized, errInvalidToken, ""},
-		{"worker unavailable", WorkerAuthMiddleware(down, refused, cfg), bearerX, http.StatusServiceUnavailable, domain.ErrAuthUnavailable, "13"},
-		{"worker promotion unavailable", WorkerAuthMiddleware(refused, down, cfg), bearerX, http.StatusServiceUnavailable, domain.ErrAuthUnavailable, "13"},
+		{"worker refusal", WorkerAuthMiddleware(refused, refused), bearerX, http.StatusUnauthorized, errInvalidToken, ""},
+		{"worker unavailable", WorkerAuthMiddleware(down, refused), bearerX, http.StatusServiceUnavailable, domain.ErrAuthUnavailable, "13"},
+		{"worker, the producer validator unavailable", WorkerAuthMiddleware(refused, down), bearerX, http.StatusServiceUnavailable, domain.ErrAuthUnavailable, "13"},
 		{"any refusal", AnyAuthMiddleware(refused, refused, cfg), bearerX, http.StatusUnauthorized, errInvalidToken, ""},
 		{"any producer unavailable", AnyAuthMiddleware(refused, down, cfg), bearerX, http.StatusServiceUnavailable, domain.ErrAuthUnavailable, "13"},
 		{"any worker unavailable", AnyAuthMiddleware(down, nil, cfg), bearerX, http.StatusServiceUnavailable, domain.ErrAuthUnavailable, "13"},
@@ -111,14 +108,14 @@ func TestAuthFailuresUseFixedBodiesAndDistinctStatuses(t *testing.T) {
 
 func TestWorkerShapeFailureKeepsFixedMessage(t *testing.T) {
 	shapeless := fakeValidator{"x": &auth.Claims{Subject: "w", Scopes: []string{auth.ScopeClaim}}}
-	rec := runAuth(t, WorkerAuthMiddleware(shapeless, nil, &config.Config{}), bearerX)
+	rec := runAuth(t, WorkerAuthMiddleware(shapeless, nil), bearerX)
 	expectRefusal(t, rec, errMissingEventTypes)
 }
 
 // A server that has no validator refuses every request as its own failure.
 func TestServerWithoutAValidatorFailsAsInternal(t *testing.T) {
 	expectRefusal(t, runAuth(t, AuthMiddleware(nil, &config.Config{}), bearerX), domain.ErrInternal)
-	expectRefusal(t, runAuth(t, WorkerAuthMiddleware(nil, nil, &config.Config{}), bearerX), domain.ErrInternal)
+	expectRefusal(t, runAuth(t, WorkerAuthMiddleware(nil, nil), bearerX), domain.ErrInternal)
 }
 
 func TestRequireWorkerScope(t *testing.T) {

@@ -54,7 +54,7 @@ func claimOverStream(ctx context.Context, t *testing.T, backend *claimingBackend
 		{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: "tok"}}},
 		{Event: &workerpb.WorkerEvent_Ready{Ready: &workerpb.Ready{Commands: []string{"render"}, Count: count}}},
 	}}
-	err := New(backend, nil, mapValidator{"tok": claims}, nil, 60, "").Stream(stream)
+	err := New(backend, nil, mapValidator{"tok": claims}, nil, 60).Stream(stream)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("stream: %v", err)
 	}
