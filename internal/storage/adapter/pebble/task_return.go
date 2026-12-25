@@ -5,7 +5,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/backoff"
+	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -38,7 +38,9 @@ func (r *TaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID st
 	}
 	delay := nack.DelaySeconds
 	if nack.Backoff {
-		delay = r.backoffDelay(t)
+		if delay, err = r.backoffDelay(t); err != nil {
+			return coretask.Returned{}, err
+		}
 	}
 	return r.requeue(t, delay, ended)
 }
@@ -140,9 +142,12 @@ func (r *TaskRepository) endLeaseBehind(id string, entry []byte, limits coretask
 		return r.cancelReturned(t)
 	case coretask.AttemptsSpent(t, limits):
 		return r.deadLetter(t, coretask.ReasonLeaseExpired, "", ended)
-	default:
-		return r.requeue(t, r.backoffDelay(t), ended)
 	}
+	delay, err := r.backoffDelay(t)
+	if err != nil {
+		return coretask.Returned{}, err
+	}
+	return r.requeue(t, delay, ended)
 }
 
 // cancelReturned ends the task t, which is in progress and came back after
@@ -154,10 +159,10 @@ func (r *TaskRepository) cancelReturned(t *domain.Task) (coretask.Returned, erro
 	return coretask.Returned{Task: t, Cancelled: true}, nil
 }
 
-// backoffDelay is the delay the configured policy gives t before its next
-// delivery.
-func (r *TaskRepository) backoffDelay(t *domain.Task) int {
-	return backoff.Compute(r.backoffPolicy, r.backoffBaseSeconds, r.backoffMaxSeconds, t.Attempts, nil)
+// backoffDelay is how many seconds t waits for its next delivery when the
+// server chooses.
+func (r *TaskRepository) backoffDelay(t *domain.Task) (int, error) {
+	return r.db.retryDelay(t, queuetopic.Retry{Policy: r.backoffPolicy, BaseSeconds: r.backoffBaseSeconds, MaxSeconds: r.backoffMaxSeconds})
 }
 
 // deadLetter ends the task t, which is in progress, as failed. reason is one of

@@ -9,7 +9,7 @@ import (
 
 	"github.com/bytedance/sonic"
 
-	"github.com/osvaldoandrade/codeq/internal/backoff"
+	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -491,8 +491,12 @@ func decodeTask(body []byte) (*domain.Task, bool) {
 // next sweep.
 func (r *Reaper) requeueExpiredLease(id string, t *domain.Task) bool {
 	metrics.LeaseExpiredTotal.WithLabelValues(string(t.Command)).Inc()
-	delaySeconds := backoff.Compute(r.backoffPolicy, r.backoffBaseSeconds, r.backoffMaxSeconds, t.Attempts, nil)
-	if err := r.requeueExpiredOne(t, delaySeconds); err != nil {
+	server := queuetopic.Retry{Policy: r.backoffPolicy, BaseSeconds: r.backoffBaseSeconds, MaxSeconds: r.backoffMaxSeconds}
+	delaySeconds, err := r.db.retryDelay(t, server)
+	if err == nil {
+		err = r.requeueExpiredOne(t, delaySeconds)
+	}
+	if err != nil {
 		r.logger.Warn("reap requeue failed", "id", id, "err", err)
 		return false
 	}

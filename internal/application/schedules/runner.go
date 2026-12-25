@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -46,8 +47,12 @@ type Tasks interface {
 
 // createTask creates a task from the template of s. An empty key makes a new
 // task on every call.
+//
+// The priority was checked when the schedule was stored. A topic that changed
+// since must not keep a slot from ever being recorded, and a manual run makes
+// the same task as a slot.
 func createTask(ctx context.Context, tasks TaskCreator, s schedule.Schedule, key string, delaySeconds int) (*domain.Task, error) {
-	return tasks.CreateTask(ctx, domain.Command(s.Spec.Command), s.Spec.TaskPayload(), s.Spec.Priority,
+	return tasks.CreateTask(coretask.WithAcceptedPriority(ctx), domain.Command(s.Spec.Command), s.Spec.TaskPayload(), s.Spec.Priority,
 		s.Spec.Webhook, s.Spec.MaxAttempts, key, "", "", time.Time{}, delaySeconds, s.TenantID)
 }
 

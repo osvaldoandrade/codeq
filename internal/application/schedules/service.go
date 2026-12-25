@@ -56,8 +56,21 @@ type WebhookPolicy interface {
 	Check(rawURL string) error
 }
 
+// PriorityPolicy tells whether a task of a queue may have a priority. The topic
+// of the queue decides (ADR 0020).
+type PriorityPolicy interface {
+	AllowsPriority(ctx context.Context, cmd domain.Command, tenantID string, priority int) (bool, error)
+}
+
 // Option sets an optional collaborator of the Service.
 type Option func(*Service)
+
+// WithPriorityPolicy makes Upsert refuse a schedule whose tasks could not have
+// their priority. Only storing one is refused. A schedule that a later policy
+// does not allow keeps firing, because its slot could never be recorded.
+func WithPriorityPolicy(policy PriorityPolicy) Option {
+	return func(s *Service) { s.priorities = policy }
+}
 
 // WithWebhookPolicy makes Upsert refuse a schedule whose webhook the
 // outbound policy does not allow. Without it only the URL shape is checked.
@@ -87,13 +100,14 @@ func WithUpgraded(upgraded func() error) Option {
 
 // Service coordinates validation and persistence without transport concerns.
 type Service struct {
-	store    Store
-	parse    schedule.Parser
-	now      func() time.Time
-	webhooks WebhookPolicy
-	tasks    TaskCreator
-	limits   limits.Limits
-	upgraded func() error
+	store      Store
+	parse      schedule.Parser
+	now        func() time.Time
+	webhooks   WebhookPolicy
+	tasks      TaskCreator
+	limits     limits.Limits
+	upgraded   func() error
+	priorities PriorityPolicy
 }
 
 // NewService builds the schedule administration service.
@@ -127,6 +141,9 @@ func (s *Service) Upsert(ctx context.Context, tenantID, name string, spec schedu
 		if err := s.webhooks.Check(desired.Spec.Webhook); err != nil {
 			return schedule.Schedule{}, false, err
 		}
+	}
+	if err := s.checkPriority(ctx, desired); err != nil {
+		return schedule.Schedule{}, false, err
 	}
 	return s.store.Upsert(ctx, desired)
 }
@@ -197,6 +214,17 @@ func (s *Service) recordManual(ctx context.Context, scheduleID, taskID string) {
 	if err := s.store.RecordRun(ctx, scheduleID, run); err != nil {
 		slog.WarnContext(ctx, "a manual run is missing from the history of its schedule", "schedule", scheduleID, "task", taskID, "err", err)
 	}
+}
+
+func (s *Service) checkPriority(ctx context.Context, desired schedule.Schedule) error {
+	if s.priorities == nil {
+		return nil
+	}
+	allowed, err := s.priorities.AllowsPriority(ctx, domain.Command(desired.Spec.Command), desired.TenantID, desired.Spec.Priority)
+	if err == nil && !allowed {
+		err = &schedule.ValidationError{Field: "priority", Message: "is not one of the priorityTiers of the topic of the command"}
+	}
+	return err
 }
 
 // Get returns one schedule of the tenant.

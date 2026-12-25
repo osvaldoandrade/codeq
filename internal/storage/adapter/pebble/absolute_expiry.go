@@ -140,11 +140,9 @@ var (
 	errExpiryNotDurable  = domain.ErrFeatureUnavailable.Withf("absoluteExpiry requires fsyncOnCommit=true on every storage member")
 )
 
-func (d *DB) acceptTaskExpiry(ctx context.Context, task *domain.Task) error {
-	policy, err := d.policyFor(ctx, task.Command, task.TenantID)
-	if err != nil {
-		return err
-	}
+// acceptTaskExpiry gives a new task the deadline its create asks for, by the
+// policy of its queue.
+func (d *DB) acceptTaskExpiry(ctx context.Context, task *domain.Task, policy queuePolicy) error {
 	requested := domain.RequestedTaskExpiry(ctx)
 	if !policy.AbsoluteExpiry {
 		if !requested.IsZero() {

@@ -10,6 +10,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -25,6 +26,8 @@ type created struct {
 	runAt       time.Time
 	delay       int
 	tenant      string
+	// accepted says that the queue does not check the priority again.
+	accepted bool
 }
 
 // creates records the tasks of manual runs.
@@ -37,7 +40,7 @@ func (c *creates) CreateTask(ctx context.Context, cmd domain.Command, payload st
 	if c.err != nil {
 		return nil, c.err
 	}
-	c.calls = append(c.calls, created{command: cmd, payload: payload, priority: priority, webhook: webhook, attempts: attempts, key: key, dedupe: dedupe, id: id, runAt: runAt, delay: delay, tenant: tenant})
+	c.calls = append(c.calls, created{command: cmd, payload: payload, priority: priority, webhook: webhook, attempts: attempts, key: key, dedupe: dedupe, id: id, runAt: runAt, delay: delay, tenant: tenant, accepted: coretask.AcceptedPriority(ctx)})
 	return &domain.Task{ID: "manual-1", Command: cmd, TenantID: tenant, Status: domain.StatusPending}, nil
 }
 
@@ -97,7 +100,7 @@ func TestRunCreatesOneTaskOutsideTheSlots(t *testing.T) {
 		if err != nil || task.ID != "manual-1" {
 			t.Fatalf("paused=%v: %+v, %v", paused, task, err)
 		}
-		want := created{command: "SYNC", payload: `{"full":true}`, priority: 7, webhook: "https://example.com/done", attempts: 2, tenant: "tenant-a"}
+		want := created{command: "SYNC", payload: `{"full":true}`, priority: 7, webhook: "https://example.com/done", attempts: 2, tenant: "tenant-a", accepted: true}
 		if len(tasks.calls) != 1 || tasks.calls[0] != want {
 			t.Fatalf("paused=%v: created %+v, want one task %+v", paused, tasks.calls, want)
 		}

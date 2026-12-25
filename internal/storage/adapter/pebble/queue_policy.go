@@ -3,8 +3,10 @@ package pebble
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
+	"github.com/osvaldoandrade/codeq/internal/backoff"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -102,4 +104,35 @@ func topicOf(cmd domain.Command, tenant string) string {
 		}
 	}
 	return string(cmd)
+}
+
+// retryDelay is how many seconds t waits for its next delivery after its lease
+// ran out, or after a nack that leaves the delay to the server: by the retry
+// of its queue, or by the one of the server where the topic sets none.
+func (d *DB) retryDelay(t *domain.Task, server queuetopic.Retry) (int, error) {
+	policy, err := d.policyFor(context.Background(), t.Command, t.TenantID)
+	if err != nil {
+		return 0, err
+	}
+	retry := server
+	if policy.Retry != nil {
+		retry = *policy.Retry
+	}
+	return backoff.Compute(retry.Policy, retry.BaseSeconds, retry.MaxSeconds, t.Attempts, nil), nil
+}
+
+// checkPriority refuses a priority that the policy does not allow.
+func checkPriority(policy queuetopic.Policy, priority int) error {
+	if policy.AllowsPriority(priority) {
+		return nil
+	}
+	tiers := strings.Trim(strings.ReplaceAll(fmt.Sprint(policy.PriorityTiers), " ", ", "), "[]")
+	return domain.ErrInvalidRequest.Withf("invalid 'priority': the topic of this queue allows %s, not %d; a task without a priority has 0", tiers, priority)
+}
+
+// AllowsPriority reports whether a new task of the queue may have the
+// priority, by the policy that is in force now.
+func (d *DB) AllowsPriority(ctx context.Context, cmd domain.Command, tenant string, priority int) (bool, error) {
+	policy, err := d.policyFor(ctx, cmd, tenant)
+	return err == nil && policy.AllowsPriority(priority), err
 }
