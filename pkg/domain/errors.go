@@ -159,8 +159,11 @@ var (
 	// one with another content where an ID can be used once. The caller gets
 	// neither the task nor its data.
 	ErrTaskIDConflict = newCode("task_id_conflict", "the task ID is taken")
-	// ErrTopicInUse: the topic still holds tasks that depend on its policy.
-	ErrTopicInUse = newCode("topic_in_use", "the topic still holds tasks that depend on its policy")
+	// ErrTopicInUse: the topic still has subscriptions, or holds tasks that
+	// depend on its policy.
+	ErrTopicInUse = newCode("topic_in_use", "the topic still has subscriptions, or tasks that depend on its policy")
+	// ErrSubscriptionInUse: tasks still wait in the queue of the subscription.
+	ErrSubscriptionInUse = newCode("subscription_in_use", "tasks still wait in the subscription")
 	// ErrMemberRefused: the node cannot take the part in the cluster that the
 	// request gives it.
 	ErrMemberRefused = newCode("member_refused", "the node cannot be a member of this cluster as the request describes it")

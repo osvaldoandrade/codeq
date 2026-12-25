@@ -62,6 +62,7 @@ var statuses = map[string]int{
 	domain.ErrIdempotencyConflict.Code: http.StatusConflict,
 	domain.ErrTaskIDConflict.Code:      http.StatusConflict,
 	domain.ErrTopicInUse.Code:          http.StatusConflict,
+	domain.ErrSubscriptionInUse.Code:   http.StatusConflict,
 	domain.ErrMemberRefused.Code:       http.StatusConflict,
 	domain.ErrQuorumAtRisk.Code:        http.StatusConflict,
 	domain.ErrBackupInProgress.Code:    http.StatusConflict,
