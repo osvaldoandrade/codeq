@@ -13,6 +13,7 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
+	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -205,6 +206,14 @@ var (
 		_, err := f.repo.dropFinished(countTenant, due)
 		return err
 	}}
+	forgetIt = change{"retention of the queue", func(f *changeFixture, task changed) error {
+		found, err := f.repo.Get(context.Background(), task.id)
+		if err != nil || found.FinishedAt == nil {
+			return nil
+		}
+		_, err = f.db.dropOverdue([][]byte{doneKey(found)})
+		return err
+	}}
 )
 
 // retention returns the retention entries of a task.
@@ -320,7 +329,7 @@ var taskStates = []struct {
 			finishAs(t, f.results, countWorker, countTenant, task.ID, domain.StatusFailed)
 			return task
 		},
-		[]change{requeueIt, requeueAll, deleteIt, purgeDead, purgeReady, retainIt, cleanIt, completeIt, sweepIt, claimIt, cancelIt},
+		[]change{requeueIt, requeueAll, deleteIt, purgeDead, purgeReady, retainIt, cleanIt, forgetIt, completeIt, sweepIt, claimIt, cancelIt},
 	},
 	{
 		// Whatever comes first ends it, and nothing brings it back.
@@ -341,7 +350,7 @@ var taskStates = []struct {
 			f.cancel(t, task, cancelReason)
 			return task
 		},
-		[]change{cancelIt, deleteIt, retainIt, cleanIt, completeIt, requeueIt, sweepIt, claimIt},
+		[]change{cancelIt, deleteIt, retainIt, cleanIt, forgetIt, completeIt, requeueIt, sweepIt, claimIt},
 	},
 }
 
@@ -405,17 +414,21 @@ func (f *changeFixture) entries(t *testing.T, task changed) []string {
 func (f *changeFixture) describe(t *testing.T, task changed) string {
 	t.Helper()
 	_, leased := f.db.Leases.Get(task.id)
+	routed, err := f.repo.QueueStats(context.Background(), deadLettersOf(task.cmd), countTenant)
+	if err != nil {
+		t.Fatal(err)
+	}
 	got, err := f.repo.Get(context.Background(), task.id)
 	if err != nil {
 		// An entry of a task that is gone goes with the claim that meets it.
 		if ghost := f.claim(t, task.cmd); ghost != nil {
 			t.Fatalf("a claim returned the deleted task: %+v", ghost)
 		}
-		return fmt.Sprintf("%s, entries %v, leased %v", codeOf(err), f.entries(t, task), leased)
+		return fmt.Sprintf("%s, entries %v, leased %v, copies %d", codeOf(err), f.entries(t, task), leased, routed.Ready)
 	}
 	kinds := f.entries(t, task)
-	state := fmt.Sprintf("%s at %s, worker %q, lease ends %v, claimed %v, finished %v, attempts %d, deferrals %d, error %q, cancel requested %v, progress %s, result %v, entries %v, leased %v, log %v",
-		got.Status, got.LastKnownLocation, got.WorkerID, got.LeaseUntil != "", got.ClaimedAt != nil, got.FinishedAt != nil, got.Attempts, got.Deferrals, got.Error, coretask.CancelRequested(got), got.Progress, stored(t, f.db, KeyResult(task.id)), kinds, leased, ends(got.AttemptLog))
+	state := fmt.Sprintf("%s at %s, worker %q, lease ends %v, claimed %v, finished %v, attempts %d, deferrals %d, error %q, cancel requested %v, progress %s, result %v, entries %v, leased %v, log %v, copies %d",
+		got.Status, got.LastKnownLocation, got.WorkerID, got.LeaseUntil != "", got.ClaimedAt != nil, got.FinishedAt != nil, got.Attempts, got.Deferrals, got.Error, coretask.CancelRequested(got), got.Progress, stored(t, f.db, KeyResult(task.id)), kinds, leased, ends(got.AttemptLog), routed.Ready)
 	if got.Status == domain.StatusPending {
 		f.skew += time.Hour // whatever it waits for is over
 		if again := f.claim(t, task.cmd); again == nil || again.ID != task.id {
@@ -430,7 +443,7 @@ func (f *changeFixture) describe(t *testing.T, task changed) string {
 // state in which both are possible. Task, index entries, lease and answers must
 // come out as if one had run after the other, in either order. It does so while
 // the store keeps the finished index and the attempt logs, and while it does not
-// yet.
+// yet, and also where every queue has a dead-letter topic.
 func TestTwoChangesOfATaskEndLikeOneAfterTheOther(t *testing.T) {
 	t.Run("as v0.6.0 stores tasks", func(t *testing.T) { testTwoChangesOfATask(t, newChangeFixture(t)) })
 	t.Run("with the finished index", func(t *testing.T) {
@@ -438,7 +451,23 @@ func TestTwoChangesOfATaskEndLikeOneAfterTheOther(t *testing.T) {
 		testTwoChangesOfATask(t, f)
 		checkFinishedIndex(t, f.db)
 	})
+	t.Run("with dead-letter topics", func(t *testing.T) {
+		f := newFinishFixture(t)
+		enforcePolicies(f.db)
+		f.db.SetTopicPolicyReader(expiryPolicyReader(func(_ context.Context, tenant, name string) (queuetopic.Topic, error) {
+			topic := queuetopic.Topic{TenantID: tenant, TopicName: name}
+			if !strings.HasSuffix(name, string(deadLettersOf(""))) {
+				topic.Policy.DeadLetterTopicRef = string(deadLettersOf(domain.Command(name)))
+			}
+			return topic, nil
+		}))
+		testTwoChangesOfATask(t, f)
+		checkFinishedIndex(t, f.db)
+	})
 }
+
+// deadLettersOf is the queue that gets the dead letters of cmd.
+func deadLettersOf(cmd domain.Command) domain.Command { return cmd + "-dlq" }
 
 func testTwoChangesOfATask(t *testing.T, f *changeFixture) {
 	t.Helper()

@@ -172,13 +172,15 @@ func (r *TaskRepository) deadLetter(t *domain.Task, reason, detail string, ended
 	now := r.now()
 	b := r.db.Batch()
 	defer b.Close()
-	if err := r.db.stageFinish(b, t, domain.StatusFailed, cmp.Or(detail, reason), ended, now); err != nil {
+	route, err := r.db.stageFinish(b, t, domain.StatusFailed, cmp.Or(detail, reason), ended, now)
+	if err != nil {
 		return coretask.Returned{}, err
 	}
 	if err := r.db.CommitBatch(b); err != nil {
 		return coretask.Returned{}, err
 	}
 	r.leases.Delete(t.ID)
+	r.db.announceRoute(route)
 	metrics.TaskCompletedTotal.WithLabelValues(string(t.Command), string(t.Status), reason).Inc()
 	if d := now.Sub(t.CreatedAt).Seconds(); d >= 0 {
 		metrics.TaskProcessingLatencySeconds.WithLabelValues(string(t.Command), string(t.Status)).Observe(d)

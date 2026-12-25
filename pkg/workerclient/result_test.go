@@ -3,8 +3,10 @@ package workerclient
 import (
 	"context"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 )
@@ -61,5 +63,18 @@ func TestResultsOnTheWire(t *testing.T) {
 		if got := <-s.sendCh; !proto.Equal(got, tc.want) {
 			t.Errorf("%s: sent %v, want %v", name, got, tc.want)
 		}
+	}
+}
+
+// TestTaskKnowsItsDeadLetter: the handler of a dead-letter topic is told which
+// task failed, and the handler of any other task that there is none.
+func TestTaskKnowsItsDeadLetter(t *testing.T) {
+	failed := time.Date(2026, 12, 25, 10, 0, 0, 5, time.UTC)
+	got := protoToTask(&workerpb.Task{DeadLetter: &workerpb.DeadLetter{SourceCommand: "render", TaskId: "task-1", Attempts: 3, Error: "no disk", FailedAt: timestamppb.New(failed)}}).DeadLetter
+	if want := (DeadLetter{SourceCommand: "render", TaskID: "task-1", Attempts: 3, Error: "no disk", FailedAt: failed}); got == nil || *got != want {
+		t.Errorf("the dead letter is %+v, want %+v", got, want)
+	}
+	if got := protoToTask(&workerpb.Task{}).DeadLetter; got != nil {
+		t.Errorf("a task that nobody failed comes from %+v", got)
 	}
 }

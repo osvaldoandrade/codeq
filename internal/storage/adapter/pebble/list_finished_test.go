@@ -69,7 +69,10 @@ func (s *finishedStore) finishWith(ctx context.Context, cmd domain.Command, tena
 	}
 	b := shard.db.Batch()
 	defer b.Close()
-	if err := errors.Join(shard.db.stageFinish(b, claimed, status, "", coretask.EndAttempt(claimed, domain.AttemptCompleted, ""), at), shard.db.CommitBatch(b)); err != nil {
+	if _, err := shard.db.stageFinish(b, claimed, status, "", coretask.EndAttempt(claimed, domain.AttemptCompleted, ""), at); err != nil {
+		s.t.Fatal(err)
+	}
+	if err := shard.db.CommitBatch(b); err != nil {
 		s.t.Fatal(err)
 	}
 	return claimed

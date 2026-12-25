@@ -116,6 +116,9 @@ type Task struct {
 	// lease. It is kept across nack, abandon and retries; absent until the
 	// first report.
 	Progress json.RawMessage `json:"progress,omitempty"`
+	// DeadLetter says which task this one was made of. It is absent on a task
+	// that a producer or a schedule created.
+	DeadLetter *DeadLetter `json:"deadLetter,omitempty"`
 	// AttemptLog holds the last attempts that ended, the oldest first. It
 	// survives a requeue from the dead-letter queue. A claim returns the task
 	// without it.

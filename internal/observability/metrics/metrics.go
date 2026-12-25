@@ -76,6 +76,17 @@ var (
 		[]string{"command", "status", "reason"},
 	)
 
+	// DeadLetterRoutesTotal counts what became of the dead letters whose topic
+	// names a dead-letter topic: copied to it, or why not.
+	DeadLetterRoutesTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "dead_letter_routes_total",
+			Help:      "Dead letters of queues whose topic names a dead-letter topic, by outcome: copied, or in their own queue only because of no_topic, absolute_expiry or circle.",
+		},
+		[]string{"command", labelOutcome},
+	)
+
 	// TaskDeferredTotal counts deliveries that were given back unused and
 	// undone: a defer, an abandon, or a claim the server could not deliver.
 	TaskDeferredTotal = prometheus.NewCounterVec(
@@ -221,6 +232,7 @@ func init() {
 		TaskClaimedTotal,
 		ClaimAttemptsTotal,
 		TaskCompletedTotal,
+		DeadLetterRoutesTotal,
 		TaskDeferredTotal,
 		TaskCancelledTotal,
 		TaskProcessingLatencySeconds,

@@ -35,6 +35,8 @@ type TaskRepository struct {
 	// leaseDeadLetter is told of the tasks a claim ends because it found their
 	// lease expired (SetDeadLetterCallback).
 	leaseDeadLetter DeadLetterCallback
+	// routed is told of queues that got a task from routing (SetRoutedCallback).
+	routed func(cmd domain.Command, tenantID string)
 
 	// queues is the claim fast path: one FIFO of (seq, id) hints per
 	// (cmd, tenant, prio). Producers enqueue to Pebble AND publish the hint;
@@ -271,6 +273,7 @@ func openTaskRepository(db *DB, tz *time.Location, backoffPolicy string, backoff
 	// A member of a Raft group dispatches nothing before it leads, and then it
 	// rebuilds all of this from the log it has applied.
 	r.leases.setCounting(db.repl == nil)
+	db.onRouted = r.announceCopy
 	// Re-seed in-memory hint queues from any pending keys that survived a
 	// previous shutdown. Has to happen before any handler starts serving
 	// claims; that's why we do it in the constructor. A queue deeper than
@@ -300,6 +303,22 @@ func openTaskRepository(db *DB, tz *time.Location, backoffPolicy string, backoff
 // timing, so both get the same callback (ReaperOptions.DLQCallback). It must run
 // before the first claim.
 func (r *TaskRepository) SetDeadLetterCallback(fn DeadLetterCallback) { r.leaseDeadLetter = fn }
+
+// SetRoutedCallback sets who is told of a queue that got a task because one of
+// another queue was dead-lettered (dead_letter_routing.go). No request created
+// that task, so no service hears of it otherwise. The callback runs on its own,
+// after the commit, and may take its time: the store stays open until it is
+// done. Call it before anything claims or finishes tasks.
+func (r *TaskRepository) SetRoutedCallback(fn func(cmd domain.Command, tenantID string)) {
+	r.routed = fn
+}
+
+func (r *TaskRepository) announceCopy(route deadLetterRoute) {
+	r.announceEnqueue(route.copied, false, route.seq)
+	if r.routed != nil {
+		go r.db.runOpen(func() { r.routed(route.copied.Command, route.copied.TenantID) })
+	}
+}
 
 func (r *TaskRepository) now() time.Time {
 	if r.clock != nil {

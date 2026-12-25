@@ -570,5 +570,14 @@ func protoToTask(p *workerpb.Task) Task {
 		value := p.ExpiresAt.AsTime()
 		result.ExpiresAt = &value
 	}
+	if origin := p.DeadLetter; origin != nil {
+		result.DeadLetter = &DeadLetter{
+			SourceCommand: origin.SourceCommand,
+			TaskID:        origin.TaskId,
+			Attempts:      int(origin.Attempts),
+			Error:         origin.Error,
+			FailedAt:      origin.FailedAt.AsTime(),
+		}
+	}
 	return result
 }

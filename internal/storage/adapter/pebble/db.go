@@ -153,6 +153,14 @@ type DB struct {
 	// enforcement answers whether the cluster enforces topic policies. Nil
 	// means no. See SetPolicyEnforcement.
 	enforcement func() bool
+	// owns reports whether a task with the ID is kept in this shard. Nil means
+	// that every task is.
+	owns func(id string) bool
+	// onRouted makes a task claimable that the routing of dead letters has
+	// added. The repository of the store sets it.
+	onRouted func(deadLetterRoute)
+	// unrouted keeps the warnings of dead letters that go nowhere few.
+	unrouted *topicWarnings
 	// topics is the cache of the topic catalog, in the shard that holds the
 	// catalog. It is nil in the others.
 	topics atomic.Pointer[topicCache]
@@ -321,6 +329,7 @@ func Open(opts Options) (*DB, error) {
 		stopCh:        make(chan struct{}),
 		stopped:       make(chan struct{}),
 		Leases:        newLeaseTable(),
+		unrouted:      newTopicWarnings(),
 		fsyncOnCommit: opts.FsyncOnCommit,
 	}
 	wrapper.stripes.seed = maphash.MakeSeed()

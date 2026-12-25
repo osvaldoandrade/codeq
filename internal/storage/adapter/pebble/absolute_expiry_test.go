@@ -77,6 +77,49 @@ func (f expiryPolicyReader) Get(ctx context.Context, tenant, name string) (queue
 	return f(ctx, tenant, name)
 }
 
+// prepareAbsolute runs on every store that absoluteFixture opens.
+var prepareAbsolute = func(*DB) {}
+
+// TestAbsoluteExpiryKeepsItsRules runs the tests of tasks with a deadline once
+// more where the cluster enforces topic policies and keeps the finished index.
+// Such tasks begin, move and end by ADR 0010, 0012 and 0013 there as well.
+func TestAbsoluteExpiryKeepsItsRules(t *testing.T) {
+	prepareAbsolute = func(db *DB) {
+		keepFinished(db)
+		enforcePolicies(db)
+	}
+	defer func() { prepareAbsolute = func(*DB) {} }()
+	for name, test := range map[string]func(*testing.T){
+		"every state and the result are purged":        TestAbsoluteExpiryPurgesEveryQueueStateAndResult,
+		"a deadline is never renewed":                  TestAbsoluteExpiryNeverRenewsAndRejectsLateMutations,
+		"replays and idempotency keys":                 TestAbsoluteExpiryReplayWindowAndIdempotencyCleanup,
+		"a floor does not resurrect":                   TestAbsoluteExpiryFloorShorteningAndIncreaseDoNotResurrect,
+		"a late batch does not resurrect":              TestAbsoluteExpiryLateBatchCannotResurrectAfterConcurrentCleanup,
+		"the capacity counts tasks with deadline only": TestAbsoluteExpiryCapacityDoesNotAffectLegacy,
+		"a smaller budget keeps accepted work":         TestAbsoluteExpiryReducedBudgetKeepsAcceptedWork,
+		"shards are cleaned up apart":                  TestAbsoluteExpiryShardedCleanupPreservesIsolation,
+		"a completion leaves nothing":                  TestAbsoluteCompletionLeavesNothing,
+		"a batch of completions leaves nothing":        TestAbsoluteBatchCompletionLeavesNothing,
+		"a failure keeps the custody":                  TestAbsoluteFailureKeepsCustody,
+		"stale acknowledgements":                       TestAbsoluteCompletionRefusesStaleAcknowledgements,
+		"a completion after the deadline":              TestAbsoluteCompletionAfterDeadlineIsRefused,
+		"a restored row":                               TestAbsoluteCompletionOfRestoredRowKeepsCount,
+		"a settled tombstone":                          TestAbsoluteSweepLeavesSettledTombstoneUnwritten,
+		"a tombstone with a residue":                   TestAbsoluteSweepStillPurgesRetiredTombstoneWithResidue,
+		"a tombstone with a restored row":              TestAbsoluteSweepStillPurgesRetiredTombstoneWithRestoredRow,
+		"purges in batches":                            TestBatchedPurgeMatchesPerRowPath,
+		"a claim of many at the deadline":              TestClaimManyHoldsRowsThatExpireAtLeaseTime,
+		"the reaper":                                   TestReaperRetiresExpiredRowsInBatches,
+		"the cleanup of a tenant":                      TestCleanupFinishedLeavesAbsoluteDeadlinesAlone,
+		"a deferred task":                              TestDeferredTaskStillExpires,
+		"a cancel leaves nothing":                      TestCancelOfAnAbsoluteTaskLeavesNothing,
+		"a cancel leaves the next task of the ID":      TestCancelLeavesTheNextTaskOfAnIDAlone,
+		"a cancelled task is not delivered":            TestACancelledTaskIsNeverDelivered,
+	} {
+		t.Run(name, test)
+	}
+}
+
 func absoluteFixture(tb testing.TB) (*DB, *TaskRepository, *ResultRepository, *atomic.Int64) {
 	tb.Helper()
 	db, err := Open(Options{Path: tb.TempDir(), FsyncOnCommit: true})
@@ -88,6 +131,7 @@ func absoluteFixture(tb testing.TB) (*DB, *TaskRepository, *ResultRepository, *a
 	clock.Store(time.Now().UTC().UnixNano())
 	db.expiryNow = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
 	attachAbsolutePolicy(db, 7200, nil, time.Now())
+	prepareAbsolute(db)
 	return db, NewTaskRepository(db, time.UTC, "fixed", 1, 5), NewResultRepository(db, time.UTC), clock
 }
 

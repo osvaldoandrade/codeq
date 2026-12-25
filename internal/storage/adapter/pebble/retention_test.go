@@ -256,7 +256,7 @@ func plantFinished(t *testing.T, db *DB, cmd domain.Command, tenant string, from
 			status = domain.StatusFailed
 		}
 		task := &domain.Task{ID: fmt.Sprintf("%s-%s-%d", strings.ReplaceAll(string(cmd), "/", "."), tenant, i), Command: cmd, TenantID: tenant, Status: domain.StatusInProgress, Attempts: 1, CreatedAt: from}
-		if err := db.stageFinish(b, task, status, "", coretask.EndAttempt(task, domain.AttemptCompleted, ""), from.Add(time.Duration(i)*time.Second)); err != nil {
+		if _, err := db.stageFinish(b, task, status, "", coretask.EndAttempt(task, domain.AttemptCompleted, ""), from.Add(time.Duration(i)*time.Second)); err != nil {
 			t.Fatal(err)
 		}
 		if err := b.Set(KeyResult(task.ID), []byte(`{}`), nil); err != nil {

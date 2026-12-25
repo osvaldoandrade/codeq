@@ -58,7 +58,12 @@ func NewShardedTaskRepository(shards []*TaskRepository) (*ShardedTaskRepository,
 	if len(shards) == 0 {
 		return nil, errors.New("pebble: ShardedTaskRepository requires at least one shard")
 	}
-	return &ShardedTaskRepository{shards: shards}, nil
+	s := &ShardedTaskRepository{shards: shards}
+	for i, shard := range shards {
+		shard.db.owns = func(id string) bool { return s.shardOf(id) == i }
+		shard.db.unrouted = shards[0].db.unrouted
+	}
+	return s, nil
 }
 
 // shardOf returns the shard index for the given key (task ID or any

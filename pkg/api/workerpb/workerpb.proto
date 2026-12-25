@@ -51,6 +51,21 @@ message Task {
   // it. Both are empty when the task has none.
   string trace_parent = 18;
   string trace_state = 19;
+  // dead_letter says which task this one was made of, when the server added it
+  // to a dead-letter topic. A task that somebody created has none.
+  DeadLetter dead_letter = 20;
+}
+
+// DeadLetter is a task that failed in another queue of the tenant. It is still
+// there, until it is requeued, deleted or its retention ends.
+message DeadLetter {
+  string source_command = 1;
+  string task_id = 2;
+  // attempts is how often that task was delivered.
+  int32 attempts = 3;
+  // error is why it failed.
+  string error = 4;
+  google.protobuf.Timestamp failed_at = 5;
 }
 
 // ---------------- Worker → Server messages ----------------

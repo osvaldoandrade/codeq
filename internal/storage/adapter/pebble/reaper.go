@@ -538,9 +538,10 @@ func (r *Reaper) requeueExpiredOne(t *domain.Task, delaySeconds int) error {
 	defer b.Close()
 	last := coretask.AttemptsSpent(t, coretask.Limits{MaxAttempts: r.maxAttemptsDefault})
 	ended := coretask.EndAttempt(t, domain.AttemptLeaseExpired, "")
+	var route deadLetterRoute
 	var err error
 	if last {
-		err = r.db.stageFinish(b, t, domain.StatusFailed, coretask.ReasonLeaseExpired, ended, now)
+		route, err = r.db.stageFinish(b, t, domain.StatusFailed, coretask.ReasonLeaseExpired, ended, now)
 	} else {
 		err = r.db.stageDelayed(b, t, now.Add(time.Duration(delaySeconds)*time.Second), ended, now)
 	}
@@ -551,6 +552,7 @@ func (r *Reaper) requeueExpiredOne(t *domain.Task, delaySeconds int) error {
 		return err
 	}
 	r.db.Leases.Delete(t.ID)
+	r.db.announceRoute(route)
 	if !last {
 		if r.onDelayed != nil {
 			r.onDelayed(t.Command, t.TenantID)
