@@ -13,6 +13,7 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/restore"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -309,4 +310,19 @@ func TestARestoredDirectoryKeepsItsShards(t *testing.T) {
 		t.Fatalf("one shard for a backup of two: %v", err)
 	}
 	c.start(c.nodes[0], current, withoutRaft(2))
+}
+
+// The state of a backup is in no Raft log. A node that led with it would serve
+// it, and the members it gets would never hear of it.
+func TestARestoredDirectoryDoesNotStartWithRaft(t *testing.T) {
+	old := newVersionCluster(t)
+	backup := saveBackup(t, startSingle(old, 1))
+	c := newVersionCluster(t)
+	restoreInto(t, c.nodes[0], backup)
+	var restored *raftpkg.RestoredError
+	if err := c.tryStart(c.nodes[0], current, operated(1)); !errors.As(err, &restored) || !strings.Contains(err.Error(), c.nodes[0].dir) {
+		t.Fatalf("a start with Raft: %v, want a RestoredError", err)
+	}
+	// Nothing was changed, and the node starts as before.
+	c.start(c.nodes[0], current, withoutRaft(1))
 }

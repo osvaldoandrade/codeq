@@ -1,5 +1,13 @@
 package raft
 
+import (
+	"fmt"
+
+	pebbledb "github.com/cockroachdb/pebble"
+
+	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
+)
+
 // How a restored state enters Raft
 //
 // A restore (internal/restore) leaves a store that holds the state of a cluster
@@ -75,3 +83,26 @@ package raft
 //
 // Nothing in the state or in the protocol depends on where a log begins. What
 // goes through a log has to start at its first entry, not at 1.
+
+// RestoredError refuses to run Raft on a store whose state is from a backup and
+// in no Raft log.
+type RestoredError struct {
+	Path string
+}
+
+func (e *RestoredError) Error() string {
+	return fmt.Sprintf("the store in %s holds the state of a backup, which is in no Raft log: "+
+		"members added to this node would never get it, so it does not start with Raft; start it with raft.enabled false", e.Path)
+}
+
+// refuseRestored returns a RestoredError for a store with a restored state.
+func refuseRestored(db *pebbledb.DB, path string) error {
+	marker, _, err := datadir.ReadMarker(db)
+	if err != nil {
+		return err
+	}
+	if marker.Restored != nil {
+		return &RestoredError{Path: path}
+	}
+	return nil
+}

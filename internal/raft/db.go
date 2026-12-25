@@ -322,6 +322,9 @@ func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, erro
 	case cfg.Path == "":
 		return nil, errors.New("raft: Path is required (for snapshot dir)")
 	}
+	if err := refuseRestored(w.DB(), cfg.Path); err != nil {
+		return nil, err
+	}
 	d := &DB{
 		pebble:       w.DB(),
 		cfg:          cfg,
