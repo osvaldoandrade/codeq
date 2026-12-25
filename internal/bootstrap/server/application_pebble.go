@@ -127,6 +127,7 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 		opts:    opts,
 	}
 	rt.warnDeprecatedConfig()
+	warnDevelopmentShortcuts(rt.logger, cfg)
 	pc, err := parsePebbleConfig(cfg)
 	if err != nil {
 		return nil, err

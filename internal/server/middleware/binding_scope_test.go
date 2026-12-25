@@ -285,7 +285,7 @@ func TestProducerAsWorkerNeverPromotesBindingTokens(t *testing.T) {
 }
 
 func TestBindingTokenIgnoresDevRoleHeader(t *testing.T) {
-	f := newBindingRouter(&config.Config{Env: "dev"})
+	f := newBindingRouter(&config.Config{Env: "dev", DevAllowRoleHeader: true})
 	code, body := f.do(t, http.MethodPost, routeTasks, tokPublish, "X-Role", roleAdmin)
 	if code != http.StatusOK || body[claimRole] != "USER" {
 		t.Fatalf("binding token took X-Role: %d %v", code, body)

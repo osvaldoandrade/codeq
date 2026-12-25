@@ -16,6 +16,13 @@ env: dev  # "dev" or "prod"
 logLevel: info
 logFormat: text
 
+# Development shortcut, off unless set (env: dev does not turn it on). When
+# true, a request whose token carries no role takes its role from the X-Role
+# request header, as `codeq --admin` sends it, so a local setup can call the
+# administrative routes without an administrator token. The server logs a
+# warning at startup while it is on. Env: DEV_ALLOW_ROLE_HEADER.
+# devAllowRoleHeader: true
+
 # Persistence: Pebble (Embedded LSM-tree)
 persistenceProvider: pebble
 persistenceConfig:

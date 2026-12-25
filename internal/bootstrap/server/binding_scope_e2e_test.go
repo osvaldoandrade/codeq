@@ -271,6 +271,12 @@ type apiResult struct {
 
 func (s *bindingSuite) call(method, path, token string, body any) apiResult {
 	s.t.Helper()
+	return s.callWith(method, path, token, body)
+}
+
+// callWith is call with extra request headers, given as name, value pairs.
+func (s *bindingSuite) callWith(method, path, token string, body any, header ...string) apiResult {
+	s.t.Helper()
 	var reader io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -279,6 +285,9 @@ func (s *bindingSuite) call(method, path, token string, body any) apiResult {
 	req, _ := http.NewRequest(method, s.base+path, reader)
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
+	for i := 0; i+1 < len(header); i += 2 {
+		req.Header.Set(header[i], header[i+1])
+	}
 	resp, err := s.client.Do(req)
 	if err != nil {
 		s.t.Fatalf("%s %s: %v", method, path, err)

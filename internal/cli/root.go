@@ -50,7 +50,7 @@ func newRootCmd() (*cobra.Command, *ui) {
 	root.PersistentFlags().StringVar(&iamAPIKey, "iam-api-key", iamAPIKey, "IAM API key")
 	root.PersistentFlags().StringVar(&producerToken, "producer-token", producerToken, "Producer token")
 	root.PersistentFlags().StringVar(&workerToken, "worker-token", workerToken, "Worker token (JWT)")
-	root.PersistentFlags().BoolVar(&admin, "admin", admin, "Send X-Role: ADMIN (dev only)")
+	root.PersistentFlags().BoolVar(&admin, "admin", admin, "Send X-Role: ADMIN (honored only by a server started with devAllowRoleHeader)")
 	root.PersistentFlags().StringVar(&profileName, "profile", profileName, "Config profile")
 
 	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {

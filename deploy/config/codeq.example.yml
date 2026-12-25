@@ -7,6 +7,13 @@ timezone: America/Sao_Paulo
 logLevel: info
 logFormat: json
 
+# Development shortcut, off unless set. When true, a request whose token
+# carries no role takes its role from the X-Role request header, so any
+# producer token can reach the administrative routes of its tenant. `env`
+# does not turn it on. The server logs a warning at startup while it is on.
+# Never enable it outside development. Env: DEV_ALLOW_ROLE_HEADER.
+# devAllowRoleHeader: false
+
 # CodeQ persists on Pebble. persistenceProvider must be pebble.
 persistenceProvider: pebble
 persistenceConfig:

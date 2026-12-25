@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
 // The tenant-isolation e2e tests run the production router and hold one
@@ -295,4 +297,47 @@ func TestSubscriptionsAreTenantScopedE2E(t *testing.T) {
 	if hookNarrow.hits.Load() != 1 {
 		t.Fatalf("a task of tenant B notified a subscription of tenant A (%d notifications)", hookNarrow.hits.Load())
 	}
+}
+
+// TestRoleHeaderNeedsItsSettingE2E: the X-Role request header gives a token
+// without a role nothing unless devAllowRoleHeader is set (ADR 0018 rule 7).
+// The environment name, dev by default, does not turn it on.
+func TestRoleHeaderNeedsItsSettingE2E(t *testing.T) {
+	const header, admin = "X-Role", "ADMIN"
+	adminRoutes := []struct{ method, path string }{
+		{http.MethodGet, pathAdminQueues},
+		{http.MethodGet, pathAdminQueues + "/iso-role"},
+		{http.MethodGet, pathAdminQueues + "/iso-role/tasks?state=ready"},
+		{http.MethodPost, pathCleanup},
+		{http.MethodGet, pathAdmin + "/schedules"},
+	}
+
+	t.Run("off by default", func(t *testing.T) {
+		s := newBindingSuiteWith(t, func(cfg *config.Config) { cfg.Env = "dev" })
+		producer := s.producerToken(isoTenantA)
+		for _, rc := range adminRoutes {
+			r := s.callWith(rc.method, rc.path, producer, map[string]any{}, header, admin)
+			s.expect(r, http.StatusUnauthorized, "unauthorized. Admin only", rc.method+" "+rc.path+" with the header")
+		}
+		// A token that is an administrator needs no header.
+		s.expect(s.call(http.MethodGet, pathAdminQueues, s.adminToken(isoTenantA), nil), http.StatusOK, "", "administrator token")
+	})
+
+	t.Run("on when set", func(t *testing.T) {
+		s := newBindingSuiteWith(t, func(cfg *config.Config) { cfg.DevAllowRoleHeader = true })
+		producer := s.producerToken(isoTenantA)
+		for _, rc := range adminRoutes {
+			r := s.callWith(rc.method, rc.path, producer, map[string]any{}, header, admin)
+			s.expect(r, http.StatusOK, "", rc.method+" "+rc.path+" with the header")
+			r = s.call(rc.method, rc.path, producer, map[string]any{})
+			s.expect(r, http.StatusUnauthorized, "unauthorized. Admin only", rc.method+" "+rc.path+" without the header")
+		}
+		// The shortcut names a role; it does not change the tenant.
+		s.createTask(s.producerToken(isoTenantB), "iso-role")
+		queues := s.callWith(http.MethodGet, pathAdminQueues, producer, nil, header, admin)
+		s.expect(queues, http.StatusOK, "", "queue list through the shortcut")
+		if queues.raw != `{}` {
+			t.Fatalf("the shortcut showed queues of another tenant: %s", queues.raw)
+		}
+	})
 }
