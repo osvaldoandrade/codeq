@@ -14,6 +14,9 @@ type Outcome struct {
 	Groups int `json:"groups"`
 	// Changed is false when the cluster was that way before the request.
 	Changed bool `json:"changed"`
+	// Restart is the node that makes the change when it starts the next time. It
+	// is empty for a change that is made.
+	Restart string `json:"restart,omitempty"`
 }
 
 // Overview is who belongs to a cluster, group by group.
@@ -23,6 +26,17 @@ type Overview struct {
 	// Leftover are the nodes that have a record and are in no group: an
 	// operation on them did not finish. Repeating it, or removing them, does.
 	Leftover []Member `json:"leftover,omitempty"`
+	// Recovery is there when the node that answers was told to go on without
+	// members that are lost for good.
+	Recovery *Planned `json:"recovery,omitempty"`
+}
+
+// Planned is a recovery that is to come.
+type Planned struct {
+	// Restart is the node that goes on without the lost ones when it starts the
+	// next time.
+	Restart string   `json:"restart"`
+	Lost    []string `json:"lost"`
 }
 
 // GroupOverview is one shard group of an Overview.

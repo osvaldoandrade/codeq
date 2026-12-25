@@ -12,6 +12,7 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 	hraft "github.com/hashicorp/raft"
 
+	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 )
 
@@ -167,6 +168,16 @@ func (f *fsm) holdsUpTo(handed uint64) uint64 {
 		}
 	}
 	return handed
+}
+
+// lastEntry returns the last entry of the log, while Raft runs.
+func (f *fsm) lastEntry() (membership.Entry, error) {
+	f.reading.RLock()
+	defer f.reading.RUnlock()
+	if f.closed {
+		return membership.Entry{}, errClosing
+	}
+	return lastEntry(f.log, f.snapshots)
 }
 
 // close ends the reads of the log. The store may close after it.

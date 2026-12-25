@@ -322,15 +322,12 @@ func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, erro
 		contacts:     &contacts{},
 	}
 
-	snaps, err := newSnapshotStore(snapshotDirName(cfg.Path), cfg.snapshotRetain(), cfg.logger())
+	files, err := openFiles(cfg, w)
 	if err != nil {
-		return nil, fmt.Errorf("snapshot store: %w", err)
+		return nil, err
 	}
-	d.snaps = snaps
-	files := raftFiles{logs: newLogStore(w), stable: newStableStore(w), snaps: snaps}
-	d.fsm = newFSM(w)
-	d.fsm.logger, d.fsm.beforeApply, d.fsm.applied = cfg.logger(), cfg.BeforeApply, cfg.Applied
-	d.fsm.log, d.fsm.snapshots = files.logs, snaps
+	d.snaps = files.snaps
+	d.fsm = newMachine(cfg, w, files)
 	// First thing on an open store: until the record carries the mark of this
 	// open, a crash costs the next start a replay.
 	if d.start, err = d.fsm.start(cfg.StoreMarks); err != nil {
@@ -360,7 +357,23 @@ func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, erro
 type raftFiles struct {
 	logs   *logStore
 	stable *stableStore
-	snaps  hraft.SnapshotStore
+	snaps  *sweepingSnapshotStore
+}
+
+func openFiles(cfg Config, w *walsync.Writer) (raftFiles, error) {
+	snaps, err := newSnapshotStore(snapshotDirName(cfg.Path), cfg.snapshotRetain(), cfg.logger())
+	if err != nil {
+		return raftFiles{}, fmt.Errorf("snapshot store: %w", err)
+	}
+	return raftFiles{logs: newLogStore(w), stable: newStableStore(w), snaps: snaps}, nil
+}
+
+// newMachine returns the state machine of a voter, which has yet to start.
+func newMachine(cfg Config, w *walsync.Writer, files raftFiles) *fsm {
+	f := newFSM(w)
+	f.logger, f.beforeApply, f.applied = cfg.logger(), cfg.BeforeApply, cfg.Applied
+	f.log, f.snapshots = files.logs, files.snaps
+	return f
 }
 
 // startRaft runs Raft over the store the state machine has just come up from.

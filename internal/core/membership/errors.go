@@ -134,6 +134,19 @@ func (e *MisdirectedStepError) Error() string {
 // Unwrap gives the error the code domain.ErrMemberRefused.
 func (e *MisdirectedStepError) Unwrap() error { return domain.ErrMemberRefused.Withf("%s", e.Error()) }
 
+// NotLostError refuses to go on without a member as if it were lost for good.
+type NotLostError struct {
+	ID     string
+	Reason string
+}
+
+func (e *NotLostError) Error() string {
+	return e.ID + " cannot be left behind as a lost member: " + e.Reason
+}
+
+// Unwrap gives the error the code domain.ErrMemberRefused.
+func (e *NotLostError) Unwrap() error { return domain.ErrMemberRefused.Withf("%s", e.Error()) }
+
 // NoLeaderError reports a group that has no leader as far as this node knows.
 type NoLeaderError struct {
 	Group int
