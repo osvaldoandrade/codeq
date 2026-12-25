@@ -28,10 +28,7 @@ func TestRaft_MultiShard_1Node(t *testing.T) {
 	numShards := 4
 	basePort := pickContiguousFreePorts(t, numShards)
 	pebbleDir := t.TempDir() + "/pebble"
-	pcfg, _ := json.Marshal(map[string]any{
-		"path":      pebbleDir,
-		"numShards": numShards,
-	})
+	pcfg := raftStorage(pebbleDir, numShards, false)
 
 	cfg := &config.Config{
 		Port:                               0,

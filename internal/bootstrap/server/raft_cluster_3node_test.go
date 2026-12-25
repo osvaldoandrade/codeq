@@ -137,6 +137,15 @@ func (n *raftTestNode) shutdown() error {
 	return nil
 }
 
+// raftStorage is the persistenceConfig of a Raft node in a test. Only a test
+// about what survives a crash has its writes synced: all the nodes share one
+// disk, with whatever else runs on the machine, and on macOS every sync flushes
+// the whole drive.
+func raftStorage(path string, shards int, synced bool) json.RawMessage {
+	block, _ := json.Marshal(map[string]any{topicPersistencePathKey: path, fwdNumShards: shards, "fsyncOnCommit": synced})
+	return block
+}
+
 // startRaftNode starts one node. Its producer token names cf-logs for the
 // absolute-expiry failover test: an ADMIN role alone never creates a reserved
 // cf- command (CFP-122 contracts §8).
@@ -149,7 +158,6 @@ func startRaftNode(t *testing.T, id string, peers map[string]string, bootstrap b
 // store of a node that was shut down. raft, when given, changes its Raft settings.
 func startRaftNodeAt(t *testing.T, path, id string, peers map[string]string, bootstrap, fsync bool, raft ...func(*config.RaftConfig)) *raftTestNode {
 	t.Helper()
-	pcfg, _ := json.Marshal(map[string]any{topicPersistencePathKey: path, "fsyncOnCommit": fsync})
 	cfg := &config.Config{
 		Port:                               0,
 		Timezone:                           "UTC",
@@ -175,7 +183,7 @@ func startRaftNodeAt(t *testing.T, path, id string, peers map[string]string, boo
 		WorkerAuthProvider:                 "static",
 		WorkerAuthConfig:                   json.RawMessage(`{"token":"dev-token","subject":"worker-dev","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],"eventTypes":["*"],"raw":{"tenantId":"dev-tenant"}}`),
 		PersistenceProvider:                "pebble",
-		PersistenceConfig:                  pcfg,
+		PersistenceConfig:                  raftStorage(path, 1, fsync),
 		Raft: config.RaftConfig{
 			Enabled:              true,
 			SelfID:               id,

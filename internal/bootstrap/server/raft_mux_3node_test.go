@@ -90,11 +90,7 @@ func startMuxRaftNode(t *testing.T, id string, peers map[string]string, numShard
 // of the node's own peer address (production binds the wildcard ":7000").
 func startMuxRaftNodeBound(t *testing.T, id, bindAddr string, peers map[string]string, numShards int, bootstrap bool) *raftTestNode {
 	t.Helper()
-	pebbleDir := t.TempDir() + "/pebble"
-	pcfg, _ := json.Marshal(map[string]any{
-		"path":      pebbleDir,
-		"numShards": numShards,
-	})
+	pcfg := raftStorage(t.TempDir()+"/pebble", numShards, false)
 	cfg := &config.Config{
 		Port:                               0,
 		Timezone:                           "UTC",

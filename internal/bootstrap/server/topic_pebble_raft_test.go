@@ -162,9 +162,10 @@ func TestRaftTopicCatalogReplicationAndLeaderTransfer(t *testing.T) {
 	}
 }
 
+// newTopicPebbleConfig is the configuration of one node without Raft, to which
+// a test can add it.
 func newTopicPebbleConfig(t *testing.T, path string) *config.Config {
 	t.Helper()
-	persistence, _ := json.Marshal(map[string]any{topicPersistencePathKey: path})
 	return &config.Config{
 		Port:                               0,
 		Timezone:                           topicTestTimezone,
@@ -190,7 +191,7 @@ func newTopicPebbleConfig(t *testing.T, path string) *config.Config {
 		WorkerAuthProvider:                 topicTestAuthProvider,
 		WorkerAuthConfig:                   json.RawMessage(`{"token":"dev-token","subject":"worker-dev","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],"eventTypes":["*"],"raw":{"tenantId":"dev-tenant"}}`),
 		PersistenceProvider:                topicTestStorageProvider,
-		PersistenceConfig:                  persistence,
+		PersistenceConfig:                  raftStorage(path, 1, false),
 	}
 }
 

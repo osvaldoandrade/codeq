@@ -126,8 +126,8 @@ func startForwardCluster(t *testing.T, opts fwdOptions) *fwdCluster {
 	}
 	for _, i := range []int{1, 2, 0} { // followers listen before node-1 bootstraps
 		cfg := opts.base(t)
-		pcfg, _ := json.Marshal(map[string]any{topicPersistencePathKey: t.TempDir() + "/pebble", fwdNumShards: opts.shards})
-		cfg.PersistenceProvider, cfg.PersistenceConfig = topicTestStorageProvider, pcfg
+		cfg.PersistenceProvider = topicTestStorageProvider
+		cfg.PersistenceConfig = raftStorage(t.TempDir()+"/pebble", opts.shards, false)
 		cfg.Raft = config.RaftConfig{
 			Enabled: true, SelfID: ids[i], BindAddr: raftPeers[ids[i]], Bootstrap: i == 0, Peers: raftPeers,
 			MuxEnabled: true, TopicCatalogProtocol: "v1", ScheduleCatalogProtocol: "v1",
