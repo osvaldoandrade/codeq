@@ -36,7 +36,8 @@ const (
 // dispatch index before a write. Standalone Pebble returns immediately.
 // A Raft follower returns NotLeaderError. A new leader waits until a
 // barrier has applied the log and the pending/delayed/lease indexes
-// have been rebuilt from that log.
+// have been rebuilt from that log. It implies RequireCurrentLeader: what the
+// caller reads from the store after it may decide a write.
 func (r *TaskRepository) ensureLeaderDispatch(ctx context.Context) error {
 	if r.db.repl == nil {
 		return nil
@@ -58,9 +59,9 @@ func (r *TaskRepository) EnsureLeaderDispatch(ctx context.Context) error {
 	return r.ensureLeaderDispatch(ctx)
 }
 
-// dispatchPass either finishes the leadership check or waits for the
-// goroutine already rebuilding. done is false only when the caller
-// should retry after another rebuild completes.
+// dispatchPass finishes the leadership check, rebuilds the index, or waits
+// for the goroutine already rebuilding. done is false when the caller should
+// check again because a rebuild, its own or another's, completed.
 func (r *TaskRepository) dispatchPass(ctx context.Context) (bool, error) {
 	r.dispatchMu.Lock()
 	if err := ctx.Err(); err != nil {
@@ -83,21 +84,24 @@ func (r *TaskRepository) dispatchPass(ctx context.Context) (bool, error) {
 	}
 	r.rebuilding = true
 	r.dispatchMu.Unlock()
-	return true, r.completeRebuild(ctx)
+	// A rebuild that succeeded is checked like any other: the leadership may
+	// have changed while it scanned.
+	err := r.completeRebuild(ctx)
+	return err != nil, err
 }
 
+// completeRebuild waits for the barrier of the current leadership and then
+// rebuilds the dispatch index. The index belongs to the leadership whose
+// barrier came before the scan, whatever this node leads once it is done.
 func (r *TaskRepository) completeRebuild(ctx context.Context) error {
-	err := r.barrier(ctx)
+	epoch, err := r.db.currentLeadership(ctx)
 	r.dispatchMu.Lock()
 	defer r.dispatchMu.Unlock()
-	if err == nil && !r.db.repl.IsLeader() {
-		err = &NotLeaderError{LeaderURL: r.db.repl.LeaderHTTPAddr()}
-	}
 	if err == nil {
 		err = r.rebuildLocked()
 	}
 	if err == nil {
-		r.rebuiltEpoch = r.leadershipEpoch()
+		r.rebuiltEpoch = epoch
 		r.dispatchReady = true
 	}
 	r.rebuilding = false
@@ -111,24 +115,6 @@ func (r *TaskRepository) leadershipEpoch() uint64 {
 		return 0
 	}
 	return src.LeadershipEpoch()
-}
-
-func (r *TaskRepository) barrier(ctx context.Context) error {
-	src, ok := r.db.repl.(leadershipSource)
-	if !ok {
-		return nil
-	}
-	if err := src.Barrier(ctx); err != nil {
-		if r.db.repl == nil || !r.db.repl.IsLeader() {
-			url := ""
-			if r.db.repl != nil {
-				url = r.db.repl.LeaderHTTPAddr()
-			}
-			return &NotLeaderError{LeaderURL: url}
-		}
-		return err
-	}
-	return nil
 }
 
 // rebuildWarnEvery rate-limits the warning of a failed election-time

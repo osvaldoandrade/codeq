@@ -43,15 +43,20 @@ func (r *TaskRepository) EnqueueWithReady(ctx context.Context, cmd domain.Comman
 // EnqueueNamed creates a task under an ID the client chose. If a task with
 // that ID exists, a caller of its tenant gets it back unchanged and any other
 // caller gets domain.ErrTaskIDConflict without the task. The ID's stripe is
-// held from the lookup to the commit, so two creates of one ID never both write.
+// held from the lookup to the commit, so two creates of one ID never both
+// write. The lookup comes after the leader gate: a new leader first applies
+// the creates its predecessor acknowledged.
 func (r *TaskRepository) EnqueueNamed(ctx context.Context, id string, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, visibleAt time.Time, tenantID string) (*domain.Task, bool, error) {
+	mu := r.idempoStripe(string(KeyTask(id)))
+	mu.Lock()
+	defer mu.Unlock()
+	if err := r.ensureLeaderDispatch(ctx); err != nil {
+		return nil, false, err
+	}
 	absolute, err := r.db.validateExpiryIntent(ctx, cmd, tenantID)
 	if err != nil {
 		return nil, false, err
 	}
-	mu := r.idempoStripe(string(KeyTask(id)))
-	mu.Lock()
-	defer mu.Unlock()
 	existing, err := r.db.Get(KeyTask(id))
 	switch {
 	case err == nil:
@@ -87,9 +92,6 @@ func (r *TaskRepository) EnqueueNamed(ctx context.Context, id string, cmd domain
 // resolved by the consistent-hash ring is honored. Local callers can pass
 // uuid.NewString() and get the original semantics.
 func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey string, visibleAt time.Time, tenantID string) (*domain.Task, bool, error) {
-	if _, err := r.db.validateExpiryIntent(ctx, cmd, tenantID); err != nil {
-		return nil, false, err
-	}
 	var dedupeKey []byte
 	if deduplicationKey != "" {
 		dedupeKey = KeyDedupe(cmd, tenantID, deduplicationKey)
@@ -154,10 +156,20 @@ func (r *TaskRepository) announceEnqueue(task *domain.Task, delayed bool, pendin
 }
 
 // precheckCreate runs, under the create key's stripe, the checks a create
-// makes before writing: an idempotent replay, the leader gate, then a task
-// already waiting with the deduplication key. found reports that the create
-// must return existing instead of writing a task.
+// makes before writing: the leader gate, the topic's expiry policy, an
+// idempotent replay, then a task already waiting with the deduplication key.
+// The gate comes first because each of the others decides the create from what
+// the store holds: a follower answers not-leader instead of a replay from its
+// own copy, and a new leader waits until it has applied its predecessor's
+// entries. found reports that the create must return existing instead of
+// writing a task.
 func (r *TaskRepository) precheckCreate(ctx context.Context, cmd domain.Command, payload, tenantID, idempotencyKey, deduplicationKey string, dedupeKey []byte) (*domain.Task, bool, error) {
+	if err := r.ensureLeaderDispatch(ctx); err != nil {
+		return nil, false, err
+	}
+	if _, err := r.db.validateExpiryIntent(ctx, cmd, tenantID); err != nil {
+		return nil, false, err
+	}
 	if idempotencyKey != "" {
 		if replay, found, err := r.replayIdempotencyKey(ctx, idempotencyKey, tenantID); found || err != nil {
 			if err == nil && coretask.AbsoluteReplayChanged(replay, cmd, payload) {
@@ -165,9 +177,6 @@ func (r *TaskRepository) precheckCreate(ctx context.Context, cmd domain.Command,
 			}
 			return replay, found, err
 		}
-	}
-	if err := r.ensureLeaderDispatch(ctx); err != nil {
-		return nil, false, err
 	}
 	if dedupeKey == nil {
 		return nil, false, nil

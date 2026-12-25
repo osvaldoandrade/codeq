@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"strconv"
 	"sync/atomic"
@@ -96,9 +97,8 @@ func (s *ShardedTaskRepository) EnqueueWithReady(ctx context.Context, cmd domain
 		}
 		return s.shards[s.shardOf(taskID)].EnqueueNamed(ctx, taskID, cmd, payload, priority, webhook, maxAttempts, visibleAt, tenantID)
 	}
-	// Idempotency check against its own shard first.
 	if idempotencyKey != "" {
-		if replay, found, err := s.replayIdempotent(ctx, idempotencyKey, tenantID); found {
+		if replay, found, err := s.replayIdempotent(ctx, idempotencyKey, tenantID); found || err != nil {
 			return replay, false, err
 		}
 	}
@@ -122,6 +122,10 @@ func (s *ShardedTaskRepository) EnqueueWithReady(ctx context.Context, cmd domain
 // is indexed replays to a caller of the task's tenant only; any other caller
 // gets domain.ErrIdempotencyConflict and no task.
 //
+// The new task and its mapping go to the key's shard, so that shard's leader
+// decides, behind the leader gate: a follower answers not-leader, and a new
+// leader first applies what its predecessor committed.
+//
 // A key in the tenant form that is not indexed is looked up once more in the
 // form releases up to v0.5.15 stored it in (see
 // TaskRepository.replayIdempotencyKey). That form hashes to its own shard,
@@ -129,7 +133,14 @@ func (s *ShardedTaskRepository) EnqueueWithReady(ctx context.Context, cmd domain
 // the shard of the new key. Such a mapping is accepted only for a task of
 // tenantID; a mapping of another tenant is a miss.
 func (s *ShardedTaskRepository) replayIdempotent(ctx context.Context, idempotencyKey, tenantID string) (*domain.Task, bool, error) {
-	if task := s.idempotentTask(ctx, idempotencyKey); task != nil {
+	if err := s.shards[s.shardOf(idempotencyKey)].ensureLeaderDispatch(ctx); err != nil {
+		return nil, false, err
+	}
+	task, err := s.idempotentTask(ctx, idempotencyKey)
+	if err != nil {
+		return nil, false, err
+	}
+	if task != nil {
 		replay, err := repository.ReplayIdempotent(task, tenantID)
 		return replay, true, err
 	}
@@ -137,24 +148,40 @@ func (s *ShardedTaskRepository) replayIdempotent(ctx context.Context, idempotenc
 	if !ok {
 		return nil, false, nil
 	}
-	if task := s.idempotentTask(ctx, legacyKey); task != nil && task.TenantID == tenantID {
-		return task, true, nil
+	task, err = s.idempotentTask(ctx, legacyKey)
+	if err != nil || task == nil || task.TenantID != tenantID {
+		return nil, false, err
 	}
-	return nil, false, nil
+	return task, true, nil
 }
 
 // idempotentTask returns the live task a stored idempotency key maps to, on
-// whichever shards hold the mapping and the task, or nil.
-func (s *ShardedTaskRepository) idempotentTask(ctx context.Context, storedKey string) *domain.Task {
-	id, err := s.shards[s.shardOf(storedKey)].db.Get(KeyIdempo(storedKey))
-	if err != nil {
-		return nil
+// whichever shards hold the mapping and the task. It returns nil when the key
+// is not indexed or its task is gone, and an error when that cannot be told.
+// Each shard this node leads is read behind the leader gate (see
+// currentIfLeading).
+func (s *ShardedTaskRepository) idempotentTask(ctx context.Context, storedKey string) (*domain.Task, error) {
+	index := s.shards[s.shardOf(storedKey)]
+	if err := index.currentIfLeading(ctx); err != nil {
+		return nil, err
 	}
-	task, err := s.shards[s.shardOf(string(id))].Get(ctx, string(id))
-	if err != nil {
-		return nil
+	id, err := index.db.Get(KeyIdempo(storedKey))
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
 	}
-	return task
+	if err != nil {
+		return nil, fmt.Errorf("idempo lookup: %w", err)
+	}
+	owner := s.shards[s.shardOf(string(id))]
+	if err := owner.currentIfLeading(ctx); err != nil {
+		return nil, err
+	}
+	if task, err := owner.Get(ctx, string(id)); err == nil {
+		return task, nil
+	}
+	// The key points at a task that no longer exists: the caller recreates
+	// it.
+	return nil, nil
 }
 
 // maxShardIDAttempts bounds idOnShard. With N shards one attempt succeeds

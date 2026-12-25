@@ -100,6 +100,9 @@ type DB struct {
 	// mode (the standalone path the bench harness uses). Set by
 	// AttachReplicator after construction.
 	repl Replicator
+	// gate keeps a new leader from deciding writes before its store holds
+	// what the previous leaders committed (RequireCurrentLeader).
+	gate leaderGate
 
 	// Leases is the Phase 6 / M2 in-memory lease table, shared between
 	// TaskRepository (writer) and ResultRepository (clearer on submit).
@@ -154,10 +157,13 @@ func (d *DB) admitCreate() error {
 // repositories start writing — concurrent attach + write is not safe.
 func (d *DB) AttachReplicator(r Replicator) { d.repl = r }
 
-// RequireWriteLeader rejects a write before any read-modify-write work starts
-// when this DB is attached to a raft follower. Standalone Pebble always passes.
-// Callers still use Set/Delete/CommitBatch for the actual write, which performs
-// the same check again in case leadership changes between the gate and commit.
+// RequireWriteLeader rejects a write when this DB is attached to a raft
+// follower. Standalone Pebble always passes. Callers still use
+// Set/Delete/CommitBatch for the actual write, which performs the same check
+// again in case leadership changes between the gate and commit.
+//
+// It says who may write, not that the store is current: a write decided from
+// what the store holds goes through RequireCurrentLeader before the read.
 func (d *DB) RequireWriteLeader() error {
 	if d.repl != nil && !d.repl.IsLeader() {
 		return &NotLeaderError{LeaderURL: d.repl.LeaderHTTPAddr()}

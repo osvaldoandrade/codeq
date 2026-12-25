@@ -8,9 +8,24 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
+// LeaderGate comes before a read that decides a write.
+type LeaderGate interface {
+	// RequireCurrentLeader returns nil once this node leads the Raft group
+	// that holds taskID and has applied everything the earlier leaders of the
+	// group committed. A node that does not lead gets an error that satisfies
+	// domain.LeaderHint. Without Raft it always returns nil.
+	//
+	// A caller that reads a task to decide whether to change it calls this
+	// first: right after an election the store of the new leader may still
+	// miss writes its predecessor acknowledged. Repository methods that read
+	// and write in one call do it themselves.
+	RequireCurrentLeader(ctx context.Context, taskID string) error
+}
+
 // TaskRepository is the queue storage contract. The server implements it
 // with Pebble. Callers depend on this interface, not on a backend.
 type TaskRepository interface {
+	LeaderGate
 	Enqueue(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, error)
 	// EnqueueWithReady behaves like Enqueue but also reports whether this insert just
 	// transitioned the immediate pending queue from empty to non-empty.
@@ -60,6 +75,7 @@ type TaskRepository interface {
 
 // ResultRepository stores task results and the completion transition.
 type ResultRepository interface {
+	LeaderGate
 	GetTask(ctx context.Context, id string) (*domain.Task, error)
 	GetTaskAndResult(ctx context.Context, id string) (*domain.Task, *domain.ResultRecord, error)
 	SaveResult(ctx context.Context, rec domain.ResultRecord, cmd domain.Command, tenantID string) error

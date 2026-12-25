@@ -54,6 +54,9 @@ records the slot with `Advance`, a compare-and-set on
   slot fire again. The new attempt resolves to the task already created,
   on this node or on the next leader, because the key and the task are in
   the same replicated batch.
+- The runner looks for due slots, and the create looks the key up, only
+  after the leader gate (`RequireCurrentLeader`): a node that has just won
+  the election first applies what the previous leader committed (#814).
 - Client keys cannot contain NUL, and binding keys never start with it, so
   a slot key cannot collide with either.
 

@@ -352,9 +352,13 @@ func (s *schedulerService) NackTask(ctx context.Context, taskID, workerID, tenan
 		return 0, false, errors.New("workerId is required")
 	}
 	// The read snapshots the task for the callback and refuses early what it
-	// can judge. It reports an expired task before the tenant can be
-	// compared, so that one case is left to the repository, which compares
-	// the tenant first: an expired task of another tenant is "not-found".
+	// can judge, so it comes behind the leader gate, like the repository's
+	// own. It reports an expired task before the tenant can be compared, so
+	// that one case is left to the repository, which compares the tenant
+	// first: an expired task of another tenant is "not-found".
+	if err := s.repo.RequireCurrentLeader(ctx, taskID); err != nil {
+		return 0, false, err
+	}
 	t, err := s.repo.Get(ctx, taskID)
 	switch {
 	case errors.Is(err, domain.ErrTaskExpired):
