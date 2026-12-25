@@ -244,6 +244,7 @@ func newBuiltRelease(t *testing.T) *sandbox {
 	for _, arch := range []string{"amd64", "arm64"} {
 		box.setImage(arch, files["codeq-server-linux-"+arch])
 	}
+	box.setPlatforms("amd64", "arm64")
 	box.write("dist/"+sumsFile, sumsOf(files))
 	box.write("dist/"+sumsFile+".sigstore.json", "a signature")
 	maps.Copy(box.env, map[string]string{
@@ -272,6 +273,23 @@ func (s *sandbox) setImage(arch, server string) {
 
 const builtImage = testImage + "@sha256:0123"
 
+// platformImage names the image for one architecture that is part of builtImage.
+func platformImage(arch string) string {
+	return testImage + "@sha256:" + sumOf("the image for "+arch)
+}
+
+// setPlatforms makes the image one for these architectures on Linux, and for one
+// of them on another system.
+func (s *sandbox) setPlatforms(archs ...string) {
+	s.t.Helper()
+	list := []string{`{"digest":"sha256:` + sumOf("another system") + `","platform":{"os":"windows","architecture":"amd64"}}`}
+	for _, arch := range archs {
+		_, digest, _ := strings.Cut(platformImage(arch), "@")
+		list = append(list, `{"digest":"`+digest+`","platform":{"os":"linux","architecture":"`+arch+`"}}`)
+	}
+	s.write("image/index.json", `{"manifests":[`+strings.Join(list, ",")+`]}`)
+}
+
 func (s *sandbox) verify() outcome {
 	s.t.Helper()
 	return s.script(needProgram(s.t, "bash"), "scripts/release/verify.sh", s.path("dist"), builtImage)
@@ -288,8 +306,9 @@ func TestVerifyChecksEverythingThatIsReleased(t *testing.T) {
 		withSBOM = " --predicate-type https://spdx.dev/Document/v2.3"
 	)
 	want := []string{
-		"docker create --platform linux/amd64 " + builtImage, "docker cp amd64:/app/codeq-server -", "docker rm amd64",
-		"docker create --platform linux/arm64 " + builtImage, "docker cp arm64:/app/codeq-server -", "docker rm arm64",
+		"docker buildx imagetools inspect --raw " + builtImage,
+		"docker create --platform linux/amd64 " + platformImage("amd64"), "docker cp amd64:/app/codeq-server -", "docker rm amd64",
+		"docker create --platform linux/arm64 " + platformImage("arm64"), "docker cp arm64:/app/codeq-server -", "docker rm arm64",
 		"cosign verify-blob " + signer + " --bundle SHA256SUMS.txt.sigstore.json SHA256SUMS.txt",
 		"cosign verify " + signer + " " + builtImage,
 		"gh attestation verify codeq.v1.yaml" + from,
@@ -329,7 +348,16 @@ func TestVerifyRefuses(t *testing.T) {
 			func(box *sandbox) { box.setImage("arm64", "another program") }, "for linux/arm64 is not codeq-server-linux-arm64",
 		},
 		"an image for one platform only": {
-			func(box *sandbox) { box.remove("image/arm64") }, "for linux/arm64 is not codeq-server-linux-arm64",
+			func(box *sandbox) { box.setPlatforms("amd64") }, builtImage + " lists no single image for linux/arm64",
+		},
+		"an image with a platform twice": {
+			func(box *sandbox) { box.setPlatforms("amd64", "arm64", "arm64") }, builtImage + " lists no single image for linux/arm64",
+		},
+		"an image that lists no platforms": {
+			func(box *sandbox) { box.write("image/index.json", `{"layers":[]}`) }, builtImage + " lists no single image for linux/amd64",
+		},
+		"an image that is not there": {
+			func(box *sandbox) { box.remove("image/index.json") }, "image/index.json",
 		},
 		"no signature of the list": {
 			func(box *sandbox) { box.env["FAILS"] = "verify-blob" }, "cosign: refused",

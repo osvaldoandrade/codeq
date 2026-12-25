@@ -40,7 +40,20 @@ attested() {
 }
 sbom=(--predicate-type https://spdx.dev/Document/v2.3)
 
-"$scripts/compare-server.sh" "$image" . amd64 arm64
+# Each platform by the digest that the image lists for it: Docker with its
+# classic image store does not give the image for a second platform when it has
+# the digest of the whole for the first.
+index="$(docker buildx imagetools inspect --raw "$image")"
+for arch in amd64 arm64; do
+  digest="$(jq --raw-output --arg arch "$arch" '
+    .manifests[]? | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest
+  ' <<<"$index")"
+  if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "verify.sh: $image lists no single image for linux/$arch" >&2
+    exit 1
+  fi
+  "$scripts/compare-server.sh" "${image%@*}@$digest" . "$arch"
+done
 
 while read -r _ file; do
   attested "$file"
