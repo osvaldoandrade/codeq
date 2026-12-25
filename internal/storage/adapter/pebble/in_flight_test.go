@@ -291,9 +291,8 @@ func TestCapSurvivesRestartAndChangeOfLeader(t *testing.T) {
 		db := openTestDB(t)
 		repl := &electedReplicator{barrierReplicator: &barrierReplicator{
 			ambiguousAbsoluteReplicator: &ambiguousAbsoluteReplicator{db: db.Raw()},
-			observe:                     make(chan bool),
+			leadershipFeed:              newLeadershipFeed(t),
 		}}
-		t.Cleanup(func() { close(repl.observe) })
 		repl.epoch.Store(1)
 		db.AttachReplicator(repl)
 		withPolicy(string(cmd), policy, db)

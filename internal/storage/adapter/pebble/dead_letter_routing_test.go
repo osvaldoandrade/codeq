@@ -225,7 +225,7 @@ func TestARefusedDeadLetterLeavesNoCopy(t *testing.T) {
 	f := newPolicyFixture(t)
 	f.topic(t, "render", queuetopic.Policy{DeadLetterTopicRef: "render-dlq"})
 	f.topic(t, "render-dlq", queuetopic.Policy{})
-	repl := &logReplicator{db: f.db.Raw(), log: &replicatedLog{}, observe: make(chan bool)}
+	repl := &logReplicator{leadershipFeed: newLeadershipFeed(t), db: f.db.Raw(), log: &replicatedLog{}}
 	repl.lead(1)
 	f.db.AttachReplicator(repl)
 	held := f.claimNew(t, renderCmd)

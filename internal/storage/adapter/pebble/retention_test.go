@@ -387,7 +387,7 @@ func TestRetentionWalkRemembersHowFarItCame(t *testing.T) {
 	now = now.Add(retentionRestart)
 	run(2)
 
-	repl := &logReplicator{db: f.db.Raw(), log: &replicatedLog{}, observe: make(chan bool)}
+	repl := &logReplicator{leadershipFeed: newLeadershipFeed(t), db: f.db.Raw(), log: &replicatedLog{}}
 	repl.lead(1)
 	f.db.AttachReplicator(repl)
 	run(0)

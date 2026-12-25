@@ -46,17 +46,50 @@ func (l *replicatedLog) len() int {
 	return len(l.entries)
 }
 
+// leadershipFeed is the LeaderObservation of a fake voter. The repository over
+// the voter looks at the leadership once before it listens here, in a goroutine
+// that may run late. A test that has changed the leadership by then is heard
+// although it has sent nothing, so it waits for the listener first.
+type leadershipFeed struct {
+	observe   chan bool
+	listening chan struct{}
+	first     sync.Once
+}
+
+func newLeadershipFeed(t *testing.T) *leadershipFeed {
+	t.Helper()
+	f := &leadershipFeed{observe: make(chan bool), listening: make(chan struct{})}
+	t.Cleanup(func() { close(f.observe) })
+	return f
+}
+
+func (f *leadershipFeed) LeaderObservation() <-chan bool {
+	f.first.Do(func() { close(f.listening) })
+	return f.observe
+}
+
+// awaitListener returns once the repository has had its look. From then on it
+// hears only what the test sends.
+func (f *leadershipFeed) awaitListener(t *testing.T) {
+	t.Helper()
+	select {
+	case <-f.listening:
+	case <-time.After(wait.DefaultTimeout):
+		t.Fatal("no repository listens to the leadership of the voter")
+	}
+}
+
 // logReplicator is one voter over a replicatedLog. Like a Raft voter it
 // applies the entries in order, and a voter that has just won an election
 // may lead with entries it has not applied yet: a barrier applies them, and
 // so does its own next write, which comes after them in the log.
 type logReplicator struct {
+	*leadershipFeed
 	db       *pebbledb.DB
 	log      *replicatedLog
 	leading  atomic.Bool
 	epoch    atomic.Uint64
 	barriers atomic.Int64
-	observe  chan bool
 
 	mu      sync.Mutex
 	applied int
@@ -67,10 +100,9 @@ type logReplicator struct {
 	afterBarrier func()
 }
 
-func (r *logReplicator) IsLeader() bool                 { return r.leading.Load() }
-func (r *logReplicator) LeaderHTTPAddr() string         { return "http://the-leader" }
-func (r *logReplicator) LeaderObservation() <-chan bool { return r.observe }
-func (r *logReplicator) LeadershipEpoch() uint64        { return r.epoch.Load() }
+func (r *logReplicator) IsLeader() bool          { return r.leading.Load() }
+func (r *logReplicator) LeaderHTTPAddr() string  { return "http://the-leader" }
+func (r *logReplicator) LeadershipEpoch() uint64 { return r.epoch.Load() }
 
 func (r *logReplicator) Barrier(context.Context) error {
 	r.barriers.Add(1)
@@ -133,11 +165,11 @@ type voter struct {
 func newVoter(t *testing.T, log *replicatedLog) *voter {
 	t.Helper()
 	db := openTestDB(t)
-	repl := &logReplicator{db: db.Raw(), log: log, observe: make(chan bool)}
-	t.Cleanup(func() { close(repl.observe) })
+	repl := &logReplicator{leadershipFeed: newLeadershipFeed(t), db: db.Raw(), log: log}
 	db.AttachReplicator(repl)
 	v := serveVoter(db)
 	v.repl = repl
+	repl.awaitListener(t)
 	return v
 }
 
