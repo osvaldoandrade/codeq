@@ -25,6 +25,8 @@ import (
 	"net/url"
 	"strings"
 	"syscall"
+
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // Schemes a destination can use at all: the callback client speaks HTTP.
@@ -143,6 +145,10 @@ type DeniedError struct {
 }
 
 func (e *DeniedError) Error() string { return "destination not allowed: " + e.Detail }
+
+// Unwrap gives the error the code domain.ErrInvalidRequest, with its own
+// text as the message.
+func (e *DeniedError) Unwrap() error { return domain.ErrInvalidRequest.Withf("%s", e.Error()) }
 
 // IsDenied reports whether err is, or wraps, a refusal by a policy.
 func IsDenied(err error) bool {

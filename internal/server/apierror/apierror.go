@@ -1,0 +1,185 @@
+// Package apierror writes the error responses of the HTTP API. It is the one
+// place that turns an error into a status and a body, for the handlers, the
+// middleware and the leader forwarder alike. docs/errors.md is the table for
+// clients.
+package apierror
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+)
+
+const (
+	keyError   = "error"
+	keyMessage = "message"
+	keyField   = "field"
+
+	headerRetryAfter = "Retry-After"
+
+	// statusClientGone marks, in logs and metrics, a request whose client
+	// left before the answer. No client ever reads it.
+	statusClientGone = 499
+)
+
+// statuses is the HTTP status of every code.
+var statuses = map[string]int{
+	domain.ErrInvalidRequest.Code: http.StatusBadRequest,
+
+	domain.ErrUnauthorized.Code: http.StatusUnauthorized,
+
+	domain.ErrForbidden.Code:           http.StatusForbidden,
+	domain.ErrBindingScopeDenied.Code:  http.StatusForbidden,
+	domain.ErrRouteNotAllowed.Code:     http.StatusForbidden,
+	domain.ErrEventTypeNotAllowed.Code: http.StatusForbidden,
+	domain.ErrWebhookNotAllowed.Code:   http.StatusForbidden,
+	domain.ErrNotLeaseOwner.Code:       http.StatusForbidden,
+	domain.ErrBatchRefused.Code:        http.StatusForbidden,
+
+	domain.ErrNotFound.Code:     http.StatusNotFound,
+	domain.ErrTaskNotFound.Code: http.StatusNotFound,
+
+	domain.ErrTaskInProgress.Code:      http.StatusConflict,
+	domain.ErrTaskNotInProgress.Code:   http.StatusConflict,
+	domain.ErrTaskAlreadyFinished.Code: http.StatusConflict,
+	domain.ErrTaskNotInDLQ.Code:        http.StatusConflict,
+	domain.ErrIdempotencyConflict.Code: http.StatusConflict,
+	domain.ErrTaskIDConflict.Code:      http.StatusConflict,
+	domain.ErrTopicInUse.Code:          http.StatusConflict,
+
+	domain.ErrTaskExpired.Code: http.StatusGone,
+
+	domain.ErrPayloadTooLarge.Code: http.StatusRequestEntityTooLarge,
+
+	domain.ErrValidationFailed.Code: http.StatusUnprocessableEntity,
+
+	domain.ErrRateLimited.Code:            http.StatusTooManyRequests,
+	domain.ErrStorageCapacity.Code:        http.StatusTooManyRequests,
+	domain.ErrAbsoluteExpiryCapacity.Code: http.StatusTooManyRequests,
+
+	domain.ErrInternal.Code: http.StatusInternalServerError,
+
+	domain.ErrLeaderForwardInterrupted.Code: http.StatusBadGateway,
+
+	domain.ErrLeaderUnavailable.Code:  http.StatusServiceUnavailable,
+	domain.ErrAuthUnavailable.Code:    http.StatusServiceUnavailable,
+	domain.ErrFeatureUnavailable.Code: http.StatusServiceUnavailable,
+	domain.ErrNotReady.Code:           http.StatusServiceUnavailable,
+
+	domain.ErrLeaderForwardTimeout.Code: http.StatusGatewayTimeout,
+	domain.ErrOutcomeUnknown.Code:       http.StatusGatewayTimeout,
+}
+
+// retryAfter is the Retry-After, in seconds, of the codes whose cause passes
+// by itself. The codes with a delay of their own (rate_limited,
+// auth_unavailable) come with the header already set. A code that leaves the
+// outcome unknown never gets one: it would invite a blind retry.
+var retryAfter = map[string]string{
+	domain.ErrLeaderUnavailable.Code: "1",
+	// Space returns as workers drain the queue and cleanup and compaction
+	// reclaim it: a hint, not a promise.
+	domain.ErrStorageCapacity.Code:        "30",
+	domain.ErrAbsoluteExpiryCapacity.Code: "30",
+}
+
+// Status returns the HTTP status of a code, and 500 for an unknown one.
+func Status(code string) int {
+	if status, known := statuses[code]; known {
+		return status
+	}
+	return http.StatusInternalServerError
+}
+
+// Write answers the request with err and aborts it. The body is
+//
+//	{"error": "<code>", "message": "<text>"}
+//
+// with the fields of extra, and with "field" when err names the request field
+// it refuses. A failure of the server answers "internal" and keeps its cause
+// for the log.
+func Write(c *gin.Context, err error, extra ...gin.H) {
+	if errors.Is(err, context.Canceled) && c.Request.Context().Err() != nil {
+		c.AbortWithStatus(statusClientGone)
+		return
+	}
+	e := Item(c, err)
+	body := gin.H{keyError: e.Code, keyMessage: e.Message}
+	var refused interface{ InvalidField() string }
+	if errors.As(err, &refused) {
+		body[keyField] = refused.InvalidField()
+	}
+	for _, fields := range extra {
+		for key, value := range fields {
+			body[key] = value
+		}
+	}
+	if delay := retryAfter[e.Code]; delay != "" && c.Writer.Header().Get(headerRetryAfter) == "" {
+		c.Header(headerRetryAfter, delay)
+	}
+	c.AbortWithStatusJSON(Status(e.Code), body)
+}
+
+// Item returns the code and the message for one failed item of a batch whose
+// other items may have succeeded. Like Write it keeps the cause of a failure
+// of the server for the log.
+func Item(c *gin.Context, err error) *domain.Error {
+	e := describe(err)
+	logFailure(c, e, err)
+	return e
+}
+
+// describe returns what the client is told about err. A code without a status
+// was never declared, so it does not leave the server.
+func describe(err error) *domain.Error {
+	e := domain.AsError(err)
+	if e == nil {
+		return domain.ErrInternal
+	}
+	if _, known := statuses[e.Code]; !known {
+		return domain.ErrInternal
+	}
+	return e
+}
+
+// logFailure writes the cause of a failure the client cannot see: one that is
+// the server's, and a write with an unknown outcome.
+func logFailure(c *gin.Context, e *domain.Error, err error) {
+	level := slog.LevelError
+	switch e.Code {
+	case domain.ErrInternal.Code:
+	case domain.ErrOutcomeUnknown.Code:
+		level = slog.LevelWarn
+	default:
+		return
+	}
+	slog.Default().Log(c.Request.Context(), level, "request failed",
+		"event", "codeq_request_failed", "code", e.Code, "route", c.FullPath(), "method", c.Request.Method,
+		"requestId", c.GetString("request_id"), "error", err)
+}
+
+// Body returns the error of a request body that could not be read as the
+// route expects it: payload_too_large when a limit cut it, invalid_request
+// with the reason otherwise.
+func Body(err error) error {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return domain.ErrPayloadTooLarge.Withf("the request body is over the limit of %d bytes", tooLarge.Limit)
+	}
+	return domain.ErrInvalidRequest.Withf("invalid body: %s", firstReason(err))
+}
+
+// firstReason is the first line of a decoding error. The validator writes one
+// line per field and starts it with the name of a Go type, which it cuts off.
+func firstReason(err error) string {
+	line, _, _ := strings.Cut(err.Error(), "\n")
+	if _, reason, found := strings.Cut(line, "Error:"); found {
+		return reason
+	}
+	return line
+}

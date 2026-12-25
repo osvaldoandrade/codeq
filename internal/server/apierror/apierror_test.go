@@ -1,0 +1,247 @@
+package apierror
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
+	"github.com/osvaldoandrade/codeq/internal/core/schedule"
+	"github.com/osvaldoandrade/codeq/internal/webhookpolicy"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+)
+
+// serve answers one request with handle and returns the answer and the log.
+func serve(t *testing.T, handle gin.HandlerFunc) (*httptest.ResponseRecorder, string) {
+	t.Helper()
+	return serveContext(t.Context(), t, handle)
+}
+
+func serveContext(ctx context.Context, t *testing.T, handle gin.HandlerFunc) (*httptest.ResponseRecorder, string) {
+	t.Helper()
+	var log strings.Builder
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&log, nil)))
+	defer slog.SetDefault(before)
+
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.POST("/tasks/:id", func(c *gin.Context) { c.Set("request_id", "req-7") }, handle)
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/tasks/t-1", http.NoBody))
+	return rec, log.String()
+}
+
+func TestEveryCodeHasAStatus(t *testing.T) {
+	declared := map[string]bool{}
+	for _, code := range domain.ErrorCodes() {
+		declared[code] = true
+		if status, ok := statuses[code]; !ok || status < 400 || status > 599 {
+			t.Errorf("code %q has the status %d", code, status)
+		}
+	}
+	for code := range statuses {
+		if !declared[code] {
+			t.Errorf("code %q has a status and is not declared in pkg/domain", code)
+		}
+	}
+	if got := Status("no_such_code"); got != http.StatusInternalServerError {
+		t.Errorf("unknown code: status %d, want 500", got)
+	}
+}
+
+func TestWriteAnswersWithCodeAndMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		err        error
+		extra      []gin.H
+		status     int
+		body       string
+		retryAfter string
+	}{
+		{
+			name: "the value of a code", err: domain.ErrTaskNotInDLQ, status: http.StatusConflict,
+			body: `{"error":"task_not_in_dlq","message":"this task is not in the dead-letter queue"}`,
+		},
+		{
+			name: "wrapped", err: fmt.Errorf("read t-1: %w", domain.ErrTaskNotFound), status: http.StatusNotFound,
+			body: `{"error":"task_not_found","message":"no such task"}`,
+		},
+		{
+			name: "a message of its own and extra fields", err: domain.ErrInvalidRequest.Withf("count must be at most 10"),
+			extra: []gin.H{{"index": 3}, {"scope": "worker"}}, status: http.StatusBadRequest,
+			body: `{"error":"invalid_request","index":3,"message":"count must be at most 10","scope":"worker"}`,
+		},
+		{
+			name: "a leader is on its way", err: domain.ErrLeaderUnavailable, status: http.StatusServiceUnavailable,
+			body: `{"error":"leader_unavailable","message":"` + domain.ErrLeaderUnavailable.Message + `"}`, retryAfter: "1",
+		},
+		{
+			name: "the volume is full", err: domain.ErrStorageCapacity, status: http.StatusTooManyRequests,
+			body: `{"error":"storage_capacity","message":"` + domain.ErrStorageCapacity.Message + `"}`, retryAfter: "30",
+		},
+		{
+			name: "a topic field", err: &queuetopic.ValidationError{Field: "maxAttempts", Message: "must be positive"}, status: http.StatusUnprocessableEntity,
+			body: `{"error":"validation_failed","field":"maxAttempts","message":"invalid maxAttempts: must be positive"}`,
+		},
+		{
+			name: "a missing topic", err: &queuetopic.NotFoundError{TopicID: "acme.a"}, status: http.StatusNotFound,
+			body: `{"error":"not_found","message":"queue topic \"acme.a\" not found"}`,
+		},
+		{
+			name: "a topic in use", err: &queuetopic.ConflictError{TopicID: "acme.a"}, status: http.StatusConflict,
+			body: `{"error":"topic_in_use","message":"queue topic \"acme.a\" still holds tasks with an absolute deadline, or their replay records"}`,
+		},
+		{
+			name: "a topic catalog that is off", err: &queuetopic.UnavailableError{Reason: "off"}, status: http.StatusServiceUnavailable,
+			body: `{"error":"feature_unavailable","message":"queue topic administration unavailable: off"}`,
+		},
+		{
+			name: "a schedule field", err: fmt.Errorf("upsert: %w", &schedule.ValidationError{Field: "cron", Message: "is required"}), status: http.StatusUnprocessableEntity,
+			body: `{"error":"validation_failed","field":"cron","message":"invalid cron: is required"}`,
+		},
+		{
+			name: "a missing schedule", err: &schedule.NotFoundError{ScheduleID: "acme.a"}, status: http.StatusNotFound,
+			body: `{"error":"not_found","message":"schedule \"acme.a\" not found"}`,
+		},
+		{
+			name: "schedules that are off", err: &schedule.UnavailableError{Reason: "off"}, status: http.StatusServiceUnavailable,
+			body: `{"error":"feature_unavailable","message":"schedules unavailable: off"}`,
+		},
+		{
+			name: "a webhook the policy refuses", err: &webhookpolicy.DeniedError{Reason: webhookpolicy.ReasonHost, Detail: "host x"}, status: http.StatusBadRequest,
+			body: `{"error":"invalid_request","message":"destination not allowed: host x"}`,
+		},
+	} {
+		rec, log := serve(t, func(c *gin.Context) { Write(c, tc.err, tc.extra...) })
+		if rec.Code != tc.status || rec.Body.String() != tc.body {
+			t.Errorf("%s: %d %s; want %d %s", tc.name, rec.Code, rec.Body.String(), tc.status, tc.body)
+		}
+		if got := rec.Header().Get("Retry-After"); got != tc.retryAfter {
+			t.Errorf("%s: Retry-After %q, want %q", tc.name, got, tc.retryAfter)
+		}
+		if log != "" {
+			t.Errorf("%s: a refusal was logged as a failure: %s", tc.name, log)
+		}
+	}
+}
+
+func TestWriteKeepsAHandlersRetryAfter(t *testing.T) {
+	rec, _ := serve(t, func(c *gin.Context) {
+		c.Header("Retry-After", "7")
+		Write(c, domain.ErrLeaderUnavailable)
+	})
+	if got := rec.Header().Get("Retry-After"); got != "7" {
+		t.Fatalf("Retry-After %q, want the 7 the handler set", got)
+	}
+}
+
+// TestWriteKeepsCausesForTheLog: the client learns that the server failed and
+// the operator learns why.
+func TestWriteKeepsCausesForTheLog(t *testing.T) {
+	cause := errors.New("open /var/lib/codeq/000042.sst: input/output error")
+	for _, tc := range []struct {
+		name  string
+		err   error
+		want  *domain.Error
+		level string
+	}{
+		{"a storage failure", cause, domain.ErrInternal, "ERROR"},
+		{"a code nobody declared", &domain.Error{Code: "made_up", Message: cause.Error()}, domain.ErrInternal, "ERROR"},
+		{"an unknown outcome", fmt.Errorf("%w: %w", domain.ErrOutcomeUnknown, cause), domain.ErrOutcomeUnknown, "WARN"},
+	} {
+		rec, log := serve(t, func(c *gin.Context) { Write(c, tc.err) })
+		body, _ := json.Marshal(tc.want)
+		if rec.Code != Status(tc.want.Code) || rec.Body.String() != string(body) || rec.Header().Get("Retry-After") != "" {
+			t.Errorf("%s: %d %s; want %d %s", tc.name, rec.Code, rec.Body.String(), Status(tc.want.Code), body)
+		}
+		for _, part := range []string{cause.Error(), `"level":"` + tc.level + `"`, `"code":"` + tc.want.Code + `"`, `"route":"/tasks/:id"`, `"requestId":"req-7"`} {
+			if !strings.Contains(log, part) {
+				t.Errorf("%s: the log misses %s: %s", tc.name, part, log)
+			}
+		}
+	}
+}
+
+// TestWriteForAClientThatLeft: the failure is the client's own and nobody
+// reads the answer, so it is no error of the server.
+func TestWriteForAClientThatLeft(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	rec, log := serveContext(ctx, t, func(c *gin.Context) { Write(c, fmt.Errorf("claim: %w", c.Request.Context().Err())) })
+	if rec.Code != statusClientGone || rec.Body.Len() != 0 || log != "" {
+		t.Fatalf("%d %q, log %q; want 499, no body and no log", rec.Code, rec.Body.String(), log)
+	}
+	// The same error while the client waits is a failure like any other.
+	rec, log = serve(t, func(c *gin.Context) { Write(c, context.Canceled) })
+	if rec.Code != http.StatusInternalServerError || log == "" {
+		t.Fatalf("a cancellation inside the server: %d, log %q", rec.Code, log)
+	}
+}
+
+func TestWriteStopsTheRequest(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.GET("/", func(c *gin.Context) { Write(c, domain.ErrForbidden) }, func(c *gin.Context) { c.String(http.StatusOK, "reached") })
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", http.NoBody))
+	if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "reached") {
+		t.Fatalf("%d %s: the next handler ran", rec.Code, rec.Body.String())
+	}
+}
+
+func TestItemDescribesOneRefusalOfABatch(t *testing.T) {
+	for err, want := range map[error]*domain.Error{
+		fmt.Errorf("item: %w", domain.ErrNotLeaseOwner): domain.ErrNotLeaseOwner,
+		errors.New("disk on fire"):                      domain.ErrInternal,
+		nil:                                             domain.ErrInternal,
+	} {
+		var got *domain.Error
+		_, log := serve(t, func(c *gin.Context) { got = Item(c, err) })
+		if got != want || (log == "") != (want != domain.ErrInternal) {
+			t.Errorf("Item(%v) = %v, log %q; want %v", err, got, log, want)
+		}
+	}
+}
+
+func TestBodySaysWhyABodyWasRefused(t *testing.T) {
+	type request struct {
+		Command string `json:"command" binding:"required"`
+		Count   int    `json:"count"`
+	}
+	read := func(body string, limit int64) error {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+		if limit > 0 {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+		}
+		var req request
+		return c.ShouldBindJSON(&req)
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want *domain.Error
+		says string
+	}{
+		{"cut by a limit", read(`{"command":"`+strings.Repeat("x", 100)+`"}`, 50), domain.ErrPayloadTooLarge, "50 bytes"},
+		{"no JSON", read(`{"command"`, 0), domain.ErrInvalidRequest, "invalid body: "},
+		{"a field of another type", read(`{"command":"c","count":"x"}`, 0), domain.ErrInvalidRequest, "count"},
+		{"a missing field", read(`{}`, 0), domain.ErrInvalidRequest, "invalid body: Field validation for 'Command' failed"},
+		{"empty", io.EOF, domain.ErrInvalidRequest, "invalid body: EOF"},
+	} {
+		got := domain.AsError(Body(tc.err))
+		if tc.err == nil || got.Code != tc.want.Code || !strings.Contains(got.Message, tc.says) {
+			t.Errorf("%s: %v (from %v); want %s saying %q", tc.name, got, tc.err, tc.want.Code, tc.says)
+		}
+	}
+}
