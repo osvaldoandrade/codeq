@@ -109,6 +109,9 @@ func SetupMappings(app *Application) {
 		// The list covers every tenant with ?allTenants=true.
 		queueList := admin(middleware.OperatorForAllTenants(middleware.RequireScope(auth.ScopeQueuesRead)))
 		queueList.GET("/queues", taskshttp.NewQueuesAdminController(app.Scheduler).Handle)
+		// So does the trail of what administrators did.
+		records := admin(middleware.OperatorForAllTenants(middleware.RequireScope(auth.ScopeQueuesRead)))
+		records.GET("/audit", audithttp.NewHandler(trail).List)
 
 		// Pause, resume and purge (ADR 0020). A pause is one record and forwards
 		// like a single write; a purge is gated like the bulk requeue.

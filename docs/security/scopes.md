@@ -41,12 +41,12 @@ service the ones it needs: a service that manages schedules needs
 | Scope | Routes |
 |---|---|
 | `codeq:schedules:manage` | `PUT /v1/codeq/admin/schedules/{name}`<br>`GET /v1/codeq/admin/schedules/{name}`<br>`GET /v1/codeq/admin/schedules`<br>`DELETE /v1/codeq/admin/schedules/{name}`<br>`POST /v1/codeq/admin/schedules/{name}/run` |
-| `codeq:queues:read` | `GET /v1/codeq/admin/queues`<br>`GET /v1/codeq/admin/queues/{command}`<br>`GET /v1/codeq/admin/queues/{command}/tasks` |
+| `codeq:queues:read` | `GET /v1/codeq/admin/queues`<br>`GET /v1/codeq/admin/queues/{command}`<br>`GET /v1/codeq/admin/queues/{command}/tasks`<br>`GET /v1/codeq/admin/audit` |
 | `codeq:queues:manage` | `POST /v1/codeq/admin/queues/{command}/pause`<br>`POST /v1/codeq/admin/queues/{command}/resume`<br>`POST /v1/codeq/admin/queues/{command}/purge` |
 | `codeq:dlq:manage` | `POST /v1/codeq/admin/tasks/{id}/requeue`<br>`DELETE /v1/codeq/admin/tasks/{id}`<br>`POST /v1/codeq/admin/queues/{command}/dlq/requeue`<br>`POST /v1/codeq/admin/tasks/cleanup` |
 | `codeq:tasks:cancel` | `POST /v1/codeq/tasks/{id}/cancel`, also for the tasks the token may not create |
 | `codeq:topics:manage` | `PUT /v1/codeq/admin/topics/{topicName}`<br>`GET /v1/codeq/admin/topics/{topicName}`<br>`DELETE /v1/codeq/admin/topics/{topicName}`<br>`GET /v1/codeq/admin/queues/{command}` |
-| `codeq:operator` | `GET /v1/codeq/admin/queues?allTenants=true` |
+| `codeq:operator` | `GET /v1/codeq/admin/queues?allTenants=true`<br>`GET /v1/codeq/admin/audit?allTenants=true` |
 
 `codeq:admin` opens every route of this table except the ones of
 `codeq:operator`. The claim `role` with the value `ADMIN` does the same.
@@ -76,9 +76,11 @@ curl 'http://localhost:8080/v1/codeq/admin/queues?allTenants=true' \
 
 A key has the command, the tenant and the queue, and for ready tasks the
 priority. Tasks stored without a tenant have a key without one. The server
-reads every queue entry it stores to answer, so do not poll this often. Without
-`codeq:operator` the parameter is refused with `403`, and with a value other
-than `true` or `false` with `400`.
+reads every queue entry it stores to answer, so do not poll this often.
+
+The same parameter on `GET /v1/codeq/admin/audit` lists what the administrators
+of all tenants did ([audit trail](../audit.md)). Without `codeq:operator` it is
+refused with `403`, and with a value other than `true` or `false` with `400`.
 
 ## Working on tasks
 

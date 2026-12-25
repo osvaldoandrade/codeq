@@ -25,9 +25,9 @@ const (
 	adminPrefix  = "/v1/codeq/admin/"
 	workerPrefix = "/v1/codeq/workers/"
 
-	// allTenantsRow is the one request that is opened by another scope than
-	// its route is otherwise.
-	allTenantsRow = "GET /v1/codeq/admin/queues?allTenants=true"
+	// allTenants ends the row of a request that is opened by another scope
+	// than its route is otherwise.
+	allTenants = "?allTenants=true"
 )
 
 var routeScopes = map[string][]string{
@@ -62,9 +62,12 @@ var routeScopes = map[string][]string{
 	"POST /v1/codeq/admin/schedules/:name/run": {auth.ScopeSchedulesManage},
 
 	"GET /v1/codeq/admin/queues":                {auth.ScopeQueuesRead},
-	allTenantsRow:                               {auth.ScopeOperator},
+	"GET /v1/codeq/admin/queues" + allTenants:   {auth.ScopeOperator},
 	"GET /v1/codeq/admin/queues/:command":       {auth.ScopeQueuesRead, auth.ScopeTopicsManage},
 	"GET /v1/codeq/admin/queues/:command/tasks": {auth.ScopeQueuesRead},
+
+	"GET /v1/codeq/admin/audit":              {auth.ScopeQueuesRead},
+	"GET /v1/codeq/admin/audit" + allTenants: {auth.ScopeOperator},
 
 	"POST /v1/codeq/admin/queues/:command/pause":  {auth.ScopeQueuesManage},
 	"POST /v1/codeq/admin/queues/:command/resume": {auth.ScopeQueuesManage},
@@ -126,7 +129,7 @@ func opened(r apiResult) bool {
 
 func TestScopeTableNamesEveryRoute(t *testing.T) {
 	s := newBindingSuite(t)
-	registered := map[string]bool{allTenantsRow: true}
+	registered := map[string]bool{}
 	for _, route := range s.engine.Routes() {
 		if !strings.HasPrefix(route.Path, "/v1/") {
 			continue // the probes, the version and the metrics take no token
@@ -142,7 +145,7 @@ func TestScopeTableNamesEveryRoute(t *testing.T) {
 		}
 	}
 	for row := range routeScopes {
-		if !registered[row] {
+		if !registered[strings.TrimSuffix(row, allTenants)] {
 			t.Errorf("routeScopes names %s, which is not a registered route", row)
 		}
 	}
@@ -230,7 +233,7 @@ func TestAnAdministratorOpensEveryRouteOfItsTenant(t *testing.T) {
 		for _, row := range slices.Sorted(maps.Keys(routeScopes)) {
 			got := s.request(row, token)
 			switch {
-			case row == allTenantsRow:
+			case strings.HasSuffix(row, allTenants):
 				s.expect(got, http.StatusForbidden, domain.ErrForbidden.Code, name+", "+row)
 			case strings.Contains(row, adminPrefix) || len(routeScopes[row]) == 0:
 				if !opened(got) {

@@ -291,10 +291,13 @@ func (s *bindingSuite) bindingToken(policy, tenant, topic, pod string, mutate fu
 	return s.sign(claims)
 }
 
+// adminSubject is the subject of the token that adminToken mints.
+func adminSubject(tenant string) string { return "system:serviceaccount:platform:" + tenant }
+
 func (s *bindingSuite) adminToken(tenant string) string {
 	now := time.Now().Unix()
 	return s.sign(map[string]any{
-		claimIssuer: bindingIssuer, claimAudience: producerAudience, claimSubject: "system:serviceaccount:platform:" + tenant,
+		claimIssuer: bindingIssuer, claimAudience: producerAudience, claimSubject: adminSubject(tenant),
 		"tid": tenant, claimScope: "codeq:admin", claimIssuedAt: now - 5, claimExpiry: now + 295,
 	})
 }

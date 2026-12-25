@@ -2,6 +2,8 @@ package server
 
 import (
 	"net/http"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -63,5 +65,42 @@ func TestEveryAdminWriteHasAnAuditAction(t *testing.T) {
 	s.engine.PATCH(adminPrefix+"things/:id", func(*gin.Context) {})
 	if got := auditProblems(s.engine.Routes()); len(got) != 1 || !strings.HasPrefix(got[0], "PATCH /v1/codeq/admin/things/:id has no audit action") {
 		t.Fatalf("a new write without an action gave %q, want one problem that names it", got)
+	}
+}
+
+// documentedActions reads the table of docs/audit.md. It returns the row of
+// each action, and the actions in the order of the table.
+func documentedActions(t *testing.T) (map[audit.Action]string, []audit.Action) {
+	t.Helper()
+	raw, err := os.ReadFile("../../../docs/audit.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range auditFields {
+		if !strings.Contains(string(raw), "`"+field+"`") {
+			t.Errorf("docs/audit.md does not name the field %q of a record", field)
+		}
+	}
+	rows, order := map[audit.Action]string{}, []audit.Action{}
+	for _, row := range regexp.MustCompile("(?m)^\\| `([a-z.]+)` \\| `[A-Z]+ /.*$").FindAllStringSubmatch(string(raw), -1) {
+		rows[audit.Action(row[1])], order = row[0], append(order, audit.Action(row[1]))
+	}
+	return rows, order
+}
+
+// TestDocumentedActions holds the table of docs/audit.md to the code: the same
+// actions in the same order, each with the request that leaves it.
+func TestDocumentedActions(t *testing.T) {
+	rows, order := documentedActions(t)
+	if !slices.Equal(order, audit.Actions()) {
+		t.Errorf("docs/audit.md lists %q, the server has %q", order, audit.Actions())
+	}
+	param := regexp.MustCompile(`:(\w+)`)
+	for path, actions := range adminActions {
+		for method, action := range actions {
+			if request := "`" + method + " " + param.ReplaceAllString(path, "{$1}") + "`"; !strings.Contains(rows[action], request) {
+				t.Errorf("docs/audit.md does not say that %s is %s: %s", action, request, rows[action])
+			}
+		}
 	}
 }

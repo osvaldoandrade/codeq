@@ -231,6 +231,12 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 			{name: "tasks in progress", path: pathAdminQueues + "/contract/purge?state=inProgress", token: admin, code: domain.ErrInvalidRequest},
 			{name: "limit out of range", path: pathAdminQueues + "/contract/purge?state=ready&limit=5000", token: admin, code: domain.ErrInvalidRequest},
 		},
+		"GET /v1/codeq/admin/audit": {
+			{name: "unknown action", path: pathAudit + "?action=topic.rename", token: admin, code: domain.ErrInvalidRequest},
+			{name: "malformed since", path: pathAudit + "?since=yesterday", token: admin, code: domain.ErrInvalidRequest},
+			{name: "malformed cursor", path: pathAudit + "?cursor=x", token: admin, code: domain.ErrInvalidRequest},
+			{name: "every tenant", path: pathAudit + "?allTenants=true", token: admin, code: domain.ErrForbidden},
+		},
 		"POST /v1/codeq/admin/queues/:command/dlq/requeue": {
 			{name: "limit out of range", path: pathAdminQueues + "/contract/dlq/requeue?limit=5000", token: admin, code: domain.ErrInvalidRequest},
 		},
