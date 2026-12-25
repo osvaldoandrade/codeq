@@ -106,7 +106,9 @@ type Config struct {
 // followers).
 //
 // SelfID must appear in Peers. BindAddr is the listen address for the
-// raft TCP transport (separate from the gRPC / HTTP listeners).
+// raft TCP transport (separate from the gRPC / HTTP listeners). Raft
+// announces it to the peers, so a wildcard such as ":7000" works only with
+// MuxEnabled, which announces the entry of the node in Peers instead.
 // Bootstrap must be true on exactly ONE node during initial cluster
 // formation; subsequent restarts ignore it because raft already has
 // state on disk.
@@ -116,7 +118,7 @@ type Config struct {
 type RaftConfig struct {
 	Enabled   bool              `yaml:"enabled"`
 	SelfID    string            `yaml:"selfId"`
-	BindAddr  string            `yaml:"bindAddr"` // e.g. ":7000"
+	BindAddr  string            `yaml:"bindAddr"` // e.g. "10.0.0.1:7000"
 	Bootstrap bool              `yaml:"bootstrap"`
 	Peers     map[string]string `yaml:"peers"` // id → bindAddr (including self)
 	// MuxEnabled puts every Pebble shard's raft group on a single TCP

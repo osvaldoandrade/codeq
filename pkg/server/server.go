@@ -1,16 +1,17 @@
 // Package server runs a codeQ server.
 //
 // It is the one public entry point that composes the server. cmd/server is a
-// call to Run, and a program that needs something compiled in, most often an
-// authentication provider, is its own main that calls Run too:
+// call to Main, and a program that needs something compiled in, most often an
+// authentication provider, is its own main that calls Main too:
 //
 //	func main() {
 //		auth.RegisterProvider("apikey", newAPIKeyValidator)
-//		if err := server.Run(context.Background()); err != nil {
-//			fmt.Fprintln(os.Stderr, "[ERROR]", err)
-//			os.Exit(1)
-//		}
+//		server.Main()
 //	}
+//
+// Main reads the command line, which has one flag: --validate checks the
+// configuration instead of serving it. Run and Validate are the two things
+// Main does, for a program that has a command line or a context of its own.
 //
 // A provider registered with auth.RegisterProvider is selected by the
 // configuration (producerAuthProvider, workerAuthProvider) like the built-in

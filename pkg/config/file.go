@@ -17,7 +17,7 @@ import (
 // file is what the configuration file holds: the settings of Config, and the
 // three that yaml.v3 cannot decode into their type there, json.RawMessage.
 // A setting added to Config with a yaml tag is known to the strict decoder
-// without another line.
+// and to MaskedYAML without another line.
 type file struct {
 	Config             `yaml:",inline"`
 	PersistenceConfig  jsonBlock `yaml:"persistenceConfig"`

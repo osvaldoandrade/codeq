@@ -151,6 +151,28 @@ func (c Config) applyTimeout() time.Duration {
 	return 10 * time.Second
 }
 
+// raftConfig is the configuration of the hashicorp/raft group.
+func (c Config) raftConfig() *hraft.Config {
+	rcfg := hraft.DefaultConfig()
+	rcfg.LocalID = hraft.ServerID(c.SelfID)
+	rcfg.HeartbeatTimeout = c.heartbeat()
+	rcfg.ElectionTimeout = c.election()
+	rcfg.LeaderLeaseTimeout = c.leaderLease()
+	rcfg.CommitTimeout = c.commitTimeout()
+	rcfg.SnapshotInterval = c.snapshotInterval()
+	rcfg.SnapshotThreshold = c.snapshotThreshold()
+	rcfg.TrailingLogs = c.trailingLogs()
+	rcfg.LogOutput = os.Stderr
+	return rcfg
+}
+
+// Validate reports a node ID or timings that hashicorp/raft refuses, such as
+// a leader lease longer than the heartbeat. Open and OpenWithPebble refuse
+// them too, but only with the store open.
+func (c Config) Validate() error {
+	return hraft.ValidateConfig(c.raftConfig())
+}
+
 // ErrNotFound mirrors pebble.ErrNotFound so callers don't need to import
 // pebbledb.
 var ErrNotFound = pebbledb.ErrNotFound
@@ -318,19 +340,10 @@ type raftFiles struct {
 
 // startRaft runs Raft over the store the state machine has just come up from.
 func (d *DB) startRaft(files raftFiles) error {
-	rcfg := hraft.DefaultConfig()
-	rcfg.LocalID = hraft.ServerID(d.cfg.SelfID)
-	rcfg.HeartbeatTimeout = d.cfg.heartbeat()
-	rcfg.ElectionTimeout = d.cfg.election()
-	rcfg.LeaderLeaseTimeout = d.cfg.leaderLease()
-	rcfg.CommitTimeout = d.cfg.commitTimeout()
-	rcfg.SnapshotInterval = d.cfg.snapshotInterval()
-	rcfg.SnapshotThreshold = d.cfg.snapshotThreshold()
-	rcfg.TrailingLogs = d.cfg.trailingLogs()
+	rcfg := d.cfg.raftConfig()
 	// Raft still takes its position from the newest snapshot and hands out
 	// the log after it; the state machine skips what the store holds.
 	rcfg.NoSnapshotRestoreOnStart = d.start.Resumed != 0
-	rcfg.LogOutput = os.Stderr
 
 	var running atomic.Pointer[hraft.Raft]
 	files.logs.cut = func(from uint64) error {

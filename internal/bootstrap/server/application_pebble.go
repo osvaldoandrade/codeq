@@ -401,29 +401,15 @@ func openMuxAcceptor(cfg *config.Config) (*raftpkg.MuxAcceptor, error) {
 }
 
 func openRaftShard(ctx context.Context, cfg *config.Config, pc pebbleConfig, mux *raftpkg.MuxAcceptor, idx int, shardDB *pebblestore.DB, snapshotRetain int) (*raftpkg.DB, error) {
-	shardPath := shardDataPath(pc, idx)
-	raftCfg := raftpkg.Config{
-		Path:          shardPath,
-		FsyncOnCommit: pc.FsyncOnCommit,
-		SelfID:        cfg.Raft.SelfID,
-		Bootstrap:     cfg.Raft.Bootstrap,
-		PeerHTTPAddrs: cfg.Raft.PeerHTTPAddrs,
-		HeartbeatMS:   cfg.Raft.HeartbeatMS,
-		ElectionMS:    cfg.Raft.ElectionMS,
-		LeaderLeaseMS: cfg.Raft.LeaderLeaseMS,
-		CommitMS:      cfg.Raft.CommitMS,
-		// Resolved by snapshotRetain; zero/negative values select the raft
-		// package defaults (2/2048).
-		SnapshotRetain: snapshotRetain,
-		TrailingLogs:   uint64(max(cfg.Raft.TrailingLogs, 0)), // #nosec G115 -- clamped non-negative
-		StoreMarks:     shardDB.OpenMarks(),
-		Applied:        shardDB.NoteApplied,
-	}
+	raftCfg := raftSettings(cfg)
+	raftCfg.Path = shardDataPath(pc, idx)
+	raftCfg.FsyncOnCommit = pc.FsyncOnCommit
+	// Resolved by snapshotRetain; zero selects the raft package default (2).
+	raftCfg.SnapshotRetain = snapshotRetain
+	raftCfg.StoreMarks = shardDB.OpenMarks()
+	raftCfg.Applied = shardDB.NoteApplied
 	if err := applyShardTransport(cfg, mux, idx, &raftCfg); err != nil {
 		return nil, err
-	}
-	if cfg.Raft.ApplyTimeoutSeconds > 0 {
-		raftCfg.ApplyTimeout = time.Duration(cfg.Raft.ApplyTimeoutSeconds) * time.Second
 	}
 	if hook := raftBeforeApply; hook != nil {
 		raftCfg.BeforeApply = func(index uint64) { hook(cfg.Raft.SelfID, index) }
@@ -434,6 +420,22 @@ func openRaftShard(ctx context.Context, cfg *config.Config, pc pebbleConfig, mux
 	}
 	shardDB.AttachReplicator(rdb)
 	return rdb, nil
+}
+
+// raftSettings are the settings every shard's Raft group shares.
+func raftSettings(cfg *config.Config) raftpkg.Config {
+	return raftpkg.Config{
+		SelfID:        cfg.Raft.SelfID,
+		Bootstrap:     cfg.Raft.Bootstrap,
+		PeerHTTPAddrs: cfg.Raft.PeerHTTPAddrs,
+		HeartbeatMS:   cfg.Raft.HeartbeatMS,
+		ElectionMS:    cfg.Raft.ElectionMS,
+		LeaderLeaseMS: cfg.Raft.LeaderLeaseMS,
+		CommitMS:      cfg.Raft.CommitMS,
+		ApplyTimeout:  time.Duration(cfg.Raft.ApplyTimeoutSeconds) * time.Second,
+		// Zero or less selects the raft package default (2048).
+		TrailingLogs: uint64(max(cfg.Raft.TrailingLogs, 0)), // #nosec G115 -- clamped non-negative
+	}
 }
 
 // muxAdvertiseAddr is the address this voter announces to its peers.
@@ -560,7 +562,8 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 	if err := rt.applyOptions(app); err != nil {
 		return nil, err
 	}
-	if err := rt.installValidators(app); err != nil {
+	if err := installValidators(app, rt.cfg); err != nil {
+		rt.closeAfterFailure()
 		return nil, err
 	}
 	return rt.openStreams(app, scheduler, results)
@@ -749,28 +752,41 @@ func (rt *pebbleRuntime) applyOptions(app *Application) error {
 	return nil
 }
 
+// providerJWKS is the provider that the identity settings of each role
+// configure when it has no block of its own.
+const providerJWKS = "jwks"
+
 // installValidators builds the configured producer and worker validators in
 // one auth.Scope, so validators of the same JWKS URL share one key-set cache
-// and a request that tries both waits for at most one refresh (ADR 0014).
-func (rt *pebbleRuntime) installValidators(app *Application) error {
+// and a request that tries both waits for at most one refresh (ADR 0014). A
+// validator that an option already installed stays.
+func installValidators(app *Application, cfg *config.Config) error {
 	scope := auth.NewScope()
-	if app.ProducerValidator == nil && rt.cfg.ProducerAuthProvider != "" {
-		v, err := auth.NewScopedValidator(scope, auth.ProviderConfig{Type: rt.cfg.ProducerAuthProvider, Config: rt.cfg.ProducerAuthConfig})
-		if err != nil {
-			rt.closeAfterFailure()
-			return err
-		}
-		app.ProducerValidator = v
+	return errors.Join(
+		installValidator(scope, &app.ProducerValidator, auth.ProviderConfig{Type: cfg.ProducerAuthProvider, Config: cfg.ProducerAuthConfig},
+			"producerAuthProvider", "producerAuthConfig or, without it, identityJwksUrl, identityIssuer and identityAudience"),
+		installValidator(scope, &app.WorkerValidator, auth.ProviderConfig{Type: cfg.WorkerAuthProvider, Config: cfg.WorkerAuthConfig},
+			"workerAuthProvider", "workerAuthConfig or, without it, workerJwksUrl, workerIssuer and workerAudience"),
+	)
+}
+
+// installValidator builds the provider of one role. setting is the setting
+// that names it and keySet are the settings that configure it when it is
+// jwks: its own errors only say "audience is required".
+func installValidator(scope *auth.Scope, installed *auth.Validator, provider auth.ProviderConfig, setting, keySet string) error {
+	if *installed != nil || provider.Type == "" {
+		return nil
 	}
-	if app.WorkerValidator == nil && rt.cfg.WorkerAuthProvider != "" {
-		v, err := auth.NewScopedValidator(scope, auth.ProviderConfig{Type: rt.cfg.WorkerAuthProvider, Config: rt.cfg.WorkerAuthConfig})
-		if err != nil {
-			rt.closeAfterFailure()
-			return err
-		}
-		app.WorkerValidator = v
+	v, err := auth.NewScopedValidator(scope, provider)
+	switch {
+	case err == nil:
+		*installed = v
+		return nil
+	case provider.Type == providerJWKS:
+		return fmt.Errorf("%s %q: %w (it is configured by %s)", setting, provider.Type, err, keySet)
+	default:
+		return fmt.Errorf("%s %q: %w", setting, provider.Type, err)
 	}
-	return nil
 }
 
 func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.SchedulerService, results services.ResultsService) (*Application, error) {

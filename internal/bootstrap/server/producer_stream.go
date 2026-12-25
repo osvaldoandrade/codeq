@@ -16,6 +16,10 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
+// errNoProducerValidator refuses a producer stream that could authenticate
+// nobody.
+var errNoProducerValidator = errors.New("producerStreamAddr set but no producer validator configured")
+
 // startProducerStreamServer mirrors startWorkerStreamServer but for the
 // producer-side CreateTask hot path. Phase 3 of the throughput refactor.
 func startProducerStreamServer(
@@ -29,7 +33,7 @@ func startProducerStreamServer(
 		return nil, nil
 	}
 	if producerValidator == nil {
-		return nil, errors.New("producerStreamAddr set but no producer validator configured")
+		return nil, errNoProducerValidator
 	}
 
 	lis, err := net.Listen("tcp", addr)

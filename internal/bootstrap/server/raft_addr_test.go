@@ -19,6 +19,10 @@ func TestBindAddrForShard(t *testing.T) {
 		{"empty", "", 0, "", true},
 		{"no_port", "127.0.0.1", 1, "", true},
 		{"bad_port", "127.0.0.1:abc", 1, "", true},
+		{"last_port", "127.0.0.1:65534", 1, "127.0.0.1:65535", false},
+		{"past_the_last_port", "127.0.0.1:65535", 1, "", true},
+		{"no_such_port", "127.0.0.1:65536", 0, "", true},
+		{"negative_port", "127.0.0.1:-1", 1, "", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
