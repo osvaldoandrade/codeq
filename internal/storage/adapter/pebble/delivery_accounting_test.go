@@ -49,6 +49,17 @@ func (f *countFixture) enqueue(t *testing.T, cmd domain.Command, maxAttempts int
 	return task
 }
 
+// claimNew creates a task of cmd and claims it.
+func (f *countFixture) claimNew(t *testing.T, cmd domain.Command) *domain.Task {
+	t.Helper()
+	created := f.enqueue(t, cmd, 5)
+	if task := f.claim(t, cmd); task != nil && task.ID == created.ID {
+		return task
+	}
+	t.Fatalf("task %s of %s was not claimable", created.ID, cmd)
+	return nil
+}
+
 // claim takes the next task of cmd, or nil when none is claimable.
 func (f *countFixture) claim(t *testing.T, cmd domain.Command) *domain.Task {
 	t.Helper()

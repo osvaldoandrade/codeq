@@ -148,12 +148,7 @@ func exerciseAbsoluteState(t *testing.T, repo *TaskRepository, results *ResultRe
 	}
 	switch scenario {
 	case absoluteCompletedScenario:
-		if e := results.SaveResult(ctx, domain.ResultRecord{TaskID: task.ID, Result: map[string]any{"result": "private"}}, absoluteTestTopic, "tenant-a"); e != nil {
-			t.Fatal(e)
-		}
-		if e := results.UpdateTaskOnComplete(ctx, task.ID, absoluteTestTopic, "tenant-a", domain.StatusCompleted, ""); e != nil {
-			t.Fatal(e)
-		}
+		finishAs(t, results, absoluteTestWorker, "tenant-a", task.ID, domain.StatusCompleted)
 	case absoluteFailedScenario, absoluteNackedScenario, absoluteRequeuedScenario:
 		if _, e := repo.Nack(ctx, task.ID, absoluteTestWorker, "tenant-a", coretask.Nack{DelaySeconds: 60, Reason: "retry"}, coretask.Limits{MaxAttempts: 100}); e != nil {
 			t.Fatal(e)
@@ -225,7 +220,7 @@ func TestAbsoluteExpiryNeverRenewsAndRejectsLateMutations(t *testing.T) {
 	if e = repo.Heartbeat(ctx, task.ID, absoluteTestWorker, "tenant-a", 7200); e != nil {
 		t.Fatal(e)
 	}
-	if e = results.SaveResult(ctx, domain.ResultRecord{TaskID: task.ID}, absoluteTestTopic, "tenant-a"); e != nil {
+	if e = repo.Progress(ctx, task.ID, absoluteTestWorker, "tenant-a", json.RawMessage(`{"step":0}`)); e != nil {
 		t.Fatal(e)
 	}
 	got, e := repo.Get(ctx, task.ID)
@@ -259,7 +254,8 @@ func TestAbsoluteExpiryNeverRenewsAndRejectsLateMutations(t *testing.T) {
 		_, e := repo.Defer(ctx, task.ID, absoluteTestWorker, "tenant-a", 0, coretask.Limits{MaxAttempts: 100})
 		return e
 	}, "result": func() error {
-		return results.SaveResult(ctx, domain.ResultRecord{TaskID: task.ID}, absoluteTestTopic, "tenant-a")
+		_, e := results.Finish(ctx, submissionBy(absoluteTestWorker, "tenant-a", task.ID, domain.StatusCompleted))
+		return e
 	}} {
 		if e := run(); !errors.Is(e, domain.ErrTaskExpired) {
 			t.Errorf("%s after expiry=%v", name, e)
@@ -380,9 +376,8 @@ func TestAbsoluteExpiryReducedBudgetKeepsAcceptedWork(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("accepted work blocked by lower budget: %v %v", ok, err)
 	}
-	if err = results.SaveResult(context.Background(), domain.ResultRecord{TaskID: task.ID}, absoluteTestTopic, "tenant-a"); err != nil {
-		t.Fatalf("accepted result blocked: %v", err)
-	}
+	// A failed task keeps its identity, so the budget stays exceeded.
+	finishAs(t, results, absoluteTestWorker, "tenant-a", task.ID, domain.StatusFailed)
 	ctx := domain.WithTaskExpiry(context.Background(), time.Unix(0, clock.Load()).Add(time.Hour))
 	if _, err = repo.Enqueue(ctx, absoluteTestTopic, `{}`, 0, "", 100, "", "", "logs-budget-c", time.Time{}, "tenant-a"); !errors.Is(err, domain.ErrAbsoluteExpiryCapacity) {
 		t.Fatalf("new work bypassed reduced budget: %v", err)

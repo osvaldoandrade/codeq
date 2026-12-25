@@ -145,10 +145,7 @@ func TestMoveDueDelayedDoesNotResurrectCompletedTask(t *testing.T) {
 	ctx := context.Background()
 	f := newStaleDelayedFixture(t)
 	f.claim(t, "w1")
-	results := NewResultRepository(f.db, time.UTC)
-	if err := results.UpdateTaskOnComplete(ctx, f.id, f.cmd, "", domain.StatusCompleted, ""); err != nil {
-		t.Fatalf("complete: %v", err)
-	}
+	finishAs(t, NewResultRepository(f.db, time.UTC), "w1", "", f.id, domain.StatusCompleted)
 	f.injectDueDelayedKey(t)
 	f.move(t)
 

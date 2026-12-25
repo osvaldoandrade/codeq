@@ -65,11 +65,9 @@ func TestReplicationErrorsKeepTheirCode(t *testing.T) {
 				_, err := repo.Nack(ctx, task.ID, scopeWorker, scopeTenantA, coretask.Nack{Reason: "retry"}, coretask.Limits{MaxAttempts: 3})
 				return err
 			},
-			"SaveResult": func() error {
-				return results.SaveResult(ctx, domain.ResultRecord{TaskID: task.ID}, "replicated", scopeTenantA)
-			},
-			"UpdateTaskOnComplete": func() error {
-				return results.UpdateTaskOnComplete(ctx, task.ID, "replicated", scopeTenantA, domain.StatusCompleted, "")
+			"Finish": func() error {
+				_, err := results.Finish(ctx, submissionBy(scopeWorker, scopeTenantA, task.ID, domain.StatusCompleted))
+				return err
 			},
 		} {
 			db.AttachReplicator(&failingReplicator{err: tc.err, leadsAfter: tc.leadsAfter})

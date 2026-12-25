@@ -73,11 +73,11 @@ func TestOnlyACreateSaysThatATaskExpired(t *testing.T) {
 // failingResults fails the calls it has an error for and passes the rest on.
 type failingResults struct {
 	repository.ResultRepository
-	get, complete error
-	gate, save    map[string]error // by task
+	get    error
+	finish map[string]error // by task ID
 }
 
-func (r *failingResults) RequireCurrentLeader(_ context.Context, id string) error { return r.gate[id] }
+func (r *failingResults) RequireCurrentLeader(context.Context, string) error { return nil }
 
 func (r *failingResults) GetTask(ctx context.Context, id string) (*domain.Task, error) {
 	if r.get != nil {
@@ -93,18 +93,16 @@ func (r *failingResults) GetTaskAndResult(ctx context.Context, id string) (*doma
 	return r.ResultRepository.GetTaskAndResult(ctx, id)
 }
 
-func (r *failingResults) SaveResult(ctx context.Context, rec domain.ResultRecord, cmd domain.Command, tenantID string) error {
-	if err := r.save[rec.TaskID]; err != nil {
-		return err
+func (r *failingResults) FinishMany(ctx context.Context, submissions []coretask.Submission) []coretask.Finished {
+	out := make([]coretask.Finished, len(submissions))
+	for i, submission := range submissions {
+		if err := r.finish[submission.Result.TaskID]; err != nil {
+			out[i].Err = err
+			continue
+		}
+		out[i].Task, out[i].Err = r.Finish(ctx, submission)
 	}
-	return r.ResultRepository.SaveResult(ctx, rec, cmd, tenantID)
-}
-
-func (r *failingResults) BatchUpdateTasksOnComplete(ctx context.Context, updates []domain.TaskCompleteUpdate) error {
-	if r.complete != nil {
-		return r.complete
-	}
-	return r.ResultRepository.BatchUpdateTasksOnComplete(ctx, updates)
+	return out
 }
 
 // TestResultsReportAStorageFailureAsOne: a disk that fails is no missing task.
@@ -152,47 +150,40 @@ func claimedBatch(t *testing.T, n int) (pebbleStores, []domain.BatchSubmitItem) 
 	return stores, items
 }
 
-// TestBatchSubmitCompletesOnlyStoredResults: an item that was refused, at the
-// leader gate or while its result was stored, says that nothing happened to
-// its task, so the task is not completed with the others.
-func TestBatchSubmitCompletesOnlyStoredResults(t *testing.T) {
+// TestBatchSubmitAnswersEachItemForItself: an item that could not be stored,
+// because another node leads its shard, says so and leaves its task alone. The
+// others are completed.
+func TestBatchSubmitAnswersEachItemForItself(t *testing.T) {
 	ctx := context.Background()
-	for name, refuse := range map[string]func(repo *failingResults, refusal map[string]error){
-		"at the leader gate": func(repo *failingResults, refusal map[string]error) { repo.gate = refusal },
-		"while saving":       func(repo *failingResults, refusal map[string]error) { repo.save = refusal },
-	} {
-		t.Run(name, func(t *testing.T) {
-			stores, items := claimedBatch(t, 3)
-			repo := &failingResults{ResultRepository: stores.results}
-			refuse(repo, map[string]error{items[1].TaskID: fmt.Errorf("refused: %w", domain.ErrLeaderUnavailable)})
-			cb := &captureCallback{}
-			svc := NewResultsService(repo, nil, cb, slog.Default(), time.Now, time.UTC)
+	stores, items := claimedBatch(t, 3)
+	refused := fmt.Errorf("save: %w", domain.ErrLeaderUnavailable)
+	repo := &failingResults{ResultRepository: stores.results, finish: map[string]error{items[1].TaskID: refused}}
+	cb := &captureCallback{}
+	svc := NewResultsService(repo, nil, cb, slog.Default(), time.Now, time.UTC)
 
-			out, err := svc.BatchSubmit(ctx, items)
-			if err != nil || len(out) != 3 {
-				t.Fatalf("batch: %+v, %v", out, err)
-			}
-			for i, want := range []domain.TaskStatus{domain.StatusCompleted, domain.StatusInProgress, domain.StatusCompleted} {
-				task, err := stores.tasks.Get(ctx, items[i].TaskID)
-				if err != nil || task.Status != want {
-					t.Fatalf("task %d is %+v (%v), want %s", i, task, err, want)
-				}
-				if stored := want == domain.StatusCompleted; out[i].TaskID != items[i].TaskID || (out[i].Err == nil) != stored || (out[i].Result != nil) != stored {
-					t.Fatalf("answer %d is %+v for a task that is %s", i, out[i], want)
-				}
-			}
-			if !errors.Is(out[1].Err, domain.ErrLeaderUnavailable) {
-				t.Fatalf("refused item: %v, want its own error", out[1].Err)
-			}
-			for _, call := range cb.snapshot() {
-				if call.task.ID == items[1].TaskID {
-					t.Fatal("a callback was sent for the refused item")
-				}
-			}
-			if got := len(cb.snapshot()); got != 2 {
-				t.Fatalf("%d callbacks, want one per stored result", got)
-			}
-		})
+	out, err := svc.BatchSubmit(ctx, items)
+	if err != nil || len(out) != 3 {
+		t.Fatalf("batch: %+v, %v", out, err)
+	}
+	for i, want := range []domain.TaskStatus{domain.StatusCompleted, domain.StatusInProgress, domain.StatusCompleted} {
+		task, err := stores.tasks.Get(ctx, items[i].TaskID)
+		if err != nil || task.Status != want {
+			t.Fatalf("task %d is %+v (%v), want %s", i, task, err, want)
+		}
+		if stored := want == domain.StatusCompleted; out[i].TaskID != items[i].TaskID || (out[i].Err == nil) != stored || (out[i].Result != nil) != stored {
+			t.Fatalf("answer %d is %+v for a task that is %s", i, out[i], want)
+		}
+	}
+	if !errors.Is(out[1].Err, domain.ErrLeaderUnavailable) {
+		t.Fatalf("refused item: %v, want its own error", out[1].Err)
+	}
+	for _, call := range cb.snapshot() {
+		if call.task.ID == items[1].TaskID {
+			t.Fatal("a callback was sent for the refused item")
+		}
+	}
+	if got := len(cb.snapshot()); got != 2 {
+		t.Fatalf("%d callbacks, want one per stored result", got)
 	}
 }
 
@@ -200,27 +191,16 @@ func TestBatchSubmitCompletesOnlyStoredResults(t *testing.T) {
 // a batch to the leader only when nothing of it was stored here.
 func TestBatchSubmitReturnsTheErrorThatStoppedEveryItem(t *testing.T) {
 	ctx := context.Background()
-	for name, tc := range map[string]struct {
-		failure func(items []domain.BatchSubmitItem) failingResults
-		want    *domain.Error
-	}{
-		"no result stored": {func(items []domain.BatchSubmitItem) failingResults {
-			return failingResults{save: map[string]error{items[0].TaskID: domain.ErrLeaderUnavailable, items[1].TaskID: domain.ErrLeaderUnavailable}}
-		}, domain.ErrLeaderUnavailable},
-		"completion not confirmed": {func([]domain.BatchSubmitItem) failingResults {
-			return failingResults{complete: domain.ErrOutcomeUnknown}
-		}, domain.ErrOutcomeUnknown},
-	} {
+	for name, want := range map[string]*domain.Error{"nothing stored": domain.ErrLeaderUnavailable, "completion not confirmed": domain.ErrOutcomeUnknown} {
 		stores, items := claimedBatch(t, 2)
-		repo := tc.failure(items)
-		repo.ResultRepository = stores.results
+		repo := &failingResults{ResultRepository: stores.results, finish: map[string]error{items[0].TaskID: want, items[1].TaskID: want}}
 		invalid := domain.BatchSubmitItem{TaskID: "no-such-task", SubmitResultRequest: items[0].SubmitResultRequest}
-		out, err := NewResultsService(&repo, nil, nil, slog.Default(), time.Now, time.UTC).BatchSubmit(ctx, append(items, invalid))
-		if !errors.Is(err, tc.want) || len(out) != 3 {
-			t.Fatalf("%s: %+v, %v; want %v", name, out, err, tc.want)
+		out, err := NewResultsService(repo, nil, nil, slog.Default(), time.Now, time.UTC).BatchSubmit(ctx, append(items, invalid))
+		if !errors.Is(err, want) || len(out) != 3 {
+			t.Fatalf("%s: %+v, %v; want %v", name, out, err, want)
 		}
-		if !errors.Is(out[0].Err, tc.want) || !errors.Is(out[1].Err, tc.want) || out[0].Result != nil {
-			t.Fatalf("%s: items %+v; want each to carry %v", name, out[:2], tc.want)
+		if !errors.Is(out[0].Err, want) || !errors.Is(out[1].Err, want) || out[0].Result != nil {
+			t.Fatalf("%s: items %+v; want each to carry %v", name, out[:2], want)
 		}
 		if !errors.Is(out[2].Err, domain.ErrTaskNotFound) {
 			t.Fatalf("%s: invalid item: %v, want its own error", name, out[2].Err)
@@ -228,20 +208,41 @@ func TestBatchSubmitReturnsTheErrorThatStoppedEveryItem(t *testing.T) {
 	}
 }
 
-// TestBatchSubmitRefusedAtTheGate: when this node leads the group of no item,
-// the batch has the error of the gate, which the transport forwards.
-func TestBatchSubmitRefusedAtTheGate(t *testing.T) {
-	stores, items := claimedBatch(t, 2)
-	repo := &failingResults{ResultRepository: stores.results, gate: map[string]error{
-		items[0].TaskID: domain.ErrLeaderUnavailable, items[1].TaskID: domain.ErrLeaderUnavailable,
-	}}
-	out, err := NewResultsService(repo, nil, nil, slog.Default(), time.Now, time.UTC).BatchSubmit(context.Background(), items)
-	if !errors.Is(err, domain.ErrLeaderUnavailable) || len(out) != 2 {
-		t.Fatalf("batch: %+v, %v; want the refusal of the gate", out, err)
+// TestBatchSubmitLooksAtTheTaskFirst: an item whose result is incomplete says
+// what is wrong with its task before it says what is wrong with the result, as
+// a single result does.
+func TestBatchSubmitLooksAtTheTaskFirst(t *testing.T) {
+	ctx := context.Background()
+	stores, items := claimedBatch(t, 4)
+	if _, err := stores.tasks.Defer(ctx, items[3].TaskID, scopeWorker, scopeTenantA, 0, coretask.Limits{}); err != nil {
+		t.Fatalf("defer: %v", err)
 	}
-	for i, answer := range out {
-		if answer.TaskID != items[i].TaskID || !errors.Is(answer.Err, domain.ErrLeaderUnavailable) || answer.Result != nil {
-			t.Errorf("item %d: %+v, want the refusal of the gate", i, answer)
+	for i := range items {
+		items[i].SubmitResultRequest.Result = nil
+	}
+	items[1].SubmitResultRequest.TenantID = scopeTenantB
+	items[2].SubmitResultRequest.WorkerID = "another-worker"
+	unknown := items[0]
+	unknown.TaskID = "no-such-task"
+	svc := NewResultsService(stores.results, nil, nil, slog.Default(), time.Now, time.UTC)
+
+	wants := []error{errResultRequired, domain.ErrTaskNotFound, domain.ErrNotLeaseOwner, domain.ErrTaskNotInProgress, domain.ErrTaskNotFound}
+	out, err := svc.BatchSubmit(ctx, append(items, unknown))
+	if err != nil || len(out) != len(wants) {
+		t.Fatalf("batch: %+v, %v", out, err)
+	}
+	for i, want := range wants {
+		if !errors.Is(out[i].Err, want) || out[i].Result != nil {
+			t.Errorf("batch item %d: %+v, want %v", i, out[i], want)
 		}
+	}
+	for i, item := range append(items, unknown) {
+		if _, err := svc.Submit(ctx, item.TaskID, item.SubmitResultRequest); !errors.Is(err, wants[i]) {
+			t.Errorf("single result %d: %v, want %v", i, err, wants[i])
+		}
+	}
+	failing := NewResultsService(&failingResults{get: domain.ErrTaskExpired}, nil, nil, slog.Default(), time.Now, time.UTC)
+	if out, err := failing.BatchSubmit(ctx, items[:1]); err != nil || !errors.Is(out[0].Err, domain.ErrTaskNotFound) {
+		t.Errorf("expired task: %+v, %v; want ErrTaskNotFound", out, err)
 	}
 }

@@ -412,7 +412,7 @@ func (s *schedulerService) ReleaseClaims(ctx context.Context, claimed []*domain.
 }
 
 // deliveryEnded reports an error of a lease-holder operation that says the
-// delivery is over: the task moved on, so there is nothing left to give back.
+// delivery is over: the task moved on, and trying again cannot help.
 func deliveryEnded(err error) bool {
 	return errors.Is(err, domain.ErrTaskNotFound) || errors.Is(err, domain.ErrTaskNotInProgress) || errors.Is(err, domain.ErrNotLeaseOwner)
 }

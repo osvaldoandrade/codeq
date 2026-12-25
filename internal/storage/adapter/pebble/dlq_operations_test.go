@@ -198,9 +198,7 @@ func TestRequeueDLQTaskRefusesTasksOutsideTheDLQ(t *testing.T) {
 	if _, ok, err := repo.Claim(ctx, dlqWorker, []domain.Command{dlqCmd}, 60, 50, 3, dlqOtherTenant); err != nil || !ok {
 		t.Fatalf("claim: %v %v", ok, err)
 	}
-	if err := results.UpdateTaskOnComplete(ctx, failedByResult.ID, dlqCmd, dlqOtherTenant, domain.StatusFailed, "worker said no"); err != nil {
-		t.Fatalf("complete: %v", err)
-	}
+	finishAs(t, results, dlqWorker, dlqOtherTenant, failedByResult.ID, domain.StatusFailed)
 	// Releases before v0.6.0 wrote no dead-letter entry for such a task, and
 	// it does not get one afterwards.
 	if err := db.Delete(KeyDLQ(dlqCmd, dlqOtherTenant, failedByResult.ID)); err != nil {
@@ -362,12 +360,7 @@ func TestDeleteTaskRemovesTheTaskAndItsIndexEntries(t *testing.T) {
 	if _, ok, err := repo.Claim(ctx, dlqWorker, []domain.Command{dlqCmd}, 60, 50, 3, dlqOtherTenant); err != nil || !ok {
 		t.Fatalf("claim: %v %v", ok, err)
 	}
-	if err := results.SaveResult(ctx, domain.ResultRecord{TaskID: done.ID, Status: domain.StatusCompleted}, dlqCmd, dlqOtherTenant); err != nil {
-		t.Fatalf("save result: %v", err)
-	}
-	if err := results.UpdateTaskOnComplete(ctx, done.ID, dlqCmd, dlqOtherTenant, domain.StatusCompleted, ""); err != nil {
-		t.Fatalf("complete: %v", err)
-	}
+	finishAs(t, results, dlqWorker, dlqOtherTenant, done.ID, domain.StatusCompleted)
 	if n := repo.delayedCounter(dlqCmd, dlqTenant).Load(); n != 1 {
 		t.Fatalf("setup: delayed counter %d", n)
 	}

@@ -99,7 +99,7 @@ func (r *TaskRepository) expireLease(ctx context.Context, taskID, tenantID strin
 	if err := r.ensureLeaderDispatch(ctx); err != nil {
 		return err
 	}
-	t, err := r.inProgressTask(taskID, tenantID)
+	t, err := r.db.inProgressTask(taskID, tenantID)
 	if err != nil {
 		return err
 	}

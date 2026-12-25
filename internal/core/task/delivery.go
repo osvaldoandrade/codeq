@@ -74,6 +74,36 @@ func (r Returned) Deferrals() int {
 	return r.Task.Deferrals
 }
 
+// Submission is the result a worker submits for a task it holds. Finishing the
+// task with it ends the delivery.
+type Submission struct {
+	WorkerID string
+	TenantID string
+	// Result names the task and is stored as it is.
+	Result domain.ResultRecord
+}
+
+// Finished is what became of a Submission: the task as it ended, or the reason
+// that nothing happened to it.
+type Finished struct {
+	Task *domain.Task
+	Err  error
+}
+
+// SubmitterMay reports why workerID may not finish t, a task of its tenant. The
+// lease itself does not matter: as long as nobody has taken the task back, the
+// work of its last holder is done and nobody else does it. An empty workerID
+// skips the comparison of the worker.
+func SubmitterMay(t *domain.Task, workerID string) error {
+	if t.Status != domain.StatusInProgress {
+		return domain.ErrTaskNotInProgress
+	}
+	if t.WorkerID != "" && workerID != "" && t.WorkerID != workerID {
+		return domain.ErrNotLeaseOwner
+	}
+	return nil
+}
+
 // AttemptsSpent reports whether t has had its last delivery: one that fails
 // now dead-letters it. A task is delivered at least once, whatever its limit
 // says.

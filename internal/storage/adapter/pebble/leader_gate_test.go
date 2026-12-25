@@ -441,17 +441,9 @@ func resultCases() []gateCase {
 			}
 			stillHeldByW2(r)
 		}},
-		{name: "stored result", first: heldTask, acked: progressed, act: func(r *gateRun) {
-			r.must(r.after.results.SaveResult(ctx, domain.ResultRecord{TaskID: "t1", Status: domain.StatusCompleted}, gateCommand, gateTenant))
-			r.must(r.after.results.UpdateTaskOnComplete(ctx, "t1", gateCommand, gateTenant, domain.StatusCompleted, ""))
-			keepsProgress(r)
-		}},
 		{name: "completion", first: heldTask, acked: progressed, act: func(r *gateRun) {
-			r.must(r.after.results.UpdateTaskOnComplete(ctx, "t1", gateCommand, gateTenant, domain.StatusCompleted, ""))
-			keepsProgress(r)
-		}},
-		{name: "batch completion", first: heldTask, acked: progressed, act: func(r *gateRun) {
-			r.must(r.after.results.BatchUpdateTasksOnComplete(ctx, []domain.TaskCompleteUpdate{{ID: "t1", Status: domain.StatusCompleted}}))
+			_, err := r.after.results.Finish(ctx, submissionBy(gateWorker, gateTenant, "t1", domain.StatusCompleted))
+			r.must(err)
 			keepsProgress(r)
 		}},
 	}

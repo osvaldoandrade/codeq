@@ -1,6 +1,7 @@
 package task
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -86,6 +87,29 @@ func TestSameDelivery(t *testing.T) {
 		tt.change(&stored)
 		if got := SameDelivery(&stored, &claimed); got != tt.want {
 			t.Errorf("%s: SameDelivery = %v, want %v", name, got, tt.want)
+		}
+	}
+}
+
+// TestSubmitterMay: the lease of the holder may have run out, as long as the
+// task was not taken back.
+func TestSubmitterMay(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		task   domain.Task
+		worker string
+		want   error
+	}{
+		"its holder":                      {domain.Task{Status: domain.StatusInProgress, WorkerID: "w"}, "w", nil},
+		"its holder, the lease ran out":   {domain.Task{Status: domain.StatusInProgress, WorkerID: "w", LeaseUntil: "2000-01-01T00:00:00Z"}, "w", nil},
+		"another worker":                  {domain.Task{Status: domain.StatusInProgress, WorkerID: "w"}, "v", domain.ErrNotLeaseOwner},
+		"a caller without a worker ID":    {domain.Task{Status: domain.StatusInProgress, WorkerID: "w"}, "", nil},
+		"taken back":                      {domain.Task{Status: domain.StatusPending}, "w", domain.ErrTaskNotInProgress},
+		"finished":                        {domain.Task{Status: domain.StatusCompleted}, "w", domain.ErrTaskNotInProgress},
+		"finished, by a different worker": {domain.Task{Status: domain.StatusFailed, WorkerID: "w"}, "v", domain.ErrTaskNotInProgress},
+	} {
+		if got := SubmitterMay(&tt.task, tt.worker); !errors.Is(got, tt.want) {
+			t.Errorf("%s: %v, want %v", name, got, tt.want)
 		}
 	}
 }

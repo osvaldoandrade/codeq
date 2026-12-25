@@ -169,13 +169,7 @@ func finishTask(t *testing.T, tasks *TaskRepository, results *ResultRepository, 
 	if got, ok, err := tasks.Claim(ctx, scopeWorker, []domain.Command{cmd}, 60, 50, 3, tenant); err != nil || !ok || got.ID != id {
 		t.Fatalf("claim %s: %+v ok=%v err=%v", id, got, ok, err)
 	}
-	rec := domain.ResultRecord{TaskID: id, Status: status, Result: map[string]any{"id": id}, CompletedAt: time.Now()}
-	if err := results.SaveResult(ctx, rec, cmd, tenant); err != nil {
-		t.Fatalf("save result %s: %v", id, err)
-	}
-	if err := results.UpdateTaskOnComplete(ctx, id, cmd, tenant, status, ""); err != nil {
-		t.Fatalf("complete %s: %v", id, err)
-	}
+	finishAs(t, results, scopeWorker, tenant, id, status)
 }
 
 // retentionEntries returns the retention index keys that point at id.

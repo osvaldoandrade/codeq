@@ -411,11 +411,10 @@ func (s *Server) handleReadyBatch(ctx, wait context.Context, sess *streamSession
 	}})
 }
 
-// handleResultBatch is the batched submit path. Eliminates the per-task
-// Send + Pebble commit overhead that handleResult pays for each result,
-// by funneling all N results through ResultsService.BatchSubmit (one
-// GetTasksBatch + one BatchUpdateTasksOnComplete on Pebble). Acks come
-// back as a single ResultAckBatch matching the input order so the
+// handleResultBatch is the batched submit path. All N results go through one
+// ResultsService.BatchSubmit, which finishes the tasks of a shard in one
+// commit, instead of paying a Send and a commit for each as handleResult does.
+// Acks come back as a single ResultAckBatch matching the input order so the
 // client can correlate without extra bookkeeping.
 func (s *Server) handleResultBatch(ctx context.Context, sess *streamSession, req *workerpb.ResultBatch) {
 	if req == nil || len(req.Results) == 0 {

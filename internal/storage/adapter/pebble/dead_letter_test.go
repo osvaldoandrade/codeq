@@ -40,9 +40,6 @@ func (f *countFixture) failures(t *testing.T) map[string]failureCase {
 			must(err)
 		}
 	}
-	failed := func(task *domain.Task) domain.ResultRecord {
-		return domain.ResultRecord{TaskID: task.ID, Status: domain.StatusFailed, Error: failureText}
-	}
 	return map[string]failureCase{
 		"last delivery nacked":               {false, nack(coretask.Nack{Reason: failureText}), failureText, "MAX_ATTEMPTS"},
 		"last delivery nacked, no reason":    {false, nack(coretask.Nack{}), "MAX_ATTEMPTS", "MAX_ATTEMPTS"},
@@ -63,12 +60,16 @@ func (f *countFixture) failures(t *testing.T) map[string]failureCase {
 			f.deferTask(t, f.claim(t, task.Command), 0, coretask.Limits{MaxDeferrals: 1})
 		}, "MAX_DEFERRALS", "MAX_DEFERRALS"},
 		"failed by its result": {true, func(task *domain.Task) {
-			must(results.SaveResult(ctx, failed(task), task.Command, countTenant))
-			must(results.UpdateTaskOnComplete(ctx, task.ID, task.Command, countTenant, domain.StatusFailed, failureText))
+			finishAs(t, results, countWorker, countTenant, task.ID, domain.StatusFailed)
 		}, failureText, ""},
 		"failed by its result in a batch": {true, func(task *domain.Task) {
-			must(results.SaveResult(ctx, failed(task), task.Command, countTenant))
-			must(results.BatchUpdateTasksOnComplete(ctx, []domain.TaskCompleteUpdate{{ID: task.ID, Status: domain.StatusFailed, ErrorMsg: failureText}}))
+			other := f.claimNew(t, task.Command+"-other")
+			for _, finished := range results.FinishMany(ctx, []coretask.Submission{
+				submissionBy(countWorker, countTenant, other.ID, domain.StatusCompleted),
+				submissionBy(countWorker, countTenant, task.ID, domain.StatusFailed),
+			}) {
+				must(finished.Err)
+			}
 		}, failureText, ""},
 	}
 }
@@ -149,22 +150,23 @@ func TestShardedBatchDeadLettersItsFailedResults(t *testing.T) {
 	}
 	tasks, results := mustShardedTasks(taskShards), mustShardedResults(resultShards)
 	const cmd, count = domain.Command("batch-results"), 12
-	updates := make([]domain.TaskCompleteUpdate, count)
-	for i := range updates {
-		task := leasedTask(t, tasks, cmd, countTenant)
-		updates[i] = domain.TaskCompleteUpdate{ID: task.ID, Status: domain.StatusCompleted}
+	submissions := make([]coretask.Submission, count)
+	for i := range submissions {
+		status := domain.StatusCompleted
 		if i%2 == 0 {
-			updates[i].Status, updates[i].ErrorMsg = domain.StatusFailed, failureText
+			status = domain.StatusFailed
 		}
+		submissions[i] = submissionBy(scopeWorker, countTenant, leasedTask(t, tasks, cmd, countTenant).ID, status)
 	}
-	if err := results.BatchUpdateTasksOnComplete(ctx, updates); err != nil {
-		t.Fatalf("batch: %v", err)
-	}
-	for i, u := range updates {
-		got := mustGet(t, tasks, u.ID)
-		entries := indexKeys(t, taskShards[tasks.shardOf(u.ID)].db, u.ID)
-		if got.Status != u.Status || got.Error != u.ErrorMsg || (len(entries) == 1) != (u.Status == domain.StatusFailed) {
-			t.Fatalf("item %d: %+v with entries %q; want %s", i, got, entries, u.Status)
+	for i, finished := range results.FinishMany(ctx, submissions) {
+		want := submissions[i].Result
+		if finished.Err != nil || finished.Task.ID != want.TaskID {
+			t.Fatalf("item %d: %+v; want task %s", i, finished, want.TaskID)
+		}
+		got := mustGet(t, tasks, want.TaskID)
+		entries := indexKeys(t, taskShards[tasks.shardOf(want.TaskID)].db, want.TaskID)
+		if got.Status != want.Status || got.Error != want.Error || (len(entries) == 1) != (want.Status == domain.StatusFailed) {
+			t.Fatalf("item %d: %+v with entries %q; want %s", i, got, entries, want.Status)
 		}
 	}
 	if st, err := tasks.QueueStats(ctx, cmd, countTenant); err != nil || st.DLQ != count/2 || st.InProgress != 0 {
@@ -191,9 +193,7 @@ func TestRetentionDropsTheDeadLetterEntry(t *testing.T) {
 			if _, err := f.repo.Nack(ctx, f.claim(t, cmd).ID, countWorker, countTenant, coretask.Nack{}, coretask.Limits{}); err != nil {
 				t.Fatal(err)
 			}
-			if err := NewResultRepository(f.db, time.UTC).UpdateTaskOnComplete(ctx, f.claim(t, cmd).ID, cmd, countTenant, domain.StatusFailed, failureText); err != nil {
-				t.Fatal(err)
-			}
+			finishAs(t, NewResultRepository(f.db, time.UTC), countWorker, countTenant, f.claim(t, cmd).ID, domain.StatusFailed)
 			for _, task := range []*domain.Task{nacked, failed} {
 				if !f.deadLettered(t, task) {
 					t.Fatalf("setup: %s has no dead-letter entry", task.ID)

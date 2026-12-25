@@ -82,7 +82,11 @@ func TestAbsoluteExpiryShardedCleanupPreservesIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = results.SaveResult(context.Background(), domain.ResultRecord{TaskID: id, Result: map[string]any{"count": 1}}, absoluteTestTopic, "tenant-a"); err != nil {
+		if claimed, ok, err := repo.Claim(context.Background(), absoluteTestWorker, []domain.Command{absoluteTestTopic}, 60, 50, 100, "tenant-a"); err != nil || !ok || claimed.ID != id {
+			t.Fatalf("claim=%+v,%v,%v", claimed, ok, err)
+		}
+		// A failed task keeps its body and its result until its deadline.
+		if _, err = results.Finish(context.Background(), submissionBy(absoluteTestWorker, "tenant-a", id, domain.StatusFailed)); err != nil {
 			t.Fatal(err)
 		}
 		clockA.Store(task.ExpiresAt.Add(time.Second).UnixNano())

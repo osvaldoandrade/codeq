@@ -58,7 +58,7 @@ func (r *TaskRepository) heldTask(ctx context.Context, taskID, workerID, tenantI
 	if err := r.ensureLeaderDispatch(ctx); err != nil {
 		return nil, err
 	}
-	t, err := r.inProgressTask(taskID, tenantID)
+	t, err := r.db.inProgressTask(taskID, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -78,8 +78,8 @@ func (r *TaskRepository) heldTask(ctx context.Context, taskID, workerID, tenantI
 //  3. The status. The caller compares the worker only after it: a task that
 //     nobody holds is domain.ErrTaskNotInProgress for every worker, which
 //     tells a worker whose lease was lost that the task moved on.
-func (r *TaskRepository) inProgressTask(taskID, tenantID string) (*domain.Task, error) {
-	taskJSON, err := r.db.Get(KeyTask(taskID))
+func (d *DB) inProgressTask(taskID, tenantID string) (*domain.Task, error) {
+	taskJSON, err := d.Get(KeyTask(taskID))
 	if errors.Is(err, ErrNotFound) {
 		return nil, domain.ErrTaskNotFound
 	}
@@ -93,7 +93,7 @@ func (r *TaskRepository) inProgressTask(taskID, tenantID string) (*domain.Task, 
 	if t.TenantID != tenantID {
 		return nil, domain.ErrTaskNotFound
 	}
-	if err := r.db.checkTaskExpiry(&t); err != nil {
+	if err := d.checkTaskExpiry(&t); err != nil {
 		return nil, err
 	}
 	if t.Status != domain.StatusInProgress {

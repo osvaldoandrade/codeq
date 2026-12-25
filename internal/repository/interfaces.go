@@ -96,14 +96,18 @@ type ResultRepository interface {
 	LeaderGate
 	GetTask(ctx context.Context, id string) (*domain.Task, error)
 	GetTaskAndResult(ctx context.Context, id string) (*domain.Task, *domain.ResultRecord, error)
-	SaveResult(ctx context.Context, rec domain.ResultRecord, cmd domain.Command, tenantID string) error
 	GetResult(ctx context.Context, id string) (*domain.ResultRecord, error)
-	UpdateTaskOnComplete(ctx context.Context, id string, cmd domain.Command, tenantID string, status domain.TaskStatus, errorMsg string) error
-	RemoveFromInprogAndClearLease(ctx context.Context, id string, cmd domain.Command, tenantID string) error
+	// Finish ends a task with the result of the worker that holds it. The
+	// result, the task and its queue entries change in one commit, so a result
+	// is stored exactly when its task is finished. It fails like the
+	// lease-holder operations of TaskRepository, and accepts the holder of a
+	// lease that has run out until the task is taken back.
+	Finish(ctx context.Context, submission coretask.Submission) (*domain.Task, error)
+	// FinishMany is Finish for several tasks. It answers every submission, in
+	// order: one that fails changes nothing and does not keep the others. Of
+	// two submissions for one task the first counts.
+	FinishMany(ctx context.Context, submissions []coretask.Submission) []coretask.Finished
 	DecodeBase64(s string) ([]byte, error)
-	GetTasksBatch(ctx context.Context, ids []string) (map[string]*domain.Task, error)
-	BatchUpdateTasksOnComplete(ctx context.Context, updates []domain.TaskCompleteUpdate) error
-	BatchRemoveFromInprogAndClearLease(ctx context.Context, deletes []domain.TaskDeleteInfo) error
 }
 
 // SubscriptionRepository stores worker subscriptions for queue-ready

@@ -62,7 +62,6 @@ func deferredTotal(t *testing.T, cmd domain.Command) float64 {
 // and every deferral is counted in the metric.
 func TestDeferredTaskCompletesOnItsFirstAttempt(t *testing.T) {
 	f := newCountFixture(t)
-	ctx := context.Background()
 	const cmd, deferrals = domain.Command("defer-complete"), 7
 	before := deferredTotal(t, cmd)
 	created := f.enqueue(t, cmd, 1) // one delivery: a deferral that counted would end the task
@@ -96,10 +95,7 @@ func TestDeferredTaskCompletesOnItsFirstAttempt(t *testing.T) {
 	if last == nil || last.ID != created.ID {
 		t.Fatalf("last claim: %+v", last)
 	}
-	results := NewResultRepository(f.db, time.UTC)
-	if err := results.UpdateTaskOnComplete(ctx, last.ID, cmd, countTenant, domain.StatusCompleted, ""); err != nil {
-		t.Fatalf("complete: %v", err)
-	}
+	finishAs(t, NewResultRepository(f.db, time.UTC), countWorker, countTenant, last.ID, domain.StatusCompleted)
 	if done := f.stored(t, created.ID); done.Status != domain.StatusCompleted || done.Attempts != 1 || done.Deferrals != deferrals {
 		t.Fatalf("completed task %+v; want attempts 1 and %d deferrals", done, deferrals)
 	}

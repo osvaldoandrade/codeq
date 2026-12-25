@@ -20,13 +20,7 @@ func completeNamed(t *testing.T, tasks *TaskRepository, results *ResultRepositor
 	if err != nil || !ok || claimed.ID != id {
 		t.Fatalf("claim = %+v, %v, %v", claimed, ok, err)
 	}
-	rec := domain.ResultRecord{TaskID: id, Status: domain.StatusCompleted, Result: map[string]any{"from": payload}, CompletedAt: time.Now()}
-	if err = results.SaveResult(ctx, rec, domain.CmdGenerateMaster, namedTenant); err != nil {
-		t.Fatal(err)
-	}
-	if err = results.UpdateTaskOnComplete(ctx, id, domain.CmdGenerateMaster, namedTenant, domain.StatusCompleted, ""); err != nil {
-		t.Fatal(err)
-	}
+	finishAs(t, results, "w", namedTenant, id, domain.StatusCompleted)
 }
 
 func TestRetentionReapsLegacyResultWithTerminalBody(t *testing.T) {
