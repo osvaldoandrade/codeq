@@ -74,10 +74,10 @@ task passes (ADR 0013).
   takes about 30 µs.
 - The full cycle gets faster, because a result is one commit instead of two. In
   `TestProfile_FullCycle` (one node, 128 workers, create, claim and complete),
-  run side by side with the build before, it handled 6 to 15% more tasks per
-  second with 8 to 10% less CPU per task, and in batches of 32 it handled 11 to
-  16% more with 12 to 15% less. One stripe in a thousand was held by somebody
-  else.
+  run six times side by side with the build before, it handled 6 to 23% more
+  tasks per second with 5 to 10% less CPU per task, and in batches of 32 it
+  handled 11 to 25% more with 9 to 15% less. One stripe in a thousand was held
+  by somebody else.
 - The in-flight mark of ADR 0009 stays, and keeps claims away from a task that
   an administrator requeues or deletes. A claim hint that is published or met
   while its task is in flight is kept with the mark. When the mark ends the hint
