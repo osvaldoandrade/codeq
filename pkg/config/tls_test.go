@@ -2,6 +2,9 @@ package config
 
 import (
 	"crypto/tls"
+	"fmt"
+	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -16,11 +19,21 @@ var tlsBlocks = []struct{ key, prefix string }{
 	{"tls.raft", "TLS_RAFT"},
 }
 
+// tlsSettings are the settings of a block, what their variables end with and
+// the default that docs/security/transport.md gives.
+var tlsSettings = []struct{ key, suffix, standard string }{
+	{"certFile", "CERT_FILE", "none"},
+	{"keyFile", "KEY_FILE", "none"},
+	{"clientCAFile", "CLIENT_CA_FILE", "none"},
+	{"clientAuth", "CLIENT_AUTH", "`none`"},
+	{"minVersion", "MIN_VERSION", "`1.2`"},
+}
+
 func tlsTextVariables() []string {
 	names := []string{"TLS_RAFT_MODE"}
 	for _, block := range tlsBlocks {
-		for _, setting := range []string{"CERT_FILE", "KEY_FILE", "CLIENT_CA_FILE", "CLIENT_AUTH", "MIN_VERSION"} {
-			names = append(names, block.prefix+"_"+setting)
+		for _, setting := range tlsSettings {
+			names = append(names, block.prefix+"_"+setting.suffix)
 		}
 	}
 	return names
@@ -113,6 +126,62 @@ raft:
 	if err := cfg.Validate(); err != nil {
 		t.Errorf("Validate: %v", err)
 	}
+}
+
+// TestTheTLSSettingsAreDocumented holds the tables of
+// docs/security/transport.md to the settings: every block and every key, with
+// its variable and its default.
+func TestTheTLSSettingsAreDocumented(t *testing.T) {
+	doc, err := os.ReadFile("../../docs/security/transport.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What the rows start and end with. The text between is free.
+	rows := map[string]string{
+		"| `tls.raft.mode` | `TLS_RAFT_MODE` | `off` |":                                "|",
+		"| `tls.raft.dialTLS` | `TLS_RAFT_DIAL_TLS` | `false` |":                       "|",
+		"| `raft.peerHTTPCAFile` | `RAFT_PEER_HTTP_CA_FILE` | the CAs of the system |": "|",
+		"| `raft.allowInsecure` | `RAFT_ALLOW_INSECURE` | `false` |":                   "|",
+	}
+	var blocks, keys []string
+	for _, block := range tlsBlocks {
+		blocks = append(blocks, strings.TrimPrefix(block.key, "tls."))
+		rows[fmt.Sprintf("| `%s` |", block.key)] = fmt.Sprintf("| `%s_` |", block.prefix)
+	}
+	for _, setting := range tlsSettings {
+		keys = append(keys, setting.key)
+		rows[fmt.Sprintf("| `%s` | `%s` | %s |", setting.key, setting.suffix, setting.standard)] = "|"
+	}
+	lines := strings.Split(string(doc), "\n")
+	for start, end := range rows {
+		if !slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, start) && strings.HasSuffix(line, end) }) {
+			t.Errorf("docs/security/transport.md has no row %s ... %s", start, end)
+		}
+	}
+	// A setting that is added has to be added to the lists above, and so to the
+	// document.
+	for group, documented := range map[any][]string{
+		TLSConfig{}:         blocks,
+		TLSListenerConfig{}: keys,
+		TLSRaftConfig{}:     {"", "mode", "dialTLS"},
+	} {
+		slices.Sort(documented)
+		if got := yamlKeys(group); !slices.Equal(got, documented) {
+			t.Errorf("the keys of %T are %v, documented are %v", group, got, documented)
+		}
+	}
+}
+
+// yamlKeys returns the keys of a group of settings, sorted. An embedded one
+// has none of its own.
+func yamlKeys(group any) []string {
+	var keys []string
+	for i := range reflect.TypeOf(group).NumField() {
+		key, _, _ := strings.Cut(reflect.TypeOf(group).Field(i).Tag.Get("yaml"), ",")
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	return keys
 }
 
 // Without the group every listener speaks plaintext, as before it existed.

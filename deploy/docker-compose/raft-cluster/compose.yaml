@@ -67,6 +67,11 @@ services:
       # RAFT_PEERS is "id=host:port,..." resolved via docker DNS.
       # All three peers run raft on container-local port 7000.
       RAFT_PEERS: "node-a=node-a:7000,node-b=node-b:7000,node-c=node-c:7000"
+      # The nodes talk in plaintext. Port 7000 is not published, so only the
+      # containers in the network of this stack reach it, and this says that it
+      # is meant. Nodes on more than one machine need certificates
+      # (docs/security/transport.md).
+      RAFT_ALLOW_INSECURE: "true"
       # RAFT_PEER_HTTP_ADDRS surfaces leader HTTP URLs in
       # /v1/codeq/raft/status, and a follower forwards the writes it
       # receives to the leader's address in it. The leader also asks

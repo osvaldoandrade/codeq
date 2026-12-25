@@ -47,6 +47,17 @@ workerAuthConfig:
 # long-lived bidirectional stream instead of the HTTP claim/result hot path.
 # workerStreamAddr: ":9091"
 
+# === Certificates ===
+# With a certificate a listener speaks TLS, without one plaintext. The block
+# default is for every listener that has no block of its own: http,
+# workerStream, producerStream and raft, which also needs tls.raft.mode. New
+# files are used without a restart. docs/security/transport.md has the settings
+# and their variables.
+# tls:
+#   default:
+#     certFile: /etc/codeq/tls/tls.crt
+#     keyFile: /etc/codeq/tls/tls.key
+
 # === Task Scheduling ===
 defaultLeaseSeconds: 300
 requeueInspectLimit: 200
