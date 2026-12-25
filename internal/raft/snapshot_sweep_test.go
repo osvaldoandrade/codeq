@@ -18,11 +18,7 @@ func newTestSweepingStore(t *testing.T) (*sweepingSnapshotStore, string) {
 	if err != nil {
 		t.Fatalf("newSnapshotStore: %v", err)
 	}
-	sweeping, ok := store.(*sweepingSnapshotStore)
-	if !ok {
-		t.Fatalf("newSnapshotStore returned %T, want *sweepingSnapshotStore", store)
-	}
-	return sweeping, filepath.Join(base, "snapshots")
+	return store, filepath.Join(base, "snapshots")
 }
 
 func mustDir(t *testing.T, path string) {

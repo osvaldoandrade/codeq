@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/prometheus/client_golang/prometheus"
 
 	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
 	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
@@ -833,6 +834,7 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 		Logger:     rt.logger,
 		TZ:         rt.loc,
 		RateLimits: ratelimit.NewAPI(rt.limiter, ratelimit.Bucket(rates.Producer), ratelimit.Bucket(rates.Worker), ratelimit.Bucket(rates.Admin)),
+		Metrics:    prometheus.NewRegistry(),
 		HTTPTLS:    rt.tls.http,
 
 		ClusterReport: rt.member.report,
@@ -853,6 +855,7 @@ func (rt *pebbleRuntime) attachRaft(app *Application) {
 			app.RaftGroups = append(app.RaftGroups, node)
 		}
 	}
+	app.Metrics.MustRegister(metrics.NewRaftCollector(rt.raftGroups))
 	groups := make([]leaderforward.Leadership, len(rt.dbs))
 	for i, db := range rt.dbs {
 		groups[i] = db
@@ -864,6 +867,15 @@ func (rt *pebbleRuntime) attachRaft(app *Application) {
 		Logger:        rt.logger,
 		DialTLS:       rt.tls.dialPeers(leaderforward.DialTimeout),
 	})
+}
+
+// raftGroups is what this node knows of its Raft groups now, by shard.
+func (rt *pebbleRuntime) raftGroups() []metrics.RaftGroup {
+	groups := make([]metrics.RaftGroup, len(rt.raftNodes))
+	for shard, node := range rt.raftNodes {
+		groups[shard] = node.GroupState()
+	}
+	return groups
 }
 
 func (rt *pebbleRuntime) applyOptions(app *Application) error {

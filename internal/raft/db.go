@@ -195,9 +195,11 @@ type DB struct {
 	store  *storeopen.Store // set when Open() opened pebble; nil when the caller did
 	raft   *hraft.Raft
 	fsm    *fsm
+	snaps  *sweepingSnapshotStore
 	trans  hraft.Transport
 	cfg    Config
 	start  StartPoint
+	opened time.Time
 
 	seq atomic.Uint64
 
@@ -301,6 +303,7 @@ func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, erro
 	d := &DB{
 		pebble:       w.DB(),
 		cfg:          cfg,
+		opened:       time.Now(),
 		leaderCh:     make(chan bool, 8),
 		stopCh:       make(chan struct{}),
 		applyCh:      make(chan *applyReq, raftApplyChanBuf),
@@ -311,6 +314,7 @@ func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, erro
 	if err != nil {
 		return nil, fmt.Errorf("snapshot store: %w", err)
 	}
+	d.snaps = snaps
 	files := raftFiles{logs: newLogStore(w), stable: newStableStore(w), snaps: snaps}
 	d.fsm = newFSM(w)
 	d.fsm.beforeApply, d.fsm.applied = cfg.BeforeApply, cfg.Applied

@@ -24,7 +24,7 @@ import (
 // DefaultSnapshotRetain (hashicorp/raft rejects retain < 1). Snapshots
 // abandoned mid-write are swept while the voter runs (see
 // sweepingSnapshotStore).
-func newSnapshotStore(dir string, retain int) (hraft.SnapshotStore, error) {
+func newSnapshotStore(dir string, retain int) (*sweepingSnapshotStore, error) {
 	if retain < 1 {
 		retain = DefaultSnapshotRetain
 	}
@@ -35,7 +35,13 @@ func newSnapshotStore(dir string, retain int) (hraft.SnapshotStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newSweepingSnapshotStore(files, filepath.Join(dir, "snapshots"), os.Stderr), nil
+	store := newSweepingSnapshotStore(files, filepath.Join(dir, "snapshots"), os.Stderr)
+	found, err := MeasureSnapshotDir(store.dir)
+	if err != nil {
+		return nil, err
+	}
+	store.latest.Store(&found.latest)
+	return store, nil
 }
 
 // Snapshot format (streamed into the raft SnapshotSink):

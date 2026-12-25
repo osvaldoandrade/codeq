@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	hraft "github.com/hashicorp/raft"
 )
@@ -30,13 +31,18 @@ type sweepingSnapshotStore struct {
 
 	mu   sync.Mutex
 	open map[string]struct{}
+	// latest names the newest complete snapshot. Whoever asks how old it is
+	// must not wait for a disk that has stopped answering.
+	latest atomic.Pointer[snapshotID]
 }
 
 func newSweepingSnapshotStore(inner hraft.SnapshotStore, dir string, logOut io.Writer) *sweepingSnapshotStore {
 	if logOut == nil {
 		logOut = io.Discard
 	}
-	return &sweepingSnapshotStore{SnapshotStore: inner, dir: dir, log: logOut, open: make(map[string]struct{})}
+	s := &sweepingSnapshotStore{SnapshotStore: inner, dir: dir, log: logOut, open: make(map[string]struct{})}
+	s.latest.Store(&snapshotID{})
+	return s
 }
 
 // Create opens a snapshot sink through the wrapped store and tracks it until
@@ -55,10 +61,16 @@ func (s *sweepingSnapshotStore) Create(version hraft.SnapshotVersion, index, ter
 	return &sweepingSnapshotSink{SnapshotSink: sink, store: s}, nil
 }
 
-func (s *sweepingSnapshotStore) release(id string) {
+// release ends the tracking of a sink. complete says that its snapshot is in
+// place. Two sinks can be open at once, one for a snapshot of this node and
+// one for a snapshot from the leader, and the older one may finish last.
+func (s *sweepingSnapshotStore) release(id string, complete bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.open, id)
+	if name, ok := parseSnapshotID(id); ok && complete && s.latest.Load().less(name) {
+		s.latest.Store(&name)
+	}
 	s.sweepLocked()
 }
 
@@ -99,7 +111,7 @@ type sweepingSnapshotSink struct {
 // Close finishes the snapshot, then releases it and sweeps abandoned ones.
 func (k *sweepingSnapshotSink) Close() error {
 	err := k.SnapshotSink.Close()
-	k.once.Do(func() { k.store.release(k.ID()) })
+	k.once.Do(func() { k.store.release(k.ID(), err == nil) })
 	return err
 }
 
@@ -107,6 +119,6 @@ func (k *sweepingSnapshotSink) Close() error {
 // including this one when the wrapped Cancel could not remove it.
 func (k *sweepingSnapshotSink) Cancel() error {
 	err := k.SnapshotSink.Cancel()
-	k.once.Do(func() { k.store.release(k.ID()) })
+	k.once.Do(func() { k.store.release(k.ID(), false) })
 	return err
 }
