@@ -7,4 +7,5 @@
   `redisPassword`. It still starts with them.
 - The GitHub release of a version shows its section of `CHANGELOG.md`. A
   release candidate (`vX.Y.Z-rc.N`) is published as a prerelease and does
-  not move the `latest` tag of the server image.
+  not become `latest`, neither as the tag of the server image nor as the
+  version `npm install` resolves.

@@ -356,8 +356,12 @@ the GitHub release, whose body is the changelog section of the version. For a
 version without a section, the job fails before the GitHub release is created.
 
 A release candidate is a version such as `x.y.z-rc.1`. It is published as a
-prerelease and does not move the `latest` tag of the server image. Like any
-version, it needs its own section in `CHANGELOG.md` before it is cut.
+prerelease and does not become `latest`: the server image keeps that tag on
+the last final release, and the npm package is published under the dist-tag
+`next`. Like any version, it needs its own section in `CHANGELOG.md` before it
+is cut. `make changelog-release` moves the fragments into that section, so the
+section of the final release lists only what came after the candidate; #803
+decides how the two should share them.
 
 The npm package is published by a separate job, `publish-npm`, that runs only
 when the repository variable `PUBLISH_NPM` is `true`. A release is complete,
