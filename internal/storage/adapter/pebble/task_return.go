@@ -35,15 +35,24 @@ func (r *TaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID st
 	return r.requeue(t, nack.DelaySeconds)
 }
 
-// Abandon gives back a task that workerID of tenantID holds. The task can be
-// claimed at once.
-func (r *TaskRepository) Abandon(ctx context.Context, taskID, workerID, tenantID string) error {
+// Defer gives back a task that workerID of tenantID holds and did not run. The
+// delivery is undone. A task without deferrals left is nacked instead: the
+// delivery counts, and the last one dead-letters the task.
+func (r *TaskRepository) Defer(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, limits coretask.Limits) (coretask.Returned, error) {
 	t, err := r.heldTask(ctx, taskID, workerID, tenantID)
 	if err != nil {
-		return err
+		return coretask.Returned{}, err
 	}
-	_, err = r.requeue(t, 0)
-	return err
+	deferred := coretask.UndoDelivery(t, limits)
+	if !deferred && coretask.AttemptsSpent(t, limits) {
+		return r.deadLetter(t, coretask.ReasonMaxDeferrals)
+	}
+	returned, err := r.requeue(t, delaySeconds)
+	if err == nil && deferred {
+		returned.Deferred = true
+		metrics.TaskDeferredTotal.WithLabelValues(string(t.Command)).Inc()
+	}
+	return returned, err
 }
 
 // expireLease ends the delivery of a task of tenantID whose lease ran out. It

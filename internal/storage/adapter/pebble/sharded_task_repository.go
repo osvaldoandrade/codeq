@@ -256,9 +256,9 @@ func (s *ShardedTaskRepository) Progress(ctx context.Context, taskID, workerID, 
 	return s.shards[s.shardOf(taskID)].Progress(ctx, taskID, workerID, tenantID, progress)
 }
 
-// Abandon routes to the shard that owns taskID.
-func (s *ShardedTaskRepository) Abandon(ctx context.Context, taskID, workerID, tenantID string) error {
-	return s.shards[s.shardOf(taskID)].Abandon(ctx, taskID, workerID, tenantID)
+// Defer routes to the shard that owns taskID.
+func (s *ShardedTaskRepository) Defer(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, limits coretask.Limits) (coretask.Returned, error) {
+	return s.shards[s.shardOf(taskID)].Defer(ctx, taskID, workerID, tenantID, delaySeconds, limits)
 }
 
 // Nack routes to the shard that owns taskID.

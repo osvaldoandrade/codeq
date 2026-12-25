@@ -229,3 +229,32 @@ func TestLoadConfig(t *testing.T) {
 		t.Fatal("expected yaml error")
 	}
 }
+
+// TestMaxDeferralsDefault: 1000 unless the file or the environment says
+// otherwise. There is no unbounded setting, so a value that is not positive
+// means the default as well.
+func TestMaxDeferralsDefault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	for _, tc := range []struct {
+		name, file, env string
+		want            int
+	}{
+		{"nothing set", "port: 8080", "", 1000},
+		{"the file", "maxDeferralsDefault: 25", "", 25},
+		{"the environment wins", "maxDeferralsDefault: 25", "40", 40},
+		{"zero", "maxDeferralsDefault: 0", "", 1000},
+		{"negative", "", "-1", 1000},
+	} {
+		if err := os.WriteFile(path, []byte(tc.file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("MAX_DEFERRALS_DEFAULT", tc.env)
+		cfg, err := LoadConfig(path)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if cfg.MaxDeferralsDefault != tc.want {
+			t.Errorf("%s: maxDeferralsDefault = %d, want %d", tc.name, cfg.MaxDeferralsDefault, tc.want)
+		}
+	}
+}

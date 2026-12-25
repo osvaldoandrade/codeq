@@ -72,6 +72,17 @@ var (
 		[]string{"command", "status"},
 	)
 
+	// TaskDeferredTotal counts deliveries that were given back unused and
+	// undone: a defer, an abandon, or a claim the server could not deliver.
+	TaskDeferredTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "task_deferred_total",
+			Help:      "Total number of deliveries given back unused, which count as a deferral of the task and not as an attempt.",
+		},
+		[]string{"command"},
+	)
+
 	TaskProcessingLatencySeconds = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Namespace: namespace,
@@ -190,6 +201,7 @@ func init() {
 		TaskClaimedTotal,
 		ClaimAttemptsTotal,
 		TaskCompletedTotal,
+		TaskDeferredTotal,
 		TaskProcessingLatencySeconds,
 		LeaseExpiredTotal,
 		WebhookDeliveriesTotal,

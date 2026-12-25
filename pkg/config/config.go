@@ -53,6 +53,7 @@ type Config struct {
 	RequeueInspectLimit                int             `yaml:"requeueInspectLimit"`
 	LocalArtifactsDir                  string          `yaml:"localArtifactsDir"`
 	MaxAttemptsDefault                 int             `yaml:"maxAttemptsDefault"`
+	MaxDeferralsDefault                int             `yaml:"maxDeferralsDefault"`
 	AbsoluteIdentityBudget             int             `yaml:"absoluteExpiryMaxIdentitiesPerShard"`
 	BackoffPolicy                      string          `yaml:"backoffPolicy"`
 	BackoffBaseSeconds                 int             `yaml:"backoffBaseSeconds"`
@@ -467,6 +468,11 @@ func applyTaskPolicyEnv(c *Config) {
 			c.MaxAttemptsDefault = n
 		}
 	}
+	if v := os.Getenv("MAX_DEFERRALS_DEFAULT"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.MaxDeferralsDefault = n
+		}
+	}
 	if v := os.Getenv("ABSOLUTE_EXPIRY_MAX_IDENTITIES_PER_SHARD"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			c.AbsoluteIdentityBudget = n
@@ -584,6 +590,9 @@ func applyDefaults(c *Config) {
 	}
 	if c.MaxAttemptsDefault <= 0 {
 		c.MaxAttemptsDefault = 5
+	}
+	if c.MaxDeferralsDefault <= 0 {
+		c.MaxDeferralsDefault = 1000
 	}
 	if c.BackoffBaseSeconds <= 0 {
 		c.BackoffBaseSeconds = 5

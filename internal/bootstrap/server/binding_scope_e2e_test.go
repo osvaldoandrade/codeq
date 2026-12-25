@@ -484,7 +484,7 @@ func (s *bindingSuite) workerOwnership(publish, subscribe string) {
 	otherPod := s.bindingToken(policySubscribe, tenantConveste, bindingTopic, "pod-2", nil)
 	otherTenant := s.bindingToken(policySubscribe, "other", bindingTopic, "pod-1", nil)
 	for name, token := range map[string]string{"other pod": otherPod, "other tenant": otherTenant} {
-		for _, action := range []string{"heartbeat", "abandon", "nack", keyResult} {
+		for _, action := range []string{"heartbeat", "abandon", "nack", "defer", keyResult} {
 			r = s.call(http.MethodPost, "/v1/codeq/tasks/"+id+"/"+action, token, map[string]any{keyStatus: statusCompleted, keyResult: okResult})
 			s.expect(r, http.StatusForbidden, "not_lease_owner", name+" "+action)
 		}
@@ -514,6 +514,8 @@ func (s *bindingSuite) workerOwnership(publish, subscribe string) {
 	s.expect(r, http.StatusForbidden, "not_lease_owner", "unclaimed result")
 	r = s.claim(subscribe)
 	s.expect(r, http.StatusOK, "", "claim second")
+	s.expect(s.call(http.MethodPost, "/v1/codeq/tasks/"+second+"/defer", subscribe, map[string]any{"delaySeconds": 0}), http.StatusOK, "", "owner defer")
+	s.expect(s.claim(subscribe), http.StatusOK, "", "claim the deferred task")
 	s.expect(s.call(http.MethodPost, "/v1/codeq/tasks/"+second+"/nack", subscribe, map[string]any{"delaySeconds": 5}), http.StatusOK, "", "owner nack")
 }
 

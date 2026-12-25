@@ -103,7 +103,8 @@ func (r *TaskRepository) lockDelayed(ctx context.Context, cmd domain.Command, te
 
 // RequeueDLQTask moves a dead-lettered task back to the tail of the ready
 // bucket of its priority. The task restarts as a new run: PENDING, no
-// attempts, no error, no worker and no stored result. Its dead-letter entry
+// attempts, no deferrals, no error, no worker and no stored result, so it has
+// all its deliveries and all its deferrals again. Its dead-letter entry
 // is removed in the same replicated batch. The task is reserved like a claim
 // for the whole read-check-write.
 func (r *TaskRepository) RequeueDLQTask(ctx context.Context, taskID string) (*domain.Task, error) {
@@ -160,6 +161,7 @@ func (r *TaskRepository) stageRequeue(b *pebbledb.Batch, task *domain.Task, dlqK
 	task.Status = domain.StatusPending
 	task.LastKnownLocation = domain.LocationPending
 	task.Attempts = 0
+	task.Deferrals = 0
 	task.Error = ""
 	task.WorkerID = ""
 	task.LeaseUntil = ""

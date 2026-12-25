@@ -402,6 +402,7 @@ func isolationCases() map[string]isolationCase {
 		"POST /v1/codeq/tasks/:id/progress":  lease("progress", map[string]any{"progress": map[string]any{"by": isoTenantB}}),
 		"POST /v1/codeq/tasks/:id/abandon":   lease("abandon", map[string]any{}),
 		"POST /v1/codeq/tasks/:id/nack":      lease("nack", map[string]any{keyDelay: 0, "reason": "by tenant B"}),
+		"POST /v1/codeq/tasks/:id/defer":     lease("defer", map[string]any{keyDelay: 0, "reason": "by tenant B"}),
 		"POST /v1/codeq/tasks/:id/result":    lease("result", map[string]any{keyStatus: statusCompleted, keyResult: map[string]any{"by": isoTenantB}}),
 		"POST /v1/codeq/tasks/batch/results": {run: (*isolationWorld).batchResultsCase},
 

@@ -23,6 +23,8 @@ const (
 	absoluteTestWorker       = "worker"
 
 	absoluteDelayedScenario   = "delayed"
+	absoluteAbandonedScenario = "abandoned"
+	absoluteDeferredScenario  = "deferred"
 	absoluteFailedScenario    = "failed"
 	absoluteTestTopic         = "cf-logs"
 	absoluteCompletedScenario = "completed"
@@ -161,8 +163,12 @@ func exerciseAbsoluteState(t *testing.T, repo *TaskRepository, results *ResultRe
 				t.Fatal(e)
 			}
 		}
-	case "abandoned":
-		if e := repo.Abandon(ctx, task.ID, absoluteTestWorker, "tenant-a"); e != nil {
+	case absoluteAbandonedScenario, absoluteDeferredScenario:
+		delay := 0
+		if scenario == absoluteDeferredScenario {
+			delay = 60
+		}
+		if _, e := repo.Defer(ctx, task.ID, absoluteTestWorker, "tenant-a", delay, coretask.Limits{MaxAttempts: 100}); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -171,7 +177,7 @@ func exerciseAbsoluteState(t *testing.T, repo *TaskRepository, results *ResultRe
 func TestAbsoluteExpiryPurgesEveryQueueStateAndResult(t *testing.T) {
 	// Acknowledged completion leaves nothing to expire: see
 	// TestAbsoluteCompletionLeavesNothing (ADR 0012).
-	for _, scenario := range []string{absolutePendingScenario, absoluteDelayedScenario, "in-progress", absoluteFailedScenario, absoluteNackedScenario, "abandoned", absoluteRequeuedScenario} {
+	for _, scenario := range []string{absolutePendingScenario, absoluteDelayedScenario, "in-progress", absoluteFailedScenario, absoluteNackedScenario, absoluteAbandonedScenario, absoluteDeferredScenario, absoluteRequeuedScenario} {
 		t.Run(scenario, func(t *testing.T) {
 			db, repo, results, clock := absoluteFixture(t)
 			ctx := context.Background()
@@ -246,8 +252,11 @@ func TestAbsoluteExpiryNeverRenewsAndRejectsLateMutations(t *testing.T) {
 	clock.Store(task.ExpiresAt.Add(time.Second).UnixNano())
 	for name, run := range map[string]func() error{"heartbeat": func() error { return repo.Heartbeat(ctx, task.ID, absoluteTestWorker, "tenant-a", 60) }, "progress": func() error {
 		return repo.Progress(ctx, task.ID, absoluteTestWorker, "tenant-a", json.RawMessage(`{"step":1}`))
-	}, "abandon": func() error { return repo.Abandon(ctx, task.ID, absoluteTestWorker, "tenant-a") }, "nack": func() error {
+	}, "nack": func() error {
 		_, e := repo.Nack(ctx, task.ID, absoluteTestWorker, "tenant-a", coretask.Nack{}, coretask.Limits{MaxAttempts: 100})
+		return e
+	}, "defer": func() error {
+		_, e := repo.Defer(ctx, task.ID, absoluteTestWorker, "tenant-a", 0, coretask.Limits{MaxAttempts: 100})
 		return e
 	}, "result": func() error {
 		return results.SaveResult(ctx, domain.ResultRecord{TaskID: task.ID}, absoluteTestTopic, "tenant-a")

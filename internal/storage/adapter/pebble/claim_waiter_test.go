@@ -115,9 +115,12 @@ func tryNack(repo repository.TaskRepository, id string, delaySeconds int) error 
 	return err
 }
 
-func tryAbandon(repo repository.TaskRepository, id string) error {
-	return repo.Abandon(context.Background(), id, waitWorker, waitTenant)
+func tryDefer(repo repository.TaskRepository, id string, delaySeconds int) error {
+	_, err := repo.Defer(context.Background(), id, waitWorker, waitTenant, delaySeconds, coretask.Limits{MaxAttempts: 5})
+	return err
 }
+
+func tryAbandon(repo repository.TaskRepository, id string) error { return tryDefer(repo, id, 0) }
 
 // requireNobodyWaits fails if a closed claim left anything behind.
 func requireNobodyWaits(t *testing.T, repos ...*TaskRepository) {

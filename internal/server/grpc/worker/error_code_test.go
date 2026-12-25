@@ -34,7 +34,10 @@ func (b failingBackend) AwaitManyTasks(_, _ context.Context, _ string, _ []domai
 	return nil, b.err
 }
 func (b failingBackend) Heartbeat(context.Context, string, string, string, int) error { return b.err }
-func (b failingBackend) Abandon(context.Context, string, string, string) error        { return b.err }
+func (b failingBackend) Abandon(context.Context, string, string, string) (coretask.Returned, error) {
+	return coretask.Returned{}, b.err
+}
+
 func (b failingBackend) NackTask(context.Context, string, string, string, coretask.Nack) (coretask.Returned, error) {
 	return coretask.Returned{}, b.err
 }

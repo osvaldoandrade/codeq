@@ -561,6 +561,7 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 		rt.cfg.BackoffPolicy, rt.cfg.BackoffBaseSeconds, rt.cfg.BackoffMaxSeconds,
 		services.WithWebhookPolicy(rt.webhookPolicy),
 		services.WithLimits(declaredLimits(rt.cfg)),
+		services.WithMaxDeferralsDefault(rt.cfg.MaxDeferralsDefault),
 	)
 	results := services.NewResultsService(
 		rt.resultRepo, providers.NewLocalUploader(rt.cfg.LocalArtifactsDir), callback, rt.logger, time.Now, rt.loc,

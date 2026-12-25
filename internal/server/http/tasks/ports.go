@@ -34,8 +34,9 @@ type leaseHolder interface {
 	taskReader
 	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error
 	ReportProgress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error
-	Abandon(ctx context.Context, taskID, workerID, tenantID string) error
 	NackTask(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack) (coretask.Returned, error)
+	DeferTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (coretask.Returned, error)
+	Abandon(ctx context.Context, taskID, workerID, tenantID string) (coretask.Returned, error)
 }
 
 // queueInspector is the read-only admin view of the queues.

@@ -123,8 +123,9 @@ func schedulerLeaseCalls(scheduler SchedulerService, taskID, worker, tenant stri
 	out := map[string]error{
 		"heartbeat": scheduler.Heartbeat(ctx, taskID, worker, tenant, 600),
 		"progress":  scheduler.ReportProgress(ctx, taskID, worker, tenant, json.RawMessage(`{"pct":99}`)),
-		"abandon":   scheduler.Abandon(ctx, taskID, worker, tenant),
 	}
+	_, out["abandon"] = scheduler.Abandon(ctx, taskID, worker, tenant)
+	_, out["defer"] = scheduler.DeferTask(ctx, taskID, worker, tenant, 0, "busy")
 	_, out["nack"] = scheduler.NackTask(ctx, taskID, worker, tenant, coretask.Nack{Reason: "boom"})
 	return out
 }
@@ -170,7 +171,7 @@ func TestNackTaskStillTellsOwnershipInsideTheTenant(t *testing.T) {
 	if _, err := scheduler.NackTask(ctx, task.ID, "another-worker", scopeTenantA, coretask.Nack{Reason: "x"}); !errors.Is(err, domain.ErrNotLeaseOwner) {
 		t.Fatalf("another worker of the tenant: %v, want ErrNotLeaseOwner", err)
 	}
-	if err := scheduler.Abandon(ctx, task.ID, scopeWorker, scopeTenantA); err != nil {
+	if _, err := scheduler.Abandon(ctx, task.ID, scopeWorker, scopeTenantA); err != nil {
 		t.Fatalf("abandon: %v", err)
 	}
 	// Nobody holds the task now, so the status answers before the worker.

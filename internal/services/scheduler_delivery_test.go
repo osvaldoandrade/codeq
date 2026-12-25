@@ -1,0 +1,136 @@
+package services
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+)
+
+// ADR 0016 as the scheduler service applies it: the server's defaults, the
+// limits of a delay and the callback of a task that ended.
+
+const (
+	deliveryCommand = domain.Command("delivery")
+	deliveryWorker  = "worker-1"
+	deliveryTenant  = "tenant-a"
+	deliveryMaxWait = 900
+)
+
+// deliveryFixture is a scheduler on a real store that records its callbacks.
+type deliveryFixture struct {
+	SchedulerService
+	callbacks *captureCallback
+}
+
+func newDeliveryFixture(t *testing.T, opts ...SchedulerOption) *deliveryFixture {
+	t.Helper()
+	cb := &captureCallback{}
+	return &deliveryFixture{
+		SchedulerService: NewSchedulerService(openPebbleStores(t).tasks, nil, cb, time.UTC, time.Now, 60, 50, 5, "exponential", 5, deliveryMaxWait, opts...),
+		callbacks:        cb,
+	}
+}
+
+// held creates a task with a webhook and claims it.
+func (f *deliveryFixture) held(ctx context.Context, t *testing.T, maxAttempts int) *domain.Task {
+	t.Helper()
+	if _, err := f.CreateTask(ctx, deliveryCommand, `{}`, 0, "https://hook.example/done", maxAttempts, "", "", "", time.Time{}, 0, deliveryTenant); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	return f.claimNext(t)
+}
+
+func (f *deliveryFixture) claimNext(t *testing.T) *domain.Task {
+	t.Helper()
+	task, ok, err := f.ClaimTask(context.Background(), deliveryWorker, []domain.Command{deliveryCommand}, 60, 0, deliveryTenant)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	return task
+}
+
+func TestDeferTaskAppliesTheDelayRuleOfNack(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct{ asked, applied int }{{0, 0}, {-5, 0}, {30, 30}, {deliveryMaxWait, deliveryMaxWait}, {deliveryMaxWait + 1, deliveryMaxWait}} {
+		f := newDeliveryFixture(t)
+		task := f.held(ctx, t, 1)
+		returned, err := f.DeferTask(ctx, task.ID, deliveryWorker, deliveryTenant, tc.asked, "no room")
+		if err != nil || !returned.Deferred || returned.DelaySeconds != tc.applied || returned.Deferrals() != 1 {
+			t.Errorf("a delay of %ds: %+v, %v; want a deferral after %ds", tc.asked, returned, err, tc.applied)
+		}
+		if got := f.callbacks.snapshot(); len(got) != 0 {
+			t.Errorf("a deferral sent %d callbacks", len(got))
+		}
+	}
+}
+
+func TestDeferTaskNeedsAWorker(t *testing.T) {
+	f := newDeliveryFixture(t)
+	for name, call := range map[string]func() (coretask.Returned, error){
+		"defer": func() (coretask.Returned, error) {
+			return f.DeferTask(context.Background(), "t", "", deliveryTenant, 0, "")
+		},
+		"abandon": func() (coretask.Returned, error) { return f.Abandon(context.Background(), "t", "", deliveryTenant) },
+	} {
+		if _, err := call(); !errors.Is(err, errWorkerRequired) {
+			t.Errorf("%s without a worker: %v, want errWorkerRequired", name, err)
+		}
+	}
+}
+
+// TestDeferPastTheBoundSendsTheCallback: the bound comes from the server's
+// setting, abandon uses the same deferrals as defer, and the producer of a
+// task that ran out of both hears of it once, with MAX_DEFERRALS.
+func TestDeferPastTheBoundSendsTheCallback(t *testing.T) {
+	ctx := context.Background()
+	f := newDeliveryFixture(t, WithMaxDeferralsDefault(2))
+	task := f.held(ctx, t, 1)
+
+	if returned, err := f.DeferTask(ctx, task.ID, deliveryWorker, deliveryTenant, 0, "no room"); err != nil || !returned.Deferred {
+		t.Fatalf("defer: %+v, %v", returned, err)
+	}
+	f.claimNext(t)
+	if returned, err := f.Abandon(ctx, task.ID, deliveryWorker, deliveryTenant); err != nil || !returned.Deferred || returned.Deferrals() != 2 {
+		t.Fatalf("abandon: %+v, %v; want the second deferral", returned, err)
+	}
+	f.claimNext(t)
+	returned, err := f.Abandon(ctx, task.ID, deliveryWorker, deliveryTenant)
+	if err != nil || returned.Deferred || !returned.DeadLettered {
+		t.Fatalf("abandon past the bound: %+v, %v; want a dead letter", returned, err)
+	}
+	got := f.callbacks.snapshot()
+	if len(got) != 1 || got[0].task.ID != task.ID || got[0].rec.Status != domain.StatusFailed || got[0].rec.Error != "MAX_DEFERRALS" {
+		t.Fatalf("callbacks %+v; want one FAILED with MAX_DEFERRALS", got)
+	}
+}
+
+func TestCreateTaskKeepsItsMaxDeferrals(t *testing.T) {
+	ctx := context.Background()
+	f := newDeliveryFixture(t, WithMaxDeferralsDefault(1))
+	own := f.held(domain.WithMaxDeferrals(ctx, 2), t, 1)
+	if own.MaxDeferrals != 2 {
+		t.Fatalf("claimed task has maxDeferrals %d, want its own 2", own.MaxDeferrals)
+	}
+	for i := range 2 {
+		if returned, err := f.DeferTask(ctx, own.ID, deliveryWorker, deliveryTenant, 0, ""); err != nil || !returned.Deferred {
+			t.Fatalf("defer %d of a task that allows two: %+v, %v", i+1, returned, err)
+		}
+		f.claimNext(t)
+	}
+	if returned, err := f.DeferTask(ctx, own.ID, deliveryWorker, deliveryTenant, 0, ""); err != nil || !returned.DeadLettered {
+		t.Fatalf("third defer: %+v, %v; want a dead letter", returned, err)
+	}
+
+	// The default is not written on the task, so it follows the setting.
+	if task := f.held(ctx, t, 1); task.MaxDeferrals != 0 {
+		t.Fatalf("a task that sets no maxDeferrals shows %d", task.MaxDeferrals)
+	}
+	_, err := f.CreateTask(domain.WithMaxDeferrals(ctx, -1), deliveryCommand, `{}`, 0, "", 1, "", "", "", time.Time{}, 0, deliveryTenant)
+	if !errors.Is(err, errMaxDeferrals) || !errors.Is(err, domain.ErrInvalidRequest) {
+		t.Fatalf("a negative maxDeferrals: %v, want errMaxDeferrals", err)
+	}
+}

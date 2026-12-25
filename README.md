@@ -196,6 +196,45 @@ curl -X POST http://localhost:8080/v1/codeq/tasks/<id>/result \
   -d '{"status":"COMPLETED","result":{"ok":true}}'
 ```
 
+### Deliveries, and giving a task back
+
+A claim is one delivery of the task. `attempts` is the number of the delivery
+in hand, and `maxAttempts` is how many deliveries the task gets: set it on the
+create, or leave it to the server (`maxAttemptsDefault`, 5). A worker that does
+not finish a task gives it back:
+
+| Call | When | The delivery | The task |
+|---|---|---|---|
+| `POST /tasks/<id>/nack` | the run failed | counts | waits `delaySeconds`; after its last delivery it is dead-lettered |
+| `POST /tasks/<id>/defer` | the task did not run: no free slot, a busy dependency | does not count | waits `delaySeconds` |
+| `POST /tasks/<id>/abandon` | the worker shuts down | does not count | can be claimed at once |
+
+A lease that runs out counts like a nack; the server's backoff sets the delay.
+
+```bash
+curl -X POST http://localhost:8080/v1/codeq/tasks/<id>/defer \
+  -H 'Authorization: Bearer <worker-token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"delaySeconds":30,"reason":"no free slot"}'
+```
+
+```json
+{"status":"deferred","delaySeconds":30,"deferrals":1}
+```
+
+`delaySeconds` 0, or none, makes the task claimable at once, and a delay over
+the server's `backoffMaxSeconds` is shortened to it. The answer has the delay
+that was applied. `defer` and `nack` need the scope `codeq:nack`.
+
+A task counts how often it came back unused in `deferrals`. It may do so
+`maxDeferrals` times: set it on the create, or leave it to the server
+(`maxDeferralsDefault`, 1000). After that `defer` and `abandon` count like a
+nack: `defer` answers `requeued` instead of `deferred`, and a task that is
+dead-lettered this way (`dlq`) has the error `MAX_DEFERRALS`. A deferral never
+moves `expiresAt`.
+
+A server older than v0.6.0 answers `404` on `/defer` without the error code
+`task_not_found`. A client that has to work with both falls back to `nack`.
 ### Errors and limits
 
 Every error response has the same body, with a stable code to match on and a

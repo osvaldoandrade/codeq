@@ -319,9 +319,12 @@ func TestAbandonTask(t *testing.T) {
 	}
 
 	// Abandon
-	err := svc.Abandon(ctx, task.ID, "worker-1", "")
+	returned, err := svc.Abandon(ctx, task.ID, "worker-1", "")
 	if err != nil {
-		t.Errorf("Abandon failed: %v", err)
+		t.Fatalf("Abandon failed: %v", err)
+	}
+	if !returned.Deferred || returned.DelaySeconds != 0 || returned.Task.Attempts != 0 || returned.Deferrals() != 1 {
+		t.Errorf("abandon = %+v, want a deferral without a delay", returned)
 	}
 }
 

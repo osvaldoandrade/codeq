@@ -44,7 +44,7 @@ type Scheduler interface {
 	// the worker ID a client sends in Hello is a label inside the tenant of
 	// its token, never an identity on its own (ADR 0018 rule 2).
 	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error
-	Abandon(ctx context.Context, taskID, workerID, tenantID string) error
+	Abandon(ctx context.Context, taskID, workerID, tenantID string) (coretask.Returned, error)
 	NackTask(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack) (coretask.Returned, error)
 }
 
@@ -548,7 +548,7 @@ func (s *Server) handleHeartbeat(ctx context.Context, sess *streamSession, req *
 }
 
 func (s *Server) handleAbandon(ctx context.Context, sess *streamSession, req *workerpb.Abandon) {
-	if err := s.Scheduler.Abandon(ctx, req.TaskId, sess.workerID, sess.tenantID); err != nil {
+	if _, err := s.Scheduler.Abandon(ctx, req.TaskId, sess.workerID, sess.tenantID); err != nil {
 		e := s.refusal(ctx, sess, err)
 		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_AbandonAck{
 			AbandonAck: &workerpb.AbandonAck{TaskId: req.TaskId, Code: e.Code, ErrorMessage: e.Error()},

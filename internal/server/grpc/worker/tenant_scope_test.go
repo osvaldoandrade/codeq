@@ -36,9 +36,9 @@ func (b *recordingBackend) Heartbeat(_ context.Context, taskID, workerID, tenant
 	return domain.ErrTaskNotFound
 }
 
-func (b *recordingBackend) Abandon(_ context.Context, taskID, workerID, tenantID string) error {
+func (b *recordingBackend) Abandon(_ context.Context, taskID, workerID, tenantID string) (coretask.Returned, error) {
 	b.note("abandon", taskID, workerID, tenantID)
-	return domain.ErrTaskNotFound
+	return coretask.Returned{}, domain.ErrTaskNotFound
 }
 
 func (b *recordingBackend) NackTask(_ context.Context, taskID, workerID, tenantID string, _ coretask.Nack) (coretask.Returned, error) {

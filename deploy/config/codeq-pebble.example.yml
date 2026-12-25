@@ -51,6 +51,7 @@ absoluteExpiryMaxIdentitiesPerShard: 1000000
 # Scheduling
 defaultLeaseSeconds: 300          # 5 minutes (worker task claim duration)
 maxAttemptsDefault: 5             # deliveries of a task before it is dead-lettered
+maxDeferralsDefault: 1000         # times a task may be given back without counting as a delivery
 backoffPolicy: exp_full_jitter    # exponential backoff with jitter
 backoffBaseSeconds: 5             # base delay for backoff calculation
 

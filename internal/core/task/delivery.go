@@ -6,18 +6,27 @@ import "github.com/osvaldoandrade/codeq/pkg/domain"
 //
 // The attempts of a task are its deliveries: a claim adds one when it
 // commits, and nothing else adds to them. A nack and an expired lease only
-// compare them with the limit.
+// compare them with the limit. A delivery that is given back unused is undone:
+// it counts as a deferral instead, as long as the task has deferrals left.
 
 // Limits are the bounds of the server for a task that sets none of its own.
 type Limits struct {
-	MaxAttempts int
+	MaxAttempts  int
+	MaxDeferrals int
 }
+
+// DefaultMaxDeferrals bounds the deferrals of a task when neither the task nor
+// the server sets a limit. There is no way to ask for no bound.
+const DefaultMaxDeferrals = 1000
 
 // Why a task was dead-lettered, when the worker gave no reason of its own.
 // The value is the error of the task.
 const (
 	ReasonMaxAttempts  = "MAX_ATTEMPTS"
 	ReasonLeaseExpired = "LEASE_EXPIRED"
+	// ReasonMaxDeferrals: the task had no deferrals left, so giving it back
+	// counted as a delivery, and it was the last one.
+	ReasonMaxDeferrals = "MAX_DEFERRALS"
 )
 
 // Nack says how a worker gives back a task whose run failed.
@@ -38,6 +47,17 @@ type Returned struct {
 	// DeadLettered reports that this was the last delivery of the task: it
 	// has failed and waits in the dead-letter queue.
 	DeadLettered bool
+	// Deferred reports that the delivery was undone: it counts as a deferral
+	// and not as an attempt.
+	Deferred bool
+}
+
+// Deferrals is how many deliveries of the task have been undone so far.
+func (r Returned) Deferrals() int {
+	if r.Task == nil {
+		return 0
+	}
+	return r.Task.Deferrals
 }
 
 // AttemptsSpent reports whether t has had its last delivery: one that fails
@@ -45,6 +65,18 @@ type Returned struct {
 // says.
 func AttemptsSpent(t *domain.Task, limits Limits) bool {
 	return t.Attempts >= firstPositive(t.MaxAttempts, limits.MaxAttempts, 1)
+}
+
+// UndoDelivery takes back the delivery in hand of t, which was given back
+// unused, and reports whether it did. A task without deferrals left stays as
+// it is, and the delivery counts.
+func UndoDelivery(t *domain.Task, limits Limits) bool {
+	if t.Deferrals >= firstPositive(t.MaxDeferrals, limits.MaxDeferrals, DefaultMaxDeferrals) {
+		return false
+	}
+	t.Attempts = max(t.Attempts-1, 0)
+	t.Deferrals++
+	return true
 }
 
 // firstPositive returns the first value above zero, or zero when there is

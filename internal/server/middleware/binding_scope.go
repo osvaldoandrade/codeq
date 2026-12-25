@@ -49,6 +49,7 @@ var (
 		{http.MethodPost, routeTaskByID + "/progress"}:   subscribeOnly,
 		{http.MethodPost, routeTaskByID + "/abandon"}:    subscribeOnly,
 		{http.MethodPost, routeTaskByID + "/nack"}:       subscribeOnly,
+		{http.MethodPost, routeTaskByID + "/defer"}:      subscribeOnly,
 		{http.MethodPost, routeTaskByID + "/result"}:     subscribeOnly,
 		{http.MethodPost, routeTasks + "/batch/results"}: subscribeOnly,
 		{http.MethodGet, "/v1/codeq/raft/status"}:        bothPolicies,

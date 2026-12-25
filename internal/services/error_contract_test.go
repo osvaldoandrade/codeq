@@ -32,8 +32,8 @@ func (expiredTasks) Progress(context.Context, string, string, string, json.RawMe
 	return domain.ErrTaskExpired
 }
 
-func (expiredTasks) Abandon(context.Context, string, string, string) error {
-	return domain.ErrTaskExpired
+func (expiredTasks) Defer(context.Context, string, string, string, int, coretask.Limits) (coretask.Returned, error) {
+	return coretask.Returned{}, domain.ErrTaskExpired
 }
 
 func (expiredTasks) Nack(context.Context, string, string, string, coretask.Nack, coretask.Limits) (coretask.Returned, error) {

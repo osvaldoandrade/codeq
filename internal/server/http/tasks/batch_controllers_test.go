@@ -34,6 +34,13 @@ type mockSchedulerService struct {
 	adminQueuesFunc func(ctx context.Context, tenantID string) (map[string]any, error)
 	cleanupFunc     func(ctx context.Context, tenantID string, limit int, before time.Time) (int, error)
 	leaseFunc       func(op, taskID, workerID, tenantID string) error
+	// returned is the outcome of nack, defer and abandon (ADR 0016), and
+	// deferred what the last defer asked for.
+	returned coretask.Returned
+	deferred struct {
+		delaySeconds int
+		reason       string
+	}
 }
 
 func (m *mockSchedulerService) CreateTask(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, runAt time.Time, delaySeconds int, tenantID string) (*domain.Task, error) {
@@ -82,12 +89,17 @@ func (m *mockSchedulerService) ReportProgress(_ context.Context, taskID, workerI
 	return m.leaseCall("progress", taskID, workerID, tenantID)
 }
 
-func (m *mockSchedulerService) Abandon(_ context.Context, taskID, workerID, tenantID string) error {
-	return m.leaseCall("abandon", taskID, workerID, tenantID)
+func (m *mockSchedulerService) Abandon(_ context.Context, taskID, workerID, tenantID string) (coretask.Returned, error) {
+	return m.returned, m.leaseCall("abandon", taskID, workerID, tenantID)
 }
 
 func (m *mockSchedulerService) NackTask(_ context.Context, taskID, workerID, tenantID string, _ coretask.Nack) (coretask.Returned, error) {
-	return coretask.Returned{}, m.leaseCall("nack", taskID, workerID, tenantID)
+	return m.returned, m.leaseCall("nack", taskID, workerID, tenantID)
+}
+
+func (m *mockSchedulerService) DeferTask(_ context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (coretask.Returned, error) {
+	m.deferred.delaySeconds, m.deferred.reason = delaySeconds, reason
+	return m.returned, m.leaseCall("defer", taskID, workerID, tenantID)
 }
 
 // leaseCall reports one lease-holder operation to leaseFunc, when set.

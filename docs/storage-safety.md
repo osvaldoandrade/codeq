@@ -18,9 +18,9 @@ available to the non-root process) every `checkIntervalSeconds`. At or above
   same code ([errors](errors.md)); a recurring schedule fire is refused and
   retried on the next runner tick (the slot is not lost).
 - Idempotent and deduplicated replays of existing tasks are still answered.
-- Claims, lease renewals, progress, results, nacks, abandons, deletions,
-  cleanup, compaction and Raft replication are never refused, so the queue
-  drains and space can be reclaimed.
+- Claims, lease renewals, progress, results, nacks, deferrals, abandons,
+  deletions, cleanup, compaction and Raft replication are never refused, so the
+  queue drains and space can be reclaimed.
 
 A failed sample leaves admission open (counted in `codeq_storage_stat_errors_total`).
 On Raft, the leader decides with its own volume; followers still run the

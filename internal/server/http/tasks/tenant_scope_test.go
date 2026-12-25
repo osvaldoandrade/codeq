@@ -142,8 +142,8 @@ const (
 	scopeWorkerID = "worker-1"
 )
 
-// leaseRoutes are the four lease-holder routes the scheduler serves, with a
-// body each accepts.
+// leaseRoutes are the lease-holder routes the scheduler serves, with a body
+// each accepts.
 func leaseRoutes() map[string]struct {
 	handle func(leaseHolder) gin.HandlerFunc
 	body   map[string]any
@@ -156,6 +156,7 @@ func leaseRoutes() map[string]struct {
 		"progress":  {func(s leaseHolder) gin.HandlerFunc { return NewProgressController(s).Handle }, map[string]any{"progress": 1}},
 		"abandon":   {func(s leaseHolder) gin.HandlerFunc { return NewAbandonController(s).Handle }, map[string]any{}},
 		"nack":      {func(s leaseHolder) gin.HandlerFunc { return NewNackController(s).Handle }, map[string]any{"delaySeconds": 0}},
+		"defer":     {func(s leaseHolder) gin.HandlerFunc { return NewDeferController(s).Handle }, map[string]any{"delaySeconds": 0}},
 	}
 }
 

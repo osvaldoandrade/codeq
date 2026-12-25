@@ -364,7 +364,12 @@ func leaseCases() []gateCase {
 			return v.scheduler.ReportProgress(ctx, "t1", gateWorker, gateTenant, json.RawMessage(`{"pct":10}`))
 		})},
 		{name: "abandon", acked: heldTask, act: accepted(func(v *voter) error {
-			return v.scheduler.Abandon(ctx, "t1", gateWorker, gateTenant)
+			_, err := v.scheduler.Abandon(ctx, "t1", gateWorker, gateTenant)
+			return err
+		})},
+		{name: "defer", acked: heldTask, act: accepted(func(v *voter) error {
+			_, err := v.scheduler.DeferTask(ctx, "t1", gateWorker, gateTenant, 30, "no room")
+			return err
 		})},
 		{name: "nack", acked: heldTask, act: accepted(func(v *voter) error {
 			_, err := v.scheduler.NackTask(ctx, "t1", gateWorker, gateTenant, coretask.Nack{Reason: "retry"})
@@ -387,7 +392,8 @@ func resultCases() []gateCase {
 	ctx := context.Background()
 	// moved gives the task to another worker after the first one lost it.
 	moved := func(r *gateRun) {
-		r.must(r.before.tasks.Abandon(ctx, "t1", gateWorker, gateTenant))
+		_, err := r.before.tasks.Defer(ctx, "t1", gateWorker, gateTenant, 0, coretask.Limits{})
+		r.must(err)
 		r.before.claim(r.t, "w2")
 	}
 	stillHeldByW2 := func(r *gateRun) {

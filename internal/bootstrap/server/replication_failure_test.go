@@ -145,6 +145,7 @@ func newReplicatedApp(t *testing.T) *replicatedApp {
 		"POST /v1/codeq/tasks/:id/progress":                  {pathTasks + "/" + held + "/progress", worker, map[string]any{keyProgress: 1}},
 		"POST /v1/codeq/tasks/:id/abandon":                   {pathTasks + "/" + held + "/abandon", worker, nil},
 		"POST /v1/codeq/tasks/:id/nack":                      {pathTasks + "/" + held + "/nack", worker, map[string]any{}},
+		"POST /v1/codeq/tasks/:id/defer":                     {pathTasks + "/" + held + "/defer", worker, map[string]any{}},
 		"POST /v1/codeq/tasks/:id/result":                    {pathTasks + "/" + held + "/result", worker, done},
 		"POST /v1/codeq/tasks/batch/results":                 {pathTasks + "/batch/results", worker, map[string]any{keyResults: []any{map[string]any{fwdTaskID: held, keyStatus: statusCompleted, keyResult: okResult}}}},
 		"POST /v1/codeq/workers/subscriptions":               {pathSubscriptions, worker, map[string]any{"callbackUrl": "https://example.com/other"}},

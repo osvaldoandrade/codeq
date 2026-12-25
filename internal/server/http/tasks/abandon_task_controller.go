@@ -16,8 +16,9 @@ func NewAbandonController(svc leaseHolder) *abandonController {
 	return &abandonController{svc}
 }
 
-// Handle answers 200, or the error of a lease-holder operation: 404
-// task_not_found, 409 task_not_in_progress or 403 not_lease_owner.
+// Handle answers 200 with where the task went, or the error of a lease-holder
+// operation: 404 task_not_found, 409 task_not_in_progress or 403
+// not_lease_owner.
 func (h *abandonController) Handle(c *gin.Context) {
 	taskID := c.Param("id")
 	claims, ok := middleware.GetWorkerClaims(c)
@@ -28,9 +29,14 @@ func (h *abandonController) Handle(c *gin.Context) {
 	if denyUnlessBindingOwner(c, taskID, schedulerLookup(h.svc.GetTask)) {
 		return
 	}
-	if err := h.svc.Abandon(c.Request.Context(), taskID, claims.Subject, middleware.GetTenantID(c)); err != nil {
+	returned, err := h.svc.Abandon(c.Request.Context(), taskID, claims.Subject, middleware.GetTenantID(c))
+	if err != nil {
 		respondError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "requeued"})
+	c.JSON(http.StatusOK, abandonResp{Status: returnedStatus(returned)})
+}
+
+type abandonResp struct {
+	Status string `json:"status"`
 }

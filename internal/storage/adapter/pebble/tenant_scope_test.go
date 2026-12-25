@@ -420,15 +420,15 @@ func TestShardedCleanupFinishedIsTenantScopedAcrossShards(t *testing.T) {
 }
 
 // leaseHolderCalls runs every lease-holder operation of repo for taskID as
-// worker of tenant and returns the error of each, by name. Nack runs last:
-// it is the only one that ends a lease it is allowed to touch.
+// worker of tenant and returns the error of each, by name. Nack and Defer run
+// last: they end a lease they are allowed to touch.
 func leaseHolderCalls(repo repository.TaskRepository, taskID, worker, tenant string) map[string]error {
 	ctx := context.Background()
 	out := map[string]error{
 		"heartbeat": repo.Heartbeat(ctx, taskID, worker, tenant, 600),
 		"progress":  repo.Progress(ctx, taskID, worker, tenant, json.RawMessage(`{"pct":99}`)),
 	}
-	out["abandon"] = repo.Abandon(ctx, taskID, worker, tenant)
+	_, out["defer"] = repo.Defer(ctx, taskID, worker, tenant, 0, coretask.Limits{MaxAttempts: 3})
 	_, out["nack"] = repo.Nack(ctx, taskID, worker, tenant, coretask.Nack{Reason: "boom"}, coretask.Limits{MaxAttempts: 3})
 	return out
 }
@@ -508,8 +508,8 @@ func assertLeaseNeedsTenant(t *testing.T, repo repository.TaskRepository) {
 		t.Fatalf("holder nack: %v", err)
 	}
 	again := leasedTask(t, repo, "lease-scope-2", scopeTenantA)
-	if err := repo.Abandon(ctx, again.ID, scopeWorker, scopeTenantA); err != nil {
-		t.Fatalf("holder abandon: %v", err)
+	if _, err := repo.Defer(ctx, again.ID, scopeWorker, scopeTenantA, 0, coretask.Limits{MaxAttempts: 3}); err != nil {
+		t.Fatalf("holder defer: %v", err)
 	}
 }
 

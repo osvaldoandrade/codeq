@@ -35,7 +35,7 @@ type TaskRepository interface {
 	// ClaimWaiter lets a claim wait for the queues of (commands, tenantID)
 	// when it finds nothing in them. The caller closes it.
 	ClaimWaiter(commands []domain.Command, tenantID string) ClaimWaiter
-	// Heartbeat, Progress, Abandon and Nack are the lease-holder operations.
+	// Heartbeat, Progress, Nack and Defer are the lease-holder operations.
 	// A lease belongs to a worker inside a tenant (ADR 0018 rule 2): a task
 	// that is not of tenantID fails with domain.ErrTaskNotFound, exactly as
 	// an unknown task does, before anything else about it is examined. A
@@ -45,10 +45,13 @@ type TaskRepository interface {
 	// Progress stores the progress value reported by the worker holding the
 	// lease of an in-progress task.
 	Progress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error
-	Abandon(ctx context.Context, taskID, workerID, tenantID string) error
 	// Nack gives back a task whose run failed. The task waits for its next
 	// delivery or, when this was the last one, is dead-lettered.
 	Nack(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack, limits coretask.Limits) (coretask.Returned, error)
+	// Defer gives back a task the worker did not run. The delivery is undone
+	// and counts as a deferral; once the task has used up its deferrals, a
+	// Defer is a Nack.
+	Defer(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, limits coretask.Limits) (coretask.Returned, error)
 	MoveDueDelayed(ctx context.Context, cmd domain.Command, limit int) (int, error)
 	PendingLength(ctx context.Context, cmd domain.Command) (int64, error)
 	// Get fails with domain.ErrTaskNotFound, or with domain.ErrTaskExpired

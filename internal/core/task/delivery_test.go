@@ -29,3 +29,41 @@ func TestAttemptsSpent(t *testing.T) {
 		}
 	}
 }
+
+func TestUndoDelivery(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name                        string
+		attempts, deferrals, own    int
+		serverLimit                 int
+		undone                      bool
+		wantAttempts, wantDeferrals int
+	}{
+		{"first delivery given back", 1, 0, 0, 0, true, 0, 1},
+		{"a later delivery keeps the ones before it", 3, 4, 0, 0, true, 2, 5},
+		{"attempts never go below zero", 0, 0, 0, 0, true, 0, 1},
+		{"last deferral of the task", 1, 1, 2, 0, true, 0, 2},
+		{"past the limit of the task", 1, 2, 2, 0, false, 1, 2},
+		{"past the limit of the server", 1, 7, 0, 7, false, 1, 7},
+		{"the limit of the task wins over a lower one of the server", 1, 7, 10, 7, true, 0, 8},
+		{"the limit of the task wins over a higher one of the server", 1, 1, 1, 7, false, 1, 1},
+		{"past the default limit", 2, DefaultMaxDeferrals, 0, 0, false, 2, DefaultMaxDeferrals},
+		{"a negative limit is no limit, so the default holds", 2, DefaultMaxDeferrals, -1, -1, false, 2, DefaultMaxDeferrals},
+	} {
+		task := &domain.Task{Attempts: tt.attempts, Deferrals: tt.deferrals, MaxDeferrals: tt.own}
+		undone := UndoDelivery(task, Limits{MaxDeferrals: tt.serverLimit})
+		if undone != tt.undone || task.Attempts != tt.wantAttempts || task.Deferrals != tt.wantDeferrals {
+			t.Errorf("%s: undone=%v attempts=%d deferrals=%d, want %v %d %d", tt.name, undone, task.Attempts, task.Deferrals, tt.undone, tt.wantAttempts, tt.wantDeferrals)
+		}
+	}
+}
+
+func TestReturnedDeferrals(t *testing.T) {
+	t.Parallel()
+	if got := (Returned{}).Deferrals(); got != 0 {
+		t.Errorf("without a task: %d deferrals, want 0", got)
+	}
+	if got := (Returned{Task: &domain.Task{Deferrals: 3}}).Deferrals(); got != 3 {
+		t.Errorf("%d deferrals, want 3", got)
+	}
+}
