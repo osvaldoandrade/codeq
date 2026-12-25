@@ -14,17 +14,21 @@ replicated Raft cluster, with no external broker or database to operate.
 
 | Mode          | Topology                          | Durability                       | Failure model                               |
 |---------------|-----------------------------------|----------------------------------|---------------------------------------------|
-| Single node   | 1 process, 1 Pebble DB            | Pebble WAL + group commit        | A crash loses the last ~100 ms of writes    |
+| Single node   | 1 process, 1 Pebble DB            | WAL, synced every ~100 ms        | A crash loses the last ~100 ms of writes    |
 | Multi-shard   | 1 process, N Pebble DBs           | Per-shard WAL, FNV-1a routing    | Same as single node, N× write parallelism   |
-| Raft cluster  | 3 (or 5) processes, replicated FSM| WAL + replicated log + snapshots | Tolerates `f = (N-1)/2` node failures       |
+| Raft cluster  | 3 (or 5) processes, replicated FSM| Replicated log, synced on a majority before the answer | Tolerates `f = (N-1)/2` node failures; a crash of all nodes loses nothing |
 
-By default a write is acknowledged before it is on the disk. A sync follows
-within `syncIntervalMs` (100 ms), or within ten times what a sync takes on your
-disk if that is longer. When the process is killed or the machine loses its
-power, the writes since the last sync can be lost; in a cluster only when that
-happens to a majority of the nodes at the same time. With `fsyncOnCommit: true`
-a write is on the disk before it is acknowledged, and a crash loses nothing.
-Both settings belong to `persistenceConfig`;
+What a write waits for before it is acknowledged depends on the mode. With Raft
+it is on the disks of a majority, so a crash loses nothing that was acknowledged,
+even when it hits every node at once. Without Raft it does not wait for the disk:
+a sync follows within `syncIntervalMs` (100 ms), or within ten times what a sync
+takes on your disk if that is longer. When the process is killed or the machine
+loses its power, the writes since the last sync can be lost.
+
+`fsyncOnCommit` changes either: `true` has a single node wait for its disk too,
+and `false` lets a cluster answer before the disks have a write, which is faster
+and can lose writes when a majority of the nodes crashes at once. Both settings
+belong to `persistenceConfig`;
 [storage safety](docs/storage-safety.md#when-an-acknowledged-write-is-on-the-disk)
 says what each mode can lose.
 
@@ -98,10 +102,11 @@ so a restarted node goes on from what its store holds
 ([storage safety](docs/storage-safety.md#restart-of-a-raft-voter)).
 
 What is written to a Pebble store, Raft's log and vote included, goes through its
-one `Writer` in `internal/storage/walsync`. It syncs each commit with
-`fsyncOnCommit: true`. Otherwise it notes that the store has unsynced commits, and
-one loop per process syncs the stores that have some. The marker of the data
-directory and the cluster record are always synced and need no `Writer`.
+one `Writer` in `internal/storage/walsync`. It syncs each commit when
+`fsyncOnCommit` is on, as it is with Raft. Otherwise it notes that the store has
+unsynced commits, and one loop per process syncs the stores that have some. The
+marker of the data directory and the cluster record are always synced and need no
+`Writer`.
 
 ### Sharding
 
@@ -118,8 +123,9 @@ another number ([the data directory](docs/upgrading.md#the-data-directory)).
 
 ### Group commit
 
-Both the Pebble layer and the Raft FSM batch concurrent writes before
-fsync/apply:
+Both the Pebble layer and the Raft FSM batch concurrent writes. The writes of a
+batch are committed together, and where a commit waits for the disk they share
+the wait:
 
 - The Pebble coalescer merges up to **64** in-flight batches per commit
   (`maxMergeBatch`, `commitChanBuf = 1024`,
@@ -898,8 +904,9 @@ own `main`; see [examples/custom-auth](examples/custom-auth).
 | Single-node throughput (full cycle) | 76,639 tasks/s (gRPC)          | not measured here | not measured here | not measured here | n/a (no task semantics)  |
 
 Only the codeq number is from an in-tree benchmark
-(`internal/bench/profile_full_cycle_test.go`), and it leaves the completion out
-([why](#deployment-modes-and-measured-throughput)). The other rows describe
+(`internal/bench/profile_full_cycle_test.go`). It was measured with
+`fsyncOnCommit: false`, the default of a single node, and it leaves the completion
+out ([why](#deployment-modes-and-measured-throughput)). The other rows describe
 storage and topology, not throughput — measure each candidate on your own
 workload.
 

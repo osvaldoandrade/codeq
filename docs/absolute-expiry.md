@@ -13,8 +13,9 @@ binary with `PERSISTENCE_PROVIDER=pebble` and a JSON `PERSISTENCE_CONFIG`, for
 example `{"path":"<isolated-data-directory>","fsyncOnCommit":true}`. Never point
 two processes at one Pebble directory. Raft peers each need their own directory,
 the capable binary and `fsyncOnCommit=true`; the local setting alone cannot
-attest peer configuration. Defaults remain false and no topic is opted in
-automatically.
+attest peer configuration. With Raft that is the default since v0.8.0, so no peer
+may set it to `false`. Without Raft the default is `false`, and the server needs
+the setting. No topic is opted in automatically.
 
 An authorized topic owner calls the existing
 `PUT /v1/codeq/admin/topics/cf-logs` with a policy such as:
@@ -184,5 +185,7 @@ Stop new collection before draining. Keep capable readers, durable writers,
 fsync and cleanup until active tasks and tombstones drain. Then disable/delete
 the topic, followed by a compatible binary rollback. Never erase task indexes,
 disable fsync early or replace capable peers with expiry-unaware writers while
-absolute data remains. A failed fsync cannot be acknowledged as durable; a
-same-ID retry must establish a new durable fence before returning the old receipt.
+absolute data remains. A release before v0.8.0 does not sync a Raft node by
+default, so set `fsyncOnCommit: true` on every node before you go back to one. A
+failed fsync cannot be acknowledged as durable; a same-ID retry must establish a
+new durable fence before returning the old receipt.

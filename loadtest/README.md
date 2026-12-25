@@ -198,7 +198,7 @@ and the catalog at
 [_STYLE.md § Numbers must come from measurement](../docs/_STYLE.md#7-numbers-must-come-from-measurement).
 The reference box used in those tables is a 12-core Linux host
 (kernel 5.15, WSL2-compatible), Go 1.25.0, local Pebble, loopback gRPC,
-no fsync.
+no fsync (`fsyncOnCommit: false`, the default of a server without Raft).
 
 What to look for:
 

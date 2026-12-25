@@ -76,7 +76,8 @@ shard; unknown Raft leadership/custody fails closed.
 
 The existing `persistenceConfig.fsyncOnCommit` setting now controls actual
 standalone writes and Raft log, stable state, FSM commits and snapshot restores.
-Its default stays false for legacy installations. **Absolute expiry requires
+Its default stays false for legacy installations (since v0.8.0 it is true in Raft
+mode, [ADR 0023](0023-cluster-operations.md)). **Absolute expiry requires
 true**, both at topic activation and task acceptance. Non-durable activation
 returns the existing validation status 422. Every Raft voter must run the
 qualified capable version with true before activation; local configuration
