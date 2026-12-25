@@ -46,6 +46,7 @@ func TestHandlerRunsInASpanOfItsTask(t *testing.T) {
 		"nacked":                  {Nack(5, "busy"), codes.Error, "busy"},
 		"given back":              {Defer(5, "no room"), codes.Unset, ""},
 		"abandoned":               {Abandon(), codes.Unset, ""},
+		"cancelled":               {Cancelled(), codes.Unset, ""},
 		"nacked without a reason": {NackWithBackoff(""), codes.Error, ""},
 	} {
 		recorded.Reset()

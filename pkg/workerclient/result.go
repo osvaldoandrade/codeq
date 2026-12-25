@@ -6,7 +6,11 @@
 // on this client to bypass the per-call HTTP middleware tax.
 package workerclient
 
-import "time"
+import (
+	"time"
+
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+)
 
 // Task is the unit of work the handler receives. It mirrors the
 // server-side domain.Task but exposes only the fields a handler
@@ -49,11 +53,12 @@ const (
 	resultNacked
 	resultAbandoned
 	resultDeferred
+	resultCancelled
 )
 
 // Result is what a Handler returns. Construct one with Completed, Failed,
-// Nack, Defer, or Abandon — the zero value is invalid and the client will
-// reject it.
+// Cancelled, Nack, Defer, or Abandon — the zero value is invalid and the client
+// will reject it.
 type Result struct {
 	kind         resultKind
 	body         map[string]any
@@ -61,6 +66,19 @@ type Result struct {
 	delaySeconds int
 	backoff      bool
 	reason       string
+}
+
+// endings are the results that end a task, with the status it then has. The
+// others give it back.
+var endings = map[resultKind]domain.TaskStatus{
+	resultCompleted: domain.StatusCompleted,
+	resultFailed:    domain.StatusFailed,
+	resultCancelled: domain.StatusCancelled,
+}
+
+func (r Result) ends() bool {
+	_, ends := endings[r.kind]
+	return ends
 }
 
 // Completed marks a task done with an optional result payload. The
@@ -75,6 +93,17 @@ func Completed(body map[string]any) Result {
 // time return Nack.
 func Failed(err string) Result {
 	return Result{kind: resultFailed, err: err}
+}
+
+// Cancelled ends a task that the handler stopped because somebody had asked to
+// cancel it: the cause of its context is ErrCancelRequested. The error of the
+// task is the reason of the cancel. For any other task the server refuses the
+// result, which the client logs, and the task comes back when its lease ends; a
+// handler that stops for a reason of its own returns Nack or Defer.
+//
+// Cancelled needs a server of v0.7.0 or later, as every cancel does.
+func Cancelled() Result {
+	return Result{kind: resultCancelled}
 }
 
 // Nack gives back a task whose run failed: it returns to the queue after
