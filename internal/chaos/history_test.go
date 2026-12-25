@@ -134,3 +134,21 @@ func TestSummarize(t *testing.T) {
 		t.Errorf("unknown outcomes are not ordered by count:\n%s", text)
 	}
 }
+
+// The valid run sends one named create twice (the retry is answered with the
+// task the first copy made) and one idempotent create twice (likewise), joins
+// one deduplicated create, and delivers three tasks more than once.
+func TestSummarize_CountsWhatTheRunExercised(t *testing.T) {
+	tally := Summarize(validRun().ops)
+	if tally.Resent != 2 || tally.Replayed != 2 || tally.Joined != 1 {
+		t.Errorf("resent %d, replayed %d, joined %d; want 2, 2, 1", tally.Resent, tally.Replayed, tally.Joined)
+	}
+	if tally.Deliveries != 15 || tally.Redelivered != 3 || tally.Slots != 3 {
+		t.Errorf("deliveries %d, redelivered %d, slots %d; want 15, 3, 3", tally.Deliveries, tally.Redelivered, tally.Slots)
+	}
+	for _, want := range []string{"creates sent again: 2 (2 answered", "joined by deduplication: 1", "deliveries: 15 (3 tasks", "schedule slots seen: 3"} {
+		if !strings.Contains(tally.String(), want) {
+			t.Errorf("summary lacks %q:\n%s", want, tally.String())
+		}
+	}
+}

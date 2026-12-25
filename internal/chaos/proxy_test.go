@@ -3,8 +3,10 @@ package chaos
 import (
 	"io"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -129,8 +131,45 @@ func TestProxy_RelaysBothWays(t *testing.T) {
 	conn := dialProxy(t, p)
 	send(t, conn, "ping")
 	expect(t, conn, "ping")
-	if got := p.Stats(); got.Accepted != 1 || got.Up != 4 || got.Down != 4 {
+	if got := p.Stats(); got.Accepted != 1 || got.Dialed != 1 || got.Up != 4 || got.Down != 4 {
 		t.Fatalf("Stats() = %+v, want one connection and four bytes each way", got)
+	}
+}
+
+// One accepted connection is one connection to the target for as long as it
+// lives, however many requests travel on it.
+func TestProxy_OneTargetConnectionPerAcceptedConnection(t *testing.T) {
+	echo := startEcho(t)
+	p := startProxy(t, echo.listener.Addr().String())
+	conn := dialProxy(t, p)
+	for range 50 {
+		send(t, conn, "request")
+		expect(t, conn, "request")
+	}
+	if got := p.Stats(); got.Accepted != 1 || got.Dialed != 1 || echo.accepted.Load() != 1 {
+		t.Fatalf("fifty requests on one connection: Stats() = %+v, target accepted %d", got, echo.accepted.Load())
+	}
+}
+
+// A dial the operating system refuses for lack of a local port is counted
+// apart: it says the machine is out of ports, not that the target is down.
+func TestProxy_CountsDialsRefusedForLackOfPorts(t *testing.T) {
+	p, err := newProxy("127.0.0.1:1", func(string) (net.Conn, error) {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.EADDRNOTAVAIL)}
+	})
+	if err != nil {
+		t.Fatalf("newProxy: %v", err)
+	}
+	t.Cleanup(func() { _ = p.Close() })
+	conn := dialProxy(t, p)
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var one [1]byte
+	if _, err := conn.Read(one[:]); err == nil {
+		t.Fatal("read succeeded although the proxy could not reach the target")
+	}
+	wait.Until(t, 5*time.Second, "the refused dial to be counted", func() bool { return p.Stats().PortsExhausted == 1 })
+	if got := p.Stats(); got.Dialed != 0 {
+		t.Fatalf("Stats() = %+v, want no connection to the target", got)
 	}
 }
 

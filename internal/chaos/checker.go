@@ -38,9 +38,19 @@ type Violation struct {
 	Invariant string `json:"invariant"`
 	// Rule names the check that failed; it is stable across runs.
 	Rule string `json:"rule"`
-	// Task is the task the violation is about, when it is about one.
-	Task   string `json:"task,omitempty"`
-	Detail string `json:"detail"`
+	// Task is the task the violation is about, when it is about one, and
+	// Related the other tasks it involves.
+	Task    string   `json:"task,omitempty"`
+	Related []string `json:"related,omitempty"`
+	Detail  string   `json:"detail"`
+}
+
+// Tasks returns every task the violation involves.
+func (v Violation) Tasks() []string {
+	if v.Task == "" {
+		return nil
+	}
+	return append([]string{v.Task}, v.Related...)
 }
 
 // String renders the violation on one line.
@@ -51,15 +61,45 @@ func (v Violation) String() string {
 	return fmt.Sprintf("%s %s: task %s: %s", v.Invariant, v.Rule, v.Task, v.Detail)
 }
 
+// Note is something worth a look that breaks no invariant.
+type Note struct {
+	// Kind names what was seen; it is stable across runs.
+	Kind   string `json:"kind"`
+	Detail string `json:"detail"`
+}
+
+// The kinds of note.
+const (
+	// NoteStaleCounter: a queue counter counts tasks that are all finished.
+	NoteStaleCounter = "stale-counter"
+	// NoteStoreWentBack: a node returned an older state after a newer one.
+	NoteStoreWentBack = "store-went-back"
+	// NoteClientErrorForReplication: a write that failed in replication
+	// was answered with a 4xx.
+	NoteClientErrorForReplication = "client-error-for-replication-failure"
+)
+
+// String renders the note on one line.
+func (n Note) String() string { return n.Kind + ": " + n.Detail }
+
 // Report is the verdict on one run.
 type Report struct {
 	Violations []Violation `json:"violations"`
-	// Notes are things worth a look that break no invariant.
-	Notes []string `json:"notes,omitempty"`
+	Notes      []Note      `json:"notes,omitempty"`
 }
 
 // OK reports whether the run broke no invariant.
 func (r Report) OK() bool { return len(r.Violations) == 0 }
+
+// HasNote reports whether the report carries a note of the given kind.
+func (r Report) HasNote(kind string) bool {
+	for _, n := range r.Notes {
+		if n.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
 
 // Check judges a run: ops is everything the clients and the nemesis did,
 // final is what every node holds after the faults healed and the queues
@@ -73,6 +113,7 @@ func Check(ops []Op, final FinalState, opt Options) Report {
 	c.checkSchedule()     // I5
 	c.checkProgress()     // I6
 	c.checkConvergence()  // I7
+	c.noteObservations()
 	return Report{Violations: c.out, Notes: c.notes}
 }
 
@@ -98,7 +139,7 @@ type checker struct {
 	views map[string][]Task
 
 	out   []Violation
-	notes []string
+	notes []Note
 }
 
 func newChecker(ops []Op, final FinalState, opt Options) *checker {
@@ -163,8 +204,8 @@ func (c *checker) fail(invariant, rule, task, format string, args ...any) {
 	c.out = append(c.out, Violation{Invariant: invariant, Rule: rule, Task: task, Detail: fmt.Sprintf(format, args...)})
 }
 
-func (c *checker) note(format string, args ...any) {
-	c.notes = append(c.notes, fmt.Sprintf(format, args...))
+func (c *checker) note(kind, format string, args ...any) {
+	c.notes = append(c.notes, Note{Kind: kind, Detail: fmt.Sprintf(format, args...)})
 }
 
 // taskIDs returns every task the run knows, sorted, so reports are stable.

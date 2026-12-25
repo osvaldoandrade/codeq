@@ -1,9 +1,11 @@
 package chaos
 
 import (
+	"errors"
 	"net"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -35,14 +37,23 @@ const (
 // stalls it, which is what a network partition does to an open TCP
 // connection. While Up is blocked the proxy does not even dial the target.
 // A direction can also be delayed without lowering its throughput.
+//
+// The proxy opens one connection to the target for each connection it
+// accepts and keeps it for as long as the accepted one lives. It never dials
+// per request, so a peer that keeps its connections open costs one socket
+// pair for the whole run.
 type Proxy struct {
 	listener net.Listener
 	target   string
+	// dial opens the target side of a relay.
+	dial func(target string) (net.Conn, error)
 
-	gates    [2]*gate
-	delays   [2]atomic.Int64
-	carried  [2]atomic.Int64
-	accepted atomic.Int64
+	gates     [2]*gate
+	delays    [2]atomic.Int64
+	carried   [2]atomic.Int64
+	accepted  atomic.Int64
+	dialed    atomic.Int64
+	exhausted atomic.Int64
 
 	mu     sync.Mutex
 	relays map[*relay]struct{}
@@ -54,12 +65,25 @@ type Proxy struct {
 type ProxyStats struct {
 	// Accepted is the number of connections accepted.
 	Accepted int64
+	// Dialed is the number of connections opened to the target.
+	Dialed int64
+	// PortsExhausted is the number of dials the operating system refused
+	// because it had no local port left to give (EADDRNOTAVAIL). That is a
+	// fault of the machine the harness runs on, not of the target.
+	PortsExhausted int64
 	// Up and Down are the bytes delivered in each direction.
 	Up, Down int64
 }
 
 // NewProxy listens on a free loopback port and relays to target.
 func NewProxy(target string) (*Proxy, error) {
+	return newProxy(target, func(target string) (net.Conn, error) {
+		return net.DialTimeout("tcp", target, proxyDialTimeout)
+	})
+}
+
+// newProxy is NewProxy with the function that opens the target side.
+func newProxy(target string, dial func(target string) (net.Conn, error)) (*Proxy, error) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
@@ -67,6 +91,7 @@ func NewProxy(target string) (*Proxy, error) {
 	p := &Proxy{
 		listener: l,
 		target:   target,
+		dial:     dial,
 		gates:    [2]*gate{newGate(), newGate()},
 		relays:   map[*relay]struct{}{},
 	}
@@ -106,7 +131,10 @@ func (p *Proxy) Heal() {
 
 // Stats reports what the proxy has carried so far.
 func (p *Proxy) Stats() ProxyStats {
-	return ProxyStats{Accepted: p.accepted.Load(), Up: p.carried[Up].Load(), Down: p.carried[Down].Load()}
+	return ProxyStats{
+		Accepted: p.accepted.Load(), Dialed: p.dialed.Load(), PortsExhausted: p.exhausted.Load(),
+		Up: p.carried[Up].Load(), Down: p.carried[Down].Load(),
+	}
 }
 
 // Close stops listening, cuts every relayed connection and waits for the
@@ -148,6 +176,19 @@ func (p *Proxy) accept() {
 		p.wg.Add(1)
 		go r.serve()
 	}
+}
+
+// connect opens the target side of one relay and counts the outcome.
+func (p *Proxy) connect() (net.Conn, error) {
+	conn, err := p.dial(p.target)
+	if err != nil {
+		if errors.Is(err, syscall.EADDRNOTAVAIL) {
+			p.exhausted.Add(1)
+		}
+		return nil, err
+	}
+	p.dialed.Add(1)
+	return conn, nil
 }
 
 func (p *Proxy) track(r *relay) bool {
@@ -193,11 +234,8 @@ func (r *relay) serve() {
 	if !r.proxy.gates[Up].wait(r.done) {
 		return
 	}
-	target, err := net.DialTimeout("tcp", r.proxy.target, proxyDialTimeout)
-	if err != nil {
-		return
-	}
-	if !r.attach(target) {
+	target, err := r.proxy.connect()
+	if err != nil || !r.attach(target) {
 		return
 	}
 	var pipes sync.WaitGroup

@@ -3,6 +3,7 @@ package chaos
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // checkConvergence is I7: once the faults are healed and the queues are
@@ -17,6 +18,61 @@ func (c *checker) checkConvergence() {
 	}
 	c.checkSameQueues()
 	c.noteStaleCounters()
+}
+
+// noteObservations records what a reader of the report should know although
+// no invariant covers it.
+func (c *checker) noteObservations() {
+	c.noteBackwardReads()
+	c.noteRefusedAsClientErrors()
+}
+
+// noteBackwardReads reports a node whose own store went back in time: it
+// returned the schedule after one slot and, later, after an earlier one.
+// Reads are local and may lag; this is a store that moved backwards.
+func (c *checker) noteBackwardReads() {
+	latest := map[string]*Op{}
+	reported := map[string]bool{}
+	for i := range c.ops {
+		op := &c.ops[i]
+		if op.Kind != KindSchedule || op.Outcome != Ack || op.Schedule == nil {
+			continue
+		}
+		prev := latest[op.Node]
+		if prev == nil || !op.Schedule.LastRunAt.Before(prev.Schedule.LastRunAt) {
+			latest[op.Node] = op
+			continue
+		}
+		if op.Start.After(prev.End) && !reported[op.Node] {
+			reported[op.Node] = true
+			c.note(NoteStoreWentBack, "%s returned the schedule after slot %s at %s and after %s at %s: its store went back in time",
+				op.Node, stamp(prev.Schedule.LastRunAt), stamp(prev.End), earlierSlot(op.Schedule.LastRunAt), stamp(op.End))
+		}
+	}
+}
+
+func earlierSlot(slot time.Time) string {
+	if slot.IsZero() {
+		return "no slot at all"
+	}
+	return "the earlier slot " + stamp(slot)
+}
+
+// noteRefusedAsClientErrors counts the writes the server answered with a
+// 4xx that names a replication failure. The request was valid; a client
+// that trusts the status will not send it again.
+func (c *checker) noteRefusedAsClientErrors() {
+	count, example := 0, ""
+	for i := range c.ops {
+		op := &c.ops[i]
+		if op.Status >= 400 && op.Status < 500 && strings.Contains(op.Error, "raft") {
+			count++
+			example = fmt.Sprintf("%s: %d %q", op.Kind, op.Status, op.Error)
+		}
+	}
+	if count > 0 {
+		c.note(NoteClientErrorForReplication, "%d writes that failed in replication were answered with a client error, for example %s", count, example)
+	}
 }
 
 func (c *checker) checkSameTask(id string) {
@@ -68,7 +124,7 @@ func (c *checker) noteStaleCounters() {
 	for _, n := range c.final.Nodes {
 		for _, cmd := range sortedKeys(n.Queues) {
 			if q := n.Queues[cmd]; q.waiting() > 0 && !unfinished[cmd] {
-				c.note("%s counts %d ready, %d delayed and %d in progress for %s, but every task of it is finished",
+				c.note(NoteStaleCounter, "%s counts %d ready, %d delayed and %d in progress for %s, but every task of it is finished",
 					n.Node, q.Ready, q.Delayed, q.InProgress, cmd)
 			}
 		}

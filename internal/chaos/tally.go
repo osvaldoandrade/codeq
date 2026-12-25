@@ -16,26 +16,88 @@ type Tally struct {
 	Unknown map[string]int
 	// Faults is the number of faults the nemesis injected.
 	Faults int
+
+	// The rest says how much the run gave each invariant to check.
+
+	// Resent is the number of creates that name their task (by taskId or
+	// idempotencyKey) and were sent more than once; Replayed is how many
+	// acknowledgements answered such a create with a task that already
+	// existed when the copy was sent.
+	Resent, Replayed int
+	// Joined is the number of creates with a deduplication key that were
+	// answered with the task of another create.
+	Joined int
+	// Deliveries is the number of claims that returned a task, and
+	// Redelivered the number of tasks more than one claim returned.
+	Deliveries, Redelivered int
+	// Slots is the number of slots the schedule was seen to have fired.
+	Slots int
 }
 
 // Summarize tallies a history.
 func Summarize(ops []Op) Tally {
 	t := Tally{Counts: map[Kind]map[Outcome]int{}, Unknown: map[string]int{}}
+	sent := map[string]int{}
+	delivered := map[string]int{}
+	slots := map[int64]bool{}
 	for i := range ops {
 		op := &ops[i]
 		if op.Kind == KindFault {
 			t.Faults++
 			continue
 		}
-		if t.Counts[op.Kind] == nil {
-			t.Counts[op.Kind] = map[Outcome]int{}
-		}
-		t.Counts[op.Kind][op.Outcome]++
-		if op.Outcome == Unknown {
-			t.Unknown[fmt.Sprintf("%s %d %s", op.Kind, op.Status, op.Error)]++
+		t.count(op)
+		switch {
+		case op.Kind == KindCreate:
+			t.countCreate(op, sent)
+		case op.Kind == KindClaim && op.Outcome == Ack && op.Task != nil:
+			t.Deliveries++
+			delivered[op.Task.ID]++
+		case op.Kind == KindSchedule && op.Schedule != nil && op.Schedule.LastTaskID != "":
+			slots[op.Schedule.LastRunAt.Unix()] = true
 		}
 	}
+	t.Resent = moreThanOnce(sent)
+	t.Redelivered = moreThanOnce(delivered)
+	t.Slots = len(slots)
 	return t
+}
+
+func (t *Tally) count(op *Op) {
+	if t.Counts[op.Kind] == nil {
+		t.Counts[op.Kind] = map[Outcome]int{}
+	}
+	t.Counts[op.Kind][op.Outcome]++
+	if op.Outcome == Unknown {
+		t.Unknown[fmt.Sprintf("%s %d %s", op.Kind, op.Status, op.Error)]++
+	}
+}
+
+func (t *Tally) countCreate(op *Op, sent map[string]int) {
+	names := op.TaskID != "" || op.IdemKey != ""
+	if names {
+		sent[op.Logical]++
+	}
+	if op.Outcome != Ack || op.Task == nil {
+		return
+	}
+	if names && op.Task.CreatedAt.Before(op.Start) {
+		t.Replayed++
+	}
+	if op.DedupKey != "" && op.Task.Logical != op.Logical {
+		t.Joined++
+	}
+}
+
+// moreThanOnce counts the keys seen more than once.
+func moreThanOnce(seen map[string]int) int {
+	n := 0
+	for _, times := range seen {
+		if times > 1 {
+			n++
+		}
+	}
+	return n
 }
 
 // String renders the counts on one line per kind and the unknown outcomes
@@ -50,6 +112,8 @@ func (t Tally) String() string {
 		}
 		fmt.Fprintf(&b, "%-8s ack %d, rejected %d, unknown %d\n", kind, c[Ack], c[Rejected], c[Unknown])
 	}
+	fmt.Fprintf(&b, "creates sent again: %d (%d answered with the task an earlier copy made); joined by deduplication: %d\n", t.Resent, t.Replayed, t.Joined)
+	fmt.Fprintf(&b, "deliveries: %d (%d tasks delivered more than once); schedule slots seen: %d\n", t.Deliveries, t.Redelivered, t.Slots)
 	keys := sortedKeys(t.Unknown)
 	sort.SliceStable(keys, func(i, j int) bool { return t.Unknown[keys[i]] > t.Unknown[keys[j]] })
 	for _, k := range keys {

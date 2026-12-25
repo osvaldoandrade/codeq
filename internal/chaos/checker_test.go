@@ -3,6 +3,7 @@ package chaos
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCheck_ValidRunBreaksNothing(t *testing.T) {
@@ -108,6 +109,15 @@ func TestCheck_I1_DeliveredAfterFinish(t *testing.T) {
 	// later, long after that lease would have ended, it is handed out again.
 	r.claim(10_600, 10_620, "w1", "d-again", taskIdem, 2)
 	wantViolation(t, checkRun(r), i1, "delivered-after-finish")
+}
+
+func TestCheck_I1_FinishedTwice(t *testing.T) {
+	r := validRun()
+	// The first worker gave the task back, the second finished it under its
+	// lease. A stale copy of the first worker's result must not be
+	// acknowledged after that.
+	r.result(1300, 1320, Ack, "w1", "d3", "u-c", StatusCompleted, "tok-c-stale")
+	wantViolation(t, checkRun(r), i1, "finished-twice")
 }
 
 func TestCheck_I2_TwoDeliveriesFinished(t *testing.T) {
@@ -293,6 +303,29 @@ func TestCheck_I5_TaskCreatedBeforeItsSlot(t *testing.T) {
 	wantViolation(t, checkRun(r), i5, "task-before-its-slot")
 }
 
+// A new leader fired the slot of second 2 again, late enough for the copy
+// to fall into the next second. The times alone look like a healthy
+// schedule; the schedule's own records give the copy away, because the
+// slots it could belong to are recorded with other tasks.
+func TestCheck_I5_TaskWithoutSlot(t *testing.T) {
+	r := validRun()
+	copyOfSlot2 := task("s-2x", cmdTick, "", 3100)
+	slot4 := task("s-4", cmdTick, "", 4050)
+	for _, extra := range []Task{copyOfSlot2, slot4} {
+		r.claim(4500, 4520, "w1", "d-"+extra.ID, extra, 1)
+		r.result(4530, 4545, Ack, "w1", "d-"+extra.ID, extra.ID, StatusCompleted, "tok-"+extra.ID)
+		r.finish(extra, StatusCompleted, 1, "tok-"+extra.ID)
+	}
+	// Slot 3 was skipped by design; slot 4 has its task. Had the copy been
+	// the task of slot 3, the record of slot 3 would name it.
+	r.fired(4700, 4, "s-4")
+	if rep := checkRun(r); !rep.OK() {
+		t.Fatalf("a task whose slot was never read was rejected: %v", rep.Violations)
+	}
+	r.fired(3500, 3, "s-3-other")
+	wantViolation(t, checkRun(r), i5, "task-without-slot")
+}
+
 func TestCheck_I5_ScheduleDidNotResume(t *testing.T) {
 	r := validRun()
 	kept := r.ops[:0]
@@ -374,8 +407,70 @@ func TestCheck_StaleCounterIsANote(t *testing.T) {
 	if !rep.OK() {
 		t.Fatalf("a stale counter was reported as a violation: %v", rep.Violations)
 	}
-	if len(rep.Notes) != 3 || !strings.Contains(rep.Notes[0], "1 ready") {
+	if len(rep.Notes) != 3 || rep.Notes[0].Kind != NoteStaleCounter || !strings.Contains(rep.Notes[0].Detail, "1 ready") {
 		t.Fatalf("want one note per node about the stale counter, got %v", rep.Notes)
+	}
+}
+
+func TestCheck_NotesAStoreThatWentBackInTime(t *testing.T) {
+	r := validRun()
+	// n2 had returned the schedule after slot 9; 300 ms later it returns
+	// it after slot 1.
+	r.fired(9700, 1, "s-1")
+	rep := checkRun(r)
+	if !rep.OK() {
+		t.Fatalf("a backward read was reported as a violation: %v", rep.Violations)
+	}
+	if len(rep.Notes) != 1 || !rep.HasNote(NoteStoreWentBack) || !strings.Contains(rep.Notes[0].String(), "store-went-back: n2 returned") {
+		t.Fatalf("want one note about n2, got %v", rep.Notes)
+	}
+	// A store can go back to before the schedule's first slot.
+	blank := validRun()
+	blank.fired(9700, 0, "")
+	blank.ops[len(blank.ops)-1].Schedule.LastRunAt = time.Time{}
+	if rep := checkRun(blank); len(rep.Notes) != 1 || !strings.Contains(rep.Notes[0].Detail, "no slot at all") {
+		t.Fatalf("want a note about a store with no slot, got %v", rep.Notes)
+	}
+	// Another node that merely lags behind is not a store going backwards.
+	lagging := validRun()
+	lagging.fired(9700, 1, "s-1")
+	lagging.ops[len(lagging.ops)-1].Node = "n3"
+	if rep := checkRun(lagging); len(rep.Notes) != 0 || rep.HasNote(NoteStoreWentBack) {
+		t.Fatalf("a node that lags was reported: %v", rep.Notes)
+	}
+}
+
+func TestCheck_NotesReplicationFailuresAnsweredAsClientErrors(t *testing.T) {
+	r := validRun()
+	r.create(5000, 5010, Unknown, Op{Logical: "q"}, nil)
+	r.ops[len(r.ops)-1].Status = 400
+	r.ops[len(r.ops)-1].Error = "commit enqueue: raft apply: leadership lost while committing log"
+	r.create(5020, 5030, Unknown, Op{Logical: "q2"}, nil)
+	r.ops[len(r.ops)-1].Status = 503
+	r.ops[len(r.ops)-1].Error = "leader_unavailable"
+	rep := checkRun(r)
+	if !rep.OK() || len(rep.Notes) != 1 || rep.Notes[0].Kind != NoteClientErrorForReplication ||
+		!strings.Contains(rep.Notes[0].Detail, "1 writes") || !strings.Contains(rep.Notes[0].Detail, "leadership lost") {
+		t.Fatalf("want one note counting the 400, got violations %v and notes %v", rep.Violations, rep.Notes)
+	}
+}
+
+func TestViolation_TasksListsEveryTaskInvolved(t *testing.T) {
+	r := validRun()
+	twin := task("u-a2", cmdMain, "a", 3260)
+	r.finish(twin, StatusCompleted, 1, "")
+	var found *Violation
+	rep := checkRun(r)
+	for i := range rep.Violations {
+		if rep.Violations[i].Rule == "create-made-two-tasks" {
+			found = &rep.Violations[i]
+		}
+	}
+	if found == nil || len(found.Tasks()) != 2 || found.Tasks()[0] != "t-a" || found.Tasks()[1] != "u-a2" {
+		t.Fatalf("want a violation that involves t-a and u-a2, got %+v", rep.Violations)
+	}
+	if got := (Violation{Invariant: i6}).Tasks(); got != nil {
+		t.Fatalf("a violation about no task lists %v", got)
 	}
 }
 

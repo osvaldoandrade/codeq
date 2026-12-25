@@ -94,8 +94,9 @@ func (c *checker) checkSchedule() {
 		return
 	}
 	tasks := c.scheduleTasks()
+	taskOf, slotOf := c.checkSlotRecords()
 	c.checkOnePerSecond(tasks)
-	c.checkSlotRecords()
+	c.checkAccountedFor(tasks, taskOf, slotOf)
 	c.checkResumed(tasks)
 }
 
@@ -125,8 +126,9 @@ func (c *checker) checkOnePerSecond(tasks []Task) {
 
 // checkSlotRecords uses the schedule's own record of the slot it fired last
 // and the task it enqueued for it: a slot names one task, a task belongs to
-// one slot, and a task is not created before its slot.
-func (c *checker) checkSlotRecords() {
+// one slot, and a task is not created before its slot. It returns the task
+// recorded for each slot (by its second) and the slot recorded for each task.
+func (c *checker) checkSlotRecords() (map[int64]string, map[string]time.Time) {
 	taskOf := map[int64]string{}
 	slotOf := map[string]time.Time{}
 	for i := range c.ops {
@@ -145,6 +147,38 @@ func (c *checker) checkSlotRecords() {
 		c.checkNotEarly(id, slot)
 	}
 	c.checkOneSlotPerTask(slotOf)
+	return taskOf, slotOf
+}
+
+// checkAccountedFor finds a task no slot can account for. The runner fires
+// the slots in order and moves past the time of each task it enqueues, so a
+// task belongs to a slot later than the task before it and no later than
+// its own creation. When the schedule recorded another task for every such
+// slot, the task is a second one for a slot that already had its own.
+func (c *checker) checkAccountedFor(tasks []Task, taskOf map[int64]string, slotOf map[string]time.Time) {
+	for i := 1; i < len(tasks); i++ {
+		task := tasks[i]
+		if _, recorded := slotOf[task.ID]; recorded {
+			continue
+		}
+		first, last := tasks[i-1].CreatedAt.Unix()+1, task.CreatedAt.Unix()
+		if first > last || !allRecorded(taskOf, first, last) {
+			continue
+		}
+		c.fail(i5, "task-without-slot", task.ID, "created at %s after %s at %s, but the schedule recorded another task for every slot from %s to %s",
+			stamp(task.CreatedAt), tasks[i-1].ID, stamp(tasks[i-1].CreatedAt), stamp(time.Unix(first, 0)), stamp(time.Unix(last, 0)))
+	}
+}
+
+// allRecorded reports whether a task is recorded for every slot of the
+// seconds first to last.
+func allRecorded(taskOf map[int64]string, first, last int64) bool {
+	for second := first; second <= last; second++ {
+		if _, ok := taskOf[second]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // checkOneSlotPerTask reports a task the schedule recorded for a second slot
