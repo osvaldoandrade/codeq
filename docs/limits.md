@@ -56,8 +56,12 @@ IDs. Any other name is refused: `400 invalid_request` for a task and
 follows a stricter rule: a DNS label of up to 63 characters.
 
 Only creating is held to this rule. Tasks that an older release stored under
-another name can be read, claimed and completed, and a schedule stored under
-one keeps firing.
+another name can be read, claimed and completed. A schedule stored under one
+keeps firing, and the server logs a warning with the event
+`codeq_schedule_old_command`, at most once an hour for each schedule. To move
+it, store a schedule under a new command, let the workers claim both, and
+delete the old one. Storing the old one again, to pause it for example, is
+refused like any other create.
 
 ## Limits without a setting
 

@@ -3,6 +3,8 @@ package schedules
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -223,5 +225,44 @@ func TestRunnerStartStopsWithContext(t *testing.T) {
 	defer creator.mu.Unlock()
 	if len(creator.calls) != 1 {
 		t.Fatalf("the started loop fired %d times for one due slot, want 1", len(creator.calls))
+	}
+}
+
+// TestRunnerKeepsFiringAScheduleOfAnOldCommand: a schedule stored before new
+// commands had to follow the rule fires every slot, and the log says so once
+// an hour, not once a slot.
+func TestRunnerKeepsFiringAScheduleOfAnOldCommand(t *testing.T) {
+	const warning = "codeq_schedule_old_command"
+	r, store, creator, clk := newRunnerFixture(t, "*/5 * * * *")
+	var log strings.Builder
+	r.logger = slog.New(slog.NewTextHandler(&log, nil))
+	fire := func(slots int) {
+		t.Helper()
+		before := len(creator.calls)
+		for range slots {
+			clk.t = clk.t.Add(5 * time.Minute)
+			r.tick(context.Background())
+		}
+		if got := len(creator.calls) - before; got != slots {
+			t.Fatalf("%d of %d slots created a task", got, slots)
+		}
+	}
+
+	fire(3)
+	if strings.Contains(log.String(), warning) {
+		t.Fatalf("a valid command was warned about: %s", log.String())
+	}
+
+	store.sc.Spec.Command = "reports/daily " + strings.Repeat("x", 1000)
+	fire(12) // the first slot and the 55 minutes after it
+	if got := strings.Count(log.String(), warning); got != 1 {
+		t.Fatalf("%d warnings within an hour, want 1", got)
+	}
+	fire(12)
+	if got := strings.Count(log.String(), warning); got != 2 {
+		t.Fatalf("%d warnings within two hours, want 2", got)
+	}
+	if out := log.String(); !strings.Contains(out, "schedule=tenant-a.sync") || !strings.Contains(out, "reports/daily") || strings.Contains(out, strings.Repeat("x", maxLoggedCommand)) {
+		t.Fatalf("the warning does not name the schedule and a bounded command: %s", out)
 	}
 }

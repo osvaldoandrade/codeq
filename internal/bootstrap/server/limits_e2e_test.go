@@ -12,9 +12,12 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
+	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -179,18 +182,27 @@ func TestDelayLeaseAndBatchLimitsE2E(t *testing.T) {
 }
 
 // TestCommandRuleE2E: every route that accepts a command for creation refuses
-// a name outside the rule. A task that an older release stored under such a
-// name is still read, claimed and completed after the upgrade.
+// a name outside the rule. What an older release stored under such a name
+// keeps working after the upgrade: a task is still read, claimed and
+// completed, and a schedule still fires.
 func TestCommandRuleE2E(t *testing.T) {
-	const old = "reports/daily"
+	const old, oldSchedule = "reports/daily", "reports/hourly"
 	var stored string
 	s := newBindingSuiteWith(t, func(cfg *config.Config) {
-		suiteData(t, cfg, func(_ *pebblestore.DB, tasks *pebblestore.TaskRepository) {
+		suiteData(t, cfg, func(db *pebblestore.DB, tasks *pebblestore.TaskRepository) {
 			task, err := tasks.Enqueue(context.Background(), old, `{"from":"v0.5"}`, 0, "", 3, "", "", "", time.Time{}, "local-tenant")
 			if err != nil {
 				t.Fatal(err)
 			}
 			stored = task.ID
+			hourly, err := schedule.New("local-tenant", "old-name", schedule.Spec{Cron: "@hourly", Command: "reports"}, schedulesapp.ParseCron, time.Now().Add(-2*time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			hourly.Spec.Command = oldSchedule
+			if _, _, err := pebblestore.NewScheduleStore(db).Upsert(context.Background(), hourly); err != nil {
+				t.Fatal(err)
+			}
 		})
 	})
 
@@ -204,10 +216,12 @@ func TestCommandRuleE2E(t *testing.T) {
 		if ack := s.streamCreateTask(staticProducerTok, &producerpb.CreateTask{Seq: 1, Command: command, Payload: []byte(`1`)}); ack.Ok || ack.Code != "invalid_request" {
 			t.Fatalf("stream create under %q: %v", command, ack)
 		}
-		schedule := s.call(http.MethodPut, pathAdmin+"/schedules/old-name", staticProducerTok, map[string]any{"cron": "@yearly", keyCommand: command})
-		s.expect(schedule, http.StatusUnprocessableEntity, "validation_failed", "schedule under "+command)
-		if schedule.body["field"] != keyCommand {
-			t.Fatalf("schedule under %q: %s; want the field command", command, schedule.raw)
+		for _, name := range []string{"new-name", "old-name"} {
+			put := s.call(http.MethodPut, pathAdmin+"/schedules/"+name, staticProducerTok, map[string]any{"cron": "@yearly", keyCommand: command})
+			s.expect(put, http.StatusUnprocessableEntity, "validation_failed", "schedule "+name+" under "+command)
+			if put.body["field"] != keyCommand {
+				t.Fatalf("schedule under %q: %s; want the field command", command, put.raw)
+			}
 		}
 	}
 	// The spaces around the command of a schedule are not part of it.
@@ -230,6 +244,12 @@ func TestCommandRuleE2E(t *testing.T) {
 		t.Fatalf("read %s and claimed %s; want the stored task %s", read.raw, claimed.raw, stored)
 	}
 	s.expect(s.call(http.MethodPost, pathTasks+"/"+stored+"/result", staticWorkerTok, map[string]any{keyStatus: statusCompleted, keyResult: okResult}), http.StatusOK, "", "complete it")
+
+	// The slot that was due when the server started.
+	wait.Until(t, wait.DefaultTimeout, "the schedule stored under an old name to fire", func() bool {
+		r := s.call(http.MethodPost, pathClaim, staticWorkerTok, map[string]any{keyCommands: []string{oldSchedule}})
+		return r.status == http.StatusOK && r.body[keyCommand] == oldSchedule
+	})
 }
 
 // TestProducerStreamLimitsE2E: a create over a limit is refused on its ack

@@ -17,6 +17,13 @@ const (
 	outcomeEnqueued   = "enqueued"
 	outcomeFailed     = "failed"
 	outcomeSuperseded = "superseded"
+
+	// oldCommandWarnEvery is how often the log repeats that one schedule fires
+	// under a command new schedules may not have.
+	oldCommandWarnEvery = time.Hour
+	// maxLoggedCommand bounds the command in that line: a name stored before
+	// the rule existed may have any length.
+	maxLoggedCommand = 128
 )
 
 // TaskCreator enqueues the task of a slot. The scheduler service satisfies
@@ -50,11 +57,14 @@ type Runner struct {
 	leader   func() bool
 	now      func() time.Time
 	logger   *slog.Logger
+	// warned is when the log last named a schedule that fires under an old
+	// command. Only the firing loop uses it, and nothing adds such schedules.
+	warned map[string]time.Time
 }
 
 // NewRunner builds the firing loop; Start runs it.
 func NewRunner(store Store, tasks TaskCreator, parse schedule.Parser, opts RunnerOptions) *Runner {
-	r := &Runner{store: store, tasks: tasks, parse: parse, interval: opts.Interval, leader: opts.LeaderGate, now: opts.Now, logger: opts.Logger}
+	r := &Runner{store: store, tasks: tasks, parse: parse, interval: opts.Interval, leader: opts.LeaderGate, now: opts.Now, logger: opts.Logger, warned: map[string]time.Time{}}
 	if r.interval <= 0 {
 		r.interval = defaultTickInterval
 	}
@@ -120,6 +130,7 @@ func (r *Runner) fire(ctx context.Context, s schedule.Schedule) {
 		r.logger.Warn("schedule fire failed; retrying next tick", "schedule", s.ScheduleID, "slot", slot, "err", err)
 		return
 	}
+	r.warnOldCommand(s)
 	expr, err := r.parse(s.Spec.Cron, s.Spec.Timezone)
 	if err != nil {
 		r.logger.Error("stored schedule no longer parses", "schedule", s.ScheduleID, "err", err)
@@ -138,6 +149,23 @@ func (r *Runner) fire(ctx context.Context, s schedule.Schedule) {
 	}
 	metrics.ScheduleFiresTotal.WithLabelValues(outcomeEnqueued).Inc()
 	metrics.ScheduleFireDelaySeconds.Observe(now.Sub(slot).Seconds())
+}
+
+// warnOldCommand tells the operator that a schedule fires under a command
+// domain.ValidCommand refuses. The schedule was stored before the rule and
+// keeps firing; only storing one is refused.
+func (r *Runner) warnOldCommand(s schedule.Schedule) {
+	command := s.Spec.Command
+	if domain.ValidCommand(domain.Command(command)) {
+		return
+	}
+	now := r.now()
+	if last, named := r.warned[s.ScheduleID]; named && now.Sub(last) < oldCommandWarnEvery {
+		return
+	}
+	r.warned[s.ScheduleID] = now
+	r.logger.Warn("schedule fires under a command that new schedules may not have; store it again under another one, see docs/limits.md",
+		"event", "codeq_schedule_old_command", "schedule", s.ScheduleID, "command", command[:min(len(command), maxLoggedCommand)])
 }
 
 func later(a, b time.Time) time.Time {

@@ -22,10 +22,12 @@
   ([#767](https://github.com/osvaldoandrade/codeq/issues/767)).
 - A task, a schedule or a topic is created only under a name of 1 to 200
   characters from `[A-Za-z0-9._:@+-]` that starts with a letter or a digit.
-  Tasks stored under another name can still be read, claimed and completed,
-  and a schedule stored under one keeps firing. This release also finds the
-  waiting tasks of a command that contains `/` after a restart; earlier ones
-  did not
+  What is stored under another name keeps working: a task can be read, claimed
+  and completed, and a schedule keeps firing. The server logs a warning with
+  the event `codeq_schedule_old_command` when such a schedule fires, at most
+  once an hour for each; store it again under another command. This release
+  also finds the waiting tasks of a command that contains `/` after a restart;
+  earlier ones did not
   ([#767](https://github.com/osvaldoandrade/codeq/issues/767)).
 - A server whose `defaultLeaseSeconds` is larger than `limits.maxLeaseSeconds`,
   or that has a limit out of range, does not start and names the setting
