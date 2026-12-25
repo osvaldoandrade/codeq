@@ -378,6 +378,12 @@ minor release from its branch `release/x.y`:
    the tag `vx.y.z` and starts the **Release** workflow. A tag that you push by
    hand starts that workflow too, and has to pass the same checks.
 
+A branch has the workflows of the release it starts from, and those of v0.7.0 are
+older than this procedure: they do not ask for a green CI, and they make every
+final version the latest one. Before you release a fix from `release/0.7`,
+cherry-pick the pull request that closed
+[#800](https://github.com/osvaldoandrade/codeq/issues/800) into it.
+
 The Release workflow is one chain. A job starts only when those before it have
 succeeded:
 
