@@ -212,12 +212,17 @@ func (r *TaskRepository) rebuildLocked() error {
 	return r.recoverLeases()
 }
 
-// drainHintsLocked drops every hint queue and overflow mark. The rebuild
-// that follows scans the pending keys back. Caller holds dispatchMu.
+// drainHintsLocked drops every hint queue and overflow mark, and the hints kept
+// for tasks in flight. The rebuild that follows scans the pending keys back, and
+// theirs may be others by now: another leader counts its sequences on its own.
+// Caller holds dispatchMu.
 func (r *TaskRepository) drainHintsLocked() {
 	clear(r.queues)
 	clear(r.overflow)
 	r.queued = make(map[string]struct{})
+	for id, f := range r.inflight {
+		r.inflight[id] = flight{own: f.own}
+	}
 }
 
 func (r *TaskRepository) resetDelayedLocked() {
@@ -235,7 +240,8 @@ func (r *TaskRepository) resetDelayedLocked() {
 // (NewTaskRepository's recovery runs before any other goroutine can see the
 // repository).
 func (r *TaskRepository) sendHintLocked(cmd domain.Command, tenantID string, prio int, seq uint64, id string) bool {
-	if _, ok := r.inflight[id]; ok {
+	if _, busy := r.inflight[id]; busy {
+		r.keepHintLocked(cmd, tenantID, prio, seq, id)
 		return true
 	}
 	if _, ok := r.queued[id]; ok {
@@ -251,6 +257,44 @@ func (r *TaskRepository) sendHintLocked(cmd domain.Command, tenantID string, pri
 		return false
 	}
 	return true
+}
+
+// flight is a task that a claim or an administrator has in hand.
+type flight struct {
+	// own is the sequence of the hint a claim popped for it, and 0, which no
+	// entry has, for an administrator. The claim sends that hint back itself
+	// if it does not take the task.
+	own uint64
+	// missed is the latest other hint for the task: one that was published
+	// meanwhile, or one a claim or a refill passed over. It is nil when there
+	// was none.
+	missed *readyEntry
+}
+
+// keepHintLocked keeps a hint for a task that is in flight. Whoever has the task
+// in hand may have looked at it before the entry behind the hint was written, or
+// may leave it alone, and then this is the only hint the task has. Caller holds
+// dispatchMu.
+func (r *TaskRepository) keepHintLocked(cmd domain.Command, tenantID string, prio int, seq uint64, id string) {
+	f := r.inflight[id]
+	if seq == f.own || (f.missed != nil && f.missed.seq >= seq) {
+		return
+	}
+	f.missed = &readyEntry{cmd: cmd, tenantID: tenantID, prio: prio, seq: seq}
+	r.inflight[id] = f
+}
+
+// landLocked ends the flight of a task. It sends the hint that was kept, if any,
+// and wakes a claim for it: the ones that looked meanwhile saw nothing and may
+// sleep. A hint that has become stale is dropped by the claim that meets it.
+// Caller holds dispatchMu.
+func (r *TaskRepository) landLocked(id string) {
+	missed := r.inflight[id].missed
+	delete(r.inflight, id)
+	if missed != nil {
+		r.sendHintLocked(missed.cmd, missed.tenantID, missed.prio, missed.seq, id)
+		r.db.NoteQueueActivity(missed.cmd, missed.tenantID)
+	}
 }
 
 // pushHintLocked appends one hint to the queue of key unless it holds
@@ -271,8 +315,9 @@ func (r *TaskRepository) pushHintLocked(key string, seq uint64, id string) bool 
 }
 
 // refillLocked queues the oldest pending keys of an overflowed queue, up to
-// hintCap, skipping tasks already queued or in flight, and reports whether
-// it queued any. Claims call it only once the queue has drained, so the scan
+// hintCap, skipping tasks already queued, and reports whether it queued any. A
+// task in flight gets its hint when it is free again, because no later refill
+// may come. Claims call it only once the queue has drained, so the scan
 // re-reads at most the in-flight keys before it finds new work: a bounded
 // cost per hintCap claims. The queue leaves the overflow set when the scan
 // reaches the end of its keys; a storage error keeps it there for the next
@@ -295,6 +340,7 @@ func (r *TaskRepository) refillLocked(key string) bool {
 			continue
 		}
 		if _, busy := r.inflight[id]; busy {
+			r.keepHintLocked(o.cmd, o.tenantID, o.prio, seq, id)
 			continue
 		}
 		if _, queued := r.queued[id]; queued {
@@ -380,9 +426,10 @@ func (r *TaskRepository) popHintWithinBudget(ctx context.Context, cmd domain.Com
 		}
 		delete(r.queued, h.id)
 		if _, busy := r.inflight[h.id]; busy {
+			r.keepHintLocked(cmd, tenantID, prio, h.seq, h.id)
 			continue
 		}
-		r.inflight[h.id] = struct{}{}
+		r.inflight[h.id] = flight{own: h.seq}
 		return h, true
 	}
 	return pendingHint{}, false
@@ -463,7 +510,7 @@ func (r *TaskRepository) finishHint(cmd domain.Command, tenantID string, prio in
 	r.dispatchMu.Lock()
 	defer r.dispatchMu.Unlock()
 	defer r.noteFootprintLocked()
-	delete(r.inflight, h.id)
+	r.landLocked(h.id)
 	if republish {
 		r.sendHintLocked(cmd, tenantID, prio, h.seq, h.id)
 	}

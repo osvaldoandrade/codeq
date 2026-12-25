@@ -89,7 +89,9 @@ type TaskRepository struct {
 	rebuilding    bool
 	rebuiltEpoch  uint64
 	queued        map[string]struct{}
-	inflight      map[string]struct{}
+	// inflight holds the tasks a claim or an administrator has in hand. No
+	// other claim takes them.
+	inflight map[string]flight
 
 	// overflow lists the queues whose durable pending keys may hold tasks
 	// their hint queue does not: a hint was refused at hintCap (ADR 0015).
@@ -244,7 +246,7 @@ func openTaskRepository(db *DB, tz *time.Location, backoffPolicy string, backoff
 		leases:             db.Leases,
 		queues:             make(map[string]*hintQueue),
 		queued:             make(map[string]struct{}),
-		inflight:           make(map[string]struct{}),
+		inflight:           make(map[string]flight),
 		overflow:           make(map[string]overflowQueue),
 		hintCap:            hintCap,
 		claimFallback:      claimFallback,

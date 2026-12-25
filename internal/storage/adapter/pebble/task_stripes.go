@@ -39,10 +39,16 @@ const taskStripeCount = 1 << 16
 type taskStripes struct {
 	seed maphash.Seed
 	mu   [taskStripeCount]sync.Mutex
-	// onWait, when set, runs when a stripe is taken already, before the caller
-	// waits for it. Tests use it to order two changes of one task; production
-	// leaves it nil.
+	// onWait, when set, runs before a caller waits: for a stripe, for the
+	// in-flight mark of a task or for the delayed-move flag of a queue. Tests
+	// use it to order two changes of one task; production leaves it nil.
 	onWait func()
+}
+
+func (s *taskStripes) noteWait() {
+	if s.onWait != nil {
+		s.onWait()
+	}
 }
 
 func (s *taskStripes) of(id string) int {
@@ -53,9 +59,7 @@ func (s *taskStripes) lock(stripe int) {
 	if s.mu[stripe].TryLock() {
 		return
 	}
-	if s.onWait != nil {
-		s.onWait()
-	}
+	s.noteWait()
 	s.mu[stripe].Lock()
 }
 

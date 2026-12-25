@@ -31,8 +31,8 @@ const (
 	scoreLen = 8
 )
 
-// readyEntry locates the pending index entry of a task and the claim hint
-// that points at it.
+// readyEntry locates the pending index entry of a task, as the claim hint
+// that points at it does.
 type readyEntry struct {
 	cmd      domain.Command
 	tenantID string
@@ -50,8 +50,9 @@ type requeuedTask struct {
 // ---------- reservation ----------
 
 // waitUntil polls try until it succeeds or ctx ends.
-func waitUntil(ctx context.Context, try func() bool) error {
+func (r *TaskRepository) waitUntil(ctx context.Context, try func() bool) error {
 	for !try() {
+		r.db.stripes.noteWait()
 		timer := time.NewTimer(reservePoll)
 		select {
 		case <-ctx.Done():
@@ -65,28 +66,32 @@ func waitUntil(ctx context.Context, try func() bool) error {
 
 // tryReserve marks taskID in flight unless a claim or another admin
 // operation already moves it. It is the in-flight set claims use: popHint
-// skips (and drops the hint of) an in-flight task, and a claim keeps its own
-// mark until its commit. So a reserved task cannot be claimed, and a task
-// that is being claimed cannot be reserved.
+// skips an in-flight task, and a claim keeps its own mark until its commit. So
+// a reserved task cannot be claimed, and a task that is being claimed cannot
+// be reserved. A hint that is published or met meanwhile is sent on release.
+//
+// The mark keeps claims away. The stripe of the task, which every admin
+// operation takes after it, keeps away everything else: a nack, a defer, a
+// result, the end of a lease.
 func (r *TaskRepository) tryReserve(taskID string) bool {
 	r.dispatchMu.Lock()
 	defer r.dispatchMu.Unlock()
 	if _, busy := r.inflight[taskID]; busy {
 		return false
 	}
-	r.inflight[taskID] = struct{}{}
+	r.inflight[taskID] = flight{}
 	r.noteFootprintLocked()
 	return true
 }
 
 func (r *TaskRepository) reserve(ctx context.Context, taskID string) error {
-	return waitUntil(ctx, func() bool { return r.tryReserve(taskID) })
+	return r.waitUntil(ctx, func() bool { return r.tryReserve(taskID) })
 }
 
 func (r *TaskRepository) release(taskID string) {
 	r.dispatchMu.Lock()
 	defer r.dispatchMu.Unlock()
-	delete(r.inflight, taskID)
+	r.landLocked(taskID)
 	r.noteFootprintLocked()
 }
 
@@ -95,7 +100,7 @@ func (r *TaskRepository) release(taskID string) {
 // bucket until the returned unlock runs.
 func (r *TaskRepository) lockDelayed(ctx context.Context, cmd domain.Command, tenantID string) (func(), error) {
 	flag := r.delayedMoveFlagFor(cmd, tenantID)
-	if err := waitUntil(ctx, func() bool { return flag.CompareAndSwap(0, 1) }); err != nil {
+	if err := r.waitUntil(ctx, func() bool { return flag.CompareAndSwap(0, 1) }); err != nil {
 		return nil, err
 	}
 	return func() { flag.Store(0) }, nil
@@ -185,8 +190,7 @@ func (r *TaskRepository) stageRequeue(b *pebbledb.Batch, task *domain.Task, dlqK
 	)
 }
 
-// publishRequeued makes a committed requeue claimable. The caller must have
-// released the task first: a hint for an in-flight task is not sent.
+// publishRequeued makes a committed requeue claimable.
 func (r *TaskRepository) publishRequeued(task *domain.Task, seq uint64) {
 	r.publishPending(task.Command, task.TenantID, coretask.NormalizePriority(task.Priority), seq, task.ID)
 	metrics.QueueDepth.WithLabelValues(string(task.Command), "ready").Inc()
@@ -377,33 +381,25 @@ func (r *TaskRepository) DeleteTask(ctx context.Context, taskID string) error {
 	if err := r.reserve(ctx, taskID); err != nil {
 		return err
 	}
-	ready, err := r.deleteReserved(ctx, taskID)
-	if err != nil && ready != nil {
-		// A claim drops the hint of a reserved task; put it back.
-		r.finishHint(ready.cmd, ready.tenantID, ready.prio, pendingHint{seq: ready.seq, id: taskID}, true)
-		return err
-	}
-	r.release(taskID)
-	return err
+	defer r.release(taskID)
+	return r.deleteReserved(ctx, taskID)
 }
 
-// deleteReserved deletes a reserved task. On failure after its pending
-// entry was located it returns that entry, so the caller can republish
-// the claim hint.
-func (r *TaskRepository) deleteReserved(ctx context.Context, taskID string) (*readyEntry, error) {
+// deleteReserved deletes a reserved task.
+func (r *TaskRepository) deleteReserved(ctx context.Context, taskID string) error {
 	task, err := r.Get(ctx, taskID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if task.Status == domain.StatusInProgress {
-		return nil, domain.ErrTaskInProgress
+		return domain.ErrTaskInProgress
 	}
 	if coretask.AwaitsDelayedMove(task) {
 		// The sweep counts the entries it removes, so it must not meet this
 		// one while it is deleted.
 		unlockDelayed, err := r.lockDelayed(ctx, task.Command, task.TenantID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		defer unlockDelayed()
 	}
@@ -413,7 +409,7 @@ func (r *TaskRepository) deleteReserved(ctx context.Context, taskID string) (*re
 	// retention may have removed it. Nothing makes a reserved task start to
 	// wait.
 	if task, err = r.Get(ctx, taskID); err != nil {
-		return nil, err
+		return err
 	}
 	b := r.db.Batch()
 	defer b.Close()
@@ -429,11 +425,11 @@ func (r *TaskRepository) deleteReserved(ctx context.Context, taskID string) (*re
 	)
 	switch {
 	case err != nil:
-		return nil, err
+		return err
 	case task.Status != domain.StatusPending:
-		return nil, r.db.CommitBatch(b)
+		return r.db.CommitBatch(b)
 	case task.LastKnownLocation == domain.LocationDelayed:
-		return nil, r.deleteDelayed(b, task)
+		return r.deleteDelayed(b, task)
 	default:
 		return r.deleteReady(b, task)
 	}
@@ -442,25 +438,23 @@ func (r *TaskRepository) deleteReserved(ctx context.Context, taskID string) (*re
 // deleteReady adds the task's pending entry to b and commits. The entry's
 // sequence is not in the body, so it is found in the task's own priority
 // bucket.
-func (r *TaskRepository) deleteReady(b *pebbledb.Batch, task *domain.Task) (*readyEntry, error) {
-	prio := coretask.NormalizePriority(task.Priority)
-	lower, upper := PrefixPendingPrio(task.Command, task.TenantID, prio)
+func (r *TaskRepository) deleteReady(b *pebbledb.Batch, task *domain.Task) error {
+	lower, upper := PrefixPendingPrio(task.Command, task.TenantID, coretask.NormalizePriority(task.Priority))
 	key, err := r.findIndexEntry(lower, upper, task.ID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if key == nil {
-		return nil, r.db.CommitBatch(b)
+		return r.db.CommitBatch(b)
 	}
-	entry := &readyEntry{cmd: task.Command, tenantID: task.TenantID, prio: prio, seq: beUint64(key[len(lower):])}
 	if err := b.Delete(key, nil); err != nil {
-		return entry, err
+		return err
 	}
 	if err := r.db.CommitBatch(b); err != nil {
-		return entry, err
+		return err
 	}
 	metrics.QueueDepth.WithLabelValues(string(task.Command), "ready").Dec()
-	return entry, nil
+	return nil
 }
 
 // deleteDelayed adds the task's delayed entry to b and commits. The caller

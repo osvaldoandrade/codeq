@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"slices"
 	"sync"
@@ -153,6 +154,18 @@ func TestWaitingClaimLearnsOfEveryWayATaskBecomesReady(t *testing.T) {
 		t.Helper()
 		return deadLetter(t, repo, waitCmd, waitTenant, 0)
 	}
+	// busy is a ready task that somebody else looks at, so claims pass it by.
+	busy := func(t *testing.T, repo *TaskRepository) *domain.Task {
+		t.Helper()
+		task := waitEnqueue(t, repo, waitCmd, time.Time{})
+		if !repo.tryReserve(task.ID) {
+			t.Fatal("setup: the task is in flight already")
+		}
+		if got, ok := waitClaim(t, repo, waitCmd); ok {
+			t.Fatalf("setup: a claim took %s although it is in flight", got.ID)
+		}
+		return task
+	}
 	none := func(*testing.T, *TaskRepository) *domain.Task { return nil }
 	tests := []struct {
 		name  string
@@ -172,6 +185,14 @@ func TestWaitingClaimLearnsOfEveryWayATaskBecomesReady(t *testing.T) {
 		}},
 		{"abandon", taken, func(r *TaskRepository, task *domain.Task) error {
 			return tryAbandon(r, task.ID)
+		}},
+		{"a claim that is taken back", taken, func(r *TaskRepository, task *domain.Task) error {
+			_, err := r.Release(context.Background(), task, coretask.Limits{MaxAttempts: 5})
+			return err
+		}},
+		{"the end of a refused requeue", busy, func(r *TaskRepository, task *domain.Task) error {
+			r.release(task.ID)
+			return nil
 		}},
 		{"requeue of a dead-lettered task", dead, func(r *TaskRepository, task *domain.Task) error {
 			_, err := r.RequeueDLQTask(context.Background(), task.ID)
@@ -647,7 +668,26 @@ func TestDelayedTaskReachesAWaitingClaimWhenDue(t *testing.T) {
 		due := time.Now().Add(delay)
 		arrives(t, got, waitEnqueue(t, repo, waitCmd, due), due)
 	})
-	t.Run("nack with a delay", func(t *testing.T) {
+	for name, giveBack := range map[string]func(repository.TaskRepository, string, int) error{
+		"nack with a delay":  tryNack,
+		"defer with a delay": tryDefer,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			repo := newWaitRepo(t)
+			task := waitEnqueue(t, repo, waitCmd, time.Time{})
+			if _, ok := waitClaim(t, repo, waitCmd); !ok {
+				t.Fatal("setup: nothing to claim")
+			}
+			got := startClaim(t, repo, &repo.db.activity)
+			due := time.Now().Add(delay)
+			if err := giveBack(repo, task.ID, int(delay/time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			arrives(t, got, task, due)
+		})
+	}
+	t.Run("a lease the reaper ended", func(t *testing.T) {
 		t.Parallel()
 		repo := newWaitRepo(t)
 		task := waitEnqueue(t, repo, waitCmd, time.Time{})
@@ -655,8 +695,12 @@ func TestDelayedTaskReachesAWaitingClaimWhenDue(t *testing.T) {
 			t.Fatal("setup: nothing to claim")
 		}
 		got := startClaim(t, repo, &repo.db.activity)
-		due := time.Now().Add(delay)
-		if err := tryNack(repo, task.ID, int(delay/time.Second)); err != nil {
+		expireLeaseOf(t, repo.db, task.ID)
+		reaper := NewReaper(repo.db, time.UTC, slog.Default(), ReaperOptions{
+			BackoffPolicy: "fixed", BackoffBaseSeconds: 1, BackoffMaxSeconds: 5, OnDelayed: repo.NoteDelayed,
+		})
+		due := time.Now().Add(time.Second)
+		if _, err := reaper.sweepLeases(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		arrives(t, got, task, due)

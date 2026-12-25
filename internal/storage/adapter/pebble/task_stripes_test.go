@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	pebbledb "github.com/cockroachdb/pebble"
+
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -22,7 +24,7 @@ const rivalWorker = "worker-rival"
 
 // interleave starts second at the one moment that matters: first has read the
 // task and is about to commit. first goes on when second is done, or waits for
-// the stripe that first holds. No clock takes part, so the order is the same on
+// something that first holds. No clock takes part, so the order is the same on
 // every run. When first commits nothing there is no such moment, and second
 // follows it.
 func interleave(db *DB, first, second func() error) (firstErr, secondErr error) {
@@ -109,7 +111,7 @@ func nackChange(delaySeconds int) func(*changeFixture, changed) error {
 	}
 }
 
-// The changes of a task, except those of an administrator.
+// The changes a worker, the server and a claim make.
 var (
 	completeIt = change{"result", submitChange(domain.StatusCompleted)}
 	failIt     = change{"failed result", submitChange(domain.StatusFailed)}
@@ -154,7 +156,7 @@ var (
 	}}
 )
 
-// The changes of a task that has ended.
+// The changes an administrator and retention make.
 var (
 	requeueIt = change{"requeue from the dead letters", func(f *changeFixture, task changed) error {
 		_, err := f.repo.RequeueDLQTask(context.Background(), task.id)
@@ -206,7 +208,7 @@ func (f *changeFixture) retention(id string) [][]byte {
 func (f *changeFixture) put(t *testing.T, keys ...[]byte) {
 	t.Helper()
 	for _, key := range keys {
-		if err := f.db.Raw().Set(key, nil, nil); err != nil {
+		if err := f.db.Raw().Set(key, nil, pebbledb.NoSync); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -239,7 +241,7 @@ var taskStates = []struct {
 			t.Helper()
 			return f.heldExpired(t, cmd)
 		},
-		[]change{completeIt, failIt, batchIt, nackIt, nackLater, deferIt, heartbeatIt, progressIt, sweepIt, repairIt, claimIt, claimManyIt},
+		[]change{completeIt, failIt, batchIt, nackIt, nackLater, deferIt, heartbeatIt, progressIt, sweepIt, repairIt, claimIt, claimManyIt, requeueIt, deleteIt},
 	},
 	{
 		"its lease has run out and an old delayed entry is due",
@@ -250,7 +252,7 @@ var taskStates = []struct {
 			f.repo.NoteDelayed(cmd, countTenant)
 			return task
 		},
-		[]change{completeIt, failIt, nackIt, heartbeatIt, sweepIt, repairIt, moveIt, claimIt},
+		[]change{completeIt, failIt, nackIt, heartbeatIt, sweepIt, repairIt, moveIt, claimIt, requeueIt, deleteIt},
 	},
 	{
 		"its delay is over",
@@ -261,7 +263,7 @@ var taskStates = []struct {
 			f.skew += 10 * time.Second
 			return task
 		},
-		[]change{moveIt, claimIt, claimManyIt, completeIt, sweepIt},
+		[]change{moveIt, claimIt, claimManyIt, completeIt, sweepIt, requeueIt, deleteIt},
 	},
 	{
 		// Two requeues of one lease, one with a delay, could leave this
@@ -277,7 +279,7 @@ var taskStates = []struct {
 			f.repo.publishPending(cmd, countTenant, 0, seq, task.ID)
 			return task
 		},
-		[]change{moveIt, claimIt, claimManyIt},
+		[]change{moveIt, claimIt, claimManyIt, deleteIt},
 	},
 	{
 		"it is ready and an old in-progress entry is left",
@@ -288,7 +290,7 @@ var taskStates = []struct {
 			f.put(t, KeyInprog(cmd, countTenant, task.ID))
 			return task
 		},
-		[]change{repairIt, claimIt, claimManyIt},
+		[]change{repairIt, claimIt, claimManyIt, requeueIt, deleteIt},
 	},
 	{
 		"it is dead-lettered",
@@ -298,18 +300,25 @@ var taskStates = []struct {
 			finishAs(t, f.results, countWorker, countTenant, task.ID, domain.StatusFailed)
 			return task
 		},
-		[]change{requeueIt, requeueAll, deleteIt, retainIt, cleanIt, completeIt, sweepIt},
+		[]change{requeueIt, requeueAll, deleteIt, retainIt, cleanIt, completeIt, sweepIt, claimIt},
 	},
 }
 
-// givesWay holds the changes that find nothing to do while another one moves
-// the task, as if they had come a moment before it was due.
-var givesWay = map[string]bool{claimIt.name: true, claimManyIt.name: true, moveIt.name: true}
+// givesWay holds the changes that find nothing to do while another one has the
+// task, and what is left of them then. A claim still repairs leases and moves
+// the tasks that are due; it takes this one next time.
+var givesWay = map[string]func(*changeFixture, changed) error{
+	claimIt.name:     claimNothing,
+	claimManyIt.name: claimNothing,
+	moveIt.name:      func(*changeFixture, changed) error { return nil },
+}
 
-// reserves holds the changes that mark the task as in flight. They keep each
-// other apart before they come to the stripe, so one of them does not start in
-// the window of another.
-var reserves = map[string]bool{claimIt.name: true, claimManyIt.name: true, requeueIt.name: true, requeueAll.name: true, deleteIt.name: true}
+func claimNothing(f *changeFixture, task changed) error {
+	ctx := context.Background()
+	_, moveErr := f.repo.moveDueDelayedForTenant(ctx, task.cmd, 50, countTenant)
+	_, repairErr := f.repo.requeueExpired(ctx, task.cmd, 50, 3, countTenant)
+	return errors.Join(moveErr, repairErr)
+}
 
 // outcome is what two changes of a task came to. It leaves out what depends on
 // the moment: times, sequences and scores.
@@ -325,20 +334,39 @@ func codeOf(err error) string {
 	return domain.CodeOf(err)
 }
 
+// entries lists the kinds of queue entry the task has.
+func (f *changeFixture) entries(t *testing.T, task changed) []string {
+	t.Helper()
+	lower := []byte(pQueue + cmdSeg(task.cmd) + "/")
+	it, err := f.db.Iter(lower, prefixUpper(lower))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer it.Close()
+	var kinds []string
+	for valid := it.First(); valid; valid = it.Next() {
+		if indexedID(it.Key()) == task.id {
+			kinds = append(kinds, strings.Split(string(it.Key()[len(lower):]), "/")[1])
+		}
+	}
+	slices.Sort(kinds)
+	return kinds
+}
+
 // describe tells the state of a task and what the store and the lease table
 // keep about it, and whether a task that waits can be claimed.
 func (f *changeFixture) describe(t *testing.T, task changed) string {
 	t.Helper()
-	var kinds []string
-	for _, key := range indexKeys(t, f.db, task.id) {
-		kinds = append(kinds, strings.Split(strings.TrimPrefix(key, pQueue), "/")[2])
-	}
-	slices.Sort(kinds)
 	_, leased := f.db.Leases.Get(task.id)
 	got, err := f.repo.Get(context.Background(), task.id)
 	if err != nil {
-		return fmt.Sprintf("%s, entries %v, leased %v", codeOf(err), kinds, leased)
+		// An entry of a task that is gone goes with the claim that meets it.
+		if ghost := f.claim(t, task.cmd); ghost != nil {
+			t.Fatalf("a claim returned the deleted task: %+v", ghost)
+		}
+		return fmt.Sprintf("%s, entries %v, leased %v", codeOf(err), f.entries(t, task), leased)
 	}
+	kinds := f.entries(t, task)
 	state := fmt.Sprintf("%s at %s, worker %q, lease ends %v, attempts %d, deferrals %d, error %q, progress %s, result %v, entries %v, leased %v",
 		got.Status, got.LastKnownLocation, got.WorkerID, got.LeaseUntil != "", got.Attempts, got.Deferrals, got.Error, got.Progress, stored(t, f.db, KeyResult(task.id)), kinds, leased)
 	if got.Status == domain.StatusPending {
@@ -371,15 +399,14 @@ func TestTwoChangesOfATaskEndLikeOneAfterTheOther(t *testing.T) {
 				secondErr := second()
 				return first(), secondErr
 			}
-			alone := func(_ *DB, first, _ func() error) (error, error) { return first(), nil }
 			for _, first := range from.changes {
 				for _, second := range from.changes {
-					if reserves[first.name] && reserves[second.name] {
-						continue
-					}
 					allowed := []outcome{run(first, second, inOrder), run(first, second, reversed)}
-					if givesWay[second.name] {
-						allowed = append(allowed, run(first, second, alone))
+					if rest, ok := givesWay[first.name]; ok {
+						allowed = append(allowed, run(change{first.name, rest}, second, inOrder))
+					}
+					if rest, ok := givesWay[second.name]; ok {
+						allowed = append(allowed, run(first, change{second.name, rest}, inOrder), run(first, change{second.name, rest}, reversed))
 					}
 					if got := run(first, second, interleave); !slices.Contains(allowed, got) {
 						t.Errorf("%q in the window of %q:\n  got %+v\n want one of %+v", second.name, first.name, got, allowed)
