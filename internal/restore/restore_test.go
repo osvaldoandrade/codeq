@@ -282,12 +282,13 @@ func TestOnlyAnEmptyDirectoryIsWritten(t *testing.T) {
 
 	// The directory of a restore, or of a server, is one that holds something.
 	into = t.TempDir()
-	if err := os.Mkdir(filepath.Join(into, lostAndFound), 0o700); err != nil {
+	err = errors.Join(os.Mkdir(filepath.Join(into, lostAndFound), 0o700), os.WriteFile(filepath.Join(into, placeholder), []byte("x"), 0o600))
+	if err != nil {
 		t.Fatal(err)
 	}
 	first, err := Run(t.Context(), restoring(from, into))
 	if err != nil {
-		t.Fatalf("a volume with nothing but %s: %v", lostAndFound, err)
+		t.Fatalf("a new volume: %v", err)
 	}
 	if _, err := Run(t.Context(), restoring(from, into)); !errors.As(err, &occupied) {
 		t.Fatalf("a second restore into it: %v", err)

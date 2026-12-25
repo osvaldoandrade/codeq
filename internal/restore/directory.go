@@ -21,6 +21,9 @@ const (
 	// lostAndFound is a directory that a file system puts into its root, which is
 	// where a volume of its own is mounted.
 	lostAndFound = "lost+found"
+	// placeholder is a file that the image of the server has in its empty data
+	// directory (Dockerfile). Docker copies it into a new volume.
+	placeholder = ".keep"
 )
 
 // NotEmptyError refuses a directory that holds something.
@@ -101,7 +104,7 @@ func look(path string) (left []string, err error) {
 	interrupted := false
 	for _, entry := range entries {
 		switch name := entry.Name(); name {
-		case lockName, lostAndFound:
+		case lockName, lostAndFound, placeholder:
 		case datadir.UnfinishedRestore:
 			interrupted = true
 		default:
