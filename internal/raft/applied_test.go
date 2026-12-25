@@ -18,6 +18,7 @@ import (
 	hraft "github.com/hashicorp/raft"
 
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
+	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 )
 
 // The tests in this file drive what one voter keeps on disk (the log, the
@@ -136,7 +137,7 @@ func (o oldBuild) restore(t *testing.T, content []byte) {
 	if err := errors.Join(
 		validateSnapshotHeader(br),
 		o.db.DeleteRange([]byte(snapshotStatePrefix), []byte(snapshotStateEnd), pebbledb.NoSync),
-		restoreSnapshotEntries(br, o.db, pebbledb.NoSync),
+		restoreSnapshotEntries(br, walsync.NewWriter(o.db, false)),
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -231,11 +232,9 @@ func (n *diskNode) openWith(t *testing.T, marks func(storeopen.Marks) storeopen.
 	}
 	n.store, n.applied, n.handed = store, nil, 0
 	db := store.DB()
-	n.logs, n.fsm = newLogStore(db), newFSM(db)
+	w := walsync.NewWriter(db, n.durable)
+	n.logs, n.fsm = newLogStore(w), newFSM(w)
 	n.fsm.logOut = io.Discard
-	if n.durable {
-		n.logs.writeOptions, n.fsm.writeOptions = pebbledb.Sync, pebbledb.Sync
-	}
 	n.fsm.log, n.fsm.snapshots = n.logs, n.snaps
 	n.fsm.beforeApply = func(index uint64) { n.applied = append(n.applied, index) }
 	n.logs.cut = func(from uint64) error { return n.fsm.cutLog(from, n.handed) }

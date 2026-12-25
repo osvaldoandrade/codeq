@@ -442,7 +442,6 @@ func openMuxAcceptor(cfg *config.Config) (*raftpkg.MuxAcceptor, error) {
 func openRaftShard(ctx context.Context, cfg *config.Config, pc pebbleConfig, mux *raftpkg.MuxAcceptor, idx int, shardDB *pebblestore.DB, snapshotRetain int, guard *raftpkg.KeyGuard) (*raftpkg.DB, error) {
 	raftCfg := raftSettings(cfg)
 	raftCfg.Path = shardDataPath(pc, idx)
-	raftCfg.FsyncOnCommit = pc.FsyncOnCommit
 	// Resolved by snapshotRetain; zero selects the raft package default (2).
 	raftCfg.SnapshotRetain = snapshotRetain
 	raftCfg.StoreMarks = shardDB.OpenMarks()
@@ -454,7 +453,7 @@ func openRaftShard(ctx context.Context, cfg *config.Config, pc pebbleConfig, mux
 	if hook := raftBeforeApply; hook != nil {
 		raftCfg.BeforeApply = func(index uint64) { hook(cfg.Raft.SelfID, index) }
 	}
-	rdb, err := raftpkg.OpenWithPebble(ctx, raftCfg, shardDB.Raw())
+	rdb, err := raftpkg.OpenWithPebble(ctx, raftCfg, shardDB.Writer())
 	if err != nil {
 		return nil, fmt.Errorf("raft open shard %d: %w", idx, err)
 	}

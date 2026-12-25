@@ -13,6 +13,8 @@ import (
 	"github.com/cockroachdb/pebble/vfs"
 	"github.com/cockroachdb/pebble/vfs/errorfs"
 	hraft "github.com/hashicorp/raft"
+
+	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 )
 
 const durableRaftNodeID = "node-1"
@@ -62,8 +64,8 @@ func TestDurableRaftStorageLayersSyncActualWAL(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	logs, stable, fsm := newLogStore(db), newStableStore(db), newFSM(db)
-	logs.writeOptions, stable.writeOptions, fsm.writeOptions = pebbledb.Sync, pebbledb.Sync, pebbledb.Sync
+	w := walsync.NewWriter(db, true)
+	logs, stable, fsm := newLogStore(w), newStableStore(w), newFSM(w)
 	assertSync := func(name string, run func() error) {
 		t.Helper()
 		before := syncs.Load()
@@ -104,8 +106,8 @@ func TestRaftFsyncSettingPropagatesAndLegacyDefaultStaysOff(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			if db.DurableWrites() != durable || db.fsm.writeOptions.Sync != durable {
-				t.Fatalf("durability config lost: advertised=%v FSM=%v", db.DurableWrites(), db.fsm.writeOptions.Sync)
+			if db.DurableWrites() != durable {
+				t.Fatalf("durability config lost: advertised=%v", db.DurableWrites())
 			}
 			if err = db.WaitLeader(ctx); err != nil {
 				t.Fatal(err)

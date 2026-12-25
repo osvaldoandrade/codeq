@@ -133,13 +133,13 @@ func (f *fsm) start(marks storeopen.Marks) (StartPoint, error) {
 	f.recording = marks.Current != 0
 	f.reached = snapshot.index
 	if replay != "" {
-		if err := f.pebble.Delete(appliedKey, f.writeOptions); err != nil {
+		if err := f.writer.Delete(appliedKey); err != nil {
 			return StartPoint{}, fmt.Errorf("drop applied record: %w", err)
 		}
 		return f.replayPoint(snapshot, replay)
 	}
 	record.opener = marks.Current
-	if err := f.pebble.Set(appliedKey, record.encode(), f.writeOptions); err != nil {
+	if err := f.writer.Set(appliedKey, record.encode()); err != nil {
 		return StartPoint{}, fmt.Errorf("renew applied record: %w", err)
 	}
 	if record.last.index > snapshot.index {
@@ -264,7 +264,7 @@ func (f *fsm) cutLog(from, handedOver uint64) error {
 		return nil
 	}
 	f.recording = false
-	if err := f.pebble.Delete(appliedKey, f.writeOptions); err != nil {
+	if err := f.writer.Delete(appliedKey); err != nil {
 		return fmt.Errorf("drop applied record: %w", err)
 	}
 	return nil

@@ -3,18 +3,9 @@ package pebble
 import (
 	"context"
 
-	pebbledb "github.com/cockroachdb/pebble"
-
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
-
-func (d *DB) writeOptions() *pebbledb.WriteOptions {
-	if d.fsyncOnCommit {
-		return pebbledb.Sync
-	}
-	return pebbledb.NoSync
-}
 
 // confirmAbsoluteReplay flushes an opaque WAL fence (or commits it through
 // Raft) without rewriting task state. A previous failed Sync may have left a
@@ -55,7 +46,7 @@ func (r *TaskRepository) confirmAbsoluteReplay(ctx context.Context, task *domain
 // DurableWrites verifies the local persistence setting and replication owner.
 // Every Raft member must run the same durable setting before opt-in activation.
 func (d *DB) DurableWrites() bool {
-	if !d.fsyncOnCommit {
+	if !d.writer.Durable() {
 		return false
 	}
 	if d.repl == nil {

@@ -67,7 +67,7 @@ func openRaftVoters(t *testing.T, ctx context.Context, n int) []*raftVoter {
 			Path: dir, SelfID: v.id, BindAddr: peers[v.id], Bootstrap: true, PeerAddrs: peers, StreamLayer: layer,
 			HeartbeatMS: 200, ElectionMS: 200, LeaderLeaseMS: 100, CommitMS: 10, ApplyTimeout: 5 * time.Second,
 			BeforeApply: func(uint64) { v.apply.Wait() },
-		}, db.Raw())
+		}, db.Writer())
 		if err != nil {
 			_ = db.Close()
 			t.Fatal(err)

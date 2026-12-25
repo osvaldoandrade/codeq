@@ -10,6 +10,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
+	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -61,7 +62,7 @@ func (f *policyFixture) create(cmd domain.Command, priority, maxAttempts int) (*
 }
 
 // syncCommits makes db durable, as a topic for tasks with a deadline wants it.
-func syncCommits(db *DB) { db.fsyncOnCommit = true }
+func syncCommits(db *DB) { db.writer = walsync.NewWriter(db.db, true) }
 
 func TestPolicyFor(t *testing.T) {
 	ctx := context.Background()

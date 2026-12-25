@@ -20,6 +20,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
+	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -29,7 +30,9 @@ import (
 // bootstrap a fresh cluster; only the first node started in a new
 // deployment should do this.
 type Config struct {
-	Path          string
+	Path string
+	// FsyncOnCommit has Open sync every commit of the store it opens.
+	// OpenWithPebble commits through the Writer it is given.
 	FsyncOnCommit bool
 	SelfID        string
 	BindAddr      string
@@ -260,7 +263,7 @@ func Open(ctx context.Context, cfg Config) (*DB, error) {
 		return nil, fmt.Errorf("pebble open %s: %w", statePath, err)
 	}
 	cfg.StoreMarks = store.Marks()
-	d, err := openInternal(ctx, cfg, store.DB())
+	d, err := openInternal(ctx, cfg, walsync.NewWriter(store.DB(), cfg.FsyncOnCommit))
 	if err != nil {
 		_ = store.Close()
 		return nil, err
@@ -270,18 +273,20 @@ func Open(ctx context.Context, cfg Config) (*DB, error) {
 }
 
 // OpenWithPebble wires raft replication on top of a *pebble.DB the
-// caller already opened. The caller keeps ownership of pdb (raft.DB
-// won't close it). The same pebble instance backs the FSM, LogStore,
-// StableStore, and the caller's reads/writes — under distinct prefixes
-// so they don't collide (codeq/* user state, raft/log/*, raft/stable/*).
-func OpenWithPebble(ctx context.Context, cfg Config, pdb *pebbledb.DB) (*DB, error) {
-	if pdb == nil {
-		return nil, errors.New("raft: pdb is required")
+// caller already opened. The caller keeps ownership of the store (raft.DB
+// won't close it) and passes its Writer, so that whatever syncs the
+// caller's commits covers Raft's too. The same pebble instance backs the
+// FSM, LogStore, StableStore, and the caller's reads/writes — under distinct
+// prefixes so they don't collide (codeq/* user state, raft/log/*,
+// raft/stable/*).
+func OpenWithPebble(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, error) {
+	if w == nil {
+		return nil, errors.New("raft: the store's writer is required")
 	}
-	return openInternal(ctx, cfg, pdb)
+	return openInternal(ctx, cfg, w)
 }
 
-func openInternal(ctx context.Context, cfg Config, pdb *pebbledb.DB) (*DB, error) {
+func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, error) {
 	switch {
 	case cfg.SelfID == "":
 		return nil, errors.New("raft: SelfID is required")
@@ -291,7 +296,7 @@ func openInternal(ctx context.Context, cfg Config, pdb *pebbledb.DB) (*DB, error
 		return nil, errors.New("raft: Path is required (for snapshot dir)")
 	}
 	d := &DB{
-		pebble:       pdb,
+		pebble:       w.DB(),
 		cfg:          cfg,
 		leaderCh:     make(chan bool, 8),
 		stopCh:       make(chan struct{}),
@@ -303,15 +308,10 @@ func openInternal(ctx context.Context, cfg Config, pdb *pebbledb.DB) (*DB, error
 	if err != nil {
 		return nil, fmt.Errorf("snapshot store: %w", err)
 	}
-	files := raftFiles{logs: newLogStore(pdb), stable: newStableStore(pdb), snaps: snaps}
-	d.fsm = newFSM(pdb)
+	files := raftFiles{logs: newLogStore(w), stable: newStableStore(w), snaps: snaps}
+	d.fsm = newFSM(w)
 	d.fsm.beforeApply, d.fsm.applied = cfg.BeforeApply, cfg.Applied
 	d.fsm.log, d.fsm.snapshots = files.logs, snaps
-	if cfg.FsyncOnCommit {
-		files.logs.writeOptions = pebbledb.Sync
-		files.stable.writeOptions = pebbledb.Sync
-		d.fsm.writeOptions = pebbledb.Sync
-	}
 	// First thing on an open store: until the record carries the mark of this
 	// open, a crash costs the next start a replay.
 	if d.start, err = d.fsm.start(cfg.StoreMarks); err != nil {

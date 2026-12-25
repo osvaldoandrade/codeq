@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	pebbledb "github.com/cockroachdb/pebble"
+
+	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 )
 
 func openStableStoreTestDB(t *testing.T) (*pebbledb.DB, *stableStore) {
@@ -14,7 +16,7 @@ func openStableStoreTestDB(t *testing.T) (*pebbledb.DB, *stableStore) {
 		t.Fatalf("pebble open: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	return db, newStableStore(db)
+	return db, newStableStore(walsync.NewWriter(db, false))
 }
 
 func TestStableStore_GetMissingReturnsNil(t *testing.T) {
