@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/url"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -15,22 +16,27 @@ import (
 )
 
 const (
-	maxAttempts     = 100
-	maxNameLength   = 63
-	fieldCron       = "cron"
-	fieldTimezone   = "timezone"
-	fieldCommand    = "command"
-	fieldPayload    = "payload"
-	fieldPriority   = "priority"
-	fieldAttempts   = "maxAttempts"
-	fieldWebhook    = "webhook"
-	fieldName       = "name"
-	fieldTenant     = "tenantId"
-	nullPayload     = "null"
-	cronTZPrefix    = "CRON_TZ="
-	legacyTZPrefix  = "TZ="
-	idSeparator     = "."
-	slotKeyNullByte = "\x00"
+	maxAttempts        = 100
+	maxNameLength      = 200
+	maxJitterSeconds   = 3600
+	fieldCron          = "cron"
+	fieldTimezone      = "timezone"
+	fieldCommand       = "command"
+	fieldPayload       = "payload"
+	fieldPriority      = "priority"
+	fieldAttempts      = "maxAttempts"
+	fieldWebhook       = "webhook"
+	fieldJitter        = "jitterSeconds"
+	fieldCatchUpPolicy = "catchUp.policy"
+	fieldCatchUpMax    = "catchUp.max"
+	fieldOverlap       = "overlap"
+	fieldName          = "name"
+	fieldTenant        = "tenantId"
+	nullPayload        = "null"
+	cronTZPrefix       = "CRON_TZ="
+	legacyTZPrefix     = "TZ="
+	idSeparator        = "."
+	slotKeyNullByte    = "\x00"
 )
 
 var (
@@ -53,6 +59,14 @@ type Spec struct {
 	// Paused keeps the schedule without firing; resuming starts from the
 	// next slot after the resume, never catching up the paused period.
 	Paused bool `json:"paused,omitempty"`
+	// JitterSeconds delays the task of each slot by a random time up to it, so
+	// that schedules of one slot do not run in the same second.
+	JitterSeconds int `json:"jitterSeconds,omitempty"`
+	// CatchUp says which missed slots still fire; nil means CatchUpOne.
+	CatchUp *CatchUp `json:"catchUp,omitempty"`
+	// Overlap says whether a slot fires while the task of the slot before it
+	// is unfinished; empty means OverlapAllow.
+	Overlap Overlap `json:"overlap,omitempty"`
 }
 
 // Schedule is a persisted schedule: its spec, identity and firing state.
@@ -67,8 +81,15 @@ type Schedule struct {
 	NextRunAt  time.Time  `json:"nextRunAt"`
 	LastRunAt  *time.Time `json:"lastRunAt,omitempty"`
 	LastTaskID string     `json:"lastTaskId,omitempty"`
-	CreatedAt  time.Time  `json:"createdAt"`
-	UpdatedAt  time.Time  `json:"updatedAt"`
+	// CatchUpRuns counts the missed slots that a catch-up under CatchUpAll has
+	// gone through, and is zero outside of one. It is stored so that
+	// CatchUp.Max also holds when the leader changes on the way.
+	CatchUpRuns int `json:"catchUpRuns,omitempty"`
+	// RecentRuns are the last MaxRecentRuns entries of the history, the latest
+	// first.
+	RecentRuns []Run     `json:"recentRuns,omitempty"`
+	CreatedAt  time.Time `json:"createdAt"`
+	UpdatedAt  time.Time `json:"updatedAt"`
 }
 
 // Expression is a parsed cron rule bound to its timezone.
@@ -116,11 +137,7 @@ func PhysicalID(tenantID, name string) string {
 }
 
 // SameSpec reports semantic equality of two normalized specs.
-func SameSpec(a, b Spec) bool {
-	return a.Cron == b.Cron && a.Timezone == b.Timezone && a.Command == b.Command &&
-		bytes.Equal(a.Payload, b.Payload) && a.Priority == b.Priority &&
-		a.MaxAttempts == b.MaxAttempts && a.Webhook == b.Webhook && a.Paused == b.Paused
-}
+func SameSpec(a, b Spec) bool { return reflect.DeepEqual(a, b) }
 
 // SameTiming reports whether two specs fire on the same slots.
 func SameTiming(a, b Spec) bool {
@@ -158,7 +175,7 @@ func ValidateIdentity(tenantID, name string) error {
 		return err
 	}
 	if len(name) > maxNameLength || !namePattern.MatchString(name) {
-		return &ValidationError{Field: fieldName, Message: "must be a DNS label with at most 63 characters"}
+		return &ValidationError{Field: fieldName, Message: "must be 1 to 200 lowercase letters, digits and dashes, starting and ending with a letter or a digit"}
 	}
 	return nil
 }
@@ -173,7 +190,12 @@ func normalize(spec Spec) (Spec, error) {
 	if err := validateTask(spec); err != nil {
 		return Spec{}, err
 	}
-	if len(spec.Payload) > 0 {
+	if err := validateFiring(spec); err != nil {
+		return Spec{}, err
+	}
+	if len(spec.Payload) == 0 {
+		spec.Payload = nil
+	} else {
 		var compact bytes.Buffer
 		if err := json.Compact(&compact, spec.Payload); err != nil {
 			return Spec{}, &ValidationError{Field: fieldPayload, Message: "must be valid JSON"}
@@ -212,6 +234,22 @@ func validateTask(spec Spec) error {
 		return &ValidationError{Field: fieldAttempts, Message: "must be between 0 (server default) and 100"}
 	}
 	return validateWebhook(spec.Webhook)
+}
+
+// validateFiring checks the fields that say how the slots fire.
+func validateFiring(spec Spec) error {
+	if spec.JitterSeconds < 0 || spec.JitterSeconds > maxJitterSeconds {
+		return &ValidationError{Field: fieldJitter, Message: "must be between 0 and 3600"}
+	}
+	switch spec.Overlap {
+	case "", OverlapAllow, OverlapSkip:
+	default:
+		return &ValidationError{Field: fieldOverlap, Message: "must be allow or skip"}
+	}
+	if spec.CatchUp == nil {
+		return nil
+	}
+	return spec.CatchUp.validate()
 }
 
 func validateWebhook(webhook string) error {
