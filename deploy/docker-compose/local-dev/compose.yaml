@@ -2,7 +2,7 @@ name: codeq-dev
 
 services:
   codeq:
-    image: golang:1.23
+    image: golang:1.26
     working_dir: /app
     volumes:
       - ../../../:/app
@@ -28,7 +28,8 @@ services:
       - TRACING_OTLP_ENDPOINT=${TRACING_OTLP_ENDPOINT:-jaeger:4317}
       - TRACING_OTLP_INSECURE=${TRACING_OTLP_INSECURE:-true}
       - TRACING_SAMPLE_RATIO=${TRACING_SAMPLE_RATIO:-1.0}
-    command: ["sh", "-c", "go run ./cmd/server"]
+    # GOTOOLCHAIN lets Go fetch the version of go.mod when the image has an older one.
+    command: ["sh", "-c", "GOTOOLCHAIN=auto go run ./cmd/server"]
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:8080/metrics || exit 1"]

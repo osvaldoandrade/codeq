@@ -2,7 +2,9 @@ root = "."
 tmp_dir = "tmp"
 
 [build]
-  cmd = "go build -o ./tmp/codeq-server ./cmd/server"
+  # Go asks Git for the commit, and the Git of a container refuses to read a checkout
+  # that belongs to another user.
+  cmd = "go build -buildvcs=false -o ./tmp/codeq-server ./cmd/server"
   bin = "tmp/codeq-server"
   delay = 500
   exclude_dir = ["tmp", "vendor", "node_modules", "deploy", "docs", "examples", "sdks"]
