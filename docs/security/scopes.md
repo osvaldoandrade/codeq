@@ -102,6 +102,19 @@ A token without a grant, without any worker scope or without a subject is
 refused on these routes, and a stream whose `Hello` and token name no worker
 does not open.
 
+### The commands of a claim
+
+A claim is for the commands it names in `commands`. One without any is for the
+commands that the grant lists.
+
+With `*` in the grant, a claim without commands is for `GENERATE_MASTER` and
+`GENERATE_CREATIVE`, whatever else the grant lists. That is deprecated. From
+v0.7.0 such a claim is for the commands listed next to `*`, and gets
+`400 invalid_request` when there are none. Name the commands in each claim now, or
+list them in place of `*`. Until then the server logs a warning about these
+claims, at most once an hour for each tenant, with the event
+`codeq_deprecated_claim`.
+
 ### One token that creates and works
 
 A token that carries all of this may work, whatever its audience and whether the

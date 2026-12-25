@@ -134,6 +134,7 @@ type schedulerService struct {
 	repo                repository.TaskRepository
 	notifier            NotifierService
 	callback            ResultCallbackService
+	withoutCommands     claimNotice
 	webhooks            WebhookPolicy
 	limits              limits.Limits
 	tz                  *time.Location

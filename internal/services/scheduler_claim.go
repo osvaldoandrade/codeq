@@ -34,9 +34,7 @@ func (s *schedulerService) newClaim(workerID string, commands []domain.Command, 
 	if err := s.limits.ClaimLease(leaseSeconds); err != nil {
 		return claimRequest{}, err
 	}
-	if len(commands) == 0 {
-		commands = []domain.Command{domain.CmdGenerateMaster, domain.CmdGenerateCreative}
-	}
+	commands = s.claimCommands(commands, workerID, tenantID)
 	if leaseSeconds <= 0 {
 		leaseSeconds = s.defaultLease
 	}

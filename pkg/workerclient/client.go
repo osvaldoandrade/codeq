@@ -37,8 +37,11 @@ type Config struct {
 	// server uses the JWT subject from Token.
 	WorkerID string
 
-	// Commands restricts what this worker pulls. nil/empty means "use
-	// whatever the token's eventTypes claim allows".
+	// Commands restricts what this worker pulls. nil/empty means the
+	// commands that the token's eventTypes claim lists. With "*" in that
+	// claim it means GENERATE_MASTER and GENERATE_CREATIVE, but only until
+	// v0.7.0. Name them here: the server then refuses a claim when neither
+	// this nor the token names a command, and Run returns the reason.
 	Commands []string
 
 	// Concurrency is the number of in-flight tasks the client maintains.
