@@ -68,7 +68,7 @@ func TestReadyCountIsHeldToTheLimit(t *testing.T) {
 		srv := &Server{Scheduler: failingBackend{err: &domain.Error{Code: domain.ErrTaskNotFound.Code, Message: "the backend was asked"}}, Limits: declared}
 		sess := scopedSession(t)
 		sess.grant = commandgrant.FromEventTypes([]string{"*"})
-		srv.handleReady(context.Background(), sess, &workerpb.Ready{Commands: []string{"render"}, Count: count})
+		srv.handleReady(context.Background(), context.Background(), sess, &workerpb.Ready{Commands: []string{"render"}, Count: count})
 		got := sent(t, sess).GetError()
 		if reached := got.GetCode() == domain.ErrTaskNotFound.Code; reached != (want == "reached") {
 			t.Errorf("count %d: %+v, want %s", count, got, want)

@@ -57,6 +57,11 @@ message Hello {
 //   - one TaskBatch carrying up to count tasks (count > 1; Phase 6 / Q2).
 // When count==0 the server defaults to 1 for backward compatibility
 // with clients that never set the field.
+//
+// The server holds a Ready until it has a task for it. It gives up only
+// when the claim fails, which it answers with a ServerError, or when the
+// worker closes its side of the stream. Send one Ready per free slot and
+// do not repeat it: each Ready the server holds gets its own task.
 message Ready {
   repeated string commands = 1;
   int32 lease_seconds = 2;

@@ -249,6 +249,11 @@ func (x *Hello) GetWorkerId() string {
 //
 // When count==0 the server defaults to 1 for backward compatibility
 // with clients that never set the field.
+//
+// The server holds a Ready until it has a task for it. It gives up only
+// when the claim fails, which it answers with a ServerError, or when the
+// worker closes its side of the stream. Send one Ready per free slot and
+// do not repeat it: each Ready the server holds gets its own task.
 type Ready struct {
 	state        protoimpl.MessageState `protogen:"open.v1"`
 	Commands     []string               `protobuf:"bytes,1,rep,name=commands,proto3" json:"commands,omitempty"`
