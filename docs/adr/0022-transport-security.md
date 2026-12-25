@@ -1,6 +1,6 @@
 # ADR 0022: Transport security on every listener
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-25
 - **Deciders**: @osvaldoandrade (maintainer)
 - **Tracks**: [roadmap to 1.0](../roadmap-1.0.md) item O1
@@ -109,14 +109,28 @@ chart mounts the secrets and can request them from cert-manager.
 - **TLS everywhere with no plaintext mode**: breaks every deployment that
   terminates TLS upstream.
 
-## Open questions
+## Open questions, settled
+
+Settled on 2026-12-25, when the roadmap was started. They hold unless a later
+ADR changes them.
 
 1. Should a Raft peer certificate be pinned to its peer ID through a
    subject alternative name, or is chaining to the cluster CA enough?
+
+   *Answer*: Chaining to the cluster CA is enough. The CA is the statement
+   of who belongs to the cluster.
+
 2. Should `minVersion` default to 1.3 for Raft, where both ends are
    codeQ?
+
+   *Answer*: 1.2 on every listener, configurable. One default is easier to
+   reason about, and both versions are sound.
+
 3. Is refusing plaintext Raft off loopback, after one release of warning,
    too strict for existing clusters?
+
+   *Answer*: No. The release that adds TLS warns, the next one refuses to
+   start without `raft.allowInsecure: true`, and that setting is one line.
 
 ## References
 

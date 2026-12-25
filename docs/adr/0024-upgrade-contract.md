@@ -1,6 +1,6 @@
 # ADR 0024: Upgrade contract: data format marker, cluster version gate, mixed-version tests
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-25
 - **Deciders**: @osvaldoandrade (maintainer)
 - **Tracks**: [roadmap to 1.0](../roadmap-1.0.md) item O9
@@ -111,13 +111,27 @@ expiry in between.
 - **Detect the shard count from the directory layout**: it fails for the
   move between one shard and several, which changes the layout itself.
 
-## Open questions
+## Open questions, settled
+
+Settled on 2026-12-25, when the roadmap was started. They hold unless a later
+ADR changes them.
 
 1. Should the leader raise the cluster version by itself (proposed), or
    wait for an operator command?
+
+   *Answer*: By itself. `raft.maxClusterVersion` is there for an operator
+   who wants to hold it back.
+
 2. Is one minor of compatibility enough, or should N-2 work as well?
+
+   *Answer*: One minor is enough. Every version supported is a version
+   tested on each change.
+
 3. Should the marker be written by v0.7.0 for all existing directories on
    first start, as proposed, or only by an explicit command?
+
+   *Answer*: On first start, for every existing directory, with a line in
+   the log.
 
 ## References
 

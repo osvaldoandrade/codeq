@@ -1,6 +1,6 @@
 # ADR 0021: Concurrency limits, concurrency and ordering keys, throttling and quotas
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-25
 - **Deciders**: @osvaldoandrade (maintainer)
 - **Tracks**: [roadmap to 1.0](../roadmap-1.0.md) items Q4–Q7
@@ -126,17 +126,38 @@ Wire changes: `concurrencyKey` and `concurrencyLimit` on create and on
 - **Route keyed tasks by key and keep an ID index**: an extra lookup on
   every by-ID route for all tasks, to serve the keyed ones.
 
-## Open questions
+## Open questions, settled
+
+Settled on 2026-12-25, when the roadmap was started. They hold unless a later
+ADR changes them.
 
 1. Should the limit travel on the task (`concurrencyLimit`), or only in
    the queue policy?
+
+   *Answer*: It travels on the task, and the queue policy's
+   `maxInFlightPerKey` is the default for a task that has none.
+
 2. With a key and no limit anywhere, is 1 the right default?
+
+   *Answer*: Yes. A key with no limit anywhere runs one task at a time.
+
 3. On an ordered queue, should a delayed retry hold its key (proposed), or
    let the next task of the key run?
+
+   *Answer*: It holds its key. Letting the next task pass would break the
+   order that the queue was configured for.
+
 4. Is refusing client-chosen IDs for keyed tasks on a sharded store
    acceptable?
+
+   *Answer*: Yes. A keyed create with a client-chosen ID is refused on a
+   store with more than one shard; it works on a single shard.
+
 5. Per-tenant caps live in server configuration here. Do they need an
    operator route so they can change without a restart?
+
+   *Answer*: Server configuration is enough for 1.0. An operator route can
+   be added later.
 
 ## References
 

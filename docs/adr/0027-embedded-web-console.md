@@ -1,6 +1,6 @@
 # ADR 0027: Embedded web console
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-25
 - **Deciders**: @osvaldoandrade (maintainer)
 - **Tracks**: [roadmap to 1.0](../roadmap-1.0.md) item U1
@@ -108,14 +108,26 @@ after them.
 - **Handlers that call internal services directly**: fewer requests, and
   a second path to the data that must repeat every authorization rule.
 
-## Open questions
+## Open questions, settled
+
+Settled on 2026-12-25, when the roadmap was started. They hold unless a later
+ADR changes them.
 
 1. Off by default (proposed), or on when the server listens on loopback
    only?
+
+   *Answer*: Off by default everywhere. What is exposed is a decision of the
+   operator.
+
 2. Is sign-in through the identity provider needed for 1.0, or is a
    pasted token enough?
+
+   *Answer*: A pasted token is enough for 1.0.
+
 3. Should the console be compiled out with a build tag for those who do
    not want it in the binary?
+
+   *Answer*: No. It is small, and off unless enabled.
 
 ## References
 
