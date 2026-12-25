@@ -26,18 +26,20 @@ type taskReader interface {
 }
 
 // leaseHolder is the worker's side of a claimed task. Every operation first
-// reads the task to check that the caller's binding owns it.
+// reads the task to check that the caller's binding owns it, and passes the
+// tenant of the token with the worker identity: a lease belongs to a worker
+// inside a tenant (ADR 0018 rule 2).
 type leaseHolder interface {
 	taskReader
-	Heartbeat(ctx context.Context, taskID, workerID string, extendSeconds int) error
-	ReportProgress(ctx context.Context, taskID, workerID string, progress json.RawMessage) error
-	Abandon(ctx context.Context, taskID, workerID string) error
-	NackTask(ctx context.Context, taskID, workerID string, delaySeconds int, reason string) (int, bool, error)
+	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error
+	ReportProgress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error
+	Abandon(ctx context.Context, taskID, workerID, tenantID string) error
+	NackTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (int, bool, error)
 }
 
 // queueInspector is the read-only admin view of the queues.
 type queueInspector interface {
-	AdminQueues(ctx context.Context) (map[string]any, error)
+	AdminQueues(ctx context.Context, tenantID string) (map[string]any, error)
 	QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error)
 	ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, limit int, cursor string) (*domain.TaskPage, error)
 }
@@ -48,5 +50,5 @@ type queueOperator interface {
 	RequeueDLQTask(ctx context.Context, taskID string) (*domain.Task, error)
 	RequeueDLQ(ctx context.Context, cmd domain.Command, tenantID string, limit int) (*domain.DLQRequeue, error)
 	DeleteTask(ctx context.Context, taskID string) error
-	CleanupExpired(ctx context.Context, limit int, before time.Time) (int, error)
+	CleanupExpired(ctx context.Context, tenantID string, limit int, before time.Time) (int, error)
 }

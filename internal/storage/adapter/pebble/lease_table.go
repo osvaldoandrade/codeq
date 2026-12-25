@@ -70,14 +70,16 @@ func (t *leaseTable) Get(taskID string) (leaseEntry, bool) {
 	return e, ok
 }
 
-// Extend updates untilU for taskID, but only if workerID still owns
-// the entry. Returns false if the task isn't owned by workerID (or
-// has no lease anymore — e.g. another worker re-claimed after expiry).
-func (t *leaseTable) Extend(taskID, workerID string, untilU int64) bool {
+// Extend updates untilU for taskID, but only if workerID of tenantID still
+// owns the entry: a lease belongs to a worker inside a tenant, so the same
+// worker ID in another tenant is another holder. Returns false if the task
+// isn't owned by that holder (or has no lease anymore — e.g. another worker
+// re-claimed after expiry).
+func (t *leaseTable) Extend(taskID, workerID, tenantID string, untilU int64) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	e, ok := t.m[taskID]
-	if !ok || e.workerID != workerID {
+	if !ok || e.workerID != workerID || e.tenantID != tenantID {
 		return false
 	}
 	e.untilU = untilU

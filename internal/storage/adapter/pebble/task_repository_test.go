@@ -46,7 +46,7 @@ func TestEnqueueClaimComplete(t *testing.T) {
 		t.Fatalf("expected worker w1, got %s", got.WorkerID)
 	}
 
-	if err := repo.Heartbeat(ctx, got.ID, "w1", 120); err != nil {
+	if err := repo.Heartbeat(ctx, got.ID, "w1", "", 120); err != nil {
 		t.Fatalf("heartbeat: %v", err)
 	}
 }
@@ -107,7 +107,7 @@ func TestNackDelayedThenReclaim(t *testing.T) {
 		t.Fatalf("claim: %v", err)
 	}
 
-	delay, dlq, err := repo.Nack(ctx, claimed.ID, "w", 0, 3, "EPHEMERAL")
+	delay, dlq, err := repo.Nack(ctx, claimed.ID, "w", "", 0, 3, "EPHEMERAL")
 	if err != nil {
 		t.Fatalf("nack: %v", err)
 	}
@@ -146,7 +146,7 @@ func TestNackEventuallyDLQ(t *testing.T) {
 		if c == nil {
 			t.Fatalf("claim %d: no task", i)
 		}
-		dly, dlq, err := repo.Nack(ctx, c.ID, "w", 0, 3, "ERR")
+		dly, dlq, err := repo.Nack(ctx, c.ID, "w", "", 0, 3, "ERR")
 		if err != nil {
 			t.Fatalf("nack %d: %v", i, err)
 		}
@@ -202,7 +202,7 @@ func TestDelayedCounterFastPath(t *testing.T) {
 
 	// delaySeconds 0 returns the task to the ready queue. It must not
 	// enter the delayed bucket.
-	if applied, _, err := repo.Nack(ctx, claimed.ID, "w", 0, 3, "EPHEMERAL"); err != nil {
+	if applied, _, err := repo.Nack(ctx, claimed.ID, "w", "", 0, 3, "EPHEMERAL"); err != nil {
 		t.Fatalf("nack: %v", err)
 	} else if applied != 0 {
 		t.Fatalf("nack delay: got %d, want 0", applied)
@@ -286,7 +286,7 @@ func TestAdminQueuesAggregates(t *testing.T) {
 		}
 	}
 
-	out, err := repo.AdminQueues(ctx)
+	out, err := repo.AdminQueues(ctx, "")
 	if err != nil {
 		t.Fatalf("AdminQueues: %v", err)
 	}

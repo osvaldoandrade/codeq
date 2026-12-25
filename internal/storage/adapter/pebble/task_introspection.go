@@ -1,6 +1,7 @@
 package pebble
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strconv"
@@ -47,32 +48,52 @@ func (r *TaskRepository) QueueStats(ctx context.Context, cmd domain.Command, ten
 	}, nil
 }
 
-func (r *TaskRepository) AdminQueues(ctx context.Context) (map[string]any, error) {
-	// Walk every queue prefix under codeq/q/ and aggregate counts. Output
-	// shape mirrors the Redis flat-map for compatibility with the admin UI.
+// AdminQueues counts the queue entries of one tenant per command and queue.
+// Queue keys are ordered by command and then by tenant, so the walk seeks to
+// the tenant's entries of each command and skips the rest of that command:
+// its cost follows the number of commands and the tenant's own entries, and
+// it counts nothing that belongs to another tenant. The labels keep the
+// shape of the original Redis keys.
+func (r *TaskRepository) AdminQueues(ctx context.Context, tenantID string) (map[string]any, error) {
 	lower := []byte(pQueue)
-	upper := prefixUpper(lower)
-	it, err := r.db.Iter(lower, upper)
+	it, err := r.db.Iter(lower, prefixUpper(lower))
 	if err != nil {
 		return nil, err
 	}
 	defer it.Close()
 
 	out := make(map[string]any)
-	for valid := it.First(); valid; valid = it.Next() {
-		k := string(it.Key())
-		// Reduce to "<cmd>/<tenant>/<queue_type>" granularity for the count map.
-		bucket := bucketLabel(k)
-		if bucket == "" {
+	tenant := tenantSeg(tenantID) + "/"
+	for valid := it.First(); valid; {
+		cmdPrefix, ok := queueCommandPrefix(it.Key())
+		if !ok {
+			valid = it.Next()
 			continue
 		}
-		// First sighting of bucket: zero value of `any` is nil, so a
-		// blind `.(int64)` panics. The Redis path produces flat int64
-		// counts so we mirror that.
-		prev, _ := out[bucket].(int64)
-		out[bucket] = prev + 1
+		tenantPrefix := append(append([]byte(nil), cmdPrefix...), tenant...)
+		for valid = it.SeekGE(tenantPrefix); valid && bytes.HasPrefix(it.Key(), tenantPrefix); valid = it.Next() {
+			if bucket := bucketLabel(string(it.Key())); bucket != "" {
+				// A missing entry reads as the zero count.
+				prev, _ := out[bucket].(int64)
+				out[bucket] = prev + 1
+			}
+		}
+		valid = it.SeekGE(prefixUpper(cmdPrefix))
 	}
-	return out, nil
+	return out, it.Error()
+}
+
+// queueCommandPrefix returns the "codeq/q/<cmd>/" prefix of a queue key, as
+// a copy the caller may keep while the iterator moves.
+func queueCommandPrefix(key []byte) ([]byte, bool) {
+	if !bytes.HasPrefix(key, []byte(pQueue)) {
+		return nil, false
+	}
+	end := bytes.IndexByte(key[len(pQueue):], '/')
+	if end <= 0 {
+		return nil, false
+	}
+	return append([]byte(nil), key[:len(pQueue)+end+1]...), true
 }
 
 // bucketLabel converts a queue key into the same string the Redis backend
@@ -122,6 +143,10 @@ func (r *TaskRepository) countPrefix(lower, upper []byte) (int64, error) {
 // CleanupExpired sweeps the ttl_index for entries older than `before`.
 // A terminal task loses its body. A task still pending or in progress
 // keeps the body; only the due index entry is removed.
+//
+// It is the retention sweep across tenants, the synchronous form of the
+// reaper's ttlSweep. No request path calls it: a tenant's own cleanup is
+// CleanupFinished.
 func (r *TaskRepository) CleanupExpired(ctx context.Context, limit int, before time.Time) (int, error) {
 	if limit <= 0 {
 		limit = 100

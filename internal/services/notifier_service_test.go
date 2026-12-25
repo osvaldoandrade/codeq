@@ -38,7 +38,7 @@ func TestNotifierServiceNotifyQueueReadyNoSubscriptions(t *testing.T) {
 
 	// Should not panic with no subscriptions
 	ctx := context.Background()
-	svc.NotifyQueueReady(ctx, domain.CmdGenerateMaster)
+	svc.NotifyQueueReady(ctx, domain.CmdGenerateMaster, subscriptionTestTenant)
 }
 
 func TestNotifierServiceNotifyQueueReadyWithSubscription(t *testing.T) {
@@ -47,6 +47,7 @@ func TestNotifierServiceNotifyQueueReadyWithSubscription(t *testing.T) {
 
 	// Create a subscription
 	sub := domain.Subscription{
+		TenantID:           subscriptionTestTenant,
 		CallbackURL:        "https://example.com/callback",
 		EventTypes:         []domain.Command{domain.CmdGenerateMaster},
 		DeliveryMode:       "fanout",
@@ -56,7 +57,7 @@ func TestNotifierServiceNotifyQueueReadyWithSubscription(t *testing.T) {
 
 	// Notify (will try to send HTTP request but that's async)
 	ctx := context.Background()
-	svc.NotifyQueueReady(ctx, domain.CmdGenerateMaster)
+	svc.NotifyQueueReady(ctx, domain.CmdGenerateMaster, subscriptionTestTenant)
 
 	// Just verify it doesn't panic
 	time.Sleep(100 * time.Millisecond)

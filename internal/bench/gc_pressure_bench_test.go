@@ -76,6 +76,7 @@ func BenchmarkGCPressure_ClaimSubmitCycle(b *testing.B) {
 
 		_, err = a.Results.Submit(ctx, task.ID, domain.SubmitResultRequest{
 			WorkerID: benchWorkerSub,
+			TenantID: benchTenant,
 			Status:   domain.StatusCompleted,
 			Result:   map[string]any{"ok": true},
 		})

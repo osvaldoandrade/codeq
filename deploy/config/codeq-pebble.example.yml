@@ -16,6 +16,13 @@ env: dev  # "dev" or "prod"
 logLevel: info
 logFormat: text
 
+# Development shortcut, off unless set (env: dev does not turn it on). When
+# true, a request whose token carries no role takes its role from the X-Role
+# request header, as `codeq --admin` sends it, so a local setup can call the
+# administrative routes without an administrator token. The server logs a
+# warning at startup while it is on. Env: DEV_ALLOW_ROLE_HEADER.
+# devAllowRoleHeader: true
+
 # Persistence: Pebble (Embedded LSM-tree)
 persistenceProvider: pebble
 persistenceConfig:
@@ -59,6 +66,15 @@ cleanupIntervalSeconds: 3600      # run cleanup every hour
 #    workerIssuer: https://your-issuer.example.com
 #    producerJwksUrl: https://your-issuer.example.com/.well-known/jwks.json
 #    producerIssuer: https://your-issuer.example.com
+
+# Outbound policy for the URLs clients ask the server to call (task and
+# schedule webhooks, subscription callbacks). The defaults accept any http or
+# https destination, which suits a local setup whose receivers listen on
+# localhost. See README.md in this directory before exposing the server.
+# webhooks:
+#   allowedSchemes: ["http", "https"]
+#   allowedHosts: []            # empty: any host
+#   denyPrivateNetworks: false  # default false; true from v0.6.0
 
 # Webhooks (optional)
 # webhookHandlers:

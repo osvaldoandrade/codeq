@@ -65,7 +65,7 @@ func (h *progressController) Handle(c *gin.Context) {
 	if denyUnlessBindingOwner(c, taskID, schedulerLookup(h.svc.GetTask)) {
 		return
 	}
-	if err := h.svc.ReportProgress(c.Request.Context(), taskID, claims.Subject, progress); err != nil {
+	if err := h.svc.ReportProgress(c.Request.Context(), taskID, claims.Subject, middleware.GetTenantID(c), progress); err != nil {
 		if maybeForwardLeader(c, err) {
 			return
 		}

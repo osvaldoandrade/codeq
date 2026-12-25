@@ -3,21 +3,17 @@ package tasks
 import (
 	"log/slog"
 	"net/http"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 const (
-	// idempotencyKeySep separates the components of a namespaced key. The
-	// client key may not contain it, so the namespace cannot be forged.
-	idempotencyKeySep = "\x00"
-
 	codeIdempotencyConflict = "idempotency_conflict"
 	errorField              = "error"
 	errCommandRequired      = "command is required"
@@ -29,28 +25,27 @@ const (
 )
 
 // validIdempotencyKey rejects a client key containing NUL for every token
-// kind, so no caller can write a key inside a binding namespace.
+// kind, so no caller can write a component of a stored key.
 func validIdempotencyKey(key string) bool {
-	return !strings.Contains(key, idempotencyKeySep)
+	return coretask.ValidIdempotencyKey(key)
 }
 
-// storageIdempotencyKey returns the key the repository indexes.
+// storageIdempotencyKey returns the key the repository indexes for a client
+// key. Every form is scoped by the tenant of the verified token (ADR 0018
+// rule 3), so two tenants can use the same client key:
 //
-// For a Publish binding token the exact format is
+//	binding token   tid + "\x00" + eventType + "\x00" + key
+//	any other token tid + "\x00" + key
 //
-//	tid + "\x00" + eventType + "\x00" + key
-//
-// where tid and eventType are the verified token's tenant and single event
-// type (both restricted to [a-z0-9-], so they never contain NUL). Two topics
-// of one tenant therefore never collide, and a binding key never collides
-// with a legacy key. Every other token kind keeps the client key unchanged
-// (the legacy, un-namespaced index): replay stays limited to the caller's
-// tenant by repository.ReplayIdempotent. An empty key stays empty.
-func storageIdempotencyKey(scope *authclaims.BindingScope, key string) string {
-	if scope == nil || key == "" {
-		return key
+// tid and eventType come from the token (both restricted to [a-z0-9-], so
+// they never contain NUL) and the client key may not contain NUL either.
+// internal/core/task holds the forms and the proof that no two of them, and
+// no two inputs of one form, share a stored key. An empty key stays empty.
+func storageIdempotencyKey(scope *authclaims.BindingScope, tenantID, key string) string {
+	if scope != nil {
+		return coretask.BindingIdempotencyKey(scope.TenantID, scope.EventType, key)
 	}
-	return scope.TenantID + idempotencyKeySep + scope.EventType + idempotencyKeySep + key
+	return coretask.TenantIdempotencyKey(tenantID, key)
 }
 
 // bindingMayReplay is the defense-in-depth check on what a create returned

@@ -345,7 +345,7 @@ func TestDedupeReclaimOfARetryKeepsTheNewerHolder(t *testing.T) {
 		if err != nil || newer.ID == first.ID {
 			t.Fatalf("create after the claim = %v, %v; want a new task", newer, err)
 		}
-		if _, _, err := repo.Nack(ctx, first.ID, "w1", 0, 3, "retry"); err != nil {
+		if _, _, err := repo.Nack(ctx, first.ID, "w1", dedupeTenant, 0, 3, "retry"); err != nil {
 			t.Fatalf("nack: %v", err)
 		}
 		if got := claim(); got.ID != first.ID {

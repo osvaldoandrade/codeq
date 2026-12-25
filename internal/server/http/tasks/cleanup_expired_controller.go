@@ -1,15 +1,20 @@
 package tasks
 
 import (
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/osvaldoandrade/codeq/internal/server/middleware"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 type cleanupExpiredController struct{ svc queueOperator }
 
-// NewCleanupExpiredController serves POST /admin/tasks/cleanup: remove tasks past retention.
+// NewCleanupExpiredController serves POST /admin/tasks/cleanup: remove the
+// finished tasks of the caller's tenant that are past retention.
 func NewCleanupExpiredController(svc queueOperator) *cleanupExpiredController {
 	return &cleanupExpiredController{svc}
 }
@@ -19,28 +24,37 @@ type cleanupReq struct {
 	Before string `json:"before,omitempty"` // RFC3339; default: now
 }
 
+// keyBefore names the cutoff in the request and in the answer.
+const keyBefore = "before"
+
+// Handle answers 200 with the number of tasks removed, 400 for a `before`
+// that is not RFC3339 or lies in the future, or 500. Both parameters are
+// optional. Only finished tasks of the tenant in the token are removed.
 func (h *cleanupExpiredController) Handle(c *gin.Context) {
 	var req cleanupReq
-	_ = c.ShouldBindJSON(&req) // parâmetros são opcionais
+	_ = c.ShouldBindJSON(&req) // both parameters are optional
 
 	before := time.Now().UTC()
 	if req.Before != "" {
-		if t, err := time.Parse(time.RFC3339, req.Before); err == nil {
-			before = t
-		} else {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid 'before' (use RFC3339)"})
+		t, err := time.Parse(time.RFC3339, req.Before)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{errorField: "invalid 'before' (use RFC3339)"})
 			return
 		}
+		before = t
 	}
 
-	deleted, err := h.svc.CleanupExpired(c.Request.Context(), req.Limit, before)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
+	deleted, err := h.svc.CleanupExpired(c.Request.Context(), middleware.GetTenantID(c), req.Limit, before)
+	switch {
+	case errors.Is(err, domain.ErrCleanupBeforeInFuture):
+		c.JSON(http.StatusBadRequest, gin.H{errorField: err.Error()})
+	case err != nil:
+		c.JSON(http.StatusInternalServerError, gin.H{errorField: err.Error()})
+	default:
+		c.JSON(http.StatusOK, gin.H{
+			"deleted": deleted,
+			keyBefore: before.Format(time.RFC3339),
+			"limit":   req.Limit,
+		})
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"deleted": deleted,
-		"before":  before.Format(time.RFC3339),
-		"limit":   req.Limit,
-	})
 }

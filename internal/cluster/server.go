@@ -125,7 +125,7 @@ func (s *Server) GetTask(ctx context.Context, req *clusterpb.GetTaskRequest) (*c
 }
 
 func (s *Server) Heartbeat(ctx context.Context, req *clusterpb.HeartbeatRequest) (*clusterpb.HeartbeatResponse, error) {
-	if err := s.Tasks.Heartbeat(ctx, req.TaskId, req.WorkerId, int(req.ExtendSeconds)); err != nil {
+	if err := s.Tasks.Heartbeat(ctx, req.TaskId, req.WorkerId, req.TenantId, int(req.ExtendSeconds)); err != nil {
 		switch {
 		case isNotFound(err):
 			return &clusterpb.HeartbeatResponse{NotFound: true}, nil
@@ -140,7 +140,7 @@ func (s *Server) Heartbeat(ctx context.Context, req *clusterpb.HeartbeatRequest)
 
 // Progress stores the lease holder's progress value on the local shard.
 func (s *Server) Progress(ctx context.Context, req *clusterpb.ProgressRequest) (*clusterpb.ProgressResponse, error) {
-	if err := s.Tasks.Progress(ctx, req.TaskId, req.WorkerId, req.Progress); err != nil {
+	if err := s.Tasks.Progress(ctx, req.TaskId, req.WorkerId, req.TenantId, req.Progress); err != nil {
 		switch {
 		case isNotFound(err):
 			return &clusterpb.ProgressResponse{NotFound: true}, nil
@@ -156,7 +156,7 @@ func (s *Server) Progress(ctx context.Context, req *clusterpb.ProgressRequest) (
 }
 
 func (s *Server) Abandon(ctx context.Context, req *clusterpb.AbandonRequest) (*clusterpb.AbandonResponse, error) {
-	if err := s.Tasks.Abandon(ctx, req.TaskId, req.WorkerId); err != nil {
+	if err := s.Tasks.Abandon(ctx, req.TaskId, req.WorkerId, req.TenantId); err != nil {
 		switch {
 		case isNotFound(err):
 			return &clusterpb.AbandonResponse{NotFound: true}, nil
@@ -172,7 +172,7 @@ func (s *Server) Abandon(ctx context.Context, req *clusterpb.AbandonRequest) (*c
 }
 
 func (s *Server) Nack(ctx context.Context, req *clusterpb.NackRequest) (*clusterpb.NackResponse, error) {
-	delay, dlq, err := s.Tasks.Nack(ctx, req.TaskId, req.WorkerId, int(req.DelaySeconds), int(req.MaxAttemptsDefault), req.Reason)
+	delay, dlq, err := s.Tasks.Nack(ctx, req.TaskId, req.WorkerId, req.TenantId, int(req.DelaySeconds), int(req.MaxAttemptsDefault), req.Reason)
 	if err != nil {
 		switch {
 		case isNotFound(err):
@@ -280,7 +280,7 @@ func (s *Server) ListTasks(ctx context.Context, req *clusterpb.ListTasksRequest)
 }
 
 func (s *Server) AdminQueues(ctx context.Context, req *clusterpb.AdminQueuesRequest) (*clusterpb.AdminQueuesResponse, error) {
-	m, err := s.Tasks.AdminQueues(ctx)
+	m, err := s.Tasks.AdminQueues(ctx, req.TenantId)
 	if err != nil {
 		return nil, err
 	}

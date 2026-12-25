@@ -44,7 +44,7 @@ func TestConcurrentClaimNeverDoubleAssigns(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("seed claim: ok=%v err=%v", ok, err)
 		}
-		if _, _, err := repo.Nack(ctx, got.ID, "seed", 0, 5, "reset"); err != nil {
+		if _, _, err := repo.Nack(ctx, got.ID, "seed", "", 0, 5, "reset"); err != nil {
 			t.Fatalf("seed nack: %v", err)
 		}
 	}

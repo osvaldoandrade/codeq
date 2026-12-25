@@ -17,6 +17,11 @@ var ErrTaskInProgress = errors.New("task_in_progress")
 // scheduler accepts. The HTTP layer answers it with 400.
 var ErrInvalidRequeueLimit = errors.New("invalid 'limit' (use 1 to 1000)")
 
+// ErrCleanupBeforeInFuture rejects an administrative cleanup whose cutoff is
+// later than now: retention ends by the clock, not by request. The HTTP layer
+// answers it with 400.
+var ErrCleanupBeforeInFuture = errors.New("invalid 'before' (must not be in the future)")
+
 // DLQRequeue is the outcome of one bulk requeue of a dead-letter queue.
 // Requeued counts the tasks moved back to the ready queue by this call.
 // Remaining reports that the dead-letter queue still holds entries, so a

@@ -59,7 +59,7 @@ func taskOn(t *testing.T, router *TaskRouter, node *testNode, prefix string, dea
 	if err != nil || !ok || got.ID != id {
 		t.Fatalf("claim %s: ok=%v err=%v got=%v", id, ok, err, got)
 	}
-	if _, dlq, err := node.repo.Nack(ctx, id, dlqTestWorker, 0, 1, "boom"); err != nil || !dlq {
+	if _, dlq, err := node.repo.Nack(ctx, id, dlqTestWorker, dlqTestTenant, 0, 1, "boom"); err != nil || !dlq {
 		t.Fatalf("nack %s: dlq=%v err=%v", id, dlq, err)
 	}
 	return id

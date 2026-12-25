@@ -11,10 +11,17 @@ import (
 
 const dlqServiceTenant = "tenant-a"
 
-// readyRecorder counts NotifyQueueReady calls per command.
-type readyRecorder struct{ calls map[domain.Command]int }
+// readyRecorder counts NotifyQueueReady calls per command and remembers the
+// tenants they were made for.
+type readyRecorder struct {
+	calls   map[domain.Command]int
+	tenants []string
+}
 
-func (r *readyRecorder) NotifyQueueReady(_ context.Context, cmd domain.Command) { r.calls[cmd]++ }
+func (r *readyRecorder) NotifyQueueReady(_ context.Context, cmd domain.Command, tenantID string) {
+	r.calls[cmd]++
+	r.tenants = append(r.tenants, tenantID)
+}
 
 func newDLQService(t *testing.T) (context.Context, SchedulerService, *readyRecorder) {
 	t.Helper()
@@ -34,7 +41,7 @@ func deadLetterViaService(t *testing.T, ctx context.Context, svc SchedulerServic
 	if _, ok, err := svc.ClaimTask(ctx, "w", []domain.Command{domain.CmdGenerateMaster}, 60, 0, dlqServiceTenant); err != nil || !ok {
 		t.Fatalf("claim: %v %v", ok, err)
 	}
-	if _, dlq, err := svc.NackTask(ctx, task.ID, "w", 0, "boom"); err != nil || !dlq {
+	if _, dlq, err := svc.NackTask(ctx, task.ID, "w", dlqServiceTenant, 0, "boom"); err != nil || !dlq {
 		t.Fatalf("nack: %v %v", dlq, err)
 	}
 	return task

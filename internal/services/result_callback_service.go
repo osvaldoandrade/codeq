@@ -22,6 +22,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
+	"github.com/osvaldoandrade/codeq/internal/webhookpolicy"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -139,6 +140,13 @@ func (s *resultCallbackService) sendWithRetry(ctx context.Context, cmd domain.Co
 			span.SetStatus(codes.Error, err.Error())
 		}
 		span.End()
+		if webhookpolicy.IsDenied(err) {
+			// The outbound policy refuses this destination, and would
+			// refuse it again: the callback is dropped, not retried.
+			metrics.WebhookDeliveriesTotal.WithLabelValues("task_result", string(cmd), "failure").Inc()
+			s.logger.Warn("result callback refused by the outbound policy", "host", host, "err", err)
+			return
+		}
 		delay := s.backoffDelay(attempt)
 		if sleepOrDone(ctxAttempt, delay) != nil {
 			return

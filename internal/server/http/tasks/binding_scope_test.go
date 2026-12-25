@@ -121,7 +121,7 @@ func (s *taskScheduler) GetTask(context.Context, string) (*domain.Task, error) {
 	return s.task, s.err
 }
 
-func (s *taskScheduler) Heartbeat(context.Context, string, string, int) error {
+func (s *taskScheduler) Heartbeat(context.Context, string, string, string, int) error {
 	atomic.AddInt32(&s.hits, 1)
 	return nil
 }

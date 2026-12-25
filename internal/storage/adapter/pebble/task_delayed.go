@@ -249,8 +249,9 @@ func (r *TaskRepository) requeueExpired(ctx context.Context, cmd domain.Command,
 		metrics.LeaseExpiredTotal.WithLabelValues(string(cmd)).Inc()
 		delaySeconds := backoff.Compute(r.backoffPolicy, r.backoffBaseSeconds, r.backoffMaxSeconds, t.Attempts, nil)
 		// Re-use Nack to apply backoff/DLQ semantics — pass workerID="" so
-		// the ownership check is skipped.
-		if _, _, err := r.Nack(ctx, c.id, "", delaySeconds, maxAttemptsDefault, "LEASE_EXPIRED"); err != nil {
+		// the worker comparison is skipped, and the tenant of the task just
+		// read: lease repair acts for the task's own tenant.
+		if _, _, err := r.Nack(ctx, c.id, "", t.TenantID, delaySeconds, maxAttemptsDefault, "LEASE_EXPIRED"); err != nil {
 			msg := err.Error()
 			if strings.Contains(msg, "not-in-progress") || strings.Contains(msg, "not-found") {
 				_ = r.db.Delete(c.inprog)

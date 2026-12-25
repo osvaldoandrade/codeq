@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
+	"github.com/osvaldoandrade/codeq/internal/webhookpolicy"
 )
 
 const testTenant = "acme"
@@ -105,5 +107,31 @@ func TestListAndDeleteShapes(t *testing.T) {
 	}
 	if rec := serve(t, &fakeService{}, http.MethodDelete, ""); rec.Code != http.StatusNoContent {
 		t.Fatalf("delete: %d", rec.Code)
+	}
+}
+
+// TestUpsertAnswers400ForAWebhookTheOutboundPolicyRefuses: a webhook that is
+// well formed but not allowed by the operator's policy is a bad request,
+// answered with the rule that refused it and nothing of the URL's path.
+func TestUpsertAnswers400ForAWebhookTheOutboundPolicyRefuses(t *testing.T) {
+	policy, err := webhookpolicy.New(webhookpolicy.Config{DenyPrivateNetworks: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied := policy.Check("http://10.0.0.5/private-path")
+	if denied == nil {
+		t.Fatal("the policy allowed a private address")
+	}
+	svc := &fakeService{err: fmt.Errorf("upsert: %w", denied)}
+	rec := serve(t, svc, http.MethodPut, `{"cron":"@hourly","command":"SYNC","webhook":"http://10.0.0.5/private-path"}`)
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("body %s: %v", rec.Body.String(), err)
+	}
+	if rec.Code != http.StatusBadRequest || body["field"] != "webhook" || !strings.HasPrefix(body[errorKey], "destination not allowed: ") {
+		t.Fatalf("status %d body %s; want 400 naming the webhook field", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "private-path") {
+		t.Fatalf("the answer repeats the path of the webhook: %s", rec.Body.String())
 	}
 }

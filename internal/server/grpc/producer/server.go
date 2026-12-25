@@ -22,6 +22,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
 	"github.com/osvaldoandrade/codeq/internal/authstatus"
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -245,9 +246,9 @@ func (s *Server) processCreate(ctx context.Context, sess *streamSession, req *pr
 	if req.DelaySeconds < 0 {
 		return &producerpb.CreateAck{Seq: req.Seq, Ok: false, ErrorMessage: "delaySeconds must be >= 0"}
 	}
-	// NUL separates binding idempotency namespaces (ADR 0003); no client key
-	// may contain it, on any transport.
-	if strings.Contains(req.IdempotencyKey, "\x00") {
+	// NUL separates the components of a stored idempotency key; no client
+	// key may contain it, on any transport.
+	if !coretask.ValidIdempotencyKey(req.IdempotencyKey) {
 		return &producerpb.CreateAck{Seq: req.Seq, Ok: false, ErrorMessage: "invalid 'idempotencyKey'"}
 	}
 	var runAt time.Time
@@ -271,7 +272,9 @@ func (s *Server) processCreate(ctx context.Context, sess *streamSession, req *pr
 		int(req.Priority),
 		req.Webhook,
 		int(req.MaxAttempts),
-		req.IdempotencyKey,
+		// The key is scoped by the tenant of the session, as on HTTP: two
+		// tenants can use the same client key (ADR 0018 rule 3).
+		coretask.TenantIdempotencyKey(sess.tenantID, req.IdempotencyKey),
 		req.DeduplicationKey,
 		req.TaskId,
 		runAt,

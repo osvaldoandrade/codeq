@@ -43,7 +43,10 @@ func NewResultsService(repo repository.ResultRepository, uploader providers.Uplo
 
 func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.SubmitResultRequest) (*domain.ResultRecord, error) {
 	task, err := s.repo.GetTask(ctx, taskID)
-	if err != nil {
+	// A lease belongs to a worker inside a tenant (ADR 0018 rule 2). A task
+	// of another tenant answers as an unknown task does, before its trace
+	// context, worker or status is read.
+	if err != nil || task.TenantID != req.TenantID {
 		return nil, errors.New("task not found")
 	}
 
@@ -238,13 +241,14 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 	now := s.now().In(s.loc)
 
 	for i, item := range items {
+		req := item.SubmitResultRequest
+
+		// A task of another tenant answers as an unknown task does.
 		task, ok := tasks[item.TaskID]
-		if !ok {
+		if !ok || task.TenantID != req.TenantID {
 			responses[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Error: "task not found"}
 			continue
 		}
-
-		req := item.SubmitResultRequest
 
 		// Validate worker ownership
 		if task.WorkerID != "" && req.WorkerID != "" && task.WorkerID != req.WorkerID {

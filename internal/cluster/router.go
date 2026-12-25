@@ -30,7 +30,7 @@ import (
 //   - Claim → scatter-gather LocalClaim across every node; first
 //     non-empty response wins. Workers can pass a shard-affinity header
 //     (handled at the controller layer) to force a single-node claim.
-//   - MoveDueDelayed / CleanupExpired → local only (each node owns its
+//   - MoveDueDelayed / CleanupFinished → local only (each node owns its
 //     own delayed/dlq buckets for the ids it hashes to).
 //   - PendingLength / QueueStats / AdminQueues → scatter-gather + sum.
 //   - RequeueDLQTask / DeleteTask → ID hash routes directly; RequeueDLQ
@@ -256,9 +256,11 @@ func (r *TaskRouter) Get(ctx context.Context, taskID string) (*domain.Task, erro
 	return protoToDomainTask(resp.Task), nil
 }
 
-func (r *TaskRouter) Heartbeat(ctx context.Context, taskID string, workerID string, extendSeconds int) error {
+// Heartbeat extends a lease on the node that owns taskID, locally or
+// through the owner's Heartbeat RPC. The tenant travels with the call.
+func (r *TaskRouter) Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error {
 	if r.ring.IsLocal(taskID) {
-		return r.local.Heartbeat(ctx, taskID, workerID, extendSeconds)
+		return r.local.Heartbeat(ctx, taskID, workerID, tenantID, extendSeconds)
 	}
 	owner := r.ring.Owner(taskID)
 	if !r.peerHasLikely(owner.ID, taskID) {
@@ -268,7 +270,7 @@ func (r *TaskRouter) Heartbeat(ctx context.Context, taskID string, workerID stri
 	if err != nil {
 		return err
 	}
-	resp, err := c.Heartbeat(ctx, &clusterpb.HeartbeatRequest{TaskId: taskID, WorkerId: workerID, ExtendSeconds: safeint.Int32(extendSeconds)})
+	resp, err := c.Heartbeat(ctx, &clusterpb.HeartbeatRequest{TaskId: taskID, WorkerId: workerID, TenantId: tenantID, ExtendSeconds: safeint.Int32(extendSeconds)})
 	if err != nil {
 		return err
 	}
@@ -283,9 +285,9 @@ func (r *TaskRouter) Heartbeat(ctx context.Context, taskID string, workerID stri
 
 // Progress stores the lease holder's progress value on the node that
 // owns taskID, locally or through the owner's Progress RPC.
-func (r *TaskRouter) Progress(ctx context.Context, taskID string, workerID string, progress json.RawMessage) error {
+func (r *TaskRouter) Progress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error {
 	if r.ring.IsLocal(taskID) {
-		return r.local.Progress(ctx, taskID, workerID, progress)
+		return r.local.Progress(ctx, taskID, workerID, tenantID, progress)
 	}
 	owner := r.ring.Owner(taskID)
 	if !r.peerHasLikely(owner.ID, taskID) {
@@ -295,7 +297,7 @@ func (r *TaskRouter) Progress(ctx context.Context, taskID string, workerID strin
 	if err != nil {
 		return err
 	}
-	resp, err := c.Progress(ctx, &clusterpb.ProgressRequest{TaskId: taskID, WorkerId: workerID, Progress: progress})
+	resp, err := c.Progress(ctx, &clusterpb.ProgressRequest{TaskId: taskID, WorkerId: workerID, TenantId: tenantID, Progress: progress})
 	if err != nil {
 		return err
 	}
@@ -310,9 +312,11 @@ func (r *TaskRouter) Progress(ctx context.Context, taskID string, workerID strin
 	return nil
 }
 
-func (r *TaskRouter) Abandon(ctx context.Context, taskID string, workerID string) error {
+// Abandon gives a task back on the node that owns taskID, locally or
+// through the owner's Abandon RPC. The tenant travels with the call.
+func (r *TaskRouter) Abandon(ctx context.Context, taskID, workerID, tenantID string) error {
 	if r.ring.IsLocal(taskID) {
-		return r.local.Abandon(ctx, taskID, workerID)
+		return r.local.Abandon(ctx, taskID, workerID, tenantID)
 	}
 	owner := r.ring.Owner(taskID)
 	if !r.peerHasLikely(owner.ID, taskID) {
@@ -322,7 +326,7 @@ func (r *TaskRouter) Abandon(ctx context.Context, taskID string, workerID string
 	if err != nil {
 		return err
 	}
-	resp, err := c.Abandon(ctx, &clusterpb.AbandonRequest{TaskId: taskID, WorkerId: workerID})
+	resp, err := c.Abandon(ctx, &clusterpb.AbandonRequest{TaskId: taskID, WorkerId: workerID, TenantId: tenantID})
 	if err != nil {
 		return err
 	}
@@ -337,9 +341,11 @@ func (r *TaskRouter) Abandon(ctx context.Context, taskID string, workerID string
 	return nil
 }
 
-func (r *TaskRouter) Nack(ctx context.Context, taskID string, workerID string, delaySeconds int, maxAttemptsDefault int, reason string) (int, bool, error) {
+// Nack counts a failed attempt on the node that owns taskID, locally or
+// through the owner's Nack RPC. The tenant travels with the call.
+func (r *TaskRouter) Nack(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, maxAttemptsDefault int, reason string) (int, bool, error) {
 	if r.ring.IsLocal(taskID) {
-		return r.local.Nack(ctx, taskID, workerID, delaySeconds, maxAttemptsDefault, reason)
+		return r.local.Nack(ctx, taskID, workerID, tenantID, delaySeconds, maxAttemptsDefault, reason)
 	}
 	owner := r.ring.Owner(taskID)
 	if !r.peerHasLikely(owner.ID, taskID) {
@@ -352,6 +358,7 @@ func (r *TaskRouter) Nack(ctx context.Context, taskID string, workerID string, d
 	resp, err := c.Nack(ctx, &clusterpb.NackRequest{
 		TaskId:             taskID,
 		WorkerId:           workerID,
+		TenantId:           tenantID,
 		DelaySeconds:       safeint.Int32(delaySeconds),
 		MaxAttemptsDefault: safeint.Int32(maxAttemptsDefault),
 		Reason:             reason,
@@ -427,10 +434,11 @@ func (r *TaskRouter) MoveDueDelayed(ctx context.Context, cmd domain.Command, lim
 	return r.local.MoveDueDelayed(ctx, cmd, limit)
 }
 
-// CleanupExpired likewise stays node-local. The TTL reaper runs once per
-// node; cluster-wide cleanup is the sum of every node's local work.
-func (r *TaskRouter) CleanupExpired(ctx context.Context, limit int, before time.Time) (int, error) {
-	return r.local.CleanupExpired(ctx, limit, before)
+// CleanupFinished likewise stays node-local: it removes the finished tasks
+// of one tenant that this node holds. Every node runs its own reaper, so the
+// cleanup of the cluster is the sum of every node's local work.
+func (r *TaskRouter) CleanupFinished(ctx context.Context, tenantID string, limit int, before time.Time) (int, error) {
+	return r.local.CleanupFinished(ctx, tenantID, limit, before)
 }
 
 // ---------------- Aggregate methods (sum across nodes) ----------------
@@ -533,8 +541,9 @@ func (r *TaskRouter) listRemote(ctx context.Context, nodeID string, req *cluster
 	return page, nil
 }
 
-func (r *TaskRouter) AdminQueues(ctx context.Context) (map[string]any, error) {
-	local, err := r.local.AdminQueues(ctx)
+// AdminQueues sums the queue counts of one tenant across every node.
+func (r *TaskRouter) AdminQueues(ctx context.Context, tenantID string) (map[string]any, error) {
+	local, err := r.local.AdminQueues(ctx, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -543,7 +552,7 @@ func (r *TaskRouter) AdminQueues(ctx context.Context) (map[string]any, error) {
 		return local, nil
 	}
 	results := r.pool.CallEach(ctx, peers, func(ctx context.Context, c clusterpb.TaskNodeClient, _ Node) (any, error) {
-		return c.AdminQueues(ctx, &clusterpb.AdminQueuesRequest{})
+		return c.AdminQueues(ctx, &clusterpb.AdminQueuesRequest{TenantId: tenantID})
 	})
 	for _, res := range results {
 		if res.Err != nil {

@@ -13,6 +13,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
+	"github.com/osvaldoandrade/codeq/internal/webhookpolicy"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -119,7 +120,12 @@ func writeError(c *gin.Context, err error) {
 	var validation *schedule.ValidationError
 	var notFound *schedule.NotFoundError
 	var unavailable *schedule.UnavailableError
+	var denied *webhookpolicy.DeniedError
 	switch {
+	case errors.As(err, &denied):
+		// The webhook is well formed; the operator's outbound policy does
+		// not allow its destination.
+		c.JSON(http.StatusBadRequest, gin.H{errorKey: denied.Error(), "field": "webhook"})
 	case errors.As(err, &validation):
 		c.JSON(http.StatusUnprocessableEntity, gin.H{errorKey: validation.Error(), "field": validation.Field})
 	case errors.As(err, &notFound):

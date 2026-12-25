@@ -77,7 +77,7 @@ func (h *batchCreateTaskController) Handle(c *gin.Context) {
 			continue
 		}
 
-		idempotencyKey := storageIdempotencyKey(scope, t.Idempotency)
+		idempotencyKey := storageIdempotencyKey(scope, tenantID, t.Idempotency)
 		ctx, err := createExpiryContext(c.Request.Context(), t.ExpiresAt)
 		if err != nil {
 			results[i] = batchCreateResult{Error: err.Error()}

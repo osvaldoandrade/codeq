@@ -127,7 +127,7 @@ func TestMoveDueDelayedKeepsReclaimedTaskAfterDuplicateRequeue(t *testing.T) {
 	if got.Status != domain.StatusInProgress || got.WorkerID != "w2" || got.LastKnownLocation != domain.LocationInProgress {
 		t.Fatalf("stale delayed key rewrote the claimed task: status=%s worker=%q location=%s", got.Status, got.WorkerID, got.LastKnownLocation)
 	}
-	if err := f.repo.Heartbeat(ctx, f.id, "w2", 60); err != nil {
+	if err := f.repo.Heartbeat(ctx, f.id, "w2", "", 60); err != nil {
 		t.Fatalf("owner lost its lease: %v", err)
 	}
 	if n := f.count(t, lower, upper); n != 0 {

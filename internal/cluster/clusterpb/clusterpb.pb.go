@@ -433,11 +433,15 @@ func (x *GetTaskResponse) GetNotFound() bool {
 	return false
 }
 
+// The lease-holder requests (Heartbeat, Progress, Abandon, Nack) carry the
+// tenant of the caller: the owner answers not_found for a task of another
+// tenant, as it does for an unknown one.
 type HeartbeatRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TaskId        string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
 	WorkerId      string                 `protobuf:"bytes,2,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
 	ExtendSeconds int32                  `protobuf:"varint,3,opt,name=extend_seconds,json=extendSeconds,proto3" json:"extend_seconds,omitempty"`
+	TenantId      string                 `protobuf:"bytes,4,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -491,6 +495,13 @@ func (x *HeartbeatRequest) GetExtendSeconds() int32 {
 		return x.ExtendSeconds
 	}
 	return 0
+}
+
+func (x *HeartbeatRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
 }
 
 type HeartbeatResponse struct {
@@ -550,6 +561,7 @@ type ProgressRequest struct {
 	TaskId        string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
 	WorkerId      string                 `protobuf:"bytes,2,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
 	Progress      []byte                 `protobuf:"bytes,3,opt,name=progress,proto3" json:"progress,omitempty"` // raw JSON, already validated by the HTTP layer
+	TenantId      string                 `protobuf:"bytes,4,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -603,6 +615,13 @@ func (x *ProgressRequest) GetProgress() []byte {
 		return x.Progress
 	}
 	return nil
+}
+
+func (x *ProgressRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
 }
 
 type ProgressResponse struct {
@@ -669,6 +688,7 @@ type AbandonRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TaskId        string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
 	WorkerId      string                 `protobuf:"bytes,2,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
+	TenantId      string                 `protobuf:"bytes,3,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -713,6 +733,13 @@ func (x *AbandonRequest) GetTaskId() string {
 func (x *AbandonRequest) GetWorkerId() string {
 	if x != nil {
 		return x.WorkerId
+	}
+	return ""
+}
+
+func (x *AbandonRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
 	}
 	return ""
 }
@@ -784,6 +811,7 @@ type NackRequest struct {
 	DelaySeconds       int32                  `protobuf:"varint,3,opt,name=delay_seconds,json=delaySeconds,proto3" json:"delay_seconds,omitempty"`
 	MaxAttemptsDefault int32                  `protobuf:"varint,4,opt,name=max_attempts_default,json=maxAttemptsDefault,proto3" json:"max_attempts_default,omitempty"`
 	Reason             string                 `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`
+	TenantId           string                 `protobuf:"bytes,6,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -849,6 +877,13 @@ func (x *NackRequest) GetMaxAttemptsDefault() int32 {
 func (x *NackRequest) GetReason() string {
 	if x != nil {
 		return x.Reason
+	}
+	return ""
+}
+
+func (x *NackRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
 	}
 	return ""
 }
@@ -1726,8 +1761,11 @@ func (x *ListTasksResponse) GetNextCursor() string {
 	return ""
 }
 
+// AdminQueuesRequest asks for the queue counts of one tenant held by the
+// receiving node.
 type AdminQueuesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
+	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1760,6 +1798,13 @@ func (x *AdminQueuesRequest) ProtoReflect() protoreflect.Message {
 // Deprecated: Use AdminQueuesRequest.ProtoReflect.Descriptor instead.
 func (*AdminQueuesRequest) Descriptor() ([]byte, []int) {
 	return file_clusterpb_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *AdminQueuesRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
 }
 
 type AdminQueuesResponse struct {
@@ -2477,35 +2522,39 @@ const file_clusterpb_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"S\n" +
 	"\x0fGetTaskResponse\x12#\n" +
 	"\x04task\x18\x01 \x01(\v2\x0f.clusterpb.TaskR\x04task\x12\x1b\n" +
-	"\tnot_found\x18\x02 \x01(\bR\bnotFound\"o\n" +
+	"\tnot_found\x18\x02 \x01(\bR\bnotFound\"\x8c\x01\n" +
 	"\x10HeartbeatRequest\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x1b\n" +
 	"\tworker_id\x18\x02 \x01(\tR\bworkerId\x12%\n" +
-	"\x0eextend_seconds\x18\x03 \x01(\x05R\rextendSeconds\"M\n" +
+	"\x0eextend_seconds\x18\x03 \x01(\x05R\rextendSeconds\x12\x1b\n" +
+	"\ttenant_id\x18\x04 \x01(\tR\btenantId\"M\n" +
 	"\x11HeartbeatResponse\x12\x1b\n" +
 	"\tnot_found\x18\x01 \x01(\bR\bnotFound\x12\x1b\n" +
-	"\tnot_owner\x18\x02 \x01(\bR\bnotOwner\"c\n" +
+	"\tnot_owner\x18\x02 \x01(\bR\bnotOwner\"\x80\x01\n" +
 	"\x0fProgressRequest\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x1b\n" +
 	"\tworker_id\x18\x02 \x01(\tR\bworkerId\x12\x1a\n" +
-	"\bprogress\x18\x03 \x01(\fR\bprogress\"t\n" +
+	"\bprogress\x18\x03 \x01(\fR\bprogress\x12\x1b\n" +
+	"\ttenant_id\x18\x04 \x01(\tR\btenantId\"t\n" +
 	"\x10ProgressResponse\x12\x1b\n" +
 	"\tnot_found\x18\x01 \x01(\bR\bnotFound\x12\x1b\n" +
 	"\tnot_owner\x18\x02 \x01(\bR\bnotOwner\x12&\n" +
-	"\x0fnot_in_progress\x18\x03 \x01(\bR\rnotInProgress\"F\n" +
+	"\x0fnot_in_progress\x18\x03 \x01(\bR\rnotInProgress\"c\n" +
 	"\x0eAbandonRequest\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x1b\n" +
-	"\tworker_id\x18\x02 \x01(\tR\bworkerId\"s\n" +
+	"\tworker_id\x18\x02 \x01(\tR\bworkerId\x12\x1b\n" +
+	"\ttenant_id\x18\x03 \x01(\tR\btenantId\"s\n" +
 	"\x0fAbandonResponse\x12\x1b\n" +
 	"\tnot_found\x18\x01 \x01(\bR\bnotFound\x12\x1b\n" +
 	"\tnot_owner\x18\x02 \x01(\bR\bnotOwner\x12&\n" +
-	"\x0fnot_in_progress\x18\x03 \x01(\bR\rnotInProgress\"\xb2\x01\n" +
+	"\x0fnot_in_progress\x18\x03 \x01(\bR\rnotInProgress\"\xcf\x01\n" +
 	"\vNackRequest\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x1b\n" +
 	"\tworker_id\x18\x02 \x01(\tR\bworkerId\x12#\n" +
 	"\rdelay_seconds\x18\x03 \x01(\x05R\fdelaySeconds\x120\n" +
 	"\x14max_attempts_default\x18\x04 \x01(\x05R\x12maxAttemptsDefault\x12\x16\n" +
-	"\x06reason\x18\x05 \x01(\tR\x06reason\"\xb6\x01\n" +
+	"\x06reason\x18\x05 \x01(\tR\x06reason\x12\x1b\n" +
+	"\ttenant_id\x18\x06 \x01(\tR\btenantId\"\xb6\x01\n" +
 	"\fNackResponse\x122\n" +
 	"\x15applied_delay_seconds\x18\x01 \x01(\x05R\x13appliedDelaySeconds\x12\x10\n" +
 	"\x03dlq\x18\x02 \x01(\bR\x03dlq\x12\x1b\n" +
@@ -2563,8 +2612,9 @@ const file_clusterpb_proto_rawDesc = "" +
 	"\x11ListTasksResponse\x12%\n" +
 	"\x05tasks\x18\x01 \x03(\v2\x0f.clusterpb.TaskR\x05tasks\x12\x1f\n" +
 	"\vnext_cursor\x18\x02 \x01(\tR\n" +
-	"nextCursor\"\x14\n" +
-	"\x12AdminQueuesRequest\"\x94\x01\n" +
+	"nextCursor\"1\n" +
+	"\x12AdminQueuesRequest\x12\x1b\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\"\x94\x01\n" +
 	"\x13AdminQueuesResponse\x12B\n" +
 	"\x06counts\x18\x01 \x03(\v2*.clusterpb.AdminQueuesResponse.CountsEntryR\x06counts\x1a9\n" +
 	"\vCountsEntry\x12\x10\n" +

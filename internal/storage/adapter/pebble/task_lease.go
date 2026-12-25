@@ -14,7 +14,8 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-func (r *TaskRepository) Heartbeat(ctx context.Context, taskID string, workerID string, extendSeconds int) error {
+// Heartbeat extends the lease workerID holds on a task of tenantID.
+func (r *TaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error {
 	if err := r.ensureLeaderDispatch(ctx); err != nil {
 		return err
 	}
@@ -28,6 +29,9 @@ func (r *TaskRepository) Heartbeat(ctx context.Context, taskID string, workerID 
 	var t domain.Task
 	if err := sonic.Unmarshal(taskJSON, &t); err != nil {
 		return fmt.Errorf("unmarshal task: %w", err)
+	}
+	if err := ownedByTenant(&t, tenantID); err != nil {
+		return err
 	}
 	if err := r.db.checkTaskExpiry(&t); err != nil {
 		return err
@@ -64,7 +68,19 @@ func (r *TaskRepository) Heartbeat(ctx context.Context, taskID string, workerID 
 	// returns false if reaper requeued the task between Get and now.
 	// We tolerate that and let the caller see no error (matches the
 	// pre-M2 behavior where Heartbeat blind-set the lease key).
-	r.leases.Extend(taskID, workerID, taskLeaseUnix(&t, until))
+	r.leases.Extend(taskID, workerID, tenantID, taskLeaseUnix(&t, until))
+	return nil
+}
+
+// ownedByTenant is the first check of every lease-holder operation: a lease
+// belongs to a worker inside a tenant (ADR 0018 rule 2). A task of another
+// tenant answers "not-found", the error of an unknown task, and it is
+// decided before the task's expiry, worker or status is examined, so the
+// answer says nothing about a task the caller may not see.
+func ownedByTenant(t *domain.Task, tenantID string) error {
+	if t.TenantID != tenantID {
+		return errors.New("not-found")
+	}
 	return nil
 }
 
@@ -72,7 +88,7 @@ func (r *TaskRepository) Heartbeat(ctx context.Context, taskID string, workerID 
 // workerID. It rewrites only the task body, in one batch on the same
 // replicated write path as Heartbeat, and leaves the lease and queue
 // indexes untouched. The value is never cleared by later transitions.
-func (r *TaskRepository) Progress(ctx context.Context, taskID string, workerID string, progress json.RawMessage) error {
+func (r *TaskRepository) Progress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error {
 	if err := r.ensureLeaderDispatch(ctx); err != nil {
 		return err
 	}
@@ -86,6 +102,9 @@ func (r *TaskRepository) Progress(ctx context.Context, taskID string, workerID s
 	var t domain.Task
 	if err := sonic.Unmarshal(taskJSON, &t); err != nil {
 		return fmt.Errorf("unmarshal task: %w", err)
+	}
+	if err := ownedByTenant(&t, tenantID); err != nil {
+		return err
 	}
 	if err := r.db.checkTaskExpiry(&t); err != nil {
 		return err
@@ -112,7 +131,9 @@ func (r *TaskRepository) Progress(ctx context.Context, taskID string, workerID s
 	return r.db.CommitBatch(b)
 }
 
-func (r *TaskRepository) Abandon(ctx context.Context, taskID string, workerID string) error {
+// Abandon gives a task of tenantID back to the ready queue. An empty workerID
+// skips the worker comparison; the tenant is always compared.
+func (r *TaskRepository) Abandon(ctx context.Context, taskID, workerID, tenantID string) error {
 	if err := r.ensureLeaderDispatch(ctx); err != nil {
 		return err
 	}
@@ -126,6 +147,9 @@ func (r *TaskRepository) Abandon(ctx context.Context, taskID string, workerID st
 	var t domain.Task
 	if err := sonic.Unmarshal(taskJSON, &t); err != nil {
 		return fmt.Errorf("unmarshal task: %w", err)
+	}
+	if err := ownedByTenant(&t, tenantID); err != nil {
+		return err
 	}
 	if err := r.db.checkTaskExpiry(&t); err != nil {
 		return err
@@ -167,7 +191,11 @@ func (r *TaskRepository) Abandon(ctx context.Context, taskID string, workerID st
 	return nil
 }
 
-func (r *TaskRepository) Nack(ctx context.Context, taskID string, workerID string, delaySeconds int, maxAttemptsDefault int, reason string) (int, bool, error) {
+// Nack counts a failed attempt of a task of tenantID and requeues it, delayed
+// by delaySeconds, or dead-letters it once its attempts ran out. An empty
+// workerID skips the worker comparison (lease repair names the task's own
+// tenant); the tenant is always compared.
+func (r *TaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, maxAttemptsDefault int, reason string) (int, bool, error) {
 	if err := r.ensureLeaderDispatch(ctx); err != nil {
 		return 0, false, err
 	}
@@ -181,6 +209,9 @@ func (r *TaskRepository) Nack(ctx context.Context, taskID string, workerID strin
 	var t domain.Task
 	if err := sonic.Unmarshal(taskJSON, &t); err != nil {
 		return 0, false, fmt.Errorf("unmarshal task: %w", err)
+	}
+	if err := ownedByTenant(&t, tenantID); err != nil {
+		return 0, false, err
 	}
 	if err := r.db.checkTaskExpiry(&t); err != nil {
 		return 0, false, err
