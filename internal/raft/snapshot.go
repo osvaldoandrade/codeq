@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -24,18 +25,18 @@ import (
 // DefaultSnapshotRetain (hashicorp/raft rejects retain < 1). Snapshots
 // abandoned mid-write are swept while the voter runs (see
 // sweepingSnapshotStore).
-func newSnapshotStore(dir string, retain int) (*sweepingSnapshotStore, error) {
+func newSnapshotStore(dir string, retain int, logger *slog.Logger) (*sweepingSnapshotStore, error) {
 	if retain < 1 {
 		retain = DefaultSnapshotRetain
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("snapshot dir %s: %w", dir, err)
 	}
-	files, err := hraft.NewFileSnapshotStore(dir, retain, os.Stderr)
+	files, err := hraft.NewFileSnapshotStoreWithLogger(dir, retain, raftLogger(logger))
 	if err != nil {
 		return nil, err
 	}
-	store := newSweepingSnapshotStore(files, filepath.Join(dir, "snapshots"), os.Stderr)
+	store := newSweepingSnapshotStore(files, filepath.Join(dir, "snapshots"), logger)
 	found, err := MeasureSnapshotDir(store.dir)
 	if err != nil {
 		return nil, err

@@ -73,7 +73,7 @@ func openTestTransport(t *testing.T, mux bool, security *Security) *hraft.Networ
 	t.Helper()
 	cfg := Config{SelfID: "node", BindAddr: "127.0.0.1:0", Security: security}
 	if mux {
-		acceptor, err := NewMuxAcceptorAdvertising(cfg.BindAddr, "", security, io.Discard)
+		acceptor, err := NewMuxAcceptorAdvertising(cfg.BindAddr, "", security, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -281,7 +281,8 @@ func (f *fsm) cutLog(from, handedOver uint64) error {
 // not come back to this place: it begins from a snapshot, the newest one Raft
 // can read.
 func (f *fsm) rebuild(why string) {
-	fmt.Fprintf(f.logOut, "raft: the store holds log entries up to %d that the cluster has lost (%s); building it again from the newest snapshot and the log\n", f.resume.index, why)
+	f.logger.Warn("raft: the store holds log entries that the cluster has lost; building it again from the newest snapshot and the log",
+		"appliedIndex", f.resume.index, "reason", why)
 	if err := f.replay(f.reached.Load()); err != nil {
 		panic(fmt.Errorf("raft: cannot build the state again: %w", err))
 	}

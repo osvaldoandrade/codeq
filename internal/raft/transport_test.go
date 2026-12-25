@@ -124,7 +124,7 @@ func openDialingNode(t *testing.T, mux bool, id string, peers, dial map[string]s
 		ApplyTimeout:  2 * time.Second,
 	}
 	if mux {
-		acc, err := NewMuxAcceptor(peers[id], io.Discard)
+		acc, err := NewMuxAcceptor(peers[id], nil)
 		if err != nil {
 			t.Fatalf("[%s] NewMuxAcceptor: %v", id, err)
 		}

@@ -1,7 +1,6 @@
 package server
 
 import (
-	"io"
 	"testing"
 
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
@@ -62,7 +61,7 @@ func TestApplyShardTransport_OffsetRejectsMalformedPeerDialAddr(t *testing.T) {
 // With mux every shard of a peer shares one listener, so every shard dials
 // the same address.
 func TestApplyShardTransport_MuxKeepsPeerDialAddrs(t *testing.T) {
-	mux, err := raftpkg.NewMuxAcceptor("127.0.0.1:0", io.Discard)
+	mux, err := raftpkg.NewMuxAcceptor("127.0.0.1:0", nil)
 	if err != nil {
 		t.Fatalf("NewMuxAcceptor: %v", err)
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"log/slog"
 	"testing"
 
 	pebbledb "github.com/cockroachdb/pebble"
@@ -176,7 +177,7 @@ func TestSnapshot_TruncatedStream(t *testing.T) {
 
 func TestSnapshot_NewSnapshotStoreCreatesDir(t *testing.T) {
 	dir := t.TempDir() + "/snaps"
-	store, err := newSnapshotStore(dir, 0)
+	store, err := newSnapshotStore(dir, 0, slog.Default())
 	if err != nil {
 		t.Fatalf("newSnapshotStore: %v", err)
 	}
@@ -194,7 +195,7 @@ func TestSnapshot_NewSnapshotStoreCreatesDir(t *testing.T) {
 
 func TestSnapshot_StoreRetainsConfiguredCount(t *testing.T) {
 	for _, tc := range []struct{ retain, want int }{{0, DefaultSnapshotRetain}, {1, 1}, {2, 2}, {3, 3}} {
-		store, err := newSnapshotStore(t.TempDir(), tc.retain)
+		store, err := newSnapshotStore(t.TempDir(), tc.retain, slog.Default())
 		if err != nil {
 			t.Fatalf("newSnapshotStore(%d): %v", tc.retain, err)
 		}

@@ -2,6 +2,7 @@ package raft
 
 import (
 	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -15,7 +16,7 @@ import (
 // them, and returns the store's directory.
 func seedSnapshots(t *testing.T, path string, indexes ...uint64) string {
 	t.Helper()
-	store, err := newSnapshotStore(snapshotDirName(path), 3)
+	store, err := newSnapshotStore(snapshotDirName(path), 3, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +47,7 @@ func writeDir(t *testing.T, dir string, size int) {
 
 func listIndexes(t *testing.T, path string) []uint64 {
 	t.Helper()
-	store, err := newSnapshotStore(snapshotDirName(path), 3)
+	store, err := newSnapshotStore(snapshotDirName(path), 3, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}

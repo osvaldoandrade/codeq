@@ -315,7 +315,7 @@ func (rt *pebbleRuntime) openRaft() error {
 	if err := rt.checkPeers(); err != nil {
 		return err
 	}
-	mux, err := openMuxAcceptor(rt.cfg, rt.tls.raft)
+	mux, err := openMuxAcceptor(rt.cfg, rt.tls.raft, rt.logger)
 	if err != nil {
 		return err
 	}
@@ -442,11 +442,11 @@ func (rt *pebbleRuntime) snapshotFootprint() (diskguard.SnapshotFootprint, error
 	return fp, errors.Join(errs...)
 }
 
-func openMuxAcceptor(cfg *config.Config, security *raftpkg.Security) (*raftpkg.MuxAcceptor, error) {
+func openMuxAcceptor(cfg *config.Config, security *raftpkg.Security, logger *slog.Logger) (*raftpkg.MuxAcceptor, error) {
 	if !cfg.Raft.MuxEnabled {
 		return nil, nil
 	}
-	acc, err := raftpkg.NewMuxAcceptorAdvertising(cfg.Raft.BindAddr, muxAdvertiseAddr(cfg), security, os.Stderr)
+	acc, err := raftpkg.NewMuxAcceptorAdvertising(cfg.Raft.BindAddr, muxAdvertiseAddr(cfg), security, logger)
 	if err != nil {
 		return nil, fmt.Errorf("raft mux acceptor: %w", err)
 	}
@@ -455,6 +455,7 @@ func openMuxAcceptor(cfg *config.Config, security *raftpkg.Security) (*raftpkg.M
 
 func (rt *pebbleRuntime) openRaftShard(idx int, shardDB *pebblestore.DB, snapshotRetain int, guard *raftpkg.KeyGuard) (*raftpkg.DB, error) {
 	raftCfg := raftSettings(rt.cfg)
+	raftCfg.Logger = rt.logger.With("shard", idx)
 	raftCfg.Path = shardDataPath(rt.pc, idx)
 	// Resolved by snapshotRetain; zero selects the raft package default (2).
 	raftCfg.SnapshotRetain = snapshotRetain

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -234,7 +235,7 @@ func (n *diskNode) openWith(t *testing.T, marks func(storeopen.Marks) storeopen.
 	db := store.DB()
 	w := walsync.NewWriter(db, n.durable)
 	n.logs, n.fsm = newLogStore(w), newFSM(w)
-	n.fsm.logOut = io.Discard
+	n.fsm.logger = slog.New(slog.DiscardHandler)
 	n.fsm.log, n.fsm.snapshots = n.logs, n.snaps
 	n.fsm.beforeApply = func(index uint64) { n.applied = append(n.applied, index) }
 	n.logs.cut = func(from uint64) error { return n.fsm.cutLog(from, n.handed) }

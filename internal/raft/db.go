@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"sync/atomic"
@@ -92,6 +93,9 @@ type Config struct {
 	// Guard, when set, is asked before one key of the replicated state
 	// changes on this node and can stop the node from applying the log.
 	Guard *KeyGuard
+	// Logger gets the lines of the group, also those of hashicorp/raft. Nil is
+	// the default logger of log/slog.
+	Logger *slog.Logger
 }
 
 func (c Config) heartbeat() time.Duration {
@@ -172,7 +176,7 @@ func (c Config) raftConfig() *hraft.Config {
 	rcfg.SnapshotInterval = c.snapshotInterval()
 	rcfg.SnapshotThreshold = c.snapshotThreshold()
 	rcfg.TrailingLogs = c.trailingLogs()
-	rcfg.LogOutput = os.Stderr
+	rcfg.Logger = raftLogger(c.logger())
 	return rcfg
 }
 
@@ -310,14 +314,14 @@ func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, erro
 		applyStopped: make(chan struct{}),
 	}
 
-	snaps, err := newSnapshotStore(snapshotDirName(cfg.Path), cfg.snapshotRetain())
+	snaps, err := newSnapshotStore(snapshotDirName(cfg.Path), cfg.snapshotRetain(), cfg.logger())
 	if err != nil {
 		return nil, fmt.Errorf("snapshot store: %w", err)
 	}
 	d.snaps = snaps
 	files := raftFiles{logs: newLogStore(w), stable: newStableStore(w), snaps: snaps}
 	d.fsm = newFSM(w)
-	d.fsm.beforeApply, d.fsm.applied = cfg.BeforeApply, cfg.Applied
+	d.fsm.logger, d.fsm.beforeApply, d.fsm.applied = cfg.logger(), cfg.BeforeApply, cfg.Applied
 	d.fsm.log, d.fsm.snapshots = files.logs, snaps
 	// First thing on an open store: until the record carries the mark of this
 	// open, a crash costs the next start a replay.

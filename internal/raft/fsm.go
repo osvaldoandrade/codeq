@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 
@@ -38,7 +38,7 @@ type fsm struct {
 	writer      *walsync.Writer
 	beforeApply func(index uint64)  // see Config.BeforeApply
 	applied     func(writes []byte) // see Config.Applied
-	logOut      io.Writer
+	logger      *slog.Logger
 
 	// The snapshots and the log Raft runs on: what a start compares the
 	// record with, and what rebuild reads.
@@ -70,7 +70,7 @@ type fsm struct {
 }
 
 func newFSM(w *walsync.Writer) *fsm {
-	return &fsm{pebble: w.DB(), writer: w, logOut: os.Stderr}
+	return &fsm{pebble: w.DB(), writer: w, logger: slog.Default()}
 }
 
 // hasWrites reports whether a log entry carries a batch for the state.

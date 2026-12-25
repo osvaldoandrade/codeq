@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -281,7 +282,7 @@ func (v *raftVoter) runOldRelease(t *testing.T, keep int, fn func(o *oldVoter, r
 	if err != nil {
 		t.Fatal(err)
 	}
-	snaps, err := newSnapshotStore(snapshotDirName(v.cfg.Path), v.cfg.snapshotRetain())
+	snaps, err := newSnapshotStore(snapshotDirName(v.cfg.Path), v.cfg.snapshotRetain(), slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}

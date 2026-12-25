@@ -3,7 +3,6 @@ package pebble
 import (
 	"context"
 	"fmt"
-	"io"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -46,7 +45,7 @@ func openRaftVoters(t *testing.T, ctx context.Context, n int) []*raftVoter {
 	voters := make([]*raftVoter, n)
 	peers := map[string]string{}
 	for i := range voters {
-		acc, err := raftpkg.NewMuxAcceptor("127.0.0.1:0", io.Discard)
+		acc, err := raftpkg.NewMuxAcceptor("127.0.0.1:0", nil)
 		if err != nil {
 			t.Fatalf("listener: %v", err)
 		}

@@ -1,8 +1,7 @@
 package raft
 
 import (
-	"fmt"
-	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,7 +26,7 @@ import (
 type sweepingSnapshotStore struct {
 	hraft.SnapshotStore
 	dir string // the FileSnapshotStore's own "snapshots" directory
-	log io.Writer
+	log *slog.Logger
 
 	mu   sync.Mutex
 	open map[string]struct{}
@@ -36,11 +35,8 @@ type sweepingSnapshotStore struct {
 	latest atomic.Pointer[snapshotID]
 }
 
-func newSweepingSnapshotStore(inner hraft.SnapshotStore, dir string, logOut io.Writer) *sweepingSnapshotStore {
-	if logOut == nil {
-		logOut = io.Discard
-	}
-	s := &sweepingSnapshotStore{SnapshotStore: inner, dir: dir, log: logOut, open: make(map[string]struct{})}
+func newSweepingSnapshotStore(inner hraft.SnapshotStore, dir string, logger *slog.Logger) *sweepingSnapshotStore {
+	s := &sweepingSnapshotStore{SnapshotStore: inner, dir: dir, log: logger, open: make(map[string]struct{})}
 	s.latest.Store(&snapshotID{})
 	return s
 }
@@ -77,7 +73,7 @@ func (s *sweepingSnapshotStore) release(id string, complete bool) {
 func (s *sweepingSnapshotStore) sweepLocked() {
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
-		fmt.Fprintf(s.log, "raft: snapshot sweep: read %s: %v\n", s.dir, err)
+		s.log.Warn("raft: look for abandoned snapshots", "dir", s.dir, "err", err)
 		return
 	}
 	for _, e := range entries {
@@ -93,10 +89,10 @@ func (s *sweepingSnapshotStore) sweepLocked() {
 			continue
 		}
 		if err := os.RemoveAll(filepath.Join(s.dir, name)); err != nil {
-			fmt.Fprintf(s.log, "raft: snapshot sweep: remove abandoned snapshot %s: %v\n", name, err)
+			s.log.Warn("raft: remove an abandoned snapshot", "snapshot", name, "err", err)
 			continue
 		}
-		fmt.Fprintf(s.log, "raft: snapshot sweep: removed abandoned snapshot %s\n", name)
+		s.log.Info("raft: removed an abandoned snapshot", "snapshot", name)
 	}
 }
 
