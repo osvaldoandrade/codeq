@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>codeQ</title>
+<link rel="icon" href="{{asset "favicon.svg"}}">
+<link rel="stylesheet" href="{{asset "console.css"}}">
+<script type="module" src="{{asset "console.js"}}"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header id="top">
+  <p class="brand">codeQ</p>
+  <nav id="views" aria-label="Views" hidden>
+    {{- range .Views}}
+    <a href="{{.Path}}" data-scope="{{.Scope}}" hidden>{{.Title}}</a>
+    {{- end}}
+  </nav>
+  <div id="who"></div>
+</header>
+<main id="main" tabindex="-1">
+  {{- /* The script replaces this text as soon as it runs. */}}
+  <p>The console is loading.</p>
+  <p>If this text stays, its script did not run. It needs Chrome or Edge 116, Firefox
+  135, Safari 18.4 or a later version, with JavaScript turned on.</p>
+</main>
+<div id="messages" aria-live="polite"></div>
+<footer>codeQ {{.Version}}</footer>
+</body>
+</html>

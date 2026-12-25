@@ -25,7 +25,8 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 )
 
-// SetupMappings registers every route of the HTTP API.
+// SetupMappings registers every route of the HTTP API, and the web console when
+// it is turned on.
 func SetupMappings(app *Application) {
 	registerRaftReadiness(app)
 	registerHealth(app)
@@ -197,6 +198,7 @@ func SetupMappings(app *Application) {
 		node.POST("/groups/:"+clusterhttp.GroupParam, control, clusterHandler.Take)
 		node.POST("/transferred", audited, control, clusterHandler.Transferred)
 	}
+	registerConsole(app)
 }
 
 // metricsHandler serves the metrics of the process together with those of one
