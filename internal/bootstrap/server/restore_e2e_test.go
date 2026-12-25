@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -28,26 +29,36 @@ import (
 type tenant struct {
 	finishedClient
 	subscription string
-	// keys has the task that was created with each key, by the field that names
+	// keys has the task that was created with each key, by the fields that name
 	// the key in a request.
 	keys map[string]string
+	// lines has the tasks of a queue that share a concurrency key, in their
+	// order. A worker holds the first one.
+	lines map[string][]string
 }
 
-// The queues of the tenant, each with the task of the same name.
+// The queues of the tenant, most of them with the task of the same name.
 const (
 	queueHeld        = "held"
 	queueInterrupted = "interrupted"
 	queuePaused      = "paused"
 	queueAgain       = "again"
 	queueRender      = "render"
+	queueKeyed       = "keyed"
+	queueOrdered     = "in-order"
 )
 
 // settle fills a node with one thing of every kind.
 func settle(c finishedClient) *tenant {
 	c.t.Helper()
-	u := &tenant{finishedClient: c, keys: map[string]string{`"idempotencyKey":"invoice-17"`: "", `"deduplicationKey":"customer-4"`: ""}}
+	u := &tenant{finishedClient: c, lines: map[string][]string{}, keys: map[string]string{
+		`"idempotencyKey":"invoice-17"`: "", `"deduplicationKey":"customer-4"`: "",
+		`"idempotencyKey":"invoice-17","concurrencyKey":"film-1"`: "",
+	}}
 	u.call(http.StatusCreated, http.MethodPut, "/admin/topics/render",
 		`{"priorityTiers":[0,3],"maxAttempts":4,"deadLetterTopicRef":"render-dlq","retentionSeconds":86400,"maxConsumers":7}`, nil)
+	u.call(http.StatusCreated, http.MethodPut, "/admin/topics/"+queueOrdered,
+		`{"priorityTiers":[0],"maxAttempts":4,"deadLetterTopicRef":"render-dlq","ordered":true}`, nil)
 	u.call(http.StatusCreated, http.MethodPut, "/admin/schedules/yearly",
 		`{"cron":"0 0 1 1 *","timezone":"America/Sao_Paulo","command":"yearly","payload":{"full":true},"catchUp":{"policy":"all","max":3},"overlap":"skip"}`, nil)
 	u.call(http.StatusAccepted, http.MethodPost, "/admin/schedules/yearly/run", "", nil)
@@ -86,31 +97,50 @@ func settle(c finishedClient) *tenant {
 		"webhook":"https://hook:secret@hooks.example.com/done","metadata":{"owner":"billing"},"maxAttempts":3,
 		"traceParent":"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"}`, nil)
 	for key := range u.keys {
-		u.keys[key] = u.createWith(key)
+		u.keys[key] = u.createWith(queueRender, key)
+	}
+	for _, queue := range []string{queueKeyed, queueOrdered} {
+		for range 3 {
+			u.lines[queue] = append(u.lines[queue], u.createWith(queue, `"concurrencyKey":"film-1"`))
+		}
+		u.claim(u.lines[queue][0], queue, 3600)
 	}
 	return u
 }
 
 // createWith creates a task with a key and returns its ID.
-func (u *tenant) createWith(key string) string {
+func (u *tenant) createWith(queue, key string) string {
 	u.t.Helper()
 	var task domain.Task
-	u.call(http.StatusAccepted, http.MethodPost, "/tasks", `{"command":"render","payload":{},`+key+`}`, &task)
+	u.call(http.StatusAccepted, http.MethodPost, "/tasks", `{"command":"`+queue+`","payload":{},`+key+`}`, &task)
 	return task.ID
+}
+
+// getsNothing checks that a queue has no task for a worker now.
+func (u *tenant) getsNothing(queue string) {
+	u.t.Helper()
+	if status, body := u.send(http.MethodPost, "/tasks/claim", `{"commands":["`+queue+`"]}`); status != http.StatusNoContent {
+		u.t.Errorf("a claim from %s: %d %s", queue, status, body)
+	}
 }
 
 // sees returns what the node shows the tenant, by the path it asks. The queue of
 // the interrupted task changes by itself.
 func (u *tenant) sees() map[string]string {
 	u.t.Helper()
+	// How many tasks wait for their key is counted when a claim looks for one.
+	u.getsNothing(queueKeyed)
+	u.getsNothing(queueOrdered)
 	paths := []string{"/admin/topics/render", "/admin/schedules", "/admin/schedules/yearly", "/tasks/done/result"}
 	for _, id := range []string{"done", "failed", "cancelled", queueHeld, queuePaused, queueAgain, "delayed", "waiting"} {
 		paths = append(paths, "/tasks/"+id)
 	}
-	for _, id := range u.keys {
-		paths = append(paths, "/tasks/"+id)
+	for _, ids := range [][]string{slices.Collect(maps.Values(u.keys)), u.lines[queueKeyed], u.lines[queueOrdered]} {
+		for _, id := range ids {
+			paths = append(paths, "/tasks/"+id)
+		}
 	}
-	for _, queue := range []string{queueRender, queueHeld, queuePaused, queueAgain, "yearly"} {
+	for _, queue := range []string{queueRender, queueHeld, queuePaused, queueAgain, queueKeyed, queueOrdered, "yearly"} {
 		paths = append(paths, "/admin/queues/"+queue)
 		for _, state := range append([]string{keyReady, "delayed", keyInProgress, "dlq"}, finishedListings...) {
 			paths = append(paths, "/admin/queues/"+queue+"/tasks?state="+state)
@@ -151,16 +181,29 @@ func (u *tenant) goOn() {
 	}
 	// A producer that repeats itself gets the task it created.
 	for key, id := range u.keys {
-		if got := u.createWith(key); got != id {
+		if got := u.createWith(queueRender, key); got != id {
 			u.t.Errorf("a create with %s gave task %s, want %s", key, got, id)
 		}
 	}
 	// The queue stays paused until somebody resumes it.
-	if status, body := u.send(http.MethodPost, "/tasks/claim", `{"commands":["paused"]}`); status != http.StatusNoContent {
-		u.t.Errorf("a claim from the paused queue: %d %s", status, body)
-	}
+	u.getsNothing(queuePaused)
 	u.call(http.StatusOK, http.MethodPost, "/admin/queues/paused/resume", "", nil)
 	u.claim(queuePaused, queuePaused, 60)
+	// The tasks of a key go on one at a time. In an ordered queue the one that a
+	// worker gives back comes before the ones that wait behind it.
+	for queue, line := range u.lines {
+		if queue == queueOrdered {
+			u.end(line[0], "nack", `{}`)
+			u.claim(line[0], queue, 60)
+		}
+		for i, id := range line {
+			if i > 0 {
+				u.claim(id, queue, 60)
+				u.getsNothing(queue)
+			}
+			u.end(id, "result", completedBody)
+		}
+	}
 	// The topic decides about new tasks, and the subscription is alive.
 	u.call(http.StatusBadRequest, http.MethodPost, "/tasks", `{"command":"render","payload":{},"priority":2}`, nil)
 	u.call(http.StatusOK, http.MethodPost, "/workers/subscriptions/"+u.subscription+"/heartbeat", `{}`, nil)
