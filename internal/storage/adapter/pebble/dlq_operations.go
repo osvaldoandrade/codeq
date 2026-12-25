@@ -225,7 +225,7 @@ func (r *TaskRepository) RequeueDLQ(ctx context.Context, cmd domain.Command, ten
 		}
 		after = last
 	}
-	remaining, err := r.hasDLQ(cmd, tenantID)
+	remaining, err := r.db.entriesOf(cmd, tenantID, domain.QueueStateDLQ).exist()
 	if err != nil {
 		return nil, err
 	}
@@ -265,7 +265,8 @@ func (r *TaskRepository) requeueDLQChunk(cmd domain.Command, tenantID string, af
 // dlqKeysAfter returns up to want dead-letter keys of (cmd, tenant) that
 // sort after the key after.
 func (r *TaskRepository) dlqKeysAfter(cmd domain.Command, tenantID string, after []byte, want int) ([][]byte, error) {
-	lower, upper := PrefixDLQ(cmd, tenantID)
+	dead := r.db.entriesOf(cmd, tenantID, domain.QueueStateDLQ)
+	lower, upper := dead.bounds()
 	if after != nil {
 		lower = append(bytes.Clone(after), 0) // the smallest key past after
 	}
@@ -276,7 +277,9 @@ func (r *TaskRepository) dlqKeysAfter(cmd domain.Command, tenantID string, after
 	defer it.Close()
 	keys := make([][]byte, 0, want)
 	for valid := it.First(); valid && len(keys) < want; valid = it.Next() {
-		keys = append(keys, bytes.Clone(it.Key()))
+		if _, ok := dead.find(it.Key()); ok {
+			keys = append(keys, bytes.Clone(it.Key()))
+		}
 	}
 	return keys, it.Error()
 }
@@ -346,18 +349,6 @@ func (r *TaskRepository) dlqTask(id string, cmd domain.Command, tenantID string)
 		return nil, err
 	}
 	return &task, nil
-}
-
-// hasDLQ reports whether the (cmd, tenant) dead-letter queue holds any
-// entry. It only reads, so it also answers on a Raft follower.
-func (r *TaskRepository) hasDLQ(cmd domain.Command, tenantID string) (bool, error) {
-	lower, upper := PrefixDLQ(cmd, tenantID)
-	it, err := r.db.Iter(lower, upper)
-	if err != nil {
-		return false, err
-	}
-	found := it.First()
-	return found, it.Close()
 }
 
 // indexedID returns the task ID of a queue index key (its last segment).

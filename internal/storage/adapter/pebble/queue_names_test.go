@@ -2,10 +2,15 @@ package pebble
 
 import (
 	"context"
+	"encoding/binary"
+	"encoding/json"
+	"math"
+	"strings"
 	"testing"
 	"time"
 
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
+	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -13,6 +18,98 @@ import (
 // called like one, and every key has to be read back to what it was written
 // for all the same.
 var stateWords = []string{"pending", "delayed", "inprog", "dlq"}
+
+// awkwardTenants are the tenants of these tests. Two of them have the length
+// that lets a tenant and a state fill the eight bytes of a sequence.
+func awkwardTenants() []string { return append([]string{"", "ab", "acme"}, stateWords...) }
+
+// awkwardCommands are all commands of one to three segments out of the state
+// words and a plain one, and some of four, whose third segment lies where the
+// state of a shorter command does. Those with a slash can only be old ones.
+func awkwardCommands() []domain.Command {
+	words := append([]string{"a"}, stateWords...)
+	var out []domain.Command
+	last := []string{""}
+	for range 3 {
+		var next []string
+		for _, start := range last {
+			for _, word := range words {
+				next = append(next, start+word+"/")
+				out = append(out, domain.Command(start+word))
+			}
+		}
+		last = next
+	}
+	for _, word := range stateWords {
+		out = append(out, domain.Command("a/ab/"+word+"/c"), domain.Command("a/ab/"+word+"/"+word))
+	}
+	return out
+}
+
+// written is what a queue key is written for, as a value that compares.
+type written struct {
+	command, tenant string
+	state           domain.QueueState
+	priority        int
+	order           uint64
+	id              string
+}
+
+func readAs(e queuekey.Entry) written {
+	return written{string(e.Command), string(e.Tenant), e.State, e.Priority, e.Order, string(e.ID)}
+}
+
+// TestEveryKeyIsReadBackToWhatItWasWrittenFor: whatever the command and the
+// tenant are called, and whatever the raw bytes of a sequence or a score spell.
+func TestEveryKeyIsReadBackToWhatItWasWrittenFor(t *testing.T) {
+	spells := func(text string) uint64 { return binary.BigEndian.Uint64([]byte(text)) }
+	sequences := []uint64{0, 1, '/', spells("\x00\x00\x00\x00/dlq"), spells("////////"), spells("acme/dlq"), spells("a/ab/dlq"), spells("_/inprog"), math.MaxUint64}
+	scores := []uint64{0, uint64(time.Now().Unix()), spells("\x00\x00\x00\x00/dlq"), spells("\x00\x00\x00\x01/dlq"), 253402300799} // the last second of the year 9999
+	noScores := []uint64{1 << 40, spells("acme/dlq"), spells("a/ab/dlq"), spells("_/inprog"), math.MaxUint64}
+	// A command from before the rule for names may hold the byte of a priority.
+	raw := []domain.Command{"/", "a/", "/a", "a//b", "GENERATE_Master", "a/b/pending/\t", "a/b/pending/\t/c", "a/b/delayed/\x00\x00\x00"}
+
+	for i, cmd := range append(raw, awkwardCommands()...) {
+		for _, tenant := range awkwardTenants() {
+			body, err := json.Marshal(domain.Task{Command: cmd, TenantID: tenant})
+			if err != nil {
+				t.Fatal(err)
+			}
+			withBody := func([]byte) ([]byte, error) { return body, nil }
+			gone := func([]byte) ([]byte, error) { return nil, ErrNotFound }
+			// check reads key with the body of its task and, unless unsure,
+			// without it.
+			check := func(key []byte, want written, unsure bool) {
+				t.Helper()
+				want.command, want.tenant = cmdSeg(cmd), tenant
+				for name, get := range map[string]func([]byte) ([]byte, error){"with": withBody, "without": gone} {
+					if name == "without" && unsure {
+						continue
+					}
+					if got, ok := queuekey.Read(key, get); !ok || readAs(got) != want {
+						t.Fatalf("%q read %s a body: %+v ok=%v, want %+v", key, name, readAs(got), ok, want)
+					}
+				}
+			}
+			for _, id := range []string{"t1", "dlq", "5f0c1a4e-0000-4000-8000-000000000001"} {
+				unsure := i < len(raw) && strings.ContainsAny(string(cmd), "\t\x00")
+				for _, n := range sequences {
+					for _, prio := range []int{coretask.MinPriority, coretask.MaxPriority} {
+						check(KeyPending(cmd, tenant, prio, n, id), written{state: domain.QueueStateReady, priority: prio, order: n, id: id}, unsure)
+					}
+				}
+				for _, n := range scores {
+					check(KeyDelayed(cmd, tenant, n, id), written{state: domain.QueueStateDelayed, order: n, id: id}, unsure)
+				}
+				for _, n := range noScores {
+					check(KeyDelayed(cmd, tenant, n, id), written{state: domain.QueueStateDelayed, order: n, id: id}, true)
+				}
+				check(KeyInprog(cmd, tenant, id), written{state: domain.QueueStateInProgress, id: id}, unsure)
+				check(KeyDLQ(cmd, tenant, id), written{state: domain.QueueStateDLQ, id: id}, unsure)
+			}
+		}
+	}
+}
 
 // queueFixture is one queue with one task in each state.
 type queueFixture struct {
@@ -51,90 +148,145 @@ func fillQueue(t *testing.T, repo *TaskRepository, cmd domain.Command, tenant st
 	return q
 }
 
+// oneInEach are the counters of a queue as fillQueue leaves it.
+func oneInEach(cmd domain.Command) domain.QueueStats {
+	return domain.QueueStats{Command: cmd, Ready: 1, Delayed: 1, InProgress: 1, DLQ: 1}
+}
+
 // expectFound holds a repository that has just read the index to one ready
 // task, one delayed task and one lease of q.
 func (q queueFixture) expectFound(t *testing.T, repo *TaskRepository, when string) {
 	t.Helper()
 	if _, held := repo.db.Leases.Get(q.leased); !held {
-		t.Errorf("%s: the lease was not found", when)
+		t.Errorf("%q of %q, %s: the lease was not found", q.cmd, q.tenant, when)
 	}
 	if n := repo.delayedCounter(q.cmd, q.tenant).Load(); n != 1 {
-		t.Errorf("%s: %d delayed tasks found, want 1", when, n)
+		t.Errorf("%q of %q, %s: %d delayed tasks found, want 1", q.cmd, q.tenant, when, n)
 	}
 	if hint, ok := repo.popHint(q.cmd, q.tenant, 3); !ok || hint.id != q.ready {
-		t.Errorf("%s: ready task %+v ok=%v, want %s", when, hint, ok, q.ready)
+		t.Errorf("%q of %q, %s: ready task %+v ok=%v, want %s", q.cmd, q.tenant, when, hint, ok, q.ready)
 	}
+}
+
+// awkwardStore is a store with a queue of every awkward name for every awkward
+// tenant. Many of their keys lie below the prefix of another queue.
+func awkwardStore(t *testing.T) (*DB, *TaskRepository, []queueFixture) {
+	t.Helper()
+	db := openTestDB(t)
+	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
+	var queues []queueFixture
+	for _, cmd := range awkwardCommands() {
+		for _, tenant := range awkwardTenants() {
+			queues = append(queues, fillQueue(t, repo, cmd, tenant))
+		}
+	}
+	return db, repo, queues
 }
 
 // TestQueuesAreFoundAgainWhateverTheirNames: the ready tasks, the delayed ones
 // and the leases of every queue are found again when a server starts and when
-// it becomes the leader.
+// it becomes the leader, and the sequence goes on where it was.
 func TestQueuesAreFoundAgainWhateverTheirNames(t *testing.T) {
-	names := append([]string{"render"}, stateWords...)
-	for _, cmd := range names {
-		for _, tenant := range append([]string{scopeTenantA, ""}, stateWords...) {
-			t.Run(cmd+" of "+tenant, func(t *testing.T) {
-				db := openTestDB(t)
-				q := fillQueue(t, NewTaskRepository(db, time.UTC, "fixed", 1, 5), domain.Command(cmd), tenant)
+	db, _, queues := awkwardStore(t)
+	last := db.seq.Load()
+	if err := db.recoverSeq(); err != nil || db.seq.Load() != last {
+		t.Errorf("the sequence goes on after %d (%v), want %d", db.seq.Load(), err, last)
+	}
 
-				db.Leases.Clear()
-				q.expectFound(t, NewTaskRepository(db, time.UTC, "fixed", 1, 5), "after a start")
-
-				repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
-				repo.dispatchMu.Lock()
-				err := repo.rebuildLocked()
-				repo.dispatchMu.Unlock()
-				if err != nil {
-					t.Fatal(err)
-				}
-				q.expectFound(t, repo, "after an election")
-				got, ok, err := NewTaskRepository(db, time.UTC, "fixed", 1, 5).Claim(context.Background(), scopeWorker, []domain.Command{q.cmd}, 600, 50, 1, tenant)
-				if err != nil || !ok || got.ID != q.ready {
-					t.Errorf("claim: %+v ok=%v err=%v, want %s", got, ok, err, q.ready)
-				}
-			})
+	db.Leases.Clear()
+	started := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
+	elected := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
+	elected.dispatchMu.Lock()
+	err := elected.rebuildLocked()
+	elected.dispatchMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	claiming := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
+	for _, q := range queues {
+		q.expectFound(t, started, "after a start")
+		q.expectFound(t, elected, "after an election")
+		got, ok, err := claiming.Claim(context.Background(), scopeWorker, []domain.Command{q.cmd}, 600, 50, 1, q.tenant)
+		if err != nil || !ok || got.ID != q.ready {
+			t.Errorf("claim of %q of %q: %+v ok=%v err=%v, want %s", q.cmd, q.tenant, got, ok, err, q.ready)
 		}
 	}
 }
 
-// TestStateIndexReadsKeysFromTheirEnd: every key has its state segment right
-// behind the command and the tenant it was written for, and is no entry of
-// another state.
-func TestStateIndexReadsKeysFromTheirEnd(t *testing.T) {
-	commands := append([]string{"render", "jobs/daily"}, stateWords...)
-	for _, word := range stateWords {
-		commands = append(commands, "jobs/"+word, word+"/jobs", "a/b/"+word, "a/b/"+word+"/c", word+"/"+word)
+// TestAWaitingClaimIsWokenPastOtherQueues: the name of an old command may hold
+// any character, so entries of another queue can sort before the first delayed
+// task of a queue.
+func TestAWaitingClaimIsWokenPastOtherQueues(t *testing.T) {
+	db := openTestDB(t)
+	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
+	const due = 1700000000
+	other, own := KeyPending("jobs/eu/delayed/\x00\x00\x00\x00\x00", "acme", 0, 1, "a1"), KeyDelayed("jobs", "eu", due, "t1")
+	if string(other) > string(own) {
+		t.Fatal("the entry of the other queue has to come first")
 	}
-	segments := map[string]int{segPending: pendingFixed, segDelayed: delayedFixed, segInprog: inprogFixed}
-	for _, cmd := range commands {
-		for _, tenant := range append([]string{"ab", ""}, stateWords...) {
-			for _, id := range []string{"a", "t1", "abcde", "pending", "0b5e8a52-6b0c-4f5e-9d53-3f1f0a7c2b11"} {
-				c := domain.Command(cmd)
-				keys := map[string][]byte{
-					segPending: KeyPending(c, tenant, 9, 0x2f2f, id),
-					segDelayed: KeyDelayed(c, tenant, 0x2f2f2f2f, id),
-					segInprog:  KeyInprog(c, tenant, id),
-					segDLQ:     KeyDLQ(c, tenant, id),
+	if err := db.Set(other, nil); err != nil {
+		t.Fatal(err)
+	}
+	if at, ok := repo.readEarliestDelayed(refOf("jobs", "eu")); ok {
+		t.Errorf("woken at %v for the task of another queue", at)
+	}
+	if err := db.Set(own, nil); err != nil {
+		t.Fatal(err)
+	}
+	if at, ok := repo.readEarliestDelayed(refOf("jobs", "eu")); !ok || at.Unix() != due {
+		t.Errorf("woken at %v (%v), want %v", at, ok, time.Unix(due, 0))
+	}
+}
+
+// TestAQueueTouchesOnlyItsOwnEntries: what is done to one queue neither counts
+// nor shows nor removes an entry of a queue whose keys lie below its prefix.
+func TestAQueueTouchesOnlyItsOwnEntries(t *testing.T) {
+	ctx := context.Background()
+	_, repo, queues := awkwardStore(t)
+	expectAll := func(when string) {
+		t.Helper()
+		for _, q := range queues {
+			if stats, err := repo.QueueStats(ctx, q.cmd, q.tenant); err != nil || *stats != oneInEach(q.cmd) {
+				t.Fatalf("%s: counters of %q of %q: %+v, %v; want one task in each state", when, q.cmd, q.tenant, stats, err)
+			}
+			for state, id := range map[domain.QueueState]string{
+				domain.QueueStateReady: q.ready, domain.QueueStateDelayed: q.later, domain.QueueStateInProgress: q.leased, domain.QueueStateDLQ: q.failed,
+			} {
+				page, err := repo.ListTasks(ctx, q.cmd, q.tenant, state, 1, "")
+				if err != nil || len(page.Tasks) != 1 || page.Tasks[0].ID != id || page.NextCursor != "" {
+					t.Fatalf("%s: listing of %s of %q of %q: %+v, %v; want %s alone", when, state, q.cmd, q.tenant, page, err, id)
 				}
-				for state, key := range keys {
-					for segment, fixed := range segments {
-						want := -1
-						if segment == state {
-							want = len(queueBase(c, tenant))
-						}
-						if got := stateIndex(key, []byte(segment), fixed); got != want {
-							t.Fatalf("%q as an entry of %s: segment at %d, want %d", key, segment, got, want)
-						}
-					}
-				}
+			}
+			if due, ok := repo.readEarliestDelayed(refOf(q.cmd, q.tenant)); !ok || time.Until(due) > time.Hour || time.Until(due) < 50*time.Minute {
+				t.Fatalf("%s: the first delayed task of %q of %q is due at %v ok=%v, want in an hour", when, q.cmd, q.tenant, due, ok)
 			}
 		}
 	}
-	for _, key := range []string{"", "codeq/q/", "codeq/q/pending/", "codeq/q/pending/a", "codeq/q/a/pending/b", "codeq/q/delayed/12345678/a"} {
-		for segment, fixed := range segments {
-			if got := stateIndex([]byte(key), []byte(segment), fixed); got != -1 {
-				t.Errorf("%q is read as an entry of %s at %d", key, segment, got)
-			}
+	expectAll("filled")
+
+	// The repair of leases and the requeue of dead letters remove an index
+	// entry whose task is not what they expect there.
+	for _, q := range queues {
+		if n, err := repo.requeueExpired(ctx, q.cmd, 50, 5, q.tenant); err != nil || n != 0 {
+			t.Fatalf("repair of the leases of %q of %q: %d, %v; want nothing to repair", q.cmd, q.tenant, n, err)
 		}
 	}
+	expectAll("after the repair of leases")
+	for i, q := range queues {
+		got, err := repo.RequeueDLQ(ctx, q.cmd, q.tenant, 10)
+		if err != nil || got.Requeued != 1 || got.Remaining {
+			t.Fatalf("requeue of %q of %q: %+v, %v; want its one dead letter", q.cmd, q.tenant, got, err)
+		}
+		// Bring the queue back to one task in each state.
+		requeued, ok, err := repo.Claim(ctx, scopeWorker, []domain.Command{q.cmd}, 600, 50, 1, q.tenant)
+		if err != nil || !ok {
+			t.Fatalf("claim of %q of %q: ok=%v err=%v", q.cmd, q.tenant, ok, err)
+		}
+		if _, err := repo.Nack(ctx, requeued.ID, scopeWorker, q.tenant, coretask.Nack{NotRetryable: true}, coretask.Limits{MaxAttempts: 1}); err != nil {
+			t.Fatal(err)
+		}
+		// The ready task was first in line, so the two have changed places.
+		queues[i].failed, queues[i].ready = requeued.ID, q.failed
+	}
+	expectAll("after the requeue of dead letters")
 }

@@ -19,6 +19,7 @@ import (
 	"encoding/binary"
 	"strings"
 
+	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -39,8 +40,8 @@ import (
 //	codeq/q/<cmd>/<tenant>/delayed/<score_be8>/<id>          → ""
 //	codeq/q/<cmd>/<tenant>/dlq/<id>                          → ""
 //
-// tenant=="" is encoded as the literal "_" so the key parser can split on
-// "/" without losing the empty position. Commands are lowercased.
+// tenant=="" is encoded as the literal "_" so that no part of a queue key is
+// empty. Commands are lowercased. Package queuekey reads the queue keys back.
 
 const (
 	namespace = "codeq/"
@@ -50,14 +51,14 @@ const (
 	pDedupe   = namespace + "dedupe/"
 	pLease    = namespace + "lease/"
 	pTTL      = namespace + "ttl/"
-	pQueue    = namespace + "q/"
+	pQueue    = queuekey.Prefix
 
-	segPending = "/pending/"
-	segInprog  = "/inprog/"
-	segDelayed = "/delayed/"
-	segDLQ     = "/dlq/"
+	segPending = queuekey.Pending
+	segInprog  = queuekey.Inprog
+	segDelayed = queuekey.Delayed
+	segDLQ     = queuekey.DLQ
 
-	emptyTenant = "_"
+	emptyTenant = queuekey.NoTenant
 )
 
 func tenantSeg(tenantID string) string {
@@ -225,17 +226,4 @@ func prefixUpper(p []byte) []byte {
 	// All 0xff — no upper bound possible. Caller is expected to never hit
 	// this since our prefixes are ASCII.
 	return nil
-}
-
-// ParsePendingValue extracts the task ID from a pending key (the trailing
-// segment after the seq). Used during scans where the value is empty.
-func ParsePendingKey(key []byte) (id string, ok bool) {
-	// pending/<prio_be1>/<seq_be8>/<id>
-	// Locate the last '/' — id is everything after.
-	for i := len(key) - 1; i >= 0; i-- {
-		if key[i] == '/' {
-			return string(key[i+1:]), true
-		}
-	}
-	return "", false
 }

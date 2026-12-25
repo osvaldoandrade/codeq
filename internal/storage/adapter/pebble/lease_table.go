@@ -6,6 +6,7 @@ import (
 
 	"github.com/bytedance/sonic"
 
+	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -146,38 +147,20 @@ func (r *TaskRepository) recoverLeases() error {
 	if r.leases == nil {
 		r.leases = r.db.Leases
 	}
-	lower := []byte(pQueue)
-	upper := prefixUpper(lower)
-	it, err := r.db.Iter(lower, upper)
-	if err != nil {
-		return err
-	}
-	defer it.Close()
-
-	inprogMarker := []byte(segInprog)
-	for valid := it.First(); valid; valid = it.Next() {
-		k := it.Key()
-		idx := stateIndex(k, inprogMarker, inprogFixed)
-		if idx < 0 {
-			continue
-		}
-		// inprog key layout: codeq/q/<cmd>/<tenant>/inprog/<id> — the
-		// suffix after the marker is the bare task ID with no further
-		// separators because IDs are uuid v4 strings.
-		id := string(k[idx+len(inprogMarker):])
+	return r.db.eachEntry(domain.QueueStateInProgress, func(entry queuekey.Entry) {
+		id := string(entry.ID)
 		taskJSON, err := r.db.Get(KeyTask(id))
 		if err != nil {
-			continue
+			return
 		}
 		var t domain.Task
 		if err := sonic.Unmarshal(taskJSON, &t); err != nil {
-			continue
+			return
 		}
 		if until, leased := storedLeaseEnd(&t); leased {
 			r.leases.Set(id, t.WorkerID, t.Command, t.TenantID, until)
 		}
-	}
-	return it.Error()
+	})
 }
 
 // storedLeaseEnd returns when the lease in the body of t ends, in the seconds

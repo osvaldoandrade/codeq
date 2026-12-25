@@ -1,9 +1,9 @@
 package pebble
 
 import (
+	"bytes"
 	"context"
 	"errors"
-	"strings"
 
 	"github.com/bytedance/sonic"
 
@@ -60,13 +60,11 @@ func (r *TaskRepository) moveDueDelayedForTenant(ctx context.Context, cmd domain
 		id         string
 	}
 	batchEntries := make([]entry, 0, limit)
+	delayed := r.db.entriesOf(cmd, tenantID, domain.QueueStateDelayed)
 	for valid := it.First(); valid && len(batchEntries) < limit; valid = it.Next() {
-		k := append([]byte(nil), it.Key()...)
-		id, ok := ParseDelayedKey(k)
-		if !ok {
-			continue
+		if e, ok := delayed.find(it.Key()); ok {
+			batchEntries = append(batchEntries, entry{delayedKey: bytes.Clone(it.Key()), id: string(e.ID)})
 		}
-		batchEntries = append(batchEntries, entry{delayedKey: k, id: id})
 	}
 	if len(batchEntries) == 0 {
 		r.zeroDelayedIfEmpty(cmd, tenantID)
@@ -194,8 +192,8 @@ func (r *TaskRepository) requeueExpired(ctx context.Context, cmd domain.Command,
 	if inspectLimit <= 0 {
 		inspectLimit = defaultInspectLimit
 	}
-	lower, upper := PrefixInprog(cmd, tenantID)
-	it, err := r.db.Iter(lower, upper)
+	leased := r.db.entriesOf(cmd, tenantID, domain.QueueStateInProgress)
+	it, err := r.db.Iter(leased.bounds())
 	if err != nil {
 		return 0, err
 	}
@@ -207,13 +205,9 @@ func (r *TaskRepository) requeueExpired(ctx context.Context, cmd domain.Command,
 	}
 	candidates := make([]entry, 0, inspectLimit)
 	for valid := it.First(); valid && len(candidates) < inspectLimit; valid = it.Next() {
-		k := append([]byte(nil), it.Key()...)
-		// inprog/<id>
-		idx := strings.LastIndexByte(string(k), '/')
-		if idx < 0 || idx+1 >= len(k) {
-			continue
+		if e, ok := leased.find(it.Key()); ok {
+			candidates = append(candidates, entry{id: string(e.ID), inprog: bytes.Clone(it.Key())})
 		}
-		candidates = append(candidates, entry{id: string(k[idx+1:]), inprog: k})
 	}
 	if len(candidates) == 0 {
 		return 0, nil
