@@ -3,6 +3,7 @@
 package chaos
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
@@ -40,6 +41,21 @@ const (
 // is reported as skipped, with the issues, so that the scenario keeps running
 // and anything new still fails it. Remove an entry with the fix of its issue.
 var knownIssues = map[string]string{}
+
+// plan is what makes one scenario different from another.
+type plan struct {
+	// cluster is what the nodes run. The zero value runs the server under
+	// test on every node.
+	cluster clusterSpec
+	// scheduleLater leaves creating the schedule to the nemesis, for a
+	// cluster that has none to offer when it starts.
+	scheduleLater bool
+	// tags are the build tags of the scenario, for the line that says how to
+	// run it again: chaos when empty.
+	tags string
+	// nemesis changes the cluster while the workload runs.
+	nemesis func(s *scenario)
+}
 
 // scenario is one run: a cluster, its clients, and the nemesis's view.
 type scenario struct {
@@ -106,16 +122,26 @@ const (
 	void
 )
 
-// runScenario runs a scenario and reports its verdict. An attempt during
+// runScenario runs the nemesis against a cluster of the server under test.
+func runScenario(t *testing.T, nemesis func(s *scenario)) {
+	t.Helper()
+	runPlan(t, plan{nemesis: nemesis})
+}
+
+// runPlan runs a scenario and reports its verdict. An attempt during
 // which the operating system refused to open connections is void: it is
 // never reported as a violation, and the scenario runs again once ports are
 // available.
-func runScenario(t *testing.T, nemesis func(s *scenario)) {
+func runPlan(t *testing.T, p plan) {
 	t.Helper()
+	if p.cluster.binary == "" {
+		p.cluster.binary = serverBinary(t)
+	}
+	p.tags = cmp.Or(p.tags, "chaos")
 	const advice = "The scenario had no fair run; this says nothing about the server. " +
 		"Closed connections hold their local port for up to a minute: let the machine rest and run it again."
 	for attempt := 1; ; attempt++ {
-		if attemptScenario(t, nemesis) == judged {
+		if attemptScenario(t, p) == judged {
 			return
 		}
 		t.Logf("environment: out of ephemeral ports; attempt %d of %d is void and its observations are discarded", attempt, environmentAttempts)
@@ -131,7 +157,7 @@ func runScenario(t *testing.T, nemesis func(s *scenario)) {
 // attemptScenario starts a cluster and its workload, lets the nemesis
 // inject faults until the scenario's time is up, heals everything, drains
 // the queues and checks the invariants.
-func attemptScenario(t *testing.T, nemesis func(s *scenario)) verdict {
+func attemptScenario(t *testing.T, p plan) verdict {
 	t.Helper()
 	seed := *flagSeed
 	s := &scenario{
@@ -140,10 +166,10 @@ func attemptScenario(t *testing.T, nemesis func(s *scenario)) verdict {
 	}
 	t.Logf("seed %d, faults for %s, links delayed by %s, at most %d requests per second, working files in %s",
 		seed, *flagDuration, *flagLatency, *flagRate, s.dir)
-	t.Logf("to run this scenario again: go test -tags chaos -count=1 ./internal/chaos -run '^%s$' -chaos.seed=%d -chaos.duration=%s",
-		t.Name(), seed, *flagDuration)
+	t.Logf("to run this scenario again: go test -tags %s -count=1 ./internal/chaos -run '^%s$' -chaos.seed=%d -chaos.duration=%s",
+		p.tags, t.Name(), seed, *flagDuration)
 
-	cluster, err := startCluster(serverBinary(t), s.dir, s.env, *flagLatency, t.Logf)
+	cluster, err := startCluster(p.cluster, s.dir, s.env, *flagLatency, t.Logf)
 	if err != nil {
 		if outOfPorts(err) || s.env.exhausted.Load() > 0 {
 			return s.discard()
@@ -154,11 +180,13 @@ func attemptScenario(t *testing.T, nemesis func(s *scenario)) verdict {
 	defer cluster.Close()
 	s.api = newAPI(cluster, s.history, s.env)
 	defer s.api.close()
-	if err := s.api.CreateSchedule(startTimeout); err != nil {
-		if s.outOfPorts() {
-			return s.discard()
+	if !p.scheduleLater {
+		if err := s.api.CreateSchedule(startTimeout); err != nil {
+			if s.outOfPorts() {
+				return s.discard()
+			}
+			t.Fatalf("%v", err)
 		}
-		t.Fatalf("%v", err)
 	}
 	s.work = startWorkload(s.api, seed, cluster.ids)
 	if took, ok := s.work.Probe("warmup", *flagRecovery); !ok {
@@ -171,7 +199,7 @@ func attemptScenario(t *testing.T, nemesis func(s *scenario)) verdict {
 	}
 
 	s.deadline = time.Now().Add(*flagDuration)
-	nemesis(s)
+	p.nemesis(s)
 	final := s.finale()
 	return s.conclude(final)
 }

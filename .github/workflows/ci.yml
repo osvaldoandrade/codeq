@@ -164,3 +164,30 @@ jobs:
             !${{ runner.temp }}/chaos/**/data
           if-no-files-found: ignore
           retention-days: 14
+
+  # A three-node cluster goes from the previous release to this commit under
+  # load, and back before the cluster version rises (docs/upgrading.md).
+  upgrade:
+    name: upgrade
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          fetch-depth: 0  # the previous release is built from its tag
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: .go-version
+          cache: true
+      - name: Upgrade and rollback scenarios
+        run: make test-upgrade CHAOS_ARGS="-chaos.artifacts=${RUNNER_TEMP}/upgrade"
+      - name: Upload histories, final states and node logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: upgrade
+          path: |
+            ${{ runner.temp }}/upgrade
+            !${{ runner.temp }}/upgrade/**/data
+          if-no-files-found: ignore
+          retention-days: 14

@@ -1,0 +1,445 @@
+//go:build chaos && upgrade && unix
+
+package chaos
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+)
+
+// The upgrade scenarios run two builds in one cluster (ADR 0024): the server
+// under test and the one of the previous release.
+var (
+	flagPrevious       = flag.String("chaos.previous", "", "release to upgrade from, such as v0.6.0 (default: the newest one HEAD descends from)")
+	flagPreviousServer = flag.String("chaos.previous.server", "", "server binary of that release, to use instead of building it from its tag")
+)
+
+const (
+	// phaseTime is how long the workload runs against each state of the
+	// cluster, and phaseDeliveries how many tasks workers have to receive in
+	// it, within phaseTimeout, before the scenario goes on.
+	phaseTime       = 4 * time.Second
+	phaseDeliveries = 25
+	phaseTimeout    = time.Minute
+	// raiseTimeout bounds the time from the last step to a new cluster
+	// version on every node.
+	raiseTimeout = 60 * time.Second
+
+	// envPin is raft.maxClusterVersion, and the catalog settings are what a
+	// cluster of a release before v0.7.0 needs to have topics and schedules.
+	envPin             = "RAFT_MAX_CLUSTER_VERSION="
+	envTopicCatalog    = "RAFT_TOPIC_CATALOG_PROTOCOL="
+	envScheduleCatalog = "RAFT_SCHEDULE_CATALOG_PROTOCOL="
+
+	// A node logs the first line when it marks a directory that carries no
+	// marker, and the second when a release that does not keep the marker has
+	// run on the directory since.
+	adoptedLine  = "data directory adopted"
+	returnedLine = "data directory marked again"
+
+	// versionBefore070 is the cluster version of the releases that do not
+	// report one: they can apply the two catalogs.
+	versionBefore070 clusterversion.Version = 1
+)
+
+// previous is the release the scenarios upgrade from.
+var previous struct {
+	once    sync.Once
+	version string
+	binary  string
+	err     error
+}
+
+// previousRelease returns the version and the server binary of the previous
+// release. It builds the binary on first use, from an export of the release's
+// tag in a directory of its own, so nothing of this tree gets into it.
+func previousRelease(t *testing.T) (version, binary string) {
+	t.Helper()
+	previous.once.Do(func() {
+		if previous.version = *flagPrevious; previous.version == "" {
+			// A release candidate, v1.2.3-rc.1, is not a release.
+			previous.version, previous.err = output("git", "describe", "--tags", "--abbrev=0", "--match", "v*", "--exclude", "v*-*")
+		}
+		switch {
+		case previous.err != nil:
+			previous.err = fmt.Errorf("HEAD descends from no release tag; fetch the tags with git fetch --tags: %w", previous.err)
+		case *flagPreviousServer != "":
+			previous.binary, previous.err = filepath.Abs(*flagPreviousServer)
+		case work.err != nil:
+			previous.err = work.err
+		default:
+			started := time.Now()
+			previous.binary, previous.err = buildRelease(previous.version, filepath.Join(work.binDir, "previous"))
+			t.Logf("built the server of %s in %s", previous.version, time.Since(started).Round(time.Millisecond))
+		}
+	})
+	if previous.err != nil {
+		t.Fatalf("previous release: %v", previous.err)
+	}
+	if filepath.Base(previous.binary) != serverName {
+		t.Fatalf("the binary of the previous release must be called %s, or the watchdog cannot end it: %s", serverName, previous.binary)
+	}
+	return previous.version, previous.binary
+}
+
+// buildRelease builds the server of a release into dir.
+func buildRelease(version, dir string) (string, error) {
+	root, err := output("git", "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", err
+	}
+	source := filepath.Join(dir, "source")
+	if err := os.MkdirAll(source, 0o755); err != nil {
+		return "", err
+	}
+	archive := filepath.Join(dir, "source.tar")
+	if _, err := output("git", "-C", root, "archive", "--output", archive, version); err != nil {
+		return "", err
+	}
+	if _, err := output("tar", "-x", "-f", archive, "-C", source); err != nil {
+		return "", err
+	}
+	binary := filepath.Join(dir, serverName)
+	_, err = output("go", "build", "-C", source, "-o", binary, "./cmd/server")
+	return binary, err
+}
+
+// output runs a command and returns what it printed.
+func output(name string, args ...string) (string, error) {
+	out, err := exec.Command(name, args...).Output()
+	if err != nil {
+		var failed *exec.ExitError
+		if errors.As(err, &failed) {
+			err = fmt.Errorf("%w: %s", err, failed.Stderr)
+		}
+		return "", fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// upgrade is a scenario that moves nodes between two builds.
+type upgrade struct {
+	*scenario
+	previous string
+	current  string
+	// start is the cluster version of three nodes of the previous release,
+	// and goBack the highest one at which a node may go back to it.
+	start  clusterversion.Version
+	goBack clusterversion.Version
+	// reports says that the previous release knows the cluster version, and
+	// with it the marker of the data directory.
+	reports bool
+}
+
+// runUpgrade runs steps against a cluster that starts on the previous
+// release.
+func runUpgrade(t *testing.T, scheduleLater bool, env []string, steps func(u *upgrade)) {
+	t.Helper()
+	version, binary := previousRelease(t)
+	current := serverBinary(t)
+	t.Logf("from %s to this build, which supports cluster versions %d to %d",
+		version, clusterversion.Build().Min, clusterversion.Build().Max)
+	runPlan(t, plan{
+		cluster: clusterSpec{binary: binary, env: env}, scheduleLater: scheduleLater, tags: "chaos,upgrade",
+		nemesis: func(s *scenario) {
+			u := &upgrade{scenario: s, previous: binary, current: current, goBack: versionBefore070}
+			report, err := u.version(s.cluster.ids[0])
+			if err != nil {
+				u.problem("%v", err)
+				return
+			}
+			if u.reports = report.Max > 0; u.reports {
+				// Such a cluster has raised its version by itself, or will.
+				u.start, u.goBack = report.Max, report.Max
+				u.awaitVersion(report.Max)
+			}
+			if u.phase("three nodes of the previous release") {
+				steps(u)
+			}
+		},
+	})
+}
+
+// ok reports whether the scenario should go on.
+func (u *upgrade) ok() bool { return len(u.problems) == 0 && !u.stalled }
+
+// running returns the nodes that run the given binary.
+func (u *upgrade) running(binary string) []string {
+	var out []string
+	for _, id := range u.cluster.ids {
+		if u.cluster.nodes[id].binary == binary {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func (u *upgrade) runs(id, binary string) bool { return u.cluster.nodes[id].binary == binary }
+
+// replace moves one node to another binary on its data directory, as a
+// rolling upgrade or a rollback does, and waits for the next acknowledged
+// write.
+func (u *upgrade) replace(id, binary string, env ...string) bool {
+	name := "upgrade"
+	if binary == u.previous {
+		name = "roll back"
+	}
+	return u.ok() && u.inject(name, id, true, func() error { return u.cluster.Replace(id, binary, env...) }) && u.settle(name+" "+id)
+}
+
+// replaceAll is replace for every node that does not run the binary yet, one
+// after the other.
+func (u *upgrade) replaceAll(binary string, env ...string) bool {
+	for _, id := range u.cluster.ids {
+		if !u.runs(id, binary) && !u.replace(id, binary, env...) {
+			return false
+		}
+	}
+	return true
+}
+
+// leadFrom makes a node of the given build lead: it restarts the leader until
+// an election gives one.
+func (u *upgrade) leadFrom(binary string) bool {
+	const tries = 12
+	for range tries {
+		leader := u.leader()
+		if leader == "" {
+			return false
+		}
+		if u.runs(leader, binary) {
+			u.t.Logf("%s leads", leader)
+			return true
+		}
+		if !u.inject("restart", leader, true, func() error { return u.cluster.Restart(leader) }) || !u.settle("restart "+leader) {
+			return false
+		}
+	}
+	u.problem("no node of the wanted build led after %d elections", tries)
+	return false
+}
+
+// phase runs the workload against the cluster as it is, until some time has
+// passed and workers have received a number of tasks. That tasks keep being
+// delivered in every state of an upgrade is half of what the scenarios are
+// for.
+func (u *upgrade) phase(what string) bool {
+	if !u.ok() {
+		return false
+	}
+	started := time.Now()
+	for {
+		created, delivered := u.acknowledgedSince(started)
+		took := time.Since(started)
+		if took >= phaseTime && delivered >= phaseDeliveries {
+			u.t.Logf("%s: %d creates acknowledged and %d tasks delivered in %s", what, created, delivered, took.Round(time.Millisecond))
+			return true
+		}
+		if took >= phaseTimeout {
+			u.problem("%s: only %d creates acknowledged and %d tasks delivered in %s", what, created, delivered, took.Round(time.Millisecond))
+			return false
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// acknowledgedSince counts the creates and the deliveries that began after t.
+func (u *upgrade) acknowledgedSince(t time.Time) (created, delivered int) {
+	for _, op := range u.history.Ops() {
+		if op.Outcome != Ack || op.Task == nil || op.Start.Before(t) {
+			continue
+		}
+		if op.Kind == KindCreate {
+			created++
+		}
+		if op.Kind == KindClaim {
+			delivered++
+		}
+	}
+	return created, delivered
+}
+
+// mixed runs the workload with two builds in the cluster, first under a
+// leader of the previous release and then under one of this build: each has to
+// work as the follower of the other.
+func (u *upgrade) mixed(what string) bool {
+	return u.leadFrom(u.previous) && u.phase(what+", the previous release leading") &&
+		u.leadFrom(u.current) && u.phase(what+", this build leading")
+}
+
+// version returns what a node says about the cluster version. A release that
+// does not know it answers with its build only: the zero report.
+func (u *upgrade) version(id string) (clusterversion.Report, error) {
+	var report clusterversion.Report
+	status, body, err := u.cluster.get(id, "/version", "", requestTimeout)
+	if err != nil {
+		return report, fmt.Errorf("GET /version on %s: %w", id, err)
+	}
+	if status != http.StatusOK {
+		return report, fmt.Errorf("GET /version on %s: status %d", id, status)
+	}
+	return report, json.Unmarshal(body, &report)
+}
+
+// requireVersion records a problem for every node of this build that is not
+// at the given cluster version.
+func (u *upgrade) requireVersion(want clusterversion.Version) {
+	for _, id := range u.running(u.current) {
+		if report, err := u.version(id); err != nil || report.Current != want {
+			u.problem("%s is at cluster version %d (%v), want %d", id, report.Current, err, want)
+		}
+	}
+}
+
+// awaitVersion waits until every node is at the given cluster version and,
+// above version 0, names the same cluster.
+func (u *upgrade) awaitVersion(want clusterversion.Version) bool {
+	started := time.Now()
+	last := map[string]clusterversion.Report{}
+	for time.Since(started) < raiseTimeout {
+		clusters := map[string]bool{}
+		there := 0
+		for _, id := range u.cluster.ids {
+			report, err := u.version(id)
+			if err != nil {
+				continue
+			}
+			last[id] = report
+			clusters[report.ClusterID] = true
+			if report.Current == want && (want == 0) == (report.ClusterID == "") {
+				there++
+			}
+		}
+		if there == len(u.cluster.ids) && len(clusters) == 1 {
+			u.t.Logf("cluster version %d on every node %s after the last step", want, time.Since(started).Round(time.Millisecond))
+			return true
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	u.problem("the nodes did not reach cluster version %d within %s: %+v", want, raiseTimeout, last)
+	return false
+}
+
+// putTopic writes an entry of the topic catalog through a node.
+func (u *upgrade) putTopic(id string) int {
+	policy := map[string]any{"priorityTiers": []int{0}, "maxAttempts": 5, "deadLetterTopicRef": "upgrade-dlq"}
+	return u.api.send(id, http.MethodPut, "/v1/codeq/admin/topics/upgrade", producerToken, policy, requestTimeout).status
+}
+
+// putSchedule writes an entry of the schedule catalog through a node. It is
+// paused: the schedule of the workload is another one.
+func (u *upgrade) putSchedule(id string) int {
+	spec := map[string]any{"cron": "@hourly", "command": commandTick, "paused": true}
+	return u.api.send(id, http.MethodPut, "/v1/codeq/admin/schedules/upgrade-paused", producerToken, spec, requestTimeout).status
+}
+
+// requireCatalogs records a problem for every node of this build whose
+// catalogs do not answer as they should: 503 until the version that opens
+// them, and with a success from then on.
+func (u *upgrade) requireCatalogs(open bool) {
+	for _, id := range u.running(u.current) {
+		topic, schedule := u.putTopic(id), u.putSchedule(id)
+		closed := topic == http.StatusServiceUnavailable && schedule == http.StatusServiceUnavailable
+		works := topic/100 == 2 && schedule/100 == 2
+		if (open && !works) || (!open && !closed) {
+			u.problem("the catalogs of %s answered %d and %d; open: %t", id, topic, schedule, open)
+		}
+	}
+}
+
+// requireLogged requires that each node has logged a line the given number of
+// times since the scenario began.
+func (u *upgrade) requireLogged(line string, times int) {
+	if u.reports {
+		times = 0 // the previous release keeps the marker too
+	}
+	for _, id := range u.cluster.ids {
+		log, err := os.ReadFile(filepath.Join(u.cluster.nodes[id].dir, "node.log"))
+		if err != nil {
+			u.problem("read the log of %s: %v", id, err)
+			continue
+		}
+		if n := strings.Count(string(log), line); n != times {
+			u.problem("%s logged %q %d times, want %d", id, line, n, times)
+		}
+	}
+}
+
+// A rolling upgrade, one node at a time, on a cluster that never enabled the
+// catalogs: one new node with two old, two new with one old, three new. The
+// cluster version stays where it is, and what it holds back stays closed,
+// until the last node arrives. Then the version rises by itself.
+func TestUpgrade_NodeByNodeThenTheRaise(t *testing.T) {
+	runUpgrade(t, true, []string{envTopicCatalog, envScheduleCatalog}, func(u *upgrade) {
+		open := u.start >= clusterversion.TopicCatalog.Since()
+		for i, id := range u.cluster.ids {
+			if !u.replace(id, u.current) {
+				return
+			}
+			if i == len(u.cluster.ids)-1 {
+				break
+			}
+			if !u.mixed(fmt.Sprintf("%d new and %d old", i+1, len(u.cluster.ids)-i-1)) {
+				return
+			}
+			u.requireVersion(u.start)
+			u.requireCatalogs(open)
+		}
+		if !u.ok() || !u.awaitVersion(clusterversion.Build().Max) {
+			return
+		}
+		u.requireCatalogs(true)
+		if err := u.api.CreateSchedule(startTimeout); err != nil {
+			u.problem("%v", err)
+			return
+		}
+		u.phase("three new nodes after the raise")
+	})
+}
+
+// Every node goes to this build and back to the previous release, on the
+// directories this build has marked, while the pin holds the cluster at a
+// version the previous release can apply: at the one it started from, and at
+// the highest one. Then the cluster is upgraded for good. It has a schedule
+// all the time, enabled the way a release before v0.7.0 needs it.
+func TestUpgrade_RollBackBeforeTheRaise(t *testing.T) {
+	runUpgrade(t, false, nil, func(u *upgrade) {
+		held := []clusterversion.Version{u.start}
+		if u.goBack > u.start {
+			held = append(held, u.goBack)
+		}
+		for returns, version := range held {
+			if !u.replaceAll(u.current, envPin+strconv.Itoa(int(version))) || !u.awaitVersion(version) ||
+				!u.phase(fmt.Sprintf("three new nodes, held at cluster version %d", version)) {
+				return
+			}
+			u.requireVersion(version)
+			u.requireLogged(adoptedLine, 1)
+			u.requireLogged(returnedLine, returns)
+			first := u.cluster.ids[0]
+			if !u.replace(first, u.previous) || !u.phase("rolling back: two new nodes and one old") || !u.replaceAll(u.previous) ||
+				!u.phase(fmt.Sprintf("three nodes back on the previous release, at cluster version %d", version)) {
+				return
+			}
+		}
+		if !u.replaceAll(u.current, envPin) || !u.awaitVersion(clusterversion.Build().Max) || !u.phase("three new nodes after the raise") {
+			return
+		}
+		u.requireCatalogs(true)
+		u.requireLogged(adoptedLine, 1)
+		u.requireLogged(returnedLine, len(held))
+	})
+}
