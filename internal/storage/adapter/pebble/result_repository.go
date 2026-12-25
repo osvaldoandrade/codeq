@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bytedance/sonic"
+	pebbledb "github.com/cockroachdb/pebble"
 
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -135,10 +136,10 @@ func (r *ResultRepository) GetTaskAndResult(ctx context.Context, id string) (*do
 }
 
 // UpdateTaskOnComplete atomically finalizes a task: status update, inprog
-// removal, lease deletion. All four writes land in one batch so the claim
-// path can't observe a half-completed state. Like SaveResult it reads the
-// body it rewrites after the leader gate.
-func (r *ResultRepository) UpdateTaskOnComplete(ctx context.Context, id string, cmd domain.Command, tenantID string, status domain.TaskStatus, errorMsg string) error {
+// removal, dead-letter entry of a FAILED one. The writes land in one batch so
+// the claim path can't observe a half-completed state. Like SaveResult it reads
+// the body it rewrites after the leader gate.
+func (r *ResultRepository) UpdateTaskOnComplete(ctx context.Context, id string, _ domain.Command, _ string, status domain.TaskStatus, errorMsg string) error {
 	if err := r.db.RequireCurrentLeader(ctx); err != nil {
 		return err
 	}
@@ -160,28 +161,9 @@ func (r *ResultRepository) UpdateTaskOnComplete(ctx context.Context, id string, 
 		// An acknowledged absolute task leaves nothing to retain (ADR 0012).
 		return r.db.retireCompletedAbsolute(&t)
 	}
-	t.Status = status
-	t.LastKnownLocation = domain.LocationNone
-	t.WorkerID = ""
-	t.LeaseUntil = ""
-	t.UpdatedAt = r.now()
-	if errorMsg != "" {
-		t.Error = errorMsg
-	}
-	updated, _ := sonic.Marshal(&t)
-
 	b := r.db.Batch()
 	defer b.Close()
-	if err := b.Set(KeyTask(id), updated, nil); err != nil {
-		return err
-	}
-	if err := b.Delete(KeyInprog(cmd, tenantID, id), nil); err != nil {
-		return err
-	}
-	// Phase 6 / M2: KeyLease eliminated; the in-memory lease is
-	// cleared below after the durable commit.
-	ttlScore := taskTTLScore(&t, r.now().Add(taskRetention))
-	if err := b.Set(KeyTTLIndex(ttlScore, id), nil, nil); err != nil {
+	if err := stageCompletion(b, &t, status, errorMsg, r.now()); err != nil {
 		return err
 	}
 	if err := r.db.CommitBatch(b); err != nil {
@@ -189,6 +171,28 @@ func (r *ResultRepository) UpdateTaskOnComplete(ctx context.Context, id string, 
 	}
 	r.db.Leases.Delete(id)
 	return nil
+}
+
+// stageCompletion adds to b the end of t, which is in progress, with the
+// result its worker submitted, and starts its retention. A FAILED one goes to
+// the dead-letter queue like every other failed task. The lease is in memory;
+// the caller drops it once b is committed.
+func stageCompletion(b *pebbledb.Batch, t *domain.Task, status domain.TaskStatus, errorMsg string, now time.Time) error {
+	retention := b.Set(KeyTTLIndex(taskTTLScore(t, now.Add(taskRetention)), t.ID), nil, nil)
+	if status == domain.StatusFailed {
+		return errors.Join(retention, stageDeadLetter(b, t, errorMsg, now))
+	}
+	t.Status, t.LastKnownLocation, t.Error = status, domain.LocationNone, errorMsg
+	t.WorkerID, t.LeaseUntil, t.UpdatedAt = "", "", now
+	body, err := sonic.Marshal(t)
+	if err != nil {
+		return fmt.Errorf("marshal task: %w", err)
+	}
+	return errors.Join(
+		retention,
+		b.Set(KeyTask(t.ID), body, nil),
+		b.Delete(KeyInprog(t.Command, t.TenantID, t.ID), nil),
+	)
 }
 
 func (r *ResultRepository) RemoveFromInprogAndClearLease(ctx context.Context, id string, cmd domain.Command, tenantID string) error {
@@ -272,23 +276,7 @@ func (r *ResultRepository) BatchUpdateTasksOnComplete(ctx context.Context, updat
 			acknowledged = append(acknowledged, t)
 			continue
 		}
-		t.Status = u.Status
-		t.LastKnownLocation = domain.LocationNone
-		t.WorkerID = ""
-		t.LeaseUntil = ""
-		t.UpdatedAt = now
-		if u.ErrorMsg != "" {
-			t.Error = u.ErrorMsg
-		}
-		updated, _ := sonic.Marshal(t)
-		if err := b.Set(KeyTask(u.ID), updated, nil); err != nil {
-			return err
-		}
-		if err := b.Delete(KeyInprog(t.Command, t.TenantID, u.ID), nil); err != nil {
-			return err
-		}
-		// Phase 6 / M2: KeyLease eliminated.
-		if err := b.Set(KeyTTLIndex(taskTTLScore(t, now.Add(taskRetention)), u.ID), nil, nil); err != nil {
+		if err := stageCompletion(b, t, u.Status, u.ErrorMsg, now); err != nil {
 			return err
 		}
 	}

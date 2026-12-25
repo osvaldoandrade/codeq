@@ -14,7 +14,8 @@ const (
 	QueueStateDelayed QueueState = "delayed"
 	// QueueStateInProgress lists IN_PROGRESS tasks held by a worker lease.
 	QueueStateInProgress QueueState = "inProgress"
-	// QueueStateDLQ lists FAILED tasks whose attempts ran out.
+	// QueueStateDLQ lists the dead-lettered tasks: every FAILED one, whether
+	// its attempts ran out or its worker failed it.
 	QueueStateDLQ QueueState = "dlq"
 )
 

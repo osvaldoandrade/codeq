@@ -82,7 +82,8 @@ message Ready {
 // Result is the worker submitting completion for a previously-assigned
 // task. The server applies it and may respond with a ResultAck. Status
 // is one of COMPLETED / FAILED — the proto uses the same string values
-// as the REST API for parity.
+// as the REST API for parity. FAILED ends the task whatever its attempts: it
+// is dead-lettered with error, and an administrator can requeue it.
 message Result {
   string task_id = 1;
   string status = 2;
@@ -97,6 +98,9 @@ message Nack {
   string task_id = 1;
   int32 delay_seconds = 2;
   string reason = 3;
+  // retryable=false dead-letters the task at once, whatever its attempts: the
+  // worker knows that no delivery of it can succeed. Absent means true.
+  optional bool retryable = 4;
 }
 
 // Defer gives back a task the worker did not run, for example because it has

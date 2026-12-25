@@ -60,9 +60,10 @@ func Completed(body map[string]any) Result {
 	return Result{kind: resultCompleted, body: body}
 }
 
-// Failed marks a task as permanently failed with a human-readable error.
-// The scheduler will respect MaxAttempts; failures past the limit go to
-// the DLQ.
+// Failed ends a task as failed with a human-readable error, whatever its
+// attempts: no retry can help it. The task goes to the dead-letter queue, from
+// where an administrator can requeue it. For a run that may succeed the next
+// time return Nack.
 func Failed(err string) Result {
 	return Result{kind: resultFailed, err: err}
 }

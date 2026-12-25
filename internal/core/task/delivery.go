@@ -19,14 +19,22 @@ type Limits struct {
 // the server sets a limit. There is no way to ask for no bound.
 const DefaultMaxDeferrals = 1000
 
-// Why a task was dead-lettered, when the worker gave no reason of its own.
-// The value is the error of the task.
+// Why a task was dead-lettered. The reason is the error of the task when the
+// worker gave no words of its own, and the reason label of
+// codeq_task_completed_total always: what a worker says never becomes a label.
 const (
-	ReasonMaxAttempts  = "MAX_ATTEMPTS"
+	// ReasonMaxAttempts: the last delivery was nacked.
+	ReasonMaxAttempts = "MAX_ATTEMPTS"
+	// ReasonLeaseExpired: the lease of the last delivery ran out.
 	ReasonLeaseExpired = "LEASE_EXPIRED"
 	// ReasonMaxDeferrals: the task had no deferrals left, so giving it back
 	// counted as a delivery, and it was the last one.
 	ReasonMaxDeferrals = "MAX_DEFERRALS"
+	// ReasonNotRetryable: a nack said that a retry is useless.
+	ReasonNotRetryable = "NOT_RETRYABLE"
+	// ReasonFailedResult: the worker submitted a result with the status
+	// FAILED. The error of the task is the one of the result.
+	ReasonFailedResult = "FAILED_RESULT"
 )
 
 // Nack says how a worker gives back a task whose run failed.
@@ -34,7 +42,10 @@ type Nack struct {
 	// DelaySeconds is how long the task waits before it can be claimed
 	// again. Zero means that it can be claimed at once.
 	DelaySeconds int
-	// Reason is the error of the task if this was its last delivery.
+	// NotRetryable dead-letters the task at once, whatever its attempts: the
+	// worker knows that no delivery of it can succeed.
+	NotRetryable bool
+	// Reason is the error of the task if this nack dead-letters it.
 	Reason string
 }
 

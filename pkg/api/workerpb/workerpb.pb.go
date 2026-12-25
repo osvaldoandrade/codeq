@@ -342,7 +342,8 @@ func (x *Ready) GetCount() int32 {
 // Result is the worker submitting completion for a previously-assigned
 // task. The server applies it and may respond with a ResultAck. Status
 // is one of COMPLETED / FAILED — the proto uses the same string values
-// as the REST API for parity.
+// as the REST API for parity. FAILED ends the task whatever its attempts: it
+// is dead-lettered with error, and an administrator can requeue it.
 type Result struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TaskId        string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
@@ -415,10 +416,13 @@ func (x *Result) GetError() string {
 // delay; delay_seconds=0 means "immediately re-claimable". After its last
 // delivery the task is dead-lettered instead, with reason as its error.
 type Nack struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	TaskId        string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
-	DelaySeconds  int32                  `protobuf:"varint,2,opt,name=delay_seconds,json=delaySeconds,proto3" json:"delay_seconds,omitempty"`
-	Reason        string                 `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	TaskId       string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	DelaySeconds int32                  `protobuf:"varint,2,opt,name=delay_seconds,json=delaySeconds,proto3" json:"delay_seconds,omitempty"`
+	Reason       string                 `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	// retryable=false dead-letters the task at once, whatever its attempts: the
+	// worker knows that no delivery of it can succeed. Absent means true.
+	Retryable     *bool `protobuf:"varint,4,opt,name=retryable,proto3,oneof" json:"retryable,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -472,6 +476,13 @@ func (x *Nack) GetReason() string {
 		return x.Reason
 	}
 	return ""
+}
+
+func (x *Nack) GetRetryable() bool {
+	if x != nil && x.Retryable != nil {
+		return *x.Retryable
+	}
+	return false
 }
 
 // Defer gives back a task the worker did not run, for example because it has
@@ -1760,11 +1771,14 @@ const file_workerpb_proto_rawDesc = "" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12\x1f\n" +
 	"\vresult_json\x18\x03 \x01(\fR\n" +
 	"resultJson\x12\x14\n" +
-	"\x05error\x18\x04 \x01(\tR\x05error\"\\\n" +
+	"\x05error\x18\x04 \x01(\tR\x05error\"\x8d\x01\n" +
 	"\x04Nack\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12#\n" +
 	"\rdelay_seconds\x18\x02 \x01(\x05R\fdelaySeconds\x12\x16\n" +
-	"\x06reason\x18\x03 \x01(\tR\x06reason\"]\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\x12!\n" +
+	"\tretryable\x18\x04 \x01(\bH\x00R\tretryable\x88\x01\x01B\f\n" +
+	"\n" +
+	"_retryable\"]\n" +
 	"\x05Defer\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12#\n" +
 	"\rdelay_seconds\x18\x02 \x01(\x05R\fdelaySeconds\x12\x16\n" +
@@ -1925,6 +1939,7 @@ func file_workerpb_proto_init() {
 	if File_workerpb_proto != nil {
 		return
 	}
+	file_workerpb_proto_msgTypes[4].OneofWrappers = []any{}
 	file_workerpb_proto_msgTypes[9].OneofWrappers = []any{
 		(*WorkerEvent_Hello)(nil),
 		(*WorkerEvent_Ready)(nil),

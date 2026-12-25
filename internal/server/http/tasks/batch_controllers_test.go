@@ -34,9 +34,10 @@ type mockSchedulerService struct {
 	adminQueuesFunc func(ctx context.Context, tenantID string) (map[string]any, error)
 	cleanupFunc     func(ctx context.Context, tenantID string, limit int, before time.Time) (int, error)
 	leaseFunc       func(op, taskID, workerID, tenantID string) error
-	// returned is the outcome of nack, defer and abandon (ADR 0016), and
-	// deferred what the last defer asked for.
+	// returned is the outcome of nack, defer and abandon (ADR 0016); nacked
+	// and deferred are what the last nack and the last defer asked for.
 	returned coretask.Returned
+	nacked   coretask.Nack
 	deferred struct {
 		delaySeconds int
 		reason       string
@@ -93,7 +94,8 @@ func (m *mockSchedulerService) Abandon(_ context.Context, taskID, workerID, tena
 	return m.returned, m.leaseCall("abandon", taskID, workerID, tenantID)
 }
 
-func (m *mockSchedulerService) NackTask(_ context.Context, taskID, workerID, tenantID string, _ coretask.Nack) (coretask.Returned, error) {
+func (m *mockSchedulerService) NackTask(_ context.Context, taskID, workerID, tenantID string, nack coretask.Nack) (coretask.Returned, error) {
+	m.nacked = nack
 	return m.returned, m.leaseCall("nack", taskID, workerID, tenantID)
 }
 

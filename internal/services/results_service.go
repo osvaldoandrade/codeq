@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
 	"github.com/osvaldoandrade/codeq/internal/providers"
@@ -174,7 +175,11 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 		return nil, refused(span, expiredIsUnknown(err))
 	}
 
-	metrics.TaskCompletedTotal.WithLabelValues(string(task.Command), string(req.Status)).Inc()
+	reason := ""
+	if req.Status == domain.StatusFailed {
+		reason = coretask.ReasonFailedResult
+	}
+	metrics.TaskCompletedTotal.WithLabelValues(string(task.Command), string(req.Status), reason).Inc()
 	if d := rec.CompletedAt.Sub(task.CreatedAt).Seconds(); d >= 0 {
 		metrics.TaskProcessingLatencySeconds.WithLabelValues(string(task.Command), string(req.Status)).Observe(d)
 	}

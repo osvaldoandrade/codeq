@@ -541,7 +541,11 @@ func (s *Server) handleNack(ctx context.Context, sess *streamSession, req *worke
 }
 
 func nackOf(req *workerpb.Nack) coretask.Nack {
-	return coretask.Nack{DelaySeconds: int(req.DelaySeconds), Reason: req.Reason}
+	return coretask.Nack{
+		DelaySeconds: int(req.DelaySeconds),
+		NotRetryable: req.Retryable != nil && !*req.Retryable,
+		Reason:       req.Reason,
+	}
 }
 
 func (s *Server) handleHeartbeat(ctx context.Context, sess *streamSession, req *workerpb.Heartbeat) {

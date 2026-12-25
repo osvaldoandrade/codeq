@@ -487,7 +487,7 @@ func (r *Reaper) requeueExpiredOne(ctx context.Context, t *domain.Task, delaySec
 		}
 		return nil
 	}
-	metrics.TaskCompletedTotal.WithLabelValues(string(t.Command), string(t.Status)).Inc()
+	metrics.TaskCompletedTotal.WithLabelValues(string(t.Command), string(t.Status), coretask.ReasonLeaseExpired).Inc()
 	if r.dlqCallback != nil {
 		r.dlqCallback(context.WithoutCancel(ctx), *t, domain.ResultRecord{
 			TaskID:      t.ID,

@@ -20,8 +20,10 @@ const (
 // TaskStatus is the lifecycle state of a task.
 type TaskStatus string
 
-// A task is PENDING until claimed, IN_PROGRESS while a worker holds its
-// lease, and ends COMPLETED or FAILED when a result is submitted.
+// A task is PENDING until claimed and IN_PROGRESS while a worker holds its
+// lease. It ends COMPLETED with a result, or FAILED, with a result that says so
+// or after its last delivery. A FAILED task waits in the dead-letter queue,
+// from where an administrator can requeue it.
 const (
 	StatusPending    TaskStatus = "PENDING"
 	StatusInProgress TaskStatus = "IN_PROGRESS"

@@ -22,15 +22,18 @@ import (
 // commits one batch, in that order.
 
 // Nack gives back a task that workerID of tenantID holds and whose run
-// failed. The task waits for its next delivery or, when this was the last one,
-// is dead-lettered.
+// failed. The task waits for its next delivery. It is dead-lettered when this
+// was the last one or the worker says that a retry is useless.
 func (r *TaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack, limits coretask.Limits) (coretask.Returned, error) {
 	t, err := r.heldTask(ctx, taskID, workerID, tenantID)
 	if err != nil {
 		return coretask.Returned{}, err
 	}
-	if coretask.AttemptsSpent(t, limits) {
-		return r.deadLetter(t, cmp.Or(nack.Reason, coretask.ReasonMaxAttempts))
+	switch {
+	case nack.NotRetryable:
+		return r.deadLetter(t, coretask.ReasonNotRetryable, nack.Reason)
+	case coretask.AttemptsSpent(t, limits):
+		return r.deadLetter(t, coretask.ReasonMaxAttempts, nack.Reason)
 	}
 	return r.requeue(t, nack.DelaySeconds)
 }
@@ -45,7 +48,7 @@ func (r *TaskRepository) Defer(ctx context.Context, taskID, workerID, tenantID s
 	}
 	deferred := coretask.UndoDelivery(t, limits)
 	if !deferred && coretask.AttemptsSpent(t, limits) {
-		return r.deadLetter(t, coretask.ReasonMaxDeferrals)
+		return r.deadLetter(t, coretask.ReasonMaxDeferrals, "")
 	}
 	returned, err := r.requeue(t, delaySeconds)
 	if err == nil && deferred {
@@ -67,26 +70,28 @@ func (r *TaskRepository) expireLease(ctx context.Context, taskID, tenantID strin
 		return err
 	}
 	if coretask.AttemptsSpent(t, limits) {
-		_, err = r.deadLetter(t, coretask.ReasonLeaseExpired)
+		_, err = r.deadLetter(t, coretask.ReasonLeaseExpired, "")
 		return err
 	}
 	_, err = r.requeue(t, backoff.Compute(r.backoffPolicy, r.backoffBaseSeconds, r.backoffMaxSeconds, t.Attempts, nil))
 	return err
 }
 
-// deadLetter ends the task t, which is in progress, as failed for reason.
-func (r *TaskRepository) deadLetter(t *domain.Task, reason string) (coretask.Returned, error) {
+// deadLetter ends the task t, which is in progress, as failed. reason is one of
+// the reasons of internal/core/task; detail, what the worker said, is the error
+// of the task when there is any.
+func (r *TaskRepository) deadLetter(t *domain.Task, reason, detail string) (coretask.Returned, error) {
 	now := r.now()
 	b := r.db.Batch()
 	defer b.Close()
-	if err := stageDeadLetter(b, t, reason, now); err != nil {
+	if err := stageDeadLetter(b, t, cmp.Or(detail, reason), now); err != nil {
 		return coretask.Returned{}, err
 	}
 	if err := r.db.CommitBatch(b); err != nil {
 		return coretask.Returned{}, err
 	}
 	r.leases.Delete(t.ID)
-	metrics.TaskCompletedTotal.WithLabelValues(string(t.Command), string(t.Status)).Inc()
+	metrics.TaskCompletedTotal.WithLabelValues(string(t.Command), string(t.Status), reason).Inc()
 	if d := now.Sub(t.CreatedAt).Seconds(); d >= 0 {
 		metrics.TaskProcessingLatencySeconds.WithLabelValues(string(t.Command), string(t.Status)).Observe(d)
 	}
@@ -137,9 +142,11 @@ func stageDelayed(b *pebbledb.Batch, t *domain.Task, visibleAt, now time.Time) e
 }
 
 // stageDeadLetter adds to b the move of t, which is in progress, to the
-// dead-letter queue, failed for reason.
-func stageDeadLetter(b *pebbledb.Batch, t *domain.Task, reason string, now time.Time) error {
-	t.Status, t.LastKnownLocation, t.Error = domain.StatusFailed, domain.LocationDLQ, reason
+// dead-letter queue, failed with failure as its error. Every transition to
+// FAILED is staged here, whatever caused it, so every failed task can be
+// listed and requeued (ADR 0016).
+func stageDeadLetter(b *pebbledb.Batch, t *domain.Task, failure string, now time.Time) error {
+	t.Status, t.LastKnownLocation, t.Error = domain.StatusFailed, domain.LocationDLQ, failure
 	return stageLeaseEnd(b, t, KeyDLQ(t.Command, t.TenantID, t.ID), now)
 }
 

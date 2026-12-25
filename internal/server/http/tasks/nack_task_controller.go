@@ -21,6 +21,8 @@ func NewNackController(svc leaseHolder) *nackController {
 type nackReq struct {
 	DelaySeconds int    `json:"delaySeconds,omitempty"`
 	Reason       string `json:"reason,omitempty"`
+	// Retryable false dead-letters the task at once. Absent means true.
+	Retryable *bool `json:"retryable,omitempty"`
 }
 
 // Handle answers 200 with where the task went, or the error of a lease-holder
@@ -43,6 +45,7 @@ func (h *nackController) Handle(c *gin.Context) {
 	}
 	returned, err := h.svc.NackTask(c.Request.Context(), taskID, claims.Subject, middleware.GetTenantID(c), coretask.Nack{
 		DelaySeconds: req.DelaySeconds,
+		NotRetryable: req.Retryable != nil && !*req.Retryable,
 		Reason:       req.Reason,
 	})
 	if err != nil {
@@ -58,7 +61,7 @@ type nackResp struct {
 }
 
 // returnedStatus names where a task that was given back is now: "requeued",
-// or "dlq" after its last delivery.
+// or "dlq" when it was dead-lettered.
 func returnedStatus(returned coretask.Returned) string {
 	if returned.DeadLettered {
 		return "dlq"

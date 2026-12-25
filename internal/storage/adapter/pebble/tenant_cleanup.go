@@ -12,15 +12,16 @@ import (
 // log entry stays small whatever limit the caller asked for.
 const cleanupChunk = 256
 
-// dueEntry is one retention index entry and the task it points at.
+// dueEntry is one retention index entry and the finished task it points at.
 type dueEntry struct {
-	key []byte
-	id  string
+	key  []byte
+	task *domain.Task
 }
 
 // CleanupFinished removes up to limit finished (completed or failed) tasks of
 // one tenant whose retention entry is due at or before `before`: the body,
-// its result and that entry. It is the cleanup a tenant may ask for.
+// its result, its dead-letter entry and that retention entry. It is the
+// cleanup a tenant may ask for.
 //
 // Everything else stays: a task of another tenant and its retention entry, a
 // task that is still pending or in progress, an entry whose body is already
@@ -94,39 +95,43 @@ func (r *TaskRepository) finishedDue(ctx context.Context, tenantID string, lower
 		if _, again := seen[id]; !ok || again {
 			continue
 		}
-		mine, err := r.finishedTaskOf(id, tenantID)
+		task, err := r.finishedTaskOf(id, tenantID)
 		if err != nil {
 			return nil, nil, err
 		}
-		if !mine {
+		if task == nil {
 			continue
 		}
 		seen[id] = struct{}{}
-		chunk = append(chunk, dueEntry{key: append([]byte(nil), it.Key()...), id: id})
+		chunk = append(chunk, dueEntry{key: append([]byte(nil), it.Key()...), task: task})
 	}
 	return chunk, nil, it.Error()
 }
 
-// finishedTaskOf reports whether id is a finished task of tenantID that
-// retention may remove. A missing or undecodable body is not: nothing says
-// whose it was.
-func (r *TaskRepository) finishedTaskOf(id, tenantID string) (bool, error) {
+// finishedTaskOf returns the task id when it is a finished task of tenantID
+// that retention may remove, without the payload, and nil otherwise. A missing
+// or undecodable body is not one: nothing says whose it was.
+func (r *TaskRepository) finishedTaskOf(id, tenantID string) (*domain.Task, error) {
 	body, err := r.db.Get(KeyTask(id))
 	if errors.Is(err, ErrNotFound) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	task, decoded := decodeTask(body)
 	if !decoded || task.TenantID != tenantID || task.ExpiresAt != nil {
-		return false, nil
+		return nil, nil
 	}
-	return task.Status == domain.StatusCompleted || task.Status == domain.StatusFailed, nil
+	if task.Status != domain.StatusCompleted && task.Status != domain.StatusFailed {
+		return nil, nil
+	}
+	task.Payload, task.Progress = "", nil // a chunk holds up to cleanupChunk of them
+	return task, nil
 }
 
-// dropFinished removes the body, the result and the retention entry of every
-// task of chunk in one commit.
+// dropFinished removes the body, the result, the dead-letter entry and the
+// retention entry of every task of chunk in one commit.
 func (r *TaskRepository) dropFinished(chunk []dueEntry) error {
 	if len(chunk) == 0 {
 		return nil
@@ -136,17 +141,20 @@ func (r *TaskRepository) dropFinished(chunk []dueEntry) error {
 	for _, e := range chunk {
 		// The result belongs to the removed body; a later task that reuses
 		// the ID must not inherit it.
-		for _, key := range [][]byte{e.key, KeyTask(e.id), KeyResult(e.id)} {
+		for _, key := range [][]byte{e.key, KeyTask(e.task.ID), KeyResult(e.task.ID)} {
 			if err := b.Delete(key, nil); err != nil {
 				return err
 			}
+		}
+		if err := dropDeadLetterEntry(b, e.task); err != nil {
+			return err
 		}
 	}
 	if err := r.db.CommitBatch(b); err != nil {
 		return err
 	}
 	for _, e := range chunk {
-		r.db.Leases.Delete(e.id)
+		r.db.Leases.Delete(e.task.ID)
 	}
 	return nil
 }

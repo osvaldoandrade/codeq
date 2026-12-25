@@ -70,6 +70,23 @@ func TestDeferPassesTheDelayAndTheReason(t *testing.T) {
 	}
 }
 
+// TestNackPassesItsOptions: retryable is true unless the body says false.
+func TestNackPassesItsOptions(t *testing.T) {
+	for body, want := range map[string]coretask.Nack{
+		`{}`:                                    {},
+		`{"delaySeconds":45,"reason":"busy"}`:   {DelaySeconds: 45, Reason: "busy"},
+		`{"retryable":true,"delaySeconds":5}`:   {DelaySeconds: 5},
+		`{"retryable":null}`:                    {},
+		`{"retryable":false,"reason":"no row"}`: {NotRetryable: true, Reason: "no row"},
+	} {
+		svc := &mockSchedulerService{}
+		if rec := giveBack(t, svc, nackHandler, body); rec.Code != http.StatusOK || svc.nacked != want {
+			t.Errorf("%s: %d, scheduler asked for %+v; want %+v", body, rec.Code, svc.nacked, want)
+		}
+	}
+	expectCode(t, "retryable that is no boolean", giveBack(t, &mockSchedulerService{}, nackHandler, `{"retryable":"no"}`), domain.ErrInvalidRequest)
+}
+
 func TestDeferRefusesWhatNackRefuses(t *testing.T) {
 	svc := &mockSchedulerService{leaseFunc: func(op, _, _, _ string) error {
 		t.Errorf("a refused %s reached the scheduler", op)

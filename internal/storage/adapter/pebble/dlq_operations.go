@@ -313,8 +313,8 @@ func (r *TaskRepository) stageDLQEntries(b *pebbledb.Batch, cmd domain.Command, 
 
 // dlqTask loads the task a dead-letter entry of (cmd, tenant) points at. It
 // returns nil without error when the entry is stale: the body is gone (the
-// retention sweep deletes a FAILED body but not its entry), does not
-// decode, is no longer FAILED, or belongs to another queue.
+// retention sweep of releases before v0.6.0 deleted a FAILED body but not its
+// entry), does not decode, is no longer FAILED, or belongs to another queue.
 func (r *TaskRepository) dlqTask(id string, cmd domain.Command, tenantID string) (*domain.Task, error) {
 	body, err := r.db.Get(KeyTask(id))
 	if errors.Is(err, ErrNotFound) {

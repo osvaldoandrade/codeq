@@ -213,7 +213,7 @@ func assertMetricsExposed(t *testing.T, baseURL string) {
 	if !strings.Contains(body, `codeq_task_claimed_total{command="GENERATE_MASTER"}`) {
 		t.Fatalf("expected task claimed metric in /metrics output")
 	}
-	if !strings.Contains(body, `codeq_task_completed_total{command="GENERATE_MASTER",status="COMPLETED"}`) {
+	if !strings.Contains(body, `codeq_task_completed_total{command="GENERATE_MASTER",reason="",status="COMPLETED"}`) {
 		t.Fatalf("expected task completed metric in /metrics output")
 	}
 }

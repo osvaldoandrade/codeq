@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -132,5 +133,72 @@ func TestCreateTaskKeepsItsMaxDeferrals(t *testing.T) {
 	_, err := f.CreateTask(domain.WithMaxDeferrals(ctx, -1), deliveryCommand, `{}`, 0, "", 1, "", "", "", time.Time{}, 0, deliveryTenant)
 	if !errors.Is(err, errMaxDeferrals) || !errors.Is(err, domain.ErrInvalidRequest) {
 		t.Fatalf("a negative maxDeferrals: %v, want errMaxDeferrals", err)
+	}
+}
+
+// TestEveryDeadLetterSendsItsCallbackOnce: a nack that dead-letters the task
+// tells its producer, whether the attempts ran out or the worker ended them,
+// and so does a result that failed it. One that requeues the task tells nobody.
+func TestEveryDeadLetterSendsItsCallbackOnce(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name        string
+		maxAttempts int
+		nack        coretask.Nack
+		want        string
+	}{
+		{"retry left", 2, coretask.Nack{Reason: "busy"}, ""},
+		{"last delivery", 1, coretask.Nack{Reason: "busy"}, "busy"},
+		{"last delivery, no reason", 1, coretask.Nack{}, "MAX_ATTEMPTS"},
+		{"not retryable", 5, coretask.Nack{NotRetryable: true, Reason: "no such order"}, "no such order"},
+		{"not retryable, no reason", 5, coretask.Nack{NotRetryable: true}, "NOT_RETRYABLE"},
+	} {
+		f := newDeliveryFixture(t)
+		task := f.held(ctx, t, tc.maxAttempts)
+		returned, err := f.NackTask(ctx, task.ID, deliveryWorker, deliveryTenant, tc.nack)
+		if err != nil || returned.DeadLettered != (tc.want != "") {
+			t.Errorf("%s: %+v, %v", tc.name, returned, err)
+			continue
+		}
+		got := f.callbacks.snapshot()
+		if tc.want == "" {
+			if len(got) != 0 {
+				t.Errorf("%s: %d callbacks for a task that waits for a retry", tc.name, len(got))
+			}
+			continue
+		}
+		if len(got) != 1 || got[0].task.ID != task.ID || got[0].rec.Status != domain.StatusFailed || got[0].rec.Error != tc.want {
+			t.Errorf("%s: callbacks %+v; want one FAILED with %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestFailedResultCanBeRequeued: a task its worker failed through a result is
+// requeued like any other dead letter and has no result afterwards.
+func TestFailedResultCanBeRequeued(t *testing.T) {
+	ctx := context.Background()
+	stores := openPebbleStores(t)
+	cb := &captureCallback{}
+	scheduler := NewSchedulerService(stores.tasks, nil, cb, time.UTC, time.Now, 60, 50, 5, "fixed", 1, 900)
+	results := NewResultsService(stores.results, &mockResultsUploader{}, cb, slog.Default(), time.Now, time.UTC)
+	f := &deliveryFixture{SchedulerService: scheduler, callbacks: cb}
+	task := f.held(ctx, t, 5)
+
+	failed := domain.SubmitResultRequest{Status: domain.StatusFailed, Error: "no such order", WorkerID: deliveryWorker, TenantID: deliveryTenant}
+	if _, err := results.Submit(ctx, task.ID, failed); err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if got := cb.snapshot(); len(got) != 1 || got[0].rec.Error != "no such order" {
+		t.Fatalf("callbacks %+v; want the one of the result", got)
+	}
+	requeued, err := f.RequeueDLQTask(ctx, task.ID)
+	if err != nil || requeued.Status != domain.StatusPending || requeued.Attempts != 0 || requeued.Error != "" {
+		t.Fatalf("requeue: %+v, %v", requeued, err)
+	}
+	if rec, _, err := results.Get(ctx, task.ID); rec != nil || domain.CodeOf(err) != domain.ErrNotFound.Code {
+		t.Fatalf("result after the requeue: %+v, %v; want none", rec, err)
+	}
+	if again := f.claimNext(t); again.ID != task.ID || again.Attempts != 1 {
+		t.Fatalf("claim after the requeue: %+v", again)
 	}
 }

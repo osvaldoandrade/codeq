@@ -101,6 +101,7 @@ func TestDeliveryAccountingE2E(t *testing.T) {
 	t.Run("a deferred delivery does not count", func(t *testing.T) { s.t = t; s.deferralsAreNotDeliveries() })
 	t.Run("past maxDeferrals it counts", func(t *testing.T) { s.t = t; s.deferPastTheBound() })
 	t.Run("who may defer", func(t *testing.T) { s.t = t; s.deferRefusals() })
+	t.Run("every failed task is dead-lettered", func(t *testing.T) { s.t = t; s.failuresAreDeadLettered() })
 }
 
 func (s *bindingSuite) attemptsAreDeliveries() {
@@ -214,6 +215,67 @@ func (s *bindingSuite) deferRefusals() {
 		s.t.Fatalf("a refused defer changed the task:\n before %s\n after  %s", before.raw, after.raw)
 	}
 	s.giveBack("defer", id, body, `{"status":"deferred","delaySeconds":0,"deferrals":1}`)
+}
+
+// failuresAreDeadLettered: a task its worker failed, through a result alone or
+// in a batch or with a nack that is not retryable, is listed, counted and
+// requeued like one whose attempts ran out.
+func (s *bindingSuite) failuresAreDeadLettered() {
+	failedResult := func(id string) apiResult {
+		return s.call(http.MethodPost, pathTasks+"/"+id+"/result", staticWorkerTok, map[string]any{keyStatus: statusFailed, keyError: "no such order"})
+	}
+	for command, fail := range map[string]func(id string) apiResult{
+		"fail-result": failedResult,
+		"fail-batch-result": func(id string) apiResult {
+			return s.call(http.MethodPost, pathTasks+"/batch/results", staticWorkerTok, map[string]any{keyResults: []any{
+				map[string]any{fwdTaskID: id, keyStatus: statusFailed, keyError: "no such order"},
+			}})
+		},
+		"fail-not-retryable": func(id string) apiResult {
+			r := s.call(http.MethodPost, pathTasks+"/"+id+"/nack", staticWorkerTok, map[string]any{"retryable": false, keyReason: "no such order"})
+			if r.raw != `{"status":"dlq","delaySeconds":0}` {
+				s.t.Fatalf("nack with retryable false answered %d %s", r.status, r.raw)
+			}
+			return r
+		},
+	} {
+		queue := pathAdminQueues + "/" + command
+		id := s.accountedTask(command, map[string]any{keyMaxAttempts: 5})
+		for by, requeue := range map[string]string{"one task": pathAdminTask(id) + "/requeue", "the queue": queue + "/dlq/requeue"} {
+			s.deliver(command, id, 1, 0) // four deliveries left
+			s.expect(fail(id), http.StatusOK, "", command)
+
+			listed := s.call(http.MethodGet, queue+"/tasks?state=dlq", staticProducerTok, nil)
+			s.expect(listed, http.StatusOK, "", "list the dead letters")
+			dead, _ := listed.body[keyTasks].([]any)
+			if len(dead) != 1 {
+				s.t.Fatalf("%s: state=dlq lists %s, want the failed task", command, listed.raw)
+			}
+			task, _ := dead[0].(map[string]any)
+			if task[keyID] != id || task[keyStatus] != statusFailed || task[keyError] != "no such order" {
+				s.t.Fatalf("%s: listed %v", command, task)
+			}
+			stats := s.call(http.MethodGet, queue, staticProducerTok, nil)
+			if stats.body["dlq"] != float64(1) || stats.body["inProgress"] != float64(0) {
+				s.t.Fatalf("%s: queue counters %s, want one dead letter", command, stats.raw)
+			}
+
+			s.expect(s.call(http.MethodPost, requeue, staticProducerTok, nil), http.StatusOK, "", "requeue "+by)
+			fresh := s.read(id)
+			s.expectCounters(fresh, 0, 0, "requeued task")
+			if fresh[keyStatus] != "PENDING" || fresh[keyError] != nil {
+				s.t.Fatalf("%s: after the requeue of %s the task is %v", command, by, fresh)
+			}
+			s.expect(s.call(http.MethodGet, pathTasks+"/"+id+"/result", staticProducerTok, nil), http.StatusNotFound, "not_found", "result after the requeue")
+		}
+	}
+	// The completion counter tells the failures apart.
+	for command, reason := range map[string]string{"fail-result": "FAILED_RESULT", "fail-not-retryable": "NOT_RETRYABLE"} {
+		series := `codeq_task_completed_total{command="` + command + `",reason="` + reason + `",status="FAILED"}`
+		if got := s.metric(series); got != 2 {
+			s.t.Fatalf("%s = %v, want 2", series, got)
+		}
+	}
 }
 
 // TestLeaderForward_DeferThroughFollower sends defers to the followers of a

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bytedance/sonic"
+	pebbledb "github.com/cockroachdb/pebble"
 
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -199,6 +200,16 @@ func collectTTLHits(db *DB, lower, upper []byte, limit int) ([]ttlHit, error) {
 	return hits, nil
 }
 
+// dropDeadLetterEntry adds to b the removal of the dead-letter entry of a
+// failed task whose body retention removes. An entry without a body can be
+// neither listed nor requeued, and the queue would count it forever.
+func dropDeadLetterEntry(b *pebbledb.Batch, task *domain.Task) error {
+	if task.Status != domain.StatusFailed {
+		return nil
+	}
+	return b.Delete(KeyDLQ(task.Command, task.TenantID, task.ID), nil)
+}
+
 // dropExpiredBodies removes a due TTL index entry. The task body goes
 // with it only when the task is already terminal (completed or failed).
 func dropExpiredBodies(db *DB, hits []ttlHit) (int, error) {
@@ -259,6 +270,9 @@ func dropExpiredBodies(db *DB, hits []ttlHit) (int, error) {
 		// record per completed task forever and handed it to a later
 		// task that reuses the ID (ADR-0008) before its own result.
 		if err := b.Delete(KeyResult(hit.id), nil); err != nil {
+			return 0, err
+		}
+		if err := dropDeadLetterEntry(b, &task); err != nil {
 			return 0, err
 		}
 		dropped = append(dropped, hit.id)

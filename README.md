@@ -210,6 +210,9 @@ not finish a task gives it back:
 | `POST /tasks/<id>/abandon` | the worker shuts down | does not count | can be claimed at once |
 
 A lease that runs out counts like a nack; the server's backoff sets the delay.
+A `nack` with `"retryable": false` dead-letters the task at once, whatever its
+attempts: use it when no other run can help. Its `reason` is then the `error`
+of the task, as it is after a last delivery.
 
 ```bash
 curl -X POST http://localhost:8080/v1/codeq/tasks/<id>/defer \
@@ -340,10 +343,14 @@ to get the next page until `nextCursor` is absent. `limit` defaults to 100
 
 ### Dead-letter administration
 
-A task whose attempts run out is dead-lettered (`FAILED`). An admin can put
-it back on its ready queue as a fresh run (no attempts, no error), drain the
-whole dead-letter queue of a command, or delete a task no worker holds. The
-tenant comes from the token; a task of another tenant answers `404`.
+Every task that fails is dead-lettered (`FAILED`), whatever failed it: its last
+delivery was nacked or its lease ran out, its worker submitted a result with
+the status `FAILED`, or it was nacked with `"retryable": false`. `error` says
+why, and `state=dlq` lists them all. An admin can put such a task back on its
+ready queue as a fresh run (no attempts, no deferrals, no error, no result),
+drain the whole dead-letter queue of a command, or delete a task no worker
+holds. The tenant comes from the token; a task of another tenant answers `404`.
+Like every finished task, a dead letter is kept for about a day.
 
 ```bash
 # Requeue one task: 200 with the task, 409 task_not_in_dlq if it is not dead-lettered.

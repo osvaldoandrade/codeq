@@ -111,3 +111,21 @@ func TestTaskToProtoCarriesTheAccounting(t *testing.T) {
 		t.Fatalf("task on the wire: %+v", got)
 	}
 }
+
+// TestNackOfAnOlderClientIsRetryable: a client that predates the field sends
+// none, and that must not dead-letter its tasks.
+func TestNackOfAnOlderClientIsRetryable(t *testing.T) {
+	yes, no := true, false
+	for name, tc := range map[string]struct {
+		wire *workerpb.Nack
+		want coretask.Nack
+	}{
+		"absent": {&workerpb.Nack{DelaySeconds: 5, Reason: "busy"}, coretask.Nack{DelaySeconds: 5, Reason: "busy"}},
+		"true":   {&workerpb.Nack{Retryable: &yes}, coretask.Nack{}},
+		"false":  {&workerpb.Nack{Retryable: &no, Reason: "no row"}, coretask.Nack{NotRetryable: true, Reason: "no row"}},
+	} {
+		if got := nackOf(tc.wire); got != tc.want {
+			t.Errorf("retryable %s: %+v, want %+v", name, got, tc.want)
+		}
+	}
+}

@@ -201,8 +201,13 @@ func TestRequeueDLQTaskRefusesTasksOutsideTheDLQ(t *testing.T) {
 	if err := results.UpdateTaskOnComplete(ctx, failedByResult.ID, dlqCmd, dlqOtherTenant, domain.StatusFailed, "worker said no"); err != nil {
 		t.Fatalf("complete: %v", err)
 	}
+	// Releases before v0.6.0 wrote no dead-letter entry for such a task, and
+	// it does not get one afterwards.
+	if err := db.Delete(KeyDLQ(dlqCmd, dlqOtherTenant, failedByResult.ID)); err != nil {
+		t.Fatalf("drop the entry: %v", err)
+	}
 
-	for name, id := range map[string]string{"pending": pending.ID, "failed by result": failedByResult.ID} {
+	for name, id := range map[string]string{"pending": pending.ID, "failed by result on an older release": failedByResult.ID} {
 		before := mustGet(t, repo, id)
 		if _, err := repo.RequeueDLQTask(ctx, id); !errors.Is(err, domain.ErrTaskNotInDLQ) {
 			t.Fatalf("%s: err %v, want ErrTaskNotInDLQ", name, err)

@@ -63,13 +63,16 @@ var (
 		[]string{labelOutcome},
 	)
 
+	// TaskCompletedTotal counts finished tasks. reason is one of the Reason
+	// constants of internal/core/task for a FAILED one, and empty for a
+	// COMPLETED one.
 	TaskCompletedTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "task_completed_total",
-			Help:      "Total number of tasks completed, labeled by final status.",
+			Help:      "Total number of tasks completed, labeled by final status and, for a failed one, by the reason it was dead-lettered.",
 		},
-		[]string{"command", "status"},
+		[]string{"command", "status", "reason"},
 	)
 
 	// TaskDeferredTotal counts deliveries that were given back unused and
