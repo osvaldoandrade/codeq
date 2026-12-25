@@ -136,6 +136,13 @@ build supports as soon as it has started. If you want to be able to go back,
 set `RAFT_MAX_CLUSTER_VERSION` before the first start of the new release; it
 holds back a node without Raft too.
 
+A node that runs a release before v0.7.0 without `fsyncOnCommit` needs one more
+step: before you stop it, stop the producers and workers that are connected to it
+over gRPC. Such a release can end in a panic (`pebble: closed`) while they are
+busy, and then lose the last writes it has acknowledged
+([#786](https://github.com/osvaldoandrade/codeq/issues/786)). From v0.7.0 on a
+stop finishes the work in progress first.
+
 ## Rolling back
 
 **While the cluster version is not above the version of the old release**, go
@@ -156,7 +163,8 @@ does not know:
   cluster with an empty directory.
 - A release before v0.7.0 does not know the cluster version and starts. **Do not
   do that**: it drops or misreads what it does not know, and a cluster led by
-  it acts on the result.
+  it acts on the result. It hands out the tasks of a paused queue, for example,
+  without a word about it.
 
 The way back is then the data from before the upgrade. codeQ has no backup
 command yet ([#785](https://github.com/osvaldoandrade/codeq/issues/785)); a copy
@@ -237,3 +245,10 @@ Declare it with one line in `internal/core/clusterversion/features.go`, ask the
 gate before the write, add its row to the table above, and say in the changelog
 fragment what the raise turns on. The package documentation says what a feature
 does below its version and how to test it there.
+
+A new field of a record that both releases have needs the gate as well. The
+`metadata` and the trace of a task are the one exception: an older leader drops
+them when it writes the task again, and nothing else of the task is lost, so
+the changelog only tells operators to send `metadata` once every node runs
+v0.7.0. Another exception needs the same argument: what the older release does
+with the field, and why that harms nobody.

@@ -29,6 +29,7 @@ type closedVersion struct {
 // none repeats the line before it under its own number.
 var closed = []closedVersion{
 	{version: 1, release: "0.6.0", features: []string{"schedule-catalog", "topic-catalog"}},
+	{version: 2, release: "0.7.0", features: []string{"cancellation", "concurrency-keys", "dispatch-limits", "finished-index", "queue-policy", "queue-state", "schedules-v2"}},
 }
 
 // open is the version that new features take.
