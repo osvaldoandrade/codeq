@@ -70,7 +70,8 @@ A quota refuses only what is new:
 
 - A task that is on the server already goes back to its queue after a nack, a
   defer, an expired lease or a requeue of dead letters, however full the queue
-  is. So a queue can hold more tasks than its quota.
+  is. A [dead-letter topic](../README.md#dead-letter-topics) gets its copies in
+  the same way. So a queue can hold more tasks than its quota.
 - A create that repeats a `taskId`, an `idempotencyKey` or a
   `deduplicationKey` gets the task it names, also when the queue is full.
 - In a batch create, the tasks that fit are created and each of the others has
@@ -79,7 +80,9 @@ A quota refuses only what is new:
 - Nothing is removed when you set a quota below what is there.
 
 A queue that is full makes room with every task that a worker claims. The
-answer has `Retry-After: 5`. A schedule that is due while its queue is full
+answer has `Retry-After: 5`. A [paused](../README.md#pause-resume-and-purge-a-queue)
+queue gives out no task, so it fills up and stays full until it is resumed or
+purged. A schedule that is due while its queue is full
 [misses the slot](schedules.md#missed-slots) and goes on with the next one.
 
 The number of waiting tasks is exact, also right after a restart or a change of
@@ -163,7 +166,8 @@ arrives as the `code` of the ack ([errors](errors.md#streams)):
   worker cannot make the server hold any number of them. The default is far above
   the slots of a usual worker. Raise it for a worker with a larger `Concurrency`:
   a `Ready` beyond the limit is answered with a `ServerError` that has the code
-  `rate_limited`, and is dropped. `codeq_rate_limit_hits_total` counts it with the
+  `rate_limited`, and is dropped, so the slot has to
+  [ask again](errors.md#streams). `codeq_rate_limit_hits_total` counts it with the
   operation `open_ready`.
 - Both listeners receive messages of up to four times `maxBodyBytes`, and at
   least 1 MiB, so that a message somewhat over the limit is still answered. A

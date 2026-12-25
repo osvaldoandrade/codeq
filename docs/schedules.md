@@ -115,7 +115,8 @@ This creates one task from the template at once and answers `202` with it.
 jitter, waits for no other task, is not seen by `overlap`, and works while the
 schedule is paused. It creates a task under the command of the schedule, so a
 command that begins with `cf-` needs a token that names it. A full queue refuses
-it like any other create, with `429 queue_full`.
+it like any other create, with `429 queue_full`, and it counts for the
+[rate limit](limits.md#rate-limits) of the creates.
 
 Every call creates a task. When an answer leaves open whether the call took
 effect ([errors](errors.md#which-requests-to-send-again)), look for the task

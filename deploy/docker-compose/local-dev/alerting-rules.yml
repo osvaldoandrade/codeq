@@ -138,7 +138,7 @@ groups:
         annotations:
           summary: "Sustained rate limiting on {{ $labels.scope }}/{{ $labels.operation }}"
           description: >-
-            Rate limit rejections are sustained at {{ $value | humanize }}/s
+            Requests over the rate limit are sustained at {{ $value | humanize }}/s
             for scope {{ $labels.scope }}, operation {{ $labels.operation }}.
             This may indicate client misconfiguration, aggressive retries,
             or limits set too low.

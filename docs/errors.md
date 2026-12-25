@@ -43,7 +43,7 @@ may add codes.
 | `task_expired` | 410 | A create names a deadline that has passed, or the ID of a task that expired. |
 | `payload_too_large` | 413 | The request body is over [`limits.maxBodyBytes`](limits.md), or over the fixed limit of a route that carries no payload. |
 | `validation_failed` | 422 | A field of a topic or of a schedule breaks its rules. `field` names it. |
-| `rate_limited` | 429 | The caller sends more requests than it may. |
+| `rate_limited` | 429 | The tenant sends more requests than its [rate limit](limits.md#rate-limits) allows. A worker stream answers it to a `Ready` when it [holds too many](limits.md#on-the-streams) open. |
 | `queue_full` | 429 | The queue, one command of one tenant, holds as many waiting tasks as [`limits.maxQueuedPerQueue`](limits.md#quotas) allows. Only new tasks are refused: a nack, a requeue or the end of a lease always puts a task back. |
 | `quota_exceeded` | 429 | The tenant has as many topics or schedules as it may ([quotas](limits.md#quotas)). Only a new one is refused; storing one that exists always works. |
 | `storage_capacity` | 429 | The data volume is above its admission threshold. Only new tasks are refused, so the queue drains ([storage safety](storage-safety.md)). |
@@ -116,6 +116,10 @@ After any other code the worker sends another one, or it gets no more tasks. Wai
 a little before that, and longer each time: a node that does not lead answers
 `leader_unavailable` for as long as another one does. The Go client does all of
 this.
+
+A stream has no `Retry-After`. The message of a create that was refused with
+`rate_limited` has the seconds to wait. After `queue_full` wait five seconds, as
+over HTTP.
 
 The stream itself ends with a gRPC status and no code: `UNAUTHENTICATED` or
 `PERMISSION_DENIED` when `Hello` was refused, `UNAVAILABLE` when the token
