@@ -265,7 +265,8 @@ func (r *TaskRepository) replayIdempotencyKey(ctx context.Context, idempotencyKe
 }
 
 // idempotentTask returns the live task a stored idempotency key maps to, or
-// nil when the key is not indexed or its task is gone (deleted or expired).
+// nil when the key is not indexed or its task is gone (deleted or expired). A
+// key for a single use whose task is gone is a coretask.SpentKeyError.
 func (r *TaskRepository) idempotentTask(ctx context.Context, storedKey string) (*domain.Task, error) {
 	id, err := r.db.Get(KeyIdempo(storedKey))
 	if errors.Is(err, ErrNotFound) {
@@ -274,12 +275,19 @@ func (r *TaskRepository) idempotentTask(ctx context.Context, storedKey string) (
 	if err != nil {
 		return nil, fmt.Errorf("idempo lookup: %w", err)
 	}
-	if task, err := r.Get(ctx, string(id)); err == nil {
+	task, err := r.Get(ctx, string(id))
+	switch {
+	case err == nil:
 		return task, nil
+	case !coretask.SingleUseKey(ctx):
+		// The key points at a task that no longer exists: the caller
+		// recreates it.
+		return nil, nil
+	case errors.Is(err, domain.ErrTaskNotFound):
+		return nil, &coretask.SpentKeyError{TaskID: string(id)}
+	default:
+		return nil, fmt.Errorf("task of an idempotency key: %w", err)
 	}
-	// The key points at a task that no longer exists: the caller recreates
-	// it.
-	return nil, nil
 }
 
 // setEnqueueMappings adds the deduplication and idempotency mappings of a new

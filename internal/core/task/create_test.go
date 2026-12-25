@@ -2,19 +2,23 @@ package task
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
 func TestCreateHints(t *testing.T) {
 	t.Parallel()
 	plain := context.Background()
-	if ServerAttempts(plain) || AcceptedPriority(plain) {
-		t.Error("a create nobody marked is marked")
+	for i, ctx := range []context.Context{plain, WithServerAttempts(plain), WithAcceptedPriority(plain), WithSingleUseKey(plain)} {
+		if got, want := [3]bool{ServerAttempts(ctx), AcceptedPriority(ctx), SingleUseKey(ctx)}, [3]bool{i == 1, i == 2, i == 3}; got != want {
+			t.Errorf("create %d is marked %v, want %v", i, got, want)
+		}
 	}
-	if attempts := WithServerAttempts(plain); !ServerAttempts(attempts) || AcceptedPriority(attempts) {
-		t.Error("WithServerAttempts marks something else")
-	}
-	if priority := WithAcceptedPriority(plain); ServerAttempts(priority) || !AcceptedPriority(priority) {
-		t.Error("WithAcceptedPriority marks something else")
+}
+
+func TestASpentKeyNamesItsTask(t *testing.T) {
+	t.Parallel()
+	if err := (&SpentKeyError{TaskID: "t-1"}).Error(); !strings.Contains(err, "t-1") {
+		t.Errorf("the error says %q", err)
 	}
 }
