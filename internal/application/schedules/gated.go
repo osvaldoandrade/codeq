@@ -44,6 +44,14 @@ func (s *gatedStore) Get(ctx context.Context, tenantID, name string) (schedule.S
 	return s.store.Get(ctx, tenantID, name)
 }
 
+// Current reads a schedule from the leader once the catalog is available.
+func (s *gatedStore) Current(ctx context.Context, tenantID, name string) (schedule.Schedule, error) {
+	if err := s.check(); err != nil {
+		return schedule.Schedule{}, err
+	}
+	return s.store.Current(ctx, tenantID, name)
+}
+
 // List reads the schedules of a tenant once the catalog is available.
 func (s *gatedStore) List(ctx context.Context, tenantID string) ([]schedule.Schedule, error) {
 	if err := s.check(); err != nil {
@@ -68,10 +76,18 @@ func (s *gatedStore) Due(ctx context.Context, now time.Time) ([]schedule.Schedul
 	return s.store.Due(ctx, now)
 }
 
-// Advance records a fired slot once the catalog is available.
-func (s *gatedStore) Advance(ctx context.Context, scheduleID string, version int64, fired time.Time, taskID string, next time.Time) (bool, error) {
+// Advance records what became of a slot once the catalog is available.
+func (s *gatedStore) Advance(ctx context.Context, scheduleID string, step schedule.Step) (schedule.Schedule, bool, error) {
 	if err := s.check(); err != nil {
-		return false, err
+		return schedule.Schedule{}, false, err
 	}
-	return s.store.Advance(ctx, scheduleID, version, fired, taskID, next)
+	return s.store.Advance(ctx, scheduleID, step)
+}
+
+// RecordRun adds a manual run to the history once the catalog is available.
+func (s *gatedStore) RecordRun(ctx context.Context, scheduleID string, run schedule.Run) error {
+	if err := s.check(); err != nil {
+		return err
+	}
+	return s.store.RecordRun(ctx, scheduleID, run)
 }

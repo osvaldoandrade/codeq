@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -30,6 +31,17 @@ func (m *memStore) Upsert(context.Context, schedule.Schedule) (schedule.Schedule
 func (m *memStore) Get(context.Context, string, string) (schedule.Schedule, error) {
 	return m.sc, nil
 }
+
+func (m *memStore) Current(context.Context, string, string) (schedule.Schedule, error) {
+	return m.sc, nil
+}
+
+func (m *memStore) RecordRun(_ context.Context, _ string, run schedule.Run) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sc.Record(run)
+	return nil
+}
 func (m *memStore) List(context.Context, string) ([]schedule.Schedule, error) { return nil, nil }
 func (m *memStore) Delete(context.Context, string, string) error              { return nil }
 
@@ -37,27 +49,27 @@ func (m *memStore) Due(_ context.Context, now time.Time) ([]schedule.Schedule, e
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.dueScans++
-	if m.sc.Spec.Paused || m.sc.NextRunAt.After(now) {
+	if !m.sc.DueAt(now) {
 		return nil, nil
 	}
 	return []schedule.Schedule{m.sc}, nil
 }
 
-func (m *memStore) Advance(_ context.Context, id string, version int64, fired time.Time, taskID string, next time.Time) (bool, error) {
+func (m *memStore) Advance(_ context.Context, id string, step schedule.Step) (schedule.Schedule, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.advanceErr != nil {
 		err := m.advanceErr
 		m.advanceErr = nil
-		return false, err
+		return schedule.Schedule{}, false, err
 	}
-	if id != m.sc.ScheduleID || version != m.sc.Version || !m.sc.NextRunAt.Equal(fired) {
-		return false, nil
+	after, applied := m.sc.Apply(step)
+	if id != m.sc.ScheduleID || !applied {
+		return m.sc, false, nil
 	}
 	m.advances++
-	f := fired
-	m.sc.LastRunAt, m.sc.LastTaskID, m.sc.NextRunAt = &f, taskID, next
-	return true, nil
+	m.sc = after
+	return after, true, nil
 }
 
 // idempotentCreator records creates and, like the scheduler, returns the
@@ -66,10 +78,16 @@ type idempotentCreator struct {
 	mu     sync.Mutex
 	byKey  map[string]string
 	calls  []string
+	delays []int
 	failOn int // fail the n-th call (1-based); 0 never
+
+	// status is what GetTask reports by task ID: a task without one is no
+	// longer stored. getErr fails GetTask.
+	status map[string]domain.TaskStatus
+	getErr error
 }
 
-func (c *idempotentCreator) CreateTask(_ context.Context, cmd domain.Command, _ string, _ int, _ string, _ int, key, _, _ string, _ time.Time, _ int, tenant string) (*domain.Task, error) {
+func (c *idempotentCreator) CreateTask(_ context.Context, cmd domain.Command, _ string, _ int, _ string, _ int, key, _, _ string, _ time.Time, delay int, tenant string) (*domain.Task, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.calls = append(c.calls, key)
@@ -77,14 +95,28 @@ func (c *idempotentCreator) CreateTask(_ context.Context, cmd domain.Command, _ 
 		return nil, errors.New("store unavailable")
 	}
 	if c.byKey == nil {
-		c.byKey = map[string]string{}
+		c.byKey, c.status = map[string]string{}, map[string]domain.TaskStatus{}
 	}
 	id, ok := c.byKey[key]
 	if !ok {
-		id = "task-" + time.Now().Format("150405.000000000")
-		c.byKey[key] = id
+		id = "task-" + strconv.Itoa(len(c.byKey)+1)
+		c.byKey[key], c.status[id] = id, domain.StatusPending
+		c.delays = append(c.delays, delay)
 	}
 	return &domain.Task{ID: id, Command: cmd, TenantID: tenant}, nil
+}
+
+func (c *idempotentCreator) GetTask(_ context.Context, id string) (*domain.Task, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.getErr != nil {
+		return nil, c.getErr
+	}
+	status, stored := c.status[id]
+	if !stored {
+		return nil, domain.ErrTaskNotFound
+	}
+	return &domain.Task{ID: id, Status: status}, nil
 }
 
 type clock struct{ t time.Time }
@@ -95,8 +127,14 @@ var runnerStart = time.Date(2026, 10, 8, 10, 0, 0, 0, time.UTC)
 
 func newRunnerFixture(t *testing.T, rule string) (*Runner, *memStore, *idempotentCreator, *clock) {
 	t.Helper()
+	return newSpecFixture(t, schedule.Spec{Cron: rule})
+}
+
+func newSpecFixture(t *testing.T, spec schedule.Spec) (*Runner, *memStore, *idempotentCreator, *clock) {
+	t.Helper()
 	clk := &clock{t: runnerStart}
-	sc, err := schedule.New("tenant-a", "sync", schedule.Spec{Cron: rule, Command: "SYNC"}, ParseCron, clk.now())
+	spec.Command = "SYNC"
+	sc, err := schedule.New("tenant-a", "sync", spec, ParseCron, clk.now())
 	if err != nil {
 		t.Fatalf("schedule.New: %v", err)
 	}
@@ -203,7 +241,9 @@ func TestRunnerSupersededByConcurrentUpdate(t *testing.T) {
 	clk.t = runnerStart.Add(time.Minute)
 	due, _ := store.Due(context.Background(), clk.t)
 	store.sc.Version = 2 // an update lands after the scan
-	r.fire(context.Background(), due[0])
+	if _, settled := r.fire(context.Background(), due[0], clk.t); settled {
+		t.Fatal("a fire for a superseded version reports the slot as settled")
+	}
 	if store.advances != 0 || store.sc.LastRunAt != nil {
 		t.Fatal("a fire for a superseded version must not record the slot")
 	}

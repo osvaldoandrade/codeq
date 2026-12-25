@@ -13,14 +13,21 @@ type Store interface {
 	// the spec. Replacing a spec with the same timing keeps the firing state.
 	Upsert(ctx context.Context, desired schedule.Schedule) (current schedule.Schedule, created bool, err error)
 	Get(ctx context.Context, tenantID, name string) (schedule.Schedule, error)
+	// Current is Get for a caller that writes by what it reads. Only the
+	// leader answers it.
+	Current(ctx context.Context, tenantID, name string) (schedule.Schedule, error)
 	List(ctx context.Context, tenantID string) ([]schedule.Schedule, error)
 	Delete(ctx context.Context, tenantID, name string) error
 	// Due returns the schedules of every tenant whose next slot is at or
 	// before now and that are not paused.
 	Due(ctx context.Context, now time.Time) ([]schedule.Schedule, error)
-	// Advance records a fired slot and the next one, unless the spec
-	// changed since version was read (then it reports applied=false).
-	Advance(ctx context.Context, scheduleID string, version int64, fired time.Time, taskID string, next time.Time) (applied bool, err error)
+	// Advance records what became of the due slot, with the next one, in one
+	// write and returns the schedule after it. When the schedule is no longer
+	// in the state the step was decided on, it writes nothing and reports
+	// applied=false.
+	Advance(ctx context.Context, scheduleID string, step schedule.Step) (after schedule.Schedule, applied bool, err error)
+	// RecordRun adds a run outside the slots to the history.
+	RecordRun(ctx context.Context, scheduleID string, run schedule.Run) error
 }
 
 // WebhookPolicy decides whether the server may call the webhook of a

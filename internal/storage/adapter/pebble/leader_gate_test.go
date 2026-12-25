@@ -536,8 +536,13 @@ func catalogCases() []gateCase {
 		return got, created
 	}
 	created := func(r *gateRun) { upsert(r, r.before, "SYNC") }
+	const id = gateTenant + ".tick"
+	settled := func(taskID string) schedule.Step {
+		run := schedule.Run{Slot: slot, TaskID: taskID, Outcome: schedule.OutcomeFired}
+		return schedule.Step{Version: 1, Slot: slot, TaskID: taskID, Next: slot.Add(time.Minute), Runs: []schedule.Run{run}}
+	}
 	fired := func(r *gateRun) {
-		if ok, err := r.before.schedules.Advance(ctx, gateTenant+".tick", 1, slot, "task-of-the-slot", slot.Add(time.Minute)); err != nil || !ok {
+		if _, ok, err := r.before.schedules.Advance(ctx, id, settled("task-of-the-slot")); err != nil || !ok {
 			r.t.Fatalf("record the slot: applied=%v err=%v", ok, err)
 		}
 	}
@@ -556,8 +561,26 @@ func catalogCases() []gateCase {
 			}
 		}},
 		{name: "record of a schedule slot", first: created, acked: fired, act: func(r *gateRun) {
-			if ok, err := r.after.schedules.Advance(ctx, gateTenant+".tick", 1, slot, "second-task-of-the-slot", slot.Add(time.Minute)); err != nil || ok {
+			if _, ok, err := r.after.schedules.Advance(ctx, id, settled("second-task-of-the-slot")); err != nil || ok {
 				r.t.Fatalf("a slot was recorded twice: applied=%v err=%v", ok, err)
+			}
+		}},
+		{
+			name:  "template of a run by hand",
+			first: created,
+			acked: func(r *gateRun) { upsert(r, r.before, "SYNC-2") },
+			act: func(r *gateRun) {
+				if got, err := r.after.schedules.Current(ctx, gateTenant, "tick"); err != nil || got.Spec.Command != "SYNC-2" {
+					r.t.Fatalf("a run would use %+v err=%v, want the template stored last", got, err)
+				}
+			},
+		},
+		{name: "record of a run by hand", first: created, acked: fired, act: func(r *gateRun) {
+			r.must(r.after.schedules.RecordRun(ctx, id, schedule.Run{TaskID: "by-hand", Outcome: schedule.OutcomeManual}))
+			got, err := r.after.schedules.Get(ctx, gateTenant, "tick")
+			r.must(err)
+			if !got.NextRunAt.Equal(slot.Add(time.Minute)) || len(got.RecentRuns) != 2 || got.RecentRuns[1].TaskID != "task-of-the-slot" {
+				r.t.Fatalf("the record undid the slot the previous leader fired: %+v", got)
 			}
 		}},
 		{
@@ -844,8 +867,14 @@ func TestFollowerAnswersNotLeaderBeforeItReads(t *testing.T) {
 			_, err := v.submit.BatchSubmit(ctx, []domain.BatchSubmitItem{{TaskID: "unknown", SubmitResultRequest: completed(gateWorker)}})
 			return err
 		},
-		"due":     func() error { _, err := v.schedules.Due(ctx, time.Now()); return err },
-		"cleanup": func() error { _, err := v.tasks.CleanupExpired(ctx, 1, time.Now()); return err },
+		"due": func() error { _, err := v.schedules.Due(ctx, time.Now()); return err },
+		"record of a schedule slot": func() error {
+			_, _, err := v.schedules.Advance(ctx, gateTenant+".unknown", schedule.Step{Version: 1})
+			return err
+		},
+		"template of a run by hand": func() error { _, err := v.schedules.Current(ctx, gateTenant, "unknown"); return err },
+		"record of a run by hand":   func() error { return v.schedules.RecordRun(ctx, gateTenant+".unknown", schedule.Run{}) },
+		"cleanup":                   func() error { _, err := v.tasks.CleanupExpired(ctx, 1, time.Now()); return err },
 		"cleanup of a tenant": func() error {
 			_, err := v.tasks.CleanupFinished(ctx, gateTenant, 1, time.Now())
 			return err

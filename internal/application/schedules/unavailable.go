@@ -29,6 +29,11 @@ func (s *unavailableStore) Get(context.Context, string, string) (schedule.Schedu
 	return schedule.Schedule{}, s.err()
 }
 
+// Current fails closed.
+func (s *unavailableStore) Current(context.Context, string, string) (schedule.Schedule, error) {
+	return schedule.Schedule{}, s.err()
+}
+
 // List fails closed.
 func (s *unavailableStore) List(context.Context, string) ([]schedule.Schedule, error) {
 	return nil, s.err()
@@ -43,6 +48,9 @@ func (s *unavailableStore) Due(context.Context, time.Time) ([]schedule.Schedule,
 }
 
 // Advance fails closed.
-func (s *unavailableStore) Advance(context.Context, string, int64, time.Time, string, time.Time) (bool, error) {
-	return false, s.err()
+func (s *unavailableStore) Advance(context.Context, string, schedule.Step) (schedule.Schedule, bool, error) {
+	return schedule.Schedule{}, false, s.err()
 }
+
+// RecordRun fails closed.
+func (s *unavailableStore) RecordRun(context.Context, string, schedule.Run) error { return s.err() }
