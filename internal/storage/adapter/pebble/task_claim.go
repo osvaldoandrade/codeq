@@ -339,7 +339,7 @@ func (r *TaskRepository) stageClaim(b *pebbledb.Batch, cmd domain.Command, tenan
 	}
 	// Phase 6 / M2: lease lives in memory; task body's LeaseUntil
 	// stays as the durable source of truth for recovery.
-	return b.Set(KeyTTLIndex(taskTTLScore(t, now.Add(taskRetention)), t.ID), nil, nil)
+	return r.db.stageTimeEntry(b, t, now)
 }
 
 // dropEntry deletes an index entry that no longer points at a task in its

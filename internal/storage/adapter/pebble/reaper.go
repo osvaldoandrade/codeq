@@ -49,6 +49,8 @@ type Reaper struct {
 
 	// now is the clock of the reaper; nil means time.Now. Tests set it.
 	now func() time.Time
+	// retention removes the finished tasks that were kept long enough.
+	retention *retentionWalk
 }
 
 // ReaperOptions configures the cadence and batch sizes; zero values pick
@@ -155,6 +157,7 @@ func NewReaper(db *DB, tz *time.Location, logger *slog.Logger, opts ReaperOption
 		ttlInterval:        opts.TTLInterval,
 		leaseBatch:         opts.LeaseBatch,
 		ttlBatch:           opts.TTLBatch,
+		retention:          newRetentionWalk(db),
 	}
 }
 
@@ -167,12 +170,19 @@ func (r *Reaper) Start(ctx context.Context) (wait func()) {
 	var loops sync.WaitGroup
 	loops.Go(func() { r.loop(ctx, r.leaseInterval, r.leaseSweep, sweepLease) })
 	loops.Go(func() { r.loop(ctx, r.ttlInterval, r.ttlSweep, sweepTTLLabel) })
+	loops.Go(func() { r.loop(ctx, r.ttlInterval, r.retentionSweep, sweepRetention) })
 	return loops.Wait
 }
 
+// retentionSweep removes the finished tasks that were kept long enough.
+func (r *Reaper) retentionSweep(ctx context.Context) (sweepResult, error) {
+	return r.retention.run(ctx, r.clock())
+}
+
 const (
-	sweepLease    = "lease"
-	sweepTTLLabel = "ttl"
+	sweepLease     = "lease"
+	sweepTTLLabel  = "ttl"
+	sweepRetention = "retention"
 
 	outcomeIdle     = "idle"
 	outcomeProgress = "progress"

@@ -26,7 +26,7 @@ var (
 	// ReaperTicks counts reaper sweeps by outcome: idle (nothing due),
 	// progress, stalled (due work and none of it finished), error, or deferred
 	// until a new leader has applied its log (ADR 0015).
-	ReaperTicks = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: namespace, Name: "reaper_ticks_total", Help: "Reaper sweeps by sweep (lease, ttl) and outcome (idle, progress, stalled, error, deferred)."}, []string{"sweep", labelOutcome})
+	ReaperTicks = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: namespace, Name: "reaper_ticks_total", Help: "Reaper sweeps by sweep (lease, ttl, retention) and outcome (idle, progress, stalled, error, deferred)."}, []string{"sweep", labelOutcome})
 	// AbsoluteCompletedPurged counts absolute tasks removed entirely on their
 	// acknowledged completion (ADR 0012), or because they were cancelled
 	// (ADR 0019).

@@ -286,7 +286,7 @@ func setEnqueueMappings(b *pebbledb.Batch, id, idempotencyKey string, dedupeKey 
 	return nil
 }
 
-// commitEnqueue writes a new task in one batch: its body, TTL entry, pending
+// commitEnqueue writes a new task in one batch: its body, time entry, pending
 // or delayed bucket, and the deduplication and idempotency mappings when
 // present. It returns the pending sequence number (zero for a delayed task).
 func (r *TaskRepository) commitEnqueue(task *domain.Task, visibleAt time.Time, delayed bool, idempotencyKey string, dedupeKey []byte) (uint64, error) {
@@ -299,9 +299,7 @@ func (r *TaskRepository) commitEnqueue(task *domain.Task, visibleAt time.Time, d
 	if err := b.Set(KeyTask(task.ID), taskJSON, nil); err != nil {
 		return 0, err
 	}
-	// TTL index (used by CleanupExpired reaper).
-	ttlScore := taskTTLScore(task, task.CreatedAt.Add(taskRetention))
-	if err := b.Set(KeyTTLIndex(ttlScore, task.ID), nil, nil); err != nil {
+	if err := r.db.stageTimeEntry(b, task, task.CreatedAt); err != nil {
 		return 0, err
 	}
 	// Pending vs delayed bucket.

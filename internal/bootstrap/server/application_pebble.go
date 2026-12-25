@@ -587,7 +587,11 @@ func (rt *pebbleRuntime) routeRepositories() error {
 
 // policyDefaults is the policy of a queue without a topic.
 func policyDefaults(cfg *config.Config) queuetopic.Policy {
-	return queuetopic.Policy{MaxAttempts: cfg.MaxAttemptsDefault, RetentionSeconds: queuetopic.DefaultRetentionSeconds}
+	return queuetopic.Policy{
+		MaxAttempts:         cfg.MaxAttemptsDefault,
+		RetentionSeconds:    queuetopic.DefaultRetentionSeconds,
+		DLQRetentionSeconds: queuetopic.DefaultDLQRetentionSeconds,
+	}
 }
 
 func (rt *pebbleRuntime) finish() (*Application, error) {

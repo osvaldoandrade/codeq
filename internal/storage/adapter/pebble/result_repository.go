@@ -246,7 +246,7 @@ func (d *DB) stageCompletion(b *pebbledb.Batch, t *domain.Task, result domain.Re
 	t.ResultKey = storedResult
 	return errors.Join(
 		b.Set(KeyResult(t.ID), record, nil),
-		b.Set(KeyTTLIndex(taskTTLScore(t, now.Add(taskRetention)), t.ID), nil, nil),
+		d.stageTimeEntry(b, t, now),
 		d.stageFinish(b, t, result.Status, result.Error, ended, now),
 	)
 }
