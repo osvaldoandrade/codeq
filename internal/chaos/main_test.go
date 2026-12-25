@@ -68,7 +68,7 @@ func serverBinary(t *testing.T) string {
 		if build.err = work.err; build.err != nil {
 			return
 		}
-		build.path = filepath.Join(work.binDir, "codeq-server")
+		build.path = filepath.Join(work.binDir, serverName)
 		args := []string{"build", "-o", build.path}
 		if *flagRace {
 			args = append(args, "-race")

@@ -87,10 +87,17 @@ func (n *node) start() error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start %s: %w", n.id, err)
 	}
+	// The watchdog reads this file; it exists only while the process runs.
+	pidFile := filepath.Join(n.dir, pidFileName)
+	if err := os.WriteFile(pidFile, []byte(strconv.Itoa(cmd.Process.Pid)), 0o644); err != nil {
+		_ = cmd.Process.Kill()
+		return fmt.Errorf("start %s: %w", n.id, err)
+	}
 	exited := make(chan struct{})
 	n.cmd, n.exited, n.stopping, n.paused = cmd, exited, false, false
 	go func() {
 		err := cmd.Wait()
+		_ = os.Remove(pidFile)
 		n.mu.Lock()
 		if n.cmd == cmd {
 			n.cmd = nil
@@ -140,6 +147,36 @@ func (n *node) crashed() error {
 	return n.crash
 }
 
+const (
+	pidFileName = "pid"
+	// serverName is the file name of the binary every node runs.
+	serverName = "codeq-server"
+)
+
+// watchdogScript waits for the process $1 to end and then kills every node
+// that left a pid file under $2, if that pid still runs the server.
+const watchdogScript = `
+while kill -0 "$1" 2>/dev/null; do sleep 1; done
+for f in "$2"/*/` + pidFileName + `; do
+  [ -f "$f" ] || continue
+  pid=$(cat "$f")
+  case "$(ps -p "$pid" -o comm= 2>/dev/null)" in
+    *` + serverName + `*) kill -9 "$pid" 2>/dev/null ;;
+  esac
+done
+`
+
+// startWatchdog starts a shell that outlives the test process. A test that
+// runs into its timeout ends without any cleanup; without the watchdog its
+// three servers would keep running, and keep their ports.
+func startWatchdog(dir string) (*exec.Cmd, error) {
+	cmd := exec.Command("/bin/sh", "-c", watchdogScript, "codeq-chaos-watchdog", strconv.Itoa(os.Getpid()), dir)
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start watchdog: %w", err)
+	}
+	return cmd, nil
+}
+
 // Cluster is three server processes and the proxies between them. Every
 // node reaches every other node's Raft listener and HTTP listener only
 // through a Proxy the cluster owns.
@@ -151,6 +188,8 @@ type Cluster struct {
 	env   *environment
 	ctl   *http.Client
 	logf  func(format string, args ...any)
+	// watchdog kills the nodes if the test process dies before Close.
+	watchdog *exec.Cmd
 	// delay is what every link adds in each direction when nothing is
 	// wrong with it. Loopback has no latency at all, which no real
 	// network has, and which hides every window that only opens while a
@@ -175,6 +214,12 @@ func startCluster(binary, dir string, env *environment, delay time.Duration, log
 		c.Close()
 		return nil, err
 	}
+	watchdog, err := startWatchdog(dir)
+	if err != nil {
+		c.Close()
+		return nil, err
+	}
+	c.watchdog = watchdog
 	for _, id := range c.ids {
 		if err := c.nodes[id].start(); err != nil {
 			c.Close()
@@ -598,17 +643,6 @@ func (c *Cluster) mark(format string, args ...any) {
 	}
 }
 
-// Down returns the nodes whose process is not running.
-func (c *Cluster) Down() []string {
-	var out []string
-	for _, id := range c.ids {
-		if !c.nodes[id].running() {
-			out = append(out, id)
-		}
-	}
-	return out
-}
-
 // Crashed returns the first node that exited without the harness stopping
 // it, with the end of its log.
 func (c *Cluster) Crashed() error {
@@ -682,6 +716,11 @@ func (c *Cluster) Close() {
 		for _, p := range links {
 			_ = p.Close()
 		}
+	}
+	if c.watchdog != nil {
+		_ = c.watchdog.Process.Kill()
+		_ = c.watchdog.Wait()
+		c.watchdog = nil
 	}
 	c.ctl.CloseIdleConnections()
 }
