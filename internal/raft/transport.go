@@ -24,6 +24,11 @@ type networkTransport interface {
 	hraft.WithPreVote
 }
 
+// guarded puts around t what this package adds to a transport.
+func guarded(t networkTransport) networkTransport {
+	return &heartbeatTransport{networkTransport: pipelineTransport{t}}
+}
+
 // openTransport builds the Raft network transport: on the caller's
 // StreamLayer in mux mode (every shard shares one listener), otherwise on
 // its own TCP listener at cfg.BindAddr.
@@ -32,13 +37,13 @@ func openTransport(cfg Config) (networkTransport, error) {
 		return openTransportDialing(cfg)
 	}
 	if cfg.StreamLayer != nil {
-		return pipelineTransport{hraft.NewNetworkTransport(cfg.StreamLayer, transportMaxPool, transportTimeout, os.Stderr)}, nil
+		return guarded(hraft.NewNetworkTransport(cfg.StreamLayer, transportMaxPool, transportTimeout, os.Stderr)), nil
 	}
 	t, err := hraft.NewTCPTransport(cfg.BindAddr, nil, transportMaxPool, transportTimeout, os.Stderr)
 	if err != nil {
 		return nil, fmt.Errorf("tcp transport: %w", err)
 	}
-	return pipelineTransport{t}, nil
+	return guarded(t), nil
 }
 
 // openTransportDialing is openTransport for a node that reaches its peers at
@@ -65,7 +70,7 @@ func openTransportDialing(cfg Config) (networkTransport, error) {
 	// which a TCP transport knows only once it listens. Raft is not running
 	// yet, so nothing has asked.
 	dialer.local = t.LocalAddr()
-	return pipelineTransport{t}, nil
+	return guarded(t), nil
 }
 
 // peerDialer is the hashicorp/raft ServerAddressProvider behind

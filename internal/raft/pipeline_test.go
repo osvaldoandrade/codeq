@@ -28,14 +28,14 @@ func TestAFullPipelineDoesNotHoldUpTheLeader(t *testing.T) {
 		"the follower knows a newer term": {func(resp *hraft.AppendEntriesResponse) { resp.Term++ }, hraft.ErrLeadershipLost},
 	}
 	// The transport that holds the reader stands for any other wrapper.
-	orders := map[string]func(ours pipelineTransport, held *heldReader) networkTransport{
-		"another wrapper around ours": func(ours pipelineTransport, held *heldReader) networkTransport {
+	orders := map[string]func(ours networkTransport, held *heldReader) networkTransport{
+		"another wrapper around ours": func(ours networkTransport, held *heldReader) networkTransport {
 			held.networkTransport = ours
 			return held
 		},
-		"another wrapper inside ours": func(ours pipelineTransport, held *heldReader) networkTransport {
-			held.networkTransport = ours.networkTransport
-			return pipelineTransport{held}
+		"another wrapper inside ours": func(ours networkTransport, held *heldReader) networkTransport {
+			held.networkTransport = ours.(*heartbeatTransport).networkTransport.(pipelineTransport).networkTransport
+			return guarded(held)
 		},
 	}
 	for answer, last := range answers {
@@ -51,7 +51,7 @@ func TestAFullPipelineDoesNotHoldUpTheLeader(t *testing.T) {
 						t.Fatal(err)
 					}
 					held := &heldReader{}
-					r := startLeader(t, wrap(trans.(pipelineTransport), held), "voter-1", "voter-2")
+					r := startLeader(t, wrap(trans, held), "voter-1", "voter-2")
 					t.Cleanup(held.release)
 					last.answerTo(t, r, follower, held)
 				})
@@ -338,7 +338,8 @@ func TestClosingAPipelineEndsItsGoroutine(t *testing.T) {
 	}
 }
 
-// However a node opens its transport, Raft gets our pipelines from it.
+// However a node opens its transport, Raft gets our pipelines from it, and no
+// heartbeat after it is closed.
 func TestEveryTransportOpensOurPipelines(t *testing.T) {
 	network := &memoryNetwork{}
 	for name, cfg := range map[string]Config{
@@ -353,6 +354,9 @@ func TestEveryTransportOpensOurPipelines(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = trans.Close() }()
+			if _, ours := trans.(*heartbeatTransport); !ours {
+				t.Fatalf("the transport is a %T", trans)
+			}
 			p, err := trans.AppendEntriesPipeline("n1", trans.LocalAddr()) // to itself
 			if err != nil {
 				t.Fatal(err)
