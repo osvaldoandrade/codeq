@@ -9,6 +9,7 @@ on:
   pull_request:
     branches:
       - main
+      - "release/**"
   # The release workflow starts it on a tag whose commit it has not run on.
   workflow_dispatch:
 

@@ -341,8 +341,8 @@ the changelog.
 
 ### CI/CD Checks
 
-The **CI** workflow runs on every pull request, and on every commit of `main`
-and of a release branch:
+The **CI** workflow runs on every pull request to `main` or to a release branch,
+and on every commit of both:
 
 - **build**, **test**, **lint**, **coverage**, **vulncheck** and **gosec** are
   `make ci`, with the end-to-end tests of `make test-integration`;
