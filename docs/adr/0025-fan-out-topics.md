@@ -61,7 +61,8 @@ like any command, with a grant that names it.
 - One task is written per subscription, with the same payload, priority,
   metadata and schedule. Each task records `messageId` and `subscription`.
 - The task of a subscription has the ID `<messageId>:<name>`. The message
-  ID is the `taskId` the publisher chose, or one the server generates.
+  ID is the `messageId` the publisher chose, or one the server generates. It
+  has at most 136 characters, so that every copy has a valid task ID.
   Repeating a publish with the same message ID creates nothing twice,
   through the replay rule of client-chosen IDs (ADR 0008).
 - A topic with no subscription accepts the publish and creates nothing; the
@@ -88,7 +89,8 @@ subscriptions (default 16). The payload is stored once per copy, so a
 publish costs as many task writes as there are matching subscriptions.
 
 **Atomicity.** On a store with one shard the copies are written in one
-replicated batch. With several shards the copies hash to different shards
+replicated batch, unless their payloads are more than 16 MiB together
+(answer 14). With several shards the copies hash to different shards
 and cannot share a batch: the server writes them shard by shard and
 answers only when all are written. If a shard is unavailable the publish
 fails, and repeating it with the same message ID completes the missing
@@ -161,6 +163,97 @@ ADR changes them.
    *Answer*: None is known. Sous, the main consumer, does not use them. They
    are deprecated in v0.8.0 and removed in v0.9.0, which leaves one release
    to object.
+
+Settled on 2026-12-25, when the topics with subscriptions were built (#791):
+
+6. Whose policy says what a message may ask for, that of the topic or that of
+   the subscription?
+
+   *Answer*: The policy of the topic is the contract with the publisher: its
+   `priorityTiers` are checked before the first write, also when nobody gets
+   the message. What happens to a copy is in the policy of its subscription:
+   attempts, retry, retention, dead letters, `maxConsumers` and the throttle.
+   The tiers of a subscription never refuse a copy, or one consumer could
+   refuse a message for all. `maxAttempts` comes from the message, and
+   otherwise from the subscription, whose policy always has one. That of the
+   topic is for the tasks of its own queue.
+
+7. What does a repeat do when the subscriptions or their filters have changed,
+   or when a copy was finished and removed in between?
+
+   *Answer*: The first publish decides who gets a message. Every copy records
+   the names of all recipients, so any copy that is left tells a repeat what
+   the first publish did. The repeat gives the same answer. A subscription that
+   is new or has another filter gets nothing, and a copy that is gone is not
+   written again. When no copy is left the ID is free, as that of a task is
+   (ADR 0008). Without the record the answer would depend on the subscriptions
+   of the moment and on the retention of each of them.
+
+   A message that took several batches has one gap. The copies record the
+   batches in their order, and every batch before one that has left a copy
+   counts as written. A batch after it is written again, also when its copies
+   have been finished and removed. A publisher that repeats at once does not
+   get there.
+
+8. And when the repeat has another payload?
+
+   *Answer*: `409 task_id_conflict`, and nothing is written. Payload and
+   metadata are compared with a copy that is there, because they say what the
+   message is and who gets it. The other fields are not compared, as in a
+   create.
+
+9. How does a publish meet the quotas and the rate limit (#779)?
+
+   *Answer*: Room for all the copies is taken before the first write. One full
+   queue refuses the message for every subscription with `429 queue_full`. The
+   publisher can send a refused message again, while nobody would notice one
+   that is missing in one queue. A repeat needs room for the missing copies
+   only. The rate limit counts one request.
+
+10. What does the publisher see when only some of the copies are written?
+
+    *Answer*: `503 publish_incomplete`, with the reason in the message, and the
+    same from a repeat that cannot complete the message yet. Every error after
+    which a copy may be stored has the `messageId`, also when the server chose
+    it, or the publisher could not repeat the message under it. An error
+    without one has stored nothing.
+
+11. Who writes the copies while the shards have different leaders?
+
+    *Answer*: Nobody. The leader of the first shard has the subscriptions, and
+    it has to lead every shard that gets a copy. Otherwise the answer is
+    `503 leader_unavailable`, and nothing is written. The nodes bring the leads
+    together again by themselves (#882, ADR 0023). To hand copies to other nodes
+    would be a second way to create a task, for a state that is meant to be
+    short. With `raft.keepLeadersTogether: false` it is not short: such a
+    cluster refuses most messages, and the documentation of the setting says so.
+
+12. Can a subscription have `absoluteExpiry`, or a topic with subscriptions?
+
+    *Answer*: No, neither. A topic with absolute expiry promises that a payload
+    does not outlive its deadline, and a copy in another queue would. A task
+    with a deadline also leaves nothing behind when it ends, while the copies
+    are how a repeat finds out that the message was published.
+
+13. What happens to the subscriptions of a topic that is deleted?
+
+    *Answer*: The topic is not deleted: `409 topic_in_use` until they are gone.
+    Deleting them with it would drop the tasks of consumers that nobody asked.
+
+14. How much goes into one batch?
+
+    *Answer*: Up to 16 MiB of payload, as much as one request to a node of a
+    Raft cluster may bring. With the default limits, 1 MiB for a message and 16
+    subscriptions, one batch is always enough. The copies of a larger message
+    are written like those of several shards.
+
+15. Who names a message on the producer stream?
+
+    *Answer*: The producer, before it sends the message. A stream can end before
+    the ack comes, and then a producer that does not know the ID could not
+    repeat the message. So a client library chooses an ID when its caller gave
+    none. The server names a message that comes without one all the same, and
+    the ack has the ID.
 
 ## References
 

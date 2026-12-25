@@ -66,6 +66,7 @@ topic. Each of them gets a task of its own.
 ```bash
 curl -X POST http://localhost:8080/v1/codeq/topics/orders/publish \
   -H 'Authorization: Bearer <producer-token>' \
+  -H 'Content-Type: application/json' \
   -d '{"messageId": "order-4711", "payload": {"total": 12}, "metadata": {"region": "eu"}}'
 ```
 
@@ -130,8 +131,10 @@ attempts, retry, retention, dead letters, `maxConsumers` and the throttle. The
 
 A task of a message has two more fields, `messageId` and `subscription`. A worker
 gets them with the task, over HTTP and on the worker stream. Reading the task also
-shows `recipients`, the subscriptions that the message was for. A `webhook` is
-called once for each of the tasks.
+shows `recipients`, the subscriptions that the message was for.
+
+Each of the tasks sends an [event](callbacks.md) to the `webhook` of the message when
+it ends. The ID and the command of the task in it say which subscription it was for.
 
 When one of them is dead-lettered, its payload goes to the
 [dead-letter topic](../README.md#dead-letter-topics) that the policy of the
@@ -193,9 +196,12 @@ than 16 MiB of payload together.
   `publish_incomplete` again, and the message says why.
 - The subscriptions that the first publish found are the ones that get the message
   from a repeat. One that was deleted in the meantime does not.
-- In Raft mode one node has to lead every shard that gets a task of the message.
-  While the lead is split the answer is `503 leader_unavailable`, and nothing is
-  stored.
+- In Raft mode one node has to lead the first shard, which has the subscriptions, and
+  every shard that gets a task of the message. The nodes
+  [see to that](cluster-operations.md#one-leader-for-every-shard) some seconds after an
+  election. Until then the answer is `503 leader_unavailable`, and nothing is stored.
+  With `raft.keepLeadersTogether: false` the leaders stay apart, and most messages are
+  refused: do not turn it off when you publish to topics.
 - A task that was finished, and removed by the retention of its subscription, looks
   like one that was never stored. A repeat stores it again, unless a task that was
   stored later is still there. The retention is 24 hours unless the policy says
@@ -223,8 +229,9 @@ administrator has.
 - Tasks that a worker holds stay, with or without `purge`. The worker can finish
   them. One that fails goes back to its queue, where the defaults of the server
   apply to it. Look at the counters of the queue afterwards when that matters.
-- On a store with several shards one node has to lead all of them. While the lead
-  is split the answer is `503 leader_unavailable`.
+- On a server with several shards [one node](cluster-operations.md#one-leader-for-every-shard)
+  has to lead all of them. While the lead is split the answer is
+  `503 leader_unavailable`.
 
 A topic with subscriptions is not deleted either. That answers `409 topic_in_use`
 until its subscriptions are gone.

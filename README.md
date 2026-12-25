@@ -747,6 +747,33 @@ that matters, ask the leader of the first shard: `GET /v1/codeq/raft/status` nam
 under `shardIdx` 0. A node that has to load a snapshot first, because it was away for
 long, answers `503` `leader_unavailable` until it has the whole catalog.
 
+### Publish to several consumers
+
+A task goes to one worker. When billing, search and audit all need every order, give
+the topic a subscription for each of them, and publish the order once:
+
+```bash
+curl -X PUT http://localhost:8080/v1/codeq/admin/topics/orders \
+  -H 'Authorization: Bearer <admin-token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"priorityTiers":[0],"maxAttempts":5}'
+curl -X PUT http://localhost:8080/v1/codeq/admin/topics/orders/subscriptions/billing \
+  -H 'Authorization: Bearer <admin-token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"priorityTiers":[0],"maxAttempts":5,"filter":{"metadata":{"region":"eu"}}}'
+curl -X POST http://localhost:8080/v1/codeq/topics/orders/publish \
+  -H 'Authorization: Bearer <producer-token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"messageId":"order-4711","payload":{"total":12},"metadata":{"region":"eu"}}'
+```
+
+A subscription is a queue with a policy of its own, here `orders:billing`, and gets a
+task for each message. So a consumer that is slow or fails holds up none of the
+others. A publish that is repeated with the same `messageId` stores nothing twice.
+`POST /v1/codeq/tasks` still creates one task in the queue that it names.
+[docs/subscriptions.md](docs/subscriptions.md) describes the filters, what a repeat
+does and what to do when a publish fails.
+
 ### Limit how much of a queue runs at once
 
 `maxConsumers` in the policy of a topic is the most tasks of its queue that may
