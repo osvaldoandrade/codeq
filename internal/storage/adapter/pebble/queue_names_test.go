@@ -165,7 +165,7 @@ func (q queueFixture) expectFound(t *testing.T, repo *TaskRepository, when strin
 	if n := repo.delayedCounter(q.cmd, q.tenant).Load(); n != 1 {
 		t.Errorf("%q of %q, %s: %d delayed tasks found, want 1", q.cmd, q.tenant, when, n)
 	}
-	if hint, ok := repo.popHint(q.cmd, q.tenant, 3); !ok || hint.id != q.ready {
+	if hint, ok := repo.popHint(context.Background(), q.cmd, q.tenant, 3); !ok || hint.id != q.ready {
 		t.Errorf("%q of %q, %s: ready task %+v ok=%v, want %s", q.cmd, q.tenant, when, hint, ok, q.ready)
 	}
 }

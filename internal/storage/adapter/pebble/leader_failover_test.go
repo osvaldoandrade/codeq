@@ -40,10 +40,10 @@ func (v *raftVoter) close() {
 	_ = v.acc.Close()
 }
 
-// openRaftVoters starts a group of three voters on loopback.
-func openRaftVoters(t *testing.T, ctx context.Context) []*raftVoter {
+// openRaftVoters starts a group of n voters on loopback.
+func openRaftVoters(t *testing.T, ctx context.Context, n int) []*raftVoter {
 	t.Helper()
-	voters := make([]*raftVoter, 3)
+	voters := make([]*raftVoter, n)
 	peers := map[string]string{}
 	for i := range voters {
 		acc, err := raftpkg.NewMuxAcceptor("127.0.0.1:0", io.Discard)
@@ -134,7 +134,7 @@ func (v *raftVoter) runSchedules(ctx context.Context, now time.Time) *scanCounte
 func TestRaftNewLeaderAnswersWhatItsPredecessorAcknowledged(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	voters := openRaftVoters(t, ctx)
+	voters := openRaftVoters(t, ctx, 3)
 	old, followers := raftLeader(t, voters)
 	const scheduled = "SCHEDULED"
 	start := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)

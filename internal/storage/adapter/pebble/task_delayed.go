@@ -80,6 +80,20 @@ func (r *TaskRepository) moveDueDelayedForTenant(ctx context.Context, cmd domain
 	stripes := r.db.lockTasks(ids)
 	defer stripes.Unlock()
 
+	// A task may have been deleted since its entry was listed, and its ID used
+	// again. The new task has an entry of its own, with its own time.
+	listed := batchEntries
+	batchEntries = batchEntries[:0]
+	for _, e := range listed {
+		waits, err := r.db.Has(e.delayedKey)
+		if err != nil {
+			return 0, err
+		}
+		if waits {
+			batchEntries = append(batchEntries, e)
+		}
+	}
+
 	b := r.db.Batch()
 	defer b.Close()
 	moved := 0
@@ -105,7 +119,7 @@ func (r *TaskRepository) moveDueDelayedForTenant(ctx context.Context, cmd domain
 			continue
 		}
 		var t domain.Task
-		if err := sonic.Unmarshal(taskJSON, &t); err != nil {
+		if err := sonic.Unmarshal(taskJSON, &t); err != nil || !inQueue(&t, cmd, tenantID) {
 			_ = b.Delete(e.delayedKey, nil)
 			continue
 		}

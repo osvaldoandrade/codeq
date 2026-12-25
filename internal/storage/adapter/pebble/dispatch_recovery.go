@@ -219,7 +219,7 @@ func (r *TaskRepository) rebuildLocked() error {
 func (r *TaskRepository) drainHintsLocked() {
 	clear(r.queues)
 	clear(r.overflow)
-	r.queued = make(map[string]struct{})
+	r.queued = make(map[pendingHint]struct{})
 	for id, f := range r.inflight {
 		r.inflight[id] = flight{own: f.own}
 	}
@@ -244,7 +244,8 @@ func (r *TaskRepository) sendHintLocked(cmd domain.Command, tenantID string, pri
 		r.keepHintLocked(cmd, tenantID, prio, seq, id)
 		return true
 	}
-	if _, ok := r.queued[id]; ok {
+	h := pendingHint{seq: seq, id: id}
+	if _, ok := r.queued[h]; ok {
 		return true
 	}
 	key := queueKey(cmd, tenantID, prio)
@@ -252,7 +253,7 @@ func (r *TaskRepository) sendHintLocked(cmd domain.Command, tenantID string, pri
 	if _, over := r.overflow[key]; over {
 		return false
 	}
-	if !r.pushHintLocked(key, seq, id) {
+	if !r.pushHintLocked(key, h) {
 		r.overflow[key] = overflowQueue{cmd: cmd, tenantID: tenantID, prio: prio}
 		return false
 	}
@@ -299,7 +300,7 @@ func (r *TaskRepository) landLocked(id string) {
 
 // pushHintLocked appends one hint to the queue of key unless it holds
 // hintCap hints. Caller holds dispatchMu and has checked the dedupe sets.
-func (r *TaskRepository) pushHintLocked(key string, seq uint64, id string) bool {
+func (r *TaskRepository) pushHintLocked(key string, h pendingHint) bool {
 	q := r.queues[key]
 	if q == nil {
 		q = &hintQueue{}
@@ -308,14 +309,14 @@ func (r *TaskRepository) pushHintLocked(key string, seq uint64, id string) bool 
 	if q.len() >= r.hintCap {
 		return false
 	}
-	q.push(pendingHint{seq: seq, id: id})
-	r.queued[id] = struct{}{}
-	r.db.RaiseSeq(seq)
+	q.push(h)
+	r.queued[h] = struct{}{}
+	r.db.RaiseSeq(h.seq)
 	return true
 }
 
 // refillLocked queues the oldest pending keys of an overflowed queue, up to
-// hintCap, skipping tasks already queued, and reports whether it queued any. A
+// hintCap, skipping keys that have a hint, and reports whether it queued any. A
 // task in flight gets its hint when it is free again, because no later refill
 // may come. Claims call it only once the queue has drained, so the scan
 // re-reads at most the in-flight keys before it finds new work: a bounded
@@ -345,10 +346,11 @@ func (r *TaskRepository) refillLocked(key string) bool {
 			r.keepHintLocked(o.cmd, o.tenantID, o.prio, seq, id)
 			continue
 		}
-		if _, queued := r.queued[id]; queued {
+		h := pendingHint{seq: seq, id: id}
+		if _, queued := r.queued[h]; queued {
 			continue
 		}
-		if !r.pushHintLocked(key, seq, id) {
+		if !r.pushHintLocked(key, h) {
 			full = true
 			break
 		}
@@ -391,8 +393,8 @@ func (r *TaskRepository) readyPriorities(cmd domain.Command, tenantID string) pr
 	return ready
 }
 
-func (r *TaskRepository) popHint(cmd domain.Command, tenantID string, prio int) (pendingHint, bool) {
-	return r.popHintWithinBudget(context.Background(), cmd, tenantID, prio, nil)
+func (r *TaskRepository) popHint(ctx context.Context, cmd domain.Command, tenantID string, prio int) (pendingHint, bool) {
+	return r.popHintWithinBudget(ctx, cmd, tenantID, prio, nil)
 }
 
 // popHintWithinBudget takes the oldest hint of (cmd, tenant, prio) that is
@@ -417,7 +419,7 @@ func (r *TaskRepository) popHintWithinBudget(ctx context.Context, cmd domain.Com
 		if remaining != nil {
 			*remaining--
 		}
-		delete(r.queued, h.id)
+		delete(r.queued, h)
 		if _, busy := r.inflight[h.id]; busy {
 			r.keepHintLocked(cmd, tenantID, prio, h.seq, h.id)
 			continue
@@ -476,7 +478,7 @@ func (r *TaskRepository) DispatchFootprint() DispatchFootprint {
 }
 
 // noteFootprintLocked stores the dispatch index sizes for DispatchFootprint.
-// queued holds exactly the ids of the queued hints. Caller holds dispatchMu.
+// queued holds exactly the queued hints. Caller holds dispatchMu.
 func (r *TaskRepository) noteFootprintLocked() {
 	r.footprint.queues.Store(int64(len(r.queues)))
 	r.footprint.hints.Store(int64(len(r.queued)))

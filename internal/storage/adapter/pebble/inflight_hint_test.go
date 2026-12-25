@@ -141,7 +141,7 @@ func TestRefillLeavesAClaimItsOwnHint(t *testing.T) {
 	f.repo.hintCap = 1
 	const cmd = domain.Command("refilled-while-claimed")
 	taken, next := f.enqueue(t, cmd, 5), f.enqueue(t, cmd, 5)
-	hint, ok := f.repo.popHint(cmd, countTenant, 0)
+	hint, ok := f.repo.popHint(context.Background(), cmd, countTenant, 0)
 	if !ok || hint.id != taken.ID {
 		t.Fatalf("popped %+v, want %s", hint, taken.ID)
 	}
