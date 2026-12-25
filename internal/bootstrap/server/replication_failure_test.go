@@ -1,0 +1,266 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
+	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
+	"github.com/osvaldoandrade/codeq/internal/raft"
+	"github.com/osvaldoandrade/codeq/internal/services"
+	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	"github.com/osvaldoandrade/codeq/pkg/auth"
+	"github.com/osvaldoandrade/codeq/pkg/config"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+)
+
+// Issue #815: a write that fails in replication is no fault of the client. It
+// is 503 leader_unavailable when it was never written, and 504 outcome_unknown
+// when it may still be committed.
+
+// failingRaft leads until a write reaches it and fails that write with err,
+// after which it follows, as a leader that lost its quorum does.
+type failingRaft struct {
+	err  error
+	lost bool
+}
+
+func (r *failingRaft) IsLeader() bool         { return !r.lost }
+func (r *failingRaft) LeaderHTTPAddr() string { return "http://new-leader:8080" }
+func (r *failingRaft) Replicate([]byte) error { r.lost = true; return r.err }
+
+type claimsByToken map[string]*auth.Claims
+
+func (m claimsByToken) Validate(token string) (*auth.Claims, error) {
+	if claims := m[token]; claims != nil {
+		return claims, nil
+	}
+	return nil, auth.ErrInvalidToken
+}
+
+// replicatedApp is the HTTP API over a store whose writes go through a
+// failingRaft, and one request per route that writes.
+type replicatedApp struct {
+	engine *gin.Engine
+	raft   *failingRaft
+	writes map[string]writeRequest
+}
+
+type writeRequest struct {
+	path, token string
+	body        any
+}
+
+func newReplicatedApp(t *testing.T) *replicatedApp {
+	t.Helper()
+	ctx := context.Background()
+	const (
+		command = "replicated"
+		tenant  = "tenant-a"
+		worker  = "worker-1"
+	)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := pebblestore.Open(pebblestore.Options{Path: t.TempDir()})
+	must(err)
+	t.Cleanup(func() { _ = db.Close() })
+	tasks, err := pebblestore.OpenTaskRepository(db, time.UTC, "fixed", 1, 5)
+	must(err)
+	discard := slog.New(slog.DiscardHandler)
+	app := &Application{
+		Config:    &config.Config{},
+		Engine:    (&pebbleRuntime{cfg: &config.Config{}, logger: discard}).httpEngine(),
+		Scheduler: services.NewSchedulerService(tasks, nil, nil, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900),
+		Results:   services.NewResultsService(pebblestore.NewResultRepository(db, time.UTC), nil, nil, discard, time.Now, time.UTC),
+		Subs:      services.NewSubscriptionService(pebblestore.NewSubscriptionRepository(db, time.UTC), nil),
+		Topics:    topicsapp.NewService(pebblestore.NewTopicStore(db), time.Now),
+		Schedules: schedulesapp.NewService(pebblestore.NewScheduleStore(db), schedulesapp.ParseCron, time.Now),
+		Logger:    discard,
+		ProducerValidator: claimsByToken{"admin": {
+			Subject: "admin", Scopes: []string{"codeq:admin"}, Raw: map[string]any{"tenantId": tenant},
+		}},
+		WorkerValidator: claimsByToken{worker: {
+			Subject: worker, EventTypes: []string{"*"}, Raw: map[string]any{"tenantId": tenant},
+			Scopes: []string{"codeq:claim", "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result", "codeq:subscribe"},
+		}},
+	}
+	SetupMappings(app)
+
+	// Every state a write needs exists before the replication breaks.
+	create := func() *domain.Task {
+		t.Helper()
+		task, err := app.Scheduler.CreateTask(ctx, command, `{}`, 0, "", 1, "", "", "", time.Time{}, 0, tenant)
+		must(err)
+		return task
+	}
+	claim := func(want *domain.Task) string {
+		t.Helper()
+		task, ok, err := app.Scheduler.ClaimTask(ctx, worker, []domain.Command{command}, 600, 0, tenant)
+		must(err)
+		if !ok || task.ID != want.ID {
+			t.Fatalf("claimed %+v, want %s", task, want.ID)
+		}
+		return task.ID
+	}
+	dead := claim(create())
+	_, inDLQ, err := app.Scheduler.NackTask(ctx, dead, worker, tenant, 0, "boom")
+	must(err)
+	if !inDLQ {
+		t.Fatal("the last attempt did not dead-letter the task")
+	}
+	finished := claim(create())
+	_, err = app.Results.Submit(ctx, finished, domain.SubmitResultRequest{WorkerID: worker, TenantID: tenant, Status: domain.StatusCompleted, Result: map[string]any{}})
+	must(err)
+	must(db.Set(pebblestore.KeyTTLIndex(1, finished), nil)) // its retention is over
+	held := claim(create())
+	waiting := create().ID
+	subscription, err := app.Subs.Create(ctx, tenant, "https://example.com/hook", []domain.Command{command}, "", "", 600, 0)
+	must(err)
+
+	out := &replicatedApp{engine: app.Engine, raft: &failingRaft{}}
+	db.AttachReplicator(out.raft)
+	done := map[string]any{keyStatus: statusCompleted, keyResult: okResult}
+	policy := map[string]any{"priorityTiers": []int{0}, "maxAttempts": 1, "deadLetterTopicRef": "dlq"}
+	out.writes = map[string]writeRequest{
+		"POST /v1/codeq/tasks":                               {pathTasks, "admin", map[string]any{keyCommand: command, keyPayload: 1}},
+		"POST /v1/codeq/tasks/batch":                         {pathTasksBatch, "admin", map[string]any{keyTasks: []any{map[string]any{keyCommand: command, keyPayload: 1}, map[string]any{keyCommand: command, keyPayload: 2}}}},
+		"POST /v1/codeq/tasks/claim":                         {pathClaim, worker, map[string]any{keyCommands: []string{command}}},
+		"POST /v1/codeq/tasks/claim/batch":                   {pathClaim + "/batch", worker, map[string]any{keyCommands: []string{command}, "count": 1}},
+		"POST /v1/codeq/tasks/:id/heartbeat":                 {pathTasks + "/" + held + "/heartbeat", worker, map[string]any{}},
+		"POST /v1/codeq/tasks/:id/progress":                  {pathTasks + "/" + held + "/progress", worker, map[string]any{keyProgress: 1}},
+		"POST /v1/codeq/tasks/:id/abandon":                   {pathTasks + "/" + held + "/abandon", worker, nil},
+		"POST /v1/codeq/tasks/:id/nack":                      {pathTasks + "/" + held + "/nack", worker, map[string]any{}},
+		"POST /v1/codeq/tasks/:id/result":                    {pathTasks + "/" + held + "/result", worker, done},
+		"POST /v1/codeq/tasks/batch/results":                 {pathTasks + "/batch/results", worker, map[string]any{keyResults: []any{map[string]any{fwdTaskID: held, keyStatus: statusCompleted, keyResult: okResult}}}},
+		"POST /v1/codeq/workers/subscriptions":               {pathSubscriptions, worker, map[string]any{"callbackUrl": "https://example.com/other"}},
+		"POST /v1/codeq/workers/subscriptions/:id/heartbeat": {pathSubscriptions + "/" + subscription.ID + "/heartbeat", worker, map[string]any{}},
+		"PUT /v1/codeq/admin/topics/:topicName":              {pathAdmin + "/topics/events", "admin", policy},
+		"DELETE /v1/codeq/admin/topics/:topicName":           {pathAdmin + "/topics/events?deletionPolicy=Delete", "admin", nil},
+		"PUT /v1/codeq/admin/schedules/:name":                {pathAdmin + "/schedules/nightly", "admin", map[string]any{"cron": "@daily", keyCommand: command}},
+		"DELETE /v1/codeq/admin/schedules/:name":             {pathAdmin + "/schedules/nightly", "admin", nil},
+		"POST /v1/codeq/admin/tasks/:id/requeue":             {pathAdminTask(dead) + "/requeue", "admin", nil},
+		"DELETE /v1/codeq/admin/tasks/:id":                   {pathAdminTask(waiting), "admin", nil},
+		"POST /v1/codeq/admin/queues/:command/dlq/requeue":   {pathAdminQueues + "/" + command + "/dlq/requeue", "admin", nil},
+		"POST /v1/codeq/admin/tasks/cleanup":                 {pathCleanup, "admin", nil},
+	}
+	return out
+}
+
+func (a *replicatedApp) send(t *testing.T, method string, w writeRequest) *httptest.ResponseRecorder {
+	t.Helper()
+	body := ""
+	if w.body != nil {
+		raw, err := json.Marshal(w.body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body = string(raw)
+	}
+	req := httptest.NewRequest(method, w.path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+w.token)
+	rec := httptest.NewRecorder()
+	a.engine.ServeHTTP(rec, req)
+	return rec
+}
+
+// TestReplicationFailuresAreNeverTheClientsFault breaks the replication under
+// one request of every route that writes.
+func TestReplicationFailuresAreNeverTheClientsFault(t *testing.T) {
+	app := newReplicatedApp(t)
+	for _, tc := range []struct {
+		name       string
+		err        error
+		want       *domain.Error
+		status     int
+		retryAfter string
+	}{
+		{"refused before it was written", &raft.ApplyError{Code: domain.ErrLeaderUnavailable, Cause: raft.ErrNotLeader}, domain.ErrLeaderUnavailable, http.StatusServiceUnavailable, "1"},
+		{"lost while committing", &raft.ApplyError{Code: domain.ErrOutcomeUnknown, Cause: errors.New("leadership lost while committing log")}, domain.ErrOutcomeUnknown, http.StatusGatewayTimeout, ""},
+	} {
+		body, err := json.Marshal(tc.want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, route := range app.engine.Routes() {
+			if route.Method == http.MethodGet {
+				continue
+			}
+			key := route.Method + " " + route.Path
+			write, known := app.writes[key]
+			if !known {
+				t.Errorf("%s: no request that writes; add one to newReplicatedApp", key)
+				continue
+			}
+			*app.raft = failingRaft{err: tc.err}
+			rec := app.send(t, route.Method, write)
+			if !app.raft.lost {
+				t.Errorf("%s, %s: the request wrote nothing: %d %s", key, tc.name, rec.Code, rec.Body.String())
+			}
+			// Each task of a batch create is a write of its own, so a batch
+			// answers for each. Refused before the first one, it is answered
+			// as a whole, because the new leader can take all of it.
+			if key == "POST /v1/codeq/tasks/batch" && tc.want == domain.ErrOutcomeUnknown {
+				if rec.Code != http.StatusOK || strings.Count(rec.Body.String(), `"error":"outcome_unknown"`) != 1 || strings.Count(rec.Body.String(), `"error":"leader_unavailable"`) != 1 {
+					t.Errorf("%s, %s: %d %s; want the first item unknown and the second refused", key, tc.name, rec.Code, rec.Body.String())
+				}
+				continue
+			}
+			if rec.Code != tc.status || rec.Body.String() != string(body) || rec.Header().Get("Retry-After") != tc.retryAfter {
+				t.Errorf("%s, %s: %d %s (Retry-After %q); want %d %s (Retry-After %q)", key, tc.name, rec.Code, rec.Body.String(), rec.Header().Get("Retry-After"), tc.status, body, tc.retryAfter)
+			}
+		}
+	}
+}
+
+// TestLeaderThatLosesItsQuorumE2E writes to a real leader while both followers
+// stop. The write that was in the log when the quorum went has an unknown
+// outcome, and nothing invites a blind retry of it. The writes after it are
+// refused before they are written, with a Retry-After.
+func TestLeaderThatLosesItsQuorumE2E(t *testing.T) {
+	// The leader keeps its lease for a second after the last contact, so it
+	// still takes the write that no follower confirms.
+	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: staticForwardConfig, raft: func(cfg *config.RaftConfig) {
+		cfg.HeartbeatMS, cfg.ElectionMS, cfg.LeaderLeaseMS = 1000, 1000, 1000
+	}})
+	leader := c.waitLeaderOfAll(30 * time.Second)
+	create := func() fwdResp {
+		return c.call(leader, http.MethodPost, pathTasks, fwdToken, map[string]any{keyCommand: fwdCommand, keyPayload: 1}, nil)
+	}
+	c.expect(create(), http.StatusAccepted, "", "create with a quorum")
+
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for _, node := range c.others(leader) {
+			c.nodes[node].stop()
+		}
+	}()
+	var first fwdResp
+	if !wait.Poll(30*time.Second, func() bool {
+		first = create()
+		return first.status != http.StatusAccepted
+	}) {
+		t.Fatal("the leader still accepts creates without a quorum")
+	}
+	<-stopped
+	c.expect(first, http.StatusGatewayTimeout, "outcome_unknown", "the create in the log when the quorum went")
+	if got := first.header.Get(fwdRetryAfter); got != "" {
+		t.Fatalf("outcome_unknown carries Retry-After %q", got)
+	}
+	// expect checks the Retry-After of leader_unavailable.
+	c.expect(create(), http.StatusServiceUnavailable, fwdUnavailable, "a create without a leader")
+}

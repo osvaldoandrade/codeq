@@ -89,6 +89,8 @@ type fwdOptions struct {
 	shards    int
 	httpPeers bool
 	base      func(t *testing.T) *config.Config
+	// raft, when set, changes the Raft settings of every node.
+	raft func(cfg *config.RaftConfig)
 }
 
 func staticForwardConfig(t *testing.T) *config.Config {
@@ -133,6 +135,9 @@ func startForwardCluster(t *testing.T, opts fwdOptions) *fwdCluster {
 		}
 		if opts.httpPeers {
 			cfg.Raft.PeerHTTPAddrs = httpPeers
+		}
+		if opts.raft != nil {
+			opts.raft(&cfg.Raft)
 		}
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("[%s] validate: %v", ids[i], err)

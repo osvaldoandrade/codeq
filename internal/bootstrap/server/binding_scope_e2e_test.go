@@ -90,6 +90,8 @@ type bindingSuite struct {
 	producerConn, workerConn *grpc.ClientConn
 	// engine is the router the suite serves, with every registered route.
 	engine *gin.Engine
+	// app is the server behind the router.
+	app *Application
 }
 
 func newBindingSuite(t *testing.T, fsync ...bool) *bindingSuite {
@@ -135,6 +137,7 @@ func newBindingSuiteWith(t *testing.T, prepare func(cfg *config.Config)) *bindin
 	})
 	SetupMappings(application)
 	s.engine = application.Engine
+	s.app = application
 	server := httptest.NewServer(application.Engine)
 	t.Cleanup(server.Close)
 	s.base = server.URL
