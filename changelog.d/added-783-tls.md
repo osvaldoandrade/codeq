@@ -27,3 +27,9 @@
 - The CLI has the flags `--ca-cert`, `--client-cert`, `--client-key` and
   `--insecure`, and `codeq init` stores them in the profile
   ([#783](https://github.com/osvaldoandrade/codeq/issues/783)).
+- The Helm chart mounts a Secret with a certificate for each listener
+  (`tls.<listener>.secretName`), and its probes, the nodes and the `ServiceMonitor`
+  use HTTPS when the API has one. It can ask cert-manager for the Secrets
+  (`tls.certManager`). [Its README](https://github.com/osvaldoandrade/codeq/blob/main/helm/codeq/README.md#tls)
+  has the steps for a cluster that runs
+  ([#783](https://github.com/osvaldoandrade/codeq/issues/783)).

@@ -33,8 +33,9 @@ const (
 	oldServer     = "old"
 )
 
-// kindConfig makes a node of its own for the cluster, with two ports that Docker
-// connects to free ports of this machine: one for the Service of each test.
+// kindConfig makes a node of its own for the cluster, with ports that Docker
+// connects to free ports of this machine: one for the Service of each test that
+// needs an address while pods are replaced.
 const kindConfig = `kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
@@ -42,6 +43,7 @@ nodes:
     extraPortMappings:
       - {containerPort: 30080, listenAddress: 127.0.0.1, hostPort: 0}
       - {containerPort: 30081, listenAddress: 127.0.0.1, hostPort: 0}
+      - {containerPort: 30082, listenAddress: 127.0.0.1, hostPort: 0}
 `
 
 // shared is what TestMain prepares for the tests.

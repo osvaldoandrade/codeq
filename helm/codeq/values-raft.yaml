@@ -18,6 +18,15 @@ config:
   # With prod the server also insists on secrets.webhookHmacSecret.
   # env: prod
 
+# TLS between the nodes: it encrypts what they replicate and lets no node in that
+# has no certificate of the CA. Without it every start logs a warning, and a server
+# of v0.9.0 does not start. "TLS" in README.md says what the Secret has to hold,
+# and how to turn this on in a cluster that already runs.
+# tls:
+#   raft:
+#     secretName: codeq-raft-tls
+#     mode: strict
+
 persistence:
   pebble:
     size: 20Gi
