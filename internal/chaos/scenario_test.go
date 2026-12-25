@@ -301,7 +301,9 @@ func (s *scenario) finale() FinalState {
 		s.awaitScheduleAfter(healedAt)
 	}
 	s.work.StopProducing()
-	if err := s.api.RemoveSchedule(leaderTimeout); err != nil {
+	// The delete is a write: it waits as long as the drain may, for a
+	// leader that is still applying its log.
+	if err := s.api.RemoveSchedule(drainTimeout); err != nil {
 		s.problem("%v", err)
 	}
 	s.work.calm.Store(true)

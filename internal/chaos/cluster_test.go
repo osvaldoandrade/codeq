@@ -227,7 +227,7 @@ func startCluster(binary, dir string, env *environment, delay time.Duration, log
 		}
 	}
 	for _, id := range c.ids {
-		if err := c.waitUp(id, startTimeout); err != nil {
+		if err := c.waitReady(id, startTimeout); err != nil {
 			c.Close()
 			return nil, err
 		}
@@ -398,20 +398,20 @@ func freePorts(n int) ([]int, error) {
 	return out, nil
 }
 
-// waitUp waits until the node answers on its HTTP port, or reports why its
-// process is gone.
-func (c *Cluster) waitUp(id string, timeout time.Duration) error {
+// waitReady waits until the node answers GET /readyz with 200: its store
+// answers and it knows the leader. It reports why when the process is gone.
+func (c *Cluster) waitReady(id string, timeout time.Duration) error {
 	n := c.nodes[id]
 	deadline := time.Now().Add(timeout)
 	for {
-		if status, _, err := c.get(id, "/metrics", "", time.Second); err == nil && status == http.StatusOK {
+		if status, _, err := c.get(id, "/readyz", "", time.Second); err == nil && status == http.StatusOK {
 			return nil
 		}
 		if err := n.crashed(); err != nil {
 			return fmt.Errorf("%w\n%s", err, c.LogTail(id, 40))
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("%s did not answer on %s within %s\n%s", id, n.url(), timeout, c.LogTail(id, 40))
+			return fmt.Errorf("%s was not ready (GET %s/readyz) within %s\n%s", id, n.url(), timeout, c.LogTail(id, 40))
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -559,7 +559,7 @@ func (c *Cluster) Restart(id string) error {
 	if err := n.start(); err != nil {
 		return err
 	}
-	return c.waitUp(id, startTimeout)
+	return c.waitReady(id, startTimeout)
 }
 
 // Pause stops a node's process with SIGSTOP: it keeps its sockets and its

@@ -15,6 +15,8 @@ Each scenario builds `./cmd/server` once and starts three nodes as operating
 system processes, each with its own data directory, `fsyncOnCommit: true`,
 Raft with the mux transport, static tokens and one worker identity per
 worker. Clients talk HTTP to every node; a follower forwards to the leader.
+A node counts as started when `GET /readyz` answers 200, and as the leader
+when `GET /readyz/raft` does.
 
 Every node reaches every other node only through a TCP proxy the harness
 owns: one for the Raft listener and one for the HTTP listener of each peer,
@@ -30,6 +32,13 @@ therefore:
 | One-way partition | stall the bytes one node sends to another; the other direction still flows |
 | Latency | delay the bytes one node sends to another |
 | Heal | remove every cut and delay |
+
+`raft.peerDialAddrs` (`RAFT_PEER_DIAL_ADDRS`, `id=host:port,...`) exists for
+this. It makes a voter dial each peer at the given address instead of the
+peer's address in `raft.peers`, which stays what the cluster replicates and
+what each voter advertises. When set it has to name every peer except the
+node itself; unset, nothing changes. Without it every node would dial a peer
+at the same address, and nothing in between could tell the callers apart.
 
 A cut stalls a connection; it never drops or reorders bytes inside one. A
 stalled request is delivered when the link heals, as TCP would deliver it
