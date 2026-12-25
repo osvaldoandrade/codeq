@@ -99,18 +99,9 @@ var bothClaims = map[string]func(*countFixture, *testing.T, domain.Command) *dom
 	"batch claim": (*countFixture).claimMany,
 }
 
-// With a cap of three, the fourth claim finds nothing until one of the three
-// tasks is settled, in whichever way, and is woken by it.
-func TestCapHoldsUntilALeaseEnds(t *testing.T) {
-	t.Parallel()
-	expired := func(end change) change {
-		return change{end.name, func(f *changeFixture, task changed) error {
-			f.runs++ // the time of the fixture moves on for good
-			f.skew += 2 * time.Minute
-			return end.run(f, task)
-		}}
-	}
-	takeBack := change{"a claim that is taken back", func(f *changeFixture, task changed) error {
+// More ways in which a delivery ends.
+var (
+	takeBackIt = change{"a claim that is taken back", func(f *changeFixture, task changed) error {
 		held, err := f.repo.Get(context.Background(), task.id)
 		if err != nil {
 			return err
@@ -118,10 +109,25 @@ func TestCapHoldsUntilALeaseEnds(t *testing.T) {
 		_, err = f.repo.Release(context.Background(), held, coretask.Limits{MaxAttempts: 3})
 		return err
 	}}
-	last := change{"the last nack", func(f *changeFixture, task changed) error {
+	lastNackIt = change{"the last nack", func(f *changeFixture, task changed) error {
 		_, err := f.repo.Nack(context.Background(), task.id, countWorker, countTenant, coretask.Nack{NotRetryable: true}, coretask.Limits{MaxAttempts: 3})
 		return err
 	}}
+)
+
+// expired is end after the lease of the task has run out.
+func expired(end change) change {
+	return change{end.name, func(f *changeFixture, task changed) error {
+		f.runs++ // the time of the fixture moves on for good
+		f.skew += 2 * time.Minute
+		return end.run(f, task)
+	}}
+}
+
+// With a cap of three, the fourth claim finds nothing until one of the three
+// tasks is settled, in whichever way, and is woken by it.
+func TestCapHoldsUntilALeaseEnds(t *testing.T) {
+	t.Parallel()
 	// Somebody has asked to cancel the task before its delivery ends. The request
 	// alone makes no room, because the worker still has the task.
 	cancelled := func(end change) change {
@@ -136,8 +142,8 @@ func TestCapHoldsUntilALeaseEnds(t *testing.T) {
 		}}
 	}
 	for _, end := range []change{
-		completeIt, failIt, batchIt, nackIt, nackLater, last, deferIt, takeBack, expired(sweepIt), expired(repairIt),
-		cancelled(stopIt), cancelled(nackIt), cancelled(deferIt), cancelled(takeBack), cancelled(expired(sweepIt)), cancelled(expired(repairIt)),
+		completeIt, failIt, batchIt, nackIt, nackLater, lastNackIt, deferIt, takeBackIt, expired(sweepIt), expired(repairIt),
+		cancelled(stopIt), cancelled(nackIt), cancelled(deferIt), cancelled(takeBackIt), cancelled(expired(sweepIt)), cancelled(expired(repairIt)),
 	} {
 		for name, claim := range bothClaims {
 			t.Run(end.name+", "+name, func(t *testing.T) {

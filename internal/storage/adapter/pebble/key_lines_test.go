@@ -243,8 +243,8 @@ func TestLinesShareTheirMemory(t *testing.T) {
 	}
 }
 
-// The lines that lack entries read them together. With 1000 keys that take turns
-// in the store, one read of a slice is enough for all of them.
+// The lines that lack entries read them together. When many keys take turns in the
+// store, one read of a slice is enough for all of them.
 func TestOneReadFeedsEveryLine(t *testing.T) {
 	t.Parallel()
 	const keys, rounds, size = 200, 10, 400
