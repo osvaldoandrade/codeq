@@ -81,7 +81,7 @@ func SetupMappings(app *Application) {
 		topicAdmin.GET("/queues/:command", taskshttp.NewQueueStatsController(app.Scheduler).Handle)
 
 		// Cleanup of the caller tenant's finished tasks past retention.
-		admin.POST("/tasks/cleanup", middleware.RateLimitAdminCleanup(app.RateLimiter, app.Config), taskshttp.NewCleanupExpiredController(app.Scheduler).Handle)
+		admin.POST("/tasks/cleanup", fwd.Batch(), middleware.RateLimitAdminCleanup(app.RateLimiter, app.Config), taskshttp.NewCleanupExpiredController(app.Scheduler).Handle)
 	}
 }
 
