@@ -78,6 +78,7 @@ type Config struct {
 	ResultWebhookMaxBackoffSeconds     int             `yaml:"resultWebhookMaxBackoffSeconds"`
 	RateLimit                          RateLimitConfig `yaml:"rateLimit"`
 	Raft                               RaftConfig      `yaml:"raft"`
+	TLS                                TLSConfig       `yaml:"tls"`
 	Webhooks                           WebhooksConfig  `yaml:"webhooks"`
 	Limits                             LimitsConfig    `yaml:"limits"`
 	Audit                              AuditConfig     `yaml:"audit"`
@@ -138,6 +139,15 @@ type RaftConfig struct {
 	// leader's HTTP listener. Optional; status reports an empty URL
 	// when a peer's HTTP addr isn't configured.
 	PeerHTTPAddrs map[string]string `yaml:"peerHTTPAddrs"`
+	// PeerHTTPCAFile holds the certificates, in PEM, of the CAs that sign the
+	// certificates of the https:// URLs in PeerHTTPAddrs. Unset trusts the
+	// CAs of the system. Env RAFT_PEER_HTTP_CA_FILE.
+	PeerHTTPCAFile string `yaml:"peerHTTPCAFile"`
+	// AllowInsecure states that Raft is meant to listen in plaintext on an
+	// address other hosts can reach. The server warns about that when it
+	// starts, and v0.9.0 refuses to start, unless this is set.
+	// Env RAFT_ALLOW_INSECURE.
+	AllowInsecure bool `yaml:"allowInsecure"`
 	// PeerDialAddrs maps every other peer ID to the address this node dials
 	// to reach that peer's Raft listener, in place of the peer's address
 	// in Peers. It changes only where this node connects: Peers stays the
@@ -306,6 +316,7 @@ func (c *Config) keySet(jwksURL, issuer, audience string) json.RawMessage {
 func applyEnvironment(c *Config, get func(string) string) []error {
 	env := &environment{get: get}
 	applyServerEnv(env, c)
+	applyTLSEnv(env, c)
 	applyRaftEnv(env, c)
 	applyTracingEnv(env, c)
 	applyIdentityEnv(env, c)
@@ -341,6 +352,8 @@ func applyRaftEnv(env *environment, c *Config) {
 	env.boolean(&c.Raft.Bootstrap, "RAFT_BOOTSTRAP")
 	env.pairs(&c.Raft.Peers, "RAFT_PEERS")
 	env.pairs(&c.Raft.PeerHTTPAddrs, "RAFT_PEER_HTTP_ADDRS")
+	env.text(&c.Raft.PeerHTTPCAFile, "RAFT_PEER_HTTP_CA_FILE")
+	env.boolean(&c.Raft.AllowInsecure, "RAFT_ALLOW_INSECURE")
 	env.pairs(&c.Raft.PeerDialAddrs, "RAFT_PEER_DIAL_ADDRS")
 	env.positive(&c.Raft.HeartbeatMS, "RAFT_HEARTBEAT_MS")
 	env.positive(&c.Raft.ElectionMS, "RAFT_ELECTION_MS")
@@ -505,6 +518,7 @@ func (c *Config) problems() []error {
 	errs = append(errs, validateLimits(c)...)
 	errs = append(errs, validateAudit(c)...)
 	errs = append(errs, validateListeners(c)...)
+	errs = append(errs, validateTLS(c)...)
 	errs = append(errs, validateLogging(c)...)
 	errs = append(errs, validateNames(c)...)
 	errs = append(errs, validateIdentity(c)...)

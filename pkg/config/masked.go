@@ -18,6 +18,11 @@ const maskedSecret = "***"
 // A setting added under such a name is masked without a line here.
 var secretWords = []string{"token", "secret", "password", "key", "authconfig"}
 
+// pathSuffix ends the name of a setting that holds the path of a file, such as
+// keyFile. The path is no secret, whatever is in the file, and it is what an
+// operator checks.
+const pathSuffix = "file"
+
 // userInfo matches the user and the password in a URL.
 var userInfo = regexp.MustCompile(`://[^/]*@`)
 
@@ -37,9 +42,11 @@ func (c *Config) MaskedYAML() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	effective := *c
+	effective.TLS = c.TLS.Effective()
 	var tree yaml.Node
 	err = tree.Encode(file{
-		Config:             *c,
+		Config:             effective,
 		PersistenceConfig:  persistence,
 		ProducerAuthConfig: jsonBlock(c.ProducerAuthConfig),
 		WorkerAuthConfig:   jsonBlock(c.WorkerAuthConfig),
@@ -92,6 +99,9 @@ func mask(name string, value *yaml.Node) {
 
 func isSecret(name string) bool {
 	name = strings.ToLower(name)
+	if strings.HasSuffix(name, pathSuffix) {
+		return false
+	}
 	for _, word := range secretWords {
 		if strings.Contains(name, word) {
 			return true
