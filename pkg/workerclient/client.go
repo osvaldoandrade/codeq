@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,7 +18,6 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
-	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // Handler processes one task and returns the disposition. Implementations
@@ -74,9 +74,12 @@ type Config struct {
 	// limits.maxClaimBatch, 10 unless the operator changed it.
 	BatchSize int
 
-	// IdleBackoff is how long a slot waits before re-sending Ready when
-	// the previous Ready didn't yield a task within ReadyTimeout. Defaults
-	// to 50ms.
+	// IdleBackoff is how long a slot waits before it asks for a task again
+	// when the server could not claim one, for example because another node
+	// leads. It doubles with every such answer in a row, up to 5s, and a
+	// task sets it back. Up to half of each wait is cut off at random. An
+	// empty queue is no reason to wait: the server answers when it has a
+	// task. Defaults to 50ms.
 	IdleBackoff time.Duration
 
 	// DialOptions are forwarded to grpc.NewClient. If empty, the client
@@ -144,12 +147,16 @@ func (c *Client) Close() error {
 // The returned error is the cause of termination — nil only when the
 // server cleanly closed the stream.
 //
-// A claim the server refuses for what it asks, such as a command the token
-// does not cover or a BatchSize over the limit of the server, ends Run: every
-// later claim would be the same. The error has the code of the REST API,
-// which errors.Is and domain.CodeOf read. A refused result, nack or abandon
-// is logged with its code; the task goes back to the queue when its lease
-// ends.
+// A claim that the server refuses for good ends Run: a token without the scope
+// to claim, a command the token does not cover, or a BatchSize over the limit of
+// the server. The error has the code of the REST API, which errors.Is and
+// domain.CodeOf read. A refused result, nack or abandon is logged with its code;
+// the task goes back to the queue when its lease ends.
+//
+// After any other failure of a claim Run asks again, see Config.IdleBackoff. It
+// logs once that claims fail and once that they work again. In a Raft cluster only
+// a node that leads hands out tasks. Run stays connected to its node while another
+// one leads, and gets tasks when its node does.
 func (c *Client) Run(ctx context.Context, h Handler) error {
 	if h == nil {
 		return errors.New("workerclient: Handler is required")
@@ -180,13 +187,24 @@ type session struct {
 	// BatchSize<=1 the batch contains exactly one task (legacy single-
 	// task path). For BatchSize>1 it contains up to BatchSize tasks
 	// from a single TaskBatch — kept together so the slot can issue
-	// one ResultBatch in response without serial Send overhead.
+	// one ResultBatch in response without serial Send overhead. An empty
+	// batch says that the Ready brought nothing and has to be sent again.
 	batchCh chan []*heldTask
-	log     *slog.Logger
-	tracer  trace.Tracer
+	// ended is closed when the stream has ended.
+	ended  chan struct{}
+	log    *slog.Logger
+	tracer trace.Tracer
 	// held are the tasks that came through batchCh, for the cancels that come
 	// after them.
 	held heldTasks
+
+	// Only the reader uses these two. served says that a task has come on
+	// this stream, so the token has the scope to claim.
+	served bool
+	failed failures
+	// draw returns a random time below n, for the pauses of the slots. A test
+	// sets its own.
+	draw func(n time.Duration) time.Duration
 
 	ctx        context.Context
 	sendCh     chan *workerpb.WorkerEvent
@@ -204,8 +222,10 @@ func newSession(ctx context.Context, cfg Config, stream workerpb.WorkerStream_St
 		cfg:        cfg,
 		stream:     stream,
 		batchCh:    make(chan []*heldTask),
+		ended:      make(chan struct{}),
 		log:        cfg.Logger,
 		tracer:     otel.Tracer(tracerName),
+		draw:       rand.N[time.Duration],
 		ctx:        ctx,
 		sendCh:     make(chan *workerpb.WorkerEvent, sendChanBufferClient),
 		writerDone: make(chan struct{}),
@@ -249,13 +269,13 @@ func (s *session) run(ctx context.Context, h Handler) error {
 		return err
 	}
 
-	// Reader fan-outs Task assignments into taskCh. The slot that sent a
+	// Reader fan-outs Task assignments into batchCh. The slot that sent a
 	// result, a nack, a defer or an abandon has already moved on when its ack
 	// arrives, so an ack is only looked at for a refusal to log.
 	readerErrCh := make(chan error, 1)
 	go func() {
 		readerErrCh <- s.readLoop(ctx)
-		close(s.batchCh)
+		close(s.ended)
 	}()
 
 	// N slots in parallel, each looping: Ready → Task → Handler → Result.
@@ -269,7 +289,7 @@ func (s *session) run(ctx context.Context, h Handler) error {
 	}
 	wg.Wait()
 
-	// Slot loop only exits on ctx.Done or reader closing taskCh.
+	// Slot loop only exits on ctx.Done or at the end of the stream.
 	// readerErrCh delivers the underlying cause.
 	if err := <-readerErrCh; err != nil {
 		return err
@@ -317,15 +337,13 @@ func (s *session) readLoop(ctx context.Context) error {
 				return nil
 			}
 		case *workerpb.ServerEvent_TaskBatch:
-			if len(e.TaskBatch.Tasks) > 0 && !s.assign(ctx, e.TaskBatch.Tasks) {
+			if !s.assign(ctx, e.TaskBatch.Tasks) {
 				return nil
 			}
 		case *workerpb.ServerEvent_TaskCancel:
 			s.held.stop(e.TaskCancel.TaskId, e.TaskCancel.Reason)
 		case *workerpb.ServerEvent_Error:
-			s.log.Warn("workerclient: server error event",
-				"code", e.Error.Code, "msg", e.Error.Message)
-			if err := claimRefused(e.Error); err != nil {
+			if err := s.serverError(ctx, e.Error); err != nil {
 				return err
 			}
 		case *workerpb.ServerEvent_HelloAck:
@@ -336,26 +354,19 @@ func (s *session) readLoop(ctx context.Context) error {
 	}
 }
 
-// assign hands the tasks of one assignment to a slot, and reports false when ctx
-// ends first.
+// assign hands the answer to a Ready, the tasks of one assignment or none, to a
+// slot that waits. It does not matter which: the Readys of a client are all the
+// same. assign reports false when ctx ends first.
 func (s *session) assign(ctx context.Context, tasks []*workerpb.Task) bool {
+	if len(tasks) > 0 {
+		s.tasksCame()
+	}
 	select {
 	case s.batchCh <- s.held.take(ctx, tasks):
 		return true
 	case <-ctx.Done():
 		return false
 	}
-}
-
-// claimRefused returns the error that ends Run when e refuses a claim for what
-// it asks, and nil for every other server error. Of the requests this client
-// sends, only a claim gets one of these two codes in a ServerError.
-func claimRefused(e *workerpb.ServerError) error {
-	refusal := &domain.Error{Code: e.Code, Message: e.Message}
-	if errors.Is(refusal, domain.ErrInvalidRequest) || errors.Is(refusal, domain.ErrEventTypeNotAllowed) {
-		return fmt.Errorf("workerclient: the server refused the claim: %w", refusal)
-	}
-	return nil
 }
 
 // ack is what every ack of the worker stream has.
@@ -402,6 +413,7 @@ func (s *session) slotLoop(ctx context.Context, h Handler) {
 	if batchSize < 1 {
 		batchSize = 1
 	}
+	var pause time.Duration // before the last Ready, zero after a task
 	for {
 		if ctx.Err() != nil {
 			return
@@ -418,11 +430,18 @@ func (s *session) slotLoop(ctx context.Context, h Handler) {
 		}
 
 		select {
-		case batch, ok := <-s.batchCh:
-			if !ok {
-				return
+		case batch := <-s.batchCh:
+			if len(batch) == 0 {
+				pause = s.cfg.nextPause(pause)
+				if !s.pause(pause) {
+					return
+				}
+				continue
 			}
+			pause = 0
 			s.dispatchBatch(h, batch)
+		case <-s.ended:
+			return
 		case <-ctx.Done():
 			return
 		}

@@ -705,7 +705,9 @@ func (s *streamSession) offer(ev *workerpb.ServerEvent) {
 	}
 }
 
-// sendError reports a failure that belongs to no ack.
+// sendError reports a failure that belongs to no ack. The code matters: a worker
+// takes any but the three that ServerError names in workerpb.proto for the answer
+// to a Ready, and sends another one.
 func (s *streamSession) sendError(e *domain.Error) error {
 	return s.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_Error{
 		Error: &workerpb.ServerError{Code: e.Code, Message: e.Message},
