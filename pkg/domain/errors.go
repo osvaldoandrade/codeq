@@ -187,7 +187,8 @@ var (
 	// ErrAuthUnavailable: the token could not be checked.
 	ErrAuthUnavailable = newCode("auth_unavailable", "the token cannot be checked now; retry shortly")
 	// ErrFeatureUnavailable: the installation does not offer the feature. The
-	// message names the setting that turns it on.
+	// message names the setting that turns it on, or the cluster version it
+	// needs.
 	ErrFeatureUnavailable = newCode("feature_unavailable", "this installation does not offer the feature")
 	// ErrNotReady: a readiness probe failed.
 	ErrNotReady = newCode("not_ready", "the node cannot serve its role now")
