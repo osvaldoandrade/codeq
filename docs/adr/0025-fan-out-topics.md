@@ -59,7 +59,8 @@ like any command, with a grant that names it.
 ```
 
 - One task is written per subscription, with the same payload, priority,
-  metadata and schedule. Each task records `messageId` and `subscription`.
+  metadata, concurrency key and schedule. Each task records `messageId` and
+  `subscription`.
 - The task of a subscription has the ID `<messageId>:<name>`. The message
   ID is the `messageId` the publisher chose, or one the server generates. It
   has at most 136 characters, so that every copy has a valid task ID.
@@ -254,6 +255,33 @@ Settled on 2026-12-25, when the topics with subscriptions were built (#791):
     repeat the message. So a client library chooses an ID when its caller gave
     none. The server names a message that comes without one all the same, and
     the ack has the ID.
+
+16. What does a concurrency key (ADR 0021) on a message mean?
+
+    *Answer*: Every copy has it, with its limit. A key belongs to one queue, so
+    the copies of a subscription share it among themselves, under the policy of
+    that subscription. With `ordered` they are delivered in the order in which
+    their publishes were answered. All of them get the single priority of that
+    queue then, because a message with a higher one would pass the earlier ones
+    of its key.
+
+    A store with several shards refuses a message with a key, as it refuses a
+    named create with one. All tasks of a key have to be on one shard, but the
+    ID of a copy says which shard it is on. The server cannot look for a message
+    ID that suits both: with 2, 4 or 8 shards the place of one copy decides the
+    places of all others. Copies with another form of ID could be put where
+    their key is, but a repeat would then find them only with the same key.
+
+Settled on 2026-12-28, before the release:
+
+17. What is the ID of a message called in a request?
+
+    *Answer*: `messageId`, as in the answer and in the tasks, and `message_id`
+    on the producer stream. This ADR first took over `taskId` from a create. But
+    no task ever has that ID, and with two names for it an error answer had to
+    explain that its `messageId` is the `taskId` of the repeat. A publish with a
+    `taskId` is refused and not ignored: its publisher would believe that it can
+    be repeated, and every repeat would be another message.
 
 ## References
 

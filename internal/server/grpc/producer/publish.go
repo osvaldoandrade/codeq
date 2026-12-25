@@ -69,5 +69,8 @@ func (s *Server) publish(ctx context.Context, sess *streamSession, req *producer
 		Metadata:     req.Metadata,
 		MaxAttempts:  int(req.MaxAttempts),
 		MaxDeferrals: int(req.MaxDeferrals),
+
+		ConcurrencyKey:   req.ConcurrencyKey,
+		ConcurrencyLimit: int(req.ConcurrencyLimit),
 	}, runAt, int(req.DelaySeconds))
 }

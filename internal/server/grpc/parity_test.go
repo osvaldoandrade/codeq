@@ -112,6 +112,7 @@ func TestTheMessagesHaveTheFieldsOfTheHTTPAPI(t *testing.T) {
 	}{
 		{schema: "CreateTasksItem", message: &producerv1.CreateTask{}},
 		{schema: "CancelTask", message: &producerv1.CancelTask{}},
+		{schema: "PublishMessage", message: &producerv1.Publish{}},
 		{schema: "PublishedMessage", message: &producerv1.PublishAck{}, without: map[string]string{
 			"tasks": "the ack counts them",
 		}},

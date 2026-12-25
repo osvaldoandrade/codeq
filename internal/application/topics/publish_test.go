@@ -63,7 +63,7 @@ func TestPublishGivesTheStoreAWholeMessage(t *testing.T) {
 	f := newPublisherFixture()
 	m := fanout.Message{
 		TenantID: "payments", Topic: "orders", Payload: `{"n":1}`, Priority: 3, Webhook: "https://example.com/done",
-		Metadata: map[string]string{"region": "eu"}, MaxAttempts: 7, MaxDeferrals: 2,
+		Metadata: map[string]string{"region": "eu"}, MaxAttempts: 7, MaxDeferrals: 2, ConcurrencyKey: "account-1", ConcurrencyLimit: 2,
 	}
 	out, err := f.Publish(t.Context(), m, time.Time{}, 30)
 	if err != nil {
@@ -119,6 +119,8 @@ func TestPublishRefusesBeforeItStores(t *testing.T) {
 		"a webhook that is not allowed": {m: fanout.Message{Webhook: "https://10.0.0.1"}, want: "destination not allowed"},
 		"a negative maxDeferrals":       {m: fanout.Message{MaxDeferrals: -1}, want: "'maxDeferrals'"},
 		"metadata over its limits":      {m: fanout.Message{Metadata: map[string]string{"": "x"}}, want: "metadata"},
+		"a key with a slash":            {m: fanout.Message{ConcurrencyKey: "a/b"}, want: "'concurrencyKey'"},
+		"a limit without a key":         {m: fanout.Message{ConcurrencyLimit: 1}, want: "'concurrencyLimit'"},
 		"a delay over the limit":        {delay: 61, want: "'delaySeconds'"},
 		"a time over the limit":         {runAt: publishedAt.Add(time.Hour), want: "'runAt'"},
 	} {

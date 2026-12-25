@@ -80,11 +80,12 @@ func TestCopy(t *testing.T) {
 	m := Message{
 		ID: "m-42", TenantID: tenant, Topic: topic, Payload: `{"n":1}`, Priority: 12, Webhook: "https://example.com/done",
 		Metadata: map[string]string{"region": "eu"}, MaxDeferrals: 3, TraceParent: "00-a-b-01", TraceState: "k=v",
+		ConcurrencyKey: "account-1", ConcurrencyLimit: 2,
 	}
 	want := &domain.Task{
 		ID: "m-42:billing", Command: "orders:billing", Payload: `{"n":1}`, Priority: 9, Webhook: "https://example.com/done",
 		Metadata: map[string]string{"region": "eu"}, MaxAttempts: 7, MaxDeferrals: 3, TraceParent: "00-a-b-01", TraceState: "k=v",
-		Status: domain.StatusPending, LastKnownLocation: domain.LocationPending, TenantID: tenant, CreatedAt: now, UpdatedAt: now,
+		ConcurrencyKey: "account-1", ConcurrencyLimit: 2, Status: domain.StatusPending, LastKnownLocation: domain.LocationPending, TenantID: tenant, CreatedAt: now, UpdatedAt: now,
 		MessageID: "m-42", Subscription: billing, Recipients: recipients,
 	}
 	if got := m.Copy(sub, recipients, now); !reflect.DeepEqual(got, want) {
@@ -97,6 +98,21 @@ func TestCopy(t *testing.T) {
 	}
 	if m.Delayed(m.VisibleAt) {
 		t.Error("a message whose time has come is still delayed")
+	}
+}
+
+// In an ordered queue a copy with a higher priority would pass the messages before
+// it. So all copies have the one priority of the queue there.
+func TestCopyForAnOrderedSubscription(t *testing.T) {
+	policy := queuetopic.Policy{PriorityTiers: []int{4}, MaxAttempts: 1, Dispatch: queuetopic.Dispatch{Ordered: true}}
+	sub, err := queuetopic.NewSubscription(tenant, topic, audit, policy, nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, priority := range []int{0, 4, 9} {
+		if got := (Message{ID: "m-42", Priority: priority}).Copy(sub, nil, now); got.Priority != 4 {
+			t.Errorf("a message with the priority %d has %d for an ordered subscription, want 4", priority, got.Priority)
+		}
 	}
 }
 

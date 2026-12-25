@@ -66,14 +66,14 @@ func TestStreamPublishPassesTheMessageOn(t *testing.T) {
 	ack := srv.publishAck(t.Context(), sess, &producerv1.Publish{
 		Seq: 7, Topic: "orders", Payload: []byte(` {"n": 1} `), Priority: 3, Webhook: "https://example.com/done", MaxAttempts: 4, MaxDeferrals: 2,
 		MessageId: "order-1", RunAt: timestamppb.New(runAt), DelaySeconds: 9, Metadata: map[string]string{"region": "eu"},
-		TraceParent: spans.TraceParent, TraceState: spans.TraceState,
+		TraceParent: spans.TraceParent, TraceState: spans.TraceState, ConcurrencyKey: "account-1", ConcurrencyLimit: 5,
 	})
 	if want := (&producerv1.PublishAck{Seq: 7, Ok: true, MessageId: "order-1", TaskCount: 2}); !proto.Equal(ack, want) {
 		t.Errorf("ack %v, want %v", ack, want)
 	}
 	want := fanout.Message{
 		ID: "order-1", TenantID: "tenant-a", Topic: "orders", Payload: ` {"n": 1} `, Priority: 3, Webhook: "https://example.com/done",
-		Metadata: map[string]string{"region": "eu"}, MaxAttempts: 4, MaxDeferrals: 2,
+		Metadata: map[string]string{"region": "eu"}, MaxAttempts: 4, MaxDeferrals: 2, ConcurrencyKey: "account-1", ConcurrencyLimit: 5,
 	}
 	if got := recorder.messages[0]; !reflect.DeepEqual(got, want) {
 		t.Errorf("published %+v\nwant      %+v", got, want)

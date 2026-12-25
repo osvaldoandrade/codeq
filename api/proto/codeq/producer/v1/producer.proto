@@ -187,6 +187,12 @@ message Publish {
   int32 max_deferrals = 15;
   // metadata is what the filters of the subscriptions look at.
   map<string, string> metadata = 16;
+  // concurrency_key counts among the tasks of each subscription. A server with more
+  // than one shard refuses a message that has one.
+  string concurrency_key = 17;
+  // concurrency_limit is as in CreateTask, and 0 means what the policy of the
+  // subscription says, or 1.
+  int32 concurrency_limit = 18;
 }
 
 // CancelTask asks to cancel a task that the producer no longer wants (ADR 0019). A
@@ -251,9 +257,10 @@ message CreateAckBatch {
 message PublishAck {
   uint64 seq = 1;
   bool ok = 2;
-  // message_id is the ID of the message, also when ok is false and some of its tasks
-  // may be stored: publish it again with this ID until ok is true. A refusal without
-  // message_id has stored nothing.
+  // message_id is the ID of the message. It is there also when ok is false, because
+  // some of the tasks may be stored then, as after publish_incomplete and
+  // outcome_unknown: publish the message again with this ID until ok is true. A
+  // refusal without message_id has stored nothing.
   string message_id = 3;
   // task_count is how many tasks the message became, one for each subscription that
   // accepts it. A repeat counts the same ones as the first publish. 0 when ok is

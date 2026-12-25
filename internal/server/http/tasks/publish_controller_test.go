@@ -55,7 +55,7 @@ func TestPublishController(t *testing.T) {
 	recorder := &messageRecorder{}
 	status, answer := publishTo(t, recorder, "orders", `{"payload":{ "b":1, "a":2 },"priority":3,"webhook":"https://example.com/done",
 		"maxAttempts":7,"maxDeferrals":2,"runAt":"2030-01-02T03:04:05Z","delaySeconds":9,"messageId":"order-1","metadata":{"region":"eu"},
-		"command":"","taskId":"","idempotencyKey":"","expiresAt":""}`)
+		"concurrencyKey":"account-1","concurrencyLimit":2,"command":"","taskId":"","idempotencyKey":"","expiresAt":""}`)
 	want := map[string]any{"messageId": "order-1", "tasks": []any{
 		map[string]any{"subscription": "audit", "id": "order-1:audit"},
 		map[string]any{"subscription": "billing", "id": "order-1:billing"},
@@ -65,7 +65,7 @@ func TestPublishController(t *testing.T) {
 	}
 	stored := fanout.Message{
 		ID: "order-1", TenantID: "local-tenant", Topic: "orders", Payload: `{"a":2,"b":1}`, Priority: 3, Webhook: "https://example.com/done",
-		Metadata: map[string]string{"region": "eu"}, MaxAttempts: 7, MaxDeferrals: 2,
+		Metadata: map[string]string{"region": "eu"}, MaxAttempts: 7, MaxDeferrals: 2, ConcurrencyKey: "account-1", ConcurrencyLimit: 2,
 	}
 	if got := recorder.messages[0]; !reflect.DeepEqual(got, stored) {
 		t.Errorf("published %+v\nwant      %+v", got, stored)

@@ -23,6 +23,11 @@ import (
 // repeats it completes it: every copy records who was to get the message and what
 // was written together.
 //
+// The copies of one subscription take their sequences in the order of the messages,
+// as far as there is one: a message that is published after the answer to another
+// one comes behind it. So an ordered queue delivers the messages of a concurrency
+// key in the order in which they were published.
+//
 // A publish holds the lock of its topic for reading, so the subscriptions stay as
 // they are until its last commit (topicLocks), and the stripes of the task IDs of
 // its copies when the publisher chose them. Everything that can refuse the
@@ -60,6 +65,9 @@ func NewPublisher(catalog *TopicStore, shards ...*TaskRepository) *Publisher {
 // Publish fails.
 func (p *Publisher) Publish(ctx context.Context, m fanout.Message) (fanout.Published, error) {
 	w := &publish{Publisher: p, m: m, out: fanout.Published{MessageID: m.ID, Tasks: []fanout.Copy{}}}
+	if m.ConcurrencyKey != "" && len(p.shards) > 1 {
+		return w.out, fanout.ErrKeyOnShards
+	}
 	lock := p.catalog.publishing.of(m.TenantID, m.Topic)
 	lock.RLock()
 	defer lock.RUnlock()

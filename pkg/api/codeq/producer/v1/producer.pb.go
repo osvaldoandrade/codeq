@@ -682,9 +682,15 @@ type Publish struct {
 	MessageId    string `protobuf:"bytes,13,opt,name=message_id,json=messageId,proto3" json:"message_id,omitempty"`
 	MaxDeferrals int32  `protobuf:"varint,15,opt,name=max_deferrals,json=maxDeferrals,proto3" json:"max_deferrals,omitempty"`
 	// metadata is what the filters of the subscriptions look at.
-	Metadata      map[string]string `protobuf:"bytes,16,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Metadata map[string]string `protobuf:"bytes,16,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// concurrency_key counts among the tasks of each subscription. A server with more
+	// than one shard refuses a message that has one.
+	ConcurrencyKey string `protobuf:"bytes,17,opt,name=concurrency_key,json=concurrencyKey,proto3" json:"concurrency_key,omitempty"`
+	// concurrency_limit is as in CreateTask, and 0 means what the policy of the
+	// subscription says, or 1.
+	ConcurrencyLimit int32 `protobuf:"varint,18,opt,name=concurrency_limit,json=concurrencyLimit,proto3" json:"concurrency_limit,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *Publish) Reset() {
@@ -806,6 +812,20 @@ func (x *Publish) GetMetadata() map[string]string {
 		return x.Metadata
 	}
 	return nil
+}
+
+func (x *Publish) GetConcurrencyKey() string {
+	if x != nil {
+		return x.ConcurrencyKey
+	}
+	return ""
+}
+
+func (x *Publish) GetConcurrencyLimit() int32 {
+	if x != nil {
+		return x.ConcurrencyLimit
+	}
+	return 0
 }
 
 // CancelTask asks to cancel a task that the producer no longer wants (ADR 0019). A
@@ -1131,9 +1151,10 @@ type PublishAck struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Seq   uint64                 `protobuf:"varint,1,opt,name=seq,proto3" json:"seq,omitempty"`
 	Ok    bool                   `protobuf:"varint,2,opt,name=ok,proto3" json:"ok,omitempty"`
-	// message_id is the ID of the message, also when ok is false and some of its tasks
-	// may be stored: publish it again with this ID until ok is true. A refusal without
-	// message_id has stored nothing.
+	// message_id is the ID of the message. It is there also when ok is false, because
+	// some of the tasks may be stored then, as after publish_incomplete and
+	// outcome_unknown: publish the message again with this ID until ok is true. A
+	// refusal without message_id has stored nothing.
 	MessageId string `protobuf:"bytes,3,opt,name=message_id,json=messageId,proto3" json:"message_id,omitempty"`
 	// task_count is how many tasks the message became, one for each subscription that
 	// accepts it. A repeat counts the same ones as the first publish. 0 when ok is
@@ -1484,7 +1505,7 @@ const file_codeq_producer_v1_producer_proto_rawDesc = "" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"F\n" +
 	"\x0fCreateTaskBatch\x123\n" +
-	"\x05tasks\x18\x01 \x03(\v2\x1d.codeq.producer.v1.CreateTaskR\x05tasks\"\x87\x04\n" +
+	"\x05tasks\x18\x01 \x03(\v2\x1d.codeq.producer.v1.CreateTaskR\x05tasks\"\xdd\x04\n" +
 	"\aPublish\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12\x14\n" +
 	"\x05topic\x18\x02 \x01(\tR\x05topic\x12\x18\n" +
@@ -1501,7 +1522,9 @@ const file_codeq_producer_v1_producer_proto_rawDesc = "" +
 	"\n" +
 	"message_id\x18\r \x01(\tR\tmessageId\x12#\n" +
 	"\rmax_deferrals\x18\x0f \x01(\x05R\fmaxDeferrals\x12D\n" +
-	"\bmetadata\x18\x10 \x03(\v2(.codeq.producer.v1.Publish.MetadataEntryR\bmetadata\x1a;\n" +
+	"\bmetadata\x18\x10 \x03(\v2(.codeq.producer.v1.Publish.MetadataEntryR\bmetadata\x12'\n" +
+	"\x0fconcurrency_key\x18\x11 \x01(\tR\x0econcurrencyKey\x12+\n" +
+	"\x11concurrency_limit\x18\x12 \x01(\x05R\x10concurrencyLimit\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"O\n" +

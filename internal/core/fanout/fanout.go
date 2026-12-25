@@ -22,8 +22,16 @@ import (
 // of them and the separator one.
 const maxIDLength = 200 - 63 - 1
 
-// ErrInvalidID rejects the ID a publisher chose for its message.
-var ErrInvalidID = domain.ErrInvalidRequest.Withf("invalid 'messageId' (it has 1-%d characters from [A-Za-z0-9._:@+-], starting with a letter or digit)", maxIDLength)
+var (
+	// ErrInvalidID rejects the ID a publisher chose for its message.
+	ErrInvalidID = domain.ErrInvalidRequest.Withf("invalid 'messageId' (it has 1-%d characters from [A-Za-z0-9._:@+-], starting with a letter or digit)", maxIDLength)
+	// ErrKeyOnShards rejects a message with a concurrency key on a store with
+	// several shards. All tasks of a key live on one shard (ADR 0021), and a copy
+	// on the one that owns its ID. No choice of the message ID makes the two the
+	// same for every copy: with 2, 4 or 8 shards the place of one copy decides the
+	// places of all others.
+	ErrKeyOnShards = domain.ErrInvalidRequest.Withf("a message cannot have a 'concurrencyKey' on a server with more than one shard")
+)
 
 // ValidID reports whether a publisher may give a message this ID.
 func ValidID(id string) bool { return len(id) <= maxIDLength && domain.ValidTaskID(id) }
@@ -47,6 +55,11 @@ type Message struct {
 	MaxDeferrals int
 	TraceParent  string
 	TraceState   string
+	// ConcurrencyKey is that of every copy, and ConcurrencyLimit its limit (ADR
+	// 0021). A key belongs to one queue, so the copies of a subscription share it
+	// with each other and not with those of another one.
+	ConcurrencyKey   string
+	ConcurrencyLimit int
 	// VisibleAt is when the copies become claimable. The zero time means at
 	// once.
 	VisibleAt time.Time
@@ -91,20 +104,21 @@ func (m Message) Accepting(subs []queuetopic.Subscription) []string {
 // when it is created at the given time.
 //
 // The policy of the subscription says how the copy is treated, and it has the
-// attempts unless the message sets them. Its priority tiers do not matter: the
-// topic decides which priorities a publisher may ask for, once for all copies.
+// attempts unless the message sets them.
 func (m Message) Copy(sub queuetopic.Subscription, recipients Recipients, now time.Time) *domain.Task {
 	return &domain.Task{
 		ID:                CopyID(m.ID, sub.Name),
 		Command:           sub.Command,
 		Payload:           m.Payload,
-		Priority:          task.NormalizePriority(m.Priority),
+		Priority:          m.priorityIn(sub.Policy),
 		Webhook:           m.Webhook,
 		Metadata:          m.Metadata,
 		TraceParent:       m.TraceParent,
 		TraceState:        m.TraceState,
 		MaxAttempts:       cmp.Or(m.MaxAttempts, sub.Policy.MaxAttempts),
 		MaxDeferrals:      m.MaxDeferrals,
+		ConcurrencyKey:    m.ConcurrencyKey,
+		ConcurrencyLimit:  m.ConcurrencyLimit,
 		Status:            domain.StatusPending,
 		LastKnownLocation: task.EnqueueLocation(m.Delayed(now)),
 		TenantID:          m.TenantID,
@@ -114,6 +128,18 @@ func (m Message) Copy(sub queuetopic.Subscription, recipients Recipients, now ti
 		Subscription:      sub.Name,
 		Recipients:        recipients,
 	}
+}
+
+// priorityIn returns the priority of the copy for a subscription with this policy.
+// It is that of the message, whatever tiers the policy has: the topic decides which
+// priorities a publisher may ask for, once for all copies. An ordered queue is the
+// exception. It has a single priority, and a copy with a higher one would pass the
+// earlier messages of its key.
+func (m Message) priorityIn(policy queuetopic.Policy) int {
+	if policy.Ordered {
+		return policy.PriorityTiers[0]
+	}
+	return task.NormalizePriority(m.Priority)
 }
 
 // Delayed reports whether the copies wait before a worker can claim them, when

@@ -15,6 +15,11 @@
   nothing twice. `Publish` does the same on the stream `codeq.producer.v1`.
   `POST /v1/codeq/tasks` creates one task as before, whether the topic of that name has
   subscriptions or not ([#791](https://github.com/osvaldoandrade/codeq/issues/791)).
+- A message can have a `concurrencyKey`, which all of its tasks get. With
+  `"ordered": true` in the policy of a subscription, its workers get the messages of a
+  key one at a time and in the order in which you published them. A server with more
+  than one shard refuses a message with a key
+  ([#791](https://github.com/osvaldoandrade/codeq/issues/791)).
 - A publish can answer `503 publish_incomplete`, a new error code: some subscriptions
   have the message and others may not. Publish it again with the `messageId` of the
   answer, and the missing ones get it. This can only happen on a server with several

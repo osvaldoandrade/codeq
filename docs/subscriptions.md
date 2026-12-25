@@ -95,6 +95,7 @@ The body has the fields of a create, with `messageId` for `taskId` and without
 | `priority` | One of the `priorityTiers` of the topic. |
 | `maxAttempts` | Attempts of every task. Without it the policy of each subscription decides. |
 | `webhook`, `maxDeferrals`, `delaySeconds`, `runAt`, `traceParent`, `traceState` | As in a create, for every task. |
+| `concurrencyKey`, `concurrencyLimit` | As in a create, for every task: see [Messages that share a key](#messages-that-share-a-key). |
 
 `taskId`, `idempotencyKey`, `deduplicationKey` and `expiresAt` are refused with
 `400 invalid_request`: `messageId` is what makes a publish safe to repeat, and a
@@ -140,6 +141,26 @@ When one of them is dead-lettered, its payload goes to the
 [dead-letter topic](../README.md#dead-letter-topics) that the policy of the
 subscription names, as a task in the queue of that topic. It is not published to
 the subscriptions of that topic.
+
+### Messages that share a key
+
+A `concurrencyKey` says what a message has in common with others: a customer or an
+account, for example. All tasks of the message have it. The tasks of one subscription
+with the same key [share a limit](dispatch-limits.md#tasks-that-share-a-key): the
+`concurrencyLimit` of the message, or else the `maxInFlightPerKey` in the policy of
+the subscription, or else 1. The tasks of another subscription do not count, so a
+consumer that is behind with one customer holds up no other consumer.
+
+With `"ordered": true` in the policy of a subscription, its workers get the messages of
+a key [one at a time and in their order](dispatch-limits.md#tasks-in-order). The order is
+that of the publishes you waited for: two that are on their way at the same time have
+none, and one that failed takes its place when a repeat of it succeeds. The queue of such
+a subscription has a single priority, and every message has that one there, whatever
+`priority` it was published with.
+
+A server with more than one [shard](../README.md#sharding) refuses a message with a key
+with `400 invalid_request`. It keeps all tasks of a key on one shard, and the ID of a
+task, here `<messageId>:<subscription>`, says which shard has it.
 
 ### Repeating a publish
 

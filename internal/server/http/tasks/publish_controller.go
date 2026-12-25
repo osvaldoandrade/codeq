@@ -118,5 +118,8 @@ func (r publishReq) message() (m fanout.Message, runAt time.Time, err error) {
 		Metadata:     r.Metadata,
 		MaxAttempts:  r.MaxAttempts,
 		MaxDeferrals: r.MaxDeferrals,
+
+		ConcurrencyKey:   r.ConcurrencyKey,
+		ConcurrencyLimit: r.ConcurrencyLimit,
 	}, runAt, nil
 }

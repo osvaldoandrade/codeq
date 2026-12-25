@@ -97,6 +97,9 @@ func (p *Publisher) prepare(m *fanout.Message, runAt time.Time, delaySeconds int
 	if err := task.CheckRequested(m.MaxDeferrals, m.Metadata); err != nil {
 		return err
 	}
+	if err := domain.ValidateConcurrency(m.ConcurrencyKey, m.ConcurrencyLimit); err != nil {
+		return err
+	}
 	var err error
 	if m.VisibleAt, err = p.limits.VisibleAt(delaySeconds, runAt, p.now); err != nil {
 		return err
