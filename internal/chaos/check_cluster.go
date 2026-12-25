@@ -20,51 +20,6 @@ func (c *checker) checkConvergence() {
 	c.noteStaleCounters()
 }
 
-// noteObservations records what a reader of the report should know although
-// no invariant covers it.
-func (c *checker) noteObservations() {
-	c.noteRedeliveredAfterResult()
-}
-
-// noteRedeliveredAfterResult counts the tasks a claim returned after the
-// server had acknowledged a result for them. When that result came under a
-// valid lease it is a violation (I1) and not counted here. Otherwise the
-// first lease had run out, and delivery at least once permits the second
-// delivery; but the server held the result and had said so.
-func (c *checker) noteRedeliveredAfterResult() {
-	count, example := 0, ""
-	for _, id := range sortedKeys(c.deliveries) {
-		res, claim := c.claimedAfterLateResult(id)
-		if res == nil {
-			continue
-		}
-		count++
-		if example == "" {
-			example = fmt.Sprintf("%s: result acknowledged at %s, claimed again at %s", id, stamp(res.End), stamp(claim.Start))
-		}
-	}
-	if count > 0 {
-		c.note(NoteRedeliveredAfterResult, "%d tasks were delivered again after the server had acknowledged a result for them, for example %s", count, example)
-	}
-}
-
-// claimedAfterLateResult returns an acknowledged result of the task that
-// did not come under a certainly valid lease, and a claim that returned the
-// task after it; nil when there is no such pair.
-func (c *checker) claimedAfterLateResult(id string) (result, claim *Op) {
-	for _, res := range c.results[id] {
-		if res.Outcome != Ack || c.inLease(res) {
-			continue
-		}
-		for _, later := range c.deliveries[id] {
-			if later.Start.After(res.End) {
-				return res, later
-			}
-		}
-	}
-	return nil, nil
-}
-
 // checkForwardReads is I8: the store of a node never goes back in time, not
 // across a restart either. A node that returned the schedule after one slot
 // does not return it after an earlier one later. Reads are local and may lag

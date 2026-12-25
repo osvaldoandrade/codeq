@@ -9,8 +9,8 @@ import (
 // Options tunes the checker to the run it judges.
 type Options struct {
 	// LeaseSlack is how much sooner than "claim sent + lease" a lease may
-	// end. The server keeps lease deadlines in whole seconds, so a lease of
-	// n seconds can end up to one second early.
+	// seem to end. The server never ends one early, so this only covers the
+	// difference between the clocks of two processes.
 	LeaseSlack time.Duration
 	// ClockSlack is the tolerance when two clock readings taken by
 	// different processes on the same machine are compared.
@@ -26,7 +26,7 @@ type Options struct {
 // DefaultOptions are the tolerances the scenarios use.
 func DefaultOptions() Options {
 	return Options{
-		LeaseSlack: 1250 * time.Millisecond,
+		LeaseSlack: 100 * time.Millisecond,
 		ClockSlack: 100 * time.Millisecond,
 		Recovery:   15 * time.Second,
 	}
@@ -72,9 +72,6 @@ type Note struct {
 const (
 	// NoteStaleCounter: a queue counter counts tasks that are all finished.
 	NoteStaleCounter = "stale-counter"
-	// NoteRedeliveredAfterResult: a task was claimed again after the
-	// server had acknowledged a result for it.
-	NoteRedeliveredAfterResult = "redelivered-after-result"
 )
 
 // String renders the note on one line.
@@ -103,7 +100,6 @@ func Check(ops []Op, final FinalState, opt Options) Report {
 	c.checkConvergence()  // I7
 	c.checkForwardReads() // I8
 	c.checkFailures()     // I9
-	c.noteObservations()
 	return Report{Violations: c.out, Notes: c.notes}
 }
 
@@ -210,7 +206,7 @@ func (c *checker) taskIDs() []string {
 
 // leaseFloor is the earliest moment the lease of a delivery can end by
 // itself: the claim was sent at Start, and the server granted LeaseSeconds
-// from some later instant, rounded down to a whole second.
+// from some later instant, rounded up to a whole second.
 func (c *checker) leaseFloor(claim *Op) time.Time {
 	return claim.Start.Add(time.Duration(claim.LeaseSeconds)*time.Second - c.opt.LeaseSlack)
 }
@@ -232,13 +228,6 @@ func (c *checker) releasedBefore(delivery string, t time.Time) bool {
 // cannot have expired by to, and its worker gave nothing back before to.
 func (c *checker) heldThrough(claim *Op, from, to time.Time) bool {
 	return !claim.End.After(from) && !to.After(c.leaseFloor(claim)) && !c.releasedBefore(claim.Delivery, to)
-}
-
-// inLease reports whether an operation of a delivery ended while the lease
-// of that delivery cannot have expired yet.
-func (c *checker) inLease(op *Op) bool {
-	claim := c.claim[op.Delivery]
-	return claim != nil && !op.End.After(c.leaseFloor(claim))
 }
 
 func terminal(status string) bool {

@@ -39,13 +39,7 @@ const (
 // explains, with that issue. A scenario whose only violations are known ones
 // is reported as skipped, with the issues, so that the scenario keeps running
 // and anything new still fails it. Remove an entry with the fix of its issue.
-var knownIssues = map[string]string{
-	// The requeue of an expired lease overwrites a result the server has
-	// just acknowledged, and can leave the task in no queue at all.
-	"acknowledged-result-undone": issueResultUndone,
-}
-
-const issueResultUndone = "https://github.com/osvaldoandrade/codeq/issues/818"
+var knownIssues = map[string]string{}
 
 // scenario is one run: a cluster, its clients, and the nemesis's view.
 type scenario struct {
