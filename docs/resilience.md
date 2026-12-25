@@ -69,7 +69,7 @@ windows that only exist while a message is on its way.
   others behind it. Half of the tasks that a worker nacks there wait four seconds
   for their next delivery, longer than an election takes: the new leader must not
   hand out the ones behind them.
-- Eight worker loops under four worker identities claim with long-poll and
+- Twelve worker loops under four worker identities claim with long-poll and
   then complete, fail, nack or abandon the task, or stop answering so the
   lease expires. Some of those come back after the lease is gone and submit
   a result anyway, and some finish just as their lease runs out. Some send

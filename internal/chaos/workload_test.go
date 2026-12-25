@@ -19,7 +19,7 @@ const (
 	// of its own.
 	sequencers = 3
 	// slotsPerWorker is how many tasks one worker identity handles at once.
-	slotsPerWorker = 2
+	slotsPerWorker = 3
 	// patience bounds how long a create that names its task, or a cancel, is
 	// sent again while its outcome stays unknown: long enough to outlast an
 	// election, so that a retry is the first request a new leader sees.
