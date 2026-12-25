@@ -1,8 +1,8 @@
 // An address names the view, what it shows and its filters, so a link from an
 // alert opens the right thing. It never holds the token.
 
-// Where the console is, for example https://codeq.example.com/console/. A proxy
-// may have put a path in front of it.
+// Where the console is: the address of the page up to its last slash. A proxy may
+// have put a path in front of it.
 export const base = new URL('./', location.href);
 
 // address writes the address of a view. Parameters without a value are left out.
