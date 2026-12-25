@@ -1,0 +1,687 @@
+//go:build chaos && unix
+
+package chaos
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// Identities the nodes are configured with. Each worker has its own token,
+// so the server can tell the workers apart when it checks who holds a lease.
+const (
+	tenant        = "chaos"
+	producerToken = "chaos-producer-token"
+	workerCount   = 4
+
+	// Raft timing. The defaults (one second) would spend most of a short
+	// scenario waiting for elections; these still leave room for a busy
+	// two-core machine.
+	raftHeartbeatMS   = 300
+	raftElectionMS    = 300
+	raftLeaderLeaseMS = 300
+	raftCommitMS      = 20
+
+	startTimeout = 30 * time.Second
+	stopTimeout  = 20 * time.Second
+)
+
+func workerName(i int) string  { return "worker-" + strconv.Itoa(i+1) }
+func workerToken(i int) string { return "chaos-worker-token-" + strconv.Itoa(i+1) }
+
+// errExited marks a node process that ended without the harness ending it.
+var errExited = errors.New("process ended")
+
+// link is the directed connection path from one node to another.
+type link struct{ from, to string }
+
+// node is one server process and what the harness needs to start it again.
+type node struct {
+	id       string
+	binary   string
+	dir      string
+	httpPort int
+	raftAddr string
+	env      []string
+	log      *os.File
+
+	mu       sync.Mutex
+	cmd      *exec.Cmd
+	exited   chan struct{}
+	stopping bool
+	paused   bool
+	crash    error
+}
+
+func (n *node) url() string { return "http://127.0.0.1:" + strconv.Itoa(n.httpPort) }
+
+// mark writes a line into the node's log, so a fault can be found next to
+// what the node logged around it.
+func (n *node) mark(format string, args ...any) {
+	fmt.Fprintf(n.log, "=== chaos %s: %s\n", time.Now().UTC().Format("15:04:05.000"), fmt.Sprintf(format, args...))
+}
+
+func (n *node) start() error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.cmd != nil {
+		return fmt.Errorf("%s is already running", n.id)
+	}
+	cmd := exec.Command(n.binary)
+	cmd.Env, cmd.Dir, cmd.Stdout, cmd.Stderr = n.env, n.dir, n.log, n.log
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start %s: %w", n.id, err)
+	}
+	exited := make(chan struct{})
+	n.cmd, n.exited, n.stopping, n.paused = cmd, exited, false, false
+	go func() {
+		err := cmd.Wait()
+		n.mu.Lock()
+		if n.cmd == cmd {
+			n.cmd = nil
+			if !n.stopping {
+				n.crash = fmt.Errorf("%s exited on its own: %w", n.id, errors.Join(errExited, err))
+			}
+		}
+		n.mu.Unlock()
+		close(exited)
+	}()
+	return nil
+}
+
+// signal sends sig to the process and returns the channel closed at its exit.
+func (n *node) signal(sig syscall.Signal, stopping bool) (<-chan struct{}, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.cmd == nil {
+		return nil, fmt.Errorf("%s is not running", n.id)
+	}
+	n.stopping = n.stopping || stopping
+	if err := n.cmd.Process.Signal(sig); err != nil {
+		return nil, fmt.Errorf("signal %s with %s: %w", n.id, sig, err)
+	}
+	if sig == syscall.SIGSTOP || sig == syscall.SIGCONT {
+		n.paused = sig == syscall.SIGSTOP
+	}
+	return n.exited, nil
+}
+
+func (n *node) running() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.cmd != nil
+}
+
+// serving reports whether the process runs and is not paused.
+func (n *node) serving() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.cmd != nil && !n.paused
+}
+
+func (n *node) crashed() error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.crash
+}
+
+// Cluster is three server processes and the proxies between them. Every
+// node reaches every other node's Raft listener and HTTP listener only
+// through a Proxy the cluster owns.
+type Cluster struct {
+	ids   []string
+	nodes map[string]*node
+	raft  map[link]*Proxy
+	http  map[link]*Proxy
+	env   *environment
+	ctl   *http.Client
+	logf  func(format string, args ...any)
+	// delay is what every link adds in each direction when nothing is
+	// wrong with it. Loopback has no latency at all, which no real
+	// network has, and which hides every window that only opens while a
+	// message is on its way.
+	delay time.Duration
+}
+
+// startCluster starts three nodes under dir, each with its own data
+// directory and log file, and waits until one of them leads.
+func startCluster(binary, dir string, env *environment, delay time.Duration, logf func(string, ...any)) (*Cluster, error) {
+	c := &Cluster{
+		ids:   []string{"n1", "n2", "n3"},
+		nodes: map[string]*node{},
+		raft:  map[link]*Proxy{},
+		http:  map[link]*Proxy{},
+		env:   env,
+		ctl:   env.client(),
+		logf:  logf,
+		delay: delay,
+	}
+	if err := c.layout(binary, dir); err != nil {
+		c.Close()
+		return nil, err
+	}
+	for _, id := range c.ids {
+		if err := c.nodes[id].start(); err != nil {
+			c.Close()
+			return nil, err
+		}
+	}
+	for _, id := range c.ids {
+		if err := c.waitUp(id, startTimeout); err != nil {
+			c.Close()
+			return nil, err
+		}
+	}
+	leader, err := c.WaitLeader(startTimeout)
+	if err != nil {
+		c.Close()
+		return nil, err
+	}
+	if err := c.checkLinksInUse(leader); err != nil {
+		c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+// layout picks the ports, creates the proxies and writes each node's
+// environment.
+func (c *Cluster) layout(binary, dir string) error {
+	ports, err := freePorts(2 * len(c.ids))
+	if err != nil {
+		return err
+	}
+	for i, id := range c.ids {
+		nodeDir := filepath.Join(dir, id)
+		if err := os.MkdirAll(filepath.Join(nodeDir, "data"), 0o755); err != nil {
+			return err
+		}
+		logFile, err := os.OpenFile(filepath.Join(nodeDir, "node.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			return err
+		}
+		c.nodes[id] = &node{
+			id: id, binary: binary, dir: nodeDir, log: logFile,
+			httpPort: ports[2*i], raftAddr: "127.0.0.1:" + strconv.Itoa(ports[2*i+1]),
+		}
+	}
+	for _, from := range c.ids {
+		for _, to := range c.ids {
+			if from == to {
+				continue
+			}
+			l := link{from, to}
+			if c.raft[l], err = NewProxy(c.nodes[to].raftAddr); err != nil {
+				return err
+			}
+			if c.http[l], err = NewProxy("127.0.0.1:" + strconv.Itoa(c.nodes[to].httpPort)); err != nil {
+				return err
+			}
+			for _, p := range []*Proxy{c.raft[l], c.http[l]} {
+				p.SetLatency(Up, c.delay)
+				p.SetLatency(Down, c.delay)
+			}
+		}
+	}
+	for _, id := range c.ids {
+		c.nodes[id].env = c.environment(id)
+	}
+	return nil
+}
+
+// environment is the whole configuration of one node. Nothing is inherited
+// from the caller except the variables a process needs to run at all.
+func (c *Cluster) environment(id string) []string {
+	n := c.nodes[id]
+	var peers, dial, peerHTTP []string
+	for _, other := range c.ids {
+		peers = append(peers, other+"="+c.nodes[other].raftAddr)
+		if other == id {
+			peerHTTP = append(peerHTTP, other+"="+n.url())
+			continue
+		}
+		dial = append(dial, other+"="+c.raft[link{id, other}].Addr())
+		peerHTTP = append(peerHTTP, other+"=http://"+c.http[link{id, other}].Addr())
+	}
+	workerScopes := []string{"codeq:claim", "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result", "codeq:subscribe"}
+	workers := make([]map[string]any, workerCount)
+	for i := range workers {
+		workers[i] = map[string]any{"type": "static", "config": map[string]any{
+			"token": workerToken(i), "subject": workerName(i), "raw": map[string]any{"tid": tenant},
+			"scopes": workerScopes, "eventTypes": []string{"*"},
+		}}
+	}
+	env := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + os.Getenv("HOME"),
+		"TMPDIR=" + os.Getenv("TMPDIR"),
+		"GOTRACEBACK=all",
+		"GORACE=halt_on_error=1",
+		"PORT=" + strconv.Itoa(n.httpPort),
+		"LOCAL_ARTIFACTS_DIR=" + filepath.Join(n.dir, "artifacts"),
+		"PERSISTENCE_PROVIDER=pebble",
+		"PERSISTENCE_CONFIG=" + mustJSON(map[string]any{"path": filepath.Join(n.dir, "data"), "fsyncOnCommit": true}),
+		"PRODUCER_AUTH_PROVIDER=static",
+		"PRODUCER_AUTH_CONFIG=" + mustJSON(map[string]any{
+			"token": producerToken, "subject": "chaos-producer", "email": "chaos@codeq.local",
+			"raw": map[string]any{"role": "ADMIN", "tid": tenant}, "eventTypes": []string{"*"}, "scopes": []string{"codeq:admin"},
+		}),
+		"WORKER_AUTH_PROVIDER=multi",
+		"WORKER_AUTH_CONFIG=" + mustJSON(map[string]any{"providers": workers}),
+		"RAFT_ENABLED=true",
+		"RAFT_SELF_ID=" + id,
+		"RAFT_BIND_ADDR=" + n.raftAddr,
+		"RAFT_BOOTSTRAP=" + strconv.FormatBool(id == c.ids[0]),
+		"RAFT_MUX_ENABLED=true",
+		"RAFT_PEERS=" + strings.Join(peers, ","),
+		"RAFT_PEER_DIAL_ADDRS=" + strings.Join(dial, ","),
+		"RAFT_PEER_HTTP_ADDRS=" + strings.Join(peerHTTP, ","),
+		"RAFT_TOPIC_CATALOG_PROTOCOL=v1",
+		"RAFT_SCHEDULE_CATALOG_PROTOCOL=v1",
+		"RAFT_HEARTBEAT_MS=" + strconv.Itoa(raftHeartbeatMS),
+		"RAFT_ELECTION_MS=" + strconv.Itoa(raftElectionMS),
+		"RAFT_LEADER_LEASE_MS=" + strconv.Itoa(raftLeaderLeaseMS),
+		"RAFT_COMMIT_MS=" + strconv.Itoa(raftCommitMS),
+		// A lease that expires comes back after one second instead of a
+		// backoff that grows to minutes.
+		"BACKOFF_POLICY=fixed",
+		"BACKOFF_BASE_SECONDS=1",
+		"BACKOFF_MAX_SECONDS=1",
+		// The data volume of a developer machine or a CI runner is often
+		// above the default 80% admission threshold; the harness tests
+		// faults, not a full disk, and needs no 64 MiB ballast per node.
+		"STORAGE_ADMISSION_MAX_USED_FRACTION=1",
+		"STORAGE_RESERVE_BYTES=0",
+	}
+	return env
+}
+
+func mustJSON(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
+var (
+	portsMu    sync.Mutex
+	portsTaken = map[int]bool{}
+)
+
+// freePorts returns n ports nothing listens on, below the range the kernel
+// hands out to outgoing connections. A node that is down keeps its ports
+// reserved in practice: no client socket of this machine can land on them
+// before the node starts again.
+func freePorts(n int) ([]int, error) {
+	portsMu.Lock()
+	defer portsMu.Unlock()
+	const low, high = 20000, 30000
+	var out []int
+	for tries := 0; len(out) < n && tries < 2000; tries++ {
+		port := low + rand.IntN(high-low)
+		if portsTaken[port] {
+			continue
+		}
+		// The HTTP listener binds every interface, the Raft one loopback.
+		l, err := net.Listen("tcp", ":"+strconv.Itoa(port))
+		if err != nil {
+			continue
+		}
+		_ = l.Close()
+		portsTaken[port] = true
+		out = append(out, port)
+	}
+	if len(out) < n {
+		return nil, fmt.Errorf("found only %d of %d free ports in %d-%d", len(out), n, low, high)
+	}
+	return out, nil
+}
+
+// waitUp waits until the node answers on its HTTP port, or reports why its
+// process is gone.
+func (c *Cluster) waitUp(id string, timeout time.Duration) error {
+	n := c.nodes[id]
+	deadline := time.Now().Add(timeout)
+	for {
+		if status, _, err := c.get(id, "/metrics", "", time.Second); err == nil && status == http.StatusOK {
+			return nil
+		}
+		if err := n.crashed(); err != nil {
+			return fmt.Errorf("%w\n%s", err, c.LogTail(id, 40))
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s did not answer on %s within %s\n%s", id, n.url(), timeout, c.LogTail(id, 40))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// get performs one GET against a node and returns the status and the body.
+func (c *Cluster) get(id, path, token string, timeout time.Duration) (int, []byte, error) {
+	c.env.throttle()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.nodes[id].url()+path, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := c.ctl.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return 0, nil, err
+	}
+	return resp.StatusCode, body, nil
+}
+
+// leaders returns the nodes among ids that lead with a quorum right now:
+// /readyz/raft answers 200 only on a leader its peers have just confirmed.
+func (c *Cluster) leaders(ids []string) []string {
+	var (
+		mu  sync.Mutex
+		out []string
+		wg  sync.WaitGroup
+	)
+	for _, id := range ids {
+		if !c.nodes[id].serving() {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if status, _, err := c.get(id, "/readyz/raft", "", 3*time.Second); err == nil && status == http.StatusOK {
+				mu.Lock()
+				out = append(out, id)
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	sort.Strings(out)
+	return out
+}
+
+// WaitLeader waits until exactly one node leads with a quorum.
+func (c *Cluster) WaitLeader(timeout time.Duration) (string, error) {
+	return c.WaitLeaderAmong(c.ids, timeout)
+}
+
+// WaitLeaderAmong waits until exactly one of ids leads with a quorum.
+func (c *Cluster) WaitLeaderAmong(ids []string, timeout time.Duration) (string, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		if found := c.leaders(ids); len(found) == 1 {
+			return found[0], nil
+		}
+		if time.Now().After(deadline) {
+			return "", fmt.Errorf("no leader among %v within %s", ids, timeout)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// Others returns every node except the given ones.
+func (c *Cluster) Others(except ...string) []string {
+	var out []string
+	for _, id := range c.ids {
+		skip := false
+		for _, e := range except {
+			skip = skip || e == id
+		}
+		if !skip {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// checkLinksInUse fails unless the leader replicates through the harness's
+// proxies. If a node dialed its peers directly, a cut would cut nothing and
+// every partition scenario would pass without testing anything.
+func (c *Cluster) checkLinksInUse(leader string) error {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		idle := ""
+		for _, follower := range c.Others(leader) {
+			if c.raft[link{leader, follower}].Stats().Up == 0 {
+				idle = leader + "->" + follower
+			}
+		}
+		if idle == "" {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the Raft link %s carried no byte: the nodes do not dial their peers through the harness", idle)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// Kill ends a node with SIGKILL: no shutdown code runs.
+func (c *Cluster) Kill(id string) error {
+	n := c.nodes[id]
+	n.mark("kill")
+	exited, err := n.signal(syscall.SIGKILL, true)
+	if err != nil {
+		return err
+	}
+	return waitExit(id, exited)
+}
+
+// Restart starts a node that is down. A node that is running is first asked
+// to shut down with SIGTERM, as a rolling restart would, and killed only if
+// it does not exit in time.
+func (c *Cluster) Restart(id string) error {
+	n := c.nodes[id]
+	if n.running() {
+		n.mark("stop for restart")
+		exited, err := n.signal(syscall.SIGTERM, true)
+		if err != nil {
+			return err
+		}
+		select {
+		case <-exited:
+		case <-time.After(stopTimeout):
+			c.logf("%s ignored SIGTERM for %s; killing it", id, stopTimeout)
+			if err := c.Kill(id); err != nil {
+				return err
+			}
+		}
+	}
+	n.mark("start")
+	if err := n.start(); err != nil {
+		return err
+	}
+	return c.waitUp(id, startTimeout)
+}
+
+// Pause stops a node's process with SIGSTOP: it keeps its sockets and its
+// memory, and runs nothing.
+func (c *Cluster) Pause(id string) error {
+	c.nodes[id].mark("pause")
+	_, err := c.nodes[id].signal(syscall.SIGSTOP, false)
+	return err
+}
+
+// Resume continues a paused node with SIGCONT.
+func (c *Cluster) Resume(id string) error {
+	_, err := c.nodes[id].signal(syscall.SIGCONT, false)
+	c.nodes[id].mark("resume")
+	return err
+}
+
+func waitExit(id string, exited <-chan struct{}) error {
+	select {
+	case <-exited:
+		return nil
+	case <-time.After(stopTimeout):
+		return fmt.Errorf("%s did not exit within %s of SIGKILL", id, stopTimeout)
+	}
+}
+
+// drop stalls every byte from sends to. Those bytes travel in two places:
+// in the requests of the connections from opens to to, and in the answers
+// on the connections to opens to from.
+func (c *Cluster) drop(from, to string) {
+	for _, links := range []map[link]*Proxy{c.raft, c.http} {
+		links[link{from, to}].Block(Up)
+		links[link{to, from}].Block(Down)
+	}
+}
+
+// Partition cuts every link between a node of a and a node of b, both ways.
+func (c *Cluster) Partition(a, b []string) {
+	for _, x := range a {
+		for _, y := range b {
+			c.mark("partition %s | %s", x, y)
+			c.drop(x, y)
+			c.drop(y, x)
+		}
+	}
+}
+
+// PartitionOneWay stalls what from sends to to; what to sends still arrives.
+func (c *Cluster) PartitionOneWay(from, to string) {
+	c.mark("partition one way %s -/-> %s", from, to)
+	c.drop(from, to)
+}
+
+// Latency delays every byte from sends to by d, in place of the link's
+// normal delay.
+func (c *Cluster) Latency(from, to string, d time.Duration) {
+	c.mark("latency %s -> %s: %s", from, to, d)
+	for _, links := range []map[link]*Proxy{c.raft, c.http} {
+		links[link{from, to}].SetLatency(Up, d)
+		links[link{to, from}].SetLatency(Down, d)
+	}
+}
+
+// Heal removes every cut and puts every link back to its normal delay.
+// Stalled connections continue.
+func (c *Cluster) Heal() {
+	c.mark("heal")
+	for _, links := range []map[link]*Proxy{c.raft, c.http} {
+		for _, p := range links {
+			p.Heal()
+			p.SetLatency(Up, c.delay)
+			p.SetLatency(Down, c.delay)
+		}
+	}
+}
+
+// mark writes a line into the log of every node.
+func (c *Cluster) mark(format string, args ...any) {
+	for _, id := range c.ids {
+		c.nodes[id].mark(format, args...)
+	}
+}
+
+// Down returns the nodes whose process is not running.
+func (c *Cluster) Down() []string {
+	var out []string
+	for _, id := range c.ids {
+		if !c.nodes[id].running() {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// Crashed returns the first node that exited without the harness stopping
+// it, with the end of its log.
+func (c *Cluster) Crashed() error {
+	for _, id := range c.ids {
+		if err := c.nodes[id].crashed(); err != nil {
+			return fmt.Errorf("%w\n%s", err, c.LogTail(id, 60))
+		}
+	}
+	return nil
+}
+
+// Connections sums what the proxies carried: the connections the nodes
+// opened to them and the connections they opened to the nodes.
+func (c *Cluster) Connections() ProxyStats {
+	var sum ProxyStats
+	for _, links := range []map[link]*Proxy{c.raft, c.http} {
+		for _, p := range links {
+			st := p.Stats()
+			sum.Accepted += st.Accepted
+			sum.Dialed += st.Dialed
+			sum.PortsExhausted += st.PortsExhausted
+		}
+	}
+	return sum
+}
+
+// OutOfPorts reports whether a proxy or a node was refused a local port by
+// the operating system. Nodes say so in their logs; the wording differs
+// between systems ("can't assign" on macOS, "cannot assign" on Linux).
+func (c *Cluster) OutOfPorts() bool {
+	if c.Connections().PortsExhausted > 0 {
+		return true
+	}
+	for _, id := range c.ids {
+		if n := c.nodes[id]; n != nil {
+			if data, err := os.ReadFile(filepath.Join(n.dir, "node.log")); err == nil && strings.Contains(string(data), "assign requested address") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// LogTail returns the last lines of a node's log.
+func (c *Cluster) LogTail(id string, lines int) string {
+	data, err := os.ReadFile(filepath.Join(c.nodes[id].dir, "node.log"))
+	if err != nil {
+		return "(no log: " + err.Error() + ")"
+	}
+	all := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	if len(all) > lines {
+		all = all[len(all)-lines:]
+	}
+	return "--- last lines of " + id + "/node.log ---\n" + strings.Join(all, "\n")
+}
+
+// Close kills every node and closes every proxy. It is safe on a cluster
+// that only partly started.
+func (c *Cluster) Close() {
+	for _, id := range c.ids {
+		n := c.nodes[id]
+		if n == nil {
+			continue
+		}
+		if exited, err := n.signal(syscall.SIGKILL, true); err == nil {
+			_ = waitExit(id, exited)
+		}
+		_ = n.log.Close()
+	}
+	for _, links := range []map[link]*Proxy{c.raft, c.http} {
+		for _, p := range links {
+			_ = p.Close()
+		}
+	}
+	c.ctl.CloseIdleConnections()
+}
