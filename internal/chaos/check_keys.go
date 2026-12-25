@@ -21,8 +21,8 @@ func (c *checker) checkKeys() {
 // ---------- the limit ----------
 
 // hold is a time during which a delivery certainly had its lease: from the answer
-// to its claim until its worker gave the task back or finished it, or until the
-// lease may have run out.
+// to its claim until its worker may have given the task back or finished it, or
+// until the lease may have run out.
 type hold struct {
 	claim    *Op
 	from, to time.Time
@@ -30,12 +30,25 @@ type hold struct {
 
 func (c *checker) holdOf(claim *Op) hold {
 	h := hold{claim: claim, from: claim.End, to: c.leaseFloor(claim)}
-	for _, op := range c.followups[claim.Delivery] {
-		if op.Kind != KindHeartbeat && !op.Outcome.refused() && op.Start.Before(h.to) {
-			h.to = op.Start
+	for _, delivery := range c.deliveries[claim.Task.ID] {
+		for _, op := range c.followups[delivery.Delivery] {
+			if mayEndLease(op, claim) && op.Start.Before(h.to) {
+				h.to = op.Start
+			}
 		}
 	}
 	return h
+}
+
+// mayEndLease reports whether an operation of a worker may have ended the lease of a
+// claim that returned the same task. The server knows a worker by its name, and not
+// which delivery it means: a result that comes late for one delivery ends a later one
+// of the same worker.
+func mayEndLease(op, claim *Op) bool {
+	if op.Kind == KindHeartbeat || op.Outcome.refused() || op.Worker != claim.Worker {
+		return false
+	}
+	return op.Outcome != Ack || op.End.After(claim.Start)
 }
 
 // keyHolds returns the holds of the tasks of every concurrency key, those of one

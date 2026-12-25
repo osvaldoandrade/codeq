@@ -151,6 +151,33 @@ func TestCheck_I12_LimitCountsOnlyCertainLeases(t *testing.T) {
 	}
 }
 
+// The server knows a worker by its name, and not which delivery it means. So a result
+// that comes late for an earlier delivery ends a later one of the same worker, and the
+// key has room from then on.
+func TestCheck_I12_ALateResultMakesRoom(t *testing.T) {
+	// A worker lets its lease run out and w1 gets the task at 15,020. Then the result
+	// of the first one arrives, and the next task of the key is handed out.
+	late := func(worker string, outcome Outcome) *run {
+		r := keyedRun()
+		lost, beat := r.op(KindClaim, 11_200), r.op(KindHeartbeat, 15_100)
+		lost.Worker, lost.Task.WorkerID = worker, worker
+		beat.Start, beat.End = at(15_030), at(15_040)
+		r.result(15_050, 15_070, outcome, worker, "d35", "o-1", StatusCompleted, "tok-late")
+		r.op(KindClaim, 14_900).End = at(15_100)
+		return r
+	}
+	r := late("w1", Ack)
+	r.op(KindResult, 15_200).Outcome = Rejected
+	r.finish(taskFirst, StatusCompleted, 3, "tok-late")
+	if rep := checkKeyedRun(r); !rep.OK() {
+		t.Errorf("reported although the first task had ended: %v", rep.Violations)
+	}
+	// A refused result ends nothing, and neither does one of another worker. The nack
+	// of the first delivery, which w1 had too, was over long before the last claim.
+	wantViolation(t, checkKeyedRun(late("w1", Rejected)), i12, "key-over-its-limit")
+	wantViolation(t, checkKeyedRun(late("w2", Unknown)), i12, "key-over-its-limit")
+}
+
 // A task without a limit of its own has a limit of one, and so has every task of
 // the ordered queue whatever its create said.
 func TestCheck_I12_OneAtATime(t *testing.T) {
