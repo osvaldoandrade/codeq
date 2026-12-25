@@ -142,7 +142,7 @@ func (r *ResultRepository) FinishMany(ctx context.Context, submissions []coretas
 		switch {
 		case err != nil:
 		case task.ExpiresAt != nil && s.Result.Status != domain.StatusFailed:
-			err = r.db.retireCompletedAbsolute(task)
+			err = r.db.retireCompletedAbsolute(ctx, task)
 		default:
 			together = append(together, i)
 		}

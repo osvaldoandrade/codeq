@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -94,15 +95,6 @@ func oneBatchActions() []oneBatchAction {
 	deleteSchedule := func(db *DB) func(context.Context) error {
 		return func(ctx context.Context) error { return NewScheduleStore(db).Delete(ctx, dlqTenant, "sync") }
 	}
-	// deleteTask prepares a task with create and returns its deletion.
-	deleteTask := func(create func(*testing.T, *TaskRepository) *domain.Task) func(*testing.T, *DB) func(context.Context) error {
-		return func(t *testing.T, db *DB) func(context.Context) error {
-			t.Helper()
-			repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
-			task := create(t, repo)
-			return func(ctx context.Context) error { return repo.DeleteTask(ctx, task.ID) }
-		}
-	}
 	return []oneBatchAction{
 		{"create a topic", audit.TopicUpsert, func(t *testing.T, db *DB) func(context.Context) error {
 			t.Helper()
@@ -158,25 +150,85 @@ func oneBatchActions() []oneBatchAction {
 			}
 			return func(ctx context.Context) error { _, err := states.Resume(ctx, dlqCmd, dlqTenant); return err }
 		}, 0, 0, ""},
-		{"requeue a task", audit.TaskRequeue, func(t *testing.T, db *DB) func(context.Context) error {
-			t.Helper()
-			repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
-			task := deadLetter(t, repo, dlqCmd, dlqTenant, 0)
-			return func(ctx context.Context) error { _, err := repo.RequeueDLQTask(ctx, task.ID); return err }
-		}, 0, 0, `{"command":"GENERATE_MASTER"}`},
-		{"delete a ready task", audit.TaskDelete, deleteTask(func(t *testing.T, repo *TaskRepository) *domain.Task {
-			t.Helper()
-			return enqueueTask(t, repo, 0, time.Time{}, dlqTenant)
-		}), 0, 0, `{"command":"GENERATE_MASTER","status":"PENDING"}`},
-		{"delete a delayed task", audit.TaskDelete, deleteTask(func(t *testing.T, repo *TaskRepository) *domain.Task {
-			t.Helper()
-			return enqueueTask(t, repo, 0, time.Now().Add(time.Hour), dlqTenant)
-		}), 0, 0, `{"command":"GENERATE_MASTER","status":"PENDING"}`},
-		{"delete a dead letter", audit.TaskDelete, deleteTask(func(t *testing.T, repo *TaskRepository) *domain.Task {
-			t.Helper()
-			return deadLetter(t, repo, dlqCmd, dlqTenant, 0)
-		}), 0, 0, `{"command":"GENERATE_MASTER","status":"FAILED"}`},
+		{"requeue a task", audit.TaskRequeue, onTask(aDeadLetter, doRequeue), 0, 0, `{"command":"GENERATE_MASTER"}`},
+		{"delete a ready task", audit.TaskDelete, onTask(aReadyTask, doDelete), 0, 0, `{"command":"GENERATE_MASTER","status":"PENDING"}`},
+		{"delete a delayed task", audit.TaskDelete, onTask(aDelayedTask, doDelete), 0, 0, `{"command":"GENERATE_MASTER","status":"PENDING"}`},
+		{"delete a dead letter", audit.TaskDelete, onTask(aDeadLetter, doDelete), 0, 0, `{"command":"GENERATE_MASTER","status":"FAILED"}`},
+		// The scheduler notes the command and the reason of a cancel.
+		{"cancel a ready task", audit.TaskCancel, onTask(aReadyTask, doCancel), 0, 0, `{"status":"PENDING"}`},
+		{"cancel a delayed task", audit.TaskCancel, onTask(aDelayedTask, doCancel), 0, 0, `{"status":"PENDING"}`},
+		{"cancel a task with a deadline", audit.TaskCancel, onTask(anExpiringTask, doCancel), 0, 0, `{"status":"PENDING"}`},
+		{"cancel a task that a worker holds", audit.TaskCancel, onTask(aHeldTask, doCancel), 0, 0, `{"status":"IN_PROGRESS"}`},
 	}
+}
+
+// onTask prepares a task with create and returns what act does with it.
+func onTask(create func(*testing.T, *TaskRepository) *domain.Task, act func(context.Context, *TaskRepository, *domain.Task) error) func(*testing.T, *DB) func(context.Context) error {
+	return func(t *testing.T, db *DB) func(context.Context) error {
+		t.Helper()
+		repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
+		task := create(t, repo)
+		return func(ctx context.Context) error { return act(ctx, repo, task) }
+	}
+}
+
+func aReadyTask(t *testing.T, repo *TaskRepository) *domain.Task {
+	t.Helper()
+	return enqueueTask(t, repo, 0, time.Time{}, dlqTenant)
+}
+
+func aDelayedTask(t *testing.T, repo *TaskRepository) *domain.Task {
+	t.Helper()
+	return enqueueTask(t, repo, 0, time.Now().Add(time.Hour), dlqTenant)
+}
+
+func aDeadLetter(t *testing.T, repo *TaskRepository) *domain.Task {
+	t.Helper()
+	return deadLetter(t, repo, dlqCmd, dlqTenant, 0)
+}
+
+func aHeldTask(t *testing.T, repo *TaskRepository) *domain.Task {
+	t.Helper()
+	waiting := aReadyTask(t, repo)
+	if task, ok := claimOne(t, repo); !ok || task.ID != waiting.ID {
+		t.Fatalf("claimed %+v, want %s", task, waiting.ID)
+	}
+	return waiting
+}
+
+// anExpiringTask is a waiting task whose every key goes when it ends.
+func anExpiringTask(t *testing.T, repo *TaskRepository) *domain.Task {
+	t.Helper()
+	attachAbsolutePolicy(repo.db, 7200, nil, time.Now())
+	clock := &atomic.Int64{}
+	clock.Store(time.Now().UnixNano())
+	return enqueueAbsolute(t, repo, clock, "logs-audited", "", time.Time{}, 3)
+}
+
+func doRequeue(ctx context.Context, repo *TaskRepository, task *domain.Task) error {
+	_, err := repo.RequeueDLQTask(ctx, task.ID)
+	return err
+}
+
+func doDelete(ctx context.Context, repo *TaskRepository, task *domain.Task) error {
+	return repo.DeleteTask(ctx, task.ID)
+}
+
+func doCancel(ctx context.Context, repo *TaskRepository, task *domain.Task) error {
+	_, err := repo.CancelTask(ctx, cancelOf(task, cancelReason))
+	return err
+}
+
+// openDurableDB opens a store that syncs every commit. A task with a deadline
+// needs that.
+func openDurableDB(t *testing.T) *DB {
+	t.Helper()
+	db, err := Open(Options{Path: t.TempDir(), FsyncOnCommit: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
 }
 
 // TestAnActionAndItsRecordAreOneCommit: the record comes with the action in one
@@ -185,7 +237,7 @@ func oneBatchActions() []oneBatchAction {
 func TestAnActionAndItsRecordAreOneCommit(t *testing.T) {
 	for _, tc := range oneBatchActions() {
 		t.Run(tc.name, func(t *testing.T) {
-			db := openTestDB(t)
+			db := openDurableDB(t)
 			act := tc.prepare(t, db)
 			commits := 0
 			db.onWrite = func() { commits++ }
@@ -214,7 +266,7 @@ func TestAnActionAndItsRecordAreOneCommit(t *testing.T) {
 			}
 		})
 		t.Run(tc.name+", and the write fails", func(t *testing.T) {
-			db := openTestDB(t)
+			db := openDurableDB(t)
 			act := tc.prepare(t, db)
 			db.AttachReplicator(&failingReplicator{err: fmt.Errorf("replicate: %w", domain.ErrOutcomeUnknown), leadsAfter: true})
 			ctx, entry := actAs(t, dlqTenant, tc.action)
@@ -235,7 +287,7 @@ func TestAnActionAndItsRecordAreOneCommit(t *testing.T) {
 // runner of the schedules and calls that no request made.
 func TestAnActionWithoutAnAdministratorHasNoRecord(t *testing.T) {
 	for _, tc := range oneBatchActions() {
-		db := openTestDB(t)
+		db := openDurableDB(t)
 		must(t, tc.prepare(t, db))
 		if records := wholeTrail(t, db); len(records) != 0 {
 			t.Errorf("%s: the trail has %+v", tc.name, records)
@@ -281,7 +333,16 @@ func TestARepeatedWriteLeavesNoRecord(t *testing.T) {
 	db := openTestDB(t)
 	must(t, putTopic(t, db, 1))
 	must(t, putSchedule(t, db, schedule.Spec{}))
+	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
+	cancel := func(task *domain.Task) func(context.Context) error {
+		return func(ctx context.Context) error { return doCancel(ctx, repo, task) }
+	}
+	asked, cancelled := aHeldTask(t, repo), aReadyTask(t, repo)
+	must(t, cancel(asked))
+	must(t, cancel(cancelled))
 	for name, act := range map[string]func(context.Context) error{
+		"cancel a cancelled task":     cancel(cancelled),
+		"ask again for a cancel":      cancel(asked),
 		"put a topic again":           putTopic(t, db, 1),
 		"put a schedule again":        putSchedule(t, db, schedule.Spec{}),
 		"delete a topic that is gone": func(ctx context.Context) error { return NewTopicStore(db).Delete(ctx, dlqTenant, "gone") },
@@ -328,6 +389,11 @@ func TestARefusedTaskActionNamesItsQueue(t *testing.T) {
 		if got := asJSON(t, record.Detail); got != `{"command":"GENERATE_MASTER"}` {
 			t.Errorf("%s: detail %s", record.Action, got)
 		}
+	}
+	failed := aDeadLetter(t, repo)
+	cancel := refused(audit.TaskCancel, func(ctx context.Context) error { return doCancel(ctx, repo, failed) }, domain.ErrTaskAlreadyFinished)
+	if got := asJSON(t, cancel.Detail); got != `{"status":"FAILED"}` {
+		t.Errorf("the cancel of a task that has failed has the detail %s", got)
 	}
 	gone := refused(audit.TaskDelete, func(ctx context.Context) error { return repo.DeleteTask(ctx, "no-such-task") }, domain.ErrTaskNotFound)
 	if gone.Detail != nil {

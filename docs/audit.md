@@ -1,9 +1,9 @@
 # Audit trail
 
 codeQ records what administrators do: who changed a topic, who changed or ran a
-schedule, who paused or purged a queue, who requeued or deleted tasks, when, and
-what came of it. The records are replicated like the tasks, so they survive a
-restart and a change of leader.
+schedule, who paused or purged a queue, who requeued, cancelled or deleted tasks,
+when, and what came of it. The records are replicated like the tasks, so they
+survive a restart and a change of leader.
 
 ## Reading it
 
@@ -75,8 +75,9 @@ refusal. A text that comes from a client is cut when it is long: `actor` and
 `target` after 256 characters, `requestId` after 128 and a text in `detail` after
 500. One that was cut ends in `…`.
 
-The `reason` of a pause is in the record as the client wrote it. Everybody who
-may read the trail reads it, so do not put a secret there.
+The `reason` of a pause, a resume or a cancel is in the record as the client
+wrote it. Everybody who may read the trail reads it, so do not put a secret
+there.
 
 ## Actions
 
@@ -92,8 +93,14 @@ may read the trail reads it, so do not put a secret there.
 | `queue.purge` | `POST /v1/codeq/admin/queues/{command}/purge` | The command | The `state`, `purged`, the number of tasks, and whether there are any `remaining` |
 | `task.requeue` | `POST /v1/codeq/admin/tasks/{id}/requeue` | The task | `command` |
 | `task.delete` | `DELETE /v1/codeq/admin/tasks/{id}` | The task | `command`, and the `status` that the task had |
+| `task.cancel` | `POST /v1/codeq/tasks/{id}/cancel` | The task | `command`, the `status` that the task had, and the `reason`, when the client gave one |
 | `task.cleanup` | `POST /v1/codeq/admin/tasks/cleanup` | Empty: it is for the whole tenant | `before`, the cutoff, and `deleted`, the number of tasks |
 | `dlq.requeue` | `POST /v1/codeq/admin/queues/{command}/dlq/requeue` | The command | `requeued`, the number of tasks, and whether there are any `remaining` |
+
+Producers cancel their own tasks with the same request, and that leaves no record.
+Only a cancel by an administrator, or by a token with `codeq:tasks:cancel`, is an
+action here. A `status` of `IN_PROGRESS` means that a worker had the task: it was
+told, and [decides how the task ends](../README.md#cancel-a-task).
 
 Later releases add actions. A name keeps its spelling and its meaning.
 
@@ -110,8 +117,8 @@ These leave none:
 
 - An action that changed nothing: a `PUT` of what is there already, a `DELETE`
   of a topic or a schedule that does not exist, a pause of a queue that is
-  paused already, a bulk action that found no task. A controller that repeats its
-  writes does not fill the trail.
+  paused already, a second cancel of a task, a bulk action that found no task. A
+  controller that repeats its writes does not fill the trail.
 - A request that never reached the action, because its token was not valid or
   lacked the scope, codeQ could not accept it as it was (`invalid_request`), or
   no leader could take it.

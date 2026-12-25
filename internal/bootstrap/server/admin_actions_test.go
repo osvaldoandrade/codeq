@@ -13,11 +13,12 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
 )
 
-// adminWrites returns the writes that are registered under the administrative
-// prefix.
+// adminWrites returns the registered writes that are for the audit trail: all of
+// them under the administrative prefix, and elsewhere what adminActions names.
 func adminWrites(routes gin.RoutesInfo) gin.RoutesInfo {
 	return slices.DeleteFunc(slices.Clone(routes), func(route gin.RouteInfo) bool {
-		return route.Method == http.MethodGet || !strings.HasPrefix(route.Path, adminPrefix)
+		named := adminActions[route.Path][route.Method] != ""
+		return route.Method == http.MethodGet || !named && !strings.HasPrefix(route.Path, adminPrefix)
 	})
 }
 

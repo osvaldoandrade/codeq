@@ -588,7 +588,7 @@ func TestCancelLeavesTheNextTaskOfAnIDAlone(t *testing.T) {
 	}
 	clock.Add(int64(time.Second))
 	next := enqueueAbsolute(t, repo, clock, id, "", time.Time{}, 100)
-	if got, err := repo.cancelWaiting(seen, nil, cancelReason); !errors.Is(err, domain.ErrTaskNotFound) {
+	if got, err := repo.cancelWaiting(context.Background(), seen, nil, cancelReason); !errors.Is(err, domain.ErrTaskNotFound) {
 		t.Fatalf("cancel of the task before: %+v, %v; want ErrTaskNotFound", got, err)
 	}
 	if got := mustGet(t, repo, id); got.Status != domain.StatusPending || !got.CreatedAt.Equal(next.CreatedAt) {

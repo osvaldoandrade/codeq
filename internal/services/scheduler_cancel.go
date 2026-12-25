@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -51,6 +52,9 @@ func (s *schedulerService) CancelTask(ctx context.Context, cancel coretask.Cance
 	if err := cancel.Validate(); err != nil {
 		return nil, err
 	}
+	entry := audit.FromContext(ctx)
+	entry.Text(audit.DetailCommand, string(cancel.Command))
+	entry.Text(audit.DetailReason, cancel.Reason)
 	cancelled, err := s.repo.CancelTask(ctx, cancel)
 	if err != nil {
 		return nil, expiredIsUnknown(err)

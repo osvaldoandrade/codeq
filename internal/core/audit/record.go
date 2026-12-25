@@ -25,6 +25,7 @@ var (
 	QueuePurge     = declare("queue.purge")
 	TaskRequeue    = declare("task.requeue")
 	TaskDelete     = declare("task.delete")
+	TaskCancel     = declare("task.cancel")
 	TaskCleanup    = declare("task.cleanup")
 	DLQRequeue     = declare("dlq.requeue")
 )
@@ -95,7 +96,8 @@ const (
 	DetailCommand = "command"
 	// DetailTaskID is the task that a run of a schedule created.
 	DetailTaskID = "taskId"
-	// DetailStatus is the status that a deleted task had.
+	// DetailStatus is the status that a task had before it was deleted or
+	// cancelled.
 	DetailStatus = "status"
 	// DetailPaused says whether a schedule is paused after the action.
 	DetailPaused = "paused"

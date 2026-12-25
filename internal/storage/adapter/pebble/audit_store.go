@@ -66,6 +66,12 @@ func auditTime(t time.Time) []byte {
 // everything that the record says has to be noted before. An action that takes
 // several commits leaves its record to AuditStore.Append.
 func (d *DB) commitAudited(ctx context.Context, b *pebbledb.Batch) error {
+	return commitAuditedWith(ctx, b, d.CommitBatch)
+}
+
+// commitAuditedWith is commitAudited for a caller that holds what CommitBatch
+// would take, and so has a commit of its own.
+func commitAuditedWith(ctx context.Context, b *pebbledb.Batch, commit func(*pebbledb.Batch) error) error {
 	entry := audit.FromContext(ctx)
 	entry.Stage(func(record audit.Record) error {
 		payload, err := json.Marshal(record)
@@ -74,7 +80,7 @@ func (d *DB) commitAudited(ctx context.Context, b *pebbledb.Batch) error {
 		}
 		return b.Set(auditKey(record), payload, nil)
 	})
-	if err := d.CommitBatch(b); err != nil {
+	if err := commit(b); err != nil {
 		return err
 	}
 	entry.Applied()

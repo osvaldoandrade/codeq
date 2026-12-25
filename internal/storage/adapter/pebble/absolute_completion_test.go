@@ -102,7 +102,7 @@ func TestAbsoluteCompletionRefusesStaleAcknowledgements(t *testing.T) {
 	}
 	clock.Add(int64(time.Millisecond))
 	again := enqueueAbsolute(t, repo, clock, first.ID, "", time.Time{}, 100)
-	if err := db.retireCompletedAbsolute(first); !errors.Is(err, domain.ErrTaskNotInProgress) {
+	if err := db.retireCompletedAbsolute(ctx, first); !errors.Is(err, domain.ErrTaskNotInProgress) {
 		t.Fatalf("stale acknowledgement against the re-published ID = %v", err)
 	}
 	if got, err := repo.Get(ctx, again.ID); err != nil || got == nil || !got.CreatedAt.Equal(again.CreatedAt) {
@@ -121,7 +121,7 @@ func TestAbsoluteCompletionAfterDeadlineIsRefused(t *testing.T) {
 		t.Fatalf("claim=%+v,%v,%v", claimed, ok, err)
 	}
 	clock.Store(task.ExpiresAt.Add(time.Second).UnixNano())
-	if err = db.retireCompletedAbsolute(claimed); err == nil {
+	if err = db.retireCompletedAbsolute(ctx, claimed); err == nil {
 		t.Fatal("acknowledgement after the deadline retired the task")
 	}
 	if identity, e := db.readAbsoluteIdentity(task.ID); e != nil || identity == nil {

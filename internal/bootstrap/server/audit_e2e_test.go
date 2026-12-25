@@ -20,6 +20,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -92,6 +93,8 @@ type auditWorld struct {
 	// held one that a worker has, and done one that has a result.
 	dead                []string
 	waiting, held, done string
+	// withdrawn is a ready task that an administrator cancels.
+	withdrawn string
 }
 
 func newAuditWorld(t *testing.T, prepare func(*config.Config)) *auditWorld {
@@ -134,7 +137,7 @@ func (w *auditWorld) fill() {
 		w.expect(w.call(http.MethodPost, pathTasks+"/"+id+"/nack", w.worker, map[string]any{keyReason: auditSecret}), http.StatusOK, "", "nack")
 		w.dead = append(w.dead, id)
 	}
-	w.waiting = w.create("WAITING", 3)
+	w.waiting, w.withdrawn = w.create("WAITING", 3), w.create("WITHDRAWN", 3)
 	w.held = w.create("HELD", 3)
 	w.claim("HELD", w.held)
 	w.done = w.create("DONE", 3)
@@ -157,6 +160,7 @@ const (
 	purgeQueueRoute     = "POST /v1/codeq/admin/queues/:command/purge"
 	requeueDLQRoute     = "POST /v1/codeq/admin/queues/:command/dlq/requeue"
 	cleanupRoute        = "POST /v1/codeq/admin/tasks/cleanup"
+	cancelTaskRoute     = "POST /v1/codeq/tasks/:id/cancel"
 )
 
 // steps uses every administrative write in every way that ends differently for
@@ -203,6 +207,14 @@ func (w *auditWorld) steps(cutoff string) []auditStep {
 		{runScheduleRoute, schedule + "weekly/run", nil, http.StatusNotFound, refusal(audit.ScheduleRun, "weekly", "not_found", nil)},
 		{deleteScheduleRoute, schedule + "nightly", nil, http.StatusNoContent, audit.Record{Action: audit.ScheduleDelete, Target: "nightly", VersionBefore: 2}},
 		{deleteScheduleRoute, schedule + "nightly", nil, http.StatusNoContent, audit.Record{}},
+
+		{cancelTaskRoute, pathCancel(w.withdrawn), map[string]any{keyReason: "a wrong batch"}, http.StatusOK, audit.Record{Action: audit.TaskCancel, Target: w.withdrawn, Detail: map[string]any{"command": "WITHDRAWN", "status": "PENDING", "reason": "a wrong batch"}}},
+		{cancelTaskRoute, pathCancel(w.withdrawn), map[string]any{keyReason: "me too"}, http.StatusOK, audit.Record{}},
+		{cancelTaskRoute, pathCancel(w.held), nil, http.StatusOK, audit.Record{Action: audit.TaskCancel, Target: w.held, Detail: map[string]any{"command": "HELD", "status": "IN_PROGRESS"}}},
+		{cancelTaskRoute, pathCancel(w.held), nil, http.StatusOK, audit.Record{}},
+		{cancelTaskRoute, pathCancel(w.dead[0]), nil, http.StatusConflict, refusal(audit.TaskCancel, w.dead[0], "task_already_finished", map[string]any{"command": "DEAD", "status": "FAILED"})},
+		{cancelTaskRoute, pathCancel("no-such-task"), nil, http.StatusNotFound, refusal(audit.TaskCancel, "no-such-task", "task_not_found", nil)},
+		{cancelTaskRoute, pathCancel(w.held), map[string]any{keyReason: strings.Repeat("x", 1025)}, http.StatusBadRequest, audit.Record{}},
 
 		{requeueTaskRoute, pathAdminTask(w.dead[0]) + "/requeue", nil, http.StatusOK, audit.Record{Action: audit.TaskRequeue, Target: w.dead[0], Detail: forDead}},
 		{requeueTaskRoute, pathAdminTask(w.dead[0]) + "/requeue", nil, http.StatusConflict, refusal(audit.TaskRequeue, w.dead[0], "task_not_in_dlq", forDead)},
@@ -369,6 +381,39 @@ func (w *auditWorld) expectNoSecretIn(data json.RawMessage, records int) {
 	}
 }
 
+// TestOnlyTheCancelOfAnAdministratorIsRecorded: producers withdraw their tasks
+// with the same request, and nobody administers anything then, nor when a worker
+// lets go of a task that somebody asked to cancel.
+func TestOnlyTheCancelOfAnAdministratorIsRecorded(t *testing.T) {
+	const command = "WITHDRAWN"
+	s := newBindingSuite(t)
+	producer, operations := s.producerToken(isoTenantA), s.scopedToken(isoTenantA, []string{auth.ScopeTasksCancel}, nil)
+	cancel := func(token, id string, status int) {
+		t.Helper()
+		s.expect(s.call(http.MethodPost, pathCancel(id), token, nil), status, "", "cancel")
+	}
+	cancel(producer, s.createTask(producer, command), http.StatusOK)
+	cancel(producer, "no-such-task", http.StatusNotFound)
+	if got := s.trail(s.adminToken(isoTenantA), ""); len(got) != 0 {
+		t.Fatalf("a producer that withdraws its tasks left %+v", got)
+	}
+
+	held, worker := s.createTask(producer, command), s.workerToken(isoTenantA, "worker")
+	claim := s.call(http.MethodPost, pathClaim, worker, map[string]any{keyCommands: []string{command}})
+	if s.expect(claim, http.StatusOK, "", "claim"); claim.body[keyID] != held {
+		t.Fatalf("claimed %s, want %s", claim.raw, held)
+	}
+	cancel(operations, held, http.StatusOK)
+	s.expect(s.call(http.MethodPost, pathTasks+"/"+held+"/nack", worker, map[string]any{}), http.StatusOK, "", "nack")
+	if r := s.call(http.MethodGet, pathTasks+"/"+held, producer, nil); r.body[keyStatus] != statusCancelled {
+		t.Fatalf("the task is %s, want it cancelled", r.raw)
+	}
+	got := s.trail(s.adminToken(isoTenantA), "")
+	if len(got) != 1 || got[0].Action != audit.TaskCancel || got[0].Target != held || got[0].Actor != "api-key-of-"+isoTenantA || got[0].Detail["status"] != statusInProgress {
+		t.Fatalf("the trail has %+v, want the cancel of %s by the API key", got, held)
+	}
+}
+
 // TestAnOperatorReadsTheTrailOfEveryTenant: with ?allTenants=true the trails of
 // all tenants are one, page by page, and a filter goes through all of it. The
 // cursor of an operator shows a tenant nothing but its own trail.
@@ -505,6 +550,7 @@ func counterValue(t *testing.T, name string) float64 {
 // the leader is gone, the next one goes on with it.
 func TestTheTrailOutlivesItsLeader(t *testing.T) {
 	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: staticForwardConfig})
+	c.waitClusterVersion(clusterversion.Build().Max) // for the cancel
 	leader := c.waitLeaderOfAll(30 * time.Second)
 	follower := c.others(leader)[0]
 	send := func(node int, method, path string, body any, request string, status int) {
@@ -530,10 +576,11 @@ func TestTheTrailOutlivesItsLeader(t *testing.T) {
 	c.expect(c.claim(follower, fwdToken, 0), http.StatusOK, "", "claim it")
 	send(follower, http.MethodPost, pathTasks+"/"+dead.body[keyID].(string)+"/nack", map[string]any{}, "nack", http.StatusOK)
 	send(follower, http.MethodPost, pathAdminQueues+"/"+fwdCommand+"/dlq/requeue", nil, "bulk", http.StatusOK)
+	send(follower, http.MethodPost, pathCancel(dead.body[keyID].(string)), nil, "cancel", http.StatusOK)
 
-	first := trail(leader, 3)
+	first := trail(leader, 4)
 	for _, node := range c.others(leader) {
-		if got := trail(node, 3); got != first {
+		if got := trail(node, 4); got != first {
 			t.Fatalf("%s has the trail\n%s\nthe leader has\n%s", c.nodes[node].id, got, first)
 		}
 	}
@@ -544,7 +591,7 @@ func TestTheTrailOutlivesItsLeader(t *testing.T) {
 			t.Errorf("the record %+v does not name the caller", record)
 		}
 	}
-	if want := []string{"bulk succeeded", "refused refused", "create succeeded"}; !slices.Equal(requests, want) {
+	if want := []string{"cancel succeeded", "bulk succeeded", "refused refused", "create succeeded"}; !slices.Equal(requests, want) {
 		t.Fatalf("the trail has %q, want %q", requests, want)
 	}
 
@@ -554,7 +601,7 @@ func TestTheTrailOutlivesItsLeader(t *testing.T) {
 		return c.call(next, http.MethodPut, topic, fwdToken, topicBody(30), map[string]string{"X-Request-Id": "change"}).status == http.StatusOK
 	})
 	for _, node := range append(c.others(next), next) {
-		after := recordsOf(t, trail(node, 4))
+		after := recordsOf(t, trail(node, 5))
 		if after[0].RequestID != "change" || after[0].VersionBefore != 1 || after[0].VersionAfter != 2 {
 			t.Errorf("the newest record on %s is %+v", c.nodes[node].id, after[0])
 		}
