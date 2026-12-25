@@ -72,12 +72,15 @@ func mustGet(t *testing.T, repo repository.TaskRepository, id string) *domain.Ta
 	return task
 }
 
+// mustStats returns the counters of the queue, without what the leader says about
+// its dispatch.
 func mustStats(t *testing.T, repo repository.TaskRepository) domain.QueueStats {
 	t.Helper()
 	st, err := repo.QueueStats(context.Background(), dlqCmd, dlqTenant)
 	if err != nil {
 		t.Fatalf("stats: %v", err)
 	}
+	st.DispatchStats = nil
 	return *st
 }
 

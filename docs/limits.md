@@ -14,6 +14,13 @@ of a body, the setting that holds it.
 | `limits.maxClaimBatch` | `LIMITS_MAX_CLAIM_BATCH` | `10` | Tasks one batch claim, or one `Ready` of a worker stream, may ask for | `400 invalid_request` |
 | `limits.minScheduleIntervalSeconds` | `LIMITS_MIN_SCHEDULE_INTERVAL_SECONDS` | `1` | How often a schedule may fire: the least number of seconds between any two of its slots, checked when it is stored | `400 invalid_request` |
 
+One setting of the group refuses nothing. A claim over it waits until the tenant
+has fewer tasks in progress ([dispatch limits](dispatch-limits.md)):
+
+| Setting | Environment | Default | What it bounds |
+|---|---|---|---|
+| `limits.tenantMaxInFlight` | `LIMITS_TENANT_MAX_IN_FLIGHT` | `0` (no limit) | Tasks in progress in all queues of one tenant together |
+
 ```yaml
 limits:
   maxBodyBytes: 4194304
@@ -30,6 +37,7 @@ stops the server at startup with the name of the setting:
 - The batch limits are from 1 to 10000.
 - `minScheduleIntervalSeconds` is at least 1. The default allows every schedule,
   since no rule fires more often than once a second.
+- `tenantMaxInFlight` is from 0 to 2147483647.
 
 A follower applies `maxBodyBytes` before it forwards a request, and the leader
 applies all of them. Give all nodes of a cluster the same limits.

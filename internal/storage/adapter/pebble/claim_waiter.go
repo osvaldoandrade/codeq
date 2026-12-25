@@ -126,10 +126,16 @@ func (w *claimWaiter) Close() {
 	for _, p := range w.places {
 		p.repo.db.activity.close(p)
 	}
-	for _, p := range w.held {
+	for _, woken := range w.held {
 		// Whether this claim got as far as the queue it was woken for is
-		// not known here. If tasks are left in it, somebody has to come.
-		p.repo.passOn(p.ref.cmd, p.ref.tenant)
+		// not known here. If tasks are left in it, somebody has to come. They
+		// may be in another shard than the one that woke it: the shards share
+		// their caps, so a lease that ends in one makes room for all.
+		for _, p := range w.places {
+			if p.ref == woken.ref {
+				p.repo.passOn(p.ref.cmd, p.ref.tenant)
+			}
+		}
 	}
 }
 

@@ -39,6 +39,7 @@ type Policy struct {
 	MaxConsumers       int        `json:"maxConsumers,omitempty"`
 	AbsoluteExpiry     bool       `json:"absoluteExpiry,omitempty"`
 	VisibilityFloor    *time.Time `json:"visibilityFloor,omitempty"`
+	Dispatch
 }
 
 // WithDefaults returns the policy a queue works under: what p sets, and for
@@ -109,6 +110,7 @@ func SamePolicy(left, right Policy) bool {
 		left.RetentionSeconds == right.RetentionSeconds &&
 		left.MaxConsumers == right.MaxConsumers &&
 		left.AbsoluteExpiry == right.AbsoluteExpiry && sameFloor(left.VisibilityFloor, right.VisibilityFloor) &&
+		left.Dispatch == right.Dispatch &&
 		slices.Equal(left.PriorityTiers, right.PriorityTiers)
 }
 
@@ -135,7 +137,10 @@ func validatePolicy(topicName string, policy Policy) error {
 	if err := validateRetryAndDLQ(topicName, policy); err != nil {
 		return err
 	}
-	return validateLimits(policy)
+	if err := validateLimits(policy); err != nil {
+		return err
+	}
+	return policy.validateDispatch()
 }
 
 func validatePriorities(priorities []int) error {

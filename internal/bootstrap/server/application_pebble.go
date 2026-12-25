@@ -536,10 +536,13 @@ func (rt *pebbleRuntime) routeRepositories() error {
 	}
 	rt.queueStates = queueStates
 	announcePolicyEnforcement(context.Background(), rt.logger, rt.dbs[0], rt.cfg.MaxAttemptsDefault)
+	inFlight := pebblestore.NewInFlight(declaredLimits(rt.cfg).TenantMaxInFlight)
 	for i, db := range rt.dbs {
 		db.SetTopicPolicyReader(rt.topicStore)
 		db.SetPolicyDefaults(policyDefaults(rt.cfg))
 		db.SetFinishedIndex(func() error { return rt.gate.Require(clusterversion.FinishedIndex) })
+		db.ShareInFlight(inFlight)
+		db.SetDispatchLimits(func() bool { return rt.gate.Enabled(clusterversion.DispatchLimits) })
 		if rt.guard != nil {
 			db.SetCreateAdmission(rt.guard.AdmitCreate)
 		}
@@ -766,14 +769,17 @@ func (rt *pebbleRuntime) httpEngine() *gin.Engine {
 }
 
 func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.SchedulerService, results services.ResultsService) *Application {
-	topics := topicsapp.NewGatedStore(rt.topicStore, func() error { return rt.gate.Require(clusterversion.TopicCatalog) })
+	topics := topicsapp.NewService(
+		topicsapp.NewGatedStore(rt.topicStore, func() error { return rt.gate.Require(clusterversion.TopicCatalog) }), time.Now,
+		topicsapp.WithDispatchLimits(func() error { return rt.gate.Require(clusterversion.DispatchLimits) }),
+	)
 	app := &Application{
 		Config:      rt.cfg,
 		Engine:      engine,
 		Scheduler:   scheduler,
 		Results:     results,
 		Subs:        rt.subs,
-		Topics:      topicsapp.NewService(topics, time.Now),
+		Topics:      topics,
 		Logger:      rt.logger,
 		TZ:          rt.loc,
 		RateLimiter: rt.limiter,

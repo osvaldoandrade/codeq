@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -58,7 +59,7 @@ func TestCreateHoldsDelaysToTheLimit(t *testing.T) {
 			t.Errorf("%s: %+v, %v; want invalid_request naming limits.maxDelaySeconds", name, task, err)
 		}
 	}
-	if after, err := svc.QueueStats(ctx, "render", scopeTenantA); err != nil || *after != *stored {
+	if after, err := svc.QueueStats(ctx, "render", scopeTenantA); err != nil || !reflect.DeepEqual(after, stored) {
 		t.Fatalf("refused creates changed the queue from %+v to %+v (%v)", stored, after, err)
 	}
 }

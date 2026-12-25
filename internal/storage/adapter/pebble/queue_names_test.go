@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -153,7 +154,7 @@ func fillQueue(t *testing.T, repo *TaskRepository, cmd domain.Command, tenant st
 
 // oneInEach are the counters of a queue as fillQueue leaves it.
 func oneInEach(cmd domain.Command) domain.QueueStats {
-	return domain.QueueStats{Command: cmd, Ready: 1, Delayed: 1, InProgress: 1, DLQ: 1}
+	return domain.QueueStats{Command: cmd, Ready: 1, Delayed: 1, InProgress: 1, DLQ: 1, DispatchStats: &domain.DispatchStats{InFlight: 1}}
 }
 
 // expectFound holds a repository that has just read the index to one ready
@@ -251,8 +252,12 @@ func TestAQueueTouchesOnlyItsOwnEntries(t *testing.T) {
 	expectAll := func(when string) {
 		t.Helper()
 		for _, q := range queues {
-			if stats, err := repo.QueueStats(ctx, q.cmd, q.tenant); err != nil || *stats != oneInEach(q.cmd) {
-				t.Fatalf("%s: counters of %q of %q: %+v, %v; want one task in each state", when, q.cmd, q.tenant, stats, err)
+			stats, err := repo.QueueStats(ctx, q.cmd, q.tenant)
+			if err != nil {
+				t.Fatalf("%s: counters of %q of %q: %v", when, q.cmd, q.tenant, err)
+			}
+			if !reflect.DeepEqual(*stats, oneInEach(q.cmd)) {
+				t.Fatalf("%s: counters of %q of %q: %+v, %+v; want one task in each state", when, q.cmd, q.tenant, stats, stats.DispatchStats)
 			}
 			for state, id := range map[domain.QueueState]string{
 				domain.QueueStateReady: q.ready, domain.QueueStateDelayed: q.later, domain.QueueStateInProgress: q.leased, domain.QueueStateDLQ: q.failed,

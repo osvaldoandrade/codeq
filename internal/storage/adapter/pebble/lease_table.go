@@ -12,12 +12,15 @@ import (
 
 // leaseEntry is the in-memory record for one in-progress task's lease.
 // Kept tiny because the reaper iterates the whole table on every sweep
-// — 32 bytes per active task × 1M concurrent leases = 32 MiB cap.
+// — 64 bytes per active task × 1M concurrent leases = 64 MiB cap.
 type leaseEntry struct {
 	workerID string
 	cmd      domain.Command // for reaper's per-(cmd,tenant) backoff bookkeeping
 	tenantID string
 	untilU   int64 // unix seconds; reaper compares against time.Now().Unix()
+	// place is where InFlight counts the lease. It is nil in a table that does
+	// not count.
+	place *queueLoad
 }
 
 // leaseTable is the Phase 6 / M2 replacement for the on-disk KeyLease
@@ -37,28 +40,68 @@ type leaseEntry struct {
 // makes ForEach iteration (reaper) much more expensive because of
 // the load-then-CAS-replace pattern, and reaper iteration cost is
 // the hot path we're trying to win back from Pebble.
+//
+// Every entry is also a place in inFlight, so every way in and out of the table
+// keeps the counts right. The caps hold what this node dispatches, so the
+// table of a shard that it does not lead does not count: its entries are those
+// of an earlier leadership, or of the store as it was opened.
 type leaseTable struct {
-	mu sync.RWMutex
-	m  map[string]leaseEntry
+	inFlight *InFlight // set before the first use of the table
+
+	mu     sync.RWMutex
+	m      map[string]leaseEntry
+	counts bool
+	// ended holds the tasks whose lease ended while recoverLeases runs, and is
+	// nil otherwise (recover).
+	ended map[string]struct{}
 }
 
 func newLeaseTable() *leaseTable {
-	return &leaseTable{m: make(map[string]leaseEntry, 1024)}
+	return &leaseTable{
+		inFlight: NewInFlight(0),
+		m:        make(map[string]leaseEntry, 1024),
+		counts:   true,
+	}
 }
 
-// Set installs the lease unconditionally, replacing any previous
-// entry. Called by Claim / ClaimMany / completeClaim.
+// Set installs a lease that the store says exists, replacing any previous
+// entry. The caps have no say in it.
 func (t *leaseTable) Set(taskID, workerID string, cmd domain.Command, tenantID string, untilU int64) {
+	t.grant(taskID, leaseEntry{workerID: workerID, cmd: cmd, tenantID: tenantID, untilU: untilU})
+}
+
+// grant installs the lease e, replacing any previous entry. A claim hands over
+// the place it took in e.place.
+func (t *leaseTable) grant(taskID string, e leaseEntry) {
 	t.mu.Lock()
-	t.m[taskID] = leaseEntry{workerID: workerID, cmd: cmd, tenantID: tenantID, untilU: untilU}
-	t.mu.Unlock()
+	defer t.mu.Unlock()
+	t.putLocked(taskID, e)
+}
+
+func (t *leaseTable) putLocked(taskID string, e leaseEntry) {
+	delete(t.ended, taskID)
+	replaced := t.m[taskID].place
+	if t.counts && e.place == nil {
+		e.place = t.inFlight.add(e.cmd, refOf(e.cmd, e.tenantID))
+	}
+	if !t.counts {
+		// The shard went to another leader while the claim committed.
+		replaced, e.place = e.place, nil
+	}
+	t.m[taskID] = e
+	t.inFlight.giveUp(replaced)
 }
 
 // Delete drops the entry for taskID. Idempotent.
 func (t *leaseTable) Delete(taskID string) {
 	t.mu.Lock()
+	place := t.m[taskID].place
 	delete(t.m, taskID)
+	if t.ended != nil {
+		t.ended[taskID] = struct{}{}
+	}
 	t.mu.Unlock()
+	t.inFlight.giveUp(place)
 }
 
 // Get returns the entry and whether it exists. Reaper uses this to
@@ -118,8 +161,64 @@ func (t *leaseTable) Clear() {
 		return
 	}
 	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.uncountLocked()
 	t.m = make(map[string]leaseEntry, 1024)
+}
+
+// setCounting says whether the leases of the table count toward the caps, which
+// they do while this node leads the shard.
+func (t *leaseTable) setCounting(counts bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !counts {
+		t.uncountLocked()
+	}
+	t.counts = counts
+}
+
+// counting reports whether this node dispatches the tasks of the shard and
+// knows their leases.
+func (t *leaseTable) counting() bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.counts
+}
+
+// uncountLocked gives up the places of every entry. Caller holds mu.
+func (t *leaseTable) uncountLocked() {
+	for id, e := range t.m {
+		if e.place != nil {
+			t.inFlight.giveUp(e.place)
+			e.place = nil
+			t.m[id] = e
+		}
+	}
+}
+
+// recovering starts a scan of the store for leases, and the returned function
+// ends it.
+func (t *leaseTable) recovering() func() {
+	t.mu.Lock()
+	t.ended = make(map[string]struct{})
 	t.mu.Unlock()
+	return func() {
+		t.mu.Lock()
+		t.ended = nil
+		t.mu.Unlock()
+	}
+}
+
+// recover installs a lease that a scan found. The scan is not alone: a result
+// that passed the leader gate commits next to it. If the lease has ended since
+// the scan read the task, its entry would come back here after Delete took it,
+// and hold a place until the lease would have run out.
+func (t *leaseTable) recover(taskID string, e leaseEntry) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if _, over := t.ended[taskID]; !over {
+		t.putLocked(taskID, e)
+	}
 }
 
 // Len returns the current entry count. Used by tests and metrics.
@@ -147,6 +246,7 @@ func (r *TaskRepository) recoverLeases() error {
 	if r.leases == nil {
 		r.leases = r.db.Leases
 	}
+	defer r.leases.recovering()()
 	return r.db.eachEntry(domain.QueueStateInProgress, func(entry queuekey.Entry) {
 		id := string(entry.ID)
 		taskJSON, err := r.db.Get(KeyTask(id))
@@ -158,7 +258,7 @@ func (r *TaskRepository) recoverLeases() error {
 			return
 		}
 		if until, leased := storedLeaseEnd(&t); leased {
-			r.leases.Set(id, t.WorkerID, t.Command, t.TenantID, until)
+			r.leases.recover(id, leaseEntry{workerID: t.WorkerID, cmd: t.Command, tenantID: t.TenantID, untilU: until})
 		}
 	})
 }

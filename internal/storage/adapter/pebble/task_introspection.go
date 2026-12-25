@@ -19,7 +19,18 @@ func (r *TaskRepository) PendingLength(ctx context.Context, cmd domain.Command) 
 	return r.db.entriesOf(cmd, "", domain.QueueStateReady).count()
 }
 
+// QueueStats counts the tasks of a queue by state and, on the node that
+// dispatches them, says how many workers hold and may hold.
 func (r *TaskRepository) QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error) {
+	stats, err := r.countStates(cmd, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	stats.DispatchStats, err = dispatchStats(ctx, []*TaskRepository{r}, cmd, tenantID, stats.Ready)
+	return stats, err
+}
+
+func (r *TaskRepository) countStates(cmd domain.Command, tenantID string) (*domain.QueueStats, error) {
 	stats := &domain.QueueStats{Command: cmd, QueuePause: r.db.queuePause(cmd, tenantID)}
 	for _, in := range []struct {
 		state domain.QueueState

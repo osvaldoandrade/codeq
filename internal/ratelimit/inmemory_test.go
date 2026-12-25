@@ -142,6 +142,10 @@ func TestInMemoryLimiter_ConcurrentSameSubject(t *testing.T) {
 	t.Parallel()
 	l := NewInMemoryLimiter()
 	defer l.Close()
+	// The clock stands still: how many tokens the bucket gains during the test
+	// would depend on how busy the machine is.
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	l.now = func() time.Time { return now }
 
 	b := Bucket{RequestsPerMinute: 60_000, BurstSize: 1000}
 
@@ -171,8 +175,8 @@ func TestInMemoryLimiter_ConcurrentSameSubject(t *testing.T) {
 	if total != int64(concurrency*perGoroutine) {
 		t.Fatalf("total calls: got %d, want %d", total, concurrency*perGoroutine)
 	}
-	if allowed > int64(b.BurstSize)+50 { // small slop for refill during the test
-		t.Errorf("allowed=%d exceeds burst capacity %d by more than slop", allowed, b.BurstSize)
+	if allowed != int64(b.BurstSize) {
+		t.Errorf("allowed=%d, want the burst capacity %d", allowed, b.BurstSize)
 	}
 }
 

@@ -80,6 +80,10 @@ limits:
   # every schedule: nothing fires more often than once a second.
   # Env: LIMITS_MIN_SCHEDULE_INTERVAL_SECONDS.
   minScheduleIntervalSeconds: 1
+  # Tasks in progress in all queues of one tenant together. A claim over it
+  # waits instead of being refused; 0 is no limit. See docs/dispatch-limits.md.
+  # Env: LIMITS_TENANT_MAX_IN_FLIGHT.
+  tenantMaxInFlight: 0
 
 # === Backoff Configuration ===
 # The delay before the next delivery of a task whose lease ran out, or that was
