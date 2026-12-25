@@ -35,10 +35,20 @@ persistenceConfig:
   path: /var/lib/codeq/data
 
   # fsyncOnCommit: Force filesystem sync on every batch commit.
-  # false (default): Faster throughput, but data may be lost on unclean shutdown
+  # false (default): Faster throughput. A killed process and a power failure
+  # lose the writes since the last background sync, see syncIntervalMs.
   # true: Syncs standalone and Raft log/stable/FSM commits, subject to storage fsync.
   # Absolute-expiry topics require true on every storage member before activation.
   fsyncOnCommit: false
+
+  # syncIntervalMs: Without fsyncOnCommit, how often the write-ahead log is
+  # synced in the background, in milliseconds, while there is something to sync.
+  # 100 is the default. On a disk that needs more than a tenth of this for a
+  # sync, they start ten times as long apart as one takes.
+  # 0 turns it off: a write can then stay in the memory of the process, and be
+  # lost with it, for as long as little else is written.
+  # See docs/storage-safety.md. v0.6.x does not start with this key.
+  # syncIntervalMs: 100
 
   # numShards: How many Pebble stores share the writes of this node.
   # Choose it before the first start: it decides where every task is stored, and

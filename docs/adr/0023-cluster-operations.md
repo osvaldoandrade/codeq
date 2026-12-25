@@ -34,10 +34,17 @@ document says how to recover one whose quorum is lost.
 (`application_pebble.go:77`). With it off, the Raft log, the stable store
 that holds the term and the vote, and the state machine all write without
 sync (`internal/raft/log_store.go:44`, `stable_store.go:27`, `fsm.go:34`).
-A write acknowledged by a majority is then safe from a process crash, not
-from a power loss on a majority, and a voter that loses its recorded vote
-can vote twice in a term. `README.md:97` describes the cost of Raft as a
-round trip "plus a majority disk fsync".
+A write acknowledged by a majority is then lost when a majority of the
+processes is killed, or loses its power, at the same time. Without a sync
+Pebble keeps the end of its log in the memory of the process until later
+writes push it out, so on a quiet cluster the write can be minutes old
+([#837](https://github.com/osvaldoandrade/codeq/issues/837); this paragraph
+called the mode safe from a process crash before). Since v0.7.0 a sync in
+the background bounds the loss to about the last `syncIntervalMs` (100), or
+to ten times what a sync takes on a slower disk. A voter that loses its
+recorded vote can vote twice in a term.
+`README.md:97` describes the cost of Raft as a round trip "plus a majority
+disk fsync".
 
 ## Decision
 

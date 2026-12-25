@@ -14,9 +14,19 @@ replicated Raft cluster, with no external broker or database to operate.
 
 | Mode          | Topology                          | Durability                       | Failure model                               |
 |---------------|-----------------------------------|----------------------------------|---------------------------------------------|
-| Single node   | 1 process, 1 Pebble DB            | Pebble WAL + group commit        | Process death loses the unflushed batch     |
+| Single node   | 1 process, 1 Pebble DB            | Pebble WAL + group commit        | A crash loses the last ~100 ms of writes    |
 | Multi-shard   | 1 process, N Pebble DBs           | Per-shard WAL, FNV-1a routing    | Same as single node, N× write parallelism   |
 | Raft cluster  | 3 (or 5) processes, replicated FSM| WAL + replicated log + snapshots | Tolerates `f = (N-1)/2` node failures       |
+
+By default a write is acknowledged before it is on the disk. A sync follows
+within `syncIntervalMs` (100 ms), or within ten times what a sync takes on your
+disk if that is longer. When the process is killed or the machine loses its
+power, the writes since the last sync can be lost; in a cluster only when that
+happens to a majority of the nodes at the same time. With `fsyncOnCommit: true`
+a write is on the disk before it is acknowledged, and a crash loses nothing.
+Both settings belong to `persistenceConfig`;
+[storage safety](docs/storage-safety.md#when-an-acknowledged-write-is-on-the-disk)
+says what each mode can lose.
 
 A node is multi-shard when `numShards` in `persistenceConfig` is greater than
 1. Raft (`raft.enabled`) replicates each shard as its own Raft group, so the
@@ -82,10 +92,16 @@ different, stricter probe: only a leader that has verified its quorum answers
 
 Every write passes through the in-memory lease table and is then committed to
 Pebble. With Raft enabled, the write is first proposed to the replicated log;
-once a majority quorum acks, the FSM applies it to Pebble — `SetRepr` then
-`Commit(NoSync)` in `internal/raft/fsm.go`. The same batch records which log
-entry it came from, so a restarted node goes on from what its store holds
+once a majority quorum acks, the FSM applies it to Pebble
+(`internal/raft/fsm.go`). The same batch records which log entry it came from,
+so a restarted node goes on from what its store holds
 ([storage safety](docs/storage-safety.md#restart-of-a-raft-voter)).
+
+What is written to a Pebble store, Raft's log and vote included, goes through its
+one `Writer` in `internal/storage/walsync`. It syncs each commit with
+`fsyncOnCommit: true`. Otherwise it notes that the store has unsynced commits, and
+one loop per process syncs the stores that have some. The marker of the data
+directory and the cluster record are always synced and need no `Writer`.
 
 ### Sharding
 
@@ -134,11 +150,13 @@ them. The benchmarks complete their tasks now, so new runs cannot be compared
 with these two.
 
 Raft costs 7.5–9× the single-node throughput: every write pays one round-trip
-across `:7000` plus a majority disk fsync. Pick Raft when you need fault
-tolerance (`f = 1` with `N = 3`); pick single-node, optionally sharded, when
-you need the most throughput on one box. The HTTP REST path against Raft tops
-out lower than the gRPC path because of the Go `http.Transport` idle-connection
-mutex on the client, not the cluster.
+to a majority across `:7000`, and each node writes it twice, to the replicated
+log and to the state. None of these runs waited for the disk
+(`fsyncOnCommit: false`). Pick Raft when you need fault tolerance (`f = 1` with
+`N = 3`); pick single-node, optionally sharded, when you need the most
+throughput on one box. The HTTP REST path against Raft tops out lower than the
+gRPC path because of the Go `http.Transport` idle-connection mutex on the
+client, not the cluster.
 
 ## When to use codeq
 
