@@ -6,6 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
@@ -13,10 +16,13 @@ import (
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/repository"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/worker"
+	"github.com/osvaldoandrade/codeq/internal/services"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/testutil/hold"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
+	"github.com/osvaldoandrade/codeq/pkg/workerclient"
 )
 
 // newStoppable is a runtime with the stores of some shards and nothing else. The
@@ -209,4 +215,52 @@ func TestShutdownWaitsForALoopInTheMiddleOfItsWork(t *testing.T) {
 			stopWhileHeld(t, rt, &gate, func() { _ = rt.shutdown(context.Background(), nil, nil) })
 		})
 	}
+}
+
+// heldClaims holds a claim of the worker stream before it looks for a task.
+type heldClaims struct {
+	services.SchedulerService
+	gate *hold.Gate
+}
+
+func (c heldClaims) AwaitTask(ctx, wait context.Context, workerID string, commands []domain.Command, leaseSeconds int, tenantID string) (*domain.Task, error) {
+	c.gate.Wait()
+	return c.SchedulerService.AwaitTask(ctx, wait, workerID, commands, leaseSeconds, tenantID)
+}
+
+// TestShutdownWaitsForTheWorkOfAStream: a worker stays connected, so a shutdown
+// cuts its stream when the time is up. What the stream has in progress still
+// uses the stores.
+func TestShutdownWaitsForTheWorkOfAStream(t *testing.T) {
+	rt := newRoutable(t)
+	app := &Application{}
+	if err := installValidators(app, rt.cfg); err != nil {
+		t.Fatal(err)
+	}
+	var gate hold.Gate
+	gate.Close()
+	claims := heldClaims{services.NewSchedulerService(rt.taskRepo, nil, nil, rt.loc, time.Now, 60, 50, 5, topicTestBackoffPolicy, 1, 3), &gate}
+	rt.cfg.WorkerStreamAddr = "127.0.0.1:0"
+	stream, err := startWorkerStreamServer(rt.cfg, claims, nil, app.WorkerValidator, nil, worker.NewSessions(), rt.logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := workerclient.New(workerclient.Config{
+		Addr: stream.lis.Addr().String(), Token: "dev-token", Commands: []string{"render"}, Concurrency: 1,
+		DialOptions: []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worker.Close()
+	left := make(chan struct{})
+	go func() {
+		defer close(left)
+		_ = worker.Run(context.Background(), func(context.Context, workerclient.Task) workerclient.Result { return workerclient.Completed(nil) })
+	}()
+
+	over, cancel := context.WithCancel(context.Background())
+	cancel()
+	stopWhileHeld(t, rt, &gate, func() { _ = rt.shutdown(over, stream, nil) })
+	<-left
 }

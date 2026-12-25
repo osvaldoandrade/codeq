@@ -83,7 +83,10 @@ func stopGRPCServer(ctx context.Context, handle *grpcServerHandle) {
 		select {
 		case <-done:
 		case <-ctx.Done():
+			// Stop cuts the streams and does not wait for the work they have in
+			// progress, which uses the stores. GracefulStop does, and ends now.
 			handle.srv.Stop()
+			<-done
 		}
 	}
 	if handle.lis != nil {
