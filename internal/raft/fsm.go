@@ -144,6 +144,11 @@ func (f *fsm) apply(log *hraft.Log) error {
 //
 // Entries without writes never get here (hasWrites). The state holds them when
 // it holds every write before them, so the log says how far it is.
+//
+// While a snapshot replaces the state, the state is empty and holds nothing that
+// the log does not have any more. A group without a single write looks the same
+// once its log is cut, which takes thousands of elections; it says zero until
+// the first write.
 func (f *fsm) holdsUpTo(handed uint64) uint64 {
 	f.reading.RLock()
 	defer f.reading.RUnlock()
@@ -154,7 +159,7 @@ func (f *fsm) holdsUpTo(handed uint64) uint64 {
 	for i := reached + 1; i <= handed; i++ {
 		var entry hraft.Log
 		err := f.log.GetLog(i, &entry)
-		if errors.Is(err, hraft.ErrLogNotFound) {
+		if errors.Is(err, hraft.ErrLogNotFound) && reached != 0 {
 			continue // cut off behind a snapshot of the state
 		}
 		if err != nil || hasWrites(&entry) {
