@@ -1,0 +1,116 @@
+// Package audit holds the rules of the trail of administrative actions: which
+// action leaves a record, what the record says, and which facts can be in one.
+package audit
+
+import (
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// Action names what an administrator did, "<object>.<verb>". Clients filter
+// the trail by it, so a name that was released keeps its spelling.
+type Action string
+
+// The actions that leave a record. docs/audit.md lists them for clients.
+var (
+	TopicUpsert    = declare("topic.upsert")
+	TopicDelete    = declare("topic.delete")
+	ScheduleUpsert = declare("schedule.upsert")
+	ScheduleDelete = declare("schedule.delete")
+	ScheduleRun    = declare("schedule.run")
+	QueuePause     = declare("queue.pause")
+	QueueResume    = declare("queue.resume")
+	QueuePurge     = declare("queue.purge")
+	TaskRequeue    = declare("task.requeue")
+	TaskDelete     = declare("task.delete")
+	TaskCleanup    = declare("task.cleanup")
+	DLQRequeue     = declare("dlq.requeue")
+)
+
+// actions holds every action in the order they are declared.
+var actions []Action
+
+func declare(name string) Action {
+	actions = append(actions, Action(name))
+	return Action(name)
+}
+
+// Actions returns every action, in the order of docs/audit.md.
+func Actions() []Action { return slices.Clone(actions) }
+
+// Outcome says what became of an action.
+type Outcome string
+
+const (
+	// Succeeded says that the action was done.
+	Succeeded Outcome = "succeeded"
+	// Refused says that a rule of the server refused the action and nothing
+	// changed.
+	Refused Outcome = "refused"
+	// Partial says that an action which takes several commits ended after some
+	// of them. The detail counts what they changed.
+	Partial Outcome = "partial"
+	// Unknown says that a write of the action may or may not have been
+	// applied. The detail counts what is known to have changed.
+	Unknown Outcome = "unknown"
+)
+
+// Record is one entry of the trail: an administrative action that changed
+// something, or that a rule refused.
+//
+// Every text in it is a constant of the server, or was bounded when it was
+// noted. It never holds a payload, a result, a token, a webhook or the message
+// of a refusal: the code that acts names each fact by itself (Entry).
+type Record struct {
+	ID string    `json:"id"`
+	At time.Time `json:"at"`
+	// TenantID is the tenant of the token that acted. Its administrators read
+	// the record.
+	TenantID string `json:"tenantId"`
+	// Actor is the subject of that token.
+	Actor  string `json:"actor"`
+	Action Action `json:"action"`
+	// Target names what the action was for: a topic, a schedule, a task or a
+	// command. It is empty for an action on the whole tenant.
+	Target    string  `json:"target"`
+	RequestID string  `json:"requestId"`
+	Outcome   Outcome `json:"outcome"`
+	// Code is the error code that the client got, empty for a success.
+	Code string `json:"code,omitempty"`
+	// VersionBefore and VersionAfter are the versions of the target. A target
+	// that did not exist, or that is gone, has none.
+	VersionBefore int64 `json:"versionBefore,omitempty"`
+	VersionAfter  int64 `json:"versionAfter,omitempty"`
+	// Detail holds the few facts that belong to the action, for example how
+	// many tasks it moved: numbers, booleans and short texts.
+	Detail map[string]any `json:"detail,omitempty"`
+}
+
+// Bounds of the texts of a record, in characters. A path and a request ID come
+// from the client, and so does the reason that some actions take.
+const (
+	maxNameLength      = 256
+	maxRequestIDLength = 128
+	maxTextLength      = 500
+)
+
+// ellipsis ends a text that was cut, so nobody takes a part for the whole.
+const ellipsis = "…"
+
+// bounded returns text as valid UTF-8 of at most limit characters.
+func bounded(text string, limit int) string {
+	text = strings.ToValidUTF8(text, string(utf8.RuneError))
+	if utf8.RuneCountInString(text) <= limit {
+		return text
+	}
+	kept := 0
+	for at := range text {
+		if kept == limit-1 {
+			return text[:at] + ellipsis
+		}
+		kept++
+	}
+	return text
+}
