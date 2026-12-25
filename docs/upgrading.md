@@ -1,0 +1,229 @@
+# Upgrading a cluster
+
+How to move a codeQ installation from one release to the next, what the
+cluster version is, and until when you can go back. The design is
+[ADR 0024](adr/0024-upgrade-contract.md). What changes in each release is in
+[UPGRADING.md](../UPGRADING.md); read its sections first.
+
+## The contract
+
+- **Two adjacent minor releases work together in one cluster.** During a
+  rolling upgrade a node of the new release runs next to nodes of the old one,
+  as leader or as follower. Going from v0.7 to v0.9 means going through v0.8;
+  a build that is too new for the cluster refuses to start.
+- **You can go back to a release as long as the cluster version is not above
+  the one that release has.** Until the version rises past it, the new release
+  writes nothing into the replicated state that the old one cannot apply.
+- **Once the cluster version has risen past the old release there is no way
+  back** with the same data. A build that is too old for the cluster refuses to
+  start instead of misreading it (from v0.7.0 on; see
+  [Rolling back](#rolling-back)).
+
+The contract holds between releases. A build of the main branch in between
+carries no such promise.
+
+CI holds each change to this: the job `upgrade` runs a three-node cluster
+under load through an upgrade from the latest release, and through a rollback
+([What is tested](#what-is-tested)).
+
+## The cluster version
+
+A cluster holds one replicated number, its cluster version. It says which
+features every member can apply. A feature that writes records the previous
+release does not know stays off until the cluster has reached the feature's
+version.
+
+Each minor release has one version, shared by all the features it introduces:
+version 1 is what v0.6.x can apply (and v0.5.x), version 2 is v0.7.0, and so
+on. A cluster is at version 0 while one of its nodes runs a release before
+v0.7.0, because that node cannot say what it supports.
+
+| Version | Feature | What it is | Below its version |
+|---|---|---|---|
+| 1 | `topic-catalog` | Queue topics (`/v1/codeq/admin/topics`) in a Raft cluster | topic administration answers 503 |
+| 1 | `schedule-catalog` | Recurring schedules (`/v1/codeq/admin/schedules`) in a Raft cluster | schedule administration answers 503 and no schedule fires |
+
+The leader raises the version by itself, once every member of the Raft
+configuration, voter or not, reports a build that supports a higher one. It
+asks each member for `GET /version` at its address in `raft.peerHTTPAddrs`. A
+member that does not answer, or has no address there, holds the version where
+it is. The version never goes down.
+
+`GET /version` on any node shows where the cluster stands. It needs no token:
+
+```json
+{
+  "version": "0.7.0", "commit": "…", "builtAt": "…", "goVersion": "…",
+  "minClusterVersion": 0, "maxClusterVersion": 2, "clusterVersion": 1,
+  "pinnedClusterVersion": 1, "clusterId": "…", "nodeId": "codeq-0"
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `minClusterVersion`, `maxClusterVersion` | The cluster versions this build can run at |
+| `clusterVersion` | The cluster version as this node knows it |
+| `pinnedClusterVersion` | `raft.maxClusterVersion` of this node, when set |
+| `clusterId` | The cluster this node belongs to; absent until the first raise |
+| `nodeId` | `raft.selfId`; absent without Raft |
+
+## Rolling upgrade of a Raft cluster
+
+1. Read [UPGRADING.md](../UPGRADING.md) from the release after yours up to the
+   one you install, and check the configuration of each node with the new
+   release: `codeq-server --validate` ([README](../README.md#configuration)). A
+   setting that is gone would stop the node in step 4.
+2. Check that every node names all of its peers in `raft.peerHTTPAddrs`
+   (`RAFT_PEER_HTTP_ADDRS`). Without the addresses the upgrade works, and the
+   cluster version stays where it is.
+3. Decide whether you want to be able to go back. If so, pin the cluster
+   version on every node, together with the new release, at the version of the
+   release you run now: its `maxClusterVersion` on `GET /version`, or `1` for a
+   release before v0.7.0. Set the pin with the environment variable
+   `RAFT_MAX_CLUSTER_VERSION`, which older releases ignore. The same setting in
+   the configuration file, `raft.maxClusterVersion`, has to be deleted before
+   you go back to v0.6.x: it refuses a file with a key it does not know.
+4. Replace the nodes one at a time: stop one, start the new release on the
+   same data directory, and wait until `GET /readyz` answers `200` before you
+   go on. The order does not matter. While a node is down the other two keep
+   the quorum; when it was the leader, writes pause for an election.
+5. When the last node runs the new release, the version rises within seconds,
+   as far as the pin allows. Each node logs `cluster version raised` with the
+   features that are on now.
+6. If you pinned the version, remove the setting once you are satisfied with
+   the release, and restart the nodes one at a time. The version rises when the
+   last pinned node is gone. **From then on you cannot go back.**
+
+A pin on a single node is enough to hold the whole cluster. It never lowers a
+version: a pin below the version the cluster has reached is reported in the log
+and has no effect.
+
+### When the version does not rise
+
+The leader logs what it is waiting for, when that changes and every ten
+minutes: `the cluster version cannot rise yet`, with one reason for each member.
+
+| Reason | What to do |
+|---|---|
+| `… runs a build that supports cluster version N at most` | Upgrade that node |
+| `… sets raft.maxClusterVersion to N` | Remove the pin when you want the version to rise |
+| `… did not report its build: raft.peerHTTPAddrs has no address for …` | Add the address on every node |
+| `… did not report its build: …` | The node is down or cannot be reached over HTTP from the leader |
+| `… the address raft.peerHTTPAddrs gives for A, was answered by B` | The address leads to another node, such as a load balancer; give each node its own |
+| `… belongs to another cluster, …` | That node runs on the volume of another cluster; see below |
+
+### The catalog protocol settings
+
+`raft.topicCatalogProtocol` and `raft.scheduleCatalogProtocol` turned the two
+catalogs on before the cluster version did. v0.7.0 honors them as before: a
+node that sets one to `v1` has the catalog on at any cluster version. It logs a
+warning for each, `codeq-server --validate` names them too, and the next release
+ignores them. Delete them once `clusterVersion` is 1 or above.
+
+## A node without Raft
+
+Stop the server and start the new release on the same data directory. There is
+no other member to wait for, so the cluster version is the highest one the
+build supports as soon as it has started. If you want to be able to go back,
+set `RAFT_MAX_CLUSTER_VERSION` before the first start of the new release; it
+holds back a node without Raft too.
+
+## Rolling back
+
+**While the cluster version is not above the version of the old release**, go
+back the way you came: stop one node, start the old release on the same data
+directory, wait until it serves, go on with the next. The new release has added
+a marker to each store and, from version 1 on, a record with the cluster
+version; releases before v0.7.0 read neither. Going back to such a release, set
+`raft.topicCatalogProtocol` and `raft.scheduleCatalogProtocol` to `v1` if you
+use topics or schedules: it needs them. You can upgrade again later; the new
+release then logs `data directory marked again`, because the old one did not
+keep the marker.
+
+**Once it is above it**, the replicated state can hold records the old release
+does not know:
+
+- A release from v0.7.0 on refuses to start and says so: `the cluster is at
+  version 3 and this build supports 2 at most`. It also refuses to join such a
+  cluster with an empty directory.
+- A release before v0.7.0 does not know the cluster version and starts. **Do not
+  do that**: it drops or misreads what it does not know, and a cluster led by
+  it acts on the result.
+
+The way back is then the data from before the upgrade. codeQ has no backup
+command yet ([#785](https://github.com/osvaldoandrade/codeq/issues/785)); a copy
+of the data directories taken while every node was stopped works, and loses
+what happened since. If you cannot afford that, pin the version during the
+upgrade and roll forward after the raise.
+
+## The data directory
+
+From v0.7.0 on, every Pebble store in a data directory carries a marker:
+
+```json
+{"formatVersion": 1, "numShards": 4, "shardIndex": 2, "clusterId": "…", "createdBy": "0.7.0", "lastOpen": 57}
+```
+
+It belongs to the node and is never replicated: neither taking nor installing
+a Raft snapshot changes it. A directory written by an earlier release is
+adopted by the first start, with a line in the log (`data directory adopted`).
+`lastOpen` is how a start sees that a release that does not know the marker
+has opened the store in the meantime; the marker is then written again.
+
+The server checks it at every start and refuses a directory it does not fit:
+
+| Refusal | Cause | What to do |
+|---|---|---|
+| `created with numShards 4 and the configuration says 8` | `numShards` in `persistenceConfig` was changed | Set it back. The number of shards decides where each task is stored, so it is chosen before the first start; changing it for a directory that holds data needs an offline tool, which is planned after 1.0 |
+| `is shard 1 and shard 0 belongs there` | A shard directory was renamed or mounted in the wrong place | Put each directory back |
+| `belongs to cluster A and peer codeq-1 is cluster B` | The volume of another cluster is attached | Attach the right volume, or start with an empty directory; the node then receives the data from the leader |
+| `has data format 2, written by codeQ …` | A later release wrote the store | Run a release that knows the format |
+
+Releases before v0.7.0 accepted a new `numShards`, and the stores that the new
+number does not use stayed in the directory. The tasks in them have been out of
+reach since:
+
+- After a change between one shard and several, the server starts and logs the
+  paths of the unused stores as a warning. Move them away once you do not need
+  them.
+- After a change to a lower number of shards, the first start of v0.7.0 refuses
+  the directory, because it looks the same as one whose setting was changed a
+  moment ago. If your server has been running with the lower number, do not
+  raise it again: stop the server, move the stores above it (`shard2` and
+  `shard3` when you went from 4 to 2) out of the data directory, and start.
+
+The format of the Pebble files themselves does not change with a new binary
+either. A release that needs a newer one raises it together with the cluster
+version.
+
+## What is tested
+
+`make test-upgrade` builds the latest release and the current tree and runs a
+three-node cluster of real processes with producers, workers and a schedule
+([docs/resilience.md](resilience.md) describes the workload and the
+invariants). CI runs it on every pull request, as the job `upgrade`:
+
+- **Upgrade**: one new node and two old, two new and one old, each with an old
+  node leading and then a new one; three new, then the raise. The catalogs
+  answer `503` until the raise and work after it.
+- **Rollback**: every node goes to the new release with the version pinned, and
+  back to the old release on the marked directories. A cluster from before
+  v0.7.0 does this twice, pinned at `0` and at `1`. Then every node goes to the
+  new release without the pin, up to the raise.
+
+After each run no acknowledged task may be lost, no task finished under a
+valid lease may be delivered again, tasks must have been delivered in every
+phase, and all nodes must hold the same state.
+
+The previous release is the newest `v*` tag the checked-out commit descends
+from. To test an upgrade from another one:
+`make test-upgrade CHAOS_ARGS='-chaos.previous=v0.6.0'`.
+
+## For contributors
+
+A change that writes a record, a key or a field that the previous release does
+not know is a feature of the cluster version of the release in progress.
+Declare it with one line in `internal/core/clusterversion/features.go`, ask the
+gate before the write, add its row to the table above, and say in the changelog
+fragment what the raise turns on. The package documentation says what a feature
+does below its version and how to test it there.

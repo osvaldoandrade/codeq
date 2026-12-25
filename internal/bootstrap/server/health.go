@@ -29,11 +29,21 @@ func registerHealth(app *Application) {
 		// An Application assembled by hand has no checks to run.
 		state = readiness.New(app.Logger)
 	}
-	handler := healthhttp.NewHandler(state, buildinfo.Get)
+	handler := healthhttp.NewHandler(state, app.version)
 	app.Engine.GET("/livez", handler.Live)
 	app.Engine.GET("/readyz", handler.Ready)
 	app.Engine.GET("/healthz", handler.Ready)
 	app.Engine.GET("/version", handler.Version)
+}
+
+// version is the body of GET /version.
+func (app *Application) version() healthhttp.Version {
+	v := healthhttp.Version{Info: buildinfo.Get()}
+	if app.ClusterReport != nil {
+		// An Application assembled by hand belongs to no cluster.
+		v.Report = app.ClusterReport()
+	}
+	return v
 }
 
 // shardHealth is the part of a Pebble shard the storage check uses.

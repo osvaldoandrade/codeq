@@ -96,6 +96,10 @@ shard `FNV-1a-64(taskID) % N`
 owns its own Pebble DB, its own WAL, and its own group-commit coalescer. This
 buys write parallelism on multi-core hardware without crossing the network.
 
+Choose the number before the first start. It decides where every task is
+stored, so a server refuses to start on a data directory that was created with
+another number ([the data directory](docs/upgrading.md#the-data-directory)).
+
 ### Group commit
 
 Both the Pebble layer and the Raft FSM batch concurrent writes before
@@ -348,11 +352,10 @@ writes flow through the shard-0 replicated FSM, followers forward writes
 in-process to a leader configured in `RAFT_PEER_HTTP_ADDRS` (never `307`; `503`
 `leader_unavailable` when no configured leader is known; `504`/`502` without
 `Retry-After` when the outcome of the write is unknown, see
-[docs/errors.md](docs/errors.md)), and snapshots include the catalog. Keep
-`raft.topicCatalogProtocol` empty while upgrading every peer; topic operations
-then fail closed with `503` `feature_unavailable`. After every peer runs a compatible build, set the
-value to `v1` consistently across the cluster (or use
-`RAFT_TOPIC_CATALOG_PROTOCOL=v1`) to enable replicated topic administration.
+[docs/errors.md](docs/errors.md)), and snapshots include the catalog. While a
+node of the cluster still runs a release before v0.7.0, topic operations answer
+`503` `feature_unavailable`; they turn on by themselves at
+[cluster version](docs/upgrading.md#the-cluster-version) 1.
 
 ### List the tasks of a queue state
 
@@ -418,9 +421,10 @@ curl -X PUT http://localhost:8080/v1/codeq/admin/schedules/nightly-sync \
 shows `nextRunAt`, `lastRunAt` and `lastTaskId`. `PUT` is idempotent,
 `GET /v1/codeq/admin/schedules[/{name}]` reads, and `DELETE` removes. A
 schedule that missed slots while no leader ran fires once and resumes. In
-Raft mode set `raft.scheduleCatalogProtocol=v1` (or
-`RAFT_SCHEDULE_CATALOG_PROTOCOL=v1`) on every peer once all run a compatible
-build. See [ADR 0006](docs/adr/0006-recurring-schedules.md).
+Raft mode schedules turn on by themselves at
+[cluster version](docs/upgrading.md#the-cluster-version) 1, when no node runs a
+release before v0.7.0 any more. See
+[ADR 0006](docs/adr/0006-recurring-schedules.md).
 
 For high-throughput producers and workers, use the gRPC streaming API — a
 long-lived bidirectional stream amortizes auth and pipelines acks. See the
@@ -534,7 +538,8 @@ internal/             unexported packages
   buildinfo/          version, commit and build time of the running binary
   cli/                codeq CLI commands, profile config, installer
   core/               domain rules with no storage or transport imports
-  application/        use-cases (schedules, topics)
+  application/        use-cases (schedules, topics, raising the cluster version)
+  peerversion/        asks the peers of a node for GET /version
   raft/               replicated log, FSM, mux transport (:7000)
   readiness/          readiness checks and the draining flag behind /readyz
   repository/         storage contracts consumed by the services
@@ -545,6 +550,7 @@ internal/             unexported packages
   observability/      Prometheus collectors and OpenTelemetry setup
   services/           scheduler, results, callbacks, subscriptions
   storage/adapter/pebble/  Pebble persistence: tasks, results, subscriptions, topics, schedules
+  storage/datadir/    the marker of a data directory, checked at every start
 pkg/                  public packages
   api/                gRPC stubs for the producer and worker stream protocols
   auth/               JWT + tenant scoping
@@ -620,7 +626,9 @@ killed, paused and partitioned nodes is in
 
 What each release changed is in [CHANGELOG.md](CHANGELOG.md). What breaks in a
 release, and what the release after it will change, is in
-[UPGRADING.md](UPGRADING.md): read it before an upgrade.
+[UPGRADING.md](UPGRADING.md): read it before an upgrade. How to upgrade a
+cluster without downtime, and until when you can go back, is in
+[docs/upgrading.md](docs/upgrading.md).
 
 ## Contributing
 

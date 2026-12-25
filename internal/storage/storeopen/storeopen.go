@@ -94,6 +94,11 @@ func (s *Store) open(dir string, fs vfs.FS, options *pebble.Options) error {
 	return nil
 }
 
+// Last returns the mark of the last read-write open of the store in dir, or
+// zero when there was none, without opening it. A read-only open leaves no
+// mark.
+func Last(dir string) (uint64, error) { return newestOptions(vfs.Default, dir) }
+
 // newestOptions returns the highest number of an OPTIONS file in dir, or zero
 // when there is none.
 func newestOptions(fs vfs.FS, dir string) (uint64, error) {

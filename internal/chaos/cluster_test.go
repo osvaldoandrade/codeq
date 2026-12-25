@@ -197,9 +197,17 @@ type Cluster struct {
 	delay time.Duration
 }
 
+// clusterSpec says what the nodes of a cluster run when it starts.
+type clusterSpec struct {
+	// binary is the server every node starts with. Replace changes it.
+	binary string
+	// env is added to what the harness configures on every node, and wins.
+	env []string
+}
+
 // startCluster starts three nodes under dir, each with its own data
 // directory and log file, and waits until one of them leads.
-func startCluster(binary, dir string, env *environment, delay time.Duration, logf func(string, ...any)) (*Cluster, error) {
+func startCluster(spec clusterSpec, dir string, env *environment, delay time.Duration, logf func(string, ...any)) (*Cluster, error) {
 	c := &Cluster{
 		ids:   []string{"n1", "n2", "n3"},
 		nodes: map[string]*node{},
@@ -210,7 +218,7 @@ func startCluster(binary, dir string, env *environment, delay time.Duration, log
 		logf:  logf,
 		delay: delay,
 	}
-	if err := c.layout(binary, dir); err != nil {
+	if err := c.layout(spec, dir); err != nil {
 		c.Close()
 		return nil, err
 	}
@@ -246,7 +254,7 @@ func startCluster(binary, dir string, env *environment, delay time.Duration, log
 
 // layout picks the ports, creates the proxies and writes each node's
 // environment.
-func (c *Cluster) layout(binary, dir string) error {
+func (c *Cluster) layout(spec clusterSpec, dir string) error {
 	free, err := ports.Free(2 * len(c.ids))
 	if err != nil {
 		return err
@@ -261,7 +269,7 @@ func (c *Cluster) layout(binary, dir string) error {
 			return err
 		}
 		c.nodes[id] = &node{
-			id: id, binary: binary, dir: nodeDir, log: logFile,
+			id: id, binary: spec.binary, dir: nodeDir, log: logFile,
 			httpPort: free[2*i], raftAddr: "127.0.0.1:" + strconv.Itoa(free[2*i+1]),
 		}
 	}
@@ -284,7 +292,7 @@ func (c *Cluster) layout(binary, dir string) error {
 		}
 	}
 	for _, id := range c.ids {
-		c.nodes[id].env = c.environment(id)
+		c.nodes[id].env = append(c.environment(id), spec.env...)
 	}
 	return nil
 }
@@ -526,6 +534,16 @@ func (c *Cluster) Restart(id string) error {
 		return err
 	}
 	return c.waitReady(id, startTimeout)
+}
+
+// Replace restarts a node with another binary on the same data directory, as
+// an upgrade or a rollback does. env is added to its environment and wins
+// over what is there.
+func (c *Cluster) Replace(id, binary string, env ...string) error {
+	n := c.nodes[id]
+	n.mark("replace the binary with %s %v", binary, env)
+	n.binary, n.env = binary, append(n.env, env...)
+	return c.Restart(id)
 }
 
 // Pause stops a node's process with SIGSTOP: it keeps its sockets and its

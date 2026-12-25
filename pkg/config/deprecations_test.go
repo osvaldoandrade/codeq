@@ -159,3 +159,41 @@ func TestCheckKeepsTheNoticesOfAnInvalidConfiguration(t *testing.T) {
 		t.Fatalf("Check = %+v, %v; want the error and one deprecated setting", cfg, err)
 	}
 }
+
+// TestTheCatalogSettingsAreDeprecated: the cluster version has taken the place
+// of both, so each one that is set gets a notice that says what to look at
+// before it goes, next to the notice of a setting that is gone. A blank one is
+// not set.
+func TestTheCatalogSettingsAreDeprecated(t *testing.T) {
+	cleanEnvironment(t)
+	t.Setenv("RAFT_SCHEDULE_CATALOG_PROTOCOL", "v1")
+	cfg, err := LoadConfig(writeConfig(t, "allowProducerAsWorker: false\nraft:\n  topicCatalogProtocol: v1\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.Deprecations()
+	if again := cfg.Deprecations(); len(got) != 3 || !slices.Equal(got, again) {
+		t.Fatalf("deprecated settings %+v, then %+v; want the one that is gone and the two catalogs, both times", got, again)
+	}
+	for i, start := range []string{
+		`configuration key "allowProducerAsWorker" was removed in v0.7.0: `,
+		`configuration key "raft.topicCatalogProtocol" (RAFT_TOPIC_CATALOG_PROTOCOL) is deprecated and v0.8.0 ignores it: `,
+		`configuration key "raft.scheduleCatalogProtocol" (RAFT_SCHEDULE_CATALOG_PROTOCOL) is deprecated and v0.8.0 ignores it: `,
+	} {
+		if d := got[i]; !strings.HasPrefix(d.Message, start) || !strings.Contains(start, `"`+d.Setting+`"`) {
+			t.Errorf("%+v, want a message that begins %q", d, start)
+		}
+	}
+	for _, d := range got[1:] {
+		for _, want := range []string{"clusterVersion 1", "docs/upgrading.md"} {
+			if !strings.Contains(d.Message, want) {
+				t.Errorf("%s: the message does not mention %q: %s", d.Setting, want, d.Message)
+			}
+		}
+	}
+
+	cfg.Raft.TopicCatalogProtocol, cfg.Raft.ScheduleCatalogProtocol = "", " "
+	if got := cfg.Deprecations(); len(got) != 1 {
+		t.Errorf("deprecated settings %+v without either catalog, want the one that is gone", got)
+	}
+}

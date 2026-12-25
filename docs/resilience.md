@@ -122,6 +122,10 @@ CI runs the short set on every pull request and on `main` (job `chaos`). The
 workflow `Chaos (nightly)` runs the long set once a day with the run number
 as seed.
 
+`make test-upgrade` uses the same harness, workload and checker to run two
+releases in one cluster; [upgrading a cluster](upgrading.md#what-is-tested)
+describes it.
+
 Flags go in `CHAOS_ARGS`:
 
 | Flag | Default | |

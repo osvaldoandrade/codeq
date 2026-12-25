@@ -173,6 +173,7 @@ goimports -w ./...
 | `make test-integration` | Only the end-to-end packages (real HTTP, gRPC, Pebble and Raft). |
 | `make bench` | Benchmarks, including the scenarios behind the `bench` build tag. |
 | `make test-chaos` | Fault injection on three-node clusters of real server processes; see [docs/resilience.md](docs/resilience.md). |
+| `make test-upgrade` | An upgrade from the previous release, node by node, and a rollback, under load; see [docs/upgrading.md](docs/upgrading.md#what-is-tested). Needs the release tags (`git fetch --tags`). |
 | `make fuzz` | Every fuzz target for a short, fixed time. |
 | `make cover` | `make test` plus the floors in `.testcoverage.yml`. |
 
@@ -190,7 +191,12 @@ End-to-end tests open a Pebble store under `t.TempDir()`; no external process is
   `go test ./...` never runs them. Run one with `go test -tags=bench ...`.
 - **Fault-injection scenarios carry `//go:build chaos`** for the same
   reason. A change to how the server replicates, leases or retries is run
-  against them with `make test-chaos`.
+  against them with `make test-chaos`. The upgrade scenarios use the same
+  harness and also carry the tag `upgrade`.
+- **A change to what a node writes into the replicated state is behind the
+  cluster version**, because the other nodes may still run the previous release:
+  see [For contributors](docs/upgrading.md#for-contributors) and run
+  `make test-upgrade`.
 - **Files under the paths listed in `.testcoverage.yml` have a coverage
   floor per file.** A new file there needs its tests in the same PR.
 
@@ -350,6 +356,8 @@ For maintainers. A release `x.y.z` is cut from `main`:
    ````
    This adds the section of the release to `CHANGELOG.md` and to
    `UPGRADING.md` and deletes the fragments it used.
+   For a minor release, also close its cluster version in the golden list of
+   `internal/core/clusterversion/features_test.go`: `make ci` fails until it is.
 2. Commit the result, open a pull request and merge it.
 3. Run the **Cut Release** workflow with the version. It checks that
    `CHANGELOG.md` has the section, pushes the tag `vx.y.z` and starts the

@@ -6,6 +6,7 @@ run:
   build-tags:
     - bench
     - chaos
+    - upgrade
 
 linters:
   default: none

@@ -142,8 +142,11 @@ func WithWorkerValidator(v auth.Validator) Option {
 // Run returns an error when the configuration cannot be loaded or is invalid
 // (it joins everything that is wrong with it, a config.RemovedKeyError for a
 // setting that no longer exists included), when the server cannot be built,
-// and when the HTTP listener cannot be opened or fails. Everything Run opened
-// is closed before it returns.
+// and when the HTTP listener cannot be opened or fails. It also stops, in the
+// same way, and returns the reason when the node cannot stay in its Raft
+// cluster: its data belongs to another cluster, or the cluster has been
+// upgraded past what this build supports. Everything Run opened is closed
+// before it returns.
 func Run(ctx context.Context, opts ...Option) error {
 	if ctx.Err() != nil {
 		return nil
@@ -187,7 +190,32 @@ func Run(ctx context.Context, opts ...Option) error {
 	if o.listening != nil {
 		o.listening(lis)
 	}
-	return serve(ctx, srv, lis, o.drain)
+	ctx, fatal := untilFatal(ctx, app.Fatal)
+	if err := serve(ctx, srv, lis, o.drain); err != nil {
+		return err
+	}
+	return fatal()
+}
+
+// untilFatal returns a context that also ends when reason delivers an error,
+// and a function that returns that error once the context has ended, or nil
+// when it ended for another reason.
+func untilFatal(ctx context.Context, reason <-chan error) (context.Context, func() error) {
+	ctx, cancel := context.WithCancel(ctx)
+	received := make(chan error, 1)
+	go func() {
+		defer cancel()
+		select {
+		case err := <-reason:
+			received <- fmt.Errorf("server stopped: %w", err)
+		case <-ctx.Done():
+			received <- nil
+		}
+	}()
+	return ctx, func() error {
+		cancel()
+		return <-received
+	}
 }
 
 // serve answers requests on lis until ctx ends, then stops accepting and

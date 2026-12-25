@@ -151,12 +151,20 @@ type RaftConfig struct {
 	LeaderLeaseMS       int               `yaml:"leaderLeaseMS"`
 	CommitMS            int               `yaml:"commitMS"`
 	ApplyTimeoutSeconds int               `yaml:"applyTimeoutSeconds"`
-	// TopicCatalogProtocol gates replicated QueueTopic writes during rolling
-	// upgrades. Empty keeps the Raft catalog fail closed; "v1" enables it.
+	// MaxClusterVersion holds the cluster version back (docs/upgrading.md).
+	// Unset, the leader raises the version once every node runs a build that
+	// supports the next one, and from then on no node can go back to the
+	// previous release. While any node sets it, the version does not rise
+	// above it; 0 is a pin like any other. It never lowers a version, and it
+	// also holds back a node without Raft. Env RAFT_MAX_CLUSTER_VERSION.
+	MaxClusterVersion *int `yaml:"maxClusterVersion"`
+	// TopicCatalogProtocol "v1" enables the replicated topic catalog
+	// whatever the cluster version is. It is a deprecated setting, see
+	// Deprecations.
 	TopicCatalogProtocol string `yaml:"topicCatalogProtocol"`
-	// ScheduleCatalogProtocol gates replicated recurring schedules during
-	// rolling upgrades. Empty keeps schedules fail closed (503, no firing);
-	// "v1" enables them once every peer runs a compatible build.
+	// ScheduleCatalogProtocol "v1" enables replicated recurring schedules
+	// whatever the cluster version is. It is a deprecated setting, see
+	// Deprecations.
 	ScheduleCatalogProtocol string `yaml:"scheduleCatalogProtocol"`
 	// SnapshotRetain is how many FSM snapshots each voter keeps on disk.
 	// 0 (default) is auto: 1 on data volumes of at most 1 GiB, else 2.
@@ -350,8 +358,9 @@ func applyRaftEnv(env *environment, c *Config) {
 	env.positive(&c.Raft.CommitMS, "RAFT_COMMIT_MS")
 	env.positive(&c.Raft.ApplyTimeoutSeconds, "RAFT_APPLY_TIMEOUT_SECONDS")
 	env.boolean(&c.Raft.MuxEnabled, "RAFT_MUX_ENABLED")
-	env.text(&c.Raft.TopicCatalogProtocol, "RAFT_TOPIC_CATALOG_PROTOCOL")
-	env.text(&c.Raft.ScheduleCatalogProtocol, "RAFT_SCHEDULE_CATALOG_PROTOCOL")
+	env.optionalInteger(&c.Raft.MaxClusterVersion, "RAFT_MAX_CLUSTER_VERSION")
+	env.text(&c.Raft.TopicCatalogProtocol, envTopicCatalogProtocol)
+	env.text(&c.Raft.ScheduleCatalogProtocol, envScheduleCatalogProtocol)
 	env.integer(&c.Raft.SnapshotRetain, "RAFT_SNAPSHOT_RETAIN")
 	env.integer(&c.Raft.TrailingLogs, "RAFT_TRAILING_LOGS")
 }
@@ -681,10 +690,14 @@ func validatePersistence(c *Config) []error {
 }
 
 func validateRaft(c *Config) []error {
-	if !c.Raft.Enabled {
-		return nil
-	}
 	var errs []error
+	// The pin holds back a node without Raft too.
+	if pin := c.Raft.MaxClusterVersion; pin != nil && *pin < 0 {
+		errs = append(errs, &ValueError{Key: "raft.maxClusterVersion", Problem: fmt.Sprintf("%d is not a cluster version, which is 0 or above", *pin)})
+	}
+	if !c.Raft.Enabled {
+		return errs
+	}
 	if strings.TrimSpace(c.Raft.SelfID) == "" {
 		errs = append(errs, &ValueError{Key: "raft.selfId", Problem: "is required when raft is enabled"})
 	}
@@ -700,8 +713,8 @@ func validateRaft(c *Config) []error {
 		errs = append(errs, validateRaftPeerAddrs(c.Raft.Peers)...)
 	}
 	errs = append(errs, validateRaftPeerDialAddrs(c.Raft)...)
-	errs = append(errs, validateProtocol("raft.topicCatalogProtocol", c.Raft.TopicCatalogProtocol)...)
-	return append(errs, validateProtocol("raft.scheduleCatalogProtocol", c.Raft.ScheduleCatalogProtocol)...)
+	errs = append(errs, validateProtocol(keyTopicCatalogProtocol, c.Raft.TopicCatalogProtocol)...)
+	return append(errs, validateProtocol(keyScheduleCatalogProtocol, c.Raft.ScheduleCatalogProtocol)...)
 }
 
 // validateProtocol checks a setting that gates a replicated catalog.

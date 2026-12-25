@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -128,5 +129,35 @@ func TestLoadConfigOptional_RaftPeersSkipsBlankEntries(t *testing.T) {
 	cfg, err = LoadConfig(writeConfig(t, "raft:\n  peers: {node-7: \"ok:7007\"}\n"))
 	if err != nil || cfg.Raft.Peers["node-7"] != "ok:7007" {
 		t.Errorf("Peers = %v, %v; want the peers of the file", cfg, err)
+	}
+}
+
+// 0 pins the cluster version and an absent key does not, so the two must not
+// look alike, in the file or in the environment.
+func TestLoadConfig_RaftMaxClusterVersionTellsZeroFromUnset(t *testing.T) {
+	const pinned = "raft:\n  maxClusterVersion: 0\n"
+	for name, c := range map[string]struct {
+		file, env string
+		want      string
+	}{
+		"nowhere":                       {"raft:\n  enabled: false\n", "", "no pin"},
+		"in the file":                   {pinned, "", "0"},
+		"the environment over the file": {pinned, " 3 ", "3"},
+		"in the environment":            {"env: dev\n", "0", "0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("RAFT_MAX_CLUSTER_VERSION", c.env)
+			cfg, err := LoadConfig(writeConfig(t, c.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := "no pin"
+			if pin := cfg.Raft.MaxClusterVersion; pin != nil {
+				got = strconv.Itoa(*pin)
+			}
+			if got != c.want {
+				t.Errorf("maxClusterVersion = %s, want %s", got, c.want)
+			}
+		})
 	}
 }

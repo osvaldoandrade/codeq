@@ -114,11 +114,14 @@ func TestSchedulesRequireAdmin(t *testing.T) {
 	}
 }
 
-func TestRaftSchedulesRequireExplicitProtocol(t *testing.T) {
+// The pin keeps a single voter, which would raise the version at once, below
+// the one that opens the catalog.
+func TestRaftSchedulesStayClosedBelowTheirClusterVersion(t *testing.T) {
 	ports := pickThreeFreePorts(t)
 	cfg := newTopicPebbleConfig(t, t.TempDir()+"/pebble")
+	held := 0
 	cfg.Raft = config.RaftConfig{
-		Enabled: true, SelfID: topicNodeOne, BindAddr: "127.0.0.1:" + ports[0], Bootstrap: true,
+		Enabled: true, SelfID: topicNodeOne, BindAddr: "127.0.0.1:" + ports[0], Bootstrap: true, MaxClusterVersion: &held,
 		Peers:       map[string]string{topicNodeOne: "127.0.0.1:" + ports[0]},
 		HeartbeatMS: 50, ElectionMS: 50, LeaderLeaseMS: 50, CommitMS: 10, ApplyTimeoutSeconds: 3,
 	}
@@ -134,7 +137,7 @@ func TestRaftSchedulesRequireExplicitProtocol(t *testing.T) {
 	})
 	status, raw := doJSON(t, context.Background(), http.MethodPut, srv.URL+scheduleEndpoint, "dev-token", map[string]any{keyCron: "@hourly", keyCommand: scheduleCommand}, nil)
 	if status != http.StatusServiceUnavailable {
-		t.Fatalf("raft without scheduleCatalogProtocol: %d %s, want 503", status, raw)
+		t.Fatalf("schedules at cluster version 0: %d %s, want 503", status, raw)
 	}
 }
 

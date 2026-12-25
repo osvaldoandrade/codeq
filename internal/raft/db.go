@@ -17,6 +17,7 @@ import (
 	"github.com/cockroachdb/pebble/bloom"
 	hraft "github.com/hashicorp/raft"
 
+	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -82,6 +83,9 @@ type Config struct {
 	// snapshot for example. The function runs on the goroutine that applies
 	// the log, so it must be quick and must not write through Raft.
 	Applied func(writes []byte)
+	// Guard, when set, is asked before one key of the replicated state
+	// changes on this node and can stop the node from applying the log.
+	Guard *KeyGuard
 }
 
 func (c Config) heartbeat() time.Duration {
@@ -242,7 +246,7 @@ func Open(ctx context.Context, cfg Config) (*DB, error) {
 	if cfg.Path == "" {
 		return nil, errors.New("raft: Path is required")
 	}
-	pOpts := &pebbledb.Options{Cache: pebbledb.NewCache(256 << 20)}
+	pOpts := &pebbledb.Options{Cache: pebbledb.NewCache(256 << 20), FormatMajorVersion: datadir.PebbleFormat}
 	for i := range pOpts.Levels {
 		pOpts.Levels[i].FilterPolicy = bloom.FilterPolicy(10)
 		pOpts.Levels[i].FilterType = pebbledb.TableFilter
@@ -352,10 +356,12 @@ func (d *DB) startRaft(files raftFiles) error {
 			return err
 		}
 	}
-	r, err := hraft.NewRaft(rcfg, d.fsm, files.logs, files.stable, files.snaps, d.trans)
+	machine, guard := guardFSM(d.fsm, d.cfg.Guard)
+	r, err := hraft.NewRaft(rcfg, machine, files.logs, files.stable, files.snaps, d.trans)
 	if err != nil {
-		return fmt.Errorf("NewRaft: %w", err)
+		return fmt.Errorf("NewRaft: %w", guard.explain(err))
 	}
+	guard.started()
 	d.raft = r
 	close(started)
 	return nil

@@ -40,6 +40,14 @@ func (e *environment) integer(setting *int, names ...string) {
 	readEnv(e, setting, names, parseInt)
 }
 
+// optionalInteger is integer for a setting that tells zero from unset.
+func (e *environment) optionalInteger(setting **int, names ...string) {
+	readEnv(e, setting, names, func(v string) (*int, error) {
+		n, err := parseInt(v)
+		return &n, err
+	})
+}
+
 // positive reads a whole number above zero. Zero sets nothing: for the
 // settings read this way it stands for the default, in the file too.
 func (e *environment) positive(setting *int, names ...string) {

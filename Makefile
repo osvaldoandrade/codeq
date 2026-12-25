@@ -75,8 +75,8 @@ fmt: tools-lint ## Format code (gofumpt + gci + goimports); generated files are 
 	@golangci-lint fmt $(PKGS)
 
 .PHONY: vet
-vet: ## Run go vet, including the tagged performance and fault-injection scenarios.
-	$(GO) vet -tags=$(BENCH_TAG),$(CHAOS_TAG) $(PKGS)
+vet: ## Run go vet, including the tagged performance, fault-injection and upgrade scenarios.
+	$(GO) vet -tags=$(BENCH_TAG),$(CHAOS_TAG),$(UPGRADE_TAG) $(PKGS)
 
 # Linters with no finding anywhere in the repository. They are enforced on
 # every line, not only on new ones, so a clean category cannot regress. Add a
@@ -247,3 +247,13 @@ test-chaos: ## Run the fault-injection scenarios on three-node clusters (short s
 
 test-chaos-long: ## Run the fault-injection scenarios with five minutes of faults each.
 	$(GO) test -tags=$(CHAOS_TAG) -count=1 -timeout=90m -v ./internal/chaos/ -chaos.duration=5m $(CHAOS_ARGS)
+
+##@ Upgrades
+
+# The upgrade scenarios run on the harness of internal/chaos and also build the
+# server of the previous release from its tag, so they have a tag of their own.
+UPGRADE_TAG := upgrade
+
+.PHONY: test-upgrade
+test-upgrade: ## Upgrade a three-node cluster from the previous release, and roll one back (docs/upgrading.md).
+	$(GO) test -tags=$(CHAOS_TAG),$(UPGRADE_TAG) -count=1 -timeout=20m -v -run '^TestUpgrade_' ./internal/chaos/ $(CHAOS_ARGS)
