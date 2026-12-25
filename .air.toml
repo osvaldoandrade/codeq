@@ -5,7 +5,7 @@ tmp_dir = "tmp"
   cmd = "go build -o ./tmp/codeq-server ./cmd/server"
   bin = "tmp/codeq-server"
   delay = 500
-  exclude_dir = ["tmp", "vendor", "node_modules", "deploy", "docs", "wiki", "examples", "sdks"]
+  exclude_dir = ["tmp", "vendor", "node_modules", "deploy", "docs", "examples", "sdks"]
   include_ext = ["go"]
 
 [log]
