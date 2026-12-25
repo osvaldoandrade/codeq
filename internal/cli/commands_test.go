@@ -151,9 +151,31 @@ func TestCommandsRequireAToken(t *testing.T) {
 	}
 }
 
-func TestMigrateShardsReportsThatItWasRemoved(t *testing.T) {
+// The Redis-era surface is gone, not kept as commands and flags that do
+// nothing: using it is an error, so a script that still does is noticed.
+func TestTheRedisEraCommandAndFlagAreGone(t *testing.T) {
+	root, _ := newRootCmd()
+	for _, cmd := range root.Commands() {
+		if cmd.Name() == "migrate-shards" {
+			t.Error("the migrate-shards command still exists")
+		}
+		if cmd.Name() == "install" && cmd.Flags().Lookup("redis-addr") != nil {
+			t.Error("codeq install still accepts --redis-addr")
+		}
+	}
 	if err := run(t, "migrate-shards"); err == nil {
-		t.Fatal("migrate-shards must fail: Redis shard migration no longer exists")
+		t.Error("codeq migrate-shards must fail: the command was removed")
+	}
+	outDir := filepath.Join(t.TempDir(), "bundle")
+	if err := run(t, "install", "--no-prompt", "--output-dir", outDir, "--redis-addr", "localhost:6379"); err == nil {
+		t.Error("codeq install --redis-addr must fail: the flag was removed")
+	}
+	if _, err := os.Stat(outDir); !os.IsNotExist(err) {
+		t.Errorf("a refused install wrote %s (stat error: %v)", outDir, err)
+	}
+	// The same command without the flag works, so the flag is what failed.
+	if err := run(t, "install", "--no-prompt", "--output-dir", outDir); err != nil {
+		t.Errorf("codeq install without the removed flag: %v", err)
 	}
 }
 
