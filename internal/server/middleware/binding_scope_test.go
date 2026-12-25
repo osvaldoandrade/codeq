@@ -121,7 +121,7 @@ func newBindingRouter(cfg *config.Config) *routerFixture {
 	anyAuth.GET("/tasks/:id/result", ok)
 	anyAuth.GET("/raft/status", ok)
 	admin := func(scope gin.HandlerFunc) *gin.RouterGroup { return producer.Group("/admin", scope) }
-	admin(RequireScope(auth.ScopeQueuesRead)).GET("/queues", ok)
+	admin(OperatorForAllTenants(RequireScope(auth.ScopeQueuesRead))).GET("/queues", ok)
 	admin(RequireScope(auth.ScopeQueuesRead, auth.ScopeTopicsManage)).GET("/queues/:command", ok)
 	admin(RequireScope(auth.ScopeDLQManage)).POST("/tasks/cleanup", ok)
 	topics := admin(RequireScope(auth.ScopeTopicsManage))

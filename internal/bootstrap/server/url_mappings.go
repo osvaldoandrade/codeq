@@ -62,7 +62,8 @@ func SetupMappings(app *Application) {
 
 		// The administrative routes, one group per scope that opens them, so
 		// a route cannot be added without choosing its scope. An administrator
-		// holds every scope but codeq:operator.
+		// holds every scope but codeq:operator. docs/security/scopes.md is the
+		// same table for clients.
 		admin := func(scope gin.HandlerFunc) *gin.RouterGroup { return producer.Group("/admin", scope) }
 
 		topics := admin(middleware.RequireScope(auth.ScopeTopicsManage))
@@ -87,11 +88,13 @@ func SetupMappings(app *Application) {
 		schedules.DELETE("/schedules/:name", control, fwd.Single(), scheduleHandler.Delete)
 
 		queues := admin(middleware.RequireScope(auth.ScopeQueuesRead))
-		queues.GET("/queues", taskshttp.NewQueuesAdminController(app.Scheduler).Handle)
 		queues.GET("/queues/:command/tasks", taskshttp.NewListTasksController(app.Scheduler).Handle)
 		// The topic controller reads the counters of the topics it manages.
 		counters := admin(middleware.RequireScope(auth.ScopeQueuesRead, auth.ScopeTopicsManage))
 		counters.GET("/queues/:command", taskshttp.NewQueueStatsController(app.Scheduler).Handle)
+		// The list covers every tenant with ?allTenants=true.
+		queueList := admin(middleware.OperatorForAllTenants(middleware.RequireScope(auth.ScopeQueuesRead)))
+		queueList.GET("/queues", taskshttp.NewQueuesAdminController(app.Scheduler).Handle)
 
 		// Dead-letter administration (ADR 0009). By-ID writes forward like
 		// any single-task write; the bulk requeue is gated like a batch.

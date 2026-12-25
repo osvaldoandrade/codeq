@@ -149,6 +149,63 @@ func TestTheTopicScopeNeedsItsAuthority(t *testing.T) {
 	}
 }
 
+// TestAllTenantsNeedsTheOperator: the parameter decides which scope the route
+// asks for, and the handler looks past the tenant only for an operator who
+// asked for it.
+func TestAllTenantsNeedsTheOperator(t *testing.T) {
+	guard := OperatorForAllTenants(RequireScope(auth.ScopeQueuesRead))
+	reader, admin, operator := producerWith(auth.ScopeQueuesRead), producerWith(auth.ScopeAdmin), producerWith(auth.ScopeOperator)
+	both := producerWith(auth.ScopeQueuesRead, auth.ScopeOperator)
+	notOperator := domain.ErrForbidden.Withf("the token lacks the scope codeq:operator")
+	notReader := domain.ErrForbidden.Withf("the token lacks the scope codeq:queues:read")
+	for _, tc := range []struct {
+		name, query string
+		claims      *auth.Claims
+		all         bool
+		refusal     *domain.Error
+	}{
+		{name: "own tenant, reader", claims: reader},
+		{name: "own tenant, administrator", claims: admin},
+		{name: "own tenant, operator who is a reader too", claims: both},
+		{name: "own tenant, operator", claims: operator, refusal: notReader},
+		{name: "own tenant, nobody", claims: producerWith(), refusal: notReader},
+		{name: "false is the default", query: "?allTenants=false", claims: reader},
+		{name: "false, operator", query: "?allTenants=false", claims: operator, refusal: notReader},
+		{name: "all tenants, operator", query: "?allTenants=true", claims: operator, all: true},
+		{name: "all tenants, operator who is a reader too", query: "?allTenants=true", claims: both, all: true},
+		{name: "all tenants, reader", query: "?allTenants=true", claims: reader, refusal: notOperator},
+		{name: "all tenants, administrator", query: "?allTenants=true", claims: admin, refusal: notOperator},
+		{name: "all tenants, nobody", query: "?allTenants=true", claims: producerWith(), refusal: notOperator},
+		// The first value counts, for the check and for the handler alike.
+		{name: "false and then true, reader", query: "?allTenants=false&allTenants=true", claims: reader},
+		{name: "true and then false, reader", query: "?allTenants=true&allTenants=false", claims: reader, refusal: notOperator},
+		// Nobody gets one tenant's queues who asked for all, however spelled.
+		{name: "another spelling", query: "?allTenants=TRUE", claims: both, refusal: errInvalidAllTenants},
+		{name: "a number", query: "?allTenants=1", claims: both, refusal: errInvalidAllTenants},
+		{name: "no value", query: "?allTenants", claims: both, refusal: errInvalidAllTenants},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var all bool
+			rec, reached := behind(t, guard, &config.Config{}, tc.claims, tc.query, func(c *gin.Context) { all = AllTenants(c) })
+			if tc.refusal != nil {
+				expectRefusal(t, rec, tc.refusal)
+				return
+			}
+			if !reached || all != tc.all {
+				t.Fatalf("status %d, handler told all tenants: %v, want %v (%s)", rec.Code, all, tc.all, rec.Body)
+			}
+		})
+	}
+	// A handler on a route without the guard is never told so.
+	if rec, _ := behind(t, RequireScope(auth.ScopeOperator), &config.Config{}, both, "?allTenants=true", func(c *gin.Context) {
+		if AllTenants(c) {
+			t.Error("a route without the guard answers for every tenant")
+		}
+	}); rec.Code != http.StatusNoContent {
+		t.Fatalf("status %d %s", rec.Code, rec.Body)
+	}
+}
+
 // TestNoScopeWidensABindingToken: a binding-scoped token names every scope it
 // may carry (ADR 0003). One that carries another is refused as a whole, on the
 // routes it had and on the ones it wants.

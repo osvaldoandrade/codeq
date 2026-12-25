@@ -32,6 +32,7 @@ type mockSchedulerService struct {
 	deleteTaskFunc  func(ctx context.Context, taskID string) error
 	// Tenant-scoped administration (ADR 0018).
 	adminQueuesFunc func(ctx context.Context, tenantID string) (map[string]any, error)
+	allQueuesFunc   func(ctx context.Context) (map[string]any, error)
 	cleanupFunc     func(ctx context.Context, tenantID string, limit int, before time.Time) (int, error)
 	leaseFunc       func(op, taskID, workerID, tenantID string) error
 	// returned is the outcome of nack, defer and abandon (ADR 0016); nacked
@@ -128,6 +129,13 @@ func (m *mockSchedulerService) GetTask(ctx context.Context, id string) (*domain.
 func (m *mockSchedulerService) AdminQueues(ctx context.Context, tenantID string) (map[string]any, error) {
 	if m.adminQueuesFunc != nil {
 		return m.adminQueuesFunc(ctx, tenantID)
+	}
+	return nil, nil
+}
+
+func (m *mockSchedulerService) AdminQueuesAllTenants(ctx context.Context) (map[string]any, error) {
+	if m.allQueuesFunc != nil {
+		return m.allQueuesFunc(ctx)
 	}
 	return nil, nil
 }

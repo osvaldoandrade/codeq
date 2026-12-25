@@ -128,6 +128,75 @@ func bucketLabel(k string) string {
 	return label
 }
 
+// AdminQueuesAllTenants counts the queue entries of every tenant, with the
+// labels of AdminQueues. It reads every entry of the store, so it is for the
+// view of an operator and stops when nobody waits for it any more.
+func (r *TaskRepository) AdminQueuesAllTenants(ctx context.Context) (map[string]any, error) {
+	lower := []byte(pQueue)
+	it, err := r.db.Iter(lower, prefixUpper(lower))
+	if err != nil {
+		return nil, err
+	}
+	defer it.Close()
+
+	out := make(map[string]any)
+	for valid := it.First(); valid; valid = it.Next() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if label := entryLabel(it.Key()); label != "" {
+			prev, _ := out[label].(int64)
+			out[label] = prev + 1
+		}
+	}
+	return out, it.Error()
+}
+
+// queueTails is what an entry of each queue has between the name of its queue
+// and its task ID, in bytes. See the key layout in keys.go.
+var queueTails = []struct {
+	seg, label string
+	size       int
+	priority   bool // the tail starts with the priority, which is in the label
+}{
+	{seg: segPending, label: ":pending:", size: 1 + 1 + 8 + 1, priority: true}, // priority, '/', sequence number, '/'
+	{seg: segDelayed, label: ":delayed", size: 8 + 1},                          // score, '/'
+	{seg: segInprog, label: ":inprog"},
+	{seg: segDLQ, label: ":dlq"},
+}
+
+// entryLabel is bucketLabel for a key of any tenant. It reads the key from its
+// end, where every part has a fixed shape and a tenant holds no '/'. What is
+// left is the command, which may hold one when it was stored before new
+// commands had to pass domain.ValidCommand.
+func entryLabel(key []byte) string {
+	entry, isQueue := bytes.CutPrefix(key, []byte(pQueue))
+	if !isQueue {
+		return ""
+	}
+	entry = entry[:bytes.LastIndexByte(entry, '/')+1] // without the task ID
+	for _, queue := range queueTails {
+		at := len(entry) - queue.size - len(queue.seg)
+		if at < 0 || !bytes.HasPrefix(entry[at:], []byte(queue.seg)) {
+			continue
+		}
+		cmd, tenantID, ok := queueOf(entry[:at])
+		if !ok {
+			continue
+		}
+		label := "codeq:q:" + string(cmd)
+		if tenantID != "" {
+			label += ":" + tenantID
+		}
+		label += queue.label
+		if queue.priority {
+			label += strconv.Itoa(int(entry[at+len(queue.seg)]))
+		}
+		return label
+	}
+	return ""
+}
+
 func (r *TaskRepository) countPrefix(lower, upper []byte) (int64, error) {
 	it, err := r.db.Iter(lower, upper)
 	if err != nil {

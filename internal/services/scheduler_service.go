@@ -72,6 +72,9 @@ type SchedulerService interface {
 	GetTask(ctx context.Context, id string) (*domain.Task, error)
 	// AdminQueues counts the queue entries of one tenant.
 	AdminQueues(ctx context.Context, tenantID string) (map[string]any, error)
+	// AdminQueuesAllTenants counts the queue entries of every tenant. The
+	// caller must be an operator (ADR 0018 rule 4).
+	AdminQueuesAllTenants(ctx context.Context) (map[string]any, error)
 	QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error)
 	ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, limit int, cursor string) (*domain.TaskPage, error)
 	// RequeueDLQTask moves one dead-lettered task back to the ready queue
@@ -462,6 +465,11 @@ func (s *schedulerService) GetTask(ctx context.Context, id string) (*domain.Task
 // AdminQueues counts the queue entries of one tenant.
 func (s *schedulerService) AdminQueues(ctx context.Context, tenantID string) (map[string]any, error) {
 	return s.repo.AdminQueues(ctx, tenantID)
+}
+
+// AdminQueuesAllTenants counts the queue entries of every tenant.
+func (s *schedulerService) AdminQueuesAllTenants(ctx context.Context) (map[string]any, error) {
+	return s.repo.AdminQueuesAllTenants(ctx)
 }
 
 func (s *schedulerService) QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error) {
