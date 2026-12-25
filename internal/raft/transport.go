@@ -1,0 +1,100 @@
+package raft
+
+import (
+	"fmt"
+	"os"
+	"time"
+
+	hraft "github.com/hashicorp/raft"
+)
+
+const (
+	// transportMaxPool is how many idle connections the transport keeps per peer.
+	transportMaxPool = 3
+	// transportTimeout bounds the I/O of one Raft RPC.
+	transportTimeout = 10 * time.Second
+)
+
+// openTransport builds the Raft network transport: on the caller's
+// StreamLayer in mux mode (every shard shares one listener), otherwise on
+// its own TCP listener at cfg.BindAddr.
+func openTransport(cfg Config) (hraft.Transport, error) {
+	if len(cfg.PeerDialAddrs) > 0 {
+		return openTransportDialing(cfg)
+	}
+	if cfg.StreamLayer != nil {
+		return hraft.NewNetworkTransport(cfg.StreamLayer, transportMaxPool, transportTimeout, os.Stderr), nil
+	}
+	t, err := hraft.NewTCPTransport(cfg.BindAddr, nil, transportMaxPool, transportTimeout, os.Stderr)
+	if err != nil {
+		return nil, fmt.Errorf("tcp transport: %w", err)
+	}
+	return t, nil
+}
+
+// openTransportDialing is openTransport for a node that reaches its peers at
+// cfg.PeerDialAddrs. The transport logs to stderr, as the default one does.
+func openTransportDialing(cfg Config) (hraft.Transport, error) {
+	dialer := newPeerDialer(cfg.SelfID, cfg.PeerDialAddrs)
+	tc := &hraft.NetworkTransportConfig{
+		ServerAddressProvider: dialer,
+		Stream:                cfg.StreamLayer,
+		MaxPool:               transportMaxPool,
+		Timeout:               transportTimeout,
+	}
+	var t *hraft.NetworkTransport
+	if cfg.StreamLayer != nil {
+		t = hraft.NewNetworkTransportWithConfig(tc)
+	} else {
+		var err error
+		if t, err = hraft.NewTCPTransportWithConfig(cfg.BindAddr, nil, tc); err != nil {
+			return nil, fmt.Errorf("tcp transport: %w", err)
+		}
+	}
+	// The transport asks the provider for this node's own address too, when
+	// it writes an RPC header. That answer must stay the advertised address,
+	// which a TCP transport knows only once it listens. Raft is not running
+	// yet, so nothing has asked.
+	dialer.local = t.LocalAddr()
+	return t, nil
+}
+
+// peerDialer is the hashicorp/raft ServerAddressProvider behind
+// Config.PeerDialAddrs: for every outgoing RPC it replaces the peer's address
+// from the replicated configuration with the address configured here.
+type peerDialer struct {
+	self  hraft.ServerID
+	local hraft.ServerAddress
+	peers map[hraft.ServerID]hraft.ServerAddress
+}
+
+func newPeerDialer(selfID string, dialAddrs map[string]string) *peerDialer {
+	p := &peerDialer{self: hraft.ServerID(selfID), peers: make(map[hraft.ServerID]hraft.ServerAddress, len(dialAddrs))}
+	for id, addr := range dialAddrs {
+		p.peers[hraft.ServerID(id)] = hraft.ServerAddress(addr)
+	}
+	return p
+}
+
+// NoDialAddrError reports a server Config.PeerDialAddrs does not name. The
+// transport then dials the server's address in the replicated configuration
+// and logs a warning.
+type NoDialAddrError struct {
+	ServerID string
+}
+
+func (e *NoDialAddrError) Error() string {
+	return fmt.Sprintf("raft: no dial address configured for server %q", e.ServerID)
+}
+
+// ServerAddr returns the address to dial for id, or this node's advertised
+// address for its own id.
+func (p *peerDialer) ServerAddr(id hraft.ServerID) (hraft.ServerAddress, error) {
+	if id == p.self {
+		return p.local, nil
+	}
+	if addr, ok := p.peers[id]; ok {
+		return addr, nil
+	}
+	return "", &NoDialAddrError{ServerID: string(id)}
+}

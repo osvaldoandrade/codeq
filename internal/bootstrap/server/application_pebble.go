@@ -501,6 +501,7 @@ func applyMuxShard(cfg *config.Config, mux *raftpkg.MuxAcceptor, idx int, raftCf
 	raftCfg.StreamLayer = sl
 	raftCfg.BindAddr = mux.Addr().String()
 	raftCfg.PeerAddrs = cfg.Raft.Peers
+	raftCfg.PeerDialAddrs = cfg.Raft.PeerDialAddrs
 	return nil
 }
 
@@ -513,8 +514,15 @@ func applyOffsetShard(cfg *config.Config, idx int, raftCfg *raftpkg.Config) erro
 	if err != nil {
 		return fmt.Errorf("raft peers shard %d: %w", idx, err)
 	}
+	// A shard's listener is its peer's base port plus the shard index, so
+	// the address this node dials for it moves by the same offset.
+	dial, err := peersForShard(cfg.Raft.PeerDialAddrs, idx)
+	if err != nil {
+		return fmt.Errorf("raft peer dial addrs shard %d: %w", idx, err)
+	}
 	raftCfg.BindAddr = addr
 	raftCfg.PeerAddrs = peers
+	raftCfg.PeerDialAddrs = dial
 	return nil
 }
 
