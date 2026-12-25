@@ -9,6 +9,7 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -381,6 +382,7 @@ func (d *DB) cleanupQueue(ctx context.Context, queue queueEntries, limit int, at
 			if err != nil {
 				return removed, err
 			}
+			audit.FromContext(ctx).Count(audit.DetailDeleted, dropped)
 			removed += dropped
 		}
 	}

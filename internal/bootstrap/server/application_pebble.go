@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
 	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
@@ -814,6 +815,7 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 		Results:    results,
 		Subs:       rt.subs,
 		Topics:     topics,
+		Audit:      auditapp.NewTrail(pebblestore.NewAuditStore(rt.dbs...), func() bool { return rt.gate.Enabled(clusterversion.AuditTrail) }, time.Now, rt.logger),
 		Logger:     rt.logger,
 		TZ:         rt.loc,
 		RateLimits: ratelimit.NewAPI(rt.limiter, ratelimit.Bucket(rates.Producer), ratelimit.Bucket(rates.Worker), ratelimit.Bucket(rates.Admin)),

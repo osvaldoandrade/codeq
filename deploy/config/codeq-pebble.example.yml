@@ -69,7 +69,7 @@ absoluteExpiryMaxIdentitiesPerShard: 1000000
 # environment variable is the better place for it, because the previous release
 # may refuse a key it does not know. Env: RAFT_MAX_CLUSTER_VERSION.
 # raft:
-#   maxClusterVersion: 1
+#   maxClusterVersion: 2
 
 # Scheduling
 defaultLeaseSeconds: 300          # 5 minutes (worker task claim duration)

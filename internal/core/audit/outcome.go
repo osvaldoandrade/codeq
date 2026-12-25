@@ -42,10 +42,15 @@ func (e *Entry) Close(answer Answer) (Record, Verdict) {
 	}
 	e.stamp()
 	e.record.Outcome, e.record.Code = outcome, answer.Code
-	if outcome == Refused {
+	switch outcome {
+	case Refused:
 		// The batch that carries the record, if there was one, was refused
 		// with the action. The target stays at the version it had.
 		e.staged, e.record.VersionAfter = false, 0
+	case Succeeded:
+		// An error that came after the action is not about it.
+		e.record.Code = ""
+	default:
 	}
 	if e.staged || !e.kept {
 		return e.record, Settled
@@ -57,6 +62,8 @@ func (e *Entry) Close(answer Answer) (Record, Verdict) {
 // when there is nothing to tell.
 func (e *Entry) outcome(end ending) (Outcome, bool) {
 	switch {
+	case e.applied:
+		return Succeeded, !e.unchanged
 	case end == refused && e.changes == 0:
 		return Refused, true
 	case e.unchanged:

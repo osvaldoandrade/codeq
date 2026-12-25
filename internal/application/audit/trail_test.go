@@ -116,7 +116,7 @@ func TestNothingToTellLeavesNoTrace(t *testing.T) {
 	store := &fakeStore{}
 	trail, log := newTestTrail(store, true)
 	entry := trail.Open(testSubject)
-	entry.Unchanged()
+	entry.Versions(4, 4)
 	trail.Finish(t.Context(), entry, audit.Answer{})
 	if len(store.appended) != 0 || len(log(t)) != 0 {
 		t.Fatalf("wrote %v and logged %v", store.appended, log(t))

@@ -57,9 +57,11 @@ func TestCloseDecidesWhatTheTrailSays(t *testing.T) {
 		cut      = Answer{Cut: true}
 	)
 	nothing := func(*Entry) {}
-	unchanged := func(e *Entry) { e.Unchanged() }
+	unchanged := func(e *Entry) { e.Versions(4, 4) }
 	stage := func(e *Entry) { e.Stage(func(Record) error { return nil }) }
-	cannotStage := func(e *Entry) { e.Stage(func(Record) error { return errors.New("no room") }) }
+	commit := func(e *Entry) { stage(e); e.Applied() }
+	absent := func(e *Entry) { e.Versions(0, 0); commit(e) }
+	cannotStage := func(e *Entry) { e.Stage(func(Record) error { return errors.New("no room") }); e.Applied() }
 	count := func(n int) func(*Entry) { return func(e *Entry) { e.Count("requeued", n) } }
 
 	for _, tc := range []struct {
@@ -70,9 +72,14 @@ func TestCloseDecidesWhatTheTrailSays(t *testing.T) {
 		outcome Outcome
 	}{
 		{"done after its commit", nothing, success, Owed, Succeeded},
-		{"done in one batch with its record", stage, success, Settled, Succeeded},
+		{"done in one batch with its record", commit, success, Settled, Succeeded},
 		{"done, and the batch did not take the record", cannotStage, success, Owed, Succeeded},
+		{"done, and then the server failed", commit, failure, Settled, Succeeded},
+		{"done, and then the client left", commit, cut, Settled, Succeeded},
+		{"done without the record, and then the client left", cannotStage, cut, Owed, Succeeded},
 		{"nothing to change", unchanged, success, Silent, ""},
+		{"already so", (*Entry).Unchanged, success, Silent, ""},
+		{"nothing to remove", absent, success, Silent, ""},
 		{"counted some", count(64), success, Owed, Succeeded},
 		{"counted none", count(0), success, Silent, ""},
 
@@ -107,8 +114,12 @@ func TestCloseDecidesWhatTheTrailSays(t *testing.T) {
 			if verdict == Silent {
 				return
 			}
-			if record.Code != tc.answer.Code {
-				t.Errorf("code %q, want %q", record.Code, tc.answer.Code)
+			code := tc.answer.Code
+			if tc.outcome == Succeeded {
+				code = ""
+			}
+			if record.Code != code {
+				t.Errorf("code %q, want %q", record.Code, code)
 			}
 			if !record.At.Equal(testNow) || record.ID == "" {
 				t.Errorf("record has time %v and ID %q", record.At, record.ID)
@@ -176,6 +187,7 @@ func TestAnEntryNotesFacts(t *testing.T) {
 	entry.Count("requeued", 10)
 	entry.Flag("remaining", true)
 	entry.Text("command", "SEND_INVOICE")
+	entry.Text("reason", "")
 	record, _ := entry.Close(Answer{})
 	if record.VersionBefore != 3 || record.VersionAfter != 4 {
 		t.Errorf("versions %d and %d, want 3 and 4", record.VersionBefore, record.VersionAfter)
@@ -208,7 +220,7 @@ func TestStageKeepsOneRecord(t *testing.T) {
 	}
 
 	unchanged := openTest(true)
-	unchanged.Unchanged()
+	unchanged.Versions(4, 4)
 	unchanged.Stage(func(Record) error { t.Error("staged a record of an action that changed nothing"); return nil })
 }
 
@@ -222,8 +234,9 @@ func TestTheContextCarriesTheEntry(t *testing.T) {
 		t.Fatalf("a context without an entry gave %+v", none)
 	}
 	// Code that also runs without an administrator notes facts all the same.
-	none.Versions(1, 2)
 	none.Unchanged()
+	none.Applied()
+	none.Versions(1, 2)
 	none.Count("n", 1)
 	none.Flag("f", true)
 	none.Text("t", "v")

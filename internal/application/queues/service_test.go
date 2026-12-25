@@ -3,12 +3,14 @@ package queues
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -255,6 +257,49 @@ func TestPurge(t *testing.T) {
 	f.store.failing = "purge"
 	if out, err := f.Purge(ctx, testCmd, testTenant, testUser, domain.QueueStateReady, 5); !errors.Is(err, errBroken) || out != nil {
 		t.Fatalf("purge with a failing store: %+v, %v", out, err)
+	}
+}
+
+// The audit trail gets the reason, the state and whether there is more. A call
+// that changed nothing leaves no record.
+func TestWhatTheAuditTrailIsTold(t *testing.T) {
+	f := newFixture()
+	f.store.purge = domain.QueuePurge{Purged: 3, Remaining: true}
+	pause := func(reason string) func(context.Context) error {
+		return func(ctx context.Context) error {
+			_, err := f.Pause(ctx, testCmd, testTenant, testUser, reason)
+			return err
+		}
+	}
+	resume := func(reason string) func(context.Context) error {
+		return func(ctx context.Context) error { return f.Resume(ctx, testCmd, testTenant, testUser, reason) }
+	}
+	for _, tc := range []struct {
+		name   string
+		act    func(context.Context) error
+		detail string // "" stands for no record
+	}{
+		{"pause", pause("  bad deploy "), `{"reason":"bad deploy"}`},
+		{"pause a paused queue", pause("me too"), ""},
+		{"resume", resume(" "), "null"},
+		{"resume a queue that is not paused", resume("fixed"), ""},
+		{"purge", func(ctx context.Context) error {
+			_, err := f.Purge(ctx, testCmd, testTenant, testUser, domain.QueueStateDelayed, 5)
+			return err
+		}, `{"remaining":true,"state":"delayed"}`},
+	} {
+		entry := audit.Open(audit.Subject{TenantID: testTenant}, true, time.Now)
+		if err := tc.act(audit.NewContext(t.Context(), entry)); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		record, verdict := entry.Close(audit.Answer{})
+		detail, err := json.Marshal(record.Detail)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if told := verdict != audit.Silent; told != (tc.detail != "") || told && string(detail) != tc.detail {
+			t.Errorf("%s: verdict %d with detail %s, want %q", tc.name, verdict, detail, tc.detail)
+		}
 	}
 }
 

@@ -36,7 +36,10 @@ type Entry struct {
 	counted   bool
 	changes   int
 	unchanged bool
-	staged    bool
+	// staged says that a batch has the record, and applied that the commit
+	// which is the whole action succeeded.
+	staged  bool
+	applied bool
 }
 
 // Open starts the entry of an action. kept says whether the trail takes
@@ -67,17 +70,21 @@ func FromContext(ctx context.Context) *Entry {
 	return entry
 }
 
-// Versions notes the version of the target before and after the action. 0
-// stands for a target that does not exist.
-func (e *Entry) Versions(before, after int64) {
-	e.note(func() { e.record.VersionBefore, e.record.VersionAfter = before, after })
-}
-
-// Unchanged notes that everything is already as the action wants it, so it
-// changes nothing. Such an action leaves no record: a controller that repeats
-// its writes, which is what they are idempotent for, would fill the trail.
+// Unchanged notes that the target already was as the action wants it. Such an
+// action leaves no record. Administrative writes are idempotent so that a
+// controller can repeat them, and one that does would fill the trail.
 func (e *Entry) Unchanged() {
 	e.note(func() { e.unchanged = true })
+}
+
+// Versions notes the version of the target before and after the action. 0
+// stands for a target that does not exist. When they are the same the target
+// is unchanged.
+func (e *Entry) Versions(before, after int64) {
+	e.note(func() {
+		e.record.VersionBefore, e.record.VersionAfter = before, after
+		e.unchanged = before == after
+	})
 }
 
 // Count adds n to the things that the action changed, under name. An action
@@ -99,9 +106,12 @@ func (e *Entry) Flag(name string, value bool) {
 }
 
 // Text notes a short text, such as a command or the reason a client gave. It is
-// bounded here. Never pass a payload, a result, a token or a webhook.
+// bounded here, and an empty one is not noted. Never pass a payload, a result, a
+// token or a webhook.
 func (e *Entry) Text(name, value string) {
-	e.note(func() { e.detail(name, bounded(value, maxTextLength)) })
+	if value != "" {
+		e.note(func() { e.detail(name, bounded(value, maxTextLength)) })
+	}
 }
 
 func (e *Entry) note(fact func()) {
@@ -139,6 +149,13 @@ func (e *Entry) Stage(write func(Record) error) {
 	e.record.Outcome = Succeeded
 	e.stamp()
 	e.staged = write(e.record) == nil
+}
+
+// Applied notes that the commit which is the whole action succeeded. The action
+// is done from then on, also when its request still fails: the client can leave
+// while the server waits for something else.
+func (e *Entry) Applied() {
+	e.note(func() { e.applied = true })
 }
 
 // stamp sets the time of the record once. A store calls Stage with its lock

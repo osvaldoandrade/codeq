@@ -12,6 +12,7 @@ import (
 	"github.com/bytedance/sonic"
 	pebbledb "github.com/cockroachdb/pebble"
 
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -137,6 +138,7 @@ func (r *TaskRepository) requeueReserved(ctx context.Context, taskID string) (*d
 	if err != nil {
 		return nil, 0, err
 	}
+	audit.FromContext(ctx).Text(audit.DetailCommand, string(task.Command))
 	dlqKey := KeyDLQ(task.Command, task.TenantID, taskID)
 	inDLQ, err := r.db.Has(dlqKey)
 	if err != nil {
@@ -151,7 +153,7 @@ func (r *TaskRepository) requeueReserved(ctx context.Context, taskID string) (*d
 	if err != nil {
 		return nil, 0, err
 	}
-	if err := r.db.CommitBatch(b); err != nil {
+	if err := r.db.commitAudited(ctx, b); err != nil {
 		return nil, 0, fmt.Errorf("commit requeue: %w", err)
 	}
 	return task, seq, nil
@@ -226,6 +228,7 @@ func (r *TaskRepository) RequeueDLQ(ctx context.Context, cmd domain.Command, ten
 		if err != nil {
 			return nil, err
 		}
+		audit.FromContext(ctx).Count(audit.DetailRequeued, moved)
 		out.Requeued += moved
 		if last == nil {
 			break
@@ -355,6 +358,7 @@ func (r *TaskRepository) deleteReserved(ctx context.Context, taskID string) erro
 	if err != nil {
 		return err
 	}
+	audit.FromContext(ctx).Text(audit.DetailCommand, string(task.Command))
 	if task.Status == domain.StatusInProgress {
 		return domain.ErrTaskInProgress
 	}
@@ -378,11 +382,12 @@ func (r *TaskRepository) deleteReserved(ctx context.Context, taskID string) erro
 	if err != nil {
 		return err
 	}
+	audit.FromContext(ctx).Text(audit.DetailStatus, string(task.Status))
 	b := r.db.Batch()
 	defer b.Close()
 	err = errors.Join(r.stageDelete(b, task), stageDequeue(b, entry))
 	if err == nil {
-		err = r.db.CommitBatch(b)
+		err = r.db.commitAudited(ctx, b)
 	}
 	if err == nil && entry != nil {
 		r.noteLeft(task)

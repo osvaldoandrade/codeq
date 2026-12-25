@@ -96,7 +96,7 @@ var introduced []Feature
 
 // The features, by the cluster version that introduces them. Version 1 is
 // v0.6.0, which can apply both catalogs, each behind a configuration key of its
-// own. Version 2 is v0.7.0. Both are closed.
+// own. Version 2 is v0.7.0. Both are closed. Version 3 is v0.8.0 and open.
 var (
 	TopicCatalog    = introduce(1, "topic-catalog", "topic administration answers 503")
 	ScheduleCatalog = introduce(1, "schedule-catalog", "schedule administration answers 503 and no schedule fires")
@@ -107,6 +107,7 @@ var (
 	Cancellation    = introduce(2, "cancellation", "a cancel answers 503")
 	QueuePolicy     = introduce(2, "queue-policy", "the policy of a topic is stored and not applied, except absolute expiry, and `retry` and `dlqRetentionSeconds` answer 503")
 	ConcurrencyKeys = introduce(2, "concurrency-keys", "a create with a `concurrencyKey`, and a topic with `maxInFlightPerKey` or `ordered`, answer 503")
+	AuditTrail      = introduce(3, "audit-trail", "administrative actions are in the log only, and the listing of the trail is empty")
 )
 
 // introduce declares a feature: the cluster version that turns it on, its

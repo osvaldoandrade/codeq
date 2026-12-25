@@ -7,6 +7,7 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -51,6 +52,7 @@ func (r *TaskRepository) CleanupFinished(ctx context.Context, tenantID string, l
 		if err != nil {
 			return removed, err
 		}
+		audit.FromContext(ctx).Count(audit.DetailDeleted, dropped)
 		removed += dropped
 		lower = next
 	}

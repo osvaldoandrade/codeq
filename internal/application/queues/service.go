@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -78,7 +79,7 @@ func (s *Service) Available() error { return s.available() }
 // To pause a paused queue changes nothing. It returns the first pause, with who
 // asked for that one.
 func (s *Service) Pause(ctx context.Context, cmd domain.Command, tenantID, by, reason string) (domain.QueuePause, error) {
-	reason, err := s.check(reason)
+	reason, err := s.check(ctx, reason)
 	if err != nil {
 		return domain.QueuePause{}, err
 	}
@@ -90,6 +91,8 @@ func (s *Service) Pause(ctx context.Context, cmd domain.Command, tenantID, by, r
 	if changed {
 		s.logger.InfoContext(ctx, "queue paused", "event", "codeq_queue_paused",
 			"command", string(cmd), "tenant", tenantID, "by", by, "reason", reason)
+	} else {
+		audit.FromContext(ctx).Unchanged()
 	}
 	// Also for a pause that was there before: whoever asked for it may not have
 	// waited to the end.
@@ -103,13 +106,17 @@ func (s *Service) Pause(ctx context.Context, cmd domain.Command, tenantID, by, r
 // heard nothing during the pause, when tasks wait. To resume a queue that is not
 // paused changes nothing.
 func (s *Service) Resume(ctx context.Context, cmd domain.Command, tenantID, by, reason string) error {
-	reason, err := s.check(reason)
+	reason, err := s.check(ctx, reason)
 	if err != nil {
 		return err
 	}
 	ended, err := s.states.Resume(ctx, cmd, tenantID)
-	if err != nil || !ended.Paused {
+	if err != nil {
 		return err
+	}
+	if !ended.Paused {
+		audit.FromContext(ctx).Unchanged()
+		return nil
 	}
 	s.logger.InfoContext(ctx, "queue resumed", "event", "codeq_queue_resumed",
 		"command", string(cmd), "tenant", tenantID, "by", by, "reason", reason, "pausedAt", ended.PausedAt, "pausedBy", ended.PausedBy)
@@ -150,10 +157,13 @@ func (s *Service) Purge(ctx context.Context, cmd domain.Command, tenantID, by st
 	if limit < 1 || limit > MaxPurgeLimit {
 		return nil, domain.ErrInvalidPurgeLimit
 	}
+	entry := audit.FromContext(ctx)
+	entry.Text(audit.DetailState, string(state))
 	out, err := s.tasks.PurgeQueue(ctx, cmd, tenantID, state, limit)
 	if err != nil {
 		return nil, err
 	}
+	entry.Flag(audit.DetailRemaining, out.Remaining)
 	if out.Purged > 0 {
 		s.logger.InfoContext(ctx, "queue purged", "event", "codeq_queue_purged",
 			"command", string(cmd), "tenant", tenantID, "by", by, "state", string(state), "purged", out.Purged, "remaining", out.Remaining)
@@ -161,9 +171,9 @@ func (s *Service) Purge(ctx context.Context, cmd domain.Command, tenantID, by st
 	return out, nil
 }
 
-// check refuses a request the service cannot serve and returns its reason
-// without the space around it.
-func (s *Service) check(reason string) (string, error) {
+// check refuses a request the service cannot serve. It notes the reason of the
+// others for the audit trail and returns it without the space around it.
+func (s *Service) check(ctx context.Context, reason string) (string, error) {
 	if err := s.Available(); err != nil {
 		return "", err
 	}
@@ -171,5 +181,6 @@ func (s *Service) check(reason string) (string, error) {
 	if utf8.RuneCountInString(reason) > MaxReasonLength {
 		return "", errReasonTooLong
 	}
+	audit.FromContext(ctx).Text(audit.DetailReason, reason)
 	return reason, nil
 }

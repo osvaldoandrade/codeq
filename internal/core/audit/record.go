@@ -88,6 +88,32 @@ type Record struct {
 	Detail map[string]any `json:"detail,omitempty"`
 }
 
+// The names of the facts in the detail of a record. docs/audit.md says which
+// action has which.
+const (
+	// DetailCommand is the command of the queue that the action was about.
+	DetailCommand = "command"
+	// DetailTaskID is the task that a run of a schedule created.
+	DetailTaskID = "taskId"
+	// DetailStatus is the status that a deleted task had.
+	DetailStatus = "status"
+	// DetailPaused says whether a schedule is paused after the action.
+	DetailPaused = "paused"
+	// DetailReason is the text in which the client said why.
+	DetailReason = "reason"
+	// DetailState is the state whose tasks a purge deleted.
+	DetailState = "state"
+	// DetailPurged, DetailRequeued and DetailDeleted count the tasks of a bulk
+	// action.
+	DetailPurged   = "purged"
+	DetailRequeued = "requeued"
+	DetailDeleted  = "deleted"
+	// DetailRemaining says whether a bulk action left tasks for another call.
+	DetailRemaining = "remaining"
+	// DetailBefore is the cutoff of a cleanup.
+	DetailBefore = "before"
+)
+
 // Bounds of the texts of a record, in characters. A path and a request ID come
 // from the client, and so does the reason that some actions take.
 const (

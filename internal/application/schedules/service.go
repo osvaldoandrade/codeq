@@ -6,6 +6,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
@@ -192,6 +193,8 @@ func (s *Service) Run(ctx context.Context, tenantID, name string, grant schedule
 	if err != nil {
 		return nil, err
 	}
+	entry := audit.FromContext(ctx)
+	entry.Text(audit.DetailCommand, sc.Spec.Command)
 	if command := domain.Command(sc.Spec.Command); !grant.MayCreate(command) {
 		return nil, &schedule.CommandDeniedError{Command: command}
 	}
@@ -199,6 +202,7 @@ func (s *Service) Run(ctx context.Context, tenantID, name string, grant schedule
 	if err != nil {
 		return nil, err
 	}
+	entry.Text(audit.DetailTaskID, task.ID)
 	metrics.ScheduleFiresTotal.WithLabelValues(string(schedule.OutcomeManual)).Inc()
 	s.recordManual(ctx, sc.ScheduleID, task.ID)
 	return task, nil

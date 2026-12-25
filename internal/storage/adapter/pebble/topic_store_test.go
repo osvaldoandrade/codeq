@@ -259,6 +259,10 @@ func (db *memoryDB) Delete(key []byte) error {
 	return nil
 }
 
+func (db *memoryDB) SetAudited(_ context.Context, key, value []byte) error { return db.Set(key, value) }
+
+func (db *memoryDB) DeleteAudited(_ context.Context, key []byte) error { return db.Delete(key) }
+
 var (
 	_ database = (*memoryDB)(nil)
 	_ error    = (*testLeaderError)(nil)
