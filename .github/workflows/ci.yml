@@ -4,8 +4,8 @@ on:
   push:
     branches:
       - main
-      - work/managed-logs
-      - fix/cfp-070-codeq-toolchain
+      # A release branch carries fixes for a version that main has left behind.
+      - "release/**"
   pull_request:
     branches:
       - main
