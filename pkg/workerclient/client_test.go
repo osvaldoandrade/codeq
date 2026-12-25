@@ -43,7 +43,7 @@ type fixture struct {
 	stop       func()
 }
 
-func newFixture(t *testing.T) *fixture {
+func newFixture(t *testing.T, change ...func(*config.Config)) *fixture {
 	t.Helper()
 	streamPort := freePort(t)
 	streamAddr := fmt.Sprintf("127.0.0.1:%d", streamPort)
@@ -75,6 +75,9 @@ func newFixture(t *testing.T) *fixture {
 		PersistenceProvider:                "pebble",
 		PersistenceConfig:                  json.RawMessage(fmt.Sprintf(`{"path":"%s"}`, t.TempDir())),
 		WorkerStreamAddr:                   streamAddr,
+	}
+	for _, apply := range change {
+		apply(cfg)
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("validate cfg: %v", err)
@@ -444,6 +447,28 @@ func TestClient_RunEndsWhenNothingNamesACommand(t *testing.T) {
 	})
 	if !errors.Is(err, domain.ErrInvalidRequest) || ctx.Err() != nil {
 		t.Fatalf("Run = %v, want invalid_request before the deadline", err)
+	}
+}
+
+// TestClient_RunEndsWithoutTheScopeToClaim: such a worker would never get a task.
+func TestClient_RunEndsWithoutTheScopeToClaim(t *testing.T) {
+	f := newFixture(t, func(cfg *config.Config) {
+		cfg.WorkerAuthConfig = json.RawMessage(strings.Replace(string(cfg.WorkerAuthConfig), `"codeq:claim",`, "", 1))
+	})
+	defer f.stop()
+	c, err := workerclient.New(workerclient.Config{Addr: f.streamAddr, Token: "dev-token", Commands: []string{"GENERATE_MASTER"}, Concurrency: 3})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err = c.Run(ctx, func(context.Context, workerclient.Task) workerclient.Result {
+		t.Error("the handler ran")
+		return workerclient.Abandon()
+	})
+	if !errors.Is(err, domain.ErrForbidden) || !strings.Contains(err.Error(), "codeq:claim") || ctx.Err() != nil {
+		t.Fatalf("Run = %v, want forbidden and the name of the scope before the deadline", err)
 	}
 }
 

@@ -108,6 +108,13 @@ The producer and the worker stream use the same codes. `CreateAck`,
 clients that predate the field. A failure that belongs to no ack, such as a
 refused `Ready`, arrives as a `ServerError` with the same `code`.
 
+The server forgets a `Ready` that it refuses. After `invalid_request`,
+`event_type_not_allowed` and `forbidden` the next one would be refused as well.
+After any other code the worker sends another one, or it gets no more tasks. Wait
+a little before that, and longer each time: a node that does not lead answers
+`leader_unavailable` for as long as another one does. The Go client does all of
+this.
+
 The stream itself ends with a gRPC status and no code: `UNAUTHENTICATED` or
 `PERMISSION_DENIED` when `Hello` was refused, `UNAVAILABLE` when the token
 could not be checked, and `RESOURCE_EXHAUSTED` when a message was larger than

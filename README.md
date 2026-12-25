@@ -757,6 +757,11 @@ func export(ctx context.Context, t workerclient.Task) workerclient.Result {
 }
 ```
 
+A worker gets its tasks from the node it is connected to. In a Raft cluster a node
+hands out the tasks of the shards it leads, so connect a worker to every node. While
+its node leads none, the worker waits. When that changes it goes to work, after five
+seconds at the latest.
+
 `pkg/server` runs the server itself: `cmd/server` is one call to
 `server.Main`. A program that needs its own authentication provider compiled
 in registers it with `auth.RegisterProvider` and calls `server.Main` from its

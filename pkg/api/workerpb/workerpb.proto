@@ -74,10 +74,12 @@ message Hello {
 // When count==0 the server defaults to 1 for backward compatibility
 // with clients that never set the field.
 //
-// The server holds a Ready until it has a task for it. It gives up only
-// when the claim fails, which it answers with a ServerError, or when the
-// worker closes its side of the stream. Send one Ready per free slot and
-// do not repeat it: each Ready the server holds gets its own task.
+// The server holds a Ready until it has a task for it. Send one Ready per
+// free slot and do not repeat it: each Ready the server holds gets its own
+// task. The server gives a Ready up when the worker closes its side of the
+// stream, and when the claim fails, for example because another node leads.
+// It answers a failed claim with a ServerError. The slot then sends another
+// Ready after a pause, or it never gets a task again.
 message Ready {
   // commands are the ones the worker asks for. Without any, the Ready is for
   // the ones that the eventTypes of the token list. "*" lists none, so a worker
@@ -274,8 +276,14 @@ message AbandonAck {
   string code = 4;          // see ResultAck.code
 }
 
-// ServerError is a failure that belongs to no result, heartbeat, nack or
-// abandon: a refused Ready, a missing scope or an unknown event.
+// ServerError is a failure that no ack reports. Its code tells what it answers:
+//   - "forbidden": any message that the token lacks the scope for.
+//   - "invalid_request": an event the server does not know, a second Hello, or a
+//     Ready that names no command or asks for too many tasks.
+//   - "event_type_not_allowed": a Ready for a command the token does not cover.
+//   - Every other code: a Ready whose claim failed. The next one may succeed.
+// A worker counts on the last rule to know how many of its Readys the server
+// still holds. So a server must not send another code for another message.
 message ServerError {
   string message = 1;
   // code is an error code of the REST API (docs/errors.md).
