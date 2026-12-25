@@ -126,6 +126,7 @@ func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domai
 
 	now := r.now()
 	traceParent, traceState := domain.TaskTraceContext(ctx)
+	concurrencyKey, concurrencyLimit := domain.RequestedConcurrency(ctx)
 	task := &domain.Task{
 		ID:          id,
 		Command:     cmd,
@@ -143,6 +144,8 @@ func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domai
 
 		MaxDeferrals:     domain.RequestedMaxDeferrals(ctx),
 		DeduplicationKey: deduplicationKey,
+		ConcurrencyKey:   concurrencyKey,
+		ConcurrencyLimit: concurrencyLimit,
 	}
 	if err := r.db.acceptTaskExpiry(ctx, task, policy); err != nil {
 		return nil, false, err
@@ -175,7 +178,7 @@ func (r *TaskRepository) announceEnqueue(task *domain.Task, delayed bool, pendin
 		r.NoteDelayed(task.Command, task.TenantID)
 		return
 	}
-	r.publishPending(task.Command, task.TenantID, task.Priority, pendingSeq, task.ID)
+	r.publish(task, pendingSeq)
 	metrics.QueueDepth.WithLabelValues(string(task.Command), "ready").Inc()
 }
 
@@ -308,16 +311,21 @@ func (r *TaskRepository) commitEnqueue(task *domain.Task, visibleAt time.Time, d
 	if err := r.db.stageTimeEntry(b, task, task.CreatedAt); err != nil {
 		return 0, err
 	}
-	// Pending vs delayed bucket.
+	// Pending vs delayed bucket. On an ordered queue the delayed task of a
+	// concurrency key goes before the ones that were created after it, once it
+	// is due.
 	var pendingSeq uint64
 	if delayed {
-		score := unixSeconds(visibleAt)
-		if err := b.Set(KeyDelayed(task.Command, task.TenantID, score, task.ID), nil, nil); err != nil {
+		var place uint64
+		if task.ConcurrencyKey != "" {
+			place = r.db.NextSeq()
+		}
+		if err := setDelayed(b, task, visibleAt, place, false); err != nil {
 			return 0, err
 		}
 	} else {
 		pendingSeq = r.db.NextSeq()
-		if err := b.Set(KeyPending(task.Command, task.TenantID, task.Priority, pendingSeq, task.ID), nil, nil); err != nil {
+		if err := setReady(b, task, pendingSeq); err != nil {
 			return 0, err
 		}
 	}
@@ -374,8 +382,12 @@ func (r *TaskRepository) publishPending(cmd domain.Command, tenantID string, pri
 	defer r.db.NoteQueueActivity(cmd, tenantID) // after the unlock
 	r.dispatchMu.Lock()
 	defer r.dispatchMu.Unlock()
-	if r.db.repl != nil && !r.dispatchReady {
-		return
+	if r.indexesLocked() {
+		r.sendHintLocked(cmd, tenantID, prio, seq, id)
 	}
-	r.sendHintLocked(cmd, tenantID, prio, seq, id)
 }
+
+// indexesLocked reports whether this node keeps the dispatch index: it leads, and
+// its rebuild is done. Until then a published hint is dropped, because the rebuild
+// finds the entry. Caller holds dispatchMu.
+func (r *TaskRepository) indexesLocked() bool { return r.db.repl == nil || r.dispatchReady }

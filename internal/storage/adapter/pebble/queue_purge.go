@@ -116,20 +116,25 @@ func (p *purge) remove(keys [][]byte, held map[string]struct{}) error {
 	defer b.Close()
 	entries := 0
 	tasks := make(map[string]struct{}, len(held)) // an older release can have left two entries of a task
+	var keyed []*domain.Task
 	for _, key := range keys {
 		id := indexedID(key)
 		if _, ok := held[id]; !ok {
 			continue
 		}
-		found, hadTask, err := p.stage(b, key, id)
+		found, task, err := p.stage(b, key, id)
 		if err != nil {
 			return err
 		}
 		if found {
 			entries++
 		}
-		if hadTask {
-			tasks[id] = struct{}{}
+		if task == nil {
+			continue
+		}
+		tasks[id] = struct{}{}
+		if task.ConcurrencyKey != "" {
+			keyed = append(keyed, task)
 		}
 	}
 	if entries == 0 {
@@ -139,27 +144,40 @@ func (p *purge) remove(keys [][]byte, held map[string]struct{}) error {
 		return fmt.Errorf("commit purge: %w", err)
 	}
 	p.count(entries, len(tasks))
+	p.leaveKeys(keyed)
 	return nil
 }
 
-// stage adds to b the removal of the entry key and, if it waits there, of the
-// task id. found is false when the entry is gone: the task has moved on since
-// the scan. If it waits again already, it has a later entry, which the scan has
-// yet to come to.
-func (p *purge) stage(b *pebbledb.Batch, key []byte, id string) (found, hadTask bool, err error) {
-	if found, err = p.db.Has(key); err != nil || !found {
-		return false, false, err
+// leaveKeys takes purged tasks out of their concurrency keys.
+func (p *purge) leaveKeys(tasks []*domain.Task) {
+	switch p.entries.state {
+	case domain.QueueStateReady:
+		p.forgetParked(tasks...)
+	case domain.QueueStateDelayed:
+		for _, t := range tasks {
+			p.leases.endHold(t.ID)
+		}
+	default: // a dead letter takes no room in its key
 	}
-	task, err := p.queuedTask(id, p.cmd, p.tenantID, p.waitsHere)
-	if err != nil {
-		return false, false, err
+}
+
+// stage adds to b the removal of the entry key and, if it waits there, of the
+// task id, which it returns. found is false when the entry is gone: the task has
+// moved on since the scan. If it waits again already, it has a later entry, which
+// the scan has yet to come to.
+func (p *purge) stage(b *pebbledb.Batch, key []byte, id string) (found bool, task *domain.Task, err error) {
+	if found, err = p.db.Has(key); err != nil || !found {
+		return false, nil, err
+	}
+	if task, err = p.queuedTask(id, p.cmd, p.tenantID, p.waitsHere); err != nil {
+		return false, nil, err
 	}
 	if task != nil {
 		if err := p.stageDelete(b, task); err != nil {
-			return false, false, err
+			return false, nil, err
 		}
 	}
-	return true, task != nil, b.Delete(key, nil)
+	return true, task, b.Delete(key, nil)
 }
 
 // waitsHere reports whether t is in the state that is purged. A task has one

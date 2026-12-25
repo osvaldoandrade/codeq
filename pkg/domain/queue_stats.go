@@ -30,4 +30,9 @@ type DispatchStats struct {
 	// run. Throttled says that tasks are ready and the next one waits for it.
 	MaxDispatchPerSecond float64 `json:"maxDispatchPerSecond,omitempty"`
 	Throttled            bool    `json:"throttled,omitempty"`
+	// Parked is the number of ready tasks that wait in the line of their
+	// concurrencyKey, as far as the leader has them in memory. Held is the number
+	// of delayed tasks that hold their key, because the queue is ordered.
+	Parked int `json:"parked,omitempty"`
+	Held   int `json:"held,omitempty"`
 }

@@ -16,8 +16,12 @@ var (
 	// away, or left with fewer tasks than they asked for. A claim that waits
 	// counts each time it looks.
 	DispatchThrottledTotal = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: namespace, Name: "dispatch_throttled_total", Help: "Claim attempts that the dispatch rate of a queue turned away or cut short, per command."}, []string{commandLabel})
+	// DispatchParked is the number of ready tasks that wait in the line of their
+	// concurrency key, as far as the hint bound of ADR 0015 lets the node know
+	// them.
+	DispatchParked = prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: namespace, Name: "dispatch_parked", Help: "Ready tasks that wait in the line of their concurrency key, per command, on the node that leads them."}, []string{commandLabel})
 )
 
 func init() {
-	prometheus.MustRegister(QueueInFlight, DispatchThrottledTotal)
+	prometheus.MustRegister(QueueInFlight, DispatchThrottledTotal, DispatchParked)
 }

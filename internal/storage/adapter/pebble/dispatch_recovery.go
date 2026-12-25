@@ -144,6 +144,7 @@ func (r *TaskRepository) watchLeadership(src leadershipSource) {
 			// The new leader counts them now.
 			r.leases.setCounting(false)
 			r.db.waiting.forget()
+			r.dropLinesLocked()
 			r.dispatchCond.Broadcast()
 			r.dispatchMu.Unlock()
 			// Waiting claims learn that this node no longer serves them
@@ -204,50 +205,57 @@ func dispatchErrorClass(err error) string {
 func (r *TaskRepository) rebuildLocked() error {
 	defer r.noteFootprintLocked()
 	r.drainHintsLocked()
+	r.leases.Clear()
+	r.leases.setCounting(true)
 	if err := r.db.waiting.recount(r.recoverQueues); err != nil {
 		return err
 	}
-	r.leases.Clear()
-	r.leases.setCounting(true)
 	return r.recoverLeases()
 }
 
-// drainHintsLocked drops every hint queue and overflow mark, and the hints kept
-// for tasks in flight. The rebuild that follows scans the pending keys back, and
-// theirs may be others by now: another leader counts its sequences on its own.
-// Caller holds dispatchMu.
+// drainHintsLocked drops every hint queue and overflow mark, the lines of the
+// concurrency keys, and the hints kept for tasks in flight. The rebuild that
+// follows scans the pending keys back, and theirs may be others by now: another
+// leader counts its sequences on its own. Caller holds dispatchMu.
 func (r *TaskRepository) drainHintsLocked() {
 	clear(r.queues)
 	clear(r.overflow)
+	r.dropLinesLocked()
 	r.queued = make(map[pendingHint]struct{})
+	r.hintKeys = make(map[pendingHint]hintKey)
 	for id, f := range r.inflight {
-		r.inflight[id] = flight{own: f.own}
+		r.inflight[id] = flight{own: f.own, key: f.key}
 	}
 }
 
-// sendHintLocked publishes one hint. The queue of (cmd, tenant, prio) is
-// created on its first hint. It reports false when the hint was not queued:
-// the queue holds hintCap hints or is already overflowed. Either way the
-// queue is (or stays) overflowed, so its pending keys, this one included,
-// are refilled in key order once it drains. Caller holds dispatchMu
-// (NewTaskRepository's recovery runs before any other goroutine can see the
-// repository).
+// sendHintLocked publishes one hint of a task without a concurrency key
+// (sendKeyedLocked is for the others). The queue of (cmd, tenant, prio) is
+// created on its first hint. It reports false when the hint was not queued,
+// because the queue holds as many as it may or has overflowed before this
+// entry. Either way the pending key is read back in key order once the queue
+// drains. Caller holds dispatchMu (NewTaskRepository's recovery runs before any
+// other goroutine can see the repository).
 func (r *TaskRepository) sendHintLocked(cmd domain.Command, tenantID string, prio int, seq uint64, id string) bool {
 	if _, busy := r.inflight[id]; busy {
 		r.keepHintLocked(cmd, tenantID, prio, seq, id)
 		return true
 	}
-	h := pendingHint{seq: seq, id: id}
+	return r.queueHintLocked(bucketRef{cmd: cmd, tenantID: tenantID, prio: prio}, pendingHint{seq: seq, id: id}, hintKey{})
+}
+
+func (r *TaskRepository) queueHintLocked(b bucketRef, h pendingHint, k hintKey) bool {
 	if _, ok := r.queued[h]; ok {
 		return true
 	}
-	key := queueKey(cmd, tenantID, prio)
+	key := b.key()
 	defer r.noteFootprintLocked()
-	if _, over := r.overflow[key]; over {
+	if o, over := r.overflow[key]; over && h.seq >= o.from {
 		return false
 	}
-	if !r.pushHintLocked(key, h) {
-		r.overflow[key] = overflowQueue{cmd: cmd, tenantID: tenantID, prio: prio}
+	if !r.pushHintLocked(key, h, k) {
+		// Also when the queue had overflowed. Then this is the hint of a claim
+		// that failed, or of a create that was overtaken by later ones.
+		r.overflow[key] = overflowQueue{bucketRef: b, from: h.seq}
 		return false
 	}
 	return true
@@ -259,10 +267,14 @@ type flight struct {
 	// entry has, for an administrator. The claim sends that hint back itself
 	// if it does not take the task.
 	own uint64
+	// key is the concurrency key of the hint a claim popped, if it has one.
+	key hintKey
 	// missed is the latest other hint for the task: one that was published
 	// meanwhile, or one a claim or a refill passed over. It is nil when there
 	// was none.
 	missed *readyEntry
+	// waits are the lines whose first task this is.
+	waits []*keyLine
 }
 
 // keepHintLocked keeps a hint for a task that is in flight. Whoever has the task
@@ -279,80 +291,45 @@ func (r *TaskRepository) keepHintLocked(cmd domain.Command, tenantID string, pri
 }
 
 // landLocked ends the flight of a task. It sends the hint that was kept, if any,
-// and wakes a claim for it: the ones that looked meanwhile saw nothing and may
-// sleep. A hint that has become stale is dropped by the claim that meets it.
-// Caller holds dispatchMu.
+// gives the lines that waited for the task a turn, and wakes a claim for them:
+// the ones that looked meanwhile saw nothing and may sleep. A hint that has become
+// stale is dropped by the claim that meets it. Caller holds dispatchMu.
 func (r *TaskRepository) landLocked(id string) {
-	missed := r.inflight[id].missed
+	f := r.inflight[id]
 	delete(r.inflight, id)
-	if missed != nil {
-		r.sendHintLocked(missed.cmd, missed.tenantID, missed.prio, missed.seq, id)
-		r.db.NoteQueueActivity(missed.cmd, missed.tenantID)
+	if f.missed != nil {
+		r.sendHintLocked(f.missed.cmd, f.missed.tenantID, f.missed.prio, f.missed.seq, id)
+		r.db.NoteQueueActivity(f.missed.cmd, f.missed.tenantID)
+	}
+	for _, line := range f.waits {
+		line.queue.offer(line)
+		r.db.wakeQueue(line.queue.ref)
 	}
 }
 
-// pushHintLocked appends one hint to the queue of key unless it holds
-// hintCap hints. Caller holds dispatchMu and has checked the dedupe sets.
-func (r *TaskRepository) pushHintLocked(key string, h pendingHint) bool {
+// pushHintLocked appends one hint to the queue of key unless it holds as many
+// as it may: hintCap, less what is parked next to it. Caller holds dispatchMu and
+// has checked the dedupe sets.
+func (r *TaskRepository) pushHintLocked(key string, h pendingHint, k hintKey) bool {
 	q := r.queues[key]
 	if q == nil {
 		q = &hintQueue{}
 		r.queues[key] = q
 	}
-	if q.len() >= r.hintCap {
+	room := r.hintCap
+	if lines := r.lines[key]; lines != nil {
+		room -= min(lines.parked, r.hintCap/2)
+	}
+	if q.len() >= room {
 		return false
 	}
 	q.push(h)
 	r.queued[h] = struct{}{}
+	if k.name != "" {
+		r.hintKeys[h] = k
+	}
 	r.db.RaiseSeq(h.seq)
 	return true
-}
-
-// refillLocked queues the oldest pending keys of an overflowed queue, up to
-// hintCap, skipping keys that have a hint, and reports whether it queued any. A
-// task in flight gets its hint when it is free again, because no later refill
-// may come. Claims call it only once the queue has drained, so the scan
-// re-reads at most the in-flight keys before it finds new work: a bounded
-// cost per hintCap claims. The queue leaves the overflow set when the scan
-// reaches the end of its keys; a storage error keeps it there for the next
-// claim. Caller holds dispatchMu.
-func (r *TaskRepository) refillLocked(key string) bool {
-	o, over := r.overflow[key]
-	if !over {
-		return false
-	}
-	lower, upper := PrefixPendingPrio(o.cmd, o.tenantID, o.prio)
-	it, err := r.db.Iter(lower, upper)
-	if err != nil {
-		return false
-	}
-	defer it.Close()
-	added, full := 0, false
-	ready := r.db.entriesOf(o.cmd, o.tenantID, domain.QueueStateReady)
-	for valid := it.First(); valid; valid = it.Next() {
-		entry, ok := ready.find(it.Key())
-		if !ok {
-			continue
-		}
-		seq, id := entry.Order, string(entry.ID)
-		if _, busy := r.inflight[id]; busy {
-			r.keepHintLocked(o.cmd, o.tenantID, o.prio, seq, id)
-			continue
-		}
-		h := pendingHint{seq: seq, id: id}
-		if _, queued := r.queued[h]; queued {
-			continue
-		}
-		if !r.pushHintLocked(key, h) {
-			full = true
-			break
-		}
-		added++
-	}
-	if it.Error() == nil && !full {
-		delete(r.overflow, key)
-	}
-	return added > 0
 }
 
 // prioritySet is a set of task priorities, one bit each.
@@ -387,7 +364,7 @@ func (r *TaskRepository) readyWithin(cmd domain.Command, tenantID string, lim di
 	if r.db.queuePause(cmd, tenantID).Paused {
 		return 0, notRefused
 	}
-	ready := r.hintedPriorities(cmd, tenantID)
+	ready := r.hintedPriorities(cmd, tenantID, lim.keys)
 	if ready == 0 {
 		return 0, notRefused
 	}
@@ -403,6 +380,7 @@ type queueView struct {
 	// ready are the priorities that may have a task for the claim. There are
 	// none once a limit has turned the claim away.
 	ready prioritySet
+	reads int // from storage, by this claim (readsPerLook)
 }
 
 // lookAt is the first look of a claim at a queue.
@@ -428,110 +406,74 @@ func (v *queueView) turnAway(cmd domain.Command, refused refusal) {
 	}
 }
 
-// hintedPriorities returns the priorities of (cmd, tenant) that have hints, in
-// memory or in storage.
-func (r *TaskRepository) hintedPriorities(cmd domain.Command, tenantID string) prioritySet {
+// hintedPriorities returns the priorities of (cmd, tenant) at which there is a
+// hint, in memory or in storage, that waits for nothing but a claim. keys is
+// what the policy of the queue says about concurrency keys.
+func (r *TaskRepository) hintedPriorities(cmd domain.Command, tenantID string, keys keyPolicy) prioritySet {
 	key := []byte(queueKey(cmd, tenantID, coretask.MinPriority))
 	digit := &key[len(key)-1] // a priority is one digit, the last of the key
 	var ready prioritySet
 	r.dispatchMu.Lock()
 	defer r.dispatchMu.Unlock()
-	if len(r.queues) == 0 && len(r.overflow) == 0 {
+	if len(r.queues) == 0 && len(r.overflow) == 0 && len(r.lines) == 0 {
 		return ready
 	}
+	r.offerPostedLocked()
 	for prio := coretask.MinPriority; prio <= coretask.MaxPriority; prio++ {
 		*digit = "0123456789"[prio]
 		_, over := r.overflow[string(key)]
-		if over || r.queues[string(key)] != nil {
+		if over || r.queues[string(key)] != nil || r.lines[string(key)].hasTurn(keys) {
 			ready |= 1 << prio
 		}
 	}
 	return ready
 }
 
-// takenHint is a hint that a claim has in hand, with the place it took under
-// the caps for the task behind it.
+// takenHint is a hint that a claim has in hand, with what it took under the
+// limits for the task behind it: a place under the caps, and room in the
+// concurrency key if the task has one. Both are nil once the lease has them.
 type takenHint struct {
 	pendingHint
 	place *queueLoad
+	room  *keyLoad
 }
 
-// popHintWithinBudget takes the oldest hint of (cmd, tenant, prio) that is
-// not already in flight, and a place for its task. When a limit leaves no place
-// the hint stays where it is. A nil budget preserves the batch-claim traversal.
-// Single claims account for every removed hint, including a reserved task,
-// before inspecting its body. A queue that drains is dropped, so an idle
-// tuple holds no memory and a probe of an empty priority allocates nothing;
-// an overflowed queue is refilled from Pebble when it is found empty.
+// popHintWithinBudget takes the oldest hint of (cmd, tenant, prio) whose task
+// nobody has in hand and whose concurrency key has room, and a place for its
+// task. When a limit leaves no place the hint stays where it is. A nil budget
+// preserves the batch-claim traversal. Single claims account for every removed
+// hint, including a reserved task, before inspecting its body. A queue that
+// drains is dropped, so an idle tuple holds no memory and a probe of an empty
+// priority allocates nothing; an overflowed queue is refilled from Pebble when it
+// is found empty.
 func (r *TaskRepository) popHintWithinBudget(ctx context.Context, cmd domain.Command, tenantID string, prio int, view *queueView, remaining *int) (takenHint, bool) {
-	key := queueKey(cmd, tenantID, prio)
-	r.dispatchMu.Lock()
-	defer r.dispatchMu.Unlock()
-	if r.db.queuePause(cmd, tenantID).Paused {
-		// Paused since the claim asked readyPriorities. Under this lock
-		// AwaitClaims either sees the task a claim takes, or the claim sees
-		// the pause.
-		return takenHint{}, false
-	}
-	defer r.noteFootprintLocked()
+	l := look{bucketRef: bucketRef{cmd: cmd, tenantID: tenantID, prio: prio}, view: view, remaining: remaining}
+	l.key = l.bucketRef.key()
 	for ctx.Err() == nil && (remaining == nil || *remaining > 0) {
-		next, ok := r.nextHintLocked(key)
-		if !ok {
-			return takenHint{}, false
+		if h, step := r.lookOnce(&l); step != lookPause {
+			return h, step == lookTook
 		}
-		h := takenHint{pendingHint: next}
-		_, busy := r.inflight[h.id]
-		if !busy {
-			var refused refusal
-			if h.place, refused = r.leases.inFlight.take(cmd, view.lim); refused != notRefused {
-				view.turnAway(cmd, refused)
-				return takenHint{}, false
-			}
-		}
-		r.dropNextHintLocked(key)
-		if remaining != nil {
-			*remaining--
-		}
-		if busy {
-			r.keepHintLocked(cmd, tenantID, prio, h.seq, h.id)
-			continue
-		}
-		r.inflight[h.id] = flight{own: h.seq}
-		return h, true
 	}
 	return takenHint{}, false
 }
 
-// nextHintLocked returns the oldest hint of key and leaves it in its queue. An
-// empty overflowed queue is refilled from Pebble first. Caller holds
-// dispatchMu.
-func (r *TaskRepository) nextHintLocked(key string) (pendingHint, bool) {
-	for {
-		if q := r.queues[key]; q != nil {
-			return q.items[q.head], true
-		}
-		if !r.refillLocked(key) {
-			return pendingHint{}, false
-		}
-	}
-}
-
-// dropNextHintLocked removes the hint that nextHintLocked returned. A queue
-// that drains is dropped, so a queue in the map always has a hint. Caller holds
-// dispatchMu.
+// dropNextHintLocked removes the first hint of a queue. A queue that drains is
+// dropped, so a queue in the map always has a hint. Caller holds dispatchMu.
 func (r *TaskRepository) dropNextHintLocked(key string) {
 	q := r.queues[key]
 	h, _ := q.pop()
 	delete(r.queued, h)
+	delete(r.hintKeys, h)
 	if q.len() == 0 {
 		delete(r.queues, key)
 	}
 }
 
 // DispatchFootprint is the leader-local claim index held in memory: hint
-// queues, hints, in-flight claims and leases, plus the queues whose pending
-// keys exceed their cap (Overflowed). Memory is proportional to these counts.
-// It is sampled on a timer for metrics and memory-pressure logs.
+// queues, hints (those parked in the lines of concurrency keys among them),
+// in-flight claims and leases, plus the queues whose pending keys exceed their
+// cap (Overflowed). Memory is proportional to these counts. It is sampled on a
+// timer for metrics and memory-pressure logs.
 type DispatchFootprint struct {
 	Queues     int
 	Hints      int
@@ -546,7 +488,7 @@ type DispatchFootprint struct {
 func (r *TaskRepository) DispatchFootprint() DispatchFootprint {
 	return DispatchFootprint{
 		Queues:     int(r.footprint.queues.Load()),
-		Hints:      int(r.footprint.hints.Load()),
+		Hints:      int(r.footprint.hints.Load() + r.footprint.parked.Load()),
 		InFlight:   int(r.footprint.inflight.Load()),
 		Leases:     r.leases.Len(),
 		Overflowed: int(r.footprint.overflowed.Load()),
@@ -554,7 +496,8 @@ func (r *TaskRepository) DispatchFootprint() DispatchFootprint {
 }
 
 // noteFootprintLocked stores the dispatch index sizes for DispatchFootprint.
-// queued holds exactly the queued hints. Caller holds dispatchMu.
+// queued holds exactly the hints in the hint queues, and a lineQueue counts its
+// own. Caller holds dispatchMu.
 func (r *TaskRepository) noteFootprintLocked() {
 	r.footprint.queues.Store(int64(len(r.queues)))
 	r.footprint.hints.Store(int64(len(r.queued)))
@@ -581,10 +524,31 @@ func (r *TaskRepository) finishHint(cmd domain.Command, tenantID string, prio in
 	r.dispatchMu.Lock()
 	defer r.dispatchMu.Unlock()
 	defer r.noteFootprintLocked()
+	key := r.inflight[h.id].key
 	r.landLocked(h.id)
-	if republish {
+	switch {
+	case !republish:
+	case key.name != "":
+		r.joinLocked(bucketRef{cmd: cmd, tenantID: tenantID, prio: prio}, h, key)
+	default:
 		r.sendHintLocked(cmd, tenantID, prio, h.seq, h.id)
 	}
+}
+
+// letGo is finishHint for a claim that may still have what it took under the
+// limits. That is given up last: the task is in its line by then, so on an ordered
+// queue nobody gets a later one of its key.
+func (r *TaskRepository) letGo(tenantID string, h heldHint, republish bool) {
+	r.finishHint(h.cmd, tenantID, h.priority, h.hint.pendingHint, republish)
+	r.giveBack(&h.hint)
+}
+
+// giveBack gives up the place and the room of a claim that does not start the
+// task it took them for.
+func (r *TaskRepository) giveBack(h *takenHint) {
+	r.leases.leaveKey(h.room)
+	r.leases.inFlight.cancel(h.place)
+	h.room, h.place = nil, nil
 }
 
 // NoteDelayed is told of every new delayed key, once it is committed. If claims

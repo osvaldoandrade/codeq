@@ -13,9 +13,9 @@ import (
 // reports false for any other key. The entry points into key.
 func (d *DB) entryOf(key []byte) (queuekey.Entry, bool) { return queuekey.Read(key, d.Get) }
 
-// eachEntry calls visit with every entry of the queue index in state. The
-// entry is valid until visit returns.
-func (d *DB) eachEntry(state domain.QueueState, visit func(entry queuekey.Entry)) error {
+// eachEntry calls visit with every entry of the queue index in state, and with
+// its value. Both are valid until visit returns.
+func (d *DB) eachEntry(state domain.QueueState, visit func(entry queuekey.Entry, value []byte)) error {
 	lower := []byte(pQueue)
 	it, err := d.Iter(lower, prefixUpper(lower))
 	if err != nil {
@@ -26,10 +26,42 @@ func (d *DB) eachEntry(state domain.QueueState, visit func(entry queuekey.Entry)
 	for valid := it.First(); valid; valid = past(it, entry) {
 		var ok bool
 		if entry, ok = d.entryOf(it.Key()); ok && entry.State == state {
-			visit(entry)
+			visit(entry, it.Value())
 		}
 	}
 	return it.Error()
+}
+
+// readReady calls visit with the ready entries of a bucket and their values, in
+// order, from the sequence from on. It ends before the sequence to, unless that
+// is 0, after entriesPerRead entries, or before the one for which visit returns
+// false. It returns the sequence of the next entry, and 0 when there is none.
+func (d *DB) readReady(b bucketRef, from, to uint64, visit func(entry queuekey.Entry, value []byte) bool) (uint64, error) {
+	bucket, upper := PrefixPendingPrio(b.cmd, b.tenantID, b.prio)
+	if to != 0 {
+		upper = append(bytes.Clone(bucket), be8(to)...)
+	}
+	it, err := d.Iter(append(bytes.Clone(bucket), be8(from)...), upper)
+	if err != nil {
+		return 0, err
+	}
+	defer it.Close()
+	ready := d.entriesOf(b.cmd, b.tenantID, domain.QueueStateReady)
+	last, read := uint64(0), 0
+	for valid := it.First(); valid; valid = it.Next() {
+		// Some keys here can belong to an old command with a slash. They count,
+		// and what they have in the place of the sequence is as good to go on
+		// from.
+		seq := beUint64(it.Key()[len(bucket):])
+		if read >= entriesPerRead && seq != last {
+			return seq, nil
+		}
+		last, read = seq, read+1
+		if entry, ok := ready.find(it.Key()); ok && !visit(entry, it.Value()) {
+			return seq, nil
+		}
+	}
+	return 0, it.Error()
 }
 
 // past moves it from entry to the next one, and from a finished task to what

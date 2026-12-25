@@ -96,12 +96,12 @@ type expiredHints struct {
 type heldHint struct {
 	cmd      domain.Command
 	priority int
-	hint     pendingHint
+	hint     takenHint
 }
 
-func (e *expiredHints) hold(cmd domain.Command, priority int, h pendingHint, task *domain.Task) {
+func (e *expiredHints) hold(h heldHint, task *domain.Task) {
 	e.tasks = append(e.tasks, task)
-	e.hints = append(e.hints, heldHint{cmd: cmd, priority: priority, hint: h})
+	e.hints = append(e.hints, h)
 }
 
 // retireHeld retires every held row in one batch and then finishes its hint.
@@ -115,7 +115,7 @@ func (r *TaskRepository) retireHeld(held *expiredHints) error {
 	}
 	retired, err := r.db.purgeAbsoluteRows(held.tasks)
 	for i, h := range held.hints {
-		r.finishHint(h.cmd, held.tenantID, h.priority, h.hint, !retired[i])
+		r.letGo(held.tenantID, h, !retired[i])
 	}
 	held.tasks, held.hints = held.tasks[:0], held.hints[:0]
 	return err
@@ -147,26 +147,29 @@ func (r *TaskRepository) popFromAnyPriority(ctx context.Context, workerID string
 
 func (r *TaskRepository) tryPopPriority(ctx context.Context, workerID string, cmd domain.Command, priority, leaseSeconds int, tenantID string, view *queueView, remaining *int, held *expiredHints) (*domain.Task, bool, error) {
 	for *remaining > 0 {
-		h, ok := r.popHintWithinBudget(ctx, cmd, tenantID, priority, view, remaining)
+		hint, ok := r.popHintWithinBudget(ctx, cmd, tenantID, priority, view, remaining)
 		if !ok {
 			return nil, false, ctx.Err()
 		}
+		h := heldHint{cmd: cmd, priority: priority, hint: hint}
 		var task *domain.Task
 		result := claimSkipped
 		err := ctx.Err()
 		if err == nil {
-			task, result, err = r.completeClaim(ctx, workerID, cmd, tenantID, priority, leaseSeconds, h)
-		}
-		if result != claimTaken {
-			// Before the next hint: this claim may need the place itself.
-			r.leases.inFlight.cancel(h.place)
+			task, result, err = r.completeClaim(ctx, workerID, tenantID, leaseSeconds, h)
 		}
 		if err == nil && result == claimExpired {
-			// The hint stays in flight until its row retires with the rest.
-			held.hold(cmd, priority, h.pendingHint, task)
+			// The hint stays in flight until its row retires with the rest. The
+			// task will never run, so the next one, for which this claim may need
+			// the place, does not have to wait for that.
+			r.giveBack(&h.hint)
+			held.hold(h, task)
 			continue
 		}
-		r.finishHint(cmd, tenantID, priority, h.pendingHint, err != nil)
+		if result == claimTaken {
+			h.hint.place, h.hint.room = nil, nil // the lease has them
+		}
+		r.letGo(tenantID, h, err != nil)
 		if err != nil || result == claimTaken {
 			return task, result == claimTaken, err
 		}
@@ -188,8 +191,8 @@ type claimResult int
 const (
 	// claimSkipped: the entry of the hint was stale and is dropped.
 	claimSkipped claimResult = iota
-	// claimTaken: the task is leased to the worker, and the place of the claim
-	// is the lease's.
+	// claimTaken: the task is leased to the worker, and what the claim took
+	// under the limits is the lease's.
 	claimTaken
 	// claimExpired: the row is expired; the caller holds the hint until the
 	// row retires in a batch.
@@ -226,10 +229,11 @@ const (
 // (the FIFO's first live row is the closest to its deadline) is held as
 // expired too, and the claim moves on to the next hint. The failed lease
 // writes nothing, so a moving expiry frontier costs reads, never commits.
-func (r *TaskRepository) completeClaim(ctx context.Context, workerID string, cmd domain.Command, tenantID string, priority, leaseSeconds int, h takenHint) (*domain.Task, claimResult, error) {
+func (r *TaskRepository) completeClaim(ctx context.Context, workerID, tenantID string, leaseSeconds int, held heldHint) (*domain.Task, claimResult, error) {
+	cmd, h := held.cmd, held.hint
 	stripe := r.db.lockTask(h.id)
 	defer stripe.Unlock()
-	pendingKey := KeyPending(cmd, tenantID, priority, h.seq, h.id)
+	pendingKey := KeyPending(cmd, tenantID, held.priority, h.seq, h.id)
 	if ready, err := r.db.Has(pendingKey); err != nil || !ready {
 		return nil, claimGone, err
 	}
@@ -265,7 +269,7 @@ func (r *TaskRepository) completeClaim(ctx context.Context, workerID string, cmd
 
 	b := r.db.Batch()
 	defer b.Close()
-	if err := r.stageClaim(b, cmd, tenantID, pendingKey, &t, now); err != nil {
+	if err := r.stageClaim(b, pendingKey, h.seq, &t, now); err != nil {
 		return nil, claimSkipped, err
 	}
 	// The entry was there under the stripe. Only the retirement of an expired
@@ -276,7 +280,7 @@ func (r *TaskRepository) completeClaim(ctx context.Context, workerID string, cmd
 		}
 		return nil, claimSkipped, fmt.Errorf("commit claim: %w", err)
 	}
-	r.leases.grant(h.id, leaseEntry{workerID: workerID, cmd: cmd, tenantID: tenantID, untilU: taskLeaseUnix(leaseUntil), place: h.place})
+	r.leases.grant(h.id, leaseEntry{workerID: workerID, cmd: cmd, tenantID: tenantID, untilU: taskLeaseUnix(leaseUntil), place: h.place}, h.room)
 	metrics.QueueDepth.WithLabelValues(string(cmd), "ready").Dec()
 	t.AttemptLog = nil // see repository.TaskRepository
 	return &t, claimTaken, nil
@@ -323,14 +327,14 @@ func (r *TaskRepository) readClaimable(cmd domain.Command, tenantID, id string) 
 }
 
 // stageClaim stages the lease of t (already marked in progress): its pending
-// key leaves, its in-progress key and body are written, its dedupe key is
-// released and its TTL index moves.
-func (r *TaskRepository) stageClaim(b *pebbledb.Batch, cmd domain.Command, tenantID string, pendingKey []byte, t *domain.Task, now time.Time) error {
+// key, which has the sequence seq, leaves, its in-progress key and body are
+// written, its dedupe key is released and its TTL index moves.
+func (r *TaskRepository) stageClaim(b *pebbledb.Batch, pendingKey []byte, seq uint64, t *domain.Task, now time.Time) error {
 	updatedJSON, _ := sonic.Marshal(t)
 	if err := b.Delete(pendingKey, nil); err != nil {
 		return err
 	}
-	if err := b.Set(KeyInprog(cmd, tenantID, t.ID), nil, nil); err != nil {
+	if err := setInProgress(b, t, seq); err != nil {
 		return err
 	}
 	if err := b.Set(KeyTask(t.ID), updatedJSON, nil); err != nil {
@@ -355,12 +359,10 @@ func (r *TaskRepository) dropEntry(key []byte) error {
 	return r.db.Delete(key)
 }
 
-// batchHint is a hint a batch claim has in hand, with the key of its entry and
-// the place taken for its task.
+// batchHint is a hint a batch claim has in hand, with the key of its entry.
 type batchHint struct {
 	heldHint
 	entry []byte
-	place *queueLoad
 }
 
 // popBatch pops up to max hints, highest priority first within each command,
@@ -403,16 +405,9 @@ func (r *TaskRepository) popBatch(ctx context.Context, commands []domain.Command
 		}
 	}
 	for _, h := range hints {
-		r.putDown(tenantID, h, true)
+		r.letGo(tenantID, h.heldHint, true)
 	}
 	return nil, heldStripes{}, err
-}
-
-// putDown finishes a hint that a batch claim had in hand. Its place goes to
-// others, unless a lease has it.
-func (r *TaskRepository) putDown(tenantID string, h batchHint, republish bool) {
-	r.leases.inFlight.cancel(h.place)
-	r.finishHint(h.cmd, tenantID, h.priority, h.hint, republish)
 }
 
 // fillBatch pops hints until there are max of them, the queues have no more, or
@@ -434,9 +429,8 @@ func (r *TaskRepository) fillBatch(ctx context.Context, hints []batchHint, comma
 					break
 				}
 				hints = append(hints, batchHint{
-					heldHint: heldHint{cmd, p, h.pendingHint},
+					heldHint: heldHint{cmd, p, h},
 					entry:    KeyPending(cmd, tenantID, p, h.seq, h.id),
-					place:    h.place,
 				})
 				if !check {
 					continue
@@ -461,7 +455,7 @@ func (r *TaskRepository) finishGone(hints []batchHint, tenantID string) ([]batch
 			return append(kept, hints[i:]...), err
 		}
 		if !ready {
-			r.putDown(tenantID, h, false)
+			r.letGo(tenantID, h.heldHint, false)
 			continue
 		}
 		kept = append(kept, h)
@@ -526,7 +520,7 @@ func (r *TaskRepository) ClaimMany(ctx context.Context, workerID string, command
 			if retired, expired := retiredHint[i]; expired {
 				republish = !retired
 			}
-			r.putDown(tenantID, h, republish)
+			r.letGo(tenantID, h.heldHint, republish)
 		}
 	}()
 	defer stripes.Unlock()
@@ -558,11 +552,11 @@ func (r *TaskRepository) ClaimMany(ctx context.Context, workerID string, command
 		case late:
 			holdExpired(i, row)
 		default:
-			live = append(live, claimCandidate{at: i, cmd: h.cmd, pendingKey: h.entry, row: *row})
+			live = append(live, claimCandidate{at: i, pendingKey: h.entry, seq: h.hint.seq, row: *row})
 		}
 	}
 
-	out, leases, err := r.commitClaimMany(workerID, tenantID, leaseSeconds, drops, live)
+	out, leases, err := r.commitClaimMany(workerID, leaseSeconds, drops, live)
 	for err != nil && errors.Is(err, domain.ErrTaskExpired) {
 		// A live row's deadline passed after it was read. The refused batch
 		// wrote nothing: hold that row with the expired ones and lease the
@@ -579,7 +573,7 @@ func (r *TaskRepository) ClaimMany(ctx context.Context, workerID string, command
 			break
 		}
 		live = kept
-		out, leases, err = r.commitClaimMany(workerID, tenantID, leaseSeconds, drops, live)
+		out, leases, err = r.commitClaimMany(workerID, leaseSeconds, drops, live)
 	}
 	if err != nil {
 		return nil, joinErrors(err, r.retireClaimManyRows(expired, expiredAt, retiredHint))
@@ -592,9 +586,9 @@ func (r *TaskRepository) ClaimMany(ctx context.Context, workerID string, command
 	// Lease table updates happen post-commit so a failed Pebble commit
 	// doesn't leave the in-memory state ahead of disk.
 	for i, t := range out {
-		taken := &hints[live[i].at]
-		r.leases.grant(t.ID, leaseEntry{workerID: workerID, cmd: t.Command, tenantID: tenantID, untilU: leases[i], place: taken.place})
-		taken.place = nil
+		taken := &hints[live[i].at].hint
+		r.leases.grant(t.ID, leaseEntry{workerID: workerID, cmd: t.Command, tenantID: tenantID, untilU: leases[i], place: taken.place}, taken.room)
+		taken.place, taken.room = nil, nil
 		metrics.QueueDepth.WithLabelValues(string(t.Command), "ready").Dec()
 	}
 	// The leases are durable: a retirement failure now is logged, not
@@ -609,15 +603,15 @@ func (r *TaskRepository) ClaimMany(ctx context.Context, workerID string, command
 // claimCandidate is a pending row ClaimMany read and is about to lease.
 type claimCandidate struct {
 	at         int
-	cmd        domain.Command
 	pendingKey []byte
+	seq        uint64 // the one in pendingKey
 	row        domain.Task
 }
 
 // commitClaimMany leases every candidate and drops every stale pending key in
 // one batch. The leases start immediately before the commit. An empty batch
 // is not replicated. It returns the leased tasks and their lease deadlines.
-func (r *TaskRepository) commitClaimMany(workerID, tenantID string, leaseSeconds int, drops [][]byte, live []claimCandidate) ([]*domain.Task, []int64, error) {
+func (r *TaskRepository) commitClaimMany(workerID string, leaseSeconds int, drops [][]byte, live []claimCandidate) ([]*domain.Task, []int64, error) {
 	now := r.now()
 	leaseUntil := now.Add(time.Duration(leaseSeconds) * time.Second).UTC()
 	out := make([]*domain.Task, 0, len(live))
@@ -646,7 +640,7 @@ func (r *TaskRepository) commitClaimMany(workerID, tenantID string, leaseSeconds
 		r.db.noteClaim(&t, now)
 		// Phase 6 / M2: lease lives in-memory, recovered from task body
 		// on restart; the caller sets it only after the durable commit.
-		if err := r.stageClaim(b, c.cmd, tenantID, c.pendingKey, &t, now); err != nil {
+		if err := r.stageClaim(b, c.pendingKey, c.seq, &t, now); err != nil {
 			return nil, nil, err
 		}
 		t.AttemptLog = nil // see repository.TaskRepository

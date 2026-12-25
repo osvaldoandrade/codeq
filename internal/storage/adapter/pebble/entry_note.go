@@ -1,8 +1,14 @@
 package pebble
 
 import (
+	"context"
 	"encoding/binary"
+	"errors"
+	"time"
 
+	pebbledb "github.com/cockroachdb/pebble"
+
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -70,4 +76,66 @@ func readNote(value []byte) entryNote {
 		return entryNote{}
 	}
 	return n
+}
+
+// ---------- the entries of a task that waits or runs ----------
+
+// setReady adds to b the entry of the ready task t with the sequence seq. Every
+// way into the ready tasks of a queue leads through here, so that no entry of a
+// task with a concurrency key is without its note.
+func setReady(b *pebbledb.Batch, t *domain.Task, seq uint64) error {
+	note := entryNote{key: t.ConcurrencyKey, limit: t.ConcurrencyLimit}
+	return b.Set(KeyPending(t.Command, t.TenantID, coretask.NormalizePriority(t.Priority), seq, t.ID), note.encode(), nil)
+}
+
+// setDelayed adds to b the entry of a task that is delayed until visibleAt. seq
+// and held are for a task with a concurrency key: the sequence it takes on an
+// ordered queue once it is due, and whether it holds its key until then.
+func setDelayed(b *pebbledb.Batch, t *domain.Task, visibleAt time.Time, seq uint64, held bool) error {
+	note := entryNote{key: t.ConcurrencyKey, seq: seq, held: held}
+	return b.Set(KeyDelayed(t.Command, t.TenantID, unixSeconds(visibleAt), t.ID), note.encode(), nil)
+}
+
+// setInProgress adds to b the entry of a task that a claim takes from the ready
+// entry with the sequence seq.
+func setInProgress(b *pebbledb.Batch, t *domain.Task, seq uint64) error {
+	return b.Set(KeyInprog(t.Command, t.TenantID, t.ID), entryNote{key: t.ConcurrencyKey, seq: seq}.encode(), nil)
+}
+
+// comeback says how a task in progress gets in line again when its delivery ends
+// without a result.
+type comeback struct {
+	// seq is the sequence the task had, and 0 for one without a concurrency key.
+	seq uint64
+	// inOrder says that the queue is ordered. The task keeps its sequence, and
+	// its key while it is delayed.
+	inOrder bool
+}
+
+// comebackOf returns the comeback of t, which is in progress. The policy of the
+// queue decides as it is now, and not as it was when t was claimed.
+func (d *DB) comebackOf(t *domain.Task) (comeback, error) {
+	if t.ConcurrencyKey == "" {
+		return comeback{}, nil
+	}
+	entry, err := d.Get(KeyInprog(t.Command, t.TenantID, t.ID))
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return comeback{}, err
+	}
+	lim, err := d.limitsOf(context.Background(), t.Command, t.TenantID)
+	if err != nil {
+		return comeback{}, err
+	}
+	seq := readNote(entry).seq
+	return comeback{seq: seq, inOrder: lim.keys.ordered && seq != 0}, nil
+}
+
+// endDelivery drops the lease of t, which is delayed now. On an ordered queue the
+// task keeps its key.
+func (d *DB) endDelivery(t *domain.Task, back comeback) {
+	if back.inOrder {
+		d.Leases.hold(t.ID, keyOf(t))
+	} else {
+		d.Leases.Delete(t.ID)
+	}
 }

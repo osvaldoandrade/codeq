@@ -40,9 +40,8 @@ type readyEntry struct {
 	seq      uint64
 }
 
-// requeuedTask is a task staged back to the ready queue with its new
-// pending sequence, published as a claim hint once the batch commits.
-type requeuedTask struct {
+// readyTask is a task with the sequence of its ready entry.
+type readyTask struct {
 	task *domain.Task
 	seq  uint64
 }
@@ -162,6 +161,9 @@ func (r *TaskRepository) requeueReserved(ctx context.Context, taskID string) (*d
 // that move it from dlqKey to the tail of its ready bucket. It returns the
 // pending sequence of the new entry.
 //
+// The new entry is behind all others also in an ordered queue: the later tasks of
+// the concurrency key have gone on without the dead letter.
+//
 // The deduplication key (ADR 0004) is not re-acquired: a requeue retries the
 // task, like a nack retry, and is not a new create. The key was released when
 // the task was first claimed and may now be held by a newer waiting task of
@@ -190,14 +192,14 @@ func (r *TaskRepository) stageRequeue(b *pebbledb.Batch, task *domain.Task, dlqK
 		unlisted,
 		b.Delete(dlqKey, nil),
 		b.Delete(KeyResult(task.ID), nil),
-		b.Set(KeyPending(task.Command, task.TenantID, coretask.NormalizePriority(task.Priority), seq, task.ID), nil, nil),
+		setReady(b, task, seq),
 		b.Set(KeyTask(task.ID), body, nil),
 	)
 }
 
 // publishRequeued makes a committed requeue claimable.
 func (r *TaskRepository) publishRequeued(task *domain.Task, seq uint64) {
-	r.publishPending(task.Command, task.TenantID, coretask.NormalizePriority(task.Priority), seq, task.ID)
+	r.publish(task, seq)
 	metrics.QueueDepth.WithLabelValues(string(task.Command), "ready").Inc()
 }
 
@@ -289,8 +291,8 @@ func (r *TaskRepository) reserveFree(keys [][]byte) map[string]struct{} {
 
 // stageDLQEntries adds to b the requeue of every held entry and the removal
 // of every held entry that is stale.
-func (r *TaskRepository) stageDLQEntries(b *pebbledb.Batch, cmd domain.Command, tenantID string, keys [][]byte, held map[string]struct{}) ([]requeuedTask, error) {
-	staged := make([]requeuedTask, 0, len(held))
+func (r *TaskRepository) stageDLQEntries(b *pebbledb.Batch, cmd domain.Command, tenantID string, keys [][]byte, held map[string]struct{}) ([]readyTask, error) {
+	staged := make([]readyTask, 0, len(held))
 	for _, key := range keys {
 		id := indexedID(key)
 		if _, ok := held[id]; !ok {
@@ -310,7 +312,7 @@ func (r *TaskRepository) stageDLQEntries(b *pebbledb.Batch, cmd domain.Command, 
 		if err != nil {
 			return nil, err
 		}
-		staged = append(staged, requeuedTask{task: task, seq: seq})
+		staged = append(staged, readyTask{task: task, seq: seq})
 	}
 	return staged, nil
 }
@@ -431,11 +433,14 @@ func stageDequeue(b *pebbledb.Batch, entry []byte) error {
 }
 
 // noteLeft takes a task that has left its queue without a claim out of the gauge
-// of the ready tasks. t shows where it waited.
+// of the ready tasks, and out of its concurrency key. t shows where it waited.
 func (r *TaskRepository) noteLeft(t *domain.Task) {
-	if t.LastKnownLocation != domain.LocationDelayed {
-		metrics.QueueDepth.WithLabelValues(string(t.Command), "ready").Dec()
+	if t.LastKnownLocation == domain.LocationDelayed {
+		r.leases.endHold(t.ID)
+		return
 	}
+	r.forgetParked(t)
+	metrics.QueueDepth.WithLabelValues(string(t.Command), "ready").Dec()
 }
 
 // findIndexEntry returns the key of id in [lower, upper), whose keys are

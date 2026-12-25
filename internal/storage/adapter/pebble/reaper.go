@@ -478,12 +478,13 @@ func (r *Reaper) inspectExpiredLease(id string, now int64) (*domain.Task, leaseA
 		return nil, leaseCleared, err
 	}
 	if t.Status != domain.StatusInProgress {
-		r.db.Leases.Delete(id)
+		// The lease has ended since the sweep listed it.
+		r.db.Leases.drop(id)
 		return nil, leaseCleared, nil
 	}
 	if until, leased := storedLeaseEnd(t); leased && until > now {
 		// The table was behind the task. The lease that counts is the task's.
-		r.db.Leases.Set(id, t.WorkerID, t.Command, t.TenantID, until)
+		r.db.Leases.restore(t, until)
 		return nil, leaseCleared, nil
 	}
 	return t, leaseRequeue, nil
@@ -538,11 +539,12 @@ func (r *Reaper) requeueExpiredOne(t *domain.Task, delaySeconds int) error {
 	last := coretask.AttemptsSpent(t, coretask.Limits{MaxAttempts: r.maxAttemptsDefault})
 	ended := coretask.EndAttempt(t, domain.AttemptLeaseExpired, "")
 	var route deadLetterRoute
+	var back comeback // a dead letter does not come back
 	var err error
 	if last {
 		route, err = r.db.stageFinish(b, t, domain.StatusFailed, coretask.ReasonLeaseExpired, ended, now)
-	} else {
-		err = r.db.stageDelayed(b, t, now.Add(time.Duration(delaySeconds)*time.Second), ended, now)
+	} else if back, err = r.db.comebackOf(t); err == nil {
+		err = r.db.stageDelayed(b, t, now.Add(time.Duration(delaySeconds)*time.Second), back, ended, now)
 	}
 	if err != nil {
 		return err
@@ -550,7 +552,7 @@ func (r *Reaper) requeueExpiredOne(t *domain.Task, delaySeconds int) error {
 	if err := r.db.CommitBatch(b); err != nil {
 		return err
 	}
-	r.db.Leases.Delete(t.ID)
+	r.db.endDelivery(t, back)
 	r.db.announceRoute(route)
 	if !last {
 		if r.onDelayed != nil {
