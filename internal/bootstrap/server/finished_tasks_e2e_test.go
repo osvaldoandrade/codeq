@@ -27,6 +27,9 @@ type finishedClient struct {
 	t    *testing.T
 	url  string
 	http *http.Client
+	// follows is set for a node of a cluster. It can lose the lead at any time,
+	// and then it shows a write a moment after the client had its answer.
+	follows bool
 }
 
 func newFinishedClient(t *testing.T, base string) finishedClient {
@@ -36,8 +39,29 @@ func newFinishedClient(t *testing.T, base string) finishedClient {
 	return finishedClient{t: t, url: base + "/v1/codeq", http: client}
 }
 
-// call sends one request and decodes a successful answer into out.
+// call sends one request and decodes a successful answer into out. Like any
+// client of a cluster it repeats a request that no leader took: nothing was
+// written (docs/errors.md).
 func (c finishedClient) call(want int, method, path, body string, out any) string {
+	c.t.Helper()
+	var status int
+	var raw string
+	wait.Until(c.t, 30*time.Second, "a leader for "+method+" "+path, func() bool { // a claim may wait for 20
+		status, raw = c.send(method, path, body)
+		return !strings.Contains(raw, `"error":"leader_unavailable"`)
+	})
+	if status != want {
+		c.t.Fatalf("%s %s: %d %s, want %d", method, path, status, raw, want)
+	}
+	if out != nil {
+		if err := json.Unmarshal([]byte(raw), out); err != nil {
+			c.t.Fatalf("%s %s answered %s: %v", method, path, raw, err)
+		}
+	}
+	return raw
+}
+
+func (c finishedClient) send(method, path, body string) (status int, answer string) {
 	c.t.Helper()
 	req, err := http.NewRequestWithContext(context.Background(), method, c.url+path, strings.NewReader(body))
 	if err != nil {
@@ -51,15 +75,10 @@ func (c finishedClient) call(want int, method, path, body string, out any) strin
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(resp.Body)
-	if err != nil || resp.StatusCode != want {
-		c.t.Fatalf("%s %s: %d %s (%v), want %d", method, path, resp.StatusCode, raw, err, want)
+	if err != nil {
+		c.t.Fatalf("%s %s: %d %s (%v)", method, path, resp.StatusCode, raw, err)
 	}
-	if out != nil {
-		if err := json.Unmarshal(raw, out); err != nil {
-			c.t.Fatalf("%s %s answered %s: %v", method, path, raw, err)
-		}
-	}
-	return string(raw)
+	return resp.StatusCode, string(raw)
 }
 
 func (c finishedClient) create(id, command string, maxAttempts int) {
@@ -124,15 +143,30 @@ func idsInOrder(tasks []*domain.Task) []string {
 	return ids
 }
 
+// expect fails the test unless what a node shows equals want. A node that may
+// not lead any more gets the time to catch up.
+func (c finishedClient) expect(what string, want []string, shown func() []string) {
+	c.t.Helper()
+	var got []string
+	equal := func() bool {
+		got = shown()
+		return slices.Equal(got, want)
+	}
+	if !equal() && (!c.follows || !wait.Poll(wait.DefaultTimeout, equal)) {
+		c.t.Fatalf("%s is %q, want %q", what, got, want)
+	}
+}
+
 // expectList compares a listing with the tasks it has to show, whatever their
 // order, and checks that later ones come first.
 func (c finishedClient) expectList(command, state string, want ...string) {
 	c.t.Helper()
-	tasks := c.list(command, state)
+	var tasks []*domain.Task
 	slices.Sort(want)
-	if got := idsInOrder(tasks); !slices.Equal(got, want) {
-		c.t.Fatalf("state=%s lists %q, want %q", state, got, want)
-	}
+	c.expect("state="+state+" of "+command, want, func() []string {
+		tasks = c.list(command, state)
+		return idsInOrder(tasks)
+	})
 	for i := 1; i < len(tasks); i++ {
 		if tasks[i].FinishedAt.Unix() > tasks[i-1].FinishedAt.Unix() {
 			c.t.Fatalf("state=%s lists %s of %s after %s of %s", state, tasks[i].ID, tasks[i].FinishedAt, tasks[i-1].ID, tasks[i-1].FinishedAt)
@@ -144,16 +178,19 @@ func (c finishedClient) expectList(command, state string, want ...string) {
 // attempt, and checks who made them and when.
 func (c finishedClient) expectLog(id string, want ...string) {
 	c.t.Helper()
-	task := c.task(id)
-	got := make([]string, len(task.AttemptLog))
+	var task domain.Task
+	c.expect("the log of "+id, want, func() []string {
+		task = c.task(id)
+		var log []string
+		for _, a := range task.AttemptLog {
+			log = append(log, strings.TrimSpace(fmt.Sprintf("%d %s %s", a.N, a.Outcome, a.Error)))
+		}
+		return log
+	})
 	for i, a := range task.AttemptLog {
-		got[i] = strings.TrimSpace(fmt.Sprintf("%d %s %s", a.N, a.Outcome, a.Error))
 		if a.WorkerID != "worker-dev" || a.ClaimedAt == nil || a.EndedAt.Before(*a.ClaimedAt) || a.ClaimedAt.Before(task.CreatedAt) {
 			c.t.Errorf("attempt %d of %s is %+v", i+1, id, a)
 		}
-	}
-	if !slices.Equal(got, want) {
-		c.t.Fatalf("the log of %s is %q, want %q", id, got, want)
 	}
 }
 
@@ -268,7 +305,7 @@ func TestFinishedTasksE2E(t *testing.T) {
 
 // at returns the client for another node.
 func (c finishedClient) at(n *versionNode) finishedClient {
-	c.url = n.server.URL + "/v1/codeq"
+	c.url, c.follows = n.server.URL+"/v1/codeq", true
 	return c
 }
 
@@ -306,13 +343,13 @@ func (c *versionCluster) leader() *versionNode {
 func TestRaftFinishedTasksSurviveALeaderChange(t *testing.T) {
 	cluster := startUpgraded(t)
 	leader := cluster.leader()
-	c := newFinishedClient(t, leader.server.URL)
+	c := newFinishedClient(t, "").at(leader)
 	const command = "render"
 	c.create("done", command, 5)
 	c.claim("done", command, 60)
 	c.end("done", "result", completedBody)
 	c.create("lost", command, 5)
-	c.claim("lost", command, 1) // its worker goes away with the leader
+	c.claim("lost", command, 60)
 
 	for _, node := range cluster.nodes {
 		on := c.at(node)
@@ -322,6 +359,7 @@ func TestRaftFinishedTasksSurviveALeaderChange(t *testing.T) {
 		on.expectList(command, "completed", "done")
 		on.expectLog("done", "1 completed")
 	}
+	c.end("lost", "heartbeat", `{"extendSeconds":1}`) // the last one of its worker
 	leader.stop()
 	c = c.at(cluster.leader())
 	c.claim("lost", command, 60) // waits until the lease has run out
@@ -340,7 +378,7 @@ func TestRaftFinishedTasksStartWithTheClusterVersion(t *testing.T) {
 	cluster.start(cluster.nodes[1], current, nil)
 	cluster.start(last, buildOnly, nil)
 	cluster.start(cluster.nodes[0], current, nil)
-	c := newFinishedClient(t, cluster.leader().server.URL)
+	c := newFinishedClient(t, "").at(cluster.leader())
 	const command, claim = "render", `{"commands":["render"]}`
 	c.create("before", command, 1)
 	raw := c.call(http.StatusOK, http.MethodPost, "/tasks/claim", claim, nil)
