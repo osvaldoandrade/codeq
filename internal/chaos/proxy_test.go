@@ -131,8 +131,14 @@ func TestProxy_RelaysBothWays(t *testing.T) {
 	conn := dialProxy(t, p)
 	send(t, conn, "ping")
 	expect(t, conn, "ping")
-	if got := p.Stats(); got.Accepted != 1 || got.Dialed != 1 || got.Up != 4 || got.Down != 4 {
-		t.Fatalf("Stats() = %+v, want one connection and four bytes each way", got)
+	// A byte is counted once it is written, which the reader of that byte
+	// can be ahead of.
+	wait.Until(t, 5*time.Second, "four bytes to be counted each way", func() bool {
+		got := p.Stats()
+		return got.Up == 4 && got.Down == 4
+	})
+	if got := p.Stats(); got.Accepted != 1 || got.Dialed != 1 {
+		t.Fatalf("Stats() = %+v, want one connection", got)
 	}
 }
 
@@ -348,7 +354,5 @@ func TestProxy_ClientCloseEndsTheRelay(t *testing.T) {
 		defer p.mu.Unlock()
 		return len(p.relays) == 0
 	})
-	if got := p.Stats().Down; got != 1 {
-		t.Fatalf("%d bytes went down, want only the first answer", got)
-	}
+	wait.Until(t, 5*time.Second, "the first answer, and only that, to be counted", func() bool { return p.Stats().Down == 1 })
 }
