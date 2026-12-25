@@ -55,13 +55,20 @@ func TestColorsCanBeReadInBothThemes(t *testing.T) {
 			front, back string
 			least       float64
 		}{
-			{"text", "ground", 7}, {"text", "raised", 7},
-			{"muted", "ground", 4.5}, {"muted", "raised", 4.5},
-			{"accent", "ground", 4.5}, {"accent", "raised", 4.5},
-			{"good", "ground", 4.5}, {"good", "raised", 4.5},
-			{"warn", "ground", 4.5}, {"warn", "raised", 4.5},
-			{"bad", "ground", 4.5}, {"bad", "raised", 4.5},
-			{"on-color", "accent", 4.5}, {"on-color", "bad", 4.5},
+			{"text", "ground", 7},
+			{"text", "raised", 7},
+			{"muted", "ground", 4.5},
+			{"muted", "raised", 4.5},
+			{"accent", "ground", 4.5},
+			{"accent", "raised", 4.5},
+			{"good", "ground", 4.5},
+			{"good", "raised", 4.5},
+			{"warn", "ground", 4.5},
+			{"warn", "raised", 4.5},
+			{"bad", "ground", 4.5},
+			{"bad", "raised", 4.5},
+			{"on-color", "accent", 4.5},
+			{"on-color", "bad", 4.5},
 			{"edge", "ground", 3},
 		} {
 			front, back := c[pair.front], c[pair.back]

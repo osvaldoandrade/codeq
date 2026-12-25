@@ -1,13 +1,13 @@
 //go:build browser
 
-package browser
+package server
 
 import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
-	"strings"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -15,22 +15,22 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
-// Page is one tab. It has cookies and storage of its own, like the only window of
-// a browser in private mode.
-type Page struct {
-	tb      testing.TB
-	browser *Browser
+// chromePage is one tab. It has cookies and storage of its own, like the only
+// window of a browser in private mode.
+type chromePage struct {
+	t       *testing.T
+	browser *chrome
 	session string
 
-	mu         sync.Mutex
-	requests   []string
-	complaints []string
+	mu      sync.Mutex
+	sent    []string
+	trouble []string
 }
 
-// Page opens a tab.
-func (b *Browser) Page(tb testing.TB) *Page {
-	tb.Helper()
-	p := &Page{tb: tb, browser: b}
+// page opens a tab.
+func (b *chrome) page(t *testing.T) *chromePage {
+	t.Helper()
+	p := &chromePage{t: t, browser: b}
 	var made struct {
 		Context string `json:"browserContextId"`
 		Target  string `json:"targetId"`
@@ -45,7 +45,7 @@ func (b *Browser) Page(tb testing.TB) *Page {
 		{"Target.attachToTarget", func() any { return map[string]any{"targetId": made.Target, "flatten": true} }},
 	} {
 		if err := b.send("", step.method, step.params(), &made); err != nil {
-			tb.Fatal(err)
+			t.Fatal(err)
 		}
 	}
 	p.session = made.Session
@@ -60,15 +60,15 @@ func (b *Browser) Page(tb testing.TB) *Page {
 	return p
 }
 
-func (p *Page) send(method string, params, result any) {
-	p.tb.Helper()
+func (p *chromePage) send(method string, params, result any) {
+	p.t.Helper()
 	if err := p.browser.send(p.session, method, params, result); err != nil {
-		p.tb.Fatal(err)
+		p.t.Fatal(err)
 	}
 }
 
 // hear notes the requests of the page and everything that went wrong in it.
-func (p *Page) hear(event message) {
+func (p *chromePage) hear(event chromeMessage) {
 	var said struct {
 		Request struct {
 			Method string `json:"method"`
@@ -94,55 +94,55 @@ func (p *Page) hear(event message) {
 	defer p.mu.Unlock()
 	switch event.Method {
 	case "Network.requestWillBeSent":
-		p.requests = append(p.requests, said.Request.Method+" "+said.Request.URL)
+		p.sent = append(p.sent, said.Request.Method+" "+said.Request.URL)
 	case "Runtime.exceptionThrown":
-		p.complaints = append(p.complaints, said.Details.Text+" "+said.Details.Exception.Description)
+		p.trouble = append(p.trouble, said.Details.Text+" "+said.Details.Exception.Description)
 	case "Log.entryAdded":
 		// An answer with an error status is an entry too, and not a defect of
 		// the page.
 		if said.Entry.Source != "network" {
-			p.complaints = append(p.complaints, fmt.Sprintf("%s %s: %s %s", said.Entry.Source, said.Entry.Level, said.Entry.Text, said.Entry.URL))
+			p.trouble = append(p.trouble, fmt.Sprintf("%s %s: %s %s", said.Entry.Source, said.Entry.Level, said.Entry.Text, said.Entry.URL))
 		}
 	}
 }
 
-// Requests returns the method and the address of every request so far.
-func (p *Page) Requests() []string {
+// requests returns the method and the address of every request so far.
+func (p *chromePage) requests() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return append([]string(nil), p.requests...)
+	return slices.Clone(p.sent)
 }
 
-// Complaints returns the exceptions of the scripts and what the browser refused
+// complaints returns the exceptions of the scripts and what the browser refused
 // to do, for example because of the content security policy.
-func (p *Page) Complaints() []string {
+func (p *chromePage) complaints() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return append([]string(nil), p.complaints...)
+	return slices.Clone(p.trouble)
 }
 
-// Open goes to an address.
-func (p *Page) Open(address string) {
-	p.tb.Helper()
+// open goes to an address.
+func (p *chromePage) open(address string) {
+	p.t.Helper()
 	var gone struct {
 		Error string `json:"errorText"`
 	}
 	p.send("Page.navigate", map[string]any{"url": address}, &gone)
 	if gone.Error != "" {
-		p.tb.Fatalf("open %s: %s", address, gone.Error)
+		p.t.Fatalf("open %s: %s", address, gone.Error)
 	}
-	p.Until("the page to be loaded", `document.readyState === 'complete' && location.href !== 'about:blank'`)
+	p.until("the page to be loaded", `document.readyState === 'complete' && location.href !== 'about:blank'`)
 }
 
-// Eval runs an expression in the page and puts its value into result.
-func (p *Page) Eval(expression string, result any) {
-	p.tb.Helper()
-	if err := p.eval(expression, result); err != nil {
-		p.tb.Fatalf("%s: %v", expression, err)
+// eval runs an expression in the page and puts its value into result.
+func (p *chromePage) eval(expression string, result any) {
+	p.t.Helper()
+	if err := p.try(expression, result); err != nil {
+		p.t.Fatalf("%s: %v", expression, err)
 	}
 }
 
-func (p *Page) eval(expression string, result any) error {
+func (p *chromePage) try(expression string, result any) error {
 	var answer struct {
 		Result struct {
 			Value json.RawMessage `json:"value"`
@@ -167,38 +167,39 @@ func (p *Page) eval(expression string, result any) error {
 	return json.Unmarshal(answer.Result.Value, result)
 }
 
-// Until waits until the condition, an expression, holds in the page. what names
+// until waits until the condition, an expression, holds in the page. what names
 // it in the failure, which also shows the text of the page.
-func (p *Page) Until(what, condition string) {
-	p.tb.Helper()
+func (p *chromePage) until(what, condition string) {
+	p.t.Helper()
 	var last error
-	if wait.Poll(patience, func() bool {
+	if wait.Poll(chromePatience, func() bool {
 		var holds bool
 		// The page may be on its way to another address.
-		last = p.eval("Boolean("+condition+")", &holds)
+		last = p.try("Boolean("+condition+")", &holds)
 		return last == nil && holds
 	}) {
 		return
 	}
 	var text string
-	_ = p.eval(`location.href + '\n' + document.body.innerText`, &text)
-	p.tb.Fatalf("waited %s for %s (last error: %v). The page:\n%s\ncomplaints: %q", patience, what, last, text, p.Complaints())
+	_ = p.try(`location.href + '\n' + document.body.innerText`, &text)
+	p.t.Fatalf("waited %s for %s (last error: %v). The page:\n%s\ncomplaints: %q", chromePatience, what, last, text, p.complaints())
 }
 
-// Shows waits until the page shows the text.
-func (p *Page) Shows(text string) {
-	p.tb.Helper()
-	p.Until(fmt.Sprintf("the text %q", text), "document.body.innerText.includes("+quote(text)+")")
+// shows waits until the page shows the text.
+func (p *chromePage) shows(text string) {
+	p.t.Helper()
+	p.until(fmt.Sprintf("the text %q", text), "document.body.innerText.includes("+jsString(text)+")")
 }
 
-func quote(text string) string {
+// jsString writes a text as a literal of JavaScript.
+func jsString(text string) string {
 	encoded, _ := json.Marshal(text)
 	return string(encoded)
 }
 
-// target finds a visible element by a selector and its label or its text, and
+// findTarget finds a visible element by a selector and its label or its text, and
 // tells where to click it: a point where nothing else is above it.
-const target = `((selector, text) => {
+const findTarget = `((selector, text) => {
 	const element = [...document.querySelectorAll(selector)].find((e) => e.checkVisibility()
 		&& (text === '' || (e.getAttribute('aria-label') ?? e.textContent).trim() === text));
 	if (!element) return null;
@@ -208,63 +209,87 @@ const target = `((selector, text) => {
 	return element.contains(document.elementFromPoint(at.x, at.y)) ? at : null;
 })`
 
-// Click waits for a visible element that matches the selector and has the text as
+// click waits for a visible element that matches the selector and has the text as
 // its label or its content, and clicks it as a mouse does. Without a text the
 // selector is enough.
-func (p *Page) Click(selector, text string) {
-	p.tb.Helper()
-	at := p.Point(selector, text)
-	p.Move(at)
+func (p *chromePage) click(selector, text string) {
+	p.t.Helper()
+	at := p.hover(selector, text)
 	for _, kind := range []string{"mousePressed", "mouseReleased"} {
 		p.send("Input.dispatchMouseEvent", map[string]any{"type": kind, "x": at.X, "y": at.Y, "button": "left", "clickCount": 1}, nil)
 	}
 }
 
-// Point is a place in the window.
-type Point struct {
+// hover moves the pointer to an element, found as by click, and returns where that
+// is.
+func (p *chromePage) hover(selector, text string) spot {
+	p.t.Helper()
+	at := p.point(selector, text)
+	for {
+		p.move(at)
+		// The page may have changed on the way.
+		now := p.point(selector, text)
+		if now == at {
+			return at
+		}
+		at = now
+	}
+}
+
+// spot is a place in the window.
+type spot struct {
 	X float64 `json:"x"`
 	Y float64 `json:"y"`
 }
 
-// Point waits for an element as Click does and tells where it is.
-func (p *Page) Point(selector, text string) Point {
-	p.tb.Helper()
-	call := target + "(" + quote(selector) + "," + quote(text) + ")"
-	p.Until(fmt.Sprintf("%s with the text %q", selector, text), call)
-	var at *Point
-	p.Eval(call, &at)
+// point waits for an element as click does and tells where it is.
+func (p *chromePage) point(selector, text string) spot {
+	p.t.Helper()
+	call := findTarget + "(" + jsString(selector) + "," + jsString(text) + ")"
+	p.until(fmt.Sprintf("%s with the text %q", selector, text), call)
+	var at *spot
+	p.eval(call, &at)
 	if at == nil {
-		p.tb.Fatalf("%s with the text %q was there and is gone", selector, text)
+		p.t.Fatalf("%s with the text %q was there and is gone", selector, text)
 	}
 	return *at
 }
 
-// Move moves the pointer.
-func (p *Page) Move(to Point) {
-	p.tb.Helper()
+// move moves the pointer.
+func (p *chromePage) move(to spot) {
+	p.t.Helper()
 	p.send("Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": to.X, "y": to.Y}, nil)
 }
 
-// Type writes a text where the focus is.
-func (p *Page) Type(text string) {
-	p.tb.Helper()
+// write writes a text where the focus is.
+func (p *chromePage) write(text string) {
+	p.t.Helper()
 	p.send("Input.insertText", map[string]any{"text": text}, nil)
 }
 
-// keys has what the browser wants to know of a key that is no letter.
-var keys = map[string]struct {
+// fill writes a text into the control that has the label, in the place of what is
+// there.
+func (p *chromePage) fill(label, text string) {
+	p.t.Helper()
+	p.click("label", label)
+	p.eval("document.activeElement.select()", nil)
+	p.write(text)
+}
+
+// chromeKeys has what the browser wants to know of a key that is no letter.
+var chromeKeys = map[string]struct {
 	code int
 	text string
 }{
 	"Enter": {13, "\r"}, "Tab": {9, ""}, "Escape": {27, ""}, " ": {32, " "},
 }
 
-// Press presses a key: Enter, Tab, Escape or the space bar.
-func (p *Page) Press(key string) {
-	p.tb.Helper()
-	k, known := keys[key]
+// press presses a key: Enter, Tab, Escape or the space bar.
+func (p *chromePage) press(key string) {
+	p.t.Helper()
+	k, known := chromeKeys[key]
 	if !known {
-		p.tb.Fatalf("the driver has no key %q", key)
+		p.t.Fatalf("the driver has no key %q", key)
 	}
 	code := key
 	if key == " " {
@@ -279,17 +304,17 @@ func (p *Page) Press(key string) {
 	}
 }
 
-// Look sets the size of the window and the color scheme of the system.
-func (p *Page) Look(width, height int, scheme string) {
-	p.tb.Helper()
+// look sets the size of the window and the color scheme of the system.
+func (p *chromePage) look(width, height int, scheme string) {
+	p.t.Helper()
 	p.send("Emulation.setDeviceMetricsOverride", map[string]any{"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false}, nil)
 	p.send("Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{{"name": "prefers-color-scheme", "value": scheme}}}, nil)
 }
 
-// Picture writes what the page looks like to a PNG file, all of it and not only
+// picture writes what the page looks like to a PNG file, all of it and not only
 // what fits the window.
-func (p *Page) Picture(file string) {
-	p.tb.Helper()
+func (p *chromePage) picture(file string) {
+	p.t.Helper()
 	var shot struct {
 		Data string `json:"data"`
 	}
@@ -299,25 +324,17 @@ func (p *Page) Picture(file string) {
 		err = os.WriteFile(file, image, 0o600)
 	}
 	if err != nil {
-		p.tb.Fatalf("picture %s: %v", file, err)
+		p.t.Fatalf("picture %s: %v", file, err)
 	}
 }
 
-// Text returns the visible text of the first element that matches the selector.
-func (p *Page) Text(selector string) string {
-	p.tb.Helper()
-	var text string
-	p.Eval("document.querySelector("+quote(selector)+")?.innerText ?? ''", &text)
-	return strings.TrimSpace(text)
-}
-
-// Quiet waits until the page has sent no request for a moment.
-func (p *Page) Quiet() {
-	p.tb.Helper()
+// quiet waits until the page has sent no request for a moment.
+func (p *chromePage) quiet() {
+	p.t.Helper()
 	const moment = 300 * time.Millisecond
 	count, since := -1, time.Now()
-	wait.Until(p.tb, patience, "the page to stop asking", func() bool {
-		if n := len(p.Requests()); n != count {
+	wait.Until(p.t, chromePatience, "the page to stop asking", func() bool {
+		if n := len(p.requests()); n != count {
 			count, since = n, time.Now()
 		}
 		return time.Since(since) > moment

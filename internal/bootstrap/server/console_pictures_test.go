@@ -14,7 +14,6 @@ import (
 	"time"
 
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
-	"github.com/osvaldoandrade/codeq/internal/testutil/browser"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -46,41 +45,43 @@ func TestConsolePictures(t *testing.T) {
 	for command, status := range map[string]int{"sync-crm": http.StatusOK, "ship-order": http.StatusNoContent} {
 		s.expect(s.call(http.MethodPost, pathClaim, worker, map[string]any{keyCommands: []string{command}, "leaseSeconds": 600}), status, "", "claim "+command)
 	}
-	b := browser.Start(t)
+	b := startChrome(t)
 	token := s.scopedToken(shopTenant, []string{auth.ScopeAdmin}, nil, func(claims map[string]any) {
 		claims[claimSubject] = "ana.souza"
 		claims["email"] = "ana.souza@shop.example"
 		claims[claimExpiry] = time.Now().Add(8 * time.Hour).Unix()
 	})
-	page := b.Page(t)
-	page.Open(s.base + "/console/")
+	page := b.page(t)
+	page.open(s.base + "/console/")
 	id := func(command, state string) string {
 		listed := s.call(http.MethodGet, pathAdminQueues+"/"+command+"/tasks?limit=1&state="+state, token, nil)
 		s.expect(listed, http.StatusOK, "", "a task of "+command)
 		return listed.body[keyTasks].([]any)[0].(map[string]any)[keyID].(string)
 	}
 	picture := func(name string) {
-		page.Quiet()
+		page.quiet()
 		for _, look := range []struct {
 			name          string
 			width, height int
 			scheme        string
 		}{
-			{"wide-light", 1280, 800, "light"}, {"wide-dark", 1280, 800, "dark"},
-			{"narrow-light", 390, 844, "light"}, {"narrow-dark", 390, 844, "dark"},
+			{"wide-light", 1280, 800, "light"},
+			{"wide-dark", 1280, 800, "dark"},
+			{"narrow-light", 390, 844, "light"},
+			{"narrow-dark", 390, 844, "dark"},
 		} {
-			page.Look(look.width, look.height, look.scheme)
-			page.Eval("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))", nil)
-			page.Picture(filepath.Join(directory, name+"-"+look.name+".png"))
+			page.look(look.width, look.height, look.scheme)
+			page.eval("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))", nil)
+			page.picture(filepath.Join(directory, name+"-"+look.name+".png"))
 		}
-		page.Look(1280, 800, "light")
+		page.look(1280, 800, "light")
 	}
-	page.Look(1280, 800, "light")
+	page.look(1280, 800, "light")
 	picture("01-sign-in")
-	page.Click("input[type=password]", "")
-	page.Type(token)
-	page.Click("button", "Sign in")
-	page.Shows("Tenant " + shopTenant)
+	page.click("input[type=password]", "")
+	page.write(token)
+	page.click("button", "Sign in")
+	page.shows("Tenant " + shopTenant)
 	for _, view := range []struct{ name, address string }{
 		{"02-queues", "queues"},
 		{"03-queue", "queues?name=send_email"},
@@ -104,21 +105,21 @@ func TestConsolePictures(t *testing.T) {
 		{"21-empty", "tasks?queue=no-such-queue&state=ready"},
 		{"22-not-found", "tasks?id=no-such-task"},
 	} {
-		page.Open(s.base + "/console/" + view.address)
-		page.Until("the view "+view.address, "document.querySelector('h1') && !document.body.innerText.includes('Loading …')")
+		page.open(s.base + "/console/" + view.address)
+		page.until("the view "+view.address, "document.querySelector('h1') && !document.body.innerText.includes('Loading …')")
 		picture(view.name)
 	}
-	page.Open(s.base + "/console/queues?name=charge-card")
-	page.Click("button", "Purge …")
+	page.open(s.base + "/console/queues?name=charge-card")
+	page.click("button", "Purge …")
 	picture("23-purge")
-	page.Open(s.base + "/console/queues?name=send_email")
-	page.Click("button", "Pause …")
-	page.Click("dialog button", "Pause")
-	page.Shows("Paused send_email")
+	page.open(s.base + "/console/queues?name=send_email")
+	page.click("button", "Pause …")
+	page.click("dialog button", "Pause")
+	page.shows("Paused send_email")
 	picture("24-message")
-	page.Click("button", "Tenant "+shopTenant)
+	page.click("button", "Tenant "+shopTenant)
 	picture("25-menu")
-	if complaints := page.Complaints(); len(complaints) > 0 {
+	if complaints := page.complaints(); len(complaints) > 0 {
 		t.Errorf("the browser complained: %q", complaints)
 	}
 }

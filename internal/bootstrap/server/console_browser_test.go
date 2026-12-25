@@ -1,0 +1,646 @@
+//go:build browser
+
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	"github.com/osvaldoandrade/codeq/pkg/auth"
+	"github.com/osvaldoandrade/codeq/pkg/config"
+)
+
+// The tests in this file use the web console the way a person does, with a real
+// browser in front of a real server (make test-browser). They need a browser on
+// the machine, so they have a build tag.
+
+const consoleTenant = isoTenantA
+
+// consoleWorld is a server with the console, and a browser in front of it.
+type consoleWorld struct {
+	*bindingSuite
+	browser *chrome
+	// meddle, when it is set, sees each request of the API first and says
+	// whether it has answered it.
+	meddle atomic.Pointer[func(c *gin.Context) bool]
+}
+
+func newConsoleWorld(t *testing.T, prepare ...func(cfg *config.Config)) *consoleWorld {
+	t.Helper()
+	w := &consoleWorld{}
+	w.bindingSuite = newBindingSuiteWith(t, func(cfg *config.Config) {
+		cfg.Console.Enabled = true
+		// A topic with an absolute deadline asks for it.
+		cfg.PersistenceConfig = json.RawMessage(strings.Replace(string(cfg.PersistenceConfig), "{", `{"fsyncOnCommit":true,`, 1))
+		for _, change := range prepare {
+			change(cfg)
+		}
+	}, func(app *Application) {
+		app.Engine.Use(func(c *gin.Context) {
+			if answer := w.meddle.Load(); answer != nil && strings.HasPrefix(c.Request.URL.Path, "/v1/") && (*answer)(c) {
+				c.Abort()
+			}
+		})
+	})
+	w.browser = startChrome(t)
+	return w
+}
+
+// instead lets answer handle the requests that match, until the test ends or it
+// is called again.
+func (w *consoleWorld) instead(method, suffix string, answer gin.HandlerFunc) {
+	w.t.Helper()
+	meddle := func(c *gin.Context) bool {
+		if c.Request.Method != method || !strings.HasSuffix(c.Request.URL.Path, suffix) {
+			return false
+		}
+		answer(c)
+		return true
+	}
+	w.meddle.Store(&meddle)
+	w.t.Cleanup(w.asUsual)
+}
+
+func (w *consoleWorld) asUsual() { w.meddle.Store(nil) }
+
+// open opens an address of the console, such as "queues?name=mail", and signs in.
+// Whatever the test does then, at its end the page must have talked to the server
+// alone, kept the token out of every address and made no mistake.
+func (w *consoleWorld) open(token, address string) *chromePage {
+	w.t.Helper()
+	page := w.browser.page(w.t)
+	t := w.t
+	t.Cleanup(func() {
+		for _, request := range page.requests() {
+			_, target, _ := strings.Cut(request, " ")
+			if !strings.HasPrefix(target, w.base+"/") || strings.Contains(target, token) {
+				t.Errorf("the page sent %s; want requests to %s, without the token in the address", request, w.base)
+			}
+		}
+		if complaints := page.complaints(); len(complaints) > 0 {
+			t.Errorf("the browser complained: %q", complaints)
+		}
+	})
+	page.open(w.base + "/console/" + address)
+	w.signIn(page, token)
+	return page
+}
+
+func (w *consoleWorld) signIn(page *chromePage, token string) {
+	page.fill("Bearer token", token)
+	page.click("button", "Sign in")
+	page.shows("Tenant " + consoleTenant)
+}
+
+func (w *consoleWorld) admin() string { return w.adminToken(consoleTenant) }
+
+// create makes a ready task and returns its ID.
+func (w *consoleWorld) create(command string, fields ...map[string]any) string {
+	body := map[string]any{keyCommand: command, keyPayload: map[string]any{"order": 7}}
+	for _, more := range fields {
+		for name, value := range more {
+			body[name] = value
+		}
+	}
+	r := w.call(http.MethodPost, pathTasks, w.producerToken(consoleTenant), body)
+	w.expect(r, http.StatusAccepted, "", "create "+command)
+	return r.body[keyID].(string)
+}
+
+// claimNext lets a worker take the next task of a queue and returns its ID.
+func (w *consoleWorld) claimNext(command string) string {
+	r := w.call(http.MethodPost, pathClaim, w.workerToken(consoleTenant, "worker-1"), map[string]any{keyCommands: []string{command}, "leaseSeconds": 600})
+	w.expect(r, http.StatusOK, "", "claim "+command)
+	return r.body[keyID].(string)
+}
+
+// fail makes a dead letter with the error reason and returns its ID.
+func (w *consoleWorld) fail(command, reason string, fields ...map[string]any) string {
+	id := w.create(command, append(fields, map[string]any{keyMaxAttempts: 1})...)
+	if got := w.claimNext(command); got != id {
+		w.t.Fatalf("claimed %s, want %s", got, id)
+	}
+	r := w.call(http.MethodPost, pathTasks+"/"+id+"/nack", w.workerToken(consoleTenant, "worker-1"), map[string]any{keyDelay: 0, keyReason: reason})
+	w.expect(r, http.StatusOK, "", "nack")
+	return id
+}
+
+func (w *consoleWorld) task(id string) map[string]any {
+	r := w.call(http.MethodGet, pathTasks+"/"+id, w.admin(), nil)
+	w.expect(r, http.StatusOK, "", "read "+id)
+	return r.body
+}
+
+func (w *consoleWorld) queue(command string) map[string]any {
+	r := w.call(http.MethodGet, pathAdminQueues+"/"+command, w.admin(), nil)
+	w.expect(r, http.StatusOK, "", "statistics of "+command)
+	return r.body
+}
+
+// buttons returns the labels of everything on the screen that changes something:
+// the buttons outside the header, without the ones that refresh, copy and filter.
+func buttons(page *chromePage) string {
+	var labels string
+	page.eval(`[...document.querySelectorAll('main button, main a.button')]
+		.map((b) => b.getAttribute('aria-label') ?? b.textContent.trim())
+		.filter((label) => !/^(Refresh|Filter|Open|List|Copy .*)$/.test(label)).join(', ')`, &labels)
+	return labels
+}
+
+func TestConsoleInABrowser(t *testing.T) {
+	w := newConsoleWorld(t)
+	for _, step := range []struct {
+		name string
+		run  func(*consoleWorld)
+	}{
+		{"sign in and out", (*consoleWorld).signInAndOut},
+		{"pause and resume a queue", (*consoleWorld).pauseAndResume},
+		{"requeue a failed task", (*consoleWorld).requeueAFailedTask},
+		{"requeue all dead letters", (*consoleWorld).requeueAll},
+		{"a token that only reads", (*consoleWorld).readOnly},
+		{"what is destroyed has to be typed", (*consoleWorld).typedConfirmation},
+		{"errors", (*consoleWorld).errors},
+		{"a change whose outcome nobody knows", (*consoleWorld).openOutcome},
+		{"a token that ends", (*consoleWorld).refusedLater},
+		{"lists refresh", (*consoleWorld).liveLists},
+		{"the way back", (*consoleWorld).theWayBack},
+		{"keyboard only", (*consoleWorld).keyboardOnly},
+		{"schedules", (*consoleWorld).schedules},
+		{"topics", (*consoleWorld).topics},
+		{"metadata and pages", (*consoleWorld).filterAndPages},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			w.t = t
+			step.run(w)
+		})
+	}
+}
+
+func (w *consoleWorld) signInAndOut() {
+	id := w.create("sign-in")
+	page := w.browser.page(w.t)
+	address := w.base + "/console/tasks?id=" + id
+	page.open(address)
+	page.fill("Bearer token", "two words")
+	page.press("Enter")
+	page.shows("This is not one token")
+	page.fill("Bearer token", "nonsense")
+	page.press("Enter")
+	page.shows("The server does not accept this token")
+	page.shows("unauthorized")
+	token := w.admin()
+	page.fill("Bearer token", "Bearer "+token)
+	page.press("Enter")
+	// The address was kept, so the task is there.
+	page.until("the task", "document.querySelector('h1').innerText.trim() === "+fmt.Sprintf("%q", id))
+	var kept struct {
+		Address, Cookie, Local string
+		Session                []string
+	}
+	page.eval(`({ Address: location.href, Cookie: document.cookie, Local: JSON.stringify(localStorage), Session: Object.values(sessionStorage) })`, &kept)
+	if kept.Address != address || kept.Cookie != "" || strings.Contains(kept.Local, token) || len(kept.Session) != 1 || kept.Session[0] != token {
+		w.t.Errorf("after the sign-in: %+v; want the token in the session storage and nowhere else", kept)
+	}
+
+	page.open(address)
+	page.shows("It waits for a worker.")
+
+	page.click("button", "Tenant "+consoleTenant)
+	page.shows("system:serviceaccount:platform:" + consoleTenant)
+	page.click("button", "Sign out")
+	page.until("the sign-in", "document.title.startsWith('Sign in') && sessionStorage.length === 0 && document.querySelector('#views').hidden")
+	page.open(address)
+	page.until("the sign-in after a reload", "document.querySelector('input[type=password]')")
+}
+
+func (w *consoleWorld) pauseAndResume() {
+	w.create("browser-pause")
+	page := w.open(w.admin(), "")
+	page.until("the first view", "location.pathname === '/console/queues'")
+	page.click("a", "browser-pause")
+	page.click("button", "Pause …")
+	page.write("INC-1 <b>bold</b>")
+	page.press("Enter")
+	page.shows("Paused browser-pause.")
+	page.shows("“INC-1 <b>bold</b>”")
+	if stats := w.queue("browser-pause"); stats["paused"] != true || stats["pauseReason"] != "INC-1 <b>bold</b>" {
+		w.t.Errorf("after the pause: %v", stats)
+	}
+	page.click("button", "Resume")
+	page.shows("Resumed browser-pause.")
+	page.until("the button to pause", "[...document.querySelectorAll('button')].some((b) => b.textContent === 'Pause …')")
+	if stats := w.queue("browser-pause"); stats["paused"] != false {
+		w.t.Errorf("after the resume: %v", stats)
+	}
+}
+
+func (w *consoleWorld) requeueAFailedTask() {
+	id := w.fail("browser-failed", "no such customer")
+	page := w.open(w.admin(), "")
+	page.click("nav a", "Dead letters")
+	page.shows("no such customer")
+	page.click("a", "browser-failed")
+	page.click("a", id)
+	page.shows("It is a dead letter")
+	page.shows("Given back as failed")
+	page.click("button", "Requeue")
+	page.shows("Requeued " + id)
+	page.shows("It waits for a worker.")
+	if task := w.task(id); task[keyStatus] != "PENDING" {
+		w.t.Errorf("after the requeue: %v", task)
+	}
+}
+
+func (w *consoleWorld) requeueAll() {
+	first, second := w.fail("browser-all", "first"), w.fail("browser-all", "second")
+	page := w.open(w.admin(), "dead-letters?queue=browser-all")
+	// One of them by its own button: the row says so and stays where it is.
+	page.click("button", "Requeue "+first)
+	page.until("the row to say so", fmt.Sprintf(`document.querySelector('[data-key="%s"]')?.innerText.includes('Requeued')`, first))
+	page.click("button", "Requeue all …")
+	page.click("dialog button", "Requeue all of them")
+	page.shows("Requeued 1 task of browser-all.")
+	if stats := w.queue("browser-all"); stats["dlq"] != 0.0 || stats["ready"] != 2.0 {
+		w.t.Errorf("after all were requeued: %v", stats)
+	}
+	if task := w.task(second); task[keyStatus] != "PENDING" {
+		w.t.Errorf("after all were requeued: %v", task)
+	}
+}
+
+func (w *consoleWorld) readOnly() {
+	failed, waiting := w.fail("browser-read", "boom"), w.create("browser-read")
+	token := w.scopedToken(consoleTenant, []string{auth.ScopeQueuesRead}, nil)
+	page := w.open(token, "queues?name=browser-read")
+	page.shows("Next to be claimed")
+	var views string
+	page.eval("[...document.querySelectorAll('#views a')].filter((a) => a.checkVisibility()).map((a) => a.textContent).join(', ')", &views)
+	if views != "Queues, Tasks, Dead letters" {
+		w.t.Errorf("the navigation offers %q", views)
+	}
+	for _, address := range []string{
+		"queues?name=browser-read", "tasks?id=" + failed, "tasks?id=" + waiting,
+		"dead-letters?queue=browser-read", "tasks?queue=browser-read&state=ready",
+	} {
+		page.open(w.base + "/console/" + address)
+		page.until("what "+address+" shows", "document.querySelector('.updated')?.textContent.startsWith('Updated')")
+		if found := buttons(page); found != "" {
+			w.t.Errorf("%s has the buttons %s for a token that only reads", address, found)
+		}
+	}
+	page.open(w.base + "/console/schedules")
+	page.shows("This view takes a token with the scope codeq:schedules:manage, and yours does not hold it.")
+
+	// The API does not rely on the console for it.
+	for _, change := range []struct{ method, path string }{
+		{http.MethodPost, pathAdminQueues + "/browser-read/pause"},
+		{http.MethodPost, pathAdminQueues + "/browser-read/purge?state=ready"},
+		{http.MethodPost, pathAdminQueues + "/browser-read/dlq/requeue"},
+		{http.MethodPost, pathAdmin + "/tasks/" + failed + "/requeue"},
+		{http.MethodDelete, pathAdmin + "/tasks/" + failed},
+	} {
+		w.expect(w.call(change.method, change.path, token, nil), http.StatusForbidden, "forbidden", change.method+" "+change.path)
+	}
+}
+
+func (w *consoleWorld) typedConfirmation() {
+	const locked = "document.querySelector('dialog button.danger').disabled"
+	first := w.create("browser-purge")
+	w.create("browser-purge")
+	w.create("browser-purge")
+	page := w.open(w.admin(), "tasks?id="+first)
+
+	page.click("button", "Cancel …")
+	page.until("the button to be locked", locked)
+	page.fill("Type "+first+" to confirm", first)
+	page.press("Enter")
+	page.shows("Cancelled " + first)
+	if task := w.task(first); task[keyStatus] != "CANCELLED" {
+		w.t.Errorf("after the cancel: %v", task)
+	}
+
+	page.click("button", "Delete …")
+	page.fill("Type "+first+" to confirm", "another word")
+	page.until("the button to be locked", locked)
+	page.fill("Type "+first+" to confirm", first)
+	page.click("dialog button", "Delete the task")
+	page.shows("Deleted " + first)
+	w.expect(w.call(http.MethodGet, pathTasks+"/"+first, w.admin(), nil), http.StatusNotFound, "task_not_found", "the deleted task")
+
+	page.open(w.base + "/console/queues?name=browser-purge")
+	page.click("button", "Purge …")
+	page.until("the button to be locked", locked)
+	page.fill("Type browser-purge to confirm", "browser-purge")
+	page.click("dialog button", "Delete the tasks")
+	page.shows("Deleted 2 tasks of browser-purge.")
+	if stats := w.queue("browser-purge"); stats["ready"] != 0.0 {
+		w.t.Errorf("after the purge: %v", stats)
+	}
+}
+
+// refuse answers like the API does (docs/errors.md).
+func refuse(status int, code, message string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("X-Request-Id", "request-"+code)
+		c.Header("Retry-After", "3")
+		c.JSON(status, gin.H{"error": code, "message": message})
+	}
+}
+
+func (w *consoleWorld) errors() {
+	w.create("browser-errors")
+	w.instead(http.MethodGet, "/queues/browser-errors", refuse(http.StatusServiceUnavailable, "leader_unavailable", "no leader is known"))
+	page := w.open(w.admin(), "queues?name=browser-errors")
+	page.shows("The server could not answer")
+	page.shows("No leader is known. Try again in 3 s.")
+	page.shows("Code leader_unavailable, request request-leader_unavailable")
+	w.asUsual()
+	page.click("button", "Try again")
+	page.shows("Next to be claimed")
+
+	// What is there stays when a refresh fails, and is marked as old.
+	w.instead(http.MethodGet, "/queues/browser-errors", func(c *gin.Context) {
+		if connection, _, err := c.Writer.Hijack(); err == nil {
+			_ = connection.Close()
+		}
+	})
+	page.click("button", "Refresh")
+	page.shows("The server does not answer")
+	page.shows("Not updated since")
+	page.shows("Next to be claimed")
+	w.asUsual()
+	page.click("button", "Try again")
+	page.until("the message to go", "document.querySelector('#messages').textContent === '' && document.querySelector('.updated').textContent.startsWith('Updated')")
+
+	// A refusal of a change stays in the dialog, where it can be tried again.
+	w.instead(http.MethodPost, "/pause", refuse(http.StatusServiceUnavailable, "leader_unavailable", "no leader is known"))
+	page.click("button", "Pause …")
+	page.press("Enter")
+	page.shows("The server cannot do this now")
+	page.shows("No leader is known. Nothing was changed. Try again in 3 s.")
+	w.asUsual()
+	page.click("dialog button", "Pause")
+	page.shows("Paused browser-errors.")
+}
+
+func (w *consoleWorld) openOutcome() {
+	const doubt = "Nobody knows whether this happened"
+	w.create("browser-outcome")
+	page := w.open(w.admin(), "queues?name=browser-outcome")
+	for name, answer := range map[string]gin.HandlerFunc{
+		"an outcome the server does not know": refuse(http.StatusGatewayTimeout, "outcome_unknown", "the outcome is unknown"),
+		"no answer": func(c *gin.Context) {
+			if connection, _, err := c.Writer.Hijack(); err == nil {
+				_ = connection.Close()
+			}
+		},
+		"an answer of a proxy": func(c *gin.Context) { c.Data(http.StatusBadGateway, "text/html", []byte("<h1>Bad gateway</h1>")) },
+	} {
+		w.instead(http.MethodPost, "/pause", answer)
+		page.click("button", "Pause …")
+		page.press("Enter")
+		page.until(name, "document.querySelector('dialog')?.innerText.includes('"+doubt+"')")
+		page.press("Escape")
+		page.until("the dialog to close", "!document.querySelector('dialog')")
+	}
+}
+
+func (w *consoleWorld) refusedLater() {
+	w.create("browser-refused")
+	page := w.open(w.admin(), "queues?name=browser-refused")
+	page.shows("Next to be claimed")
+	// Everything that was read with the old token is gone, and the address stays.
+	w.instead(http.MethodGet, "/queues/browser-refused", refuse(http.StatusUnauthorized, "unauthorized", "the token has expired"))
+	page.click("button", "Refresh")
+	page.shows("The server does not accept this token")
+	page.shows("The token has expired.")
+	page.until("the data to be gone", "!document.body.innerText.includes('Next to be claimed') && sessionStorage.length === 0")
+	w.asUsual()
+	w.signIn(page, w.admin())
+	page.shows("Next to be claimed")
+}
+
+func (w *consoleWorld) liveLists() {
+	first := w.create("browser-live")
+	page := w.open(w.admin(), "tasks?queue=browser-live&state=ready")
+	row := func(id string) string { return fmt.Sprintf(`document.querySelector('[data-key="%s"]')`, id) }
+	page.until("the first task", row(first))
+	second := w.create("browser-live")
+	page.until("the second task", row(second))
+
+	// Nothing moves under a pointer that is on something to press.
+	page.hover("a", second)
+	w.expect(w.call(http.MethodDelete, pathAdmin+"/tasks/"+first, w.admin(), nil), http.StatusNoContent, "", "delete")
+	page.shows("Changes wait until you move away")
+	page.until("the deleted task to be there still", row(first))
+	page.move(spot{X: 1, Y: 1})
+	page.until("the deleted task to go", "!"+row(first))
+
+	page.click("input[type=checkbox]", "")
+	page.quiet()
+	before := len(page.requests())
+	third := w.create("browser-live")
+	if wait.Poll(7*time.Second, func() bool { return len(page.requests()) > before }) {
+		w.t.Errorf("the page asks although Live is off: %q", page.requests()[before:])
+	}
+	page.click("button", "Refresh")
+	page.until("the third task", row(third))
+	page.click("input[type=checkbox]", "")
+}
+
+func (w *consoleWorld) theWayBack() {
+	ids := make([]string, 40)
+	for i := range ids {
+		ids[i] = w.create("browser-back")
+	}
+	page := w.open(w.admin(), "tasks?queue=browser-back&state=ready")
+	page.look(1000, 500, "light")
+	page.click("a", ids[30])
+	page.until("the task", "document.querySelector('h1').innerText.trim() === "+fmt.Sprintf("%q", ids[30]))
+	var at struct {
+		Scroll float64
+		Focus  string
+		Title  string
+	}
+	const where = "({ Scroll: scrollY, Focus: document.activeElement.textContent.trim(), Title: document.title })"
+	page.eval(where, &at)
+	if at.Scroll != 0 || at.Focus != ids[30] || at.Title != ids[30]+" – codeQ" {
+		w.t.Errorf("on the page of the task: %+v; want its top, the focus on the heading and the ID in the title", at)
+	}
+	page.eval("history.back()", nil)
+	page.until("the list", "document.querySelector('h1').innerText.includes('Tasks of')")
+	page.eval(where, &at)
+	if at.Scroll == 0 || at.Focus != ids[30] || at.Title != "Tasks of browser-back – codeQ" {
+		w.t.Errorf("back on the list: %+v; want the place and the focus it had", at)
+	}
+	page.eval("history.forward()", nil)
+	page.until("the task again", "document.querySelector('h1').innerText.trim() === "+fmt.Sprintf("%q", ids[30]))
+}
+
+func (w *consoleWorld) keyboardOnly() {
+	w.create("browser-keys")
+	page := w.browser.page(w.t)
+	page.open(w.base + "/console/queues?name=browser-keys")
+	page.until("the sign-in to have the focus", "document.activeElement.type === 'password'")
+	page.write(w.admin())
+	page.press("Enter")
+	page.shows("Next to be claimed")
+	reach := func(text string) {
+		w.t.Helper()
+		focus := func() string {
+			var label string
+			page.eval("document.activeElement.getAttribute('aria-label') ?? document.activeElement.textContent.trim()", &label)
+			return label
+		}
+		for range 40 {
+			if focus() == text {
+				var outline string
+				page.eval("getComputedStyle(document.activeElement).outlineStyle", &outline)
+				if outline == "none" {
+					w.t.Errorf("nothing shows that %q has the focus", text)
+				}
+				return
+			}
+			page.press("Tab")
+		}
+		w.t.Fatalf("Tab does not reach %q; the focus is on %q", text, focus())
+	}
+	reach("Pause …")
+	page.press("Enter")
+	page.until("the dialog", "document.querySelector('dialog')?.contains(document.activeElement)")
+	page.press("Escape")
+	page.until("the focus to be back on the button", "document.activeElement.textContent === 'Pause …'")
+	page.press(" ")
+	page.until("the dialog again", "document.querySelector('dialog')?.contains(document.activeElement)")
+	page.write("by keyboard")
+	page.press("Enter")
+	page.shows("“by keyboard”")
+
+	page.open(w.base + "/console/queues")
+	page.shows("Updated")
+	reach("Skip to the content")
+	page.press("Enter")
+	page.until("the focus on the content", "document.activeElement.id === 'main'")
+	reach("browser-keys")
+	page.until("the exact time of the row", "document.activeElement.closest('tr').querySelector('.exact').checkVisibility()")
+	page.press("Enter")
+	page.until("the queue", "document.querySelector('h1').innerText.trim() === 'browser-keys'")
+}
+
+func (w *consoleWorld) schedules() {
+	const path = pathAdmin + "/schedules/browser-cron"
+	spec := map[string]any{"cron": "0 3 * * *", keyCommand: "browser-cron", keyPayload: jsonText(`{"id": 9007199254740993}`), "catchUp": map[string]any{"policy": "all", "max": 7}}
+	w.expect(w.call(http.MethodPut, path, w.admin(), spec), http.StatusCreated, "", "create the schedule")
+	page := w.open(w.admin(), "schedules")
+	page.click("a", "browser-cron")
+	page.click("button", "Pause")
+	page.shows("Paused browser-cron.")
+	page.click("button", "Resume")
+	page.shows("Resumed browser-cron.")
+	page.click("button", "Run now …")
+	page.click("dialog button", "Run now")
+	page.shows("Created the task")
+	page.shows("Run by hand")
+
+	page.click("a", "Edit")
+	page.fill("Rule", "every day")
+	page.click("button", "Save")
+	page.until("the error at its field", "document.querySelector('.field:has(> [aria-invalid]) .error') && document.activeElement.ariaInvalid === 'true'")
+	page.fill("Rule", "30 4 * * *")
+	page.click("button", "Save")
+	page.shows("Saved browser-cron.")
+	page.until("the page of the schedule", "location.search === '?name=browser-cron' && document.body.innerText.includes('30 4 * * *')")
+	saved := w.call(http.MethodGet, path, w.admin(), nil)
+	for _, want := range []string{`"cron":"30 4 * * *"`, `{"id":9007199254740993}`, `"catchUp":{"policy":"all","max":7}`} {
+		if !strings.Contains(saved.raw, want) {
+			w.t.Errorf("saved %s, want %s in it", saved.raw, want)
+		}
+	}
+}
+
+// jsonText is JSON that is sent as it is.
+type jsonText string
+
+// MarshalJSON returns the text.
+func (j jsonText) MarshalJSON() ([]byte, error) { return []byte(j), nil }
+
+func (w *consoleWorld) topics() {
+	const path = pathAdmin + "/topics/browser-topic"
+	w.create("browser-topic")
+	page := w.open(w.admin(), "queues?name=browser-topic")
+	page.click("a", "Policy of the topic")
+	page.shows("There is no topic browser-topic.")
+	page.click("a", "Set a policy")
+	page.fill("Priorities", "0, 5, x")
+	page.click("button", "Save")
+	page.shows(`"x" is not a whole number.`)
+	page.fill("Priorities", "5 0")
+	page.fill("Tasks in progress at once", "3")
+	page.click("button", "Save")
+	page.shows("Saved the policy of browser-topic.")
+	page.shows("at most 3 at once")
+	if saved := w.call(http.MethodGet, path, w.admin(), nil); !strings.Contains(saved.raw, `"priorityTiers":[0,5]`) || !strings.Contains(saved.raw, `"maxConsumers":3`) {
+		w.t.Errorf("saved %s", saved.raw)
+	}
+
+	// Somebody else is faster.
+	page.click("a", "Edit")
+	page.until("the form", "document.querySelector('form')")
+	other := map[string]any{"priorityTiers": []int{0}, keyMaxAttempts: 9}
+	w.expect(w.call(http.MethodPut, path, w.admin(), other), http.StatusOK, "", "the other change")
+	page.fill("Tasks in progress at once", "4")
+	page.click("button", "Save")
+	page.shows("Somebody else has changed this since you opened it.")
+	if saved := w.call(http.MethodGet, path, w.admin(), nil); !strings.Contains(saved.raw, `"maxAttempts":9`) {
+		w.t.Errorf("the change of the other one is gone: %s", saved.raw)
+	}
+	page.click("button", "Save over it")
+	page.until("the page of the topic", "location.search === '?name=browser-topic'")
+	if saved := w.call(http.MethodGet, path, w.admin(), nil); !strings.Contains(saved.raw, `"maxConsumers":4`) {
+		w.t.Errorf("saved %s", saved.raw)
+	}
+
+	// What the form has no field for stays.
+	const deadline = pathAdmin + "/topics/browser-deadline"
+	policy := map[string]any{"priorityTiers": []int{0}, keyMaxAttempts: 3, "retentionSeconds": 600, "absoluteExpiry": true}
+	w.expect(w.call(http.MethodPut, deadline, w.admin(), policy), http.StatusCreated, "", "a topic with an absolute deadline")
+	page.open(w.base + "/console/topics?name=browser-deadline&edit=1")
+	page.fill("Attempts", "4")
+	page.click("button", "Save")
+	page.shows("Saved the policy of browser-deadline.")
+	if saved := w.call(http.MethodGet, deadline, w.admin(), nil); !strings.Contains(saved.raw, `"absoluteExpiry":true`) || !strings.Contains(saved.raw, `"maxAttempts":4`) {
+		w.t.Errorf("saved %s", saved.raw)
+	}
+}
+
+func (w *consoleWorld) filterAndPages() {
+	for i := range 60 {
+		w.create("browser-pages", map[string]any{keyMetadata: map[string]string{"customer": fmt.Sprintf("c&%d", i%3)}})
+	}
+	page := w.open(w.admin(), "tasks?queue=browser-pages&state=ready")
+	rows := func(n int) string { return fmt.Sprintf("document.querySelectorAll('tbody tr').length === %d", n) }
+	page.until("the first page", rows(50))
+	page.click("a", "Next page")
+	page.until("the second page", rows(10))
+	page.fill("Metadata key", "customer")
+	page.fill("Value", "c&1")
+	page.press("Enter")
+	page.until("the tasks of one customer", rows(20))
+	var address string
+	page.eval("location.search", &address)
+	query, err := url.ParseQuery(strings.TrimPrefix(address, "?"))
+	if err != nil || query.Get("metadata.customer") != "c&1" || query.Get("cursor") != "" {
+		w.t.Errorf("the address is %s; want the filter in it and no cursor", address)
+	}
+	page.click("button", "Remove the filter customer=c&1")
+	page.until("all tasks", rows(50))
+}
