@@ -106,10 +106,11 @@ retained snapshot is a full copy of the queue state; on a 1 GiB voter the
 second copy is what pushes the snapshot cycle over the volume. Retain 1 never
 deletes the only complete snapshot (the new one is published before the old
 one is reaped), so the cost is losing the older fallback snapshot if the
-newest is corrupted on disk. Snapshots are CRC-checked; a voter whose only
-snapshot cannot be restored fails to start and must be re-seeded (empty its
-data volume so it rejoins and installs the leader's snapshot), while the other
-voters keep their own copies. Set an explicit value to override. The on-disk format is unchanged, so a
+newest is corrupted on disk. Snapshots are CRC-checked when they are read. A
+voter that resumes from its store (below) does not read them; one that has to
+restore its only snapshot and cannot fails to start and must be re-seeded
+(empty its data volume so it rejoins and installs the leader's snapshot), while
+the other voters keep their own copies. Set an explicit value to override. The on-disk format is unchanged, so a
 rollback simply resumes the older release's retention (3) and accumulates
 snapshots again; nothing needs migrating.
 
@@ -124,6 +125,47 @@ Pebble directory lock (a store open in another process is left untouched),
 logs `raft snapshot space reclaimed before open` with the freed bytes, and is
 never fatal. It frees only snapshot copies; if the volume is still full the
 store fails to open as before and needs more space.
+
+## Restart of a Raft voter
+
+A voter resumes from what its Pebble store holds. With every write it applies,
+the store records which log entry the write came from. After a restart the
+voter skips the entries up to that one and does not restore its snapshot, so:
+
+- reads on the node go on from the state the store held when the node stopped;
+- a node that is elected right after its restart serves writes as soon as it
+  has applied what was written while it was down.
+
+Without `fsyncOnCommit`, a process that is killed can lose the last writes it
+had applied, as in earlier releases. The store is then a moment older, never
+further back, and the leader sends those writes again.
+
+When the voter cannot rely on the record it applies its log again from the
+newest snapshot, as releases before v0.6.0 did on every start. Until that ends
+the node's reads show older state and, if it is elected, writes wait. This
+happens:
+
+- on the first start after an upgrade from a release before v0.6.0;
+- when another release, or this one without Raft, has opened the store since.
+  Going back to an older release and coming forward again is safe for this
+  reason;
+- when a snapshot from the leader had arrived and was not applied yet;
+- when the log does not hold the recorded entry.
+
+The server log says what a start did: `raft voter resumed from its store`
+(`event=codeq_raft_resumed`, with `appliedIndex`) or `raft voter applies its
+log again from the newest snapshot` (`event=codeq_raft_replay`, with the
+`reason`).
+
+The record is local to the node. It is in no log entry and in no snapshot, so
+nodes of different releases work together during a rolling upgrade.
+
+Without `fsyncOnCommit`, a power failure on several nodes at once can take
+writes the cluster had committed. A node that still has them and comes back
+after the others have gone on follows the cluster: it logs `raft: the store
+holds log entries up to N that the cluster has lost` and builds its state again
+from its snapshot and the cluster's log. Set `fsyncOnCommit: true` to keep
+every acknowledged write through a power failure.
 
 ## Configuration
 

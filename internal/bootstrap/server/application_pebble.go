@@ -300,6 +300,7 @@ func (rt *pebbleRuntime) openRaft() error {
 			return err
 		}
 		rt.raftNodes[i] = rdb
+		rt.logStartPoint(i, rdb.StartPoint())
 	}
 	if rt.guard != nil {
 		rt.guard.SetSnapshotSizer(rt.snapshotFootprint)
@@ -316,6 +317,19 @@ func (rt *pebbleRuntime) openRaft() error {
 		"shards", len(rt.dbs),
 		"snapshotRetain", retain)
 	return nil
+}
+
+// logStartPoint tells the operator whether a voter resumed from its store or
+// applies its log again, which takes longer and shows older state meanwhile.
+func (rt *pebbleRuntime) logStartPoint(shard int, at raftpkg.StartPoint) {
+	switch {
+	case at.Resumed != 0:
+		rt.logger.Info("raft voter resumed from its store", "event", "codeq_raft_resumed",
+			"shard", shard, "appliedIndex", at.Resumed, "snapshotIndex", at.Snapshot)
+	case at.Replay != "":
+		rt.logger.Info("raft voter applies its log again from the newest snapshot", "event", "codeq_raft_replay",
+			"shard", shard, "snapshotIndex", at.Snapshot, "reason", at.Replay)
+	}
 }
 
 // reclaimSnapshotSpace applies the snapshot retention to every shard before
@@ -421,6 +435,7 @@ func openRaftShard(ctx context.Context, cfg *config.Config, pc pebbleConfig, mux
 		// package defaults (2/2048).
 		SnapshotRetain: snapshotRetain,
 		TrailingLogs:   uint64(max(cfg.Raft.TrailingLogs, 0)), // #nosec G115 -- clamped non-negative
+		StoreMarks:     shardDB.OpenMarks(),
 	}
 	if err := applyShardTransport(cfg, mux, idx, &raftCfg); err != nil {
 		return nil, err

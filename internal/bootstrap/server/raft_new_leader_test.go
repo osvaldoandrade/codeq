@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,12 +15,27 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
-// newLeaderSuite is a three-node cluster whose followers can be stopped from
+// newLeaderSuite is a three-node cluster whose nodes can be stopped from
 // applying what the leader commits, and one HTTP client for all requests.
 type newLeaderSuite struct {
 	nodes  []*raftTestNode
-	apply  map[string]*hold.Gate
+	apply  map[string]*applyBudget
+	peers  map[string]string
+	dir    string
 	client *http.Client
+}
+
+// applyBudget lets a node's state machine apply so many entries and then
+// holds it while the gate is closed.
+type applyBudget struct {
+	hold.Gate
+	left atomic.Int64
+}
+
+func (b *applyBudget) spend() {
+	if b.left.Add(-1) < 0 {
+		b.Wait()
+	}
 }
 
 // httpAnswer is the status and body of one request.
@@ -42,16 +59,18 @@ func startNewLeaderSuite(t *testing.T) *newLeaderSuite {
 	t.Helper()
 	ports := pickThreeFreePorts(t)
 	ids := []string{"node-1", "node-2", "node-3"}
-	peers := map[string]string{}
-	s := &newLeaderSuite{apply: map[string]*hold.Gate{}, client: &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 16}}}
-	for i, id := range ids {
-		peers[id] = "127.0.0.1:" + ports[i]
-		s.apply[id] = &hold.Gate{}
+	s := &newLeaderSuite{
+		apply: map[string]*applyBudget{}, peers: map[string]string{}, dir: t.TempDir(),
+		client: &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 16}},
 	}
-	raftBeforeApply = func(id string, _ uint64) { s.apply[id].Wait() }
-	t.Cleanup(func() { raftBeforeApply = nil })
 	for i, id := range ids {
-		s.nodes = append(s.nodes, startRaftNode(t, id, peers, i == 0))
+		s.peers[id] = "127.0.0.1:" + ports[i]
+		s.apply[id] = &applyBudget{}
+	}
+	raftBeforeApply = func(id string, _ uint64) { s.apply[id].spend() }
+	t.Cleanup(func() { raftBeforeApply = nil })
+	for _, id := range ids {
+		s.nodes = append(s.nodes, s.start(t, id))
 	}
 	t.Cleanup(func() {
 		s.client.CloseIdleConnections()
@@ -61,6 +80,12 @@ func startNewLeaderSuite(t *testing.T) *newLeaderSuite {
 		}
 	})
 	return s
+}
+
+// start starts a node over its own store, which outlives a shutdown.
+func (s *newLeaderSuite) start(t *testing.T, id string) *raftTestNode {
+	t.Helper()
+	return startRaftNodeAt(t, filepath.Join(s.dir, id), id, s.peers, id == "node-1", false)
 }
 
 func (s *newLeaderSuite) call(n *raftTestNode, method, path, body string) httpAnswer {

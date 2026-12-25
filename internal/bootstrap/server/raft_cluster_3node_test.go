@@ -141,7 +141,14 @@ func (n *raftTestNode) shutdown() error {
 // cf- command (CFP-122 contracts §8).
 func startRaftNode(t *testing.T, id string, peers map[string]string, bootstrap bool, fsync ...bool) *raftTestNode {
 	t.Helper()
-	pcfg, _ := json.Marshal(map[string]any{topicPersistencePathKey: t.TempDir() + "/pebble", "fsyncOnCommit": len(fsync) > 0 && fsync[0]})
+	return startRaftNodeAt(t, t.TempDir()+"/pebble", id, peers, bootstrap, len(fsync) > 0 && fsync[0])
+}
+
+// startRaftNodeAt starts one node over the store at path, which may be the
+// store of a node that was shut down.
+func startRaftNodeAt(t *testing.T, path, id string, peers map[string]string, bootstrap, fsync bool) *raftTestNode {
+	t.Helper()
+	pcfg, _ := json.Marshal(map[string]any{topicPersistencePathKey: path, "fsyncOnCommit": fsync})
 
 	cfg := &config.Config{
 		Port:                               0,

@@ -23,6 +23,9 @@ import (
 type logStore struct {
 	pebble       *pebbledb.DB
 	writeOptions *pebbledb.WriteOptions
+	// cut, when set, runs before the entries from an index to the end of the
+	// log are removed. An error keeps them; raft tries again.
+	cut func(from uint64) error
 }
 
 var (
@@ -160,10 +163,22 @@ func (s *logStore) StoreLogs(logs []*hraft.Log) error {
 
 // DeleteRange removes log entries in [min, max] inclusive. raft calls
 // this for log compaction (after a snapshot) and to discard
-// uncommitted-but-stored entries on a stale follower.
+// uncommitted-but-stored entries on a stale follower. The two are told apart
+// by the last entry: compaction always leaves some behind (TrailingLogs).
 func (s *logStore) DeleteRange(min, max uint64) error {
 	if min > max {
 		return fmt.Errorf("logStore.DeleteRange: min=%d > max=%d", min, max)
+	}
+	if s.cut != nil {
+		last, err := s.LastIndex()
+		if err != nil {
+			return err
+		}
+		if max >= last {
+			if err := s.cut(min); err != nil {
+				return err
+			}
+		}
 	}
 	// Pebble DeleteRange end-key is exclusive; pass max+1 to make the
 	// range inclusive on both ends.

@@ -82,7 +82,9 @@ different, stricter probe: only a leader that has verified its quorum answers
 Every write passes through the in-memory lease table and is then committed to
 Pebble. With Raft enabled, the write is first proposed to the replicated log;
 once a majority quorum acks, the FSM applies it to Pebble — `SetRepr` then
-`Commit(NoSync)` at `internal/raft/fsm.go:43-62`.
+`Commit(NoSync)` in `internal/raft/fsm.go`. The same batch records which log
+entry it came from, so a restarted node goes on from what its store holds
+([storage safety](docs/storage-safety.md#restart-of-a-raft-voter)).
 
 ### Sharding
 
