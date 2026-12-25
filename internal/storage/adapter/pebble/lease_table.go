@@ -157,7 +157,7 @@ func (r *TaskRepository) recoverLeases() error {
 	inprogMarker := []byte(segInprog)
 	for valid := it.First(); valid; valid = it.Next() {
 		k := it.Key()
-		idx := indexOf(k, inprogMarker)
+		idx := stateIndex(k, inprogMarker, inprogFixed)
 		if idx < 0 {
 			continue
 		}

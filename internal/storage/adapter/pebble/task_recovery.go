@@ -27,7 +27,7 @@ func (r *TaskRepository) recoverQueues() error {
 	pendingMarker := []byte(segPending)
 	for valid := it.First(); valid; valid = it.Next() {
 		k := it.Key()
-		idx := indexOf(k, pendingMarker)
+		idx := stateIndex(k, pendingMarker, pendingFixed)
 		if idx < 0 {
 			continue
 		}
@@ -88,7 +88,7 @@ func (r *TaskRepository) recoverDelayedCounts() error {
 	delayedMarker := []byte(segDelayed)
 	for valid := it.First(); valid; valid = it.Next() {
 		k := it.Key()
-		idx := indexOf(k, delayedMarker)
+		idx := stateIndex(k, delayedMarker, delayedFixed)
 		if idx < 0 {
 			continue
 		}
@@ -107,26 +107,34 @@ func (r *TaskRepository) recoverDelayedCounts() error {
 	return it.Error()
 }
 
-// indexOf is a small helper that returns the first index of sub within s,
-// or -1. We have bytes.Index in the std library but inlining keeps this
-// hot path free of import drift.
-func indexOf(s, sub []byte) int {
-	if len(sub) == 0 {
-		return 0
+// The bytes of fixed width between the state segment of a queue key and the
+// task ID.
+const (
+	pendingFixed = 1 + 1 + 8 + 1 // <prio_be1>/<seq_be8>/
+	delayedFixed = 8 + 1         // <score_be8>/
+	inprogFixed  = 0
+)
+
+// stateIndex returns where the state segment of a queue key starts, or -1 when
+// the key is no entry of that state. The command and the tenant in front of
+// the segment can be called like a state themselves, so the key is read from
+// its end, where nothing is free-form: a task ID holds no slash, and between
+// it and the segment lie fixed bytes. They start with a priority or with the
+// high byte of a time in seconds, both below ten, and no name starts like
+// that.
+func stateIndex(key, segment []byte, fixed int) int {
+	id := len(key)
+	for id > 0 && key[id-1] != '/' {
+		id--
 	}
-	for i := 0; i+len(sub) <= len(s); i++ {
-		match := true
-		for j := range sub {
-			if s[i+j] != sub[j] {
-				match = false
-				break
-			}
-		}
-		if match {
-			return i
-		}
+	idx := id - fixed - len(segment)
+	if idx <= len(pQueue) || string(key[idx:idx+len(segment)]) != string(segment) {
+		return -1
 	}
-	return -1
+	if fixed > 0 && key[id-fixed] > 9 {
+		return -1
+	}
+	return idx
 }
 
 // splitN splits s on sep returning at most n parts (the rest joined). Used
