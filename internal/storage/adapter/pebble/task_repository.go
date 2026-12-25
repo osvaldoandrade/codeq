@@ -93,7 +93,10 @@ type TaskRepository struct {
 	dispatchReady bool
 	rebuilding    bool
 	rebuiltEpoch  uint64
-	queued        map[string]struct{}
+	// queued holds the hints in queues, so that none is queued twice. An ID
+	// can have more than one: when a waiting task was deleted and its ID used
+	// again, the hint of the old task may still be there next to the new one.
+	queued map[pendingHint]struct{}
 	// inflight holds the tasks a claim or an administrator has in hand. No
 	// other claim takes them.
 	inflight map[string]flight
@@ -161,6 +164,10 @@ func (q *hintQueue) pop() (pendingHint, bool) {
 
 // pendingHint travels through the fast-path hint queue between a producer
 // (Enqueue / Abandon / MoveDueDelayed) and a consumer (Claim).
+//
+// It stands for the one index entry with its sequence. That entry can go while
+// the hint is queued, and the ID can be used again, so a claim looks for the
+// entry before it takes the task (completeClaim, popBatch).
 type pendingHint struct {
 	seq uint64
 	id  string
@@ -250,7 +257,7 @@ func openTaskRepository(db *DB, tz *time.Location, backoffPolicy string, backoff
 		reconcile:          reconcileTracker{interval: defaultReconcileInterval},
 		leases:             db.Leases,
 		queues:             make(map[string]*hintQueue),
-		queued:             make(map[string]struct{}),
+		queued:             make(map[pendingHint]struct{}),
 		inflight:           make(map[string]flight),
 		overflow:           make(map[string]overflowQueue),
 		hintCap:            hintCap,
@@ -324,6 +331,13 @@ func (r *TaskRepository) Get(ctx context.Context, taskID string) (*domain.Task, 
 // Claim later reads from, stranding the IDs.
 func queueKey(cmd domain.Command, tenantID string, prio int) string {
 	return cmdSeg(cmd) + "\x00" + tenantSeg(tenantID) + "\x00" + strconv.Itoa(prio)
+}
+
+// inQueue reports whether t is a task of (cmd, tenantID), by the names the index
+// uses. An entry that leads to a task of another queue is stale: before v0.6.0
+// an ID that was used again could leave the entry of an earlier task behind.
+func inQueue(t *domain.Task, cmd domain.Command, tenantID string) bool {
+	return cmdSeg(t.Command) == cmdSeg(cmd) && tenantSeg(t.TenantID) == tenantSeg(tenantID)
 }
 
 // delayedMoveFlagFor returns the per-(cmd, tenantID) CAS flag used to

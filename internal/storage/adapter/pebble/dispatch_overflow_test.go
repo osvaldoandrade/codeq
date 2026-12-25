@@ -170,7 +170,7 @@ func TestRepublishOnOverflowedQueueIsRefilled(t *testing.T) {
 	repo := newTaskRepository(db, time.UTC, "fixed", 1, 5, overflowCap)
 	cmd := domain.Command("retry-topic")
 	want := enqueueN(t, repo, cmd, 5)
-	h, ok := repo.popHint(cmd, "tenant-a", 4)
+	h, ok := repo.popHint(context.Background(), cmd, "tenant-a", 4)
 	if !ok || h.id != want[0] {
 		t.Fatalf("pop = %+v %v, want %s", h, ok, want[0])
 	}
