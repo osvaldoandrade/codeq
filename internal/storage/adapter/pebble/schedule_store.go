@@ -114,9 +114,11 @@ func (s *ScheduleStore) Delete(ctx context.Context, tenantID, name string) error
 }
 
 // Due returns the unpaused schedules of every tenant whose next slot is at
-// or before now, earliest first.
+// or before now, earliest first. The caller fires them, so the read decides
+// writes and comes after the leader gate: a new leader first applies the
+// slots its predecessor recorded, and a follower gets a not-leader error.
 func (s *ScheduleStore) Due(ctx context.Context, now time.Time) ([]schedule.Schedule, error) {
-	if err := ctx.Err(); err != nil {
+	if err := s.checkWrite(ctx); err != nil {
 		return nil, err
 	}
 	due, err := s.scan([]byte(scheduleKeyPrefix), func(sc schedule.Schedule) bool {
@@ -154,8 +156,9 @@ func (s *ScheduleStore) Advance(ctx context.Context, scheduleID string, version 
 	return true, nil
 }
 
-// lockForWrite checks write leadership, takes the store mutex and checks
-// again, so a node that lost leadership while waiting never writes.
+// lockForWrite passes the leader gate, takes the store mutex and passes the
+// gate again, so a node that lost leadership while waiting never writes and
+// one that won it back reads the schedule again only once it is current.
 func (s *ScheduleStore) lockForWrite(ctx context.Context) (func(), error) {
 	if err := s.checkWrite(ctx); err != nil {
 		return nil, err
@@ -172,7 +175,7 @@ func (s *ScheduleStore) checkWrite(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return s.db.RequireWriteLeader()
+	return s.db.RequireCurrentLeader(ctx)
 }
 
 func (s *ScheduleStore) write(sc schedule.Schedule) error {

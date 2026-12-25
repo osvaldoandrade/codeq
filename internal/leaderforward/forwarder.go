@@ -13,6 +13,9 @@
 //   - redirects are never followed and a 3xx answer is never relayed;
 //   - a request that already carries X-CodeQ-Forwarded is never forwarded
 //     again and gets 503 {"error":"leader_unavailable"} with Retry-After: 1;
+//   - a node that has just won an election serves a write only once its store
+//     holds what the previous leader committed, because handlers read a task
+//     before they change it; if that fails the answer is the same 503;
 //   - a failure after the request was fully sent is ambiguous (the leader
 //     may have applied it): 504 leader_forward_timeout or 502
 //     leader_forward_interrupted, never with Retry-After.
@@ -22,6 +25,7 @@
 package leaderforward
 
 import (
+	"context"
 	"crypto/tls"
 	"log/slog"
 	"net"
@@ -72,11 +76,14 @@ const (
 )
 
 // Leadership reports whether this node may write to one Raft group. It is
-// satisfied by *pebble.DB through RequireWriteLeader: nil when this node
-// leads the group (or the store is standalone), otherwise an error that
-// implements domain.LeaderHint with the leader's configured HTTP URL.
+// satisfied by *pebble.DB: nil when this node leads the group (or the store
+// is standalone), otherwise an error that implements domain.LeaderHint with
+// the leader's configured HTTP URL.
 type Leadership interface {
 	RequireWriteLeader() error
+	// RequireCurrentLeader also waits, right after an election, until this
+	// node's store holds what the previous leaders of the group committed.
+	RequireCurrentLeader(ctx context.Context) error
 }
 
 // Config builds a Forwarder.

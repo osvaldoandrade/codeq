@@ -102,3 +102,5 @@ func TestBatchClaimForwardsOnlyWhenNothingClaimed(t *testing.T) {
 type standalone struct{}
 
 func (standalone) RequireWriteLeader() error { return nil }
+
+func (standalone) RequireCurrentLeader(context.Context) error { return nil }

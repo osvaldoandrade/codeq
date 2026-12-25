@@ -233,6 +233,15 @@ func (r *TaskRouter) newTaskID(cmd domain.Command, tenantID, deduplicationKey st
 
 // ---------------- ID-routed read/mutate ----------------
 
+// RequireCurrentLeader applies the leader gate of the local shard. A task
+// owned by another node is decided there, by the methods of that node.
+func (r *TaskRouter) RequireCurrentLeader(ctx context.Context, taskID string) error {
+	if !r.ring.IsLocal(taskID) {
+		return nil
+	}
+	return r.local.RequireCurrentLeader(ctx, taskID)
+}
+
 func (r *TaskRouter) Get(ctx context.Context, taskID string) (*domain.Task, error) {
 	if r.ring.IsLocal(taskID) {
 		return r.local.Get(ctx, taskID)

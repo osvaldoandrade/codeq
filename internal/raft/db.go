@@ -61,6 +61,11 @@ type Config struct {
 	// TCP listener via NewTCPTransport. Used by the per-node
 	// MuxAcceptor so every shard shares one listener.
 	StreamLayer hraft.StreamLayer
+	// BeforeApply, when set, runs before the state machine handles a
+	// committed write, with the index of its log entry. Tests hold a voter's
+	// state machine back with it, as a slow disk would; production leaves it
+	// nil.
+	BeforeApply func(index uint64)
 }
 
 func (c Config) heartbeat() time.Duration {
@@ -153,11 +158,6 @@ type DB struct {
 
 	seq atomic.Uint64
 
-	// leadGen increments on every observed transition to leader, including
-	// transitions whose notification is later coalesced. Dispatch rebuild
-	// compares it so a missed channel read still forces a rescan.
-	leadGen atomic.Uint64
-
 	leaderCh chan bool
 	stopCh   chan struct{}
 
@@ -175,6 +175,10 @@ type DB struct {
 // the coalescer. done is buffered so the loop never blocks fanning out.
 type applyReq struct {
 	repr []byte
+	// term is the leadership the batch was submitted under. The batch was
+	// decided from what the store held then, so it must not be proposed in a
+	// later term this node may win while the request waits in the queue.
+	term uint64
 	done chan error
 }
 
@@ -270,6 +274,7 @@ func openInternal(ctx context.Context, cfg Config, pdb *pebbledb.DB, ownPebble b
 		return nil, fmt.Errorf("snapshot store: %w", err)
 	}
 	d.fsm = newFSM(pdb)
+	d.fsm.beforeApply = cfg.BeforeApply
 	if cfg.FsyncOnCommit {
 		d.fsm.writeOptions = pebbledb.Sync
 	}
@@ -365,18 +370,12 @@ func (d *DB) forwardLeaderChanges() {
 			if !ok {
 				return
 			}
-			if isLeader {
-				d.leadGen.Add(1)
-			}
 			for {
 				select {
 				case next, still := <-src:
 					if !still {
 						d.deliverLeader(isLeader)
 						return
-					}
-					if next {
-						d.leadGen.Add(1)
 					}
 					isLeader = next
 				default:
@@ -406,10 +405,17 @@ func (d *DB) deliverLeader(isLeader bool) {
 	}
 }
 
-// LeadershipEpoch reports how many times this process has observed a
-// transition to leader. It advances even when the notification channel
-// coalesces intermediate values.
-func (d *DB) LeadershipEpoch() uint64 { return d.leadGen.Load() }
+// LeadershipEpoch identifies the leadership this node holds: its current Raft
+// term. A leadership lost and won back is a later term, so work prepared in
+// one leadership is recognized as stale in the next. The term is read from
+// Raft itself: LeaderObservation delivers an election only after IsLeader
+// already answers true, too late for a request that arrives in between.
+func (d *DB) LeadershipEpoch() uint64 {
+	if d.raft == nil {
+		return 0
+	}
+	return d.raft.CurrentTerm()
+}
 
 // Barrier blocks until every log entry committed before the call has
 // been applied to the local FSM. A new leader calls it before scanning
@@ -700,7 +706,12 @@ func (d *DB) CommitBatch(b *pebbledb.Batch) error {
 // Replicates queue on applyCh and the loop merges up to raftMergeBatch
 // of them into a single raft.Apply. Each caller still gets its own
 // done channel and an independent error response.
+//
+// A batch is proposed only in the leadership it was submitted under: if this
+// node loses its leadership while the batch waits here, the submitter gets
+// ErrNotLeader even when the node leads again by then.
 func (d *DB) Replicate(repr []byte) error {
+	term := d.LeadershipEpoch()
 	if !d.IsLeader() {
 		return ErrNotLeader
 	}
@@ -709,6 +720,7 @@ func (d *DB) Replicate(repr []byte) error {
 	}
 	req := &applyReq{
 		repr: repr,
+		term: term,
 		done: make(chan error, 1),
 	}
 	select {
@@ -755,6 +767,11 @@ func (d *DB) applyLoop() {
 			}
 		case first = <-d.applyCh:
 		}
+		term := d.LeadershipEpoch()
+		if first.term != term {
+			first.done <- ErrNotLeader
+			continue
+		}
 
 		merged := d.pebble.NewBatch()
 		if err := merged.SetRepr(append([]byte(nil), first.repr...)); err != nil {
@@ -768,6 +785,10 @@ func (d *DB) applyLoop() {
 		for len(reqs) < raftMergeBatch {
 			select {
 			case more := <-d.applyCh:
+				if more.term != term {
+					more.done <- ErrNotLeader
+					continue
+				}
 				tmp := d.pebble.NewBatch()
 				if err := tmp.SetRepr(append([]byte(nil), more.repr...)); err != nil {
 					more.done <- fmt.Errorf("raft apply: setrepr merge: %w", err)
@@ -789,7 +810,7 @@ func (d *DB) applyLoop() {
 		// Leadership can change between Replicate's check and here.
 		// Bail out cleanly if so — submitters retry on a different
 		// node via the existing not-leader path.
-		if !d.IsLeader() {
+		if !d.IsLeader() || d.LeadershipEpoch() != term {
 			_ = merged.Close()
 			for _, r := range reqs {
 				r.done <- ErrNotLeader

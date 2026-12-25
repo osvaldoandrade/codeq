@@ -55,6 +55,15 @@ func (r *ResultRouter) peerHasLikely(ownerID, key string) bool {
 
 // ---------------- ID-routed methods ----------------
 
+// RequireCurrentLeader applies the leader gate of the local shard. A task
+// owned by another node is decided there, by the methods of that node.
+func (r *ResultRouter) RequireCurrentLeader(ctx context.Context, id string) error {
+	if !r.ring.IsLocal(id) {
+		return nil
+	}
+	return r.local.RequireCurrentLeader(ctx, id)
+}
+
 func (r *ResultRouter) GetTask(ctx context.Context, id string) (*domain.Task, error) {
 	if r.ring.IsLocal(id) {
 		return r.local.GetTask(ctx, id)

@@ -52,6 +52,10 @@ Implementation:
   `idempoStripes` added in 950ecbe, keyed by the task key) from the
   existence check to the commit, so two creates of one ID never both
   write.
+- On Raft the existence check comes after the leader gate
+  (`RequireCurrentLeader`). A node that has just won the election first
+  applies what the previous leader committed, so a create repeated across a
+  failover finds the task (#814).
 - Generated IDs keep the previous path: no lookup and no lock.
 - Routing follows the ID:
   - intra-process shards use `shardOf(taskID)`;
