@@ -31,8 +31,10 @@ type Tally struct {
 	// Deliveries is the number of claims that returned a task, and
 	// Redelivered the number of tasks more than one claim returned.
 	Deliveries, Redelivered int
-	// Slots is the number of slots the schedule was seen to have fired.
-	Slots int
+	// Slots is the number of slots the schedules were seen to have fired, and
+	// CaughtUp the number of those that fired a second or more late: when the
+	// next slot had come as well.
+	Slots, CaughtUp int
 	// Held is the number of pauses that were confirmed, HeldFor how long they
 	// lasted in all, and HeldBack the number of creates that were acknowledged
 	// for a queue during its pause.
@@ -46,7 +48,7 @@ func Summarize(ops []Op) Tally {
 	t := Tally{Counts: map[Kind]map[Outcome]int{}, Unknown: map[string]int{}}
 	sent := map[string]int{}
 	delivered := map[string]int{}
-	slots := map[int64]bool{}
+	slots := firedSlots{}
 	for i := range ops {
 		op := &ops[i]
 		if op.Kind == KindFault {
@@ -60,13 +62,13 @@ func Summarize(ops []Op) Tally {
 		case op.Kind == KindClaim && op.Outcome == Ack && op.Task != nil:
 			t.Deliveries++
 			delivered[op.Task.ID]++
-		case op.Kind == KindSchedule && op.Schedule != nil && op.Schedule.LastTaskID != "":
-			slots[op.Schedule.LastRunAt.Unix()] = true
+		case op.Kind == KindSchedule && op.Schedule != nil:
+			slots.add(op)
 		}
 	}
 	t.Resent = moreThanOnce(sent)
 	t.Redelivered = moreThanOnce(delivered)
-	t.Slots = len(slots)
+	t.Slots, t.CaughtUp = len(slots), slots.late()
 	for _, held := range heldPauses(ops) {
 		t.countPause(held, ops)
 	}
@@ -81,6 +83,39 @@ func (t *Tally) countPause(held heldPause, ops []Op) {
 			t.HeldBack++
 		}
 	}
+}
+
+// firedSlot is a slot of a schedule that created a task.
+type firedSlot struct {
+	command string
+	second  int64
+}
+
+// firedSlots says of each slot that fired whether it fired late.
+type firedSlots map[firedSlot]bool
+
+// add takes the slots that the read of a schedule names.
+func (f firedSlots) add(op *Op) {
+	for _, run := range op.Schedule.RecentRuns {
+		if run.TaskID != "" {
+			f[firedSlot{op.Command, run.Slot.Unix()}] = run.FiredAt.Sub(run.Slot) >= time.Second
+		}
+	}
+	last := firedSlot{op.Command, op.Schedule.LastRunAt.Unix()}
+	if _, known := f[last]; !known && op.Schedule.LastTaskID != "" {
+		f[last] = false
+	}
+}
+
+// late counts the slots that fired late.
+func (f firedSlots) late() int {
+	n := 0
+	for _, late := range f {
+		if late {
+			n++
+		}
+	}
+	return n
 }
 
 func (t *Tally) count(op *Op) {
@@ -133,7 +168,8 @@ func (t Tally) String() string {
 		fmt.Fprintf(&b, "%-8s ack %d, rejected %d, not written %d, unknown %d\n", kind, c[Ack], c[Rejected], c[NotWritten], c[Unknown])
 	}
 	fmt.Fprintf(&b, "creates sent again: %d (%d answered with the task an earlier copy made); joined by deduplication: %d\n", t.Resent, t.Replayed, t.Joined)
-	fmt.Fprintf(&b, "deliveries: %d (%d tasks delivered more than once); schedule slots seen: %d\n", t.Deliveries, t.Redelivered, t.Slots)
+	fmt.Fprintf(&b, "deliveries: %d (%d tasks delivered more than once); schedule slots seen: %d (%d fired a second or more late)\n",
+		t.Deliveries, t.Redelivered, t.Slots, t.CaughtUp)
 	fmt.Fprintf(&b, "pauses confirmed: %d (%s in all, with %d creates for the paused queue)\n", t.Held, t.HeldFor.Round(time.Millisecond), t.HeldBack)
 	keys := sortedKeys(t.Unknown)
 	sort.SliceStable(keys, func(i, j int) bool { return t.Unknown[keys[i]] > t.Unknown[keys[j]] })

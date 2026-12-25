@@ -24,8 +24,9 @@ import (
 const (
 	commandMain  = "chaos-main"
 	commandDedup = "chaos-dedup"
-	commandTick  = "chaos-tick"
-	scheduleName = "chaos-tick"
+	// Each of these is the command of a schedule, and the schedule's name.
+	commandTick    = "chaos-tick"
+	commandCatchUp = "chaos-catch-up"
 
 	leaseSeconds     = 3
 	claimWaitSeconds = 1
@@ -39,7 +40,11 @@ const (
 	poisonAttempts = 3
 )
 
-var workloadCommands = []string{commandMain, commandDedup, commandTick}
+var (
+	workloadCommands = []string{commandMain, commandDedup, commandTick, commandCatchUp}
+	// scheduleCommands are the ones that schedules enqueue into.
+	scheduleCommands = []string{commandTick, commandCatchUp}
+)
 
 // counters are the numbers every client of a run draws from.
 type counters struct {
@@ -363,53 +368,51 @@ func taskPath(id, action string) string {
 	return "/v1/codeq/tasks/" + url.PathEscape(id) + "/" + action
 }
 
-// wireSchedule is the part of a schedule the harness reads.
-type wireSchedule struct {
-	NextRunAt  time.Time  `json:"nextRunAt"`
-	LastRunAt  *time.Time `json:"lastRunAt"`
-	LastTaskID string     `json:"lastTaskId"`
-}
+func schedulePath(command string) string { return "/v1/codeq/admin/schedules/" + command }
 
-// ReadSchedule reads the schedule from one node's own store and records
-// what it holds.
-func (a *api) ReadSchedule(node string) Op {
-	op := a.begin(Op{Kind: KindSchedule, Client: "schedule", Node: node})
-	ans := a.send(node, http.MethodGet, "/v1/codeq/admin/schedules/"+scheduleName, producerToken, nil, 2*time.Second)
-	var w wireSchedule
-	if ans.outcome() == Ack && json.Unmarshal(ans.body, &w) == nil {
-		op.Schedule = &ScheduleView{NextRunAt: w.NextRunAt.UTC(), LastTaskID: w.LastTaskID}
-		if w.LastRunAt != nil {
-			op.Schedule.LastRunAt = w.LastRunAt.UTC()
-		}
+// ReadSchedule reads the schedule of a command from one node's own store and
+// records what it holds.
+func (a *api) ReadSchedule(node, command string) Op {
+	op := a.begin(Op{Kind: KindSchedule, Client: "schedule", Node: node, Command: command})
+	ans := a.send(node, http.MethodGet, schedulePath(command), producerToken, nil, 2*time.Second)
+	var view ScheduleView
+	if ans.outcome() == Ack && json.Unmarshal(ans.body, &view) == nil {
+		op.Schedule = &view
 	}
 	return a.record(op, ans)
 }
 
-// CreateSchedule creates the schedule of the run, one task of commandTick
-// every second, on whichever node accepts the write.
-func (a *api) CreateSchedule(timeout time.Duration) error {
-	spec := map[string]any{"cron": "@every 1s", "command": commandTick, "payload": map[string]any{"tick": true}, "maxAttempts": maxAttempts}
-	return a.untilAccepted(timeout, "create the schedule", http.MethodPut, spec)
+// CreateSchedule creates the schedule of a command, one task every second, on
+// whichever node accepts the write. The one of commandCatchUp fires every slot
+// it missed. No time without a leader that I6 allows reaches its bound of a
+// hundred slots.
+func (a *api) CreateSchedule(command string, timeout time.Duration) error {
+	spec := map[string]any{"cron": "@every 1s", "command": command, "payload": map[string]any{"tick": true}, "maxAttempts": maxAttempts}
+	if command == commandCatchUp {
+		spec["catchUp"] = map[string]any{"policy": "all", "max": 100}
+	}
+	return a.untilAccepted(timeout, http.MethodPut, command, spec)
 }
 
-// RemoveSchedule deletes the schedule, so that the queues can drain.
-func (a *api) RemoveSchedule(timeout time.Duration) error {
-	return a.untilAccepted(timeout, "delete the schedule", http.MethodDelete, nil)
+// RemoveSchedule deletes the schedule of a command, so that the queues can
+// drain.
+func (a *api) RemoveSchedule(command string, timeout time.Duration) error {
+	return a.untilAccepted(timeout, http.MethodDelete, command, nil)
 }
 
-// untilAccepted sends a write on the schedule to each node in turn until
-// one answers 2xx.
-func (a *api) untilAccepted(timeout time.Duration, what, method string, body any) error {
+// untilAccepted sends a write on the schedule of a command to each node in turn
+// until one answers 2xx.
+func (a *api) untilAccepted(timeout time.Duration, method, command string, body any) error {
 	deadline := time.Now().Add(timeout)
 	for n := 0; ; n++ {
 		node := a.cluster.ids[n%len(a.cluster.ids)]
 		a.env.throttle()
-		ans := a.send(node, method, "/v1/codeq/admin/schedules/"+scheduleName, producerToken, body, requestTimeout)
+		ans := a.send(node, method, schedulePath(command), producerToken, body, requestTimeout)
 		if ans.outcome() == Ack {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("could not %s within %s: status %d: %s", what, timeout, ans.status, ans.reason())
+			return fmt.Errorf("could not %s the schedule of %s within %s: status %d: %s", method, command, timeout, ans.status, ans.reason())
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

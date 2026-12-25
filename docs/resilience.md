@@ -58,10 +58,12 @@ windows that only exist while a message is on its way.
   then complete, fail, nack or abandon the task, or stop answering so the
   lease expires. Some of those come back after the lease is gone and submit
   a result anyway, and some finish just as their lease runs out.
-- One schedule with `@every 1s` enqueues into a command of its own.
-- An operator pauses one of the three queues, sends the pause again after half
-  a second to two seconds, resumes the queue and picks the next one. The
-  producers do not know and go on.
+- Two schedules with `@every 1s` enqueue into a command of their own each: one
+  with the defaults, and one with `catchUp` `all`, which has to make up for
+  every slot that came while nobody led ([schedules](schedules.md)).
+- An operator pauses one of three queues, all but the one of the second schedule,
+  sends the pause again after half a second to two seconds, resumes the queue and
+  picks the next one. The producers do not know and go on.
 
 A client counts only a 2xx as an acknowledgement. 403, 404, 409 and a
 `503 feature_unavailable`, the answer of a cluster that does not offer the
@@ -85,10 +87,10 @@ from every node's own store, and checks:
 | I2 | Only the lease holder finishes a task | no second delivery while an earlier lease certainly stands; no result, nack or abandon accepted from a worker while another certainly holds the lease; no two deliveries both finished |
 | I3 | Idempotent creates | every copy of a create with a `taskId` or `idempotencyKey` is answered with one and the same task; no task changes its creation time |
 | I4 | Deduplication | no task is created with a `deduplicationKey` while another of that key still waits for its first claim; no create is answered with a task that was already claimed |
-| I5 | One task per schedule slot | no two tasks of the schedule in one second; the schedule's record names one task per slot and accounts for every task; the schedule fires again after the heal |
+| I5 | One task per schedule slot | a schedule's record names one task per slot and no task for two slots, and every task it names is still there; with the defaults no two tasks are created in one second, and the record accounts for every task; with `catchUp` `all` there are as many tasks as slots, however many of them share a second; each schedule fires again after the heal |
 | I6 | Progress | after every fault that leaves a majority running and connected, a create is acknowledged within 15 s (`-chaos.recovery`) |
 | I7 | Convergence | every node returns the same tasks, results and queue counters, and the same queues as paused |
-| I8 | A store never goes back | a node that returned the schedule after one slot never returns it after an earlier one, not after a restart either |
+| I8 | A store never goes back | a node that returned a schedule after one slot never returns it after an earlier one, not after a restart either |
 | I9 | Failures are honest | no request is answered `400` or `500`: all of them are valid, so what a fault causes is a `502`, `503` or `504`; a create of which every copy was refused, `leader_unavailable` included, made no task |
 | I10 | A paused queue hands out nothing | no task of a queue is delivered while the queue certainly is paused; an acknowledged pause lasts until somebody resumes the queue |
 
@@ -109,10 +111,11 @@ The checker (`chaos.Check`) is a pure function of the history and the final
 state. Its unit tests feed it one valid run and one run per rule, among them
 an acknowledged task that no node can read afterwards: what a server that
 acknowledges before it commits would leave behind. After every scenario that
-passes, the harness also removes an acknowledged task from a copy of the real
-final state, moves a delivery of the real history into one of its pauses, and
-requires the checker to notice both. A scenario in which no pause was
-acknowledged twice fails, unless the cluster refuses pauses to the end.
+passes, the harness also damages a copy of what it recorded and requires the
+checker to notice: it removes an acknowledged task from the final state, gives a
+slot of the second schedule a second task, and moves a delivery into one of the
+pauses. A scenario in which no pause was acknowledged twice fails, unless the
+cluster refuses pauses to the end.
 
 ## Scenarios
 

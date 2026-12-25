@@ -21,26 +21,28 @@ func (c *checker) checkConvergence() {
 }
 
 // checkForwardReads is I8: the store of a node never goes back in time, not
-// across a restart either. A node that returned the schedule after one slot
+// across a restart either. A node that returned a schedule after one slot
 // does not return it after an earlier one later. Reads are local and may lag
 // behind the other nodes; this compares a node with its own past.
 func (c *checker) checkForwardReads() {
-	latest := map[string]*Op{}
+	type reads struct{ node, command string }
+	latest := map[reads]*Op{}
 	reported := map[string]bool{}
 	for i := range c.ops {
 		op := &c.ops[i]
 		if op.Kind != KindSchedule || op.Outcome != Ack || op.Schedule == nil {
 			continue
 		}
-		prev := latest[op.Node]
+		of := reads{op.Node, op.Command}
+		prev := latest[of]
 		if prev == nil || !op.Schedule.LastRunAt.Before(prev.Schedule.LastRunAt) {
-			latest[op.Node] = op
+			latest[of] = op
 			continue
 		}
 		if op.Start.After(prev.End) && !reported[op.Node] {
 			reported[op.Node] = true
-			c.fail(i8, "store-went-back", "", "%s returned the schedule after slot %s at %s and after %s at %s: its store went back in time",
-				op.Node, stamp(prev.Schedule.LastRunAt), stamp(prev.End), earlierSlot(op.Schedule.LastRunAt), stamp(op.End))
+			c.fail(i8, "store-went-back", "", "%s returned the schedule of %s after slot %s at %s and after %s at %s: its store went back in time",
+				op.Node, op.Command, stamp(prev.Schedule.LastRunAt), stamp(prev.End), earlierSlot(op.Schedule.LastRunAt), stamp(op.End))
 		}
 	}
 }

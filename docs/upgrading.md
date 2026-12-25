@@ -214,6 +214,8 @@ invariants). CI runs it on every pull request, as the job `upgrade`:
   v0.7.0 does this twice, pinned at `0` and at `1`. Then every node goes to the
   new release without the pin, up to the raise.
 
+After the raise each adds a schedule with `catchUp`, which needs the new version.
+
 After each run no acknowledged task may be lost, no task finished under a
 valid lease may be delivered again, tasks must have been delivered in every
 phase, and all nodes must hold the same state.

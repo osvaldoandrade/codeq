@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -145,15 +146,15 @@ type upgrade struct {
 }
 
 // runUpgrade runs steps against a cluster that starts on the previous
-// release.
-func runUpgrade(t *testing.T, scheduleLater bool, env []string, steps func(u *upgrade)) {
+// release, with the given schedules.
+func runUpgrade(t *testing.T, schedules, env []string, steps func(u *upgrade)) {
 	t.Helper()
 	version, binary := previousRelease(t)
 	current := serverBinary(t)
 	t.Logf("from %s to this build, which supports cluster versions %d to %d",
 		version, clusterversion.Build().Min, clusterversion.Build().Max)
 	runPlan(t, plan{
-		cluster: clusterSpec{binary: binary, env: env}, scheduleLater: scheduleLater, tags: "chaos,upgrade",
+		cluster: clusterSpec{binary: binary, env: env}, schedules: schedules, tags: "chaos,upgrade",
 		nemesis: func(s *scenario) {
 			u := &upgrade{scenario: s, previous: binary, current: current, goBack: versionBefore070}
 			report, err := u.version(s.cluster.ids[0])
@@ -367,6 +368,21 @@ func (u *upgrade) requireCatalogs(open bool) {
 	}
 }
 
+// createSchedules creates the schedules the cluster does not have yet. The one
+// of commandCatchUp needs the cluster version that this build raises it to.
+func (u *upgrade) createSchedules() bool {
+	for _, command := range scheduleCommands {
+		if slices.Contains(u.schedules, command) {
+			continue
+		}
+		if err := u.createSchedule(command); err != nil {
+			u.problem("%v", err)
+			return false
+		}
+	}
+	return true
+}
+
 // requireLogged requires that each node has logged a line the given number of
 // times since the scenario began.
 func (u *upgrade) requireLogged(line string, times int) {
@@ -390,7 +406,7 @@ func (u *upgrade) requireLogged(line string, times int) {
 // cluster version stays where it is, and what it holds back stays closed,
 // until the last node arrives. Then the version rises by itself.
 func TestUpgrade_NodeByNodeThenTheRaise(t *testing.T) {
-	runUpgrade(t, true, []string{envTopicCatalog, envScheduleCatalog}, func(u *upgrade) {
+	runUpgrade(t, nil, []string{envTopicCatalog, envScheduleCatalog}, func(u *upgrade) {
 		open := u.start >= clusterversion.TopicCatalog.Since()
 		for i, id := range u.cluster.ids {
 			if !u.replace(id, u.current) {
@@ -409,11 +425,9 @@ func TestUpgrade_NodeByNodeThenTheRaise(t *testing.T) {
 			return
 		}
 		u.requireCatalogs(true)
-		if err := u.api.CreateSchedule(startTimeout); err != nil {
-			u.problem("%v", err)
-			return
+		if u.createSchedules() {
+			u.phase("three new nodes after the raise")
 		}
-		u.phase("three new nodes after the raise")
 	})
 }
 
@@ -423,7 +437,7 @@ func TestUpgrade_NodeByNodeThenTheRaise(t *testing.T) {
 // the highest one. Then the cluster is upgraded for good. It has a schedule
 // all the time, enabled the way a release before v0.7.0 needs it.
 func TestUpgrade_RollBackBeforeTheRaise(t *testing.T) {
-	runUpgrade(t, false, nil, func(u *upgrade) {
+	runUpgrade(t, []string{commandTick}, nil, func(u *upgrade) {
 		held := []clusterversion.Version{u.start}
 		if u.goBack > u.start {
 			held = append(held, u.goBack)
@@ -442,7 +456,8 @@ func TestUpgrade_RollBackBeforeTheRaise(t *testing.T) {
 				return
 			}
 		}
-		if !u.replaceAll(u.current, envPin) || !u.awaitVersion(clusterversion.Build().Max) || !u.phase("three new nodes after the raise") {
+		if !u.replaceAll(u.current, envPin) || !u.awaitVersion(clusterversion.Build().Max) || !u.createSchedules() ||
+			!u.phase("three new nodes after the raise") {
 			return
 		}
 		u.requireCatalogs(true)

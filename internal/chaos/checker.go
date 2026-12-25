@@ -18,9 +18,12 @@ type Options struct {
 	// Recovery bounds the time from a fault that leaves a majority running
 	// and connected to the next acknowledged create (I6).
 	Recovery time.Duration
-	// ScheduleCommand is the command the run's schedule enqueues. Empty
-	// means the run has no schedule and I5 is not checked.
+	// ScheduleCommand is the command of the schedule with the defaults, and
+	// CatchUpCommand that of the schedule that fires every slot it missed
+	// (catchUp "all"). Empty means the run has no such schedule, and I5 is not
+	// checked for it.
 	ScheduleCommand string
+	CatchUpCommand  string
 }
 
 // DefaultOptions are the tolerances the scenarios use.
@@ -95,7 +98,7 @@ func Check(ops []Op, final FinalState, opt Options) Report {
 	c.checkLeases()       // I2
 	c.checkIdempotency()  // I3
 	c.checkDedup()        // I4
-	c.checkSchedule()     // I5
+	c.checkSchedules()    // I5
 	c.checkProgress()     // I6
 	c.checkConvergence()  // I7
 	c.checkForwardReads() // I8
