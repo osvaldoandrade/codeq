@@ -48,17 +48,6 @@ type knownIssue struct {
 // issues, so that the scenario keeps running and anything new still fails
 // it. Remove an entry with the fix of its issue.
 var knownIssues = map[string]knownIssue{
-	// A node that has just won an election answers creates from a store
-	// that does not yet hold what its predecessor committed.
-	"task-created-twice":        {issue: issueStaleLeaderCreates},
-	"create-made-two-tasks":     {issue: issueStaleLeaderCreates},
-	"idempotency-key-two-tasks": {issue: issueStaleLeaderCreates},
-	// A slot the new leader fires again shows as one of three rules: the
-	// two tasks fall in one second, or the second task has no slot left,
-	// or the schedule was read once with each task as the slot's own.
-	"two-tasks-in-one-slot": {issue: issueStaleLeaderCreates},
-	"task-without-slot":     {issue: issueStaleLeaderCreates},
-	"slot-has-two-tasks":    {issue: issueStaleLeaderCreates},
 	// A restarted node applies its whole log again. If it is elected
 	// meanwhile, no write is acknowledged until it is done, which on a log
 	// of minutes takes longer than the recovery bound.
@@ -70,7 +59,6 @@ var knownIssues = map[string]knownIssue{
 
 const (
 	issueReplayAfterRestart = "https://github.com/osvaldoandrade/codeq/issues/813"
-	issueStaleLeaderCreates = "https://github.com/osvaldoandrade/codeq/issues/814"
 	issueResultUndone       = "https://github.com/osvaldoandrade/codeq/issues/818"
 )
 
