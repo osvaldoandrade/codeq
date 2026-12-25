@@ -427,6 +427,9 @@ func TestCancelledResultNeedsARequest(t *testing.T) {
 	if got := f.stored(t, unasked.ID); got.Status != domain.StatusInProgress || got.WorkerID != countWorker || stored(t, f.db, KeyResult(unasked.ID)) {
 		t.Fatalf("a refused result changed the task: %+v", got)
 	}
+	// The worker can still finish it. Left alone, it would come back when its
+	// lease ends, and expectCancelled lets an hour pass.
+	finishAs(t, f.results, countWorker, countTenant, unasked.ID, domain.StatusCompleted)
 	f.expectCancelled(t, asked.ID, cancelReason)
 }
 
