@@ -269,6 +269,16 @@ more than 100 creates, 100 results or 10 claims. Each limit is a setting of the
 `limits` group; [docs/limits.md](docs/limits.md) lists them and the rule for
 command names.
 
+### What a token may do
+
+The tenant in a token says whose tasks it works on, and its scopes say which
+routes it may call. Creating and reading tasks needs no scope. A worker needs
+one scope for each operation, such as `codeq:claim`, and the list of commands it
+may claim in `eventTypes`. One token may create tasks and work on them. The
+administrative routes below need `codeq:admin`, or the scope of their group,
+such as `codeq:schedules:manage`. [docs/security/scopes.md](docs/security/scopes.md)
+lists every scope and the routes it opens.
+
 ### Deduplicate while a task waits
 
 Give creates that should collapse the same `deduplicationKey`. While a task of
@@ -341,8 +351,9 @@ value to `v1` consistently across the cluster (or use
 
 ### List the tasks of a queue state
 
-An admin can page through the tasks of one queue state of its tenant —
-`ready` (claim order), `delayed`, `inProgress` or `dlq`:
+An admin, or a token with `codeq:queues:read`, can page through the tasks of one
+queue state of its tenant — `ready` (claim order), `delayed`, `inProgress` or
+`dlq`:
 
 ```bash
 curl 'http://localhost:8080/v1/codeq/admin/queues/GENERATE_MASTER/tasks?state=inProgress&limit=100' \
@@ -358,10 +369,11 @@ to get the next page until `nextCursor` is absent. `limit` defaults to 100
 Every task that fails is dead-lettered (`FAILED`), whatever failed it: its last
 delivery was nacked or its lease ran out, its worker submitted a result with
 the status `FAILED`, or it was nacked with `"retryable": false`. `error` says
-why, and `state=dlq` lists them all. An admin can put such a task back on its
-ready queue as a fresh run (no attempts, no deferrals, no error, no result),
-drain the whole dead-letter queue of a command, or delete a task no worker
-holds. The tenant comes from the token; a task of another tenant answers `404`.
+why, and `state=dlq` lists them all. An admin, or a token with
+`codeq:dlq:manage`, can put such a task back on its ready queue as a fresh run
+(no attempts, no deferrals, no error, no result), drain the whole dead-letter
+queue of a command, or delete a task no worker holds. The tenant comes from the
+token; a task of another tenant answers `404`.
 Like every finished task, a dead letter is kept for about a day.
 
 ```bash
@@ -385,8 +397,9 @@ retention sweep.
 
 ### Recurring schedules
 
-An admin can keep a cron rule next to the queue; codeQ enqueues exactly one
-task per slot, even across restarts and Raft leader changes:
+An admin, or a token with `codeq:schedules:manage`, can keep a cron rule next to
+the queue; codeQ enqueues exactly one task per slot, even across restarts and
+Raft leader changes:
 
 ```bash
 curl -X PUT http://localhost:8080/v1/codeq/admin/schedules/nightly-sync \

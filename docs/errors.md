@@ -23,7 +23,7 @@ may add codes.
 |---|---|---|
 | `invalid_request` | 400 | The request is wrong: a malformed body, a missing or malformed field, two options that exclude each other, or a value over a [limit](limits.md). The message says what. |
 | `unauthorized` | 401 | The request has no token, or one that is not valid. A worker route also answers it to a token without a subject, without `eventTypes` or without any scope. |
-| `forbidden` | 403 | The token is valid and does not allow the request: a scope is missing, or the route needs an administrator. |
+| `forbidden` | 403 | The token is valid and does not allow the request, for example because a [scope](security/scopes.md) is missing. The message says what is. |
 | `binding_scope_denied` | 403 | The binding inside a binding-scoped token is not valid. |
 | `route_not_allowed` | 403 | A binding-scoped token was used on a route its policy does not cover. |
 | `event_type_not_allowed` | 403 | The token does not cover the command: a claim or a subscription outside its event types, or a create of a reserved `cf-` command. |

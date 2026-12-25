@@ -31,9 +31,11 @@ type apiKeyOwner struct {
 	// lowercase letters, digits and hyphens, starting with a letter.
 	Tenant string `json:"tenant"`
 	// Scopes are what the key may do. A producer key needs none to create
-	// and read tasks and "codeq:admin" for the admin routes. A worker key
-	// needs one per operation: "codeq:claim", "codeq:heartbeat",
-	// "codeq:abandon", "codeq:nack", "codeq:result", "codeq:subscribe".
+	// and read tasks. For the admin routes it needs the scope of a group of
+	// routes, such as "codeq:schedules:manage", or "codeq:admin" for all of
+	// them. A worker key needs one per operation: "codeq:claim",
+	// "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result",
+	// "codeq:subscribe". pkg/auth has a constant for each.
 	Scopes []string `json:"scopes,omitempty"`
 	// EventTypes are the commands a worker key may claim. "*" is every
 	// command except the reserved ones that start with "cf-", which have

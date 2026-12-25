@@ -6,6 +6,7 @@ PUT/GET/DELETE `/v1/codeq/admin/topics/:topicName` and GET
 tenant selector. It grants no task, result, worker, subscription, aggregate queue
 listing or cleanup access, including when producer-as-worker compatibility is
 configured. Mixed scope tokens carrying this scope are rejected.
+[Scopes](security/scopes.md) lists the scopes for every other token.
 
 Set `TOPIC_CONTROLLER_AUTHORITY_URL` only from trusted installation configuration.
 Its exact path is `/v1/internal/codeq/topic-authority`. HTTPS is supported; HTTP

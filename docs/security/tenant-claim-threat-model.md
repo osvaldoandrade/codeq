@@ -76,8 +76,10 @@ tests and the webhook-policy e2e.
 Tenant resolution occurs only after the configured validator accepts the token.
 It does not weaken route scopes, worker event types, admin scope, or
 storage-level tenant prefixes; idempotent replay is bound to the resolved
-tenant (ADR 0003). A global administrator remains bound to the
-resolved tenant unless a separately reviewed global route says otherwise.
+tenant (ADR 0003). An administrator remains bound to the resolved tenant on
+every route. The one view across tenants, the queue list with
+`allTenants=true`, needs `codeq:operator`, which no other scope and no role
+includes (ADR 0018, [scopes](scopes.md)).
 
 ## Token-producer verification
 
@@ -85,8 +87,9 @@ resolved tenant unless a separately reviewed global route says otherwise.
   issuer, audience, signature, and expiry checks.
 - Static tokens expose only operator-configured raw claims and use the same
   resolver; they are not a production identity substitute.
-- Producer-as-worker copies the already validated producer raw claims and then
-  re-runs the same resolver at the worker boundary.
+- A token of the producer validator that works on tasks, by its own worker scopes
+  and command grant or by `allowProducerAsWorker`, keeps its validated raw claims,
+  and the same resolver runs again at the worker boundary.
 - HTTP and both gRPC handshakes reject invalid tenant claims before scheduling,
   claiming, results, subscriptions, or topic administration can execute.
 
