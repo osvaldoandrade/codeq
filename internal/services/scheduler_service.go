@@ -16,6 +16,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
+	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -251,6 +252,26 @@ func validateTaskID(idempotencyKey, deduplicationKey, taskID string) error {
 	return nil
 }
 
+// validateRequested checks what a create carries in its context.
+func validateRequested(ctx context.Context) error {
+	if domain.RequestedMaxDeferrals(ctx) < 0 {
+		return errMaxDeferrals
+	}
+	return domain.ValidateMetadata(domain.RequestedTaskMetadata(ctx))
+}
+
+// keepTrace returns ctx with the trace context the new task keeps. It is the
+// one of the request, so that what happens to the task later shows up below the
+// request that created it. A create that came without one belongs to the span of
+// the create itself, which ctx holds: a slot of a schedule starts its own trace.
+func keepTrace(ctx, request context.Context) context.Context {
+	parent, state := tracing.TraceContextStrings(request)
+	if parent == "" {
+		parent, state = tracing.TraceContextStrings(ctx)
+	}
+	return domain.WithTaskTraceContext(ctx, parent, state)
+}
+
 // visibleAt is when a new task becomes claimable: runAt wins over
 // delaySeconds, and the zero time means immediately. Both are held to the
 // declared limit, also when runAt wins.
@@ -269,8 +290,10 @@ func (s *schedulerService) visibleAt(runAt time.Time, delaySeconds int) (time.Ti
 }
 
 // CreateTask validates and enqueues a task, or returns the task an
-// idempotency or deduplication key resolves to.
+// idempotency or deduplication key resolves to. The task keeps the trace
+// context that is active in ctx.
 func (s *schedulerService) CreateTask(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, runAt time.Time, delaySeconds int, tenantID string) (*domain.Task, error) {
+	request := ctx
 	ctx, span := otel.Tracer("codeq/scheduler").Start(ctx, "codeq.task.create",
 		trace.WithAttributes(
 			attribute.String("codeq.command", string(cmd)),
@@ -297,14 +320,14 @@ func (s *schedulerService) CreateTask(ctx context.Context, cmd domain.Command, p
 	if err != nil {
 		return nil, refused(span, err)
 	}
-	if domain.RequestedMaxDeferrals(ctx) < 0 {
-		return nil, refused(span, errMaxDeferrals)
+	if err := validateRequested(ctx); err != nil {
+		return nil, refused(span, err)
 	}
 	if maxAttempts <= 0 {
 		maxAttempts = s.maxAttemptsDefault
 	}
 
-	task, ready, err := s.repo.EnqueueWithReady(ctx, cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, taskID, visibleAt, tenantID)
+	task, ready, err := s.repo.EnqueueWithReady(keepTrace(ctx, request), cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, taskID, visibleAt, tenantID)
 	if err != nil {
 		span.RecordError(err)
 		return nil, refused(span, err)

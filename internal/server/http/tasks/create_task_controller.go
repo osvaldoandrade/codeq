@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
+	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -41,6 +42,13 @@ type createReq struct {
 	// TaskID is the ID the client chose (ADR 0008). Exclusive with
 	// Idempotency and Deduplication.
 	TaskID string `json:"taskId,omitempty"`
+	// Metadata is stored and returned with the task; the bounds are those of
+	// domain.ValidateMetadata.
+	Metadata map[string]string `json:"metadata,omitempty"`
+	// TraceParent and TraceState are the W3C trace context the task belongs
+	// to. They win over the traceparent and tracestate headers of the request.
+	TraceParent string `json:"traceParent,omitempty"`
+	TraceState  string `json:"traceState,omitempty"`
 }
 
 func (h *createTaskController) Handle(c *gin.Context) {
@@ -112,6 +120,8 @@ func createTask(c *gin.Context, svc taskCreator, scope *authclaims.BindingScope,
 		return nil, err
 	}
 	ctx = domain.WithMaxDeferrals(ctx, req.MaxDeferrals)
+	ctx = domain.WithTaskMetadata(ctx, req.Metadata)
+	ctx = tracing.ContextWithRemoteParent(ctx, req.TraceParent, req.TraceState)
 
 	tenantID := middleware.GetTenantID(c)
 	idempotencyKey := storageIdempotencyKey(scope, tenantID, req.Idempotency)

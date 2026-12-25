@@ -89,6 +89,33 @@ func TestContextWithRemoteParentIgnoresEmptyInput(t *testing.T) {
 	}
 }
 
+// A trace context that arrives with a request must not end the trace the request
+// is in already: what is malformed counts as absent, each field on its own.
+func TestContextWithRemoteParentKeepsWhatItCannotReplace(t *testing.T) {
+	if _, err := Setup(context.Background(), Config{}, nil); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	if parent, state := TraceContextStrings(context.Background()); parent != "" || state != "" {
+		t.Fatalf("a context without a span has the trace context %q, %q", parent, state)
+	}
+	const other = "00-11111111111111111111111111111111-2222222222222222-00"
+	active := ContextWithRemoteParent(context.Background(), remoteTraceParent, "vendor=value")
+	for _, tc := range []struct{ name, parent, state, wantParent, wantState string }{
+		{"another trace", other, "a=b", other, "a=b"},
+		{"another trace without a state", other, "", other, ""},
+		{"another trace with a malformed state", other, "no equals sign", other, ""},
+		{"surrounded by spaces", " " + other + " ", " a=b ", other, "a=b"},
+		{"a malformed parent", "00-1111-2222-01", "a=b", remoteTraceParent, "vendor=value"},
+		{"an all-zero trace", "00-00000000000000000000000000000000-2222222222222222-01", "", remoteTraceParent, "vendor=value"},
+		{"a state alone", "", "a=b", remoteTraceParent, "vendor=value"},
+		{"nothing", "", "", remoteTraceParent, "vendor=value"},
+	} {
+		if parent, state := TraceContextStrings(ContextWithRemoteParent(active, tc.parent, tc.state)); parent != tc.wantParent || state != tc.wantState {
+			t.Errorf("%s: %q, %q; want %q, %q", tc.name, parent, state, tc.wantParent, tc.wantState)
+		}
+	}
+}
+
 // Setup must take its settings from Config alone. The server configuration
 // is the one place that reads OTEL_* variables; a second read here used to
 // let the generic variable override an explicit CODEQ setting.

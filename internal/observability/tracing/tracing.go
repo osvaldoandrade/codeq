@@ -16,6 +16,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.24.0"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/credentials"
 )
 
@@ -125,13 +126,19 @@ func sanitizeEndpoint(raw string) string {
 }
 
 // TraceContextStrings returns the W3C trace context strings for the current span in ctx.
+// Without a span it returns two empty strings, and allocates nothing.
 func TraceContextStrings(ctx context.Context) (traceParent string, traceState string) {
+	if !trace.SpanContextFromContext(ctx).IsValid() {
+		return "", ""
+	}
 	carrier := propagation.MapCarrier{}
 	otel.GetTextMapPropagator().Inject(ctx, carrier)
 	return carrier.Get("traceparent"), carrier.Get("tracestate")
 }
 
 // ContextWithRemoteParent builds a context with a remote parent span context using W3C trace context strings.
+// A traceParent that is absent or malformed leaves ctx as it is, and so the span that is active in it, as the W3C
+// specification asks for a header; a malformed traceState is dropped alone.
 func ContextWithRemoteParent(ctx context.Context, traceParent string, traceState string) context.Context {
 	traceParent = strings.TrimSpace(traceParent)
 	traceState = strings.TrimSpace(traceState)
