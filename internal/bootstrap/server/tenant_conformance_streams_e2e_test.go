@@ -299,7 +299,8 @@ func (w *isolationWorld) producerHelloCase() {
 
 // reusedCreates are creates by tenant B that reuse, in order, the
 // idempotency key tenant A used over HTTP, the one it used on the stream,
-// its deduplication key and its task ID.
+// its deduplication key, its task ID, and the first and the third next to its
+// concurrency key.
 func reusedCreates() []*producerpb.CreateTask {
 	payload := []byte(`{"owner":"tenant-b"}`)
 	return []*producerpb.CreateTask{
@@ -307,6 +308,8 @@ func reusedCreates() []*producerpb.CreateTask {
 		{Seq: 2, Command: confReady, Payload: payload, IdempotencyKey: confStreamKey},
 		{Seq: 3, Command: confDelayed, Payload: payload, DelaySeconds: 3600, DeduplicationKey: confDedupe},
 		{Seq: 4, Command: confDead, Payload: payload, TaskId: confTaskID},
+		{Seq: 5, Command: confKeyed, Payload: payload, ConcurrencyKey: confConcurrency, IdempotencyKey: confKey},
+		{Seq: 6, Command: confKeyed, Payload: payload, ConcurrencyKey: confConcurrency, DeduplicationKey: confDedupe},
 	}
 }
 
@@ -316,8 +319,8 @@ func reusedCreates() []*producerpb.CreateTask {
 // ADR 0018.
 func (w *isolationWorld) expectReusedAcks(acks map[uint64]*producerpb.CreateAck) {
 	w.t.Helper()
-	foreign := []string{1: w.tasks[taskReady], 2: w.tasks[taskStreamed], 3: w.tasks[taskDelayed]}
-	for seq := uint64(1); seq <= 3; seq++ {
+	foreign := map[uint64]string{1: w.tasks[taskReady], 2: w.tasks[taskStreamed], 3: w.tasks[taskDelayed], 5: w.tasks[taskKeyed], 6: w.tasks[taskParked]}
+	for seq := range foreign {
 		ack := acks[seq]
 		if !ack.GetOk() || ack.GetTaskId() == "" || ack.GetTaskId() == foreign[seq] {
 			w.t.Fatalf("stream create %d with a key of tenant A: %v; want a new task", seq, ack)
