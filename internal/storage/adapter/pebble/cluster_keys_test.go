@@ -30,6 +30,7 @@ var stateKeys = map[string]string{
 	"codeq/absolute-count":   "how many such tasks there are",
 	"codeq/admin/":           "the beginning of all catalogs",
 	"codeq/admin/topics/":    "a topic",
+	subscriptionKeyPrefix:    "a subscription of a topic",
 	"codeq/admin/schedules/": "a schedule",
 	"codeq/admin/queues/":    "the pause of a queue",
 	"codeq/admin/audit/":     "what an administrator did",

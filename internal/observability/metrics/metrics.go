@@ -144,8 +144,8 @@ var (
 		[]string{"kind", "command", "outcome"},
 	)
 
-	// QuotaRefusedTotal counts the tasks, schedules and topics that a quota
-	// refused. The quota is the name of its setting under limits.
+	// QuotaRefusedTotal counts the tasks, schedules, topics and subscriptions that
+	// a quota refused. The quota is the name of its setting under limits.
 	QuotaRefusedTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: namespace,

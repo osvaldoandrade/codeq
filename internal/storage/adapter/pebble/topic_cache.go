@@ -22,7 +22,7 @@ var (
 )
 
 // topicName names a topic, and with it the queue whose policy the topic is,
-// within a tenant.
+// within a tenant. A subscription has the name of its queue here.
 type topicName struct{ tenant, name string }
 
 // catalogEntry is what the catalog says about one name: the topic, or that
@@ -169,10 +169,12 @@ type catalogMemory struct {
 
 // written brings the memory up to date about the record at key.
 func (m catalogMemory) written(key []byte) {
-	if id, isTopic := bytes.CutPrefix(key, topicKeysStart); isTopic {
-		// The tenant of a topic contains no dot (queuetopic.PhysicalID).
-		tenant, name, _ := strings.Cut(string(id), ".")
-		m.topics.forget(topicName{tenant: tenant, name: name})
+	for _, prefix := range [][]byte{topicKeysStart, subscriptionKeysStart} {
+		if id, governs := bytes.CutPrefix(key, prefix); governs {
+			// The tenant of a topic contains no dot (queuetopic.PhysicalID).
+			tenant, name, _ := strings.Cut(string(id), ".")
+			m.topics.forget(topicName{tenant: tenant, name: name})
+		}
 	}
 	if ref, isState := refOfStateKey(key); isState {
 		m.paused.look(ref)
@@ -184,10 +186,13 @@ func (m catalogMemory) written(key []byte) {
 
 // rangeDeleted is written for every key from start up to end.
 func (m catalogMemory) rangeDeleted(start, end []byte) {
-	if bytes.Compare(start, topicKeysEnd) < 0 && bytes.Compare(end, topicKeysStart) > 0 {
+	reaches := func(first, last []byte) bool {
+		return bytes.Compare(start, last) < 0 && bytes.Compare(end, first) > 0
+	}
+	if reaches(topicKeysStart, topicKeysEnd) || reaches(subscriptionKeysStart, subscriptionKeysEnd) {
 		m.topics.reset()
 	}
-	if bytes.Compare(start, queueStateKeysEnd) < 0 && bytes.Compare(end, queueStateKeysStart) > 0 {
+	if reaches(queueStateKeysStart, queueStateKeysEnd) {
 		m.paused.refresh()
 	}
 	if bytes.Compare(start, memberKeysEnd) < 0 && bytes.Compare(end, memberKeysStart) > 0 {

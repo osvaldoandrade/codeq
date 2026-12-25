@@ -15,10 +15,11 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// limits.maxTopicsPerTenant and limits.maxSchedulesPerTenant: a tenant at its
-// quota stores nothing new in the catalog.
+// limits.maxTopicsPerTenant, limits.maxSchedulesPerTenant and
+// limits.maxSubscriptionsPerTopic: a tenant at its quota stores nothing new in the
+// catalog.
 
-// boundedCatalog is what the two catalogs have in common for a quota.
+// boundedCatalog is what the catalogs have in common for a quota.
 type boundedCatalog struct {
 	put    func(tenant, name string, version int) error
 	remove func(tenant, name string) error
@@ -54,6 +55,30 @@ var boundedCatalogs = map[string]func(db *DB, quota int64) boundedCatalog{
 				return err
 			},
 			remove: func(tenant, name string) error { return store.Delete(context.Background(), tenant, name) },
+		}
+	},
+	// The subscriptions of the topic "events", which every tenant has.
+	"maxSubscriptionsPerTopic": func(db *DB, quota int64) boundedCatalog {
+		store := NewTopicStore(db)
+		store.SetLimits(limits.Limits{MaxSubscriptionsPerTopic: quota})
+		return boundedCatalog{
+			put: func(tenant, name string, version int) error {
+				topic, err := queuetopic.New(tenant, "events", testPolicy(1), testNow)
+				if err == nil {
+					_, _, _, err = store.Upsert(context.Background(), topic)
+				}
+				if err != nil {
+					return err
+				}
+				sub, err := queuetopic.NewSubscription(tenant, "events", name, testPolicy(version), nil, testNow)
+				if err == nil {
+					_, _, err = store.UpsertSubscription(context.Background(), sub)
+				}
+				return err
+			},
+			remove: func(tenant, name string) error {
+				return store.DeleteSubscription(context.Background(), tenant, "events", name, vacant)
+			},
 		}
 	},
 }
@@ -143,7 +168,8 @@ func TestCatalogQuotaIsExactForConcurrentPuts(t *testing.T) {
 // TestCatalogThatCannotBeCounted: without the number there is no new entry, but
 // what exists can be stored again.
 func TestCatalogThatCannotBeCounted(t *testing.T) {
-	db := newMemoryDB() // it cannot iterate
+	db := newMemoryDB()
+	db.iterErr = errors.New("the store cannot iterate")
 	store := &TopicStore{db: db}
 	first, second := mustTopic(t, "acme", 1, testNow), mustTopic(t, "acme", 2, testNow)
 	if _, _, _, err := store.Upsert(context.Background(), first); err != nil {
