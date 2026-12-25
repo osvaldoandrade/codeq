@@ -2,10 +2,17 @@ package schedules
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
+	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
+
+// recordTimeout bounds the write that adds a manual run to the history. The
+// task exists by then, so it goes on when the client has left.
+const recordTimeout = 5 * time.Second
 
 // Store is the consumer-owned persistence boundary of the schedule catalog.
 type Store interface {
@@ -46,12 +53,27 @@ func WithWebhookPolicy(policy WebhookPolicy) Option {
 	return func(s *Service) { s.webhooks = policy }
 }
 
+// WithTasks gives Run the scheduler that creates its task.
+func WithTasks(tasks TaskCreator) Option {
+	return func(s *Service) { s.tasks = tasks }
+}
+
+// WithUpgraded tells the service when every node of the cluster knows the
+// fields schedules gained in v0.7.0. While upgraded returns an error, which says
+// what the cluster waits for, Upsert refuses a schedule that uses one and Run
+// does not run. Without it they are always known.
+func WithUpgraded(upgraded func() error) Option {
+	return func(s *Service) { s.upgraded = upgraded }
+}
+
 // Service coordinates validation and persistence without transport concerns.
 type Service struct {
 	store    Store
 	parse    schedule.Parser
 	now      func() time.Time
 	webhooks WebhookPolicy
+	tasks    TaskCreator
+	upgraded func() error
 }
 
 // NewService builds the schedule administration service.
@@ -59,7 +81,7 @@ func NewService(store Store, parse schedule.Parser, now func() time.Time, opts .
 	if now == nil {
 		now = time.Now
 	}
-	s := &Service{store: store, parse: parse, now: now}
+	s := &Service{store: store, parse: parse, now: now, upgraded: func() error { return nil }}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -75,12 +97,54 @@ func (s *Service) Upsert(ctx context.Context, tenantID, name string, spec schedu
 	if err != nil {
 		return schedule.Schedule{}, false, err
 	}
+	if err := s.requireUpgraded(newerPart(name, desired.Spec)); err != nil {
+		return schedule.Schedule{}, false, err
+	}
 	if s.webhooks != nil && desired.Spec.Webhook != "" {
 		if err := s.webhooks.Check(desired.Spec.Webhook); err != nil {
 			return schedule.Schedule{}, false, err
 		}
 	}
 	return s.store.Upsert(ctx, desired)
+}
+
+// Run creates one task from the template of a schedule now, outside its slots:
+// nothing of them changes, and a paused schedule runs as well. A run is a
+// create, so the caller needs a grant for the command of the schedule; without
+// one it fails with a CommandDeniedError. Every call creates a task.
+func (s *Service) Run(ctx context.Context, tenantID, name string, grant schedule.CommandGrant) (*domain.Task, error) {
+	if err := s.requireUpgraded("a manual run"); err != nil {
+		return nil, err
+	}
+	if err := schedule.ValidateIdentity(tenantID, name); err != nil {
+		return nil, err
+	}
+	sc, err := s.store.Current(ctx, tenantID, name)
+	if err != nil {
+		return nil, err
+	}
+	if command := domain.Command(sc.Spec.Command); !grant.MayCreate(command) {
+		return nil, &schedule.CommandDeniedError{Command: command}
+	}
+	task, err := createTask(ctx, s.tasks, sc, "", 0)
+	if err != nil {
+		return nil, err
+	}
+	metrics.ScheduleFiresTotal.WithLabelValues(string(schedule.OutcomeManual)).Inc()
+	s.recordManual(ctx, sc.ScheduleID, task.ID)
+	return task, nil
+}
+
+// recordManual adds a manual run to the history. The run has happened, so a
+// failure here is not one of the request: answering it as "not the leader"
+// would send the request to the new leader, which would create a second task.
+func (s *Service) recordManual(ctx context.Context, scheduleID, taskID string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+	defer cancel()
+	run := schedule.Run{FiredAt: s.now().UTC(), TaskID: taskID, Outcome: schedule.OutcomeManual}
+	if err := s.store.RecordRun(ctx, scheduleID, run); err != nil {
+		slog.WarnContext(ctx, "a manual run is missing from the history of its schedule", "schedule", scheduleID, "task", taskID, "err", err)
+	}
 }
 
 // Get returns one schedule of the tenant.
@@ -91,12 +155,17 @@ func (s *Service) Get(ctx context.Context, tenantID, name string) (schedule.Sche
 	return s.store.Get(ctx, tenantID, name)
 }
 
-// List returns every schedule of the tenant, ordered by name.
+// List returns every schedule of the tenant, ordered by name, without the
+// histories: Get has the one of a schedule.
 func (s *Service) List(ctx context.Context, tenantID string) ([]schedule.Schedule, error) {
 	if err := schedule.ValidateTenant(tenantID); err != nil {
 		return nil, err
 	}
-	return s.store.List(ctx, tenantID)
+	all, err := s.store.List(ctx, tenantID)
+	for i := range all {
+		all[i].RecentRuns = nil
+	}
+	return all, err
 }
 
 // Delete removes a schedule idempotently.
