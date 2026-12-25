@@ -222,11 +222,13 @@ func TestAStartingNodeComparesClustersWithItsPeers(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var log bytes.Buffer
 			// Of the two sources of an address each case uses both: node-3 has
-			// a member record, the others are in the setting.
+			// a member record alone, and the others are in the setting.
 			cfg := &config.Config{Raft: config.RaftConfig{Enabled: true, SelfID: "node-1", PeerHTTPAddrs: map[string]string{
-				"node-1": peer(other), "node-2": tc.peers["node-2"], "node-3": "http://127.0.0.1:1",
+				"node-1": peer(other), "node-2": tc.peers["node-2"],
 			}}}
-			records := map[string]membership.Member{"node-3": {ID: "node-3", HTTPAddr: tc.peers["node-3"]}}
+			records := map[string]membership.Member{
+				"node-2": {ID: "node-2", HTTPAddr: down.URL}, "node-3": {ID: "node-3", HTTPAddr: tc.peers["node-3"]},
+			}
 			logger := slog.New(slog.NewTextHandler(&log, nil))
 			directory := memberaddr.New(func() (map[string]membership.Member, error) { return records, nil }, cfg.Raft.PeerHTTPAddrs, logger)
 			rt := &pebbleRuntime{

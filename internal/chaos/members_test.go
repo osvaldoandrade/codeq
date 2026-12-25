@@ -44,7 +44,7 @@ func (a *api) changeMembers(through []string, method, path string, body any) err
 		case got.outcome() == Ack:
 			return nil
 		case got.outcome() == Rejected:
-			return fmt.Errorf("%s refuses %s %s: %d %s", id, method, path, got.status, got.body)
+			return &refusedChange{fmt.Sprintf("%s refuses %s %s: %d %s", id, method, path, got.status, got.body)}
 		case time.Now().After(deadline):
 			return fmt.Errorf("%s %s was not done within %s; the last answer, of %s: %d %s", method, path, changeTimeout, id, got.status, got.reason())
 		}
@@ -52,17 +52,32 @@ func (a *api) changeMembers(through []string, method, path string, body any) err
 	}
 }
 
+// refusedChange is a change of the members that the cluster does not make.
+type refusedChange struct{ reason string }
+
+func (e *refusedChange) Error() string { return e.reason }
+
 // RemoveMember takes a node out of the cluster, asking the given others.
 func (a *api) RemoveMember(id string, through []string) error {
 	return a.changeMembers(through, http.MethodDelete, pathMembers+"/"+url.PathEscape(id), nil)
 }
 
-// AddMember makes a node a member of the cluster, asking the given others. They
-// reach its Raft listener through their proxies and its HTTP listener
-// directly: a member record holds one address for all of them.
+// AddMember makes a node a member of the cluster, asking the given others. Each of
+// them has settings of its own here, in which the others are behind its proxies. The
+// leader refuses an HTTP address that is not the one in its settings, so it gets that
+// one, and another leader gets another one.
 func (a *api) AddMember(id string, through []string) error {
-	n := a.cluster.nodes[id]
-	return a.changeMembers(through, http.MethodPost, pathMembers+"?timeoutSeconds=5", membership.Member{ID: id, RaftAddr: n.raftAddr, HTTPAddr: n.url()})
+	for deadline := time.Now().Add(changeTimeout); ; {
+		leader, err := a.cluster.WaitLeaderAmong(through, time.Until(deadline))
+		if err != nil {
+			return err
+		}
+		member := membership.Member{ID: id, RaftAddr: a.cluster.nodes[id].raftAddr, HTTPAddr: "http://" + a.cluster.http[link{leader, id}].Addr()}
+		err = a.changeMembers(through, http.MethodPost, pathMembers+"?timeoutSeconds=5", member)
+		if refused := (*refusedChange)(nil); !errors.As(err, &refused) || slices.Equal(a.cluster.leaders(through), []string{leader}) {
+			return err
+		}
+	}
 }
 
 // Suffrages returns what each member of the cluster is, as the leader knows it.

@@ -104,9 +104,11 @@ type Config struct {
 	Groups Groups
 	Nodes  Nodes
 	// Records returns the member records this node holds. Address returns the
-	// HTTP address of a node, from its record or from the settings, or "".
-	Records func() (map[string]core.Member, error)
-	Address func(id string) string
+	// HTTP address of a node, or "". It is the one that Configured returns, which
+	// knows the settings of this node alone, and else the one in the record.
+	Records    func() (map[string]core.Member, error)
+	Address    func(id string) string
+	Configured func(id string) string
 	// AddressIn returns the Raft address of a node in a group, from the one it
 	// has in the first group.
 	AddressIn func(raftAddr string, group int) (string, error)

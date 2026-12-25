@@ -144,8 +144,10 @@ URL, which a workload cluster cannot resolve, and batch writes on a follower
 failed per item or with 500. `internal/leaderforward` now forwards the request
 in-process. No client ever receives 307.
 
-- **Target.** Only a value of the configured `RAFT_PEER_HTTP_ADDRS` map, by
-  exact string, other than this node's own URL. Malformed values (not an
+- **Target.** Only a value of the configured `RAFT_PEER_HTTP_ADDRS` map or,
+  for a node that the map does not name, the address in its member record
+  ([ADR 0023](0023-cluster-operations.md)), by exact string, other than this
+  node's own URL. Malformed values (not an
   absolute `http`/`https` URL, or with userinfo, query or fragment) are
   excluded at startup. Any other hint, including an unknown leader during an
   election, gives 503 `{"error":"leader_unavailable"}` with `Retry-After: 1`.

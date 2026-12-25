@@ -36,11 +36,12 @@ func (rt *pebbleRuntime) memberRecords() error {
 func (rt *pebbleRuntime) newMembersService(forward *leaderforward.Forwarder) *membersapp.Service {
 	store := pebblestore.NewMemberStore(rt.dbs[0])
 	return membersapp.NewService(membersapp.Config{
-		Groups:    shardGroups{rt: rt, store: store},
-		Nodes:     clusterhttp.Nodes{Call: forward.Call, Report: rt.peers.At},
-		Records:   store.All,
-		Address:   rt.directory.Of,
-		AddressIn: rt.raftAddrIn,
+		Groups:     shardGroups{rt: rt, store: store},
+		Nodes:      clusterhttp.Nodes{Call: forward.Call, Report: rt.peers.At},
+		Records:    store.All,
+		Address:    rt.directory.Of,
+		Configured: rt.directory.Configured,
+		AddressIn:  rt.raftAddrIn,
 		Cluster: func() clusterversion.State {
 			return clusterversion.State{ID: rt.member.membership.ID(), Version: rt.gate.Version()}
 		},

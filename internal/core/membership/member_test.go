@@ -95,6 +95,25 @@ func TestMemberRecord(t *testing.T) {
 	}
 }
 
+func TestCheckSetting(t *testing.T) {
+	t.Parallel()
+	for _, same := range []string{"", fourth.HTTPAddr, fourth.HTTPAddr + "/"} {
+		if err := fourth.CheckSetting("n1", same); err != nil {
+			t.Errorf("the settings say %q: %v", same, err)
+		}
+	}
+	var setting *SettingError
+	err := fourth.CheckSetting("n1", "http://host-9:8080")
+	if !errors.As(err, &setting) || !errors.Is(err, domain.ErrMemberRefused) {
+		t.Fatalf("the settings say something else: %v", err)
+	}
+	for _, part := range []string{"raft.peerHTTPAddrs on n1 says that n4 is at http://host-9:8080", "more than http://host-4:8080", "on every node", "under a new ID"} {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("%v\ndoes not say %q", err, part)
+		}
+	}
+}
+
 func TestCheckVersion(t *testing.T) {
 	t.Parallel()
 	cluster := clusterversion.State{ID: "ours", Version: 3}

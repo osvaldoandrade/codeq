@@ -5,17 +5,16 @@ package memberaddr
 
 import (
 	"log/slog"
-	"maps"
 	"sync/atomic"
 
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 )
 
-// Directory resolves addresses. The record of a member comes first: adding a
-// node writes it, and every node holds it (ADR 0023). raft.peerHTTPAddrs comes
-// second, for the members that have no record: those of a cluster that was
-// formed by an earlier release, or that nobody has changed since. It is safe
-// for concurrent use.
+// Directory resolves addresses. raft.peerHTTPAddrs comes first, for the nodes
+// that it names. It is what an operator changes when the nodes get other ports or
+// TLS, and until somebody has changed the records too, those have the addresses
+// from before. The record of a member is for all others: adding a node writes it,
+// and every node holds it (ADR 0023). It is safe for concurrent use.
 type Directory struct {
 	records    func() (map[string]membership.Member, error)
 	configured map[string]string
@@ -24,28 +23,34 @@ type Directory struct {
 	unreadable atomic.Bool
 }
 
-// New returns the directory of a node. records returns the member records it
-// holds, by the ID of the member, and configured is raft.peerHTTPAddrs.
+// New returns the directory of a node. configured is raft.peerHTTPAddrs, and
+// records returns the member records the node holds, by the ID of the member.
 func New(records func() (map[string]membership.Member, error), configured map[string]string, logger *slog.Logger) *Directory {
 	return &Directory{records: records, configured: configured, logger: logger}
 }
 
 // Of returns the base URL of a node, or "" when nobody has given one.
 func (d *Directory) Of(id string) string {
-	if m, found := d.read()[id]; found {
-		return m.HTTPAddr
+	if addr := d.Configured(id); addr != "" {
+		return addr
 	}
-	return d.configured[id]
+	return d.read()[id].HTTPAddr
 }
+
+// Configured returns the base URL that the settings of this node give another
+// one, or "".
+func (d *Directory) Configured(id string) string { return d.configured[id] }
 
 // All returns the base URL of every node that has one, by its ID.
 func (d *Directory) All() map[string]string {
-	all := maps.Clone(d.configured)
-	if all == nil {
-		all = map[string]string{}
-	}
+	all := map[string]string{}
 	for id, m := range d.read() {
 		all[id] = m.HTTPAddr
+	}
+	for id, addr := range d.configured {
+		if addr != "" {
+			all[id] = addr
+		}
 	}
 	return all
 }

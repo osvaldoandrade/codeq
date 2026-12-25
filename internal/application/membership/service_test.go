@@ -88,6 +88,7 @@ func TestARefusedMemberLeavesNothingBehind(t *testing.T) {
 		{"the Raft address of a member", func(m *model, member *core.Member) {
 			member.RaftAddr, m.nodes["n4"].raftAddr = m.nodes["n2"].raftAddr, m.nodes["n2"].raftAddr
 		}, new(*core.AddressConflictError), domain.ErrMemberRefused},
+		{"another address in the settings", func(m *model, _ *core.Member) { m.settings["n4"] = "http://n4:8080" }, new(*core.SettingError), domain.ErrMemberRefused},
 		{"an upgrade that is not over", func(m *model, _ *core.Member) { m.available = domain.ErrFeatureUnavailable }, nil, domain.ErrFeatureUnavailable},
 	} {
 		synctest.Test(t, func(t *testing.T) {
@@ -129,6 +130,33 @@ func TestAMemberThatCannotBeAskedGetsNoRecord(t *testing.T) {
 			t.Errorf("the records are %v", m.records)
 		}
 		if got := events(log); len(got) != 4 || got[0] != eventWithoutRecord || got[3] != eventAdded {
+			t.Errorf("the log says %s", log)
+		}
+	})
+}
+
+// The settings of every node give the others new addresses, and the records are
+// from before. The next request to add a node writes them again, also when it adds
+// nobody.
+func TestTheRecordsFollowTheSettings(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		m := newModel(t, 3, "n1")
+		s, log := m.logged("n1")
+		if _, err := s.Add(t.Context(), newMember("n4"), "ops", time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		m.settings["n1"], m.settings["n2"], m.settings["n3"] = "https://n1/", "https://n2", "https://n3"
+		m.nodes["n1"].httpAddr, m.nodes["n2"].httpAddr = "https://n1", "https://n2" // n3 runs with its old settings
+		if outcome, err := s.Add(t.Context(), newMember("n4"), "ops", time.Minute); err != nil || outcome.Changed {
+			t.Fatalf("the same once more: %+v, %v", outcome, err)
+		}
+		for id, want := range map[string]string{"n1": "https://n1", "n2": "https://n2", "n3": httpAddr("n3"), "n4": httpAddr("n4")} {
+			if got := m.records[id]; got.HTTPAddr != want || got.RaftAddr != newMember(id).RaftAddr {
+				t.Errorf("the record of %s is %v, want the address %s", id, got, want)
+			}
+		}
+		if got := events(log); !slices.Equal(got, []string{eventAdded, eventWithoutRecord}) {
 			t.Errorf("the log says %s", log)
 		}
 	})

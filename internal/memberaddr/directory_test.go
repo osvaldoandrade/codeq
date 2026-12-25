@@ -11,7 +11,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 )
 
-func TestRecordsComeBeforeTheSetting(t *testing.T) {
+func TestTheSettingComesBeforeTheRecord(t *testing.T) {
 	var (
 		records map[string]membership.Member
 		failure error
@@ -32,10 +32,15 @@ func TestRecordsComeBeforeTheSetting(t *testing.T) {
 	}
 
 	check("without a record", configured)
-	records = map[string]membership.Member{"n2": {ID: "n2", HTTPAddr: "http://moved"}, "n4": {ID: "n4", HTTPAddr: "http://four"}}
-	check("a member moved and another was added", map[string]string{"n1": "http://one", "n2": "http://moved", "n4": "http://four"})
+	records = map[string]membership.Member{"n2": {ID: "n2", HTTPAddr: "http://before"}, "n4": {ID: "n4", HTTPAddr: "http://four"}}
+	both := map[string]string{"n1": "http://one", "n2": "http://two", "n4": "http://four"}
+	check("a member was added, and the address of another is from before", both)
+	if d.Configured("n2") != "http://two" || d.Configured("n4") != "" {
+		t.Errorf("the settings say that n2 is at %q and n4 at %q", d.Configured("n2"), d.Configured("n4"))
+	}
 	delete(records, "n4")
-	check("the added member was removed", map[string]string{"n1": "http://one", "n2": "http://moved"})
+	check("the added member was removed", configured)
+	records["n4"] = membership.Member{ID: "n4", HTTPAddr: "http://four"}
 
 	failure = errors.New("disk on fire")
 	check("records that cannot be read", configured)
@@ -43,9 +48,9 @@ func TestRecordsComeBeforeTheSetting(t *testing.T) {
 		t.Errorf("the log says %d times that the records cannot be read:\n%s", n, logs.String())
 	}
 	failure = nil
-	check("records that can be read again", map[string]string{"n1": "http://one", "n2": "http://moved"})
+	check("records that can be read again", both)
 	failure = errors.New("disk on fire")
-	d.Of("n1")
+	d.Of("n4")
 	if n := strings.Count(logs.String(), "disk on fire"); n != 2 {
 		t.Errorf("a second failure is logged %d times in all, want 2", n)
 	}
@@ -55,7 +60,7 @@ func TestRecordsComeBeforeTheSetting(t *testing.T) {
 }
 
 func TestADirectoryThatKnowsNobody(t *testing.T) {
-	d := New(func() (map[string]membership.Member, error) { return nil, nil }, nil, slog.Default())
+	d := New(func() (map[string]membership.Member, error) { return nil, nil }, map[string]string{"n1": ""}, slog.Default())
 	if got := d.All(); got == nil || len(got) != 0 {
 		t.Errorf("addresses = %v", got)
 	}

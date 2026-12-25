@@ -151,7 +151,9 @@ type RaftConfig struct {
 	// "http://node-1:8080"). Surfaced in /v1/codeq/raft/status so ops
 	// tooling and smart clients can route writes directly at the
 	// leader's HTTP listener. Optional; status reports an empty URL
-	// when a peer's HTTP addr isn't configured.
+	// when a peer's HTTP addr isn't configured. A member that is not named
+	// here is known by the record that adding a node to the cluster writes;
+	// an entry here counts for more than the record.
 	PeerHTTPAddrs map[string]string `yaml:"peerHTTPAddrs"`
 	// PeerHTTPCAFile holds the certificates, in PEM, of the CAs that sign the
 	// certificates of the https:// URLs in PeerHTTPAddrs. Unset trusts the

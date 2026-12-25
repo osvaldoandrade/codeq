@@ -84,6 +84,24 @@ func (e *AddressConflictError) Error() string {
 // Unwrap gives the error the code domain.ErrMemberRefused.
 func (e *AddressConflictError) Unwrap() error { return domain.ErrMemberRefused.Withf("%s", e.Error()) }
 
+// SettingError refuses the HTTP address of a member that has another one in the
+// settings of a node. The settings count for more than the record of the member.
+type SettingError struct {
+	ID   string
+	Addr string
+	// On is the node with the setting, and Set the address there.
+	On  string
+	Set string
+}
+
+func (e *SettingError) Error() string {
+	return fmt.Sprintf("raft.peerHTTPAddrs on %s says that %s is at %s, which counts for more than %s: "+
+		"change the setting on every node that has it, or add the machine under a new ID", e.On, e.ID, e.Set, e.Addr)
+}
+
+// Unwrap gives the error the code domain.ErrMemberRefused.
+func (e *SettingError) Unwrap() error { return domain.ErrMemberRefused.Withf("%s", e.Error()) }
+
 // UndialableMemberError refuses a second member while the first one is known
 // by an address that only it can use.
 type UndialableMemberError struct {

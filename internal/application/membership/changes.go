@@ -65,6 +65,9 @@ func (o *operation) addresses(m core.Member) ([]string, error) {
 // changes. The first question goes out without the credentials of the caller:
 // only the right node gets those.
 func (o *operation) admit(ctx context.Context, m core.Member, addrs []string) ([]core.Group, error) {
+	if err := m.CheckSetting(o.Groups.Self(), o.Configured(m.ID)); err != nil {
+		return nil, err
+	}
 	report, err := o.Nodes.Version(ctx, m.HTTPAddr)
 	if err != nil {
 		return nil, &core.UnreachableError{ID: m.ID, Addr: m.HTTPAddr, Cause: err}
@@ -92,20 +95,21 @@ func (o *operation) admit(ctx context.Context, m core.Member, addrs []string) ([
 }
 
 // record writes the record of the new member. It comes first, so that every
-// node knows where to reach the member by the time it can lead. The members that
-// have none get theirs too: the new one knows them only from the records.
+// node knows where to reach the member by the time it can lead. The new one knows
+// the others only from the records, so they get theirs too: those that have none,
+// and those that the settings give another address by now.
 func (o *operation) record(ctx context.Context, m core.Member, first core.Group) error {
 	records, err := o.Records()
 	if err != nil {
 		return err
 	}
 	for _, server := range first.Servers {
-		if _, found := records[server.ID]; found || server.ID == m.ID {
+		known := core.Member{ID: server.ID, RaftAddr: server.RaftAddr, HTTPAddr: o.Address(server.ID)}.Normalized()
+		if server.ID == m.ID || records[server.ID] == known {
 			continue
 		}
-		known := core.Member{ID: server.ID, RaftAddr: server.RaftAddr, HTTPAddr: o.Address(server.ID)}.Normalized()
 		if err := o.vouch(ctx, known); err != nil {
-			o.Logger.WarnContext(ctx, "a member gets no record, so the new one may not find it when it leads; add it again, with its HTTP address, once it answers",
+			o.Logger.WarnContext(ctx, "a member gets no new record, so the new member may not find it when it leads; add it again, with its HTTP address, once it answers",
 				"event", eventWithoutRecord, "member", known.ID, "err", err)
 			continue
 		}
@@ -120,9 +124,8 @@ func (o *operation) record(ctx context.Context, m core.Member, first core.Group)
 	return o.put(ctx, m)
 }
 
-// vouch checks that a member answers at the HTTP address the settings give for
-// it. A record counts for more than the settings, so a wrong one would outlive
-// their correction.
+// vouch checks that a member answers at the HTTP address this node knows. Nobody
+// checks a record again after it is written.
 func (o *operation) vouch(ctx context.Context, m core.Member) error {
 	if err := m.Validate(); err != nil {
 		return err

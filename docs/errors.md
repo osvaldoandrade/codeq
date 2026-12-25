@@ -40,7 +40,7 @@ may add codes.
 | `idempotency_conflict` | 409 | The idempotency key belongs to a task the caller may not see. |
 | `task_id_conflict` | 409 | The task ID belongs to a task of another tenant or, in a topic with an absolute deadline, to a task with other content. |
 | `topic_in_use` | 409 | A topic with an absolute deadline still holds tasks, or the records that refuse their replay, so it cannot be deleted and its deadline policy cannot be turned off. |
-| `member_refused` | 409 | Raft: the node cannot take the part in the cluster that the request gives it. It runs a release the cluster has moved past, it belongs to another cluster, another node answers its address, or it cannot lead. The message says which. |
+| `member_refused` | 409 | Raft: the node cannot take the part in the cluster that the request gives it. It runs a release the cluster has moved past, it belongs to another cluster, another node answers its address, `raft.peerHTTPAddrs` gives it another address, or it cannot lead. The message says which. |
 | `quorum_at_risk` | 409 | Raft: the change would leave a shard group with too few voters that can confirm a write, or nobody can take over the leadership. The message says who is missing. |
 | `task_expired` | 410 | A create names a deadline that has passed, or the ID of a task that expired. |
 | `payload_too_large` | 413 | The request body is over [`limits.maxBodyBytes`](limits.md), or over the fixed limit of a route that carries no payload. |

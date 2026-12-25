@@ -605,6 +605,51 @@ func TestTheMembersStayDuringAnUpgrade(t *testing.T) {
 	c.expectMembers(c.nodes[0], c.nodes...)
 }
 
+// The nodes get other HTTP addresses, as they do when their port changes or when
+// they go over to TLS: one after the other starts again, with settings that name
+// the new ones. The cluster has records by then, with the addresses from before. A
+// node that was added knows the others by these alone, and by the new ones once
+// somebody has added a node, or the same one once more.
+func TestTheNodesGetOtherHTTPAddresses(t *testing.T) {
+	c := newMemberCluster(t, 1, nil)
+	one, four := c.nodes[0], c.newcomer("node-4", nil)
+	c.add(one, four)
+
+	moved, before := map[string]string{}, one.server.URL
+	for _, n := range c.nodes {
+		old := n.server
+		n.server = httptest.NewServer(n)
+		old.CloseClientConnections()
+		old.Close()
+		moved[n.id] = n.server.URL
+	}
+	for _, n := range c.nodes {
+		c.restart(n, current, c.configured(n, func(cfg *config.Config) { cfg.Raft.PeerHTTPAddrs = moved }))
+	}
+	c.giveLead(0, one, append(slices.Clone(c.nodes), four)...)
+	creates := func(through *versionNode) bool {
+		status, _ := doJSON(t, t.Context(), http.MethodPost, through.server.URL+pathTasks, fwdToken, map[string]any{keyCommand: fwdCommand, keyPayload: 1}, nil)
+		return status == http.StatusAccepted
+	}
+	for _, n := range c.nodes {
+		wait.Until(t, 20*time.Second, n.id+" to reach the leader", func() bool { return creates(n) })
+	}
+	if creates(four) && !four.leads() {
+		t.Error("node-4 reaches the leader at an address that nobody has told it")
+	}
+
+	member := memberOf(one)
+	member.HTTPAddr = before
+	if status, answer := c.operate(one, http.MethodPost, pathMembers, member, nil); status != http.StatusConflict ||
+		!strings.Contains(answer, "change the setting on every node that has it, or add the machine under a new ID") {
+		t.Errorf("an address that the settings contradict: %d %s", status, answer)
+	}
+	if outcome := c.add(one, four); outcome.Changed {
+		t.Errorf("node-4 is a member already: %+v", outcome)
+	}
+	wait.Until(t, 20*time.Second, "node-4 to reach the leader", func() bool { return creates(four) })
+}
+
 // Nodes that do not fit are refused before anything changes.
 func TestNodesThatCannotJoin(t *testing.T) {
 	c := newMemberCluster(t, 2, nil)
@@ -615,8 +660,10 @@ func TestNodesThatCannotJoin(t *testing.T) {
 	earlier := c.newNode("node-6")
 	c.start(earlier, buildOnly, c.joining(earlier, c.freeRaftAddr(), func(cfg *config.Config) { cfg.Raft.Join = nil }))
 
+	foreign := other.newcomer("node-8", nil)
+	other.add(other.nodes[0], foreign)
+
 	good := memberOf(waits)
-	foreign := memberOf(other.nodes[1])
 	for name, tc := range map[string]struct {
 		member membership.Member
 		status int
@@ -626,7 +673,8 @@ func TestNodesThatCannotJoin(t *testing.T) {
 		"no address for each group":  {membership.Member{ID: good.ID, RaftAddr: "0.0.0.0:7000", HTTPAddr: good.HTTPAddr}, http.StatusBadRequest, `"field":"raftAddr"`},
 		"the address of another":     {membership.Member{ID: good.ID, RaftAddr: good.RaftAddr, HTTPAddr: c.nodes[1].server.URL}, http.StatusConflict, "is the node node-2"},
 		"another Raft address":       {membership.Member{ID: good.ID, RaftAddr: "127.0.0.1:19999", HTTPAddr: good.HTTPAddr}, http.StatusConflict, "it announces the Raft address " + good.RaftAddr},
-		"a member of another":        {foreign, http.StatusConflict, "its data directory belongs to cluster"},
+		"a member of another":        {memberOf(foreign), http.StatusConflict, "its data directory belongs to cluster"},
+		"the ID of a member":         {memberOf(other.nodes[1]), http.StatusConflict, "says that node-2 is at " + c.nodes[1].server.URL},
 		"another number of shards":   {memberOf(small), http.StatusConflict, "it has 1 shard groups and the cluster has 2"},
 		"a node of an older release": {memberOf(earlier), http.StatusConflict, "answers without a node ID"},
 		"nobody":                     {membership.Member{ID: "node-7", RaftAddr: "127.0.0.1:19998", HTTPAddr: "http://127.0.0.1:1"}, http.StatusServiceUnavailable, `"error":"member_not_ready"`},

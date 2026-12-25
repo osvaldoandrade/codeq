@@ -42,6 +42,8 @@ type model struct {
 	// leads counts the leaderships of the first group.
 	leads   uint64
 	records map[string]core.Member
+	// settings are the HTTP addresses in the settings of every node.
+	settings map[string]string
 	// available is what the cluster version says about member records.
 	available error
 }
@@ -56,10 +58,10 @@ type modelGroup struct {
 }
 
 type modelNode struct {
-	id, raftAddr string
-	report       clusterversion.Report
-	cluster      string
-	down         bool
+	id, raftAddr, httpAddr string
+	report                 clusterversion.Report
+	cluster                string
+	down                   bool
 	// deaf says that no log entry reaches the node, while it answers. lag is
 	// how often it has to be asked how far it is before it has the log.
 	deaf    bool
@@ -83,9 +85,10 @@ type modelNode struct {
 // catch up.
 func newModel(t *testing.T, voters int, leaders ...string) *model {
 	t.Helper()
-	m := &model{t: t, nodes: map[string]*modelNode{}, records: map[string]core.Member{}, leads: 1}
+	m := &model{t: t, nodes: map[string]*modelNode{}, records: map[string]core.Member{}, settings: map[string]string{}, leads: 1}
 	for i := range voters {
-		m.start(fmt.Sprintf("n%d", i+1), len(leaders))
+		n := m.start(fmt.Sprintf("n%d", i+1), len(leaders))
+		m.settings[n.id] = n.httpAddr
 	}
 	for _, leader := range leaders {
 		g := &modelGroup{leader: leader, last: 10, config: 1}
@@ -105,7 +108,7 @@ func newModel(t *testing.T, voters int, leaders ...string) *model {
 // start adds a node with an empty data directory.
 func (m *model) start(id string, groups int) *modelNode {
 	n := &modelNode{
-		id: id, raftAddr: "host-" + id + ":7000", turn: NewTurn(),
+		id: id, raftAddr: "host-" + id + ":7000", httpAddr: httpAddr(id), turn: NewTurn(),
 		report: clusterversion.Report{NodeID: id, Min: 2, Max: 3},
 		holds:  make([]uint64, groups), members: make([][]core.Server, groups),
 	}
@@ -419,29 +422,45 @@ func (c *caller) service() *Service {
 			defer c.m.mu.Unlock()
 			return maps.Clone(c.m.records), nil
 		},
-		Address:   c.m.address,
-		AddressIn: func(addr string, _ int) (string, error) { return addr, nil },
-		Cluster:   func() clusterversion.State { return clusterversion.State{ID: ourCluster, Version: ourVersion} },
-		Feature:   func() error { return c.m.available },
-		Logger:    slog.New(slog.NewTextHandler(c.m.t.Output(), nil)),
+		Address:    c.m.address,
+		Configured: c.m.configured,
+		AddressIn:  func(addr string, _ int) (string, error) { return addr, nil },
+		Cluster:    func() clusterversion.State { return clusterversion.State{ID: ourCluster, Version: ourVersion} },
+		Feature:    func() error { return c.m.available },
+		Logger:     slog.New(slog.NewTextHandler(c.m.t.Output(), nil)),
 	})
 }
 
 // on returns the service of a node on which nothing goes wrong.
 func (m *model) on(node string) *Service { return (&caller{m: m, node: node}).service() }
 
-// address knows every node by its record or, for those of the start, by the
-// settings.
+// address knows a node by the settings, which name those of the start, or by its
+// record.
 func (m *model) address(id string) string {
+	if addr := m.configured(id); addr != "" {
+		return addr
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if r, found := m.records[id]; found {
-		return r.HTTPAddr
+	return m.records[id].HTTPAddr
+}
+
+func (m *model) configured(id string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.settings[id]
+}
+
+// at returns the node that runs at an address, or nil.
+func (m *model) at(addr string) *modelNode {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, n := range m.nodes {
+		if n.httpAddr == addr && !n.down {
+			return n
+		}
 	}
-	if n := m.nodes[id]; n != nil && !n.joining {
-		return httpAddr(id)
-	}
-	return ""
+	return nil
 }
 
 type modelGroups struct{ *caller }
@@ -598,15 +617,11 @@ func named(group int, step core.Step) string {
 func (n modelNodes) ask(what, addr string, run func(target *Service) error) error {
 	return n.do(what+" at "+addr, func() error {
 		return n.alive(func() error {
-			id := strings.TrimPrefix(addr, "http://")
-			n.m.mu.Lock()
-			target := n.m.nodes[id]
-			gone := target == nil || target.down
-			n.m.mu.Unlock()
-			if gone {
+			target := n.m.at(addr)
+			if target == nil {
 				return domain.ErrLeaderUnavailable.Withf("%s: connection refused", addr)
 			}
-			return run(n.m.on(id))
+			return run(n.m.on(target.id))
 		})
 	})
 }

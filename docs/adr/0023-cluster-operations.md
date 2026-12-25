@@ -62,10 +62,20 @@ shard group in turn.
 A node that is to join starts with `raft.join` naming existing members and
 without `bootstrap`; it serves nothing until it is added. `raft.peers`
 keeps its one use, the first bootstrap. The HTTP address of each member,
-needed for leader forwarding, moves from `raft.peerHTTPAddrs` into a
-replicated member record, so it follows the membership. The CLI gains
+needed for leader forwarding, is in a replicated member record, so it
+follows the membership. `raft.peerHTTPAddrs` stays, and comes first for the
+nodes that it names. The CLI gains
 `codeq cluster members|add|remove|transfer`. Replacing a dead node is a
 remove followed by an add.
+
+Amendment (2026-12-25): this ADR first said that the address *moves* into
+the record. A new port, or the move to `https` (ADR 0022), is a change of
+the settings, made on one node after the other. With the record first it has
+no effect: every follower keeps the old address of the leader, until somebody
+asks the leader itself to add each node again. So the setting wins. Adding a
+node with an address that contradicts the setting of the leader is refused,
+and every request to add a node brings the records of the others up to date
+with the settings.
 
 **Shutdown drains.** On SIGTERM, within `shutdown.gracePeriodSeconds`
 (default 30):

@@ -168,7 +168,7 @@ func newFailingMembers(db *pebblestore.DB, raft *failingRaft, logger *slog.Logge
 	store := pebblestore.NewMemberStore(db)
 	return membersapp.NewService(membersapp.Config{
 		Groups: failingGroup{store: store, raft: raft}, Nodes: nodeToAdd{}, Records: store.All,
-		Address:   func(string) string { return "" },
+		Address: func(string) string { return "" }, Configured: func(string) string { return "" },
 		AddressIn: func(raftAddr string, _ int) (string, error) { return raftAddr, nil },
 		Cluster:   func() clusterversion.State { return clusterversion.State{ID: failingCluster} },
 		Feature:   func() error { return nil },

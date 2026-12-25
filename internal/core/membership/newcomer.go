@@ -13,6 +13,15 @@ import (
 // to no address that has not named the right node. What the node reports about
 // its groups comes second.
 
+// CheckSetting decides whether the nodes would find the member at its HTTP address.
+// set is the one it has in the settings of the node on, or "".
+func (m Member) CheckSetting(on, set string) error {
+	if set == "" || m.HTTPAddr == (Member{HTTPAddr: set}).Normalized().HTTPAddr {
+		return nil
+	}
+	return &SettingError{ID: m.ID, Addr: m.HTTPAddr, On: on, Set: set}
+}
+
 // CheckVersion decides from what a node says on GET /version whether it can
 // join the cluster under the ID of the member.
 func (m Member) CheckVersion(cluster clusterversion.State, r clusterversion.Report) error {
