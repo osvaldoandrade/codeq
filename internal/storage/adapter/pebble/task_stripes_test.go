@@ -114,6 +114,13 @@ func nackChange(delaySeconds int) func(*changeFixture, changed) error {
 	}
 }
 
+func purgeChange(state domain.QueueState) func(*changeFixture, changed) error {
+	return func(f *changeFixture, task changed) error {
+		_, err := f.repo.PurgeQueue(context.Background(), task.cmd, countTenant, state, 10)
+		return err
+	}
+}
+
 // The changes a worker, the server and a claim make.
 var (
 	completeIt = change{"result", submitChange(domain.StatusCompleted)}
@@ -172,7 +179,10 @@ var (
 	deleteIt = change{"delete", func(f *changeFixture, task changed) error {
 		return f.repo.DeleteTask(context.Background(), task.id)
 	}}
-	retainIt = change{"retention sweep", func(f *changeFixture, task changed) error {
+	purgeReady   = change{"purge of the ready tasks", purgeChange(domain.QueueStateReady)}
+	purgeDelayed = change{"purge of the delayed tasks", purgeChange(domain.QueueStateDelayed)}
+	purgeDead    = change{"purge of the dead letters", purgeChange(domain.QueueStateDLQ)}
+	retainIt     = change{"retention sweep", func(f *changeFixture, task changed) error {
 		var hits []ttlHit
 		for _, key := range f.retention(task.id) {
 			hits = append(hits, ttlHit{key: key, id: task.id})
@@ -244,7 +254,7 @@ var taskStates = []struct {
 			t.Helper()
 			return f.heldExpired(t, cmd)
 		},
-		[]change{completeIt, failIt, batchIt, nackIt, nackLater, deferIt, heartbeatIt, progressIt, sweepIt, repairIt, claimIt, claimManyIt, requeueIt, deleteIt},
+		[]change{completeIt, failIt, batchIt, nackIt, nackLater, deferIt, heartbeatIt, progressIt, sweepIt, repairIt, claimIt, claimManyIt, requeueIt, deleteIt, purgeReady, purgeDelayed},
 	},
 	{
 		"its lease has run out and an old delayed entry is due",
@@ -255,7 +265,7 @@ var taskStates = []struct {
 			f.repo.NoteDelayed(cmd, countTenant)
 			return task
 		},
-		[]change{completeIt, failIt, nackIt, heartbeatIt, sweepIt, repairIt, moveIt, claimIt, requeueIt, deleteIt},
+		[]change{completeIt, failIt, nackIt, heartbeatIt, sweepIt, repairIt, moveIt, claimIt, requeueIt, deleteIt, purgeReady, purgeDelayed},
 	},
 	{
 		"its delay is over",
@@ -266,7 +276,7 @@ var taskStates = []struct {
 			f.skew += 10 * time.Second
 			return task
 		},
-		[]change{moveIt, claimIt, claimManyIt, completeIt, sweepIt, requeueIt, deleteIt},
+		[]change{moveIt, claimIt, claimManyIt, completeIt, sweepIt, requeueIt, deleteIt, purgeReady, purgeDelayed},
 	},
 	{
 		// Two requeues of one lease, one with a delay, could leave this
@@ -282,7 +292,7 @@ var taskStates = []struct {
 			f.repo.publishPending(cmd, countTenant, 0, seq, task.ID)
 			return task
 		},
-		[]change{moveIt, claimIt, claimManyIt, deleteIt},
+		[]change{moveIt, claimIt, claimManyIt, deleteIt, purgeReady, purgeDelayed},
 	},
 	{
 		"it is ready and an old in-progress entry is left",
@@ -293,7 +303,7 @@ var taskStates = []struct {
 			f.put(t, KeyInprog(cmd, countTenant, task.ID))
 			return task
 		},
-		[]change{repairIt, claimIt, claimManyIt, requeueIt, deleteIt},
+		[]change{repairIt, claimIt, claimManyIt, requeueIt, deleteIt, purgeReady},
 	},
 	{
 		"it is dead-lettered",
@@ -303,18 +313,24 @@ var taskStates = []struct {
 			finishAs(t, f.results, countWorker, countTenant, task.ID, domain.StatusFailed)
 			return task
 		},
-		[]change{requeueIt, requeueAll, deleteIt, retainIt, cleanIt, completeIt, sweepIt, claimIt},
+		[]change{requeueIt, requeueAll, deleteIt, purgeDead, purgeReady, retainIt, cleanIt, completeIt, sweepIt, claimIt},
 	},
 }
 
 // givesWay holds the changes that find nothing to do while another one has the
 // task, and what is left of them then. A claim still repairs leases and moves
-// the tasks that are due; it takes this one next time.
+// the tasks that are due; it takes this one next time. A purge reports that
+// there is more to purge.
 var givesWay = map[string]func(*changeFixture, changed) error{
-	claimIt.name:     claimNothing,
-	claimManyIt.name: claimNothing,
-	moveIt.name:      func(*changeFixture, changed) error { return nil },
+	claimIt.name:      claimNothing,
+	claimManyIt.name:  claimNothing,
+	moveIt.name:       doNothing,
+	purgeReady.name:   doNothing,
+	purgeDelayed.name: doNothing,
+	purgeDead.name:    doNothing,
 }
+
+func doNothing(*changeFixture, changed) error { return nil }
 
 func claimNothing(f *changeFixture, task changed) error {
 	ctx := context.Background()

@@ -271,21 +271,7 @@ func (r *TaskRepository) requeueDLQChunk(cmd domain.Command, tenantID string, af
 func (r *TaskRepository) dlqKeysAfter(cmd domain.Command, tenantID string, after []byte, want int) ([][]byte, error) {
 	dead := r.db.entriesOf(cmd, tenantID, domain.QueueStateDLQ)
 	lower, upper := dead.bounds()
-	if after != nil {
-		lower = append(bytes.Clone(after), 0) // the smallest key past after
-	}
-	it, err := r.db.Iter(lower, upper)
-	if err != nil {
-		return nil, err
-	}
-	defer it.Close()
-	keys := make([][]byte, 0, want)
-	for valid := it.First(); valid && len(keys) < want; valid = it.Next() {
-		if _, ok := dead.find(it.Key()); ok {
-			keys = append(keys, bytes.Clone(it.Key()))
-		}
-	}
-	return keys, it.Error()
+	return dead.keysAfter(keyRange{lower, upper}, after, want)
 }
 
 // reserveFree reserves the task of every key that no claim or other
@@ -328,31 +314,11 @@ func (r *TaskRepository) stageDLQEntries(b *pebbledb.Batch, cmd domain.Command, 
 	return staged, nil
 }
 
-// dlqTask loads the task a dead-letter entry of (cmd, tenant) points at. It
-// returns nil without error when the entry is stale: the body is gone (the
-// retention sweep of releases before v0.6.0 deleted a FAILED body but not its
-// entry), does not decode, is no longer FAILED, or belongs to another queue.
+// dlqTask loads the task a dead-letter entry of (cmd, tenant) points at, or nil
+// when the entry is a leftover (queuedTask). The retention sweep of releases
+// before v0.6.0 deleted a FAILED body but not its entry.
 func (r *TaskRepository) dlqTask(id string, cmd domain.Command, tenantID string) (*domain.Task, error) {
-	body, err := r.db.Get(KeyTask(id))
-	if errors.Is(err, ErrNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var task domain.Task
-	decoded := sonic.Unmarshal(body, &task) == nil
-	if !decoded || task.Status != domain.StatusFailed ||
-		tenantSeg(task.TenantID) != tenantSeg(tenantID) || cmdSeg(task.Command) != cmdSeg(cmd) {
-		return nil, nil
-	}
-	if err := r.db.checkTaskExpiry(&task); err != nil {
-		if errors.Is(err, domain.ErrTaskExpired) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return &task, nil
+	return r.queuedTask(id, cmd, tenantID, func(t *domain.Task) bool { return t.Status == domain.StatusFailed })
 }
 
 // indexedID returns the task ID of a queue index key (its last segment).
@@ -408,18 +374,7 @@ func (r *TaskRepository) deleteReserved(ctx context.Context, taskID string) erro
 	}
 	b := r.db.Batch()
 	defer b.Close()
-	err = errors.Join(
-		b.Delete(KeyTask(taskID), nil),
-		b.Delete(KeyResult(taskID), nil),
-		b.Delete(KeyDLQ(task.Command, task.TenantID, taskID), nil),
-		b.Delete(KeyInprog(task.Command, task.TenantID, taskID), nil),
-		stageUnlist(b, task),
-		// A waiting task that holds its deduplication key (ADR 0004)
-		// releases it here. A create would already treat the key as free
-		// once the body is gone, but nothing else ever removes the mapping.
-		r.releaseDedupe(b, task),
-	)
-	switch {
+	switch err := r.stageDelete(b, task); {
 	case err != nil:
 		return err
 	case task.Status != domain.StatusPending:
@@ -429,6 +384,23 @@ func (r *TaskRepository) deleteReserved(ctx context.Context, taskID string) erro
 	default:
 		return r.deleteReady(b, task)
 	}
+}
+
+// stageDelete adds to b the removal of a task that no worker holds: its body,
+// its stored result, and the entries whose key its body names. The entry of a
+// ready or a delayed task is not one of them, and the caller adds it.
+func (r *TaskRepository) stageDelete(b *pebbledb.Batch, task *domain.Task) error {
+	return errors.Join(
+		b.Delete(KeyTask(task.ID), nil),
+		b.Delete(KeyResult(task.ID), nil),
+		b.Delete(KeyDLQ(task.Command, task.TenantID, task.ID), nil),
+		b.Delete(KeyInprog(task.Command, task.TenantID, task.ID), nil),
+		stageUnlist(b, task),
+		// A waiting task that holds its deduplication key (ADR 0004)
+		// releases it here. A create would already treat the key as free
+		// once the body is gone, but nothing else ever removes the mapping.
+		r.releaseDedupe(b, task),
+	)
 }
 
 // deleteReady adds the task's pending entry to b and commits. The entry's

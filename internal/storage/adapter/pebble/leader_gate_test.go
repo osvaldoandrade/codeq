@@ -503,6 +503,19 @@ func adminCases() []gateCase {
 				}
 			},
 		},
+		{
+			name:  "purge of a queue with a held task",
+			first: func(r *gateRun) { r.before.create(r.t, "t1") },
+			acked: func(r *gateRun) { r.before.claim(r.t, gateWorker) },
+			act: func(r *gateRun) {
+				if got, err := r.after.tasks.PurgeQueue(ctx, gateCommand, gateTenant, domain.QueueStateReady, 10); err != nil || got.Purged != 0 {
+					r.t.Fatalf("purge: %+v err=%v", got, err)
+				}
+				if got := r.after.task(r.t, "t1"); got.Status != domain.StatusInProgress {
+					r.t.Fatalf("the held task after the purge: %+v", got)
+				}
+			},
+		},
 		{name: "retention sweep", first: finished, acked: reused, act: sweep(func(tasks *TaskRepository) (int, error) {
 			return tasks.CleanupExpired(ctx, 100, inTwoDays)
 		})},
