@@ -3,16 +3,21 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
+	"github.com/osvaldoandrade/codeq/internal/testutil/spans"
 	"github.com/osvaldoandrade/codeq/internal/webhookpolicy"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -120,5 +125,48 @@ func TestRefusedResultCallbackIsDroppedNotRetried(t *testing.T) {
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("%d refused callbacks reached the listener", hits.Load())
+	}
+}
+
+// brokenNetwork fails every request with err.
+type brokenNetwork struct{ err error }
+
+func (n brokenNetwork) RoundTrip(*http.Request) (*http.Response, error) { return nil, n.err }
+
+// TestAFailedResultCallbackDoesNotShowItsURL: the webhook of a task can hold
+// credentials, and the error of a request holds the webhook.
+func TestAFailedResultCallbackDoesNotShowItsURL(t *testing.T) {
+	recorded := spans.Record(t)
+	denied := denyPrivate(t).Check("http://10.0.0.5/hook")
+	for name, tc := range map[string]struct {
+		err       error
+		attempts  int
+		line, why string
+	}{
+		"refused by the policy": {denied, 1, `msg="result callback refused by the outbound policy" host=receiver err="destination not allowed: `, "destination not allowed: "},
+		"no connection":         {syscall.ECONNREFUSED, 2, `msg="result callback failed" host=receiver`, "connection refused"},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			recorded.Reset()
+			var log strings.Builder
+			client := &http.Client{Transport: brokenNetwork{tc.err}}
+			svc, ok := NewResultCallbackService(slog.New(slog.NewTextHandler(&log, nil)), "", 2, 1, 1, nil, ratelimit.Bucket{}, client).(*resultCallbackService)
+			if !ok {
+				t.Fatal("unexpected callback service type")
+			}
+			svc.sendWithRetry(context.Background(), "render", "https://user:s3cret@receiver/s3cret?token=s3cret", []byte(`{}`))
+			if line := log.String(); !strings.Contains(line, tc.line) || strings.Contains(line, "s3cret") {
+				t.Errorf("%s: the log says %q", name, line)
+			}
+			seen := recorded.GetSpans()
+			if len(seen) != tc.attempts {
+				t.Errorf("%s: %d spans, want one for each of %d attempts", name, len(seen), tc.attempts)
+			}
+			for _, span := range seen {
+				if shown := fmt.Sprintf("%+v %+v %+v", span.Attributes, span.Events, span.Status); !strings.Contains(shown, tc.why) || strings.Contains(shown, "s3cret") {
+					t.Errorf("%s: the span says %s", name, shown)
+				}
+			}
+		})
 	}
 }

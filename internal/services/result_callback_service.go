@@ -153,15 +153,15 @@ func (s *resultCallbackService) sendWithRetry(ctx context.Context, cmd domain.Co
 			span.SetStatus(codes.Error, resp.Status)
 		}
 		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, err.Error())
+			// The text of err holds the URL, and that can hold credentials.
+			span.SetStatus(codes.Error, webhookpolicy.Explain(err))
 		}
 		span.End()
 		if webhookpolicy.IsDenied(err) {
 			// The outbound policy refuses this destination, and would
 			// refuse it again: the callback is dropped, not retried.
 			metrics.WebhookDeliveriesTotal.WithLabelValues("task_result", string(cmd), "failure").Inc()
-			s.logger.Warn("result callback refused by the outbound policy", "host", host, "err", err)
+			s.logger.Warn("result callback refused by the outbound policy", "host", host, "err", webhookpolicy.Explain(err))
 			return
 		}
 		delay := s.backoffDelay(attempt)
@@ -170,7 +170,7 @@ func (s *resultCallbackService) sendWithRetry(ctx context.Context, cmd domain.Co
 		}
 	}
 	metrics.WebhookDeliveriesTotal.WithLabelValues("task_result", string(cmd), "failure").Inc()
-	s.logger.Warn("result callback failed", "url", url)
+	s.logger.Warn("result callback failed", "host", host)
 }
 
 func (s *resultCallbackService) backoffDelay(attempt int) time.Duration {
