@@ -24,8 +24,6 @@ const providerPebble = "pebble"
 type Config struct {
 	TopicControllerAuthorityURL        string          `yaml:"topicControllerAuthorityUrl"`
 	Port                               int             `yaml:"port"`
-	RedisAddr                          string          `yaml:"redisAddr"`
-	RedisPassword                      string          `yaml:"redisPassword"`
 	PersistenceProvider                string          `yaml:"persistenceProvider"`
 	PersistenceConfig                  json.RawMessage `yaml:"persistenceConfig"`
 	TracingEnabled                     bool            `yaml:"tracingEnabled"`
@@ -66,7 +64,6 @@ type Config struct {
 	ResultWebhookBaseBackoffSeconds    int             `yaml:"resultWebhookBaseBackoffSeconds"`
 	ResultWebhookMaxBackoffSeconds     int             `yaml:"resultWebhookMaxBackoffSeconds"`
 	RateLimit                          RateLimitConfig `yaml:"rateLimit"`
-	Sharding                           ShardingConfig  `yaml:"sharding"`
 	Raft                               RaftConfig      `yaml:"raft"`
 	Storage                            StorageConfig   `yaml:"storage"`
 	Memory                             MemoryConfig    `yaml:"memory"`
@@ -85,23 +82,6 @@ type Config struct {
 	ProducerStreamAddr string `yaml:"producerStreamAddr"`
 }
 
-// ShardingConfig holds the sharding configuration for multi-shard deployments.
-type ShardingConfig struct {
-	Enabled         bool                          `yaml:"enabled"`
-	DefaultShard    string                        `yaml:"defaultShard"`
-	CommandMappings map[string]string             `yaml:"commandMappings"`
-	TenantOverrides map[string]string             `yaml:"tenantOverrides"`
-	Backends        map[string]ShardBackendConfig `yaml:"backends"`
-}
-
-// ShardBackendConfig holds connection parameters for a single shard backend.
-type ShardBackendConfig struct {
-	Address  string `yaml:"address"`
-	Password string `yaml:"password"`
-	DB       int    `yaml:"db"`
-	PoolSize int    `yaml:"poolSize"`
-}
-
 // RaftConfig enables in-process raft replication on top of the embedded
 // Pebble store (M1 of the raft work — see docs/woolly-stargazing-orbit
 // plan). When Enabled is true, every Set/Delete/CommitBatch on the
@@ -115,8 +95,7 @@ type ShardBackendConfig struct {
 // formation; subsequent restarts ignore it because raft already has
 // state on disk.
 //
-// Mutual exclusion: incompatible with Sharding.Enabled. With
-// persistenceConfig.numShards > 1 every Pebble shard runs its own raft
+// With persistenceConfig.numShards > 1 every Pebble shard runs its own raft
 // group.
 type RaftConfig struct {
 	Enabled   bool              `yaml:"enabled"`
@@ -665,32 +644,6 @@ func (c *Config) Validate() error {
 		errs = append(errs, "webhookHmacSecret is required when webhooks are enabled")
 	}
 
-	// Validate sharding configuration
-	if c.Sharding.Enabled && len(c.Sharding.Backends) > 0 {
-		defaultShard := c.Sharding.DefaultShard
-		if defaultShard == "" {
-			defaultShard = "default"
-		}
-		if _, ok := c.Sharding.Backends[defaultShard]; !ok {
-			errs = append(errs, fmt.Sprintf("default shard %q not found in sharding backends", defaultShard))
-		}
-		for cmd, shardID := range c.Sharding.CommandMappings {
-			if _, ok := c.Sharding.Backends[shardID]; !ok {
-				errs = append(errs, fmt.Sprintf("command %s maps to undefined shard backend %q", cmd, shardID))
-			}
-		}
-		for tenant, shardID := range c.Sharding.TenantOverrides {
-			if _, ok := c.Sharding.Backends[shardID]; !ok {
-				errs = append(errs, fmt.Sprintf("tenant %s override maps to undefined shard backend %q", tenant, shardID))
-			}
-		}
-		for name, backend := range c.Sharding.Backends {
-			if strings.TrimSpace(backend.Address) == "" {
-				errs = append(errs, fmt.Sprintf("shard backend %q has empty address", name))
-			}
-		}
-	}
-
 	provider := c.PersistenceProvider
 	if provider == "" {
 		provider = providerPebble
@@ -700,9 +653,6 @@ func (c *Config) Validate() error {
 	}
 
 	if c.Raft.Enabled {
-		if c.Sharding.Enabled {
-			errs = append(errs, "raft.enabled and sharding.enabled are mutually exclusive")
-		}
 		if strings.TrimSpace(c.Raft.SelfID) == "" {
 			errs = append(errs, "raft.selfId is required when raft is enabled")
 		}

@@ -20,6 +20,15 @@ func writeConfig(t *testing.T, body string) string {
 	return path
 }
 
+// cleanEnvironment unsets, for the test, the removed variables that the shell
+// running the tests may carry, so each test meets only what it sets.
+func cleanEnvironment(t *testing.T) {
+	t.Helper()
+	for _, name := range removedEnvVars {
+		t.Setenv(name, "")
+	}
+}
+
 // removedKeys returns every RemovedKeyError joined in err.
 func removedKeys(err error) []*RemovedKeyError {
 	var joined interface{ Unwrap() []error }
@@ -44,9 +53,9 @@ var loaders = map[string]func(string) (*Config, error){
 	"LoadConfigOptional": LoadConfigOptional,
 }
 
-// requireRemoved fails unless err is exactly one RemovedKeyError for key,
-// and returns it.
-func requireRemoved(t *testing.T, err error, key string) *RemovedKeyError {
+// theRemoved fails unless err is exactly one RemovedKeyError for key, and
+// returns it.
+func theRemoved(t *testing.T, err error, key string) *RemovedKeyError {
 	t.Helper()
 	found := removedKeys(err)
 	if len(found) != 1 {
@@ -56,6 +65,12 @@ func requireRemoved(t *testing.T, err error, key string) *RemovedKeyError {
 		t.Fatalf("removed key = %q, want %q", found[0].Key, key)
 	}
 	return found[0]
+}
+
+// requireRemoved fails unless err is exactly one RemovedKeyError for key.
+func requireRemoved(t *testing.T, err error, key string) {
+	t.Helper()
+	_ = theRemoved(t, err, key)
 }
 
 // requireMessage checks the parts of the message an operator acts on: the
@@ -72,11 +87,16 @@ func requireMessage(t *testing.T, removed *RemovedKeyError, parts ...string) {
 }
 
 func TestLoadRefusesTheRemovedClusterKey(t *testing.T) {
+	cleanEnvironment(t)
 	documents := map[string]string{
 		"enabled":  "port: 8080\ncluster:\n  enabled: true\n  selfId: node-a\n  grpcAddr: \":9090\"\n  nodes:\n    - id: node-a\n      grpcAddr: node-a:9090\n",
 		"disabled": "cluster:\n  enabled: false\n",
 		"empty":    "cluster: {}\n",
 		"null":     "port: 8080\ncluster:\n",
+		// Content that never fit the removed struct is refused as a removed
+		// key too, not as a type error.
+		"scalar": "cluster: true\n",
+		"list":   "cluster: [node-a, node-b]\n",
 	}
 	for name, document := range documents {
 		for loaderName, load := range loaders {
@@ -85,7 +105,7 @@ func TestLoadRefusesTheRemovedClusterKey(t *testing.T) {
 				if cfg != nil {
 					t.Fatalf("a configuration with a removed key was loaded: %+v", cfg)
 				}
-				removed := requireRemoved(t, err, "cluster")
+				removed := theRemoved(t, err, "cluster")
 				if removed.Env || removed.RemovedIn != "v0.6.0" || removed.Replacement != "raft" {
 					t.Errorf("removed = %+v, want a v0.6.0 file key replaced by raft", removed)
 				}
@@ -95,7 +115,51 @@ func TestLoadRefusesTheRemovedClusterKey(t *testing.T) {
 	}
 }
 
+// The Redis-era keys were read into the configuration and then never used.
+// Nothing replaces them, so the error only says to delete them.
+func TestLoadRefusesTheRemovedRedisEraKeys(t *testing.T) {
+	cleanEnvironment(t)
+	documents := map[string]struct {
+		key      string
+		document string
+	}{
+		"sharding enabled":     {"sharding", "sharding:\n  enabled: true\n  defaultShard: primary\n  backends:\n    primary:\n      address: shard-primary:6379\n"},
+		"sharding disabled":    {"sharding", "port: 8080\nsharding:\n  enabled: false\n"},
+		"sharding empty":       {"sharding", "sharding: {}\n"},
+		"redisAddr":            {"redisAddr", "port: 8080\nredisAddr: \"localhost:6379\"\n"},
+		"redisAddr empty":      {"redisAddr", "redisAddr: \"\"\n"},
+		"redisPassword":        {"redisPassword", "redisPassword: secret\nport: 8080\n"},
+		"redisPassword absent": {"redisPassword", "redisPassword:\n"},
+		"sharding scalar":      {"sharding", "sharding: 4\n"},
+		"redisAddr list":       {"redisAddr", "redisAddr: [a:6379, b:6379]\n"},
+	}
+	for name, c := range documents {
+		for loaderName, load := range loaders {
+			t.Run(name+"/"+loaderName, func(t *testing.T) {
+				cfg, err := load(writeConfig(t, c.document))
+				if cfg != nil {
+					t.Fatalf("a configuration with a removed key was loaded: %+v", cfg)
+				}
+				removed := theRemoved(t, err, c.key)
+				if removed.Env || removed.RemovedIn != "v0.6.0" || removed.Replacement != "" {
+					t.Errorf("removed = %+v, want a v0.6.0 file key with no replacement", removed)
+				}
+				requireMessage(t, removed, "configuration key", "delete this key")
+			})
+		}
+	}
+}
+
+// The sharding error must not send the operator away without the way to
+// split a node that does exist.
+func TestTheShardingErrorNamesNumShards(t *testing.T) {
+	cleanEnvironment(t)
+	_, err := LoadConfig(writeConfig(t, "sharding:\n  enabled: true\n"))
+	requireMessage(t, theRemoved(t, err, "sharding"), "numShards", "persistenceConfig")
+}
+
 func TestLoadRefusesTheRemovedClusterVariables(t *testing.T) {
+	cleanEnvironment(t)
 	variables := map[string]string{
 		"CLUSTER_ENABLED":   "true",
 		"CLUSTER_SELF_ID":   "node-a",
@@ -115,7 +179,7 @@ func TestLoadRefusesTheRemovedClusterVariables(t *testing.T) {
 				if cfg != nil {
 					t.Fatalf("%s loaded a configuration with %s set: %+v", loaderName, name, cfg)
 				}
-				removed := requireRemoved(t, err, name)
+				removed := theRemoved(t, err, name)
 				if !removed.Env || removed.RemovedIn != "v0.6.0" || removed.Replacement != "raft" {
 					t.Errorf("%s: removed = %+v, want a v0.6.0 variable replaced by raft", loaderName, removed)
 				}
@@ -128,6 +192,7 @@ func TestLoadRefusesTheRemovedClusterVariables(t *testing.T) {
 // A removed variable is refused for being set, not for what it says: the
 // mode it would switch off no longer exists either.
 func TestLoadRefusesARemovedVariableWhateverItsValue(t *testing.T) {
+	cleanEnvironment(t)
 	t.Setenv("CLUSTER_ENABLED", "false")
 	_, err := LoadConfigOptional("")
 	requireRemoved(t, err, "CLUSTER_ENABLED")
@@ -136,6 +201,7 @@ func TestLoadRefusesARemovedVariableWhateverItsValue(t *testing.T) {
 // An empty variable sets nothing for any variable the loader reads, and a
 // name that only shares the prefix was never a setting.
 func TestLoadIgnoresEmptyAndUnrelatedClusterVariables(t *testing.T) {
+	cleanEnvironment(t)
 	t.Setenv("CLUSTER_ENABLED", "")
 	t.Setenv("CLUSTER_NODES", "")
 	t.Setenv("CLUSTER_NAME", "prod-eu-1")
@@ -145,21 +211,25 @@ func TestLoadIgnoresEmptyAndUnrelatedClusterVariables(t *testing.T) {
 }
 
 func TestLoadReportsEveryRemovedSettingAtOnce(t *testing.T) {
+	cleanEnvironment(t)
 	t.Setenv("CLUSTER_SELF_ID", "node-a")
 	t.Setenv("CLUSTER_ENABLED", "true")
-	_, err := LoadConfig(writeConfig(t, "cluster:\n  enabled: true\nport: 8080\n"))
+	_, err := LoadConfig(writeConfig(t, "redisPassword: secret\ncluster:\n  enabled: true\nport: 8080\nsharding: {}\nredisAddr: localhost:6379\n"))
 	var got []string
 	for _, removed := range removedKeys(err) {
 		got = append(got, removed.Key)
 	}
 	// The file first, in document order, then the variables in a fixed order.
-	want := []string{"cluster", "CLUSTER_ENABLED", "CLUSTER_SELF_ID"}
+	want := []string{"redisPassword", "cluster", "sharding", "redisAddr", "CLUSTER_ENABLED", "CLUSTER_SELF_ID"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("removed settings = %v, want %v (%v)", got, want, err)
 	}
 	var first *RemovedKeyError
-	if !errors.As(err, &first) || first.Key != "cluster" {
+	if !errors.As(err, &first) || first.Key != "redisPassword" {
 		t.Fatalf("errors.As found %+v, want the first removed setting", first)
+	}
+	if lines := strings.Count(err.Error(), "\n") + 1; lines != len(want) {
+		t.Errorf("the message has %d lines, want one per removed setting (%d):\n%v", lines, len(want), err)
 	}
 }
 
@@ -167,11 +237,13 @@ func TestLoadReportsEveryRemovedSettingAtOnce(t *testing.T) {
 // that arrives through one is as set as a key written in place. Written in
 // place and merged in, it is still reported once.
 func TestLoadRefusesARemovedKeyBroughtByAMerge(t *testing.T) {
+	cleanEnvironment(t)
 	documents := map[string]string{
 		"alias":         "defaults: &defaults\n  cluster:\n    enabled: true\n<<: *defaults\nport: 8080\n",
 		"sequence":      "a: &a\n  port: 8080\nb: &b\n  cluster: {}\n<<: [*a, *b]\n",
 		"inline":        "<<: {cluster: {enabled: true}}\n",
 		"and in place":  "defaults: &defaults\n  cluster: {}\n<<: *defaults\ncluster:\n  enabled: true\n",
+		"nested merges": "a: &a\n  cluster: {}\nb: &b\n  <<: *a\n<<: *b\n",
 		"merged twice":  "defaults: &defaults\n  cluster: {}\n<<: [*defaults, *defaults]\n",
 		"from two maps": "a: &a\n  cluster: {}\nb: &b\n  cluster: {}\n<<: [*a, *b]\n",
 	}
@@ -183,10 +255,33 @@ func TestLoadRefusesARemovedKeyBroughtByAMerge(t *testing.T) {
 	}
 }
 
+// The decoder accepts a key that is not written as a plain word: an alias
+// to a scalar, a base64 scalar, a scalar with a tag. Each of these sets the
+// same field, so each is the removed key.
+func TestLoadRefusesARemovedKeyHoweverItIsWritten(t *testing.T) {
+	cleanEnvironment(t)
+	documents := map[string]string{
+		"alias":        "name: &name cluster\n*name : {enabled: true}\n",
+		"base64":       "!!binary Y2x1c3Rlcg==: {enabled: true}\n",
+		"tagged":       "!!str cluster: {enabled: true}\n",
+		"merge-tagged": "!!merge cluster: {enabled: true}\n",
+		"quoted":       "\"cluster\": {enabled: true}\n",
+	}
+	for name, document := range documents {
+		for loaderName, load := range loaders {
+			t.Run(name+"/"+loaderName, func(t *testing.T) {
+				_, err := load(writeConfig(t, document))
+				requireRemoved(t, err, "cluster")
+			})
+		}
+	}
+}
+
 // Only the top level of the file holds settings. The same word below
 // another key, or inside a longer key, is not the removed setting, and the
 // loader stays lenient about keys it does not know.
 func TestLoadAcceptsACleanConfiguration(t *testing.T) {
+	cleanEnvironment(t)
 	documents := map[string]string{
 		"typical": `
 port: 8080
@@ -204,11 +299,16 @@ rateLimit:
 storage:
   admissionMaxUsedFraction: 0.9
 `,
-		"nested word":  "raft:\n  cluster: ignored\nrateLimit:\n  cluster: eu-1\n",
-		"longer key":   "clusterName: prod\nclusters: 3\n",
+		"nested word":  "raft:\n  cluster: ignored\n  sharding: ignored\nrateLimit:\n  redisAddr: ignored\n  redisPassword: ignored\n",
+		"longer key":   "clusterName: prod\nclusters: 3\nshardingMode: x\nredisAddress: y\n",
+		"other case":   "Cluster: {}\nSharding: {}\nredisaddr: x\nRedisPassword: y\n",
 		"quoted merge": "\"<<\": {cluster: {enabled: true}}\n",
-		"empty file":   "",
-		"comment only": "# nothing set\n",
+		// Only the plain "<<" merges. With a tag on another key, or a string
+		// tag on "<<", the decoder sees an unknown key and so does the loader.
+		"tagged merge":   "!!str <<: {cluster: {enabled: true}}\n",
+		"merge tag only": "!!merge other: {cluster: {enabled: true}}\n",
+		"empty file":     "",
+		"comment only":   "# nothing set\n",
 	}
 	for name, document := range documents {
 		for loaderName, load := range loaders {
@@ -225,16 +325,24 @@ storage:
 	}
 }
 
-// A file that does not parse reports the parse error, not a removed key.
-func TestLoadReportsASyntaxErrorBeforeRemovedKeys(t *testing.T) {
-	path := writeConfig(t, "cluster:\n  enabled: true\n bad indentation\n")
-	for loaderName, load := range loaders {
-		_, err := load(path)
-		if err == nil {
-			t.Fatalf("%s accepted a file that does not parse", loaderName)
-		}
-		if found := removedKeys(err); len(found) != 0 {
-			t.Errorf("%s reported %v for a file that does not parse", loaderName, found)
+// A file the decoder refuses reports the decoder's error and no removed key,
+// whether it does not parse or parses and has a value of the wrong type.
+func TestLoadReportsTheDecodeErrorBeforeRemovedKeys(t *testing.T) {
+	cleanEnvironment(t)
+	documents := map[string]string{
+		"does not parse": "cluster:\n  enabled: true\n bad indentation\n",
+		"wrong type":     "port: not-a-number\ncluster:\n  enabled: true\n",
+	}
+	for name, document := range documents {
+		path := writeConfig(t, document)
+		for loaderName, load := range loaders {
+			_, err := load(path)
+			if err == nil {
+				t.Fatalf("%s: %s accepted the file", name, loaderName)
+			}
+			if found := removedKeys(err); len(found) != 0 {
+				t.Errorf("%s: %s reported %v before the decoder's error", name, loaderName, found)
+			}
 		}
 	}
 }
@@ -242,6 +350,7 @@ func TestLoadReportsASyntaxErrorBeforeRemovedKeys(t *testing.T) {
 // The example configurations shipped under deploy/ must not teach a setting
 // that stops the server from starting.
 func TestTheShippedExampleConfigurationsSetNoRemovedKey(t *testing.T) {
+	cleanEnvironment(t)
 	examples, err := filepath.Glob(filepath.Join("..", "..", "deploy", "config", "*.yml"))
 	if err != nil || len(examples) == 0 {
 		t.Fatalf("no example configuration found under deploy/config: %v", err)

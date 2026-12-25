@@ -87,7 +87,6 @@ func newPebbleAppForProducerWithWorker(tb testing.TB, producerStreamAddr, worker
 		WorkerAuthConfig:                   workerCfg,
 		PersistenceProvider:                "pebble",
 		PersistenceConfig:                  pebbleCfg,
-		RedisAddr:                          "127.0.0.1:0",
 		ProducerStreamAddr:                 producerStreamAddr,
 		WorkerStreamAddr:                   workerStreamAddr,
 		RateLimit:                          config.RateLimitConfig{},

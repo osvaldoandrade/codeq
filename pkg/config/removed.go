@@ -54,23 +54,52 @@ const (
 	replacementRaft = "raft"
 )
 
+// The removed top-level keys of the configuration file.
+const (
+	keyCluster       = "cluster"
+	keySharding      = "sharding"
+	keyRedisAddr     = "redisAddr"
+	keyRedisPassword = "redisPassword"
+)
+
+// The removed environment variables.
+const (
+	envClusterEnabled  = "CLUSTER_ENABLED"
+	envClusterSelfID   = "CLUSTER_SELF_ID"
+	envClusterGRPCAddr = "CLUSTER_GRPC_ADDR"
+	envClusterNodes    = "CLUSTER_NODES"
+)
+
 // removedYAMLKeys are the top-level keys of the configuration file that no
 // longer exist. Their presence is refused whatever the value: "cluster:
 // {enabled: false}" still describes a mode the server no longer has.
 var removedYAMLKeys = map[string]removedSetting{
-	"cluster": {
+	keyCluster: {
 		removedIn:   releaseV060,
 		replacement: replacementRaft,
 		hint: "the static-ring cluster mode no longer exists; " +
 			"replicate with Raft (the raft.* keys) or run a single node, and delete this key",
 	},
+	keySharding: {
+		removedIn: releaseV060,
+		hint: "it mapped commands and tenants to Redis shards and the server stopped reading it; " +
+			"delete this key (numShards in persistenceConfig splits a node into Pebble shards)",
+	},
+	keyRedisAddr:     removedRedisSetting,
+	keyRedisPassword: removedRedisSetting,
+}
+
+// removedRedisSetting is what the Redis connection keys report.
+var removedRedisSetting = removedSetting{
+	removedIn: releaseV060,
+	hint:      "codeQ persists on Pebble and opens no Redis connection; delete this key",
 }
 
 // removedEnvVars are the environment variables that no longer exist, in the
 // order they are reported. Only these names are refused, never a prefix:
 // unrelated variables such as CLUSTER_NAME are common in container
 // environments.
-var removedEnvVars = []string{"CLUSTER_ENABLED", "CLUSTER_SELF_ID", "CLUSTER_GRPC_ADDR", "CLUSTER_NODES"}
+var removedEnvVars = []string{envClusterEnabled, envClusterSelfID, envClusterGRPCAddr, envClusterNodes}
 
 // removedEnvSetting is what every entry of removedEnvVars reports.
 var removedEnvSetting = removedSetting{

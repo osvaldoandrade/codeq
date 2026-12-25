@@ -104,7 +104,6 @@ func newPebbleAppForBench(tb testing.TB, streamAddr string) *httptest.Server {
 		WorkerAuthConfig:                   workerCfg,
 		PersistenceProvider:                "pebble",
 		PersistenceConfig:                  pebbleCfg,
-		RedisAddr:                          "127.0.0.1:0",
 		WorkerStreamAddr:                   streamAddr,
 		RateLimit:                          config.RateLimitConfig{},
 	}

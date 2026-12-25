@@ -57,7 +57,6 @@ func TestRaftStatusEndpoint_RaftDisabled(t *testing.T) {
 		WorkerAuthConfig:                   json.RawMessage(`{"token":"dev-token","subject":"worker-dev","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],"eventTypes":["*"],"raw":{"tenantId":"dev-tenant"}}`),
 		PersistenceProvider:                "pebble",
 		PersistenceConfig:                  pcfg,
-		RedisAddr:                          "127.0.0.1:0",
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
@@ -158,7 +157,6 @@ func openSingleNodeRaftApp(t *testing.T) singleNodeRaftApp {
 		WorkerAuthConfig:                   json.RawMessage(`{"token":"dev-token","subject":"worker-dev","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],"eventTypes":["*"],"raw":{"tenantId":"dev-tenant"}}`),
 		PersistenceProvider:                "pebble",
 		PersistenceConfig:                  pcfg,
-		RedisAddr:                          "127.0.0.1:0",
 		Raft: config.RaftConfig{
 			Enabled:             true,
 			SelfID:              "node-1",

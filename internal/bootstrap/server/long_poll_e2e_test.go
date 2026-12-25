@@ -143,7 +143,6 @@ func startLongPollServer(t *testing.T) *httptest.Server {
 		WorkerAuthConfig:                   json.RawMessage(`{"token":"dev-token","subject":"worker-dev","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],"eventTypes":["*"],"raw":{"tenantId":"dev-tenant"}}`),
 		PersistenceProvider:                "pebble",
 		PersistenceConfig:                  pcfg,
-		RedisAddr:                          "127.0.0.1:0",
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)

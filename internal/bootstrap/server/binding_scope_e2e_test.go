@@ -157,7 +157,6 @@ func (s *bindingSuite) config(jwksURL string) *config.Config {
 		WorkerAuthProvider: "multi", WorkerAuthConfig: worker,
 		PersistenceProvider: topicTestStorageProvider,
 		PersistenceConfig:   json.RawMessage(fmt.Sprintf(`{"path":%q}`, s.t.TempDir())),
-		RedisAddr:           topicTestRedisAddr,
 		WorkerStreamAddr:    s.workerAddr,
 		ProducerStreamAddr:  s.prodAddr,
 	}

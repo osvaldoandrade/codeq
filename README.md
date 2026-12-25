@@ -60,8 +60,9 @@ once a majority quorum acks, the FSM applies it to Pebble — `SetRepr` then
 
 ### Sharding
 
-When `sharding.numShards > 1`, the repository routes each task to shard
-`FNV-1a-64(taskID) % N`
+When `numShards` in `persistenceConfig` (the JSON object of
+`PERSISTENCE_CONFIG`) is greater than 1, the repository routes each task to
+shard `FNV-1a-64(taskID) % N`
 (`internal/storage/adapter/pebble/sharded_task_repository.go:58-64`). Each shard
 owns its own Pebble DB, its own WAL, and its own group-commit coalescer. This
 buys write parallelism on multi-core hardware without crossing the network.
@@ -376,7 +377,7 @@ pkg/                  public packages
   api/                gRPC stubs for the producer and worker stream protocols
   app/                deprecated aliases for the wiring; removed after one release
   auth/               JWT + tenant scoping
-  config/             config parsing, mode mutual-exclusion checks
+  config/             config parsing and validation
   domain/             task model
   producerclient/     Go producer SDK
   workerclient/       Go worker SDK
