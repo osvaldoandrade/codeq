@@ -31,11 +31,10 @@ func (m Member) CheckVersion(cluster clusterversion.State, r clusterversion.Repo
 }
 
 // CheckNode decides from what a node reports about its groups whether it can
-// join. ours is every group of the cluster, and addressIn gives the Raft
-// address the member has in one of them. known says that the node has the ID
-// of this cluster.
-func (m Member) CheckNode(ours []Group, node Node, addressIn func(group int) string, known bool) error {
-	reason := m.checkGroups(ours, node, addressIn, known)
+// join. ours is every group of the cluster with the ID cluster, and addressIn
+// gives the Raft address the member has in one of them.
+func (m Member) CheckNode(cluster string, ours []Group, node Node, addressIn func(group int) string) error {
+	reason := m.checkGroups(ours, node, addressIn, node.Cluster == cluster)
 	if reason == nil {
 		return nil
 	}

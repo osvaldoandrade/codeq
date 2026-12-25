@@ -25,6 +25,28 @@ func (e *InvalidMemberError) Unwrap() error { return domain.ErrInvalidRequest.Wi
 // InvalidField names the refused field in the answer.
 func (e *InvalidMemberError) InvalidField() string { return e.Field }
 
+// NotServingError reports a request to a node that is no full member of its
+// cluster.
+type NotServingError struct {
+	Standing Standing
+}
+
+func (e *NotServingError) Error() string {
+	switch e.Standing {
+	case NonVoter:
+		return "this node is being added to its cluster and has not caught up yet"
+	case Removed:
+		return "this node is not a member of its cluster: it was removed, and what it stores is out of date"
+	default:
+		return "this node belongs to no cluster yet: it waits to be added to one"
+	}
+}
+
+// Unwrap gives the error the code domain.ErrLeaderUnavailable: nothing was
+// written, and the client repeats the request, to another node when it knows
+// one. A node whose cluster is just being formed has always answered that.
+func (e *NotServingError) Unwrap() error { return domain.ErrLeaderUnavailable.Withf("%s", e.Error()) }
+
 // RefusedError reports a node that cannot join. Reason is the typed error that
 // says why: a build the cluster has moved past, a node of another cluster, an
 // address that another node answers.
@@ -77,6 +99,24 @@ func (e *UndialableMemberError) Error() string {
 
 // Unwrap gives the error the code domain.ErrMemberRefused.
 func (e *UndialableMemberError) Unwrap() error { return domain.ErrMemberRefused.Withf("%s", e.Error()) }
+
+// ChangedMeanwhileError reports a step that the leader of a group did not take,
+// because the members are not the ones the step was decided on any more. Whoever
+// wanted it looks at the group again.
+type ChangedMeanwhileError struct {
+	Group int
+	Cause error
+}
+
+func (e *ChangedMeanwhileError) Error() string {
+	return fmt.Sprintf("the members of group %d have changed since: %v", e.Group, e.Cause)
+}
+
+// Unwrap gives the error the code domain.ErrLeaderUnavailable, because nothing
+// was written and the same request can be repeated, and its cause.
+func (e *ChangedMeanwhileError) Unwrap() []error {
+	return []error{domain.ErrLeaderUnavailable.Withf("%s", e.Error()), e.Cause}
+}
 
 // RemovedMeanwhileError reports a member that somebody removed while it was
 // being added.

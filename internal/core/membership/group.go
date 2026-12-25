@@ -61,8 +61,11 @@ type Group struct {
 
 // Node is what a node reports about its part in every group.
 type Node struct {
-	ID     string  `json:"id"`
-	Groups []Group `json:"groups"`
+	ID string `json:"id"`
+	// Cluster is the ID of the cluster its data belongs to, or empty while it
+	// belongs to none.
+	Cluster string  `json:"clusterId,omitempty"`
+	Groups  []Group `json:"groups"`
 }
 
 // Standing is what a node is in a group.
@@ -85,16 +88,46 @@ const (
 // Standing returns what a node is among the members of the group.
 func (g Group) Standing(id string) Standing {
 	s, found := g.Server(id)
+	return StandingIn(len(g.Servers), found, s.Voter)
+}
+
+// StandingIn returns what a node is in a group of which it knows a number of
+// members: whether it is one of them, and whether it votes.
+func StandingIn(members int, member, voter bool) Standing {
 	switch {
-	case len(g.Servers) == 0:
+	case members == 0:
 		return NotAdded
-	case !found:
+	case !member:
 		return Removed
-	case !s.Voter:
+	case !voter:
 		return NonVoter
 	default:
 		return Voter
 	}
+}
+
+// InCluster returns what a node is in the cluster from what it is in every
+// group. A node that votes in one group is a member of all of them and holds
+// their state. The changes of the members see to that: a node that joins gets
+// its first vote after it has caught up with every group, and one that leaves
+// loses its last vote before it leaves the first group.
+func InCluster(groups []Standing) Standing {
+	for _, standing := range []Standing{Voter, Removed, NonVoter} {
+		if slices.Contains(groups, standing) {
+			return standing
+		}
+	}
+	return NotAdded
+}
+
+// CheckServing decides whether a node may answer requests about tasks. One that
+// votes nowhere may not: its store is empty, incomplete or out of date, and
+// nobody writes to it.
+func CheckServing(standing Standing) error {
+	if standing == Voter {
+		return nil
+	}
+	return &NotServingError{Standing: standing}
 }
 
 // Quorum is how many of n voters have to confirm a write.
@@ -124,15 +157,18 @@ func (g Group) unsound(s Server) string {
 
 // CheckJoin decides whether a node may be a member under this ID and address.
 // It may be one already. Another address for a member is refused, because the
-// others go on dialing the one they have; the exception is an address that
-// nobody can dial, which a group gets when its first node was started alone.
+// others go on dialing the one they have. The node has to reach the others in
+// turn. The first node of a group may be stored with an address that only it
+// can use, because it was started alone; that is no obstacle once it leads and
+// announces a better one, which ToLearn stores.
 func (g Group) CheckJoin(id, addr string) error {
 	for _, s := range g.Servers {
-		same := strings.EqualFold(s.RaftAddr, addr)
+		same, stays := strings.EqualFold(s.RaftAddr, addr), reachable(s.RaftAddr, addr)
 		switch {
-		case s.ID == id && !same && Dialable(s.RaftAddr), s.ID != id && same:
+		case same && s.ID != id, !same && s.ID == id && stays:
 			return &AddressConflictError{ID: id, Addr: addr, Holder: s.ID, Held: s.RaftAddr, Group: g.Number}
-		case s.ID != id && !Dialable(s.RaftAddr):
+		case stays, s.ID == g.Leader && reachable(g.Address, addr):
+		default:
 			return &UndialableMemberError{ID: s.ID, Addr: s.RaftAddr, Group: g.Number}
 		}
 	}

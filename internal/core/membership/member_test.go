@@ -161,7 +161,10 @@ func TestCheckNode(t *testing.T) {
 		{"a member", []Group{member, member}, report(member, member), true},
 		{"a node that was removed", []Group{three, three}, report(three, member), true},
 	} {
-		if err := fourth.CheckNode(tc.ours, tc.node, addressIn, tc.known); err != nil {
+		if tc.known {
+			tc.node.Cluster = "ours"
+		}
+		if err := fourth.CheckNode("ours", tc.ours, tc.node, addressIn); err != nil {
 			t.Errorf("%s: %v", tc.name, err)
 		}
 	}
@@ -186,10 +189,19 @@ func TestCheckNode(t *testing.T) {
 		{"a voter that has lost its disk", []Group{three, member}, report(Group{}, Group{}), &lostState, "votes in group 1 and its data directory is empty; remove n4 first"},
 		{"a group of its own", []Group{three, three}, report(Group{}, own), &ownGroup, "its group 1 has members of its own (n0, n4)"},
 	} {
-		err := fourth.CheckNode(tc.ours, tc.node, addressIn, false)
+		err := fourth.CheckNode("ours", tc.ours, tc.node, addressIn)
 		if !errors.As(err, tc.as) || !errors.Is(err, domain.ErrMemberRefused) || !strings.HasPrefix(err.Error(), "n4 cannot join: ") || !strings.Contains(err.Error(), tc.text) {
 			t.Errorf("%s: %v, want %T that says %q", tc.name, err, tc.as, tc.text)
 		}
+	}
+}
+
+func TestAStepOnOtherMembersCanBeTriedAgain(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("configuration changed since 7")
+	err := &ChangedMeanwhileError{Group: 2, Cause: cause}
+	if !errors.Is(err, cause) || domain.CodeOf(err) != domain.ErrLeaderUnavailable.Code || !strings.Contains(err.Error(), "group 2") {
+		t.Errorf("error = %v with the code %s", err, domain.CodeOf(err))
 	}
 }
 

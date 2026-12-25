@@ -145,6 +145,12 @@ func checkAllowedRemoval(t *testing.T, members []string, remove int, force bool)
 	}
 }
 
+// alone is a group whose only member was started without peers. It is stored
+// with one address, and announces another one since its settings were changed.
+func alone(stored, announced string) Group {
+	return Group{Leader: "n1", Address: announced, Fence: fence, Servers: []Server{{ID: "n1", RaftAddr: stored, Voter: true, LastLog: fence}}}
+}
+
 func TestCheckJoin(t *testing.T) {
 	t.Parallel()
 	three := group(up, up, up)
@@ -160,14 +166,11 @@ func TestCheckJoin(t *testing.T) {
 		{name: "a member again", id: "n2", addr: "HOST-2:7000", group: three},
 		{name: "a member at another address", id: "n2", addr: "elsewhere:7000", group: three, as: &conflict, text: "remove it and add it again"},
 		{name: "the address of a member", id: "n4", addr: "Host-3:7000", group: three, as: &conflict, text: "belongs to n3"},
-		{
-			name: "beside a node nobody can dial", id: "n4", addr: "host-4:7000", as: &undialable, text: "raft.peers",
-			group: Group{Servers: []Server{{ID: "n1", RaftAddr: "[::]:7000", Voter: true}}},
-		},
-		{
-			name: "the node nobody can dial gets its address", id: "n1", addr: "host-1:7000",
-			group: Group{Servers: []Server{{ID: "n1", RaftAddr: "[::]:7000", Voter: true}}},
-		},
+		{name: "beside a node nobody can dial", id: "n4", addr: "host-4:7000", group: alone("[::]:7000", "[::]:7000"), as: &undialable, text: "raft.peers"},
+		{name: "beside a node only its own host can dial", id: "n4", addr: "host-4:7000", group: alone("127.0.0.1:7000", "127.0.0.1:7000"), as: &undialable, text: "raft.peers"},
+		{name: "beside a node that announces a better address", id: "n4", addr: "host-4:7000", group: alone("[::]:7000", "host-1:7000")},
+		{name: "two nodes on one host", id: "n4", addr: "127.0.0.1:7004", group: alone("localhost:7000", "localhost:7000")},
+		{name: "the node nobody can dial gets its address", id: "n1", addr: "host-1:7000", group: alone("[::]:7000", "host-1:7000")},
 	} {
 		err := tc.group.CheckJoin(tc.id, tc.addr)
 		if tc.as == nil {
@@ -279,6 +282,43 @@ func TestStanding(t *testing.T) {
 	}
 	if got := (Group{}).Standing("n1"); got != NotAdded {
 		t.Errorf("a node without a group is %s", got)
+	}
+}
+
+// A node serves from its first vote to its last one. Before and after, some
+// group of it may be missing entries that nobody sends it.
+func TestWhichNodeServes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		groups []Standing
+		is     Standing
+		says   string // empty when the node serves
+	}{
+		{"a member", []Standing{Voter, Voter}, Voter, ""},
+		{"being promoted", []Standing{Voter, NonVoter}, Voter, ""},
+		{"losing its votes", []Standing{NonVoter, Voter}, Voter, ""},
+		{"never added", []Standing{NotAdded, NotAdded}, NotAdded, "waits to be added"},
+		{"a node without groups", nil, NotAdded, "waits to be added"},
+		{"being added", []Standing{NonVoter, NotAdded}, NonVoter, "has not caught up"},
+		{"catching up", []Standing{NonVoter, NonVoter}, NonVoter, "has not caught up"},
+		{"being removed", []Standing{NonVoter, Removed}, Removed, "was removed"},
+		{"removed", []Standing{Removed, Removed}, Removed, "was removed"},
+	} {
+		if got := InCluster(tc.groups); got != tc.is {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.is)
+		}
+		err := CheckServing(tc.is)
+		if tc.says == "" {
+			if err != nil {
+				t.Errorf("%s: it does not serve: %v", tc.name, err)
+			}
+			continue
+		}
+		var not *NotServingError
+		if !errors.As(err, &not) || not.Standing != tc.is || !errors.Is(err, domain.ErrLeaderUnavailable) || !strings.Contains(err.Error(), tc.says) {
+			t.Errorf("%s: error = %v, want a NotServingError that says %q", tc.name, err, tc.says)
+		}
 	}
 }
 

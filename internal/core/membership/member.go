@@ -87,6 +87,18 @@ func (e *MalformedMemberError) Error() string { return "malformed member record:
 // on it.
 func Dialable(addr string) bool { return raftAddrProblem(addr) == "" }
 
+// reachable reports whether a node that others reach at from could dial addr. A
+// loopback address leads every node to itself.
+func reachable(addr, from string) bool {
+	return Dialable(addr) && (!loopback(addr) || loopback(from))
+}
+
+func loopback(addr string) bool {
+	host, _, _ := net.SplitHostPort(addr)
+	ip := net.ParseIP(host)
+	return strings.EqualFold(host, "localhost") || ip != nil && ip.IsLoopback()
+}
+
 func raftAddrProblem(addr string) string {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
