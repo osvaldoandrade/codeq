@@ -343,6 +343,7 @@ func (rt *pebbleRuntime) openRaft() error {
 	if rt.guard != nil {
 		rt.guard.SetSnapshotSizer(rt.snapshotFootprint)
 	}
+	rt.warnPeersDiffer()
 	advertiseAddr := ""
 	if len(rt.raftNodes) > 0 && rt.raftNodes[0] != nil {
 		advertiseAddr = rt.raftNodes[0].AdvertiseAddr()
@@ -496,21 +497,6 @@ func raftSettings(cfg *config.Config) raftpkg.Config {
 		// Zero or less selects the raft package default (2048).
 		TrailingLogs: uint64(max(cfg.Raft.TrailingLogs, 0)), // #nosec G115 -- clamped non-negative
 	}
-}
-
-// muxAdvertiseAddr is the address this voter announces to its peers.
-// hashicorp/raft records and compares votes by the candidate's advertised
-// address, so voters that all advertised the shared wildcard listener
-// ("[::]:7000") looked like one candidate and one term could elect two
-// leaders. In a group of more than one voter each advertises its own peer
-// address (Config.Validate guarantees they are distinct and dialable). A
-// single voter has no competing candidate and keeps the listener address,
-// exactly as before, whatever its own peers entry says.
-func muxAdvertiseAddr(cfg *config.Config) string {
-	if len(cfg.Raft.Peers) < 2 {
-		return ""
-	}
-	return cfg.Raft.Peers[cfg.Raft.SelfID]
 }
 
 func applyShardTransport(cfg *config.Config, mux *raftpkg.MuxAcceptor, idx int, raftCfg *raftpkg.Config) error {
@@ -857,6 +843,7 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 		HTTPTLS:    rt.tls.http,
 
 		ClusterReport: rt.member.report,
+		CheckServing:  rt.checkServing,
 		Fatal:         rt.member.stopped,
 	}
 	app.Metrics.MustRegister(rt.startQueueGauges())
@@ -946,12 +933,13 @@ func installValidator(scope *auth.Scope, installed *auth.Validator, provider aut
 }
 
 func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.SchedulerService, results services.ResultsService) (*Application, error) {
-	workerStream, err := startWorkerStreamServer(rt.cfg, scheduler, results, app.RateLimits, app.WorkerValidator, app.ProducerValidator, rt.workers, rt.tls.workerStream, rt.logger)
+	members := membersOnly(rt.checkServing)
+	workerStream, err := startWorkerStreamServer(rt.cfg, scheduler, results, app.RateLimits, app.WorkerValidator, app.ProducerValidator, rt.workers, rt.tls.workerStream, rt.logger, members)
 	if err != nil {
 		rt.closeAfterFailure()
 		return nil, err
 	}
-	producerStream, err := startProducerStreamServer(rt.cfg, scheduler, app.RateLimits, app.ProducerValidator, rt.tls.producerStream, rt.logger)
+	producerStream, err := startProducerStreamServer(rt.cfg, scheduler, app.RateLimits, app.ProducerValidator, rt.tls.producerStream, rt.logger, members)
 	if err != nil {
 		stopGRPCServer(context.Background(), workerStream)
 		rt.closeAfterFailure()
@@ -962,6 +950,7 @@ func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.Schedu
 	}
 	rt.startStorageMonitor()
 	rt.startRaiser()
+	rt.watchStanding()
 	return app, nil
 }
 

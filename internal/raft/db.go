@@ -18,6 +18,7 @@ import (
 	"github.com/cockroachdb/pebble/bloom"
 	hraft "github.com/hashicorp/raft"
 
+	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
@@ -590,10 +591,14 @@ func (d *DB) LeaderObservation() <-chan bool { return d.leaderCh }
 // LeaderInfo returns the current leader's id and bind address according
 // to local state. Both are empty if no leader is known (election in
 // progress). This is the local view — under network partition it can
-// disagree with other nodes for a brief window. A node that was removed from
-// the group has no leader, whoever it heard from last.
+// disagree with other nodes for a brief window. A node that is not in the
+// group has no leader, whoever it heard from last: it was removed, or the list
+// of the members is still on its way to it.
 func (d *DB) LeaderInfo() (id, addr string) {
-	if d.raft == nil || d.removed() {
+	if d.raft == nil {
+		return "", ""
+	}
+	if s := d.Standing(); s == membership.Removed || s == membership.NotAdded {
 		return "", ""
 	}
 	rawAddr, rawID := d.raft.LeaderWithID()

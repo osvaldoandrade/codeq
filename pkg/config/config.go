@@ -120,7 +120,9 @@ type Config struct {
 // MuxEnabled, which announces the entry of the node in Peers instead.
 // Bootstrap must be true on exactly ONE node during initial cluster
 // formation; subsequent restarts ignore it because raft already has
-// state on disk.
+// state on disk. Peers is read then and never again: the members change
+// through the administrative routes (docs/cluster-operations.md), and a node
+// that is added that way sets Join instead of Bootstrap.
 //
 // With persistenceConfig.numShards > 1 every Pebble shard runs its own raft
 // group.
@@ -130,6 +132,14 @@ type RaftConfig struct {
 	BindAddr  string            `yaml:"bindAddr"` // e.g. "10.0.0.1:7000"
 	Bootstrap bool              `yaml:"bootstrap"`
 	Peers     map[string]string `yaml:"peers"` // id → bindAddr (including self)
+	// Join lists HTTP base URLs of members of a running cluster this node is
+	// to be added to. At the start the node asks them whether its release can
+	// run there. Then it serves nothing until an operator adds it with
+	// `codeq cluster add`. It excludes Bootstrap, and a node that is a member
+	// already does not need it. The node needs an address of its own that the
+	// members can reach: its entry in Peers, or BindAddr. Env RAFT_JOIN,
+	// "url,url,...".
+	Join []string `yaml:"join"`
 	// MuxEnabled puts every Pebble shard's raft group on a single TCP
 	// listener at BindAddr, demuxed by a uint32 group ID prefix. With
 	// MuxEnabled=false (default), each shard gets its own TCP port
@@ -358,6 +368,7 @@ func applyRaftEnv(env *environment, c *Config) {
 	env.text(&c.Raft.BindAddr, "RAFT_BIND_ADDR")
 	env.boolean(&c.Raft.Bootstrap, "RAFT_BOOTSTRAP")
 	env.pairs(&c.Raft.Peers, "RAFT_PEERS")
+	env.list(&c.Raft.Join, "RAFT_JOIN")
 	env.pairs(&c.Raft.PeerHTTPAddrs, "RAFT_PEER_HTTP_ADDRS")
 	env.text(&c.Raft.PeerHTTPCAFile, "RAFT_PEER_HTTP_CA_FILE")
 	env.boolean(&c.Raft.AllowInsecure, "RAFT_ALLOW_INSECURE")
@@ -701,6 +712,7 @@ func validateRaft(c *Config) []error {
 		errs = append(errs, validateRaftPeerAddrs(c.Raft.Peers)...)
 	}
 	errs = append(errs, validateRaftPeerDialAddrs(c.Raft)...)
+	errs = append(errs, validateRaftJoin(c.Raft)...)
 	errs = append(errs, validateProtocol(keyTopicCatalogProtocol, c.Raft.TopicCatalogProtocol)...)
 	return append(errs, validateProtocol(keyScheduleCatalogProtocol, c.Raft.ScheduleCatalogProtocol)...)
 }
@@ -782,6 +794,34 @@ func validateRaftPeerDialAddrs(r RaftConfig) []error {
 				errs = append(errs, &ValueError{Key: fmt.Sprintf("%s[%s]", key, id), Problem: fmt.Sprintf("%q %s", addr, problem)})
 			}
 		}
+	}
+	return errs
+}
+
+// validateRaftJoin checks the settings of a node that joins a running cluster.
+// The members dial the address it announces, so it needs one from its first
+// start, and not only once there are several peers.
+func validateRaftJoin(r RaftConfig) []error {
+	if len(r.Join) == 0 {
+		return nil
+	}
+	const key = "raft.join"
+	var errs []error
+	if r.Bootstrap {
+		errs = append(errs, &ValueError{Key: key, Problem: "excludes raft.bootstrap: a node forms a cluster or joins one"})
+	}
+	for i, member := range r.Join {
+		if u, err := url.Parse(member); err != nil || !isHTTPURL(member) || u.User != nil {
+			errs = append(errs, &ValueError{Key: fmt.Sprintf("%s[%d]", key, i), Problem: "must be the HTTP base URL of a member, such as http://node-1:8080, without a user or password"})
+		}
+	}
+	setting, own := "raft.bindAddr", strings.TrimSpace(r.BindAddr)
+	if entry := r.Peers[r.SelfID]; r.MuxEnabled && entry != "" {
+		setting, own = fmt.Sprintf("raft.peers[%s]", r.SelfID), strings.TrimSpace(entry)
+	}
+	if _, problem := raftPeerAddrKey(own); own != "" && problem != "" {
+		errs = append(errs, &ValueError{Key: setting, Problem: fmt.Sprintf("%q %s; a node that joins needs an address the members can dial: "+
+			"raft.bindAddr or, with raft.muxEnabled, its own entry in raft.peers", own, problem)})
 	}
 	return errs
 }

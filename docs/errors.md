@@ -52,7 +52,7 @@ may add codes.
 | `absolute_expiry_capacity` | 429 | The budget for tasks with an absolute deadline is used up ([absolute expiry](absolute-expiry.md)). |
 | `internal` | 500 | The server failed. The reason is in its log, under the request ID that the response has in `X-Request-Id`. |
 | `leader_forward_interrupted` | 502 | Raft: a follower sent the request to the leader and the connection broke before the answer. |
-| `leader_unavailable` | 503 | Raft: no leader can take the request now. The write was not applied. |
+| `leader_unavailable` | 503 | Raft: no leader can take the request now, or the node that got it is not a member of the cluster: it waits to be added, or was removed. The write was not applied. |
 | `auth_unavailable` | 503 | The token could not be checked, because the key set of its issuer is not available. |
 | `feature_unavailable` | 503 | The installation does not offer the feature. The message names the setting that turns it on, or the [cluster version](upgrading.md#the-cluster-version) it needs. |
 | `not_ready` | 503 | A readiness probe failed. |

@@ -26,10 +26,13 @@ func SetupMappings(app *Application) {
 	registerHealth(app)
 	app.Engine.GET("/metrics", gin.WrapH(metricsHandler(app.Metrics)))
 
-	v1 := app.Engine.Group("/v1/codeq")
+	// These answer on a node that is no member of its cluster too.
+	unattached := app.Engine.Group("/v1/codeq")
+	v1 := unattached.Group("", requireMember(app.CheckServing))
 	producer := v1.Group("", middleware.AuthMiddleware(app.ProducerValidator, app.Config))
 	worker := v1.Group("", middleware.WorkerAuthMiddleware(app.WorkerValidator, app.ProducerValidator))
-	anyAuth := v1.Group("", middleware.AnyAuthMiddleware(app.WorkerValidator, app.ProducerValidator, app.Config))
+	anyToken := middleware.AnyAuthMiddleware(app.WorkerValidator, app.ProducerValidator, app.Config)
+	anyAuth := v1.Group("", anyToken)
 	// The body limit runs after authentication, the binding route allow-list
 	// and worker scope checks, and before leader forwarding, so every node
 	// applies it itself.
@@ -73,10 +76,10 @@ func SetupMappings(app *Application) {
 		anyAuth.GET("/tasks/:id/result", taskshttp.NewGetResultController(app.Results).Handle)
 
 		// Raft status — local-node view of per-shard leadership.
-		// Public (anyAuth) so ops tooling and Prometheus scrapers
+		// Public (any token) so ops tooling and Prometheus scrapers
 		// can poll without an admin token. The payload reveals no
 		// task data, only routing metadata (peer IDs + bind addrs).
-		anyAuth.GET("/raft/status", raftstatushttp.NewRaftStatusController(adaptRaftGroups(app.RaftGroups)).Handle)
+		unattached.GET("/raft/status", anyToken, raftstatushttp.NewRaftStatusController(adaptRaftGroups(app.RaftGroups)).Handle)
 
 		// The administrative routes, one group per scope that opens them, so
 		// a route cannot be added without choosing its scope. An administrator

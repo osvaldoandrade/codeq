@@ -20,8 +20,9 @@ const (
 	bodyLive           = `{"status":"ok"}`
 	bodyReadyStorage   = `{"status":"ok","checks":[{"name":"storage","status":"ok"}]}`
 	bodyStorageFailed  = `{"checks":[{"name":"storage","status":"failed"}],"error":"not_ready","message":"the node cannot serve its role now","status":"unavailable"}`
-	bodyReadyRaft      = `{"status":"ok","checks":[{"name":"storage","status":"ok"},{"name":"raft","status":"ok"}]}`
-	bodyRaftLeaderLost = `{"checks":[{"name":"storage","status":"ok"},{"name":"raft","status":"failed"}],"error":"not_ready","message":"the node cannot serve its role now","status":"unavailable"}`
+	bodyReadyRaft      = `{"status":"ok","checks":[{"name":"storage","status":"ok"},{"name":"membership","status":"ok"},{"name":"raft","status":"ok"}]}`
+	bodyRaftLeaderLost = `{"checks":[{"name":"storage","status":"ok"},{"name":"membership","status":"ok"},{"name":"raft","status":"failed"}],"error":"not_ready","message":"the node cannot serve its role now","status":"unavailable"}`
+	bodyNoMember       = `{"checks":[{"name":"storage","status":"ok"},{"name":"membership","status":"failed"},{"name":"raft","status":"failed"}],"error":"not_ready","message":"the node cannot serve its role now","status":"unavailable"}`
 )
 
 // healthGet calls an endpoint the way a probe does: without a token. It reads

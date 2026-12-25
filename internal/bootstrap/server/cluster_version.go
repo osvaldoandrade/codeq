@@ -267,46 +267,80 @@ func earlyFeatures(cfg *config.Config) []clusterversion.Feature {
 	return early
 }
 
-// checkPeers asks the peers which cluster they belong to, before Raft can
-// mix this node's log with theirs. It refuses to start when a peer names
-// another cluster and none names this node's. A peer that does not answer in
-// time says nothing: when a whole cluster starts, nobody answers yet.
-func (rt *pebbleRuntime) checkPeers() error {
-	own := rt.member.membership.ID()
-	if own == "" {
-		return nil
-	}
+// peerReport is what another node said about itself. peer is its ID, or its
+// URL when raft.join names it.
+type peerReport struct {
+	clusterversion.Report
+	peer string
+}
+
+// askPeers asks the other nodes who they are. One that does not answer in time
+// is left out: when a whole cluster starts, nobody answers yet.
+func (rt *pebbleRuntime) askPeers() []peerReport {
 	ctx, cancel := context.WithTimeout(rt.bgCtx, peerCheckTimeout)
 	defer cancel()
 	var (
 		mu      sync.Mutex
 		asked   sync.WaitGroup
-		same    bool
-		foreign []*clusterversion.ForeignClusterError
+		reports []peerReport
 	)
-	for id := range rt.directory.All() {
-		if id == rt.cfg.Raft.SelfID {
-			continue
-		}
+	ask := func(peer string, question func() (clusterversion.Report, error)) {
 		asked.Go(func() {
-			report, err := rt.peers.Report(ctx, id)
-			if err != nil || report.ClusterID == "" {
+			report, err := question()
+			if err != nil {
 				return
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if report.ClusterID == own {
-				same = true
-				return
-			}
-			foreign = append(foreign, &clusterversion.ForeignClusterError{Own: own, Other: report.ClusterID, Peer: id})
+			reports = append(reports, peerReport{Report: report, peer: peer})
 		})
 	}
+	for id := range rt.directory.All() {
+		if id != rt.cfg.Raft.SelfID {
+			ask(id, func() (clusterversion.Report, error) { return rt.peers.Report(ctx, id) })
+		}
+	}
+	for _, addr := range rt.cfg.Raft.Join {
+		ask(addr, func() (clusterversion.Report, error) { return rt.peers.At(ctx, addr) })
+	}
 	asked.Wait()
+	slices.SortFunc(reports, func(a, b peerReport) int { return strings.Compare(a.peer, b.peer) })
+	return reports
+}
+
+// checkPeers asks the peers which cluster they belong to, before Raft can
+// mix this node's log with theirs. A node that has no cluster yet asks only
+// the members it is to join.
+func (rt *pebbleRuntime) checkPeers() error {
+	switch own := rt.member.membership.ID(); {
+	case own != "":
+		return rt.checkCluster(own, rt.askPeers())
+	case len(rt.cfg.Raft.Join) > 0:
+		return rt.checkJoin(rt.askPeers())
+	default:
+		return nil
+	}
+}
+
+// checkCluster refuses to start when a peer names another cluster and none
+// names this node's.
+func (rt *pebbleRuntime) checkCluster(own string, peers []peerReport) error {
+	var (
+		same    bool
+		foreign []*clusterversion.ForeignClusterError
+	)
+	for _, p := range peers {
+		switch p.ClusterID {
+		case "":
+		case own:
+			same = true
+		default:
+			foreign = append(foreign, &clusterversion.ForeignClusterError{Own: own, Other: p.ClusterID, Peer: p.peer})
+		}
+	}
 	if len(foreign) == 0 {
 		return nil
 	}
-	slices.SortFunc(foreign, func(a, b *clusterversion.ForeignClusterError) int { return strings.Compare(a.Peer, b.Peer) })
 	if same {
 		rt.logger.Error("one peer belongs to this node's cluster and another does not; stop the other one", "err", foreign[0])
 		return nil

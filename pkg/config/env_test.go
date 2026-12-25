@@ -40,7 +40,7 @@ var textVariables = append(
 )
 
 // listVariables take a list of any words.
-var listVariables = []string{"WEBHOOKS_ALLOWED_SCHEMES", "WEBHOOKS_ALLOWED_HOSTS"}
+var listVariables = []string{"WEBHOOKS_ALLOWED_SCHEMES", "WEBHOOKS_ALLOWED_HOSTS", "RAFT_JOIN"}
 
 // Every variable is tried with a value that is no number, no boolean, no
 // pairs and no JSON. One that takes text keeps it as it is, one that takes a

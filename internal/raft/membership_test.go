@@ -3,10 +3,14 @@ package raft
 import (
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"testing"
 	"time"
 
+	hraft "github.com/hashicorp/raft"
+
+	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -21,6 +25,31 @@ func newcomer(t *testing.T, voters []*raftVoter, id string) *raftVoter {
 	t.Cleanup(func() { v.stop(t) })
 	v.start(t)
 	return v
+}
+
+// A leader makes itself known before it sends the list of the members. Until
+// that one is there the node cannot tell what it is in the group, and names
+// nobody that it could send a request to.
+func TestANodeWithoutMembersKnowsNoLeader(t *testing.T) {
+	network := &memoryNetwork{}
+	patient := Config{HeartbeatMS: 60_000, ElectionMS: 60_000, LeaderLeaseMS: 30_000} // it does not forget the leader during the test
+	added := newcomer(t, []*raftVoter{{network: network, cfg: patient}}, "n4")
+	leader := hraft.NewNetworkTransport(network.join("voter-n1"), 1, time.Second, io.Discard)
+	t.Cleanup(func() { _ = leader.Close() })
+
+	var heard hraft.AppendEntriesResponse
+	err := leader.AppendEntries("n4", hraft.ServerAddress(added.cfg.BindAddr), &hraft.AppendEntriesRequest{
+		RPCHeader: hraft.RPCHeader{ProtocolVersion: hraft.ProtocolVersionMax, ID: []byte("n1"), Addr: []byte("voter-n1")}, Term: 1,
+	}, &heard)
+	if err != nil || !heard.Success {
+		t.Fatalf("the heartbeat: %+v, %v", heard, err)
+	}
+	if _, id := added.raft.LeaderWithID(); id != "n1" {
+		t.Fatalf("Raft names %q as the leader; the test is about one it has heard from", id)
+	}
+	if id, addr := added.LeaderInfo(); id != "" || addr != "" || added.Standing() != membership.NotAdded {
+		t.Fatalf("a node that is %s follows %s at %s", added.Standing(), id, addr)
+	}
 }
 
 func testContext(t *testing.T) context.Context {

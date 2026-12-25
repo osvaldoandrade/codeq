@@ -15,6 +15,7 @@ import (
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/readiness"
@@ -29,6 +30,7 @@ import (
 // importing internal/raft transitively.
 type RaftGroupStatus interface {
 	IsLeader() bool
+	Standing() membership.Standing
 	SelfID() string
 	BindAddr() string
 	LeaderInfo() (id, addr string)
@@ -67,6 +69,9 @@ type Application struct {
 	// ClusterReport is what GET /version says about this node as a member of
 	// its cluster.
 	ClusterReport func() clusterversion.Report
+	// CheckServing returns why this node must not answer requests about tasks:
+	// it has not been added to its cluster, or was removed from it.
+	CheckServing func() error
 	// Fatal receives an error when the node can no longer run and the
 	// process has to stop: it met the state of another cluster, or its build
 	// cannot apply what the cluster has moved on to.

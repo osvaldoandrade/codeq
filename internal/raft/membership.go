@@ -9,6 +9,8 @@ import (
 	"time"
 
 	hraft "github.com/hashicorp/raft"
+
+	"github.com/osvaldoandrade/codeq/internal/core/membership"
 )
 
 // Member is one server in the configuration of a Raft group.
@@ -133,12 +135,12 @@ func (d *DB) member(id string) (Member, bool, error) {
 	return members[i], true, nil
 }
 
-// removed reports whether the group goes on without this node: the node has the
-// members of the group, and is none of them. One that was never added has no
-// members at all.
-func (d *DB) removed() bool {
+// Standing returns what this node is in the group, by the latest configuration
+// it has. It is cheap enough to ask for every request.
+func (d *DB) Standing() membership.Standing {
 	servers := d.raft.GetConfiguration().Configuration().Servers
-	return len(servers) > 0 && !slices.ContainsFunc(servers, func(s hraft.Server) bool { return string(s.ID) == d.cfg.SelfID })
+	i := slices.IndexFunc(servers, func(s hraft.Server) bool { return string(s.ID) == d.cfg.SelfID })
+	return membership.StandingIn(len(servers), i >= 0, i >= 0 && servers[i].Suffrage == hraft.Voter)
 }
 
 // Progress returns how far this node is with the log.

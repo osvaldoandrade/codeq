@@ -21,7 +21,8 @@ func TestMuxAdvertiseAddr(t *testing.T) {
 	}{
 		"no peers":                    {nil, ""},
 		"single voter wildcard entry": {map[string]string{advertiseTestSelf: advertiseTestBind}, ""},
-		"single voter named entry":    {map[string]string{advertiseTestSelf: advertiseTestSelfPeer}, ""},
+		// It can grow, and a node that joins has one entry too.
+		"single voter named entry": {map[string]string{advertiseTestSelf: advertiseTestSelfPeer}, advertiseTestSelfPeer},
 		"voter group": {map[string]string{
 			advertiseTestSelf: advertiseTestSelfPeer,
 			"codeq-1":         "codeq-1.ns:7000",

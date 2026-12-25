@@ -329,6 +329,9 @@ func startBehindAnOldLeader(t *testing.T) (c *versionCluster, old *versionNode, 
 		}
 		c.waitWrites()
 	}
+	for _, n := range upgraded {
+		wait.Until(t, wait.DefaultTimeout, n.id+" to hear that it is a member", func() bool { return n.app.CheckServing() == nil })
+	}
 	return c, old, upgraded
 }
 

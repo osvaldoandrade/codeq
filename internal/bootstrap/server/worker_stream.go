@@ -37,6 +37,7 @@ func startWorkerStreamServer(
 	sessions *worker.Sessions,
 	security *tls.Config,
 	logger *slog.Logger,
+	opts ...grpc.ServerOption,
 ) (*grpcServerHandle, error) {
 	addr := strings.TrimSpace(cfg.WorkerStreamAddr)
 	if addr == "" {
@@ -62,7 +63,7 @@ func startWorkerStreamServer(
 	server.Limits, server.RateLimits = declaredLimits(cfg), rates
 	server.Sessions = sessions
 
-	grpcSrv := grpc.NewServer(streamOptions(server.Limits, security)...)
+	grpcSrv := grpc.NewServer(append(opts, streamOptions(server.Limits, security)...)...)
 	workerpb.RegisterWorkerStreamServer(grpcSrv, server)
 	go func() {
 		if err := grpcSrv.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
