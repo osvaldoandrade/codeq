@@ -23,6 +23,16 @@ func (d *DB) SetTopicPolicyReader(reader TopicPolicyReader) { d.policyReader = r
 // before requests and reapers start.
 func (d *DB) SetPolicyDefaults(defaults queuetopic.Policy) { d.policyDefaults = defaults }
 
+// SetPolicyEnforcement sets how the store asks whether the cluster enforces
+// topic policies. Releases before v0.7.0 store them and apply the rules of
+// absolute expiry only, and while the answer is no this store does the same.
+// The question is asked for every task, so it has to be cheap; the answer may
+// turn from no to yes at any time, and never back. Call it before requests and
+// reapers start.
+func (d *DB) SetPolicyEnforcement(enabled func() bool) { d.enforcement = enabled }
+
+func (d *DB) enforcesPolicies() bool { return d.enforcement != nil && d.enforcement() }
+
 // queuePolicy is the policy a queue works under: what its topic says, and the
 // defaults of the server for the rest.
 type queuePolicy struct {
@@ -43,13 +53,33 @@ func (d *DB) policyFor(ctx context.Context, cmd domain.Command, tenant string) (
 	return queuePolicy{Policy: topic.WithDefaults(d.policyDefaults), hasTopic: found}, nil
 }
 
-// queueTopic returns what the topic of a queue says, or the zero Policy and
-// false for a queue without one.
+// queueTopic returns what the topic of a queue says that the cluster applies,
+// or the zero Policy and false for a queue without one.
+//
+// Commands that differ in case only name one queue, because its keys are in
+// lower case, and so are the names of topics. An enforced policy therefore
+// holds for all of them. The rules of absolute expiry were always looked up
+// under the command as it is written, and stay like that.
 func (d *DB) queueTopic(ctx context.Context, cmd domain.Command, tenant string) (queuetopic.Policy, bool, error) {
+	name := topicOf(cmd, tenant)
+	if !d.enforcesPolicies() {
+		policy, found, err := d.topicPolicy(ctx, tenant, name)
+		return policy.Unenforced(), found, err
+	}
+	queue := strings.ToLower(name)
+	policy, found, err := d.topicPolicy(ctx, tenant, queue)
+	if queue != name {
+		policy.AbsoluteExpiry, policy.VisibilityFloor = false, nil
+	}
+	return policy, found, err
+}
+
+// topicPolicy reads the policy of a topic of the tenant, or the zero Policy
+// and false when there is no such topic.
+func (d *DB) topicPolicy(ctx context.Context, tenant, name string) (queuetopic.Policy, bool, error) {
 	if d.policyReader == nil {
 		return queuetopic.Policy{}, false, nil
 	}
-	name := topicOf(cmd, tenant)
 	topic, err := d.policyReader.Get(ctx, tenant, name)
 	if _, missing := errors.AsType[*queuetopic.NotFoundError](err); missing {
 		return queuetopic.Policy{}, false, nil

@@ -33,12 +33,15 @@ type TopicStore struct {
 	durable  func() bool
 	// cache answers Get. Upsert and Delete decide from the store itself.
 	cache *topicCache
+	// enforced reports whether policies are enforced, and so whether the
+	// dead-letter topic of a topic matters. Nil means no.
+	enforced func() bool
 }
 
 // NewTopicStore builds a tenant-scoped topic catalog over Pebble.
 func NewTopicStore(db *DB, otherShards ...*DB) *TopicStore {
 	dbs := append([]*DB{db}, otherShards...)
-	return &TopicStore{db: db, cache: db.topicCache(), durable: func() bool {
+	return &TopicStore{db: db, cache: db.topicCache(), enforced: db.enforcesPolicies, durable: func() bool {
 		for _, shard := range dbs {
 			if !shard.DurableWrites() {
 				return false
@@ -93,6 +96,9 @@ func (s *TopicStore) Upsert(ctx context.Context, desired queuetopic.Topic) (queu
 	if exists && queuetopic.SamePolicy(current.Policy, desired.Policy) {
 		return current, false, false, nil
 	}
+	if err := s.checkDeadLetterTopic(desired); err != nil {
+		return queuetopic.Topic{}, false, false, err
+	}
 
 	created := !exists
 	changed := exists
@@ -112,6 +118,23 @@ func (s *TopicStore) Upsert(ctx context.Context, desired queuetopic.Topic) (queu
 		return queuetopic.Topic{}, false, false, fmt.Errorf("persist queue topic %q: %w", desired.TopicID, err)
 	}
 	return desired, created, changed, nil
+}
+
+// checkDeadLetterTopic refuses a topic whose dead letters would come back to
+// it. The caller holds s.mu, so no other topic changes meanwhile. A topic with
+// absolute expiry keeps its dead letters, whatever it names.
+//
+// A policy that is stored already is confirmed without this check, also one
+// from before v0.7.0, when a topic had to name another and nobody looked at it.
+// The tasks of such a circle do not go around in it (dead_letter_routing.go).
+func (s *TopicStore) checkDeadLetterTopic(desired queuetopic.Topic) error {
+	if s.enforced == nil || !s.enforced() || desired.Policy.AbsoluteExpiry {
+		return nil
+	}
+	return queuetopic.CheckDeadLetterTopic(desired.TopicName, desired.Policy.DeadLetterTopicRef, func(name string) (queuetopic.Policy, bool, error) {
+		topic, exists, err := s.read(queuetopic.PhysicalID(desired.TenantID, name))
+		return topic.Policy, exists, err
+	})
 }
 
 func (s *TopicStore) preserveAbsolutePolicy(ctx context.Context, current queuetopic.Topic, desired *queuetopic.Topic, exists bool) error {

@@ -150,6 +150,9 @@ type DB struct {
 
 	// policyDefaults is the policy of a queue without a topic (policyFor).
 	policyDefaults queuetopic.Policy
+	// enforcement answers whether the cluster enforces topic policies. Nil
+	// means no. See SetPolicyEnforcement.
+	enforcement func() bool
 	// topics is the cache of the topic catalog, in the shard that holds the
 	// catalog. It is nil in the others.
 	topics atomic.Pointer[topicCache]
