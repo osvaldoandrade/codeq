@@ -121,3 +121,7 @@ lands. Everything else a release changes is in [CHANGELOG.md](CHANGELOG.md).
   `pkg/app` moves to the public entry point that replaces it in v0.6.0.
   Nothing replaces `pkg/persistence`: the server does not use it
   ([#771](https://github.com/osvaldoandrade/codeq/issues/771)).
+
+## 0.5.17
+
+No incompatible changes.

@@ -9,6 +9,27 @@ The sections are built at release time from the fragments that pull requests
 add to [`changelog.d/`](changelog.d/README.md). A pull request adds a fragment
 and leaves this file alone.
 
+## [0.5.17] - 2026-12-25
+
+### Security
+
+- A stored task could keep the server from starting. While a ready task of a
+  command named `pending`, or a delayed task of a command named `delayed`, was
+  in the store, the server stopped with a panic at its next start, and a Raft
+  node when it became the leader. Both are valid names, and any producer can
+  create such a task. Releases up to v0.5.16 are affected, so upgrade. A server
+  that was stopped by this starts again with this release, and its tasks are
+  intact
+  ([#828](https://github.com/osvaldoandrade/codeq/issues/828)).
+
+### Fixed
+
+- Ready tasks of a tenant named `pending`, `delayed` or `inprog` are found
+  again after a restart. Before, they stayed in the store and no worker could
+  claim them until they were written the next time. The stored format does not
+  change
+  ([#828](https://github.com/osvaldoandrade/codeq/issues/828)).
+
 ## [0.5.16] - 2026-12-25
 
 ### Security
