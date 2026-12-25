@@ -34,11 +34,10 @@ func (c resultCounter) SendMsg(m any) error {
 	return c.ClientStream.SendMsg(m)
 }
 
-// completeOnStream has a Go worker client complete the tasks ids of command with
-// Completed(nil), which its documentation offers for a task without a payload.
-// The client asks for batch tasks at a time. It reports how many results it sent
-// alone and how many batches.
-func (s *bindingSuite) completeOnStream(command string, ids []string, batch int) (single, batches int32) {
+// completeOnStream has a Go worker client complete the tasks ids of command, each
+// with result. The client asks for batch tasks at a time. It reports how many
+// results it sent alone and how many batches.
+func (s *bindingSuite) completeOnStream(command string, ids []string, batch int, result map[string]any) (single, batches int32) {
 	s.t.Helper()
 	sent := resultCounter{single: new(atomic.Int32), batches: new(atomic.Int32)}
 	count := func(ctx context.Context, desc *grpc.StreamDesc, conn *grpc.ClientConn, method string, open grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
@@ -57,7 +56,7 @@ func (s *bindingSuite) completeOnStream(command string, ids []string, batch int)
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		_ = worker.Run(ctx, func(context.Context, workerclient.Task) workerclient.Result { return workerclient.Completed(nil) })
+		_ = worker.Run(ctx, func(context.Context, workerclient.Task) workerclient.Result { return workerclient.Completed(result) })
 	}()
 	defer func() { stop(); <-ended }()
 	wait.Until(s.t, wait.DefaultTimeout, "the worker client to complete its tasks", func() bool {
@@ -74,7 +73,8 @@ func (s *bindingSuite) completeOnStream(command string, ids []string, batch int)
 // TestCompletionWithoutAPayloadE2E: a worker with nothing to report completes its
 // tasks in each of the four ways to submit a result, and they are done after one
 // delivery. Nobody invents a payload: the stored result has none, and the
-// callback says null, as it does for a failure.
+// callback says null, as it does for a failure. The Go client documents
+// Completed(nil) for such a task.
 func TestCompletionWithoutAPayloadE2E(t *testing.T) {
 	s := newBindingSuite(t)
 	sink := newCaptureSink()
@@ -96,12 +96,12 @@ func TestCompletionWithoutAPayloadE2E(t *testing.T) {
 			s.expect(r, http.StatusOK, "", "batch of results over HTTP")
 		},
 		"stream": func(command string, ids []string) {
-			if single, batches := s.completeOnStream(command, ids, 1); single != 2 || batches != 0 {
+			if single, batches := s.completeOnStream(command, ids, 1, nil); single != 2 || batches != 0 {
 				t.Fatalf("the client sent %d results and %d batches, want each result alone", single, batches)
 			}
 		},
 		"stream-batch": func(command string, ids []string) {
-			if single, batches := s.completeOnStream(command, ids, 2); single != 0 || batches != 1 {
+			if single, batches := s.completeOnStream(command, ids, 2, nil); single != 0 || batches != 1 {
 				t.Fatalf("the client sent %d results and %d batches, want one batch", single, batches)
 			}
 		},

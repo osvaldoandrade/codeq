@@ -4,24 +4,27 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+
+	"github.com/gin-gonic/gin"
+	"github.com/gin-gonic/gin/binding"
 )
 
-// canonicalPayload preserves absolute-task numeric lexemes across HTTP ingress.
-// Legacy requests retain the previous any/float64 normalization and hash.
-func canonicalPayload(raw json.RawMessage, preserveNumbers bool) (string, error) {
+// nullPayload is the payload of an item of a batch that has none.
+const nullPayload = "null"
+
+// canonicalPayload is the payload of a create as it is stored: one JSON value
+// without white space, with the keys of its objects sorted and its numbers as
+// the producer wrote them. A float64 would change the last digits of a whole
+// number above 2^53, which many IDs are.
+func canonicalPayload(raw json.RawMessage) (string, error) {
 	if len(raw) == 0 {
-		raw = json.RawMessage("null")
+		return nullPayload, nil
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
-	if preserveNumbers {
-		decoder.UseNumber()
-	}
+	decoder.UseNumber()
 	var value any
 	if err := decoder.Decode(&value); err != nil {
 		return "", errInvalidPayload
-	}
-	if preserveNumbers && value == nil {
-		return "", errPayloadRequired
 	}
 	if decoder.Decode(new(any)) != io.EOF {
 		return "", errInvalidPayload
@@ -31,4 +34,15 @@ func canonicalPayload(raw json.RawMessage, preserveNumbers bool) (string, error)
 		return "", err
 	}
 	return string(b), nil
+}
+
+// bindResults reads a body that submits results into req, as ShouldBindJSON
+// does, and leaves the numbers of a result as the worker wrote them.
+func bindResults(c *gin.Context, req any) error {
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.UseNumber()
+	if err := decoder.Decode(req); err != nil {
+		return err
+	}
+	return binding.Validator.ValidateStruct(req)
 }

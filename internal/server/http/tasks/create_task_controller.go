@@ -57,7 +57,7 @@ func (h *createTaskController) Handle(c *gin.Context) {
 		respondError(c, apierror.Body(err))
 		return
 	}
-	if bytes.Equal(bytes.TrimSpace(req.Payload), []byte("null")) {
+	if bytes.Equal(bytes.TrimSpace(req.Payload), []byte(nullPayload)) {
 		respondError(c, errPayloadRequired)
 		return
 	}
@@ -107,9 +107,12 @@ func createTask(c *gin.Context, svc taskCreator, scope *authclaims.BindingScope,
 	if !validIdempotencyKey(req.Idempotency) {
 		return nil, errInvalidIdempotency
 	}
-	payloadJSON, err := canonicalPayload(req.Payload, req.ExpiresAt != "")
+	payloadJSON, err := canonicalPayload(req.Payload)
 	if err != nil {
 		return nil, err
+	}
+	if payloadJSON == nullPayload && req.ExpiresAt != "" {
+		return nil, errPayloadRequired
 	}
 	runAt, err := req.runAt()
 	if err != nil {

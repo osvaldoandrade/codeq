@@ -47,8 +47,8 @@ func taskCmd(baseURL, producerToken, workerToken *string, admin *bool, ui *ui) *
 			if strings.TrimSpace(payload) == "" {
 				return errors.New("payload is required")
 			}
-			var payloadObj any
-			if err := json.Unmarshal([]byte(payload), &payloadObj); err != nil {
+			var payloadJSON json.RawMessage // as it was typed, with every digit of its numbers
+			if err := json.Unmarshal([]byte(payload), &payloadJSON); err != nil {
 				return fmt.Errorf("invalid payload JSON: %w", err)
 			}
 
@@ -59,7 +59,7 @@ func taskCmd(baseURL, producerToken, workerToken *string, admin *bool, ui *ui) *
 			c := newClient(*baseURL, *producerToken, *workerToken, *admin)
 			body := map[string]any{
 				"command":  event,
-				"payload":  payloadObj,
+				"payload":  payloadJSON,
 				"priority": priority,
 			}
 			if webhook != "" {

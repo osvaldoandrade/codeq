@@ -16,6 +16,7 @@ import (
 type recordedRequest struct {
 	method, path, authorization, role string
 	body                              map[string]any
+	raw                               string
 }
 
 // fakeServer answers every request with status and reply and records it.
@@ -28,7 +29,7 @@ func fakeServer(t *testing.T, status int, reply string) (*httptest.Server, func(
 		var body map[string]any
 		_ = json.Unmarshal(raw, &body)
 		mu.Lock()
-		seen = append(seen, recordedRequest{r.Method, r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("X-Role"), body})
+		seen = append(seen, recordedRequest{r.Method, r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("X-Role"), body, string(raw)})
 		mu.Unlock()
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, reply)
@@ -86,6 +87,18 @@ func TestTaskCreateSendsTheTaskAsTheProducer(t *testing.T) {
 	}
 	if payload, _ := got.body["payload"].(map[string]any); payload["jobId"] != float64(500) {
 		t.Errorf("payload = %v, want the JSON object, not a string", got.body["payload"])
+	}
+}
+
+// A float64 would send 1234567890123456800 and 1.1.
+func TestTaskCreateSendsEveryDigitOfThePayload(t *testing.T) {
+	srv, seen := fakeServer(t, http.StatusAccepted, `{"id":"task-1","status":"PENDING"}`)
+	const payload = `{"order":1234567890123456789,"price":1.10}`
+	if err := run(t, "task", "create", "--base-url", srv.URL, "--producer-token", "tok", "--event", "e", "--payload", payload); err != nil {
+		t.Fatalf("task create: %v", err)
+	}
+	if requests := seen(); len(requests) != 1 || !strings.Contains(requests[0].raw, `"payload":`+payload) {
+		t.Errorf("the server got %+v, want the payload %s", requests, payload)
 	}
 }
 
