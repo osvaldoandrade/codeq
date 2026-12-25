@@ -30,6 +30,8 @@ const (
 	// and sharedLimit how many tasks of one may be in progress.
 	sharedKeys  = 3
 	sharedLimit = 2
+	// holdSeconds is the longest delay of a nacked task of the ordered queue.
+	holdSeconds = 4
 	// probeTimeout bounds one create of a probe.
 	probeTimeout = 2 * time.Second
 	// deadlineShare is the percentage of deliveries a worker finishes right
@@ -520,7 +522,7 @@ func (k *worker) misbehave(c *claimed) {
 	case roll < 74:
 		k.finish(c, StatusFailed)
 	case roll < 84:
-		k.api.Nack(k.client, k.pick.node(), k.id, c, k.rng.IntN(2))
+		k.api.Nack(k.client, k.pick.node(), k.id, c, k.delay(c))
 	case roll < 92:
 		k.api.Abandon(k.client, k.pick.node(), k.id, c)
 	case roll < 96:
@@ -538,6 +540,16 @@ func (k *worker) misbehave(c *claimed) {
 			k.api.Result(k.client, node, k.id, c, StatusCompleted, token)
 		}()
 	}
+}
+
+// delay is for how many seconds nobody may claim a task that the worker nacks. One
+// of the ordered queue keeps the tasks behind it waiting meanwhile, and half of them
+// do so for longer than an election takes, so that a new leader has to know of it.
+func (k *worker) delay(c *claimed) int {
+	if c.task.Command == commandOrdered && k.rng.IntN(2) == 0 {
+		return holdSeconds
+	}
+	return k.rng.IntN(2)
 }
 
 // attend works in steps and sends a heartbeat after each. When the server says

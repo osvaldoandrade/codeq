@@ -66,7 +66,9 @@ windows that only exist while a message is on its way.
 - Three producers fill an [ordered](dispatch-limits.md#tasks-in-order) queue, each
   with a key of its own. They wait for the answer to one create before they send
   the next, and send three in a row, so that a task that fails or comes back has
-  others behind it.
+  others behind it. Half of the tasks that a worker nacks there wait four seconds
+  for their next delivery, longer than an election takes: the new leader must not
+  hand out the ones behind them.
 - Eight worker loops under four worker identities claim with long-poll and
   then complete, fail, nack or abandon the task, or stop answering so the
   lease expires. Some of those come back after the lease is gone and submit
