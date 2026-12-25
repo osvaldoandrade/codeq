@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	pebbledb "github.com/cockroachdb/pebble"
+
+	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 )
 
 // stableStore implements hashicorp/raft.StableStore over Pebble. Term,
@@ -17,14 +19,14 @@ import (
 // GetUint64 → (0, nil). raft itself is permissive in api.go but the
 // documented contract is the safer one to honor.
 type stableStore struct {
-	pebble       *pebbledb.DB
-	writeOptions *pebbledb.WriteOptions
+	pebble *pebbledb.DB
+	writer *walsync.Writer
 }
 
 var stableKeyPrefix = []byte("raft/stable/")
 
-func newStableStore(p *pebbledb.DB) *stableStore {
-	return &stableStore{pebble: p, writeOptions: pebbledb.NoSync}
+func newStableStore(w *walsync.Writer) *stableStore {
+	return &stableStore{pebble: w.DB(), writer: w}
 }
 
 func stableKey(key []byte) []byte {
@@ -35,7 +37,7 @@ func stableKey(key []byte) []byte {
 }
 
 func (s *stableStore) Set(key, val []byte) error {
-	return s.pebble.Set(stableKey(key), val, s.writeOptions)
+	return s.writer.Set(stableKey(key), val)
 }
 
 func (s *stableStore) Get(key []byte) ([]byte, error) {

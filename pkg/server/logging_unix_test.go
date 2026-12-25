@@ -24,6 +24,9 @@ type startedBinary struct {
 	logs string
 	// stop ends it as an orchestrator does and returns its exit status.
 	stop func() int
+	// process is the server, and ended is closed once it is gone.
+	process *os.Process
+	ended   <-chan struct{}
 }
 
 // startBinary starts a server binary configured by the file body and env.
@@ -77,7 +80,7 @@ func startBinary(t *testing.T, body string, env map[string]string) *startedBinar
 		if !up {
 			t.Fatalf("the server did not answer within %s", runTimeout)
 		}
-		return &startedBinary{url: url, logs: out.Name(), stop: func() int {
+		return &startedBinary{url: url, logs: out.Name(), process: cmd.Process, ended: ended, stop: func() int {
 			_ = cmd.Process.Signal(syscall.SIGTERM)
 			select {
 			case <-ended:

@@ -8,12 +8,14 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 	hraft "github.com/hashicorp/raft"
+
+	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 )
 
 // readSnapshot replaces the state of db with a snapshot stream, as Raft does
 // on a follower that is too far behind.
 func readSnapshot(r io.Reader, db *pebbledb.DB) error {
-	return newFSM(db).Restore(io.NopCloser(r))
+	return newFSM(walsync.NewWriter(db, false)).Restore(io.NopCloser(r))
 }
 
 func openSnapshotTestDB(t *testing.T) *pebbledb.DB {

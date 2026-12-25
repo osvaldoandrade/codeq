@@ -120,12 +120,14 @@ func TestStorageAdmissionSimulatedVolumeReachesThreshold(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	const total = 16 << 20
+	var sampled diskguard.Usage // what the guard saw last
 	stat := func(string) (diskguard.Usage, error) {
 		used := dirBytes(t, dir)
 		if used > total {
 			used = total
 		}
-		return diskguard.Usage{TotalBytes: total, FreeBytes: total - used}, nil
+		sampled = diskguard.Usage{TotalBytes: total, FreeBytes: total - used}
+		return sampled, nil
 	}
 	guard, err := diskguard.New(diskguard.Config{Path: dir, MaxUsedFraction: 0.80, Stat: stat, Interval: time.Nanosecond})
 	if err != nil {
@@ -156,8 +158,10 @@ func TestStorageAdmissionSimulatedVolumeReachesThreshold(t *testing.T) {
 	if accepted == 0 {
 		t.Fatal("guard refused before the volume filled")
 	}
-	if u, _ := guard.Refresh(); u.UsedFraction() < 0.80 {
-		t.Fatalf("refused at %.2f used, below the threshold", u.UsedFraction())
+	// The sample that refused the create, not a new one: Pebble frees space in
+	// the background, a flushed log or a compacted table at a time.
+	if used := sampled.UsedFraction(); used < 0.80 {
+		t.Fatalf("refused at %.2f used, below the threshold", used)
 	}
 	if _, ok, err := tasks.Claim(ctx, "w1", []domain.Command{admissionCmd}, 60, 50, 3, "tenant-a"); err != nil || !ok {
 		t.Fatalf("claim on a full volume: ok=%v err=%v", ok, err)

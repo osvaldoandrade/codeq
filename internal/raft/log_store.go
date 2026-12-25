@@ -9,6 +9,8 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 	codec "github.com/hashicorp/go-msgpack/v2/codec"
 	hraft "github.com/hashicorp/raft"
+
+	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 )
 
 // logStore implements hashicorp/raft.LogStore over Pebble. Entries live
@@ -16,13 +18,12 @@ import (
 // encoded hraft.Log structs (same encoding hashicorp/raft-boltdb uses,
 // so the wire shape is unsurprising).
 //
-// Multi-write atomicity uses a Pebble batch; single-writes use Set with
-// the default no-sync write options. The hashicorp/raft engine calls
+// Multi-write atomicity uses a Pebble batch. The hashicorp/raft engine calls
 // StoreLogs with batches of new entries and never interleaves writers
 // with itself, so we don't need internal locking.
 type logStore struct {
-	pebble       *pebbledb.DB
-	writeOptions *pebbledb.WriteOptions
+	pebble *pebbledb.DB
+	writer *walsync.Writer
 	// cut, when set, runs before the entries from an index to the end of the
 	// log are removed. An error keeps them; raft tries again.
 	cut func(from uint64) error
@@ -43,8 +44,8 @@ var (
 	msgpackHandle = &codec.MsgpackHandle{}
 )
 
-func newLogStore(p *pebbledb.DB) *logStore {
-	return &logStore{pebble: p, writeOptions: pebbledb.NoSync}
+func newLogStore(w *walsync.Writer) *logStore {
+	return &logStore{pebble: w.DB(), writer: w}
 }
 
 func logKey(index uint64) []byte {
@@ -137,7 +138,7 @@ func (s *logStore) StoreLog(log *hraft.Log) error {
 	if err != nil {
 		return err
 	}
-	return s.pebble.Set(logKey(log.Index), enc, s.writeOptions)
+	return s.writer.Set(logKey(log.Index), enc)
 }
 
 // StoreLogs appends a batch of log entries atomically. raft calls this
@@ -158,7 +159,7 @@ func (s *logStore) StoreLogs(logs []*hraft.Log) error {
 			return err
 		}
 	}
-	return b.Commit(s.writeOptions)
+	return s.writer.Commit(b)
 }
 
 // DeleteRange removes log entries in [min, max] inclusive. raft calls
@@ -193,5 +194,5 @@ func (s *logStore) DeleteRange(min, max uint64) error {
 			break
 		}
 	}
-	return s.pebble.DeleteRange(logKey(min), endNext, s.writeOptions)
+	return s.writer.DeleteRange(logKey(min), endNext)
 }

@@ -10,6 +10,8 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 	hraft "github.com/hashicorp/raft"
+
+	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 )
 
 // newSnapshotStore wraps hashicorp/raft's FileSnapshotStore for the
@@ -140,10 +142,10 @@ func validateSnapshotHeader(br *bufio.Reader) error {
 	return nil
 }
 
-// restoreSnapshotEntries writes every (k, v) pair of the stream to db, in
-// batches. The caller has emptied the state before.
-func restoreSnapshotEntries(br *bufio.Reader, db *pebbledb.DB, options *pebbledb.WriteOptions) error {
-	batch := db.NewBatch()
+// restoreSnapshotEntries writes every (k, v) pair of the stream to the store
+// of w, in batches. The caller has emptied the state before.
+func restoreSnapshotEntries(br *bufio.Reader, w *walsync.Writer) error {
+	batch := w.DB().NewBatch()
 	defer func() { _ = batch.Close() }()
 	const flushEvery = 1024
 	pending := 0
@@ -160,18 +162,18 @@ func restoreSnapshotEntries(br *bufio.Reader, db *pebbledb.DB, options *pebbledb
 		}
 		pending++
 		if pending >= flushEvery {
-			if err := batch.Commit(options); err != nil {
+			if err := w.Commit(batch); err != nil {
 				return fmt.Errorf("snapshot batch commit: %w", err)
 			}
 			_ = batch.Close()
-			batch = db.NewBatch()
+			batch = w.DB().NewBatch()
 			pending = 0
 		}
 	}
 	if pending == 0 {
 		return nil
 	}
-	if err := batch.Commit(options); err != nil {
+	if err := w.Commit(batch); err != nil {
 		return fmt.Errorf("snapshot final commit: %w", err)
 	}
 	return nil

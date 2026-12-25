@@ -88,7 +88,8 @@ it is. The version never goes down.
    release before v0.7.0. Set the pin with the environment variable
    `RAFT_MAX_CLUSTER_VERSION`, which older releases ignore. The same setting in
    the configuration file, `raft.maxClusterVersion`, has to be deleted before
-   you go back to v0.6.x: it refuses a file with a key it does not know.
+   you go back to v0.6.x: it refuses a file with a key it does not know. So
+   does `syncIntervalMs` in `persistenceConfig`, which is new in v0.7.0 too.
 4. Replace the nodes one at a time: stop one, start the new release on the
    same data directory, and wait until `GET /readyz` answers `200` before you
    go on. The order does not matter. While a node is down the other two keep

@@ -19,6 +19,7 @@ import (
 	"github.com/cockroachdb/pebble/vfs/errorfs"
 
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
+	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -60,7 +61,7 @@ func testRawDurableDB(t *testing.T, fs vfs.FS, path string) (*DB, func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db := &DB{store: store, db: store.DB(), commitCh: make(chan *commitReq, commitChanBuf), stopCh: make(chan struct{}), stopped: make(chan struct{}), Leases: newLeaseTable(), fsyncOnCommit: true}
+	db := &DB{store: store, db: store.DB(), writer: walsync.NewWriter(store.DB(), true), commitCh: make(chan *commitReq, commitChanBuf), stopCh: make(chan struct{}), stopped: make(chan struct{}), Leases: newLeaseTable()}
 	go db.commitLoop()
 	var once sync.Once
 	closeDB := func() { once.Do(func() { _ = db.Close() }) }

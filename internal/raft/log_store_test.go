@@ -6,6 +6,8 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 	hraft "github.com/hashicorp/raft"
+
+	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 )
 
 func openLogStoreTestDB(t *testing.T) (*pebbledb.DB, *logStore) {
@@ -16,7 +18,7 @@ func openLogStoreTestDB(t *testing.T) (*pebbledb.DB, *logStore) {
 		t.Fatalf("pebble open: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	return db, newLogStore(db)
+	return db, newLogStore(walsync.NewWriter(db, false))
 }
 
 func TestLogStore_EmptyIndices(t *testing.T) {

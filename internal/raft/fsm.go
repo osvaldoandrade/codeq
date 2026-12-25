@@ -10,6 +10,8 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 	hraft "github.com/hashicorp/raft"
+
+	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 )
 
 // fsm implements hashicorp/raft.FSM over a Pebble store.
@@ -31,11 +33,11 @@ import (
 // with Apply (raft creates the pebble.Snapshot inside our Snapshot()
 // before returning the FSMSnapshot, so the view is point-in-time).
 type fsm struct {
-	pebble       *pebbledb.DB
-	writeOptions *pebbledb.WriteOptions
-	beforeApply  func(index uint64)  // see Config.BeforeApply
-	applied      func(writes []byte) // see Config.Applied
-	logOut       io.Writer
+	pebble      *pebbledb.DB
+	writer      *walsync.Writer
+	beforeApply func(index uint64)  // see Config.BeforeApply
+	applied     func(writes []byte) // see Config.Applied
+	logOut      io.Writer
 
 	// The snapshots and the log Raft runs on: what a start compares the
 	// record with, and what rebuild reads.
@@ -60,8 +62,8 @@ type fsm struct {
 	reached uint64
 }
 
-func newFSM(pebble *pebbledb.DB) *fsm {
-	return &fsm{pebble: pebble, writeOptions: pebbledb.NoSync, logOut: os.Stderr}
+func newFSM(w *walsync.Writer) *fsm {
+	return &fsm{pebble: w.DB(), writer: w, logOut: os.Stderr}
 }
 
 // hasWrites reports whether a log entry carries a batch for the state.
@@ -119,7 +121,7 @@ func (f *fsm) apply(log *hraft.Log) error {
 		f.recording = false
 		return fmt.Errorf("fsm apply: SetRepr: %w", err)
 	}
-	if err := batch.Commit(f.writeOptions); err != nil {
+	if err := f.writer.Commit(batch); err != nil {
 		f.recording = false
 		return fmt.Errorf("fsm apply: commit: %w", err)
 	}
@@ -177,7 +179,7 @@ func (f *fsm) restore(r io.Reader) error {
 	if err := f.clear(); err != nil {
 		return fmt.Errorf("fsm restore: %w", err)
 	}
-	err := restoreSnapshotEntries(br, f.pebble, f.writeOptions)
+	err := restoreSnapshotEntries(br, f.writer)
 	f.noteApplied(nil) // a reader may have seen the state while it was empty
 	if err != nil {
 		return fmt.Errorf("fsm restore: %w", err)
@@ -198,7 +200,7 @@ func (f *fsm) clear() error {
 		batch.DeleteRange([]byte(snapshotStatePrefix), []byte(snapshotStateEnd), nil),
 	)
 	if err == nil {
-		err = batch.Commit(f.writeOptions)
+		err = f.writer.Commit(batch)
 	}
 	f.noteApplied(nil)
 	if err != nil {

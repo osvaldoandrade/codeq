@@ -2,6 +2,12 @@ package metrics
 
 import "github.com/prometheus/client_golang/prometheus"
 
+// Outcomes of a background sync (StorageSyncs).
+const (
+	SyncOK    = "ok"
+	SyncError = "error"
+)
+
 // Data-volume, admission and engine-health metrics. They describe the local
 // node only; every Raft voter exports its own view of its own volume.
 var (
@@ -32,6 +38,14 @@ var (
 	StorageReserveBytes = prometheus.NewGauge(prometheus.GaugeOpts{Namespace: namespace, Name: "storage_reserve_bytes", Help: "Bytes held by the emergency reserve file on the data volume."})
 	// StorageReserveReleased counts emergency releases of the reserve file.
 	StorageReserveReleased = prometheus.NewCounter(prometheus.CounterOpts{Namespace: namespace, Name: "storage_reserve_released_total", Help: "Emergency releases of the reserve file on a critically full data volume."})
+
+	// StorageSyncs counts the background syncs of the write-ahead logs
+	// (persistenceConfig.syncIntervalMs), by outcome: SyncOK or SyncError.
+	StorageSyncs = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: namespace, Name: "storage_sync_total", Help: "Background syncs of the write-ahead log of a shard, by outcome (ok, error). The process stops after an error."}, []string{labelOutcome})
+	// StorageSyncDurationSeconds is how long the disk takes for one. The next
+	// starts after syncIntervalMs, or after ten times this if that is longer:
+	// that is how old an acknowledged write can be and still be lost.
+	StorageSyncDurationSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{Namespace: namespace, Name: "storage_sync_duration_seconds", Help: "Time the disk took for a background sync of the write-ahead log of a shard.", Buckets: []float64{0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5}})
 
 	// PebbleL0Files is the number of L0 sstables per shard.
 	PebbleL0Files = prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: namespace, Name: "pebble_l0_files", Help: "Pebble L0 sstable count per shard."}, []string{shardLabel})
@@ -83,6 +97,7 @@ func init() {
 		StorageAdmissionBlocked, StorageAdmissionRefused,
 		StorageSnapshotEstimateBytes, StorageSnapshotDiskBytes, RaftSnapshotRetain,
 		StorageStatErrors, StorageReserveBytes, StorageReserveReleased,
+		StorageSyncs, StorageSyncDurationSeconds,
 		PebbleL0Files, PebbleL0Sublevels, PebbleCompactionDebtBytes, PebbleDiskUsageBytes,
 		PebbleCacheCapacityBytes, PebbleMemTableBytes,
 		MemoryContainerLimitBytes, MemoryGoLimitBytes,

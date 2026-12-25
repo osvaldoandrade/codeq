@@ -19,6 +19,7 @@ import (
 	hraft "github.com/hashicorp/raft"
 
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
+	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
@@ -56,7 +57,7 @@ func (v *raftVoter) start(t *testing.T) {
 		v.applied = append(v.applied, index)
 		v.seen = append(v.seen, now)
 	}
-	if v.DB, err = OpenWithPebble(context.Background(), v.cfg, db); err != nil {
+	if v.DB, err = OpenWithPebble(context.Background(), v.cfg, walsync.NewWriter(db, v.cfg.FsyncOnCommit)); err != nil {
 		t.Fatalf("start %s: %v", v.cfg.SelfID, err)
 	}
 }
@@ -267,7 +268,7 @@ func (o *oldVoter) Restore(rc io.ReadCloser) error {
 	return errors.Join(
 		validateSnapshotHeader(br),
 		o.db.DeleteRange([]byte(snapshotStatePrefix), []byte(snapshotStateEnd), pebbledb.NoSync),
-		restoreSnapshotEntries(br, o.db, pebbledb.NoSync),
+		restoreSnapshotEntries(br, walsync.NewWriter(o.db, false)),
 	)
 }
 
@@ -290,7 +291,8 @@ func (v *raftVoter) runOldRelease(t *testing.T, keep int, fn func(o *oldVoter, r
 	cfg.HeartbeatTimeout, cfg.ElectionTimeout, cfg.LeaderLeaseTimeout = v.cfg.heartbeat(), v.cfg.election(), v.cfg.leaderLease()
 	cfg.LogOutput = io.Discard
 	o := &oldVoter{oldBuild: oldBuild{db}, keep: keep}
-	r, err := hraft.NewRaft(cfg, o, newLogStore(db), newStableStore(db), snaps, trans)
+	w := walsync.NewWriter(db, false)
+	r, err := hraft.NewRaft(cfg, o, newLogStore(w), newStableStore(w), snaps, trans)
 	if err != nil {
 		t.Fatal(err)
 	}

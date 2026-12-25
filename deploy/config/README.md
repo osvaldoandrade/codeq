@@ -102,6 +102,18 @@ The variables `PERSISTENCE_CONFIG`, `PRODUCER_AUTH_CONFIG` and
 `WORKER_AUTH_CONFIG` hold the JSON, and one that is set replaces the whole block
 of the file. In a mapping, quote a token that is a number.
 
+The settings of `persistenceConfig`, which have no variables of their own:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `path` | `./codeq-pebble` | The data directory. One process uses it at a time. |
+| `numShards` | `1` | How many Pebble stores hold the tasks. |
+| `fsyncOnCommit` | `false` | Whether a write is on the disk before it is acknowledged. |
+| `syncIntervalMs` | `100` | Without `fsyncOnCommit`, how often writes are synced to the disk in the background, in milliseconds. A slow disk is synced less often. `0` turns this off. |
+
+[docs/storage-safety.md](../../docs/storage-safety.md#when-an-acknowledged-write-is-on-the-disk)
+says what a crash can take in each mode.
+
 ## dev and prod
 
 `env` is `dev`, the default, or `prod`. The server logs the one it runs with

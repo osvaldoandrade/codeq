@@ -16,6 +16,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
+	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -98,7 +99,8 @@ func (e *NotLeaderError) Unwrap() error { return domain.ErrLeaderUnavailable }
 // so coalescing on top would just add latency.
 type DB struct {
 	store    *storeopen.Store
-	db       *pebbledb.DB // the store's Pebble; closed through store
+	db       *pebbledb.DB    // the store's Pebble; closed through store
+	writer   *walsync.Writer // makes every commit to it, Raft's included
 	seq      atomic.Uint64
 	commitCh chan *commitReq
 	stopCh   chan struct{}
@@ -146,7 +148,6 @@ type DB struct {
 	absoluteSweepAfter []byte
 	absoluteCapacity   int64
 	absoluteShard      string
-	fsyncOnCommit      bool
 
 	// policyDefaults is the policy of a queue without a topic (policyFor).
 	policyDefaults queuetopic.Policy
@@ -323,14 +324,14 @@ func Open(opts Options) (*DB, error) {
 	}
 
 	wrapper := &DB{
-		store:         store,
-		db:            store.DB(),
-		commitCh:      make(chan *commitReq, commitChanBuf),
-		stopCh:        make(chan struct{}),
-		stopped:       make(chan struct{}),
-		Leases:        newLeaseTable(),
-		unrouted:      newTopicWarnings(),
-		fsyncOnCommit: opts.FsyncOnCommit,
+		store:    store,
+		db:       store.DB(),
+		writer:   walsync.NewWriter(store.DB(), opts.FsyncOnCommit),
+		commitCh: make(chan *commitReq, commitChanBuf),
+		stopCh:   make(chan struct{}),
+		stopped:  make(chan struct{}),
+		Leases:   newLeaseTable(),
+		unrouted: newTopicWarnings(),
 	}
 	wrapper.stripes.seed = maphash.MakeSeed()
 	wrapper.ShareInFlight(wrapper.Leases.inFlight)
@@ -358,6 +359,7 @@ func (d *DB) Close() error {
 	// out from under it.
 	close(d.stopCh)
 	<-d.stopped
+	d.writer.Close()
 	return d.store.Close()
 }
 
@@ -376,6 +378,11 @@ func (d *DB) runOpen(fn func()) bool {
 // Raw exposes the underlying pebble.DB for advanced callers (tests,
 // migrations). Production repository code should go through the helpers.
 func (d *DB) Raw() *pebbledb.DB { return d.db }
+
+// Writer makes every commit to this store. Raft keeps its log and its vote in
+// the same store and commits through it as well, and a walsync.Loop syncs it
+// when commits do not.
+func (d *DB) Writer() *walsync.Writer { return d.writer }
 
 // OpenMarks names this open of the store and the one before it. Raft uses it
 // to tell whether anybody else has written the store since its last run.
@@ -482,7 +489,7 @@ func (d *DB) Set(key, value []byte) error {
 		}
 		return d.replicate(b)
 	}
-	return d.db.Set(key, value, d.writeOptions())
+	return d.writer.Set(key, value)
 }
 
 // Delete removes a key. Same semantics as Set re: replication.
@@ -499,7 +506,7 @@ func (d *DB) Delete(key []byte) error {
 		}
 		return d.replicate(b)
 	}
-	return d.db.Delete(key, d.writeOptions())
+	return d.writer.Delete(key)
 }
 
 // Batch returns a fresh batch the caller can populate and commit. Callers
@@ -620,7 +627,7 @@ func (d *DB) commitLoop() {
 			}
 		}
 
-		err := merged.Commit(d.writeOptions())
+		err := d.writer.Commit(merged)
 		_ = merged.Close()
 		for _, r := range reqs {
 			r.done <- err

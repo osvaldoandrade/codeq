@@ -12,13 +12,15 @@ func TestPebbleDecodesThePersistenceConfig(t *testing.T) {
 		block string
 		want  PebbleConfig
 	}{
-		"nothing":         {"", PebbleConfig{Path: "./codeq-pebble", NumShards: 1}},
-		"null":            {"null", PebbleConfig{Path: "./codeq-pebble", NumShards: 1}},
-		"path only":       {`{"path":"/data"}`, PebbleConfig{Path: "/data", NumShards: 1}},
-		"no path":         {`{"numShards":4}`, PebbleConfig{Path: "./codeq-pebble", NumShards: 4}},
-		"zero shards":     {`{"path":"/data","numShards":0}`, PebbleConfig{Path: "/data", NumShards: 1}},
-		"everything":      {`{"path":"/data","fsyncOnCommit":true,"numShards":8}`, PebbleConfig{Path: "/data", FsyncOnCommit: true, NumShards: 8}},
-		"keys in capital": {`{"PATH":"/data","NumShards":2}`, PebbleConfig{Path: "/data", NumShards: 2}},
+		"nothing":         {"", PebbleConfig{Path: "./codeq-pebble", SyncIntervalMS: 100, NumShards: 1}},
+		"null":            {"null", PebbleConfig{Path: "./codeq-pebble", SyncIntervalMS: 100, NumShards: 1}},
+		"path only":       {`{"path":"/data"}`, PebbleConfig{Path: "/data", SyncIntervalMS: 100, NumShards: 1}},
+		"no path":         {`{"numShards":4}`, PebbleConfig{Path: "./codeq-pebble", SyncIntervalMS: 100, NumShards: 4}},
+		"zero shards":     {`{"path":"/data","numShards":0}`, PebbleConfig{Path: "/data", SyncIntervalMS: 100, NumShards: 1}},
+		"no sync":         {`{"path":"/data","syncIntervalMs":0}`, PebbleConfig{Path: "/data", NumShards: 1}},
+		"null sync":       {`{"path":"/data","syncIntervalMs":null}`, PebbleConfig{Path: "/data", SyncIntervalMS: 100, NumShards: 1}},
+		"everything":      {`{"path":"/data","fsyncOnCommit":true,"syncIntervalMs":250,"numShards":8}`, PebbleConfig{Path: "/data", FsyncOnCommit: true, SyncIntervalMS: 250, NumShards: 8}},
+		"keys in capital": {`{"PATH":"/data","NumShards":2}`, PebbleConfig{Path: "/data", SyncIntervalMS: 100, NumShards: 2}},
 	} {
 		cfg := &Config{PersistenceConfig: json.RawMessage(c.block)}
 		got, err := cfg.Pebble()
@@ -42,6 +44,9 @@ func TestPebbleRefusesWhatItDoesNotKnow(t *testing.T) {
 		"a fraction":      {`{"numShards":1.5}`, nil, []string{"persistenceConfig.numShards"}},
 		"negative":        {`{"numShards":-1}`, nil, []string{"persistenceConfig.numShards"}},
 		"no boolean":      {`{"fsyncOnCommit":"yes"}`, nil, []string{"persistenceConfig.fsyncOnCommit"}},
+		"a duration":      {`{"syncIntervalMs":"100ms"}`, nil, []string{"persistenceConfig.syncIntervalMs"}},
+		"before now":      {`{"syncIntervalMs":-1}`, nil, []string{"persistenceConfig.syncIntervalMs"}},
+		"two negatives":   {`{"syncIntervalMs":-1,"numShards":-1}`, nil, []string{"persistenceConfig.syncIntervalMs", "persistenceConfig.numShards"}},
 		"no text":         {`{"path":7}`, nil, []string{"persistenceConfig.path"}},
 		"both kinds":      {`{"shards":4,"path":7}`, []string{"persistenceConfig.shards"}, []string{"persistenceConfig.path"}},
 		"a list":          {`["/data"]`, nil, []string{"persistenceConfig"}},

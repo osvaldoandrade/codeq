@@ -129,6 +129,69 @@ logs `raft snapshot space reclaimed before open` with the freed bytes, and is
 never fatal. It frees only snapshot copies; if the volume is still full the
 store fails to open as before and needs more space.
 
+## When an acknowledged write is on the disk
+
+`persistenceConfig` has two settings for it.
+
+**`fsyncOnCommit: true`**: every write is on the disk before it is
+acknowledged, and waits for that. A crash loses nothing that was acknowledged.
+
+**`fsyncOnCommit: false`**, the default: a write is acknowledged first and a sync
+of the write-ahead log follows in the background. The first write on a quiet
+server starts one at once. While writes go on, a sync starts `syncIntervalMs`
+(default 100) after the one before it did, or ten times as long after it as that
+one took, if that is longer. There is none while there is nothing to sync, and no
+write waits for one.
+
+The factor of ten leaves a slow disk its time: Pebble's flushes and compactions
+have to be synced as well, and when they fall behind Pebble holds back every
+write. The longer gap between two syncs counts in full when the power fails. When
+only the process is killed, less is lost as a rule: on a busy server the log also
+reaches the operating system without a sync, 32 KiB at a time, and stays there when
+the process dies. Do not rely on that. When the disk or the processor cannot keep
+up, the log waits in the memory of the process, and a kill can take megabytes of
+it.
+
+What a crash can take with the default:
+
+| What happens | What is lost |
+| --- | --- |
+| Normal shutdown (`SIGTERM`) | Nothing |
+| A single node is killed (`kill -9`, the OOM killer) or loses its power | The writes since the last sync: those of the last `syncIntervalMs`, or of ten times what a sync takes on your disk if that is longer |
+| The same happens to a minority of a cluster | Nothing. The leader sends the nodes what they lost |
+| The same happens to a majority of a cluster at about the same time | As on a single node |
+
+With several shards the syncs of all start together, and the slowest one decides
+when the next ones do. In a cluster the background sync covers all that Raft
+stores on a node: its log, its term and its vote. One risk remains there: a node
+that is killed just after it voted, and is back before that election is over, may
+vote a second time. Two leaders of one term could then overwrite each other's
+writes. `fsyncOnCommit: true` rules it out.
+
+`syncIntervalMs: 0` turns the background sync off. An acknowledged write then
+stays in the memory of the process until about 32 KiB of later writes push it
+out, or more when the disk or the processor cannot keep up. However long that
+takes, a killed process takes the write along. This is what releases before v0.7.0
+do. The server logs a warning at its start (`event=codeq_storage_unsynced`).
+
+`syncIntervalMs` is new in v0.7.0, and v0.6.x does not start with a configuration
+that has it. Set it once every node runs v0.7.0, and remove it before you go back
+to v0.6.x.
+
+When a sync fails, the server logs an error (`event=codeq_storage_sync_failed`,
+with the shard), counts it in `codeq_storage_sync_total{outcome="error"}` and
+exits with status 1. The write-ahead log does not recover from a failed sync, and
+the server would go on to acknowledge writes that it has already lost. With
+`fsyncOnCommit: true` a write that cannot be synced ends it in the same way. The
+process may be gone before its metrics are read again, so watch for the log line
+and for restarts.
+
+`codeq_storage_sync_duration_seconds` shows how long the disk takes for a sync.
+Above a tenth of `syncIntervalMs`, which is 10 ms with the default, the disk
+decides how much a crash can take. A single slow sync counts too: after one of
+2 s the next starts 20 s after it did, and a power failure until then takes what
+was written meanwhile. An alert on the slowest syncs shows this.
+
 ## Restart of a Raft voter
 
 A voter resumes from what its Pebble store holds. With every write it applies,
@@ -139,13 +202,9 @@ voter skips the entries up to that one and does not restore its snapshot, so:
 - a node that is elected right after its restart serves writes as soon as it
   has applied what was written while it was down.
 
-Without `fsyncOnCommit`, a process that is killed (`kill -9`, the OOM killer)
-loses the writes it has not handed to the operating system yet: up to the last
-32 KiB of its write-ahead log, as in earlier releases. Nothing sends them there
-until more writes follow, so on a quiet node they can be minutes old. The store
-then holds everything before them. In a cluster the leader sends them again, as
-long as a majority of the nodes was not killed with it; a single node has lost
-them, although it had acknowledged them. A normal shutdown loses nothing.
+Without `fsyncOnCommit`, a voter that was killed or lost its power lacks the
+writes [since its last sync](#when-an-acknowledged-write-is-on-the-disk). Its
+store then holds everything before them, and the leader sends them again.
 
 When the voter cannot rely on the record it applies its log again from the
 newest snapshot, as releases before v0.6.0 did on every start. Until that ends
@@ -167,12 +226,12 @@ log again from the newest snapshot` (`event=codeq_raft_replay`, with the
 The record is local to the node. It is in no log entry and in no snapshot, so
 nodes of different releases work together during a rolling upgrade.
 
-Without `fsyncOnCommit`, a power failure on several nodes at once can take
+Without `fsyncOnCommit`, a crash of a majority of the nodes at once can take
 writes the cluster had committed. A node that still has them and comes back
 after the others have gone on follows the cluster: it logs `raft: the store
 holds log entries up to N that the cluster has lost` and builds its state again
 from its snapshot and the cluster's log. Set `fsyncOnCommit: true` to keep
-every acknowledged write through a power failure.
+every acknowledged write through such a crash.
 
 ## Configuration
 
@@ -186,6 +245,8 @@ every acknowledged write through a power failure.
 | `memory.pebbleCacheBytes` | `PEBBLE_CACHE_BYTES` | `0` = derived, per shard |
 | `memory.pebbleMemTableBytes` | `PEBBLE_MEMTABLE_BYTES` | `0` = derived, per shard |
 | `memory.pebbleL0StopWritesThreshold` | `PEBBLE_L0_STOP_WRITES_THRESHOLD` | `64` (unchanged) |
+| `persistenceConfig.fsyncOnCommit` | in `PERSISTENCE_CONFIG` | `false` |
+| `persistenceConfig.syncIntervalMs` | in `PERSISTENCE_CONFIG` | `100`; `0` turns the background sync off |
 | `raft.snapshotRetain` | `RAFT_SNAPSHOT_RETAIN` | `0` = auto (1 on ≤ 1 GiB volumes, else 2) |
 | `raft.trailingLogs` | `RAFT_TRAILING_LOGS` | `2048` |
 
@@ -202,6 +263,7 @@ keeps the guard disabled.
 `codeq_raft_snapshot_retain`, `codeq_storage_admission_blocked`,
 `codeq_storage_admission_refused_total`, `codeq_storage_stat_errors_total`,
 `codeq_storage_reserve_bytes`, `codeq_storage_reserve_released_total`,
+`codeq_storage_sync_total{outcome}`, `codeq_storage_sync_duration_seconds`,
 `codeq_pebble_l0_files{shard}`, `codeq_pebble_l0_sublevels{shard}`,
 `codeq_pebble_compaction_debt_bytes{shard}`, `codeq_pebble_disk_usage_bytes{shard}`,
 `codeq_pebble_cache_capacity_bytes{shard}`, `codeq_pebble_memtable_bytes{shard}`,

@@ -8,6 +8,8 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 	hraft "github.com/hashicorp/raft"
+
+	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 )
 
 func openFSMTestDB(t *testing.T) (*pebbledb.DB, *fsm) {
@@ -18,7 +20,7 @@ func openFSMTestDB(t *testing.T) (*pebbledb.DB, *fsm) {
 		t.Fatalf("pebble open: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	return db, newFSM(db)
+	return db, newFSM(walsync.NewWriter(db, false))
 }
 
 // buildBatchRepr returns the wire bytes for a batch the leader would

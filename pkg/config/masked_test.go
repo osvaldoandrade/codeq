@@ -132,7 +132,7 @@ func TestMaskedYAMLHasEverySetting(t *testing.T) {
 	if errs := checkKeys("output", &tree, reflect.TypeFor[file]()); len(errs) != 0 {
 		t.Errorf("the output has keys the loader refuses: %v", errs)
 	}
-	if want := map[string]any{"path": "./codeq-pebble", "fsyncOnCommit": false, "numShards": 4}; !reflect.DeepEqual(settings["persistenceConfig"], want) {
+	if want := map[string]any{"path": "./codeq-pebble", "fsyncOnCommit": false, "syncIntervalMs": 100, "numShards": 4}; !reflect.DeepEqual(settings["persistenceConfig"], want) {
 		t.Errorf("persistenceConfig = %v, want %v", settings["persistenceConfig"], want)
 	}
 	if settings["port"] != 9191 || settings["env"] != "dev" || settings["defaultLeaseSeconds"] != 300 {

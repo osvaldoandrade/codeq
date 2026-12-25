@@ -1,4 +1,5 @@
 package raft
 
-// DurableWrites reports the configured local log/stable/FSM fsync contract.
-func (d *DB) DurableWrites() bool { return d.cfg.FsyncOnCommit }
+// DurableWrites reports whether the log, the stable store and the state machine
+// of this voter sync every commit.
+func (d *DB) DurableWrites() bool { return d.fsm.writer.Durable() }

@@ -24,7 +24,7 @@ func TestAbsoluteExpiryRaftRestartKeepsRetirement(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		owner, err := raftpkg.OpenWithPebble(ctx, raftpkg.Config{Path: path, FsyncOnCommit: true, SelfID: "node-1", BindAddr: "127.0.0.1:0", Bootstrap: true, HeartbeatMS: 50, ElectionMS: 50, LeaderLeaseMS: 50, CommitMS: 10}, db.Raw())
+		owner, err := raftpkg.OpenWithPebble(ctx, raftpkg.Config{Path: path, SelfID: "node-1", BindAddr: "127.0.0.1:0", Bootstrap: true, HeartbeatMS: 50, ElectionMS: 50, LeaderLeaseMS: 50, CommitMS: 10}, db.Writer())
 		if err != nil {
 			_ = db.Close()
 			t.Fatal(err)
