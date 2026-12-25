@@ -96,7 +96,7 @@ func respondAdminTaskError(c *gin.Context, err error) {
 	}
 	switch {
 	case errors.Is(err, domain.ErrTaskNotInDLQ), errors.Is(err, domain.ErrTaskInProgress):
-		c.JSON(http.StatusConflict, gin.H{errorField: err.Error()})
+		c.JSON(http.StatusConflict, gin.H{errorField: domain.CodeOf(err)})
 	case err.Error() == repoNotFound:
 		c.JSON(http.StatusNotFound, gin.H{errorField: adminNotFoundBody})
 	default:

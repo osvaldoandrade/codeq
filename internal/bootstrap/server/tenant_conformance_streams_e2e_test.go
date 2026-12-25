@@ -11,6 +11,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // The stream half of the tenant-isolation conformance suite: every message a
@@ -318,7 +319,7 @@ func (w *isolationWorld) expectReusedAcks(acks map[uint64]*producerpb.CreateAck)
 		w.expectOwn(own.body, foreign[seq], "stream create with a key of tenant A")
 		w.forget(ack.GetTaskId())
 	}
-	if named := acks[4]; named.GetOk() || named.GetTaskId() != "" || named.GetErrorMessage() != codeTaskID {
+	if named := acks[4]; named.GetOk() || named.GetTaskId() != "" || named.GetErrorMessage() != domain.ErrTaskIDConflict.Error() {
 		w.t.Fatalf("stream create with tenant A's task ID: %v; want %s and no task", named, codeTaskID)
 	}
 }

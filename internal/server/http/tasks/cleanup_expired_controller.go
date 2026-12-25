@@ -49,7 +49,7 @@ func (h *cleanupExpiredController) Handle(c *gin.Context) {
 	switch {
 	case maybeForwardLeader(c, err):
 	case errors.Is(err, domain.ErrCleanupBeforeInFuture):
-		c.JSON(http.StatusBadRequest, gin.H{errorField: err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{errorField: domain.ErrCleanupBeforeInFuture.Message})
 	case err != nil:
 		c.JSON(http.StatusInternalServerError, gin.H{errorField: err.Error()})
 	default:

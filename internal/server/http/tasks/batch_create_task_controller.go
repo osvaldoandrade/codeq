@@ -85,7 +85,7 @@ func (h *batchCreateTaskController) Handle(c *gin.Context) {
 		}
 		task, err := h.svc.CreateTask(ctx, t.Command, payloadJSON, t.Priority, t.Webhook, t.MaxAttempts, idempotencyKey, t.Deduplication, t.TaskID, runAt, t.DelaySecs, tenantID)
 		if errors.Is(err, domain.ErrTaskIDConflict) {
-			results[i] = batchCreateResult{Error: domain.ErrTaskIDConflict.Error()}
+			results[i] = batchCreateResult{Error: domain.ErrTaskIDConflict.Code}
 			continue
 		}
 		if errors.Is(err, domain.ErrStorageCapacity) {

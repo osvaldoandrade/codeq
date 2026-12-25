@@ -98,7 +98,7 @@ func TestCleanupControllerDefaultsTheCutoffToNow(t *testing.T) {
 
 func TestCleanupControllerRefusesAFutureOrMalformedCutoff(t *testing.T) {
 	rec, calls := serveCleanup(t, map[string]any{keyBefore: "2999-01-01T00:00:00Z"}, 0, domain.ErrCleanupBeforeInFuture)
-	if rec.Code != http.StatusBadRequest || !bodyHasError(t, rec, domain.ErrCleanupBeforeInFuture.Error()) || len(calls) != 1 {
+	if rec.Code != http.StatusBadRequest || !bodyHasError(t, rec, domain.ErrCleanupBeforeInFuture.Message) || len(calls) != 1 {
 		t.Fatalf("future cutoff: status %d body %s", rec.Code, rec.Body.String())
 	}
 	rec, calls = serveCleanup(t, map[string]any{keyBefore: "tomorrow"}, 0, nil)

@@ -110,7 +110,7 @@ func (h *createTaskController) Handle(c *gin.Context) {
 		return
 	}
 	if errors.Is(err, domain.ErrTaskIDConflict) {
-		c.AbortWithStatusJSON(http.StatusConflict, gin.H{"error": domain.ErrTaskIDConflict.Error()})
+		c.AbortWithStatusJSON(http.StatusConflict, gin.H{"error": domain.ErrTaskIDConflict.Code})
 		return
 	}
 	if errors.Is(err, domain.ErrIdempotencyConflict) || (err == nil && !bindingMayReplay(scope, task)) {
