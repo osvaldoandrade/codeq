@@ -23,13 +23,13 @@ on:
       - '.go-version'
       - '.github/workflows/benchmark-regression.yml'
 
-permissions:
-  contents: read
-  pull-requests: write
+permissions: {}
 
 jobs:
   benchmark:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
@@ -61,41 +61,45 @@ jobs:
 
       - name: Parse benchmark output
         run: |
-          echo "## Benchmark Results" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-          cat benchmark-results.txt >> $GITHUB_STEP_SUMMARY
-          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
+          {
+            echo "## Benchmark Results"
+            echo ""
+            echo "\`\`\`"
+            cat benchmark-results.txt
+            echo "\`\`\`"
+            echo ""
 
-          # Extract key metrics for summary
-          echo "### Key Metrics" >> $GITHUB_STEP_SUMMARY
-          echo "Benchmarks completed on $(date -u +'%Y-%m-%d %H:%M:%S UTC')" >> $GITHUB_STEP_SUMMARY
+            # Extract key metrics for summary
+            echo "### Key Metrics"
+            echo "Benchmarks completed on $(date -u +'%Y-%m-%d %H:%M:%S UTC')"
+          } >> "$GITHUB_STEP_SUMMARY"
 
           # Parse HTTP benchmark result
           HTTP_RESULT=$(grep "BenchmarkHTTP_CreateClaimComplete" benchmark-results.txt | head -1)
           if [ -n "$HTTP_RESULT" ]; then
-            echo "- **HTTP Create→Claim→Complete**: $HTTP_RESULT" >> $GITHUB_STEP_SUMMARY
+            echo "- **HTTP Create→Claim→Complete**: $HTTP_RESULT" >> "$GITHUB_STEP_SUMMARY"
           fi
 
           # Parse Scheduler benchmark result
           SCHEDULER_RESULT=$(grep "BenchmarkScheduler_CreateClaimComplete" benchmark-results.txt | head -1)
           if [ -n "$SCHEDULER_RESULT" ]; then
-            echo "- **Scheduler Create→Claim→Complete**: $SCHEDULER_RESULT" >> $GITHUB_STEP_SUMMARY
+            echo "- **Scheduler Create→Claim→Complete**: $SCHEDULER_RESULT" >> "$GITHUB_STEP_SUMMARY"
           fi
 
           # Parse Sonic codec comparison
           SONIC_MARSHAL=$(grep "BenchmarkSonic_MarshalTask_Medium" benchmark-results.txt | head -1)
           STD_MARSHAL=$(grep "BenchmarkStdJSON_MarshalTask_Medium" benchmark-results.txt | head -1)
           if [ -n "$SONIC_MARSHAL" ] && [ -n "$STD_MARSHAL" ]; then
-            echo "- **Sonic Marshal (medium)**: $SONIC_MARSHAL" >> $GITHUB_STEP_SUMMARY
-            echo "- **StdJSON Marshal (medium)**: $STD_MARSHAL" >> $GITHUB_STEP_SUMMARY
+            {
+              echo "- **Sonic Marshal (medium)**: $SONIC_MARSHAL"
+              echo "- **StdJSON Marshal (medium)**: $STD_MARSHAL"
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
           # Parse GC pressure
           GC_ENQUEUE=$(grep "BenchmarkGCPressure_SustainedEnqueue" benchmark-results.txt | head -1)
           if [ -n "$GC_ENQUEUE" ]; then
-            echo "- **GC Pressure (Enqueue)**: $GC_ENQUEUE" >> $GITHUB_STEP_SUMMARY
+            echo "- **GC Pressure (Enqueue)**: $GC_ENQUEUE" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Check for regressions (relative to main)
@@ -116,30 +120,33 @@ jobs:
           git stash pop || true
 
           echo "Comparing benchmarks..."
-          echo "## Benchmark Regression Analysis" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
 
           # Install benchstat for comparison
           go install golang.org/x/perf/cmd/benchstat@latest || true
 
-          # Simple comparison - just flag if baseline exists
-          if [ -f benchmark-baseline.txt ]; then
-            echo "✅ Baseline benchmarks retrieved from main for comparison" >> $GITHUB_STEP_SUMMARY
-            echo "" >> $GITHUB_STEP_SUMMARY
+          {
+            echo "## Benchmark Regression Analysis"
+            echo ""
 
-            # Use benchstat for statistical comparison if available
-            if command -v benchstat &> /dev/null; then
-              echo "### Statistical Comparison (benchstat)" >> $GITHUB_STEP_SUMMARY
-              echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-              benchstat benchmark-baseline.txt benchmark-results.txt >> $GITHUB_STEP_SUMMARY 2>&1 || true
-              echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
+            # Simple comparison - just flag if baseline exists
+            if [ -f benchmark-baseline.txt ]; then
+              echo "✅ Baseline benchmarks retrieved from main for comparison"
+              echo ""
+
+              # Use benchstat for statistical comparison if available
+              if command -v benchstat &> /dev/null; then
+                echo "### Statistical Comparison (benchstat)"
+                echo "\`\`\`"
+                benchstat benchmark-baseline.txt benchmark-results.txt 2>&1 || true
+                echo "\`\`\`"
+              fi
+
+              echo ""
+              echo "**Note**: Performance regression detection is configured. Benchmarks should be reviewed for improvement or degradation."
+            else
+              echo "⚠️ Could not fetch baseline benchmarks from main"
             fi
-
-            echo "" >> $GITHUB_STEP_SUMMARY
-            echo "**Note**: Performance regression detection is configured. Benchmarks should be reviewed for improvement or degradation." >> $GITHUB_STEP_SUMMARY
-          else
-            echo "⚠️ Could not fetch baseline benchmarks from main" >> $GITHUB_STEP_SUMMARY
-          fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload benchmark results
         if: always()

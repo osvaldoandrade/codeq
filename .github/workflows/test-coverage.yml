@@ -21,13 +21,13 @@ on:
       - '.go-version'
       - '.github/workflows/test-coverage.yml'
 
-permissions:
-  contents: read
-  pull-requests: write
+permissions: {}
 
 jobs:
   test-coverage:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
@@ -50,20 +50,20 @@ jobs:
       - name: Generate Coverage Report
         run: |
           go tool cover -func=coverage.out > coverage-report.txt
-          echo "## Test Coverage Report" >> $GITHUB_STEP_SUMMARY
-          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-          tail -20 coverage-report.txt >> $GITHUB_STEP_SUMMARY
-          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-
-          # Extract total coverage
-          COVERAGE=$(go tool cover -func=coverage.out | awk '/^total:/ {print $3}')
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**Total Coverage: $COVERAGE**" >> $GITHUB_STEP_SUMMARY
+          COVERAGE=$(awk '/^total:/ {print $3}' coverage-report.txt)
+          {
+            echo "## Test Coverage Report"
+            echo "\`\`\`"
+            tail -20 coverage-report.txt
+            echo "\`\`\`"
+            echo ""
+            echo "**Total Coverage: $COVERAGE**"
+          } >> "$GITHUB_STEP_SUMMARY"
 
           # Check if coverage meets threshold
           COVERAGE_NUM=${COVERAGE%%%}
           awk -v actual="$COVERAGE_NUM" 'BEGIN { exit !(actual >= 62.0) }'
-          echo "Coverage threshold met (at least 62.0%)" >> $GITHUB_STEP_SUMMARY
+          echo "Coverage threshold met (at least 62.0%)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Coverage to GitHub
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
