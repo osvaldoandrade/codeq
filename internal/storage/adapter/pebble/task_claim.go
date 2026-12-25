@@ -247,7 +247,7 @@ func (r *TaskRepository) completeClaim(ctx context.Context, workerID string, cmd
 		}
 		return nil, claimSkipped, fmt.Errorf("commit claim: %w", err)
 	}
-	r.leases.Set(id, workerID, cmd, tenantID, taskLeaseUnix(&t, leaseUntil))
+	r.leases.Set(id, workerID, cmd, tenantID, taskLeaseUnix(leaseUntil))
 	metrics.QueueDepth.WithLabelValues(string(cmd), "ready").Dec()
 	return &t, claimTaken, nil
 }
@@ -555,7 +555,7 @@ func (r *TaskRepository) commitClaimMany(workerID, tenantID string, leaseSeconds
 			return nil, nil, err
 		}
 		out = append(out, &t)
-		leases = append(leases, taskLeaseUnix(&t, taskLease))
+		leases = append(leases, taskLeaseUnix(taskLease))
 	}
 	if b.Empty() {
 		return out, leases, nil

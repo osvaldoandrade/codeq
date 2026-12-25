@@ -45,7 +45,7 @@ func (r *TaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenant
 	if err := r.db.CommitBatch(b); err != nil {
 		return err
 	}
-	r.leases.Extend(taskID, workerID, tenantID, taskLeaseUnix(t, until))
+	r.leases.Extend(taskID, workerID, tenantID, taskLeaseUnix(until))
 	return nil
 }
 

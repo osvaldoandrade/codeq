@@ -192,5 +192,5 @@ func storedLeaseEnd(t *domain.Task) (int64, bool) {
 	if err != nil {
 		return 0, false
 	}
-	return until.Unix(), true
+	return taskLeaseUnix(until), true
 }
