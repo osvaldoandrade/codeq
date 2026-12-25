@@ -17,7 +17,7 @@ type WebhooksConfig struct {
 	// DenyPrivateNetworks refuses a destination that AllowedHosts does not
 	// name when it is, or resolves to, a loopback, private, link-local,
 	// unique-local, carrier-grade NAT or unspecified address. Unset is
-	// false. Env WEBHOOKS_DENY_PRIVATE_NETWORKS.
+	// true. Env WEBHOOKS_DENY_PRIVATE_NETWORKS.
 	DenyPrivateNetworks *bool `yaml:"denyPrivateNetworks"`
 }
 
@@ -31,9 +31,9 @@ const (
 // webhooks.allowedSchemes is not set.
 func DefaultWebhookSchemes() []string { return []string{webhookSchemeHTTP, webhookSchemeHTTPS} }
 
-// DenyPrivate resolves DenyPrivateNetworks: false while it is not set.
+// DenyPrivate resolves DenyPrivateNetworks: true while it is not set.
 func (w WebhooksConfig) DenyPrivate() bool {
-	return w.DenyPrivateNetworks != nil && *w.DenyPrivateNetworks
+	return w.DenyPrivateNetworks == nil || *w.DenyPrivateNetworks
 }
 
 // applyWebhooksEnv reads the overrides of the outbound policy.
@@ -49,4 +49,6 @@ func applyWebhooksDefaults(c *Config) {
 	if len(c.Webhooks.AllowedSchemes) == 0 {
 		c.Webhooks.AllowedSchemes = DefaultWebhookSchemes()
 	}
+	deny := c.Webhooks.DenyPrivate()
+	c.Webhooks.DenyPrivateNetworks = &deny
 }

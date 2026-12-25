@@ -396,6 +396,8 @@ services:
       WORKER_ISSUER: ${WORKER_ISSUER}
       WORKER_AUDIENCE: ${WORKER_AUDIENCE}
       WEBHOOK_HMAC_SECRET: ${WEBHOOK_HMAC_SECRET}
+      WEBHOOKS_ALLOWED_HOSTS: ${WEBHOOKS_ALLOWED_HOSTS:-}
+      WEBHOOKS_DENY_PRIVATE_NETWORKS: ${WEBHOOKS_DENY_PRIVATE_NETWORKS:-}
       LOCAL_ARTIFACTS_DIR: /var/lib/codeq/artifacts
       DEFAULT_LEASE_SECONDS: ${DEFAULT_LEASE_SECONDS}
       REQUEUE_INSPECT_LIMIT: ${REQUEUE_INSPECT_LIMIT}
@@ -440,6 +442,7 @@ func renderDockerInstallEnv(opts installOptions, profile installProfile) string 
 	producerAuthConfig := ""
 	workerAuthProvider := ""
 	workerAuthConfig := ""
+	denyPrivateNetworks := "true"
 	if profile.DevAuth {
 		envMode = "dev"
 		logLevel = "debug"
@@ -450,6 +453,8 @@ func renderDockerInstallEnv(opts installOptions, profile installProfile) string 
 		producerAuthConfig = devProducerAuthConfig
 		workerAuthProvider = "static"
 		workerAuthConfig = devWorkerAuthConfig
+		// The receivers of a development stack run next to it.
+		denyPrivateNetworks = "false"
 	}
 	lines := []string{
 		envKV("CODEQ_IMAGE", opts.Image),
@@ -464,6 +469,8 @@ func renderDockerInstallEnv(opts installOptions, profile installProfile) string 
 		envKV("WORKER_ISSUER", workerIssuer),
 		envKV("WORKER_AUDIENCE", emptyOr(opts.WorkerAudience, "codeq-worker")),
 		envKV("WEBHOOK_HMAC_SECRET", opts.WebhookHmacSecret),
+		envKV("WEBHOOKS_ALLOWED_HOSTS", ""),
+		envKV("WEBHOOKS_DENY_PRIVATE_NETWORKS", denyPrivateNetworks),
 		envKV("DEFAULT_LEASE_SECONDS", "300"),
 		envKV("REQUEUE_INSPECT_LIMIT", strconv.Itoa(profile.RequeueInspectLimit)),
 		envKV("MAX_ATTEMPTS_DEFAULT", "5"),
@@ -501,6 +508,8 @@ func renderHelmInstallValues(opts installOptions, profile installProfile) string
     value: static
   - name: WORKER_AUTH_CONFIG
     value: '%s'
+  - name: WEBHOOKS_DENY_PRIVATE_NETWORKS
+    value: "false"
 `, devProducerAuthConfig, devWorkerAuthConfig)
 	}
 

@@ -245,6 +245,7 @@ func (s *bindingSuite) config(jwksURL string) *config.Config {
 		WebhookHmacSecret: topicTestSecret, WorkerAudience: topicTestWorkerAudience, AllowedClockSkewSeconds: 60,
 		SubscriptionMinIntervalSeconds: 5, SubscriptionCleanupIntervalSeconds: 60,
 		ResultWebhookMaxAttempts: 3, ResultWebhookBaseBackoffSeconds: 1, ResultWebhookMaxBackoffSeconds: 2,
+		Webhooks:             localReceivers(),
 		ProducerAuthProvider: "multi", ProducerAuthConfig: producer,
 		WorkerAuthProvider: "multi", WorkerAuthConfig: worker,
 		PersistenceProvider: topicTestStorageProvider,

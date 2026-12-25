@@ -17,6 +17,8 @@ services:
       - LOG_LEVEL=debug
       - LOG_FORMAT=text
       - LOCAL_ARTIFACTS_DIR=/app/.artifacts
+      # Webhook receivers on this machine or in this network are welcome.
+      - WEBHOOKS_DENY_PRIVATE_NETWORKS=${WEBHOOKS_DENY_PRIVATE_NETWORKS:-false}
       - PRODUCER_AUTH_PROVIDER=${PRODUCER_AUTH_PROVIDER:-static}
       - PRODUCER_AUTH_CONFIG=${PRODUCER_AUTH_CONFIG:-{"token":"dev-token","subject":"producer-dev","email":"dev@codeq.local","raw":{"role":"ADMIN","tenantId":"dev-tenant"}}}
       - WORKER_AUTH_PROVIDER=${WORKER_AUTH_PROVIDER:-static}

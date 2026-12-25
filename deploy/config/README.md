@@ -51,16 +51,16 @@ the call, against the address the host name resolved to at that moment.
 |---|---|---|---|
 | `webhooks.allowedSchemes` | `WEBHOOKS_ALLOWED_SCHEMES` | `["http", "https"]` | Schemes a destination may use. Only `http` and `https` exist. |
 | `webhooks.allowedHosts` | `WEBHOOKS_ALLOWED_HOSTS` | empty (any host) | When not empty, the only hosts a destination may name: an exact host or IP address, or `*.suffix` for every host under a domain (`*.example.com` covers `a.example.com`, not `example.com`). |
-| `webhooks.denyPrivateNetworks` | `WEBHOOKS_DENY_PRIVATE_NETWORKS` | `false` (`true` from v0.6.0) | Refuse a destination that is, or resolves to, a loopback, private (RFC 1918), link-local, unique-local, carrier-grade NAT or unspecified address. |
+| `webhooks.denyPrivateNetworks` | `WEBHOOKS_DENY_PRIVATE_NETWORKS` | `true` | Refuse a destination that is, or resolves to, a loopback, private (RFC 1918), link-local, unique-local, carrier-grade NAT or unspecified address. |
 
-The environment variables take comma-separated lists.
+The variables of the two lists take their entries separated by commas.
 
-A host named in `allowedHosts` is allowed whatever address it has. That is
-how receivers inside your network stay reachable while private networks are
-denied: list them, for example `*.svc.cluster.local`. Once the list is not
-empty, only listed hosts are accepted, public ones included. To accept every
-public host and every internal one, leave the list empty and set
-`denyPrivateNetworks: false`.
+By default the server calls public addresses only. A host named in
+`allowedHosts` is allowed whatever address it has, which is how receivers
+inside your network stay reachable: list them, for example
+`*.svc.cluster.local`. Once the list is not empty, only listed hosts are
+accepted, public ones included. To accept every public host and every internal
+one, leave the list empty and set `denyPrivateNetworks: false`.
 
 Three things to know:
 
@@ -75,5 +75,6 @@ Three things to know:
   private address is itself refused while `denyPrivateNetworks` is `true`.
 
 An invalid value in this block stops the server at startup with the name of
-the setting.
-
+the setting, and `--validate` reports it. The development stacks of the
+repository and `codeq-pebble.example.yml` set `denyPrivateNetworks: false`,
+because their receivers run on the same machine.

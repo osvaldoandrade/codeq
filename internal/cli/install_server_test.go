@@ -65,6 +65,11 @@ func expectServer(t *testing.T, env map[string]string, want map[string]any) {
 			t.Errorf("%s = %v, want %v", key, got[key], value)
 		}
 	}
+	// Only a development stack posts to receivers next to it.
+	webhooks, _ := got["webhooks"].(map[string]any)
+	if deny := got["env"] != "dev"; webhooks["denyPrivateNetworks"] != deny {
+		t.Errorf("webhooks = %v, want denyPrivateNetworks %v in %v", webhooks, deny, got["env"])
+	}
 }
 
 func TestEveryDockerBundleConfiguresTheServer(t *testing.T) {

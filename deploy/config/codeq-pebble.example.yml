@@ -97,13 +97,12 @@ workerAuthConfig:
 # workerAudience: codeq-worker
 
 # Outbound policy for the URLs clients ask the server to call (task and
-# schedule webhooks, subscription callbacks). The defaults accept any http or
-# https destination, which suits a local setup whose receivers listen on
-# localhost. See README.md in this directory before exposing the server.
-# webhooks:
-#   allowedSchemes: ["http", "https"]
-#   allowedHosts: []            # empty: any host
-#   denyPrivateNetworks: false  # default false; true from v0.6.0
+# schedule webhooks, subscription callbacks). By default the server calls
+# public addresses only. This setup is for development, where the receivers
+# listen on localhost or in a container next to the server. Delete the block
+# before you expose the server; see README.md in this directory.
+webhooks:
+  denyPrivateNetworks: false
 
 # Webhooks (optional): the key that signs result callbacks and notifications
 # webhookHmacSecret: your-secret-signing-key

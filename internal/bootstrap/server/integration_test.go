@@ -83,6 +83,7 @@ func TestHTTPIntegrationFlow(t *testing.T) {
 		ResultWebhookMaxAttempts:           3,
 		ResultWebhookBaseBackoffSeconds:    1,
 		ResultWebhookMaxBackoffSeconds:     2,
+		Webhooks:                           localReceivers(),
 	}
 
 	// Setup auth providers config (normally done by LoadConfig)

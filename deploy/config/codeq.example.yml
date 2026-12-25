@@ -110,8 +110,8 @@ webhooks:
   # allowedHosts: ["hooks.example.com", "*.svc.cluster.local"]
   # Refuse a destination that allowedHosts does not name when it is, or
   # resolves to, a loopback, private (RFC 1918), link-local, unique-local,
-  # carrier-grade NAT or unspecified address. Default: false in this
-  # release, true from v0.6.0; set it to keep your choice across the upgrade.
+  # carrier-grade NAT or unspecified address. Default: true. List receivers
+  # inside your network in allowedHosts instead of turning this off.
   # Env: WEBHOOKS_DENY_PRIVATE_NETWORKS.
   denyPrivateNetworks: true
 

@@ -39,6 +39,15 @@ func expect(t *testing.T, got, want map[string]any) {
 	}
 }
 
+// expectOutboundPolicy fails the test unless the server denies private
+// networks to webhooks, or not, as told. Only the development stacks allow
+// them: their receivers run next to the server.
+func expectOutboundPolicy(t *testing.T, got map[string]any, denyPrivate bool) {
+	t.Helper()
+	webhooks, _ := got["webhooks"].(map[string]any)
+	expect(t, webhooks, map[string]any{"denyPrivateNetworks": denyPrivate})
+}
+
 func exampleFiles(t *testing.T) []string {
 	t.Helper()
 	files, err := filepath.Glob(shipped.Path("deploy", "config", "*.y*ml"))
@@ -56,6 +65,7 @@ func TestEveryExampleConfigurationIsValid(t *testing.T) {
 			if path, _ := block["path"].(string); !strings.HasPrefix(path, "/var/lib/codeq/") {
 				t.Errorf("persistenceConfig = %v, want the data directory of the example", block)
 			}
+			expectOutboundPolicy(t, got, got["env"] == "prod")
 		})
 	}
 }
@@ -117,16 +127,26 @@ func TestTheProductionComposeFileIsValid(t *testing.T) {
 		"identityAudience": "codeq-producer", "workerAudience": "codeq-worker", "webhookHmacSecret": "***",
 		"producerAuthProvider": "jwks", "workerAuthProvider": "jwks",
 	})
+	expectOutboundPolicy(t, got, true)
 
 	// The variables an operator sets for the stack reach the server.
 	vars["CODEQ_LOG_LEVEL"], vars["DEFAULT_LEASE_SECONDS"], vars["REQUEUE_INSPECT_LIMIT"] = "debug", "90", "7"
+	vars["WEBHOOKS_ALLOWED_HOSTS"] = "*.internal.example.com,10.0.0.5"
+	// An .env written before the variable existed gets the default.
+	delete(vars, "WEBHOOKS_DENY_PRIVATE_NETWORKS")
 	got = validated(t, shipped.Compose(t, composeFile(t, "production", "compose.yaml"), "codeq", vars))
 	expect(t, got, map[string]any{"logLevel": "debug", "defaultLeaseSeconds": 90, "requeueInspectLimit": 7})
+	expectOutboundPolicy(t, got, true)
+	webhooks, _ := got["webhooks"].(map[string]any)
+	if hosts, _ := webhooks["allowedHosts"].([]any); len(hosts) != 2 {
+		t.Errorf("webhooks = %v, want the two allowed hosts", webhooks)
+	}
 }
 
 func TestTheDevelopmentComposeFilesAreValid(t *testing.T) {
 	got := validated(t, shipped.Compose(t, composeFile(t, "local-dev", "compose.yaml"), "codeq", nil))
 	expect(t, got, map[string]any{"env": "dev", "logLevel": "debug", "logFormat": "text", "producerAuthProvider": "static"})
+	expectOutboundPolicy(t, got, false)
 
 	// The override that .env.example of the repository is for.
 	example, err := os.ReadFile(shipped.Path(".env.example"))
@@ -139,6 +159,7 @@ func TestTheDevelopmentComposeFilesAreValid(t *testing.T) {
 	for _, node := range []string{"node-a", "node-b", "node-c"} {
 		got := validated(t, shipped.Compose(t, composeFile(t, "raft-cluster", "compose.yaml"), node, nil))
 		expect(t, got, map[string]any{"env": "dev", "logLevel": "warn", "defaultLeaseSeconds": 60})
+		expectOutboundPolicy(t, got, false)
 		raft, _ := got["raft"].(map[string]any)
 		peers, _ := raft["peers"].(map[string]any)
 		expect(t, raft, map[string]any{"enabled": true, "selfId": node, "bootstrap": node == "node-a", "muxEnabled": true})
@@ -244,6 +265,7 @@ func TestTheChartInProduction(t *testing.T) {
 				"workerIssuer": "https://id.example.com", "logLevel": "warn", "logFormat": "text",
 				"producerAuthProvider": "jwks", "workerAuthProvider": "jwks", "webhookHmacSecret": "***",
 			})
+			expectOutboundPolicy(t, validated(t, env), true)
 			if got := env["WEBHOOK_HMAC_SECRET"]; enabled == "true" && got != secret {
 				t.Errorf("WEBHOOK_HMAC_SECRET = %q, want %q", got, secret)
 			}

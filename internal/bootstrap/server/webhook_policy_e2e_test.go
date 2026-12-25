@@ -61,12 +61,13 @@ func (s *bindingSuite) expectRefused(r apiResult, label string) {
 	}
 }
 
-// TestWebhookDefaultPolicyE2E: without a webhooks block every http(s)
-// destination is accepted and called, a loopback one included.
-func TestWebhookDefaultPolicyE2E(t *testing.T) {
-	s := newBindingSuite(t)
+// TestWebhookPrivateNetworksAllowedE2E: with an explicit
+// webhooks.denyPrivateNetworks: false every http(s) destination is accepted
+// and called, a loopback one included.
+func TestWebhookPrivateNetworksAllowedE2E(t *testing.T) {
+	s := newBindingSuiteWith(t, func(cfg *config.Config) { cfg.Webhooks = localReceivers() })
 	hook := newHookReceiver(t)
-	const command = "iso-hook-default"
+	const command = "iso-hook-allowed"
 	r := s.call(http.MethodPost, pathTasks, s.producerToken(isoTenantA), map[string]any{keyCommand: command, keyPayload: 1, keyWebhook: hook.url})
 	s.expect(r, http.StatusAccepted, "", "create with a loopback webhook")
 	id, _ := r.body[keyID].(string)
@@ -74,14 +75,11 @@ func TestWebhookDefaultPolicyE2E(t *testing.T) {
 	wait.Until(t, wait.DefaultTimeout, "the result callback", func() bool { return hook.hits.Load() == 1 })
 }
 
-// TestWebhookPrivateNetworksDeniedE2E: with webhooks.denyPrivateNetworks a
-// private address is refused wherever a client can name a destination, and
-// a name that only resolves to one is not called.
+// TestWebhookPrivateNetworksDeniedE2E: without a webhooks block a private
+// address is refused wherever a client can name a destination, and a name that
+// only resolves to one is not called.
 func TestWebhookPrivateNetworksDeniedE2E(t *testing.T) {
-	s := newBindingSuiteWith(t, func(cfg *config.Config) {
-		deny := true
-		cfg.Webhooks.DenyPrivateNetworks = &deny
-	})
+	s := newBindingSuiteWith(t, func(cfg *config.Config) { cfg.Webhooks = config.WebhooksConfig{} })
 	hook := newHookReceiver(t)
 	producer, admin, worker := s.producerToken(isoTenantA), s.adminToken(isoTenantA), s.workerToken(isoTenantA, "worker-1")
 	const command = "iso-hook-denied"

@@ -62,6 +62,9 @@ environment variable in `extraEnv`; a variable wins over the file.
 - `config.env` is `dev` unless you set it. In `prod` the server refuses to start
   without `config.workerJwksUrl`, `config.workerIssuer` and
   `secrets.webhookHmacSecret`.
+- The server posts webhooks and callbacks to public addresses only. If your
+  receivers run in the cluster, list them in `extraEnv`, for example
+  `WEBHOOKS_ALLOWED_HOSTS` with the value `*.svc.cluster.local`.
 
 To see what a release would run with before you install it, give the rendered
 file to `codeq-server --validate`. With `secrets.enabled` the webhook secret is
