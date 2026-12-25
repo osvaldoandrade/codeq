@@ -111,9 +111,10 @@ deletes the only complete snapshot (the new one is published before the old
 one is reaped), so the cost is losing the older fallback snapshot if the
 newest is corrupted on disk. Snapshots are CRC-checked when they are read. A
 voter that resumes from its store (below) does not read them; one that has to
-restore its only snapshot and cannot fails to start and must be re-seeded
-(empty its data volume so it rejoins and installs the leader's snapshot), while
-the other voters keep their own copies. Set an explicit value to override. The on-disk format is unchanged, so a
+restore its only snapshot and cannot fails to start. It then has to
+[start with an empty data directory](#a-node-that-starts-with-an-empty-data-directory)
+and gets the state from the leader, while the other voters keep their own
+copies. Set an explicit value to override. The on-disk format is unchanged, so a
 rollback simply resumes the older release's retention (3) and accumulates
 snapshots again; nothing needs migrating.
 
@@ -128,6 +129,34 @@ Pebble directory lock (a store open in another process is left untouched),
 logs `raft snapshot space reclaimed before open` with the freed bytes, and is
 never fatal. It frees only snapshot copies; if the volume is still full the
 store fails to open as before and needs more space.
+
+## A node that starts with an empty data directory
+
+A node of a cluster whose disk was replaced, or whose data directory you have
+emptied, starts under its old ID, and the leader sends it the state. **Do this
+only while all other nodes run and are up to date.**
+
+The empty node has forgotten which writes it had confirmed, and it votes in
+elections all the same. A write is acknowledged when two nodes of three have it.
+When these two are the leader and the node that is empty now, and the leader fails
+before the node has the write again, the third node can win the election without
+it. The write is then gone, although the client has its answer, and the old leader
+drops it too when it comes back.
+
+1. Bring back every other node that is down. `GET /readyz` has to answer `200` on
+   each of them.
+2. Wait until they are up to date. `GET /v1/codeq/admin/queues?allTenants=true`
+   (scope `codeq:operator`) then shows the same numbers of ready, delayed and
+   running tasks on each of them while nothing is written: every node answers it
+   from its own store.
+3. Stop the node, empty its data directory and start it. After the loss of a disk,
+   start it with the new one.
+4. Leave the other nodes running until this one shows the same numbers as they
+   do. `GET /readyz` answers `200` before that, as soon as the node knows the
+   leader.
+
+From v0.8.0 on, such a node waits until an operator has removed it from the
+cluster and added it again.
 
 ## When an acknowledged write is on the disk
 
