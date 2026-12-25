@@ -755,6 +755,15 @@ func taskToProto(t *domain.Task) *workerpb.Task {
 	if t.ExpiresAt != nil {
 		pt.ExpiresAt = timestamppb.New(*t.ExpiresAt)
 	}
+	if origin := t.DeadLetter; origin != nil {
+		pt.DeadLetter = &workerpb.DeadLetter{
+			SourceCommand: string(origin.SourceCommand),
+			TaskId:        origin.TaskID,
+			Attempts:      safeint.Int32(origin.Attempts),
+			Error:         origin.Error,
+			FailedAt:      timestamppb.New(origin.FailedAt),
+		}
+	}
 	return pt
 }
 

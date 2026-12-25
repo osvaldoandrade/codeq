@@ -42,6 +42,21 @@ type Task struct {
 	// they are here for a handler that passes it on in its own way.
 	TraceParent string
 	TraceState  string
+	// DeadLetter says which task this one was made of, when the server added
+	// it to a dead-letter topic. It is nil on every other task.
+	DeadLetter *DeadLetter
+}
+
+// DeadLetter is a task that failed in another queue of the tenant. It is still
+// there, until it is requeued, deleted or its retention ends.
+type DeadLetter struct {
+	SourceCommand string
+	TaskID        string
+	// Attempts is how often that task was delivered.
+	Attempts int
+	// Error is why it failed.
+	Error    string
+	FailedAt time.Time
 }
 
 // resultKind discriminates the ways a handler can dispose of a task.

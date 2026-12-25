@@ -60,12 +60,20 @@ map lookup.
 | `retry` (new) | `{policy, baseSeconds, maxSeconds}`: the backoff of this queue, used by lease expiry and by a `nack` that asks for server backoff (ADR 0016) |
 | `retentionSeconds` | On every topic: how long a finished task and its result are kept, counted from the moment it finished. Default 24 hours |
 | `dlqRetentionSeconds` (new) | The same for dead-lettered tasks. Default 14 days |
-| `deadLetterTopicRef` | When a task is dead-lettered, a new task is enqueued on the referenced queue with the same payload and a `deadLetter` block naming the source queue, the task ID, the attempts and the error. The original stays dead-lettered in its own queue, where it can be requeued or deleted |
-| `priorityTiers` | The priorities a task of this queue may use, within 0–9. A create with another priority answers `400` |
+| `deadLetterTopicRef` | Optional. When a task is dead-lettered and the referenced topic exists, a new task is enqueued on its queue with the same payload, metadata and trace context and a `deadLetter` block naming the source queue, the task ID, the attempts and the error. The original stays dead-lettered in its own queue, where it can be requeued or deleted |
+| `priorityTiers` | The priorities a task of this queue may use, within 0–9. A create with another priority answers `400`. `PUT` refuses 10, and a stored 10 is read as 9 |
 | `maxConsumers` | The most tasks of the queue in progress at once (ADR 0021) |
 
-At `PUT`, a `deadLetterTopicRef` must name an existing topic of the same
-tenant and must not lead back to its own topic.
+**A `deadLetterTopicRef` takes effect while the referenced topic exists** in
+the catalog of the tenant. When it does not, the task is dead-lettered in its
+own queue only, and a counter and the log say so. The field used to be
+required and ignored, so every topic has one, and many name a queue that
+nobody consumes: copies would fill it for good. `PUT` accepts a reference to
+a topic that does not exist, because a controller creates topics in any
+order, and refuses one that leads back to its own topic by way of the topics
+that exist. Whichever topic would close a circle is refused. A copy also
+records the queues its payload has been in and is never copied to one of them
+again, so a circle that an older release stored does no harm.
 
 **A queue can be paused, resumed and purged.** The routes need
 `codeq:queues:manage` (ADR 0018) and are forwarded to the leader.
@@ -168,6 +176,13 @@ ADR changes them.
 
    *Answer*: Yes, 14 days: long enough for someone to come back from a
    holiday to it.
+
+6. Must the topic that a `deadLetterTopicRef` names exist? This ADR first
+   said that `PUT` refuses the reference otherwise.
+
+   *Answer*: No. It would break controllers that create topics in any order,
+   and existing topics had to name something. The reference takes effect while
+   the topic exists.
 
 ## References
 

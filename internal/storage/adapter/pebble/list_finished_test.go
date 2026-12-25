@@ -17,6 +17,7 @@ import (
 
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/repository"
+	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -68,7 +69,10 @@ func (s *finishedStore) finishWith(ctx context.Context, cmd domain.Command, tena
 	}
 	b := shard.db.Batch()
 	defer b.Close()
-	if err := errors.Join(shard.db.stageFinish(b, claimed, status, "", coretask.EndAttempt(claimed, domain.AttemptCompleted, ""), at), shard.db.CommitBatch(b)); err != nil {
+	if _, err := shard.db.stageFinish(b, claimed, status, "", coretask.EndAttempt(claimed, domain.AttemptCompleted, ""), at); err != nil {
+		s.t.Fatal(err)
+	}
+	if err := shard.db.CommitBatch(b); err != nil {
 		s.t.Fatal(err)
 	}
 	return claimed
@@ -303,6 +307,58 @@ func TestFinishedListingSkipsWhatIsNotTheTasksOwn(t *testing.T) {
 	_, err := s.shards[0].listTasks("render", listTenant, domain.QueueStateCompleted, map[string]string{"owner": "billing"}, 10, "", &reads)
 	if err != nil || reads != 7 {
 		t.Fatalf("a filter spent %d reads on the three entries of the queue, %v", 10-reads, err)
+	}
+}
+
+// TestAListingTellsNothingOfAnotherQueue: the name of an old command can look
+// like the time at which a task finished. Its tasks, of another tenant here, lie
+// among those of the listed queue then. Neither a page nor a cursor has anything
+// of them, no page ends because of them, and the listing reaches its end.
+func TestAListingTellsNothingOfAnotherQueue(t *testing.T) {
+	const cmd, noTasks = domain.Command("render"), "tenant-c"
+	base := time.Unix(0x6b2e3000, 0) // the bytes of the times below are text
+	inside := func(tenant string, at uint64) domain.Command {
+		return domain.Command(string(cmd) + "/" + tenant + segDone + string(be8(at)))
+	}
+	for _, shards := range []int{1, 3} {
+		s := newFinishedStore(t, shards, 2) // a page looks at two entries
+		want := map[domain.QueueState][]string{domain.QueueStateCancelled: nil}
+		for i := range 6 {
+			state := domain.QueueStateCompleted
+			if i%3 == 2 {
+				state = domain.QueueStateFailed
+			}
+			status, _ := state.FinishedStatus()
+			task := s.finish(cmd, listTenant, status, base.Add(time.Duration(i)*10*time.Second))
+			want[state] = append([]string{task.ID}, want[state]...)
+		}
+		// Before all tasks of the queue, between two of them, and behind them.
+		others := []domain.Command{inside(listTenant, 1), inside(listTenant, unixSeconds(base)+25), inside(listTenant, unixSeconds(base)+1024), inside(noTasks, 1)}
+		for _, other := range others {
+			for i := range 5 {
+				s.finish(other, listOtherTenant, domain.StatusCompleted, base.Add(time.Duration(i)*time.Second))
+			}
+		}
+		for state, ids := range want {
+			for _, size := range []int{1, 2, 100} {
+				got := []string{}
+				for cursor, more := "", true; more; more = cursor != "" {
+					page, err := s.repo.ListTasks(context.Background(), cmd, listTenant, state, nil, size, cursor)
+					if err != nil {
+						t.Fatal(err)
+					}
+					got, cursor = append(got, idsOf(page.Tasks...)...), page.NextCursor
+					key := []byte(cursorKey(cursor))
+					if _, own := s.shards[0].db.entriesOf(cmd, listTenant, queuekey.Finished).find(key); cursor != "" && !own {
+						t.Fatalf("%d shards: a cursor of %s is %q", shards, state, key)
+					}
+				}
+				assertIDs(t, got, ids)
+			}
+		}
+		if ids, pages := s.pages(cmd, noTasks, domain.QueueStateCompleted, 1); len(ids) != 0 || pages != 1 {
+			t.Errorf("%d shards: a queue without tasks lists %q on %d pages", shards, ids, pages)
+		}
 	}
 }
 

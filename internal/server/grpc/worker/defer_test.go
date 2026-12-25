@@ -5,6 +5,7 @@ import (
 	"io"
 	"sync"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 
@@ -120,6 +121,19 @@ func TestTaskToProtoCarriesMetadataAndTrace(t *testing.T) {
 	got := taskToProto(&domain.Task{Metadata: map[string]string{"owner": "billing"}, TraceParent: "parent", TraceState: "state"})
 	if len(got.Metadata) != 1 || got.Metadata["owner"] != "billing" || got.TraceParent != "parent" || got.TraceState != "state" {
 		t.Fatalf("task on the wire: %+v", got)
+	}
+}
+
+// TestTaskToProtoCarriesTheDeadLetter: a worker of a dead-letter topic is told
+// which task failed. Any other task says nothing about it.
+func TestTaskToProtoCarriesTheDeadLetter(t *testing.T) {
+	failed := time.Date(2026, 12, 25, 10, 0, 0, 5, time.UTC)
+	got := taskToProto(&domain.Task{DeadLetter: &domain.DeadLetter{SourceCommand: "render", TaskID: "task-1", Attempts: 3, Error: "no disk", FailedAt: failed}}).DeadLetter
+	if got.GetSourceCommand() != "render" || got.GetTaskId() != "task-1" || got.GetAttempts() != 3 || got.GetError() != "no disk" || !got.GetFailedAt().AsTime().Equal(failed) {
+		t.Errorf("dead letter on the wire: %+v", got)
+	}
+	if got := taskToProto(&domain.Task{}).DeadLetter; got != nil {
+		t.Errorf("a task that nobody failed comes from %+v", got)
 	}
 }
 

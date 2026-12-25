@@ -348,6 +348,7 @@ func (s *schedulerService) CreateTask(ctx context.Context, cmd domain.Command, p
 	}
 	if maxAttempts <= 0 {
 		maxAttempts = s.maxAttemptsDefault
+		ctx = coretask.WithServerAttempts(ctx)
 	}
 
 	task, ready, err := s.repo.EnqueueWithReady(keepTrace(ctx, request), cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, taskID, visibleAt, tenantID)

@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/bytedance/sonic"
 
-	"github.com/osvaldoandrade/codeq/internal/backoff"
+	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -48,6 +49,8 @@ type Reaper struct {
 
 	// now is the clock of the reaper; nil means time.Now. Tests set it.
 	now func() time.Time
+	// retention removes the finished tasks that were kept long enough.
+	retention *retentionWalk
 }
 
 // ReaperOptions configures the cadence and batch sizes; zero values pick
@@ -154,20 +157,32 @@ func NewReaper(db *DB, tz *time.Location, logger *slog.Logger, opts ReaperOption
 		ttlInterval:        opts.TTLInterval,
 		leaseBatch:         opts.LeaseBatch,
 		ttlBatch:           opts.TTLBatch,
+		retention:          newRetentionWalk(db),
 	}
 }
 
-// Start runs the reaper loops until ctx is canceled. Returns nil when
-// shutdown is graceful; logs and continues on individual tick errors so
-// transient failures don't take the reaper offline.
-func (r *Reaper) Start(ctx context.Context) {
-	go r.loop(ctx, r.leaseInterval, r.leaseSweep, sweepLease)
-	go r.loop(ctx, r.ttlInterval, r.ttlSweep, sweepTTLLabel)
+// Start runs the reaper loops until ctx is canceled. It logs a tick that fails
+// and goes on, so transient failures don't take the reaper offline.
+//
+// wait returns when the loops have ended. Until then a tick may still read this
+// store and the one with the topic catalog, so neither may be closed.
+func (r *Reaper) Start(ctx context.Context) (wait func()) {
+	var loops sync.WaitGroup
+	loops.Go(func() { r.loop(ctx, r.leaseInterval, r.leaseSweep, sweepLease) })
+	loops.Go(func() { r.loop(ctx, r.ttlInterval, r.ttlSweep, sweepTTLLabel) })
+	loops.Go(func() { r.loop(ctx, r.ttlInterval, r.retentionSweep, sweepRetention) })
+	return loops.Wait
+}
+
+// retentionSweep removes the finished tasks that were kept long enough.
+func (r *Reaper) retentionSweep(ctx context.Context) (sweepResult, error) {
+	return r.retention.run(ctx, r.clock())
 }
 
 const (
-	sweepLease    = "lease"
-	sweepTTLLabel = "ttl"
+	sweepLease     = "lease"
+	sweepTTLLabel  = "ttl"
+	sweepRetention = "retention"
 
 	outcomeIdle     = "idle"
 	outcomeProgress = "progress"
@@ -486,8 +501,12 @@ func decodeTask(body []byte) (*domain.Task, bool) {
 // next sweep.
 func (r *Reaper) requeueExpiredLease(id string, t *domain.Task) bool {
 	metrics.LeaseExpiredTotal.WithLabelValues(string(t.Command)).Inc()
-	delaySeconds := backoff.Compute(r.backoffPolicy, r.backoffBaseSeconds, r.backoffMaxSeconds, t.Attempts, nil)
-	if err := r.requeueExpiredOne(t, delaySeconds); err != nil {
+	server := queuetopic.Retry{Policy: r.backoffPolicy, BaseSeconds: r.backoffBaseSeconds, MaxSeconds: r.backoffMaxSeconds}
+	delaySeconds, err := r.db.retryDelay(t, server)
+	if err == nil {
+		err = r.requeueExpiredOne(t, delaySeconds)
+	}
+	if err != nil {
 		r.logger.Warn("reap requeue failed", "id", id, "err", err)
 		return false
 	}
@@ -519,9 +538,10 @@ func (r *Reaper) requeueExpiredOne(t *domain.Task, delaySeconds int) error {
 	defer b.Close()
 	last := coretask.AttemptsSpent(t, coretask.Limits{MaxAttempts: r.maxAttemptsDefault})
 	ended := coretask.EndAttempt(t, domain.AttemptLeaseExpired, "")
+	var route deadLetterRoute
 	var err error
 	if last {
-		err = r.db.stageFinish(b, t, domain.StatusFailed, coretask.ReasonLeaseExpired, ended, now)
+		route, err = r.db.stageFinish(b, t, domain.StatusFailed, coretask.ReasonLeaseExpired, ended, now)
 	} else {
 		err = r.db.stageDelayed(b, t, now.Add(time.Duration(delaySeconds)*time.Second), ended, now)
 	}
@@ -532,6 +552,7 @@ func (r *Reaper) requeueExpiredOne(t *domain.Task, delaySeconds int) error {
 		return err
 	}
 	r.db.Leases.Delete(t.ID)
+	r.db.announceRoute(route)
 	if !last {
 		if r.onDelayed != nil {
 			r.onDelayed(t.Command, t.TenantID)

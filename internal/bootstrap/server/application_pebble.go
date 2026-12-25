@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 
@@ -84,6 +85,8 @@ type pebbleRuntime struct {
 	member     *clusterMember
 	peers      *peerversion.Client
 	raiserDone chan struct{}
+	// reapers wait for the reaper of a shard to end, each for its own.
+	reapers []func()
 	// stopTracing flushes and stops the span exporter; nil until startTracing.
 	stopTracing func(context.Context) error
 	// pressure is used only by the storage monitor goroutine.
@@ -539,7 +542,6 @@ func (rt *pebbleRuntime) routeRepositories() error {
 		return err
 	}
 	rt.queueStates = queueStates
-	announcePolicyEnforcement(context.Background(), rt.logger, rt.dbs[0], rt.cfg.MaxAttemptsDefault)
 	inFlight := pebblestore.NewInFlight(declaredLimits(rt.cfg).TenantMaxInFlight)
 	for i, db := range rt.dbs {
 		db.SetTopicPolicyReader(rt.topicStore)
@@ -547,6 +549,7 @@ func (rt *pebbleRuntime) routeRepositories() error {
 		db.SetFinishedIndex(func() error { return rt.gate.Require(clusterversion.FinishedIndex) })
 		db.ShareInFlight(inFlight)
 		db.SetDispatchLimits(func() bool { return rt.gate.Enabled(clusterversion.DispatchLimits) })
+		db.SetPolicyEnforcement(func() bool { return rt.gate.Enabled(clusterversion.QueuePolicy) })
 		if rt.guard != nil {
 			db.SetCreateAdmission(rt.guard.AdmitCreate)
 		}
@@ -584,7 +587,11 @@ func (rt *pebbleRuntime) routeRepositories() error {
 
 // policyDefaults is the policy of a queue without a topic.
 func policyDefaults(cfg *config.Config) queuetopic.Policy {
-	return queuetopic.Policy{MaxAttempts: cfg.MaxAttemptsDefault, RetentionSeconds: queuetopic.DefaultRetentionSeconds}
+	return queuetopic.Policy{
+		MaxAttempts:         cfg.MaxAttemptsDefault,
+		RetentionSeconds:    queuetopic.DefaultRetentionSeconds,
+		DLQRetentionSeconds: queuetopic.DefaultDLQRetentionSeconds,
+	}
 }
 
 func (rt *pebbleRuntime) finish() (*Application, error) {
@@ -592,7 +599,7 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 	rt.workers = worker.NewSessions()
 	rt.startTracing()
 	notifier, cleanup, callback := rt.notificationServices()
-	rt.startReapers(callback)
+	rt.startReapers(notifier, callback)
 	scheduler := services.NewSchedulerService(
 		rt.taskRepo, notifier, callback, rt.loc, time.Now,
 		rt.cfg.DefaultLeaseSeconds, rt.cfg.RequeueInspectLimit, rt.cfg.MaxAttemptsDefault,
@@ -674,7 +681,7 @@ func (rt *pebbleRuntime) newQueueService(notifier services.NotifierService) *que
 	return queuesapp.NewService(rt.queueStates, rt.taskRepo, notifier, available, rt.logger, time.Now)
 }
 
-func (rt *pebbleRuntime) startReapers(callback services.ResultCallbackService) {
+func (rt *pebbleRuntime) startReapers(notifier services.NotifierService, callback services.ResultCallbackService) {
 	opts := pebblestore.ReaperOptions{
 		BackoffPolicy:      rt.cfg.BackoffPolicy,
 		BackoffBaseSeconds: rt.cfg.BackoffBaseSeconds,
@@ -691,6 +698,9 @@ func (rt *pebbleRuntime) startReapers(callback services.ResultCallbackService) {
 		repo := rt.taskShards[i]
 		shardOpts.OnDelayed = repo.NoteDelayed
 		repo.SetDeadLetterCallback(opts.DLQCallback)
+		repo.SetRoutedCallback(func(cmd domain.Command, tenantID string) {
+			notifier.NotifyQueueReady(rt.bgCtx, cmd, tenantID)
+		})
 		if rt.cfg.Raft.Enabled && rt.raftNodes[i] != nil {
 			ref := rt.raftNodes[i]
 			shardOpts.LeaderGate = ref.IsLeader
@@ -698,7 +708,7 @@ func (rt *pebbleRuntime) startReapers(callback services.ResultCallbackService) {
 			// (ADR 0015), never on a state older than the committed log.
 			shardOpts.LeaderReady = repo.EnsureLeaderDispatch
 		}
-		pebblestore.NewReaper(shardDB, rt.loc, rt.logger, shardOpts).Start(rt.bgCtx)
+		rt.reapers = append(rt.reapers, pebblestore.NewReaper(shardDB, rt.loc, rt.logger, shardOpts).Start(rt.bgCtx))
 	}
 }
 
@@ -734,6 +744,7 @@ func (rt *pebbleRuntime) startSchedules(notifier services.NotifierService, callb
 	available := func() error { return rt.gate.Require(clusterversion.ScheduleCatalog) }
 	return schedulesapp.NewService(schedulesapp.NewGatedStore(store, available), schedulesapp.ParseCron, time.Now,
 		schedulesapp.WithWebhookPolicy(rt.webhookPolicy),
+		schedulesapp.WithPriorityPolicy(rt.dbs[0]),
 		schedulesapp.WithTasks(creator),
 		schedulesapp.WithLimits(declaredLimits(rt.cfg)),
 		schedulesapp.WithUpgraded(func() error { return rt.gate.Require(clusterversion.SchedulesV2) }),
@@ -779,6 +790,7 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 	topics := topicsapp.NewService(
 		topicsapp.NewGatedStore(rt.topicStore, func() error { return rt.gate.Require(clusterversion.TopicCatalog) }), time.Now,
 		topicsapp.WithDispatchLimits(func() error { return rt.gate.Require(clusterversion.DispatchLimits) }),
+		topicsapp.WithEnforcement(func() error { return rt.gate.Require(clusterversion.QueuePolicy) }),
 	)
 	app := &Application{
 		Config:      rt.cfg,
@@ -983,10 +995,19 @@ func (rt *pebbleRuntime) stopStorageMonitor() {
 	}
 }
 
+// stopReapers waits for the reapers. The one of a shard reads the topic catalog
+// too, which is in the store of the first shard.
+func (rt *pebbleRuntime) stopReapers() {
+	for _, wait := range rt.reapers {
+		wait()
+	}
+}
+
 func (rt *pebbleRuntime) shutdown(ctx context.Context, worker, producer *grpcServerHandle) error {
 	_ = rt.limiter.Close()
 	rt.bgCancel()
 	rt.stopStorageMonitor()
+	rt.stopReapers()
 	stopGRPCServer(ctx, worker)
 	stopGRPCServer(ctx, producer)
 	rt.flushTracing(ctx)
@@ -1004,6 +1025,7 @@ func (rt *pebbleRuntime) closeAfterFailure() {
 	if rt.bgCancel != nil {
 		rt.bgCancel()
 	}
+	rt.stopReapers()
 	rt.flushTracing(context.Background())
 	rt.closeRaft("raft close after startup failure")
 	if rt.mux != nil {
@@ -1032,8 +1054,10 @@ func (rt *pebbleRuntime) closeMux(msg string) {
 	}
 }
 
+// closeDBs closes the first store last. It holds the topics and subscriptions,
+// and what is still going on in the other shards may ask for them.
 func (rt *pebbleRuntime) closeDBs(msg string) {
-	for _, db := range rt.dbs {
+	for _, db := range slices.Backward(rt.dbs) {
 		if err := db.Close(); err != nil {
 			rt.logger.Warn(msg, "err", err)
 		}

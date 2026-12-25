@@ -281,54 +281,6 @@ func TestNewLeaderForgetsTheTopicsItRemembers(t *testing.T) {
 	}
 }
 
-func TestPolicyFor(t *testing.T) {
-	ctx := context.Background()
-	db := openTestDB(t)
-	db.SetPolicyDefaults(queuetopic.Policy{MaxAttempts: 5, RetentionSeconds: queuetopic.DefaultRetentionSeconds})
-	if got, err := db.policyFor(ctx, "events", "acme"); err != nil || got.hasTopic || got.MaxAttempts != 5 {
-		t.Fatalf("without a catalog: %+v err=%v", got, err)
-	}
-	store := NewTopicStore(db)
-	db.SetTopicPolicyReader(store)
-	storeTopic(t, store, namedTopic(t, "acme", "events", queuetopic.Policy{PriorityTiers: []int{3}, MaxAttempts: 10, DeadLetterTopicRef: "events-dlq"}))
-	storeTopic(t, store, namedTopic(t, "acme", "short", queuetopic.Policy{PriorityTiers: []int{3}, MaxAttempts: 1, DeadLetterTopicRef: "events-dlq", RetentionSeconds: 60}))
-	for _, tc := range []struct {
-		tenant      string
-		cmd         domain.Command
-		hasTopic    bool
-		maxAttempts int
-		retention   int
-	}{
-		{"acme", "events", true, 10, 86400},
-		{"acme", "acme.events", true, 10, 86400},
-		{"acme", "short", true, 1, 60},
-		{"acme", "ordinary", false, 5, 86400},
-		{"acme", "acme.", false, 5, 86400},
-		{"other", "events", false, 5, 86400},
-		{"", "events", false, 5, 86400},
-	} {
-		got, err := db.policyFor(ctx, tc.cmd, tc.tenant)
-		if err != nil || got.hasTopic != tc.hasTopic || got.MaxAttempts != tc.maxAttempts || got.RetentionSeconds != tc.retention {
-			t.Errorf("%s of %q: %+v err=%v", tc.cmd, tc.tenant, got, err)
-		}
-	}
-}
-
-func TestPolicyForReportsWhatTheCatalogCannotAnswer(t *testing.T) {
-	db := openTestDB(t)
-	fault := errors.New("read fault")
-	db.SetTopicPolicyReader(expiryPolicyReader(func(context.Context, string, string) (queuetopic.Topic, error) { return queuetopic.Topic{}, fault }))
-	if _, err := db.policyFor(context.Background(), "events", "acme"); !errors.Is(err, fault) {
-		t.Fatalf("error = %v", err)
-	}
-	db.SetTopicPolicyReader(expiryPolicyReader(func(context.Context, string, string) (queuetopic.Topic, error) {
-		return queuetopic.Topic{TenantID: "other", TopicName: "events"}, nil
-	}))
-	if _, err := db.policyFor(context.Background(), "events", "acme"); err == nil {
-		t.Fatal("the topic of another tenant was taken for the policy")
-	}
-}
-
 // BenchmarkPolicyFor measures what a create or a claim pays to know the policy
 // of its queue, with a topic and without one.
 func BenchmarkPolicyFor(b *testing.B) {

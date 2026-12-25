@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"slices"
 
+	pebbledb "github.com/cockroachdb/pebble"
+
 	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -39,18 +41,36 @@ func (r *TaskRepository) listFinished(cmd domain.Command, tenantID string, statu
 	}
 	defer it.Close()
 
+	last, err := r.scanFinished(it, l, status)
+	if err != nil {
+		return nil, err
+	}
+	if last != nil {
+		l.page.NextCursor = base64.RawURLEncoding.EncodeToString(last)
+	}
+	return l.page, nil
+}
+
+// scanFinished adds to l the tasks of it that ended with status, from the last
+// entry backwards, until the page ends. It returns the last entry it looked at
+// when the queue has more behind it, and nil otherwise.
+func (r *TaskRepository) scanFinished(it *pebbledb.Iterator, l *listing, status domain.TaskStatus) ([]byte, error) {
 	var last []byte
 	looked := 0
 	for valid := it.Last(); valid; valid = it.Prev() {
+		entry, own := l.entries.find(it.Key())
+		if !own {
+			// The name of an old command can look like a time. An entry of
+			// another queue is not read and is never a cursor.
+			continue
+		}
 		if l.endsAt(last) || looked >= r.doneScan {
-			l.page.NextCursor = base64.RawURLEncoding.EncodeToString(last)
-			break
+			return last, nil
 		}
 		looked++
 		last = append(last[:0], it.Key()...)
-		entry, ended := l.entries.endedAs(status, last, it.Value())
-		if !ended {
-			continue
+		if string(it.Value()) != string(status) {
+			continue // the value says so without a look at the task
 		}
 		task, err := r.finishedTask(entry, last, status)
 		if err != nil {
@@ -58,18 +78,7 @@ func (r *TaskRepository) listFinished(cmd domain.Command, tenantID string, statu
 		}
 		l.add(task)
 	}
-	return l.page, it.Error()
-}
-
-// endedAs reads an entry of the finished index back. It reports false when the
-// task ended with another status, which the value says without a look at the
-// task, and when the entry is of another queue: the name of an old command can
-// look like a time.
-func (q queueEntries) endedAs(status domain.TaskStatus, key, value []byte) (queuekey.Entry, bool) {
-	if string(value) != string(status) {
-		return queuekey.Entry{}, false
-	}
-	return q.find(key)
+	return nil, it.Error()
 }
 
 // finishedTask loads the task that entry, the finished one with the given key,

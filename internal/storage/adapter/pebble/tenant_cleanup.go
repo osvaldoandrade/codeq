@@ -22,9 +22,10 @@ type dueEntry struct {
 }
 
 // CleanupFinished removes up to limit finished tasks of one tenant whose
-// retention entry is due at or before `before`: the body, its result, its
-// dead-letter entry and that retention entry. It is the cleanup a tenant may
-// ask for.
+// retention had ended at `before`, with everything that belongs to them. It is
+// the cleanup a tenant may ask for. Where topic policies are enforced the
+// queue of a task says when that is (cleanupIndexed). A task that finished
+// before they were goes by its entry in the time index.
 //
 // Everything else stays: a task of another tenant and its retention entry, a
 // task that is still pending or in progress, an entry whose body is already
@@ -53,7 +54,11 @@ func (r *TaskRepository) CleanupFinished(ctx context.Context, tenantID string, l
 		removed += dropped
 		lower = next
 	}
-	return removed, nil
+	if removed >= limit || !r.db.indexesRetention() {
+		return removed, nil
+	}
+	indexed, err := r.cleanupIndexed(ctx, tenantID, limit-removed, before)
+	return removed + indexed, err
 }
 
 // dueRetentionRange is the span of the retention index due at or before t.
@@ -127,7 +132,7 @@ func (r *TaskRepository) finishedTaskOf(id, tenantID string) (*domain.Task, erro
 	if !decoded || task.TenantID != tenantID || task.ExpiresAt != nil {
 		return nil, nil
 	}
-	if !task.Status.Finished() {
+	if !task.Status.Finished() || task.FinishedAt != nil && r.db.indexesRetention() {
 		return nil, nil
 	}
 	return task, nil

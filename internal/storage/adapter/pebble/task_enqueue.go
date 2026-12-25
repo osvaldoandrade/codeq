@@ -1,6 +1,7 @@
 package pebble
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -104,8 +105,21 @@ func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domai
 	if existing, found, err := r.precheckCreate(ctx, cmd, payload, tenantID, idempotencyKey, deduplicationKey, dedupeKey); found || err != nil {
 		return existing, false, err
 	}
-	// Replays above wrote nothing; only a genuinely new task meets the
-	// data-volume guard, before any absolute-expiry metadata is reserved.
+	// Replays above wrote nothing; only a genuinely new task meets the policy
+	// of its queue and the data-volume guard, before any absolute-expiry
+	// metadata is reserved.
+	policy, err := r.db.policyFor(ctx, cmd, tenantID)
+	if err != nil {
+		return nil, false, err
+	}
+	if !coretask.AcceptedPriority(ctx) {
+		if err := checkPriority(policy.Policy, priority); err != nil {
+			return nil, false, err
+		}
+	}
+	if coretask.ServerAttempts(ctx) {
+		maxAttempts = cmp.Or(policy.MaxAttempts, maxAttempts)
+	}
 	if err := r.db.admitCreate(); err != nil {
 		return nil, false, err
 	}
@@ -130,7 +144,7 @@ func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domai
 		MaxDeferrals:     domain.RequestedMaxDeferrals(ctx),
 		DeduplicationKey: deduplicationKey,
 	}
-	if err := r.db.acceptTaskExpiry(ctx, task); err != nil {
+	if err := r.db.acceptTaskExpiry(ctx, task, policy); err != nil {
 		return nil, false, err
 	}
 	delayed := !visibleAt.IsZero() && visibleAt.After(now)
@@ -272,7 +286,7 @@ func setEnqueueMappings(b *pebbledb.Batch, id, idempotencyKey string, dedupeKey 
 	return nil
 }
 
-// commitEnqueue writes a new task in one batch: its body, TTL entry, pending
+// commitEnqueue writes a new task in one batch: its body, time entry, pending
 // or delayed bucket, and the deduplication and idempotency mappings when
 // present. It returns the pending sequence number (zero for a delayed task).
 func (r *TaskRepository) commitEnqueue(task *domain.Task, visibleAt time.Time, delayed bool, idempotencyKey string, dedupeKey []byte) (uint64, error) {
@@ -285,9 +299,7 @@ func (r *TaskRepository) commitEnqueue(task *domain.Task, visibleAt time.Time, d
 	if err := b.Set(KeyTask(task.ID), taskJSON, nil); err != nil {
 		return 0, err
 	}
-	// TTL index (used by CleanupExpired reaper).
-	ttlScore := taskTTLScore(task, task.CreatedAt.Add(taskRetention))
-	if err := b.Set(KeyTTLIndex(ttlScore, task.ID), nil, nil); err != nil {
+	if err := r.db.stageTimeEntry(b, task, task.CreatedAt); err != nil {
 		return 0, err
 	}
 	// Pending vs delayed bucket.

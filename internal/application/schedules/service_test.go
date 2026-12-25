@@ -3,10 +3,12 @@ package schedules
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // refusing is a webhook policy that refuses every destination but allowed.
@@ -79,5 +81,44 @@ func TestUpsertWithoutAPolicyChecksOnlyTheShape(t *testing.T) {
 	}
 	if store.stored != 1 {
 		t.Fatalf("stored %d schedules, want 1", store.stored)
+	}
+}
+
+// tiers allows the priorities of one queue.
+type tiers struct {
+	allowed []int
+	err     error
+}
+
+func (p tiers) AllowsPriority(_ context.Context, cmd domain.Command, tenantID string, priority int) (bool, error) {
+	if cmd != "SYNC" || tenantID != "acme" {
+		return false, errors.New("asked about another queue")
+	}
+	return slices.Contains(p.allowed, priority), p.err
+}
+
+// TestUpsertAppliesThePriorityPolicy: a schedule whose tasks the queue would
+// refuse is refused itself, when somebody is there to read why.
+func TestUpsertAppliesThePriorityPolicy(t *testing.T) {
+	ctx := context.Background()
+	store := &upserts{}
+	spec := func(priority int) schedule.Spec {
+		return schedule.Spec{Cron: "@hourly", Command: "SYNC", Priority: priority}
+	}
+	svc := NewService(store, ParseCron, time.Now, WithPriorityPolicy(tiers{allowed: []int{3, 5}}))
+	for priority, allowed := range map[int]bool{0: false, 3: true, 4: false, 5: true} {
+		before := store.stored
+		_, _, err := svc.Upsert(ctx, "acme", "nightly", spec(priority))
+		if refused, ok := errors.AsType[*schedule.ValidationError](err); allowed && err != nil || !allowed && (!ok || refused.Field != "priority") {
+			t.Errorf("priority %d: %v, want allowed=%v", priority, err, allowed)
+		}
+		if (store.stored > before) != allowed {
+			t.Errorf("priority %d: stored=%v", priority, store.stored > before)
+		}
+	}
+	fault := errors.New("catalog unavailable")
+	svc = NewService(store, ParseCron, time.Now, WithPriorityPolicy(tiers{allowed: []int{3}, err: fault}))
+	if _, _, err := svc.Upsert(ctx, "acme", "nightly", spec(3)); !errors.Is(err, fault) {
+		t.Errorf("a policy that cannot be read: %v", err)
 	}
 }

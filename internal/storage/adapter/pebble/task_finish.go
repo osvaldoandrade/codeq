@@ -57,18 +57,25 @@ func (d *DB) noteClaim(t *domain.Task, at time.Time) {
 // and no other, is dead-lettered and can be requeued (ADR 0016). ended is the
 // zero Attempt for a task that ends while it waits; the caller removes its entry
 // from the queue.
-func (d *DB) stageFinish(b *pebbledb.Batch, t *domain.Task, status domain.TaskStatus, failure string, ended domain.Attempt, now time.Time) error {
+//
+// A failed task can lead to a new one for the dead-letter topic of its queue.
+// The caller passes the route to announceRoute once b is committed.
+func (d *DB) stageFinish(b *pebbledb.Batch, t *domain.Task, status domain.TaskStatus, failure string, ended domain.Attempt, now time.Time) (deadLetterRoute, error) {
 	t.Status, t.LastKnownLocation, t.Error = status, domain.LocationNone, failure
+	var route deadLetterRoute
 	var entries error
 	if status == domain.StatusFailed {
 		t.LastKnownLocation = domain.LocationDLQ
+		if route, entries = d.stageRoute(b, t, now); entries != nil {
+			return deadLetterRoute{}, entries
+		}
 		entries = b.Set(KeyDLQ(t.Command, t.TenantID, t.ID), nil, nil)
 	}
 	if d.keepsFinished() {
 		t.FinishedAt = &now
 		entries = errors.Join(entries, b.Set(doneKey(t), []byte(status), nil))
 	}
-	return errors.Join(entries, d.stageAttemptEnd(b, t, ended, now))
+	return route, errors.Join(entries, d.stageAttemptEnd(b, t, ended, now))
 }
 
 // stageReady adds to b the move of t, which is in progress, to the tail of

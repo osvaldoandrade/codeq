@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -122,7 +123,7 @@ func newIsolationWorld(t *testing.T) *isolationWorld {
 	t.Helper()
 	w := &isolationWorld{root: t, tasks: map[string]string{}, opened: time.Now()}
 	w.bindingSuite = newBindingSuiteWith(t, func(cfg *config.Config) {
-		w.pastRetention = seedTaskCreatedLongAgo(t, cfg, confOld, isoTenantA)
+		w.pastRetention = seedTaskFinishedLongAgo(t, cfg, confOld, isoTenantA, domain.StatusCompleted)
 	})
 	w.producerA, w.workerA, w.adminA = w.producerToken(isoTenantA), w.workerToken(isoTenantA, confWorkerID), w.adminToken(isoTenantA)
 	w.producerB, w.workerB, w.adminB = w.producerToken(isoTenantB), w.workerToken(isoTenantB, confWorkerID), w.adminToken(isoTenantB)
@@ -147,8 +148,6 @@ func newIsolationWorld(t *testing.T) *isolationWorld {
 	w.tasks[taskDone] = w.createA(map[string]any{keyCommand: confDone})
 	w.claimA(confDone, w.tasks[taskDone])
 	w.finishA(w.tasks[taskDone])
-	w.claimA(confOld, w.pastRetention)
-	w.finishA(w.pastRetention)
 
 	topic := w.call(http.MethodPut, pathAdmin+"/topics/"+confTopic, w.adminA, topicBody(20))
 	w.expect(topic, http.StatusCreated, "", "topic of tenant A")
@@ -169,17 +168,28 @@ func newIsolationWorld(t *testing.T) *isolationWorld {
 	return w
 }
 
-// seedTaskCreatedLongAgo writes, into the data directory the server is about
-// to open, a ready task of tenant with the retention entry of a task created
-// more than a day ago: one that is due. Retention is a day and no test can
-// wait for it, so the entry is written here. It returns the task ID.
-func seedTaskCreatedLongAgo(t *testing.T, cfg *config.Config, command, tenant string) string {
+// seedTaskFinishedLongAgo writes, into the data directory the server is about
+// to open, a task of tenant as a release before v0.7.0 left it, finished with
+// status, and with the retention entry of a task that was touched more than a
+// day ago: one that is due. Retention is a day and no test can wait for it, so
+// the entry is written here. It returns the task ID.
+func seedTaskFinishedLongAgo(t *testing.T, cfg *config.Config, command, tenant string, status domain.TaskStatus) string {
 	t.Helper()
+	const worker = "a-worker-of-long-ago"
+	ctx := context.Background()
 	var id string
 	suiteData(t, cfg, func(db *pebblestore.DB, repo *pebblestore.TaskRepository) {
-		task, err := repo.Enqueue(context.Background(), domain.Command(command), `{"secret":"`+confSecret+`"}`, 0, "", 3, "", "", "", time.Time{}, tenant)
+		task, err := repo.Enqueue(ctx, domain.Command(command), `{"secret":"`+confSecret+`"}`, 0, "", 3, "", "", "", time.Time{}, tenant)
 		if err != nil {
 			t.Fatalf("seed the task: %v", err)
+		}
+		if _, held, err := repo.Claim(ctx, worker, []domain.Command{task.Command}, 60, 50, 3, tenant); err != nil || !held {
+			t.Fatalf("claim the seeded task: %v, %v", held, err)
+		}
+		if _, err := pebblestore.NewResultRepository(db, time.UTC).Finish(ctx, coretask.Submission{
+			WorkerID: worker, TenantID: tenant, Result: domain.ResultRecord{TaskID: task.ID, Status: status, CompletedAt: time.Now()},
+		}); err != nil {
+			t.Fatalf("finish the seeded task: %v", err)
 		}
 		due := time.Now().Add(-time.Hour).Unix()
 		if err := db.Set(pebblestore.KeyTTLIndex(uint64(due), task.ID), nil); err != nil {

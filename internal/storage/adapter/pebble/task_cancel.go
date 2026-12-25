@@ -176,7 +176,7 @@ func (d *DB) endCancelled(t *domain.Task, reason string, now time.Time, also fun
 func (d *DB) commitCancelled(t *domain.Task, reason string, now time.Time, also func(*pebbledb.Batch) error) error {
 	b := d.Batch()
 	defer b.Close()
-	err := d.stageCompletion(b, t, coretask.CancelledResult(t.ID, reason, now), now)
+	route, err := d.stageCompletion(b, t, coretask.CancelledResult(t.ID, reason, now), now)
 	if err == nil && also != nil {
 		err = also(b)
 	}
@@ -185,6 +185,7 @@ func (d *DB) commitCancelled(t *domain.Task, reason string, now time.Time, also 
 	}
 	if err == nil {
 		d.Leases.Delete(t.ID)
+		d.announceRoute(route)
 	}
 	return err
 }

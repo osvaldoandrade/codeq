@@ -127,7 +127,7 @@ New obligations:
 
 ## Migration status
 
-Updated 2026-12-14.
+Updated 2026-12-25.
 
 Done:
 
@@ -144,6 +144,9 @@ Done:
 - `internal/observability/{metrics,tracing}`; `pkg/config` is the only reader
   of the server's environment.
 - `internal/core/task` holds the task rules that need no storage.
+- `internal/core/queuetopic` accepts the priorities that tasks and schedules
+  have, 0–9 (ADR 0020). It used to accept 10 as well; a topic stored with 10
+  is read as 9.
 
 Not done, and why:
 
@@ -161,8 +164,6 @@ Not done, and why:
 - **Prometheus collectors are package-level variables registered at init.**
   This is the client library's standard pattern; an injected registry would
   touch every call site for no behavior change.
-- **`internal/core/queuetopic` allows priority 10** while tasks and schedules
-  allow 0–9 (`internal/core/task`). Whether that is intended is undecided.
 
 ## Alternatives considered
 

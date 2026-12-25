@@ -40,8 +40,7 @@ func (r *TaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenant
 		return false, err
 	}
 	// Phase 6 / M2: KeyLease eliminated; lease lives in memory.
-	ttlScore := taskTTLScore(t, now.Add(taskRetention))
-	if err := b.Set(KeyTTLIndex(ttlScore, taskID), nil, nil); err != nil {
+	if err := r.db.stageTimeEntry(b, t, now); err != nil {
 		return false, err
 	}
 	if err := r.db.CommitBatch(b); err != nil {

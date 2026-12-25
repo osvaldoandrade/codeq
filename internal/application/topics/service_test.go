@@ -142,3 +142,31 @@ func TestUnavailableServiceFailsClosed(t *testing.T) {
 		}
 	}
 }
+
+// TestServiceFollowsTheCluster: while the cluster has members of a release
+// before v0.7.0, a topic must be one that they accept and understand.
+func TestServiceFollowsTheCluster(t *testing.T) {
+	t.Parallel()
+	var pending error
+	service := NewService(&fakeStore{}, nil, WithEnforcement(func() error { return pending }))
+	for name, tc := range map[string]struct {
+		policy        queuetopic.Policy
+		before, after bool // accepted
+	}{
+		"as before v0.7.0":         {queuetopic.Policy{PriorityTiers: []int{0}, MaxAttempts: 1, DeadLetterTopicRef: testDeadLetterTopic}, true, true},
+		"priority 10":              {queuetopic.Policy{PriorityTiers: []int{10}, MaxAttempts: 1, DeadLetterTopicRef: testDeadLetterTopic}, true, false},
+		"without a dead-letter":    {queuetopic.Policy{PriorityTiers: []int{0}, MaxAttempts: 1}, false, true},
+		"with a retry":             {queuetopic.Policy{PriorityTiers: []int{0}, MaxAttempts: 1, DeadLetterTopicRef: testDeadLetterTopic, Retry: &queuetopic.Retry{Policy: "fixed", BaseSeconds: 1, MaxSeconds: 1}}, false, true},
+		"with dead-letter keeping": {queuetopic.Policy{PriorityTiers: []int{0}, MaxAttempts: 1, DeadLetterTopicRef: testDeadLetterTopic, DLQRetentionSeconds: 60}, false, true},
+	} {
+		for _, now := range []struct {
+			pending  error
+			accepted bool
+		}{{errors.New("a node is missing"), tc.before}, {nil, tc.after}} {
+			pending = now.pending
+			if _, _, _, err := service.Upsert(context.Background(), "payments", "events", tc.policy); (err == nil) != now.accepted {
+				t.Errorf("%s, pending=%v: %v, want accepted=%v", name, now.pending, err, now.accepted)
+			}
+		}
+	}
+}

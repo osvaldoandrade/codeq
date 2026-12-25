@@ -47,6 +47,7 @@ v0.7.0, because that node cannot say what it supports.
 | 2 | `schedules-v2` | Of [schedules](schedules.md): `jitterSeconds`, `catchUp`, `overlap`, the history, manual runs, Sunday as `7` and names of more than 63 characters | a manual run, and a schedule that uses a part new in v0.7.0, answer 503; no history is kept |
 | 2 | `dispatch-limits` | [Dispatch limits](dispatch-limits.md): how much of a queue the workers get at once | tasks are dispatched without limits, and a topic with `maxDispatchPerSecond` answers 503 |
 | 2 | `cancellation` | Canceling a task (`POST /v1/codeq/tasks/{id}/cancel`) | a cancel answers 503 |
+| 2 | `queue-policy` | The policy of a topic applies to the tasks of its queue: attempts, retry, priorities, retention and the dead-letter topic | the policy of a topic is stored and not applied, except absolute expiry, and `retry` and `dlqRetentionSeconds` answer 503 |
 
 The leader raises the version by itself, once every member of the Raft
 configuration, voter or not, reports a build that supports a higher one. It

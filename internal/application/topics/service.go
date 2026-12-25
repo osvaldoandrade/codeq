@@ -27,10 +27,19 @@ func WithDispatchLimits(applied func() error) Option {
 	return func(s *Service) { s.dispatchLimits = applied }
 }
 
+// WithEnforcement tells the service whether the cluster enforces policies:
+// enforced returns nil when it does, and otherwise what it is waiting for. Until
+// then a topic has to be one that releases before v0.7.0 accept. Without this
+// option policies are enforced.
+func WithEnforcement(enforced func() error) Option {
+	return func(s *Service) { s.enforced = enforced }
+}
+
 // Service coordinates validation and persistence without transport concerns.
 type Service struct {
 	store          Store
 	now            func() time.Time
+	enforced       func() error
 	dispatchLimits func() error
 }
 
@@ -39,7 +48,8 @@ func NewService(store Store, now func() time.Time, opts ...Option) *Service {
 	if now == nil {
 		now = time.Now
 	}
-	s := &Service{store: store, now: now, dispatchLimits: func() error { return nil }}
+	available := func() error { return nil }
+	s := &Service{store: store, now: now, enforced: available, dispatchLimits: available}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -48,7 +58,7 @@ func NewService(store Store, now func() time.Time, opts ...Option) *Service {
 
 // Upsert creates or reconciles a topic policy idempotently.
 func (s *Service) Upsert(ctx context.Context, tenantID, topicName string, policy queuetopic.Policy) (queuetopic.Topic, bool, bool, error) {
-	desired, err := queuetopic.New(tenantID, topicName, policy, s.now())
+	desired, err := s.build(tenantID, topicName, policy)
 	if err == nil && desired.Policy.Dispatch != (queuetopic.Dispatch{}) {
 		err = s.dispatchLimits()
 	}
@@ -56,6 +66,13 @@ func (s *Service) Upsert(ctx context.Context, tenantID, topicName string, policy
 		return queuetopic.Topic{}, false, false, err
 	}
 	return s.store.Upsert(ctx, desired)
+}
+
+func (s *Service) build(tenantID, topicName string, policy queuetopic.Policy) (queuetopic.Topic, error) {
+	if pending := s.enforced(); pending != nil {
+		return queuetopic.NewUnenforced(tenantID, topicName, policy, s.now(), pending)
+	}
+	return queuetopic.New(tenantID, topicName, policy, s.now())
 }
 
 // Get returns a tenant-scoped topic.

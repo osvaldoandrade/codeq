@@ -158,7 +158,7 @@ func (c finishedClient) expect(what string, want []string, shown func() []string
 }
 
 // expectList compares a listing with the tasks it has to show, whatever their
-// order, and checks that later ones come first.
+// order, and checks that a listing of finished tasks begins with the last ones.
 func (c finishedClient) expectList(command, state string, want ...string) {
 	c.t.Helper()
 	var tasks []*domain.Task
@@ -167,7 +167,8 @@ func (c finishedClient) expectList(command, state string, want ...string) {
 		tasks = c.list(command, state)
 		return idsInOrder(tasks)
 	})
-	for i := 1; i < len(tasks); i++ {
+	_, finished := domain.QueueState(state).FinishedStatus()
+	for i := 1; finished && i < len(tasks); i++ {
 		if tasks[i].FinishedAt.Unix() > tasks[i-1].FinishedAt.Unix() {
 			c.t.Fatalf("state=%s lists %s of %s after %s of %s", state, tasks[i].ID, tasks[i].FinishedAt, tasks[i-1].ID, tasks[i-1].FinishedAt)
 		}

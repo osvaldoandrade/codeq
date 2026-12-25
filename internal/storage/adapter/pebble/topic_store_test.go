@@ -255,3 +255,83 @@ var (
 	_ database = (*memoryDB)(nil)
 	_ error    = (*testLeaderError)(nil)
 )
+
+// refusedTopic returns the message of a refused deadLetterTopicRef.
+func refusedTopic(t *testing.T, err error) string {
+	t.Helper()
+	refused, ok := errors.AsType[*queuetopic.ValidationError](err)
+	if !ok || refused.Field != "deadLetterTopicRef" {
+		t.Fatalf("error = %v, want one about deadLetterTopicRef", err)
+	}
+	return refused.Message
+}
+
+// TestDeadLetterTopicsCanBeStoredInAnyOrder: a topic may name one that does not
+// exist yet. Whichever topic would close a circle is refused, when it is created
+// and when it is changed, and stays as it was.
+func TestDeadLetterTopicsCanBeStoredInAnyOrder(t *testing.T) {
+	ctx := context.Background()
+	refs := map[string]string{"orders": "orders-dlq", "orders-dlq": "archive", "archive": "orders"}
+	to := func(name, ref string) queuetopic.Topic {
+		return namedTopic(t, "acme", name, queuetopic.Policy{PriorityTiers: []int{0}, MaxAttempts: 1, DeadLetterTopicRef: ref})
+	}
+	for _, order := range [][]string{
+		{"orders", "orders-dlq", "archive"},
+		{"orders", "archive", "orders-dlq"},
+		{"orders-dlq", "orders", "archive"},
+		{"orders-dlq", "archive", "orders"},
+		{"archive", "orders", "orders-dlq"},
+		{"archive", "orders-dlq", "orders"},
+	} {
+		store := &TopicStore{db: newMemoryDB(), enforced: func() bool { return true }}
+		storeTopic(t, store, to(order[0], refs[order[0]]))
+		storeTopic(t, store, to(order[1], refs[order[1]]))
+		// The same names of another tenant are other topics.
+		storeTopic(t, store, namedTopic(t, "other", order[2], queuetopic.Policy{PriorityTiers: []int{0}, MaxAttempts: 1, DeadLetterTopicRef: refs[order[2]]}))
+		last := order[2]
+		way := "leads back to this topic: " + refs[last] + ", " + refs[refs[last]] + ", " + last
+		if _, _, _, err := store.Upsert(ctx, to(last, refs[last])); refusedTopic(t, err) != way {
+			t.Errorf("%q: creating %s: %v, want %q", order, last, err, way)
+		}
+		if _, err := store.Get(ctx, "acme", last); !isNotFound(err) {
+			t.Errorf("%q: the refused topic %s: %v", order, last, err)
+		}
+		storeTopic(t, store, to(last, ""))
+		if _, _, _, err := store.Upsert(ctx, to(last, refs[last])); refusedTopic(t, err) != way {
+			t.Errorf("%q: changing %s: %v, want %q", order, last, err, way)
+		}
+		if got, err := store.Get(ctx, "acme", last); err != nil || got.Version != 1 || got.Policy.DeadLetterTopicRef != "" {
+			t.Errorf("%q: after the refused change %s is %+v, %v", order, last, got, err)
+		}
+	}
+}
+
+// TestAStoredCircleIsConfirmed: a release before v0.7.0 stored it, and a
+// controller that repeats what is stored is not told that it is wrong. A change
+// has to open the circle.
+func TestAStoredCircleIsConfirmed(t *testing.T) {
+	ctx := context.Background()
+	enforced := false
+	store := &TopicStore{db: newMemoryDB(), enforced: func() bool { return enforced }}
+	policy := func(attempts int, ref string) queuetopic.Policy {
+		return queuetopic.Policy{PriorityTiers: []int{0}, MaxAttempts: attempts, DeadLetterTopicRef: ref}
+	}
+	storeTopic(t, store, namedTopic(t, "acme", "orders", policy(1, "orders-dlq")))
+	storeTopic(t, store, namedTopic(t, "acme", "orders-dlq", policy(1, "orders")))
+	enforced = true
+	if got, created, changed, err := store.Upsert(ctx, namedTopic(t, "acme", "orders", policy(1, "orders-dlq"))); err != nil || created || changed || got.Version != 1 {
+		t.Errorf("the stored policy again: %+v created=%v changed=%v %v", got, created, changed, err)
+	}
+	if _, _, _, err := store.Upsert(ctx, namedTopic(t, "acme", "orders", policy(2, "orders-dlq"))); refusedTopic(t, err) == "" {
+		t.Error("a change left the circle closed")
+	}
+	storeTopic(t, store, namedTopic(t, "acme", "orders-dlq", policy(1, "")))
+	storeTopic(t, store, namedTopic(t, "acme", "orders", policy(2, "orders-dlq")))
+}
+
+// TestAbsoluteTopicsMayNameAnyTopic, because their dead letters stay with them.
+func TestAbsoluteTopicsMayNameAnyTopic(t *testing.T) {
+	store := &TopicStore{db: newMemoryDB(), enforced: func() bool { return true }, durable: func() bool { return true }}
+	storeTopic(t, store, namedTopic(t, "acme", "logs-dlq", queuetopic.Policy{PriorityTiers: []int{0}, MaxAttempts: 1, DeadLetterTopicRef: "logs"}))
+	storeTopic(t, store, namedTopic(t, "acme", "logs", queuetopic.Policy{PriorityTiers: []int{0}, MaxAttempts: 1, DeadLetterTopicRef: "logs-dlq", RetentionSeconds: 60, AbsoluteExpiry: true}))
+}

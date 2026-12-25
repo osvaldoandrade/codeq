@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -80,6 +81,8 @@ type idempotentCreator struct {
 	calls  []string
 	delays []int
 	failOn int // fail the n-th call (1-based); 0 never
+	// refusable counts the calls whose priority the queue may refuse.
+	refusable int
 
 	// status is what GetTask reports by task ID: a task without one is no
 	// longer stored. getErr fails GetTask.
@@ -87,10 +90,13 @@ type idempotentCreator struct {
 	getErr error
 }
 
-func (c *idempotentCreator) CreateTask(_ context.Context, cmd domain.Command, _ string, _ int, _ string, _ int, key, _, _ string, _ time.Time, delay int, tenant string) (*domain.Task, error) {
+func (c *idempotentCreator) CreateTask(ctx context.Context, cmd domain.Command, _ string, _ int, _ string, _ int, key, _, _ string, _ time.Time, delay int, tenant string) (*domain.Task, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.calls = append(c.calls, key)
+	if !coretask.AcceptedPriority(ctx) {
+		c.refusable++
+	}
 	if c.failOn == len(c.calls) {
 		return nil, errors.New("store unavailable")
 	}
@@ -141,6 +147,11 @@ func newSpecFixture(t *testing.T, spec schedule.Spec) (*Runner, *memStore, *idem
 	sc.Version = 1
 	store := &memStore{sc: sc}
 	creator := &idempotentCreator{}
+	t.Cleanup(func() {
+		if creator.refusable != 0 {
+			t.Errorf("%d creates can be refused for their priority, and their slots would be tried again on every tick", creator.refusable)
+		}
+	})
 	r := NewRunner(store, creator, ParseCron, RunnerOptions{Now: clk.now})
 	return r, store, creator, clk
 }

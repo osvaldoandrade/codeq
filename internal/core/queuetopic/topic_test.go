@@ -66,6 +66,12 @@ func TestWithDefaultsFillsOnlyWhatThePolicyLeavesOpen(t *testing.T) {
 	if got := (Policy{}).WithDefaults(server); got.MaxAttempts != 5 || got.RetentionSeconds != 86400 {
 		t.Errorf("a queue without a topic works under %+v", got)
 	}
+	if got := (Policy{DLQRetentionSeconds: 60}).WithDefaults(Policy{DLQRetentionSeconds: DefaultDLQRetentionSeconds}); got.DLQRetentionSeconds != 60 {
+		t.Errorf("a default replaced the retention of dead letters: %+v", got)
+	}
+	if got := (Policy{}).WithDefaults(Policy{DLQRetentionSeconds: DefaultDLQRetentionSeconds}); got.DLQRetentionSeconds != 14*86400 {
+		t.Errorf("dead letters of a queue without a topic are kept %d seconds", got.DLQRetentionSeconds)
+	}
 	topic := Policy{PriorityTiers: []int{3}, MaxAttempts: 10, DeadLetterTopicRef: testDeadLetter, RetentionSeconds: 60, MaxConsumers: 2, AbsoluteExpiry: true}
 	if got := topic.WithDefaults(server); !SamePolicy(got, topic) {
 		t.Errorf("a default replaced what the topic sets: %+v", got)

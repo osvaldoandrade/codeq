@@ -1,7 +1,9 @@
 # Absolute task expiry
 
-`absoluteExpiry` is an opt-in topic policy for managed Logs batches. Ordinary
-topics keep their previous retention behavior. Expiration is **not** inferred
+`absoluteExpiry` is an opt-in topic policy for managed Logs batches. A task of
+an ordinary topic is kept for a time counted from when it finished
+([README](../README.md#queue-topic-administration)); a task of an absolute topic
+ends at its deadline, finished or not. Expiration is **not** inferred
 from message content: consumers use the accepted Task `createdAt` / `expiresAt`.
 
 ## Configuration and activation
@@ -26,6 +28,15 @@ An authorized topic owner calls the existing
   "absoluteExpiry": true
 }
 ```
+
+Here `retentionSeconds` is the longest deadline a task may have. The dead
+letters of the topic stay in its own queue until their deadline:
+`deadLetterTopicRef` may name a topic and has no effect, because a copy would
+outlive the deadline, and `dlqRetentionSeconds` is refused. `priorityTiers`,
+`maxAttempts` and `retry` work as for every topic.
+
+Deadlines apply to the command that is spelled like the topic. The tasks of the
+same command in other letters, `CF-LOGS`, are ordinary ones without a deadline.
 
 On replicated installations, topic catalog protocol `v1` must already be enabled
 on all peers under its existing rollout procedure. Non-durable activation is
