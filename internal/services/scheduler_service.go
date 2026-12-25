@@ -114,8 +114,7 @@ type SchedulerService interface {
 }
 
 // batchClaimer is the optional repo interface implemented by Pebble's
-// TaskRepository (Phase 7). Redis-backed repos don't implement it and
-// fall back to the loop in ClaimManyTasks.
+// TaskRepository. A repository without it is asked for one task at a time.
 type batchClaimer interface {
 	ClaimMany(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, max int, inspectLimit int, maxAttemptsDefault int, tenantID string) ([]*domain.Task, error)
 }

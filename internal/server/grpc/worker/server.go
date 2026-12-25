@@ -408,8 +408,7 @@ func (s *Server) answerReadyOne(ctx, wait context.Context, sess *streamSession, 
 // TaskBatch. Phase 7 swap: instead of N serial ClaimTask calls (each
 // committing its own Pebble batch), we issue a single ClaimManyTasks
 // which the Pebble backend services with one pop loop + one batch
-// commit. On Redis the service falls back to the N-call loop so the
-// behavior degrades cleanly.
+// commit.
 //
 // It waits for the first task, not for the batch to fill: once a claim
 // returns something we send TaskBatch immediately, because ClaimMany

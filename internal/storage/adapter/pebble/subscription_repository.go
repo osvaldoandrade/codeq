@@ -18,9 +18,8 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// Subscription key layout. Like the queue keys, lowercased command names
-// keep the schema uniform with the Redis backend (so admin dashboards see
-// equivalent labels).
+// Subscription key layout. Command names are lowercased, like in the queue
+// keys.
 //
 //	codeq/sub/<id>                                  → JSON Subscription
 //	codeq/sub_event/<cmd>/<expires_be8>/<id>        → tenant of the subscription

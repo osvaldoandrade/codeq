@@ -218,10 +218,8 @@ const (
 	taskRetention       = queuetopic.DefaultRetentionSeconds * time.Second
 	defaultInspectLimit = 200
 
-	// defaultReconcileInterval matches the redis-backed repo; lease-expiry
-	// repair runs at most once per interval per (cmd, tenant). On the Pebble
-	// path the cost difference is smaller (no network) but we keep the same
-	// behavior so semantics are uniform.
+	// Claims take back expired leases at most once per defaultReconcileInterval
+	// per (cmd, tenant).
 	defaultReconcileInterval = 500 * time.Millisecond
 )
 

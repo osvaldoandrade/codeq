@@ -1,18 +1,15 @@
 // Package pebble implements the codeq repository contracts on top of an
-// embedded Pebble (CockroachDB's RocksDB-derived LSM KV) database. The
-// Redis-on-the-wire data model is mapped onto a single namespace prefixed
-// keyspace; queues and indexes are realized via range scans over ordered
-// keys.
+// embedded Pebble (CockroachDB's RocksDB-derived LSM KV) database. The data
+// lives in a single namespace prefixed keyspace; queues and indexes are
+// realized via range scans over ordered keys.
 //
-// Trade-offs vs the Redis backend:
-//   - Embedded: one codeq process per Pebble directory (Pebble holds an
-//     exclusive file lock). Horizontal scaling at the data layer is gone;
-//     the win is no network RTT and no clock_gettime per op.
-//   - No PubSub: SubscriptionRepository uses in-process channels; events
-//     don't cross codeq instances.
-//   - No TTL: background reapers (lease, ttl_index) replicate Redis's
-//     server-side expiry.
-//   - No Lua: hot paths become plain Go on top of pebble.Batch (atomic).
+// What shapes the code:
+//   - Pebble holds an exclusive file lock, so a directory belongs to one
+//     process. With Raft, every change also reaches the directories of the
+//     other nodes (internal/raft).
+//   - Pebble expires nothing: the Reaper ends leases and removes what is past
+//     its time.
+//   - What has to change together is one pebble.Batch, which is atomic.
 package pebble
 
 import (
