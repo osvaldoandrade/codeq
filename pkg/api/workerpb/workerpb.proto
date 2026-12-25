@@ -145,36 +145,49 @@ message ResultAckBatch {
   repeated ResultAck acks = 1;
 }
 
+// ResultAck answers one Result. ok=false means it was rejected: code says
+// why, and error_message says it in words. HeartbeatAck, NackAck and
+// AbandonAck work the same way. An operation on a task the worker no longer
+// holds has the code task_not_in_progress, or not_lease_owner once another
+// worker holds it; one on an unknown task has task_not_found.
 message ResultAck {
   string task_id = 1;
-  // ok=false means the submission was rejected; error_message has the
-  // reason (not-found / not-owner / not-in-progress).
   bool ok = 2;
+  // error_message is "<code>: <text>", for a client that predates code.
   string error_message = 3;
+  // code is the error code of the REST API for the same failure
+  // (docs/errors.md). Empty when ok.
+  string code = 4;
 }
 
 message HeartbeatAck {
   string task_id = 1;
   bool ok = 2;
-  string error_message = 3;
+  string error_message = 3; // "<code>: <text>"
+  string code = 4;          // see ResultAck.code
 }
 
 message NackAck {
   string task_id = 1;
   bool ok = 2;
-  string error_message = 3;
+  string error_message = 3; // "<code>: <text>"
   int32 applied_delay_seconds = 4;
   bool dlq = 5;
+  string code = 6;          // see ResultAck.code
 }
 
 message AbandonAck {
   string task_id = 1;
   bool ok = 2;
-  string error_message = 3;
+  string error_message = 3; // "<code>: <text>"
+  string code = 4;          // see ResultAck.code
 }
 
+// ServerError is a failure that belongs to no result, heartbeat, nack or
+// abandon: a refused Ready, a missing scope or an unknown event.
 message ServerError {
   string message = 1;
+  // code is an error code of the REST API (docs/errors.md).
   string code = 2;
 }
 

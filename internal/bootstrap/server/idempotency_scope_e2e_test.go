@@ -232,7 +232,7 @@ func (s *bindingSuite) idempotencyProducerStream() {
 	if viaHTTP.body[keyID] != other.TaskId {
 		s.t.Fatalf("HTTP replay of a stream key returned %v, want %s", viaHTTP.body[keyID], other.TaskId)
 	}
-	if ack := s.streamCreate(staticProducerTok, "a\x00b"); ack.Ok || ack.ErrorMessage != "invalid 'idempotencyKey'" {
+	if ack := s.streamCreate(staticProducerTok, "a\x00b"); ack.Ok || ack.Code != "invalid_request" {
 		s.t.Fatalf("NUL key on stream: %v", ack)
 	}
 }

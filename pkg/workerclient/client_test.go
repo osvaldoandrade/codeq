@@ -3,6 +3,7 @@ package workerclient_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 	"github.com/osvaldoandrade/codeq/pkg/workerclient"
 )
 
@@ -262,6 +264,32 @@ func TestClient_HandshakeRejectsBadToken(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("expected handshake error, got nil")
+	}
+}
+
+// TestClient_RunEndsWithTheCodeOfARefusedClaim: a worker that asks for a
+// command its token does not cover would wait forever, so Run returns why.
+func TestClient_RunEndsWithTheCodeOfARefusedClaim(t *testing.T) {
+	f := newFixture(t)
+	defer f.stop()
+	c, err := workerclient.New(workerclient.Config{
+		Addr:        f.streamAddr,
+		Token:       "dev-token",
+		Commands:    []string{"cf-reserved"}, // a wildcard grant never covers it
+		Concurrency: 3,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err = c.Run(ctx, func(context.Context, workerclient.Task) workerclient.Result {
+		t.Error("the handler ran")
+		return workerclient.Abandon()
+	})
+	if !errors.Is(err, domain.ErrEventTypeNotAllowed) || ctx.Err() != nil {
+		t.Fatalf("Run = %v, want event_type_not_allowed before the deadline", err)
 	}
 }
 

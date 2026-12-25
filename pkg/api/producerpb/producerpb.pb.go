@@ -446,14 +446,18 @@ func (x *HelloAck) GetSubject() string {
 }
 
 // CreateAck pairs with the CreateTask whose seq matches. ok=false means
-// the create was rejected; error_message has the reason. task_id is the
-// server-assigned id (mirrors REST 202 response).
+// the create was rejected: code says why, and error_message says it in
+// words. task_id is the server-assigned id (mirrors REST 202 response).
 type CreateAck struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Seq           uint64                 `protobuf:"varint,1,opt,name=seq,proto3" json:"seq,omitempty"`
-	Ok            bool                   `protobuf:"varint,2,opt,name=ok,proto3" json:"ok,omitempty"`
-	TaskId        string                 `protobuf:"bytes,3,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
-	ErrorMessage  string                 `protobuf:"bytes,4,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Seq    uint64                 `protobuf:"varint,1,opt,name=seq,proto3" json:"seq,omitempty"`
+	Ok     bool                   `protobuf:"varint,2,opt,name=ok,proto3" json:"ok,omitempty"`
+	TaskId string                 `protobuf:"bytes,3,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	// error_message is "<code>: <text>", for a client that predates code.
+	ErrorMessage string `protobuf:"bytes,4,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	// code is the error code of the REST API for the same failure
+	// (docs/errors.md), for example task_id_conflict. Empty when ok.
+	Code          string `protobuf:"bytes,5,opt,name=code,proto3" json:"code,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -516,10 +520,19 @@ func (x *CreateAck) GetErrorMessage() string {
 	return ""
 }
 
+func (x *CreateAck) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+// ServerError is a failure that belongs to no single create.
 type ServerError struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Code          string                 `protobuf:"bytes,1,opt,name=code,proto3" json:"code,omitempty"`
-	Message       string                 `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// code is an error code of the REST API (docs/errors.md).
+	Code          string `protobuf:"bytes,1,opt,name=code,proto3" json:"code,omitempty"`
+	Message       string `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -764,12 +777,13 @@ const file_producerpb_proto_rawDesc = "" +
 	"\x05event\"A\n" +
 	"\bHelloAck\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x18\n" +
-	"\asubject\x18\x02 \x01(\tR\asubject\"k\n" +
+	"\asubject\x18\x02 \x01(\tR\asubject\"\x7f\n" +
 	"\tCreateAck\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12\x0e\n" +
 	"\x02ok\x18\x02 \x01(\bR\x02ok\x12\x17\n" +
 	"\atask_id\x18\x03 \x01(\tR\x06taskId\x12#\n" +
-	"\rerror_message\x18\x04 \x01(\tR\ferrorMessage\";\n" +
+	"\rerror_message\x18\x04 \x01(\tR\ferrorMessage\x12\x12\n" +
+	"\x04code\x18\x05 \x01(\tR\x04code\";\n" +
 	"\vServerError\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\tR\x04code\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\";\n" +

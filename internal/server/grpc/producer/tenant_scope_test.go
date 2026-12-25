@@ -40,7 +40,7 @@ func TestStreamCreateScopesTheIdempotencyKeyByTenant(t *testing.T) {
 			}
 		}
 		// NUL would write a component boundary: refused before any create.
-		if ack := srv.processCreate(ctx, sess, create(4, tenant+"\x00order-42")); ack.Ok || ack.ErrorMessage != "invalid 'idempotencyKey'" {
+		if ack := srv.processCreate(ctx, sess, create(4, tenant+"\x00order-42")); ack.Ok || ack.Code != errInvalidIdempotency.Code || ack.ErrorMessage != errInvalidIdempotency.Error() {
 			t.Fatalf("%s NUL key: %+v", tenant, ack)
 		}
 	}

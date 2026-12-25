@@ -3,6 +3,7 @@ package producerclient_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
 )
 
@@ -362,8 +364,8 @@ func TestProduceBatch_RejectsInvalid(t *testing.T) {
 	if results[0].Err != nil || results[0].TaskID == "" {
 		t.Errorf("results[0] should succeed: %+v", results[0])
 	}
-	if results[1].Err == nil {
-		t.Errorf("results[1] should fail: %+v", results[1])
+	if !errors.Is(results[1].Err, domain.ErrInvalidRequest) || domain.CodeOf(results[1].Err) != "invalid_request" {
+		t.Errorf("results[1] should fail with the code invalid_request: %+v", results[1])
 	}
 	if results[2].Err != nil || results[2].TaskID == "" {
 		t.Errorf("results[2] should succeed: %+v", results[2])

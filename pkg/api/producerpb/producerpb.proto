@@ -85,16 +85,22 @@ message HelloAck {
 }
 
 // CreateAck pairs with the CreateTask whose seq matches. ok=false means
-// the create was rejected; error_message has the reason. task_id is the
-// server-assigned id (mirrors REST 202 response).
+// the create was rejected: code says why, and error_message says it in
+// words. task_id is the server-assigned id (mirrors REST 202 response).
 message CreateAck {
   uint64 seq = 1;
   bool ok = 2;
   string task_id = 3;
+  // error_message is "<code>: <text>", for a client that predates code.
   string error_message = 4;
+  // code is the error code of the REST API for the same failure
+  // (docs/errors.md), for example task_id_conflict. Empty when ok.
+  string code = 5;
 }
 
+// ServerError is a failure that belongs to no single create.
 message ServerError {
+  // code is an error code of the REST API (docs/errors.md).
   string code = 1;
   string message = 2;
 }

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // Config controls Client behavior. Addr and Token are required.
@@ -280,6 +282,15 @@ func deadStreamErr(err error) error {
 	return fmt.Errorf("producerclient: stream closed: %w", err)
 }
 
+// refusal is the error of a create the server refused: a *domain.Error with
+// the server's code. A server that predates the code field sends only a text.
+func refusal(ack *producerpb.CreateAck) error {
+	if ack.Code == "" {
+		return errors.New(ack.ErrorMessage)
+	}
+	return &domain.Error{Code: ack.Code, Message: strings.TrimPrefix(ack.ErrorMessage, ack.Code+": ")}
+}
+
 func (s *Session) deliver(ack *producerpb.CreateAck) {
 	v, ok := s.pending.LoadAndDelete(ack.Seq)
 	if !ok {
@@ -289,7 +300,7 @@ func (s *Session) deliver(ack *producerpb.CreateAck) {
 	ch := v.(chan ackResult)
 	res := ackResult{taskID: ack.TaskId}
 	if !ack.Ok {
-		res.err = errors.New(ack.ErrorMessage)
+		res.err = refusal(ack)
 	}
 	select {
 	case ch <- res:
@@ -302,6 +313,12 @@ func (s *Session) deliver(ack *producerpb.CreateAck) {
 // Produce sends one CreateTask and blocks until the server acks (or
 // ctx fires, or the underlying stream dies). Returns the assigned task
 // id on success. Safe to call from many goroutines concurrently.
+//
+// The error of a create the server refused has the code of the REST API:
+//
+//	if errors.Is(err, domain.ErrTaskIDConflict) { ... }
+//
+// domain.CodeOf reads the code of any error; docs/errors.md lists them.
 func (s *Session) Produce(ctx context.Context, req CreateRequest) (string, error) {
 	if s.closed.Load() {
 		return "", errors.New("producerclient: session closed")
@@ -441,7 +458,7 @@ func (s *Session) ProduceBatch(ctx context.Context, reqs []CreateRequest) ([]Bat
 }
 
 // BatchResult is one slot of a ProduceBatch reply. Err is set if the
-// server rejected the request (validation, scheduler error); otherwise
+// server rejected the request, with its code as in Produce; otherwise
 // TaskID is the assigned id.
 type BatchResult struct {
 	TaskID string

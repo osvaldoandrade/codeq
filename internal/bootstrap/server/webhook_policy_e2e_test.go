@@ -104,7 +104,7 @@ func TestWebhookPrivateNetworksDeniedE2E(t *testing.T) {
 		t.Fatalf("batch: %s; want the first item refused and the second created", batch.raw)
 	}
 	ack := s.streamCreateTask(producer, &producerpb.CreateTask{Seq: 1, Command: command, Payload: []byte(`1`), Webhook: hook.url})
-	if ack.Ok || !strings.HasPrefix(ack.ErrorMessage, refusedPrefix) {
+	if ack.Ok || ack.Code != "invalid_request" || !strings.HasPrefix(ack.ErrorMessage, "invalid_request: "+refusedPrefix) {
 		t.Fatalf("stream create with a loopback webhook: %v", ack)
 	}
 	schedule := s.call(http.MethodPut, pathAdmin+"/schedules/iso-hook", admin, map[string]any{"cron": "@yearly", keyCommand: command, keyWebhook: hook.url})

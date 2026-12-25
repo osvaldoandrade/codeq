@@ -90,24 +90,24 @@ func TestLeaseHolderMessagesCarryTheSessionTenant(t *testing.T) {
 	completed := &workerpb.Result{TaskId: scopeTask, Status: "COMPLETED", ResultJson: []byte(`{"ok":true}`)}
 
 	srv.handleHeartbeat(ctx, sess, &workerpb.Heartbeat{TaskId: scopeTask, ExtendSeconds: 30})
-	if ack := sent(t, sess).GetHeartbeatAck(); ack == nil || ack.Ok || ack.ErrorMessage != domain.ErrTaskNotFound.Error() || ack.TaskId != scopeTask {
+	if ack := sent(t, sess).GetHeartbeatAck(); ack == nil || ack.Ok || ack.Code != domain.ErrTaskNotFound.Code || ack.TaskId != scopeTask {
 		t.Fatalf("heartbeat ack %+v", ack)
 	}
 	srv.handleAbandon(ctx, sess, &workerpb.Abandon{TaskId: scopeTask})
-	if ack := sent(t, sess).GetAbandonAck(); ack == nil || ack.Ok || ack.ErrorMessage != domain.ErrTaskNotFound.Error() {
+	if ack := sent(t, sess).GetAbandonAck(); ack == nil || ack.Ok || ack.Code != domain.ErrTaskNotFound.Code {
 		t.Fatalf("abandon ack %+v", ack)
 	}
 	srv.handleNack(ctx, sess, &workerpb.Nack{TaskId: scopeTask})
-	if ack := sent(t, sess).GetNackAck(); ack == nil || ack.Ok || ack.Dlq || ack.ErrorMessage != domain.ErrTaskNotFound.Error() {
+	if ack := sent(t, sess).GetNackAck(); ack == nil || ack.Ok || ack.Dlq || ack.Code != domain.ErrTaskNotFound.Code {
 		t.Fatalf("nack ack %+v", ack)
 	}
 	srv.handleResult(ctx, sess, completed)
-	if ack := sent(t, sess).GetResultAck(); ack == nil || ack.Ok || ack.ErrorMessage != domain.ErrTaskNotFound.Error() {
+	if ack := sent(t, sess).GetResultAck(); ack == nil || ack.Ok || ack.Code != domain.ErrTaskNotFound.Code {
 		t.Fatalf("result ack %+v", ack)
 	}
 	srv.handleResultBatch(ctx, sess, &workerpb.ResultBatch{Results: []*workerpb.Result{completed, completed}})
 	batch := sent(t, sess).GetResultAckBatch()
-	if batch == nil || len(batch.Acks) != 2 || batch.Acks[0].Ok || batch.Acks[1].ErrorMessage != domain.ErrTaskNotFound.Error() {
+	if batch == nil || len(batch.Acks) != 2 || batch.Acks[0].Ok || batch.Acks[0].Code != domain.ErrTaskNotFound.Code || batch.Acks[1].Code != domain.ErrTaskNotFound.Code {
 		t.Fatalf("result batch ack %+v", batch)
 	}
 

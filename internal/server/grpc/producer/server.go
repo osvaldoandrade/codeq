@@ -24,6 +24,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -121,6 +122,13 @@ func (s *streamSession) send(ev *producerpb.ServerEvent) error {
 	}
 }
 
+// sendError reports a failure that belongs to no create.
+func (s *streamSession) sendError(e *domain.Error) error {
+	return s.send(&producerpb.ServerEvent{Event: &producerpb.ServerEvent_Error{
+		Error: &producerpb.ServerError{Code: e.Code, Message: e.Message},
+	}})
+}
+
 // Stream is the bidirectional rpc. First message MUST be Hello; the
 // server validates the token and replies with HelloAck. Subsequent
 // CreateTask events fan out to per-event goroutines so a slow Pebble
@@ -155,12 +163,7 @@ func (s *Server) Stream(stream producerpb.ProducerStream_StreamServer) error {
 
 		switch e := ev.Event.(type) {
 		case *producerpb.ProducerEvent_Hello:
-			_ = sess.send(&producerpb.ServerEvent{Event: &producerpb.ServerEvent_Error{
-				Error: &producerpb.ServerError{
-					Code:    codes.FailedPrecondition.String(),
-					Message: "already-authenticated",
-				},
-			}})
+			_ = sess.sendError(errAlreadyAuthenticated)
 		case *producerpb.ProducerEvent_Create:
 			wg.Add(1)
 			go func(req *producerpb.CreateTask) {
@@ -174,9 +177,7 @@ func (s *Server) Stream(stream producerpb.ProducerStream_StreamServer) error {
 				s.handleCreateBatch(ctx, sess, req)
 			}(e.CreateBatch)
 		default:
-			_ = sess.send(&producerpb.ServerEvent{Event: &producerpb.ServerEvent_Error{
-				Error: &producerpb.ServerError{Code: codes.InvalidArgument.String(), Message: "unknown-event"},
-			}})
+			_ = sess.sendError(errUnknownEvent)
 		}
 	}
 }
@@ -204,7 +205,7 @@ func (s *Server) handleHello(stream producerpb.ProducerStream_StreamServer) (*st
 	// Binding-scoped tokens are HTTP-only: the stream has no per-command or
 	// webhook authorization (platform ADR-0022 C1.2).
 	if authclaims.RequiresBindingScope(claims) {
-		metrics.BindingScopeDeniedTotal.WithLabelValues(authclaims.ErrStreamNotAllowed.Error(), "grpc_producer_stream").Inc()
+		metrics.BindingScopeDeniedTotal.WithLabelValues(authclaims.ErrStreamNotAllowed.Error(), streamRoute).Inc()
 		return nil, status.Error(codes.PermissionDenied, authclaims.ErrStreamNotAllowed.Error())
 	}
 	tenantID, err := authclaims.ResolveTenantID(claims)
@@ -234,25 +235,41 @@ func (s *Server) handleCreate(ctx context.Context, sess *streamSession, req *pro
 // ack) and handleCreateBatch (acks coalesced into CreateAckBatch).
 func (s *Server) processCreate(ctx context.Context, sess *streamSession, req *producerpb.CreateTask) *producerpb.CreateAck {
 	if req == nil {
-		return &producerpb.CreateAck{Ok: false, ErrorMessage: "nil request"}
+		return refusedCreate(0, errNilRequest)
 	}
 	cmd := domain.Command(strings.TrimSpace(req.Command))
-	if cmd == "" {
-		return &producerpb.CreateAck{Seq: req.Seq, Ok: false, ErrorMessage: "command is required"}
-	}
 	if !sess.grant.MayCreate(cmd) {
 		return s.reservedRefusal(sess, req.Seq, cmd)
 	}
+	task, err := s.create(ctx, sess, cmd, req)
+	if err != nil {
+		return refusedCreate(req.Seq, apierror.Stream(ctx, s.Logger, err, "route", streamRoute, "tenantId", sess.tenantID))
+	}
+	return &producerpb.CreateAck{Seq: req.Seq, Ok: true, TaskId: task.ID}
+}
+
+// refusedCreate is the ack of a create that failed. The text starts with the
+// code for the clients that predate the code field.
+func refusedCreate(seq uint64, e *domain.Error) *producerpb.CreateAck {
+	return &producerpb.CreateAck{Seq: seq, Code: e.Code, ErrorMessage: e.Error()}
+}
+
+// create validates what the scheduler does not see of a request and creates
+// its task.
+func (s *Server) create(ctx context.Context, sess *streamSession, cmd domain.Command, req *producerpb.CreateTask) (*domain.Task, error) {
 	if req.DelaySeconds < 0 {
-		return &producerpb.CreateAck{Seq: req.Seq, Ok: false, ErrorMessage: "delaySeconds must be >= 0"}
+		return nil, errInvalidDelay
 	}
 	// NUL separates the components of a stored idempotency key; no client
 	// key may contain it, on any transport.
 	if !coretask.ValidIdempotencyKey(req.IdempotencyKey) {
-		return &producerpb.CreateAck{Seq: req.Seq, Ok: false, ErrorMessage: "invalid 'idempotencyKey'"}
+		return nil, errInvalidIdempotency
 	}
 	var runAt time.Time
 	if req.RunAt != nil {
+		if req.RunAt.CheckValid() != nil {
+			return nil, errInvalidRunAt
+		}
 		runAt = req.RunAt.AsTime()
 	}
 	payload := string(req.Payload)
@@ -260,12 +277,12 @@ func (s *Server) processCreate(ctx context.Context, sess *streamSession, req *pr
 		payload = "null"
 	}
 	if req.ExpiresAt != nil {
-		if err := req.ExpiresAt.CheckValid(); err != nil {
-			return &producerpb.CreateAck{Seq: req.Seq, Ok: false, ErrorMessage: "invalid expiresAt"}
+		if req.ExpiresAt.CheckValid() != nil {
+			return nil, errInvalidExpiresAt
 		}
 		ctx = domain.WithTaskExpiry(ctx, req.ExpiresAt.AsTime())
 	}
-	task, err := s.Scheduler.CreateTask(
+	return s.Scheduler.CreateTask(
 		ctx,
 		cmd,
 		payload,
@@ -281,10 +298,6 @@ func (s *Server) processCreate(ctx context.Context, sess *streamSession, req *pr
 		int(req.DelaySeconds),
 		sess.tenantID,
 	)
-	if err != nil {
-		return &producerpb.CreateAck{Seq: req.Seq, Ok: false, ErrorMessage: err.Error()}
-	}
-	return &producerpb.CreateAck{Seq: req.Seq, Ok: true, TaskId: task.ID}
 }
 
 // handleCreateBatch fans out N CreateTasks in parallel goroutines so
@@ -312,8 +325,8 @@ func (s *Server) handleCreateBatch(ctx context.Context, sess *streamSession, req
 
 // processBatch creates every task of a batch, or none: a batch holding a
 // reserved cf- command the session's grant does not name is refused whole
-// before any create (CFP-122 contracts §8). The refused item's ack carries
-// event_type_not_allowed; every other item's ack carries batch_refused.
+// before any create (CFP-122 contracts §8). The refused item's ack has the
+// code event_type_not_allowed; every other item's ack has batch_refused.
 func (s *Server) processBatch(ctx context.Context, sess *streamSession, tasks []*producerpb.CreateTask) []*producerpb.CreateAck {
 	acks := make([]*producerpb.CreateAck, len(tasks))
 	refused := false
@@ -335,7 +348,7 @@ func (s *Server) processBatch(ctx context.Context, sess *streamSession, tasks []
 			if t != nil {
 				seq = t.Seq
 			}
-			acks[i] = &producerpb.CreateAck{Seq: seq, Ok: false, ErrorMessage: errBatchRefused}
+			acks[i] = refusedCreate(seq, domain.ErrBatchRefused)
 		}
 		return acks
 	}
@@ -354,15 +367,26 @@ func (s *Server) reservedRefusal(sess *streamSession, seq uint64, cmd domain.Com
 	}
 	s.Logger.Warn("reserved command create refused",
 		"event", "codeq_reserved_command_create_denied",
-		"route", "grpc_producer_stream", "tenantId", sess.tenantID, "command", logged)
-	return &producerpb.CreateAck{Seq: seq, Ok: false, ErrorMessage: errEventTypeNotAllowed}
+		"route", streamRoute, "tenantId", sess.tenantID, "command", logged)
+	return refusedCreate(seq, domain.ErrEventTypeNotAllowed)
 }
 
-// Stable refusal codes of a reserved cf- create on the stream.
 const (
-	errEventTypeNotAllowed = "event_type_not_allowed"
-	errBatchRefused        = "batch_refused"
-	maxLoggedCommand       = 128
+	// maxLoggedCommand bounds the client-chosen command in an audit line.
+	maxLoggedCommand = 128
+	// streamRoute names this stream in logs, where the HTTP API has a route.
+	streamRoute = "grpc_producer_stream"
+)
+
+// Messages of a producer the stream refuses with invalid_request.
+var (
+	errAlreadyAuthenticated = domain.ErrInvalidRequest.Withf("the stream is already authenticated: Hello is only its first message")
+	errUnknownEvent         = domain.ErrInvalidRequest.Withf("unknown event")
+	errNilRequest           = domain.ErrInvalidRequest.Withf("empty create")
+	errInvalidDelay         = domain.ErrInvalidRequest.Withf("invalid 'delaySeconds' (must be >= 0)")
+	errInvalidIdempotency   = domain.ErrInvalidRequest.Withf("invalid 'idempotencyKey' (it must not contain a NUL character)")
+	errInvalidRunAt         = domain.ErrInvalidRequest.Withf("invalid 'runAt'")
+	errInvalidExpiresAt     = domain.ErrInvalidRequest.Withf("invalid 'expiresAt'")
 )
 
 // pre-flight check that the gRPC server interface is satisfied.

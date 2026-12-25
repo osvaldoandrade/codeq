@@ -1,7 +1,8 @@
-// Package apierror writes the error responses of the HTTP API. It is the one
-// place that turns an error into a status and a body, for the handlers, the
-// middleware and the leader forwarder alike. docs/errors.md is the table for
-// clients.
+// Package apierror decides what a client is told about a failure. It is the
+// one place that turns an error into the status and the body of an HTTP
+// response, for the handlers, the middleware and the leader forwarder alike,
+// and into the code and the text of a stream answer. docs/errors.md is the
+// table for clients.
 package apierror
 
 import (
@@ -130,7 +131,23 @@ func Write(c *gin.Context, err error, extra ...gin.H) {
 // of the server for the log.
 func Item(c *gin.Context, err error) *domain.Error {
 	e := describe(err)
-	logFailure(c, e, err)
+	logFailure(c.Request.Context(), slog.Default(), e, err, "route", c.FullPath(), "method", c.Request.Method, "requestId", c.GetString("request_id"))
+	return e
+}
+
+// Stream returns the code and the message for a request of a gRPC stream that
+// failed. Like Write it keeps the cause of a failure of the server for the
+// log, where attrs say which stream it was; nil means the default logger. The
+// failure of a stream that has ended is not logged: nobody waits for its
+// answer.
+func Stream(ctx context.Context, logger *slog.Logger, err error, attrs ...any) *domain.Error {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	e := describe(err)
+	if !errors.Is(err, context.Canceled) || ctx.Err() == nil {
+		logFailure(ctx, logger, e, err, attrs...)
+	}
 	return e
 }
 
@@ -149,7 +166,7 @@ func describe(err error) *domain.Error {
 
 // logFailure writes the cause of a failure the client cannot see: one that is
 // the server's, and a write with an unknown outcome.
-func logFailure(c *gin.Context, e *domain.Error, err error) {
+func logFailure(ctx context.Context, logger *slog.Logger, e *domain.Error, err error, attrs ...any) {
 	level := slog.LevelError
 	switch e.Code {
 	case domain.ErrInternal.Code:
@@ -158,9 +175,7 @@ func logFailure(c *gin.Context, e *domain.Error, err error) {
 	default:
 		return
 	}
-	slog.Default().Log(c.Request.Context(), level, "request failed",
-		"event", "codeq_request_failed", "code", e.Code, "route", c.FullPath(), "method", c.Request.Method,
-		"requestId", c.GetString("request_id"), "error", err)
+	logger.Log(ctx, level, "request failed", append([]any{"event", "codeq_request_failed", "code", e.Code, "error", err}, attrs...)...)
 }
 
 // Body returns the error of a request body that could not be read as the
