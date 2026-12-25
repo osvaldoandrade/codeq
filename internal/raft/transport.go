@@ -52,6 +52,22 @@ func openTransport(cfg Config) (networkTransport, error) {
 	return guarded(t), nil
 }
 
+// openJoining is openTransport for a node that has to be added to the group.
+func openJoining(cfg Config, j *joining) (networkTransport, error) {
+	if cfg.StreamLayer == nil {
+		var err error
+		if cfg.StreamLayer, err = listenTCP(cfg.BindAddr); err != nil {
+			return nil, fmt.Errorf("tcp transport: %w", err)
+		}
+	}
+	cfg.StreamLayer = waitingLayer{StreamLayer: cfg.StreamLayer, admitted: j.admitted}
+	t, err := openTransport(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return newSieve(t, j.refuses), nil
+}
+
 // openTransportDialing is openTransport for a node that reaches its peers at
 // cfg.PeerDialAddrs.
 func openTransportDialing(cfg Config) (networkTransport, error) {

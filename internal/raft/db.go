@@ -46,6 +46,11 @@ type Config struct {
 	// LeaderHTTPAddr() returns the leader's HTTP URL so the status endpoint
 	// + smart clients can route writes directly to the leader.
 	HTTPAddr func(id string) string
+	// Joining says that the node has to be added to the group, by whoever leads
+	// it. Its directory was empty and it does not hold the state yet. It takes
+	// no part in the group before Admit, and none in elections before Arrive
+	// (joining).
+	Joining bool
 	// PeerDialAddrs maps every other peer ID to the address this node
 	// dials to reach it, in place of the peer's address in the replicated
 	// configuration (PeerAddrs). Optional; empty dials the configured
@@ -211,6 +216,8 @@ type DB struct {
 	opened time.Time
 	// contacts holds the last answer of every member while this node leads.
 	contacts *contacts
+	// joining is what this node may do in the group while it is being added.
+	joining joining
 
 	seq atomic.Uint64
 
@@ -333,7 +340,7 @@ func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, erro
 	if d.start, err = d.fsm.start(cfg.StoreMarks); err != nil {
 		return nil, fmt.Errorf("state machine: %w", err)
 	}
-	trans, err := openTransport(cfg)
+	trans, err := d.openTransport()
 	if err != nil {
 		return nil, err
 	}
@@ -351,6 +358,14 @@ func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, erro
 
 	_ = ctx
 	return d, nil
+}
+
+// openTransport connects the node with the others, as far as it is to take part.
+func (d *DB) openTransport() (networkTransport, error) {
+	if d.cfg.Joining {
+		return openJoining(d.cfg, &d.joining)
+	}
+	return openTransport(d.cfg)
 }
 
 // raftFiles is what a voter keeps on disk for Raft itself.
@@ -382,6 +397,10 @@ func (d *DB) startRaft(files raftFiles) error {
 	// Raft still takes its position from the newest snapshot and hands out
 	// the log after it; the state machine skips what the store holds.
 	rcfg.NoSnapshotRestoreOnStart = d.start.Resumed != 0
+	if d.cfg.Joining {
+		// What it reads in the log can be from a time when it had a vote.
+		rcfg.HeartbeatTimeout, rcfg.ElectionTimeout = never, never
+	}
 
 	started := make(chan struct{})
 	files.logs.cut = d.cutOnceStarted(started)
