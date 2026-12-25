@@ -288,19 +288,10 @@ func dropExpiredBodies(db *DB, hits []ttlHit) (int, error) {
 		if err = b.Delete(hit.key, nil); err != nil {
 			return 0, err
 		}
-		if task.Status != domain.StatusCompleted && task.Status != domain.StatusFailed {
+		if !task.Status.Finished() {
 			continue
 		}
-		if err := b.Delete(KeyTask(hit.id), nil); err != nil {
-			return 0, err
-		}
-		// The result belongs to the reaped body. Keeping it leaked one
-		// record per completed task forever and handed it to a later
-		// task that reuses the ID (ADR-0008) before its own result.
-		if err := b.Delete(KeyResult(hit.id), nil); err != nil {
-			return 0, err
-		}
-		if err := dropDeadLetterEntry(b, &task); err != nil {
+		if err := stageRemoval(b, &task); err != nil {
 			return 0, err
 		}
 		dropped = append(dropped, hit.id)

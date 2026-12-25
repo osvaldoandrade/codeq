@@ -131,7 +131,7 @@ var (
 		return f.repo.Heartbeat(context.Background(), task.id, countWorker, countTenant, 600)
 	}}
 	deferIt = change{"defer", func(f *changeFixture, task changed) error {
-		_, err := f.repo.Defer(context.Background(), task.id, countWorker, countTenant, 0, coretask.Limits{MaxAttempts: 3})
+		_, err := f.repo.Defer(context.Background(), task.id, countWorker, countTenant, coretask.Deferral{}, coretask.Limits{MaxAttempts: 3})
 		return err
 	}}
 	sweepIt = change{"sweep of the reaper", func(f *changeFixture, task changed) error {

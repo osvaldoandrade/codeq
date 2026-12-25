@@ -32,7 +32,7 @@ func (expiredTasks) Progress(context.Context, string, string, string, json.RawMe
 	return domain.ErrTaskExpired
 }
 
-func (expiredTasks) Defer(context.Context, string, string, string, int, coretask.Limits) (coretask.Returned, error) {
+func (expiredTasks) Defer(context.Context, string, string, string, coretask.Deferral, coretask.Limits) (coretask.Returned, error) {
 	return coretask.Returned{}, domain.ErrTaskExpired
 }
 
@@ -214,7 +214,7 @@ func TestBatchSubmitReturnsTheErrorThatStoppedEveryItem(t *testing.T) {
 func TestBatchSubmitLooksAtTheTaskFirst(t *testing.T) {
 	ctx := context.Background()
 	stores, items := claimedBatch(t, 4)
-	if _, err := stores.tasks.Defer(ctx, items[3].TaskID, scopeWorker, scopeTenantA, 0, coretask.Limits{}); err != nil {
+	if _, err := stores.tasks.Defer(ctx, items[3].TaskID, scopeWorker, scopeTenantA, coretask.Deferral{}, coretask.Limits{}); err != nil {
 		t.Fatalf("defer: %v", err)
 	}
 	for i := range items {

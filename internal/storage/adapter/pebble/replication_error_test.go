@@ -58,7 +58,7 @@ func TestReplicationErrorsKeepTheirCode(t *testing.T) {
 			"Heartbeat": func() error { return repo.Heartbeat(ctx, task.ID, scopeWorker, scopeTenantA, 60) },
 			"Progress":  func() error { return repo.Progress(ctx, task.ID, scopeWorker, scopeTenantA, json.RawMessage(`1`)) },
 			"Defer": func() error {
-				_, err := repo.Defer(ctx, task.ID, scopeWorker, scopeTenantA, 0, coretask.Limits{MaxAttempts: 3})
+				_, err := repo.Defer(ctx, task.ID, scopeWorker, scopeTenantA, coretask.Deferral{}, coretask.Limits{MaxAttempts: 3})
 				return err
 			},
 			"Nack": func() error {

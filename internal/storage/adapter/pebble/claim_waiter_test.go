@@ -117,7 +117,7 @@ func tryNack(repo repository.TaskRepository, id string, delaySeconds int) error 
 }
 
 func tryDefer(repo repository.TaskRepository, id string, delaySeconds int) error {
-	_, err := repo.Defer(context.Background(), id, waitWorker, waitTenant, delaySeconds, coretask.Limits{MaxAttempts: 5})
+	_, err := repo.Defer(context.Background(), id, waitWorker, waitTenant, coretask.Deferral{DelaySeconds: delaySeconds}, coretask.Limits{MaxAttempts: 5})
 	return err
 }
 

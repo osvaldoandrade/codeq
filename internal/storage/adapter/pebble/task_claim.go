@@ -253,6 +253,7 @@ func (r *TaskRepository) completeClaim(ctx context.Context, workerID string, cmd
 	t.LeaseUntil = taskLeaseText(&t, leaseUntil)
 	t.Attempts++
 	t.UpdatedAt = now
+	r.db.noteClaim(&t, now)
 
 	b := r.db.Batch()
 	defer b.Close()
@@ -267,6 +268,7 @@ func (r *TaskRepository) completeClaim(ctx context.Context, workerID string, cmd
 	}
 	r.leases.Set(id, workerID, cmd, tenantID, taskLeaseUnix(leaseUntil))
 	metrics.QueueDepth.WithLabelValues(string(cmd), "ready").Dec()
+	t.AttemptLog = nil // see repository.TaskRepository
 	return &t, claimTaken, nil
 }
 
@@ -610,11 +612,13 @@ func (r *TaskRepository) commitClaimMany(workerID, tenantID string, leaseSeconds
 		t.LeaseUntil = taskLeaseText(&t, taskLease)
 		t.Attempts++
 		t.UpdatedAt = now
+		r.db.noteClaim(&t, now)
 		// Phase 6 / M2: lease lives in-memory, recovered from task body
 		// on restart; the caller sets it only after the durable commit.
 		if err := r.stageClaim(b, c.cmd, tenantID, c.pendingKey, &t, now); err != nil {
 			return nil, nil, err
 		}
+		t.AttemptLog = nil // see repository.TaskRepository
 		out = append(out, &t)
 		leases = append(leases, taskLeaseUnix(taskLease))
 	}

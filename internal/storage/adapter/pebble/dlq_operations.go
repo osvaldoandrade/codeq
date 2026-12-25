@@ -111,9 +111,10 @@ func (r *TaskRepository) lockDelayed(ctx context.Context, cmd domain.Command, te
 // RequeueDLQTask moves a dead-lettered task back to the tail of the ready
 // bucket of its priority. The task restarts as a new run: PENDING, no
 // attempts, no deferrals, no error, no worker and no stored result, so it has
-// all its deliveries and all its deferrals again. Its dead-letter entry
-// is removed in the same replicated batch. The task is reserved like a claim
-// for the whole read-check-write.
+// all its deliveries and all its deferrals again. Its attempt log stays. Its
+// entries among the dead letters and the finished tasks are removed in the same
+// replicated batch. The task is reserved like a claim for the whole
+// read-check-write.
 func (r *TaskRepository) RequeueDLQTask(ctx context.Context, taskID string) (*domain.Task, error) {
 	if err := r.ensureLeaderDispatch(ctx); err != nil {
 		return nil, err
@@ -167,6 +168,8 @@ func (r *TaskRepository) requeueReserved(ctx context.Context, taskID string) (*d
 // the same key; DeduplicationKey stays on the body as a record, and
 // releaseDedupe leaves the mapping alone unless it names this task.
 func (r *TaskRepository) stageRequeue(b *pebbledb.Batch, task *domain.Task, dlqKey []byte) (uint64, error) {
+	unlisted := stageUnlist(b, task)
+	task.FinishedAt = nil
 	task.Status = domain.StatusPending
 	task.LastKnownLocation = domain.LocationPending
 	task.Attempts = 0
@@ -183,6 +186,7 @@ func (r *TaskRepository) stageRequeue(b *pebbledb.Batch, task *domain.Task, dlqK
 	}
 	seq := r.db.NextSeq()
 	return seq, errors.Join(
+		unlisted,
 		b.Delete(dlqKey, nil),
 		b.Delete(KeyResult(task.ID), nil),
 		b.Set(KeyPending(task.Command, task.TenantID, coretask.NormalizePriority(task.Priority), seq, task.ID), nil, nil),
@@ -409,6 +413,7 @@ func (r *TaskRepository) deleteReserved(ctx context.Context, taskID string) erro
 		b.Delete(KeyResult(taskID), nil),
 		b.Delete(KeyDLQ(task.Command, task.TenantID, taskID), nil),
 		b.Delete(KeyInprog(task.Command, task.TenantID, taskID), nil),
+		stageUnlist(b, task),
 		// A waiting task that holds its deduplication key (ADR 0004)
 		// releases it here. A create would already treat the key as free
 		// once the body is gone, but nothing else ever removes the mapping.

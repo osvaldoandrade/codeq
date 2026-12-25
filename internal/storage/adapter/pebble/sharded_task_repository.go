@@ -257,8 +257,8 @@ func (s *ShardedTaskRepository) Progress(ctx context.Context, taskID, workerID, 
 }
 
 // Defer routes to the shard that owns taskID.
-func (s *ShardedTaskRepository) Defer(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, limits coretask.Limits) (coretask.Returned, error) {
-	return s.shards[s.shardOf(taskID)].Defer(ctx, taskID, workerID, tenantID, delaySeconds, limits)
+func (s *ShardedTaskRepository) Defer(ctx context.Context, taskID, workerID, tenantID string, deferral coretask.Deferral, limits coretask.Limits) (coretask.Returned, error) {
+	return s.shards[s.shardOf(taskID)].Defer(ctx, taskID, workerID, tenantID, deferral, limits)
 }
 
 // Release routes to the shard that owns the claimed task.

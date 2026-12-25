@@ -163,7 +163,7 @@ func exerciseAbsoluteState(t *testing.T, repo *TaskRepository, results *ResultRe
 		if scenario == absoluteDeferredScenario {
 			delay = 60
 		}
-		if _, e := repo.Defer(ctx, task.ID, absoluteTestWorker, "tenant-a", delay, coretask.Limits{MaxAttempts: 100}); e != nil {
+		if _, e := repo.Defer(ctx, task.ID, absoluteTestWorker, "tenant-a", coretask.Deferral{DelaySeconds: delay}, coretask.Limits{MaxAttempts: 100}); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -251,7 +251,7 @@ func TestAbsoluteExpiryNeverRenewsAndRejectsLateMutations(t *testing.T) {
 		_, e := repo.Nack(ctx, task.ID, absoluteTestWorker, "tenant-a", coretask.Nack{}, coretask.Limits{MaxAttempts: 100})
 		return e
 	}, "defer": func() error {
-		_, e := repo.Defer(ctx, task.ID, absoluteTestWorker, "tenant-a", 0, coretask.Limits{MaxAttempts: 100})
+		_, e := repo.Defer(ctx, task.ID, absoluteTestWorker, "tenant-a", coretask.Deferral{}, coretask.Limits{MaxAttempts: 100})
 		return e
 	}, "result": func() error {
 		_, e := results.Finish(ctx, submissionBy(absoluteTestWorker, "tenant-a", task.ID, domain.StatusCompleted))

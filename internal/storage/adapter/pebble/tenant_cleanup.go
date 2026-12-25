@@ -127,7 +127,7 @@ func (r *TaskRepository) finishedTaskOf(id, tenantID string) (*domain.Task, erro
 	if !decoded || task.TenantID != tenantID || task.ExpiresAt != nil {
 		return nil, nil
 	}
-	if task.Status != domain.StatusCompleted && task.Status != domain.StatusFailed {
+	if !task.Status.Finished() {
 		return nil, nil
 	}
 	return task, nil
@@ -169,20 +169,13 @@ func (r *TaskRepository) dropFinished(tenantID string, chunk []dueEntry) (int, e
 	return len(dropped), nil
 }
 
-// stageFinishedRemoval adds to b the removal of the task behind e: its body,
-// its result, its dead-letter entry and the retention entry itself. It reports
+// stageFinishedRemoval adds to b the removal of the task behind e, with
+// everything that belongs to it, and of the retention entry itself. It reports
 // false for a task that was requeued since the scan, which stays.
 func (r *TaskRepository) stageFinishedRemoval(b *pebbledb.Batch, tenantID string, e dueEntry) (bool, error) {
 	task, err := r.finishedTaskOf(e.id, tenantID)
 	if err != nil || task == nil {
 		return false, err
 	}
-	return true, errors.Join(
-		b.Delete(e.key, nil),
-		b.Delete(KeyTask(e.id), nil),
-		// The result belongs to the removed body; a later task that reuses
-		// the ID must not inherit it.
-		b.Delete(KeyResult(e.id), nil),
-		dropDeadLetterEntry(b, task),
-	)
+	return true, errors.Join(b.Delete(e.key, nil), stageRemoval(b, task))
 }

@@ -150,6 +150,11 @@ type DB struct {
 	// catalog. It is nil in the others.
 	topics atomic.Pointer[topicCache]
 
+	// finishedIndex says why the cluster does not keep the finished index and
+	// the attempt logs, or returns nil when it does. Without it the store does
+	// not keep them. See SetFinishedIndex.
+	finishedIndex func() error
+
 	// createAdmission, when set, decides whether a NEW task may be
 	// written (data-volume guard). Only task creation consults it; claims,
 	// lease renewals, completions, deletions, cleanup and Raft apply never

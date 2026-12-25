@@ -21,6 +21,9 @@ import (
 type ResultRepository struct {
 	db *DB
 	tz *time.Location
+	// clock, when set, replaces time.Now for now(). Tests use it; production
+	// leaves it nil.
+	clock func() time.Time
 }
 
 // NewResultRepository creates a ResultRepository on top of an open DB.
@@ -28,7 +31,12 @@ func NewResultRepository(db *DB, tz *time.Location) *ResultRepository {
 	return &ResultRepository{db: db, tz: tz}
 }
 
-func (r *ResultRepository) now() time.Time { return time.Now().In(r.tz) }
+func (r *ResultRepository) now() time.Time {
+	if r.clock != nil {
+		return r.clock().In(r.tz)
+	}
+	return time.Now().In(r.tz)
+}
 
 // GetTask returns the stored task, or domain.ErrTaskNotFound. A task past its
 // deadline is domain.ErrTaskExpired.
@@ -191,6 +199,8 @@ func (r *ResultRepository) finishTogether(submissions []coretask.Submission, pos
 }
 
 // commitCompletions writes the end of the tasks at the given positions of out.
+// The tasks in out stay as they were read until the commit has succeeded, so a
+// refused one can be tried again from there.
 func (r *ResultRepository) commitCompletions(submissions []coretask.Submission, positions []int, out []coretask.Finished) error {
 	if len(positions) == 0 {
 		return nil
@@ -198,41 +208,36 @@ func (r *ResultRepository) commitCompletions(submissions []coretask.Submission, 
 	now := r.now()
 	b := r.db.Batch()
 	defer b.Close()
-	for _, i := range positions {
-		if err := stageCompletion(b, out[i].Task, submissions[i].Result, now); err != nil {
+	ended := make([]domain.Task, len(positions))
+	for n, i := range positions {
+		ended[n] = *out[i].Task
+		if err := r.db.stageCompletion(b, &ended[n], submissions[i].Result, now); err != nil {
 			return err
 		}
 	}
-	return r.db.CommitBatch(b)
+	if err := r.db.CommitBatch(b); err != nil {
+		return err
+	}
+	for n, i := range positions {
+		out[i].Task = &ended[n]
+	}
+	return nil
 }
 
 // stageCompletion adds to b the end of t, which is in progress, with the
-// result its worker submitted, and starts its retention. A FAILED one goes to
-// the dead-letter queue like every other failed task. The lease is in memory;
-// the caller drops it once b is committed.
-func stageCompletion(b *pebbledb.Batch, t *domain.Task, result domain.ResultRecord, now time.Time) error {
+// result its worker submitted, and starts its retention. The lease is in
+// memory; the caller drops it once b is committed.
+func (d *DB) stageCompletion(b *pebbledb.Batch, t *domain.Task, result domain.ResultRecord, now time.Time) error {
 	record, err := sonic.Marshal(result)
 	if err != nil {
 		return fmt.Errorf("marshal result: %w", err)
 	}
+	ended := coretask.EndAttempt(t, coretask.OutcomeOf(result.Status), result.Error)
 	t.ResultKey = storedResult
-	kept := errors.Join(
+	return errors.Join(
 		b.Set(KeyResult(t.ID), record, nil),
 		b.Set(KeyTTLIndex(taskTTLScore(t, now.Add(taskRetention)), t.ID), nil, nil),
-	)
-	if result.Status == domain.StatusFailed {
-		return errors.Join(kept, stageDeadLetter(b, t, result.Error, now))
-	}
-	t.Status, t.LastKnownLocation, t.Error = result.Status, domain.LocationNone, result.Error
-	t.WorkerID, t.LeaseUntil, t.UpdatedAt = "", "", now
-	body, err := sonic.Marshal(t)
-	if err != nil {
-		return fmt.Errorf("marshal task: %w", err)
-	}
-	return errors.Join(
-		kept,
-		b.Set(KeyTask(t.ID), body, nil),
-		b.Delete(KeyInprog(t.Command, t.TenantID, t.ID), nil),
+		d.stageFinish(b, t, result.Status, result.Error, ended, now),
 	)
 }
 

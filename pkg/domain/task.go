@@ -23,13 +23,20 @@ type TaskStatus string
 // A task is PENDING until claimed and IN_PROGRESS while a worker holds its
 // lease. It ends COMPLETED with a result, or FAILED, with a result that says so
 // or after its last delivery. A FAILED task waits in the dead-letter queue,
-// from where an administrator can requeue it.
+// from where an administrator can requeue it. A task that somebody withdrew
+// ends with StatusCancelled (ADR 0019).
 const (
 	StatusPending    TaskStatus = "PENDING"
 	StatusInProgress TaskStatus = "IN_PROGRESS"
 	StatusCompleted  TaskStatus = "COMPLETED"
 	StatusFailed     TaskStatus = "FAILED"
+	StatusCancelled  TaskStatus = "CANCELLED"
 )
+
+// Finished reports whether the status is an end: no worker gets a task with it.
+func (s TaskStatus) Finished() bool {
+	return s == StatusCompleted || s == StatusFailed || s == StatusCancelled
+}
 
 // TaskLocation records the queue structure a task was last written to. It is
 // a hint for targeted admin cleanup and is not authoritative.
@@ -70,6 +77,8 @@ type Task struct {
 	LastKnownLocation TaskLocation `json:"lastKnownLocation,omitempty"`
 	WorkerID          string       `json:"workerId,omitempty"`
 	LeaseUntil        string       `json:"leaseUntil,omitempty"` // RFC3339
+	// ClaimedAt is when the worker that holds the task claimed it.
+	ClaimedAt *time.Time `json:"claimedAt,omitempty"`
 	// Attempts is how many times the task was delivered. A claim adds one, so
 	// on a claimed task it is the number of the delivery in hand; a nack and
 	// an expired lease add nothing (ADR 0016).
@@ -91,12 +100,20 @@ type Task struct {
 	DeduplicationKey string    `json:"deduplicationKey,omitempty"`
 	CreatedAt        time.Time `json:"createdAt"`
 	UpdatedAt        time.Time `json:"updatedAt"`
+	// FinishedAt is when the task ended. A task that has it is in the finished
+	// index of its queue and can be listed (ADR 0020). One that ended before
+	// the cluster kept that index has none.
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
 	// ExpiresAt is immutable for opt-in absolute-expiry topics; absent on legacy tasks.
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
 	// Progress is the last JSON value reported by the worker holding the
 	// lease. It is kept across nack, abandon and retries; absent until the
 	// first report.
 	Progress json.RawMessage `json:"progress,omitempty"`
+	// AttemptLog holds the last attempts that ended, the oldest first. It
+	// survives a requeue from the dead-letter queue. A claim returns the task
+	// without it.
+	AttemptLog []Attempt `json:"attemptLog,omitempty"`
 }
 
 var (

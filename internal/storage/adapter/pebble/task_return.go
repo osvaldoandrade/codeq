@@ -3,12 +3,7 @@ package pebble
 import (
 	"cmp"
 	"context"
-	"errors"
-	"fmt"
 	"time"
-
-	"github.com/bytedance/sonic"
-	pebbledb "github.com/cockroachdb/pebble"
 
 	"github.com/osvaldoandrade/codeq/internal/backoff"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
@@ -31,29 +26,30 @@ func (r *TaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID st
 		return coretask.Returned{}, err
 	}
 	defer stripe.Unlock()
+	ended := coretask.EndAttempt(t, domain.AttemptNacked, nack.Reason)
 	switch {
 	case nack.NotRetryable:
-		return r.deadLetter(t, coretask.ReasonNotRetryable, nack.Reason)
+		return r.deadLetter(t, coretask.ReasonNotRetryable, nack.Reason, ended)
 	case coretask.AttemptsSpent(t, limits):
-		return r.deadLetter(t, coretask.ReasonMaxAttempts, nack.Reason)
+		return r.deadLetter(t, coretask.ReasonMaxAttempts, nack.Reason, ended)
 	}
 	delay := nack.DelaySeconds
 	if nack.Backoff {
 		delay = r.backoffDelay(t)
 	}
-	return r.requeue(t, delay)
+	return r.requeue(t, delay, ended)
 }
 
 // Defer gives back a task that workerID of tenantID holds and did not run. The
 // delivery is undone. A task without deferrals left is nacked instead: the
 // delivery counts, and the last one dead-letters the task.
-func (r *TaskRepository) Defer(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, limits coretask.Limits) (coretask.Returned, error) {
+func (r *TaskRepository) Defer(ctx context.Context, taskID, workerID, tenantID string, deferral coretask.Deferral, limits coretask.Limits) (coretask.Returned, error) {
 	t, stripe, err := r.lockHeld(ctx, taskID, workerID, tenantID)
 	if err != nil {
 		return coretask.Returned{}, err
 	}
 	defer stripe.Unlock()
-	return r.deferHeld(t, delaySeconds, limits)
+	return r.deferHeld(t, deferral, limits)
 }
 
 // Release is Defer, without a delay, for a claim that did not reach its
@@ -79,16 +75,17 @@ func (r *TaskRepository) releaseClaim(ctx context.Context, claimed *domain.Task,
 	if !coretask.SameDelivery(t, claimed) {
 		return coretask.Returned{}, domain.ErrNotLeaseOwner
 	}
-	return r.deferHeld(t, 0, limits)
+	return r.deferHeld(t, coretask.Deferral{Reason: coretask.ReasonUndelivered}, limits)
 }
 
 // deferHeld gives back the task t, which is in progress and was not run.
-func (r *TaskRepository) deferHeld(t *domain.Task, delaySeconds int, limits coretask.Limits) (coretask.Returned, error) {
+func (r *TaskRepository) deferHeld(t *domain.Task, deferral coretask.Deferral, limits coretask.Limits) (coretask.Returned, error) {
+	ended := coretask.EndAttempt(t, deferral.Outcome(), deferral.Reason)
 	deferred := coretask.UndoDelivery(t, limits)
 	if !deferred && coretask.AttemptsSpent(t, limits) {
-		return r.deadLetter(t, coretask.ReasonMaxDeferrals, "")
+		return r.deadLetter(t, coretask.ReasonMaxDeferrals, "", ended)
 	}
-	returned, err := r.requeue(t, delaySeconds)
+	returned, err := r.requeue(t, deferral.DelaySeconds, ended)
 	if err == nil && deferred {
 		returned.Deferred = true
 		metrics.TaskDeferredTotal.WithLabelValues(string(t.Command)).Inc()
@@ -131,10 +128,11 @@ func (r *TaskRepository) endLeaseBehind(id string, entry []byte, limits coretask
 		return coretask.Returned{}, nil
 	}
 	metrics.LeaseExpiredTotal.WithLabelValues(string(t.Command)).Inc()
+	ended := coretask.EndAttempt(t, domain.AttemptLeaseExpired, "")
 	if coretask.AttemptsSpent(t, limits) {
-		return r.deadLetter(t, coretask.ReasonLeaseExpired, "")
+		return r.deadLetter(t, coretask.ReasonLeaseExpired, "", ended)
 	}
-	return r.requeue(t, r.backoffDelay(t))
+	return r.requeue(t, r.backoffDelay(t), ended)
 }
 
 // backoffDelay is the delay the configured policy gives t before its next
@@ -145,12 +143,12 @@ func (r *TaskRepository) backoffDelay(t *domain.Task) int {
 
 // deadLetter ends the task t, which is in progress, as failed. reason is one of
 // the reasons of internal/core/task; detail, what the worker said, is the error
-// of the task when there is any.
-func (r *TaskRepository) deadLetter(t *domain.Task, reason, detail string) (coretask.Returned, error) {
+// of the task when there is any. ended is the delivery that ends with it.
+func (r *TaskRepository) deadLetter(t *domain.Task, reason, detail string, ended domain.Attempt) (coretask.Returned, error) {
 	now := r.now()
 	b := r.db.Batch()
 	defer b.Close()
-	if err := stageDeadLetter(b, t, cmp.Or(detail, reason), now); err != nil {
+	if err := r.db.stageFinish(b, t, domain.StatusFailed, cmp.Or(detail, reason), ended, now); err != nil {
 		return coretask.Returned{}, err
 	}
 	if err := r.db.CommitBatch(b); err != nil {
@@ -166,20 +164,21 @@ func (r *TaskRepository) deadLetter(t *domain.Task, reason, detail string) (core
 
 // requeue puts the task t, which is in progress, back in line. Without a
 // delay it is claimable as soon as this commit lands, which is what the
-// workers' protocol promises for a delay of 0.
-func (r *TaskRepository) requeue(t *domain.Task, delaySeconds int) (coretask.Returned, error) {
+// workers' protocol promises for a delay of 0. ended is the delivery that ends
+// with it.
+func (r *TaskRepository) requeue(t *domain.Task, delaySeconds int, ended domain.Attempt) (coretask.Returned, error) {
 	b := r.db.Batch()
 	defer b.Close()
 	now := r.now()
 	var announce func()
 	var err error
 	if delaySeconds > 0 {
-		err = stageDelayed(b, t, now.Add(time.Duration(delaySeconds)*time.Second), now)
+		err = r.db.stageDelayed(b, t, now.Add(time.Duration(delaySeconds)*time.Second), ended, now)
 		announce = func() { r.NoteDelayed(t.Command, t.TenantID) }
 	} else {
 		delaySeconds = 0
 		prio, seq := coretask.NormalizePriority(t.Priority), r.db.NextSeq()
-		err = stageReady(b, t, prio, seq, now)
+		err = r.db.stageReady(b, t, prio, seq, ended, now)
 		announce = func() { r.publishPending(t.Command, t.TenantID, prio, seq, t.ID) }
 	}
 	if err != nil {
@@ -191,43 +190,4 @@ func (r *TaskRepository) requeue(t *domain.Task, delaySeconds int) (coretask.Ret
 	r.leases.Delete(t.ID)
 	announce()
 	return coretask.Returned{Task: t, DelaySeconds: delaySeconds}, nil
-}
-
-// stageReady adds to b the move of t, which is in progress, to the tail of
-// the ready bucket of its priority.
-func stageReady(b *pebbledb.Batch, t *domain.Task, prio int, seq uint64, now time.Time) error {
-	t.Status, t.LastKnownLocation, t.Error = domain.StatusPending, domain.LocationPending, ""
-	return stageLeaseEnd(b, t, KeyPending(t.Command, t.TenantID, prio, seq, t.ID), now)
-}
-
-// stageDelayed adds to b the move of t, which is in progress, to the delayed
-// set until visibleAt.
-func stageDelayed(b *pebbledb.Batch, t *domain.Task, visibleAt, now time.Time) error {
-	t.Status, t.LastKnownLocation, t.Error = domain.StatusPending, domain.LocationDelayed, ""
-	return stageLeaseEnd(b, t, KeyDelayed(t.Command, t.TenantID, unixSeconds(visibleAt), t.ID), now)
-}
-
-// stageDeadLetter adds to b the move of t, which is in progress, to the
-// dead-letter queue, failed with failure as its error. Every transition to
-// FAILED is staged here, whatever caused it, so every failed task can be
-// listed and requeued (ADR 0016).
-func stageDeadLetter(b *pebbledb.Batch, t *domain.Task, failure string, now time.Time) error {
-	t.Status, t.LastKnownLocation, t.Error = domain.StatusFailed, domain.LocationDLQ, failure
-	return stageLeaseEnd(b, t, KeyDLQ(t.Command, t.TenantID, t.ID), now)
-}
-
-// stageLeaseEnd adds to b the body of t without its worker, and entry in
-// place of its in-progress entry. The lease itself is in memory: the caller
-// drops it once b is committed, so a failed commit keeps it.
-func stageLeaseEnd(b *pebbledb.Batch, t *domain.Task, entry []byte, now time.Time) error {
-	t.WorkerID, t.LeaseUntil, t.UpdatedAt = "", "", now
-	body, err := sonic.Marshal(t)
-	if err != nil {
-		return fmt.Errorf("marshal task: %w", err)
-	}
-	return errors.Join(
-		b.Delete(KeyInprog(t.Command, t.TenantID, t.ID), nil),
-		b.Set(entry, nil, nil),
-		b.Set(KeyTask(t.ID), body, nil),
-	)
 }

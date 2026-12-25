@@ -52,6 +52,26 @@ type Nack struct {
 	Reason string
 }
 
+// Deferral says how a task that was not run is given back.
+type Deferral struct {
+	// DelaySeconds is how long the task waits before it can be claimed
+	// again. Zero means that it can be claimed at once.
+	DelaySeconds int
+	// Abandoned says that the worker gave up the task because it goes away.
+	// It makes a difference to the attempt log only.
+	Abandoned bool
+	// Reason is what the worker said, for the attempt log.
+	Reason string
+}
+
+// Outcome is how the delivery that is given back ends.
+func (d Deferral) Outcome() domain.AttemptOutcome {
+	if d.Abandoned {
+		return domain.AttemptAbandoned
+	}
+	return domain.AttemptDeferred
+}
+
 // Returned says what became of a task that was given back.
 type Returned struct {
 	// Task is the task as it is stored now.

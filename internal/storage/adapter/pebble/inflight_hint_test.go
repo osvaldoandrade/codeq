@@ -25,7 +25,7 @@ func TestHintPublishedInFlightReachesAClaim(t *testing.T) {
 			return err
 		},
 		"defer": func(f *countFixture, id string) error {
-			_, err := f.repo.Defer(ctx, id, countWorker, countTenant, 0, limits)
+			_, err := f.repo.Defer(ctx, id, countWorker, countTenant, coretask.Deferral{}, limits)
 			return err
 		},
 	} {

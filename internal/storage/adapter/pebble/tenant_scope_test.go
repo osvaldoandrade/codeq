@@ -422,7 +422,7 @@ func leaseHolderCalls(repo repository.TaskRepository, taskID, worker, tenant str
 		"heartbeat": repo.Heartbeat(ctx, taskID, worker, tenant, 600),
 		"progress":  repo.Progress(ctx, taskID, worker, tenant, json.RawMessage(`{"pct":99}`)),
 	}
-	_, out["defer"] = repo.Defer(ctx, taskID, worker, tenant, 0, coretask.Limits{MaxAttempts: 3})
+	_, out["defer"] = repo.Defer(ctx, taskID, worker, tenant, coretask.Deferral{}, coretask.Limits{MaxAttempts: 3})
 	_, out["nack"] = repo.Nack(ctx, taskID, worker, tenant, coretask.Nack{Reason: "boom"}, coretask.Limits{MaxAttempts: 3})
 	return out
 }
@@ -502,7 +502,7 @@ func assertLeaseNeedsTenant(t *testing.T, repo repository.TaskRepository) {
 		t.Fatalf("holder nack: %v", err)
 	}
 	again := leasedTask(t, repo, "lease-scope-2", scopeTenantA)
-	if _, err := repo.Defer(ctx, again.ID, scopeWorker, scopeTenantA, 0, coretask.Limits{MaxAttempts: 3}); err != nil {
+	if _, err := repo.Defer(ctx, again.ID, scopeWorker, scopeTenantA, coretask.Deferral{}, coretask.Limits{MaxAttempts: 3}); err != nil {
 		t.Fatalf("holder defer: %v", err)
 	}
 }
