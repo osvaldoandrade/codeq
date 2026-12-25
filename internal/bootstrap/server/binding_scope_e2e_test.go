@@ -327,6 +327,7 @@ func (s *bindingSuite) callWith(method, path, token string, body any, header ...
 	raw, _ := io.ReadAll(resp.Body)
 	out := apiResult{status: resp.StatusCode, raw: strings.TrimSpace(string(raw))}
 	_ = json.Unmarshal(raw, &out.body)
+	expectDocumentedError(s.t, out.status, out.body, out.raw, method+" "+path)
 	return out
 }
 

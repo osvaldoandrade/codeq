@@ -2,7 +2,6 @@ package middleware
 
 import (
 	"log/slog"
-	"net/http"
 	"strconv"
 	"strings"
 
@@ -10,7 +9,9 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/config"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 func RateLimitProducer(lim ratelimit.Limiter, cfg *config.Config) gin.HandlerFunc {
@@ -58,8 +59,7 @@ func rateLimitBearer(lim ratelimit.Limiter, scope string, operation string, bcfg
 		}
 		c.Header("Retry-After", strconv.Itoa(retryAfterSeconds))
 		metrics.RateLimitHitsTotal.WithLabelValues(scope, operation).Inc()
-		c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
-			"error":             "rate limit exceeded",
+		apierror.Write(c, domain.ErrRateLimited, gin.H{
 			"scope":             scope,
 			"operation":         operation,
 			"retryAfterSeconds": retryAfterSeconds,

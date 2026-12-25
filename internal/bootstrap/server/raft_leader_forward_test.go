@@ -258,6 +258,7 @@ func (c *fwdCluster) call(node int, method, path, token string, body any, header
 	if r.status >= 300 && r.status < 400 || resp.Header.Get("Location") != "" {
 		c.t.Fatalf("%s %s on %s surfaced a redirect: %d %v", method, path, c.nodes[node].id, r.status, resp.Header)
 	}
+	expectDocumentedError(c.t, r.status, r.body, r.raw, method+" "+path+" on "+c.nodes[node].id)
 	return r
 }
 

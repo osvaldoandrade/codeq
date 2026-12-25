@@ -4,15 +4,16 @@ import (
 	"context"
 	"errors"
 	"math"
-	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 const (
@@ -30,7 +31,7 @@ func roleHeaderAllowed(cfg *config.Config) bool {
 func AuthMiddleware(validator auth.Validator, cfg *config.Config) gin.HandlerFunc {
 	if validator == nil {
 		return func(c *gin.Context) {
-			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "producer validator not configured"})
+			apierror.Write(c, errNoProducerValidator)
 		}
 	}
 	return func(c *gin.Context) {
@@ -44,11 +45,11 @@ func AuthMiddleware(validator auth.Validator, cfg *config.Config) gin.HandlerFun
 		}
 		tenantID, err := extractTenantID(claims)
 		if err != nil {
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{tenantClaimsErrorKey: tenantClaimsErrorMessage})
+			apierror.Write(c, errTenantClaims)
 			return
 		}
 		if claims.HasScope(topicManageScope) && !authorizeTopicController(c, cfg, claims, tenantID) {
-			c.AbortWithStatus(http.StatusForbidden)
+			apierror.Write(c, errTopicController)
 			return
 		}
 		setProducerContext(c, cfg, claims, tenantID)
@@ -56,19 +57,28 @@ func AuthMiddleware(validator auth.Validator, cfg *config.Config) gin.HandlerFun
 	}
 }
 
-// Fixed authentication failure messages. Only these sentinels are echoed in
-// a 401 body; every other validator error becomes msgInvalidToken so the body
-// never carries verifier internals (JWKS URL, dial errors, issuer values).
+// The answers to a token that was refused. Only these are told to a client;
+// every other error of a validator is answered with errInvalidToken, so the
+// body never carries verifier internals (JWKS URL, dial errors, issuer values).
 var (
-	errMissingAuthorization = errors.New("missing Authorization header")
-	errInvalidAuthorization = errors.New("invalid Authorization format")
-	errMissingEventTypes    = errors.New("missing eventTypes")
-	errMissingScope         = errors.New("missing scope")
+	errMissingAuthorization = domain.ErrUnauthorized.Withf("missing Authorization header")
+	errInvalidAuthorization = domain.ErrUnauthorized.Withf("invalid Authorization header (use 'Bearer <token>')")
+	errMissingEventTypes    = domain.ErrUnauthorized.Withf("the token has no eventTypes")
+	errMissingScope         = domain.ErrUnauthorized.Withf("the token has no scope")
+	errInvalidToken         = domain.ErrUnauthorized.Withf("invalid token")
 )
 
-const (
-	msgInvalidToken    = "invalid token"
-	msgAuthUnavailable = "authentication temporarily unavailable"
+// The answers to a valid token that does not allow the request.
+var (
+	errTenantClaims    = domain.ErrForbidden.Withf("invalid tenant claims")
+	errTopicController = domain.ErrForbidden.Withf("a topic-controller token does not allow this request")
+	errAdminOnly       = domain.ErrForbidden.Withf("this route needs an administrator token")
+)
+
+// A server without a validator refuses every token, and says why in its log.
+var (
+	errNoProducerValidator = errors.New("producer validator not configured")
+	errNoWorkerValidator   = errors.New("worker validator not configured")
 )
 
 // validateBearer validates the bearer token; ctx bounds any key-set refresh
@@ -84,25 +94,25 @@ func validateBearer(ctx context.Context, validator auth.Validator, authHeader st
 	return auth.ValidateContext(ctx, validator, parts[1])
 }
 
-// abortAuthFailure answers 503 with Retry-After when the token could not be
-// evaluated (no usable key set, ADR 0014) and 401 with a fixed body when it
-// was refused. Neither path accepts the request.
+// abortAuthFailure answers auth_unavailable with Retry-After when the token
+// could not be evaluated (no usable key set, ADR 0014) and unauthorized with a
+// fixed message when it was refused. Neither path accepts the request.
 func abortAuthFailure(c *gin.Context, err error) {
 	if retry, ok := auth.RetryAfter(err); ok {
 		c.Header("Retry-After", strconv.Itoa(int(math.Ceil(retry.Seconds()))))
-		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{tenantClaimsErrorKey: msgAuthUnavailable})
+		apierror.Write(c, domain.ErrAuthUnavailable)
 		return
 	}
-	c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{tenantClaimsErrorKey: publicAuthMessage(err)})
+	apierror.Write(c, publicRefusal(err))
 }
 
-func publicAuthMessage(err error) string {
+func publicRefusal(err error) error {
 	for _, fixed := range []error{errMissingAuthorization, errInvalidAuthorization, errMissingEventTypes, errMissingScope} {
 		if errors.Is(err, fixed) {
-			return fixed.Error()
+			return fixed
 		}
 	}
-	return msgInvalidToken
+	return errInvalidToken
 }
 
 func setProducerContext(c *gin.Context, cfg *config.Config, claims *auth.Claims, tenantID string) {

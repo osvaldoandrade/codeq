@@ -18,9 +18,9 @@ import (
 const (
 	bodyLive           = `{"status":"ok"}`
 	bodyReadyStorage   = `{"status":"ok","checks":[{"name":"storage","status":"ok"}]}`
-	bodyStorageFailed  = `{"status":"unavailable","checks":[{"name":"storage","status":"failed"}]}`
+	bodyStorageFailed  = `{"checks":[{"name":"storage","status":"failed"}],"error":"not_ready","message":"the node cannot serve its role now","status":"unavailable"}`
 	bodyReadyRaft      = `{"status":"ok","checks":[{"name":"storage","status":"ok"},{"name":"raft","status":"ok"}]}`
-	bodyRaftLeaderLost = `{"status":"unavailable","checks":[{"name":"storage","status":"ok"},{"name":"raft","status":"failed"}]}`
+	bodyRaftLeaderLost = `{"checks":[{"name":"storage","status":"ok"},{"name":"raft","status":"failed"}],"error":"not_ready","message":"the node cannot serve its role now","status":"unavailable"}`
 )
 
 // healthGet calls an endpoint the way a probe does: without a token. It reads
@@ -93,8 +93,8 @@ func TestHealthEndpointsWithoutRaft(t *testing.T) {
 			waitReadiness(t, server.URL, "/readyz", http.StatusOK, bodyReadyStorage)
 			waitReadiness(t, server.URL, "/healthz", http.StatusOK, bodyReadyStorage)
 			// /readyz/raft keeps its meaning: never ready without Raft.
-			if status, _ := healthGet(t, server.URL, "/readyz/raft"); status != http.StatusServiceUnavailable {
-				t.Fatalf("GET /readyz/raft without Raft = %d, want 503", status)
+			if status, body := healthGet(t, server.URL, "/readyz/raft"); status != http.StatusServiceUnavailable || !strings.Contains(body, `"error":"not_ready"`) || !strings.Contains(body, `"numGroups":0`) {
+				t.Fatalf("GET /readyz/raft without Raft = %d %s, want 503 not_ready with its view", status, body)
 			}
 
 			stop()

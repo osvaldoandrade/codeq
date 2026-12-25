@@ -317,7 +317,7 @@ func TestRoleHeaderNeedsItsSettingE2E(t *testing.T) {
 		producer := s.producerToken(isoTenantA)
 		for _, rc := range adminRoutes {
 			r := s.callWith(rc.method, rc.path, producer, map[string]any{}, header, admin)
-			s.expect(r, http.StatusUnauthorized, "unauthorized. Admin only", rc.method+" "+rc.path+" with the header")
+			s.expect(r, http.StatusForbidden, "forbidden", rc.method+" "+rc.path+" with the header")
 		}
 		// A token that is an administrator needs no header.
 		s.expect(s.call(http.MethodGet, pathAdminQueues, s.adminToken(isoTenantA), nil), http.StatusOK, "", "administrator token")
@@ -330,7 +330,7 @@ func TestRoleHeaderNeedsItsSettingE2E(t *testing.T) {
 			r := s.callWith(rc.method, rc.path, producer, map[string]any{}, header, admin)
 			s.expect(r, http.StatusOK, "", rc.method+" "+rc.path+" with the header")
 			r = s.call(rc.method, rc.path, producer, map[string]any{})
-			s.expect(r, http.StatusUnauthorized, "unauthorized. Admin only", rc.method+" "+rc.path+" without the header")
+			s.expect(r, http.StatusForbidden, "forbidden", rc.method+" "+rc.path+" without the header")
 		}
 		// The shortcut names a role; it does not change the tenant.
 		s.createTask(s.producerToken(isoTenantB), "iso-role")

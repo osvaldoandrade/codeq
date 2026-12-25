@@ -1,20 +1,23 @@
 package middleware
 
 import (
-	"net/http"
-
 	"github.com/gin-gonic/gin"
+
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
+// RequireWorkerScope refuses a worker token without the given scope.
 func RequireWorkerScope(scope string) gin.HandlerFunc {
+	missing := domain.ErrForbidden.Withf("the token lacks the scope %s", scope)
 	return func(c *gin.Context) {
 		claims, ok := GetWorkerClaims(c)
 		if !ok || claims == nil {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "missing worker claims"})
+			apierror.Write(c, domain.ErrUnauthorized)
 			return
 		}
 		if !claims.HasScope(scope) {
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "missing scope"})
+			apierror.Write(c, missing)
 			return
 		}
 		c.Next()
