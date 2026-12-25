@@ -2,13 +2,7 @@ package tasks
 
 import (
 	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
-
-	"github.com/gin-gonic/gin"
 )
 
 const (
@@ -60,37 +54,4 @@ func FuzzCanonicalAbsolutePayload(f *testing.F) {
 			t.Fatal("normalization is not stable")
 		}
 	})
-}
-
-// TestBindJSONReturnsTheSizeOfTheBody: the size does not depend on whether the
-// client announced it.
-func TestBindJSONReturnsTheSizeOfTheBody(t *testing.T) {
-	const announced, chunked = "with a Content-Length", "without one"
-	bind := func(mode, body string) (int64, map[string]any, error) {
-		reader := io.Reader(strings.NewReader(body))
-		if mode == chunked {
-			// Behind another reader the length is unknown, as in a chunked request.
-			reader = io.MultiReader(reader)
-		}
-		c, _ := gin.CreateTestContext(httptest.NewRecorder())
-		c.Request = httptest.NewRequest(http.MethodPost, "/", reader)
-		if (c.Request.ContentLength < 0) != (mode == chunked) {
-			t.Fatalf("%s: Content-Length %d", mode, c.Request.ContentLength)
-		}
-		var req map[string]any
-		size, err := bindJSON(c, &req)
-		return size, req, err
-	}
-	text := strings.Repeat("x", 100_000)
-	body := `{"payload":"` + text + `"}`
-	for _, mode := range []string{announced, chunked} {
-		if size, req, err := bind(mode, body); err != nil || size != int64(len(body)) || req["payload"] != text {
-			t.Errorf("%s: size %d, %d keys, %v; want %d bytes decoded", mode, size, len(req), err, len(body))
-		}
-		for _, invalid := range []string{"", "{", body[:50_000]} {
-			if _, _, err := bind(mode, invalid); err == nil {
-				t.Errorf("%s: %d bytes of incomplete JSON accepted", mode, len(invalid))
-			}
-		}
-	}
 }

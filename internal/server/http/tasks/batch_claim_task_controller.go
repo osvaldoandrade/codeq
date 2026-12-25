@@ -7,7 +7,6 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
-	"github.com/osvaldoandrade/codeq/internal/upcoming"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -61,7 +60,6 @@ func (h *batchClaimTaskController) Handle(c *gin.Context) {
 		}
 	}
 
-	middleware.WarnUpcoming(c, upcoming.LeaseTooLong(req.LeaseSeconds))
 	var tasks []*domain.Task
 	var claimErr error
 	for range req.Count {

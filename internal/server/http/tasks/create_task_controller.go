@@ -10,7 +10,6 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
-	"github.com/osvaldoandrade/codeq/internal/upcoming"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -41,8 +40,7 @@ type createReq struct {
 
 func (h *createTaskController) Handle(c *gin.Context) {
 	var req createReq
-	size, err := bindJSON(c, &req)
-	if err != nil || bytes.Equal(bytes.TrimSpace(req.Payload), []byte("null")) {
+	if err := c.ShouldBindJSON(&req); err != nil || bytes.Equal(bytes.TrimSpace(req.Payload), []byte("null")) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
 		return
 	}
@@ -97,10 +95,6 @@ func (h *createTaskController) Handle(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	middleware.WarnUpcoming(c,
-		upcoming.BodyTooLarge(size),
-		upcoming.CommandInvalid(req.Command),
-		upcoming.DelayTooLong(req.DelaySecs, runAt))
 	task, err := h.svc.CreateTask(ctx, req.Command, payloadJSON, req.Priority, req.Webhook, req.MaxAttempts, idempotencyKey, req.Deduplication, req.TaskID, runAt, req.DelaySecs, tenantID)
 	if errors.Is(err, domain.ErrAbsoluteExpiryCapacity) {
 		c.Header("Retry-After", "30")

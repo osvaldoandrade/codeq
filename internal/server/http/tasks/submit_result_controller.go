@@ -7,7 +7,6 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/internal/services"
-	"github.com/osvaldoandrade/codeq/internal/upcoming"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -20,8 +19,7 @@ func NewSubmitResultController(s services.ResultsService) *submitResultControlle
 func (h *submitResultController) Handle(c *gin.Context) {
 	id := c.Param("id")
 	var req domain.SubmitResultRequest
-	size, err := bindJSON(c, &req)
-	if err != nil {
+	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
 		return
 	}
@@ -37,7 +35,6 @@ func (h *submitResultController) Handle(c *gin.Context) {
 	// body never names either.
 	req.WorkerID = claims.Subject
 	req.TenantID = middleware.GetTenantID(c)
-	middleware.WarnUpcoming(c, upcoming.BodyTooLarge(size))
 	rec, err := h.svc.Submit(c.Request.Context(), id, req)
 	if err != nil {
 		// Forward "not leader" before the per-error status map

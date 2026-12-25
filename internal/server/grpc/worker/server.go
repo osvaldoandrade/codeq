@@ -27,7 +27,6 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/safeint"
-	"github.com/osvaldoandrade/codeq/internal/upcoming"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -310,7 +309,6 @@ func (s *Server) handleReady(ctx context.Context, sess *streamSession, req *work
 		_ = sess.sendError(codes.PermissionDenied, "event type not allowed")
 		return
 	}
-	s.warnUpcoming(sess, upcoming.LeaseTooLong(int(req.LeaseSeconds)), upcoming.BatchTooLarge(int(req.Count), upcoming.MaxBatchClaims))
 	lease := int(req.LeaseSeconds)
 	if lease <= 0 {
 		lease = s.DefaultLease
@@ -442,7 +440,6 @@ func (s *Server) handleResultBatch(ctx context.Context, sess *streamSession, req
 	}
 
 	if len(items) > 0 {
-		s.warnUpcoming(sess, upcoming.BodyTooLarge(resultBytes(req.Results...)), upcoming.BatchTooLarge(len(req.Results), upcoming.MaxBatchItems))
 		resps, err := s.Results.BatchSubmit(ctx, items)
 		if err != nil {
 			// Whole-batch failure: ack every queued item with the same error.
@@ -490,7 +487,6 @@ func (s *Server) handleResult(ctx context.Context, sess *streamSession, req *wor
 		Result:   resultVal,
 		Error:    req.Error,
 	}
-	s.warnUpcoming(sess, upcoming.BodyTooLarge(resultBytes(req)))
 	if _, err := s.Results.Submit(ctx, req.TaskId, submitReq); err != nil {
 		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_ResultAck{
 			ResultAck: &workerpb.ResultAck{TaskId: req.TaskId, Ok: false, ErrorMessage: err.Error()},
@@ -500,21 +496,6 @@ func (s *Server) handleResult(ctx context.Context, sess *streamSession, req *wor
 	_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_ResultAck{
 		ResultAck: &workerpb.ResultAck{TaskId: req.TaskId, Ok: true},
 	}})
-}
-
-// resultBytes is what the results of one message carry together.
-func resultBytes(results ...*workerpb.Result) int64 {
-	var n int
-	for _, r := range results {
-		n += len(r.GetResultJson()) + len(r.GetError())
-	}
-	return int64(n)
-}
-
-// warnUpcoming tells the operator that v0.6.0 will refuse a message of this
-// stream. The message is handled as before.
-func (s *Server) warnUpcoming(sess *streamSession, refusals ...upcoming.Refusal) {
-	upcoming.Report(s.Logger, "grpc_worker_stream", sess.tenantID, refusals...)
 }
 
 func (s *Server) handleNack(ctx context.Context, sess *streamSession, req *workerpb.Nack) {
@@ -531,7 +512,6 @@ func (s *Server) handleNack(ctx context.Context, sess *streamSession, req *worke
 }
 
 func (s *Server) handleHeartbeat(ctx context.Context, sess *streamSession, req *workerpb.Heartbeat) {
-	s.warnUpcoming(sess, upcoming.LeaseTooLong(int(req.ExtendSeconds)))
 	if err := s.Scheduler.Heartbeat(ctx, req.TaskId, sess.workerID, sess.tenantID, int(req.ExtendSeconds)); err != nil {
 		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_HeartbeatAck{
 			HeartbeatAck: &workerpb.HeartbeatAck{TaskId: req.TaskId, Ok: false, ErrorMessage: err.Error()},
