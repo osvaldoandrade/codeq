@@ -264,6 +264,23 @@ func TestRunnerSupersededByConcurrentUpdate(t *testing.T) {
 	}
 }
 
+// The loop looks when a second has passed, so it finds every slot of the fastest
+// schedule in time, whenever it began and however late its timer is.
+func TestRunnerFindsEverySlotOfASecond(t *testing.T) {
+	r, store, creator, clk := newRunnerFixture(t, "@every 1s")
+	clk.t = runnerStart.Add(time.Second - 500*time.Microsecond)
+	const slots = 120
+	for i := range slots {
+		late := time.Duration(i%4) * time.Millisecond
+		clk.t = clk.t.Add(untilNext(clk.t, defaultTickInterval) + late)
+		r.tick(context.Background())
+		if want := i + 1; len(creator.calls) != want || !store.sc.NextRunAt.Equal(runnerStart.Add(time.Duration(want+1)*time.Second)) {
+			t.Fatalf("at %s the schedule has fired %d times and goes on at %s, want %d slots without a gap",
+				clk.t.Format(time.StampMicro), len(creator.calls), store.sc.NextRunAt.Format(time.StampMicro), want)
+		}
+	}
+}
+
 func TestRunnerStartStopsWithContext(t *testing.T) {
 	r, _, creator, clk := newRunnerFixture(t, "* * * * *")
 	clk.t = runnerStart.Add(time.Minute)
