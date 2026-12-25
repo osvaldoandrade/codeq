@@ -18,6 +18,7 @@ const (
 	i9  = "I9"
 	i10 = "I10"
 	i11 = "I11"
+	i12 = "I12"
 )
 
 // checkAcknowledged is I1: every acknowledged create is, once the faults are

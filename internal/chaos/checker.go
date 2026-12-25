@@ -24,6 +24,9 @@ type Options struct {
 	// checked for it.
 	ScheduleCommand string
 	CatchUpCommand  string
+	// OrderedCommand is the command whose topic delivers the tasks of a
+	// concurrency key in order. Empty means the run has none.
+	OrderedCommand string
 }
 
 // DefaultOptions are the tolerances the scenarios use.
@@ -37,7 +40,7 @@ func DefaultOptions() Options {
 
 // Violation is one broken invariant.
 type Violation struct {
-	// Invariant is I1 to I11, as docs/resilience.md numbers them.
+	// Invariant is I1 to I12, as docs/resilience.md numbers them.
 	Invariant string `json:"invariant"`
 	// Rule names the check that failed; it is stable across runs.
 	Rule string `json:"rule"`
@@ -105,6 +108,7 @@ func Check(ops []Op, final FinalState, opt Options) Report {
 	c.checkFailures()     // I9
 	c.checkPauses()       // I10
 	c.checkCancels()      // I11
+	c.checkKeys()         // I12
 	return Report{Violations: c.out, Notes: c.notes}
 }
 
