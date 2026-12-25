@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -227,6 +228,59 @@ func TestNothingNewIsStoredBeforeTheUpgrade(t *testing.T) {
 	for part, call := range newer {
 		if err := call(); err != nil {
 			t.Errorf("%s after the upgrade: %v", part, err)
+		}
+	}
+}
+
+// Whether a rule fires too often is a property of the rule: the answer is the
+// same at every time of the day and of the year.
+func TestUpsertHoldsTheMinimumInterval(t *testing.T) {
+	const newYork = "America/New_York"
+	requests := []time.Time{
+		mustTime(t, "2026-07-01T11:59:30Z"), // the next slots of 0,1 * * * * are 12:00 and 12:01
+		mustTime(t, "2026-07-01T12:00:00Z"), // and now they are 12:01 and 13:00
+		mustTime(t, "2026-07-01T12:30:00Z"),
+		mustTime(t, "2026-12-31T23:59:59Z"),
+		mustTime(t, "2028-02-29T00:00:00Z"),
+		mustTime(t, "2026-03-08T05:30:00Z"), // half an hour into the Sunday on which New York skips an hour
+	}
+	for _, tc := range []struct {
+		name, cron, timezone string
+		min                  int
+		refused              string
+	}{
+		{"more often", "@every 30s", "", 60, "the closest two slots are 30 seconds apart, under the limit of 60 (limits.minScheduleIntervalSeconds)"},
+		{"exactly as often", "* * * * *", "", 60, ""},
+		{"less often", "@hourly", "", 60, ""},
+		{"a bound of five minutes", "*/2 * * * *", "", 300, "120 seconds apart, under the limit of 300"},
+		{"twice in a row each hour", "0,1 * * * *", "", 300, "60 seconds apart"},
+		{"twice in a row each hour, elsewhere", "0,1 * * * *", newYork, 300, "60 seconds apart"},
+		{"from one day to the next", "0,10,20,30,40,59 0,23 * * *", "", 300, "60 seconds apart"},
+		{"from one day to the next, after more than a hundred slots", "0-56/2,59 0-20/2,23 * * *", "", 90, "60 seconds apart"},
+		{"from one week to the next", "0,55 0,23 * * 0,2,4,6", "", 600, "300 seconds apart"},
+		{"from one month to the next", "0,55 0,23 1-31/2 * *", "", 600, "300 seconds apart"},
+		{"from one year to the next", "0,55 0,23 1,31 1,12 *", "", 600, "300 seconds apart"},
+		// These are two hours apart, and one on the Sunday that skips an hour.
+		{"over the skipped hour", "0 1,3 * * 0", newYork, 7200, ""},
+		// Nothing fires more often than every second, so this bounds nothing.
+		{"a bound of a second", "@every 1s", "", 1, ""},
+		{"no bound", "@every 1s", "", 0, ""},
+		{"once in four years", "0 0 29 2 *", "", 3600, ""},
+		{"never fires", "0 0 31 2 *", "", 3600, ""},
+	} {
+		for _, now := range requests {
+			store := &upserts{}
+			svc := NewService(store, ParseCron, func() time.Time { return now }, WithLimits(limits.Limits{MinScheduleIntervalSeconds: tc.min}))
+			_, _, err := svc.Upsert(context.Background(), "acme", "sync", schedule.Spec{Cron: tc.cron, Timezone: tc.timezone, Command: "SYNC"})
+			if tc.refused == "" {
+				if err != nil || store.stored != 1 {
+					t.Errorf("%s, at %s: %v", tc.name, now, err)
+				}
+				continue
+			}
+			if !errors.Is(err, domain.ErrInvalidRequest) || !strings.Contains(err.Error(), tc.refused) || store.stored != 0 {
+				t.Errorf("%s, at %s: %v, want invalid_request saying %q", tc.name, now, err, tc.refused)
+			}
 		}
 	}
 }

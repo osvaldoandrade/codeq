@@ -717,7 +717,9 @@ func (rt *pebbleRuntime) startSchedules(notifier services.NotifierService, callb
 	schedulesapp.NewRunner(store, creator, schedulesapp.ParseCron, opts).Start(rt.bgCtx)
 	available := func() error { return rt.gate.Require(clusterversion.ScheduleCatalog) }
 	return schedulesapp.NewService(schedulesapp.NewGatedStore(store, available), schedulesapp.ParseCron, time.Now,
-		schedulesapp.WithWebhookPolicy(rt.webhookPolicy))
+		schedulesapp.WithWebhookPolicy(rt.webhookPolicy),
+		schedulesapp.WithLimits(declaredLimits(rt.cfg)),
+	)
 }
 
 // firesSchedules reports whether this node is the one that fires schedules.

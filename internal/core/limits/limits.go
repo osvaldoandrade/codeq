@@ -1,6 +1,7 @@
 // Package limits owns the limits a codeQ installation declares: how large a
 // request may be, how far ahead a task may be scheduled, how long a lease may
-// last and how many items one batch may hold (docs/limits.md).
+// last, how many items one batch may hold and how often a schedule may fire
+// (docs/limits.md).
 //
 // A request over a limit is refused, never cut down to the limit: a client
 // that asked for a lease of a day and silently got half of it would lose its
@@ -32,6 +33,9 @@ type Limits struct {
 	MaxCreateBatch int
 	MaxResultBatch int
 	MaxClaimBatch  int
+	// MinScheduleIntervalSeconds bounds how often a schedule may fire: no two of
+	// its slots are closer together when it is stored.
+	MinScheduleIntervalSeconds int
 }
 
 // Body refuses a request that carries size bytes.
@@ -104,4 +108,13 @@ func (l Limits) ClaimBatch(n int) error {
 		return nil
 	}
 	return domain.ErrInvalidRequest.Withf("'count' is %d, over the limit of %d (limits.maxClaimBatch)", n, l.MaxClaimBatch)
+}
+
+// ScheduleInterval refuses a schedule whose closest two slots are only interval
+// apart.
+func (l Limits) ScheduleInterval(interval time.Duration) error {
+	if l.MinScheduleIntervalSeconds <= 0 || interval >= time.Duration(l.MinScheduleIntervalSeconds)*time.Second {
+		return nil
+	}
+	return domain.ErrInvalidRequest.Withf("the closest two slots are %d seconds apart, under the limit of %d (limits.minScheduleIntervalSeconds)", int(interval.Seconds()), l.MinScheduleIntervalSeconds)
 }

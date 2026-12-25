@@ -28,6 +28,7 @@ import (
 // them is met exactly and passed by one.
 var testLimits = config.LimitsConfig{
 	MaxBodyBytes: 4096, MaxDelaySeconds: 3600, MaxLeaseSeconds: 120, MaxCreateBatch: 3, MaxResultBatch: 4, MaxClaimBatch: 2,
+	MinScheduleIntervalSeconds: 60,
 }
 
 // overflowSeconds is more nanoseconds than an int64 holds.
@@ -179,6 +180,18 @@ func TestDelayLeaseAndBatchLimitsE2E(t *testing.T) {
 		five[i] = map[string]any{fwdTaskID: id, keyStatus: statusCompleted, keyResult: okResult}
 	}
 	s.expectOverLimit(s.call(http.MethodPost, pathTasks+"/batch/results", staticWorkerTok, map[string]any{keyResults: five}), "limits.maxResultBatch", "batch of results over")
+}
+
+// TestScheduleIntervalLimitE2E: a schedule that fires more often than
+// limits.minScheduleIntervalSeconds allows is refused and not stored.
+func TestScheduleIntervalLimitE2E(t *testing.T) {
+	s := newLimitedSuite(t)
+	put := func(name, cron string) apiResult {
+		return s.call(http.MethodPut, pathAdmin+"/schedules/"+name, staticProducerTok, map[string]any{"cron": cron, keyCommand: "limits-schedule"})
+	}
+	s.expectOverLimit(put("too-often", "@every 59s"), "limits.minScheduleIntervalSeconds", "schedule under the interval")
+	s.expect(s.call(http.MethodGet, pathAdmin+"/schedules/too-often", staticProducerTok, nil), http.StatusNotFound, "not_found", "the refused schedule")
+	s.expect(put("every-minute", "* * * * *"), http.StatusCreated, "", "schedule at the interval")
 }
 
 // TestCommandRuleE2E: every route that accepts a command for creation refuses

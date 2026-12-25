@@ -3,16 +3,28 @@ package schedules
 import (
 	"context"
 	"log/slog"
+	"math"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// recordTimeout bounds the write that adds a manual run to the history. The
-// task exists by then, so it goes on when the client has left.
-const recordTimeout = 5 * time.Second
+const (
+	// recordTimeout bounds the write that adds a manual run to the history. The
+	// task exists by then, so it goes on when the client has left.
+	recordTimeout = 5 * time.Second
+
+	// comparedSlots is how many slots of a rule closestSlots compares.
+	comparedSlots = 100
+)
+
+// comparedFrom is where closestSlots starts to count: the last hour of a
+// Saturday, a month and a year. So the first slots cross into the next hour, day,
+// week, month and year, where the slots of a rule can be closest.
+var comparedFrom = time.Date(2022, time.December, 31, 22, 59, 59, 0, time.UTC)
 
 // Store is the consumer-owned persistence boundary of the schedule catalog.
 type Store interface {
@@ -58,6 +70,13 @@ func WithTasks(tasks TaskCreator) Option {
 	return func(s *Service) { s.tasks = tasks }
 }
 
+// WithLimits makes Upsert refuse a schedule that fires more often than the
+// declared limits allow. Without it a schedule may fire as often as its rule
+// says.
+func WithLimits(l limits.Limits) Option {
+	return func(s *Service) { s.limits = l }
+}
+
 // WithUpgraded tells the service when every node of the cluster knows the
 // fields schedules gained in v0.7.0. While upgraded returns an error, which says
 // what the cluster waits for, Upsert refuses a schedule that uses one and Run
@@ -73,6 +92,7 @@ type Service struct {
 	now      func() time.Time
 	webhooks WebhookPolicy
 	tasks    TaskCreator
+	limits   limits.Limits
 	upgraded func() error
 }
 
@@ -100,12 +120,44 @@ func (s *Service) Upsert(ctx context.Context, tenantID, name string, spec schedu
 	if err := s.requireUpgraded(newerPart(name, desired.Spec)); err != nil {
 		return schedule.Schedule{}, false, err
 	}
+	if err := s.checkInterval(desired.Spec); err != nil {
+		return schedule.Schedule{}, false, err
+	}
 	if s.webhooks != nil && desired.Spec.Webhook != "" {
 		if err := s.webhooks.Check(desired.Spec.Webhook); err != nil {
 			return schedule.Schedule{}, false, err
 		}
 	}
 	return s.store.Upsert(ctx, desired)
+}
+
+// checkInterval refuses a rule that fires more often than the server allows. It
+// reads the rule in UTC, whatever the timezone of the schedule is: the hour that
+// a change to summer time skips brings two slots closer once a year, and is no
+// reason to refuse them.
+func (s *Service) checkInterval(spec schedule.Spec) error {
+	rule, err := s.parse(spec.Cron, "")
+	if err != nil {
+		return err
+	}
+	return s.limits.ScheduleInterval(closestSlots(rule))
+}
+
+// closestSlots returns the smallest distance between two slots of a rule, among
+// comparedSlots of them. They are the same ones whenever it is called, so a rule
+// is not accepted at one time of the day and refused at another. A rule that
+// never fires has no two slots, and the distance is the longest there is.
+func closestSlots(rule schedule.Expression) time.Duration {
+	closest := time.Duration(math.MaxInt64)
+	slot := rule.Next(comparedFrom)
+	for i := 1; i < comparedSlots && !slot.IsZero(); i++ {
+		next := rule.Next(slot)
+		if !next.IsZero() {
+			closest = min(closest, next.Sub(slot))
+		}
+		slot = next
+	}
+	return closest
 }
 
 // Run creates one task from the template of a schedule now, outside its slots:

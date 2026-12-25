@@ -14,6 +14,9 @@ const (
 	DefaultMaxCreateBatch  = 100
 	DefaultMaxResultBatch  = 100
 	DefaultMaxClaimBatch   = 10
+	// DefaultMinScheduleIntervalSeconds allows every schedule: no rule fires
+	// more often than once a second.
+	DefaultMinScheduleIntervalSeconds = 1
 )
 
 const (
@@ -28,9 +31,10 @@ const (
 )
 
 // LimitsConfig declares how large a request may be, how far ahead a task may
-// be scheduled, how long a lease may last and how many items one batch may
-// hold (docs/limits.md). The server refuses a request over a limit and never
-// cuts it down to the limit. Zero means the default.
+// be scheduled, how long a lease may last, how many items one batch may hold
+// and how often a schedule may fire (docs/limits.md). The server refuses a
+// request over a limit and never cuts it down to the limit. Zero means the
+// default.
 type LimitsConfig struct {
 	// MaxBodyBytes bounds the body of a create, a batch create, a result and
 	// a batch of results (default 1 MiB, at most 16 MiB in Raft mode). On the
@@ -53,6 +57,10 @@ type LimitsConfig struct {
 	MaxCreateBatch int `yaml:"maxCreateBatch"`
 	MaxResultBatch int `yaml:"maxResultBatch"`
 	MaxClaimBatch  int `yaml:"maxClaimBatch"`
+	// MinScheduleIntervalSeconds bounds how often a schedule may fire: no two of
+	// its slots may be closer together when it is stored (default 1, which
+	// allows every schedule). Env LIMITS_MIN_SCHEDULE_INTERVAL_SECONDS.
+	MinScheduleIntervalSeconds int `yaml:"minScheduleIntervalSeconds"`
 }
 
 // OrDefaults returns the limits with the default in place of every zero. The
@@ -65,6 +73,8 @@ func (l LimitsConfig) OrDefaults() LimitsConfig {
 		MaxCreateBatch:  cmp.Or(l.MaxCreateBatch, DefaultMaxCreateBatch),
 		MaxResultBatch:  cmp.Or(l.MaxResultBatch, DefaultMaxResultBatch),
 		MaxClaimBatch:   cmp.Or(l.MaxClaimBatch, DefaultMaxClaimBatch),
+
+		MinScheduleIntervalSeconds: cmp.Or(l.MinScheduleIntervalSeconds, DefaultMinScheduleIntervalSeconds),
 	}
 }
 
@@ -76,6 +86,7 @@ func applyLimitsEnv(env *environment, c *Config) {
 	env.integer(&c.Limits.MaxCreateBatch, "LIMITS_MAX_CREATE_BATCH")
 	env.integer(&c.Limits.MaxResultBatch, "LIMITS_MAX_RESULT_BATCH")
 	env.integer(&c.Limits.MaxClaimBatch, "LIMITS_MAX_CLAIM_BATCH")
+	env.integer(&c.Limits.MinScheduleIntervalSeconds, "LIMITS_MIN_SCHEDULE_INTERVAL_SECONDS")
 }
 
 func applyLimitsDefaults(c *Config) { c.Limits = c.Limits.OrDefaults() }
@@ -97,6 +108,7 @@ func validateLimits(c *Config) []error {
 	within("limits.maxCreateBatch", int64(l.MaxCreateBatch), 1, maxBatchItems)
 	within("limits.maxResultBatch", int64(l.MaxResultBatch), 1, maxBatchItems)
 	within("limits.maxClaimBatch", int64(l.MaxClaimBatch), 1, maxBatchItems)
+	within("limits.minScheduleIntervalSeconds", int64(l.MinScheduleIntervalSeconds), 1, math.MaxInt32)
 	if c.Raft.Enabled && l.MaxBodyBytes > MaxRaftBodyBytes && l.MaxBodyBytes <= maxBodyBytes {
 		errs = append(errs, &ValueError{Key: keyMaxBodyBytes, Problem: fmt.Sprintf("must be at most %d when raft is enabled: a follower forwards no larger request to the leader", MaxRaftBodyBytes)})
 	}
