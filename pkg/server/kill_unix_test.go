@@ -141,6 +141,7 @@ func awaitTasks(t *testing.T, servers []*killable, ids ...string) {
 }
 
 // layouts are the ways to run codeQ that differ in the stores behind a task.
+// None of them syncs its commits, which a cluster has to be told.
 var layouts = []struct {
 	name     string
 	nodes    int
@@ -148,7 +149,31 @@ var layouts = []struct {
 }{
 	{"one node", 1, ""},
 	{"four shards", 1, ", numShards: 4"},
-	{"three nodes", 3, ""},
+	{"three nodes", 3, ", fsyncOnCommit: false"},
+}
+
+// warned reports whether the server has logged a warning with the event.
+func (k *killable) warned(t *testing.T, event string) bool {
+	t.Helper()
+	return slices.ContainsFunc(k.lines(t), func(line string) bool { return strings.Contains(line, event) })
+}
+
+// By default a cluster keeps what it acknowledges, whatever happens to its
+// nodes. The kill comes right after the answer and hits all of them, and the
+// sync that would follow the write is off.
+func TestAClusterKeepsWhatItAcknowledges(t *testing.T) {
+	servers := newKillable(t, 3, ", syncIntervalMs: 0")
+	startAll(t, servers...)
+	create(t, "acknowledged", servers...)
+	kill9(t, servers...)
+	startAll(t, servers...)
+	awaitTasks(t, servers, "acknowledged")
+	for i, s := range servers {
+		if s.warned(t, "unsynced") {
+			t.Errorf("server %d warns about writes that are not synced", i+1)
+		}
+	}
+	stopAll(t, servers...)
 }
 
 // An acknowledged task survives a kill -9 although nothing is written after it
@@ -207,8 +232,11 @@ func TestWithoutTheSyncAKillLosesAnAcknowledgedTask(t *testing.T) {
 				if status := s.task("killed"); status != http.StatusNotFound {
 					t.Errorf("server %d answers %d for the task that was only in memory, want 404", i+1, status)
 				}
-				if !slices.ContainsFunc(s.lines(t), func(line string) bool { return strings.Contains(line, "codeq_storage_unsynced") }) {
+				if !s.warned(t, "codeq_storage_unsynced") {
 					t.Errorf("server %d does not warn at its start that it syncs nothing", i+1)
+				}
+				if raft := l.nodes > 1; s.warned(t, "codeq_raft_unsynced") != raft {
+					t.Errorf("server %d has Raft: %t, want a warning about its votes only then", i+1, raft)
 				}
 			}
 			stopAll(t, servers...)

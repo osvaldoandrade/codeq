@@ -138,11 +138,15 @@ func (n *raftTestNode) shutdown() error {
 }
 
 // raftStorage is the persistenceConfig of a Raft node in a test. Only a test
-// about what survives a crash has its writes synced: all the nodes share one
-// disk, with whatever else runs on the machine, and on macOS every sync flushes
-// the whole drive.
+// that needs durable writes has them synced, which is what Raft does by default:
+// all the nodes share one disk, with whatever else runs on the machine, and on
+// macOS every sync flushes the whole drive.
 func raftStorage(path string, shards int, synced bool) json.RawMessage {
-	block, _ := json.Marshal(map[string]any{topicPersistencePathKey: path, fwdNumShards: shards, "fsyncOnCommit": synced})
+	settings := map[string]any{topicPersistencePathKey: path, fwdNumShards: shards}
+	if !synced {
+		settings["fsyncOnCommit"] = false
+	}
+	block, _ := json.Marshal(settings)
 	return block
 }
 

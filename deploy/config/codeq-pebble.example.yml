@@ -34,12 +34,15 @@ persistenceConfig:
   # Only one codeQ process may access this directory at a time (exclusive lock).
   path: /var/lib/codeq/data
 
-  # fsyncOnCommit: Force filesystem sync on every batch commit.
-  # false (default): Faster throughput. A killed process and a power failure
-  # lose the writes since the last background sync, see syncIntervalMs.
-  # true: Syncs standalone and Raft log/stable/FSM commits, subject to storage fsync.
-  # Absolute-expiry topics require true on every storage member before activation.
-  fsyncOnCommit: false
+  # fsyncOnCommit: Whether a write is on the disk before it is acknowledged.
+  # The default is true with Raft (raft.enabled) and false without it, as in this
+  # file. Set it only to change that.
+  # true: Every write waits for the disk. A crash loses nothing that was
+  # acknowledged. A topic with absoluteExpiry needs it on every node.
+  # false: Faster. A killed process and a power failure lose the writes since the
+  # last background sync, see syncIntervalMs. With Raft a node can then also
+  # forget its vote, and the server warns about it when it starts.
+  # fsyncOnCommit: true
 
   # syncIntervalMs: Without fsyncOnCommit, how often the write-ahead log is
   # synced in the background, in milliseconds, while there is something to sync.
