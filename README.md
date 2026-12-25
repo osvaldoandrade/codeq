@@ -171,6 +171,12 @@ curl -X POST http://localhost:8080/v1/codeq/tasks/claim \
   -d '{"commands":["GENERATE_MASTER"],"leaseSeconds":120,"waitSeconds":10}'
 ```
 
+`waitSeconds` (up to 30) holds the request while there is nothing to claim. A
+claim that waits does not poll: it is answered as soon as a task becomes ready
+or a delayed task is due, and with `204` when the time is up. On the worker
+stream a `Ready` waits for as long as the worker keeps its side of the stream
+open.
+
 Report progress while holding the lease (any JSON value up to 64 KiB, kept
 across retries and returned by `GET /v1/codeq/tasks/<id>`):
 

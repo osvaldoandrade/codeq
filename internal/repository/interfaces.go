@@ -31,6 +31,9 @@ type TaskRepository interface {
 	// transitioned the immediate pending queue from empty to non-empty.
 	EnqueueWithReady(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, bool, error)
 	Claim(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, inspectLimit int, maxAttemptsDefault int, tenantID string) (*domain.Task, bool, error)
+	// ClaimWaiter lets a claim wait for the queues of (commands, tenantID)
+	// when it finds nothing in them. The caller closes it.
+	ClaimWaiter(commands []domain.Command, tenantID string) ClaimWaiter
 	// Heartbeat, Progress, Abandon and Nack are the lease-holder operations.
 	// A lease belongs to a worker inside a tenant (ADR 0018 rule 2): a task
 	// that is not of tenantID fails with domain.ErrTaskNotFound, exactly as

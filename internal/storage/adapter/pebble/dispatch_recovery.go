@@ -9,6 +9,7 @@ import (
 
 	"github.com/bytedance/sonic"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -103,6 +104,8 @@ func (r *TaskRepository) completeRebuild(ctx context.Context) error {
 	if err == nil {
 		r.rebuiltEpoch = epoch
 		r.dispatchReady = true
+		// The rebuild may have found tasks an earlier leader accepted.
+		r.db.activity.signalAll()
 	}
 	r.rebuilding = false
 	r.dispatchCond.Broadcast()
@@ -152,6 +155,9 @@ func (r *TaskRepository) watchLeadership(src leadershipSource) {
 			r.dispatchReady = false
 			r.dispatchCond.Broadcast()
 			r.dispatchMu.Unlock()
+			// Waiting claims learn that this node no longer serves them
+			// and are answered, or forwarded, with the new leader.
+			r.db.activity.signalAll()
 			continue
 		}
 		if !rebuild() {
@@ -327,6 +333,37 @@ func parsePendingSuffix(k []byte, prefixLen int) (uint64, string, bool) {
 	return beUint64(k[prefixLen : prefixLen+8]), string(k[prefixLen+9:]), true
 }
 
+// prioritySet is a set of task priorities, one bit each.
+type prioritySet uint16
+
+func (s prioritySet) has(prio int) bool { return s&(1<<prio) != 0 }
+
+// readyPriorities returns the priorities of (cmd, tenant) at which a claim
+// would find a hint, in memory or, for an overflowed queue, by refilling it. A
+// claim asks once and then goes only there. Trying every priority in turn took
+// the dispatch lock ten times to find an empty queue.
+//
+// Whatever makes a claim treat a queue as empty although it has tasks belongs
+// here, so that everybody who asks gets the same answer.
+func (r *TaskRepository) readyPriorities(cmd domain.Command, tenantID string) prioritySet {
+	key := []byte(queueKey(cmd, tenantID, coretask.MinPriority))
+	digit := &key[len(key)-1] // a priority is one digit, the last of the key
+	var ready prioritySet
+	r.dispatchMu.Lock()
+	defer r.dispatchMu.Unlock()
+	if len(r.queues) == 0 && len(r.overflow) == 0 {
+		return ready
+	}
+	for prio := coretask.MinPriority; prio <= coretask.MaxPriority; prio++ {
+		*digit = "0123456789"[prio]
+		_, over := r.overflow[string(key)]
+		if over || r.queues[string(key)] != nil {
+			ready |= 1 << prio
+		}
+	}
+	return ready
+}
+
 func (r *TaskRepository) popHint(cmd domain.Command, tenantID string, prio int) (pendingHint, bool) {
 	return r.popHintWithinBudget(context.Background(), cmd, tenantID, prio, nil)
 }
@@ -432,6 +469,9 @@ func (r *TaskRepository) ObserveDispatchMetrics(shard string) DispatchFootprint 
 }
 
 func (r *TaskRepository) finishHint(cmd domain.Command, tenantID string, prio int, h pendingHint, republish bool) {
+	if republish {
+		defer r.db.NoteQueueActivity(cmd, tenantID) // after the unlock
+	}
 	r.dispatchMu.Lock()
 	defer r.dispatchMu.Unlock()
 	defer r.noteFootprintLocked()
@@ -444,9 +484,16 @@ func (r *TaskRepository) finishHint(cmd domain.Command, tenantID string, prio in
 // NoteDelayed records one replicated delayed key in the process-local
 // counter. The reaper and Nack both land here so a leadership rebuild,
 // which sets the counter from a disk scan, cannot interleave with the
-// increment.
+// increment. If claims wait for the queue, its alarm is set for the new key
+// when no other is due before it.
 func (r *TaskRepository) NoteDelayed(cmd domain.Command, tenantID string) {
 	r.addDelayed(cmd, tenantID, 1)
+	if r.db.activity.waiting.Load() == 0 {
+		return
+	}
+	if ref := refOf(cmd, tenantID); r.db.activity.waitedFor(ref) {
+		r.watchDelayed(ref)
+	}
 }
 
 func (r *TaskRepository) addDelayed(cmd domain.Command, tenantID string, delta int64) {

@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/bytedance/sonic"
 	"google.golang.org/grpc/codes"
@@ -36,8 +35,10 @@ import (
 // Scheduler is what the worker stream needs to hand out tasks and keep
 // their leases.
 type Scheduler interface {
-	ClaimTask(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, waitSeconds int, tenantID string) (*domain.Task, bool, error)
-	ClaimManyTasks(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, max int, tenantID string) ([]*domain.Task, error)
+	// AwaitTask and AwaitManyTasks claim under ctx and wait for a task until
+	// wait ends. They return nothing when wait ended first.
+	AwaitTask(ctx, wait context.Context, workerID string, commands []domain.Command, leaseSeconds int, tenantID string) (*domain.Task, error)
+	AwaitManyTasks(ctx, wait context.Context, workerID string, commands []domain.Command, leaseSeconds int, max int, tenantID string) ([]*domain.Task, error)
 	// The lease-holder operations take the session's worker ID and tenant:
 	// the worker ID a client sends in Hello is a label inside the tenant of
 	// its token, never an identity on its own (ADR 0018 rule 2).
@@ -65,24 +66,20 @@ type Server struct {
 	DefaultLease          int
 	WorkerAudience        string
 	AllowProducerAsWorker bool
-	MaxClaimRetries       int           // bounds the busy-wait loop when no tasks available
-	ClaimPollDelay        time.Duration // delay between retries when no task is available
 	// Limits bounds the items of one message and the payload of its results.
 	// The zero value bounds neither.
 	Limits limits.Limits
 }
 
-// New builds a Server with sensible defaults for the polling knobs.
+// New builds a Server.
 func New(scheduler Scheduler, results ResultSubmitter, validator auth.Validator, logger *slog.Logger, defaultLease int, audience string) *Server {
 	return &Server{
-		Scheduler:       scheduler,
-		Results:         results,
-		Validator:       validator,
-		Logger:          logger,
-		DefaultLease:    defaultLease,
-		WorkerAudience:  audience,
-		MaxClaimRetries: 600, // ~30s total at 50ms delay
-		ClaimPollDelay:  50 * time.Millisecond,
+		Scheduler:      scheduler,
+		Results:        results,
+		Validator:      validator,
+		Logger:         logger,
+		DefaultLease:   defaultLease,
+		WorkerAudience: audience,
 	}
 }
 
@@ -178,12 +175,19 @@ func (s *Server) Stream(stream workerpb.WorkerStream_StreamServer) error {
 	// is still in flight.
 	defer sess.closeWriter()
 
+	// Readys wait for a task until the worker closes its side of the stream.
+	// After that it could not report a result, and a Ready that went on
+	// waiting would keep the stream open for good.
+	wait, stopWaiting := context.WithCancel(ctx)
+	defer stopWaiting()
+
 	var wg sync.WaitGroup
 	// Read loop runs in the caller goroutine; per-event work spawns child
 	// goroutines so a slow ClaimTask can't head-of-line a Result.
 	for {
 		ev, err := stream.Recv()
 		if err != nil {
+			stopWaiting()
 			wg.Wait()
 			if errors.Is(err, io.EOF) {
 				return nil
@@ -208,7 +212,7 @@ func (s *Server) Stream(stream workerpb.WorkerStream_StreamServer) error {
 			wg.Add(1)
 			go func(req *workerpb.Ready) {
 				defer wg.Done()
-				s.handleReady(ctx, sess, req)
+				s.handleReady(ctx, wait, sess, req)
 			}(e.Ready)
 		case *workerpb.WorkerEvent_Result:
 			if !sess.requireScope("codeq:result") {
@@ -307,7 +311,10 @@ func (s *Server) handleHello(stream workerpb.WorkerStream_StreamServer) (*stream
 	return sess, nil
 }
 
-func (s *Server) handleReady(ctx context.Context, sess *streamSession, req *workerpb.Ready) {
+// handleReady answers one Ready. It holds the Ready until there is a task or
+// wait ends, and answers a claim that failed with an error event, so an open
+// stream always gets its reply.
+func (s *Server) handleReady(ctx, wait context.Context, sess *streamSession, req *workerpb.Ready) {
 	commands, ok := s.resolveCommands(sess, req.Commands)
 	if !ok {
 		_ = sess.sendError(domain.ErrEventTypeNotAllowed)
@@ -324,36 +331,35 @@ func (s *Server) handleReady(ctx context.Context, sess *streamSession, req *work
 	// count=0 / count=1 → legacy single-task path. count > 1 → batch.
 	count := int(req.Count)
 	if count <= 1 {
-		s.handleReadyOne(ctx, sess, commands, lease)
+		s.handleReadyOne(ctx, wait, sess, commands, lease)
 		return
 	}
-	s.handleReadyBatch(ctx, sess, commands, lease, count)
+	s.handleReadyBatch(ctx, wait, sess, commands, lease, count)
 }
 
-// handleReadyOne is the unchanged single-task path; kept verbatim so
-// existing clients see no behavior change.
-func (s *Server) handleReadyOne(ctx context.Context, sess *streamSession, commands []domain.Command, lease int) {
-	for attempt := 0; attempt <= s.MaxClaimRetries; attempt++ {
-		if ctx.Err() != nil {
-			return
-		}
-		task, ok, err := s.Scheduler.ClaimTask(ctx, sess.workerID, commands, lease, 0, sess.tenantID)
-		if err != nil {
-			_ = sess.sendError(s.refusal(ctx, sess, err))
-			return
-		}
-		if ok && task != nil {
-			_ = sess.send(&workerpb.ServerEvent{
-				Event: &workerpb.ServerEvent_Task{Task: &workerpb.TaskAssignment{Task: taskToProto(task)}},
-			})
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(s.ClaimPollDelay):
-		}
+// claimEnded answers a Ready that got no task. A claim that failed is an error
+// event. One that ended because the worker closed the stream, or its side of
+// it, has nobody waiting for an answer.
+func (s *Server) claimEnded(ctx context.Context, sess *streamSession, err error) {
+	if err == nil {
+		return
 	}
+	refusal := s.refusal(ctx, sess, err) // logs a failure of the server
+	if ctx.Err() == nil {
+		_ = sess.sendError(refusal)
+	}
+}
+
+// handleReadyOne waits for one task and sends it as a TaskAssignment.
+func (s *Server) handleReadyOne(ctx, wait context.Context, sess *streamSession, commands []domain.Command, lease int) {
+	task, err := s.Scheduler.AwaitTask(ctx, wait, sess.workerID, commands, lease, sess.tenantID)
+	if err != nil || task == nil {
+		s.claimEnded(ctx, sess, err)
+		return
+	}
+	_ = sess.send(&workerpb.ServerEvent{
+		Event: &workerpb.ServerEvent_Task{Task: &workerpb.TaskAssignment{Task: taskToProto(task)}},
+	})
 }
 
 // handleReadyBatch claims up to `count` tasks and sends them as one
@@ -363,38 +369,18 @@ func (s *Server) handleReadyOne(ctx context.Context, sess *streamSession, comman
 // commit. On Redis the service falls back to the N-call loop so the
 // behavior degrades cleanly.
 //
-// Poll loop preserves the "wait if queue is empty" semantics for idle
-// workers — first ClaimMany may come back empty, in which case we
-// sleep and retry until we get something or hit the retry budget.
-// Once the first batch returns we send TaskBatch immediately; we
-// don't keep pulling while-we-have-tasks because ClaimMany already
-// drained the channels in one shot.
-func (s *Server) handleReadyBatch(ctx context.Context, sess *streamSession, commands []domain.Command, lease, count int) {
-	var tasks []*workerpb.Task
-	for attempt := 0; attempt <= s.MaxClaimRetries; attempt++ {
-		if ctx.Err() != nil {
-			return
-		}
-		got, err := s.Scheduler.ClaimManyTasks(ctx, sess.workerID, commands, lease, count, sess.tenantID)
-		if err != nil {
-			_ = sess.sendError(s.refusal(ctx, sess, err))
-			return
-		}
-		if len(got) > 0 {
-			tasks = make([]*workerpb.Task, len(got))
-			for i, t := range got {
-				tasks[i] = taskToProto(t)
-			}
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(s.ClaimPollDelay):
-		}
-	}
-	if len(tasks) == 0 {
+// It waits for the first task, not for the batch to fill: once a claim
+// returns something we send TaskBatch immediately, because ClaimMany
+// already drained the channels in one shot.
+func (s *Server) handleReadyBatch(ctx, wait context.Context, sess *streamSession, commands []domain.Command, lease, count int) {
+	got, err := s.Scheduler.AwaitManyTasks(ctx, wait, sess.workerID, commands, lease, count, sess.tenantID)
+	if err != nil || len(got) == 0 {
+		s.claimEnded(ctx, sess, err)
 		return
+	}
+	tasks := make([]*workerpb.Task, len(got))
+	for i, t := range got {
+		tasks[i] = taskToProto(t)
 	}
 	_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_TaskBatch{
 		TaskBatch: &workerpb.TaskBatch{Tasks: tasks},

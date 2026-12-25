@@ -25,11 +25,11 @@ type failingBackend struct {
 	short bool
 }
 
-func (b failingBackend) ClaimTask(context.Context, string, []domain.Command, int, int, string) (*domain.Task, bool, error) {
-	return nil, false, b.err
+func (b failingBackend) AwaitTask(_, _ context.Context, _ string, _ []domain.Command, _ int, _ string) (*domain.Task, error) {
+	return nil, b.err
 }
 
-func (b failingBackend) ClaimManyTasks(context.Context, string, []domain.Command, int, int, string) ([]*domain.Task, error) {
+func (b failingBackend) AwaitManyTasks(_, _ context.Context, _ string, _ []domain.Command, _, _ int, _ string) ([]*domain.Task, error) {
 	return nil, b.err
 }
 func (b failingBackend) Heartbeat(context.Context, string, string, string, int) error { return b.err }
@@ -84,7 +84,7 @@ func refusals(t *testing.T, backend failingBackend, logger *slog.Logger) map[str
 	out["result batch"] = [2]string{batch[0].GetCode(), batch[0].GetErrorMessage()}
 
 	for name, count := range map[string]int32{"ready": 1, "ready batch": 5} {
-		srv.handleReady(ctx, sess, &workerpb.Ready{Commands: []string{"render"}, Count: count})
+		srv.handleReady(ctx, ctx, sess, &workerpb.Ready{Commands: []string{"render"}, Count: count})
 		failed := sent(t, sess).GetError()
 		out[name] = [2]string{failed.GetCode(), failed.GetCode() + ": " + failed.GetMessage()}
 	}

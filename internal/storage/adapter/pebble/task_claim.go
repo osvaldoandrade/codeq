@@ -70,6 +70,10 @@ func (r *TaskRepository) Claim(ctx context.Context, workerID string, commands []
 			return t, true, nil
 		}
 	}
+	if remaining == 0 {
+		// The budget went into hints that led to no task; more may follow.
+		r.signalUnseen(commands, tenantID)
+	}
 	if err := r.retireHeld(held); err != nil {
 		return nil, false, err
 	}
@@ -122,7 +126,11 @@ func (r *TaskRepository) retireHeld(held *expiredHints) error {
 // adds the id to the inprog set, updates the task body, and writes the
 // lease — all in one batch so we never observe a half-moved task.
 func (r *TaskRepository) popFromAnyPriority(ctx context.Context, workerID string, cmd domain.Command, leaseSeconds int, tenantID string, remaining *int, held *expiredHints) (*domain.Task, bool, error) {
+	ready := r.readyPriorities(cmd, tenantID)
 	for p := coretask.MaxPriority; p >= coretask.MinPriority && *remaining > 0; p-- {
+		if !ready.has(p) {
+			continue
+		}
 		t, ok, err := r.tryPopPriority(ctx, workerID, cmd, p, leaseSeconds, tenantID, remaining, held)
 		if err != nil {
 			return nil, false, err
@@ -201,6 +209,9 @@ func (r *TaskRepository) completeClaim(ctx context.Context, workerID string, cmd
 	if expired {
 		return row, claimExpired, nil
 	}
+	// This claim has its task. The next one can start on the rest while this
+	// one commits.
+	r.passOn(cmd, tenantID)
 	t := *row
 
 	// The lease starts now, immediately before its commit.
@@ -371,7 +382,11 @@ func (r *TaskRepository) ClaimMany(ctx context.Context, workerID string, command
 	// Stop when we hit max or every queue is empty in this pass.
 collect:
 	for _, cmd := range commands {
+		ready := r.readyPriorities(cmd, tenantID)
 		for p := coretask.MaxPriority; p >= coretask.MinPriority && len(hints) < max; p-- {
+			if !ready.has(p) {
+				continue
+			}
 			for len(hints) < max {
 				h, ok := r.popHint(cmd, tenantID, p)
 				if !ok {
@@ -386,6 +401,12 @@ collect:
 	}
 	if len(hints) == 0 {
 		return nil, nil
+	}
+	if len(hints) == max {
+		// The batch is full, so there may be more for the next claim.
+		for _, cmd := range commands {
+			r.passOn(cmd, tenantID)
+		}
 	}
 
 	// Read every popped hint. Drop the bad ones (ghost / bad JSON /
@@ -456,6 +477,10 @@ collect:
 		return nil, joinErrors(err, r.retireClaimManyRows(expired, expiredAt, retiredHint))
 	}
 	committed = true
+	if len(out) == 0 && len(hints) == max {
+		// Every hint of a full batch was stale and more may follow.
+		r.signalUnseen(commands, tenantID)
+	}
 	// Lease table updates happen post-commit so a failed Pebble commit
 	// doesn't leave the in-memory state ahead of disk.
 	for i, t := range out {
