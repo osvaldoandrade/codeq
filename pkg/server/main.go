@@ -26,14 +26,17 @@ Serves codeQ. The configuration is the YAML file that CODEQ_CONFIG_PATH names,
 if it is set, overridden by environment variables.
 
   --validate   check the configuration and exit: print it with its secrets
-               masked, or print every error in it and exit with status 1
+               masked, or print every error in it and exit with status 1;
+               a deprecated setting is only a warning
 `
 
 // Main is the main function of a server binary: cmd/server is a call to it.
 // It serves until the process is told to stop (see Run) or, with --validate,
 // checks the configuration (see Validate), and then exits: with status 0, 1
 // when the server or the check failed, or 2 when the command line has
-// something else in it. Every error is one line on the standard error.
+// something else in it. Every error is one line on the standard error, and so
+// is every deprecated setting that --validate finds. The server logs those when
+// it starts.
 func Main(opts ...Option) {
 	os.Exit(command(context.Background(), os.Args, os.Stdout, os.Stderr, opts...))
 }
@@ -58,7 +61,7 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer, opts 
 
 	run := func() error { return Run(ctx, opts...) }
 	if *validate {
-		run = func() error { return Validate(stdout, opts...) }
+		run = func() error { return newOptions(opts).validate(stdout, stderr) }
 	}
 	if err := run(); err != nil {
 		for line := range strings.SplitSeq(err.Error(), "\n") {
@@ -77,11 +80,20 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer, opts 
 // configuration, such as a port in use.
 //
 // When the configuration is invalid nothing is written, and the error joins
-// everything that is wrong with it, one line each.
+// everything that is wrong with it, one line each. A deprecated setting is no
+// error, and Validate does not mention it; config.Config.Deprecations does.
 func Validate(w io.Writer, opts ...Option) error {
-	o := newOptions(opts)
+	return newOptions(opts).validate(w, io.Discard)
+}
+
+// validate is Validate, and writes a line about each deprecated setting to
+// warnings, whether the configuration is valid or not.
+func (o *options) validate(w, warnings io.Writer) error {
 	cfg, err := o.config()
 	if cfg != nil {
+		for _, d := range cfg.Deprecations() {
+			fmt.Fprintln(warnings, "[WARN]", d.Message)
+		}
 		err = errors.Join(err, bootstrap.CheckConfig(cfg, o.applicationOptions()...))
 	}
 	if err != nil {

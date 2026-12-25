@@ -13,9 +13,10 @@ type Deprecation struct {
 }
 
 // Deprecations returns the deprecated settings that the configuration has. The
-// server logs a warning for each one when it starts. The release that removes a
-// setting refuses to start with it when that would change what the server does,
-// so the warning comes one release ahead (ADR 0017).
+// server logs a warning for each one when it starts, and codeq-server
+// --validate prints it. The release that removes a setting refuses to start with
+// it when that would change what the server does, so the warning comes one
+// release ahead (ADR 0017).
 func (c *Config) Deprecations() []Deprecation {
 	return c.superfluous
 }

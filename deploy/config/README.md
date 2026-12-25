@@ -61,6 +61,10 @@ URL. An invalid one gives one line per error on the standard error and status 1:
 [ERROR] logLevel "verbose" is not debug, info, warn or error
 ```
 
+A deprecated setting is no error. It gives a line that starts with `[WARN]` on the
+standard error and changes neither the output nor the status. The server logs
+the same when it starts, with the event `codeq_deprecated_setting`.
+
 It makes the checks the server makes at startup, the ones of the auth providers
 included, and opens no store and no port. What it accepts can still fail to
 start because of the machine or the network: a port in use, also by another

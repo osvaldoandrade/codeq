@@ -459,8 +459,8 @@ docker run --rm -v "$PWD/codeq.yml:/codeq.yml:ro" -e CODEQ_CONFIG_PATH=/codeq.ym
 ```
 
 It prints the effective configuration, with its secrets masked, and exits with
-status 0; or it prints every error and exits with status 1. It opens no store
-and no port.
+status 0; or it prints every error and exits with status 1. A deprecated setting
+gives a warning and does not change the status. It opens no store and no port.
 
 ## Go SDK
 
