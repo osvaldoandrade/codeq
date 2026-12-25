@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
+	"github.com/osvaldoandrade/codeq/internal/core/callback"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -73,7 +74,11 @@ func TestNothingIsReadWhileTheStateIsReplaced(t *testing.T) {
 		"a page of schedules": func() error { _, err := schedules.ListPage(ctx, tenant, 10, ""); return err },
 		"a page of topics":    func() error { _, err := NewTopicStore(db).List(ctx, tenant, 10, ""); return err },
 		"the audit trail":     func() error { _, err := NewAuditStore(db).List(ctx, audit.Query{Limit: 10}); return err },
-		"the cluster record":  func() error { _, _, err := cluster.Load(); return err },
+		"the callbacks": func() error {
+			_, err := NewOutbox(db).List(ctx, tenant, callback.StatePending, 10, "")
+			return err
+		},
+		"the cluster record": func() error { _, _, err := cluster.Load(); return err },
 		"the members": func() error {
 			db.memberCache().reset()
 			_, err := members.All()
