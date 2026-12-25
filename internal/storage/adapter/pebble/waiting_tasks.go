@@ -10,7 +10,6 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
-	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -167,9 +166,8 @@ func (w *WaitingTasks) takePlace(ctx context.Context, cmd domain.Command, tenant
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	q := w.queueLocked(refOf(cmd, tenantID))
-	if err := w.declared.Task(q.all.Total() + q.places); err != nil {
+	if err := countRefusal(quotaTasks, w.declared.Task(q.all.Total()+q.places)); err != nil {
 		w.tidyLocked(q)
-		metrics.QuotaRefusedTotal.WithLabelValues("maxQueuedPerQueue").Inc()
 		return nil, err
 	}
 	q.places++

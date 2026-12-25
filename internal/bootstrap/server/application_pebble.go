@@ -536,6 +536,7 @@ func applyOffsetShard(cfg *config.Config, idx int, raftCfg *raftpkg.Config) erro
 
 func (rt *pebbleRuntime) routeRepositories() error {
 	rt.topicStore = pebblestore.NewTopicStore(rt.dbs[0], rt.dbs[1:]...)
+	rt.topicStore.SetLimits(declaredLimits(rt.cfg))
 	queueStates, err := pebblestore.OpenQueueStateStore(rt.dbs[0], rt.dbs[1:]...)
 	if err != nil {
 		return err
@@ -727,6 +728,7 @@ func (rt *pebbleRuntime) startReapers(notifier services.NotifierService, callbac
 // depends on the leaders of the other shards.
 func (rt *pebbleRuntime) startSchedules(notifier services.NotifierService, callback services.ResultCallbackService) *schedulesapp.Service {
 	store := pebblestore.NewScheduleStore(rt.dbs[0])
+	store.SetLimits(declaredLimits(rt.cfg))
 	var tasks repository.TaskRepository = rt.taskShards[0]
 	if sharded, ok := rt.taskRepo.(*pebblestore.ShardedTaskRepository); ok {
 		tasks = sharded.OnShard(0)

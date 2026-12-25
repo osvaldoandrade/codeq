@@ -9,6 +9,9 @@ import (
 	"sync"
 	"time"
 
+	pebbledb "github.com/cockroachdb/pebble"
+
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 )
 
@@ -19,6 +22,7 @@ type database interface {
 	Get([]byte) ([]byte, error)
 	Set([]byte, []byte) error
 	Delete([]byte) error
+	Iter(lower, upper []byte) (*pebbledb.Iterator, error)
 }
 
 // TopicStore serializes catalog read-modify-write operations on one node. In
@@ -27,6 +31,7 @@ type database interface {
 // leaders committed.
 type TopicStore struct {
 	db       database
+	declared limits.Limits
 	mu       sync.Mutex
 	policyMu sync.RWMutex
 	custody  func(context.Context, string, string) (bool, error)
@@ -59,6 +64,10 @@ func NewTopicStore(db *DB, otherShards ...*DB) *TopicStore {
 	}}
 }
 
+// SetLimits makes Upsert apply the quota of topics. It must run before the store
+// is used.
+func (s *TopicStore) SetLimits(declared limits.Limits) { s.declared = declared }
+
 // AcquireAbsolutePolicyRead keeps a local acceptance's final policy check and
 // commit on one side of a disable/delete decision across every local shard.
 func (s *TopicStore) AcquireAbsolutePolicyRead() func() {
@@ -86,7 +95,7 @@ func (s *TopicStore) Upsert(ctx context.Context, desired queuetopic.Topic) (queu
 		return queuetopic.Topic{}, false, false, err
 	}
 
-	current, exists, err := s.read(desired.TopicID)
+	current, exists, err := s.replacedBy(desired)
 	if err != nil {
 		return queuetopic.Topic{}, false, false, err
 	}
@@ -118,6 +127,20 @@ func (s *TopicStore) Upsert(ctx context.Context, desired queuetopic.Topic) (queu
 		return queuetopic.Topic{}, false, false, fmt.Errorf("persist queue topic %q: %w", desired.TopicID, err)
 	}
 	return desired, created, changed, nil
+}
+
+// replacedBy reads the topic that desired replaces. If there is none, desired is
+// a new topic and has to fit into the quota of its tenant.
+func (s *TopicStore) replacedBy(desired queuetopic.Topic) (queuetopic.Topic, bool, error) {
+	current, exists, err := s.read(desired.TopicID)
+	if err != nil || exists || s.declared.MaxTopicsPerTenant <= 0 {
+		return current, exists, err
+	}
+	n, err := countOfTenant(s.db, topicKeyPrefix, desired.TenantID)
+	if err != nil {
+		return queuetopic.Topic{}, false, fmt.Errorf("count the topics of tenant %q: %w", desired.TenantID, err)
+	}
+	return queuetopic.Topic{}, false, countRefusal(quotaTopics, s.declared.Topic(n))
 }
 
 // checkDeadLetterTopic refuses a topic whose dead letters would come back to

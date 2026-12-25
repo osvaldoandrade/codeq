@@ -11,30 +11,30 @@ import (
 	"time"
 
 	"github.com/bytedance/sonic"
-	pebbledb "github.com/cockroachdb/pebble"
 
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 )
 
 const scheduleKeyPrefix = "codeq/admin/schedules/"
 
-type scheduleDatabase interface {
-	database
-	Iter(lower, upper []byte) (*pebbledb.Iterator, error)
-}
-
 // ScheduleStore keeps the recurring schedule catalog in Pebble. Writes are
 // serialized on one node and, in Raft mode, rejected on followers and
 // replicated as one Pebble batch, exactly like the topic catalog.
 type ScheduleStore struct {
-	db scheduleDatabase
-	mu sync.Mutex
+	db       database
+	declared limits.Limits
+	mu       sync.Mutex
 }
 
 // NewScheduleStore builds a tenant-scoped schedule catalog over Pebble.
 func NewScheduleStore(db *DB) *ScheduleStore {
 	return &ScheduleStore{db: db}
 }
+
+// SetLimits makes Upsert apply the quota of schedules. It must run before the
+// store is used.
+func (s *ScheduleStore) SetLimits(declared limits.Limits) { s.declared = declared }
 
 // Upsert creates the schedule, confirms an identical spec, or replaces the
 // spec (bumping Version). A replacement with the same timing keeps the next
@@ -54,7 +54,7 @@ func (s *ScheduleStore) Upsert(ctx context.Context, desired schedule.Schedule) (
 	}
 	defer unlock()
 
-	current, exists, err := s.read(desired.ScheduleID)
+	current, exists, err := s.replacedBy(desired)
 	if err != nil {
 		return schedule.Schedule{}, false, err
 	}
@@ -75,6 +75,20 @@ func (s *ScheduleStore) Upsert(ctx context.Context, desired schedule.Schedule) (
 		return schedule.Schedule{}, false, err
 	}
 	return desired, !exists, nil
+}
+
+// replacedBy reads the schedule that desired replaces. If there is none, desired
+// is a new schedule and has to fit into the quota of its tenant.
+func (s *ScheduleStore) replacedBy(desired schedule.Schedule) (schedule.Schedule, bool, error) {
+	current, exists, err := s.read(desired.ScheduleID)
+	if err != nil || exists || s.declared.MaxSchedulesPerTenant <= 0 {
+		return current, exists, err
+	}
+	n, err := countOfTenant(s.db, scheduleKeyPrefix, desired.TenantID)
+	if err != nil {
+		return schedule.Schedule{}, false, fmt.Errorf("count the schedules of tenant %q: %w", desired.TenantID, err)
+	}
+	return schedule.Schedule{}, false, countRefusal(quotaSchedules, s.declared.Schedule(n))
 }
 
 // Get returns one schedule of the tenant.
