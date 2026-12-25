@@ -68,38 +68,40 @@ func (l LimitsConfig) OrDefaults() LimitsConfig {
 	}
 }
 
-// applyLimitsEnvAndDefaults is called by applyEnvAndDefaults. A malformed
-// value becomes -1 so Validate rejects it instead of silently defaulting.
-func applyLimitsEnvAndDefaults(c *Config) {
-	envInt64("LIMITS_MAX_BODY_BYTES", &c.Limits.MaxBodyBytes)
-	envInt("LIMITS_MAX_DELAY_SECONDS", &c.Limits.MaxDelaySeconds)
-	envInt("LIMITS_MAX_LEASE_SECONDS", &c.Limits.MaxLeaseSeconds)
-	envInt("LIMITS_MAX_CREATE_BATCH", &c.Limits.MaxCreateBatch)
-	envInt("LIMITS_MAX_RESULT_BATCH", &c.Limits.MaxResultBatch)
-	envInt("LIMITS_MAX_CLAIM_BATCH", &c.Limits.MaxClaimBatch)
-	c.Limits = c.Limits.OrDefaults()
+// applyLimitsEnv reads the overrides of the limits.
+func applyLimitsEnv(env *environment, c *Config) {
+	env.integer64(&c.Limits.MaxBodyBytes, "LIMITS_MAX_BODY_BYTES")
+	env.integer(&c.Limits.MaxDelaySeconds, "LIMITS_MAX_DELAY_SECONDS")
+	env.integer(&c.Limits.MaxLeaseSeconds, "LIMITS_MAX_LEASE_SECONDS")
+	env.integer(&c.Limits.MaxCreateBatch, "LIMITS_MAX_CREATE_BATCH")
+	env.integer(&c.Limits.MaxResultBatch, "LIMITS_MAX_RESULT_BATCH")
+	env.integer(&c.Limits.MaxClaimBatch, "LIMITS_MAX_CLAIM_BATCH")
 }
 
+func applyLimitsDefaults(c *Config) { c.Limits = c.Limits.OrDefaults() }
+
+const keyMaxBodyBytes = "limits.maxBodyBytes"
+
 // validateLimits reports limits out of range.
-func validateLimits(c *Config) []string {
+func validateLimits(c *Config) []error {
 	l := c.Limits.OrDefaults()
-	var errs []string
+	var errs []error
 	within := func(key string, value, low, high int64) {
 		if value < low || value > high {
-			errs = append(errs, fmt.Sprintf("limits.%s must be within [%d, %d]", key, low, high))
+			errs = append(errs, &ValueError{Key: key, Problem: fmt.Sprintf("must be within [%d, %d]", low, high)})
 		}
 	}
-	within("maxBodyBytes", l.MaxBodyBytes, minBodyBytes, maxBodyBytes)
-	within("maxDelaySeconds", int64(l.MaxDelaySeconds), 1, math.MaxInt32)
-	within("maxLeaseSeconds", int64(l.MaxLeaseSeconds), 1, math.MaxInt32)
-	within("maxCreateBatch", int64(l.MaxCreateBatch), 1, maxBatchItems)
-	within("maxResultBatch", int64(l.MaxResultBatch), 1, maxBatchItems)
-	within("maxClaimBatch", int64(l.MaxClaimBatch), 1, maxBatchItems)
+	within(keyMaxBodyBytes, l.MaxBodyBytes, minBodyBytes, maxBodyBytes)
+	within("limits.maxDelaySeconds", int64(l.MaxDelaySeconds), 1, math.MaxInt32)
+	within("limits.maxLeaseSeconds", int64(l.MaxLeaseSeconds), 1, math.MaxInt32)
+	within("limits.maxCreateBatch", int64(l.MaxCreateBatch), 1, maxBatchItems)
+	within("limits.maxResultBatch", int64(l.MaxResultBatch), 1, maxBatchItems)
+	within("limits.maxClaimBatch", int64(l.MaxClaimBatch), 1, maxBatchItems)
 	if c.Raft.Enabled && l.MaxBodyBytes > MaxRaftBodyBytes && l.MaxBodyBytes <= maxBodyBytes {
-		errs = append(errs, fmt.Sprintf("limits.maxBodyBytes must be at most %d when raft is enabled: a follower forwards no larger request to the leader", MaxRaftBodyBytes))
+		errs = append(errs, &ValueError{Key: keyMaxBodyBytes, Problem: fmt.Sprintf("must be at most %d when raft is enabled: a follower forwards no larger request to the leader", MaxRaftBodyBytes)})
 	}
 	if l.MaxLeaseSeconds > 0 && c.DefaultLeaseSeconds > l.MaxLeaseSeconds {
-		errs = append(errs, fmt.Sprintf("defaultLeaseSeconds (%d) must be at most limits.maxLeaseSeconds (%d)", c.DefaultLeaseSeconds, l.MaxLeaseSeconds))
+		errs = append(errs, &ValueError{Key: "defaultLeaseSeconds", Problem: fmt.Sprintf("(%d) must be at most limits.maxLeaseSeconds (%d)", c.DefaultLeaseSeconds, l.MaxLeaseSeconds)})
 	}
 	return errs
 }

@@ -128,15 +128,16 @@ func WithWorkerValidator(v auth.Validator) Option {
 //
 // Unless WithConfig is given, the configuration is the file named by
 // CODEQ_CONFIG_PATH, if any, overlaid by the environment and the defaults
-// (config.LoadConfigOptional). Run sets the Go soft memory limit of the
-// process from the container limit, listens on the configured port and, when
-// CODEQ_PPROF=1, serves net/http/pprof on CODEQ_PPROF_ADDR (127.0.0.1:6060
-// by default) with mutex and block profiling on.
+// (config.Check). Run sets the Go soft memory limit of the process from the
+// container limit, listens on the configured port and, when CODEQ_PPROF=1,
+// serves net/http/pprof on CODEQ_PPROF_ADDR (127.0.0.1:6060 by default) with
+// mutex and block profiling on.
 //
-// Run returns an error when the configuration cannot be loaded, is invalid
-// or still sets a removed setting (a config.RemovedKeyError), when the
-// server cannot be built, and when the HTTP listener cannot be opened or
-// fails. Everything Run opened is closed before it returns.
+// Run returns an error when the configuration cannot be loaded or is invalid
+// (it joins everything that is wrong with it, a config.RemovedKeyError for a
+// setting that no longer exists included), when the server cannot be built,
+// and when the HTTP listener cannot be opened or fails. Everything Run opened
+// is closed before it returns.
 func Run(ctx context.Context, opts ...Option) error {
 	if ctx.Err() != nil {
 		return nil
@@ -144,7 +145,7 @@ func Run(ctx context.Context, opts ...Option) error {
 	o := newOptions(opts)
 	cfg, err := o.config()
 	if err != nil {
-		return err
+		return fmt.Errorf("invalid configuration:\n%w", err)
 	}
 	setMemoryLimit(cfg)
 
@@ -209,20 +210,13 @@ func serve(ctx context.Context, srv *http.Server, lis net.Listener, drain time.D
 	return nil
 }
 
-// config returns the configuration to serve, validated.
+// config returns the configuration to serve. Like config.Check, it returns
+// what it could read together with the error that says what is wrong with it.
 func (o *options) config() (*config.Config, error) {
-	cfg := o.cfg
-	if cfg == nil {
-		loaded, err := config.LoadConfigOptional(os.Getenv("CODEQ_CONFIG_PATH"))
-		if err != nil {
-			return nil, fmt.Errorf("load config: %w", err)
-		}
-		cfg = loaded
+	if o.cfg != nil {
+		return o.cfg, o.cfg.Validate()
 	}
-	if err := cfg.Validate(); err != nil {
-		return nil, fmt.Errorf("invalid config: %w", err)
-	}
-	return cfg, nil
+	return config.Check(os.Getenv("CODEQ_CONFIG_PATH"))
 }
 
 func (o *options) applicationOptions() []bootstrap.ApplicationOption {

@@ -39,7 +39,7 @@ func TestDevAllowRoleHeaderFromFileAndEnvironment(t *testing.T) {
 	if err != nil || !cfg.DevAllowRoleHeader {
 		t.Fatalf("file sets it on: %v, %v", cfg, err)
 	}
-	for value, want := range map[string]bool{"true": true, "TRUE": true, "1": true, "yes": true, "false": false, "0": false, "no": false, "enabled": false} {
+	for value, want := range map[string]bool{"true": true, "TRUE": true, "1": true, "yes": true, "false": false, "0": false, "no": false} {
 		t.Setenv("DEV_ALLOW_ROLE_HEADER", value)
 		for name, path := range map[string]string{"file on": on, "file off": off} {
 			cfg, err := LoadConfig(path)
@@ -50,5 +50,14 @@ func TestDevAllowRoleHeaderFromFileAndEnvironment(t *testing.T) {
 				t.Errorf("DEV_ALLOW_ROLE_HEADER=%s with %s: %v, want %v (the environment overrides the file)", value, name, cfg.DevAllowRoleHeader, want)
 			}
 		}
+	}
+}
+
+// A value that is neither does not decide who gets access: it stops the start.
+func TestDevAllowRoleHeaderRefusesAnythingElse(t *testing.T) {
+	t.Setenv("DEV_ALLOW_ROLE_HEADER", "enabled")
+	_, err := LoadConfigOptional("")
+	if invalid := errorsOf[*EnvError](err); len(invalid) != 1 || invalid[0].Name != "DEV_ALLOW_ROLE_HEADER" {
+		t.Errorf("error = %v, want one for DEV_ALLOW_ROLE_HEADER", err)
 	}
 }

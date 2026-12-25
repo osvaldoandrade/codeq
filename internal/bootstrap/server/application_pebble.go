@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -36,19 +35,8 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// pebbleConfig is the shape we expect when PersistenceProvider="pebble".
-// "path" is the only required field; "fsyncOnCommit" can be flipped on for
-// the durability-first tier (defaults to no-sync for max throughput).
-type pebbleConfig struct {
-	Path          string `json:"path"`
-	FsyncOnCommit bool   `json:"fsyncOnCommit"`
-	// NumShards enables Phase 8 single-node sharding. 0/1 keeps the
-	// historical single-DB behavior. N>1 opens N independent Pebble
-	// instances under Path/shard<i>/ and routes every task's keys by
-	// hash(task_id) % N. Compaction, commit pipeline, and write
-	// concurrency all parallelise across shards.
-	NumShards int `json:"numShards"`
-}
+// pebbleConfig is what cfg.PersistenceConfig holds, decoded.
+type pebbleConfig = config.PebbleConfig
 
 // pebbleRuntime is the composition root for one process. Each method
 // owns one setup step so no function carries the whole startup graph.
@@ -103,7 +91,7 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 	}
 	rt.webhookPolicy = policy
 	rt.webhook = policy.HTTPClient(webhookTimeout)
-	pc, err := parsePebbleConfig(cfg)
+	pc, err := openPebbleDir(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -138,21 +126,15 @@ func locationOrUTC(name string) *time.Location {
 	return loc
 }
 
-func parsePebbleConfig(cfg *config.Config) (pebbleConfig, error) {
-	var pc pebbleConfig
-	if len(cfg.PersistenceConfig) > 0 {
-		if err := json.Unmarshal(cfg.PersistenceConfig, &pc); err != nil {
-			return pebbleConfig{}, fmt.Errorf("parse pebble PersistenceConfig: %w", err)
-		}
-	}
-	if pc.Path == "" {
-		pc.Path = "./codeq-pebble"
+// openPebbleDir decodes the persistence settings and creates the data
+// directory they name.
+func openPebbleDir(cfg *config.Config) (pebbleConfig, error) {
+	pc, err := cfg.Pebble()
+	if err != nil {
+		return pebbleConfig{}, err
 	}
 	if err := os.MkdirAll(pc.Path, 0o700); err != nil {
 		return pebbleConfig{}, fmt.Errorf("ensure pebble dir %s: %w", pc.Path, err)
-	}
-	if pc.NumShards <= 0 {
-		pc.NumShards = 1
 	}
 	return pc, nil
 }

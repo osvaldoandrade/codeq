@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,31 +95,30 @@ raft:
 	}
 }
 
+// A number out of range is a ValueError of the setting, which the file can
+// have too. A value that is no number at all is an EnvError; see env_test.go.
 func TestStorageInvalidEnvFailsValidation(t *testing.T) {
-	for key, value := range map[string]string{
-		"STORAGE_ADMISSION_MAX_USED_FRACTION": "1.5",
-		"STORAGE_RESERVE_BYTES":               "lots",
-		"STORAGE_CHECK_INTERVAL_SECONDS":      "soon",
-		"MEMORY_LIMIT_BYTES":                  "-5",
-		"GO_MEMORY_LIMIT_FRACTION":            "NaN",
-		"PEBBLE_CACHE_BYTES":                  "big",
-		"PEBBLE_MEMTABLE_BYTES":               "4294967296",
-		"PEBBLE_L0_STOP_WRITES_THRESHOLD":     "x",
-		"RAFT_SNAPSHOT_RETAIN":                "-1",
-		"RAFT_TRAILING_LOGS":                  "many",
+	for name, c := range map[string]struct{ value, key string }{
+		"STORAGE_ADMISSION_MAX_USED_FRACTION": {"1.5", "storage.admissionMaxUsedFraction"},
+		"STORAGE_RESERVE_BYTES":               {"-1", "storage.reserveBytes"},
+		"STORAGE_CHECK_INTERVAL_SECONDS":      {"-1", "storage.checkIntervalSeconds"},
+		"MEMORY_LIMIT_BYTES":                  {"-5", "memory.limitBytes"},
+		"GO_MEMORY_LIMIT_FRACTION":            {"-0.1", "memory.goMemoryLimitFraction"},
+		"PEBBLE_CACHE_BYTES":                  {"-1", "memory.pebbleCacheBytes"},
+		"PEBBLE_MEMTABLE_BYTES":               {"4294967296", "memory.pebbleMemTableBytes"},
+		"PEBBLE_L0_STOP_WRITES_THRESHOLD":     {"-1", "memory.pebbleL0StopWritesThreshold"},
+		"RAFT_SNAPSHOT_RETAIN":                {"-1", "raft.snapshotRetain"},
+		"RAFT_TRAILING_LOGS":                  {"-1", "raft.trailingLogs"},
 	} {
-		t.Run(key, func(t *testing.T) {
-			t.Setenv(key, value)
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, c.value)
 			cfg, err := LoadConfigOptional("")
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = cfg.Validate()
-			if err == nil {
-				t.Fatalf("%s=%q accepted", key, value)
-			}
-			if !strings.Contains(err.Error(), "must be") {
-				t.Fatalf("unexpected error: %v", err)
+			var invalid *ValueError
+			if err = cfg.Validate(); !errors.As(err, &invalid) || invalid.Key != c.key || !strings.Contains(invalid.Problem, "must be") {
+				t.Fatalf("%s=%q: error = %v, want a ValueError for %s", name, c.value, err, c.key)
 			}
 		})
 	}

@@ -1,8 +1,12 @@
 package config
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -36,17 +40,19 @@ func TestLoadConfigOptional_WhitespacePath(t *testing.T) {
 	}
 }
 
-// TestLoadConfigOptional_FileNotExist tests loading when file does not exist
+// A path that names no readable file is a mistake, not a configuration
+// without a file: the server would run with settings nobody chose.
 func TestLoadConfigOptional_FileNotExist(t *testing.T) {
-	// Use a non-existent path within a valid temp directory for cross-platform compatibility
-	nonExistentPath := filepath.Join(t.TempDir(), "config-does-not-exist.yaml")
-
-	cfg, err := LoadConfigOptional(nonExistentPath)
-	if err != nil {
-		t.Fatalf("LoadConfigOptional with non-existent file should not error: %v", err)
+	missing := filepath.Join(t.TempDir(), "config-does-not-exist.yaml")
+	cfg, err := LoadConfigOptional(missing)
+	if cfg != nil || !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("missing file: %v, %v; want an error that names it", cfg, err)
 	}
-	if cfg == nil {
-		t.Fatal("Expected non-nil config")
+
+	directory := t.TempDir()
+	cfg, err = LoadConfigOptional(directory)
+	if cfg != nil || err == nil || !strings.Contains(err.Error(), directory) {
+		t.Fatalf("a directory: %v, %v; want an error that names it", cfg, err)
 	}
 }
 
@@ -82,7 +88,7 @@ func TestLoadConfigOptional_ValidConfig(t *testing.T) {
 port: 8080
 identityServiceUrl: "http://identity:8080"
 logLevel: "info"
-env: "test"
+env: "prod"
 `
 	if err := os.WriteFile(configPath, []byte(validYAML), 0o644); err != nil {
 		t.Fatalf("Failed to write test file: %v", err)
@@ -106,8 +112,8 @@ env: "test"
 	if cfg.LogLevel != "info" {
 		t.Errorf("Expected LogLevel='info', got %q", cfg.LogLevel)
 	}
-	if cfg.Env != "test" {
-		t.Errorf("Expected Env='test', got %q", cfg.Env)
+	if cfg.Env != "prod" {
+		t.Errorf("Expected Env='prod', got %q", cfg.Env)
 	}
 }
 
@@ -230,31 +236,86 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
-// TestMaxDeferralsDefault: 1000 unless the file or the environment says
-// otherwise. There is no unbounded setting, so a value that is not positive
-// means the default as well.
-func TestMaxDeferralsDefault(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.yaml")
-	for _, tc := range []struct {
-		name, file, env string
-		want            int
-	}{
-		{"nothing set", "port: 8080", "", 1000},
-		{"the file", "maxDeferralsDefault: 25", "", 25},
-		{"the environment wins", "maxDeferralsDefault: 25", "40", 40},
-		{"zero", "maxDeferralsDefault: 0", "", 1000},
-		{"negative", "", "-1", 1000},
+func TestListenersHaveToBeAddresses(t *testing.T) {
+	valid := Config{Env: "dev", WorkerAudience: "w", Port: 0, WorkerStreamAddr: ":9091", ProducerStreamAddr: "127.0.0.1:0"}
+	if keys := invalidKeys(&valid); len(keys) != 0 {
+		t.Errorf("valid listeners refused: %v", keys)
+	}
+	raft := RaftConfig{Enabled: true, SelfID: "a", BindAddr: "7000"}
+	invalid := Config{Env: "dev", WorkerAudience: "w", Port: 70000, WorkerStreamAddr: "9091", ProducerStreamAddr: "localhost", Raft: raft}
+	if keys, want := invalidKeys(&invalid), []string{"port", "workerStreamAddr", "producerStreamAddr", "raft.bindAddr"}; !slices.Equal(keys, want) {
+		t.Errorf("refused %v, want %v", keys, want)
+	}
+	// The form alone does not make an address: the port has to exist, by
+	// number or by name.
+	for addr, want := range map[string]bool{
+		"127.0.0.1:65535": true, "localhost:https": true, "127.0.0.1:": true, "[::1]:0": true,
+		":65536": false, ":-1": false, "127.0.0.1:nosuchport": false, "[::1:0": false,
 	} {
-		if err := os.WriteFile(path, []byte(tc.file), 0o600); err != nil {
-			t.Fatal(err)
+		c := Config{Env: "dev", WorkerAudience: "w", ProducerStreamAddr: addr}
+		if accepted := len(invalidKeys(&c)) == 0; accepted != want {
+			t.Errorf("producerStreamAddr %q: accepted = %v, want %v", addr, accepted, want)
 		}
-		t.Setenv("MAX_DEFERRALS_DEFAULT", tc.env)
-		cfg, err := LoadConfig(path)
-		if err != nil {
-			t.Fatalf("%s: %v", tc.name, err)
-		}
-		if cfg.MaxDeferralsDefault != tc.want {
-			t.Errorf("%s: maxDeferralsDefault = %d, want %d", tc.name, cfg.MaxDeferralsDefault, tc.want)
+	}
+	// Spaces around the address of a stream do no harm. Raft keeps them.
+	raft.BindAddr = " 127.0.0.1:7000"
+	spaces := Config{Env: "dev", WorkerAudience: "w", WorkerStreamAddr: " :9091 ", Raft: raft}
+	if keys := invalidKeys(&spaces); !slices.Equal(keys, []string{"raft.bindAddr"}) {
+		t.Errorf("refused %v, want raft.bindAddr", keys)
+	}
+	// Without Raft nothing listens there.
+	raft.Enabled = false
+	off := Config{Env: "dev", WorkerAudience: "w", Raft: raft}
+	if keys := invalidKeys(&off); len(keys) != 0 {
+		t.Errorf("a Raft address without Raft refused: %v", keys)
+	}
+}
+
+// Check goes on where the loaders stop: the errors of the values come with the
+// ones of the file and the environment, and so does what could be read.
+func TestCheckReportsTheLoadAndTheValuesTogether(t *testing.T) {
+	cleanEnvironment(t)
+	t.Setenv("PORT", "http")
+	cfg, err := Check(writeConfig(t, "prot: 1\nport: 70000\ndefaultLeaseSeconds: 77\n"))
+	if cfg == nil || cfg.DefaultLeaseSeconds != 77 {
+		t.Errorf("configuration = %+v, want what could be read", cfg)
+	}
+	if len(errorsOf[*UnknownKeyError](err)) != 1 || len(errorsOf[*EnvError](err)) != 1 || !slices.Equal(invalidKeys(cfg), []string{"port"}) {
+		t.Errorf("error = %v, want the key, the variable and the value", err)
+	}
+	if lines := strings.Split(fmt.Sprint(err), "\n"); len(lines) != 3 {
+		t.Errorf("error = %v, want one line each", err)
+	}
+
+	// Without the file there is nothing to validate, and the environment is
+	// checked all the same.
+	cfg, err = Check(filepath.Join(t.TempDir(), "missing.yml"))
+	if cfg != nil || !errors.Is(err, fs.ErrNotExist) || len(errorsOf[*EnvError](err)) != 1 || len(errorsOf[*ValueError](err)) != 0 {
+		t.Errorf("missing file: %+v, %v; want the file and the variable", cfg, err)
+	}
+
+	t.Setenv("PORT", "9090")
+	if cfg, err := Check(""); err != nil || cfg.Port != 9090 {
+		t.Errorf("no file: %+v, %v", cfg, err)
+	}
+}
+
+func TestValidate_RaftSettings(t *testing.T) {
+	valid := RaftConfig{Enabled: true, SelfID: "a", BindAddr: "10.0.0.1:7000", Peers: map[string]string{"a": "10.0.0.1:7000"}}
+	for name, c := range map[string]struct {
+		change func(*RaftConfig)
+		want   []string
+	}{
+		"valid":               {func(*RaftConfig) {}, nil},
+		"off":                 {func(r *RaftConfig) { *r = RaftConfig{TopicCatalogProtocol: "v9"} }, nil},
+		"nothing but on":      {func(r *RaftConfig) { *r = RaftConfig{Enabled: true} }, []string{"raft.selfId", "raft.bindAddr"}},
+		"not among the peers": {func(r *RaftConfig) { r.SelfID = "b" }, []string{"raft.selfId"}},
+		"unknown protocols":   {func(r *RaftConfig) { r.TopicCatalogProtocol, r.ScheduleCatalogProtocol = "v2", "v3" }, []string{"raft.topicCatalogProtocol", "raft.scheduleCatalogProtocol"}},
+	} {
+		cfg := &Config{Env: "dev", WorkerAudience: "w", Raft: valid}
+		c.change(&cfg.Raft)
+		if keys := invalidKeys(cfg); !slices.Equal(keys, c.want) {
+			t.Errorf("%s: refused %v, want %v", name, keys, c.want)
 		}
 	}
 }

@@ -515,6 +515,9 @@ func serverEnvironment(t *testing.T, dataDir string) {
 	}
 	for name, value := range map[string]string{
 		"CODEQ_CONFIG_PATH":        "",
+		"CODEQ_ENV":                "",
+		"LOG_LEVEL":                "",
+		"LOG_FORMAT":               "",
 		"PORT":                     "",
 		"PERSISTENCE_PROVIDER":     "",
 		"PERSISTENCE_CONFIG":       string(persistence),
@@ -650,7 +653,8 @@ func TestRunRefusesARemovedSetting(t *testing.T) {
 
 func TestRunRejectsAnInvalidConfiguration(t *testing.T) {
 	cfg := testConfig(t)
-	cfg.Env = "prod" // production needs the worker issuer and key set, which are not set
+	cfg.Env = "prod"
+	cfg.WebhookHmacSecret = "" // which production needs
 	cfg.WorkerAudience = ""
 	err := returned(t, WithConfig(cfg))
 	var removed *config.RemovedKeyError

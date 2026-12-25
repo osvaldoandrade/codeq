@@ -5,6 +5,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -93,8 +94,9 @@ func TestLimitsOutOfRangeStopTheStart(t *testing.T) {
 
 	// A malformed variable is no default: it stops the start too.
 	t.Setenv("LIMITS_MAX_BODY_BYTES", "1MiB")
-	if err := base().Validate(); err == nil || !strings.Contains(err.Error(), "limits.maxBodyBytes") {
-		t.Errorf("LIMITS_MAX_BODY_BYTES=1MiB: Validate = %v, want an error about limits.maxBodyBytes", err)
+	_, err := LoadConfigOptional("")
+	if invalid := errorsOf[*EnvError](err); len(invalid) != 1 || invalid[0].Name != "LIMITS_MAX_BODY_BYTES" {
+		t.Errorf("LIMITS_MAX_BODY_BYTES=1MiB: error = %v, want one for the variable", err)
 	}
 }
 
@@ -127,6 +129,7 @@ func TestLimitsAreDocumented(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var variables, refused []string
 	defaults := reflect.ValueOf(LimitsConfig{}.OrDefaults())
 	for i := range defaults.NumField() {
 		key := defaults.Type().Field(i).Tag.Get("yaml")
@@ -137,12 +140,13 @@ func TestLimitsAreDocumented(t *testing.T) {
 		}
 		// The variable of the row is the one the loader reads.
 		t.Setenv(variable, "not a number")
+		variables = append(variables, variable)
 	}
-	cfg, err := LoadConfigOptional("")
-	if err != nil {
-		t.Fatal(err)
+	_, err = LoadConfigOptional("")
+	for _, invalid := range errorsOf[*EnvError](err) {
+		refused = append(refused, invalid.Name)
 	}
-	if want := (LimitsConfig{-1, -1, -1, -1, -1, -1}); cfg.Limits != want {
-		t.Errorf("limits from malformed variables = %+v, want every one refused: %+v", cfg.Limits, want)
+	if !slices.Equal(refused, variables) {
+		t.Errorf("malformed variables refused: %v, want every one: %v", refused, variables)
 	}
 }

@@ -83,6 +83,17 @@ func TestWebhooksEnvOverrides(t *testing.T) {
 		t.Error("WEBHOOKS_DENY_PRIVATE_NETWORKS=true did not override the file")
 	}
 
+	// A list with nothing in it does not empty the one of the file: without
+	// allowed hosts any host is allowed.
+	t.Setenv("WEBHOOKS_ALLOWED_HOSTS", " , ")
+	if cfg, err = LoadConfig(path); err != nil || strings.Join(cfg.Webhooks.AllowedHosts, ",") != "from-file.example" {
+		t.Errorf("allowedHosts = %v, %v; want the list of the file", cfg, err)
+	}
+	t.Setenv("WEBHOOKS_DENY_PRIVATE_NETWORKS", "off")
+	if _, err := LoadConfig(path); len(errorsOf[*EnvError](err)) != 1 {
+		t.Errorf("WEBHOOKS_DENY_PRIVATE_NETWORKS=off: error = %v, want one", err)
+	}
+
 	for value, want := range map[string]bool{"false": false, "0": false, "no": false, "TRUE": true, "1": true, "yes": true} {
 		t.Setenv("WEBHOOKS_DENY_PRIVATE_NETWORKS", value)
 		cfg, err := LoadConfig(writeConfig(t, "webhooks:\n  denyPrivateNetworks: true\n"))

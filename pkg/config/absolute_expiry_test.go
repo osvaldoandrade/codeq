@@ -27,11 +27,15 @@ func TestAbsoluteExpiryBudgetConfiguration(t *testing.T) {
 		t.Fatalf("env=%+v %v", cfg, err)
 	}
 	t.Setenv("ABSOLUTE_EXPIRY_MAX_IDENTITIES_PER_SHARD", "invalid")
+	if _, err = LoadConfig(path); err == nil {
+		t.Fatal("a budget that is not a number was accepted")
+	}
+	t.Setenv("ABSOLUTE_EXPIRY_MAX_IDENTITIES_PER_SHARD", "-1")
 	cfg, err = LoadConfig(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Validate() == nil {
-		t.Fatal("invalid budget accepted")
+		t.Fatal("a negative budget was accepted")
 	}
 }
