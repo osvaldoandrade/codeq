@@ -1,7 +1,6 @@
 package raft
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -10,6 +9,8 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 	hraft "github.com/hashicorp/raft"
+
+	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
 )
 
 // KeyGuard watches one key of the replicated state: a record that decides
@@ -169,10 +170,9 @@ func (g *guardedFSM) explain(err error) error {
 // with it.
 func peekGuarded(snapshot io.ReadCloser, key []byte) (value []byte, found bool, whole io.ReadCloser) {
 	var seen bytes.Buffer
-	ahead := bufio.NewReader(io.TeeReader(snapshot, &seen))
-	if err := validateSnapshotHeader(ahead); err == nil {
-		first, v, eof, err := readSnapshotEntry(ahead)
-		if err == nil && !eof && bytes.Equal(first, key) {
+	if entries, err := statestream.NewReader(io.TeeReader(snapshot, &seen)); err == nil {
+		first, v, err := entries.Next()
+		if err == nil && bytes.Equal(first, key) {
 			value, found = v, true
 		}
 	}

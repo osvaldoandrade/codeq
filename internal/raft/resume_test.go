@@ -1,7 +1,6 @@
 package raft
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -274,12 +273,7 @@ func (o *oldVoter) Snapshot() (hraft.FSMSnapshot, error) {
 
 func (o *oldVoter) Restore(rc io.ReadCloser) error {
 	defer rc.Close()
-	br := bufio.NewReader(rc)
-	return errors.Join(
-		validateSnapshotHeader(br),
-		o.db.DeleteRange([]byte(snapshotStatePrefix), []byte(snapshotStateEnd), pebbledb.NoSync),
-		restoreSnapshotEntries(br, walsync.NewWriter(o.db, false)),
-	)
+	return restoreInto(o.db, rc)
 }
 
 // runOldRelease runs the voter's directory with an older release until fn

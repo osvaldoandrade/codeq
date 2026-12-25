@@ -9,6 +9,7 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 	hraft "github.com/hashicorp/raft"
 
+	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
 	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 )
 
@@ -219,8 +220,8 @@ func TestFSM_Apply_SnapshotReflectsAppliedData(t *testing.T) {
 	defer snap.Release()
 
 	var buf bytes.Buffer
-	if err := writeSnapshot(&buf, snap.(*fsmSnapshot).snap); err != nil {
-		t.Fatalf("writeSnapshot: %v", err)
+	if err := statestream.Write(&buf, snap.(*fsmSnapshot).snap); err != nil {
+		t.Fatalf("statestream.Write: %v", err)
 	}
 
 	// Restore into dbB and verify the key shows up.
