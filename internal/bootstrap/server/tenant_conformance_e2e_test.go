@@ -495,6 +495,7 @@ func isolationCases() map[string]isolationCase {
 		"GET /readyz/raft":          {exempt: "quorum check of this node: no tenant data"},
 		"GET /version":              {exempt: "build of the running binary: no tenant data"},
 		"GET /v1/codeq/raft/status": {exempt: "Raft leadership of this node per shard: no tenant data"},
+		"GET /v1/codeq/whoami":      {run: (*isolationWorld).whoAmICase},
 
 		"POST /v1/codeq/tasks":                     {run: (*isolationWorld).createCase},
 		"POST /v1/codeq/tasks/batch":               {run: (*isolationWorld).batchCreateCase},
@@ -860,6 +861,18 @@ func (w *isolationWorld) taskIDs() (ids, names []string) {
 }
 
 // ------------------------------------------------------------------ reads
+
+// whoAmICase: each token of tenant B names tenant B, also the one of the worker
+// that has the name of tenant A's worker, and the answer is all about the token.
+func (w *isolationWorld) whoAmICase() {
+	for name, token := range map[string]string{"producer": w.producerB, "worker": w.workerB, "administrator": w.adminB} {
+		got := w.call(http.MethodGet, pathWhoAmI, token, nil)
+		w.expect(got, http.StatusOK, "", name)
+		if got.body[keyTenantID] != isoTenantB || strings.Contains(got.raw, isoTenantA) {
+			w.t.Errorf("the %s of tenant B is told %s", name, got.raw)
+		}
+	}
+}
 
 func (w *isolationWorld) readTaskCase() {
 	for _, token := range []string{w.producerB, w.workerB, w.adminB} {

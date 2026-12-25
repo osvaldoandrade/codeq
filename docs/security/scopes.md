@@ -12,6 +12,28 @@ from `Claims.Scopes`. A token may carry several.
 A valid token without the scope that a route asks for gets `403 forbidden`, and
 the message names the scope.
 
+## What a token says
+
+One route tells the holder of a token what the server reads in it:
+
+- `GET /v1/codeq/whoami`
+
+```bash
+curl http://localhost:8080/v1/codeq/whoami -H 'Authorization: Bearer <token>'
+```
+
+```json
+{"subject":"ana","tenantId":"acme","role":"ADMIN","scopes":["codeq:operator"],"eventTypes":[],"expiresAt":"2026-12-25T15:00:00Z"}
+```
+
+It answers every valid token, the one of the [topic controller](#administration)
+and a [binding-scoped](#binding-scoped-tokens) one included, and repeats what is
+in the token and nothing else. What the scopes open is on this page. `role` is in
+upper case, `email` is there when the token has one, and a token that does not end
+has no `expiresAt`. When the providers of the producers and of the workers both
+accept a token, the answer is what the one of the producers reads in it, because
+the administrative routes go by that one.
+
 ## Creating, reading and canceling tasks
 
 These routes need a valid token and no scope. A token reads and cancels only

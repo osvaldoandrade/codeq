@@ -20,6 +20,7 @@ import (
 	scheduleshttp "github.com/osvaldoandrade/codeq/internal/server/http/schedules"
 	taskshttp "github.com/osvaldoandrade/codeq/internal/server/http/tasks"
 	topicshttp "github.com/osvaldoandrade/codeq/internal/server/http/topics"
+	whoamihttp "github.com/osvaldoandrade/codeq/internal/server/http/whoami"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 )
@@ -86,6 +87,9 @@ func SetupMappings(app *Application) {
 		// can poll without an admin token. The payload reveals no
 		// task data, only routing metadata (peer IDs + bind addrs).
 		unattached.GET("/raft/status", anyToken, raftstatushttp.NewRaftStatusController(adaptRaftGroups(app.RaftGroups)).Handle)
+
+		// What the token of the request says, for every valid token.
+		v1.GET("/whoami", middleware.AnyTokenMiddleware(app.ProducerValidator, app.WorkerValidator), whoamihttp.Handle)
 
 		// The administrative routes, one group per scope that opens them, so
 		// a route cannot be added without choosing its scope. An administrator

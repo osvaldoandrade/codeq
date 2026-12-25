@@ -211,6 +211,10 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 			{name: "limit given twice", path: topics + "?limit=1&limit=2", token: admin, code: domain.ErrInvalidRequest},
 			{name: "no administrator", path: topics, token: producer, code: domain.ErrForbidden},
 		},
+		whoAmIRow: {
+			{name: "malformed token", path: pathWhoAmI, token: "wrong", code: domain.ErrUnauthorized},
+			{name: "token of two tenants", path: pathWhoAmI, token: s.scopedToken(isoTenantA, nil, nil, func(claims map[string]any) { claims[keyTenantID] = isoTenantB }), code: domain.ErrForbidden},
+		},
 		"PUT /v1/codeq/admin/topics/:topicName": {
 			{name: "malformed body", path: topics + "/events", token: admin, body: malformed, code: domain.ErrInvalidRequest},
 			{name: "invalid name", path: topics + "/Not_A_Topic", token: admin, body: policy, code: domain.ErrValidationFailed},
