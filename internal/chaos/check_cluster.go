@@ -138,7 +138,7 @@ func (c *checker) describeQueue(cmd string) string {
 	parts := make([]string, 0, len(c.final.Nodes))
 	for _, n := range c.final.Nodes {
 		q := n.Queues[cmd]
-		parts = append(parts, fmt.Sprintf("%s: ready %d, delayed %d, in progress %d, dlq %d", n.Node, q.Ready, q.Delayed, q.InProgress, q.DLQ))
+		parts = append(parts, fmt.Sprintf("%s: ready %d, delayed %d, in progress %d, dlq %d, paused %t", n.Node, q.Ready, q.Delayed, q.InProgress, q.DLQ, q.Paused))
 	}
 	return strings.Join(parts, "; ")
 }

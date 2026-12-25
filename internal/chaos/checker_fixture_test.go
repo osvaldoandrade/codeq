@@ -82,6 +82,17 @@ func (r *run) fired(start, slotSecond int, taskID string) *run {
 	})
 }
 
+// pauseQueue records a request to pause a queue that was answered with a pause
+// since began.
+func (r *run) pauseQueue(start, end int, command string, began int) *run {
+	since := at(began)
+	return r.add(Op{Kind: KindPauseQueue, Client: "operator", Node: "n1", Start: at(start), End: at(end), Outcome: Ack, Command: command, PausedAt: &since})
+}
+
+func (r *run) resumeQueue(start, end int, outcome Outcome, command string) *run {
+	return r.add(Op{Kind: KindResumeQueue, Client: "operator", Node: "n2", Start: at(start), End: at(end), Outcome: outcome, Command: command})
+}
+
 // finish sets the final state of a task on every node.
 func (r *run) finish(t Task, status string, attempts int, token string) *run {
 	t.Status, t.Attempts, t.UpdatedAt = status, attempts, at(20_000)
@@ -124,6 +135,7 @@ var (
 	taskFailed = task("u-f", cmdMain, "f", 1710)
 	taskDedup1 = func() Task { t := task("u-g", cmdDedup, "g", 2010); t.DedupKey = "k"; return t }()
 	taskDedup2 = func() Task { t := task("u-i", cmdDedup, "i", 2210); t.DedupKey = "k"; return t }()
+	taskHeld   = task("u-w", cmdMain, "w", 6710)
 	taskProbe  = task("u-p", cmdMain, "p", 8110)
 	taskTick1  = task("s-1", cmdTick, "", 1050)
 	taskTick2  = task("s-2", cmdTick, "", 2040)
@@ -135,8 +147,9 @@ var (
 // twice, a nack, a lease that expires with a late result from the worker
 // that lost it, a poison task that is dead-lettered, a failure reported by a
 // worker, a deduplicated create that joins a waiting task and one that
-// follows its claim, a schedule that skips slots during a fault, and two
-// faults each followed by an acknowledged write.
+// follows its claim, a queue that is paused and resumed while a task waits, a
+// schedule that skips slots during a fault, and two faults each followed by an
+// acknowledged write.
 func validRun() *run {
 	r := newRun()
 	r.fault(100, 110, "kill", "n1")
@@ -203,6 +216,16 @@ func validRun() *run {
 	r.result(2500, 2520, Ack, "w2", "d11", "u-i", StatusCompleted, "tok-i")
 	r.finish(taskDedup1, StatusCompleted, 1, "tok-g")
 	r.finish(taskDedup2, StatusCompleted, 1, "tok-i")
+
+	// An operator pauses a queue, confirms the pause and resumes the queue. The
+	// task that is created meanwhile waits.
+	r.pauseQueue(6500, 6520, cmdMain, 6510)
+	r.create(6700, 6720, Ack, Op{Logical: "w"}, &taskHeld)
+	r.pauseQueue(7500, 7520, cmdMain, 6510)
+	r.resumeQueue(7530, 7550, Ack, cmdMain)
+	r.claim(7560, 7580, "w1", "d16", taskHeld, 1)
+	r.result(7600, 7620, Ack, "w1", "d16", "u-w", StatusCompleted, "tok-w")
+	r.finish(taskHeld, StatusCompleted, 1, "tok-w")
 
 	// The schedule fires the slots of seconds 1 and 2, nothing while the
 	// cluster has no leader, and the slot of second 9 after the heal.

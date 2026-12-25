@@ -119,14 +119,18 @@ type answer struct {
 	err    error
 }
 
-// leaderUnavailable is the code of a 503 that says nothing was written
-// (docs/errors.md).
-const leaderUnavailable = "leader_unavailable"
+// The codes of a 503 that says nothing was written (docs/errors.md): there is
+// no leader to write now, or the cluster does not offer the request.
+const (
+	leaderUnavailable  = "leader_unavailable"
+	featureUnavailable = "feature_unavailable"
+)
 
-// outcome classifies an answer. 403, 404 and 409 are refusals the server
-// computes from its state before it writes, and leader_unavailable says that
-// it could not write. Every other answer that is not a 2xx leaves the outcome
-// open: any other 5xx, a timeout, a broken connection.
+// outcome classifies an answer. 403, 404, 409 and feature_unavailable are
+// refusals the server computes from its state before it writes, and
+// leader_unavailable says that it could not write. Every other answer that is
+// not a 2xx leaves the outcome open: any other 5xx, a timeout, a broken
+// connection.
 func (a answer) outcome() Outcome {
 	switch {
 	case a.err != nil:
@@ -134,6 +138,8 @@ func (a answer) outcome() Outcome {
 	case a.status >= 200 && a.status < 300:
 		return Ack
 	case a.status == http.StatusForbidden || a.status == http.StatusNotFound || a.status == http.StatusConflict:
+		return Rejected
+	case a.status == http.StatusServiceUnavailable && a.reason() == featureUnavailable:
 		return Rejected
 	case a.status == http.StatusServiceUnavailable && a.reason() == leaderUnavailable:
 		return NotWritten
@@ -407,6 +413,33 @@ func (a *api) untilAccepted(timeout time.Duration, what, method string, body any
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+func queuePath(command, action string) string {
+	return "/v1/codeq/admin/queues/" + command + "/" + action
+}
+
+// PauseQueue pauses the queue of a command, or asks since when it is paused,
+// and records the request.
+func (a *api) PauseQueue(client, node, command string) Op {
+	op := a.begin(Op{Kind: KindPauseQueue, Client: client, Node: node, Command: command})
+	ans := a.send(node, http.MethodPost, queuePath(command, "pause"), producerToken, nil, requestTimeout)
+	if ans.outcome() == Ack {
+		var w struct {
+			PausedAt *time.Time `json:"pausedAt"`
+		}
+		if err := json.Unmarshal(ans.body, &w); err != nil || w.PausedAt == nil {
+			ans.err = fmt.Errorf("status %d with a body that is not a pause: %.80q", ans.status, ans.body)
+		}
+		op.PausedAt = w.PausedAt
+	}
+	return a.record(op, ans)
+}
+
+// ResumeQueue ends the pause of a queue and records the request.
+func (a *api) ResumeQueue(client, node, command string) Op {
+	op := a.begin(Op{Kind: KindResumeQueue, Client: client, Node: node, Command: command})
+	return a.record(op, a.send(node, http.MethodPost, queuePath(command, "resume"), producerToken, nil, requestTimeout))
 }
 
 // GetTask reads a task from one node's own store. The bool is false when
