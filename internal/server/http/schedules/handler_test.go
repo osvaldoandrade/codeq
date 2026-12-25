@@ -19,10 +19,20 @@ import (
 
 const testTenant = "acme"
 
+// methodList and methodRun stand for the two routes that share their method
+// with another one.
+const (
+	methodList = "LIST"
+	methodRun  = "RUN"
+)
+
 type fakeService struct {
 	spec    schedule.Spec
 	created bool
 	err     error
+	// command is the one of the schedule a run finds.
+	command domain.Command
+	ran     string
 }
 
 func (f *fakeService) Upsert(_ context.Context, tenant, name string, spec schedule.Spec) (schedule.Schedule, bool, error) {
@@ -40,6 +50,17 @@ func (f *fakeService) List(context.Context, string) ([]schedule.Schedule, error)
 
 func (f *fakeService) Delete(context.Context, string, string) error { return f.err }
 
+func (f *fakeService) Run(_ context.Context, tenant, name string, grant schedule.CommandGrant) (*domain.Task, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	if !grant.MayCreate(f.command) {
+		return nil, fmt.Errorf("run: %w", &schedule.CommandDeniedError{Command: f.command})
+	}
+	f.ran = tenant + "." + name
+	return &domain.Task{ID: "task-1", Command: f.command, Status: domain.StatusPending, TenantID: tenant}, nil
+}
+
 func serve(t *testing.T, svc Service, method, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
@@ -50,9 +71,13 @@ func serve(t *testing.T, svc Service, method, body string) *httptest.ResponseRec
 	r.GET("/schedules/:name", h.Get)
 	r.GET("/schedules", h.List)
 	r.DELETE("/schedules/:name", h.Delete)
+	r.POST("/schedules/:name/run", h.Run)
 	path := "/schedules/nightly"
-	if method == "LIST" {
+	switch method {
+	case methodList:
 		method, path = http.MethodGet, "/schedules"
+	case methodRun:
+		method, path = http.MethodPost, path+"/run"
 	}
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	rec := httptest.NewRecorder()
@@ -103,7 +128,7 @@ func TestErrorMapping(t *testing.T) {
 		{errors.New("disk"), http.StatusInternalServerError, "internal"},
 	} {
 		svc := &fakeService{err: tc.err}
-		for _, method := range []string{http.MethodGet, http.MethodDelete, "LIST"} {
+		for _, method := range []string{http.MethodGet, http.MethodDelete, methodList, methodRun} {
 			if rec := serve(t, svc, method, ""); rec.Code != tc.status || codeOf(t, rec) != tc.code {
 				t.Fatalf("%s with %T: %d %s, want %d %s", method, tc.err, rec.Code, rec.Body.String(), tc.status, tc.code)
 			}
@@ -117,12 +142,42 @@ func TestErrorMapping(t *testing.T) {
 }
 
 func TestListAndDeleteShapes(t *testing.T) {
-	rec := serve(t, &fakeService{}, "LIST", "")
+	rec := serve(t, &fakeService{}, methodList, "")
 	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"schedules":[]}` {
 		t.Fatalf("list: %d %s", rec.Code, rec.Body.String())
 	}
 	if rec := serve(t, &fakeService{}, http.MethodDelete, ""); rec.Code != http.StatusNoContent {
 		t.Fatalf("delete: %d", rec.Code)
+	}
+}
+
+// TestUpsertPassesTheFiringFieldsOn: the fields of how slots fire reach the
+// service as the client wrote them, and the ones they hold are checked as
+// strictly as the rest.
+func TestUpsertPassesTheFiringFieldsOn(t *testing.T) {
+	svc := &fakeService{created: true}
+	rec := serve(t, svc, http.MethodPut, `{"cron":"@hourly","command":"SYNC","jitterSeconds":60,"catchUp":{"policy":"all","max":5},"overlap":"skip"}`)
+	if rec.Code != http.StatusCreated || svc.spec.JitterSeconds != 60 || svc.spec.Overlap != schedule.OverlapSkip ||
+		svc.spec.CatchUp == nil || *svc.spec.CatchUp != (schedule.CatchUp{Policy: schedule.CatchUpAll, Max: 5}) {
+		t.Fatalf("%d %s: stored %+v", rec.Code, rec.Body.String(), svc.spec)
+	}
+	if !strings.Contains(rec.Body.String(), `"jitterSeconds":60,"catchUp":{"policy":"all","max":5},"overlap":"skip"`) {
+		t.Fatalf("the answer does not show the spec: %s", rec.Body.String())
+	}
+	if rec := serve(t, svc, http.MethodPut, `{"cron":"@hourly","command":"SYNC","catchUp":{"policy":"all","maximum":5}}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("an unknown field of catchUp: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRunAnswersWithTheTask(t *testing.T) {
+	svc := &fakeService{command: "SYNC"}
+	rec := serve(t, svc, methodRun, "")
+	var task domain.Task
+	if err := json.Unmarshal(rec.Body.Bytes(), &task); err != nil || rec.Code != http.StatusAccepted || task.ID != "task-1" || task.Command != "SYNC" {
+		t.Fatalf("run: %d %s", rec.Code, rec.Body.String())
+	}
+	if svc.ran != testTenant+".nightly" {
+		t.Fatalf("ran %q; the tenant comes from the token and the name from the path", svc.ran)
 	}
 }
 

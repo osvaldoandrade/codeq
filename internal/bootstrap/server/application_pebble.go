@@ -703,11 +703,13 @@ func (rt *pebbleRuntime) startSchedules(notifier services.NotifierService, callb
 	if sharded, ok := rt.taskRepo.(*pebblestore.ShardedTaskRepository); ok {
 		tasks = sharded.OnShard(0)
 	}
-	// The runner's scheduler takes no webhook policy: the webhook of a
-	// schedule is checked when the schedule is written. A slot of a schedule
-	// stored under an older policy still creates its task, and the callback
-	// client refuses the delivery; refusing the create would fail the same
-	// slot again on every tick.
+	// The scheduler of the slots and of the manual runs takes no webhook
+	// policy: the webhook of a schedule is checked when the schedule is
+	// written. A slot of a schedule stored under an older policy still creates
+	// its task, and the callback client refuses the delivery; refusing the
+	// create would fail the same slot again on every tick. It takes no declared
+	// limits for the same reason: a jitter may be longer than the delay a
+	// client can ask for.
 	creator := services.NewSchedulerService(
 		tasks, notifier, callback, rt.loc, time.Now,
 		rt.cfg.DefaultLeaseSeconds, rt.cfg.RequeueInspectLimit, rt.cfg.MaxAttemptsDefault,
@@ -718,6 +720,7 @@ func (rt *pebbleRuntime) startSchedules(notifier services.NotifierService, callb
 	available := func() error { return rt.gate.Require(clusterversion.ScheduleCatalog) }
 	return schedulesapp.NewService(schedulesapp.NewGatedStore(store, available), schedulesapp.ParseCron, time.Now,
 		schedulesapp.WithWebhookPolicy(rt.webhookPolicy),
+		schedulesapp.WithTasks(creator),
 		schedulesapp.WithLimits(declaredLimits(rt.cfg)),
 	)
 }

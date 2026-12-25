@@ -35,7 +35,7 @@ service the ones it needs: a service that manages schedules needs
 
 | Scope | Routes |
 |---|---|
-| `codeq:schedules:manage` | `PUT /v1/codeq/admin/schedules/{name}`<br>`GET /v1/codeq/admin/schedules/{name}`<br>`GET /v1/codeq/admin/schedules`<br>`DELETE /v1/codeq/admin/schedules/{name}` |
+| `codeq:schedules:manage` | `PUT /v1/codeq/admin/schedules/{name}`<br>`GET /v1/codeq/admin/schedules/{name}`<br>`GET /v1/codeq/admin/schedules`<br>`DELETE /v1/codeq/admin/schedules/{name}`<br>`POST /v1/codeq/admin/schedules/{name}/run` |
 | `codeq:queues:read` | `GET /v1/codeq/admin/queues`<br>`GET /v1/codeq/admin/queues/{command}`<br>`GET /v1/codeq/admin/queues/{command}/tasks` |
 | `codeq:queues:manage` | `POST /v1/codeq/admin/queues/{command}/pause`<br>`POST /v1/codeq/admin/queues/{command}/resume`<br>`POST /v1/codeq/admin/queues/{command}/purge` |
 | `codeq:dlq:manage` | `POST /v1/codeq/admin/tasks/{id}/requeue`<br>`DELETE /v1/codeq/admin/tasks/{id}`<br>`POST /v1/codeq/admin/queues/{command}/dlq/requeue`<br>`POST /v1/codeq/admin/tasks/cleanup` |

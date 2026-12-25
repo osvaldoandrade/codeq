@@ -31,18 +31,31 @@ func TestNarrowScopesDoTheirJob(t *testing.T) {
 		s.t = t
 		token, path := only(auth.ScopeSchedulesManage), pathAdmin+"/schedules/nightly"
 		spec := map[string]any{keyCron: "0 0 29 2 *", keyCommand: command, keyPayload: 1}
+		run := func(token, label string) {
+			t.Helper()
+			r := s.call(http.MethodPost, path+"/run", token, nil)
+			s.expect(r, http.StatusAccepted, "", label)
+			// The tests below count the tasks of the tenant.
+			id, _ := r.body[keyID].(string)
+			s.expect(s.call(http.MethodDelete, pathAdminTask(id), only(auth.ScopeDLQManage), nil), http.StatusNoContent, "", "delete the task of "+label)
+		}
 		s.expect(s.call(http.MethodPut, path, token, spec), http.StatusCreated, "", "create")
 		s.expect(s.call(http.MethodPut, path, token, spec), http.StatusOK, "", "repeat")
 		s.expect(s.call(http.MethodGet, path, token, nil), http.StatusOK, "", "read")
 		if list := s.call(http.MethodGet, pathAdmin+"/schedules", token, nil); list.status != http.StatusOK || !strings.Contains(list.raw, `"nightly"`) {
 			t.Fatalf("list: %d %s", list.status, list.raw)
 		}
+		run(token, "a run")
 		s.expect(s.call(http.MethodDelete, path, token, nil), http.StatusNoContent, "", "delete")
 		s.expect(s.call(http.MethodGet, path, token, nil), http.StatusNotFound, domain.ErrNotFound.Code, "read deleted")
-		// A schedule creates tasks later on, and it may create no reserved
-		// command that the token does not name.
+		// A schedule creates tasks, later on or by a run, and it may create no
+		// reserved command that the token does not name.
 		spec[keyCommand] = "cf-logs"
 		s.expect(s.call(http.MethodPut, path, token, spec), http.StatusForbidden, domain.ErrEventTypeNotAllowed.Code, "a reserved command")
+		named := s.scopedToken(isoTenantA, []string{auth.ScopeSchedulesManage}, []string{"cf-logs"})
+		s.expect(s.call(http.MethodPut, path, named, spec), http.StatusCreated, "", "a reserved command the token names")
+		s.expect(s.call(http.MethodPost, path+"/run", token, nil), http.StatusForbidden, domain.ErrEventTypeNotAllowed.Code, "a run of a reserved command")
+		run(named, "a run of a reserved command the token names")
 	})
 
 	t.Run(auth.ScopeQueuesRead, func(t *testing.T) {
