@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"testing"
 	"time"
@@ -122,6 +123,74 @@ func TestAWriteDuringTheShutdownIsSynced(t *testing.T) {
 			}
 			if rt.syncs != nil {
 				t.Error("the syncs go on after the stores have closed")
+			}
+		})
+	}
+}
+
+// The steps of a start that decide what a write waits for, in each mode and for
+// every way to set fsyncOnCommit. The log, the vote and the state machine of a
+// Raft group are written the way DurableWrites says (internal/raft).
+func TestARaftNodeWaitsForTheDiskUnlessToldNotTo(t *testing.T) {
+	for name, c := range map[string]struct {
+		raft    bool
+		setting string
+		durable bool
+		warning string
+	}{
+		"raft":            {raft: true, durable: true},
+		"raft and null":   {raft: true, setting: `,"fsyncOnCommit":null`, durable: true},
+		"raft and true":   {raft: true, setting: `,"fsyncOnCommit":true`, durable: true},
+		"raft and false":  {raft: true, setting: `,"fsyncOnCommit":false`, warning: "codeq_raft_unsynced"},
+		"alone":           {},
+		"alone and null":  {setting: `,"fsyncOnCommit":null`},
+		"alone and true":  {setting: `,"fsyncOnCommit":true`, durable: true},
+		"alone and false": {setting: `,"fsyncOnCommit":false`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := &config.Config{PersistenceConfig: json.RawMessage(fmt.Sprintf(`{"path":%q,"numShards":2%s}`, t.TempDir(), c.setting))}
+			if c.raft {
+				cfg.Raft = config.RaftConfig{Enabled: true, SelfID: topicNodeOne, BindAddr: "127.0.0.1:0", Bootstrap: true, MuxEnabled: true}
+			}
+			pc, err := openPebbleDir(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var logs bytes.Buffer
+			rt := &pebbleRuntime{cfg: cfg, pc: pc, logger: slog.New(slog.NewJSONHandler(&logs, nil)), bgCtx: t.Context()}
+			if err := rt.openDataDirectory(); err != nil {
+				t.Fatal(err)
+			}
+			if rt.dbs, err = openPebbleShards(pc, testSizing(), rt.dataDir); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(rt.closeAfterFailure)
+			rt.startStorageSync()
+
+			// The warning is the only thing this step logs.
+			var line struct{ Level, Event, Setting string }
+			if logs.Len() > 0 {
+				if err := json.Unmarshal(logs.Bytes(), &line); err != nil {
+					t.Fatalf("want at most one line in the log: %v\n%s", err, &logs)
+				}
+			}
+			if line.Event != c.warning || c.warning != "" && (line.Level != "WARN" || line.Setting != "persistenceConfig.fsyncOnCommit") {
+				t.Errorf("logged %q, want a warning only for a Raft node that does not sync: %q", &logs, c.warning)
+			}
+			if synced := rt.syncs != nil; synced == c.durable {
+				t.Errorf("syncs in the background: %t, want them only for writes that do not wait", synced)
+			}
+
+			if err := errors.Join(rt.joinCluster(), rt.openRaft()); err != nil {
+				t.Fatal(err)
+			}
+			for i, db := range rt.dbs {
+				if got := db.DurableWrites(); got != c.durable {
+					t.Errorf("shard %d: the writes of the store wait for the disk: %t, want %t", i, got, c.durable)
+				}
+				if group := rt.raftNodes[i]; (group != nil) != c.raft || c.raft && group.DurableWrites() != c.durable {
+					t.Errorf("shard %d: Raft group %v, want one with Raft only, with writes that wait: %t", i, group, c.durable)
+				}
 			}
 		})
 	}

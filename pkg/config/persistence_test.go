@@ -30,6 +30,54 @@ func TestPebbleDecodesThePersistenceConfig(t *testing.T) {
 	}
 }
 
+// A Raft cluster keeps what it acknowledges unless its operator says otherwise.
+// What the operator says counts in both modes.
+func TestRaftSyncsUnlessToldNotTo(t *testing.T) {
+	for name, c := range map[string]struct {
+		block           string
+		raft, withoutIt bool
+	}{
+		"no block":     {``, true, false},
+		"a null block": {`null`, true, false},
+		"unset":        {`{"path":"/data","numShards":4}`, true, false},
+		"null":         {`{"fsyncOnCommit":null}`, true, false},
+		"true":         {`{"fsyncOnCommit":true}`, true, true},
+		"false":        {`{"fsyncOnCommit":false}`, false, false},
+		"in capitals":  {`{"FSYNCONCOMMIT":false}`, false, false},
+	} {
+		for enabled, want := range map[bool]bool{true: c.raft, false: c.withoutIt} {
+			cfg := &Config{PersistenceConfig: json.RawMessage(c.block), Raft: RaftConfig{Enabled: enabled}}
+			got, err := cfg.Pebble()
+			if err != nil || got.FsyncOnCommit != want {
+				t.Errorf("%s, raft.enabled %t: fsyncOnCommit %t, %v; want %t", name, enabled, got.FsyncOnCommit, err, want)
+			}
+		}
+	}
+}
+
+// The two settings can come from different places: a file from before the
+// cluster, and a variable that turns Raft on.
+func TestRaftFromTheEnvironmentSyncsToo(t *testing.T) {
+	cleanEnvironment(t)
+	for value, want := range map[string]bool{"true": true, "false": false} {
+		t.Setenv("RAFT_ENABLED", value)
+		for name, load := range map[string]func() (*Config, error){
+			"without a file": func() (*Config, error) { return LoadConfigOptional("") },
+			"with a file": func() (*Config, error) {
+				return LoadConfig(writeConfig(t, "persistenceConfig: {path: /data}\n"))
+			},
+		} {
+			cfg, err := load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := cfg.Pebble(); err != nil || got.FsyncOnCommit != want {
+				t.Errorf("%s, RAFT_ENABLED=%s: fsyncOnCommit %t, %v; want %t", name, value, got.FsyncOnCommit, err, want)
+			}
+		}
+	}
+}
+
 // A misspelled fsyncOnCommit would run without the durability the operator
 // asked for, so a key of this block is held to the rule of the others, in the
 // file and in PERSISTENCE_CONFIG alike.

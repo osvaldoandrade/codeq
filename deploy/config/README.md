@@ -110,7 +110,7 @@ The settings of `persistenceConfig`, which have no variables of their own:
 |---|---|---|
 | `path` | `./codeq-pebble` | The data directory. One process uses it at a time. |
 | `numShards` | `1` | How many Pebble stores hold the tasks. |
-| `fsyncOnCommit` | `false` | Whether a write is on the disk before it is acknowledged. |
+| `fsyncOnCommit` | `true` with `raft.enabled`, `false` without | Whether a write is on the disk before it is acknowledged. The server logs a warning when it is `false` with Raft. |
 | `syncIntervalMs` | `100` | Without `fsyncOnCommit`, how often writes are synced to the disk in the background, in milliseconds. A slow disk is synced less often. `0` turns this off. |
 
 [docs/storage-safety.md](../../docs/storage-safety.md#when-an-acknowledged-write-is-on-the-disk)

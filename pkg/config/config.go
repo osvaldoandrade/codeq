@@ -646,7 +646,7 @@ func validatePersistence(c *Config) []error {
 			Problem: fmt.Sprintf("%q is not supported; CodeQ persists on pebble", c.PersistenceProvider),
 		}}
 	}
-	_, errs := decodePebble(c.PersistenceConfig)
+	_, errs := c.decodePebble()
 	return errs
 }
 
