@@ -1,0 +1,4452 @@
+# The HTTP API of codeQ as an OpenAPI 3.1 document.
+#
+# It is written by hand, and the tests in internal/bootstrap/server hold the
+# server to it: they fail for a route that is not described here, for a
+# description without a route, and for an answer that does not fit. A pull
+# request that changes the API changes this file, and CONTRIBUTING.md says how.
+# docs/api.md says how to render it and what the tests check.
+openapi: 3.1.0
+
+info:
+  title: codeQ HTTP API
+  version: v1
+  summary: Create tasks, work on them, and administer their queues.
+  license:
+    name: MIT
+    identifier: MIT
+  description: |
+    codeQ is a task queue. A producer creates a task under a command, which
+    names the queue. A worker claims the task and holds a lease on it until it
+    submits a result or gives the task back.
+
+    This document describes every HTTP route of the server except `/metrics`,
+    which answers in the text format of Prometheus. Producers and workers can
+    also use gRPC streams; their protocol is in
+    [pkg/api](https://github.com/osvaldoandrade/codeq/tree/main/pkg/api).
+
+    ## Tokens
+
+    A request carries its token in the header `Authorization: Bearer <token>`.
+    The token belongs to one tenant, and a request sees and changes only what
+    belongs to that tenant. A task, a topic, a schedule or a subscription of
+    another tenant is answered as if it did not exist.
+
+    There are tokens of producers and tokens of workers. An operation says which
+    one it takes, and names the scopes that open it. Where it names several, one
+    of them is enough.
+    [Scopes](https://github.com/osvaldoandrade/codeq/blob/main/docs/security/scopes.md)
+    lists all of them, and what the token of a worker needs next to its scopes.
+
+    ## Errors
+
+    Every answer with a status of 400 or above has a code in `error` and a text
+    for people in `message`. Match on the code: it keeps its spelling, its
+    meaning and its status, while the text can change in any release. A later
+    release may add codes, so treat one that you do not know by its status.
+    [Errors](https://github.com/osvaldoandrade/codeq/blob/main/docs/errors.md)
+    says which requests are safe to send again.
+
+    An unknown path is answered with `404` and `not_found`, and so is a known
+    path with another method. A known path with a `/` behind it is redirected to
+    the path without it.
+
+    ## Fields and values you do not know
+
+    A later release may add fields to an answer, and values to an `enum` in one:
+    ignore a field that you do not know, and accept such a value. The server
+    ignores unknown fields of a request too, except where the schema of the body
+    allows no others. There it answers `400`. It ignores an unknown parameter,
+    except in the list of the audit records.
+
+    ## Deprecated operations
+
+    An operation that is marked as deprecated works as before, and a later release
+    removes it. Each of its answers, a refusal too, has a header `Deprecation` with
+    the time since when it is deprecated, and a header `Link` to the page that says
+    what to use instead.
+
+    ## Clusters
+
+    In a Raft cluster you can send a request to any node. A follower sends a
+    write on to the leader and returns the answer; it never redirects. A read is
+    answered by the node that got it, which can be a moment behind the leader.
+
+    ## Request IDs and times
+
+    Every answer of an operation has the ID of its request in `X-Request-Id`, and
+    the log of the server shows it. Send the header yourself to choose the ID.
+
+    Times are in the format of RFC 3339.
+
+servers:
+  - url: http://localhost:8080
+    description: A server on your machine, with the default port.
+
+tags:
+  - name: tasks
+    description: >-
+      Create tasks, read them and cancel them. Requeue, delete and clean up the
+      ones no worker holds.
+  - name: results
+    description: Submit the results of tasks and read them.
+  - name: workers
+    description: >-
+      Claim tasks, keep them while the work goes on, and give back the ones that
+      were not finished.
+  - name: queues
+    description: Look at the queues of a tenant, pause and purge them, and requeue their dead letters.
+  - name: topics
+    description: >-
+      Give a queue a policy: attempts, retries, priorities, retention, limits. The
+      scope `codeq:topics:manage` is reserved for the
+      [topic controller](https://github.com/osvaldoandrade/codeq/blob/main/docs/platform-topic-authority.md)
+      of a platform. Any other token needs `codeq:admin` here.
+  - name: schedules
+    description: Create a task at every slot of a cron rule.
+  - name: audit
+    description: See what administrators did, when, and what came of it.
+  - name: cluster
+    description: See which node leads each Raft group.
+  - name: health
+    description: Probes and the version of the server. They take no token.
+
+paths:
+  # ------------------------------------------------------------------- tasks
+
+  /v1/codeq/tasks:
+    post:
+      operationId: createTask
+      tags: [tasks]
+      summary: Create a task
+      description: |
+        Puts a task in the queue of its `command`, where a worker of the same
+        tenant can claim it. It needs the token of a producer and no scope.
+
+        Give the create a `taskId` or an `idempotencyKey` if you may have to
+        send it again. The server then returns the task it already has instead
+        of creating a second one, and leaves that task as it is. With a
+        `deduplicationKey` it does so for as long as the first task waits to be
+        claimed. The status is `202` in every case.
+      security:
+        - producer: []
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+        - $ref: '#/components/parameters/Tracestate'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateTask'}
+            examples:
+              plain:
+                summary: A task for the next free worker
+                value:
+                  command: GENERATE_MASTER
+                  payload: {jobId: j-123}
+                  priority: 3
+              named:
+                summary: A task under an ID you choose, safe to send again
+                value:
+                  command: EXPORT
+                  payload: {exportId: '42'}
+                  taskId: ws-1.export-42
+              delayed:
+                summary: A task for later, with three attempts and a webhook
+                value:
+                  command: SEND_REMINDER
+                  payload: {userId: u-7}
+                  delaySeconds: 3600
+                  maxAttempts: 3
+                  webhook: https://app.example.com/codeq/results
+              withMetadata:
+                summary: A task with metadata to filter a listing by
+                value:
+                  command: SEND_INVOICE
+                  payload: {invoiceId: '42'}
+                  metadata: {owner: billing, kind: invoice}
+              keyed:
+                summary: One of the tasks of an account, of which two run at once
+                value:
+                  command: SYNC_ACCOUNT
+                  payload: {page: 1}
+                  concurrencyKey: account-42
+                  concurrencyLimit: 2
+      responses:
+        '202':
+          description: The new task, or the one that the ID or the key of the create already names.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Task'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CreateForbidden'}
+        '409': {$ref: '#/components/responses/CreateConflict'}
+        '410': {$ref: '#/components/responses/TaskExpired'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '429': {$ref: '#/components/responses/CreateLimited'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/FeatureWriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
+  /v1/codeq/tasks/batch:
+    post:
+      operationId: createTasks
+      tags: [tasks]
+      summary: Create several tasks
+      description: |
+        Creates up to 100 tasks (`limits.maxCreateBatch`) in one request, in the
+        order of its items. An item has the fields of a single create. It needs
+        the token of a producer and no scope.
+
+        The answer has one entry per item, in the order of the request: the
+        task, or the code and the message of the refusal. A refused item does
+        not affect the others.
+
+        The whole batch is refused, and nothing is created, when it is over a
+        limit, when the token does not allow the command or the webhook of one
+        item, or when no leader can take it.
+      security:
+        - producer: []
+      parameters:
+        - $ref: '#/components/parameters/Traceparent'
+        - $ref: '#/components/parameters/Tracestate'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateTasks'}
+            examples:
+              two:
+                summary: Two tasks of different commands
+                value:
+                  tasks:
+                    - {command: GENERATE_MASTER, payload: {jobId: j-123}}
+                    - {command: SEND_INVOICE, payload: {invoiceId: '42'}, taskId: invoice-42}
+      responses:
+        '200':
+          description: What became of each item.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CreatedTasks'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/BatchCreateForbidden'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/WriteUnavailable'}
+        '504': {$ref: '#/components/responses/LeaderForwardTimeout'}
+
+  /v1/codeq/tasks/{id}:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    get:
+      operationId: getTask
+      tags: [tasks]
+      summary: Read a task
+      description: |
+        Returns a task: its state, the worker that holds it, its progress and
+        how its last attempts ended. It needs the token of a producer or of a
+        worker, and no scope.
+
+        A task that completed or was cancelled is kept for a day after it
+        finished, and a failed one for 14 days, unless its topic says otherwise.
+      security:
+        - producer: []
+        - worker: []
+      responses:
+        '200':
+          description: The task.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Task'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/ReadForbidden'}
+        '404': {$ref: '#/components/responses/TaskNotFound'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/AuthUnavailable'}
+
+  /v1/codeq/tasks/{id}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    post:
+      operationId: cancelTask
+      tags: [tasks]
+      summary: Cancel a task
+      description: |
+        Withdraws a task. Whoever may create a task may cancel it, so this needs
+        the token of a producer and no scope. Only a task of a reserved command
+        that `eventTypes` of the token does not name takes the scope
+        `codeq:tasks:cancel`.
+
+        A task that waits ends at once: its `status` is `CANCELLED`, its `error`
+        is the `reason`, and no worker gets it.
+
+        A task that a worker holds stays `IN_PROGRESS` and gets
+        `cancelRequestedAt`. The worker is told with the answer to its next
+        heartbeat or progress report, and decides how the task ends: it can still
+        complete or fail it. Otherwise the task ends `CANCELLED` as soon as the
+        worker submits that status or gives the task back, or when the lease runs
+        out.
+
+        To cancel a task again changes nothing, and the answer has the task as it
+        is. The body is optional.
+
+        This needs
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        2.
+      security:
+        - producer: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CancelTask'}
+            examples:
+              withReason:
+                summary: A cancel that says why
+                value: {reason: the user closed the export}
+      responses:
+        '200':
+          description: The task, which is cancelled, or which a worker still holds.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Task'}
+              examples:
+                waiting:
+                  summary: The task waited, and is cancelled
+                  value:
+                    id: ws-1.export-42
+                    command: EXPORT
+                    payload: '{"exportId":"42"}'
+                    status: CANCELLED
+                    lastKnownLocation: NONE
+                    maxAttempts: 5
+                    error: the user closed the export
+                    resultKey: codeq:results
+                    tenantId: acme
+                    createdAt: '2026-12-25T09:59:58.1Z'
+                    updatedAt: '2026-12-25T10:00:21.4Z'
+                    finishedAt: '2026-12-25T10:00:21.4Z'
+                held:
+                  summary: A worker holds the task, and will be told
+                  value:
+                    id: ws-1.export-42
+                    command: EXPORT
+                    payload: '{"exportId":"42"}'
+                    status: IN_PROGRESS
+                    lastKnownLocation: INPROG_SET
+                    workerId: worker-7
+                    leaseUntil: '2026-12-25T10:05:01Z'
+                    claimedAt: '2026-12-25T10:00:00.2Z'
+                    attempts: 1
+                    maxAttempts: 5
+                    cancelRequestedAt: '2026-12-25T10:00:21.4Z'
+                    cancelReason: the user closed the export
+                    tenantId: acme
+                    createdAt: '2026-12-25T09:59:58.1Z'
+                    updatedAt: '2026-12-25T10:00:21.4Z'
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CancelForbidden'}
+        '404': {$ref: '#/components/responses/TaskNotFound'}
+        '409': {$ref: '#/components/responses/TaskAlreadyFinished'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/FeatureWriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
+  /v1/codeq/admin/tasks/{id}:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    delete:
+      operationId: deleteTask
+      tags: [tasks]
+      summary: Delete a task
+      description: |
+        Deletes a task that no worker holds, with its result and its entry in the
+        queue. It needs the scope `codeq:dlq:manage`.
+      security:
+        - producer: ['codeq:dlq:manage']
+        - producer: ['codeq:admin']
+      responses:
+        '204':
+          description: The task is gone.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/TaskNotFound'}
+        '409': {$ref: '#/components/responses/TaskInProgress'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/WriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
+  /v1/codeq/admin/tasks/{id}/requeue:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    post:
+      operationId: requeueTask
+      tags: [tasks]
+      summary: Requeue a dead-lettered task
+      description: |
+        Puts a failed task back in its queue as a fresh run: without attempts,
+        deferrals, progress, error, result and cancel request. It keeps its
+        metadata and the log of its attempts. It needs the scope
+        `codeq:dlq:manage`.
+
+        Every task that failed is in the dead-letter queue of its command.
+      security:
+        - producer: ['codeq:dlq:manage']
+        - producer: ['codeq:admin']
+      responses:
+        '200':
+          description: The task, ready to be claimed.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Task'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/TaskNotFound'}
+        '409': {$ref: '#/components/responses/TaskNotInDeadLetterQueue'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/WriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
+  /v1/codeq/admin/tasks/cleanup:
+    post:
+      operationId: cleanupTasks
+      tags: [tasks]
+      summary: Remove finished tasks past their retention
+      description: |
+        Removes the finished tasks of the tenant that the server would remove by
+        itself soon, with their results. A task that waits or that a worker
+        holds is never removed. It needs the scope `codeq:dlq:manage`.
+
+        The body is optional.
+      security:
+        - producer: ['codeq:dlq:manage']
+        - producer: ['codeq:admin']
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Cleanup'}
+            examples:
+              bounded:
+                summary: At most 5000 tasks that were due before a point in time
+                value: {limit: 5000, before: '2026-12-25T00:00:00Z'}
+      responses:
+        '200':
+          description: How many tasks were removed.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CleanedUp'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/WriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
+  # ----------------------------------------------------------------- results
+
+  /v1/codeq/tasks/{id}/result:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    post:
+      operationId: submitResult
+      tags: [results]
+      summary: Submit the result of a task
+      description: |
+        Finishes a task that the worker holds. A task that is `COMPLETED` can have
+        a `result`. One that `FAILED` needs an `error`, and goes to the
+        dead-letter queue without another attempt: use a nack to have it tried
+        again. This needs the scope `codeq:result`.
+
+        `CANCELLED` ends a task that somebody has asked to cancel. For any other
+        task the answer is `409` and `cancel_not_requested`, and the worker still
+        holds the task.
+
+        A result is final: a second one is answered with `409` and
+        `task_not_in_progress`. If the task has a `webhook`, the server posts the
+        result there.
+      security:
+        - worker: ['codeq:result']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SubmitResult'}
+            examples:
+              completed:
+                summary: The work is done
+                value: {status: COMPLETED, result: {ok: true}}
+              failed:
+                summary: The work failed for good
+                value: {status: FAILED, error: the input file has no rows}
+              cancelled:
+                summary: The work stopped, because somebody asked to cancel the task
+                value: {status: CANCELLED}
+      responses:
+        '200':
+          description: The result as it is stored.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Result'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/LeaseForbidden'}
+        '404': {$ref: '#/components/responses/TaskNotFound'}
+        '409': {$ref: '#/components/responses/ResultConflict'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/WriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+    get:
+      operationId: getTaskResult
+      tags: [results]
+      summary: Read the result of a task
+      description: |
+        Returns a finished task with its result. It needs the token of a producer
+        or of a worker, and no scope.
+
+        `404` means one of two things: the tenant has no such task
+        (`task_not_found`), or the task has no result (`not_found`). A task that
+        failed without a result, because its last attempt was given back or its
+        lease ran out, never gets one: read the task to see its `error`.
+      security:
+        - producer: []
+        - worker: []
+      parameters:
+        - name: waitSeconds
+          in: query
+          description: |
+            How long to wait for a result before the answer is `not_found`. The
+            server waits for 60 seconds at most, and not at all for a value that
+            is not a positive number.
+          schema: {type: integer, minimum: 0, default: 0}
+          example: 30
+      responses:
+        '200':
+          description: The task and its result.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaskResult'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/ReadForbidden'}
+        '404': {$ref: '#/components/responses/ResultNotFound'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/AuthUnavailable'}
+
+  /v1/codeq/tasks/batch/results:
+    post:
+      operationId: submitResults
+      tags: [results]
+      summary: Submit several results
+      description: |
+        Finishes up to 100 tasks (`limits.maxResultBatch`) in one request. An
+        item has a `taskId` and the fields of a single result. It needs the scope
+        `codeq:result`.
+
+        The answer has one entry per item, in the order of the request: the
+        result, or the code and the message of the refusal. A refused item does
+        not affect the others.
+      security:
+        - worker: ['codeq:result']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SubmitResults'}
+            examples:
+              two:
+                summary: One task that is done and one that failed
+                value:
+                  results:
+                    - {taskId: invoice-42, status: COMPLETED, result: {pages: 3}}
+                    - {taskId: invoice-43, status: FAILED, error: unknown customer}
+      responses:
+        '200':
+          description: What became of each item.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SubmittedResults'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/WriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
+  # ----------------------------------------------------------------- workers
+
+  /v1/codeq/tasks/claim:
+    post:
+      operationId: claimTask
+      tags: [workers]
+      summary: Claim a task
+      description: |
+        Gives the worker a task of the commands it names, and a lease on it. No
+        other worker gets the task while the lease lasts. Finish the task, give
+        it back or extend the lease before it ends: after that the task can be
+        claimed again, and the lost delivery counts as an attempt. It needs the
+        scope `codeq:claim`.
+
+        The commands are tried in the order of the request. Within one, a task
+        with a higher `priority` comes first, and of two with the same one the
+        older. A server with several shards keeps this order within each shard. A
+        task whose `concurrencyKey` is at its limit is passed over until there is
+        room for it.
+
+        `204` means that there is nothing to claim. With `waitSeconds` the
+        request waits for a task before it answers so. A queue that is paused, or
+        at one of its
+        [dispatch limits](https://github.com/osvaldoandrade/codeq/blob/main/docs/dispatch-limits.md),
+        looks empty.
+      security:
+        - worker: ['codeq:claim']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ClaimTask'}
+            examples:
+              waiting:
+                summary: A lease of two minutes, and up to ten seconds of waiting
+                value: {commands: [GENERATE_MASTER], leaseSeconds: 120, waitSeconds: 10}
+              defaults:
+                summary: The commands of the token and the lease of the server
+                value: {}
+      responses:
+        '200':
+          description: The task, which the worker now holds.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Task'}
+              example:
+                id: 1f0b6c0e-6d0c-4c39-9f0e-3f7a5b0d2c11
+                command: GENERATE_MASTER
+                payload: '{"jobId":"j-123"}'
+                priority: 3
+                status: IN_PROGRESS
+                lastKnownLocation: INPROG_SET
+                workerId: worker-7
+                leaseUntil: '2026-12-25T10:02:01Z'
+                claimedAt: '2026-12-25T10:00:00.2Z'
+                attempts: 1
+                maxAttempts: 5
+                tenantId: acme
+                createdAt: '2026-12-25T09:59:58.1Z'
+                updatedAt: '2026-12-25T10:00:00.2Z'
+        '204':
+          description: There is nothing to claim.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CommandForbidden'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/WriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
+  /v1/codeq/tasks/claim/batch:
+    post:
+      operationId: claimTasks
+      tags: [workers]
+      summary: Claim several tasks
+      description: |
+        Claims up to `count` tasks, by the rules of a single claim. It does not
+        wait for them. It needs the scope `codeq:claim`.
+
+        `204` means that there is nothing to claim. A claim that fails after it
+        got some tasks still answers `200` with those tasks, and says in `error`
+        and `message` why there are not more.
+      security:
+        - worker: ['codeq:claim']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ClaimTasks'}
+            examples:
+              ten:
+                summary: Up to ten tasks of two commands
+                value: {commands: [GENERATE_MASTER, SEND_INVOICE], count: 10, leaseSeconds: 120}
+      responses:
+        '200':
+          description: The tasks, which the worker now holds.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ClaimedTasks'}
+        '204':
+          description: There is nothing to claim.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CommandForbidden'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/WriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
+  /v1/codeq/tasks/{id}/heartbeat:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    post:
+      operationId: heartbeatTask
+      tags: [workers]
+      summary: Extend the lease on a task
+      description: |
+        Moves the end of the lease to `extendSeconds` from now. Send it well
+        before the lease ends. It needs the scope `codeq:heartbeat`.
+
+        `task_not_found`, `task_not_in_progress` and `not_lease_owner` mean that
+        the worker has lost the task and should stop working on it. This holds
+        for every operation on a claimed task.
+
+        `cancelRequested` in the answer means that somebody has asked to cancel
+        the task. Stop the work, and submit a result with the status `CANCELLED`.
+      security:
+        - worker: ['codeq:heartbeat']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Heartbeat'}
+            examples:
+              twoMinutes:
+                summary: Two more minutes
+                value: {extendSeconds: 120}
+      responses:
+        '200':
+          description: The lease is extended.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LeaseKept'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/LeaseForbidden'}
+        '404': {$ref: '#/components/responses/TaskNotFound'}
+        '409': {$ref: '#/components/responses/TaskNotInProgress'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/WriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
+  /v1/codeq/tasks/{id}/progress:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    post:
+      operationId: reportProgress
+      tags: [workers]
+      summary: Report progress on a task
+      description: |
+        Stores a JSON value that says how far the work is, in place of the one
+        before. The task shows it in `progress`, and keeps it when it is given
+        back and claimed again. It does not extend the lease. The answer says
+        whether somebody has asked to cancel the task, like the one to a
+        heartbeat. It needs the scope `codeq:heartbeat`.
+      security:
+        - worker: ['codeq:heartbeat']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReportProgress'}
+            examples:
+              counted:
+                summary: Two numbers
+                value: {progress: {processed: 250, total: 1000}}
+      responses:
+        '200':
+          description: The value is stored.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LeaseKept'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/LeaseForbidden'}
+        '404': {$ref: '#/components/responses/TaskNotFound'}
+        '409': {$ref: '#/components/responses/TaskNotInProgress'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/WriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
+  /v1/codeq/tasks/{id}/nack:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    post:
+      operationId: nackTask
+      tags: [workers]
+      summary: Give back a task whose run failed
+      description: |
+        Ends the delivery and has the task tried again after the delay. The
+        delivery counts as an attempt: after the last one the task fails and goes
+        to the dead-letter queue. It needs the scope `codeq:nack`.
+
+        The answer says where the task is now, and which delay the server
+        applied. It shortens `delaySeconds` to its `backoffMaxSeconds`, which is
+        900 unless it is configured otherwise.
+      security:
+        - worker: ['codeq:nack']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Nack'}
+            examples:
+              delayed:
+                summary: Try again in half a minute
+                value: {delaySeconds: 30, reason: the mail server does not answer}
+              backoff:
+                summary: Try again when the server thinks it is time
+                value: {backoff: true, reason: the mail server does not answer}
+              hopeless:
+                summary: Do not try again
+                value: {retryable: false, reason: the address does not exist}
+      responses:
+        '200':
+          description: Where the task is now.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Nacked'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/LeaseForbidden'}
+        '404': {$ref: '#/components/responses/TaskNotFound'}
+        '409': {$ref: '#/components/responses/TaskNotInProgress'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/WriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
+  /v1/codeq/tasks/{id}/defer:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    post:
+      operationId: deferTask
+      tags: [workers]
+      summary: Give back a task that was not run
+      description: |
+        Ends the delivery without counting it as an attempt, for example because
+        the worker has no free slot. The task can be claimed again after the
+        delay, which the server shortens as for a nack. It needs the scope
+        `codeq:nack`.
+
+        A task can be deferred `maxDeferrals` times. After that a deferral counts
+        like a nack, and the status is `requeued` or `dlq`.
+      security:
+        - worker: ['codeq:nack']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Defer'}
+            examples:
+              noSlot:
+                summary: Try again in half a minute
+                value: {delaySeconds: 30, reason: no free slot}
+      responses:
+        '200':
+          description: Where the task is now.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Deferred'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/LeaseForbidden'}
+        '404': {$ref: '#/components/responses/TaskNotFound'}
+        '409': {$ref: '#/components/responses/TaskNotInProgress'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/WriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
+  /v1/codeq/tasks/{id}/abandon:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    post:
+      operationId: abandonTask
+      tags: [workers]
+      summary: Give up a task
+      description: |
+        Gives back a task when the worker shuts down. It counts as a deferral, and
+        the task can be claimed again at once. The request has no body. It needs
+        the scope `codeq:abandon`.
+      security:
+        - worker: ['codeq:abandon']
+      responses:
+        '200':
+          description: Where the task is now.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Abandoned'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/LeaseForbidden'}
+        '404': {$ref: '#/components/responses/TaskNotFound'}
+        '409': {$ref: '#/components/responses/TaskNotInProgress'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/WriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
+  /v1/codeq/workers/subscriptions:
+    post:
+      operationId: createSubscription
+      deprecated: true
+      tags: [workers]
+      summary: Be called when tasks are ready
+      description: |
+        v0.9.0 removes this operation. A claim with `waitSeconds` or a worker stream
+        [takes its place](https://github.com/osvaldoandrade/codeq/blob/main/docs/worker-subscriptions.md).
+
+        Has the server post to `callbackUrl` when a task of the commands becomes
+        ready. The call has no task in it: the worker still has to claim. The
+        subscription ends after `ttlSeconds` unless the worker renews it. It
+        needs the scope `codeq:subscribe`.
+
+        In a Raft cluster send this request to the leader. No other node sends it
+        on: they answer `503` with `leader_unavailable`.
+      security:
+        - worker: ['codeq:subscribe']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateSubscription'}
+            examples:
+              everyWorker:
+                summary: Every worker of the command is called
+                value:
+                  callbackUrl: https://worker-7.example.com/codeq/ready
+                  eventTypes: [GENERATE_MASTER]
+                  ttlSeconds: 300
+              oneOfAGroup:
+                summary: The members of a group take turns
+                value:
+                  callbackUrl: https://worker-7.example.com/codeq/ready
+                  eventTypes: [GENERATE_MASTER]
+                  deliveryMode: group
+                  groupId: renderers
+                  ttlSeconds: 300
+      responses:
+        '200':
+          description: The subscription.
+          headers:
+            X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+            Deprecation: {$ref: '#/components/headers/Deprecation'}
+            Link: {$ref: '#/components/headers/Link'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Subscription'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CommandForbidden'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/WriteUnavailable'}
+        '504': {$ref: '#/components/responses/LocalOutcomeUnknown'}
+
+  /v1/codeq/workers/subscriptions/{id}/heartbeat:
+    parameters:
+      - $ref: '#/components/parameters/SubscriptionID'
+    post:
+      operationId: heartbeatSubscription
+      deprecated: true
+      tags: [workers]
+      summary: Renew a subscription
+      description: |
+        v0.9.0 removes this operation, together with the one that creates a
+        subscription.
+
+        Keeps a subscription for another `ttlSeconds` from now. The body is
+        optional. It needs the scope `codeq:subscribe`.
+
+        In a Raft cluster send this request to the leader, as for a new
+        subscription.
+      security:
+        - worker: ['codeq:subscribe']
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RenewSubscription'}
+            examples:
+              fiveMinutes:
+                summary: Five more minutes
+                value: {ttlSeconds: 300}
+      responses:
+        '200':
+          description: The subscription with its new end.
+          headers:
+            X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+            Deprecation: {$ref: '#/components/headers/Deprecation'}
+            Link: {$ref: '#/components/headers/Link'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Subscription'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/WriteUnavailable'}
+        '504': {$ref: '#/components/responses/LocalOutcomeUnknown'}
+
+  # ------------------------------------------------------------------ queues
+
+  /v1/codeq/admin/queues:
+    get:
+      operationId: listQueues
+      tags: [queues]
+      summary: Count the tasks in every queue
+      description: |
+        Counts the tasks in each queue of the tenant. It needs the scope
+        `codeq:queues:read`.
+
+        With `allTenants=true` it counts the queues of every tenant. That needs
+        the scope `codeq:operator`, which `codeq:admin` does not include. The
+        server reads every queue entry it stores to answer, so do not ask often.
+      security:
+        - producer: ['codeq:queues:read']
+        - producer: ['codeq:admin']
+        - producer: ['codeq:operator']
+      parameters:
+        - name: allTenants
+          in: query
+          description: Count the queues of every tenant.
+          schema: {type: boolean, default: false}
+      responses:
+        '200':
+          description: The number of tasks in each queue that has any.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/QueueCounts'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/AuthUnavailable'}
+
+  /v1/codeq/admin/queues/{command}:
+    parameters:
+      - $ref: '#/components/parameters/Command'
+    get:
+      operationId: getQueue
+      tags: [queues]
+      summary: Look at a queue
+      description: |
+        Counts the tasks of one command by the state they are in, and says what
+        keeps the workers from getting more of them: a pause, or a
+        [dispatch limit](https://github.com/osvaldoandrade/codeq/blob/main/docs/dispatch-limits.md).
+        A command without tasks has zeros. It needs the scope `codeq:queues:read`,
+        or `codeq:topics:manage` in the token of a topic controller.
+      security:
+        - producer: ['codeq:queues:read']
+        - producer: ['codeq:topics:manage']
+        - producer: ['codeq:admin']
+      responses:
+        '200':
+          description: The counters of the queue, its pause and its limits.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/QueueStats'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/AuthUnavailable'}
+
+  /v1/codeq/admin/queues/{command}/tasks:
+    parameters:
+      - $ref: '#/components/parameters/Command'
+    get:
+      operationId: listQueueTasks
+      tags: [queues]
+      summary: List the tasks of a command
+      description: |
+        Returns one page of the tasks of a command that are in one state. It
+        needs the scope `codeq:queues:read`.
+
+        Send the `nextCursor` of a page as `cursor` to get the next one, until a
+        page has none. A page can hold fewer tasks than `limit`, or none at all,
+        and still have a `nextCursor`.
+      security:
+        - producer: ['codeq:queues:read']
+        - producer: ['codeq:admin']
+      parameters:
+        - name: state
+          in: query
+          required: true
+          description: |
+            - `ready`: the tasks that can be claimed, in the order of a claim. The
+              ones that wait for their `concurrencyKey` are among them.
+            - `delayed`: the tasks that wait for their time, the next one first.
+            - `inProgress`: the tasks that a worker holds.
+            - `dlq`: the failed tasks, which are in the dead-letter queue.
+            - `completed`, `failed`, `cancelled`: the tasks that finished with
+              that status, the last ones first, until retention removes them.
+              These three need
+              [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+              2 and answer `503` below it.
+          schema:
+            type: string
+            enum: [ready, delayed, inProgress, dlq, completed, failed, cancelled]
+          example: dlq
+        - name: limit
+          in: query
+          description: The largest number of tasks on the page.
+          schema: {type: integer, minimum: 1, maximum: 500, default: 100}
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the page before, from the same command and state.
+          schema: {type: string}
+        - name: metadata
+          in: query
+          description: |
+            Lists only the tasks that have this metadata. A parameter is
+            `metadata.<key>=<value>`, for example `metadata.owner=billing`. With
+            several keys a task has to match all of them, and a key takes one value.
+            The server reads the tasks of the state one by one to find the ones that
+            match, at most 5000 for a page.
+          style: form
+          explode: true
+          schema:
+            type: object
+            patternProperties:
+              '^metadata\.[A-Za-z0-9._:@+-]{1,64}$': {type: string, maxLength: 256}
+            additionalProperties: false
+          example: {metadata.owner: billing, metadata.kind: invoice}
+      responses:
+        '200':
+          description: One page of tasks.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaskPage'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/FeatureReadUnavailable'}
+
+  /v1/codeq/admin/queues/{command}/pause:
+    parameters:
+      - $ref: '#/components/parameters/Command'
+    post:
+      operationId: pauseQueue
+      tags: [queues]
+      summary: Pause a queue
+      description: |
+        Holds back the tasks of a command: claims and streams find the queue
+        empty until somebody resumes it. Creates, schedules and delayed tasks go
+        on, and a worker that holds a task can finish it. The queue needs no
+        topic. The body is optional. It needs the scope `codeq:queues:manage`.
+
+        To pause a paused queue changes nothing, and the answer has the pause
+        that is already there.
+
+        When the shards of a cluster have different leaders, a claim on another
+        leader can still get a task for a moment after the answer.
+
+        This needs
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        2.
+      security:
+        - producer: ['codeq:queues:manage']
+        - producer: ['codeq:admin']
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChangeQueue'}
+            examples:
+              withReason:
+                summary: A pause that says why
+                value: {reason: the image service is down}
+      responses:
+        '200':
+          description: The queue is paused.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/QueuePause'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/FeatureWriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
+  /v1/codeq/admin/queues/{command}/resume:
+    parameters:
+      - $ref: '#/components/parameters/Command'
+    post:
+      operationId: resumeQueue
+      tags: [queues]
+      summary: Resume a queue
+      description: |
+        Ends the pause of a queue. A claim that waits gets a task at once, and
+        the subscriptions are called if tasks have gathered. To resume a queue
+        that is not paused changes nothing. The body is optional; its reason goes
+        to the log of the server. It needs the scope `codeq:queues:manage`.
+
+        This needs
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        2.
+      security:
+        - producer: ['codeq:queues:manage']
+        - producer: ['codeq:admin']
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChangeQueue'}
+            examples:
+              withReason:
+                summary: The end of a pause, with the reason for the log
+                value: {reason: the image service is back}
+      responses:
+        '200':
+          description: The queue is not paused.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/QueuePause'}
+              example: {command: GENERATE_MASTER, paused: false}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/FeatureWriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
+  /v1/codeq/admin/queues/{command}/purge:
+    parameters:
+      - $ref: '#/components/parameters/Command'
+    post:
+      operationId: purgeQueue
+      tags: [queues]
+      summary: Delete the waiting tasks of a queue
+      description: |
+        Deletes up to `limit` tasks that wait in one state, for good, with their
+        results, and frees their deduplication keys. Repeat the request while
+        `remaining` is true to empty the state. It never deletes a task that a
+        worker holds. The request has no body. It needs the scope
+        `codeq:queues:manage`.
+
+        It also takes tasks that arrive while it runs, and workers go on claiming
+        unless the queue is paused.
+
+        This needs
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        2.
+      security:
+        - producer: ['codeq:queues:manage']
+        - producer: ['codeq:admin']
+      parameters:
+        - name: state
+          in: query
+          required: true
+          description: |
+            - `ready`: the tasks that can be claimed.
+            - `delayed`: the tasks that wait for their time.
+            - `dlq`: the failed tasks, which are in the dead-letter queue.
+          schema: {type: string, enum: [ready, delayed, dlq]}
+          example: ready
+        - name: limit
+          in: query
+          description: The largest number of tasks to delete.
+          schema: {type: integer, minimum: 1, maximum: 1000, default: 100}
+      responses:
+        '200':
+          description: How many tasks were deleted, and whether there are more.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PurgedQueue'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/FeatureWriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
+  /v1/codeq/admin/queues/{command}/dlq/requeue:
+    parameters:
+      - $ref: '#/components/parameters/Command'
+    post:
+      operationId: requeueDeadLetters
+      tags: [queues]
+      summary: Requeue the dead letters of a command
+      description: |
+        Puts up to `limit` failed tasks of a command back in its queue, each as a
+        fresh run. Repeat the request while `remaining` is true to move them all.
+        The request has no body. It needs the scope `codeq:dlq:manage`.
+      security:
+        - producer: ['codeq:dlq:manage']
+        - producer: ['codeq:admin']
+      parameters:
+        - name: limit
+          in: query
+          description: The largest number of tasks to requeue.
+          schema: {type: integer, minimum: 1, maximum: 1000, default: 100}
+      responses:
+        '200':
+          description: How many tasks were requeued, and whether there are more.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RequeuedDeadLetters'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/WriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
+  # ------------------------------------------------------------------ topics
+
+  /v1/codeq/admin/topics/{topicName}:
+    parameters:
+      - $ref: '#/components/parameters/TopicName'
+    put:
+      operationId: putTopic
+      tags: [topics]
+      summary: Create or change a topic
+      description: |
+        Stores the policy of the topic. The first request creates the topic and
+        answers `201`. A request with another policy replaces it, raises
+        `version` and answers `200`. A request with the same policy changes
+        nothing and answers `200`. It needs the scope `codeq:admin`, or
+        `codeq:topics:manage` in the token of a topic controller.
+
+        The policy applies to the tasks whose command is the name of the topic, in
+        upper or lower case, alone or after the tenant and a dot:
+        `payments-events` or `acme.payments-events`. A change applies at once,
+        also to the tasks that wait or have finished. Two things stay as they are:
+        the `maxAttempts` of a task that exists, and the `priority` of a schedule.
+
+        All of this needs
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        2. Below it only `absoluteExpiry` has an effect, `deadLetterTopicRef` is
+        required, and `retry`, `dlqRetentionSeconds`, `maxDispatchPerSecond`,
+        `maxInFlightPerKey` and `ordered` are answered with `503`.
+      security:
+        - producer: ['codeq:topics:manage']
+        - producer: ['codeq:admin']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TopicPolicy'
+              properties:
+                priorityTiers:
+                  items: {maximum: 9}
+                retry:
+                  $ref: '#/components/schemas/Retry'
+                  unevaluatedProperties: false
+              unevaluatedProperties: false
+            examples:
+              ordinary:
+                summary: Attempts, retries, retention and a topic for the dead letters
+                value:
+                  priorityTiers: [1, 3, 5]
+                  maxAttempts: 5
+                  retry: {policy: exponential, baseSeconds: 10, maxSeconds: 600}
+                  retentionSeconds: 604800
+                  deadLetterTopicRef: payments-events-dlq
+              throttled:
+                summary: Ten tasks per second, and up to 20 at once after a quiet time
+                value:
+                  priorityTiers: [0]
+                  maxAttempts: 5
+                  maxDispatchPerSecond: 10
+                  dispatchBurst: 20
+              ordered:
+                summary: The tasks of each concurrency key one at a time, in their order
+                value:
+                  priorityTiers: [0]
+                  maxAttempts: 5
+                  ordered: true
+              absoluteExpiry:
+                summary: A topic whose tasks have a deadline
+                value:
+                  priorityTiers: [0]
+                  maxAttempts: 100
+                  deadLetterTopicRef: cf-logs-dlq
+                  retentionSeconds: 86400
+                  absoluteExpiry: true
+      responses:
+        '200':
+          description: The topic, changed or as it was.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Topic'}
+        '201':
+          description: The new topic.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Topic'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/TopicInUse'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '429': {$ref: '#/components/responses/QuotaExceeded'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/FeatureWriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+    get:
+      operationId: getTopic
+      tags: [topics]
+      summary: Read a topic
+      description: |
+        Returns the topic with its policy. It needs the scope `codeq:admin`, or
+        `codeq:topics:manage` in the token of a topic controller.
+      security:
+        - producer: ['codeq:topics:manage']
+        - producer: ['codeq:admin']
+      responses:
+        '200':
+          description: The topic.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Topic'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/FeatureReadUnavailable'}
+    delete:
+      operationId: deleteTopic
+      tags: [topics]
+      summary: Delete a topic
+      description: |
+        Removes the policy. The tasks of the queue stay, and the server treats
+        them like those of any queue without a topic. The answer is `204` also
+        when there is no such topic. It needs the scope `codeq:admin`, or
+        `codeq:topics:manage` in the token of a topic controller.
+      security:
+        - producer: ['codeq:topics:manage']
+        - producer: ['codeq:admin']
+      parameters:
+        - name: deletionPolicy
+          in: query
+          required: true
+          description: Has to be `Delete`, so that nobody deletes a topic by mistake.
+          schema: {type: string, enum: [Delete]}
+          example: Delete
+      responses:
+        '204':
+          description: There is no such topic any more.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/TopicInUse'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/FeatureWriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
+  # --------------------------------------------------------------- schedules
+
+  /v1/codeq/admin/schedules:
+    get:
+      operationId: listSchedules
+      tags: [schedules]
+      summary: List the schedules
+      description: |
+        Returns every schedule of the tenant in one answer, ordered by name and
+        without `recentRuns`. It needs the scope `codeq:schedules:manage`.
+      security:
+        - producer: ['codeq:schedules:manage']
+        - producer: ['codeq:admin']
+      responses:
+        '200':
+          description: The schedules.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Schedules'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/FeatureReadUnavailable'}
+
+  /v1/codeq/admin/schedules/{name}:
+    parameters:
+      - $ref: '#/components/parameters/ScheduleName'
+    put:
+      operationId: putSchedule
+      tags: [schedules]
+      summary: Create or change a schedule
+      description: |
+        Stores a cron rule and the task to create at each of its slots. The first
+        request creates the schedule and answers `201`. A request with another
+        spec replaces it, raises `version` and answers `200`. A request with the
+        same spec changes nothing and answers `200`. It needs the scope
+        `codeq:schedules:manage`.
+
+        A slot that fires creates exactly one task, also across restarts and
+        changes of the leader. `catchUp` says which slots still fire when nobody
+        fired them in time, `overlap` whether a slot fires while the task before it
+        is unfinished, and `jitterSeconds` spreads the tasks. A change of `cron`,
+        `timezone` or `paused` starts over from now; any other change keeps the
+        next slot.
+        [Recurring schedules](https://github.com/osvaldoandrade/codeq/blob/main/docs/schedules.md)
+        explains all of this.
+
+        A schedule cannot create tasks for a topic with `absoluteExpiry`, because
+        it has no `expiresAt` for them. The server stores it without an error, and
+        none of its slots fires.
+
+        These need
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        2, and the answer is `503` below it: `jitterSeconds`, `catchUp`, `overlap`,
+        Sunday as `7`, and a name with more than 63 characters.
+      security:
+        - producer: ['codeq:schedules:manage']
+        - producer: ['codeq:admin']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ScheduleSpec'
+              properties:
+                catchUp:
+                  $ref: '#/components/schemas/CatchUp'
+                  unevaluatedProperties: false
+              unevaluatedProperties: false
+            examples:
+              nightly:
+                summary: Every night at three, in São Paulo
+                value:
+                  cron: 0 3 * * *
+                  timezone: America/Sao_Paulo
+                  command: SYNC
+                  payload: {full: true}
+              often:
+                summary: Every half minute
+                value: {cron: '@every 30s', command: POLL_INBOX}
+              careful:
+                summary: >-
+                  Every hour, spread over a minute, one task at a time, and up to a day of
+                  missed slots
+                value:
+                  cron: 0 * * * *
+                  command: SYNC
+                  jitterSeconds: 60
+                  catchUp: {policy: all, max: 24}
+                  overlap: skip
+      responses:
+        '200':
+          description: The schedule, changed or as it was.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Schedule'}
+        '201':
+          description: The new schedule.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Schedule'}
+        '400': {$ref: '#/components/responses/InvalidSchedule'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CommandForbidden'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '429': {$ref: '#/components/responses/QuotaExceeded'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/FeatureWriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+    get:
+      operationId: getSchedule
+      tags: [schedules]
+      summary: Read a schedule
+      description: |
+        Returns the schedule, with its next slot and what became of the last ones.
+        It needs the scope `codeq:schedules:manage`.
+      security:
+        - producer: ['codeq:schedules:manage']
+        - producer: ['codeq:admin']
+      responses:
+        '200':
+          description: The schedule.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Schedule'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/FeatureReadUnavailable'}
+    delete:
+      operationId: deleteSchedule
+      tags: [schedules]
+      summary: Delete a schedule
+      description: |
+        Removes the schedule. The tasks it created stay. The answer is `204` also
+        when there is no such schedule. It needs the scope
+        `codeq:schedules:manage`.
+      security:
+        - producer: ['codeq:schedules:manage']
+        - producer: ['codeq:admin']
+      responses:
+        '204':
+          description: There is no such schedule any more.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/FeatureWriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
+  /v1/codeq/admin/schedules/{name}/run:
+    parameters:
+      - $ref: '#/components/parameters/ScheduleName'
+    post:
+      operationId: runSchedule
+      tags: [schedules]
+      summary: Run a schedule now
+      description: |
+        Creates one task from the schedule, also while the schedule is paused. The
+        slots go on as if nothing had happened, and neither `jitterSeconds` nor
+        `overlap` holds the task back. It needs the scope
+        `codeq:schedules:manage`.
+
+        Every request creates a task. If an answer leaves open whether the request
+        was applied, look for the task before you send it again: `recentRuns` of the
+        schedule has the last runs.
+
+        This needs
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        2.
+      security:
+        - producer: ['codeq:schedules:manage']
+        - producer: ['codeq:admin']
+      responses:
+        '202':
+          description: The new task.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Task'}
+        '400': {$ref: '#/components/responses/RunRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/CommandForbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '429': {$ref: '#/components/responses/RunLimited'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/FeatureWriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
+  # ------------------------------------------------------------------- audit
+
+  /v1/codeq/admin/audit:
+    get:
+      operationId: listAuditRecords
+      tags: [audit]
+      summary: List what administrators did
+      description: |
+        Returns one page of the records of the tenant, the newest first. A request
+        of an administrator leaves a record when it changed something, and when a
+        rule of the server refused it: see
+        [Audit trail](https://github.com/osvaldoandrade/codeq/blob/main/docs/audit.md#what-leaves-a-record).
+        It needs the scope `codeq:queues:read`.
+
+        Send the `nextCursor` of a page as `cursor` to get the next one, until a
+        page has none. With `action`, `actor` or `target` the server reads the
+        records one by one to find the ones that match, at most 5000 for a page.
+        Such a page can hold fewer records than `limit`, or none at all, and still
+        have a `nextCursor`.
+
+        A parameter that is not in this list, or that is there twice, is refused:
+        a misspelled filter would otherwise be answered with every record.
+
+        With `allTenants=true` it lists the records of every tenant. That needs
+        the scope `codeq:operator`, which `codeq:admin` does not include.
+
+        Below
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        3 the server writes no records and the list is empty.
+      security:
+        - producer: ['codeq:queues:read']
+        - producer: ['codeq:admin']
+        - producer: ['codeq:operator']
+      parameters:
+        - name: since
+          in: query
+          description: The time of the oldest record to list. Write a `+` in it as `%2B`.
+          schema: {type: string, format: date-time}
+          example: '2026-12-24T00:00:00Z'
+        - name: until
+          in: query
+          description: List only the records before this time.
+          schema: {type: string, format: date-time}
+          example: '2026-12-25T00:00:00Z'
+        - name: action
+          in: query
+          description: List only the records of this action.
+          schema: {$ref: '#/components/schemas/AuditAction'}
+          example: queue.pause
+        - name: actor
+          in: query
+          description: List only the records of this actor, written as in its records.
+          schema: {type: string}
+          example: ops@acme.example
+        - name: target
+          in: query
+          description: |
+            List only the records of this target, for example of one queue. Upper
+            and lower case are the same.
+          schema: {type: string}
+          example: GENERATE_MASTER
+        - name: limit
+          in: query
+          description: The largest number of records on the page.
+          schema: {type: integer, minimum: 1, maximum: 500, default: 100}
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the page before. Leave the other parameters as they were.
+          schema: {type: string}
+        - name: allTenants
+          in: query
+          description: List the records of every tenant.
+          schema: {type: boolean, default: false}
+      responses:
+        '200':
+          description: One page of records.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AuditPage'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/FeatureReadUnavailable'}
+
+  # ----------------------------------------------------------------- cluster
+
+  /v1/codeq/raft/status:
+    get:
+      operationId: getRaftStatus
+      tags: [cluster]
+      summary: See who leads each Raft group
+      description: |
+        Says for each Raft group, of which there is one per shard, who leads it
+        as the node that answers sees it. On a server without Raft `enabled` is
+        false and there are no groups. It needs the token of a producer or of a
+        worker, and no scope.
+      security:
+        - producer: []
+        - worker: []
+      responses:
+        '200':
+          description: The Raft groups of this node.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RaftStatus'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/ReadForbidden'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/AuthUnavailable'}
+
+  # ------------------------------------------------------------------ health
+
+  /livez:
+    get:
+      operationId: getLiveness
+      tags: [health]
+      summary: Check that the process is alive
+      description: |
+        Answers `200` for as long as the process serves HTTP, and checks nothing
+        else. Use it for liveness probes.
+      security: []
+      responses:
+        '200':
+          description: The process is alive.
+          headers:
+            X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+            Cache-Control: {$ref: '#/components/headers/Cache-Control'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Liveness'}
+
+  /readyz:
+    get:
+      operationId: getReadiness
+      tags: [health]
+      summary: Check that the node is ready
+      description: |
+        Answers `200` when the node can do its work: its store can be read and,
+        in a Raft cluster, every shard group knows its leader. It answers `503`
+        otherwise, and while the server shuts down. The answer takes a second at
+        most. Use it for readiness probes, and not for liveness probes: a restart
+        does not bring back a leader.
+      security: []
+      responses:
+        '200':
+          description: The node is ready.
+          headers:
+            X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+            Cache-Control: {$ref: '#/components/headers/Cache-Control'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Readiness'}
+        '503': {$ref: '#/components/responses/NotReady'}
+
+  /healthz:
+    get:
+      operationId: getHealth
+      tags: [health]
+      summary: Check that the node is ready, on an older path
+      description: |
+        Gives the answer of `/readyz`, for probes that already use this path.
+      security: []
+      responses:
+        '200':
+          description: The node is ready.
+          headers:
+            X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+            Cache-Control: {$ref: '#/components/headers/Cache-Control'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Readiness'}
+        '503': {$ref: '#/components/responses/NotReady'}
+
+  /readyz/raft:
+    get:
+      operationId: getRaftReadiness
+      tags: [health]
+      summary: Check that the node leads with a quorum
+      description: |
+        Answers `200` only on a node that leads every Raft group and has just
+        verified its quorum in each. A follower answers `503`, and so does a
+        server without Raft, so do not use it for the probes of an orchestrator.
+        The answer takes two seconds at most.
+      security: []
+      responses:
+        '200':
+          description: The node leads every group, with a quorum.
+          headers:
+            X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+            Cache-Control: {$ref: '#/components/headers/Cache-Control'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RaftReadiness'}
+        '503': {$ref: '#/components/responses/RaftNotReady'}
+
+  /version:
+    get:
+      operationId: getVersion
+      tags: [health]
+      summary: Read the version
+      description: |
+        Returns the build of the server, and the
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version),
+        which says which features every node of the cluster can use.
+      security: []
+      responses:
+        '200':
+          description: The build and the cluster version.
+          headers:
+            X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+            Cache-Control: {$ref: '#/components/headers/Cache-Control'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Version'}
+
+components:
+  securitySchemes:
+    producer:
+      type: http
+      scheme: bearer
+      description: |
+        A token that the server accepts from producers. What it looks like
+        depends on the authentication provider: a JWT, or a fixed string on a
+        development server. The administrative operations take it too, when it
+        carries one of the scopes they name. `codeq:admin` opens all of them
+        except what needs `codeq:operator`, and the claim `role` with the value
+        `ADMIN` does the same.
+    worker:
+      type: http
+      scheme: bearer
+      description: |
+        A token that carries a subject, which names the worker, the list
+        `eventTypes` of the commands it may claim, and a scope for each operation
+        it uses. The server accepts it from workers, or from producers that also
+        work.
+
+  parameters:
+    TaskID:
+      name: id
+      in: path
+      required: true
+      description: The ID of the task.
+      schema: {type: string}
+      example: ws-1.export-42
+    Command:
+      name: command
+      in: path
+      required: true
+      description: The command of the tasks. It is the name of their queue.
+      schema: {type: string}
+      example: GENERATE_MASTER
+    TopicName:
+      name: topicName
+      in: path
+      required: true
+      description: The name of the topic, which is the command of its tasks.
+      schema: {$ref: '#/components/schemas/Label'}
+      example: payments-events
+    ScheduleName:
+      name: name
+      in: path
+      required: true
+      description: |
+        The name of the schedule: 1 to 200 lower-case letters, digits and hyphens,
+        with a letter or a digit at both ends.
+      schema: {type: string, maxLength: 200, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
+      example: nightly-sync
+    SubscriptionID:
+      name: id
+      in: path
+      required: true
+      description: The `subscriptionId` of the subscription.
+      schema: {type: string}
+      example: 0b0f7f0e-9d2f-4f0e-8f55-0d1a7c1f7a55
+    Traceparent:
+      name: traceparent
+      in: header
+      description: |
+        The [W3C trace context](https://www.w3.org/TR/trace-context/) of the
+        caller. The new task keeps it, and gives it to the worker and to the
+        webhook. The field `traceParent` of a task wins over it, and the server
+        ignores a value that is not valid.
+      schema: {type: string}
+      example: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+    Tracestate:
+      name: tracestate
+      in: header
+      description: The vendor part of the trace context. It counts only next to a `traceparent`.
+      schema: {type: string}
+      example: congo=t61rcWkgMzE
+
+  headers:
+    X-Request-Id:
+      description: The ID of the request, as the log of the server shows it.
+      required: true
+      schema: {type: string}
+      example: 9f86d081884c7d659a2feaa0c55ad015
+    Retry-After:
+      description: How many seconds to wait before you send the request again. Nothing was written.
+      schema: {type: integer, minimum: 1}
+      example: 1
+    Cache-Control:
+      description: The answer is about this moment and must not be cached.
+      required: true
+      schema: {type: string, enum: [no-store]}
+    Deprecation:
+      description: |
+        Since when the operation is deprecated: `@` and the Unix time, as in
+        [RFC 9745](https://www.rfc-editor.org/rfc/rfc9745).
+      required: true
+      schema: {type: string, pattern: '^@[0-9]+$'}
+      example: '@1798156800'
+    Link:
+      description: The page that says what to use instead of the operation.
+      required: true
+      schema: {type: string, pattern: '^<https://[^>]+>; rel="deprecation"'}
+      example: '<https://github.com/osvaldoandrade/codeq/blob/main/docs/worker-subscriptions.md>; rel="deprecation"; type="text/html"'
+
+  responses:
+    # Each error response names the codes it can have, in its description for
+    # people and in its schema for programs.
+
+    InvalidRequest:
+      description: |
+        `invalid_request`: the request is wrong. The message says what: a body
+        that is not JSON, a field that is missing or malformed, two options that
+        exclude each other, or a value over a
+        [limit](https://github.com/osvaldoandrade/codeq/blob/main/docs/limits.md).
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [invalid_request]}}
+          example: {error: invalid_request, message: 'invalid ''limit'' (use 1 to 500)'}
+    InvalidSchedule:
+      description: |
+        `invalid_request`: the body is not a schedule, two slots of `cron` are
+        closer together than the operator allows
+        (`limits.minScheduleIntervalSeconds`), or the operator does not allow the
+        server to call the `webhook`. In the last case `field` names it.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties:
+                  error: {enum: [invalid_request]}
+                  field: {type: string, enum: [webhook]}
+          example: {error: invalid_request, message: 'invalid body: json: unknown field "crom"'}
+    RunRefused:
+      description: |
+        `invalid_request`: the command of the schedule has a topic with
+        `absoluteExpiry`, and a schedule has no `expiresAt` for its tasks.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [invalid_request]}}
+          example: {error: invalid_request, message: '''expiresAt'' is required for this topic'}
+    Unauthorized:
+      description: |
+        `unauthorized`: the request has no token, or one that is not valid. An
+        operation for workers also answers this to a token without a subject,
+        without `eventTypes` or without any scope.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [unauthorized]}}
+          example: {error: unauthorized, message: invalid token}
+    Forbidden:
+      description: |
+        The token is valid and does not allow the request.
+
+        - `forbidden`: it lacks the scope, or it is not a token for this
+          operation. The message says which.
+        - `binding_scope_denied`: the binding inside a binding-scoped token is not
+          valid.
+        - `route_not_allowed`: a binding-scoped token does not open this route.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [forbidden, binding_scope_denied, route_not_allowed]}}
+          example: {error: forbidden, message: 'the token lacks the scope codeq:queues:read'}
+    ReadForbidden:
+      description: |
+        The token is valid and does not allow the request.
+
+        - `forbidden`: it is a token of the topic controller, or its tenant
+          claims contradict each other.
+        - `binding_scope_denied`: the binding inside a binding-scoped token is not
+          valid.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [forbidden, binding_scope_denied]}}
+    CreateForbidden:
+      description: |
+        The token is valid and does not allow the request.
+
+        - `forbidden`: it is not a token for creating tasks. The message says why.
+        - `binding_scope_denied`: the binding inside a binding-scoped token is not
+          valid.
+        - `route_not_allowed`: a binding-scoped token does not open this route.
+        - `event_type_not_allowed`: the token does not cover the command. A
+          command that starts with `cf-` is reserved, and `eventTypes` has to
+          name it.
+        - `webhook_not_allowed`: a binding-scoped token cannot set a `webhook`.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties:
+                  error:
+                    enum:
+                      - forbidden
+                      - binding_scope_denied
+                      - route_not_allowed
+                      - event_type_not_allowed
+                      - webhook_not_allowed
+    BatchCreateForbidden:
+      description: |
+        The token is valid and does not allow the request. Nothing was created.
+
+        - `forbidden`: it is not a token for creating tasks. The message says why.
+        - `binding_scope_denied`: the binding inside a binding-scoped token is not
+          valid.
+        - `route_not_allowed`: a binding-scoped token does not open this route.
+        - `event_type_not_allowed`: the token does not cover the command of the
+          item `index`. A command that starts with `cf-` is reserved, and
+          `eventTypes` has to name it.
+        - `webhook_not_allowed`: a binding-scoped token cannot set a `webhook`,
+          and the item `index` has one.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties:
+                  error:
+                    enum:
+                      - forbidden
+                      - binding_scope_denied
+                      - route_not_allowed
+                      - event_type_not_allowed
+                      - webhook_not_allowed
+                  index:
+                    description: The item that the token does not allow. The first one is 0.
+                    type: integer
+                    minimum: 0
+    CancelForbidden:
+      description: |
+        The token is valid and does not allow the request.
+
+        - `forbidden`: it is not a token for creating and canceling tasks. The
+          message says why.
+        - `binding_scope_denied`: the binding inside a binding-scoped token is not
+          valid.
+        - `route_not_allowed`: a binding-scoped token does not open this route.
+        - `event_type_not_allowed`: the token may not create the task either. Its
+          command starts with `cf-` and is reserved, and `eventTypes` has to name
+          it.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties:
+                  error:
+                    enum: [forbidden, binding_scope_denied, route_not_allowed, event_type_not_allowed]
+    CommandForbidden:
+      description: |
+        The token is valid and does not allow the request.
+
+        - `forbidden`: it lacks the scope, or it is not a token for this
+          operation. The message says which.
+        - `binding_scope_denied`: the binding inside a binding-scoped token is not
+          valid.
+        - `route_not_allowed`: a binding-scoped token does not open this route.
+        - `event_type_not_allowed`: its `eventTypes` do not cover a command that
+          the request is about. `*` covers every command except the reserved ones
+          that start with `cf-`.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties:
+                  error:
+                    enum: [forbidden, binding_scope_denied, route_not_allowed, event_type_not_allowed]
+    LeaseForbidden:
+      description: |
+        - `not_lease_owner`: another worker holds the task. A binding-scoped token
+          gets this for every task it does not hold, also for an unknown one.
+        - `forbidden`: the token lacks the scope, or is not a token for this
+          operation. The message says which.
+        - `binding_scope_denied`: the binding inside a binding-scoped token is not
+          valid.
+        - `route_not_allowed`: a binding-scoped token does not open this route.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties:
+                  error:
+                    enum: [not_lease_owner, forbidden, binding_scope_denied, route_not_allowed]
+          example: {error: not_lease_owner, message: the caller does not hold the lease of this task}
+    TaskNotFound:
+      description: |
+        `task_not_found`: the tenant of the token has no such task. A task past
+        its `expiresAt` gets the same answer.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [task_not_found]}}
+          example: {error: task_not_found, message: no such task}
+    ResultNotFound:
+      description: |
+        - `task_not_found`: the tenant of the token has no such task.
+        - `not_found`: the task has no result.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [task_not_found, not_found]}}
+    NotFound:
+      description: '`not_found`: the tenant of the token has nothing with this name or ID.'
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [not_found]}}
+    CreateConflict:
+      description: |
+        - `task_id_conflict`: the `taskId` belongs to a task of another tenant. In
+          a topic with `absoluteExpiry` it can also belong to a task with another
+          command or payload.
+        - `idempotency_conflict`: the `idempotencyKey` belongs to a task that the
+          caller may not see.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [task_id_conflict, idempotency_conflict]}}
+    TaskNotInProgress:
+      description: |
+        `task_not_in_progress`: no worker holds the task. It waits to be claimed,
+        or it is finished.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [task_not_in_progress]}}
+          example: {error: task_not_in_progress, message: this task is not in progress}
+    ResultConflict:
+      description: |
+        - `task_not_in_progress`: no worker holds the task. It waits to be claimed,
+          or it is finished.
+        - `cancel_not_requested`: the status is `CANCELLED`, and nobody has asked
+          to cancel the task. The worker still holds it.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [task_not_in_progress, cancel_not_requested]}}
+          example: {error: task_not_in_progress, message: this task is not in progress}
+    TaskAlreadyFinished:
+      description: |
+        `task_already_finished`: the task has completed or failed. A failed task
+        is in the dead-letter queue, where you can delete it.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [task_already_finished]}}
+          example: {error: task_already_finished, message: this task has already finished}
+    TaskNotInDeadLetterQueue:
+      description: '`task_not_in_dlq`: the task has not failed, so it is not in the dead-letter queue.'
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [task_not_in_dlq]}}
+    TaskInProgress:
+      description: '`task_in_progress`: a worker holds the task.'
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [task_in_progress]}}
+    TopicInUse:
+      description: |
+        `topic_in_use`: a topic with `absoluteExpiry` still has tasks, or the
+        records that refuse their replay. Until they are gone it cannot be deleted
+        and its `absoluteExpiry` cannot be turned off.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [topic_in_use]}}
+    TaskExpired:
+      description: '`task_expired`: `expiresAt` has passed, or `taskId` names a task that expired.'
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [task_expired]}}
+    PayloadTooLarge:
+      description: |
+        `payload_too_large`: the body is over the limit of 1 MiB. The operator can
+        change it for tasks and results (`limits.maxBodyBytes`). A progress value
+        has a limit of 64 KiB.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [payload_too_large]}}
+    ValidationFailed:
+      description: |
+        `validation_failed`: a field breaks its rules. `field` names it: a field of
+        the body, the name in the path, or `tenantId` when topics and schedules do
+        not work for the tenant of the token because of its name.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - required: [field]
+                properties:
+                  error: {enum: [validation_failed]}
+                  field: {type: string}
+          example: {error: validation_failed, message: 'invalid maxAttempts: must be between 1 and 100', field: maxAttempts}
+    RateLimited:
+      description: '`rate_limited`: the tenant sends more requests than it may.'
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+        Retry-After: {$ref: '#/components/headers/Retry-After'}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - $ref: '#/components/schemas/RateLimit'
+              - required: [scope, operation, retryAfterSeconds]
+                properties: {error: {enum: [rate_limited]}}
+    CreateLimited:
+      description: |
+        - `rate_limited`: the tenant sends more requests than it may. This answer
+          also has `scope`, `operation` and `retryAfterSeconds`.
+        - `queue_full`: as many tasks wait in the queue as the operator allows. Each
+          task that a worker claims makes room for another one.
+        - `storage_capacity`: the data volume of the server is nearly full. Only
+          new tasks are refused, so the queues drain.
+        - `absolute_expiry_capacity`: the server holds as many tasks with
+          `expiresAt` as it may.
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+        Retry-After: {$ref: '#/components/headers/Retry-After'}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - $ref: '#/components/schemas/RateLimit'
+              - properties: {error: {enum: [rate_limited, queue_full, storage_capacity, absolute_expiry_capacity]}}
+    RunLimited:
+      description: |
+        A run creates a task, so it can be refused like any other create.
+
+        - `rate_limited`: the tenant sends more requests than it may. This answer
+          also has `scope`, `operation` and `retryAfterSeconds`.
+        - `queue_full`: as many tasks wait in the queue as the operator allows. Each
+          task that a worker claims makes room for another one.
+        - `storage_capacity`: the data volume of the server is nearly full. Only
+          new tasks are refused, so the queues drain.
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+        Retry-After: {$ref: '#/components/headers/Retry-After'}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - $ref: '#/components/schemas/RateLimit'
+              - properties: {error: {enum: [rate_limited, queue_full, storage_capacity]}}
+    QuotaExceeded:
+      description: |
+        `quota_exceeded`: the tenant has as many topics or schedules as the operator
+        allows. Only a new one is refused, so one that exists can still be changed.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [quota_exceeded]}}
+    Internal:
+      description: |
+        `internal`: the server failed. Its log has the reason, under the ID in
+        `X-Request-Id`.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [internal]}}
+    LeaderForwardInterrupted:
+      description: |
+        `leader_forward_interrupted`: a follower sent the request to the leader,
+        and the connection broke before the answer. The request may or may not
+        have been applied.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [leader_forward_interrupted]}}
+    AuthUnavailable:
+      description: |
+        `auth_unavailable`: the token could not be checked, because the keys of
+        its issuer are not available.
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+        Retry-After: {$ref: '#/components/headers/Retry-After'}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [auth_unavailable]}}
+    WriteUnavailable:
+      description: |
+        Nothing was written.
+
+        - `leader_unavailable`: the Raft cluster has no leader that can take the
+          request now.
+        - `auth_unavailable`: the token could not be checked, because the keys of
+          its issuer are not available.
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+        Retry-After: {$ref: '#/components/headers/Retry-After'}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [leader_unavailable, auth_unavailable]}}
+          example: {error: leader_unavailable, message: no leader can take the request now; repeat it shortly}
+    FeatureReadUnavailable:
+      description: |
+        - `auth_unavailable`: the token could not be checked, because the keys of
+          its issuer are not available.
+        - `feature_unavailable`: the server does not offer the feature. The message
+          says which setting or which cluster version it needs. This answer has no
+          `Retry-After`.
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+        Retry-After: {$ref: '#/components/headers/Retry-After'}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [auth_unavailable, feature_unavailable]}}
+    FeatureWriteUnavailable:
+      description: |
+        Nothing was written.
+
+        - `leader_unavailable`: the Raft cluster has no leader that can take the
+          request now.
+        - `auth_unavailable`: the token could not be checked, because the keys of
+          its issuer are not available.
+        - `feature_unavailable`: the server does not offer the feature. The message
+          says which setting or which cluster version it needs. This answer has no
+          `Retry-After`.
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+        Retry-After: {$ref: '#/components/headers/Retry-After'}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [leader_unavailable, auth_unavailable, feature_unavailable]}}
+    OutcomeUnknown:
+      description: |
+        The request may or may not have been applied. Send a create again only
+        with a `taskId` or an `idempotencyKey`.
+
+        - `leader_forward_timeout`: a follower sent the request to the leader and
+          got no answer in time.
+        - `outcome_unknown`: the leader wrote the change to its log and lost its
+          quorum before it knew whether the change holds.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [leader_forward_timeout, outcome_unknown]}}
+    LeaderForwardTimeout:
+      description: |
+        `leader_forward_timeout`: a follower sent the request to the leader and got
+        no answer in time. The tasks may or may not have been created.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [leader_forward_timeout]}}
+    LocalOutcomeUnknown:
+      description: |
+        `outcome_unknown`: the leader wrote the change to its log and lost its
+        quorum before it knew whether the change holds.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [outcome_unknown]}}
+    NotReady:
+      description: '`not_ready`: the node cannot do its work now, or the server shuts down.'
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+        Cache-Control: {$ref: '#/components/headers/Cache-Control'}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - required: [status]
+                properties:
+                  error: {enum: [not_ready]}
+                  status:
+                    description: '`draining` while the server shuts down.'
+                    type: string
+                    enum: [unavailable, draining]
+                  checks:
+                    description: The result of each check. A server that shuts down runs none.
+                    type: array
+                    items: {$ref: '#/components/schemas/ReadinessCheck'}
+          example:
+            error: not_ready
+            message: the node cannot serve its role now
+            status: unavailable
+            checks:
+              - {name: storage, status: ok}
+              - {name: raft, status: failed}
+    RaftNotReady:
+      description: |
+        `not_ready`: the node does not lead every group with a quorum. The answer
+        also has the fields of the `200`, unless another request is running the same
+        check at this moment.
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+        Cache-Control: {$ref: '#/components/headers/Cache-Control'}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [not_ready]}}
+            anyOf:
+              - title: Checked
+                $ref: '#/components/schemas/RaftReadiness'
+              - title: Not checked
+                type: object
+          example:
+            error: not_ready
+            message: this node has not verified a quorum for every Raft group
+            schemaVersion: raft-readiness/v1
+            selfId: codeq-1
+            numGroups: 2
+            verifiedGroups: [0]
+
+  schemas:
+    # ---------------------------------------------------------------- errors
+
+    Error:
+      description: The body of every answer with a status of 400 or above. Some codes add fields to it.
+      type: object
+      required: [error, message]
+      properties:
+        error: {$ref: '#/components/schemas/ErrorCode'}
+        message:
+          description: What went wrong, for people. The text can change in any release.
+          type: string
+    ErrorCode:
+      description: |
+        What went wrong, for programs. Each answer lists the codes it can have.
+        `batch_refused` is answered on the producer stream only.
+      type: string
+      enum:
+        - invalid_request
+        - unauthorized
+        - forbidden
+        - binding_scope_denied
+        - route_not_allowed
+        - event_type_not_allowed
+        - webhook_not_allowed
+        - not_lease_owner
+        - batch_refused
+        - not_found
+        - task_not_found
+        - task_in_progress
+        - task_not_in_progress
+        - task_already_finished
+        - cancel_not_requested
+        - task_not_in_dlq
+        - idempotency_conflict
+        - task_id_conflict
+        - topic_in_use
+        - task_expired
+        - payload_too_large
+        - validation_failed
+        - rate_limited
+        - queue_full
+        - quota_exceeded
+        - storage_capacity
+        - absolute_expiry_capacity
+        - internal
+        - leader_forward_interrupted
+        - leader_unavailable
+        - auth_unavailable
+        - feature_unavailable
+        - not_ready
+        - leader_forward_timeout
+        - outcome_unknown
+    RateLimit:
+      description: Which rate limit the tenant is over.
+      type: object
+      properties:
+        scope:
+          description: Whose requests are counted. This is not a scope of the token.
+          type: string
+          enum: [producer, worker, admin]
+        operation:
+          type: string
+          enum: [create_task, cancel_task, claim, cleanup]
+        retryAfterSeconds:
+          description: The value of `Retry-After`.
+          type: integer
+          minimum: 1
+
+    # ----------------------------------------------------------------- names
+
+    CommandName:
+      description: "1 to 200 characters from `A-Z a-z 0-9 . _ : @ + -`, the first one a letter or a digit."
+      type: string
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,199}$'
+    Label:
+      description: |
+        A DNS label: 1 to 63 lower-case letters, digits and hyphens, with a letter
+        or a digit at both ends.
+      type: string
+      maxLength: 63
+      pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+
+    # ----------------------------------------------------------------- tasks
+
+    CreateTask:
+      allOf:
+        - $ref: '#/components/schemas/CreateTasksItem'
+        - type: object
+          required: [payload]
+          properties:
+            payload: {not: {type: 'null'}}
+    CreateTasksItem:
+      type: object
+      required: [command]
+      properties:
+        command:
+          description: |
+            The queue of the task. Workers claim by this name, and a queue does not
+            tell upper from lower case: `Render` and `render` are the same one.
+          $ref: '#/components/schemas/CommandName'
+        payload:
+          description: |
+            What the worker gets as input: any JSON value except `null`. In a batch,
+            an item without `expiresAt` can also have `null` or no payload, and its
+            worker gets `null`. A create alone refuses that. Numbers reach the
+            worker as they were sent, so a long ID such as `1234567890123456789`
+            keeps all its digits.
+        priority:
+          description: |
+            A task with a higher priority is claimed first. Nothing means 0. If the
+            command has a topic, the priority has to be one of its `priorityTiers`.
+            For any other command the server moves a value outside the range to the
+            nearest end.
+          type: integer
+          minimum: 0
+          maximum: 9
+        delaySeconds:
+          description: |
+            How long the task waits before it can be claimed, 30 days at most
+            (`limits.maxDelaySeconds`).
+          type: integer
+          minimum: 0
+        runAt:
+          description: |
+            When the task can be claimed, as an alternative to `delaySeconds` with
+            the same limit. If both are set, this one counts.
+          type: string
+          format: date-time
+        maxAttempts:
+          description: |
+            How many deliveries the task gets before it goes to the dead-letter
+            queue. Zero or nothing means the `maxAttempts` of its topic, and
+            without a topic the default of the server, which is 5 unless it is
+            configured otherwise.
+          type: integer
+          minimum: 0
+        maxDeferrals:
+          description: |
+            How often a worker may give the task back without a run. Zero or
+            nothing means the default of the server, which is 1000 unless it is
+            configured otherwise.
+          type: integer
+          minimum: 0
+        taskId:
+          description: |
+            An ID of your own for the task, by the rule for commands. A create with
+            the ID of a task that the tenant has returns that task. Use it without
+            `idempotencyKey` and `deduplicationKey`, and on a server with several
+            shards without `concurrencyKey`.
+          type: string
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,199}$'
+        idempotencyKey:
+          description: |
+            A key for this create. While its task is kept, another create with the
+            same key returns it. Next to a `concurrencyKey` it counts only among the
+            tasks of the command with that key. The key is any text without a NUL
+            character. Use it without `taskId` and `deduplicationKey`.
+          type: string
+        deduplicationKey:
+          description: |
+            A key for the work. While a task of the same command with this key
+            waits to be claimed, another create returns it; after that a create
+            makes a new task. Next to a `concurrencyKey` it counts only among the
+            tasks with that key. Use it without `taskId` and `idempotencyKey`.
+          type: string
+        concurrencyKey:
+          description: |
+            What the task has in common with other tasks of its command, such as the
+            customer they work for. Only so many tasks with the same key are
+            [in progress at once](https://github.com/osvaldoandrade/codeq/blob/main/docs/dispatch-limits.md#tasks-that-share-a-key).
+            The rest of them wait, and hold up no other task. It needs
+            [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+            2, and is answered with `feature_unavailable` below it.
+          type: string
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,127}$'
+        concurrencyLimit:
+          description: |
+            The task starts once fewer tasks with its `concurrencyKey` than this are
+            in progress. Zero or nothing means the `maxInFlightPerKey` of the topic,
+            and 1 if there is none. It cannot be used without a `concurrencyKey`.
+          type: integer
+          minimum: 0
+          maximum: 10000
+        webhook:
+          description: |
+            Where the server posts the result once the task is finished: an absolute
+            `http` or `https` URL that the operator allows.
+          type: string
+          format: uri
+        metadata:
+          description: |
+            Up to 16 texts that go with the task, such as an owner or a kind. The
+            server does not interpret them, and a listing can be filtered by them.
+            The task keeps them unchanged.
+          type: object
+          maxProperties: 16
+          propertyNames:
+            description: Keys that start with `codeq.` are reserved for the server.
+            pattern: '^[A-Za-z0-9._:@+-]{1,64}$'
+            not: {pattern: '^codeq\.'}
+          additionalProperties:
+            description: At most 256 bytes in UTF-8.
+            type: string
+            maxLength: 256
+        traceParent:
+          description: |
+            The W3C trace context of the task, in place of the header `traceparent`.
+            The server ignores a value that is not valid.
+          type: string
+        traceState:
+          description: The vendor part of the trace context. It counts only next to `traceParent`.
+          type: string
+        expiresAt:
+          description: |
+            When the task ends, whatever state it is in. A topic with
+            [`absoluteExpiry`](https://github.com/osvaldoandrade/codeq/blob/main/docs/absolute-expiry.md)
+            requires it, and other queues refuse it. It may be as far ahead as the
+            `retentionSeconds` of the topic.
+          type: string
+          format: date-time
+    CreateTasks:
+      type: object
+      required: [tasks]
+      properties:
+        tasks:
+          description: The tasks to create, 100 at most (`limits.maxCreateBatch`).
+          type: array
+          minItems: 1
+          items: {$ref: '#/components/schemas/CreateTasksItem'}
+    CreatedTasks:
+      type: object
+      required: [results]
+      properties:
+        results:
+          description: One entry per item, in the order of the request.
+          type: array
+          items:
+            oneOf:
+              - title: Created
+                type: object
+                required: [task]
+                properties:
+                  task: {$ref: '#/components/schemas/Task'}
+              - title: Refused
+                allOf:
+                  - $ref: '#/components/schemas/Error'
+                  - properties:
+                      error:
+                        enum:
+                          - invalid_request
+                          - idempotency_conflict
+                          - task_id_conflict
+                          - task_expired
+                          - queue_full
+                          - storage_capacity
+                          - absolute_expiry_capacity
+                          - internal
+                          - leader_unavailable
+                          - feature_unavailable
+                          - outcome_unknown
+      examples:
+        - results:
+            - task:
+                id: 1f0b6c0e-6d0c-4c39-9f0e-3f7a5b0d2c11
+                command: GENERATE_MASTER
+                payload: '{"jobId":"j-123"}'
+                status: PENDING
+                lastKnownLocation: PENDING_LIST
+                maxAttempts: 5
+                tenantId: acme
+                createdAt: '2026-12-25T09:59:58.1Z'
+                updatedAt: '2026-12-25T09:59:58.1Z'
+            - error: task_id_conflict
+              message: the task ID is taken
+    CancelTask:
+      type: object
+      properties:
+        reason:
+          description: |
+            Why, for people. 1024 bytes in UTF-8 at most. It is the `error` of the
+            task once that is cancelled.
+          type: string
+          maxLength: 1024
+    Task:
+      description: |
+        A task as the server has it. A field that does not apply is left out, and
+        so is a number that is 0.
+      type: object
+      required: [id, command, payload, status, createdAt, updatedAt]
+      properties:
+        id:
+          description: The `taskId` of the create, or an ID that the server chose.
+          type: string
+        command:
+          description: The queue of the task.
+          type: string
+        payload:
+          description: |
+            The payload of the create, as a string that holds JSON. The keys of its
+            objects can be in another order. Its numbers are as they were sent, and
+            can have more digits than a double holds.
+          type: string
+          contentMediaType: application/json
+          examples: ['{"orderId":1234567890123456789}']
+        priority:
+          description: From 0 to 9. A task with a higher one is claimed first.
+          type: integer
+        status: {$ref: '#/components/schemas/TaskStatus'}
+        lastKnownLocation:
+          description: Where the server last put the task. Use `status` instead; this is for support.
+          type: string
+          enum: [PENDING_LIST, DELAYED_ZSET, INPROG_SET, DLQ_SET, NONE]
+        workerId:
+          description: The worker that holds the task.
+          type: string
+        claimedAt:
+          description: When that worker claimed the task.
+          type: string
+          format: date-time
+        leaseUntil:
+          description: When its lease ends.
+          type: string
+          format: date-time
+        attempts:
+          description: |
+            How many deliveries of the task count, the one in hand included. A
+            deferral takes its delivery back.
+          type: integer
+        maxAttempts:
+          description: How many deliveries the task gets.
+          type: integer
+        deferrals:
+          description: How often the task was given back without a run.
+          type: integer
+        maxDeferrals:
+          description: The limit the create set for `deferrals`, if it set one.
+          type: integer
+        progress:
+          description: The last value a worker reported. Any JSON value.
+        error:
+          description: |
+            Why the task failed: the `error` of its result, the `reason` of its last
+            nack, or `MAX_ATTEMPTS`, `MAX_DEFERRALS`, `NOT_RETRYABLE` or
+            `LEASE_EXPIRED` when the worker gave no words. For a cancelled task it
+            is the reason of the cancel, or what the worker said when it stopped.
+          type: string
+        cancelRequestedAt:
+          description: |
+            When somebody asked to cancel the task while a worker held it. The task
+            keeps it, however it ends.
+          type: string
+          format: date-time
+        cancelReason:
+          description: The reason of that request, if it had one.
+          type: string
+        attemptLog:
+          description: |
+            How the last ten attempts ended, the oldest first. The answer to a claim
+            does not have it.
+          type: array
+          items: {$ref: '#/components/schemas/Attempt'}
+        deadLetter: {$ref: '#/components/schemas/DeadLetter'}
+        metadata:
+          description: The metadata of the create.
+          type: object
+          additionalProperties: {type: string}
+        webhook:
+          description: Where the server posts the result.
+          type: string
+        deduplicationKey:
+          description: The deduplication key of the create.
+          type: string
+        concurrencyKey:
+          description: |
+            The concurrency key of the create. Only so many tasks of the command with
+            the same one are in progress at once.
+          type: string
+        concurrencyLimit:
+          description: How many that are for this task, if its create set a limit.
+          type: integer
+        traceParent:
+          description: The W3C trace context to continue when you work on the task.
+          type: string
+        traceState:
+          description: The vendor part of the trace context.
+          type: string
+        tenantId:
+          description: The tenant of the task.
+          type: string
+        resultKey:
+          description: Present when the task has a result. The value says nothing else.
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          description: When the task last changed. A heartbeat and a progress report count.
+          type: string
+          format: date-time
+        finishedAt:
+          description: When the task completed, failed or was cancelled.
+          type: string
+          format: date-time
+        expiresAt:
+          description: When the task ends whatever its state, in a topic with `absoluteExpiry`.
+          type: string
+          format: date-time
+      examples:
+        - id: ws-1.export-42
+          command: EXPORT
+          payload: '{"exportId":"42"}'
+          status: COMPLETED
+          lastKnownLocation: NONE
+          attempts: 2
+          maxAttempts: 5
+          progress: {processed: 1000, total: 1000}
+          attemptLog:
+            - n: 1
+              workerId: worker-7
+              claimedAt: '2026-12-25T10:00:00.2Z'
+              endedAt: '2026-12-25T10:00:03.7Z'
+              outcome: nack
+              error: no disk
+            - n: 2
+              workerId: worker-3
+              claimedAt: '2026-12-25T10:00:09.1Z'
+              endedAt: '2026-12-25T10:00:21.4Z'
+              outcome: completed
+          metadata: {owner: billing}
+          tenantId: acme
+          resultKey: codeq:results
+          createdAt: '2026-12-25T09:59:58.1Z'
+          updatedAt: '2026-12-25T10:00:21.4Z'
+          finishedAt: '2026-12-25T10:00:21.4Z'
+    TaskStatus:
+      description: |
+        A task is `PENDING` until a worker claims it and `IN_PROGRESS` while the
+        worker holds it. It ends as `COMPLETED`, `FAILED` or `CANCELLED`. A failed
+        task is in the dead-letter queue and can be requeued.
+      type: string
+      enum: [PENDING, IN_PROGRESS, COMPLETED, FAILED, CANCELLED]
+    Attempt:
+      description: One delivery of a task that has ended.
+      type: object
+      required: [n, endedAt, outcome]
+      properties:
+        n:
+          description: |
+            What `attempts` was during the delivery. A delivery that did not count
+            gives its number to the next one.
+          type: integer
+        workerId:
+          description: The worker that held the task.
+          type: string
+        claimedAt:
+          type: string
+          format: date-time
+        endedAt:
+          type: string
+          format: date-time
+        outcome:
+          description: |
+            - `completed`, `failed`: the worker submitted a result with that status.
+            - `nack`: the worker gave the task back because its run failed.
+            - `deferred`: the worker gave the task back without a run, or the claim
+              did not reach it (`error` is then `UNDELIVERED`).
+            - `abandoned`: the worker gave up the task.
+            - `lease_expired`: the lease ran out.
+            - `cancelled`: the task was cancelled while the worker held it.
+          type: string
+          enum: [completed, failed, nack, deferred, abandoned, lease_expired, cancelled]
+        error:
+          description: |
+            The error or the reason that the worker gave, or the one of the cancel,
+            cut after 1 KiB.
+          type: string
+    DeadLetter:
+      description: |
+        The failed task that this one is a copy of. The server puts such a copy in
+        the queue of a dead-letter topic (`deadLetterTopicRef`), with the payload and
+        the metadata, and without the `webhook` and the `concurrencyKey`. The failed
+        task stays where it is.
+      type: object
+      required: [sourceCommand, taskId, attempts, failedAt]
+      properties:
+        sourceCommand:
+          description: The queue of the failed task.
+          type: string
+        taskId:
+          description: Its ID.
+          type: string
+        attempts:
+          description: How often it was delivered.
+          type: integer
+        error:
+          description: Why it failed.
+          type: string
+        failedAt:
+          description: When it failed.
+          type: string
+          format: date-time
+        path:
+          description: |
+            If the failed task was such a copy itself, the queues that the payload
+            was in before, the first one first.
+          type: array
+          items: {type: string}
+      examples:
+        - sourceCommand: payments-events
+          taskId: 4f0c8b1e-3f0a-4a52-9d6b-8c1f5e7a2d90
+          attempts: 5
+          error: MAX_ATTEMPTS
+          failedAt: '2026-12-25T10:00:21.4Z'
+    TaskPage:
+      type: object
+      required: [tasks]
+      properties:
+        tasks:
+          type: array
+          items: {$ref: '#/components/schemas/Task'}
+        nextCursor:
+          description: The `cursor` for the next page. The last page has none.
+          type: string
+    Cleanup:
+      type: object
+      properties:
+        limit:
+          description: The largest number of tasks to remove. Zero or nothing means 1000.
+          type: integer
+          minimum: 0
+        before:
+          description: |
+            Remove only the tasks whose retention was over at this time. It cannot
+            be in the future, and nothing means now.
+          type: string
+          format: date-time
+    CleanedUp:
+      type: object
+      required: [deleted, before, limit]
+      properties:
+        deleted:
+          description: How many tasks were removed.
+          type: integer
+        before:
+          description: The time that was applied, in whole seconds.
+          type: string
+          format: date-time
+        limit:
+          description: The `limit` of the request, and 0 when it had none.
+          type: integer
+      examples:
+        - {deleted: 12, before: '2026-12-25T10:00:00Z', limit: 5000}
+
+    # --------------------------------------------------------------- results
+
+    SubmitResult:
+      type: object
+      required: [status]
+      properties:
+        status:
+          description: How the task ended.
+          type: string
+          enum: [COMPLETED, FAILED, CANCELLED]
+        result:
+          description: |
+            What the work produced, as any JSON object. Leave it out if there is
+            nothing to report. Its numbers are kept as they were sent. One that no
+            double can hold, such as `1e400`, is refused with `invalid_request`, in a
+            batch for that item only.
+          type: object
+          additionalProperties: true
+        error:
+          description: |
+            Why the work failed. A `FAILED` task needs one. A `CANCELLED` one without
+            it gets the reason of the cancel.
+          type: string
+        artifacts:
+          description: Files that belong to the result.
+          type: array
+          items: {$ref: '#/components/schemas/ArtifactUpload'}
+        workerId:
+          description: Ignored. The worker is the subject of the token.
+          type: string
+      if:
+        title: A failed task
+        properties: {status: {const: FAILED}}
+      then:
+        required: [error]
+      else:
+        title: A completed or a cancelled task
+    ArtifactUpload:
+      description: |
+        A file by its `url`, or with its content in `contentBase64`. If it has
+        neither, the server drops it.
+      type: object
+      required: [name]
+      properties:
+        name:
+          description: |
+            What the file is called. With `contentBase64` it is a path that stays
+            with the result, such as `log.txt` or `logs/out.txt`. An empty one, or
+            one that leaves it, such as `../log.txt`, is refused.
+          type: string
+        url:
+          description: Where the file is. The server stores the URL and does not read it.
+          type: string
+        contentBase64:
+          description: The content of the file, which the server stores on its own disk.
+          type: string
+          contentEncoding: base64
+        contentType:
+          description: The media type of the content.
+          type: string
+    SubmitResults:
+      type: object
+      required: [results]
+      properties:
+        results:
+          description: The results to submit, 100 at most (`limits.maxResultBatch`).
+          type: array
+          minItems: 1
+          items:
+            allOf:
+              - type: object
+                required: [taskId]
+                properties:
+                  taskId:
+                    description: The task that the result is for.
+                    type: string
+              - $ref: '#/components/schemas/SubmitResult'
+    SubmittedResults:
+      type: object
+      required: [results]
+      properties:
+        results:
+          description: One entry per item, in the order of the request.
+          type: array
+          items:
+            type: object
+            required: [taskId]
+            properties:
+              taskId:
+                type: string
+            oneOf:
+              - title: Stored
+                required: [result]
+                properties:
+                  result: {$ref: '#/components/schemas/Result'}
+              - title: Refused
+                allOf:
+                  - $ref: '#/components/schemas/Error'
+                  - properties:
+                      error:
+                        enum:
+                          - invalid_request
+                          - not_lease_owner
+                          - task_not_found
+                          - task_not_in_progress
+                          - cancel_not_requested
+                          - internal
+                          - leader_unavailable
+                          - outcome_unknown
+      examples:
+        - results:
+            - taskId: invoice-42
+              result:
+                taskId: invoice-42
+                status: COMPLETED
+                result: {pages: 3}
+                completedAt: '2026-12-25T10:00:21.4Z'
+            - taskId: invoice-43
+              error: task_not_in_progress
+              message: this task is not in progress
+    Result:
+      description: The result of a task.
+      type: object
+      required: [taskId, status, completedAt]
+      properties:
+        taskId:
+          type: string
+        status:
+          type: string
+          enum: [COMPLETED, FAILED, CANCELLED]
+        result:
+          description: The `result` that the worker submitted. Left out if it had none, or an empty one.
+          type: object
+          additionalProperties: true
+        error:
+          description: The `error` that the worker submitted, or the reason of the cancel.
+          type: string
+        artifacts:
+          description: The files of the result, in the order the worker sent them.
+          type: array
+          items: {$ref: '#/components/schemas/Artifact'}
+        completedAt:
+          description: When the result was submitted, or when the task was cancelled.
+          type: string
+          format: date-time
+      examples:
+        - taskId: ws-1.export-42
+          status: COMPLETED
+          result: {ok: true}
+          completedAt: '2026-12-25T10:00:21.4Z'
+    Artifact:
+      description: A file of a result.
+      type: object
+      required: [name, url]
+      properties:
+        name:
+          type: string
+        url:
+          description: Where the file is. A file the server stored has a `file://` path on its disk.
+          type: string
+    TaskResult:
+      type: object
+      required: [task, result]
+      properties:
+        task: {$ref: '#/components/schemas/Task'}
+        result: {$ref: '#/components/schemas/Result'}
+
+    # --------------------------------------------------------------- workers
+
+    ClaimTask:
+      type: object
+      properties:
+        commands:
+          description: |
+            The commands to claim a task of, in the order to try them. Without any
+            the claim is for the commands that `eventTypes` of the token lists. `*`
+            there lists none, so a worker with that alone has to name them here.
+          type: array
+          items: {type: string}
+        leaseSeconds:
+          description: |
+            How long the worker holds the task, 12 hours at most
+            (`limits.maxLeaseSeconds`). Zero or nothing means the default of the
+            server, which is 300 unless it is configured otherwise.
+          type: integer
+          minimum: 0
+        waitSeconds:
+          description: |
+            How long the request waits for a task when there is none. The server
+            waits for 30 seconds at most, and not at all for zero or nothing.
+          type: integer
+          minimum: 0
+    ClaimTasks:
+      type: object
+      required: [count]
+      properties:
+        count:
+          description: The largest number of tasks to claim, 10 at most (`limits.maxClaimBatch`).
+          type: integer
+          minimum: 1
+        commands:
+          description: The commands to claim tasks of, as for a single claim.
+          type: array
+          items: {type: string}
+        leaseSeconds:
+          description: How long the worker holds each task, as for a single claim.
+          type: integer
+          minimum: 0
+    ClaimedTasks:
+      type: object
+      required: [tasks]
+      properties:
+        tasks:
+          type: array
+          minItems: 1
+          items: {$ref: '#/components/schemas/Task'}
+        error:
+          description: Why there are not more tasks, if the claim failed on the way.
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          description: The same for people.
+          type: string
+    Heartbeat:
+      type: object
+      properties:
+        extendSeconds:
+          description: |
+            How long the lease lasts from now, 12 hours at most
+            (`limits.maxLeaseSeconds`). Zero or nothing means the default of the
+            server, which is 300 unless it is configured otherwise.
+          type: integer
+          minimum: 0
+    LeaseKept:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+          enum: [true]
+        cancelRequested:
+          description: |
+            `true` once somebody has asked to cancel the task, and left out before.
+            The worker keeps the task until it ends it.
+          type: boolean
+      examples:
+        - {ok: true}
+        - {ok: true, cancelRequested: true}
+    ReportProgress:
+      description: The server refuses a body with any other field.
+      type: object
+      required: [progress]
+      properties:
+        progress:
+          description: Any JSON value except `null`, 64 KiB at most without its white space.
+          not: {type: 'null'}
+      additionalProperties: false
+    Nack:
+      type: object
+      properties:
+        delaySeconds:
+          description: |
+            How long the task waits before it can be claimed again. For zero or
+            nothing it does not wait.
+          type: integer
+          minimum: 0
+        backoff:
+          description: |
+            `true` leaves the delay to the `retry` of the topic, or to the backoff of
+            the server if there is none. It usually grows with each attempt. Do not
+            send `delaySeconds` with it.
+          type: boolean
+        retryable:
+          description: |
+            `false` fails the task at once, whatever attempts it has left: no other
+            run can help. Nothing means `true`.
+          type: boolean
+        reason:
+          description: |
+            Why the run failed. It is in the log of the attempts, and it is the
+            `error` of the task if this was its last delivery.
+          type: string
+      if:
+        title: With backoff
+        required: [backoff]
+        properties: {backoff: {const: true}}
+      then:
+        properties: {delaySeconds: {const: 0}}
+      else:
+        title: Without backoff
+    Nacked:
+      type: object
+      required: [status, delaySeconds]
+      properties:
+        status:
+          description: |
+            `requeued` when the task can be claimed again, `dlq` when it failed, and
+            `cancelled` when somebody had asked to cancel it.
+          type: string
+          enum: [requeued, dlq, cancelled]
+        delaySeconds:
+          description: How long the task waits before it can be claimed again.
+          type: integer
+          minimum: 0
+      examples:
+        - {status: requeued, delaySeconds: 30}
+    Defer:
+      type: object
+      properties:
+        delaySeconds:
+          description: |
+            How long the task waits before it can be claimed again. For zero or
+            nothing it does not wait.
+          type: integer
+          minimum: 0
+        reason:
+          description: Why the task was not run. It is in the log of the attempts.
+          type: string
+    Deferred:
+      type: object
+      required: [status, delaySeconds, deferrals]
+      properties:
+        status:
+          description: |
+            `deferred` when the delivery does not count. Once the task has used up
+            its deferrals it is `requeued`, or `dlq` when the task failed. It is
+            `cancelled` when somebody had asked to cancel the task.
+          type: string
+          enum: [deferred, requeued, dlq, cancelled]
+        delaySeconds:
+          description: How long the task waits before it can be claimed again.
+          type: integer
+          minimum: 0
+        deferrals:
+          description: How often the task was given back without a run.
+          type: integer
+          minimum: 0
+      examples:
+        - {status: deferred, delaySeconds: 30, deferrals: 1}
+    Abandoned:
+      type: object
+      required: [status]
+      properties:
+        status:
+          description: |
+            `requeued` when the task can be claimed again, `dlq` when it had used up
+            its deferrals and its attempts, and `cancelled` when somebody had asked
+            to cancel it.
+          type: string
+          enum: [requeued, dlq, cancelled]
+      examples:
+        - {status: requeued}
+    CreateSubscription:
+      type: object
+      required: [callbackUrl]
+      properties:
+        callbackUrl:
+          description: |
+            Where the server posts when a task is ready: an absolute `http` or
+            `https` URL that the operator allows.
+          type: string
+          format: uri
+        eventTypes:
+          description: |
+            The commands to be called for. Without any they are the ones that
+            `eventTypes` of the token lists. For a token with `*` they are then
+            `GENERATE_MASTER` and `GENERATE_CREATIVE`.
+          type: array
+          items: {type: string}
+        ttlSeconds:
+          description: How long the subscription lasts. Zero or nothing means 60.
+          type: integer
+          minimum: 0
+        deliveryMode:
+          description: |
+            - `fanout`, or nothing: every subscription is called.
+            - `group`: the subscriptions with the same `groupId` take turns.
+            - `hash`: one of the subscriptions with this mode is called, another one
+              each minute.
+          type: string
+          enum: [fanout, group, hash]
+        groupId:
+          description: The group. The mode `group` needs one.
+          type: string
+        minIntervalSeconds:
+          description: The shortest time between two calls. Zero or nothing means no limit.
+          type: integer
+          minimum: 0
+      if:
+        title: The mode group
+        required: [deliveryMode]
+        properties: {deliveryMode: {const: group}}
+      then:
+        required: [groupId]
+        properties: {groupId: {minLength: 1}}
+      else:
+        title: The other modes
+    RenewSubscription:
+      type: object
+      properties:
+        ttlSeconds:
+          description: How long the subscription lasts from now. Zero or nothing means 60.
+          type: integer
+          minimum: 0
+    Subscription:
+      type: object
+      required: [subscriptionId, expiresAt]
+      properties:
+        subscriptionId:
+          type: string
+        expiresAt:
+          description: When the subscription ends unless it is renewed.
+          type: string
+          format: date-time
+      examples:
+        - {subscriptionId: 0b0f7f0e-9d2f-4f0e-8f55-0d1a7c1f7a55, expiresAt: '2026-12-25T10:05:00Z'}
+
+    # ---------------------------------------------------------------- queues
+
+    QueueCounts:
+      description: |
+        The number of tasks in each queue. A key is
+        `codeq:q:<command>:<tenant>:<state>`, with the command in lower case. The
+        state is `pending:<priority>` for the tasks that can be claimed, `delayed`,
+        `inprog` or `dlq`. A queue without tasks is not listed, and the key of tasks
+        without a tenant has no `<tenant>`.
+      type: object
+      additionalProperties: {type: integer, minimum: 1}
+      examples:
+        - {'codeq:q:generate_master:acme:pending:3': 12, 'codeq:q:generate_master:acme:dlq': 1}
+    QueueStats:
+      description: The tasks of a queue by the state they are in, its pause and its limits.
+      allOf:
+        - type: object
+          required: [ready, delayed, inProgress, dlq]
+          properties:
+            ready:
+              description: Tasks that can be claimed, as soon as a pause and the limits allow it.
+              type: integer
+              minimum: 0
+            delayed:
+              description: Tasks that wait for their time.
+              type: integer
+              minimum: 0
+            inProgress:
+              description: Tasks that a worker holds.
+              type: integer
+              minimum: 0
+            dlq:
+              description: Failed tasks.
+              type: integer
+              minimum: 0
+            inFlight:
+              description: |
+                Tasks in progress that count toward `maxInFlight`, in the shards that
+                this node leads. A node that leads none leaves out this field and the
+                ones that follow, up to `held`.
+              type: integer
+              minimum: 0
+            maxInFlight:
+              description: The `maxConsumers` of the topic. Left out if there is no limit.
+              type: integer
+              minimum: 1
+            tenantInFlight:
+              description: |
+                Tasks in progress in all queues of the tenant. Left out if there is no
+                limit for them.
+              type: integer
+              minimum: 0
+            tenantMaxInFlight:
+              description: That limit, which the operator sets (`limits.tenantMaxInFlight`).
+              type: integer
+              minimum: 1
+            maxDispatchPerSecond:
+              description: The rate of the topic. Left out if it has none.
+              type: number
+            throttled:
+              description: |
+                `true` when tasks can be claimed and the next one waits for the rate.
+                Left out otherwise.
+              type: boolean
+            parked:
+              description: |
+                How many of the `ready` tasks wait for their `concurrencyKey`, as far
+                as the leader has them in memory. Left out if none does.
+              type: integer
+              minimum: 1
+            held:
+              description: |
+                How many of the `delayed` tasks hold up the ones behind them with the
+                same `concurrencyKey`, because the topic is `ordered`. Left out if none
+                does.
+              type: integer
+              minimum: 1
+        - $ref: '#/components/schemas/QueuePause'
+      examples:
+        - command: GENERATE_MASTER
+          ready: 112
+          delayed: 0
+          inProgress: 20
+          dlq: 1
+          paused: false
+          inFlight: 20
+          maxInFlight: 20
+    ChangeQueue:
+      type: object
+      properties:
+        reason:
+          description: Why, for people. 500 characters at most.
+          type: string
+          maxLength: 500
+    QueuePause:
+      description: Whether a queue is paused. The other fields are there only while it is.
+      type: object
+      required: [command, paused]
+      properties:
+        command:
+          description: The name of the queue.
+          type: string
+        paused:
+          type: boolean
+        pausedAt:
+          description: When the pause began.
+          type: string
+          format: date-time
+        pausedBy:
+          description: The subject of the token that paused the queue.
+          type: string
+        pauseReason:
+          description: The `reason` of the pause, if it has one.
+          type: string
+      examples:
+        - command: GENERATE_MASTER
+          paused: true
+          pausedAt: '2026-12-25T10:00:00.4Z'
+          pausedBy: ops@acme.example
+          pauseReason: the image service is down
+    PurgedQueue:
+      type: object
+      required: [purged, remaining]
+      properties:
+        purged:
+          description: How many tasks this request deleted.
+          type: integer
+          minimum: 0
+        remaining:
+          description: Whether the state still has tasks.
+          type: boolean
+      examples:
+        - {purged: 500, remaining: true}
+    RequeuedDeadLetters:
+      type: object
+      required: [requeued, remaining]
+      properties:
+        requeued:
+          description: How many tasks this request put back.
+          type: integer
+          minimum: 0
+        remaining:
+          description: Whether the dead-letter queue still has tasks.
+          type: boolean
+      examples:
+        - {requeued: 100, remaining: true}
+
+    # ---------------------------------------------------------------- topics
+
+    TopicPolicy:
+      description: |
+        The policy of a topic. The server refuses a request with any other field.
+
+        `maxConsumers`, `maxDispatchPerSecond`, `dispatchBurst`,
+        `maxInFlightPerKey` and `ordered` are the
+        [dispatch limits](https://github.com/osvaldoandrade/codeq/blob/main/docs/dispatch-limits.md)
+        of the queue.
+      type: object
+      required: [priorityTiers, maxAttempts]
+      properties:
+        priorityTiers:
+          description: |
+            The priorities that a task may have, from 0 to 9. A create with another
+            one is refused, and one without a priority has 0. The answer has them in
+            rising order. A topic from an older release can have 10, which counts as
+            9.
+          type: array
+          minItems: 1
+          maxItems: 10
+          uniqueItems: true
+          items: {type: integer, minimum: 0, maximum: 10}
+        maxAttempts:
+          description: How many deliveries a task gets if its create does not say.
+          type: integer
+          minimum: 1
+          maximum: 100
+        retry: {$ref: '#/components/schemas/Retry'}
+        deadLetterTopicRef:
+          description: |
+            The topic that gets a copy of every task that fails, as long as there is
+            a topic with this name. The failed task stays in the dead-letter queue of
+            its command. It has to be another topic whose own `deadLetterTopicRef`
+            does not lead back to this one. Nothing or an empty text means none. It
+            has no effect if one of the two topics has `absoluteExpiry`.
+          type: string
+          maxLength: 63
+          pattern: '^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$'
+        retentionSeconds:
+          description: |
+            How long a task that completed or was cancelled is kept, with its result,
+            after it finished. Zero or nothing means a day. With `absoluteExpiry` it
+            is required, and it is the furthest that `expiresAt` of a create may be
+            ahead.
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        dlqRetentionSeconds:
+          description: |
+            How long a failed task is kept after it failed. Zero or nothing means 14
+            days. It cannot be used with `absoluteExpiry`.
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        maxConsumers:
+          description: |
+            How many tasks of the queue may be in progress at once. Zero or nothing
+            is no limit.
+          type: integer
+          minimum: 0
+          maximum: 10000
+        maxDispatchPerSecond:
+          description: |
+            How many tasks of the queue the workers get per second in the long run, at
+            least 0.001. With 0.5 it is one task every two seconds. Zero or nothing is
+            no limit.
+          type: number
+          minimum: 0
+          maximum: 100000
+        dispatchBurst:
+          description: |
+            How many tasks the workers get at once after a quiet time. It needs
+            `maxDispatchPerSecond`. Zero or nothing means what that allows in one
+            second, and at least one task.
+          type: integer
+          minimum: 0
+          maximum: 100000
+        maxInFlightPerKey:
+          description: |
+            How many tasks with the same `concurrencyKey` may be in progress at once,
+            for the tasks that have no `concurrencyLimit` of their own. Zero or
+            nothing means 1.
+          type: integer
+          minimum: 0
+          maximum: 10000
+        ordered:
+          description: |
+            With `true`, the tasks of a `concurrencyKey` are delivered one at a time
+            and in the order of their creation, whatever limits they have. A task
+            that comes back is delivered again before the ones behind it. It needs a
+            single priority in `priorityTiers`, and `maxInFlightPerKey` cannot be more
+            than 1 with it.
+          type: boolean
+        absoluteExpiry:
+          description: |
+            With `true`, every task of the topic has a deadline (`expiresAt`), after
+            which it is gone whatever its state. This applies only to the command that
+            is spelled like the topic. See
+            [absolute expiry](https://github.com/osvaldoandrade/codeq/blob/main/docs/absolute-expiry.md).
+          type: boolean
+        visibilityFloor:
+          description: |
+            Hides and removes the tasks that were created at this time or before. It
+            needs `absoluteExpiry`, cannot be in the future, and never goes back: the
+            answer can have a later one than the request.
+          type: string
+          format: date-time
+      if:
+        title: With absoluteExpiry
+        required: [absoluteExpiry]
+        properties: {absoluteExpiry: {const: true}}
+      then:
+        required: [retentionSeconds]
+        properties: {retentionSeconds: {minimum: 1}, dlqRetentionSeconds: {const: 0}}
+      else:
+        title: Without absoluteExpiry
+        properties: {visibilityFloor: false}
+    Retry:
+      description: |
+        How long a task waits for its next delivery after its lease ran out, or after
+        a nack with `backoff`. Without it the server uses its own `backoffPolicy`.
+      type: object
+      required: [policy, baseSeconds, maxSeconds]
+      properties:
+        policy:
+          description: |
+            - `fixed`: always `baseSeconds`.
+            - `linear`: `baseSeconds` for each attempt so far.
+            - `exponential`: `baseSeconds` doubled once for each attempt so far, so
+              twice `baseSeconds` after the first one.
+            - `exp_full_jitter`: a random time from 0 to the one of `exponential`.
+            - `exp_equal_jitter`: a random time from half of that one to all of it.
+          type: string
+          enum: [fixed, linear, exponential, exp_full_jitter, exp_equal_jitter]
+        baseSeconds:
+          description: What the delay is computed from. `maxSeconds` at most.
+          type: integer
+          minimum: 1
+          maximum: 2592000
+        maxSeconds:
+          description: The longest delay, 30 days at most.
+          type: integer
+          minimum: 1
+          maximum: 2592000
+    Topic:
+      type: object
+      required: [topicId, tenantId, topicName, policy, version, createdAt, updatedAt]
+      properties:
+        topicId:
+          description: The tenant and the name, with a dot between them.
+          type: string
+        tenantId:
+          type: string
+        topicName:
+          type: string
+        policy:
+          description: The policy. An empty `deadLetterTopicRef` means that there is none.
+          $ref: '#/components/schemas/TopicPolicy'
+          required: [deadLetterTopicRef]
+        version:
+          description: Starts at 1 and goes up with every change of the policy.
+          type: integer
+          minimum: 1
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          description: When the policy last changed.
+          type: string
+          format: date-time
+      examples:
+        - topicId: acme.payments-events
+          tenantId: acme
+          topicName: payments-events
+          policy:
+            priorityTiers: [1, 3, 5]
+            maxAttempts: 5
+            retry: {policy: exponential, baseSeconds: 10, maxSeconds: 600}
+            deadLetterTopicRef: payments-events-dlq
+            retentionSeconds: 604800
+          version: 1
+          createdAt: '2026-12-25T10:00:00Z'
+          updatedAt: '2026-12-25T10:00:00Z'
+
+    # ------------------------------------------------------------- schedules
+
+    ScheduleSpec:
+      description: |
+        A cron rule and the task to create at each of its slots. The server refuses
+        a request with any other field.
+      type: object
+      required: [cron, command]
+      properties:
+        cron:
+          description: |
+            Five fields (minute, hour, day of the month, month, day of the week), or a
+            descriptor such as `@hourly`, `@daily` or `@every 30s`. Sunday is `0` or
+            `7`. The time zone belongs in `timezone`.
+          type: string
+        timezone:
+          description: The IANA name of the time zone the rule is in. Nothing means UTC.
+          type: string
+        command:
+          description: The command of the tasks.
+          $ref: '#/components/schemas/CommandName'
+        payload:
+          description: The payload of the tasks. Any JSON value; nothing means `null`.
+        priority:
+          description: |
+            The priority of the tasks. Nothing means 0. If the command has a topic, it
+            has to be one of its `priorityTiers`.
+          type: integer
+          minimum: 0
+          maximum: 9
+        maxAttempts:
+          description: How many deliveries a task gets. Zero or nothing means the same as for a create.
+          type: integer
+          minimum: 0
+          maximum: 100
+        webhook:
+          description: Where the server posts the result of each task, as for a create.
+          type: string
+          format: uri
+        paused:
+          description: |
+            `true` keeps the schedule without creating tasks. Slots that pass are not
+            made up for.
+          type: boolean
+        jitterSeconds:
+          description: |
+            Delays the task of each slot by a random number of seconds from 0 to this
+            one, so that schedules with the same slots do not run in the same second.
+          type: integer
+          minimum: 0
+          maximum: 3600
+        catchUp: {$ref: '#/components/schemas/CatchUp'}
+        overlap:
+          description: |
+            Whether a slot fires while the task of the slot before it waits or runs.
+            `skip` leaves the slot out. Nothing means `allow`.
+          type: string
+          enum: [allow, skip]
+    CatchUp:
+      description: |
+        What happens to the slots that nobody fired in time, because no server led or
+        no task could be created. A slot is in time for a minute, and until the next
+        one comes. Without this field it is the policy `one`.
+      type: object
+      required: [policy]
+      properties:
+        policy:
+          description: |
+            - `one`: the first missed slot fires, and the schedule goes on with the
+              next slot from now.
+            - `none`: no missed slot fires.
+            - `all`: every missed slot fires, the oldest first, up to `max` of them.
+          type: string
+          enum: [none, one, all]
+        max:
+          description: |
+            How many missed slots the policy `all` fires after an outage. Zero or
+            nothing means 10. The other policies take no `max`.
+          type: integer
+          minimum: 0
+          maximum: 100
+      if:
+        title: The policy all
+        properties: {policy: {const: all}}
+      else:
+        title: The other policies
+        properties: {max: {const: 0}}
+    Schedule:
+      type: object
+      required: [scheduleId, tenantId, name, spec, version, nextRunAt, createdAt, updatedAt]
+      properties:
+        scheduleId:
+          description: The tenant and the name, with a dot between them.
+          type: string
+        tenantId:
+          type: string
+        name:
+          type: string
+        spec: {$ref: '#/components/schemas/ScheduleSpec'}
+        version:
+          description: Starts at 1 and goes up with every change of the spec.
+          type: integer
+          minimum: 1
+        nextRunAt:
+          description: The next slot. While the schedule is paused it is `0001-01-01T00:00:00Z`.
+          type: string
+          format: date-time
+        lastRunAt:
+          description: The last slot that fired.
+          type: string
+          format: date-time
+        lastTaskId:
+          description: The task of that slot.
+          type: string
+        catchUpRuns:
+          description: |
+            While the schedule catches up with the policy `all`, how many missed slots
+            it has gone through.
+          type: integer
+          minimum: 1
+        recentRuns:
+          description: |
+            What became of the last slots, with the runs by hand between them: ten
+            entries at most, the latest first. The list of all schedules leaves it
+            out.
+          type: array
+          items: {$ref: '#/components/schemas/ScheduleRun'}
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          description: When the spec last changed. A slot that fires does not count.
+          type: string
+          format: date-time
+      examples:
+        - scheduleId: acme.nightly-sync
+          tenantId: acme
+          name: nightly-sync
+          spec:
+            cron: 0 3 * * *
+            timezone: America/Sao_Paulo
+            command: SYNC
+            payload: {full: true}
+          version: 1
+          nextRunAt: '2026-12-26T06:00:00Z'
+          lastRunAt: '2026-12-25T06:00:00Z'
+          lastTaskId: 6a7f7b0e-0f43-4b53-9f0b-6a0a4b6f1c02
+          recentRuns:
+            - firedAt: '2026-12-25T10:12:40.5Z'
+              taskId: 1d9d6f0c-58a5-4b1e-8a35-2f1f0a3f9a77
+              outcome: manual
+            - slot: '2026-12-25T06:00:00Z'
+              firedAt: '2026-12-25T06:00:00.4Z'
+              taskId: 6a7f7b0e-0f43-4b53-9f0b-6a0a4b6f1c02
+              outcome: fired
+          createdAt: '2026-12-01T12:00:00Z'
+          updatedAt: '2026-12-01T12:00:00Z'
+    ScheduleRun:
+      type: object
+      required: [outcome]
+      properties:
+        slot:
+          description: The slot. A run by hand has none.
+          type: string
+          format: date-time
+        firedAt:
+          description: When the task was created. Left out if none was.
+          type: string
+          format: date-time
+        taskId:
+          description: The task. Left out if none was created.
+          type: string
+        outcome:
+          description: |
+            - `fired`: the slot created the task.
+            - `skipped_overlap`: the task of the slot before it was not finished, and
+              `overlap` is `skip`.
+            - `missed`: nobody fired the slot in time, and `catchUp` gave it up. Or
+              its queue was full.
+            - `manual`: somebody ran the schedule by hand.
+          type: string
+          enum: [fired, skipped_overlap, missed, manual]
+    Schedules:
+      type: object
+      required: [schedules]
+      properties:
+        schedules:
+          type: array
+          items: {$ref: '#/components/schemas/Schedule'}
+
+    # ----------------------------------------------------------------- audit
+
+    AuditPage:
+      type: object
+      required: [records]
+      properties:
+        records:
+          type: array
+          items: {$ref: '#/components/schemas/AuditRecord'}
+        nextCursor:
+          description: The `cursor` for the next page. The last page has none.
+          type: string
+      examples:
+        - records:
+            - id: 5b1c7f0a-5c0e-4a53-a1a2-8f3f0d8b7d10
+              at: '2026-12-25T10:05:12.4Z'
+              tenantId: acme
+              actor: ops@acme.example
+              action: queue.purge
+              target: GENERATE_MASTER
+              requestId: 9f86d081884c7d659a2feaa0c55ad015
+              outcome: succeeded
+              detail: {state: dlq, purged: 37, remaining: false}
+            - id: 0b9a5f0e-6f0d-4c39-9d0e-0f6d1c1f7a55
+              at: '2026-12-25T10:00:00.4Z'
+              tenantId: acme
+              actor: ops@acme.example
+              action: topic.upsert
+              target: payments-events
+              requestId: 4a7c2f51-7a53-4c84-a1f5-6d0d8f1f9b3e
+              outcome: succeeded
+              versionBefore: 3
+              versionAfter: 4
+    AuditAction:
+      description: |
+        What the administrator did to what.
+        [Audit trail](https://github.com/osvaldoandrade/codeq/blob/main/docs/audit.md#actions)
+        lists the request of each action. A later release may add actions.
+      type: string
+      enum:
+        - topic.upsert
+        - topic.delete
+        - schedule.upsert
+        - schedule.delete
+        - schedule.run
+        - queue.pause
+        - queue.resume
+        - queue.purge
+        - task.requeue
+        - task.delete
+        - task.cancel
+        - task.cleanup
+        - dlq.requeue
+    AuditRecord:
+      description: |
+        One action of an administrator. A long text of a client is cut and ends in
+        `…`: `actor` and `target` after 256 characters, `requestId` after 128, and
+        a text in `detail` after 500.
+      type: object
+      required: [id, at, tenantId, actor, action, target, requestId, outcome]
+      properties:
+        id:
+          type: string
+        at:
+          description: When the action was done or refused, by the clock of the leader.
+          type: string
+          format: date-time
+        tenantId:
+          description: The tenant of the token.
+          type: string
+        actor:
+          description: The subject of the token.
+          type: string
+        action: {$ref: '#/components/schemas/AuditAction'}
+        target:
+          description: |
+            The topic, the schedule, the queue or the task. Empty for a cleanup, which
+            is for the whole tenant.
+          type: string
+        requestId:
+          description: The `X-Request-Id` of the request.
+          type: string
+        outcome:
+          description: |
+            - `succeeded`: the action changed something.
+            - `refused`: a rule of the server refused it. `code` says which one.
+            - `partial`: the action works in steps, and one of them failed. `detail`
+              counts what the steps before it did.
+            - `unknown`: nobody knows whether all of it was written. `detail` counts
+              what is known to be done.
+          type: string
+          enum: [succeeded, refused, partial, unknown]
+        code:
+          description: The error code of the answer. A success has none.
+          $ref: '#/components/schemas/ErrorCode'
+        versionBefore:
+          description: The version of the topic or the schedule before. Left out if it did not exist.
+          type: integer
+          minimum: 1
+        versionAfter:
+          description: The version afterwards. Left out if it is gone.
+          type: integer
+          minimum: 1
+        detail:
+          description: Facts that belong to the action.
+          type: object
+          properties:
+            command:
+              description: The command of the task or of the schedule.
+              type: string
+            taskId:
+              description: The task that a run of a schedule created.
+              type: string
+            status:
+              description: The status of a task before it was deleted or cancelled.
+              $ref: '#/components/schemas/TaskStatus'
+            paused:
+              description: Whether the schedule is paused now.
+              type: boolean
+            reason:
+              description: The `reason` of a pause, a resume or a cancel, if the request has one.
+              type: string
+            state:
+              description: The `state` of a purge.
+              type: string
+              enum: [ready, delayed, dlq]
+            purged:
+              description: How many tasks a purge deleted.
+              type: integer
+              minimum: 0
+            requeued:
+              description: How many dead letters were requeued.
+              type: integer
+              minimum: 0
+            deleted:
+              description: How many tasks a cleanup deleted.
+              type: integer
+              minimum: 0
+            remaining:
+              description: Whether a purge or a requeue of the dead letters left some.
+              type: boolean
+            before:
+              description: The `before` of a cleanup.
+              type: string
+              format: date-time
+
+    # --------------------------------------------------------------- cluster
+
+    RaftStatus:
+      type: object
+      required: [enabled, numGroups]
+      properties:
+        enabled:
+          description: Whether the server runs with Raft.
+          type: boolean
+        numGroups:
+          type: integer
+          minimum: 0
+        groups:
+          description: The groups in the order of their shards. Left out without Raft.
+          type: array
+          items: {$ref: '#/components/schemas/RaftGroup'}
+      examples:
+        - enabled: true
+          numGroups: 1
+          groups:
+            - shardIdx: 0
+              isLeader: false
+              selfId: codeq-1
+              selfAddr: codeq-1.codeq-headless:7000
+              leaderId: codeq-0
+              leaderAddr: codeq-0.codeq-headless:7000
+              leaderHTTPAddr: http://codeq-0.codeq-headless:8080
+              hasLeader: true
+    RaftGroup:
+      type: object
+      required: [shardIdx, isLeader, selfId, selfAddr, leaderId, leaderAddr, hasLeader]
+      properties:
+        shardIdx:
+          description: The shard of the group. The first one is 0.
+          type: integer
+          minimum: 0
+        isLeader:
+          description: Whether this node leads the group.
+          type: boolean
+        selfId:
+          description: The ID of this node.
+          type: string
+        selfAddr:
+          description: The Raft address of this node.
+          type: string
+        leaderId:
+          description: The ID of the leader. Empty while there is none.
+          type: string
+        leaderAddr:
+          description: The Raft address of the leader. Empty while there is none.
+          type: string
+        leaderHTTPAddr:
+          description: The HTTP address of the leader, if it is configured.
+          type: string
+        hasLeader:
+          description: Whether the group has a leader.
+          type: boolean
+
+    # ---------------------------------------------------------------- health
+
+    Liveness:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+      examples:
+        - {status: ok}
+    Readiness:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        checks:
+          description: The result of each check.
+          type: array
+          items: {$ref: '#/components/schemas/ReadinessCheck'}
+      examples:
+        - status: ok
+          checks:
+            - {name: storage, status: ok}
+            - {name: raft, status: ok}
+    ReadinessCheck:
+      type: object
+      required: [name, status]
+      properties:
+        name:
+          description: '`storage`, and `raft` in a Raft cluster.'
+          type: string
+        status:
+          type: string
+          enum: [ok, failed, timeout]
+    RaftReadiness:
+      type: object
+      required: [schemaVersion, selfId, numGroups, verifiedGroups]
+      properties:
+        schemaVersion:
+          type: string
+          enum: [raft-readiness/v1]
+        selfId:
+          description: The ID of this node. Empty without Raft.
+          type: string
+        numGroups:
+          type: integer
+          minimum: 0
+        verifiedGroups:
+          description: The groups that this node leads with a quorum.
+          type: array
+          items: {type: integer, minimum: 0}
+      examples:
+        - {schemaVersion: raft-readiness/v1, selfId: codeq-0, numGroups: 2, verifiedGroups: [0, 1]}
+    Version:
+      type: object
+      required:
+        - version
+        - commit
+        - builtAt
+        - goVersion
+        - minClusterVersion
+        - maxClusterVersion
+        - clusterVersion
+      properties:
+        version:
+          description: The release, or `dev` for a build without one.
+          type: string
+        commit:
+          description: The commit the server was built from, or `unknown`.
+          type: string
+        builtAt:
+          description: When the server was built, or `unknown`.
+          type: string
+        goVersion:
+          description: The Go release it was built with.
+          type: string
+        minClusterVersion:
+          description: The lowest cluster version this build can run at.
+          type: integer
+          minimum: 0
+        maxClusterVersion:
+          description: The highest cluster version this build can run at.
+          type: integer
+          minimum: 0
+        clusterVersion:
+          description: The cluster version as this node knows it.
+          type: integer
+          minimum: 0
+        pinnedClusterVersion:
+          description: The `raft.maxClusterVersion` of this node, when it is set.
+          type: integer
+          minimum: 0
+        clusterId:
+          description: The cluster this node belongs to, once it has an ID.
+          type: string
+        nodeId:
+          description: The `raft.selfId` of this node. Left out without Raft.
+          type: string
+      examples:
+        - version: 0.7.0
+          commit: 3f0677db8a5d6a2f0f0f4a8f3a5e3f1f0b7a9c11
+          builtAt: '2026-12-25T12:00:00Z'
+          goVersion: go1.26.12
+          minClusterVersion: 0
+          maxClusterVersion: 2
+          clusterVersion: 2
+          clusterId: 5b0d6c0e-58f1-4ac5-9d55-1f2a0c7b9e10
+          nodeId: codeq-0
