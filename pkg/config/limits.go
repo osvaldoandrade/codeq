@@ -6,7 +6,7 @@ import (
 	"math"
 )
 
-// Defaults of the limits group.
+// Defaults of the limits group. A quota has none: it is off until it is set.
 const (
 	DefaultMaxBodyBytes    = int64(1 << 20)
 	DefaultMaxDelaySeconds = 30 * 24 * 60 * 60
@@ -17,6 +17,8 @@ const (
 	// DefaultMinScheduleIntervalSeconds allows every schedule: no rule fires
 	// more often than once a second.
 	DefaultMinScheduleIntervalSeconds = 1
+
+	DefaultMaxReadyPerStream = int64(1024)
 )
 
 const (
@@ -28,13 +30,16 @@ const (
 	minBodyBytes  = int64(1 << 10)
 	maxBodyBytes  = int64(256 << 20)
 	maxBatchItems = 10000
+	maxQuota      = int64(1e12)
 )
 
 // LimitsConfig declares how large a request may be, how far ahead a task may
 // be scheduled, how long a lease may last, how many items one batch may hold,
-// how often a schedule may fire and how many tasks a tenant may have in progress
-// (docs/limits.md). The server refuses a request over a limit and never cuts it
-// down to the limit. Zero means the default.
+// how often a schedule may fire, how many tasks a tenant may have in progress and
+// how much it may keep on the server (docs/limits.md). The server refuses a
+// request over a limit and never cuts it down to the limit.
+//
+// Zero means the default, except where a field says that it means no limit.
 type LimitsConfig struct {
 	// MaxBodyBytes bounds the body of a create, a batch create, a result and
 	// a batch of results (default 1 MiB, at most 16 MiB in Raft mode). On the
@@ -66,22 +71,42 @@ type LimitsConfig struct {
 	// waits like one that finds its queue empty. Shards that different nodes
 	// lead are counted apart. Env LIMITS_TENANT_MAX_IN_FLIGHT.
 	TenantMaxInFlight int `yaml:"tenantMaxInFlight"`
+	// MaxReadyPerStream bounds the Ready requests that one worker stream holds
+	// open, each waiting for a task (default 1024). Zero means no limit, and
+	// nil the default. Env LIMITS_MAX_READY_PER_STREAM.
+	MaxReadyPerStream *int64 `yaml:"maxReadyPerStream"`
+
+	// The quotas. Each one is off, which is zero, until it is set.
+	//
+	// MaxQueuedPerQueue bounds the tasks that wait in one queue, which is one
+	// command of one tenant, ready and delayed tasks together. The nodes of a
+	// cluster each count the shards they lead.
+	// Env LIMITS_MAX_QUEUED_PER_QUEUE.
+	MaxQueuedPerQueue int64 `yaml:"maxQueuedPerQueue"`
+	// MaxSchedulesPerTenant and MaxTopicsPerTenant bound the schedules and the
+	// topics that a tenant keeps. Env LIMITS_MAX_SCHEDULES_PER_TENANT and
+	// LIMITS_MAX_TOPICS_PER_TENANT.
+	MaxSchedulesPerTenant int64 `yaml:"maxSchedulesPerTenant"`
+	MaxTopicsPerTenant    int64 `yaml:"maxTopicsPerTenant"`
+	// MaxSubscriptionsPerTopic will bound the subscriptions of a topic once
+	// topics have them (ADR 0025). Until then it does nothing.
+	// Env LIMITS_MAX_SUBSCRIPTIONS_PER_TOPIC.
+	MaxSubscriptionsPerTopic int64 `yaml:"maxSubscriptionsPerTopic"`
 }
 
-// OrDefaults returns the limits with the default in place of every zero. The
-// server uses it, so a Config built in code has the limits too.
+// OrDefaults returns the limits with the default in place of every one that is
+// not set. The server uses it, so a Config built in code has the limits too.
 func (l LimitsConfig) OrDefaults() LimitsConfig {
-	return LimitsConfig{
-		MaxBodyBytes:    cmp.Or(l.MaxBodyBytes, DefaultMaxBodyBytes),
-		MaxDelaySeconds: cmp.Or(l.MaxDelaySeconds, DefaultMaxDelaySeconds),
-		MaxLeaseSeconds: cmp.Or(l.MaxLeaseSeconds, DefaultMaxLeaseSeconds),
-		MaxCreateBatch:  cmp.Or(l.MaxCreateBatch, DefaultMaxCreateBatch),
-		MaxResultBatch:  cmp.Or(l.MaxResultBatch, DefaultMaxResultBatch),
-		MaxClaimBatch:   cmp.Or(l.MaxClaimBatch, DefaultMaxClaimBatch),
-
-		MinScheduleIntervalSeconds: cmp.Or(l.MinScheduleIntervalSeconds, DefaultMinScheduleIntervalSeconds),
-		TenantMaxInFlight:          l.TenantMaxInFlight,
-	}
+	readyPerStream := DefaultMaxReadyPerStream
+	l.MaxBodyBytes = cmp.Or(l.MaxBodyBytes, DefaultMaxBodyBytes)
+	l.MaxDelaySeconds = cmp.Or(l.MaxDelaySeconds, DefaultMaxDelaySeconds)
+	l.MaxLeaseSeconds = cmp.Or(l.MaxLeaseSeconds, DefaultMaxLeaseSeconds)
+	l.MaxCreateBatch = cmp.Or(l.MaxCreateBatch, DefaultMaxCreateBatch)
+	l.MaxResultBatch = cmp.Or(l.MaxResultBatch, DefaultMaxResultBatch)
+	l.MaxClaimBatch = cmp.Or(l.MaxClaimBatch, DefaultMaxClaimBatch)
+	l.MinScheduleIntervalSeconds = cmp.Or(l.MinScheduleIntervalSeconds, DefaultMinScheduleIntervalSeconds)
+	l.MaxReadyPerStream = cmp.Or(l.MaxReadyPerStream, &readyPerStream)
+	return l
 }
 
 // applyLimitsEnv reads the overrides of the limits.
@@ -94,6 +119,11 @@ func applyLimitsEnv(env *environment, c *Config) {
 	env.integer(&c.Limits.MaxClaimBatch, "LIMITS_MAX_CLAIM_BATCH")
 	env.integer(&c.Limits.MinScheduleIntervalSeconds, "LIMITS_MIN_SCHEDULE_INTERVAL_SECONDS")
 	env.integer(&c.Limits.TenantMaxInFlight, "LIMITS_TENANT_MAX_IN_FLIGHT")
+	env.optionalInteger64(&c.Limits.MaxReadyPerStream, "LIMITS_MAX_READY_PER_STREAM")
+	env.integer64(&c.Limits.MaxQueuedPerQueue, "LIMITS_MAX_QUEUED_PER_QUEUE")
+	env.integer64(&c.Limits.MaxSchedulesPerTenant, "LIMITS_MAX_SCHEDULES_PER_TENANT")
+	env.integer64(&c.Limits.MaxTopicsPerTenant, "LIMITS_MAX_TOPICS_PER_TENANT")
+	env.integer64(&c.Limits.MaxSubscriptionsPerTopic, "LIMITS_MAX_SUBSCRIPTIONS_PER_TOPIC")
 }
 
 func applyLimitsDefaults(c *Config) { c.Limits = c.Limits.OrDefaults() }
@@ -117,6 +147,11 @@ func validateLimits(c *Config) []error {
 	within("limits.maxClaimBatch", int64(l.MaxClaimBatch), 1, maxBatchItems)
 	within("limits.minScheduleIntervalSeconds", int64(l.MinScheduleIntervalSeconds), 1, math.MaxInt32)
 	within("limits.tenantMaxInFlight", int64(l.TenantMaxInFlight), 0, math.MaxInt32)
+	within("limits.maxReadyPerStream", *l.MaxReadyPerStream, 0, math.MaxInt32)
+	within("limits.maxQueuedPerQueue", l.MaxQueuedPerQueue, 0, maxQuota)
+	within("limits.maxSchedulesPerTenant", l.MaxSchedulesPerTenant, 0, maxQuota)
+	within("limits.maxTopicsPerTenant", l.MaxTopicsPerTenant, 0, maxQuota)
+	within("limits.maxSubscriptionsPerTopic", l.MaxSubscriptionsPerTopic, 0, maxQuota)
 	if c.Raft.Enabled && l.MaxBodyBytes > MaxRaftBodyBytes && l.MaxBodyBytes <= maxBodyBytes {
 		errs = append(errs, &ValueError{Key: keyMaxBodyBytes, Problem: fmt.Sprintf("must be at most %d when raft is enabled: a follower forwards no larger request to the leader", MaxRaftBodyBytes)})
 	}

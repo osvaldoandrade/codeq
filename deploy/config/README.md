@@ -143,7 +143,9 @@ that carries the `ADMIN` role or the `codeq:admin` scope.
 
 The `limits` block bounds the size of a request body, how far ahead a task may
 be scheduled, how long a lease may last, how many items a batch may hold and how
-often a schedule may fire. A request over a limit is refused.
+often a schedule may fire. It also has the quotas: how many tasks may wait in one
+queue and how many schedules and topics a tenant may have. A request over a limit
+is refused.
 [docs/limits.md](../../docs/limits.md) lists the settings, their environment
 variables and their defaults.
 

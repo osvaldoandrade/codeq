@@ -20,7 +20,24 @@ const (
 
 // declaredLimits returns the limits the configuration declares, with the
 // default in place of each one it does not set.
-func declaredLimits(cfg *config.Config) limits.Limits { return limits.Limits(cfg.Limits.OrDefaults()) }
+func declaredLimits(cfg *config.Config) limits.Limits {
+	l := cfg.Limits.OrDefaults()
+	return limits.Limits{
+		MaxBodyBytes:               l.MaxBodyBytes,
+		MaxDelaySeconds:            l.MaxDelaySeconds,
+		MaxLeaseSeconds:            l.MaxLeaseSeconds,
+		MaxCreateBatch:             l.MaxCreateBatch,
+		MaxResultBatch:             l.MaxResultBatch,
+		MaxClaimBatch:              l.MaxClaimBatch,
+		MinScheduleIntervalSeconds: l.MinScheduleIntervalSeconds,
+		TenantMaxInFlight:          l.TenantMaxInFlight,
+		MaxReadyPerStream:          *l.MaxReadyPerStream,
+		MaxQueuedPerQueue:          l.MaxQueuedPerQueue,
+		MaxSchedulesPerTenant:      l.MaxSchedulesPerTenant,
+		MaxTopicsPerTenant:         l.MaxTopicsPerTenant,
+		MaxSubscriptionsPerTopic:   l.MaxSubscriptionsPerTopic,
+	}
+}
 
 // maxStreamMessageBytes is the largest message the gRPC listeners receive. It
 // follows limits.maxBodyBytes and leaves room for the other fields of a batch,

@@ -12,7 +12,11 @@ import (
 
 var (
 	now  = time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
-	some = Limits{MaxBodyBytes: 1000, MaxDelaySeconds: 60, MaxLeaseSeconds: 30, MaxCreateBatch: 5, MaxResultBatch: 4, MaxClaimBatch: 3, MinScheduleIntervalSeconds: 60}
+	some = Limits{
+		MaxBodyBytes: 1000, MaxDelaySeconds: 60, MaxLeaseSeconds: 30, MaxCreateBatch: 5, MaxResultBatch: 4, MaxClaimBatch: 3,
+		MinScheduleIntervalSeconds: 60,
+		MaxReadyPerStream:          8, MaxQueuedPerQueue: 200, MaxSchedulesPerTenant: 6, MaxTopicsPerTenant: 7, MaxSubscriptionsPerTopic: 9,
+	}
 )
 
 // TestEachLimit: the value at the limit passes, the next one is refused with
@@ -36,6 +40,14 @@ func TestEachLimit(t *testing.T) {
 		{"batch of results", some.ResultBatch(4), some.ResultBatch(5), domain.ErrInvalidRequest, []string{"5 results", "4", "limits.maxResultBatch"}},
 		{"batch claim", some.ClaimBatch(3), some.ClaimBatch(4), domain.ErrInvalidRequest, []string{"'count' is 4", "3", "limits.maxClaimBatch"}},
 		{"schedule interval", some.ScheduleInterval(time.Minute), some.ScheduleInterval(59 * time.Second), domain.ErrInvalidRequest, []string{"59 seconds apart", "60", "limits.minScheduleIntervalSeconds"}},
+		// These are given what is there already, so one less than the limit
+		// leaves room for the new one.
+		{"open readys", some.Ready(7), some.Ready(8), domain.ErrRateLimited, []string{"8", "limits.maxReadyPerStream"}},
+		{"waiting tasks", some.Task(199), some.Task(200), domain.ErrQueueFull, []string{"200", "limits.maxQueuedPerQueue"}},
+		{"waiting tasks after the quota was lowered", some.Task(0), some.Task(350), domain.ErrQueueFull, []string{"350 tasks", "200", "limits.maxQueuedPerQueue"}},
+		{"schedules", some.Schedule(5), some.Schedule(6), domain.ErrQuotaExceeded, []string{"6 schedules", "limits.maxSchedulesPerTenant"}},
+		{"topics", some.Topic(6), some.Topic(7), domain.ErrQuotaExceeded, []string{"7 topics", "limits.maxTopicsPerTenant"}},
+		{"subscriptions", some.Subscription(8), some.Subscription(9), domain.ErrQuotaExceeded, []string{"9 subscriptions", "limits.maxSubscriptionsPerTopic"}},
 	} {
 		if tc.at != nil {
 			t.Errorf("%s: the value at the limit is refused: %v", tc.name, tc.at)
@@ -82,6 +94,12 @@ func TestTheZeroValueLimitsNothing(t *testing.T) {
 		"results": none.ResultBatch(math.MaxInt),
 		"claims":  none.ClaimBatch(math.MaxInt),
 		"slots":   none.ScheduleInterval(time.Nanosecond),
+
+		"readys":        none.Ready(math.MaxInt64),
+		"tasks":         none.Task(math.MaxInt64),
+		"schedules":     none.Schedule(math.MaxInt64),
+		"topics":        none.Topic(math.MaxInt64),
+		"subscriptions": none.Subscription(math.MaxInt64),
 	} {
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -92,7 +110,8 @@ func TestTheZeroValueLimitsNothing(t *testing.T) {
 // A request within the limits pays no allocation for the checks.
 func TestChecksDoNotAllocate(t *testing.T) {
 	if allocs := testing.AllocsPerRun(100, func() {
-		if some.Body(10) != nil || some.Delay(5, time.Time{}, now) != nil || some.ClaimLease(5) != nil || some.CreateBatch(1) != nil {
+		if some.Body(10) != nil || some.Delay(5, time.Time{}, now) != nil || some.ClaimLease(5) != nil || some.CreateBatch(1) != nil ||
+			some.Task(1) != nil || some.Ready(1) != nil {
 			t.Fatal("refused")
 		}
 	}); allocs != 0 {

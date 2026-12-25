@@ -4,6 +4,14 @@ A server refuses a request that is over one of these limits. It never cuts the
 request down to the limit. The answer names the limit and, except for the size
 of a body, the setting that holds it.
 
+- [Limits of a request](#limits-of-a-request): how large, how long, how many at
+  once.
+- [Quotas](#quotas): how much a tenant may keep on the server.
+- [On the streams](#on-the-streams), [command names](#command-names) and
+  [limits without a setting](#limits-without-a-setting).
+
+## Limits of a request
+
 | Setting | Environment | Default | What it bounds | Answer |
 |---|---|---|---|---|
 | `limits.maxBodyBytes` | `LIMITS_MAX_BODY_BYTES` | `1048576` (1 MiB) | The body of a create, a batch create, a result and a batch of results | `413 payload_too_large` |
@@ -13,6 +21,7 @@ of a body, the setting that holds it.
 | `limits.maxResultBatch` | `LIMITS_MAX_RESULT_BATCH` | `100` | Results in one batch of results | `400 invalid_request` |
 | `limits.maxClaimBatch` | `LIMITS_MAX_CLAIM_BATCH` | `10` | Tasks one batch claim, or one `Ready` of a worker stream, may ask for | `400 invalid_request` |
 | `limits.minScheduleIntervalSeconds` | `LIMITS_MIN_SCHEDULE_INTERVAL_SECONDS` | `1` | How often a schedule may fire: the least number of seconds between any two of its slots, checked when it is stored | `400 invalid_request` |
+| `limits.maxReadyPerStream` | `LIMITS_MAX_READY_PER_STREAM` | `1024` | `Ready` requests that one worker stream holds open, each waiting for a task. `0` is no limit | `rate_limited` on the stream |
 
 One setting of the group refuses nothing. A claim over it waits until the tenant
 has fewer tasks in progress ([dispatch limits](dispatch-limits.md)):
@@ -27,8 +36,9 @@ limits:
   maxClaimBatch: 32
 ```
 
-A value of zero, or a missing key, means the default. A value out of range
-stops the server at startup with the name of the setting:
+A missing key means the default, and so does a value of zero, except for
+`maxReadyPerStream` and for the quotas, where zero is no limit. A value out of
+range stops the server at startup with the name of the setting:
 
 - `maxBodyBytes` is from 1 KiB to 256 MiB, and at most 16 MiB in Raft mode,
   because a follower forwards no larger request to the leader.
@@ -37,10 +47,45 @@ stops the server at startup with the name of the setting:
 - The batch limits are from 1 to 10000.
 - `minScheduleIntervalSeconds` is at least 1. The default allows every schedule,
   since no rule fires more often than once a second.
-- `tenantMaxInFlight` is from 0 to 2147483647.
+- `tenantMaxInFlight` and `maxReadyPerStream` are from 0 to 2147483647, and a
+  quota is from 0 to 1000000000000.
 
 A follower applies `maxBodyBytes` before it forwards a request, and the leader
 applies all of them. Give all nodes of a cluster the same limits.
+
+## Quotas
+
+A quota bounds what one tenant keeps on the server. Each one is off until you
+set it.
+
+| Setting | Environment | Default | What it bounds | Answer |
+|---|---|---|---|---|
+| `limits.maxQueuedPerQueue` | `LIMITS_MAX_QUEUED_PER_QUEUE` | `0` (none) | Tasks that wait in one queue, which is one command of one tenant. Ready and delayed tasks count, tasks in progress do not | `429 queue_full` |
+| `limits.maxSchedulesPerTenant` | `LIMITS_MAX_SCHEDULES_PER_TENANT` | `0` (none) | Schedules of a tenant | `429 quota_exceeded` |
+| `limits.maxTopicsPerTenant` | `LIMITS_MAX_TOPICS_PER_TENANT` | `0` (none) | Topics of a tenant | `429 quota_exceeded` |
+| `limits.maxSubscriptionsPerTopic` | `LIMITS_MAX_SUBSCRIPTIONS_PER_TOPIC` | `0` (none) | Subscriptions of a topic. Topics do not have any yet ([ADR 0025](adr/0025-fan-out-topics.md)), so for now this setting does nothing | `429 quota_exceeded` |
+
+A quota refuses only what is new:
+
+- A task that is on the server already goes back to its queue after a nack, a
+  defer, an expired lease or a requeue of dead letters, however full the queue
+  is. So a queue can hold more tasks than its quota.
+- A create that repeats a `taskId`, an `idempotencyKey` or a
+  `deduplicationKey` gets the task it names, also when the queue is full.
+- In a batch create, the tasks that fit are created and each of the others has
+  `queue_full` in its place.
+- A topic or a schedule that exists can be stored again.
+- Nothing is removed when you set a quota below what is there.
+
+A queue that is full makes room with every task that a worker claims. The
+answer has `Retry-After: 5`. When a schedule is due and its queue is full, the
+run is skipped: the server logs a warning with the event
+`codeq_schedule_slot_missed` and tries the next run at its own time.
+
+The number of waiting tasks is exact, also right after a restart or a change of
+the leader. A node counts the shards it leads, and one node normally leads them
+all. While they have different leaders, each of these nodes applies the quota to
+its own shards, and the queue can hold more.
 
 ## On the streams
 
