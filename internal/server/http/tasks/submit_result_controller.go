@@ -31,7 +31,10 @@ func (h *submitResultController) Handle(c *gin.Context) {
 	if denyUnlessBindingOwner(c, id, resultsLookup(h.svc.Get)) {
 		return
 	}
+	// The lease holder is the token's worker inside the token's tenant; the
+	// body never names either.
 	req.WorkerID = claims.Subject
+	req.TenantID = middleware.GetTenantID(c)
 	rec, err := h.svc.Submit(c.Request.Context(), id, req)
 	if err != nil {
 		// Forward "not leader" before the per-error status map

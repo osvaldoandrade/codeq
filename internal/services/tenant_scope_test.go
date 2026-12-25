@@ -2,10 +2,14 @@ package services
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -41,7 +45,7 @@ func finishedTask(t *testing.T, scheduler SchedulerService, results ResultsServi
 	if got, ok, err := scheduler.ClaimTask(ctx, scopeWorker, []domain.Command{cmd}, 60, 0, tenant); err != nil || !ok || got.ID != task.ID {
 		t.Fatalf("claim for %s: %+v ok=%v err=%v", tenant, got, ok, err)
 	}
-	req := domain.SubmitResultRequest{Status: domain.StatusCompleted, WorkerID: scopeWorker, Result: map[string]any{"ok": true}}
+	req := domain.SubmitResultRequest{Status: domain.StatusCompleted, WorkerID: scopeWorker, TenantID: tenant, Result: map[string]any{"ok": true}}
 	if _, err := results.Submit(ctx, task.ID, req); err != nil {
 		t.Fatalf("submit for %s: %v", tenant, err)
 	}
@@ -68,5 +72,180 @@ func TestCleanupExpiredRemovesOnlyTheCallersFinishedTasks(t *testing.T) {
 	}
 	if rec, _, err := results.Get(ctx, theirs.ID); err != nil || rec == nil {
 		t.Fatalf("the other tenant's result = %+v, %v; want it untouched", rec, err)
+	}
+}
+
+// leasedServices is a scheduler and a results service over one store that
+// record every result callback, with a task of tenant A leased to scopeWorker
+// and carrying a webhook, so a wrongly accepted call would be visible.
+func leasedServices(t *testing.T) (SchedulerService, ResultsService, *captureCallback, *domain.Task) {
+	t.Helper()
+	stores := openPebbleStores(t)
+	cb := &captureCallback{}
+	scheduler := NewSchedulerService(stores.tasks, nil, cb, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900)
+	results := NewResultsService(stores.results, &mockResultsUploader{}, cb, slog.Default(), time.Now, time.UTC)
+	ctx := context.Background()
+	if _, err := scheduler.CreateTask(ctx, "lease-scope", `{"secret":true}`, 0, "https://hook.example/a", 1, "", "", "", time.Time{}, 0, scopeTenantA); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	task, ok, err := scheduler.ClaimTask(ctx, scopeWorker, []domain.Command{"lease-scope"}, 60, 0, scopeTenantA)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	return scheduler, results, cb, task
+}
+
+func taskSnapshot(t *testing.T, scheduler SchedulerService, id string) string {
+	t.Helper()
+	task, err := scheduler.GetTask(context.Background(), id)
+	if err != nil {
+		t.Fatalf("get %s: %v", id, err)
+	}
+	b, err := json.Marshal(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// schedulerLeaseCalls runs the scheduler's lease-holder operations for taskID
+// as worker of tenant. NackTask runs last: with one attempt allowed it would
+// dead-letter a task it may touch.
+func schedulerLeaseCalls(scheduler SchedulerService, taskID, worker, tenant string) map[string]error {
+	ctx := context.Background()
+	out := map[string]error{
+		"heartbeat": scheduler.Heartbeat(ctx, taskID, worker, tenant, 600),
+		"progress":  scheduler.ReportProgress(ctx, taskID, worker, tenant, json.RawMessage(`{"pct":99}`)),
+		"abandon":   scheduler.Abandon(ctx, taskID, worker, tenant),
+	}
+	_, _, out["nack"] = scheduler.NackTask(ctx, taskID, worker, tenant, 0, "boom")
+	return out
+}
+
+// TestLeaseHolderOperationsOfAnotherTenantAnswerAsUnknown: the same worker ID
+// under another tenant gets, for every operation, the answer of a task that
+// does not exist, changes nothing and triggers no callback (ADR 0018 rule 2).
+func TestLeaseHolderOperationsOfAnotherTenantAnswerAsUnknown(t *testing.T) {
+	scheduler, _, cb, task := leasedServices(t)
+	before := taskSnapshot(t, scheduler, task.ID)
+
+	unknown := schedulerLeaseCalls(scheduler, "no-such-task", scopeWorker, scopeTenantB)
+	for _, tenant := range []string{scopeTenantB, "", "tenant-a-2"} {
+		for op, err := range schedulerLeaseCalls(scheduler, task.ID, scopeWorker, tenant) {
+			if err == nil || err.Error() != "not-found" || err.Error() != unknown[op].Error() {
+				t.Fatalf("%s as tenant %q: %v; want the answer of an unknown task (%v)", op, tenant, err, unknown[op])
+			}
+		}
+	}
+	if after := taskSnapshot(t, scheduler, task.ID); after != before {
+		t.Fatalf("task changed:\n before %s\n after  %s", before, after)
+	}
+	if calls := cb.snapshot(); len(calls) != 0 {
+		t.Fatalf("%d callbacks sent for refused calls", len(calls))
+	}
+
+	// The holder keeps its operations; with one attempt allowed its nack
+	// dead-letters the task and sends the callback.
+	if err := scheduler.Heartbeat(context.Background(), task.ID, scopeWorker, scopeTenantA, 600); err != nil {
+		t.Fatalf("holder heartbeat: %v", err)
+	}
+	if _, dlq, err := scheduler.NackTask(context.Background(), task.ID, scopeWorker, scopeTenantA, 0, "boom"); err != nil || !dlq {
+		t.Fatalf("holder nack: dlq=%v err=%v", dlq, err)
+	}
+	if calls := cb.snapshot(); len(calls) != 1 || calls[0].task.ID != task.ID {
+		t.Fatalf("callbacks after the holder's nack: %+v", calls)
+	}
+}
+
+func TestNackTaskStillTellsOwnershipInsideTheTenant(t *testing.T) {
+	scheduler, _, _, task := leasedServices(t)
+	ctx := context.Background()
+	if _, _, err := scheduler.NackTask(ctx, task.ID, "another-worker", scopeTenantA, 0, "x"); err == nil || err.Error() != "not-owner" {
+		t.Fatalf("another worker of the tenant: %v, want not-owner", err)
+	}
+	if err := scheduler.Abandon(ctx, task.ID, scopeWorker, scopeTenantA); err != nil {
+		t.Fatalf("abandon: %v", err)
+	}
+	if _, _, err := scheduler.NackTask(ctx, task.ID, "", scopeTenantA, 0, "x"); err == nil || err.Error() != "workerId is required" {
+		t.Fatalf("empty worker: %v", err)
+	}
+}
+
+// readFailingRepo is a task repository whose Get fails with getErr and whose
+// Nack, which it counts, fails with nackErr.
+type readFailingRepo struct {
+	repository.TaskRepository
+	getErr, nackErr error
+	nacks           int
+}
+
+func (r *readFailingRepo) Get(context.Context, string) (*domain.Task, error) { return nil, r.getErr }
+
+func (r *readFailingRepo) Nack(context.Context, string, string, string, int, int, string) (int, bool, error) {
+	r.nacks++
+	return 0, false, r.nackErr
+}
+
+// TestNackTaskLeavesAnExpiredTaskToTheRepository: the scheduler's own read
+// reports an expired task before the tenant can be compared, so the
+// repository, which compares the tenant first, gives the answer. Any other
+// failed read ends the call before a nack is written.
+func TestNackTaskLeavesAnExpiredTaskToTheRepository(t *testing.T) {
+	repo := &readFailingRepo{getErr: fmt.Errorf("read: %w", domain.ErrTaskExpired), nackErr: errors.New("not-found")}
+	scheduler := NewSchedulerService(repo, nil, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900)
+	ctx := context.Background()
+
+	if _, _, err := scheduler.NackTask(ctx, "expired", scopeWorker, scopeTenantB, 0, "x"); err == nil || err.Error() != "not-found" || repo.nacks != 1 {
+		t.Fatalf("nack of an expired task: %v after %d repository nacks; want the repository's not-found after 1", err, repo.nacks)
+	}
+	repo.getErr = errors.New("read failed")
+	if _, _, err := scheduler.NackTask(ctx, "unreadable", scopeWorker, scopeTenantA, 0, "x"); !errors.Is(err, repo.getErr) || repo.nacks != 1 {
+		t.Fatalf("nack after a failed read: %v after %d repository nacks; want the read error and no further nack", err, repo.nacks)
+	}
+}
+
+// TestResultOfAnotherTenantAnswersAsUnknown: a result is accepted only from
+// the lease holder's tenant, in the single and in the batch submission.
+func TestResultOfAnotherTenantAnswersAsUnknown(t *testing.T) {
+	scheduler, results, cb, task := leasedServices(t)
+	ctx := context.Background()
+	before := taskSnapshot(t, scheduler, task.ID)
+	result := func(tenant string) domain.SubmitResultRequest {
+		return domain.SubmitResultRequest{WorkerID: scopeWorker, TenantID: tenant, Status: domain.StatusCompleted, Result: map[string]any{"by": tenant}}
+	}
+
+	_, unknown := results.Submit(ctx, "no-such-task", result(scopeTenantB))
+	for _, tenant := range []string{scopeTenantB, "", "tenant-a-2"} {
+		if rec, err := results.Submit(ctx, task.ID, result(tenant)); rec != nil || err == nil || err.Error() != unknown.Error() {
+			t.Fatalf("submit as tenant %q: %+v, %v; want %v", tenant, rec, err, unknown)
+		}
+		batch, err := results.BatchSubmit(ctx, []domain.BatchSubmitItem{
+			{TaskID: task.ID, SubmitResultRequest: result(tenant)},
+			{TaskID: "no-such-task", SubmitResultRequest: result(tenant)},
+		})
+		if err != nil || len(batch) != 2 {
+			t.Fatalf("batch as tenant %q: %+v, %v", tenant, batch, err)
+		}
+		if batch[0].Result != nil || batch[0].Error != unknown.Error() || batch[0].Error != batch[1].Error {
+			t.Fatalf("batch as tenant %q: foreign item %+v, unknown item %+v; want the same answer", tenant, batch[0], batch[1])
+		}
+	}
+	if after := taskSnapshot(t, scheduler, task.ID); after != before {
+		t.Fatalf("task changed:\n before %s\n after  %s", before, after)
+	}
+	if rec, _, err := results.Get(ctx, task.ID); rec != nil || err == nil {
+		t.Fatalf("a result was stored: %+v, %v", rec, err)
+	}
+	if calls := cb.snapshot(); len(calls) != 0 {
+		t.Fatalf("%d callbacks sent for refused results", len(calls))
+	}
+
+	// The holder's own result is accepted, alone and in a batch.
+	batch, err := results.BatchSubmit(ctx, []domain.BatchSubmitItem{{TaskID: task.ID, SubmitResultRequest: result(scopeTenantA)}})
+	if err != nil || len(batch) != 1 || batch[0].Error != "" || batch[0].Result == nil {
+		t.Fatalf("holder batch: %+v, %v", batch, err)
+	}
+	if calls := cb.snapshot(); len(calls) != 1 {
+		t.Fatalf("callbacks after the holder's result: %d", len(calls))
 	}
 }

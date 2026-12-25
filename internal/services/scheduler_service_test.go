@@ -293,7 +293,7 @@ func TestHeartbeatSuccess(t *testing.T) {
 	}
 
 	// Heartbeat
-	err := svc.Heartbeat(ctx, task.ID, "worker-1", 30)
+	err := svc.Heartbeat(ctx, task.ID, "worker-1", "", 30)
 	if err != nil {
 		t.Errorf("Heartbeat failed: %v", err)
 	}
@@ -310,7 +310,7 @@ func TestHeartbeatDefaultExtend(t *testing.T) {
 	}
 
 	// Heartbeat with 0 extend (should use default)
-	err := svc.Heartbeat(ctx, task.ID, "worker-1", 0)
+	err := svc.Heartbeat(ctx, task.ID, "worker-1", "", 0)
 	if err != nil {
 		t.Errorf("Heartbeat failed: %v", err)
 	}
@@ -327,7 +327,7 @@ func TestAbandonTask(t *testing.T) {
 	}
 
 	// Abandon
-	err := svc.Abandon(ctx, task.ID, "worker-1")
+	err := svc.Abandon(ctx, task.ID, "worker-1", "")
 	if err != nil {
 		t.Errorf("Abandon failed: %v", err)
 	}
@@ -344,7 +344,7 @@ func TestNackTaskSuccess(t *testing.T) {
 	}
 
 	// Nack
-	delay, dlq, err := svc.NackTask(ctx, task.ID, "worker-1", 0, "test error")
+	delay, dlq, err := svc.NackTask(ctx, task.ID, "worker-1", "", 0, "test error")
 	if err != nil {
 		t.Fatalf("NackTask failed: %v", err)
 	}
@@ -366,7 +366,7 @@ func TestNackTaskSuccess(t *testing.T) {
 func TestNackTaskEmptyWorkerID(t *testing.T) {
 	ctx, svc := setupSchedulerTest(t)
 
-	_, _, err := svc.NackTask(ctx, "task-123", "", 0, "error")
+	_, _, err := svc.NackTask(ctx, "task-123", "", "", 0, "error")
 
 	if err == nil {
 		t.Fatal("Expected error for empty workerID")
@@ -379,7 +379,7 @@ func TestNackTaskEmptyWorkerID(t *testing.T) {
 func TestNackTaskNotFound(t *testing.T) {
 	ctx, svc := setupSchedulerTest(t)
 
-	_, _, err := svc.NackTask(ctx, "nonexistent-task", "worker-1", 0, "error")
+	_, _, err := svc.NackTask(ctx, "nonexistent-task", "worker-1", "", 0, "error")
 
 	if err == nil {
 		t.Fatal("Expected error for nonexistent task")
@@ -397,7 +397,7 @@ func TestNackTaskWithExplicitDelay(t *testing.T) {
 	}
 
 	// Nack with explicit delay
-	delay, _, err := svc.NackTask(ctx, task.ID, "worker-1", 30, "test error")
+	delay, _, err := svc.NackTask(ctx, task.ID, "worker-1", "", 30, "test error")
 	if err != nil {
 		t.Fatalf("NackTask failed: %v", err)
 	}
@@ -417,7 +417,7 @@ func TestNackTaskDelayExceedsMax(t *testing.T) {
 	}
 
 	// Nack with delay exceeding max (900 seconds)
-	delay, _, err := svc.NackTask(ctx, task.ID, "worker-1", 10000, "test error")
+	delay, _, err := svc.NackTask(ctx, task.ID, "worker-1", "", 10000, "test error")
 	if err != nil {
 		t.Fatalf("NackTask failed: %v", err)
 	}

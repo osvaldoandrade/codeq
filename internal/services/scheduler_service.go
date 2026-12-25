@@ -28,12 +28,15 @@ type SchedulerService interface {
 	// (or nil) if the queue emptied. waitSeconds=0 — caller controls
 	// polling for the batch path.
 	ClaimManyTasks(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, max int, tenantID string) ([]*domain.Task, error)
-	Heartbeat(ctx context.Context, taskID, workerID string, extendSeconds int) error
+	// Heartbeat, ReportProgress, Abandon and NackTask are the lease-holder
+	// operations. The holder is workerID inside tenantID (ADR 0018 rule 2):
+	// a task of another tenant answers "not-found", as an unknown task does.
+	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error
 	// ReportProgress stores the progress value the lease holder reports for
 	// an in-progress task. It is validated by the caller.
-	ReportProgress(ctx context.Context, taskID, workerID string, progress json.RawMessage) error
-	Abandon(ctx context.Context, taskID, workerID string) error
-	NackTask(ctx context.Context, taskID, workerID string, delaySeconds int, reason string) (int, bool, error)
+	ReportProgress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error
+	Abandon(ctx context.Context, taskID, workerID, tenantID string) error
+	NackTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (int, bool, error)
 	GetTask(ctx context.Context, id string) (*domain.Task, error)
 	// AdminQueues counts the queue entries of one tenant.
 	AdminQueues(ctx context.Context, tenantID string) (map[string]any, error)
@@ -283,60 +286,87 @@ func (s *schedulerService) ClaimTask(ctx context.Context, workerID string, comma
 	}
 }
 
-func (s *schedulerService) Heartbeat(ctx context.Context, taskID, workerID string, extendSeconds int) error {
+// Heartbeat extends the lease workerID of tenantID holds on a task.
+func (s *schedulerService) Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error {
 	if extendSeconds <= 0 {
 		extendSeconds = s.defaultLease
 	}
-	return s.repo.Heartbeat(ctx, taskID, workerID, extendSeconds)
+	return s.repo.Heartbeat(ctx, taskID, workerID, tenantID, extendSeconds)
 }
 
 // ReportProgress passes the validated progress value to the repository.
-func (s *schedulerService) ReportProgress(ctx context.Context, taskID, workerID string, progress json.RawMessage) error {
-	return s.repo.Progress(ctx, taskID, workerID, progress)
+func (s *schedulerService) ReportProgress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error {
+	return s.repo.Progress(ctx, taskID, workerID, tenantID, progress)
 }
 
-func (s *schedulerService) Abandon(ctx context.Context, taskID, workerID string) error {
-	return s.repo.Abandon(ctx, taskID, workerID)
+// Abandon gives a task workerID of tenantID holds back to the ready queue.
+func (s *schedulerService) Abandon(ctx context.Context, taskID, workerID, tenantID string) error {
+	return s.repo.Abandon(ctx, taskID, workerID, tenantID)
 }
 
-func (s *schedulerService) NackTask(ctx context.Context, taskID, workerID string, delaySeconds int, reason string) (int, bool, error) {
+// NackTask counts a failed attempt of a task workerID of tenantID holds and
+// requeues it after delaySeconds, or dead-letters it and sends its callback.
+func (s *schedulerService) NackTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (int, bool, error) {
 	if workerID == "" {
 		return 0, false, errors.New("workerId is required")
 	}
+	// The read snapshots the task for the callback and refuses early what it
+	// can judge. It reports an expired task before the tenant can be
+	// compared, so that one case is left to the repository, which compares
+	// the tenant first: an expired task of another tenant is "not-found".
 	t, err := s.repo.Get(ctx, taskID)
-	if err != nil {
+	switch {
+	case errors.Is(err, domain.ErrTaskExpired):
+		t = nil
+	case err != nil:
 		return 0, false, err
+	default:
+		if err := leaseHolderMay(t, workerID, tenantID); err != nil {
+			return 0, false, err
+		}
 	}
-	if t.WorkerID != workerID {
-		return 0, false, errors.New("not-owner")
-	}
-	if t.Status != domain.StatusInProgress {
-		return 0, false, errors.New("not-in-progress")
-	}
-	if delaySeconds < 0 {
-		delaySeconds = 0
-	}
-	if delaySeconds > s.backoffMaxSeconds {
-		delaySeconds = s.backoffMaxSeconds
-	}
-	attempts, terminal, err := s.repo.Nack(ctx, taskID, workerID, delaySeconds, s.maxAttemptsDefault, reason)
+	delaySeconds = min(max(delaySeconds, 0), s.backoffMaxSeconds)
+	attempts, terminal, err := s.repo.Nack(ctx, taskID, workerID, tenantID, delaySeconds, s.maxAttemptsDefault, reason)
 	if err != nil {
 		return attempts, terminal, err
 	}
-	if terminal && s.callback != nil {
-		effectiveReason := reason
-		if effectiveReason == "" {
-			effectiveReason = "MAX_ATTEMPTS"
-		}
-		rec := domain.ResultRecord{
-			TaskID:      taskID,
-			Status:      domain.StatusFailed,
-			Error:       effectiveReason,
-			CompletedAt: s.now().In(s.tz),
-		}
-		s.callback.Send(context.WithoutCancel(ctx), *t, rec)
+	if terminal {
+		s.sendDeadLetterCallback(ctx, t, reason)
 	}
 	return attempts, terminal, nil
+}
+
+// leaseHolderMay reports why workerID of tenantID may not act on t as its
+// lease holder, with the repository's sentinel texts. The tenant is compared
+// first: a task of another tenant is reported as an unknown task.
+func leaseHolderMay(t *domain.Task, workerID, tenantID string) error {
+	switch {
+	case t.TenantID != tenantID:
+		return errors.New("not-found")
+	case t.WorkerID != workerID:
+		return errors.New("not-owner")
+	case t.Status != domain.StatusInProgress:
+		return errors.New("not-in-progress")
+	}
+	return nil
+}
+
+// sendDeadLetterCallback sends the result callback of a task its last nack
+// dead-lettered. t is the task as read before the nack; nil sends nothing.
+func (s *schedulerService) sendDeadLetterCallback(ctx context.Context, t *domain.Task, reason string) {
+	if s.callback == nil || t == nil {
+		return
+	}
+	if reason == "" {
+		reason = "MAX_ATTEMPTS"
+	}
+	rec := domain.ResultRecord{
+		TaskID:      t.ID,
+		Status:      domain.StatusFailed,
+		Error:       reason,
+		CompletedAt: s.now().In(s.tz),
+	}
+	s.callback.Send(context.WithoutCancel(ctx), *t, rec)
 }
 
 func (s *schedulerService) GetTask(ctx context.Context, id string) (*domain.Task, error) {

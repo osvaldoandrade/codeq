@@ -2,6 +2,8 @@ package pebble
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -66,7 +68,7 @@ func seedTenantQueues(t *testing.T, repo repository.TaskRepository) {
 	if err != nil || !ok {
 		t.Fatalf("claim export: ok=%v err=%v", ok, err)
 	}
-	if _, dlq, err := repo.Nack(ctx, dead.ID, scopeWorker, 0, 1, "boom"); err != nil || !dlq {
+	if _, dlq, err := repo.Nack(ctx, dead.ID, scopeWorker, scopeTenantA, 0, 1, "boom"); err != nil || !dlq {
 		t.Fatalf("nack to the dead-letter queue: dlq=%v err=%v", dlq, err)
 	}
 	if _, ok, err := repo.Claim(ctx, scopeWorker, []domain.Command{"encode"}, 60, 50, 1, scopeTenantA); err != nil || !ok {
@@ -333,7 +335,7 @@ func TestCleanupFinishedLeavesAbsoluteDeadlinesAlone(t *testing.T) {
 	if _, ok, err := tasks.Claim(ctx, scopeWorker, []domain.Command{absoluteTestTopic}, 60, 50, 1, scopeTenantA); err != nil || !ok {
 		t.Fatalf("claim: ok=%v err=%v", ok, err)
 	}
-	if _, dlq, err := tasks.Nack(ctx, task.ID, scopeWorker, 0, 1, "boom"); err != nil || !dlq {
+	if _, dlq, err := tasks.Nack(ctx, task.ID, scopeWorker, scopeTenantA, 0, 1, "boom"); err != nil || !dlq {
 		t.Fatalf("nack: dlq=%v err=%v", dlq, err)
 	}
 	if n, err := tasks.CleanupFinished(ctx, scopeTenantA, 100, allDue()); err != nil || n != 0 {
@@ -411,6 +413,180 @@ func TestShardedCleanupFinishedIsTenantScopedAcrossShards(t *testing.T) {
 		id := "b-" + strconv.Itoa(i)
 		if !stored(t, dbs[repo.shardOf(id)], KeyTask(id)) {
 			t.Fatalf("%s was removed by cleanups of tenant A", id)
+		}
+	}
+}
+
+// leaseHolderCalls runs every lease-holder operation of repo for taskID as
+// worker of tenant and returns the error of each, by name. Nack runs last:
+// it is the only one that ends a lease it is allowed to touch.
+func leaseHolderCalls(repo repository.TaskRepository, taskID, worker, tenant string) map[string]error {
+	ctx := context.Background()
+	out := map[string]error{
+		"heartbeat": repo.Heartbeat(ctx, taskID, worker, tenant, 600),
+		"progress":  repo.Progress(ctx, taskID, worker, tenant, json.RawMessage(`{"pct":99}`)),
+	}
+	out["abandon"] = repo.Abandon(ctx, taskID, worker, tenant)
+	_, _, out["nack"] = repo.Nack(ctx, taskID, worker, tenant, 0, 3, "boom")
+	return out
+}
+
+// leasedTask enqueues a task of tenant and leases it to scopeWorker.
+func leasedTask(t *testing.T, repo repository.TaskRepository, cmd domain.Command, tenant string) *domain.Task {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := repo.Enqueue(ctx, cmd, `{"secret":true}`, 0, "", 3, "", "", "", time.Time{}, tenant); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	task, ok, err := repo.Claim(ctx, scopeWorker, []domain.Command{cmd}, 60, 50, 3, tenant)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	return task
+}
+
+func taskJSON(t *testing.T, repo repository.TaskRepository, id string) string {
+	t.Helper()
+	task, err := repo.Get(context.Background(), id)
+	if err != nil {
+		t.Fatalf("get %s: %v", id, err)
+	}
+	b, err := json.Marshal(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// assertLeaseNeedsTenant holds a repository to ADR 0018 rule 2: the holder of
+// a lease is a worker inside a tenant. The same worker ID in another tenant,
+// and the internal empty worker ID with another tenant, get the answer of an
+// unknown task and change nothing.
+func assertLeaseNeedsTenant(t *testing.T, repo repository.TaskRepository) {
+	t.Helper()
+	task := leasedTask(t, repo, "lease-scope", scopeTenantA)
+	before := taskJSON(t, repo, task.ID)
+
+	unknown := leaseHolderCalls(repo, "no-such-task", scopeWorker, scopeTenantB)
+	for _, caller := range []struct{ name, worker, tenant string }{
+		{"the same worker ID in another tenant", scopeWorker, scopeTenantB},
+		{"the internal empty worker ID with another tenant", "", scopeTenantB},
+		{"the same worker ID without a tenant", scopeWorker, ""},
+		{"a tenant that differs in case", scopeWorker, "Tenant-A"},
+	} {
+		for op, err := range leaseHolderCalls(repo, task.ID, caller.worker, caller.tenant) {
+			if err == nil || err.Error() != "not-found" || err.Error() != unknown[op].Error() {
+				t.Fatalf("%s by %s: %v; want the answer of an unknown task (%v)", op, caller.name, err, unknown[op])
+			}
+		}
+		if after := taskJSON(t, repo, task.ID); after != before {
+			t.Fatalf("task changed by %s:\n before %s\n after  %s", caller.name, before, after)
+		}
+	}
+
+	// The holder itself keeps every operation.
+	ctx := context.Background()
+	if err := repo.Heartbeat(ctx, task.ID, scopeWorker, scopeTenantA, 600); err != nil {
+		t.Fatalf("holder heartbeat: %v", err)
+	}
+	if err := repo.Progress(ctx, task.ID, scopeWorker, scopeTenantA, json.RawMessage(`{"pct":10}`)); err != nil {
+		t.Fatalf("holder progress: %v", err)
+	}
+	if err := repo.Progress(ctx, task.ID, "someone-else", scopeTenantA, json.RawMessage(`1`)); err == nil || err.Error() != "not-owner" {
+		t.Fatalf("another worker of the tenant: %v, want not-owner", err)
+	}
+	if _, _, err := repo.Nack(ctx, task.ID, scopeWorker, scopeTenantA, 0, 3, "retry"); err != nil {
+		t.Fatalf("holder nack: %v", err)
+	}
+	again := leasedTask(t, repo, "lease-scope-2", scopeTenantA)
+	if err := repo.Abandon(ctx, again.ID, scopeWorker, scopeTenantA); err != nil {
+		t.Fatalf("holder abandon: %v", err)
+	}
+}
+
+func TestLeaseHolderOperationsNeedTheTasksTenant(t *testing.T) {
+	assertLeaseNeedsTenant(t, NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5))
+}
+
+func TestShardedLeaseHolderOperationsNeedTheTasksTenant(t *testing.T) {
+	shards := make([]*TaskRepository, 3)
+	for i := range shards {
+		shards[i] = NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
+	}
+	assertLeaseNeedsTenant(t, mustShardedTasks(shards))
+}
+
+// TestHeartbeatOfAnotherTenantLeavesTheLeaseTable: the in-memory lease is
+// extended only for its holder, a worker inside a tenant.
+func TestHeartbeatOfAnotherTenantLeavesTheLeaseTable(t *testing.T) {
+	db := openTestDB(t)
+	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
+	task := leasedTask(t, repo, "lease-table", scopeTenantA)
+	held, ok := db.Leases.Get(task.ID)
+	if !ok || held.tenantID != scopeTenantA || held.workerID != scopeWorker {
+		t.Fatalf("lease entry %+v ok=%v", held, ok)
+	}
+	if err := repo.Heartbeat(context.Background(), task.ID, scopeWorker, scopeTenantB, 3600); err == nil {
+		t.Fatal("a heartbeat for another tenant was accepted")
+	}
+	if db.Leases.Extend(task.ID, scopeWorker, scopeTenantB, held.untilU+3600) {
+		t.Fatal("the lease table extended a lease for the same worker ID of another tenant")
+	}
+	if after, _ := db.Leases.Get(task.ID); after != held {
+		t.Fatalf("lease entry changed from %+v to %+v", held, after)
+	}
+	if !db.Leases.Extend(task.ID, scopeWorker, scopeTenantA, held.untilU+3600) {
+		t.Fatal("the holder could not extend its lease")
+	}
+}
+
+// TestLeaseRepairStillRequeuesAnExpiredLease: the claim path repairs an
+// expired lease with the internal empty worker ID, naming the task's tenant.
+func TestLeaseRepairStillRequeuesAnExpiredLease(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
+	repo.reconcile.interval = 0
+	task := leasedTask(t, repo, "lease-repair", scopeTenantA)
+	db.Leases.Set(task.ID, scopeWorker, "lease-repair", scopeTenantA, time.Now().Add(-time.Minute).Unix())
+
+	before := taskJSON(t, repo, task.ID)
+
+	// A claim of another tenant repairs only its own queues.
+	if _, ok, err := repo.Claim(ctx, "worker-b", []domain.Command{"lease-repair"}, 60, 50, 3, scopeTenantB); err != nil || ok {
+		t.Fatalf("claim of tenant B: ok=%v err=%v", ok, err)
+	}
+	if after := taskJSON(t, repo, task.ID); after != before {
+		t.Fatalf("a claim of tenant B changed the task:\n before %s\n after  %s", before, after)
+	}
+	if _, _, err := repo.Claim(ctx, "worker-2", []domain.Command{"lease-repair"}, 60, 50, 3, scopeTenantA); err != nil {
+		t.Fatalf("claim of tenant A: %v", err)
+	}
+	got, err := repo.Get(ctx, task.ID)
+	if err != nil || got.Status != domain.StatusPending || got.WorkerID != "" || got.Attempts != task.Attempts+1 {
+		t.Fatalf("after the repair the task is %+v, %v; want it requeued with one more attempt", got, err)
+	}
+}
+
+// TestExpiredTaskOfAnotherTenantIsStillNotFound: the tenant is compared
+// before the deadline, so an expired task of another tenant does not answer
+// differently from an unknown one.
+func TestExpiredTaskOfAnotherTenantIsStillNotFound(t *testing.T) {
+	_, repo, _, clock := absoluteFixture(t)
+	task := enqueueAbsolute(t, repo, clock, "abs-leased", "", time.Time{}, 3)
+	if _, ok, err := repo.Claim(context.Background(), scopeWorker, []domain.Command{absoluteTestTopic}, 60, 50, 3, scopeTenantA); err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	clock.Store(task.ExpiresAt.Add(time.Second).UnixNano())
+
+	for op, err := range leaseHolderCalls(repo, task.ID, scopeWorker, scopeTenantB) {
+		if err == nil || err.Error() != "not-found" {
+			t.Fatalf("%s of an expired task of another tenant: %v, want not-found", op, err)
+		}
+	}
+	for op, err := range leaseHolderCalls(repo, task.ID, scopeWorker, scopeTenantA) {
+		if !errors.Is(err, domain.ErrTaskExpired) {
+			t.Fatalf("%s of the tenant's own expired task: %v, want ErrTaskExpired", op, err)
 		}
 	}
 }

@@ -19,14 +19,14 @@ func TestReportProgressPassesThroughToRepository(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("claim: ok=%v err=%v", ok, err)
 	}
-	if err := svc.ReportProgress(ctx, task.ID, "worker-1", json.RawMessage(`{"pct":40}`)); err != nil {
+	if err := svc.ReportProgress(ctx, task.ID, "worker-1", "", json.RawMessage(`{"pct":40}`)); err != nil {
 		t.Fatalf("report: %v", err)
 	}
 	got, err := svc.GetTask(ctx, task.ID)
 	if err != nil || string(got.Progress) != `{"pct":40}` {
 		t.Fatalf("progress %q err %v", got.Progress, err)
 	}
-	if err := svc.ReportProgress(ctx, task.ID, "worker-2", json.RawMessage(`1`)); err == nil || err.Error() != progressNotOwner {
+	if err := svc.ReportProgress(ctx, task.ID, "worker-2", "", json.RawMessage(`1`)); err == nil || err.Error() != progressNotOwner {
 		t.Fatalf("other worker: err %v, want %s", err, progressNotOwner)
 	}
 }

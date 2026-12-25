@@ -74,7 +74,7 @@ func TestRequeuedTaskLeavesTheDeduplicationKeyOfANewerTask(t *testing.T) {
 	if newer.ID == old.ID {
 		t.Fatalf("create after the claim joined the claimed task")
 	}
-	if _, dlq, err := repo.Nack(ctx, old.ID, dlqWorker, 0, 1, dlqReason); err != nil || !dlq {
+	if _, dlq, err := repo.Nack(ctx, old.ID, dlqWorker, dlqTenant, 0, 1, dlqReason); err != nil || !dlq {
 		t.Fatalf("nack: dlq=%v err=%v", dlq, err)
 	}
 
@@ -99,7 +99,7 @@ func TestRequeuedTaskLeavesTheDeduplicationKeyOfANewerTask(t *testing.T) {
 	}
 	assertHolder("after claiming the requeued task")
 
-	if _, dlq, err := repo.Nack(ctx, old.ID, dlqWorker, 0, 1, dlqReason); err != nil || !dlq {
+	if _, dlq, err := repo.Nack(ctx, old.ID, dlqWorker, dlqTenant, 0, 1, dlqReason); err != nil || !dlq {
 		t.Fatalf("second nack: dlq=%v err=%v", dlq, err)
 	}
 	if _, err := repo.RequeueDLQTask(ctx, old.ID); err != nil {

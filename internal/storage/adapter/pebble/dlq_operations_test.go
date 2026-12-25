@@ -48,7 +48,7 @@ func deadLetter(t *testing.T, repo repository.TaskRepository, cmd domain.Command
 	if err != nil || !ok || claimed.ID != task.ID {
 		t.Fatalf("claim = %v, %v, %v; want %s", claimed, ok, err, task.ID)
 	}
-	if _, dlq, err := repo.Nack(ctx, task.ID, dlqWorker, 0, 1, dlqReason); err != nil || !dlq {
+	if _, dlq, err := repo.Nack(ctx, task.ID, dlqWorker, tenant, 0, 1, dlqReason); err != nil || !dlq {
 		t.Fatalf("nack: dlq=%v err=%v", dlq, err)
 	}
 	return mustGet(t, repo, task.ID)
@@ -173,10 +173,10 @@ func TestRequeueDLQTaskClearsProgress(t *testing.T) {
 	if _, ok, err := repo.Claim(ctx, dlqWorker, []domain.Command{dlqCmd}, 60, 50, 1, dlqTenant); err != nil || !ok {
 		t.Fatalf("claim: ok=%v err=%v", ok, err)
 	}
-	if err := repo.Progress(ctx, task.ID, dlqWorker, json.RawMessage(payloadN1)); err != nil {
+	if err := repo.Progress(ctx, task.ID, dlqWorker, dlqTenant, json.RawMessage(payloadN1)); err != nil {
 		t.Fatalf("progress: %v", err)
 	}
-	if _, dlq, err := repo.Nack(ctx, task.ID, dlqWorker, 0, 1, dlqReason); err != nil || !dlq {
+	if _, dlq, err := repo.Nack(ctx, task.ID, dlqWorker, dlqTenant, 0, 1, dlqReason); err != nil || !dlq {
 		t.Fatalf("nack: dlq=%v err=%v", dlq, err)
 	}
 	if got := mustGet(t, repo, task.ID); string(got.Progress) != payloadN1 {

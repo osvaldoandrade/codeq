@@ -51,10 +51,13 @@ func (h *batchSubmitResultController) Handle(c *gin.Context) {
 		return
 	}
 
-	// Convert to service batch items
+	// Convert to service batch items. Every item is submitted as the token's
+	// worker inside the token's tenant; the body never names either.
+	tenantID := middleware.GetTenantID(c)
 	items := make([]domain.BatchSubmitItem, len(req.Results))
 	for i, item := range req.Results {
 		item.WorkerID = claims.Subject
+		item.TenantID = tenantID
 		items[i] = domain.BatchSubmitItem{
 			TaskID:              item.TaskID,
 			SubmitResultRequest: item.SubmitResultRequest,

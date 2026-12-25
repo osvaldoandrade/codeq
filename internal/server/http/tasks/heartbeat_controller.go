@@ -34,7 +34,7 @@ func (h *heartbeatController) Handle(c *gin.Context) {
 	if denyUnlessBindingOwner(c, taskID, schedulerLookup(h.svc.GetTask)) {
 		return
 	}
-	if err := h.svc.Heartbeat(c.Request.Context(), taskID, claims.Subject, req.ExtendSeconds); err != nil {
+	if err := h.svc.Heartbeat(c.Request.Context(), taskID, claims.Subject, middleware.GetTenantID(c), req.ExtendSeconds); err != nil {
 		if maybeForwardLeader(c, err) {
 			return
 		}

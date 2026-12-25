@@ -85,7 +85,7 @@ func TestStorageAdmissionRefusesNewTasksButKeepsDrainPaths(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("claim under pressure: ok=%v err=%v", ok, err)
 	}
-	if err := tasks.Heartbeat(ctx, claimed.ID, "w1", 120); err != nil {
+	if err := tasks.Heartbeat(ctx, claimed.ID, "w1", "tenant-a", 120); err != nil {
 		t.Fatalf("heartbeat under pressure: %v", err)
 	}
 	completeTask(t, results, claimed)
@@ -93,7 +93,7 @@ func TestStorageAdmissionRefusesNewTasksButKeepsDrainPaths(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("second claim under pressure: ok=%v err=%v", ok, err)
 	}
-	if _, _, err := tasks.Nack(ctx, other.ID, "w2", 0, 3, "retry"); err != nil {
+	if _, _, err := tasks.Nack(ctx, other.ID, "w2", "tenant-a", 0, 3, "retry"); err != nil {
 		t.Fatalf("nack under pressure: %v", err)
 	}
 	if _, err := tasks.CleanupExpired(ctx, 100, time.Now().Add(365*24*time.Hour)); err != nil {

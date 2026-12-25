@@ -1,0 +1,120 @@
+package worker
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+)
+
+// ADR 0018 rule 2: the worker ID a client sends in Hello is a label inside
+// the tenant of its token. Every lease-holder message of a session reaches
+// the scheduler and the results service with the session's tenant.
+
+const (
+	scopeTenant = "tenant-b"
+	scopeWorker = "worker-chosen-by-the-client"
+	scopeTask   = "task-of-tenant-a"
+)
+
+// recordingBackend is a Scheduler and a ResultSubmitter that records who
+// each call was made for and answers every one as an unknown task.
+type recordingBackend struct {
+	Scheduler
+	calls []string
+}
+
+func (b *recordingBackend) note(op, taskID, workerID, tenantID string) {
+	b.calls = append(b.calls, strings.Join([]string{op, taskID, workerID, tenantID}, "|"))
+}
+
+func (b *recordingBackend) Heartbeat(_ context.Context, taskID, workerID, tenantID string, _ int) error {
+	b.note("heartbeat", taskID, workerID, tenantID)
+	return errors.New("not-found")
+}
+
+func (b *recordingBackend) Abandon(_ context.Context, taskID, workerID, tenantID string) error {
+	b.note("abandon", taskID, workerID, tenantID)
+	return errors.New("not-found")
+}
+
+func (b *recordingBackend) NackTask(_ context.Context, taskID, workerID, tenantID string, _ int, _ string) (int, bool, error) {
+	b.note("nack", taskID, workerID, tenantID)
+	return 0, false, errors.New("not-found")
+}
+
+func (b *recordingBackend) Submit(_ context.Context, taskID string, req domain.SubmitResultRequest) (*domain.ResultRecord, error) {
+	b.note("result", taskID, req.WorkerID, req.TenantID)
+	return nil, errors.New("task not found")
+}
+
+func (b *recordingBackend) BatchSubmit(_ context.Context, items []domain.BatchSubmitItem) ([]domain.BatchSubmitResponse, error) {
+	out := make([]domain.BatchSubmitResponse, len(items))
+	for i, item := range items {
+		b.note("result-batch", item.TaskID, item.SubmitResultRequest.WorkerID, item.SubmitResultRequest.TenantID)
+		out[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Error: "task not found"}
+	}
+	return out, nil
+}
+
+// scopedSession is a session of scopeWorker in scopeTenant whose outgoing
+// events stay in its buffer for the test to read.
+func scopedSession(t *testing.T) *streamSession {
+	t.Helper()
+	return &streamSession{
+		workerID: scopeWorker,
+		tenantID: scopeTenant,
+		ctx:      context.Background(),
+		sendCh:   make(chan *workerpb.ServerEvent, 8),
+	}
+}
+
+func sent(t *testing.T, sess *streamSession) *workerpb.ServerEvent {
+	t.Helper()
+	select {
+	case ev := <-sess.sendCh:
+		return ev
+	default:
+		t.Fatal("the handler sent no event")
+		return nil
+	}
+}
+
+func TestLeaseHolderMessagesCarryTheSessionTenant(t *testing.T) {
+	backend := &recordingBackend{}
+	srv := &Server{Scheduler: backend, Results: backend}
+	sess := scopedSession(t)
+	ctx := context.Background()
+	completed := &workerpb.Result{TaskId: scopeTask, Status: "COMPLETED", ResultJson: []byte(`{"ok":true}`)}
+
+	srv.handleHeartbeat(ctx, sess, &workerpb.Heartbeat{TaskId: scopeTask, ExtendSeconds: 30})
+	if ack := sent(t, sess).GetHeartbeatAck(); ack == nil || ack.Ok || ack.ErrorMessage != "not-found" || ack.TaskId != scopeTask {
+		t.Fatalf("heartbeat ack %+v", ack)
+	}
+	srv.handleAbandon(ctx, sess, &workerpb.Abandon{TaskId: scopeTask})
+	if ack := sent(t, sess).GetAbandonAck(); ack == nil || ack.Ok || ack.ErrorMessage != "not-found" {
+		t.Fatalf("abandon ack %+v", ack)
+	}
+	srv.handleNack(ctx, sess, &workerpb.Nack{TaskId: scopeTask})
+	if ack := sent(t, sess).GetNackAck(); ack == nil || ack.Ok || ack.Dlq || ack.ErrorMessage != "not-found" {
+		t.Fatalf("nack ack %+v", ack)
+	}
+	srv.handleResult(ctx, sess, completed)
+	if ack := sent(t, sess).GetResultAck(); ack == nil || ack.Ok || ack.ErrorMessage != "task not found" {
+		t.Fatalf("result ack %+v", ack)
+	}
+	srv.handleResultBatch(ctx, sess, &workerpb.ResultBatch{Results: []*workerpb.Result{completed, completed}})
+	batch := sent(t, sess).GetResultAckBatch()
+	if batch == nil || len(batch.Acks) != 2 || batch.Acks[0].Ok || batch.Acks[1].ErrorMessage != "task not found" {
+		t.Fatalf("result batch ack %+v", batch)
+	}
+
+	who := "|" + scopeTask + "|" + scopeWorker + "|" + scopeTenant
+	want := []string{"heartbeat" + who, "abandon" + who, "nack" + who, "result" + who, "result-batch" + who, "result-batch" + who}
+	if strings.Join(backend.calls, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("backend calls:\n%s\nwant:\n%s", strings.Join(backend.calls, "\n"), strings.Join(want, "\n"))
+	}
+}

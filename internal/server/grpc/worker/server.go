@@ -37,9 +37,12 @@ import (
 type Scheduler interface {
 	ClaimTask(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, waitSeconds int, tenantID string) (*domain.Task, bool, error)
 	ClaimManyTasks(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, max int, tenantID string) ([]*domain.Task, error)
-	Heartbeat(ctx context.Context, taskID, workerID string, extendSeconds int) error
-	Abandon(ctx context.Context, taskID, workerID string) error
-	NackTask(ctx context.Context, taskID, workerID string, delaySeconds int, reason string) (int, bool, error)
+	// The lease-holder operations take the session's worker ID and tenant:
+	// the worker ID a client sends in Hello is a label inside the tenant of
+	// its token, never an identity on its own (ADR 0018 rule 2).
+	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error
+	Abandon(ctx context.Context, taskID, workerID, tenantID string) error
+	NackTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (int, bool, error)
 }
 
 // ResultSubmitter stores the results workers report.
@@ -428,6 +431,7 @@ func (s *Server) handleResultBatch(ctx context.Context, sess *streamSession, req
 			SubmitResultRequest: domain.SubmitResultRequest{
 				Status:   domain.TaskStatus(r.Status),
 				WorkerID: sess.workerID,
+				TenantID: sess.tenantID,
 				Result:   resultVal,
 				Error:    r.Error,
 			},
@@ -479,6 +483,7 @@ func (s *Server) handleResult(ctx context.Context, sess *streamSession, req *wor
 	submitReq := domain.SubmitResultRequest{
 		Status:   taskStatus,
 		WorkerID: sess.workerID,
+		TenantID: sess.tenantID,
 		Result:   resultVal,
 		Error:    req.Error,
 	}
@@ -494,7 +499,7 @@ func (s *Server) handleResult(ctx context.Context, sess *streamSession, req *wor
 }
 
 func (s *Server) handleNack(ctx context.Context, sess *streamSession, req *workerpb.Nack) {
-	applied, dlq, err := s.Scheduler.NackTask(ctx, req.TaskId, sess.workerID, int(req.DelaySeconds), req.Reason)
+	applied, dlq, err := s.Scheduler.NackTask(ctx, req.TaskId, sess.workerID, sess.tenantID, int(req.DelaySeconds), req.Reason)
 	if err != nil {
 		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_NackAck{
 			NackAck: &workerpb.NackAck{TaskId: req.TaskId, Ok: false, ErrorMessage: err.Error()},
@@ -507,7 +512,7 @@ func (s *Server) handleNack(ctx context.Context, sess *streamSession, req *worke
 }
 
 func (s *Server) handleHeartbeat(ctx context.Context, sess *streamSession, req *workerpb.Heartbeat) {
-	if err := s.Scheduler.Heartbeat(ctx, req.TaskId, sess.workerID, int(req.ExtendSeconds)); err != nil {
+	if err := s.Scheduler.Heartbeat(ctx, req.TaskId, sess.workerID, sess.tenantID, int(req.ExtendSeconds)); err != nil {
 		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_HeartbeatAck{
 			HeartbeatAck: &workerpb.HeartbeatAck{TaskId: req.TaskId, Ok: false, ErrorMessage: err.Error()},
 		}})
@@ -519,7 +524,7 @@ func (s *Server) handleHeartbeat(ctx context.Context, sess *streamSession, req *
 }
 
 func (s *Server) handleAbandon(ctx context.Context, sess *streamSession, req *workerpb.Abandon) {
-	if err := s.Scheduler.Abandon(ctx, req.TaskId, sess.workerID); err != nil {
+	if err := s.Scheduler.Abandon(ctx, req.TaskId, sess.workerID, sess.tenantID); err != nil {
 		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_AbandonAck{
 			AbandonAck: &workerpb.AbandonAck{TaskId: req.TaskId, Ok: false, ErrorMessage: err.Error()},
 		}})

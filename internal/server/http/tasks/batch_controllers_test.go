@@ -32,6 +32,7 @@ type mockSchedulerService struct {
 	// Tenant-scoped administration (ADR 0018).
 	adminQueuesFunc func(ctx context.Context, tenantID string) (map[string]any, error)
 	cleanupFunc     func(ctx context.Context, tenantID string, limit int, before time.Time) (int, error)
+	leaseFunc       func(op, taskID, workerID, tenantID string) error
 }
 
 func (m *mockSchedulerService) CreateTask(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, runAt time.Time, delaySeconds int, tenantID string) (*domain.Task, error) {
@@ -63,16 +64,28 @@ func (m *mockSchedulerService) ClaimManyTasks(ctx context.Context, workerID stri
 	return out, nil
 }
 
-func (m *mockSchedulerService) Heartbeat(context.Context, string, string, int) error {
-	return nil
+func (m *mockSchedulerService) Heartbeat(_ context.Context, taskID, workerID, tenantID string, _ int) error {
+	return m.leaseCall("heartbeat", taskID, workerID, tenantID)
 }
 
-func (m *mockSchedulerService) ReportProgress(context.Context, string, string, json.RawMessage) error {
-	return nil
+func (m *mockSchedulerService) ReportProgress(_ context.Context, taskID, workerID, tenantID string, _ json.RawMessage) error {
+	return m.leaseCall("progress", taskID, workerID, tenantID)
 }
-func (m *mockSchedulerService) Abandon(context.Context, string, string) error { return nil }
-func (m *mockSchedulerService) NackTask(context.Context, string, string, int, string) (int, bool, error) {
-	return 0, false, nil
+
+func (m *mockSchedulerService) Abandon(_ context.Context, taskID, workerID, tenantID string) error {
+	return m.leaseCall("abandon", taskID, workerID, tenantID)
+}
+
+func (m *mockSchedulerService) NackTask(_ context.Context, taskID, workerID, tenantID string, _ int, _ string) (int, bool, error) {
+	return 0, false, m.leaseCall("nack", taskID, workerID, tenantID)
+}
+
+// leaseCall reports one lease-holder operation to leaseFunc, when set.
+func (m *mockSchedulerService) leaseCall(op, taskID, workerID, tenantID string) error {
+	if m.leaseFunc != nil {
+		return m.leaseFunc(op, taskID, workerID, tenantID)
+	}
+	return nil
 }
 
 func (m *mockSchedulerService) GetTask(ctx context.Context, id string) (*domain.Task, error) {

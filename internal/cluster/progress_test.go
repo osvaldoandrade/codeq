@@ -65,7 +65,7 @@ func TestRouterProgressOnPeerOwnedTask(t *testing.T) {
 	router, _, b := newProgressRouter(t)
 	id := claimedOn(t, router, b, "remote", true)
 
-	if err := router.Progress(ctx, id, progressWorker, json.RawMessage(`{"rows":500}`)); err != nil {
+	if err := router.Progress(ctx, id, progressWorker, "", json.RawMessage(`{"rows":500}`)); err != nil {
 		t.Fatalf("remote progress: %v", err)
 	}
 	stored, err := b.repo.Get(ctx, id)
@@ -83,7 +83,7 @@ func TestRouterProgressOnPeerOwnedTask(t *testing.T) {
 		"pending task": {pending, "", "not-in-progress"},
 		"unknown task": {idOwnedBy(t, router, b, "remote-missing"), progressWorker, errNotFoundMsg},
 	} {
-		if err := router.Progress(ctx, tc.id, tc.worker, json.RawMessage(`1`)); err == nil || err.Error() != tc.want {
+		if err := router.Progress(ctx, tc.id, tc.worker, "", json.RawMessage(`1`)); err == nil || err.Error() != tc.want {
 			t.Fatalf("%s: err %v, want %s", name, err, tc.want)
 		}
 	}
@@ -93,7 +93,7 @@ func TestRouterProgressOnLocalTask(t *testing.T) {
 	ctx := context.Background()
 	router, a, _ := newProgressRouter(t)
 	id := claimedOn(t, router, a, "local", true)
-	if err := router.Progress(ctx, id, progressWorker, json.RawMessage(`7`)); err != nil {
+	if err := router.Progress(ctx, id, progressWorker, "", json.RawMessage(`7`)); err != nil {
 		t.Fatalf("local progress: %v", err)
 	}
 	got, err := a.repo.Get(ctx, id)

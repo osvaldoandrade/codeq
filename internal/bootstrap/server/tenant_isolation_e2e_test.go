@@ -118,3 +118,79 @@ func TestAdminCleanupIsTenantScopedE2E(t *testing.T) {
 		t.Fatalf("result after cleanups: %s", result.raw)
 	}
 }
+
+// missingID is a task ID no test creates.
+const missingID = "00000000-0000-4000-8000-00000000dead"
+
+// expectSameAsMissing asserts that got, the answer for an object of another
+// tenant named id, equals missing, the answer of the same call for an object
+// that does not exist. An answer may repeat the ID it was asked about, so
+// each ID is replaced by a placeholder before the comparison.
+func (s *bindingSuite) expectSameAsMissing(got apiResult, id string, missing apiResult, missingID, label string) {
+	s.t.Helper()
+	a := strings.ReplaceAll(got.raw, id, "<id>")
+	b := strings.ReplaceAll(missing.raw, missingID, "<id>")
+	if got.status != missing.status || a != b {
+		s.t.Fatalf("%s: %d %s; want the answer for a missing object: %d %s", label, got.status, got.raw, missing.status, missing.raw)
+	}
+}
+
+// leaseRouteCalls are the lease-holder routes, each with a body it accepts.
+func leaseRouteCalls(id string) map[string]struct {
+	path string
+	body map[string]any
+} {
+	done := map[string]any{keyStatus: statusCompleted, keyResult: okResult}
+	return map[string]struct {
+		path string
+		body map[string]any
+	}{
+		"heartbeat":     {pathTasks + "/" + id + "/heartbeat", map[string]any{"extendSeconds": 600}},
+		"progress":      {pathTasks + "/" + id + "/progress", map[string]any{"progress": map[string]any{"pct": 99}}},
+		"abandon":       {pathTasks + "/" + id + "/abandon", map[string]any{}},
+		"nack":          {pathTasks + "/" + id + "/nack", map[string]any{fwdDelay: 0, "reason": "boom"}},
+		"result":        {pathTasks + "/" + id + "/result", done},
+		"batch results": {pathTasks + "/batch/results", map[string]any{keyResults: []any{map[string]any{"taskId": id, keyStatus: statusCompleted, keyResult: okResult}}}},
+	}
+}
+
+// TestLeaseHolderRoutesNeedTheTasksTenantE2E: a worker of another tenant
+// that presents the lease holder's worker ID gets, on every lease-holder
+// route, the answer of a task that does not exist, and changes nothing.
+func TestLeaseHolderRoutesNeedTheTasksTenantE2E(t *testing.T) {
+	s := newBindingSuite(t)
+	const worker = "worker-1"
+	adminA := s.adminToken(isoTenantA)
+	holder, other := s.workerToken(isoTenantA, worker), s.workerToken(isoTenantB, worker)
+
+	id := s.createTask(s.producerToken(isoTenantA), "iso-lease")
+	claimed := s.call(http.MethodPost, pathClaim, holder, map[string]any{keyCommands: []string{"iso-lease"}, "leaseSeconds": 600})
+	s.expect(claimed, http.StatusOK, "", "claim")
+	if claimed.body["workerId"] != worker || claimed.body[keyTenantID] != isoTenantA {
+		t.Fatalf("claimed task: %s", claimed.raw)
+	}
+	before := s.call(http.MethodGet, pathTasks+"/"+id, adminA, nil)
+	s.expect(before, http.StatusOK, "", "read before")
+
+	missing := leaseRouteCalls(missingID)
+	for name, rc := range leaseRouteCalls(id) {
+		got := s.call(http.MethodPost, rc.path, other, rc.body)
+		want := s.call(http.MethodPost, missing[name].path, other, missing[name].body)
+		s.expectSameAsMissing(got, id, want, missingID, name+" by the same worker ID of another tenant")
+		if got.status == http.StatusOK && name != "batch results" {
+			t.Fatalf("%s was accepted: %s", name, got.raw)
+		}
+	}
+	after := s.call(http.MethodGet, pathTasks+"/"+id, adminA, nil)
+	if after.status != http.StatusOK || after.raw != before.raw {
+		t.Fatalf("the task changed:\n before %s\n after  %s", before.raw, after.raw)
+	}
+	s.expect(s.call(http.MethodGet, pathTasks+"/"+id+"/result", adminA, nil), http.StatusNotFound, "result not found", "no result stored")
+
+	// The holder keeps every operation.
+	calls := leaseRouteCalls(id)
+	for _, name := range []string{"heartbeat", "progress", "result"} {
+		s.expect(s.call(http.MethodPost, calls[name].path, holder, calls[name].body), http.StatusOK, "", "holder "+name)
+	}
+	s.expect(s.call(http.MethodGet, pathTasks+"/"+id+"/result", adminA, nil), http.StatusOK, "", "the holder's result")
+}

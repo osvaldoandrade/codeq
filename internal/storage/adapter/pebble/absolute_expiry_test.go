@@ -152,7 +152,7 @@ func exerciseAbsoluteState(t *testing.T, repo *TaskRepository, results *ResultRe
 			t.Fatal(e)
 		}
 	case absoluteFailedScenario, absoluteNackedScenario, absoluteRequeuedScenario:
-		if _, _, e := repo.Nack(ctx, task.ID, absoluteTestWorker, 60, 100, "retry"); e != nil {
+		if _, _, e := repo.Nack(ctx, task.ID, absoluteTestWorker, "tenant-a", 60, 100, "retry"); e != nil {
 			t.Fatal(e)
 		}
 		if scenario == absoluteRequeuedScenario {
@@ -161,7 +161,7 @@ func exerciseAbsoluteState(t *testing.T, repo *TaskRepository, results *ResultRe
 			}
 		}
 	case "abandoned":
-		if e := repo.Abandon(ctx, task.ID, absoluteTestWorker); e != nil {
+		if e := repo.Abandon(ctx, task.ID, absoluteTestWorker, "tenant-a"); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -215,7 +215,7 @@ func TestAbsoluteExpiryNeverRenewsAndRejectsLateMutations(t *testing.T) {
 	if e != nil || !ok {
 		t.Fatal(e)
 	}
-	if e = repo.Heartbeat(ctx, task.ID, absoluteTestWorker, 7200); e != nil {
+	if e = repo.Heartbeat(ctx, task.ID, absoluteTestWorker, "tenant-a", 7200); e != nil {
 		t.Fatal(e)
 	}
 	if e = results.SaveResult(ctx, domain.ResultRecord{TaskID: task.ID}, absoluteTestTopic, "tenant-a"); e != nil {
@@ -243,7 +243,9 @@ func TestAbsoluteExpiryNeverRenewsAndRejectsLateMutations(t *testing.T) {
 		t.Fatalf("TTL entries=%d want1", n)
 	}
 	clock.Store(task.ExpiresAt.Add(time.Second).UnixNano())
-	for name, run := range map[string]func() error{"heartbeat": func() error { return repo.Heartbeat(ctx, task.ID, absoluteTestWorker, 60) }, "progress": func() error { return repo.Progress(ctx, task.ID, absoluteTestWorker, json.RawMessage(`{"step":1}`)) }, "abandon": func() error { return repo.Abandon(ctx, task.ID, absoluteTestWorker) }, "nack": func() error { _, _, e := repo.Nack(ctx, task.ID, absoluteTestWorker, 0, 100, ""); return e }, "result": func() error {
+	for name, run := range map[string]func() error{"heartbeat": func() error { return repo.Heartbeat(ctx, task.ID, absoluteTestWorker, "tenant-a", 60) }, "progress": func() error {
+		return repo.Progress(ctx, task.ID, absoluteTestWorker, "tenant-a", json.RawMessage(`{"step":1}`))
+	}, "abandon": func() error { return repo.Abandon(ctx, task.ID, absoluteTestWorker, "tenant-a") }, "nack": func() error { _, _, e := repo.Nack(ctx, task.ID, absoluteTestWorker, "tenant-a", 0, 100, ""); return e }, "result": func() error {
 		return results.SaveResult(ctx, domain.ResultRecord{TaskID: task.ID}, absoluteTestTopic, "tenant-a")
 	}} {
 		if e := run(); !errors.Is(e, domain.ErrTaskExpired) {

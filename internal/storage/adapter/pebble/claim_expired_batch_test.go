@@ -762,7 +762,7 @@ func TestBatchedPurgeMatchesPerRowPath(t *testing.T) {
 	if err != nil || failed == nil {
 		t.Fatalf("claim %v", err)
 	}
-	if _, _, err = repo.Nack(ctx, failed.ID, "worker", 0, 1, "boom"); err != nil {
+	if _, _, err = repo.Nack(ctx, failed.ID, "worker", "tenant-a", 0, 1, "boom"); err != nil {
 		t.Fatal(err)
 	}
 	for _, task := range tasks[2:5] {

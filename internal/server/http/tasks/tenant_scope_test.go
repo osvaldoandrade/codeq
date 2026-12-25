@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -109,5 +111,105 @@ func TestCleanupControllerReportsAStorageFailure(t *testing.T) {
 	rec, _ := serveCleanup(t, map[string]any{}, 0, errors.New("storage unavailable"))
 	if rec.Code != http.StatusInternalServerError || !bodyHasError(t, rec, "storage unavailable") {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+}
+
+// leaseRoute posts body to one lease-holder route as scopeWorkerID of
+// scopeTenant for task scopeTaskID and returns what the scheduler was asked.
+func leaseRoute(t *testing.T, handle func(leaseHolder) gin.HandlerFunc, body map[string]any, answer error) (*httptest.ResponseRecorder, []string) {
+	t.Helper()
+	var calls []string
+	svc := &mockSchedulerService{leaseFunc: func(op, taskID, workerID, tenantID string) error {
+		calls = append(calls, strings.Join([]string{op, taskID, workerID, tenantID}, "|"))
+		return answer
+	}}
+	c, rec := newTestContext(t, jsonBody(t, body))
+	c.Params = gin.Params{{Key: "id", Value: scopeTaskID}}
+	c.Set("tenantID", scopeTenant)
+	setWorkerClaims(c, scopeWorkerID, []string{"*"})
+	handle(svc)(c)
+	return rec, calls
+}
+
+const (
+	scopeTaskID   = "task-1"
+	scopeWorkerID = "worker-1"
+)
+
+// leaseRoutes are the four lease-holder routes the scheduler serves, with a
+// body each accepts and the status each gives an unknown task today.
+func leaseRoutes() map[string]struct {
+	handle        func(leaseHolder) gin.HandlerFunc
+	body          map[string]any
+	unknownStatus int
+} {
+	return map[string]struct {
+		handle        func(leaseHolder) gin.HandlerFunc
+		body          map[string]any
+		unknownStatus int
+	}{
+		"heartbeat": {func(s leaseHolder) gin.HandlerFunc { return NewHeartbeatController(s).Handle }, map[string]any{"extendSeconds": 30}, http.StatusInternalServerError},
+		"progress":  {func(s leaseHolder) gin.HandlerFunc { return NewProgressController(s).Handle }, map[string]any{"progress": 1}, http.StatusNotFound},
+		"abandon":   {func(s leaseHolder) gin.HandlerFunc { return NewAbandonController(s).Handle }, map[string]any{}, http.StatusInternalServerError},
+		"nack":      {func(s leaseHolder) gin.HandlerFunc { return NewNackController(s).Handle }, map[string]any{"delaySeconds": 0}, http.StatusNotFound},
+	}
+}
+
+func TestLeaseHolderRoutesPassTheTokensWorkerAndTenant(t *testing.T) {
+	for op, route := range leaseRoutes() {
+		rec, calls := leaseRoute(t, route.handle, route.body, nil)
+		want := strings.Join([]string{op, scopeTaskID, scopeWorkerID, scopeTenant}, "|")
+		if rec.Code != http.StatusOK || len(calls) != 1 || calls[0] != want {
+			t.Fatalf("%s: status %d, scheduler asked %q; want %q", op, rec.Code, calls, want)
+		}
+	}
+}
+
+// TestLeaseHolderRoutesAnswerATaskOfAnotherTenantAsUnknown: the scheduler
+// reports a task of another tenant with the sentinel of an unknown task, so
+// the route gives both the same status and body.
+func TestLeaseHolderRoutesAnswerATaskOfAnotherTenantAsUnknown(t *testing.T) {
+	for op, route := range leaseRoutes() {
+		rec, _ := leaseRoute(t, route.handle, route.body, errors.New(repoNotFound))
+		if rec.Code != route.unknownStatus || strings.TrimSpace(rec.Body.String()) != `{"error":"not-found"}` {
+			t.Fatalf("%s: status %d body %s; want %d not-found", op, rec.Code, rec.Body.String(), route.unknownStatus)
+		}
+	}
+}
+
+// TestResultRoutesSubmitAsTheTokensWorkerAndTenant: the worker and the tenant
+// of a result come from the token. A body that names either is not believed.
+func TestResultRoutesSubmitAsTheTokensWorkerAndTenant(t *testing.T) {
+	var seen []domain.SubmitResultRequest
+	svc := &mockResultsService{submitFunc: func(_ context.Context, taskID string, req domain.SubmitResultRequest) (*domain.ResultRecord, error) {
+		seen = append(seen, req)
+		return &domain.ResultRecord{TaskID: taskID, Status: req.Status}, nil
+	}}
+	named := map[string]any{keyStatus: "COMPLETED", keyResult: map[string]any{"ok": true}, "workerId": "someone-else", "tenantId": "tenant-b", "TenantID": "tenant-b"}
+
+	c, rec := newTestContext(t, jsonBody(t, named))
+	c.Params = gin.Params{{Key: "id", Value: scopeTaskID}}
+	c.Set("tenantID", scopeTenant)
+	setWorkerClaims(c, scopeWorkerID, []string{"*"})
+	NewSubmitResultController(svc).Handle(c)
+	if rec.Code != http.StatusOK || len(seen) != 1 {
+		t.Fatalf("single: status %d, %d submissions, body %s", rec.Code, len(seen), rec.Body.String())
+	}
+
+	batchItem := map[string]any{keyTaskID: scopeTaskID}
+	for k, v := range named {
+		batchItem[k] = v
+	}
+	c, rec = newTestContext(t, jsonBody(t, map[string]any{keyResults: []any{batchItem, batchItem}}))
+	c.Set("tenantID", scopeTenant)
+	setWorkerClaims(c, scopeWorkerID, []string{"*"})
+	NewBatchSubmitResultController(svc).Handle(c)
+	if rec.Code != http.StatusOK || len(seen) != 3 {
+		t.Fatalf("batch: status %d, %d submissions, body %s", rec.Code, len(seen), rec.Body.String())
+	}
+	for i, req := range seen {
+		if req.WorkerID != scopeWorkerID || req.TenantID != scopeTenant {
+			t.Fatalf("submission %d ran as worker %q of tenant %q; want %q of %q", i, req.WorkerID, req.TenantID, scopeWorkerID, scopeTenant)
+		}
 	}
 }

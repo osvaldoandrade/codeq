@@ -135,7 +135,7 @@ func TestListDLQ(t *testing.T) {
 		if err != nil || c == nil {
 			t.Fatalf("claim %d: %v %v", i, c, err)
 		}
-		if _, _, err := repo.Nack(ctx, c.ID, "w", 0, 3, "ERR"); err != nil {
+		if _, _, err := repo.Nack(ctx, c.ID, "w", listTenant, 0, 3, "ERR"); err != nil {
 			t.Fatalf("nack %d: %v", i, err)
 		}
 	}

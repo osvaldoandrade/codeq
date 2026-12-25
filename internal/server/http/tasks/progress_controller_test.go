@@ -22,7 +22,7 @@ type progressScheduler struct {
 	workers   []string
 }
 
-func (s *progressScheduler) ReportProgress(_ context.Context, _ string, workerID string, progress json.RawMessage) error {
+func (s *progressScheduler) ReportProgress(_ context.Context, _, workerID, _ string, progress json.RawMessage) error {
 	s.reports = append(s.reports, progress)
 	s.workers = append(s.workers, workerID)
 	return s.reportErr

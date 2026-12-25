@@ -95,7 +95,7 @@ func TestNackTerminalFiresCallback(t *testing.T) {
 	if claimed.ID != created.ID {
 		t.Fatalf("claimed wrong task: %s != %s", claimed.ID, created.ID)
 	}
-	_, terminal, err := svc.NackTask(context.Background(), claimed.ID, "w1", 0, "fatal")
+	_, terminal, err := svc.NackTask(context.Background(), claimed.ID, "w1", "", 0, "fatal")
 	if err != nil {
 		t.Fatalf("NackTask: %v", err)
 	}
@@ -128,7 +128,7 @@ func TestNackNonTerminalDoesNotFireCallback(t *testing.T) {
 
 	created, _ := svc.CreateTask(context.Background(), domain.CmdGenerateMaster, `{"k":1}`, 0, "https://hook.example/y", 5, "", "", "", time.Time{}, 0, "")
 	_, _, _ = svc.ClaimTask(context.Background(), "w1", []domain.Command{domain.CmdGenerateMaster}, 30, 0, "")
-	_, terminal, _ := svc.NackTask(context.Background(), created.ID, "w1", 1, "retry-me")
+	_, terminal, _ := svc.NackTask(context.Background(), created.ID, "w1", "", 1, "retry-me")
 	if terminal {
 		t.Fatalf("expected terminal=false on first Nack with maxAttempts=5")
 	}

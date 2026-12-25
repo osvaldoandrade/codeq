@@ -34,7 +34,7 @@ func deadLetterViaService(t *testing.T, ctx context.Context, svc SchedulerServic
 	if _, ok, err := svc.ClaimTask(ctx, "w", []domain.Command{domain.CmdGenerateMaster}, 60, 0, dlqServiceTenant); err != nil || !ok {
 		t.Fatalf("claim: %v %v", ok, err)
 	}
-	if _, dlq, err := svc.NackTask(ctx, task.ID, "w", 0, "boom"); err != nil || !dlq {
+	if _, dlq, err := svc.NackTask(ctx, task.ID, "w", dlqServiceTenant, 0, "boom"); err != nil || !dlq {
 		t.Fatalf("nack: %v %v", dlq, err)
 	}
 	return task

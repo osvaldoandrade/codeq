@@ -186,21 +186,24 @@ func (s *ShardedTaskRepository) ClaimMany(ctx context.Context, workerID string, 
 	return out, nil
 }
 
-func (s *ShardedTaskRepository) Heartbeat(ctx context.Context, taskID string, workerID string, extendSeconds int) error {
-	return s.shards[s.shardOf(taskID)].Heartbeat(ctx, taskID, workerID, extendSeconds)
+// Heartbeat routes to the shard that owns taskID.
+func (s *ShardedTaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error {
+	return s.shards[s.shardOf(taskID)].Heartbeat(ctx, taskID, workerID, tenantID, extendSeconds)
 }
 
 // Progress routes to the shard that owns taskID.
-func (s *ShardedTaskRepository) Progress(ctx context.Context, taskID string, workerID string, progress json.RawMessage) error {
-	return s.shards[s.shardOf(taskID)].Progress(ctx, taskID, workerID, progress)
+func (s *ShardedTaskRepository) Progress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error {
+	return s.shards[s.shardOf(taskID)].Progress(ctx, taskID, workerID, tenantID, progress)
 }
 
-func (s *ShardedTaskRepository) Abandon(ctx context.Context, taskID string, workerID string) error {
-	return s.shards[s.shardOf(taskID)].Abandon(ctx, taskID, workerID)
+// Abandon routes to the shard that owns taskID.
+func (s *ShardedTaskRepository) Abandon(ctx context.Context, taskID, workerID, tenantID string) error {
+	return s.shards[s.shardOf(taskID)].Abandon(ctx, taskID, workerID, tenantID)
 }
 
-func (s *ShardedTaskRepository) Nack(ctx context.Context, taskID string, workerID string, delaySeconds int, maxAttemptsDefault int, reason string) (int, bool, error) {
-	return s.shards[s.shardOf(taskID)].Nack(ctx, taskID, workerID, delaySeconds, maxAttemptsDefault, reason)
+// Nack routes to the shard that owns taskID.
+func (s *ShardedTaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, maxAttemptsDefault int, reason string) (int, bool, error) {
+	return s.shards[s.shardOf(taskID)].Nack(ctx, taskID, workerID, tenantID, delaySeconds, maxAttemptsDefault, reason)
 }
 
 func (s *ShardedTaskRepository) MoveDueDelayed(ctx context.Context, cmd domain.Command, limit int) (int, error) {

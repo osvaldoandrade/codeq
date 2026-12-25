@@ -16,13 +16,19 @@ type TaskRepository interface {
 	// transitioned the immediate pending queue from empty to non-empty.
 	EnqueueWithReady(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, bool, error)
 	Claim(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, inspectLimit int, maxAttemptsDefault int, tenantID string) (*domain.Task, bool, error)
-	Heartbeat(ctx context.Context, taskID string, workerID string, extendSeconds int) error
+	// Heartbeat, Progress, Abandon and Nack are the lease-holder operations.
+	// A lease belongs to a worker inside a tenant (ADR 0018 rule 2): a task
+	// that is not of tenantID fails with "not-found", exactly as an unknown
+	// task does, before anything else about it is examined. An empty
+	// workerID skips the worker comparison of Abandon and Nack (internal
+	// lease repair); the tenant is compared on every call.
+	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error
 	// Progress stores the progress value reported by the worker holding the
 	// lease of an in-progress task. It fails with "not-found", "not-owner"
 	// or "not-in-progress" like the other lease-holder operations.
-	Progress(ctx context.Context, taskID string, workerID string, progress json.RawMessage) error
-	Abandon(ctx context.Context, taskID string, workerID string) error
-	Nack(ctx context.Context, taskID string, workerID string, delaySeconds int, maxAttemptsDefault int, reason string) (int, bool, error)
+	Progress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error
+	Abandon(ctx context.Context, taskID, workerID, tenantID string) error
+	Nack(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, maxAttemptsDefault int, reason string) (int, bool, error)
 	MoveDueDelayed(ctx context.Context, cmd domain.Command, limit int) (int, error)
 	PendingLength(ctx context.Context, cmd domain.Command) (int64, error)
 	Get(ctx context.Context, taskID string) (*domain.Task, error)
