@@ -509,24 +509,30 @@ func (c *Cluster) Kill(id string) error {
 	return waitExit(id, exited)
 }
 
-// Restart starts a node that is down. A node that is running is first asked
-// to shut down with SIGTERM, as a rolling restart would, and killed only if
-// it does not exit in time.
+// Stop asks a node to shut down with SIGTERM, as a rolling restart would, and
+// kills it only if it does not exit in time.
+func (c *Cluster) Stop(id string) error {
+	n := c.nodes[id]
+	n.mark("stop")
+	exited, err := n.signal(syscall.SIGTERM, true)
+	if err != nil {
+		return err
+	}
+	select {
+	case <-exited:
+		return nil
+	case <-time.After(stopTimeout):
+		c.logf("%s ignored SIGTERM for %s; killing it", id, stopTimeout)
+		return c.Kill(id)
+	}
+}
+
+// Restart starts a node that is down. It stops one that is running first.
 func (c *Cluster) Restart(id string) error {
 	n := c.nodes[id]
 	if n.running() {
-		n.mark("stop for restart")
-		exited, err := n.signal(syscall.SIGTERM, true)
-		if err != nil {
+		if err := c.Stop(id); err != nil {
 			return err
-		}
-		select {
-		case <-exited:
-		case <-time.After(stopTimeout):
-			c.logf("%s ignored SIGTERM for %s; killing it", id, stopTimeout)
-			if err := c.Kill(id); err != nil {
-				return err
-			}
 		}
 	}
 	n.mark("start")

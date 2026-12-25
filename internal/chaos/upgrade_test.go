@@ -211,10 +211,16 @@ func (u *upgrade) replaceAll(binary string, env ...string) bool {
 	return true
 }
 
-// leadFrom makes a node of the given build lead: it restarts the leader until
-// an election gives one.
+// leadFrom makes a node of the given build lead. It stops the leader, waits
+// until the others have elected one of themselves, and starts it again, until
+// an election gives such a node. A leader that is only restarted is back before
+// the others miss it, and stands again.
 func (u *upgrade) leadFrom(binary string) bool {
-	const tries = 12
+	// Of the two that are left, the one that stands second wins: when the first
+	// asks, the other still counts on the old leader. Mostly that is the one
+	// that was started last, so a node that was never restarted wins only about
+	// one election in three.
+	const tries = 40
 	for range tries {
 		leader := u.leader()
 		if leader == "" {
@@ -224,7 +230,8 @@ func (u *upgrade) leadFrom(binary string) bool {
 			u.t.Logf("%s leads", leader)
 			return true
 		}
-		if !u.inject("restart", leader, true, func() error { return u.cluster.Restart(leader) }) || !u.settle("restart "+leader) {
+		if !u.inject("stop", leader, true, func() error { return u.cluster.Stop(leader) }) || !u.settle("stop "+leader) ||
+			!u.inject("restart", leader, true, func() error { return u.cluster.Restart(leader) }) || !u.settle("restart "+leader) {
 			return false
 		}
 	}
