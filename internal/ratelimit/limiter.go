@@ -18,7 +18,9 @@ func (b Bucket) Enabled() bool {
 
 // Decision is the outcome of one Allow call.
 type Decision struct {
-	Allowed    bool
+	Allowed bool
+	// RetryAfter is how long it takes until there is a token, when there is
+	// none now.
 	RetryAfter time.Duration
 }
 

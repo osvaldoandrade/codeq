@@ -257,7 +257,7 @@ func TestShutdownWaitsForTheWorkOfAStream(t *testing.T) {
 		"claim": {
 			serve: func(rt *pebbleRuntime, app *Application, held services.SchedulerService) (stream, stream, error) {
 				rt.cfg.WorkerStreamAddr = addr
-				srv, err := startWorkerStreamServer(rt.cfg, held, nil, app.WorkerValidator, nil, worker.NewSessions(), rt.logger)
+				srv, err := startWorkerStreamServer(rt.cfg, held, nil, nil, app.WorkerValidator, nil, worker.NewSessions(), rt.logger)
 				return srv, nil, err
 			},
 			use: func(t *testing.T, addr string) {
@@ -274,7 +274,7 @@ func TestShutdownWaitsForTheWorkOfAStream(t *testing.T) {
 		"create": {
 			serve: func(rt *pebbleRuntime, app *Application, held services.SchedulerService) (stream, stream, error) {
 				rt.cfg.ProducerStreamAddr = addr
-				srv, err := startProducerStreamServer(rt.cfg, held, app.ProducerValidator, rt.logger)
+				srv, err := startProducerStreamServer(rt.cfg, held, nil, app.ProducerValidator, rt.logger)
 				return nil, srv, err
 			},
 			use: func(t *testing.T, addr string) {

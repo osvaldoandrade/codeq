@@ -109,7 +109,7 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 		opts:   opts,
 	}
 	warnDevelopmentShortcuts(rt.logger, cfg)
-	warnDeprecatedSettings(rt.logger, cfg)
+	warnAboutSettings(rt.logger, cfg)
 	// The policy is built before any store opens, so a mistake in it stops
 	// the start without side effects.
 	policy, err := newWebhookPolicy(cfg)
@@ -539,13 +539,17 @@ func applyOffsetShard(cfg *config.Config, idx int, raftCfg *raftpkg.Config) erro
 
 func (rt *pebbleRuntime) routeRepositories() error {
 	rt.topicStore = pebblestore.NewTopicStore(rt.dbs[0], rt.dbs[1:]...)
+	rt.topicStore.SetLimits(declaredLimits(rt.cfg))
 	queueStates, err := pebblestore.OpenQueueStateStore(rt.dbs[0], rt.dbs[1:]...)
 	if err != nil {
 		return err
 	}
 	rt.queueStates = queueStates
-	inFlight := pebblestore.NewInFlight(declaredLimits(rt.cfg).TenantMaxInFlight)
+	declared := declaredLimits(rt.cfg)
+	inFlight := pebblestore.NewInFlight(declared.TenantMaxInFlight)
+	waiting := pebblestore.NewWaitingTasks(declared)
 	for i, db := range rt.dbs {
+		db.CountWaitingIn(waiting)
 		db.SetTopicPolicyReader(rt.topicStore)
 		db.SetPolicyDefaults(policyDefaults(rt.cfg))
 		db.SetFinishedIndex(func() error { return rt.gate.Require(clusterversion.FinishedIndex) })
@@ -727,6 +731,7 @@ func (rt *pebbleRuntime) startReapers(notifier services.NotifierService, callbac
 // depends on the leaders of the other shards.
 func (rt *pebbleRuntime) startSchedules(notifier services.NotifierService, callback services.ResultCallbackService) *schedulesapp.Service {
 	store := pebblestore.NewScheduleStore(rt.dbs[0])
+	store.SetLimits(declaredLimits(rt.cfg))
 	var tasks repository.TaskRepository = rt.taskShards[0]
 	if sharded, ok := rt.taskRepo.(*pebblestore.ShardedTaskRepository); ok {
 		tasks = sharded.OnShard(0)
@@ -799,16 +804,17 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 		topicsapp.WithDispatchLimits(func() error { return rt.gate.Require(clusterversion.DispatchLimits) }),
 		topicsapp.WithEnforcement(func() error { return rt.gate.Require(clusterversion.QueuePolicy) }),
 	)
+	rates := rt.cfg.RateLimit
 	app := &Application{
-		Config:      rt.cfg,
-		Engine:      engine,
-		Scheduler:   scheduler,
-		Results:     results,
-		Subs:        rt.subs,
-		Topics:      topics,
-		Logger:      rt.logger,
-		TZ:          rt.loc,
-		RateLimiter: rt.limiter,
+		Config:     rt.cfg,
+		Engine:     engine,
+		Scheduler:  scheduler,
+		Results:    results,
+		Subs:       rt.subs,
+		Topics:     topics,
+		Logger:     rt.logger,
+		TZ:         rt.loc,
+		RateLimits: ratelimit.NewAPI(rt.limiter, ratelimit.Bucket(rates.Producer), ratelimit.Bucket(rates.Worker), ratelimit.Bucket(rates.Admin)),
 
 		ClusterReport: rt.member.report,
 		Fatal:         rt.member.stopped,
@@ -888,12 +894,12 @@ func installValidator(scope *auth.Scope, installed *auth.Validator, provider aut
 }
 
 func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.SchedulerService, results services.ResultsService) (*Application, error) {
-	workerStream, err := startWorkerStreamServer(rt.cfg, scheduler, results, app.WorkerValidator, app.ProducerValidator, rt.workers, rt.logger)
+	workerStream, err := startWorkerStreamServer(rt.cfg, scheduler, results, app.RateLimits, app.WorkerValidator, app.ProducerValidator, rt.workers, rt.logger)
 	if err != nil {
 		rt.closeAfterFailure()
 		return nil, err
 	}
-	producerStream, err := startProducerStreamServer(rt.cfg, scheduler, app.ProducerValidator, rt.logger)
+	producerStream, err := startProducerStreamServer(rt.cfg, scheduler, app.RateLimits, app.ProducerValidator, rt.logger)
 	if err != nil {
 		stopGRPCServer(context.Background(), workerStream)
 		rt.closeAfterFailure()

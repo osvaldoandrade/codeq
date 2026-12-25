@@ -357,7 +357,7 @@ func (r *TaskRepository) deleteReserved(ctx context.Context, taskID string) erro
 		return domain.ErrTaskInProgress
 	}
 	if coretask.AwaitsDelayedMove(task) {
-		// No sweep until the entry is counted out; see noteLeft.
+		// The sweep must not be on its way with the entry of this task.
 		unlockDelayed, err := r.lockDelayed(ctx, task.Command, task.TenantID)
 		if err != nil {
 			return err
@@ -430,16 +430,12 @@ func stageDequeue(b *pebbledb.Batch, entry []byte) error {
 	return b.Delete(entry, nil)
 }
 
-// noteLeft counts a queue entry out, once its removal is committed. t shows where
-// it waited. For a delayed task the caller holds the delayed-move flag of the
-// bucket since before the commit. A sweep in between would find no delayed task
-// left and set their count to zero, and the next one would be counted out instead.
+// noteLeft takes a task that has left its queue without a claim out of the gauge
+// of the ready tasks. t shows where it waited.
 func (r *TaskRepository) noteLeft(t *domain.Task) {
-	if t.LastKnownLocation == domain.LocationDelayed {
-		r.addDelayed(t.Command, t.TenantID, -1)
-		return
+	if t.LastKnownLocation != domain.LocationDelayed {
+		metrics.QueueDepth.WithLabelValues(string(t.Command), "ready").Dec()
 	}
-	metrics.QueueDepth.WithLabelValues(string(t.Command), "ready").Dec()
 }
 
 // findIndexEntry returns the key of id in [lower, upper), whose keys are

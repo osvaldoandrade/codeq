@@ -85,6 +85,16 @@ limits:
   # waits instead of being refused; 0 is no limit. See docs/dispatch-limits.md.
   # Env: LIMITS_TENANT_MAX_IN_FLIGHT.
   tenantMaxInFlight: 0
+  # Ready requests that one worker stream may hold open. 0 is no limit.
+  # Env: LIMITS_MAX_READY_PER_STREAM.
+  maxReadyPerStream: 1024
+  # Quotas: what one tenant may keep on the server. 0 is none.
+  # Tasks that wait in one queue, which is one command of one tenant.
+  # Env: LIMITS_MAX_QUEUED_PER_QUEUE.
+  maxQueuedPerQueue: 0
+  # Env: LIMITS_MAX_SCHEDULES_PER_TENANT, LIMITS_MAX_TOPICS_PER_TENANT.
+  maxSchedulesPerTenant: 0
+  maxTopicsPerTenant: 0
 
 # === Backoff Configuration ===
 # The delay before the next delivery of a task whose lease ran out, or that was
@@ -124,17 +134,31 @@ webhooks:
   # Env: WEBHOOKS_DENY_PRIVATE_NETWORKS.
   denyPrivateNetworks: true
 
-# === Rate Limiting ===
+# === Rate limits ===
+# How many requests a tenant may send, whatever token it uses, over HTTP and on
+# the gRPC streams together: burstSize at once and requestsPerMinute after that.
+# A limit is off, which is the default, while one of its numbers is 0. See
+# docs/limits.md.
 rateLimit:
+  # Creates, cancels and runs of a schedule. A batch create counts once over HTTP;
+  # on a stream every create in it counts.
+  # Env: RATE_LIMIT_PRODUCER_REQUESTS_PER_MINUTE, RATE_LIMIT_PRODUCER_BURST_SIZE.
   producer:
-    requestsPerMinute: 1000
-    burstSize: 100
+    requestsPerMinute: 0
+    burstSize: 0
+  # Claims, and every Ready of a worker stream. The limit also bounds how many
+  # tasks the stream workers of a tenant get, so do not set it too low.
+  # Env: RATE_LIMIT_WORKER_REQUESTS_PER_MINUTE, RATE_LIMIT_WORKER_BURST_SIZE.
   worker:
-    requestsPerMinute: 500
-    burstSize: 50
+    requestsPerMinute: 0
+    burstSize: 0
+  # Webhook deliveries to one URL, whatever the tenant.
+  # Env: RATE_LIMIT_WEBHOOK_REQUESTS_PER_MINUTE, RATE_LIMIT_WEBHOOK_BURST_SIZE.
   webhook:
     requestsPerMinute: 100
     burstSize: 10
+  # Cleanups of expired tasks.
+  # Env: RATE_LIMIT_ADMIN_REQUESTS_PER_MINUTE, RATE_LIMIT_ADMIN_BURST_SIZE.
   admin:
     requestsPerMinute: 100
     burstSize: 10

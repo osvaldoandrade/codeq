@@ -63,6 +63,8 @@ var statuses = map[string]int{
 	domain.ErrValidationFailed.Code: http.StatusUnprocessableEntity,
 
 	domain.ErrRateLimited.Code:            http.StatusTooManyRequests,
+	domain.ErrQueueFull.Code:              http.StatusTooManyRequests,
+	domain.ErrQuotaExceeded.Code:          http.StatusTooManyRequests,
 	domain.ErrStorageCapacity.Code:        http.StatusTooManyRequests,
 	domain.ErrAbsoluteExpiryCapacity.Code: http.StatusTooManyRequests,
 
@@ -85,6 +87,8 @@ var statuses = map[string]int{
 // outcome unknown never gets one: it would invite a blind retry.
 var retryAfter = map[string]string{
 	domain.ErrLeaderUnavailable.Code: "1",
+	// Each task a worker claims makes room for another.
+	domain.ErrQueueFull.Code: "5",
 	// Space returns as workers drain the queue and cleanup and compaction
 	// reclaim it: a hint, not a promise.
 	domain.ErrStorageCapacity.Code:        "30",

@@ -87,9 +87,8 @@ type ReaperOptions struct {
 	// unfinished on a leader that receives no request.
 	LeaderReady func(context.Context) error
 	// OnDelayed fires after a lease-expired task is written to the
-	// delayed bucket. The repository uses it to bump the process-local
-	// delayed counter; without that bump Claim skips the delayed scan
-	// and the task never becomes pending again.
+	// delayed bucket. The repository uses it to set the alarm of the claims
+	// that wait for the queue (TaskRepository.NoteDelayed).
 	OnDelayed func(cmd domain.Command, tenantID string)
 }
 

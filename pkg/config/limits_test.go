@@ -13,15 +13,19 @@ import (
 // TestLimitsDefaults: the documented defaults (docs/limits.md), however the
 // configuration was made.
 func TestLimitsDefaults(t *testing.T) {
-	want := LimitsConfig{MaxBodyBytes: 1048576, MaxDelaySeconds: 2592000, MaxLeaseSeconds: 43200, MaxCreateBatch: 100, MaxResultBatch: 100, MaxClaimBatch: 10, MinScheduleIntervalSeconds: 1}
+	readyPerStream := int64(1024)
+	want := LimitsConfig{
+		MaxBodyBytes: 1048576, MaxDelaySeconds: 2592000, MaxLeaseSeconds: 43200, MaxCreateBatch: 100, MaxResultBatch: 100, MaxClaimBatch: 10,
+		MinScheduleIntervalSeconds: 1, MaxReadyPerStream: &readyPerStream,
+	}
 	cfg, err := LoadConfigOptional("")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Limits != want {
+	if !reflect.DeepEqual(cfg.Limits, want) {
 		t.Errorf("loaded limits = %+v, want %+v", cfg.Limits, want)
 	}
-	if got := (LimitsConfig{}).OrDefaults(); got != want {
+	if got := (LimitsConfig{}).OrDefaults(); !reflect.DeepEqual(got, want) {
 		t.Errorf("limits of a Config built in code = %+v, want %+v", got, want)
 	}
 	if err := cfg.Validate(); err != nil {
@@ -39,13 +43,21 @@ limits:
   maxClaimBatch: 32
   minScheduleIntervalSeconds: 60
   tenantMaxInFlight: 200
+  maxReadyPerStream: 0
+  maxQueuedPerQueue: 1000
+  maxTopicsPerTenant: 8
 `)
 	cfg, err := LoadConfig(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A key that is not set keeps its default.
-	if want := (LimitsConfig{2097152, 3600, 900, 50, 100, 32, 60, 200}); cfg.Limits != want {
+	// A key that is not set keeps its default. The zero of maxReadyPerStream is
+	// set, and means no limit.
+	unlimited := int64(0)
+	if want := (LimitsConfig{
+		MaxBodyBytes: 2097152, MaxDelaySeconds: 3600, MaxLeaseSeconds: 900, MaxCreateBatch: 50, MaxResultBatch: 100, MaxClaimBatch: 32,
+		MinScheduleIntervalSeconds: 60, TenantMaxInFlight: 200, MaxReadyPerStream: &unlimited, MaxQueuedPerQueue: 1000, MaxTopicsPerTenant: 8,
+	}); !reflect.DeepEqual(cfg.Limits, want) {
 		t.Errorf("limits = %+v, want %+v", cfg.Limits, want)
 	}
 
@@ -57,10 +69,20 @@ limits:
 	t.Setenv("LIMITS_MAX_CLAIM_BATCH", "16")
 	t.Setenv("LIMITS_MIN_SCHEDULE_INTERVAL_SECONDS", "300")
 	t.Setenv("LIMITS_TENANT_MAX_IN_FLIGHT", "400")
+	t.Setenv("LIMITS_MAX_READY_PER_STREAM", "64")
+	t.Setenv("LIMITS_MAX_QUEUED_PER_QUEUE", "5000000000")
+	t.Setenv("LIMITS_MAX_SCHEDULES_PER_TENANT", "20")
+	t.Setenv("LIMITS_MAX_TOPICS_PER_TENANT", "0")
+	t.Setenv("LIMITS_MAX_SUBSCRIPTIONS_PER_TOPIC", "5")
 	if cfg, err = LoadConfig(path); err != nil {
 		t.Fatal(err)
 	}
-	if want := (LimitsConfig{4194304, 7200, 1800, 60, 70, 16, 300, 400}); cfg.Limits != want {
+	readyPerStream := int64(64)
+	if want := (LimitsConfig{
+		MaxBodyBytes: 4194304, MaxDelaySeconds: 7200, MaxLeaseSeconds: 1800, MaxCreateBatch: 60, MaxResultBatch: 70, MaxClaimBatch: 16,
+		MinScheduleIntervalSeconds: 300, TenantMaxInFlight: 400, MaxReadyPerStream: &readyPerStream,
+		MaxQueuedPerQueue: 5000000000, MaxSchedulesPerTenant: 20, MaxTopicsPerTenant: 0, MaxSubscriptionsPerTopic: 5,
+	}); !reflect.DeepEqual(cfg.Limits, want) {
 		t.Errorf("limits from the environment = %+v, want %+v", cfg.Limits, want)
 	}
 	if err := cfg.Validate(); err != nil {
@@ -89,6 +111,11 @@ func TestLimitsOutOfRangeStopTheStart(t *testing.T) {
 		"negative claim batch":   {func(c *Config) { c.Limits.MaxClaimBatch = -5 }, "limits.maxClaimBatch"},
 		"negative interval":      {func(c *Config) { c.Limits.MinScheduleIntervalSeconds = -1 }, "limits.minScheduleIntervalSeconds"},
 		"negative tenant cap":    {func(c *Config) { c.Limits.TenantMaxInFlight = -1 }, "limits.tenantMaxInFlight"},
+		"negative readys":        {func(c *Config) { n := int64(-1); c.Limits.MaxReadyPerStream = &n }, "limits.maxReadyPerStream"},
+		"negative queue quota":   {func(c *Config) { c.Limits.MaxQueuedPerQueue = -1 }, "limits.maxQueuedPerQueue"},
+		"negative schedules":     {func(c *Config) { c.Limits.MaxSchedulesPerTenant = -1 }, "limits.maxSchedulesPerTenant"},
+		"negative topics":        {func(c *Config) { c.Limits.MaxTopicsPerTenant = -1 }, "limits.maxTopicsPerTenant"},
+		"negative subscriptions": {func(c *Config) { c.Limits.MaxSubscriptionsPerTopic = -1 }, "limits.maxSubscriptionsPerTopic"},
 		"default lease too long": {func(c *Config) { c.DefaultLeaseSeconds = 50000 }, "defaultLeaseSeconds (50000) must be at most limits.maxLeaseSeconds (43200)"},
 	} {
 		cfg := base()
@@ -128,19 +155,35 @@ func TestBodyLimitInRaftMode(t *testing.T) {
 	}
 }
 
-// TestLimitsAreDocumented holds the table of docs/limits.md to the settings:
-// every key, with its variable and its default.
+// numbersOf returns the key of every number under value, which has the key
+// prefix, and the number itself.
+func numbersOf(prefix string, value reflect.Value) (keys []string, numbers []int64) {
+	value = reflect.Indirect(value)
+	if value.Kind() != reflect.Struct {
+		return []string{prefix}, []int64{value.Int()}
+	}
+	for i := range value.NumField() {
+		k, n := numbersOf(prefix+"."+value.Type().Field(i).Tag.Get("yaml"), value.Field(i))
+		keys, numbers = append(keys, k...), append(numbers, n...)
+	}
+	return keys, numbers
+}
+
+// TestLimitsAreDocumented holds the tables of docs/limits.md to the settings:
+// every key of the limits and of the rate limits, with its variable and its
+// default.
 func TestLimitsAreDocumented(t *testing.T) {
 	doc, err := os.ReadFile("../../docs/limits.md")
 	if err != nil {
 		t.Fatal(err)
 	}
+	keys, defaults := numbersOf("limits", reflect.ValueOf(LimitsConfig{}.OrDefaults()))
+	rates, off := numbersOf("rateLimit", reflect.ValueOf(RateLimitConfig{}))
+	keys, defaults = append(keys, rates...), append(defaults, off...)
 	var variables, refused []string
-	defaults := reflect.ValueOf(LimitsConfig{}.OrDefaults())
-	for i := range defaults.NumField() {
-		key := defaults.Type().Field(i).Tag.Get("yaml")
-		variable := "LIMITS_" + strings.ToUpper(regexp.MustCompile("([A-Z])").ReplaceAllString(key, "_$1"))
-		row := fmt.Sprintf("| `limits.%s` | `%s` | `%d`", key, variable, defaults.Field(i).Int())
+	for i, key := range keys {
+		variable := strings.ToUpper(strings.ReplaceAll(regexp.MustCompile("([A-Z])").ReplaceAllString(key, "_$1"), ".", "_"))
+		row := fmt.Sprintf("| `%s` | `%s` | `%d`", key, variable, defaults[i])
 		if !strings.Contains(string(doc), row) {
 			t.Errorf("docs/limits.md has no row that starts with %s", row)
 		}

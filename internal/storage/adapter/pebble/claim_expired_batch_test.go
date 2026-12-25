@@ -463,7 +463,7 @@ func TestMoveDueDelayedRetiresExpiredRowsInOneCommit(t *testing.T) {
 		t.Fatalf("writes=%d; want one retirement batch", w)
 	}
 	assertRetired(t, db, expiredIDs(n)...)
-	if c := repo.delayedCounter(absoluteTestTopic, "tenant-a").Load(); c != 0 {
+	if c := delayedIn(repo, absoluteTestTopic, "tenant-a"); c != 0 {
 		t.Fatalf("delayed counter=%d", c)
 	}
 }

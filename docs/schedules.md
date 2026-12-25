@@ -73,6 +73,10 @@ slots of 10:00, 10:10, 10:20 and 10:30 are missed. At 10:35 `one` creates a task
 for 10:00, `none` creates nothing and `all` creates four tasks. All of them go on
 with 10:40.
 
+A slot whose queue is full ([quotas](limits.md#quotas)) is missed too, whatever
+the policy. It creates no task, also not when the queue has room again, and the
+server logs a warning with the event `codeq_schedule_slot_missed`.
+
 `max` holds for the whole outage, even when the leader changes again while the
 schedule catches up. `catchUpRuns` shows how many missed slots it has gone
 through by then.
@@ -110,7 +114,9 @@ This creates one task from the template at once and answers `202` with it.
 `nextRunAt`, `lastRunAt` and `lastTaskId` stay as they are. A run takes no
 jitter, waits for no other task, is not seen by `overlap`, and works while the
 schedule is paused. It creates a task under the command of the schedule, so a
-command that begins with `cf-` needs a token that names it.
+command that begins with `cf-` needs a token that names it. A full queue refuses
+it like any other create, with `429 queue_full`, and it counts for the
+[rate limit](limits.md#rate-limits) of the creates.
 
 Every call creates a task. When an answer leaves open whether the call took
 effect ([errors](errors.md#which-requests-to-send-again)), look for the task
@@ -135,7 +141,7 @@ is one.
 |---|---|
 | `fired` | The slot created `taskId` at `firedAt` |
 | `skipped_overlap` | The task before it was not finished |
-| `missed` | Nobody fired the slot in time, and `catchUp` gave it up |
+| `missed` | Nobody fired the slot in time, and `catchUp` gave it up. Or its queue was full. |
 | `manual` | Somebody ran the schedule. There is no `slot`. |
 
 After a long outage the entries are the last ten slots before it ended, so the
@@ -174,7 +180,7 @@ a client sends to it. Schedules that use none of this work all along.
 
 - `codeq_schedule_fires_total{outcome}` counts slots as `enqueued` (fired),
   `failed` (retried a second later), `superseded` (the schedule changed while it
-  fired), `skipped_overlap` and `missed` (at most ten for each schedule and
-  outage), and runs as `manual`.
+  fired), `skipped_overlap` and `missed` (for an outage at most ten for each
+  schedule), and runs as `manual`.
 - `codeq_schedule_fire_delay_seconds` is how long after its slot a task was
   created. It includes the slots that were caught up, and not the jitter.

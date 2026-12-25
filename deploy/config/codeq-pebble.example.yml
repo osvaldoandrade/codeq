@@ -86,6 +86,10 @@ backoffBaseSeconds: 5             # base delay for backoff calculation
 #   maxClaimBatch: 10
 #   minScheduleIntervalSeconds: 1  # allows every schedule
 #   tenantMaxInFlight: 0      # tasks in progress per tenant; 0 is no limit
+#   maxReadyPerStream: 1024
+#   maxQueuedPerQueue: 0      # waiting tasks of one tenant and command; 0 is no quota
+#   maxSchedulesPerTenant: 0
+#   maxTopicsPerTenant: 0
 
 # Authentication: one fixed token for producers and one for workers, both in
 # the same tenant, because a worker only sees the tasks of its own. This is for

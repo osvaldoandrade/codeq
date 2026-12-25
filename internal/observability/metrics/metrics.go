@@ -138,11 +138,22 @@ var (
 		[]string{"kind", "command", "outcome"},
 	)
 
+	// QuotaRefusedTotal counts the tasks, schedules and topics that a quota
+	// refused. The quota is the name of its setting under limits.
+	QuotaRefusedTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "quota_refused_total",
+			Help:      "Total number of creates refused by a quota, labeled by the setting that holds it.",
+		},
+		[]string{"quota"},
+	)
+
 	RateLimitHitsTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "rate_limit_hits_total",
-			Help:      "Total number of rate limit rejections, labeled by scope and operation.",
+			Help:      "Total number of requests over a rate limit, labeled by scope and operation. A Ready on a worker stream waits for its turn, any other request is refused.",
 		},
 		[]string{"scope", "operation"},
 	)
@@ -200,9 +211,9 @@ var (
 	// (the slot could not be settled; retried on the next tick), superseded
 	// (the spec changed while firing; the next tick follows the new spec),
 	// skipped_overlap (the task of the slot before was not finished) or missed
-	// (nobody fired the slot in time and the catch-up policy gave it up; at
-	// most ten for each schedule and outage). manual counts the runs outside
-	// the slots.
+	// (nobody fired the slot in time and the catch-up policy gave it up, at
+	// most ten for each schedule and outage, or its queue was full). manual
+	// counts the runs outside the slots.
 	ScheduleFiresTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: namespace,
@@ -238,6 +249,7 @@ func init() {
 		TaskProcessingLatencySeconds,
 		LeaseExpiredTotal,
 		WebhookDeliveriesTotal,
+		QuotaRefusedTotal,
 		RateLimitHitsTotal,
 		BindingScopeDeniedTotal,
 		LeaderForwardTotal,

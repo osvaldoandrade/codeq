@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +14,6 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
-	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
@@ -330,7 +330,7 @@ func TestProducerStreamLimitsE2E(t *testing.T) {
 		}
 	}
 
-	tooLarge := &producerpb.CreateTask{Command: command, Payload: payload(int64(maxStreamMessageBytes(limits.Limits(testLimits))))}
+	tooLarge := &producerpb.CreateTask{Command: command, Payload: payload(int64(maxStreamMessageBytes(declaredLimits(&config.Config{Limits: testLimits}))))}
 	if err := stream.Send(&producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Create{Create: tooLarge}}); err != nil {
 		t.Fatal(err)
 	}
@@ -419,6 +419,32 @@ func TestWorkerStreamLimitsE2E(t *testing.T) {
 			if ack.GetCode() != tc.code || ack.GetOk() != (tc.code == "") {
 				t.Errorf("%s: ack %d is %v, want the code %q", name, i, ack, tc.code)
 			}
+		}
+	}
+}
+
+// TestEveryDeclaredLimitReachesTheRules: each setting has a field of the same
+// name in the limits that the server checks, with its value. One that
+// declaredLimits leaves out would limit nothing, whatever is configured.
+func TestEveryDeclaredLimitReachesTheRules(t *testing.T) {
+	var set config.LimitsConfig
+	settings := reflect.ValueOf(&set).Elem()
+	for i := range settings.NumField() {
+		field := settings.Field(i)
+		if field.Kind() == reflect.Pointer {
+			field.Set(reflect.New(field.Type().Elem()))
+			field = field.Elem()
+		}
+		field.SetInt(int64(100 + i))
+	}
+	declared := reflect.ValueOf(declaredLimits(&config.Config{Limits: set}))
+	if declared.NumField() != settings.NumField() {
+		t.Errorf("%d settings and %d limits", settings.NumField(), declared.NumField())
+	}
+	for i := range settings.NumField() {
+		name := settings.Type().Field(i).Name
+		if got := declared.FieldByName(name); !got.IsValid() || got.Int() != int64(100+i) {
+			t.Errorf("%s: %v, want %d", name, got, 100+i)
 		}
 	}
 }

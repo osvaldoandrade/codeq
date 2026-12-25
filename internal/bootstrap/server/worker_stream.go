@@ -10,6 +10,7 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/worker"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
@@ -29,6 +30,7 @@ func startWorkerStreamServer(
 	cfg *config.Config,
 	scheduler services.SchedulerService,
 	results services.ResultsService,
+	rates *ratelimit.API,
 	workerValidator auth.Validator,
 	producerValidator auth.Validator,
 	sessions *worker.Sessions,
@@ -55,7 +57,7 @@ func startWorkerStreamServer(
 		cfg.DefaultLeaseSeconds,
 	)
 	server.ProducerValidator = producerValidator
-	server.Limits = declaredLimits(cfg)
+	server.Limits, server.RateLimits = declaredLimits(cfg), rates
 	server.Sessions = sessions
 
 	grpcSrv := grpc.NewServer(grpc.MaxRecvMsgSize(maxStreamMessageBytes(server.Limits)))

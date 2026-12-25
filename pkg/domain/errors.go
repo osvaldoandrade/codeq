@@ -170,6 +170,13 @@ var (
 
 	// ErrRateLimited: the caller sends more requests than it may.
 	ErrRateLimited = newCode("rate_limited", "too many requests")
+	// ErrQueueFull: the queue holds as many waiting tasks as it may
+	// (limits.maxQueuedPerQueue). It refuses new tasks only: a task that is
+	// there already goes back to its queue however full that is.
+	ErrQueueFull = newCode("queue_full", "the queue holds as many waiting tasks as it may")
+	// ErrQuotaExceeded: the tenant has as many schedules, topics or
+	// subscriptions as it may. It refuses new ones only.
+	ErrQuotaExceeded = newCode("quota_exceeded", "the tenant has as many of these as it may")
 	// ErrStorageCapacity: the data volume of the node is above its admission
 	// threshold. It refuses new tasks only: claims, lease renewals, results,
 	// deletions, cleanup and replication go on, so the queue can drain and

@@ -2,6 +2,7 @@ package ratelimit
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -199,5 +200,70 @@ func TestInMemoryLimiter_JanitorReapsIdle(t *testing.T) {
 	l.gcOnce(10 * time.Minute)
 	if len(l.buckets) != 0 {
 		t.Errorf("post-GC: want 0 buckets, got %d", len(l.buckets))
+	}
+}
+
+// TestInMemoryLimiter_JanitorKeepsABucketThatIsNotFull: a bucket that refills
+// slowly has not come back after ten idle minutes, and a subject that waits so
+// long does not get its whole burst again.
+func TestInMemoryLimiter_JanitorKeepsABucketThatIsNotFull(t *testing.T) {
+	t.Parallel()
+	l := NewInMemoryLimiter()
+	defer l.Close()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	l.now = func() time.Time { return now }
+	b := Bucket{RequestsPerMinute: 1, BurstSize: 100}
+	allowed := func() (n int) {
+		for {
+			if dec, _ := l.Allow(context.Background(), "producer", "subj", b); !dec.Allowed {
+				return n
+			}
+			n++
+		}
+	}
+
+	if got := allowed(); got != b.BurstSize {
+		t.Fatalf("a new bucket allows %d requests, want its burst of %d", got, b.BurstSize)
+	}
+	now = now.Add(15 * time.Minute)
+	l.gcOnce(time.Minute)
+	if got := allowed(); got != 15 {
+		t.Fatalf("%d requests after 15 idle minutes at one a minute, want 15", got)
+	}
+	now = now.Add(100 * time.Minute)
+	l.gcOnce(time.Minute)
+	if len(l.buckets) != 0 {
+		t.Fatal("a bucket that is idle and full again is still held")
+	}
+}
+
+// TestInMemoryLimiter_RetryAfterIsTheTimeToTheNextToken: a request that comes
+// back when RetryAfter is over gets a token, and one that comes a little earlier
+// does not, so a waiting request loses no time.
+func TestInMemoryLimiter_RetryAfterIsTheTimeToTheNextToken(t *testing.T) {
+	t.Parallel()
+	l := NewInMemoryLimiter()
+	defer l.Close()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	l.now = func() time.Time { return now }
+	for rate := 1; rate <= 6000; rate++ {
+		b := Bucket{RequestsPerMinute: rate, BurstSize: 1}
+		allow := func() Decision {
+			dec, _ := l.Allow(context.Background(), "producer", strconv.Itoa(rate), b)
+			return dec
+		}
+		_ = allow()
+		retryAfter := allow().RetryAfter
+		if want := time.Minute / time.Duration(rate); (retryAfter - want).Abs() > time.Microsecond {
+			t.Fatalf("%d a minute: RetryAfter is %s, want %s", rate, retryAfter, want)
+		}
+		now = now.Add(retryAfter - 2*time.Millisecond)
+		if early := allow(); early.Allowed || early.RetryAfter > 3*time.Millisecond {
+			t.Fatalf("%d a minute, 2 ms before the token: %+v", rate, early)
+		}
+		now = now.Add(2 * time.Millisecond)
+		if dec := allow(); !dec.Allowed {
+			t.Fatalf("%d a minute: no token after RetryAfter of %s, but %s later", rate, retryAfter, dec.RetryAfter)
+		}
 	}
 }

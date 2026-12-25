@@ -60,7 +60,7 @@ func (r *TaskRepository) cancelReserved(ctx context.Context, c coretask.Cancel) 
 		return coretask.Cancelled{}, err
 	}
 	if coretask.AwaitsDelayedMove(seen) {
-		// No sweep until the entry is counted out; see noteLeft.
+		// The sweep must not be on its way with the entry of this task.
 		unlockDelayed, err := r.lockDelayed(ctx, seen.Command, seen.TenantID)
 		if err != nil {
 			return coretask.Cancelled{}, err
