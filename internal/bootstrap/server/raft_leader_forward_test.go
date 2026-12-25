@@ -130,7 +130,7 @@ func startForwardCluster(t *testing.T, opts fwdOptions) *fwdCluster {
 		cfg.PersistenceProvider, cfg.PersistenceConfig = topicTestStorageProvider, pcfg
 		cfg.Raft = config.RaftConfig{
 			Enabled: true, SelfID: ids[i], BindAddr: raftPeers[ids[i]], Bootstrap: i == 0, Peers: raftPeers,
-			MuxEnabled: true, TopicCatalogProtocol: "v1",
+			MuxEnabled: true, TopicCatalogProtocol: "v1", ScheduleCatalogProtocol: "v1",
 			HeartbeatMS: 50, ElectionMS: 50, LeaderLeaseMS: 50, CommitMS: 10, ApplyTimeoutSeconds: 3,
 		}
 		if opts.httpPeers {
