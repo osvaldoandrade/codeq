@@ -13,6 +13,7 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/peerversion"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
@@ -223,7 +224,7 @@ func TestAStartingNodeComparesClustersWithItsPeers(t *testing.T) {
 				cfg.Raft.PeerHTTPAddrs[id] = addr
 			}
 			logger := slog.New(slog.NewTextHandler(&log, nil))
-			rt := &pebbleRuntime{cfg: cfg, logger: logger, bgCtx: t.Context(), peers: newPeers(cfg), member: newClusterMember(cfg, tc.own, clusterversion.NewGate(), nil, logger)}
+			rt := &pebbleRuntime{cfg: cfg, logger: logger, bgCtx: t.Context(), peers: peerversion.New(cfg.Raft.PeerHTTPAddrs, nil), member: newClusterMember(cfg, tc.own, clusterversion.NewGate(), nil, logger)}
 			err := rt.checkPeers()
 			var foreign *clusterversion.ForeignClusterError
 			switch {

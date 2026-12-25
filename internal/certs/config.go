@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
 	"net"
 	"slices"
 	"time"
@@ -55,6 +56,11 @@ type Dialer struct {
 	// Own has the certificate to present to a listener that asks for one, nil
 	// for none. It is the one the node's own HTTP listener presents.
 	Own *Source
+	// Required says that the listeners refuse a client without a certificate.
+	// A connection fails here, then, when they would not take the one of Own.
+	// With TLS 1.3 a listener says so only after the client has sent its
+	// request, and the client could not tell whether it was carried out.
+	Required bool
 	// Timeout bounds the connect and the handshake together.
 	Timeout time.Duration
 }
@@ -67,7 +73,11 @@ func (d *Dialer) DialTLS(ctx context.Context, network, addr string) (net.Conn, e
 	if d.CA != nil {
 		config.RootCAs, config.Time = d.CA.current.Load().pool, d.CA.now
 	}
-	if d.Own != nil {
+	switch {
+	case d.Own == nil:
+	case d.Required:
+		config.GetClientCertificate = d.Own.forClient
+	default:
 		config.GetClientCertificate = d.Own.ifAccepted
 	}
 	dialer := tls.Dialer{NetDialer: &net.Dialer{Timeout: d.Timeout, KeepAlive: keepAlive}, Config: config}
@@ -76,14 +86,30 @@ func (d *Dialer) DialTLS(ctx context.Context, network, addr string) (net.Conn, e
 
 const keepAlive = 30 * time.Second
 
-// ifAccepted returns the certificate when the listener would take it from a
-// client, and an empty one, which presents nothing, when it would not: a
-// listener that only asks lets a client without a certificate in and refuses
-// one with a certificate of another CA, or with one for servers only.
-func (s *Source) ifAccepted(request *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+// forClient returns the certificate for a listener that asks a client for one,
+// or why the listener would not take it.
+func (s *Source) forClient(request *tls.CertificateRequestInfo) (*tls.Certificate, error) {
 	c := s.current.Load()
-	if forClients(c.chain[0]) && request.SupportsCertificate(c.certificate) == nil {
-		return c.certificate, nil
+	leaf := c.chain[0]
+	err := outOfTime(leaf, s.now())
+	if err == nil && !forClients(leaf) {
+		err = x509.CertificateInvalidError{Cert: leaf, Reason: x509.IncompatibleUsage}
+	}
+	if err == nil {
+		err = request.SupportsCertificate(c.certificate)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %s: peers would refuse it as the certificate of a client: %w", s.files.certSetting(), s.files.Cert, err)
+	}
+	return c.certificate, nil
+}
+
+// ifAccepted is forClient for a listener that lets a client without a
+// certificate in, but not one whose certificate it does not take. The empty
+// certificate presents nothing.
+func (s *Source) ifAccepted(request *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+	if certificate, err := s.forClient(request); err == nil {
+		return certificate, nil
 	}
 	return &tls.Certificate{}, nil
 }

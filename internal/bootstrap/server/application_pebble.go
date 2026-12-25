@@ -309,7 +309,7 @@ func (rt *pebbleRuntime) openRaft() error {
 	if !rt.cfg.Raft.Enabled {
 		return nil
 	}
-	rt.peers = newPeers(rt.cfg)
+	rt.peers = peerversion.New(rt.cfg.Raft.PeerHTTPAddrs, rt.tls.dialPeers(peerversion.DialTimeout))
 	if err := rt.checkPeers(); err != nil {
 		return err
 	}
@@ -862,6 +862,7 @@ func (rt *pebbleRuntime) attachRaft(app *Application) {
 		SelfID:        rt.cfg.Raft.SelfID,
 		Groups:        groups,
 		Logger:        rt.logger,
+		DialTLS:       rt.tls.dialPeers(leaderforward.DialTimeout),
 	})
 }
 

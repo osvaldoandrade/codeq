@@ -131,12 +131,8 @@ func (c *content) check(files Files, at time.Time) error {
 	if c.certificate == nil {
 		return nil
 	}
-	leaf := c.chain[0]
-	if at.Before(leaf.NotBefore) || at.After(leaf.NotAfter) {
-		return fmt.Errorf("%s: %s: %w", files.certSetting(), files.Cert, x509.CertificateInvalidError{
-			Cert: leaf, Reason: x509.Expired,
-			Detail: fmt.Sprintf("valid from %s until %s", leaf.NotBefore.Format(time.RFC3339), leaf.NotAfter.Format(time.RFC3339)),
-		})
+	if err := outOfTime(c.chain[0], at); err != nil {
+		return fmt.Errorf("%s: %s: %w", files.certSetting(), files.Cert, err)
 	}
 	for _, usage := range files.Uses {
 		if err := verify(c.chain, c.pool, usage, at); err != nil {
@@ -148,6 +144,17 @@ func (c *content) check(files Files, at time.Time) error {
 		}
 	}
 	return nil
+}
+
+// outOfTime returns an error when the certificate is not valid at the time at.
+func outOfTime(certificate *x509.Certificate, at time.Time) error {
+	if !at.Before(certificate.NotBefore) && !at.After(certificate.NotAfter) {
+		return nil
+	}
+	return x509.CertificateInvalidError{
+		Cert: certificate, Reason: x509.Expired,
+		Detail: fmt.Sprintf("valid from %s until %s", certificate.NotBefore.Format(time.RFC3339), certificate.NotAfter.Format(time.RFC3339)),
+	}
 }
 
 // verify checks that the first certificate of chain leads to one of roots

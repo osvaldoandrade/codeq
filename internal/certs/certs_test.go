@@ -527,6 +527,7 @@ func TestDialer(t *testing.T) {
 		return source
 	}
 	own, foreign := callerWith(cluster.Issue(t, "caller")), callerWith(public.Issue(t, "caller"))
+	expired := callerWith(cluster.Issue(t, "caller", pki.Valid(time.Now().Add(-time.Hour), time.Now().Add(-time.Minute))))
 	forServers := callerWith(cluster.Issue(t, "caller", pki.For(x509.ExtKeyUsageServerAuth)))
 	forAnything := callerWith(cluster.Issue(t, "caller", pki.For()))
 
@@ -548,6 +549,7 @@ func TestDialer(t *testing.T) {
 		"asked for, and it is for servers only":  {Dialer{CA: ca, Own: forServers}, listeners[tls.VerifyClientCertIfGiven], ""},
 		"required, and it is given":              {Dialer{CA: ca, Own: own}, listeners[tls.RequireAndVerifyClientCert], ""},
 		"required, and it lists no use":          {Dialer{CA: ca, Own: forAnything}, listeners[tls.RequireAndVerifyClientCert], ""},
+		"asked for, and it has expired":          {Dialer{CA: ca, Own: expired}, listeners[tls.VerifyClientCertIfGiven], ""},
 		"required, and there is none":            {Dialer{CA: ca}, listeners[tls.RequireAndVerifyClientCert], "certificate required"},
 		"a CA the system does not know":          {Dialer{}, listeners[tls.NoClientCert], "certificate"},
 		"the listener is not the host it called": {Dialer{CA: ca}, elsewhere, "127.0.0.1"},
@@ -567,6 +569,26 @@ func TestDialer(t *testing.T) {
 				t.Errorf("DialTLS = %v, want %q", err, tc.want)
 			}
 		})
+	}
+
+	// A client that knows of itself that it will be refused sends nothing.
+	for name, tc := range map[string]struct {
+		own  *Source
+		want string // part of the error, empty for a connection
+	}{
+		"a certificate they take":    {own, ""},
+		"one of another CA":          {foreign, "acceptable CA"},
+		"one for servers only":       {forServers, "incompatible key usage"},
+		"one that has expired since": {expired, "has expired"},
+	} {
+		dialer := Dialer{CA: ca, Own: tc.own, Required: true, Timeout: 10 * time.Second}
+		conn, err := dialer.DialTLS(t.Context(), "tcp", listeners[tls.RequireAndVerifyClientCert])
+		if err == nil {
+			_ = conn.Close()
+		}
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.HasPrefix(err.Error(), "tls.test.certFile: ") || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("DialTLS with %s to a listener that requires one = %v, want %q", name, err, tc.want)
+		}
 	}
 
 	// A listener that takes the connection and never answers does not hold the

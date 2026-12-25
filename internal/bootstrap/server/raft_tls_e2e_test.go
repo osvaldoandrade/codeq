@@ -3,18 +3,24 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"io"
+	"log"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/testutil/pki"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -24,20 +30,20 @@ import (
 // five seconds.
 func init() { reloadInterval = 50 * time.Millisecond }
 
-// raftCerts holds the certificate files of each node of a cluster.
-type raftCerts struct {
+// clusterCerts holds the certificate files of each node of a cluster.
+type clusterCerts struct {
 	t    *testing.T
 	ca   *pki.CA
 	dirs map[string]string
 }
 
-func newRaftCerts(t *testing.T) *raftCerts {
+func newClusterCerts(t *testing.T) *clusterCerts {
 	t.Helper()
-	return &raftCerts{t: t, ca: pki.NewCA(t, "cluster"), dirs: map[string]string{}}
+	return &clusterCerts{t: t, ca: pki.NewCA(t, "cluster"), dirs: map[string]string{}}
 }
 
 // issue gives a node a new certificate of ca, in the place of the one it has.
-func (r *raftCerts) issue(n *versionNode, ca *pki.CA, changes ...pki.Change) pki.Files {
+func (r *clusterCerts) issue(n *versionNode, ca *pki.CA, changes ...pki.Change) pki.Files {
 	r.t.Helper()
 	if r.dirs[n.id] == "" {
 		r.dirs[n.id] = r.t.TempDir()
@@ -45,8 +51,43 @@ func (r *raftCerts) issue(n *versionNode, ca *pki.CA, changes ...pki.Change) pki
 	return pki.Write(r.t, r.dirs[n.id], ca.Issue(r.t, n.id, changes...), ca)
 }
 
+// certificateExpiry returns when the certificate of a listener expires. The
+// nodes of a test share the metric: it is the last certificate one of them
+// has loaded.
+func certificateExpiry(t *testing.T, listener string) time.Time {
+	t.Helper()
+	return time.Unix(int64(labeledValue(t, "codeq_tls_certificate_expiry_timestamp_seconds", map[string]string{"setting": listener + ".certFile"})), 0)
+}
+
+// expire gives a running node a certificate that is valid for a few seconds,
+// for the listener that reads the files of the node, and returns once they are
+// over.
+func (r *clusterCerts) expire(n *versionNode, listener string) {
+	r.t.Helper()
+	started := time.Now()
+	for taken := false; !taken; {
+		// A machine that is busy for longer than the certificate is valid finds
+		// it expired and does not take it, so there may have to be another one.
+		if time.Since(started) > time.Minute {
+			r.t.Fatalf("%s does not take a certificate that expires soon", n.id)
+		}
+		until := time.Now().Add(3 * time.Second).Truncate(time.Second)
+		r.issue(n, r.ca, pki.Valid(time.Now().Add(-time.Hour), until))
+		taken = wait.Poll(time.Until(until), func() bool { return certificateExpiry(r.t, listener).Equal(until) })
+	}
+	wait.Until(r.t, 20*time.Second, "the certificate to expire", func() bool { return time.Now().After(certificateExpiry(r.t, listener)) })
+}
+
+// renew gives a running node a certificate that is valid again.
+func (r *clusterCerts) renew(n *versionNode, listener string) {
+	r.t.Helper()
+	until := time.Now().Add(24 * time.Hour).Truncate(time.Second)
+	r.issue(n, r.ca, pki.Valid(time.Now().Add(-time.Hour), until))
+	wait.Until(r.t, 20*time.Second, "the new certificate in the metric", func() bool { return certificateExpiry(r.t, listener).Equal(until) })
+}
+
 // mode returns the change that makes a node use its certificate for Raft.
-func (r *raftCerts) mode(n *versionNode, mode string, dialTLS bool, changes ...func(*config.Config)) func(*config.Config) {
+func (r *clusterCerts) mode(n *versionNode, mode string, dialTLS bool, changes ...func(*config.Config)) func(*config.Config) {
 	files := r.issue(n, r.ca)
 	return func(cfg *config.Config) {
 		cfg.TLS.Raft = config.TLSRaftConfig{
@@ -59,19 +100,20 @@ func (r *raftCerts) mode(n *versionNode, mode string, dialTLS bool, changes ...f
 	}
 }
 
-// tryCreate creates a task through one node and returns its ID, or "" when it
-// was not acknowledged. It can be called from any goroutine.
-func tryCreate(client *http.Client, n *versionNode) string {
+// tryCreate creates a task through one node. It returns the ID of the task, or
+// "" when it was not acknowledged, and the status of the answer, 0 when there
+// was none. It can be called from any goroutine.
+func tryCreate(client *http.Client, n *versionNode) (id string, status int) {
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, n.server.URL+pathTasks,
 		strings.NewReader(`{"command":"`+fwdCommand+`","payload":{"n":1}}`))
 	if err != nil {
-		return ""
+		return "", 0
 	}
 	req.Header.Set("Authorization", "Bearer "+fwdToken)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return ""
+		return "", 0
 	}
 	defer resp.Body.Close()
 	var task struct {
@@ -79,9 +121,9 @@ func tryCreate(client *http.Client, n *versionNode) string {
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil || resp.StatusCode != http.StatusAccepted || json.Unmarshal(body, &task) != nil {
-		return ""
+		return "", resp.StatusCode
 	}
-	return task.ID
+	return task.ID, resp.StatusCode
 }
 
 // create waits until one of the nodes acknowledges a task and returns its ID.
@@ -89,7 +131,7 @@ func create(t *testing.T, what string, nodes ...*versionNode) (id string) {
 	t.Helper()
 	wait.Until(t, 20*time.Second, "a write "+what, func() bool {
 		for _, n := range nodes {
-			if id = tryCreate(http.DefaultClient, n); id != "" {
+			if id, _ = tryCreate(http.DefaultClient, n); id != "" {
 				return true
 			}
 		}
@@ -140,7 +182,7 @@ func startLoad(t *testing.T, c *versionCluster) (l *load, stop func() []string) 
 				return
 			case <-pace.C:
 			}
-			if id := tryCreate(client, c.nodes[i%len(c.nodes)]); id != "" {
+			if id, _ := tryCreate(client, c.nodes[i%len(c.nodes)]); id != "" {
 				l.mu.Lock()
 				l.acked = append(l.acked, id)
 				l.mu.Unlock()
@@ -201,7 +243,7 @@ func labeledValue(t *testing.T, name string, labels map[string]string) float64 {
 // acknowledged task is lost.
 func TestARunningClusterMovesFromPlaintextToStrictTLS(t *testing.T) {
 	c := newVersionCluster(t)
-	certs := newRaftCerts(t)
+	certs := newClusterCerts(t)
 	for _, i := range []int{1, 2, 0} { // the peers listen before node-1 bootstraps
 		c.start(c.nodes[i], current, nil)
 	}
@@ -269,13 +311,14 @@ func TestAClusterThatRequiresCertificates(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newVersionCluster(t)
-			certs := newRaftCerts(t)
+			certs := newClusterCerts(t)
 			strict := func(n *versionNode) func(*config.Config) {
 				return certs.mode(n, config.RaftTLSStrict, false, layout)
 			}
 			for _, i := range []int{1, 2, 0} {
 				c.start(c.nodes[i], current, strict(c.nodes[i]))
 			}
+			c.waitVersion(clusterversion.Build().Max)
 			waitHas(t, create(t, "on the new cluster", c.nodes...), c.nodes...)
 
 			// The node that leads the first shard goes away and comes back.
@@ -325,30 +368,13 @@ func TestAClusterThatRequiresCertificates(t *testing.T) {
 // certificate on disk repairs it, and no process is restarted.
 func TestACertificateThatExpiresWhileTheClusterRuns(t *testing.T) {
 	c := newVersionCluster(t)
-	certs := newRaftCerts(t)
+	certs := newClusterCerts(t)
 	for _, i := range []int{1, 2, 0} {
 		c.start(c.nodes[i], current, certs.mode(c.nodes[i], config.RaftTLSStrict, false))
 	}
 	waitHas(t, create(t, "on the new cluster", c.nodes...), c.nodes...)
 	first, second, expiring := c.nodes[0], c.nodes[1], c.nodes[2]
-	expiry := func() time.Time {
-		return time.Unix(int64(labeledValue(t, "codeq_tls_certificate_expiry_timestamp_seconds", map[string]string{"setting": "tls.raft.certFile"})), 0)
-	}
-	inUse := func(until time.Time) func() bool { return func() bool { return expiry().Equal(until) } }
-	started := time.Now()
-
-	// A machine that is busy for longer than the certificate is valid finds it
-	// expired and does not take it, so there may have to be another one.
-	var until time.Time
-	for taken := false; !taken; {
-		if time.Now().After(started.Add(time.Minute)) {
-			t.Fatal("the node does not take a certificate that expires soon")
-		}
-		until = time.Now().Add(3 * time.Second).Truncate(time.Second)
-		certs.issue(expiring, certs.ca, pki.Valid(time.Now().Add(-time.Hour), until))
-		taken = wait.Poll(time.Until(until), inUse(until))
-	}
-	wait.Until(t, 20*time.Second, "the certificate to expire", func() bool { return time.Now().After(until) })
+	certs.expire(expiring, "tls.raft")
 
 	// Connections that are open stay open. This closes the ones to the second
 	// node, and then the first one leaves the other two to themselves.
@@ -359,20 +385,83 @@ func TestACertificateThatExpiresWhileTheClusterRuns(t *testing.T) {
 	wait.Until(t, 20*time.Second, "connections that fail", func() bool {
 		return raftConnections(t, "accepted", "failed")+raftConnections(t, "dialed", "failed") >= failed+5
 	})
-	if id := tryCreate(http.DefaultClient, second); id != "" {
+	if id, _ := tryCreate(http.DefaultClient, second); id != "" {
 		t.Fatalf("two nodes that cannot connect acknowledged task %s", id)
 	}
 
 	process := expiring.app
-	until = time.Now().Add(24 * time.Hour).Truncate(time.Second)
-	certs.issue(expiring, certs.ca, pki.Valid(time.Now().Add(-time.Hour), until))
-	wait.Until(t, 20*time.Second, "the new certificate in the metric", inUse(until))
+	certs.renew(expiring, "tls.raft")
 	waitHas(t, create(t, "with the new certificate", second, expiring), second, expiring)
 	if expiring.app != process {
 		t.Fatal("the node was restarted")
 	}
 	c.start(first, current, certs.mode(first, config.RaftTLSStrict, false))
 	waitHas(t, create(t, "by all three nodes", c.nodes...), c.nodes...)
+}
+
+// With client certificates required on the HTTP listener, the two clients
+// inside the server get in with the certificate of their node: the one that
+// asks the peers which versions they support and the one that forwards writes
+// to the leader. When that certificate expires, a write that the node cannot
+// forward is refused as one that was not carried out, and a new certificate on
+// disk is all it takes to forward again.
+func TestTheNodesOfAClusterCallEachOtherOverTLS(t *testing.T) {
+	c := newVersionCluster(t)
+	certs := newClusterCerts(t)
+	listeners := make(map[*versionNode]*atomic.Pointer[tls.Config])
+	for _, n := range c.nodes {
+		listener := new(atomic.Pointer[tls.Config])
+		listeners[n] = listener
+		n.server.Close()
+		n.server = httptest.NewUnstartedServer(n)
+		n.server.Config.ErrorLog = log.New(io.Discard, "", 0)
+		n.server.TLS = &tls.Config{MinVersion: tls.VersionTLS12, GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			if running := listener.Load(); running != nil {
+				return running.GetConfigForClient(hello)
+			}
+			return nil, errors.New("the node has not started")
+		}}
+		n.server.StartTLS()
+		c.httpPeers[n.id] = n.server.URL
+	}
+	for _, i := range []int{1, 2, 0} {
+		n := c.nodes[i]
+		files := certs.issue(n, certs.ca)
+		c.start(n, current, func(cfg *config.Config) {
+			cfg.TLS.HTTP = config.TLSListenerConfig{CertFile: files.Cert, KeyFile: files.Key, ClientCAFile: files.CA, ClientAuth: "require"}
+			cfg.Raft.PeerHTTPCAFile = files.CA
+			// The leader stays the same however busy the machine is.
+			cfg.Raft.HeartbeatMS, cfg.Raft.ElectionMS, cfg.Raft.LeaderLeaseMS = 1000, 1000, 1000
+		})
+		listeners[n].Store(n.app.HTTPTLS)
+	}
+	c.waitVersion(clusterversion.Build().Max)
+
+	leader := c.nodes[slices.IndexFunc(c.nodes, func(n *versionNode) bool { return n.app.RaftGroups[0].IsLeader() })]
+	// Every write that is forwarded has to open a connection.
+	leader.server.Config.SetKeepAlivesEnabled(false)
+	started := time.Now()
+	client := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		MinVersion: tls.VersionTLS12, RootCAs: certs.ca.Pool(), Certificates: []tls.Certificate{certs.ca.Issue(t, "producer").TLS(t)},
+		Time: func() time.Time { return started }, // so it goes on calling a node whose certificate expires
+	}}}
+	t.Cleanup(client.CloseIdleConnections)
+	expect := func(n *versionNode, want int, when string) {
+		t.Helper()
+		if _, status := tryCreate(client, n); status != want {
+			t.Errorf("a write through %s %s was answered with %d, want %d", n.id, when, status, want)
+		}
+	}
+	for _, n := range c.nodes {
+		expect(n, http.StatusAccepted, "on the new cluster")
+	}
+
+	follower := c.without(leader)[0]
+	certs.expire(follower, "tls.http")
+	expect(follower, http.StatusServiceUnavailable, "with an expired certificate")
+	expect(leader, http.StatusAccepted, "while a follower has an expired certificate")
+	certs.renew(follower, "tls.http")
+	expect(follower, http.StatusAccepted, "with the new certificate")
 }
 
 // A Raft port that takes peers without a certificate is announced at every

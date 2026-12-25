@@ -91,7 +91,7 @@ func (f *Forwarder) middleware(kind routeKind, longPoll bool) gin.HandlerFunc {
 			f.forward(c, st, v.target)
 			c.Abort()
 		case decideUnavailable:
-			f.refuse(c, resultNoLeader, v.target)
+			f.refuse(c, resultNoLeader, v.target, nil)
 		case decideLocal:
 			if err := f.awaitCurrent(c.Request.Context(), v); err != nil {
 				f.notCurrent(c, st, err)
@@ -133,7 +133,7 @@ func (f *Forwarder) notCurrent(c *gin.Context, st *requestState, err error) {
 		c.Abort()
 		return
 	}
-	f.refuse(c, resultNoLeader, "")
+	f.refuse(c, resultNoLeader, "", err)
 }
 
 func decide(kind routeKind, v view) decision {
@@ -280,7 +280,7 @@ func HandleNotLeader(c *gin.Context, err error) bool {
 	st := stateFrom(c)
 	if st == nil {
 		var none *Forwarder
-		none.refuse(c, resultDisabled, "")
+		none.refuse(c, resultDisabled, "", nil)
 		return true
 	}
 	st.fwd.forward(c, st, hint.LeaderHTTPAddr())

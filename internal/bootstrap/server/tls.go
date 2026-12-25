@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -21,13 +22,14 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
-// The blocks of the configuration that name certificates, which is how the
-// log, the metrics and the errors call them.
+// The parts of the configuration that name certificates, which is how the log,
+// the metrics and the errors call them.
 const (
 	settingTLSHTTP           = "tls.http"
 	settingTLSWorkerStream   = "tls.workerStream"
 	settingTLSProducerStream = "tls.producerStream"
 	settingTLSRaft           = "tls.raft"
+	settingPeerHTTPCA        = "raft.peerHTTPCAFile"
 )
 
 // reloadInterval is how often the server looks for new certificates. Tests
@@ -98,6 +100,18 @@ func (t *transportTLS) raftSecurity(block config.TLSRaftConfig, logger *slog.Log
 	}
 }
 
+// dialPeers returns how the clients inside the server connect to the HTTP
+// listeners of the other nodes: all of them trust the CA of
+// raft.peerHTTPCAFile, or the ones of the system without it, and present the
+// certificate of this node's own HTTP listener where one is asked for. The
+// timeout is for the connection and the handshake together.
+func (t *transportTLS) dialPeers(timeout time.Duration) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	dialer := &certs.Dialer{CA: t.sources[settingPeerHTTPCA], Own: t.sources[settingTLSHTTP], Timeout: timeout}
+	// The nodes are configured alike: what this one requires, the others do.
+	dialer.Required = t.http != nil && t.http.ClientAuth == tls.RequireAndVerifyClientCert
+	return dialer.DialTLS
+}
+
 // follow takes over the files that change, until ctx ends. wait returns when
 // the last reading of them has.
 func (t *transportTLS) follow(ctx context.Context) (wait func()) {
@@ -114,37 +128,72 @@ func (t *transportTLS) follow(ctx context.Context) (wait func()) {
 	return reading.Wait
 }
 
-// certificateFiles returns the files that the listeners of this server take
-// their certificates from. A listener that is not configured to listen needs
-// none, even when there is a block for it.
+// certificateFiles returns the files of certificates that this server needs. A
+// listener that is not configured to listen needs none, even when there is a
+// block for it.
 func certificateFiles(cfg *config.Config) []certs.Files {
+	return append(listenerFiles(cfg), clusterFiles(cfg)...)
+}
+
+// listenerFiles returns the files of the listeners for clients.
+func listenerFiles(cfg *config.Config) []certs.Files {
 	blocks := cfg.TLS.Effective()
 	var all []certs.Files
 	for _, listener := range []struct {
 		setting string
 		listens bool
 		block   config.TLSListenerConfig
+		uses    []x509.ExtKeyUsage
 	}{
-		{settingTLSHTTP, true, blocks.HTTP},
-		{settingTLSWorkerStream, strings.TrimSpace(cfg.WorkerStreamAddr) != "", blocks.WorkerStream},
-		{settingTLSProducerStream, strings.TrimSpace(cfg.ProducerStreamAddr) != "", blocks.ProducerStream},
+		{settingTLSHTTP, true, blocks.HTTP, shownToPeers(cfg, blocks.HTTP)},
+		{settingTLSWorkerStream, strings.TrimSpace(cfg.WorkerStreamAddr) != "", blocks.WorkerStream, nil},
+		{settingTLSProducerStream, strings.TrimSpace(cfg.ProducerStreamAddr) != "", blocks.ProducerStream, nil},
 	} {
 		if !listener.listens || !listener.block.Enabled() {
 			continue
 		}
-		files := certs.Files{Setting: listener.setting, Cert: listener.block.CertFile, Key: listener.block.KeyFile}
+		files := certs.Files{Setting: listener.setting, Cert: listener.block.CertFile, Key: listener.block.KeyFile, Uses: listener.uses}
 		if listener.block.ClientAuthType() != tls.NoClientCert {
 			files.CA = listener.block.ClientCAFile
 		}
 		all = append(all, files)
 	}
-	if raft := blocks.Raft; cfg.Raft.Enabled && raft.Mode != config.RaftTLSOff {
+	return all
+}
+
+// shownToPeers returns what the certificate of the HTTP listener has to be
+// good for besides its listener. The clients inside the server present it to
+// the other nodes, and one that they refuse would show in the first write that
+// is forwarded, long after the start.
+func shownToPeers(cfg *config.Config, http config.TLSListenerConfig) []x509.ExtKeyUsage {
+	if !cfg.Raft.Enabled || http.ClientAuthType() != tls.RequireAndVerifyClientCert {
+		return nil
+	}
+	for id, addr := range cfg.Raft.PeerHTTPAddrs {
+		if id != cfg.Raft.SelfID && strings.HasPrefix(strings.ToLower(addr), "https://") {
+			return []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+		}
+	}
+	return nil
+}
+
+// clusterFiles returns the files a node needs as the member of a cluster: the
+// certificate of its Raft port, and the CA of the HTTP listeners of its peers.
+func clusterFiles(cfg *config.Config) []certs.Files {
+	if !cfg.Raft.Enabled {
+		return nil
+	}
+	var all []certs.Files
+	if raft := cfg.TLS.Effective().Raft; raft.Mode != config.RaftTLSOff {
 		all = append(all, certs.Files{
 			Setting: settingTLSRaft, Cert: raft.CertFile, Key: raft.KeyFile, CA: raft.ClientCAFile,
 			// A node shows its certificate to the peers that connect to it and
 			// to the ones it connects to.
 			Uses: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 		})
+	}
+	if ca := cfg.Raft.PeerHTTPCAFile; ca != "" {
+		all = append(all, certs.Files{Setting: settingPeerHTTPCA, CA: ca})
 	}
 	return all
 }

@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -53,11 +55,11 @@ var relayedResponseHeaders = []string{"Content-Type", "Retry-After"}
 func (f *Forwarder) forward(c *gin.Context, st *requestState, target string) {
 	switch {
 	case c.GetHeader(HeaderForwarded) != "":
-		f.refuse(c, resultLoop, target)
+		f.refuse(c, resultLoop, target, nil)
 	case !f.allowedTarget(target):
-		f.refuse(c, resultUnconfigured, target)
+		f.refuse(c, resultUnconfigured, target, nil)
 	case st.overflow:
-		f.answer(c, resultTooLarge, target, errTooLargeToForward, 0)
+		f.answer(c, resultTooLarge, target, errTooLargeToForward, 0, nil)
 	default:
 		f.relay(c, st, target)
 	}
@@ -72,17 +74,17 @@ func (f *Forwarder) relay(c *gin.Context, st *requestState, target string) {
 
 	req, err := f.newRequest(ctx, c, st, target)
 	if err != nil {
-		f.refuse(c, resultError, target)
+		f.refuse(c, resultError, target, err)
 		return
 	}
 	resp, sent, err := f.send(req)
 	if err != nil {
 		result := classify(c.Request.Context(), ctx)
 		if sent {
-			f.ambiguous(c, result, target, time.Since(start))
+			f.ambiguous(c, result, target, time.Since(start), err)
 			return
 		}
-		f.refuse(c, result, target)
+		f.refuse(c, result, target, err)
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -110,11 +112,26 @@ func (f *Forwarder) send(req *http.Request) (*http.Response, bool, error) {
 	return resp, sent.Load(), err
 }
 
+// errPeerUsesTLS is why a peer did not take a plaintext request.
+var errPeerUsesTLS = errors.New("the leader uses TLS, and raft.peerHTTPAddrs has an http:// address for it")
+
+// refusedPlaintext reports whether the answer comes from net/http and not from
+// a handler: a listener with TLS ends a plaintext request with a 400 in
+// HTTP/1.0, which no handler of the server writes. The request was not even
+// read, so the client must not take that 400 for the verdict on it.
+func refusedPlaintext(target string, resp *http.Response) bool {
+	return resp.StatusCode == http.StatusBadRequest && !resp.ProtoAtLeast(1, 1) && strings.HasPrefix(target, "http://")
+}
+
 // relayResponse copies the leader's answer, refusing any 3xx.
 func (f *Forwarder) relayResponse(c *gin.Context, resp *http.Response, target string, start time.Time) {
 	if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		f.refuse(c, resultRedirect, target)
+		f.refuse(c, resultRedirect, target, nil)
+		return
+	}
+	if refusedPlaintext(target, resp) {
+		f.refuse(c, resultError, target, errPeerUsesTLS)
 		return
 	}
 	c.Set(relayedKey, true)
@@ -132,7 +149,7 @@ func (f *Forwarder) relayResponse(c *gin.Context, resp *http.Response, target st
 	if copyErr != nil {
 		result = resultError
 	}
-	f.record(c, result, target, resp.StatusCode, time.Since(start))
+	f.record(c, result, target, resp.StatusCode, time.Since(start), copyErr)
 	c.Abort()
 }
 
@@ -187,7 +204,7 @@ var errTooLargeToForward = domain.ErrPayloadTooLarge.Withf("the request body is 
 // any other post-send failure (connection reset, leader lost) gives 502
 // leader_forward_interrupted. A client retries only with an idempotency key
 // or after reading the task state.
-func (f *Forwarder) ambiguous(c *gin.Context, result, target string, elapsed time.Duration) {
+func (f *Forwarder) ambiguous(c *gin.Context, result, target string, elapsed time.Duration, cause error) {
 	refusal := domain.ErrLeaderForwardInterrupted
 	switch result {
 	case resultTimeout:
@@ -195,26 +212,27 @@ func (f *Forwarder) ambiguous(c *gin.Context, result, target string, elapsed tim
 	case resultError:
 		result = resultInterrupted
 	}
-	f.answer(c, result, target, refusal, elapsed)
+	f.answer(c, result, target, refusal, elapsed, cause)
 }
 
 // refuse writes 503 leader_unavailable with Retry-After: 1. It is used only
 // when the leader cannot have applied the request: no leader, loop,
 // unconfigured target, or a failure before the request was fully sent
-// (dial, connect, write). It is safe on a nil Forwarder.
-func (f *Forwarder) refuse(c *gin.Context, result, target string) {
-	f.answer(c, result, target, domain.ErrLeaderUnavailable, 0)
+// (dial, connect, write). The log names the cause, nil for a decision this
+// node made by itself. It is safe on a nil Forwarder.
+func (f *Forwarder) refuse(c *gin.Context, result, target string, cause error) {
+	f.answer(c, result, target, domain.ErrLeaderUnavailable, 0, cause)
 }
 
 // answer records a request this node answers itself and writes the answer.
-func (f *Forwarder) answer(c *gin.Context, result, target string, refusal *domain.Error, elapsed time.Duration) {
-	f.record(c, result, target, apierror.Status(refusal.Code), elapsed)
+func (f *Forwarder) answer(c *gin.Context, result, target string, refusal *domain.Error, elapsed time.Duration, cause error) {
+	f.record(c, result, target, apierror.Status(refusal.Code), elapsed, cause)
 	apierror.Write(c, refusal)
 }
 
 // record increments the metric and writes at most one log line. The line
 // never contains the Authorization header, the body or any token.
-func (f *Forwarder) record(c *gin.Context, result, target string, status int, elapsed time.Duration) {
+func (f *Forwarder) record(c *gin.Context, result, target string, status int, elapsed time.Duration, cause error) {
 	route := c.FullPath()
 	if route == "" {
 		route = unknownRoute
@@ -228,7 +246,7 @@ func (f *Forwarder) record(c *gin.Context, result, target string, status int, el
 	if result == resultOK {
 		level = slog.LevelDebug
 	}
-	logger.Log(c.Request.Context(), level, "leader forward",
+	attrs := []any{
 		"event", logEvent,
 		"route", route,
 		"method", c.Request.Method,
@@ -237,7 +255,22 @@ func (f *Forwarder) record(c *gin.Context, result, target string, status int, el
 		"leader", truncate(target),
 		"requestId", truncate(c.GetString("request_id")),
 		"durationMs", elapsed.Milliseconds(),
-	)
+	}
+	if cause != nil {
+		attrs = append(attrs, "err", truncate(withoutURL(cause).Error()))
+	}
+	logger.Log(c.Request.Context(), level, "leader forward", attrs...)
+}
+
+// withoutURL returns what went wrong without the method and the URL that
+// http.Client puts before it: the line has the route, and the query is the
+// client's.
+func withoutURL(err error) error {
+	var failed *url.Error
+	if errors.As(err, &failed) {
+		return failed.Err
+	}
+	return err
 }
 
 func truncate(s string) string {
