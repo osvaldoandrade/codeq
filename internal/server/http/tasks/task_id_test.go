@@ -54,7 +54,7 @@ func TestBatchCreatePassesTaskIDPerItem(t *testing.T) {
 		{keyCommand: string(domain.CmdGenerateMaster), keyPayload: 1, keyTaskID: "a"},
 		{keyCommand: string(domain.CmdGenerateMaster), keyPayload: 2},
 	}}))
-	NewBatchCreateTaskController(taskIDRecorder(&seen, nil)).Handle(ctx)
+	NewBatchCreateTaskController(taskIDRecorder(&seen, nil), testLimits).Handle(ctx)
 	if rec.Code != http.StatusOK || len(seen) != 2 || seen[0] != "a" || seen[1] != "" {
 		t.Fatalf("status %d seen %q", rec.Code, seen)
 	}

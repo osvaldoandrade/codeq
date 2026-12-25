@@ -49,7 +49,7 @@ func TestCreateTaskPassesDeduplicationKey(t *testing.T) {
 
 func TestBatchCreatePassesDeduplicationKeyPerItem(t *testing.T) {
 	var seen []string
-	ctrl := NewBatchCreateTaskController(dedupeRecorder(&seen, nil))
+	ctrl := NewBatchCreateTaskController(dedupeRecorder(&seen, nil), testLimits)
 
 	ctx, rec := newTestContext(t, jsonBody(t, map[string]any{
 		keyTasks: []map[string]any{

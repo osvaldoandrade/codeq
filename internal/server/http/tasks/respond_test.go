@@ -5,9 +5,13 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
+
+// testLimits are the batch limits of the default configuration.
+var testLimits = limits.Limits{MaxCreateBatch: 100, MaxResultBatch: 100, MaxClaimBatch: 10}
 
 // expectError holds an answer to exactly the status and the body of want: the
 // code, its message and nothing else.

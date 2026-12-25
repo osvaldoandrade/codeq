@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/task"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 const (
@@ -200,6 +201,9 @@ func validateRule(spec Spec) error {
 func validateTask(spec Spec) error {
 	if spec.Command == "" {
 		return &ValidationError{Field: fieldCommand, Message: "is required"}
+	}
+	if !domain.ValidCommand(domain.Command(spec.Command)) {
+		return &ValidationError{Field: fieldCommand, Message: "must be 1-200 characters from [A-Za-z0-9._:@+-], starting with a letter or digit"}
 	}
 	if spec.Priority < 0 || spec.Priority > task.MaxPriority {
 		return &ValidationError{Field: fieldPriority, Message: "must be between 0 and 9"}

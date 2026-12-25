@@ -22,6 +22,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
 	"github.com/osvaldoandrade/codeq/internal/authstatus"
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
@@ -43,6 +44,9 @@ type Server struct {
 	Scheduler TaskCreator
 	Validator auth.Validator
 	Logger    *slog.Logger
+	// Limits bounds the payload and the items of one message. The zero value
+	// bounds neither.
+	Limits limits.Limits
 }
 
 // New builds a Server. Validator is required — without it the server
@@ -241,6 +245,9 @@ func (s *Server) processCreate(ctx context.Context, sess *streamSession, req *pr
 	if !sess.grant.MayCreate(cmd) {
 		return s.reservedRefusal(sess, req.Seq, cmd)
 	}
+	if err := s.Limits.Body(int64(len(req.Payload))); err != nil {
+		return refusedCreate(req.Seq, domain.AsError(err))
+	}
 	task, err := s.create(ctx, sess, cmd, req)
 	if err != nil {
 		return refusedCreate(req.Seq, apierror.Stream(ctx, s.Logger, err, "route", streamRoute, "tenantId", sess.tenantID))
@@ -257,6 +264,9 @@ func refusedCreate(seq uint64, e *domain.Error) *producerpb.CreateAck {
 // create validates what the scheduler does not see of a request and creates
 // its task.
 func (s *Server) create(ctx context.Context, sess *streamSession, cmd domain.Command, req *producerpb.CreateTask) (*domain.Task, error) {
+	if !domain.ValidCommand(cmd) {
+		return nil, domain.ErrInvalidCommand
+	}
 	if req.DelaySeconds < 0 {
 		return nil, errInvalidDelay
 	}
@@ -323,12 +333,19 @@ func (s *Server) handleCreateBatch(ctx context.Context, sess *streamSession, req
 	}})
 }
 
-// processBatch creates every task of a batch, or none: a batch holding a
-// reserved cf- command the session's grant does not name is refused whole
-// before any create (CFP-122 contracts §8). The refused item's ack has the
-// code event_type_not_allowed; every other item's ack has batch_refused.
+// processBatch creates every task of a batch, or none. A batch over a limit is
+// refused whole, like the same batch over HTTP. So is a batch holding a
+// reserved cf- command the session's grant does not name, before any create
+// (CFP-122 contracts §8): the refused item's ack has the code
+// event_type_not_allowed; every other item's ack has batch_refused.
 func (s *Server) processBatch(ctx context.Context, sess *streamSession, tasks []*producerpb.CreateTask) []*producerpb.CreateAck {
 	acks := make([]*producerpb.CreateAck, len(tasks))
+	if err := s.batchOverLimit(tasks); err != nil {
+		for i, t := range tasks {
+			acks[i] = refusedCreate(t.GetSeq(), domain.AsError(err))
+		}
+		return acks
+	}
 	refused := false
 	for i, t := range tasks {
 		if t == nil {
@@ -341,14 +358,9 @@ func (s *Server) processBatch(ctx context.Context, sess *streamSession, tasks []
 	}
 	if refused {
 		for i, t := range tasks {
-			if acks[i] != nil {
-				continue
+			if acks[i] == nil {
+				acks[i] = refusedCreate(t.GetSeq(), domain.ErrBatchRefused)
 			}
-			var seq uint64
-			if t != nil {
-				seq = t.Seq
-			}
-			acks[i] = refusedCreate(seq, domain.ErrBatchRefused)
 		}
 		return acks
 	}
@@ -356,6 +368,20 @@ func (s *Server) processBatch(ctx context.Context, sess *streamSession, tasks []
 		acks[i] = s.processCreate(ctx, sess, t)
 	}
 	return acks
+}
+
+// batchOverLimit refuses a batch with too many items or with too much payload.
+// The payloads of a batch count together, as they do in the body of an HTTP
+// batch.
+func (s *Server) batchOverLimit(tasks []*producerpb.CreateTask) error {
+	if err := s.Limits.CreateBatch(len(tasks)); err != nil {
+		return err
+	}
+	var size int64
+	for _, t := range tasks {
+		size += int64(len(t.GetPayload()))
+	}
+	return s.Limits.Body(size)
 }
 
 // reservedRefusal is the ack of a create the session's grant may not make,

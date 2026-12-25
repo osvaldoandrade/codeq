@@ -212,7 +212,7 @@ func TestBatchCreateTask_Success(t *testing.T) {
 			return &domain.Task{ID: fmt.Sprintf("task-%d", callCount), Command: cmd, Status: domain.StatusPending}, nil
 		},
 	}
-	ctrl := NewBatchCreateTaskController(svc)
+	ctrl := NewBatchCreateTaskController(svc, testLimits)
 
 	body := jsonBody(t, map[string]any{
 		"tasks": []map[string]any{
@@ -247,23 +247,23 @@ func TestBatchCreateTask_Success(t *testing.T) {
 }
 
 func TestBatchCreateTask_PartialFailure(t *testing.T) {
-	callCount := 0
+	const taken = "TAKEN"
 	svc := &mockSchedulerService{
-		createFunc: func(_ context.Context, _ domain.Command, _ string, _ int, _ string, _ int, _ string, _ string, _ string, _ time.Time, _ int, _ string) (*domain.Task, error) {
-			callCount++
-			if callCount == 2 {
-				return nil, domain.ErrInvalidCommand
+		createFunc: func(_ context.Context, cmd domain.Command, _ string, _ int, _ string, _ int, _ string, _ string, _ string, _ time.Time, _ int, _ string) (*domain.Task, error) {
+			if cmd == taken {
+				return nil, domain.ErrTaskIDConflict
 			}
-			return &domain.Task{ID: fmt.Sprintf("task-%d", callCount), Status: domain.StatusPending}, nil
+			return &domain.Task{ID: "task-" + string(cmd), Status: domain.StatusPending}, nil
 		},
 	}
-	ctrl := NewBatchCreateTaskController(svc)
+	ctrl := NewBatchCreateTaskController(svc, testLimits)
 
 	body := jsonBody(t, map[string]any{
 		"tasks": []map[string]any{
 			{"command": "CMD1", "payload": "p1"},
 			{"command": "", "payload": "p2"},
-			{"command": "CMD3", "payload": "p3"},
+			{"command": taken, "payload": "p3"},
+			{"command": "CMD4", "payload": "p4"},
 		},
 	})
 	ctx, rec := newTestContext(t, body)
@@ -278,23 +278,28 @@ func TestBatchCreateTask_PartialFailure(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if len(resp.Results) != 3 {
-		t.Fatalf("expected 3 results, got %d", len(resp.Results))
+	// One item the handler refuses, one the scheduler refuses, and the two
+	// others are created.
+	want := []*domain.Error{nil, domain.ErrInvalidCommand, domain.ErrTaskIDConflict, nil}
+	if len(resp.Results) != len(want) {
+		t.Fatalf("expected %d results, got %d", len(want), len(resp.Results))
 	}
-	if resp.Results[0].Task == nil {
-		t.Error("first result should succeed")
-	}
-	if got := resp.Results[1]; got.Error != domain.ErrInvalidCommand.Code || got.Message != domain.ErrInvalidCommand.Message || got.Task != nil {
-		t.Errorf("second result %+v; want the code and the message of its error", got)
-	}
-	if resp.Results[2].Task == nil {
-		t.Error("third result should succeed")
+	for i, got := range resp.Results {
+		if want[i] == nil {
+			if got.Task == nil || got.Error != "" {
+				t.Errorf("result %d should succeed: %+v", i, got)
+			}
+			continue
+		}
+		if got.Error != want[i].Code || got.Message != want[i].Message || got.Task != nil {
+			t.Errorf("result %d: %+v; want the code and the message of %v", i, got, want[i])
+		}
 	}
 }
 
 func TestBatchCreateTask_ExceedsMax(t *testing.T) {
 	svc := &mockSchedulerService{}
-	ctrl := NewBatchCreateTaskController(svc)
+	ctrl := NewBatchCreateTaskController(svc, testLimits)
 
 	tasks := make([]map[string]any, 101)
 	for i := range tasks {
@@ -304,12 +309,12 @@ func TestBatchCreateTask_ExceedsMax(t *testing.T) {
 	ctx, rec := newTestContext(t, body)
 	ctrl.Handle(ctx)
 
-	expectError(t, "101 tasks", rec, errCreateBatchTooLarge)
+	expectError(t, "101 tasks", rec, domain.AsError(testLimits.CreateBatch(101)))
 }
 
 func TestBatchCreateTask_EmptyBody(t *testing.T) {
 	svc := &mockSchedulerService{}
-	ctrl := NewBatchCreateTaskController(svc)
+	ctrl := NewBatchCreateTaskController(svc, testLimits)
 
 	body := jsonBody(t, map[string]any{})
 	ctx, rec := newTestContext(t, body)
@@ -320,7 +325,7 @@ func TestBatchCreateTask_EmptyBody(t *testing.T) {
 
 func TestBatchCreateTask_InvalidRunAt(t *testing.T) {
 	svc := &mockSchedulerService{}
-	ctrl := NewBatchCreateTaskController(svc)
+	ctrl := NewBatchCreateTaskController(svc, testLimits)
 
 	body := jsonBody(t, map[string]any{
 		"tasks": []map[string]any{
@@ -357,7 +362,7 @@ func TestBatchClaimTask_Success(t *testing.T) {
 			return &domain.Task{ID: fmt.Sprintf("task-%d", callCount), Status: domain.StatusInProgress}, true, nil
 		},
 	}
-	ctrl := NewBatchClaimTaskController(svc)
+	ctrl := NewBatchClaimTaskController(svc, testLimits)
 
 	body := jsonBody(t, map[string]any{
 		"commands": []string{"GENERATE_MASTER"},
@@ -387,7 +392,7 @@ func TestBatchClaimTask_NoTasks(t *testing.T) {
 			return nil, false, nil
 		},
 	}
-	ctrl := NewBatchClaimTaskController(svc)
+	ctrl := NewBatchClaimTaskController(svc, testLimits)
 
 	body := jsonBody(t, map[string]any{"count": 3})
 	ctx, _ := newTestContext(t, body)
@@ -402,19 +407,19 @@ func TestBatchClaimTask_NoTasks(t *testing.T) {
 
 func TestBatchClaimTask_ExceedsMax(t *testing.T) {
 	svc := &mockSchedulerService{}
-	ctrl := NewBatchClaimTaskController(svc)
+	ctrl := NewBatchClaimTaskController(svc, testLimits)
 
 	body := jsonBody(t, map[string]any{"count": 11})
 	ctx, rec := newTestContext(t, body)
 	setWorkerClaims(ctx, "worker-1", []string{"*"})
 	ctrl.Handle(ctx)
 
-	expectError(t, "count 11", rec, errClaimBatchTooLarge)
+	expectError(t, "count 11", rec, domain.AsError(testLimits.ClaimBatch(11)))
 }
 
 func TestBatchClaimTask_MissingClaims(t *testing.T) {
 	svc := &mockSchedulerService{}
-	ctrl := NewBatchClaimTaskController(svc)
+	ctrl := NewBatchClaimTaskController(svc, testLimits)
 
 	body := jsonBody(t, map[string]any{"count": 1})
 	ctx, rec := newTestContext(t, body)
@@ -425,7 +430,7 @@ func TestBatchClaimTask_MissingClaims(t *testing.T) {
 
 func TestBatchClaimTask_ForbiddenCommand(t *testing.T) {
 	svc := &mockSchedulerService{}
-	ctrl := NewBatchClaimTaskController(svc)
+	ctrl := NewBatchClaimTaskController(svc, testLimits)
 
 	body := jsonBody(t, map[string]any{
 		"commands": []string{"NOT_ALLOWED"},
@@ -444,7 +449,7 @@ func TestBatchClaimTask_ErrorReported(t *testing.T) {
 			return nil, false, errors.New("redis connection failed")
 		},
 	}
-	ctrl := NewBatchClaimTaskController(svc)
+	ctrl := NewBatchClaimTaskController(svc, testLimits)
 
 	body := jsonBody(t, map[string]any{"count": 3})
 	ctx, rec := newTestContext(t, body)
@@ -465,7 +470,7 @@ func TestBatchClaimTask_PartialErrorReported(t *testing.T) {
 			return &domain.Task{ID: fmt.Sprintf("task-%d", callCount), Status: domain.StatusInProgress}, true, nil
 		},
 	}
-	ctrl := NewBatchClaimTaskController(svc)
+	ctrl := NewBatchClaimTaskController(svc, testLimits)
 
 	body := jsonBody(t, map[string]any{"count": 5})
 	ctx, rec := newTestContext(t, body)
@@ -499,7 +504,7 @@ func TestBatchSubmitResult_Success(t *testing.T) {
 			return &domain.ResultRecord{TaskID: taskID, Status: req.Status}, nil
 		},
 	}
-	ctrl := NewBatchSubmitResultController(svc)
+	ctrl := NewBatchSubmitResultController(svc, testLimits)
 
 	body := jsonBody(t, map[string]any{
 		"results": []map[string]any{
@@ -540,7 +545,7 @@ func TestBatchSubmitResult_PartialFailure(t *testing.T) {
 			return &domain.ResultRecord{TaskID: taskID, Status: req.Status}, nil
 		},
 	}
-	ctrl := NewBatchSubmitResultController(svc)
+	ctrl := NewBatchSubmitResultController(svc, testLimits)
 
 	body := jsonBody(t, map[string]any{
 		"results": []map[string]any{
@@ -571,7 +576,7 @@ func TestBatchSubmitResult_PartialFailure(t *testing.T) {
 
 func TestBatchSubmitResult_MissingClaims(t *testing.T) {
 	svc := &mockResultsService{}
-	ctrl := NewBatchSubmitResultController(svc)
+	ctrl := NewBatchSubmitResultController(svc, testLimits)
 
 	body := jsonBody(t, map[string]any{
 		"results": []map[string]any{
@@ -586,7 +591,7 @@ func TestBatchSubmitResult_MissingClaims(t *testing.T) {
 
 func TestBatchSubmitResult_ExceedsMax(t *testing.T) {
 	svc := &mockResultsService{}
-	ctrl := NewBatchSubmitResultController(svc)
+	ctrl := NewBatchSubmitResultController(svc, testLimits)
 
 	results := make([]map[string]any, 101)
 	for i := range results {
@@ -597,12 +602,12 @@ func TestBatchSubmitResult_ExceedsMax(t *testing.T) {
 	setWorkerClaims(ctx, "worker-1", []string{"*"})
 	ctrl.Handle(ctx)
 
-	expectError(t, "101 results", rec, errResultBatchTooLarge)
+	expectError(t, "101 results", rec, domain.AsError(testLimits.ResultBatch(101)))
 }
 
 func TestBatchSubmitResult_EmptyBody(t *testing.T) {
 	svc := &mockResultsService{}
-	ctrl := NewBatchSubmitResultController(svc)
+	ctrl := NewBatchSubmitResultController(svc, testLimits)
 
 	body := jsonBody(t, map[string]any{})
 	ctx, rec := newTestContext(t, body)
@@ -631,7 +636,7 @@ func TestBatchSubmitResult_NothingStored(t *testing.T) {
 			map[string]any{keyTaskID: "t1", keyStatus: "COMPLETED", keyResult: map[string]any{}},
 		}}))
 		setWorkerClaims(ctx, "worker-1", []string{"*"})
-		NewBatchSubmitResultController(svc).Handle(ctx)
+		NewBatchSubmitResultController(svc, testLimits).Handle(ctx)
 		expectError(t, tc.err.Error(), rec, tc.want)
 	}
 }

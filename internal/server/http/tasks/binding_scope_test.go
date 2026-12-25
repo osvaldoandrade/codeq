@@ -100,13 +100,13 @@ func TestBatchCreateBindingIsAllOrNothing(t *testing.T) {
 	}}
 	c, rec := newTestContext(t, jsonBody(t, body))
 	withScope(c, publishScope())
-	NewBatchCreateTaskController(svc).Handle(c)
+	NewBatchCreateTaskController(svc, testLimits).Handle(c)
 	if rec.Code != http.StatusForbidden || atomic.LoadInt32(&calls) != 0 || !bodyHasError(t, rec, "event_type_not_allowed") {
 		t.Fatalf("status %d calls %d body %s", rec.Code, calls, rec.Body.String())
 	}
 	c, rec = newTestContext(t, jsonBody(t, map[string]any{keyTasks: body[keyTasks].([]any)[:2]}))
 	withScope(c, publishScope())
-	NewBatchCreateTaskController(svc).Handle(c)
+	NewBatchCreateTaskController(svc, testLimits).Handle(c)
 	if rec.Code != http.StatusOK || atomic.LoadInt32(&calls) != 2 {
 		t.Fatalf("authorized batch: status %d calls %d", rec.Code, calls)
 	}
@@ -219,7 +219,7 @@ func TestBatchResultsBindingEdgeCases(t *testing.T) {
 	c, rec := newTestContext(t, jsonBody(t, body))
 	withScope(c, subscribeScope())
 	setWorkerClaims(c, testSubject, []string{topicA})
-	NewBatchSubmitResultController(foreign).Handle(c)
+	NewBatchSubmitResultController(foreign, testLimits).Handle(c)
 	if rec.Code != http.StatusOK || foreign.batches != 0 || !bodyContains(rec, `"error":"not_lease_owner"`) {
 		t.Fatalf("all refused: status %d batches %d body %s", rec.Code, foreign.batches, rec.Body.String())
 	}
@@ -229,7 +229,7 @@ func TestBatchResultsBindingEdgeCases(t *testing.T) {
 	c, rec = newTestContext(t, jsonBody(t, body))
 	withScope(c, subscribeScope())
 	setWorkerClaims(c, testSubject, []string{topicA})
-	NewBatchSubmitResultController(short).Handle(c)
+	NewBatchSubmitResultController(short, testLimits).Handle(c)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("mismatched count: status %d", rec.Code)
 	}

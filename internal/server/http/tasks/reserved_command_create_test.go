@@ -131,7 +131,7 @@ func TestBatchCreateTask_ReservedItemRefusesWholeBatch(t *testing.T) {
 		}
 		c, w := newTestContext(t, jsonBody(t, map[string]any{keyTasks: items}))
 		setProducerClaims(c, claims)
-		NewBatchCreateTaskController(rec.service()).Handle(c)
+		NewBatchCreateTaskController(rec.service(), testLimits).Handle(c)
 		assertRefused(t, name, w.Code, w.Body.Bytes(), rec)
 		var got map[string]any
 		_ = json.Unmarshal(w.Body.Bytes(), &got)
@@ -149,7 +149,7 @@ func TestBatchCreateTask_NamingGrantStillCreatesReservedCommand(t *testing.T) {
 	}
 	c, w := newTestContext(t, jsonBody(t, map[string]any{keyTasks: items}))
 	setProducerClaims(c, &auth.Claims{Subject: "logs", EventTypes: []string{"cf-logs"}})
-	NewBatchCreateTaskController(rec.service()).Handle(c)
+	NewBatchCreateTaskController(rec.service(), testLimits).Handle(c)
 	if w.Code != http.StatusOK || len(rec.commands) != 2 {
 		t.Fatalf("status=%d created=%v, want 200 with both", w.Code, rec.commands)
 	}

@@ -6,20 +6,22 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-const maxBatchResultSize = 100
+type batchSubmitResultController struct {
+	svc    services.ResultsService
+	limits limits.Limits
+}
 
-var errResultBatchTooLarge = domain.ErrInvalidRequest.Withf("a batch may hold at most %d results", maxBatchResultSize)
-
-type batchSubmitResultController struct{ svc services.ResultsService }
-
-func NewBatchSubmitResultController(s services.ResultsService) *batchSubmitResultController {
-	return &batchSubmitResultController{svc: s}
+// NewBatchSubmitResultController serves POST /tasks/batch/results: one worker
+// submits several results, at most declared.MaxResultBatch.
+func NewBatchSubmitResultController(s services.ResultsService, declared limits.Limits) *batchSubmitResultController {
+	return &batchSubmitResultController{svc: s, limits: declared}
 }
 
 type batchResultItem struct {
@@ -46,8 +48,8 @@ func (h *batchSubmitResultController) Handle(c *gin.Context) {
 		respondError(c, apierror.Body(err))
 		return
 	}
-	if len(req.Results) > maxBatchResultSize {
-		respondError(c, errResultBatchTooLarge)
+	if err := h.limits.ResultBatch(len(req.Results)); err != nil {
+		respondError(c, err)
 		return
 	}
 

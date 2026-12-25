@@ -138,7 +138,7 @@ func TestBatchCreateIdempotency(t *testing.T) {
 	}}
 	c, rec := newTestContext(t, jsonBody(t, body))
 	withScope(c, publishScope())
-	NewBatchCreateTaskController(svc).Handle(c)
+	NewBatchCreateTaskController(svc, testLimits).Handle(c)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 	}
@@ -179,7 +179,7 @@ func TestBatchCreateScopesEveryKeyByTenant(t *testing.T) {
 	}}
 	c, rec := newTestContext(t, jsonBody(t, body))
 	c.Set("tenantID", bindingTenant)
-	NewBatchCreateTaskController(svc).Handle(c)
+	NewBatchCreateTaskController(svc, testLimits).Handle(c)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 	}

@@ -137,7 +137,8 @@ to reproduce the numbers in
   the shard sweep. `4` is the recommended single-node default.
 - `PHASE6_BATCH` — worker `BatchSize` (default `0`, single-task claim).
   `32` batches claims and ACKs, which is where the 83k full-cycle and
-  23k worker-saturation numbers come from.
+  23k worker-saturation numbers come from. The harness raises
+  `limits.maxClaimBatch` to 100; a server refuses more than 10 by default.
 - `PHASE6_PROD_BATCH` — producer-side batch size (default `0`). `8` is
   the configuration used for the 83k full-cycle baseline.
 

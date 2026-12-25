@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -88,11 +89,18 @@ func WithWebhookPolicy(policy WebhookPolicy) SchedulerOption {
 	return func(s *schedulerService) { s.webhooks = policy }
 }
 
+// WithLimits makes the scheduler refuse a delay or a lease over the declared
+// limits. Without it neither is bounded.
+func WithLimits(l limits.Limits) SchedulerOption {
+	return func(s *schedulerService) { s.limits = l }
+}
+
 type schedulerService struct {
 	repo                repository.TaskRepository
 	notifier            NotifierService
 	callback            ResultCallbackService
 	webhooks            WebhookPolicy
+	limits              limits.Limits
 	tz                  *time.Location
 	now                 func() time.Time
 	defaultLease        int
@@ -165,6 +173,11 @@ var (
 // validateCreate rejects a create the scheduler must not enqueue: an empty
 // command, a webhook that is not an absolute http(s) URL, a malformed task ID,
 // or two keys that would each decide what the create does.
+//
+// It does not hold the command to domain.ValidCommand. Whoever takes a new
+// command from a client does: the HTTP handlers, the producer stream and the
+// schedule service. A schedule stored before that rule still creates its
+// tasks here.
 func validateCreate(cmd domain.Command, webhook, idempotencyKey, deduplicationKey, taskID string) error {
 	if strings.TrimSpace(string(cmd)) == "" {
 		return errCommandRequired
@@ -200,15 +213,20 @@ func validateTaskID(idempotencyKey, deduplicationKey, taskID string) error {
 }
 
 // visibleAt is when a new task becomes claimable: runAt wins over
-// delaySeconds, and the zero time means immediately.
-func (s *schedulerService) visibleAt(runAt time.Time, delaySeconds int) time.Time {
+// delaySeconds, and the zero time means immediately. Both are held to the
+// declared limit, also when runAt wins.
+func (s *schedulerService) visibleAt(runAt time.Time, delaySeconds int) (time.Time, error) {
+	if runAt.IsZero() && delaySeconds <= 0 {
+		return time.Time{}, nil
+	}
+	now := s.now()
+	if err := s.limits.Delay(delaySeconds, runAt, now); err != nil {
+		return time.Time{}, err
+	}
 	if !runAt.IsZero() {
-		return runAt
+		return runAt, nil
 	}
-	if delaySeconds > 0 {
-		return s.now().Add(time.Duration(delaySeconds) * time.Second)
-	}
-	return time.Time{}
+	return now.Add(time.Duration(delaySeconds) * time.Second), nil
 }
 
 // CreateTask validates and enqueues a task, or returns the task an
@@ -236,10 +254,13 @@ func (s *schedulerService) CreateTask(ctx context.Context, cmd domain.Command, p
 	if err := s.checkWebhook(webhook); err != nil {
 		return nil, refused(span, err)
 	}
+	visibleAt, err := s.visibleAt(runAt, delaySeconds)
+	if err != nil {
+		return nil, refused(span, err)
+	}
 	if maxAttempts <= 0 {
 		maxAttempts = s.maxAttemptsDefault
 	}
-	visibleAt := s.visibleAt(runAt, delaySeconds)
 
 	task, ready, err := s.repo.EnqueueWithReady(ctx, cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, taskID, visibleAt, tenantID)
 	if err != nil {
@@ -265,6 +286,9 @@ func (s *schedulerService) CreateTask(ctx context.Context, cmd domain.Command, p
 func (s *schedulerService) ClaimManyTasks(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, max int, tenantID string) ([]*domain.Task, error) {
 	if workerID == "" {
 		return nil, errWorkerRequired
+	}
+	if err := s.limits.ClaimLease(leaseSeconds); err != nil {
+		return nil, err
 	}
 	if max <= 0 {
 		return nil, nil
@@ -301,6 +325,9 @@ func (s *schedulerService) ClaimManyTasks(ctx context.Context, workerID string, 
 func (s *schedulerService) ClaimTask(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, waitSeconds int, tenantID string) (*domain.Task, bool, error) {
 	if workerID == "" {
 		return nil, false, errWorkerRequired
+	}
+	if err := s.limits.ClaimLease(leaseSeconds); err != nil {
+		return nil, false, err
 	}
 	if len(commands) == 0 {
 		commands = []domain.Command{domain.CmdGenerateMaster, domain.CmdGenerateCreative}
@@ -348,6 +375,9 @@ func (s *schedulerService) ClaimTask(ctx context.Context, workerID string, comma
 
 // Heartbeat extends the lease workerID of tenantID holds on a task.
 func (s *schedulerService) Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error {
+	if err := s.limits.ExtendLease(extendSeconds); err != nil {
+		return err
+	}
 	if extendSeconds <= 0 {
 		extendSeconds = s.defaultLease
 	}

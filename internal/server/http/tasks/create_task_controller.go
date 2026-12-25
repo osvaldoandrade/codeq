@@ -90,6 +90,9 @@ func (r createReq) runAt() (time.Time, error) {
 // createTask creates the task of one create request, alone or in a batch. The
 // caller has authorized its command. The tenant always comes from the token.
 func createTask(c *gin.Context, svc taskCreator, scope *authclaims.BindingScope, req createReq) (*domain.Task, error) {
+	if !domain.ValidCommand(req.Command) {
+		return nil, domain.ErrInvalidCommand
+	}
 	if !validIdempotencyKey(req.Idempotency) {
 		return nil, errInvalidIdempotency
 	}

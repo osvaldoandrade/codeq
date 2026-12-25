@@ -6,20 +6,21 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-const maxBatchCreateSize = 100
+type batchCreateTaskController struct {
+	svc    taskCreator
+	limits limits.Limits
+}
 
-var errCreateBatchTooLarge = domain.ErrInvalidRequest.Withf("a batch may create at most %d tasks", maxBatchCreateSize)
-
-type batchCreateTaskController struct{ svc taskCreator }
-
-// NewBatchCreateTaskController serves POST /tasks/batch: one producer creates several tasks.
-func NewBatchCreateTaskController(svc taskCreator) *batchCreateTaskController {
-	return &batchCreateTaskController{svc}
+// NewBatchCreateTaskController serves POST /tasks/batch: one producer creates
+// several tasks, at most declared.MaxCreateBatch.
+func NewBatchCreateTaskController(svc taskCreator, declared limits.Limits) *batchCreateTaskController {
+	return &batchCreateTaskController{svc, declared}
 }
 
 type batchCreateReq struct {
@@ -40,8 +41,8 @@ func (h *batchCreateTaskController) Handle(c *gin.Context) {
 		respondError(c, apierror.Body(err))
 		return
 	}
-	if len(req.Tasks) > maxBatchCreateSize {
-		respondError(c, errCreateBatchTooLarge)
+	if err := h.limits.CreateBatch(len(req.Tasks)); err != nil {
+		respondError(c, err)
 		return
 	}
 	if denyBindingBatch(c, req.Tasks) || denyReservedBatch(c, req.Tasks) {

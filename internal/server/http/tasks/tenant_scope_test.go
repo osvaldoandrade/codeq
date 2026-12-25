@@ -229,7 +229,7 @@ func TestResultRoutesSubmitAsTheTokensWorkerAndTenant(t *testing.T) {
 	c, rec = newTestContext(t, jsonBody(t, map[string]any{keyResults: []any{batchItem, batchItem}}))
 	c.Set("tenantID", scopeTenant)
 	setWorkerClaims(c, scopeWorkerID, []string{"*"})
-	NewBatchSubmitResultController(svc).Handle(c)
+	NewBatchSubmitResultController(svc, testLimits).Handle(c)
 	if rec.Code != http.StatusOK || len(seen) != 3 {
 		t.Fatalf("batch: status %d, %d submissions, body %s", rec.Code, len(seen), rec.Body.String())
 	}

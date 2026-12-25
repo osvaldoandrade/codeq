@@ -24,6 +24,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
 	"github.com/osvaldoandrade/codeq/internal/authstatus"
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/safeint"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
@@ -66,6 +67,9 @@ type Server struct {
 	AllowProducerAsWorker bool
 	MaxClaimRetries       int           // bounds the busy-wait loop when no tasks available
 	ClaimPollDelay        time.Duration // delay between retries when no task is available
+	// Limits bounds the items of one message and the payload of its results.
+	// The zero value bounds neither.
+	Limits limits.Limits
 }
 
 // New builds a Server with sensible defaults for the polling knobs.
@@ -309,6 +313,10 @@ func (s *Server) handleReady(ctx context.Context, sess *streamSession, req *work
 		_ = sess.sendError(domain.ErrEventTypeNotAllowed)
 		return
 	}
+	if err := s.Limits.ClaimBatch(int(req.Count)); err != nil {
+		_ = sess.sendError(domain.AsError(err))
+		return
+	}
 	lease := int(req.LeaseSeconds)
 	if lease <= 0 {
 		lease = s.DefaultLease
@@ -407,6 +415,16 @@ func (s *Server) handleResultBatch(ctx context.Context, sess *streamSession, req
 	items := make([]domain.BatchSubmitItem, 0, len(req.Results))
 	itemIdx := make([]int, 0, len(req.Results)) // results index for each item
 
+	if err := s.batchOverLimit(req.Results); err != nil {
+		for i, r := range req.Results {
+			acks[i] = s.resultAck(ctx, sess, r.GetTaskId(), err)
+		}
+		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_ResultAckBatch{
+			ResultAckBatch: &workerpb.ResultAckBatch{Acks: acks},
+		}})
+		return
+	}
+
 	// First pass: validate per-result, parse JSON; rejects produce a
 	// ResultAck in-place without touching the service. Valid results
 	// get batched for one BatchSubmit call.
@@ -444,8 +462,31 @@ func (s *Server) handleResultBatch(ctx context.Context, sess *streamSession, req
 	}})
 }
 
+// batchOverLimit refuses a batch with too many results or with too much
+// payload. The payloads of a batch count together, as they do in the body of
+// an HTTP batch.
+func (s *Server) batchOverLimit(results []*workerpb.Result) error {
+	if err := s.Limits.ResultBatch(len(results)); err != nil {
+		return err
+	}
+	var size int64
+	for _, r := range results {
+		size += resultBytes(r)
+	}
+	return s.Limits.Body(size)
+}
+
+// resultBytes is the payload of one result.
+func resultBytes(r *workerpb.Result) int64 {
+	return int64(len(r.GetResultJson()) + len(r.GetError()))
+}
+
 func (s *Server) handleResult(ctx context.Context, sess *streamSession, req *workerpb.Result) {
-	submission, err := submissionOf(sess, req)
+	err := s.Limits.Body(resultBytes(req))
+	var submission domain.SubmitResultRequest
+	if err == nil {
+		submission, err = submissionOf(sess, req)
+	}
 	if err == nil {
 		_, err = s.Results.Submit(ctx, req.TaskId, submission)
 	}

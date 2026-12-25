@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -184,7 +185,7 @@ func logFailure(ctx context.Context, logger *slog.Logger, e *domain.Error, err e
 func Body(err error) error {
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		return domain.ErrPayloadTooLarge.Withf("the request body is over the limit of %d bytes", tooLarge.Limit)
+		return limits.BodyTooLarge(tooLarge.Limit)
 	}
 	return domain.ErrInvalidRequest.Withf("invalid body: %s", firstReason(err))
 }

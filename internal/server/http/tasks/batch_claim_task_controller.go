@@ -6,20 +6,21 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-const maxBatchClaimSize = 10
+type batchClaimTaskController struct {
+	svc    taskClaimer
+	limits limits.Limits
+}
 
-var errClaimBatchTooLarge = domain.ErrInvalidRequest.Withf("'count' may be at most %d", maxBatchClaimSize)
-
-type batchClaimTaskController struct{ svc taskClaimer }
-
-// NewBatchClaimTaskController serves POST /tasks/claim/batch: one worker claims several tasks.
-func NewBatchClaimTaskController(svc taskClaimer) *batchClaimTaskController {
-	return &batchClaimTaskController{svc}
+// NewBatchClaimTaskController serves POST /tasks/claim/batch: one worker
+// claims several tasks, at most declared.MaxClaimBatch.
+func NewBatchClaimTaskController(svc taskClaimer, declared limits.Limits) *batchClaimTaskController {
+	return &batchClaimTaskController{svc, declared}
 }
 
 type batchClaimReq struct {
@@ -34,8 +35,8 @@ func (h *batchClaimTaskController) Handle(c *gin.Context) {
 		respondError(c, apierror.Body(err))
 		return
 	}
-	if req.Count > maxBatchClaimSize {
-		respondError(c, errClaimBatchTooLarge)
+	if err := h.limits.ClaimBatch(req.Count); err != nil {
+		respondError(c, err)
 		return
 	}
 
