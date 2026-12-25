@@ -27,7 +27,7 @@
   the event `codeq_schedule_old_command` when such a schedule fires, at most
   once an hour for each; store it again under another command. This release
   also finds the waiting tasks of a command that contains `/` after a restart;
-  earlier ones did not
+  the releases from v0.4.0 to v0.5.17 do not
   ([#767](https://github.com/osvaldoandrade/codeq/issues/767)).
 - A server whose `defaultLeaseSeconds` is larger than `limits.maxLeaseSeconds`,
   or that has a limit out of range, does not start and names the setting
