@@ -5,7 +5,7 @@ replicated state survives the loss of a node. `internal/chaos` tests those
 promises against real server processes while nodes are killed, paused and
 cut off from each other.
 
-This is the first part of roadmap item R4 (#802): the harness and seven
+This is the first part of roadmap item R4 (#802): the harness and eight
 scenarios. Disk and clock faults and the soak report come later.
 
 ## What runs
@@ -32,6 +32,8 @@ therefore:
 | Latency | delay the bytes one node sends to another |
 | Heal | remove every cut and delay |
 | Replace a node | remove it through the [routes an operator uses](cluster-operations.md), start it again with an empty data directory and `raft.join`, and add it |
+| Lose the cluster | `SIGKILL` for every node at once, and their data directories are deleted |
+| Restore it | `codeq-server restore` with a [backup](recovery.md), then the start of the one node it wrote |
 
 `raft.peerDialAddrs` (`RAFT_PEER_DIAL_ADDRS`, `id=host:port,...`) exists for
 this. It makes a voter dial each peer at the given address instead of the
@@ -138,6 +140,16 @@ worker has the task again, because the server knows a worker by its name. That a
 earlier task had not ended is certain when the server accepts something for it
 later: a claim, a heartbeat, a nack, an abandon or a result.
 
+A cluster that was lost and restored has forgotten what happened after the backup,
+and so does the history before the checker sees it (`chaos.Loss`). What was
+answered before the request for the backup stays, and so does everything after the
+restore. What was sent after the backup and answered by the cluster that ended is
+taken out. An operation that was under way while the backup was taken may or may not
+be in it, so its outcome becomes unknown. All invariants then hold across the
+restore: a task that was finished before the backup is not delivered again, a lease
+or a pause that stood then still stands, and no slot of a schedule has a second
+task.
+
 The checker (`chaos.Check`) is a pure function of the history and the final
 state. Its unit tests feed it one valid run and one run per rule, among them
 an acknowledged task that no node can read afterwards: what a server that
@@ -162,11 +174,19 @@ task with a concurrency key, or no two of one key of the ordered queue.
 | `TestChaos_RestartLoop` | shut down and start every node in turn |
 | `TestChaos_FollowerCatchUp` | kill a follower, keep writing for seconds, restart it and wait until it holds everything finished meanwhile |
 | `TestChaos_ReplaceMember` | cut a node off, remove it meanwhile and connect it again; then start it empty and add it while the link to the leader, to the other follower, or between the leader and both is cut |
+| `TestChaos_RestoreBackup` | take a backup while the leader is cut off, killed or shut down, and repeat; then lose every node and go on with a cluster that is restored from the last backup |
+
+In `TestChaos_RestoreBackup` a leader that was cut off is asked for a backup too, and
+must not send what it has once the others have gone on without it. A leader that is
+killed or shut down is sending one at that moment, to a slow client or to a follower
+that passes it on. Such a backup is found to be incomplete, or it arrives whole. Every
+whole one has all tasks that were acknowledged before the request for it. After the
+restore the same clients go on, and send again what they had created since the backup.
 
 ## Run it
 
 ```
-make test-chaos         # every scenario with 20 s of faults: about 5 minutes
+make test-chaos         # every scenario with 20 s of faults: about 6 minutes
 make test-chaos-long    # 5 minutes of faults per scenario
 ```
 
