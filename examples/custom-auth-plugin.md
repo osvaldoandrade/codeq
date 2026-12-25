@@ -1,276 +1,176 @@
-# Custom Authentication Plugin Example
+# Custom authentication provider
 
-This example demonstrates how to create a custom authentication plugin for CodeQ.
+codeQ authenticates producers and workers with a provider chosen in the
+configuration (`producerAuthProvider`, `workerAuthProvider`). Three providers
+ship with the server: `jwks`, `multi` and `static`. To use your own, build a
+server binary that has it compiled in. You do not fork the repository: your
+program imports `pkg/auth` and `pkg/server`, registers the provider and calls
+`server.Run`.
 
-## Simple API Key Plugin
+The program this page describes is [`custom-auth/`](custom-auth). It is built,
+vetted and tested with the rest of the repository, and the excerpts below are
+taken from it.
 
-This plugin validates requests using API keys instead of JWT tokens.
+## The program
 
 ```go
-package apikey
+package main
 
 import (
-	"errors"
-	"strings"
-	"time"
+	"context"
+	"fmt"
+	"os"
 
 	"github.com/osvaldoandrade/codeq/pkg/auth"
+	"github.com/osvaldoandrade/codeq/pkg/server"
 )
 
-// Validator validates API keys
-type Validator struct {
-	validKeys map[string]UserInfo
-}
-
-// UserInfo stores information about an API key owner
-type UserInfo struct {
-	UserID     string
-	Email      string
-	Scopes     []string
-	EventTypes []string
-	IsAdmin    bool
-}
-
-// NewValidator creates a new API key validator
-func NewValidator(cfg auth.Config) (auth.Validator, error) {
-	// In a real implementation, you would load keys from a database or config
-	// This is just an example with hardcoded keys
-	validKeys := map[string]UserInfo{
-		"producer-key-123": {
-			UserID: "producer-1",
-			Email:  "producer@example.com",
-			Scopes: []string{"codeq:create"},
-		},
-		"worker-key-456": {
-			UserID:     "worker-1",
-			Email:      "worker@example.com",
-			Scopes:     []string{"codeq:claim", "codeq:result"},
-			EventTypes: []string{"TASK_A", "TASK_B"},
-		},
-		"admin-key-789": {
-			UserID:  "admin-1",
-			Email:   "admin@example.com",
-			Scopes:  []string{"codeq:admin"},
-			IsAdmin: true,
-		},
+func main() {
+	if err := run(context.Background()); err != nil {
+		fmt.Fprintln(os.Stderr, "[ERROR]", err)
+		os.Exit(1)
 	}
+}
 
-	return &Validator{
-		validKeys: validKeys,
+func run(ctx context.Context, opts ...server.Option) error {
+	auth.RegisterProvider(providerName, newAPIKeyValidator)
+	return server.Run(ctx, opts...)
+}
+```
+
+`server.Run` is what `cmd/server` calls. It loads the configuration from
+`CODEQ_CONFIG_PATH` and the environment, serves the HTTP API and the gRPC
+streams, and stops on SIGINT, SIGTERM or when its context ends. The only
+difference from the stock binary is the registered provider. `main` passes no
+option; the test of the example passes its own configuration.
+
+In your own module, add the dependency and copy the two files of the example:
+
+```bash
+go get github.com/osvaldoandrade/codeq
+```
+
+## The provider
+
+A provider is a factory registered under a name. The server calls it once for
+producers and once for workers, each time with the JSON of that caller's
+configuration key (`producerAuthConfig`, `workerAuthConfig`), and uses the
+validator it returns for every request.
+
+```go
+// newAPIKeyValidator has the signature of auth.ValidatorFactory.
+func newAPIKeyValidator(raw json.RawMessage) (auth.Validator, error) {
+	var cfg apiKeyConfig
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return nil, fmt.Errorf("apikey auth: invalid config: %w", err)
+	}
+	// ... check the configuration and keep what Validate needs ...
+	return &apiKeyValidator{owners: owners}, nil
+}
+
+// Validate receives the bearer token without the "Bearer " prefix.
+func (v *apiKeyValidator) Validate(token string) (*auth.Claims, error) {
+	owner, known := v.owners[sha256.Sum256([]byte(token))]
+	if !known {
+		return nil, auth.ErrInvalidToken
+	}
+	return &auth.Claims{
+		Subject:    owner.Subject,
+		Scopes:     owner.Scopes,
+		EventTypes: owner.EventTypes,
+		Raw:        map[string]any{"tid": owner.Tenant},
 	}, nil
 }
-
-// Validate validates an API key
-func (v *Validator) Validate(token string) (*auth.Claims, error) {
-	// Remove "Bearer " prefix if present
-	token = strings.TrimPrefix(token, "Bearer ")
-	token = strings.TrimSpace(token)
-
-	userInfo, ok := v.validKeys[token]
-	if !ok {
-		return nil, errors.New("invalid API key")
-	}
-
-	now := time.Now()
-	claims := &auth.Claims{
-		Subject:    userInfo.UserID,
-		Email:      userInfo.Email,
-		Issuer:     "apikey-plugin",
-		Audience:   []string{"codeq"},
-		ExpiresAt:  now.Add(24 * time.Hour), // API keys don't really expire, but we set a future date
-		IssuedAt:   now,
-		Scopes:     userInfo.Scopes,
-		EventTypes: userInfo.EventTypes,
-		Raw:        make(map[string]interface{}),
-	}
-
-	if userInfo.IsAdmin {
-		claims.Raw["role"] = "ADMIN"
-	}
-
-	return claims, nil
-}
 ```
 
-## Using the Custom Plugin
+An error from the factory stops the server at startup, which is where a bad
+configuration should be found.
 
-To use this plugin in your CodeQ instance:
+What the server reads from the claims:
 
-1. **Create the plugin package** in your fork or custom build:
-   ```bash
-   mkdir -p pkg/auth/apikey
-   # Add the code above to pkg/auth/apikey/validator.go
-   ```
+| Field | Meaning |
+|---|---|
+| `Subject` | Who the caller is. A worker's subject owns the leases of the tasks it claims. |
+| `Raw["tid"]` | The tenant every request acts in: 2 to 63 lowercase letters, digits and hyphens, starting with a letter. Set it: without a tenant claim the server takes the subject as the tenant, and a value of another shape is answered `403`. |
+| `Scopes` | For a worker, one scope per operation: `codeq:claim`, `codeq:heartbeat` (also progress), `codeq:abandon`, `codeq:nack`, `codeq:result`, `codeq:subscribe`. For a producer, `codeq:admin` opens the admin routes; creating and reading tasks needs none. |
+| `EventTypes` | The commands a worker may claim. `*` is every command except the reserved ones that start with `cf-`, which have to be named. A worker token with no scopes or no event types is refused. |
 
-2. **Update middleware to use the plugin**:
-   ```go
-   // In internal/server/middleware/auth.go
-   import "github.com/yourorg/codeq/pkg/auth/apikey"
-   
-   func newProducerValidator(cfg *config.Config) (auth.Validator, error) {
-       return apikey.NewValidator(auth.Config{})
-   }
-   ```
+What the error means to the server:
 
-3. **Test the plugin**:
-   ```go
-   package apikey
-   
-   import (
-       "testing"
-       "github.com/osvaldoandrade/codeq/pkg/auth"
-   )
-   
-   func TestAPIKeyValidator(t *testing.T) {
-       validator, err := NewValidator(auth.Config{})
-       if err != nil {
-           t.Fatal(err)
-       }
-       
-       // Test valid key
-       claims, err := validator.Validate("producer-key-123")
-       if err != nil {
-           t.Fatalf("expected valid key: %v", err)
-       }
-       
-       if claims.Subject != "producer-1" {
-           t.Errorf("expected subject producer-1, got %s", claims.Subject)
-       }
-       
-       // Test invalid key
-       _, err = validator.Validate("invalid-key")
-       if err == nil {
-           t.Error("expected error for invalid key")
-       }
-   }
-   ```
+- `auth.ErrInvalidToken`, or any other error: the token was refused. The
+  answer is `401` with a fixed body; the error text is not sent to the client.
+- `*auth.UnavailableError`: the provider could not decide, for example because
+  its key store is down. The answer is `503` with `Retry-After`. Never accept
+  a token you could not check.
 
-## Real-World Plugin Examples
+A validator that waits on something (a database, another service) can also
+implement `auth.ContextValidator`, so the wait ends when the request does.
 
-### Database-backed API Keys
+## Run it
+
+Every setting of the stock server applies. These select the provider and give
+each kind of caller its keys:
+
+```bash
+PORT=8080 \
+PERSISTENCE_CONFIG='{"path":"./data"}' \
+PRODUCER_AUTH_PROVIDER=apikey \
+PRODUCER_AUTH_CONFIG='{"keys":{"producer-key":{"subject":"billing","tenant":"acme","scopes":["codeq:admin"]}}}' \
+WORKER_AUTH_PROVIDER=apikey \
+WORKER_AUTH_CONFIG='{"keys":{"worker-key":{"subject":"renderer","tenant":"acme","scopes":["codeq:claim","codeq:result"],"eventTypes":["RENDER"]}}}' \
+go run ./examples/custom-auth
+```
+
+Then:
+
+```bash
+# 202: the task is created in the tenant of the key.
+curl -X POST http://localhost:8080/v1/codeq/tasks \
+  -H 'Authorization: Bearer producer-key' -H 'Content-Type: application/json' \
+  -d '{"command":"RENDER","payload":{"frame":1}}'
+
+# 401: the provider does not know the key.
+curl -X POST http://localhost:8080/v1/codeq/tasks \
+  -H 'Authorization: Bearer another-key' -H 'Content-Type: application/json' \
+  -d '{"command":"RENDER","payload":{"frame":1}}'
+
+# 200: the worker key claims the task; its subject holds the lease.
+curl -X POST http://localhost:8080/v1/codeq/tasks/claim \
+  -H 'Authorization: Bearer worker-key' -H 'Content-Type: application/json' \
+  -d '{"commands":["RENDER"],"leaseSeconds":60}'
+```
+
+The example keeps its keys in the configuration in clear text, which is
+enough to show the mechanism and not how to store a secret. A real provider
+looks the key up where secrets are kept.
+
+With `env: prod` in the configuration file, the server's validation also
+requires `workerJwksUrl` and `workerIssuer`, even when another provider is
+selected and nothing reads them.
+
+## A validator built in code
+
+A factory only receives JSON. When the validator needs something the program
+builds itself, such as a database handle, build the validator and hand it
+over. It replaces the provider named in the configuration:
 
 ```go
-func NewValidator(cfg auth.Config) (auth.Validator, error) {
-    db, err := sql.Open("postgres", cfg.DatabaseURL)
-    if err != nil {
-        return nil, err
-    }
-    
-    return &Validator{
-        db: db,
-    }, nil
-}
-
-func (v *Validator) Validate(token string) (*auth.Claims, error) {
-    var userInfo UserInfo
-    err := v.db.QueryRow(
-        "SELECT user_id, email, scopes, event_types FROM api_keys WHERE key = $1 AND active = true",
-        token,
-    ).Scan(&userInfo.UserID, &userInfo.Email, &userInfo.Scopes, &userInfo.EventTypes)
-    
-    if err != nil {
-        return nil, errors.New("invalid API key")
-    }
-    
-    // Build and return claims...
-}
+err := server.Run(ctx,
+	server.WithProducerValidator(producers),
+	server.WithWorkerValidator(workers),
+)
 ```
 
-### OAuth2 Introspection
+`server.WithConfig(cfg)` serves a `*config.Config` the program built, instead
+of loading one. Run validates it and overlays nothing on it: no configuration
+variable of the environment and no default. `CODEQ_PPROF`, `CODEQ_PPROF_ADDR`
+and `GOMEMLIMIT` are not part of the configuration and are still read.
 
-```go
-func (v *Validator) Validate(token string) (*auth.Claims, error) {
-    // Call OAuth2 introspection endpoint
-    resp, err := http.PostForm(v.introspectionURL, url.Values{
-        "token": {token},
-    })
-    if err != nil {
-        return nil, err
-    }
-    defer resp.Body.Close()
-    
-    var introspection struct {
-        Active    bool     `json:"active"`
-        Subject   string   `json:"sub"`
-        Email     string   `json:"email"`
-        Scope     string   `json:"scope"`
-        ExpiresAt int64    `json:"exp"`
-    }
-    
-    if err := json.NewDecoder(resp.Body).Decode(&introspection); err != nil {
-        return nil, err
-    }
-    
-    if !introspection.Active {
-        return nil, errors.New("token is not active")
-    }
-    
-    // Build and return claims...
-}
-```
+## Coming from `pkg/app`
 
-### mTLS Certificate Authentication
-
-```go
-func (v *Validator) Validate(certPEM string) (*auth.Claims, error) {
-    block, _ := pem.Decode([]byte(certPEM))
-    if block == nil {
-        return nil, errors.New("failed to parse certificate PEM")
-    }
-    
-    cert, err := x509.ParseCertificate(block.Bytes)
-    if err != nil {
-        return nil, err
-    }
-    
-    // Verify certificate chain
-    opts := x509.VerifyOptions{
-        Roots: v.rootCAs,
-    }
-    
-    if _, err := cert.Verify(opts); err != nil {
-        return nil, err
-    }
-    
-    // Extract user info from certificate
-    claims := &auth.Claims{
-        Subject: cert.Subject.CommonName,
-        Email:   cert.EmailAddresses[0],
-        // ...
-    }
-    
-    return claims, nil
-}
-```
-
-## Best Practices
-
-1. **Validate early**: Reject invalid tokens as quickly as possible
-2. **Cache strategically**: Balance security with performance
-3. **Log failures**: Track authentication failures for security monitoring
-4. **Use timeouts**: Set reasonable HTTP timeouts for external calls
-5. **Handle errors gracefully**: Return clear error messages
-6. **Test thoroughly**: Write comprehensive unit and integration tests
-7. **Document requirements**: Clearly document what your plugin expects
-
-## Configuration
-
-Extend the `auth.Config` struct if your plugin needs additional configuration:
-
-```go
-type Config struct {
-    JwksURL     string        // Standard fields
-    Issuer      string
-    Audience    string
-    ClockSkew   time.Duration
-    HTTPTimeout time.Duration
-    
-    // Your custom fields
-    DatabaseURL     string
-    APIKeyPrefix    string
-    EnableCaching   bool
-    CacheTTL        time.Duration
-}
-```
-
-Then use these fields in your `NewValidator` function to configure your plugin.
+`pkg/app` was removed in v0.6.0. A program that called `app.NewApplication`
+with `app.WithProducerValidator` or `app.WithWorkerValidator`, then
+`app.SetupMappings`, and served the engine itself, now calls `server.Run` with
+the option of the same name. `server.Run` owns the HTTP server and the
+shutdown, and does not expose the application, its gin engine or its
+services.

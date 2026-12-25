@@ -339,6 +339,11 @@ The worker client runs a claim loop for you: pass a `Handler` to
 task. Callers outside Go talk to the HTTP API on `:8080`
 ([REST API reference](https://github.com/osvaldoandrade/codeq/wiki/IO-REST-API)).
 
+`pkg/server` runs the server itself: `cmd/server` is one call to
+`server.Run`. A program that needs its own authentication provider compiled
+in registers it with `auth.RegisterProvider` and calls `server.Run` from its
+own `main`; see [examples/custom-auth](examples/custom-auth).
+
 ## Comparison
 
 | Property                            | codeq                          | Asynq             | BullMQ            | Celery            | Kafka                    |

@@ -111,6 +111,14 @@ linters:
           deny:
             - pkg: github.com/osvaldoandrade/codeq/internal
               desc: "pkg/ must not depend on internal/"
+        # examples/ shows what a program in another module can do, so it
+        # builds on the public packages only, tests included.
+        examples-public:
+          files:
+            - "**/examples/**/*.go"
+          deny:
+            - pkg: github.com/osvaldoandrade/codeq/internal
+              desc: "examples must build on the public packages only"
 
   exclusions:
     generated: lax

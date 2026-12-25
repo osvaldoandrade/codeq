@@ -5,9 +5,11 @@ documentation under [`docs/`](../docs/).
 
 ## Contents
 
-- [`custom-auth-plugin.md`](custom-auth-plugin.md) — walk-through for
-  writing a custom authentication plugin against the
-  [auth plugin system](../docs/20-authentication-plugins.md).
+- [`custom-auth/`](custom-auth) — a server binary with its own
+  authentication provider compiled in. It calls `pkg/server.Run`, uses only
+  the public packages, and is built and tested with the repository.
+- [`custom-auth-plugin.md`](custom-auth-plugin.md) — walk-through of that
+  program: how a provider is written, registered and selected.
 
 ## Where the runnable examples went
 
