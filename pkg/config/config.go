@@ -77,6 +77,7 @@ type Config struct {
 	ResultWebhookMaxAttempts        int             `yaml:"resultWebhookMaxAttempts"`
 	ResultWebhookBaseBackoffSeconds int             `yaml:"resultWebhookBaseBackoffSeconds"`
 	ResultWebhookMaxBackoffSeconds  int             `yaml:"resultWebhookMaxBackoffSeconds"`
+	ResultWebhookWindowSeconds      int             `yaml:"resultWebhookWindowSeconds"`
 	RateLimit                       RateLimitConfig `yaml:"rateLimit"`
 	Raft                            RaftConfig      `yaml:"raft"`
 	TLS                             TLSConfig       `yaml:"tls"`
@@ -458,6 +459,7 @@ func applyTaskPolicyEnv(env *environment, c *Config) {
 	env.integer(&c.ResultWebhookMaxAttempts, "RESULT_WEBHOOK_MAX_ATTEMPTS")
 	env.integer(&c.ResultWebhookBaseBackoffSeconds, "RESULT_WEBHOOK_BASE_BACKOFF_SECONDS")
 	env.integer(&c.ResultWebhookMaxBackoffSeconds, "RESULT_WEBHOOK_MAX_BACKOFF_SECONDS")
+	env.integer(&c.ResultWebhookWindowSeconds, "RESULT_WEBHOOK_WINDOW_SECONDS")
 }
 
 // applyDefaults fills every setting the file and the environment left empty.
@@ -542,6 +544,9 @@ func applyDefaults(c *Config) {
 	}
 	if c.ResultWebhookMaxBackoffSeconds <= 0 {
 		c.ResultWebhookMaxBackoffSeconds = 60
+	}
+	if c.ResultWebhookWindowSeconds <= 0 {
+		c.ResultWebhookWindowSeconds = 86_400
 	}
 	applyRateLimitDefaults(c)
 }

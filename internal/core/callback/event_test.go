@@ -97,8 +97,11 @@ func TestAnEventSaysHowTheTaskEnded(t *testing.T) {
 	done := held()
 	id := EventID(&done)
 	done.Status = domain.StatusCompleted
+	// A number has every digit that the worker wrote (2^53+1 is no float64), and
+	// the text is as it was.
+	payload := map[string]any{"b": json.Number("9007199254740993"), "a": "<&>"}
 	result := domain.ResultRecord{
-		TaskID: done.ID, Status: domain.StatusCompleted, Result: map[string]any{"b": 1.0, "a": "<&>"},
+		TaskID: done.ID, Status: domain.StatusCompleted, Result: payload,
 		Artifacts: []domain.ArtifactOut{{Name: "log", URL: "https://files.example/log"}}, CompletedAt: ended.Add(-time.Millisecond).In(brt),
 	}
 	body, err := NewEvent(id, &done, "", &result, ended.In(brt)).Body()
@@ -107,7 +110,7 @@ func TestAnEventSaysHowTheTaskEnded(t *testing.T) {
 	}
 	want := `{"id":"` + id + `","type":"task.completed","occurredAt":"2026-12-25T10:02:00Z","tenantId":"acme",` +
 		`"task":{"id":"t-1","command":"invoice.send","status":"COMPLETED","attempts":2,"deferrals":1,"metadata":{"owner":"billing"}},` +
-		`"result":{"a":"<&>","b":1},"error":"","artifacts":[{"name":"log","url":"https://files.example/log"}],` +
+		`"result":{"a":"<&>","b":9007199254740993},"error":"","artifacts":[{"name":"log","url":"https://files.example/log"}],` +
 		`"taskId":"t-1","eventType":"invoice.send","status":"COMPLETED","completedAt":"2026-12-25T07:01:59.999-03:00"}`
 	if string(body) != want {
 		t.Fatalf("the body is\n%s\nwant\n%s", body, want)

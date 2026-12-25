@@ -31,6 +31,33 @@ func TestWebhooksDefaults(t *testing.T) {
 	}
 }
 
+// TestHowLongAResultWebhookIsTried: a callback has 24 hours unless the file or
+// the environment says otherwise. Nothing turns the window off.
+func TestHowLongAResultWebhookIsTried(t *testing.T) {
+	const file = "resultWebhookWindowSeconds: 3600"
+	for name, tc := range map[string]struct {
+		file, variable string
+		want           int
+	}{
+		"nothing is set":    {"", "", 86_400},
+		"the file":          {file, "", 3600},
+		"the variable":      {"", "600", 600},
+		"the variable wins": {file, "600", 600},
+		"zero":              {"resultWebhookWindowSeconds: 0", "", 86_400},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("RESULT_WEBHOOK_WINDOW_SECONDS", tc.variable)
+			cfg, err := LoadConfig(writeConfig(t, tc.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.ResultWebhookWindowSeconds != tc.want {
+				t.Errorf("the window is %d seconds, want %d", cfg.ResultWebhookWindowSeconds, tc.want)
+			}
+		})
+	}
+}
+
 func TestWebhooksYAML(t *testing.T) {
 	cfg, err := LoadConfig(writeConfig(t, `
 webhooks:

@@ -27,7 +27,7 @@ var (
 		Namespace: namespace,
 		Name:      "jwks_key_set_decisions_total",
 		Help:      "Token key lookups by key-set state (fresh, stale, unavailable, kid_not_yet_known, canceled).",
-	}, []string{"state"})
+	}, []string{stateLabel})
 
 	JWKSKeySetAgeSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
 		Namespace: namespace,

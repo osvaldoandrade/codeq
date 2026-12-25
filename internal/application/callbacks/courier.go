@@ -73,16 +73,45 @@ type Sender interface {
 	Send(ctx context.Context, owed callback.Owed) *callback.Failure
 }
 
-// Options say how a Courier works.
+// Options say how a Courier works. A number that is not positive stands for its
+// default.
 type Options struct {
 	Policy callback.Policy
-	// BaseDelaySeconds and MaxDelaySeconds bound the pause after a failed
-	// attempt, which doubles with each one.
-	BaseDelaySeconds, MaxDelaySeconds int
+	// BaseDelay and MaxDelay bound the pause after a failed attempt, which
+	// doubles with each one.
+	BaseDelay, MaxDelay time.Duration
 	// Limiter and Bucket bound the attempts to deliver to one URL.
 	Limiter ratelimit.Limiter
 	Bucket  ratelimit.Bucket
 	Logger  *slog.Logger
+}
+
+func (o Options) withDefaults() Options {
+	if o.Policy.MaxAttempts <= 0 {
+		o.Policy.MaxAttempts = 5
+	}
+	if o.Policy.Window <= 0 {
+		o.Policy.Window = 24 * time.Hour
+	}
+	if o.BaseDelay <= 0 {
+		o.BaseDelay = 2 * time.Second
+	}
+	if o.MaxDelay <= 0 {
+		o.MaxDelay = time.Minute
+	}
+	if o.Logger == nil {
+		o.Logger = slog.Default()
+	}
+	return o
+}
+
+// pause returns how long a callback waits after the given number of failed attempts
+// in a row and one more. Half of it is left to chance, so that the callbacks that a
+// receiver has missed at once do not come back at once.
+func (o Options) pause(failed int) time.Duration {
+	// The function counts in whole units, whatever they are.
+	units := backoff.Compute("exp_equal_jitter", int(o.BaseDelay.Milliseconds()), int(o.MaxDelay.Milliseconds()), failed, nil)
+	return time.Duration(units) * time.Millisecond
 }
 
 // Courier delivers the callbacks of one shard while this node leads it.
@@ -127,11 +156,8 @@ type sweep struct {
 // NewCourier returns the courier of an outbox. All the couriers of a node share
 // slots.
 func NewCourier(outbox Outbox, sender Sender, slots *Slots, opts Options) *Courier {
-	if opts.Logger == nil {
-		opts.Logger = slog.Default()
-	}
 	c := &Courier{
-		outbox: outbox, sender: sender, slots: slots, opts: opts, wake: make(chan struct{}, 1),
+		outbox: outbox, sender: sender, slots: slots, opts: opts.withDefaults(), wake: make(chan struct{}, 1),
 		news: news{due: map[callback.Lane]time.Time{}}, agenda: newAgenda(), inProgress: map[string]struct{}{},
 	}
 	slots.onFreed(c.nudge)
@@ -322,7 +348,7 @@ func (c *Courier) throttled(ctx context.Context, owed callback.Owed) time.Durati
 		return 0
 	}
 	metrics.RateLimitHitsTotal.WithLabelValues("webhook", kind).Inc()
-	return decision.RetryAfter
+	return max(decision.RetryAfter, time.Millisecond)
 }
 
 // start makes an attempt in the background.
@@ -363,8 +389,7 @@ func (c *Courier) deliver(ctx context.Context, leadership uint64, destination st
 	if failure == nil {
 		return c.arrived(ctx, leadership, owed.Delivery)
 	}
-	delay := backoff.Compute("exp_equal_jitter", c.opts.BaseDelaySeconds, c.opts.MaxDelaySeconds, owed.RoundAttempts, nil)
-	next, again := c.opts.Policy.After(owed.Delivery, failure, time.Now(), time.Duration(delay)*time.Second)
+	next, again := c.opts.Policy.After(owed.Delivery, failure, time.Now(), c.opts.pause(owed.RoundAttempts))
 	if !again {
 		return c.giveUp(ctx, leadership, owed.Delivery, next)
 	}
@@ -390,7 +415,7 @@ func (c *Courier) count(destination string, began time.Time, failure *callback.F
 		outcome = attemptUnanswered
 		c.slots.learn(destination, false, began)
 	}
-	metrics.CallbackAttemptsTotal.WithLabelValues(outcome).Inc()
+	metrics.CallbackAttempts.WithLabelValues(outcome).Inc()
 }
 
 // arrived removes a callback that its receiver has.

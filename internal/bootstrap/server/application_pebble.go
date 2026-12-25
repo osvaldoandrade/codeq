@@ -604,6 +604,7 @@ func (rt *pebbleRuntime) routeRepositories() error {
 		db.ShareInFlight(inFlight)
 		db.SetDispatchLimits(func() bool { return rt.gate.Enabled(clusterversion.DispatchLimits) })
 		db.SetPolicyEnforcement(func() bool { return rt.gate.Enabled(clusterversion.QueuePolicy) })
+		db.SetCallbackOutbox(func() bool { return callbackOutbox(rt.gate) == nil })
 		if rt.guard != nil {
 			db.SetCreateAdmission(rt.guard.AdmitCreate)
 		}
@@ -654,6 +655,7 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 	rt.startTracing()
 	callback := rt.newResultCallback()
 	rt.startReapers(callback)
+	rt.startCallbacks()
 	rt.sweepWorkerSubscriptions()
 	scheduler := services.NewSchedulerService(
 		rt.taskRepo, callback, rt.loc, time.Now,

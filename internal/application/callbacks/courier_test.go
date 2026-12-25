@@ -305,13 +305,11 @@ type fixture struct {
 	n      int
 }
 
-var testPolicy = callback.Policy{MaxAttempts: 5, Window: 24 * time.Hour}
-
 // startCourier starts a courier, which stops at the end of the test.
 func startCourier(t *testing.T, change func(*Options, *fixture)) *fixture {
 	t.Helper()
 	f := &fixture{t: t, outbox: newMemOutbox(), sender: newMemSender(), slots: NewSlots(), log: &strings.Builder{}}
-	opts := Options{Policy: testPolicy, BaseDelaySeconds: 2, MaxDelaySeconds: 60, Logger: slog.New(slog.NewTextHandler(f.log, nil))}
+	opts := Options{Logger: slog.New(slog.NewTextHandler(f.log, nil))}
 	if change != nil {
 		change(&opts, f)
 	}
@@ -380,7 +378,7 @@ func TestACallbackIsSentAtOnce(t *testing.T) {
 // left to chance, and after the last attempt the callback is given up.
 func TestAFailedAttemptIsRepeated(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		f := startCourier(t, func(opts *Options, _ *fixture) { opts.MaxDelaySeconds = 6 })
+		f := startCourier(t, func(opts *Options, _ *fixture) { opts.MaxDelay = 6 * time.Second })
 		f.sender.answer = func(callback.Owed) *callback.Failure {
 			return &callback.Failure{Reason: "answered 503", Answered: true}
 		}
@@ -728,10 +726,12 @@ func TestACallbackThatWaitedTooLong(t *testing.T) {
 	})
 }
 
-// slowLimiter lets one request to a URL through in every pause.
+// slowLimiter lets one request to a URL through in every pause. For one that says
+// "soon" it refuses every other request and names no time.
 type slowLimiter struct {
 	pause time.Duration
 	next  map[string]time.Time
+	looks int
 }
 
 func (l *slowLimiter) Allow(_ context.Context, scope, subject string, _ ratelimit.Bucket) (ratelimit.Decision, error) {
@@ -740,6 +740,10 @@ func (l *slowLimiter) Allow(_ context.Context, scope, subject string, _ ratelimi
 	}
 	if strings.Contains(subject, "fails") {
 		return ratelimit.Decision{}, errors.New("the limiter is broken")
+	}
+	if strings.Contains(subject, "soon") {
+		l.looks++
+		return ratelimit.Decision{Allowed: l.looks%2 == 0}, nil
 	}
 	now := time.Now()
 	if wait := l.next[subject].Sub(now); wait > 0 {
@@ -753,16 +757,20 @@ func (l *slowLimiter) Allow(_ context.Context, scope, subject string, _ ratelimi
 // attempt, and nobody else has to wait.
 func TestTheRateLimitOfWebhooks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		limiter := &slowLimiter{pause: 6 * time.Second, next: map[string]time.Time{}}
 		f := startCourier(t, func(opts *Options, _ *fixture) {
-			opts.Limiter = &slowLimiter{pause: 6 * time.Second, next: map[string]time.Time{}}
-			opts.Bucket = ratelimit.Bucket{RequestsPerMinute: 10, BurstSize: 1}
+			opts.Limiter, opts.Bucket = limiter, ratelimit.Bucket{RequestsPerMinute: 10, BurstSize: 1}
 		})
 		for range 10 {
 			f.owe("acme", "receiver")
 			f.owe("acme", "fails")
+			f.owe("acme", "soon")
 		}
 		f.pass(time.Second)
 		f.expect(9, 0)
+		if limiter.looks != 20 {
+			t.Fatalf("the limiter was asked %d times for 10 callbacks that it lets through the second time", limiter.looks)
+		}
 		other := f.owe("acme", "another")
 		f.pass(2 * f.sender.took)
 		if f.sender.hasArrived(other.ID) != 1 {
