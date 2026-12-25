@@ -2,7 +2,9 @@ package schedules
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"math/rand/v2"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
@@ -33,6 +35,22 @@ type TaskCreator interface {
 	CreateTask(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, runAt time.Time, delaySeconds int, tenantID string) (*domain.Task, error)
 }
 
+// Tasks is what the runner needs of the tasks its schedules create. The
+// scheduler service satisfies it.
+type Tasks interface {
+	TaskCreator
+	// GetTask fails with domain.ErrTaskNotFound for a task that is no longer
+	// stored.
+	GetTask(ctx context.Context, id string) (*domain.Task, error)
+}
+
+// createTask creates a task from the template of s. An empty key makes a new
+// task on every call.
+func createTask(ctx context.Context, tasks TaskCreator, s schedule.Schedule, key string, delaySeconds int) (*domain.Task, error) {
+	return tasks.CreateTask(ctx, domain.Command(s.Spec.Command), s.Spec.TaskPayload(), s.Spec.Priority,
+		s.Spec.Webhook, s.Spec.MaxAttempts, key, "", "", time.Time{}, delaySeconds, s.TenantID)
+}
+
 // RunnerOptions tunes the firing loop. Zero values select the defaults.
 type RunnerOptions struct {
 	// Interval between due scans; default one second.
@@ -40,36 +58,51 @@ type RunnerOptions struct {
 	// LeaderGate reports whether this node may fire. Nil means always (a
 	// node without Raft is its own leader).
 	LeaderGate func() bool
-	Now        func() time.Time
-	Logger     *slog.Logger
+	// Upgraded reports whether every node of the cluster knows the fields
+	// schedules gained in v0.7.0. Until it does the runner writes none of
+	// them, so it keeps no history. Nil means always.
+	Upgraded func() bool
+	Now      func() time.Time
+	Logger   *slog.Logger
+	// Draw returns a random number from 0 up to and without n, for the jitter
+	// of a schedule. Nil means the random source of the process.
+	Draw func(n int) int
 }
 
-// Runner fires due schedules. Each slot enqueues exactly one task even
-// across crashes and leader changes: the task is created under the slot's
+// Runner fires due schedules. Each slot that fires enqueues exactly one task
+// even across crashes and leader changes: the task is created under the slot's
 // idempotency key before the slot is recorded, so a slot fired again (by
 // this node after a failed Advance, or by a new leader that never saw the
 // Advance) resolves to the task already enqueued.
 type Runner struct {
 	store    Store
-	tasks    TaskCreator
+	tasks    Tasks
 	parse    schedule.Parser
 	interval time.Duration
 	leader   func() bool
+	upgraded func() bool
 	now      func() time.Time
 	logger   *slog.Logger
+	draw     func(n int) int
 	// warned is when the log last named a schedule that fires under an old
 	// command. Only the firing loop uses it, and nothing adds such schedules.
 	warned map[string]time.Time
 }
 
 // NewRunner builds the firing loop; Start runs it.
-func NewRunner(store Store, tasks TaskCreator, parse schedule.Parser, opts RunnerOptions) *Runner {
-	r := &Runner{store: store, tasks: tasks, parse: parse, interval: opts.Interval, leader: opts.LeaderGate, now: opts.Now, logger: opts.Logger, warned: map[string]time.Time{}}
+func NewRunner(store Store, tasks Tasks, parse schedule.Parser, opts RunnerOptions) *Runner {
+	r := &Runner{
+		store: store, tasks: tasks, parse: parse, interval: opts.Interval, leader: opts.LeaderGate,
+		upgraded: opts.Upgraded, now: opts.Now, logger: opts.Logger, draw: opts.Draw, warned: map[string]time.Time{},
+	}
 	if r.interval <= 0 {
 		r.interval = defaultTickInterval
 	}
 	if r.leader == nil {
-		r.leader = func() bool { return true }
+		r.leader = always
+	}
+	if r.upgraded == nil {
+		r.upgraded = always
 	}
 	if r.now == nil {
 		r.now = time.Now
@@ -77,8 +110,13 @@ func NewRunner(store Store, tasks TaskCreator, parse schedule.Parser, opts Runne
 	if r.logger == nil {
 		r.logger = slog.Default()
 	}
+	if r.draw == nil {
+		r.draw = rand.IntN
+	}
 	return r
 }
+
+func always() bool { return true }
 
 // Start runs the loop until ctx is done.
 func (r *Runner) Start(ctx context.Context) {
@@ -96,59 +134,108 @@ func (r *Runner) Start(ctx context.Context) {
 	}()
 }
 
-// tick fires every due schedule once. Errors are logged and retried on the
-// next tick: a slot is recorded only after its task exists.
+// tick settles every due slot. Errors are logged and retried on the next
+// tick: a slot is recorded only after its task exists.
+//
+// Whether a slot fires is judged by the time of the scan, so a tick that takes
+// long misses nothing of what it found. A schedule with several due slots
+// settles one per round, so that its catch-up does not hold the others back.
 func (r *Runner) tick(ctx context.Context) {
 	if !r.leader() {
 		return
 	}
-	due, err := r.store.Due(ctx, r.now())
+	now := r.now()
+	due, err := r.store.Due(ctx, now)
 	if err != nil {
 		r.logger.Warn("schedule due scan failed", "err", err)
 		return
 	}
-	for _, s := range due {
-		if ctx.Err() != nil || !r.leader() {
-			return
+	for len(due) > 0 {
+		var again []schedule.Schedule
+		for _, s := range due {
+			if ctx.Err() != nil || !r.leader() {
+				return
+			}
+			if after, settled := r.fire(ctx, s, now); settled && after.DueAt(now) {
+				again = append(again, after)
+			}
 		}
-		r.fire(ctx, s)
+		due = again
 	}
 }
 
-// fire enqueues the task of the schedule's due slot and records the slot
-// with the next one. Slots missed while no leader ran are not replayed one
-// by one: the earliest missed slot fires once and the schedule resumes from
-// the first slot after now.
-func (r *Runner) fire(ctx context.Context, s schedule.Schedule) {
+// fire takes one step of s, which is due at now: it settles the due slot and
+// records it with the next one. It returns the schedule after the step, or
+// false when the slot was not recorded. How the slots of an outage are settled
+// is up to the catch-up policy (schedule.Decide).
+func (r *Runner) fire(ctx context.Context, s schedule.Schedule, now time.Time) (schedule.Schedule, bool) {
 	ctx, cancel := context.WithTimeout(ctx, fireTimeout)
 	defer cancel()
 	slot := s.NextRunAt
-	task, err := r.tasks.CreateTask(ctx, domain.Command(s.Spec.Command), s.Spec.TaskPayload(), s.Spec.Priority,
-		s.Spec.Webhook, s.Spec.MaxAttempts, schedule.SlotKey(s.ScheduleID, slot), "", "", time.Time{}, 0, s.TenantID)
-	if err != nil {
-		metrics.ScheduleFiresTotal.WithLabelValues(outcomeFailed).Inc()
-		r.logger.Warn("schedule fire failed; retrying next tick", "schedule", s.ScheduleID, "slot", slot, "err", err)
-		return
-	}
-	r.warnOldCommand(s)
-	expr, err := r.parse(s.Spec.Cron, s.Spec.Timezone)
+	rule, err := r.parse(s.Spec.Cron, s.Spec.Timezone)
 	if err != nil {
 		r.logger.Error("stored schedule no longer parses", "schedule", s.ScheduleID, "err", err)
-		return
+		return s, false
 	}
-	now := r.now()
-	next := expr.Next(later(now, slot)).UTC()
-	applied, err := r.store.Advance(ctx, s.ScheduleID, s.Version, slot, task.ID, next)
+	decision := s.Decide(rule, now)
+	step := schedule.Step{Version: s.Version, Slot: slot}
+	var runs []schedule.Run
+	if decision.Fires {
+		run, err := r.settle(ctx, s)
+		if err != nil {
+			metrics.ScheduleFiresTotal.WithLabelValues(outcomeFailed).Inc()
+			r.logger.Warn("schedule fire failed; retrying next tick", "schedule", s.ScheduleID, "slot", slot, "err", err)
+			return s, false
+		}
+		runs = append(runs, run)
+		// The default policy goes on after the time the task was created, not
+		// after the scan, as it always has: a slot that came meanwhile does not
+		// fire, so a schedule never creates two tasks at one time.
+		if run.TaskID != "" && s.Spec.CatchUpPolicy() == schedule.CatchUpOne {
+			decision = s.Decide(rule, run.FiredAt)
+		}
+		step.TaskID = run.TaskID
+	}
+	for _, missed := range decision.Missed {
+		runs = append(runs, schedule.Run{Slot: missed, Outcome: schedule.OutcomeMissed})
+	}
+	step.Next, step.CatchUpRuns = decision.Next, decision.CatchUpRuns
+	if r.upgraded() {
+		step.Runs = runs
+	}
+	after, applied, err := r.store.Advance(ctx, s.ScheduleID, step)
 	if err != nil {
 		r.logger.Warn("schedule advance failed; the slot replays to the same task", "schedule", s.ScheduleID, "slot", slot, "err", err)
-		return
+		return s, false
 	}
 	if !applied {
 		metrics.ScheduleFiresTotal.WithLabelValues(outcomeSuperseded).Inc()
-		return
+		return s, false
 	}
-	metrics.ScheduleFiresTotal.WithLabelValues(outcomeEnqueued).Inc()
-	metrics.ScheduleFireDelaySeconds.Observe(now.Sub(slot).Seconds())
+	count(runs)
+	return after, true
+}
+
+// settle creates the task of the due slot of s, unless the overlap policy holds
+// the slot back, and returns the entry of the slot for the history.
+func (r *Runner) settle(ctx context.Context, s schedule.Schedule) (schedule.Run, error) {
+	run := schedule.Run{Slot: s.NextRunAt, Outcome: schedule.OutcomeSkippedOverlap}
+	if s.Spec.Overlap == schedule.OverlapSkip {
+		if running, err := r.unfinished(ctx, s.LastTaskID); err != nil || running {
+			return run, err
+		}
+	}
+	delay := 0
+	if s.Spec.JitterSeconds > 0 {
+		delay = r.draw(s.Spec.JitterSeconds + 1)
+	}
+	task, err := createTask(ctx, r.tasks, s, schedule.SlotKey(s.ScheduleID, s.NextRunAt), delay)
+	if err != nil {
+		return run, err
+	}
+	r.warnOldCommand(s)
+	run.Outcome, run.TaskID, run.FiredAt = schedule.OutcomeFired, task.ID, r.now().UTC()
+	return run, nil
 }
 
 // warnOldCommand tells the operator that a schedule fires under a command
@@ -168,9 +255,30 @@ func (r *Runner) warnOldCommand(s schedule.Schedule) {
 		"event", "codeq_schedule_old_command", "schedule", s.ScheduleID, "command", command[:min(len(command), maxLoggedCommand)])
 }
 
-func later(a, b time.Time) time.Time {
-	if a.After(b) {
-		return a
+// unfinished reports whether a task still waits or runs. One that is no longer
+// stored does neither: its retention is over, or an administrator deleted it.
+func (r *Runner) unfinished(ctx context.Context, taskID string) (bool, error) {
+	if taskID == "" {
+		return false, nil
 	}
-	return b
+	task, err := r.tasks.GetTask(ctx, taskID)
+	if errors.Is(err, domain.ErrTaskNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return !task.Status.Finished(), nil
+}
+
+// count adds the runs of a recorded step to the metrics.
+func count(runs []schedule.Run) {
+	for _, run := range runs {
+		outcome := string(run.Outcome)
+		if run.Outcome == schedule.OutcomeFired {
+			outcome = outcomeEnqueued
+			metrics.ScheduleFireDelaySeconds.Observe(run.FiredAt.Sub(run.Slot).Seconds())
+		}
+		metrics.ScheduleFiresTotal.WithLabelValues(outcome).Inc()
+	}
 }

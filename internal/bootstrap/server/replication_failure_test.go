@@ -16,6 +16,7 @@ import (
 	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
+	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/services"
@@ -86,15 +87,16 @@ func newReplicatedApp(t *testing.T) *replicatedApp {
 	queueStates, err := pebblestore.OpenQueueStateStore(db)
 	must(err)
 	discard := slog.New(slog.DiscardHandler)
+	scheduler := services.NewSchedulerService(tasks, nil, nil, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900)
 	app := &Application{
 		Config:    &config.Config{},
 		Engine:    (&pebbleRuntime{cfg: &config.Config{}, logger: discard}).httpEngine(),
-		Scheduler: services.NewSchedulerService(tasks, nil, nil, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900),
+		Scheduler: scheduler,
 		Results:   services.NewResultsService(pebblestore.NewResultRepository(db, time.UTC), nil, nil, discard, time.Now, time.UTC),
 		Subs:      services.NewSubscriptionService(pebblestore.NewSubscriptionRepository(db, time.UTC), nil),
 		Queues:    queuesapp.NewService(queueStates, tasks, nil, func() error { return nil }, discard, time.Now),
 		Topics:    topicsapp.NewService(pebblestore.NewTopicStore(db), time.Now),
-		Schedules: schedulesapp.NewService(pebblestore.NewScheduleStore(db), schedulesapp.ParseCron, time.Now),
+		Schedules: schedulesapp.NewService(pebblestore.NewScheduleStore(db), schedulesapp.ParseCron, time.Now, schedulesapp.WithTasks(scheduler)),
 		Logger:    discard,
 		ProducerValidator: claimsByToken{"admin": {
 			Subject: "admin", Scopes: []string{"codeq:admin"}, Raw: map[string]any{"tenantId": tenant},
@@ -138,6 +140,8 @@ func newReplicatedApp(t *testing.T) *replicatedApp {
 	must(err)
 	_, err = app.Queues.Pause(ctx, halted, tenant, "admin", "")
 	must(err)
+	_, _, err = app.Schedules.Upsert(ctx, tenant, "hourly", schedule.Spec{Cron: "@hourly", Command: command})
+	must(err)
 
 	out := &replicatedApp{engine: app.Engine, raft: &failingRaft{}}
 	db.AttachReplicator(out.raft)
@@ -161,6 +165,7 @@ func newReplicatedApp(t *testing.T) *replicatedApp {
 		"DELETE /v1/codeq/admin/topics/:topicName":           {pathAdmin + "/topics/events?deletionPolicy=Delete", "admin", nil},
 		"PUT /v1/codeq/admin/schedules/:name":                {pathAdmin + "/schedules/nightly", "admin", map[string]any{"cron": "@daily", keyCommand: command}},
 		"DELETE /v1/codeq/admin/schedules/:name":             {pathAdmin + "/schedules/nightly", "admin", nil},
+		"POST /v1/codeq/admin/schedules/:name/run":           {pathAdmin + "/schedules/hourly/run", "admin", nil},
 		"POST /v1/codeq/admin/tasks/:id/requeue":             {pathAdminTask(dead) + "/requeue", "admin", nil},
 		"DELETE /v1/codeq/admin/tasks/:id":                   {pathAdminTask(waiting), "admin", nil},
 		"POST /v1/codeq/admin/queues/:command/dlq/requeue":   {pathAdminQueues + "/" + command + "/dlq/requeue", "admin", nil},

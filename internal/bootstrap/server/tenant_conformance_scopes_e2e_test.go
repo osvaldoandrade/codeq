@@ -54,10 +54,11 @@ var routeScopes = map[string][]string{
 	"GET /v1/codeq/admin/topics/:topicName":    {auth.ScopeTopicsManage},
 	"DELETE /v1/codeq/admin/topics/:topicName": {auth.ScopeTopicsManage},
 
-	"PUT /v1/codeq/admin/schedules/:name":    {auth.ScopeSchedulesManage},
-	"GET /v1/codeq/admin/schedules/:name":    {auth.ScopeSchedulesManage},
-	"GET /v1/codeq/admin/schedules":          {auth.ScopeSchedulesManage},
-	"DELETE /v1/codeq/admin/schedules/:name": {auth.ScopeSchedulesManage},
+	"PUT /v1/codeq/admin/schedules/:name":      {auth.ScopeSchedulesManage},
+	"GET /v1/codeq/admin/schedules/:name":      {auth.ScopeSchedulesManage},
+	"GET /v1/codeq/admin/schedules":            {auth.ScopeSchedulesManage},
+	"DELETE /v1/codeq/admin/schedules/:name":   {auth.ScopeSchedulesManage},
+	"POST /v1/codeq/admin/schedules/:name/run": {auth.ScopeSchedulesManage},
 
 	"GET /v1/codeq/admin/queues":                {auth.ScopeQueuesRead},
 	allTenantsRow:                               {auth.ScopeOperator},

@@ -12,6 +12,7 @@ of a body, the setting that holds it.
 | `limits.maxCreateBatch` | `LIMITS_MAX_CREATE_BATCH` | `100` | Tasks in one batch create | `400 invalid_request` |
 | `limits.maxResultBatch` | `LIMITS_MAX_RESULT_BATCH` | `100` | Results in one batch of results | `400 invalid_request` |
 | `limits.maxClaimBatch` | `LIMITS_MAX_CLAIM_BATCH` | `10` | Tasks one batch claim, or one `Ready` of a worker stream, may ask for | `400 invalid_request` |
+| `limits.minScheduleIntervalSeconds` | `LIMITS_MIN_SCHEDULE_INTERVAL_SECONDS` | `1` | How often a schedule may fire: the least number of seconds between any two of its slots, checked when it is stored | `400 invalid_request` |
 
 ```yaml
 limits:
@@ -27,6 +28,8 @@ stops the server at startup with the name of the setting:
 - `maxDelaySeconds` and `maxLeaseSeconds` are at least 1.
   `defaultLeaseSeconds` may not be larger than `maxLeaseSeconds`.
 - The batch limits are from 1 to 10000.
+- `minScheduleIntervalSeconds` is at least 1. The default allows every schedule,
+  since no rule fires more often than once a second.
 
 A follower applies `maxBodyBytes` before it forwards a request, and the leader
 applies all of them. Give all nodes of a cluster the same limits.

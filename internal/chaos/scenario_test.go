@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -47,9 +48,10 @@ type plan struct {
 	// cluster is what the nodes run. The zero value runs the server under
 	// test on every node.
 	cluster clusterSpec
-	// scheduleLater leaves creating the schedule to the nemesis, for a
-	// cluster that has none to offer when it starts.
-	scheduleLater bool
+	// schedules are the commands of the schedules that exist from the start.
+	// The nemesis creates the others, for a cluster that cannot have them when
+	// it starts.
+	schedules []string
 	// tags are the build tags of the scenario, for the line that says how to
 	// run it again: chaos when empty.
 	tags string
@@ -69,6 +71,9 @@ type scenario struct {
 	work     *workload
 	rng      *rand.Rand
 	deadline time.Time
+
+	// schedules are the commands of the schedules that were created.
+	schedules []string
 
 	// problems are failures of the run that are not broken invariants: a
 	// fault the harness could not inject, a node that exited by itself.
@@ -125,7 +130,7 @@ const (
 // runScenario runs the nemesis against a cluster of the server under test.
 func runScenario(t *testing.T, nemesis func(s *scenario)) {
 	t.Helper()
-	runPlan(t, plan{nemesis: nemesis})
+	runPlan(t, plan{schedules: scheduleCommands, nemesis: nemesis})
 }
 
 // runPlan runs a scenario and reports its verdict. An attempt during
@@ -180,8 +185,8 @@ func attemptScenario(t *testing.T, p plan) verdict {
 	defer cluster.Close()
 	s.api = newAPI(cluster, s.history, s.env)
 	defer s.api.close()
-	if !p.scheduleLater {
-		if err := s.api.CreateSchedule(startTimeout); err != nil {
+	for _, command := range p.schedules {
+		if err := s.createSchedule(command); err != nil {
 			if s.outOfPorts() {
 				return s.discard()
 			}
@@ -231,6 +236,17 @@ func (s *scenario) logConnections() {
 	s.t.Logf("TCP connections opened by the harness: %d by its HTTP clients and %d by its proxies towards the nodes, %d in all; "+
 		"the nodes opened %d to the proxies. Refused for lack of a local port: %d",
 		opened, links.Dialed, opened+links.Dialed, links.Accepted, refused+links.PortsExhausted)
+}
+
+// createSchedule creates the schedule of a command. From then on the scenario
+// waits for a slot of it after the last fault, removes it before the drain and
+// checks what it did.
+func (s *scenario) createSchedule(command string) error {
+	if err := s.api.CreateSchedule(command, startTimeout); err != nil {
+		return err
+	}
+	s.schedules = append(s.schedules, command)
+	return nil
 }
 
 // running reports whether the nemesis should inject another fault.
@@ -301,13 +317,17 @@ func (s *scenario) finale() FinalState {
 	healedAt := time.Now()
 	if healed {
 		s.settle(FaultFinalHeal)
-		s.awaitScheduleAfter(healedAt)
+		for _, command := range s.schedules {
+			s.awaitScheduleAfter(command, healedAt)
+		}
 	}
 	s.work.StopProducing()
 	// The delete is a write: it waits as long as the drain may, for a
 	// leader that is still applying its log.
-	if err := s.api.RemoveSchedule(drainTimeout); err != nil {
-		s.problem("%v", err)
+	for _, command := range s.schedules {
+		if err := s.api.RemoveSchedule(command, drainTimeout); err != nil {
+			s.problem("%v", err)
+		}
 	}
 	s.work.calm.Store(true)
 	if took, ok := s.drain(); !ok {
@@ -344,13 +364,19 @@ func (s *scenario) undoEverything() error {
 	return nil
 }
 
-// awaitScheduleAfter waits until the schedule has fired a slot later than t.
-// The checker decides whether it did; this only gives it the time to.
-func (s *scenario) awaitScheduleAfter(t time.Time) {
+// awaitScheduleAfter waits until the schedule of a command has fired a slot
+// later than t. The checker decides whether it did; this only gives it the time
+// to. The schedule that fires every slot needs two of them, because the checker
+// counts its tasks from one slot to the next.
+func (s *scenario) awaitScheduleAfter(command string, t time.Time) {
+	slots := 1
+	if command == commandCatchUp {
+		slots = 2
+	}
 	deadline := time.Now().Add(*flagRecovery)
 	for n := 0; time.Now().Before(deadline); n++ {
-		op := s.api.ReadSchedule(s.cluster.ids[n%len(s.cluster.ids)])
-		if op.Schedule != nil && op.Schedule.LastRunAt.After(t) {
+		op := s.api.ReadSchedule(s.cluster.ids[n%len(s.cluster.ids)], command)
+		if op.Schedule != nil && op.Schedule.LastRunAt.After(t) && len(op.Schedule.RecentRuns) >= slots {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -414,7 +440,13 @@ func (s *scenario) conclude(final FinalState) verdict {
 	ops := s.history.Ops()
 	opt := DefaultOptions()
 	opt.Recovery = *flagRecovery
-	opt.ScheduleCommand = commandTick
+	for _, command := range s.schedules {
+		if command == commandCatchUp {
+			opt.CatchUpCommand = command
+		} else {
+			opt.ScheduleCommand = command
+		}
+	}
 	report := Check(ops, final, opt)
 
 	t.Logf("%d operations, %d tasks, %s\n%s", len(ops), countTasks(final), s.recoverySummary(), Summarize(ops))
@@ -568,6 +600,45 @@ func (s *scenario) checkTamperingIsDetected(ops []Op, final FinalState, opt Opti
 	if !hasRule(Check(ops, behind, opt), "nodes-disagree-on-task", victim) {
 		s.t.Errorf("the checker did not notice that one node holds an older state of task %s", victim)
 	}
+	s.checkSecondTaskIsDetected(ops, final, opt)
+}
+
+// checkSecondTaskIsDetected gives the first recorded slot of the schedule that
+// fires every slot a second task, as a leader would that fires it again. Only
+// what the reads recorded can give that task away, so this also shows that they
+// recorded enough.
+func (s *scenario) checkSecondTaskIsDetected(ops []Op, final FinalState, opt Options) {
+	fired := firstRecordedTask(ops, opt.CatchUpCommand)
+	again, ok := final.view(fired)
+	if !ok {
+		s.t.Errorf("no read of the schedule of %s names a task; the schedule did nothing", opt.CatchUpCommand)
+		return
+	}
+	again.ID, again.CreatedAt = fired+"-again", again.CreatedAt.Add(time.Microsecond)
+	twice := copyState(final)
+	for i := range twice.Nodes {
+		twice.Nodes[i].Tasks[again.ID] = again
+	}
+	if !hasRule(Check(ops, twice, opt), "more-tasks-than-slots", again.ID) {
+		s.t.Errorf("the checker did not notice a second task for the slot of task %s", fired)
+	}
+}
+
+// firstRecordedTask returns the task of the earliest slot that a read of the
+// schedule of a command names.
+func firstRecordedTask(ops []Op, command string) string {
+	var first SlotRun
+	for i := range ops {
+		if ops[i].Command != command || ops[i].Schedule == nil {
+			continue
+		}
+		for _, run := range ops[i].Schedule.RecentRuns {
+			if run.TaskID != "" && (first.TaskID == "" || run.Slot.Before(first.Slot)) {
+				first = run
+			}
+		}
+	}
+	return first.TaskID
 }
 
 // checkForgedDeliveryIsDetected does the same with the history: it moves a
@@ -612,7 +683,7 @@ func refusesPauses(ops []Op) bool {
 
 func hasRule(report Report, rule, task string) bool {
 	for _, v := range report.Violations {
-		if v.Rule == rule && v.Task == task {
+		if v.Rule == rule && slices.Contains(v.Tasks(), task) {
 			return true
 		}
 	}

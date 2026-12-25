@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"time"
 
+	"github.com/bytedance/sonic"
 	pebbledb "github.com/cockroachdb/pebble"
 
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
@@ -36,8 +38,9 @@ func NewScheduleStore(db *DB) *ScheduleStore {
 
 // Upsert creates the schedule, confirms an identical spec, or replaces the
 // spec (bumping Version). A replacement with the same timing keeps the next
-// slot; a new timing takes the slot computed for the desired schedule. The
-// last fired slot and task are kept in both cases.
+// slot and the catch-up it may be in; a new timing takes the slot computed for
+// the desired schedule. The last fired slot and task and the history are kept
+// in both cases.
 func (s *ScheduleStore) Upsert(ctx context.Context, desired schedule.Schedule) (schedule.Schedule, bool, error) {
 	if err := schedule.ValidateIdentity(desired.TenantID, desired.Name); err != nil {
 		return schedule.Schedule{}, false, err
@@ -63,8 +66,9 @@ func (s *ScheduleStore) Upsert(ctx context.Context, desired schedule.Schedule) (
 		desired.Version = current.Version + 1
 		desired.CreatedAt = current.CreatedAt
 		desired.LastRunAt, desired.LastTaskID = current.LastRunAt, current.LastTaskID
+		desired.RecentRuns = current.RecentRuns
 		if schedule.SameTiming(current.Spec, desired.Spec) {
-			desired.NextRunAt = current.NextRunAt
+			desired.NextRunAt, desired.CatchUpRuns = current.NextRunAt, current.CatchUpRuns
 		}
 	}
 	if err := s.write(desired); err != nil {
@@ -89,13 +93,22 @@ func (s *ScheduleStore) Get(ctx context.Context, tenantID, name string) (schedul
 	return current, nil
 }
 
+// Current is Get for a caller that writes by what it reads: it runs on the
+// leader only, behind the gate of every write.
+func (s *ScheduleStore) Current(ctx context.Context, tenantID, name string) (schedule.Schedule, error) {
+	if err := s.checkWrite(ctx); err != nil {
+		return schedule.Schedule{}, err
+	}
+	return s.Get(ctx, tenantID, name)
+}
+
 // List returns every schedule of the tenant, ordered by name. Tenants and
 // names contain no '.', so the "<tenant>." prefix matches only that tenant.
 func (s *ScheduleStore) List(ctx context.Context, tenantID string) ([]schedule.Schedule, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return s.scan([]byte(scheduleKeyPrefix+tenantID+"."), func(schedule.Schedule) bool { return true })
+	return s.scan([]byte(scheduleKeyPrefix+tenantID+"."), func([]byte) bool { return true })
 }
 
 // Delete removes a schedule idempotently. Followers are rejected even when
@@ -117,43 +130,59 @@ func (s *ScheduleStore) Delete(ctx context.Context, tenantID, name string) error
 // or before now, earliest first. The caller fires them, so the read decides
 // writes and comes after the leader gate: a new leader first applies the
 // slots its predecessor recorded, and a follower gets a not-leader error.
+//
+// It goes through the whole catalog every second and finds most schedules not
+// due, so it reads the next slot of each and decodes only the ones that are:
+// decoding their histories would cost several times as much as the rest.
 func (s *ScheduleStore) Due(ctx context.Context, now time.Time) ([]schedule.Schedule, error) {
 	if err := s.checkWrite(ctx); err != nil {
 		return nil, err
 	}
-	due, err := s.scan([]byte(scheduleKeyPrefix), func(sc schedule.Schedule) bool {
-		return !sc.Spec.Paused && !sc.NextRunAt.IsZero() && !sc.NextRunAt.After(now)
-	})
+	due, err := s.scan([]byte(scheduleKeyPrefix), func(record []byte) bool { return mayBeDue(record, now) })
 	if err != nil {
 		return nil, err
 	}
+	due = slices.DeleteFunc(due, func(sc schedule.Schedule) bool { return !sc.DueAt(now) })
 	sort.SliceStable(due, func(i, j int) bool { return due[i].NextRunAt.Before(due[j].NextRunAt) })
 	return due, nil
 }
 
-// Advance records that the slot fired and moves to the next one. It is a
-// compare-and-set on (version, next slot): if the spec changed, the schedule
-// was paused or deleted, or another fire already recorded this slot, nothing
-// is written and applied is false.
-func (s *ScheduleStore) Advance(ctx context.Context, scheduleID string, version int64, fired time.Time, taskID string, next time.Time) (bool, error) {
+// Advance records what became of the due slot and moves to the next one, all in
+// one write, and returns the schedule after it. It is a compare-and-set on
+// (version, next slot): if the spec changed, the schedule was paused or deleted,
+// or somebody else already settled this slot, nothing is written and applied is
+// false.
+func (s *ScheduleStore) Advance(ctx context.Context, scheduleID string, step schedule.Step) (after schedule.Schedule, applied bool, err error) {
+	err = s.update(ctx, scheduleID, func(current *schedule.Schedule) bool {
+		after, applied = current.Apply(step)
+		*current = after
+		return applied
+	})
+	return after, applied && err == nil, err
+}
+
+// RecordRun adds a run outside the slots to the history and changes nothing
+// else. The run of a schedule that was deleted meanwhile is not recorded.
+func (s *ScheduleStore) RecordRun(ctx context.Context, scheduleID string, run schedule.Run) error {
+	return s.update(ctx, scheduleID, func(current *schedule.Schedule) bool {
+		current.Record(run)
+		return true
+	})
+}
+
+// update changes one stored schedule under the store mutex. It writes nothing
+// when the schedule does not exist or change reports false.
+func (s *ScheduleStore) update(ctx context.Context, scheduleID string, change func(*schedule.Schedule) bool) error {
 	unlock, err := s.lockForWrite(ctx)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer unlock()
 	current, exists, err := s.read(scheduleID)
-	if err != nil {
-		return false, err
+	if err != nil || !exists || !change(&current) {
+		return err
 	}
-	if !exists || current.Version != version || current.Spec.Paused || !current.NextRunAt.Equal(fired) {
-		return false, nil
-	}
-	firedUTC := fired.UTC()
-	current.LastRunAt, current.LastTaskID, current.NextRunAt = &firedUTC, taskID, next.UTC()
-	if err := s.write(current); err != nil {
-		return false, err
-	}
-	return true, nil
+	return s.write(current)
 }
 
 // lockForWrite passes the leader gate, takes the store mutex and passes the
@@ -207,7 +236,8 @@ func (s *ScheduleStore) read(id string) (schedule.Schedule, bool, error) {
 	return sc, true, nil
 }
 
-func (s *ScheduleStore) scan(prefix []byte, keep func(schedule.Schedule) bool) ([]schedule.Schedule, error) {
+// scan decodes the schedules under prefix whose stored record is wanted.
+func (s *ScheduleStore) scan(prefix []byte, wanted func(record []byte) bool) ([]schedule.Schedule, error) {
 	it, err := s.db.Iter(prefix, prefixEnd(prefix))
 	if err != nil {
 		return nil, err
@@ -215,15 +245,32 @@ func (s *ScheduleStore) scan(prefix []byte, keep func(schedule.Schedule) bool) (
 	defer it.Close()
 	out := []schedule.Schedule{}
 	for valid := it.First(); valid; valid = it.Next() {
+		if !wanted(it.Value()) {
+			continue
+		}
 		sc, err := decodeSchedule(it.Value())
 		if err != nil {
 			return nil, fmt.Errorf("decode schedule %q: %w", it.Key(), err)
 		}
-		if keep(sc) {
-			out = append(out, sc)
-		}
+		out = append(out, sc)
 	}
 	return out, it.Error()
+}
+
+// mayBeDue looks up the next slot in a stored schedule. It is false when that
+// slot has yet to come, or when there is none, as for a paused schedule. A
+// record it cannot read is for the decoder, which says what is wrong with it.
+func mayBeDue(record []byte, now time.Time) bool {
+	node, err := sonic.Get(record, "nextRunAt")
+	if err != nil {
+		return true
+	}
+	text, err := node.StrictString()
+	if err != nil {
+		return true
+	}
+	next, err := time.Parse(time.RFC3339, text)
+	return err != nil || !next.IsZero() && !next.After(now)
 }
 
 func decodeSchedule(payload []byte) (schedule.Schedule, error) {

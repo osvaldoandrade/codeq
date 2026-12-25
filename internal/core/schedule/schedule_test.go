@@ -65,7 +65,8 @@ func TestNewRejectsInvalidSpecs(t *testing.T) {
 	}{
 		{"bad tenant", "Tenant", "x", validSpec(), fieldTenant},
 		{"bad name", testTenant, "Not_A_Label", validSpec(), fieldName},
-		{"long name", testTenant, strings.Repeat("a", 64), validSpec(), fieldName},
+		{"long name", testTenant, strings.Repeat("a", 201), validSpec(), fieldName},
+		{"empty name", testTenant, "", validSpec(), fieldName},
 		{"no cron", testTenant, "x", mutate(func(s *Spec) { s.Cron = " " }), fieldCron},
 		{"embedded tz", testTenant, "x", mutate(func(s *Spec) { s.Cron = "CRON_TZ=UTC * * * * *" }), fieldCron},
 		{"parser error", testTenant, "x", mutate(func(s *Spec) { s.Cron = badRule }), fieldCron},
@@ -79,11 +80,46 @@ func TestNewRejectsInvalidSpecs(t *testing.T) {
 		{"attempts", testTenant, "x", mutate(func(s *Spec) { s.MaxAttempts = 101 }), fieldAttempts},
 		{"webhook", testTenant, "x", mutate(func(s *Spec) { s.Webhook = "ftp://x" }), fieldWebhook},
 		{"payload", testTenant, "x", mutate(func(s *Spec) { s.Payload = json.RawMessage(`{`) }), fieldPayload},
+		{"negative jitter", testTenant, "x", mutate(func(s *Spec) { s.JitterSeconds = -1 }), fieldJitter},
+		{"long jitter", testTenant, "x", mutate(func(s *Spec) { s.JitterSeconds = 3601 }), fieldJitter},
+		{"overlap", testTenant, "x", mutate(func(s *Spec) { s.Overlap = "queue" }), fieldOverlap},
+		{"no catch-up policy", testTenant, "x", mutate(func(s *Spec) { s.CatchUp = &CatchUp{Max: 5} }), fieldCatchUpPolicy},
+		{"catch-up policy", testTenant, "x", mutate(func(s *Spec) { s.CatchUp = &CatchUp{Policy: "last"} }), fieldCatchUpPolicy},
+		{"negative catch-up max", testTenant, "x", mutate(func(s *Spec) { s.CatchUp = &CatchUp{Policy: CatchUpAll, Max: -1} }), fieldCatchUpMax},
+		{"large catch-up max", testTenant, "x", mutate(func(s *Spec) { s.CatchUp = &CatchUp{Policy: CatchUpAll, Max: 101} }), fieldCatchUpMax},
+		{"catch-up max without all", testTenant, "x", mutate(func(s *Spec) { s.CatchUp = &CatchUp{Policy: CatchUpOne, Max: 1} }), fieldCatchUpMax},
 	} {
 		_, err := New(tc.tenant, tc.schedule, tc.spec, fakeParser, testNow)
 		var v *ValidationError
 		if !errors.As(err, &v) || v.Field != tc.field {
 			t.Fatalf("%s: err %v, want a %s validation error", tc.name, err, tc.field)
+		}
+	}
+}
+
+func TestNewAcceptsTheFiringFields(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*Spec){
+		"longest jitter":     func(s *Spec) { s.JitterSeconds = 3600 },
+		"allow":              func(s *Spec) { s.Overlap = OverlapAllow },
+		"skip":               func(s *Spec) { s.Overlap = OverlapSkip },
+		"none":               func(s *Spec) { s.CatchUp = &CatchUp{Policy: CatchUpNone} },
+		"one":                func(s *Spec) { s.CatchUp = &CatchUp{Policy: CatchUpOne} },
+		"all":                func(s *Spec) { s.CatchUp = &CatchUp{Policy: CatchUpAll} },
+		"all with a maximum": func(s *Spec) { s.CatchUp = &CatchUp{Policy: CatchUpAll, Max: 100} },
+	} {
+		spec := validSpec()
+		change(&spec)
+		s, err := New(testTenant, strings.Repeat("a", 200), spec, fakeParser, testNow)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		// What the client wrote is stored as it is, defaults included.
+		plain := spec
+		plain.Payload = s.Spec.Payload
+		if !SameSpec(s.Spec, plain) {
+			t.Errorf("%s: stored as %+v", name, s.Spec)
 		}
 	}
 }
@@ -100,6 +136,28 @@ func TestSameSpecAndTiming(t *testing.T) {
 	cs, _ := New(testTenant, "x", c, fakeParser, testNow)
 	if SameSpec(a.Spec, cs.Spec) || !SameTiming(a.Spec, cs.Spec) {
 		t.Fatal("a priority change is a spec change with the same timing")
+	}
+	for name, change := range map[string]func(*Spec){
+		"jitter":       func(s *Spec) { s.JitterSeconds = 5 },
+		"overlap":      func(s *Spec) { s.Overlap = OverlapSkip },
+		"catch-up":     func(s *Spec) { s.CatchUp = &CatchUp{Policy: CatchUpAll} },
+		"catch-up max": func(s *Spec) { s.CatchUp = &CatchUp{Policy: CatchUpAll, Max: 5} },
+	} {
+		spec := validSpec()
+		change(&spec)
+		changed, _ := New(testTenant, "x", spec, fakeParser, testNow)
+		again, _ := New(testTenant, "x", spec, fakeParser, testNow)
+		if SameSpec(a.Spec, changed.Spec) || !SameTiming(a.Spec, changed.Spec) || !SameSpec(changed.Spec, again.Spec) {
+			t.Errorf("%s: a change of it is a spec change with the same timing", name)
+		}
+	}
+	// No payload and an empty one are the same spec.
+	empty, none := validSpec(), validSpec()
+	empty.Payload, none.Payload = json.RawMessage{}, nil
+	es, _ := New(testTenant, "x", empty, fakeParser, testNow)
+	ns, _ := New(testTenant, "x", none, fakeParser, testNow)
+	if !SameSpec(es.Spec, ns.Spec) {
+		t.Error("an empty payload differs from none")
 	}
 	d := validSpec()
 	d.Timezone = "America/Sao_Paulo"

@@ -36,6 +36,12 @@ func TestErrorsSurviveWrappingAndNameTheirSubject(t *testing.T) {
 			is:   func(err error) bool { var target *UnavailableError; return errors.As(err, &target) },
 			code: domain.ErrFeatureUnavailable,
 		},
+		{
+			err:  &CommandDeniedError{Command: "cf-logs"},
+			want: `the token does not cover the command "cf-logs" of the schedule`,
+			is:   func(err error) bool { var target *CommandDeniedError; return errors.As(err, &target) },
+			code: domain.ErrEventTypeNotAllowed,
+		},
 	}
 	for _, tt := range tests {
 		if got := tt.err.Error(); got != tt.want {

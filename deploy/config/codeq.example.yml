@@ -76,6 +76,10 @@ limits:
   maxCreateBatch: 100
   maxResultBatch: 100
   maxClaimBatch: 10
+  # Least number of seconds between two slots of a schedule. The default allows
+  # every schedule: nothing fires more often than once a second.
+  # Env: LIMITS_MIN_SCHEDULE_INTERVAL_SECONDS.
+  minScheduleIntervalSeconds: 1
 
 # === Backoff Configuration ===
 # The delay before the next delivery of a task whose lease ran out, or that was

@@ -416,10 +416,11 @@ func isolationCases() map[string]isolationCase {
 		"GET /v1/codeq/admin/topics/:topicName":    {run: (*isolationWorld).readTopicCase},
 		"DELETE /v1/codeq/admin/topics/:topicName": {run: (*isolationWorld).deleteTopicCase},
 
-		"PUT /v1/codeq/admin/schedules/:name":    {run: (*isolationWorld).putScheduleCase},
-		"GET /v1/codeq/admin/schedules/:name":    {run: (*isolationWorld).readScheduleCase},
-		"GET /v1/codeq/admin/schedules":          {run: (*isolationWorld).listSchedulesCase},
-		"DELETE /v1/codeq/admin/schedules/:name": {run: (*isolationWorld).deleteScheduleCase},
+		"PUT /v1/codeq/admin/schedules/:name":      {run: (*isolationWorld).putScheduleCase},
+		"GET /v1/codeq/admin/schedules/:name":      {run: (*isolationWorld).readScheduleCase},
+		"GET /v1/codeq/admin/schedules":            {run: (*isolationWorld).listSchedulesCase},
+		"DELETE /v1/codeq/admin/schedules/:name":   {run: (*isolationWorld).deleteScheduleCase},
+		"POST /v1/codeq/admin/schedules/:name/run": {run: (*isolationWorld).runScheduleCase},
 
 		"GET /v1/codeq/admin/queues":                       {run: (*isolationWorld).queueListCase},
 		"GET /v1/codeq/admin/queues/:command":              {run: (*isolationWorld).queueCountersCase},
@@ -809,6 +810,23 @@ func (w *isolationWorld) readScheduleCase() {
 
 func (w *isolationWorld) deleteScheduleCase() {
 	w.expectAsMissing(w.adminB, objectCall{method: http.MethodDelete, path: schedulePath}, map[string]string{"schedule": confSchedule}, missingName())
+}
+
+// runScheduleCase: tenant B cannot run tenant A's schedule. Once it has one of
+// the same name, a run follows that one and makes a task of tenant B.
+func (w *isolationWorld) runScheduleCase() {
+	path := func(name string) string { return schedulePath(name) + "/run" }
+	w.expectAsMissing(w.adminB, post(path, nil), map[string]string{"schedule": confSchedule}, missingName())
+
+	own := w.call(http.MethodPut, schedulePath(confSchedule), w.adminB, scheduleBody("of-tenant-b"))
+	w.expect(own, http.StatusCreated, "", "schedule of tenant B")
+	run := w.call(http.MethodPost, path(confSchedule), w.adminB, nil)
+	w.expect(run, http.StatusAccepted, "", "run of tenant B's schedule")
+	if payload, _ := run.body[keyPayload].(string); payload != `{"owner":"of-tenant-b"}` {
+		w.t.Errorf("run of tenant B's schedule: %s; want the payload of its own", run.raw)
+	}
+	w.forget(w.expectOwn(run.body, "", "run of the name tenant A uses"))
+	w.expect(w.call(http.MethodDelete, schedulePath(confSchedule), w.adminB, nil), http.StatusNoContent, "", "delete tenant B's schedule")
 }
 
 // sameAsTenantC requires that tenant B gets, from a route that lists, what a

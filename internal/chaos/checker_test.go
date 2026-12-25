@@ -1,6 +1,8 @@
 package chaos
 
 import (
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -285,6 +287,32 @@ func TestCheck_I4_FirstClaimUnseenIsInconclusive(t *testing.T) {
 	}
 }
 
+// A delivery that is given back unused is no attempt, so the claim after it
+// reports one attempt too. When that claim waited for a task it may even have been
+// sent first. It says nothing about when the key was released, whether a worker saw
+// the claim before it or the server took that one back undelivered.
+func TestCheck_I4_ClaimAfterADeferralIsNotTheFirst(t *testing.T) {
+	for _, seen := range []bool{true, false} {
+		r := validRun()
+		first, second := task("u-y1", cmdDedup, "y1", 2701), task("u-y2", cmdDedup, "y2", 2751)
+		first.DedupKey, second.DedupKey = "y", "y"
+		r.create(2700, 2720, Ack, Op{Logical: "y1", DedupKey: "y", Command: cmdDedup}, &first)
+		if seen {
+			r.claim(2733, 2749, "w1", "d-y1", first, 1)
+			r.followup(KindAbandon, 2754, 2776, Ack, "w1", "d-y1", "u-y1")
+		}
+		r.create(2750, 2776, Ack, Op{Logical: "y2", DedupKey: "y", Command: cmdDedup}, &second)
+		first.Deferrals = 1
+		r.claim(2730, 2808, "w2", "d-y2", first, 1)
+		r.result(2850, 2870, Ack, "w2", "d-y2", "u-y1", StatusCompleted, "tok-y1")
+		r.finish(first, StatusCompleted, 1, "tok-y1")
+		r.worked(2900, second)
+		if rep := checkRun(r); !rep.OK() {
+			t.Errorf("first claim seen: %v; a valid run was rejected: %v", seen, rep.Violations)
+		}
+	}
+}
+
 func TestCheck_I4_JoinedClaimedTask(t *testing.T) {
 	r := validRun()
 	// The key was released by the claim at 2120 ms; a create sent after
@@ -373,6 +401,112 @@ func TestCheck_I5_ScheduleDidNotResume(t *testing.T) {
 		delete(n.Results, "s-3")
 	})
 	wantViolation(t, checkRun(r), i5, "schedule-did-not-resume")
+}
+
+// The schedule that fires every slot has six tasks in one second and that is
+// correct, so the rules of the other schedule cannot judge it. Between two
+// slots that it recorded there have to be as many tasks as slots, whether the
+// reads saw its history or only the slot it fired last.
+func TestCheck_I5_OneTaskForEverySlot(t *testing.T) {
+	// history changes the entries of every read.
+	history := func(r *run, change func(runs []SlotRun) []SlotRun) *run {
+		for i := range r.ops {
+			if view := r.ops[i].Schedule; view != nil {
+				view.RecentRuns = change(view.RecentRuns)
+			}
+		}
+		return r
+	}
+	for name, seen := range map[string]func(runs []SlotRun) []SlotRun{
+		"with the history":    func(runs []SlotRun) []SlotRun { return runs },
+		"without the history": func([]SlotRun) []SlotRun { return nil },
+	} {
+		if rep := checkRun(history(validRun(), seen)); !rep.OK() {
+			t.Errorf("%s: six slots that fired in one second were rejected: %v", name, rep.Violations)
+		}
+
+		// A new leader fired the slot of second 5 again while it caught up.
+		twice := validRun().worked(9700, task("c-5b", cmdCatchUp, "", 8085))
+		rep := checkRun(history(twice, seen))
+		wantViolation(t, rep, i5, "more-tasks-than-slots")
+		if len(rep.Violations) != 1 || !strings.Contains(strings.Join(rep.Violations[0].Tasks(), " "), "c-5b") {
+			t.Errorf("%s: want one violation that names the second task, got %+v", name, rep.Violations)
+		}
+
+		// It gave the slot of second 5 up.
+		missed := history(validRun().lose("c-5"), func(runs []SlotRun) []SlotRun {
+			for i := range runs {
+				if runs[i].TaskID == "c-5" {
+					runs[i] = SlotRun{Slot: runs[i].Slot, Outcome: "missed"}
+				}
+			}
+			return runs
+		})
+		rep = checkRun(history(missed, seen))
+		wantViolation(t, rep, i5, "slot-without-task")
+		if len(rep.Violations) != 1 {
+			t.Errorf("%s: want one violation for the slot, got %+v", name, rep.Violations)
+		}
+	}
+}
+
+// A schedule names the task it created, and then nobody has it. That says more
+// than the number of tasks can: it holds for the last slot as well, and for a
+// schedule that may skip slots.
+func TestCheck_I5_RecordedTaskMissing(t *testing.T) {
+	for _, id := range []string{"c-9", "c-5", "s-2"} {
+		rep := checkRun(validRun().lose(id))
+		wantViolation(t, rep, i5, "recorded-task-missing")
+		if v := rep.Violations[0]; v.Task != id || v.Rule != "recorded-task-missing" {
+			t.Errorf("want the violation to name %s, got %v", id, rep.Violations)
+		}
+	}
+}
+
+// Which tasks a violation names decides whether a person can find them.
+func TestCheck_I5_ViolationNamesTheTasksBetweenTwoRecords(t *testing.T) {
+	r := validRun().worked(9700, task("c-5b", cmdCatchUp, "", 8085))
+	v := checkRun(r).Violations[0]
+	if want := []string{"c-6", "c-5b"}; !reflect.DeepEqual(v.Tasks(), want) {
+		t.Errorf("tasks %v, want %v: the task of the slot and the one before it that has none", v.Tasks(), want)
+	}
+	if want := "created for slot 12:00:06.000: 2 tasks were created for the 1 slots after 12:00:05.000 up to that one"; v.Detail != want {
+		t.Errorf("detail %q, want %q", v.Detail, want)
+	}
+}
+
+// The history is a record like the slot fired last: an entry that disagrees
+// with what an earlier read said is a violation, wherever it stands.
+func TestCheck_I5_HistoryContradictsItself(t *testing.T) {
+	renamed := catchUpTasks()
+	renamed[4].ID = "c-5x"
+	wantViolation(t, checkRun(validRun().caughtUp(9460, renamed...)), i5, "slot-has-two-tasks")
+
+	repeated := catchUpTasks()
+	repeated[4] = repeated[3]
+	wantViolation(t, checkRun(validRun().caughtUp(9460, repeated...)), i5, "task-has-two-slots")
+
+	early := validRun()
+	for i := range early.ops {
+		if view := early.ops[i].Schedule; view != nil && len(view.RecentRuns) == 9 {
+			view.RecentRuns[0].Slot, view.LastRunAt = at(9500), at(9500)
+		}
+	}
+	wantViolation(t, checkRun(early), i5, "task-before-its-slot")
+}
+
+// Each schedule has to go on by itself after the heal.
+func TestCheck_I5_CatchUpDidNotResume(t *testing.T) {
+	r := validRun()
+	for _, slot := range catchUpTasks()[2:] {
+		r.lose(slot.ID)
+	}
+	r.ops = slices.DeleteFunc(r.ops, func(op Op) bool { return op.Schedule != nil && len(op.Schedule.RecentRuns) > 2 })
+	rep := checkRun(r)
+	wantViolation(t, rep, i5, "schedule-did-not-resume")
+	if len(rep.Violations) != 1 || !strings.Contains(rep.Violations[0].Detail, cmdCatchUp) {
+		t.Fatalf("want one violation that names the command, got %v", rep.Violations)
+	}
 }
 
 func TestCheck_I5_SkippedWithoutSchedule(t *testing.T) {
@@ -470,6 +604,13 @@ func TestCheck_AStoreThatWentBackInTime(t *testing.T) {
 	wantViolation(t, rep, i8, "store-went-back")
 	if !strings.Contains(rep.Violations[0].Detail, "no slot at all") {
 		t.Fatalf("want a store with no slot, got %v", rep.Violations)
+	}
+	// So can what it holds of the other schedule.
+	other := validRun().caughtUp(9700, catchUpTasks()[:3]...)
+	rep = checkRun(other)
+	wantViolation(t, rep, i8, "store-went-back")
+	if len(rep.Violations) != 1 || !strings.Contains(rep.Violations[0].Detail, "n2 returned the schedule of "+cmdCatchUp) {
+		t.Fatalf("want one violation that names n2 and the schedule, got %v", rep.Violations)
 	}
 	// Another node that merely lags behind is not a store going backwards.
 	lagging := validRun()

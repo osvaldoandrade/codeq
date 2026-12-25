@@ -74,6 +74,7 @@ backoffBaseSeconds: 5             # base delay for backoff calculation
 #   maxCreateBatch: 100
 #   maxResultBatch: 100
 #   maxClaimBatch: 10
+#   minScheduleIntervalSeconds: 1  # allows every schedule
 
 # Authentication: one fixed token for producers and one for workers, both in
 # the same tenant, because a worker only sees the tasks of its own. This is for

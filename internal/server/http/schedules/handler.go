@@ -29,6 +29,7 @@ type Service interface {
 	Get(context.Context, string, string) (schedule.Schedule, error)
 	List(context.Context, string) ([]schedule.Schedule, error)
 	Delete(context.Context, string, string) error
+	Run(context.Context, string, string, schedule.CommandGrant) (*domain.Task, error)
 }
 
 // Handler translates the schedule use cases to HTTP.
@@ -94,6 +95,22 @@ func (h *Handler) Delete(c *gin.Context) {
 		return
 	}
 	c.Status(http.StatusNoContent)
+}
+
+// Run creates one task of a schedule now and answers 202 with it, as a create
+// does. Like Upsert, it needs a grant that names a reserved cf- command.
+func (h *Handler) Run(c *gin.Context) {
+	task, err := h.service.Run(c.Request.Context(), middleware.GetTenantID(c), c.Param(nameParam), middleware.ProducerCommandGrant(c))
+	var denied *schedule.CommandDeniedError
+	if errors.As(err, &denied) {
+		middleware.DenyReservedCreate(c, denied.Command)
+		return
+	}
+	if err != nil {
+		writeError(c, err)
+		return
+	}
+	c.JSON(http.StatusAccepted, task)
 }
 
 func decodeSpec(c *gin.Context, spec *schedule.Spec) error {

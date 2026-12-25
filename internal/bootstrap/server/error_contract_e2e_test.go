@@ -197,8 +197,12 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 		},
 		"GET /v1/codeq/admin/schedules":          {{name: "no administrator", path: schedules, token: producer, code: domain.ErrForbidden}},
 		"DELETE /v1/codeq/admin/schedules/:name": {{name: "invalid name", path: schedules + "/Not_A_Label", token: admin, code: domain.ErrValidationFailed}},
-		"GET /v1/codeq/admin/queues":             {{name: "no administrator", path: pathAdminQueues, token: producer, code: domain.ErrForbidden}},
-		"GET /v1/codeq/admin/queues/:command":    {{name: "no administrator", path: pathAdminQueues + "/contract", token: producer, code: domain.ErrForbidden}},
+		"POST /v1/codeq/admin/schedules/:name/run": {
+			{name: "unknown schedule", path: schedules + "/none/run", token: admin, code: domain.ErrNotFound},
+			{name: "invalid name", path: schedules + "/Not_A_Label/run", token: admin, code: domain.ErrValidationFailed},
+		},
+		"GET /v1/codeq/admin/queues":          {{name: "no administrator", path: pathAdminQueues, token: producer, code: domain.ErrForbidden}},
+		"GET /v1/codeq/admin/queues/:command": {{name: "no administrator", path: pathAdminQueues + "/contract", token: producer, code: domain.ErrForbidden}},
 		"GET /v1/codeq/admin/queues/:command/tasks": {
 			{name: "unknown state", path: pathAdminQueues + "/contract/tasks?state=lost", token: admin, code: domain.ErrInvalidRequest},
 			{name: "malformed cursor", path: pathAdminQueues + "/contract/tasks?state=ready&cursor=x", token: admin, code: domain.ErrInvalidRequest},

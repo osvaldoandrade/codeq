@@ -59,7 +59,7 @@ may add codes.
 | Answer | Send it again? |
 |---|---|
 | `leader_unavailable`, `auth_unavailable`, `rate_limited`, `storage_capacity`, `absolute_expiry_capacity` | Yes, any request, after the seconds in `Retry-After`. Nothing was written. |
-| `outcome_unknown`, `leader_forward_timeout`, `leader_forward_interrupted` | The request may or may not have been applied. Send a create again only with the same `taskId` or `idempotencyKey`, which gives back the task if it exists. Any other request is safe to send again; a subscription created twice notifies twice until one of the two ends. These answers have no `Retry-After`. |
+| `outcome_unknown`, `leader_forward_timeout`, `leader_forward_interrupted` | The request may or may not have been applied. Send a create again only with the same `taskId` or `idempotencyKey`, which gives back the task if it exists. Every [run of a schedule](schedules.md#run-now) creates a task, so look for that task first. Any other request is safe to send again; a subscription created twice notifies twice until one of the two ends. These answers have no `Retry-After`. |
 | `internal` | It may help, with the same care as for an unknown outcome. |
 | Every other code | No. The same request gets the same answer until something else changes. |
 

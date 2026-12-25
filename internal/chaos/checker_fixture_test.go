@@ -1,14 +1,16 @@
 package chaos
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
 
 const (
-	cmdMain  = "chaos-main"
-	cmdDedup = "chaos-dedup"
-	cmdTick  = "chaos-tick"
+	cmdMain    = "chaos-main"
+	cmdDedup   = "chaos-dedup"
+	cmdTick    = "chaos-tick"
+	cmdCatchUp = "chaos-catch-up"
 
 	lease = 3
 )
@@ -69,16 +71,38 @@ func (r *run) result(start, end int, outcome Outcome, worker, delivery, taskID, 
 	return r
 }
 
+// worked has w1 claim a task and complete it.
+func (r *run) worked(start int, t Task) *run {
+	r.claim(start, start+2, "w1", "d-"+t.ID, t, 1)
+	r.result(start+3, start+5, Ack, "w1", "d-"+t.ID, t.ID, StatusCompleted, "tok-"+t.ID)
+	return r.finish(t, StatusCompleted, 1, "tok-"+t.ID)
+}
+
 func (r *run) fault(start, end int, name, target string) *run {
 	return r.add(Op{Kind: KindFault, Client: "nemesis", Start: at(start), End: at(end), Fault: name, Target: target, ExpectProgress: true})
 }
 
-// fired records a read of the schedule: the slot (in whole seconds after
-// epoch) it fired last and the task it enqueued for it.
+// fired records a read of the schedule with the defaults: the slot (in whole
+// seconds after epoch) it fired last and the task it enqueued for it.
 func (r *run) fired(start, slotSecond int, taskID string) *run {
+	return r.read(start, cmdTick, ScheduleView{LastRunAt: at(slotSecond * 1000), LastTaskID: taskID, NextRunAt: at((slotSecond + 1) * 1000)})
+}
+
+// caughtUp records a read of the schedule that fires every slot. tasks are the
+// ones of its slots from second 1 on, and its history has them all.
+func (r *run) caughtUp(start int, tasks ...Task) *run {
+	view := ScheduleView{NextRunAt: at((len(tasks) + 1) * 1000)}
+	for i := len(tasks); i > 0; i-- {
+		view.RecentRuns = append(view.RecentRuns, SlotRun{Slot: at(i * 1000), FiredAt: tasks[i-1].CreatedAt, TaskID: tasks[i-1].ID, Outcome: "fired"})
+	}
+	view.LastRunAt, view.LastTaskID = view.RecentRuns[0].Slot, view.RecentRuns[0].TaskID
+	return r.read(start, cmdCatchUp, view)
+}
+
+func (r *run) read(start int, command string, view ScheduleView) *run {
 	return r.add(Op{
 		Kind: KindSchedule, Client: "schedule", Node: "n2", Start: at(start), End: at(start + 5), Outcome: Ack,
-		Schedule: &ScheduleView{LastRunAt: at(slotSecond * 1000), LastTaskID: taskID, NextRunAt: at((slotSecond + 1) * 1000)},
+		Command: command, Schedule: &view,
 	})
 }
 
@@ -105,6 +129,23 @@ func (r *run) finish(t Task, status string, attempts int, token string) *run {
 	return r
 }
 
+// lose removes a task from every node and from what the clients saw of it. The
+// schedule that created it still says so.
+func (r *run) lose(id string) *run {
+	kept := make([]Op, 0, len(r.ops))
+	for _, op := range r.ops {
+		if op.TaskID != id && (op.Task == nil || op.Task.ID != id) {
+			kept = append(kept, op)
+		}
+	}
+	r.ops = kept
+	r.eachNode(func(n *NodeState) {
+		delete(n.Tasks, id)
+		delete(n.Results, id)
+	})
+	return r
+}
+
 // eachNode applies change to the final state of every node.
 func (r *run) eachNode(change func(n *NodeState)) {
 	for i := range r.final.Nodes {
@@ -119,7 +160,7 @@ func newRun() *run {
 			Node:    name,
 			Tasks:   map[string]Task{},
 			Results: map[string]Result{},
-			Queues:  map[string]QueueStats{cmdMain: {DLQ: 1}, cmdDedup: {}, cmdTick: {}},
+			Queues:  map[string]QueueStats{cmdMain: {DLQ: 1}, cmdDedup: {}, cmdTick: {}, cmdCatchUp: {}},
 		})
 	}
 	return r
@@ -142,14 +183,25 @@ var (
 	taskTick3  = task("s-3", cmdTick, "", 9100)
 )
 
+// catchUpTasks are the tasks of the schedule that fires every slot, c-1 for the
+// slot of second 1 and so on. The slots of seconds 3 to 8 came while the
+// cluster had no leader, so the next leader created their tasks at once.
+func catchUpTasks() []Task {
+	var tasks []Task
+	for i, created := range []int{1040, 2030, 8060, 8070, 8080, 8090, 8100, 8110, 9080} {
+		tasks = append(tasks, task(fmt.Sprintf("c-%d", i+1), cmdCatchUp, "", created))
+	}
+	return tasks
+}
+
 // validRun is a run that breaks no invariant. It contains, once each: a
 // named create retried after an unknown outcome, an idempotent create sent
 // twice, a nack, a lease that expires with a late result from the worker
 // that lost it, a poison task that is dead-lettered, a failure reported by a
 // worker, a deduplicated create that joins a waiting task and one that
 // follows its claim, a queue that is paused and resumed while a task waits, a
-// schedule that skips slots during a fault, and two faults each followed by an
-// acknowledged write.
+// schedule that skips slots during a fault, another one that makes up for them,
+// and two faults each followed by an acknowledged write.
 func validRun() *run {
 	r := newRun()
 	r.fault(100, 110, "kill", "n1")
@@ -246,14 +298,30 @@ func validRun() *run {
 	r.finish(taskTick1, StatusCompleted, 1, "tok-s1")
 	r.finish(taskTick2, StatusCompleted, 1, "tok-s2")
 	r.finish(taskTick3, StatusCompleted, 1, "tok-s3")
+
+	// The other schedule fires the slots of seconds 1 and 2 in time and, after
+	// the heal, the six of the fault at once and the one of second 9. The node
+	// that returns it with slot 8 still returns the first schedule with slot 2.
+	tasks := catchUpTasks()
+	for i, t := range tasks {
+		r.worked(9500+10*i, t)
+	}
+	r.caughtUp(1600, tasks[:1]...)
+	r.caughtUp(2700, tasks[:2]...)
+	r.caughtUp(8200, tasks[:8]...)
+	r.fired(8300, 2, "s-2")
+	r.caughtUp(9450, tasks...)
 	return r
 }
 
-func checkRun(r *run) Report {
+// bothSchedules are the options of a run with the schedules of validRun.
+func bothSchedules() Options {
 	opt := DefaultOptions()
-	opt.ScheduleCommand = cmdTick
-	return Check(r.ops, r.final, opt)
+	opt.ScheduleCommand, opt.CatchUpCommand = cmdTick, cmdCatchUp
+	return opt
 }
+
+func checkRun(r *run) Report { return Check(r.ops, r.final, bothSchedules()) }
 
 // wantViolation fails unless the report holds the given rule, and only
 // rules of the listed invariants: a broken run may break a neighboring rule

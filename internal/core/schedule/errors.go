@@ -37,6 +37,27 @@ func (e *NotFoundError) Error() string {
 // Unwrap gives the error the code domain.ErrNotFound.
 func (e *NotFoundError) Unwrap() error { return domain.ErrNotFound.Withf("%s", e.Error()) }
 
+// CommandGrant says which commands a caller may create tasks for.
+// internal/commandgrant implements it.
+type CommandGrant interface {
+	MayCreate(cmd domain.Command) bool
+}
+
+// CommandDeniedError refuses a manual run: the caller may not create a task for
+// the command of the schedule.
+type CommandDeniedError struct {
+	Command domain.Command
+}
+
+func (e *CommandDeniedError) Error() string {
+	return fmt.Sprintf("the token does not cover the command %q of the schedule", string(e.Command))
+}
+
+// Unwrap gives the error the code domain.ErrEventTypeNotAllowed.
+func (e *CommandDeniedError) Unwrap() error {
+	return domain.ErrEventTypeNotAllowed.Withf("%s", e.Error())
+}
+
 // UnavailableError reports a deployment mode that cannot run schedules
 // safely (see ADR 0006).
 type UnavailableError struct {

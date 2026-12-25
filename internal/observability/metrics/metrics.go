@@ -173,13 +173,17 @@ var (
 
 	// ScheduleFiresTotal counts recurring schedule slots by outcome:
 	// enqueued (task created or replayed and the slot recorded), failed
-	// (the create failed; retried on the next tick) or superseded (the spec
-	// changed while firing; the next tick follows the new spec).
+	// (the slot could not be settled; retried on the next tick), superseded
+	// (the spec changed while firing; the next tick follows the new spec),
+	// skipped_overlap (the task of the slot before was not finished) or missed
+	// (nobody fired the slot in time and the catch-up policy gave it up; at
+	// most ten for each schedule and outage). manual counts the runs outside
+	// the slots.
 	ScheduleFiresTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: namespace,
 			Name:      "schedule_fires_total",
-			Help:      "Total number of recurring schedule slots fired, labeled by outcome.",
+			Help:      "Total number of recurring schedule slots settled and of manual runs, labeled by outcome.",
 		},
 		[]string{"outcome"},
 	)

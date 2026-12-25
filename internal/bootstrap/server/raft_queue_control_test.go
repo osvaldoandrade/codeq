@@ -209,21 +209,7 @@ func TestPauseReachesTheLeadersOfAllShards(t *testing.T) {
 // either, so the other nodes refuse the request themselves instead of passing
 // its 404 on. Once the last member has the new build, every node takes it.
 func TestQueueControlOpensWithTheLastUpgradedMember(t *testing.T) {
-	c := newVersionCluster(t)
-	old, upgraded := c.nodes[0], c.nodes[1:]
-	for _, n := range upgraded {
-		c.start(n, current, nil)
-	}
-	c.start(old, buildOnly, nil) // it bootstraps the cluster, so it leads first
-	c.waitWrites()
-	for !old.app.RaftGroups[0].IsLeader() {
-		for _, n := range upgraded {
-			if n.app.RaftGroups[0].IsLeader() {
-				c.restart(n, current, nil)
-			}
-		}
-		c.waitWrites()
-	}
+	c, old, upgraded := startBehindAnOldLeader(t)
 	control := func(n *versionNode, action string) (int, string) {
 		return doJSON(t, context.Background(), http.MethodPost, n.server.URL+pathQueue+"/"+action, fwdToken, nil, nil)
 	}

@@ -12,7 +12,7 @@ import (
 
 var (
 	now  = time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
-	some = Limits{MaxBodyBytes: 1000, MaxDelaySeconds: 60, MaxLeaseSeconds: 30, MaxCreateBatch: 5, MaxResultBatch: 4, MaxClaimBatch: 3}
+	some = Limits{MaxBodyBytes: 1000, MaxDelaySeconds: 60, MaxLeaseSeconds: 30, MaxCreateBatch: 5, MaxResultBatch: 4, MaxClaimBatch: 3, MinScheduleIntervalSeconds: 60}
 )
 
 // TestEachLimit: the value at the limit passes, the next one is refused with
@@ -35,6 +35,7 @@ func TestEachLimit(t *testing.T) {
 		{"batch create", some.CreateBatch(5), some.CreateBatch(6), domain.ErrInvalidRequest, []string{"6 tasks", "5", "limits.maxCreateBatch"}},
 		{"batch of results", some.ResultBatch(4), some.ResultBatch(5), domain.ErrInvalidRequest, []string{"5 results", "4", "limits.maxResultBatch"}},
 		{"batch claim", some.ClaimBatch(3), some.ClaimBatch(4), domain.ErrInvalidRequest, []string{"'count' is 4", "3", "limits.maxClaimBatch"}},
+		{"schedule interval", some.ScheduleInterval(time.Minute), some.ScheduleInterval(59 * time.Second), domain.ErrInvalidRequest, []string{"59 seconds apart", "60", "limits.minScheduleIntervalSeconds"}},
 	} {
 		if tc.at != nil {
 			t.Errorf("%s: the value at the limit is refused: %v", tc.name, tc.at)
@@ -80,6 +81,7 @@ func TestTheZeroValueLimitsNothing(t *testing.T) {
 		"create":  none.CreateBatch(math.MaxInt),
 		"results": none.ResultBatch(math.MaxInt),
 		"claims":  none.ClaimBatch(math.MaxInt),
+		"slots":   none.ScheduleInterval(time.Nanosecond),
 	} {
 		if err != nil {
 			t.Errorf("%s: %v", name, err)

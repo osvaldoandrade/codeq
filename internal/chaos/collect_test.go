@@ -46,8 +46,9 @@ func (s *scenario) collect() (FinalState, error) {
 }
 
 // knownTasks returns the ID of every task the run can know of: those the
-// history names, those a create named whatever became of it, and those any
-// node still lists in a queue or in the dead-letter queue.
+// history names, those a schedule says it created, those a create named whatever
+// became of it, and those any node still lists in a queue or in the dead-letter
+// queue.
 func (s *scenario) knownTasks() ([]string, error) {
 	seen := map[string]bool{}
 	for _, op := range s.history.Ops() {
@@ -57,10 +58,14 @@ func (s *scenario) knownTasks() ([]string, error) {
 		if op.Kind == KindCreate && op.TaskID != "" {
 			seen[op.TaskID] = true
 		}
-		if op.Schedule != nil && op.Schedule.LastTaskID != "" {
+		if op.Schedule != nil {
 			seen[op.Schedule.LastTaskID] = true
+			for _, run := range op.Schedule.RecentRuns {
+				seen[run.TaskID] = true
+			}
 		}
 	}
+	delete(seen, "") // a schedule that has not fired, a slot without a task
 	for _, node := range s.cluster.ids {
 		for _, cmd := range workloadCommands {
 			for _, state := range append([]string{"dlq"}, unfinishedStates...) {

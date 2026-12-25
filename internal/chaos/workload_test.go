@@ -68,7 +68,7 @@ func (p *picker) node() string {
 
 func (p *picker) move() { p.at = (p.at + 1 + p.rng.IntN(len(p.nodes)-1)) % len(p.nodes) }
 
-// workload is the clients of a run: producers, workers, a reader of the
+// workload is the clients of a run: producers, workers, a reader of each
 // schedule and an operator who pauses queues.
 type workload struct {
 	api   *api
@@ -106,8 +106,11 @@ func startWorkload(a *api, seed uint64, nodes []string) *workload {
 		w.producing.Add(1)
 		go w.produce(p, w.client())
 	}
-	w.producing.Add(2)
-	go w.watchSchedule(w.client())
+	for _, command := range scheduleCommands {
+		w.producing.Add(1)
+		go w.watchSchedule(command, w.client())
+	}
+	w.producing.Add(1)
 	go w.operate(w.client())
 	for id := range workerCount {
 		for slot := range slotsPerWorker {
@@ -127,8 +130,8 @@ func (w *workload) client() *api {
 	return c
 }
 
-// StopProducing ends the producers, the schedule reader and the operator and
-// waits for their last requests.
+// StopProducing ends the producers, the readers of the schedules and the
+// operator and waits for their last requests.
 func (w *workload) StopProducing() {
 	close(w.stopProducing)
 	w.producing.Wait()
@@ -235,13 +238,13 @@ func (w *workload) createUntilAnswered(api *api, client string, pick *picker, rn
 	return false
 }
 
-// watchSchedule reads the schedule a few times per second, from every node
-// in turn, to learn which task it recorded for which slot.
-func (w *workload) watchSchedule(api *api) {
+// watchSchedule reads the schedule of a command a few times per second, from
+// every node in turn, to learn which task it recorded for which slot.
+func (w *workload) watchSchedule(command string, api *api) {
 	defer w.producing.Done()
-	rng := stream(w.seed, "schedule")
+	rng := stream(w.seed, "schedule "+command)
 	for i := 0; !stopped(w.stopProducing); i++ {
-		api.ReadSchedule(w.nodes[i%len(w.nodes)])
+		api.ReadSchedule(w.nodes[i%len(w.nodes)], command)
 		if !pause(w.stopProducing, between(rng, 150*time.Millisecond, 350*time.Millisecond)) {
 			return
 		}

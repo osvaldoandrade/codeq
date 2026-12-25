@@ -16,7 +16,9 @@ available to the non-root process) every `checkIntervalSeconds`. At or above
 - `POST /v1/codeq/tasks` answers `429` with the code `storage_capacity` and
   `Retry-After: 30`; batch items and the acks of the producer stream have the
   same code ([errors](errors.md)); a recurring schedule fire is refused and
-  retried on the next runner tick (the slot is not lost).
+  retried on the next runner tick. Once the slot counts as missed, the
+  [catch-up policy](schedules.md#missed-slots) of the schedule decides whether it
+  still fires; by default it does.
 - Idempotent and deduplicated replays of existing tasks are still answered.
 - Claims, lease renewals, progress, results, nacks, deferrals, abandons,
   deletions, cleanup, compaction and Raft replication are never refused, so the

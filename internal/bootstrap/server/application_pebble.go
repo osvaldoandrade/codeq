@@ -694,7 +694,8 @@ func (rt *pebbleRuntime) startReapers(callback services.ResultCallbackService) {
 
 // startSchedules wires the recurring schedule catalog on the first shard
 // and starts the runner gated on that shard's leadership (ADR 0006). Both
-// wait for the cluster version that introduces the replicated catalog.
+// wait for the cluster version that introduces the replicated catalog, and
+// what schedules gained in v0.7.0 waits for its own.
 // Scheduled tasks are created on the first shard too, so the runner never
 // depends on the leaders of the other shards.
 func (rt *pebbleRuntime) startSchedules(notifier services.NotifierService, callback services.ResultCallbackService) *schedulesapp.Service {
@@ -703,21 +704,30 @@ func (rt *pebbleRuntime) startSchedules(notifier services.NotifierService, callb
 	if sharded, ok := rt.taskRepo.(*pebblestore.ShardedTaskRepository); ok {
 		tasks = sharded.OnShard(0)
 	}
-	// The runner's scheduler takes no webhook policy: the webhook of a
-	// schedule is checked when the schedule is written. A slot of a schedule
-	// stored under an older policy still creates its task, and the callback
-	// client refuses the delivery; refusing the create would fail the same
-	// slot again on every tick.
+	// The scheduler of the slots and of the manual runs takes no webhook
+	// policy: the webhook of a schedule is checked when the schedule is
+	// written. A slot of a schedule stored under an older policy still creates
+	// its task, and the callback client refuses the delivery; refusing the
+	// create would fail the same slot again on every tick. It takes no declared
+	// limits for the same reason: a jitter may be longer than the delay a
+	// client can ask for.
 	creator := services.NewSchedulerService(
 		tasks, notifier, callback, rt.loc, time.Now,
 		rt.cfg.DefaultLeaseSeconds, rt.cfg.RequeueInspectLimit, rt.cfg.MaxAttemptsDefault,
 		rt.cfg.BackoffPolicy, rt.cfg.BackoffBaseSeconds, rt.cfg.BackoffMaxSeconds,
 	)
-	opts := schedulesapp.RunnerOptions{Logger: rt.logger, LeaderGate: rt.firesSchedules}
+	opts := schedulesapp.RunnerOptions{
+		Logger: rt.logger, LeaderGate: rt.firesSchedules,
+		Upgraded: func() bool { return rt.gate.Enabled(clusterversion.SchedulesV2) },
+	}
 	schedulesapp.NewRunner(store, creator, schedulesapp.ParseCron, opts).Start(rt.bgCtx)
 	available := func() error { return rt.gate.Require(clusterversion.ScheduleCatalog) }
 	return schedulesapp.NewService(schedulesapp.NewGatedStore(store, available), schedulesapp.ParseCron, time.Now,
-		schedulesapp.WithWebhookPolicy(rt.webhookPolicy))
+		schedulesapp.WithWebhookPolicy(rt.webhookPolicy),
+		schedulesapp.WithTasks(creator),
+		schedulesapp.WithLimits(declaredLimits(rt.cfg)),
+		schedulesapp.WithUpgraded(func() error { return rt.gate.Require(clusterversion.SchedulesV2) }),
+	)
 }
 
 // firesSchedules reports whether this node is the one that fires schedules.

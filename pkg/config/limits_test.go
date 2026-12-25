@@ -13,7 +13,7 @@ import (
 // TestLimitsDefaults: the documented defaults (docs/limits.md), however the
 // configuration was made.
 func TestLimitsDefaults(t *testing.T) {
-	want := LimitsConfig{MaxBodyBytes: 1048576, MaxDelaySeconds: 2592000, MaxLeaseSeconds: 43200, MaxCreateBatch: 100, MaxResultBatch: 100, MaxClaimBatch: 10}
+	want := LimitsConfig{MaxBodyBytes: 1048576, MaxDelaySeconds: 2592000, MaxLeaseSeconds: 43200, MaxCreateBatch: 100, MaxResultBatch: 100, MaxClaimBatch: 10, MinScheduleIntervalSeconds: 1}
 	cfg, err := LoadConfigOptional("")
 	if err != nil {
 		t.Fatal(err)
@@ -37,13 +37,14 @@ limits:
   maxLeaseSeconds: 900
   maxCreateBatch: 50
   maxClaimBatch: 32
+  minScheduleIntervalSeconds: 60
 `)
 	cfg, err := LoadConfig(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// A key that is not set keeps its default.
-	if want := (LimitsConfig{2097152, 3600, 900, 50, 100, 32}); cfg.Limits != want {
+	if want := (LimitsConfig{2097152, 3600, 900, 50, 100, 32, 60}); cfg.Limits != want {
 		t.Errorf("limits = %+v, want %+v", cfg.Limits, want)
 	}
 
@@ -53,10 +54,11 @@ limits:
 	t.Setenv("LIMITS_MAX_CREATE_BATCH", "60")
 	t.Setenv("LIMITS_MAX_RESULT_BATCH", "70")
 	t.Setenv("LIMITS_MAX_CLAIM_BATCH", "16")
+	t.Setenv("LIMITS_MIN_SCHEDULE_INTERVAL_SECONDS", "300")
 	if cfg, err = LoadConfig(path); err != nil {
 		t.Fatal(err)
 	}
-	if want := (LimitsConfig{4194304, 7200, 1800, 60, 70, 16}); cfg.Limits != want {
+	if want := (LimitsConfig{4194304, 7200, 1800, 60, 70, 16, 300}); cfg.Limits != want {
 		t.Errorf("limits from the environment = %+v, want %+v", cfg.Limits, want)
 	}
 	if err := cfg.Validate(); err != nil {
@@ -83,6 +85,7 @@ func TestLimitsOutOfRangeStopTheStart(t *testing.T) {
 		"create batch too large": {func(c *Config) { c.Limits.MaxCreateBatch = 1 << 20 }, "limits.maxCreateBatch"},
 		"negative result batch":  {func(c *Config) { c.Limits.MaxResultBatch = -5 }, "limits.maxResultBatch"},
 		"negative claim batch":   {func(c *Config) { c.Limits.MaxClaimBatch = -5 }, "limits.maxClaimBatch"},
+		"negative interval":      {func(c *Config) { c.Limits.MinScheduleIntervalSeconds = -1 }, "limits.minScheduleIntervalSeconds"},
 		"default lease too long": {func(c *Config) { c.DefaultLeaseSeconds = 50000 }, "defaultLeaseSeconds (50000) must be at most limits.maxLeaseSeconds (43200)"},
 	} {
 		cfg := base()

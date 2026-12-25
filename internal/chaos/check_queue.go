@@ -1,6 +1,7 @@
 package chaos
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -55,11 +56,13 @@ func (c *checker) checkOneWaiting(group []Task) {
 }
 
 // firstClaimAt returns when the server first leased the task, if a worker
-// saw that claim: the claim that reports one attempt is the first one, and
-// the server stamps the task with the claim's time.
+// saw that claim: the server stamps the task with the claim's time. The first
+// claim reports one attempt and no deferral. One attempt alone does not say
+// enough, because a delivery that is given back unused is taken off the attempts
+// again.
 func (c *checker) firstClaimAt(id string) (time.Time, bool) {
 	for _, claim := range c.deliveries[id] {
-		if claim.Task.Attempts == 1 {
+		if claim.Task.Attempts == 1 && claim.Task.Deferrals == 0 {
 			return claim.Task.UpdatedAt, true
 		}
 	}
@@ -86,24 +89,32 @@ func (c *checker) checkJoin(op *Op) {
 	}
 }
 
-// checkSchedule is I5: the schedule enqueues exactly one task per slot. The
-// run's schedule fires every second into a command of its own, so its tasks
-// are the tasks of that command.
-func (c *checker) checkSchedule() {
-	if c.opt.ScheduleCommand == "" {
-		return
+// checkSchedules is I5: a schedule enqueues exactly one task for each slot that
+// it fires. The schedules of a run fire every second, each into a command of
+// its own, so the tasks of a schedule are the tasks of that command. Which
+// slots of a time without a leader fire is up to the catch-up policy: the
+// schedule with the defaults fires one, the other one all of them.
+func (c *checker) checkSchedules() {
+	if command := c.opt.ScheduleCommand; command != "" {
+		tasks := c.scheduleTasks(command)
+		taskOf, slotOf := c.checkSlotRecords(command)
+		c.checkOnePerSecond(tasks)
+		c.checkAccountedFor(tasks, taskOf, slotOf)
+		c.checkResumed(command, tasks)
 	}
-	tasks := c.scheduleTasks()
-	taskOf, slotOf := c.checkSlotRecords()
-	c.checkOnePerSecond(tasks)
-	c.checkAccountedFor(tasks, taskOf, slotOf)
-	c.checkResumed(tasks)
+	if command := c.opt.CatchUpCommand; command != "" {
+		tasks := c.scheduleTasks(command)
+		_, slotOf := c.checkSlotRecords(command)
+		c.checkEverySlot(tasks, slotOf)
+		c.checkResumed(command, tasks)
+	}
 }
 
-func (c *checker) scheduleTasks() []Task {
+// scheduleTasks returns the tasks of a schedule, the oldest first.
+func (c *checker) scheduleTasks(command string) []Task {
 	var tasks []Task
 	for _, id := range c.taskIDs() {
-		if t := c.views[id][0]; t.Command == c.opt.ScheduleCommand {
+		if t := c.views[id][0]; t.Command == command {
 			tasks = append(tasks, t)
 		}
 	}
@@ -111,10 +122,11 @@ func (c *checker) scheduleTasks() []Task {
 	return tasks
 }
 
-// checkOnePerSecond relies on how the runner advances: after it enqueues the
-// task of a slot it moves to the first whole second after now, and it fires
-// a slot only once that second has come. Two tasks created within one
-// wall-clock second therefore mean one slot fired twice.
+// checkOnePerSecond relies on how the runner advances a schedule with the
+// defaults: after it enqueues the task of a slot it moves to the first whole
+// second after now, and it fires a slot only once that second has come. Two
+// tasks created within one wall-clock second therefore mean one slot fired
+// twice.
 func (c *checker) checkOnePerSecond(tasks []Task) {
 	for i := 1; i < len(tasks); i++ {
 		if tasks[i].CreatedAt.Unix() == tasks[i-1].CreatedAt.Unix() {
@@ -124,29 +136,52 @@ func (c *checker) checkOnePerSecond(tasks []Task) {
 	}
 }
 
-// checkSlotRecords uses the schedule's own record of the slot it fired last
-// and the task it enqueued for it: a slot names one task, a task belongs to
-// one slot, and a task is not created before its slot. It returns the task
-// recorded for each slot (by its second) and the slot recorded for each task.
-func (c *checker) checkSlotRecords() (map[int64]string, map[string]time.Time) {
-	taskOf := map[int64]string{}
-	slotOf := map[string]time.Time{}
+// slotRecord says which task a schedule recorded for a slot.
+type slotRecord struct {
+	slot time.Time
+	task string
+}
+
+// slotRecords returns what a schedule said at each read about the slots it had
+// fired: the history it keeps, the oldest entry first, and the last slot.
+func (c *checker) slotRecords(command string) []slotRecord {
+	var records []slotRecord
 	for i := range c.ops {
 		op := &c.ops[i]
-		if op.Kind != KindSchedule || op.Outcome != Ack || op.Schedule == nil || op.Schedule.LastTaskID == "" {
+		if op.Kind != KindSchedule || op.Outcome != Ack || op.Schedule == nil || op.Command != command {
 			continue
 		}
-		slot, id := op.Schedule.LastRunAt, op.Schedule.LastTaskID
-		if _, seen := slotOf[id]; seen {
-			continue
+		for _, run := range slices.Backward(op.Schedule.RecentRuns) {
+			records = append(records, slotRecord{slot: run.Slot, task: run.TaskID})
 		}
-		if other, taken := taskOf[slot.Unix()]; taken {
-			c.fail(i5, "slot-has-two-tasks", id, "slot %s was recorded with task %s and with this one", stamp(slot), other)
-		}
-		taskOf[slot.Unix()], slotOf[id] = id, slot
-		c.checkNotEarly(id, slot)
+		records = append(records, slotRecord{slot: op.Schedule.LastRunAt, task: op.Schedule.LastTaskID})
 	}
-	c.checkOneSlotPerTask(slotOf)
+	return slices.DeleteFunc(records, func(r slotRecord) bool { return r.task == "" })
+}
+
+// checkSlotRecords uses the schedule's own record of the slots it fired and
+// the task it enqueued for each: a slot names one task, a task belongs to one
+// slot, a task is not created before its slot, and it is still there at the
+// end. It returns the task recorded for each slot (by its second) and the slot
+// recorded for each task.
+func (c *checker) checkSlotRecords(command string) (map[int64]string, map[string]time.Time) {
+	taskOf := map[int64]string{}
+	slotOf := map[string]time.Time{}
+	records := c.slotRecords(command)
+	for _, r := range records {
+		if _, seen := slotOf[r.task]; seen {
+			continue
+		}
+		if other, taken := taskOf[r.slot.Unix()]; taken {
+			c.fail(i5, "slot-has-two-tasks", r.task, "slot %s was recorded with task %s and with this one", stamp(r.slot), other)
+		}
+		taskOf[r.slot.Unix()], slotOf[r.task] = r.task, r.slot
+		c.checkNotEarly(r.task, r.slot)
+		if _, there := c.final.view(r.task); !there {
+			c.fail(i5, "recorded-task-missing", r.task, "recorded for slot %s, but no node returns it", stamp(r.slot))
+		}
+	}
+	c.checkOneSlotPerTask(records, slotOf)
 	return taskOf, slotOf
 }
 
@@ -181,19 +216,54 @@ func allRecorded(taskOf map[int64]string, first, last int64) bool {
 	return true
 }
 
-// checkOneSlotPerTask reports a task the schedule recorded for a second slot
-// after the first.
-func (c *checker) checkOneSlotPerTask(first map[string]time.Time) {
-	reported := map[string]bool{}
-	for i := range c.ops {
-		op := &c.ops[i]
-		if op.Kind != KindSchedule || op.Outcome != Ack || op.Schedule == nil {
+// checkEverySlot holds the schedule that fires every slot it missed to one task
+// for each of them. Once there is a leader again it fires the missed slots one
+// after the other, so their tasks may all share a second. But it fires them in
+// order: from one slot that it recorded to the next one, there are as many
+// tasks as slots. A slot that fired twice makes one more, and a slot that was
+// given up makes one less.
+func (c *checker) checkEverySlot(tasks []Task, slotOf map[string]time.Time) {
+	last := -1 // the last task whose slot is recorded
+	for i := range tasks {
+		slot, recorded := slotOf[tasks[i].ID]
+		if !recorded {
 			continue
 		}
-		id, slot := op.Schedule.LastTaskID, op.Schedule.LastRunAt
-		if was, seen := first[id]; seen && !reported[id] && was.Unix() != slot.Unix() {
-			reported[id] = true
-			c.fail(i5, "task-has-two-slots", id, "recorded for slot %s and for slot %s", stamp(was), stamp(slot))
+		if last >= 0 {
+			c.checkTaskCount(tasks[last+1:i+1], slotOf[tasks[last].ID], slot)
+		}
+		last = i
+	}
+}
+
+// checkTaskCount requires one task for each slot after from up to to. The last
+// of the tasks is the one recorded for to.
+func (c *checker) checkTaskCount(tasks []Task, from, to time.Time) {
+	slots := int(to.Unix() - from.Unix())
+	if len(tasks) == slots {
+		return
+	}
+	rule := "more-tasks-than-slots"
+	if len(tasks) < slots {
+		rule = "slot-without-task"
+	}
+	ids := make([]string, len(tasks))
+	for i, t := range tasks {
+		ids[i] = t.ID
+	}
+	c.fail(i5, rule, ids[len(ids)-1], "created for slot %s: %d tasks were created for the %d slots after %s up to that one",
+		stamp(to), len(tasks), slots, stamp(from))
+	c.out[len(c.out)-1].Related = ids[:len(ids)-1]
+}
+
+// checkOneSlotPerTask reports a task the schedule recorded for a second slot
+// after the first.
+func (c *checker) checkOneSlotPerTask(records []slotRecord, first map[string]time.Time) {
+	reported := map[string]bool{}
+	for _, r := range records {
+		if was := first[r.task]; !reported[r.task] && was.Unix() != r.slot.Unix() {
+			reported[r.task] = true
+			c.fail(i5, "task-has-two-slots", r.task, "recorded for slot %s and for slot %s", stamp(was), stamp(r.slot))
 		}
 	}
 }
@@ -205,9 +275,9 @@ func (c *checker) checkNotEarly(id string, slot time.Time) {
 	}
 }
 
-// checkResumed requires the schedule to fire again after the last fault is
+// checkResumed requires a schedule to fire again after the last fault is
 // healed: a period with no leader delays slots, it does not stop them.
-func (c *checker) checkResumed(tasks []Task) {
+func (c *checker) checkResumed(command string, tasks []Task) {
 	var healed *Op
 	for i := range c.ops {
 		if c.ops[i].Kind == KindFault && c.ops[i].Fault == FaultFinalHeal {
@@ -220,7 +290,7 @@ func (c *checker) checkResumed(tasks []Task) {
 	if n := len(tasks); n > 0 && tasks[n-1].CreatedAt.After(healed.End) {
 		return
 	}
-	c.fail(i5, "schedule-did-not-resume", "", "no task of %s was created after the final heal at %s", c.opt.ScheduleCommand, stamp(healed.End))
+	c.fail(i5, "schedule-did-not-resume", "", "no task of %s was created after the final heal at %s", command, stamp(healed.End))
 }
 
 // checkProgress is I6: after a fault that leaves a majority of nodes running

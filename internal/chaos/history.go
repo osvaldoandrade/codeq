@@ -22,7 +22,7 @@ const (
 	KindNack Kind = "nack"
 	// KindAbandon is a POST /tasks/{id}/abandon.
 	KindAbandon Kind = "abandon"
-	// KindSchedule is a read of the schedule the run created.
+	// KindSchedule is a read of a schedule the run created.
 	KindSchedule Kind = "schedule"
 	// KindPauseQueue is a POST /admin/queues/{command}/pause, and
 	// KindResumeQueue one of /resume.
@@ -83,6 +83,7 @@ type Task struct {
 	WorkerID    string    `json:"workerId,omitempty"`
 	LeaseUntil  string    `json:"leaseUntil,omitempty"`
 	Attempts    int       `json:"attempts,omitempty"`
+	Deferrals   int       `json:"deferrals,omitempty"`
 	MaxAttempts int       `json:"maxAttempts,omitempty"`
 	DedupKey    string    `json:"deduplicationKey,omitempty"`
 	Location    string    `json:"lastKnownLocation,omitempty"`
@@ -108,12 +109,23 @@ type Result struct {
 	Error string `json:"error,omitempty"`
 }
 
-// ScheduleView is the firing state of the run's schedule at one read.
+// ScheduleView is the firing state of a schedule at one read.
 type ScheduleView struct {
 	// LastRunAt is the slot fired last; zero before the first one.
 	LastRunAt  time.Time `json:"lastRunAt"`
 	LastTaskID string    `json:"lastTaskId,omitempty"`
 	NextRunAt  time.Time `json:"nextRunAt"`
+	// RecentRuns is the history the schedule keeps, the latest entry first.
+	RecentRuns []SlotRun `json:"recentRuns,omitempty"`
+}
+
+// SlotRun is one entry of the history of a schedule. A slot that did not fire
+// has no task.
+type SlotRun struct {
+	Slot    time.Time `json:"slot"`
+	FiredAt time.Time `json:"firedAt,omitzero"`
+	TaskID  string    `json:"taskId,omitempty"`
+	Outcome string    `json:"outcome"`
 }
 
 // Op is one operation: who did what against which node, when, and what came
@@ -133,6 +145,8 @@ type Op struct {
 
 	// Logical is the key of a create; retries of one create share it.
 	Logical string `json:"logical,omitempty"`
+	// Command is the command of a create, or the one that the schedule of a
+	// read enqueues into. Every schedule of a run has a command of its own.
 	Command string `json:"command,omitempty"`
 	// TaskID is the ID a create chose, or the task a result, nack or
 	// abandon acts on.
@@ -153,7 +167,7 @@ type Op struct {
 
 	// Task is the task the server returned for a create or a claim.
 	Task *Task `json:"task,omitempty"`
-	// Schedule is what a schedule read returned.
+	// Schedule is what the read of a schedule returned.
 	Schedule *ScheduleView `json:"schedule,omitempty"`
 	// PausedAt is when the pause began that the server returned for a pause.
 	PausedAt *time.Time `json:"pausedAt,omitempty"`
