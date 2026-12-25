@@ -61,7 +61,8 @@ flowchart LR
 
 Ports and protocols:
 
-- `:8080` — HTTP/JSON API (Gin), used by the `codeq` CLI, curl, and dashboards.
+- `:8080` — HTTP/JSON API (Gin), used by the `codeq` CLI, curl, and dashboards
+  ([reference](docs/api.md)).
 - `:9092` — producer gRPC bidirectional stream (`internal/server/grpc/producer/server.go`).
   It is off until `producerStreamAddr` (`PRODUCER_STREAM_ADDR`) names the address.
 - `:9091` — worker gRPC bidirectional stream (`internal/server/grpc/worker/server.go`).
@@ -86,9 +87,10 @@ data:
   failed is in the server log. Use it for readiness probes.
 - `GET /healthz` — the same answer as `/readyz`, for probes that already call
   it.
-- `GET /version` — `{"version","commit","builtAt","goVersion"}` of the running
-  binary. The metric `codeq_build_info{version,commit,go_version}` reports the
-  same build, and `codeq version` prints the build of the CLI.
+- `GET /version` — `version`, `commit`, `builtAt` and `goVersion` of the running
+  binary, and its [cluster version](docs/upgrading.md#the-cluster-version). The
+  metric `codeq_build_info{version,commit,go_version}` reports the same build,
+  and `codeq version` prints the build of the CLI.
 
 Do not point a liveness probe at `/readyz` or `/healthz`: a Raft node without a
 leader answers `503`, and restarting it does not give it one. In Raft mode a
@@ -256,6 +258,9 @@ outcome without a `result`, and the callback to the task's `webhook` has
 `"result":null`. A worker ends a task that no other run can help with
 `{"status":"FAILED","error":"..."}`. That needs the `error`, and the task is
 dead-lettered.
+
+The [API reference](docs/api.md) has every route, with its parameters, its
+answers and their error codes.
 
 ### Deliveries, and giving a task back
 
@@ -902,7 +907,8 @@ The worker client runs a claim loop for you: pass a `Handler` to
 the `Run` of a client, and return `Completed`, `Failed`, `Cancelled`, `Nack`,
 `NackWithBackoff`, `Defer`, or `Abandon` per task. Callers outside Go talk to
 the HTTP API on `:8080`: the [quick start](#quick-start) shows its requests, and
-[docs/errors.md](docs/errors.md) has its error codes.
+[its OpenAPI document](docs/api.md) describes every route and can be turned into a
+client. [docs/errors.md](docs/errors.md) has the error codes.
 
 The context of a handler ends when somebody cancels its task. A handler that
 passes the context on stops by itself, and tells this end from a shutdown by its
@@ -958,6 +964,7 @@ and topology, not throughput — measure each candidate on your own workload.
 ## Repo layout
 
 ```text
+api/openapi/          the HTTP API as an OpenAPI 3.1 document
 cmd/                  thin entrypoints (codeq CLI, server)
 internal/             unexported packages
   bench/              throughput + latency benchmarks (source of truth for perf claims)
@@ -1060,6 +1067,9 @@ has 43 pages across six sections:
 - [Performance](https://github.com/osvaldoandrade/codeq/wiki/Performance-Overview) —
   measured throughput, the cost of HA, multi-shard scaling, tuning knobs, bench
   harness.
+
+The reference of the HTTP API is an OpenAPI 3.1 document that the tests hold the
+server to: [docs/api.md](docs/api.md) says where to get it and how to read it.
 
 The plan to 1.0 (features, their order and the exit criteria) is in
 [docs/roadmap-1.0.md](docs/roadmap-1.0.md). Design decisions are recorded as

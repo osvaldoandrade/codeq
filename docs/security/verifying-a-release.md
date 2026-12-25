@@ -18,6 +18,7 @@ On the [release page](https://github.com/osvaldoandrade/codeq/releases):
 | `codeq-<os>-<arch>.spdx.json`, `codeq-server-<os>-<arch>.spdx.json` | The bill of materials (SBOM) of that binary: the modules that it is made of, with their versions |
 | `codeq-service-linux-<arch>.spdx.json` | The bill of materials of the image |
 | `codeq-<version>.tgz` | The Helm chart |
+| `codeq.v1.yaml` | The HTTP API as an OpenAPI document: [how to read it](../api.md) |
 | `SHA256SUMS.txt` | The SHA-256 checksums of all of these |
 | `SHA256SUMS.txt.sigstore.json` | The signature of `SHA256SUMS.txt` |
 
