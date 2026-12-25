@@ -1,0 +1,256 @@
+package chaos
+
+import (
+	"testing"
+	"time"
+)
+
+const (
+	cmdMain  = "chaos-main"
+	cmdDedup = "chaos-dedup"
+	cmdTick  = "chaos-tick"
+
+	lease = 3
+)
+
+var epoch = time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+// at is epoch plus ms milliseconds.
+func at(ms int) time.Time { return epoch.Add(time.Duration(ms) * time.Millisecond) }
+
+// run is a hand-written history with the final state it leads to. Every
+// node holds the same state unless a test changes one.
+type run struct {
+	ops   []Op
+	final FinalState
+}
+
+func (r *run) add(op Op) *run {
+	op.Seq = len(r.ops) + 1
+	r.ops = append(r.ops, op)
+	return r
+}
+
+// task is a view of a task; created is its creation time in ms.
+func task(id, cmd, logical string, created int) Task {
+	return Task{ID: id, Command: cmd, Logical: logical, Status: StatusPending, MaxAttempts: 100, CreatedAt: at(created), UpdatedAt: at(created)}
+}
+
+func (r *run) create(start, end int, outcome Outcome, op Op, answer *Task) *run {
+	op.Kind, op.Client, op.Node = KindCreate, "producer-1", "n2"
+	op.Start, op.End, op.Outcome, op.Task = at(start), at(end), outcome, answer
+	if op.Command == "" {
+		op.Command = cmdMain
+	}
+	return r.add(op)
+}
+
+// claim records an acknowledged claim that returned t with the given number
+// of attempts, as the server stamps it.
+func (r *run) claim(start, end int, worker, delivery string, t Task, attempts int) *run {
+	t.Status, t.WorkerID, t.Attempts, t.UpdatedAt = StatusInProgress, worker, attempts, at((start+end)/2)
+	return r.add(Op{
+		Kind: KindClaim, Client: worker, Node: "n3", Start: at(start), End: at(end), Outcome: Ack,
+		Worker: worker, LeaseSeconds: lease, Delivery: delivery, Task: &t,
+	})
+}
+
+func (r *run) followup(kind Kind, start, end int, outcome Outcome, worker, delivery, taskID string) *run {
+	return r.add(Op{
+		Kind: kind, Client: worker, Node: "n1", Start: at(start), End: at(end), Outcome: outcome,
+		Worker: worker, Delivery: delivery, TaskID: taskID,
+	})
+}
+
+func (r *run) result(start, end int, outcome Outcome, worker, delivery, taskID, status, token string) *run {
+	r.followup(KindResult, start, end, outcome, worker, delivery, taskID)
+	last := &r.ops[len(r.ops)-1]
+	last.ResultStatus, last.Token = status, token
+	return r
+}
+
+func (r *run) fault(start, end int, name, target string) *run {
+	return r.add(Op{Kind: KindFault, Client: "nemesis", Start: at(start), End: at(end), Fault: name, Target: target, ExpectProgress: true})
+}
+
+// fired records a read of the schedule: the slot (in whole seconds after
+// epoch) it fired last and the task it enqueued for it.
+func (r *run) fired(start, slotSecond int, taskID string) *run {
+	return r.add(Op{
+		Kind: KindSchedule, Client: "schedule", Node: "n2", Start: at(start), End: at(start + 5), Outcome: Ack,
+		Schedule: &ScheduleView{LastRunAt: at(slotSecond * 1000), LastTaskID: taskID, NextRunAt: at((slotSecond + 1) * 1000)},
+	})
+}
+
+// finish sets the final state of a task on every node.
+func (r *run) finish(t Task, status string, attempts int, token string) *run {
+	t.Status, t.Attempts, t.UpdatedAt = status, attempts, at(20_000)
+	for i := range r.final.Nodes {
+		r.final.Nodes[i].Tasks[t.ID] = t
+		if token != "" {
+			r.final.Nodes[i].Results[t.ID] = Result{Status: status, Token: token}
+		}
+	}
+	return r
+}
+
+// eachNode applies change to the final state of every node.
+func (r *run) eachNode(change func(n *NodeState)) {
+	for i := range r.final.Nodes {
+		change(&r.final.Nodes[i])
+	}
+}
+
+func newRun() *run {
+	r := &run{}
+	for _, name := range []string{"n1", "n2", "n3"} {
+		r.final.Nodes = append(r.final.Nodes, NodeState{
+			Node:    name,
+			Tasks:   map[string]Task{},
+			Results: map[string]Result{},
+			Queues:  map[string]QueueStats{cmdMain: {DLQ: 1}, cmdDedup: {}, cmdTick: {}},
+		})
+	}
+	return r
+}
+
+// Tasks of the valid run.
+var (
+	taskNamed  = task("t-a", cmdMain, "a", 215)
+	taskIdem   = task("u-b", cmdMain, "b", 410)
+	taskNacked = task("u-c", cmdMain, "c", 710)
+	taskLapsed = task("u-d", cmdMain, "d", 1210)
+	taskPoison = func() Task { t := task("u-e", cmdMain, "e", 1410); t.MaxAttempts = 3; return t }()
+	taskFailed = task("u-f", cmdMain, "f", 1710)
+	taskDedup1 = func() Task { t := task("u-g", cmdDedup, "g", 2010); t.DedupKey = "k"; return t }()
+	taskDedup2 = func() Task { t := task("u-i", cmdDedup, "i", 2210); t.DedupKey = "k"; return t }()
+	taskProbe  = task("u-p", cmdMain, "p", 8110)
+	taskTick1  = task("s-1", cmdTick, "", 1050)
+	taskTick2  = task("s-2", cmdTick, "", 2040)
+	taskTick3  = task("s-3", cmdTick, "", 9100)
+)
+
+// validRun is a run that breaks no invariant. It contains, once each: a
+// named create retried after an unknown outcome, an idempotent create sent
+// twice, a nack, a lease that expires with a late result from the worker
+// that lost it, a poison task that is dead-lettered, a failure reported by a
+// worker, a deduplicated create that joins a waiting task and one that
+// follows its claim, a schedule that skips slots during a fault, and two
+// faults each followed by an acknowledged write.
+func validRun() *run {
+	r := newRun()
+	r.fault(100, 110, "kill", "n1")
+
+	// A create that names its task: the first attempt times out but was
+	// applied, the retry is answered with the same task.
+	r.create(200, 3200, Unknown, Op{Logical: "a", TaskID: "t-a"}, nil)
+	r.create(3250, 3270, Ack, Op{Logical: "a", TaskID: "t-a"}, &taskNamed)
+	r.claim(3300, 3320, "w1", "d1", taskNamed, 1)
+	r.result(3400, 3420, Ack, "w1", "d1", "t-a", StatusCompleted, "tok-a")
+	r.finish(taskNamed, StatusCompleted, 1, "tok-a")
+
+	// An idempotency key sent twice.
+	r.create(400, 420, Ack, Op{Logical: "b", IdemKey: "i-b"}, &taskIdem)
+	r.create(450, 470, Ack, Op{Logical: "b", IdemKey: "i-b"}, &taskIdem)
+	r.claim(500, 520, "w2", "d2", taskIdem, 1)
+	r.result(600, 620, Ack, "w2", "d2", "u-b", StatusCompleted, "tok-b")
+	r.finish(taskIdem, StatusCompleted, 1, "tok-b")
+
+	// A nack hands the task to another worker.
+	r.create(700, 720, Ack, Op{Logical: "c"}, &taskNacked)
+	r.claim(800, 820, "w1", "d3", taskNacked, 1)
+	r.followup(KindNack, 900, 920, Ack, "w1", "d3", "u-c")
+	r.claim(1000, 1020, "w2", "d4", taskNacked, 3)
+	r.result(1100, 1120, Ack, "w2", "d4", "u-c", StatusCompleted, "tok-c")
+	r.finish(taskNacked, StatusCompleted, 3, "tok-c")
+
+	// A worker stops answering. Its lease expires, another worker gets the
+	// task, and the late result of the first is refused.
+	r.create(1200, 1220, Ack, Op{Logical: "d"}, &taskLapsed)
+	r.claim(1300, 1320, "w1", "d5", taskLapsed, 1)
+	r.claim(6000, 6020, "w2", "d6", taskLapsed, 3)
+	r.result(6100, 6120, Rejected, "w1", "d5", "u-d", StatusCompleted, "tok-d-late")
+	r.result(6200, 6220, Ack, "w2", "d6", "u-d", StatusCompleted, "tok-d")
+	r.finish(taskLapsed, StatusCompleted, 3, "tok-d")
+
+	// A poison task runs out of attempts and is dead-lettered.
+	r.create(1400, 1420, Ack, Op{Logical: "e"}, &taskPoison)
+	r.claim(1500, 1520, "w1", "d7", taskPoison, 1)
+	r.followup(KindNack, 1530, 1550, Ack, "w1", "d7", "u-e")
+	r.claim(1600, 1620, "w2", "d8", taskPoison, 3)
+	r.followup(KindNack, 1630, 1650, Ack, "w2", "d8", "u-e")
+	r.finish(taskPoison, StatusFailed, 4, "")
+	r.eachNode(func(n *NodeState) {
+		t := n.Tasks["u-e"]
+		t.Location = "DLQ_SET"
+		n.Tasks["u-e"] = t
+	})
+
+	// A worker reports a failure.
+	r.create(1700, 1720, Ack, Op{Logical: "f"}, &taskFailed)
+	r.claim(1800, 1820, "w1", "d9", taskFailed, 1)
+	r.result(1900, 1920, Ack, "w1", "d9", "u-f", StatusFailed, "tok-f")
+	r.finish(taskFailed, StatusFailed, 1, "tok-f")
+
+	// Deduplication: the second create joins the waiting task; the third
+	// comes after the claim and makes a new one.
+	r.create(2000, 2020, Ack, Op{Logical: "g", DedupKey: "k", Command: cmdDedup}, &taskDedup1)
+	r.create(2030, 2050, Ack, Op{Logical: "h", DedupKey: "k", Command: cmdDedup}, &taskDedup1)
+	r.claim(2100, 2120, "w1", "d10", taskDedup1, 1)
+	r.create(2200, 2220, Ack, Op{Logical: "i", DedupKey: "k", Command: cmdDedup}, &taskDedup2)
+	r.result(2300, 2320, Ack, "w1", "d10", "u-g", StatusCompleted, "tok-g")
+	r.claim(2400, 2420, "w2", "d11", taskDedup2, 1)
+	r.result(2500, 2520, Ack, "w2", "d11", "u-i", StatusCompleted, "tok-i")
+	r.finish(taskDedup1, StatusCompleted, 1, "tok-g")
+	r.finish(taskDedup2, StatusCompleted, 1, "tok-i")
+
+	// The schedule fires the slots of seconds 1 and 2, nothing while the
+	// cluster has no leader, and the slot of second 9 after the heal.
+	r.claim(1150, 1170, "w1", "d12", taskTick1, 1)
+	r.result(1180, 1195, Ack, "w1", "d12", "s-1", StatusCompleted, "tok-s1")
+	r.fired(1500, 1, "s-1")
+	r.claim(2150, 2170, "w2", "d13", taskTick2, 1)
+	r.result(2180, 2195, Ack, "w2", "d13", "s-2", StatusCompleted, "tok-s2")
+	r.fired(2600, 2, "s-2")
+	r.fault(8000, 8010, FaultFinalHeal, "")
+	r.create(8100, 8120, Ack, Op{Logical: "p"}, &taskProbe)
+	r.claim(8200, 8220, "w2", "d15", taskProbe, 1)
+	r.result(8300, 8320, Ack, "w2", "d15", "u-p", StatusCompleted, "tok-p")
+	r.finish(taskProbe, StatusCompleted, 1, "tok-p")
+	r.claim(9200, 9220, "w1", "d14", taskTick3, 1)
+	r.result(9300, 9320, Ack, "w1", "d14", "s-3", StatusCompleted, "tok-s3")
+	r.fired(9400, 9, "s-3")
+	r.finish(taskTick1, StatusCompleted, 1, "tok-s1")
+	r.finish(taskTick2, StatusCompleted, 1, "tok-s2")
+	r.finish(taskTick3, StatusCompleted, 1, "tok-s3")
+	return r
+}
+
+func checkRun(r *run) Report {
+	opt := DefaultOptions()
+	opt.ScheduleCommand = cmdTick
+	return Check(r.ops, r.final, opt)
+}
+
+// wantViolation fails unless the report holds the given rule, and only
+// rules of the listed invariants: a broken run may break a neighboring rule
+// of the same invariant, never an unrelated one.
+func wantViolation(t *testing.T, rep Report, invariant, rule string, alsoAllowed ...string) {
+	t.Helper()
+	found := false
+	allowed := map[string]bool{invariant: true}
+	for _, inv := range alsoAllowed {
+		allowed[inv] = true
+	}
+	for _, v := range rep.Violations {
+		if v.Invariant == invariant && v.Rule == rule {
+			found = true
+		}
+		if !allowed[v.Invariant] {
+			t.Errorf("unrelated violation: %s", v)
+		}
+	}
+	if !found {
+		t.Fatalf("want %s %s, got %d violations: %v", invariant, rule, len(rep.Violations), rep.Violations)
+	}
+}

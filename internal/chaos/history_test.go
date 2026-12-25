@@ -1,0 +1,136 @@
+package chaos
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestHistory_AppendNumbersOperationsInOrder(t *testing.T) {
+	var h History
+	if seq := h.Append(Op{Kind: KindCreate}); seq != 1 {
+		t.Fatalf("first Append = %d, want 1", seq)
+	}
+	if seq := h.Append(Op{Kind: KindClaim}); seq != 2 {
+		t.Fatalf("second Append = %d, want 2", seq)
+	}
+	ops := h.Ops()
+	if len(ops) != 2 || h.Len() != 2 || ops[0].Seq != 1 || ops[1].Kind != KindClaim {
+		t.Fatalf("Ops() = %+v", ops)
+	}
+	// The copy is the caller's: changing it leaves the history alone.
+	ops[0].Kind = KindNack
+	if h.Ops()[0].Kind != KindCreate {
+		t.Fatal("Ops() returned the history's own slice")
+	}
+}
+
+func TestHistory_ConcurrentAppends(t *testing.T) {
+	var h History
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 100 {
+				h.Append(Op{Kind: KindCreate})
+			}
+		}()
+	}
+	wg.Wait()
+	seen := map[int]bool{}
+	for _, op := range h.Ops() {
+		seen[op.Seq] = true
+	}
+	if len(seen) != 800 {
+		t.Fatalf("%d distinct sequence numbers for 800 operations", len(seen))
+	}
+}
+
+func TestWriteJSONL_OneObjectPerLine(t *testing.T) {
+	r := validRun()
+	var buf bytes.Buffer
+	if err := WriteJSONL(&buf, r.ops); err != nil {
+		t.Fatalf("WriteJSONL: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != len(r.ops) {
+		t.Fatalf("%d lines for %d operations", len(lines), len(r.ops))
+	}
+	var back []Op
+	for _, line := range lines {
+		var op Op
+		if err := json.Unmarshal([]byte(line), &op); err != nil {
+			t.Fatalf("line is not an operation: %v\n%s", err, line)
+		}
+		back = append(back, op)
+	}
+	// What was written is enough to judge the run again.
+	opt := DefaultOptions()
+	opt.ScheduleCommand = cmdTick
+	if rep := Check(back, r.final, opt); !rep.OK() {
+		t.Fatalf("the history read back is judged differently: %v", rep.Violations)
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, io.ErrShortWrite }
+
+func mustZone(t *testing.T) *time.Location {
+	t.Helper()
+	return time.FixedZone("BRT", -3*60*60)
+}
+
+func TestWriteJSONL_ReturnsTheWriteError(t *testing.T) {
+	if err := WriteJSONL(failingWriter{}, []Op{{Kind: KindCreate}}); err == nil {
+		t.Fatal("a failed write was not reported")
+	}
+}
+
+func TestTask_SameComparesInstantsNotZones(t *testing.T) {
+	a := task("t", cmdMain, "l", 100)
+	b := a
+	b.CreatedAt = a.CreatedAt.In(mustZone(t))
+	if !a.same(b) {
+		t.Fatal("the same instant in another zone is not the same task")
+	}
+	b.Attempts++
+	if a.same(b) {
+		t.Fatal("tasks with different attempts are the same")
+	}
+	c := a
+	c.UpdatedAt = c.UpdatedAt.Add(1)
+	if a.same(c) {
+		t.Fatal("tasks updated at different instants are the same")
+	}
+}
+
+func TestSummarize(t *testing.T) {
+	ops := []Op{
+		{Kind: KindCreate, Outcome: Ack},
+		{Kind: KindCreate, Outcome: Unknown, Status: 400, Error: "commit enqueue: raft apply: leadership lost while committing log"},
+		{Kind: KindCreate, Outcome: Unknown, Status: 400, Error: "commit enqueue: raft apply: leadership lost while committing log"},
+		{Kind: KindCreate, Outcome: Unknown, Error: "timeout"},
+		{Kind: KindResult, Outcome: Rejected, Status: 403},
+		{Kind: KindFault, Fault: "kill"},
+	}
+	tally := Summarize(ops)
+	if tally.Faults != 1 || tally.Counts[KindCreate][Ack] != 1 || tally.Counts[KindCreate][Unknown] != 3 || tally.Counts[KindResult][Rejected] != 1 {
+		t.Fatalf("Summarize = %+v", tally)
+	}
+	text := tally.String()
+	for _, want := range []string{"faults injected: 1", "create   ack 1, rejected 0, unknown 3", "result   ack 0, rejected 1, unknown 0", "2 x create 400 commit enqueue"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("summary lacks %q:\n%s", want, text)
+		}
+	}
+	// The most frequent unknown outcome comes first.
+	if strings.Index(text, "leadership lost") > strings.Index(text, "timeout") {
+		t.Errorf("unknown outcomes are not ordered by count:\n%s", text)
+	}
+}

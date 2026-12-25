@@ -1,0 +1,214 @@
+package chaos
+
+import (
+	"sort"
+	"strings"
+)
+
+// Invariant numbers, as docs/resilience.md lists them.
+const (
+	i1 = "I1"
+	i2 = "I2"
+	i3 = "I3"
+	i4 = "I4"
+	i5 = "I5"
+	i6 = "I6"
+	i7 = "I7"
+)
+
+// checkAcknowledged is I1: every acknowledged create is, once the faults are
+// healed and the workers have run, finished exactly once and readable.
+func (c *checker) checkAcknowledged() {
+	for _, id := range c.taskIDs() {
+		c.checkReadable(id)
+		c.checkOutcome(id)
+		c.checkNotRedelivered(id)
+	}
+}
+
+// checkReadable requires every node to return an acknowledged task, and
+// every task a node returns to be finished.
+func (c *checker) checkReadable(id string) {
+	_, acked := c.acked[id]
+	var missing, unfinished []string
+	for _, n := range c.final.Nodes {
+		t, ok := n.Tasks[id]
+		switch {
+		case !ok:
+			missing = append(missing, n.Node)
+		case !terminal(t.Status):
+			unfinished = append(unfinished, n.Node+"="+t.Status)
+		}
+	}
+	if acked && len(missing) > 0 {
+		c.fail(i1, "acked-task-missing", id, "its create was acknowledged, but %s cannot read it", strings.Join(missing, ", "))
+	}
+	if len(unfinished) > 0 {
+		c.fail(i1, "task-not-finished", id, "not finished after the queues drained (%s; create acknowledged: %t)",
+			strings.Join(unfinished, ", "), acked)
+	}
+}
+
+// checkOutcome requires a finished task to have finished for a reason a
+// client can name: a result some worker submitted, or its attempts ran out.
+func (c *checker) checkOutcome(id string) {
+	t, ok := c.final.view(id)
+	if !ok {
+		return
+	}
+	switch t.Status {
+	case StatusCompleted:
+		c.checkCompleted(id)
+	case StatusFailed:
+		c.checkFailed(id, t)
+	}
+}
+
+func (c *checker) checkCompleted(id string) {
+	stored, ok := c.final.result(id)
+	if !ok {
+		c.fail(i1, "completed-without-result", id, "COMPLETED, but no node returns a result")
+		return
+	}
+	submitted := c.submitted(id, StatusCompleted)
+	if len(submitted) == 0 {
+		c.fail(i1, "completed-without-submission", id, "COMPLETED, but no worker submitted a result the server did not reject")
+		return
+	}
+	for _, op := range submitted {
+		if op.Token == stored.Token {
+			return
+		}
+	}
+	c.fail(i1, "stored-result-not-submitted", id, "stores result %q, which no worker submitted without being rejected", stored.Token)
+}
+
+// checkFailed accepts a FAILED task when a worker reported a failure or the
+// server's own record shows the attempts ran out (the dead-letter rule).
+func (c *checker) checkFailed(id string, t Task) {
+	if len(c.submitted(id, StatusFailed)) > 0 {
+		return
+	}
+	if t.MaxAttempts > 0 && t.Attempts >= t.MaxAttempts {
+		return
+	}
+	c.fail(i1, "failed-without-cause", id, "FAILED after %d of %d attempts and no worker reported a failure", t.Attempts, t.MaxAttempts)
+}
+
+// submitted returns the results of the given status that the server did not
+// reject: acknowledged ones and ones whose outcome is unknown.
+func (c *checker) submitted(id, status string) []*Op {
+	var out []*Op
+	for _, op := range c.results[id] {
+		if op.ResultStatus == status && op.Outcome != Rejected {
+			out = append(out, op)
+		}
+	}
+	return out
+}
+
+// checkNotRedelivered requires a task finished under a valid lease to stay
+// finished: no later claim may return it.
+func (c *checker) checkNotRedelivered(id string) {
+	for _, res := range c.results[id] {
+		if res.Outcome != Ack || !c.inLease(res) {
+			continue
+		}
+		for _, claim := range c.deliveries[id] {
+			if claim.Start.After(res.End) {
+				c.fail(i1, "delivered-after-finish", id, "delivery %s finished it at %s under a valid lease, yet delivery %s claimed it at %s",
+					res.Delivery, stamp(res.End), claim.Delivery, stamp(claim.Start))
+				return
+			}
+		}
+	}
+}
+
+// checkIdempotency is I3: a create that names its task, by taskId or by
+// idempotencyKey, yields one task however often it is retried.
+func (c *checker) checkIdempotency() {
+	c.checkOneTaskPerCreate()
+	c.checkIdempotencyKeys()
+	for i := range c.ops {
+		c.checkCreateAnswer(&c.ops[i])
+	}
+	for _, id := range c.taskIDs() {
+		c.checkSameCreation(id)
+	}
+}
+
+// checkOneTaskPerCreate uses the key every create puts in its payload: two
+// tasks carrying the same key came from one create.
+func (c *checker) checkOneTaskPerCreate() {
+	tasks := map[string]map[string]bool{}
+	for id, views := range c.views {
+		for _, v := range views {
+			if v.Logical == "" {
+				continue
+			}
+			if tasks[v.Logical] == nil {
+				tasks[v.Logical] = map[string]bool{}
+			}
+			tasks[v.Logical][id] = true
+		}
+	}
+	for _, logical := range sortedKeys(tasks) {
+		if ids := sortedKeys(tasks[logical]); len(ids) > 1 {
+			c.fail(i3, "create-made-two-tasks", ids[0], "create %s made %d tasks: %s", logical, len(ids), strings.Join(ids, ", "))
+		}
+	}
+}
+
+func (c *checker) checkIdempotencyKeys() {
+	tasks := map[string]map[string]bool{}
+	for i := range c.ops {
+		op := &c.ops[i]
+		if op.Kind != KindCreate || op.Outcome != Ack || op.IdemKey == "" || op.Task == nil {
+			continue
+		}
+		if tasks[op.IdemKey] == nil {
+			tasks[op.IdemKey] = map[string]bool{}
+		}
+		tasks[op.IdemKey][op.Task.ID] = true
+	}
+	for _, key := range sortedKeys(tasks) {
+		if ids := sortedKeys(tasks[key]); len(ids) > 1 {
+			c.fail(i3, "idempotency-key-two-tasks", ids[0], "creates with idempotencyKey %s were answered with %d tasks: %s", key, len(ids), strings.Join(ids, ", "))
+		}
+	}
+}
+
+// checkCreateAnswer requires an acknowledged create that names its task to
+// be answered with that task.
+func (c *checker) checkCreateAnswer(op *Op) {
+	if op.Kind != KindCreate || op.Outcome != Ack || op.Task == nil {
+		return
+	}
+	if op.TaskID != "" && op.Task.ID != op.TaskID {
+		c.fail(i3, "create-answered-other-id", op.Task.ID, "create asked for taskId %s", op.TaskID)
+	}
+	if (op.TaskID != "" || op.IdemKey != "") && op.Task.Logical != op.Logical {
+		c.fail(i3, "create-answered-other-task", op.Task.ID, "create %s was answered with the task of create %s", op.Logical, op.Task.Logical)
+	}
+}
+
+// checkSameCreation requires every view of a task to carry one creation
+// time: a second one means the task was created again under the same ID.
+func (c *checker) checkSameCreation(id string) {
+	views := c.views[id]
+	for _, v := range views[1:] {
+		if !v.CreatedAt.Equal(views[0].CreatedAt) {
+			c.fail(i3, "task-created-twice", id, "seen with creation times %s and %s", stamp(views[0].CreatedAt), stamp(v.CreatedAt))
+			return
+		}
+	}
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
