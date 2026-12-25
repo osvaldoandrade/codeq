@@ -92,17 +92,23 @@ func (r *TaskRepository) EnqueueNamed(ctx context.Context, id string, cmd domain
 // repository picks one that hashes to the shard the task must live on, so
 // every later lookup by ID routes back to that shard. Other callers pass
 // uuid.NewString() and get the original semantics.
+//
+// In a create with a concurrency key the idempotency key and the deduplication
+// key count within that key. So they do on a store with one shard as well: how
+// many shards a store has must not change what a create answers.
 func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey string, visibleAt time.Time, tenantID string) (*domain.Task, bool, error) {
+	concurrencyKey, concurrencyLimit := domain.RequestedConcurrency(ctx)
+	idempotencyKey = coretask.KeyedIdempotencyKey(cmd, concurrencyKey, idempotencyKey)
 	var dedupeKey []byte
 	if deduplicationKey != "" {
-		dedupeKey = KeyDedupe(cmd, tenantID, deduplicationKey)
+		dedupeKey = KeyDedupeWithin(cmd, tenantID, concurrencyKey, deduplicationKey)
 	}
 	unlock, err := r.lockCreateKey(idempotencyKey, dedupeKey)
 	if err != nil {
 		return nil, false, err
 	}
 	defer unlock()
-	if existing, found, err := r.precheckCreate(ctx, cmd, payload, tenantID, idempotencyKey, deduplicationKey, dedupeKey); found || err != nil {
+	if existing, found, err := r.precheckCreate(ctx, cmd, payload, tenantID, idempotencyKey, dedupeKey); found || err != nil {
 		return existing, false, err
 	}
 	// Replays above wrote nothing; only a genuinely new task meets the policy
@@ -126,7 +132,6 @@ func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domai
 
 	now := r.now()
 	traceParent, traceState := domain.TaskTraceContext(ctx)
-	concurrencyKey, concurrencyLimit := domain.RequestedConcurrency(ctx)
 	task := &domain.Task{
 		ID:          id,
 		Command:     cmd,
@@ -190,7 +195,7 @@ func (r *TaskRepository) announceEnqueue(task *domain.Task, delayed bool, pendin
 // own copy, and a new leader waits until it has applied its predecessor's
 // entries. found reports that the create must return existing instead of
 // writing a task.
-func (r *TaskRepository) precheckCreate(ctx context.Context, cmd domain.Command, payload, tenantID, idempotencyKey, deduplicationKey string, dedupeKey []byte) (*domain.Task, bool, error) {
+func (r *TaskRepository) precheckCreate(ctx context.Context, cmd domain.Command, payload, tenantID, idempotencyKey string, dedupeKey []byte) (*domain.Task, bool, error) {
 	if err := r.ensureLeaderDispatch(ctx); err != nil {
 		return nil, false, err
 	}
@@ -208,7 +213,7 @@ func (r *TaskRepository) precheckCreate(ctx context.Context, cmd domain.Command,
 	if dedupeKey == nil {
 		return nil, false, nil
 	}
-	existing, err := r.waitingDuplicate(dedupeKey, cmd, tenantID, deduplicationKey)
+	existing, err := r.waitingDuplicate(dedupeKey)
 	if err == nil {
 		existing, err = r.confirmWaitingReplay(ctx, existing, cmd, payload)
 	}

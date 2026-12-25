@@ -46,6 +46,9 @@ func isNotLeader(err error) bool {
 //   - Idempotency: lookup goes to the shard hash(idempotency_key) % N;
 //     the original Enqueue wrote the idempo map into the same shard, so
 //     replays land back on the right entry
+//
+// The tasks of one concurrency key are all on one shard (shardOfKey), because one
+// leader has to count them and to keep their order.
 type ShardedTaskRepository struct {
 	shards    []*TaskRepository
 	rrCounter atomic.Uint64
@@ -83,7 +86,7 @@ func (s *ShardedTaskRepository) nextStart() int {
 
 // ---------------- TaskRepository interface ----------------
 
-// Enqueue creates a task on the shard its ID (or its idempotency or
+// Enqueue creates a task on the shard its ID (or its concurrency, idempotency or
 // deduplication key) routes to. See EnqueueWithReady.
 func (s *ShardedTaskRepository) Enqueue(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, error) {
 	task, _, err := s.EnqueueWithReady(ctx, cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, taskID, visibleAt, tenantID)
@@ -92,8 +95,10 @@ func (s *ShardedTaskRepository) Enqueue(ctx context.Context, cmd domain.Command,
 
 // EnqueueWithReady is Enqueue that also reports whether the new task is
 // immediately ready to claim. A client-chosen task ID is stored on the shard
-// that owns that ID, and the existence check runs there.
+// that owns that ID, and the existence check runs there. So a store with several
+// shards refuses one together with a concurrency key, which chooses the shard too.
 func (s *ShardedTaskRepository) EnqueueWithReady(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, bool, error) {
+	concurrencyKey, _ := domain.RequestedConcurrency(ctx)
 	if taskID != "" {
 		if idempotencyKey != "" {
 			return nil, false, domain.ErrTaskIDWithIdempotency
@@ -101,9 +106,12 @@ func (s *ShardedTaskRepository) EnqueueWithReady(ctx context.Context, cmd domain
 		if deduplicationKey != "" {
 			return nil, false, domain.ErrTaskIDWithDeduplication
 		}
+		if concurrencyKey != "" && len(s.shards) > 1 {
+			return nil, false, domain.ErrTaskIDWithConcurrencyKey
+		}
 		return s.shards[s.shardOf(taskID)].EnqueueNamed(ctx, taskID, cmd, payload, priority, webhook, maxAttempts, visibleAt, tenantID)
 	}
-	if idempotencyKey != "" {
+	if concurrencyKey == "" && idempotencyKey != "" {
 		if replay, found, err := s.replayIdempotent(ctx, idempotencyKey, tenantID); found || err != nil {
 			return replay, false, err
 		}
@@ -113,8 +121,12 @@ func (s *ShardedTaskRepository) EnqueueWithReady(ctx context.Context, cmd domain
 	// index are written by one batch on the shard the next replay reads. A
 	// deduplication key routes the same way, so every create of one key meets
 	// the same lookup and lock. The scheduler rejects a create carrying both.
+	// A concurrency key comes before them: the other two count within it, and
+	// its shard finds a replay by itself.
 	id := uuid.NewString()
 	switch {
+	case concurrencyKey != "":
+		id = s.idOnShard(s.shardOfKey(cmd, tenantID, concurrencyKey))
 	case idempotencyKey != "":
 		id = s.idOnShard(s.shardOf(idempotencyKey))
 	case deduplicationKey != "":
@@ -190,15 +202,21 @@ func (s *ShardedTaskRepository) idempotentTask(ctx context.Context, storedKey st
 	return nil, nil
 }
 
-// maxShardIDAttempts bounds idOnShard. With N shards one attempt succeeds
-// with probability 1/N, so a miss after this many attempts is negligible.
-const maxShardIDAttempts = 1024
+// shardOfKey returns the shard that holds the tasks of a concurrency key, for a
+// command in any spelling. Stored tasks depend on it: with another result, two
+// shards would hand out the tasks of one key at the same time.
+func (s *ShardedTaskRepository) shardOfKey(cmd domain.Command, tenantID, concurrencyKey string) int {
+	queue := refOf(cmd, tenantID)
+	return s.shardOf(queue.tenant + "/" + string(queue.cmd) + "/" + concurrencyKey)
+}
 
-// idOnShard returns a fresh UUID owned by shard idx (expected N draws). It
-// keeps the invariant that every key of a task lives on shardOf(task ID).
+// idOnShard returns a fresh UUID owned by shard idx. It keeps the invariant that
+// every key of a task lives on shardOf(task ID). With N shards it takes N draws
+// on average, and it does not give up, because a task on another shard than the
+// rest of its concurrency key would get past the limit of that key.
 func (s *ShardedTaskRepository) idOnShard(idx int) string {
 	id := uuid.NewString()
-	for i := 0; i < maxShardIDAttempts && s.shardOf(id) != idx; i++ {
+	for s.shardOf(id) != idx {
 		id = uuid.NewString()
 	}
 	return id
