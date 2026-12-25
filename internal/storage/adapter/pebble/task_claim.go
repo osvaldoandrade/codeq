@@ -70,6 +70,10 @@ func (r *TaskRepository) Claim(ctx context.Context, workerID string, commands []
 			return t, true, nil
 		}
 	}
+	if remaining == 0 {
+		// The budget went into hints that led to no task; more may follow.
+		r.signalUnseen(commands, tenantID)
+	}
 	if err := r.retireHeld(held); err != nil {
 		return nil, false, err
 	}
@@ -205,6 +209,9 @@ func (r *TaskRepository) completeClaim(ctx context.Context, workerID string, cmd
 	if expired {
 		return row, claimExpired, nil
 	}
+	// This claim has its task. The next one can start on the rest while this
+	// one commits.
+	r.passOn(cmd, tenantID)
 	t := *row
 
 	// The lease starts now, immediately before its commit.
@@ -395,6 +402,12 @@ collect:
 	if len(hints) == 0 {
 		return nil, nil
 	}
+	if len(hints) == max {
+		// The batch is full, so there may be more for the next claim.
+		for _, cmd := range commands {
+			r.passOn(cmd, tenantID)
+		}
+	}
 
 	// Read every popped hint. Drop the bad ones (ghost / bad JSON /
 	// status != pending) by deleting only their pending key — same
@@ -464,6 +477,10 @@ collect:
 		return nil, joinErrors(err, r.retireClaimManyRows(expired, expiredAt, retiredHint))
 	}
 	committed = true
+	if len(out) == 0 && len(hints) == max {
+		// Every hint of a full batch was stale and more may follow.
+		r.signalUnseen(commands, tenantID)
+	}
 	// Lease table updates happen post-commit so a failed Pebble commit
 	// doesn't leave the in-memory state ahead of disk.
 	for i, t := range out {

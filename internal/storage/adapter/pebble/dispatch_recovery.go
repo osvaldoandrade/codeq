@@ -104,6 +104,8 @@ func (r *TaskRepository) completeRebuild(ctx context.Context) error {
 	if err == nil {
 		r.rebuiltEpoch = epoch
 		r.dispatchReady = true
+		// The rebuild may have found tasks an earlier leader accepted.
+		r.db.activity.signalAll()
 	}
 	r.rebuilding = false
 	r.dispatchCond.Broadcast()
@@ -153,6 +155,9 @@ func (r *TaskRepository) watchLeadership(src leadershipSource) {
 			r.dispatchReady = false
 			r.dispatchCond.Broadcast()
 			r.dispatchMu.Unlock()
+			// Waiting claims learn that this node no longer serves them
+			// and are answered, or forwarded, with the new leader.
+			r.db.activity.signalAll()
 			continue
 		}
 		if !rebuild() {
@@ -464,6 +469,9 @@ func (r *TaskRepository) ObserveDispatchMetrics(shard string) DispatchFootprint 
 }
 
 func (r *TaskRepository) finishHint(cmd domain.Command, tenantID string, prio int, h pendingHint, republish bool) {
+	if republish {
+		defer r.db.NoteQueueActivity(cmd, tenantID) // after the unlock
+	}
 	r.dispatchMu.Lock()
 	defer r.dispatchMu.Unlock()
 	defer r.noteFootprintLocked()
@@ -476,9 +484,16 @@ func (r *TaskRepository) finishHint(cmd domain.Command, tenantID string, prio in
 // NoteDelayed records one replicated delayed key in the process-local
 // counter. The reaper and Nack both land here so a leadership rebuild,
 // which sets the counter from a disk scan, cannot interleave with the
-// increment.
+// increment. If claims wait for the queue, its alarm is set for the new key
+// when no other is due before it.
 func (r *TaskRepository) NoteDelayed(cmd domain.Command, tenantID string) {
 	r.addDelayed(cmd, tenantID, 1)
+	if r.db.activity.waiting.Load() == 0 {
+		return
+	}
+	if ref := refOf(cmd, tenantID); r.db.activity.waitedFor(ref) {
+		r.watchDelayed(ref)
+	}
 }
 
 func (r *TaskRepository) addDelayed(cmd domain.Command, tenantID string, delta int64) {

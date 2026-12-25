@@ -123,6 +123,10 @@ type DB struct {
 	// TaskRepository.recoverLeases at NewTaskRepository time.
 	Leases *leaseTable
 
+	// activity wakes the claims that wait for a queue of this shard. See
+	// NoteQueueActivity.
+	activity queueActivity
+
 	// Absolute-only coordination. Legacy batches never acquire this lock.
 	absoluteMu         sync.Mutex
 	policyReader       TopicPolicyReader

@@ -342,7 +342,10 @@ func (r *TaskRepository) idempoStripe(key string) *sync.Mutex {
 //
 // While a Raft rebuild has not finished, the hint is skipped on purpose:
 // the rebuild scans Pebble and would otherwise pair with this send.
+//
+// Either way a claim can reach the task now, so a waiting one is woken.
 func (r *TaskRepository) publishPending(cmd domain.Command, tenantID string, prio int, seq uint64, id string) {
+	defer r.db.NoteQueueActivity(cmd, tenantID) // after the unlock
 	r.dispatchMu.Lock()
 	defer r.dispatchMu.Unlock()
 	if r.db.repl != nil && !r.dispatchReady {

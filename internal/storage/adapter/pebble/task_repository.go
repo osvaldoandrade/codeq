@@ -100,6 +100,9 @@ type TaskRepository struct {
 	overflow map[string]overflowQueue
 	// hintCap is the per-queue hint cap: maxHintsPerQueue, lowered by tests.
 	hintCap int
+	// claimFallback and delayedRecheck are the constants of the same names
+	// (claim_waiter.go), changed by tests.
+	claimFallback, delayedRecheck time.Duration
 	// footprint mirrors the sizes of the dispatch index so DispatchFootprint
 	// never waits on dispatchMu, which a rebuild holds for a whole scan.
 	footprint dispatchCounters
@@ -244,6 +247,8 @@ func openTaskRepository(db *DB, tz *time.Location, backoffPolicy string, backoff
 		inflight:           make(map[string]struct{}),
 		overflow:           make(map[string]overflowQueue),
 		hintCap:            hintCap,
+		claimFallback:      claimFallback,
+		delayedRecheck:     delayedRecheck,
 	}
 	r.dispatchCond = sync.NewCond(&r.dispatchMu)
 	// Re-seed in-memory hint queues from any pending keys that survived a
