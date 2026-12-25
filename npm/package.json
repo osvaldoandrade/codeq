@@ -15,7 +15,8 @@
     "codeq": "bin/codeq.js"
   },
   "scripts": {
-    "postinstall": "node scripts/postinstall.js"
+    "postinstall": "node scripts/postinstall.js",
+    "test": "node --test test/postinstall.test.js"
   },
   "engines": {
     "node": ">=18"

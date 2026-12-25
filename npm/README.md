@@ -10,7 +10,12 @@ The version field in `package.json` is `0.0.0-development`; the actual
 released version comes from the GitHub Releases tag. The postinstall
 script downloads `codeq-<os>-<arch>` from
 `https://github.com/osvaldoandrade/codeq/releases/download/v<version>/`
-and writes it to `npm/native/codeq`.
+and writes it to `native/codeq` in the package.
+
+Before it does so, it checks the binary against the `SHA256SUMS.txt` of the
+same release. When the checksum is another one, when the file is not in the
+list, and when the list is missing or malformed, the script prints what did
+not match and npm fails the installation.
 
 ## What you get
 
@@ -31,11 +36,16 @@ Full command surface: [docs/15-cli-reference.md](../docs/15-cli-reference.md).
 ## Install
 
 ```bash
-npm install -g @osvaldoandrade/codeq
+npm install -g --allow-scripts=@osvaldoandrade/codeq @osvaldoandrade/codeq
 codeq --help
 ```
 
 Node.js 18 or newer is required (`engines.node: ">=18"`).
+
+npm 12 and newer run the install script of a package only when you allow it,
+which is what `--allow-scripts` does. Without it the package is installed and
+the binary is missing. Older versions of npm run the script with or without
+the flag.
 
 ## Quick start (Docker Compose stack)
 
@@ -61,13 +71,7 @@ codeq install --target kubernetes --size medium --no-prompt
 ## Upgrade
 
 ```bash
-npm install -g @osvaldoandrade/codeq@latest
-```
-
-or:
-
-```bash
-npm update -g @osvaldoandrade/codeq
+npm install -g --allow-scripts=@osvaldoandrade/codeq @osvaldoandrade/codeq@latest
 ```
 
 ## Environment overrides
@@ -81,14 +85,16 @@ npm update -g @osvaldoandrade/codeq
 
 ## Troubleshooting
 
-If your platform is not in the supported matrix
-(`linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`,
-`windows/amd64`), postinstall exits non-zero and prints a source-install
-fallback:
+If your platform is not in the supported matrix (`linux`, `darwin` and
+`windows`, each for `amd64` and `arm64`), postinstall exits non-zero and
+prints a source-install fallback, which needs `git` and `go`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/osvaldoandrade/codeq/main/install.sh | sh
 ```
+
+If `codeq` says that its native binary was not found, npm did not run the
+install script. Install the package again with `--allow-scripts` as above.
 
 ## See also
 
