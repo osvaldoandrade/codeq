@@ -142,10 +142,15 @@ func (s *wakeupServer) longPoll(t *testing.T, seconds int, commands ...string) <
 	return got
 }
 
-// claimAttempts reads codeq_claim_attempts_total over all outcomes. The
-// counter is one per process, so a test that reads it does not run in
-// parallel with others.
+// claimAttempts reads codeq_claim_attempts_total over all outcomes.
 func claimAttempts(t *testing.T) float64 {
+	t.Helper()
+	return counterTotal(t, "codeq_claim_attempts_total")
+}
+
+// counterTotal sums a counter over all its series. A counter is one per
+// process, so a test that reads it does not run in parallel with others.
+func counterTotal(t *testing.T, name string) float64 {
 	t.Helper()
 	families, err := prometheus.DefaultGatherer.Gather()
 	if err != nil {
@@ -153,7 +158,7 @@ func claimAttempts(t *testing.T) float64 {
 	}
 	total := 0.0
 	for _, family := range families {
-		if family.GetName() == "codeq_claim_attempts_total" {
+		if family.GetName() == name {
 			for _, m := range family.GetMetric() {
 				total += m.GetCounter().GetValue()
 			}

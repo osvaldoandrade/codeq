@@ -53,7 +53,8 @@ func TestRaftProfile_GRPC4Shard(t *testing.T) {
 		t.Fatalf("mkdir %s: %v", outDir, err)
 	}
 
-	nodes, cleanup := startGRPCCluster(t, numNodes, numShards)
+	// Without the syncs, so that the profile shows the code and not the disk.
+	nodes, cleanup := startGRPCCluster(t, numNodes, numShards, false)
 	t.Cleanup(cleanup)
 
 	// Per-node producer session + worker client.

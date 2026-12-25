@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,6 +31,10 @@ import (
 // TestRaftBench_MultiShardScale couldn't show this because it
 // rotated nodes manually on every retry.
 //
+// It runs with fsyncOnCommit on, which is what a cluster does by default,
+// and off. The nodes share one disk, so with it on they also wait for each
+// other's syncs.
+//
 // Skipped under -short. Run with:
 //
 //	go test -tags=bench -v -run TestRaftBench_SmartRouting -count=1 -timeout=120s ./internal/bootstrap/server
@@ -45,9 +50,9 @@ func TestRaftBench_SmartRouting(t *testing.T) {
 		numNodes   = 3
 	)
 
-	measure := func(t *testing.T, numShards int) float64 {
+	measure := func(t *testing.T, numShards int, synced bool) float64 {
 		t.Helper()
-		nodes, cleanup := startSmartCluster(t, numNodes, numShards)
+		nodes, cleanup := startSmartCluster(t, numNodes, numShards, synced)
 		t.Cleanup(cleanup)
 
 		// Warmup probe via smart-routing clients (follows 307).
@@ -66,21 +71,13 @@ func TestRaftBench_SmartRouting(t *testing.T) {
 		return float64(ops.Load()) / elapsed.Seconds()
 	}
 
-	var single, multi float64
-	t.Run("3-node × 1-shard (raft + smart routing)", func(t *testing.T) {
-		single = measure(t, 1)
-		t.Logf("1-shard cycles/s: %.0f", single)
-	})
-	t.Run("3-node × 4-shard (raft + smart routing)", func(t *testing.T) {
-		multi = measure(t, 4)
-		t.Logf("4-shard cycles/s: %.0f", multi)
-	})
-
-	if single == 0 || multi == 0 {
-		t.Skip("one of the subtests didn't measure")
+	for _, synced := range []bool{true, false} {
+		for _, numShards := range []int{1, 4} {
+			t.Run(fmt.Sprintf("fsyncOnCommit=%t/shards=%d", synced, numShards), func(t *testing.T) {
+				t.Logf("fsyncOnCommit=%t, %d nodes, %d shards: %.0f cycles/s", synced, numNodes, numShards, measure(t, numShards, synced))
+			})
+		}
 	}
-	ratio := multi / single
-	t.Logf("multi-shard / single-shard ratio: %.2fx", ratio)
 }
 
 // smartNode is one in-process codeq app fronted by an httptest.Server.
@@ -95,8 +92,8 @@ type smartNode struct {
 // swaps each server's handler from a placeholder to the real engine.
 // This is the only way to construct PeerHTTPAddrs before NewApplication
 // runs — codeq's HTTP URL only exists after httptest assigns the
-// listener.
-func startSmartCluster(t *testing.T, numNodes, numShards int) ([]*smartNode, func()) {
+// listener. It returns when every Raft group has a leader.
+func startSmartCluster(t *testing.T, numNodes, numShards int, synced bool) ([]*smartNode, func()) {
 	t.Helper()
 	ports := pickThreeFreePorts(t)
 	peers := map[string]string{
@@ -117,10 +114,6 @@ func startSmartCluster(t *testing.T, numNodes, numShards int) ([]*smartNode, fun
 
 	nodes := make([]*smartNode, numNodes)
 	startOne := func(idx int, id string, bootstrap bool) {
-		pcfg, _ := json.Marshal(map[string]any{
-			"path":      t.TempDir() + "/pebble",
-			"numShards": numShards,
-		})
 		cfg := &config.Config{
 			Port:                               0,
 			Timezone:                           "UTC",
@@ -146,7 +139,7 @@ func startSmartCluster(t *testing.T, numNodes, numShards int) ([]*smartNode, fun
 			WorkerAuthProvider:                 "static",
 			WorkerAuthConfig:                   json.RawMessage(`{"token":"dev-token","subject":"worker-dev","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],"eventTypes":["*"],"raw":{"tenantId":"dev-tenant"}}`),
 			PersistenceProvider:                "pebble",
-			PersistenceConfig:                  pcfg,
+			PersistenceConfig:                  raftStorage(t.TempDir()+"/pebble", numShards, synced),
 			Raft: config.RaftConfig{
 				Enabled:             true,
 				SelfID:              id,
@@ -155,13 +148,11 @@ func startSmartCluster(t *testing.T, numNodes, numShards int) ([]*smartNode, fun
 				Peers:               peers,
 				PeerHTTPAddrs:       httpAddrs,
 				MuxEnabled:          true,
-				HeartbeatMS:         50,
-				ElectionMS:          50,
-				LeaderLeaseMS:       50,
 				CommitMS:            10,
 				ApplyTimeoutSeconds: 3,
 			},
 		}
+		benchTimeouts(&cfg.Raft)
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("[%s] validate: %v", id, err)
 		}
@@ -179,6 +170,7 @@ func startSmartCluster(t *testing.T, numNodes, numShards int) ([]*smartNode, fun
 	startOne(1, "node-2", false)
 	startOne(2, "node-3", false)
 	startOne(0, "node-1", true)
+	waitForLeaders(t, nodes[0].app, nodes[1].app, nodes[2].app)
 
 	cleanup := func() {
 		for _, n := range nodes {
@@ -206,7 +198,7 @@ func smartSubmit(t *testing.T, nodes []*smartNode, n int, timeout time.Duration)
 	for i := range n {
 		node := nodes[int(counter.Add(1))%len(nodes)]
 		body := fmt.Sprintf(`{"command":"GENERATE_MASTER","payload":{"probe":%d},"priority":5}`, i)
-		id := smartPost(t, client, node.server.URL+"/v1/codeq/tasks", body, timeout)
+		id := smartPost(client, node.server.URL+"/v1/codeq/tasks", body, timeout)
 		if id != "" {
 			out = append(out, id)
 		}
@@ -230,7 +222,7 @@ func runSmartCycle(ctx context.Context, nodes []*smartNode, concurrency int, ops
 					return
 				}
 				node := nodes[int(counter.Add(1))%len(nodes)]
-				taskID := smartPost(nil, client, node.server.URL+"/v1/codeq/tasks",
+				taskID := smartPost(client, node.server.URL+"/v1/codeq/tasks",
 					fmt.Sprintf(`{"command":"GENERATE_MASTER","payload":{"g":%d},"priority":5}`, id), 0)
 				if taskID == "" {
 					continue
@@ -248,9 +240,9 @@ func runSmartCycle(ctx context.Context, nodes []*smartNode, concurrency int, ops
 					continue
 				}
 				node = nodes[int(counter.Add(1))%len(nodes)]
-				_ = smartPostRaw(client, node.server.URL+"/v1/codeq/tasks/"+cid+"/result",
+				done := smartPostRaw(client, node.server.URL+"/v1/codeq/tasks/"+cid+"/result",
 					`{"status":"COMPLETED","result":{"ok":true}}`)
-				if ops != nil {
+				if ops != nil && done != "" {
 					ops.Add(1)
 				}
 			}
@@ -259,50 +251,39 @@ func runSmartCycle(ctx context.Context, nodes []*smartNode, concurrency int, ops
 	wg.Wait()
 }
 
+// smartTransport keeps a connection per node for every goroutine that sends
+// requests. The default transport keeps two per node and opens a new one for
+// most requests, which measures the client and takes every free port of the
+// machine within seconds.
+var smartTransport = &http.Transport{MaxIdleConnsPerHost: 64}
+
 // newSmartClient returns an http.Client that follows 307 redirects
 // (default behavior — POST + body preserved per RFC 7231). Timeouts
 // kept high so a long redirect chain across a slow election doesn't
 // poison the measurement.
 func newSmartClient(timeout time.Duration) *http.Client {
-	return &http.Client{Timeout: timeout}
+	return &http.Client{Timeout: timeout, Transport: smartTransport}
 }
 
-func smartPost(t *testing.T, client *http.Client, url, body string, timeout time.Duration) string {
-	t.Helper()
-	deadline := time.Now()
-	if timeout > 0 {
-		deadline = deadline.Add(timeout)
-	}
+// smartPost submits a task and returns its ID. It tries once, and again until
+// the timeout is over.
+func smartPost(client *http.Client, url, body string, timeout time.Duration) string {
+	deadline := time.Now().Add(timeout)
 	for {
-		req, _ := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer dev-token")
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := client.Do(req)
-		if err != nil {
-			if timeout == 0 || time.Now().After(deadline) {
-				return ""
-			}
-			time.Sleep(20 * time.Millisecond)
-			continue
+		var task struct{ ID string }
+		if json.Unmarshal([]byte(smartPostRaw(client, url, body)), &task) == nil && task.ID != "" {
+			return task.ID
 		}
-		if resp.StatusCode == http.StatusAccepted {
-			var out map[string]any
-			_ = json.NewDecoder(resp.Body).Decode(&out)
-			resp.Body.Close()
-			id, _ := out["id"].(string)
-			return id
-		}
-		resp.Body.Close()
-		if timeout == 0 {
-			return ""
-		}
-		if time.Now().After(deadline) {
+		if !time.Now().Before(deadline) {
 			return ""
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 }
 
+// smartPostRaw returns the body of an answer with status 200 or 202 and nothing
+// for any other. It reads every body to its end, because a connection with an
+// unread rest is not used again.
 func smartPostRaw(client *http.Client, url, body string) string {
 	req, _ := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer dev-token")
@@ -312,10 +293,9 @@ func smartPostRaw(client *http.Client, url, body string) string {
 		return ""
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
+	answer, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
 		return ""
 	}
-	b := make([]byte, 4096)
-	n, _ := resp.Body.Read(b)
-	return string(b[:n])
+	return string(answer)
 }

@@ -51,7 +51,8 @@ func TestRaftProfile_4Shard(t *testing.T) {
 		t.Fatalf("mkdir %s: %v", outDir, err)
 	}
 
-	nodes, cleanup := startSmartCluster(t, numNodes, numShards)
+	// Without the syncs, so that the profile shows the code and not the disk.
+	nodes, cleanup := startSmartCluster(t, numNodes, numShards, false)
 	t.Cleanup(cleanup)
 
 	// Warmup so every shard has a leader before the measurement window

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -21,7 +22,8 @@ import (
 // TestRaftBench_VsSingleNode measures full-cycle (create → claim →
 // result) throughput against a 3-node raft cluster and a single-node
 // Pebble baseline using the same REST harness. Apples-to-apples — the
-// difference is purely the raft.Apply overhead per write.
+// difference is purely the raft.Apply overhead per write. Neither waits
+// for the disk (fsyncOnCommit is false). By default a cluster would.
 //
 // Skipped under -short. Run with:
 //
@@ -31,7 +33,7 @@ import (
 // loopback 3-node cluster the figure depends heavily on the host;
 // the test prints both numbers and only fails if raft throughput
 // drops below ~30% of the single-node baseline (the floor we expect
-// from 1 raft RTT + 2 follower fsync on every write).
+// from 1 raft RTT on every write).
 func TestRaftBench_VsSingleNode(t *testing.T) {
 	if testing.Short() {
 		t.Skip("bench is long; run without -short")
@@ -74,7 +76,7 @@ func TestRaftBench_VsSingleNode(t *testing.T) {
 				}
 			}
 		})
-		leader, _ := waitForLeader(t, nodes, 5*time.Second)
+		leader, _ := waitForLeader(t, nodes, wait.DefaultTimeout)
 
 		_, raftOps := runCycleBench(t, leader.server, warmup, window, concurrent)
 		t.Logf("raft 3-node REST cycles/s: %.0f", raftOps)
@@ -93,11 +95,12 @@ func TestRaftBench_VsSingleNode(t *testing.T) {
 
 var baselineCycles atomic.Int64
 
-// benchTimeouts are the Raft timeouts the benchmarks have always run with. They
-// set how often a leader sends heartbeats, so with others the numbers could not be
-// compared with older ones.
+// benchTimeouts leaves the timeouts of Raft at their defaults, which is what a
+// cluster runs with. The benchmarks used to set 50 ms. That is too short for nodes
+// that sync: a busy disk delays a vote for longer, and a cluster that elects a
+// leader takes no writes.
 func benchTimeouts(cfg *config.RaftConfig) {
-	cfg.HeartbeatMS, cfg.ElectionMS, cfg.LeaderLeaseMS = 50, 50, 50
+	cfg.HeartbeatMS, cfg.ElectionMS, cfg.LeaderLeaseMS = 0, 0, 0
 }
 
 // startSingleNodeBenchServer brings up a non-raft Pebble Application
