@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -142,11 +144,20 @@ func (c *versionCluster) restart(n *versionNode, b build, change func(*config.Co
 	c.start(n, b, change)
 }
 
-// asBuild answers GET /version the way the given release does.
+// isQueueControl reports whether a path is one of the routes that pause, resume
+// and purge a queue. They came with v0.7.0.
+func isQueueControl(route string) bool {
+	return strings.HasPrefix(route, pathAdminQueues) && slices.Contains([]string{pauseAction, endOfPause, purgeAction}, path.Base(route))
+}
+
+// asBuild answers GET /version the way the given release does, and has no
+// route that came after it.
 func asBuild(engine http.Handler, b build) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/version" && b == noRoute:
+			http.NotFound(w, r)
+		case b != current && isQueueControl(r.URL.Path):
 			http.NotFound(w, r)
 		case r.URL.Path == "/version" && b == buildOnly:
 			_, _ = w.Write([]byte(`{"version":"0.6.0","commit":"abc","builtAt":"unknown","goVersion":"go1.26"}`))

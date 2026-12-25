@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,13 +36,21 @@ type wakeupServer struct {
 	url        string
 	client     *http.Client
 	streamAddr string
+	// stop ends the server before the test does.
+	stop func()
 }
 
 func startWakeupServer(t *testing.T, shards int) *wakeupServer {
 	t.Helper()
+	return startWakeupServerAt(t, t.TempDir(), shards)
+}
+
+// startWakeupServerAt starts the server over the data directory dir.
+func startWakeupServerAt(t *testing.T, dir string, shards int) *wakeupServer {
+	t.Helper()
 	cfg := staticForwardConfig(t)
 	cfg.PersistenceProvider = topicTestStorageProvider
-	cfg.PersistenceConfig, _ = json.Marshal(map[string]any{topicPersistencePathKey: t.TempDir(), fwdNumShards: shards})
+	cfg.PersistenceConfig, _ = json.Marshal(map[string]any{topicPersistencePathKey: dir, fwdNumShards: shards})
 	cfg.WorkerStreamAddr = "127.0.0.1:" + pickThreeFreePorts(t)[0]
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
@@ -52,36 +61,43 @@ func startWakeupServer(t *testing.T, shards int) *wakeupServer {
 	}
 	SetupMappings(app)
 	srv := httptest.NewServer(app.Engine)
-	t.Cleanup(func() {
+	stop := sync.OnceFunc(func() {
 		srv.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_ = app.TracingShutdown(ctx)
 	})
+	t.Cleanup(stop)
 	wait.Listening(t, cfg.WorkerStreamAddr)
-	return &wakeupServer{url: srv.URL, client: srv.Client(), streamAddr: cfg.WorkerStreamAddr}
+	return &wakeupServer{url: srv.URL, client: srv.Client(), streamAddr: cfg.WorkerStreamAddr, stop: stop}
+}
+
+// call sends one request. It is safe to call from any goroutine.
+func (s *wakeupServer) call(t *testing.T, method, path string, body map[string]any) apiResult {
+	t.Helper()
+	raw, _ := json.Marshal(body)
+	req, _ := http.NewRequest(method, s.url+path, bytes.NewReader(raw))
+	req.Header.Set("Authorization", "Bearer "+fwdToken)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := s.client.Do(req)
+	if err != nil {
+		t.Errorf("%s %s: %v", method, path, err)
+		return apiResult{}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ = io.ReadAll(resp.Body)
+	out := apiResult{status: resp.StatusCode, raw: string(raw)}
+	_ = json.Unmarshal(raw, &out.body)
+	return out
 }
 
 // post reports the status and the "id" of the answer. It is safe to call from
 // any goroutine.
 func (s *wakeupServer) post(t *testing.T, path string, body map[string]any) (int, string) {
 	t.Helper()
-	raw, _ := json.Marshal(body)
-	req, _ := http.NewRequest(http.MethodPost, s.url+path, bytes.NewReader(raw))
-	req.Header.Set("Authorization", "Bearer "+fwdToken)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := s.client.Do(req)
-	if err != nil {
-		t.Errorf("POST %s: %v", path, err)
-		return 0, ""
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, _ = io.ReadAll(resp.Body)
-	var out struct {
-		ID string `json:"id"`
-	}
-	_ = json.Unmarshal(raw, &out)
-	return resp.StatusCode, out.ID
+	r := s.call(t, http.MethodPost, path, body)
+	id, _ := r.body[keyID].(string)
+	return r.status, id
 }
 
 func (s *wakeupServer) create(t *testing.T, fields map[string]any) string {

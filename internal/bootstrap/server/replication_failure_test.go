@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
@@ -67,6 +68,7 @@ func newReplicatedApp(t *testing.T) *replicatedApp {
 	ctx := context.Background()
 	const (
 		command = "replicated"
+		halted  = "halted" // a paused queue
 		tenant  = "tenant-a"
 		worker  = "worker-1"
 	)
@@ -81,6 +83,8 @@ func newReplicatedApp(t *testing.T) *replicatedApp {
 	t.Cleanup(func() { _ = db.Close() })
 	tasks, err := pebblestore.OpenTaskRepository(db, time.UTC, "fixed", 1, 5)
 	must(err)
+	queueStates, err := pebblestore.OpenQueueStateStore(db)
+	must(err)
 	discard := slog.New(slog.DiscardHandler)
 	app := &Application{
 		Config:    &config.Config{},
@@ -88,6 +92,7 @@ func newReplicatedApp(t *testing.T) *replicatedApp {
 		Scheduler: services.NewSchedulerService(tasks, nil, nil, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900),
 		Results:   services.NewResultsService(pebblestore.NewResultRepository(db, time.UTC), nil, nil, discard, time.Now, time.UTC),
 		Subs:      services.NewSubscriptionService(pebblestore.NewSubscriptionRepository(db, time.UTC), nil),
+		Queues:    queuesapp.NewService(queueStates, tasks, nil, func() error { return nil }, discard, time.Now),
 		Topics:    topicsapp.NewService(pebblestore.NewTopicStore(db), time.Now),
 		Schedules: schedulesapp.NewService(pebblestore.NewScheduleStore(db), schedulesapp.ParseCron, time.Now),
 		Logger:    discard,
@@ -131,6 +136,8 @@ func newReplicatedApp(t *testing.T) *replicatedApp {
 	waiting := create().ID
 	subscription, err := app.Subs.Create(ctx, tenant, "https://example.com/hook", []domain.Command{command}, "", "", 600, 0)
 	must(err)
+	_, err = app.Queues.Pause(ctx, halted, tenant, "admin", "")
+	must(err)
 
 	out := &replicatedApp{engine: app.Engine, raft: &failingRaft{}}
 	db.AttachReplicator(out.raft)
@@ -157,6 +164,9 @@ func newReplicatedApp(t *testing.T) *replicatedApp {
 		"POST /v1/codeq/admin/tasks/:id/requeue":             {pathAdminTask(dead) + "/requeue", "admin", nil},
 		"DELETE /v1/codeq/admin/tasks/:id":                   {pathAdminTask(waiting), "admin", nil},
 		"POST /v1/codeq/admin/queues/:command/dlq/requeue":   {pathAdminQueues + "/" + command + "/dlq/requeue", "admin", nil},
+		"POST /v1/codeq/admin/queues/:command/pause":         {pathAdminQueues + "/" + command + "/" + pauseAction, "admin", nil},
+		"POST /v1/codeq/admin/queues/:command/resume":        {pathAdminQueues + "/" + halted + "/" + endOfPause, "admin", nil},
+		"POST /v1/codeq/admin/queues/:command/purge":         {pathAdminQueues + "/" + command + "/" + purgeAction + "?state=ready", "admin", nil},
 		"POST /v1/codeq/admin/tasks/cleanup":                 {pathCleanup, "admin", nil},
 	}
 	return out
