@@ -90,6 +90,14 @@ func TestWriteAnswersWithCodeAndMessage(t *testing.T) {
 			body: `{"error":"storage_capacity","message":"` + domain.ErrStorageCapacity.Message + `"}`, retryAfter: "30",
 		},
 		{
+			name: "a full queue", err: domain.ErrQueueFull.Withf("full"), status: http.StatusTooManyRequests,
+			body: `{"error":"queue_full","message":"full"}`, retryAfter: "5",
+		},
+		{
+			name: "a quota that no waiting frees", err: domain.ErrQuotaExceeded, status: http.StatusTooManyRequests,
+			body: `{"error":"quota_exceeded","message":"` + domain.ErrQuotaExceeded.Message + `"}`,
+		},
+		{
 			name: "a topic field", err: &queuetopic.ValidationError{Field: "maxAttempts", Message: "must be positive"}, status: http.StatusUnprocessableEntity,
 			body: `{"error":"validation_failed","field":"maxAttempts","message":"invalid maxAttempts: must be positive"}`,
 		},

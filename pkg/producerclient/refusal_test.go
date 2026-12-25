@@ -18,7 +18,7 @@ func TestRefusalCarriesTheCodeOfTheServer(t *testing.T) {
 		t.Fatalf("refusal = %+v; want the message without the code", refused)
 	}
 	// A code this client does not know still reaches the caller.
-	if err := refusal(&producerpb.CreateAck{Code: "queue_full", ErrorMessage: "queue_full: come back later"}); domain.CodeOf(err) != "queue_full" {
+	if err := refusal(&producerpb.CreateAck{Code: "out_of_paper", ErrorMessage: "out_of_paper: come back later"}); domain.CodeOf(err) != "out_of_paper" {
 		t.Fatalf("unknown code: %v", err)
 	}
 	// A server that predates the code field.
