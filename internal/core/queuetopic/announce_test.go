@@ -18,11 +18,12 @@ func TestNotYetEnforcedNamesWhatWillChange(t *testing.T) {
 		deadLetter bool
 		want       []string
 	}{
-		"nothing changes":                       {quiet, false, nil},
-		"fewer priorities":                      {with(func(p *Policy) { p.PriorityTiers = []int{1, 3} }), false, []string{fieldPriorityTiers}},
-		"ten is not a priority of a task":       {with(func(p *Policy) { p.PriorityTiers = []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10} }), false, []string{fieldPriorityTiers}},
-		"other attempts than the server's":      {with(func(p *Policy) { p.MaxAttempts = 10 }), false, []string{fieldMaxAttempts}},
-		"the dead-letter topic exists":          {quiet, true, []string{fieldDeadLetter}},
+		"nothing changes":                           {quiet, false, nil},
+		"fewer priorities":                          {with(func(p *Policy) { p.PriorityTiers = []int{1, 3} }), false, []string{fieldPriorityTiers}},
+		"ten is not a priority of a task":           {with(func(p *Policy) { p.PriorityTiers = []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10} }), false, []string{fieldPriorityTiers}},
+		"other attempts than the server's":          {with(func(p *Policy) { p.MaxAttempts = 10 }), false, []string{fieldMaxAttempts}},
+		"the dead-letter topic exists":              {quiet, true, []string{fieldDeadLetter}},
+		"absolute expiry is not dead-letter routed": {with(func(p *Policy) { p.AbsoluteExpiry = true }), true, nil},
 		"retention":                             {with(func(p *Policy) { p.RetentionSeconds = 60 }), false, []string{fieldRetention}},
 		"retention applied by absolute expiry":  {with(func(p *Policy) { p.RetentionSeconds, p.AbsoluteExpiry = 60, true }), false, nil},
 		"consumers":                             {with(func(p *Policy) { p.MaxConsumers = 3 }), false, []string{fieldMaxConsumers}},

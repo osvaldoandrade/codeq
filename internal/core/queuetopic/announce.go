@@ -15,7 +15,8 @@ func (t Topic) NotYetEnforced(serverMaxAttempts int, deadLetterExists bool) []st
 	if t.Policy.MaxAttempts != serverMaxAttempts {
 		fields = append(fields, fieldMaxAttempts)
 	}
-	if deadLetterExists && t.Policy.DeadLetterTopicRef != "" {
+	// Tasks with absolute expiry are not routed: the copy would outlive them.
+	if deadLetterExists && t.Policy.DeadLetterTopicRef != "" && !t.Policy.AbsoluteExpiry {
 		fields = append(fields, fieldDeadLetter)
 	}
 	// With absolute expiry the retention is applied already.
