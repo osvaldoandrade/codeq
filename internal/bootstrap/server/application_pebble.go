@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -73,8 +74,7 @@ type pebbleRuntime struct {
 	guard         *diskguard.Guard
 	// workers are the open worker streams. The scheduler tells them of cancel
 	// requests.
-	workers     *worker.Sessions
-	monitorDone chan struct{}
+	workers *worker.Sessions
 	// dataDir is the data directory, checked against numShards.
 	dataDir *datadir.Directory
 	// gate answers which features the cluster may use. Whatever writes a
@@ -82,11 +82,10 @@ type pebbleRuntime struct {
 	gate *clusterversion.Gate
 	// member is this node as a member of its cluster, and peers asks the
 	// other members which versions they support.
-	member     *clusterMember
-	peers      *peerversion.Client
-	raiserDone chan struct{}
-	// reapers wait for the reaper of a shard to end, each for its own.
-	reapers []func()
+	member *clusterMember
+	peers  *peerversion.Client
+	// loops holds the wait of every loop that background has started.
+	loops []func()
 	// stopTracing flushes and stops the span exporter; nil until startTracing.
 	stopTracing func(context.Context) error
 	// pressure is used only by the storage monitor goroutine.
@@ -598,8 +597,9 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 	rt.limiter = ratelimit.NewInMemoryLimiter()
 	rt.workers = worker.NewSessions()
 	rt.startTracing()
-	notifier, cleanup, callback := rt.notificationServices()
+	notifier, callback := rt.notificationServices()
 	rt.startReapers(notifier, callback)
+	rt.startSubscriptionCleanup()
 	scheduler := services.NewSchedulerService(
 		rt.taskRepo, notifier, callback, rt.loc, time.Now,
 		rt.cfg.DefaultLeaseSeconds, rt.cfg.RequeueInspectLimit, rt.cfg.MaxAttemptsDefault,
@@ -613,7 +613,6 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 	results := services.NewResultsService(
 		rt.resultRepo, providers.NewLocalUploader(rt.cfg.LocalArtifactsDir), callback, rt.logger, time.Now, rt.loc,
 	)
-	go cleanup.Start(rt.bgCtx)
 	app := rt.newApplication(rt.httpEngine(), scheduler, results)
 	app.Schedules = rt.startSchedules(notifier, callback)
 	app.Queues = rt.newQueueService(notifier)
@@ -658,18 +657,23 @@ func (rt *pebbleRuntime) flushTracing(ctx context.Context) {
 	rt.stopTracing = nil
 }
 
-func (rt *pebbleRuntime) notificationServices() (services.NotifierService, services.SubscriptionCleanupService, services.ResultCallbackService) {
+func (rt *pebbleRuntime) notificationServices() (services.NotifierService, services.ResultCallbackService) {
 	rt.subs = services.NewSubscriptionService(rt.subRepo, rt.webhookPolicy)
 	bucket := ratelimit.Bucket(rt.cfg.RateLimit.Webhook)
 	notifier := services.NewNotifierService(rt.subRepo, rt.logger, rt.cfg.WebhookHmacSecret, rt.cfg.SubscriptionMinIntervalSeconds, rt.limiter, bucket, rt.webhook,
 		services.WithPausedQueues(rt.queueStates.Paused))
-	cleanup := services.NewSubscriptionCleanupService(rt.subRepo, rt.logger, rt.cfg.SubscriptionCleanupIntervalSeconds)
 	callback := services.NewResultCallbackService(
 		rt.logger, rt.cfg.WebhookHmacSecret, rt.cfg.ResultWebhookMaxAttempts,
 		rt.cfg.ResultWebhookBaseBackoffSeconds, rt.cfg.ResultWebhookMaxBackoffSeconds,
 		rt.limiter, bucket, rt.webhook,
 	)
-	return notifier, cleanup, callback
+	return notifier, callback
+}
+
+// startSubscriptionCleanup removes expired subscriptions in the background.
+func (rt *pebbleRuntime) startSubscriptionCleanup() {
+	cleanup := services.NewSubscriptionCleanupService(rt.subRepo, rt.logger, rt.cfg.SubscriptionCleanupIntervalSeconds)
+	rt.background(cleanup.Start)
 }
 
 // newQueueService builds the service that pauses, resumes and purges queues. It
@@ -708,7 +712,7 @@ func (rt *pebbleRuntime) startReapers(notifier services.NotifierService, callbac
 			// (ADR 0015), never on a state older than the committed log.
 			shardOpts.LeaderReady = repo.EnsureLeaderDispatch
 		}
-		rt.reapers = append(rt.reapers, pebblestore.NewReaper(shardDB, rt.loc, rt.logger, shardOpts).Start(rt.bgCtx))
+		rt.background(pebblestore.NewReaper(shardDB, rt.loc, rt.logger, shardOpts).Start)
 	}
 }
 
@@ -740,7 +744,7 @@ func (rt *pebbleRuntime) startSchedules(notifier services.NotifierService, callb
 		Logger: rt.logger, LeaderGate: rt.firesSchedules,
 		Upgraded: func() bool { return rt.gate.Enabled(clusterversion.SchedulesV2) },
 	}
-	schedulesapp.NewRunner(store, creator, schedulesapp.ParseCron, opts).Start(rt.bgCtx)
+	rt.background(schedulesapp.NewRunner(store, creator, schedulesapp.ParseCron, opts).Start)
 	available := func() error { return rt.gate.Require(clusterversion.ScheduleCatalog) }
 	return schedulesapp.NewService(schedulesapp.NewGatedStore(store, available), schedulesapp.ParseCron, time.Now,
 		schedulesapp.WithWebhookPolicy(rt.webhookPolicy),
@@ -901,18 +905,19 @@ func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.Schedu
 }
 
 // startStorageMonitor samples the data volume (when guarded) and Pebble
-// engine health on a timer. Like the raiser, it starts after every step that
-// can fail, so no failure path has to stop it.
+// engine health on a timer.
 func (rt *pebbleRuntime) startStorageMonitor() {
-	rt.monitorDone = make(chan struct{})
-	go func() {
-		defer close(rt.monitorDone)
-		if rt.guard != nil {
-			rt.guard.Run(rt.bgCtx, rt.observeEngines)
-			return
-		}
-		runEvery(rt.bgCtx, diskguard.DefaultInterval, rt.observeEngines)
-	}()
+	rt.background(func(ctx context.Context) (wait func()) {
+		var monitor sync.WaitGroup
+		monitor.Go(func() {
+			if rt.guard != nil {
+				rt.guard.Run(ctx, rt.observeEngines)
+				return
+			}
+			runEvery(ctx, diskguard.DefaultInterval, rt.observeEngines)
+		})
+		return monitor.Wait
+	})
 }
 
 func (rt *pebbleRuntime) observeEngines() {
@@ -988,31 +993,36 @@ func runEvery(ctx context.Context, interval time.Duration, fn func()) {
 	}
 }
 
-// stopStorageMonitor waits for the monitor so it never samples a closed DB.
-func (rt *pebbleRuntime) stopStorageMonitor() {
-	if rt.monitorDone != nil {
-		<-rt.monitorDone
-	}
+// background starts a loop that runs until the server stops. start gets the
+// context that ends then, and returns a function that waits for the loop to end.
+//
+// Every loop that uses a store is started here. stopLoops waits for all of them
+// before a store closes, because reading a closed store is a panic.
+func (rt *pebbleRuntime) background(start func(ctx context.Context) (wait func())) {
+	rt.loops = append(rt.loops, start(rt.bgCtx))
 }
 
-// stopReapers waits for the reapers. The one of a shard reads the topic catalog
-// too, which is in the store of the first shard.
-func (rt *pebbleRuntime) stopReapers() {
-	for _, wait := range rt.reapers {
+// stopLoops tells the loops to stop and returns when the last one has ended.
+//
+// Raft is still open then, so a loop that waits for a commit gets its answer. It
+// does not wait for long when the quorum is gone: this node gives up the lead
+// within its leader lease, and that answers every commit in progress.
+func (rt *pebbleRuntime) stopLoops() {
+	if rt.bgCancel != nil {
+		rt.bgCancel()
+	}
+	for _, wait := range rt.loops {
 		wait()
 	}
 }
 
 func (rt *pebbleRuntime) shutdown(ctx context.Context, worker, producer *grpcServerHandle) error {
 	_ = rt.limiter.Close()
-	rt.bgCancel()
-	rt.stopStorageMonitor()
-	rt.stopReapers()
+	rt.stopLoops()
 	stopGRPCServer(ctx, worker)
 	stopGRPCServer(ctx, producer)
 	rt.flushTracing(ctx)
 	rt.closeRaft("raft close")
-	rt.stopRaiser()
 	rt.closeMux("mux acceptor close")
 	rt.closeDBs("pebble close")
 	return nil
@@ -1022,10 +1032,7 @@ func (rt *pebbleRuntime) closeAfterFailure() {
 	if rt.limiter != nil {
 		_ = rt.limiter.Close()
 	}
-	if rt.bgCancel != nil {
-		rt.bgCancel()
-	}
-	rt.stopReapers()
+	rt.stopLoops()
 	rt.flushTracing(context.Background())
 	rt.closeRaft("raft close after startup failure")
 	if rt.mux != nil {

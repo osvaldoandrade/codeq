@@ -351,19 +351,11 @@ func (rt *pebbleRuntime) startRaiser() {
 	store := pebblestore.NewClusterStore(rt.dbs[0], rt.raftNodes[0].SetGuarded)
 	raiser := upgrade.NewRaiser(rt.member.report, raftCluster{groups: rt.raftNodes}, rt.peers, store,
 		upgrade.Options{Retry: raiseRetry, Logger: rt.logger})
-	rt.raiserDone = make(chan struct{})
-	go func() {
-		defer close(rt.raiserDone)
-		raiser.Run(rt.bgCtx)
-	}()
-}
-
-// stopRaiser waits for the raiser to end. Raft is closed before, which ends
-// a raise that waits for a quorum.
-func (rt *pebbleRuntime) stopRaiser() {
-	if rt.raiserDone != nil {
-		<-rt.raiserDone
-	}
+	rt.background(func(ctx context.Context) (wait func()) {
+		var rounds sync.WaitGroup
+		rounds.Go(func() { raiser.Run(ctx) })
+		return rounds.Wait
+	})
 }
 
 // newPeers returns the client that asks the peers for their version.

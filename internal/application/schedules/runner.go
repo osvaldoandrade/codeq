@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"math/rand/v2"
+	"sync"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
@@ -124,8 +125,12 @@ func NewRunner(store Store, tasks Tasks, parse schedule.Parser, opts RunnerOptio
 func always() bool { return true }
 
 // Start runs the loop until ctx is done.
-func (r *Runner) Start(ctx context.Context) {
-	go func() {
+//
+// wait returns when the loop has ended. Until then it may be in the middle of a
+// slot, which reads the store and writes to it, so the store must stay open.
+func (r *Runner) Start(ctx context.Context) (wait func()) {
+	var loop sync.WaitGroup
+	loop.Go(func() {
 		ticker := time.NewTicker(r.interval)
 		defer ticker.Stop()
 		for {
@@ -136,7 +141,8 @@ func (r *Runner) Start(ctx context.Context) {
 				r.tick(ctx)
 			}
 		}
-	}()
+	})
+	return loop.Wait
 }
 
 // tick settles every due slot. Errors are logged and retried on the next
