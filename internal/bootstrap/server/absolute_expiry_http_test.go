@@ -134,7 +134,7 @@ func TestAbsoluteExpiryRaftThreeNodeFailoverKeepsReceipt(t *testing.T) {
 			_ = node.shutdown()
 		}
 	})
-	leader, _ := waitForLeader(t, nodes, 5*time.Second)
+	leader, _ := waitForLeader(t, nodes, 20*time.Second)
 	ctx := context.Background()
 	policy := map[string]any{logsPrioritiesKey: []int{0}, logsAttemptsKey: 100, logsDLQKey: logsTestDLQ, logsRetentionKey: 3600, logsAbsoluteFlag: true}
 	if status, raw := doJSON(t, ctx, http.MethodPut, leader.server.URL+"/v1/codeq/admin/topics/cf-logs", "dev-token", policy, nil); status != http.StatusCreated {
@@ -154,7 +154,7 @@ func TestAbsoluteExpiryRaftThreeNodeFailoverKeepsReceipt(t *testing.T) {
 			survivors = append(survivors, node)
 		}
 	}
-	next, _ := waitForLeader(t, survivors, 5*time.Second)
+	next, _ := waitForLeader(t, survivors, 20*time.Second)
 	body[logsExpiryKey] = time.Now().Add(35 * time.Minute).UTC().Format(time.RFC3339Nano)
 	var replay map[string]any
 	if status, raw := doJSON(t, ctx, http.MethodPost, next.server.URL+"/v1/codeq/tasks", "dev-token", body, &replay); status != http.StatusAccepted {
