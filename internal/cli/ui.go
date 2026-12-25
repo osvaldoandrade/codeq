@@ -31,7 +31,9 @@ func helpTemplate(ui *ui) string {
 	title := ui.title("codeq")
 	return fmt.Sprintf(`%s — CLI for codeQ
 
-Usage:
+{{with .Long}}{{.}}
+
+{{end}}Usage:
   {{.UseLine}}
 
 Commands:
@@ -53,6 +55,7 @@ Examples:
   codeq task create --event render_video --priority 5 --payload '{"jobId":500}'
   codeq worker start --events render_video --concurrency 5
   codeq queue inspect render_video
+  codeq cluster members
   codeq install --target kubernetes --size small
 
 `, title, configPath())
