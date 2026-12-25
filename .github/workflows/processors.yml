@@ -1,0 +1,65 @@
+# Temporary, for the measurements of issue 880. This file lives on the branch
+# below only and goes away with it.
+name: Processors for syncs
+
+on:
+  push:
+    branches:
+      - trial/880-processors
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: .go-version
+          cache: false
+
+      - name: The machine
+        run: |
+          date -u
+          echo "image $ImageOS $ImageVersion"
+          uname -srm
+          go version
+          echo "nproc $(nproc)"
+          lscpu | grep -E "Model name|Thread|Core|MHz"
+          free -g
+          echo "controllers: $(cat /sys/fs/cgroup/cgroup.controllers) | in use: $(cat /sys/fs/cgroup/cgroup.subtree_control)"
+          grep -E "CONFIG_HZ=|BLK_DEV_NULL_BLK=" "/boot/config-$(uname -r)" || true
+
+      - name: Build
+        run: |
+          go build -o "$RUNNER_TEMP/codeq-server" ./cmd/server
+          go test -c -tags=bench -o "$RUNNER_TEMP/bench.test" ./internal/bootstrap/server
+
+      - name: A slow disk for every node
+        run: |
+          sudo modprobe -r null_blk 2> /dev/null || true
+          sudo modprobe null_blk nr_devices=3 gb=16 bs=4096 memory_backed=1 discard=1 irqmode=2 completion_nsec=300000 hw_queue_depth=128
+          for n in 0 1 2; do
+            sudo mkfs.ext4 -q -E lazy_itable_init=0,lazy_journal_init=0 "/dev/nullb$n"
+            sudo mkdir -p "/mnt/slow$n"
+            sudo mount -o discard "/dev/nullb$n" "/mnt/slow$n"
+          done
+          grep " /mnt/slow" /proc/mounts
+          echo "every write takes $(cat /sys/module/null_blk/parameters/completion_nsec) ns"
+
+      - name: Measure
+        run: |
+          grep -q cpu /sys/fs/cgroup/cgroup.subtree_control || echo +cpu | sudo tee /sys/fs/cgroup/cgroup.subtree_control
+          for round in 1 2 3; do
+            echo "== round $round, $(date -u +%T)"
+            sudo env BENCH_SERVER="$RUNNER_TEMP/codeq-server" BENCH_DISKS=/mnt/slow0:/mnt/slow1:/mnt/slow2 BENCH_WINDOW=6s \
+              "$RUNNER_TEMP/bench.test" -test.run='^TestRaftBench_Processes$' -test.timeout=50m -test.v > "$RUNNER_TEMP/round.log" 2>&1 || echo "failed: $?"
+            grep -E "^RESULT|--- FAIL|_test\.go:[0-9]+:|panic|^PASS|^FAIL" "$RUNNER_TEMP/round.log" || true
+            free -m | head -2
+            df -m /mnt/slow0 | tail -1
+          done

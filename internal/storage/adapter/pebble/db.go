@@ -18,6 +18,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
+	"github.com/osvaldoandrade/codeq/internal/trial"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -300,6 +301,7 @@ func Open(opts Options) (*DB, error) {
 	cache := pebbledb.NewCache(opts.CacheBytes)
 	defer cache.Unref()
 	pOpts := &pebbledb.Options{
+		FS: trial.FS(),
 		// Bloom filters speed up negative point lookups (HGET-style misses
 		// on the ghost path). Bits-per-key 10 is the standard trade-off
 		// (~1% FP rate, ~10 bits per key memory).
