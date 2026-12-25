@@ -8,7 +8,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -25,11 +25,11 @@ func TestStreamCreatesDrawOnTheRateOfTheTenant(t *testing.T) {
 
 	send := func(tenantID string, commands ...string) []string {
 		sess := &streamSession{tenantID: tenantID}
-		tasks := make([]*producerpb.CreateTask, len(commands))
+		tasks := make([]*producerv1.CreateTask, len(commands))
 		for i, command := range commands {
-			tasks[i] = &producerpb.CreateTask{Seq: uint64(i), Command: command}
+			tasks[i] = &producerv1.CreateTask{Seq: uint64(i), Command: command}
 		}
-		var acks []*producerpb.CreateAck
+		var acks []*producerv1.CreateAck
 		if len(tasks) == 1 {
 			acks = append(acks, srv.processCreate(context.Background(), sess, tasks[0]))
 		} else {

@@ -18,7 +18,6 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/worker"
 	"github.com/osvaldoandrade/codeq/internal/services"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -80,7 +79,7 @@ func startWorkerStreamServer(
 	server.Groups, server.Sessions, server.Notice = groups, sessions, drain.NewNotice()
 
 	grpcSrv := grpc.NewServer(append(opts, streamOptions(server.Limits, security)...)...)
-	workerpb.RegisterWorkerStreamServer(grpcSrv, server)
+	server.Register(grpcSrv)
 	go func() {
 		if err := grpcSrv.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			logger.Error("worker gRPC server stopped", "err", err)

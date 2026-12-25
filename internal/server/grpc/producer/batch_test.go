@@ -8,7 +8,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -43,7 +43,7 @@ func TestABatchGoesToTheSchedulerAtOnce(t *testing.T) {
 	srv.Limits = limits.Limits{MaxCreateBatch: 10}
 	srv.RateLimits = ratelimit.NewAPI(limiter, ratelimit.Bucket{RequestsPerMinute: 1, BurstSize: 5}, ratelimit.Bucket{}, ratelimit.Bucket{})
 
-	acks := srv.processBatch(context.Background(), &streamSession{tenantID: "acme"}, []*producerpb.CreateTask{
+	acks := srv.processBatch(context.Background(), &streamSession{tenantID: "acme"}, []*producerv1.CreateTask{
 		{Seq: 11, Command: "send mail"},
 		nil,
 		{Seq: 13, Command: "a"},

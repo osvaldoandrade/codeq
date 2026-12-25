@@ -17,7 +17,6 @@ import (
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/producer"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
@@ -50,7 +49,7 @@ func connectInMemory(t *testing.T) (*producerclient.Session, *drain.Notice) {
 	quiet := slog.New(slog.DiscardHandler)
 	streams, listener, server := producer.New(slowStore{}, anyToken{}, quiet), bufconn.Listen(1<<20), grpc.NewServer()
 	streams.Notice = drain.NewNotice()
-	producerpb.RegisterProducerStreamServer(server, streams)
+	streams.Register(server)
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
 	client, err := producerclient.New(producerclient.Config{

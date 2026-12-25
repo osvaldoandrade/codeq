@@ -15,7 +15,6 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/producer"
 	"github.com/osvaldoandrade/codeq/internal/services"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -53,7 +52,7 @@ func startProducerStreamServer(
 	server.Limits, server.RateLimits = declaredLimits(cfg), rates
 	server.Groups, server.Notice = groups, drain.NewNotice()
 	grpcSrv := grpc.NewServer(append(opts, streamOptions(server.Limits, security)...)...)
-	producerpb.RegisterProducerStreamServer(grpcSrv, server)
+	server.Register(grpcSrv)
 	go func() {
 		if err := grpcSrv.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			logger.Error("producer gRPC server stopped", "err", err)

@@ -9,7 +9,7 @@ import (
 
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -50,7 +50,7 @@ func (d *drainable) BatchSubmit(context.Context, []domain.BatchSubmitItem) ([]do
 }
 
 func (s *readyStream) result(taskID string) {
-	s.in <- &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Result{Result: &workerpb.Result{TaskId: taskID, Status: "COMPLETED"}}}
+	s.in <- &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Result{Result: &workerv1.Result{TaskId: taskID, Status: "COMPLETED"}}}
 }
 
 // endsWith waits for the end of a stream, however long that takes on the clock of the test.
@@ -105,7 +105,7 @@ func TestAWorkerReportsAfterDrain(t *testing.T) {
 			t.Errorf("%d claims, want the two from before Drain", node.claims)
 		}
 		time.Sleep(10 * time.Second) // the handler of the worker
-		stream.in <- &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Heartbeat{Heartbeat: &workerpb.Heartbeat{TaskId: "first"}}}
+		stream.in <- &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Heartbeat{Heartbeat: &workerv1.Heartbeat{TaskId: "first"}}}
 		if ack := stream.next(t).GetHeartbeatAck(); !ack.GetOk() {
 			t.Errorf("the heartbeat got %v", ack)
 		}
@@ -196,7 +196,7 @@ func TestAStreamThatOpensAfterTheNotice(t *testing.T) {
 		// The stream has not said who it is: it need not begin.
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		silent := &readyStream{ctx: ctx, in: make(chan *workerpb.WorkerEvent), sent: make(chan *workerpb.ServerEvent, 1)}
+		silent := &readyStream{ctx: ctx, in: make(chan *workerv1.WorkerEvent), sent: make(chan *workerv1.ServerEvent, 1)}
 		if err := srv.Stream(silent); !errors.Is(err, drain.ErrEnded) {
 			t.Errorf("a stream without a Hello ended with %v", err)
 		}

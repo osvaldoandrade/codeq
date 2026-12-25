@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -50,9 +50,9 @@ func (b *claimingBackend) ReleaseClaims(_ context.Context, claimed []*domain.Tas
 func claimOverStream(ctx context.Context, t *testing.T, backend *claimingBackend, count int32, refuse error) *scriptedStream {
 	t.Helper()
 	claims := &auth.Claims{Subject: "w", Scopes: []string{"codeq:claim"}, EventTypes: []string{"*"}, Raw: map[string]any{"tenantId": "local-tenant"}}
-	stream := &scriptedStream{ctx: ctx, refuse: refuse, events: []*workerpb.WorkerEvent{
-		{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: "tok"}}},
-		{Event: &workerpb.WorkerEvent_Ready{Ready: &workerpb.Ready{Commands: []string{"render"}, Count: count}}},
+	stream := &scriptedStream{ctx: ctx, refuse: refuse, events: []*workerv1.WorkerEvent{
+		{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: "tok"}}},
+		{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{Commands: []string{"render"}, Count: count}}},
 	}}
 	err := New(backend, nil, mapValidator{"tok": claims}, nil, 60).Stream(stream)
 	if err != nil && !errors.Is(err, context.Canceled) {

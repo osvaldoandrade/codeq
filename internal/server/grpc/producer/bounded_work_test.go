@@ -16,7 +16,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/crew"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
@@ -51,13 +51,13 @@ func (c *quickCreator) CreateTask(ctx context.Context, _ domain.Command, _ strin
 type liveStream struct {
 	grpc.ServerStream
 	ctx  context.Context
-	in   chan *producerpb.ProducerEvent // closed when the producer closes its side
-	sent chan *producerpb.ServerEvent
+	in   chan *producerv1.ProducerEvent // closed when the producer closes its side
+	sent chan *producerv1.ServerEvent
 }
 
 func (s *liveStream) Context() context.Context { return s.ctx }
 
-func (s *liveStream) Send(ev *producerpb.ServerEvent) error {
+func (s *liveStream) Send(ev *producerv1.ServerEvent) error {
 	select {
 	case s.sent <- ev:
 		return nil
@@ -66,7 +66,7 @@ func (s *liveStream) Send(ev *producerpb.ServerEvent) error {
 	}
 }
 
-func (s *liveStream) Recv() (*producerpb.ProducerEvent, error) {
+func (s *liveStream) Recv() (*producerv1.ProducerEvent, error) {
 	select {
 	case ev, open := <-s.in:
 		if !open {
@@ -86,13 +86,13 @@ func boundedServer(creator singleCreator) *Server {
 // openLiveStream runs Stream for an authenticated producer, in the bubble of t,
 // and sends ev so many times. Then the producer closes its side. ended receives
 // what Stream returned.
-func openLiveStream(t *testing.T, creator singleCreator, ev *producerpb.ProducerEvent, times int) (stream *liveStream, hangUp context.CancelFunc, ended <-chan error) {
+func openLiveStream(t *testing.T, creator singleCreator, ev *producerv1.ProducerEvent, times int) (stream *liveStream, hangUp context.CancelFunc, ended <-chan error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
-	stream = &liveStream{ctx: ctx, in: make(chan *producerpb.ProducerEvent), sent: make(chan *producerpb.ServerEvent)}
+	stream = &liveStream{ctx: ctx, in: make(chan *producerv1.ProducerEvent), sent: make(chan *producerv1.ServerEvent)}
 	done := make(chan error, 1)
 	go func() { done <- boundedServer(creator).Stream(stream) }()
-	stream.in <- &producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Hello{Hello: &producerpb.Hello{Token: "tok"}}}
+	stream.in <- &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: "tok"}}}
 	if first := <-stream.sent; first.GetHelloAck() == nil {
 		t.Fatalf("Hello is answered with %v", first)
 	}
@@ -116,11 +116,11 @@ func openLiveStream(t *testing.T, creator singleCreator, ev *producerpb.Producer
 func TestTheServerReadsAsFarAsTheProducerReadsItsAnswers(t *testing.T) {
 	const messages = 4 * crew.PerStream
 	for name, tc := range map[string]struct {
-		message  *producerpb.ProducerEvent
-		answered func(*producerpb.ServerEvent) bool
+		message  *producerv1.ProducerEvent
+		answered func(*producerv1.ServerEvent) bool
 	}{
-		"creates":          {create(1, "render"), func(ev *producerpb.ServerEvent) bool { return ev.GetCreateAck().GetOk() }},
-		"batches of tasks": {batch("render", "render"), func(ev *producerpb.ServerEvent) bool { return len(ev.GetCreateAckBatch().GetAcks()) == 2 }},
+		"creates":          {create(1, "render"), func(ev *producerv1.ServerEvent) bool { return ev.GetCreateAck().GetOk() }},
+		"batches of tasks": {batch("render", "render"), func(ev *producerv1.ServerEvent) bool { return len(ev.GetCreateAckBatch().GetAcks()) == 2 }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -173,7 +173,7 @@ func TestAProducerClientWithMoreCreatesThanTheServerTakes(t *testing.T) {
 		t.Fatalf("listen: %v", err)
 	}
 	grpcServer := grpc.NewServer()
-	producerpb.RegisterProducerStreamServer(grpcServer, boundedServer(creator))
+	boundedServer(creator).Register(grpcServer)
 	go func() { _ = grpcServer.Serve(listener) }()
 	t.Cleanup(grpcServer.Stop)
 	client, err := producerclient.New(producerclient.Config{Addr: listener.Addr().String(), Token: "tok"})

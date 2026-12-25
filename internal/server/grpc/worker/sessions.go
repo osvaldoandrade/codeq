@@ -3,7 +3,7 @@ package worker
 import (
 	"sync"
 
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -35,8 +35,8 @@ func NewSessions() *Sessions {
 // stream whose events back up misses this one, and so does a worker without a
 // stream on this node; they learn of the request from their next heartbeat.
 func (s *Sessions) CancelTask(task *domain.Task) {
-	ev := &workerpb.ServerEvent{Event: &workerpb.ServerEvent_TaskCancel{
-		TaskCancel: &workerpb.TaskCancel{TaskId: task.ID, Reason: task.CancelReason},
+	ev := &workerv1.ServerEvent{Event: &workerv1.ServerEvent_TaskCancel{
+		TaskCancel: &workerv1.TaskCancel{TaskId: task.ID, Reason: task.CancelReason},
 	}}
 	s.mu.RLock()
 	defer s.mu.RUnlock()

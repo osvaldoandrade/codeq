@@ -12,7 +12,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/osvaldoandrade/codeq/internal/webhookpolicy"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -46,8 +46,8 @@ func TestCreateAcksCarryTheCodeOfTheRESTAPI(t *testing.T) {
 		log.Reset()
 		srv := New(oneByOne{failingCreator{tc.err}}, nil, logger)
 		sess := &streamSession{tenantID: "tenant-a"}
-		req := &producerpb.CreateTask{Seq: 7, Command: "render", Payload: []byte(`1`)}
-		for _, ack := range append(srv.processBatch(context.Background(), sess, []*producerpb.CreateTask{req}), srv.processCreate(context.Background(), sess, req)) {
+		req := &producerv1.CreateTask{Seq: 7, Command: "render", Payload: []byte(`1`)}
+		for _, ack := range append(srv.processBatch(context.Background(), sess, []*producerv1.CreateTask{req}), srv.processCreate(context.Background(), sess, req)) {
 			if ack.Ok || ack.Seq != 7 || ack.TaskId != "" || ack.Code != tc.want.Code || ack.ErrorMessage != tc.want.Code+": "+tc.want.Message {
 				t.Errorf("%v: ack %+v; want %v", tc.err, ack, tc.want)
 			}
@@ -62,7 +62,7 @@ func TestCreateAcksCarryTheCodeOfTheRESTAPI(t *testing.T) {
 // scheduler sees the create.
 func TestCreatesTheStreamRefusesItself(t *testing.T) {
 	outOfRange := &timestamppb.Timestamp{Seconds: 1 << 60}
-	for name, req := range map[string]*producerpb.CreateTask{
+	for name, req := range map[string]*producerv1.CreateTask{
 		"no create":            nil,
 		"negative delay":       {Command: "render", DelaySeconds: -1},
 		"NUL in the key":       {Command: "render", IdempotencyKey: "a\x00b"},
@@ -83,9 +83,9 @@ func TestCreatesTheStreamRefusesItself(t *testing.T) {
 // TestServerErrorsCarryACode: a failure that belongs to no create.
 func TestServerErrorsCarryACode(t *testing.T) {
 	claims := &auth.Claims{Subject: "p", Raw: map[string]any{"tenantId": "local-tenant"}}
-	hello := &producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Hello{Hello: &producerpb.Hello{Token: "tok"}}}
-	_, stream := runStream(t, claims, hello, &producerpb.ProducerEvent{})
-	var got []*producerpb.ServerError
+	hello := &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: "tok"}}}
+	_, stream := runStream(t, claims, hello, &producerv1.ProducerEvent{})
+	var got []*producerv1.ServerError
 	for _, ev := range stream.sent {
 		if e := ev.GetError(); e != nil {
 			got = append(got, e)

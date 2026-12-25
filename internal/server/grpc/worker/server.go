@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 
 	"github.com/bytedance/sonic"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -33,7 +34,8 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/crew"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/handshake"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/oldnames"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -65,7 +67,7 @@ type ResultSubmitter interface {
 // Server hosts the WorkerStream service. One instance per codeq process;
 // concurrent streams are isolated via per-stream goroutines.
 type Server struct {
-	workerpb.UnimplementedWorkerStreamServer
+	workerv1.UnimplementedWorkerStreamServer
 
 	Scheduler         Scheduler
 	Results           ResultSubmitter
@@ -124,6 +126,15 @@ func New(scheduler Scheduler, results ResultSubmitter, validator auth.Validator,
 	}
 }
 
+// Register serves the stream under its name and under the one it had before
+// v0.9.0.
+func (s *Server) Register(to grpc.ServiceRegistrar) {
+	workerv1.RegisterWorkerStreamServer(to, s)
+	to.RegisterService(oldnames.Worker(func(stream grpc.ServerStream) error {
+		return s.Stream(&grpc.GenericServerStream[workerv1.WorkerEvent, workerv1.ServerEvent]{ServerStream: stream})
+	}), s)
+}
+
 // streamSession holds per-connection state. Sends are serialized via a
 // dedicated writer goroutine reading from sendCh rather than a mutex
 // around stream.Send: profile (Phase 6) showed the sendMu mutex
@@ -131,7 +142,7 @@ func New(scheduler Scheduler, results ResultSubmitter, validator auth.Validator,
 // approach avoids the cache-line ping-pong that mutex contention
 // produces across the many per-event handler goroutines.
 type streamSession struct {
-	stream   workerpb.WorkerStream_StreamServer
+	stream   workerv1.WorkerStream_StreamServer
 	workerID string
 	tenantID string
 	claims   *auth.Claims
@@ -143,7 +154,7 @@ type streamSession struct {
 	// pushing acks don't block during transient Send latency; on
 	// overflow the producer falls through to ctx-canceled or the
 	// channel close path.
-	sendCh chan *workerpb.ServerEvent
+	sendCh chan *workerv1.ServerEvent
 	// sendErr captures the first Send failure so subsequent senders bail
 	// fast instead of queuing into a dead stream. atomic.Pointer for
 	// lock-free read on the hot path.
@@ -175,10 +186,10 @@ const sendChanBuffer = 256
 // newStreamSession wires the writer goroutine. Caller is responsible
 // for invoking sess.close() before Stream() returns so the writer
 // exits cleanly.
-func newStreamSession(ctx context.Context, stream workerpb.WorkerStream_StreamServer) *streamSession {
+func newStreamSession(ctx context.Context, stream workerv1.WorkerStream_StreamServer) *streamSession {
 	s := &streamSession{
 		stream:     stream,
-		sendCh:     make(chan *workerpb.ServerEvent, sendChanBuffer),
+		sendCh:     make(chan *workerv1.ServerEvent, sendChanBuffer),
 		writerDone: make(chan struct{}),
 		ctx:        ctx,
 		taken:      drain.NewGate(),
@@ -223,7 +234,7 @@ func (s *streamSession) closeWriter() {
 // server validates the token and replies with HelloAck. Subsequent
 // events fan out to the goroutines of two crews, so the read loop blocks
 // on Pebble or the scheduler only when a whole crew does.
-func (s *Server) Stream(stream workerpb.WorkerStream_StreamServer) error {
+func (s *Server) Stream(stream workerv1.WorkerStream_StreamServer) error {
 	call, leave := s.Notice.Join()
 	defer leave()
 	ctx := stream.Context()
@@ -264,7 +275,7 @@ func (s *Server) Stream(stream workerpb.WorkerStream_StreamServer) error {
 	// before Drain does.
 	stopWaiting()
 	<-sess.held.Close()
-	_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_Drain{Drain: &workerpb.Drain{GraceSeconds: call.GraceSeconds()}}})
+	_ = sess.send(&workerv1.ServerEvent{Event: &workerv1.ServerEvent_Drain{Drain: &workerv1.Drain{GraceSeconds: call.GraceSeconds()}}})
 	return call.Await(received, sess.taken, func() bool { return s.Sessions.busy(sess) })
 }
 
@@ -273,19 +284,19 @@ func (s *Server) Stream(stream workerpb.WorkerStream_StreamServer) error {
 func (s *Server) receive(ctx, wait context.Context, sess *streamSession, readys, messages *crew.Crew) error {
 	for {
 		ev, err := sess.stream.Recv()
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-			return err
+		if errors.Is(err, io.EOF) {
+			return nil
 		}
-		if err := ctx.Err(); err != nil {
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err != nil {
 			return err
 		}
 		if !sess.taken.Enter() {
 			return nil
 		}
-		if e, ok := ev.Event.(*workerpb.WorkerEvent_Ready); ok {
+		if e, ok := ev.Event.(*workerv1.WorkerEvent_Ready); ok {
 			s.takeReady(ctx, wait, sess, readys, e.Ready)
 		} else {
 			s.takeMessage(ctx, sess, messages, ev)
@@ -295,7 +306,7 @@ func (s *Server) receive(ctx, wait context.Context, sess *streamSession, readys,
 
 // takeMessage has the crew work on a message, which leaves sess.taken when it has its
 // answer.
-func (s *Server) takeMessage(ctx context.Context, sess *streamSession, messages *crew.Crew, ev *workerpb.WorkerEvent) {
+func (s *Server) takeMessage(ctx context.Context, sess *streamSession, messages *crew.Crew, ev *workerv1.WorkerEvent) {
 	// answer has the crew work on the message, if the token allows it.
 	answer := func(scope string, work func(context.Context)) {
 		if !sess.requireScope(scope) {
@@ -305,19 +316,19 @@ func (s *Server) takeMessage(ctx context.Context, sess *streamSession, messages 
 		messages.Do(func() { work(s.begin(ctx)); sess.taken.Leave() })
 	}
 	switch e := ev.Event.(type) {
-	case *workerpb.WorkerEvent_Result:
+	case *workerv1.WorkerEvent_Result:
 		answer("codeq:result", func(ctx context.Context) { s.handleResult(ctx, sess, e.Result) })
-	case *workerpb.WorkerEvent_ResultBatch:
+	case *workerv1.WorkerEvent_ResultBatch:
 		answer("codeq:result", func(ctx context.Context) { s.handleResultBatch(ctx, sess, e.ResultBatch) })
-	case *workerpb.WorkerEvent_Nack:
+	case *workerv1.WorkerEvent_Nack:
 		answer("codeq:nack", func(ctx context.Context) { s.handleNack(ctx, sess, e.Nack) })
-	case *workerpb.WorkerEvent_Defer:
+	case *workerv1.WorkerEvent_Defer:
 		answer("codeq:nack", func(ctx context.Context) { s.handleDefer(ctx, sess, e.Defer) })
-	case *workerpb.WorkerEvent_Heartbeat:
+	case *workerv1.WorkerEvent_Heartbeat:
 		answer("codeq:heartbeat", func(ctx context.Context) { s.handleHeartbeat(ctx, sess, e.Heartbeat) })
-	case *workerpb.WorkerEvent_Abandon:
+	case *workerv1.WorkerEvent_Abandon:
 		answer("codeq:abandon", func(ctx context.Context) { s.handleAbandon(ctx, sess, e.Abandon) })
-	case *workerpb.WorkerEvent_Hello:
+	case *workerv1.WorkerEvent_Hello:
 		// Re-Hello is a protocol error.
 		_ = sess.sendError(errAlreadyAuthenticated)
 		sess.taken.Leave()
@@ -329,7 +340,7 @@ func (s *Server) takeMessage(ctx context.Context, sess *streamSession, messages 
 
 // takeReady has the crew wait for the tasks of a Ready. One that comes after Drain gets
 // no answer.
-func (s *Server) takeReady(ctx, wait context.Context, sess *streamSession, readys *crew.Crew, req *workerpb.Ready) {
+func (s *Server) takeReady(ctx, wait context.Context, sess *streamSession, readys *crew.Crew, req *workerv1.Ready) {
 	defer sess.taken.Leave()
 	if !sess.held.Enter() {
 		return
@@ -341,52 +352,62 @@ func (s *Server) takeReady(ctx, wait context.Context, sess *streamSession, ready
 	readys.Do(func() { s.handleReady(ctx, wait, sess, req); sess.held.Leave() })
 }
 
-func (s *Server) handleHello(stream workerpb.WorkerStream_StreamServer, call *drain.Call) (*streamSession, error) {
+func (s *Server) handleHello(stream workerv1.WorkerStream_StreamServer, call *drain.Call) (*streamSession, error) {
 	first, err := handshake.First(stream.Recv, call)
 	if err != nil {
 		return nil, err
 	}
-	hello, ok := first.Event.(*workerpb.WorkerEvent_Hello)
+	hello, ok := first.Event.(*workerv1.WorkerEvent_Hello)
 	if !ok {
 		return nil, status.Errorf(codes.FailedPrecondition, "first event must be Hello")
 	}
-	if s.Validator == nil {
-		return nil, status.Errorf(codes.Internal, "no worker validator configured")
-	}
-	claims, err := s.authenticate(stream.Context(), hello.Hello.Token)
+	who, claims, err := s.identify(stream.Context(), hello.Hello)
 	if err != nil {
-		return nil, tokenRefused(err)
-	}
-	workerID := strings.TrimSpace(hello.Hello.WorkerId)
-	if workerID == "" {
-		workerID = claims.Subject
-	}
-	// A lease belongs to a worker inside a tenant (ADR 0018 rule 2), so a
-	// session acts for a worker that has a name.
-	if strings.TrimSpace(workerID) == "" {
-		return nil, status.Error(codes.Unauthenticated, "a worker token must name its subject, or Hello its worker_id")
-	}
-	tenantID, err := authclaims.ResolveTenantID(claims)
-	if err != nil {
-		return nil, status.Error(codes.PermissionDenied, "invalid tenant claims")
+		return nil, err
 	}
 
 	sess := newStreamSession(stream.Context(), stream)
-	sess.workerID = workerID
-	sess.tenantID = tenantID
+	sess.workerID = who.workerID
+	sess.tenantID = who.tenantID
 	sess.claims = claims
 	sess.grant = commandgrant.FromEventTypes(claims.EventTypes)
 	sess.release = func(claimed []*domain.Task) { s.Scheduler.ReleaseClaims(sess.ctx, claimed) }
 
-	if err := sess.send(&workerpb.ServerEvent{
-		Event: &workerpb.ServerEvent_HelloAck{
-			HelloAck: &workerpb.HelloAck{WorkerId: workerID, TenantId: tenantID},
+	if err := sess.send(&workerv1.ServerEvent{
+		Event: &workerv1.ServerEvent_HelloAck{
+			HelloAck: &workerv1.HelloAck{WorkerId: who.workerID, TenantId: who.tenantID},
 		},
 	}); err != nil {
 		sess.closeWriter()
 		return nil, err
 	}
 	return sess, nil
+}
+
+// identify returns the worker that Hello opens the stream for, with the claims
+// of its token. Its error is the status that ends the stream.
+func (s *Server) identify(ctx context.Context, hello *workerv1.Hello) (holder, *auth.Claims, error) {
+	if s.Validator == nil {
+		return holder{}, nil, status.Errorf(codes.Internal, "no worker validator configured")
+	}
+	claims, err := s.authenticate(ctx, hello.GetToken())
+	if err != nil {
+		return holder{}, nil, tokenRefused(err)
+	}
+	workerID := strings.TrimSpace(hello.GetWorkerId())
+	if workerID == "" {
+		workerID = claims.Subject
+	}
+	// A lease belongs to a worker inside a tenant (ADR 0018 rule 2), so a
+	// session acts for a worker that has a name.
+	if strings.TrimSpace(workerID) == "" {
+		return holder{}, nil, status.Error(codes.Unauthenticated, "a worker token must name its subject, or Hello its worker_id")
+	}
+	tenantID, err := authclaims.ResolveTenantID(claims)
+	if err != nil {
+		return holder{}, nil, status.Error(codes.PermissionDenied, "invalid tenant claims")
+	}
+	return holder{tenantID: tenantID, workerID: workerID}, claims, nil
 }
 
 // tokenRefused returns the status of a stream whose token is not accepted.
@@ -417,7 +438,7 @@ func (s *Server) admitReady(sess *streamSession) bool {
 // handleReady answers one Ready. It holds the Ready until there is a task or
 // wait ends, and answers a claim that failed with an error event, so an open
 // stream always gets its reply.
-func (s *Server) handleReady(ctx, wait context.Context, sess *streamSession, req *workerpb.Ready) {
+func (s *Server) handleReady(ctx, wait context.Context, sess *streamSession, req *workerv1.Ready) {
 	answer := s.answerReady(ctx, wait, sess, req)
 	// Before the answer: a worker that has it may send its next Ready at once.
 	sess.openReadys.Add(-1)
@@ -428,7 +449,7 @@ func (s *Server) handleReady(ctx, wait context.Context, sess *streamSession, req
 
 // answerReady claims for one Ready and returns what the worker is told, or nil
 // when nobody waits for an answer any more.
-func (s *Server) answerReady(ctx, wait context.Context, sess *streamSession, req *workerpb.Ready) *workerpb.ServerEvent {
+func (s *Server) answerReady(ctx, wait context.Context, sess *streamSession, req *workerv1.Ready) *workerv1.ServerEvent {
 	commands, ok := s.resolveCommands(sess, req.Commands)
 	if !ok {
 		return errorEvent(domain.ErrEventTypeNotAllowed)
@@ -457,7 +478,7 @@ func (s *Server) answerReady(ctx, wait context.Context, sess *streamSession, req
 // claimEnded answers a Ready that got no task. A claim that failed is an error
 // event. One that ended because the worker closed the stream, or its side of
 // it, has nobody waiting for an answer.
-func (s *Server) claimEnded(ctx context.Context, sess *streamSession, err error) *workerpb.ServerEvent {
+func (s *Server) claimEnded(ctx context.Context, sess *streamSession, err error) *workerv1.ServerEvent {
 	if err == nil {
 		return nil
 	}
@@ -469,13 +490,13 @@ func (s *Server) claimEnded(ctx context.Context, sess *streamSession, err error)
 }
 
 // answerReadyOne waits for one task and returns it as a TaskAssignment.
-func (s *Server) answerReadyOne(ctx, wait context.Context, sess *streamSession, commands []domain.Command, lease int) *workerpb.ServerEvent {
+func (s *Server) answerReadyOne(ctx, wait context.Context, sess *streamSession, commands []domain.Command, lease int) *workerv1.ServerEvent {
 	task, err := s.Scheduler.AwaitTask(ctx, wait, sess.workerID, commands, lease, sess.tenantID)
 	if err != nil || task == nil {
 		return s.claimEnded(ctx, sess, err)
 	}
-	return &workerpb.ServerEvent{
-		Event: &workerpb.ServerEvent_Task{Task: &workerpb.TaskAssignment{Task: taskToProto(task)}},
+	return &workerv1.ServerEvent{
+		Event: &workerv1.ServerEvent_Task{Task: &workerv1.TaskAssignment{Task: taskToProto(task)}},
 	}
 }
 
@@ -488,17 +509,17 @@ func (s *Server) answerReadyOne(ctx, wait context.Context, sess *streamSession, 
 // It waits for the first task, not for the batch to fill: once a claim
 // returns something we send TaskBatch immediately, because ClaimMany
 // already drained the channels in one shot.
-func (s *Server) answerReadyBatch(ctx, wait context.Context, sess *streamSession, commands []domain.Command, lease, count int) *workerpb.ServerEvent {
+func (s *Server) answerReadyBatch(ctx, wait context.Context, sess *streamSession, commands []domain.Command, lease, count int) *workerv1.ServerEvent {
 	got, err := s.Scheduler.AwaitManyTasks(ctx, wait, sess.workerID, commands, lease, count, sess.tenantID)
 	if err != nil || len(got) == 0 {
 		return s.claimEnded(ctx, sess, err)
 	}
-	tasks := make([]*workerpb.Task, len(got))
+	tasks := make([]*workerv1.Task, len(got))
 	for i, t := range got {
 		tasks[i] = taskToProto(t)
 	}
-	return &workerpb.ServerEvent{Event: &workerpb.ServerEvent_TaskBatch{
-		TaskBatch: &workerpb.TaskBatch{Tasks: tasks},
+	return &workerv1.ServerEvent{Event: &workerv1.ServerEvent_TaskBatch{
+		TaskBatch: &workerv1.TaskBatch{Tasks: tasks},
 	}}
 }
 
@@ -507,65 +528,68 @@ func (s *Server) answerReadyBatch(ctx, wait context.Context, sess *streamSession
 // commit, instead of paying a Send and a commit for each as handleResult does.
 // Acks come back as a single ResultAckBatch matching the input order so the
 // client can correlate without extra bookkeeping.
-func (s *Server) handleResultBatch(ctx context.Context, sess *streamSession, req *workerpb.ResultBatch) {
+func (s *Server) handleResultBatch(ctx context.Context, sess *streamSession, req *workerv1.ResultBatch) {
 	if req == nil || len(req.Results) == 0 {
 		return
 	}
-	acks := make([]*workerpb.ResultAck, len(req.Results))
-	items := make([]domain.BatchSubmitItem, 0, len(req.Results))
-	itemIdx := make([]int, 0, len(req.Results)) // results index for each item
+	_ = sess.send(&workerv1.ServerEvent{Event: &workerv1.ServerEvent_ResultAckBatch{
+		ResultAckBatch: &workerv1.ResultAckBatch{Acks: s.batchAcks(ctx, sess, req.Results)},
+	}})
+}
 
-	if err := s.batchOverLimit(req.Results); err != nil {
-		for i, r := range req.Results {
+// batchAcks stores the results of one message and returns the ack of each, in
+// their order.
+func (s *Server) batchAcks(ctx context.Context, sess *streamSession, results []*workerv1.Result) []*workerv1.ResultAck {
+	acks := make([]*workerv1.ResultAck, len(results))
+	if err := s.batchOverLimit(results); err != nil {
+		for i, r := range results {
 			acks[i] = s.resultAck(ctx, sess, r.GetTaskId(), err)
 		}
-		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_ResultAckBatch{
-			ResultAckBatch: &workerpb.ResultAckBatch{Acks: acks},
-		}})
-		return
+		return acks
 	}
 
 	// First pass: validate per-result, parse JSON; rejects produce a
 	// ResultAck in-place without touching the service. Valid results
 	// get batched for one BatchSubmit call.
-	for i, r := range req.Results {
-		if r == nil {
-			acks[i] = s.resultAck(ctx, sess, "", errNilResult)
-			continue
-		}
+	items := make([]domain.BatchSubmitItem, 0, len(results))
+	itemIdx := make([]int, 0, len(results)) // results index for each item
+	for i, r := range results {
 		submission, err := submissionOf(sess, r)
 		if err != nil {
-			acks[i] = s.resultAck(ctx, sess, r.TaskId, err)
+			acks[i] = s.resultAck(ctx, sess, r.GetTaskId(), err)
 			continue
 		}
 		items = append(items, domain.BatchSubmitItem{TaskID: r.TaskId, SubmitResultRequest: submission})
 		itemIdx = append(itemIdx, i)
 	}
-
-	if len(items) > 0 {
-		resps, err := s.Results.BatchSubmit(ctx, items)
-		if len(resps) != len(items) {
-			// The service answers for every item. Without its answers the
-			// batch has one: the error, never a success nobody confirmed.
-			resps = make([]domain.BatchSubmitResponse, len(items))
-			for k := range resps {
-				resps[k].Err = errors.Join(err, errMissingAnswers)
-			}
-		}
-		for k, i := range itemIdx {
-			acks[i] = s.resultAck(ctx, sess, items[k].TaskID, resps[k].Err)
-		}
+	if len(items) == 0 {
+		return acks
 	}
+	for k, answer := range s.submitBatch(ctx, items) {
+		acks[itemIdx[k]] = s.resultAck(ctx, sess, items[k].TaskID, answer.Err)
+	}
+	return acks
+}
 
-	_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_ResultAckBatch{
-		ResultAckBatch: &workerpb.ResultAckBatch{Acks: acks},
-	}})
+// submitBatch stores items and returns the answer to each. The service answers
+// for every item. Without its answers the batch has one: the error, never a
+// success nobody confirmed.
+func (s *Server) submitBatch(ctx context.Context, items []domain.BatchSubmitItem) []domain.BatchSubmitResponse {
+	answers, err := s.Results.BatchSubmit(ctx, items)
+	if len(answers) == len(items) {
+		return answers
+	}
+	answers = make([]domain.BatchSubmitResponse, len(items))
+	for k := range answers {
+		answers[k].Err = errors.Join(err, errMissingAnswers)
+	}
+	return answers
 }
 
 // batchOverLimit refuses a batch with too many results or with too much
 // payload. The payloads of a batch count together, as they do in the body of
 // an HTTP batch.
-func (s *Server) batchOverLimit(results []*workerpb.Result) error {
+func (s *Server) batchOverLimit(results []*workerv1.Result) error {
 	if err := s.Limits.ResultBatch(len(results)); err != nil {
 		return err
 	}
@@ -577,11 +601,11 @@ func (s *Server) batchOverLimit(results []*workerpb.Result) error {
 }
 
 // resultBytes is the payload of one result.
-func resultBytes(r *workerpb.Result) int64 {
+func resultBytes(r *workerv1.Result) int64 {
 	return int64(len(r.GetResultJson()) + len(r.GetError()))
 }
 
-func (s *Server) handleResult(ctx context.Context, sess *streamSession, req *workerpb.Result) {
+func (s *Server) handleResult(ctx context.Context, sess *streamSession, req *workerv1.Result) {
 	err := s.Limits.Body(resultBytes(req))
 	var submission domain.SubmitResultRequest
 	if err == nil {
@@ -590,7 +614,7 @@ func (s *Server) handleResult(ctx context.Context, sess *streamSession, req *wor
 	if err == nil {
 		_, err = s.Results.Submit(ctx, req.TaskId, submission)
 	}
-	_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_ResultAck{
+	_ = sess.send(&workerv1.ServerEvent{Event: &workerv1.ServerEvent_ResultAck{
 		ResultAck: s.resultAck(ctx, sess, req.TaskId, err),
 	}})
 }
@@ -601,7 +625,10 @@ var resultJSON = sonic.Config{UseNumber: true}.Froze()
 
 // submissionOf is the request the results service gets for one result: the
 // worker and the tenant always come from the session.
-func submissionOf(sess *streamSession, req *workerpb.Result) (domain.SubmitResultRequest, error) {
+func submissionOf(sess *streamSession, req *workerv1.Result) (domain.SubmitResultRequest, error) {
+	if req == nil {
+		return domain.SubmitResultRequest{}, errNilResult
+	}
 	out := domain.SubmitResultRequest{
 		Status:   domain.TaskStatus(req.Status),
 		WorkerID: sess.workerID,
@@ -622,13 +649,13 @@ func submissionOf(sess *streamSession, req *workerpb.Result) (domain.SubmitResul
 // read from the store and waits for the leadership to be confirmed. The
 // refusals of a batch share the round, and a stored result is never taken
 // back.
-func (s *Server) resultAck(ctx context.Context, sess *streamSession, taskID string, err error) *workerpb.ResultAck {
+func (s *Server) resultAck(ctx context.Context, sess *streamSession, taskID string, err error) *workerv1.ResultAck {
 	if err == nil {
-		return &workerpb.ResultAck{TaskId: taskID, Ok: true}
+		return &workerv1.ResultAck{TaskId: taskID, Ok: true}
 	}
 	err = s.confirmed(ctx, err)
 	e := s.refusal(ctx, sess, err)
-	return &workerpb.ResultAck{TaskId: taskID, Code: e.Code, ErrorMessage: e.Error()}
+	return &workerv1.ResultAck{TaskId: taskID, Code: e.Code, ErrorMessage: e.Error()}
 }
 
 // refusal returns what the worker is told about a failed request. Acks carry
@@ -638,21 +665,21 @@ func (s *Server) refusal(ctx context.Context, sess *streamSession, err error) *d
 	return apierror.Stream(ctx, s.Logger, err, "route", streamRoute, "tenantId", sess.tenantID)
 }
 
-func (s *Server) handleNack(ctx context.Context, sess *streamSession, req *workerpb.Nack) {
+func (s *Server) handleNack(ctx context.Context, sess *streamSession, req *workerv1.Nack) {
 	returned, err := s.Scheduler.NackTask(ctx, req.TaskId, sess.workerID, sess.tenantID, nackOf(req))
 	if err = s.confirmed(ctx, err); err != nil {
 		e := s.refusal(ctx, sess, err)
-		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_NackAck{
-			NackAck: &workerpb.NackAck{TaskId: req.TaskId, Code: e.Code, ErrorMessage: e.Error()},
+		_ = sess.send(&workerv1.ServerEvent{Event: &workerv1.ServerEvent_NackAck{
+			NackAck: &workerv1.NackAck{TaskId: req.TaskId, Code: e.Code, ErrorMessage: e.Error()},
 		}})
 		return
 	}
-	_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_NackAck{
-		NackAck: &workerpb.NackAck{TaskId: req.TaskId, Ok: true, AppliedDelaySeconds: safeint.Int32(returned.DelaySeconds), Dlq: returned.DeadLettered},
+	_ = sess.send(&workerv1.ServerEvent{Event: &workerv1.ServerEvent_NackAck{
+		NackAck: &workerv1.NackAck{TaskId: req.TaskId, Ok: true, AppliedDelaySeconds: safeint.Int32(returned.DelaySeconds), Dlq: returned.DeadLettered},
 	}})
 }
 
-func nackOf(req *workerpb.Nack) coretask.Nack {
+func nackOf(req *workerv1.Nack) coretask.Nack {
 	return coretask.Nack{
 		DelaySeconds: int(req.DelaySeconds),
 		Backoff:      req.Backoff,
@@ -661,31 +688,31 @@ func nackOf(req *workerpb.Nack) coretask.Nack {
 	}
 }
 
-func (s *Server) handleHeartbeat(ctx context.Context, sess *streamSession, req *workerpb.Heartbeat) {
+func (s *Server) handleHeartbeat(ctx context.Context, sess *streamSession, req *workerv1.Heartbeat) {
 	extended, err := s.Scheduler.Heartbeat(ctx, req.TaskId, sess.workerID, sess.tenantID, int(req.ExtendSeconds))
 	if err = s.confirmed(ctx, err); err != nil {
 		e := s.refusal(ctx, sess, err)
-		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_HeartbeatAck{
-			HeartbeatAck: &workerpb.HeartbeatAck{TaskId: req.TaskId, Code: e.Code, ErrorMessage: e.Error()},
+		_ = sess.send(&workerv1.ServerEvent{Event: &workerv1.ServerEvent_HeartbeatAck{
+			HeartbeatAck: &workerv1.HeartbeatAck{TaskId: req.TaskId, Code: e.Code, ErrorMessage: e.Error()},
 		}})
 		return
 	}
-	_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_HeartbeatAck{
-		HeartbeatAck: &workerpb.HeartbeatAck{TaskId: req.TaskId, Ok: true, CancelRequested: extended.CancelRequested},
+	_ = sess.send(&workerv1.ServerEvent{Event: &workerv1.ServerEvent_HeartbeatAck{
+		HeartbeatAck: &workerv1.HeartbeatAck{TaskId: req.TaskId, Ok: true, CancelRequested: extended.CancelRequested},
 	}})
 }
 
-func (s *Server) handleAbandon(ctx context.Context, sess *streamSession, req *workerpb.Abandon) {
+func (s *Server) handleAbandon(ctx context.Context, sess *streamSession, req *workerv1.Abandon) {
 	_, err := s.Scheduler.Abandon(ctx, req.TaskId, sess.workerID, sess.tenantID)
 	if err = s.confirmed(ctx, err); err != nil {
 		e := s.refusal(ctx, sess, err)
-		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_AbandonAck{
-			AbandonAck: &workerpb.AbandonAck{TaskId: req.TaskId, Code: e.Code, ErrorMessage: e.Error()},
+		_ = sess.send(&workerv1.ServerEvent{Event: &workerv1.ServerEvent_AbandonAck{
+			AbandonAck: &workerv1.AbandonAck{TaskId: req.TaskId, Code: e.Code, ErrorMessage: e.Error()},
 		}})
 		return
 	}
-	_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_AbandonAck{
-		AbandonAck: &workerpb.AbandonAck{TaskId: req.TaskId, Ok: true},
+	_ = sess.send(&workerv1.ServerEvent{Event: &workerv1.ServerEvent_AbandonAck{
+		AbandonAck: &workerv1.AbandonAck{TaskId: req.TaskId, Ok: true},
 	}})
 }
 
@@ -772,7 +799,7 @@ func (s *Server) resolveCommands(sess *streamSession, requested []string) ([]dom
 
 // send hands ev to the writer. An event that can no longer be sent, now or when
 // the writer gets to it, gives back the tasks it assigns.
-func (s *streamSession) send(ev *workerpb.ServerEvent) error {
+func (s *streamSession) send(ev *workerv1.ServerEvent) error {
 	if errPtr := s.sendErr.Load(); errPtr != nil {
 		s.undelivered(ev)
 		return *errPtr
@@ -787,7 +814,7 @@ func (s *streamSession) send(ev *workerpb.ServerEvent) error {
 }
 
 // offer hands ev to the writer if it can take it now, and drops it otherwise.
-func (s *streamSession) offer(ev *workerpb.ServerEvent) {
+func (s *streamSession) offer(ev *workerv1.ServerEvent) {
 	select {
 	case s.sendCh <- ev:
 	default:
@@ -795,11 +822,11 @@ func (s *streamSession) offer(ev *workerpb.ServerEvent) {
 }
 
 // errorEvent reports a failure that belongs to no ack. The code matters: a worker
-// takes any but the three that ServerError names in workerpb.proto for the answer
+// takes any but the three that ServerError names in worker.proto for the answer
 // to a Ready, and sends another one.
-func errorEvent(e *domain.Error) *workerpb.ServerEvent {
-	return &workerpb.ServerEvent{Event: &workerpb.ServerEvent_Error{
-		Error: &workerpb.ServerError{Code: e.Code, Message: e.Message},
+func errorEvent(e *domain.Error) *workerv1.ServerEvent {
+	return &workerv1.ServerEvent{Event: &workerv1.ServerEvent_Error{
+		Error: &workerv1.ServerError{Code: e.Code, Message: e.Message},
 	}}
 }
 
@@ -813,11 +840,11 @@ func (s *streamSession) requireScope(scope string) bool {
 	return false
 }
 
-func taskToProto(t *domain.Task) *workerpb.Task {
+func taskToProto(t *domain.Task) *workerv1.Task {
 	if t == nil {
 		return nil
 	}
-	pt := &workerpb.Task{
+	pt := &workerv1.Task{
 		Id:          t.ID,
 		Command:     string(t.Command),
 		Payload:     []byte(t.Payload),
@@ -850,7 +877,7 @@ func taskToProto(t *domain.Task) *workerpb.Task {
 		pt.ExpiresAt = timestamppb.New(*t.ExpiresAt)
 	}
 	if origin := t.DeadLetter; origin != nil {
-		pt.DeadLetter = &workerpb.DeadLetter{
+		pt.DeadLetter = &workerv1.DeadLetter{
 			SourceCommand: string(origin.SourceCommand),
 			TaskId:        origin.TaskID,
 			Attempts:      safeint.Int32(origin.Attempts),

@@ -9,7 +9,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 )
 
@@ -62,9 +62,9 @@ func TestTokensWithAContractOfTheirOwnOpenNoStream(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			created := &recordingCreator{}
-			stream := &fakeStream{ctx: context.Background(), events: []*producerpb.ProducerEvent{
-				{Event: &producerpb.ProducerEvent_Hello{Hello: &producerpb.Hello{Token: "tok"}}},
-				{Event: &producerpb.ProducerEvent_Create{Create: &producerpb.CreateTask{Seq: 1, Command: "render", Payload: []byte(`1`)}}},
+			stream := &fakeStream{ctx: context.Background(), events: []*producerv1.ProducerEvent{
+				{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: "tok"}}},
+				{Event: &producerv1.ProducerEvent_Create{Create: &producerv1.CreateTask{Seq: 1, Command: "render", Payload: []byte(`1`)}}},
 			}}
 			before := bindingDenials(t)
 			err := New(oneByOne{created}, tokenValidator{"tok": tc.claims}, nil).Stream(stream)

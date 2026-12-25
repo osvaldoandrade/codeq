@@ -16,7 +16,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/bootstrap/server"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -110,15 +110,15 @@ func TestWorkerStream_HelloAndClaim(t *testing.T) {
 		t.Fatalf("dial worker gRPC: %v", err)
 	}
 	defer conn.Close()
-	client := workerpb.NewWorkerStreamClient(conn)
+	client := workerv1.NewWorkerStreamClient(conn)
 	stream, err := client.Stream(context.Background())
 	if err != nil {
 		t.Fatalf("open stream: %v", err)
 	}
 
 	// Hello first.
-	if err := stream.Send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{
-		Hello: &workerpb.Hello{Token: "dev-token"},
+	if err := stream.Send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{
+		Hello: &workerv1.Hello{Token: "dev-token"},
 	}}); err != nil {
 		t.Fatalf("send hello: %v", err)
 	}
@@ -126,7 +126,7 @@ func TestWorkerStream_HelloAndClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("recv hello ack: %v", err)
 	}
-	helloAck, ok := ack.Event.(*workerpb.ServerEvent_HelloAck)
+	helloAck, ok := ack.Event.(*workerv1.ServerEvent_HelloAck)
 	if !ok {
 		t.Fatalf("first response was %T, want HelloAck", ack.Event)
 	}
@@ -138,8 +138,8 @@ func TestWorkerStream_HelloAndClaim(t *testing.T) {
 	}
 
 	// Ready → expect a Task assignment.
-	if err := stream.Send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Ready{
-		Ready: &workerpb.Ready{Commands: []string{"GENERATE_MASTER"}, LeaseSeconds: 60},
+	if err := stream.Send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{
+		Ready: &workerv1.Ready{Commands: []string{"GENERATE_MASTER"}, LeaseSeconds: 60},
 	}}); err != nil {
 		t.Fatalf("send ready: %v", err)
 	}
@@ -147,7 +147,7 @@ func TestWorkerStream_HelloAndClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("recv task: %v", err)
 	}
-	taskEv, ok := got.Event.(*workerpb.ServerEvent_Task)
+	taskEv, ok := got.Event.(*workerv1.ServerEvent_Task)
 	if !ok {
 		t.Fatalf("got %T, want Task; got=%+v", got.Event, got)
 	}
@@ -156,8 +156,8 @@ func TestWorkerStream_HelloAndClaim(t *testing.T) {
 	}
 
 	// Result → expect ResultAck(ok=true).
-	if err := stream.Send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Result{
-		Result: &workerpb.Result{
+	if err := stream.Send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Result{
+		Result: &workerv1.Result{
 			TaskId:     taskEv.Task.Task.Id,
 			Status:     "COMPLETED",
 			ResultJson: []byte(`{"ok":true}`),
@@ -169,7 +169,7 @@ func TestWorkerStream_HelloAndClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("recv result ack: %v", err)
 	}
-	resAck, ok := got.Event.(*workerpb.ServerEvent_ResultAck)
+	resAck, ok := got.Event.(*workerv1.ServerEvent_ResultAck)
 	if !ok {
 		t.Fatalf("got %T, want ResultAck", got.Event)
 	}

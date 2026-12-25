@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -32,7 +33,8 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/crew"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/handshake"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/oldnames"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -48,7 +50,7 @@ type TaskCreator interface {
 // Server hosts the ProducerStream service. One instance per codeq
 // process; concurrent streams are isolated via per-stream goroutines.
 type Server struct {
-	producerpb.UnimplementedProducerStreamServer
+	producerv1.UnimplementedProducerStreamServer
 
 	Scheduler TaskCreator
 	Validator auth.Validator
@@ -79,19 +81,28 @@ func New(scheduler TaskCreator, validator auth.Validator, logger *slog.Logger) *
 	}
 }
 
+// Register serves the stream under its name and under the one it had before
+// v0.9.0.
+func (s *Server) Register(to grpc.ServiceRegistrar) {
+	producerv1.RegisterProducerStreamServer(to, s)
+	to.RegisterService(oldnames.Producer(func(stream grpc.ServerStream) error {
+		return s.Stream(&grpc.GenericServerStream[producerv1.ProducerEvent, producerv1.ServerEvent]{ServerStream: stream})
+	}), s)
+}
+
 // streamSession is the per-connection state. Sends are funneled through
 // a dedicated writer goroutine reading from sendCh, mirroring the worker
 // server (Phase 6 / M1) — profile showed sendMu mutex contention was the
 // single largest source of delay across all the stream sessions.
 type streamSession struct {
-	stream   producerpb.ProducerStream_StreamServer
+	stream   producerv1.ProducerStream_StreamServer
 	tenantID string
 	subject  string
 	// grant decides which reserved cf- commands the stream may create.
 	grant commandgrant.Grant
 
 	ctx        context.Context
-	sendCh     chan *producerpb.ServerEvent
+	sendCh     chan *producerv1.ServerEvent
 	sendErr    atomic.Pointer[error]
 	writerDone chan struct{}
 	// taken has the messages that the server works on. It closes when the server ends
@@ -105,11 +116,11 @@ type streamSession struct {
 // shallow without forcing handlers to block on ctx-canceled paths.
 const sendChanBuffer = 256
 
-func newStreamSession(ctx context.Context, stream producerpb.ProducerStream_StreamServer) *streamSession {
+func newStreamSession(ctx context.Context, stream producerv1.ProducerStream_StreamServer) *streamSession {
 	s := &streamSession{
 		stream:     stream,
 		ctx:        ctx,
-		sendCh:     make(chan *producerpb.ServerEvent, sendChanBuffer),
+		sendCh:     make(chan *producerv1.ServerEvent, sendChanBuffer),
 		writerDone: make(chan struct{}),
 		taken:      drain.NewGate(),
 	}
@@ -135,7 +146,7 @@ func (s *streamSession) closeWriter() {
 	<-s.writerDone
 }
 
-func (s *streamSession) send(ev *producerpb.ServerEvent) error {
+func (s *streamSession) send(ev *producerv1.ServerEvent) error {
 	if errPtr := s.sendErr.Load(); errPtr != nil {
 		return *errPtr
 	}
@@ -149,8 +160,8 @@ func (s *streamSession) send(ev *producerpb.ServerEvent) error {
 
 // sendError reports a failure that belongs to no create.
 func (s *streamSession) sendError(e *domain.Error) error {
-	return s.send(&producerpb.ServerEvent{Event: &producerpb.ServerEvent_Error{
-		Error: &producerpb.ServerError{Code: e.Code, Message: e.Message},
+	return s.send(&producerv1.ServerEvent{Event: &producerv1.ServerEvent_Error{
+		Error: &producerv1.ServerError{Code: e.Code, Message: e.Message},
 	}})
 }
 
@@ -158,7 +169,7 @@ func (s *streamSession) sendError(e *domain.Error) error {
 // server validates the token and replies with HelloAck. Subsequent
 // CreateTask events fan out to the goroutines of a crew so a slow Pebble
 // commit can't head-of-line the read loop.
-func (s *Server) Stream(stream producerpb.ProducerStream_StreamServer) error {
+func (s *Server) Stream(stream producerv1.ProducerStream_StreamServer) error {
 	call, leave := s.Notice.Join()
 	defer leave()
 	ctx := stream.Context()
@@ -182,7 +193,7 @@ func (s *Server) Stream(stream producerpb.ProducerStream_StreamServer) error {
 		return err
 	case <-call.Given():
 	}
-	_ = sess.send(&producerpb.ServerEvent{Event: &producerpb.ServerEvent_Drain{Drain: &producerpb.Drain{GraceSeconds: call.GraceSeconds()}}})
+	_ = sess.send(&producerv1.ServerEvent{Event: &producerv1.ServerEvent_Drain{Drain: &producerv1.Drain{GraceSeconds: call.GraceSeconds()}}})
 	return call.Await(received, sess.taken, func() bool { return false })
 }
 
@@ -191,24 +202,24 @@ func (s *Server) Stream(stream producerpb.ProducerStream_StreamServer) error {
 func (s *Server) receive(ctx context.Context, sess *streamSession, creates *crew.Crew) error {
 	for {
 		ev, err := sess.stream.Recv()
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-			return err
+		if errors.Is(err, io.EOF) {
+			return nil
 		}
-		if err := ctx.Err(); err != nil {
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err != nil {
 			return err
 		}
 		if !sess.taken.Enter() {
 			return nil
 		}
 		switch e := ev.Event.(type) {
-		case *producerpb.ProducerEvent_Create:
+		case *producerv1.ProducerEvent_Create:
 			creates.Do(func() { s.handleCreate(ctx, sess, e.Create); sess.taken.Leave() })
-		case *producerpb.ProducerEvent_CreateBatch:
+		case *producerv1.ProducerEvent_CreateBatch:
 			creates.Do(func() { s.handleCreateBatch(ctx, sess, e.CreateBatch); sess.taken.Leave() })
-		case *producerpb.ProducerEvent_Hello:
+		case *producerv1.ProducerEvent_Hello:
 			_ = sess.sendError(errAlreadyAuthenticated)
 			sess.taken.Leave()
 		default:
@@ -218,12 +229,12 @@ func (s *Server) receive(ctx context.Context, sess *streamSession, creates *crew
 	}
 }
 
-func (s *Server) handleHello(stream producerpb.ProducerStream_StreamServer, call *drain.Call) (*streamSession, error) {
+func (s *Server) handleHello(stream producerv1.ProducerStream_StreamServer, call *drain.Call) (*streamSession, error) {
 	first, err := handshake.First(stream.Recv, call)
 	if err != nil {
 		return nil, err
 	}
-	hello, ok := first.Event.(*producerpb.ProducerEvent_Hello)
+	hello, ok := first.Event.(*producerv1.ProducerEvent_Hello)
 	if !ok {
 		return nil, status.Errorf(codes.FailedPrecondition, "first event must be Hello")
 	}
@@ -255,8 +266,8 @@ func (s *Server) handleHello(stream producerpb.ProducerStream_StreamServer, call
 	sess.tenantID = tenantID
 	sess.subject = claims.Subject
 	sess.grant = commandgrant.FromEventTypes(claims.EventTypes)
-	if err := sess.send(&producerpb.ServerEvent{Event: &producerpb.ServerEvent_HelloAck{
-		HelloAck: &producerpb.HelloAck{TenantId: sess.tenantID, Subject: sess.subject},
+	if err := sess.send(&producerv1.ServerEvent{Event: &producerv1.ServerEvent_HelloAck{
+		HelloAck: &producerv1.HelloAck{TenantId: sess.tenantID, Subject: sess.subject},
 	}}); err != nil {
 		sess.closeWriter()
 		return nil, err
@@ -264,10 +275,10 @@ func (s *Server) handleHello(stream producerpb.ProducerStream_StreamServer, call
 	return sess, nil
 }
 
-func (s *Server) handleCreate(ctx context.Context, sess *streamSession, req *producerpb.CreateTask) {
+func (s *Server) handleCreate(ctx context.Context, sess *streamSession, req *producerv1.CreateTask) {
 	ctx = s.begin(ctx)
 	ack := s.confirmed(ctx, sess, s.processCreate(ctx, sess, req))
-	_ = sess.send(&producerpb.ServerEvent{Event: &producerpb.ServerEvent_CreateAck{CreateAck: ack}})
+	_ = sess.send(&producerv1.ServerEvent{Event: &producerv1.ServerEvent_CreateAck{CreateAck: ack}})
 }
 
 // begin returns the context of one message, in which the leader gates of the
@@ -284,7 +295,7 @@ func (s *Server) begin(ctx context.Context) context.Context {
 // node has to bear out and the node is not confirmed as the leader: then the
 // producer is told that no leader took the create, and nothing was written
 // for it. The acks of one message share a confirmation.
-func (s *Server) confirmed(ctx context.Context, sess *streamSession, ack *producerpb.CreateAck) *producerpb.CreateAck {
+func (s *Server) confirmed(ctx context.Context, sess *streamSession, ack *producerv1.CreateAck) *producerv1.CreateAck {
 	if len(s.Groups) == 0 || ack == nil || !ack.Ok && !apierror.StatusDecidedFromTheStore(apierror.Status(ack.Code)) {
 		return ack
 	}
@@ -296,7 +307,7 @@ func (s *Server) confirmed(ctx context.Context, sess *streamSession, ack *produc
 
 // processCreate validates one CreateTask request, invokes the scheduler,
 // and returns the resulting CreateAck.
-func (s *Server) processCreate(ctx context.Context, sess *streamSession, req *producerpb.CreateTask) *producerpb.CreateAck {
+func (s *Server) processCreate(ctx context.Context, sess *streamSession, req *producerv1.CreateTask) *producerv1.CreateAck {
 	c, refusal := s.accept(ctx, sess, req)
 	if refusal != nil {
 		return refusal
@@ -307,7 +318,7 @@ func (s *Server) processCreate(ctx context.Context, sess *streamSession, req *pr
 
 // accept returns what a CreateTask request, alone or in a batch, asks the scheduler
 // for, or the ack that refuses it.
-func (s *Server) accept(ctx context.Context, sess *streamSession, req *producerpb.CreateTask) (coretask.Create, *producerpb.CreateAck) {
+func (s *Server) accept(ctx context.Context, sess *streamSession, req *producerv1.CreateTask) (coretask.Create, *producerv1.CreateAck) {
 	if req == nil {
 		return coretask.Create{}, refusedCreate(0, errNilRequest)
 	}
@@ -329,22 +340,22 @@ func (s *Server) accept(ctx context.Context, sess *streamSession, req *producerp
 }
 
 // ack says what became of a create that was accepted.
-func (s *Server) ack(ctx context.Context, sess *streamSession, seq uint64, task *domain.Task, err error) *producerpb.CreateAck {
+func (s *Server) ack(ctx context.Context, sess *streamSession, seq uint64, task *domain.Task, err error) *producerv1.CreateAck {
 	if err != nil {
 		return refusedCreate(seq, apierror.Stream(ctx, s.Logger, err, "route", streamRoute, "tenantId", sess.tenantID))
 	}
-	return &producerpb.CreateAck{Seq: seq, Ok: true, TaskId: task.ID}
+	return &producerv1.CreateAck{Seq: seq, Ok: true, TaskId: task.ID}
 }
 
 // refusedCreate is the ack of a create that failed. The text starts with the
 // code for the clients that predate the code field.
-func refusedCreate(seq uint64, e *domain.Error) *producerpb.CreateAck {
-	return &producerpb.CreateAck{Seq: seq, Code: e.Code, ErrorMessage: e.Error()}
+func refusedCreate(seq uint64, e *domain.Error) *producerv1.CreateAck {
+	return &producerv1.CreateAck{Seq: seq, Code: e.Code, ErrorMessage: e.Error()}
 }
 
 // newCreate returns what a request asks the scheduler for. It validates what the
 // scheduler does not see of the request.
-func newCreate(ctx context.Context, sess *streamSession, cmd domain.Command, req *producerpb.CreateTask) (coretask.Create, error) {
+func newCreate(ctx context.Context, sess *streamSession, cmd domain.Command, req *producerv1.CreateTask) (coretask.Create, error) {
 	if !domain.ValidCommand(cmd) {
 		return coretask.Create{}, domain.ErrInvalidCommand
 	}
@@ -393,12 +404,12 @@ func newCreate(ctx context.Context, sess *streamSession, cmd domain.Command, req
 // them with one CreateAckBatch. Their order is part of the protocol: an ordered
 // queue delivers the tasks of a concurrency key in the order of their creation
 // (ADR 0021), and that is the order of the message.
-func (s *Server) handleCreateBatch(ctx context.Context, sess *streamSession, req *producerpb.CreateTaskBatch) {
+func (s *Server) handleCreateBatch(ctx context.Context, sess *streamSession, req *producerv1.CreateTaskBatch) {
 	if req == nil || len(req.Tasks) == 0 {
 		return
 	}
-	_ = sess.send(&producerpb.ServerEvent{Event: &producerpb.ServerEvent_CreateAckBatch{
-		CreateAckBatch: &producerpb.CreateAckBatch{Acks: s.processBatch(s.begin(ctx), sess, req.Tasks)},
+	_ = sess.send(&producerv1.ServerEvent{Event: &producerv1.ServerEvent_CreateAckBatch{
+		CreateAckBatch: &producerv1.CreateAckBatch{Acks: s.processBatch(s.begin(ctx), sess, req.Tasks)},
 	}})
 }
 
@@ -410,8 +421,8 @@ func (s *Server) handleCreateBatch(ctx context.Context, sess *streamSession, req
 // event_type_not_allowed; every other item's ack has batch_refused. The rate of
 // the tenant counts each item by itself: those beyond it are refused, and the
 // others are created.
-func (s *Server) processBatch(ctx context.Context, sess *streamSession, tasks []*producerpb.CreateTask) []*producerpb.CreateAck {
-	acks := make([]*producerpb.CreateAck, len(tasks))
+func (s *Server) processBatch(ctx context.Context, sess *streamSession, tasks []*producerv1.CreateTask) []*producerv1.CreateAck {
+	acks := make([]*producerv1.CreateAck, len(tasks))
 	if err := s.batchOverLimit(tasks); err != nil {
 		for i, t := range tasks {
 			acks[i] = s.confirmed(ctx, sess, refusedCreate(t.GetSeq(), domain.AsError(err)))
@@ -445,7 +456,7 @@ func (s *Server) processBatch(ctx context.Context, sess *streamSession, tasks []
 // puts their acks into acks. Each task is a create of its own, with its own part of
 // the message: one that was written keeps its ack whatever happens to the ones
 // beside it, and those that wait for a majority share the round.
-func (s *Server) createTogether(ctx context.Context, sess *streamSession, tasks []*producerpb.CreateTask, acks []*producerpb.CreateAck) {
+func (s *Server) createTogether(ctx context.Context, sess *streamSession, tasks []*producerv1.CreateTask, acks []*producerv1.CreateAck) {
 	parts := make([]context.Context, len(tasks))
 	creates, items := make([]coretask.Create, 0, len(tasks)), make([]int, 0, len(tasks))
 	for i, t := range tasks {
@@ -469,7 +480,7 @@ func (s *Server) createTogether(ctx context.Context, sess *streamSession, tasks 
 // batchOverLimit refuses a batch with too many items or with too much payload.
 // The payloads of a batch count together, as they do in the body of an HTTP
 // batch.
-func (s *Server) batchOverLimit(tasks []*producerpb.CreateTask) error {
+func (s *Server) batchOverLimit(tasks []*producerv1.CreateTask) error {
 	if err := s.Limits.CreateBatch(len(tasks)); err != nil {
 		return err
 	}
@@ -482,7 +493,7 @@ func (s *Server) batchOverLimit(tasks []*producerpb.CreateTask) error {
 
 // reservedRefusal is the ack of a create the session's grant may not make,
 // with one secret-free audit line.
-func (s *Server) reservedRefusal(sess *streamSession, seq uint64, cmd domain.Command) *producerpb.CreateAck {
+func (s *Server) reservedRefusal(sess *streamSession, seq uint64, cmd domain.Command) *producerv1.CreateAck {
 	logged := string(cmd)
 	if len(logged) > maxLoggedCommand {
 		logged = logged[:maxLoggedCommand]
@@ -512,4 +523,4 @@ var (
 )
 
 // pre-flight check that the gRPC server interface is satisfied.
-var _ producerpb.ProducerStreamServer = (*Server)(nil)
+var _ producerv1.ProducerStreamServer = (*Server)(nil)

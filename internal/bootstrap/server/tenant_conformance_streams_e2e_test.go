@@ -9,8 +9,8 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 )
 
 // The stream half of the tenant-isolation conformance suite: every message a
@@ -44,7 +44,7 @@ func clientMessages(stream string, file protoreflect.FileDescriptor) []string {
 // uncoveredStreamMessages returns the client messages of both streams that
 // cases has no entry for, and the entries that name no message.
 func uncoveredStreamMessages(cases map[string]func(*isolationWorld)) []string {
-	messages := append(clientMessages("worker", workerpb.File_workerpb_proto), clientMessages("producer", producerpb.File_producerpb_proto)...)
+	messages := append(clientMessages("worker", workerv1.File_codeq_worker_v1_worker_proto), clientMessages("producer", producerv1.File_codeq_producer_v1_producer_proto)...)
 	var problems []string
 	for _, message := range messages {
 		if _, ok := cases[message]; !ok {
@@ -86,21 +86,21 @@ func streamCases() map[string]func(*isolationWorld) {
 // expects without blocking forever on a stream that stays silent.
 type workerSession struct {
 	w      *isolationWorld
-	stream workerpb.WorkerStream_StreamClient
-	events chan *workerpb.ServerEvent
-	hello  *workerpb.HelloAck
+	stream workerv1.WorkerStream_StreamClient
+	events chan *workerv1.ServerEvent
+	hello  *workerv1.HelloAck
 }
 
 func (w *isolationWorld) workerSession() *workerSession {
 	w.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	w.t.Cleanup(cancel)
-	stream, err := workerpb.NewWorkerStreamClient(w.workerStreams()).Stream(ctx)
+	stream, err := workerv1.NewWorkerStreamClient(w.workerStreams()).Stream(ctx)
 	if err != nil {
 		w.t.Fatalf("worker stream: %v", err)
 	}
-	s := &workerSession{w: w, stream: stream, events: make(chan *workerpb.ServerEvent, 16)}
-	s.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: w.workerB, WorkerId: confWorkerID}}})
+	s := &workerSession{w: w, stream: stream, events: make(chan *workerv1.ServerEvent, 16)}
+	s.send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: w.workerB, WorkerId: confWorkerID}}})
 	go func() {
 		defer close(s.events)
 		for {
@@ -122,7 +122,7 @@ func (w *isolationWorld) workerSession() *workerSession {
 	return s
 }
 
-func (s *workerSession) send(ev *workerpb.WorkerEvent) {
+func (s *workerSession) send(ev *workerv1.WorkerEvent) {
 	s.w.t.Helper()
 	if err := s.stream.Send(ev); err != nil {
 		s.w.t.Fatalf("send on the worker stream: %v", err)
@@ -130,7 +130,7 @@ func (s *workerSession) send(ev *workerpb.WorkerEvent) {
 }
 
 // next waits for the next event of the stream.
-func (s *workerSession) next(what string) *workerpb.ServerEvent {
+func (s *workerSession) next(what string) *workerv1.ServerEvent {
 	s.w.t.Helper()
 	select {
 	case ev, ok := <-s.events:
@@ -179,7 +179,7 @@ func (w *isolationWorld) workerReadyCase() {
 	session := w.workerSession()
 
 	own := w.ownTask(confOwn)
-	session.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Ready{Ready: &workerpb.Ready{Commands: commands, LeaseSeconds: 60}}})
+	session.send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{Commands: commands, LeaseSeconds: 60}}})
 	assigned := session.next("the task assignment").GetTask().GetTask()
 	if assigned.GetId() != own || assigned.GetTenantId() != isoTenantB {
 		w.t.Fatalf("Ready was answered with %v; want tenant B's own task %s", assigned, own)
@@ -187,7 +187,7 @@ func (w *isolationWorld) workerReadyCase() {
 	w.releaseOwn(own)
 
 	own = w.ownTask(confOwn)
-	session.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Ready{Ready: &workerpb.Ready{Commands: commands, LeaseSeconds: 60, Count: 5}}})
+	session.send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{Commands: commands, LeaseSeconds: 60, Count: 5}}})
 	batch := session.next("the task batch").GetTaskBatch().GetTasks()
 	if len(batch) != 1 || batch[0].GetId() != own || batch[0].GetTenantId() != isoTenantB {
 		w.t.Fatalf("Ready for five tasks was answered with %v; want only tenant B's own task %s", batch, own)
@@ -206,7 +206,7 @@ func (w *isolationWorld) releaseOwn(id string) {
 
 func (w *isolationWorld) workerHeartbeatCase() {
 	w.expectAcksAsMissing("Heartbeat", func(s *workerSession, id string) (bool, string) {
-		s.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Heartbeat{Heartbeat: &workerpb.Heartbeat{TaskId: id, ExtendSeconds: 7200}}})
+		s.send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Heartbeat{Heartbeat: &workerv1.Heartbeat{TaskId: id, ExtendSeconds: 7200}}})
 		ack := s.next("the heartbeat ack").GetHeartbeatAck()
 		return ack.GetOk(), ack.GetErrorMessage()
 	})
@@ -214,7 +214,7 @@ func (w *isolationWorld) workerHeartbeatCase() {
 
 func (w *isolationWorld) workerNackCase() {
 	w.expectAcksAsMissing("Nack", func(s *workerSession, id string) (bool, string) {
-		s.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Nack{Nack: &workerpb.Nack{TaskId: id, Reason: "by tenant B"}}})
+		s.send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Nack{Nack: &workerv1.Nack{TaskId: id, Reason: "by tenant B"}}})
 		ack := s.next("the nack ack").GetNackAck()
 		return ack.GetOk() || ack.GetDlq(), ack.GetErrorMessage()
 	})
@@ -222,7 +222,7 @@ func (w *isolationWorld) workerNackCase() {
 
 func (w *isolationWorld) workerDeferCase() {
 	w.expectAcksAsMissing("Defer", func(s *workerSession, id string) (bool, string) {
-		s.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Defer{Defer: &workerpb.Defer{TaskId: id, Reason: "by tenant B"}}})
+		s.send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Defer{Defer: &workerv1.Defer{TaskId: id, Reason: "by tenant B"}}})
 		ack := s.next("the defer ack").GetDeferAck()
 		return ack.GetOk() || ack.GetDlq(), ack.GetErrorMessage()
 	})
@@ -230,19 +230,19 @@ func (w *isolationWorld) workerDeferCase() {
 
 func (w *isolationWorld) workerAbandonCase() {
 	w.expectAcksAsMissing("Abandon", func(s *workerSession, id string) (bool, string) {
-		s.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Abandon{Abandon: &workerpb.Abandon{TaskId: id}}})
+		s.send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Abandon{Abandon: &workerv1.Abandon{TaskId: id}}})
 		ack := s.next("the abandon ack").GetAbandonAck()
 		return ack.GetOk(), ack.GetErrorMessage()
 	})
 }
 
-func resultBy(taskID string) *workerpb.Result {
-	return &workerpb.Result{TaskId: taskID, Status: statusCompleted, ResultJson: []byte(`{"by":"tenant-b"}`)}
+func resultBy(taskID string) *workerv1.Result {
+	return &workerv1.Result{TaskId: taskID, Status: statusCompleted, ResultJson: []byte(`{"by":"tenant-b"}`)}
 }
 
 func (w *isolationWorld) workerResultCase() {
 	w.expectAcksAsMissing("Result", func(s *workerSession, id string) (bool, string) {
-		s.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Result{Result: resultBy(id)}})
+		s.send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Result{Result: resultBy(id)}})
 		ack := s.next("the result ack").GetResultAck()
 		return ack.GetOk(), ack.GetErrorMessage()
 	})
@@ -253,11 +253,11 @@ func (w *isolationWorld) workerResultCase() {
 func (w *isolationWorld) workerResultBatchCase() {
 	session := w.workerSession()
 	ids, names := w.taskIDs()
-	results := make([]*workerpb.Result, len(ids))
+	results := make([]*workerv1.Result, len(ids))
 	for i, id := range ids {
 		results[i] = resultBy(id)
 	}
-	session.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_ResultBatch{ResultBatch: &workerpb.ResultBatch{Results: results}}})
+	session.send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_ResultBatch{ResultBatch: &workerv1.ResultBatch{Results: results}}})
 	acks := session.next("the result batch ack").GetResultAckBatch().GetAcks()
 	if len(acks) != len(ids) || acks[0].GetOk() || acks[0].GetErrorMessage() == "" {
 		w.t.Fatalf("result batch acks: %v", acks)
@@ -273,15 +273,15 @@ func (w *isolationWorld) workerResultBatchCase() {
 
 // producerSession opens a producer stream of tenant B and returns it after
 // its Hello was acknowledged.
-func (w *isolationWorld) producerSession() (producerpb.ProducerStream_StreamClient, *producerpb.HelloAck) {
+func (w *isolationWorld) producerSession() (producerv1.ProducerStream_StreamClient, *producerv1.HelloAck) {
 	w.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), wait.DefaultTimeout)
 	w.t.Cleanup(cancel)
-	stream, err := producerpb.NewProducerStreamClient(w.producerStreams()).Stream(ctx)
+	stream, err := producerv1.NewProducerStreamClient(w.producerStreams()).Stream(ctx)
 	if err != nil {
 		w.t.Fatalf("producer stream: %v", err)
 	}
-	if err := stream.Send(&producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Hello{Hello: &producerpb.Hello{Token: w.producerB}}}); err != nil {
+	if err := stream.Send(&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: w.producerB}}}); err != nil {
 		w.t.Fatalf("producer hello: %v", err)
 	}
 	ev, err := stream.Recv()
@@ -301,9 +301,9 @@ func (w *isolationWorld) producerHelloCase() {
 // idempotency key tenant A used over HTTP, the one it used on the stream,
 // its deduplication key, its task ID, and the first and the third next to its
 // concurrency key.
-func reusedCreates() []*producerpb.CreateTask {
+func reusedCreates() []*producerv1.CreateTask {
 	payload := []byte(`{"owner":"tenant-b"}`)
-	return []*producerpb.CreateTask{
+	return []*producerv1.CreateTask{
 		{Seq: 1, Command: confReady, Payload: payload, IdempotencyKey: confKey},
 		{Seq: 2, Command: confReady, Payload: payload, IdempotencyKey: confStreamKey},
 		{Seq: 3, Command: confDelayed, Payload: payload, DelaySeconds: 3600, DeduplicationKey: confDedupe},
@@ -317,7 +317,7 @@ func reusedCreates() []*producerpb.CreateTask {
 // tenant A gave tenant B tasks of its own, which are then deleted, and the
 // task ID gave the conflict that is the documented exception to rule 3 of
 // ADR 0018.
-func (w *isolationWorld) expectReusedAcks(acks map[uint64]*producerpb.CreateAck) {
+func (w *isolationWorld) expectReusedAcks(acks map[uint64]*producerv1.CreateAck) {
 	w.t.Helper()
 	foreign := map[uint64]string{1: w.tasks[taskReady], 2: w.tasks[taskStreamed], 3: w.tasks[taskDelayed], 5: w.tasks[taskKeyed], 6: w.tasks[taskParked]}
 	for seq := range foreign {
@@ -337,9 +337,9 @@ func (w *isolationWorld) expectReusedAcks(acks map[uint64]*producerpb.CreateAck)
 
 func (w *isolationWorld) producerCreateCase() {
 	stream, _ := w.producerSession()
-	acks := map[uint64]*producerpb.CreateAck{}
+	acks := map[uint64]*producerv1.CreateAck{}
 	for _, create := range reusedCreates() {
-		if err := stream.Send(&producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Create{Create: create}}); err != nil {
+		if err := stream.Send(&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Create{Create: create}}); err != nil {
 			w.t.Fatalf("send create: %v", err)
 		}
 		ev, err := stream.Recv()
@@ -353,15 +353,15 @@ func (w *isolationWorld) producerCreateCase() {
 
 func (w *isolationWorld) producerCreateBatchCase() {
 	stream, _ := w.producerSession()
-	batch := &producerpb.CreateTaskBatch{Tasks: reusedCreates()}
-	if err := stream.Send(&producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_CreateBatch{CreateBatch: batch}}); err != nil {
+	batch := &producerv1.CreateTaskBatch{Tasks: reusedCreates()}
+	if err := stream.Send(&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_CreateBatch{CreateBatch: batch}}); err != nil {
 		w.t.Fatalf("send create batch: %v", err)
 	}
 	ev, err := stream.Recv()
 	if err != nil || ev.GetCreateAckBatch() == nil {
 		w.t.Fatalf("create batch ack: %v %v", ev, err)
 	}
-	acks := map[uint64]*producerpb.CreateAck{}
+	acks := map[uint64]*producerv1.CreateAck{}
 	for _, ack := range ev.GetCreateAckBatch().GetAcks() {
 		acks[ack.GetSeq()] = ack
 	}

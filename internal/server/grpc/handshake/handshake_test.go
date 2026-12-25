@@ -21,6 +21,8 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/handshake"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/producer"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/worker"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -50,24 +52,29 @@ func (c client) open(ctx context.Context) grpc.ClientStream {
 	return stream
 }
 
-// withEachServer runs test against the worker and the producer stream.
+// withEachServer runs test against the worker and the producer stream, under the
+// names of v1 and under the old ones.
 func withEachServer(t *testing.T, test func(c client)) {
 	t.Helper()
 	quiet := slog.New(slog.DiscardHandler)
 	for name, side := range map[string]struct {
-		register func(*grpc.Server)
-		client   client
+		server interface{ Register(grpc.ServiceRegistrar) }
+		client client
 	}{
 		"worker": {
-			func(s *grpc.Server) {
-				workerpb.RegisterWorkerStreamServer(s, worker.New(nil, nil, anyToken{}, quiet, 60))
-			},
+			worker.New(nil, nil, anyToken{}, quiet, 60),
+			client{method: workerv1.WorkerStream_Stream_FullMethodName, hello: &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: "t"}}}},
+		},
+		"worker, by its old name": {
+			worker.New(nil, nil, anyToken{}, quiet, 60),
 			client{method: workerpb.WorkerStream_Stream_FullMethodName, hello: &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: "t"}}}},
 		},
 		"producer": {
-			func(s *grpc.Server) {
-				producerpb.RegisterProducerStreamServer(s, producer.New(nil, anyToken{}, quiet))
-			},
+			producer.New(nil, anyToken{}, quiet),
+			client{method: producerv1.ProducerStream_Stream_FullMethodName, hello: &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: "t"}}}},
+		},
+		"producer, by its old name": {
+			producer.New(nil, anyToken{}, quiet),
 			client{method: producerpb.ProducerStream_Stream_FullMethodName, hello: &producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Hello{Hello: &producerpb.Hello{Token: "t"}}}},
 		},
 	} {
@@ -75,7 +82,7 @@ func withEachServer(t *testing.T, test func(c client)) {
 			synctest.Test(t, func(t *testing.T) {
 				listener := bufconn.Listen(1 << 20)
 				server := grpc.NewServer()
-				side.register(server)
+				side.server.Register(server)
 				go func() { _ = server.Serve(listener) }()
 				defer server.Stop()
 				conn, err := grpc.NewClient("passthrough:///memory", grpc.WithTransportCredentials(insecure.NewCredentials()),

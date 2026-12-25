@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -26,8 +26,8 @@ func (r *concurrencyRecorder) CreateTask(ctx context.Context, _ domain.Command, 
 	return &domain.Task{ID: "t"}, nil
 }
 
-func keyedTask(key string, limit int32) *producerpb.CreateTask {
-	return &producerpb.CreateTask{Command: "render", Payload: []byte(`1`), ConcurrencyKey: key, ConcurrencyLimit: limit}
+func keyedTask(key string, limit int32) *producerv1.CreateTask {
+	return &producerv1.CreateTask{Command: "render", Payload: []byte(`1`), ConcurrencyKey: key, ConcurrencyLimit: limit}
 }
 
 // TestStreamCreatePassesTheConcurrencyKey: alone and per item of a batch, in the
@@ -36,7 +36,7 @@ func TestStreamCreatePassesTheConcurrencyKey(t *testing.T) {
 	rec := &concurrencyRecorder{}
 	srv, sess := New(oneByOne{rec}, nil, nil), &streamSession{tenantID: "tenant-a"}
 	ctx := context.Background()
-	acks := srv.processBatch(ctx, sess, []*producerpb.CreateTask{keyedTask("b", 2), keyedTask("", 0), keyedTask("a", 0), keyedTask("b", 3)})
+	acks := srv.processBatch(ctx, sess, []*producerv1.CreateTask{keyedTask("b", 2), keyedTask("", 0), keyedTask("a", 0), keyedTask("b", 3)})
 	acks = append(acks, srv.processCreate(ctx, sess, keyedTask("alone", 10000)))
 	for i, ack := range acks {
 		if !ack.Ok {
@@ -57,9 +57,9 @@ func TestKeyedStreamCreatesDrawOnTheRate(t *testing.T) {
 	srv, sess := New(oneByOne{rec}, nil, nil), &streamSession{tenantID: "tenant-a"}
 	srv.RateLimits = ratelimit.NewAPI(limiter, ratelimit.Bucket{RequestsPerMinute: 1, BurstSize: 3}, ratelimit.Bucket{}, ratelimit.Bucket{})
 	ctx := context.Background()
-	acks := srv.processBatch(ctx, sess, []*producerpb.CreateTask{keyedTask("a", 1), keyedTask("a", 2)})
+	acks := srv.processBatch(ctx, sess, []*producerv1.CreateTask{keyedTask("a", 1), keyedTask("a", 2)})
 	acks = append(acks, srv.processCreate(ctx, sess, keyedTask("a", 3)))
-	acks = append(acks, srv.processBatch(ctx, sess, []*producerpb.CreateTask{keyedTask("a", 4), keyedTask("a", 5)})...)
+	acks = append(acks, srv.processBatch(ctx, sess, []*producerv1.CreateTask{keyedTask("a", 4), keyedTask("a", 5)})...)
 	acks = append(acks, srv.processCreate(ctx, sess, keyedTask("a", 6)))
 	limited := domain.ErrRateLimited.Code
 	for i, want := range []string{"", "", "", limited, limited, limited} {

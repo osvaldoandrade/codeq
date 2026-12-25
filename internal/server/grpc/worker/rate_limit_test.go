@@ -10,7 +10,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -82,11 +82,11 @@ func TestAReadyOverTheRateWaitsForItsToken(t *testing.T) {
 			s.ready(1)
 			synctest.Wait() // it has its place in the line
 		}
-		stream.in <- &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Heartbeat{Heartbeat: &workerpb.Heartbeat{TaskId: "first"}}}
+		stream.in <- &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Heartbeat{Heartbeat: &workerv1.Heartbeat{TaskId: "first"}}}
 		if ack := stream.next(t).GetHeartbeatAck(); ack.GetTaskId() != "first" {
 			t.Fatalf("a heartbeat while Readys wait: %v", ack)
 		}
-		stream.in <- &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Result{Result: completed("first")}}
+		stream.in <- &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Result{Result: completed("first")}}
 		if ack := stream.next(t).GetResultAck(); ack.GetTaskId() != "first" {
 			t.Fatalf("a result while Readys wait: %v", ack)
 		}
@@ -181,11 +181,11 @@ func TestAReadyIsClosedBeforeItsAnswerLeaves(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		srv, sess := &Server{Scheduler: &awaitScheduler{one: oneTask}}, scopedSession(t)
 		sess.grant = commandgrant.FromEventTypes([]string{"*"})
-		sess.sendCh = make(chan *workerpb.ServerEvent) // the answer waits here for the test
+		sess.sendCh = make(chan *workerv1.ServerEvent) // the answer waits here for the test
 		if !srv.admitReady(sess) || sess.openReadys.Load() != 1 {
 			t.Fatalf("%d open Readys after one was admitted", sess.openReadys.Load())
 		}
-		go srv.handleReady(t.Context(), t.Context(), sess, &workerpb.Ready{Commands: []string{"render"}})
+		go srv.handleReady(t.Context(), t.Context(), sess, &workerv1.Ready{Commands: []string{"render"}})
 		synctest.Wait()
 		if open := sess.openReadys.Load(); open != 0 {
 			t.Fatalf("%d open Readys while the answer is on its way", open)

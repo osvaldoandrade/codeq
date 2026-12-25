@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -73,11 +73,11 @@ func scopedSession(t *testing.T) *streamSession {
 		workerID: scopeWorker,
 		tenantID: scopeTenant,
 		ctx:      context.Background(),
-		sendCh:   make(chan *workerpb.ServerEvent, 8),
+		sendCh:   make(chan *workerv1.ServerEvent, 8),
 	}
 }
 
-func sent(t *testing.T, sess *streamSession) *workerpb.ServerEvent {
+func sent(t *testing.T, sess *streamSession) *workerv1.ServerEvent {
 	t.Helper()
 	select {
 	case ev := <-sess.sendCh:
@@ -93,21 +93,21 @@ func TestLeaseHolderMessagesCarryTheSessionTenant(t *testing.T) {
 	srv := &Server{Scheduler: backend, Results: backend}
 	sess := scopedSession(t)
 	ctx := context.Background()
-	completed := &workerpb.Result{TaskId: scopeTask, Status: "COMPLETED", ResultJson: []byte(`{"ok":true}`)}
+	completed := &workerv1.Result{TaskId: scopeTask, Status: "COMPLETED", ResultJson: []byte(`{"ok":true}`)}
 
-	srv.handleHeartbeat(ctx, sess, &workerpb.Heartbeat{TaskId: scopeTask, ExtendSeconds: 30})
+	srv.handleHeartbeat(ctx, sess, &workerv1.Heartbeat{TaskId: scopeTask, ExtendSeconds: 30})
 	if ack := sent(t, sess).GetHeartbeatAck(); ack == nil || ack.Ok || ack.Code != domain.ErrTaskNotFound.Code || ack.TaskId != scopeTask {
 		t.Fatalf("heartbeat ack %+v", ack)
 	}
-	srv.handleAbandon(ctx, sess, &workerpb.Abandon{TaskId: scopeTask})
+	srv.handleAbandon(ctx, sess, &workerv1.Abandon{TaskId: scopeTask})
 	if ack := sent(t, sess).GetAbandonAck(); ack == nil || ack.Ok || ack.Code != domain.ErrTaskNotFound.Code {
 		t.Fatalf("abandon ack %+v", ack)
 	}
-	srv.handleNack(ctx, sess, &workerpb.Nack{TaskId: scopeTask})
+	srv.handleNack(ctx, sess, &workerv1.Nack{TaskId: scopeTask})
 	if ack := sent(t, sess).GetNackAck(); ack == nil || ack.Ok || ack.Dlq || ack.Code != domain.ErrTaskNotFound.Code {
 		t.Fatalf("nack ack %+v", ack)
 	}
-	srv.handleDefer(ctx, sess, &workerpb.Defer{TaskId: scopeTask})
+	srv.handleDefer(ctx, sess, &workerv1.Defer{TaskId: scopeTask})
 	if ack := sent(t, sess).GetDeferAck(); ack == nil || ack.Ok || ack.Dlq || ack.Code != domain.ErrTaskNotFound.Code || ack.ErrorMessage != domain.ErrTaskNotFound.Error() {
 		t.Fatalf("defer ack %+v", ack)
 	}
@@ -115,7 +115,7 @@ func TestLeaseHolderMessagesCarryTheSessionTenant(t *testing.T) {
 	if ack := sent(t, sess).GetResultAck(); ack == nil || ack.Ok || ack.Code != domain.ErrTaskNotFound.Code {
 		t.Fatalf("result ack %+v", ack)
 	}
-	srv.handleResultBatch(ctx, sess, &workerpb.ResultBatch{Results: []*workerpb.Result{completed, completed}})
+	srv.handleResultBatch(ctx, sess, &workerv1.ResultBatch{Results: []*workerv1.Result{completed, completed}})
 	batch := sent(t, sess).GetResultAckBatch()
 	if batch == nil || len(batch.Acks) != 2 || batch.Acks[0].Ok || batch.Acks[0].Code != domain.ErrTaskNotFound.Code || batch.Acks[1].Code != domain.ErrTaskNotFound.Code {
 		t.Fatalf("result batch ack %+v", batch)

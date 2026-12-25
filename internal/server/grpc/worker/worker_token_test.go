@@ -13,7 +13,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -31,9 +31,9 @@ func open(t *testing.T, worker, producer auth.Validator, command string) ([]stri
 	t.Helper()
 	srv := New(failingBackend{}, failingBackend{}, worker, nil, 60)
 	srv.ProducerValidator = producer
-	stream := &eventStream{ctx: context.Background(), events: []*workerpb.WorkerEvent{
-		{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: tokenOfTest}}},
-		{Event: &workerpb.WorkerEvent_Ready{Ready: &workerpb.Ready{Commands: []string{command}}}},
+	stream := &eventStream{ctx: context.Background(), events: []*workerv1.WorkerEvent{
+		{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: tokenOfTest}}},
+		{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{Commands: []string{command}}}},
 	}}
 	err := srv.Stream(stream)
 	var refusals []string
@@ -142,7 +142,7 @@ func TestAReadyIsForWhatItRequestsOrWhatTheGrantNames(t *testing.T) {
 		sess := scopedSession(t)
 		sess.grant = commandgrant.FromEventTypes(tc.eventTypes)
 		for _, count := range []int32{1, 3} {
-			srv.handleReady(context.Background(), context.Background(), sess, &workerpb.Ready{Commands: tc.requested, Count: count})
+			srv.handleReady(context.Background(), context.Background(), sess, &workerv1.Ready{Commands: tc.requested, Count: count})
 			if e := sent(t, sess).GetError(); e != nil {
 				t.Errorf("%s, count %d: refused with %v", name, count, e)
 			}
@@ -158,8 +158,8 @@ func TestAReadyIsForWhatItRequestsOrWhatTheGrantNames(t *testing.T) {
 func TestASessionActsForAWorkerWithAName(t *testing.T) {
 	const command = "render"
 	hello := func(srv *Server, workerID string) (string, error) {
-		stream := &eventStream{ctx: context.Background(), events: []*workerpb.WorkerEvent{
-			{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: tokenOfTest, WorkerId: workerID}}},
+		stream := &eventStream{ctx: context.Background(), events: []*workerv1.WorkerEvent{
+			{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: tokenOfTest, WorkerId: workerID}}},
 		}}
 		if err := srv.Stream(stream); err != nil || len(stream.sent) != 1 {
 			return "", err

@@ -14,7 +14,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -65,8 +65,8 @@ func (b failingBackend) BatchSubmit(_ context.Context, items []domain.BatchSubmi
 	return out, b.err
 }
 
-func completed(taskID string) *workerpb.Result {
-	return &workerpb.Result{TaskId: taskID, Status: "COMPLETED", ResultJson: []byte(`{"ok":true}`)}
+func completed(taskID string) *workerv1.Result {
+	return &workerv1.Result{TaskId: taskID, Status: "COMPLETED", ResultJson: []byte(`{"ok":true}`)}
 }
 
 // refusals sends one event of every kind to a backend that fails with err and
@@ -79,27 +79,27 @@ func refusals(t *testing.T, backend failingBackend, logger *slog.Logger) map[str
 
 	sess := scopedSession(t)
 	sess.grant = commandgrant.FromEventTypes([]string{"*"})
-	srv.handleHeartbeat(ctx, sess, &workerpb.Heartbeat{TaskId: "t"})
+	srv.handleHeartbeat(ctx, sess, &workerv1.Heartbeat{TaskId: "t"})
 	heartbeat := sent(t, sess).GetHeartbeatAck()
 	out["heartbeat"] = [2]string{heartbeat.GetCode(), heartbeat.GetErrorMessage()}
-	srv.handleAbandon(ctx, sess, &workerpb.Abandon{TaskId: "t"})
+	srv.handleAbandon(ctx, sess, &workerv1.Abandon{TaskId: "t"})
 	abandon := sent(t, sess).GetAbandonAck()
 	out["abandon"] = [2]string{abandon.GetCode(), abandon.GetErrorMessage()}
-	srv.handleNack(ctx, sess, &workerpb.Nack{TaskId: "t"})
+	srv.handleNack(ctx, sess, &workerv1.Nack{TaskId: "t"})
 	nack := sent(t, sess).GetNackAck()
 	out["nack"] = [2]string{nack.GetCode(), nack.GetErrorMessage()}
-	srv.handleDefer(ctx, sess, &workerpb.Defer{TaskId: "t"})
+	srv.handleDefer(ctx, sess, &workerv1.Defer{TaskId: "t"})
 	deferred := sent(t, sess).GetDeferAck()
 	out["defer"] = [2]string{deferred.GetCode(), deferred.GetErrorMessage()}
 	srv.handleResult(ctx, sess, completed("t"))
 	result := sent(t, sess).GetResultAck()
 	out["result"] = [2]string{result.GetCode(), result.GetErrorMessage()}
-	srv.handleResultBatch(ctx, sess, &workerpb.ResultBatch{Results: []*workerpb.Result{completed("t")}})
+	srv.handleResultBatch(ctx, sess, &workerv1.ResultBatch{Results: []*workerv1.Result{completed("t")}})
 	batch := sent(t, sess).GetResultAckBatch().GetAcks()
 	out["result batch"] = [2]string{batch[0].GetCode(), batch[0].GetErrorMessage()}
 
 	for name, count := range map[string]int32{"ready": 1, "ready batch": 5} {
-		srv.handleReady(ctx, ctx, sess, &workerpb.Ready{Commands: []string{"render"}, Count: count})
+		srv.handleReady(ctx, ctx, sess, &workerv1.Ready{Commands: []string{"render"}, Count: count})
 		failed := sent(t, sess).GetError()
 		out[name] = [2]string{failed.GetCode(), failed.GetCode() + ": " + failed.GetMessage()}
 	}
@@ -140,7 +140,7 @@ func TestWorkerAnswersCarryTheCodeOfTheRESTAPI(t *testing.T) {
 // code next to the others, and a service that answers for no item never
 // becomes a success.
 func TestResultBatchAnswersEveryItem(t *testing.T) {
-	batch := &workerpb.ResultBatch{Results: []*workerpb.Result{
+	batch := &workerv1.ResultBatch{Results: []*workerv1.Result{
 		completed("t-1"),
 		nil,
 		{TaskId: "t-3", Status: "DONE"},
@@ -173,14 +173,14 @@ func TestResultBatchAnswersEveryItem(t *testing.T) {
 type eventStream struct {
 	grpc.ServerStream
 	ctx    context.Context
-	events []*workerpb.WorkerEvent
+	events []*workerv1.WorkerEvent
 	mu     sync.Mutex
-	sent   []*workerpb.ServerEvent
+	sent   []*workerv1.ServerEvent
 }
 
 func (f *eventStream) Context() context.Context { return f.ctx }
 
-func (f *eventStream) Recv() (*workerpb.WorkerEvent, error) {
+func (f *eventStream) Recv() (*workerv1.WorkerEvent, error) {
 	if len(f.events) == 0 {
 		return nil, io.EOF
 	}
@@ -189,7 +189,7 @@ func (f *eventStream) Recv() (*workerpb.WorkerEvent, error) {
 	return ev, nil
 }
 
-func (f *eventStream) Send(ev *workerpb.ServerEvent) error {
+func (f *eventStream) Send(ev *workerv1.ServerEvent) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sent = append(f.sent, ev)
@@ -199,15 +199,15 @@ func (f *eventStream) Send(ev *workerpb.ServerEvent) error {
 // TestServerErrorsOfTheWorkerStreamCarryACode: the failures that belong to no
 // ack, through the read loop of the stream.
 func TestServerErrorsOfTheWorkerStreamCarryACode(t *testing.T) {
-	hello := &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: "tok"}}}
+	hello := &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: "tok"}}}
 	claims := &auth.Claims{Subject: "w", Scopes: []string{"codeq:claim"}, EventTypes: []string{"render"}, Raw: map[string]any{"tenantId": "local-tenant"}}
 	srv := New(failingBackend{}, failingBackend{}, mapValidator{"tok": claims}, nil, 60)
-	stream := &eventStream{ctx: context.Background(), events: []*workerpb.WorkerEvent{
+	stream := &eventStream{ctx: context.Background(), events: []*workerv1.WorkerEvent{
 		hello,
 		hello,
 		{},
-		{Event: &workerpb.WorkerEvent_Nack{Nack: &workerpb.Nack{TaskId: "t"}}},
-		{Event: &workerpb.WorkerEvent_Ready{Ready: &workerpb.Ready{Commands: []string{"export"}}}},
+		{Event: &workerv1.WorkerEvent_Nack{Nack: &workerv1.Nack{TaskId: "t"}}},
+		{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{Commands: []string{"export"}}}},
 	}}
 	if err := srv.Stream(stream); err != nil {
 		t.Fatal(err)

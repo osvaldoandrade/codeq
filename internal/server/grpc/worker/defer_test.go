@@ -10,7 +10,7 @@ import (
 	"google.golang.org/grpc"
 
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -43,7 +43,7 @@ func TestDeferAckSaysWhatBecameOfTheTask(t *testing.T) {
 	} {
 		backend := &deferringBackend{returned: tc.returned}
 		sess := scopedSession(t)
-		(&Server{Scheduler: backend}).handleDefer(context.Background(), sess, &workerpb.Defer{TaskId: scopeTask, DelaySeconds: 25, Reason: "no room"})
+		(&Server{Scheduler: backend}).handleDefer(context.Background(), sess, &workerv1.Defer{TaskId: scopeTask, DelaySeconds: 25, Reason: "no room"})
 		ack := sent(t, sess).GetDeferAck()
 		if ack == nil || !ack.Ok || ack.TaskId != scopeTask || ack.Code != "" || ack.ErrorMessage != "" ||
 			ack.Deferrals != 4 || int(ack.AppliedDelaySeconds) != tc.returned.DelaySeconds || ack.Dlq != tc.dlq {
@@ -60,15 +60,15 @@ func TestDeferAckSaysWhatBecameOfTheTask(t *testing.T) {
 type scriptedStream struct {
 	grpc.ServerStream
 	ctx    context.Context
-	events []*workerpb.WorkerEvent
+	events []*workerv1.WorkerEvent
 	refuse error
 	mu     sync.Mutex
-	sent   []*workerpb.ServerEvent
+	sent   []*workerv1.ServerEvent
 }
 
 func (f *scriptedStream) Context() context.Context { return f.ctx }
 
-func (f *scriptedStream) Recv() (*workerpb.WorkerEvent, error) {
+func (f *scriptedStream) Recv() (*workerv1.WorkerEvent, error) {
 	if len(f.events) == 0 {
 		return nil, io.EOF
 	}
@@ -77,7 +77,7 @@ func (f *scriptedStream) Recv() (*workerpb.WorkerEvent, error) {
 	return ev, nil
 }
 
-func (f *scriptedStream) Send(ev *workerpb.ServerEvent) error {
+func (f *scriptedStream) Send(ev *workerv1.ServerEvent) error {
 	if f.refuse != nil && (ev.GetTask() != nil || ev.GetTaskBatch() != nil) {
 		return f.refuse
 	}
@@ -93,9 +93,9 @@ func TestDeferNeedsTheNackScope(t *testing.T) {
 	for scope, allowed := range map[string]bool{"codeq:nack": true, "codeq:abandon": false} {
 		backend := &deferringBackend{returned: coretask.Returned{Deferred: true}}
 		claims := &auth.Claims{Subject: "w", Scopes: []string{scope}, EventTypes: []string{"*"}, Raw: map[string]any{"tenantId": "local-tenant"}}
-		stream := &scriptedStream{ctx: context.Background(), events: []*workerpb.WorkerEvent{
-			{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: "tok"}}},
-			{Event: &workerpb.WorkerEvent_Defer{Defer: &workerpb.Defer{TaskId: scopeTask}}},
+		stream := &scriptedStream{ctx: context.Background(), events: []*workerv1.WorkerEvent{
+			{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: "tok"}}},
+			{Event: &workerv1.WorkerEvent_Defer{Defer: &workerv1.Defer{TaskId: scopeTask}}},
 		}}
 		if err := New(backend, nil, mapValidator{"tok": claims}, nil, 60).Stream(stream); err != nil {
 			t.Fatalf("%s: %v", scope, err)
@@ -149,13 +149,13 @@ func TestTaskToProtoCarriesTheConcurrencyKey(t *testing.T) {
 func TestNackOptionsOnTheWire(t *testing.T) {
 	yes, no := true, false
 	for name, tc := range map[string]struct {
-		wire *workerpb.Nack
+		wire *workerv1.Nack
 		want coretask.Nack
 	}{
-		"a client that predates the options": {&workerpb.Nack{DelaySeconds: 5, Reason: "busy"}, coretask.Nack{DelaySeconds: 5, Reason: "busy"}},
-		"retryable true":                     {&workerpb.Nack{Retryable: &yes}, coretask.Nack{}},
-		"retryable false":                    {&workerpb.Nack{Retryable: &no, Reason: "no row"}, coretask.Nack{NotRetryable: true, Reason: "no row"}},
-		"backoff":                            {&workerpb.Nack{Backoff: true, Reason: "busy"}, coretask.Nack{Backoff: true, Reason: "busy"}},
+		"a client that predates the options": {&workerv1.Nack{DelaySeconds: 5, Reason: "busy"}, coretask.Nack{DelaySeconds: 5, Reason: "busy"}},
+		"retryable true":                     {&workerv1.Nack{Retryable: &yes}, coretask.Nack{}},
+		"retryable false":                    {&workerv1.Nack{Retryable: &no, Reason: "no row"}, coretask.Nack{NotRetryable: true, Reason: "no row"}},
+		"backoff":                            {&workerv1.Nack{Backoff: true, Reason: "busy"}, coretask.Nack{Backoff: true, Reason: "busy"}},
 	} {
 		if got := nackOf(tc.wire); got != tc.want {
 			t.Errorf("%s: %+v, want %+v", name, got, tc.want)
