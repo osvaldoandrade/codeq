@@ -61,7 +61,7 @@ func ReclaimSnapshotsBeforeOpen(path string, retain int) (SnapshotReclaim, error
 	if err != nil {
 		return out, err
 	}
-	out.Abandoned, err = removeAbandonedSnapshots(dir)
+	out.Abandoned, err = removeSnapshots(dir, func(name string) bool { return strings.HasSuffix(name, snapshotTmpSuffix) })
 	if err == nil {
 		err = reapCompleteSnapshots(base, retain)
 	}
@@ -75,21 +75,23 @@ func ReclaimSnapshotsBeforeOpen(path string, retain int) (SnapshotReclaim, error
 	return out, errors.Join(err, merr)
 }
 
-func removeAbandonedSnapshots(dir string) (int, error) {
+// removeSnapshots removes the snapshots in dir that are unwanted, by the name of
+// their directory, finished or not. It returns how many there were.
+func removeSnapshots(dir string, unwanted func(name string) bool) (int, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return 0, fmt.Errorf("raft: read snapshot dir: %w", err)
 	}
 	removed := 0
 	for _, e := range entries {
-		if !e.IsDir() || !strings.HasSuffix(e.Name(), snapshotTmpSuffix) {
+		if !e.IsDir() || !unwanted(e.Name()) {
 			continue
 		}
 		if _, ok := parseSnapshotID(strings.TrimSuffix(e.Name(), snapshotTmpSuffix)); !ok {
 			continue // not a hashicorp snapshot name: never ours to delete
 		}
 		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
-			return removed, fmt.Errorf("raft: remove abandoned snapshot %s: %w", e.Name(), err)
+			return removed, fmt.Errorf("raft: remove snapshot %s: %w", e.Name(), err)
 		}
 		removed++
 	}

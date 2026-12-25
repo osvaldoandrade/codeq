@@ -374,6 +374,9 @@ func (rt *pebbleRuntime) openRaft() error {
 // applies its log again, which takes longer and shows older state meanwhile.
 func (rt *pebbleRuntime) logStartPoint(shard int, at raftpkg.StartPoint) {
 	switch {
+	case at.BackupOf != "":
+		rt.logger.Info("the state of a backup is the beginning of a new cluster", "event", "codeq_raft_formed_from_backup",
+			"shard", shard, "firstIndex", at.Resumed, "clusterId", rt.member.membership.ID(), "backupOf", at.BackupOf)
 	case at.Resumed != 0:
 		rt.logger.Info("raft voter resumed from its store", "event", "codeq_raft_resumed",
 			"shard", shard, "appliedIndex", at.Resumed, "snapshotIndex", at.Snapshot)

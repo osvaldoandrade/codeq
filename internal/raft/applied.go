@@ -104,6 +104,10 @@ type StartPoint struct {
 	// Replay is why the state is built again. It is empty for a voter that
 	// resumed and for one that has no log yet.
 	Replay string
+	// BackupOf is set when this start has formed a group with the state of a
+	// backup: the ID of the cluster the backup was taken of. The log begins with
+	// entry Resumed.
+	BackupOf string
 }
 
 // Why a start does not resume. They go to the operator's log.

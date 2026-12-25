@@ -73,11 +73,11 @@ func (rt *pebbleRuntime) joinCluster() error {
 		return fmt.Errorf("data directory %s: %w", rt.pc.Path, err)
 	}
 	if rt.cfg.Raft.Enabled {
-		hasRaft, err := raftpkg.HasState(rt.dbs[0].Raw())
+		shared, err := recordIsShared(rt.dbs[0])
 		if err != nil {
 			return err
 		}
-		if !hasRaft {
+		if !shared {
 			// A directory that ran without Raft until now can hold a record
 			// its new peers have never seen. The raiser replicates it.
 			state.Version = 0
@@ -93,6 +93,17 @@ func (rt *pebbleRuntime) joinCluster() error {
 	}
 	rt.member.logVersion()
 	return nil
+}
+
+// recordIsShared reports whether every member of the Raft group has the cluster
+// record of the first store. The state of a backup is the beginning of a group
+// that opens after this, and every member it gets has the record from there.
+func recordIsShared(first *pebblestore.DB) (bool, error) {
+	marker, _, err := datadir.ReadMarker(first.Raw())
+	if err != nil || marker.Restored != nil {
+		return err == nil, err
+	}
+	return raftpkg.HasState(first.Raw())
 }
 
 // logDataDirectory says when this start has marked a directory that an

@@ -1,9 +1,14 @@
 package raft
 
 import (
+	"encoding/binary"
+	"errors"
 	"fmt"
+	"path/filepath"
+	"time"
 
 	pebbledb "github.com/cockroachdb/pebble"
+	hraft "github.com/hashicorp/raft"
 
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 )
@@ -29,14 +34,14 @@ import (
 //
 // # What is written, and in which order
 //
-// The first start with Raft does this for each shard, after the transport is
-// open, which knows the address this node announces, and before Raft runs:
+// The first start with Raft does this for each shard, before anything of Raft
+// runs:
 //
 //  1. Snapshots in the directory of the shard are removed. Raft has never run
 //     on this store, so they can only come from an attempt that ended early.
 //  2. The state is written as a snapshot. Its configuration has one voter: this
-//     node, by its ID and its address. The snapshot store syncs it, and gives
-//     it its name last.
+//     node, by its ID and the address the others reach it at. The snapshot store
+//     syncs it, and gives it its name last.
 //  3. One batch, synced, makes the store that of a member: the entry of the log
 //     that the snapshot covers, which holds the same configuration, as
 //     bootstrapping would write it; the term; the record of the last applied
@@ -81,28 +86,121 @@ import (
 // does no more than take that away: the log never begins at or before the
 // position of the capture.
 //
-// Nothing in the state or in the protocol depends on where a log begins. What
-// goes through a log has to start at its first entry, not at 1.
+// Nothing in the state or in the protocol depends on where a log begins, with
+// one exception: it must not be at 1. The first request to an empty member goes
+// back to entry 1, and a leader that has it sends it instead of the snapshot.
+// What goes through a log has to start at its first entry, not at 1.
 
-// RestoredError refuses to run Raft on a store whose state is from a backup and
-// in no Raft log.
+// RestoredError refuses a start with Raft on a store whose state is from a
+// backup, on a node that does not form a cluster.
 type RestoredError struct {
 	Path string
 }
 
 func (e *RestoredError) Error() string {
-	return fmt.Sprintf("the store in %s holds the state of a backup, which is in no Raft log: "+
-		"members added to this node would never get it, so it does not start with Raft; start it with raft.enabled false", e.Path)
+	return fmt.Sprintf("the store in %s holds the state of a backup, and a cluster has to begin with it: "+
+		"set raft.bootstrap to true on this node, and on no other, or run it without Raft (docs/recovery.md)", e.Path)
 }
 
-// refuseRestored returns a RestoredError for a store with a restored state.
-func refuseRestored(db *pebbledb.DB, path string) error {
-	marker, _, err := datadir.ReadMarker(db)
+// comeUp decides how the state machine starts. The state of a backup becomes
+// that of the first member of a group before.
+func (d *DB) comeUp(files raftFiles) (StartPoint, error) {
+	marker, _, err := datadir.ReadMarker(d.pebble)
+	if err != nil {
+		return StartPoint{}, err
+	}
+	if marker.Restored == nil {
+		return d.fsm.start(d.cfg.StoreMarks)
+	}
+	if err := d.formGroup(files.snaps, *marker.Restored); err != nil {
+		return StartPoint{}, fmt.Errorf("form a group with the state of a backup: %w", err)
+	}
+	// The record of the last applied entry is from this open of the store, and
+	// not from the one before.
+	marks := d.cfg.StoreMarks
+	marks.Previous = marks.Current
+	start, err := d.fsm.start(marks)
+	start.BackupOf = marker.Restored.ClusterID
+	return start, err
+}
+
+// formGroup makes the store that of a group with this node as its only member
+// and with the state of the backup behind its log.
+func (d *DB) formGroup(snapshots hraft.SnapshotStore, from datadir.Restored) error {
+	if !d.cfg.Bootstrap {
+		return &RestoredError{Path: d.cfg.Path}
+	}
+	address := d.cfg.selfAddr()
+	if err := ValidateAdvertiseAddr(address); err != nil {
+		return fmt.Errorf("the members that are added need an address of this node: "+
+			"give raft.bindAddr one, or with raft.muxEnabled its own entry in raft.peers: %w", err)
+	}
+	if member, err := HasState(d.pebble); err != nil {
+		return err
+	} else if member {
+		// No start leaves both behind, and which of them is right is unknown.
+		return fmt.Errorf("the store in %s has a Raft log as well: restore the backup into an empty directory", d.cfg.Path)
+	}
+	if _, err := removeSnapshots(filepath.Join(snapshotDirName(d.cfg.Path), "snapshots"), func(string) bool { return true }); err != nil {
+		return err
+	}
+	members := hraft.Configuration{Servers: []hraft.Server{
+		{Suffrage: hraft.Voter, ID: hraft.ServerID(d.cfg.SelfID), Address: hraft.ServerAddress(address)},
+	}}
+	first := firstEntry(time.Now(), from)
+	if err := d.snapshotState(snapshots, first, members); err != nil {
+		return fmt.Errorf("write the state as a snapshot, which takes as much room again: %w", err)
+	}
+	return d.beginLog(first, members)
+}
+
+// firstEntry is where the log of a restored state begins; see above. captured
+// is where the old log was.
+func firstEntry(now time.Time, captured datadir.Restored) entryID {
+	at := uint64(max(now.UnixMicro(), 1)) // #nosec G115 -- positive
+	return entryID{index: max(at, captured.Index+1), term: max(at, captured.Term+1)}
+}
+
+// snapshotState writes the state of the store as a snapshot that covers the log
+// up to an entry.
+func (d *DB) snapshotState(snapshots hraft.SnapshotStore, last entryID, members hraft.Configuration) error {
+	// Nothing is sent. The snapshot asks a transport how to spell an address.
+	_, spelling := hraft.NewInmemTransport("")
+	sink, err := snapshots.Create(hraft.SnapshotVersionMax, last.index, last.term, members, last.index, spelling)
 	if err != nil {
 		return err
 	}
-	if marker.Restored != nil {
-		return &RestoredError{Path: path}
+	state := &fsmSnapshot{snap: d.pebble.NewSnapshot()}
+	defer state.Release()
+	return state.Persist(sink)
+}
+
+// currentTermKey is where hashicorp/raft keeps the term.
+var currentTermKey = []byte("CurrentTerm")
+
+// beginLog makes the store that of a member whose log begins with an entry that
+// holds the members. A snapshot covers it.
+func (d *DB) beginLog(first entryID, members hraft.Configuration) error {
+	entry, err := encodeLog(&hraft.Log{
+		Index: first.index, Term: first.term, Type: hraft.LogConfiguration, Data: hraft.EncodeConfiguration(members),
+	})
+	if err != nil {
+		return err
+	}
+	b := d.pebble.NewBatch()
+	defer func() { _ = b.Close() }()
+	err = errors.Join(
+		b.Set(logKey(first.index), entry, nil),
+		b.Set(stableKey(currentTermKey), binary.BigEndian.AppendUint64(nil, first.term), nil),
+		b.Set(appliedKey, appliedRecord{last: first, opener: d.cfg.StoreMarks.Current}.encode(), nil),
+		datadir.EndRestored(d.pebble, b),
+	)
+	if err != nil {
+		return err
+	}
+	// The members that are added build on this log. It must not begin anew.
+	if err := b.Commit(pebbledb.Sync); err != nil {
+		return fmt.Errorf("begin the log: %w", err)
 	}
 	return nil
 }

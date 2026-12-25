@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	pebbledb "github.com/cockroachdb/pebble"
 
@@ -16,6 +18,7 @@ import (
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/restore"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -228,44 +231,55 @@ func requireNoTrace(t *testing.T, n *versionNode, shards int, old *versionCluste
 }
 
 // A tenant that uses everything finds everything after the restore, and goes on
-// with it, wherever the backup is from.
+// with it, wherever the backup is from and whatever the node becomes with it.
 func TestATenantGoesOnAfterARestore(t *testing.T) {
 	for _, from := range []struct {
 		name   string
 		shards int
 		start  func(c *versionCluster, shards int) *versionNode
 	}{
-		{"one node", 1, startSingle},
 		{"one node with three shards", 3, startSingle},
 		{"three nodes with two shards", 2, (*versionCluster).startOperated},
 	} {
-		t.Run(from.name, func(t *testing.T) {
-			old := newVersionCluster(t)
-			before := settle(newFinishedClient(t, from.start(old, from.shards).server.URL))
-			saw := before.sees()
-			oldNode := old.nodeAt(before.url)
-			oldID := oldNode.app.ClusterReport().ClusterID
-			backup := saveBackup(t, oldNode)
-			before.moveOn()
-			for _, n := range old.nodes {
-				n.stop()
-			}
-
-			c := newVersionCluster(t)
-			n := c.nodes[0]
-			done := restoreInto(t, n, backup)
-			requireNoTrace(t, n, from.shards, old, oldID)
-			c.start(n, current, withoutRaft(from.shards))
-			if report := n.app.ClusterReport(); report.ClusterID != done.ClusterID || done.ClusterID == oldID || done.Backup.ClusterID != oldID ||
-				report.Current != clusterversion.Build().Max {
-				t.Errorf("the restore says %+v and the node %+v, the old cluster was %s", done, report, oldID)
-			}
-			after := *before
-			after.finishedClient = newFinishedClient(t, n.server.URL)
-			after.requireSame(saw)
-			after.goOn()
-		})
+		old := newVersionCluster(t)
+		before := settle(newFinishedClient(t, from.start(old, from.shards).server.URL))
+		saw := before.sees()
+		oldNode := old.nodeAt(before.url)
+		oldID := oldNode.app.ClusterReport().ClusterID
+		backup := saveBackup(t, oldNode)
+		before.moveOn()
+		for _, n := range old.nodes {
+			n.stop()
+		}
+		for name, change := range map[string]func(shards int) func(*config.Config){
+			"on its own": withoutRaft, "as the first of a cluster": operated,
+		} {
+			t.Run(from.name+" "+name, func(t *testing.T) {
+				c := newVersionCluster(t)
+				n := c.nodes[0]
+				done := restoreInto(t, n, backup)
+				requireNoTrace(t, n, from.shards, old, oldID)
+				c.start(n, current, change(from.shards))
+				n.waitLead(t)
+				if report := n.app.ClusterReport(); report.ClusterID != done.ClusterID || done.ClusterID == oldID || done.Backup.ClusterID != oldID ||
+					report.Current != clusterversion.Build().Max {
+					t.Errorf("the restore says %+v and the node %+v, the old cluster was %s", done, report, oldID)
+				}
+				after := *before
+				after.finishedClient = newFinishedClient(t, n.server.URL)
+				after.requireSame(saw)
+				after.goOn()
+			})
+		}
 	}
+}
+
+// waitLead waits until the node leads every shard it has in a Raft group.
+func (n *versionNode) waitLead(t *testing.T) {
+	t.Helper()
+	wait.Until(t, 20*time.Second, n.id+" to lead", func() bool {
+		return !slices.ContainsFunc(n.app.RaftGroups, func(g RaftGroupStatus) bool { return !g.IsLeader() })
+	})
 }
 
 // startSingle starts the first node without Raft.
@@ -312,17 +326,26 @@ func TestARestoredDirectoryKeepsItsShards(t *testing.T) {
 	c.start(c.nodes[0], current, withoutRaft(2))
 }
 
-// The state of a backup is in no Raft log. A node that led with it would serve
-// it, and the members it gets would never hear of it.
-func TestARestoredDirectoryDoesNotStartWithRaft(t *testing.T) {
+// A cluster begins with the node that has the state of the backup. One that
+// waits for the others would never serve it.
+func TestARestoredNodeHasToFormTheCluster(t *testing.T) {
 	old := newVersionCluster(t)
-	backup := saveBackup(t, startSingle(old, 1))
+	backup := saveBackup(t, startSingle(old, 2))
 	c := newVersionCluster(t)
 	restoreInto(t, c.nodes[0], backup)
-	var restored *raftpkg.RestoredError
-	if err := c.tryStart(c.nodes[0], current, operated(1)); !errors.As(err, &restored) || !strings.Contains(err.Error(), c.nodes[0].dir) {
-		t.Fatalf("a start with Raft: %v, want a RestoredError", err)
+	waiting := func(cfg *config.Config) {
+		operated(2)(cfg)
+		cfg.Raft.Bootstrap = false
 	}
-	// Nothing was changed, and the node starts as before.
-	c.start(c.nodes[0], current, withoutRaft(1))
+	var restored *raftpkg.RestoredError
+	if err := c.tryStart(c.nodes[0], current, waiting); !errors.As(err, &restored) || !strings.Contains(err.Error(), "raft.bootstrap") {
+		t.Fatalf("a start without raft.bootstrap: %v, want a RestoredError", err)
+	}
+	// It has changed nothing.
+	c.start(c.nodes[0], current, operated(2))
+	c.nodes[0].waitLead(t)
+	c.waitWrites()
+	// The setting is for the first start only, as for any cluster.
+	c.restart(c.nodes[0], current, waiting)
+	c.nodes[0].waitLead(t)
 }

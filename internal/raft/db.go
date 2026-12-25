@@ -177,6 +177,14 @@ func (c Config) applyTimeout() time.Duration {
 	return 10 * time.Second
 }
 
+// selfAddr is the address of this node in the configuration of its group.
+func (c Config) selfAddr() string {
+	if addr := c.PeerAddrs[c.SelfID]; addr != "" {
+		return addr
+	}
+	return c.BindAddr
+}
+
 // raftConfig is the configuration of the hashicorp/raft group.
 func (c Config) raftConfig() *hraft.Config {
 	rcfg := hraft.DefaultConfig()
@@ -322,9 +330,6 @@ func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, erro
 	case cfg.Path == "":
 		return nil, errors.New("raft: Path is required (for snapshot dir)")
 	}
-	if err := refuseRestored(w.DB(), cfg.Path); err != nil {
-		return nil, err
-	}
 	d := &DB{
 		pebble:       w.DB(),
 		cfg:          cfg,
@@ -344,7 +349,7 @@ func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, erro
 	d.fsm = newMachine(cfg, w, files)
 	// First thing on an open store: until the record carries the mark of this
 	// open, a crash costs the next start a replay.
-	if d.start, err = d.fsm.start(cfg.StoreMarks); err != nil {
+	if d.start, err = d.comeUp(files); err != nil {
 		return nil, fmt.Errorf("state machine: %w", err)
 	}
 	if !cfg.Waiting {
@@ -450,7 +455,7 @@ func (d *DB) bootstrap(rcfg *hraft.Config, files raftFiles) error {
 	}
 	peers := d.cfg.PeerAddrs
 	if len(peers) == 0 {
-		peers = map[string]string{d.cfg.SelfID: d.cfg.BindAddr}
+		peers = map[string]string{d.cfg.SelfID: d.cfg.selfAddr()}
 	}
 	var configuration hraft.Configuration
 	for id, addr := range peers {
