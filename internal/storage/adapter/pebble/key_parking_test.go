@@ -537,6 +537,99 @@ func TestLongLineIsReadFromTheStore(t *testing.T) {
 	}
 }
 
+// A claim that cannot commit gives its hint back. When the queue is full by then
+// it goes back in storage to that hint, while it still has later ones in memory.
+// The lines must not leave the entries they lack to it: the later hints would go
+// first, and then later tasks of the same key.
+func TestHintThatComesBackToAFullQueue(t *testing.T) {
+	t.Parallel()
+	const cmd = domain.Command("key-late-hint")
+	start := func(t *testing.T) *changeFixture {
+		t.Helper()
+		f := newChangeFixture(t)
+		f.repo = newTaskRepository(f.db, time.UTC, "fixed", 1, 5, 6) // three of them for the lines
+		f.repo.clock = func() time.Time { return time.Now().Add(f.skew) }
+		withPolicy(string(cmd), orderedPolicy, f.db)
+		return f
+	}
+	// giveBack returns two hints. The second one finds the queue full.
+	giveBack := func(t *testing.T, f *changeFixture, second, first takenHint) {
+		t.Helper()
+		f.repo.letGo(countTenant, heldHint{cmd: cmd, hint: second}, true)
+		f.repo.letGo(countTenant, heldHint{cmd: cmd, hint: first}, true)
+		key := queueKey(cmd, countTenant, 0)
+		if from := f.repo.overflow[key].from; from != first.seq || f.repo.queues[key].latest < from {
+			t.Fatalf("setup: the queue goes on from %d after %d, want it to go back to %d", from, f.repo.queues[key].latest, first.seq)
+		}
+	}
+
+	// The line reads from an entry that lies behind the mark of the queue.
+	t.Run("a line behind it", func(t *testing.T) {
+		t.Parallel()
+		f := start(t)
+		f.createKeyed(t, cmd, inKey("a", 0, 1)...)
+		f.expectTaken(t, cmd, "a1")
+		f.createKeyed(t, cmd, keyedTask{id: "first"}, keyedTask{id: "second"})
+		first, second := f.takeInHand(t, cmd), f.takeInHand(t, cmd)
+		f.createKeyed(t, cmd, inKey("a", 0, 5)[1:]...) // the line lacks a5
+		f.createKeyed(t, cmd, keyedTask{id: "due", key: "a", delay: 30 * time.Second})
+		f.createKeyed(t, cmd, inKey("", 0, 9)...)
+		f.expectTaken(t, cmd, "1", "2", "3")
+		giveBack(t, f, second, first)
+		for i := 1; i < 4; i++ {
+			f.run(t, completeIt, cmd, fmt.Sprint("a", i))
+			f.expectTaken(t, cmd, fmt.Sprint("a", i+1))
+		}
+		f.run(t, completeIt, cmd, "a4")
+		f.skew += 40 * time.Second
+		f.expectTaken(t, cmd, "a5", "4", "5")
+		f.run(t, completeIt, cmd, "a5")
+		f.expectTaken(t, cmd, "second", "first", "due", "6")
+	})
+
+	// A line reads from an entry before that mark and gets as far as the mark. What
+	// the line of the other key lacks lies behind it.
+	t.Run("a line before it and one behind it", func(t *testing.T) {
+		t.Parallel()
+		f := start(t)
+		f.createKeyed(t, cmd, slices.Concat(inKey("a", 0, 1), inKey("b", 0, 1))...)
+		f.expectTaken(t, cmd, "a1", "b1")
+		f.createKeyed(t, cmd, inKey("a", 0, 6)[1:]...) // the line lacks a5 and a6
+		f.createKeyed(t, cmd, keyedTask{id: "first"})
+		first := f.takeInHand(t, cmd)
+		f.createKeyed(t, cmd, keyedTask{id: "second"})
+		second := f.takeInHand(t, cmd)
+		f.createKeyed(t, cmd, inKey("b", 0, 4)[1:]...) // the line lacks b3 and b4
+		f.createKeyed(t, cmd, inKey("", 0, 9)...)
+		f.expectTaken(t, cmd, "1")
+		giveBack(t, f, second, first)
+		for i := 1; i < 5; i++ {
+			f.run(t, completeIt, cmd, fmt.Sprint("a", i))
+			f.expectTaken(t, cmd, fmt.Sprint("a", i+1))
+		}
+		f.run(t, completeIt, cmd, "b1")
+		f.expectTaken(t, cmd, "b2")
+		f.run(t, completeIt, cmd, "b2")
+		f.expectTaken(t, cmd, "b3", "2")
+		f.run(t, completeIt, cmd, "b3", "a5")
+		f.expectTaken(t, cmd, "a6", "b4", "3", "second", "first", "4")
+	})
+}
+
+// takeInHand takes the next hint, as a claim does before it reads the task.
+func (f *countFixture) takeInHand(t *testing.T, cmd domain.Command) takenHint {
+	t.Helper()
+	view, err := f.repo.lookAt(context.Background(), cmd, countTenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, ok := f.repo.popHintWithinBudget(context.Background(), cmd, countTenant, 0, &view, nil)
+	if !ok {
+		t.Fatal("there is no hint to take")
+	}
+	return h
+}
+
 // A claim reads a bounded part of the store. It says that there is more, so that
 // a claim that waits comes back for it.
 func TestClaimReadsABoundedPartOfALongLine(t *testing.T) {

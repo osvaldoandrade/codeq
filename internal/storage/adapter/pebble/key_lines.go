@@ -77,7 +77,10 @@ import (
 // (keyLine.left), and reads on from there when it has run out of hints. A hint
 // queue does the same (overflowQueue.from). Neither reads again what lies before
 // its mark, and both marks take part when a claim looks for the lowest sequence:
-// a task that is only in storage must not be passed by a later one of its key.
+// a task that is only in storage must not be passed by a later one of its key. A
+// line that has read up to the mark of the hint queue gives up its own mark and
+// leaves the entries behind it to the queue, but only while every hint in the
+// queue lies before the mark of the queue, since a claim takes those hints first.
 //
 // A read meets the entries of other keys too, and there may be a million of them
 // between two tasks of a line. So it is cut in slices of entriesPerRead, and the

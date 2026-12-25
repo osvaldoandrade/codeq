@@ -369,24 +369,28 @@ func (r *TaskRepository) refillLocked(key string) error {
 }
 
 // readLinesLocked reads the entries from the sequence from on, which is the mark
-// of a line without hints, and gives the lines what they lack. It stops before
-// the entries that the hint queue has yet to read. What has a hint there gets
-// into its line from there.
+// of a line without hints, and gives the lines what they lack. What has a hint in
+// the hint queue gets into its line from there.
+//
+// The read stops before the entries that the hint queue has yet to read, and
+// leaves them to it. It must not do that while the queue has a hint that comes
+// after them: a claim that takes that hint would think that all before it have
+// had their turn. This happens when a claim cannot commit and its hint does not
+// fit any more, so that the queue goes back to it.
 func (r *TaskRepository) readLinesLocked(q *lineQueue, from uint64) error {
 	key := q.bucket.key()
-	end := r.overflow[key].from
-	queued := r.queues[key].len()
-	q.beginRead(from)
-	next, err := uint64(0), error(nil)
-	if end == 0 || from < end {
-		next, err = r.db.readReady(q.bucket, from, end, func(entry queuekey.Entry, value []byte) bool {
-			h, note := pendingHint{seq: entry.Order, id: string(entry.ID)}, readNote(value)
-			if _, waits := r.queued[h]; waits {
-				return true
-			}
-			return q.feed(note.key, lineHint{pendingHint: h, limit: note.limit}, queued)
-		})
+	hints, end := r.queues[key], r.overflow[key].from
+	if hints != nil && hints.latest >= end {
+		end = 0
 	}
+	q.beginRead(from)
+	next, err := r.db.readReady(q.bucket, from, end, func(entry queuekey.Entry, value []byte) bool {
+		h, note := pendingHint{seq: entry.Order, id: string(entry.ID)}, readNote(value)
+		if _, waits := r.queued[h]; waits {
+			return true
+		}
+		return q.feed(note.key, lineHint{pendingHint: h, limit: note.limit}, hints.len())
+	})
 	if err != nil {
 		next = from // the marks stay where they are
 	}

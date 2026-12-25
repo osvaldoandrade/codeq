@@ -133,6 +133,8 @@ type TaskRepository struct {
 type hintQueue struct {
 	items []pendingHint
 	head  int
+	// latest is the highest sequence the queue has had since it was empty.
+	latest uint64
 }
 
 // hintQueueCompactAt is the consumed prefix length after which pop copies
@@ -148,7 +150,10 @@ func (q *hintQueue) len() int {
 	return len(q.items) - q.head
 }
 
-func (q *hintQueue) push(h pendingHint) { q.items = append(q.items, h) }
+func (q *hintQueue) push(h pendingHint) {
+	q.items = append(q.items, h)
+	q.latest = max(q.latest, h.seq)
+}
 
 // pop removes the oldest hint. The consumed slot is cleared so its id string
 // is not kept reachable by the backing array.
