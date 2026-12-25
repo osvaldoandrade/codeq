@@ -37,6 +37,15 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Release notes from the changelog
+        # The body of the GitHub release is the section of this version in
+        # CHANGELOG.md. A version without a section stops the job here,
+        # before anything is built or published.
+        shell: bash
+        run: |
+          set -euo pipefail
+          go run ./internal/tools/changelog notes "${RELEASE_TAG#v}" >"${RUNNER_TEMP}/release-notes.md"
+
       - name: Test
         # Only test/build the CLI so the release pipeline doesn't depend on any private server-side modules.
         run: go test ./cmd/codeq/... ./internal/cli/...
@@ -45,6 +54,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # The commit that was checked out for the tag, which is not
+          # github.sha when the workflow is dispatched from another ref.
+          VERSION="${RELEASE_TAG#v}"
+          COMMIT="$(git rev-parse HEAD)"
           mkdir -p dist
           for GOOS in linux darwin windows; do
             for GOARCH in amd64 arm64; do
@@ -52,7 +65,8 @@ jobs:
               if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
               echo "Building $GOOS/$GOARCH"
               CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
-                go build -trimpath -ldflags "-s -w" \
+                go build -trimpath \
+                -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" \
                 -o "dist/${BIN_NAME}-${GOOS}-${GOARCH}${ext}" \
                 ./cmd/codeq
             done
@@ -69,9 +83,29 @@ jobs:
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: ${{ env.RELEASE_TAG }}
+          # The changelog section comes first; the notes GitHub generates
+          # from the merged pull requests follow it.
+          body_path: ${{ runner.temp }}/release-notes.md
           generate_release_notes: true
+          prerelease: ${{ contains(env.RELEASE_TAG, '-rc.') }}
           files: |
             dist/*
+
+  # Publishing to npm needs the credentials of the npm account, which CI does
+  # not always have. The job runs only when the repository variable
+  # PUBLISH_NPM is "true": a release is complete, and its run green, without it.
+  publish-npm:
+    needs: release
+    if: vars.PUBLISH_NPM == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -136,8 +170,20 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${RELEASE_TAG#v}"
-          echo "version=${VERSION}" >>"$GITHUB_OUTPUT"
-          echo "image_lower=${REGISTRY}/${IMAGE_NAME,,}" >>"$GITHUB_OUTPUT"
+          IMAGE="${REGISTRY}/${IMAGE_NAME,,}"
+          # A release candidate is published under its own tags only:
+          # "latest" stays on the last final release.
+          {
+            echo "version=${VERSION}"
+            echo "image_lower=${IMAGE}"
+            echo "tags<<EOF"
+            echo "${IMAGE}:${VERSION}"
+            echo "${IMAGE}:${RELEASE_TAG}"
+            if [[ "${RELEASE_TAG}" != *-rc.* ]]; then
+              echo "${IMAGE}:latest"
+            fi
+            echo "EOF"
+          } >>"$GITHUB_OUTPUT"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -163,10 +209,7 @@ jobs:
           build-args: |
             VERSION=${{ steps.vars.outputs.version }}
             COMMIT=${{ github.sha }}
-          tags: |
-            ${{ steps.vars.outputs.image_lower }}:${{ steps.vars.outputs.version }}
-            ${{ steps.vars.outputs.image_lower }}:${{ env.RELEASE_TAG }}
-            ${{ steps.vars.outputs.image_lower }}:latest
+          tags: ${{ steps.vars.outputs.tags }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}

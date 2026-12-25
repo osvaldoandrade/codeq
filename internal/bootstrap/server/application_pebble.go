@@ -126,6 +126,7 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 		webhook: &http.Client{Timeout: 15 * time.Second},
 		opts:    opts,
 	}
+	rt.warnDeprecatedConfig()
 	pc, err := parsePebbleConfig(cfg)
 	if err != nil {
 		return nil, err

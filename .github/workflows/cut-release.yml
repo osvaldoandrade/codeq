@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version (e.g. 0.3.0)"
+        description: "Version (e.g. 0.6.0, or 0.6.0-rc.1 for a release candidate)"
         required: true
 
 permissions:
@@ -29,10 +29,26 @@ jobs:
         run: |
           set -euo pipefail
           ver="${{ inputs.version }}"
-          if ! [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          if ! [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
             echo "Invalid version: $ver" >&2
             exit 1
           fi
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Changelog has a section for this version
+        # The release workflow refuses a version that CHANGELOG.md does not
+        # describe. Checking here keeps a tag from being pushed for a release
+        # that cannot be published.
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          go run ./internal/tools/changelog notes "$VERSION" >/dev/null
 
       - name: Create and push tag
         shell: bash
@@ -46,19 +62,6 @@ jobs:
           fi
           git tag "$TAG"
           git push origin "$TAG"
-
-      - name: Create and push SDK tags
-        shell: bash
-        run: |
-          set -euo pipefail
-          TAG="v${{ inputs.version }}"
-          GO_SDK_TAG="sdks/go/${TAG}"
-          if git rev-parse "$GO_SDK_TAG" >/dev/null 2>&1; then
-            echo "Tag $GO_SDK_TAG already exists, skipping."
-          else
-            git tag "$GO_SDK_TAG"
-            git push origin "$GO_SDK_TAG"
-          fi
 
       - name: Dispatch release workflow
         shell: bash
