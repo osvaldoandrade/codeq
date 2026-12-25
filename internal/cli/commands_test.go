@@ -61,7 +61,8 @@ func TestTaskCreateSendsTheTaskAsTheProducer(t *testing.T) {
 	srv, seen := fakeServer(t, http.StatusAccepted, `{"id":"task-1","status":"PENDING"}`)
 	err := run(t, "task", "create", "--base-url", srv.URL, "--producer-token", "tok", "--admin=false",
 		"--event", "render_video", "--payload", `{"jobId":500}`, "--priority", "7",
-		"--webhook", "https://hooks.example/x", "--max-attempts", "3", "--idempotency-key", "k1", "--delay-seconds", "30")
+		"--webhook", "https://hooks.example/x", "--max-attempts", "3", "--idempotency-key", "k1", "--delay-seconds", "30",
+		"--concurrency-key", "customer-7", "--concurrency-limit", "2")
 	if err != nil {
 		t.Fatalf("task create: %v", err)
 	}
@@ -79,7 +80,7 @@ func TestTaskCreateSendsTheTaskAsTheProducer(t *testing.T) {
 	if got.role != "" {
 		t.Errorf("X-Role = %q, want it absent when --admin=false", got.role)
 	}
-	want := map[string]any{"command": "render_video", "priority": float64(7), "webhook": "https://hooks.example/x", "maxAttempts": float64(3), "idempotencyKey": "k1", "delaySeconds": float64(30)}
+	want := map[string]any{"command": "render_video", "priority": float64(7), "webhook": "https://hooks.example/x", "maxAttempts": float64(3), "idempotencyKey": "k1", "delaySeconds": float64(30), "concurrencyKey": "customer-7", "concurrencyLimit": float64(2)}
 	for key, value := range want {
 		if got.body[key] != value {
 			t.Errorf("body[%q] = %v, want %v", key, got.body[key], value)
@@ -99,6 +100,27 @@ func TestTaskCreateSendsEveryDigitOfThePayload(t *testing.T) {
 	}
 	if requests := seen(); len(requests) != 1 || !strings.Contains(requests[0].raw, `"payload":`+payload) {
 		t.Errorf("the server got %+v, want the payload %s", requests, payload)
+	}
+}
+
+// A flag that nobody gave is not in the request. A limit that is not valid is, so
+// that the server says what is wrong with it.
+func TestTaskCreateSendsTheConcurrencyFieldsAsTheyWereGiven(t *testing.T) {
+	srv, seen := fakeServer(t, http.StatusAccepted, `{"id":"task-1","status":"PENDING"}`)
+	create := []string{"task", "create", "--base-url", srv.URL, "--producer-token", "tok", "--event", "e", "--payload", "{}"}
+	for _, flags := range [][]string{nil, {"--concurrency-key", "a"}, {"--concurrency-limit", "-1"}} {
+		if err := run(t, append(create, flags...)...); err != nil {
+			t.Fatalf("task create %v: %v", flags, err)
+		}
+	}
+	requests := seen()
+	if len(requests) != 3 {
+		t.Fatalf("server saw %d requests, want 3", len(requests))
+	}
+	for i, want := range []struct{ key, limit any }{{nil, nil}, {"a", nil}, {nil, -1.0}} {
+		if got := requests[i].body; got["concurrencyKey"] != want.key || got["concurrencyLimit"] != want.limit {
+			t.Errorf("request %d has %v and %v, want %v and %v", i, got["concurrencyKey"], got["concurrencyLimit"], want.key, want.limit)
+		}
 	}
 }
 
