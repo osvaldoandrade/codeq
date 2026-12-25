@@ -135,9 +135,13 @@ voter skips the entries up to that one and does not restore its snapshot, so:
 - a node that is elected right after its restart serves writes as soon as it
   has applied what was written while it was down.
 
-Without `fsyncOnCommit`, a process that is killed can lose the last writes it
-had applied, as in earlier releases. The store is then a moment older, never
-further back, and the leader sends those writes again.
+Without `fsyncOnCommit`, a process that is killed (`kill -9`, the OOM killer)
+loses the writes it has not handed to the operating system yet: up to the last
+32 KiB of its write-ahead log, as in earlier releases. Nothing sends them there
+until more writes follow, so on a quiet node they can be minutes old. The store
+then holds everything before them. In a cluster the leader sends them again, as
+long as a majority of the nodes was not killed with it; a single node has lost
+them, although it had acknowledged them. A normal shutdown loses nothing.
 
 When the voter cannot rely on the record it applies its log again from the
 newest snapshot, as releases before v0.6.0 did on every start. Until that ends
