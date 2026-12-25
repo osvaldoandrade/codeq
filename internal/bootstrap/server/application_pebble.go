@@ -541,8 +541,11 @@ func (rt *pebbleRuntime) routeRepositories() error {
 		return err
 	}
 	rt.queueStates = queueStates
-	inFlight := pebblestore.NewInFlight(declaredLimits(rt.cfg).TenantMaxInFlight)
+	declared := declaredLimits(rt.cfg)
+	inFlight := pebblestore.NewInFlight(declared.TenantMaxInFlight)
+	waiting := pebblestore.NewWaitingTasks(declared)
 	for i, db := range rt.dbs {
+		db.CountWaitingIn(waiting)
 		db.SetTopicPolicyReader(rt.topicStore)
 		db.SetPolicyDefaults(policyDefaults(rt.cfg))
 		db.SetFinishedIndex(func() error { return rt.gate.Require(clusterversion.FinishedIndex) })

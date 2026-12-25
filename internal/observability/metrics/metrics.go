@@ -138,6 +138,17 @@ var (
 		[]string{"kind", "command", "outcome"},
 	)
 
+	// QuotaRefusedTotal counts the tasks, schedules and topics that a quota
+	// refused. The quota is the name of its setting under limits.
+	QuotaRefusedTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "quota_refused_total",
+			Help:      "Total number of creates refused by a quota, labeled by the setting that holds it.",
+		},
+		[]string{"quota"},
+	)
+
 	RateLimitHitsTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: namespace,
@@ -238,6 +249,7 @@ func init() {
 		TaskProcessingLatencySeconds,
 		LeaseExpiredTotal,
 		WebhookDeliveriesTotal,
+		QuotaRefusedTotal,
 		RateLimitHitsTotal,
 		BindingScopeDeniedTotal,
 		LeaderForwardTotal,

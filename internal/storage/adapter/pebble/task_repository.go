@@ -261,6 +261,7 @@ func openTaskRepository(db *DB, tz *time.Location, backoffPolicy string, backoff
 		delayedRecheck:     delayedRecheck,
 	}
 	r.dispatchCond = sync.NewCond(&r.dispatchMu)
+	r.db.waiting.lead = r.ensureLeaderDispatch
 	// A member of a Raft group dispatches nothing before it leads, and then it
 	// rebuilds all of this from the log it has applied.
 	r.leases.setCounting(db.repl == nil)

@@ -270,7 +270,7 @@ func (r *TaskRepository) completeClaim(ctx context.Context, workerID string, cmd
 	}
 	// The entry was there under the stripe. Only the retirement of an expired
 	// task could have removed it since, and the commit refuses such a task.
-	if err := r.db.commitBatchKnown(ctx, b, true); err != nil {
+	if err := r.db.commitBatchKnown(ctx, b, true, nil); err != nil {
 		if r.expiredSinceRead(err, row) {
 			return row, claimExpired, nil
 		}
@@ -658,7 +658,7 @@ func (r *TaskRepository) commitClaimMany(workerID, tenantID string, leaseSeconds
 	}
 	// As in completeClaim, the entries of the live rows are still there. The
 	// commit does not look at the rows of the drops, so it looks at the entries.
-	if err := r.db.commitBatchKnown(context.Background(), b, len(drops) == 0); err != nil {
+	if err := r.db.commitBatchKnown(context.Background(), b, len(drops) == 0, nil); err != nil {
 		return nil, nil, fmt.Errorf("commit claim-many: %w", err)
 	}
 	return out, leases, nil

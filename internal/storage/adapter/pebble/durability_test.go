@@ -18,6 +18,7 @@ import (
 	"github.com/cockroachdb/pebble/vfs"
 	"github.com/cockroachdb/pebble/vfs/errorfs"
 
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -61,7 +62,7 @@ func testRawDurableDB(t *testing.T, fs vfs.FS, path string) (*DB, func()) {
 		t.Fatal(err)
 	}
 	db := &DB{store: store, db: store.DB(), commitCh: make(chan *commitReq, commitChanBuf), stopCh: make(chan struct{}), stopped: make(chan struct{}), Leases: newLeaseTable(), fsyncOnCommit: true}
-	db.CountWaitingIn(NewWaitingTasks())
+	db.CountWaitingIn(NewWaitingTasks(limits.Limits{}))
 	go db.commitLoop()
 	var once sync.Once
 	closeDB := func() { once.Do(func() { _ = db.Close() }) }

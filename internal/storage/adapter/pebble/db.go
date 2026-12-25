@@ -12,6 +12,7 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 	"github.com/cockroachdb/pebble/bloom"
 
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
@@ -337,7 +338,7 @@ func Open(opts Options) (*DB, error) {
 	}
 	wrapper.stripes.seed = maphash.MakeSeed()
 	wrapper.ShareInFlight(wrapper.Leases.inFlight)
-	wrapper.CountWaitingIn(NewWaitingTasks())
+	wrapper.CountWaitingIn(NewWaitingTasks(limits.Limits{}))
 	if err := wrapper.recoverSeq(); err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("recover seq: %w", err)
@@ -514,12 +515,12 @@ func (d *DB) CommitBatch(b *pebbledb.Batch) error {
 // after that coordination, before committing a lease nobody can receive.
 // Once replication starts, its durable outcome remains authoritative.
 func (d *DB) commitBatchContext(ctx context.Context, b *pebbledb.Batch) error {
-	return d.commitBatchKnown(ctx, b, false)
+	return d.commitBatchKnown(ctx, b, false, nil)
 }
 
 // commitBatchKnown is commitBatchContext for a caller that may know what b does
-// to the queue index. For known see shardCount.begin.
-func (d *DB) commitBatchKnown(ctx context.Context, b *pebbledb.Batch, known bool) error {
+// to the queue index. For known and p see shardCount.begin.
+func (d *DB) commitBatchKnown(ctx context.Context, b *pebbledb.Batch, known bool, p *place) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -533,20 +534,20 @@ func (d *DB) commitBatchKnown(ctx context.Context, b *pebbledb.Batch, known bool
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	err = d.commitCounted(b, known)
+	err = d.commitCounted(b, known, p)
 	if err == nil && unlock != nil {
 		d.observeAbsoluteCount()
 	}
 	return err
 }
 
-func (d *DB) commitBatchRaw(b *pebbledb.Batch) error { return d.commitCounted(b, false) }
+func (d *DB) commitBatchRaw(b *pebbledb.Batch) error { return d.commitCounted(b, false, nil) }
 
 // commitCounted is the one way a write leaves this DB, and the numbers of
-// waiting tasks follow it. For known see shardCount.begin.
-func (d *DB) commitCounted(b *pebbledb.Batch, known bool) error {
+// waiting tasks follow it. For known and p see shardCount.begin.
+func (d *DB) commitCounted(b *pebbledb.Batch, known bool, p *place) error {
 	d.noteWrite()
-	counted, err := d.waiting.begin(d, b, known)
+	counted, err := d.waiting.begin(b, known, p)
 	if err != nil {
 		return err
 	}

@@ -91,6 +91,7 @@ func (r *TaskRepository) completeRebuild(ctx context.Context) error {
 	if err == nil {
 		r.rebuiltEpoch = epoch
 		r.dispatchReady = true
+		r.db.waiting.leadership.Store(epoch + 1)
 		// The rebuild may have found tasks an earlier leader accepted.
 		r.db.activity.signalAll()
 	}

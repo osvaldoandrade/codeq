@@ -2,11 +2,15 @@ package pebble
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 
 	pebbledb "github.com/cockroachdb/pebble"
 
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
+	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -51,9 +55,14 @@ type WaitingQueue struct {
 // counts the entries again.
 //
 // A node counts the shards it leads and leaves out the others.
+//
+// The count is also where limits.maxQueuedPerQueue is applied: a create takes a
+// place in its queue before it writes (takePlace).
 type WaitingTasks struct {
+	declared limits.Limits
+	shards   []*shardCount
+
 	mu     sync.Mutex
-	shards int
 	queues map[queueRef]*queueCount // only queues with something in them
 }
 
@@ -64,11 +73,14 @@ type queueCount struct {
 	ref     queueRef
 	all     WaitingCount
 	byShard []WaitingCount
+	// places are taken by creates that have not committed yet.
+	places int64
 }
 
-// NewWaitingTasks returns an empty count. DB.CountWaitingIn adds the shards.
-func NewWaitingTasks() *WaitingTasks {
-	return &WaitingTasks{queues: map[queueRef]*queueCount{}}
+// NewWaitingTasks returns an empty count that applies the quota of declared.
+// DB.CountWaitingIn adds the shards.
+func NewWaitingTasks(declared limits.Limits) *WaitingTasks {
+	return &WaitingTasks{declared: declared, queues: map[queueRef]*queueCount{}}
 }
 
 // Of returns the numbers of one queue.
@@ -110,7 +122,7 @@ func (q *queueCount) shown() WaitingCount {
 func (w *WaitingTasks) queueLocked(ref queueRef) *queueCount {
 	q := w.queues[ref]
 	if q == nil {
-		q = &queueCount{ref: ref, byShard: make([]WaitingCount, w.shards)}
+		q = &queueCount{ref: ref, byShard: make([]WaitingCount, len(w.shards))}
 		w.queues[ref] = q
 	}
 	return q
@@ -118,7 +130,7 @@ func (w *WaitingTasks) queueLocked(ref queueRef) *queueCount {
 
 // tidyLocked forgets q if nothing is left in it. The caller holds mu.
 func (w *WaitingTasks) tidyLocked(q *queueCount) {
-	if q.all != (WaitingCount{}) {
+	if q.all != (WaitingCount{}) || q.places != 0 {
 		return
 	}
 	for _, n := range q.byShard {
@@ -129,10 +141,72 @@ func (w *WaitingTasks) tidyLocked(q *queueCount) {
 	delete(w.queues, q.ref)
 }
 
+// place is a place in a queue that a create has taken for its task. It becomes
+// the task when the commit is counted, in one step, so whoever looks at the
+// queue sees one or the other. A nil place is that of a create without a quota.
+// It belongs to one goroutine.
+type place struct {
+	tasks *WaitingTasks
+	queue *queueCount
+	left  bool
+}
+
+// takePlace takes a place for one new task in a queue, or refuses the task when
+// the queue is full. The caller gives the place back if it does not come to a
+// commit. Only a new task needs one: a task that is on the server goes back to
+// its queue however full that is.
+func (w *WaitingTasks) takePlace(ctx context.Context, cmd domain.Command, tenantID string) (*place, error) {
+	if w.declared.MaxQueuedPerQueue <= 0 {
+		return nil, nil
+	}
+	for _, s := range w.shards {
+		if err := s.countIfLed(ctx); err != nil {
+			return nil, err
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	q := w.queueLocked(refOf(cmd, tenantID))
+	if err := w.declared.Task(q.all.Total() + q.places); err != nil {
+		w.tidyLocked(q)
+		metrics.QuotaRefusedTotal.WithLabelValues("maxQueuedPerQueue").Inc()
+		return nil, err
+	}
+	q.places++
+	return &place{tasks: w, queue: q}, nil
+}
+
+// giveBack gives up the place, unless it has become a task.
+func (p *place) giveBack() {
+	if p == nil || p.left {
+		return
+	}
+	p.tasks.mu.Lock()
+	defer p.tasks.mu.Unlock()
+	p.leaveLocked()
+}
+
+// leaveLocked frees the place. The caller holds the mu of the count.
+func (p *place) leaveLocked() {
+	if p == nil || p.left {
+		return
+	}
+	p.left = true
+	p.queue.places--
+	p.tasks.tidyLocked(p.queue)
+}
+
 // shardCount is the part of one store in a WaitingTasks.
 type shardCount struct {
 	tasks *WaitingTasks
 	index int
+	db    *DB
+	// lead makes this node ready to act as the leader of the shard, which
+	// counts it: TaskRepository.ensureLeaderDispatch.
+	lead func(ctx context.Context) error
+	// leadership is the epoch the shard was counted in, plus one; zero while it
+	// is not counted. A standalone store has no use for it.
+	leadership atomic.Uint64
 
 	// commits is held for reading from before a commit that changes the queue
 	// index until the numbers have followed it, and for writing while the index
@@ -152,18 +226,29 @@ type shardCount struct {
 
 // CountWaitingIn makes d one of the shards that w counts. A store that is not
 // told has a count of its own. It must run before a repository uses d.
-func (d *DB) CountWaitingIn(w *WaitingTasks) { d.waiting = w.newShard() }
-
-func (w *WaitingTasks) newShard() *shardCount {
+func (d *DB) CountWaitingIn(w *WaitingTasks) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	s := &shardCount{tasks: w, index: w.shards, held: map[string]struct{}{}}
+	s := &shardCount{tasks: w, index: len(w.shards), db: d, held: map[string]struct{}{}}
 	s.freed = sync.NewCond(&s.heldMu)
-	w.shards++
+	w.shards = append(w.shards, s)
 	for _, q := range w.queues {
 		q.byShard = append(q.byShard, WaitingCount{})
 	}
-	return s
+	d.waiting = s
+}
+
+// countIfLed makes sure that the shard is counted if this node leads it. After a
+// change of leadership the first operation on a shard counts it, and a create on
+// another shard may come before that one.
+func (s *shardCount) countIfLed(ctx context.Context) error {
+	if s.db.repl == nil || !s.db.repl.IsLeader() || s.leadership.Load() == s.db.leadershipEpoch()+1 {
+		return nil
+	}
+	if err := s.lead(ctx); err != nil && !isNotLeader(err) {
+		return err
+	}
+	return nil
 }
 
 // of returns the numbers of a queue in this shard alone.
@@ -182,7 +267,6 @@ func (s *shardCount) of(cmd domain.Command, tenantID string) WaitingCount {
 func (s *shardCount) recount(scan func(count func(entry queuekey.Entry)) error) error {
 	s.commits.Lock()
 	defer s.commits.Unlock()
-	s.dropLocked()
 	found := map[queueRef]*WaitingCount{}
 	err := scan(func(entry queuekey.Entry) {
 		cmd, tenant := namesOf(entry)
@@ -193,11 +277,12 @@ func (s *shardCount) recount(scan func(count func(entry queuekey.Entry)) error) 
 		}
 		n.add(entry.State == domain.QueueStateDelayed, 1)
 	})
+	s.tasks.mu.Lock()
+	defer s.tasks.mu.Unlock()
+	s.dropLocked()
 	if err != nil {
 		return err
 	}
-	s.tasks.mu.Lock()
-	defer s.tasks.mu.Unlock()
 	for ref, n := range found {
 		q := s.tasks.queueLocked(ref)
 		q.byShard[s.index] = *n
@@ -213,14 +298,16 @@ func (s *shardCount) recount(scan func(count func(entry queuekey.Entry)) error) 
 func (s *shardCount) forget() {
 	s.commits.Lock()
 	defer s.commits.Unlock()
+	s.tasks.mu.Lock()
+	defer s.tasks.mu.Unlock()
 	s.dropLocked()
 }
 
-// dropLocked is forget for a caller that holds commits for writing.
+// dropLocked is forget for a caller that holds commits for writing and the mu of
+// the count.
 func (s *shardCount) dropLocked() {
 	s.counted = false
-	s.tasks.mu.Lock()
-	defer s.tasks.mu.Unlock()
+	s.leadership.Store(0)
 	for _, q := range s.tasks.queues {
 		n := &q.byShard[s.index]
 		q.all.Ready -= n.Ready
@@ -323,10 +410,12 @@ type countedCommit struct {
 	shard   *shardCount
 	changes []entryChange
 	held    []entryChange
+	place   *place // of the task that the commit creates
 }
 
 // begin finds out what the commit of b will do to the numbers. The caller calls
-// end when the commit is done.
+// end when the commit is done. p is the place of the task that b creates, if
+// there is a quota.
 //
 // An entry counts by whether it is in the index before the commit and after it.
 // So begin looks each one up, and holds it until end, because the stripe of a
@@ -337,8 +426,8 @@ type countedCommit struct {
 // entry it removes is there, and nobody else can change them before this commit.
 // A create and a claim know that. They decide the throughput of a queue, and
 // looking would cost each of them a read.
-func (s *shardCount) begin(d *DB, b *pebbledb.Batch, known bool) (*countedCommit, error) {
-	changes, err := d.waitingEntries(b)
+func (s *shardCount) begin(b *pebbledb.Batch, known bool, p *place) (*countedCommit, error) {
+	changes, err := s.db.waitingEntries(b)
 	if err != nil || len(changes) == 0 {
 		return nil, err
 	}
@@ -347,15 +436,15 @@ func (s *shardCount) begin(d *DB, b *pebbledb.Batch, known bool) (*countedCommit
 		s.commits.RUnlock()
 		return nil, nil
 	}
-	c := &countedCommit{shard: s, changes: changes}
+	c := &countedCommit{shard: s, changes: changes, place: p}
 	if known {
 		return c, nil
 	}
 	c.held = lastOfEach(changes)
-	s.hold(d, c.held)
+	s.hold(c.held)
 	c.changes = make([]entryChange, 0, len(c.held))
 	for _, change := range c.held {
-		there, err := d.Has(change.key)
+		there, err := s.db.Has(change.key)
 		if err != nil {
 			c.end(false)
 			return nil, err
@@ -373,40 +462,41 @@ func (c *countedCommit) end(committed bool) {
 		return
 	}
 	if committed {
-		c.shard.follow(c.changes)
+		c.follow()
 	}
 	c.shard.release(c.held)
 	c.shard.commits.RUnlock()
 }
 
-func (s *shardCount) follow(changes []entryChange) {
-	w := s.tasks
+func (c *countedCommit) follow() {
+	w := c.shard.tasks
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for _, c := range changes {
+	for _, change := range c.changes {
 		// Written like this, the lookup does not allocate.
-		q := w.queues[queueRef{cmd: domain.Command(c.cmd), tenant: string(c.tenant)}]
+		q := w.queues[queueRef{cmd: domain.Command(change.cmd), tenant: string(change.tenant)}]
 		if q == nil {
-			q = w.queueLocked(queueRef{cmd: domain.Command(c.cmd), tenant: string(c.tenant)})
+			q = w.queueLocked(queueRef{cmd: domain.Command(change.cmd), tenant: string(change.tenant)})
 		}
 		n := int64(1)
-		if !c.added {
+		if !change.added {
 			n = -1
 		}
-		q.all.add(c.delayed, n)
-		q.byShard[s.index].add(c.delayed, n)
+		q.all.add(change.delayed, n)
+		q.byShard[c.shard.index].add(change.delayed, n)
 		w.tidyLocked(q)
 	}
+	c.place.leaveLocked()
 }
 
 // hold waits until no other commit on its way changes one of the entries, and
 // makes the next one that does wait for release. It takes all of them at once
 // and never waits with some in hand.
-func (s *shardCount) hold(d *DB, changes []entryChange) {
+func (s *shardCount) hold(changes []entryChange) {
 	s.heldMu.Lock()
 	defer s.heldMu.Unlock()
 	for s.anyHeldLocked(changes) {
-		d.stripes.noteWait()
+		s.db.stripes.noteWait()
 		s.freed.Wait()
 	}
 	for _, c := range changes {

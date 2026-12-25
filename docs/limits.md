@@ -87,6 +87,9 @@ the leader. A node counts the shards it leads, and one node normally leads them
 all. While they have different leaders, each of these nodes applies the quota to
 its own shards, and the queue can hold more.
 
+The counter `codeq_quota_refused_total` has every refusal. Its label `quota` is
+the name of the setting, `maxQueuedPerQueue` for example.
+
 ## On the streams
 
 The same limits hold on the producer and the worker stream, and the refusal

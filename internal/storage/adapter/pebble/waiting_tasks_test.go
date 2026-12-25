@@ -17,6 +17,7 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
@@ -65,7 +66,8 @@ func counted(waiting *WaitingTasks, number func(q *queueCount) WaitingCount) map
 	return found
 }
 
-// requireCounted fails unless the numbers are those of the index.
+// requireCounted fails unless the numbers are those of the index. It is for a
+// moment without a create on its way, so no place is taken either.
 func requireCounted(t *testing.T, when string, waiting *WaitingTasks, dbs ...*DB) {
 	t.Helper()
 	all := map[queueRef]WaitingCount{}
@@ -83,6 +85,9 @@ func requireCounted(t *testing.T, when string, waiting *WaitingTasks, dbs ...*DB
 	if got := counted(waiting, func(q *queueCount) WaitingCount { return q.all }); !maps.Equal(got, all) {
 		t.Fatalf("%s: counted %+v, the indexes hold %+v", when, got, all)
 	}
+	if got := counted(waiting, func(q *queueCount) WaitingCount { return WaitingCount{Ready: q.places} }); len(got) != 0 {
+		t.Fatalf("%s: places left taken: %+v", when, got)
+	}
 }
 
 // ---------------- the property: the count is what the index holds ----------------
@@ -91,7 +96,8 @@ func requireCounted(t *testing.T, when string, waiting *WaitingTasks, dbs ...*DB
 // administrators, the server and time do to tasks.
 type waitingWorld struct {
 	paths      []string
-	replicated bool // which also opens it to tasks with an absolute deadline
+	replicated bool  // which also opens it to tasks with an absolute deadline
+	quota      int64 // of each queue
 	clock      atomic.Int64
 
 	waiting *WaitingTasks
@@ -112,14 +118,34 @@ type worldShard struct {
 	leader *worldLeader // nil in a standalone node
 }
 
-// worldLeader stands in for the Raft group of a shard that this node leads.
+// worldLeader stands in for the Raft group of a shard that this node leads,
+// unless follower is set.
 type worldLeader struct {
-	*barrierReplicator
+	*electedReplicator
+	// barrierErr, when set, is what a barrier ends with.
+	barrierErr error
 	// before, when set, runs once while the next commit is on its way and the
 	// store does not have it yet. Its error refuses the commit. after runs
 	// once the store has it and whoever made it does not know yet.
 	before func() error
 	after  func()
+}
+
+// lose makes the node a follower of the shard and returns once it has noticed.
+func (r *electedReplicator) lose(t *testing.T, db *DB) {
+	t.Helper()
+	r.follower.Store(true)
+	r.observe <- false
+	wait.Until(t, wait.DefaultTimeout, "the lost shard to be forgotten", func() bool {
+		return db.waiting.leadership.Load() == 0
+	})
+}
+
+func (l *worldLeader) Barrier(ctx context.Context) error {
+	if l.barrierErr != nil {
+		return l.barrierErr
+	}
+	return l.electedReplicator.Barrier(ctx)
 }
 
 func (l *worldLeader) Replicate(repr []byte) error {
@@ -146,19 +172,19 @@ func (l *worldLeader) Replicate(repr []byte) error {
 
 func newWorldLeader(t *testing.T, db *DB) *worldLeader {
 	t.Helper()
-	leader := &worldLeader{barrierReplicator: &barrierReplicator{
+	leader := &worldLeader{electedReplicator: &electedReplicator{barrierReplicator: &barrierReplicator{
 		ambiguousAbsoluteReplicator: &ambiguousAbsoluteReplicator{db: db.Raw()},
 		observe:                     make(chan bool),
-	}}
+	}}}
 	leader.epoch.Store(1)
 	t.Cleanup(func() { close(leader.observe) })
 	db.AttachReplicator(leader)
 	return leader
 }
 
-func newWaitingWorld(t *testing.T, shards int, replicated bool) *waitingWorld {
+func newWaitingWorld(t *testing.T, shards int, replicated bool, quota int64) *waitingWorld {
 	t.Helper()
-	w := &waitingWorld{replicated: replicated, worked: map[string]int{}}
+	w := &waitingWorld{replicated: replicated, quota: quota, worked: map[string]int{}}
 	w.clock.Store(time.Now().UnixNano())
 	for i := range shards {
 		w.paths = append(w.paths, filepath.Join(t.TempDir(), fmt.Sprintf("shard%d", i)))
@@ -172,7 +198,7 @@ func (w *waitingWorld) now() time.Time { return time.Unix(0, w.clock.Load()).UTC
 
 func (w *waitingWorld) open(t *testing.T) {
 	t.Helper()
-	w.waiting, w.shards = NewWaitingTasks(), nil
+	w.waiting, w.shards = NewWaitingTasks(limits.Limits{MaxQueuedPerQueue: w.quota}), nil
 	var tasks []*TaskRepository
 	var results []*ResultRepository
 	for _, path := range w.paths {
@@ -510,6 +536,12 @@ func (w *waitingWorld) requireEveryDeed(t *testing.T) {
 
 var worldModes = map[string]bool{"standalone": false, "with Raft": true}
 
+// The quotas are met now and then, and leave room for the creates to work.
+const (
+	quotaStepByStep = 12
+	quotaAtOnce     = 80
+)
+
 // TestWaitingTasksAreWhatTheIndexHolds: whatever happens to the tasks of a node,
 // after each step the count of every queue is the number of its entries, and a
 // restart counts the same.
@@ -517,7 +549,7 @@ func TestWaitingTasksAreWhatTheIndexHolds(t *testing.T) {
 	for mode, replicated := range worldModes {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
-			w := newWaitingWorld(t, 3, replicated)
+			w := newWaitingWorld(t, 3, replicated, quotaStepByStep)
 			r := rand.New(rand.NewPCG(779, 1))
 			deeds := w.deeds()
 			for step := range 1500 {
@@ -545,7 +577,7 @@ func TestWaitingTasksUnderConcurrentChanges(t *testing.T) {
 	for mode, replicated := range worldModes {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
-			w := newWaitingWorld(t, 2, replicated)
+			w := newWaitingWorld(t, 2, replicated, quotaAtOnce)
 			deeds := w.deeds()
 			for round := range 5 {
 				w.flush(t)
@@ -572,7 +604,7 @@ func TestWaitingTasksUnderConcurrentChanges(t *testing.T) {
 // newLedStore is a store with a queue, in the hands of a Raft leader.
 func newLedStore(t *testing.T) (*worldShard, *atomic.Int64) {
 	t.Helper()
-	w := newWaitingWorld(t, 1, true)
+	w := newWaitingWorld(t, 1, true, 0)
 	return &w.shards[0], &w.clock
 }
 
@@ -846,7 +878,7 @@ func TestCountFollowsTheLeadershipOfEachShard(t *testing.T) {
 	t.Cleanup(func() { close(repl.observe) })
 	repl.follower.Store(true)
 	db.AttachReplicator(repl)
-	waiting := NewWaitingTasks()
+	waiting := NewWaitingTasks(limits.Limits{})
 	db.CountWaitingIn(waiting)
 	led.CountWaitingIn(waiting)
 	repos := []*TaskRepository{NewTaskRepository(db, time.UTC, "fixed", 1, 5), NewTaskRepository(led, time.UTC, "fixed", 1, 5)}
@@ -859,11 +891,7 @@ func TestCountFollowsTheLeadershipOfEachShard(t *testing.T) {
 	}
 	requireCounted(t, "as the leader of both", waiting, db, led)
 
-	repl.follower.Store(true)
-	repl.observe <- false
-	wait.Until(t, wait.DefaultTimeout, "the lost shard to be forgotten", func() bool {
-		return waiting.Of("shared", countTenant) == WaitingCount{Ready: 2}
-	})
+	repl.lose(t, db)
 	requireCounted(t, "without the lost shard", waiting, led)
 
 	repl.epoch.Add(1)
