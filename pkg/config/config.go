@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -249,37 +250,50 @@ func overlay(c *Config, errs []error) (*Config, []error) {
 	return c, errs
 }
 
+// providerJWKS is the auth provider of a role that names none and has the
+// URL of a key set.
+const providerJWKS = "jwks"
+
 // applyAuthDefaults selects the jwks provider for a role that has the URL of
 // a key set and names no provider, which is how one was written before there
-// were others.
+// were others. The settings of the role are the provider's configuration
+// unless it has a block of its own.
 func applyAuthDefaults(c *Config) {
 	if c.ProducerAuthProvider == "" && c.IdentityJwksURL != "" {
-		c.ProducerAuthProvider = "jwks"
-		if c.ProducerAuthConfig == nil {
-			cfg := map[string]any{
-				"jwksUrl":     c.IdentityJwksURL,
-				"issuer":      c.IdentityIssuer,
-				"audience":    c.IdentityAudience,
-				"clockSkew":   time.Duration(c.AllowedClockSkewSeconds) * time.Second,
-				"httpTimeout": 5 * time.Second,
-			}
-			c.ProducerAuthConfig, _ = json.Marshal(cfg)
-		}
+		c.ProducerAuthProvider = providerJWKS
 	}
-
+	if c.ProducerAuthProvider == providerJWKS && c.ProducerAuthConfig == nil {
+		c.ProducerAuthConfig = c.producerKeySet()
+	}
 	if c.WorkerAuthProvider == "" && c.WorkerJwksURL != "" {
-		c.WorkerAuthProvider = "jwks"
-		if c.WorkerAuthConfig == nil {
-			cfg := map[string]any{
-				"jwksUrl":     c.WorkerJwksURL,
-				"issuer":      c.WorkerIssuer,
-				"audience":    c.WorkerAudience,
-				"clockSkew":   time.Duration(c.AllowedClockSkewSeconds) * time.Second,
-				"httpTimeout": 5 * time.Second,
-			}
-			c.WorkerAuthConfig, _ = json.Marshal(cfg)
-		}
+		c.WorkerAuthProvider = providerJWKS
 	}
+	if c.WorkerAuthProvider == providerJWKS && c.WorkerAuthConfig == nil {
+		c.WorkerAuthConfig = c.workerKeySet()
+	}
+}
+
+// producerKeySet is the configuration of the jwks provider that the identity
+// settings stand for.
+func (c *Config) producerKeySet() json.RawMessage {
+	return c.keySet(c.IdentityJwksURL, c.IdentityIssuer, c.IdentityAudience)
+}
+
+// workerKeySet is the configuration of the jwks provider that the worker
+// settings stand for.
+func (c *Config) workerKeySet() json.RawMessage {
+	return c.keySet(c.WorkerJwksURL, c.WorkerIssuer, c.WorkerAudience)
+}
+
+func (c *Config) keySet(jwksURL, issuer, audience string) json.RawMessage {
+	block, _ := json.Marshal(map[string]any{
+		"jwksUrl":     jwksURL,
+		"issuer":      issuer,
+		"audience":    audience,
+		"clockSkew":   time.Duration(c.AllowedClockSkewSeconds) * time.Second,
+		"httpTimeout": 5 * time.Second,
+	})
+	return block
 }
 
 // applyEnvironment overlays every variable the server reads on c and returns
@@ -297,9 +311,11 @@ func applyEnvironment(c *Config, get func(string) string) []error {
 	return env.errs
 }
 
-// applyServerEnv reads the listener, logging and persistence overrides.
+// applyServerEnv reads the listener, environment, logging and persistence
+// overrides. The variable is CODEQ_ENV because ENV belongs to the shell.
 func applyServerEnv(env *environment, c *Config) {
 	env.integer(&c.Port, "PORT")
+	env.text(&c.Env, "CODEQ_ENV")
 	env.text(&c.LogLevel, "LOG_LEVEL")
 	env.text(&c.LogFormat, "LOG_FORMAT")
 	env.text(&c.PersistenceProvider, "PERSISTENCE_PROVIDER")
@@ -357,6 +373,8 @@ func applyIdentityEnv(env *environment, c *Config) {
 
 // applyTaskPolicyEnv reads the retry, lease, webhook and subscription overrides.
 func applyTaskPolicyEnv(env *environment, c *Config) {
+	env.integer(&c.DefaultLeaseSeconds, "DEFAULT_LEASE_SECONDS")
+	env.integer(&c.RequeueInspectLimit, "REQUEUE_INSPECT_LIMIT")
 	env.integer(&c.MaxAttemptsDefault, "MAX_ATTEMPTS_DEFAULT")
 	env.integer(&c.MaxDeferralsDefault, "MAX_DEFERRALS_DEFAULT")
 	env.integer(&c.AbsoluteIdentityBudget, "ABSOLUTE_EXPIRY_MAX_IDENTITIES_PER_SHARD")
@@ -409,7 +427,7 @@ func applyDefaults(c *Config) {
 		c.LogFormat = logFormatJSON
 	}
 	if c.Env == "" {
-		c.Env = "dev"
+		c.Env = envDev
 	}
 	if c.DefaultLeaseSeconds <= 0 {
 		c.DefaultLeaseSeconds = 300
@@ -549,39 +567,80 @@ func listenerProblem(addr string) string {
 
 const maxPort = 65535
 
+// The values env takes. An empty one, in a Config built in code, is held to
+// the rules of prod.
+const (
+	envDev  = "dev"
+	envProd = "prod"
+)
+
 // validateIdentity checks what the server needs to know its callers and to
-// sign its calls. In dev the settings of a real identity provider may be
-// missing.
+// sign its calls.
 func validateIdentity(c *Config) []error {
 	var errs []error
-	dev := normalizeWord(c.Env) == "dev"
-	if c.WorkerJwksURL == "" {
-		if !dev {
-			errs = append(errs, &ValueError{Key: "workerJwksUrl", Problem: requiredOutsideDev})
-		}
-	} else {
-		u, err := url.Parse(c.WorkerJwksURL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			errs = append(errs, &ValueError{Key: "workerJwksUrl", Problem: "must be a valid http(s) URL"})
-		}
+	switch normalizeWord(c.Env) {
+	case envDev, envProd, "":
+	default:
+		errs = append(errs, &ValueError{Key: "env", Problem: fmt.Sprintf("%q is not dev or prod", c.Env)})
 	}
-	if c.WorkerIssuer == "" && !dev {
-		errs = append(errs, &ValueError{Key: "workerIssuer", Problem: requiredOutsideDev})
+	if c.WorkerJwksURL != "" && !isHTTPURL(c.WorkerJwksURL) {
+		errs = append(errs, &ValueError{Key: keyWorkerJwksURL, Problem: "must be a valid http(s) URL"})
 	}
 	if c.WorkerAudience == "" {
 		errs = append(errs, &ValueError{Key: "workerAudience", Problem: "is required"})
 	}
-	if c.IdentityJwksURL == "" && !dev {
-		errs = append(errs, &ValueError{Key: "identityJwksUrl", Problem: requiredOutsideDev})
-	}
-	webhooksEnabled := c.SubscriptionMinIntervalSeconds > 0 || c.ResultWebhookMaxAttempts > 0
-	if webhooksEnabled && strings.TrimSpace(c.WebhookHmacSecret) == "" && !dev {
-		errs = append(errs, &ValueError{Key: "webhookHmacSecret", Problem: "is required when webhooks are enabled"})
+	if normalizeWord(c.Env) != envDev {
+		errs = append(errs, missingInProd(c)...)
 	}
 	return errs
 }
 
-const requiredOutsideDev = "is required in non-dev"
+const keyWorkerJwksURL = "workerJwksUrl"
+
+// missingInProd reports the settings of a real installation that are empty.
+// In dev they may be.
+func missingInProd(c *Config) []error {
+	const (
+		otherWorkerProvider   = "unless workerAuthProvider selects a provider other than jwks"
+		otherProducerProvider = "unless producerAuthProvider selects a provider other than jwks"
+	)
+	workers := usesKeySet(c.WorkerAuthProvider, c.WorkerAuthConfig, c.workerKeySet())
+	producers := usesKeySet(c.ProducerAuthProvider, c.ProducerAuthConfig, c.producerKeySet())
+	webhooks := c.SubscriptionMinIntervalSeconds > 0 || c.ResultWebhookMaxAttempts > 0
+	var errs []error
+	for _, setting := range []struct {
+		needed     bool
+		key, value string
+		when       string
+	}{
+		{workers, keyWorkerJwksURL, c.WorkerJwksURL, otherWorkerProvider},
+		{workers, "workerIssuer", c.WorkerIssuer, otherWorkerProvider},
+		{producers, "identityJwksUrl", c.IdentityJwksURL, otherProducerProvider},
+		{webhooks, "webhookHmacSecret", c.WebhookHmacSecret, "when webhooks are enabled"},
+	} {
+		if setting.needed && strings.TrimSpace(setting.value) == "" {
+			errs = append(errs, &ValueError{Key: setting.key, Problem: "is required in prod " + setting.when})
+		}
+	}
+	return errs
+}
+
+func isHTTPURL(v string) bool {
+	u, err := url.Parse(v)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+// usesKeySet reports whether a role needs the settings of a key set: its
+// provider is jwks, or it has none and these settings are what selects one.
+// A jwks provider with a block of its own does not read them, and neither
+// does any other provider. settings is what the role's settings stand for:
+// the loader puts it in block when there is no block.
+func usesKeySet(provider string, block, settings json.RawMessage) bool {
+	if provider == "" {
+		return true
+	}
+	return provider == providerJWKS && (block == nil || bytes.Equal(block, settings))
+}
 
 func validatePersistence(c *Config) []error {
 	if c.PersistenceProvider != "" && c.PersistenceProvider != providerPebble {

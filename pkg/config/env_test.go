@@ -27,7 +27,7 @@ func from(vars map[string]string) func(string) string {
 
 // textVariables take any text; what it has to be is up to Validate.
 var textVariables = []string{
-	"LOG_LEVEL", "LOG_FORMAT", "PERSISTENCE_PROVIDER", "WORKER_STREAM_ADDR", "PRODUCER_STREAM_ADDR",
+	"CODEQ_ENV", "LOG_LEVEL", "LOG_FORMAT", "PERSISTENCE_PROVIDER", "WORKER_STREAM_ADDR", "PRODUCER_STREAM_ADDR",
 	"RAFT_SELF_ID", "RAFT_BIND_ADDR", "RAFT_TOPIC_CATALOG_PROTOCOL", "RAFT_SCHEDULE_CATALOG_PROTOCOL",
 	"TRACING_SERVICE_NAME", "OTEL_SERVICE_NAME", "TRACING_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_ENDPOINT",
 	"IDENTITY_SERVICE_URL", "IDENTITY_SERVICE_API_KEY", "IDENTITY_JWKS_URL", "IDENTITY_ISSUER", "IDENTITY_AUDIENCE",
@@ -120,12 +120,13 @@ func TestNumberVariables(t *testing.T) {
 	cfg := &Config{}
 	errs := applyEnvironment(cfg, from(map[string]string{
 		"PORT": " 9090 ", "MAX_ATTEMPTS_DEFAULT": "0", "MEMORY_LIMIT_BYTES": "8589934592",
-		"STORAGE_RESERVE_BYTES": "0", "TRACING_SAMPLE_RATIO": "0.25",
+		"STORAGE_RESERVE_BYTES": "0", "TRACING_SAMPLE_RATIO": "0.25", "DEFAULT_LEASE_SECONDS": "90", "REQUEUE_INSPECT_LIMIT": "7",
 	}))
 	if len(errs) != 0 {
 		t.Fatal(errs)
 	}
-	if cfg.Port != 9090 || cfg.MaxAttemptsDefault != 0 || cfg.Memory.LimitBytes != 8<<30 || cfg.TracingSampleRatio != 0.25 {
+	if cfg.Port != 9090 || cfg.MaxAttemptsDefault != 0 || cfg.Memory.LimitBytes != 8<<30 || cfg.TracingSampleRatio != 0.25 ||
+		cfg.DefaultLeaseSeconds != 90 || cfg.RequeueInspectLimit != 7 {
 		t.Errorf("configuration = %+v", cfg)
 	}
 	// Zero disables the reserve; unset is the default.

@@ -50,7 +50,7 @@ const (
 var okResult = map[string]any{"ok": true}
 
 const (
-	bindingEnv       = "test"
+	bindingEnv       = "prod"
 	producerAudience = "codeq-producer"
 	policyPublish    = "Publish"
 	policySubscribe  = "Subscribe"
@@ -243,8 +243,6 @@ func (s *bindingSuite) config(jwksURL string) *config.Config {
 		DefaultLeaseSeconds: 60, RequeueInspectLimit: 50, LocalArtifactsDir: s.t.TempDir(),
 		MaxAttemptsDefault: 5, BackoffPolicy: topicTestBackoffPolicy, BackoffBaseSeconds: 1, BackoffMaxSeconds: 3,
 		WebhookHmacSecret: topicTestSecret, WorkerAudience: topicTestWorkerAudience, AllowedClockSkewSeconds: 60,
-		// Required by Validate in non-dev; inert because explicit providers are set.
-		WorkerJwksURL: jwksURL, WorkerIssuer: bindingIssuer, IdentityJwksURL: jwksURL,
 		SubscriptionMinIntervalSeconds: 5, SubscriptionCleanupIntervalSeconds: 60,
 		ResultWebhookMaxAttempts: 3, ResultWebhookBaseBackoffSeconds: 1, ResultWebhookMaxBackoffSeconds: 2,
 		ProducerAuthProvider: "multi", ProducerAuthConfig: producer,
