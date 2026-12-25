@@ -8,6 +8,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/internal/services"
+	"github.com/osvaldoandrade/codeq/internal/upcoming"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -36,7 +37,8 @@ type batchSubmitResult struct {
 
 func (h *batchSubmitResultController) Handle(c *gin.Context) {
 	var req batchSubmitReq
-	if err := c.ShouldBindJSON(&req); err != nil {
+	size, err := bindJSON(c, &req)
+	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
 		return
 	}
@@ -51,15 +53,20 @@ func (h *batchSubmitResultController) Handle(c *gin.Context) {
 		return
 	}
 
-	// Convert to service batch items
+	// Convert to service batch items. Every item is submitted as the token's
+	// worker inside the token's tenant; the body never names either.
+	tenantID := middleware.GetTenantID(c)
 	items := make([]domain.BatchSubmitItem, len(req.Results))
 	for i, item := range req.Results {
 		item.WorkerID = claims.Subject
+		item.TenantID = tenantID
 		items[i] = domain.BatchSubmitItem{
 			TaskID:              item.TaskID,
 			SubmitResultRequest: item.SubmitResultRequest,
 		}
 	}
+
+	middleware.WarnUpcoming(c, upcoming.BodyTooLarge(size))
 
 	// Use batch submit for optimized RTT reduction
 	responses, err := h.submitAuthorized(c, items)

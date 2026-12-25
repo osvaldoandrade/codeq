@@ -404,23 +404,67 @@ func TestReleaseRefusesAVersionThatHasASection(t *testing.T) {
 	})
 }
 
-// A release that cannot write its documents keeps the fragments, so it can
-// be run again.
-func TestReleaseKeepsFragmentsWhenADocumentIsReadOnly(t *testing.T) {
+// A release that cannot write one of its documents changes neither of them
+// and keeps the fragments, so it can be run again. Both are opened before
+// either is changed: the second being read-only must not leave the first
+// with a section that the next run would refuse.
+func TestReleaseChangesNothingWhenADocumentIsReadOnly(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root writes to read-only files")
 	}
+	fragments := map[string]string{
+		"added-1-thing.md":      "- A thing.\n",
+		"upcoming-2-removal.md": "- The next release removes a thing.\n",
+	}
+	for _, readOnly := range []string{changelogFile, upgradingFile} {
+		t.Run(readOnly, func(t *testing.T) {
+			t.Parallel()
+			dir := newRepo(t, fragments)
+			if err := os.Chmod(filepath.Join(dir, readOnly), 0o400); err != nil {
+				t.Fatal(err)
+			}
+			got := changelog(t, dir, commandRelease, "0.5.16")
+			if got.status != exitFailed || !strings.Contains(got.stderr, readOnly) {
+				t.Fatalf("status %d, stderr %q; want status %d and a message that names %s", got.status, got.stderr, exitFailed, readOnly)
+			}
+			if strings.Contains(got.stderr, "half written") {
+				t.Errorf("nothing was written, yet the message says the release is half written:\n%s", got.stderr)
+			}
+			requireUnchanged(t, dir, fragments)
+		})
+	}
+}
+
+// A failure after the documents are written cannot be undone by the command,
+// so it says what is left behind and how to get back.
+func TestReleaseSaysWhenItIsHalfWritten(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root deletes from read-only directories")
+	}
 	fragments := map[string]string{"added-1-thing.md": "- A thing.\n"}
 	dir := newRepo(t, fragments)
-	if err := os.Chmod(filepath.Join(dir, changelogFile), 0o400); err != nil {
+	fragmentsPath := filepath.Join(dir, fragmentsDir)
+	if err := os.Chmod(fragmentsPath, 0o555); err != nil {
 		t.Fatal(err)
 	}
-	got := changelog(t, dir, commandRelease, "0.5.16")
-	if got.status != exitFailed || got.stderr == "" {
-		t.Fatalf("status %d, stderr %q; want status %d and a message", got.status, got.stderr, exitFailed)
+	// The directory must be writable again before the test removes it.
+	t.Cleanup(func() { _ = os.Chmod(fragmentsPath, 0o755) })
+
+	got := changelog(t, dir, commandRelease, "0.5.16", "--date", "2026-12-26")
+	if got.status != exitFailed || got.stdout != "" {
+		t.Fatalf("status %d, stdout %q; want status %d and nothing on stdout", got.status, got.stdout, exitFailed)
 	}
-	requireUnchanged(t, dir, fragments)
+	lines := strings.Split(strings.TrimSuffix(got.stderr, "\n"), "\n")
+	hint := "changelog: the release is half written: restore CHANGELOG.md, UPGRADING.md and changelog.d from git, fix the cause and run it again"
+	if len(lines) != 2 || !strings.Contains(lines[0], "added-1-thing.md") || lines[1] != hint {
+		t.Errorf("want the cause, then how to get back; got:\n%s", got.stderr)
+	}
+	if text := readFile(t, dir, changelogFile); !strings.Contains(text, "## [0.5.16] - 2026-12-26") {
+		t.Errorf("the scenario needs %s written before the failure:\n%s", changelogFile, text)
+	}
+	requireFile(t, dir, fragmentsDir+"/added-1-thing.md", fragments["added-1-thing.md"])
 }
 
 // The documents keep what was written by hand around the sections: the

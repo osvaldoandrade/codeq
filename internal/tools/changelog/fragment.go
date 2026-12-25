@@ -104,8 +104,10 @@ func loadFragments(repo *os.Root) ([]fragment, error) {
 	for _, entry := range entries {
 		name := entry.Name()
 		// The convention is described next to the fragments, and editors and
-		// file managers leave hidden files behind; neither is a fragment.
-		if name == fragmentsReadme || strings.HasPrefix(name, ".") {
+		// file managers leave hidden files behind; neither is a fragment. A
+		// hidden markdown file is checked: it is more likely a fragment that
+		// would otherwise never be released.
+		if name == fragmentsReadme || (strings.HasPrefix(name, ".") && !strings.HasSuffix(name, ".md")) {
 			continue
 		}
 		f, err := loadFragment(repo, entry)

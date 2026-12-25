@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
+	"github.com/osvaldoandrade/codeq/internal/upcoming"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -31,7 +32,8 @@ type batchCreateResult struct {
 
 func (h *batchCreateTaskController) Handle(c *gin.Context) {
 	var req batchCreateReq
-	if err := c.ShouldBindJSON(&req); err != nil {
+	size, err := bindJSON(c, &req)
+	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
 		return
 	}
@@ -51,6 +53,7 @@ func (h *batchCreateTaskController) Handle(c *gin.Context) {
 		}
 	}
 
+	middleware.WarnUpcoming(c, upcoming.BodyTooLarge(size))
 	results := make([]batchCreateResult, len(req.Tasks))
 	for i, t := range req.Tasks {
 		payloadJSON, err := canonicalPayload(t.Payload, t.ExpiresAt != "")
@@ -77,12 +80,13 @@ func (h *batchCreateTaskController) Handle(c *gin.Context) {
 			continue
 		}
 
-		idempotencyKey := storageIdempotencyKey(scope, t.Idempotency)
+		idempotencyKey := storageIdempotencyKey(scope, tenantID, t.Idempotency)
 		ctx, err := createExpiryContext(c.Request.Context(), t.ExpiresAt)
 		if err != nil {
 			results[i] = batchCreateResult{Error: err.Error()}
 			continue
 		}
+		middleware.WarnUpcoming(c, upcoming.CommandInvalid(t.Command), upcoming.DelayTooLong(t.DelaySecs, runAt))
 		task, err := h.svc.CreateTask(ctx, t.Command, payloadJSON, t.Priority, t.Webhook, t.MaxAttempts, idempotencyKey, t.Deduplication, t.TaskID, runAt, t.DelaySecs, tenantID)
 		if errors.Is(err, domain.ErrTaskIDConflict) {
 			results[i] = batchCreateResult{Error: domain.ErrTaskIDConflict.Error()}

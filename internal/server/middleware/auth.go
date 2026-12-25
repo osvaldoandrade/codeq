@@ -15,7 +15,16 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
-const adminScope = "codeq:admin"
+const (
+	adminScope = "codeq:admin"
+	// roleHeader is the request header the development shortcut reads.
+	roleHeader = "X-Role"
+)
+
+// roleHeaderAllowed reports whether devAllowRoleHeader is on.
+func roleHeaderAllowed(cfg *config.Config) bool {
+	return cfg != nil && cfg.DevAllowRoleHeader
+}
 
 // AuthMiddleware creates producer authentication middleware with the provided validator
 func AuthMiddleware(validator auth.Validator, cfg *config.Config) gin.HandlerFunc {
@@ -108,9 +117,12 @@ func setProducerContext(c *gin.Context, cfg *config.Config, claims *auth.Claims,
 	if v, ok := claims.Raw["role"].(string); ok {
 		role = strings.ToUpper(strings.TrimSpace(v))
 	}
-	// Binding-scoped tokens never acquire a role from a request header.
-	if role == "" && cfg.Env == "dev" && !authclaims.RequiresBindingScope(claims) {
-		role = strings.ToUpper(strings.TrimSpace(c.GetHeader("X-Role")))
+	// A request header names the role only when the operator turned the
+	// development shortcut on (ADR 0018 rule 7): nothing that widens access
+	// follows from a default, the environment name included. Binding-scoped
+	// tokens never acquire a role from a request header.
+	if role == "" && roleHeaderAllowed(cfg) && !authclaims.RequiresBindingScope(claims) {
+		role = strings.ToUpper(strings.TrimSpace(c.GetHeader(roleHeader)))
 	}
 	if role == "" {
 		role = "USER"

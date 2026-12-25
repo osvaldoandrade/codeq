@@ -6,6 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
+	"github.com/osvaldoandrade/codeq/internal/upcoming"
 )
 
 type heartbeatController struct{ svc leaseHolder }
@@ -34,7 +35,8 @@ func (h *heartbeatController) Handle(c *gin.Context) {
 	if denyUnlessBindingOwner(c, taskID, schedulerLookup(h.svc.GetTask)) {
 		return
 	}
-	if err := h.svc.Heartbeat(c.Request.Context(), taskID, claims.Subject, req.ExtendSeconds); err != nil {
+	middleware.WarnUpcoming(c, upcoming.LeaseTooLong(req.ExtendSeconds))
+	if err := h.svc.Heartbeat(c.Request.Context(), taskID, claims.Subject, middleware.GetTenantID(c), req.ExtendSeconds); err != nil {
 		if maybeForwardLeader(c, err) {
 			return
 		}

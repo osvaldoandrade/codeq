@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/osvaldoandrade/codeq/internal/buildinfo"
 )
 
 // Execute runs the command tree against os.Args and exits non-zero when a
@@ -36,7 +38,10 @@ func newRootCmd() (*cobra.Command, *ui) {
 		Use:   "codeq",
 		Short: "codeQ CLI",
 		Long:  "codeQ CLI for scheduling, workers, and queue operations.",
+		// A non-empty Version makes cobra add the --version flag.
+		Version: buildinfo.Get().String(),
 	}
+	root.SetVersionTemplate(versionTemplate)
 	root.SetHelpTemplate(helpTemplate(ui))
 	root.SilenceUsage = true
 
@@ -45,7 +50,7 @@ func newRootCmd() (*cobra.Command, *ui) {
 	root.PersistentFlags().StringVar(&iamAPIKey, "iam-api-key", iamAPIKey, "IAM API key")
 	root.PersistentFlags().StringVar(&producerToken, "producer-token", producerToken, "Producer token")
 	root.PersistentFlags().StringVar(&workerToken, "worker-token", workerToken, "Worker token (JWT)")
-	root.PersistentFlags().BoolVar(&admin, "admin", admin, "Send X-Role: ADMIN (dev only)")
+	root.PersistentFlags().BoolVar(&admin, "admin", admin, "Send X-Role: ADMIN (honored only by a server started with devAllowRoleHeader)")
 	root.PersistentFlags().StringVar(&profileName, "profile", profileName, "Config profile")
 
 	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
@@ -120,6 +125,7 @@ func newRootCmd() (*cobra.Command, *ui) {
 	root.AddCommand(workerCmd(&baseURL, &producerToken, &workerToken, &admin, ui))
 	root.AddCommand(queueCmd(&baseURL, &producerToken, &workerToken, &admin, ui))
 	root.AddCommand(installCmd(ui))
+	root.AddCommand(versionCmd())
 
 	return root, ui
 }

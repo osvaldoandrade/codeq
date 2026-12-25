@@ -7,12 +7,15 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
+	"github.com/osvaldoandrade/codeq/internal/upcoming"
+	"github.com/osvaldoandrade/codeq/internal/webhookpolicy"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -54,6 +57,8 @@ func (h *Handler) Upsert(c *gin.Context) {
 		middleware.DenyReservedCreate(c, cmd, nil)
 		return
 	}
+	// The service trims the command, so its spaces are no reason to refuse it.
+	middleware.WarnUpcoming(c, upcoming.CommandInvalid(domain.Command(strings.TrimSpace(spec.Command))))
 	sc, created, err := h.service.Upsert(c.Request.Context(), middleware.GetTenantID(c), c.Param(nameParam), spec)
 	if err != nil {
 		writeError(c, err)
@@ -119,7 +124,12 @@ func writeError(c *gin.Context, err error) {
 	var validation *schedule.ValidationError
 	var notFound *schedule.NotFoundError
 	var unavailable *schedule.UnavailableError
+	var denied *webhookpolicy.DeniedError
 	switch {
+	case errors.As(err, &denied):
+		// The webhook is well formed; the operator's outbound policy does
+		// not allow its destination.
+		c.JSON(http.StatusBadRequest, gin.H{errorKey: denied.Error(), "field": "webhook"})
 	case errors.As(err, &validation):
 		c.JSON(http.StatusUnprocessableEntity, gin.H{errorKey: validation.Error(), "field": validation.Field})
 	case errors.As(err, &notFound):

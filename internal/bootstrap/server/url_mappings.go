@@ -16,6 +16,7 @@ import (
 
 func SetupMappings(app *Application) {
 	registerRaftReadiness(app)
+	registerHealth(app)
 	app.Engine.GET("/metrics", gin.WrapH(promhttp.Handler()))
 
 	v1 := app.Engine.Group("/v1/codeq")
@@ -79,8 +80,8 @@ func SetupMappings(app *Application) {
 		admin.POST("/queues/:command/dlq/requeue", fwd.Batch(), taskshttp.NewRequeueDLQController(app.Scheduler).Handle)
 		topicAdmin.GET("/queues/:command", taskshttp.NewQueueStatsController(app.Scheduler).Handle)
 
-		// Novo: limpeza administrativa de tasks expiradas no índice Z
-		admin.POST("/tasks/cleanup", middleware.RateLimitAdminCleanup(app.RateLimiter, app.Config), taskshttp.NewCleanupExpiredController(app.Scheduler).Handle)
+		// Cleanup of the caller tenant's finished tasks past retention.
+		admin.POST("/tasks/cleanup", fwd.Batch(), middleware.RateLimitAdminCleanup(app.RateLimiter, app.Config), taskshttp.NewCleanupExpiredController(app.Scheduler).Handle)
 	}
 }
 

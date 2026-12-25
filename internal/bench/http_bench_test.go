@@ -203,6 +203,7 @@ func BenchmarkScheduler_CreateClaimComplete(b *testing.B) {
 
 		_, err = a.Results.Submit(ctx, task.ID, domain.SubmitResultRequest{
 			WorkerID: benchWorkerSub,
+			TenantID: benchTenant,
 			Status:   domain.StatusCompleted,
 			Result:   map[string]any{"ok": true},
 		})

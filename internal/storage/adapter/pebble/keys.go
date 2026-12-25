@@ -29,7 +29,7 @@ import (
 //
 //	codeq/tasks/<id>                            → JSON task
 //	codeq/results/<id>                          → JSON result record
-//	codeq/idempo/<key>                          → task id
+//	codeq/idempo/<stored key>                   → task id (forms: internal/core/task)
 //	codeq/dedupe/<tenant,cmd,key length-prefixed> → task id while it waits
 //	codeq/lease/<id>                            → worker id | until-unix
 //	codeq/ttl/<expire_unix_be8>/<id>            → "" (range-scan reaper)

@@ -23,26 +23,55 @@ type Store interface {
 	Advance(ctx context.Context, scheduleID string, version int64, fired time.Time, taskID string, next time.Time) (applied bool, err error)
 }
 
+// WebhookPolicy decides whether the server may call the webhook of a
+// schedule. It returns a typed error for a destination the operator's
+// outbound policy refuses. internal/webhookpolicy implements it.
+type WebhookPolicy interface {
+	Check(rawURL string) error
+}
+
+// Option sets an optional collaborator of the Service.
+type Option func(*Service)
+
+// WithWebhookPolicy makes Upsert refuse a schedule whose webhook the
+// outbound policy does not allow. Without it only the URL shape is checked.
+func WithWebhookPolicy(policy WebhookPolicy) Option {
+	return func(s *Service) { s.webhooks = policy }
+}
+
 // Service coordinates validation and persistence without transport concerns.
 type Service struct {
-	store Store
-	parse schedule.Parser
-	now   func() time.Time
+	store    Store
+	parse    schedule.Parser
+	now      func() time.Time
+	webhooks WebhookPolicy
 }
 
 // NewService builds the schedule administration service.
-func NewService(store Store, parse schedule.Parser, now func() time.Time) *Service {
+func NewService(store Store, parse schedule.Parser, now func() time.Time, opts ...Option) *Service {
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{store: store, parse: parse, now: now}
+	s := &Service{store: store, parse: parse, now: now}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
-// Upsert creates or reconciles a schedule idempotently.
+// Upsert creates or reconciles a schedule idempotently. A webhook the
+// outbound policy refuses fails with the policy's error before anything is
+// stored: the schedule would create tasks whose callbacks could never be
+// delivered.
 func (s *Service) Upsert(ctx context.Context, tenantID, name string, spec schedule.Spec) (schedule.Schedule, bool, error) {
 	desired, err := schedule.New(tenantID, name, spec, s.parse, s.now())
 	if err != nil {
 		return schedule.Schedule{}, false, err
+	}
+	if s.webhooks != nil && desired.Spec.Webhook != "" {
+		if err := s.webhooks.Check(desired.Spec.Webhook); err != nil {
+			return schedule.Schedule{}, false, err
+		}
 	}
 	return s.store.Upsert(ctx, desired)
 }

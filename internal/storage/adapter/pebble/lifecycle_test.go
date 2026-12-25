@@ -1,6 +1,7 @@
 package pebble
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -42,5 +43,35 @@ func TestCloseWaitsForRunningBackgroundWork(t *testing.T) {
 	}
 	if db.runOpen(func() { t.Error("work ran after Close") }) {
 		t.Fatal("runOpen accepted work after Close")
+	}
+}
+
+// The readiness probe reads the store while requests are served, also during
+// shutdown. A closed store must be an error: Pebble panics on a read after
+// Close.
+func TestHealthReportsAClosedStoreInsteadOfPanicking(t *testing.T) {
+	db, err := Open(Options{Path: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Health(t.Context()); err != nil {
+		t.Fatalf("Health of an open store: %v", err)
+	}
+	// The key Health reads may exist; the store is healthy all the same.
+	if err = db.Set(healthKey, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Health(t.Context()); err != nil {
+		t.Fatalf("Health with the probe key present: %v", err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err = db.Health(t.Context()); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Health after Close = %v, want ErrClosed", err)
+	}
+	var unopened *DB
+	if err = unopened.Health(t.Context()); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Health of a nil store = %v, want ErrClosed", err)
 	}
 }

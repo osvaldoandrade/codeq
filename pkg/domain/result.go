@@ -5,7 +5,12 @@ import "time"
 // SubmitResultRequest is what a worker reports when it finishes a task. A
 // COMPLETED result carries Result; a FAILED one carries Error.
 type SubmitResultRequest struct {
-	WorkerID  string         `json:"workerId,omitempty"`
+	WorkerID string `json:"workerId,omitempty"`
+	// TenantID is the tenant of the caller. The transport sets it from the
+	// verified token and it is never read from a request body: a result is
+	// accepted only for a task of this tenant, and a task of another tenant
+	// answers as an unknown task does.
+	TenantID  string         `json:"-"`
 	Status    TaskStatus     `json:"status" binding:"required"`
 	Result    map[string]any `json:"result,omitempty"`
 	Error     string         `json:"error,omitempty"`

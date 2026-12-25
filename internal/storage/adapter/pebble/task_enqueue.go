@@ -195,23 +195,52 @@ func (r *TaskRepository) confirmWaitingReplay(ctx context.Context, existing *dom
 // idempotent contract regardless of backend); a caller of another tenant gets
 // domain.ErrIdempotencyConflict and never the task. A key that maps to a
 // deleted task is not found, and the caller recreates it.
+//
+// A key in the tenant form (internal/core/task) that is not found is looked
+// up once more in the form releases up to v0.5.15 stored it in, the client
+// key alone, which every tenant shared. That mapping is accepted only when
+// its task belongs to tenantID; a mapping of another tenant is a miss, so two
+// tenants can use the same key. Nothing is written under the old form: the
+// create that follows a miss stores the tenant form. The second read lasts
+// one release, until mappings written before the upgrade have aged out.
 func (r *TaskRepository) replayIdempotencyKey(ctx context.Context, idempotencyKey, tenantID string) (*domain.Task, bool, error) {
-	existing, err := r.db.Get(KeyIdempo(idempotencyKey))
+	task, err := r.idempotentTask(ctx, idempotencyKey)
+	if err != nil {
+		return nil, false, err
+	}
+	if task == nil {
+		legacyKey, ok := coretask.LegacyIdempotencyKey(idempotencyKey, tenantID)
+		if !ok {
+			return nil, false, nil
+		}
+		task, err = r.idempotentTask(ctx, legacyKey)
+		if err != nil || task == nil || task.TenantID != tenantID {
+			return nil, false, err
+		}
+	}
+	replay, err := repository.ReplayIdempotent(task, tenantID)
+	if err == nil && replay.ExpiresAt != nil {
+		replay, err = r.confirmAbsoluteReplay(ctx, replay)
+	}
+	return replay, true, err
+}
+
+// idempotentTask returns the live task a stored idempotency key maps to, or
+// nil when the key is not indexed or its task is gone (deleted or expired).
+func (r *TaskRepository) idempotentTask(ctx context.Context, storedKey string) (*domain.Task, error) {
+	id, err := r.db.Get(KeyIdempo(storedKey))
 	if errors.Is(err, ErrNotFound) {
-		return nil, false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("idempo lookup: %w", err)
+		return nil, fmt.Errorf("idempo lookup: %w", err)
 	}
-	if task, ferr := r.Get(ctx, string(existing)); ferr == nil {
-		replay, rerr := repository.ReplayIdempotent(task, tenantID)
-		if rerr == nil && replay.ExpiresAt != nil {
-			replay, rerr = r.confirmAbsoluteReplay(ctx, replay)
-		}
-		return replay, true, rerr
+	if task, err := r.Get(ctx, string(id)); err == nil {
+		return task, nil
 	}
-	// Idempo points to a deleted task: fall through and recreate.
-	return nil, false, nil
+	// The key points at a task that no longer exists: the caller recreates
+	// it.
+	return nil, nil
 }
 
 // setEnqueueMappings adds the deduplication and idempotency mappings of a new

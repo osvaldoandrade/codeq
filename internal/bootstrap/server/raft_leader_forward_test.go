@@ -424,6 +424,32 @@ func scrapeForward(t *testing.T, route, result string) float64 {
 	return 0
 }
 
+// TestLeaderForward_CleanupThroughFollower: the admin cleanup writes, so a
+// follower forwards it instead of answering that it does not lead. With
+// several shards a follower would otherwise answer 200 and remove nothing.
+func TestLeaderForward_CleanupThroughFollower(t *testing.T) {
+	const cleanup = "/v1/codeq/admin/tasks/cleanup"
+	for name, shards := range map[string]int{"one shard": 1, "two shards": 2} {
+		t.Run(name, func(t *testing.T) {
+			c := startForwardCluster(t, fwdOptions{shards: shards, httpPeers: true, base: staticForwardConfig})
+			leader := c.waitLeaderOfAll(10 * time.Second)
+			before := scrapeForward(t, cleanup, "ok")
+			for i, f := range c.others(leader) {
+				r := c.call(f, http.MethodPost, cleanup, fwdToken, map[string]any{}, nil)
+				c.expect(r, http.StatusOK, "", "cleanup via follower")
+				if got := scrapeForward(t, cleanup, "ok") - before; got != float64(i+1) {
+					t.Fatalf("%v forwarded cleanups after %d calls to followers", got, i+1)
+				}
+			}
+			future := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+			r := c.call(c.others(leader)[0], http.MethodPost, cleanup, fwdToken, map[string]any{"before": future}, nil)
+			if r.status != http.StatusBadRequest {
+				t.Fatalf("a future cutoff through a follower answered %d %s", r.status, r.raw)
+			}
+		})
+	}
+}
+
 // TestLeaderForward_LeaderLossMidRequestIsAmbiguous: the forwarded request
 // already reached the leader when it was lost, so the follower cannot know
 // whether it was applied. It answers 502 leader_forward_interrupted without

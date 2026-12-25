@@ -39,6 +39,13 @@ helm upgrade --install codeq ./helm/codeq \
 
 CodeQ persists on Pebble. The chart mounts `persistence.pebble.path` from a PVC when `persistence.pebble.enabled` is true.
 
+## Probes
+
+The liveness probe calls `GET /livez` and the readiness probe calls
+`GET /readyz`. Both need a server image that serves them: releases up to
+0.5.15 do not, and a pod running one of those never becomes ready. Set
+`image.tag` accordingly.
+
 ## Console wizard
 
 The CLI can generate a Docker or Helm installation bundle:

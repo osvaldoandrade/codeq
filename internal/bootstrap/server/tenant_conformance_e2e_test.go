@@ -1,0 +1,907 @@
+package server
+
+import (
+	"context"
+	"maps"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+
+	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
+	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	"github.com/osvaldoandrade/codeq/pkg/config"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+)
+
+// The tenant-isolation conformance suite (ADR 0018 rule 8).
+//
+// It builds the real server, creates one of every kind of object as tenant A
+// and then calls every registered route, and sends every stream message, as
+// tenant B against those objects. B holds a valid producer, worker and
+// administrator token and presents the worker ID tenant A's worker uses. The
+// answer B gets must be the one it would get if the object did not exist:
+// each case compares it with the same call for an object nobody created.
+// Tenant A's objects, read back as tenant A after every case, must not have
+// changed.
+//
+// The cases live in tables keyed by route and by stream message. A route or
+// a message without a case fails the suite, so neither can be added without
+// deciding what another tenant gets from it.
+
+const (
+	// confWorkerID is the worker identity of tenant A's worker. Tenant B's
+	// worker presents the same one: an identity is a label inside a tenant.
+	confWorkerID = "conf-worker"
+
+	// One command per state, so a claim in the setup takes the task it means.
+	confReady   = "conf-ready"
+	confDelayed = "conf-delayed"
+	confClaimed = "conf-claimed"
+	confDead    = "conf-dead"
+	confDone    = "conf-done"
+	// confOld is the command of tenant A's task whose retention has ended.
+	confOld = "conf-old"
+	// confUnused is a command no tenant has tasks for: what tenant B is told
+	// about it is what it must be told about a command only tenant A uses.
+	confUnused = "conf-unused"
+	// confOwn is a command only tenant B creates tasks for.
+	confOwn = "conf-own"
+
+	confTopic    = "conf-topic"
+	confSchedule = "conf-schedule"
+	// Keys and the task ID tenant A chose. Tenant B uses the same ones.
+	confKey       = "conf-key"
+	confStreamKey = "conf-stream-key"
+	confDedupe    = "conf-dedupe"
+	confTaskID    = "conf-task-of-tenant-a"
+	// confSecret is in the payload of every task of tenant A.
+	confSecret = "kept-from-other-tenants"
+
+	taskReady    = "ready"
+	taskReady2   = "second ready"
+	taskStreamed = "ready, created on the stream"
+	taskDelayed  = "delayed"
+	taskClaimed  = "claimed"
+	taskDead     = "dead-lettered"
+	taskDone     = "finished"
+
+	keyDedupe  = "deduplicationKey"
+	keyTaskID  = "taskId"
+	keyDelay   = "delaySeconds"
+	keyTTL     = "ttlSeconds"
+	codeTaskID = "task_id_conflict"
+
+	// backgroundCleanupEvery is how often the server's own retention sweep
+	// runs (the default of pebblestore.NewReaper); the first one runs this
+	// long after the server started.
+	backgroundCleanupEvery = 30 * time.Second
+)
+
+// confCommands are the commands tenant A has queued tasks for.
+var confCommands = []string{confReady, confDelayed, confClaimed, confDead, confDone}
+
+// confListings are the queue listings that show tenant A's tasks.
+var confListings = map[string]string{confReady: "ready", confDelayed: "delayed", confClaimed: "inProgress", confDead: "dlq"}
+
+// isolationWorld is the server with tenant A's objects in it and the tokens
+// of tenant B, who tries every route against them. Tenant C owns nothing.
+type isolationWorld struct {
+	*bindingSuite
+	// root is the test that owns the world. bindingSuite.t is the case that
+	// is running.
+	root                       *testing.T
+	producerA, workerA, adminA string
+	producerB, workerB, adminB string
+	adminC                     string
+	// tasks are tenant A's tasks by state, and subscription its
+	// subscription, which calls hookA.
+	tasks        map[string]string
+	subscription string
+	hookA        *hookReceiver
+	// pastRetention is a finished task of tenant A whose retention has
+	// ended. The server's own sweep removes it sooner or later, so it is not
+	// one of tasks.
+	pastRetention string
+	// opened is a time before the server started.
+	opened time.Time
+	// hooksB are the callbacks of the subscriptions tenant B created.
+	hooksB []*hookReceiver
+	// baseline is tenant A's view of its objects before tenant B acted.
+	baseline map[string]string
+}
+
+func newIsolationWorld(t *testing.T) *isolationWorld {
+	t.Helper()
+	w := &isolationWorld{root: t, tasks: map[string]string{}, opened: time.Now()}
+	w.bindingSuite = newBindingSuiteWith(t, func(cfg *config.Config) {
+		w.pastRetention = seedTaskCreatedLongAgo(t, cfg, confOld, isoTenantA)
+	})
+	w.producerA, w.workerA, w.adminA = w.producerToken(isoTenantA), w.workerToken(isoTenantA, confWorkerID), w.adminToken(isoTenantA)
+	w.producerB, w.workerB, w.adminB = w.producerToken(isoTenantB), w.workerToken(isoTenantB, confWorkerID), w.adminToken(isoTenantB)
+	w.adminC = w.adminToken("tenant-c")
+	w.hookA = newHookReceiver(t)
+	w.subscription = w.subscribeE2E(w.workerA, w.hookA.url, confCommands...)
+
+	w.tasks[taskReady] = w.createA(map[string]any{keyCommand: confReady, keyIdempotency: confKey})
+	w.tasks[taskReady2] = w.createA(map[string]any{keyCommand: confReady})
+	streamed := w.streamCreateTask(w.producerA, &producerpb.CreateTask{Seq: 1, Command: confReady, Payload: []byte(`{"secret":"` + confSecret + `"}`), IdempotencyKey: confStreamKey})
+	if !streamed.GetOk() || streamed.GetTaskId() == "" {
+		t.Fatalf("create on the stream as tenant A: %v", streamed)
+	}
+	w.tasks[taskStreamed] = streamed.GetTaskId()
+	w.tasks[taskDelayed] = w.createA(map[string]any{keyCommand: confDelayed, keyDelay: 3600, keyDedupe: confDedupe})
+	w.tasks[taskClaimed] = w.createA(map[string]any{keyCommand: confClaimed})
+	w.claimA(confClaimed, w.tasks[taskClaimed])
+	w.tasks[taskDead] = w.createA(map[string]any{keyCommand: confDead, "maxAttempts": 1, keyTaskID: confTaskID})
+	w.claimA(confDead, w.tasks[taskDead])
+	dead := w.call(http.MethodPost, pathTasks+"/"+w.tasks[taskDead]+"/nack", w.workerA, map[string]any{keyDelay: 0, "reason": "boom"})
+	w.expect(dead, http.StatusOK, "", "dead-letter")
+	w.tasks[taskDone] = w.createA(map[string]any{keyCommand: confDone})
+	w.claimA(confDone, w.tasks[taskDone])
+	w.finishA(w.tasks[taskDone])
+	w.claimA(confOld, w.pastRetention)
+	w.finishA(w.pastRetention)
+
+	topic := w.call(http.MethodPut, pathAdmin+"/topics/"+confTopic, w.adminA, topicBody(20))
+	w.expect(topic, http.StatusCreated, "", "topic of tenant A")
+	schedule := w.call(http.MethodPut, pathAdmin+"/schedules/"+confSchedule, w.adminA, scheduleBody("of-tenant-a"))
+	w.expect(schedule, http.StatusCreated, "", "schedule of tenant A")
+
+	w.baseline = w.snapshot()
+	for name, view := range w.baseline {
+		if !strings.HasPrefix(view, "20") && name != keyNotifications {
+			t.Fatalf("tenant A cannot read its own %s: %s", name, view)
+		}
+	}
+	for replay, state := range map[string]string{replayOfKey: taskReady, replayOfStreamKey: taskStreamed, replayOfDedupe: taskDelayed} {
+		if !strings.Contains(w.baseline[replay], `"id":"`+w.tasks[state]+`"`) {
+			t.Fatalf("tenant A's %s: %s; want its %s task %s", replay, w.baseline[replay], state, w.tasks[state])
+		}
+	}
+	return w
+}
+
+// seedTaskCreatedLongAgo writes, into the data directory the server is about
+// to open, a ready task of tenant with the retention entry of a task created
+// more than a day ago: one that is due. Retention is a day and no test can
+// wait for it, so the entry is written here. It returns the task ID.
+func seedTaskCreatedLongAgo(t *testing.T, cfg *config.Config, command, tenant string) string {
+	t.Helper()
+	var id string
+	suiteData(t, cfg, func(db *pebblestore.DB, repo *pebblestore.TaskRepository) {
+		task, err := repo.Enqueue(context.Background(), domain.Command(command), `{"secret":"`+confSecret+`"}`, 0, "", 3, "", "", "", time.Time{}, tenant)
+		if err != nil {
+			t.Fatalf("seed the task: %v", err)
+		}
+		due := time.Now().Add(-time.Hour).Unix()
+		if err := db.Set(pebblestore.KeyTTLIndex(uint64(due), task.ID), nil); err != nil {
+			t.Fatalf("seed the retention entry: %v", err)
+		}
+		id = task.ID
+	})
+	return id
+}
+
+func topicBody(maxConsumers int) map[string]any {
+	return map[string]any{"priorityTiers": []int{0, 3}, "maxAttempts": 5, "deadLetterTopicRef": "conf-dlq", "retentionSeconds": 3600, "maxConsumers": maxConsumers}
+}
+
+// scheduleBody is a schedule whose only slot is years away, so it never
+// fires while the suite runs.
+func scheduleBody(owner string) map[string]any {
+	return map[string]any{"cron": "0 0 29 2 *", keyCommand: "conf-scheduled", keyPayload: map[string]any{"owner": owner}}
+}
+
+// createA creates a task of tenant A and returns its ID.
+func (w *isolationWorld) createA(body map[string]any) string {
+	w.t.Helper()
+	body[keyPayload] = map[string]any{"secret": confSecret}
+	r := w.call(http.MethodPost, pathTasks, w.producerA, body)
+	w.expect(r, http.StatusAccepted, "", "create as tenant A")
+	id, _ := r.body[keyID].(string)
+	if id == "" {
+		w.t.Fatalf("create as tenant A returned no id: %s", r.raw)
+	}
+	return id
+}
+
+// claimA leases the task id of command to tenant A's worker for long enough
+// that the lease outlives the suite.
+func (w *isolationWorld) claimA(command, id string) {
+	w.t.Helper()
+	r := w.call(http.MethodPost, pathClaim, w.workerA, map[string]any{keyCommands: []string{command}, "leaseSeconds": 3600})
+	w.expect(r, http.StatusOK, "", "claim as tenant A")
+	if r.body[keyID] != id || r.body["workerId"] != confWorkerID {
+		w.t.Fatalf("tenant A claimed %s, want task %s leased to %s", r.raw, id, confWorkerID)
+	}
+}
+
+// finishA completes the task id, which tenant A's worker holds.
+func (w *isolationWorld) finishA(id string) {
+	w.t.Helper()
+	r := w.call(http.MethodPost, pathTasks+"/"+id+"/result", w.workerA, map[string]any{keyStatus: statusCompleted, keyResult: map[string]any{"secret": confSecret}})
+	w.expect(r, http.StatusOK, "", "finish as tenant A")
+}
+
+// Names of what a snapshot holds besides the objects themselves.
+const (
+	keyNotifications  = "notifications to its subscription"
+	replayOfKey       = "create with its idempotency key"
+	replayOfStreamKey = "create with the idempotency key it used on the stream"
+	replayOfDedupe    = "create with its deduplication key"
+)
+
+// snapshot reads every object of tenant A as tenant A. It also repeats the
+// creates tenant A made under its keys: while a key still names its task
+// the create answers with that task and writes nothing.
+func (w *isolationWorld) snapshot() map[string]string {
+	w.t.Helper()
+	read := func(path string) string {
+		r := w.call(http.MethodGet, path, w.adminA, nil)
+		return strconv.Itoa(r.status) + " " + r.raw
+	}
+	replay := func(body map[string]any) string {
+		body[keyPayload] = map[string]any{"secret": confSecret}
+		r := w.call(http.MethodPost, pathTasks, w.producerA, body)
+		return strconv.Itoa(r.status) + " " + r.raw
+	}
+	view := map[string]string{
+		"result of the finished task": read(pathTasks + "/" + w.tasks[taskDone] + "/result"),
+		"topic":                       read(pathAdmin + "/topics/" + confTopic),
+		"schedule":                    read(pathAdmin + "/schedules/" + confSchedule),
+		"schedule list":               read(pathAdmin + "/schedules"),
+		"queue list":                  read(pathAdminQueues),
+		replayOfKey:                   replay(map[string]any{keyCommand: confReady, keyIdempotency: confKey}),
+		replayOfStreamKey:             replay(map[string]any{keyCommand: confReady, keyIdempotency: confStreamKey}),
+		replayOfDedupe:                replay(map[string]any{keyCommand: confDelayed, keyDelay: 3600, keyDedupe: confDedupe}),
+		keyNotifications:              strconv.FormatInt(w.hookA.hits.Load(), 10),
+	}
+	for state, id := range w.tasks {
+		view[state+" task"] = read(pathTasks + "/" + id)
+	}
+	for _, command := range confCommands {
+		view["counters of "+command] = read(pathAdminQueues + "/" + command)
+	}
+	for command, state := range confListings {
+		view["listing of "+command] = read(pathAdminQueues + "/" + command + "/tasks?state=" + state)
+	}
+	return view
+}
+
+// expectUnchanged fails when tenant A, reading its objects again, sees
+// anything other than what it saw before tenant B acted.
+func (w *isolationWorld) expectUnchanged() {
+	w.t.Helper()
+	now := w.snapshot()
+	for _, name := range slices.Sorted(maps.Keys(w.baseline)) {
+		if now[name] != w.baseline[name] {
+			w.t.Errorf("tenant A's %s changed:\n before %s\n after  %s", name, w.baseline[name], now[name])
+		}
+	}
+}
+
+// objectCall is one call about an object: the path and the body for an ID.
+type objectCall struct {
+	method string
+	path   func(id string) string
+	body   func(id string) any
+}
+
+func post(path func(id string) string, body any) objectCall {
+	return objectCall{method: http.MethodPost, path: path, body: func(string) any { return body }}
+}
+
+func taskPath(suffix string) func(id string) string {
+	return func(id string) string { return pathTasks + "/" + id + suffix }
+}
+
+// expectAsMissing makes call as tenant B, with token, once for each of
+// tenant A's objects and once for an object that does not exist, and
+// requires the same status and body for both. A 403 passes like any other
+// answer: when the object that does not exist gets it too. An answer may
+// repeat the ID it was asked about, so IDs are compared as placeholders.
+func (w *isolationWorld) expectAsMissing(token string, call objectCall, objects map[string]string, missingID string) {
+	w.t.Helper()
+	body := func(id string) any {
+		if call.body == nil {
+			return nil
+		}
+		return call.body(id)
+	}
+	missing := w.call(call.method, call.path(missingID), token, body(missingID))
+	want := strings.ReplaceAll(missing.raw, missingID, "<id>")
+	if missing.status >= 200 && missing.status < 300 && call.method != http.MethodDelete && !strings.Contains(want, "error") {
+		w.t.Fatalf("%s %s for an object that does not exist succeeded: %d %s", call.method, call.path("<id>"), missing.status, missing.raw)
+	}
+	for _, name := range slices.Sorted(maps.Keys(objects)) {
+		id := objects[name]
+		got := w.call(call.method, call.path(id), token, body(id))
+		if got.status != missing.status || strings.ReplaceAll(got.raw, id, "<id>") != want {
+			w.t.Errorf("%s %s for tenant A's %s: %d %s; want the answer for an object that does not exist: %d %s",
+				call.method, call.path("<id>"), name, got.status, got.raw, missing.status, missing.raw)
+		}
+	}
+}
+
+// expectOwn requires that a create by tenant B that reused something tenant
+// A chose made a task of tenant B, and returns its ID.
+func (w *isolationWorld) expectOwn(task map[string]any, foreignID, label string) string {
+	w.t.Helper()
+	id, _ := task[keyID].(string)
+	if id == "" || id == foreignID || task[keyTenantID] != isoTenantB {
+		w.t.Fatalf("%s: got %v; want a new task of tenant B, not %s", label, task, foreignID)
+	}
+	return id
+}
+
+// forget deletes tasks tenant B created, so that what tenant B is told about
+// a command afterwards is again what it is told about an unused one.
+func (w *isolationWorld) forget(ids ...string) {
+	w.t.Helper()
+	for _, id := range ids {
+		if r := w.call(http.MethodDelete, pathAdmin+"/tasks/"+id, w.adminB, nil); r.status != http.StatusNoContent {
+			w.t.Fatalf("delete tenant B's task %s: %d %s", id, r.status, r.raw)
+		}
+	}
+}
+
+// ownTask creates a ready task of tenant B under command and returns its ID.
+func (w *isolationWorld) ownTask(command string) string {
+	w.t.Helper()
+	r := w.call(http.MethodPost, pathTasks, w.producerB, map[string]any{keyCommand: command, keyPayload: 1})
+	w.expect(r, http.StatusAccepted, "", "create as tenant B")
+	id, _ := r.body[keyID].(string)
+	return id
+}
+
+// isolationCase is what the suite does for one route.
+type isolationCase struct {
+	// exempt, when set, says why the route carries no tenant data. The
+	// suite still requires that its answer names nothing of tenant A.
+	exempt string
+	// run calls the route as tenant B against tenant A's objects.
+	run func(w *isolationWorld)
+}
+
+// isolationCases is the table of ADR 0018 rule 8: one entry per registered
+// route, keyed by method and route pattern.
+func isolationCases() map[string]isolationCase {
+	lease := func(action string, body map[string]any) isolationCase {
+		return isolationCase{run: func(w *isolationWorld) {
+			w.expectAsMissing(w.workerB, post(taskPath("/"+action), body), w.tasks, uuid.NewString())
+		}}
+	}
+	adminTask := func(method, suffix string) isolationCase {
+		return isolationCase{run: func(w *isolationWorld) {
+			path := func(id string) string { return pathAdmin + "/tasks/" + id + suffix }
+			w.expectAsMissing(w.adminB, objectCall{method: method, path: path}, w.tasks, uuid.NewString())
+		}}
+	}
+	return map[string]isolationCase{
+		"GET /metrics":              {exempt: "process metrics for the operator's scraper: totals across tenants, with no tenant label and no task data"},
+		"GET /livez":                {exempt: "liveness probe: says that the process serves HTTP and nothing else"},
+		"GET /readyz":               {exempt: "readiness probe: the storage and Raft checks of this node, no tenant data"},
+		"GET /healthz":              {exempt: "the readiness probe under its older name"},
+		"GET /readyz/raft":          {exempt: "quorum check of this node: no tenant data"},
+		"GET /version":              {exempt: "build of the running binary: no tenant data"},
+		"GET /v1/codeq/raft/status": {exempt: "Raft leadership of this node per shard: no tenant data"},
+
+		"POST /v1/codeq/tasks":             {run: (*isolationWorld).createCase},
+		"POST /v1/codeq/tasks/batch":       {run: (*isolationWorld).batchCreateCase},
+		"POST /v1/codeq/tasks/claim":       {run: (*isolationWorld).claimCase},
+		"POST /v1/codeq/tasks/claim/batch": {run: (*isolationWorld).batchClaimCase},
+
+		"POST /v1/codeq/tasks/:id/heartbeat": lease("heartbeat", map[string]any{"extendSeconds": 7200}),
+		"POST /v1/codeq/tasks/:id/progress":  lease("progress", map[string]any{"progress": map[string]any{"by": isoTenantB}}),
+		"POST /v1/codeq/tasks/:id/abandon":   lease("abandon", map[string]any{}),
+		"POST /v1/codeq/tasks/:id/nack":      lease("nack", map[string]any{keyDelay: 0, "reason": "by tenant B"}),
+		"POST /v1/codeq/tasks/:id/result":    lease("result", map[string]any{keyStatus: statusCompleted, keyResult: map[string]any{"by": isoTenantB}}),
+		"POST /v1/codeq/tasks/batch/results": {run: (*isolationWorld).batchResultsCase},
+
+		"POST /v1/codeq/workers/subscriptions":               {run: (*isolationWorld).subscribeCase},
+		"POST /v1/codeq/workers/subscriptions/:id/heartbeat": {run: (*isolationWorld).subscriptionHeartbeatCase},
+
+		"GET /v1/codeq/tasks/:id":        {run: (*isolationWorld).readTaskCase},
+		"GET /v1/codeq/tasks/:id/result": {run: (*isolationWorld).readResultCase},
+
+		"PUT /v1/codeq/admin/topics/:topicName":    {run: (*isolationWorld).putTopicCase},
+		"GET /v1/codeq/admin/topics/:topicName":    {run: (*isolationWorld).readTopicCase},
+		"DELETE /v1/codeq/admin/topics/:topicName": {run: (*isolationWorld).deleteTopicCase},
+
+		"PUT /v1/codeq/admin/schedules/:name":    {run: (*isolationWorld).putScheduleCase},
+		"GET /v1/codeq/admin/schedules/:name":    {run: (*isolationWorld).readScheduleCase},
+		"GET /v1/codeq/admin/schedules":          {run: (*isolationWorld).listSchedulesCase},
+		"DELETE /v1/codeq/admin/schedules/:name": {run: (*isolationWorld).deleteScheduleCase},
+
+		"GET /v1/codeq/admin/queues":                       {run: (*isolationWorld).queueListCase},
+		"GET /v1/codeq/admin/queues/:command":              {run: (*isolationWorld).queueCountersCase},
+		"GET /v1/codeq/admin/queues/:command/tasks":        {run: (*isolationWorld).queueListingCase},
+		"POST /v1/codeq/admin/queues/:command/dlq/requeue": {run: (*isolationWorld).requeueQueueCase},
+		"POST /v1/codeq/admin/tasks/:id/requeue":           adminTask(http.MethodPost, "/requeue"),
+		"DELETE /v1/codeq/admin/tasks/:id":                 adminTask(http.MethodDelete, ""),
+		"POST /v1/codeq/admin/tasks/cleanup":               {run: (*isolationWorld).cleanupCase},
+	}
+}
+
+// uncoveredRoutes compares the registered routes with the table. missing are
+// routes without a case; stale are cases whose route is not registered.
+func uncoveredRoutes(routes gin.RoutesInfo, cases map[string]isolationCase) (missing, stale []string) {
+	registered := make(map[string]bool, len(routes))
+	for _, route := range routes {
+		key := route.Method + " " + route.Path
+		registered[key] = true
+		if _, ok := cases[key]; !ok {
+			missing = append(missing, key)
+		}
+	}
+	for key := range cases {
+		if !registered[key] {
+			stale = append(stale, key)
+		}
+	}
+	slices.Sort(missing)
+	slices.Sort(stale)
+	return missing, stale
+}
+
+// runCase runs one case as a subtest and then requires that tenant A's
+// objects are as they were.
+func (w *isolationWorld) runCase(name string, run func(*isolationWorld)) {
+	w.root.Run(name, func(t *testing.T) {
+		w.t = t
+		defer func() { w.t = w.root }()
+		run(w)
+		w.expectUnchanged()
+	})
+}
+
+func TestTenantIsolationConformance(t *testing.T) {
+	w := newIsolationWorld(t)
+	cases := isolationCases()
+
+	missing, stale := uncoveredRoutes(w.engine.Routes(), cases)
+	for _, route := range missing {
+		t.Errorf("route %s has no tenant-isolation case: add it to isolationCases with what another tenant gets from it (ADR 0018 rule 8)", route)
+	}
+	for _, route := range stale {
+		t.Errorf("isolationCases names %s, which is not a registered route: remove the case or fix its key", route)
+	}
+	for _, route := range w.engine.Routes() {
+		key := route.Method + " " + route.Path
+		c, ok := cases[key]
+		switch {
+		case !ok:
+		case (c.exempt == "") == (c.run == nil):
+			t.Errorf("%s must have either a case or a reason to be exempt", key)
+		case c.exempt == "":
+			w.runCase(key, c.run)
+		case route.Method != http.MethodGet || strings.Contains(route.Path, ":"):
+			t.Errorf("%s is exempt, and the suite can only call an exempt GET without parameters: write its case", key)
+		default:
+			w.runCase(key, func(w *isolationWorld) { w.exemptCase(route.Path) })
+		}
+	}
+
+	messages := streamCases()
+	for _, problem := range uncoveredStreamMessages(messages) {
+		t.Errorf("stream message %s has no tenant-isolation case: add it to streamCases (ADR 0018 rule 8)", problem)
+	}
+	for _, key := range slices.Sorted(maps.Keys(messages)) {
+		w.runCase("stream "+key, messages[key])
+	}
+
+	w.subscriptionsHearOnlyTheirTenant()
+}
+
+// TestConformanceTablesRejectWhatHasNoCase holds the suite to its own rule:
+// a route or a stream message nobody wrote a case for, and a case that names
+// neither, are reported.
+func TestConformanceTablesRejectWhatHasNoCase(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	noop := func(*gin.Context) {}
+	engine.GET("/v1/codeq/tasks/:id", noop)
+	engine.POST("/v1/codeq/admin/queues/:command/purge", noop)
+	engine.GET("/v1/codeq/admin/tenants", noop)
+
+	missing, stale := uncoveredRoutes(engine.Routes(), isolationCases())
+	want := []string{"GET /v1/codeq/admin/tenants", "POST /v1/codeq/admin/queues/:command/purge"}
+	if !slices.Equal(missing, want) {
+		t.Fatalf("routes without a case: %v, want %v", missing, want)
+	}
+	if len(stale) != len(isolationCases())-1 {
+		t.Fatalf("%d cases reported as stale, want every case but the one registered (%d)", len(stale), len(isolationCases())-1)
+	}
+
+	messages := streamCases()
+	delete(messages, "worker.nack")
+	delete(messages, "producer.create_batch")
+	messages["worker.resume"] = func(*isolationWorld) {}
+	want = []string{"producer.create_batch", "worker.nack", "worker.resume (not a message of either stream)"}
+	if got := uncoveredStreamMessages(messages); !slices.Equal(got, want) {
+		t.Fatalf("stream messages without a case: %v, want %v", got, want)
+	}
+}
+
+// exemptCase calls a route that is exempt from the table as tenant B and
+// requires that its answer names nothing of tenant A: not the tenant, not a
+// task, not its subscription and not a payload.
+func (w *isolationWorld) exemptCase(path string) {
+	r := w.call(http.MethodGet, path, w.adminB, nil)
+	owned := []string{isoTenantA, confSecret, w.subscription, w.pastRetention}
+	for _, id := range w.tasks {
+		owned = append(owned, id)
+	}
+	for _, mark := range owned {
+		if strings.Contains(r.raw, mark) {
+			w.t.Errorf("GET %s is listed as exempt and its answer names %q of tenant A", path, mark)
+		}
+	}
+}
+
+// subscriptionsHearOnlyTheirTenant closes the suite: tenant A still renews
+// its subscription, a task of tenant A that becomes ready notifies it and no
+// subscription of tenant B, and a task of tenant B does the reverse.
+func (w *isolationWorld) subscriptionsHearOnlyTheirTenant() {
+	w.t.Helper()
+	renewed := w.call(http.MethodPost, pathSubscriptions+"/"+w.subscription+"/heartbeat", w.workerA, map[string]any{keyTTL: 600})
+	w.expect(renewed, http.StatusOK, "", "tenant A renews its subscription")
+	if len(w.hooksB) == 0 {
+		w.t.Fatal("no case subscribed as tenant B")
+	}
+	heard := func() (a int64, b []int64) {
+		for _, hook := range w.hooksB {
+			b = append(b, hook.hits.Load())
+		}
+		return w.hookA.hits.Load(), b
+	}
+	plusOne := func(counts []int64) []int64 {
+		next := make([]int64, len(counts))
+		for i, n := range counts {
+			next[i] = n + 1
+		}
+		return next
+	}
+
+	a0, b0 := heard()
+	w.createA(map[string]any{keyCommand: confReady})
+	if a, b := heard(); a != a0+1 || !slices.Equal(b, b0) {
+		w.t.Errorf("a task of tenant A became ready: its subscription heard %d notifications and tenant B's %v; want %d and %v", a, b, a0+1, b0)
+	}
+	w.ownTask(confReady)
+	if a, b := heard(); a != a0+1 || !slices.Equal(b, plusOne(b0)) {
+		w.t.Errorf("a task of tenant B became ready: tenant A's subscription heard %d notifications and tenant B's %v; want %d and %v", a, b, a0+1, plusOne(b0))
+	}
+}
+
+// ---------------------------------------------------------------- creates
+
+// createCase: a key or a name tenant A chose means nothing to tenant B.
+func (w *isolationWorld) createCase() {
+	create := func(body map[string]any) apiResult {
+		body[keyPayload] = map[string]any{"owner": isoTenantB}
+		return w.call(http.MethodPost, pathTasks, w.producerB, body)
+	}
+	withKey := create(map[string]any{keyCommand: confReady, keyIdempotency: confKey})
+	w.expect(withKey, http.StatusAccepted, "", "create with tenant A's idempotency key")
+	withDedupe := create(map[string]any{keyCommand: confDelayed, keyDelay: 3600, keyDedupe: confDedupe})
+	w.expect(withDedupe, http.StatusAccepted, "", "create with tenant A's deduplication key")
+	w.forget(
+		w.expectOwn(withKey.body, w.tasks[taskReady], "create with tenant A's idempotency key"),
+		w.expectOwn(withDedupe.body, w.tasks[taskDelayed], "create with tenant A's deduplication key"),
+	)
+	// A task ID is one namespace for every tenant, the documented exception
+	// to rule 3 of ADR 0018: the answer is a 409 that carries no task.
+	named := create(map[string]any{keyCommand: confDead, keyTaskID: confTaskID})
+	if named.status != http.StatusConflict || named.raw != `{"error":"`+codeTaskID+`"}` {
+		w.t.Fatalf("create with tenant A's task ID: %d %s; want 409 %s and nothing else", named.status, named.raw, codeTaskID)
+	}
+}
+
+func (w *isolationWorld) batchCreateCase() {
+	item := func(extra map[string]any) map[string]any {
+		extra[keyPayload] = map[string]any{"owner": isoTenantB}
+		return extra
+	}
+	r := w.call(http.MethodPost, pathTasksBatch, w.producerB, map[string]any{keyTasks: []any{
+		item(map[string]any{keyCommand: confReady, keyIdempotency: confKey}),
+		item(map[string]any{keyCommand: confDelayed, keyDelay: 3600, keyDedupe: confDedupe}),
+		item(map[string]any{keyCommand: confDead, keyTaskID: confTaskID}),
+	}})
+	w.expect(r, http.StatusOK, "", "batch create")
+	results, _ := r.body[keyResults].([]any)
+	if len(results) != 3 {
+		w.t.Fatalf("batch create: %s", r.raw)
+	}
+	at := func(i int) map[string]any { item, _ := results[i].(map[string]any); return item }
+	task := func(i int) map[string]any { task, _ := at(i)[keyTask].(map[string]any); return task }
+	w.forget(
+		w.expectOwn(task(0), w.tasks[taskReady], "batch item with tenant A's idempotency key"),
+		w.expectOwn(task(1), w.tasks[taskDelayed], "batch item with tenant A's deduplication key"),
+	)
+	if at(2)["error"] != codeTaskID || at(2)[keyTask] != nil {
+		w.t.Fatalf("batch item with tenant A's task ID: %v; want %s and no task", at(2), codeTaskID)
+	}
+}
+
+// ----------------------------------------------------------------- claims
+
+// claimCase: tenant B's worker, with tenant A's worker ID, asks for the
+// commands tenant A has ready tasks in. It gets what it gets for a command
+// nobody uses, and when it has a task of its own, that task.
+func (w *isolationWorld) claimCase() {
+	unused := w.call(http.MethodPost, pathClaim, w.workerB, map[string]any{keyCommands: []string{confUnused}})
+	got := w.call(http.MethodPost, pathClaim, w.workerB, map[string]any{keyCommands: confCommands})
+	if got.status != http.StatusNoContent || got.status != unused.status || got.raw != unused.raw {
+		w.t.Fatalf("claim of tenant A's commands: %d %s; want the answer for an unused command: %d %s", got.status, got.raw, unused.status, unused.raw)
+	}
+	own := w.ownTask(confOwn)
+	mixed := w.call(http.MethodPost, pathClaim, w.workerB, map[string]any{keyCommands: append(slices.Clone(confCommands), confOwn)})
+	w.expect(mixed, http.StatusOK, "", "claim with a task of tenant B behind tenant A's")
+	if w.expectOwn(mixed.body, "", "claim") != own {
+		w.t.Fatalf("claimed %s, want tenant B's own task %s", mixed.raw, own)
+	}
+	w.expect(w.call(http.MethodPost, pathTasks+"/"+own+"/abandon", w.workerB, nil), http.StatusOK, "", "abandon tenant B's task")
+	w.forget(own)
+}
+
+func (w *isolationWorld) batchClaimCase() {
+	unused := w.call(http.MethodPost, pathClaim+"/batch", w.workerB, map[string]any{keyCommands: []string{confUnused}, "count": 5})
+	got := w.call(http.MethodPost, pathClaim+"/batch", w.workerB, map[string]any{keyCommands: confCommands, "count": 5})
+	if got.status != http.StatusNoContent || got.status != unused.status || got.raw != unused.raw {
+		w.t.Fatalf("batch claim of tenant A's commands: %d %s; want the answer for an unused command: %d %s", got.status, got.raw, unused.status, unused.raw)
+	}
+	own := w.ownTask(confOwn)
+	mixed := w.call(http.MethodPost, pathClaim+"/batch", w.workerB, map[string]any{keyCommands: append(slices.Clone(confCommands), confOwn), "count": 5})
+	w.expect(mixed, http.StatusOK, "", "batch claim with a task of tenant B behind tenant A's")
+	claimed, _ := mixed.body[keyTasks].([]any)
+	if len(claimed) != 1 {
+		w.t.Fatalf("batch claim returned %s, want only tenant B's own task", mixed.raw)
+	}
+	only, _ := claimed[0].(map[string]any)
+	if w.expectOwn(only, "", "batch claim") != own {
+		w.t.Fatalf("batch claim returned %s, want tenant B's own task %s", mixed.raw, own)
+	}
+	w.expect(w.call(http.MethodPost, pathTasks+"/"+own+"/abandon", w.workerB, nil), http.StatusOK, "", "abandon tenant B's task")
+	w.forget(own)
+}
+
+// batchResultsCase: every item that names a task of tenant A gets the
+// per-item answer of an item that names no task.
+func (w *isolationWorld) batchResultsCase() {
+	ids, names := w.taskIDs()
+	items := make([]any, len(ids))
+	for i, id := range ids {
+		items[i] = map[string]any{keyTaskID: id, keyStatus: statusCompleted, keyResult: map[string]any{"by": isoTenantB}}
+	}
+	r := w.call(http.MethodPost, pathTasks+"/batch/results", w.workerB, map[string]any{keyResults: items})
+	w.expect(r, http.StatusOK, "", "batch results")
+	results, _ := r.body[keyResults].([]any)
+	if len(results) != len(ids) {
+		w.t.Fatalf("batch results: %s", r.raw)
+	}
+	missing, _ := results[0].(map[string]any)
+	if missing["error"] == nil || missing[keyResult] != nil {
+		w.t.Fatalf("batch result for a task that does not exist: %v", missing)
+	}
+	for i := 1; i < len(results); i++ {
+		got, _ := results[i].(map[string]any)
+		if got["error"] != missing["error"] || got[keyResult] != nil || got[keyTaskID] != ids[i] {
+			w.t.Errorf("batch result for tenant A's %s task: %v; want the answer of a task that does not exist: %v", names[i], got, missing)
+		}
+	}
+}
+
+// taskIDs returns a task ID that does not exist followed by the IDs of
+// tenant A's tasks, with a name for each.
+func (w *isolationWorld) taskIDs() (ids, names []string) {
+	ids, names = []string{uuid.NewString()}, []string{"missing"}
+	for _, name := range slices.Sorted(maps.Keys(w.tasks)) {
+		ids = append(ids, w.tasks[name])
+		names = append(names, name)
+	}
+	return ids, names
+}
+
+// ---------------------------------------------------------- subscriptions
+
+// subscribeCase: tenant B subscribes to the commands tenant A has tasks in.
+// The suite closes by checking that no task of tenant A notifies it.
+func (w *isolationWorld) subscribeCase() {
+	hook := newHookReceiver(w.root)
+	w.hooksB = append(w.hooksB, hook)
+	w.subscribeE2E(w.workerB, hook.url, confCommands...)
+}
+
+func (w *isolationWorld) subscriptionHeartbeatCase() {
+	path := func(id string) string { return pathSubscriptions + "/" + id + "/heartbeat" }
+	w.expectAsMissing(w.workerB, post(path, map[string]any{keyTTL: 1}), map[string]string{"subscription": w.subscription}, uuid.NewString())
+}
+
+// ------------------------------------------------------------------ reads
+
+func (w *isolationWorld) readTaskCase() {
+	for _, token := range []string{w.producerB, w.workerB, w.adminB} {
+		w.expectAsMissing(token, objectCall{method: http.MethodGet, path: taskPath("")}, w.tasks, uuid.NewString())
+	}
+}
+
+// readResultCase: the result route answers for a task of another tenant as
+// for a missing one, and at once also when asked to wait for the result:
+// waiting would tell the caller that the task exists.
+func (w *isolationWorld) readResultCase() {
+	for _, token := range []string{w.producerB, w.workerB, w.adminB} {
+		w.expectAsMissing(token, objectCall{method: http.MethodGet, path: taskPath("/result")}, w.tasks, uuid.NewString())
+	}
+	unfinished := map[string]string{taskReady: w.tasks[taskReady]}
+	start := time.Now()
+	w.expectAsMissing(w.producerB, objectCall{method: http.MethodGet, path: taskPath("/result?waitSeconds=20")}, unfinished, uuid.NewString())
+	if waited := time.Since(start); waited > 10*time.Second {
+		w.t.Errorf("the result of tenant A's unfinished task, asked for with waitSeconds=20, took %s: the route waited for a task the caller may not see", waited)
+	}
+}
+
+// ----------------------------------------------------------------- topics
+
+// missingName is a topic or schedule name nobody uses.
+func missingName() string { return "conf-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12] }
+
+func topicPath(name string) string { return pathAdmin + "/topics/" + name }
+
+// putTopicCase: a topic name is a name inside a tenant. Tenant B writing the
+// name tenant A uses creates its own topic, as with a name nobody uses.
+func (w *isolationWorld) putTopicCase() {
+	unused := missingName()
+	fresh := w.call(http.MethodPut, topicPath(unused), w.adminB, topicBody(7))
+	got := w.call(http.MethodPut, topicPath(confTopic), w.adminB, topicBody(7))
+	if got.status != http.StatusCreated || got.status != fresh.status || got.body[keyTenantID] != isoTenantB {
+		w.t.Fatalf("PUT of tenant A's topic name: %d %s; want a topic of tenant B created, as for an unused name (%d)", got.status, got.raw, fresh.status)
+	}
+	for _, name := range []string{unused, confTopic} {
+		if r := w.call(http.MethodDelete, topicPath(name)+"?deletionPolicy=Delete", w.adminB, nil); r.status != http.StatusNoContent {
+			w.t.Fatalf("delete tenant B's topic %s: %d %s", name, r.status, r.raw)
+		}
+	}
+}
+
+func (w *isolationWorld) readTopicCase() {
+	w.expectAsMissing(w.adminB, objectCall{method: http.MethodGet, path: topicPath}, map[string]string{"topic": confTopic}, missingName())
+}
+
+func (w *isolationWorld) deleteTopicCase() {
+	path := func(name string) string { return topicPath(name) + "?deletionPolicy=Delete" }
+	w.expectAsMissing(w.adminB, objectCall{method: http.MethodDelete, path: path}, map[string]string{"topic": confTopic}, missingName())
+}
+
+// -------------------------------------------------------------- schedules
+
+func schedulePath(name string) string { return pathAdmin + "/schedules/" + name }
+
+func (w *isolationWorld) putScheduleCase() {
+	unused := missingName()
+	fresh := w.call(http.MethodPut, schedulePath(unused), w.adminB, scheduleBody("of-tenant-b"))
+	got := w.call(http.MethodPut, schedulePath(confSchedule), w.adminB, scheduleBody("of-tenant-b"))
+	if got.status != http.StatusCreated || got.status != fresh.status || got.body[keyTenantID] != isoTenantB {
+		w.t.Fatalf("PUT of tenant A's schedule name: %d %s; want a schedule of tenant B created, as for an unused name (%d)", got.status, got.raw, fresh.status)
+	}
+	for _, name := range []string{unused, confSchedule} {
+		if r := w.call(http.MethodDelete, schedulePath(name), w.adminB, nil); r.status != http.StatusNoContent {
+			w.t.Fatalf("delete tenant B's schedule %s: %d %s", name, r.status, r.raw)
+		}
+	}
+}
+
+func (w *isolationWorld) readScheduleCase() {
+	w.expectAsMissing(w.adminB, objectCall{method: http.MethodGet, path: schedulePath}, map[string]string{"schedule": confSchedule}, missingName())
+}
+
+func (w *isolationWorld) deleteScheduleCase() {
+	w.expectAsMissing(w.adminB, objectCall{method: http.MethodDelete, path: schedulePath}, map[string]string{"schedule": confSchedule}, missingName())
+}
+
+// sameAsTenantC requires that tenant B gets, from a route that lists, what a
+// tenant that owns nothing gets.
+func (w *isolationWorld) sameAsTenantC(method, path string, body any) apiResult {
+	w.t.Helper()
+	nothing := w.call(method, path, w.adminC, body)
+	got := w.call(method, path, w.adminB, body)
+	if got.status != http.StatusOK || got.status != nothing.status || got.raw != nothing.raw {
+		w.t.Fatalf("%s %s as tenant B: %d %s; want what a tenant that owns nothing gets: %d %s", method, path, got.status, got.raw, nothing.status, nothing.raw)
+	}
+	return got
+}
+
+func (w *isolationWorld) listSchedulesCase() {
+	if got := w.sameAsTenantC(http.MethodGet, pathAdmin+"/schedules", nil); got.raw != `{"schedules":[]}` {
+		w.t.Fatalf("schedule list of tenant B: %s", got.raw)
+	}
+}
+
+// ----------------------------------------------------------------- queues
+
+func (w *isolationWorld) queueListCase() {
+	if got := w.sameAsTenantC(http.MethodGet, pathAdminQueues, nil); got.raw != `{}` {
+		w.t.Fatalf("queue list of tenant B: %s", got.raw)
+	}
+}
+
+// expectAsUnused requires, for a route about a command, that tenant B gets
+// for each command of tenant A the answer it gets for an unused command.
+func (w *isolationWorld) expectAsUnused(method string, path func(command string) string) {
+	w.t.Helper()
+	unused := w.call(method, path(confUnused), w.adminB, nil)
+	if unused.status != http.StatusOK {
+		w.t.Fatalf("%s %s: %d %s", method, path(confUnused), unused.status, unused.raw)
+	}
+	for _, command := range confCommands {
+		got := w.call(method, path(command), w.adminB, nil)
+		if got.status != unused.status || strings.ReplaceAll(got.raw, command, "<command>") != strings.ReplaceAll(unused.raw, confUnused, "<command>") {
+			w.t.Errorf("%s %s for tenant A's %s queue: %d %s; want the answer for an unused command: %d %s", method, path("<command>"), command, got.status, got.raw, unused.status, unused.raw)
+		}
+	}
+}
+
+func (w *isolationWorld) queueCountersCase() {
+	w.expectAsUnused(http.MethodGet, func(command string) string { return pathAdminQueues + "/" + command })
+}
+
+// queueListingCase: every state of every command of tenant A lists nothing
+// for tenant B, and a cursor from tenant A's listing is no cursor for it.
+func (w *isolationWorld) queueListingCase() {
+	for _, state := range []string{"ready", "delayed", "inProgress", "dlq"} {
+		w.expectAsUnused(http.MethodGet, func(command string) string { return pathAdminQueues + "/" + command + "/tasks?state=" + state })
+	}
+	page := w.call(http.MethodGet, pathAdminQueues+"/"+confReady+"/tasks?state=ready&limit=1", w.adminA, nil)
+	cursor, _ := page.body["nextCursor"].(string)
+	if page.status != http.StatusOK || cursor == "" {
+		w.t.Fatalf("tenant A's first page of ready tasks has no cursor: %d %s", page.status, page.raw)
+	}
+	listing := func(c string) string { return pathAdminQueues + "/" + confReady + "/tasks?state=ready&cursor=" + c }
+	made := w.call(http.MethodGet, listing("bm90LWEtY3Vyc29y"), w.adminB, nil)
+	got := w.call(http.MethodGet, listing(cursor), w.adminB, nil)
+	if got.status != http.StatusBadRequest || got.status != made.status || got.raw != made.raw {
+		w.t.Fatalf("tenant A's cursor as tenant B: %d %s; want the answer for a cursor nobody was given: %d %s", got.status, got.raw, made.status, made.raw)
+	}
+}
+
+func (w *isolationWorld) requeueQueueCase() {
+	w.expectAsUnused(http.MethodPost, func(command string) string { return pathAdminQueues + "/" + command + "/dlq/requeue?limit=1000" })
+}
+
+// cleanupCase: tenant A holds a finished task whose retention has ended, the
+// one kind of task a cleanup removes. The cleanup of another tenant, with
+// the largest limit and the latest cutoff the route accepts, removes
+// nothing; a cutoff later than now is refused; tenant A's own cleanup then
+// removes the task, which shows the others had something to leave alone.
+func (w *isolationWorld) cleanupCase() {
+	sweep := map[string]any{keyLimit: 100000}
+	for _, admin := range []string{w.adminB, w.adminC} {
+		r := w.call(http.MethodPost, pathCleanup, admin, sweep)
+		w.expect(r, http.StatusOK, "", "cleanup by another tenant")
+		if r.body[keyDeleted] != float64(0) {
+			w.t.Fatalf("the cleanup of another tenant removed %v tasks: %s", r.body[keyDeleted], r.raw)
+		}
+	}
+	future := w.call(http.MethodPost, pathCleanup, w.adminB, map[string]any{keyLimit: 100000, keyBefore: "2999-01-01T00:00:00Z"})
+	w.expect(future, http.StatusBadRequest, "", "cleanup with a cutoff in the future")
+
+	own := w.call(http.MethodPost, pathCleanup, w.adminA, sweep)
+	w.expect(own, http.StatusOK, "", "cleanup by tenant A")
+	switch {
+	case own.body[keyDeleted] == float64(1):
+		gone := w.call(http.MethodGet, pathTasks+"/"+w.pastRetention, w.adminA, nil)
+		w.expect(gone, http.StatusNotFound, "", "the task whose retention has ended, after its tenant's cleanup")
+	case time.Since(w.opened) < backgroundCleanupEvery:
+		// The server's own sweep takes the same task, but it cannot have
+		// run before its first interval ended.
+		w.t.Fatalf("tenant A's cleanup removed %v tasks, want the one whose retention has ended: %s", own.body[keyDeleted], own.raw)
+	default:
+		w.t.Log("the server's own sweep ran before this case, so tenant A's cleanup had nothing left to show")
+	}
+}

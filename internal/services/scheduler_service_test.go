@@ -35,15 +35,15 @@ func (m *mockSubscriptionRepo) Get(ctx context.Context, id string) (*domain.Subs
 	return nil, nil
 }
 
-func (m *mockSubscriptionRepo) Heartbeat(ctx context.Context, id string, ttlSeconds int) (*domain.Subscription, error) {
+func (m *mockSubscriptionRepo) Heartbeat(ctx context.Context, id, tenantID string, ttlSeconds int) (*domain.Subscription, error) {
 	return nil, nil
 }
 
-func (m *mockSubscriptionRepo) ListActive(ctx context.Context, cmd domain.Command, now time.Time) ([]domain.Subscription, error) {
+func (m *mockSubscriptionRepo) ListActive(ctx context.Context, cmd domain.Command, tenantID string, now time.Time) ([]domain.Subscription, error) {
 	return nil, nil
 }
 
-func (m *mockSubscriptionRepo) HasActive(ctx context.Context, cmd domain.Command) bool {
+func (m *mockSubscriptionRepo) HasActive(ctx context.Context, cmd domain.Command, tenantID string) bool {
 	return false
 }
 
@@ -59,7 +59,7 @@ func (m *mockSubscriptionRepo) AllowNotifyBatch(ctx context.Context, subs []doma
 	return result, nil
 }
 
-func (m *mockSubscriptionRepo) NextGroupIndex(ctx context.Context, cmd domain.Command, groupID string, mod int) (int, error) {
+func (m *mockSubscriptionRepo) NextGroupIndex(ctx context.Context, cmd domain.Command, tenantID, groupID string, mod int) (int, error) {
 	return 0, nil
 }
 
@@ -293,7 +293,7 @@ func TestHeartbeatSuccess(t *testing.T) {
 	}
 
 	// Heartbeat
-	err := svc.Heartbeat(ctx, task.ID, "worker-1", 30)
+	err := svc.Heartbeat(ctx, task.ID, "worker-1", "", 30)
 	if err != nil {
 		t.Errorf("Heartbeat failed: %v", err)
 	}
@@ -310,7 +310,7 @@ func TestHeartbeatDefaultExtend(t *testing.T) {
 	}
 
 	// Heartbeat with 0 extend (should use default)
-	err := svc.Heartbeat(ctx, task.ID, "worker-1", 0)
+	err := svc.Heartbeat(ctx, task.ID, "worker-1", "", 0)
 	if err != nil {
 		t.Errorf("Heartbeat failed: %v", err)
 	}
@@ -327,7 +327,7 @@ func TestAbandonTask(t *testing.T) {
 	}
 
 	// Abandon
-	err := svc.Abandon(ctx, task.ID, "worker-1")
+	err := svc.Abandon(ctx, task.ID, "worker-1", "")
 	if err != nil {
 		t.Errorf("Abandon failed: %v", err)
 	}
@@ -344,7 +344,7 @@ func TestNackTaskSuccess(t *testing.T) {
 	}
 
 	// Nack
-	delay, dlq, err := svc.NackTask(ctx, task.ID, "worker-1", 0, "test error")
+	delay, dlq, err := svc.NackTask(ctx, task.ID, "worker-1", "", 0, "test error")
 	if err != nil {
 		t.Fatalf("NackTask failed: %v", err)
 	}
@@ -366,7 +366,7 @@ func TestNackTaskSuccess(t *testing.T) {
 func TestNackTaskEmptyWorkerID(t *testing.T) {
 	ctx, svc := setupSchedulerTest(t)
 
-	_, _, err := svc.NackTask(ctx, "task-123", "", 0, "error")
+	_, _, err := svc.NackTask(ctx, "task-123", "", "", 0, "error")
 
 	if err == nil {
 		t.Fatal("Expected error for empty workerID")
@@ -379,7 +379,7 @@ func TestNackTaskEmptyWorkerID(t *testing.T) {
 func TestNackTaskNotFound(t *testing.T) {
 	ctx, svc := setupSchedulerTest(t)
 
-	_, _, err := svc.NackTask(ctx, "nonexistent-task", "worker-1", 0, "error")
+	_, _, err := svc.NackTask(ctx, "nonexistent-task", "worker-1", "", 0, "error")
 
 	if err == nil {
 		t.Fatal("Expected error for nonexistent task")
@@ -397,7 +397,7 @@ func TestNackTaskWithExplicitDelay(t *testing.T) {
 	}
 
 	// Nack with explicit delay
-	delay, _, err := svc.NackTask(ctx, task.ID, "worker-1", 30, "test error")
+	delay, _, err := svc.NackTask(ctx, task.ID, "worker-1", "", 30, "test error")
 	if err != nil {
 		t.Fatalf("NackTask failed: %v", err)
 	}
@@ -417,7 +417,7 @@ func TestNackTaskDelayExceedsMax(t *testing.T) {
 	}
 
 	// Nack with delay exceeding max (900 seconds)
-	delay, _, err := svc.NackTask(ctx, task.ID, "worker-1", 10000, "test error")
+	delay, _, err := svc.NackTask(ctx, task.ID, "worker-1", "", 10000, "test error")
 	if err != nil {
 		t.Fatalf("NackTask failed: %v", err)
 	}
@@ -445,7 +445,7 @@ func TestGetTask(t *testing.T) {
 func TestAdminQueues(t *testing.T) {
 	ctx, svc := setupSchedulerTest(t)
 
-	queues, err := svc.AdminQueues(ctx)
+	queues, err := svc.AdminQueues(ctx, "")
 	if err != nil {
 		t.Fatalf("AdminQueues failed: %v", err)
 	}
@@ -476,13 +476,13 @@ func TestCleanupExpired(t *testing.T) {
 	// Create some tasks
 	_, _ = svc.CreateTask(ctx, domain.CmdGenerateMaster, `{"key":"value"}`, 5, "", 3, "", "", "", time.Time{}, 0, "")
 
-	// Cleanup with future date
-	deleted, err := svc.CleanupExpired(ctx, 10, time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC))
+	// Cleanup with a cutoff in the past of the service clock (2024-01-01).
+	deleted, err := svc.CleanupExpired(ctx, "", 10, time.Date(2023, 12, 31, 0, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatalf("CleanupExpired failed: %v", err)
 	}
-	if deleted < 0 {
-		t.Errorf("Expected non-negative deleted count, got %d", deleted)
+	if deleted != 0 {
+		t.Errorf("a pending task was removed: deleted = %d", deleted)
 	}
 }
 
@@ -490,7 +490,7 @@ func TestCleanupExpiredDefaultLimit(t *testing.T) {
 	ctx, svc := setupSchedulerTest(t)
 
 	// Cleanup with zero limit (should use default 1000)
-	deleted, err := svc.CleanupExpired(ctx, 0, time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC))
+	deleted, err := svc.CleanupExpired(ctx, "", 0, time.Date(2023, 12, 31, 0, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatalf("CleanupExpired failed: %v", err)
 	}
@@ -503,12 +503,30 @@ func TestCleanupExpiredZeroBefore(t *testing.T) {
 	ctx, svc := setupSchedulerTest(t)
 
 	// Cleanup with zero time (should use current time from now())
-	deleted, err := svc.CleanupExpired(ctx, 10, time.Time{})
+	deleted, err := svc.CleanupExpired(ctx, "", 10, time.Time{})
 	if err != nil {
 		t.Fatalf("CleanupExpired failed: %v", err)
 	}
 	if deleted < 0 {
 		t.Errorf("Expected non-negative deleted count, got %d", deleted)
+	}
+}
+
+// TestCleanupExpiredRefusesAFutureCutoff holds the rule that retention ends
+// by the clock: the service clock is 2024-01-01, and neither the next day
+// nor the next second is accepted, while the clock itself is.
+func TestCleanupExpiredRefusesAFutureCutoff(t *testing.T) {
+	ctx, svc := setupSchedulerTest(t)
+	now := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	for _, before := range []time.Time{now.Add(time.Second), now.Add(24 * time.Hour), now.Add(100 * 365 * 24 * time.Hour)} {
+		deleted, err := svc.CleanupExpired(ctx, "", 10, before)
+		if !errors.Is(err, domain.ErrCleanupBeforeInFuture) || deleted != 0 {
+			t.Fatalf("before=%s: deleted %d, err %v; want ErrCleanupBeforeInFuture", before, deleted, err)
+		}
+	}
+	if _, err := svc.CleanupExpired(ctx, "", 10, now); err != nil {
+		t.Fatalf("a cutoff equal to now was refused: %v", err)
 	}
 }
 

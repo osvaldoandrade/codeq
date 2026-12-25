@@ -119,6 +119,8 @@ func TestRunRejectsAWrongCommandLine(t *testing.T) {
 		"release of a word":        {commandRelease, "next"},
 		"release on a wrong date":  {commandRelease, "0.5.16", "--date", "26/12/2026"},
 		"release on no such day":   {commandRelease, "0.5.16", "--date", "2026-02-30"},
+		"release on an empty date": {commandRelease, "0.5.16", "--date", ""},
+		"release on a blank date":  {commandRelease, "0.5.16", "--date="},
 		"release with a bad flag":  {commandRelease, "0.5.16", "--yes"},
 		"notes without version":    {commandNotes},
 		"notes of a tag with text": {commandNotes, "v0.5.16-final"},

@@ -23,13 +23,21 @@ import (
 // equivalent labels).
 //
 //	codeq/sub/<id>                                  → JSON Subscription
-//	codeq/sub_event/<cmd>/<expires_be8>/<id>        → ""
+//	codeq/sub_event/<cmd>/<expires_be8>/<id>        → tenant of the subscription
 //	codeq/sub_throttle/<id>                         → last-notify-unix-nano (be8)
-//	codeq/sub_rr/<cmd>/<group>                      → next-index (be8)
+//	codeq/sub_rr/<cmd>/<tenant>/<group>             → next-index (be8)
 //
 // Embedding expiry in the sub_event key as a big-endian score lets
 // ListActive range-scan only the still-active members in O(active) without
 // a separate "by-expiry" index.
+//
+// A subscription belongs to the tenant of the token that created it (ADR
+// 0018). The tenant is in the body and repeated as the value of every
+// sub_event entry, so a listing for one tenant skips the entries of the
+// others without reading their bodies, and the in-memory counters can be
+// rebuilt and kept per tenant from the index alone. Releases up to v0.5.15
+// wrote an empty value and no tenant in the body: such a subscription
+// matches no task and no caller, and expires by its TTL.
 
 const (
 	pSub         = "codeq/sub/"
@@ -54,8 +62,12 @@ func prefixSubEvent(cmd domain.Command) (lower, upper []byte) {
 	return p, prefixUpper(p)
 }
 func keySubThrottle(id string) []byte { return []byte(pSubThrottle + id) }
-func keySubRR(cmd domain.Command, groupID string) []byte {
-	return []byte(pSubRR + strings.ToLower(string(cmd)) + "/" + groupID)
+
+// keySubRR is the round-robin counter of one delivery group. A group ID is a
+// name a client chose, so the key carries the tenant: two tenants with the
+// same group ID rotate independently.
+func keySubRR(cmd domain.Command, tenantID, groupID string) []byte {
+	return []byte(pSubRR + strings.ToLower(string(cmd)) + "/" + tenantSeg(tenantID) + "/" + groupID)
 }
 
 // parseSubEventKey extracts (expiresAtUnix, id) from a sub_event key.
@@ -104,25 +116,43 @@ func parseSubEventKeyAny(k []byte) (cmd domain.Command, expiresAtUnix uint64, ok
 // Notify throttling and round-robin counters are persisted to survive
 // restart; the rr counter increments via Get→Set since Pebble has no
 // atomic INCR. Concurrent NextGroupIndex callers serialize through an
-// in-process map of mutexes (one per (cmd, group)).
+// in-process map of mutexes (one per (cmd, tenant, group)).
 type subscriptionRepo struct {
 	db *DB
 	tz *time.Location
 
 	rrMu sync.Map // key string → *sync.Mutex
 
-	// activeByCmd is the per-command active-subscription counter that
-	// backs HasActive. Maintained by Create (++) and CleanupExpired (--).
-	// Heartbeat is a net no-op (delete+insert under different score).
-	// Producer NotifyQueueReady consults this to skip the Pebble iter
-	// when no subs exist. Recovered at Open() by recoverActiveCounts so
-	// a restart doesn't strand the counter at zero while live subs sit
-	// on disk.
-	activeByCmd sync.Map // key string (cmd) → *atomic.Int64
+	// active counts the sub_event index entries of each (command, tenant)
+	// and backs HasActive. Create adds one per event type and
+	// CleanupExpired removes one per entry it deletes; Heartbeat replaces
+	// each entry by one and changes nothing. Entries are counted whether
+	// or not they have expired, exactly as cleanup removes them, so a
+	// counter reaches zero only once cleanup removed every entry counted
+	// in it: a positive count means "ListActive decides".
+	// recoverActiveCounts rebuilds them from the index at Open.
+	activeMu sync.RWMutex
+	active   map[subscriptionScope]int64
+	// indexed is the sum of active. Producers with no subscription
+	// anywhere pay one atomic load in HasActive and nothing else.
+	indexed atomic.Int64
 }
 
+// subscriptionScope names the subscriptions one notification may reach: a
+// command, lowercased as in the index keys, inside a tenant.
+type subscriptionScope struct {
+	cmd      string
+	tenantID string
+}
+
+func scopeOf(cmd domain.Command, tenantID string) subscriptionScope {
+	return subscriptionScope{cmd: strings.ToLower(string(cmd)), tenantID: tenantID}
+}
+
+// NewSubscriptionRepository builds the Pebble subscription repository and
+// rebuilds its in-memory counters from the index.
 func NewSubscriptionRepository(db *DB, tz *time.Location) repository.SubscriptionRepository {
-	r := &subscriptionRepo{db: db, tz: tz}
+	r := &subscriptionRepo{db: db, tz: tz, active: make(map[subscriptionScope]int64)}
 	// Best-effort recover: failures here only mean HasActive may return
 	// false when subs exist, in which case the next Create call brings
 	// the counter back up. The NotifyQueueReady fast-path stays correct
@@ -131,19 +161,30 @@ func NewSubscriptionRepository(db *DB, tz *time.Location) repository.Subscriptio
 	return r
 }
 
-// activeCounter returns the atomic counter for cmd, lazy-initialized.
-func (r *subscriptionRepo) activeCounter(cmd domain.Command) *atomic.Int64 {
-	if v, ok := r.activeByCmd.Load(string(cmd)); ok {
-		return v.(*atomic.Int64)
+// addActive adjusts the counter of one (command, tenant). An entry without
+// a tenant is not counted: it can match no task. A counter never goes below
+// zero, and indexed moves by what the counter actually moved, so it stays
+// the sum of the counters even when an entry this process never counted
+// (one replicated from another node) is removed.
+func (r *subscriptionRepo) addActive(scope subscriptionScope, delta int64) {
+	if scope.tenantID == "" {
+		return
 	}
-	c := new(atomic.Int64)
-	actual, _ := r.activeByCmd.LoadOrStore(string(cmd), c)
-	return actual.(*atomic.Int64)
+	r.activeMu.Lock()
+	prev := r.active[scope]
+	next := max(prev+delta, 0)
+	if next > 0 {
+		r.active[scope] = next
+	} else {
+		delete(r.active, scope)
+	}
+	r.activeMu.Unlock()
+	r.indexed.Add(next - prev)
 }
 
 // recoverActiveCounts scans every subscription event entry at startup
-// and seeds the active counter. Cost is O(N) over all subs once at
-// Open; later writes maintain the counter incrementally.
+// and seeds the counters. Cost is O(N) over all subs once at
+// Open; later writes maintain the counters incrementally.
 func (r *subscriptionRepo) recoverActiveCounts() error {
 	lower := []byte(pSubEvent)
 	upper := prefixUpper(lower)
@@ -152,23 +193,20 @@ func (r *subscriptionRepo) recoverActiveCounts() error {
 		return err
 	}
 	defer it.Close()
-	now := unixSeconds(time.Now())
 	for valid := it.First(); valid; valid = it.Next() {
-		k := it.Key()
-		cmd, expires, ok := parseSubEventKeyAny(k)
+		cmd, _, ok := parseSubEventKeyAny(it.Key())
 		if !ok {
 			continue
 		}
-		if expires < now {
-			continue
-		}
-		r.activeCounter(cmd).Add(1)
+		r.addActive(scopeOf(cmd, string(it.Value())), 1)
 	}
 	return it.Error()
 }
 
 func (r *subscriptionRepo) now() time.Time { return time.Now().In(r.tz) }
 
+// Create stores a subscription of sub.TenantID and indexes it under each of
+// its event types, with the tenant as the value of every index entry.
 func (r *subscriptionRepo) Create(ctx context.Context, sub domain.Subscription, ttlSeconds int) (*domain.Subscription, error) {
 	if sub.ID == "" {
 		sub.ID = uuid.NewString()
@@ -187,29 +225,52 @@ func (r *subscriptionRepo) Create(ctx context.Context, sub domain.Subscription, 
 	if err := b.Set(keySub(sub.ID), subJSON, nil); err != nil {
 		return nil, err
 	}
-	for _, evt := range sub.EventTypes {
-		if err := b.Set(keySubEvent(evt, unixSeconds(sub.ExpiresAt), sub.ID), nil, nil); err != nil {
+	scopes := indexScopes(&sub)
+	for _, scope := range scopes {
+		if err := b.Set(keySubEvent(domain.Command(scope.cmd), unixSeconds(sub.ExpiresAt), sub.ID), []byte(sub.TenantID), nil); err != nil {
 			return nil, err
 		}
 	}
 	if err := r.db.CommitBatch(b); err != nil {
 		return nil, err
 	}
-	// Bump the per-cmd active counter after the durable commit so a
-	// failed commit doesn't leave the counter ahead of disk truth.
-	for _, evt := range sub.EventTypes {
-		r.activeCounter(evt).Add(1)
+	// Count the new entries after the durable commit so a failed commit
+	// doesn't leave the counters ahead of disk truth.
+	for _, scope := range scopes {
+		r.addActive(scope, 1)
 	}
 	return &sub, nil
 }
 
-func (r *subscriptionRepo) Heartbeat(ctx context.Context, id string, ttlSeconds int) (*domain.Subscription, error) {
+// indexScopes returns one scope per index entry of sub: its event types,
+// lowercased as the keys are and without repeats, inside its tenant.
+func indexScopes(sub *domain.Subscription) []subscriptionScope {
+	scopes := make([]subscriptionScope, 0, len(sub.EventTypes))
+	seen := make(map[string]struct{}, len(sub.EventTypes))
+	for _, evt := range sub.EventTypes {
+		scope := scopeOf(evt, sub.TenantID)
+		if _, dup := seen[scope.cmd]; dup {
+			continue
+		}
+		seen[scope.cmd] = struct{}{}
+		scopes = append(scopes, scope)
+	}
+	return scopes
+}
+
+// Heartbeat extends a subscription of tenantID. A subscription of another
+// tenant, or one stored without a tenant, fails with "not-found" exactly as
+// an unknown one does, and is left as it is.
+func (r *subscriptionRepo) Heartbeat(ctx context.Context, id, tenantID string, ttlSeconds int) (*domain.Subscription, error) {
 	if ttlSeconds <= 0 {
 		ttlSeconds = 60
 	}
 	sub, err := r.Get(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if sub.TenantID == "" || sub.TenantID != tenantID {
+		return nil, errors.New("not-found")
 	}
 	now := r.now()
 	oldExpires := unixSeconds(sub.ExpiresAt)
@@ -225,12 +286,13 @@ func (r *subscriptionRepo) Heartbeat(ctx context.Context, id string, ttlSeconds 
 	}
 	// Rewrite per-event index entries under the new expiry score (delete
 	// old, insert new). Cheaper than scanning to find old entries since we
-	// already know the prior ExpiresAt.
-	for _, evt := range sub.EventTypes {
-		if err := b.Delete(keySubEvent(evt, oldExpires, id), nil); err != nil {
+	// already know the prior ExpiresAt. One entry replaces one entry, so
+	// the counters do not change.
+	for _, scope := range indexScopes(sub) {
+		if err := b.Delete(keySubEvent(domain.Command(scope.cmd), oldExpires, id), nil); err != nil {
 			return nil, err
 		}
-		if err := b.Set(keySubEvent(evt, newExpires, id), nil, nil); err != nil {
+		if err := b.Set(keySubEvent(domain.Command(scope.cmd), newExpires, id), []byte(sub.TenantID), nil); err != nil {
 			return nil, err
 		}
 	}
@@ -256,21 +318,32 @@ func (r *subscriptionRepo) Get(ctx context.Context, id string) (*domain.Subscrip
 }
 
 // HasActive is the in-memory fast path consulted by NotifyQueueReady
-// to skip the expensive Pebble iter when no subscriptions exist. The
-// counter can lag actual disk truth by a few ms (Create bumps it after
-// CommitBatch, CleanupExpired decrements after delete), and a crash
-// loses the value entirely — recoverActiveCounts at Open() rebuilds it.
-// Caller MUST still treat ListActive as authoritative; this is purely
-// an optimization to make zero-subscription configurations free.
-func (r *subscriptionRepo) HasActive(ctx context.Context, cmd domain.Command) bool {
-	c, ok := r.activeByCmd.Load(string(cmd))
-	if !ok {
+// to skip the expensive Pebble iter when tenantID has no subscription for
+// cmd. With no subscription indexed at all it is one atomic load; otherwise
+// one map lookup under a read lock. The counters can lag actual disk truth
+// by a few ms (Create bumps them after CommitBatch, CleanupExpired
+// decrements after delete), and a crash loses them entirely —
+// recoverActiveCounts at Open() rebuilds them. Caller MUST still treat
+// ListActive as authoritative; this is purely an optimization to make
+// configurations without subscriptions free.
+func (r *subscriptionRepo) HasActive(ctx context.Context, cmd domain.Command, tenantID string) bool {
+	if tenantID == "" || r.indexed.Load() == 0 {
 		return false
 	}
-	return c.(*atomic.Int64).Load() > 0
+	scope := scopeOf(cmd, tenantID)
+	r.activeMu.RLock()
+	n := r.active[scope]
+	r.activeMu.RUnlock()
+	return n > 0
 }
 
-func (r *subscriptionRepo) ListActive(ctx context.Context, cmd domain.Command, now time.Time) ([]domain.Subscription, error) {
+// ListActive returns the unexpired subscriptions of tenantID for cmd. An
+// index entry of another tenant, or one without a tenant, is skipped by its
+// value before its body is read; the tenant in the body decides.
+func (r *subscriptionRepo) ListActive(ctx context.Context, cmd domain.Command, tenantID string, now time.Time) ([]domain.Subscription, error) {
+	if tenantID == "" {
+		return nil, nil
+	}
 	lower, upper := prefixSubEvent(cmd)
 	it, err := r.db.Iter(lower, upper)
 	if err != nil {
@@ -284,13 +357,13 @@ func (r *subscriptionRepo) ListActive(ctx context.Context, cmd domain.Command, n
 		if !ok {
 			continue
 		}
-		if expires < nowUnix {
-			// Expired — skip but leave the cleanup to CleanupExpired so we
-			// don't write inside an iterator.
+		// Expired entries are skipped here and left to CleanupExpired so
+		// we don't write inside an iterator.
+		if expires < nowUnix || string(it.Value()) != tenantID {
 			continue
 		}
 		sub, err := r.Get(ctx, id)
-		if err != nil {
+		if err != nil || sub.TenantID != tenantID {
 			continue
 		}
 		out = append(out, *sub)
@@ -344,14 +417,14 @@ func (r *subscriptionRepo) AllowNotifyBatch(ctx context.Context, subs []domain.S
 }
 
 // NextGroupIndex returns the next index in a round-robin counter for a
-// (cmd, groupID) pair, modulo mod. Get-Set is serialized per key via an
-// in-process mutex; this is only a hot path when many workers share a
-// group, which is the rarer multi-tenant fanout scenario.
-func (r *subscriptionRepo) NextGroupIndex(ctx context.Context, cmd domain.Command, groupID string, mod int) (int, error) {
+// (cmd, tenant, groupID) triple, modulo mod. Get-Set is serialized per key
+// via an in-process mutex; this is only a hot path when many workers share
+// a group, which is the rarer multi-tenant fanout scenario.
+func (r *subscriptionRepo) NextGroupIndex(ctx context.Context, cmd domain.Command, tenantID, groupID string, mod int) (int, error) {
 	if mod <= 0 {
 		return 0, nil
 	}
-	key := keySubRR(cmd, groupID)
+	key := keySubRR(cmd, tenantID, groupID)
 	muRaw, _ := r.rrMu.LoadOrStore(string(key), &sync.Mutex{})
 	mu := muRaw.(*sync.Mutex)
 	mu.Lock()
@@ -392,7 +465,7 @@ func (r *subscriptionRepo) CleanupExpired(ctx context.Context, limit int, before
 	type expired struct {
 		eventKey []byte
 		subID    string
-		cmd      domain.Command
+		scope    subscriptionScope
 	}
 	bucket := make([]expired, 0, limit)
 	for valid := it.First(); valid && len(bucket) < limit; valid = it.Next() {
@@ -408,7 +481,8 @@ func (r *subscriptionRepo) CleanupExpired(ctx context.Context, limit int, before
 		if idx < 0 {
 			continue
 		}
-		bucket = append(bucket, expired{eventKey: k, subID: string(k[idx+1:]), cmd: cmd})
+		// The entry's value names the tenant whose counter it was counted in.
+		bucket = append(bucket, expired{eventKey: k, subID: string(k[idx+1:]), scope: scopeOf(cmd, string(it.Value()))})
 	}
 	if len(bucket) == 0 {
 		return 0, nil
@@ -433,10 +507,10 @@ func (r *subscriptionRepo) CleanupExpired(ctx context.Context, limit int, before
 	if err := r.db.CommitBatch(b); err != nil {
 		return 0, err
 	}
-	// Decrement active counter for each cleaned event entry. After the
-	// commit so a failed commit doesn't drive the counter below zero.
+	// Uncount each cleaned event entry. After the commit so a failed commit
+	// doesn't drive a counter below what is on disk.
 	for _, e := range bucket {
-		r.activeCounter(e.cmd).Add(-1)
+		r.addActive(e.scope, -1)
 	}
 	return cleaned, nil
 }

@@ -22,26 +22,33 @@ const providerPebble = "pebble"
 // Config is the server configuration: the YAML file, overlaid by environment
 // variables, with defaults filled in. Validate reports every problem at once.
 type Config struct {
-	TopicControllerAuthorityURL        string          `yaml:"topicControllerAuthorityUrl"`
-	Port                               int             `yaml:"port"`
-	PersistenceProvider                string          `yaml:"persistenceProvider"`
-	PersistenceConfig                  json.RawMessage `yaml:"persistenceConfig"`
-	TracingEnabled                     bool            `yaml:"tracingEnabled"`
-	TracingServiceName                 string          `yaml:"tracingServiceName"`
-	TracingOtlpEndpoint                string          `yaml:"tracingOtlpEndpoint"`
-	TracingOtlpInsecure                bool            `yaml:"tracingOtlpInsecure"`
-	TracingSampleRatio                 float64         `yaml:"tracingSampleRatio"`
-	IdentityServiceURL                 string          `yaml:"identityServiceUrl"`
-	IdentityServiceApiKey              string          `yaml:"identityServiceApiKey"`
-	IdentityJwksURL                    string          `yaml:"identityJwksUrl"`
-	IdentityIssuer                     string          `yaml:"identityIssuer"`
-	IdentityAudience                   string          `yaml:"identityAudience"`
-	ProducerAuthProvider               string          `yaml:"producerAuthProvider"`
-	ProducerAuthConfig                 json.RawMessage `yaml:"producerAuthConfig"`
-	Timezone                           string          `yaml:"timezone"`
-	LogLevel                           string          `yaml:"logLevel"`
-	LogFormat                          string          `yaml:"logFormat"`
-	Env                                string          `yaml:"env"`
+	TopicControllerAuthorityURL string          `yaml:"topicControllerAuthorityUrl"`
+	Port                        int             `yaml:"port"`
+	PersistenceProvider         string          `yaml:"persistenceProvider"`
+	PersistenceConfig           json.RawMessage `yaml:"persistenceConfig"`
+	TracingEnabled              bool            `yaml:"tracingEnabled"`
+	TracingServiceName          string          `yaml:"tracingServiceName"`
+	TracingOtlpEndpoint         string          `yaml:"tracingOtlpEndpoint"`
+	TracingOtlpInsecure         bool            `yaml:"tracingOtlpInsecure"`
+	TracingSampleRatio          float64         `yaml:"tracingSampleRatio"`
+	IdentityServiceURL          string          `yaml:"identityServiceUrl"`
+	IdentityServiceApiKey       string          `yaml:"identityServiceApiKey"`
+	IdentityJwksURL             string          `yaml:"identityJwksUrl"`
+	IdentityIssuer              string          `yaml:"identityIssuer"`
+	IdentityAudience            string          `yaml:"identityAudience"`
+	ProducerAuthProvider        string          `yaml:"producerAuthProvider"`
+	ProducerAuthConfig          json.RawMessage `yaml:"producerAuthConfig"`
+	Timezone                    string          `yaml:"timezone"`
+	LogLevel                    string          `yaml:"logLevel"`
+	LogFormat                   string          `yaml:"logFormat"`
+	Env                         string          `yaml:"env"`
+	// DevAllowRoleHeader lets a request whose token carries no role take its
+	// role from the X-Role request header, so a local setup can reach the
+	// administrative routes without an administrator token. It widens
+	// access, so it is off unless set, whatever Env is; never enable it
+	// outside development. The server logs a warning at startup while it is
+	// on. Env DEV_ALLOW_ROLE_HEADER.
+	DevAllowRoleHeader                 bool            `yaml:"devAllowRoleHeader"`
 	DefaultLeaseSeconds                int             `yaml:"defaultLeaseSeconds"`
 	RequeueInspectLimit                int             `yaml:"requeueInspectLimit"`
 	LocalArtifactsDir                  string          `yaml:"localArtifactsDir"`
@@ -65,6 +72,7 @@ type Config struct {
 	ResultWebhookMaxBackoffSeconds     int             `yaml:"resultWebhookMaxBackoffSeconds"`
 	RateLimit                          RateLimitConfig `yaml:"rateLimit"`
 	Raft                               RaftConfig      `yaml:"raft"`
+	Webhooks                           WebhooksConfig  `yaml:"webhooks"`
 	Storage                            StorageConfig   `yaml:"storage"`
 	Memory                             MemoryConfig    `yaml:"memory"`
 	// WorkerStreamAddr enables the bidirectional worker gRPC stream when
@@ -212,6 +220,7 @@ func applyEnvAndDefaults(c *Config) {
 	applyTaskPolicyEnv(c)
 	applyDefaults(c)
 	applyStorageEnvAndDefaults(c)
+	applyWebhooksEnvAndDefaults(c)
 
 	slog.Info("configuration loaded",
 		"port", c.Port, "persistence", c.PersistenceProvider, "identity", c.IdentityServiceURL,
@@ -259,6 +268,9 @@ func applyServerEnv(c *Config) {
 	}
 	if v := os.Getenv("PERSISTENCE_CONFIG"); v != "" {
 		c.PersistenceConfig = json.RawMessage(v)
+	}
+	if v := os.Getenv("DEV_ALLOW_ROLE_HEADER"); v != "" {
+		c.DevAllowRoleHeader = strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes")
 	}
 	if v := os.Getenv("WORKER_STREAM_ADDR"); v != "" {
 		c.WorkerStreamAddr = v

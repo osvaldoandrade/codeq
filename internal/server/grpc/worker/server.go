@@ -27,6 +27,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/safeint"
+	"github.com/osvaldoandrade/codeq/internal/upcoming"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -37,9 +38,12 @@ import (
 type Scheduler interface {
 	ClaimTask(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, waitSeconds int, tenantID string) (*domain.Task, bool, error)
 	ClaimManyTasks(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, max int, tenantID string) ([]*domain.Task, error)
-	Heartbeat(ctx context.Context, taskID, workerID string, extendSeconds int) error
-	Abandon(ctx context.Context, taskID, workerID string) error
-	NackTask(ctx context.Context, taskID, workerID string, delaySeconds int, reason string) (int, bool, error)
+	// The lease-holder operations take the session's worker ID and tenant:
+	// the worker ID a client sends in Hello is a label inside the tenant of
+	// its token, never an identity on its own (ADR 0018 rule 2).
+	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error
+	Abandon(ctx context.Context, taskID, workerID, tenantID string) error
+	NackTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (int, bool, error)
 }
 
 // ResultSubmitter stores the results workers report.
@@ -306,6 +310,7 @@ func (s *Server) handleReady(ctx context.Context, sess *streamSession, req *work
 		_ = sess.sendError(codes.PermissionDenied, "event type not allowed")
 		return
 	}
+	s.warnUpcoming(sess, upcoming.LeaseTooLong(int(req.LeaseSeconds)), upcoming.BatchTooLarge(int(req.Count), upcoming.MaxBatchClaims))
 	lease := int(req.LeaseSeconds)
 	if lease <= 0 {
 		lease = s.DefaultLease
@@ -428,6 +433,7 @@ func (s *Server) handleResultBatch(ctx context.Context, sess *streamSession, req
 			SubmitResultRequest: domain.SubmitResultRequest{
 				Status:   domain.TaskStatus(r.Status),
 				WorkerID: sess.workerID,
+				TenantID: sess.tenantID,
 				Result:   resultVal,
 				Error:    r.Error,
 			},
@@ -436,6 +442,7 @@ func (s *Server) handleResultBatch(ctx context.Context, sess *streamSession, req
 	}
 
 	if len(items) > 0 {
+		s.warnUpcoming(sess, upcoming.BodyTooLarge(resultBytes(req.Results...)), upcoming.BatchTooLarge(len(req.Results), upcoming.MaxBatchItems))
 		resps, err := s.Results.BatchSubmit(ctx, items)
 		if err != nil {
 			// Whole-batch failure: ack every queued item with the same error.
@@ -479,9 +486,11 @@ func (s *Server) handleResult(ctx context.Context, sess *streamSession, req *wor
 	submitReq := domain.SubmitResultRequest{
 		Status:   taskStatus,
 		WorkerID: sess.workerID,
+		TenantID: sess.tenantID,
 		Result:   resultVal,
 		Error:    req.Error,
 	}
+	s.warnUpcoming(sess, upcoming.BodyTooLarge(resultBytes(req)))
 	if _, err := s.Results.Submit(ctx, req.TaskId, submitReq); err != nil {
 		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_ResultAck{
 			ResultAck: &workerpb.ResultAck{TaskId: req.TaskId, Ok: false, ErrorMessage: err.Error()},
@@ -493,8 +502,23 @@ func (s *Server) handleResult(ctx context.Context, sess *streamSession, req *wor
 	}})
 }
 
+// resultBytes is what the results of one message carry together.
+func resultBytes(results ...*workerpb.Result) int64 {
+	var n int
+	for _, r := range results {
+		n += len(r.GetResultJson()) + len(r.GetError())
+	}
+	return int64(n)
+}
+
+// warnUpcoming tells the operator that v0.6.0 will refuse a message of this
+// stream. The message is handled as before.
+func (s *Server) warnUpcoming(sess *streamSession, refusals ...upcoming.Refusal) {
+	upcoming.Report(s.Logger, "grpc_worker_stream", sess.tenantID, refusals...)
+}
+
 func (s *Server) handleNack(ctx context.Context, sess *streamSession, req *workerpb.Nack) {
-	applied, dlq, err := s.Scheduler.NackTask(ctx, req.TaskId, sess.workerID, int(req.DelaySeconds), req.Reason)
+	applied, dlq, err := s.Scheduler.NackTask(ctx, req.TaskId, sess.workerID, sess.tenantID, int(req.DelaySeconds), req.Reason)
 	if err != nil {
 		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_NackAck{
 			NackAck: &workerpb.NackAck{TaskId: req.TaskId, Ok: false, ErrorMessage: err.Error()},
@@ -507,7 +531,8 @@ func (s *Server) handleNack(ctx context.Context, sess *streamSession, req *worke
 }
 
 func (s *Server) handleHeartbeat(ctx context.Context, sess *streamSession, req *workerpb.Heartbeat) {
-	if err := s.Scheduler.Heartbeat(ctx, req.TaskId, sess.workerID, int(req.ExtendSeconds)); err != nil {
+	s.warnUpcoming(sess, upcoming.LeaseTooLong(int(req.ExtendSeconds)))
+	if err := s.Scheduler.Heartbeat(ctx, req.TaskId, sess.workerID, sess.tenantID, int(req.ExtendSeconds)); err != nil {
 		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_HeartbeatAck{
 			HeartbeatAck: &workerpb.HeartbeatAck{TaskId: req.TaskId, Ok: false, ErrorMessage: err.Error()},
 		}})
@@ -519,7 +544,7 @@ func (s *Server) handleHeartbeat(ctx context.Context, sess *streamSession, req *
 }
 
 func (s *Server) handleAbandon(ctx context.Context, sess *streamSession, req *workerpb.Abandon) {
-	if err := s.Scheduler.Abandon(ctx, req.TaskId, sess.workerID); err != nil {
+	if err := s.Scheduler.Abandon(ctx, req.TaskId, sess.workerID, sess.tenantID); err != nil {
 		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_AbandonAck{
 			AbandonAck: &workerpb.AbandonAck{TaskId: req.TaskId, Ok: false, ErrorMessage: err.Error()},
 		}})

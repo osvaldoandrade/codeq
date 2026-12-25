@@ -32,6 +32,9 @@ indices). A leader records a shard only after a fresh Raft VerifyLeader quorum
 acknowledgement. A follower or partial local proof returns 503 with metadata;
 a leader proving every local shard returns 200. Concurrent probes are bounded,
 and the entire request has a two-second budget. This endpoint is not liveness.
+It is also not `GET /readyz`, the general readiness probe: `/readyz` answers 200
+on every node whose storage answers and that knows a leader, followers
+included, and asks no quorum.
 
 The platform aggregates shard evidence from its fixed peer Services. Deploy the
 new CodeQ image before requiring this endpoint. An old image without it becomes

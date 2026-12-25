@@ -7,6 +7,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
+	"github.com/osvaldoandrade/codeq/internal/upcoming"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -52,6 +53,7 @@ func (h *claimTaskController) Handle(c *gin.Context) {
 		}
 	}
 
+	middleware.WarnUpcoming(c, upcoming.LeaseTooLong(req.LeaseSeconds))
 	task, ok, err := h.svc.ClaimTask(c.Request.Context(), claims.Subject, req.Commands, req.LeaseSeconds, req.WaitSeconds, tenantID)
 	if err != nil {
 		respondWriteError(c, err)

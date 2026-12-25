@@ -53,6 +53,32 @@ Ports and protocols:
 - `:7000` — Raft transport, multiplexed across shards by a 4-byte big-endian
   group-ID prefix (`internal/raft/mux_transport.go`).
 
+Health and version, on the HTTP port. They need no token and return no tenant
+data:
+
+- `GET /livez` — `200` whenever the process serves HTTP. It checks nothing
+  else. Use it for liveness probes.
+- `GET /readyz` — `200` when the node can serve its role, `503` otherwise. Every
+  local Pebble shard must answer a read. In Raft mode every local shard group
+  must also know a leader, itself or a peer: the leader and the followers are
+  all ready, and a node that has lost its leader is not. The answer takes at
+  most one second, and its body names each check:
+  `{"status":"ok","checks":[{"name":"storage","status":"ok"},{"name":"raft","status":"ok"}]}`.
+  Why a check failed is in the server log. Use it for readiness probes.
+- `GET /healthz` — the same answer as `/readyz`, for probes that already call
+  it.
+- `GET /version` — `{"version","commit","builtAt","goVersion"}` of the running
+  binary. The metric `codeq_build_info{version,commit,go_version}` reports the
+  same build, and `codeq version` prints the build of the CLI.
+
+Do not point a liveness probe at `/readyz` or `/healthz`: a Raft node without a
+leader answers `503`, and restarting it does not give it one. In Raft mode a
+node is ready only after it knows a leader, so the addresses the peers use to
+reach one another must not depend on readiness (on Kubernetes, a headless
+Service with `publishNotReadyAddresses: true`). `GET /readyz/raft` is a
+different, stricter probe: only a leader that has verified its quorum answers
+`200` (see [docs/platform-topic-authority.md](docs/platform-topic-authority.md)).
+
 Every write passes through the in-memory lease table and is then committed to
 Pebble. With Raft enabled, the write is first proposed to the replicated log;
 once a majority quorum acks, the FSM applies it to Pebble — `SetRepr` then
@@ -366,13 +392,15 @@ cmd/                  thin entrypoints (codeq CLI, server)
 internal/             unexported packages
   bench/              throughput + latency benchmarks (source of truth for perf claims)
   bootstrap/server/   application wiring (single, sharded, raft)
+  buildinfo/          version, commit and build time of the running binary
   cli/                codeq CLI commands, profile config, installer
   core/               domain rules with no storage or transport imports
   application/        use-cases (schedules, topics)
   raft/               replicated log, FSM, mux transport (:7000)
+  readiness/          readiness checks and the draining flag behind /readyz
   repository/         storage contracts consumed by the services
   server/
-    http/             HTTP handlers by resource (tasks, subscriptions, topics, schedules, raftstatus)
+    http/             HTTP handlers by resource (tasks, subscriptions, topics, schedules, raftstatus, health)
     grpc/             producer (:9092) and worker (:9091) stream servers
     middleware/       auth, tracing, rate-limit, tenant extraction
   observability/      Prometheus collectors and OpenTelemetry setup
@@ -451,7 +479,10 @@ The plan to 1.0 (features, their order and the exit criteria) is in
 
 What each release changed is in [CHANGELOG.md](CHANGELOG.md). What breaks in a
 release, and what the release after it will change, is in
-[UPGRADING.md](UPGRADING.md): read it before an upgrade.
+[UPGRADING.md](UPGRADING.md): read it before an upgrade. The server warns about
+requests that the limits of v0.6.0 will refuse: it counts each one in the metric
+`codeq_upcoming_refusal_total{kind}` and logs its route, tenant and value with
+the message `v0.6.0 will refuse this request`.
 
 ## Contributing
 

@@ -47,8 +47,10 @@ jobs:
       - name: Run Go Benchmarks
         run: |
           echo "=== Running Performance Benchmarks ==="
-          go test -tags=bench -bench=. -benchmem -benchtime=3s -count=1 -timeout=10m ./internal/bench > benchmark-results.txt 2>&1
-          cat benchmark-results.txt
+          # tee, so the output is in the log when a scenario fails; written
+          # to the file alone, the step stopped before printing it.
+          set -o pipefail
+          go test -tags=bench -bench=. -benchmem -benchtime=3s -count=1 -timeout=10m ./internal/bench 2>&1 | tee benchmark-results.txt
 
       - name: Store benchmark results
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

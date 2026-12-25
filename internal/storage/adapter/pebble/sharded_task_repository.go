@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -97,16 +98,8 @@ func (s *ShardedTaskRepository) EnqueueWithReady(ctx context.Context, cmd domain
 	}
 	// Idempotency check against its own shard first.
 	if idempotencyKey != "" {
-		idShard := s.shardOf(idempotencyKey)
-		if existing, err := s.shards[idShard].db.Get(KeyIdempo(idempotencyKey)); err == nil {
-			existingID := string(existing)
-			tShard := s.shardOf(existingID)
-			task, ferr := s.shards[tShard].Get(ctx, existingID)
-			if ferr == nil {
-				// Same tenant only; any other caller gets 409 and no task.
-				replay, rerr := repository.ReplayIdempotent(task, tenantID)
-				return replay, false, rerr
-			}
+		if replay, found, err := s.replayIdempotent(ctx, idempotencyKey, tenantID); found {
+			return replay, false, err
 		}
 	}
 	// Pick an ID and dispatch to its owning shard. With an idempotency key
@@ -123,6 +116,45 @@ func (s *ShardedTaskRepository) EnqueueWithReady(ctx context.Context, cmd domain
 	}
 	tShard := s.shardOf(id)
 	return s.shards[tShard].EnqueueWithID(ctx, id, cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, visibleAt, tenantID)
+}
+
+// replayIdempotent resolves a stored idempotency key to its task. A key that
+// is indexed replays to a caller of the task's tenant only; any other caller
+// gets domain.ErrIdempotencyConflict and no task.
+//
+// A key in the tenant form that is not indexed is looked up once more in the
+// form releases up to v0.5.15 stored it in (see
+// TaskRepository.replayIdempotencyKey). That form hashes to its own shard,
+// which is why the lookup happens here, across the shards, and not only on
+// the shard of the new key. Such a mapping is accepted only for a task of
+// tenantID; a mapping of another tenant is a miss.
+func (s *ShardedTaskRepository) replayIdempotent(ctx context.Context, idempotencyKey, tenantID string) (*domain.Task, bool, error) {
+	if task := s.idempotentTask(ctx, idempotencyKey); task != nil {
+		replay, err := repository.ReplayIdempotent(task, tenantID)
+		return replay, true, err
+	}
+	legacyKey, ok := coretask.LegacyIdempotencyKey(idempotencyKey, tenantID)
+	if !ok {
+		return nil, false, nil
+	}
+	if task := s.idempotentTask(ctx, legacyKey); task != nil && task.TenantID == tenantID {
+		return task, true, nil
+	}
+	return nil, false, nil
+}
+
+// idempotentTask returns the live task a stored idempotency key maps to, on
+// whichever shards hold the mapping and the task, or nil.
+func (s *ShardedTaskRepository) idempotentTask(ctx context.Context, storedKey string) *domain.Task {
+	id, err := s.shards[s.shardOf(storedKey)].db.Get(KeyIdempo(storedKey))
+	if err != nil {
+		return nil
+	}
+	task, err := s.shards[s.shardOf(string(id))].Get(ctx, string(id))
+	if err != nil {
+		return nil
+	}
+	return task
 }
 
 // maxShardIDAttempts bounds idOnShard. With N shards one attempt succeeds
@@ -186,21 +218,24 @@ func (s *ShardedTaskRepository) ClaimMany(ctx context.Context, workerID string, 
 	return out, nil
 }
 
-func (s *ShardedTaskRepository) Heartbeat(ctx context.Context, taskID string, workerID string, extendSeconds int) error {
-	return s.shards[s.shardOf(taskID)].Heartbeat(ctx, taskID, workerID, extendSeconds)
+// Heartbeat routes to the shard that owns taskID.
+func (s *ShardedTaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error {
+	return s.shards[s.shardOf(taskID)].Heartbeat(ctx, taskID, workerID, tenantID, extendSeconds)
 }
 
 // Progress routes to the shard that owns taskID.
-func (s *ShardedTaskRepository) Progress(ctx context.Context, taskID string, workerID string, progress json.RawMessage) error {
-	return s.shards[s.shardOf(taskID)].Progress(ctx, taskID, workerID, progress)
+func (s *ShardedTaskRepository) Progress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error {
+	return s.shards[s.shardOf(taskID)].Progress(ctx, taskID, workerID, tenantID, progress)
 }
 
-func (s *ShardedTaskRepository) Abandon(ctx context.Context, taskID string, workerID string) error {
-	return s.shards[s.shardOf(taskID)].Abandon(ctx, taskID, workerID)
+// Abandon routes to the shard that owns taskID.
+func (s *ShardedTaskRepository) Abandon(ctx context.Context, taskID, workerID, tenantID string) error {
+	return s.shards[s.shardOf(taskID)].Abandon(ctx, taskID, workerID, tenantID)
 }
 
-func (s *ShardedTaskRepository) Nack(ctx context.Context, taskID string, workerID string, delaySeconds int, maxAttemptsDefault int, reason string) (int, bool, error) {
-	return s.shards[s.shardOf(taskID)].Nack(ctx, taskID, workerID, delaySeconds, maxAttemptsDefault, reason)
+// Nack routes to the shard that owns taskID.
+func (s *ShardedTaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, maxAttemptsDefault int, reason string) (int, bool, error) {
+	return s.shards[s.shardOf(taskID)].Nack(ctx, taskID, workerID, tenantID, delaySeconds, maxAttemptsDefault, reason)
 }
 
 func (s *ShardedTaskRepository) MoveDueDelayed(ctx context.Context, cmd domain.Command, limit int) (int, error) {
@@ -234,10 +269,11 @@ func (s *ShardedTaskRepository) Get(ctx context.Context, taskID string) (*domain
 	return s.shards[s.shardOf(taskID)].Get(ctx, taskID)
 }
 
-func (s *ShardedTaskRepository) AdminQueues(ctx context.Context) (map[string]any, error) {
+// AdminQueues sums the queue counts of one tenant across the shards.
+func (s *ShardedTaskRepository) AdminQueues(ctx context.Context, tenantID string) (map[string]any, error) {
 	out := make(map[string]any)
 	for _, sh := range s.shards {
-		m, err := sh.AdminQueues(ctx)
+		m, err := sh.AdminQueues(ctx, tenantID)
 		if err != nil {
 			return nil, err
 		}
@@ -278,6 +314,8 @@ func (s *ShardedTaskRepository) ListTasks(ctx context.Context, cmd domain.Comman
 	})
 }
 
+// CleanupExpired runs the retention sweep across tenants on every shard this
+// node leads. Like TaskRepository.CleanupExpired, no request path calls it.
 func (s *ShardedTaskRepository) CleanupExpired(ctx context.Context, limit int, before time.Time) (int, error) {
 	total := 0
 	per := limit
@@ -293,6 +331,27 @@ func (s *ShardedTaskRepository) CleanupExpired(ctx context.Context, limit int, b
 			return total, err
 		}
 		total += n
+	}
+	return total, nil
+}
+
+// CleanupFinished removes finished tasks of one tenant on every shard this
+// node leads, up to limit in total. A shard led elsewhere is skipped: its
+// leader answers the same call.
+func (s *ShardedTaskRepository) CleanupFinished(ctx context.Context, tenantID string, limit int, before time.Time) (int, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	total := 0
+	for _, sh := range s.shards {
+		if total >= limit {
+			break
+		}
+		n, err := sh.CleanupFinished(ctx, tenantID, limit-total, before)
+		total += n
+		if err != nil && !isNotLeader(err) {
+			return total, err
+		}
 	}
 	return total, nil
 }
