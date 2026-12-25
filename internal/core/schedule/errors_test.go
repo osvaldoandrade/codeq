@@ -26,8 +26,8 @@ func TestErrorsSurviveWrappingAndNameTheirSubject(t *testing.T) {
 			is:   func(err error) bool { var target *NotFoundError; return errors.As(err, &target) },
 		},
 		{
-			err:  &UnavailableError{Reason: "cluster mode"},
-			want: "schedules unavailable: cluster mode",
+			err:  &UnavailableError{Reason: "catalog protocol off"},
+			want: "schedules unavailable: catalog protocol off",
 			is:   func(err error) bool { var target *UnavailableError; return errors.As(err, &target) },
 		},
 	}

@@ -1,20 +1,8 @@
 package config
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 )
-
-// writeConfig writes body as a configuration file and returns its path.
-func writeConfig(t *testing.T, body string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "codeq.yml")
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-	return path
-}
 
 // TestDevAllowRoleHeaderIsOffUnlessSet: the shortcut never follows from a
 // default. The environment defaults to "dev" and naming it changes nothing.

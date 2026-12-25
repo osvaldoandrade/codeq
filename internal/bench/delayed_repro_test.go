@@ -77,7 +77,6 @@ func TestReproDelayedResultFailures(t *testing.T) {
 		WorkerAuthConfig:                   workerCfg,
 		PersistenceProvider:                "pebble",
 		PersistenceConfig:                  pebbleCfg,
-		RedisAddr:                          "127.0.0.1:0",
 		RateLimit:                          config.RateLimitConfig{},
 	}
 	if err := cfg.Validate(); err != nil {

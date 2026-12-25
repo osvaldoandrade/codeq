@@ -12,7 +12,7 @@ example `{"path":"<isolated-data-directory>","fsyncOnCommit":true}`. Never point
 two processes at one Pebble directory. Raft peers each need their own directory,
 the capable binary and `fsyncOnCommit=true`; the local setting alone cannot
 attest peer configuration. Defaults remain false and no topic is opted in
-automatically. The memory plugin does not accept absolute tasks.
+automatically.
 
 An authorized topic owner calls the existing
 `PUT /v1/codeq/admin/topics/cf-logs` with a policy such as:
@@ -65,8 +65,7 @@ left is only read by later sweeps, never rewritten, so the rotating scan adds
 no Raft entries or deletion tombstones while the replay window is open. Once it expires the ID may be reused: this is not
 eternal deduplication. The Logs gateway separately enforces the approved source
 timestamp/replay boundary. Topic disable/delete returns 409 while tasks or
-tombstones remain; unknown shard custody also fails closed. Legacy unreplicated
-multi-node Cluster is not qualified for cross-node retirement.
+tombstones remain; unknown shard custody also fails closed.
 
 `absoluteExpiryMaxIdentitiesPerShard` (env
 `ABSOLUTE_EXPIRY_MAX_IDENTITIES_PER_SHARD`) defaults to 1,000,000 reserved

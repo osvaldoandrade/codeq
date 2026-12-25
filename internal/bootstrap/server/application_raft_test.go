@@ -50,7 +50,6 @@ func TestNewApplication_RaftEnabled(t *testing.T) {
 		WorkerAuthConfig:                   json.RawMessage(`{"token":"dev-token","subject":"worker-dev","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],"eventTypes":["*"],"raw":{"tenantId":"dev-tenant"}}`),
 		PersistenceProvider:                "pebble",
 		PersistenceConfig:                  pcfg,
-		RedisAddr:                          "127.0.0.1:0",
 		Raft: config.RaftConfig{
 			Enabled:             true,
 			SelfID:              "node-1",
@@ -164,9 +163,9 @@ func TestNewApplication_RaftEnabled(t *testing.T) {
 	}
 }
 
-// TestRaftConfig_MutualExclusion checks that the config validator
-// rejects raft.enabled alongside cluster.enabled / sharding.enabled.
-func TestRaftConfig_MutualExclusion(t *testing.T) {
+// TestRaftConfig_Validation checks that the config validator rejects a
+// Raft configuration on another persistence provider or without a node ID.
+func TestRaftConfig_Validation(t *testing.T) {
 	base := func() *config.Config {
 		return &config.Config{
 			Env:                     "dev",
@@ -183,18 +182,6 @@ func TestRaftConfig_MutualExclusion(t *testing.T) {
 				BindAddr: ":7000",
 			},
 		}
-	}
-
-	c1 := base()
-	c1.Cluster.Enabled = true
-	if err := c1.Validate(); err == nil || !strings.Contains(err.Error(), "cluster.enabled") {
-		t.Errorf("raft+cluster: want mutual-exclusion error, got %v", err)
-	}
-
-	c2 := base()
-	c2.Sharding.Enabled = true
-	if err := c2.Validate(); err == nil || !strings.Contains(err.Error(), "sharding.enabled") {
-		t.Errorf("raft+sharding: want mutual-exclusion error, got %v", err)
 	}
 
 	c3 := base()

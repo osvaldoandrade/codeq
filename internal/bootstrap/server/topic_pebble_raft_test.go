@@ -28,7 +28,6 @@ const (
 	topicTestWorkerAudience  = "codeq-worker"
 	topicTestAuthProvider    = "static"
 	topicTestStorageProvider = "pebble"
-	topicTestRedisAddr       = "127.0.0.1:0"
 )
 
 func TestPebbleTopicCatalogSurvivesApplicationRestart(t *testing.T) {
@@ -187,7 +186,6 @@ func newTopicPebbleConfig(t *testing.T, path string) *config.Config {
 		WorkerAuthConfig:                   json.RawMessage(`{"token":"dev-token","subject":"worker-dev","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],"eventTypes":["*"],"raw":{"tenantId":"dev-tenant"}}`),
 		PersistenceProvider:                topicTestStorageProvider,
 		PersistenceConfig:                  persistence,
-		RedisAddr:                          topicTestRedisAddr,
 	}
 }
 

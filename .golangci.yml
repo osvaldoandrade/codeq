@@ -101,17 +101,25 @@ linters:
               desc: "domain must not depend on Pebble"
             - pkg: github.com/hashicorp/raft
               desc: "domain must not depend on Raft"
-        # pkg/ is the public surface: it never imports internal/. pkg/app is
-        # the one exception, a deprecated alias package that is removed after
-        # its one-release window (epic #656).
+        # pkg/ is the public surface: it never imports internal/. pkg/server
+        # is the one exception: it is the composition entry point, the only
+        # public package that builds a server out of the internal ones.
         pkg-public:
           files:
             - "**/pkg/**/*.go"
-            - "!**/pkg/app/**"
+            - "!**/pkg/server/**"
             - "!$test"
           deny:
             - pkg: github.com/osvaldoandrade/codeq/internal
               desc: "pkg/ must not depend on internal/"
+        # examples/ shows what a program in another module can do, so it
+        # builds on the public packages only, tests included.
+        examples-public:
+          files:
+            - "**/examples/**/*.go"
+          deny:
+            - pkg: github.com/osvaldoandrade/codeq/internal
+              desc: "examples must build on the public packages only"
 
   exclusions:
     generated: lax
@@ -161,16 +169,6 @@ linters:
       # per subsystem, each still a flat run of environment reads.
       - path: pkg/config/config\.go
         linters: *moved-code-debt
-      # The deprecated persistence plugin necessarily imports its own
-      # deprecated packages until it is removed (epic #647).
-      - path: pkg/persistence/
-        text: "SA1019:"
-        linters:
-          - staticcheck
-      # Documenting a package that is about to be deleted is wasted effort.
-      - path: pkg/persistence/
-        linters:
-          - revive
       # Generated protobuf code is exempt.
       - path: \.pb\.go$
         linters:

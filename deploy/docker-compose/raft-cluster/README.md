@@ -32,7 +32,7 @@ limitations.
 docker compose -f deploy/docker-compose/raft-cluster/compose.yaml up -d
 
 # To run against a locally-built image instead:
-#   docker build -f deploy/docker-compose/cluster/Dockerfile -t codeq-service:local .
+#   docker build -t codeq-service:local .
 #   CODEQ_IMAGE=codeq-service:local docker compose -f ... up -d
 
 # If the pull fails with "denied" or "manifest unknown", the GHCR
@@ -97,9 +97,3 @@ already enabled (`RAFT_MUX_ENABLED=true`), no port-range changes are
 needed — every shard's raft group shares port 7000, demuxed by group
 ID prefix. The 12 raft groups (3 nodes × 4 shards) come up on just
 3 listeners total.
-
-## Mutual exclusion
-
-Raft mode is mutually exclusive with the legacy static-ring cluster
-mode (`CLUSTER_ENABLED=true`). Don't enable both — startup will
-reject the config.

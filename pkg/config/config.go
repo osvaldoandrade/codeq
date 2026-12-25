@@ -24,8 +24,6 @@ const providerPebble = "pebble"
 type Config struct {
 	TopicControllerAuthorityURL string          `yaml:"topicControllerAuthorityUrl"`
 	Port                        int             `yaml:"port"`
-	RedisAddr                   string          `yaml:"redisAddr"`
-	RedisPassword               string          `yaml:"redisPassword"`
 	PersistenceProvider         string          `yaml:"persistenceProvider"`
 	PersistenceConfig           json.RawMessage `yaml:"persistenceConfig"`
 	TracingEnabled              bool            `yaml:"tracingEnabled"`
@@ -73,8 +71,6 @@ type Config struct {
 	ResultWebhookBaseBackoffSeconds    int             `yaml:"resultWebhookBaseBackoffSeconds"`
 	ResultWebhookMaxBackoffSeconds     int             `yaml:"resultWebhookMaxBackoffSeconds"`
 	RateLimit                          RateLimitConfig `yaml:"rateLimit"`
-	Sharding                           ShardingConfig  `yaml:"sharding"`
-	Cluster                            ClusterConfig   `yaml:"cluster"`
 	Raft                               RaftConfig      `yaml:"raft"`
 	Webhooks                           WebhooksConfig  `yaml:"webhooks"`
 	Storage                            StorageConfig   `yaml:"storage"`
@@ -94,40 +90,6 @@ type Config struct {
 	ProducerStreamAddr string `yaml:"producerStreamAddr"`
 }
 
-// ClusterConfig wires a codeq node into a multi-node cluster. When Enabled
-// is true the node opens a gRPC listener on GRPCAddr and consults Nodes for
-// routing decisions; SelfID must match one of Nodes[].ID. Persistence must
-// be set to "pebble" — clustering is meaningless against a shared backend.
-type ClusterConfig struct {
-	Enabled  bool              `yaml:"enabled"`
-	SelfID   string            `yaml:"selfId"`
-	GRPCAddr string            `yaml:"grpcAddr"` // local listen, e.g. ":9090"
-	Nodes    []ClusterNodeSpec `yaml:"nodes"`
-}
-
-// ClusterNodeSpec is one entry in the cluster's static node list.
-type ClusterNodeSpec struct {
-	ID       string `yaml:"id"`
-	GRPCAddr string `yaml:"grpcAddr"`
-}
-
-// ShardingConfig holds the sharding configuration for multi-shard deployments.
-type ShardingConfig struct {
-	Enabled         bool                          `yaml:"enabled"`
-	DefaultShard    string                        `yaml:"defaultShard"`
-	CommandMappings map[string]string             `yaml:"commandMappings"`
-	TenantOverrides map[string]string             `yaml:"tenantOverrides"`
-	Backends        map[string]ShardBackendConfig `yaml:"backends"`
-}
-
-// ShardBackendConfig holds connection parameters for a single shard backend.
-type ShardBackendConfig struct {
-	Address  string `yaml:"address"`
-	Password string `yaml:"password"`
-	DB       int    `yaml:"db"`
-	PoolSize int    `yaml:"poolSize"`
-}
-
 // RaftConfig enables in-process raft replication on top of the embedded
 // Pebble store (M1 of the raft work — see docs/woolly-stargazing-orbit
 // plan). When Enabled is true, every Set/Delete/CommitBatch on the
@@ -141,10 +103,8 @@ type ShardBackendConfig struct {
 // formation; subsequent restarts ignore it because raft already has
 // state on disk.
 //
-// Mutual exclusion: incompatible with Sharding.Enabled and with
-// Cluster.Enabled (which is the static-ring model). Pick one.
-// numShards > 1 is also disallowed for M1 (M2 swaps in multi-raft per
-// shard).
+// With persistenceConfig.numShards > 1 every Pebble shard runs its own raft
+// group.
 type RaftConfig struct {
 	Enabled   bool              `yaml:"enabled"`
 	SelfID    string            `yaml:"selfId"`
@@ -211,6 +171,8 @@ type RateLimitBucketConfig struct {
 
 // LoadConfig reads the YAML file at filePath, then applies environment
 // overrides and defaults. A missing file is an error; see LoadConfigOptional.
+// A file or an environment that still sets a removed setting fails with a
+// RemovedKeyError.
 func LoadConfig(filePath string) (*Config, error) {
 	// #nosec G304 -- filePath is explicitly selected by the operator at startup.
 	data, err := os.ReadFile(filePath)
@@ -221,17 +183,23 @@ func LoadConfig(filePath string) (*Config, error) {
 	if err := yaml.Unmarshal(data, &c); err != nil {
 		return nil, err
 	}
+	if err := refuseRemoved(data); err != nil {
+		return nil, err
+	}
 	applyEnvAndDefaults(&c)
 	return &c, nil
 }
 
 // LoadConfigOptional loads configuration from a YAML file if present, then applies env overrides and defaults.
 // If filePath is empty or the file does not exist, it still returns a usable config based on env+defaults.
+// Like LoadConfig, it fails with a RemovedKeyError on a removed setting.
 func LoadConfigOptional(filePath string) (*Config, error) {
 	var c Config
+	var data []byte
 	if strings.TrimSpace(filePath) != "" {
+		var err error
 		// #nosec G304 -- filePath is explicitly selected by the operator at startup.
-		data, err := os.ReadFile(filePath)
+		data, err = os.ReadFile(filePath)
 		if err != nil {
 			if !os.IsNotExist(err) {
 				return nil, err
@@ -241,6 +209,9 @@ func LoadConfigOptional(filePath string) (*Config, error) {
 				return nil, err
 			}
 		}
+	}
+	if err := refuseRemoved(data); err != nil {
+		return nil, err
 	}
 
 	applyEnvAndDefaults(&c)
@@ -252,7 +223,6 @@ func LoadConfigOptional(filePath string) (*Config, error) {
 // default that would otherwise replace an empty value.
 func applyEnvAndDefaults(c *Config) {
 	applyServerEnv(c)
-	applyClusterEnv(c)
 	applyRaftEnv(c)
 	applyTracingEnv(c)
 	applyIdentityEnv(c)
@@ -319,45 +289,11 @@ func applyServerEnv(c *Config) {
 	}
 }
 
-// applyClusterEnv reads the cluster overrides.
-func applyClusterEnv(c *Config) {
-	// Cluster overrides. CLUSTER_NODES is "id1=addr1,id2=addr2,..." which
-	// is friendlier in env vars / docker compose than nested YAML.
-	if v := os.Getenv("CLUSTER_ENABLED"); v != "" {
-		c.Cluster.Enabled = strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes")
-	}
-	if v := os.Getenv("CLUSTER_SELF_ID"); v != "" {
-		c.Cluster.SelfID = v
-	}
-	if v := os.Getenv("CLUSTER_GRPC_ADDR"); v != "" {
-		c.Cluster.GRPCAddr = v
-	}
-	if v := os.Getenv("CLUSTER_NODES"); v != "" {
-		nodes := make([]ClusterNodeSpec, 0)
-		for _, pair := range strings.Split(v, ",") {
-			pair = strings.TrimSpace(pair)
-			if pair == "" {
-				continue
-			}
-			eq := strings.Index(pair, "=")
-			if eq <= 0 || eq == len(pair)-1 {
-				continue
-			}
-			nodes = append(nodes, ClusterNodeSpec{
-				ID:       strings.TrimSpace(pair[:eq]),
-				GRPCAddr: strings.TrimSpace(pair[eq+1:]),
-			})
-		}
-		if len(nodes) > 0 {
-			c.Cluster.Nodes = nodes
-		}
-	}
-}
-
 // applyRaftEnv reads the Raft overrides.
 func applyRaftEnv(c *Config) {
-	// Raft overrides. RAFT_PEERS uses the same "id=addr,id=addr,..."
-	// shape as CLUSTER_NODES so deployment manifests look consistent.
+	// Raft overrides. RAFT_PEERS and RAFT_PEER_HTTP_ADDRS are
+	// "id=addr,id=addr,...", which is friendlier in env vars and docker
+	// compose than nested YAML.
 	if v := os.Getenv("RAFT_ENABLED"); v != "" {
 		c.Raft.Enabled = strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes")
 	}
@@ -747,32 +683,6 @@ func (c *Config) Validate() error {
 		errs = append(errs, "webhookHmacSecret is required when webhooks are enabled")
 	}
 
-	// Validate sharding configuration
-	if c.Sharding.Enabled && len(c.Sharding.Backends) > 0 {
-		defaultShard := c.Sharding.DefaultShard
-		if defaultShard == "" {
-			defaultShard = "default"
-		}
-		if _, ok := c.Sharding.Backends[defaultShard]; !ok {
-			errs = append(errs, fmt.Sprintf("default shard %q not found in sharding backends", defaultShard))
-		}
-		for cmd, shardID := range c.Sharding.CommandMappings {
-			if _, ok := c.Sharding.Backends[shardID]; !ok {
-				errs = append(errs, fmt.Sprintf("command %s maps to undefined shard backend %q", cmd, shardID))
-			}
-		}
-		for tenant, shardID := range c.Sharding.TenantOverrides {
-			if _, ok := c.Sharding.Backends[shardID]; !ok {
-				errs = append(errs, fmt.Sprintf("tenant %s override maps to undefined shard backend %q", tenant, shardID))
-			}
-		}
-		for name, backend := range c.Sharding.Backends {
-			if strings.TrimSpace(backend.Address) == "" {
-				errs = append(errs, fmt.Sprintf("shard backend %q has empty address", name))
-			}
-		}
-	}
-
 	provider := c.PersistenceProvider
 	if provider == "" {
 		provider = providerPebble
@@ -782,12 +692,6 @@ func (c *Config) Validate() error {
 	}
 
 	if c.Raft.Enabled {
-		if c.Cluster.Enabled {
-			errs = append(errs, "raft.enabled and cluster.enabled are mutually exclusive")
-		}
-		if c.Sharding.Enabled {
-			errs = append(errs, "raft.enabled and sharding.enabled are mutually exclusive")
-		}
 		if strings.TrimSpace(c.Raft.SelfID) == "" {
 			errs = append(errs, "raft.selfId is required when raft is enabled")
 		}

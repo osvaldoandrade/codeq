@@ -104,7 +104,6 @@ func staticForwardConfig(t *testing.T) *config.Config {
 		WorkerAuthProvider:   topicTestAuthProvider,
 		WorkerAuthConfig: json.RawMessage(`{"token":"dev-token","subject":"worker-dev","eventTypes":["*"],
  "scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],"raw":{"tenantId":"dev-tenant"}}`),
-		RedisAddr: topicTestRedisAddr,
 	}
 }
 

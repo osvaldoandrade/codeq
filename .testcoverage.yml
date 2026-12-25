@@ -41,3 +41,5 @@ override:
     threshold: 88
   - path: ^pkg/(producerclient|workerclient)/
     threshold: 60
+  - path: ^pkg/server/
+    threshold: 90

@@ -36,6 +36,7 @@ build-steps.log
 /codeq
 /server
 /changelog
+/custom-auth
 
 # Local build output and pinned dev tools (make build, make tools)
 /bin/

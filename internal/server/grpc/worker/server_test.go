@@ -23,7 +23,7 @@ import (
 
 // freePort returns an OS-assigned ephemeral port. Tiny race window
 // between Close and the gRPC server's Bind, but it's the same pattern
-// the cluster tests use.
+// the other stream tests use.
 func freePort(t *testing.T) int {
 	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
@@ -70,7 +70,6 @@ func TestWorkerStream_HelloAndClaim(t *testing.T) {
 		WorkerAuthConfig:                   json.RawMessage(`{"token":"dev-token","subject":"worker-dev","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],"eventTypes":["*"],"raw":{"tenantId":"dev-tenant"}}`),
 		PersistenceProvider:                "pebble",
 		PersistenceConfig:                  json.RawMessage(fmt.Sprintf(`{"path":"%s"}`, t.TempDir())),
-		RedisAddr:                          "127.0.0.1:0",
 		WorkerStreamAddr:                   streamAddr,
 	}
 	if err := cfg.Validate(); err != nil {

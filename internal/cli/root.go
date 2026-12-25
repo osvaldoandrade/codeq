@@ -125,7 +125,6 @@ func newRootCmd() (*cobra.Command, *ui) {
 	root.AddCommand(workerCmd(&baseURL, &producerToken, &workerToken, &admin, ui))
 	root.AddCommand(queueCmd(&baseURL, &producerToken, &workerToken, &admin, ui))
 	root.AddCommand(installCmd(ui))
-	root.AddCommand(migrateCmd(ui))
 	root.AddCommand(versionCmd())
 
 	return root, ui

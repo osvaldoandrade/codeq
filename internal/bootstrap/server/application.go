@@ -20,8 +20,8 @@ import (
 
 // RaftGroupStatus is the small slice of raft state the status endpoint
 // + observability surfaces need. *internal/raft.DB satisfies it.
-// Defined here (not in the raft package) so the public Application
-// type avoids importing internal/raft transitively.
+// Defined here (not in the raft package) so the Application type avoids
+// importing internal/raft transitively.
 type RaftGroupStatus interface {
 	IsLeader() bool
 	SelfID() string

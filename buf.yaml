@@ -1,5 +1,4 @@
 version: v2
 modules:
-  - path: internal/cluster/proto
   - path: pkg/api/producerpb
   - path: pkg/api/workerpb

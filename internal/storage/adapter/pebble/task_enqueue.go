@@ -87,9 +87,9 @@ func (r *TaskRepository) EnqueueNamed(ctx context.Context, id string, cmd domain
 	return r.EnqueueWithID(ctx, id, cmd, payload, priority, webhook, maxAttempts, "", "", visibleAt, tenantID)
 }
 
-// EnqueueWithID is the cluster-aware variant: callers (cluster.Router) pre-pick
-// the task ID at the routing boundary so the (id → owner shard) mapping
-// resolved by the consistent-hash ring is honored. Local callers can pass
+// EnqueueWithID is the variant whose caller picks the task ID. The sharded
+// repository picks one that hashes to the shard the task must live on, so
+// every later lookup by ID routes back to that shard. Other callers pass
 // uuid.NewString() and get the original semantics.
 func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey string, visibleAt time.Time, tenantID string) (*domain.Task, bool, error) {
 	var dedupeKey []byte

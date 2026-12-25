@@ -25,7 +25,6 @@ type installOptions struct {
 	OutputDir          string
 	Image              string
 	Domain             string
-	RedisAddr          string
 	IdentityServiceURL string
 	WorkerJwksURL      string
 	WorkerIssuer       string
@@ -162,7 +161,6 @@ func installCmd(ui *ui) *cobra.Command {
 	cmd.Flags().StringVar(&opts.OutputDir, "output-dir", opts.OutputDir, "Directory for generated install files")
 	cmd.Flags().StringVar(&opts.Image, "image", opts.Image, "codeQ server image")
 	cmd.Flags().StringVar(&opts.Domain, "domain", opts.Domain, "Ingress host for Kubernetes")
-	cmd.Flags().StringVar(&opts.RedisAddr, "redis-addr", opts.RedisAddr, "Ignored. CodeQ persists on Pebble")
 	cmd.Flags().StringVar(&opts.IdentityServiceURL, "identity-service-url", opts.IdentityServiceURL, "Producer identity service base URL")
 	cmd.Flags().StringVar(&opts.WorkerJwksURL, "worker-jwks-url", opts.WorkerJwksURL, "Worker JWKS URL")
 	cmd.Flags().StringVar(&opts.WorkerIssuer, "worker-issuer", opts.WorkerIssuer, "Worker token issuer")

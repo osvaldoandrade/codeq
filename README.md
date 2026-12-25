@@ -18,8 +18,9 @@ replicated Raft cluster, with no external broker or database to operate.
 | Multi-shard   | 1 process, N Pebble DBs           | Per-shard WAL, FNV-1a routing    | Same as single node, N× write parallelism   |
 | Raft cluster  | 3 (or 5) processes, replicated FSM| WAL + replicated log + snapshots | Tolerates `f = (N-1)/2` node failures       |
 
-The three modes are mutually exclusive; the config layer enforces it at
-`pkg/config/config.go:662-683`.
+A node is multi-shard when `numShards` in `persistenceConfig` is greater than
+1. Raft (`raft.enabled`) replicates each shard as its own Raft group, so the
+two combine: three nodes with four shards run four groups of three voters.
 
 ## Architecture
 
@@ -85,8 +86,9 @@ once a majority quorum acks, the FSM applies it to Pebble — `SetRepr` then
 
 ### Sharding
 
-When `sharding.numShards > 1`, the repository routes each task to shard
-`FNV-1a-64(taskID) % N`
+When `numShards` in `persistenceConfig` (the JSON object of
+`PERSISTENCE_CONFIG`) is greater than 1, the repository routes each task to
+shard `FNV-1a-64(taskID) % N`
 (`internal/storage/adapter/pebble/sharded_task_repository.go:58-64`). Each shard
 owns its own Pebble DB, its own WAL, and its own group-commit coalescer. This
 buys write parallelism on multi-core hardware without crossing the network.
@@ -363,6 +365,11 @@ The worker client runs a claim loop for you: pass a `Handler` to
 task. Callers outside Go talk to the HTTP API on `:8080`
 ([REST API reference](https://github.com/osvaldoandrade/codeq/wiki/IO-REST-API)).
 
+`pkg/server` runs the server itself: `cmd/server` is one call to
+`server.Run`. A program that needs its own authentication provider compiled
+in registers it with `auth.RegisterProvider` and calls `server.Run` from its
+own `main`; see [examples/custom-auth](examples/custom-auth).
+
 ## Comparison
 
 | Property                            | codeq                          | Asynq             | BullMQ            | Celery            | Kafka                    |
@@ -387,7 +394,6 @@ internal/             unexported packages
   bootstrap/server/   application wiring (single, sharded, raft)
   buildinfo/          version, commit and build time of the running binary
   cli/                codeq CLI commands, profile config, installer
-  cluster/            consistent-hash ring + gRPC router (legacy; use raft for HA)
   core/               domain rules with no storage or transport imports
   application/        use-cases (schedules, topics)
   raft/               replicated log, FSM, mux transport (:7000)
@@ -402,11 +408,11 @@ internal/             unexported packages
   storage/adapter/pebble/  Pebble persistence: tasks, results, subscriptions, topics, schedules
 pkg/                  public packages
   api/                gRPC stubs for the producer and worker stream protocols
-  app/                deprecated aliases for the wiring; removed after one release
   auth/               JWT + tenant scoping
-  config/             config parsing, mode mutual-exclusion checks
+  config/             config parsing and validation
   domain/             task model
   producerclient/     Go producer SDK
+  server/             public entry point that runs a server (cmd/server calls it)
   workerclient/       Go worker SDK
 deploy/               docker-compose and Kubernetes config
 examples/             example applications and integration patterns
@@ -414,10 +420,7 @@ helm/codeq/           Helm chart and size profiles
 npm/                  npm distribution wrapper for codeq-cli
 ```
 
-Cluster mode (consistent-hash ring + gRPC routing) is preserved for reference
-and is removed in v0.6.0: a server configured for it logs a warning at startup,
-and [UPGRADING.md](UPGRADING.md) says what to do.
-For new HA deployments, use Raft replication — see
+For high availability, use Raft replication — see
 [Raft Replication](https://github.com/osvaldoandrade/codeq/wiki/IO-Raft-Replication)
 and
 [Cluster-Level Failover](https://github.com/osvaldoandrade/codeq/wiki/Concepts-Cluster-Level-Failover).
