@@ -13,7 +13,6 @@ import (
 	"io"
 	"log/slog"
 	"strings"
-	"sync"
 	"sync/atomic"
 
 	"github.com/bytedance/sonic"
@@ -30,6 +29,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/safeint"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/crew"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -184,8 +184,8 @@ func (s *streamSession) closeWriter() {
 
 // Stream is the bidirectional rpc. First message MUST be Hello; the
 // server validates the token and replies with HelloAck. Subsequent
-// events fan out to per-event goroutines so the read loop never blocks
-// on Pebble or the scheduler.
+// events fan out to the goroutines of two crews, so the read loop blocks
+// on Pebble or the scheduler only when a whole crew does.
 func (s *Server) Stream(stream workerpb.WorkerStream_StreamServer) error {
 	ctx := stream.Context()
 	sess, err := s.handleHello(stream)
@@ -204,16 +204,18 @@ func (s *Server) Stream(stream workerpb.WorkerStream_StreamServer) error {
 	// After that it could not report a result, and a Ready that went on
 	// waiting would keep the stream open for good.
 	wait, stopWaiting := context.WithCancel(ctx)
+	// The Readys have a crew of their own, so that they never take the place of a
+	// result, however many of them wait.
+	readys, messages := crew.New(int(s.Limits.MaxReadyPerStream)), crew.New(crew.PerStream)
+	defer messages.Wait()
+	defer readys.Wait()
 	defer stopWaiting()
 
-	var wg sync.WaitGroup
-	// Read loop runs in the caller goroutine; per-event work spawns child
-	// goroutines so a slow ClaimTask can't head-of-line a Result.
+	// Read loop runs in the caller goroutine; per-event work goes to the
+	// crews so a slow ClaimTask can't head-of-line a Result.
 	for {
 		ev, err := stream.Recv()
 		if err != nil {
-			stopWaiting()
-			wg.Wait()
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
@@ -221,7 +223,6 @@ func (s *Server) Stream(stream workerpb.WorkerStream_StreamServer) error {
 		}
 		select {
 		case <-ctx.Done():
-			wg.Wait()
 			return ctx.Err()
 		default:
 		}
@@ -234,65 +235,37 @@ func (s *Server) Stream(stream workerpb.WorkerStream_StreamServer) error {
 			if !sess.requireScope("codeq:claim") || !s.admitReady(sess) {
 				continue
 			}
-			wg.Add(1)
-			go func(req *workerpb.Ready) {
-				defer wg.Done()
-				s.handleReady(ctx, wait, sess, req)
-			}(e.Ready)
+			readys.Do(func() { s.handleReady(ctx, wait, sess, e.Ready) })
 		case *workerpb.WorkerEvent_Result:
 			if !sess.requireScope("codeq:result") {
 				continue
 			}
-			wg.Add(1)
-			go func(req *workerpb.Result) {
-				defer wg.Done()
-				s.handleResult(ctx, sess, req)
-			}(e.Result)
+			messages.Do(func() { s.handleResult(ctx, sess, e.Result) })
 		case *workerpb.WorkerEvent_ResultBatch:
 			if !sess.requireScope("codeq:result") {
 				continue
 			}
-			wg.Add(1)
-			go func(req *workerpb.ResultBatch) {
-				defer wg.Done()
-				s.handleResultBatch(ctx, sess, req)
-			}(e.ResultBatch)
+			messages.Do(func() { s.handleResultBatch(ctx, sess, e.ResultBatch) })
 		case *workerpb.WorkerEvent_Nack:
 			if !sess.requireScope("codeq:nack") {
 				continue
 			}
-			wg.Add(1)
-			go func(req *workerpb.Nack) {
-				defer wg.Done()
-				s.handleNack(ctx, sess, req)
-			}(e.Nack)
+			messages.Do(func() { s.handleNack(ctx, sess, e.Nack) })
 		case *workerpb.WorkerEvent_Defer:
 			if !sess.requireScope("codeq:nack") {
 				continue
 			}
-			wg.Add(1)
-			go func(req *workerpb.Defer) {
-				defer wg.Done()
-				s.handleDefer(ctx, sess, req)
-			}(e.Defer)
+			messages.Do(func() { s.handleDefer(ctx, sess, e.Defer) })
 		case *workerpb.WorkerEvent_Heartbeat:
 			if !sess.requireScope("codeq:heartbeat") {
 				continue
 			}
-			wg.Add(1)
-			go func(req *workerpb.Heartbeat) {
-				defer wg.Done()
-				s.handleHeartbeat(ctx, sess, req)
-			}(e.Heartbeat)
+			messages.Do(func() { s.handleHeartbeat(ctx, sess, e.Heartbeat) })
 		case *workerpb.WorkerEvent_Abandon:
 			if !sess.requireScope("codeq:abandon") {
 				continue
 			}
-			wg.Add(1)
-			go func(req *workerpb.Abandon) {
-				defer wg.Done()
-				s.handleAbandon(ctx, sess, req)
-			}(e.Abandon)
+			messages.Do(func() { s.handleAbandon(ctx, sess, e.Abandon) })
 		default:
 			_ = sess.sendError(errUnknownEvent)
 		}

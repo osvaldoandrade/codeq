@@ -12,7 +12,6 @@ import (
 	"io"
 	"log/slog"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -28,6 +27,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/crew"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -139,7 +139,7 @@ func (s *streamSession) sendError(e *domain.Error) error {
 
 // Stream is the bidirectional rpc. First message MUST be Hello; the
 // server validates the token and replies with HelloAck. Subsequent
-// CreateTask events fan out to per-event goroutines so a slow Pebble
+// CreateTask events fan out to the goroutines of a crew so a slow Pebble
 // commit can't head-of-line the read loop.
 func (s *Server) Stream(stream producerpb.ProducerStream_StreamServer) error {
 	ctx := stream.Context()
@@ -151,12 +151,12 @@ func (s *Server) Stream(stream producerpb.ProducerStream_StreamServer) error {
 	// a final CreateAck in flight could race the stream's runtime
 	// teardown.
 	defer sess.closeWriter()
+	creates := crew.New(crew.PerStream)
+	defer creates.Wait()
 
-	var wg sync.WaitGroup
 	for {
 		ev, err := stream.Recv()
 		if err != nil {
-			wg.Wait()
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
@@ -164,7 +164,6 @@ func (s *Server) Stream(stream producerpb.ProducerStream_StreamServer) error {
 		}
 		select {
 		case <-ctx.Done():
-			wg.Wait()
 			return ctx.Err()
 		default:
 		}
@@ -173,17 +172,9 @@ func (s *Server) Stream(stream producerpb.ProducerStream_StreamServer) error {
 		case *producerpb.ProducerEvent_Hello:
 			_ = sess.sendError(errAlreadyAuthenticated)
 		case *producerpb.ProducerEvent_Create:
-			wg.Add(1)
-			go func(req *producerpb.CreateTask) {
-				defer wg.Done()
-				s.handleCreate(ctx, sess, req)
-			}(e.Create)
+			creates.Do(func() { s.handleCreate(ctx, sess, e.Create) })
 		case *producerpb.ProducerEvent_CreateBatch:
-			wg.Add(1)
-			go func(req *producerpb.CreateTaskBatch) {
-				defer wg.Done()
-				s.handleCreateBatch(ctx, sess, req)
-			}(e.CreateBatch)
+			creates.Do(func() { s.handleCreateBatch(ctx, sess, e.CreateBatch) })
 		default:
 			_ = sess.sendError(errUnknownEvent)
 		}
