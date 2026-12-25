@@ -282,6 +282,9 @@ Use:
 - Progressive disclosure (high-level first, details second)
 - Code examples with expected output
 
+`go test ./internal/testutil/doclinks` finds the links to files and headings that do
+not exist.
+
 ### Documentation Locations
 
 - `/docs/`: Technical specifications (architecture, API, internals)
