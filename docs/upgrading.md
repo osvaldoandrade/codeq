@@ -44,6 +44,7 @@ v0.7.0, because that node cannot say what it supports.
 | 1 | `schedule-catalog` | Recurring schedules (`/v1/codeq/admin/schedules`) in a Raft cluster | schedule administration answers 503 and no schedule fires |
 | 2 | `finished-index` | The listings of finished tasks (`state=completed`, `failed` and `cancelled`) and the last attempts of a task (`attemptLog`, `claimedAt`, `finishedAt`) | the listings of finished tasks answer 503 and tasks keep no attempt log |
 | 2 | `queue-state` | `pause`, `resume` and `purge` under `/v1/codeq/admin/queues/{command}` | pausing, resuming and purging a queue answers 503 |
+| 2 | `schedules-v2` | Of [schedules](schedules.md): `jitterSeconds`, `catchUp`, `overlap`, the history, manual runs, Sunday as `7` and names of more than 63 characters | a manual run, and a schedule that uses a part new in v0.7.0, answer 503; no history is kept |
 
 The leader raises the version by itself, once every member of the Raft
 configuration, voter or not, reports a build that supports a higher one. It

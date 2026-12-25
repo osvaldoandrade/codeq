@@ -165,7 +165,7 @@ func closestSlots(rule schedule.Expression) time.Duration {
 // create, so the caller needs a grant for the command of the schedule; without
 // one it fails with a CommandDeniedError. Every call creates a task.
 func (s *Service) Run(ctx context.Context, tenantID, name string, grant schedule.CommandGrant) (*domain.Task, error) {
-	if err := s.requireUpgraded("a manual run"); err != nil {
+	if err := s.RunAvailable(); err != nil {
 		return nil, err
 	}
 	if err := schedule.ValidateIdentity(tenantID, name); err != nil {

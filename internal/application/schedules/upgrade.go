@@ -32,6 +32,11 @@ func newerPart(name string, spec schedule.Spec) string {
 	}
 }
 
+// RunAvailable returns nil while schedules can be run by hand, and otherwise the
+// error of every Run. The node that gets the request asks before it sends it to
+// the leader: a leader of v0.6 does not have the route.
+func (s *Service) RunAvailable() error { return s.requireUpgraded("a manual run") }
+
 // requireUpgraded is the answer to a request that uses part, something of
 // schedules a node of v0.6 does not know: nil once no such node is left in the
 // cluster. An empty part needs nothing.

@@ -150,6 +150,12 @@ func isQueueControl(route string) bool {
 	return strings.HasPrefix(route, pathAdminQueues) && slices.Contains([]string{pauseAction, endOfPause, purgeAction}, path.Base(route))
 }
 
+// isManualRun reports whether a path is the route that runs a schedule by hand,
+// which came with v0.7.0 too.
+func isManualRun(route string) bool {
+	return strings.HasPrefix(route, pathAdmin+"/schedules/") && path.Base(route) == "run"
+}
+
 // asBuild answers GET /version the way the given release does, and has no
 // route that came after it.
 func asBuild(engine http.Handler, b build) http.HandlerFunc {
@@ -157,7 +163,7 @@ func asBuild(engine http.Handler, b build) http.HandlerFunc {
 		switch {
 		case r.URL.Path == "/version" && b == noRoute:
 			http.NotFound(w, r)
-		case b != current && isQueueControl(r.URL.Path):
+		case b != current && (isQueueControl(r.URL.Path) || isManualRun(r.URL.Path)):
 			http.NotFound(w, r)
 		case r.URL.Path == "/version" && b == buildOnly:
 			_, _ = w.Write([]byte(`{"version":"0.6.0","commit":"abc","builtAt":"unknown","goVersion":"go1.26"}`))
@@ -286,6 +292,28 @@ func moveLeadershipOff(c *versionCluster, n *versionNode) {
 		c.waitWrites()
 	}
 	c.t.Fatalf("%s keeps leading", n.id)
+}
+
+// startBehindAnOldLeader starts a cluster whose leader runs the previous release
+// and whose other nodes run this build.
+func startBehindAnOldLeader(t *testing.T) (c *versionCluster, old *versionNode, upgraded []*versionNode) {
+	t.Helper()
+	c = newVersionCluster(t)
+	old, upgraded = c.nodes[0], c.nodes[1:]
+	for _, n := range upgraded {
+		c.start(n, current, nil)
+	}
+	c.start(old, buildOnly, nil) // it bootstraps the cluster, so it leads first
+	c.waitWrites()
+	for !old.app.RaftGroups[0].IsLeader() {
+		for _, n := range upgraded {
+			if n.app.RaftGroups[0].IsLeader() {
+				c.restart(n, current, nil)
+			}
+		}
+		c.waitWrites()
+	}
+	return c, old, upgraded
 }
 
 // A pin on any member holds the whole cluster, whoever leads, and the pinned

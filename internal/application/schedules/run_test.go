@@ -206,6 +206,7 @@ func TestNothingNewIsStoredBeforeTheUpgrade(t *testing.T) {
 		"63 characters": func() error { return put(strings.Repeat("a", 64), func(*schedule.Spec) {}) },
 		"week 7":        func() error { return put("a", func(s *schedule.Spec) { s.Cron = "0 0 * * 1,7" }) },
 		"a manual run":  func() error { _, err := svc.Run(ctx, "acme", "a", anyCommand); return err },
+		"manual run":    svc.RunAvailable, // the same answer without a run
 	}
 	for part, call := range newer {
 		if err := call(); !errors.Is(err, domain.ErrFeatureUnavailable) || !strings.Contains(err.Error(), part+" is not available yet: one node still runs v0.6") {

@@ -86,7 +86,7 @@ func SetupMappings(app *Application) {
 		schedules.GET("/schedules/:name", scheduleHandler.Get)
 		schedules.GET("/schedules", scheduleHandler.List)
 		schedules.DELETE("/schedules/:name", control, fwd.Single(), scheduleHandler.Delete)
-		schedules.POST("/schedules/:name/run", control, fwd.Single(), scheduleHandler.Run)
+		schedules.POST("/schedules/:name/run", control, middleware.RequireAvailable(scheduleService.RunAvailable), fwd.Single(), scheduleHandler.Run)
 
 		queues := admin(middleware.RequireScope(auth.ScopeQueuesRead))
 		queues.GET("/queues/:command/tasks", taskshttp.NewListTasksController(app.Scheduler).Handle)
