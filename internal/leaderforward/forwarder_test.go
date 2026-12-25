@@ -2,6 +2,7 @@ package leaderforward
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -31,9 +32,18 @@ const (
 	unavailable     = `{"error":"leader_unavailable"}`
 )
 
-type fakeGroup struct{ err error }
+// fakeGroup is one Raft group: err is why this node may not write to it, and
+// behind is why its store is not current although this node leads.
+type fakeGroup struct{ err, behind error }
 
 func (g fakeGroup) RequireWriteLeader() error { return g.err }
+
+func (g fakeGroup) RequireCurrentLeader(context.Context) error {
+	if g.err != nil {
+		return g.err
+	}
+	return g.behind
+}
 
 type hintErr string
 
@@ -444,5 +454,47 @@ func TestUnreadableBodyIsRejected(t *testing.T) {
 	e.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("unreadable body: %d", rec.Code)
+	}
+}
+
+// A node that has just won an election may miss what the previous leader
+// committed, and handlers read before they write. The request waits for the
+// store to catch up, and no handler runs when it cannot.
+func TestWriteWaitsUntilTheLeaderIsCurrent(t *testing.T) {
+	behind := fakeGroup{behind: errors.New("barrier timed out")}
+	leader := newLeader(t, accepted)
+	for name, gate := range map[string]func(*Forwarder) gin.HandlerFunc{
+		"single": (*Forwarder).Single, "batch": (*Forwarder).Batch, "claim": (*Forwarder).Claim,
+	} {
+		f := newForwarder(t, leader.URL, []Leadership{behind}, nil)
+		expectUnavailable(t, do(engine(gate(f), func(*gin.Context) { t.Errorf("%s: the handler ran on a store that is behind", name) }), testRoute, `{}`, nil), name)
+
+		f = newForwarder(t, leader.URL, []Leadership{fakeGroup{}}, nil)
+		if rec := do(engine(gate(f), nil), testRoute, `{}`, nil); rec.Code != 299 {
+			t.Fatalf("%s: a current leader answered %d, want the local handler", name, rec.Code)
+		}
+	}
+}
+
+// The leadership can be lost while the request waits. It then follows the
+// leader, with its body, like a request that found a follower at once.
+func TestWriteFollowsTheLeaderThatWonMeanwhile(t *testing.T) {
+	leader := newLeader(t, accepted)
+	f := newForwarder(t, leader.URL, []Leadership{fakeGroup{behind: hintErr(leader.URL)}}, nil)
+	rec := do(engine(f.Single(), func(*gin.Context) { t.Error("the handler ran on a node that no longer leads") }), testRoute, `{"command":"c"}`, nil)
+	if rec.Code != http.StatusAccepted || (<-leader.seen).body != `{"command":"c"}` {
+		t.Fatalf("forward after a lost leadership: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// With several groups the one a request touches is not known at the door. A
+// group that cannot catch up must not refuse the requests of the others;
+// storage gates the exact group.
+func TestAGroupThatIsBehindDoesNotRefuseTheOthers(t *testing.T) {
+	f := New(Config{Groups: []Leadership{fakeGroup{behind: errors.New("barrier timed out")}, leaderGroup, follower("http://a:8080")}})
+	for _, gate := range []gin.HandlerFunc{f.Single(), f.Batch(), f.Claim()} {
+		if rec := do(engine(gate, nil), testRoute, `{}`, nil); rec.Code != 299 {
+			t.Fatalf("answered %d, want the local handler", rec.Code)
+		}
 	}
 }

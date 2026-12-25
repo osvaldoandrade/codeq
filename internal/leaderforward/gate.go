@@ -2,6 +2,7 @@ package leaderforward
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -85,9 +86,47 @@ func (f *Forwarder) middleware(kind routeKind, longPoll bool) gin.HandlerFunc {
 		case decideUnavailable:
 			f.refuse(c, resultNoLeader, v.target)
 		case decideLocal:
+			if err := f.awaitCurrent(c.Request.Context(), v); err != nil {
+				f.notCurrent(c, st, err)
+				return
+			}
 			c.Next()
 		}
 	}
+}
+
+// awaitCurrent holds a write this node is about to serve until its store
+// holds what the previous leaders committed. Handlers read before they write,
+// to check that the caller owns or may see the task, and a store that is
+// behind would refuse the holder of a valid lease.
+//
+// With one group the answer is final. With several, the group a request
+// touches is not known here: the wait covers the groups this node leads, and
+// one that cannot catch up does not refuse requests for the others. Storage
+// applies the same gate to the exact group before it decides anything.
+func (f *Forwarder) awaitCurrent(ctx context.Context, v view) error {
+	if v.leads == 0 {
+		return nil
+	}
+	for _, g := range f.groups {
+		if err := g.RequireCurrentLeader(ctx); err != nil && len(f.groups) == 1 {
+			return err
+		}
+	}
+	return nil
+}
+
+// notCurrent answers a write this node cannot serve after all. Nothing was
+// read or written: the leadership moved on and the request follows it, or
+// this leader could not catch up with its log and the client tries again.
+func (f *Forwarder) notCurrent(c *gin.Context, st *requestState, err error) {
+	var hint domain.LeaderHint
+	if errors.As(err, &hint) {
+		f.forward(c, st, hint.LeaderHTTPAddr())
+		c.Abort()
+		return
+	}
+	f.refuse(c, resultNoLeader, "")
 }
 
 func decide(kind routeKind, v view) decision {
