@@ -114,7 +114,7 @@ func (d *DB) stageCopy(b *pebbledb.Batch, route deadLetterRoute, now time.Time) 
 	}
 	return errors.Join(
 		b.Set(KeyTask(t.ID), body, nil),
-		b.Set(KeyPending(t.Command, t.TenantID, t.Priority, route.seq, t.ID), nil, nil),
+		setReady(b, t, route.seq),
 		d.stageTimeEntry(b, t, now),
 	)
 }

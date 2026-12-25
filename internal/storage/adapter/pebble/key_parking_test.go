@@ -2,12 +2,15 @@ package pebble
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -710,12 +713,12 @@ func TestKeysSurviveARestart(t *testing.T) {
 	t.Run("restart", func(t *testing.T) {
 		t.Parallel()
 		f, dir := newChangeFixture(t), t.TempDir()
-		f.open(t, dir)
+		f.open(t, dir, limits.Limits{})
 		prepare(t, f)
 		if err := f.db.Close(); err != nil {
 			t.Fatal(err)
 		}
-		f.open(t, dir)
+		f.open(t, dir, limits.Limits{})
 		withPolicy(string(cmd), orderedPolicy, f.db)
 		check(t, f)
 	})
@@ -734,8 +737,9 @@ func TestKeysSurviveARestart(t *testing.T) {
 	})
 }
 
-// open gives the fixture the store in dir, as a server does that starts there.
-func (f *changeFixture) open(t *testing.T, dir string) {
+// open gives the fixture the store in dir, as a server does that starts there with
+// the given limits.
+func (f *changeFixture) open(t *testing.T, dir string, declared limits.Limits) {
 	t.Helper()
 	db, err := Open(Options{Path: dir})
 	if err != nil {
@@ -746,6 +750,7 @@ func (f *changeFixture) open(t *testing.T, dir string) {
 			_ = db.Close()
 		}
 	})
+	db.CountWaitingIn(NewWaitingTasks(declared))
 	f.serve(db, maxHintsPerQueue, f.repo.clock)
 }
 
@@ -774,6 +779,92 @@ func TestRequeuedDeadLetterGoesToTheEnd(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The copy of a dead letter in another queue has no concurrency key. So the copies
+// of a key wait for nothing, not even where the queue is ordered, and the next task
+// of the key starts in its own queue.
+func TestCopyOfADeadLetterHasNoKey(t *testing.T) {
+	t.Parallel()
+	const cmd, dead = domain.Command("key-copies"), domain.Command("key-copies-dead")
+	f := newPolicyFixture(t)
+	ordered := queuetopic.Policy{PriorityTiers: []int{0}, Dispatch: orderedPolicy.Dispatch}
+	f.topic(t, string(dead), ordered)
+	ordered.DeadLetterTopicRef = string(dead)
+	f.topic(t, string(cmd), ordered)
+	f.createKeyed(t, cmd, inKey("a", 1, 3)...)
+	for _, id := range []string{"a1", "a2"} {
+		f.expectTaken(t, cmd, id, "")
+		f.run(t, lastNackIt, cmd, id)
+	}
+	for _, id := range []string{"a1", "a2"} {
+		task := f.claim(t, dead)
+		if task == nil || task.DeadLetter == nil || task.DeadLetter.TaskID != id {
+			t.Fatalf("claimed %+v, want the copy of %s", task, id)
+		}
+		if task.ConcurrencyKey != "" || task.ConcurrencyLimit != 0 {
+			t.Fatalf("the copy of %s has the key %q with the limit %d", id, task.ConcurrencyKey, task.ConcurrencyLimit)
+		}
+	}
+	f.expectTaken(t, cmd, "a3", "")
+}
+
+// A parked task waits for a worker like any other. It counts toward the quota of
+// its queue, and a create that the quota refuses leaves nothing behind.
+func TestParkedTasksCountTowardTheQuota(t *testing.T) {
+	t.Parallel()
+	const cmd, quota = domain.Command("key-quota"), 3
+	f, dir := newChangeFixture(t), t.TempDir()
+	waiting := func(when string, want int64) {
+		t.Helper()
+		requireCounted(t, when, f.db.waiting.tasks, f.db)
+		if got := f.db.waiting.tasks.Of(cmd, countTenant); got != (WaitingCount{Ready: want}) {
+			t.Fatalf("%s: %+v wait, want %d ready ones", when, got, want)
+		}
+	}
+	refused := func(when string, task keyedTask) {
+		t.Helper()
+		before := storeContents(t, f.db)
+		lines, parked := len(f.repo.lines), f.repo.parkedIn(refOf(cmd, countTenant))
+		ctx := domain.WithConcurrency(context.Background(), task.key, task.limit)
+		if _, err := f.repo.Enqueue(ctx, cmd, `{}`, 0, "", 5, "", "", task.id, time.Time{}, countTenant); !errors.Is(err, domain.ErrQueueFull) {
+			t.Fatalf("%s: create of %s: %v, want %s", when, task.id, err, domain.ErrQueueFull.Code)
+		}
+		if after := storeContents(t, f.db); !maps.Equal(after, before) {
+			t.Fatalf("%s: the refused create of %s wrote something", when, task.id)
+		}
+		if len(f.repo.lines) != lines || f.repo.parkedIn(refOf(cmd, countTenant)) != parked || len(f.repo.hintKeys) != 0 {
+			t.Fatalf("%s: the refused create of %s left a hint: lines %v, hints with a key %v", when, task.id, f.repo.lines, f.repo.hintKeys)
+		}
+	}
+
+	f.open(t, dir, limits.Limits{MaxQueuedPerQueue: quota})
+	f.createKeyed(t, cmd, inKey("a", 1, quota)...)
+	f.expectTaken(t, cmd, "a1", "")
+	f.expectParked(t, cmd, 1, quota-1, 0)
+	waiting("while two are parked", quota-1)
+	f.createKeyed(t, cmd, keyedTask{id: "a4", key: "a"})
+	f.expectTaken(t, cmd, "")
+	refused("a full queue", keyedTask{id: "a5", key: "a"})
+	refused("a full queue", keyedTask{id: "b1", key: "b"})
+	waiting("after the refusals", quota)
+
+	if err := f.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.open(t, dir, limits.Limits{MaxQueuedPerQueue: quota})
+	waiting("after a restart", quota)
+	f.expectTaken(t, cmd, "") // a1 still runs
+	refused("a full queue after a restart", keyedTask{id: "b1", key: "b"})
+
+	f.run(t, purgeReady, cmd, "every")
+	waiting("after a purge", 0)
+	requireInFlight(t, f.repo, cmd, countTenant, domain.DispatchStats{InFlight: 1})
+	f.createKeyed(t, cmd, keyedTask{id: "b1", key: "b"})
+	f.expectTaken(t, cmd, "b1", "")
+	f.run(t, completeIt, cmd, "a1", "b1")
+	waiting("at the end", 0)
+	f.expectNoKeys(t)
 }
 
 // When so many lines wait for a claim that they fill the memory, the delayed
