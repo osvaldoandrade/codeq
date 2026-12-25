@@ -660,8 +660,9 @@ and delayed tasks go on, until the queue is full if it has a
 [quota](docs/limits.md#quotas), and a worker that holds a task can finish it. The
 pause lasts until somebody resumes the queue, through restarts and changes of
 leader.
-A claim that waits gets a task as soon as the queue is resumed. Subscriptions
-hear nothing during the pause and are notified at its end when tasks wait.
+A claim that waits gets a task as soon as the queue is resumed. The deprecated
+[worker subscriptions](docs/worker-subscriptions.md) hear nothing during the
+pause and are notified at its end when tasks wait.
 `GET /v1/codeq/admin/queues/GENERATE_MASTER` shows `paused`, `pausedAt`,
 `pausedBy` (the subject of the token) and `pauseReason`. Both calls can be
 repeated: to pause a paused queue answers with the pause it already has.
@@ -1003,7 +1004,9 @@ What each release changed is in [CHANGELOG.md](CHANGELOG.md). What breaks in a
 release, and what the release after it will change, is in
 [UPGRADING.md](UPGRADING.md): read it before an upgrade. How to upgrade a
 cluster without downtime, and until when you can go back, is in
-[docs/upgrading.md](docs/upgrading.md).
+[docs/upgrading.md](docs/upgrading.md). What a worker does in place of the
+deprecated queue-ready subscriptions is in
+[docs/worker-subscriptions.md](docs/worker-subscriptions.md).
 
 ## Contributing
 

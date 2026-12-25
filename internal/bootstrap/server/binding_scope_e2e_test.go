@@ -301,6 +301,7 @@ func (s *bindingSuite) adminToken(tenant string) string {
 
 type apiResult struct {
 	status int
+	header http.Header
 	body   map[string]any
 	raw    string
 }
@@ -331,7 +332,7 @@ func (s *bindingSuite) callWith(method, path, token string, body any, header ...
 	defer resp.Body.Close()
 	// The body is read to its end so the connection goes back to the pool.
 	raw, _ := io.ReadAll(resp.Body)
-	out := apiResult{status: resp.StatusCode, raw: strings.TrimSpace(string(raw))}
+	out := apiResult{status: resp.StatusCode, header: resp.Header, raw: strings.TrimSpace(string(raw))}
 	_ = json.Unmarshal(raw, &out.body)
 	expectDocumentedError(s.t, out.status, out.body, out.raw, method+" "+path)
 	return out

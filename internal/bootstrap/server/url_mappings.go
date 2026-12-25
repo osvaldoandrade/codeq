@@ -9,7 +9,6 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	raftstatushttp "github.com/osvaldoandrade/codeq/internal/server/http/raftstatus"
 	scheduleshttp "github.com/osvaldoandrade/codeq/internal/server/http/schedules"
-	subscriptionshttp "github.com/osvaldoandrade/codeq/internal/server/http/subscriptions"
 	taskshttp "github.com/osvaldoandrade/codeq/internal/server/http/tasks"
 	topicshttp "github.com/osvaldoandrade/codeq/internal/server/http/topics"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
@@ -54,8 +53,7 @@ func SetupMappings(app *Application) {
 		worker.POST("/tasks/:id/defer", middleware.RequireWorkerScope("codeq:nack"), control, fwd.Single(), taskshttp.NewDeferController(app.Scheduler).Handle)
 		worker.POST("/tasks/:id/result", middleware.RequireWorkerScope("codeq:result"), payload, fwd.Single(), taskshttp.NewSubmitResultController(app.Results).Handle)
 		worker.POST("/tasks/batch/results", middleware.RequireWorkerScope("codeq:result"), payload, fwd.Batch(), taskshttp.NewBatchSubmitResultController(app.Results, declared).Handle)
-		worker.POST("/workers/subscriptions", middleware.RequireWorkerScope("codeq:subscribe"), control, subscriptionshttp.NewCreateSubscriptionController(app.Subs).Handle)
-		worker.POST("/workers/subscriptions/:id/heartbeat", middleware.RequireWorkerScope("codeq:subscribe"), control, subscriptionshttp.NewHeartbeatSubscriptionController(app.Subs).Handle)
+		mapWorkerSubscriptions(v1, app, control)
 
 		anyAuth.GET("/tasks/:id", taskshttp.NewGetTaskController(app.Scheduler).Handle)
 		anyAuth.GET("/tasks/:id/result", taskshttp.NewGetResultController(app.Results).Handle)

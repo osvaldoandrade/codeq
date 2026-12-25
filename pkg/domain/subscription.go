@@ -3,7 +3,9 @@ package domain
 import "time"
 
 // Subscription asks codeq to call CallbackURL when tasks of EventTypes become
-// ready, at most once per MinIntervalSeconds, until ExpiresAt.
+// ready, at most once per MinIntervalSeconds, until ExpiresAt. Subscriptions are
+// deprecated, and v0.9.0 removes them and this type. A claim that waits and a
+// worker stream take their place (docs/worker-subscriptions.md).
 type Subscription struct {
 	ID string `json:"id"`
 	// TenantID is the tenant of the token that created the subscription.
