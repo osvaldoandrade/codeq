@@ -4,8 +4,8 @@ on:
   push:
     branches:
       - main
-      - work/managed-logs
-      - fix/cfp-070-codeq-toolchain
+      # A release branch carries fixes for a version that main has left behind.
+      - "release/**"
   pull_request:
     branches:
       - main
@@ -85,10 +85,12 @@ jobs:
         run: make tools-lint
       - name: Reject new findings
         env:
-          BASE_SHA: ${{ github.ref == 'refs/heads/fix/cfp-070-codeq-toolchain' && '0a2b0a4918e971716786992e25b57a6bc2893a7f' || github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
+          # The first push of a branch has no commit before it: compare with
+          # the point where it left main.
           if [[ "$BASE_SHA" == 0000000000000000000000000000000000000000 ]]; then
-            BASE_SHA=$(git rev-parse --verify refs/remotes/origin/main)
+            BASE_SHA=$(git merge-base refs/remotes/origin/main HEAD)
           fi
           [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
           git merge-base --is-ancestor "$BASE_SHA" HEAD
