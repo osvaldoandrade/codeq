@@ -1,0 +1,151 @@
+package pebble
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/bytedance/sonic"
+	pebbledb "github.com/cockroachdb/pebble"
+
+	"github.com/osvaldoandrade/codeq/internal/backoff"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
+	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+)
+
+// This file holds the ways a delivery ends without a result: its worker gives
+// the task back, or its lease runs out. Each of them passes the leader gate,
+// reads the task, decides with the rules of internal/core/task (ADR 0016) and
+// commits one batch, in that order.
+
+// Nack gives back a task that workerID of tenantID holds and whose run
+// failed. The task waits for its next delivery or, when this was the last one,
+// is dead-lettered.
+func (r *TaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack, limits coretask.Limits) (coretask.Returned, error) {
+	t, err := r.heldTask(ctx, taskID, workerID, tenantID)
+	if err != nil {
+		return coretask.Returned{}, err
+	}
+	if coretask.AttemptsSpent(t, limits) {
+		return r.deadLetter(t, cmp.Or(nack.Reason, coretask.ReasonMaxAttempts))
+	}
+	return r.requeue(t, nack.DelaySeconds)
+}
+
+// Abandon gives back a task that workerID of tenantID holds. The task can be
+// claimed at once.
+func (r *TaskRepository) Abandon(ctx context.Context, taskID, workerID, tenantID string) error {
+	t, err := r.heldTask(ctx, taskID, workerID, tenantID)
+	if err != nil {
+		return err
+	}
+	_, err = r.requeue(t, 0)
+	return err
+}
+
+// expireLease ends the delivery of a task of tenantID whose lease ran out. It
+// is the lease repair of the claim path, so there is no worker to compare; the
+// reaper has its own (requeueExpiredOne).
+func (r *TaskRepository) expireLease(ctx context.Context, taskID, tenantID string, limits coretask.Limits) error {
+	if err := r.ensureLeaderDispatch(ctx); err != nil {
+		return err
+	}
+	t, err := r.inProgressTask(taskID, tenantID)
+	if err != nil {
+		return err
+	}
+	if coretask.AttemptsSpent(t, limits) {
+		_, err = r.deadLetter(t, coretask.ReasonLeaseExpired)
+		return err
+	}
+	_, err = r.requeue(t, backoff.Compute(r.backoffPolicy, r.backoffBaseSeconds, r.backoffMaxSeconds, t.Attempts, nil))
+	return err
+}
+
+// deadLetter ends the task t, which is in progress, as failed for reason.
+func (r *TaskRepository) deadLetter(t *domain.Task, reason string) (coretask.Returned, error) {
+	now := r.now()
+	b := r.db.Batch()
+	defer b.Close()
+	if err := stageDeadLetter(b, t, reason, now); err != nil {
+		return coretask.Returned{}, err
+	}
+	if err := r.db.CommitBatch(b); err != nil {
+		return coretask.Returned{}, err
+	}
+	r.leases.Delete(t.ID)
+	metrics.TaskCompletedTotal.WithLabelValues(string(t.Command), string(t.Status)).Inc()
+	if d := now.Sub(t.CreatedAt).Seconds(); d >= 0 {
+		metrics.TaskProcessingLatencySeconds.WithLabelValues(string(t.Command), string(t.Status)).Observe(d)
+	}
+	return coretask.Returned{Task: t, DeadLettered: true}, nil
+}
+
+// requeue puts the task t, which is in progress, back in line. Without a
+// delay it is claimable as soon as this commit lands, which is what the
+// workers' protocol promises for a delay of 0.
+func (r *TaskRepository) requeue(t *domain.Task, delaySeconds int) (coretask.Returned, error) {
+	b := r.db.Batch()
+	defer b.Close()
+	now := r.now()
+	var announce func()
+	var err error
+	if delaySeconds > 0 {
+		err = stageDelayed(b, t, now.Add(time.Duration(delaySeconds)*time.Second), now)
+		announce = func() { r.NoteDelayed(t.Command, t.TenantID) }
+	} else {
+		delaySeconds = 0
+		prio, seq := coretask.NormalizePriority(t.Priority), r.db.NextSeq()
+		err = stageReady(b, t, prio, seq, now)
+		announce = func() { r.publishPending(t.Command, t.TenantID, prio, seq, t.ID) }
+	}
+	if err != nil {
+		return coretask.Returned{}, err
+	}
+	if err := r.db.CommitBatch(b); err != nil {
+		return coretask.Returned{}, err
+	}
+	r.leases.Delete(t.ID)
+	announce()
+	return coretask.Returned{Task: t, DelaySeconds: delaySeconds}, nil
+}
+
+// stageReady adds to b the move of t, which is in progress, to the tail of
+// the ready bucket of its priority.
+func stageReady(b *pebbledb.Batch, t *domain.Task, prio int, seq uint64, now time.Time) error {
+	t.Status, t.LastKnownLocation, t.Error = domain.StatusPending, domain.LocationPending, ""
+	return stageLeaseEnd(b, t, KeyPending(t.Command, t.TenantID, prio, seq, t.ID), now)
+}
+
+// stageDelayed adds to b the move of t, which is in progress, to the delayed
+// set until visibleAt.
+func stageDelayed(b *pebbledb.Batch, t *domain.Task, visibleAt, now time.Time) error {
+	t.Status, t.LastKnownLocation, t.Error = domain.StatusPending, domain.LocationDelayed, ""
+	return stageLeaseEnd(b, t, KeyDelayed(t.Command, t.TenantID, unixSeconds(visibleAt), t.ID), now)
+}
+
+// stageDeadLetter adds to b the move of t, which is in progress, to the
+// dead-letter queue, failed for reason.
+func stageDeadLetter(b *pebbledb.Batch, t *domain.Task, reason string, now time.Time) error {
+	t.Status, t.LastKnownLocation, t.Error = domain.StatusFailed, domain.LocationDLQ, reason
+	return stageLeaseEnd(b, t, KeyDLQ(t.Command, t.TenantID, t.ID), now)
+}
+
+// stageLeaseEnd adds to b the body of t without its worker, and entry in
+// place of its in-progress entry. The lease itself is in memory: the caller
+// drops it once b is committed, so a failed commit keeps it.
+func stageLeaseEnd(b *pebbledb.Batch, t *domain.Task, entry []byte, now time.Time) error {
+	t.WorkerID, t.LeaseUntil, t.UpdatedAt = "", "", now
+	body, err := sonic.Marshal(t)
+	if err != nil {
+		return fmt.Errorf("marshal task: %w", err)
+	}
+	return errors.Join(
+		b.Delete(KeyInprog(t.Command, t.TenantID, t.ID), nil),
+		b.Set(entry, nil, nil),
+		b.Set(KeyTask(t.ID), body, nil),
+	)
+}

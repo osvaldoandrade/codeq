@@ -367,7 +367,7 @@ func leaseCases() []gateCase {
 			return v.scheduler.Abandon(ctx, "t1", gateWorker, gateTenant)
 		})},
 		{name: "nack", acked: heldTask, act: accepted(func(v *voter) error {
-			_, _, err := v.scheduler.NackTask(ctx, "t1", gateWorker, gateTenant, 0, "retry")
+			_, err := v.scheduler.NackTask(ctx, "t1", gateWorker, gateTenant, coretask.Nack{Reason: "retry"})
 			return err
 		})},
 		{
@@ -457,8 +457,8 @@ func adminCases() []gateCase {
 		_, _, err := r.before.tasks.EnqueueNamed(ctx, "t1", gateCommand, `{}`, 0, "", 1, time.Time{}, gateTenant)
 		r.must(err)
 		r.before.claim(r.t, gateWorker)
-		if _, dlq, err := r.before.tasks.Nack(ctx, "t1", gateWorker, gateTenant, 0, 1, "broken"); err != nil || !dlq {
-			r.t.Fatalf("dead-letter: dlq=%v err=%v", dlq, err)
+		if returned, err := r.before.tasks.Nack(ctx, "t1", gateWorker, gateTenant, coretask.Nack{Reason: "broken"}, coretask.Limits{MaxAttempts: 1}); err != nil || !returned.DeadLettered {
+			r.t.Fatalf("dead-letter: %+v err=%v", returned, err)
 		}
 	}
 	inTwoDays := time.Now().Add(48 * time.Hour)
@@ -825,7 +825,7 @@ func TestFollowerAnswersNotLeaderBeforeItReads(t *testing.T) {
 			return err
 		},
 		"nack": func() error {
-			_, _, err := v.scheduler.NackTask(ctx, "unknown", gateWorker, gateTenant, 0, "")
+			_, err := v.scheduler.NackTask(ctx, "unknown", gateWorker, gateTenant, coretask.Nack{})
 			return err
 		},
 		"result": func() error { _, err := v.submit.Submit(ctx, "unknown", completed(gateWorker)); return err },

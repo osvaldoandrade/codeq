@@ -7,7 +7,6 @@ import (
 
 	"github.com/bytedance/sonic"
 
-	"github.com/osvaldoandrade/codeq/internal/backoff"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -228,14 +227,14 @@ func (r *TaskRepository) requeueExpired(ctx context.Context, cmd domain.Command,
 				_ = r.db.Delete(c.inprog)
 				continue
 			case durableLeaseExpired:
-				// Fall through and Nack from the task body.
+				// Fall through and end the lease from the task body.
 			}
 		} else if e.untilU > now.Unix() {
 			continue // still leased
 		}
 
-		// Lease expired — Nack into delayed with backoff so the existing
-		// retry policy applies.
+		// The lease ran out: the task goes to the delayed set with the
+		// configured backoff, or to the dead-letter queue.
 		taskJSON, err := r.db.Get(KeyTask(c.id))
 		if err != nil {
 			_ = r.db.Delete(c.inprog)
@@ -247,11 +246,8 @@ func (r *TaskRepository) requeueExpired(ctx context.Context, cmd domain.Command,
 			continue
 		}
 		metrics.LeaseExpiredTotal.WithLabelValues(string(cmd)).Inc()
-		delaySeconds := backoff.Compute(r.backoffPolicy, r.backoffBaseSeconds, r.backoffMaxSeconds, t.Attempts, nil)
-		// Re-use Nack to apply backoff/DLQ semantics — pass workerID="" so
-		// the worker comparison is skipped, and the tenant of the task just
-		// read: lease repair acts for the task's own tenant.
-		if _, _, err := r.Nack(ctx, c.id, "", t.TenantID, delaySeconds, maxAttemptsDefault, "LEASE_EXPIRED"); err != nil {
+		// Lease repair acts for the tenant of the task just read.
+		if err := r.expireLease(ctx, c.id, t.TenantID, coretask.Limits{MaxAttempts: maxAttemptsDefault}); err != nil {
 			if leaseIsGone(err) {
 				_ = r.db.Delete(c.inprog)
 				moved++

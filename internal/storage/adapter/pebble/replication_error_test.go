@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -58,7 +59,7 @@ func TestReplicationErrorsKeepTheirCode(t *testing.T) {
 			"Progress":  func() error { return repo.Progress(ctx, task.ID, scopeWorker, scopeTenantA, json.RawMessage(`1`)) },
 			"Abandon":   func() error { return repo.Abandon(ctx, task.ID, scopeWorker, scopeTenantA) },
 			"Nack": func() error {
-				_, _, err := repo.Nack(ctx, task.ID, scopeWorker, scopeTenantA, 0, 3, "retry")
+				_, err := repo.Nack(ctx, task.ID, scopeWorker, scopeTenantA, coretask.Nack{Reason: "retry"}, coretask.Limits{MaxAttempts: 3})
 				return err
 			},
 			"SaveResult": func() error {

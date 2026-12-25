@@ -5,6 +5,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -40,14 +41,27 @@ func (h *nackController) Handle(c *gin.Context) {
 	if denyUnlessBindingOwner(c, taskID, schedulerLookup(h.svc.GetTask)) {
 		return
 	}
-	delay, movedToDLQ, err := h.svc.NackTask(c.Request.Context(), taskID, claims.Subject, middleware.GetTenantID(c), req.DelaySeconds, req.Reason)
+	returned, err := h.svc.NackTask(c.Request.Context(), taskID, claims.Subject, middleware.GetTenantID(c), coretask.Nack{
+		DelaySeconds: req.DelaySeconds,
+		Reason:       req.Reason,
+	})
 	if err != nil {
 		respondError(c, err)
 		return
 	}
-	respStatus := "requeued"
-	if movedToDLQ {
-		respStatus = "dlq"
+	c.JSON(http.StatusOK, nackResp{Status: returnedStatus(returned), DelaySeconds: returned.DelaySeconds})
+}
+
+type nackResp struct {
+	Status       string `json:"status"`
+	DelaySeconds int    `json:"delaySeconds"`
+}
+
+// returnedStatus names where a task that was given back is now: "requeued",
+// or "dlq" after its last delivery.
+func returnedStatus(returned coretask.Returned) string {
+	if returned.DeadLettered {
+		return "dlq"
 	}
-	c.JSON(http.StatusOK, gin.H{"status": respStatus, "delaySeconds": delay})
+	return "requeued"
 }

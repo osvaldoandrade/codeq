@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/storage/diskguard"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -93,7 +94,7 @@ func TestStorageAdmissionRefusesNewTasksButKeepsDrainPaths(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("second claim under pressure: ok=%v err=%v", ok, err)
 	}
-	if _, _, err := tasks.Nack(ctx, other.ID, "w2", "tenant-a", 0, 3, "retry"); err != nil {
+	if _, err := tasks.Nack(ctx, other.ID, "w2", "tenant-a", coretask.Nack{Reason: "retry"}, coretask.Limits{MaxAttempts: 3}); err != nil {
 		t.Fatalf("nack under pressure: %v", err)
 	}
 	if _, err := tasks.CleanupExpired(ctx, 100, time.Now().Add(365*24*time.Hour)); err != nil {

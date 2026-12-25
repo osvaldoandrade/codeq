@@ -13,6 +13,33 @@ type Limits struct {
 	MaxAttempts int
 }
 
+// Why a task was dead-lettered, when the worker gave no reason of its own.
+// The value is the error of the task.
+const (
+	ReasonMaxAttempts  = "MAX_ATTEMPTS"
+	ReasonLeaseExpired = "LEASE_EXPIRED"
+)
+
+// Nack says how a worker gives back a task whose run failed.
+type Nack struct {
+	// DelaySeconds is how long the task waits before it can be claimed
+	// again. Zero means that it can be claimed at once.
+	DelaySeconds int
+	// Reason is the error of the task if this was its last delivery.
+	Reason string
+}
+
+// Returned says what became of a task that was given back.
+type Returned struct {
+	// Task is the task as it is stored now.
+	Task *domain.Task
+	// DelaySeconds is how long the task waits before it can be claimed again.
+	DelaySeconds int
+	// DeadLettered reports that this was the last delivery of the task: it
+	// has failed and waits in the dead-letter queue.
+	DeadLettered bool
+}
+
 // AttemptsSpent reports whether t has had its last delivery: one that fails
 // now dead-letters it. A task is delivered at least once, whatever its limit
 // says.

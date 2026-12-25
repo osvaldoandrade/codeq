@@ -461,69 +461,40 @@ func (r *Reaper) retireExpired(expired []*domain.Task, moved *int) error {
 }
 
 // requeueExpiredOne moves a single in-progress task back into delayed with
-// backoff (or DLQ if this was its last delivery). Mirrors taskRepo.Nack but
-// skips ownership checks since we're the reaper.
+// backoff (or DLQ if this was its last delivery). It is
+// TaskRepository.expireLease for a task the sweep has already read.
 func (r *Reaper) requeueExpiredOne(ctx context.Context, t *domain.Task, delaySeconds int) error {
 	now := time.Now().In(r.tz)
-
 	b := r.db.Batch()
 	defer b.Close()
-	if err := b.Delete(KeyInprog(t.Command, t.TenantID, t.ID), nil); err != nil {
-		return err
+	last := coretask.AttemptsSpent(t, coretask.Limits{MaxAttempts: r.maxAttemptsDefault})
+	var err error
+	if last {
+		err = stageDeadLetter(b, t, coretask.ReasonLeaseExpired, now)
+	} else {
+		err = stageDelayed(b, t, now.Add(time.Duration(delaySeconds)*time.Second), now)
 	}
-	// Phase 6 / M2: KeyLease eliminated; in-memory drop happens after
-	// CommitBatch below so a failed commit doesn't lose the lease.
-
-	if coretask.AttemptsSpent(t, coretask.Limits{MaxAttempts: r.maxAttemptsDefault}) {
-		t.Status = domain.StatusFailed
-		t.LastKnownLocation = domain.LocationDLQ
-		t.WorkerID = ""
-		t.LeaseUntil = ""
-		t.Error = "LEASE_EXPIRED"
-		t.UpdatedAt = now
-		updated, _ := sonic.Marshal(t)
-		if err := b.Set(KeyDLQ(t.Command, t.TenantID, t.ID), nil, nil); err != nil {
-			return err
-		}
-		if err := b.Set(KeyTask(t.ID), updated, nil); err != nil {
-			return err
-		}
-		if err := r.db.CommitBatch(b); err != nil {
-			return err
-		}
-		r.db.Leases.Delete(t.ID)
-		metrics.TaskCompletedTotal.WithLabelValues(string(t.Command), string(t.Status)).Inc()
-		if r.dlqCallback != nil {
-			rec := domain.ResultRecord{
-				TaskID:      t.ID,
-				Status:      domain.StatusFailed,
-				Error:       t.Error,
-				CompletedAt: now,
-			}
-			r.dlqCallback(context.WithoutCancel(ctx), *t, rec)
-		}
-		return nil
-	}
-
-	visibleAt := now.Add(time.Duration(delaySeconds) * time.Second).UTC()
-	t.Status = domain.StatusPending
-	t.LastKnownLocation = domain.LocationDelayed
-	t.WorkerID = ""
-	t.LeaseUntil = ""
-	t.UpdatedAt = now
-	updated, _ := sonic.Marshal(t)
-	if err := b.Set(KeyDelayed(t.Command, t.TenantID, unixSeconds(visibleAt), t.ID), nil, nil); err != nil {
-		return err
-	}
-	if err := b.Set(KeyTask(t.ID), updated, nil); err != nil {
+	if err != nil {
 		return err
 	}
 	if err := r.db.CommitBatch(b); err != nil {
 		return err
 	}
 	r.db.Leases.Delete(t.ID)
-	if r.onDelayed != nil {
-		r.onDelayed(t.Command, t.TenantID)
+	if !last {
+		if r.onDelayed != nil {
+			r.onDelayed(t.Command, t.TenantID)
+		}
+		return nil
+	}
+	metrics.TaskCompletedTotal.WithLabelValues(string(t.Command), string(t.Status)).Inc()
+	if r.dlqCallback != nil {
+		r.dlqCallback(context.WithoutCancel(ctx), *t, domain.ResultRecord{
+			TaskID:      t.ID,
+			Status:      domain.StatusFailed,
+			Error:       t.Error,
+			CompletedAt: now,
+		})
 	}
 	return nil
 }

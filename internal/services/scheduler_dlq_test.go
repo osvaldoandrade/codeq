@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -41,8 +42,8 @@ func deadLetterViaService(t *testing.T, ctx context.Context, svc SchedulerServic
 	if _, ok, err := svc.ClaimTask(ctx, "w", []domain.Command{domain.CmdGenerateMaster}, 60, 0, dlqServiceTenant); err != nil || !ok {
 		t.Fatalf("claim: %v %v", ok, err)
 	}
-	if _, dlq, err := svc.NackTask(ctx, task.ID, "w", dlqServiceTenant, 0, "boom"); err != nil || !dlq {
-		t.Fatalf("nack: %v %v", dlq, err)
+	if returned, err := svc.NackTask(ctx, task.ID, "w", dlqServiceTenant, coretask.Nack{Reason: "boom"}); err != nil || !returned.DeadLettered {
+		t.Fatalf("nack: %v %v", returned.DeadLettered, err)
 	}
 	return task
 }

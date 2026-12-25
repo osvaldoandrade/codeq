@@ -13,6 +13,7 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -47,8 +48,8 @@ func deadLetter(t *testing.T, repo repository.TaskRepository, cmd domain.Command
 	if err != nil || !ok || claimed.ID != task.ID {
 		t.Fatalf("claim = %v, %v, %v; want %s", claimed, ok, err, task.ID)
 	}
-	if _, dlq, err := repo.Nack(ctx, task.ID, dlqWorker, tenant, 0, 1, dlqReason); err != nil || !dlq {
-		t.Fatalf("nack: dlq=%v err=%v", dlq, err)
+	if returned, err := repo.Nack(ctx, task.ID, dlqWorker, tenant, coretask.Nack{Reason: dlqReason}, coretask.Limits{MaxAttempts: 1}); err != nil || !returned.DeadLettered {
+		t.Fatalf("nack: dlq=%v err=%v", returned.DeadLettered, err)
 	}
 	return mustGet(t, repo, task.ID)
 }
@@ -175,8 +176,8 @@ func TestRequeueDLQTaskClearsProgress(t *testing.T) {
 	if err := repo.Progress(ctx, task.ID, dlqWorker, dlqTenant, json.RawMessage(payloadN1)); err != nil {
 		t.Fatalf("progress: %v", err)
 	}
-	if _, dlq, err := repo.Nack(ctx, task.ID, dlqWorker, dlqTenant, 0, 1, dlqReason); err != nil || !dlq {
-		t.Fatalf("nack: dlq=%v err=%v", dlq, err)
+	if returned, err := repo.Nack(ctx, task.ID, dlqWorker, dlqTenant, coretask.Nack{Reason: dlqReason}, coretask.Limits{MaxAttempts: 1}); err != nil || !returned.DeadLettered {
+		t.Fatalf("nack: dlq=%v err=%v", returned.DeadLettered, err)
 	}
 	if got := mustGet(t, repo, task.ID); string(got.Progress) != payloadN1 {
 		t.Fatalf("dead-lettered progress = %s", got.Progress)

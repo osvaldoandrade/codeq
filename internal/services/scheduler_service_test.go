@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -335,18 +336,15 @@ func TestNackTaskSuccess(t *testing.T) {
 	}
 
 	// Nack
-	delay, dlq, err := svc.NackTask(ctx, task.ID, "worker-1", "", 0, "test error")
+	returned, err := svc.NackTask(ctx, task.ID, "worker-1", "", coretask.Nack{Reason: "test error"})
 	if err != nil {
 		t.Fatalf("NackTask failed: %v", err)
 	}
-	if dlq {
+	if returned.DeadLettered {
 		t.Error("Expected task not to be in DLQ on first nack")
 	}
-	if delay < 0 {
-		t.Errorf("Expected non-negative delay, got %d", delay)
-	}
-	if delay != 0 {
-		t.Errorf("delaySeconds 0 must requeue immediately, got %d", delay)
+	if returned.DelaySeconds != 0 {
+		t.Errorf("delaySeconds 0 must requeue immediately, got %d", returned.DelaySeconds)
 	}
 	again, ok, err := svc.ClaimTask(ctx, "worker-1", []domain.Command{domain.CmdGenerateMaster}, 60, 0, "")
 	if err != nil || !ok || again.ID != task.ID {
@@ -357,7 +355,7 @@ func TestNackTaskSuccess(t *testing.T) {
 func TestNackTaskEmptyWorkerID(t *testing.T) {
 	ctx, svc := setupSchedulerTest(t)
 
-	_, _, err := svc.NackTask(ctx, "task-123", "", "", 0, "error")
+	_, err := svc.NackTask(ctx, "task-123", "", "", coretask.Nack{Reason: "error"})
 
 	if !errors.Is(err, errWorkerRequired) || !errors.Is(err, domain.ErrInvalidRequest) {
 		t.Errorf("Expected errWorkerRequired, got %v", err)
@@ -367,7 +365,7 @@ func TestNackTaskEmptyWorkerID(t *testing.T) {
 func TestNackTaskNotFound(t *testing.T) {
 	ctx, svc := setupSchedulerTest(t)
 
-	_, _, err := svc.NackTask(ctx, "nonexistent-task", "worker-1", "", 0, "error")
+	_, err := svc.NackTask(ctx, "nonexistent-task", "worker-1", "", coretask.Nack{Reason: "error"})
 
 	if err == nil {
 		t.Fatal("Expected error for nonexistent task")
@@ -385,12 +383,12 @@ func TestNackTaskWithExplicitDelay(t *testing.T) {
 	}
 
 	// Nack with explicit delay
-	delay, _, err := svc.NackTask(ctx, task.ID, "worker-1", "", 30, "test error")
+	returned, err := svc.NackTask(ctx, task.ID, "worker-1", "", coretask.Nack{DelaySeconds: 30, Reason: "test error"})
 	if err != nil {
 		t.Fatalf("NackTask failed: %v", err)
 	}
-	if delay != 30 {
-		t.Errorf("Expected delay 30, got %d", delay)
+	if returned.DelaySeconds != 30 {
+		t.Errorf("Expected delay 30, got %d", returned.DelaySeconds)
 	}
 }
 
@@ -405,12 +403,12 @@ func TestNackTaskDelayExceedsMax(t *testing.T) {
 	}
 
 	// Nack with delay exceeding max (900 seconds)
-	delay, _, err := svc.NackTask(ctx, task.ID, "worker-1", "", 10000, "test error")
+	returned, err := svc.NackTask(ctx, task.ID, "worker-1", "", coretask.Nack{DelaySeconds: 10000, Reason: "test error"})
 	if err != nil {
 		t.Fatalf("NackTask failed: %v", err)
 	}
-	if delay > 900 {
-		t.Errorf("Expected delay capped at 900, got %d", delay)
+	if returned.DelaySeconds != 900 {
+		t.Errorf("Expected delay capped at 900, got %d", returned.DelaySeconds)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -345,7 +346,7 @@ func TestDedupeReclaimOfARetryKeepsTheNewerHolder(t *testing.T) {
 		if err != nil || newer.ID == first.ID {
 			t.Fatalf("create after the claim = %v, %v; want a new task", newer, err)
 		}
-		if _, _, err := repo.Nack(ctx, first.ID, "w1", dedupeTenant, 0, 3, "retry"); err != nil {
+		if _, err := repo.Nack(ctx, first.ID, "w1", dedupeTenant, coretask.Nack{Reason: "retry"}, coretask.Limits{MaxAttempts: 3}); err != nil {
 			t.Fatalf("nack: %v", err)
 		}
 		if got := claim(); got.ID != first.ID {

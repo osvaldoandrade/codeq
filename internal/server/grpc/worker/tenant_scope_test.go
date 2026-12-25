@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -40,9 +41,9 @@ func (b *recordingBackend) Abandon(_ context.Context, taskID, workerID, tenantID
 	return domain.ErrTaskNotFound
 }
 
-func (b *recordingBackend) NackTask(_ context.Context, taskID, workerID, tenantID string, _ int, _ string) (int, bool, error) {
+func (b *recordingBackend) NackTask(_ context.Context, taskID, workerID, tenantID string, _ coretask.Nack) (coretask.Returned, error) {
 	b.note("nack", taskID, workerID, tenantID)
-	return 0, false, domain.ErrTaskNotFound
+	return coretask.Returned{}, domain.ErrTaskNotFound
 }
 
 func (b *recordingBackend) Submit(_ context.Context, taskID string, req domain.SubmitResultRequest) (*domain.ResultRecord, error) {

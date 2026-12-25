@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -34,8 +35,8 @@ func (b failingBackend) AwaitManyTasks(_, _ context.Context, _ string, _ []domai
 }
 func (b failingBackend) Heartbeat(context.Context, string, string, string, int) error { return b.err }
 func (b failingBackend) Abandon(context.Context, string, string, string) error        { return b.err }
-func (b failingBackend) NackTask(context.Context, string, string, string, int, string) (int, bool, error) {
-	return 0, false, b.err
+func (b failingBackend) NackTask(context.Context, string, string, string, coretask.Nack) (coretask.Returned, error) {
+	return coretask.Returned{}, b.err
 }
 
 func (b failingBackend) Submit(context.Context, string, domain.SubmitResultRequest) (*domain.ResultRecord, error) {

@@ -24,6 +24,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/authstatus"
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/safeint"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
@@ -44,7 +45,7 @@ type Scheduler interface {
 	// its token, never an identity on its own (ADR 0018 rule 2).
 	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error
 	Abandon(ctx context.Context, taskID, workerID, tenantID string) error
-	NackTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (int, bool, error)
+	NackTask(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack) (coretask.Returned, error)
 }
 
 // ResultSubmitter stores the results workers report.
@@ -516,7 +517,7 @@ func (s *Server) refusal(ctx context.Context, sess *streamSession, err error) *d
 }
 
 func (s *Server) handleNack(ctx context.Context, sess *streamSession, req *workerpb.Nack) {
-	applied, dlq, err := s.Scheduler.NackTask(ctx, req.TaskId, sess.workerID, sess.tenantID, int(req.DelaySeconds), req.Reason)
+	returned, err := s.Scheduler.NackTask(ctx, req.TaskId, sess.workerID, sess.tenantID, nackOf(req))
 	if err != nil {
 		e := s.refusal(ctx, sess, err)
 		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_NackAck{
@@ -525,8 +526,12 @@ func (s *Server) handleNack(ctx context.Context, sess *streamSession, req *worke
 		return
 	}
 	_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_NackAck{
-		NackAck: &workerpb.NackAck{TaskId: req.TaskId, Ok: true, AppliedDelaySeconds: safeint.Int32(applied), Dlq: dlq},
+		NackAck: &workerpb.NackAck{TaskId: req.TaskId, Ok: true, AppliedDelaySeconds: safeint.Int32(returned.DelaySeconds), Dlq: returned.DeadLettered},
 	}})
+}
+
+func nackOf(req *workerpb.Nack) coretask.Nack {
+	return coretask.Nack{DelaySeconds: int(req.DelaySeconds), Reason: req.Reason}
 }
 
 func (s *Server) handleHeartbeat(ctx context.Context, sess *streamSession, req *workerpb.Heartbeat) {

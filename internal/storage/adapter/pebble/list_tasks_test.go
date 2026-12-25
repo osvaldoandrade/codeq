@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -135,7 +136,7 @@ func TestListDLQ(t *testing.T) {
 		if err != nil || c == nil {
 			t.Fatalf("claim %d: %v %v", i, c, err)
 		}
-		if _, _, err := repo.Nack(ctx, c.ID, "w", listTenant, 0, 3, "ERR"); err != nil {
+		if _, err := repo.Nack(ctx, c.ID, "w", listTenant, coretask.Nack{Reason: "ERR"}, coretask.Limits{MaxAttempts: 3}); err != nil {
 			t.Fatalf("nack %d: %v", i, err)
 		}
 	}

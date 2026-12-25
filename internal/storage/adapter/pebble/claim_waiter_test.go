@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -110,7 +111,7 @@ func waitClaim(t *testing.T, repo repository.TaskRepository, commands ...domain.
 }
 
 func tryNack(repo repository.TaskRepository, id string, delaySeconds int) error {
-	_, _, err := repo.Nack(context.Background(), id, waitWorker, waitTenant, delaySeconds, 5, "")
+	_, err := repo.Nack(context.Background(), id, waitWorker, waitTenant, coretask.Nack{DelaySeconds: delaySeconds}, coretask.Limits{MaxAttempts: 5})
 	return err
 }
 

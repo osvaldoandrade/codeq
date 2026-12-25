@@ -262,8 +262,8 @@ func (s *ShardedTaskRepository) Abandon(ctx context.Context, taskID, workerID, t
 }
 
 // Nack routes to the shard that owns taskID.
-func (s *ShardedTaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, maxAttemptsDefault int, reason string) (int, bool, error) {
-	return s.shards[s.shardOf(taskID)].Nack(ctx, taskID, workerID, tenantID, delaySeconds, maxAttemptsDefault, reason)
+func (s *ShardedTaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack, limits coretask.Limits) (coretask.Returned, error) {
+	return s.shards[s.shardOf(taskID)].Nack(ctx, taskID, workerID, tenantID, nack, limits)
 }
 
 func (s *ShardedTaskRepository) MoveDueDelayed(ctx context.Context, cmd domain.Command, limit int) (int, error) {

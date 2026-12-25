@@ -15,6 +15,7 @@ import (
 
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
@@ -117,9 +118,9 @@ func newReplicatedApp(t *testing.T) *replicatedApp {
 		return task.ID
 	}
 	dead := claim(create())
-	_, inDLQ, err := app.Scheduler.NackTask(ctx, dead, worker, tenant, 0, "boom")
+	returned, err := app.Scheduler.NackTask(ctx, dead, worker, tenant, coretask.Nack{Reason: "boom"})
 	must(err)
-	if !inDLQ {
+	if !returned.DeadLettered {
 		t.Fatal("the last attempt did not dead-letter the task")
 	}
 	finished := claim(create())

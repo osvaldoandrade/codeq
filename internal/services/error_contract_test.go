@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -35,8 +36,8 @@ func (expiredTasks) Abandon(context.Context, string, string, string) error {
 	return domain.ErrTaskExpired
 }
 
-func (expiredTasks) Nack(context.Context, string, string, string, int, int, string) (int, bool, error) {
-	return 0, false, domain.ErrTaskExpired
+func (expiredTasks) Nack(context.Context, string, string, string, coretask.Nack, coretask.Limits) (coretask.Returned, error) {
+	return coretask.Returned{}, domain.ErrTaskExpired
 }
 
 func (expiredTasks) RequeueDLQTask(context.Context, string) (*domain.Task, error) {

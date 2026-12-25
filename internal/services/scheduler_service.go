@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -51,7 +52,9 @@ type SchedulerService interface {
 	// an in-progress task. It is validated by the caller.
 	ReportProgress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error
 	Abandon(ctx context.Context, taskID, workerID, tenantID string) error
-	NackTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (int, bool, error)
+	// NackTask gives back a task whose run failed. A delay over the maximum
+	// backoff is shortened to it.
+	NackTask(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack) (coretask.Returned, error)
 	GetTask(ctx context.Context, id string) (*domain.Task, error)
 	// AdminQueues counts the queue entries of one tenant.
 	AdminQueues(ctx context.Context, tenantID string) (map[string]any, error)
@@ -338,73 +341,39 @@ func (s *schedulerService) Abandon(ctx context.Context, taskID, workerID, tenant
 }
 
 // NackTask gives back a task workerID of tenantID holds and whose run failed.
-// It requeues the task after delaySeconds, or dead-letters it after its last
-// delivery and sends its callback.
-func (s *schedulerService) NackTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (int, bool, error) {
+// The producer of a task that had its last delivery gets its callback.
+func (s *schedulerService) NackTask(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack) (coretask.Returned, error) {
 	if workerID == "" {
-		return 0, false, errWorkerRequired
+		return coretask.Returned{}, errWorkerRequired
 	}
-	// The read snapshots the task for the callback and refuses early what it
-	// can judge, so it comes behind the leader gate, like the repository's
-	// own. It reports an expired task before the tenant can be compared, so
-	// that one case is left to the repository, which compares the tenant
-	// first: an expired task of another tenant is not found.
-	if err := s.repo.RequireCurrentLeader(ctx, taskID); err != nil {
-		return 0, false, err
-	}
-	t, err := s.repo.Get(ctx, taskID)
-	switch {
-	case errors.Is(err, domain.ErrTaskExpired):
-		t = nil
-	case err != nil:
-		return 0, false, err
-	default:
-		if err := leaseHolderMay(t, workerID, tenantID); err != nil {
-			return 0, false, err
-		}
-	}
-	delaySeconds = min(max(delaySeconds, 0), s.backoffMaxSeconds)
-	attempts, terminal, err := s.repo.Nack(ctx, taskID, workerID, tenantID, delaySeconds, s.maxAttemptsDefault, reason)
+	nack.DelaySeconds = min(max(nack.DelaySeconds, 0), s.backoffMaxSeconds)
+	returned, err := s.repo.Nack(ctx, taskID, workerID, tenantID, nack, s.deliveryLimits())
 	if err != nil {
-		return attempts, terminal, expiredIsUnknown(err)
+		return returned, expiredIsUnknown(err)
 	}
-	if terminal {
-		s.sendDeadLetterCallback(ctx, t, reason)
+	if returned.DeadLettered {
+		s.sendDeadLetterCallback(ctx, returned.Task)
 	}
-	return attempts, terminal, nil
+	return returned, nil
 }
 
-// leaseHolderMay reports why workerID of tenantID may not act on t as its
-// lease holder, with the errors of the repository and in the same order: the
-// tenant, then the status, then the worker.
-func leaseHolderMay(t *domain.Task, workerID, tenantID string) error {
-	switch {
-	case t.TenantID != tenantID:
-		return domain.ErrTaskNotFound
-	case t.Status != domain.StatusInProgress:
-		return domain.ErrTaskNotInProgress
-	case t.WorkerID != workerID:
-		return domain.ErrNotLeaseOwner
-	}
-	return nil
+// deliveryLimits are the server's bounds for the tasks that set none of their
+// own.
+func (s *schedulerService) deliveryLimits() coretask.Limits {
+	return coretask.Limits{MaxAttempts: s.maxAttemptsDefault}
 }
 
-// sendDeadLetterCallback sends the result callback of a task its last nack
-// dead-lettered. t is the task as read before the nack; nil sends nothing.
-func (s *schedulerService) sendDeadLetterCallback(ctx context.Context, t *domain.Task, reason string) {
-	if s.callback == nil || t == nil {
+// sendDeadLetterCallback sends the result callback of the dead-lettered t.
+func (s *schedulerService) sendDeadLetterCallback(ctx context.Context, t *domain.Task) {
+	if s.callback == nil {
 		return
 	}
-	if reason == "" {
-		reason = "MAX_ATTEMPTS"
-	}
-	rec := domain.ResultRecord{
+	s.callback.Send(context.WithoutCancel(ctx), *t, domain.ResultRecord{
 		TaskID:      t.ID,
 		Status:      domain.StatusFailed,
-		Error:       reason,
+		Error:       t.Error,
 		CompletedAt: s.now().In(s.tz),
-	}
-	s.callback.Send(context.WithoutCancel(ctx), *t, rec)
+	})
 }
 
 func (s *schedulerService) GetTask(ctx context.Context, id string) (*domain.Task, error) {

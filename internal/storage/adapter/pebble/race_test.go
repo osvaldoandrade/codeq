@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -44,7 +45,7 @@ func TestConcurrentClaimNeverDoubleAssigns(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("seed claim: ok=%v err=%v", ok, err)
 		}
-		if _, _, err := repo.Nack(ctx, got.ID, "seed", "", 0, 5, "reset"); err != nil {
+		if _, err := repo.Nack(ctx, got.ID, "seed", "", coretask.Nack{Reason: "reset"}, coretask.Limits{MaxAttempts: 5}); err != nil {
 			t.Fatalf("seed nack: %v", err)
 		}
 	}

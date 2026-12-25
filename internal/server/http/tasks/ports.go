@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -34,7 +35,7 @@ type leaseHolder interface {
 	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error
 	ReportProgress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error
 	Abandon(ctx context.Context, taskID, workerID, tenantID string) error
-	NackTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (int, bool, error)
+	NackTask(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack) (coretask.Returned, error)
 }
 
 // queueInspector is the read-only admin view of the queues.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -39,15 +40,15 @@ type TaskRepository interface {
 	// that is not of tenantID fails with domain.ErrTaskNotFound, exactly as
 	// an unknown task does, before anything else about it is examined. A
 	// task nobody holds then fails with domain.ErrTaskNotInProgress, and one
-	// that another worker holds with domain.ErrNotLeaseOwner. An empty
-	// workerID skips the worker comparison of Abandon and Nack (internal
-	// lease repair); the tenant is compared on every call.
+	// that another worker holds with domain.ErrNotLeaseOwner.
 	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error
 	// Progress stores the progress value reported by the worker holding the
 	// lease of an in-progress task.
 	Progress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error
 	Abandon(ctx context.Context, taskID, workerID, tenantID string) error
-	Nack(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, maxAttemptsDefault int, reason string) (int, bool, error)
+	// Nack gives back a task whose run failed. The task waits for its next
+	// delivery or, when this was the last one, is dead-lettered.
+	Nack(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack, limits coretask.Limits) (coretask.Returned, error)
 	MoveDueDelayed(ctx context.Context, cmd domain.Command, limit int) (int, error)
 	PendingLength(ctx context.Context, cmd domain.Command) (int64, error)
 	// Get fails with domain.ErrTaskNotFound, or with domain.ErrTaskExpired

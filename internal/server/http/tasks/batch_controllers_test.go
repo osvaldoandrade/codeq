@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -85,8 +86,8 @@ func (m *mockSchedulerService) Abandon(_ context.Context, taskID, workerID, tena
 	return m.leaseCall("abandon", taskID, workerID, tenantID)
 }
 
-func (m *mockSchedulerService) NackTask(_ context.Context, taskID, workerID, tenantID string, _ int, _ string) (int, bool, error) {
-	return 0, false, m.leaseCall("nack", taskID, workerID, tenantID)
+func (m *mockSchedulerService) NackTask(_ context.Context, taskID, workerID, tenantID string, _ coretask.Nack) (coretask.Returned, error) {
+	return coretask.Returned{}, m.leaseCall("nack", taskID, workerID, tenantID)
 }
 
 // leaseCall reports one lease-holder operation to leaseFunc, when set.

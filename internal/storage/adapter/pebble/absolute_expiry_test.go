@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -152,7 +153,7 @@ func exerciseAbsoluteState(t *testing.T, repo *TaskRepository, results *ResultRe
 			t.Fatal(e)
 		}
 	case absoluteFailedScenario, absoluteNackedScenario, absoluteRequeuedScenario:
-		if _, _, e := repo.Nack(ctx, task.ID, absoluteTestWorker, "tenant-a", 60, 100, "retry"); e != nil {
+		if _, e := repo.Nack(ctx, task.ID, absoluteTestWorker, "tenant-a", coretask.Nack{DelaySeconds: 60, Reason: "retry"}, coretask.Limits{MaxAttempts: 100}); e != nil {
 			t.Fatal(e)
 		}
 		if scenario == absoluteRequeuedScenario {
@@ -245,7 +246,10 @@ func TestAbsoluteExpiryNeverRenewsAndRejectsLateMutations(t *testing.T) {
 	clock.Store(task.ExpiresAt.Add(time.Second).UnixNano())
 	for name, run := range map[string]func() error{"heartbeat": func() error { return repo.Heartbeat(ctx, task.ID, absoluteTestWorker, "tenant-a", 60) }, "progress": func() error {
 		return repo.Progress(ctx, task.ID, absoluteTestWorker, "tenant-a", json.RawMessage(`{"step":1}`))
-	}, "abandon": func() error { return repo.Abandon(ctx, task.ID, absoluteTestWorker, "tenant-a") }, "nack": func() error { _, _, e := repo.Nack(ctx, task.ID, absoluteTestWorker, "tenant-a", 0, 100, ""); return e }, "result": func() error {
+	}, "abandon": func() error { return repo.Abandon(ctx, task.ID, absoluteTestWorker, "tenant-a") }, "nack": func() error {
+		_, e := repo.Nack(ctx, task.ID, absoluteTestWorker, "tenant-a", coretask.Nack{}, coretask.Limits{MaxAttempts: 100})
+		return e
+	}, "result": func() error {
 		return results.SaveResult(ctx, domain.ResultRecord{TaskID: task.ID}, absoluteTestTopic, "tenant-a")
 	}} {
 		if e := run(); !errors.Is(e, domain.ErrTaskExpired) {

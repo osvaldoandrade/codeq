@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -106,7 +107,7 @@ func TestMaxAttemptsIsTheNumberOfDeliveries(t *testing.T) {
 	}{
 		"nacked": {func(t *testing.T, task *domain.Task) {
 			t.Helper()
-			if _, _, err := f.repo.Nack(ctx, task.ID, countWorker, countTenant, 0, 3, "boom"); err != nil {
+			if _, err := f.repo.Nack(ctx, task.ID, countWorker, countTenant, coretask.Nack{Reason: "boom"}, coretask.Limits{MaxAttempts: 3}); err != nil {
 				t.Fatalf("nack: %v", err)
 			}
 		}, "boom"},
