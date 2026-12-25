@@ -20,6 +20,14 @@ import (
 // auth login asks for.
 const defaultIdentityAudience = "codeq-producer"
 
+// The tokens of the dev size. They name the same tenant: a worker only sees
+// the tasks of its own, and without a name each token would have a tenant to
+// itself.
+const (
+	devProducerAuthConfig = `{"token":"dev-token","subject":"producer-dev","email":"dev@codeq.local","raw":{"role":"ADMIN","tenantId":"dev-tenant"}}`
+	devWorkerAuthConfig   = `{"token":"dev-token","subject":"worker-dev","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],"eventTypes":["*"],"raw":{"tenantId":"dev-tenant"}}`
+)
+
 type installOptions struct {
 	Target             string
 	Size               string
@@ -439,9 +447,9 @@ func renderDockerInstallEnv(opts installOptions, profile installProfile) string 
 		workerJwksURL = ""
 		workerIssuer = ""
 		producerAuthProvider = "static"
-		producerAuthConfig = `{"token":"dev-token","subject":"producer-dev","email":"dev@codeq.local","raw":{"role":"ADMIN"}}`
+		producerAuthConfig = devProducerAuthConfig
 		workerAuthProvider = "static"
-		workerAuthConfig = `{"token":"dev-token","subject":"worker-dev","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],"eventTypes":["*"]}`
+		workerAuthConfig = devWorkerAuthConfig
 	}
 	lines := []string{
 		envKV("CODEQ_IMAGE", opts.Image),
@@ -484,16 +492,16 @@ func renderHelmInstallValues(opts installOptions, profile installProfile) string
 	if profile.DevAuth {
 		envMode = "dev"
 		logLevel = "debug"
-		extraEnv = `extraEnv:
+		extraEnv = fmt.Sprintf(`extraEnv:
   - name: PRODUCER_AUTH_PROVIDER
     value: static
   - name: PRODUCER_AUTH_CONFIG
-    value: '{"token":"dev-token","subject":"producer-dev","email":"dev@codeq.local","raw":{"role":"ADMIN"}}'
+    value: '%s'
   - name: WORKER_AUTH_PROVIDER
     value: static
   - name: WORKER_AUTH_CONFIG
-    value: '{"token":"dev-token","subject":"worker-dev","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],"eventTypes":["*"]}'
-`
+    value: '%s'
+`, devProducerAuthConfig, devWorkerAuthConfig)
 	}
 
 	ingressBlock := "ingress:\n  enabled: false\n"

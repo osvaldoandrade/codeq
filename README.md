@@ -151,7 +151,8 @@ codeq install --execute
 `codeq install` writes a Docker bundle (defaulting to the prebuilt
 `ghcr.io/osvaldoandrade/codeq-service` image), and `--execute` runs
 `docker compose up` for you. The server comes up on `http://localhost:8080`
-with Pebble at `./data`.
+with Pebble at `./data`. This is a development stack: the producer token and the
+worker token are both `dev-token`.
 
 Create a task over HTTP:
 
