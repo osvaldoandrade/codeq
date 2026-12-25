@@ -1,8 +1,33 @@
 # Observability
 
 Every node serves its metrics at `GET /metrics` on the HTTP port, in the text
-format of Prometheus and without a token. Scrape every node of a cluster: each one
-knows only what happens on it.
+format of Prometheus and without a token.
+
+[`deploy/observability`](../deploy/observability) has two files for them:
+
+- [`alerting-rules.yml`](../deploy/observability/alerting-rules.yml), the alerts for
+  Prometheus. [What to alert on](#what-to-alert-on) explains each of them. Give every
+  cluster a scrape job of its own, with `codeq` in its name. The `serviceMonitor` of the
+  [Helm chart](../helm/codeq/README.md#metrics-and-network-policy) does so, unless
+  `nameOverride` or `fullnameOverride` takes the word out of its names.
+- [`dashboard.json`](../deploy/observability/dashboard.json), a dashboard for Grafana
+  10.3 or later. Import it and pick the data source and the job.
+
+The [local development stack](../deploy/docker-compose/local-dev/README.md) starts
+Prometheus and Grafana with both.
+
+## Several nodes
+
+Scrape every node of a cluster and not the load balancer in front of it: each node
+knows only what happens on it. A counter goes up on the node that did the work,
+which is the leader for nearly everything that is done with tasks. So add up the
+nodes, and never look at the one that leads now:
+
+```
+sum by (command) (rate(codeq_task_created_total[5m]))
+```
+
+The counters start at 0 when a node starts. `rate` and `increase` take care of that.
 
 ## How long tasks wait and run
 
@@ -28,6 +53,156 @@ histogram_quantile(0.95, sum by (command, le) (rate(codeq_task_wait_seconds_buck
 - A delivery without an answer is not in the run, because nobody knows when the
   worker gave up. `codeq_lease_expired_total` counts those. A task that a worker
   deferred or abandoned is not in it either: it did not run.
+
+## Raft
+
+A node with Raft has these for each shard. They are read at the moment of the
+scrape.
+
+| Metric | What it tells |
+|---|---|
+| `codeq_raft_is_leader{shard}` | 1 on the node that leads the shard, 0 on the others |
+| `codeq_raft_term{shard}` | A number that every election raises |
+| `codeq_raft_last_contact_seconds{shard}` | How long ago the node heard from the leader, 0 on the leader |
+| `codeq_raft_commit_index{shard}` | The newest entry of the log that the node knows to be on more than half of the voters |
+| `codeq_raft_applied_index{shard}` | The newest entry that is in the store of the node |
+| `codeq_raft_last_snapshot_age_seconds{shard}` | The age of the newest snapshot on the node, if there is one. In a shard with few writes it grows old, and that is no problem |
+| `codeq_raft_peers{shard}` | How many nodes vote in the shard |
+
+`codeq_raft_applied_index` is 0 while a snapshot from the leader replaces the store.
+It also is 0 in a shard that nobody has ever written to, once its log was cut. Only
+the first shard is sure to have a write. In a cluster that was restored from a
+backup such a shard seems to lack about 1.8 quadrillion entries, and lacks none.
+The first write ends that. The alert and the dashboard look at how fast the log
+grows, so they leave such a shard out.
+
+## What to alert on
+
+Every alert in `alerting-rules.yml` links to its section here. The thresholds are a
+start. Change them where your tasks need others: five minutes are long for a mail
+with a password, and nothing for a nightly report.
+
+### CodeqTargetDown
+
+Prometheus gets no metrics from a node. A cluster goes on while more than half of
+its nodes are up, a single server does not. Look at the process and at the last
+lines of its log. A server that cannot write to its disk
+[stops by itself](storage-safety.md#when-an-acknowledged-write-is-on-the-disk).
+
+### CodeqMemoryPressure
+
+The heap of a node stays close to its limit, or the garbage collection takes much of
+the processor. A container is killed soon after. Give it
+[more memory](storage-safety.md#memory-sizing). The line `codeq_memory_pressure` in
+the log of the node says what is in memory. On the node that leads, most of it belongs
+to tasks that are ready or in progress.
+
+### CodeqShardWithoutLeader
+
+No node leads a shard, so nobody can create, claim or finish its tasks: these
+requests answer `503`. More than half of the voters have to be up and reach each
+other. Find out which are down or cut off. `GET /v1/codeq/raft/status` tells how a
+node sees its shards. If only Prometheus cannot reach the leader, `CodeqTargetDown`
+fires too and the shard is fine.
+
+### CodeqLeadershipUnstable
+
+A shard had more than three elections within half an hour. Each of them holds up its
+queues for some seconds. A rolling upgrade does this once. Otherwise the leader is
+too slow to answer in time, because of a slow disk or a busy processor, or the
+network between the nodes loses packets.
+
+### CodeqMemberCutOff
+
+The shard has a leader, and a node has not heard from it for 30 seconds. The other
+nodes go on without it, with one copy less. Look at the network between that node
+and the leader, on the port of Raft.
+
+### CodeqMemberBehind
+
+The store of a node lacks what the shard has written in the last two minutes or
+more, for ten minutes. When the leader fails, such a node cannot take over soon. It
+was away for long and still catches up, or it is slower than the leader: compare the
+disks and the processors.
+
+### CodeqVolumeFull
+
+The data volume of a node is over its threshold. The node refuses every create with
+`storage_capacity`. Claims and results go on, so workers make room. Enlarge the
+volume, or [delete tasks](../README.md#pause-resume-and-purge-a-queue) that nobody
+needs. [Data-volume admission](storage-safety.md#data-volume-admission-storage_capacity)
+explains the threshold.
+
+### CodeqVolumeFilling
+
+The data volume is less than ten points away from the threshold of
+[`CodeqVolumeFull`](#codeqvolumefull). There still is time to do the same.
+
+### CodeqDiskSlow
+
+One in a hundred syncs of the write-ahead log takes more than 0.1 seconds. The next
+sync waits ten times as long as the last one took, so a crash of the machine can take
+[the writes of a second](storage-safety.md#when-an-acknowledged-write-is-on-the-disk)
+or more. A slow disk also makes a leader lose its lead. Network volumes with a limit
+on operations are a common reason.
+
+### CodeqTasksWaitLong
+
+One task in twenty of a command waits for five minutes or more until a worker takes
+it. Compare with [how long the tasks run](#how-long-tasks-wait-and-run). When that
+has not changed, there are too few workers, or a
+[dispatch limit](dispatch-limits.md) holds the tasks back:
+`codeq_dispatch_throttled_total` tells about the rate.
+
+### CodeqNoTasksClaimed
+
+Tasks of a command are ready, no worker holds one, and none was claimed for ten
+minutes. Check that workers for this command run and that their token has its name,
+its tenant and the scope to claim. A
+[paused queue](../README.md#pause-resume-and-purge-a-queue) looks the same.
+
+### CodeqHighFailureRate
+
+More than a tenth of the tasks of a command that end are dead letters. The label
+`reason` of `codeq_task_completed_total` says why: `FAILED_RESULT` and
+`NOT_RETRYABLE` when a worker said so, `MAX_ATTEMPTS`, `LEASE_EXPIRED` and
+`MAX_DEFERRALS` when the attempts or the deferrals were used up. Repair the cause,
+then [put the tasks back](../README.md#dead-letter-administration).
+
+### CodeqLeaseExpirySpiking
+
+The lease of more than one in twenty claimed tasks of a command runs out. Its worker
+crashed, lost its connection or needs more time than the lease gives. The task is
+delivered again, so its work may be done twice. When `codeq_task_run_seconds` comes
+close to the lease, let the workers send heartbeats or ask for a longer lease.
+
+### CodeqRateLimitSustained
+
+Clients are over a [rate limit](limits.md#rate-limits) for ten minutes. The label
+`scope` says which one. Raise it, or slow the client down.
+
+### CodeqQuotaReached
+
+Creates are refused because a [quota](limits.md#quotas) is used up. The label `quota`
+is its setting. When it is the quota of a queue, the workers do not keep up or the
+queue is paused.
+
+### CodeqWebhookFailureRate
+
+More than a fifth of the webhooks for a command fail. The label `kind` says which:
+`task_result` tells a producer about a finished task, `queue_ready` tells a
+subscription about new ones. The receiver is down, too slow, or refuses them.
+
+### CodeqSchedulesMissed
+
+A slot of a recurring schedule passed without a task, because nobody led the shard at
+that time or the queue was full. The [history](schedules.md#history) of the schedule
+names the slot, and [missed slots](schedules.md#missed-slots) explains the choices.
+
+### CodeqTooManyCommands
+
+More commands than `metrics.maxSeries` were seen, and the rest counts together. See
+the next section.
 
 ## Series per command
 
