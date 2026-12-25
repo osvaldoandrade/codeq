@@ -155,19 +155,35 @@ func TestBodyLimitInRaftMode(t *testing.T) {
 	}
 }
 
-// TestLimitsAreDocumented holds the table of docs/limits.md to the settings:
-// every key, with its variable and its default.
+// numbersOf returns the key of every number under value, which has the key
+// prefix, and the number itself.
+func numbersOf(prefix string, value reflect.Value) (keys []string, numbers []int64) {
+	value = reflect.Indirect(value)
+	if value.Kind() != reflect.Struct {
+		return []string{prefix}, []int64{value.Int()}
+	}
+	for i := range value.NumField() {
+		k, n := numbersOf(prefix+"."+value.Type().Field(i).Tag.Get("yaml"), value.Field(i))
+		keys, numbers = append(keys, k...), append(numbers, n...)
+	}
+	return keys, numbers
+}
+
+// TestLimitsAreDocumented holds the tables of docs/limits.md to the settings:
+// every key of the limits and of the rate limits, with its variable and its
+// default.
 func TestLimitsAreDocumented(t *testing.T) {
 	doc, err := os.ReadFile("../../docs/limits.md")
 	if err != nil {
 		t.Fatal(err)
 	}
+	keys, defaults := numbersOf("limits", reflect.ValueOf(LimitsConfig{}.OrDefaults()))
+	rates, off := numbersOf("rateLimit", reflect.ValueOf(RateLimitConfig{}))
+	keys, defaults = append(keys, rates...), append(defaults, off...)
 	var variables, refused []string
-	defaults := reflect.ValueOf(LimitsConfig{}.OrDefaults())
-	for i := range defaults.NumField() {
-		key := defaults.Type().Field(i).Tag.Get("yaml")
-		variable := "LIMITS_" + strings.ToUpper(regexp.MustCompile("([A-Z])").ReplaceAllString(key, "_$1"))
-		row := fmt.Sprintf("| `limits.%s` | `%s` | `%d`", key, variable, reflect.Indirect(defaults.Field(i)).Int())
+	for i, key := range keys {
+		variable := strings.ToUpper(strings.ReplaceAll(regexp.MustCompile("([A-Z])").ReplaceAllString(key, "_$1"), ".", "_"))
+		row := fmt.Sprintf("| `%s` | `%s` | `%d`", key, variable, defaults[i])
 		if !strings.Contains(string(doc), row) {
 			t.Errorf("docs/limits.md has no row that starts with %s", row)
 		}

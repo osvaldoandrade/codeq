@@ -106,7 +106,7 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 		opts:   opts,
 	}
 	warnDevelopmentShortcuts(rt.logger, cfg)
-	warnDeprecatedSettings(rt.logger, cfg)
+	warnAboutSettings(rt.logger, cfg)
 	// The policy is built before any store opens, so a mistake in it stops
 	// the start without side effects.
 	policy, err := newWebhookPolicy(cfg)

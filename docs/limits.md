@@ -7,6 +7,7 @@ of a body, the setting that holds it.
 - [Limits of a request](#limits-of-a-request): how large, how long, how many at
   once.
 - [Quotas](#quotas): how much a tenant may keep on the server.
+- [Rate limits](#rate-limits): how many requests a tenant may send.
 - [On the streams](#on-the-streams), [command names](#command-names) and
   [limits without a setting](#limits-without-a-setting).
 
@@ -21,7 +22,7 @@ of a body, the setting that holds it.
 | `limits.maxResultBatch` | `LIMITS_MAX_RESULT_BATCH` | `100` | Results in one batch of results | `400 invalid_request` |
 | `limits.maxClaimBatch` | `LIMITS_MAX_CLAIM_BATCH` | `10` | Tasks one batch claim, or one `Ready` of a worker stream, may ask for | `400 invalid_request` |
 | `limits.minScheduleIntervalSeconds` | `LIMITS_MIN_SCHEDULE_INTERVAL_SECONDS` | `1` | How often a schedule may fire: the least number of seconds between any two of its slots, checked when it is stored | `400 invalid_request` |
-| `limits.maxReadyPerStream` | `LIMITS_MAX_READY_PER_STREAM` | `1024` | `Ready` requests that one worker stream holds open, each waiting for a task. `0` is no limit | `rate_limited` on the stream |
+| `limits.maxReadyPerStream` | `LIMITS_MAX_READY_PER_STREAM` | `1024` | `Ready` requests that one worker stream [holds open](#on-the-streams). `0` is no limit | `rate_limited` on the stream |
 
 One setting of the group refuses nothing. A claim over it waits until the tenant
 has fewer tasks in progress ([dispatch limits](dispatch-limits.md)):
@@ -89,6 +90,62 @@ its own shards, and the queue can hold more.
 The counter `codeq_quota_refused_total` has every refusal. Its label `quota` is
 the name of the setting, `maxQueuedPerQueue` for example.
 
+## Rate limits
+
+A rate limit bounds how many requests a tenant sends: `burstSize` of them at
+once, and `requestsPerMinute` after that. All tokens of the tenant share it, and
+so do HTTP and the gRPC streams.
+
+| Setting | Environment | Default | What it bounds |
+|---|---|---|---|
+| `rateLimit.producer.requestsPerMinute` | `RATE_LIMIT_PRODUCER_REQUESTS_PER_MINUTE` | `0` (none) | Creates of a tenant. A batch create over HTTP counts once, and on a producer stream every create in a batch counts. A [cancel](../README.md#cancel-a-task) and a [run of a schedule](schedules.md#run-now) count too |
+| `rateLimit.producer.burstSize` | `RATE_LIMIT_PRODUCER_BURST_SIZE` | `0` (none) | How many of them may come at once |
+| `rateLimit.worker.requestsPerMinute` | `RATE_LIMIT_WORKER_REQUESTS_PER_MINUTE` | `0` (none) | Claims of a tenant: a claim or a batch claim over HTTP, and a `Ready` on a worker stream. Each counts once, however many tasks it asks for |
+| `rateLimit.worker.burstSize` | `RATE_LIMIT_WORKER_BURST_SIZE` | `0` (none) | How many of them may come at once |
+| `rateLimit.admin.requestsPerMinute` | `RATE_LIMIT_ADMIN_REQUESTS_PER_MINUTE` | `0` (none) | Cleanups of expired tasks by a tenant |
+| `rateLimit.admin.burstSize` | `RATE_LIMIT_ADMIN_BURST_SIZE` | `0` (none) | How many of them may come at once |
+| `rateLimit.webhook.requestsPerMinute` | `RATE_LIMIT_WEBHOOK_REQUESTS_PER_MINUTE` | `0` (none) | Webhook deliveries to one URL, whatever the tenant |
+| `rateLimit.webhook.burstSize` | `RATE_LIMIT_WEBHOOK_BURST_SIZE` | `0` (none) | How many of them may go out at once |
+
+```yaml
+rateLimit:
+  worker:
+    requestsPerMinute: 60000
+    burstSize: 2000
+```
+
+A rate limit is off until both of its numbers are above zero. When only one of
+them is, the server logs a warning with the event `codeq_rate_limit_incomplete`
+as it starts, and limits nothing.
+
+What happens over the rate depends on the request:
+
+- A request over HTTP is refused with `429 rate_limited`, and `Retry-After` has
+  the seconds to wait.
+- A create on a producer stream is refused with `rate_limited` in its ack. The
+  message has the seconds to wait.
+- A `Ready` on a worker stream is not refused. The server holds it until the
+  tenant may claim again, so the workers get their tasks more slowly.
+- A webhook that says that a queue has tasks is dropped. The one with the result
+  of a task waits.
+
+Nothing else is limited. A worker can always send a heartbeat, a nack or a
+result for a task that it holds. Reads and the tasks that a schedule creates by
+itself do not count either.
+
+A stream worker sends one `Ready` for each task or, with a `BatchSize`, for each
+batch of tasks. So `rateLimit.worker` also bounds how many tasks all the workers
+of a tenant get in a minute. For the pace of one queue there is
+[`maxDispatchPerSecond`](dispatch-limits.md) in the policy of its topic.
+
+Every node counts by itself. In a cluster the leader handles all of these
+requests, so its count is the one that matters. A request that a follower
+forwards to it counts once. A new leader starts with the full `burstSize`.
+
+The counter `codeq_rate_limit_hits_total` has every request over a rate, with
+the labels `scope` (`producer`, `worker`, `admin` or `webhook`) and `operation`.
+A `Ready` that has to wait counts once.
+
 ## On the streams
 
 The same limits hold on the producer and the worker stream, and the refusal
@@ -98,9 +155,16 @@ arrives as the `code` of the ack ([errors](errors.md#streams)):
   `result_json` and `error` of a result. The payloads of a batch count
   together, as in the body of an HTTP batch.
 - A batch over a limit is refused as a whole, with the code on every ack.
-- A `Ready` over a limit is answered with a `ServerError`.
-  `workerclient.Client.Run` then returns the error. A worker whose `BatchSize`
-  is larger than `maxClaimBatch` needs a higher limit or a smaller batch.
+- A `Ready` for more tasks than `maxClaimBatch` is answered with a
+  `ServerError`, and `workerclient.Client.Run` returns the error. A worker whose
+  `BatchSize` is larger needs a higher limit or a smaller batch.
+- A `Ready` is open until the server answers it, and a worker has one open for
+  each free slot. `maxReadyPerStream` bounds the open ones, so that a faulty
+  worker cannot make the server hold any number of them. The default is far above
+  the slots of a usual worker. Raise it for a worker with a larger `Concurrency`:
+  a `Ready` beyond the limit is answered with a `ServerError` that has the code
+  `rate_limited`, and is dropped. `codeq_rate_limit_hits_total` counts it with the
+  operation `open_ready`.
 - Both listeners receive messages of up to four times `maxBodyBytes`, and at
   least 1 MiB, so that a message somewhat over the limit is still answered. A
   larger one ends the stream with `RESOURCE_EXHAUSTED`.

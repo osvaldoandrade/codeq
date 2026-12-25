@@ -134,17 +134,31 @@ webhooks:
   # Env: WEBHOOKS_DENY_PRIVATE_NETWORKS.
   denyPrivateNetworks: true
 
-# === Rate Limiting ===
+# === Rate limits ===
+# How many requests a tenant may send, whatever token it uses, over HTTP and on
+# the gRPC streams together: burstSize at once and requestsPerMinute after that.
+# A limit is off, which is the default, while one of its numbers is 0. See
+# docs/limits.md.
 rateLimit:
+  # Creates, cancels and runs of a schedule. A batch create counts once over HTTP;
+  # on a stream every create in it counts.
+  # Env: RATE_LIMIT_PRODUCER_REQUESTS_PER_MINUTE, RATE_LIMIT_PRODUCER_BURST_SIZE.
   producer:
-    requestsPerMinute: 1000
-    burstSize: 100
+    requestsPerMinute: 0
+    burstSize: 0
+  # Claims, and every Ready of a worker stream. The limit also bounds how many
+  # tasks the stream workers of a tenant get, so do not set it too low.
+  # Env: RATE_LIMIT_WORKER_REQUESTS_PER_MINUTE, RATE_LIMIT_WORKER_BURST_SIZE.
   worker:
-    requestsPerMinute: 500
-    burstSize: 50
+    requestsPerMinute: 0
+    burstSize: 0
+  # Webhook deliveries to one URL, whatever the tenant.
+  # Env: RATE_LIMIT_WEBHOOK_REQUESTS_PER_MINUTE, RATE_LIMIT_WEBHOOK_BURST_SIZE.
   webhook:
     requestsPerMinute: 100
     burstSize: 10
+  # Cleanups of expired tasks.
+  # Env: RATE_LIMIT_ADMIN_REQUESTS_PER_MINUTE, RATE_LIMIT_ADMIN_BURST_SIZE.
   admin:
     requestsPerMinute: 100
     burstSize: 10

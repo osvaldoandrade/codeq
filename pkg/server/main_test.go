@@ -245,6 +245,20 @@ func TestValidateNamesTheSettingsOfTheCatalogs(t *testing.T) {
 	}
 }
 
+// A rate limit without one of its numbers limits nothing. That is no error, and
+// the check says so.
+func TestValidateNamesARateLimitThatLimitsNothing(t *testing.T) {
+	env := map[string]string{"CODEQ_CONFIG_PATH": writeFile(t, "identityAudience: codeq-producer\n"), "RATE_LIMIT_WORKER_REQUESTS_PER_MINUTE": "600"}
+	_, stderr, status := run(t, env, "--validate")
+	if want := "[WARN] rateLimit.worker limits nothing: it needs requestsPerMinute and burstSize, both above 0\n"; status != 0 || stderr != want {
+		t.Errorf("exit status %d, standard error:\n%s\nwant 0 and %s", status, stderr, want)
+	}
+	env["RATE_LIMIT_WORKER_BURST_SIZE"] = "60"
+	if _, stderr, status := run(t, env, "--validate"); status != 0 || stderr != "" {
+		t.Errorf("with both numbers: exit status %d, standard error:\n%s\nwant 0 and nothing", status, stderr)
+	}
+}
+
 // With the setting on the server would do less than the configuration says, so
 // neither the check nor the start goes on.
 func TestAllowProducerAsWorkerStopsTheStartWhenItIsOn(t *testing.T) {
