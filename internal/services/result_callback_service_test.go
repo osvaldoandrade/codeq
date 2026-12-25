@@ -2,11 +2,15 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -54,13 +58,28 @@ func TestResultCallbackServiceSendNoWebhook(t *testing.T) {
 	svc.Send(context.Background(), task, rec)
 }
 
+// TestResultCallbackServiceSendWithWebhook: the webhook of a task gets its
+// result, signed. The receiver is local and accepts it, so nothing is left to
+// retry: the retries of a refused callback go on after the test, and put their
+// spans among those that a later test records.
 func TestResultCallbackServiceSendWithWebhook(t *testing.T) {
-	svc := NewResultCallbackService(slog.Default(), "secret", 3, 1, 10, nil, ratelimit.Bucket{}, nil)
+	type callback struct {
+		TaskID, Status string
+		signed         bool
+	}
+	calls := make(chan callback, 3)
+	hook := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got := callback{signed: r.Header.Get("X-CodeQ-Signature") != ""}
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		calls <- got
+	}))
+	defer hook.Close()
+	svc := NewResultCallbackService(slog.Default(), "secret", 3, 1, 10, nil, ratelimit.Bucket{}, hook.Client())
 
 	task := domain.Task{
 		ID:      "task-123",
 		Command: domain.CmdGenerateMaster,
-		Webhook: "https://example.com/webhook",
+		Webhook: hook.URL,
 	}
 
 	result := map[string]any{"output": "success"}
@@ -71,11 +90,16 @@ func TestResultCallbackServiceSendWithWebhook(t *testing.T) {
 		CompletedAt: time.Now().UTC(),
 	}
 
-	// Send is async (goroutine), so just verify it doesn't panic
 	svc.Send(context.Background(), task, rec)
 
-	// Give it a moment to start (though we can't verify success without a mock server)
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case got := <-calls:
+		if want := (callback{"task-123", string(domain.StatusCompleted), true}); got != want {
+			t.Fatalf("callback %+v, want %+v", got, want)
+		}
+	case <-time.After(wait.DefaultTimeout):
+		t.Fatal("no callback")
+	}
 }
 
 func TestResultCallbackServiceBackoffDelay(t *testing.T) {

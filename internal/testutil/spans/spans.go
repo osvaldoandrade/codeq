@@ -24,7 +24,9 @@ const (
 
 // Record installs a tracer provider that keeps every span in memory, for the
 // time of one test, and returns the exporter that has them. The provider is
-// global to the process, so the test must not run in parallel with others.
+// global to the process, so the test must not run in parallel with others, and
+// a goroutine that an earlier test left running records here too: look at the
+// spans of the own trace only (InTrace).
 func Record(tb testing.TB) *tracetest.InMemoryExporter {
 	tb.Helper()
 	exporter := tracetest.NewInMemoryExporter()
@@ -32,6 +34,18 @@ func Record(tb testing.TB) *tracetest.InMemoryExporter {
 	install(tb, provider)
 	tb.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
 	return exporter
+}
+
+// InTrace returns the recorded spans of the trace with the given ID, in the
+// order they ended.
+func InTrace(recorded *tracetest.InMemoryExporter, traceID string) tracetest.SpanStubs {
+	var out tracetest.SpanStubs
+	for _, span := range recorded.GetSpans() {
+		if span.SpanContext.TraceID().String() == traceID {
+			out = append(out, span)
+		}
+	}
+	return out
 }
 
 // Discard installs a tracer provider that records nothing, for the time of one

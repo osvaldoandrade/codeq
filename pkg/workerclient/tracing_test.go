@@ -50,9 +50,9 @@ func TestHandlerRunsInASpanOfItsTask(t *testing.T) {
 	} {
 		recorded.Reset()
 		seen := handled(ctx, task, tc.result)
-		all := recorded.GetSpans()
+		all := spans.InTrace(recorded, spans.TraceID)
 		if len(all) != 1 {
-			t.Fatalf("%s: recorded %+v, want one span", name, all)
+			t.Fatalf("%s: in the trace of the task %+v, want one span", name, all)
 		}
 		span := all[0]
 		if span.Name != "codeq.task.handle" || span.SpanKind != trace.SpanKindConsumer || spans.Parent(span.Parent) != spans.TraceParent {
