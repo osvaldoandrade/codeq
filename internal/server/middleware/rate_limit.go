@@ -18,6 +18,13 @@ func RateLimitProducer(lim ratelimit.Limiter, cfg *config.Config) gin.HandlerFun
 	return rateLimitBearer(lim, "producer", "create_task", cfg.RateLimit.Producer)
 }
 
+// RateLimitCancel counts a cancel against the limit of the producer, like a
+// create: a cancel of a waiting task looks for it in its queue, so it can cost
+// the server more than the create did.
+func RateLimitCancel(lim ratelimit.Limiter, cfg *config.Config) gin.HandlerFunc {
+	return rateLimitBearer(lim, "producer", "cancel_task", cfg.RateLimit.Producer)
+}
+
 func RateLimitWorkerClaim(lim ratelimit.Limiter, cfg *config.Config) gin.HandlerFunc {
 	return rateLimitBearer(lim, "worker", "claim", cfg.RateLimit.Worker)
 }

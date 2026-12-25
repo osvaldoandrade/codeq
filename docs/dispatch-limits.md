@@ -21,7 +21,8 @@ whatever its limits allow, and uses up none of them.
 
 A task is in progress from the moment a worker claims it until its result is
 stored, the worker gives it back (nack, defer or abandon), or its lease runs
-out.
+out. One that is [cancelled](../README.md#cancel-a-task) meanwhile counts until
+its worker lets go of it.
 
 ```bash
 curl -X PUT http://localhost:8080/v1/codeq/admin/topics/render \

@@ -31,12 +31,13 @@ const (
 )
 
 var routeScopes = map[string][]string{
-	// Creating and reading tasks asks for a valid token and no scope.
-	"POST /v1/codeq/tasks":           nil,
-	"POST /v1/codeq/tasks/batch":     nil,
-	"GET /v1/codeq/tasks/:id":        nil,
-	"GET /v1/codeq/tasks/:id/result": nil,
-	"GET /v1/codeq/raft/status":      nil,
+	// Creating, reading and canceling tasks asks for a valid token and no scope.
+	"POST /v1/codeq/tasks":            nil,
+	"POST /v1/codeq/tasks/batch":      nil,
+	"POST /v1/codeq/tasks/:id/cancel": nil,
+	"GET /v1/codeq/tasks/:id":         nil,
+	"GET /v1/codeq/tasks/:id/result":  nil,
+	"GET /v1/codeq/raft/status":       nil,
 
 	"POST /v1/codeq/tasks/claim":                         {auth.ScopeClaim},
 	"POST /v1/codeq/tasks/claim/batch":                   {auth.ScopeClaim},
@@ -75,13 +76,16 @@ var routeScopes = map[string][]string{
 	"POST /v1/codeq/admin/tasks/cleanup":               {auth.ScopeDLQManage},
 }
 
-// scopesWithoutARoute exist for features that are still to come.
-var scopesWithoutARoute = []string{auth.ScopeTasksCancel}
+// wideningScopes open nothing by themselves: they let a token do more on a route
+// that every token may call. TestWhoMayCancelATask has what that is.
+var wideningScopes = map[string]string{
+	auth.ScopeTasksCancel: "POST /v1/codeq/tasks/:id/cancel",
+}
 
 // tableScopes are the scopes of the table that a token may carry next to
 // others.
 func tableScopes() []string {
-	all := slices.Clone(scopesWithoutARoute)
+	all := slices.Collect(maps.Keys(wideningScopes))
 	for _, scopes := range routeScopes {
 		all = append(all, scopes...)
 	}
@@ -250,8 +254,8 @@ func TestDocumentedScopes(t *testing.T) {
 	}
 	param := regexp.MustCompile(`:(\w+)`)
 	want := map[string][]string{}
-	for _, scope := range scopesWithoutARoute {
-		want[scope] = nil
+	for scope, row := range wideningScopes {
+		want[scope] = []string{param.ReplaceAllString(row, "{$1}")}
 	}
 	for row, scopes := range routeScopes {
 		if len(scopes) == 0 {

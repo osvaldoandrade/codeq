@@ -26,7 +26,7 @@ may add codes.
 | `forbidden` | 403 | The token is valid and does not allow the request, for example because a [scope](security/scopes.md) is missing. The message says what is. |
 | `binding_scope_denied` | 403 | The binding inside a binding-scoped token is not valid. |
 | `route_not_allowed` | 403 | A binding-scoped token was used on a route its policy does not cover. |
-| `event_type_not_allowed` | 403 | The token does not cover the command: a claim or a subscription outside its event types, or a create of a reserved `cf-` command. |
+| `event_type_not_allowed` | 403 | The token does not cover the command: a claim or a subscription outside its event types, or a create or a cancel of a reserved `cf-` command. |
 | `webhook_not_allowed` | 403 | A binding-scoped token tried to set a `webhook`. |
 | `not_lease_owner` | 403 | Another worker holds the lease of the task. A binding-scoped token gets it for every task it does not hold, an unknown one included. |
 | `batch_refused` | 403 | Producer stream only: another create of the batch was refused, so none of it was created. |
@@ -78,7 +78,9 @@ order:
 3. Another worker holds it: `403 not_lease_owner`.
 
 A worker that gets any of the three has lost the task. It should stop working
-on it. A result that arrives twice gets `task_not_in_progress` the second
+on it. A result with the status `CANCELLED` passes one more check: when nobody has
+asked to cancel the task it gets `409 cancel_not_requested`, and the worker still
+holds the task. A result that arrives twice gets `task_not_in_progress` the second
 time.
 
 The end of the lease alone refuses nothing. A worker that is late still acts on

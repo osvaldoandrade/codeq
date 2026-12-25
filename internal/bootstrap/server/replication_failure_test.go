@@ -87,7 +87,8 @@ func newReplicatedApp(t *testing.T) *replicatedApp {
 	queueStates, err := pebblestore.OpenQueueStateStore(db)
 	must(err)
 	discard := slog.New(slog.DiscardHandler)
-	scheduler := services.NewSchedulerService(tasks, nil, nil, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900)
+	scheduler := services.NewSchedulerService(tasks, nil, nil, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900,
+		services.WithCancellation(func() error { return nil }))
 	app := &Application{
 		Config:    &config.Config{},
 		Engine:    (&pebbleRuntime{cfg: &config.Config{}, logger: discard}).httpEngine(),
@@ -150,6 +151,7 @@ func newReplicatedApp(t *testing.T) *replicatedApp {
 	out.writes = map[string]writeRequest{
 		"POST /v1/codeq/tasks":                               {pathTasks, "admin", map[string]any{keyCommand: command, keyPayload: 1}},
 		"POST /v1/codeq/tasks/batch":                         {pathTasksBatch, "admin", map[string]any{keyTasks: []any{map[string]any{keyCommand: command, keyPayload: 1}, map[string]any{keyCommand: command, keyPayload: 2}}}},
+		"POST /v1/codeq/tasks/:id/cancel":                    {pathTasks + "/" + waiting + "/cancel", "admin", nil},
 		"POST /v1/codeq/tasks/claim":                         {pathClaim, worker, map[string]any{keyCommands: []string{command}}},
 		"POST /v1/codeq/tasks/claim/batch":                   {pathClaim + "/batch", worker, map[string]any{keyCommands: []string{command}, "count": 1}},
 		"POST /v1/codeq/tasks/:id/heartbeat":                 {pathTasks + "/" + held + "/heartbeat", worker, map[string]any{}},

@@ -27,6 +27,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/worker"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
@@ -69,7 +70,10 @@ type pebbleRuntime struct {
 	topicStore    *pebblestore.TopicStore
 	queueStates   *pebblestore.QueueStateStore
 	guard         *diskguard.Guard
-	monitorDone   chan struct{}
+	// workers are the open worker streams. The scheduler tells them of cancel
+	// requests.
+	workers     *worker.Sessions
+	monitorDone chan struct{}
 	// dataDir is the data directory, checked against numShards.
 	dataDir *datadir.Directory
 	// gate answers which features the cluster may use. Whatever writes a
@@ -585,6 +589,7 @@ func policyDefaults(cfg *config.Config) queuetopic.Policy {
 
 func (rt *pebbleRuntime) finish() (*Application, error) {
 	rt.limiter = ratelimit.NewInMemoryLimiter()
+	rt.workers = worker.NewSessions()
 	rt.startTracing()
 	notifier, cleanup, callback := rt.notificationServices()
 	rt.startReapers(callback)
@@ -595,6 +600,8 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 		services.WithWebhookPolicy(rt.webhookPolicy),
 		services.WithLimits(declaredLimits(rt.cfg)),
 		services.WithMaxDeferralsDefault(rt.cfg.MaxDeferralsDefault),
+		services.WithCancellation(func() error { return rt.gate.Require(clusterversion.Cancellation) }),
+		services.WithCancelNotice(rt.workers.CancelTask),
 	)
 	results := services.NewResultsService(
 		rt.resultRepo, providers.NewLocalUploader(rt.cfg.LocalArtifactsDir), callback, rt.logger, time.Now, rt.loc,
@@ -862,7 +869,7 @@ func installValidator(scope *auth.Scope, installed *auth.Validator, provider aut
 }
 
 func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.SchedulerService, results services.ResultsService) (*Application, error) {
-	workerStream, err := startWorkerStreamServer(rt.cfg, scheduler, results, app.WorkerValidator, app.ProducerValidator, rt.logger)
+	workerStream, err := startWorkerStreamServer(rt.cfg, scheduler, results, app.WorkerValidator, app.ProducerValidator, rt.workers, rt.logger)
 	if err != nil {
 		rt.closeAfterFailure()
 		return nil, err

@@ -24,8 +24,9 @@ const (
 	ScopeQueuesManage = "codeq:queues:manage"
 	// ScopeDLQManage opens what requeues and what removes tasks.
 	ScopeDLQManage = "codeq:dlq:manage"
-	// ScopeTasksCancel is reserved for canceling a task. No route asks for it
-	// yet.
+	// ScopeTasksCancel lets a token cancel every task of its tenant. Without it
+	// a token cancels the tasks it may create, which leaves out the reserved cf-
+	// commands that its event types do not name.
 	ScopeTasksCancel = "codeq:tasks:cancel"
 
 	// ScopeTopicsManage opens the topic routes. It is reserved for the topic
