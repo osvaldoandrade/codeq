@@ -28,6 +28,10 @@
 // part is small enough to wait in memory until its length is known, and it is
 // all that the writer ever holds.
 //
+// The archive is everything a tenant has stored: payloads, results, webhook
+// URLs with the credentials in them. It is sent to the client and nowhere else;
+// the node writes no copy of it to its own disk.
+//
 // # What a backup is a backup of
 //
 // The node that writes the archive leads every shard, or runs without Raft. For
@@ -40,11 +44,29 @@
 //     archive;
 //   - nothing else is in it than whole, committed writes: a write is one atomic
 //     batch, on the leader too, and a batch is in the view or it is not;
-//   - each shard is consistent in itself. The views of two shards are some
-//     milliseconds apart. The first shard, with the topics and the schedules, is
-//     the oldest, so no schedule says about itself that it has created a task
-//     which the archive lacks;
+//   - each shard is consistent in itself, and the views of two shards are some
+//     milliseconds apart;
 //   - it does not matter who leads while the archive is being sent.
+//
+// What has to agree lies in one shard, and so in one view:
+//
+//   - A task, its place in the queue and the mapping of its idempotency or
+//     deduplication key are written by one batch.
+//   - A schedule and the tasks of its slots are both in the first shard. A slot
+//     creates its task and then the schedule moves on, in two writes. A view
+//     between the two holds the task, and a schedule that is about to fire the
+//     slot again: that create finds the task by the key of the slot. The other
+//     way round, a schedule that has moved on and a task that is missing, would
+//     be a lost run. No view shows it, because the task was written first.
+//
+// The first shard is also captured first. It holds what is said about the
+// others, the topics, the pauses and the schedules, and that is never ahead of
+// the tasks in them.
+//
+// What remains is the order between the tasks of two shards. A client creates
+// two tasks, one after the other, while the views are taken: the archive can
+// hold the second and lack the first, when the shard of the first was captured
+// already. Both came after the request for the backup, so it promises neither.
 //
 // The archive holds no Raft log, no vote and nothing else that belongs to one
 // node, and no configuration.
