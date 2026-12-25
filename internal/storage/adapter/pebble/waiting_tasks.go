@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -152,14 +153,59 @@ func (w *WaitingTasks) takePlace(ctx context.Context, cmd domain.Command, tenant
 	if w.declared.MaxQueuedPerQueue <= 0 {
 		return nil, nil
 	}
-	for _, s := range w.shards {
-		if err := s.countIfLed(ctx); err != nil {
-			return nil, err
-		}
+	if err := w.countLed(ctx); err != nil {
+		return nil, err
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	q := w.queueLocked(refOf(cmd, tenantID))
+	return w.takePlaceLocked(refOf(cmd, tenantID))
+}
+
+// takePlaces is takePlace for tasks that belong together and are created by one or
+// more commits. It returns the places of each commit, in the order of commits. If
+// one of the queues is full, none of the tasks gets a place, and the error says
+// which queue it is.
+func (w *WaitingTasks) takePlaces(ctx context.Context, commits [][]domain.Command, tenantID string) ([][]*place, error) {
+	places := make([][]*place, len(commits))
+	for i, commands := range commits {
+		places[i] = make([]*place, len(commands))
+	}
+	if w.declared.MaxQueuedPerQueue <= 0 {
+		return places, nil
+	}
+	if err := w.countLed(ctx); err != nil {
+		return nil, err
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for i, commands := range commits {
+		for j, cmd := range commands {
+			p, err := w.takePlaceLocked(refOf(cmd, tenantID))
+			if err != nil {
+				for _, taken := range slices.Concat(places...) {
+					taken.leaveLocked()
+				}
+				return nil, domain.ErrQueueFull.Withf("%s: %s", cmd, domain.AsError(err).Message)
+			}
+			places[i][j] = p
+		}
+	}
+	return places, nil
+}
+
+// countLed makes sure that the shards which this node leads are counted.
+func (w *WaitingTasks) countLed(ctx context.Context) error {
+	for _, s := range w.shards {
+		if err := s.countIfLed(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// takePlaceLocked is takePlace for a caller that holds mu.
+func (w *WaitingTasks) takePlaceLocked(ref queueRef) (*place, error) {
+	q := w.queueLocked(ref)
 	if err := countRefusal(quotaTasks, w.declared.Task(q.all.Total()+q.places)); err != nil {
 		w.tidyLocked(q)
 		return nil, err

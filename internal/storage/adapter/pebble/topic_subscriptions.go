@@ -140,12 +140,36 @@ func (s *TopicStore) GetSubscription(ctx context.Context, tenantID, topic, name 
 func (s *TopicStore) Subscriptions(ctx context.Context, tenantID, topic string, limit int, cursor string) (queuetopic.SubscriptionPage, error) {
 	subs, next, err := s.subscriptions(ctx, tenantID, topic, limit, cursor)
 	if err == nil && len(subs) == 0 { // a topic that has some is there: it is not deleted before them
-		_, err = s.Get(ctx, tenantID, topic)
+		_, err = s.topic(ctx, tenantID, topic)
 	}
 	if err != nil {
 		return queuetopic.SubscriptionPage{}, err
 	}
 	return queuetopic.SubscriptionPage{Subscriptions: subs, NextCursor: next}, nil
+}
+
+// topic is Get for a caller that wants a topic, and not what governs a queue: the
+// queue of a subscription has a policy, but nobody can publish or subscribe to it.
+func (s *TopicStore) topic(ctx context.Context, tenantID, name string) (queuetopic.Topic, error) {
+	if _, _, isSubscription := queuetopic.SplitSubscription(name); isSubscription {
+		return queuetopic.Topic{}, &queuetopic.NotFoundError{TopicID: queuetopic.PhysicalID(tenantID, name)}
+	}
+	return s.Get(ctx, tenantID, name)
+}
+
+// published reads what a publish to a topic depends on, the topic and its
+// subscriptions, or returns a NotFoundError. The caller holds the lock of the
+// topic for reading. Only the leader knows the subscriptions as they are.
+func (s *TopicStore) published(ctx context.Context, tenantID, topic string) (queuetopic.Topic, []queuetopic.Subscription, error) {
+	if err := s.checkWrite(ctx); err != nil {
+		return queuetopic.Topic{}, nil, err
+	}
+	stored, err := s.topic(ctx, tenantID, topic)
+	if err != nil {
+		return queuetopic.Topic{}, nil, err
+	}
+	subs, err := s.readSubscriptions(ctx, tenantID, topic)
+	return stored, subs, err
 }
 
 // DeleteSubscription removes a subscription, and does nothing when there is

@@ -133,6 +133,9 @@ func TestSubscriptionLifecycle(t *testing.T) {
 		t.Fatalf("after the deletion: %v", err)
 	}
 	expectSubscriptions(t, store, "acme", "events", "audit")
+	if _, err := store.Subscriptions(ctx, "acme", "events:audit", 10, ""); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("the subscriptions of a subscription: %v", err)
+	}
 }
 
 // The queue of a subscription works under the policy of the subscription, from

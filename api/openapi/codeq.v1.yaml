@@ -4017,6 +4017,21 @@ components:
         traceState:
           description: The vendor part of the trace context.
           type: string
+        messageId:
+          description: |
+            The message that the task was made of, if it was published to a topic. All
+            tasks of a message have the same one.
+          type: string
+        subscription:
+          description: The subscription of the topic that the task is for.
+          type: string
+        recipients:
+          description: |
+            The names of all subscriptions that the message was for. The tasks of the
+            names in one list were stored together, and the lists one after the other.
+            The answer to a claim does not have it.
+          type: array
+          items: {type: array, items: {type: string}}
         tenantId:
           description: The tenant of the task.
           type: string

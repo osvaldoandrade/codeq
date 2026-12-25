@@ -295,7 +295,7 @@ func (r *TaskRepository) completeClaim(ctx context.Context, workerID, tenantID s
 	r.leases.grant(h.id, leaseEntry{workerID: workerID, cmd: cmd, tenantID: tenantID, untilU: taskLeaseUnix(leaseUntil), place: h.place}, h.room)
 	r.db.dropRetiredLease(&t)
 	countWait(row, now)
-	t.AttemptLog = nil // see repository.TaskRepository
+	trimForWorker(&t)
 	return &t, claimTaken, nil
 }
 
@@ -306,6 +306,10 @@ func countWait(row *domain.Task, claimed time.Time) {
 	wait := max(claimed.Sub(row.UpdatedAt), 0)
 	metrics.TaskWaitSeconds.WithLabelValues(metrics.Command(row.Command)).Observe(wait.Seconds())
 }
+
+// trimForWorker takes off a claimed task what is not for its worker (see
+// repository.TaskRepository). The stored task keeps it.
+func trimForWorker(t *domain.Task) { t.AttemptLog, t.Recipients = nil, nil }
 
 // expiredSinceRead reports a lease commit refused because the row's absolute
 // deadline passed after it was read. The commit wrote nothing, and the row is
@@ -665,7 +669,7 @@ func (r *TaskRepository) commitClaimMany(workerID string, leaseSeconds int, drop
 		if err := r.stageClaim(b, c.pendingKey, c.seq, &t, now); err != nil {
 			return nil, nil, err
 		}
-		t.AttemptLog = nil // see repository.TaskRepository
+		trimForWorker(&t)
 		out = append(out, &t)
 		leases = append(leases, taskLeaseUnix(taskLease))
 	}

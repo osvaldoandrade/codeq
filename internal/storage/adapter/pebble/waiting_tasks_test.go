@@ -977,6 +977,28 @@ func TestRecountWaitsForACommitThatNobodyCounts(t *testing.T) {
 	}
 }
 
+// TestPublishOverAnEntryThatIsThere: so it is for the delayed copies of a message.
+// One of the two has its entry already.
+func TestPublishOverAnEntryThatIsThere(t *testing.T) {
+	for name, declared := range map[string]limits.Limits{"no quota": {}, "a quota": {MaxQueuedPerQueue: 10}} {
+		t.Run(name, func(t *testing.T) {
+			f := newFannedWith(t, declared, "audit", "billing")
+			m := message("m-1")
+			m.VisibleAt = f.tasks.now().Add(time.Hour)
+			if err := f.db.Set(KeyDelayed("events:billing", "acme", unixSeconds(m.VisibleAt), "m-1:billing"), nil); err != nil {
+				t.Fatal(err)
+			}
+			f.publish(m)
+			requireCounted(t, "after the publish", f.waiting, f.db)
+			for _, queue := range []domain.Command{"events:audit", "events:billing"} {
+				if got := f.waiting.Of(queue, "acme"); got != (WaitingCount{Delayed: 1}) {
+					t.Errorf("counted %+v in %s, want its one copy", got, queue)
+				}
+			}
+		})
+	}
+}
+
 // TestLastWriteToAnEntryDecides: a batch may touch one entry several times, and
 // may write what is there already or delete what is not.
 func TestLastWriteToAnEntryDecides(t *testing.T) {

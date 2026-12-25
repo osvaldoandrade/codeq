@@ -348,7 +348,7 @@ type gateCase struct {
 // applied its log yet, what its predecessor acknowledged. Every operation
 // must answer as if the store were current (#814).
 func TestNewLeaderDecidesFromItsWholeLog(t *testing.T) {
-	for _, group := range [][]gateCase{createCases(), leaseCases(), resultCases(), cancelCases(), requestedCases(), adminCases(), callbackCases(), catalogCases(), queueStateCases()} {
+	for _, group := range [][]gateCase{createCases(), publishCases(), leaseCases(), resultCases(), cancelCases(), requestedCases(), adminCases(), callbackCases(), catalogCases(), queueStateCases()} {
 		for _, tc := range group {
 			t.Run(tc.name, func(t *testing.T) {
 				f := newFailover(t)
@@ -420,6 +420,48 @@ func createCases() []gateCase {
 					r.t.Fatalf("the create joined task %s, which a worker holds", again.ID)
 				}
 			},
+		},
+	}
+}
+
+// publishCases are about the topic "events" of "acme", which starts with the
+// subscription billing.
+func publishCases() []gateCase {
+	ctx := context.Background()
+	subscribed := func(r *gateRun) {
+		storeTopic(r.t, r.before.topics, mustTopic(r.t, "acme", 0, testNow))
+		storeSubscription(r.t, r.before.topics, subscriptionOf(r.t, "acme", "billing", 5, testNow))
+	}
+	publish := func(r *gateRun, v *voter, repeated bool, stored int, want string) {
+		r.t.Helper()
+		out, err := NewPublisher(v.topics, v.tasks).Publish(ctx, message("m-1"))
+		r.must(err)
+		if out.Repeated != repeated || out.Stored != stored || receivers(out) != want {
+			r.t.Fatalf("publish %+v; want %d copies stored of those for %q", out, stored, want)
+		}
+	}
+	return []gateCase{
+		{
+			name:  "repeated publish",
+			first: subscribed,
+			acked: func(r *gateRun) { publish(r, r.before, false, 1, "billing") },
+			act:   func(r *gateRun) { publish(r, r.after, true, 0, "billing") },
+		},
+		{
+			name:  "publish after a subscription was stored",
+			first: subscribed,
+			acked: func(r *gateRun) {
+				storeSubscription(r.t, r.before.topics, subscriptionOf(r.t, "acme", "audit", 5, testNow))
+			},
+			act: func(r *gateRun) { publish(r, r.after, false, 2, "audit billing") },
+		},
+		{
+			name:  "publish after a subscription was deleted",
+			first: subscribed,
+			acked: func(r *gateRun) {
+				r.must(r.before.topics.DeleteSubscription(ctx, "acme", "events", "billing", vacant))
+			},
+			act: func(r *gateRun) { publish(r, r.after, false, 0, "") },
 		},
 	}
 }
@@ -1020,6 +1062,10 @@ func TestFollowerAnswersNotLeaderBeforeItReads(t *testing.T) {
 		},
 		"nack": func() error {
 			_, err := v.scheduler.NackTask(ctx, "unknown", gateWorker, gateTenant, coretask.Nack{})
+			return err
+		},
+		"publish": func() error {
+			_, err := NewPublisher(v.topics, v.tasks).Publish(ctx, message("m-1"))
 			return err
 		},
 		"cancel": func() error { _, err := v.cancel("unknown"); return err },
