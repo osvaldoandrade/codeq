@@ -18,11 +18,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
+	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
@@ -86,6 +88,8 @@ type bindingSuite struct {
 	// producerConn and workerConn are dialed on first use and carry every
 	// stream the suite opens.
 	producerConn, workerConn *grpc.ClientConn
+	// engine is the router the suite serves, with every registered route.
+	engine *gin.Engine
 }
 
 func newBindingSuite(t *testing.T, fsync ...bool) *bindingSuite {
@@ -130,6 +134,7 @@ func newBindingSuiteWith(t *testing.T, prepare func(cfg *config.Config)) *bindin
 		_ = application.TracingShutdown(ctx)
 	})
 	SetupMappings(application)
+	s.engine = application.Engine
 	server := httptest.NewServer(application.Engine)
 	t.Cleanup(server.Close)
 	s.base = server.URL
@@ -145,6 +150,32 @@ func newBindingSuiteWith(t *testing.T, prepare func(cfg *config.Config)) *bindin
 		}
 	})
 	return s
+}
+
+// suiteData opens the data directory the suite's server is about to open,
+// passes it to write and closes it again.
+func suiteData(t *testing.T, cfg *config.Config, write func(db *pebblestore.DB, repo *pebblestore.TaskRepository)) {
+	t.Helper()
+	var persistence struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(cfg.PersistenceConfig, &persistence); err != nil || persistence.Path == "" {
+		t.Fatalf("data directory of the suite: %q, %v", cfg.PersistenceConfig, err)
+	}
+	db, err := pebblestore.Open(pebblestore.Options{Path: persistence.Path})
+	if err != nil {
+		t.Fatalf("open the data directory: %v", err)
+	}
+	defer func() {
+		if err := db.Close(); err != nil {
+			t.Fatalf("close the data directory: %v", err)
+		}
+	}()
+	repo, err := pebblestore.OpenTaskRepository(db, time.UTC, topicTestBackoffPolicy, 1, 3)
+	if err != nil {
+		t.Fatalf("open the task repository: %v", err)
+	}
+	write(db, repo)
 }
 
 // producerStreams returns the suite's connection to the producer stream

@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -243,30 +242,15 @@ func (s *bindingSuite) idempotencyProducerStream() {
 // releases up to v0.5.15 stored: the client key alone. It returns the task ID.
 func seedMappingFromBeforeTheUpgrade(t *testing.T, cfg *config.Config, clientKey, tenant string) string {
 	t.Helper()
-	var persistence struct {
-		Path string `json:"path"`
-	}
-	if err := json.Unmarshal(cfg.PersistenceConfig, &persistence); err != nil || persistence.Path == "" {
-		t.Fatalf("data directory of the suite: %q, %v", cfg.PersistenceConfig, err)
-	}
-	db, err := pebblestore.Open(pebblestore.Options{Path: persistence.Path})
-	if err != nil {
-		t.Fatalf("open the data directory: %v", err)
-	}
-	defer func() {
-		if err := db.Close(); err != nil {
-			t.Fatalf("close the data directory: %v", err)
+	var id string
+	suiteData(t, cfg, func(_ *pebblestore.DB, repo *pebblestore.TaskRepository) {
+		task, err := repo.Enqueue(context.Background(), bindingTopic, `{"from":"before the upgrade"}`, 0, "", 3, clientKey, "", "", time.Time{}, tenant)
+		if err != nil {
+			t.Fatalf("seed the task: %v", err)
 		}
-	}()
-	repo, err := pebblestore.OpenTaskRepository(db, time.UTC, topicTestBackoffPolicy, 1, 3)
-	if err != nil {
-		t.Fatalf("open the task repository: %v", err)
-	}
-	task, err := repo.Enqueue(context.Background(), bindingTopic, `{"from":"before the upgrade"}`, 0, "", 3, clientKey, "", "", time.Time{}, tenant)
-	if err != nil {
-		t.Fatalf("seed the task: %v", err)
-	}
-	return task.ID
+		id = task.ID
+	})
+	return id
 }
 
 // TestIdempotencyKeyFromBeforeTheUpgradeE2E starts the server on data that
