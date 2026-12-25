@@ -243,6 +243,32 @@ func TestHintIsCheckedUnderTheStripe(t *testing.T) {
 	}
 }
 
+// TestDueEntryIsCheckedUnderTheStripe: a delayed task whose time has come goes
+// and its ID is used again while the move to the ready tasks is on its way. The
+// new task, which has a delay too, waits for its own time and in its own queue.
+func TestDueEntryIsCheckedUnderTheStripe(t *testing.T) {
+	const id, first = "reused-due", domain.Command("old-due")
+	for name, second := range map[string]domain.Command{"the same queue": first, "another command": "new-due"} {
+		t.Run(name, func(t *testing.T) {
+			f := newCountFixture(t)
+			f.createNamed(t, id, first, 0, time.Now().Add(30*time.Second))
+			f.skew = time.Minute
+			f.replaceUnder(t, id, func() {
+				f.createNamed(t, id, second, 0, time.Now().Add(time.Hour))
+			}, func() {
+				if moved, err := f.repo.moveDueDelayedForTenant(context.Background(), first, 10, countTenant); err != nil || moved != 0 {
+					t.Errorf("moved %d tasks, %v; want none", moved, err)
+				}
+			})
+			f.expectClaim(t, "claim", []domain.Command{first, second})
+			f.skew = 2 * time.Hour
+			f.expectClaim(t, "claim", []domain.Command{second}, id)
+			f.expectClaim(t, "claim", []domain.Command{first, second})
+			f.expectHeld(t, id, second)
+		})
+	}
+}
+
 // TestEntryOfAnotherQueueIsDropped: before v0.6.0 a reused ID could leave the
 // entry of its second task in the index, and after a restart that entry has a
 // hint. When the ID is used once more, for another command, the entry leads to a
@@ -272,6 +298,27 @@ func TestEntryOfAnotherQueueIsDropped(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestDueEntryOfAnotherQueueIsDropped: the same for an entry of the delayed
+// tasks. The task keeps the entry it has in its own queue.
+func TestDueEntryOfAnotherQueueIsDropped(t *testing.T) {
+	const id, left, now = "reused-thrice", domain.Command("a-left"), domain.Command("b-now")
+	f := newCountFixture(t)
+	entry := KeyDelayed(left, countTenant, unixSeconds(time.Now())-1, id)
+	if err := f.db.Set(entry, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.repo.NoteDelayed(left, countTenant)
+	f.createNamed(t, id, now, 0, time.Now().Add(30*time.Second))
+
+	f.expectClaim(t, "claim", []domain.Command{left, now})
+	if kept, err := f.db.Has(entry); err != nil || kept {
+		t.Fatalf("the entry that leads nowhere is still there: %v, %v", kept, err)
+	}
+	f.skew = time.Minute
+	f.expectClaim(t, "claim", []domain.Command{now}, id)
+	f.expectHeld(t, id, now)
 }
 
 // TestDeletedTasksDoNotHideTheNextOne: hints that lead nowhere cost a claim
