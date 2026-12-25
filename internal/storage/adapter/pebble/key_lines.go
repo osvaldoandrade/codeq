@@ -62,8 +62,10 @@ import (
 // The truth is the queue index, and lines are not stored. The value of an entry
 // names the key, and a ready one also the limit of the task (entry_note.go), so
 // that a restart and a new leader find all of this again without reading the
-// tasks. They put every ready task in its hint queue, and claims park again what
-// has to wait.
+// ready tasks. They put every one in its hint queue, and claims park again what
+// has to wait. They look for the leases first and for the waiting tasks after
+// that, so that a task which is given back meanwhile is not missed
+// (rebuildLocked).
 //
 // # Memory
 //

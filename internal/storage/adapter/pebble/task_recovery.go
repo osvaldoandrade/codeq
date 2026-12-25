@@ -13,6 +13,9 @@ import (
 // never be claimed (the queue would stay empty until new producers pushed).
 // It calls count with every pending key and every delayed one.
 //
+// A delayed task of an ordered queue gets its hold on its concurrency key back,
+// and no new task may get the sequence it comes back with.
+//
 // A queue reaching hintCap is seeded with its oldest hintCap keys and marked
 // overflowed, as a publish refused at the cap marks it; claims refill it in
 // key order as it drains. Linear in the number of pending keys.

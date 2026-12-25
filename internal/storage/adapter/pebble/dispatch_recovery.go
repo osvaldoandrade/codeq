@@ -202,15 +202,27 @@ func dispatchErrorClass(err error) string {
 
 // rebuildLocked replaces process-local dispatch state with a scan of
 // the replicated Pebble keyspace. Caller holds dispatchMu.
+//
+// Calls that passed the leader gate in an earlier leadership of this node can
+// still commit while it scans, and get to the lines and the leases only after it.
+// So the leases are read first, and then the waiting tasks in one piece. A task
+// that is given back meanwhile is in one of the scans or in both, and its room in
+// its concurrency key is taken until that call has put it in its line: nobody of
+// the key passes it. The other way round it could be in neither. A claim takes a
+// task in the other direction, but it has the room and the place of the task in
+// its own hands, and they count all the time.
 func (r *TaskRepository) rebuildLocked() error {
 	defer r.noteFootprintLocked()
 	r.drainHintsLocked()
 	r.leases.Clear()
 	r.leases.setCounting(true)
-	if err := r.db.waiting.recount(r.recoverQueues); err != nil {
+	if err := r.recoverLeases(); err != nil {
 		return err
 	}
-	return r.recoverLeases()
+	if r.betweenScans != nil {
+		r.betweenScans()
+	}
+	return r.db.waiting.recount(r.recoverQueues)
 }
 
 // drainHintsLocked drops every hint queue and overflow mark, the lines of the

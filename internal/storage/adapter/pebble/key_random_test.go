@@ -347,8 +347,9 @@ func (w *keyWorld) checkRooms(s *worldState) {
 	if n := keys.held[refOf(worldCmd, countTenant)]; n != len(slices.DeleteFunc(slices.Clone(s.delayed), func(task worldTask) bool { return !task.held })) {
 		w.t.Fatalf("%d tasks hold their key, says the statistic", n)
 	}
-	if len(w.db.Leases.m) != len(s.running) {
-		w.t.Fatalf("%d tasks run and %d have a lease", len(s.running), len(w.db.Leases.m))
+	places := w.db.Leases.inFlight.usage(refOf(worldCmd, countTenant)).places
+	if len(w.db.Leases.m) != len(s.running) || places != len(s.running) {
+		w.t.Fatalf("%d tasks run, %d have a lease and %d have a place", len(s.running), len(w.db.Leases.m), places)
 	}
 }
 

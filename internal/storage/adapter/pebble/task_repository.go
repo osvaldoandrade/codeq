@@ -123,6 +123,9 @@ type TaskRepository struct {
 	// the absolute-expiry clock at the instant a lease is stamped;
 	// production leaves it nil.
 	clock func() time.Time
+	// betweenScans, when set, runs between the two scans of a rebuild. Tests
+	// let tasks change there; production leaves it nil.
+	betweenScans func()
 }
 
 // hintQueue is the FIFO of pending hints of one (cmd, tenant, prio). It is
