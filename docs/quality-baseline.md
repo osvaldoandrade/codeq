@@ -85,8 +85,8 @@ rule ID and rationale. Govulncheck is required independently.
 - The base SHA, tool version, and full-audit counts are updated only in a PR
   that includes the generated reports and explains every count change.
 - No green delta gate may be described as a clean repository-wide audit.
-- The separate legacy coverage subset is required at its measured 62.1% floor;
-  the canonical full-suite gate remains the 48% total policy.
+- The workflow `test-coverage.yml` also requires 62% of the five packages it
+  tests. The gate of the whole suite is the 68% above.
 
 This evidence authorizes no release, deployment, GCP, Kubernetes, workload, or
 production access.
