@@ -9,6 +9,7 @@ import (
 
 	"github.com/bytedance/sonic"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -325,6 +326,37 @@ func parsePendingSuffix(k []byte, prefixLen int) (uint64, string, bool) {
 		return 0, "", false
 	}
 	return beUint64(k[prefixLen : prefixLen+8]), string(k[prefixLen+9:]), true
+}
+
+// prioritySet is a set of task priorities, one bit each.
+type prioritySet uint16
+
+func (s prioritySet) has(prio int) bool { return s&(1<<prio) != 0 }
+
+// readyPriorities returns the priorities of (cmd, tenant) at which a claim
+// would find a hint, in memory or, for an overflowed queue, by refilling it. A
+// claim asks once and then goes only there. Trying every priority in turn took
+// the dispatch lock ten times to find an empty queue.
+//
+// Whatever makes a claim treat a queue as empty although it has tasks belongs
+// here, so that everybody who asks gets the same answer.
+func (r *TaskRepository) readyPriorities(cmd domain.Command, tenantID string) prioritySet {
+	key := []byte(queueKey(cmd, tenantID, coretask.MinPriority))
+	digit := &key[len(key)-1] // a priority is one digit, the last of the key
+	var ready prioritySet
+	r.dispatchMu.Lock()
+	defer r.dispatchMu.Unlock()
+	if len(r.queues) == 0 && len(r.overflow) == 0 {
+		return ready
+	}
+	for prio := coretask.MinPriority; prio <= coretask.MaxPriority; prio++ {
+		*digit = "0123456789"[prio]
+		_, over := r.overflow[string(key)]
+		if over || r.queues[string(key)] != nil {
+			ready |= 1 << prio
+		}
+	}
+	return ready
 }
 
 func (r *TaskRepository) popHint(cmd domain.Command, tenantID string, prio int) (pendingHint, bool) {
