@@ -34,7 +34,7 @@ func DefaultOptions() Options {
 
 // Violation is one broken invariant.
 type Violation struct {
-	// Invariant is I1 to I7, as docs/resilience.md numbers them.
+	// Invariant is I1 to I8, as docs/resilience.md numbers them.
 	Invariant string `json:"invariant"`
 	// Rule names the check that failed; it is stable across runs.
 	Rule string `json:"rule"`
@@ -72,8 +72,6 @@ type Note struct {
 const (
 	// NoteStaleCounter: a queue counter counts tasks that are all finished.
 	NoteStaleCounter = "stale-counter"
-	// NoteStoreWentBack: a node returned an older state after a newer one.
-	NoteStoreWentBack = "store-went-back"
 	// NoteClientErrorForReplication: a write that failed in replication
 	// was answered with a 4xx.
 	NoteClientErrorForReplication = "client-error-for-replication-failure"
@@ -94,16 +92,6 @@ type Report struct {
 // OK reports whether the run broke no invariant.
 func (r Report) OK() bool { return len(r.Violations) == 0 }
 
-// HasNote reports whether the report carries a note of the given kind.
-func (r Report) HasNote(kind string) bool {
-	for _, n := range r.Notes {
-		if n.Kind == kind {
-			return true
-		}
-	}
-	return false
-}
-
 // Check judges a run: ops is everything the clients and the nemesis did,
 // final is what every node holds after the faults healed and the queues
 // drained. It reads nothing else, so the same inputs give the same report.
@@ -116,6 +104,7 @@ func Check(ops []Op, final FinalState, opt Options) Report {
 	c.checkSchedule()     // I5
 	c.checkProgress()     // I6
 	c.checkConvergence()  // I7
+	c.checkForwardReads() // I8
 	c.noteObservations()
 	return Report{Violations: c.out, Notes: c.notes}
 }

@@ -35,32 +35,17 @@ const (
 	environmentAttempts = 3
 )
 
-// knownIssue ties a checker rule to the open issue that explains it.
-type knownIssue struct {
-	issue string
-	// withNote, when set, limits the entry to reports that carry a note of
-	// that kind: the evidence that the issue was in play.
-	withNote string
-}
-
-// knownIssues lists the violations that open issues explain. A scenario
-// whose only violations are known ones is reported as skipped, with the
-// issues, so that the scenario keeps running and anything new still fails
-// it. Remove an entry with the fix of its issue.
-var knownIssues = map[string]knownIssue{
-	// A restarted node applies its whole log again. If it is elected
-	// meanwhile, no write is acknowledged until it is done, which on a log
-	// of minutes takes longer than the recovery bound.
-	"no-write-after-fault": {issue: issueReplayAfterRestart, withNote: NoteStoreWentBack},
+// knownIssues lists the checker rules whose violations an open issue
+// explains, with that issue. A scenario whose only violations are known ones
+// is reported as skipped, with the issues, so that the scenario keeps running
+// and anything new still fails it. Remove an entry with the fix of its issue.
+var knownIssues = map[string]string{
 	// The requeue of an expired lease overwrites a result the server has
 	// just acknowledged, and can leave the task in no queue at all.
-	"acknowledged-result-undone": {issue: issueResultUndone},
+	"acknowledged-result-undone": issueResultUndone,
 }
 
-const (
-	issueReplayAfterRestart = "https://github.com/osvaldoandrade/codeq/issues/813"
-	issueResultUndone       = "https://github.com/osvaldoandrade/codeq/issues/818"
-)
+const issueResultUndone = "https://github.com/osvaldoandrade/codeq/issues/818"
 
 // scenario is one run: a cluster, its clients, and the nemesis's view.
 type scenario struct {
@@ -443,7 +428,7 @@ func (s *scenario) onlyKnownIssues(report Report) (string, bool) {
 	issues := map[string]bool{}
 	tainted := map[string]bool{}
 	for _, v := range report.Violations {
-		if issue, known := explained(report, v); known {
+		if issue, known := knownIssues[v.Rule]; known {
 			issues[issue] = true
 			for _, id := range v.Tasks() {
 				tainted[id] = true
@@ -451,20 +436,11 @@ func (s *scenario) onlyKnownIssues(report Report) (string, bool) {
 		}
 	}
 	for _, v := range report.Violations {
-		if _, known := explained(report, v); !known && !tainted[v.Task] {
+		if _, known := knownIssues[v.Rule]; !known && !tainted[v.Task] {
 			return "", false
 		}
 	}
 	return strings.Join(sortedKeys(issues), ", "), true
-}
-
-// explained returns the open issue that explains a violation, if one does.
-func explained(report Report, v Violation) (string, bool) {
-	entry, known := knownIssues[v.Rule]
-	if !known || (entry.withNote != "" && !report.HasNote(entry.withNote)) {
-		return "", false
-	}
-	return entry.issue, true
 }
 
 func (s *scenario) recoverySummary() string {

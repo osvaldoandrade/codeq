@@ -81,6 +81,7 @@ from every node's own store, and checks:
 | I5 | One task per schedule slot | no two tasks of the schedule in one second; the schedule's record names one task per slot and accounts for every task; the schedule fires again after the heal |
 | I6 | Progress | after every fault that leaves a majority running and connected, a create is acknowledged within 15 s (`-chaos.recovery`) |
 | I7 | Convergence | every node returns the same tasks, results and queue counters |
+| I8 | A store never goes back | a node that returned the schedule after one slot never returns it after an earlier one, not after a restart either |
 
 "Certainly" matters for I2: delivery is at least once, so a second delivery
 after a lease expired or was given back is correct. The checker flags a
@@ -159,12 +160,11 @@ with the fix of its issue.
 
 | Issue | What the harness sees |
 |---|---|
-| #813 | a restarted node applies its whole log again: its store goes back in time (note `store-went-back`), and while such a node is the new leader no write is acknowledged. With 20 s of faults that takes 2 to 3 s; with minutes of faults it passes the 15 s of I6 |
 | #818 | a result that arrives as its lease runs out is acknowledged and then overwritten by the requeue of the expired lease. Usually the task runs again (note `redelivered-after-result`, one to four tasks in most scenarios); once in 24 runs of `TestChaos_PartitionLeader` it was left `PENDING` in no queue (I1) |
 | #815 | writes that fail in replication are answered 400 or 500 (note `client-error-for-replication-failure`). The harness counts them as unknown outcomes, so no invariant fails for it |
 
 The report also carries **notes**: things worth a look that break no
-invariant. Besides the three above there is `stale-counter`, a queue counter
+invariant. Besides the two above there is `stale-counter`, a queue counter
 that still counts tasks that are all finished.
 
 `redelivered-after-result` is a note and not a violation on purpose. The
