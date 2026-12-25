@@ -49,3 +49,30 @@ metadata of the task.
 
 Add the key `metrics` to the configuration file once every node runs v0.8.0 or
 later: v0.7.x refuses a file with a key it does not know.
+
+## Access log
+
+With `accessLog: true` (`ACCESS_LOG`) a node writes a line to its log for every
+HTTP request, when the answer is complete. It is off by default. The lines are at
+the level `INFO` and are written whatever `logLevel` is. For the key `accessLog` in
+the configuration file the same holds as for `metrics`: every node has to run v0.8.0
+or later.
+
+```json
+{"time":"2026-12-25T18:40:03.512Z","level":"INFO","msg":"request","event":"codeq_request","method":"POST","route":"/v1/codeq/tasks/:id/result","status":200,"durationMs":1.734,"tenantId":"acme","requestId":"4f1c2a9d5b7e4c0f8a3d6e1b2c9f7a50"}
+```
+
+| Field | Meaning |
+|---|---|
+| `route` | The pattern of the route, never the path itself. `unmatched` is a request for which there is no route. |
+| `status` | The status of the answer, or 499 when the client left before there was one. |
+| `durationMs` | How long the answer took. A claim that waits for a task takes as long as it waits. |
+| `tenantId` | The tenant of the token. It is empty when the request had none that the server accepts. |
+| `requestId` | The `X-Request-Id` of the request, cut after 128 characters, or the one that the server gave it. The answer has it too. |
+
+Nothing else of a request is in the line: no token, no header, no query, no task ID
+and no payload. A follower that sends a request on to the leader writes a line, and
+the leader writes one with the same `requestId`.
+
+Requests for `/metrics` and the health checks are in the log like all others. The
+messages on the gRPC streams of workers and producers are not.

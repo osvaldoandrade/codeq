@@ -10,6 +10,9 @@ env: prod  # dev or prod
 timezone: America/Sao_Paulo
 logLevel: info
 logFormat: json
+# One line in the log for every HTTP request, without its token and its payload.
+# See docs/observability.md. Env: ACCESS_LOG.
+accessLog: false
 
 # Development shortcut, off unless set. When true, a request whose token
 # carries no role takes its role from the X-Role request header, so any

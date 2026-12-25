@@ -849,6 +849,8 @@ rules.
   without the settings of a real installation.
 - `logLevel` (`LOG_LEVEL`: `debug`, `info`, `warn` or `error`) and `logFormat`
   (`LOG_FORMAT`: `json` or `text`) decide what the server logs and how.
+  `accessLog: true` (`ACCESS_LOG`) adds [a line for every HTTP
+  request](docs/observability.md#access-log).
 - `tls` gives the listeners their [certificates](docs/security/transport.md). A
   new certificate on disk is used without a restart.
 

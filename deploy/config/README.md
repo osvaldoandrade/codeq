@@ -143,6 +143,10 @@ and Pebble write lines of their own to the standard error, whatever the two
 settings say. Set `GIN_MODE=debug` to have the HTTP framework print the list of
 routes to the standard output when the server starts.
 
+`accessLog: true` (`ACCESS_LOG`) adds a line for every HTTP request, whatever
+`logLevel` says. It is off by default.
+[docs/observability.md](../../docs/observability.md#access-log) shows one.
+
 ## Settings that widen access
 
 Nothing that widens access is on by default. The one setting for it is off

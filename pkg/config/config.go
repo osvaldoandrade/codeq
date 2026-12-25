@@ -47,7 +47,10 @@ type Config struct {
 	Timezone                    string          `yaml:"timezone"`
 	LogLevel                    string          `yaml:"logLevel"`
 	LogFormat                   string          `yaml:"logFormat"`
-	Env                         string          `yaml:"env"`
+	// AccessLog writes a line for every HTTP request, whatever LogLevel says. It
+	// has no token and no payload in it (docs/observability.md). Env ACCESS_LOG.
+	AccessLog bool   `yaml:"accessLog"`
+	Env       string `yaml:"env"`
 	// DevAllowRoleHeader lets a request whose token carries no role take its
 	// role from the X-Role request header, so a local setup can reach the
 	// administrative routes without an administrator token. It widens
@@ -339,6 +342,7 @@ func applyServerEnv(env *environment, c *Config) {
 	env.text(&c.Env, "CODEQ_ENV")
 	env.text(&c.LogLevel, "LOG_LEVEL")
 	env.text(&c.LogFormat, "LOG_FORMAT")
+	env.boolean(&c.AccessLog, "ACCESS_LOG")
 	env.text(&c.PersistenceProvider, "PERSISTENCE_PROVIDER")
 	env.block(&c.PersistenceConfig, "PERSISTENCE_CONFIG")
 	env.boolean(&c.DevAllowRoleHeader, "DEV_ALLOW_ROLE_HEADER")

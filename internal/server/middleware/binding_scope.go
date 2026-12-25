@@ -112,10 +112,7 @@ func DenyBinding(c *gin.Context, scope *authclaims.BindingScope, refusal *domain
 	route := routeLabel(c)
 	RecordBindingDenial(reason, route)
 	attrs := []any{"event", "codeq_binding_scope_denied", "code", refusal.Code, "reason", reason, "route", route, "method", c.Request.Method}
-	if id := c.GetString("request_id"); id != "" {
-		if len(id) > maxLoggedRequestID {
-			id = id[:maxLoggedRequestID]
-		}
+	if id := loggedRequestID(c); id != "" {
 		attrs = append(attrs, "requestId", id)
 	}
 	if scope != nil {

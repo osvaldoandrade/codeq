@@ -806,6 +806,9 @@ func (rt *pebbleRuntime) httpEngine() *gin.Engine {
 	hideRouteList()
 	engine := gin.New()
 	engine.NoRoute(func(c *gin.Context) { apierror.Write(c, errNoRoute) })
+	if rt.cfg.AccessLog {
+		engine.Use(middleware.AccessLogMiddleware(accessLogger(rt.cfg)))
+	}
 	engine.Use(gin.CustomRecovery(answerPanic), middleware.RequestIDMiddleware())
 	if rt.cfg.TracingEnabled {
 		engine.Use(middleware.TracingMiddleware(rt.cfg.TracingServiceName))
@@ -814,6 +817,15 @@ func (rt *pebbleRuntime) httpEngine() *gin.Engine {
 	}
 	engine.Use(middleware.LoggerMiddleware(rt.logger))
 	return engine
+}
+
+// accessLogger returns the logger of the access log. It writes to the log of the
+// server and in its format, but whatever logLevel says: whoever sets accessLog has
+// asked for these lines.
+func accessLogger(cfg *config.Config) *slog.Logger {
+	everything := *cfg
+	everything.LogLevel = "info"
+	return everything.Logger(os.Stdout)
 }
 
 func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.SchedulerService, results services.ResultsService) *Application {
