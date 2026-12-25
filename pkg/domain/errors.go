@@ -139,6 +139,9 @@ var (
 	ErrTaskNotInProgress = newCode("task_not_in_progress", "this task is not in progress")
 	// ErrTaskAlreadyFinished: the task ended before the request reached it.
 	ErrTaskAlreadyFinished = newCode("task_already_finished", "this task has already finished")
+	// ErrCancelNotRequested: a result says that the task was cancelled, and
+	// nobody has asked for that.
+	ErrCancelNotRequested = newCode("cancel_not_requested", "nobody has asked to cancel this task, so its result cannot be CANCELLED")
 	// ErrTaskNotInDLQ: the task is not dead-lettered, so it cannot be
 	// requeued: its status is not FAILED, or a server older than v0.6.0
 	// failed it through a result.

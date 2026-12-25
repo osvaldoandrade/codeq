@@ -95,6 +95,12 @@ type Task struct {
 	Error        string `json:"error,omitempty"`
 	ResultKey    string `json:"resultKey,omitempty"`
 	TenantID     string `json:"tenantId,omitempty"` // Tenant isolation
+	// CancelRequestedAt is when somebody asked to cancel the task while a
+	// worker held it, and CancelReason is why. The worker is told and decides
+	// how the task ends, so a COMPLETED or a FAILED task can have both. A task
+	// that was cancelled while it waited has neither: its Error is the reason.
+	CancelRequestedAt *time.Time `json:"cancelRequestedAt,omitempty"`
+	CancelReason      string     `json:"cancelReason,omitempty"`
 	// DeduplicationKey collapses creates of the same (tenant, command, key)
 	// into this task while it waits to be claimed; see ADR 0004.
 	DeduplicationKey string    `json:"deduplicationKey,omitempty"`

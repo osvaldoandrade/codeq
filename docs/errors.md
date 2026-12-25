@@ -34,7 +34,8 @@ may add codes.
 | `task_not_found` | 404 | The tenant of the token has no such task. A task of another tenant and a task past its `expiresAt` get the same answer. |
 | `task_in_progress` | 409 | A worker holds the task, so it cannot be deleted. |
 | `task_not_in_progress` | 409 | No worker holds the task: it waits to be claimed, or it is finished. |
-| `task_already_finished` | 409 | The task ended before the request reached it. No route answers it yet; it is reserved for cancellation. |
+| `task_already_finished` | 409 | The task ended before the request to cancel it. A task that has failed is in the dead-letter queue, where `DELETE` removes it. |
+| `cancel_not_requested` | 409 | A result with the status `CANCELLED` for a task that nobody has asked to cancel. The worker still holds the task. |
 | `task_not_in_dlq` | 409 | The task is not in the dead-letter queue, so it cannot be requeued. |
 | `idempotency_conflict` | 409 | The idempotency key belongs to a task the caller may not see. |
 | `task_id_conflict` | 409 | The task ID belongs to a task of another tenant or, in a topic with an absolute deadline, to a task with other content. |

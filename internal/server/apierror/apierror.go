@@ -50,6 +50,7 @@ var statuses = map[string]int{
 	domain.ErrTaskInProgress.Code:      http.StatusConflict,
 	domain.ErrTaskNotInProgress.Code:   http.StatusConflict,
 	domain.ErrTaskAlreadyFinished.Code: http.StatusConflict,
+	domain.ErrCancelNotRequested.Code:  http.StatusConflict,
 	domain.ErrTaskNotInDLQ.Code:        http.StatusConflict,
 	domain.ErrIdempotencyConflict.Code: http.StatusConflict,
 	domain.ErrTaskIDConflict.Code:      http.StatusConflict,
