@@ -40,7 +40,7 @@ export function span(milliseconds) {
 // relative writes a time as its distance from now.
 export function relative(date) {
   const distance = date - now();
-  if (Math.abs(distance) < 1000) return 'now';
+  if (Math.abs(distance) < 1000) return distance > 0 ? 'now' : 'just now';
   const whole = span(Math.trunc(distance / 1000) * 1000);
   return distance < 0 ? `${whole} ago` : `in ${whole}`;
 }

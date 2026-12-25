@@ -86,7 +86,7 @@ async function requeueAll(queue, count, self, filtered) {
     action: 'Requeue all of them',
     long: true,
     run: ({ progress, stopped }) => repeat(
-      () => call('POST', ['admin', 'queues', queue, 'dlq', 'requeue'], { query: { limit: 1000 } }),
+      () => call('POST', ['admin', 'queues', queue, 'dlq', 'requeue'], { query: { limit: 1000 }, bulk: true }),
       (answer) => answer.requeued,
       { stopped, told: (n) => progress(`${number(n)} requeued so far`) },
     ),

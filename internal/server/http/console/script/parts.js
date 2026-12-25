@@ -141,16 +141,19 @@ export function block(text, what, original = text) {
 // empty says that there is nothing, and what would make something appear.
 export const empty = (...children) => h('div', { class: 'empty' }, children);
 
+// A request over many tasks that ends early has worked on some of them.
+const partly = 'A part of it may be done. The same button goes on from there.';
+
 // What an error means, for somebody who has to decide what to do now.
 function meaning(error) {
   if (!(error instanceof ApiError)) {
     return ['The console made a mistake', 'Reload the page. If it happens again, please report it with this text.'];
   }
   if (error.open) {
-    return ['Nobody knows whether this happened', 'The change may have been made, or a part of it. Look at how things are before you repeat it.'];
+    return ['Nobody knows whether this happened', error.bulk ? partly : 'Look at how things are before you repeat it.'];
   }
-  const untouched = error.change && 'Nothing was changed.';
-  const later = error.retryAfter > 0 && `Try again in ${error.retryAfter} s.`;
+  const untouched = error.change && !error.bulk && 'Nothing was changed.';
+  const later = [error.bulk ? partly : untouched, error.retryAfter > 0 && `Try again in ${error.retryAfter} s.`];
   switch (error.status) {
     case 0:
       return ['The server does not answer'];
@@ -167,9 +170,9 @@ function meaning(error) {
     case 410:
       return ['This is not possible now', untouched];
     case 429:
-      return ['The server takes no more at the moment', untouched, later];
+      return ['The server takes no more at the moment', ...later];
     default:
-      return [error.change ? 'The server cannot do this now' : 'The server could not answer', untouched, later];
+      return [error.change ? 'The server cannot do this now' : 'The server could not answer', ...later];
   }
 }
 

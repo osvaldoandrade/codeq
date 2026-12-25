@@ -50,15 +50,17 @@ export function ask({ title, text, fields = [], word, action, danger, long, run 
     if (busy || go.disabled) return;
     outcome.replaceChildren();
     stopped = false;
+    const focused = document.activeElement;
     work(true);
     try {
       result = await run({ progress: (line) => progress.replaceChildren(line), stopped: () => stopped });
       dialog.close();
     } catch (error) {
       outcome.replaceChildren(problem(error));
-    } finally {
-      work(false);
     }
+    work(false);
+    // What is disabled for a while loses the focus.
+    if (dialog.open) focused.focus();
   }
 
   // Escape closes the dialog, but not on a request that is on its way: its answer

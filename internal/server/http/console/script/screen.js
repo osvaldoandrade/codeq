@@ -33,22 +33,26 @@ for (const kind of ['pointermove', 'pointerdown', 'touchmove', 'wheel']) {
 }
 
 const hasPointer = matchMedia('(hover: hover)');
-const pressable = ':is(a, button, input, select, textarea, label)';
 
-// inUse says that somebody may be about to press something in the element: a
-// dialog about it is open, the keyboard is in it, the pointer is on something that
-// can be pressed, or was moved over it a moment ago.
-function inUse(element) {
-  if (document.querySelector('dialog[open]') || element.querySelector(':focus-visible')) return true;
+// layout names what would move under a pointer: the rows of an element and what can
+// be pressed in it. When it is the same before and after, only values change.
+const layout = (element) => [...element.querySelectorAll('[data-key], a, button')].map(nameOf);
+const nameOf = (e) => e.dataset.key ?? e.dataset.text ?? e.getAttribute('href') ?? e.getAttribute('aria-label') ?? e.textContent;
+
+// disturbs says that putting fresh in the place of old would move something, or take
+// it away, while somebody may be about to press it: a dialog about it is open, the
+// keyboard is on something that would be gone, the pointer is on something that can
+// be pressed, or it was moved over the element a moment ago.
+function disturbs(old, fresh) {
+  const after = layout(fresh);
+  if (layout(old).join('\n') === after.join('\n')) return false;
+  if (document.querySelector('dialog[open]')) return true;
+  const focused = old.querySelector(':is(a, button):focus-visible');
+  if (focused && !after.includes(nameOf(focused))) return true;
   const recent = performance.now() - moved < 3000;
   if (!hasPointer.matches) return recent;
-  return element.matches(':hover') && (recent || element.querySelector(`${pressable}:hover`) !== null);
+  return old.matches(':hover') && (recent || old.querySelector(':is(a, button):hover') !== null);
 }
-
-// layout says what of an element would move under a pointer: its rows and what
-// can be pressed. When it is the same before and after, only values changed.
-const layout = (element) => [...element.querySelectorAll('[data-key], a, button')]
-  .map((e) => e.dataset.key ?? e.getAttribute('href') ?? e.textContent).join('\n');
 
 // ------------------------------------------------------------------- freshness
 
@@ -60,10 +64,29 @@ const interval = 5000;
 // than a twentieth of the time.
 const rest = 19;
 
-// Why a screen is refreshed.
+// put shows the content in a part of the screen, or returns false when it has to
+// wait. now says that it need not.
+function put(part, content, now) {
+  const fresh = h('div', { class: part.className }, content);
+  if (!now && disturbs(part, fresh)) return false;
+  const focused = document.activeElement;
+  patch(part, fresh);
+  // A row that has moved among the others loses the focus on the way.
+  if (focused.isConnected && focused !== document.activeElement) focused.focus({ preventScroll: true });
+  return true;
+}
+
+// Why a screen is painted. Somebody who has opened it, has pressed "Refresh" or has
+// closed a dialog waits for all of it. Somebody who has pressed a button that does
+// something at once waits for the heading, and may be about to press the next one in
+// the list. Otherwise nobody waits.
+const byRequest = Symbol('request');
+const byChange = Symbol('change');
 const byTime = Symbol('time');
-const byHand = Symbol('hand');
-const byArrival = Symbol('arrival');
+
+// How long a button stays pressed at least. The second click of a double click must
+// not hit what comes in its place.
+const moment = 400;
 
 const setting = 'codeq live';
 let live = localStorage.getItem(setting) !== 'off';
@@ -94,7 +117,7 @@ export function screen({ title, named: isName, trail, tools, load = () => undefi
   const body = h('div', { class: 'body' }, h('p', { class: 'hint', role: 'status' }, 'Loading …'));
   const toggle = h('input', { type: 'checkbox', checked: live });
   const refreshing = refreshes !== 'never' && h(
-    'div', { class: 'refreshing' }, status, button('Refresh', () => refresh(byHand)),
+    'div', { class: 'refreshing' }, status, button('Refresh', () => refresh(byRequest, true)),
     refreshes === 'live' && h('label', { title: 'Refresh every few seconds while this tab is visible' }, toggle, 'Live'),
   );
   const element = h(
@@ -109,32 +132,33 @@ export function screen({ title, named: isName, trail, tools, load = () => undefi
   let timer;
   let retry;
   let settled;
-  let data;
   let loaded = 0;
   let failures = 0;
+  let changes = 0;
+  // What the body shows, once there is something.
+  let painted = false;
+  let data;
 
   toggle.addEventListener('change', () => {
     live = toggle.checked;
     localStorage.setItem(setting, live ? 'on' : 'off');
-    if (live) refresh();
+    if (live) refresh(byTime);
     else clearTimeout(timer);
   });
 
-  // paint shows the data. While somebody is about to press something, a change
-  // that would move it has to wait.
-  function paint(fresh, now = false) {
+  // paint shows fresh data, except for what somebody is about to use.
+  function paint(fresh, why) {
     clearTimeout(retry);
-    data = fresh;
-    const { state: how, actions: buttons, tabs: above, body: content } = render(data, self);
-    const next = [
-      h('div', { class: 'condition' }, how), h('div', { class: 'actions' }, buttons),
-      h('div', { class: 'above' }, above), h('div', { class: 'body' }, content),
-    ];
-    const shown = [condition, actions, tabs, body];
-    const waits = !now && loaded > 0 && shown.some((old, i) => inUse(old) && layout(old) !== layout(next[i]));
-    if (waits) retry = setTimeout(() => paint(data), 500);
-    else shown.forEach((old, i) => patch(old, next[i]));
-    tell(waits ? 'Changes wait while you point at the list' : `Updated ${lately()}`);
+    const next = render(fresh, self);
+    const now = why === byRequest || !painted;
+    const above = [[condition, next.state], [actions, next.actions], [tabs, next.tabs]]
+      .map(([part, content]) => put(part, content, now || why === byChange));
+    const below = put(body, next.body, now);
+    if (below) data = fresh;
+    painted = true;
+    const whole = below && above.every(Boolean);
+    if (!whole) retry = setTimeout(() => paint(fresh, byTime), 500);
+    tell(whole ? `Updated ${lately()}` : 'Changes wait until you move away');
   }
 
   const lately = () => new Date(loaded).toTimeString().slice(0, 8);
@@ -144,22 +168,27 @@ export function screen({ title, named: isName, trail, tools, load = () => undefi
     status.classList.toggle('old', old);
   }
 
-  // refresh asks the API again. When somebody is waiting for it, because of the
-  // button or because the screen has just opened, the answer is shown at once.
-  async function refresh(why = byTime) {
+  // pause stops everything that would change the screen by itself.
+  function pause() {
     clearTimeout(timer);
-    // A dialog can end after its screen is gone.
-    if (!entered) return;
+    clearTimeout(retry);
+    clearTimeout(settled);
     request?.abort();
+  }
+
+  // refresh asks the API again. asked says that somebody pressed "Refresh".
+  async function refresh(why, asked = false) {
+    // A dialog can end after its screen is gone, and one change before another.
+    if (!entered || changes > 0) return;
+    pause();
     const mine = new AbortController();
     request = mine;
     const began = performance.now();
-    const now = why !== byTime;
     try {
-      const fresh = await load({ signal: mine.signal, asked: why === byHand, paint: (part) => paint(part, now) });
+      const fresh = await load({ signal: mine.signal, asked, paint: (part) => paint(part, why) });
       if (mine.signal.aborted) return;
       loaded = Date.now();
-      paint(fresh, now);
+      paint(fresh, why);
       if (failures > 0) hush();
       failures = 0;
     } catch (error) {
@@ -174,10 +203,11 @@ export function screen({ title, named: isName, trail, tools, load = () => undefi
   // a note that it is old: it is better than nothing.
   function fail(error) {
     if (loaded > 0) {
-      complain(error, () => { hush(); refresh(byHand); });
+      complain(error, () => { hush(); refresh(byRequest); });
       tell(`Not updated since ${lately()}`, true);
     } else {
-      body.replaceChildren(problem(error, () => refresh(byHand)));
+      painted = false;
+      body.replaceChildren(problem(error, () => refresh(byRequest)));
     }
   }
 
@@ -189,20 +219,21 @@ export function screen({ title, named: isName, trail, tools, load = () => undefi
 
   function watch() {
     if (document.hidden) clearTimeout(timer);
-    else if (live) refresh();
+    else if (live) refresh(byTime);
   }
 
   function scrolled() {
     clearTimeout(settled);
-    settled = setTimeout(refresh, 300);
+    settled = setTimeout(() => refresh(byTime), 300);
   }
 
   const self = {
     element,
     heading,
-    refresh,
+    // refresh shows how things are after a dialog.
+    refresh: () => refresh(byRequest),
     // redraw shows the same data again, after something else has changed.
-    redraw: () => paint(data, true),
+    redraw: () => put(body, render(data, self).body, true),
     // enter starts the screen, also one that somebody comes back to.
     enter() {
       entered = true;
@@ -211,31 +242,31 @@ export function screen({ title, named: isName, trail, tools, load = () => undefi
         document.addEventListener('visibilitychange', watch);
       }
       if (follow) addEventListener('scroll', scrolled, { passive: true });
-      if (refreshes === 'live' || loaded === 0) refresh(byArrival);
+      if (refreshes === 'live' || loaded === 0) refresh(byRequest);
     },
     leave() {
       entered = false;
-      clearTimeout(timer);
-      clearTimeout(retry);
-      clearTimeout(settled);
-      request?.abort();
+      pause();
       document.removeEventListener('visibilitychange', watch);
       removeEventListener('scroll', scrolled);
     },
     // change makes a change that needs no dialog. The button waits for the answer.
+    // It keeps the focus meanwhile, which a disabled one would lose.
     async change(event, work) {
       const pressed = event.currentTarget;
-      pressed.disabled = true;
-      clearTimeout(timer);
+      if (pressed.ariaDisabled) return;
+      pressed.ariaDisabled = 'true';
+      changes += 1;
+      pause();
       try {
-        await work();
+        await Promise.all([work(), new Promise((done) => { setTimeout(done, moment); })]);
       } catch (error) {
         // With a token that is not accepted any more this screen is gone.
-        if (error.status === 401) return;
-        complain(error);
-        pressed.disabled = false;
+        if (error.status !== 401) complain(error);
       }
-      refresh();
+      pressed.ariaDisabled = null;
+      changes -= 1;
+      refresh(byChange);
     },
   };
   return self;

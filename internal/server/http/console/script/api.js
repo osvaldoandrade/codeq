@@ -30,9 +30,9 @@ const untouched = new Set(['auth_unavailable', 'feature_unavailable', 'leader_un
 // An ApiError is an answer that is none: a refusal of the API, or the lack of an
 // answer, whose status is 0.
 export class ApiError extends Error {
-  constructor({ message, status = 0, code = '', field = '', requestId = '', retryAfter = 0, change = false }) {
+  constructor({ message, status = 0, code = '', field = '', requestId = '', retryAfter = 0, change = false, bulk = false }) {
     super(message);
-    Object.assign(this, { status, code, field, requestId, retryAfter, change });
+    Object.assign(this, { status, code, field, requestId, retryAfter, change, bulk });
   }
 
   // open says that a change may have happened, or a part of it. Nobody knows.
@@ -44,9 +44,10 @@ export class ApiError extends Error {
 // call sends one request and returns the answer. path is a list of segments, and
 // each of them can be a name. When signal is aborted nobody waits for the answer
 // any more, and call throws the reason of the signal. as is another token than the
-// one of the session, for the question whether it is a good one.
-export async function call(method, path, { query, body, signal, as } = {}) {
-  const change = method !== 'GET';
+// one of the session, for the question whether it is a good one. bulk says that the
+// request changes many things one after the other.
+export async function call(method, path, { query, body, signal, as, bulk } = {}) {
+  const kind = { change: method !== 'GET', bulk };
   const used = as ?? token;
   let response;
   let text;
@@ -60,12 +61,13 @@ export async function call(method, path, { query, body, signal, as } = {}) {
       signal: AbortSignal.any([AbortSignal.timeout(patience), ...(signal ? [signal] : [])]),
     });
     text = await response.text();
-  } catch {
+  } catch (error) {
     signal?.throwIfAborted();
-    throw new ApiError({ message: 'No answer came from the server.', change });
+    const late = error.name === 'TimeoutError';
+    throw new ApiError({ message: late ? `No answer came in ${patience / 1000} s.` : 'The connection failed.', ...kind });
   }
   try {
-    return read(response, text, change);
+    return read(response, text, kind);
   } catch (error) {
     // An answer to a token that was given up meanwhile says nothing about the one
     // in use.
@@ -83,7 +85,7 @@ export async function each(items, work) {
   await Promise.all(Array.from({ length: 4 }, worker));
 }
 
-function read(response, text, change) {
+function read(response, text, kind) {
   setClock(response.headers.get('Date'));
   let answer;
   try {
@@ -99,7 +101,7 @@ function read(response, text, change) {
     field: answer?.field,
     requestId: response.headers.get('X-Request-Id') ?? '',
     retryAfter: Number(response.headers.get('Retry-After')) || 0,
-    change,
+    ...kind,
   });
 }
 

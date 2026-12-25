@@ -58,8 +58,10 @@ function show() {
 
   const { element, heading } = current.screen;
   main.replaceChildren(element);
+  // A list of failed tasks has given itself the address of the dead letters.
+  const shown = here().view;
   for (const { link, view: other } of entries) {
-    if (other === view) link.setAttribute('aria-current', 'page');
+    if (other === shown) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
   document.title = `${heading.textContent} – codeQ`;

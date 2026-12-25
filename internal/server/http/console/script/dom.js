@@ -9,6 +9,10 @@ const attributes = new Set([
   'rows', 'scope', 'selected', 'spellcheck', 'step', 'tabindex', 'title', 'type', 'value',
 ]);
 
+// What an element can listen to. A listener is a property and not one of many, so
+// that patch can put another one in its place.
+const listeners = ['onclick', 'onsubmit'];
+
 // An address in the console, as address() in address.js writes it: the name of a
 // view and a query. No scheme and no other place fits.
 const inside = /^[a-z-]+(\?.*)?$/;
@@ -25,8 +29,8 @@ export function visible(text) {
 
 // h makes an element: h('p', { class: 'hint' }, 'Nothing waits in ', name). A child
 // is a node, a text, a number or a list of them; nothing is made of undefined, null
-// and false. An attribute that is undefined, null or false is left out. "onclick"
-// and the like take a function.
+// and false. An attribute that is undefined, null or false is left out. onclick and
+// onsubmit take a function.
 export function h(tag, props, ...children) {
   const element = document.createElement(tag);
   for (const [name, value] of Object.entries(props ?? {})) {
@@ -37,8 +41,8 @@ export function h(tag, props, ...children) {
 }
 
 function set(element, name, value) {
-  if (typeof value === 'function' && name.startsWith('on')) {
-    element.addEventListener(name.slice(2), value);
+  if (typeof value === 'function' && listeners.includes(name)) {
+    element[name] = value;
   } else if (name === 'title' || name.startsWith('aria-')) {
     element.setAttribute(name, visible(String(value)));
   } else if (attributes.has(name) || name.startsWith('data-') || (name === 'href' && inside.test(value))) {
@@ -81,28 +85,34 @@ export function drawing(name) {
   return svg;
 }
 
-// patch makes the element old look like fresh and changes nothing else, so that a
-// selection, the focus and the place of a scroll bar survive a refresh. Children
-// with the same data-key are the same thing in another place.
-//
-// What stays keeps its listeners. A listener may therefore only use what its
-// element shows, or what the data-key around it stands for.
+// patch makes the node old look and work like fresh. What is the same already is
+// left alone, so that a selection, the focus and the place of a scroll bar survive
+// a refresh. Children with the same data-key are the same thing in another place.
 export function patch(old, fresh) {
-  if (old.isEqualNode(fresh)) return old;
   if (old instanceof Text && fresh instanceof Text) {
-    old.data = fresh.data;
+    if (old.data !== fresh.data) old.data = fresh.data;
     return old;
   }
-  if (!(old instanceof Element && fresh instanceof Element && old.cloneNode(false).isEqualNode(fresh.cloneNode(false)))) {
+  if (!(old instanceof Element && fresh instanceof Element && alike(old, fresh))) {
     old.replaceWith(fresh);
     return fresh;
   }
+  // The listeners of fresh know what it was made of. The ones of old know what
+  // there was before.
+  for (const name of listeners) old[name] = fresh[name];
   patchChildren(old, fresh);
   return old;
 }
 
+const alike = (a, b) => a.nodeName === b.nodeName && a.attributes.length === b.attributes.length
+  && [...a.attributes].every(({ name, value }) => b.getAttribute(name) === value);
+
 function patchChildren(old, fresh) {
   const keyed = new Map([...old.children].filter((child) => child.dataset.key).map((child) => [child.dataset.key, child]));
+  // What is gone goes first. The others then need not move, and what has the focus
+  // keeps it.
+  const stay = new Set([...fresh.children].map((child) => child.dataset.key));
+  for (const [key, child] of keyed) if (!stay.has(key)) child.remove();
   let at = old.firstChild;
   for (const child of [...fresh.childNodes]) {
     const key = child.dataset?.key;

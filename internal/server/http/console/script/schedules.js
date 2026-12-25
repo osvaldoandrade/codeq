@@ -153,7 +153,7 @@ const editing = (name) => editor({
     ],
     ['The tasks it creates',
       textField('command', 'Queue', spec.command, undefined, { required: true, maxlength: '200' }),
-      numberField('priority', 'Priority', spec.priority, 'From 0 to 9. The higher one is claimed first.', { max: '9' }),
+      numberField('priority', 'Priority', spec.priority, 'From 0 to 9, and empty is 0. The higher one is claimed first.', { max: '9' }),
       numberField('maxAttempts', 'Attempts', spec.maxAttempts, 'Empty is what the queue has.', { max: '100' }),
       textField('webhook', 'Webhook', spec.webhook, 'Where the server posts the result. Optional.', { type: 'url' }),
       jsonField('payload', 'Payload', spec.payload, 'Any JSON.'),

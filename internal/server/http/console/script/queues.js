@@ -208,7 +208,7 @@ async function purge(name, stats, self) {
     long: true,
     run({ progress, stopped }) {
       const chosen = fields.querySelector('input:checked').value;
-      const request = () => call('POST', ['admin', 'queues', name, 'purge'], { query: { state: chosen, limit: 1000 } });
+      const request = () => call('POST', ['admin', 'queues', name, 'purge'], { query: { state: chosen, limit: 1000 }, bulk: true });
       return repeat(request, (answer) => answer.purged, { stopped, told: (n) => progress(`${number(n)} deleted so far`) });
     },
   });
