@@ -256,6 +256,38 @@ func TestReleaseIsMadeInOrder(t *testing.T) {
 	}
 }
 
+// The gate lets a commit pass. The tag can move to another one while the release
+// is made, so no job after plan checks out the tag again.
+func TestReleaseIsMadeOfTheCommitThatPassed(t *testing.T) {
+	t.Parallel()
+	const passed = "${{ needs.plan.outputs.commit }}"
+	refs := map[string]string{
+		"plan": "refs/tags/${{ env.TAG }}",
+		// These run the release tool, which is that of the ref the run was
+		// started on, and get the commit as an argument.
+		"gate":    "",
+		"draft":   "",
+		"publish": "",
+	}
+	w := readWorkflow(t, workflowsDir, "release.yml")
+	for name, j := range w.Jobs {
+		want, ok := refs[name]
+		if !ok {
+			want = passed
+		}
+		for _, s := range j.Steps {
+			if strings.HasPrefix(s.Uses, "actions/checkout@") && s.With["ref"] != want {
+				t.Errorf("the job %s checks out %q, want %q", name, s.With["ref"], want)
+			}
+			// Without the job in its needs the expression is empty, and that
+			// checks out the ref the run was started on.
+			if s.With["ref"] == passed && !slices.Contains(j.Needs, "plan") {
+				t.Errorf("the job %s uses the commit of plan and does not need plan", name)
+			}
+		}
+	}
+}
+
 func TestReleaseTakesNothingForGranted(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"cut-release.yml", "release.yml"} {
