@@ -339,18 +339,17 @@ func TestExpiredLastLeaseCallsTheWebhook(t *testing.T) {
 // task, the dead-letter count of its queue forgets it, and nothing answers for
 // a removed task any more (#744). That the stored result goes as well shows only
 // in the store: TestCleanupFinishedRemovesOnlyTheTenantsFinishedTasks.
+//
+// The tasks finished under a release before v0.7.0. The rules of the ones that
+// finish now are in TestTopicPolicyIsEnforcedE2E.
 func TestRetentionForgetsDeadLetters(t *testing.T) {
 	const failing, completing = "old-failure", "old-success"
 	var failed, completed string
 	s := newBindingSuiteWith(t, func(cfg *config.Config) {
-		failed = seedTaskCreatedLongAgo(t, cfg, failing, "local-tenant")
-		completed = seedTaskCreatedLongAgo(t, cfg, completing, "local-tenant")
+		failed = seedTaskFinishedLongAgo(t, cfg, failing, "local-tenant", domain.StatusFailed)
+		completed = seedTaskFinishedLongAgo(t, cfg, completing, "local-tenant", domain.StatusCompleted)
 	})
-	s.deliver(failing, failed, 1, 0)
-	s.giveBack("nack", failed, map[string]any{"retryable": false}, `{"status":"dlq","delaySeconds":0}`)
-	s.deliver(completing, completed, 1, 0)
 	result := pathTasks + "/" + completed + "/result"
-	s.expect(s.call(http.MethodPost, result, staticWorkerTok, map[string]any{keyStatus: statusCompleted, keyResult: okResult}), http.StatusOK, "", "result")
 
 	deadLetters := func() any {
 		t.Helper()
