@@ -89,6 +89,7 @@ services:
       - "${PROMETHEUS_PORT:-9090}:9090"
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../../observability:/etc/prometheus/codeq:ro
     depends_on:
       - codeq
     restart: unless-stopped
@@ -103,7 +104,7 @@ services:
       - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASS:-admin}
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
-      - ../../../docs/grafana:/var/lib/grafana/dashboards:ro
+      - ../../observability:/var/lib/grafana/dashboards:ro
     depends_on:
       - prometheus
     restart: unless-stopped

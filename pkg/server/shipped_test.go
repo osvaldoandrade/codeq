@@ -210,6 +210,88 @@ func TestTheShippedFilesLeaveTheSyncToTheServer(t *testing.T) {
 	})
 }
 
+// mounted returns the files and directories of the repository that a service of a
+// compose file sees, by their path in the container. It fails the test for one that
+// does not exist: docker compose would make an empty directory of it.
+func mounted(t *testing.T, stack, service string) map[string]string {
+	t.Helper()
+	var file struct {
+		Services map[string]struct {
+			Volumes []string `yaml:"volumes"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal([]byte(composeFile(t, stack, "compose.yaml")), &file); err != nil {
+		t.Fatal(err)
+	}
+	found := make(map[string]string)
+	for _, volume := range file.Services[service].Volumes {
+		source, rest, _ := strings.Cut(volume, ":")
+		if !strings.HasPrefix(source, ".") {
+			continue // a volume of Docker
+		}
+		target, _, _ := strings.Cut(rest, ":")
+		found[target] = shipped.Path("deploy", "docker-compose", stack, source)
+		if _, err := os.Stat(found[target]); err != nil {
+			t.Errorf("%s of %s: %v", service, stack, err)
+		}
+	}
+	return found
+}
+
+// inContainer returns the file of the repository that has the path in a container
+// with these mounts.
+func inContainer(t *testing.T, mounts map[string]string, path string) string {
+	t.Helper()
+	for target, source := range mounts {
+		if rest, inside := strings.CutPrefix(path, target); inside {
+			return filepath.Join(source, rest)
+		}
+	}
+	t.Errorf("nothing is mounted at %s", path)
+	return ""
+}
+
+// The Prometheus and the Grafana of the development stack have the alert rules and
+// the dashboard of deploy/observability.
+func TestTheDevelopmentStackLoadsTheRulesAndTheDashboard(t *testing.T) {
+	const stack = "local-dev"
+	read := func(path string, into any) {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := yaml.Unmarshal(data, into); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+	}
+	prometheus := mounted(t, stack, "prometheus")
+	var settings struct {
+		RuleFiles []string `yaml:"rule_files"`
+	}
+	read(inContainer(t, prometheus, "/etc/prometheus/prometheus.yml"), &settings)
+	if len(settings.RuleFiles) != 1 || inContainer(t, prometheus, "/etc/prometheus/"+settings.RuleFiles[0]) != shipped.Path("deploy", "observability", "alerting-rules.yml") {
+		t.Errorf("Prometheus loads %q from %v", settings.RuleFiles, prometheus)
+	}
+
+	grafana := mounted(t, stack, "grafana")
+	var provisioned struct {
+		Providers []struct {
+			Options struct {
+				Path string `yaml:"path"`
+			} `yaml:"options"`
+		} `yaml:"providers"`
+	}
+	read(filepath.Join(inContainer(t, grafana, "/etc/grafana/provisioning"), "dashboards", "dashboards.yml"), &provisioned)
+	if len(provisioned.Providers) != 1 {
+		t.Fatalf("Grafana has %d sources of dashboards", len(provisioned.Providers))
+	}
+	dashboards, err := filepath.Glob(filepath.Join(inContainer(t, grafana, provisioned.Providers[0].Options.Path), "*.json"))
+	if err != nil || len(dashboards) != 1 || dashboards[0] != shipped.Path("deploy", "observability", "dashboard.json") {
+		t.Errorf("Grafana loads the dashboards %q, %v", dashboards, err)
+	}
+}
+
 // render renders the Helm chart of the repository for a release of the given name
 // and returns the manifests, or what helm says when it refuses to. A machine
 // without helm skips the test, except in CI, where a check that does not run would
