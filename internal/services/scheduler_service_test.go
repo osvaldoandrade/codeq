@@ -65,8 +65,8 @@ func TestCreateTaskInvalidWebhook(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := svc.CreateTask(ctx, domain.CmdGenerateMaster, `{"key":"value"}`, 5, tt.webhook, 3, "", "", "", time.Time{}, 0, "")
-			if !errors.Is(err, errInvalidWebhook) || !errors.Is(err, domain.ErrInvalidRequest) {
-				t.Errorf("Expected errInvalidWebhook, got %v", err)
+			if !errors.Is(err, coretask.ErrInvalidWebhook) || !errors.Is(err, domain.ErrInvalidRequest) {
+				t.Errorf("Expected ErrInvalidWebhook, got %v", err)
 			}
 		})
 	}
