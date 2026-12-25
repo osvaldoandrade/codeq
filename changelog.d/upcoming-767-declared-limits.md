@@ -14,3 +14,9 @@
   move producers to a conforming name before you upgrade and let workers
   drain the old one
   ([#767](https://github.com/osvaldoandrade/codeq/issues/767)).
+- This release warns about the requests that these limits and this rule will
+  refuse. It counts each one in the metric
+  `codeq_upcoming_refusal_total{kind}` and logs its route, tenant and value
+  with the message `v0.6.0 will refuse this request`. Check the counter of
+  every node before you upgrade
+  ([#767](https://github.com/osvaldoandrade/codeq/issues/767)).

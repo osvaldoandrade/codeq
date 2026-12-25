@@ -476,7 +476,10 @@ The plan to 1.0 (features, their order and the exit criteria) is in
 
 What each release changed is in [CHANGELOG.md](CHANGELOG.md). What breaks in a
 release, and what the release after it will change, is in
-[UPGRADING.md](UPGRADING.md): read it before an upgrade.
+[UPGRADING.md](UPGRADING.md): read it before an upgrade. The server warns about
+requests that the limits of v0.6.0 will refuse: it counts each one in the metric
+`codeq_upcoming_refusal_total{kind}` and logs its route, tenant and value with
+the message `v0.6.0 will refuse this request`.
 
 ## Contributing
 
