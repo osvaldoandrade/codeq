@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"testing"
@@ -22,6 +23,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/testutil/hold"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
+	"github.com/osvaldoandrade/codeq/pkg/producerclient"
 	"github.com/osvaldoandrade/codeq/pkg/workerclient"
 )
 
@@ -149,7 +151,8 @@ func TestTheFirstStoreIsClosedLast(t *testing.T) {
 }
 
 // stopWhileHeld stops the server while the gate holds something in the middle of
-// its work, and fails the test when the server does not wait for that.
+// its work, and fails the test when the server does not wait for that or closes
+// a store meanwhile.
 func stopWhileHeld(t *testing.T, rt *pebbleRuntime, gate *hold.Gate, stop func()) {
 	t.Helper()
 	wait.Until(t, wait.DefaultTimeout, "work in progress", func() bool { return gate.Waiting() == 1 })
@@ -162,6 +165,11 @@ func stopWhileHeld(t *testing.T, rt *pebbleRuntime, gate *hold.Gate, stop func()
 		// test run.
 		t.Fatal("the server has stopped in the middle of work")
 	case <-time.After(100 * time.Millisecond):
+	}
+	for i, db := range rt.dbs {
+		if err := db.Health(context.Background()); err != nil {
+			t.Errorf("store %d in the middle of work: %v", i, err)
+		}
 	}
 	gate.Open()
 	<-stopped
@@ -217,50 +225,97 @@ func TestShutdownWaitsForALoopInTheMiddleOfItsWork(t *testing.T) {
 	}
 }
 
-// heldClaims holds a claim of the worker stream before it looks for a task.
-type heldClaims struct {
+// heldWork holds what a stream asks for, a claim or a create, before it reads
+// the store.
+type heldWork struct {
 	services.SchedulerService
 	gate *hold.Gate
 }
 
-func (c heldClaims) AwaitTask(ctx, wait context.Context, workerID string, commands []domain.Command, leaseSeconds int, tenantID string) (*domain.Task, error) {
-	c.gate.Wait()
-	return c.SchedulerService.AwaitTask(ctx, wait, workerID, commands, leaseSeconds, tenantID)
+func (h heldWork) AwaitTask(ctx, wait context.Context, workerID string, commands []domain.Command, leaseSeconds int, tenantID string) (*domain.Task, error) {
+	h.gate.Wait()
+	return h.SchedulerService.AwaitTask(ctx, wait, workerID, commands, leaseSeconds, tenantID)
 }
 
-// TestShutdownWaitsForTheWorkOfAStream: a worker stays connected, so a shutdown
+func (h heldWork) CreateTask(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, runAt time.Time, delaySeconds int, tenantID string) (*domain.Task, error) {
+	h.gate.Wait()
+	return h.SchedulerService.CreateTask(ctx, cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, taskID, runAt, delaySeconds, tenantID)
+}
+
+// TestShutdownWaitsForTheWorkOfAStream: a client stays connected, so a shutdown
 // cuts its stream when the time is up. What the stream has in progress still
 // uses the stores.
 func TestShutdownWaitsForTheWorkOfAStream(t *testing.T) {
-	rt := newRoutable(t)
-	app := &Application{}
-	if err := installValidators(app, rt.cfg); err != nil {
-		t.Fatal(err)
-	}
-	var gate hold.Gate
-	gate.Close()
-	claims := heldClaims{services.NewSchedulerService(rt.taskRepo, nil, nil, rt.loc, time.Now, 60, 50, 5, topicTestBackoffPolicy, 1, 3), &gate}
-	rt.cfg.WorkerStreamAddr = "127.0.0.1:0"
-	stream, err := startWorkerStreamServer(rt.cfg, claims, nil, app.WorkerValidator, nil, worker.NewSessions(), rt.logger)
-	if err != nil {
-		t.Fatal(err)
-	}
-	worker, err := workerclient.New(workerclient.Config{
-		Addr: stream.lis.Addr().String(), Token: "dev-token", Commands: []string{"render"}, Concurrency: 1,
-		DialOptions: []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer worker.Close()
-	left := make(chan struct{})
-	go func() {
-		defer close(left)
-		_ = worker.Run(context.Background(), func(context.Context, workerclient.Task) workerclient.Result { return workerclient.Completed(nil) })
-	}()
+	const addr, token = "127.0.0.1:0", "dev-token"
+	plain := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+	type stream = *grpcServerHandle
+	for name, tc := range map[string]struct {
+		serve func(*pebbleRuntime, *Application, services.SchedulerService) (worker, producer stream, err error)
+		// use sends the stream one request and returns when it is cut.
+		use func(t *testing.T, addr string)
+	}{
+		"claim": {
+			serve: func(rt *pebbleRuntime, app *Application, held services.SchedulerService) (stream, stream, error) {
+				rt.cfg.WorkerStreamAddr = addr
+				srv, err := startWorkerStreamServer(rt.cfg, held, nil, app.WorkerValidator, nil, worker.NewSessions(), rt.logger)
+				return srv, nil, err
+			},
+			use: func(t *testing.T, addr string) {
+				t.Helper()
+				client, err := workerclient.New(workerclient.Config{Addr: addr, Token: token, Commands: []string{"render"}, Concurrency: 1, DialOptions: plain})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer client.Close()
+				_ = client.Run(context.Background(), func(context.Context, workerclient.Task) workerclient.Result { return workerclient.Completed(nil) })
+			},
+		},
+		"create": {
+			serve: func(rt *pebbleRuntime, app *Application, held services.SchedulerService) (stream, stream, error) {
+				rt.cfg.ProducerStreamAddr = addr
+				srv, err := startProducerStreamServer(rt.cfg, held, app.ProducerValidator, rt.logger)
+				return nil, srv, err
+			},
+			use: func(t *testing.T, addr string) {
+				t.Helper()
+				client, err := producerclient.New(producerclient.Config{Addr: addr, Token: token, DialOptions: plain})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer client.Close()
+				session, err := client.Connect(context.Background())
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				_, _ = session.Produce(context.Background(), producerclient.CreateRequest{Command: "render", Payload: []byte(`{}`)})
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rt := newRoutable(t)
+			app := &Application{}
+			if err := installValidators(app, rt.cfg); err != nil {
+				t.Fatal(err)
+			}
+			var gate hold.Gate
+			gate.Close()
+			held := heldWork{services.NewSchedulerService(rt.taskRepo, nil, nil, rt.loc, time.Now, 60, 50, 5, topicTestBackoffPolicy, 1, 3), &gate}
+			workers, producers, err := tc.serve(rt, app, held)
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := cmp.Or(workers, producers)
+			left := make(chan struct{})
+			go func() { defer close(left); tc.use(t, srv.lis.Addr().String()) }()
 
-	over, cancel := context.WithCancel(context.Background())
-	cancel()
-	stopWhileHeld(t, rt, &gate, func() { _ = rt.shutdown(over, stream, nil) })
-	<-left
+			over, cancel := context.WithCancel(context.Background())
+			cancel()
+			stopWhileHeld(t, rt, &gate, func() { _ = rt.shutdown(over, workers, producers) })
+			<-left
+		})
+	}
 }
