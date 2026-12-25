@@ -25,8 +25,9 @@ func TestSaturation_ProducerStreamPath(t *testing.T) {
 	_ = newPebbleAppForProducer(t, streamAddr)
 
 	cli, err := producerclient.New(producerclient.Config{
-		Addr:  streamAddr,
-		Token: phase2ProducerToken,
+		Addr:     streamAddr,
+		Token:    phase2ProducerToken,
+		Insecure: true,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

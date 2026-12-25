@@ -42,6 +42,7 @@ func TestSaturation_StreamPath(t *testing.T) {
 			cli, err := workerclient.New(workerclient.Config{
 				Addr:         streamAddr,
 				Token:        phase2WorkerToken,
+				Insecure:     true,
 				Commands:     []string{"GENERATE_MASTER"},
 				Concurrency:  c,
 				BatchSize:    batchSize,

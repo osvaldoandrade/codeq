@@ -18,7 +18,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func workerCmd(baseURL, producerToken, workerToken *string, admin *bool, ui *ui) *cobra.Command {
+func workerCmd(baseURL, producerToken, workerToken *string, admin *bool, security *tlsSettings, ui *ui) *cobra.Command {
 	var (
 		events      string
 		concurrency int
@@ -61,7 +61,10 @@ func workerCmd(baseURL, producerToken, workerToken *string, admin *bool, ui *ui)
 				return errors.New("ack must be one of: complete, abandon, nack, none")
 			}
 
-			c := newClient(*baseURL, *producerToken, token, *admin)
+			c, err := newClient(*baseURL, *producerToken, token, *admin, security)
+			if err != nil {
+				return err
+			}
 			bar := progressbar.NewOptions(concurrency,
 				progressbar.OptionSetDescription("Starting worker pool"),
 				progressbar.OptionSetWidth(18),

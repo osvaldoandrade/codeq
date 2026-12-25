@@ -39,7 +39,7 @@ type fixture struct {
 	stop       func()
 }
 
-func newFixture(t *testing.T) *fixture {
+func newFixture(t *testing.T, changes ...func(*config.Config)) *fixture {
 	t.Helper()
 	streamPort := freePort(t)
 	streamAddr := fmt.Sprintf("127.0.0.1:%d", streamPort)
@@ -71,6 +71,9 @@ func newFixture(t *testing.T) *fixture {
 		PersistenceProvider:                "pebble",
 		PersistenceConfig:                  json.RawMessage(fmt.Sprintf(`{"path":"%s"}`, t.TempDir())),
 		ProducerStreamAddr:                 streamAddr,
+	}
+	for _, change := range changes {
+		change(cfg)
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)

@@ -882,8 +882,9 @@ import (
 )
 
 cli, _ := producerclient.New(producerclient.Config{
-    Addr:  "localhost:9092",
-    Token: producerToken,
+    Addr:     "localhost:9092",
+    Token:    producerToken,
+    Insecure: true, // plaintext, for a server on the same machine
 })
 defer cli.Close()
 
@@ -897,6 +898,11 @@ taskID, _ := sess.Produce(ctx, producerclient.CreateRequest{
     Priority: 3,
 })
 ```
+
+Both clients take a `tls.Config` in `TLS` for a server whose streams have a
+certificate. A client with neither `TLS` nor `Insecure` still connects in
+plaintext and logs a warning
+([transport security](docs/security/transport.md)).
 
 The worker client runs a claim loop for you: pass a `Handler` to
 the `Run` of a client, and return `Completed`, `Failed`, `Cancelled`, `Nack`,

@@ -9,7 +9,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func initCmd(profileName *string, iamBaseURL *string, iamAPIKey *string, ui *ui) *cobra.Command {
+func initCmd(profileName *string, iamBaseURL *string, iamAPIKey *string, security *tlsSettings, ui *ui) *cobra.Command {
 	var (
 		baseURL       string
 		iamURL        string
@@ -82,6 +82,9 @@ func initCmd(profileName *string, iamBaseURL *string, iamAPIKey *string, ui *ui)
 			}
 			if cmd.Flags().Changed("admin") {
 				prof.Admin = admin
+			}
+			if err := security.save(cmd, &prof.TLS); err != nil {
+				return err
 			}
 
 			if cfg.Profiles == nil {

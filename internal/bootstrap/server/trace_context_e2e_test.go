@@ -309,12 +309,12 @@ func TestOneTraceFromProducerToCallbackE2E(t *testing.T) {
 	labels := map[string]string{"owner": "billing"}
 	hook := newCallbackReceiver(t)
 
-	producers, err := producerclient.New(producerclient.Config{Addr: s.prodAddr, Token: staticProducerTok})
+	producers, err := producerclient.New(producerclient.Config{Addr: s.prodAddr, Token: staticProducerTok, Insecure: true})
 	if err != nil {
 		t.Fatalf("producer client: %v", err)
 	}
 	defer producers.Close()
-	workers, err := workerclient.New(workerclient.Config{Addr: s.workerAddr, Token: staticWorkerTok, Commands: []string{command}})
+	workers, err := workerclient.New(workerclient.Config{Addr: s.workerAddr, Token: staticWorkerTok, Insecure: true, Commands: []string{command}})
 	if err != nil {
 		t.Fatalf("worker client: %v", err)
 	}

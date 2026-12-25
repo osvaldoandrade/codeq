@@ -11,16 +11,19 @@ package producerclient
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -37,8 +40,21 @@ type Config struct {
 	// Token is the bearer token presented in Hello. Required.
 	Token string
 
-	// DialOptions are forwarded to grpc.NewClient. If empty, the client
-	// uses insecure transport credentials — set this for TLS/mTLS.
+	// TLS encrypts the connection. An empty &tls.Config{} trusts the CAs of
+	// the system. RootCAs names the CA of the server, and Certificates has the
+	// client's own certificate for a server that asks for one;
+	// GetClientCertificate can return one that is renewed while the client
+	// runs. TLS wins over transport credentials in DialOptions.
+	TLS *tls.Config
+
+	// Insecure says that the connection is meant to be in plaintext, as it is
+	// to a server on the same machine: the token and the payloads travel
+	// readable for everybody on the way. Without it, and without TLS and
+	// DialOptions, the connection is in plaintext too, and New logs a warning.
+	Insecure bool
+
+	// DialOptions are forwarded to grpc.NewClient. When neither TLS nor
+	// Insecure is set, they have to bring the transport credentials.
 	DialOptions []grpc.DialOption
 
 	// Logger receives structured info/warn/error events. Defaults to
@@ -49,6 +65,26 @@ type Config struct {
 func (c *Config) defaults() {
 	if c.Logger == nil {
 		c.Logger = slog.Default()
+	}
+}
+
+// dialOptions returns the options to dial with: what secures the connection,
+// and what the caller adds. A later option wins over an earlier one, and the
+// order is such that credentials always win over plaintext.
+func (c *Config) dialOptions() ([]grpc.DialOption, error) {
+	plaintext := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+	switch {
+	case c.TLS != nil && c.Insecure:
+		return nil, errors.New("producerclient: TLS and Insecure exclude each other")
+	case c.TLS != nil:
+		return append(slices.Clone(c.DialOptions), grpc.WithTransportCredentials(credentials.NewTLS(c.TLS))), nil
+	case c.Insecure:
+		return append(plaintext, c.DialOptions...), nil
+	case len(c.DialOptions) == 0:
+		c.Logger.Warn("the connection to codeQ is not encrypted: set TLS, or Insecure if that is meant", "addr", c.Addr)
+		return plaintext, nil
+	default:
+		return c.DialOptions, nil
 	}
 }
 
@@ -68,9 +104,9 @@ func New(cfg Config) (*Client, error) {
 		return nil, errors.New("producerclient: Token is required")
 	}
 	cfg.defaults()
-	opts := cfg.DialOptions
-	if len(opts) == 0 {
-		opts = []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+	opts, err := cfg.dialOptions()
+	if err != nil {
+		return nil, err
 	}
 	conn, err := grpc.NewClient(cfg.Addr, opts...)
 	if err != nil {

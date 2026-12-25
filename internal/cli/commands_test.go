@@ -47,9 +47,17 @@ func fakeServer(t *testing.T, status int, reply string) (*httptest.Server, func(
 func run(t *testing.T, args ...string) error {
 	t.Helper()
 	t.Setenv("CODEQ_CONFIG_DIR", t.TempDir())
-	for _, name := range []string{"CODEQ_BASE_URL", "CODEQ_PRODUCER_TOKEN", "CODEQ_WORKER_TOKEN", "CODEQ_ADMIN", "CODEQ_PROFILE"} {
+	for _, name := range []string{
+		"CODEQ_BASE_URL", "CODEQ_PRODUCER_TOKEN", "CODEQ_WORKER_TOKEN", "CODEQ_ADMIN", "CODEQ_PROFILE",
+		"CODEQ_CA_CERT", "CODEQ_CLIENT_CERT", "CODEQ_CLIENT_KEY", "CODEQ_INSECURE",
+	} {
 		t.Setenv(name, "")
 	}
+	return execute(args...)
+}
+
+// execute runs the CLI with args in the environment of the test.
+func execute(args ...string) error {
 	root, _ := newRootCmd()
 	root.SetArgs(args)
 	root.SetOut(io.Discard)

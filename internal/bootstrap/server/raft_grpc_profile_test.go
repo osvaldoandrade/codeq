@@ -78,8 +78,9 @@ func TestRaftProfile_GRPC4Shard(t *testing.T) {
 	})
 	for i, n := range nodes {
 		pcli, err := producerclient.New(producerclient.Config{
-			Addr:  n.producerAddr,
-			Token: "dev-token",
+			Addr:     n.producerAddr,
+			Token:    "dev-token",
+			Insecure: true,
 		})
 		if err != nil {
 			t.Fatalf("[%s] producerclient.New: %v", n.id, err)
@@ -95,6 +96,7 @@ func TestRaftProfile_GRPC4Shard(t *testing.T) {
 		wcli, err := workerclient.New(workerclient.Config{
 			Addr:         n.workerAddr,
 			Token:        "dev-token",
+			Insecure:     true,
 			Commands:     []string{"GENERATE_MASTER"},
 			Concurrency:  128,
 			LeaseSeconds: 60,
