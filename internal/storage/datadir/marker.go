@@ -21,6 +21,9 @@ const FormatVersion = 1
 // installing one touches them, and releases before v0.7.0 never read them.
 var markerKey = []byte("local/marker")
 
+// localStart and localEnd enclose the keys that belong to the node.
+var localStart, localEnd = []byte("local/"), []byte("local0")
+
 // Marker says which store of which data directory a Pebble store is.
 //
 // A release before v0.7.0 does not know the marker: it accepts any number of
@@ -202,15 +205,15 @@ func look(dir string) (m Marker, marked, data bool, err error) {
 	return Marker{}, false, data, err
 }
 
-// holdsData reports whether the store has any key besides the marker.
+// holdsData reports whether the store has any key besides the node's own.
 func holdsData(db *pebbledb.DB) (bool, error) {
 	it, err := db.NewIter(nil)
 	if err != nil {
 		return false, fmt.Errorf("look for data in a store: %w", err)
 	}
 	found := it.First()
-	if found && bytes.Equal(it.Key(), markerKey) {
-		found = it.Next()
+	if found && bytes.HasPrefix(it.Key(), localStart) {
+		found = it.SeekGE(localEnd)
 	}
 	if err := it.Close(); err != nil {
 		return false, fmt.Errorf("look for data in a store: %w", err)
