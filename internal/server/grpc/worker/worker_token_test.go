@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -11,8 +12,10 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
+	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // The worker stream takes the tokens the worker routes take (ADR 0018 rule
@@ -103,6 +106,53 @@ func TestTheStreamTakesTheTokensTheWorkerRoutesTake(t *testing.T) {
 	} {
 		if _, err := open(t, mapValidator{tokenOfTest: tc.claims}, nil, false, render); status.Code(err) != tc.ends {
 			t.Errorf("%s, accepted by the worker validator: %v, want %s", name, err, tc.ends)
+		}
+	}
+}
+
+// claimRecorder keeps the commands of every claim the stream makes.
+type claimRecorder struct {
+	failingBackend
+	one, many [][]domain.Command
+}
+
+func (r *claimRecorder) AwaitTask(_, _ context.Context, _ string, commands []domain.Command, _ int, _ string) (*domain.Task, error) {
+	r.one = append(r.one, commands)
+	return &domain.Task{ID: "t"}, nil
+}
+
+func (r *claimRecorder) AwaitManyTasks(_, _ context.Context, _ string, commands []domain.Command, _, _ int, _ string) ([]*domain.Task, error) {
+	r.many = append(r.many, commands)
+	return []*domain.Task{{ID: "t"}}, nil
+}
+
+// TestAReadyIsForWhatItRequestsOrWhatTheGrantNames: a Ready that names no
+// command is for the ones the grant names, for one task and for several. The
+// wildcard names none, so nothing stands in for them.
+func TestAReadyIsForWhatItRequestsOrWhatTheGrantNames(t *testing.T) {
+	for name, tc := range map[string]struct {
+		eventTypes, requested []string
+		want                  []domain.Command
+	}{
+		"it names a command":              {[]string{"a", "b"}, []string{"b"}, []domain.Command{"b"}},
+		"it names none":                   {[]string{"a", "b"}, nil, []domain.Command{"a", "b"}},
+		"it names only blanks":            {[]string{"a", " "}, []string{"", " "}, []domain.Command{"a"}},
+		"the wildcard, and it names one":  {[]string{"*"}, []string{" a "}, []domain.Command{"a"}},
+		"the wildcard, and it names none": {[]string{"*"}, nil, nil},
+		"the wildcard next to a name":     {[]string{"*", "cf-logs"}, nil, []domain.Command{"cf-logs"}},
+	} {
+		rec := &claimRecorder{}
+		srv := &Server{Scheduler: rec, Results: rec}
+		sess := scopedSession(t)
+		sess.grant = commandgrant.FromEventTypes(tc.eventTypes)
+		for _, count := range []int32{1, 3} {
+			srv.handleReady(context.Background(), context.Background(), sess, &workerpb.Ready{Commands: tc.requested, Count: count})
+			if e := sent(t, sess).GetError(); e != nil {
+				t.Errorf("%s, count %d: refused with %v", name, count, e)
+			}
+		}
+		if want := [][]domain.Command{tc.want}; !reflect.DeepEqual(rec.one, want) || !reflect.DeepEqual(rec.many, want) {
+			t.Errorf("%s: one task of %q and several of %q, want %q", name, rec.one, rec.many, tc.want)
 		}
 	}
 }

@@ -72,9 +72,9 @@ message Hello {
 // do not repeat it: each Ready the server holds gets its own task.
 message Ready {
   // commands are the ones the worker asks for. Without any, the Ready is for
-  // the ones that the eventTypes of the token list. When those hold "*" it is
-  // for GENERATE_MASTER and GENERATE_CREATIVE, which is deprecated: from
-  // v0.7.0 "*" stands for no command here, so name them.
+  // the ones that the eventTypes of the token list. "*" lists none, so a worker
+  // with that grant alone names them here: a Ready for no command is answered
+  // with ServerError{code: "invalid_request"}.
   repeated string commands = 1;
   int32 lease_seconds = 2;
   // count = max tasks to deliver in response. 0/1 = single TaskAssignment.

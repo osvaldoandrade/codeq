@@ -172,6 +172,10 @@ curl -X POST http://localhost:8080/v1/codeq/tasks/claim \
   -d '{"commands":["GENERATE_MASTER"],"leaseSeconds":120,"waitSeconds":10}'
 ```
 
+A claim is for the `commands` it names. Without any it is for the ones in the
+`eventTypes` of the worker's token. `*` there names none, so such a worker has to
+name them.
+
 `waitSeconds` (up to 30) holds the request while there is nothing to claim. A
 claim that waits does not poll: it is answered as soon as a task becomes ready
 or a delayed task is due, and with `204` when the time is up. On the worker

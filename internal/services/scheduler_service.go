@@ -134,7 +134,6 @@ type schedulerService struct {
 	repo                repository.TaskRepository
 	notifier            NotifierService
 	callback            ResultCallbackService
-	withoutCommands     claimNotice
 	webhooks            WebhookPolicy
 	limits              limits.Limits
 	tz                  *time.Location
@@ -205,6 +204,7 @@ var (
 	errInvalidWebhook  = domain.ErrInvalidRequest.Withf("invalid 'webhook' (use an absolute http or https URL)")
 	errCommandRequired = domain.ErrInvalidRequest.Withf("'command' is required")
 	errWorkerRequired  = domain.ErrInvalidRequest.Withf("workerId is required")
+	errClaimForNothing = domain.ErrInvalidRequest.Withf("'commands' is required: neither the request nor the eventTypes of the token name a command")
 	errDelayAndBackoff = domain.ErrInvalidRequest.Withf("'delaySeconds' must be absent or 0 when 'backoff' is true: the server chooses the delay")
 	errMaxDeferrals    = domain.ErrInvalidRequest.Withf("invalid 'maxDeferrals' (must be >= 0; 0 means the default of the server)")
 )

@@ -5,16 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"os/exec"
-	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/osvaldoandrade/codeq/pkg/config"
-	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 const (
@@ -26,7 +21,7 @@ const (
 )
 
 // deprecationWarning is a log line about something deprecated.
-type deprecationWarning struct{ Level, Msg, Event, Setting, TenantID, WorkerID string }
+type deprecationWarning struct{ Level, Msg, Event, Setting, TenantID string }
 
 // loggedByChild runs the calling test again in a child process, with helper in
 // its environment, and returns what it logged with event. A server logs to the
@@ -90,41 +85,4 @@ func startWithProducerAsWorker(t *testing.T, allow bool) {
 	}
 	fmt.Println(deprecationDoneLog)
 	_ = app.TracingShutdown(context.Background())
-}
-
-// TestAServerWarnsAboutClaimsWithoutCommands: the server that takes the claims
-// logs one warning for each tenant that makes them, over HTTP and on the stream
-// together, and none for a tenant whose claims are for named commands.
-func TestAServerWarnsAboutClaimsWithoutCommands(t *testing.T) {
-	const worker = "worker-without-commands"
-	if os.Getenv(deprecationHelperEnv) != "" {
-		s := newBindingSuiteWith(t, func(cfg *config.Config) { cfg.LogLevel = levelOfWarnings })
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		claim := func(tenant string, grant ...string) {
-			for _, way := range s.claimsWithoutCommands(ctx) {
-				for _, command := range []domain.Command{domain.CmdGenerateMaster, "listed"} {
-					s.createTask(s.producerToken(tenant), string(command))
-				}
-				way.claim(s.workerToken(tenant, worker, grant...))
-			}
-		}
-		claim(isoTenantA, "*")
-		claim(isoTenantB, "listed", "*")
-		claim("tenant-with-a-list", "listed")
-		s.expect(s.call(http.MethodPost, pathClaim, s.workerToken("tenant-that-names", worker), map[string]any{keyCommands: []string{"listed"}}), http.StatusNoContent, "", "a claim that names a command")
-		fmt.Println(deprecationDoneLog)
-		return
-	}
-	var tenants []string
-	for _, w := range loggedByChild(t, "claims", "codeq_deprecated_claim") {
-		if w.Level != "WARN" || w.WorkerID != worker || !strings.Contains(w.Msg, "v0.7.0") {
-			t.Errorf("warning %+v, want one about v0.7.0 that names %s", w, worker)
-		}
-		tenants = append(tenants, w.TenantID)
-	}
-	slices.Sort(tenants)
-	if want := []string{isoTenantA, isoTenantB}; !slices.Equal(tenants, want) {
-		t.Errorf("warnings about %q, want one about each of %q", tenants, want)
-	}
 }

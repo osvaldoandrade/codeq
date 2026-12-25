@@ -38,15 +38,12 @@ func (h *claimTaskController) Handle(c *gin.Context) {
 	}
 	// A wildcard grant never matches a reserved cf- command (ADR-0032 §4.8).
 	grant := commandgrant.FromEventTypes(claims.EventTypes)
-	if len(req.Commands) > 0 {
-		if !grant.AllowsAll(req.Commands) {
-			respondError(c, domain.ErrEventTypeNotAllowed)
-			return
-		}
-	} else if !grant.Wildcard() {
-		req.Commands = grant.Explicit()
+	commands := grant.ForClaim(req.Commands)
+	if !grant.AllowsAll(commands) {
+		respondError(c, domain.ErrEventTypeNotAllowed)
+		return
 	}
-	task, ok, err := h.svc.ClaimTask(c.Request.Context(), claims.Subject, req.Commands, req.LeaseSeconds, req.WaitSeconds, middleware.GetTenantID(c))
+	task, ok, err := h.svc.ClaimTask(c.Request.Context(), claims.Subject, commands, req.LeaseSeconds, req.WaitSeconds, middleware.GetTenantID(c))
 	if err != nil {
 		respondError(c, err)
 		return

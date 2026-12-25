@@ -37,7 +37,8 @@ func TestResolveCommands_WildcardStillClaimsOrdinaryCommands(t *testing.T) {
 	if !ok || !reflect.DeepEqual(got, []domain.Command{"GENERATE_MASTER"}) {
 		t.Fatalf("got %v ok=%v", got, ok)
 	}
-	// No commands requested keeps the scheduler default (nil), which names no cf- command.
+	// Neither an empty request nor the wildcard names a command, so none
+	// reaches the scheduler, which refuses the claim.
 	got, ok = s.resolveCommands(sessionFor("*"), nil)
 	if !ok || got != nil {
 		t.Fatalf("empty request: got %v ok=%v, want nil, true", got, ok)

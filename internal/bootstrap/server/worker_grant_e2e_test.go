@@ -64,18 +64,22 @@ func TestABlankEventTypeGrantsNothing(t *testing.T) {
 	}
 }
 
-// claimsWithoutCommands are the ways to claim without naming a command, over
-// HTTP and on the worker stream, by the number of tasks they ask for. Each
-// returns the IDs of the tasks it got.
-func (s *bindingSuite) claimsWithoutCommands(ctx context.Context) map[string]struct {
-	count int
-	claim func(token string) []string
-} {
-	overHTTP := func(path string, body map[string]any) func(string) []string {
-		return func(token string) []string {
+// claimsFor are the ways to claim for commands, over HTTP and on the worker
+// stream. Each returns the IDs of the tasks it got, or the message of the
+// invalid_request that refused it.
+func (s *bindingSuite) claimsFor(ctx context.Context, commands []string) map[string]func(token string) ([]string, string) {
+	overHTTP := func(path string, body map[string]any) func(string) ([]string, string) {
+		if commands != nil {
+			body[keyCommands] = commands
+		}
+		return func(token string) ([]string, string) {
 			s.t.Helper()
 			r := s.call(http.MethodPost, path, token, body)
-			s.expect(r, http.StatusOK, "", path)
+			if r.status != http.StatusOK {
+				s.expect(r, http.StatusBadRequest, domain.ErrInvalidRequest.Code, path)
+				message, _ := r.body["message"].(string)
+				return nil, message
+			}
 			tasks, several := r.body[keyTasks].([]any)
 			if !several {
 				tasks = []any{r.body}
@@ -86,23 +90,30 @@ func (s *bindingSuite) claimsWithoutCommands(ctx context.Context) map[string]str
 				id, _ := fields[keyID].(string)
 				ids = append(ids, id)
 			}
-			return ids
+			return ids, ""
 		}
 	}
-	onTheStream := func(count int32) func(string) []string {
-		return func(token string) []string {
+	onTheStream := func(count int32) func(string) ([]string, string) {
+		return func(token string) ([]string, string) {
 			s.t.Helper()
 			stream, _, err := s.streamAs(ctx, token, "")
 			if err != nil {
 				s.t.Fatal(err)
 			}
 			defer func() { _ = stream.CloseSend() }()
-			if err := stream.Send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Ready{Ready: &workerpb.Ready{Count: count}}}); err != nil {
+			ready := &workerpb.Ready{Commands: commands, Count: count}
+			if err := stream.Send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Ready{Ready: ready}}); err != nil {
 				s.t.Fatal(err)
 			}
 			event, err := stream.Recv()
-			if err != nil || event.GetError() != nil {
-				s.t.Fatalf("a Ready for %d tasks: %v, %v", count, event, err)
+			if err != nil {
+				s.t.Fatalf("a Ready for %d tasks: %v", count, err)
+			}
+			if refusal := event.GetError(); refusal != nil {
+				if refusal.GetCode() != domain.ErrInvalidRequest.Code {
+					s.t.Fatalf("a Ready for %d tasks: %v, want %s", count, refusal, domain.ErrInvalidRequest.Code)
+				}
+				return nil, refusal.GetMessage()
 			}
 			tasks := event.GetTaskBatch().GetTasks()
 			if one := event.GetTask().GetTask(); one != nil {
@@ -112,57 +123,66 @@ func (s *bindingSuite) claimsWithoutCommands(ctx context.Context) map[string]str
 			for _, task := range tasks {
 				ids = append(ids, task.GetId())
 			}
-			return ids
+			return ids, ""
 		}
 	}
-	return map[string]struct {
-		count int
-		claim func(string) []string
-	}{
-		"claim":          {1, overHTTP(pathClaim, map[string]any{})},
-		"batch claim":    {4, overHTTP(pathClaim+"/batch", map[string]any{"count": 4})},
-		"Ready":          {1, onTheStream(0)},
-		"Ready for four": {4, onTheStream(4)},
+	return map[string]func(string) ([]string, string){
+		"claim":          overHTTP(pathClaim, map[string]any{}),
+		"batch claim":    overHTTP(pathClaim+"/batch", map[string]any{"count": 4}),
+		"Ready":          onTheStream(0),
+		"Ready for four": onTheStream(4),
 	}
 }
 
-// TestAClaimWithoutCommands: under a grant that lists commands it is for those.
-// Under a grant that holds the wildcard it is, until v0.7.0, for the two
-// commands codeQ began with, whatever else the grant lists.
-func TestAClaimWithoutCommands(t *testing.T) {
-	const listed = "listed"
-	master, creative := string(domain.CmdGenerateMaster), string(domain.CmdGenerateCreative)
-	s := newBindingSuite(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	for name, tc := range map[string]struct{ grant, want []string }{
-		"a list":                 {[]string{listed}, []string{listed}},
-		"a list and a blank":     {[]string{" ", listed}, []string{listed}},
-		"the wildcard":           {[]string{"*"}, []string{creative, master}},
-		"the wildcard in a list": {[]string{listed, "*"}, []string{creative, master}},
-	} {
-		for how, way := range s.claimsWithoutCommands(ctx) {
-			t.Run(name+", "+how, func(t *testing.T) {
+// eachNamelessClaim runs check for every way to claim without naming a command.
+// Each has a tenant of its own, with one ready task of every command: ready has
+// their IDs.
+func (s *bindingSuite) eachNamelessClaim(ctx context.Context, t *testing.T, name string, commands []string, check func(tenant string, ready map[string]string, claim func(token string) ([]string, string))) {
+	t.Helper()
+	for what, none := range map[string][]string{"no commands": nil, "only blanks": {" ", ""}} {
+		for how, claim := range s.claimsFor(ctx, none) {
+			t.Run(name+", "+what+", "+how, func(t *testing.T) {
 				s.t = t
-				// A tenant of its own, with one ready task of each command.
-				tenant := strings.ReplaceAll(strings.ToLower("tenant with "+name+" "+how), " ", "-")
-				producer := s.producerToken(tenant)
-				commandOf := map[string]string{}
-				for _, command := range []string{listed, "unlisted", master, creative} {
-					commandOf[s.createTask(producer, command)] = command
+				tenant := strings.NewReplacer(" ", "-", ",", "").Replace(strings.ToLower(name + " " + what + " " + how))
+				ready := map[string]string{}
+				for _, command := range commands {
+					ready[command] = s.createTask(s.producerToken(tenant), command)
 				}
-				var got []string
-				for _, id := range way.claim(s.workerToken(tenant, "worker", tc.grant...)) {
-					got = append(got, commandOf[id])
-				}
-				slices.Sort(got)
-				if way.count > 1 && !slices.Equal(got, tc.want) {
-					t.Fatalf("got tasks of %q, want %q", got, tc.want)
-				}
-				if way.count == 1 && (len(got) != 1 || !slices.Contains(tc.want, got[0])) {
-					t.Fatalf("got tasks of %q, want one of %q", got, tc.want)
-				}
+				check(tenant, ready, claim)
 			})
 		}
 	}
+}
+
+// TestAClaimWithoutCommands: it is for the commands that the grant lists, next
+// to the wildcard or not. The wildcard alone names none: the claim is refused
+// and leaves every task where it is.
+func TestAClaimWithoutCommands(t *testing.T) {
+	const listed = "listed"
+	commands := []string{listed, "unlisted", string(domain.CmdGenerateMaster), string(domain.CmdGenerateCreative)}
+	s := newBindingSuite(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	for name, grant := range map[string][]string{
+		"a list":                 {listed},
+		"a list and a blank":     {" ", listed},
+		"the wildcard in a list": {listed, "*"},
+	} {
+		s.eachNamelessClaim(ctx, t, name, commands, func(tenant string, ready map[string]string, claim func(string) ([]string, string)) {
+			ids, refusal := claim(s.workerToken(tenant, "worker", grant...))
+			if refusal != "" || !slices.Equal(ids, []string{ready[listed]}) {
+				s.t.Fatalf("got the tasks %q and the refusal %q, want the one of the listed command, %s", ids, refusal, ready[listed])
+			}
+		})
+	}
+	s.eachNamelessClaim(ctx, t, "the wildcard alone", commands, func(tenant string, _ map[string]string, claim func(string) ([]string, string)) {
+		worker := s.workerToken(tenant, "worker", "*")
+		ids, refusal := claim(worker)
+		if want := "'commands' is required: neither the request nor the eventTypes of the token name a command"; refusal != want || len(ids) != 0 {
+			s.t.Fatalf("got the tasks %q and the refusal %q, want %q", ids, refusal, want)
+		}
+		if ids, refusal = s.claimsFor(ctx, commands)["batch claim"](worker); len(ids) != len(commands) {
+			s.t.Fatalf("the same worker got %d tasks by name (refusal %q), want %d", len(ids), refusal, len(commands))
+		}
+	})
 }

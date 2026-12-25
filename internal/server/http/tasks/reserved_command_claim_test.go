@@ -74,13 +74,14 @@ func TestClaimTask_WildcardStillClaimsOrdinaryCommands(t *testing.T) {
 		t.Fatalf("status=%d commands=%v", w.Code, rec.commands)
 	}
 
-	// An empty request keeps the scheduler default (nil), which names no cf- command.
+	// Neither an empty request nor the wildcard names a command, so none
+	// reaches the scheduler, which refuses the claim.
 	rec = &claimRecorder{}
 	ctx, w = newTestContext(t, jsonBody(t, map[string]any{}))
 	setWorkerClaims(ctx, "legacy-producer", []string{"*"})
 	NewClaimTaskController(rec.service()).Handle(ctx)
 	if w.Code != http.StatusOK || rec.commands != nil {
-		t.Fatalf("empty request: status=%d commands=%v, want 200 with nil", w.Code, rec.commands)
+		t.Fatalf("empty request: status=%d commands=%v, want a claim for no command", w.Code, rec.commands)
 	}
 }
 

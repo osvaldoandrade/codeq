@@ -343,6 +343,27 @@ func TestClient_RunEndsWithTheCodeOfARefusedClaim(t *testing.T) {
 	}
 }
 
+// TestClient_RunEndsWhenNothingNamesACommand: a client without Commands works on
+// the ones its token names. The wildcard names none, so Run returns why.
+func TestClient_RunEndsWhenNothingNamesACommand(t *testing.T) {
+	f := newFixture(t)
+	defer f.stop()
+	c, err := workerclient.New(workerclient.Config{Addr: f.streamAddr, Token: "dev-token"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err = c.Run(ctx, func(context.Context, workerclient.Task) workerclient.Result {
+		t.Error("the handler ran")
+		return workerclient.Abandon()
+	})
+	if !errors.Is(err, domain.ErrInvalidRequest) || ctx.Err() != nil {
+		t.Fatalf("Run = %v, want invalid_request before the deadline", err)
+	}
+}
+
 func TestClient_NewValidatesRequiredFields(t *testing.T) {
 	if _, err := workerclient.New(workerclient.Config{Token: "x"}); err == nil {
 		t.Error("missing Addr should error")

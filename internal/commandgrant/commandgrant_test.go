@@ -109,6 +109,34 @@ func TestABlankEventTypeGrantsNothing(t *testing.T) {
 	}
 }
 
+// TestAClaimIsForWhatItRequestsOrWhatTheGrantNames: a claim that names no
+// command is for the ones the grant names, and the wildcard names none.
+func TestAClaimIsForWhatItRequestsOrWhatTheGrantNames(t *testing.T) {
+	for name, tc := range map[string]struct {
+		eventTypes      []string
+		requested, want []domain.Command
+	}{
+		"it names a command":                  {[]string{"a", "b"}, []domain.Command{"b"}, []domain.Command{"b"}},
+		"it names several, in its order":      {[]string{"a", "b"}, []domain.Command{"b", "a"}, []domain.Command{"b", "a"}},
+		"it names none":                       {[]string{"a", "b"}, nil, []domain.Command{"a", "b"}},
+		"it names only blanks":                {[]string{"a"}, []domain.Command{"", " "}, []domain.Command{"a"}},
+		"it names a command and a blank":      {[]string{"a", "b"}, []domain.Command{" ", "b"}, []domain.Command{"b"}},
+		"it names one the grant does not":     {[]string{"a"}, []domain.Command{"c"}, []domain.Command{"c"}},
+		"the wildcard, and it names one":      {[]string{Wildcard}, []domain.Command{"a"}, []domain.Command{"a"}},
+		"the wildcard, and it names none":     {[]string{Wildcard}, nil, nil},
+		"the wildcard, and it names a blank":  {[]string{Wildcard}, []domain.Command{" "}, nil},
+		"the wildcard and names, and no name": {[]string{Wildcard, "cf-logs"}, nil, []domain.Command{"cf-logs"}},
+	} {
+		requested := append([]domain.Command(nil), tc.requested...)
+		if got := FromEventTypes(tc.eventTypes).ForClaim(tc.requested); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: a claim for %q under %q is for %q, want %q", name, tc.requested, tc.eventTypes, got, tc.want)
+		}
+		if !reflect.DeepEqual(tc.requested, requested) {
+			t.Errorf("%s: the request changed to %q, was %q", name, tc.requested, requested)
+		}
+	}
+}
+
 func TestFilterDropsReservedAndBlankForWildcard(t *testing.T) {
 	g := FromEventTypes([]string{Wildcard})
 	got := g.Filter([]domain.Command{"GENERATE_MASTER", "cf-logs", " ", "topic-a", "cf-communications"})

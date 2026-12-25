@@ -296,7 +296,7 @@ func (c *fwdCluster) create(node int, token, command string) string {
 
 func (c *fwdCluster) claim(node int, token string, wait int) fwdResp {
 	c.t.Helper()
-	return c.call(node, http.MethodPost, pathClaim, token, map[string]any{fwdLease: 60, "waitSeconds": wait}, nil)
+	return c.call(node, http.MethodPost, pathClaim, token, map[string]any{keyCommands: []string{fwdCommand}, fwdLease: 60, "waitSeconds": wait}, nil)
 }
 
 func batchItems(t *testing.T, r fwdResp, label string) []map[string]any {
@@ -350,7 +350,7 @@ func TestLeaderForward_FollowerWritesBatchesAndClaims(t *testing.T) {
 				t.Fatalf("batch create item failed through follower: %s", r.raw)
 			}
 		}
-		r = c.call(f[1], http.MethodPost, fwdBatchClaim, fwdToken, map[string]any{"count": 3, fwdLease: 60}, nil)
+		r = c.call(f[1], http.MethodPost, fwdBatchClaim, fwdToken, map[string]any{keyCommands: []string{fwdCommand}, "count": 3, fwdLease: 60}, nil)
 		c.expect(r, http.StatusOK, "", "batch claim via follower")
 		tasks, _ := r.body[keyTasks].([]any)
 		if len(tasks) != 3 || r.body["error"] != nil {
@@ -646,7 +646,8 @@ func TestLeaderForward_BindingTokensReauthorizedOnLeader(t *testing.T) {
 	c.expect(c.call(f[0], http.MethodGet, "/v1/codeq/admin/queues", publish, nil, nil), http.StatusForbidden, "route_not_allowed", "admin via follower")
 	c.expect(c.call(f[0], http.MethodPost, pathClaim, publish, map[string]any{}, nil), http.StatusUnauthorized, "", "publish token claims")
 
-	r = c.claim(f[1], subscribe, 0)
+	// The claim names no command: the topic comes from the grant.
+	r = c.call(f[1], http.MethodPost, pathClaim, subscribe, map[string]any{fwdLease: 60, "waitSeconds": 0}, nil)
 	c.expect(r, http.StatusOK, "", "subscribe claim via follower")
 	if r.body["id"] != id || r.body["tenantId"] != tenantConveste {
 		t.Fatalf("claimed %s", r.raw)

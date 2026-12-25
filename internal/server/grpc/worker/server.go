@@ -650,25 +650,21 @@ func validateWorkerClaims(claims *auth.Claims) error {
 	return nil
 }
 
-// resolveCommands intersects the worker's requested commands with the
-// event types it was issued. A wildcard session passes ordinary commands
-// through and filters out every reserved cf- command it does not name
-// (ADR-0032 §4.8); an explicit session is refused any command it does not name.
+// resolveCommands returns the commands a Ready is for: the ones it requests or,
+// when it requests none, the ones the grant of the session lists. It is empty
+// when neither names a command, which the scheduler refuses. A wildcard session
+// passes ordinary commands through and filters out every reserved cf- command
+// it does not name (ADR-0032 §4.8); an explicit session is refused any command
+// it does not name.
 func (s *Server) resolveCommands(sess *streamSession, requested []string) ([]domain.Command, bool) {
-	if len(requested) == 0 {
-		if sess.grant.Wildcard() {
-			// The scheduler substitutes its fixed default commands for nil;
-			// none is reserved.
-			return nil, true
-		}
-		named := sess.grant.Explicit()
-		return named, len(named) > 0
-	}
 	cmds := make([]domain.Command, 0, len(requested))
 	for _, c := range requested {
 		if c = strings.TrimSpace(c); c != "" {
 			cmds = append(cmds, domain.Command(c))
 		}
+	}
+	if cmds = sess.grant.ForClaim(cmds); len(cmds) == 0 {
+		return nil, true
 	}
 	if sess.grant.Wildcard() {
 		out := sess.grant.Filter(cmds)
@@ -677,7 +673,7 @@ func (s *Server) resolveCommands(sess *streamSession, requested []string) ([]dom
 	if !sess.grant.AllowsAll(cmds) {
 		return nil, false
 	}
-	return cmds, len(cmds) > 0
+	return cmds, true
 }
 
 // send hands ev to the writer. An event that can no longer be sent, now or when

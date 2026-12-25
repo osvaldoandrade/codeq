@@ -99,6 +99,21 @@ func (g Grant) AllowsAll(requested []domain.Command) bool {
 	return true
 }
 
+// ForClaim returns the commands a claim is for: the ones it requests or, when
+// it requests none, the ones the grant names. A blank entry requests nothing.
+// The result is empty when neither names a command: the wildcard covers
+// commands and names none.
+func (g Grant) ForClaim(requested []domain.Command) []domain.Command {
+	blank := func(cmd domain.Command) bool { return isBlank(string(cmd)) }
+	if slices.ContainsFunc(requested, blank) {
+		requested = slices.DeleteFunc(slices.Clone(requested), blank)
+	}
+	if len(requested) == 0 {
+		return g.Explicit()
+	}
+	return requested
+}
+
 // Filter returns, in order, the requested commands the grant allows after
 // trimming space, dropping blanks and every command the grant does not allow.
 func (g Grant) Filter(requested []domain.Command) []domain.Command {

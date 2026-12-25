@@ -2,6 +2,8 @@ package services
 
 import (
 	"context"
+	"slices"
+	"strings"
 
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -34,11 +36,20 @@ func (s *schedulerService) newClaim(workerID string, commands []domain.Command, 
 	if err := s.limits.ClaimLease(leaseSeconds); err != nil {
 		return claimRequest{}, err
 	}
-	commands = s.claimCommands(commands, workerID, tenantID)
+	if !namesACommand(commands) {
+		return claimRequest{}, errClaimForNothing
+	}
 	if leaseSeconds <= 0 {
 		leaseSeconds = s.defaultLease
 	}
 	return claimRequest{workerID: workerID, commands: commands, leaseSeconds: leaseSeconds, tenantID: tenantID}, nil
+}
+
+// namesACommand reports whether a claim says what it is for. The transports put
+// the commands that the worker's grant lists where a request names none, and no
+// command is built in.
+func namesACommand(commands []domain.Command) bool {
+	return slices.ContainsFunc(commands, func(cmd domain.Command) bool { return strings.TrimSpace(string(cmd)) != "" })
 }
 
 // AwaitTask claims one task under ctx, waiting for it until wait ends.
