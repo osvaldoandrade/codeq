@@ -91,7 +91,9 @@ still starts, logs a `WARN` naming `minSafeLimitBytes`, and sets
 `codeq_memory_pebble_sizing_floored` to 1 and
 `codeq_memory_pebble_min_safe_limit_bytes` to that minimum (0 when explicit
 overrides cover both sizes, or when more than 16 shards cannot be split above
-the floors at any limit). Raise the memory request or lower `numShards`.
+the floors at any limit). Raise the memory request. A lower `numShards` helps too,
+but only with a new data directory: a server refuses to start on one that was
+created with another number ([the data directory](upgrading.md#the-data-directory)).
 
 ## Raft retention
 

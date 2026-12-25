@@ -91,10 +91,21 @@ curl -s http://localhost:8081/v1/codeq/raft/status | jq .
 # Submit a write against the new leader; it lands and replicates.
 ```
 
+## Upgrading
+
+Replace one node at a time and wait for `GET /readyz` before the next. The
+steps, and until when you can go back, are in
+[`docs/upgrading.md`](../../../docs/upgrading.md).
+
 ## Going multi-shard (M2)
 
 For per-shard raft groups (one group per Pebble shard), add
-`"numShards": 4` to `PERSISTENCE_CONFIG`. With the mux transport
+`"numShards": 4` to `PERSISTENCE_CONFIG` before the first start: the number
+cannot be changed for volumes that hold data, and a node refuses to start with
+another one ([the data directory](../../../docs/upgrading.md#the-data-directory)).
+To try it on this template, delete the volumes first
+(`docker compose -f deploy/docker-compose/raft-cluster/compose.yaml down -v`).
+With the mux transport
 already enabled (`RAFT_MUX_ENABLED=true`), no port-range changes are
 needed — every shard's raft group shares port 7000, demuxed by group
 ID prefix. The 12 raft groups (3 nodes × 4 shards) come up on just

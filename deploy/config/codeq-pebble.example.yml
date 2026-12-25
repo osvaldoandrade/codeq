@@ -40,16 +40,23 @@ persistenceConfig:
   # Absolute-expiry topics require true on every storage member before activation.
   fsyncOnCommit: false
 
+  # numShards: How many Pebble stores share the writes of this node.
+  # Choose it before the first start: it decides where every task is stored, and
+  # a server refuses to start on a directory created with another number.
+  # numShards: 1
+
 # Operational metadata budget per shard for opt-in absolute-expiry topics only.
 # No topic is opted in by this setting. See docs/absolute-expiry.md for activation,
 # the 48-hour no-payload replay window, metrics and drain-before-rollback contract.
 absoluteExpiryMaxIdentitiesPerShard: 1000000
 
-# Standalone Pebble persists QueueTopic policies directly. When enabling Raft,
-# leave this empty during the binary rollout, then set v1 on every peer only
-# after all peers support the replicated catalog.
+# A new release turns features on once every node of the cluster runs it. To
+# keep the way back to the previous release open, hold the cluster version at the
+# one of that release during the upgrade; docs/upgrading.md has the steps. The
+# environment variable is the better place for it, because the previous release
+# may refuse a key it does not know. Env: RAFT_MAX_CLUSTER_VERSION.
 # raft:
-#   topicCatalogProtocol: v1
+#   maxClusterVersion: 1
 
 # Scheduling
 defaultLeaseSeconds: 300          # 5 minutes (worker task claim duration)

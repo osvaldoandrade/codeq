@@ -70,7 +70,9 @@ it is. The version never goes down.
 ## Rolling upgrade of a Raft cluster
 
 1. Read [UPGRADING.md](../UPGRADING.md) from the release after yours up to the
-   one you install.
+   one you install, and check the configuration of each node with the new
+   release: `codeq-server --validate` ([README](../README.md#configuration)). A
+   setting that is gone would stop the node in step 4.
 2. Check that every node names all of its peers in `raft.peerHTTPAddrs`
    (`RAFT_PEER_HTTP_ADDRS`). Without the addresses the upgrade works, and the
    cluster version stays where it is.
@@ -115,8 +117,8 @@ minutes: `the cluster version cannot rise yet`, with one reason for each member.
 `raft.topicCatalogProtocol` and `raft.scheduleCatalogProtocol` turned the two
 catalogs on before the cluster version did. v0.7.0 honors them as before: a
 node that sets one to `v1` has the catalog on at any cluster version. It logs a
-warning for each, and the next release ignores them. Delete them once
-`clusterVersion` is 1 or above.
+warning for each, `codeq-server --validate` names them too, and the next release
+ignores them. Delete them once `clusterVersion` is 1 or above.
 
 ## A node without Raft
 

@@ -14,8 +14,12 @@
 # the cluster configuration from the leader via AppendEntries.
 #
 # To enable multi-shard raft (M2), add `"numShards": 4` (or N) to
-# PERSISTENCE_CONFIG. Each shard becomes its own raft group on
+# PERSISTENCE_CONFIG before the first start; a node refuses a volume that
+# was created with another number. Each shard becomes its own raft group on
 # bindAddr+shardIdx — reserve N consecutive ports per node.
+#
+# To upgrade, replace one node at a time. docs/upgrading.md has the steps and
+# says until when you can go back.
 #
 # See docs/40-raft-replication.md for the architecture, startup
 # ordering rules, status endpoint, and operational caveats.
@@ -66,7 +70,8 @@ services:
       RAFT_PEERS: "node-a=node-a:7000,node-b=node-b:7000,node-c=node-c:7000"
       # RAFT_PEER_HTTP_ADDRS surfaces leader HTTP URLs in
       # /v1/codeq/raft/status and powers the server-side 307
-      # redirect when a follower receives a write.
+      # redirect when a follower receives a write. The leader also asks
+      # each node there which release it runs (docs/upgrading.md).
       RAFT_PEER_HTTP_ADDRS: "node-a=http://node-a:8080,node-b=http://node-b:8080,node-c=http://node-c:8080"
       PRODUCER_AUTH_PROVIDER: static
       PRODUCER_AUTH_CONFIG: |-
