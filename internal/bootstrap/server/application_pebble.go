@@ -757,6 +757,7 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 		RateLimiter: rt.limiter,
 	}
 	rt.attachRaft(app)
+	app.Readiness = rt.newReadiness(app.RaftGroups)
 	return app
 }
 

@@ -16,6 +16,7 @@ import (
 
 func SetupMappings(app *Application) {
 	registerRaftReadiness(app)
+	registerHealth(app)
 	app.Engine.GET("/metrics", gin.WrapH(promhttp.Handler()))
 
 	v1 := app.Engine.Group("/v1/codeq")
