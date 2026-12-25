@@ -75,8 +75,9 @@ type TaskRepository interface {
 	// ListTasks returns up to limit tasks of one (cmd, tenant) queue state,
 	// resuming after cursor (empty for the first page). See ADR 0005. It lists
 	// the tasks that carry every entry of metadata, or every task when metadata
-	// is empty. A filtered call reads a bounded number of tasks, so its page may
-	// be short, or empty, and still have a cursor.
+	// is empty. A filtered call reads a bounded number of tasks, and one for
+	// finished tasks a bounded number of entries, so its page may be short, or
+	// empty, and still have a cursor.
 	ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, metadata map[string]string, limit int, cursor string) (*domain.TaskPage, error)
 	// CleanupFinished removes up to limit finished (completed or failed)
 	// tasks of one tenant whose retention ended at or before the given time,

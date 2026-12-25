@@ -16,6 +16,7 @@
 package pebble
 
 import (
+	"bytes"
 	"encoding/binary"
 	"strings"
 
@@ -60,7 +61,7 @@ const (
 	segInprog  = queuekey.Inprog
 	segDelayed = queuekey.Delayed
 	segDLQ     = queuekey.DLQ
-	segDone    = "/done/"
+	segDone    = queuekey.Done
 
 	emptyTenant = queuekey.NoTenant
 )
@@ -215,10 +216,11 @@ func KeyDone(cmd domain.Command, tenantID string, finishedUnix uint64, id string
 	return k
 }
 
-// PrefixDone covers the finished tasks of a queue.
+// PrefixDone covers the finished tasks of a queue. The names of old commands
+// that lie below the same prefix ("a/b/done/c") come behind it.
 func PrefixDone(cmd domain.Command, tenantID string) (lower, upper []byte) {
 	p := []byte(queueBase(cmd, tenantID) + segDone)
-	return p, prefixUpper(p)
+	return p, append(bytes.Clone(p), be8(queuekey.TimeEnd)...)
 }
 
 // PrefixTTL covers the entire ttl_index for the reaper.

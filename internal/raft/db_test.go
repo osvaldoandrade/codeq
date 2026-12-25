@@ -3,6 +3,8 @@ package raft
 import (
 	"context"
 	"errors"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -302,4 +304,40 @@ func TestDB_SeqRecoveryOnReopen(t *testing.T) {
 	}
 	// Quiet unused vars
 	_ = pebbledb.Logger(nil)
+}
+
+// A store has an entry for every finished task it still keeps. The scan for the
+// highest seq steps over them and finds the pending entries behind them.
+func TestRecoverSeqStepsOverFinishedTasks(t *testing.T) {
+	db, _ := openFSMTestDB(t)
+	batch := db.NewBatch()
+	defer batch.Close()
+	at := []byte{0, 0, 0, 0, 0x69, 0x4d, '/', '/'}
+	set := func(parts ...string) {
+		if err := batch.Set([]byte("codeq/q/"+strings.Join(parts, "")), nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seq := func(n byte) string { return string([]byte{0, 0, 0, 0, 0, 0, 0, n}) }
+	for _, queue := range []string{"cmd/t1", "x/done/t1", "z/t2"} {
+		for i := range 100 {
+			set(queue, "/done/", string(at), "/", strconv.Itoa(i))
+		}
+	}
+	set("cmd/t1/pending/", "\x05/", seq(41), "/id")
+	set("x/done/t1/pending/", "\x05/", seq(77), "/id")
+	set("z/t2/inprog/id")
+	// No name begins with zero bytes. This one shows a walk that reads the
+	// finished tasks of the first queue one by one.
+	set("cmd/t1/done/", string(at), "/x/pending/", "\x05/", seq(99), "/id")
+	if err := batch.Commit(pebbledb.NoSync); err != nil {
+		t.Fatal(err)
+	}
+	d := &DB{pebble: db}
+	if err := d.recoverSeq(); err != nil {
+		t.Fatal(err)
+	}
+	if next := d.NextSeq(); next != 78 {
+		t.Errorf("the next seq is %d, want 78", next)
+	}
 }

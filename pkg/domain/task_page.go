@@ -1,8 +1,9 @@
 package domain
 
-// QueueState names one of the per-queue indexes a task sits in. The values
-// match the counters of QueueStats, so a listing and the stats of a queue
-// speak the same vocabulary.
+// QueueState names the tasks of a queue that a listing shows. The first four
+// are the indexes a task sits in; their values match the counters of
+// QueueStats, so a listing and the stats of a queue speak the same vocabulary.
+// The others are the ways a task ends.
 type QueueState string
 
 const (
@@ -17,11 +18,37 @@ const (
 	// QueueStateDLQ lists the dead-lettered tasks: every FAILED one, whether
 	// its attempts ran out or its worker failed it.
 	QueueStateDLQ QueueState = "dlq"
+	// QueueStateCompleted lists the COMPLETED tasks that are still kept, the
+	// ones that ended last first.
+	QueueStateCompleted QueueState = "completed"
+	// QueueStateFailed lists the FAILED tasks in the same way. Every one of
+	// them is dead-lettered, so it shows the tasks of QueueStateDLQ in another
+	// order.
+	QueueStateFailed QueueState = "failed"
+	// QueueStateCancelled lists the tasks that ended with StatusCancelled in
+	// the same way.
+	QueueStateCancelled QueueState = "cancelled"
 )
+
+// FinishedStatus returns the status of the tasks that a listing of finished
+// tasks shows, and false for a state that names an index a task sits in.
+func (s QueueState) FinishedStatus() (TaskStatus, bool) {
+	switch s {
+	case QueueStateCompleted:
+		return StatusCompleted, true
+	case QueueStateFailed:
+		return StatusFailed, true
+	case QueueStateCancelled:
+		return StatusCancelled, true
+	default:
+		return "", false
+	}
+}
 
 // ErrInvalidQueueState rejects a listing for a state other than the
 // QueueState constants.
-var ErrInvalidQueueState = ErrInvalidRequest.Withf("invalid 'state' (use ready, delayed, inProgress or dlq)")
+var ErrInvalidQueueState = ErrInvalidRequest.Withf("invalid 'state' (use %s, %s, %s, %s, %s, %s or %s)", QueueStateReady, QueueStateDelayed,
+	QueueStateInProgress, QueueStateDLQ, QueueStateCompleted, QueueStateFailed, QueueStateCancelled)
 
 // ErrInvalidCursor rejects a listing cursor that a previous page of the same
 // (tenant, command, state) listing did not return.
@@ -34,7 +61,8 @@ var ErrInvalidListLimit = ErrInvalidRequest.Withf("invalid 'limit' (use 1 to 500
 // ParseQueueState returns the QueueState named s, or ErrInvalidQueueState.
 func ParseQueueState(s string) (QueueState, error) {
 	switch st := QueueState(s); st {
-	case QueueStateReady, QueueStateDelayed, QueueStateInProgress, QueueStateDLQ:
+	case QueueStateReady, QueueStateDelayed, QueueStateInProgress, QueueStateDLQ,
+		QueueStateCompleted, QueueStateFailed, QueueStateCancelled:
 		return st, nil
 	default:
 		return "", ErrInvalidQueueState

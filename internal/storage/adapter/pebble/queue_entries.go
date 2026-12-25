@@ -1,6 +1,8 @@
 package pebble
 
 import (
+	pebbledb "github.com/cockroachdb/pebble"
+
 	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -18,12 +20,25 @@ func (d *DB) eachEntry(state domain.QueueState, visit func(entry queuekey.Entry)
 		return err
 	}
 	defer it.Close()
-	for valid := it.First(); valid; valid = it.Next() {
-		if entry, ok := d.entryOf(it.Key()); ok && entry.State == state {
+	var entry queuekey.Entry
+	for valid := it.First(); valid; valid = past(it, entry) {
+		var ok bool
+		if entry, ok = d.entryOf(it.Key()); ok && entry.State == state {
 			visit(entry)
 		}
 	}
 	return it.Error()
+}
+
+// past moves it from entry to the next one, and from a finished task to what
+// comes behind all finished tasks of its queue. The index has a key for every
+// task that finished and is still kept, which can be millions, and whoever goes
+// through all queues for work must not walk over them.
+func past(it *pebbledb.Iterator, entry queuekey.Entry) bool {
+	if entry.State == queuekey.Finished {
+		return it.SeekGE(entry.Behind())
+	}
+	return it.Next()
 }
 
 // queueEntries are the entries of one queue in one state. They share a
@@ -64,8 +79,11 @@ func (q queueEntries) bounds() (lower, upper []byte) {
 		return PrefixInprog(cmd, q.tenantID)
 	case domain.QueueStateDLQ:
 		return PrefixDLQ(cmd, q.tenantID)
+	case queuekey.Finished:
+		return PrefixDone(cmd, q.tenantID)
+	default:
+		return nil, nil
 	}
-	return nil, nil
 }
 
 // each calls visit with every entry of q in [lower, upper), in key order, until

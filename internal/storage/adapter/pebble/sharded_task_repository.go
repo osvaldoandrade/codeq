@@ -346,9 +346,10 @@ func (s *ShardedTaskRepository) QueueStats(ctx context.Context, cmd domain.Comma
 }
 
 // ListTasks pages a queue state across the shards in shard order, resuming
-// each shard from its own cursor. The shards share the reads of a metadata
-// filter, so more shards do not make a request read more. Each shard after the
-// first can read one entry past them (listing.endsAt), which is set aside here.
+// each shard from its own cursor. Finished tasks are merged by the time they
+// finished instead. The shards share the reads of a metadata filter, so more
+// shards do not make a request read more. Each shard after the first can read
+// one entry past them (listing.endsAt), which is set aside here.
 func (s *ShardedTaskRepository) ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, metadata map[string]string, limit int, cursor string) (*domain.TaskPage, error) {
 	reads := maxFilteredReads - (len(s.shards) - 1)
 	return s.listTasks(ctx, cmd, tenantID, state, metadata, limit, cursor, &reads)
@@ -356,6 +357,9 @@ func (s *ShardedTaskRepository) ListTasks(ctx context.Context, cmd domain.Comman
 
 // listTasks is ListTasks with the reads its filter has left.
 func (s *ShardedTaskRepository) listTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, metadata map[string]string, limit int, cursor string, reads *int) (*domain.TaskPage, error) {
+	if status, finished := state.FinishedStatus(); finished {
+		return s.listFinished(cmd, tenantID, status, metadata, limit, cursor, reads)
+	}
 	partitions := make([]string, len(s.shards))
 	for i := range s.shards {
 		partitions[i] = strconv.Itoa(i)

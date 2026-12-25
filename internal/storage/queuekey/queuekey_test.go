@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 
@@ -49,6 +50,7 @@ func TestReadTakesAKeyApart(t *testing.T) {
 		{key("render", "_", Delayed, order(1700000000), "t1"), Entry{Command: []byte("render"), State: domain.QueueStateDelayed, Order: 1700000000, ID: []byte("t1")}},
 		{key("jobs/pending", "pending", Inprog, "", "dlq"), Entry{Command: []byte("jobs/pending"), Tenant: []byte("pending"), State: domain.QueueStateInProgress, ID: []byte("dlq")}},
 		{key("pending", "dlq", DLQ, "", "t1"), Entry{Command: []byte("pending"), Tenant: []byte("dlq"), State: domain.QueueStateDLQ, ID: []byte("t1")}},
+		{key("jobs/done", "done", Done, order(1700000000), "t1"), Entry{Command: []byte("jobs/done"), Tenant: []byte("done"), State: Finished, Order: 1700000000, ID: []byte("t1")}},
 	} {
 		got, ok := Read(tc.key, noBody)
 		if !ok || !bytes.Equal(got.Command, tc.want.Command) || !bytes.Equal(got.Tenant, tc.want.Tenant) || !bytes.Equal(got.ID, tc.want.ID) ||
@@ -70,6 +72,7 @@ func TestReadRefusesOtherKeys(t *testing.T) {
 		"codeq/q/render/acme/pending/\x0a/12345678/t1", // no such priority
 		"codeq/q/render/acme/pending/\x05-12345678/t1",
 		"codeq/q/render/acme/delayed/1234567/t1", // a byte short
+		"codeq/q/render/acme/done/12345678/t1",   // no time
 	} {
 		if e, ok := Read([]byte(k), noBody); ok {
 			t.Errorf("%q is read as %+v", k, e)
@@ -109,6 +112,11 @@ func TestTheTaskDecidesBetweenTwoReadings(t *testing.T) {
 			reading{"jobs", "eu", domain.QueueStateDelayed},
 			reading{"jobs/eu/delayed", "\x00\x00\x00\x01", domain.QueueStateDLQ},
 		},
+		"a finish that ends like a dead letter": {
+			key("jobs", "eu", Done, "\x00\x00\x00\x01/dlq/", "t1"),
+			reading{"jobs", "eu", Finished},
+			reading{"jobs/eu/done", "\x00\x00\x00\x01", domain.QueueStateDLQ},
+		},
 	} {
 		tc.key = bytes.ToLower(tc.key)
 		read := func(get func([]byte) ([]byte, error)) reading {
@@ -146,7 +154,7 @@ func TestReadLeavesTheTaskAlone(t *testing.T) {
 	for _, k := range [][]byte{
 		key("render", "acme", Pending, "\x05/"+order(1), "t1"), key("render", "pending", Pending, "\x05/"+order('/'), "t1"),
 		key("jobs/delayed", "acme", Delayed, order(1700000000), "t1"), key("jobs/inprog", "inprog", Inprog, "", "t1"),
-		key("jobs/pending/x", "_", DLQ, "", "t1"),
+		key("jobs/pending/x", "_", DLQ, "", "t1"), key("render", "done", Done, order(1700000000), "t1"),
 	} {
 		if n := testing.AllocsPerRun(100, func() {
 			if _, ok := Read(k, get); !ok {
@@ -158,6 +166,46 @@ func TestReadLeavesTheTaskAlone(t *testing.T) {
 	}
 }
 
+// TestBehindEndsAQueueInItsState: every entry of the same queue and state sorts
+// before the key, and what an old command has below the same prefix behind it.
+func TestBehindEndsAQueueInItsState(t *testing.T) {
+	for _, tc := range []struct {
+		first, last []byte
+		mark        string
+	}{
+		{key("jobs", "eu", Pending, "\x00/"+order(0), "a"), key("jobs", "eu", Pending, "\x09/"+order(math.MaxUint64), "\xff"), Pending},
+		{key("jobs", "_", Delayed, order(0), "a"), key("jobs", "_", Delayed, order(TimeEnd-1), "\xff"), Delayed},
+		{key("jobs", "eu", Done, order(0), "a"), key("jobs", "eu", Done, order(TimeEnd-1), "\xff"), Done},
+	} {
+		first, ok := Read(tc.first, noBody)
+		last, also := Read(tc.last, noBody)
+		if !ok || !also {
+			t.Fatalf("%q or %q is not read", tc.first, tc.last)
+		}
+		behind := first.Behind()
+		if !bytes.Equal(behind, last.Behind()) || bytes.Compare(tc.last, behind) >= 0 {
+			t.Errorf("%q and %q end at %q and %q", tc.first, tc.last, behind, last.Behind())
+		}
+		// A command and a tenant below the same prefix: a name begins with
+		// a character that can be seen, or at least with a tab here.
+		below := string(tc.first[:bytes.LastIndex(tc.first, []byte(tc.mark))]) + tc.mark
+		for _, name := range []string{"\t", "!", "0", "c"} {
+			nested := []byte(below + name + "/acme" + DLQ + "t1")
+			if tc.mark != Done && name == "\t" {
+				continue // a tab is the priority nine
+			}
+			if e, ok := Read(nested, noBody); !ok || e.State != domain.QueueStateDLQ || bytes.Compare(behind, nested) >= 0 {
+				t.Errorf("%q comes before %q, the end of another queue (%+v)", nested, behind, e)
+			}
+		}
+	}
+	for _, k := range [][]byte{key("jobs", "eu", Inprog, "", "t1"), key("jobs", "eu", DLQ, "", "t1")} {
+		if e, ok := Read(k, noBody); !ok || e.Behind() != nil {
+			t.Errorf("%q ends at %q, and names of old commands may lie among such entries", k, e.Behind())
+		}
+	}
+}
+
 // FuzzRead: whatever the bytes are, Read does not fail, and a key it reads is
 // the key of the entry it returns.
 func FuzzRead(f *testing.F) {
@@ -165,6 +213,7 @@ func FuzzRead(f *testing.F) {
 		key("render", "acme", Pending, "\x05/"+order(1), "t1"), key("pending", "pending", Pending, "\x00/"+order('/'), "t1"),
 		key("jobs/delayed", "acme", Delayed, order(1700000000), "t1"), key("a/b/delayed", "acme", DLQ, "", "t1"),
 		key("a/b/pending/\t", "_", Inprog, "", "t1"), []byte("codeq/q/pending/"), []byte("codeq/q//"),
+		key("a/done", "done", Done, order(1700000000), "t1"),
 	} {
 		f.Add(k, "a", "b")
 	}
@@ -181,16 +230,21 @@ func FuzzRead(f *testing.F) {
 		}
 		mark, fixed := map[domain.QueueState]string{
 			domain.QueueStateReady: Pending, domain.QueueStateDelayed: Delayed, domain.QueueStateInProgress: Inprog, domain.QueueStateDLQ: DLQ,
+			Finished: Done,
 		}[e.State], ""
 		switch e.State {
 		case domain.QueueStateReady:
 			fixed = string([]byte{byte(e.Priority), '/'}) + order(e.Order)
-		case domain.QueueStateDelayed:
+		case domain.QueueStateDelayed, Finished:
 			fixed = order(e.Order)
-		case domain.QueueStateInProgress, domain.QueueStateDLQ:
+		default:
 		}
 		if again := key(string(e.Command), name, mark, fixed, string(e.ID)); !bytes.Equal(again, k) {
 			t.Fatalf("%q is read as %+v, which is %q", k, e, again)
+		}
+		late := e.State == domain.QueueStateDelayed && e.Order >= TimeEnd // a score that is no time
+		if behind := e.Behind(); behind != nil && !late && bytes.Compare(k, behind) >= 0 {
+			t.Fatalf("%q is not before %q", k, behind)
 		}
 	})
 }
@@ -200,6 +254,7 @@ func BenchmarkRead(b *testing.B) {
 	for name, k := range map[string][]byte{
 		"ready": key("generate_master", "tenant-01", Pending, "\x05/"+order(123456), id), "delayed": key("generate_master", "tenant-01", Delayed, order(1700000000), id),
 		"inprog": key("generate_master", "tenant-01", Inprog, "", id), "dlq": key("generate_master", "tenant-01", DLQ, "", id),
+		"done": key("generate_master", "tenant-01", Done, order(1700000000), id),
 	} {
 		b.Run(name, func(b *testing.B) {
 			for b.Loop() {

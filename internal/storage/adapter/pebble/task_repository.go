@@ -110,6 +110,8 @@ type TaskRepository struct {
 	overflow map[string]overflowQueue
 	// hintCap is the per-queue hint cap: maxHintsPerQueue, lowered by tests.
 	hintCap int
+	// doneScan is maxDoneScan, lowered by tests.
+	doneScan int
 	// claimFallback and delayedRecheck are the constants of the same names
 	// (claim_waiter.go), changed by tests.
 	claimFallback, delayedRecheck time.Duration
@@ -261,6 +263,7 @@ func openTaskRepository(db *DB, tz *time.Location, backoffPolicy string, backoff
 		inflight:           make(map[string]flight),
 		overflow:           make(map[string]overflowQueue),
 		hintCap:            hintCap,
+		doneScan:           maxDoneScan,
 		claimFallback:      claimFallback,
 		delayedRecheck:     delayedRecheck,
 	}
