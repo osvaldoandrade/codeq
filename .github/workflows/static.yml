@@ -5,7 +5,6 @@ on:
   push:
     branches: ["main"]
     paths:
-      - 'wiki/**'
       - 'index.html'
       - '.github/workflows/static.yml'
 
@@ -46,13 +45,18 @@ jobs:
 
           cp index.html public/index.html
 
-          # Publish only wiki portal assets + markdown.
-          rsync -a wiki/ public/wiki/ \
-            --exclude='.git/' \
-            --exclude='.DS_Store' \
-            --exclude='publish.sh'
+          # The wiki used to be published here. Send its readers to the one on GitHub.
+          cat >public/wiki/index.html <<'EOF'
+          <!DOCTYPE html>
+          <html lang="en">
+          <meta charset="utf-8">
+          <title>codeQ wiki</title>
+          <meta http-equiv="refresh" content="0; url=https://github.com/osvaldoandrade/codeq/wiki">
+          <p>The wiki is <a href="https://github.com/osvaldoandrade/codeq/wiki">on GitHub</a>.</p>
+          </html>
+          EOF
 
-          # Ensure Mermaid + SPA routing works without Jekyll interference.
+          # Publish the files as they are, without Jekyll.
           touch public/.nojekyll
 
       - name: Upload artifact
