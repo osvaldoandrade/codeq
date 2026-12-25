@@ -150,6 +150,13 @@ func startRaftNode(t *testing.T, id string, peers map[string]string, bootstrap b
 func startRaftNodeAt(t *testing.T, path, id string, peers map[string]string, bootstrap, fsync bool) *raftTestNode {
 	t.Helper()
 	pcfg, _ := json.Marshal(map[string]any{topicPersistencePathKey: path, "fsyncOnCommit": fsync})
+	// A voter that syncs writes its term and vote to disk before it answers a
+	// candidate. On a busy disk that takes longer than the 50 ms the other
+	// clusters use, and then no candidate ever collects its votes in time.
+	timeout := 50
+	if fsync {
+		timeout = 300
+	}
 
 	cfg := &config.Config{
 		Port:                               0,
@@ -183,9 +190,9 @@ func startRaftNodeAt(t *testing.T, path, id string, peers map[string]string, boo
 			BindAddr:             peers[id],
 			Bootstrap:            bootstrap,
 			Peers:                peers,
-			HeartbeatMS:          50,
-			ElectionMS:           50,
-			LeaderLeaseMS:        50,
+			HeartbeatMS:          timeout,
+			ElectionMS:           timeout,
+			LeaderLeaseMS:        timeout,
 			CommitMS:             10,
 			ApplyTimeoutSeconds:  3,
 			TopicCatalogProtocol: "v1",
