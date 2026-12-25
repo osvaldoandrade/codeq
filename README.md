@@ -133,36 +133,46 @@ the wait:
 - The Raft apply loop is the single owner of `raft.Apply`; it drains up to
   **128** queued batches, merges them with `SetRepr`, and replays them in one
   `raft.Apply` call (`raftMergeBatch`, `internal/raft/db.go:142-154` and
-  `:616-709`). This coalescing recovered 30–50% of Raft throughput.
+  `:616-709`). This coalescing recovered 30–50% of Raft throughput, measured
+  with `fsyncOnCommit: false`.
 
 Bigger batches raise tail latency for the first caller in a batch but lift
 steady-state throughput.
 
 ## Deployment modes and measured throughput
 
-All figures come from in-tree benchmarks on a twelve-core Linux box (loopback
-network, single Pebble shard at `NoSync`, 32 producer goroutines, 128 worker
-slots). Numbers are machine-dependent — re-run them yourself.
+The figures come from benchmarks in this repository, which run the nodes, the
+producers and the workers in one process on one machine. They depend on that
+machine, so run them on yours: [docs/performance.md](docs/performance.md) says how,
+what each of them does, and what other disks and more shards change. A task counts
+when it was created, claimed and completed. All modes have one shard:
 
-| Mode                          | Throughput (create + claim + complete)        | Bench source                                       |
-|-------------------------------|-----------------------------------------------|----------------------------------------------------|
-| Single node, gRPC stream      | **76,639 tasks/s**                            | `internal/bench/profile_full_cycle_test.go`        |
-| 3-node Raft, gRPC stream      | **~9–10k cycles/s** (after the #595 coalescer)| `internal/bootstrap/server/raft_grpc_bench_test.go`                  |
-| 3-node Raft, HTTP REST        | **~3.9k cycles/s** (1-shard and 4-shard)      | `internal/bootstrap/server/raft_smart_routing_bench_test.go`         |
+| Mode                     | `fsyncOnCommit`   | Runner, 4 processors | Linux box, 12 cores |
+|--------------------------|-------------------|----------------------|---------------------|
+| Single node, gRPC stream | `false` (default) | **16,200 tasks/s**   | **76,639 tasks/s**  |
+| 3-node Raft, gRPC stream | `true` (default)  | **6,100 tasks/s**    |                     |
+| 3-node Raft, gRPC stream | `false`           | **6,400 tasks/s**    | **~9–10k tasks/s**  |
+| 3-node Raft, HTTP REST   | `true` (default)  | **1,900 tasks/s**    |                     |
+| 3-node Raft, HTTP REST   | `false`           | **3,900 tasks/s**    | **~3.9k tasks/s**   |
 
-The two gRPC figures leave the completion out. When they were taken, the workers
-of those benchmarks sent completions without a result, and the server refused
-them. The benchmarks complete their tasks now, so new runs cannot be compared
-with these two.
+The runner is one of GitHub's (`ubuntu-latest`, Intel Xeon Platinum 8573C, 16 GB of
+memory, a sync takes 0.5 to 1 ms), measured on 2026-12-25. The Linux box was measured
+in May 2026. Its two gRPC figures leave the completion out: the workers of those
+benchmarks sent completions without a result then, and the server refused them. The
+benchmarks complete their tasks now, so the two columns cannot be compared.
 
-Raft costs 7.5–9× the single-node throughput: every write pays one round-trip
-to a majority across `:7000`, and each node writes it twice, to the replicated
-log and to the state. None of these runs waited for the disk
-(`fsyncOnCommit: false`). Pick Raft when you need fault tolerance (`f = 1` with
-`N = 3`); pick single-node, optionally sharded, when you need the most
-throughput on one box. The HTTP REST path against Raft tops out lower than the
-gRPC path because of the Go `http.Transport` idle-connection mutex on the
-client, not the cluster.
+Raft costs more than half of the throughput of a single node: every write goes to a
+majority over `:7000`, and each node writes it twice, to the replicated log and to
+the state. By default it also waits for three syncs, one after the other. Requests
+that are under way at the same time share them, so they cost little over gRPC, where
+the benchmark has hundreds, and half of the throughput over HTTP, where it has 32
+clients that wait for each answer. Three nodes on one drive are the worst case for
+that drive, because their syncs wait for each other. On a slower disk more is lost:
+where a sync took 1.2 to 1.5 ms, 71% of the throughput was left over gRPC and 30% over
+HTTP ([the table](docs/performance.md#a-cluster-with-and-without-the-syncs)).
+
+Pick Raft when you need fault tolerance (`f = 1` with `N = 3`); pick single-node,
+optionally sharded, when you need the most throughput on one box.
 
 ## When to use codeq
 
@@ -905,10 +915,10 @@ own `main`; see [examples/custom-auth](examples/custom-auth).
 
 Only the codeq number is from an in-tree benchmark
 (`internal/bench/profile_full_cycle_test.go`). It was measured with
-`fsyncOnCommit: false`, the default of a single node, and it leaves the completion
-out ([why](#deployment-modes-and-measured-throughput)). The other rows describe
-storage and topology, not throughput — measure each candidate on your own
-workload.
+`fsyncOnCommit: false`, the default of a single node, on a Linux box with twelve
+cores, and it leaves the completion out
+([why](#deployment-modes-and-measured-throughput)). The other rows describe storage
+and topology, not throughput — measure each candidate on your own workload.
 
 ## Repo layout
 

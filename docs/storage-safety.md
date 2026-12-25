@@ -189,7 +189,8 @@ vote and the state. A write waits for three syncs, one after the other: of the
 log on the leader, of the log on the followers that complete the majority, and of
 the state on the leader. Writes that arrive while others wait go together, up to
 128 per shard. So the disks decide how long a write takes, and a busy cluster pays
-much less for each write than a quiet one.
+much less for each write than a quiet one
+([figures](performance.md#a-cluster-with-and-without-the-syncs)).
 
 - Every node needs it. A single one with `fsyncOnCommit: false` is enough for the
   cluster to lose acknowledged writes when a majority of its nodes crashes at
@@ -198,6 +199,9 @@ much less for each write than a quiet one.
   it. Keep `raft.heartbeatMS` and `raft.electionMS` (1000 each, unless you set
   them) far above the time a sync takes. With 50 a busy disk can be too slow to
   elect a leader.
+- A node with several shards on few processors can be slow although its processors
+  are idle: the syncs of its stores occupy the threads that run its code. A higher
+  `GOMAXPROCS` helps ([several shards](performance.md#several-shards)).
 
 ### With `fsyncOnCommit: false`
 
