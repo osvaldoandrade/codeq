@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -14,12 +13,9 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"google.golang.org/grpc"
 
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
-	"github.com/osvaldoandrade/codeq/internal/cluster"
-	"github.com/osvaldoandrade/codeq/internal/cluster/clusterpb"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/memlimit"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
@@ -36,38 +32,6 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
-
-// validateClusterConfig checks the static cluster config is well-formed
-// before any side-effect (listen, dial) so misconfigurations fail fast.
-func validateClusterConfig(c config.ClusterConfig) error {
-	if c.SelfID == "" {
-		return errors.New("cluster.selfId is required when cluster.enabled=true")
-	}
-	if c.GRPCAddr == "" {
-		return errors.New("cluster.grpcAddr is required when cluster.enabled=true")
-	}
-	if len(c.Nodes) == 0 {
-		return errors.New("cluster.nodes is empty")
-	}
-	seen := make(map[string]bool, len(c.Nodes))
-	selfFound := false
-	for _, n := range c.Nodes {
-		if n.ID == "" || n.GRPCAddr == "" {
-			return fmt.Errorf("cluster node missing id/grpcAddr: %+v", n)
-		}
-		if seen[n.ID] {
-			return fmt.Errorf("cluster node id %q listed twice", n.ID)
-		}
-		seen[n.ID] = true
-		if n.ID == c.SelfID {
-			selfFound = true
-		}
-	}
-	if !selfFound {
-		return fmt.Errorf("cluster.selfId %q not present in cluster.nodes", c.SelfID)
-	}
-	return nil
-}
 
 // pebbleConfig is the shape we expect when PersistenceProvider="pebble".
 // "path" is the only required field; "fsyncOnCommit" can be flipped on for
@@ -103,9 +67,6 @@ type pebbleRuntime struct {
 	resultRepo   repository.ResultRepository
 	subRepo      repository.SubscriptionRepository
 	subs         services.SubscriptionService
-	grpcSrv      *grpc.Server
-	grpcLis      net.Listener
-	pool         *cluster.ClientPool
 	limiter      *ratelimit.InMemoryLimiter
 	topicStore   *pebblestore.TopicStore
 	guard        *diskguard.Guard
@@ -529,9 +490,6 @@ func (rt *pebbleRuntime) routeRepositories() error {
 	rt.resultRepo = rt.resultShards[0]
 	rt.subRepo = pebblestore.NewSubscriptionRepository(rt.dbs[0], rt.loc)
 	if rt.pc.NumShards > 1 {
-		if rt.cfg.Cluster.Enabled {
-			return errors.New("pebble: cluster mode + intra-process shards not supported (pick one)")
-		}
 		shardedTasks, err := pebblestore.NewShardedTaskRepository(rt.taskShards)
 		if err != nil {
 			return err
@@ -542,63 +500,8 @@ func (rt *pebbleRuntime) routeRepositories() error {
 		}
 		rt.taskRepo, rt.resultRepo = shardedTasks, shardedResults
 		rt.logger.Info("pebble shards enabled", "shards", rt.pc.NumShards)
-		return nil
 	}
-	if !rt.cfg.Cluster.Enabled {
-		return nil
-	}
-	return rt.startCluster()
-}
-
-func (rt *pebbleRuntime) startCluster() error {
-	if err := validateClusterConfig(rt.cfg.Cluster); err != nil {
-		return err
-	}
-	nodes := make([]cluster.Node, 0, len(rt.cfg.Cluster.Nodes))
-	for _, n := range rt.cfg.Cluster.Nodes {
-		nodes = append(nodes, cluster.Node{ID: n.ID, GRPCAddr: n.GRPCAddr})
-	}
-	allNodes, err := cluster.NewRing(nodes)
-	if err != nil {
-		return err
-	}
-	ring, err := cluster.NewLocalRing(allNodes, rt.cfg.Cluster.SelfID)
-	if err != nil {
-		return err
-	}
-	rt.pool = cluster.NewClientPool()
-	localBloom := cluster.NewBloom(1_000_000, 0.001)
-	bloomCache := cluster.NewBloomCache(1_000_000, 0.001)
-	lis, err := net.Listen("tcp", rt.cfg.Cluster.GRPCAddr)
-	if err != nil {
-		return fmt.Errorf("cluster gRPC listen %s: %w", rt.cfg.Cluster.GRPCAddr, err)
-	}
-	rt.grpcLis = lis
-	rt.grpcSrv = grpc.NewServer()
-	clusterpb.RegisterTaskNodeServer(rt.grpcSrv, &cluster.Server{
-		NodeID:     rt.cfg.Cluster.SelfID,
-		Tasks:      rt.taskShards[0],
-		Results:    rt.resultShards[0],
-		LocalBloom: localBloom,
-	})
-	go serveClusterGRPC(rt.grpcSrv, rt.grpcLis, rt.logger)
-	rt.logger.Info("cluster mode enabled",
-		"selfID", rt.cfg.Cluster.SelfID,
-		"grpcAddr", rt.cfg.Cluster.GRPCAddr,
-		"peers", len(nodes)-1)
-	rt.taskRepo = cluster.NewTaskRouter(rt.taskShards[0], ring, rt.pool).
-		WithBloomCache(bloomCache).
-		WithLocalBloom(localBloom)
-	rt.resultRepo = cluster.NewResultRouter(rt.resultShards[0], ring, rt.pool).
-		WithBloomCache(bloomCache)
-	cluster.NewGossiper(ring, rt.pool, bloomCache, time.Second, rt.logger).Start(rt.bgCtx)
 	return nil
-}
-
-func serveClusterGRPC(srv *grpc.Server, lis net.Listener, logger *slog.Logger) {
-	if err := srv.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
-		logger.Error("cluster gRPC server stopped", "err", err)
-	}
 }
 
 func (rt *pebbleRuntime) finish() (*Application, error) {
@@ -703,9 +606,6 @@ func (rt *pebbleRuntime) startReapers(callback services.ResultCallbackService) {
 // created on the first shard too, so the runner never depends on the
 // leaders of the other shards.
 func (rt *pebbleRuntime) startSchedules(notifier services.NotifierService, callback services.ResultCallbackService) *schedulesapp.Service {
-	if rt.cfg.Cluster.Enabled {
-		return schedulesapp.NewUnavailableService("cluster mode keeps one catalog per node; use Raft for replicated schedules")
-	}
 	if rt.cfg.Raft.Enabled && strings.TrimSpace(rt.cfg.Raft.ScheduleCatalogProtocol) != "v1" {
 		return schedulesapp.NewUnavailableService("raft.scheduleCatalogProtocol=v1 is required for replicated schedules")
 	}
@@ -933,13 +833,9 @@ func (rt *pebbleRuntime) shutdown(ctx context.Context, worker, producer *grpcSer
 	_ = rt.limiter.Close()
 	rt.bgCancel()
 	rt.stopStorageMonitor()
-	stopGRPCServer(ctx, &grpcServerHandle{srv: rt.grpcSrv, lis: rt.grpcLis})
 	stopGRPCServer(ctx, worker)
 	stopGRPCServer(ctx, producer)
 	rt.flushTracing(ctx)
-	if rt.pool != nil {
-		_ = rt.pool.Close()
-	}
 	rt.closeRaft("raft close")
 	rt.closeMux("mux acceptor close")
 	rt.closeDBs("pebble close")
@@ -953,16 +849,7 @@ func (rt *pebbleRuntime) closeAfterFailure() {
 	if rt.bgCancel != nil {
 		rt.bgCancel()
 	}
-	if rt.grpcSrv != nil {
-		rt.grpcSrv.Stop()
-	}
-	if rt.grpcLis != nil {
-		_ = rt.grpcLis.Close()
-	}
 	rt.flushTracing(context.Background())
-	if rt.pool != nil {
-		_ = rt.pool.Close()
-	}
 	rt.closeRaft("raft close after startup failure")
 	if rt.mux != nil {
 		_ = rt.mux.Close()

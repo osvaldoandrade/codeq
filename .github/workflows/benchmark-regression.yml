@@ -50,12 +50,6 @@ jobs:
           go test -tags=bench -bench=. -benchmem -benchtime=3s -count=1 -timeout=10m ./internal/bench > benchmark-results.txt 2>&1
           cat benchmark-results.txt
 
-      - name: Run Bloom Filter Benchmarks
-        run: |
-          echo "=== Running Bloom Filter Benchmarks ==="
-          go test -bench=BenchmarkBloom -run='^$' -benchmem -benchtime=10s -count=3 ./internal/repository > bloom-results.txt 2>&1
-          cat bloom-results.txt
-
       - name: Store benchmark results
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
@@ -71,15 +65,6 @@ jobs:
           cat benchmark-results.txt >> $GITHUB_STEP_SUMMARY
           echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-
-          if [ -f bloom-results.txt ]; then
-            echo "## Bloom Filter Results" >> $GITHUB_STEP_SUMMARY
-            echo "" >> $GITHUB_STEP_SUMMARY
-            echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-            cat bloom-results.txt >> $GITHUB_STEP_SUMMARY
-            echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-            echo "" >> $GITHUB_STEP_SUMMARY
-          fi
 
           # Extract key metrics for summary
           echo "### Key Metrics" >> $GITHUB_STEP_SUMMARY
@@ -161,7 +146,6 @@ jobs:
           name: benchmark-results
           path: |
             benchmark-results.txt
-            bloom-results.txt
             benchmark-baseline.txt
           retention-days: 90
 

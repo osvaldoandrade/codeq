@@ -18,7 +18,7 @@ option go_package = "github.com/osvaldoandrade/codeq/pkg/api/workerpb";
 
 import "google/protobuf/timestamp.proto";
 
-// ---------------- Task model (mirrors clusterpb.Task) ----------------
+// ---------------- Task model ----------------
 
 message Task {
   string id = 1;

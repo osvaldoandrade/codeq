@@ -9,7 +9,7 @@ import (
 )
 
 // PartitionLister lists one page of a task listing within a single partition
-// (a shard or a cluster node), resuming after cursor when it is not empty.
+// (a shard), resuming after cursor when it is not empty.
 type PartitionLister func(ctx context.Context, partition string, limit int, cursor string) (*domain.TaskPage, error)
 
 // partitionCursor is the opaque cursor of a listing that spans partitions:

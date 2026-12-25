@@ -64,7 +64,7 @@ func TestEnqueueWithIDIdempotencyIsTenantBound(t *testing.T) {
 	}
 	got, _, err := repo.EnqueueWithID(ctx, "id-b", cmd, `{}`, 5, "", 3, idemKey, "", time.Time{}, idemTenantB)
 	if !errors.Is(err, domain.ErrIdempotencyConflict) || got != nil {
-		t.Fatalf("cluster EnqueueWithID cross-tenant: got %v, %v", got, err)
+		t.Fatalf("EnqueueWithID cross-tenant: got %v, %v", got, err)
 	}
 	if _, err := repo.Get(ctx, "id-b"); err == nil {
 		t.Fatal("refused cross-tenant create stored a task")

@@ -165,7 +165,7 @@ func TestNewApplication_RaftEnabled(t *testing.T) {
 }
 
 // TestRaftConfig_MutualExclusion checks that the config validator
-// rejects raft.enabled alongside cluster.enabled / sharding.enabled.
+// rejects raft.enabled alongside sharding.enabled.
 func TestRaftConfig_MutualExclusion(t *testing.T) {
 	base := func() *config.Config {
 		return &config.Config{
@@ -183,12 +183,6 @@ func TestRaftConfig_MutualExclusion(t *testing.T) {
 				BindAddr: ":7000",
 			},
 		}
-	}
-
-	c1 := base()
-	c1.Cluster.Enabled = true
-	if err := c1.Validate(); err == nil || !strings.Contains(err.Error(), "cluster.enabled") {
-		t.Errorf("raft+cluster: want mutual-exclusion error, got %v", err)
 	}
 
 	c2 := base()

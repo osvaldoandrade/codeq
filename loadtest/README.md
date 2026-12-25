@@ -124,7 +124,6 @@ come from.
 | [`worker_stream_saturation_test.go`](../internal/bench/worker_stream_saturation_test.go) | `TestSaturation_StreamPath` | Worker concurrency sweep (1 → 512) |
 | [`producer_stream_saturation_test.go`](../internal/bench/producer_stream_saturation_test.go) | `TestSaturation_ProducerStreamPath` | Producer concurrency sweep |
 | [`worker_stream_vs_rest_bench_test.go`](../internal/bench/worker_stream_vs_rest_bench_test.go) | `TestThroughput_StreamPath` / `_RESTPath` | Side-by-side worker stream vs REST |
-| [`cluster_throughput_test.go`](../internal/bench/cluster_throughput_test.go) | `TestClusterThroughput_StairStep` / `_VsSingleNode` | Multi-node consistent-hash cluster |
 | [`http_bench_test.go`](../internal/bench/http_bench_test.go) | `BenchmarkHTTP_CreateClaimComplete` | In-process HTTP cycle on Pebble (`go test -tags=bench -bench`) |
 
 ### Tuning env vars
