@@ -13,13 +13,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 )
 
 // TestRaftBench_MultiShardScale measures throughput on a 3-node raft
 // cluster with numShards=1 vs numShards=4. The hypothesis: multi-raft
 // scales because each shard's commit pipeline runs in its own raft
-// group, with independent quorum + parallel fsync.
+// group, with independent quorum. The nodes do not wait for the disk
+// (fsyncOnCommit is false).
 //
 // The bench drives the realistic write path (REST create → claim →
 // submit), rotating across nodes on every operation. Each cycle is
@@ -63,7 +65,7 @@ func TestRaftBench_MultiShardScale(t *testing.T) {
 
 		// Warmup probe — guarantees every shard has elected before
 		// the measurement window opens.
-		_ = submitTasksAcrossNodes(t, nodes, 8, 5*time.Second)
+		_ = submitTasksAcrossNodes(t, nodes, 8, wait.DefaultTimeout)
 
 		var ops atomic.Int64
 
