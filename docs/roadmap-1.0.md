@@ -1,0 +1,163 @@
+# Roadmap to 1.0
+
+This is the plan that takes codeQ from v0.5.15 to 1.0.0: which features are
+added, in which order, and what has to be true before the version is
+called 1.0.
+
+Version 1.0 is the point where the contracts stop changing: the HTTP API
+under `/v1`, the gRPC protocols, what delivery means, the on-disk format,
+the configuration and the Go SDK. That decides the order. Whatever changes
+a contract comes first, the larger features are built on the corrected
+contract, and the freeze closes.
+
+Each feature below is one issue. A feature that changes a contract has an
+ADR, in status `Proposed` until it is accepted; the ADR, not this page, is
+where the design is argued.
+
+- **Size** is relative effort: S, M or L.
+- **Breaking**: the feature changes behavior that clients or operators
+  depend on. Before 1.0 such a change is announced in the release before
+  it lands ([ADR 0017](adr/0017-v1-contract.md)).
+- Findings and code references were taken from `main` at `095589c`
+  (v0.5.15).
+
+## What 1.0 means
+
+1.0.0 is released when all of these hold:
+
+1. The contract is written and frozen: an OpenAPI document for `/v1`,
+   versioned protos and a compatibility policy.
+2. Every policy field the API accepts is enforced or refused.
+3. A conformance suite proves that no route reads or changes the data of
+   another tenant.
+4. A three-node cluster can be installed with the Helm chart, upgraded by
+   a rolling restart from the previous minor, have a node replaced and be
+   restored from a backup, by following the documentation, and CI does
+   each of these.
+5. TLS is available on every listener.
+6. Sous, the main consumer of codeQ, runs on the release candidate with
+   the official Go SDK and without the workarounds it carries today.
+7. The fault-injection suite passes: no acknowledged task is lost.
+
+## v0.5.16: notice and isolation
+
+A small release that goes out before any incompatible change.
+
+| ID | Feature | Why | Size | ADR | Issue |
+|---|---|---|---|---|---|
+| N1 | Announce incompatible changes: `CHANGELOG.md`, `UPGRADING.md`, startup warnings | Without them the one-release notice cannot be given | S | [0017](adr/0017-v1-contract.md) | #759 |
+| N2 | Tenant isolation: audit fixes and a conformance suite | The rules were never checked route by route | M | [0018](adr/0018-tenant-isolation-and-scopes.md) | #760 |
+
+## v0.6.0: the delivery contract
+
+Tracking issue: #804.
+
+What a delivery, a retry and an error mean. These change behavior, so they
+land first.
+
+| ID | Feature | Why | Size | ADR | Issue |
+|---|---|---|---|---|---|
+| D1 | `attempts` counts deliveries (breaking) | `maxAttempts: 5` gives 3 runs today | M | [0016](adr/0016-delivery-accounting.md) | #740 |
+| D2 | `defer`: give a task back with a delay, without counting | A worker with no room can only nack, which costs attempts | M | [0016](adr/0016-delivery-accounting.md) | #761 |
+| D3 | Every failed task is dead-lettered and can be requeued | A task failed by its result cannot be listed or requeued | M | [0016](adr/0016-delivery-accounting.md) | #762 |
+| D4 | Server backoff on nack, and jitter that is random | Backoff applies only to expired leases and repeats the same delays | S | [0016](adr/0016-delivery-accounting.md) | #763 |
+| D5 | A waiting claim wakes when a task arrives | Long-poll and streams poll on a timer | M | — | #764 |
+| D6 | A claim nobody receives is released | A caller that gave up leaves the task leased until expiry | S | [0016](adr/0016-delivery-accounting.md) | #765 |
+| D7 | Stable error contract (breaking) | Errors are matched as text; unknown tasks answer `500` | M | [0017](adr/0017-v1-contract.md) | #766 |
+| D8 | Declared limits (breaking default) | No limit on body, delay or lease; some command names break recovery | S | [0017](adr/0017-v1-contract.md) | #767 |
+| D9 | Least-privilege scopes | Managing schedules needs full admin; an API key cannot be a worker | M | [0018](adr/0018-tenant-isolation-and-scopes.md) | #768 |
+| D10 | Health and version endpoints | The Helm chart probes a route the server does not serve | S | — | #769 |
+| D11 | Configuration that loads and validates | The example YAML does not load; unknown keys pass silently | S | — | #770 |
+| D12 | Remove the static-ring cluster mode and Redis-era leftovers (breaking) | Every later feature would need a second implementation | M | [0017](adr/0017-v1-contract.md) | #771 |
+
+Also in this release: #736 (with D7), #744 and #734 (closed by D12).
+
+## v0.7.0: queue control
+
+Tracking issue: #805.
+
+What an operator and a producer can do to a queue and to a task. O9 lands
+first: the other features add replicated records and need its gate.
+
+| ID | Feature | Why | Size | ADR | Issue |
+|---|---|---|---|---|---|
+| O9 | Upgrade contract: format marker, cluster version, mixed-version tests | The features below add replicated records; today each would need its own switch | M | [0024](adr/0024-upgrade-contract.md) | #772 |
+| Q1 | Topic policy is enforced | Four of the seven policy fields are stored and never applied | L | [0020](adr/0020-enforced-queue-policy.md) | #773 |
+| Q2 | Pause, resume and purge a queue | There is no control over a queue during an incident | M | [0020](adr/0020-enforced-queue-policy.md) | #774 |
+| Q3 | Task cancellation | A producer cannot stop a task it no longer wants | L | [0019](adr/0019-task-cancellation.md) | #775 |
+| Q4 | In-flight caps per queue and per tenant | Nothing bounds how much of a queue runs at once | M | [0021](adr/0021-concurrency-limits-and-keys.md) | #776 |
+| Q5 | Concurrency keys and ordering keys | Limits per key and order per key are left to each consumer | L | [0021](adr/0021-concurrency-limits-and-keys.md) | #777 |
+| Q6 | Dispatch throttle per queue | A queue cannot protect the system behind it | S | [0021](adr/0021-concurrency-limits-and-keys.md) | #778 |
+| Q7 | Tenant quotas, and rate limits that cover the streams | Limits are per token, HTTP only; queue depth is unbounded | M | [0021](adr/0021-concurrency-limits-and-keys.md) | #779 |
+| Q8 | Task metadata and end-to-end trace context | A task has no labels, and its trace fields are never filled | M | [0017](adr/0017-v1-contract.md) | #780 |
+| Q9 | List finished tasks; keep an attempt log | Finished tasks cannot be listed; a task has no history | M | [0020](adr/0020-enforced-queue-policy.md) | #781 |
+| Q10 | Schedules v2: jitter, catch-up, overlap, run now | Consumers reimplement these around the cron rule | M | — | #782 |
+
+## v0.8.0: operations
+
+Tracking issue: #806.
+
+What it takes to run a cluster in production.
+
+| ID | Feature | Why | Size | ADR | Issue |
+|---|---|---|---|---|---|
+| O1 | TLS and mTLS on every listener | No listener can speak TLS, the Raft port included | M | [0022](adr/0022-transport-security.md) | #783 |
+| O2 | Raft membership at runtime and leadership transfer | A cluster cannot grow, shrink or replace a node | L | [0023](adr/0023-cluster-operations.md) | #784 |
+| O3 | Backup and restore | There is no way to recover a cluster that lost its quorum | M | [0023](adr/0023-cluster-operations.md) | #785 |
+| O4 | Graceful drain | A restart costs an election and cuts streams without notice | M | [0023](adr/0023-cluster-operations.md) | #786 |
+| O5 | Durable by default in Raft mode (breaking default) | Raft does not sync to disk unless told to | S | [0023](adr/0023-cluster-operations.md) | #787 |
+| O6 | Helm chart for Raft clusters, published | The chart deploys one node and cannot form a cluster | M | — | #788 |
+| O7 | Observability pack | Queue depth drifts; shipped alerts name a metric that does not exist | M | — | #789 |
+| O8 | Admin audit trail | Administrative actions leave no record | M | — | #790 |
+
+## v0.9.0: fan-out, clients and console
+
+Tracking issue: #807.
+
+The larger features, built on the contract of the earlier releases.
+
+| ID | Feature | Why | Size | ADR | Issue |
+|---|---|---|---|---|---|
+| M1 | Fan-out topics with subscriptions | A message reaches one consumer only | L | [0025](adr/0025-fan-out-topics.md) | #791 |
+| M2 | Retire queue-ready worker subscriptions (breaking) | A push hint that waiting claims no longer need | S | [0025](adr/0025-fan-out-topics.md) | #792 |
+| M3 | Durable callbacks and lifecycle events | Pending callbacks are lost on restart | L | [0026](adr/0026-durable-callbacks-and-events.md) | #793 |
+| C1 | OpenAPI 3.1 for `/v1` as the source of truth | Nothing describes the API to a machine | M | [0017](adr/0017-v1-contract.md) | #794 |
+| C2 | Go SDK 1.0 and `pkg/adminclient` | The worker client does not renew leases or reconnect; no admin client | L | [0017](adr/0017-v1-contract.md) | #795 |
+| C3 | gRPC v1 (breaking) | Unversioned packages; streams lack what HTTP has | M | [0017](adr/0017-v1-contract.md) | #796 |
+| C4 | CLI parity with the admin API | The CLI has no command for most admin routes | M | — | #797 |
+| U1 | Embedded web console | Operating a queue means writing `curl` commands | L | [0027](adr/0027-embedded-web-console.md) | #798 |
+
+## v1.0.0: freeze
+
+Tracking issue: #808.
+
+| ID | Feature | Why | Size | ADR | Issue |
+|---|---|---|---|---|---|
+| R1 | Compatibility policy and final removals | 1.0 has to say what it promises | S | [0017](adr/0017-v1-contract.md) | #799 |
+| R2 | A release pipeline that can be trusted | The release workflow fails on every tag; installers verify nothing | M | — | #800 |
+| R3 | Documentation that matches the product | The landing page, examples and many links describe what no longer exists | M | — | #801 |
+| R4 | Resilience evidence | No test partitions a cluster, kills a node or fills a disk | L | — | #802 |
+| R5 | Release candidates and the Sous gate | Exit criterion 6 | M | — | #803 |
+
+## After 1.0
+
+Planned, and deliberately not part of 1.0:
+
+- TypeScript and Python SDKs, generated from the OpenAPI document.
+- Workflows: chains, groups and dependencies between tasks.
+- Delivery by push to an HTTP target.
+- Delays shorter than one second.
+- Changing the number of shards of a store that holds data.
+- Payload encryption at rest.
+- Priority aging and fairness between tenants.
+- Artifacts in object storage.
+
+## How this page changes
+
+- An ADR moves from `Proposed` to `Accepted` in the pull request that
+  settles its open questions. A feature whose ADR is not accepted is not
+  started.
+- A feature moves between releases by editing this page and the milestone
+  of its issue in the same pull request.
+- Before 1.0, a change that breaks clients or operators is announced in
+  `CHANGELOG.md` and `UPGRADING.md` one release ahead.

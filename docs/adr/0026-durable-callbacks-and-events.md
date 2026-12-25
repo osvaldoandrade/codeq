@@ -1,0 +1,146 @@
+# ADR 0026: Durable callbacks and task lifecycle events
+
+- **Status**: Proposed
+- **Date**: 2026-12-25
+- **Deciders**: @osvaldoandrade (maintainer)
+- **Tracks**: [roadmap to 1.0](../roadmap-1.0.md) item M3
+
+Code references are to `main` at `095589c`.
+
+## Context
+
+A task may name a `webhook`. When the task finishes, codeQ posts the result
+to it, signed with HMAC-SHA256 over a timestamp and the body when
+`webhookHmacSecret` is set, with up to 5 attempts and a backoff from 2 to
+60 seconds (`pkg/config/config.go:641-648`).
+
+The delivery exists only in memory. `Send` starts a goroutine that owns the
+retries (`internal/services/result_callback_service.go:85`). A restart, a
+crash or a change of leader ends every pending delivery, and nothing
+remembers that it was owed. When the last attempt fails, the only trace is
+a counter and one log line (`result_callback_service.go:147-148`): an
+operator cannot list the callbacks that failed or send one again.
+
+One way of failing sends nothing at all. When a claim finds a task whose
+lease expired and that has no attempts left, it dead-letters the task
+through the repository (`internal/storage/adapter/pebble/task_delayed.go:253`),
+below the service that sends callbacks. The same task dead-lettered by the
+reaper or by a nack does produce one.
+
+The body of a callback describes a result. It has no event type, so a
+receiver cannot tell a task that failed from one that was dead-lettered
+after retries, and the statuses added by ADR 0019 and absolute expiry have
+no representation.
+
+A producer that cannot keep a connection open depends on this callback to
+learn how its task ended. Today that guarantee is "probably".
+
+## Decision
+
+**A callback is stored before it is sent.** The batch that finishes a task
+with a `webhook` also writes an outbox entry, keyed by when it is due,
+holding the event and its attempt count. The entry is replicated like the
+task.
+
+**The leader delivers.** A dispatcher on the leader scans the entries that
+are due.
+
+- On a `2xx` answer it deletes the entry.
+- On any other outcome it rewrites the entry with the next due time:
+  exponential backoff with jitter, from the existing `resultWebhook*`
+  settings, for up to `resultWebhookMaxAttempts` attempts within
+  `resultWebhookWindowSeconds` (default 24 hours).
+- After that the entry moves to a failed set, where it stays until the
+  task's retention removes it.
+
+**Failed deliveries can be seen and repeated.**
+`GET /v1/codeq/admin/callbacks?state=failed` lists them, and
+`POST /v1/codeq/admin/callbacks/{id}/redeliver` puts one back in the
+outbox. Both need `codeq:dlq:manage` (ADR 0018).
+
+**Delivery is at least once.** A leader that changes between a successful
+post and the delete sends the event again. Every delivery carries
+`X-CodeQ-Event-Id`, stable for the event, and `X-CodeQ-Delivery-Attempt`,
+so a receiver can ignore a repeat.
+
+**The body is an event.**
+
+```json
+{"id": "evt-…", "type": "task.completed", "occurredAt": "…",
+ "tenantId": "…",
+ "task": {"id": "…", "command": "…", "status": "COMPLETED",
+          "attempts": 1, "deferrals": 0, "metadata": {}},
+ "result": {}, "error": ""}
+```
+
+| Type | Sent when |
+|---|---|
+| `task.completed` | A result is submitted with `COMPLETED` |
+| `task.failed` | A result is submitted with `FAILED`, or a nack is marked not retryable (ADR 0016) |
+| `task.dead_lettered` | Attempts run out, by nack or by an expired lease |
+| `task.cancelled` | The task ends `CANCELLED` (ADR 0019) |
+| `task.expired` | An absolute deadline passes (ADR 0010) |
+
+For one release the fields of today's body (`taskId`, `eventType`,
+`status`, `result`, `error`, `artifacts`, `completedAt`) are also present
+at the top level. The release after that sends the event only.
+
+**One function finishes a task.** Every path that ends a task writes the
+outbox entry through the same repository function, in the finishing batch:
+result submission (single and batch), nack, the reaper, the repair a claim
+performs, cancellation and expiry. A path cannot end a task and forget the
+event, which is how the gap above arose.
+
+**Destinations follow an outbound policy.** The server settings
+`webhooks.allowedSchemes`, `webhooks.allowedHosts` and
+`webhooks.denyPrivateNetworks` decide where codeQ may post. The policy is
+checked when a task or schedule is created and again against the resolved
+address at delivery.
+
+**Signing is unchanged**: `X-CodeQ-Timestamp` and `X-CodeQ-Signature`,
+HMAC-SHA256 over `timestamp.body`.
+
+## Consequences
+
+- A callback survives restarts, crashes and leader changes.
+- Receivers must tolerate a repeat. The event ID makes that a lookup.
+- A task with a `webhook` costs one more write when it finishes and one
+  when the delivery succeeds. A task without one costs nothing.
+- Operators can answer "was the producer told?" and repeat a delivery
+  after fixing a receiver.
+- **The body changes shape.** Receivers have one release with both forms
+  to move to the event; it is announced one release ahead (ADR 0017).
+- The outbox is a new replicated record and needs the cluster version
+  gate of ADR 0024.
+- Deliveries now come from the leader only, so the outbound address of
+  callbacks follows leadership.
+
+## Alternatives considered
+
+- **Keep in-memory retries and lengthen them**: longer retries make the
+  loss on restart larger, not smaller.
+- **Deliver through an internal queue of tasks**: callbacks would compete
+  with user tasks for claims and would need a worker inside the server.
+  An outbox scanned by the leader is smaller.
+- **Server-sent events on `GET /tasks/{id}/events` instead of callbacks**:
+  useful for a producer that can hold a connection, and no help to one
+  that cannot. It can follow after 1.0; the long-poll on the result
+  remains.
+- **Exactly-once delivery**: it needs the receiver's cooperation in any
+  case. An event ID gives the receiver what it needs with at-least-once.
+
+## Open questions
+
+1. There is one signing secret per installation. Should a tenant be able
+   to set its own?
+2. Should a queue policy be able to name a callback for every task of the
+   queue, so that producers need not set `webhook` on each task?
+3. Is 24 hours the right delivery window?
+4. Should the compatibility fields last one release (proposed) or until
+   1.0?
+
+## References
+
+- ADR 0010 (absolute expiry), ADR 0016 (failures), ADR 0019
+  (cancellation).
+- ADR 0018 (`codeq:dlq:manage`), ADR 0024 (cluster version).

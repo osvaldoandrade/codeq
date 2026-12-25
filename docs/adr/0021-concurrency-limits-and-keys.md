@@ -1,0 +1,145 @@
+# ADR 0021: Concurrency limits, concurrency and ordering keys, throttling and quotas
+
+- **Status**: Proposed
+- **Date**: 2026-12-25
+- **Deciders**: @osvaldoandrade (maintainer)
+- **Tracks**: [roadmap to 1.0](../roadmap-1.0.md) items Q4–Q7
+
+Code references are to `main` at `095589c`.
+
+## Context
+
+Nothing bounds how much of a queue runs at once: every worker that asks
+gets a task. A consumer that must respect a limit (a tenant's share of a
+cluster, the maximum concurrency of one function) claims a task, finds no
+room and gives it back. ADR 0016 makes that return free of attempts, but
+each blocked delivery still costs a claim, a write and a round trip, and
+the limit is only as good as each consumer's own bookkeeping.
+
+There is no ordering beyond first in, first out within one priority on one
+shard, and a retry goes to the tail.
+
+The rate limits that exist protect the API, not the queue: token buckets
+keyed by the bearer token (`internal/server/middleware/rate_limit.go:43`),
+held in the memory of one node, on HTTP create and claim only. The streams
+are not limited. Nothing bounds how many tasks a tenant may leave waiting;
+the only backstop is the disk guard, which is global.
+
+The leader already knows what a limit needs. The lease table holds one
+entry per task in progress with its command and tenant
+(`internal/storage/adapter/pebble/lease_table.go:15-20`), every operation
+that ends a lease removes the entry, and the table is rebuilt from storage
+when leadership changes (`lease_table.go:143-184`). Claims are fed by
+per-queue hint queues in memory (`task_repository.go:113-170`).
+
+## Decision
+
+**In-flight caps.** A queue policy sets the most tasks in progress at once
+(`maxConsumers`, ADR 0020). A server setting, `limits.tenantMaxInFlight`,
+does the same for all queues of a tenant together. The leader keeps
+counters per (tenant, command) and per tenant next to the lease table. A
+claim that would pass a cap treats the queue as empty and keeps waiting;
+the end of a lease wakes it. The counters follow the lease table, so a cap
+survives restarts and leader changes without new stored state.
+
+**Concurrency key.** A task may carry `concurrencyKey` (up to 128
+characters) and `concurrencyLimit`. At most `concurrencyLimit` tasks with
+the same (tenant, command, key) are in progress at once. Without a limit
+on the task, the queue policy's `maxInFlightPerKey` applies, and without
+that the limit is 1.
+
+When a claim reaches a task whose key is full, the hint is parked in a
+list for that key instead of going back to the queue. When a lease of the
+key ends, the first parked hint returns to the head of its queue. A full
+key therefore never blocks tasks of other keys, and nobody polls. Parked
+hints are leader-local state, rebuilt lazily like the hint queues, and
+they count toward the hint memory bound of ADR 0015.
+
+**Ordering key.** A queue policy with `ordered: true` delivers the tasks
+of one concurrency key one at a time, in the order they were enqueued. A
+task that is retried (nack, defer, expired lease) returns to the head of
+its key, so later tasks of the key wait until it completes or is
+dead-lettered. A delayed retry holds its key for the delay.
+
+**Shards.** A key is counted by the leader of one shard, so every task of a
+key must live on the same shard. Tasks are routed by a hash of the task ID
+(`sharded_task_repository.go:64-68`), and lookups by ID depend on that. A
+keyed task therefore gets a server-chosen ID whose hash lands on the shard
+of its key, and a keyed create with a client-chosen ID (ADR 0008) is
+refused when the store has more than one shard. Queue and tenant caps are
+exact while one node leads every shard, which is the normal state; with
+leadership split across nodes each node enforces the cap over the shards
+it leads.
+
+**Dispatch throttle.** A queue policy sets `maxDispatchPerSecond`, with a
+burst. The leader holds a token bucket per queue, checked at claim after
+the caps; a throttled queue looks empty and the claim waits for the next
+token. The bucket is memory only: a new leader starts with a full burst.
+
+**Quotas.** Each is a server setting and answers `429` with its own code:
+
+| Quota | Code |
+|---|---|
+| `limits.maxQueuedPerQueue`: tasks waiting (ready and delayed) per tenant and command | `queue_full` |
+| `limits.maxSchedulesPerTenant`, `limits.maxTopicsPerTenant`, `limits.maxSubscriptionsPerTopic` | `quota_exceeded` |
+
+**API rate limits are per tenant and cover the streams.** The buckets are
+keyed by tenant, not by token, and apply to creates on the producer stream
+and to `Ready` on the worker stream as they do on HTTP. They stay local to
+a node; because writes go through the leader, the leader's bucket is the
+one that counts.
+
+**Visibility.** `GET /admin/queues/{command}` adds the tasks in progress,
+the caps, and how many hints are parked or throttled. New metrics:
+`codeq_queue_inflight`, `codeq_dispatch_parked`,
+`codeq_dispatch_throttled_total` and `codeq_quota_refused_total`.
+
+Wire changes: `concurrencyKey` and `concurrencyLimit` on create and on
+`Task` in both transports; `maxInFlightPerKey`, `ordered` and
+`maxDispatchPerSecond` in the queue policy.
+
+## Consequences
+
+- A consumer states its limit once and stops claiming work it cannot run.
+  Sous can express a function's maximum concurrency as a key and limit.
+- The claim path gains a counter check, and a map lookup for a task with a
+  key. A gate in `internal/bench` fails a change that lowers the full-cycle
+  throughput without keys by more than 3 %.
+- Ordering costs availability: one stuck task holds its key. That is the
+  contract of an ordered queue, and it is opt-in per queue.
+- A keyed task cannot use a client-chosen ID on a sharded store.
+- `maxConsumers` gets a meaning (open question 4 of ADR 0020).
+- Caps and throttles are exact on the leader and approximate across a
+  leader change, when one burst or a short overshoot is possible.
+
+## Alternatives considered
+
+- **Leave limits to consumers, with `defer`**: works, and stays available.
+  Every blocked delivery still costs a claim and a write, and two consumers
+  of one queue must agree on their bookkeeping.
+- **Store the counters**: one more write on every claim and settle, for a
+  number the lease table already gives.
+- **Partitions with one consumer each, as a log has**: a second delivery
+  model next to the queue, for a guarantee a key provides.
+- **A fixed limit per key in the policy only**: Sous needs a different
+  limit per function inside one queue.
+- **Route keyed tasks by key and keep an ID index**: an extra lookup on
+  every by-ID route for all tasks, to serve the keyed ones.
+
+## Open questions
+
+1. Should the limit travel on the task (`concurrencyLimit`), or only in
+   the queue policy?
+2. With a key and no limit anywhere, is 1 the right default?
+3. On an ordered queue, should a delayed retry hold its key (proposed), or
+   let the next task of the key run?
+4. Is refusing client-chosen IDs for keyed tasks on a sharded store
+   acceptable?
+5. Per-tenant caps live in server configuration here. Do they need an
+   operator route so they can change without a restart?
+
+## References
+
+- ADR 0008 (client-chosen task IDs).
+- ADR 0015 (hint memory proportional to queued hints).
+- ADR 0016 (`defer`), ADR 0020 (queue policy).
