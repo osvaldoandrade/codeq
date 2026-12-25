@@ -21,6 +21,10 @@ const (
 	fieldTopicName     = "topicName"
 )
 
+// DefaultRetentionSeconds is how long a finished task and its result are kept
+// in a queue whose topic does not say: 24 hours.
+const DefaultRetentionSeconds = 24 * 60 * 60
+
 var (
 	tenantPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,62}$`)
 	namePattern   = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
@@ -35,6 +39,20 @@ type Policy struct {
 	MaxConsumers       int        `json:"maxConsumers,omitempty"`
 	AbsoluteExpiry     bool       `json:"absoluteExpiry,omitempty"`
 	VisibilityFloor    *time.Time `json:"visibilityFloor,omitempty"`
+}
+
+// WithDefaults returns the policy a queue works under: what p sets, and for
+// the rest the settings of the server, which defaults holds. The zero Policy
+// is the one of a queue without a topic. What neither of them sets restricts
+// nothing: every priority, any number of consumers, no dead-letter topic.
+func (p Policy) WithDefaults(defaults Policy) Policy {
+	if p.MaxAttempts == 0 {
+		p.MaxAttempts = defaults.MaxAttempts
+	}
+	if p.RetentionSeconds == 0 {
+		p.RetentionSeconds = defaults.RetentionSeconds
+	}
+	return p
 }
 
 // Topic is a persisted, tenant-scoped QueueTopic realization.

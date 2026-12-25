@@ -11,6 +11,7 @@ import (
 
 	"github.com/bytedance/sonic"
 
+	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -182,7 +183,7 @@ type dispatchCounters struct {
 }
 
 const (
-	taskRetention       = 24 * time.Hour
+	taskRetention       = queuetopic.DefaultRetentionSeconds * time.Second
 	defaultInspectLimit = 200
 
 	// defaultReconcileInterval matches the redis-backed repo; lease-expiry

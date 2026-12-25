@@ -12,6 +12,7 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 	"github.com/cockroachdb/pebble/bloom"
 
+	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -135,6 +136,12 @@ type DB struct {
 	absoluteCapacity   int64
 	absoluteShard      string
 	fsyncOnCommit      bool
+
+	// policyDefaults is the policy of a queue without a topic (policyFor).
+	policyDefaults queuetopic.Policy
+	// topics is the cache of the topic catalog, in the shard that holds the
+	// catalog. It is nil in the others.
+	topics atomic.Pointer[topicCache]
 
 	// createAdmission, when set, decides whether a NEW task may be
 	// written (data-volume guard). Only task creation consults it; claims,
@@ -295,6 +302,8 @@ func Open(opts Options) (*DB, error) {
 		_ = store.Close()
 		return nil, fmt.Errorf("recover seq: %w", err)
 	}
+	// A new leader trusts nothing it remembers from before its barrier.
+	wrapper.gate.entered = func() { wrapper.NoteApplied(nil) }
 	go wrapper.commitLoop()
 	return wrapper, nil
 }

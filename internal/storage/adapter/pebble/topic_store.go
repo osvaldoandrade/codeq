@@ -31,12 +31,14 @@ type TopicStore struct {
 	policyMu sync.RWMutex
 	custody  func(context.Context, string, string) (bool, error)
 	durable  func() bool
+	// cache answers Get. Upsert and Delete decide from the store itself.
+	cache *topicCache
 }
 
 // NewTopicStore builds a tenant-scoped topic catalog over Pebble.
 func NewTopicStore(db *DB, otherShards ...*DB) *TopicStore {
 	dbs := append([]*DB{db}, otherShards...)
-	return &TopicStore{db: db, durable: func() bool {
+	return &TopicStore{db: db, cache: db.topicCache(), durable: func() bool {
 		for _, shard := range dbs {
 			if !shard.DurableWrites() {
 				return false
@@ -104,7 +106,9 @@ func (s *TopicStore) Upsert(ctx context.Context, desired queuetopic.Topic) (queu
 	if err != nil {
 		return queuetopic.Topic{}, false, false, fmt.Errorf("marshal queue topic %q: %w", desired.TopicID, err)
 	}
-	if err := s.db.Set(topicKey(desired.TopicID), payload); err != nil {
+	err = s.db.Set(topicKey(desired.TopicID), payload)
+	s.cache.forget(topicName{tenant: desired.TenantID, name: desired.TopicName})
+	if err != nil {
 		return queuetopic.Topic{}, false, false, fmt.Errorf("persist queue topic %q: %w", desired.TopicID, err)
 	}
 	return desired, created, changed, nil
@@ -132,25 +136,37 @@ func (s *TopicStore) preserveAbsolutePolicy(ctx context.Context, current queueto
 	return nil
 }
 
-// Get returns one topic within the authenticated tenant.
-func (s *TopicStore) Get(ctx context.Context, tenantID, topicName string) (queuetopic.Topic, error) {
+// Get returns one topic within the authenticated tenant, or a NotFoundError.
+// The task path asks for the topic of a queue on every create, so the answer
+// comes from memory once the store has given it (topicCache). The caller must
+// not change what the topic points to.
+func (s *TopicStore) Get(ctx context.Context, tenantID, name string) (queuetopic.Topic, error) {
 	if err := ctx.Err(); err != nil {
 		return queuetopic.Topic{}, err
 	}
-	topicID := queuetopic.PhysicalID(tenantID, topicName)
-	topic, exists, err := s.read(topicID)
-	if err != nil {
-		return queuetopic.Topic{}, err
+	wanted := topicName{tenant: tenantID, name: name}
+	entry, writes, found := s.cache.get(wanted)
+	if !found {
+		topicID := queuetopic.PhysicalID(tenantID, name)
+		topic, exists, err := s.read(topicID)
+		if err != nil {
+			return queuetopic.Topic{}, err
+		}
+		entry.topic = topic
+		if !exists {
+			entry.missing = &queuetopic.NotFoundError{TopicID: topicID}
+		}
+		s.cache.keep(wanted, entry, writes)
 	}
-	if !exists {
-		return queuetopic.Topic{}, &queuetopic.NotFoundError{TopicID: topicID}
+	if entry.missing != nil {
+		return queuetopic.Topic{}, entry.missing
 	}
-	return topic, nil
+	return entry.topic, nil
 }
 
 // Delete removes a topic catalog entry idempotently. Followers are rejected
 // even when the key is already absent so they never acknowledge local writes.
-func (s *TopicStore) Delete(ctx context.Context, tenantID, topicName string) error {
+func (s *TopicStore) Delete(ctx context.Context, tenantID, name string) error {
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
 	if err := s.checkWrite(ctx); err != nil {
@@ -161,7 +177,7 @@ func (s *TopicStore) Delete(ctx context.Context, tenantID, topicName string) err
 	if err := s.checkWrite(ctx); err != nil {
 		return err
 	}
-	topicID := queuetopic.PhysicalID(tenantID, topicName)
+	topicID := queuetopic.PhysicalID(tenantID, name)
 	// Absolute policies retain their monotonic cutoff. Removing it while rows
 	// await cleanup would let a recreated catalog entry expose those rows again.
 	if current, exists, err := s.read(topicID); err != nil {
@@ -171,7 +187,9 @@ func (s *TopicStore) Delete(ctx context.Context, tenantID, topicName string) err
 			return err
 		}
 	}
-	if err := s.db.Delete(topicKey(topicID)); err != nil {
+	err := s.db.Delete(topicKey(topicID))
+	s.cache.forget(topicName{tenant: tenantID, name: name})
+	if err != nil {
 		return fmt.Errorf("delete queue topic %q: %w", topicID, err)
 	}
 	return nil

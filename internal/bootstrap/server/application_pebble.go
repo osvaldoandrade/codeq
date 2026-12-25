@@ -16,6 +16,7 @@ import (
 
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
+	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/memlimit"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
@@ -437,6 +438,7 @@ func openRaftShard(ctx context.Context, cfg *config.Config, pc pebbleConfig, mux
 		SnapshotRetain: snapshotRetain,
 		TrailingLogs:   uint64(max(cfg.Raft.TrailingLogs, 0)), // #nosec G115 -- clamped non-negative
 		StoreMarks:     shardDB.OpenMarks(),
+		Applied:        shardDB.NoteApplied,
 	}
 	if err := applyShardTransport(cfg, mux, idx, &raftCfg); err != nil {
 		return nil, err
@@ -515,6 +517,7 @@ func (rt *pebbleRuntime) routeRepositories() error {
 	rt.topicStore = pebblestore.NewTopicStore(rt.dbs[0], rt.dbs[1:]...)
 	for i, db := range rt.dbs {
 		db.SetTopicPolicyReader(rt.topicStore)
+		db.SetPolicyDefaults(policyDefaults(rt.cfg))
 		if rt.guard != nil {
 			db.SetCreateAdmission(rt.guard.AdmitCreate)
 		}
@@ -548,6 +551,11 @@ func (rt *pebbleRuntime) routeRepositories() error {
 		rt.logger.Info("pebble shards enabled", "shards", rt.pc.NumShards)
 	}
 	return nil
+}
+
+// policyDefaults is the policy of a queue without a topic.
+func policyDefaults(cfg *config.Config) queuetopic.Policy {
+	return queuetopic.Policy{MaxAttempts: cfg.MaxAttemptsDefault, RetentionSeconds: queuetopic.DefaultRetentionSeconds}
 }
 
 func (rt *pebbleRuntime) finish() (*Application, error) {

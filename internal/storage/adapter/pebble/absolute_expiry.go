@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 
 	pebbledb "github.com/cockroachdb/pebble"
@@ -30,15 +29,6 @@ const (
 	// payload because the tombstone capacity is full. No slots for legacy tasks.
 	maxAbsoluteIdentities = 1_000_000
 )
-
-// TopicPolicyReader is the consumer-owned canonical policy boundary. One
-// catalog is shared by local shards; no task payload can select its authority.
-type TopicPolicyReader interface {
-	Get(context.Context, string, string) (queuetopic.Topic, error)
-}
-
-// SetTopicPolicyReader must run before requests/reapers start, like AttachReplicator.
-func (d *DB) SetTopicPolicyReader(reader TopicPolicyReader) { d.policyReader = reader }
 
 func (d *DB) expiryTime() time.Time {
 	if d.expiryNow != nil {
@@ -101,7 +91,7 @@ func (d *DB) observeAbsoluteCount() {
 }
 
 func taskTopicID(task *domain.Task) string {
-	return queuetopic.PhysicalID(task.TenantID, strings.TrimPrefix(string(task.Command), task.TenantID+"."))
+	return queuetopic.PhysicalID(task.TenantID, topicOf(task.Command, task.TenantID))
 }
 func absoluteTopicPrefix(topicID string) []byte  { return []byte(pAbsoluteTopics + topicID + "/") }
 func absoluteTopicKey(topicID, id string) []byte { return append(absoluteTopicPrefix(topicID), id...) }
@@ -141,25 +131,6 @@ func taskContentHash(cmd domain.Command, payload string) string {
 	return hex.EncodeToString(h[:])
 }
 
-func (d *DB) topicPolicy(ctx context.Context, cmd domain.Command, tenant string) (queuetopic.Topic, bool, error) {
-	if d.policyReader == nil {
-		return queuetopic.Topic{}, false, nil
-	}
-	name := strings.TrimPrefix(string(cmd), tenant+".")
-	topic, err := d.policyReader.Get(ctx, tenant, name)
-	var missing *queuetopic.NotFoundError
-	if errors.As(err, &missing) {
-		return queuetopic.Topic{}, false, nil
-	}
-	if err != nil {
-		return queuetopic.Topic{}, false, err
-	}
-	if topic.TenantID != tenant || topic.TopicName != name {
-		return queuetopic.Topic{}, false, errors.New("topic policy identity mismatch")
-	}
-	return topic, true, nil
-}
-
 // Refusals of a create on a topic with an absolute deadline, or of a deadline
 // on a topic without one.
 var (
@@ -170,12 +141,12 @@ var (
 )
 
 func (d *DB) acceptTaskExpiry(ctx context.Context, task *domain.Task) error {
-	topic, exists, err := d.topicPolicy(ctx, task.Command, task.TenantID)
+	policy, err := d.policyFor(ctx, task.Command, task.TenantID)
 	if err != nil {
 		return err
 	}
 	requested := domain.RequestedTaskExpiry(ctx)
-	if !exists || !topic.Policy.AbsoluteExpiry {
+	if !policy.AbsoluteExpiry {
 		if !requested.IsZero() {
 			return errExpiryNeedsPolicy
 		}
@@ -193,7 +164,7 @@ func (d *DB) acceptTaskExpiry(ctx context.Context, task *domain.Task) error {
 	if !requested.After(task.CreatedAt) {
 		return domain.ErrTaskExpired
 	}
-	if requested.After(task.CreatedAt.Add(time.Duration(topic.Policy.RetentionSeconds) * time.Second)) {
+	if requested.After(task.CreatedAt.Add(time.Duration(policy.RetentionSeconds) * time.Second)) {
 		return errExpiryTooLate
 	}
 	value := requested.UTC()
@@ -202,11 +173,11 @@ func (d *DB) acceptTaskExpiry(ctx context.Context, task *domain.Task) error {
 }
 
 func (d *DB) validateExpiryIntent(ctx context.Context, cmd domain.Command, tenant string) (bool, error) {
-	topic, exists, err := d.topicPolicy(ctx, cmd, tenant)
+	policy, err := d.policyFor(ctx, cmd, tenant)
 	if err != nil {
 		return false, err
 	}
-	absolute := exists && topic.Policy.AbsoluteExpiry
+	absolute := policy.AbsoluteExpiry
 	if absolute && !d.DurableWrites() {
 		return false, errExpiryNotDurable
 	}
@@ -227,15 +198,15 @@ func (d *DB) taskDeadline(task *domain.Task) (time.Time, error) {
 	if deadline.IsZero() {
 		return time.Time{}, domain.ErrTaskExpired
 	}
-	topic, exists, err := d.topicPolicy(context.Background(), task.Command, task.TenantID)
+	policy, err := d.policyFor(context.Background(), task.Command, task.TenantID)
 	if err != nil {
 		return time.Time{}, err
 	}
-	if d.policyReader != nil && (!exists || !topic.Policy.AbsoluteExpiry) {
+	if d.policyReader != nil && !policy.AbsoluteExpiry {
 		return task.CreatedAt, nil
 	}
-	if exists {
-		deadline = applyAbsolutePolicyDeadline(task, topic.Policy, deadline)
+	if policy.hasTopic {
+		deadline = applyAbsolutePolicyDeadline(task, policy.Policy, deadline)
 	}
 	return deadline, nil
 }

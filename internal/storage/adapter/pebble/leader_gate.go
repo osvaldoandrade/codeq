@@ -12,6 +12,9 @@ type leaderGate struct {
 	// passed is the leadership epoch whose barrier completed, plus one; zero
 	// until the first one does.
 	passed atomic.Uint64
+	// entered, when set, runs when the barrier of a leadership has completed,
+	// before the first caller passes the gate.
+	entered func()
 
 	mu     sync.Mutex
 	flight *barrierFlight
@@ -41,6 +44,9 @@ func (g *leaderGate) join(src leadershipSource, epoch uint64) *barrierFlight {
 		// Terms only grow, so an unchanged epoch means the barrier was
 		// committed in it.
 		if f.err == nil && src.LeadershipEpoch() == epoch {
+			if g.entered != nil {
+				g.entered()
+			}
 			g.passed.Store(epoch + 1)
 		}
 		g.mu.Lock()
