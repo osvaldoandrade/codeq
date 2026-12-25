@@ -341,6 +341,7 @@ func (s *ShardedTaskRepository) QueueStats(ctx context.Context, cmd domain.Comma
 		out.InProgress += st.InProgress
 		out.Delayed += st.Delayed
 		out.DLQ += st.DLQ
+		out.QueuePause = st.QueuePause // the shards share one set of paused queues
 	}
 	return out, nil
 }

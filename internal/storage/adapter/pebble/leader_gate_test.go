@@ -263,7 +263,7 @@ type gateCase struct {
 // applied its log yet, what its predecessor acknowledged. Every operation
 // must answer as if the store were current (#814).
 func TestNewLeaderDecidesFromItsWholeLog(t *testing.T) {
-	for _, group := range [][]gateCase{createCases(), leaseCases(), resultCases(), adminCases(), catalogCases(), subscriptionCases()} {
+	for _, group := range [][]gateCase{createCases(), leaseCases(), resultCases(), adminCases(), catalogCases(), queueStateCases(), subscriptionCases()} {
 		for _, tc := range group {
 			t.Run(tc.name, func(t *testing.T) {
 				f := newFailover(t)

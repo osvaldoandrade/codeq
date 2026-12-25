@@ -375,9 +375,12 @@ func (s prioritySet) has(prio int) bool { return s&(1<<prio) != 0 }
 // Whatever makes a claim treat a queue as empty although it has tasks belongs
 // here, so that everybody who asks gets the same answer.
 func (r *TaskRepository) readyPriorities(cmd domain.Command, tenantID string) prioritySet {
+	var ready prioritySet
+	if r.db.queuePause(cmd, tenantID).Paused {
+		return ready
+	}
 	key := []byte(queueKey(cmd, tenantID, coretask.MinPriority))
 	digit := &key[len(key)-1] // a priority is one digit, the last of the key
-	var ready prioritySet
 	r.dispatchMu.Lock()
 	defer r.dispatchMu.Unlock()
 	if len(r.queues) == 0 && len(r.overflow) == 0 {
@@ -407,6 +410,12 @@ func (r *TaskRepository) popHintWithinBudget(ctx context.Context, cmd domain.Com
 	key := queueKey(cmd, tenantID, prio)
 	r.dispatchMu.Lock()
 	defer r.dispatchMu.Unlock()
+	if r.db.queuePause(cmd, tenantID).Paused {
+		// Paused since the claim asked readyPriorities. Under this lock
+		// AwaitClaims either sees the task a claim takes, or the claim sees
+		// the pause.
+		return pendingHint{}, false
+	}
 	defer r.noteFootprintLocked()
 	for remaining == nil || *remaining > 0 {
 		if ctx.Err() != nil {

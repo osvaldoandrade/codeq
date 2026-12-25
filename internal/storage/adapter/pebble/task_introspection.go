@@ -20,7 +20,7 @@ func (r *TaskRepository) PendingLength(ctx context.Context, cmd domain.Command) 
 }
 
 func (r *TaskRepository) QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error) {
-	stats := &domain.QueueStats{Command: cmd}
+	stats := &domain.QueueStats{Command: cmd, QueuePause: r.db.queuePause(cmd, tenantID)}
 	for _, in := range []struct {
 		state domain.QueueState
 		count *int64
