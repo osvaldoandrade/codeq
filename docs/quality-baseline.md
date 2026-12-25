@@ -36,10 +36,9 @@ and documentation linters so the moves did not fail the delta gate; each path
 is deleted from the exclusion when its package is clean.
 
 Policy decisions recorded here because they change the counts: `goconst`,
-`unparam` and `prealloc` do not apply to `_test.go` files, a `switch` with a
-`default` branch counts as exhaustive, and the deprecated `pkg/persistence`
-packages are exempt from `revive`. The `modernize` linter is not enabled
-because it panics on this code base in v2.12.2.
+`unparam` and `prealloc` do not apply to `_test.go` files, and a `switch`
+with a `default` branch counts as exhaustive. The `modernize` linter is not
+enabled because it panics on this code base in v2.12.2.
 
 The required race suite runs with `-short`; performance scenarios are behind
 the `bench` build tag and run in the benchmark workflow.

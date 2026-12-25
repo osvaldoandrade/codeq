@@ -587,6 +587,6 @@ func (d *DB) Health(ctx context.Context) error {
 	return nil
 }
 
-// ErrNotFound is the sentinel returned by Get/Has when a key is missing.
-// Mirrors the pkg/persistence sentinel so callers don't need to import pebbledb.
+// ErrNotFound is the sentinel returned by Get/Has when a key is missing, so
+// callers don't need to import pebbledb.
 var ErrNotFound = pebbledb.ErrNotFound

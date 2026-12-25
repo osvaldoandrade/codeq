@@ -12,7 +12,7 @@ example `{"path":"<isolated-data-directory>","fsyncOnCommit":true}`. Never point
 two processes at one Pebble directory. Raft peers each need their own directory,
 the capable binary and `fsyncOnCommit=true`; the local setting alone cannot
 attest peer configuration. Defaults remain false and no topic is opted in
-automatically. The memory plugin does not accept absolute tasks.
+automatically.
 
 An authorized topic owner calls the existing
 `PUT /v1/codeq/admin/topics/cf-logs` with a policy such as:
