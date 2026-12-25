@@ -95,14 +95,18 @@ func TestCheck_I1_CompletedWithoutResult(t *testing.T) {
 	wantViolation(t, checkRun(r), i1, "completed-without-result")
 }
 
+// A result the server refused cannot be what finished the task, whether it
+// judged the result or said that it could not write it.
 func TestCheck_I1_CompletedWithoutSubmission(t *testing.T) {
-	r := validRun()
-	for i := range r.ops {
-		if r.ops[i].Kind == KindResult && r.ops[i].TaskID == "u-b" {
-			r.ops[i].Outcome = Rejected
+	for _, refusal := range []Outcome{Rejected, NotWritten} {
+		r := validRun()
+		for i := range r.ops {
+			if r.ops[i].Kind == KindResult && r.ops[i].TaskID == "u-b" {
+				r.ops[i].Outcome = refusal
+			}
 		}
+		wantViolation(t, checkRun(r), i1, "completed-without-submission")
 	}
-	wantViolation(t, checkRun(r), i1, "completed-without-submission")
 }
 
 func TestCheck_I1_StoredResultWasRejected(t *testing.T) {
@@ -182,6 +186,14 @@ func TestCheck_I2_RedeliveryAfterAbandonIsAllowed(t *testing.T) {
 	if rep := checkRun(r); !rep.OK() {
 		t.Fatalf("a redelivery after an abandon of unknown outcome was rejected: %v", rep.Violations)
 	}
+}
+
+// The server said that it did not write the abandon, so the lease stands.
+func TestCheck_I2_RedeliveryAfterAnAbandonNotWritten(t *testing.T) {
+	r := validRun()
+	r.followup(KindAbandon, 1400, 1420, NotWritten, "w1", "d5", "u-d")
+	r.claim(1500, 1520, "w2", "d-early", taskLapsed, 2)
+	wantViolation(t, checkRun(r), i2, "delivered-under-valid-lease")
 }
 
 func TestCheck_I2_AcceptedFromNonHolder(t *testing.T) {
@@ -480,18 +492,49 @@ func TestCheck_NotesATaskDeliveredAgainAfterItsResult(t *testing.T) {
 	}
 }
 
-func TestCheck_NotesReplicationFailuresAnsweredAsClientErrors(t *testing.T) {
+// Every request of the workload is valid, so a fault of the cluster must not
+// be answered as a mistake of the client, nor as a failure that says nothing.
+func TestCheck_I9_ValidRequestRefused(t *testing.T) {
+	answered := func(status int, code string) Report {
+		r := validRun()
+		r.create(5000, 5010, Unknown, Op{Logical: "q"}, nil)
+		last := &r.ops[len(r.ops)-1]
+		last.Status, last.Error = status, code
+		return checkRun(r)
+	}
+	for status, text := range map[int]string{400: "raft apply: leadership lost while committing log", 500: "internal"} {
+		rep := answered(status, text)
+		wantViolation(t, rep, i9, "valid-request-refused")
+		if len(rep.Violations) != 1 || !strings.Contains(rep.Violations[0].Detail, "1 valid requests") || !strings.Contains(rep.Violations[0].Detail, text) {
+			t.Errorf("status %d: want one violation that quotes the answer, got %v", status, rep.Violations)
+		}
+	}
+	for status, code := range map[int]string{502: "leader_forward_interrupted", 503: "leader_unavailable", 504: "outcome_unknown"} {
+		if rep := answered(status, code); !rep.OK() {
+			t.Errorf("status %d %s says what happened and was reported: %v", status, code, rep.Violations)
+		}
+	}
+}
+
+// The server said that it wrote nothing, yet the task exists.
+func TestCheck_I9_RefusedCreateMadeATask(t *testing.T) {
 	r := validRun()
-	r.create(5000, 5010, Unknown, Op{Logical: "q"}, nil)
-	r.ops[len(r.ops)-1].Status = 400
-	r.ops[len(r.ops)-1].Error = "commit enqueue: raft apply: leadership lost while committing log"
-	r.create(5020, 5030, Unknown, Op{Logical: "q2"}, nil)
-	r.ops[len(r.ops)-1].Status = 503
-	r.ops[len(r.ops)-1].Error = "leader_unavailable"
+	ghost := task("u-q", cmdMain, "q", 5005)
+	r.create(5000, 5010, NotWritten, Op{Logical: "q"}, nil)
+	r.create(5020, 5030, NotWritten, Op{Logical: "q"}, nil)
+	r.claim(5100, 5120, "w1", "d-q", ghost, 1)
+	r.result(5200, 5220, Ack, "w1", "d-q", "u-q", StatusCompleted, "tok-q")
+	r.finish(ghost, StatusCompleted, 1, "tok-q")
 	rep := checkRun(r)
-	if !rep.OK() || len(rep.Notes) != 1 || rep.Notes[0].Kind != NoteClientErrorForReplication ||
-		!strings.Contains(rep.Notes[0].Detail, "1 writes") || !strings.Contains(rep.Notes[0].Detail, "leadership lost") {
-		t.Fatalf("want one note counting the 400, got violations %v and notes %v", rep.Violations, rep.Notes)
+	wantViolation(t, rep, i9, "refused-create-made-a-task")
+	if len(rep.Violations) != 1 || rep.Violations[0].Task != "u-q" {
+		t.Fatalf("want one violation about u-q, got %v", rep.Violations)
+	}
+
+	// A third copy that nobody knows the outcome of may have made it.
+	r.create(5040, 5090, Unknown, Op{Logical: "q"}, nil)
+	if rep := checkRun(r); !rep.OK() {
+		t.Fatalf("a task that a copy of the create may have made was reported: %v", rep.Violations)
 	}
 }
 

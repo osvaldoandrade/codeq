@@ -119,10 +119,14 @@ type answer struct {
 	err    error
 }
 
+// leaderUnavailable is the code of a 503 that says nothing was written
+// (docs/errors.md).
+const leaderUnavailable = "leader_unavailable"
+
 // outcome classifies an answer. 403, 404 and 409 are refusals the server
-// computes from its state before it writes. Every other answer that is not a
-// 2xx leaves the outcome open: a 5xx, a timeout, a broken connection, and
-// also a 400, which the server gives for a write it could not replicate.
+// computes from its state before it writes, and leader_unavailable says that
+// it could not write. Every other answer that is not a 2xx leaves the outcome
+// open: any other 5xx, a timeout, a broken connection.
 func (a answer) outcome() Outcome {
 	switch {
 	case a.err != nil:
@@ -131,6 +135,8 @@ func (a answer) outcome() Outcome {
 		return Ack
 	case a.status == http.StatusForbidden || a.status == http.StatusNotFound || a.status == http.StatusConflict:
 		return Rejected
+	case a.status == http.StatusServiceUnavailable && a.reason() == leaderUnavailable:
+		return NotWritten
 	default:
 		return Unknown
 	}

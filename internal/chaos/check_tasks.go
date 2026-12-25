@@ -15,6 +15,7 @@ const (
 	i6 = "I6"
 	i7 = "I7"
 	i8 = "I8"
+	i9 = "I9"
 )
 
 // checkAcknowledged is I1: every acknowledged create is, once the faults are
@@ -93,7 +94,7 @@ func (c *checker) checkCompleted(id string) {
 	}
 	submitted := c.submitted(id, StatusCompleted)
 	if len(submitted) == 0 {
-		c.fail(i1, "completed-without-submission", id, "COMPLETED, but no worker submitted a result the server did not reject")
+		c.fail(i1, "completed-without-submission", id, "COMPLETED, but no worker submitted a result the server did not refuse")
 		return
 	}
 	for _, op := range submitted {
@@ -101,7 +102,7 @@ func (c *checker) checkCompleted(id string) {
 			return
 		}
 	}
-	c.fail(i1, "stored-result-not-submitted", id, "stores result %q, which no worker submitted without being rejected", stored.Token)
+	c.fail(i1, "stored-result-not-submitted", id, "stores result %q, which no worker submitted without being refused", stored.Token)
 }
 
 // checkFailed accepts a FAILED task when a worker reported a failure or the
@@ -117,11 +118,11 @@ func (c *checker) checkFailed(id string, t Task) {
 }
 
 // submitted returns the results of the given status that the server did not
-// reject: acknowledged ones and ones whose outcome is unknown.
+// refuse: acknowledged ones and ones whose outcome is unknown.
 func (c *checker) submitted(id, status string) []*Op {
 	var out []*Op
 	for _, op := range c.results[id] {
-		if op.ResultStatus == status && op.Outcome != Rejected {
+		if op.ResultStatus == status && !op.Outcome.refused() {
 			out = append(out, op)
 		}
 	}

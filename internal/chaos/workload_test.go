@@ -165,8 +165,8 @@ func pause(stop <-chan struct{}, d time.Duration) bool {
 // produce creates tasks until told to stop. Half of the creates name their
 // task, some carry an idempotency key, some come in pairs that share a
 // deduplication key, and the rest are plain. A create that names its task
-// or carries an idempotency key is sent again while its outcome is unknown,
-// and one in four is sent once more after it was acknowledged, as a client
+// or carries an idempotency key is sent again until it is acknowledged or
+// rejected, and one in four is sent once more after that, as a client
 // behind a retrying proxy would: the server must answer every copy with the
 // one task of the create.
 func (w *workload) produce(p int, api *api) {
@@ -196,7 +196,7 @@ func (w *workload) produce(p int, api *api) {
 }
 
 func createOnce(api *api, client string, pick *picker, spec createSpec) {
-	if op := api.Create(client, pick.node(), spec); op.Outcome == Unknown {
+	if op := api.Create(client, pick.node(), spec); op.Outcome.Again() {
 		pick.move()
 	}
 }
@@ -219,12 +219,8 @@ func (w *workload) createRetrying(api *api, client string, pick *picker, rng *ra
 // createUntilAnswered reports whether the create was acknowledged.
 func (w *workload) createUntilAnswered(api *api, client string, pick *picker, rng *rand.Rand, spec createSpec) bool {
 	for started := time.Now(); time.Since(started) < createPatience; {
-		switch api.Create(client, pick.node(), spec).Outcome {
-		case Ack:
-			return true
-		case Rejected:
-			return false
-		case Unknown:
+		if outcome := api.Create(client, pick.node(), spec).Outcome; !outcome.Again() {
+			return outcome == Ack
 		}
 		pick.move()
 		if !pause(w.stopProducing, between(rng, 20*time.Millisecond, 100*time.Millisecond)) {
@@ -261,7 +257,7 @@ func (w *workload) work(id, slot int, api *api) {
 		// keeps a busy command from starving the others.
 		rng.Shuffle(len(commands), func(i, j int) { commands[i], commands[j] = commands[j], commands[i] })
 		op, got := api.Claim(client, pick.node(), id, commands)
-		if op.Outcome == Unknown {
+		if op.Outcome.Again() {
 			pick.move()
 			pause(w.stopWorking, between(rng, 40*time.Millisecond, 120*time.Millisecond))
 			continue
@@ -331,12 +327,12 @@ func (k *worker) misbehave(c *claimed) {
 	}
 }
 
-// finish submits a result and sends it again, with the same marker, while
-// the outcome stays unknown.
+// finish submits a result and sends it again, with the same marker, until the
+// server acknowledges or rejects it.
 func (k *worker) finish(c *claimed, status string) {
 	token := k.api.NewToken(k.client)
 	for range 3 {
-		if k.api.Result(k.client, k.pick.node(), k.id, c, status, token).Outcome != Unknown {
+		if !k.api.Result(k.client, k.pick.node(), k.id, c, status, token).Outcome.Again() {
 			return
 		}
 		k.pick.move()

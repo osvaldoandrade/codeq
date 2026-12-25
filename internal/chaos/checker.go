@@ -34,7 +34,7 @@ func DefaultOptions() Options {
 
 // Violation is one broken invariant.
 type Violation struct {
-	// Invariant is I1 to I8, as docs/resilience.md numbers them.
+	// Invariant is I1 to I9, as docs/resilience.md numbers them.
 	Invariant string `json:"invariant"`
 	// Rule names the check that failed; it is stable across runs.
 	Rule string `json:"rule"`
@@ -72,9 +72,6 @@ type Note struct {
 const (
 	// NoteStaleCounter: a queue counter counts tasks that are all finished.
 	NoteStaleCounter = "stale-counter"
-	// NoteClientErrorForReplication: a write that failed in replication
-	// was answered with a 4xx.
-	NoteClientErrorForReplication = "client-error-for-replication-failure"
 	// NoteRedeliveredAfterResult: a task was claimed again after the
 	// server had acknowledged a result for it.
 	NoteRedeliveredAfterResult = "redelivered-after-result"
@@ -105,6 +102,7 @@ func Check(ops []Op, final FinalState, opt Options) Report {
 	c.checkProgress()     // I6
 	c.checkConvergence()  // I7
 	c.checkForwardReads() // I8
+	c.checkFailures()     // I9
 	c.noteObservations()
 	return Report{Violations: c.out, Notes: c.notes}
 }
@@ -219,10 +217,10 @@ func (c *checker) leaseFloor(claim *Op) time.Time {
 
 // releasedBefore reports whether the worker of a delivery may have given the
 // task back or finished it before t: it sent a result, nack or abandon for
-// the delivery before t and the server did not reject it.
+// the delivery before t and the server did not refuse it.
 func (c *checker) releasedBefore(delivery string, t time.Time) bool {
 	for _, op := range c.followups[delivery] {
-		if op.Outcome != Rejected && op.Start.Before(t) {
+		if !op.Outcome.refused() && op.Start.Before(t) {
 			return true
 		}
 	}

@@ -23,7 +23,6 @@ func (c *checker) checkConvergence() {
 // noteObservations records what a reader of the report should know although
 // no invariant covers it.
 func (c *checker) noteObservations() {
-	c.noteRefusedAsClientErrors()
 	c.noteRedeliveredAfterResult()
 }
 
@@ -96,23 +95,6 @@ func earlierSlot(slot time.Time) string {
 		return "no slot at all"
 	}
 	return "the earlier slot " + stamp(slot)
-}
-
-// noteRefusedAsClientErrors counts the writes the server answered with a
-// 4xx that names a replication failure. The request was valid; a client
-// that trusts the status will not send it again.
-func (c *checker) noteRefusedAsClientErrors() {
-	count, example := 0, ""
-	for i := range c.ops {
-		op := &c.ops[i]
-		if op.Status >= 400 && op.Status < 500 && strings.Contains(op.Error, "raft") {
-			count++
-			example = fmt.Sprintf("%s: %d %q", op.Kind, op.Status, op.Error)
-		}
-	}
-	if count > 0 {
-		c.note(NoteClientErrorForReplication, "%d writes that failed in replication were answered with a client error, for example %s", count, example)
-	}
 }
 
 func (c *checker) checkSameTask(id string) {

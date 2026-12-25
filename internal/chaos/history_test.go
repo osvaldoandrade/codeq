@@ -113,24 +113,25 @@ func TestTask_SameComparesInstantsNotZones(t *testing.T) {
 func TestSummarize(t *testing.T) {
 	ops := []Op{
 		{Kind: KindCreate, Outcome: Ack},
-		{Kind: KindCreate, Outcome: Unknown, Status: 400, Error: "commit enqueue: raft apply: leadership lost while committing log"},
-		{Kind: KindCreate, Outcome: Unknown, Status: 400, Error: "commit enqueue: raft apply: leadership lost while committing log"},
+		{Kind: KindCreate, Outcome: Unknown, Status: 504, Error: "outcome_unknown"},
+		{Kind: KindCreate, Outcome: Unknown, Status: 504, Error: "outcome_unknown"},
 		{Kind: KindCreate, Outcome: Unknown, Error: "timeout"},
+		{Kind: KindCreate, Outcome: NotWritten, Status: 503, Error: "leader_unavailable"},
 		{Kind: KindResult, Outcome: Rejected, Status: 403},
 		{Kind: KindFault, Fault: "kill"},
 	}
 	tally := Summarize(ops)
-	if tally.Faults != 1 || tally.Counts[KindCreate][Ack] != 1 || tally.Counts[KindCreate][Unknown] != 3 || tally.Counts[KindResult][Rejected] != 1 {
+	if tally.Faults != 1 || tally.Counts[KindCreate][Ack] != 1 || tally.Counts[KindCreate][Unknown] != 3 || tally.Counts[KindCreate][NotWritten] != 1 || tally.Counts[KindResult][Rejected] != 1 {
 		t.Fatalf("Summarize = %+v", tally)
 	}
 	text := tally.String()
-	for _, want := range []string{"faults injected: 1", "create   ack 1, rejected 0, unknown 3", "result   ack 0, rejected 1, unknown 0", "2 x create 400 commit enqueue"} {
+	for _, want := range []string{"faults injected: 1", "create   ack 1, rejected 0, not written 1, unknown 3", "result   ack 0, rejected 1, not written 0, unknown 0", "2 x create 504 outcome_unknown"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("summary lacks %q:\n%s", want, text)
 		}
 	}
 	// The most frequent unknown outcome comes first.
-	if strings.Index(text, "leadership lost") > strings.Index(text, "timeout") {
+	if strings.Index(text, "outcome_unknown") > strings.Index(text, "timeout") {
 		t.Errorf("unknown outcomes are not ordered by count:\n%s", text)
 	}
 }
