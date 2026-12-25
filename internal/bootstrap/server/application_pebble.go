@@ -897,6 +897,8 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 		Metrics:    prometheus.NewRegistry(),
 		HTTPTLS:    rt.tls.http,
 
+		TopicSubscriptions: topicsapp.NewSubscriptions(rt.topicStore, rt.taskRepo, rt.subscriptionsAvailable, rt.logger, time.Now),
+
 		WorkerNames:   func() bool { return rt.gate.Enabled(clusterversion.WorkerNames) },
 		ClusterReport: rt.member.report,
 		CheckMember:   rt.checkMember,
@@ -908,6 +910,13 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 	rt.catchUp = newCatchUp(rt.raftNodes)
 	app.Readiness = rt.newReadiness(app.RaftGroups)
 	return app
+}
+
+// subscriptionsAvailable returns an error while some node of the cluster may not
+// know the subscriptions of a topic (ADR 0025). Such a node would work through the
+// queue of a subscription without its policy, and delete a topic that has some.
+func (rt *pebbleRuntime) subscriptionsAvailable() error {
+	return rt.gate.Require(clusterversion.DispatchLimits)
 }
 
 func (rt *pebbleRuntime) attachRaft(app *Application) {

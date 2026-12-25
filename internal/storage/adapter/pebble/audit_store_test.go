@@ -68,6 +68,26 @@ func putTopic(t *testing.T, db *DB, consumers int) func(context.Context) error {
 	return func(ctx context.Context) error { _, _, _, err := store.Upsert(ctx, topic); return err }
 }
 
+// putSubscription stores a subscription of the topic that putTopic stores.
+func putSubscription(t *testing.T, db *DB, attempts int) func(context.Context) error {
+	t.Helper()
+	must(t, putTopic(t, db, 1))
+	store, sub := NewTopicStore(db), subscriptionOf(t, dlqTenant, "billing", attempts, testNow)
+	return func(ctx context.Context) error { _, _, err := store.UpsertSubscription(ctx, sub); return err }
+}
+
+// deleteSubscription removes what putSubscription stores, and up to limit dead
+// letters of its queue before that.
+func deleteSubscription(db *DB, limit int) func(context.Context) error {
+	store, repo := NewTopicStore(db), NewTaskRepository(db, time.UTC, "fixed", 1, 5)
+	return func(ctx context.Context) error {
+		return store.DeleteSubscription(ctx, dlqTenant, "events", "billing", func(ctx context.Context) error {
+			_, err := repo.PurgeQueue(ctx, "events:billing", dlqTenant, domain.QueueStateDLQ, limit)
+			return err
+		})
+	}
+}
+
 func putSchedule(t *testing.T, db *DB, spec schedule.Spec) func(context.Context) error {
 	t.Helper()
 	store, sc := NewScheduleStore(db), mustSchedule(t, dlqTenant, "sync", spec, testNow)
@@ -113,6 +133,20 @@ func oneBatchActions() []oneBatchAction {
 			must(t, putTopic(t, db, 2))
 			return deleteTopic(db)
 		}, 2, 0, ""},
+		{"create a subscription", audit.SubscriptionUpsert, func(t *testing.T, db *DB) func(context.Context) error {
+			t.Helper()
+			return putSubscription(t, db, 1)
+		}, 0, 1, ""},
+		{"change a subscription", audit.SubscriptionUpsert, func(t *testing.T, db *DB) func(context.Context) error {
+			t.Helper()
+			must(t, putSubscription(t, db, 1))
+			return putSubscription(t, db, 2)
+		}, 1, 2, ""},
+		{"delete a subscription", audit.SubscriptionDelete, func(t *testing.T, db *DB) func(context.Context) error {
+			t.Helper()
+			must(t, putSubscription(t, db, 1))
+			return deleteSubscription(db, 0)
+		}, 1, 0, `{"purged":0}`},
 		{"create a schedule", audit.ScheduleUpsert, func(t *testing.T, db *DB) func(context.Context) error {
 			t.Helper()
 			return putSchedule(t, db, schedule.Spec{Priority: 1})
@@ -350,6 +384,7 @@ func TestTheHistoryOfARunDoesNotCarryItsRecord(t *testing.T) {
 func TestARepeatedWriteLeavesNoRecord(t *testing.T) {
 	db := openTestDB(t)
 	must(t, putTopic(t, db, 1))
+	must(t, putSubscription(t, db, 1))
 	must(t, putSchedule(t, db, schedule.Spec{}))
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 	cancel := func(task *domain.Task) func(context.Context) error {
@@ -366,6 +401,7 @@ func TestARepeatedWriteLeavesNoRecord(t *testing.T) {
 		"ask again for a cancel":      cancel(asked),
 		"redeliver what is pending":   redeliver,
 		"put a topic again":           putTopic(t, db, 1),
+		"put a subscription again":    putSubscription(t, db, 1),
 		"put a schedule again":        putSchedule(t, db, schedule.Spec{}),
 		"delete a topic that is gone": func(ctx context.Context) error { return NewTopicStore(db).Delete(ctx, dlqTenant, "gone") },
 		"delete a schedule that is gone": func(ctx context.Context) error {
@@ -505,6 +541,45 @@ func TestABulkActionCountsWhatItCommitted(t *testing.T) {
 	}
 	if records := wholeTrail(t, db); len(records) != 0 {
 		t.Errorf("a bulk action put a record in one of its commits: %+v", records)
+	}
+}
+
+// TestADeletionThatPurgesIsMoreThanItsLastCommit: tasks go before their
+// subscription does. A record in the last batch would be lost with it, and nobody
+// would know who deleted them.
+func TestADeletionThatPurgesIsMoreThanItsLastCommit(t *testing.T) {
+	db := openTestDB(t)
+	must(t, putSubscription(t, db, 1))
+	repo, act := NewTaskRepository(db, time.UTC, "fixed", 1, 5), deleteSubscription(db, 100)
+	repl := &lastingReplicator{}
+	repl.db = db.Raw()
+	db.AttachReplicator(repl)
+	for _, tc := range []struct {
+		name  string
+		fault error
+		want  audit.Outcome
+	}{
+		{"the last commit has no known outcome", domain.ErrOutcomeUnknown, audit.Unknown},
+		{"the lead is lost before the last commit", domain.ErrLeaderUnavailable, audit.Partial},
+		{"the last commit goes through", nil, audit.Succeeded},
+	} {
+		repl.writes, repl.err = math.MaxInt, tc.fault
+		deadLetter(t, repo, "events:billing", dlqTenant, 0)
+		answer := audit.Answer{}
+		if tc.fault != nil {
+			repl.writes, answer.Code = 1, domain.CodeOf(tc.fault)
+		}
+		ctx, entry := actAs(t, dlqTenant, audit.SubscriptionDelete)
+		if err := act(ctx); !errors.Is(err, tc.fault) {
+			t.Fatalf("%s: %v, want %v", tc.name, err, tc.fault)
+		}
+		record, verdict := entry.Close(answer)
+		if verdict != audit.Owed || record.Outcome != tc.want || record.VersionBefore != 1 || asJSON(t, record.Detail) != `{"purged":1}` {
+			t.Errorf("%s: verdict %d for %+v; want %s that is still to be written, with one purged task", tc.name, verdict, record, tc.want)
+		}
+	}
+	if records := wholeTrail(t, db); len(records) != 0 {
+		t.Errorf("a record is in the last batch: %+v", records)
 	}
 }
 

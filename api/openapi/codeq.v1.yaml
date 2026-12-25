@@ -72,7 +72,8 @@ info:
 
     The server ignores unknown fields of a request too, except where the schema of
     the body allows no others. There it answers `400`. It ignores an unknown
-    parameter, except in the list of the topics and in that of the audit records.
+    parameter, except in the lists of the topics, of the subscriptions of a topic and
+    of the audit records.
 
     ## Clusters
 
@@ -120,6 +121,12 @@ tags:
       [topic controller](https://github.com/osvaldoandrade/codeq/blob/main/docs/platform-topic-authority.md)
       of a platform. Any other token needs `codeq:admin` here, or
       `codeq:queues:read` for what only reads.
+  - name: messages
+    description: >-
+      Give a message to several consumers: each
+      [subscription](https://github.com/osvaldoandrade/codeq/blob/main/docs/subscriptions.md)
+      of a topic gets a task of its own from it. The scopes for the subscriptions are
+      those for the topics.
   - name: schedules
     description: Create a task at every slot of a cron rule.
   - name: callbacks
@@ -1535,6 +1542,210 @@ paths:
         '503': {$ref: '#/components/responses/FeatureWriteUnavailable'}
         '504': {$ref: '#/components/responses/OutcomeUnknown'}
 
+  # ---------------------------------------------------------------- messages
+
+  /v1/codeq/admin/topics/{topicName}/subscriptions:
+    parameters:
+      - $ref: '#/components/parameters/TopicName'
+    get:
+      operationId: listTopicSubscriptions
+      tags: [messages]
+      summary: List the subscriptions of a topic
+      description: |
+        Returns one page of the subscriptions of the topic with their policies and
+        filters, ordered by name. It needs the scope `codeq:queues:read`, or
+        `codeq:topics:manage` in the token of a topic controller.
+
+        Send the `nextCursor` of a page as `cursor` to get the next one, until a
+        page has none. A subscription that is there all the time is on exactly one
+        page, also when others are created and deleted meanwhile.
+
+        A follower answers with its own copy of the subscriptions, which can be
+        behind that of the leader.
+
+        A parameter that is not in this list, or that is there twice, is refused.
+      security:
+        - producer: ['codeq:queues:read']
+        - producer: ['codeq:topics:manage']
+        - producer: ['codeq:admin']
+      parameters:
+        - name: limit
+          in: query
+          description: The largest number of subscriptions on the page.
+          schema: {type: integer, minimum: 1, maximum: 500, default: 100}
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the page before, from the same topic.
+          schema: {type: string}
+      responses:
+        '200':
+          description: One page of subscriptions.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SubscriptionPage'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/FeatureReadUnavailable'}
+
+  /v1/codeq/admin/topics/{topicName}/subscriptions/{name}:
+    parameters:
+      - $ref: '#/components/parameters/TopicName'
+      - $ref: '#/components/parameters/SubscriptionName'
+    put:
+      operationId: putTopicSubscription
+      tags: [messages]
+      summary: Create or change a subscription of a topic
+      description: |
+        Stores the policy of the subscription and its filter. The first request
+        creates the subscription and answers `201`. A request with another policy or
+        another filter replaces both, raises `version` and answers `200`. A request
+        with the same ones changes nothing and answers `200`. It needs the scope
+        `codeq:admin`, or `codeq:topics:manage` in the token of a topic controller.
+
+        The subscription gets the messages that are published from then on. Its queue
+        has the command `<topic>:<name>`, and the policy applies to the tasks in this
+        queue as that of a topic does to its own. It says what happens to a task, and
+        it never refuses a message: which priorities a message may have is in the
+        policy of the topic. The dead letters of a subscription can go to any topic,
+        also to its own.
+
+        A subscription cannot have `absoluteExpiry`, and neither can a topic with
+        subscriptions.
+      security:
+        - producer: ['codeq:topics:manage']
+        - producer: ['codeq:admin']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TopicPolicy'
+              properties:
+                priorityTiers:
+                  items: {maximum: 9}
+                retry:
+                  $ref: '#/components/schemas/Retry'
+                  unevaluatedProperties: false
+                absoluteExpiry:
+                  description: A subscription cannot have it.
+                  const: false
+                filter:
+                  $ref: '#/components/schemas/SubscriptionFilter'
+                  unevaluatedProperties: false
+              unevaluatedProperties: false
+            examples:
+              everyMessage:
+                summary: A subscription that gets every message
+                value:
+                  priorityTiers: [0, 3, 5]
+                  maxAttempts: 5
+                  deadLetterTopicRef: payments-events-dlq
+              filtered:
+                summary: A subscription that gets the messages with this metadata
+                value:
+                  priorityTiers: [0]
+                  maxAttempts: 10
+                  filter: {metadata: {region: eu}}
+      responses:
+        '200':
+          description: The subscription, changed or as it was.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TopicSubscription'}
+        '201':
+          description: The new subscription.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TopicSubscription'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '429': {$ref: '#/components/responses/QuotaExceeded'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/FeatureWriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+    get:
+      operationId: getTopicSubscription
+      tags: [messages]
+      summary: Read a subscription of a topic
+      description: |
+        Returns the subscription with its policy and its filter. It needs the scope
+        `codeq:queues:read`, or `codeq:topics:manage` in the token of a topic
+        controller.
+      security:
+        - producer: ['codeq:queues:read']
+        - producer: ['codeq:topics:manage']
+        - producer: ['codeq:admin']
+      responses:
+        '200':
+          description: The subscription.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TopicSubscription'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/FeatureReadUnavailable'}
+    delete:
+      operationId: deleteTopicSubscription
+      tags: [messages]
+      summary: Delete a subscription of a topic
+      description: |
+        Deletes the subscription, which gets no more messages then. The answer is
+        `204` also when there is no such subscription. It needs the scope
+        `codeq:admin`, or `codeq:topics:manage` in the token of a topic controller.
+
+        While tasks wait in the queue of the subscription, ready, delayed or
+        dead-lettered, it is not deleted and the answer is `409`. With `purge=true`
+        the server deletes these tasks first, for good. That needs the scope
+        `codeq:queues:manage` too. When such a request fails, some of the tasks can be
+        gone already. Send it again, and it goes on with the others.
+
+        Tasks that a worker holds stay, and the worker can finish them.
+      security:
+        - producer: ['codeq:topics:manage']
+        - producer: ['codeq:admin']
+      parameters:
+        - name: deletionPolicy
+          in: query
+          required: true
+          description: Has to be `Delete`, so that nobody deletes a subscription by mistake.
+          schema: {type: string, enum: [Delete]}
+          example: Delete
+        - name: purge
+          in: query
+          description: Whether to delete the tasks that wait in the queue of the subscription too.
+          schema: {type: boolean, default: false}
+          example: true
+      responses:
+        '204':
+          description: There is no such subscription any more.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/SubscriptionInUse'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/SubscriptionNotDeleted'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
   # --------------------------------------------------------------- schedules
 
   /v1/codeq/admin/schedules:
@@ -2497,6 +2708,13 @@ components:
       description: The name of the topic, which is the command of its tasks.
       schema: {$ref: '#/components/schemas/Label'}
       example: payments-events
+    SubscriptionName:
+      name: name
+      in: path
+      required: true
+      description: The name of the subscription. Another topic can have one with the same name.
+      schema: {$ref: '#/components/schemas/Label'}
+      example: billing
     ScheduleName:
       name: name
       in: path
@@ -2899,9 +3117,10 @@ components:
               - properties: {error: {enum: [task_in_progress]}}
     TopicInUse:
       description: |
-        `topic_in_use`: a topic with `absoluteExpiry` still has tasks, or the
-        records that refuse their replay. Until they are gone it cannot be deleted
-        and its `absoluteExpiry` cannot be turned off.
+        `topic_in_use`: the topic has subscriptions, and cannot be deleted or get
+        `absoluteExpiry` until they are deleted. Or it has `absoluteExpiry`, and still
+        has tasks, or the records that refuse their replay. Until they are gone it
+        cannot be deleted and its `absoluteExpiry` cannot be turned off.
       headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
       content:
         application/json:
@@ -2909,6 +3128,18 @@ components:
             allOf:
               - $ref: '#/components/schemas/Error'
               - properties: {error: {enum: [topic_in_use]}}
+    SubscriptionInUse:
+      description: |
+        `subscription_in_use`: tasks wait in the queue of the subscription. The
+        answer to a request with `purge=true` means that more of them wait than the
+        server could delete in a few seconds. Send it again to delete the others.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [subscription_in_use]}}
     InvalidMember:
       description: |
         `invalid_request`: the body is not such an object, or a value is not
@@ -3081,7 +3312,8 @@ components:
     QuotaExceeded:
       description: |
         `quota_exceeded`: the tenant has as many topics or schedules as the operator
-        allows. Only a new one is refused, so one that exists can still be changed.
+        allows, or the topic as many subscriptions. Only a new one is refused, so one
+        that exists can still be changed.
       headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
       content:
         application/json:
@@ -3263,6 +3495,30 @@ components:
             allOf:
               - $ref: '#/components/schemas/Error'
               - properties: {error: {enum: [leader_unavailable, auth_unavailable, feature_unavailable]}}
+    SubscriptionNotDeleted:
+      description: |
+        The subscription is still there. A request with `purge=true` can have deleted
+        some of its tasks.
+
+        - `leader_unavailable`: the Raft cluster has no leader that can take the
+          request now.
+        - `auth_unavailable`: the token could not be checked, because the keys of
+          its issuer are not available.
+        - `feature_unavailable`: the server does not offer the feature. The message
+          says which setting or which cluster version it needs. This answer has no
+          `Retry-After`.
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+        Retry-After:
+          description: How many seconds to wait before you send the request again.
+          schema: {type: integer, minimum: 1}
+          example: 1
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [leader_unavailable, auth_unavailable, feature_unavailable]}}
     OutcomeUnknown:
       description: |
         The request may or may not have been applied. Send a create again only
@@ -3396,6 +3652,7 @@ components:
         - idempotency_conflict
         - task_id_conflict
         - topic_in_use
+        - subscription_in_use
         - member_refused
         - quorum_at_risk
         - backup_in_progress
@@ -4699,6 +4956,85 @@ components:
           description: The `cursor` for the next page. The last page has none.
           type: string
 
+    # -------------------------------------------------------------- messages
+
+    TopicSubscription:
+      description: |
+        A subscription of a topic. Every message that is published to the topic, and
+        that the filter accepts, puts a task in its queue.
+      type: object
+      required: [tenantId, topicName, name, command, policy, version, createdAt, updatedAt]
+      properties:
+        tenantId:
+          type: string
+        topicName:
+          type: string
+        name:
+          type: string
+        command:
+          description: |
+            The queue of the subscription, which is `<topic>:<name>`. Its workers claim
+            by this name, and it can be paused, listed and purged like any other queue.
+          type: string
+        policy:
+          description: The policy of the queue. An empty `deadLetterTopicRef` means that there is none.
+          $ref: '#/components/schemas/TopicPolicy'
+          required: [deadLetterTopicRef]
+        filter: {$ref: '#/components/schemas/SubscriptionFilter'}
+        version:
+          description: Starts at 1 and goes up with every change of the policy or the filter.
+          type: integer
+          minimum: 1
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          description: When the policy or the filter last changed.
+          type: string
+          format: date-time
+      examples:
+        - tenantId: acme
+          topicName: payments-events
+          name: billing
+          command: 'payments-events:billing'
+          policy:
+            priorityTiers: [0]
+            maxAttempts: 10
+            deadLetterTopicRef: ''
+          filter: {metadata: {region: eu}}
+          version: 1
+          createdAt: '2026-12-25T10:00:00Z'
+          updatedAt: '2026-12-25T10:00:00Z'
+    SubscriptionPage:
+      type: object
+      required: [subscriptions]
+      properties:
+        subscriptions:
+          type: array
+          items: {$ref: '#/components/schemas/TopicSubscription'}
+        nextCursor:
+          description: The `cursor` for the next page. The last page has none.
+          type: string
+    SubscriptionFilter:
+      description: Which messages the subscription gets. Without a filter it gets all of them.
+      type: object
+      properties:
+        metadata:
+          description: |
+            What the `metadata` of a message has to contain: each of these keys, with
+            exactly this value.
+          type: object
+          maxProperties: 16
+          propertyNames:
+            description: The rule for the metadata of a task.
+            maxLength: 64
+            pattern: '^[A-Za-z0-9._:@+-]+$'
+            not: {pattern: '^codeq\.'}
+          additionalProperties:
+            description: At most 256 bytes in UTF-8.
+            type: string
+            maxLength: 256
+
     # ------------------------------------------------------------- schedules
 
     ScheduleSpec:
@@ -5116,6 +5452,8 @@ components:
       enum:
         - topic.upsert
         - topic.delete
+        - subscription.upsert
+        - subscription.delete
         - schedule.upsert
         - schedule.delete
         - schedule.run
@@ -5156,8 +5494,9 @@ components:
         target:
           description: |
             The topic, the schedule, the queue, the task, the callback or the node of
-            the cluster. Empty for a cleanup, which is for the whole tenant, and for a
-            backup, which is for all of them.
+            the cluster. A subscription of a topic is named by its queue,
+            `<topic>:<name>`. Empty for a cleanup, which is for the whole tenant, and
+            for a backup, which is for all of them.
           type: string
         requestId:
           description: The `X-Request-Id` of the request. Empty for a message on a gRPC stream.
@@ -5178,7 +5517,9 @@ components:
           description: The error code of the answer. A success has none.
           $ref: '#/components/schemas/ErrorCode'
         versionBefore:
-          description: The version of the topic or the schedule before. Left out if it did not exist.
+          description: |
+            The version of the topic, the subscription or the schedule before. Left out
+            if it did not exist.
           type: integer
           minimum: 1
         versionAfter:
@@ -5209,7 +5550,7 @@ components:
               type: string
               enum: [ready, delayed, dlq]
             purged:
-              description: How many tasks a purge deleted.
+              description: How many tasks a purge deleted, or the deletion of a subscription.
               type: integer
               minimum: 0
             requeued:

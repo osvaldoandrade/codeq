@@ -13,6 +13,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -281,6 +282,48 @@ func TestSubscriptionsNeedTheLeader(t *testing.T) {
 	if db.setCalls != writes || db.deleteCalls != 0 {
 		t.Fatalf("a follower wrote: %d and %d", db.setCalls-writes, db.deleteCalls)
 	}
+}
+
+// The tasks of a queue lie in every shard, and what a follower holds of one may be
+// old. So nobody but the leader of all shards calls a queue empty.
+func TestDeleteSubscriptionNeedsTheLeadOfEveryShard(t *testing.T) {
+	catalog, other := newVoter(t, &replicatedLog{}), newVoter(t, &replicatedLog{})
+	catalog.lead(1)
+	store := NewTopicStore(catalog.db, other.db)
+	storeTopic(t, store, mustTopic(t, "acme", 1, testNow))
+	storeSubscription(t, store, subscriptionOf(t, "acme", "billing", 3, testNow))
+	asked := 0
+	remove := func() error {
+		return store.DeleteSubscription(context.Background(), "acme", "events", "billing", func(context.Context) error { asked++; return nil })
+	}
+	if err := remove(); !isNotLeader(err) || asked != 0 {
+		t.Fatalf("another node leads a shard: %v, asked %d times", err, asked)
+	}
+
+	// The lead of the shard is lost while the deletion waits for a publish.
+	other.lead(1)
+	publishing := store.publishing.of("acme", "events")
+	publishing.RLock()
+	done := make(chan error, 1)
+	go func() { done <- remove() }()
+	wait.Until(t, wait.DefaultTimeout, "the deletion waits", func() bool {
+		if publishing.TryRLock() {
+			publishing.RUnlock()
+			return false
+		}
+		return true
+	})
+	other.repl.leading.Store(false)
+	publishing.RUnlock()
+	if err := <-done; !isNotLeader(err) || asked != 0 {
+		t.Fatalf("another node has taken over a shard: %v, asked %d times", err, asked)
+	}
+
+	other.lead(2)
+	if err := remove(); err != nil || asked != 1 {
+		t.Fatalf("this node leads every shard: %v, asked %d times", err, asked)
+	}
+	expectSubscriptions(t, store, "acme", "events", "")
 }
 
 func TestSubscriptionFaults(t *testing.T) {

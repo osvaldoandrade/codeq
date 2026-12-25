@@ -152,7 +152,13 @@ func (s *TopicStore) Subscriptions(ctx context.Context, tenantID, topic string, 
 // none. Before it does it calls vacate, which looks whether the queue of the
 // subscription may go: an error of vacate keeps the subscription. No message
 // reaches the queue from the moment vacate is called.
+//
+// The tasks of a queue are spread over the shards, and only the leader of a shard
+// knows all that it holds. So this node has to lead every one of them.
 func (s *TopicStore) DeleteSubscription(ctx context.Context, tenantID, topic, name string, vacate func(context.Context) error) error {
+	if err := s.requireEveryShard(ctx); err != nil {
+		return err
+	}
 	unlock, err := s.lockTopic(ctx, tenantID, topic)
 	if err != nil {
 		return err
@@ -160,6 +166,9 @@ func (s *TopicStore) DeleteSubscription(ctx context.Context, tenantID, topic, na
 	defer unlock()
 	current, exists, err := s.readSubscription(tenantID, topic, name)
 	if err != nil || !exists {
+		return err
+	}
+	if err := s.requireEveryShard(ctx); err != nil {
 		return err
 	}
 	if err := vacate(ctx); err != nil {
@@ -188,6 +197,16 @@ func (s *TopicStore) lockTopic(ctx context.Context, tenantID, topic string) (fun
 		return nil, err
 	}
 	return lock.Unlock, nil
+}
+
+// requireEveryShard passes the leader gate of all shards.
+func (s *TopicStore) requireEveryShard(ctx context.Context) error {
+	for _, shard := range s.shards {
+		if err := shard.RequireCurrentLeader(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // requireNoSubscriptions refuses a change of a topic that subscriptions do not

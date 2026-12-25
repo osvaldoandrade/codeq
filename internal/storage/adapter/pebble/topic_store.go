@@ -40,6 +40,8 @@ type TopicStore struct {
 	policyMu sync.RWMutex
 	custody  func(context.Context, string, string) (bool, error)
 	durable  func() bool
+	// shards hold the tasks. The first one holds the catalog too.
+	shards []*DB
 	// publishing comes before the other locks.
 	publishing topicLocks
 	// cache answers Get. Upsert and Delete decide from the store itself.
@@ -52,7 +54,7 @@ type TopicStore struct {
 // NewTopicStore builds a tenant-scoped topic catalog over Pebble.
 func NewTopicStore(db *DB, otherShards ...*DB) *TopicStore {
 	dbs := append([]*DB{db}, otherShards...)
-	return &TopicStore{db: db, cache: db.topicCache(), enforced: db.enforcesPolicies, durable: func() bool {
+	return &TopicStore{db: db, shards: dbs, cache: db.topicCache(), enforced: db.enforcesPolicies, durable: func() bool {
 		for _, shard := range dbs {
 			if !shard.DurableWrites() {
 				return false

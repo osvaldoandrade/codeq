@@ -1,11 +1,21 @@
 # Platform topic controller authority
 
 `codeq:topics:manage` is a reserved, narrow producer-token scope. It grants only
-PUT/GET/DELETE `/v1/codeq/admin/topics/:topicName`, GET `/v1/codeq/admin/topics`
-and GET `/v1/codeq/admin/queues/:command`. The authenticated `tid` remains the sole
-tenant selector. It grants no task, result, worker, aggregate queue
+PUT/GET/DELETE `/v1/codeq/admin/topics/:topicName`, GET `/v1/codeq/admin/topics`, the
+same for the [subscriptions](subscriptions.md) of a topic at
+`/v1/codeq/admin/topics/:topicName/subscriptions/:name` and
+`/v1/codeq/admin/topics/:topicName/subscriptions`, and GET
+`/v1/codeq/admin/queues/:command`. The authenticated `tid` remains the sole
+tenant selector. It grants no task, result, worker, publish, aggregate queue
 listing or cleanup access, and it opens neither the producer stream nor the worker
 stream. Mixed scope tokens carrying this scope are rejected.
+
+The scope deletes no tasks. `DELETE` of a subscription with `purge=true` also needs
+`codeq:queues:manage` and is refused with 403, and without the parameter a
+subscription with waiting tasks stays: the answer is 409. Let a token with
+`codeq:queues:manage` purge the queue first, in every state in which its tasks wait,
+and repeat the request then. When messages are still published to the topic, give the
+subscription a filter that none of them has before that, so that its queue stays empty.
 [Scopes](security/scopes.md) lists the scopes for every other token.
 
 Set `TOPIC_CONTROLLER_AUTHORITY_URL` only from trusted installation configuration.

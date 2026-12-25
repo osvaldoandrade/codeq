@@ -65,7 +65,7 @@ set it, except the one for the subscriptions of a topic.
 | `limits.maxQueuedPerQueue` | `LIMITS_MAX_QUEUED_PER_QUEUE` | `0` (none) | Tasks that wait in one queue, which is one command of one tenant. Ready and delayed tasks count, tasks in progress do not | `429 queue_full` |
 | `limits.maxSchedulesPerTenant` | `LIMITS_MAX_SCHEDULES_PER_TENANT` | `0` (none) | Schedules of a tenant | `429 quota_exceeded` |
 | `limits.maxTopicsPerTenant` | `LIMITS_MAX_TOPICS_PER_TENANT` | `0` (none) | Topics of a tenant | `429 quota_exceeded` |
-| `limits.maxSubscriptionsPerTopic` | `LIMITS_MAX_SUBSCRIPTIONS_PER_TOPIC` | `16` | [Subscriptions](adr/0025-fan-out-topics.md) of a topic. A message is stored once for each of them | `429 quota_exceeded` |
+| `limits.maxSubscriptionsPerTopic` | `LIMITS_MAX_SUBSCRIPTIONS_PER_TOPIC` | `16` | [Subscriptions](subscriptions.md) of a topic. A message is stored once for each of them | `429 quota_exceeded` |
 
 A quota refuses only what is new:
 
