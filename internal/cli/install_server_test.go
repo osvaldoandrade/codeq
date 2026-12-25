@@ -2,7 +2,9 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -74,6 +76,30 @@ func TestEveryDockerBundleConfiguresTheServer(t *testing.T) {
 				t.Errorf("CODEQ_ENV = %q, want %q", env["CODEQ_ENV"], want["env"])
 			}
 			expectServer(t, env, want)
+		})
+	}
+}
+
+func TestEveryHelmBundleConfiguresTheServer(t *testing.T) {
+	helm, err := exec.LookPath("helm")
+	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("helm is needed to check the bundles: %v", err)
+		}
+		t.Skip("helm is not installed; the Kubernetes bundles are not checked")
+	}
+	for size, want := range installSizes {
+		t.Run(size, func(t *testing.T) {
+			values := filepath.Join(t.TempDir(), "values.yaml")
+			if err := os.WriteFile(values, []byte(bundle(t, []string{"--target", "kubernetes", "--size", size}, "values.yaml")[0]), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rendered, err := exec.CommandContext(t.Context(), helm, "template", "codeq", shipped.Path("helm", "codeq"), "-f", values).Output()
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				t.Fatalf("helm template: %v\n%s", err, exit.Stderr)
+			}
+			expectServer(t, shipped.Container(t, string(rendered)), want)
 		})
 	}
 }

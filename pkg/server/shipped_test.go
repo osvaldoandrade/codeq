@@ -2,11 +2,15 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/shipped"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -141,5 +145,119 @@ func TestTheDevelopmentComposeFilesAreValid(t *testing.T) {
 		if len(peers) != 3 {
 			t.Errorf("%s: peers = %v, want three", node, peers)
 		}
+	}
+}
+
+// chart renders the Helm chart of the repository and returns the environment
+// of its container. A machine without helm skips the test, except in CI,
+// where a check that does not run would look like one that passes.
+func chart(t *testing.T, args ...string) map[string]string {
+	t.Helper()
+	helm, err := exec.LookPath("helm")
+	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("helm is needed to check the chart: %v", err)
+		}
+		t.Skip("helm is not installed; the chart is not checked")
+	}
+	rendered, err := exec.CommandContext(t.Context(), helm, append([]string{"template", "codeq", shipped.Path("helm", "codeq")}, args...)...).Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			t.Fatalf("helm template: %v\n%s", err, exit.Stderr)
+		}
+		t.Fatalf("helm template: %v", err)
+	}
+	return shipped.Container(t, string(rendered))
+}
+
+// The server of the chart runs with the values of the chart: all of them are
+// in the ConfigMap, and the deployment tells the server where that is.
+func TestTheChartConfiguresTheServer(t *testing.T) {
+	env := chart(t)
+	if env["CODEQ_CONFIG_PATH"] == "" {
+		t.Fatal("the deployment does not set CODEQ_CONFIG_PATH")
+	}
+	got := validated(t, env)
+
+	data, err := os.ReadFile(shipped.Path("helm", "codeq", "values.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values struct {
+		Config      map[string]any `yaml:"config"`
+		Persistence struct {
+			Pebble struct {
+				Path string `yaml:"path"`
+			} `yaml:"pebble"`
+		} `yaml:"persistence"`
+	}
+	if err := yaml.Unmarshal(data, &values); err != nil || len(values.Config) < 20 {
+		t.Fatalf("values.yaml: %v, %v", values, err)
+	}
+	expect(t, got, values.Config)
+	block, _ := got["persistenceConfig"].(map[string]any)
+	expect(t, block, map[string]any{"path": values.Persistence.Pebble.Path})
+
+	// A value that differs from every default can only come from the chart.
+	args := []string{"--set", "persistence.pebble.path=/data/pebble"}
+	want := map[string]any{}
+	for key, value := range values.Config {
+		switch value := value.(type) {
+		case int:
+			want[key] = value + 1
+		case bool:
+			want[key] = !value
+		default:
+			continue // text has rules of its own
+		}
+		changed, err := json.Marshal(want[key])
+		if err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, "--set", "config."+key+"="+string(changed))
+	}
+	got = validated(t, chart(t, args...))
+	expect(t, got, want)
+	block, _ = got["persistenceConfig"].(map[string]any)
+	expect(t, block, map[string]any{"path": "/data/pebble"})
+}
+
+func TestTheChartInProduction(t *testing.T) {
+	production := []string{
+		"--set", "config.env=prod",
+		"--set", "config.identityServiceUrl=https://id.example.com",
+		"--set", "config.identityAudience=my-producers",
+		"--set", "config.workerJwksUrl=https://id.example.com/.well-known/jwks.json",
+		"--set", "config.workerIssuer=https://id.example.com",
+		"--set", "config.logLevel=warn",
+		"--set", "config.logFormat=text",
+	}
+	// The secret comes from the Secret, through a variable, or without one
+	// from the file. Its characters mean something to YAML.
+	const secret = `a: "b" #c`
+	for name, enabled := range map[string]string{"with a Secret": "true", "without": "false"} {
+		t.Run(name, func(t *testing.T) {
+			env := chart(t, append(production, "--set", "secrets.enabled="+enabled, "--set-string", "secrets.webhookHmacSecret="+secret)...)
+			expect(t, validated(t, env), map[string]any{
+				"env": "prod", "identityServiceUrl": "https://id.example.com", "identityAudience": "my-producers",
+				"workerIssuer": "https://id.example.com", "logLevel": "warn", "logFormat": "text",
+				"producerAuthProvider": "jwks", "workerAuthProvider": "jwks", "webhookHmacSecret": "***",
+			})
+			if got := env["WEBHOOK_HMAC_SECRET"]; enabled == "true" && got != secret {
+				t.Errorf("WEBHOOK_HMAC_SECRET = %q, want %q", got, secret)
+			}
+		})
+	}
+
+	// What an operator puts in extraEnv wins over the file, as before.
+	env := chart(t, "--set", "extraEnv[0].name=LOG_LEVEL", "--set", "extraEnv[0].value=error")
+	expect(t, validated(t, env), map[string]any{"logLevel": "error", "env": "dev"})
+
+	// Without the settings of an identity provider prod does not start, and
+	// says so before it is deployed.
+	_, stderr, status := run(t, chart(t, "--set", "config.env=prod"), "--validate")
+	if status != 1 || !strings.Contains(stderr, "workerJwksUrl is required in prod") {
+		t.Errorf("exit status %d, errors:\n%s\nwant the missing settings", status, stderr)
 	}
 }

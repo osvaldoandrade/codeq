@@ -14,8 +14,10 @@ spec:
     metadata:
       labels:
 {{ include "codeq.labels" . | indent 8 }}
-      {{- with .Values.podAnnotations }}
       annotations:
+        # The server reads its configuration file once, when it starts.
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+      {{- with .Values.podAnnotations }}
 {{ toYaml . | indent 8 }}
       {{- end }}
     spec:
@@ -40,6 +42,8 @@ spec:
             - name: http
               containerPort: {{ .Values.service.targetPort }}
           env:
+            - name: CODEQ_CONFIG_PATH
+              value: {{ include "codeq.configPath" . }}
             {{- if .Values.secrets.enabled }}
             - name: IDENTITY_SERVICE_API_KEY
               valueFrom:
@@ -61,7 +65,7 @@ spec:
           {{- end }}
           volumeMounts:
             - name: config
-              mountPath: /app/etc/scheduler-api.yaml
+              mountPath: {{ include "codeq.configPath" . }}
               subPath: scheduler-api.yaml
             - name: artifacts
               mountPath: {{ .Values.config.localArtifactsDir }}
