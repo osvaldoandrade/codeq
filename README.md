@@ -249,6 +249,7 @@ moves `expiresAt`.
 
 A server older than v0.6.0 answers `404` on `/defer` without the error code
 `task_not_found`. A client that has to work with both falls back to `nack`.
+
 ### Errors and limits
 
 Every error response has the same body, with a stable code to match on and a

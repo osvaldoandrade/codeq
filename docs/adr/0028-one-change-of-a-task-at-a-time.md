@@ -80,9 +80,10 @@ task passes (ADR 0013).
   else.
 - The in-flight mark of ADR 0009 stays, and keeps claims away from a task that
   an administrator requeues or deletes. A claim hint that is published or met
-  while its task is in flight is kept with the mark and sent when the mark ends.
-  It used to be dropped, and when the administrator then left the task alone, no
-  claim found it until a restart or a change of leader.
+  while its task is in flight is kept with the mark. When the mark ends the hint
+  is sent and a waiting claim is woken. It used to be dropped, and when the
+  administrator then left the task alone, no claim found it until a restart or a
+  change of leader.
 - Tasks on the same stripe wait for each other's commit. A batch holds one
   stripe per task, so two batches of 64 tasks meet on one about one time in
   sixteen. The stripes of a store take 512 KiB.
