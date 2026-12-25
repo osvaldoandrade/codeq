@@ -11,121 +11,105 @@ import (
 	"github.com/bytedance/sonic"
 	pebbledb "github.com/cockroachdb/pebble"
 
+	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 func (r *TaskRepository) PendingLength(ctx context.Context, cmd domain.Command) (int64, error) {
-	lower, upper := PrefixPendingAllPrios(cmd, "")
-	return r.countPrefix(lower, upper)
+	return r.db.entriesOf(cmd, "", domain.QueueStateReady).count()
 }
 
 func (r *TaskRepository) QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error) {
-	pendingLow, pendingHigh := PrefixPendingAllPrios(cmd, tenantID)
-	pending, err := r.countPrefix(pendingLow, pendingHigh)
-	if err != nil {
-		return nil, err
+	stats := &domain.QueueStats{Command: cmd}
+	for _, in := range []struct {
+		state domain.QueueState
+		count *int64
+	}{
+		{domain.QueueStateReady, &stats.Ready},
+		{domain.QueueStateInProgress, &stats.InProgress},
+		{domain.QueueStateDelayed, &stats.Delayed},
+		{domain.QueueStateDLQ, &stats.DLQ},
+	} {
+		n, err := r.db.entriesOf(cmd, tenantID, in.state).count()
+		if err != nil {
+			return nil, err
+		}
+		*in.count = n
 	}
-	inprogLow, inprogHigh := PrefixInprog(cmd, tenantID)
-	inprog, err := r.countPrefix(inprogLow, inprogHigh)
-	if err != nil {
-		return nil, err
-	}
-	delayedLow, delayedHigh := PrefixDelayed(cmd, tenantID)
-	delayed, err := r.countPrefix(delayedLow, delayedHigh)
-	if err != nil {
-		return nil, err
-	}
-	dlqLow, dlqHigh := PrefixDLQ(cmd, tenantID)
-	dlq, err := r.countPrefix(dlqLow, dlqHigh)
-	if err != nil {
-		return nil, err
-	}
-	return &domain.QueueStats{
-		Command:    cmd,
-		Ready:      pending,
-		InProgress: inprog,
-		Delayed:    delayed,
-		DLQ:        dlq,
-	}, nil
+	return stats, nil
 }
+
+// queueStates are the states of a queued task.
+var queueStates = [...]domain.QueueState{domain.QueueStateReady, domain.QueueStateDelayed, domain.QueueStateInProgress, domain.QueueStateDLQ}
 
 // AdminQueues counts the queue entries of one tenant per command and queue.
 // Queue keys are ordered by command and then by tenant, so the walk seeks to
 // the tenant's entries of each command and skips the rest of that command:
 // its cost follows the number of commands and the tenant's own entries, and
-// it counts nothing that belongs to another tenant. The labels keep the
-// shape of the original Redis keys.
+// it counts nothing that belongs to another tenant. The queues of an old
+// command with a slash lie elsewhere and are looked up by its name. The labels
+// keep the shape of the original Redis keys.
 func (r *TaskRepository) AdminQueues(ctx context.Context, tenantID string) (map[string]any, error) {
-	lower := []byte(pQueue)
-	it, err := r.db.Iter(lower, prefixUpper(lower))
+	out := make(map[string]any)
+	if err := r.countPlainCommands(tenantID, out); err != nil {
+		return nil, err
+	}
+	old, err := r.db.oldCommands()
 	if err != nil {
 		return nil, err
 	}
+	for _, cmd := range old {
+		for _, state := range queueStates {
+			queue := r.db.entriesOf(cmd, tenantID, state)
+			lower, upper := queue.bounds()
+			err := queue.each(lower, upper, func(entry queuekey.Entry) bool { countIn(out, entry); return true })
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	return out, nil
+}
+
+// countPlainCommands counts the entries of the tenant whose command has no
+// slash.
+func (r *TaskRepository) countPlainCommands(tenantID string, counts map[string]any) error {
+	lower := []byte(pQueue)
+	it, err := r.db.Iter(lower, prefixUpper(lower))
+	if err != nil {
+		return err
+	}
 	defer it.Close()
 
-	out := make(map[string]any)
 	tenant := tenantSeg(tenantID) + "/"
 	for valid := it.First(); valid; {
-		cmdPrefix, ok := queueCommandPrefix(it.Key())
+		first, ok := firstSegment(it.Key())
 		if !ok {
 			valid = it.Next()
 			continue
 		}
-		tenantPrefix := append(append([]byte(nil), cmdPrefix...), tenant...)
-		for valid = it.SeekGE(tenantPrefix); valid && bytes.HasPrefix(it.Key(), tenantPrefix); valid = it.Next() {
-			if bucket := bucketLabel(string(it.Key())); bucket != "" {
-				// A missing entry reads as the zero count.
-				prev, _ := out[bucket].(int64)
-				out[bucket] = prev + 1
+		prefix := append(append([]byte(nil), first...), tenant...)
+		for valid = it.SeekGE(prefix); valid && bytes.HasPrefix(it.Key(), prefix); valid = it.Next() {
+			// An old command can start with these two segments.
+			if entry, ok := r.db.entryOf(it.Key()); ok && bytes.IndexByte(entry.Command, '/') < 0 {
+				countIn(counts, entry)
 			}
 		}
-		valid = it.SeekGE(prefixUpper(cmdPrefix))
+		valid = it.SeekGE(prefixUpper(first))
 	}
-	return out, it.Error()
+	return it.Error()
 }
 
-// queueCommandPrefix returns the "codeq/q/<cmd>/" prefix of a queue key, as
-// a copy the caller may keep while the iterator moves.
-func queueCommandPrefix(key []byte) ([]byte, bool) {
-	if !bytes.HasPrefix(key, []byte(pQueue)) {
+// firstSegment returns the "codeq/q/<segment>/" a queue key starts with, as a
+// copy the caller may keep while the iterator moves. For a command without a
+// slash the segment is the command.
+func firstSegment(key []byte) ([]byte, bool) {
+	rest, ok := bytes.CutPrefix(key, []byte(pQueue))
+	end := bytes.IndexByte(rest, '/')
+	if !ok || end <= 0 {
 		return nil, false
 	}
-	end := bytes.IndexByte(key[len(pQueue):], '/')
-	if end <= 0 {
-		return nil, false
-	}
-	return append([]byte(nil), key[:len(pQueue)+end+1]...), true
-}
-
-// bucketLabel converts a queue key into the same string the Redis backend
-// publishes (e.g., "codeq:q:generate_master:pending:0"). Pending entries
-// expose the priority; other queues collapse to type.
-func bucketLabel(k string) string {
-	// k = codeq/q/<cmd>/<tenant>/<type>/...
-	if !strings.HasPrefix(k, pQueue) {
-		return ""
-	}
-	rest := k[len(pQueue):]
-	parts := strings.SplitN(rest, "/", 5)
-	if len(parts) < 4 {
-		return ""
-	}
-	cmd, tenant, typ := parts[0], parts[1], parts[2]
-	label := "codeq:q:" + cmd
-	if tenant != emptyTenant {
-		label += ":" + tenant
-	}
-	switch typ {
-	case "pending":
-		if len(parts) >= 4 && len(parts[3]) >= 1 {
-			label += ":pending:" + strconv.Itoa(int(parts[3][0]))
-		}
-	case "inprog", "delayed", "dlq":
-		label += ":" + typ
-	default:
-		return ""
-	}
-	return label
+	return bytes.Clone(key[:len(pQueue)+end+1]), true
 }
 
 // AdminQueuesAllTenants counts the queue entries of every tenant, with the
@@ -144,70 +128,39 @@ func (r *TaskRepository) AdminQueuesAllTenants(ctx context.Context) (map[string]
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if label := entryLabel(it.Key()); label != "" {
-			prev, _ := out[label].(int64)
-			out[label] = prev + 1
+		if entry, ok := r.db.entryOf(it.Key()); ok {
+			countIn(out, entry)
 		}
 	}
 	return out, it.Error()
 }
 
-// queueTails is what an entry of each queue has between the name of its queue
-// and its task ID, in bytes. See the key layout in keys.go.
-var queueTails = []struct {
-	seg, label string
-	size       int
-	priority   bool // the tail starts with the priority, which is in the label
-}{
-	{seg: segPending, label: ":pending:", size: 1 + 1 + 8 + 1, priority: true}, // priority, '/', sequence number, '/'
-	{seg: segDelayed, label: ":delayed", size: 8 + 1},                          // score, '/'
-	{seg: segInprog, label: ":inprog"},
-	{seg: segDLQ, label: ":dlq"},
+// countIn adds one to the count of the entry's queue.
+func countIn(counts map[string]any, entry queuekey.Entry) {
+	label := entryLabel(entry)
+	// A missing count reads as zero.
+	prev, _ := counts[label].(int64)
+	counts[label] = prev + 1
 }
 
-// entryLabel is bucketLabel for a key of any tenant. It reads the key from its
-// end, where every part has a fixed shape and a tenant holds no '/'. What is
-// left is the command, which may hold one when it was stored before new
-// commands had to pass domain.ValidCommand.
-func entryLabel(key []byte) string {
-	entry, isQueue := bytes.CutPrefix(key, []byte(pQueue))
-	if !isQueue {
-		return ""
+// entryLabel names the queue of an entry as the Redis backend did, for example
+// "codeq:q:generate_master:acme:pending:0". Ready entries show their priority.
+func entryLabel(entry queuekey.Entry) string {
+	label := "codeq:q:" + string(entry.Command)
+	if len(entry.Tenant) > 0 {
+		label += ":" + string(entry.Tenant)
 	}
-	entry = entry[:bytes.LastIndexByte(entry, '/')+1] // without the task ID
-	for _, queue := range queueTails {
-		at := len(entry) - queue.size - len(queue.seg)
-		if at < 0 || !bytes.HasPrefix(entry[at:], []byte(queue.seg)) {
-			continue
-		}
-		cmd, tenantID, ok := queueOf(entry[:at])
-		if !ok {
-			continue
-		}
-		label := "codeq:q:" + string(cmd)
-		if tenantID != "" {
-			label += ":" + tenantID
-		}
-		label += queue.label
-		if queue.priority {
-			label += strconv.Itoa(int(entry[at+len(queue.seg)]))
-		}
-		return label
+	switch entry.State {
+	case domain.QueueStateReady:
+		return label + ":pending:" + strconv.Itoa(entry.Priority)
+	case domain.QueueStateDelayed:
+		return label + ":delayed"
+	case domain.QueueStateInProgress:
+		return label + ":inprog"
+	case domain.QueueStateDLQ:
+		return label + ":dlq"
 	}
-	return ""
-}
-
-func (r *TaskRepository) countPrefix(lower, upper []byte) (int64, error) {
-	it, err := r.db.Iter(lower, upper)
-	if err != nil {
-		return 0, err
-	}
-	defer it.Close()
-	var n int64
-	for valid := it.First(); valid; valid = it.Next() {
-		n++
-	}
-	return n, nil
+	return label
 }
 
 // CleanupExpired sweeps the ttl_index for entries older than `before`.

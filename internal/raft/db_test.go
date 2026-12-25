@@ -265,6 +265,25 @@ func TestDB_SeqRecoveryOnReopen(t *testing.T) {
 	if err := d1.Set(key, []byte{}); err != nil {
 		t.Fatalf("seed pending: %v", err)
 	}
+	// A tenant and a command may be called like the state of a queue, which
+	// must not make their letters pass for a sequence.
+	for _, other := range []string{
+		"codeq/q/cmd/pending/pending/\x00/\x00\x00\x00\x00\x00\x00\x00\x07/id2",
+		"codeq/q/pending/t1/pending/\x00/\x00\x00\x00\x00\x00\x00\x00\x08/id3",
+		"codeq/q/pending/a-long-tenant/dlq/id4",
+	} {
+		if err := d1.Set([]byte(other), []byte{}); err != nil {
+			t.Fatalf("seed %q: %v", other, err)
+		}
+	}
+	// This dead letter of an old command also reads as a ready task with the
+	// sequence "acme/dlq". The body of the task tells what it is.
+	if err := d1.Set([]byte("codeq/q/a/b/pending/\t/acme/dlq/id5"), []byte{}); err != nil {
+		t.Fatalf("seed dead letter: %v", err)
+	}
+	if err := d1.Set([]byte("codeq/tasks/id5"), []byte(`{"command":"a/b/pending/\t","tenantId":"acme"}`)); err != nil {
+		t.Fatalf("seed task: %v", err)
+	}
 	_ = d1.Close()
 
 	// Reopen and check seq was recovered to 42.

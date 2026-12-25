@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/repository"
+	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -207,16 +208,14 @@ func (r *TaskRepository) earliestDelayed(ref queueRef) (due time.Time, ok bool) 
 	return due, ok
 }
 
-func (r *TaskRepository) readEarliestDelayed(ref queueRef) (time.Time, bool) {
-	lower, upper := PrefixDelayed(ref.cmd, ref.tenant)
-	it, err := r.db.Iter(lower, upper)
-	if err != nil {
-		return time.Time{}, false
-	}
-	defer it.Close()
-	if !it.First() || len(it.Key()) < len(lower)+scoreLen {
-		return time.Time{}, false
-	}
-	due, ok := storedInt64(beUint64(it.Key()[len(lower):]))
-	return time.Unix(due, 0), ok
+func (r *TaskRepository) readEarliestDelayed(ref queueRef) (due time.Time, ok bool) {
+	delayed := r.db.entriesOf(ref.cmd, ref.tenant, domain.QueueStateDelayed)
+	lower, upper := delayed.bounds()
+	err := delayed.each(lower, upper, func(first queuekey.Entry) bool {
+		var score int64
+		score, ok = storedInt64(first.Order)
+		due = time.Unix(score, 0)
+		return false
+	})
+	return due, ok && err == nil
 }

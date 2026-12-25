@@ -5,7 +5,6 @@
 package raft
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -18,7 +17,9 @@ import (
 	"github.com/cockroachdb/pebble/bloom"
 	hraft "github.com/hashicorp/raft"
 
+	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // Config configures the raft-pebble DB. PeerAddrs lists every peer in
@@ -635,49 +636,26 @@ func (d *DB) WaitFollower(ctx context.Context) error {
 // followers receive the value embedded in the replicated batch.
 func (d *DB) NextSeq() uint64 { return d.seq.Add(1) }
 
-// recoverSeq scans pending keys to seed the seq counter. Mirrors the
-// logic in internal/storage/adapter/pebble/db.go::recoverSeq — the seq
-// suffix lives at a fixed offset inside the pending key.
+// recoverSeq goes through the queue index for the highest sequence in use, as
+// the storage adapter does.
 func (d *DB) recoverSeq() error {
-	const pendingMarker = "/pending/"
-	const queuePrefix = "codeq/q/"
-	queueEnd := []byte("codeq/q0") // codeq/q + 0x30 (one past '/')
 	iter, err := d.pebble.NewIter(&pebbledb.IterOptions{
-		LowerBound: []byte(queuePrefix),
-		UpperBound: queueEnd,
+		LowerBound: []byte(queuekey.Prefix),
+		UpperBound: []byte("codeq/q0"), // '0' follows '/'
 	})
 	if err != nil {
 		return err
 	}
 	defer iter.Close()
 
-	pendingBytes := []byte(pendingMarker)
 	var maxSeq uint64
 	for valid := iter.First(); valid; valid = iter.Next() {
-		k := iter.Key()
-		idx := bytes.Index(k, pendingBytes)
-		if idx < 0 {
-			continue
-		}
-		seqStart := idx + len(pendingBytes) + 1 + 1 // prio byte + '/'
-		if seqStart+8 > len(k) {
-			continue
-		}
-		s := beUint64(k[seqStart : seqStart+8])
-		if s > maxSeq {
-			maxSeq = s
+		if entry, ok := queuekey.Read(iter.Key(), d.Get); ok && entry.State == domain.QueueStateReady {
+			maxSeq = max(maxSeq, entry.Order)
 		}
 	}
 	d.seq.Store(maxSeq)
 	return iter.Error()
-}
-
-func beUint64(b []byte) uint64 {
-	if len(b) < 8 {
-		return 0
-	}
-	return uint64(b[0])<<56 | uint64(b[1])<<48 | uint64(b[2])<<40 | uint64(b[3])<<32 |
-		uint64(b[4])<<24 | uint64(b[5])<<16 | uint64(b[6])<<8 | uint64(b[7])
 }
 
 // Health is a cheap liveness probe.

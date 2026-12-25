@@ -1,7 +1,6 @@
 package pebble
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +13,7 @@ import (
 	"github.com/cockroachdb/pebble/bloom"
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
+	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -114,6 +114,8 @@ type DB struct {
 	// mode (the standalone path the bench harness uses). Set by
 	// AttachReplicator after construction.
 	repl Replicator
+	// old names the commands that a tenant's queue list has to look for.
+	old oldCommandList
 	// gate keeps a new leader from deciding writes before its store holds
 	// what the previous leaders committed (RequireCurrentLeader).
 	gate leaderGate
@@ -376,35 +378,10 @@ func (d *DB) RaiseSeq(floor uint64) {
 // pending-queue size at startup; for very large queues we could persist a
 // checkpoint, but the workloads we care about fit comfortably.
 func (d *DB) recoverSeq() error {
-	lower := []byte(pQueue)
-	upper := prefixUpper(lower)
-	iter, err := d.db.NewIter(&pebbledb.IterOptions{LowerBound: lower, UpperBound: upper})
-	if err != nil {
-		return err
-	}
-	defer iter.Close()
-
 	var maxSeq uint64
-	pendingMarker := []byte(segPending)
-	for valid := iter.First(); valid; valid = iter.Next() {
-		k := iter.Key()
-		idx := bytes.Index(k, pendingMarker)
-		if idx < 0 {
-			continue
-		}
-		// key = ".../pending/<prio_be1>/<seq_be8>/<id>"
-		// seq starts at idx + len(segPending) + 1 (prio byte) + 1 ('/')
-		seqStart := idx + len(pendingMarker) + 1 + 1
-		if seqStart+8 > len(k) {
-			continue
-		}
-		s := beUint64(k[seqStart : seqStart+8])
-		if s > maxSeq {
-			maxSeq = s
-		}
-	}
+	err := d.eachEntry(domain.QueueStateReady, func(entry queuekey.Entry) { maxSeq = max(maxSeq, entry.Order) })
 	d.seq.Store(maxSeq)
-	return iter.Error()
+	return err
 }
 
 func beUint64(b []byte) uint64 {

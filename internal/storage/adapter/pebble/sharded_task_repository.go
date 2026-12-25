@@ -445,7 +445,7 @@ func requeueOrDefer(ctx context.Context, sh *TaskRepository, cmd domain.Command,
 	if !isNotLeader(notLeader) {
 		return res, nil, notLeader
 	}
-	waiting, err := sh.hasDLQ(cmd, tenantID)
+	waiting, err := sh.db.entriesOf(cmd, tenantID, domain.QueueStateDLQ).exist()
 	if err != nil {
 		return nil, nil, err
 	}

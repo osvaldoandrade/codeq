@@ -76,15 +76,15 @@ func (r *TaskRepository) ListTasks(ctx context.Context, cmd domain.Command, tena
 		return nil, err
 	}
 	page := &domain.TaskPage{Tasks: []*domain.Task{}}
-	want := stateStatus(state)
+	entries := r.db.entriesOf(cmd, tenantID, state)
 	for i := start; i < len(ranges) && len(page.Tasks) < limit; i++ {
-		last, more, err := r.scanRange(ranges[i], after, want, limit, page)
+		last, more, err := r.scanRange(ranges[i], after, entries, limit, page)
 		if err != nil {
 			return nil, err
 		}
 		after = nil
 		if !more && len(page.Tasks) >= limit {
-			if more, err = r.anyEntry(ranges[i+1:]); err != nil {
+			if more, err = entries.existIn(ranges[i+1:]); err != nil {
 				return nil, err
 			}
 		}
@@ -113,10 +113,10 @@ func resumePoint(ranges []keyRange, cursor string) (int, []byte, error) {
 	return 0, nil, domain.ErrInvalidCursor
 }
 
-// scanRange appends to page the tasks of rg after the key `after` (from the
-// start when nil) until page holds limit tasks. It returns the last index key
-// it consumed and whether rg still holds entries past it.
-func (r *TaskRepository) scanRange(rg keyRange, after []byte, want domain.TaskStatus, limit int, page *domain.TaskPage) ([]byte, bool, error) {
+// scanRange appends to page the tasks of the entries in rg after the key
+// `after` (from the start when nil) until page holds limit tasks. It returns
+// the last index key it consumed and whether rg still holds entries past it.
+func (r *TaskRepository) scanRange(rg keyRange, after []byte, entries queueEntries, limit int, page *domain.TaskPage) ([]byte, bool, error) {
 	it, err := r.db.Iter(rg.lower, rg.upper)
 	if err != nil {
 		return nil, false, err
@@ -130,13 +130,18 @@ func (r *TaskRepository) scanRange(rg keyRange, after []byte, want domain.TaskSt
 			valid = it.Next()
 		}
 	}
+	want := stateStatus(entries.state)
 	var last []byte
 	for ; valid; valid = it.Next() {
+		entry, ok := entries.find(it.Key())
+		if !ok {
+			continue
+		}
 		if len(page.Tasks) >= limit {
 			return last, true, nil
 		}
 		last = append(last[:0], it.Key()...)
-		task, err := r.indexedTask(last, want)
+		task, err := r.indexedTask(string(entry.ID), want)
 		if err != nil {
 			return nil, false, err
 		}
@@ -147,12 +152,11 @@ func (r *TaskRepository) scanRange(rg keyRange, after []byte, want domain.TaskSt
 	return last, false, it.Error()
 }
 
-// indexedTask loads the task an index key points at (its id is the last
-// segment). It returns nil without error when the body is gone, does not
-// decode, or no longer has the listed status: such entries are stale.
-func (r *TaskRepository) indexedTask(key []byte, want domain.TaskStatus) (*domain.Task, error) {
-	id := key[bytes.LastIndexByte(key, '/')+1:]
-	body, err := r.db.Get(KeyTask(string(id)))
+// indexedTask loads the task an index entry points at. It returns nil without
+// error when the body is gone, does not decode, or no longer has the listed
+// status: such entries are stale.
+func (r *TaskRepository) indexedTask(id string, want domain.TaskStatus) (*domain.Task, error) {
+	body, err := r.db.Get(KeyTask(id))
 	if errors.Is(err, ErrNotFound) {
 		return nil, nil
 	}
@@ -173,19 +177,11 @@ func (r *TaskRepository) indexedTask(key []byte, want domain.TaskStatus) (*domai
 	return &t, nil
 }
 
-// anyEntry reports whether any of the spans holds at least one index entry.
-func (r *TaskRepository) anyEntry(ranges []keyRange) (bool, error) {
+// existIn reports whether q has an entry in any of the spans.
+func (q queueEntries) existIn(ranges []keyRange) (bool, error) {
 	for _, rg := range ranges {
-		it, err := r.db.Iter(rg.lower, rg.upper)
-		if err != nil {
-			return false, err
-		}
-		found := it.First()
-		if err := it.Close(); err != nil {
-			return false, err
-		}
-		if found {
-			return true, nil
+		if found, err := q.existBetween(rg.lower, rg.upper); found || err != nil {
+			return found, err
 		}
 	}
 	return false, nil

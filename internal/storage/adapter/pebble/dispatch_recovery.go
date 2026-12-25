@@ -334,11 +334,13 @@ func (r *TaskRepository) refillLocked(key string) bool {
 	}
 	defer it.Close()
 	added, full := 0, false
+	ready := r.db.entriesOf(o.cmd, o.tenantID, domain.QueueStateReady)
 	for valid := it.First(); valid; valid = it.Next() {
-		seq, id, ok := parsePendingSuffix(it.Key(), len(lower))
+		entry, ok := ready.find(it.Key())
 		if !ok {
 			continue
 		}
+		seq, id := entry.Order, string(entry.ID)
 		if _, busy := r.inflight[id]; busy {
 			r.keepHintLocked(o.cmd, o.tenantID, o.prio, seq, id)
 			continue
@@ -356,15 +358,6 @@ func (r *TaskRepository) refillLocked(key string) bool {
 		delete(r.overflow, key)
 	}
 	return added > 0
-}
-
-// parsePendingSuffix reads <seq_be8>/<id> after a PrefixPendingPrio prefix
-// of length prefixLen.
-func parsePendingSuffix(k []byte, prefixLen int) (uint64, string, bool) {
-	if len(k) < prefixLen+8+2 || k[prefixLen+8] != '/' {
-		return 0, "", false
-	}
-	return beUint64(k[prefixLen : prefixLen+8]), string(k[prefixLen+9:]), true
 }
 
 // prioritySet is a set of task priorities, one bit each.
@@ -556,11 +549,6 @@ func (r *TaskRepository) zeroDelayedIfEmpty(cmd domain.Command, tenantID string)
 }
 
 func (r *TaskRepository) hasDelayed(cmd domain.Command, tenantID string) bool {
-	lower, upper := PrefixDelayed(cmd, tenantID)
-	it, err := r.db.Iter(lower, upper)
-	if err != nil {
-		return true
-	}
-	defer it.Close()
-	return it.First()
+	found, err := r.db.entriesOf(cmd, tenantID, domain.QueueStateDelayed).exist()
+	return found || err != nil
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/repository"
+	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -104,7 +105,12 @@ func TestEntryLabelNamesEveryQueue(t *testing.T) {
 	const id = "5f0c1a4e-0000-4000-8000-000000000001"
 	check := func(key []byte, want string) {
 		t.Helper()
-		if got := entryLabel(key); got != want {
+		entry, ok := queuekey.Read(key, func([]byte) ([]byte, error) { return nil, ErrNotFound })
+		got := ""
+		if ok {
+			got = entryLabel(entry)
+		}
+		if got != want {
 			t.Errorf("%q is labeled %q, want %q", key, got, want)
 		}
 	}
