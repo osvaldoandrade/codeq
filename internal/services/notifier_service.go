@@ -23,6 +23,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/repository"
+	"github.com/osvaldoandrade/codeq/internal/webhookpolicy"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -197,10 +198,11 @@ func (n *notifierService) dispatch(ctx context.Context, sub domain.Subscription,
 	tracing.InjectHeaders(ctx, req.Header)
 	resp, err := n.client.Do(req)
 	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
+		// The text of err holds the URL, and that can hold credentials.
+		why := webhookpolicy.Explain(err)
+		span.SetStatus(codes.Error, why)
 		metrics.WebhookDeliveriesTotal.WithLabelValues("queue_ready", string(cmd), "failure").Inc()
-		n.logger.Warn("notify failed", "err", err)
+		n.logger.Warn("notify failed", "subscription", sub.ID, "host", host, "err", why)
 		return
 	}
 	_ = resp.Body.Close()
