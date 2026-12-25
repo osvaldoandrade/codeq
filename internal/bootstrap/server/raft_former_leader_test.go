@@ -98,6 +98,7 @@ func startFormerCluster(t *testing.T) *formerCluster {
 	// vote.
 	for _, i := range []int{0, 2, 1} {
 		cfg := staticForwardConfig(t)
+		tellsReceivers(100)(cfg)
 		pcfg, _ := json.Marshal(map[string]any{topicPersistencePathKey: t.TempDir() + "/pebble", fwdNumShards: 1})
 		cfg.PersistenceProvider, cfg.PersistenceConfig = topicTestStorageProvider, pcfg
 		cfg.WorkerStreamAddr, cfg.ProducerStreamAddr = c.workers[i], c.producer[i]
@@ -249,6 +250,8 @@ type formerWorld struct {
 	unknown                                             []string
 	nacked, beaten, abandoned, deferred, progressed     string // made and claimed since
 	toCancel, toRequeue, toDelete, inBatch, onTheStream string
+	// owed is the callback of a task that ended since.
+	owed string
 }
 
 // prepare builds the world while node-1 leads, cuts node-1 off and lets the
@@ -304,6 +307,11 @@ func (c *formerCluster) prepare() *formerWorld {
 	for range unknownTasks {
 		w.unknown = append(w.unknown, held("FORMER_STREAMS"))
 	}
+	hook := newEventReceiver(c.t, http.StatusServiceUnavailable)
+	told := c.task(heir, "FORMER_TOLD", map[string]any{keyWebhook: hook.url})
+	c.take(heir, "FORMER_TOLD", told)
+	c.finish(heir, told)
+	w.owed = hook.wait(c.t, told, 1)[0].eventID()
 	w.toCancel = c.task(heir, "FORMER_TO_CANCEL", nil)
 	w.toRequeue, w.toDelete = c.task(heir, "FORMER_TO_REQUEUE", nil), c.task(heir, "FORMER_TO_DELETE", nil)
 	c.task(heir, formerQueue, nil)
@@ -360,6 +368,7 @@ func (w *formerWorld) probes() []probe {
 		{"the requeue of dead letters, of which there are none", http.MethodPost, pathAdminQueues + "/" + formerQueue + "/dlq/requeue", nil, http.StatusOK},
 		{"the requeue of a task made since", http.MethodPost, pathAdmin + "/tasks/" + w.toRequeue + "/requeue", nil, http.StatusNotFound},
 		{"the deletion of a task made since", http.MethodDelete, pathAdmin + "/tasks/" + w.toDelete, nil, http.StatusNotFound},
+		{"the redelivery of a callback that is owed since", http.MethodPost, pathCallbacks + "/" + w.owed + "/redeliver", nil, http.StatusNotFound},
 		{"a topic that was changed since, as it was", http.MethodPut, pathAdmin + "/topics/" + formerTopic, formerPolicy(5), http.StatusOK},
 		{"a schedule that was changed since, as it was", http.MethodPut, pathSchedules + "/" + formerSchedule, formerCron("@yearly"), http.StatusOK},
 	}

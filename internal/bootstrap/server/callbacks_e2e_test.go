@@ -36,11 +36,12 @@ type eventReceiver struct {
 	got    map[string][]arrival // by task ID
 }
 
-// arrival is a callback as it reached its receiver.
+// arrival is a callback as it reached its receiver, and the answer it got.
 type arrival struct {
 	header http.Header
 	raw    string
 	body   map[string]any
+	answer int
 }
 
 func newEventReceiver(t *testing.T, status int) *eventReceiver {
@@ -55,13 +56,13 @@ func newEventReceiver(t *testing.T, status int) *eventReceiver {
 
 func (r *eventReceiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	raw, _ := io.ReadAll(req.Body)
-	call := arrival{header: req.Header, raw: string(raw)}
+	call := arrival{header: req.Header, raw: string(raw), answer: int(r.status.Load())}
 	_ = json.Unmarshal(raw, &call.body)
 	id, _ := call.body[fwdTaskID].(string)
 	r.mu.Lock()
 	r.got[id] = append(r.got[id], call)
 	r.mu.Unlock()
-	w.WriteHeader(int(r.status.Load()))
+	w.WriteHeader(call.answer)
 }
 
 // answer sets the status of the answers from now on.
@@ -79,6 +80,11 @@ func (r *eventReceiver) wait(t *testing.T, taskID string, n int) []arrival {
 	t.Helper()
 	wait.Until(t, wakeupTimeout, strconv.Itoa(n)+" callbacks for "+taskID, func() bool { return len(r.of(taskID)) >= n })
 	return r.of(taskID)
+}
+
+// accepted returns the callbacks that their receiver has not refused.
+func accepted(calls []arrival) []arrival {
+	return slices.DeleteFunc(slices.Clone(calls), func(call arrival) bool { return call.answer >= http.StatusMultipleChoices })
 }
 
 func (a arrival) eventID() string { return a.header.Get("X-CodeQ-Event-Id") }
@@ -202,6 +208,32 @@ func TestAPendingCallbackOutlivesARestartE2E(t *testing.T) {
 	}
 }
 
+// callbacks lists the callbacks of the tenant that are in a state.
+func (s *wakeupServer) callbacks(t *testing.T, state callback.State) []any {
+	t.Helper()
+	r := s.call(t, http.MethodGet, pathCallbacks+"?state="+string(state), nil)
+	all, isList := r.body["callbacks"].([]any)
+	if r.status != http.StatusOK || !isList {
+		t.Fatalf("%s callbacks: status %d, %s", state, r.status, r.raw)
+	}
+	return all
+}
+
+// givenUp waits until the server has given up a callback, and returns it.
+func (s *wakeupServer) givenUp(t *testing.T) map[string]any {
+	t.Helper()
+	var all []any
+	wait.Until(t, wakeupTimeout, "a callback to be given up", func() bool {
+		all = s.callbacks(t, callback.StateFailed)
+		return len(all) > 0
+	})
+	if len(all) != 1 {
+		t.Fatalf("given up: %v", all)
+	}
+	given, _ := all[0].(map[string]any)
+	return given
+}
+
 // TestRedeliverACallbackE2E: the server gives up on a receiver that is down. An
 // administrator finds the callback, with the reason, and once the receiver is back
 // has it delivered: the same event under the same ID.
@@ -214,27 +246,13 @@ func TestRedeliverACallbackE2E(t *testing.T) {
 	s.take(t, command)
 	s.complete(t, id)
 
-	listed := func(state callback.State) []any {
-		t.Helper()
-		r := s.call(t, http.MethodGet, pathCallbacks+"?state="+string(state), nil)
-		all, isList := r.body["callbacks"].([]any)
-		if r.status != http.StatusOK || !isList {
-			t.Fatalf("%s callbacks: status %d, %s", state, r.status, r.raw)
-		}
-		return all
-	}
-	var given []any
-	wait.Until(t, wakeupTimeout, "the callback to be given up", func() bool {
-		given = listed(callback.StateFailed)
-		return len(given) > 0
-	})
+	given := s.givenUp(t)
 	told := hook.of(id)
-	if len(given) != 1 || len(told) != 2 || len(listed(callback.StatePending)) != 0 {
+	if len(told) != 2 || len(s.callbacks(t, callback.StatePending)) != 0 {
 		t.Fatalf("given up after %d attempts: %v", len(told), given)
 	}
 	event := told[0].eventID()
-	entry, _ := given[0].(map[string]any)
-	expectFields(t, "the callback", entry, map[string]any{
+	expectFields(t, "the callback", given, map[string]any{
 		keyID: event, "type": string(callback.TaskCompleted), "state": "failed", fwdTaskID: id, keyCommand: command,
 		keyWebhook: webhook, keyAttempts: 2, "lastError": "answered 503", "occurredAt": told[0].body["occurredAt"],
 	})
@@ -249,11 +267,50 @@ func TestRedeliverACallbackE2E(t *testing.T) {
 		t.Errorf("redelivered as attempt %d of %s:\n%s\nand first as %s:\n%s", last.attempt(), last.eventID(), last.raw, event, told[0].raw)
 	}
 	wait.Until(t, wakeupTimeout, "the callback to be gone", func() bool {
-		return len(listed(callback.StatePending))+len(listed(callback.StateFailed)) == 0
+		return len(s.callbacks(t, callback.StatePending))+len(s.callbacks(t, callback.StateFailed)) == 0
 	})
 	if r := s.call(t, http.MethodPost, path, nil); r.status != http.StatusNotFound {
 		t.Errorf("redeliver a callback that has arrived: status %d, %s", r.status, r.raw)
 	}
+}
+
+// TestTheOutboundPolicyHoldsForAStoredCallbackE2E: the operator forbids a
+// destination while the server owes it a callback. The server does not call it any
+// more, does not try again, and says why without naming the webhook. Once the
+// destination is allowed again, the callback can be delivered.
+func TestTheOutboundPolicyHoldsForAStoredCallbackE2E(t *testing.T) {
+	const command = "event-to-a-forbidden-place"
+	dir := t.TempDir()
+	hook := newEventReceiver(t, http.StatusServiceUnavailable)
+	s := startWakeupServerAt(t, dir, 1, tellsReceivers(100))
+	task := map[string]any{keyCommand: command, keyWebhook: hook.url + "/?key=s3cret"}
+	id := s.create(t, task)
+	s.take(t, command)
+	s.complete(t, id)
+	hook.wait(t, id, 1)
+	s.stop()
+
+	hook.answer(http.StatusNoContent)
+	s = startWakeupServerAt(t, dir, 1, tellsReceivers(100), func(cfg *config.Config) { cfg.Webhooks = config.WebhooksConfig{} })
+	if r := s.call(t, http.MethodPost, pathTasks, map[string]any{keyCommand: command, keyPayload: 1, keyWebhook: task[keyWebhook]}); r.status != http.StatusBadRequest {
+		t.Errorf("create with a webhook that is not allowed: status %d, %s", r.status, r.raw)
+	}
+	given := s.givenUp(t)
+	reason, _ := given["lastError"].(string)
+	if !strings.HasPrefix(reason, refusedPrefix) || strings.Contains(reason, "s3cret") || given[keyAttempts] != float64(1+len(hook.of(id))) {
+		t.Errorf("given up after %d calls: %v", len(hook.of(id)), given)
+	}
+	if got := accepted(hook.of(id)); len(got) != 0 {
+		t.Errorf("the forbidden receiver was called: %+v", got)
+	}
+	s.stop()
+
+	s = startWakeupServerAt(t, dir, 1, tellsReceivers(100))
+	event, _ := given[keyID].(string)
+	if r := s.call(t, http.MethodPost, pathCallbacks+"/"+event+"/redeliver", nil); r.status != http.StatusAccepted {
+		t.Fatalf("redeliver: status %d, %s", r.status, r.raw)
+	}
+	wait.Until(t, wakeupTimeout, "the callback to arrive", func() bool { return len(accepted(hook.of(id))) == 1 })
 }
 
 // TestCallbacksBelowTheClusterVersionE2E: a cluster that may still have members of
