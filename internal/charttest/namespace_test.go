@@ -1,0 +1,171 @@
+//go:build helm
+
+package charttest
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/osvaldoandrade/codeq/internal/testutil/shipped"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+)
+
+// readyTimeout bounds how long pods may take to be ready, and to be gone.
+const readyTimeout = 3 * time.Minute
+
+// published is how the README of the chart names the chart of a release.
+const published = "oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z"
+
+// A namespace is where one test works: a namespace of the cluster, and a
+// directory with the files that its commands name. It is the current namespace of
+// kubectl and helm there, so that the commands of a document run as they are.
+type namespace struct {
+	t   *testing.T
+	dir string
+	env []string
+}
+
+func newNamespace(t *testing.T, name string) *namespace {
+	t.Helper()
+	n := &namespace{t: t, dir: t.TempDir()}
+	config, err := os.ReadFile(shared.kubeconfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.write("kubeconfig", string(config))
+	// Helm and kubectl have variables that lead to another cluster.
+	n.env = slices.DeleteFunc(os.Environ(), func(variable string) bool {
+		return strings.HasPrefix(variable, "HELM_") || strings.HasPrefix(variable, "KUBE")
+	})
+	n.env = append(n.env, "KUBECONFIG="+filepath.Join(n.dir, "kubeconfig"))
+	n.run("kubectl", "create", "namespace", name)
+	n.run("kubectl", "config", "set-context", "--current", "--namespace", name)
+	t.Cleanup(func() {
+		if t.Failed() {
+			n.report()
+		}
+		if !*flagKeep {
+			n.run("kubectl", "delete", "namespace", name, "--wait=false")
+		}
+	})
+	return n
+}
+
+// write makes a file in the directory of the namespace, or below it.
+func (n *namespace) write(name, content string) {
+	n.t.Helper()
+	path := filepath.Join(n.dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		n.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		n.t.Fatal(err)
+	}
+}
+
+func (n *namespace) try(name string, args ...string) (string, error) {
+	return output(func(command *exec.Cmd) { command.Dir, command.Env = n.dir, n.env }, name, args...)
+}
+
+// run runs a command, which has to succeed, and returns its output.
+func (n *namespace) run(name string, args ...string) string {
+	n.t.Helper()
+	out, err := n.try(name, args...)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	return out
+}
+
+// refused runs a helm command that the chart has to refuse, for the reason
+// given, without a new revision of the release. It returns what Helm said.
+func (n *namespace) refused(reason string, args ...string) string {
+	n.t.Helper()
+	before := n.run("helm", "history", "codeq")
+	_, err := n.try("helm", args...)
+	if err == nil {
+		n.t.Fatalf("helm %v: the chart accepts it, want it to say: %s", args, reason)
+	}
+	if !strings.Contains(err.Error(), reason) {
+		n.t.Fatalf("%v\nwant it to say: %s", err, reason)
+	}
+	if after := n.run("helm", "history", "codeq"); after != before {
+		n.t.Fatalf("helm %v was refused and changed the release:\n%s", args, after)
+	}
+	return err.Error()
+}
+
+// readme runs commands from the README of the chart, with the chart of this tree
+// in place of a published one.
+func (n *namespace) readme(commands string) {
+	n.t.Helper()
+	commands = strings.ReplaceAll(commands, published, shipped.Path("helm", "codeq"))
+	n.t.Logf("as the README says:\n%s", commands)
+	n.run("bash", "-euo", "pipefail", "-c", commands)
+}
+
+// expose makes the Service for clients reachable from this machine and returns a
+// client of it. The chart has no value for a node port, so the test sets it.
+func (n *namespace) expose(nodePort int) *codeq {
+	n.t.Helper()
+	n.run("kubectl", "patch", "service", "codeq", "--patch", fmt.Sprintf(`{"spec":{"ports":[{"port":80,"nodePort":%d}]}}`, nodePort))
+	address := n.run("docker", "port", *flagName+"-control-plane", strconv.Itoa(nodePort)+"/tcp")
+	return newCodeQ(address)
+}
+
+// forward connects a port of a pod or of a Service with a free one of this
+// machine until the test ends, and returns its address.
+func (n *namespace) forward(target string, port int) string {
+	n.t.Helper()
+	command := exec.CommandContext(n.t.Context(), "kubectl", "port-forward", target, ":"+strconv.Itoa(port))
+	command.Env = n.env
+	out, err := command.StdoutPipe()
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	if err := command.Start(); err != nil {
+		n.t.Fatal(err)
+	}
+	n.t.Cleanup(func() { _ = command.Wait() })
+	line, err := bufio.NewReader(out).ReadString('\n')
+	address := regexp.MustCompile(`127\.0\.0\.1:\d+`).FindString(line)
+	if address == "" {
+		n.t.Fatalf("kubectl port-forward %s: %q, %v", target, line, err)
+	}
+	return address
+}
+
+// restarted returns once a pod has been replaced and the new one is ready.
+func (n *namespace) restarted(pod string, replace func()) {
+	n.t.Helper()
+	const state = `jsonpath={.metadata.uid} {.status.conditions[?(@.type=="Ready")].status}`
+	before, _, _ := strings.Cut(n.run("kubectl", "get", "pod", pod, "--output", state), " ")
+	replace()
+	wait.Until(n.t, readyTimeout, "a new "+pod+" to be ready", func() bool {
+		now, err := n.try("kubectl", "get", "pod", pod, "--output", state)
+		uid, ready, _ := strings.Cut(now, " ")
+		return err == nil && uid != before && ready == "True"
+	})
+}
+
+// report prints what there is to know about a test that failed.
+func (n *namespace) report() {
+	for _, about := range [][]string{
+		{"helm", "history", "codeq"},
+		{"kubectl", "get", "deployments,statefulsets,pods,services,persistentvolumeclaims", "--output", "wide"},
+		{"kubectl", "get", "events", "--sort-by", ".lastTimestamp"},
+		{"kubectl", "logs", "--selector", "app.kubernetes.io/instance=codeq", "--prefix", "--tail", "40"},
+	} {
+		out, err := n.try(about[0], about[1:]...)
+		n.t.Logf("%s\n%s\n%v", strings.Join(about, " "), out, err)
+	}
+}

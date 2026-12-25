@@ -89,7 +89,7 @@ codeq/
 │   ├── bootstrap/       # Wiring invoked by cmd/server
 │   └── cli/             # CLI commands
 ├── docs/                 # ADRs and technical notes
-├── helm/                 # Kubernetes deployment
+├── helm/                 # Helm chart, published with every release
 └── npm/                  # NPM package wrapper
 ````
 
@@ -177,6 +177,8 @@ make fmt
 | `make test-upgrade` | An upgrade from the previous release, node by node, and a rollback, under load; see [docs/upgrading.md](docs/upgrading.md#what-is-tested). Needs the release tags (`git fetch --tags`). |
 | `make test-npm` | The script that the npm package installs codeQ with. Needs Node.js. |
 | `make lint-workflows` | actionlint and shellcheck over the workflows, `install.sh` and `scripts/`. Needs [shellcheck](https://www.shellcheck.net). |
+| `make lint-helm` | `helm lint` and `helm template` of the chart with each of its value files. Needs helm. |
+| `make test-helm` | The Helm chart in a Kubernetes cluster that it makes with kind and removes again: a three-node cluster through an upgrade, and the move from the last chart with a Deployment and back. Needs Docker, helm, kubectl and the release tags; never uses your kubeconfig. |
 | `make fuzz` | Every fuzz target for a short, fixed time. |
 | `make cover` | `make test` plus the floors in `.testcoverage.yml`. |
 
@@ -196,6 +198,12 @@ End-to-end tests open a Pebble store under `t.TempDir()`; no external process is
   reason. A change to how the server replicates, leases or retries is run
   against them with `make test-chaos`. The upgrade scenarios use the same
   harness and also carry the tag `upgrade`.
+- **The chart is held to the server by `pkg/server/chart_test.go`**, which
+  renders it and gives the configuration of every pod to the server. What takes
+  a Kubernetes cluster to see carries `//go:build helm` and is in
+  `internal/charttest`. It runs the commands of the chart's README under "Moving
+  from the chart of v0.7.0" as they are written there, so change the two
+  together.
 - **A change to what a node writes into the replicated state is behind the
   cluster version**, because the other nodes may still run the previous release:
   see [For contributors](docs/upgrading.md#for-contributors) and run

@@ -32,6 +32,7 @@ ACTIONLINT_VERSION       := v1.7.12
 BUF_VERSION              := v1.76.0
 PROTOC_GEN_GO_VERSION    := v1.36.12
 PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
+KIND_VERSION             := v0.33.0
 
 TOOL_BIN := $(CURDIR)/$(BIN_DIR)/tools
 # Analyzers refuse code newer than the Go that built them, so the pinned
@@ -76,8 +77,8 @@ fmt: tools-lint ## Format code (gofumpt + gci + goimports); generated files are 
 	@golangci-lint fmt $(PKGS)
 
 .PHONY: vet
-vet: ## Run go vet, including the tagged performance, fault-injection and upgrade scenarios.
-	$(GO) vet -tags=$(BENCH_TAG),$(CHAOS_TAG),$(UPGRADE_TAG) $(PKGS)
+vet: ## Run go vet, including the tagged performance, fault-injection, upgrade and chart scenarios.
+	$(GO) vet -tags=$(BENCH_TAG),$(CHAOS_TAG),$(UPGRADE_TAG),$(HELM_TAG) $(PKGS)
 
 # Linters with no finding anywhere in the repository. They are enforced on
 # every line, not only on new ones, so a clean category cannot regress. Add a
@@ -178,7 +179,7 @@ gosec: $(TOOL_BIN)/gosec ## Reject unsuppressed medium/high gosec findings.
 changelog-check: ## Validate the fragments in changelog.d.
 	@$(GO) run ./internal/tools/changelog check
 
-changelog-release: ## Move the fragments into CHANGELOG.md and UPGRADING.md (VERSION=x.y.z).
+changelog-release: ## Move the fragments into CHANGELOG.md and UPGRADING.md, and set the chart's version (VERSION=x.y.z).
 	@test -n "$(VERSION)" || { echo "usage: make changelog-release VERSION=x.y.z" >&2; exit 2; }
 	@$(GO) run ./internal/tools/changelog release "$(VERSION)"
 
@@ -239,6 +240,10 @@ $(TOOL_BIN)/protoc-gen-go-grpc:
 	$(TOOL_GO) install \
 		google.golang.org/grpc/cmd/protoc-gen-go-grpc@$(PROTOC_GEN_GO_GRPC_VERSION)
 
+$(TOOL_BIN)/kind:
+	@mkdir -p $(TOOL_BIN)
+	$(TOOL_GO) install sigs.k8s.io/kind@$(KIND_VERSION)
+
 ##@ Housekeeping
 
 .PHONY: tidy
@@ -277,3 +282,22 @@ UPGRADE_TAG := upgrade
 .PHONY: test-upgrade
 test-upgrade: ## Upgrade a three-node cluster from the previous release, and roll one back (docs/upgrading.md).
 	$(GO) test -tags=$(CHAOS_TAG),$(UPGRADE_TAG) -count=1 -timeout=20m -v -run '^TestUpgrade_' ./internal/chaos/ $(CHAOS_ARGS)
+
+##@ Helm chart
+
+# The scenarios of internal/charttest build server images and run them in a
+# Kubernetes cluster of their own, so they are behind this tag.
+HELM_TAG  := helm
+# Extra flags for the scenarios, e.g. HELM_ARGS='-run Move -kind.keep'.
+HELM_ARGS ?=
+
+.PHONY: lint-helm test-helm
+lint-helm: ## Lint and render the Helm chart with each of its value files (needs helm).
+	@for values in helm/codeq/values*.yaml; do \
+		echo "$$values"; \
+		helm lint --strict --quiet helm/codeq --values "$$values" && \
+		helm template codeq helm/codeq --values "$$values" >/dev/null || exit 1; \
+	done
+
+test-helm: $(TOOL_BIN)/kind ## Install, upgrade and move the Helm chart in a kind cluster (needs Docker, helm and kubectl).
+	$(GO) test -tags=$(HELM_TAG) -count=1 -timeout=20m -v ./internal/charttest/ $(HELM_ARGS)
