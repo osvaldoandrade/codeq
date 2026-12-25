@@ -439,7 +439,9 @@ func (r *TaskRepository) noteLeft(t *domain.Task) {
 		r.leases.endHold(t.ID)
 		return
 	}
-	r.forgetParked(t)
+	if t.ConcurrencyKey != "" {
+		r.forgetParked(t)
+	}
 	metrics.QueueDepth.WithLabelValues(string(t.Command), "ready").Dec()
 }
 

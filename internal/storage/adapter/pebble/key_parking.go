@@ -28,6 +28,27 @@ type hintKey struct {
 	limit int    // the limit the task was created with
 }
 
+// keyedHint is the concurrency key of the hint of a task that has the sequence
+// seq.
+type keyedHint struct {
+	hintKey
+	seq uint64
+}
+
+// keyOfHintLocked returns the concurrency key of a hint in a hint queue. It
+// returns false for the hint of a task without one, and of a task that is gone.
+func (r *TaskRepository) keyOfHintLocked(h pendingHint) (hintKey, bool) {
+	k, keyed := r.hintKeys[h.id]
+	return k.hintKey, keyed && k.seq == h.seq
+}
+
+// claimedLocked reports whether a claim has just this hint in hand. If the claim
+// does not take the task it sends the hint back itself.
+func (r *TaskRepository) claimedLocked(h pendingHint) bool {
+	f, busy := r.inflight[h.id]
+	return busy && f.own == h.seq
+}
+
 // linesLocked returns the lines of a bucket whose queueKey is key.
 func (r *TaskRepository) linesLocked(b bucketRef, key string) *lineQueue {
 	q := r.lines[key]
@@ -52,6 +73,9 @@ func (r *TaskRepository) joinLocked(b bucketRef, h pendingHint, k hintKey) {
 // sendKeyedLocked is sendHintLocked for a task with a concurrency key. The hint
 // goes to the line of its key if there is one: a claim would only put it there.
 func (r *TaskRepository) sendKeyedLocked(b bucketRef, h pendingHint, k hintKey) {
+	if r.claimedLocked(h) {
+		return
+	}
 	key := b.key()
 	if q := r.lines[key]; q != nil && q.lines[k.name] != nil {
 		q.join(q.lines[k.name], lineHint{pendingHint: h, limit: k.limit}, r.queues[key].len())
@@ -107,14 +131,15 @@ func (r *TaskRepository) publishKeyed(t *domain.Task, seq uint64, send func(buck
 // their keys. A claim would drop such a hint when it meets it, but that can take
 // as long as the tasks of the key that are in progress, and the statistics would
 // count the task until then.
+//
+// A hint that is still in its hint queue stays there, as that of any task that is
+// gone, but nothing leads from it to the line any more.
 func (r *TaskRepository) forgetParked(gone ...*domain.Task) {
 	r.dispatchMu.Lock()
 	defer r.dispatchMu.Unlock()
-	if len(r.lines) == 0 {
-		return
-	}
 	defer r.noteFootprintLocked()
 	for _, t := range gone {
+		delete(r.hintKeys, t.ID)
 		q := r.lines[queueKey(t.Command, t.TenantID, coretask.NormalizePriority(t.Priority))]
 		if q == nil || q.lines[t.ConcurrencyKey] == nil {
 			continue
@@ -289,7 +314,7 @@ func (r *TaskRepository) lineStepLocked(l *look, q *lineQueue, line *keyLine) (t
 func (r *TaskRepository) headStepLocked(l *look) (takenHint, lookStep) {
 	hints := r.queues[l.key]
 	h := hints.items[hints.head]
-	if k, keyed := r.hintKeys[h]; keyed {
+	if k, keyed := r.keyOfHintLocked(h); keyed {
 		r.dropNextHintLocked(l.key)
 		r.joinLocked(l.bucketRef, h, k)
 		return takenHint{}, lookOn
@@ -338,23 +363,11 @@ func (r *TaskRepository) offerPostedLocked() {
 // refillLocked queues the oldest ready tasks of an overflowed hint queue that is
 // empty. The queue leaves the overflow set when the read reaches the end of its
 // entries.
-//
-// A task without a concurrency key that somebody has in hand gets its hint when
-// it is free again, because no later read comes by here.
 func (r *TaskRepository) refillLocked(key string) error {
 	o := r.overflow[key]
 	next, err := r.db.readReady(o.bucketRef, o.from, 0, func(entry queuekey.Entry, value []byte) bool {
-		h, note := pendingHint{seq: entry.Order, id: string(entry.ID)}, readNote(value)
-		if q := r.lines[key]; note.key != "" && q != nil && q.lines[note.key] != nil {
-			q.join(q.lines[note.key], lineHint{pendingHint: h, limit: note.limit}, r.queues[key].len())
-			return true
-		}
-		if _, busy := r.inflight[h.id]; busy && note.key == "" {
-			r.keepHintLocked(o.cmd, o.tenantID, o.prio, h.seq, h.id)
-			return true
-		}
-		_, queued := r.queued[h]
-		return queued || r.pushHintLocked(key, h, hintKey{name: note.key, limit: note.limit})
+		h := pendingHint{seq: entry.Order, id: string(entry.ID)}
+		return r.claimedLocked(h) || r.refillWithLocked(key, o.bucketRef, h, readNote(value))
 	})
 	switch {
 	case err != nil:
@@ -366,6 +379,24 @@ func (r *TaskRepository) refillLocked(key string) error {
 		r.overflow[key] = o
 	}
 	return nil
+}
+
+// refillWithLocked takes the hint of a ready task that a refill has read, and
+// reports whether there is room for more.
+//
+// A task without a concurrency key that somebody has in hand gets its hint when
+// it is free again, because no later read comes by here.
+func (r *TaskRepository) refillWithLocked(key string, b bucketRef, h pendingHint, note entryNote) bool {
+	if q := r.lines[key]; note.key != "" && q != nil && q.lines[note.key] != nil {
+		q.join(q.lines[note.key], lineHint{pendingHint: h, limit: note.limit}, r.queues[key].len())
+		return true
+	}
+	if _, busy := r.inflight[h.id]; busy && note.key == "" {
+		r.keepHintLocked(b.cmd, b.tenantID, b.prio, h.seq, h.id)
+		return true
+	}
+	_, queued := r.queued[h]
+	return queued || r.pushHintLocked(key, h, hintKey{name: note.key, limit: note.limit})
 }
 
 // readLinesLocked reads the entries from the sequence from on, which is the mark
@@ -386,7 +417,7 @@ func (r *TaskRepository) readLinesLocked(q *lineQueue, from uint64) error {
 	q.beginRead(from)
 	next, err := r.db.readReady(q.bucket, from, end, func(entry queuekey.Entry, value []byte) bool {
 		h, note := pendingHint{seq: entry.Order, id: string(entry.ID)}, readNote(value)
-		if _, waits := r.queued[h]; waits {
+		if _, waits := r.queued[h]; waits || r.claimedLocked(h) {
 			return true
 		}
 		return q.feed(note.key, lineHint{pendingHint: h, limit: note.limit}, hints.len())

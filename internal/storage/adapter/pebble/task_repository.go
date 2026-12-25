@@ -90,9 +90,10 @@ type TaskRepository struct {
 	// can have more than one: when a waiting task was deleted and its ID used
 	// again, the hint of the old task may still be there next to the new one.
 	queued map[pendingHint]struct{}
-	// hintKeys holds the concurrency keys of the hints in queues whose task has
-	// one. A claim puts such a hint in the line of its key (key_lines.go).
-	hintKeys map[pendingHint]hintKey
+	// hintKeys holds, by task, the concurrency keys of the hints in queues whose
+	// task has one. A claim puts such a hint in the line of its key
+	// (key_lines.go).
+	hintKeys map[string]keyedHint
 	// lines holds the lines of the concurrency keys, by the key of the queue
 	// they stand next to.
 	lines map[string]*lineQueue
@@ -273,7 +274,7 @@ func openTaskRepository(db *DB, tz *time.Location, backoffPolicy string, backoff
 		leases:             db.Leases,
 		queues:             make(map[string]*hintQueue),
 		queued:             make(map[pendingHint]struct{}),
-		hintKeys:           make(map[pendingHint]hintKey),
+		hintKeys:           make(map[string]keyedHint),
 		lines:              make(map[string]*lineQueue),
 		inflight:           make(map[string]flight),
 		overflow:           make(map[string]overflowQueue),

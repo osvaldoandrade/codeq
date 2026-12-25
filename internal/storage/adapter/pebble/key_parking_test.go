@@ -505,7 +505,7 @@ func TestLongLineIsReadFromTheStore(t *testing.T) {
 			t.Parallel()
 			const cmd, busy, others = domain.Command("key-overflow"), 60, 12
 			f := newChangeFixture(t)
-			f.repo = newTaskRepository(f.db, time.UTC, "fixed", 1, 5, hintCap)
+			f.serve(f.db, hintCap, f.repo.clock)
 			withPolicy(string(cmd), orderedPolicy, f.db)
 			f.createKeyed(t, cmd, inKey("busy", 0, busy)...)
 			var late []string
@@ -547,8 +547,7 @@ func TestHintThatComesBackToAFullQueue(t *testing.T) {
 	start := func(t *testing.T) *changeFixture {
 		t.Helper()
 		f := newChangeFixture(t)
-		f.repo = newTaskRepository(f.db, time.UTC, "fixed", 1, 5, 6) // three of them for the lines
-		f.repo.clock = func() time.Time { return time.Now().Add(f.skew) }
+		f.serve(f.db, 6, f.repo.clock) // three of them for the lines
 		withPolicy(string(cmd), orderedPolicy, f.db)
 		return f
 	}
@@ -636,7 +635,7 @@ func TestClaimReadsABoundedPartOfALongLine(t *testing.T) {
 	t.Parallel()
 	const cmd = domain.Command("key-bounded")
 	f := newChangeFixture(t)
-	f.repo = newTaskRepository(f.db, time.UTC, "fixed", 1, 5, 4)
+	f.serve(f.db, 4, f.repo.clock)
 	b := f.db.Batch()
 	entries := (readsPerLook + 1) * entriesPerRead
 	for i := range entries {
@@ -747,12 +746,7 @@ func (f *changeFixture) open(t *testing.T, dir string) {
 			_ = db.Close()
 		}
 	})
-	clock := f.repo.clock
-	f.db = db
-	f.repo = NewTaskRepository(db, time.UTC, "fixed", 1, 5)
-	f.repo.reconcile.interval, f.repo.clock = 0, clock
-	f.results = NewResultRepository(db, time.UTC)
-	f.results.clock = clock
+	f.serve(db, maxHintsPerQueue, f.repo.clock)
 }
 
 // A dead letter leaves its key. Requeued, it goes to the end of its line, because
@@ -788,8 +782,7 @@ func TestDueTasksWaitForRoomInMemory(t *testing.T) {
 	t.Parallel()
 	const cmd, tasks = domain.Command("key-crowded"), 9
 	f := newChangeFixture(t)
-	f.repo = newTaskRepository(f.db, time.UTC, "fixed", 1, 5, 4)
-	f.repo.clock = func() time.Time { return time.Now().Add(f.skew) }
+	f.serve(f.db, 4, f.repo.clock)
 	withPolicy(string(cmd), orderedPolicy, f.db)
 	var want []string
 	for i := range tasks {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -78,6 +79,19 @@ func newChangeFixture(t *testing.T) *changeFixture {
 	results := NewResultRepository(counted.db, time.UTC)
 	results.clock = counted.repo.clock
 	return &changeFixture{countFixture: counted, t: t, results: results}
+}
+
+// serve gives the fixture the store db as a server has it, with hint queues that
+// hold hintCap hints.
+func (f *changeFixture) serve(db *DB, hintCap int, clock func() time.Time) {
+	f.db, f.repo = db, newTaskRepository(db, time.UTC, "fixed", 1, 5, hintCap)
+	f.repo.clock, f.repo.reconcile.interval = clock, 0
+	f.reaper = NewReaper(db, time.UTC, slog.New(slog.DiscardHandler), ReaperOptions{
+		BackoffPolicy: "fixed", BackoffBaseSeconds: 1, BackoffMaxSeconds: 5, OnDelayed: f.repo.NoteDelayed,
+		LeaderReady: f.repo.EnsureLeaderDispatch,
+	})
+	f.results = NewResultRepository(db, time.UTC)
+	f.reaper.now, f.results.clock = clock, clock
 }
 
 // withoutBackoff makes a task whose lease ran out due again at once, in the

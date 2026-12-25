@@ -222,7 +222,7 @@ func (r *TaskRepository) drainHintsLocked() {
 	clear(r.overflow)
 	r.dropLinesLocked()
 	r.queued = make(map[pendingHint]struct{})
-	r.hintKeys = make(map[pendingHint]hintKey)
+	r.hintKeys = make(map[string]keyedHint)
 	for id, f := range r.inflight {
 		r.inflight[id] = flight{own: f.own, key: f.key}
 	}
@@ -326,7 +326,7 @@ func (r *TaskRepository) pushHintLocked(key string, h pendingHint, k hintKey) bo
 	q.push(h)
 	r.queued[h] = struct{}{}
 	if k.name != "" {
-		r.hintKeys[h] = k
+		r.hintKeys[h.id] = keyedHint{hintKey: k, seq: h.seq}
 	}
 	r.db.RaiseSeq(h.seq)
 	return true
@@ -463,7 +463,9 @@ func (r *TaskRepository) dropNextHintLocked(key string) {
 	q := r.queues[key]
 	h, _ := q.pop()
 	delete(r.queued, h)
-	delete(r.hintKeys, h)
+	if _, keyed := r.keyOfHintLocked(h); keyed {
+		delete(r.hintKeys, h.id)
+	}
 	if q.len() == 0 {
 		delete(r.queues, key)
 	}
