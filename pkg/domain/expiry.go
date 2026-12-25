@@ -2,16 +2,8 @@ package domain
 
 import (
 	"context"
-	"errors"
 	"time"
 )
-
-// ErrTaskExpired is intentionally also a not-found error on lease/read paths.
-// Creation maps it to a stable gone response without returning retained metadata.
-var ErrTaskExpired = errors.New("not-found: task_expired")
-
-// ErrAbsoluteExpiryCapacity refuses new acceptance without blocking cleanup.
-var ErrAbsoluteExpiryCapacity = errors.New("absolute_expiry_capacity: metadata capacity is full; review the configured per-shard budget and cleanup health")
 
 type requestedExpiryKey struct{}
 

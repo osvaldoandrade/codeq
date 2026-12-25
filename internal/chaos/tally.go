@@ -11,8 +11,8 @@ type Tally struct {
 	// Counts holds the operations of each kind by outcome.
 	Counts map[Kind]map[Outcome]int
 	// Unknown holds the operations whose outcome is unknown, by kind, HTTP
-	// status and error, so that an answer the server should not give (a 400
-	// for a write it could not replicate, say) stands out.
+	// status and error, so that an answer the server should not give (a 500,
+	// say) stands out.
 	Unknown map[string]int
 	// Faults is the number of faults the nemesis injected.
 	Faults int
@@ -110,7 +110,7 @@ func (t Tally) String() string {
 		if len(c) == 0 {
 			continue
 		}
-		fmt.Fprintf(&b, "%-8s ack %d, rejected %d, unknown %d\n", kind, c[Ack], c[Rejected], c[Unknown])
+		fmt.Fprintf(&b, "%-8s ack %d, rejected %d, not written %d, unknown %d\n", kind, c[Ack], c[Rejected], c[NotWritten], c[Unknown])
 	}
 	fmt.Fprintf(&b, "creates sent again: %d (%d answered with the task an earlier copy made); joined by deduplication: %d\n", t.Resent, t.Replayed, t.Joined)
 	fmt.Fprintf(&b, "deliveries: %d (%d tasks delivered more than once); schedule slots seen: %d\n", t.Deliveries, t.Redelivered, t.Slots)

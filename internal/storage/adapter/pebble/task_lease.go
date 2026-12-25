@@ -19,37 +19,24 @@ func (r *TaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenant
 	if err := r.ensureLeaderDispatch(ctx); err != nil {
 		return err
 	}
-	taskJSON, err := r.db.Get(KeyTask(taskID))
+	t, err := r.inProgressTask(taskID, tenantID)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return errors.New("not-found")
-		}
-		return err
-	}
-	var t domain.Task
-	if err := sonic.Unmarshal(taskJSON, &t); err != nil {
-		return fmt.Errorf("unmarshal task: %w", err)
-	}
-	if err := ownedByTenant(&t, tenantID); err != nil {
-		return err
-	}
-	if err := r.db.checkTaskExpiry(&t); err != nil {
 		return err
 	}
 	if t.WorkerID != workerID {
-		return errors.New("not-owner")
+		return domain.ErrNotLeaseOwner
 	}
 
 	now := r.now()
 	until := now.Add(time.Duration(extendSeconds) * time.Second).UTC()
-	until, err = r.db.limitTaskLease(&t, until)
+	until, err = r.db.limitTaskLease(t, until)
 	if err != nil {
 		return err
 	}
-	t.LeaseUntil = taskLeaseText(&t, until)
+	t.LeaseUntil = taskLeaseText(t, until)
 	t.UpdatedAt = now
 	t.LastKnownLocation = domain.LocationInProgress
-	updated, _ := sonic.Marshal(&t)
+	updated, _ := sonic.Marshal(t)
 
 	b := r.db.Batch()
 	defer b.Close()
@@ -57,7 +44,7 @@ func (r *TaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenant
 		return err
 	}
 	// Phase 6 / M2: KeyLease eliminated; lease lives in memory.
-	ttlScore := taskTTLScore(&t, now.Add(taskRetention))
+	ttlScore := taskTTLScore(t, now.Add(taskRetention))
 	if err := b.Set(KeyTTLIndex(ttlScore, taskID), nil, nil); err != nil {
 		return err
 	}
@@ -68,20 +55,42 @@ func (r *TaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenant
 	// returns false if reaper requeued the task between Get and now.
 	// We tolerate that and let the caller see no error (matches the
 	// pre-M2 behavior where Heartbeat blind-set the lease key).
-	r.leases.Extend(taskID, workerID, tenantID, taskLeaseUnix(&t, until))
+	r.leases.Extend(taskID, workerID, tenantID, taskLeaseUnix(t, until))
 	return nil
 }
 
-// ownedByTenant is the first check of every lease-holder operation: a lease
-// belongs to a worker inside a tenant (ADR 0018 rule 2). A task of another
-// tenant answers "not-found", the error of an unknown task, and it is
-// decided before the task's expiry, worker or status is examined, so the
-// answer says nothing about a task the caller may not see.
-func ownedByTenant(t *domain.Task, tenantID string) error {
-	if t.TenantID != tenantID {
-		return errors.New("not-found")
+// inProgressTask reads the task of a lease-holder operation. Its checks run
+// in the order clients rely on (docs/errors.md):
+//
+//  1. The tenant. A lease belongs to a worker inside a tenant (ADR 0018 rule
+//     2), so a task of another tenant is an unknown task, and the answer says
+//     nothing about it.
+//  2. The deadline of the task.
+//  3. The status. The caller compares the worker only after it: a task that
+//     nobody holds is domain.ErrTaskNotInProgress for every worker, which
+//     tells a worker whose lease was lost that the task moved on.
+func (r *TaskRepository) inProgressTask(taskID, tenantID string) (*domain.Task, error) {
+	taskJSON, err := r.db.Get(KeyTask(taskID))
+	if errors.Is(err, ErrNotFound) {
+		return nil, domain.ErrTaskNotFound
 	}
-	return nil
+	if err != nil {
+		return nil, err
+	}
+	var t domain.Task
+	if err := sonic.Unmarshal(taskJSON, &t); err != nil {
+		return nil, fmt.Errorf("unmarshal task: %w", err)
+	}
+	if t.TenantID != tenantID {
+		return nil, domain.ErrTaskNotFound
+	}
+	if err := r.db.checkTaskExpiry(&t); err != nil {
+		return nil, err
+	}
+	if t.Status != domain.StatusInProgress {
+		return nil, domain.ErrTaskNotInProgress
+	}
+	return &t, nil
 }
 
 // Progress replaces the progress value of an in-progress task leased to
@@ -92,33 +101,17 @@ func (r *TaskRepository) Progress(ctx context.Context, taskID, workerID, tenantI
 	if err := r.ensureLeaderDispatch(ctx); err != nil {
 		return err
 	}
-	taskJSON, err := r.db.Get(KeyTask(taskID))
+	t, err := r.inProgressTask(taskID, tenantID)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return errors.New("not-found")
-		}
-		return err
-	}
-	var t domain.Task
-	if err := sonic.Unmarshal(taskJSON, &t); err != nil {
-		return fmt.Errorf("unmarshal task: %w", err)
-	}
-	if err := ownedByTenant(&t, tenantID); err != nil {
-		return err
-	}
-	if err := r.db.checkTaskExpiry(&t); err != nil {
 		return err
 	}
 	if t.WorkerID != workerID {
-		return errors.New("not-owner")
-	}
-	if t.Status != domain.StatusInProgress {
-		return errors.New("not-in-progress")
+		return domain.ErrNotLeaseOwner
 	}
 
 	t.Progress = progress
 	t.UpdatedAt = r.now()
-	updated, err := sonic.Marshal(&t)
+	updated, err := sonic.Marshal(t)
 	if err != nil {
 		return fmt.Errorf("marshal task: %w", err)
 	}
@@ -137,28 +130,12 @@ func (r *TaskRepository) Abandon(ctx context.Context, taskID, workerID, tenantID
 	if err := r.ensureLeaderDispatch(ctx); err != nil {
 		return err
 	}
-	taskJSON, err := r.db.Get(KeyTask(taskID))
+	t, err := r.inProgressTask(taskID, tenantID)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return errors.New("not-found")
-		}
-		return err
-	}
-	var t domain.Task
-	if err := sonic.Unmarshal(taskJSON, &t); err != nil {
-		return fmt.Errorf("unmarshal task: %w", err)
-	}
-	if err := ownedByTenant(&t, tenantID); err != nil {
-		return err
-	}
-	if err := r.db.checkTaskExpiry(&t); err != nil {
 		return err
 	}
 	if workerID != "" && t.WorkerID != workerID {
-		return errors.New("not-owner")
-	}
-	if t.Status != domain.StatusInProgress {
-		return errors.New("not-in-progress")
+		return domain.ErrNotLeaseOwner
 	}
 
 	now := r.now()
@@ -167,7 +144,7 @@ func (r *TaskRepository) Abandon(ctx context.Context, taskID, workerID, tenantID
 	t.WorkerID = ""
 	t.LeaseUntil = ""
 	t.UpdatedAt = now
-	updated, _ := sonic.Marshal(&t)
+	updated, _ := sonic.Marshal(t)
 	prio := coretask.NormalizePriority(t.Priority)
 	seq := r.db.NextSeq()
 
@@ -199,28 +176,12 @@ func (r *TaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID st
 	if err := r.ensureLeaderDispatch(ctx); err != nil {
 		return 0, false, err
 	}
-	taskJSON, err := r.db.Get(KeyTask(taskID))
+	t, err := r.inProgressTask(taskID, tenantID)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return 0, false, errors.New("not-found")
-		}
-		return 0, false, err
-	}
-	var t domain.Task
-	if err := sonic.Unmarshal(taskJSON, &t); err != nil {
-		return 0, false, fmt.Errorf("unmarshal task: %w", err)
-	}
-	if err := ownedByTenant(&t, tenantID); err != nil {
-		return 0, false, err
-	}
-	if err := r.db.checkTaskExpiry(&t); err != nil {
 		return 0, false, err
 	}
 	if workerID != "" && t.WorkerID != workerID {
-		return 0, false, errors.New("not-owner")
-	}
-	if t.Status != domain.StatusInProgress {
-		return 0, false, errors.New("not-in-progress")
+		return 0, false, domain.ErrNotLeaseOwner
 	}
 	if t.MaxAttempts <= 0 {
 		t.MaxAttempts = maxAttemptsDefault
@@ -241,7 +202,7 @@ func (r *TaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID st
 		t.LeaseUntil = ""
 		t.Error = reason
 		t.UpdatedAt = now
-		updated, _ := sonic.Marshal(&t)
+		updated, _ := sonic.Marshal(t)
 
 		b := r.db.Batch()
 		defer b.Close()
@@ -267,7 +228,7 @@ func (r *TaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID st
 	}
 
 	if delaySeconds <= 0 {
-		return r.requeueNow(&t, taskID)
+		return r.requeueNow(t, taskID)
 	}
 
 	visibleAt := now.Add(time.Duration(delaySeconds) * time.Second).UTC()
@@ -277,7 +238,7 @@ func (r *TaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID st
 	t.LeaseUntil = ""
 	t.Error = ""
 	t.UpdatedAt = now
-	updated, _ := sonic.Marshal(&t)
+	updated, _ := sonic.Marshal(t)
 
 	b := r.db.Batch()
 	defer b.Close()

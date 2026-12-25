@@ -1,0 +1,31 @@
+package server
+
+import (
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
+	"github.com/osvaldoandrade/codeq/pkg/config"
+)
+
+const (
+	// maxControlBodyBytes bounds the body of every request that carries no
+	// payload: a claim, a heartbeat, a nack, a progress report, a topic, a
+	// schedule. limits.maxBodyBytes is for payloads and does not apply to
+	// them.
+	maxControlBodyBytes = 1 << 20
+
+	// streamMessageFactor is the room a stream message has above
+	// limits.maxBodyBytes, and minStreamMessageBytes what it has at least.
+	streamMessageFactor   = 4
+	minStreamMessageBytes = 1 << 20
+)
+
+// declaredLimits returns the limits the configuration declares, with the
+// default in place of each one it does not set.
+func declaredLimits(cfg *config.Config) limits.Limits { return limits.Limits(cfg.Limits.OrDefaults()) }
+
+// maxStreamMessageBytes is the largest message the gRPC listeners receive. It
+// follows limits.maxBodyBytes and leaves room for the other fields of a batch,
+// so a message somewhat over the limit is still read and its acks say
+// payload_too_large. A larger one ends the stream with RESOURCE_EXHAUSTED.
+func maxStreamMessageBytes(declared limits.Limits) int {
+	return int(max(streamMessageFactor*declared.MaxBodyBytes, minStreamMessageBytes))
+}

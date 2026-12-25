@@ -83,7 +83,7 @@ func TestStorageGuardHTTPRefusesCreatesButDrains(t *testing.T) {
 	var refused map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&refused)
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusTooManyRequests || refused["error"] != domain.StorageCapacityCode || resp.Header.Get("Retry-After") == "" {
+	if resp.StatusCode != http.StatusTooManyRequests || refused["error"] != domain.ErrStorageCapacity.Code || resp.Header.Get("Retry-After") == "" {
 		t.Fatalf("create above threshold: %d %v retry=%q", resp.StatusCode, refused, resp.Header.Get("Retry-After"))
 	}
 
@@ -94,7 +94,7 @@ func TestStorageGuardHTTPRefusesCreatesButDrains(t *testing.T) {
 		} `json:"results"`
 	}
 	if status, raw := doJSON(t, ctx, http.MethodPost, srv.URL+"/v1/codeq/tasks/batch", "dev-token", batch, &batchResp); status != http.StatusOK ||
-		len(batchResp.Results) != 1 || batchResp.Results[0].Error != domain.StorageCapacityCode {
+		len(batchResp.Results) != 1 || batchResp.Results[0].Error != domain.ErrStorageCapacity.Code {
 		t.Fatalf("batch above threshold: %d %s", status, raw)
 	}
 
@@ -142,7 +142,7 @@ func TestStorageGuardStartupReleasesReserveOnFullVolume(t *testing.T) {
 		t.Fatalf("reserve survived startup on a full volume: %v", err)
 	}
 	body := map[string]any{keyCommand: storageGuardCommand, keyPayload: map[string]int{"n": 1}}
-	if status, raw := doJSON(t, context.Background(), http.MethodPost, srv.URL+"/v1/codeq/tasks", "dev-token", body, nil); status != http.StatusTooManyRequests || !strings.Contains(raw, domain.StorageCapacityCode) {
+	if status, raw := doJSON(t, context.Background(), http.MethodPost, srv.URL+"/v1/codeq/tasks", "dev-token", body, nil); status != http.StatusTooManyRequests || !strings.Contains(raw, domain.ErrStorageCapacity.Code) {
 		t.Fatalf("create on a 96%%-full volume: %d %s", status, raw)
 	}
 }

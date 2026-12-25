@@ -6,9 +6,17 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 type raftReadinessVerifier interface{ VerifyReadiness(context.Context) error }
+
+var (
+	errQuorumNotVerified = domain.ErrNotReady.Withf("this node has not verified a quorum for every Raft group")
+	errVerifyingQuorum   = domain.ErrNotReady.Withf("another verification is running")
+)
 
 // registerRaftReadiness exposes bounded, data-free local quorum observations.
 // It is not a liveness probe: followers and partitioned leaders return 503.
@@ -20,7 +28,7 @@ func registerRaftReadiness(app *Application) {
 		case busy <- struct{}{}:
 			defer func() { <-busy }()
 		default:
-			c.Status(http.StatusServiceUnavailable)
+			apierror.Write(c, errVerifyingQuorum)
 			return
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
@@ -36,10 +44,11 @@ func registerRaftReadiness(app *Application) {
 				verified = append(verified, index)
 			}
 		}
-		status := http.StatusServiceUnavailable
-		if len(app.RaftGroups) > 0 && len(verified) == len(app.RaftGroups) {
-			status = http.StatusOK
+		view := gin.H{"schemaVersion": "raft-readiness/v1", "selfId": selfID, "numGroups": len(app.RaftGroups), "verifiedGroups": verified}
+		if len(app.RaftGroups) == 0 || len(verified) != len(app.RaftGroups) {
+			apierror.Write(c, errQuorumNotVerified, view)
+			return
 		}
-		c.JSON(status, gin.H{"schemaVersion": "raft-readiness/v1", "selfId": selfID, "numGroups": len(app.RaftGroups), "verifiedGroups": verified})
+		c.JSON(http.StatusOK, view)
 	})
 }

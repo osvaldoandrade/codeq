@@ -2,7 +2,6 @@ package tasks
 
 import (
 	"context"
-	"net/http"
 
 	"github.com/gin-gonic/gin"
 
@@ -11,24 +10,25 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
+// Reasons of the binding-denial metric.
 const (
 	reasonEventType = "event_type_not_allowed"
 	reasonWebhook   = "webhook_not_allowed"
 	reasonNotOwner  = "not_owner"
 )
 
-// publishDenial returns the stable error code and metric reason when a
-// Publish binding must not enqueue the task, or empty strings when allowed.
-// The command must equal the token's single event type and webhooks are
-// refused outright (platform ADR-0022 C1.2).
-func publishDenial(scope *authclaims.BindingScope, cmd domain.Command, webhook string) (string, string) {
+// publishDenial returns the error and the metric reason when a Publish
+// binding must not enqueue the task, or nil when it may. The command must
+// equal the token's single event type and webhooks are refused outright
+// (platform ADR-0022 C1.2).
+func publishDenial(scope *authclaims.BindingScope, cmd domain.Command, webhook string) (*domain.Error, string) {
 	if string(cmd) != scope.EventType {
-		return middleware.CodeEventTypeNotAllow, reasonEventType
+		return domain.ErrEventTypeNotAllowed, reasonEventType
 	}
 	if webhook != "" {
-		return middleware.CodeWebhookNotAllowed, reasonWebhook
+		return domain.ErrWebhookNotAllowed, reasonWebhook
 	}
-	return "", ""
+	return nil, ""
 }
 
 // bindingOwnsTask applies the strict Subscribe-binding owner rule: the task
@@ -45,7 +45,7 @@ func bindingOwnsTask(scope *authclaims.BindingScope, task *domain.Task) bool {
 type taskLookup func(ctx context.Context, id string) *domain.Task
 
 // denyUnlessBindingOwner refuses a binding-scoped worker request for a task
-// it does not own. Missing and foreign tasks give the same 403 not-owner so
+// it does not own. Missing and foreign tasks give the same not_lease_owner so
 // the route is not an existence oracle. Other token kinds pass unchanged.
 func denyUnlessBindingOwner(c *gin.Context, taskID string, lookup taskLookup) bool {
 	scope, ok := middleware.GetBindingScope(c)
@@ -55,7 +55,7 @@ func denyUnlessBindingOwner(c *gin.Context, taskID string, lookup taskLookup) bo
 	if bindingOwnsTask(scope, lookup(c.Request.Context(), taskID)) {
 		return false
 	}
-	middleware.DenyBinding(c, scope, http.StatusForbidden, middleware.CodeNotOwner, reasonNotOwner, nil)
+	middleware.DenyBinding(c, scope, domain.ErrNotLeaseOwner, reasonNotOwner)
 	return true
 }
 

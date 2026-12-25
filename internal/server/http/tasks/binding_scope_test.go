@@ -21,13 +21,12 @@ const (
 	otherTenant      = "other"
 	keyCommand       = "command"
 	keyTasks         = "tasks"
-	taskNotFoundBody = `{"error":"task not found"}`
+	taskNotFoundBody = `{"error":"task_not_found","message":"no such task"}`
 )
 
 const (
 	topicA     = "topic-a"
 	keyPayload = "payload"
-	keyResult  = "result"
 )
 
 const (
@@ -39,6 +38,9 @@ const (
 	keyStatus = "status"
 	keyTaskID = "taskId"
 )
+
+// errNoResult is what the results service returns for a task without a result.
+var errNoResult = domain.ErrNotFound.Withf("this task has no result yet")
 
 const testSubject = authclaims.BindingSubjectPrefix + "k3s:ns:sa:pod"
 
@@ -98,13 +100,13 @@ func TestBatchCreateBindingIsAllOrNothing(t *testing.T) {
 	}}
 	c, rec := newTestContext(t, jsonBody(t, body))
 	withScope(c, publishScope())
-	NewBatchCreateTaskController(svc).Handle(c)
+	NewBatchCreateTaskController(svc, testLimits).Handle(c)
 	if rec.Code != http.StatusForbidden || atomic.LoadInt32(&calls) != 0 || !bodyHasError(t, rec, "event_type_not_allowed") {
 		t.Fatalf("status %d calls %d body %s", rec.Code, calls, rec.Body.String())
 	}
 	c, rec = newTestContext(t, jsonBody(t, map[string]any{keyTasks: body[keyTasks].([]any)[:2]}))
 	withScope(c, publishScope())
-	NewBatchCreateTaskController(svc).Handle(c)
+	NewBatchCreateTaskController(svc, testLimits).Handle(c)
 	if rec.Code != http.StatusOK || atomic.LoadInt32(&calls) != 2 {
 		t.Fatalf("authorized batch: status %d calls %d", rec.Code, calls)
 	}
@@ -140,7 +142,8 @@ func TestGetTaskVisibility(t *testing.T) {
 		"binding other command":  {&domain.Task{TenantID: bindingTenant, Command: topicB}, nil, bindingTenant, publishScope(), http.StatusNotFound},
 		"nil task without error": {nil, nil, bindingTenant, nil, http.StatusNotFound},
 		"missing tenant context": {ownTask("t"), nil, "", nil, http.StatusNotFound},
-		"lookup error":           {nil, errors.New("boom"), bindingTenant, nil, http.StatusNotFound},
+		"missing task":           {nil, domain.ErrTaskNotFound, bindingTenant, nil, http.StatusNotFound},
+		"lookup error":           {nil, errors.New("boom"), bindingTenant, nil, http.StatusInternalServerError},
 	}
 	for name, tc := range cases {
 		c, rec := newTestContext(t, jsonBody(t, map[string]any{}))
@@ -152,8 +155,11 @@ func TestGetTaskVisibility(t *testing.T) {
 		if rec.Code != tc.status {
 			t.Fatalf("%s: status %d, want %d", name, rec.Code, tc.status)
 		}
-		if tc.status == http.StatusNotFound && rec.Body.String() != `{"error":"not found"}` {
+		if tc.status == http.StatusNotFound && rec.Body.String() != taskNotFoundBody {
 			t.Fatalf("%s: body %s", name, rec.Body.String())
+		}
+		if tc.status == http.StatusInternalServerError {
+			expectError(t, name, rec, domain.ErrInternal)
 		}
 	}
 }
@@ -179,7 +185,7 @@ func TestBindingOwnerPrecheck(t *testing.T) {
 		if tc.owned != (rec.Code == http.StatusOK) || tc.owned != (svc.hits == 1) {
 			t.Fatalf("%s: status %d hits %d", name, rec.Code, svc.hits)
 		}
-		if !tc.owned && !bodyHasError(t, rec, "not-owner") {
+		if !tc.owned && !bodyHasError(t, rec, domain.ErrNotLeaseOwner.Code) {
 			t.Fatalf("%s: body %s", name, rec.Body.String())
 		}
 	}
@@ -208,22 +214,22 @@ func (r *resultStub) BatchSubmit(ctx context.Context, items []domain.BatchSubmit
 func TestBatchResultsBindingEdgeCases(t *testing.T) {
 	body := map[string]any{keyResults: []any{map[string]any{keyTaskID: "t1", keyStatus: string(domain.StatusCompleted), keyResult: map[string]any{}}}}
 	foreign := &resultStub{get: func(int32) (*domain.ResultRecord, *domain.Task, error) {
-		return nil, &domain.Task{TenantID: otherTenant}, errors.New("result not found")
+		return nil, &domain.Task{TenantID: otherTenant}, errNoResult
 	}}
 	c, rec := newTestContext(t, jsonBody(t, body))
 	withScope(c, subscribeScope())
 	setWorkerClaims(c, testSubject, []string{topicA})
-	NewBatchSubmitResultController(foreign).Handle(c)
-	if rec.Code != http.StatusOK || foreign.batches != 0 || !bodyContains(rec, `"error":"not-owner"`) {
+	NewBatchSubmitResultController(foreign, testLimits).Handle(c)
+	if rec.Code != http.StatusOK || foreign.batches != 0 || !bodyContains(rec, `"error":"not_lease_owner"`) {
 		t.Fatalf("all refused: status %d batches %d body %s", rec.Code, foreign.batches, rec.Body.String())
 	}
 	short := &resultStub{short: true, get: func(int32) (*domain.ResultRecord, *domain.Task, error) {
-		return nil, ownTask("t1"), errors.New("result not found")
+		return nil, ownTask("t1"), errNoResult
 	}}
 	c, rec = newTestContext(t, jsonBody(t, body))
 	withScope(c, subscribeScope())
 	setWorkerClaims(c, testSubject, []string{topicA})
-	NewBatchSubmitResultController(short).Handle(c)
+	NewBatchSubmitResultController(short, testLimits).Handle(c)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("mismatched count: status %d", rec.Code)
 	}
@@ -239,25 +245,25 @@ func TestGetResultLongPollVisibility(t *testing.T) {
 	}{
 		"result appears during wait": {func(n int32) (*domain.ResultRecord, *domain.Task, error) {
 			if n < 3 {
-				return nil, own, errors.New("result not found")
+				return nil, own, errNoResult
 			}
 			return &domain.ResultRecord{TaskID: "t"}, own, nil
 		}, http.StatusOK, `"result":{"taskId":"t"`},
 		"task becomes foreign during wait": {func(n int32) (*domain.ResultRecord, *domain.Task, error) {
 			if n < 2 {
-				return nil, own, errors.New("result not found")
+				return nil, own, errNoResult
 			}
-			return nil, foreign, errors.New("result not found")
+			return nil, foreign, errNoResult
 		}, http.StatusNotFound, taskNotFoundBody},
 		"foreign without result returns immediately": {func(int32) (*domain.ResultRecord, *domain.Task, error) {
-			return nil, foreign, errors.New("result not found")
+			return nil, foreign, errNoResult
 		}, http.StatusNotFound, taskNotFoundBody},
 		"result without task is hidden": {func(int32) (*domain.ResultRecord, *domain.Task, error) {
 			return &domain.ResultRecord{}, nil, nil
 		}, http.StatusNotFound, taskNotFoundBody},
 		"deadline with own task": {func(int32) (*domain.ResultRecord, *domain.Task, error) {
-			return nil, own, errors.New("result not found")
-		}, http.StatusNotFound, `{"error":"result not found"}`},
+			return nil, own, errNoResult
+		}, http.StatusNotFound, `{"error":"not_found","message":"this task has no result yet"}`},
 	}
 	for name, tc := range cases {
 		gin.SetMode(gin.TestMode)

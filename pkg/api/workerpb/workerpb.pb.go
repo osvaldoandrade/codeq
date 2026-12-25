@@ -948,13 +948,20 @@ func (x *ResultAckBatch) GetAcks() []*ResultAck {
 	return nil
 }
 
+// ResultAck answers one Result. ok=false means it was rejected: code says
+// why, and error_message says it in words. HeartbeatAck, NackAck and
+// AbandonAck work the same way. An operation on a task the worker no longer
+// holds has the code task_not_in_progress, or not_lease_owner once another
+// worker holds it; one on an unknown task has task_not_found.
 type ResultAck struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	TaskId string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
-	// ok=false means the submission was rejected; error_message has the
-	// reason (not-found / not-owner / not-in-progress).
-	Ok            bool   `protobuf:"varint,2,opt,name=ok,proto3" json:"ok,omitempty"`
-	ErrorMessage  string `protobuf:"bytes,3,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	Ok     bool                   `protobuf:"varint,2,opt,name=ok,proto3" json:"ok,omitempty"`
+	// error_message is "<code>: <text>", for a client that predates code.
+	ErrorMessage string `protobuf:"bytes,3,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	// code is the error code of the REST API for the same failure
+	// (docs/errors.md). Empty when ok.
+	Code          string `protobuf:"bytes,4,opt,name=code,proto3" json:"code,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1010,11 +1017,19 @@ func (x *ResultAck) GetErrorMessage() string {
 	return ""
 }
 
+func (x *ResultAck) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
 type HeartbeatAck struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TaskId        string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
 	Ok            bool                   `protobuf:"varint,2,opt,name=ok,proto3" json:"ok,omitempty"`
-	ErrorMessage  string                 `protobuf:"bytes,3,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	ErrorMessage  string                 `protobuf:"bytes,3,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"` // "<code>: <text>"
+	Code          string                 `protobuf:"bytes,4,opt,name=code,proto3" json:"code,omitempty"`                                     // see ResultAck.code
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1070,13 +1085,21 @@ func (x *HeartbeatAck) GetErrorMessage() string {
 	return ""
 }
 
+func (x *HeartbeatAck) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
 type NackAck struct {
 	state               protoimpl.MessageState `protogen:"open.v1"`
 	TaskId              string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
 	Ok                  bool                   `protobuf:"varint,2,opt,name=ok,proto3" json:"ok,omitempty"`
-	ErrorMessage        string                 `protobuf:"bytes,3,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	ErrorMessage        string                 `protobuf:"bytes,3,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"` // "<code>: <text>"
 	AppliedDelaySeconds int32                  `protobuf:"varint,4,opt,name=applied_delay_seconds,json=appliedDelaySeconds,proto3" json:"applied_delay_seconds,omitempty"`
 	Dlq                 bool                   `protobuf:"varint,5,opt,name=dlq,proto3" json:"dlq,omitempty"`
+	Code                string                 `protobuf:"bytes,6,opt,name=code,proto3" json:"code,omitempty"` // see ResultAck.code
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -1146,11 +1169,19 @@ func (x *NackAck) GetDlq() bool {
 	return false
 }
 
+func (x *NackAck) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
 type AbandonAck struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TaskId        string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
 	Ok            bool                   `protobuf:"varint,2,opt,name=ok,proto3" json:"ok,omitempty"`
-	ErrorMessage  string                 `protobuf:"bytes,3,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	ErrorMessage  string                 `protobuf:"bytes,3,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"` // "<code>: <text>"
+	Code          string                 `protobuf:"bytes,4,opt,name=code,proto3" json:"code,omitempty"`                                     // see ResultAck.code
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1206,10 +1237,20 @@ func (x *AbandonAck) GetErrorMessage() string {
 	return ""
 }
 
+func (x *AbandonAck) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+// ServerError is a failure that belongs to no result, heartbeat, nack or
+// abandon: a refused Ready, a missing scope or an unknown event.
 type ServerError struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Message       string                 `protobuf:"bytes,1,opt,name=message,proto3" json:"message,omitempty"`
-	Code          string                 `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Message string                 `protobuf:"bytes,1,opt,name=message,proto3" json:"message,omitempty"`
+	// code is an error code of the REST API (docs/errors.md).
+	Code          string `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1518,26 +1559,30 @@ const file_workerpb_proto_rawDesc = "" +
 	"\tTaskBatch\x12$\n" +
 	"\x05tasks\x18\x01 \x03(\v2\x0e.workerpb.TaskR\x05tasks\"9\n" +
 	"\x0eResultAckBatch\x12'\n" +
-	"\x04acks\x18\x01 \x03(\v2\x13.workerpb.ResultAckR\x04acks\"Y\n" +
+	"\x04acks\x18\x01 \x03(\v2\x13.workerpb.ResultAckR\x04acks\"m\n" +
 	"\tResultAck\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x0e\n" +
 	"\x02ok\x18\x02 \x01(\bR\x02ok\x12#\n" +
-	"\rerror_message\x18\x03 \x01(\tR\ferrorMessage\"\\\n" +
+	"\rerror_message\x18\x03 \x01(\tR\ferrorMessage\x12\x12\n" +
+	"\x04code\x18\x04 \x01(\tR\x04code\"p\n" +
 	"\fHeartbeatAck\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x0e\n" +
 	"\x02ok\x18\x02 \x01(\bR\x02ok\x12#\n" +
-	"\rerror_message\x18\x03 \x01(\tR\ferrorMessage\"\x9d\x01\n" +
+	"\rerror_message\x18\x03 \x01(\tR\ferrorMessage\x12\x12\n" +
+	"\x04code\x18\x04 \x01(\tR\x04code\"\xb1\x01\n" +
 	"\aNackAck\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x0e\n" +
 	"\x02ok\x18\x02 \x01(\bR\x02ok\x12#\n" +
 	"\rerror_message\x18\x03 \x01(\tR\ferrorMessage\x122\n" +
 	"\x15applied_delay_seconds\x18\x04 \x01(\x05R\x13appliedDelaySeconds\x12\x10\n" +
-	"\x03dlq\x18\x05 \x01(\bR\x03dlq\"Z\n" +
+	"\x03dlq\x18\x05 \x01(\bR\x03dlq\x12\x12\n" +
+	"\x04code\x18\x06 \x01(\tR\x04code\"n\n" +
 	"\n" +
 	"AbandonAck\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x0e\n" +
 	"\x02ok\x18\x02 \x01(\bR\x02ok\x12#\n" +
-	"\rerror_message\x18\x03 \x01(\tR\ferrorMessage\";\n" +
+	"\rerror_message\x18\x03 \x01(\tR\ferrorMessage\x12\x12\n" +
+	"\x04code\x18\x04 \x01(\tR\x04code\";\n" +
 	"\vServerError\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x12\x12\n" +
 	"\x04code\x18\x02 \x01(\tR\x04code\"\x82\x04\n" +

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/osvaldoandrade/codeq/internal/server/middleware"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 const progressSubject = "worker-1"
@@ -56,17 +56,20 @@ func TestProgressControllerStoresCompactedValue(t *testing.T) {
 }
 
 func TestProgressControllerMapsRepositoryErrors(t *testing.T) {
-	cases := map[string]int{
-		middleware.CodeNotOwner: http.StatusForbidden,
-		codeNotFound:            http.StatusNotFound,
-		codeNotInProgress:       http.StatusConflict,
-		"disk on fire":          http.StatusInternalServerError,
-	}
-	for msg, want := range cases {
-		svc := &progressScheduler{reportErr: errors.New(msg)}
+	for _, tc := range []struct {
+		err    error
+		want   *domain.Error
+		status int
+	}{
+		{domain.ErrTaskNotFound, domain.ErrTaskNotFound, http.StatusNotFound},
+		{domain.ErrTaskNotInProgress, domain.ErrTaskNotInProgress, http.StatusConflict},
+		{domain.ErrNotLeaseOwner, domain.ErrNotLeaseOwner, http.StatusForbidden},
+		{errors.New("disk on fire"), domain.ErrInternal, http.StatusInternalServerError},
+	} {
+		svc := &progressScheduler{reportErr: tc.err}
 		status, body := postProgress(t, svc, `{"progress":1}`, true)
-		if status != want || !strings.Contains(body, `"error":"`+msg+`"`) {
-			t.Fatalf("%s: status %d body %s, want %d", msg, status, body, want)
+		if status != tc.status || !strings.Contains(body, `"error":"`+tc.want.Code+`"`) || strings.Contains(body, "fire") {
+			t.Fatalf("%v: status %d body %s, want %d %s", tc.err, status, body, tc.status, tc.want.Code)
 		}
 	}
 }
@@ -85,7 +88,7 @@ func TestProgressControllerRejectsInvalidBodies(t *testing.T) {
 	for name, body := range cases {
 		svc := &progressScheduler{}
 		status, resp := postProgress(t, svc, body, true)
-		if status != http.StatusBadRequest || len(svc.reports) != 0 {
+		if status != http.StatusBadRequest || !strings.Contains(resp, `"error":"invalid_request"`) || len(svc.reports) != 0 {
 			t.Fatalf("%s: status %d body %s reports %d", name, status, resp, len(svc.reports))
 		}
 	}
@@ -101,7 +104,7 @@ func TestProgressControllerSizeLimit(t *testing.T) {
 		"body over the read cap": stringProgressBody(maxProgressRequestBytes + 1),
 	} {
 		status, resp := postProgress(t, svc, body, true)
-		if status != http.StatusRequestEntityTooLarge || resp != `{"error":"progress too large"}` {
+		if status != http.StatusRequestEntityTooLarge || !strings.Contains(resp, `"error":"payload_too_large"`) {
 			t.Fatalf("%s: status %d body %s", name, status, resp)
 		}
 	}
@@ -139,7 +142,7 @@ func TestProgressControllerBindingOwnership(t *testing.T) {
 		if rec.Code != tc.want || tc.owned != (len(svc.reports) == 1) {
 			t.Fatalf("%s: status %d reports %d", name, rec.Code, len(svc.reports))
 		}
-		if !tc.owned && !bodyHasError(t, rec, middleware.CodeNotOwner) {
+		if !tc.owned && !bodyHasError(t, rec, domain.ErrNotLeaseOwner.Code) {
 			t.Fatalf("%s: body %s", name, rec.Body.String())
 		}
 	}

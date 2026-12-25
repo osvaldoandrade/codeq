@@ -55,23 +55,22 @@ func (s *bindingSuite) progressLifecycle() {
 	s.expectProgress(id, staticWorkerTok, report, "worker reads progress")
 
 	s.expect(s.postProgress(id, staticWorkerTok, map[string]any{keyProgress: 1, "extra": true}), http.StatusBadRequest, "", "unknown field")
-	s.expect(s.postProgress(id, staticWorkerTok, map[string]any{}), http.StatusBadRequest, "progress is required", "missing progress")
+	s.expect(s.postProgress(id, staticWorkerTok, map[string]any{}), http.StatusBadRequest, "invalid_request", "missing progress")
 	tooLarge := map[string]any{keyProgress: strings.Repeat("x", 64<<10)}
-	s.expect(s.postProgress(id, staticWorkerTok, tooLarge), http.StatusRequestEntityTooLarge, "progress too large", "oversized progress")
-	s.expect(s.postProgress("does-not-exist", staticWorkerTok, map[string]any{keyProgress: 1}), http.StatusNotFound, "not-found", "unknown task")
+	s.expect(s.postProgress(id, staticWorkerTok, tooLarge), http.StatusRequestEntityTooLarge, "payload_too_large", "oversized progress")
+	s.expect(s.postProgress("does-not-exist", staticWorkerTok, map[string]any{keyProgress: 1}), http.StatusNotFound, "task_not_found", "unknown task")
 	s.expectProgress(id, staticProducerTok, report, "refused reports leave progress unchanged")
 
 	s.expect(s.call(http.MethodPost, pathTasks+"/"+id+"/nack", staticWorkerTok, map[string]any{fwdDelay: 0}), http.StatusOK, "", "nack")
 	s.expectProgress(id, staticProducerTok, report, "progress kept after nack")
-	s.expect(s.postProgress(id, staticWorkerTok, map[string]any{keyProgress: 1}), http.StatusForbidden, "not-owner", "progress on a requeued task")
+	s.expect(s.postProgress(id, staticWorkerTok, map[string]any{keyProgress: 1}), http.StatusConflict, "task_not_in_progress", "progress on a requeued task")
 	if got := s.claimProgressTask(); got != id {
 		s.t.Fatalf("re-claimed %s, want %s", got, id)
 	}
 	s.expectProgress(id, staticWorkerTok, report, "progress visible after re-claim")
 	s.expect(s.postProgress(id, staticWorkerTok, map[string]any{keyProgress: "done"}), http.StatusOK, "", "progress after re-claim")
 	s.expect(s.call(http.MethodPost, pathTasks+"/"+id+"/result", staticWorkerTok, map[string]any{keyStatus: statusCompleted, keyResult: okResult}), http.StatusOK, "", "result")
-	// Completion releases the lease, so the former holder is no longer the owner.
-	s.expect(s.postProgress(id, staticWorkerTok, map[string]any{keyProgress: 2}), http.StatusForbidden, "not-owner", "progress after completion")
+	s.expect(s.postProgress(id, staticWorkerTok, map[string]any{keyProgress: 2}), http.StatusConflict, "task_not_in_progress", "progress after completion")
 	s.expectProgress(id, staticProducerTok, "done", "progress kept after completion")
 }
 
@@ -83,7 +82,7 @@ func (s *bindingSuite) progressBindingOwnership() {
 	id := s.createTask(publish, bindingTopic)
 	s.expect(s.claim(subscribe), http.StatusOK, "", "binding claim")
 	body := map[string]any{keyProgress: map[string]any{"pct": float64(10)}}
-	s.expect(s.postProgress(id, otherPod, body), http.StatusForbidden, "not-owner", "other pod")
+	s.expect(s.postProgress(id, otherPod, body), http.StatusForbidden, "not_lease_owner", "other pod")
 	s.expect(s.postProgress(id, publish, body), http.StatusUnauthorized, "", "publish token")
 	s.expect(s.postProgress(id, subscribe, body), http.StatusOK, "", "binding owner")
 	s.expectProgress(id, publish, body[keyProgress], "publisher reads progress")

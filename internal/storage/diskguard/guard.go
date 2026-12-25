@@ -305,7 +305,7 @@ func (g *Guard) setBlocked(blocked bool, u Usage) {
 			reason = "snapshot_headroom"
 		}
 		g.logger.Warn("storage admission closed: new tasks refused until space is reclaimed",
-			"code", domain.StorageCapacityCode, "reason", reason, "usedRatio", u.UsedFraction(),
+			"code", domain.ErrStorageCapacity.Code, "reason", reason, "usedRatio", u.UsedFraction(),
 			"threshold", eff, "configuredThreshold", g.maxUsed,
 			"snapshotEstimateBytes", fp.EstimateBytes, "snapshotDiskBytes", fp.OnDiskBytes, "snapshotRetain", fp.Retain,
 			"freeBytes", u.FreeBytes, "totalBytes", u.TotalBytes)

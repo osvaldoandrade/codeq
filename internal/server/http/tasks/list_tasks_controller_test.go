@@ -73,12 +73,11 @@ func TestListTasksControllerRejectsBadInput(t *testing.T) {
 		{"foreign cursor", "state=ready&cursor=x", domain.ErrInvalidCursor, 1},
 	} {
 		rec, calls := serveList(t, tc.query, nil, tc.svcErr)
-		if rec.Code != http.StatusBadRequest || len(calls) != tc.calls {
-			t.Fatalf("%s: status %d after %d service calls; want 400 after %d", tc.name, rec.Code, len(calls), tc.calls)
+		expectCode(t, tc.name, rec, domain.ErrInvalidRequest)
+		if len(calls) != tc.calls {
+			t.Fatalf("%s: %d service calls; want %d", tc.name, len(calls), tc.calls)
 		}
 	}
 	rec, _ := serveList(t, "state=ready", nil, errors.New("disk"))
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("storage error: status %d, want 500", rec.Code)
-	}
+	expectError(t, "storage error", rec, domain.ErrInternal)
 }

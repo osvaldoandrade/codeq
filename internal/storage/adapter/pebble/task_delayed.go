@@ -38,7 +38,7 @@ func (r *TaskRepository) moveDueDelayedForTenant(ctx context.Context, cmd domain
 	// fresh seq, and each publish a hint on the queue channel — so the
 	// same task gets claimed twice. Only the second claim wins the
 	// in-progress bit, but BOTH workers think they own it, and the
-	// loser's Submit then fails with 409 not-in-progress once the
+	// loser's Submit then fails with task_not_in_progress once the
 	// first worker finalizes the task. The CAS-flag pattern (vs a
 	// mutex) means concurrent Claim callers don't block waiting for
 	// the sweep — they fall through to the channel pop and pick up
@@ -121,7 +121,7 @@ func (r *TaskRepository) moveDueDelayedForTenant(ctx context.Context, cmd domain
 		// lease can each leave a key with a different jittered score. Once
 		// the first key moved the task, the second would reset a re-claimed
 		// task to PENDING with no worker (its owner's result is then refused
-		// as not-owner) or resurrect a completed one. Drop such a key only.
+		// as not_lease_owner) or resurrect a completed one. Drop such a key only.
 		if _, dup := movedIDs[e.id]; dup || !coretask.AwaitsDelayedMove(&t) {
 			if err := b.Delete(e.delayedKey, nil); err != nil {
 				return moved, err
@@ -252,8 +252,7 @@ func (r *TaskRepository) requeueExpired(ctx context.Context, cmd domain.Command,
 		// the worker comparison is skipped, and the tenant of the task just
 		// read: lease repair acts for the task's own tenant.
 		if _, _, err := r.Nack(ctx, c.id, "", t.TenantID, delaySeconds, maxAttemptsDefault, "LEASE_EXPIRED"); err != nil {
-			msg := err.Error()
-			if strings.Contains(msg, "not-in-progress") || strings.Contains(msg, "not-found") {
+			if leaseIsGone(err) {
 				_ = r.db.Delete(c.inprog)
 				moved++
 				continue
@@ -263,4 +262,10 @@ func (r *TaskRepository) requeueExpired(ctx context.Context, cmd domain.Command,
 		moved++
 	}
 	return moved, nil
+}
+
+// leaseIsGone reports that a lease-holder operation found no lease to act on:
+// the task ended, was requeued, expired or is no longer stored.
+func leaseIsGone(err error) bool {
+	return errors.Is(err, domain.ErrTaskNotInProgress) || errors.Is(err, domain.ErrTaskNotFound) || errors.Is(err, domain.ErrTaskExpired)
 }

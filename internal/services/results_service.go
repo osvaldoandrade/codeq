@@ -2,7 +2,6 @@ package services
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"path"
@@ -12,7 +11,6 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
@@ -22,9 +20,19 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
+// ResultsService stores the results workers submit. Its errors carry the
+// codes of pkg/domain; an error without a code is a failure of the server.
 type ResultsService interface {
+	// Submit stores the result of a task and completes it. It is a
+	// lease-holder operation and fails like the others: see
+	// SchedulerService.Heartbeat.
 	Submit(ctx context.Context, taskID string, req domain.SubmitResultRequest) (*domain.ResultRecord, error)
+	// Get returns a task and its result. A task without a result comes back
+	// with an error that has the code of domain.ErrNotFound.
 	Get(ctx context.Context, taskID string) (*domain.ResultRecord, *domain.Task, error)
+	// BatchSubmit answers for every item. It also returns an error when
+	// storage or replication kept every valid item from being completed;
+	// each of those items carries it too.
 	BatchSubmit(ctx context.Context, items []domain.BatchSubmitItem) ([]domain.BatchSubmitResponse, error)
 }
 
@@ -48,11 +56,14 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 		return nil, err
 	}
 	task, err := s.repo.GetTask(ctx, taskID)
+	if err != nil {
+		return nil, expiredIsUnknown(err)
+	}
 	// A lease belongs to a worker inside a tenant (ADR 0018 rule 2). A task
 	// of another tenant answers as an unknown task does, before its trace
 	// context, worker or status is read.
-	if err != nil || task.TenantID != req.TenantID {
-		return nil, errors.New("task not found")
+	if task.TenantID != req.TenantID {
+		return nil, domain.ErrTaskNotFound
 	}
 
 	taskCtx := tracing.ContextWithRemoteParent(ctx, task.TraceParent, task.TraceState)
@@ -66,13 +77,8 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 	)
 	defer span.End()
 
-	if task.WorkerID != "" && req.WorkerID != "" && task.WorkerID != req.WorkerID {
-		span.SetStatus(codes.Error, "not-owner")
-		return nil, errors.New("not-owner")
-	}
-	if task.Status != domain.StatusInProgress {
-		span.SetStatus(codes.Error, "not-in-progress")
-		return nil, errors.New("not-in-progress")
+	if err := submitterMay(task, req.WorkerID); err != nil {
+		return nil, refused(span, err)
 	}
 
 	var outs []domain.ArtifactOut
@@ -116,7 +122,7 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 					errMu.Lock()
 					if uploadErr == nil {
 						span.RecordError(err)
-						uploadErr = fmt.Errorf("artifact %s base64 decode: %w", artifact.Name, err)
+						uploadErr = domain.ErrInvalidRequest.Withf("artifact %q: 'contentBase64' is not valid base64", artifact.Name)
 					}
 					errMu.Unlock()
 					return
@@ -142,25 +148,12 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 
 		wg.Wait()
 		if uploadErr != nil {
-			span.SetStatus(codes.Error, uploadErr.Error())
-			return nil, uploadErr
+			return nil, refused(span, uploadErr)
 		}
 	}
 
-	switch req.Status {
-	case domain.StatusCompleted:
-		if req.Result == nil {
-			span.SetStatus(codes.Error, "result required")
-			return nil, errors.New("result required when status=COMPLETED")
-		}
-	case domain.StatusFailed:
-		if strings.TrimSpace(req.Error) == "" {
-			span.SetStatus(codes.Error, "error required")
-			return nil, errors.New("error required when status=FAILED")
-		}
-	default:
-		span.SetStatus(codes.Error, "invalid status")
-		return nil, errors.New("invalid status")
+	if err := validateOutcome(req); err != nil {
+		return nil, refused(span, err)
 	}
 
 	rec := domain.ResultRecord{
@@ -173,14 +166,12 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 	}
 	if err := s.repo.SaveResult(taskCtx, rec, task.Command, task.TenantID); err != nil {
 		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		return nil, err
+		return nil, refused(span, expiredIsUnknown(err))
 	}
 
 	if err := s.repo.UpdateTaskOnComplete(taskCtx, taskID, task.Command, task.TenantID, req.Status, req.Error); err != nil {
 		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		return nil, err
+		return nil, refused(span, expiredIsUnknown(err))
 	}
 
 	metrics.TaskCompletedTotal.WithLabelValues(string(task.Command), string(req.Status)).Inc()
@@ -195,14 +186,48 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 	return &rec, nil
 }
 
+// submitterMay reports why workerID may not complete t, with the errors of
+// the other lease-holder operations. The caller has compared the tenant. An
+// empty workerID skips the comparison of the worker.
+func submitterMay(t *domain.Task, workerID string) error {
+	if t.Status != domain.StatusInProgress {
+		return domain.ErrTaskNotInProgress
+	}
+	if t.WorkerID != "" && workerID != "" && t.WorkerID != workerID {
+		return domain.ErrNotLeaseOwner
+	}
+	return nil
+}
+
+// Results that say less than their status requires.
+var (
+	errResultRequired = domain.ErrInvalidRequest.Withf("'result' is required when 'status' is COMPLETED")
+	errErrorRequired  = domain.ErrInvalidRequest.Withf("'error' is required when 'status' is FAILED")
+	errInvalidStatus  = domain.ErrInvalidRequest.Withf("invalid 'status' (use COMPLETED or FAILED)")
+)
+
+// validateOutcome checks that a result carries what its status requires.
+func validateOutcome(req domain.SubmitResultRequest) error {
+	switch req.Status {
+	case domain.StatusCompleted:
+		if req.Result == nil {
+			return errResultRequired
+		}
+	case domain.StatusFailed:
+		if strings.TrimSpace(req.Error) == "" {
+			return errErrorRequired
+		}
+	default:
+		return errInvalidStatus
+	}
+	return nil
+}
+
+// Get returns a task and its result.
 func (s *resultsService) Get(ctx context.Context, taskID string) (*domain.ResultRecord, *domain.Task, error) {
 	task, res, err := s.repo.GetTaskAndResult(ctx, taskID)
 	if err != nil {
-		// Handle case where task exists but result doesn't
-		if task != nil {
-			return nil, task, errors.New("result not found")
-		}
-		return nil, nil, errors.New("task not found")
+		return nil, task, expiredIsUnknown(err)
 	}
 	return res, task, nil
 }
@@ -227,11 +252,7 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 		// On batch fetch error, fall back to individual submissions
 		for i, item := range items {
 			rec, err := s.Submit(ctx, item.TaskID, item.SubmitResultRequest)
-			if err != nil {
-				responses[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Error: err.Error()}
-			} else {
-				responses[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Result: rec}
-			}
+			responses[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Result: rec, Err: err}
 		}
 		return responses, nil
 	}
@@ -246,7 +267,7 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 	now := s.now().In(s.loc)
 
 	for i, item := range items {
-		if responses[i].Error != "" {
+		if responses[i].Err != nil {
 			continue // refused by the leader gate
 		}
 		req := item.SubmitResultRequest
@@ -254,36 +275,15 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 		// A task of another tenant answers as an unknown task does.
 		task, ok := tasks[item.TaskID]
 		if !ok || task.TenantID != req.TenantID {
-			responses[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Error: "task not found"}
+			responses[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Err: domain.ErrTaskNotFound}
 			continue
 		}
-
-		// Validate worker ownership
-		if task.WorkerID != "" && req.WorkerID != "" && task.WorkerID != req.WorkerID {
-			responses[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Error: "not-owner"}
-			continue
+		err := submitterMay(task, req.WorkerID)
+		if err == nil {
+			err = validateOutcome(req)
 		}
-
-		// Validate task status
-		if task.Status != domain.StatusInProgress {
-			responses[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Error: "not-in-progress"}
-			continue
-		}
-
-		// Validate result status and fields
-		switch req.Status {
-		case domain.StatusCompleted:
-			if req.Result == nil {
-				responses[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Error: "result required when status=COMPLETED"}
-				continue
-			}
-		case domain.StatusFailed:
-			if strings.TrimSpace(req.Error) == "" {
-				responses[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Error: "error required when status=FAILED"}
-				continue
-			}
-		default:
-			responses[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Error: "invalid status"}
+		if err != nil {
+			responses[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Err: err}
 			continue
 		}
 
@@ -314,23 +314,34 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 	// Batch save all results. Pass cmd+tenant from the corresponding taskDeletes
 	// entry (built in lockstep with resultRecords) so the sharded wrapper routes
 	// directly to the right shard instead of fanning out per record.
+	//
+	// Only a task whose result was stored is completed below. The error of an
+	// item says what happened to its task, so a refused one is left in progress
+	// for the worker to submit again.
+	saved := 0
+	var saveErr error
 	for i, rec := range resultRecords {
 		td := taskDeletes[i]
 		if err := s.repo.SaveResult(ctx, rec, td.Command, td.TenantID); err != nil {
-			responses[indexMap[i]] = domain.BatchSubmitResponse{TaskID: items[indexMap[i]].TaskID, Error: err.Error()}
+			saveErr = expiredIsUnknown(err)
+			responses[indexMap[i]] = domain.BatchSubmitResponse{TaskID: items[indexMap[i]].TaskID, Err: saveErr}
+			continue
 		}
+		resultRecords[saved], taskCompletions[saved], indexMap[saved] = rec, taskCompletions[i], indexMap[i]
+		saved++
 	}
+	if saved == 0 {
+		return responses, saveErr
+	}
+	resultRecords, taskCompletions, indexMap = resultRecords[:saved], taskCompletions[:saved], indexMap[:saved]
 
 	// Batch update tasks (RTT: 1 for all task updates)
-	if len(taskCompletions) > 0 {
-		if err := s.repo.BatchUpdateTasksOnComplete(ctx, taskCompletions); err != nil {
-			// Mark all as failed
-			for i := range taskCompletions {
-				responses[indexMap[i]].Error = err.Error()
-				responses[indexMap[i]].Result = nil
-			}
-			return responses, err
+	if err := s.repo.BatchUpdateTasksOnComplete(ctx, taskCompletions); err != nil {
+		err = expiredIsUnknown(err)
+		for i := range taskCompletions {
+			responses[indexMap[i]] = domain.BatchSubmitResponse{TaskID: items[indexMap[i]].TaskID, Err: err}
 		}
+		return responses, err
 	}
 
 	// inprog removal + lease deletion are part of BatchUpdateTasksOnComplete's
@@ -339,11 +350,9 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 	// Populate successful responses
 	for i := range resultRecords {
 		origIdx := indexMap[i]
-		if responses[origIdx].Error == "" {
-			responses[origIdx] = domain.BatchSubmitResponse{
-				TaskID: items[origIdx].TaskID,
-				Result: &resultRecords[i],
-			}
+		responses[origIdx] = domain.BatchSubmitResponse{
+			TaskID: items[origIdx].TaskID,
+			Result: &resultRecords[i],
 		}
 	}
 
@@ -353,11 +362,7 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 	if s.callback != nil {
 		callbackCtx := context.WithoutCancel(ctx)
 		for i := range resultRecords {
-			origIdx := indexMap[i]
-			if responses[origIdx].Error != "" {
-				continue
-			}
-			task, ok := tasks[items[origIdx].TaskID]
+			task, ok := tasks[items[indexMap[i]].TaskID]
 			if !ok || task == nil {
 				continue
 			}
@@ -378,7 +383,7 @@ func (s *resultsService) submittable(ctx context.Context, items []domain.BatchSu
 	var refused error
 	for i, item := range items {
 		if err := s.repo.RequireCurrentLeader(ctx, item.TaskID); err != nil {
-			responses[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Error: err.Error()}
+			responses[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Err: err}
 			if refused == nil {
 				refused = err
 			}

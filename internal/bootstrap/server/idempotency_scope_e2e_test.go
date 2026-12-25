@@ -95,9 +95,9 @@ func (s *bindingSuite) idempotencyTenantScope() {
 	// A NUL in a client key could write a component of a stored key: refused
 	// for every token kind.
 	forged := s.createWithKey(staticProducerTok, bindingTopic, tenantConveste+"\x00"+bindingTopic+"\x00"+idemKey, 1)
-	s.expect(forged, http.StatusBadRequest, "invalid 'idempotencyKey'", "NUL in key")
+	s.expect(forged, http.StatusBadRequest, "invalid_request", "NUL in key")
 	forged = s.createWithKey(s.adminToken(idemOtherTenant), bindingTopic, idemLocalTenant+"\x00"+idemKey, 1)
-	s.expect(forged, http.StatusBadRequest, "invalid 'idempotencyKey'", "another tenant's stored key as a client key")
+	s.expect(forged, http.StatusBadRequest, "invalid_request", "another tenant's stored key as a client key")
 }
 
 func (s *bindingSuite) idempotencyBindingNamespaces() {
@@ -232,7 +232,7 @@ func (s *bindingSuite) idempotencyProducerStream() {
 	if viaHTTP.body[keyID] != other.TaskId {
 		s.t.Fatalf("HTTP replay of a stream key returned %v, want %s", viaHTTP.body[keyID], other.TaskId)
 	}
-	if ack := s.streamCreate(staticProducerTok, "a\x00b"); ack.Ok || ack.ErrorMessage != "invalid 'idempotencyKey'" {
+	if ack := s.streamCreate(staticProducerTok, "a\x00b"); ack.Ok || ack.Code != "invalid_request" {
 		s.t.Fatalf("NUL key on stream: %v", ack)
 	}
 }

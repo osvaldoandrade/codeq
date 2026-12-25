@@ -5,7 +5,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 type nackController struct{ svc leaseHolder }
@@ -20,16 +22,19 @@ type nackReq struct {
 	Reason       string `json:"reason,omitempty"`
 }
 
+// Handle answers 200 with where the task went, or the error of a lease-holder
+// operation: 404 task_not_found, 409 task_not_in_progress or 403
+// not_lease_owner.
 func (h *nackController) Handle(c *gin.Context) {
 	taskID := c.Param("id")
 	var req nackReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+		respondError(c, apierror.Body(err))
 		return
 	}
 	claims, ok := middleware.GetWorkerClaims(c)
 	if !ok || claims == nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "missing worker claims"})
+		respondError(c, domain.ErrUnauthorized)
 		return
 	}
 	if denyUnlessBindingOwner(c, taskID, schedulerLookup(h.svc.GetTask)) {
@@ -37,19 +42,7 @@ func (h *nackController) Handle(c *gin.Context) {
 	}
 	delay, movedToDLQ, err := h.svc.NackTask(c.Request.Context(), taskID, claims.Subject, middleware.GetTenantID(c), req.DelaySeconds, req.Reason)
 	if err != nil {
-		if maybeForwardLeader(c, err) {
-			return
-		}
-		status := http.StatusInternalServerError
-		switch err.Error() {
-		case "not-owner":
-			status = http.StatusForbidden
-		case "not-found":
-			status = http.StatusNotFound
-		case "not-in-progress":
-			status = http.StatusConflict
-		}
-		c.JSON(status, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	respStatus := "requeued"

@@ -1,0 +1,148 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"reflect"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// TestLimitsDefaults: the documented defaults (docs/limits.md), however the
+// configuration was made.
+func TestLimitsDefaults(t *testing.T) {
+	want := LimitsConfig{MaxBodyBytes: 1048576, MaxDelaySeconds: 2592000, MaxLeaseSeconds: 43200, MaxCreateBatch: 100, MaxResultBatch: 100, MaxClaimBatch: 10}
+	cfg, err := LoadConfigOptional("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Limits != want {
+		t.Errorf("loaded limits = %+v, want %+v", cfg.Limits, want)
+	}
+	if got := (LimitsConfig{}).OrDefaults(); got != want {
+		t.Errorf("limits of a Config built in code = %+v, want %+v", got, want)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("the defaults must validate: %v", err)
+	}
+}
+
+func TestLimitsFromYAMLAndEnvironment(t *testing.T) {
+	path := writeConfig(t, `
+limits:
+  maxBodyBytes: 2097152
+  maxDelaySeconds: 3600
+  maxLeaseSeconds: 900
+  maxCreateBatch: 50
+  maxClaimBatch: 32
+`)
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A key that is not set keeps its default.
+	if want := (LimitsConfig{2097152, 3600, 900, 50, 100, 32}); cfg.Limits != want {
+		t.Errorf("limits = %+v, want %+v", cfg.Limits, want)
+	}
+
+	t.Setenv("LIMITS_MAX_BODY_BYTES", "4194304")
+	t.Setenv("LIMITS_MAX_DELAY_SECONDS", "7200")
+	t.Setenv("LIMITS_MAX_LEASE_SECONDS", "1800")
+	t.Setenv("LIMITS_MAX_CREATE_BATCH", "60")
+	t.Setenv("LIMITS_MAX_RESULT_BATCH", "70")
+	t.Setenv("LIMITS_MAX_CLAIM_BATCH", "16")
+	if cfg, err = LoadConfig(path); err != nil {
+		t.Fatal(err)
+	}
+	if want := (LimitsConfig{4194304, 7200, 1800, 60, 70, 16}); cfg.Limits != want {
+		t.Errorf("limits from the environment = %+v, want %+v", cfg.Limits, want)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("valid limits rejected: %v", err)
+	}
+}
+
+func TestLimitsOutOfRangeStopTheStart(t *testing.T) {
+	base := func() *Config {
+		cfg, err := LoadConfigOptional("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	for name, tc := range map[string]struct {
+		change func(*Config)
+		names  string
+	}{
+		"body too small":         {func(c *Config) { c.Limits.MaxBodyBytes = 100 }, "limits.maxBodyBytes"},
+		"body too large":         {func(c *Config) { c.Limits.MaxBodyBytes = 1 << 40 }, "limits.maxBodyBytes"},
+		"negative delay":         {func(c *Config) { c.Limits.MaxDelaySeconds = -1 }, "limits.maxDelaySeconds"},
+		"negative lease":         {func(c *Config) { c.Limits.MaxLeaseSeconds = -1 }, "limits.maxLeaseSeconds"},
+		"create batch too large": {func(c *Config) { c.Limits.MaxCreateBatch = 1 << 20 }, "limits.maxCreateBatch"},
+		"negative result batch":  {func(c *Config) { c.Limits.MaxResultBatch = -5 }, "limits.maxResultBatch"},
+		"negative claim batch":   {func(c *Config) { c.Limits.MaxClaimBatch = -5 }, "limits.maxClaimBatch"},
+		"default lease too long": {func(c *Config) { c.DefaultLeaseSeconds = 50000 }, "defaultLeaseSeconds (50000) must be at most limits.maxLeaseSeconds (43200)"},
+	} {
+		cfg := base()
+		tc.change(cfg)
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), tc.names) {
+			t.Errorf("%s: Validate = %v, want an error about %s", name, err, tc.names)
+		}
+	}
+
+	// A malformed variable is no default: it stops the start too.
+	t.Setenv("LIMITS_MAX_BODY_BYTES", "1MiB")
+	if err := base().Validate(); err == nil || !strings.Contains(err.Error(), "limits.maxBodyBytes") {
+		t.Errorf("LIMITS_MAX_BODY_BYTES=1MiB: Validate = %v, want an error about limits.maxBodyBytes", err)
+	}
+}
+
+// TestBodyLimitInRaftMode: a follower cannot forward more than 16 MiB, so a
+// larger limit would not be the same on every node.
+func TestBodyLimitInRaftMode(t *testing.T) {
+	cfg, err := LoadConfigOptional("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Raft.Enabled, cfg.Raft.SelfID, cfg.Raft.BindAddr = true, "node-1", "127.0.0.1:7000"
+	cfg.Limits.MaxBodyBytes = MaxRaftBodyBytes
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("16 MiB in Raft mode: %v", err)
+	}
+	cfg.Limits.MaxBodyBytes = MaxRaftBodyBytes + 1
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "limits.maxBodyBytes must be at most 16777216 when raft is enabled") {
+		t.Errorf("more than 16 MiB in Raft mode: Validate = %v", err)
+	}
+	cfg.Raft.Enabled = false
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("more than 16 MiB without Raft: %v", err)
+	}
+}
+
+// TestLimitsAreDocumented holds the table of docs/limits.md to the settings:
+// every key, with its variable and its default.
+func TestLimitsAreDocumented(t *testing.T) {
+	doc, err := os.ReadFile("../../docs/limits.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaults := reflect.ValueOf(LimitsConfig{}.OrDefaults())
+	for i := range defaults.NumField() {
+		key := defaults.Type().Field(i).Tag.Get("yaml")
+		variable := "LIMITS_" + strings.ToUpper(regexp.MustCompile("([A-Z])").ReplaceAllString(key, "_$1"))
+		row := fmt.Sprintf("| `limits.%s` | `%s` | `%d`", key, variable, defaults.Field(i).Int())
+		if !strings.Contains(string(doc), row) {
+			t.Errorf("docs/limits.md has no row that starts with %s", row)
+		}
+		// The variable of the row is the one the loader reads.
+		t.Setenv(variable, "not a number")
+	}
+	cfg, err := LoadConfigOptional("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (LimitsConfig{-1, -1, -1, -1, -1, -1}); cfg.Limits != want {
+		t.Errorf("limits from malformed variables = %+v, want every one refused: %+v", cfg.Limits, want)
+	}
+}

@@ -39,8 +39,8 @@ func TestRoleHeaderIsIgnoredUnlessTheSettingIsOn(t *testing.T) {
 			if code != http.StatusOK || body[claimRole] != "USER" {
 				t.Errorf("%s: X-Role %q gave role %v (status %d), want USER", name, header, body[claimRole], code)
 			}
-			if code, _ := f.do(t, http.MethodGet, pathAdminQueues, tokPlainProducer, roleHeader, header); code != http.StatusUnauthorized {
-				t.Errorf("%s: X-Role %q reached an admin route: status %d, want 401", name, header, code)
+			if code, _ := f.do(t, http.MethodGet, pathAdminQueues, tokPlainProducer, roleHeader, header); code != http.StatusForbidden {
+				t.Errorf("%s: X-Role %q reached an admin route: status %d, want 403", name, header, code)
 			}
 			// The route that accepts either token kind resolves the role
 			// the same way.
@@ -65,8 +65,8 @@ func TestRoleHeaderIsHonoredWithTheSettingWhateverTheEnv(t *testing.T) {
 		if code, body := f.do(t, http.MethodPost, routeTasks, tokPlainProducer); code != http.StatusOK || body[claimRole] != "USER" {
 			t.Errorf("env %q: role without the header = %v (status %d), want USER", env, body[claimRole], code)
 		}
-		if code, _ := f.do(t, http.MethodGet, pathAdminQueues, tokPlainProducer); code != http.StatusUnauthorized {
-			t.Errorf("env %q: admin route without the header: status %d, want 401", env, code)
+		if code, _ := f.do(t, http.MethodGet, pathAdminQueues, tokPlainProducer); code != http.StatusForbidden {
+			t.Errorf("env %q: admin route without the header: status %d, want 403", env, code)
 		}
 	}
 }

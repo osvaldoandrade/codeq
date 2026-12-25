@@ -16,8 +16,6 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-const leaderUnavailableBody = `{"error":"leader_unavailable"}`
-
 func notLeader(url string) error { return &pebble.NotLeaderError{LeaderURL: url} }
 
 // Without a forwarding gate (no Raft), a not-leader error is 503 and
@@ -35,18 +33,17 @@ func TestNotLeaderWithoutForwarderIs503(t *testing.T) {
 		handler gin.HandlerFunc
 		body    string
 	}{
-		"create":      {NewCreateTaskController(sched).Handle, `{"command":"c","payload":1}`},
-		"claim":       {NewClaimTaskController(sched).Handle, `{}`},
-		"batch claim": {NewBatchClaimTaskController(sched).Handle, `{"count":2}`},
+		"create":       {NewCreateTaskController(sched).Handle, `{"command":"c","payload":1}`},
+		"batch create": {NewBatchCreateTaskController(sched, testLimits).Handle, `{"tasks":[{"command":"c","payload":1},{"command":"c","payload":2}]}`},
+		"claim":        {NewClaimTaskController(sched).Handle, `{}`},
+		"batch claim":  {NewBatchClaimTaskController(sched, testLimits).Handle, `{"count":2}`},
 	}
 	for name, tc := range cases {
 		ctx, rec := newTestContext(t, jsonBody(t, nil))
 		ctx.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.body))
 		setWorkerClaims(ctx, "worker-1", []string{"*"})
 		tc.handler(ctx)
-		if rec.Code != http.StatusServiceUnavailable || strings.TrimSpace(rec.Body.String()) != leaderUnavailableBody {
-			t.Fatalf("%s: %d %s", name, rec.Code, rec.Body.String())
-		}
+		expectError(t, name, rec, domain.ErrLeaderUnavailable)
 		if rec.Header().Get("Retry-After") != "1" || rec.Header().Get("Location") != "" {
 			t.Fatalf("%s: headers %v", name, rec.Header())
 		}
@@ -84,7 +81,7 @@ func TestBatchClaimForwardsOnlyWhenNothingClaimed(t *testing.T) {
 		}}
 		gin.SetMode(gin.TestMode)
 		e := gin.New()
-		e.POST("/v1/codeq/tasks/claim/batch", func(c *gin.Context) { setWorkerClaims(c, "worker-1", []string{"*"}) }, fwd.Batch(), NewBatchClaimTaskController(sched).Handle)
+		e.POST("/v1/codeq/tasks/claim/batch", func(c *gin.Context) { setWorkerClaims(c, "worker-1", []string{"*"}) }, fwd.Batch(), NewBatchClaimTaskController(sched, testLimits).Handle)
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/codeq/tasks/claim/batch", strings.NewReader(`{"count":2}`)))
 		return rec

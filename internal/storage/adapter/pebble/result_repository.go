@@ -28,11 +28,13 @@ func NewResultRepository(db *DB, tz *time.Location) *ResultRepository {
 
 func (r *ResultRepository) now() time.Time { return time.Now().In(r.tz) }
 
+// GetTask returns the stored task, or domain.ErrTaskNotFound. A task past its
+// deadline is domain.ErrTaskExpired.
 func (r *ResultRepository) GetTask(ctx context.Context, id string) (*domain.Task, error) {
 	v, err := r.db.Get(KeyTask(id))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return nil, errors.New("not-found")
+			return nil, domain.ErrTaskNotFound
 		}
 		return nil, err
 	}
@@ -47,9 +49,7 @@ func (r *ResultRepository) GetTask(ctx context.Context, id string) (*domain.Task
 }
 
 // SaveResult writes the result record and updates the task's ResultKey
-// pointer in one batch. Returns "not-found" if the task is missing — same
-// contract the redis path uses so the sharded wrapper (irrelevant here
-// since Pebble is single-instance) can detect orphan submits.
+// pointer in one batch. Returns domain.ErrTaskNotFound if the task is missing.
 //
 // It writes back the body it reads, so on Raft the read comes after the
 // leader gate: a body older than the log would undo what the previous leader
@@ -61,7 +61,7 @@ func (r *ResultRepository) SaveResult(ctx context.Context, rec domain.ResultReco
 	taskJSON, err := r.db.Get(KeyTask(rec.TaskID))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return errors.New("not-found")
+			return domain.ErrTaskNotFound
 		}
 		return err
 	}
@@ -91,6 +91,11 @@ func (r *ResultRepository) SaveResult(ctx context.Context, rec domain.ResultReco
 	return r.db.CommitBatch(b)
 }
 
+// errNoResult answers a read of a result that was never submitted.
+var errNoResult = domain.ErrNotFound.Withf("this task has no result yet")
+
+// GetResult returns the stored result, or an error with the code of
+// domain.ErrNotFound.
 func (r *ResultRepository) GetResult(ctx context.Context, id string) (*domain.ResultRecord, error) {
 	// Legacy orphan-result behavior is preserved. Absolute results are visible
 	// only while their accepted task remains live.
@@ -104,7 +109,7 @@ func (r *ResultRepository) GetResult(ctx context.Context, id string) (*domain.Re
 	v, err := r.db.Get(KeyResult(id))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return nil, errors.New("not-found")
+			return nil, errNoResult
 		}
 		return nil, err
 	}
@@ -115,14 +120,16 @@ func (r *ResultRepository) GetResult(ctx context.Context, id string) (*domain.Re
 	return &rec, nil
 }
 
+// GetTaskAndResult returns the task and its result. The error says which of
+// the two is missing, and the task comes back even when it has no result.
 func (r *ResultRepository) GetTaskAndResult(ctx context.Context, id string) (*domain.Task, *domain.ResultRecord, error) {
-	t, terr := r.GetTask(ctx, id)
-	if terr != nil {
-		return nil, nil, errors.New("task not-found")
+	t, err := r.GetTask(ctx, id)
+	if err != nil {
+		return nil, nil, err
 	}
-	rec, rerr := r.GetResult(ctx, id)
-	if rerr != nil {
-		return t, nil, errors.New("result not-found")
+	rec, err := r.GetResult(ctx, id)
+	if err != nil {
+		return t, nil, err
 	}
 	return t, rec, nil
 }
@@ -138,7 +145,7 @@ func (r *ResultRepository) UpdateTaskOnComplete(ctx context.Context, id string, 
 	taskJSON, err := r.db.Get(KeyTask(id))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return errors.New("not-found")
+			return domain.ErrTaskNotFound
 		}
 		return err
 	}
@@ -258,7 +265,7 @@ func (r *ResultRepository) BatchUpdateTasksOnComplete(ctx context.Context, updat
 	for _, u := range updates {
 		t, ok := tasks[u.ID]
 		if !ok {
-			return fmt.Errorf("task %s not found", u.ID)
+			return fmt.Errorf("task %s: %w", u.ID, domain.ErrTaskNotFound)
 		}
 		if t.ExpiresAt != nil && u.Status == domain.StatusCompleted {
 			// Retired individually after the rest commits (ADR 0012).
@@ -285,20 +292,34 @@ func (r *ResultRepository) BatchUpdateTasksOnComplete(ctx context.Context, updat
 			return err
 		}
 	}
+	committed := 0
 	if !b.Empty() {
 		if err := r.db.CommitBatch(b); err != nil {
 			return err
 		}
+		committed++
 	}
 	for _, u := range updates {
 		r.db.Leases.Delete(u.ID)
 	}
 	for _, t := range acknowledged {
 		if err := r.db.retireCompletedAbsolute(t); err != nil {
-			return fmt.Errorf("task %s: %w", t.ID, err)
+			return partlyApplied(committed, fmt.Errorf("task %s: %w", t.ID, err))
 		}
+		committed++
 	}
 	return nil
+}
+
+// partlyApplied returns the error of a call that writes in several commits
+// and failed after the given number of them. The one error stands for every
+// item of the call, and some of the items are written, so its code is
+// domain.ErrOutcomeUnknown whatever the code of err says about the last one.
+func partlyApplied(commits int, err error) error {
+	if commits == 0 {
+		return err
+	}
+	return fmt.Errorf("after %d commits: %w: %w", commits, err, domain.ErrOutcomeUnknown)
 }
 
 func (r *ResultRepository) BatchRemoveFromInprogAndClearLease(ctx context.Context, deletes []domain.TaskDeleteInfo) error {

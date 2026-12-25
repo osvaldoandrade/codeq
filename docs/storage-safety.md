@@ -13,11 +13,10 @@ The guard samples the filesystem holding the data path (`statfs`, space
 available to the non-root process) every `checkIntervalSeconds`. At or above
 `admissionMaxUsedFraction` used, **new** task creation is refused:
 
-- `POST /v1/codeq/tasks`: HTTP 429, `Retry-After: 30`,
-  `{"error":"storage_capacity", ...}`; batch items report `storage_capacity`;
-  the producer gRPC stream acks with an `ErrorMessage` prefixed `storage_capacity:`;
-  a recurring schedule fire is refused and retried on the next runner tick
-  (the slot is not lost).
+- `POST /v1/codeq/tasks` answers `429` with the code `storage_capacity` and
+  `Retry-After: 30`; batch items and the acks of the producer stream have the
+  same code ([errors](errors.md)); a recurring schedule fire is refused and
+  retried on the next runner tick (the slot is not lost).
 - Idempotent and deduplicated replays of existing tasks are still answered.
 - Claims, lease renewals, progress, results, nacks, abandons, deletions,
   cleanup, compaction and Raft replication are never refused, so the queue

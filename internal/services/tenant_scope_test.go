@@ -138,7 +138,7 @@ func TestLeaseHolderOperationsOfAnotherTenantAnswerAsUnknown(t *testing.T) {
 	unknown := schedulerLeaseCalls(scheduler, "no-such-task", scopeWorker, scopeTenantB)
 	for _, tenant := range []string{scopeTenantB, "", "tenant-a-2"} {
 		for op, err := range schedulerLeaseCalls(scheduler, task.ID, scopeWorker, tenant) {
-			if err == nil || err.Error() != "not-found" || err.Error() != unknown[op].Error() {
+			if !errors.Is(err, domain.ErrTaskNotFound) || err.Error() != unknown[op].Error() {
 				t.Fatalf("%s as tenant %q: %v; want the answer of an unknown task (%v)", op, tenant, err, unknown[op])
 			}
 		}
@@ -166,13 +166,19 @@ func TestLeaseHolderOperationsOfAnotherTenantAnswerAsUnknown(t *testing.T) {
 func TestNackTaskStillTellsOwnershipInsideTheTenant(t *testing.T) {
 	scheduler, _, _, task := leasedServices(t)
 	ctx := context.Background()
-	if _, _, err := scheduler.NackTask(ctx, task.ID, "another-worker", scopeTenantA, 0, "x"); err == nil || err.Error() != "not-owner" {
-		t.Fatalf("another worker of the tenant: %v, want not-owner", err)
+	if _, _, err := scheduler.NackTask(ctx, task.ID, "another-worker", scopeTenantA, 0, "x"); !errors.Is(err, domain.ErrNotLeaseOwner) {
+		t.Fatalf("another worker of the tenant: %v, want ErrNotLeaseOwner", err)
 	}
 	if err := scheduler.Abandon(ctx, task.ID, scopeWorker, scopeTenantA); err != nil {
 		t.Fatalf("abandon: %v", err)
 	}
-	if _, _, err := scheduler.NackTask(ctx, task.ID, "", scopeTenantA, 0, "x"); err == nil || err.Error() != "workerId is required" {
+	// Nobody holds the task now, so the status answers before the worker.
+	for _, worker := range []string{scopeWorker, "another-worker"} {
+		if _, _, err := scheduler.NackTask(ctx, task.ID, worker, scopeTenantA, 0, "x"); !errors.Is(err, domain.ErrTaskNotInProgress) {
+			t.Fatalf("nack by %s of a task nobody holds: %v, want ErrTaskNotInProgress", worker, err)
+		}
+	}
+	if _, _, err := scheduler.NackTask(ctx, task.ID, "", scopeTenantA, 0, "x"); !errors.Is(err, errWorkerRequired) {
 		t.Fatalf("empty worker: %v", err)
 	}
 }
@@ -199,12 +205,12 @@ func (r *readFailingRepo) Nack(context.Context, string, string, string, int, int
 // repository, which compares the tenant first, gives the answer. Any other
 // failed read ends the call before a nack is written.
 func TestNackTaskLeavesAnExpiredTaskToTheRepository(t *testing.T) {
-	repo := &readFailingRepo{getErr: fmt.Errorf("read: %w", domain.ErrTaskExpired), nackErr: errors.New("not-found")}
+	repo := &readFailingRepo{getErr: fmt.Errorf("read: %w", domain.ErrTaskExpired), nackErr: domain.ErrTaskNotFound}
 	scheduler := NewSchedulerService(repo, nil, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900)
 	ctx := context.Background()
 
-	if _, _, err := scheduler.NackTask(ctx, "expired", scopeWorker, scopeTenantB, 0, "x"); err == nil || err.Error() != "not-found" || repo.nacks != 1 {
-		t.Fatalf("nack of an expired task: %v after %d repository nacks; want the repository's not-found after 1", err, repo.nacks)
+	if _, _, err := scheduler.NackTask(ctx, "expired", scopeWorker, scopeTenantB, 0, "x"); !errors.Is(err, domain.ErrTaskNotFound) || repo.nacks != 1 {
+		t.Fatalf("nack of an expired task: %v after %d repository nacks; want the repository's ErrTaskNotFound after 1", err, repo.nacks)
 	}
 	repo.getErr = errors.New("read failed")
 	if _, _, err := scheduler.NackTask(ctx, "unreadable", scopeWorker, scopeTenantA, 0, "x"); !errors.Is(err, repo.getErr) || repo.nacks != 1 {
@@ -234,7 +240,7 @@ func TestResultOfAnotherTenantAnswersAsUnknown(t *testing.T) {
 		if err != nil || len(batch) != 2 {
 			t.Fatalf("batch as tenant %q: %+v, %v", tenant, batch, err)
 		}
-		if batch[0].Result != nil || batch[0].Error != unknown.Error() || batch[0].Error != batch[1].Error {
+		if batch[0].Result != nil || !errors.Is(batch[0].Err, domain.ErrTaskNotFound) || batch[0].Err.Error() != unknown.Error() || batch[1].Err.Error() != unknown.Error() {
 			t.Fatalf("batch as tenant %q: foreign item %+v, unknown item %+v; want the same answer", tenant, batch[0], batch[1])
 		}
 	}
@@ -250,7 +256,7 @@ func TestResultOfAnotherTenantAnswersAsUnknown(t *testing.T) {
 
 	// The holder's own result is accepted, alone and in a batch.
 	batch, err := results.BatchSubmit(ctx, []domain.BatchSubmitItem{{TaskID: task.ID, SubmitResultRequest: result(scopeTenantA)}})
-	if err != nil || len(batch) != 1 || batch[0].Error != "" || batch[0].Result == nil {
+	if err != nil || len(batch) != 1 || batch[0].Err != nil || batch[0].Result == nil {
 		t.Fatalf("holder batch: %+v, %v", batch, err)
 	}
 	if calls := cb.snapshot(); len(calls) != 1 {
@@ -361,7 +367,7 @@ func TestSubscriptionServiceBindsASubscriptionToItsTenant(t *testing.T) {
 	stores := openPebbleStores(t)
 	svc := NewSubscriptionService(stores.subs, nil)
 
-	if _, err := svc.Create(ctx, "", "https://example.com/hook", []domain.Command{"render"}, "", "", 60, 0); err == nil || err.Error() != "tenant is required" {
+	if _, err := svc.Create(ctx, "", "https://example.com/hook", []domain.Command{"render"}, "", "", 60, 0); !errors.Is(err, errTenantRequired) {
 		t.Fatalf("create without a tenant: %v", err)
 	}
 	sub, err := svc.Create(ctx, scopeTenantA, "https://example.com/hook", []domain.Command{"render"}, "", "", 60, 0)

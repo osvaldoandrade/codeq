@@ -11,6 +11,8 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/buildinfo"
 	"github.com/osvaldoandrade/codeq/internal/readiness"
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // Prober reports whether the node can serve its role. *readiness.State
@@ -39,16 +41,20 @@ func (h *Handler) Live(c *gin.Context) {
 }
 
 // Ready answers GET /readyz, and GET /healthz for probes that predate it:
-// 200 while the node can serve its role, 503 otherwise. The body names each
-// check and its result.
+// 200 while the node can serve its role, 503 not_ready otherwise. Either body
+// has the status of the node and names each check and its result.
 func (h *Handler) Ready(c *gin.Context) {
 	noStore(c)
 	report := h.prober.Probe(c.Request.Context())
-	status := http.StatusOK
-	if !report.Ready() {
-		status = http.StatusServiceUnavailable
+	if report.Ready() {
+		c.JSON(http.StatusOK, report)
+		return
 	}
-	c.JSON(status, report)
+	fields := gin.H{"status": report.Status}
+	if len(report.Checks) > 0 {
+		fields["checks"] = report.Checks
+	}
+	apierror.Write(c, domain.ErrNotReady, fields)
 }
 
 // Version answers GET /version with the build of the running binary.

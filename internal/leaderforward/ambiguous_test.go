@@ -9,20 +9,17 @@ import (
 	"sync"
 	"testing"
 	"time"
-)
 
-const (
-	timeoutBody     = `{"error":"leader_forward_timeout"}`
-	interruptedBody = `{"error":"leader_forward_interrupted"}`
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // expectAmbiguous asserts a post-send failure answer: the exact status and
 // body, and no Retry-After, so no client is invited to repeat a request the
 // leader may already have applied.
-func expectAmbiguous(t *testing.T, rec *httptest.ResponseRecorder, status int, code, label string) {
+func expectAmbiguous(t *testing.T, rec *httptest.ResponseRecorder, status int, refusal *domain.Error, label string) {
 	t.Helper()
-	want := `{"error":"` + code + `"}`
-	if rec.Code != status || strings.TrimSpace(rec.Body.String()) != want {
+	want := errorBody(refusal)
+	if rec.Code != status || rec.Body.String() != want {
 		t.Fatalf("%s: status %d body %s, want %d %s", label, rec.Code, rec.Body.String(), status, want)
 	}
 	if v := rec.Header().Get("Retry-After"); v != "" {
@@ -44,10 +41,7 @@ func TestSentThenTimedOutIs504WithoutRetryAfter(t *testing.T) {
 	f.timeout = 150 * time.Millisecond
 	before := forwardCount(t, testRoute, resultTimeout)
 	rec := do(engine(f.Single(), nil), testRoute, `{"command":"c","idempotencyKey":"k"}`, nil)
-	expectAmbiguous(t, rec, http.StatusGatewayTimeout, CodeForwardTimeout, "sent then timed out")
-	if strings.TrimSpace(rec.Body.String()) != timeoutBody {
-		t.Fatalf("body %s", rec.Body.String())
-	}
+	expectAmbiguous(t, rec, http.StatusGatewayTimeout, domain.ErrLeaderForwardTimeout, "sent then timed out")
 	if got := leader.calls.Load(); got != 1 {
 		t.Fatalf("leader received %d requests, want exactly 1 (no transport retry)", got)
 	}
@@ -58,7 +52,7 @@ func TestSentThenTimedOutIs504WithoutRetryAfter(t *testing.T) {
 	claimRoute := testRoute + "/claim"
 	beforeClaim := forwardCount(t, claimRoute, resultTimeout)
 	rec = do(engine(f.Claim(), nil), claimRoute, `{"waitSeconds":0}`, nil)
-	expectAmbiguous(t, rec, http.StatusGatewayTimeout, CodeForwardTimeout, "claim sent then timed out")
+	expectAmbiguous(t, rec, http.StatusGatewayTimeout, domain.ErrLeaderForwardTimeout, "claim sent then timed out")
 	if got := forwardCount(t, claimRoute, resultTimeout) - beforeClaim; got != 1 {
 		t.Fatalf("claim timeout metric delta = %v, want 1", got)
 	}
@@ -74,10 +68,7 @@ func TestSentThenInterruptedIs502WithoutRetryAfter(t *testing.T) {
 	f := newForwarder(t, leader.URL, []Leadership{follower(leader.URL)}, nil)
 	before := forwardCount(t, testRoute, resultInterrupted)
 	rec := do(engine(f.Single(), nil), testRoute, `{}`, nil)
-	expectAmbiguous(t, rec, http.StatusBadGateway, CodeForwardInterrupted, "sent then connection lost")
-	if strings.TrimSpace(rec.Body.String()) != interruptedBody {
-		t.Fatalf("body %s", rec.Body.String())
-	}
+	expectAmbiguous(t, rec, http.StatusBadGateway, domain.ErrLeaderForwardInterrupted, "sent then connection lost")
 	if got := leader.calls.Load(); got != 1 {
 		t.Fatalf("leader received %d requests, want exactly 1 (no transport retry)", got)
 	}

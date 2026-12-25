@@ -20,6 +20,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -33,9 +34,9 @@ const (
 	fwdToken       = "dev-token"
 	fwdCommand     = "GENERATE_MASTER"
 	fwdRetryAfter  = "Retry-After"
-	fwdUnavailable = leaderforward.CodeLeaderUnavailable
-	fwdTimeout     = leaderforward.CodeForwardTimeout
-	fwdInterrupted = leaderforward.CodeForwardInterrupted
+	fwdUnavailable = "leader_unavailable"
+	fwdTimeout     = "leader_forward_timeout"
+	fwdInterrupted = "leader_forward_interrupted"
 	fwdBatchPath   = pathTasks + "/batch"
 	fwdBatchClaim  = pathClaim + "/batch"
 	fwdBatchResult = pathTasks + "/batch/results"
@@ -88,6 +89,8 @@ type fwdOptions struct {
 	shards    int
 	httpPeers bool
 	base      func(t *testing.T) *config.Config
+	// raft, when set, changes the Raft settings of every node.
+	raft func(cfg *config.RaftConfig)
 }
 
 func staticForwardConfig(t *testing.T) *config.Config {
@@ -132,6 +135,9 @@ func startForwardCluster(t *testing.T, opts fwdOptions) *fwdCluster {
 		}
 		if opts.httpPeers {
 			cfg.Raft.PeerHTTPAddrs = httpPeers
+		}
+		if opts.raft != nil {
+			opts.raft(&cfg.Raft)
 		}
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("[%s] validate: %v", ids[i], err)
@@ -258,6 +264,7 @@ func (c *fwdCluster) call(node int, method, path, token string, body any, header
 	if r.status >= 300 && r.status < 400 || resp.Header.Get("Location") != "" {
 		c.t.Fatalf("%s %s on %s surfaced a redirect: %d %v", method, path, c.nodes[node].id, r.status, resp.Header)
 	}
+	expectDocumentedError(c.t, r.status, r.body, r.raw, method+" "+path+" on "+c.nodes[node].id)
 	return r
 }
 
@@ -390,16 +397,57 @@ func TestLeaderForward_FollowerWritesBatchesAndClaims(t *testing.T) {
 		c.expect(c.call(f[0], http.MethodPost, pathTasks, "", body, nil), http.StatusUnauthorized, "", "no token")
 	})
 
+	// Every node applies limits.maxBodyBytes itself, before it looks for the
+	// leader: a follower refuses what the leader refuses, in the same words,
+	// and forwards nothing.
 	t.Run("body limit", func(t *testing.T) {
 		c.t = t
-		big := []byte(`{"command":"` + fwdCommand + `","payload":"` + strings.Repeat("x", int(leaderforward.MaxBodyBytes)) + `"}`)
-		c.expect(c.call(f[0], http.MethodPost, pathTasks, fwdToken, big, nil), http.StatusRequestEntityTooLarge, leaderforward.CodeRequestTooLarge, "oversize forward")
-		// The leader applies no new limit: it reads the whole body and
-		// answers with its usual validation (no command), not 413. A valid
-		// 16 MiB task is not replicated here to keep 50 ms test elections
-		// stable under -race.
-		noCommand := []byte(`{"payload":"` + strings.Repeat("x", int(leaderforward.MaxBodyBytes)) + `"}`)
-		c.expect(c.call(leader, http.MethodPost, pathTasks, fwdToken, noCommand, nil), http.StatusBadRequest, "invalid body", "leader reads large bodies")
+		limit := config.DefaultMaxBodyBytes
+		task := func(pad string) any { return map[string]any{keyCommand: fwdCommand, keyPayload: pad} }
+		result := func(pad string) any {
+			return map[string]any{fwdTaskID: "t-1", keyStatus: statusCompleted, keyResult: map[string]any{"pad": pad}}
+		}
+		for path, build := range map[string]func(string) any{
+			pathTasks:                 task,
+			fwdBatchPath:              func(pad string) any { return map[string]any{keyTasks: []any{task(pad)}} },
+			pathTasks + "/t-1/result": result,
+			fwdBatchResult:            func(pad string) any { return map[string]any{fwdResults: []any{result(pad)}} },
+		} {
+			over := []byte(sized(t, limit+1, build))
+			onLeader := c.call(leader, http.MethodPost, path, fwdToken, over, nil)
+			c.expect(onLeader, http.StatusRequestEntityTooLarge, "payload_too_large", "leader "+path)
+			for _, node := range f {
+				onFollower := c.call(node, http.MethodPost, path, fwdToken, over, nil)
+				if onFollower.status != onLeader.status || onFollower.raw != onLeader.raw {
+					t.Fatalf("%s: follower %d %s, leader %d %s", path, onFollower.status, onFollower.raw, onLeader.status, onLeader.raw)
+				}
+			}
+		}
+		// A client that does not announce the size gets the same answer.
+		for _, node := range []int{leader, f[0]} {
+			req, _ := http.NewRequest(http.MethodPost, c.nodes[node].server.URL+pathTasks, struct{ io.Reader }{bytes.NewReader(sized(t, limit+1, task))})
+			req.Header.Set("Authorization", "Bearer "+fwdToken)
+			resp, err := noRedirectClient.Do(req)
+			if err != nil {
+				t.Fatalf("chunked request to %s: %v", c.nodes[node].id, err)
+			}
+			raw, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusRequestEntityTooLarge || !strings.Contains(string(raw), `"error":"payload_too_large"`) {
+				t.Fatalf("chunked request to %s: %d %s", c.nodes[node].id, resp.StatusCode, raw)
+			}
+		}
+		// A body at the limit passes. Replicating it can cost the leader its
+		// 50 ms lease on a busy machine; the 5xx of that moment is an answer
+		// a client repeats.
+		wait.Until(t, wait.DefaultTimeout, "a body at the limit to pass through a follower", func() bool {
+			r := c.call(f[0], http.MethodPost, pathTasks, fwdToken, []byte(sized(t, limit, task)), nil)
+			if r.status >= http.StatusInternalServerError {
+				return false
+			}
+			c.expect(r, http.StatusAccepted, "", "a body at the limit through a follower")
+			return true
+		})
 	})
 
 	if got := scrapeForward(t, pathTasks, "ok"); got < 1 {
@@ -541,7 +589,7 @@ func TestLeaderForward_MuxMultiShard(t *testing.T) {
 		case leads[n] > 0:
 			c.expect(r, http.StatusOK, "", "partial leader keeps per-item semantics")
 			for _, it := range batchItems(t, r, "partial leader") {
-				if e, _ := it["error"].(string); it["task"] == nil && !strings.Contains(e, "not leader") {
+				if e, _ := it["error"].(string); it["task"] == nil && e != fwdUnavailable {
 					t.Fatalf("unexpected per-item error: %s", r.raw)
 				}
 			}
@@ -604,8 +652,8 @@ func TestLeaderForward_BindingTokensReauthorizedOnLeader(t *testing.T) {
 		t.Fatalf("claimed %s", r.raw)
 	}
 	hb := pathTasks + "/" + id + "/heartbeat"
-	c.expect(c.call(f[0], http.MethodPost, hb, otherTenant, map[string]any{}, nil), http.StatusForbidden, "not-owner", "cross-tenant heartbeat via follower")
-	c.expect(c.call(leader, http.MethodPost, hb, otherTenant, map[string]any{}, map[string]string{leaderforward.HeaderForwarded: "1"}), http.StatusForbidden, "not-owner", "forged forward header on leader")
+	c.expect(c.call(f[0], http.MethodPost, hb, otherTenant, map[string]any{}, nil), http.StatusForbidden, "not_lease_owner", "cross-tenant heartbeat via follower")
+	c.expect(c.call(leader, http.MethodPost, hb, otherTenant, map[string]any{}, map[string]string{leaderforward.HeaderForwarded: "1"}), http.StatusForbidden, "not_lease_owner", "forged forward header on leader")
 	c.expect(c.call(f[0], http.MethodPost, hb, subscribe, map[string]any{fwdExtend: 30}, nil), http.StatusOK, "", "owner heartbeat via follower")
 	c.expect(c.call(f[1], http.MethodPost, pathTasks+"/"+id+"/result", subscribe, map[string]any{keyStatus: statusCompleted, keyResult: okResult}, nil), http.StatusOK, "", "owner result via follower")
 }

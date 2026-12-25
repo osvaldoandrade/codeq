@@ -1,7 +1,5 @@
 package domain
 
-import "errors"
-
 // QueueState names one of the per-queue indexes a task sits in. The values
 // match the counters of QueueStats, so a listing and the stats of a queue
 // speak the same vocabulary.
@@ -21,17 +19,16 @@ const (
 )
 
 // ErrInvalidQueueState rejects a listing for a state other than the
-// QueueState constants. The HTTP layer answers it with 400.
-var ErrInvalidQueueState = errors.New("invalid 'state' (use ready, delayed, inProgress or dlq)")
+// QueueState constants.
+var ErrInvalidQueueState = ErrInvalidRequest.Withf("invalid 'state' (use ready, delayed, inProgress or dlq)")
 
 // ErrInvalidCursor rejects a listing cursor that a previous page of the same
-// (tenant, command, state) listing did not return. The HTTP layer answers it
-// with 400.
-var ErrInvalidCursor = errors.New("invalid 'cursor'")
+// (tenant, command, state) listing did not return.
+var ErrInvalidCursor = ErrInvalidRequest.Withf("invalid 'cursor'")
 
 // ErrInvalidListLimit rejects a page size outside the bounds the scheduler
-// accepts. The HTTP layer answers it with 400.
-var ErrInvalidListLimit = errors.New("invalid 'limit' (use 1 to 500)")
+// accepts.
+var ErrInvalidListLimit = ErrInvalidRequest.Withf("invalid 'limit' (use 1 to 500)")
 
 // ParseQueueState returns the QueueState named s, or ErrInvalidQueueState.
 func ParseQueueState(s string) (QueueState, error) {

@@ -89,7 +89,7 @@ func TestBatchClaimTask_WildcardCannotClaimReservedCommand(t *testing.T) {
 		rec := &claimRecorder{}
 		ctx, w := newTestContext(t, jsonBody(t, map[string]any{"commands": cmds, "count": 2}))
 		setWorkerClaims(ctx, "legacy-producer", []string{"*"})
-		NewBatchClaimTaskController(rec.service()).Handle(ctx)
+		NewBatchClaimTaskController(rec.service(), testLimits).Handle(ctx)
 		if w.Code != http.StatusForbidden || rec.calls != 0 {
 			t.Fatalf("%v: status=%d calls=%d, want 403 and no claim", cmds, w.Code, rec.calls)
 		}
@@ -100,7 +100,7 @@ func TestBatchClaimTask_ExplicitReservedGrantStillClaims(t *testing.T) {
 	rec := &claimRecorder{}
 	ctx, w := newTestContext(t, jsonBody(t, map[string]any{"commands": []string{"cf-logs"}, "count": 2}))
 	setWorkerClaims(ctx, "logs-runtime", []string{"cf-logs"})
-	NewBatchClaimTaskController(rec.service()).Handle(ctx)
+	NewBatchClaimTaskController(rec.service(), testLimits).Handle(ctx)
 	if w.Code != http.StatusOK || !reflect.DeepEqual(rec.commands, []domain.Command{"cf-logs"}) {
 		t.Fatalf("status=%d commands=%v, want 200 claiming cf-logs", w.Code, rec.commands)
 	}
@@ -110,7 +110,7 @@ func TestBatchClaimTask_WildcardStillClaimsOrdinaryCommands(t *testing.T) {
 	rec := &claimRecorder{}
 	ctx, w := newTestContext(t, jsonBody(t, map[string]any{"commands": []string{"GENERATE_MASTER"}, "count": 2}))
 	setWorkerClaims(ctx, "legacy-producer", []string{"*"})
-	NewBatchClaimTaskController(rec.service()).Handle(ctx)
+	NewBatchClaimTaskController(rec.service(), testLimits).Handle(ctx)
 	if w.Code != http.StatusOK || !reflect.DeepEqual(rec.commands, []domain.Command{"GENERATE_MASTER"}) {
 		t.Fatalf("status=%d commands=%v", w.Code, rec.commands)
 	}

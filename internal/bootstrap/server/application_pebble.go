@@ -24,6 +24,7 @@ import (
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/repository"
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
@@ -559,6 +560,7 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 		rt.cfg.DefaultLeaseSeconds, rt.cfg.RequeueInspectLimit, rt.cfg.MaxAttemptsDefault,
 		rt.cfg.BackoffPolicy, rt.cfg.BackoffBaseSeconds, rt.cfg.BackoffMaxSeconds,
 		services.WithWebhookPolicy(rt.webhookPolicy),
+		services.WithLimits(declaredLimits(rt.cfg)),
 	)
 	results := services.NewResultsService(
 		rt.resultRepo, providers.NewLocalUploader(rt.cfg.LocalArtifactsDir), callback, rt.logger, time.Now, rt.loc,
@@ -678,9 +680,23 @@ func (rt *pebbleRuntime) startSchedules(notifier services.NotifierService, callb
 	return schedulesapp.NewService(store, schedulesapp.ParseCron, time.Now, schedulesapp.WithWebhookPolicy(rt.webhookPolicy))
 }
 
+// errNoRoute answers a path, or a method, that the API does not have.
+var errNoRoute = domain.ErrNotFound.Withf("no such route")
+
+// answerPanic answers a request whose handler panicked, after gin wrote the
+// stack to the log.
+func answerPanic(c *gin.Context, recovered any) {
+	if c.Writer.Written() {
+		c.Abort()
+		return
+	}
+	apierror.Write(c, fmt.Errorf("the handler panicked: %v", recovered))
+}
+
 func (rt *pebbleRuntime) httpEngine() *gin.Engine {
 	engine := gin.New()
-	engine.Use(gin.Recovery(), middleware.RequestIDMiddleware())
+	engine.NoRoute(func(c *gin.Context) { apierror.Write(c, errNoRoute) })
+	engine.Use(gin.CustomRecovery(answerPanic), middleware.RequestIDMiddleware())
 	if rt.cfg.TracingEnabled {
 		engine.Use(middleware.TracingMiddleware(rt.cfg.TracingServiceName))
 	}

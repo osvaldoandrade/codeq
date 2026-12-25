@@ -33,19 +33,22 @@ type TaskRepository interface {
 	Claim(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, inspectLimit int, maxAttemptsDefault int, tenantID string) (*domain.Task, bool, error)
 	// Heartbeat, Progress, Abandon and Nack are the lease-holder operations.
 	// A lease belongs to a worker inside a tenant (ADR 0018 rule 2): a task
-	// that is not of tenantID fails with "not-found", exactly as an unknown
-	// task does, before anything else about it is examined. An empty
+	// that is not of tenantID fails with domain.ErrTaskNotFound, exactly as
+	// an unknown task does, before anything else about it is examined. A
+	// task nobody holds then fails with domain.ErrTaskNotInProgress, and one
+	// that another worker holds with domain.ErrNotLeaseOwner. An empty
 	// workerID skips the worker comparison of Abandon and Nack (internal
 	// lease repair); the tenant is compared on every call.
 	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error
 	// Progress stores the progress value reported by the worker holding the
-	// lease of an in-progress task. It fails with "not-found", "not-owner"
-	// or "not-in-progress" like the other lease-holder operations.
+	// lease of an in-progress task.
 	Progress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error
 	Abandon(ctx context.Context, taskID, workerID, tenantID string) error
 	Nack(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, maxAttemptsDefault int, reason string) (int, bool, error)
 	MoveDueDelayed(ctx context.Context, cmd domain.Command, limit int) (int, error)
 	PendingLength(ctx context.Context, cmd domain.Command) (int64, error)
+	// Get fails with domain.ErrTaskNotFound, or with domain.ErrTaskExpired
+	// for a task that is stored and past its deadline.
 	Get(ctx context.Context, taskID string) (*domain.Task, error)
 	// AdminQueues counts the queue entries of one tenant, by command and
 	// queue. It counts no entry of another tenant.
@@ -62,18 +65,21 @@ type TaskRepository interface {
 	CleanupFinished(ctx context.Context, tenantID string, limit int, before time.Time) (int, error)
 	// RequeueDLQTask moves one dead-lettered task back to the ready queue
 	// of its priority with no attempts and no error. It fails with
-	// "not-found" or domain.ErrTaskNotInDLQ. See ADR 0009.
+	// domain.ErrTaskNotFound or domain.ErrTaskNotInDLQ. See ADR 0009.
 	RequeueDLQTask(ctx context.Context, taskID string) (*domain.Task, error)
 	// RequeueDLQ requeues up to limit tasks of the (cmd, tenant) dead-letter
 	// queue and reports whether entries remain. limit 0 only reports.
 	RequeueDLQ(ctx context.Context, cmd domain.Command, tenantID string, limit int) (*domain.DLQRequeue, error)
 	// DeleteTask removes a task that is not in progress, its result and the
-	// queue index entry that points at it. It fails with "not-found" or
-	// domain.ErrTaskInProgress. See ADR 0009 for what it leaves behind.
+	// queue index entry that points at it. It fails with
+	// domain.ErrTaskNotFound or domain.ErrTaskInProgress. See ADR 0009 for
+	// what it leaves behind.
 	DeleteTask(ctx context.Context, taskID string) error
 }
 
-// ResultRepository stores task results and the completion transition.
+// ResultRepository stores task results and the completion transition. A
+// missing task is domain.ErrTaskNotFound; a task without a result has the
+// code of domain.ErrNotFound.
 type ResultRepository interface {
 	LeaderGate
 	GetTask(ctx context.Context, id string) (*domain.Task, error)
@@ -96,7 +102,8 @@ type ResultRepository interface {
 type SubscriptionRepository interface {
 	Create(ctx context.Context, sub domain.Subscription, ttlSeconds int) (*domain.Subscription, error)
 	// Heartbeat extends a subscription of tenantID. A subscription of
-	// another tenant fails with "not-found", as an unknown one does.
+	// another tenant fails with the code of domain.ErrNotFound, as an
+	// unknown one does.
 	Heartbeat(ctx context.Context, id, tenantID string, ttlSeconds int) (*domain.Subscription, error)
 	Get(ctx context.Context, id string) (*domain.Subscription, error)
 	// ListActive returns the unexpired subscriptions of tenantID for cmd.

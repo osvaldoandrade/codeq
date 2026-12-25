@@ -49,7 +49,7 @@ func TestCreateTaskPassesDeduplicationKey(t *testing.T) {
 
 func TestBatchCreatePassesDeduplicationKeyPerItem(t *testing.T) {
 	var seen []string
-	ctrl := NewBatchCreateTaskController(dedupeRecorder(&seen, nil))
+	ctrl := NewBatchCreateTaskController(dedupeRecorder(&seen, nil), testLimits)
 
 	ctx, rec := newTestContext(t, jsonBody(t, map[string]any{
 		keyTasks: []map[string]any{
@@ -77,11 +77,5 @@ func TestCreateTaskDeduplicationWithIdempotencyIsBadRequest(t *testing.T) {
 	}))
 	ctrl.Handle(ctx)
 
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status %d, want 400: %s", rec.Code, rec.Body.String())
-	}
-	var body map[string]string
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body["error"] != domain.ErrDeduplicationWithIdempotency.Error() {
-		t.Fatalf("body %s, want the mutual-exclusion error", rec.Body.String())
-	}
+	expectError(t, "both keys", rec, domain.ErrDeduplicationWithIdempotency)
 }

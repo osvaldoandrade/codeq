@@ -3,6 +3,7 @@ package tasks
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -45,9 +46,7 @@ func TestQueuesAdminControllerReportsAStorageFailure(t *testing.T) {
 	c.Set("tenantID", scopeTenant)
 	NewQueuesAdminController(svc).Handle(c)
 
-	if rec.Code != http.StatusInternalServerError || !bodyHasError(t, rec, "storage unavailable") {
-		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
-	}
+	expectError(t, "storage failure", rec, domain.ErrInternal)
 }
 
 type cleanupCall struct {
@@ -98,20 +97,27 @@ func TestCleanupControllerDefaultsTheCutoffToNow(t *testing.T) {
 
 func TestCleanupControllerRefusesAFutureOrMalformedCutoff(t *testing.T) {
 	rec, calls := serveCleanup(t, map[string]any{keyBefore: "2999-01-01T00:00:00Z"}, 0, domain.ErrCleanupBeforeInFuture)
-	if rec.Code != http.StatusBadRequest || !bodyHasError(t, rec, domain.ErrCleanupBeforeInFuture.Error()) || len(calls) != 1 {
-		t.Fatalf("future cutoff: status %d body %s", rec.Code, rec.Body.String())
+	expectError(t, "future cutoff", rec, domain.ErrCleanupBeforeInFuture)
+	if len(calls) != 1 {
+		t.Fatalf("future cutoff: %d service calls", len(calls))
 	}
 	rec, calls = serveCleanup(t, map[string]any{keyBefore: "tomorrow"}, 0, nil)
-	if rec.Code != http.StatusBadRequest || len(calls) != 0 {
-		t.Fatalf("malformed cutoff: status %d, %d calls, body %s", rec.Code, len(calls), rec.Body.String())
+	expectError(t, "malformed cutoff", rec, errInvalidBefore)
+	if len(calls) != 0 {
+		t.Fatalf("malformed cutoff: %d service calls", len(calls))
+	}
+	// A body that cannot be read is refused: falling back to the defaults
+	// would remove more than was asked.
+	rec, calls = serveCleanup(t, map[string]any{"limit": "ten"}, 0, nil)
+	expectCode(t, "malformed limit", rec, domain.ErrInvalidRequest)
+	if len(calls) != 0 {
+		t.Fatalf("malformed limit: %d service calls", len(calls))
 	}
 }
 
 func TestCleanupControllerReportsAStorageFailure(t *testing.T) {
 	rec, _ := serveCleanup(t, map[string]any{}, 0, errors.New("storage unavailable"))
-	if rec.Code != http.StatusInternalServerError || !bodyHasError(t, rec, "storage unavailable") {
-		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
-	}
+	expectError(t, "storage failure", rec, domain.ErrInternal)
 }
 
 // leaseRoute posts body to one lease-holder route as scopeWorkerID of
@@ -137,21 +143,19 @@ const (
 )
 
 // leaseRoutes are the four lease-holder routes the scheduler serves, with a
-// body each accepts and the status each gives an unknown task today.
+// body each accepts.
 func leaseRoutes() map[string]struct {
-	handle        func(leaseHolder) gin.HandlerFunc
-	body          map[string]any
-	unknownStatus int
+	handle func(leaseHolder) gin.HandlerFunc
+	body   map[string]any
 } {
 	return map[string]struct {
-		handle        func(leaseHolder) gin.HandlerFunc
-		body          map[string]any
-		unknownStatus int
+		handle func(leaseHolder) gin.HandlerFunc
+		body   map[string]any
 	}{
-		"heartbeat": {func(s leaseHolder) gin.HandlerFunc { return NewHeartbeatController(s).Handle }, map[string]any{"extendSeconds": 30}, http.StatusInternalServerError},
-		"progress":  {func(s leaseHolder) gin.HandlerFunc { return NewProgressController(s).Handle }, map[string]any{"progress": 1}, http.StatusNotFound},
-		"abandon":   {func(s leaseHolder) gin.HandlerFunc { return NewAbandonController(s).Handle }, map[string]any{}, http.StatusInternalServerError},
-		"nack":      {func(s leaseHolder) gin.HandlerFunc { return NewNackController(s).Handle }, map[string]any{"delaySeconds": 0}, http.StatusNotFound},
+		"heartbeat": {func(s leaseHolder) gin.HandlerFunc { return NewHeartbeatController(s).Handle }, map[string]any{"extendSeconds": 30}},
+		"progress":  {func(s leaseHolder) gin.HandlerFunc { return NewProgressController(s).Handle }, map[string]any{"progress": 1}},
+		"abandon":   {func(s leaseHolder) gin.HandlerFunc { return NewAbandonController(s).Handle }, map[string]any{}},
+		"nack":      {func(s leaseHolder) gin.HandlerFunc { return NewNackController(s).Handle }, map[string]any{"delaySeconds": 0}},
 	}
 }
 
@@ -165,15 +169,37 @@ func TestLeaseHolderRoutesPassTheTokensWorkerAndTenant(t *testing.T) {
 	}
 }
 
-// TestLeaseHolderRoutesAnswerATaskOfAnotherTenantAsUnknown: the scheduler
-// reports a task of another tenant with the sentinel of an unknown task, so
-// the route gives both the same status and body.
-func TestLeaseHolderRoutesAnswerATaskOfAnotherTenantAsUnknown(t *testing.T) {
-	for op, route := range leaseRoutes() {
-		rec, _ := leaseRoute(t, route.handle, route.body, errors.New(repoNotFound))
-		if rec.Code != route.unknownStatus || strings.TrimSpace(rec.Body.String()) != `{"error":"not-found"}` {
-			t.Fatalf("%s: status %d body %s; want %d not-found", op, rec.Code, rec.Body.String(), route.unknownStatus)
+// TestLeaseHolderRoutesShareOneSetOfAnswers: the scheduler reports a task of
+// another tenant with the error of an unknown task, and every lease-holder
+// route, the result route included, answers the same error in the same way.
+func TestLeaseHolderRoutesShareOneSetOfAnswers(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		want   *domain.Error
+		status int
+	}{
+		{domain.ErrTaskNotFound, domain.ErrTaskNotFound, http.StatusNotFound},
+		{domain.ErrTaskNotInProgress, domain.ErrTaskNotInProgress, http.StatusConflict},
+		{domain.ErrNotLeaseOwner, domain.ErrNotLeaseOwner, http.StatusForbidden},
+		{fmt.Errorf("commit: %w", domain.ErrOutcomeUnknown), domain.ErrOutcomeUnknown, http.StatusGatewayTimeout},
+		{errors.New("pebble: disk on fire"), domain.ErrInternal, http.StatusInternalServerError},
+	} {
+		for op, route := range leaseRoutes() {
+			rec, _ := leaseRoute(t, route.handle, route.body, tc.err)
+			expectError(t, op, rec, tc.want)
+			if rec.Code != tc.status {
+				t.Fatalf("%s: %v answered with %d, want %d", op, tc.err, rec.Code, tc.status)
+			}
 		}
+		svc := &mockResultsService{submitFunc: func(context.Context, string, domain.SubmitResultRequest) (*domain.ResultRecord, error) {
+			return nil, tc.err
+		}}
+		c, rec := newTestContext(t, jsonBody(t, map[string]any{keyStatus: "COMPLETED", keyResult: map[string]any{}}))
+		c.Params = gin.Params{{Key: "id", Value: scopeTaskID}}
+		c.Set("tenantID", scopeTenant)
+		setWorkerClaims(c, scopeWorkerID, []string{"*"})
+		NewSubmitResultController(svc).Handle(c)
+		expectError(t, "result", rec, tc.want)
 	}
 }
 
@@ -203,7 +229,7 @@ func TestResultRoutesSubmitAsTheTokensWorkerAndTenant(t *testing.T) {
 	c, rec = newTestContext(t, jsonBody(t, map[string]any{keyResults: []any{batchItem, batchItem}}))
 	c.Set("tenantID", scopeTenant)
 	setWorkerClaims(c, scopeWorkerID, []string{"*"})
-	NewBatchSubmitResultController(svc).Handle(c)
+	NewBatchSubmitResultController(svc, testLimits).Handle(c)
 	if rec.Code != http.StatusOK || len(seen) != 3 {
 		t.Fatalf("batch: status %d, %d submissions, body %s", rec.Code, len(seen), rec.Body.String())
 	}

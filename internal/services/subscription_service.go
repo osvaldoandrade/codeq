@@ -2,7 +2,6 @@ package services
 
 import (
 	"context"
-	"errors"
 	"net/url"
 
 	"github.com/osvaldoandrade/codeq/internal/repository"
@@ -16,7 +15,8 @@ type SubscriptionService interface {
 	// Create stores a subscription of tenantID for eventTypes.
 	Create(ctx context.Context, tenantID, callbackURL string, eventTypes []domain.Command, deliveryMode string, groupID string, ttlSeconds int, minIntervalSeconds int) (*domain.Subscription, error)
 	// Heartbeat extends a subscription of tenantID. A subscription of
-	// another tenant fails with "not-found", as an unknown one does.
+	// another tenant fails with the code of domain.ErrNotFound, as an
+	// unknown one does.
 	Heartbeat(ctx context.Context, tenantID, id string, ttlSeconds int) (*domain.Subscription, error)
 }
 
@@ -32,6 +32,15 @@ func NewSubscriptionService(repo repository.SubscriptionRepository, webhooks Web
 	return &subscriptionService{repo: repo, webhooks: webhooks}
 }
 
+// Subscriptions the service refuses with invalid_request.
+var (
+	errTenantRequired      = domain.ErrInvalidRequest.Withf("tenant is required")
+	errCallbackURLRequired = domain.ErrInvalidRequest.Withf("'callbackUrl' is required")
+	errInvalidCallbackURL  = domain.ErrInvalidRequest.Withf("invalid 'callbackUrl' (use an absolute http or https URL)")
+	errGroupIDRequired     = domain.ErrInvalidRequest.Withf("'groupId' is required when 'deliveryMode' is group")
+	errInvalidDeliveryMode = domain.ErrInvalidRequest.Withf("invalid 'deliveryMode' (use fanout, group or hash)")
+)
+
 // Delivery modes of a subscription.
 const (
 	deliveryFanout = "fanout"
@@ -44,7 +53,7 @@ const (
 // so it is refused.
 func (s *subscriptionService) Create(ctx context.Context, tenantID, callbackURL string, eventTypes []domain.Command, deliveryMode string, groupID string, ttlSeconds int, minIntervalSeconds int) (*domain.Subscription, error) {
 	if tenantID == "" {
-		return nil, errors.New("tenant is required")
+		return nil, errTenantRequired
 	}
 	if err := validCallbackURL(callbackURL); err != nil {
 		return nil, err
@@ -76,11 +85,11 @@ func (s *subscriptionService) Create(ctx context.Context, tenantID, callbackURL 
 // validCallbackURL requires an absolute http(s) URL.
 func validCallbackURL(callbackURL string) error {
 	if callbackURL == "" {
-		return errors.New("callbackUrl is required")
+		return errCallbackURLRequired
 	}
 	u, err := url.Parse(callbackURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return errors.New("invalid callback url")
+		return errInvalidCallbackURL
 	}
 	return nil
 }
@@ -95,11 +104,11 @@ func validDelivery(deliveryMode, groupID string) (string, error) {
 		return deliveryMode, nil
 	case deliveryGroup:
 		if groupID == "" {
-			return "", errors.New("groupId is required")
+			return "", errGroupIDRequired
 		}
 		return deliveryMode, nil
 	default:
-		return "", errors.New("invalid deliveryMode")
+		return "", errInvalidDeliveryMode
 	}
 }
 

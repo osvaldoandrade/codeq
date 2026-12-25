@@ -160,6 +160,15 @@ func (d *DB) topicPolicy(ctx context.Context, cmd domain.Command, tenant string)
 	return topic, true, nil
 }
 
+// Refusals of a create on a topic with an absolute deadline, or of a deadline
+// on a topic without one.
+var (
+	errExpiryNeedsPolicy = domain.ErrInvalidRequest.Withf("'expiresAt' requires a topic with the absoluteExpiry policy")
+	errExpiryRequired    = domain.ErrInvalidRequest.Withf("'expiresAt' is required for this topic")
+	errExpiryTooLate     = domain.ErrInvalidRequest.Withf("'expiresAt' exceeds the retention of the topic")
+	errExpiryNotDurable  = domain.ErrFeatureUnavailable.Withf("absoluteExpiry requires fsyncOnCommit=true on every storage member")
+)
+
 func (d *DB) acceptTaskExpiry(ctx context.Context, task *domain.Task) error {
 	topic, exists, err := d.topicPolicy(ctx, task.Command, task.TenantID)
 	if err != nil {
@@ -168,24 +177,24 @@ func (d *DB) acceptTaskExpiry(ctx context.Context, task *domain.Task) error {
 	requested := domain.RequestedTaskExpiry(ctx)
 	if !exists || !topic.Policy.AbsoluteExpiry {
 		if !requested.IsZero() {
-			return errors.New("'expiresAt' requires an absoluteExpiry topic")
+			return errExpiryNeedsPolicy
 		}
 		return nil
 	}
 	if requested.IsZero() {
 		if !d.DurableWrites() {
-			return errors.New("absoluteExpiry requires fsyncOnCommit=true on every storage member")
+			return errExpiryNotDurable
 		}
-		return errors.New("'expiresAt' is required for this topic")
+		return errExpiryRequired
 	}
 	if !d.DurableWrites() {
-		return errors.New("absoluteExpiry requires fsyncOnCommit=true on every storage member")
+		return errExpiryNotDurable
 	}
 	if !requested.After(task.CreatedAt) {
 		return domain.ErrTaskExpired
 	}
 	if requested.After(task.CreatedAt.Add(time.Duration(topic.Policy.RetentionSeconds) * time.Second)) {
-		return errors.New("'expiresAt' exceeds topic retention")
+		return errExpiryTooLate
 	}
 	value := requested.UTC()
 	task.ExpiresAt = &value
@@ -199,13 +208,13 @@ func (d *DB) validateExpiryIntent(ctx context.Context, cmd domain.Command, tenan
 	}
 	absolute := exists && topic.Policy.AbsoluteExpiry
 	if absolute && !d.DurableWrites() {
-		return false, errors.New("absoluteExpiry requires fsyncOnCommit=true on every storage member")
+		return false, errExpiryNotDurable
 	}
 	if absolute && domain.RequestedTaskExpiry(ctx).IsZero() {
-		return false, errors.New("'expiresAt' is required for this topic")
+		return false, errExpiryRequired
 	}
 	if !absolute && !domain.RequestedTaskExpiry(ctx).IsZero() {
-		return false, errors.New("'expiresAt' requires an absoluteExpiry topic")
+		return false, errExpiryNeedsPolicy
 	}
 	return absolute, nil
 }
@@ -364,7 +373,7 @@ func (d *DB) prepareAbsoluteBatch(b *pebbledb.Batch) (func(), error) {
 		return nil, err
 	}
 	if !d.DurableWrites() {
-		return nil, errors.New("absoluteExpiry requires fsyncOnCommit=true on every storage member")
+		return nil, errExpiryNotDurable
 	}
 	policyUnlock := func() {}
 	if coordinator, ok := d.policyReader.(interface{ AcquireAbsolutePolicyRead() func() }); ok {
@@ -869,7 +878,7 @@ func (d *DB) retireCompletedAbsolute(seen *domain.Task) error {
 func (d *DB) acknowledgedAbsoluteRow(seen *domain.Task) (*domain.Task, error) {
 	raw, err := d.Get(KeyTask(seen.ID))
 	if errors.Is(err, ErrNotFound) {
-		return nil, errors.New("task not found")
+		return nil, domain.ErrTaskNotFound
 	}
 	if err != nil {
 		return nil, err
@@ -882,7 +891,7 @@ func (d *DB) acknowledgedAbsoluteRow(seen *domain.Task) (*domain.Task, error) {
 		return nil, err
 	}
 	if task.ExpiresAt == nil || task.Status != domain.StatusInProgress || !task.CreatedAt.Equal(seen.CreatedAt) {
-		return nil, errors.New("not-in-progress")
+		return nil, domain.ErrTaskNotInProgress
 	}
 	return &task, nil
 }
@@ -896,7 +905,7 @@ func (d *DB) stageCompletedRetirement(b *pebbledb.Batch, task *domain.Task) erro
 		return err
 	}
 	if identity != nil && identity.RetiredAt != nil {
-		return errors.New("not-in-progress")
+		return domain.ErrTaskNotInProgress
 	}
 	restored := identity == nil
 	if restored {

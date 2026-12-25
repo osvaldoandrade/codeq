@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // Handler processes one task and returns the disposition. Implementations
@@ -54,7 +55,8 @@ type Config struct {
 	// pulls up to BatchSize Tasks via Ready{count=BatchSize} → server
 	// replies with TaskBatch, and the resulting Results are sent back
 	// as one ResultBatch. Amortizes gRPC framing + Pebble commit cost
-	// across the batch.
+	// across the batch. The server refuses a size over its
+	// limits.maxClaimBatch, 10 unless the operator changed it.
 	BatchSize int
 
 	// IdleBackoff is how long a slot waits before re-sending Ready when
@@ -126,11 +128,21 @@ func (c *Client) Close() error {
 // tasks to h until ctx is canceled or a fatal stream error occurs.
 // The returned error is the cause of termination — nil only when the
 // server cleanly closed the stream.
+//
+// A claim the server refuses for what it asks, such as a command the token
+// does not cover or a BatchSize over the limit of the server, ends Run: every
+// later claim would be the same. The error has the code of the REST API,
+// which errors.Is and domain.CodeOf read. A refused result, nack or abandon
+// is logged with its code; the task goes back to the queue when its lease
+// ends.
 func (c *Client) Run(ctx context.Context, h Handler) error {
 	if h == nil {
 		return errors.New("workerclient: Handler is required")
 	}
-	stream, err := workerpb.NewWorkerStreamClient(c.conn).Stream(ctx)
+	// The stream ends with Run, also when Run ends before the server does.
+	streamCtx, closeStream := context.WithCancel(ctx)
+	defer closeStream()
+	stream, err := workerpb.NewWorkerStreamClient(c.conn).Stream(streamCtx)
 	if err != nil {
 		return fmt.Errorf("workerclient: open stream: %w", err)
 	}
@@ -217,11 +229,9 @@ func (s *session) run(ctx context.Context, h Handler) error {
 		return err
 	}
 
-	// Reader fan-outs Task assignments into taskCh. Ack messages
-	// (Result/Heartbeat/Nack/Abandon) are intentionally dropped — the
-	// slot that issued the corresponding send already moved on. Adding
-	// pending-ack correlation is straightforward future work but
-	// unnecessary for the throughput-focused MVP.
+	// Reader fan-outs Task assignments into taskCh. The slot that sent a
+	// result, a nack or an abandon has already moved on when its ack
+	// arrives, so an ack is only looked at for a refusal to log.
 	readerErrCh := make(chan error, 1)
 	go func() {
 		readerErrCh <- s.readLoop(ctx)
@@ -297,20 +307,65 @@ func (s *session) readLoop(ctx context.Context) error {
 			case <-ctx.Done():
 				return nil
 			}
-		case *workerpb.ServerEvent_ResultAck,
-			*workerpb.ServerEvent_ResultAckBatch,
-			*workerpb.ServerEvent_HeartbeatAck,
-			*workerpb.ServerEvent_NackAck,
-			*workerpb.ServerEvent_AbandonAck:
-			// MVP: drop. Slots don't block on acks.
 		case *workerpb.ServerEvent_Error:
 			s.log.Warn("workerclient: server error event",
 				"code", e.Error.Code, "msg", e.Error.Message)
+			if err := claimRefused(e.Error); err != nil {
+				return err
+			}
 		case *workerpb.ServerEvent_HelloAck:
 			// Re-HelloAck shouldn't happen; ignore.
 		default:
-			s.log.Warn("workerclient: unknown server event", "type", fmt.Sprintf("%T", ev.Event))
+			s.logRefusedAck(ev)
 		}
+	}
+}
+
+// claimRefused returns the error that ends Run when e refuses a claim for what
+// it asks, and nil for every other server error. Of the requests this client
+// sends, only a claim gets one of these two codes in a ServerError.
+func claimRefused(e *workerpb.ServerError) error {
+	refusal := &domain.Error{Code: e.Code, Message: e.Message}
+	if errors.Is(refusal, domain.ErrInvalidRequest) || errors.Is(refusal, domain.ErrEventTypeNotAllowed) {
+		return fmt.Errorf("workerclient: the server refused the claim: %w", refusal)
+	}
+	return nil
+}
+
+// ack is what every ack of the worker stream has.
+type ack interface {
+	GetTaskId() string
+	GetOk() bool
+	GetCode() string
+	GetErrorMessage() string
+}
+
+// logRefusedAck logs the refusals in an ack event. The worker can do nothing
+// about them: the task has moved on, or goes back to the queue when its lease
+// ends.
+func (s *session) logRefusedAck(ev *workerpb.ServerEvent) {
+	switch e := ev.Event.(type) {
+	case *workerpb.ServerEvent_ResultAck:
+		s.logRefusal(e.ResultAck)
+	case *workerpb.ServerEvent_ResultAckBatch:
+		for _, a := range e.ResultAckBatch.Acks {
+			s.logRefusal(a)
+		}
+	case *workerpb.ServerEvent_HeartbeatAck:
+		s.logRefusal(e.HeartbeatAck)
+	case *workerpb.ServerEvent_NackAck:
+		s.logRefusal(e.NackAck)
+	case *workerpb.ServerEvent_AbandonAck:
+		s.logRefusal(e.AbandonAck)
+	default:
+		s.log.Warn("workerclient: unknown server event", "type", fmt.Sprintf("%T", ev.Event))
+	}
+}
+
+func (s *session) logRefusal(a ack) {
+	if !a.GetOk() {
+		s.log.Warn("workerclient: the server refused a message",
+			"taskId", a.GetTaskId(), "code", a.GetCode(), "msg", a.GetErrorMessage())
 	}
 }
 

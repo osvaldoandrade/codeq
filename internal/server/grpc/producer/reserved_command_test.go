@@ -131,7 +131,7 @@ func TestStream_NonNamingGrantCannotCreateReservedCommand(t *testing.T) {
 			t.Fatalf("%s: created %v, want only GENERATE_MASTER", name, got)
 		}
 		for _, ack := range stream.acks() {
-			if ack.Seq != 3 && (ack.Ok || ack.ErrorMessage != "event_type_not_allowed") {
+			if ack.Seq != 3 && (ack.Ok || ack.Code != "event_type_not_allowed") {
 				t.Fatalf("%s: ack %+v, want event_type_not_allowed", name, ack)
 			}
 		}
@@ -153,8 +153,8 @@ func TestStream_BatchWithReservedCommandRefusedWhole(t *testing.T) {
 				t.Fatalf("%s: ack %+v accepted", name, ack)
 			}
 		}
-		if acks[2].ErrorMessage != "event_type_not_allowed" {
-			t.Fatalf("%s: reserved item ack %+v", name, acks[2])
+		if acks[0].Code != "batch_refused" || acks[1].Code != "batch_refused" || acks[2].Code != "event_type_not_allowed" {
+			t.Fatalf("%s: acks %+v; want batch_refused twice and event_type_not_allowed for the reserved item", name, acks)
 		}
 	}
 }

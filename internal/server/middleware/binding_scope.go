@@ -10,20 +10,18 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// Stable error codes for binding-scoped tokens (platform ADR-0022 C1).
 const (
-	CodeBindingScopeDenied = "binding_scope_denied"
-	CodeRouteNotAllowed    = "route_not_allowed"
-	CodeEventTypeNotAllow  = "event_type_not_allowed"
-	CodeWebhookNotAllowed  = "webhook_not_allowed"
-	CodeNotOwner           = "not-owner"
-
 	bindingScopeContextKey = "bindingScope"
 	maxLoggedRequestID     = 128
-	errorBodyKey           = "error"
+
+	// reasonRouteNotAllowed is the metric reason of a route outside the
+	// allow-list.
+	reasonRouteNotAllowed = "route_not_allowed"
 
 	routeTasks      = "/v1/codeq/tasks"
 	routeTaskByID   = routeTasks + "/:id"
@@ -85,11 +83,11 @@ func authorizeBindingScope(c *gin.Context, claims *auth.Claims) bool {
 		if errors.As(err, &denied) {
 			reason = denied.Reason
 		}
-		DenyBinding(c, nil, http.StatusForbidden, CodeBindingScopeDenied, reason, nil)
+		DenyBinding(c, nil, domain.ErrBindingScopeDenied, reason)
 		return false
 	}
 	if !bindingRouteAllowed(c.Request.Method, c.FullPath(), scope.Policy) {
-		DenyBinding(c, scope, http.StatusForbidden, CodeRouteNotAllowed, CodeRouteNotAllowed, nil)
+		DenyBinding(c, scope, domain.ErrRouteNotAllowed, reasonRouteNotAllowed)
 		return false
 	}
 	c.Set(bindingScopeContextKey, scope)
@@ -105,13 +103,13 @@ func bindingRouteAllowed(method, path string, policy authclaims.BindingPolicy) b
 	return false
 }
 
-// DenyBinding aborts a binding-scoped request with a stable code, records a
-// bounded metric and writes one secret-free audit line. extra adds fields to
-// the JSON body (for example the failing batch index).
-func DenyBinding(c *gin.Context, scope *authclaims.BindingScope, status int, code, reason string, extra gin.H) {
+// DenyBinding refuses a binding-scoped request, records a bounded metric and
+// writes one secret-free audit line. extra adds fields to the JSON body (for
+// example the failing batch index).
+func DenyBinding(c *gin.Context, scope *authclaims.BindingScope, refusal *domain.Error, reason string, extra ...gin.H) {
 	route := routeLabel(c)
 	RecordBindingDenial(reason, route)
-	attrs := []any{"event", "codeq_binding_scope_denied", "code", code, "reason", reason, "route", route, "method", c.Request.Method}
+	attrs := []any{"event", "codeq_binding_scope_denied", "code", refusal.Code, "reason", reason, "route", route, "method", c.Request.Method}
 	if id := c.GetString("request_id"); id != "" {
 		if len(id) > maxLoggedRequestID {
 			id = id[:maxLoggedRequestID]
@@ -122,11 +120,7 @@ func DenyBinding(c *gin.Context, scope *authclaims.BindingScope, status int, cod
 		attrs = append(attrs, "tenantId", scope.TenantID, "topicId", scope.TopicID, "policy", string(scope.Policy), "bindingUid", scope.UID)
 	}
 	slog.Default().Warn("binding-scoped token refused", attrs...)
-	body := gin.H{errorBodyKey: code}
-	for key, value := range extra {
-		body[key] = value
-	}
-	c.AbortWithStatusJSON(status, body)
+	apierror.Write(c, refusal, extra...)
 }
 
 // routeLabel returns the registered route template, a bounded label value.

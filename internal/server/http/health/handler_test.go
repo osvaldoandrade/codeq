@@ -63,19 +63,19 @@ func TestReadyAnswersTheReportOfTheNode(t *testing.T) {
 			name:   "a check failed",
 			report: readiness.Report{Status: readiness.StatusUnavailable, Checks: []readiness.Result{storageOK, {Name: "raft", Status: readiness.StatusFailed}}},
 			status: http.StatusServiceUnavailable,
-			body:   `{"status":"unavailable","checks":[{"name":"storage","status":"ok"},{"name":"raft","status":"failed"}]}`,
+			body:   `{"checks":[{"name":"storage","status":"ok"},{"name":"raft","status":"failed"}],"error":"not_ready","message":"the node cannot serve its role now","status":"unavailable"}`,
 		},
 		{
 			name:   "a check timed out",
 			report: readiness.Report{Status: readiness.StatusUnavailable, Checks: []readiness.Result{{Name: "storage", Status: readiness.StatusTimeout}}},
 			status: http.StatusServiceUnavailable,
-			body:   `{"status":"unavailable","checks":[{"name":"storage","status":"timeout"}]}`,
+			body:   `{"checks":[{"name":"storage","status":"timeout"}],"error":"not_ready","message":"the node cannot serve its role now","status":"unavailable"}`,
 		},
 		{
 			name:   "draining",
 			report: readiness.Report{Status: readiness.StatusDraining},
 			status: http.StatusServiceUnavailable,
-			body:   `{"status":"draining"}`,
+			body:   `{"error":"not_ready","message":"the node cannot serve its role now","status":"draining"}`,
 		},
 	}
 	for _, tt := range tests {

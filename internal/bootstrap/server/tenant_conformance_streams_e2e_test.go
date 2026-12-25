@@ -318,7 +318,7 @@ func (w *isolationWorld) expectReusedAcks(acks map[uint64]*producerpb.CreateAck)
 		w.expectOwn(own.body, foreign[seq], "stream create with a key of tenant A")
 		w.forget(ack.GetTaskId())
 	}
-	if named := acks[4]; named.GetOk() || named.GetTaskId() != "" || named.GetErrorMessage() != codeTaskID {
+	if named := acks[4]; named.GetOk() || named.GetTaskId() != "" || named.GetCode() != codeTaskID {
 		w.t.Fatalf("stream create with tenant A's task ID: %v; want %s and no task", named, codeTaskID)
 	}
 }

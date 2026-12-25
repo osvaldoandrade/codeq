@@ -6,8 +6,8 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
-	"github.com/osvaldoandrade/codeq/internal/upcoming"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -27,36 +27,27 @@ type claimReq struct {
 func (h *claimTaskController) Handle(c *gin.Context) {
 	var req claimReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+		respondError(c, apierror.Body(err))
 		return
 	}
 	claims, okClaims := middleware.GetWorkerClaims(c)
 	if !okClaims || claims == nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "missing worker claims"})
+		respondError(c, domain.ErrUnauthorized)
 		return
 	}
 	// A wildcard grant never matches a reserved cf- command (ADR-0032 §4.8).
 	grant := commandgrant.FromEventTypes(claims.EventTypes)
 	if len(req.Commands) > 0 {
 		if !grant.AllowsAll(req.Commands) {
-			c.JSON(http.StatusForbidden, gin.H{"error": "event type not allowed"})
+			respondError(c, domain.ErrEventTypeNotAllowed)
 			return
 		}
 	} else if !grant.Wildcard() {
 		req.Commands = grant.Explicit()
 	}
-	// Extract tenant ID from the request context
-	tenantID := ""
-	if v, ok := c.Get("tenantID"); ok {
-		if tid, ok := v.(string); ok {
-			tenantID = tid
-		}
-	}
-
-	middleware.WarnUpcoming(c, upcoming.LeaseTooLong(req.LeaseSeconds))
-	task, ok, err := h.svc.ClaimTask(c.Request.Context(), claims.Subject, req.Commands, req.LeaseSeconds, req.WaitSeconds, tenantID)
+	task, ok, err := h.svc.ClaimTask(c.Request.Context(), claims.Subject, req.Commands, req.LeaseSeconds, req.WaitSeconds, middleware.GetTenantID(c))
 	if err != nil {
-		respondWriteError(c, err)
+		respondError(c, err)
 		return
 	}
 	if !ok {

@@ -15,6 +15,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 type fakeValidator map[string]*auth.Claims
@@ -184,8 +185,8 @@ func TestBindingRouteAllowList(t *testing.T) {
 			if code != want {
 				t.Fatalf("%s %s with %s: status %d, want %d (body %v)", rc.method, rc.path, token, code, want, body)
 			}
-			if code == http.StatusForbidden && body["error"] != CodeRouteNotAllowed {
-				t.Fatalf("%s %s with %s: error %v, want %s", rc.method, rc.path, token, body["error"], CodeRouteNotAllowed)
+			if code == http.StatusForbidden && body["error"] != domain.ErrRouteNotAllowed.Code {
+				t.Fatalf("%s %s with %s: error %v, want %s", rc.method, rc.path, token, body["error"], domain.ErrRouteNotAllowed.Code)
 			}
 			if code == http.StatusOK && body["binding"] != true {
 				t.Fatalf("%s %s with %s: binding scope missing from context", rc.method, rc.path, token)
@@ -255,8 +256,8 @@ func TestInvalidBindingTokenDeniedOnEveryRoute(t *testing.T) {
 				continue
 			}
 			code, body := f.do(t, rc.method, rc.path, token)
-			if code != http.StatusForbidden || body["error"] != CodeBindingScopeDenied {
-				t.Fatalf("%s %s with %s: status %d body %v, want 403 %s", rc.method, rc.path, token, code, body, CodeBindingScopeDenied)
+			if code != http.StatusForbidden || body["error"] != domain.ErrBindingScopeDenied.Code {
+				t.Fatalf("%s %s with %s: status %d body %v, want 403 %s", rc.method, rc.path, token, code, body, domain.ErrBindingScopeDenied.Code)
 			}
 		}
 	}
@@ -309,13 +310,13 @@ func TestDenyBindingBoundsRequestIDAndAddsExtra(t *testing.T) {
 	engine := gin.New()
 	engine.POST("/v1/codeq/tasks/batch", func(c *gin.Context) {
 		c.Set("request_id", strings.Repeat("r", 400))
-		DenyBinding(c, &authclaims.BindingScope{TenantID: mwTenant}, http.StatusForbidden, CodeEventTypeNotAllow, "event_type_not_allowed", gin.H{"index": 3})
+		DenyBinding(c, &authclaims.BindingScope{TenantID: mwTenant}, domain.ErrEventTypeNotAllowed, "event_type_not_allowed", gin.H{"index": 3})
 	})
 	rec := httptest.NewRecorder()
 	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/codeq/tasks/batch", nil))
 	var body map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &body)
-	if rec.Code != http.StatusForbidden || body["error"] != CodeEventTypeNotAllow || body["index"] != float64(3) {
+	if rec.Code != http.StatusForbidden || body["error"] != domain.ErrEventTypeNotAllowed.Code || body["message"] == "" || body["index"] != float64(3) {
 		t.Fatalf("unexpected denial %d %v", rec.Code, body)
 	}
 }

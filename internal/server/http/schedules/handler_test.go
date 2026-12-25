@@ -14,6 +14,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/internal/webhookpolicy"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 const testTenant = "acme"
@@ -70,26 +71,41 @@ func TestUpsertStatusAndStrictDecoding(t *testing.T) {
 		t.Fatalf("update: %d", rec.Code)
 	}
 	for _, body := range []string{`{`, `{"cron":"@hourly","bogus":1}`, `{"cron":"@hourly"}{"cron":"@daily"}`} {
-		if rec := serve(t, svc, http.MethodPut, body); rec.Code != http.StatusBadRequest {
-			t.Fatalf("body %s: status %d, want 400", body, rec.Code)
+		if rec := serve(t, svc, http.MethodPut, body); rec.Code != http.StatusBadRequest || codeOf(t, rec) != "invalid_request" {
+			t.Fatalf("body %s: %d %s, want 400 invalid_request", body, rec.Code, rec.Body.String())
 		}
 	}
+	tooLarge := `{"command":"` + strings.Repeat("x", maxRequestBytes) + `"}`
+	if rec := serve(t, svc, http.MethodPut, tooLarge); rec.Code != http.StatusRequestEntityTooLarge || codeOf(t, rec) != "payload_too_large" {
+		t.Fatalf("oversized body: %d %s, want 413 payload_too_large", rec.Code, rec.Body.String())
+	}
+}
+
+// codeOf returns the code of an error response, which always has a message.
+func codeOf(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	var body domain.Error
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Message == "" {
+		t.Fatalf("status %d body %s (%v); want a code and a message", rec.Code, rec.Body.String(), err)
+	}
+	return body.Code
 }
 
 func TestErrorMapping(t *testing.T) {
 	for _, tc := range []struct {
 		err    error
 		status int
+		code   string
 	}{
-		{&schedule.ValidationError{Field: "cron", Message: "bad"}, http.StatusUnprocessableEntity},
-		{&schedule.NotFoundError{ScheduleID: "acme.nightly"}, http.StatusNotFound},
-		{&schedule.UnavailableError{Reason: "catalog protocol off"}, http.StatusServiceUnavailable},
-		{errors.New("disk"), http.StatusInternalServerError},
+		{&schedule.ValidationError{Field: "cron", Message: "bad"}, http.StatusUnprocessableEntity, "validation_failed"},
+		{&schedule.NotFoundError{ScheduleID: "acme.nightly"}, http.StatusNotFound, "not_found"},
+		{&schedule.UnavailableError{Reason: "catalog protocol off"}, http.StatusServiceUnavailable, "feature_unavailable"},
+		{errors.New("disk"), http.StatusInternalServerError, "internal"},
 	} {
 		svc := &fakeService{err: tc.err}
 		for _, method := range []string{http.MethodGet, http.MethodDelete, "LIST"} {
-			if rec := serve(t, svc, method, ""); rec.Code != tc.status {
-				t.Fatalf("%s with %T: status %d, want %d", method, tc.err, rec.Code, tc.status)
+			if rec := serve(t, svc, method, ""); rec.Code != tc.status || codeOf(t, rec) != tc.code {
+				t.Fatalf("%s with %T: %d %s, want %d %s", method, tc.err, rec.Code, rec.Body.String(), tc.status, tc.code)
 			}
 		}
 	}
@@ -128,7 +144,7 @@ func TestUpsertAnswers400ForAWebhookTheOutboundPolicyRefuses(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("body %s: %v", rec.Body.String(), err)
 	}
-	if rec.Code != http.StatusBadRequest || body["field"] != "webhook" || !strings.HasPrefix(body[errorKey], "destination not allowed: ") {
+	if rec.Code != http.StatusBadRequest || body["field"] != "webhook" || body["error"] != "invalid_request" || !strings.HasPrefix(body["message"], "destination not allowed: ") {
 		t.Fatalf("status %d body %s; want 400 naming the webhook field", rec.Code, rec.Body.String())
 	}
 	if strings.Contains(rec.Body.String(), "private-path") {

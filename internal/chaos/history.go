@@ -39,9 +39,21 @@ const (
 	// Rejected is an answer the server derives from its state without
 	// writing anything: not found, not the lease holder, not in progress.
 	Rejected Outcome = "rejected"
-	// Unknown is a 5xx, a timeout, a connection error or any other answer.
+	// NotWritten is a 503 leader_unavailable. The server says that it wrote
+	// nothing and never will, so the client may send the operation again;
+	// the checker holds it to that (I9).
+	NotWritten Outcome = "not-written"
+	// Unknown is every other answer: another 5xx, a timeout, a connection
+	// error.
 	Unknown Outcome = "unknown"
 )
+
+// refused reports whether the server said that the operation changed nothing.
+func (o Outcome) refused() bool { return o == Rejected || o == NotWritten }
+
+// Again reports whether a client that wants the operation done sends it once
+// more.
+func (o Outcome) Again() bool { return o == NotWritten || o == Unknown }
 
 // Task statuses, as the server spells them.
 const (

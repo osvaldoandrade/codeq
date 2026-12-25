@@ -91,7 +91,7 @@ func (f staleDelayedFixture) injectDueDelayedKey(t *testing.T) {
 }
 
 // TestMoveDueDelayedKeepsReclaimedTaskAfterDuplicateRequeue reproduces the
-// production not-owner refusal: two lease-expiry repairs both read the
+// production not_lease_owner refusal: two lease-expiry repairs both read the
 // task IN_PROGRESS and each write a delayed key with its own score. The
 // first key moves the task, a new worker claims it, and the second key
 // comes due while that worker still processes the task.

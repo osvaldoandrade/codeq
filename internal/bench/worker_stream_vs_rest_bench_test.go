@@ -106,6 +106,8 @@ func newPebbleAppForBench(tb testing.TB, streamAddr string) *httptest.Server {
 		PersistenceConfig:                  pebbleCfg,
 		WorkerStreamAddr:                   streamAddr,
 		RateLimit:                          config.RateLimitConfig{},
+		// PHASE6_BATCH sets worker batches larger than the default limit.
+		Limits: config.LimitsConfig{MaxClaimBatch: 100},
 	}
 	if err := cfg.Validate(); err != nil {
 		tb.Fatalf("validate cfg: %v", err)

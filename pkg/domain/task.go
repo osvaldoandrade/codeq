@@ -10,8 +10,8 @@ import (
 // task waits in and the workers that may claim it.
 type Command string
 
-// Commands used by the first producers of codeq. Any string is a valid
-// Command; these two exist as constants for the code that names them.
+// Commands used by the first producers of codeq. Any name ValidCommand accepts
+// can be a Command; these two exist as constants for the code that names them.
 const (
 	CmdGenerateMaster   Command = "GENERATE_MASTER"
 	CmdGenerateCreative Command = "GENERATE_CREATIVE"

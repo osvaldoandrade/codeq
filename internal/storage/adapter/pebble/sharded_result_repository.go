@@ -8,6 +8,7 @@ import (
 	"hash/fnv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/repository"
@@ -128,18 +129,20 @@ func (s *ShardedResultRepository) BatchUpdateTasksOnComplete(ctx context.Context
 	var wg sync.WaitGroup
 	var firstErr error
 	var errOnce sync.Once
+	var failed atomic.Int64
 	for idx, batch := range buckets {
 		wg.Add(1)
 		go func(shardIdx int, b []domain.TaskCompleteUpdate) {
 			defer wg.Done()
 			if err := s.shards[shardIdx].BatchUpdateTasksOnComplete(ctx, b); err != nil {
+				failed.Add(1)
 				errOnce.Do(func() { firstErr = err })
 			}
 		}(idx, batch)
 	}
 	wg.Wait()
 	if firstErr != nil {
-		return fmt.Errorf("sharded batch update: %w", firstErr)
+		return partlyApplied(len(buckets)-int(failed.Load()), fmt.Errorf("sharded batch update: %w", firstErr))
 	}
 	return nil
 }

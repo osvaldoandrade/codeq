@@ -21,9 +21,10 @@ import (
 // sentinel. In raft mode, a shard's local writes return this when the
 // current node isn't the leader for that shard's raft group; the
 // fan-out methods below treat it as "skip this shard, try the next"
-// rather than a fatal error.
+// rather than a fatal error. A write of the same call whose outcome is
+// unknown is no reason to skip: the caller has to hear about it.
 func isNotLeader(err error) bool {
-	return errors.Is(err, ErrNotLeader)
+	return errors.Is(err, ErrNotLeader) && !errors.Is(err, domain.ErrOutcomeUnknown)
 }
 
 // ShardedTaskRepository owns N TaskRepository instances (one per Pebble

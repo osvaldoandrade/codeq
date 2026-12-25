@@ -14,6 +14,8 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // Bounded values of the result label of codeq_leader_forward_total.
@@ -52,8 +54,7 @@ func (f *Forwarder) forward(c *gin.Context, st *requestState, target string) {
 	case !f.allowedTarget(target):
 		f.refuse(c, resultUnconfigured, target)
 	case st.overflow:
-		f.record(c, resultTooLarge, target, http.StatusRequestEntityTooLarge, 0)
-		c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{errorKey: CodeRequestTooLarge})
+		f.answer(c, resultTooLarge, target, errTooLargeToForward, 0)
 	default:
 		f.relay(c, st, target)
 	}
@@ -162,6 +163,10 @@ func classify(parent, ctx context.Context) string {
 	}
 }
 
+// errTooLargeToForward refuses a request that must be forwarded and has a
+// body larger than MaxBodyBytes.
+var errTooLargeToForward = domain.ErrPayloadTooLarge.Withf("the request body is over the %d bytes a follower forwards to the leader", MaxBodyBytes)
+
 // ambiguous answers a forward that failed after the whole request was sent:
 // the leader may already have applied it, so the answer never invites a
 // blind retry (no Retry-After). A timeout gives 504 leader_forward_timeout;
@@ -169,15 +174,14 @@ func classify(parent, ctx context.Context) string {
 // leader_forward_interrupted. A client retries only with an idempotency key
 // or after reading the task state.
 func (f *Forwarder) ambiguous(c *gin.Context, result, target string, elapsed time.Duration) {
-	status, code := http.StatusBadGateway, CodeForwardInterrupted
+	refusal := domain.ErrLeaderForwardInterrupted
 	switch result {
 	case resultTimeout:
-		status, code = http.StatusGatewayTimeout, CodeForwardTimeout
+		refusal = domain.ErrLeaderForwardTimeout
 	case resultError:
 		result = resultInterrupted
 	}
-	f.record(c, result, target, status, elapsed)
-	c.AbortWithStatusJSON(status, gin.H{errorKey: code})
+	f.answer(c, result, target, refusal, elapsed)
 }
 
 // refuse writes 503 leader_unavailable with Retry-After: 1. It is used only
@@ -185,9 +189,13 @@ func (f *Forwarder) ambiguous(c *gin.Context, result, target string, elapsed tim
 // unconfigured target, or a failure before the request was fully sent
 // (dial, connect, write). It is safe on a nil Forwarder.
 func (f *Forwarder) refuse(c *gin.Context, result, target string) {
-	f.record(c, result, target, http.StatusServiceUnavailable, 0)
-	c.Header("Retry-After", retryAfterSeconds)
-	c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{errorKey: CodeLeaderUnavailable})
+	f.answer(c, result, target, domain.ErrLeaderUnavailable, 0)
+}
+
+// answer records a request this node answers itself and writes the answer.
+func (f *Forwarder) answer(c *gin.Context, result, target string, refusal *domain.Error, elapsed time.Duration) {
+	f.record(c, result, target, apierror.Status(refusal.Code), elapsed)
+	apierror.Write(c, refusal)
 }
 
 // record increments the metric and writes at most one log line. The line

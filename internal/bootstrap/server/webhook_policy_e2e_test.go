@@ -55,9 +55,9 @@ func (s *bindingSuite) deliveries(kind, command, outcome string) bool {
 
 func (s *bindingSuite) expectRefused(r apiResult, label string) {
 	s.t.Helper()
-	text, _ := r.body["error"].(string)
-	if r.status != http.StatusBadRequest || !strings.HasPrefix(text, refusedPrefix) {
-		s.t.Fatalf("%s: %d %s; want 400 %q...", label, r.status, r.raw, refusedPrefix)
+	s.expect(r, http.StatusBadRequest, "invalid_request", label)
+	if text, _ := r.body["message"].(string); !strings.HasPrefix(text, refusedPrefix) {
+		s.t.Fatalf("%s: %s; want a message that starts with %q", label, r.raw, refusedPrefix)
 	}
 }
 
@@ -100,11 +100,11 @@ func TestWebhookPrivateNetworksDeniedE2E(t *testing.T) {
 	}
 	first, _ := results[0].(map[string]any)
 	second, _ := results[1].(map[string]any)
-	if text, _ := first["error"].(string); !strings.HasPrefix(text, refusedPrefix) || first[keyTask] != nil || second[keyTask] == nil {
+	if text, _ := first["message"].(string); first["error"] != "invalid_request" || !strings.HasPrefix(text, refusedPrefix) || first[keyTask] != nil || second[keyTask] == nil {
 		t.Fatalf("batch: %s; want the first item refused and the second created", batch.raw)
 	}
 	ack := s.streamCreateTask(producer, &producerpb.CreateTask{Seq: 1, Command: command, Payload: []byte(`1`), Webhook: hook.url})
-	if ack.Ok || !strings.HasPrefix(ack.ErrorMessage, refusedPrefix) {
+	if ack.Ok || ack.Code != "invalid_request" || !strings.HasPrefix(ack.ErrorMessage, "invalid_request: "+refusedPrefix) {
 		t.Fatalf("stream create with a loopback webhook: %v", ack)
 	}
 	schedule := s.call(http.MethodPut, pathAdmin+"/schedules/iso-hook", admin, map[string]any{"cron": "@yearly", keyCommand: command, keyWebhook: hook.url})

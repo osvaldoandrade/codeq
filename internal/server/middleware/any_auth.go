@@ -3,11 +3,11 @@ package middleware
 import (
 	"context"
 	"errors"
-	"net/http"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -19,7 +19,7 @@ func AnyAuthMiddleware(workerValidator, producerValidator auth.Validator, cfg *c
 		claims, workerErr := validateWith(c.Request.Context(), workerValidator, header)
 		if workerErr == nil && claims != nil {
 			if claims.HasScope(topicManageScope) {
-				c.AbortWithStatus(http.StatusForbidden)
+				apierror.Write(c, errTopicController)
 				return
 			}
 			// A binding candidate accepted by the worker validator is judged
@@ -33,7 +33,7 @@ func AnyAuthMiddleware(workerValidator, producerValidator auth.Validator, cfg *c
 		claims, producerErr := validateWith(c.Request.Context(), producerValidator, header)
 		if producerErr == nil && claims != nil {
 			if claims.HasScope(topicManageScope) {
-				c.AbortWithStatus(http.StatusForbidden)
+				apierror.Write(c, errTopicController)
 				return
 			}
 			anyAuthProducer(c, cfg, claims)
@@ -66,7 +66,7 @@ func anyAuthWorker(c *gin.Context, claims *auth.Claims) {
 	}
 	tenantID, err := extractTenantID(claims)
 	if err != nil {
-		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{tenantClaimsErrorKey: tenantClaimsErrorMessage})
+		apierror.Write(c, errTenantClaims)
 		return
 	}
 	c.Set("workerClaims", claims)
@@ -81,7 +81,7 @@ func anyAuthProducer(c *gin.Context, cfg *config.Config, claims *auth.Claims) {
 	}
 	tenantID, err := extractTenantID(claims)
 	if err != nil {
-		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{tenantClaimsErrorKey: tenantClaimsErrorMessage})
+		apierror.Write(c, errTenantClaims)
 		return
 	}
 	setProducerContext(c, cfg, claims, tenantID)

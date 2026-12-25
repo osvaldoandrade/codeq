@@ -4,31 +4,37 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// Handlers map these errors to HTTP statuses with errors.As, so each type
-// must survive wrapping and keep a message that names what went wrong.
+// Each type must survive wrapping, keep a message that names what went wrong
+// and tell a client that message with its code.
 func TestErrorsSurviveWrappingAndNameTheirSubject(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		err  error
 		want string
 		is   func(error) bool
+		code *domain.Error
 	}{
 		{
 			err:  &ValidationError{Field: "cron", Message: "five fields required"},
 			want: "invalid cron: five fields required",
 			is:   func(err error) bool { var target *ValidationError; return errors.As(err, &target) },
+			code: domain.ErrValidationFailed,
 		},
 		{
 			err:  &NotFoundError{ScheduleID: "nightly"},
 			want: `schedule "nightly" not found`,
 			is:   func(err error) bool { var target *NotFoundError; return errors.As(err, &target) },
+			code: domain.ErrNotFound,
 		},
 		{
 			err:  &UnavailableError{Reason: "catalog protocol off"},
 			want: "schedules unavailable: catalog protocol off",
 			is:   func(err error) bool { var target *UnavailableError; return errors.As(err, &target) },
+			code: domain.ErrFeatureUnavailable,
 		},
 	}
 	for _, tt := range tests {
@@ -38,5 +44,11 @@ func TestErrorsSurviveWrappingAndNameTheirSubject(t *testing.T) {
 		if wrapped := fmt.Errorf("upsert: %w", tt.err); !tt.is(wrapped) {
 			t.Errorf("%T is not recoverable with errors.As after wrapping", tt.err)
 		}
+		if told := domain.AsError(fmt.Errorf("upsert: %w", tt.err)); told.Code != tt.code.Code || told.Message != tt.want {
+			t.Errorf("%T tells a client %v, want the code %s with its own text", tt.err, told, tt.code.Code)
+		}
+	}
+	if got := (&ValidationError{Field: "cron"}).InvalidField(); got != "cron" {
+		t.Errorf("InvalidField() = %q", got)
 	}
 }

@@ -2,6 +2,7 @@ package pebble
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strings"
 	"testing"
@@ -146,8 +147,8 @@ func TestSubscriptionWithoutATenantMatchesNothing(t *testing.T) {
 		if got := activeIDs(t, repo, "render", tenant); len(got) != 0 {
 			t.Fatalf("tenant %q is notified through a subscription without a tenant: %v", tenant, got)
 		}
-		if _, err := repo.Heartbeat(ctx, old.ID, tenant, 3600); err == nil || err.Error() != "not-found" {
-			t.Fatalf("heartbeat as %q: %v, want not-found", tenant, err)
+		if _, err := repo.Heartbeat(ctx, old.ID, tenant, 3600); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("heartbeat as %q: %v, want ErrNotFound", tenant, err)
 		}
 	}
 	if repo.indexed.Load() != 0 {

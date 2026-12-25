@@ -12,11 +12,13 @@ of how many shards are configured.
 It also wires `RAFT_PEER_HTTP_ADDRS` so a write that lands on a follower
 is forwarded in-process to the leader and the client gets the leader's
 answer directly. Followers never answer `307`; when no configured leader is
-known they answer `503 {"error":"leader_unavailable"}` with `Retry-After: 1`.
-If the forwarded request already reached the leader and then timed out or the
-connection broke, the outcome is unknown: `504 {"error":"leader_forward_timeout"}`
-or `502 {"error":"leader_forward_interrupted"}`, without `Retry-After`; retry
-only with the same `idempotencyKey`.
+known they answer `503` `leader_unavailable` with `Retry-After: 1`. If the
+forwarded request already reached the leader and then timed out or the
+connection broke, the outcome is unknown: `504` `leader_forward_timeout` or
+`502` `leader_forward_interrupted`. So is a write that the leader had in its
+log when it lost its quorum: `504` `outcome_unknown`. None of the three has a
+`Retry-After`; retry a create only with the same `taskId` or
+`idempotencyKey`. See [`docs/errors.md`](../../../docs/errors.md).
 
 See [`docs/40-raft-replication.md`](../../../docs/40-raft-replication.md)
 for the architecture, configuration knobs, status endpoint, and current

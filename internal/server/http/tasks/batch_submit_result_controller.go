@@ -6,18 +6,22 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/internal/services"
-	"github.com/osvaldoandrade/codeq/internal/upcoming"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-const maxBatchResultSize = 100
+type batchSubmitResultController struct {
+	svc    services.ResultsService
+	limits limits.Limits
+}
 
-type batchSubmitResultController struct{ svc services.ResultsService }
-
-func NewBatchSubmitResultController(s services.ResultsService) *batchSubmitResultController {
-	return &batchSubmitResultController{svc: s}
+// NewBatchSubmitResultController serves POST /tasks/batch/results: one worker
+// submits several results, at most declared.MaxResultBatch.
+func NewBatchSubmitResultController(s services.ResultsService, declared limits.Limits) *batchSubmitResultController {
+	return &batchSubmitResultController{svc: s, limits: declared}
 }
 
 type batchResultItem struct {
@@ -29,27 +33,29 @@ type batchSubmitReq struct {
 	Results []batchResultItem `json:"results" binding:"required,min=1"`
 }
 
+// batchSubmitResult is the answer for one item: its stored result, or the
+// code and the message of an error response.
 type batchSubmitResult struct {
-	TaskID string               `json:"taskId"`
-	Result *domain.ResultRecord `json:"result,omitempty"`
-	Error  string               `json:"error,omitempty"`
+	TaskID  string               `json:"taskId"`
+	Result  *domain.ResultRecord `json:"result,omitempty"`
+	Error   string               `json:"error,omitempty"`
+	Message string               `json:"message,omitempty"`
 }
 
 func (h *batchSubmitResultController) Handle(c *gin.Context) {
 	var req batchSubmitReq
-	size, err := bindJSON(c, &req)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+	if err := c.ShouldBindJSON(&req); err != nil {
+		respondError(c, apierror.Body(err))
 		return
 	}
-	if len(req.Results) > maxBatchResultSize {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "batch size exceeds maximum of 100"})
+	if err := h.limits.ResultBatch(len(req.Results)); err != nil {
+		respondError(c, err)
 		return
 	}
 
 	claims, ok := middleware.GetWorkerClaims(c)
 	if !ok || claims == nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "missing worker claims"})
+		respondError(c, domain.ErrUnauthorized)
 		return
 	}
 
@@ -66,20 +72,21 @@ func (h *batchSubmitResultController) Handle(c *gin.Context) {
 		}
 	}
 
-	middleware.WarnUpcoming(c, upcoming.BodyTooLarge(size))
-
 	// Use batch submit for optimized RTT reduction
 	responses, err := h.submitAuthorized(c, items)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "batch submit failed"})
+		// No valid item was stored, for a reason that has nothing to do with
+		// the items: one answer for all of them, or a forward to the leader.
+		respondError(c, err)
 		return
 	}
 
 	// Convert to response format
 	batchResults := make([]batchSubmitResult, len(responses))
 	for i, resp := range responses {
-		if resp.Error != "" {
-			batchResults[i] = batchSubmitResult{TaskID: resp.TaskID, Error: resp.Error}
+		if resp.Err != nil {
+			e := apierror.Item(c, resp.Err)
+			batchResults[i] = batchSubmitResult{TaskID: resp.TaskID, Error: e.Code, Message: e.Message}
 		} else {
 			batchResults[i] = batchSubmitResult{TaskID: resp.TaskID, Result: resp.Result}
 		}
@@ -90,7 +97,7 @@ func (h *batchSubmitResultController) Handle(c *gin.Context) {
 
 // submitAuthorized submits the batch. For a Subscribe-binding token every
 // item is first checked with the strict binding owner rule; refused items get
-// the per-item error not-owner and are never submitted, preserving the
+// the per-item error not_lease_owner and are never submitted, preserving the
 // route's per-item result semantics. Other token kinds are unchanged.
 func (h *batchSubmitResultController) submitAuthorized(c *gin.Context, items []domain.BatchSubmitItem) ([]domain.BatchSubmitResponse, error) {
 	scope, ok := middleware.GetBindingScope(c)
@@ -104,7 +111,7 @@ func (h *batchSubmitResultController) submitAuthorized(c *gin.Context, items []d
 	for i, item := range items {
 		if !bindingOwnsTask(scope, lookup(c.Request.Context(), item.TaskID)) {
 			middleware.RecordBindingDenial(reasonNotOwner, c.FullPath())
-			responses[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Error: middleware.CodeNotOwner}
+			responses[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Err: domain.ErrNotLeaseOwner}
 			continue
 		}
 		allowed = append(allowed, item)

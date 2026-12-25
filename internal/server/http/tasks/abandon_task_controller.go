@@ -6,6 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 type abandonController struct{ svc leaseHolder }
@@ -15,25 +16,20 @@ func NewAbandonController(svc leaseHolder) *abandonController {
 	return &abandonController{svc}
 }
 
+// Handle answers 200, or the error of a lease-holder operation: 404
+// task_not_found, 409 task_not_in_progress or 403 not_lease_owner.
 func (h *abandonController) Handle(c *gin.Context) {
 	taskID := c.Param("id")
 	claims, ok := middleware.GetWorkerClaims(c)
 	if !ok || claims == nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "missing worker claims"})
+		respondError(c, domain.ErrUnauthorized)
 		return
 	}
 	if denyUnlessBindingOwner(c, taskID, schedulerLookup(h.svc.GetTask)) {
 		return
 	}
 	if err := h.svc.Abandon(c.Request.Context(), taskID, claims.Subject, middleware.GetTenantID(c)); err != nil {
-		if maybeForwardLeader(c, err) {
-			return
-		}
-		status := http.StatusInternalServerError
-		if err.Error() == "not-owner" {
-			status = http.StatusForbidden
-		}
-		c.JSON(status, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "requeued"})

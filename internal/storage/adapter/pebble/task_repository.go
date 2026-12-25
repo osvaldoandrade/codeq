@@ -277,11 +277,13 @@ func (r *TaskRepository) now() time.Time {
 	return time.Now().In(r.tz)
 }
 
+// Get returns the stored task, or domain.ErrTaskNotFound. A task past its
+// deadline is domain.ErrTaskExpired.
 func (r *TaskRepository) Get(ctx context.Context, taskID string) (*domain.Task, error) {
 	v, err := r.db.Get(KeyTask(taskID))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return nil, errors.New("not-found")
+			return nil, domain.ErrTaskNotFound
 		}
 		return nil, err
 	}

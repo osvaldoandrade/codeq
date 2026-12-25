@@ -2,9 +2,12 @@ package queuetopic
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 const (
@@ -99,19 +102,57 @@ func TestNewRejectsInvalidContracts(t *testing.T) {
 	}
 }
 
+// Each typed error is, through any wrapping, the domain error a client gets:
+// its code, with its own text as the message.
 func TestTypedErrors(t *testing.T) {
 	t.Parallel()
-	tests := []error{
-		&NotFoundError{TopicID: testPhysicalTopicID},
-		&ConflictError{TopicID: testPhysicalTopicID},
-		&UnavailableError{Reason: "replication disabled"},
-	}
-	for _, err := range tests {
-		if err.Error() == "" {
-			t.Fatalf("%T.Error() is empty", err)
+	for _, tc := range []struct {
+		err  error
+		want *domain.Error
+	}{
+		{&ValidationError{Field: testFieldTopicName, Message: "must be a DNS label"}, domain.ErrValidationFailed},
+		{&NotFoundError{TopicID: testPhysicalTopicID}, domain.ErrNotFound},
+		{&ConflictError{TopicID: testPhysicalTopicID}, domain.ErrTopicInUse},
+		{&UnavailableError{Reason: "replication disabled"}, domain.ErrFeatureUnavailable},
+	} {
+		told := domain.AsError(fmt.Errorf("upsert: %w", tc.err))
+		if told.Code != tc.want.Code || told.Message != tc.err.Error() || told.Message == "" {
+			t.Fatalf("%T tells a client %v, want the code %s with its own text", tc.err, told, tc.want.Code)
 		}
+	}
+	if got := (&ValidationError{Field: testFieldTopicName}).InvalidField(); got != testFieldTopicName {
+		t.Fatalf("InvalidField() = %q", got)
 	}
 	if got := PhysicalID("payments", "events"); got != "payments.events" {
 		t.Fatalf("PhysicalID() = %q", got)
+	}
+}
+
+// Tasks of a topic are created under its physical ID, so every topic that can
+// exist has an ID that is a valid command, and a name that is not a valid
+// command is no topic.
+func TestEveryTopicNameIsAValidCommand(t *testing.T) {
+	t.Parallel()
+	longest := strings.Repeat("a", 63)
+	for _, tenant := range []string{"ab", "acme-eu-1", longest} {
+		for _, name := range []string{"a", "0", "events", "a-1", longest} {
+			if err := ValidateIdentity(tenant, name); err != nil {
+				t.Fatalf("%s/%s: %v", tenant, name, err)
+			}
+			for _, command := range []string{name, PhysicalID(tenant, name)} {
+				if !domain.ValidCommand(domain.Command(command)) {
+					t.Errorf("%q names a topic and is no valid command", command)
+				}
+			}
+		}
+	}
+	for _, name := range []string{"", "a/b", "a b", "-a", "\u00e9", strings.Repeat("a", 201)} {
+		if domain.ValidCommand(domain.Command(name)) {
+			t.Fatalf("%q is a valid command; this test is about the others", name)
+		}
+		var refused *ValidationError
+		if err := ValidateIdentity("acme", name); !errors.As(err, &refused) || refused.Field != testFieldTopicName {
+			t.Errorf("topic %q: %v, want topicName refused", name, err)
+		}
 	}
 }

@@ -145,18 +145,6 @@ var (
 		[]string{labelRoute, "kind"},
 	)
 
-	// UpcomingRefusalTotal counts what this release accepts and v0.6.0 will
-	// refuse because of its limits (ADR 0017). kind names the limit and is a
-	// fixed set defined by internal/upcoming.
-	UpcomingRefusalTotal = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Namespace: namespace,
-			Name:      "upcoming_refusal_total",
-			Help:      "Requests, or tasks in a batch, over a limit that v0.6.0 will enforce, by kind (body, batch, delay, lease, command).",
-		},
-		[]string{"kind"},
-	)
-
 	// ScheduleFiresTotal counts recurring schedule slots by outcome:
 	// enqueued (task created or replayed and the slot recorded), failed
 	// (the create failed; retried on the next tick) or superseded (the spec
@@ -196,7 +184,6 @@ func init() {
 		BindingScopeDeniedTotal,
 		LeaderForwardTotal,
 		IdempotencyConflictTotal,
-		UpcomingRefusalTotal,
 		QueueDepth,
 		ScheduleFiresTotal,
 		ScheduleFireDelaySeconds,

@@ -1,0 +1,102 @@
+package producer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/osvaldoandrade/codeq/internal/webhookpolicy"
+	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	"github.com/osvaldoandrade/codeq/pkg/auth"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+)
+
+// failingCreator refuses every create with err.
+type failingCreator struct{ err error }
+
+func (f failingCreator) CreateTask(context.Context, domain.Command, string, int, string, int, string, string, string, time.Time, int, string) (*domain.Task, error) {
+	return nil, f.err
+}
+
+// TestCreateAcksCarryTheCodeOfTheRESTAPI: the ack of a refused create has the
+// code an HTTP create gets for the same failure, and its text starts with the
+// code for the clients that predate the field.
+func TestCreateAcksCarryTheCodeOfTheRESTAPI(t *testing.T) {
+	var log strings.Builder
+	logger := slog.New(slog.NewTextHandler(&log, nil))
+	for _, tc := range []struct {
+		err    error
+		want   *domain.Error
+		logged bool
+	}{
+		{domain.ErrTaskIDConflict, domain.ErrTaskIDConflict, false},
+		{fmt.Errorf("enqueue: %w", domain.ErrStorageCapacity), domain.ErrStorageCapacity, false},
+		{domain.ErrTaskExpired, domain.ErrTaskExpired, false},
+		{&webhookpolicy.DeniedError{Detail: "host x"}, domain.ErrInvalidRequest.Withf("destination not allowed: host x"), false},
+		{fmt.Errorf("commit: %w", domain.ErrLeaderUnavailable), domain.ErrLeaderUnavailable, false},
+		{fmt.Errorf("commit: %w", domain.ErrOutcomeUnknown), domain.ErrOutcomeUnknown, true},
+		{errors.New("pebble: disk on fire"), domain.ErrInternal, true},
+	} {
+		log.Reset()
+		srv := New(failingCreator{tc.err}, nil, logger)
+		sess := &streamSession{tenantID: "tenant-a"}
+		req := &producerpb.CreateTask{Seq: 7, Command: "render", Payload: []byte(`1`)}
+		for _, ack := range append(srv.processBatch(context.Background(), sess, []*producerpb.CreateTask{req}), srv.processCreate(context.Background(), sess, req)) {
+			if ack.Ok || ack.Seq != 7 || ack.TaskId != "" || ack.Code != tc.want.Code || ack.ErrorMessage != tc.want.Code+": "+tc.want.Message {
+				t.Errorf("%v: ack %+v; want %v", tc.err, ack, tc.want)
+			}
+		}
+		if got := strings.Contains(log.String(), "codeq_request_failed"); got != tc.logged || strings.Contains(log.String(), tc.err.Error()) != tc.logged {
+			t.Errorf("%v: log %q; want the failure logged = %v", tc.err, log.String(), tc.logged)
+		}
+	}
+}
+
+// TestCreatesTheStreamRefusesItself: what the stream validates before the
+// scheduler sees the create.
+func TestCreatesTheStreamRefusesItself(t *testing.T) {
+	outOfRange := &timestamppb.Timestamp{Seconds: 1 << 60}
+	for name, req := range map[string]*producerpb.CreateTask{
+		"no create":            nil,
+		"negative delay":       {Command: "render", DelaySeconds: -1},
+		"NUL in the key":       {Command: "render", IdempotencyKey: "a\x00b"},
+		"run_at out of range":  {Command: "render", RunAt: outOfRange},
+		"expires_at too large": {Command: "render", ExpiresAt: outOfRange},
+	} {
+		creator := &recordingCreator{}
+		ack := New(creator, nil, nil).processCreate(context.Background(), &streamSession{}, req)
+		if ack.Ok || ack.Code != domain.ErrInvalidRequest.Code || !strings.HasPrefix(ack.ErrorMessage, "invalid_request: ") {
+			t.Errorf("%s: ack %+v, want invalid_request", name, ack)
+		}
+		if len(creator.created()) != 0 {
+			t.Errorf("%s: the scheduler was asked to create it", name)
+		}
+	}
+}
+
+// TestServerErrorsCarryACode: a failure that belongs to no create.
+func TestServerErrorsCarryACode(t *testing.T) {
+	claims := &auth.Claims{Subject: "p", Raw: map[string]any{"tenantId": "local-tenant"}}
+	hello := &producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Hello{Hello: &producerpb.Hello{Token: "tok"}}}
+	_, stream := runStream(t, claims, hello, &producerpb.ProducerEvent{})
+	var got []*producerpb.ServerError
+	for _, ev := range stream.sent {
+		if e := ev.GetError(); e != nil {
+			got = append(got, e)
+		}
+	}
+	if len(got) != 2 {
+		t.Fatalf("%d server errors, want one for the second Hello and one for the unknown event", len(got))
+	}
+	for i, want := range []*domain.Error{errAlreadyAuthenticated, errUnknownEvent} {
+		if got[i].Code != want.Code || got[i].Message != want.Message {
+			t.Errorf("server error %d: %+v, want %v", i, got[i], want)
+		}
+	}
+}

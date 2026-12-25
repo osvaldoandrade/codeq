@@ -1,0 +1,97 @@
+package pebble
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+)
+
+// failingReplicator leads until a write reaches it, then fails that write
+// with err. leadsAfter is what IsLeader answers from then on.
+type failingReplicator struct {
+	err        error
+	leadsAfter bool
+	failed     bool
+}
+
+func (r *failingReplicator) IsLeader() bool         { return !r.failed || r.leadsAfter }
+func (r *failingReplicator) LeaderHTTPAddr() string { return "http://new-leader" }
+func (r *failingReplicator) Replicate([]byte) error { r.failed = true; return r.err }
+
+var replicationFailures = []struct {
+	name       string
+	err        error
+	leadsAfter bool
+	code       *domain.Error
+	forwarded  bool
+}{
+	{"refused and the leadership moved", fmt.Errorf("replicate: %w", domain.ErrLeaderUnavailable), false, domain.ErrLeaderUnavailable, true},
+	{"refused by a leader that is busy", fmt.Errorf("replicate: %w", domain.ErrLeaderUnavailable), true, domain.ErrLeaderUnavailable, false},
+	{"lost while committing", fmt.Errorf("replicate: %w", domain.ErrOutcomeUnknown), false, domain.ErrOutcomeUnknown, false},
+	{"unknown while still leading", fmt.Errorf("replicate: %w", domain.ErrOutcomeUnknown), true, domain.ErrOutcomeUnknown, false},
+}
+
+// TestReplicationErrorsKeepTheirCode: only a write that was refused before it
+// was written names a leader, because the HTTP layer sends a request with a
+// leader hint once more. A write with an unknown outcome must not be sent
+// twice.
+func TestReplicationErrorsKeepTheirCode(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range replicationFailures {
+		db := openTestDB(t)
+		repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
+		results := NewResultRepository(db, time.UTC)
+		task := leasedTask(t, repo, "replicated", scopeTenantA)
+		for op, write := range map[string]func() error{
+			"Set":    func() error { return db.Set([]byte("k"), []byte("v")) },
+			"Delete": func() error { return db.Delete([]byte("k")) },
+			"Enqueue": func() error {
+				_, err := repo.Enqueue(ctx, "replicated", `{}`, 0, "", 3, "", "", "", time.Time{}, scopeTenantA)
+				return err
+			},
+			"Heartbeat": func() error { return repo.Heartbeat(ctx, task.ID, scopeWorker, scopeTenantA, 60) },
+			"Progress":  func() error { return repo.Progress(ctx, task.ID, scopeWorker, scopeTenantA, json.RawMessage(`1`)) },
+			"Abandon":   func() error { return repo.Abandon(ctx, task.ID, scopeWorker, scopeTenantA) },
+			"Nack": func() error {
+				_, _, err := repo.Nack(ctx, task.ID, scopeWorker, scopeTenantA, 0, 3, "retry")
+				return err
+			},
+			"SaveResult": func() error {
+				return results.SaveResult(ctx, domain.ResultRecord{TaskID: task.ID}, "replicated", scopeTenantA)
+			},
+			"UpdateTaskOnComplete": func() error {
+				return results.UpdateTaskOnComplete(ctx, task.ID, "replicated", scopeTenantA, domain.StatusCompleted, "")
+			},
+		} {
+			db.AttachReplicator(&failingReplicator{err: tc.err, leadsAfter: tc.leadsAfter})
+			err := write()
+			if got := domain.CodeOf(err); got != tc.code.Code {
+				t.Errorf("%s, %s: %v has code %q, want %q", tc.name, op, err, got, tc.code.Code)
+			}
+			var hint domain.LeaderHint
+			if errors.As(err, &hint) != tc.forwarded {
+				t.Errorf("%s, %s: %v names a leader = %v, want %v", tc.name, op, err, !tc.forwarded, tc.forwarded)
+			}
+			if tc.forwarded && hint != nil && hint.LeaderHTTPAddr() != "http://new-leader" {
+				t.Errorf("%s, %s: leader %q", tc.name, op, hint.LeaderHTTPAddr())
+			}
+		}
+	}
+}
+
+// A claim that skips shards led elsewhere must still report a write of the
+// same call whose outcome is unknown.
+func TestIsNotLeaderDoesNotHideAnUnknownOutcome(t *testing.T) {
+	refused := &NotLeaderError{LeaderURL: "http://new-leader"}
+	if !isNotLeader(refused) || !isNotLeader(fmt.Errorf("commit claim: %w", refused)) {
+		t.Fatal("a refused write is not recognized")
+	}
+	if isNotLeader(errors.Join(domain.ErrOutcomeUnknown, refused)) || isNotLeader(domain.ErrOutcomeUnknown) {
+		t.Fatal("an unknown outcome is taken for a refused write")
+	}
+}

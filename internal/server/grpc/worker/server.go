@@ -9,7 +9,6 @@ package worker
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -25,9 +24,10 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
 	"github.com/osvaldoandrade/codeq/internal/authstatus"
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/safeint"
-	"github.com/osvaldoandrade/codeq/internal/upcoming"
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -67,6 +67,9 @@ type Server struct {
 	AllowProducerAsWorker bool
 	MaxClaimRetries       int           // bounds the busy-wait loop when no tasks available
 	ClaimPollDelay        time.Duration // delay between retries when no task is available
+	// Limits bounds the items of one message and the payload of its results.
+	// The zero value bounds neither.
+	Limits limits.Limits
 }
 
 // New builds a Server with sensible defaults for the polling knobs.
@@ -197,7 +200,7 @@ func (s *Server) Stream(stream workerpb.WorkerStream_StreamServer) error {
 		switch e := ev.Event.(type) {
 		case *workerpb.WorkerEvent_Hello:
 			// Re-Hello is a protocol error.
-			_ = sess.sendError(codes.FailedPrecondition, "already-authenticated")
+			_ = sess.sendError(errAlreadyAuthenticated)
 		case *workerpb.WorkerEvent_Ready:
 			if !sess.requireScope("codeq:claim") {
 				continue
@@ -253,7 +256,7 @@ func (s *Server) Stream(stream workerpb.WorkerStream_StreamServer) error {
 				s.handleAbandon(ctx, sess, req)
 			}(e.Abandon)
 		default:
-			_ = sess.sendError(codes.InvalidArgument, "unknown-event")
+			_ = sess.sendError(errUnknownEvent)
 		}
 	}
 }
@@ -272,7 +275,7 @@ func (s *Server) handleHello(stream workerpb.WorkerStream_StreamServer) (*stream
 	}
 	claims, err := s.authenticate(stream.Context(), hello.Hello.Token)
 	if errors.Is(err, authclaims.ErrStreamNotAllowed) {
-		metrics.BindingScopeDeniedTotal.WithLabelValues(authclaims.ErrStreamNotAllowed.Error(), "grpc_worker_stream").Inc()
+		metrics.BindingScopeDeniedTotal.WithLabelValues(authclaims.ErrStreamNotAllowed.Error(), streamRoute).Inc()
 		return nil, status.Error(codes.PermissionDenied, authclaims.ErrStreamNotAllowed.Error())
 	}
 	if err != nil {
@@ -307,10 +310,13 @@ func (s *Server) handleHello(stream workerpb.WorkerStream_StreamServer) (*stream
 func (s *Server) handleReady(ctx context.Context, sess *streamSession, req *workerpb.Ready) {
 	commands, ok := s.resolveCommands(sess, req.Commands)
 	if !ok {
-		_ = sess.sendError(codes.PermissionDenied, "event type not allowed")
+		_ = sess.sendError(domain.ErrEventTypeNotAllowed)
 		return
 	}
-	s.warnUpcoming(sess, upcoming.LeaseTooLong(int(req.LeaseSeconds)), upcoming.BatchTooLarge(int(req.Count), upcoming.MaxBatchClaims))
+	if err := s.Limits.ClaimBatch(int(req.Count)); err != nil {
+		_ = sess.sendError(domain.AsError(err))
+		return
+	}
 	lease := int(req.LeaseSeconds)
 	if lease <= 0 {
 		lease = s.DefaultLease
@@ -333,7 +339,7 @@ func (s *Server) handleReadyOne(ctx context.Context, sess *streamSession, comman
 		}
 		task, ok, err := s.Scheduler.ClaimTask(ctx, sess.workerID, commands, lease, 0, sess.tenantID)
 		if err != nil {
-			_ = sess.sendError(codes.Internal, err.Error())
+			_ = sess.sendError(s.refusal(ctx, sess, err))
 			return
 		}
 		if ok && task != nil {
@@ -371,7 +377,7 @@ func (s *Server) handleReadyBatch(ctx context.Context, sess *streamSession, comm
 		}
 		got, err := s.Scheduler.ClaimManyTasks(ctx, sess.workerID, commands, lease, count, sess.tenantID)
 		if err != nil {
-			_ = sess.sendError(codes.Internal, err.Error())
+			_ = sess.sendError(s.refusal(ctx, sess, err))
 			return
 		}
 		if len(got) > 0 {
@@ -409,55 +415,45 @@ func (s *Server) handleResultBatch(ctx context.Context, sess *streamSession, req
 	items := make([]domain.BatchSubmitItem, 0, len(req.Results))
 	itemIdx := make([]int, 0, len(req.Results)) // results index for each item
 
+	if err := s.batchOverLimit(req.Results); err != nil {
+		for i, r := range req.Results {
+			acks[i] = s.resultAck(ctx, sess, r.GetTaskId(), err)
+		}
+		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_ResultAckBatch{
+			ResultAckBatch: &workerpb.ResultAckBatch{Acks: acks},
+		}})
+		return
+	}
+
 	// First pass: validate per-result, parse JSON; rejects produce a
 	// ResultAck in-place without touching the service. Valid results
 	// get batched for one BatchSubmit call.
 	for i, r := range req.Results {
 		if r == nil {
-			acks[i] = &workerpb.ResultAck{Ok: false, ErrorMessage: "nil result"}
+			acks[i] = s.resultAck(ctx, sess, "", errNilResult)
 			continue
 		}
-		if err := validateResultStatus(r.Status); err != nil {
-			acks[i] = &workerpb.ResultAck{TaskId: r.TaskId, Ok: false, ErrorMessage: err.Error()}
+		submission, err := submissionOf(sess, r)
+		if err != nil {
+			acks[i] = s.resultAck(ctx, sess, r.TaskId, err)
 			continue
 		}
-		var resultVal map[string]any
-		if len(r.ResultJson) > 0 {
-			if err := sonic.Unmarshal(r.ResultJson, &resultVal); err != nil {
-				acks[i] = &workerpb.ResultAck{TaskId: r.TaskId, Ok: false, ErrorMessage: "invalid result_json"}
-				continue
-			}
-		}
-		items = append(items, domain.BatchSubmitItem{
-			TaskID: r.TaskId,
-			SubmitResultRequest: domain.SubmitResultRequest{
-				Status:   domain.TaskStatus(r.Status),
-				WorkerID: sess.workerID,
-				TenantID: sess.tenantID,
-				Result:   resultVal,
-				Error:    r.Error,
-			},
-		})
+		items = append(items, domain.BatchSubmitItem{TaskID: r.TaskId, SubmitResultRequest: submission})
 		itemIdx = append(itemIdx, i)
 	}
 
 	if len(items) > 0 {
-		s.warnUpcoming(sess, upcoming.BodyTooLarge(resultBytes(req.Results...)), upcoming.BatchTooLarge(len(req.Results), upcoming.MaxBatchItems))
 		resps, err := s.Results.BatchSubmit(ctx, items)
-		if err != nil {
-			// Whole-batch failure: ack every queued item with the same error.
-			for _, i := range itemIdx {
-				acks[i] = &workerpb.ResultAck{TaskId: req.Results[i].TaskId, Ok: false, ErrorMessage: err.Error()}
+		if len(resps) != len(items) {
+			// The service answers for every item. Without its answers the
+			// batch has one: the error, never a success nobody confirmed.
+			resps = make([]domain.BatchSubmitResponse, len(items))
+			for k := range resps {
+				resps[k].Err = errors.Join(err, errMissingAnswers)
 			}
-		} else {
-			for k, resp := range resps {
-				i := itemIdx[k]
-				if resp.Error != "" {
-					acks[i] = &workerpb.ResultAck{TaskId: resp.TaskID, Ok: false, ErrorMessage: resp.Error}
-				} else {
-					acks[i] = &workerpb.ResultAck{TaskId: resp.TaskID, Ok: true}
-				}
-			}
+		}
+		for k, i := range itemIdx {
+			acks[i] = s.resultAck(ctx, sess, items[k].TaskID, resps[k].Err)
 		}
 	}
 
@@ -466,62 +462,79 @@ func (s *Server) handleResultBatch(ctx context.Context, sess *streamSession, req
 	}})
 }
 
+// batchOverLimit refuses a batch with too many results or with too much
+// payload. The payloads of a batch count together, as they do in the body of
+// an HTTP batch.
+func (s *Server) batchOverLimit(results []*workerpb.Result) error {
+	if err := s.Limits.ResultBatch(len(results)); err != nil {
+		return err
+	}
+	var size int64
+	for _, r := range results {
+		size += resultBytes(r)
+	}
+	return s.Limits.Body(size)
+}
+
+// resultBytes is the payload of one result.
+func resultBytes(r *workerpb.Result) int64 {
+	return int64(len(r.GetResultJson()) + len(r.GetError()))
+}
+
 func (s *Server) handleResult(ctx context.Context, sess *streamSession, req *workerpb.Result) {
-	if err := validateResultStatus(req.Status); err != nil {
-		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_ResultAck{
-			ResultAck: &workerpb.ResultAck{TaskId: req.TaskId, Ok: false, ErrorMessage: err.Error()},
-		}})
-		return
+	err := s.Limits.Body(resultBytes(req))
+	var submission domain.SubmitResultRequest
+	if err == nil {
+		submission, err = submissionOf(sess, req)
 	}
-	taskStatus := domain.TaskStatus(req.Status)
-	var resultVal map[string]any
-	if len(req.ResultJson) > 0 {
-		if err := sonic.Unmarshal(req.ResultJson, &resultVal); err != nil {
-			_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_ResultAck{
-				ResultAck: &workerpb.ResultAck{TaskId: req.TaskId, Ok: false, ErrorMessage: "invalid result_json"},
-			}})
-			return
-		}
-	}
-	submitReq := domain.SubmitResultRequest{
-		Status:   taskStatus,
-		WorkerID: sess.workerID,
-		TenantID: sess.tenantID,
-		Result:   resultVal,
-		Error:    req.Error,
-	}
-	s.warnUpcoming(sess, upcoming.BodyTooLarge(resultBytes(req)))
-	if _, err := s.Results.Submit(ctx, req.TaskId, submitReq); err != nil {
-		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_ResultAck{
-			ResultAck: &workerpb.ResultAck{TaskId: req.TaskId, Ok: false, ErrorMessage: err.Error()},
-		}})
-		return
+	if err == nil {
+		_, err = s.Results.Submit(ctx, req.TaskId, submission)
 	}
 	_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_ResultAck{
-		ResultAck: &workerpb.ResultAck{TaskId: req.TaskId, Ok: true},
+		ResultAck: s.resultAck(ctx, sess, req.TaskId, err),
 	}})
 }
 
-// resultBytes is what the results of one message carry together.
-func resultBytes(results ...*workerpb.Result) int64 {
-	var n int
-	for _, r := range results {
-		n += len(r.GetResultJson()) + len(r.GetError())
+// submissionOf is the request the results service gets for one result: the
+// worker and the tenant always come from the session.
+func submissionOf(sess *streamSession, req *workerpb.Result) (domain.SubmitResultRequest, error) {
+	out := domain.SubmitResultRequest{
+		Status:   domain.TaskStatus(req.Status),
+		WorkerID: sess.workerID,
+		TenantID: sess.tenantID,
+		Error:    req.Error,
 	}
-	return int64(n)
+	if out.Status != domain.StatusCompleted && out.Status != domain.StatusFailed {
+		return out, errInvalidStatus
+	}
+	if len(req.ResultJson) > 0 && sonic.Unmarshal(req.ResultJson, &out.Result) != nil {
+		return out, errInvalidResultJSON
+	}
+	return out, nil
 }
 
-// warnUpcoming tells the operator that v0.6.0 will refuse a message of this
-// stream. The message is handled as before.
-func (s *Server) warnUpcoming(sess *streamSession, refusals ...upcoming.Refusal) {
-	upcoming.Report(s.Logger, "grpc_worker_stream", sess.tenantID, refusals...)
+// resultAck answers one result, alone or in a batch: err nil means stored.
+func (s *Server) resultAck(ctx context.Context, sess *streamSession, taskID string, err error) *workerpb.ResultAck {
+	if err == nil {
+		return &workerpb.ResultAck{TaskId: taskID, Ok: true}
+	}
+	e := s.refusal(ctx, sess, err)
+	return &workerpb.ResultAck{TaskId: taskID, Code: e.Code, ErrorMessage: e.Error()}
+}
+
+// refusal returns what the worker is told about a failed request. Acks carry
+// its text with the code in front, for the clients that predate their code
+// field.
+func (s *Server) refusal(ctx context.Context, sess *streamSession, err error) *domain.Error {
+	return apierror.Stream(ctx, s.Logger, err, "route", streamRoute, "tenantId", sess.tenantID)
 }
 
 func (s *Server) handleNack(ctx context.Context, sess *streamSession, req *workerpb.Nack) {
 	applied, dlq, err := s.Scheduler.NackTask(ctx, req.TaskId, sess.workerID, sess.tenantID, int(req.DelaySeconds), req.Reason)
 	if err != nil {
+		e := s.refusal(ctx, sess, err)
 		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_NackAck{
-			NackAck: &workerpb.NackAck{TaskId: req.TaskId, Ok: false, ErrorMessage: err.Error()},
+			NackAck: &workerpb.NackAck{TaskId: req.TaskId, Code: e.Code, ErrorMessage: e.Error()},
 		}})
 		return
 	}
@@ -531,10 +544,10 @@ func (s *Server) handleNack(ctx context.Context, sess *streamSession, req *worke
 }
 
 func (s *Server) handleHeartbeat(ctx context.Context, sess *streamSession, req *workerpb.Heartbeat) {
-	s.warnUpcoming(sess, upcoming.LeaseTooLong(int(req.ExtendSeconds)))
 	if err := s.Scheduler.Heartbeat(ctx, req.TaskId, sess.workerID, sess.tenantID, int(req.ExtendSeconds)); err != nil {
+		e := s.refusal(ctx, sess, err)
 		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_HeartbeatAck{
-			HeartbeatAck: &workerpb.HeartbeatAck{TaskId: req.TaskId, Ok: false, ErrorMessage: err.Error()},
+			HeartbeatAck: &workerpb.HeartbeatAck{TaskId: req.TaskId, Code: e.Code, ErrorMessage: e.Error()},
 		}})
 		return
 	}
@@ -545,8 +558,9 @@ func (s *Server) handleHeartbeat(ctx context.Context, sess *streamSession, req *
 
 func (s *Server) handleAbandon(ctx context.Context, sess *streamSession, req *workerpb.Abandon) {
 	if err := s.Scheduler.Abandon(ctx, req.TaskId, sess.workerID, sess.tenantID); err != nil {
+		e := s.refusal(ctx, sess, err)
 		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_AbandonAck{
-			AbandonAck: &workerpb.AbandonAck{TaskId: req.TaskId, Ok: false, ErrorMessage: err.Error()},
+			AbandonAck: &workerpb.AbandonAck{TaskId: req.TaskId, Code: e.Code, ErrorMessage: e.Error()},
 		}})
 		return
 	}
@@ -666,9 +680,10 @@ func (s *streamSession) send(ev *workerpb.ServerEvent) error {
 	}
 }
 
-func (s *streamSession) sendError(code codes.Code, msg string) error {
+// sendError reports a failure that belongs to no ack.
+func (s *streamSession) sendError(e *domain.Error) error {
 	return s.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_Error{
-		Error: &workerpb.ServerError{Code: code.String(), Message: msg},
+		Error: &workerpb.ServerError{Code: e.Code, Message: e.Message},
 	}})
 }
 
@@ -676,7 +691,7 @@ func (s *streamSession) requireScope(scope string) bool {
 	if s.claims != nil && s.claims.HasScope(scope) {
 		return true
 	}
-	_ = s.sendError(codes.PermissionDenied, "missing scope")
+	_ = s.sendError(domain.ErrForbidden.Withf("the token lacks the scope %s", scope))
 	return false
 }
 
@@ -709,13 +724,18 @@ func taskToProto(t *domain.Task) *workerpb.Task {
 	return pt
 }
 
-// errInvalidStatus is returned when a Result event carries a status the
-// API doesn't recognize. Plumbed through to ResultAck.error_message.
-var errInvalidStatus = errors.New("invalid status (must be COMPLETED or FAILED)")
+// streamRoute names this stream in logs and metrics, where the HTTP API has a
+// route.
+const streamRoute = "grpc_worker_stream"
 
-func validateResultStatus(s string) error {
-	if s != "COMPLETED" && s != "FAILED" {
-		return fmt.Errorf("%w: %q", errInvalidStatus, s)
-	}
-	return nil
-}
+// Messages of a worker the stream refuses with invalid_request.
+var (
+	errAlreadyAuthenticated = domain.ErrInvalidRequest.Withf("the stream is already authenticated: Hello is only its first message")
+	errUnknownEvent         = domain.ErrInvalidRequest.Withf("unknown event")
+	errNilResult            = domain.ErrInvalidRequest.Withf("empty result")
+	errInvalidStatus        = domain.ErrInvalidRequest.Withf("invalid 'status' (use COMPLETED or FAILED)")
+	errInvalidResultJSON    = domain.ErrInvalidRequest.Withf("invalid 'result_json' (use one JSON object)")
+)
+
+// errMissingAnswers is a results service that did not answer for every item.
+var errMissingAnswers = errors.New("the batch submit returned a mismatched result count")

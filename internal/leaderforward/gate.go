@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -70,7 +71,7 @@ func (f *Forwarder) middleware(kind routeKind, longPoll bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		st, err := bufferBody(c)
 		if err != nil {
-			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{errorKey: "invalid body"})
+			apierror.Write(c, apierror.Body(err))
 			return
 		}
 		st.fwd = f
@@ -213,13 +214,27 @@ func claimWaitSeconds(body []byte) int {
 	return min(req.WaitSeconds, maxClaimWaitSeconds)
 }
 
+// WriteError answers a request that failed with err. It is what every handler
+// calls: a write refused because this node does not lead goes to the leader,
+// see HandleNotLeader, and apierror.Write answers every other error, with the
+// fields of extra in the body.
+func WriteError(c *gin.Context, err error, extra ...gin.H) {
+	if !HandleNotLeader(c, err) {
+		apierror.Write(c, err, extra...)
+	}
+}
+
 // HandleNotLeader forwards the request when err is a Raft not-leader error
-// and reports whether it wrote the response. Controllers call it in place of
-// the former 307 redirect. Without a forwarding context (no Raft, or the
-// route has no gate) the answer is 503 leader_unavailable, never 307.
+// and reports whether it wrote the response. Without a forwarding context (no
+// Raft, or the route has no gate) the answer is 503 leader_unavailable, never
+// 307.
+//
+// An error that also carries a write with an unknown outcome is not handled:
+// one of the writes of the request may have been applied, so the request must
+// not run a second time.
 func HandleNotLeader(c *gin.Context, err error) bool {
 	var hint domain.LeaderHint
-	if !errors.As(err, &hint) {
+	if errors.Is(err, domain.ErrOutcomeUnknown) || !errors.As(err, &hint) {
 		return false
 	}
 	st := stateFrom(c)

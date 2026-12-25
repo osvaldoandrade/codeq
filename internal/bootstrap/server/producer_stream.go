@@ -38,7 +38,8 @@ func startProducerStreamServer(
 	}
 
 	server := producer.New(scheduler, producerValidator, logger)
-	grpcSrv := grpc.NewServer()
+	server.Limits = declaredLimits(cfg)
+	grpcSrv := grpc.NewServer(grpc.MaxRecvMsgSize(maxStreamMessageBytes(server.Limits)))
 	producerpb.RegisterProducerStreamServer(grpcSrv, server)
 	go func() {
 		if err := grpcSrv.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {

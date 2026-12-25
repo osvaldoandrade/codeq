@@ -54,6 +54,16 @@ maxAttemptsDefault: 5             # retry up to 5 times before DLQ
 backoffPolicy: exp_full_jitter    # exponential backoff with jitter
 backoffBaseSeconds: 5             # base delay for backoff calculation
 
+# Limits. A request over one is refused. These are the defaults; see
+# docs/limits.md.
+# limits:
+#   maxBodyBytes: 1048576     # 1 MiB
+#   maxDelaySeconds: 2592000  # 30 days
+#   maxLeaseSeconds: 43200    # 12 hours
+#   maxCreateBatch: 100
+#   maxResultBatch: 100
+#   maxClaimBatch: 10
+
 # Retention & Cleanup
 retentionSeconds: 86400           # keep tasks for 24 hours
 cleanupIntervalSeconds: 3600      # run cleanup every hour

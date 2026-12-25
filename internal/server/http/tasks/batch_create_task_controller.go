@@ -3,42 +3,46 @@ package tasks
 import (
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
-	"github.com/osvaldoandrade/codeq/internal/upcoming"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-const maxBatchCreateSize = 100
+type batchCreateTaskController struct {
+	svc    taskCreator
+	limits limits.Limits
+}
 
-type batchCreateTaskController struct{ svc taskCreator }
-
-// NewBatchCreateTaskController serves POST /tasks/batch: one producer creates several tasks.
-func NewBatchCreateTaskController(svc taskCreator) *batchCreateTaskController {
-	return &batchCreateTaskController{svc}
+// NewBatchCreateTaskController serves POST /tasks/batch: one producer creates
+// several tasks, at most declared.MaxCreateBatch.
+func NewBatchCreateTaskController(svc taskCreator, declared limits.Limits) *batchCreateTaskController {
+	return &batchCreateTaskController{svc, declared}
 }
 
 type batchCreateReq struct {
 	Tasks []createReq `json:"tasks" binding:"required,min=1"`
 }
 
+// batchCreateResult is the answer for one item: its task, or the code and the
+// message of an error response.
 type batchCreateResult struct {
-	Task  *domain.Task `json:"task,omitempty"`
-	Error string       `json:"error,omitempty"`
+	Task    *domain.Task `json:"task,omitempty"`
+	Error   string       `json:"error,omitempty"`
+	Message string       `json:"message,omitempty"`
 }
 
 func (h *batchCreateTaskController) Handle(c *gin.Context) {
 	var req batchCreateReq
-	size, err := bindJSON(c, &req)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+	if err := c.ShouldBindJSON(&req); err != nil {
+		respondError(c, apierror.Body(err))
 		return
 	}
-	if len(req.Tasks) > maxBatchCreateSize {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "batch size exceeds maximum of 100"})
+	if err := h.limits.CreateBatch(len(req.Tasks)); err != nil {
+		respondError(c, err)
 		return
 	}
 	if denyBindingBatch(c, req.Tasks) || denyReservedBatch(c, req.Tasks) {
@@ -46,69 +50,28 @@ func (h *batchCreateTaskController) Handle(c *gin.Context) {
 	}
 	scope, _ := middleware.GetBindingScope(c)
 
-	tenantID := ""
-	if v, ok := c.Get("tenantID"); ok {
-		if tid, ok := v.(string); ok {
-			tenantID = tid
-		}
-	}
-
-	middleware.WarnUpcoming(c, upcoming.BodyTooLarge(size))
 	results := make([]batchCreateResult, len(req.Tasks))
+	var refused error
+	refusals := 0
 	for i, t := range req.Tasks {
-		payloadJSON, err := canonicalPayload(t.Payload, t.ExpiresAt != "")
+		task, err := createTask(c, h.svc, scope, t)
 		if err != nil {
-			results[i] = batchCreateResult{Error: err.Error()}
-			continue
-		}
-
-		var runAt time.Time
-		if t.RunAt != "" {
-			parsed, err := time.Parse(time.RFC3339, t.RunAt)
-			if err != nil {
-				results[i] = batchCreateResult{Error: "invalid 'runAt' (use RFC3339)"}
-				continue
+			if errors.Is(err, domain.ErrLeaderUnavailable) {
+				refused = err
+				refusals++
 			}
-			runAt = parsed
-		}
-		if t.DelaySecs < 0 {
-			results[i] = batchCreateResult{Error: "invalid 'delaySeconds' (must be >= 0)"}
-			continue
-		}
-		if !validIdempotencyKey(t.Idempotency) {
-			results[i] = batchCreateResult{Error: errInvalidIdempotency}
-			continue
-		}
-
-		idempotencyKey := storageIdempotencyKey(scope, tenantID, t.Idempotency)
-		ctx, err := createExpiryContext(c.Request.Context(), t.ExpiresAt)
-		if err != nil {
-			results[i] = batchCreateResult{Error: err.Error()}
-			continue
-		}
-		middleware.WarnUpcoming(c, upcoming.CommandInvalid(t.Command), upcoming.DelayTooLong(t.DelaySecs, runAt))
-		task, err := h.svc.CreateTask(ctx, t.Command, payloadJSON, t.Priority, t.Webhook, t.MaxAttempts, idempotencyKey, t.Deduplication, t.TaskID, runAt, t.DelaySecs, tenantID)
-		if errors.Is(err, domain.ErrTaskIDConflict) {
-			results[i] = batchCreateResult{Error: domain.ErrTaskIDConflict.Error()}
-			continue
-		}
-		if errors.Is(err, domain.ErrStorageCapacity) {
-			results[i] = batchCreateResult{Error: domain.StorageCapacityCode}
-			continue
-		}
-		if errors.Is(err, domain.ErrIdempotencyConflict) || (err == nil && !bindingMayReplay(scope, task)) {
-			// Per-item 409 equivalent: the stable code and never the task.
-			recordIdempotencyConflict(c, tenantID)
-			results[i] = batchCreateResult{Error: codeIdempotencyConflict}
-			continue
-		}
-		if err != nil {
-			results[i] = batchCreateResult{Error: err.Error()}
+			e := apierror.Item(c, err)
+			results[i] = batchCreateResult{Error: e.Code, Message: e.Message}
 			continue
 		}
 		results[i] = batchCreateResult{Task: task}
 	}
-
+	if refusals == len(results) {
+		// This node stopped leading before the first item, so nothing of the
+		// batch is stored and the new leader can take all of it.
+		respondError(c, refused)
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"results": results})
 }
 
@@ -121,8 +84,8 @@ func denyBindingBatch(c *gin.Context, tasks []createReq) bool {
 		return false
 	}
 	for i, t := range tasks {
-		if code, reason := publishDenial(scope, t.Command, t.Webhook); code != "" {
-			middleware.DenyBinding(c, scope, http.StatusForbidden, code, reason, gin.H{"index": i})
+		if refusal, reason := publishDenial(scope, t.Command, t.Webhook); refusal != nil {
+			middleware.DenyBinding(c, scope, refusal, reason, gin.H{"index": i})
 			return true
 		}
 	}

@@ -90,6 +90,8 @@ func newPebbleAppForProducerWithWorker(tb testing.TB, producerStreamAddr, worker
 		ProducerStreamAddr:                 producerStreamAddr,
 		WorkerStreamAddr:                   workerStreamAddr,
 		RateLimit:                          config.RateLimitConfig{},
+		// PHASE6_BATCH sets worker batches larger than the default limit.
+		Limits: config.LimitsConfig{MaxClaimBatch: 100},
 	}
 	if err := cfg.Validate(); err != nil {
 		tb.Fatalf("validate cfg: %v", err)

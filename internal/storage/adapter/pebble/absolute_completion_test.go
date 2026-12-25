@@ -3,6 +3,7 @@ package pebble
 import (
 	"bytes"
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -105,7 +106,7 @@ func TestAbsoluteCompletionRefusesStaleAcknowledgements(t *testing.T) {
 	}
 	clock.Add(int64(time.Millisecond))
 	again := enqueueAbsolute(t, repo, clock, first.ID, "", time.Time{}, 100)
-	if err := db.retireCompletedAbsolute(first); err == nil || err.Error() != "not-in-progress" {
+	if err := db.retireCompletedAbsolute(first); !errors.Is(err, domain.ErrTaskNotInProgress) {
 		t.Fatalf("stale acknowledgement against the re-published ID = %v", err)
 	}
 	if got, err := repo.Get(ctx, again.ID); err != nil || got == nil || !got.CreatedAt.Equal(again.CreatedAt) {

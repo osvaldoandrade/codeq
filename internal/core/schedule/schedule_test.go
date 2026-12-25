@@ -42,6 +42,11 @@ func TestNewNormalizesAndComputesFirstSlot(t *testing.T) {
 	if !s.NextRunAt.Equal(time.Date(2026, 10, 8, 10, 8, 0, 0, time.UTC)) {
 		t.Fatalf("NextRunAt = %s", s.NextRunAt)
 	}
+	longest := validSpec()
+	longest.Command = " tenant.topic:v1@eu+" + strings.Repeat("a", 181) + " "
+	if s, err := New(testTenant, "nightly-sync", longest, fakeParser, testNow); err != nil || len(s.Spec.Command) != 200 {
+		t.Fatalf("command of 200 characters: %+v, %v; want it accepted without the spaces around it", s.Spec, err)
+	}
 	paused := validSpec()
 	paused.Paused = true
 	p, err := New(testTenant, "nightly-sync", paused, fakeParser, testNow)
@@ -66,6 +71,10 @@ func TestNewRejectsInvalidSpecs(t *testing.T) {
 		{"parser error", testTenant, "x", mutate(func(s *Spec) { s.Cron = badRule }), fieldCron},
 		{"bad timezone", testTenant, "x", mutate(func(s *Spec) { s.Timezone = "Nowhere/City" }), fieldTimezone},
 		{"no command", testTenant, "x", mutate(func(s *Spec) { s.Command = "" }), fieldCommand},
+		{"command with a slash", testTenant, "x", mutate(func(s *Spec) { s.Command = "reports/daily" }), fieldCommand},
+		{"command with a space", testTenant, "x", mutate(func(s *Spec) { s.Command = "reports daily" }), fieldCommand},
+		{"command starts with a dash", testTenant, "x", mutate(func(s *Spec) { s.Command = "-reports" }), fieldCommand},
+		{"command too long", testTenant, "x", mutate(func(s *Spec) { s.Command = strings.Repeat("a", 201) }), fieldCommand},
 		{"priority", testTenant, "x", mutate(func(s *Spec) { s.Priority = 10 }), fieldPriority},
 		{"attempts", testTenant, "x", mutate(func(s *Spec) { s.MaxAttempts = 101 }), fieldAttempts},
 		{"webhook", testTenant, "x", mutate(func(s *Spec) { s.Webhook = "ftp://x" }), fieldWebhook},

@@ -13,11 +13,15 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
+// SchedulerService creates, leases and administers tasks. Its errors carry
+// the codes of pkg/domain; an error without a code is a failure of the
+// server.
 type SchedulerService interface {
 	CreateTask(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, runAt time.Time, delaySeconds int, tenantID string) (*domain.Task, error)
 	ClaimTask(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, waitSeconds int, tenantID string) (*domain.Task, bool, error)
@@ -29,8 +33,11 @@ type SchedulerService interface {
 	// polling for the batch path.
 	ClaimManyTasks(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, max int, tenantID string) ([]*domain.Task, error)
 	// Heartbeat, ReportProgress, Abandon and NackTask are the lease-holder
-	// operations. The holder is workerID inside tenantID (ADR 0018 rule 2):
-	// a task of another tenant answers "not-found", as an unknown task does.
+	// operations. The holder is workerID inside tenantID (ADR 0018 rule 2).
+	// They fail with, in this order: domain.ErrTaskNotFound for an unknown
+	// task and for a task of another tenant, domain.ErrTaskNotInProgress for
+	// a task nobody holds, and domain.ErrNotLeaseOwner for a task another
+	// worker holds.
 	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error
 	// ReportProgress stores the progress value the lease holder reports for
 	// an in-progress task. It is validated by the caller.
@@ -82,11 +89,18 @@ func WithWebhookPolicy(policy WebhookPolicy) SchedulerOption {
 	return func(s *schedulerService) { s.webhooks = policy }
 }
 
+// WithLimits makes the scheduler refuse a delay or a lease over the declared
+// limits. Without it neither is bounded.
+func WithLimits(l limits.Limits) SchedulerOption {
+	return func(s *schedulerService) { s.limits = l }
+}
+
 type schedulerService struct {
 	repo                repository.TaskRepository
 	notifier            NotifierService
 	callback            ResultCallbackService
 	webhooks            WebhookPolicy
+	limits              limits.Limits
 	tz                  *time.Location
 	now                 func() time.Time
 	defaultLease        int
@@ -123,72 +137,96 @@ func NewSchedulerService(repo repository.TaskRepository, notifier NotifierServic
 // checkWebhook applies the outbound policy to the webhook of a new task.
 // validateCreate has already required an absolute http(s) URL; the policy
 // adds what the operator restricts beyond that.
-func (s *schedulerService) checkWebhook(span trace.Span, webhook string) error {
+func (s *schedulerService) checkWebhook(webhook string) error {
 	if webhook == "" || s.webhooks == nil {
 		return nil
 	}
-	if err := s.webhooks.Check(webhook); err != nil {
-		span.SetStatus(codes.Error, "webhook destination not allowed")
-		return err
-	}
-	return nil
+	return s.webhooks.Check(webhook)
 }
 
+// refused marks the span of a request that fails with err and returns err.
+// The span carries the code, which is the same for every request that fails
+// in the same way.
+func refused(span trace.Span, err error) error {
+	span.SetStatus(codes.Error, domain.CodeOf(err))
+	return err
+}
+
+// expiredIsUnknown reports a task past its deadline as an unknown task. Only
+// a create says that a task expired; to every other request the task no
+// longer exists, whether the sweep has removed it yet or not.
+func expiredIsUnknown(err error) error {
+	if errors.Is(err, domain.ErrTaskExpired) {
+		return domain.ErrTaskNotFound
+	}
+	return err
+}
+
+// Requests the scheduler refuses with invalid_request, besides the ones
+// pkg/domain names.
+var (
+	errInvalidWebhook  = domain.ErrInvalidRequest.Withf("invalid 'webhook' (use an absolute http or https URL)")
+	errCommandRequired = domain.ErrInvalidRequest.Withf("'command' is required")
+	errWorkerRequired  = domain.ErrInvalidRequest.Withf("workerId is required")
+)
+
 // validateCreate rejects a create the scheduler must not enqueue: an empty
-// command, a webhook that is not an absolute http(s) URL, or both an
-// idempotency and a deduplication key. It marks the span the same way the
-// inline checks it replaces did.
-func validateCreate(span trace.Span, cmd domain.Command, webhook, idempotencyKey, deduplicationKey, taskID string) error {
+// command, a webhook that is not an absolute http(s) URL, a malformed task ID,
+// or two keys that would each decide what the create does.
+//
+// It does not hold the command to domain.ValidCommand. Whoever takes a new
+// command from a client does: the HTTP handlers, the producer stream and the
+// schedule service. A schedule stored before that rule still creates its
+// tasks here.
+func validateCreate(cmd domain.Command, webhook, idempotencyKey, deduplicationKey, taskID string) error {
 	if strings.TrimSpace(string(cmd)) == "" {
-		span.SetStatus(codes.Error, "invalid command")
-		return errors.New("invalid command")
+		return errCommandRequired
 	}
 	if webhook != "" {
 		u, err := url.Parse(webhook)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, "invalid webhook url")
-			return errors.New("invalid webhook url")
+			return errInvalidWebhook
 		}
 	}
 	if idempotencyKey != "" && deduplicationKey != "" {
-		span.SetStatus(codes.Error, domain.ErrDeduplicationWithIdempotency.Error())
 		return domain.ErrDeduplicationWithIdempotency
 	}
-	return validateTaskID(span, idempotencyKey, deduplicationKey, taskID)
+	return validateTaskID(idempotencyKey, deduplicationKey, taskID)
 }
 
 // validateTaskID rejects a client-chosen ID that is malformed or combined
 // with another create key. An empty ID means the server chooses one.
-func validateTaskID(span trace.Span, idempotencyKey, deduplicationKey, taskID string) error {
+func validateTaskID(idempotencyKey, deduplicationKey, taskID string) error {
 	if taskID == "" {
 		return nil
 	}
 	if !domain.ValidTaskID(taskID) {
-		span.SetStatus(codes.Error, domain.ErrInvalidTaskID.Error())
 		return domain.ErrInvalidTaskID
 	}
 	if idempotencyKey != "" {
-		span.SetStatus(codes.Error, domain.ErrTaskIDWithIdempotency.Error())
 		return domain.ErrTaskIDWithIdempotency
 	}
 	if deduplicationKey != "" {
-		span.SetStatus(codes.Error, domain.ErrTaskIDWithDeduplication.Error())
 		return domain.ErrTaskIDWithDeduplication
 	}
 	return nil
 }
 
 // visibleAt is when a new task becomes claimable: runAt wins over
-// delaySeconds, and the zero time means immediately.
-func (s *schedulerService) visibleAt(runAt time.Time, delaySeconds int) time.Time {
+// delaySeconds, and the zero time means immediately. Both are held to the
+// declared limit, also when runAt wins.
+func (s *schedulerService) visibleAt(runAt time.Time, delaySeconds int) (time.Time, error) {
+	if runAt.IsZero() && delaySeconds <= 0 {
+		return time.Time{}, nil
+	}
+	now := s.now()
+	if err := s.limits.Delay(delaySeconds, runAt, now); err != nil {
+		return time.Time{}, err
+	}
 	if !runAt.IsZero() {
-		return runAt
+		return runAt, nil
 	}
-	if delaySeconds > 0 {
-		return s.now().Add(time.Duration(delaySeconds) * time.Second)
-	}
-	return time.Time{}
+	return now.Add(time.Duration(delaySeconds) * time.Second), nil
 }
 
 // CreateTask validates and enqueues a task, or returns the task an
@@ -210,22 +248,24 @@ func (s *schedulerService) CreateTask(ctx context.Context, cmd domain.Command, p
 		span.SetAttributes(attribute.Bool("codeq.has_deduplication_key", true))
 	}
 
-	if err := validateCreate(span, cmd, webhook, idempotencyKey, deduplicationKey, taskID); err != nil {
-		return nil, err
+	if err := validateCreate(cmd, webhook, idempotencyKey, deduplicationKey, taskID); err != nil {
+		return nil, refused(span, err)
 	}
-	if err := s.checkWebhook(span, webhook); err != nil {
-		return nil, err
+	if err := s.checkWebhook(webhook); err != nil {
+		return nil, refused(span, err)
+	}
+	visibleAt, err := s.visibleAt(runAt, delaySeconds)
+	if err != nil {
+		return nil, refused(span, err)
 	}
 	if maxAttempts <= 0 {
 		maxAttempts = s.maxAttemptsDefault
 	}
-	visibleAt := s.visibleAt(runAt, delaySeconds)
 
 	task, ready, err := s.repo.EnqueueWithReady(ctx, cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, taskID, visibleAt, tenantID)
 	if err != nil {
 		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		return nil, err
+		return nil, refused(span, err)
 	}
 	span.SetAttributes(attribute.String("codeq.task_id", task.ID))
 	if s.notifier != nil && ready {
@@ -245,7 +285,10 @@ func (s *schedulerService) CreateTask(ctx context.Context, cmd domain.Command, p
 // actually faster instead of just structurally batched.
 func (s *schedulerService) ClaimManyTasks(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, max int, tenantID string) ([]*domain.Task, error) {
 	if workerID == "" {
-		return nil, errors.New("workerId is required")
+		return nil, errWorkerRequired
+	}
+	if err := s.limits.ClaimLease(leaseSeconds); err != nil {
+		return nil, err
 	}
 	if max <= 0 {
 		return nil, nil
@@ -281,7 +324,10 @@ func (s *schedulerService) ClaimManyTasks(ctx context.Context, workerID string, 
 
 func (s *schedulerService) ClaimTask(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, waitSeconds int, tenantID string) (*domain.Task, bool, error) {
 	if workerID == "" {
-		return nil, false, errors.New("workerId is required")
+		return nil, false, errWorkerRequired
+	}
+	if err := s.limits.ClaimLease(leaseSeconds); err != nil {
+		return nil, false, err
 	}
 	if len(commands) == 0 {
 		commands = []domain.Command{domain.CmdGenerateMaster, domain.CmdGenerateCreative}
@@ -329,33 +375,36 @@ func (s *schedulerService) ClaimTask(ctx context.Context, workerID string, comma
 
 // Heartbeat extends the lease workerID of tenantID holds on a task.
 func (s *schedulerService) Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error {
+	if err := s.limits.ExtendLease(extendSeconds); err != nil {
+		return err
+	}
 	if extendSeconds <= 0 {
 		extendSeconds = s.defaultLease
 	}
-	return s.repo.Heartbeat(ctx, taskID, workerID, tenantID, extendSeconds)
+	return expiredIsUnknown(s.repo.Heartbeat(ctx, taskID, workerID, tenantID, extendSeconds))
 }
 
 // ReportProgress passes the validated progress value to the repository.
 func (s *schedulerService) ReportProgress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error {
-	return s.repo.Progress(ctx, taskID, workerID, tenantID, progress)
+	return expiredIsUnknown(s.repo.Progress(ctx, taskID, workerID, tenantID, progress))
 }
 
 // Abandon gives a task workerID of tenantID holds back to the ready queue.
 func (s *schedulerService) Abandon(ctx context.Context, taskID, workerID, tenantID string) error {
-	return s.repo.Abandon(ctx, taskID, workerID, tenantID)
+	return expiredIsUnknown(s.repo.Abandon(ctx, taskID, workerID, tenantID))
 }
 
 // NackTask counts a failed attempt of a task workerID of tenantID holds and
 // requeues it after delaySeconds, or dead-letters it and sends its callback.
 func (s *schedulerService) NackTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (int, bool, error) {
 	if workerID == "" {
-		return 0, false, errors.New("workerId is required")
+		return 0, false, errWorkerRequired
 	}
 	// The read snapshots the task for the callback and refuses early what it
 	// can judge, so it comes behind the leader gate, like the repository's
 	// own. It reports an expired task before the tenant can be compared, so
 	// that one case is left to the repository, which compares the tenant
-	// first: an expired task of another tenant is "not-found".
+	// first: an expired task of another tenant is not found.
 	if err := s.repo.RequireCurrentLeader(ctx, taskID); err != nil {
 		return 0, false, err
 	}
@@ -373,7 +422,7 @@ func (s *schedulerService) NackTask(ctx context.Context, taskID, workerID, tenan
 	delaySeconds = min(max(delaySeconds, 0), s.backoffMaxSeconds)
 	attempts, terminal, err := s.repo.Nack(ctx, taskID, workerID, tenantID, delaySeconds, s.maxAttemptsDefault, reason)
 	if err != nil {
-		return attempts, terminal, err
+		return attempts, terminal, expiredIsUnknown(err)
 	}
 	if terminal {
 		s.sendDeadLetterCallback(ctx, t, reason)
@@ -382,16 +431,16 @@ func (s *schedulerService) NackTask(ctx context.Context, taskID, workerID, tenan
 }
 
 // leaseHolderMay reports why workerID of tenantID may not act on t as its
-// lease holder, with the repository's sentinel texts. The tenant is compared
-// first: a task of another tenant is reported as an unknown task.
+// lease holder, with the errors of the repository and in the same order: the
+// tenant, then the status, then the worker.
 func leaseHolderMay(t *domain.Task, workerID, tenantID string) error {
 	switch {
 	case t.TenantID != tenantID:
-		return errors.New("not-found")
-	case t.WorkerID != workerID:
-		return errors.New("not-owner")
+		return domain.ErrTaskNotFound
 	case t.Status != domain.StatusInProgress:
-		return errors.New("not-in-progress")
+		return domain.ErrTaskNotInProgress
+	case t.WorkerID != workerID:
+		return domain.ErrNotLeaseOwner
 	}
 	return nil
 }
@@ -415,7 +464,8 @@ func (s *schedulerService) sendDeadLetterCallback(ctx context.Context, t *domain
 }
 
 func (s *schedulerService) GetTask(ctx context.Context, id string) (*domain.Task, error) {
-	return s.repo.Get(ctx, id)
+	task, err := s.repo.Get(ctx, id)
+	return task, expiredIsUnknown(err)
 }
 
 // AdminQueues counts the queue entries of one tenant.
@@ -437,7 +487,7 @@ const (
 // ListTasks validates the listing request and pages the repository.
 func (s *schedulerService) ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, limit int, cursor string) (*domain.TaskPage, error) {
 	if strings.TrimSpace(string(cmd)) == "" {
-		return nil, errors.New("invalid command")
+		return nil, errCommandRequired
 	}
 	if _, err := domain.ParseQueueState(string(state)); err != nil {
 		return nil, err
@@ -483,7 +533,7 @@ const (
 func (s *schedulerService) RequeueDLQTask(ctx context.Context, taskID string) (*domain.Task, error) {
 	task, err := s.repo.RequeueDLQTask(ctx, taskID)
 	if err != nil {
-		return nil, err
+		return nil, expiredIsUnknown(err)
 	}
 	s.notifyReady(ctx, task.Command, task.TenantID)
 	return task, nil
@@ -493,7 +543,7 @@ func (s *schedulerService) RequeueDLQTask(ctx context.Context, taskID string) (*
 // queue and wakes the subscribed workers when anything moved.
 func (s *schedulerService) RequeueDLQ(ctx context.Context, cmd domain.Command, tenantID string, limit int) (*domain.DLQRequeue, error) {
 	if strings.TrimSpace(string(cmd)) == "" {
-		return nil, errors.New("invalid command")
+		return nil, errCommandRequired
 	}
 	if limit == 0 {
 		limit = DefaultDLQRequeueLimit
@@ -513,7 +563,7 @@ func (s *schedulerService) RequeueDLQ(ctx context.Context, cmd domain.Command, t
 
 // DeleteTask deletes a task that is not in progress.
 func (s *schedulerService) DeleteTask(ctx context.Context, taskID string) error {
-	return s.repo.DeleteTask(ctx, taskID)
+	return expiredIsUnknown(s.repo.DeleteTask(ctx, taskID))
 }
 
 // notifyReady tells the subscriptions of tenantID that cmd has ready tasks.

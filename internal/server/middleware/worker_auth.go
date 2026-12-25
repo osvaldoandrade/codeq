@@ -7,6 +7,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -22,7 +23,7 @@ var promotedWorkerScopes = []string{workerClaimScope, "codeq:heartbeat", "codeq:
 func WorkerAuthMiddleware(workerValidator, producerValidator auth.Validator, cfg *config.Config) gin.HandlerFunc {
 	if workerValidator == nil {
 		return func(c *gin.Context) {
-			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "worker validator not configured"})
+			apierror.Write(c, errNoWorkerValidator)
 		}
 	}
 
@@ -30,7 +31,7 @@ func WorkerAuthMiddleware(workerValidator, producerValidator auth.Validator, cfg
 		header := c.GetHeader("Authorization")
 		claims, err := validateBearer(c.Request.Context(), workerValidator, header)
 		if err == nil && claims.HasScope(topicManageScope) {
-			c.AbortWithStatus(http.StatusForbidden)
+			apierror.Write(c, errTopicController)
 			return
 		}
 		// A binding-scoped worker token is judged only by the binding
@@ -44,7 +45,7 @@ func WorkerAuthMiddleware(workerValidator, producerValidator auth.Validator, cfg
 			case http.StatusOK:
 				claims = promoted
 			case http.StatusForbidden:
-				c.AbortWithStatus(http.StatusForbidden)
+				apierror.Write(c, errTopicController)
 				return
 			default:
 				// An unavailable validator is 503 (ADR 0014); refusals keep
@@ -60,7 +61,7 @@ func WorkerAuthMiddleware(workerValidator, producerValidator auth.Validator, cfg
 
 		tenantID, err := extractTenantID(claims)
 		if err != nil {
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{tenantClaimsErrorKey: tenantClaimsErrorMessage})
+			apierror.Write(c, errTenantClaims)
 			return
 		}
 		c.Set("tenantID", tenantID)

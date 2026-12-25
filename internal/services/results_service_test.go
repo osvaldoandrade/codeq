@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"testing"
 	"time"
@@ -50,11 +51,8 @@ func TestResultsServiceGetTaskNotFound(t *testing.T) {
 	svc := NewResultsService(repo, uploader, nil, logger, now, time.UTC)
 
 	_, _, err := svc.Get(context.Background(), "nonexistent-task")
-	if err == nil {
-		t.Fatal("Expected error for nonexistent task")
-	}
-	if err.Error() != "task not found" {
-		t.Errorf("Expected 'task not found', got %v", err)
+	if !errors.Is(err, domain.ErrTaskNotFound) {
+		t.Errorf("Expected ErrTaskNotFound, got %v", err)
 	}
 }
 
@@ -70,12 +68,12 @@ func TestResultsServiceGetResultNotFound(t *testing.T) {
 
 	svc := NewResultsService(repo, uploader, nil, logger, now, time.UTC)
 
-	_, _, err := svc.Get(context.Background(), task.ID)
-	if err == nil {
-		t.Fatal("Expected error for nonexistent result")
+	_, got, err := svc.Get(context.Background(), task.ID)
+	if !errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrTaskNotFound) {
+		t.Errorf("Expected ErrNotFound, got %v", err)
 	}
-	if err.Error() != "result not found" {
-		t.Errorf("Expected 'result not found', got %v", err)
+	if got == nil || got.ID != task.ID {
+		t.Errorf("the task without a result = %+v, want it returned with the error", got)
 	}
 }
 
@@ -141,8 +139,8 @@ func TestResultsServiceBatchSubmit(t *testing.T) {
 	}
 
 	for i, resp := range responses {
-		if resp.Error != "" {
-			t.Errorf("Response %d has error: %s", i, resp.Error)
+		if resp.Err != nil {
+			t.Errorf("Response %d has error: %v", i, resp.Err)
 		}
 		if resp.Result == nil && items[i].SubmitResultRequest.Status != domain.StatusFailed {
 			t.Errorf("Response %d missing result", i)
@@ -174,7 +172,7 @@ func TestResultsServiceSubmit(t *testing.T) {
 
 	svc := NewResultsService(stores.results, &mockResultsUploader{}, nil, slog.Default(), time.Now, time.UTC)
 
-	if _, err := svc.Submit(ctx, "missing", domain.SubmitResultRequest{Status: domain.StatusCompleted, Result: map[string]any{"ok": true}}); err == nil || err.Error() != "task not found" {
+	if _, err := svc.Submit(ctx, "missing", domain.SubmitResultRequest{Status: domain.StatusCompleted, Result: map[string]any{"ok": true}}); !errors.Is(err, domain.ErrTaskNotFound) {
 		t.Fatalf("missing task: %v", err)
 	}
 
@@ -182,19 +180,19 @@ func TestResultsServiceSubmit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("enqueue pending: %v", err)
 	}
-	if _, err := svc.Submit(ctx, pending.ID, domain.SubmitResultRequest{TenantID: tenantID, Status: domain.StatusCompleted, Result: map[string]any{"ok": true}}); err == nil || err.Error() != "not-in-progress" {
+	if _, err := svc.Submit(ctx, pending.ID, domain.SubmitResultRequest{TenantID: tenantID, Status: domain.StatusCompleted, Result: map[string]any{"ok": true}}); !errors.Is(err, domain.ErrTaskNotInProgress) {
 		t.Fatalf("pending submit: %v", err)
 	}
-	if _, err := svc.Submit(ctx, claimed.ID, domain.SubmitResultRequest{WorkerID: "other", TenantID: tenantID, Status: domain.StatusCompleted, Result: map[string]any{"ok": true}}); err == nil || err.Error() != "not-owner" {
+	if _, err := svc.Submit(ctx, claimed.ID, domain.SubmitResultRequest{WorkerID: "other", TenantID: tenantID, Status: domain.StatusCompleted, Result: map[string]any{"ok": true}}); !errors.Is(err, domain.ErrNotLeaseOwner) {
 		t.Fatalf("wrong worker: %v", err)
 	}
-	if _, err := svc.Submit(ctx, claimed.ID, domain.SubmitResultRequest{WorkerID: workerID, TenantID: tenantID, Status: domain.StatusCompleted}); err == nil || err.Error() != "result required when status=COMPLETED" {
+	if _, err := svc.Submit(ctx, claimed.ID, domain.SubmitResultRequest{WorkerID: workerID, TenantID: tenantID, Status: domain.StatusCompleted}); !errors.Is(err, errResultRequired) {
 		t.Fatalf("missing result: %v", err)
 	}
-	if _, err := svc.Submit(ctx, claimed.ID, domain.SubmitResultRequest{WorkerID: workerID, TenantID: tenantID, Status: domain.StatusFailed}); err == nil || err.Error() != "error required when status=FAILED" {
+	if _, err := svc.Submit(ctx, claimed.ID, domain.SubmitResultRequest{WorkerID: workerID, TenantID: tenantID, Status: domain.StatusFailed}); !errors.Is(err, errErrorRequired) {
 		t.Fatalf("missing error: %v", err)
 	}
-	if _, err := svc.Submit(ctx, claimed.ID, domain.SubmitResultRequest{WorkerID: workerID, TenantID: tenantID, Status: "NOPE"}); err == nil || err.Error() != "invalid status" {
+	if _, err := svc.Submit(ctx, claimed.ID, domain.SubmitResultRequest{WorkerID: workerID, TenantID: tenantID, Status: "NOPE"}); !errors.Is(err, errInvalidStatus) {
 		t.Fatalf("invalid status: %v", err)
 	}
 

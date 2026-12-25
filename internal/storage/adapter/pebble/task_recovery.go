@@ -1,6 +1,7 @@
 package pebble
 
 import (
+	"bytes"
 	"log/slog"
 	"strings"
 
@@ -32,16 +33,9 @@ func (r *TaskRepository) recoverQueues() error {
 			continue
 		}
 		// key = .../pending/<prio_be1>/<seq_be8>/<id>
-		// Extract cmd + tenant from the segment between pQueue and segPending.
-		prefix := k[len(pQueue):idx]
-		parts := splitN(prefix, '/', 2)
-		if len(parts) != 2 {
+		cmd, tenantID, ok := queueOf(k[len(pQueue):idx])
+		if !ok {
 			continue
-		}
-		cmd := domain.Command(string(parts[0]))
-		tenantID := string(parts[1])
-		if tenantID == emptyTenant {
-			tenantID = ""
 		}
 		// Priority is the single byte right after segPending; seq is the
 		// next 8 bytes (big-endian).
@@ -92,15 +86,9 @@ func (r *TaskRepository) recoverDelayedCounts() error {
 		if idx < 0 {
 			continue
 		}
-		prefix := k[len(pQueue):idx]
-		parts := splitN(prefix, '/', 2)
-		if len(parts) != 2 {
+		cmd, tenantID, ok := queueOf(k[len(pQueue):idx])
+		if !ok {
 			continue
-		}
-		cmd := domain.Command(string(parts[0]))
-		tenantID := string(parts[1])
-		if tenantID == emptyTenant {
-			tenantID = ""
 		}
 		r.delayedCounter(cmd, tenantID).Add(1)
 	}
@@ -129,19 +117,20 @@ func indexOf(s, sub []byte) int {
 	return -1
 }
 
-// splitN splits s on sep returning at most n parts (the rest joined). Used
-// at startup to parse "cmd/tenant" out of a queue key prefix.
-func splitN(s []byte, sep byte, n int) [][]byte {
-	out := make([][]byte, 0, n)
-	start := 0
-	for i := 0; i < len(s) && len(out) < n-1; i++ {
-		if s[i] == sep {
-			out = append(out, s[start:i])
-			start = i + 1
-		}
+// queueOf splits the "<cmd>/<tenant>" part of a queue key. The tenant is what
+// follows the last '/': a tenant ID never holds one, while a command stored
+// before new commands had to pass domain.ValidCommand may. Its tasks have to
+// stay claimable after a restart.
+func queueOf(prefix []byte) (domain.Command, string, bool) {
+	sep := bytes.LastIndexByte(prefix, '/')
+	if sep < 0 {
+		return "", "", false
 	}
-	out = append(out, s[start:])
-	return out
+	tenantID := string(prefix[sep+1:])
+	if tenantID == emptyTenant {
+		tenantID = ""
+	}
+	return domain.Command(prefix[:sep]), tenantID, true
 }
 
 // encodeLease / parseLease / KeyLease retired in Phase 6 / M2 — lease

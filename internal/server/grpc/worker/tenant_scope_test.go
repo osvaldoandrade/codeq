@@ -2,7 +2,6 @@ package worker
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
@@ -33,29 +32,29 @@ func (b *recordingBackend) note(op, taskID, workerID, tenantID string) {
 
 func (b *recordingBackend) Heartbeat(_ context.Context, taskID, workerID, tenantID string, _ int) error {
 	b.note("heartbeat", taskID, workerID, tenantID)
-	return errors.New("not-found")
+	return domain.ErrTaskNotFound
 }
 
 func (b *recordingBackend) Abandon(_ context.Context, taskID, workerID, tenantID string) error {
 	b.note("abandon", taskID, workerID, tenantID)
-	return errors.New("not-found")
+	return domain.ErrTaskNotFound
 }
 
 func (b *recordingBackend) NackTask(_ context.Context, taskID, workerID, tenantID string, _ int, _ string) (int, bool, error) {
 	b.note("nack", taskID, workerID, tenantID)
-	return 0, false, errors.New("not-found")
+	return 0, false, domain.ErrTaskNotFound
 }
 
 func (b *recordingBackend) Submit(_ context.Context, taskID string, req domain.SubmitResultRequest) (*domain.ResultRecord, error) {
 	b.note("result", taskID, req.WorkerID, req.TenantID)
-	return nil, errors.New("task not found")
+	return nil, domain.ErrTaskNotFound
 }
 
 func (b *recordingBackend) BatchSubmit(_ context.Context, items []domain.BatchSubmitItem) ([]domain.BatchSubmitResponse, error) {
 	out := make([]domain.BatchSubmitResponse, len(items))
 	for i, item := range items {
 		b.note("result-batch", item.TaskID, item.SubmitResultRequest.WorkerID, item.SubmitResultRequest.TenantID)
-		out[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Error: "task not found"}
+		out[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Err: domain.ErrTaskNotFound}
 	}
 	return out, nil
 }
@@ -91,24 +90,24 @@ func TestLeaseHolderMessagesCarryTheSessionTenant(t *testing.T) {
 	completed := &workerpb.Result{TaskId: scopeTask, Status: "COMPLETED", ResultJson: []byte(`{"ok":true}`)}
 
 	srv.handleHeartbeat(ctx, sess, &workerpb.Heartbeat{TaskId: scopeTask, ExtendSeconds: 30})
-	if ack := sent(t, sess).GetHeartbeatAck(); ack == nil || ack.Ok || ack.ErrorMessage != "not-found" || ack.TaskId != scopeTask {
+	if ack := sent(t, sess).GetHeartbeatAck(); ack == nil || ack.Ok || ack.Code != domain.ErrTaskNotFound.Code || ack.TaskId != scopeTask {
 		t.Fatalf("heartbeat ack %+v", ack)
 	}
 	srv.handleAbandon(ctx, sess, &workerpb.Abandon{TaskId: scopeTask})
-	if ack := sent(t, sess).GetAbandonAck(); ack == nil || ack.Ok || ack.ErrorMessage != "not-found" {
+	if ack := sent(t, sess).GetAbandonAck(); ack == nil || ack.Ok || ack.Code != domain.ErrTaskNotFound.Code {
 		t.Fatalf("abandon ack %+v", ack)
 	}
 	srv.handleNack(ctx, sess, &workerpb.Nack{TaskId: scopeTask})
-	if ack := sent(t, sess).GetNackAck(); ack == nil || ack.Ok || ack.Dlq || ack.ErrorMessage != "not-found" {
+	if ack := sent(t, sess).GetNackAck(); ack == nil || ack.Ok || ack.Dlq || ack.Code != domain.ErrTaskNotFound.Code {
 		t.Fatalf("nack ack %+v", ack)
 	}
 	srv.handleResult(ctx, sess, completed)
-	if ack := sent(t, sess).GetResultAck(); ack == nil || ack.Ok || ack.ErrorMessage != "task not found" {
+	if ack := sent(t, sess).GetResultAck(); ack == nil || ack.Ok || ack.Code != domain.ErrTaskNotFound.Code {
 		t.Fatalf("result ack %+v", ack)
 	}
 	srv.handleResultBatch(ctx, sess, &workerpb.ResultBatch{Results: []*workerpb.Result{completed, completed}})
 	batch := sent(t, sess).GetResultAckBatch()
-	if batch == nil || len(batch.Acks) != 2 || batch.Acks[0].Ok || batch.Acks[1].ErrorMessage != "task not found" {
+	if batch == nil || len(batch.Acks) != 2 || batch.Acks[0].Ok || batch.Acks[0].Code != domain.ErrTaskNotFound.Code || batch.Acks[1].Code != domain.ErrTaskNotFound.Code {
 		t.Fatalf("result batch ack %+v", batch)
 	}
 
