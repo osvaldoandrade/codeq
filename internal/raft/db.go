@@ -74,6 +74,14 @@ type Config struct {
 	// hold a voter's state machine back with it, as a slow disk would, or
 	// count what a start applies; production leaves it nil.
 	BeforeApply func(index uint64)
+	// Applied, when set, runs after the state machine has changed the store,
+	// on every node and before the one who waits for the write is answered.
+	// Whoever keeps something from the store in memory brings it up to date
+	// here. writes is the pebble.Batch.Repr of a log entry, which must not be
+	// kept or changed. It is nil when the whole state was replaced, by a
+	// snapshot for example. The function runs on the goroutine that applies
+	// the log, so it must be quick and must not write through Raft.
+	Applied func(writes []byte)
 }
 
 func (c Config) heartbeat() time.Duration {
@@ -271,7 +279,7 @@ func openInternal(ctx context.Context, cfg Config, pdb *pebbledb.DB) (*DB, error
 	}
 	files := raftFiles{logs: newLogStore(pdb), stable: newStableStore(pdb), snaps: snaps}
 	d.fsm = newFSM(pdb)
-	d.fsm.beforeApply = cfg.BeforeApply
+	d.fsm.beforeApply, d.fsm.applied = cfg.BeforeApply, cfg.Applied
 	d.fsm.log, d.fsm.snapshots = files.logs, snaps
 	if cfg.FsyncOnCommit {
 		files.logs.writeOptions = pebbledb.Sync
