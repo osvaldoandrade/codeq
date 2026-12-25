@@ -135,8 +135,10 @@ func clusterRemoveCmd(connect connector) *cobra.Command {
 		Long: "Takes a node out of every shard group, whether it runs or not.\n\n" +
 			"The server refuses when too few members would be left to confirm a write. With --force it goes as far as\n" +
 			"the members that are left can still decide together, without one to spare.\n\n" +
-			"When so many members are lost for good that the others have no leader any more, use --force with the address\n" +
-			"of one that is left. It goes on without the lost ones when it starts the next time.",
+			"When so many members are lost for good that the others have no leader any more, --force tells the node at\n" +
+			"--base-url to go on without the lost member when it starts the next time. Tell every node that is left, for\n" +
+			"every lost member, and then restart all of them: each may have writes that the others lack. A lost node must\n" +
+			"never start again with the data it had.",
 		Example: "codeq cluster remove node-3",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -162,7 +164,7 @@ func printRemoval(out io.Writer, outcome membership.Outcome, requests int) error
 	switch {
 	case outcome.Restart != "":
 		_, err = fmt.Fprintf(out, "%[1]s is still a member: the cluster has lost its quorum, and %[2]s goes on without %[1]s when it starts the next time\n"+
-			"give up every other lost member in the same way, restart %[2]s, and run this command again\n", outcome.ID, outcome.Restart)
+			"tell every node that is left the same about every lost member, restart all of them, and run this command again\n", outcome.ID, outcome.Restart)
 	case !outcome.Changed && requests == 1:
 		_, err = fmt.Fprintf(out, "nothing to do: the cluster has no member %s\n", outcome.ID)
 	default:

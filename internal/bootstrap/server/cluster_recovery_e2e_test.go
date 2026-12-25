@@ -1,8 +1,10 @@
 package server
 
 import (
+	"errors"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -23,12 +25,7 @@ func TestAClusterGoesOnWithoutItsQuorum(t *testing.T) {
 	one, two, three := c.nodes[0], c.nodes[1], c.nodes[2]
 	l := startWorkload(t, c.nodes...)
 	l.end()
-	wait.Until(t, 30*time.Second, "node-1 to hold everything", func() bool {
-		return !slices.ContainsFunc([]int{0, 1}, func(group int) bool {
-			leader := c.leaderOf(group, c.nodes...)
-			return one.groups()[group].Progress().AppliedIndex < leader.groups()[group].Progress().LastIndex
-		})
-	})
+	c.waitHeld([]*versionNode{one}, c.nodes)
 	two.stop()
 	three.stop()
 
@@ -72,6 +69,107 @@ func TestAClusterGoesOnWithoutItsQuorum(t *testing.T) {
 	c.expectMembers(five, one, four, five)
 	startWorkload(t, one, four, five).expectKept(t, four)
 	l.expectKept(t, five)
+}
+
+// Three of five nodes are lost. Of the two that are left each lacks the last
+// tasks of one shard group, so each has to be the leader of the other one's
+// group. Neither can be before both know that the lost ones do not count.
+func TestEverySurvivorIsToldWhoIsLost(t *testing.T) {
+	c := newMemberCluster(t, 2, nil)
+	one, two, three := c.nodes[0], c.nodes[1], c.nodes[2]
+	four, five := c.newcomer("node-4", nil), c.newcomer("node-5", nil)
+	c.add(one, four)
+	c.add(one, five)
+
+	one.stop()
+	two.stop()
+	behind := []shardCopy{copyShard(t, one, 1), copyShard(t, two, 0)}
+	c.start(one, current, c.configured(one, nil))
+	c.start(two, current, c.configured(two, nil))
+	var tasks []string
+	for range 20 { // enough for some in each group
+		tasks = append(tasks, c.createTask())
+	}
+	all := []*versionNode{one, two, three, four, five}
+	c.waitHeld([]*versionNode{one, two}, all)
+	for _, n := range all {
+		n.stop()
+	}
+	for _, shard := range behind {
+		shard.putBack(t)
+	}
+	left := []*versionNode{one, two}
+	for _, n := range left {
+		c.start(n, current, c.configured(n, nil))
+	}
+	for group, ahead := range left {
+		if at, other := ahead.groups()[group].Progress(), left[1-group].groups()[group].Progress(); at.LastIndex <= other.LastIndex {
+			t.Fatalf("%s is at %+v in group %d and the other one at %+v; it has to be ahead", ahead.id, at, group, other)
+		}
+	}
+
+	for _, n := range left {
+		for _, lost := range []*versionNode{three, four, five} {
+			if status, answer, outcome := c.leaveBehind(n, lost.id); status != http.StatusAccepted || outcome.Restart != n.id {
+				t.Fatalf("%s leaves %s behind: %d %s", n.id, lost.id, status, answer)
+			}
+		}
+	}
+	for _, n := range left {
+		n.stop()
+	}
+	for _, n := range left {
+		c.start(n, current, c.configured(n, nil))
+	}
+	c.waitHeld(left, left)
+	for _, n := range left {
+		for _, id := range tasks {
+			if status, answer := doJSON(t, t.Context(), http.MethodGet, n.server.URL+pathTasks+"/"+id, fwdToken, nil, nil); status != http.StatusOK {
+				t.Errorf("a task that one of the two had, on %s: %d %s", n.id, status, answer)
+			}
+		}
+	}
+	for _, lost := range []*versionNode{three, four, five} { // each has a record
+		if again := c.remove(two, lost.id); !again.Changed {
+			t.Errorf("nothing was left of %s: %+v", lost.id, again)
+		}
+	}
+	c.expectMembers(two, one, two)
+}
+
+// shardCopy is what a node had in one of its shards at some time.
+type shardCopy struct{ shard, copied string }
+
+// copyShard keeps a shard of a node that is stopped.
+func copyShard(t *testing.T, n *versionNode, shard int) shardCopy {
+	t.Helper()
+	c := shardCopy{shard: datadir.ShardPath(n.dir, 2, shard), copied: t.TempDir() + "/copy"}
+	if err := os.CopyFS(c.copied, os.DirFS(c.shard)); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func (c shardCopy) putBack(t *testing.T) {
+	t.Helper()
+	if err := errors.Join(os.RemoveAll(c.shard), os.CopyFS(c.shard, os.DirFS(c.copied))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// waitHeld waits until the stores of some nodes have everything that the leaders
+// among all of them have.
+func (c *memberCluster) waitHeld(on, among []*versionNode) {
+	c.t.Helper()
+	wait.Until(c.t, 30*time.Second, "the stores to hold everything", func() bool {
+		for group := range c.shards {
+			last := c.leaderOf(group, among...).groups()[group].Progress().LastIndex
+			if slices.ContainsFunc(on, func(n *versionNode) bool { return n.groups()[group].Progress().AppliedIndex < last }) {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 // leaveBehind asks a node for a forced removal until it gives an answer that is

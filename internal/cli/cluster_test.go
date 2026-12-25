@@ -85,7 +85,7 @@ func TestClusterCommandsSendTheirRequest(t *testing.T) {
 		{
 			[]string{"remove", "node-3", "--force"},
 			`{"id":"node-3","groups":2,"changed":true,"restart":"node-1"}`, "DELETE /v1/codeq/admin/cluster/members/node-3?force=true",
-			"node-1 goes on without node-3 when it starts the next time\ngive up every other lost member in the same way, restart node-1, and run this command again\n",
+			"node-1 goes on without node-3 when it starts the next time\ntell every node that is left the same about every lost member, restart all of them, and run this command again\n",
 		},
 		{[]string{"transfer"}, `{"id":"node-2","groups":1,"changed":true}`, "POST /v1/codeq/admin/cluster/transfer {}", "node-2 leads the shard group"},
 		{[]string{"transfer", "node-4"}, doneNode4, `POST /v1/codeq/admin/cluster/transfer {"to":"node-4"}`, "node-4 leads all 2 shard groups"},
@@ -202,7 +202,7 @@ func TestClusterCommandsCheckTheirArguments(t *testing.T) {
 // What a command needs to know to be used is in its help.
 func TestHelpOfTheClusterCommands(t *testing.T) {
 	for command, says := range map[string]string{
-		"": "codeq:operator", "add": "Start the node first, with raft.join", "remove": "--force",
+		"": "codeq:operator", "add": "Start the node first, with raft.join", "remove": "Tell every node that is left",
 	} {
 		if got := output(t, clusterArgs("http://localhost", append(strings.Fields(command), "--help")...)...); !strings.Contains(got, says) {
 			t.Errorf("codeq cluster %s --help does not say %q:\n%s", command, says, got)
