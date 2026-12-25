@@ -46,7 +46,7 @@ func (c *checker) dedupGroups() [][]Task {
 func (c *checker) checkOneWaiting(group []Task) {
 	for i := 1; i < len(group); i++ {
 		earlier, later := group[i-1], group[i]
-		claimed, ok := c.firstClaimAt(earlier.ID)
+		claimed, ok := c.firstClaimAt(earlier)
 		if ok && later.CreatedAt.Before(claimed) {
 			c.fail(i4, "created-while-another-waited", later.ID, "created at %s with deduplicationKey %q while %s, created at %s, was not claimed until %s",
 				stamp(later.CreatedAt), later.DedupKey, earlier.ID, stamp(earlier.CreatedAt), stamp(claimed))
@@ -54,16 +54,24 @@ func (c *checker) checkOneWaiting(group []Task) {
 	}
 }
 
-// firstClaimAt returns when the server first leased the task, if a worker
-// saw that claim: the claim that reports one attempt is the first one, and
-// the server stamps the task with the claim's time.
-func (c *checker) firstClaimAt(id string) (time.Time, bool) {
-	for _, claim := range c.deliveries[id] {
-		if claim.Task.Attempts == 1 {
-			return claim.Task.UpdatedAt, true
+// firstClaimAt returns when the server first leased the task, if a worker saw
+// that claim. The server stamps the task with the time of the claim, and the
+// first one reports one attempt. A later one can report that too, because a
+// delivery that was abandoned, or that found its client gone, does not count.
+// The first one is therefore the earliest, and no claim without an answer may
+// have had the task before it.
+func (c *checker) firstClaimAt(t Task) (time.Time, bool) {
+	claims := c.deliveries[t.ID]
+	if len(claims) == 0 || claims[0].Task.Attempts != 1 {
+		return time.Time{}, false
+	}
+	first := claims[0].Task.UpdatedAt
+	for _, lost := range c.lostClaims {
+		if lost.Start.Before(first) && lost.End.Add(c.opt.ClaimWait).After(t.CreatedAt) {
+			return time.Time{}, false
 		}
 	}
-	return time.Time{}, false
+	return first, true
 }
 
 // checkJoin requires a create with a deduplication key to be answered with a

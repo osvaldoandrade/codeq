@@ -285,6 +285,64 @@ func TestCheck_I4_FirstClaimUnseenIsInconclusive(t *testing.T) {
 	}
 }
 
+// A claim that waits can be sent before the one that gets the task first, and a
+// delivery that was abandoned does not count. Two claims then report the first
+// attempt, and the one that was sent first came second.
+func TestCheck_I4_FirstClaimOfAnAbandonedTask(t *testing.T) {
+	r := validRun()
+	between := task("u-k2", cmdDedup, "j", 3530)
+	between.DedupKey = "k2"
+	first := task("u-k1", cmdDedup, "x", 3505)
+	first.DedupKey = "k2"
+	r.create(3500, 3510, Ack, Op{Logical: "x", DedupKey: "k2", Command: cmdDedup}, &first)
+	r.claim(3515, 3525, "w1", "d-x1", first, 1)
+	r.create(3528, 3535, Ack, Op{Logical: "j", DedupKey: "k2", Command: cmdDedup}, &between)
+	r.followup(KindAbandon, 3540, 3550, Ack, "w1", "d-x1", "u-k1")
+	r.claim(3512, 3620, "w2", "d-x2", first, 1)
+	r.result(3700, 3720, Ack, "w2", "d-x2", "u-k1", StatusCompleted, "tok-x")
+	r.claim(3730, 3750, "w1", "d-j", between, 1)
+	r.result(3800, 3820, Ack, "w1", "d-j", "u-k2", StatusCompleted, "tok-j")
+	r.finish(first, StatusCompleted, 1, "tok-x")
+	r.finish(between, StatusCompleted, 1, "tok-j")
+	if rep := checkRun(r); !rep.OK() {
+		t.Fatalf("a create after the first claim was rejected: %v", rep.Violations)
+	}
+}
+
+// A claim whose client got no answer may have had the task and given it back.
+// It released the key then, and nobody saw it.
+func TestCheck_I4_ClaimWithoutAnAnswerIsInconclusive(t *testing.T) {
+	for name, tc := range map[string]struct {
+		start, end int
+		outcome    Outcome
+		fine       bool
+	}{
+		"it may have come first":         {2025, 2055, Unknown, true},
+		"it may still wait":              {1500, 1600, Unknown, true},
+		"it ended before the task":       {900, 950, Unknown, false},
+		"it was sent after the claim":    {2130, 2140, Unknown, false},
+		"the server says it did nothing": {2025, 2055, NotWritten, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := validRun()
+			r.add(Op{Kind: KindClaim, Client: "w3", Node: "n1", Start: at(tc.start), End: at(tc.end), Outcome: tc.outcome, Worker: "w3", LeaseSeconds: lease})
+			// As in CreatedWhileAnotherWaited.
+			extra := task("u-k2", cmdDedup, "j", 2060)
+			extra.DedupKey = "k"
+			r.create(2055, 2075, Ack, Op{Logical: "j", DedupKey: "k", Command: cmdDedup}, &extra)
+			r.claim(2600, 2620, "w1", "d-k2", extra, 1)
+			r.result(2700, 2720, Ack, "w1", "d-k2", "u-k2", StatusCompleted, "tok-k2")
+			r.finish(extra, StatusCompleted, 1, "tok-k2")
+			rep := checkRun(r)
+			if !tc.fine {
+				wantViolation(t, rep, i4, "created-while-another-waited")
+			} else if !rep.OK() {
+				t.Fatalf("an inconclusive pair was rejected: %v", rep.Violations)
+			}
+		})
+	}
+}
+
 func TestCheck_I4_JoinedClaimedTask(t *testing.T) {
 	r := validRun()
 	// The key was released by the claim at 2120 ms; a create sent after

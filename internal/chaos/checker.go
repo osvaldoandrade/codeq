@@ -15,6 +15,9 @@ type Options struct {
 	// ClockSlack is the tolerance when two clock readings taken by
 	// different processes on the same machine are compared.
 	ClockSlack time.Duration
+	// ClaimWait is how long a claim may wait for a task. One whose client got
+	// no answer may still lease a task until then.
+	ClaimWait time.Duration
 	// Recovery bounds the time from a fault that leaves a majority running
 	// and connected to the next acknowledged create (I6).
 	Recovery time.Duration
@@ -28,6 +31,7 @@ func DefaultOptions() Options {
 	return Options{
 		LeaseSlack: 100 * time.Millisecond,
 		ClockSlack: 100 * time.Millisecond,
+		ClaimWait:  time.Second,
 		Recovery:   15 * time.Second,
 	}
 }
@@ -112,8 +116,12 @@ type checker struct {
 
 	// acked maps a task to the first acknowledged create that returned it.
 	acked map[string]*Op
-	// deliveries maps a task to its acknowledged claims, oldest first.
+	// deliveries maps a task to its acknowledged claims, in the order in which
+	// the server leased the task to them. A claim can wait for a task, so that
+	// is not the order in which they were sent.
 	deliveries map[string][]*Op
+	// lostClaims are the claims without an answer. Each may have leased a task.
+	lostClaims []*Op
 	// claim maps a delivery to its claim.
 	claim map[string]*Op
 	// followups maps a delivery to the results, nacks and abandons sent
@@ -143,7 +151,7 @@ func newChecker(ops []Op, final FinalState, opt Options) *checker {
 		c.index(&ops[i])
 	}
 	for _, ds := range c.deliveries {
-		sort.SliceStable(ds, func(i, j int) bool { return ds[i].Start.Before(ds[j].Start) })
+		sort.SliceStable(ds, func(i, j int) bool { return ds[i].Task.UpdatedAt.Before(ds[j].Task.UpdatedAt) })
 	}
 	for _, n := range final.Nodes {
 		for id, t := range n.Tasks {
@@ -179,6 +187,9 @@ func (c *checker) indexCreate(op *Op) {
 }
 
 func (c *checker) indexClaim(op *Op) {
+	if op.Outcome == Unknown {
+		c.lostClaims = append(c.lostClaims, op)
+	}
 	if op.Outcome != Ack || op.Task == nil {
 		return
 	}
