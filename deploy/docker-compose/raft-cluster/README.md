@@ -2,7 +2,10 @@
 
 Spins up three codeq processes joined into a raft cluster. Every Pebble
 write is consensus-replicated across the three replicas; the leader
-fails over automatically when a node dies.
+fails over automatically when a node dies. A write is acknowledged once it is
+on the disks of two of them, so it survives a crash of all three.
+[`docs/storage-safety.md`](../../../docs/storage-safety.md#when-an-acknowledged-write-is-on-the-disk)
+says what that costs and how to turn it off.
 
 The template uses the **mux transport** (`RAFT_MUX_ENABLED=true`) so
 every shard's raft group shares one TCP port per node — only port
