@@ -79,9 +79,31 @@ type bindingSuite struct {
 	base       string
 	workerAddr string
 	prodAddr   string
+	// client is the one HTTP client of the suite. Every call reuses its
+	// keep-alive connections, and they close with the suite, so a test
+	// holds a couple of sockets however many requests it makes.
+	client *http.Client
+	// producerConn and workerConn are dialed on first use and carry every
+	// stream the suite opens.
+	producerConn, workerConn *grpc.ClientConn
 }
 
 func newBindingSuite(t *testing.T, fsync ...bool) *bindingSuite {
+	t.Helper()
+	return newBindingSuiteWith(t, func(cfg *config.Config) {
+		if len(fsync) > 0 && fsync[0] {
+			var persistence map[string]any
+			_ = json.Unmarshal(cfg.PersistenceConfig, &persistence)
+			persistence["fsyncOnCommit"] = true
+			cfg.PersistenceConfig, _ = json.Marshal(persistence)
+		}
+	})
+}
+
+// newBindingSuiteWith builds the suite after prepare has seen its
+// configuration. prepare may change a setting, or write to the data
+// directory the server is about to open.
+func newBindingSuiteWith(t *testing.T, prepare func(cfg *config.Config)) *bindingSuite {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -94,12 +116,7 @@ func newBindingSuite(t *testing.T, fsync ...bool) *bindingSuite {
 	t.Cleanup(jwks.Close)
 	s := &bindingSuite{t: t, key: key, workerAddr: freeAddr(t), prodAddr: freeAddr(t)}
 	cfg := s.config(jwks.URL)
-	if len(fsync) > 0 && fsync[0] {
-		var persistence map[string]any
-		_ = json.Unmarshal(cfg.PersistenceConfig, &persistence)
-		persistence["fsyncOnCommit"] = true
-		cfg.PersistenceConfig, _ = json.Marshal(persistence)
-	}
+	prepare(cfg)
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("config: %v", err)
 	}
@@ -117,7 +134,46 @@ func newBindingSuite(t *testing.T, fsync ...bool) *bindingSuite {
 	t.Cleanup(server.Close)
 	s.base = server.URL
 	wait.Listening(t, s.workerAddr, s.prodAddr)
+	transport := &http.Transport{MaxIdleConnsPerHost: 2}
+	s.client = &http.Client{Transport: transport}
+	t.Cleanup(func() {
+		transport.CloseIdleConnections()
+		for _, conn := range []*grpc.ClientConn{s.producerConn, s.workerConn} {
+			if conn != nil {
+				_ = conn.Close()
+			}
+		}
+	})
 	return s
+}
+
+// producerStreams returns the suite's connection to the producer stream
+// listener, dialing it on first use.
+func (s *bindingSuite) producerStreams() *grpc.ClientConn {
+	s.t.Helper()
+	if s.producerConn == nil {
+		s.producerConn = s.dialStreams(s.prodAddr)
+	}
+	return s.producerConn
+}
+
+// workerStreams returns the suite's connection to the worker stream
+// listener, dialing it on first use.
+func (s *bindingSuite) workerStreams() *grpc.ClientConn {
+	s.t.Helper()
+	if s.workerConn == nil {
+		s.workerConn = s.dialStreams(s.workerAddr)
+	}
+	return s.workerConn
+}
+
+func (s *bindingSuite) dialStreams(addr string) *grpc.ClientConn {
+	s.t.Helper()
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		s.t.Fatalf("dial %s: %v", addr, err)
+	}
+	return conn
 }
 
 func freeAddr(t *testing.T) string {
@@ -223,11 +279,12 @@ func (s *bindingSuite) call(method, path, token string, body any) apiResult {
 	req, _ := http.NewRequest(method, s.base+path, reader)
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := s.client.Do(req)
 	if err != nil {
 		s.t.Fatalf("%s %s: %v", method, path, err)
 	}
 	defer resp.Body.Close()
+	// The body is read to its end so the connection goes back to the pool.
 	raw, _ := io.ReadAll(resp.Body)
 	out := apiResult{status: resp.StatusCode, raw: strings.TrimSpace(string(raw))}
 	_ = json.Unmarshal(raw, &out.body)
@@ -497,11 +554,7 @@ func (s *bindingSuite) legacyUnchanged() {
 func (s *bindingSuite) grpcStreams(publish, subscribe string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	workerConn, err := grpc.NewClient(s.workerAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		s.t.Fatalf("dial worker: %v", err)
-	}
-	defer workerConn.Close()
+	workerConn := s.workerStreams()
 	for name, token := range map[string]string{"subscribe": subscribe, "publish": publish} {
 		stream, err := workerpb.NewWorkerStreamClient(workerConn).Stream(ctx)
 		if err != nil {
@@ -521,12 +574,7 @@ func (s *bindingSuite) grpcStreams(publish, subscribe string) {
 	if _, err := stream.Recv(); err != nil {
 		s.t.Fatalf("static worker stream refused: %v", err)
 	}
-	prodConn, err := grpc.NewClient(s.prodAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		s.t.Fatalf("dial producer: %v", err)
-	}
-	defer prodConn.Close()
-	pstream, err := producerpb.NewProducerStreamClient(prodConn).Stream(ctx)
+	pstream, err := producerpb.NewProducerStreamClient(s.producerStreams()).Stream(ctx)
 	if err != nil {
 		s.t.Fatalf("producer stream: %v", err)
 	}
