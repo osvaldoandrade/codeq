@@ -46,7 +46,7 @@ type Reaper struct {
 	leaseBatch    int           // max leases to inspect per tick
 	ttlBatch      int           // max ttl entries to clean per tick
 
-	// now is the clock of the stall watch; nil means time.Now.
+	// now is the clock of the reaper; nil means time.Now. Tests set it.
 	now func() time.Time
 }
 
@@ -347,7 +347,7 @@ func (r *Reaper) leaseSweep(ctx context.Context) (sweepResult, error) {
 }
 
 func (r *Reaper) leaseSweepDetailed(ctx context.Context) (leaseSweepResult, error) {
-	now := time.Now().In(r.tz).Unix()
+	now := r.clock().Unix()
 	ids := r.db.Leases.SnapshotExpired(now, r.leaseBatch)
 	if len(ids) == 0 {
 		return leaseSweepResult{}, nil
@@ -360,7 +360,7 @@ func (r *Reaper) leaseSweepDetailed(ctx context.Context) (leaseSweepResult, erro
 	// end of the tick instead of one commit per row.
 	var expired []*domain.Task
 	for _, id := range ids {
-		t, action, err := r.inspectExpiredLease(id, now)
+		t, action, err := r.endExpiredLease(ctx, id, now)
 		if err != nil {
 			err = joinErrors(err, r.retireExpired(expired, &moved))
 			return result(), err
@@ -371,9 +371,8 @@ func (r *Reaper) leaseSweepDetailed(ctx context.Context) (leaseSweepResult, erro
 		case leaseRetire:
 			expired = append(expired, t)
 		case leaseRequeue:
-			if r.requeueExpiredLease(ctx, id, t) {
-				moved++
-			}
+			moved++
+		case leaseKept:
 		}
 	}
 	err := r.retireExpired(expired, &moved)
@@ -392,10 +391,35 @@ const (
 	leaseRetire
 	// leaseRequeue: the in-progress row goes back to delayed (or DLQ).
 	leaseRequeue
+	// leaseKept: the requeue failed, and the next sweep tries again.
+	leaseKept
 )
 
+// endExpiredLease decides the fate of one expired lease entry and carries it
+// out while it holds the stripe of the task, so what it decided from is what
+// it changes. Two things wait until the stripe is free: the retirement of the
+// tick, which the caller does, and the callback of a dead letter.
+func (r *Reaper) endExpiredLease(ctx context.Context, id string, now int64) (*domain.Task, leaseAction, error) {
+	stripe := r.db.lockTask(id)
+	t, action, err := r.inspectExpiredLease(id, now)
+	if action == leaseRequeue && !r.requeueExpiredLease(id, t) {
+		action = leaseKept
+	}
+	stripe.Unlock()
+	if action == leaseRequeue && t.Status == domain.StatusFailed && r.dlqCallback != nil {
+		r.dlqCallback(context.WithoutCancel(ctx), *t, domain.ResultRecord{
+			TaskID:      t.ID,
+			Status:      domain.StatusFailed,
+			Error:       t.Error,
+			CompletedAt: t.UpdatedAt,
+		})
+	}
+	return t, action, err
+}
+
 // inspectExpiredLease reads the row behind one expired lease entry and
-// decides its fate, dropping a stale entry from the table on the spot.
+// decides its fate, dropping a stale entry from the table on the spot. The
+// caller holds the stripe of the task.
 func (r *Reaper) inspectExpiredLease(id string, now int64) (*domain.Task, leaseAction, error) {
 	// Double-check the lease is still expired — a Heartbeat between
 	// snapshot and now would have extended it.
@@ -426,6 +450,11 @@ func (r *Reaper) inspectExpiredLease(id string, now int64) (*domain.Task, leaseA
 		r.db.Leases.Delete(id)
 		return nil, leaseCleared, nil
 	}
+	if until, leased := storedLeaseEnd(t); leased && until > now {
+		// The table was behind the task. The lease that counts is the task's.
+		r.db.Leases.Set(id, t.WorkerID, t.Command, t.TenantID, until)
+		return nil, leaseCleared, nil
+	}
 	return t, leaseRequeue, nil
 }
 
@@ -438,10 +467,10 @@ func decodeTask(body []byte) (*domain.Task, bool) {
 // requeueExpiredLease requeues one in-progress row whose lease expired and
 // reports whether it moved. A failure is logged and leaves the entry for the
 // next sweep.
-func (r *Reaper) requeueExpiredLease(ctx context.Context, id string, t *domain.Task) bool {
+func (r *Reaper) requeueExpiredLease(id string, t *domain.Task) bool {
 	metrics.LeaseExpiredTotal.WithLabelValues(string(t.Command)).Inc()
 	delaySeconds := backoff.Compute(r.backoffPolicy, r.backoffBaseSeconds, r.backoffMaxSeconds, t.Attempts, nil)
-	if err := r.requeueExpiredOne(ctx, t, delaySeconds); err != nil {
+	if err := r.requeueExpiredOne(t, delaySeconds); err != nil {
 		r.logger.Warn("reap requeue failed", "id", id, "err", err)
 		return false
 	}
@@ -461,10 +490,10 @@ func (r *Reaper) retireExpired(expired []*domain.Task, moved *int) error {
 }
 
 // requeueExpiredOne moves a single in-progress task back into delayed with
-// backoff (or DLQ if this was its last delivery). It is
-// TaskRepository.expireLease for a task the sweep has already read.
-func (r *Reaper) requeueExpiredOne(ctx context.Context, t *domain.Task, delaySeconds int) error {
-	now := time.Now().In(r.tz)
+// backoff (or DLQ if this was its last delivery). The caller holds the stripe
+// of the task and has read it under the stripe.
+func (r *Reaper) requeueExpiredOne(t *domain.Task, delaySeconds int) error {
+	now := r.clock().In(r.tz)
 	b := r.db.Batch()
 	defer b.Close()
 	last := coretask.AttemptsSpent(t, coretask.Limits{MaxAttempts: r.maxAttemptsDefault})
@@ -488,14 +517,6 @@ func (r *Reaper) requeueExpiredOne(ctx context.Context, t *domain.Task, delaySec
 		return nil
 	}
 	metrics.TaskCompletedTotal.WithLabelValues(string(t.Command), string(t.Status), coretask.ReasonLeaseExpired).Inc()
-	if r.dlqCallback != nil {
-		r.dlqCallback(context.WithoutCancel(ctx), *t, domain.ResultRecord{
-			TaskID:      t.ID,
-			Status:      domain.StatusFailed,
-			Error:       t.Error,
-			CompletedAt: now,
-		})
-	}
 	return nil
 }
 
@@ -512,7 +533,7 @@ func (r *Reaper) ttlSweep(ctx context.Context) (sweepResult, error) {
 	if err != nil {
 		return sweepResult{}, err
 	}
-	before := time.Now().In(r.tz)
+	before := r.clock()
 	lower, _ := PrefixTTL()
 	upper := make([]byte, 0, len(pTTL)+8)
 	upper = append(upper, pTTL...)

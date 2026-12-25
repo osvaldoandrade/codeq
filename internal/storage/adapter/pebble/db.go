@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -126,6 +127,9 @@ type DB struct {
 	// activity wakes the claims that wait for a queue of this shard. See
 	// NoteQueueActivity.
 	activity queueActivity
+
+	// stripes keep two changes of one task apart (lockTask).
+	stripes taskStripes
 
 	// Absolute-only coordination. Legacy batches never acquire this lock.
 	absoluteMu         sync.Mutex
@@ -291,6 +295,7 @@ func Open(opts Options) (*DB, error) {
 		Leases:        newLeaseTable(),
 		fsyncOnCommit: opts.FsyncOnCommit,
 	}
+	wrapper.stripes.seed = maphash.MakeSeed()
 	if err := wrapper.recoverSeq(); err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("recover seq: %w", err)

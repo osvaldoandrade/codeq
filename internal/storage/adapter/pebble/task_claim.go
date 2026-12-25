@@ -188,6 +188,12 @@ const (
 // 1 Get (task body) + 1 batch commit (5 ops). Pebble's internal write
 // lock serializes the commits but at microsecond cost.
 //
+// It holds the stripe of the task, although no other claim can meet it while
+// its hint is in flight. Without the stripe the delayed move could reset the
+// task under its new worker, if a release before v0.6.0 left two entries of it,
+// and the nack that returned the task could drop the lease of a claim that found
+// it by refilling a deep queue, before the nack was done.
+//
 // Ghosts: if the task body is missing (admin cleanup raced), we drop the
 // matching pending key by exact key — no scan — and signal empty.
 //
@@ -201,6 +207,8 @@ const (
 // expired too, and the claim moves on to the next hint. The failed lease
 // writes nothing, so a moving expiry frontier costs reads, never commits.
 func (r *TaskRepository) completeClaim(ctx context.Context, workerID string, cmd domain.Command, tenantID string, priority, leaseSeconds int, seq uint64, id string) (*domain.Task, claimResult, error) {
+	stripe := r.db.lockTask(id)
+	defer stripe.Unlock()
 	pendingKey := KeyPending(cmd, tenantID, priority, seq, id)
 	row, expired, err := r.readClaimable(pendingKey, id)
 	if err != nil || row == nil {
@@ -258,13 +266,13 @@ func (r *TaskRepository) readClaimable(pendingKey []byte, id string) (*domain.Ta
 	taskJSON, err := r.db.Get(KeyTask(id))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return nil, false, r.discardPendingHint(pendingKey)
+			return nil, false, r.dropEntry(pendingKey)
 		}
 		return nil, false, err
 	}
 	var t domain.Task
 	if err := sonic.Unmarshal(taskJSON, &t); err != nil {
-		return nil, false, r.discardPendingHint(pendingKey)
+		return nil, false, r.dropEntry(pendingKey)
 	}
 	if err := r.db.checkTaskExpiry(&t); err != nil {
 		if errors.Is(err, domain.ErrTaskExpired) {
@@ -279,7 +287,7 @@ func (r *TaskRepository) readClaimable(pendingKey []byte, id string) (*domain.Ta
 	// pending key and bail — the rightful claimer is already at work
 	// and we must not steal the worker assignment.
 	if t.Status != domain.StatusPending {
-		return nil, false, r.discardPendingHint(pendingKey)
+		return nil, false, r.dropEntry(pendingKey)
 	}
 	return &t, false, nil
 }
@@ -306,9 +314,10 @@ func (r *TaskRepository) stageClaim(b *pebbledb.Batch, cmd domain.Command, tenan
 	return b.Set(KeyTTLIndex(taskTTLScore(t, now.Add(taskRetention)), t.ID), nil, nil)
 }
 
-// Retirement can remove the durable key while its in-memory hint remains.
-// Avoid a synchronous Raft delete for every already-absent key in that backlog.
-func (r *TaskRepository) discardPendingHint(key []byte) error {
+// dropEntry deletes an index entry that no longer points at a task in its
+// state. The task mostly took the entry along when it moved on, or when it was
+// retired, so dropEntry looks before it pays for a replicated delete.
+func (r *TaskRepository) dropEntry(key []byte) error {
 	exists, err := r.db.Has(key)
 	if err != nil || !exists {
 		return err
@@ -403,11 +412,18 @@ collect:
 		return nil, nil
 	}
 	if len(hints) == max {
-		// The batch is full, so there may be more for the next claim.
+		// The batch is full, so there may be more for the next claim. It
+		// need not wait for the stripes of this one.
 		for _, cmd := range commands {
 			r.passOn(cmd, tenantID)
 		}
 	}
+	ids := make([]string, len(hints))
+	for i, h := range hints {
+		ids[i] = h.id
+	}
+	stripes := r.db.lockTasks(ids) // see completeClaim
+	defer stripes.Unlock()
 
 	// Read every popped hint. Drop the bad ones (ghost / bad JSON /
 	// status != pending) by deleting only their pending key — same

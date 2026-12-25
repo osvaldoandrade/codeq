@@ -18,18 +18,19 @@ import (
 
 // This file holds the ways a delivery ends without a result: its worker gives
 // the task back, the server takes back a claim it could not deliver, or the
-// lease runs out. Each of them passes the leader gate, reads the task, decides
-// with the rules of internal/core/task (ADR 0016) and commits one batch, in
-// that order.
+// lease runs out. Each of them passes the leader gate, takes the stripe of the
+// task, reads it, decides with the rules of internal/core/task (ADR 0016) and
+// commits one batch, in that order.
 
 // Nack gives back a task that workerID of tenantID holds and whose run
 // failed. The task waits for its next delivery. It is dead-lettered when this
 // was the last one or the worker says that a retry is useless.
 func (r *TaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack, limits coretask.Limits) (coretask.Returned, error) {
-	t, err := r.heldTask(ctx, taskID, workerID, tenantID)
+	t, stripe, err := r.lockHeld(ctx, taskID, workerID, tenantID)
 	if err != nil {
 		return coretask.Returned{}, err
 	}
+	defer stripe.Unlock()
 	switch {
 	case nack.NotRetryable:
 		return r.deadLetter(t, coretask.ReasonNotRetryable, nack.Reason)
@@ -47,10 +48,11 @@ func (r *TaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID st
 // delivery is undone. A task without deferrals left is nacked instead: the
 // delivery counts, and the last one dead-letters the task.
 func (r *TaskRepository) Defer(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, limits coretask.Limits) (coretask.Returned, error) {
-	t, err := r.heldTask(ctx, taskID, workerID, tenantID)
+	t, stripe, err := r.lockHeld(ctx, taskID, workerID, tenantID)
 	if err != nil {
 		return coretask.Returned{}, err
 	}
+	defer stripe.Unlock()
 	return r.deferHeld(t, delaySeconds, limits)
 }
 
@@ -64,18 +66,20 @@ func (r *TaskRepository) Defer(ctx context.Context, taskID, workerID, tenantID s
 func (r *TaskRepository) Release(ctx context.Context, claimed *domain.Task, limits coretask.Limits) (coretask.Returned, error) {
 	var returned coretask.Returned
 	err := ErrClosed
-	r.db.runOpen(func() {
-		var t *domain.Task
-		if t, err = r.heldTask(ctx, claimed.ID, claimed.WorkerID, claimed.TenantID); err != nil {
-			return
-		}
-		if !coretask.SameDelivery(t, claimed) {
-			err = domain.ErrNotLeaseOwner
-			return
-		}
-		returned, err = r.deferHeld(t, 0, limits)
-	})
+	r.db.runOpen(func() { returned, err = r.releaseClaim(ctx, claimed, limits) })
 	return returned, err
+}
+
+func (r *TaskRepository) releaseClaim(ctx context.Context, claimed *domain.Task, limits coretask.Limits) (coretask.Returned, error) {
+	t, stripe, err := r.lockHeld(ctx, claimed.ID, claimed.WorkerID, claimed.TenantID)
+	if err != nil {
+		return coretask.Returned{}, err
+	}
+	defer stripe.Unlock()
+	if !coretask.SameDelivery(t, claimed) {
+		return coretask.Returned{}, domain.ErrNotLeaseOwner
+	}
+	return r.deferHeld(t, 0, limits)
 }
 
 // deferHeld gives back the task t, which is in progress and was not run.
@@ -92,23 +96,37 @@ func (r *TaskRepository) deferHeld(t *domain.Task, delaySeconds int, limits core
 	return returned, err
 }
 
-// expireLease ends the delivery of a task of tenantID whose lease ran out. It
-// is the lease repair of the claim path, so there is no worker to compare; the
-// reaper has its own (requeueExpiredOne).
-func (r *TaskRepository) expireLease(ctx context.Context, taskID, tenantID string, limits coretask.Limits) error {
+// repairLease ends the delivery behind an in-progress entry if the lease in the
+// task has run out, and reports whether it did. It is how the claim path finds
+// expired leases; the reaper has endExpiredLease. The caller has found no
+// running lease in the lease table, but that is a copy and can be behind the
+// task.
+func (r *TaskRepository) repairLease(ctx context.Context, id string, entry []byte, limits coretask.Limits) (bool, error) {
 	if err := r.ensureLeaderDispatch(ctx); err != nil {
-		return err
+		return false, err
 	}
-	t, err := r.db.inProgressTask(taskID, tenantID)
+	stripe := r.db.lockTask(id)
+	defer stripe.Unlock()
+	t, err := r.db.leasedTask(id)
 	if err != nil {
-		return err
+		return false, err
 	}
+	if t == nil {
+		// The scan that found the entry is older than the task, or a release
+		// before v0.6.0 left the entry behind.
+		return false, r.dropEntry(entry)
+	}
+	if until, leased := storedLeaseEnd(t); leased && until > r.now().Unix() {
+		r.leases.Set(id, t.WorkerID, t.Command, t.TenantID, until)
+		return false, nil
+	}
+	metrics.LeaseExpiredTotal.WithLabelValues(string(t.Command)).Inc()
 	if coretask.AttemptsSpent(t, limits) {
 		_, err = r.deadLetter(t, coretask.ReasonLeaseExpired, "")
-		return err
+	} else {
+		_, err = r.requeue(t, r.backoffDelay(t))
 	}
-	_, err = r.requeue(t, r.backoffDelay(t))
-	return err
+	return err == nil, err
 }
 
 // backoffDelay is the delay the configured policy gives t before its next

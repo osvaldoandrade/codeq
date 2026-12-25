@@ -32,7 +32,7 @@ func TestReaperDLQCallbackOnLeaseExpired(t *testing.T) {
 		t.Fatalf("claim: ok=%v err=%v claimed=%+v", ok, err, claimed)
 	}
 
-	db.Leases.Set(task.ID, "w1", cmd, "", 1) // unix=1 → far past
+	expireLeaseOf(t, db, task.ID)
 
 	var (
 		mu    sync.Mutex
@@ -90,7 +90,7 @@ func TestReaperDLQCallbackOnlyOnTerminal(t *testing.T) {
 		t.Fatalf("enqueue: %v", err)
 	}
 	_, _, _ = repo.Claim(ctx, "w1", []domain.Command{cmd}, 30, 1, 5, "")
-	db.Leases.Set(task.ID, "w1", cmd, "", 1)
+	expireLeaseOf(t, db, task.ID)
 
 	called := 0
 	r := NewReaper(db, time.UTC, slog.Default(), ReaperOptions{

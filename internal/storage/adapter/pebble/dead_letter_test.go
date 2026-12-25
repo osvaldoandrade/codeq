@@ -46,12 +46,12 @@ func (f *countFixture) failures(t *testing.T) map[string]failureCase {
 		"nacked as not retryable":            {true, nack(coretask.Nack{NotRetryable: true, DelaySeconds: 60, Reason: failureText}), failureText, "NOT_RETRYABLE"},
 		"nacked as not retryable, no reason": {true, nack(coretask.Nack{NotRetryable: true}), "NOT_RETRYABLE", "NOT_RETRYABLE"},
 		"last lease expired, found by reaper": {false, func(task *domain.Task) {
-			f.expireLease(task)
+			f.expireLease(t, task)
 			_, err := f.reaper.sweepLeases(ctx)
 			must(err)
 		}, "LEASE_EXPIRED", "LEASE_EXPIRED"},
 		"last lease expired, found by a claim": {false, func(task *domain.Task) {
-			f.expireLease(task)
+			f.expireLease(t, task)
 			f.claim(t, task.Command)
 		}, "LEASE_EXPIRED", "LEASE_EXPIRED"},
 		"deferred without deferrals left": {false, func(task *domain.Task) {

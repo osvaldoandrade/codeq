@@ -83,8 +83,9 @@ func (f *countFixture) claimMany(t *testing.T, cmd domain.Command) *domain.Task 
 }
 
 // expireLease makes the lease of task end in the past.
-func (f *countFixture) expireLease(task *domain.Task) {
-	f.db.Leases.Set(task.ID, task.WorkerID, task.Command, task.TenantID, 1)
+func (f *countFixture) expireLease(t *testing.T, task *domain.Task) {
+	t.Helper()
+	expireLeaseOf(t, f.db, task.ID)
 }
 
 func (f *countFixture) stored(t *testing.T, id string) *domain.Task {
@@ -124,14 +125,14 @@ func TestMaxAttemptsIsTheNumberOfDeliveries(t *testing.T) {
 		}, "boom"},
 		"lease expired, found by the reaper": {func(t *testing.T, task *domain.Task) {
 			t.Helper()
-			f.expireLease(task)
+			f.expireLease(t, task)
 			if moved, err := f.reaper.sweepLeases(ctx); err != nil || moved != 1 {
 				t.Fatalf("sweep moved %d, %v", moved, err)
 			}
 		}, "LEASE_EXPIRED"},
 		"lease expired, found by a claim": {func(t *testing.T, task *domain.Task) {
 			t.Helper()
-			f.expireLease(task)
+			f.expireLease(t, task)
 			if early := f.claim(t, task.Command); early != nil {
 				t.Fatalf("the claim that repaired the lease took %+v before its retry was due", early)
 			}
@@ -198,7 +199,7 @@ func TestNackWithBackoffFollowsThePolicyAndTheAttempts(t *testing.T) {
 		expectDue(task, start, i+1, delay)
 
 		held := f.claim(t, expired)
-		f.expireLease(held)
+		f.expireLease(t, held)
 		start = f.repo.now()
 		f.claim(t, expired) // finds the lease expired
 		expectDue(held, start, i+1, delay)

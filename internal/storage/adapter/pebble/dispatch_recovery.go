@@ -7,8 +7,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/bytedance/sonic"
-
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -22,16 +20,6 @@ type leadershipSource interface {
 	LeadershipEpoch() uint64
 	Barrier(ctx context.Context) error
 }
-
-// durableLease is the result of reading LeaseUntil off a replicated task
-// body when the process-local lease table has no entry.
-type durableLease int
-
-const (
-	durableLeaseMissing durableLease = iota
-	durableLeaseLive
-	durableLeaseExpired
-)
 
 // ensureLeaderDispatch makes this process the owner of the in-memory
 // dispatch index before a write. Standalone Pebble returns immediately.
@@ -528,27 +516,4 @@ func (r *TaskRepository) hasDelayed(cmd domain.Command, tenantID string) bool {
 	}
 	defer it.Close()
 	return it.First()
-}
-
-func (r *TaskRepository) rememberDurableLease(id string, now time.Time) durableLease {
-	taskJSON, err := r.db.Get(KeyTask(id))
-	if err != nil {
-		return durableLeaseMissing
-	}
-	var t domain.Task
-	if err := sonic.Unmarshal(taskJSON, &t); err != nil || t.Status != domain.StatusInProgress {
-		return durableLeaseMissing
-	}
-	if t.LeaseUntil == "" || t.WorkerID == "" {
-		return durableLeaseExpired
-	}
-	until, err := time.Parse(time.RFC3339, t.LeaseUntil)
-	if err != nil {
-		return durableLeaseExpired
-	}
-	r.leases.Set(id, t.WorkerID, t.Command, t.TenantID, until.Unix())
-	if until.Unix() > now.Unix() {
-		return durableLeaseLive
-	}
-	return durableLeaseExpired
 }

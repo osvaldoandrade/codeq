@@ -6,6 +6,7 @@ import (
 	"time"
 
 	pebbledb "github.com/cockroachdb/pebble"
+	"github.com/google/uuid"
 
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -198,5 +199,24 @@ func BenchmarkClaimNoDelayed_IterForced(b *testing.B) {
 		// Reset to 0 so the decrement-by-len in the sweep (it would have
 		// subtracted len(batchEntries)=0 anyway) doesn't underflow.
 		counter.Store(0)
+	}
+}
+
+// BenchmarkLockTask is what the stripe of a task costs a claim when nobody else
+// wants it.
+func BenchmarkLockTask(b *testing.B) {
+	db, err := Open(Options{Path: b.TempDir()})
+	if err != nil {
+		b.Fatalf("open: %v", err)
+	}
+	defer db.Close()
+	ids := make([]string, 1024)
+	for i := range ids {
+		ids[i] = uuid.NewString()
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		db.lockTask(ids[i%len(ids)]).Unlock()
 	}
 }

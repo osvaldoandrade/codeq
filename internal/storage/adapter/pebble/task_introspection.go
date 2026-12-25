@@ -213,6 +213,12 @@ func dropDeadLetterEntry(b *pebbledb.Batch, task *domain.Task) error {
 // dropExpiredBodies removes a due TTL index entry. The task body goes
 // with it only when the task is already terminal (completed or failed).
 func dropExpiredBodies(db *DB, hits []ttlHit) (int, error) {
+	ids := make([]string, len(hits))
+	for i, hit := range hits {
+		ids[i] = hit.id
+	}
+	stripes := db.lockTasks(ids)
+	defer stripes.Unlock()
 	b := db.Batch()
 	defer b.Close()
 	dropped := make([]string, 0, len(hits))

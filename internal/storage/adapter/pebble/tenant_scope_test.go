@@ -551,7 +551,7 @@ func TestLeaseRepairStillRequeuesAnExpiredLease(t *testing.T) {
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 	repo.reconcile.interval = 0
 	task := leasedTask(t, repo, "lease-repair", scopeTenantA)
-	db.Leases.Set(task.ID, scopeWorker, "lease-repair", scopeTenantA, time.Now().Add(-time.Minute).Unix())
+	expireLeaseOf(t, db, task.ID)
 
 	before := taskJSON(t, repo, task.ID)
 

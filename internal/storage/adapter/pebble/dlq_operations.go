@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/bytedance/sonic"
@@ -124,6 +126,8 @@ func (r *TaskRepository) RequeueDLQTask(ctx context.Context, taskID string) (*do
 }
 
 func (r *TaskRepository) requeueReserved(ctx context.Context, taskID string) (*domain.Task, uint64, error) {
+	stripe := r.db.lockTask(taskID)
+	defer stripe.Unlock()
 	task, err := r.Get(ctx, taskID)
 	if err != nil {
 		return nil, 0, err
@@ -234,12 +238,14 @@ func (r *TaskRepository) requeueDLQChunk(cmd domain.Command, tenantID string, af
 		return 0, nil, err
 	}
 	held := r.reserveFree(keys)
+	stripes := r.db.lockTasks(slices.Collect(maps.Keys(held)))
 	b := r.db.Batch()
 	defer b.Close()
 	staged, err := r.stageDLQEntries(b, cmd, tenantID, keys, held)
 	if err == nil {
 		err = r.db.CommitBatch(b)
 	}
+	stripes.Unlock()
 	for id := range held {
 		r.release(id)
 	}
@@ -392,6 +398,23 @@ func (r *TaskRepository) deleteReserved(ctx context.Context, taskID string) (*re
 	if task.Status == domain.StatusInProgress {
 		return nil, domain.ErrTaskInProgress
 	}
+	if coretask.AwaitsDelayedMove(task) {
+		// The sweep counts the entries it removes, so it must not meet this
+		// one while it is deleted.
+		unlockDelayed, err := r.lockDelayed(ctx, task.Command, task.TenantID)
+		if err != nil {
+			return nil, err
+		}
+		defer unlockDelayed()
+	}
+	stripe := r.db.lockTask(taskID)
+	defer stripe.Unlock()
+	// The sweep may have made the task ready since the first read, and
+	// retention may have removed it. Nothing makes a reserved task start to
+	// wait.
+	if task, err = r.Get(ctx, taskID); err != nil {
+		return nil, err
+	}
 	b := r.db.Batch()
 	defer b.Close()
 	err = errors.Join(
@@ -410,7 +433,7 @@ func (r *TaskRepository) deleteReserved(ctx context.Context, taskID string) (*re
 	case task.Status != domain.StatusPending:
 		return nil, r.db.CommitBatch(b)
 	case task.LastKnownLocation == domain.LocationDelayed:
-		return r.deleteDelayed(ctx, b, task)
+		return nil, r.deleteDelayed(b, task)
 	default:
 		return r.deleteReady(b, task)
 	}
@@ -440,39 +463,26 @@ func (r *TaskRepository) deleteReady(b *pebbledb.Batch, task *domain.Task) (*rea
 	return entry, nil
 }
 
-// deleteDelayed adds the task's delayed entry to b and commits while it
-// holds the delayed-move flag of the bucket. The body is read again under
-// the flag: the sweep may have made the task ready since the first read.
-func (r *TaskRepository) deleteDelayed(ctx context.Context, b *pebbledb.Batch, task *domain.Task) (*readyEntry, error) {
-	unlock, err := r.lockDelayed(ctx, task.Command, task.TenantID)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-	current, err := r.Get(ctx, task.ID)
-	if err != nil {
-		return nil, err
-	}
-	if current.LastKnownLocation != domain.LocationDelayed {
-		return r.deleteReady(b, current)
-	}
+// deleteDelayed adds the task's delayed entry to b and commits. The caller
+// holds the delayed-move flag of the bucket.
+func (r *TaskRepository) deleteDelayed(b *pebbledb.Batch, task *domain.Task) error {
 	lower, upper := PrefixDelayed(task.Command, task.TenantID)
 	key, err := r.findIndexEntry(lower, upper, task.ID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if key != nil {
 		if err := b.Delete(key, nil); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	if err := r.db.CommitBatch(b); err != nil {
-		return nil, err
+		return err
 	}
 	if key != nil {
 		r.addDelayed(task.Command, task.TenantID, -1)
 	}
-	return nil, nil
+	return nil
 }
 
 // findIndexEntry returns the key of id in [lower, upper), whose keys are

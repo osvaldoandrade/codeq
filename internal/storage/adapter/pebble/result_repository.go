@@ -116,6 +116,12 @@ func (r *ResultRepository) FinishMany(ctx context.Context, submissions []coretas
 		}
 		return out
 	}
+	ids := make([]string, len(submissions))
+	for i, s := range submissions {
+		ids[i] = s.Result.TaskID
+	}
+	stripes := r.db.lockTasks(ids)
+	defer stripes.Unlock()
 	taken := make(map[string]struct{}, len(submissions))
 	together := make([]int, 0, len(submissions))
 	for i, s := range submissions {
@@ -136,8 +142,9 @@ func (r *ResultRepository) FinishMany(ctx context.Context, submissions []coretas
 	return out
 }
 
-// submittable reads the task s finishes and refuses a submission that may not.
-// taken holds the tasks earlier submissions of the same call finish.
+// submittable reads the task s finishes, whose stripe the caller holds, and
+// refuses a submission that may not. taken holds the tasks earlier submissions
+// of the same call finish.
 func (r *ResultRepository) submittable(s coretask.Submission, taken map[string]struct{}) (*domain.Task, error) {
 	id := s.Result.TaskID
 	task, err := r.db.inProgressTask(id, s.TenantID)

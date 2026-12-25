@@ -8,7 +8,6 @@ import (
 	"github.com/bytedance/sonic"
 
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
-	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -74,6 +73,15 @@ func (r *TaskRepository) moveDueDelayedForTenant(ctx context.Context, cmd domain
 		return 0, nil
 	}
 
+	// The entries only say which tasks may be due. Under their stripes the
+	// tasks are read, and nothing changes them until the move is committed.
+	ids := make([]string, len(batchEntries))
+	for i, e := range batchEntries {
+		ids[i] = e.id
+	}
+	stripes := r.db.lockTasks(ids)
+	defer stripes.Unlock()
+
 	b := r.db.Batch()
 	defer b.Close()
 	moved := 0
@@ -115,12 +123,12 @@ func (r *TaskRepository) moveDueDelayedForTenant(ctx context.Context, cmd domain
 			return moved, err
 		}
 		// A stale delayed key must not move a task that no longer waits in
-		// the delayed set. Lease-expiry repair runs from the reaper and the
-		// claim path without a shared lock, so two requeues of one expired
-		// lease can each leave a key with a different jittered score. Once
-		// the first key moved the task, the second would reset a re-claimed
-		// task to PENDING with no worker (its owner's result is then refused
-		// as not_lease_owner) or resurrect a completed one. Drop such a key only.
+		// the delayed set. Before v0.6.0 the reaper and the claim path could
+		// both requeue one expired lease, and each left a key with its own
+		// jittered score. Once the first key moved the task, the second would
+		// reset a re-claimed task to PENDING with no worker (its owner's
+		// result is then refused as not_lease_owner) or resurrect a completed one.
+		// Drop such a key only.
 		if _, dup := movedIDs[e.id]; dup || !coretask.AwaitsDelayedMove(&t) {
 			if err := b.Delete(e.delayedKey, nil); err != nil {
 				return moved, err
@@ -211,57 +219,20 @@ func (r *TaskRepository) requeueExpired(ctx context.Context, cmd domain.Command,
 		return 0, nil
 	}
 
-	now := r.now()
+	now := r.now().Unix()
+	limits := coretask.Limits{MaxAttempts: maxAttemptsDefault}
 	moved := 0
 	for _, c := range candidates {
-		// The lease table is process-local. After a leadership change it
-		// can be empty while the replicated task body still carries
-		// LeaseUntil. Adopt that timestamp. Deleting the in-progress
-		// index here used to strand the task with no pending hint.
-		e, ok := r.db.Leases.Get(c.id)
-		if !ok {
-			switch r.rememberDurableLease(c.id, now) {
-			case durableLeaseLive:
-				continue
-			case durableLeaseMissing:
-				_ = r.db.Delete(c.inprog)
-				continue
-			case durableLeaseExpired:
-				// Fall through and end the lease from the task body.
-			}
-		} else if e.untilU > now.Unix() {
+		if e, ok := r.leases.Get(c.id); ok && e.untilU > now {
 			continue // still leased
 		}
-
-		// The lease ran out: the task goes to the delayed set with the
-		// configured backoff, or to the dead-letter queue.
-		taskJSON, err := r.db.Get(KeyTask(c.id))
+		ended, err := r.repairLease(ctx, c.id, c.inprog, limits)
 		if err != nil {
-			_ = r.db.Delete(c.inprog)
-			continue
-		}
-		var t domain.Task
-		if err := sonic.Unmarshal(taskJSON, &t); err != nil {
-			_ = r.db.Delete(c.inprog)
-			continue
-		}
-		metrics.LeaseExpiredTotal.WithLabelValues(string(cmd)).Inc()
-		// Lease repair acts for the tenant of the task just read.
-		if err := r.expireLease(ctx, c.id, t.TenantID, coretask.Limits{MaxAttempts: maxAttemptsDefault}); err != nil {
-			if leaseIsGone(err) {
-				_ = r.db.Delete(c.inprog)
-				moved++
-				continue
-			}
 			return moved, err
 		}
-		moved++
+		if ended {
+			moved++
+		}
 	}
 	return moved, nil
-}
-
-// leaseIsGone reports that a lease-holder operation found no lease to act on:
-// the task ended, was requeued, expired or is no longer stored.
-func leaseIsGone(err error) bool {
-	return errors.Is(err, domain.ErrTaskNotInProgress) || errors.Is(err, domain.ErrTaskNotFound) || errors.Is(err, domain.ErrTaskExpired)
 }
