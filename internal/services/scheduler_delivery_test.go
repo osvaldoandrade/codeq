@@ -202,3 +202,24 @@ func TestFailedResultCanBeRequeued(t *testing.T) {
 		t.Fatalf("claim after the requeue: %+v", again)
 	}
 }
+
+// TestNackLeavesTheDelayToOneSide: either the worker or the server chooses it.
+func TestNackLeavesTheDelayToOneSide(t *testing.T) {
+	ctx := context.Background()
+	stores := openPebbleStoresWith(t, "exponential")
+	f := &deliveryFixture{SchedulerService: NewSchedulerService(stores.tasks, nil, nil, time.UTC, time.Now, 60, 50, 5, "exponential", 1, deliveryMaxWait)}
+	task := f.held(ctx, t, 5)
+	for _, delay := range []int{1, -1, deliveryMaxWait * 2} {
+		_, err := f.NackTask(ctx, task.ID, deliveryWorker, deliveryTenant, coretask.Nack{Backoff: true, DelaySeconds: delay})
+		if !errors.Is(err, errDelayAndBackoff) || !errors.Is(err, domain.ErrInvalidRequest) {
+			t.Errorf("backoff with a delay of %d: %v, want errDelayAndBackoff", delay, err)
+		}
+	}
+	if held, err := f.GetTask(ctx, task.ID); err != nil || held.Status != domain.StatusInProgress || held.WorkerID != deliveryWorker {
+		t.Fatalf("a refused nack changed the task: %+v, %v", held, err)
+	}
+	returned, err := f.NackTask(ctx, task.ID, deliveryWorker, deliveryTenant, coretask.Nack{Backoff: true})
+	if err != nil || returned.DeadLettered || returned.DelaySeconds != 2 { // 1 second * 2^1 attempts
+		t.Fatalf("nack with backoff: %+v, %v; want the 2 seconds of the policy", returned, err)
+	}
+}

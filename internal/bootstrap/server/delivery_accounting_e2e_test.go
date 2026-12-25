@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
 // ADR 0016 through the production router: what a delivery is, how a worker
@@ -74,6 +75,18 @@ func (s *bindingSuite) giveBack(action, id string, body map[string]any, want str
 	s.expect(r, http.StatusOK, "", action)
 	if r.raw != want {
 		s.t.Fatalf("%s answered %s, want %s", action, r.raw, want)
+	}
+}
+
+// expectDelayed requires that the one task of command waits in the delayed
+// set. Only a claim moves it out, so the answer does not depend on how long the
+// test took to ask.
+func (s *bindingSuite) expectDelayed(command string) {
+	s.t.Helper()
+	stats := s.call(http.MethodGet, pathAdminQueues+"/"+command, staticProducerTok, nil)
+	s.expect(stats, http.StatusOK, "", "queue counters")
+	if stats.body["delayed"] != float64(1) || stats.body["ready"] != float64(0) {
+		s.t.Fatalf("queue counters %s, want the task delayed", stats.raw)
 	}
 }
 
@@ -154,8 +167,7 @@ func (s *bindingSuite) deferralsAreNotDeliveries() {
 	id = s.accountedTask(command, nil)
 	s.deliver(command, id, 1, 0)
 	s.giveBack("defer", id, map[string]any{fwdDelay: 86400}, `{"status":"deferred","delaySeconds":3,"deferrals":1}`)
-	early := s.call(http.MethodPost, pathClaim, staticWorkerTok, map[string]any{keyCommands: []string{command}})
-	s.expect(early, http.StatusNoContent, "", "claim before the delay is over")
+	s.expectDelayed(command)
 	late := s.call(http.MethodPost, pathClaim, staticWorkerTok, map[string]any{keyCommands: []string{command}, "waitSeconds": 20})
 	s.expect(late, http.StatusOK, "", "claim that waits for the delay")
 	s.expectCounters(late.body, 1, 1, "task claimed after its delay")
@@ -276,6 +288,30 @@ func (s *bindingSuite) failuresAreDeadLettered() {
 			s.t.Fatalf("%s = %v, want 2", series, got)
 		}
 	}
+}
+
+// TestNackBackoffE2E: with "backoff": true the server chooses the delay from
+// its policy and the attempts, answers the one it applied and holds the task
+// for that long.
+func TestNackBackoffE2E(t *testing.T) {
+	s := newBindingSuiteWith(t, func(cfg *config.Config) {
+		cfg.BackoffPolicy, cfg.BackoffBaseSeconds, cfg.BackoffMaxSeconds = "exponential", 1, 3
+	})
+	const command = "nack-backoff"
+	id := s.accountedTask(command, map[string]any{keyMaxAttempts: 3})
+	s.deliver(command, id, 1, 0)
+	both := s.call(http.MethodPost, pathTasks+"/"+id+"/nack", staticWorkerTok, map[string]any{"backoff": true, fwdDelay: 1})
+	s.expect(both, http.StatusBadRequest, "invalid_request", "backoff with a delay")
+	s.expectCounters(s.read(id), 1, 0, "task after the refused nack")
+
+	// 1 * 2^1 seconds after the first attempt.
+	s.giveBack("nack", id, map[string]any{"backoff": true, fwdDelay: 0}, `{"status":"requeued","delaySeconds":2}`)
+	s.expectDelayed(command)
+	late := s.call(http.MethodPost, pathClaim, staticWorkerTok, map[string]any{keyCommands: []string{command}, "waitSeconds": 20})
+	s.expect(late, http.StatusOK, "", "claim that waits for the backoff")
+	s.expectCounters(late.body, 2, 0, "task claimed after its backoff")
+	// 1 * 2^2 is over the maximum.
+	s.giveBack("nack", id, map[string]any{"backoff": true}, `{"status":"requeued","delaySeconds":3}`)
 }
 
 // TestLeaderForward_DeferThroughFollower sends defers to the followers of a

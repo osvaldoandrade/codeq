@@ -488,6 +488,7 @@ func (s *session) applyResult(taskID string, r Result) error {
 			Nack: &workerpb.Nack{
 				TaskId:       taskID,
 				DelaySeconds: wireInt32(r.delaySeconds),
+				Backoff:      r.backoff,
 				Reason:       r.reason,
 			},
 		}})

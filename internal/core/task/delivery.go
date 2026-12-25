@@ -42,6 +42,9 @@ type Nack struct {
 	// DelaySeconds is how long the task waits before it can be claimed
 	// again. Zero means that it can be claimed at once.
 	DelaySeconds int
+	// Backoff leaves the delay to the server, which computes it from its
+	// backoff policy and the attempts of the task. DelaySeconds must be zero.
+	Backoff bool
 	// NotRetryable dead-letters the task at once, whatever its attempts: the
 	// worker knows that no delivery of it can succeed.
 	NotRetryable bool

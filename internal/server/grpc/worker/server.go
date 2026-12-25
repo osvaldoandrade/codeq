@@ -543,6 +543,7 @@ func (s *Server) handleNack(ctx context.Context, sess *streamSession, req *worke
 func nackOf(req *workerpb.Nack) coretask.Nack {
 	return coretask.Nack{
 		DelaySeconds: int(req.DelaySeconds),
+		Backoff:      req.Backoff,
 		NotRetryable: req.Retryable != nil && !*req.Retryable,
 		Reason:       req.Reason,
 	}

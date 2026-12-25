@@ -226,8 +226,11 @@ curl -X POST http://localhost:8080/v1/codeq/tasks/<id>/defer \
 ```
 
 `delaySeconds` 0, or none, makes the task claimable at once, and a delay over
-the server's `backoffMaxSeconds` is shortened to it. The answer has the delay
-that was applied. `defer` and `nack` need the scope `codeq:nack`.
+the server's `backoffMaxSeconds` is shortened to it. A `nack` with
+`"backoff": true` leaves the delay to the server, which computes it from its
+`backoffPolicy` and the `attempts` of the task, as for an expired lease;
+`delaySeconds` must then be 0 or absent. The answer has the delay that was
+applied. `defer` and `nack` need the scope `codeq:nack`.
 
 A task counts how often it came back unused in `deferrals`. It may do so
 `maxDeferrals` times: set it on the create, or leave it to the server
@@ -435,8 +438,9 @@ taskID, _ := sess.Produce(ctx, producerclient.CreateRequest{
 ```
 
 The worker client runs a claim loop for you: pass a `Handler` to
-`workerclient.Run`, and return `Completed`, `Failed`, `Nack`, `Defer`, or
-`Abandon` per task. Callers outside Go talk to the HTTP API on `:8080`
+`workerclient.Run`, and return `Completed`, `Failed`, `Nack`,
+`NackWithBackoff`, `Defer`, or `Abandon` per task. Callers outside Go talk to
+the HTTP API on `:8080`
 ([REST API reference](https://github.com/osvaldoandrade/codeq/wiki/IO-REST-API)).
 
 `pkg/server` runs the server itself: `cmd/server` is one call to

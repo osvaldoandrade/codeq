@@ -101,6 +101,10 @@ message Nack {
   // retryable=false dead-letters the task at once, whatever its attempts: the
   // worker knows that no delivery of it can succeed. Absent means true.
   optional bool retryable = 4;
+  // backoff=true leaves the delay to the server, which computes it from its
+  // backoff policy and the attempts of the task; delay_seconds must then be 0.
+  // NackAck.applied_delay_seconds has the delay.
+  bool backoff = 5;
 }
 
 // Defer gives back a task the worker did not run, for example because it has

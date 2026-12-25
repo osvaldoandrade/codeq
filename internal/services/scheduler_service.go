@@ -53,7 +53,8 @@ type SchedulerService interface {
 	// an in-progress task. It is validated by the caller.
 	ReportProgress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error
 	// NackTask gives back a task whose run failed. A delay over the maximum
-	// backoff is shortened to it.
+	// backoff is shortened to it. A nack that leaves the delay to the server
+	// and names one too fails with domain.ErrInvalidRequest.
 	NackTask(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack) (coretask.Returned, error)
 	// DeferTask gives back a task the worker did not run, after a delay that
 	// follows the rule of NackTask. The delivery is undone and counts as a
@@ -194,6 +195,7 @@ var (
 	errInvalidWebhook  = domain.ErrInvalidRequest.Withf("invalid 'webhook' (use an absolute http or https URL)")
 	errCommandRequired = domain.ErrInvalidRequest.Withf("'command' is required")
 	errWorkerRequired  = domain.ErrInvalidRequest.Withf("workerId is required")
+	errDelayAndBackoff = domain.ErrInvalidRequest.Withf("'delaySeconds' must be absent or 0 when 'backoff' is true: the server chooses the delay")
 	errMaxDeferrals    = domain.ErrInvalidRequest.Withf("invalid 'maxDeferrals' (must be >= 0; 0 means the default of the server)")
 )
 
@@ -358,6 +360,9 @@ func (s *schedulerService) ReportProgress(ctx context.Context, taskID, workerID,
 func (s *schedulerService) NackTask(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack) (coretask.Returned, error) {
 	if workerID == "" {
 		return coretask.Returned{}, errWorkerRequired
+	}
+	if nack.Backoff && nack.DelaySeconds != 0 {
+		return coretask.Returned{}, errDelayAndBackoff
 	}
 	nack.DelaySeconds = s.returnDelay(nack.DelaySeconds)
 	returned, err := s.repo.Nack(ctx, taskID, workerID, tenantID, nack, s.deliveryLimits())

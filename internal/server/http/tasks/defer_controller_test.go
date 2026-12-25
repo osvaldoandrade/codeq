@@ -78,6 +78,8 @@ func TestNackPassesItsOptions(t *testing.T) {
 		`{"retryable":true,"delaySeconds":5}`:   {DelaySeconds: 5},
 		`{"retryable":null}`:                    {},
 		`{"retryable":false,"reason":"no row"}`: {NotRetryable: true, Reason: "no row"},
+		`{"backoff":true}`:                      {Backoff: true},
+		`{"backoff":true,"delaySeconds":3}`:     {Backoff: true, DelaySeconds: 3},
 	} {
 		svc := &mockSchedulerService{}
 		if rec := giveBack(t, svc, nackHandler, body); rec.Code != http.StatusOK || svc.nacked != want {

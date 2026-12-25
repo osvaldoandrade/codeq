@@ -51,6 +51,7 @@ type Result struct {
 	body         map[string]any
 	err          string
 	delaySeconds int
+	backoff      bool
 	reason       string
 }
 
@@ -77,6 +78,13 @@ func Nack(delaySeconds int, reason string) Result {
 		delaySeconds = 0
 	}
 	return Result{kind: resultNacked, delaySeconds: delaySeconds, reason: reason}
+}
+
+// NackWithBackoff is Nack with the delay left to the server, which computes it
+// from its backoff policy and Task.Attempts. A server older than v0.6.0 does
+// not know the request and makes the task claimable at once.
+func NackWithBackoff(reason string) Result {
+	return Result{kind: resultNacked, backoff: true, reason: reason}
 }
 
 // Defer gives back a task the handler did not run, for example because a

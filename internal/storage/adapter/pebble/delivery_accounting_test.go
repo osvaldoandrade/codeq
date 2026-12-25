@@ -155,3 +155,68 @@ func TestMaxAttemptsIsTheNumberOfDeliveries(t *testing.T) {
 		}
 	}
 }
+
+// TestNackWithBackoffFollowsThePolicyAndTheAttempts: the delay the server
+// chooses is the one an expired lease gets. It grows with the attempts, never
+// passes the maximum, and is reported to the worker. A nack that does not ask
+// for it keeps its own delay, and 0 is still claimable at once.
+func TestNackWithBackoffFollowsThePolicyAndTheAttempts(t *testing.T) {
+	ctx := context.Background()
+	f := newCountFixture(t)
+	f.repo.backoffPolicy, f.repo.backoffBaseSeconds, f.repo.backoffMaxSeconds = "exponential", 5, 60
+	want := []int{10, 20, 40, 60, 60} // 5 * 2^attempts, at most 60
+
+	const nacked, expired = domain.Command("backoff-nack"), domain.Command("backoff-lease")
+	f.enqueue(t, nacked, len(want)+1)
+	f.enqueue(t, expired, len(want)+1)
+	// expectDue bounds the due time of a task that was given back since start.
+	expectDue := func(task *domain.Task, start time.Time, attempts, delay int) {
+		t.Helper()
+		wait := time.Duration(delay) * time.Second
+		if due := f.visibleAt(t, task); due < start.Add(wait).Unix() || due > f.repo.now().Add(wait).Unix() {
+			t.Fatalf("%s after %d attempts is due at %d, want %ds after %d", task.Command, attempts, due, delay, start.Unix())
+		}
+	}
+	for i, delay := range want {
+		task := f.claim(t, nacked)
+		start := f.repo.now()
+		returned, err := f.repo.Nack(ctx, task.ID, countWorker, countTenant, coretask.Nack{Backoff: true}, coretask.Limits{})
+		if err != nil || returned.DelaySeconds != delay {
+			t.Fatalf("nack after %d attempts: %+v, %v; want a delay of %ds", i+1, returned, err, delay)
+		}
+		expectDue(task, start, i+1, delay)
+
+		held := f.claim(t, expired)
+		f.expireLease(held)
+		start = f.repo.now()
+		f.claim(t, expired) // finds the lease expired
+		expectDue(held, start, i+1, delay)
+		f.skew += time.Hour
+	}
+
+	last := f.claim(t, nacked)
+	if returned, err := f.repo.Nack(ctx, last.ID, countWorker, countTenant, coretask.Nack{Backoff: true, Reason: "boom"}, coretask.Limits{}); err != nil || !returned.DeadLettered || returned.DelaySeconds != 0 {
+		t.Fatalf("nack after the last delivery: %+v, %v; want a dead letter", returned, err)
+	}
+
+	const plain = domain.Command("backoff-off")
+	f.enqueue(t, plain, 5)
+	if returned, err := f.repo.Nack(ctx, f.claim(t, plain).ID, countWorker, countTenant, coretask.Nack{}, coretask.Limits{}); err != nil || returned.DelaySeconds != 0 {
+		t.Fatalf("nack without backoff: %+v, %v; want no delay", returned, err)
+	}
+	if f.claim(t, plain) == nil {
+		t.Fatal("a nack without a delay did not make the task claimable at once")
+	}
+}
+
+// visibleAt reads when the delayed task becomes claimable, in Unix seconds,
+// from its entry in the delayed set.
+func (f *countFixture) visibleAt(t *testing.T, task *domain.Task) int64 {
+	t.Helper()
+	lower, upper := PrefixDelayed(task.Command, task.TenantID)
+	key, err := f.repo.findIndexEntry(lower, upper, task.ID)
+	if err != nil || key == nil {
+		t.Fatalf("delayed entry of %s: %q, %v", task.ID, key, err)
+	}
+	return int64(beUint64(key[len(lower):])) // #nosec G115 -- a Unix time
+}

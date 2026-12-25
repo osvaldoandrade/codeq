@@ -35,7 +35,11 @@ func (r *TaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID st
 	case coretask.AttemptsSpent(t, limits):
 		return r.deadLetter(t, coretask.ReasonMaxAttempts, nack.Reason)
 	}
-	return r.requeue(t, nack.DelaySeconds)
+	delay := nack.DelaySeconds
+	if nack.Backoff {
+		delay = r.backoffDelay(t)
+	}
+	return r.requeue(t, delay)
 }
 
 // Defer gives back a task that workerID of tenantID holds and did not run. The
@@ -73,8 +77,14 @@ func (r *TaskRepository) expireLease(ctx context.Context, taskID, tenantID strin
 		_, err = r.deadLetter(t, coretask.ReasonLeaseExpired, "")
 		return err
 	}
-	_, err = r.requeue(t, backoff.Compute(r.backoffPolicy, r.backoffBaseSeconds, r.backoffMaxSeconds, t.Attempts, nil))
+	_, err = r.requeue(t, r.backoffDelay(t))
 	return err
+}
+
+// backoffDelay is the delay the configured policy gives t before its next
+// delivery.
+func (r *TaskRepository) backoffDelay(t *domain.Task) int {
+	return backoff.Compute(r.backoffPolicy, r.backoffBaseSeconds, r.backoffMaxSeconds, t.Attempts, nil)
 }
 
 // deadLetter ends the task t, which is in progress, as failed. reason is one of
