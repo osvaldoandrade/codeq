@@ -1,11 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -501,6 +504,30 @@ func TestRunIgnoresNilOptions(t *testing.T) {
 	}
 	if err := r.stop(t); err != nil {
 		t.Fatalf("Run returned %v, want nil", err)
+	}
+}
+
+// Pebble ends the process after it has written why to the log package. That
+// must not depend on logLevel.
+func TestTheLogPackageKeepsItsOutput(t *testing.T) {
+	previous, out, flags := slog.Default(), log.Writer(), log.Flags()
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		log.SetOutput(out)
+		log.SetFlags(flags)
+	})
+	var lines, structured bytes.Buffer
+	log.SetOutput(&lines)
+	log.SetFlags(log.Lshortfile)
+
+	setDefaultLogger((&config.Config{LogLevel: "error"}).Logger(&structured))
+	log.Print("disk full")
+	slog.Error("refused")
+	if got := lines.String(); !strings.HasPrefix(got, "server_test.go:") || !strings.HasSuffix(got, "disk full\n") {
+		t.Errorf("the log package wrote %q, want its own line to its own output", got)
+	}
+	if got := structured.String(); !strings.Contains(got, `"msg":"refused"`) || strings.Contains(got, "disk full") {
+		t.Errorf("log/slog wrote %q, want only its line", got)
 	}
 }
 

@@ -27,6 +27,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	_ "net/http/pprof" // #nosec G108 -- opt-in pprof uses a separate loopback listener by default.
@@ -128,7 +130,9 @@ func WithWorkerValidator(v auth.Validator) Option {
 //
 // Unless WithConfig is given, the configuration is the file named by
 // CODEQ_CONFIG_PATH, if any, overlaid by the environment and the defaults
-// (config.Check). Run sets the Go soft memory limit of the process from the
+// (config.Check). Run treats the process as its own: it logs to the standard
+// output at the configured logLevel and in the configured logFormat, makes
+// that logger the default of log/slog, sets the Go soft memory limit from the
 // container limit, listens on the configured port and, when CODEQ_PPROF=1,
 // serves net/http/pprof on CODEQ_PPROF_ADDR (127.0.0.1:6060 by default) with
 // mutex and block profiling on.
@@ -146,6 +150,11 @@ func Run(ctx context.Context, opts ...Option) error {
 	cfg, err := o.config()
 	if err != nil {
 		return fmt.Errorf("invalid configuration:\n%w", err)
+	}
+	logger := cfg.Logger(os.Stdout)
+	setDefaultLogger(logger)
+	if o.cfg == nil {
+		logConfiguration(logger, cfg)
 	}
 	setMemoryLimit(cfg)
 
@@ -217,6 +226,34 @@ func (o *options) config() (*config.Config, error) {
 		return o.cfg, o.cfg.Validate()
 	}
 	return config.Check(os.Getenv("CODEQ_CONFIG_PATH"))
+}
+
+// setDefaultLogger makes logger the default of log/slog, where the middleware,
+// the stores and the JWKS validator log.
+//
+// The log package keeps the output it has. slog.SetDefault would pass its
+// lines on to logger as information, and libraries write there what went
+// wrong: Pebble reports a fatal error that way and ends the process, which at
+// logLevel: warn would then end without a word.
+func setDefaultLogger(logger *slog.Logger) {
+	out, flags := log.Writer(), log.Flags()
+	slog.SetDefault(logger)
+	log.SetOutput(out)
+	log.SetFlags(flags)
+}
+
+// logConfiguration logs what was loaded: the settings that decide how the
+// server behaves and the ones it runs without.
+func logConfiguration(logger *slog.Logger, cfg *config.Config) {
+	if cfg.IdentityServiceURL == config.DefaultIdentityServiceURL {
+		logger.Warn("identityServiceUrl is the built-in default", "identityServiceUrl", cfg.IdentityServiceURL)
+	}
+	if cfg.IdentityServiceApiKey == "" {
+		logger.Warn("identityServiceApiKey is not set; acceptable in dev only")
+	}
+	logger.Info("configuration loaded",
+		"env", cfg.Env, "port", cfg.Port, "persistence", cfg.PersistenceProvider, "identity", cfg.IdentityServiceURL,
+		"timezone", cfg.Timezone, "leaseSeconds", cfg.DefaultLeaseSeconds, "inspectLimit", cfg.RequeueInspectLimit)
 }
 
 func (o *options) applicationOptions() []bootstrap.ApplicationOption {

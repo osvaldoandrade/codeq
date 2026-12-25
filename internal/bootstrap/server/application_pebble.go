@@ -78,7 +78,7 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 	rt := &pebbleRuntime{
 		cfg:    cfg,
 		loc:    locationOrUTC(cfg.Timezone),
-		logger: slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		logger: cfg.Logger(os.Stdout),
 		opts:   opts,
 	}
 	warnDevelopmentShortcuts(rt.logger, cfg)

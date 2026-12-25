@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -13,6 +12,10 @@ import (
 	"strings"
 	"time"
 )
+
+// DefaultIdentityServiceURL is the identity service of a configuration that
+// names none.
+const DefaultIdentityServiceURL = "http://api.codecompany.ai"
 
 // Config is the server configuration: the YAML file, overlaid by environment
 // variables, with defaults filled in. Validate reports every problem at once.
@@ -242,9 +245,6 @@ func overlay(c *Config, errs []error) (*Config, []error) {
 	applyStorageDefaults(c)
 	applyWebhooksDefaults(c)
 	applyLimitsDefaults(c)
-	slog.Info("configuration loaded",
-		"port", c.Port, "persistence", c.PersistenceProvider, "identity", c.IdentityServiceURL,
-		"timezone", c.Timezone, "leaseSeconds", c.DefaultLeaseSeconds, "inspectLimit", c.RequeueInspectLimit)
 	applyAuthDefaults(c)
 	return c, errs
 }
@@ -297,9 +297,11 @@ func applyEnvironment(c *Config, get func(string) string) []error {
 	return env.errs
 }
 
-// applyServerEnv reads the listener and persistence overrides.
+// applyServerEnv reads the listener, logging and persistence overrides.
 func applyServerEnv(env *environment, c *Config) {
 	env.integer(&c.Port, "PORT")
+	env.text(&c.LogLevel, "LOG_LEVEL")
+	env.text(&c.LogFormat, "LOG_FORMAT")
 	env.text(&c.PersistenceProvider, "PERSISTENCE_PROVIDER")
 	env.block(&c.PersistenceConfig, "PERSISTENCE_CONFIG")
 	env.boolean(&c.DevAllowRoleHeader, "DEV_ALLOW_ROLE_HEADER")
@@ -389,11 +391,7 @@ func applyDefaults(c *Config) {
 		c.TracingSampleRatio = 1.0
 	}
 	if c.IdentityServiceURL == "" {
-		slog.Warn("identityServiceUrl is not set; using the default")
-		c.IdentityServiceURL = "http://api.codecompany.ai"
-	}
-	if c.IdentityServiceApiKey == "" {
-		slog.Warn("identityServiceApiKey is not set; acceptable in dev only")
+		c.IdentityServiceURL = DefaultIdentityServiceURL
 	}
 	if c.IdentityJwksURL == "" && c.IdentityServiceURL != "" {
 		c.IdentityJwksURL = strings.TrimRight(c.IdentityServiceURL, "/") + "/v1/.well-known/jwks.json"
@@ -405,10 +403,10 @@ func applyDefaults(c *Config) {
 		c.Timezone = "America/Sao_Paulo"
 	}
 	if c.LogLevel == "" {
-		c.LogLevel = "info"
+		c.LogLevel = logLevelInfo
 	}
 	if c.LogFormat == "" {
-		c.LogFormat = "json"
+		c.LogFormat = logFormatJSON
 	}
 	if c.Env == "" {
 		c.Env = "dev"
@@ -506,6 +504,7 @@ func (c *Config) problems() []error {
 	errs := validateStorage(c)
 	errs = append(errs, validateLimits(c)...)
 	errs = append(errs, validateListeners(c)...)
+	errs = append(errs, validateLogging(c)...)
 	errs = append(errs, validateIdentity(c)...)
 	errs = append(errs, validatePersistence(c)...)
 	return append(errs, validateRaft(c)...)
@@ -555,7 +554,7 @@ const maxPort = 65535
 // missing.
 func validateIdentity(c *Config) []error {
 	var errs []error
-	dev := strings.ToLower(strings.TrimSpace(c.Env)) == "dev"
+	dev := normalizeWord(c.Env) == "dev"
 	if c.WorkerJwksURL == "" {
 		if !dev {
 			errs = append(errs, &ValueError{Key: "workerJwksUrl", Problem: requiredOutsideDev})
