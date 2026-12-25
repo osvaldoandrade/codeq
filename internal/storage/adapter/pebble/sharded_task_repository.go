@@ -333,7 +333,7 @@ func (s *ShardedTaskRepository) sumQueues(counts func(*TaskRepository) (map[stri
 func (s *ShardedTaskRepository) QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error) {
 	out := &domain.QueueStats{Command: cmd}
 	for _, sh := range s.shards {
-		st, err := sh.QueueStats(ctx, cmd, tenantID)
+		st, err := sh.countStates(cmd, tenantID)
 		if err != nil {
 			return nil, err
 		}
@@ -343,7 +343,9 @@ func (s *ShardedTaskRepository) QueueStats(ctx context.Context, cmd domain.Comma
 		out.DLQ += st.DLQ
 		out.QueuePause = st.QueuePause // the shards share one set of paused queues
 	}
-	return out, nil
+	var err error
+	out.DispatchStats, err = dispatchStats(ctx, s.shards, cmd, tenantID)
+	return out, err
 }
 
 // ListTasks pages a queue state across the shards in shard order, resuming

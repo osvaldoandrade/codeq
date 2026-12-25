@@ -436,6 +436,16 @@ node of the cluster still runs a release before v0.7.0, topic operations answer
 `503` `feature_unavailable`; they turn on by themselves at
 [cluster version](docs/upgrading.md#the-cluster-version) 1.
 
+### Limit how much of a queue runs at once
+
+`maxConsumers` in the policy of a topic is the most tasks of its queue that may
+be in progress at once, and `limits.tenantMaxInFlight` in the configuration is
+the same for all queues of a tenant together. A claim over a limit is not
+refused: it waits, and the end of a task wakes it.
+`GET /v1/codeq/admin/queues/{command}` shows the tasks in progress next to the
+limits. [docs/dispatch-limits.md](docs/dispatch-limits.md) describes what counts,
+and how the limits behave in a cluster.
+
 ### List the tasks of a queue state
 
 An admin, or a token with `codeq:queues:read`, can page through the tasks of one

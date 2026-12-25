@@ -18,6 +18,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
 // A claim that found nothing waits for a task instead of polling for one
@@ -45,13 +46,17 @@ func startWakeupServer(t *testing.T, shards int) *wakeupServer {
 	return startWakeupServerAt(t, t.TempDir(), shards)
 }
 
-// startWakeupServerAt starts the server over the data directory dir.
-func startWakeupServerAt(t *testing.T, dir string, shards int) *wakeupServer {
+// startWakeupServerAt starts the server over the data directory dir, after
+// prepare has seen its configuration.
+func startWakeupServerAt(t *testing.T, dir string, shards int, prepare ...func(*config.Config)) *wakeupServer {
 	t.Helper()
 	cfg := staticForwardConfig(t)
 	cfg.PersistenceProvider = topicTestStorageProvider
 	cfg.PersistenceConfig, _ = json.Marshal(map[string]any{topicPersistencePathKey: dir, fwdNumShards: shards})
 	cfg.WorkerStreamAddr = "127.0.0.1:" + pickThreeFreePorts(t)[0]
+	for _, fn := range prepare {
+		fn(cfg)
+	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
 	}
@@ -120,13 +125,17 @@ type delivery struct {
 	at     time.Time
 }
 
-// longPoll claims in the background and returns once the claim is waiting.
-func (s *wakeupServer) longPoll(t *testing.T, seconds int) <-chan delivery {
+// longPoll claims in the background, for fwdCommand unless commands are named,
+// and returns once the claim is waiting.
+func (s *wakeupServer) longPoll(t *testing.T, seconds int, commands ...string) <-chan delivery {
 	t.Helper()
+	if len(commands) == 0 {
+		commands = []string{fwdCommand}
+	}
 	before := claimAttempts(t)
 	got := make(chan delivery, 1)
 	go func() {
-		status, id := s.post(t, pathClaim, map[string]any{keyCommands: []string{fwdCommand}, fwdLease: 60, keyWaitSeconds: seconds})
+		status, id := s.post(t, pathClaim, map[string]any{keyCommands: commands, fwdLease: 60, keyWaitSeconds: seconds})
 		got <- delivery{status, id, time.Now()}
 	}()
 	waitForIdleClaims(t, before, 1)
@@ -257,8 +266,13 @@ func (s *wakeupStream) send(t *testing.T, ev *workerpb.WorkerEvent) {
 
 func (s *wakeupStream) ready(t *testing.T, count int32) {
 	t.Helper()
+	s.readyFor(t, count, fwdCommand)
+}
+
+func (s *wakeupStream) readyFor(t *testing.T, count int32, commands ...string) {
+	t.Helper()
 	s.send(t, &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Ready{
-		Ready: &workerpb.Ready{Commands: []string{fwdCommand}, LeaseSeconds: 60, Count: count},
+		Ready: &workerpb.Ready{Commands: commands, LeaseSeconds: 60, Count: count},
 	}})
 }
 

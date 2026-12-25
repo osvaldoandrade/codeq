@@ -102,6 +102,13 @@ func (d *DB) NoteQueueActivity(cmd domain.Command, tenantID string) {
 	}
 }
 
+// wakeQueue is NoteQueueActivity for a queue that is named already.
+func (d *DB) wakeQueue(queue queueRef) {
+	if d.activity.waiting.Load() > 0 {
+		d.activity.signal(queue)
+	}
+}
+
 // open adds a place. It reports whether the queue has no alarm yet.
 func (a *queueActivity) open(p *queuePlace) bool {
 	a.waiting.Add(1)

@@ -12,6 +12,14 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
+// popHint takes the oldest hint of a queue, as a claim without limits does, and
+// leaves it in flight.
+func (r *TaskRepository) popHint(ctx context.Context, cmd domain.Command, tenantID string, prio int) (pendingHint, bool) {
+	h, ok := r.popHintWithinBudget(ctx, cmd, tenantID, prio, dispatchLimits{queue: refOf(cmd, tenantID)}, nil)
+	r.leases.giveUp(h.place)
+	return h.pendingHint, ok
+}
+
 // submissionBy is the result that workerID of tenant submits for the task id.
 // The error of a FAILED one is failureText.
 func submissionBy(workerID, tenant, id string, status domain.TaskStatus) coretask.Submission {

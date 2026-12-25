@@ -132,6 +132,10 @@ type DB struct {
 	// NoteQueueActivity.
 	activity queueActivity
 
+	// dispatchLimitsOn, when set, says whether the dispatch limits apply
+	// (SetDispatchLimits).
+	dispatchLimitsOn func() bool
+
 	// stripes keep two changes of one task apart (lockTask).
 	stripes taskStripes
 
@@ -317,6 +321,7 @@ func Open(opts Options) (*DB, error) {
 		fsyncOnCommit: opts.FsyncOnCommit,
 	}
 	wrapper.stripes.seed = maphash.MakeSeed()
+	wrapper.Leases.wake = wrapper.wakeQueue
 	if err := wrapper.recoverSeq(); err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("recover seq: %w", err)

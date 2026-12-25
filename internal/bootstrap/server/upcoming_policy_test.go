@@ -61,7 +61,7 @@ func TestPolicyEnforcementIsAnnouncedPerTopic(t *testing.T) {
 		// The dead-letter topic of the other tenant is not this one's.
 		storedTopic("globex", "orders", nil),
 	}})
-	want := map[string]string{"acme.events": "maxAttempts,maxConsumers", "acme.orders": "deadLetterTopicRef"}
+	want := map[string]string{"acme.events": "maxAttempts", "acme.orders": "deadLetterTopicRef"}
 	if fmt.Sprint(lines) != fmt.Sprint(want) || more != 0 {
 		t.Fatalf("announced %v and %d more, want %v\n%s", lines, more, want, raw)
 	}
@@ -70,7 +70,7 @@ func TestPolicyEnforcementIsAnnouncedPerTopic(t *testing.T) {
 func TestPolicyAnnouncementIsBounded(t *testing.T) {
 	var topics []queuetopic.Topic
 	for i := range maxAnnouncedTopics + 7 {
-		topics = append(topics, storedTopic("acme", fmt.Sprintf("t%03d", i), func(p *queuetopic.Policy) { p.MaxConsumers = 1 }))
+		topics = append(topics, storedTopic("acme", fmt.Sprintf("t%03d", i), func(p *queuetopic.Policy) { p.MaxAttempts = 1 }))
 	}
 	if lines, more, _ := announced(t, listedTopics{topics: topics}); len(lines) != maxAnnouncedTopics || more != 7 {
 		t.Fatalf("%d lines and %d more, want %d and 7", len(lines), more, maxAnnouncedTopics)

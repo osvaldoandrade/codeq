@@ -536,10 +536,13 @@ func (rt *pebbleRuntime) routeRepositories() error {
 	}
 	rt.queueStates = queueStates
 	announcePolicyEnforcement(context.Background(), rt.logger, rt.dbs[0], rt.cfg.MaxAttemptsDefault)
+	inFlight := pebblestore.NewInFlight(declaredLimits(rt.cfg).TenantMaxInFlight)
 	for i, db := range rt.dbs {
 		db.SetTopicPolicyReader(rt.topicStore)
 		db.SetPolicyDefaults(policyDefaults(rt.cfg))
 		db.SetFinishedIndex(func() error { return rt.gate.Require(clusterversion.FinishedIndex) })
+		db.ShareInFlight(inFlight)
+		db.SetDispatchLimits(func() bool { return rt.gate.Enabled(clusterversion.DispatchLimits) })
 		if rt.guard != nil {
 			db.SetCreateAdmission(rt.guard.AdmitCreate)
 		}

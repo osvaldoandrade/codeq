@@ -36,6 +36,11 @@ type Limits struct {
 	// MinScheduleIntervalSeconds bounds how often a schedule may fire: no two of
 	// its slots are closer together when it is stored.
 	MinScheduleIntervalSeconds int
+	// TenantMaxInFlight bounds how many tasks the workers of one tenant hold at
+	// once. It is the one limit that refuses no request: a claim over it waits
+	// (docs/dispatch-limits.md), and the store that dispatches the tasks
+	// applies it.
+	TenantMaxInFlight int
 }
 
 // Body refuses a request that carries size bytes.

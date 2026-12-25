@@ -268,6 +268,9 @@ func openTaskRepository(db *DB, tz *time.Location, backoffPolicy string, backoff
 		delayedRecheck:     delayedRecheck,
 	}
 	r.dispatchCond = sync.NewCond(&r.dispatchMu)
+	// A member of a Raft group dispatches nothing before it leads, and then it
+	// rebuilds all of this from the log it has applied.
+	r.leases.setCounting(db.repl == nil)
 	// Re-seed in-memory hint queues from any pending keys that survived a
 	// previous shutdown. Has to happen before any handler starts serving
 	// claims; that's why we do it in the constructor. A queue deeper than

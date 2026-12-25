@@ -141,6 +141,7 @@ func (r *TaskRepository) watchLeadership(src leadershipSource) {
 		if !leader && !src.IsLeader() {
 			r.dispatchMu.Lock()
 			r.dispatchReady = false
+			r.leases.setCounting(false) // the new leader counts them now
 			r.dispatchCond.Broadcast()
 			r.dispatchMu.Unlock()
 			// Waiting claims learn that this node no longer serves them
@@ -209,6 +210,7 @@ func (r *TaskRepository) rebuildLocked() error {
 		return err
 	}
 	r.leases.Clear()
+	r.leases.setCounting(true)
 	return r.recoverLeases()
 }
 
@@ -375,12 +377,36 @@ func (s prioritySet) has(prio int) bool { return s&(1<<prio) != 0 }
 // Whatever makes a claim treat a queue as empty although it has tasks belongs
 // here, so that everybody who asks gets the same answer.
 func (r *TaskRepository) readyPriorities(cmd domain.Command, tenantID string) prioritySet {
-	var ready prioritySet
-	if r.db.queuePause(cmd, tenantID).Paused {
-		return ready
+	lim, err := r.db.limitsOf(context.Background(), cmd, tenantID)
+	if err != nil {
+		// Whether a limit applies is not known. The claim that is woken for the
+		// queue reads the limits again and reports the error.
+		lim = dispatchLimits{queue: refOf(cmd, tenantID)}
 	}
+	return r.readyWithin(cmd, tenantID, lim)
+}
+
+// readyWithin is readyPriorities for a caller that knows the limits of the
+// queue. A paused queue looks empty whatever its limits say, and the resume
+// wakes a claim for it (pausedQueues). When a cap leaves no room the queue looks
+// empty too, and the end of the next lease wakes a claim for it (InFlight).
+func (r *TaskRepository) readyWithin(cmd domain.Command, tenantID string, lim dispatchLimits) prioritySet {
+	if r.db.queuePause(cmd, tenantID).Paused {
+		return 0
+	}
+	ready := r.hintedPriorities(cmd, tenantID)
+	if ready != 0 && !r.leases.inFlight.hasRoom(cmd, lim) {
+		return 0
+	}
+	return ready
+}
+
+// hintedPriorities returns the priorities of (cmd, tenant) that have hints, in
+// memory or in storage.
+func (r *TaskRepository) hintedPriorities(cmd domain.Command, tenantID string) prioritySet {
 	key := []byte(queueKey(cmd, tenantID, coretask.MinPriority))
 	digit := &key[len(key)-1] // a priority is one digit, the last of the key
+	var ready prioritySet
 	r.dispatchMu.Lock()
 	defer r.dispatchMu.Unlock()
 	if len(r.queues) == 0 && len(r.overflow) == 0 {
@@ -396,17 +422,21 @@ func (r *TaskRepository) readyPriorities(cmd domain.Command, tenantID string) pr
 	return ready
 }
 
-func (r *TaskRepository) popHint(ctx context.Context, cmd domain.Command, tenantID string, prio int) (pendingHint, bool) {
-	return r.popHintWithinBudget(ctx, cmd, tenantID, prio, nil)
+// takenHint is a hint that a claim has in hand, with the place it took under
+// the caps for the task behind it.
+type takenHint struct {
+	pendingHint
+	place *queueLoad
 }
 
 // popHintWithinBudget takes the oldest hint of (cmd, tenant, prio) that is
-// not already in flight. A nil budget preserves the batch-claim traversal.
+// not already in flight, and a place for its task. When a cap leaves no place
+// the hint stays where it is. A nil budget preserves the batch-claim traversal.
 // Single claims account for every removed hint, including a reserved task,
 // before inspecting its body. A queue that drains is dropped, so an idle
 // tuple holds no memory and a probe of an empty priority allocates nothing;
 // an overflowed queue is refilled from Pebble when it is found empty.
-func (r *TaskRepository) popHintWithinBudget(ctx context.Context, cmd domain.Command, tenantID string, prio int, remaining *int) (pendingHint, bool) {
+func (r *TaskRepository) popHintWithinBudget(ctx context.Context, cmd domain.Command, tenantID string, prio int, lim dispatchLimits, remaining *int) (takenHint, bool) {
 	key := queueKey(cmd, tenantID, prio)
 	r.dispatchMu.Lock()
 	defer r.dispatchMu.Unlock()
@@ -414,50 +444,58 @@ func (r *TaskRepository) popHintWithinBudget(ctx context.Context, cmd domain.Com
 		// Paused since the claim asked readyPriorities. Under this lock
 		// AwaitClaims either sees the task a claim takes, or the claim sees
 		// the pause.
-		return pendingHint{}, false
+		return takenHint{}, false
 	}
 	defer r.noteFootprintLocked()
-	for remaining == nil || *remaining > 0 {
-		if ctx.Err() != nil {
-			return pendingHint{}, false
-		}
-		h, ok := r.nextHintLocked(key)
+	for ctx.Err() == nil && (remaining == nil || *remaining > 0) {
+		next, ok := r.nextHintLocked(key)
 		if !ok {
-			return pendingHint{}, false
+			return takenHint{}, false
 		}
+		h := takenHint{pendingHint: next}
+		_, busy := r.inflight[h.id]
+		if !busy {
+			if h.place = r.leases.inFlight.take(cmd, lim); h.place == nil {
+				return takenHint{}, false
+			}
+		}
+		r.dropNextHintLocked(key)
 		if remaining != nil {
 			*remaining--
 		}
-		delete(r.queued, h)
-		if _, busy := r.inflight[h.id]; busy {
+		if busy {
 			r.keepHintLocked(cmd, tenantID, prio, h.seq, h.id)
 			continue
 		}
 		r.inflight[h.id] = flight{own: h.seq}
 		return h, true
 	}
-	return pendingHint{}, false
+	return takenHint{}, false
 }
 
-// nextHintLocked removes the oldest hint of key, refilling an empty
-// overflowed queue from Pebble first. A queue that drains is dropped. Caller
-// holds dispatchMu.
+// nextHintLocked returns the oldest hint of key and leaves it in its queue. An
+// empty overflowed queue is refilled from Pebble first. Caller holds
+// dispatchMu.
 func (r *TaskRepository) nextHintLocked(key string) (pendingHint, bool) {
 	for {
-		q := r.queues[key]
-		if q == nil {
-			if !r.refillLocked(key) {
-				return pendingHint{}, false
-			}
-			continue
+		if q := r.queues[key]; q != nil {
+			return q.items[q.head], true
 		}
-		h, ok := q.pop()
-		if q.len() == 0 {
-			delete(r.queues, key)
+		if !r.refillLocked(key) {
+			return pendingHint{}, false
 		}
-		if ok {
-			return h, true
-		}
+	}
+}
+
+// dropNextHintLocked removes the hint that nextHintLocked returned. A queue
+// that drains is dropped, so a queue in the map always has a hint. Caller holds
+// dispatchMu.
+func (r *TaskRepository) dropNextHintLocked(key string) {
+	q := r.queues[key]
+	h, _ := q.pop()
+	delete(r.queued, h)
+	if q.len() == 0 {
+		delete(r.queues, key)
 	}
 }
 
