@@ -43,7 +43,8 @@ func watchApplied(t *testing.T, db *pebbledb.DB, f *fsm, key string) *[]change {
 // the leader proposed, and of nothing that changes nothing.
 func TestAppliedReportsAnEntryOnceItCanBeRead(t *testing.T) {
 	db, f := openFSMTestDB(t)
-	f.opener, f.recording = 1, true // a record of the entry joins its batch
+	f.opener = 1 // a record of the entry joins its batch
+	f.recording.Store(true)
 	calls := watchApplied(t, db, f, "codeq/k")
 	set := func(value string) []byte {
 		return buildBatchRepr(t, db, func(b *pebbledb.Batch) { _ = b.Set([]byte("codeq/k"), []byte(value), nil) })

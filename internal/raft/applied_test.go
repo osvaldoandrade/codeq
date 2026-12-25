@@ -372,7 +372,7 @@ func (n *diskNode) keepSnapshot(index, term uint64, snap hraft.FSMSnapshot) erro
 
 func (n *diskNode) record(t *testing.T) (appliedRecord, bool) {
 	t.Helper()
-	r, ok, err := n.fsm.readRecord()
+	r, ok, err := readRecord(n.fsm.pebble)
 	if err != nil {
 		t.Fatal(err)
 	}

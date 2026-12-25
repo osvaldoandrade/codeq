@@ -54,8 +54,9 @@ type fsm struct {
 	// applied entries carry the record. It is off when the mark is unknown,
 	// and whenever the state is not what the entries up to the last applied
 	// one make it: during a restore, and after an entry could not be applied.
+	// Capture reads it without the lock.
 	opener    uint64
-	recording bool
+	recording atomic.Bool
 	// resume is the entry the store held when it was opened, until Raft has
 	// handed out the log up to it again; zero otherwise.
 	resume entryID
@@ -119,18 +120,18 @@ func (f *fsm) apply(log *hraft.Log) error {
 	batch := f.pebble.NewBatch()
 	defer batch.Close()
 	err := batch.SetRepr(repr)
-	if err == nil && f.recording {
+	if err == nil && f.recording.Load() {
 		record := appliedRecord{last: entryID{index: log.Index, term: log.Term}, opener: f.opener}
 		err = batch.Set(appliedKey, record.encode(), nil)
 	}
 	if err != nil {
 		// The state lacks this entry from here on. The record stays at the
 		// one before, so the next start applies it again.
-		f.recording = false
+		f.recording.Store(false)
 		return fmt.Errorf("fsm apply: SetRepr: %w", err)
 	}
 	if err := f.writer.Commit(batch); err != nil {
-		f.recording = false
+		f.recording.Store(false)
 		return fmt.Errorf("fsm apply: commit: %w", err)
 	}
 	f.reached.Store(log.Index)
@@ -248,14 +249,15 @@ func (f *fsm) restore(r io.Reader, at uint64) error {
 		return fmt.Errorf("fsm restore: %w", err)
 	}
 	f.reached.Store(at)
-	f.recording = f.opener != 0
+	f.recording.Store(f.opener != 0)
 	return nil
 }
 
 // clear empties the state and drops the record in one batch. The caller holds
 // f.mu.
 func (f *fsm) clear() error {
-	f.resume, f.recording = entryID{}, false
+	f.resume = entryID{}
+	f.recording.Store(false)
 	f.reached.Store(0)
 	batch := f.pebble.NewBatch()
 	defer batch.Close()
