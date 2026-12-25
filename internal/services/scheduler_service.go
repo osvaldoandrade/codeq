@@ -49,8 +49,10 @@ type SchedulerService interface {
 	// DeleteTask removes a task that is not in progress (ADR 0009).
 	DeleteTask(ctx context.Context, taskID string) error
 
-	// Novo: limpeza administrativa por índice Z
-	CleanupExpired(ctx context.Context, limit int, before time.Time) (int, error)
+	// CleanupExpired removes up to limit finished tasks of one tenant whose
+	// retention ended at or before `before` (now when zero). A `before`
+	// later than now fails with domain.ErrCleanupBeforeInFuture.
+	CleanupExpired(ctx context.Context, tenantID string, limit int, before time.Time) (int, error)
 }
 
 // batchClaimer is the optional repo interface implemented by Pebble's
@@ -374,14 +376,22 @@ func (s *schedulerService) ListTasks(ctx context.Context, cmd domain.Command, te
 	return s.repo.ListTasks(ctx, cmd, tenantID, state, limit, cursor)
 }
 
-func (s *schedulerService) CleanupExpired(ctx context.Context, limit int, before time.Time) (int, error) {
+// CleanupExpired removes finished tasks of one tenant past their retention.
+// The cutoff may not lie in the future: that would end the retention of
+// finished tasks early. The sweep across tenants is the reaper's, never a
+// caller's.
+func (s *schedulerService) CleanupExpired(ctx context.Context, tenantID string, limit int, before time.Time) (int, error) {
+	now := s.now()
 	if before.IsZero() {
-		before = s.now()
+		before = now
+	}
+	if before.After(now) {
+		return 0, domain.ErrCleanupBeforeInFuture
 	}
 	if limit <= 0 {
 		limit = 1000
 	}
-	return s.repo.CleanupExpired(ctx, limit, before)
+	return s.repo.CleanupFinished(ctx, tenantID, limit, before)
 }
 
 const (

@@ -48,5 +48,5 @@ type queueOperator interface {
 	RequeueDLQTask(ctx context.Context, taskID string) (*domain.Task, error)
 	RequeueDLQ(ctx context.Context, cmd domain.Command, tenantID string, limit int) (*domain.DLQRequeue, error)
 	DeleteTask(ctx context.Context, taskID string) error
-	CleanupExpired(ctx context.Context, limit int, before time.Time) (int, error)
+	CleanupExpired(ctx context.Context, tenantID string, limit int, before time.Time) (int, error)
 }

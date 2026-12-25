@@ -80,7 +80,7 @@ func SetupMappings(app *Application) {
 		admin.POST("/queues/:command/dlq/requeue", fwd.Batch(), taskshttp.NewRequeueDLQController(app.Scheduler).Handle)
 		topicAdmin.GET("/queues/:command", taskshttp.NewQueueStatsController(app.Scheduler).Handle)
 
-		// Novo: limpeza administrativa de tasks expiradas no índice Z
+		// Cleanup of the caller tenant's finished tasks past retention.
 		admin.POST("/tasks/cleanup", middleware.RateLimitAdminCleanup(app.RateLimiter, app.Config), taskshttp.NewCleanupExpiredController(app.Scheduler).Handle)
 	}
 }

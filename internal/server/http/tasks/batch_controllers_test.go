@@ -31,6 +31,7 @@ type mockSchedulerService struct {
 	deleteTaskFunc  func(ctx context.Context, taskID string) error
 	// Tenant-scoped administration (ADR 0018).
 	adminQueuesFunc func(ctx context.Context, tenantID string) (map[string]any, error)
+	cleanupFunc     func(ctx context.Context, tenantID string, limit int, before time.Time) (int, error)
 }
 
 func (m *mockSchedulerService) CreateTask(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, runAt time.Time, delaySeconds int, tenantID string) (*domain.Task, error) {
@@ -120,7 +121,10 @@ func (m *mockSchedulerService) DeleteTask(ctx context.Context, taskID string) er
 	return errors.New("not-found")
 }
 
-func (m *mockSchedulerService) CleanupExpired(context.Context, int, time.Time) (int, error) {
+func (m *mockSchedulerService) CleanupExpired(ctx context.Context, tenantID string, limit int, before time.Time) (int, error) {
+	if m.cleanupFunc != nil {
+		return m.cleanupFunc(ctx, tenantID, limit, before)
+	}
 	return 0, nil
 }
 

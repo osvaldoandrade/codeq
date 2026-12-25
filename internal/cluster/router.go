@@ -30,7 +30,7 @@ import (
 //   - Claim → scatter-gather LocalClaim across every node; first
 //     non-empty response wins. Workers can pass a shard-affinity header
 //     (handled at the controller layer) to force a single-node claim.
-//   - MoveDueDelayed / CleanupExpired → local only (each node owns its
+//   - MoveDueDelayed / CleanupFinished → local only (each node owns its
 //     own delayed/dlq buckets for the ids it hashes to).
 //   - PendingLength / QueueStats / AdminQueues → scatter-gather + sum.
 //   - RequeueDLQTask / DeleteTask → ID hash routes directly; RequeueDLQ
@@ -427,10 +427,11 @@ func (r *TaskRouter) MoveDueDelayed(ctx context.Context, cmd domain.Command, lim
 	return r.local.MoveDueDelayed(ctx, cmd, limit)
 }
 
-// CleanupExpired likewise stays node-local. The TTL reaper runs once per
-// node; cluster-wide cleanup is the sum of every node's local work.
-func (r *TaskRouter) CleanupExpired(ctx context.Context, limit int, before time.Time) (int, error) {
-	return r.local.CleanupExpired(ctx, limit, before)
+// CleanupFinished likewise stays node-local: it removes the finished tasks
+// of one tenant that this node holds. Every node runs its own reaper, so the
+// cleanup of the cluster is the sum of every node's local work.
+func (r *TaskRouter) CleanupFinished(ctx context.Context, tenantID string, limit int, before time.Time) (int, error) {
+	return r.local.CleanupFinished(ctx, tenantID, limit, before)
 }
 
 // ---------------- Aggregate methods (sum across nodes) ----------------

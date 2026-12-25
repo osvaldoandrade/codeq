@@ -33,7 +33,12 @@ type TaskRepository interface {
 	// ListTasks returns up to limit tasks of one (cmd, tenant) queue state,
 	// resuming after cursor (empty for the first page). See ADR 0005.
 	ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, limit int, cursor string) (*domain.TaskPage, error)
-	CleanupExpired(ctx context.Context, limit int, before time.Time) (int, error)
+	// CleanupFinished removes up to limit finished (completed or failed)
+	// tasks of one tenant whose retention ended at or before the given time,
+	// with their results. It leaves every other task, and every retention
+	// entry of another tenant, in place. The sweep across tenants belongs to
+	// the background reaper and is not part of this contract.
+	CleanupFinished(ctx context.Context, tenantID string, limit int, before time.Time) (int, error)
 	// RequeueDLQTask moves one dead-lettered task back to the ready queue
 	// of its priority with no attempts and no error. It fails with
 	// "not-found" or domain.ErrTaskNotInDLQ. See ADR 0009.

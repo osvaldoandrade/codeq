@@ -143,6 +143,10 @@ func (r *TaskRepository) countPrefix(lower, upper []byte) (int64, error) {
 // CleanupExpired sweeps the ttl_index for entries older than `before`.
 // A terminal task loses its body. A task still pending or in progress
 // keeps the body; only the due index entry is removed.
+//
+// It is the retention sweep across tenants, the synchronous form of the
+// reaper's ttlSweep. No request path calls it: a tenant's own cleanup is
+// CleanupFinished.
 func (r *TaskRepository) CleanupExpired(ctx context.Context, limit int, before time.Time) (int, error) {
 	if limit <= 0 {
 		limit = 100

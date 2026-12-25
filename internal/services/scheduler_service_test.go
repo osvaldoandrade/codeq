@@ -476,13 +476,13 @@ func TestCleanupExpired(t *testing.T) {
 	// Create some tasks
 	_, _ = svc.CreateTask(ctx, domain.CmdGenerateMaster, `{"key":"value"}`, 5, "", 3, "", "", "", time.Time{}, 0, "")
 
-	// Cleanup with future date
-	deleted, err := svc.CleanupExpired(ctx, 10, time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC))
+	// Cleanup with a cutoff in the past of the service clock (2024-01-01).
+	deleted, err := svc.CleanupExpired(ctx, "", 10, time.Date(2023, 12, 31, 0, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatalf("CleanupExpired failed: %v", err)
 	}
-	if deleted < 0 {
-		t.Errorf("Expected non-negative deleted count, got %d", deleted)
+	if deleted != 0 {
+		t.Errorf("a pending task was removed: deleted = %d", deleted)
 	}
 }
 
@@ -490,7 +490,7 @@ func TestCleanupExpiredDefaultLimit(t *testing.T) {
 	ctx, svc := setupSchedulerTest(t)
 
 	// Cleanup with zero limit (should use default 1000)
-	deleted, err := svc.CleanupExpired(ctx, 0, time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC))
+	deleted, err := svc.CleanupExpired(ctx, "", 0, time.Date(2023, 12, 31, 0, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatalf("CleanupExpired failed: %v", err)
 	}
@@ -503,12 +503,30 @@ func TestCleanupExpiredZeroBefore(t *testing.T) {
 	ctx, svc := setupSchedulerTest(t)
 
 	// Cleanup with zero time (should use current time from now())
-	deleted, err := svc.CleanupExpired(ctx, 10, time.Time{})
+	deleted, err := svc.CleanupExpired(ctx, "", 10, time.Time{})
 	if err != nil {
 		t.Fatalf("CleanupExpired failed: %v", err)
 	}
 	if deleted < 0 {
 		t.Errorf("Expected non-negative deleted count, got %d", deleted)
+	}
+}
+
+// TestCleanupExpiredRefusesAFutureCutoff holds the rule that retention ends
+// by the clock: the service clock is 2024-01-01, and neither the next day
+// nor the next second is accepted, while the clock itself is.
+func TestCleanupExpiredRefusesAFutureCutoff(t *testing.T) {
+	ctx, svc := setupSchedulerTest(t)
+	now := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	for _, before := range []time.Time{now.Add(time.Second), now.Add(24 * time.Hour), now.Add(100 * 365 * 24 * time.Hour)} {
+		deleted, err := svc.CleanupExpired(ctx, "", 10, before)
+		if !errors.Is(err, domain.ErrCleanupBeforeInFuture) || deleted != 0 {
+			t.Fatalf("before=%s: deleted %d, err %v; want ErrCleanupBeforeInFuture", before, deleted, err)
+		}
+	}
+	if _, err := svc.CleanupExpired(ctx, "", 10, now); err != nil {
+		t.Fatalf("a cutoff equal to now was refused: %v", err)
 	}
 }
 

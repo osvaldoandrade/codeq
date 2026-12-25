@@ -279,6 +279,8 @@ func (s *ShardedTaskRepository) ListTasks(ctx context.Context, cmd domain.Comman
 	})
 }
 
+// CleanupExpired runs the retention sweep across tenants on every shard this
+// node leads. Like TaskRepository.CleanupExpired, no request path calls it.
 func (s *ShardedTaskRepository) CleanupExpired(ctx context.Context, limit int, before time.Time) (int, error) {
 	total := 0
 	per := limit
@@ -294,6 +296,27 @@ func (s *ShardedTaskRepository) CleanupExpired(ctx context.Context, limit int, b
 			return total, err
 		}
 		total += n
+	}
+	return total, nil
+}
+
+// CleanupFinished removes finished tasks of one tenant on every shard this
+// node leads, up to limit in total. A shard led elsewhere is skipped: its
+// leader answers the same call.
+func (s *ShardedTaskRepository) CleanupFinished(ctx context.Context, tenantID string, limit int, before time.Time) (int, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	total := 0
+	for _, sh := range s.shards {
+		if total >= limit {
+			break
+		}
+		n, err := sh.CleanupFinished(ctx, tenantID, limit-total, before)
+		total += n
+		if err != nil && !isNotLeader(err) {
+			return total, err
+		}
 	}
 	return total, nil
 }
