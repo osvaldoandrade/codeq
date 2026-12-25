@@ -265,13 +265,14 @@ func TestRunnerStartStopsWithContext(t *testing.T) {
 	clk.t = runnerStart.Add(time.Minute)
 	r.interval = 5 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
-	r.Start(ctx)
+	stopped := r.Start(ctx)
 	wait.Until(t, 2*time.Second, "the runner to fire once", func() bool {
 		creator.mu.Lock()
 		defer creator.mu.Unlock()
 		return len(creator.calls) > 0
 	})
 	cancel()
+	stopped()
 	creator.mu.Lock()
 	defer creator.mu.Unlock()
 	if len(creator.calls) != 1 {

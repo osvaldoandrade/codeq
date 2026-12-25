@@ -3,13 +3,17 @@ package services
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/repository"
 )
 
+// SubscriptionCleanupService removes the subscriptions that have expired.
 type SubscriptionCleanupService interface {
-	Start(ctx context.Context)
+	// Start runs the cleanup on a timer until ctx is done. wait returns when it
+	// has ended. Until then it may read the store, which must stay open.
+	Start(ctx context.Context) (wait func())
 }
 
 type subscriptionCleanupService struct {
@@ -29,7 +33,14 @@ func NewSubscriptionCleanupService(repo repository.SubscriptionRepository, logge
 	}
 }
 
-func (s *subscriptionCleanupService) Start(ctx context.Context) {
+// Start starts the loop, see SubscriptionCleanupService.
+func (s *subscriptionCleanupService) Start(ctx context.Context) (wait func()) {
+	var loop sync.WaitGroup
+	loop.Go(func() { s.run(ctx) })
+	return loop.Wait
+}
+
+func (s *subscriptionCleanupService) run(ctx context.Context) {
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
 	for {

@@ -116,13 +116,15 @@ func (s *scanCounter) Due(ctx context.Context, now time.Time) ([]schedule.Schedu
 }
 
 // runSchedules starts the voter's schedule runner on a clock that stands
-// still, so the only slot that can be due is the one before now.
-func (v *raftVoter) runSchedules(ctx context.Context, now time.Time) *scanCounter {
+// still, so the only slot that can be due is the one before now. stop ends it,
+// and has to be called before the voter's store closes.
+func (v *raftVoter) runSchedules(ctx context.Context, now time.Time) (scans *scanCounter, stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
 	store := &scanCounter{ScheduleStore: v.schedules}
-	schedules.NewRunner(store, v.scheduler, schedules.ParseCron, schedules.RunnerOptions{
+	ended := schedules.NewRunner(store, v.scheduler, schedules.ParseCron, schedules.RunnerOptions{
 		Interval: 5 * time.Millisecond, LeaderGate: v.owner.IsLeader, Now: func() time.Time { return now },
 	}).Start(ctx)
-	return store
+	return store, func() { cancel(); ended() }
 }
 
 // The old leader acknowledges creates and fires the slot of a schedule, and dies.
@@ -171,8 +173,7 @@ func TestRaftNewLeaderAnswersWhatItsPredecessorAcknowledged(t *testing.T) {
 		}
 		acked[by] = task
 	}
-	oldRunner, stopOld := context.WithCancel(ctx)
-	old.runSchedules(oldRunner, afterSlot)
+	_, stopOld := old.runSchedules(ctx, afterSlot)
 	wait.Until(t, wait.DefaultTimeout, "the first slot to fire", func() bool {
 		sc, err := old.schedules.Get(ctx, gateTenant, "tick")
 		return err == nil && sc.LastTaskID != ""
@@ -185,7 +186,8 @@ func TestRaftNewLeaderAnswersWhatItsPredecessorAcknowledged(t *testing.T) {
 	if _, err := next.tasks.Get(ctx, "t1"); err == nil {
 		t.Fatal("the new leader already applied the creates; the test proves nothing")
 	}
-	runner := next.runSchedules(ctx, afterSlot)
+	runner, stopNext := next.runSchedules(ctx, afterSlot)
+	defer stopNext()
 	type answer struct {
 		by   string
 		task *domain.Task

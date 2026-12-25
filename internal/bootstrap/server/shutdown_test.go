@@ -1,16 +1,30 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+
+	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
+	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
+	"github.com/osvaldoandrade/codeq/internal/repository"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/worker"
+	"github.com/osvaldoandrade/codeq/internal/services"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
+	"github.com/osvaldoandrade/codeq/internal/testutil/hold"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
+	"github.com/osvaldoandrade/codeq/pkg/producerclient"
+	"github.com/osvaldoandrade/codeq/pkg/workerclient"
 )
 
 // newStoppable is a runtime with the stores of some shards and nothing else. The
@@ -29,10 +43,21 @@ func newStoppable(t *testing.T, shards int) *pebbleRuntime {
 	return rt
 }
 
-// TestShutdownWaitsForTheReapers: a walk through the finished tasks takes
-// seconds, and reading a closed store is a panic. So the reapers are told to
-// stop, and every store is open until the last of them has.
-func TestShutdownWaitsForTheReapers(t *testing.T) {
+// newRoutable is newStoppable with one shard and its repositories.
+func newRoutable(t *testing.T) *pebbleRuntime {
+	t.Helper()
+	rt := newStoppable(t, 1)
+	rt.cfg, rt.loc, rt.gate = newTopicPebbleConfig(t, ""), time.UTC, clusterversion.NewGate(clusterversion.ScheduleCatalog)
+	if err := rt.routeRepositories(); err != nil {
+		t.Fatal(err)
+	}
+	return rt
+}
+
+// TestShutdownWaitsForTheLoops: a walk through the finished tasks takes seconds,
+// and reading a closed store is a panic. So the loops are told to stop, and
+// every store is open until the last of them has.
+func TestShutdownWaitsForTheLoops(t *testing.T) {
 	for name, stop := range map[string]func(*pebbleRuntime){
 		"shutdown":                func(rt *pebbleRuntime) { _ = rt.shutdown(context.Background(), nil, nil) },
 		"a start that has failed": (*pebbleRuntime).closeAfterFailure,
@@ -41,21 +66,23 @@ func TestShutdownWaitsForTheReapers(t *testing.T) {
 			rt := newStoppable(t, 2)
 			waited := 0
 			for range rt.dbs {
-				rt.reapers = append(rt.reapers, func() {
-					waited++
-					if rt.bgCtx.Err() == nil {
-						t.Error("the reaper was not told to stop")
-					}
-					for i, db := range rt.dbs {
-						if err := db.Health(context.Background()); err != nil {
-							t.Errorf("store %d while a reaper still runs: %v", i, err)
+				rt.background(func(ctx context.Context) (wait func()) {
+					return func() {
+						waited++
+						if ctx.Err() == nil {
+							t.Error("the loop was not told to stop")
+						}
+						for i, db := range rt.dbs {
+							if err := db.Health(context.Background()); err != nil {
+								t.Errorf("store %d while a loop still runs: %v", i, err)
+							}
 						}
 					}
 				})
 			}
 			stop(rt)
 			if waited != len(rt.dbs) {
-				t.Errorf("waited for %d reapers of %d", waited, len(rt.dbs))
+				t.Errorf("waited for %d loops of %d", waited, len(rt.dbs))
 			}
 			for i, db := range rt.dbs {
 				if db.Health(context.Background()) == nil {
@@ -121,4 +148,174 @@ func TestTheFirstStoreIsClosedLast(t *testing.T) {
 	}
 	<-closed
 	_ = rt.limiter.Close()
+}
+
+// stopWhileHeld stops the server while the gate holds something in the middle of
+// its work, and fails the test when the server does not wait for that or closes
+// a store meanwhile.
+func stopWhileHeld(t *testing.T, rt *pebbleRuntime, gate *hold.Gate, stop func()) {
+	t.Helper()
+	wait.Until(t, wait.DefaultTimeout, "work in progress", func() bool { return gate.Waiting() == 1 })
+	stopped := make(chan struct{})
+	go func() { stop(); close(stopped) }()
+	<-rt.bgCtx.Done()
+	select {
+	case <-stopped:
+		// The gate stays closed: a read of the closed store would end the whole
+		// test run.
+		t.Fatal("the server has stopped in the middle of work")
+	case <-time.After(100 * time.Millisecond):
+	}
+	for i, db := range rt.dbs {
+		if err := db.Health(context.Background()); err != nil {
+			t.Errorf("store %d in the middle of work: %v", i, err)
+		}
+	}
+	gate.Open()
+	<-stopped
+}
+
+// heldNotifier holds whoever announces a task.
+type heldNotifier struct{ gate *hold.Gate }
+
+func (n heldNotifier) NotifyQueueReady(context.Context, domain.Command, string) { n.gate.Wait() }
+
+// heldSubscriptions holds the cleanup in front of its read.
+type heldSubscriptions struct {
+	repository.SubscriptionRepository
+	gate *hold.Gate
+}
+
+func (s heldSubscriptions) CleanupExpired(ctx context.Context, limit int, before time.Time) (int, error) {
+	s.gate.Wait()
+	return s.SubscriptionRepository.CleanupExpired(ctx, limit, before)
+}
+
+// TestShutdownWaitsForALoopInTheMiddleOfItsWork: a loop that is told to stop
+// finishes what it has begun, and may read its store for that.
+func TestShutdownWaitsForALoopInTheMiddleOfItsWork(t *testing.T) {
+	for name, start := range map[string]func(*testing.T, *pebbleRuntime, *hold.Gate){
+		// The slot has its task and is not recorded yet.
+		"schedule runner": func(t *testing.T, rt *pebbleRuntime, gate *hold.Gate) {
+			t.Helper()
+			anHourAgo := time.Now().Add(-time.Hour)
+			due, err := schedule.New("tenant-a", "nightly", schedule.Spec{Cron: "* * * * *", Command: "NIGHTLY"}, schedulesapp.ParseCron, anHourAgo)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := pebblestore.NewScheduleStore(rt.dbs[0]).Upsert(context.Background(), due); err != nil {
+				t.Fatal(err)
+			}
+			rt.startSchedules(heldNotifier{gate}, nil)
+		},
+		"subscription cleanup": func(_ *testing.T, rt *pebbleRuntime, gate *hold.Gate) {
+			rt.cfg.SubscriptionCleanupIntervalSeconds = 1
+			rt.subRepo = heldSubscriptions{rt.subRepo, gate}
+			rt.startSubscriptionCleanup()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rt := newRoutable(t)
+			var gate hold.Gate
+			gate.Close()
+			start(t, rt, &gate)
+			stopWhileHeld(t, rt, &gate, func() { _ = rt.shutdown(context.Background(), nil, nil) })
+		})
+	}
+}
+
+// heldWork holds what a stream asks for, a claim or a create, before it reads
+// the store.
+type heldWork struct {
+	services.SchedulerService
+	gate *hold.Gate
+}
+
+func (h heldWork) AwaitTask(ctx, wait context.Context, workerID string, commands []domain.Command, leaseSeconds int, tenantID string) (*domain.Task, error) {
+	h.gate.Wait()
+	return h.SchedulerService.AwaitTask(ctx, wait, workerID, commands, leaseSeconds, tenantID)
+}
+
+func (h heldWork) CreateTask(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, runAt time.Time, delaySeconds int, tenantID string) (*domain.Task, error) {
+	h.gate.Wait()
+	return h.SchedulerService.CreateTask(ctx, cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, taskID, runAt, delaySeconds, tenantID)
+}
+
+// TestShutdownWaitsForTheWorkOfAStream: a client stays connected, so a shutdown
+// cuts its stream when the time is up. What the stream has in progress still
+// uses the stores.
+func TestShutdownWaitsForTheWorkOfAStream(t *testing.T) {
+	const addr, token = "127.0.0.1:0", "dev-token"
+	plain := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+	type stream = *grpcServerHandle
+	for name, tc := range map[string]struct {
+		serve func(*pebbleRuntime, *Application, services.SchedulerService) (worker, producer stream, err error)
+		// use sends the stream one request and returns when it is cut.
+		use func(t *testing.T, addr string)
+	}{
+		"claim": {
+			serve: func(rt *pebbleRuntime, app *Application, held services.SchedulerService) (stream, stream, error) {
+				rt.cfg.WorkerStreamAddr = addr
+				srv, err := startWorkerStreamServer(rt.cfg, held, nil, app.WorkerValidator, nil, worker.NewSessions(), rt.logger)
+				return srv, nil, err
+			},
+			use: func(t *testing.T, addr string) {
+				t.Helper()
+				client, err := workerclient.New(workerclient.Config{Addr: addr, Token: token, Commands: []string{"render"}, Concurrency: 1, DialOptions: plain})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer client.Close()
+				_ = client.Run(context.Background(), func(context.Context, workerclient.Task) workerclient.Result { return workerclient.Completed(nil) })
+			},
+		},
+		"create": {
+			serve: func(rt *pebbleRuntime, app *Application, held services.SchedulerService) (stream, stream, error) {
+				rt.cfg.ProducerStreamAddr = addr
+				srv, err := startProducerStreamServer(rt.cfg, held, app.ProducerValidator, rt.logger)
+				return nil, srv, err
+			},
+			use: func(t *testing.T, addr string) {
+				t.Helper()
+				client, err := producerclient.New(producerclient.Config{Addr: addr, Token: token, DialOptions: plain})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer client.Close()
+				session, err := client.Connect(context.Background())
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				_, _ = session.Produce(context.Background(), producerclient.CreateRequest{Command: "render", Payload: []byte(`{}`)})
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rt := newRoutable(t)
+			app := &Application{}
+			if err := installValidators(app, rt.cfg); err != nil {
+				t.Fatal(err)
+			}
+			var gate hold.Gate
+			gate.Close()
+			held := heldWork{services.NewSchedulerService(rt.taskRepo, nil, nil, rt.loc, time.Now, 60, 50, 5, topicTestBackoffPolicy, 1, 3), &gate}
+			workers, producers, err := tc.serve(rt, app, held)
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := cmp.Or(workers, producers)
+			left := make(chan struct{})
+			go func() { defer close(left); tc.use(t, srv.lis.Addr().String()) }()
+
+			over, cancel := context.WithCancel(context.Background())
+			cancel()
+			stopWhileHeld(t, rt, &gate, func() { _ = rt.shutdown(over, workers, producers) })
+			<-left
+		})
+	}
 }
