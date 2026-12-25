@@ -579,12 +579,25 @@ curl -X PUT http://localhost:8080/v1/codeq/admin/schedules/nightly-sync \
 
 `cron` takes the five standard fields or a descriptor (`@hourly`,
 `@every 30s`); `timezone` is an IANA name (UTC by default). The response
-shows `nextRunAt`, `lastRunAt` and `lastTaskId`. `PUT` is idempotent,
-`GET /v1/codeq/admin/schedules[/{name}]` reads, and `DELETE` removes. A
-schedule that missed slots while no leader ran fires once and resumes. In
-Raft mode schedules turn on by themselves at
-[cluster version](docs/upgrading.md#the-cluster-version) 1, when no node runs a
-release before v0.7.0 any more. See
+shows `nextRunAt`, `lastRunAt`, `lastTaskId` and, in `recentRuns`, what became
+of the last ten slots. `PUT` is idempotent,
+`GET /v1/codeq/admin/schedules[/{name}]` reads, `DELETE` removes, and
+`POST /v1/codeq/admin/schedules/{name}/run` creates one task now.
+
+Three optional fields say how slots fire:
+
+- `"jitterSeconds": 60` delays each task by a random time up to a minute, so
+  that many schedules of one slot do not run in the same second.
+- `"catchUp": {"policy": "none"}` says which slots still fire after nobody led
+  for a while: `none`, `one` (the first missed one, the default) or `all`, up to
+  `max`.
+- `"overlap": "skip"` skips a slot while the task of the slot before it is
+  unfinished.
+
+[docs/schedules.md](docs/schedules.md) has every field and route. In Raft mode
+schedules turn on by themselves at
+[cluster version](docs/upgrading.md#the-cluster-version) 1, and what v0.7.0 added
+to them at version 2, when no node runs a release before v0.7.0 any more. See
 [ADR 0006](docs/adr/0006-recurring-schedules.md).
 
 For high-throughput producers and workers, use the gRPC streaming API — a
