@@ -118,6 +118,9 @@ limits:
   # Env: LIMITS_MAX_SCHEDULES_PER_TENANT, LIMITS_MAX_TOPICS_PER_TENANT.
   maxSchedulesPerTenant: 0
   maxTopicsPerTenant: 0
+  # Subscriptions of one topic, from 1 to 100. A message is stored once for each
+  # of them. Env: LIMITS_MAX_SUBSCRIPTIONS_PER_TOPIC.
+  maxSubscriptionsPerTopic: 16
 
 # === Audit trail ===
 # How long the record of an administrative action is kept: 90 days, the

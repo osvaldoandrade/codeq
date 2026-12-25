@@ -101,6 +101,7 @@ backoffBaseSeconds: 5             # the longest delay after the first delivery i
 #   maxQueuedPerQueue: 0      # waiting tasks of one tenant and command; 0 is no quota
 #   maxSchedulesPerTenant: 0
 #   maxTopicsPerTenant: 0
+#   maxSubscriptionsPerTopic: 16  # at most 100
 
 # How long the record of an administrative action is kept. This is the default;
 # see docs/audit.md.

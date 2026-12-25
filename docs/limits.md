@@ -37,9 +37,9 @@ limits:
   maxClaimBatch: 32
 ```
 
-A missing key means the default, and so does a value of zero, except for
-`maxReadyPerStream` and for the quotas, where zero is no limit. A value out of
-range stops the server at startup with the name of the setting:
+A missing key means the default, and so does a value of zero, except where zero
+is no limit: for `maxReadyPerStream` and for the quotas that are off by default.
+A value out of range stops the server at startup with the name of the setting:
 
 - `maxBodyBytes` is from 1 KiB to 256 MiB, and at most 16 MiB in Raft mode,
   because a follower forwards no larger request to the leader.
@@ -50,6 +50,7 @@ range stops the server at startup with the name of the setting:
   since no rule fires more often than once a second.
 - `tenantMaxInFlight` and `maxReadyPerStream` are from 0 to 2147483647, and a
   quota is from 0 to 1000000000000.
+- `maxSubscriptionsPerTopic` is from 1 to 100.
 
 A follower applies `maxBodyBytes` before it forwards a request, and the leader
 applies all of them. Give all nodes of a cluster the same limits.
@@ -57,14 +58,14 @@ applies all of them. Give all nodes of a cluster the same limits.
 ## Quotas
 
 A quota bounds what one tenant keeps on the server. Each one is off until you
-set it.
+set it, except the one for the subscriptions of a topic.
 
 | Setting | Environment | Default | What it bounds | Answer |
 |---|---|---|---|---|
 | `limits.maxQueuedPerQueue` | `LIMITS_MAX_QUEUED_PER_QUEUE` | `0` (none) | Tasks that wait in one queue, which is one command of one tenant. Ready and delayed tasks count, tasks in progress do not | `429 queue_full` |
 | `limits.maxSchedulesPerTenant` | `LIMITS_MAX_SCHEDULES_PER_TENANT` | `0` (none) | Schedules of a tenant | `429 quota_exceeded` |
 | `limits.maxTopicsPerTenant` | `LIMITS_MAX_TOPICS_PER_TENANT` | `0` (none) | Topics of a tenant | `429 quota_exceeded` |
-| `limits.maxSubscriptionsPerTopic` | `LIMITS_MAX_SUBSCRIPTIONS_PER_TOPIC` | `0` (none) | Subscriptions of a topic. Topics do not have any yet ([ADR 0025](adr/0025-fan-out-topics.md)), so for now this setting does nothing | `429 quota_exceeded` |
+| `limits.maxSubscriptionsPerTopic` | `LIMITS_MAX_SUBSCRIPTIONS_PER_TOPIC` | `16` | [Subscriptions](adr/0025-fan-out-topics.md) of a topic. A message is stored once for each of them | `429 quota_exceeded` |
 
 A quota refuses only what is new:
 
@@ -76,7 +77,7 @@ A quota refuses only what is new:
   `deduplicationKey` gets the task it names, also when the queue is full.
 - In a batch create, the tasks that fit are created and each of the others has
   `queue_full` in its place.
-- A topic or a schedule that exists can be stored again.
+- A topic, a schedule or a subscription that exists can be stored again.
 - Nothing is removed when you set a quota below what is there.
 
 A queue that is full makes room with every task that a worker claims. The

@@ -16,7 +16,7 @@ func TestLimitsDefaults(t *testing.T) {
 	readyPerStream := int64(1024)
 	want := LimitsConfig{
 		MaxBodyBytes: 1048576, MaxDelaySeconds: 2592000, MaxLeaseSeconds: 43200, MaxCreateBatch: 100, MaxResultBatch: 100, MaxClaimBatch: 10,
-		MinScheduleIntervalSeconds: 1, MaxReadyPerStream: &readyPerStream,
+		MinScheduleIntervalSeconds: 1, MaxReadyPerStream: &readyPerStream, MaxSubscriptionsPerTopic: 16,
 	}
 	cfg, err := LoadConfigOptional("")
 	if err != nil {
@@ -57,6 +57,7 @@ limits:
 	if want := (LimitsConfig{
 		MaxBodyBytes: 2097152, MaxDelaySeconds: 3600, MaxLeaseSeconds: 900, MaxCreateBatch: 50, MaxResultBatch: 100, MaxClaimBatch: 32,
 		MinScheduleIntervalSeconds: 60, TenantMaxInFlight: 200, MaxReadyPerStream: &unlimited, MaxQueuedPerQueue: 1000, MaxTopicsPerTenant: 8,
+		MaxSubscriptionsPerTopic: 16,
 	}); !reflect.DeepEqual(cfg.Limits, want) {
 		t.Errorf("limits = %+v, want %+v", cfg.Limits, want)
 	}
@@ -116,6 +117,7 @@ func TestLimitsOutOfRangeStopTheStart(t *testing.T) {
 		"negative schedules":     {func(c *Config) { c.Limits.MaxSchedulesPerTenant = -1 }, "limits.maxSchedulesPerTenant"},
 		"negative topics":        {func(c *Config) { c.Limits.MaxTopicsPerTenant = -1 }, "limits.maxTopicsPerTenant"},
 		"negative subscriptions": {func(c *Config) { c.Limits.MaxSubscriptionsPerTopic = -1 }, "limits.maxSubscriptionsPerTopic"},
+		"too many subscriptions": {func(c *Config) { c.Limits.MaxSubscriptionsPerTopic = 101 }, "limits.maxSubscriptionsPerTopic"},
 		"default lease too long": {func(c *Config) { c.DefaultLeaseSeconds = 50000 }, "defaultLeaseSeconds (50000) must be at most limits.maxLeaseSeconds (43200)"},
 	} {
 		cfg := base()
