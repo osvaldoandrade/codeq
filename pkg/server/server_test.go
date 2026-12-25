@@ -1,0 +1,762 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	"github.com/osvaldoandrade/codeq/pkg/auth"
+	"github.com/osvaldoandrade/codeq/pkg/config"
+)
+
+const (
+	// The tokens of the static providers that testConfig names.
+	producerToken = "producer-token"
+	workerToken   = "worker-token"
+
+	producerAuthConfig = `{"token":"producer-token","subject":"producer","raw":{"tenantId":"acme"}}`
+	workerAuthConfig   = `{"token":"worker-token","subject":"worker","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],"eventTypes":["*"],"raw":{"tenantId":"acme"}}`
+
+	// runTimeout bounds every wait for Run to listen or to return.
+	runTimeout = 30 * time.Second
+)
+
+// client keeps its connections open between requests: a test polls and
+// calls many times, and one connection per request would use up local ports
+// on a machine that runs many suites at once. Every server a test starts
+// listens on its own port, so no request rides a connection to an earlier
+// server.
+var client = &http.Client{
+	Timeout:   15 * time.Second,
+	Transport: &http.Transport{MaxIdleConnsPerHost: 4, IdleConnTimeout: 30 * time.Second},
+}
+
+// withListening hands the HTTP listener to f before the server serves on it.
+func withListening(f func(net.Listener)) Option {
+	return func(o *options) { o.listening = f }
+}
+
+// withDrain shortens the time the requests in flight get when the server
+// stops.
+func withDrain(d time.Duration) Option {
+	return func(o *options) { o.drain = d }
+}
+
+// dataDir returns the Pebble directory that cfg names.
+func dataDir(t *testing.T, cfg *config.Config) string {
+	t.Helper()
+	var persistence struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(cfg.PersistenceConfig, &persistence); err != nil || persistence.Path == "" {
+		t.Fatalf("no data directory in %s (%v)", cfg.PersistenceConfig, err)
+	}
+	return persistence.Path
+}
+
+// claimAnswer is how a claim sent in the background ended.
+type claimAnswer struct {
+	status int
+	err    error
+}
+
+// claimInBackground sends a long-poll claim as the worker holding token and
+// returns the channel that receives its outcome.
+func (r *running) claimInBackground(token string, waitSeconds int) <-chan claimAnswer {
+	answered := make(chan claimAnswer, 1)
+	go func() {
+		body := fmt.Sprintf(`{"commands":["RENDER"],"leaseSeconds":30,"waitSeconds":%d}`, waitSeconds)
+		status, _, err := tryCall(http.MethodPost, r.url+"/v1/codeq/tasks/claim", token, body)
+		answered <- claimAnswer{status: status, err: err}
+	}()
+	return answered
+}
+
+// waitingWorker is a worker validator that tells the test, on called, when a
+// request of that worker has reached the server.
+func waitingWorker() *tokenValidator {
+	return &tokenValidator{
+		token:  "w",
+		called: make(chan struct{}),
+		claims: auth.Claims{Subject: "worker", Scopes: []string{"codeq:claim"}, EventTypes: []string{"*"}, Raw: map[string]any{"tenantId": "acme"}},
+	}
+}
+
+// reached waits until a request of the worker has reached the server.
+func (v *tokenValidator) reached(t *testing.T) {
+	t.Helper()
+	select {
+	case <-v.called:
+	case <-time.After(runTimeout):
+		t.Fatal("the request never reached the server")
+	}
+}
+
+// testConfig is a single-node configuration on a temporary data directory
+// with the static provider for producers and workers. Port 0 lets the
+// system choose the port.
+func testConfig(t *testing.T) *config.Config {
+	t.Helper()
+	persistence, err := json.Marshal(map[string]string{"path": filepath.Join(t.TempDir(), "pebble")})
+	if err != nil {
+		t.Fatalf("persistence config: %v", err)
+	}
+	return &config.Config{
+		Timezone:                           "UTC",
+		LogLevel:                           "error",
+		LogFormat:                          "json",
+		Env:                                "dev",
+		DefaultLeaseSeconds:                60,
+		RequeueInspectLimit:                50,
+		LocalArtifactsDir:                  t.TempDir(),
+		MaxAttemptsDefault:                 5,
+		BackoffPolicy:                      "fixed",
+		BackoffBaseSeconds:                 1,
+		BackoffMaxSeconds:                  3,
+		WebhookHmacSecret:                  "secret",
+		WorkerAudience:                     "codeq-worker",
+		SubscriptionMinIntervalSeconds:     5,
+		SubscriptionCleanupIntervalSeconds: 60,
+		ResultWebhookMaxAttempts:           3,
+		ResultWebhookBaseBackoffSeconds:    1,
+		ResultWebhookMaxBackoffSeconds:     2,
+		ProducerAuthProvider:               "static",
+		ProducerAuthConfig:                 json.RawMessage(producerAuthConfig),
+		WorkerAuthProvider:                 "static",
+		WorkerAuthConfig:                   json.RawMessage(workerAuthConfig),
+		PersistenceProvider:                "pebble",
+		PersistenceConfig:                  persistence,
+	}
+}
+
+// running is a Run in progress.
+type running struct {
+	// url is the base URL of the HTTP API.
+	url string
+	// port is the port the HTTP API is bound to.
+	port int
+
+	cancel context.CancelFunc
+	done   chan error
+	once   sync.Once
+	result error
+}
+
+// tryStart calls Run in a goroutine and returns once the HTTP API is bound,
+// or with the error Run returned instead of listening.
+func tryStart(t *testing.T, opts ...Option) (*running, error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	bound := make(chan net.Addr, 1)
+	done := make(chan error, 1)
+	opts = append(opts, withListening(func(l net.Listener) { bound <- l.Addr() }))
+	go func() { done <- Run(ctx, opts...) }()
+	select {
+	case addr := <-bound:
+		port := addr.(*net.TCPAddr).Port
+		r := &running{url: fmt.Sprintf("http://127.0.0.1:%d", port), port: port, cancel: cancel, done: done}
+		t.Cleanup(func() { _ = r.stop(t) })
+		return r, nil
+	case err := <-done:
+		cancel()
+		if err == nil {
+			t.Fatal("Run returned nil without having listened")
+		}
+		return nil, err
+	case <-time.After(runTimeout):
+		cancel()
+		t.Fatalf("Run neither listened nor returned within %s", runTimeout)
+		return nil, nil
+	}
+}
+
+// start is tryStart for a server that must come up.
+func start(t *testing.T, opts ...Option) *running {
+	t.Helper()
+	r, err := tryStart(t, opts...)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	return r
+}
+
+// wait returns what Run returned, failing the test if it does not return.
+func (r *running) wait(t *testing.T) error {
+	t.Helper()
+	r.once.Do(func() {
+		select {
+		case r.result = <-r.done:
+		case <-time.After(runTimeout):
+			t.Errorf("Run did not return within %s", runTimeout)
+			r.result = errors.New("run did not return")
+		}
+	})
+	return r.result
+}
+
+// stop cancels the context given to Run and returns what Run returned.
+func (r *running) stop(t *testing.T) error {
+	t.Helper()
+	r.cancel()
+	return r.wait(t)
+}
+
+// call sends one request to the server and returns the status and the body.
+func (r *running) call(t *testing.T, method, path, token, body string) (int, string) {
+	t.Helper()
+	return call(t, method, r.url+path, token, body)
+}
+
+// call is tryCall for a request that must reach the server.
+func call(t *testing.T, method, url, token, body string) (int, string) {
+	t.Helper()
+	status, answer, err := tryCall(method, url, token, body)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	return status, answer
+}
+
+// tryCall sends one request and returns the status and the body, or the
+// error of a request that got no answer.
+func tryCall(method, url, token, body string) (int, string, error) {
+	req, err := http.NewRequestWithContext(context.Background(), method, url, strings.NewReader(body))
+	if err != nil {
+		return 0, "", err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(raw), err
+}
+
+// createTask creates a task as the producer holding token and returns its ID.
+func (r *running) createTask(t *testing.T, token string) string {
+	t.Helper()
+	status, body := r.call(t, http.MethodPost, "/v1/codeq/tasks", token, `{"command":"RENDER","payload":{"n":1},"priority":5}`)
+	if status != http.StatusAccepted {
+		t.Fatalf("create task: status %d, body %s", status, body)
+	}
+	var task struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(body), &task); err != nil || task.ID == "" {
+		t.Fatalf("create task: no id in %s (%v)", body, err)
+	}
+	return task.ID
+}
+
+// refusesConnections reports whether nothing accepts on addr any more.
+func refusesConnections(addr string) bool {
+	conn, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
+	if err != nil {
+		return true
+	}
+	_ = conn.Close()
+	return false
+}
+
+// freePort returns a port nothing listens on. Another process can take it
+// before the caller binds it; callers that cannot tolerate that retry.
+func freePort(t *testing.T) int {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer lis.Close()
+	return lis.Addr().(*net.TCPAddr).Port
+}
+
+// tokenValidator accepts one token and answers with fixed claims. called,
+// when set, is closed the first time a token is presented.
+type tokenValidator struct {
+	token  string
+	claims auth.Claims
+	called chan struct{}
+	once   sync.Once
+}
+
+func (v *tokenValidator) Validate(token string) (*auth.Claims, error) {
+	if v.called != nil {
+		v.once.Do(func() { close(v.called) })
+	}
+	if token != v.token {
+		return nil, auth.ErrInvalidToken
+	}
+	claims := v.claims
+	return &claims, nil
+}
+
+func TestRunServesUntilTheContextEndsAndClosesTheStores(t *testing.T) {
+	cfg := testConfig(t)
+	first := start(t, WithConfig(cfg))
+	if status, _ := first.call(t, http.MethodGet, "/metrics", "", ""); status != http.StatusOK {
+		t.Fatalf("GET /metrics: status %d, want 200", status)
+	}
+	id := first.createTask(t, producerToken)
+	if err := first.stop(t); err != nil {
+		t.Fatalf("Run returned %v after its context ended, want nil", err)
+	}
+	if !refusesConnections(fmt.Sprintf("127.0.0.1:%d", first.port)) {
+		t.Errorf("port %d still accepts connections after Run returned", first.port)
+	}
+
+	// Pebble locks its directory, so a second server on the same data only
+	// starts if the first one closed its stores before Run returned.
+	second := start(t, WithConfig(cfg))
+	status, body := second.call(t, http.MethodGet, "/v1/codeq/tasks/"+id, producerToken, "")
+	if status != http.StatusOK || !strings.Contains(body, id) {
+		t.Fatalf("task %s after a restart: status %d, body %s", id, status, body)
+	}
+	if err := second.stop(t); err != nil {
+		t.Fatalf("second Run returned %v, want nil", err)
+	}
+}
+
+// Raft is what replaces the removed cluster mode, so the entry point is
+// exercised with it too: a voter serves, closes its log and its store in
+// order when Run returns, and opens them again.
+func TestRunServesARaftVoterAndClosesIt(t *testing.T) {
+	cfg := testConfig(t)
+	raftAddr := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	cfg.Raft = config.RaftConfig{
+		Enabled:             true,
+		SelfID:              "node-1",
+		BindAddr:            raftAddr,
+		Bootstrap:           true,
+		Peers:               map[string]string{"node-1": raftAddr},
+		HeartbeatMS:         50,
+		ElectionMS:          50,
+		LeaderLeaseMS:       50,
+		CommitMS:            10,
+		ApplyTimeoutSeconds: 3,
+	}
+	leads := func(r *running) func() bool {
+		return func() bool {
+			status, _, err := tryCall(http.MethodGet, r.url+"/readyz/raft", "", "")
+			return err == nil && status == http.StatusOK
+		}
+	}
+
+	first := start(t, WithConfig(cfg))
+	wait.Until(t, wait.DefaultTimeout, "the voter to lead its group", leads(first))
+	id := first.createTask(t, producerToken)
+	if err := first.stop(t); err != nil {
+		t.Fatalf("Run returned %v, want nil", err)
+	}
+
+	second := start(t, WithConfig(cfg))
+	wait.Until(t, wait.DefaultTimeout, "the restarted voter to lead its group", leads(second))
+	if status, body := second.call(t, http.MethodGet, "/v1/codeq/tasks/"+id, producerToken, ""); status != http.StatusOK {
+		t.Fatalf("task %s after a restart: status %d, body %s", id, status, body)
+	}
+	second.createTask(t, producerToken)
+	if err := second.stop(t); err != nil {
+		t.Fatalf("second Run returned %v, want nil", err)
+	}
+}
+
+func TestRunWaitsForTheRequestsInFlight(t *testing.T) {
+	// The validator tells the test when the long poll below has reached the
+	// server, so the shutdown starts while that request is in flight.
+	worker := waitingWorker()
+	r := start(t, WithConfig(testConfig(t)), WithWorkerValidator(worker))
+	answered := r.claimInBackground("w", 1)
+	worker.reached(t)
+	select {
+	case got := <-answered:
+		// Only a machine stalled for the whole second of the long poll gets
+		// here; the test would then show nothing.
+		t.Skipf("the claim ended (%+v) before the shutdown could start", got)
+	default:
+	}
+
+	if err := r.stop(t); err != nil {
+		t.Fatalf("Run returned %v, want nil", err)
+	}
+	select {
+	case got := <-answered:
+		// The queue is empty, so the long poll ends with 204. A server that
+		// closed under the request would have cut the connection instead.
+		if got.err != nil || got.status != http.StatusNoContent {
+			t.Fatalf("claim in flight during the shutdown: status %d, err %v; want 204", got.status, got.err)
+		}
+	case <-time.After(runTimeout):
+		t.Fatal("the claim in flight was never answered")
+	}
+}
+
+// A request that outlasts the drain is not left running over stores that
+// are about to close: its connection is closed, which cancels it.
+func TestRunDropsTheRequestsThatOutlastTheDrain(t *testing.T) {
+	worker := waitingWorker()
+	r := start(t, WithConfig(testConfig(t)), WithWorkerValidator(worker), withDrain(100*time.Millisecond))
+	answered := r.claimInBackground("w", 30)
+	worker.reached(t)
+
+	if err := r.stop(t); err != nil {
+		t.Fatalf("Run returned %v, want nil", err)
+	}
+	select {
+	case got := <-answered:
+		// The long poll had 30 seconds left. Its connection was closed, so
+		// the client gets an error at once: neither a status nor its own
+		// timeout.
+		var timeout net.Error
+		if got.err == nil || (errors.As(got.err, &timeout) && timeout.Timeout()) {
+			t.Fatalf("claim that outlasted the drain: status %d, err %v; want a closed connection", got.status, got.err)
+		}
+	case <-time.After(runTimeout):
+		t.Fatal("the claim that outlasted the drain was never cut")
+	}
+}
+
+func TestRunStartsNothingWhenTheContextIsAlreadyDone(t *testing.T) {
+	cfg := testConfig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	listened := false
+	if err := Run(ctx, WithConfig(cfg), withListening(func(net.Listener) { listened = true })); err != nil {
+		t.Fatalf("Run returned %v, want nil", err)
+	}
+	if listened {
+		t.Error("Run opened the HTTP listener for a context that was already done")
+	}
+	if _, err := os.Stat(dataDir(t, cfg)); !os.IsNotExist(err) {
+		t.Errorf("Run opened the data directory for a context that was already done (stat: %v)", err)
+	}
+}
+
+func TestRunUsesTheGivenValidatorsInsteadOfTheConfiguredProviders(t *testing.T) {
+	producer := &tokenValidator{
+		token:  "custom-producer",
+		claims: auth.Claims{Subject: "producer", Raw: map[string]any{"tenantId": "acme"}},
+	}
+	worker := &tokenValidator{
+		token:  "custom-worker",
+		claims: auth.Claims{Subject: "worker", Scopes: []string{"codeq:claim"}, EventTypes: []string{"*"}, Raw: map[string]any{"tenantId": "acme"}},
+	}
+	// The configuration still names the static providers; the options win.
+	r := start(t, WithConfig(testConfig(t)), WithProducerValidator(producer), WithWorkerValidator(worker))
+
+	id := r.createTask(t, "custom-producer")
+	if status, body := r.call(t, http.MethodPost, "/v1/codeq/tasks", producerToken, `{"command":"RENDER","payload":{}}`); status != http.StatusUnauthorized {
+		t.Errorf("create with the token of the configured provider: status %d, body %s; want 401", status, body)
+	}
+
+	claim := `{"commands":["RENDER"],"leaseSeconds":30,"waitSeconds":0}`
+	if status, body := r.call(t, http.MethodPost, "/v1/codeq/tasks/claim", workerToken, claim); status != http.StatusUnauthorized {
+		t.Errorf("claim with the token of the configured provider: status %d, body %s; want 401", status, body)
+	}
+	status, body := r.call(t, http.MethodPost, "/v1/codeq/tasks/claim", "custom-worker", claim)
+	if status != http.StatusOK || !strings.Contains(body, id) {
+		t.Fatalf("claim with the given validator: status %d, body %s; want 200 with task %s", status, body, id)
+	}
+	if err := r.stop(t); err != nil {
+		t.Fatalf("Run returned %v, want nil", err)
+	}
+}
+
+// A nil option changes nothing, wherever it comes: before the value that
+// counts or after it.
+func TestRunIgnoresNilOptions(t *testing.T) {
+	producer := &tokenValidator{
+		token:  "custom-producer",
+		claims: auth.Claims{Subject: "producer", Raw: map[string]any{"tenantId": "acme"}},
+	}
+	r := start(t, nil,
+		WithConfig(nil), WithConfig(testConfig(t)), WithConfig(nil),
+		WithProducerValidator(nil), WithProducerValidator(producer), WithProducerValidator(nil),
+		WithWorkerValidator(nil))
+	// The configuration and the producer validator survived the nil that
+	// followed them, and no nil validator replaced the configured worker
+	// provider.
+	r.createTask(t, "custom-producer")
+	claim := `{"commands":["RENDER"],"leaseSeconds":30,"waitSeconds":0}`
+	if status, body := r.call(t, http.MethodPost, "/v1/codeq/tasks/claim", workerToken, claim); status != http.StatusOK {
+		t.Fatalf("claim: status %d, body %s; want 200", status, body)
+	}
+	if err := r.stop(t); err != nil {
+		t.Fatalf("Run returned %v, want nil", err)
+	}
+}
+
+// serverEnvironment sets the variables of a single node with static
+// providers on dataDir and clears those of the developer's shell that would
+// change what the test loads.
+func serverEnvironment(t *testing.T, dataDir string) {
+	t.Helper()
+	persistence, err := json.Marshal(map[string]string{"path": dataDir})
+	if err != nil {
+		t.Fatalf("persistence config: %v", err)
+	}
+	for name, value := range map[string]string{
+		"CODEQ_CONFIG_PATH":        "",
+		"PORT":                     "",
+		"PERSISTENCE_PROVIDER":     "",
+		"PERSISTENCE_CONFIG":       string(persistence),
+		"LOCAL_ARTIFACTS_DIR":      t.TempDir(),
+		"PRODUCER_AUTH_PROVIDER":   "static",
+		"PRODUCER_AUTH_CONFIG":     producerAuthConfig,
+		"WORKER_AUTH_PROVIDER":     "static",
+		"WORKER_AUTH_CONFIG":       workerAuthConfig,
+		"WORKER_STREAM_ADDR":       "",
+		"PRODUCER_STREAM_ADDR":     "",
+		"RAFT_ENABLED":             "",
+		"TRACING_ENABLED":          "",
+		"STORAGE_RESERVE_BYTES":    "0",
+		"CODEQ_PPROF":              "",
+		"CLUSTER_ENABLED":          "",
+		"CLUSTER_SELF_ID":          "",
+		"CLUSTER_GRPC_ADDR":        "",
+		"CLUSTER_NODES":            "",
+		"MEMORY_LIMIT_BYTES":       "",
+		"GO_MEMORY_LIMIT_FRACTION": "",
+	} {
+		t.Setenv(name, value)
+	}
+}
+
+// Without WithConfig, Run loads what cmd/server loads: the file named by
+// CODEQ_CONFIG_PATH, overlaid by the environment and the defaults.
+func TestRunLoadsTheConfigurationFromTheFileAndTheEnvironment(t *testing.T) {
+	serverEnvironment(t, filepath.Join(t.TempDir(), "pebble"))
+	file := filepath.Join(t.TempDir(), "codeq.yaml")
+	t.Setenv("CODEQ_CONFIG_PATH", file)
+
+	// The port comes from the file, so it is chosen before Run binds it and
+	// another process can take it in between; then Run is tried again.
+	var r *running
+	for attempt := 1; r == nil; attempt++ {
+		port := freePort(t)
+		if err := os.WriteFile(file, fmt.Appendf(nil, "port: %d\nlogLevel: error\n", port), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+		started, err := tryStart(t)
+		switch {
+		case err == nil && started.port == port:
+			r = started
+		case err == nil:
+			t.Fatalf("Run listens on port %d, the file says %d", started.port, port)
+		case !errors.Is(err, syscall.EADDRINUSE) || attempt == 5:
+			t.Fatalf("Run (attempt %d): %v", attempt, err)
+		}
+	}
+
+	if status, _ := r.call(t, http.MethodGet, "/metrics", "", ""); status != http.StatusOK {
+		t.Fatalf("GET /metrics: status %d, want 200", status)
+	}
+	// The provider and its token come from the environment: the token is
+	// accepted (the task is unknown), another one is not.
+	if status, body := r.call(t, http.MethodGet, "/v1/codeq/tasks/unknown", producerToken, ""); status != http.StatusNotFound {
+		t.Errorf("read with the configured token: status %d, body %s; want 404", status, body)
+	}
+	if status, body := r.call(t, http.MethodGet, "/v1/codeq/tasks/unknown", "another-token", ""); status != http.StatusUnauthorized {
+		t.Errorf("read with another token: status %d, body %s; want 401", status, body)
+	}
+	if err := r.stop(t); err != nil {
+		t.Fatalf("Run returned %v, want nil", err)
+	}
+}
+
+// returned calls Run and returns its error. Run must come back on its own:
+// these configurations never get as far as serving.
+func returned(t *testing.T, opts ...Option) error {
+	t.Helper()
+	r, err := tryStart(t, opts...)
+	if err == nil {
+		_ = r.stop(t)
+		t.Fatalf("Run serves on %s, want an error", r.url)
+	}
+	return err
+}
+
+func TestRunRefusesARemovedSetting(t *testing.T) {
+	cases := map[string]struct {
+		file        string
+		variable    string
+		key         string
+		replacement string
+	}{
+		"cluster.enabled":  {file: "cluster:\n  enabled: true\n  selfId: node-a\n", key: "cluster", replacement: "raft"},
+		"cluster disabled": {file: "cluster:\n  enabled: false\n", key: "cluster", replacement: "raft"},
+		"sharding":         {file: "sharding:\n  enabled: true\n", key: "sharding"},
+		"redisAddr":        {file: "redisAddr: localhost:6379\n", key: "redisAddr"},
+		"redisPassword":    {file: "redisPassword: secret\n", key: "redisPassword"},
+		"CLUSTER_ENABLED":  {variable: "CLUSTER_ENABLED", key: "CLUSTER_ENABLED", replacement: "raft"},
+		"CLUSTER_NODES":    {variable: "CLUSTER_NODES", key: "CLUSTER_NODES", replacement: "raft"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			dataDir := filepath.Join(t.TempDir(), "pebble")
+			serverEnvironment(t, dataDir)
+			file := filepath.Join(t.TempDir(), "codeq.yaml")
+			if err := os.WriteFile(file, []byte("port: 8080\n"+c.file), 0o600); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+			t.Setenv("CODEQ_CONFIG_PATH", file)
+			if c.variable != "" {
+				t.Setenv(c.variable, "true")
+			}
+
+			err := returned(t)
+			var removed *config.RemovedKeyError
+			if !errors.As(err, &removed) {
+				t.Fatalf("Run returned %v, want a config.RemovedKeyError", err)
+			}
+			if removed.Key != c.key || removed.Env != (c.variable != "") || removed.RemovedIn != "v0.6.0" || removed.Replacement != c.replacement {
+				t.Errorf("removed = %+v, want key %q replaced by %q", removed, c.key, c.replacement)
+			}
+			// The message is all an operator sees: it names the setting, the
+			// release and where to read more, and Raft when Raft replaces it.
+			wanted := []string{c.key, "v0.6.0", "UPGRADING.md"}
+			if c.replacement == "raft" {
+				wanted = append(wanted, "Raft")
+			}
+			for _, part := range wanted {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("message %q does not mention %q", err, part)
+				}
+			}
+			if _, statErr := os.Stat(dataDir); !os.IsNotExist(statErr) {
+				t.Errorf("the data directory was opened before the configuration was refused (stat: %v)", statErr)
+			}
+		})
+	}
+}
+
+func TestRunRejectsAnInvalidConfiguration(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Env = "prod" // production needs the worker issuer and key set, which are not set
+	cfg.WorkerAudience = ""
+	err := returned(t, WithConfig(cfg))
+	var removed *config.RemovedKeyError
+	if errors.As(err, &removed) {
+		t.Fatalf("Run returned %v, want a validation error", err)
+	}
+	if validation := cfg.Validate(); validation == nil || !strings.Contains(err.Error(), validation.Error()) {
+		t.Fatalf("Run returned %q, want it to carry the validation error %v", err, validation)
+	}
+}
+
+// A server that cannot be built must leave nothing open: the same data
+// directory starts once the configuration is fixed.
+func TestRunReportsAServerThatCannotBeBuilt(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.ProducerAuthProvider = "no-such-provider"
+	if err := returned(t, WithConfig(cfg)); !strings.Contains(err.Error(), "no-such-provider") {
+		t.Fatalf("Run returned %q, want the error that names the unknown auth provider", err)
+	}
+
+	cfg.ProducerAuthProvider = "static"
+	r := start(t, WithConfig(cfg))
+	r.createTask(t, producerToken)
+	if err := r.stop(t); err != nil {
+		t.Fatalf("Run returned %v, want nil", err)
+	}
+}
+
+func TestRunReportsAPortInUseAndClosesTheStores(t *testing.T) {
+	taken, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer taken.Close()
+	cfg := testConfig(t)
+	cfg.Port = taken.Addr().(*net.TCPAddr).Port
+
+	if err := returned(t, WithConfig(cfg)); !errors.Is(err, syscall.EADDRINUSE) {
+		t.Fatalf("Run returned %v, want the address-in-use error", err)
+	}
+
+	// The stores were open when the listener failed; they are closed now.
+	cfg.Port = 0
+	r := start(t, WithConfig(cfg))
+	r.createTask(t, producerToken)
+	if err := r.stop(t); err != nil {
+		t.Fatalf("Run returned %v, want nil", err)
+	}
+}
+
+func TestRunReportsAListenerThatFailsAndClosesTheStores(t *testing.T) {
+	cfg := testConfig(t)
+	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
+	defer cancel()
+	// Closing the listener under the server is the failure of the listener.
+	err := Run(ctx, WithConfig(cfg), withListening(func(l net.Listener) { _ = l.Close() }))
+	if !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("Run returned %v, want the listener's error", err)
+	}
+
+	r := start(t, WithConfig(cfg))
+	r.createTask(t, producerToken)
+	if err := r.stop(t); err != nil {
+		t.Fatalf("Run returned %v, want nil", err)
+	}
+}
+
+// WithConfig serves the configuration as given: the environment that the
+// loader would read is not consulted.
+func TestWithConfigAppliesNothingFromTheEnvironment(t *testing.T) {
+	t.Setenv("PORT", "1")
+	t.Setenv("CLUSTER_ENABLED", "true")
+	t.Setenv("PRODUCER_AUTH_CONFIG", `{"token":"from-the-environment"}`)
+	r := start(t, WithConfig(testConfig(t)))
+	if r.port == 1 {
+		t.Fatal("Run listens on the port of the environment")
+	}
+	r.createTask(t, producerToken)
+	if err := r.stop(t); err != nil {
+		t.Fatalf("Run returned %v, want nil", err)
+	}
+}
+
+func TestRunServesPprofOnItsOwnListenerWhenAsked(t *testing.T) {
+	pprofAddr := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	t.Setenv("CODEQ_PPROF", "1")
+	t.Setenv("CODEQ_PPROF_ADDR", pprofAddr)
+	t.Cleanup(func() {
+		// Run switches these on for the process; the other tests of this
+		// binary do not need to pay for them.
+		runtime.SetMutexProfileFraction(0)
+		runtime.SetBlockProfileRate(0)
+	})
+
+	r := start(t, WithConfig(testConfig(t)))
+	wait.Listening(t, pprofAddr)
+	if status, _ := call(t, http.MethodGet, "http://"+pprofAddr+"/debug/pprof/cmdline", "", ""); status != http.StatusOK {
+		t.Errorf("pprof on its own listener: status %d, want 200", status)
+	}
+	if status, _ := r.call(t, http.MethodGet, "/debug/pprof/cmdline", "", ""); status != http.StatusNotFound {
+		t.Errorf("pprof on the API port: status %d, want 404", status)
+	}
+	if err := r.stop(t); err != nil {
+		t.Fatalf("Run returned %v, want nil", err)
+	}
+	if !refusesConnections(pprofAddr) {
+		t.Errorf("the pprof listener on %s is still open after Run returned", pprofAddr)
+	}
+}
