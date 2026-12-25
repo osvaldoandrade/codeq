@@ -18,7 +18,7 @@ func AnyAuthMiddleware(workerValidator, producerValidator auth.Validator, cfg *c
 		header := c.GetHeader("Authorization")
 		claims, workerErr := validateWith(c.Request.Context(), workerValidator, header)
 		if workerErr == nil && claims != nil {
-			if claims.HasScope(topicManageScope) {
+			if claims.HasScope(auth.ScopeTopicsManage) {
 				apierror.Write(c, errTopicController)
 				return
 			}
@@ -32,7 +32,7 @@ func AnyAuthMiddleware(workerValidator, producerValidator auth.Validator, cfg *c
 
 		claims, producerErr := validateWith(c.Request.Context(), producerValidator, header)
 		if producerErr == nil && claims != nil {
-			if claims.HasScope(topicManageScope) {
+			if claims.HasScope(auth.ScopeTopicsManage) {
 				apierror.Write(c, errTopicController)
 				return
 			}

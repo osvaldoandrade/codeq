@@ -30,7 +30,7 @@ func WorkerAuthMiddleware(workerValidator, producerValidator auth.Validator, cfg
 	return func(c *gin.Context) {
 		header := c.GetHeader("Authorization")
 		claims, err := validateBearer(c.Request.Context(), workerValidator, header)
-		if err == nil && claims.HasScope(topicManageScope) {
+		if err == nil && claims.HasScope(auth.ScopeTopicsManage) {
 			apierror.Write(c, errTopicController)
 			return
 		}
@@ -95,7 +95,7 @@ func promoteProducerToWorker(c *gin.Context, header string, producerValidator au
 	if err != nil {
 		return nil, http.StatusUnauthorized, err
 	}
-	if pclaims.HasScope(topicManageScope) {
+	if pclaims.HasScope(auth.ScopeTopicsManage) {
 		return nil, http.StatusForbidden, nil
 	}
 	if authclaims.RequiresBindingScope(pclaims) {

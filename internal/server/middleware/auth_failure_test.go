@@ -110,7 +110,7 @@ func TestAuthFailuresUseFixedBodiesAndDistinctStatuses(t *testing.T) {
 }
 
 func TestWorkerShapeFailureKeepsFixedMessage(t *testing.T) {
-	shapeless := fakeValidator{"x": &auth.Claims{Subject: "w", Scopes: []string{workerClaimScope}}}
+	shapeless := fakeValidator{"x": &auth.Claims{Subject: "w", Scopes: []string{auth.ScopeClaim}}}
 	rec := runAuth(t, WorkerAuthMiddleware(shapeless, nil, &config.Config{}), bearerX)
 	expectRefusal(t, rec, errMissingEventTypes)
 }
@@ -131,7 +131,7 @@ func TestRequireWorkerScope(t *testing.T) {
 		}, "")
 	}
 	expectRefusal(t, run(nil), domain.ErrUnauthorized)
-	rec := run(&auth.Claims{Scopes: []string{workerClaimScope}})
+	rec := run(&auth.Claims{Scopes: []string{auth.ScopeClaim}})
 	expectRefusal(t, rec, domain.ErrForbidden.Withf("the token lacks the scope codeq:nack"))
 	if rec := run(&auth.Claims{Scopes: []string{"codeq:nack"}}); rec.Code != http.StatusOK {
 		t.Fatalf("a token with the scope got %d %s", rec.Code, rec.Body.String())

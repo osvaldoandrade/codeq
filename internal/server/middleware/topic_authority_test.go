@@ -39,7 +39,7 @@ func TestTopicControllerTokenCannotUseTaskOrWorkerAPI(t *testing.T) {
 type topicProofValidator struct{}
 
 func (topicProofValidator) Validate(string) (*auth.Claims, error) {
-	return &auth.Claims{Subject: "controller", Scopes: []string{topicManageScope}, Raw: map[string]any{"tid": testTenantPayments, "tenant_epoch": strings.Repeat("a", 64)}}, nil
+	return &auth.Claims{Subject: "controller", Scopes: []string{auth.ScopeTopicsManage}, Raw: map[string]any{"tid": testTenantPayments, "tenant_epoch": strings.Repeat("a", 64)}}, nil
 }
 
 func TestTopicControllerChecksTenantLifetimeOnEveryUse(t *testing.T) {
@@ -57,7 +57,7 @@ func TestTopicControllerChecksTenantLifetimeOnEveryUse(t *testing.T) {
 	defer func() { topicAuthorityHTTP = old }()
 	cfg := &config.Config{TopicControllerAuthorityURL: authority.URL + "/v1/internal/codeq/topic-authority"}
 	e := gin.New()
-	e.GET("/v1/codeq/admin/topics/:topicName", AuthMiddleware(topicProofValidator{}, cfg), RequireTopicAdmin(), func(c *gin.Context) { c.Status(204) })
+	e.GET("/v1/codeq/admin/topics/:topicName", AuthMiddleware(topicProofValidator{}, cfg), RequireScope(auth.ScopeTopicsManage), func(c *gin.Context) { c.Status(204) })
 	request := func() int {
 		r := httptest.NewRequest(http.MethodGet, "/v1/codeq/admin/topics/jobs", nil)
 		r.Header.Set("Authorization", "Bearer test-only")

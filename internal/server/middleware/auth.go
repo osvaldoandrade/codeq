@@ -16,11 +16,8 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-const (
-	adminScope = "codeq:admin"
-	// roleHeader is the request header the development shortcut reads.
-	roleHeader = "X-Role"
-)
+// roleHeader is the request header the development shortcut reads.
+const roleHeader = "X-Role"
 
 // roleHeaderAllowed reports whether devAllowRoleHeader is on.
 func roleHeaderAllowed(cfg *config.Config) bool {
@@ -48,7 +45,7 @@ func AuthMiddleware(validator auth.Validator, cfg *config.Config) gin.HandlerFun
 			apierror.Write(c, errTenantClaims)
 			return
 		}
-		if claims.HasScope(topicManageScope) && !authorizeTopicController(c, cfg, claims, tenantID) {
+		if claims.HasScope(auth.ScopeTopicsManage) && !authorizeTopicController(c, cfg, claims, tenantID) {
 			apierror.Write(c, errTopicController)
 			return
 		}
@@ -72,7 +69,6 @@ var (
 var (
 	errTenantClaims    = domain.ErrForbidden.Withf("invalid tenant claims")
 	errTopicController = domain.ErrForbidden.Withf("a topic-controller token does not allow this request")
-	errAdminOnly       = domain.ErrForbidden.Withf("this route needs an administrator token")
 )
 
 // A server without a validator refuses every token, and says why in its log.

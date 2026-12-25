@@ -1,0 +1,54 @@
+package auth
+
+// The scopes a token may carry in Claims.Scopes. docs/security/scopes.md lists
+// the routes each one opens. (Scope, the type, is something else: the state
+// that the validators of one process share.)
+const (
+	// ScopeAdmin opens every administrative route for the tenant of the
+	// token, like the role ADMIN. It does not include ScopeOperator.
+	ScopeAdmin = "codeq:admin"
+	// ScopeOperator opens what reaches across tenants. No other scope and no
+	// role includes it, and it opens nothing for a single tenant. Give it to
+	// the operators of the installation, never to a tenant.
+	ScopeOperator = "codeq:operator"
+
+	// The scopes below open one group of administrative routes each, for the
+	// tenant of the token. A token may carry several.
+
+	// ScopeSchedulesManage opens the recurring schedules.
+	ScopeSchedulesManage = "codeq:schedules:manage"
+	// ScopeQueuesRead opens the counters and the task listings of the queues.
+	ScopeQueuesRead = "codeq:queues:read"
+	// ScopeQueuesManage is reserved for pausing, resuming and purging a queue.
+	// No route asks for it yet.
+	ScopeQueuesManage = "codeq:queues:manage"
+	// ScopeDLQManage opens what requeues and what removes tasks.
+	ScopeDLQManage = "codeq:dlq:manage"
+	// ScopeTasksCancel is reserved for canceling a task. No route asks for it
+	// yet.
+	ScopeTasksCancel = "codeq:tasks:cancel"
+
+	// ScopeTopicsManage opens the topic routes. It is reserved for the topic
+	// controller of the platform: a token that carries it may carry no other
+	// scope, and an external authority confirms every request
+	// (docs/platform-topic-authority.md).
+	ScopeTopicsManage = "codeq:topics:manage"
+)
+
+// The scopes of a worker, one per operation. A token that carries at least one
+// of them and names in Claims.EventTypes the commands it may claim is a worker,
+// whichever validator accepted it.
+const (
+	// ScopeClaim lets a worker claim tasks.
+	ScopeClaim = "codeq:claim"
+	// ScopeHeartbeat lets it extend a lease and report progress.
+	ScopeHeartbeat = "codeq:heartbeat"
+	// ScopeAbandon lets it give a task back.
+	ScopeAbandon = "codeq:abandon"
+	// ScopeNack lets it give a task back as failed.
+	ScopeNack = "codeq:nack"
+	// ScopeResult lets it submit results.
+	ScopeResult = "codeq:result"
+	// ScopeSubscribe lets it subscribe to queue-ready notifications.
+	ScopeSubscribe = "codeq:subscribe"
+)

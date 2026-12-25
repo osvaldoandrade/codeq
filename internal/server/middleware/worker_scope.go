@@ -9,7 +9,7 @@ import (
 
 // RequireWorkerScope refuses a worker token without the given scope.
 func RequireWorkerScope(scope string) gin.HandlerFunc {
-	missing := domain.ErrForbidden.Withf("the token lacks the scope %s", scope)
+	missing := missingScope(scope)
 	return func(c *gin.Context) {
 		claims, ok := GetWorkerClaims(c)
 		if !ok || claims == nil {
