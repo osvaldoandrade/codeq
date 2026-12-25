@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"net"
 	"os"
 	"sync/atomic"
@@ -345,14 +344,8 @@ func (d *DB) startRaft(files raftFiles) error {
 	// the log after it; the state machine skips what the store holds.
 	rcfg.NoSnapshotRestoreOnStart = d.start.Resumed != 0
 
-	var running atomic.Pointer[hraft.Raft]
-	files.logs.cut = func(from uint64) error {
-		handedOver := uint64(math.MaxUint64) // Raft runs before NewRaft returns: assume the worst
-		if r := running.Load(); r != nil {
-			handedOver = r.AppliedIndex()
-		}
-		return d.fsm.cutLog(from, handedOver)
-	}
+	started := make(chan struct{})
+	files.logs.cut = d.cutOnceStarted(started)
 	if d.cfg.Bootstrap {
 		if err := d.bootstrap(rcfg, files); err != nil {
 			return err
@@ -363,8 +356,21 @@ func (d *DB) startRaft(files raftFiles) error {
 		return fmt.Errorf("NewRaft: %w", err)
 	}
 	d.raft = r
-	running.Store(r)
+	close(started)
 	return nil
+}
+
+// cutOnceStarted returns what the log store calls before Raft drops the end of
+// its log. What that costs the state depends on the last entry Raft has handed
+// over, which only the running Raft knows, and its main loop, the one place
+// that cuts the log, runs before NewRaft has returned it. So a cut that comes
+// that early waits for started. It never waits for long: NewRaft has nothing
+// left to do then that could fail or needs the main loop.
+func (d *DB) cutOnceStarted(started <-chan struct{}) func(from uint64) error {
+	return func(from uint64) error {
+		<-started
+		return d.fsm.cutLog(from, d.raft.AppliedIndex())
+	}
 }
 
 // bootstrap writes the first configuration of the group into a voter that has

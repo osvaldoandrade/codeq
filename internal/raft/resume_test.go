@@ -418,6 +418,33 @@ func TestRestartedVoterLeadsWithoutApplyingItsLog(t *testing.T) {
 	}
 }
 
+// The leader can have a voter cut its log while NewRaft has not returned yet. A
+// cut of entries the state does not hold leaves the record alone, however early
+// it comes, so the next start resumes.
+func TestLogCutDuringTheStartKeepsTheRecord(t *testing.T) {
+	voters := startVoters(t, 1, false)
+	v := voters[0]
+	write(t, voters, 1, 20)
+	last := v.lastApplied(t)
+
+	started, cut := make(chan struct{}), make(chan error, 1)
+	go func() { cut <- v.cutOnceStarted(started)(last + 1) }()
+	select {
+	case err := <-cut:
+		t.Fatalf("the log was cut (%v) before anybody could know what Raft had handed over", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(started)
+	if err := <-cut; err != nil {
+		t.Fatal(err)
+	}
+	v.stop(t)
+	v.start(t)
+	if at := v.StartPoint(); at.Resumed != last {
+		t.Fatalf("started at %+v, want entry %d", at, last)
+	}
+}
+
 // While a voter restarts, its reads never show a state older than the one it
 // had before.
 func TestReadsNeverGoBackAcrossARestart(t *testing.T) {
