@@ -34,9 +34,9 @@ func sha256Hex(s string) string {
 // section. For typical workloads with one bucket per JWT subject the
 // per-bucket mutex never contends.
 //
-// Bucket GC: a background loop reaps buckets idle longer than 2×
-// refill-to-full window so the map stays bounded under churn (many
-// short-lived tokens).
+// Bucket GC: a background loop drops the buckets that are idle and full
+// again, so the map stays bounded under churn. Such a bucket is no
+// different from a new one.
 type InMemoryLimiter struct {
 	mu      sync.RWMutex
 	buckets map[string]*memBucketState
@@ -129,8 +129,7 @@ func (l *InMemoryLimiter) bucketFor(key string, ratePerSec, capacity float64) *m
 	return state
 }
 
-// janitor reaps buckets that haven't been touched in idleThreshold.
-// Keeps the map bounded under per-token (per-subject) churn.
+// janitor runs gcOnce from time to time.
 func (l *InMemoryLimiter) janitor() {
 	const (
 		tick          = 5 * time.Minute
@@ -148,18 +147,22 @@ func (l *InMemoryLimiter) janitor() {
 	}
 }
 
+// gcOnce drops every bucket that nobody used for idleThreshold and that is full
+// again. One that is not full stays: a new bucket in its place would give the
+// subject a whole burst before its time.
 func (l *InMemoryLimiter) gcOnce(idleThreshold time.Duration) {
-	cutoff := l.now().Add(-idleThreshold)
+	now := l.now()
+	cutoff := now.Add(-idleThreshold)
 	l.mu.Lock()
+	defer l.mu.Unlock()
 	for key, state := range l.buckets {
 		state.mu.Lock()
-		idle := state.filled.Before(cutoff)
+		unused := state.filled.Before(cutoff) && state.Full(now)
 		state.mu.Unlock()
-		if idle {
+		if unused {
 			delete(l.buckets, key)
 		}
 	}
-	l.mu.Unlock()
 }
 
 // Compile-time check.
