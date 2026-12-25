@@ -147,6 +147,7 @@ func (d *DB) formGroup(snapshots hraft.SnapshotStore, from datadir.Restored) err
 	members := hraft.Configuration{Servers: []hraft.Server{
 		{Suffrage: hraft.Voter, ID: hraft.ServerID(d.cfg.SelfID), Address: hraft.ServerAddress(address)},
 	}}
+	d.fsm.logger.Info("raft: the store holds the state of a backup; writing it as the snapshot that a new group begins with", "dir", d.cfg.Path)
 	first := firstEntry(time.Now(), from)
 	if err := d.snapshotState(snapshots, first, members); err != nil {
 		return fmt.Errorf("write the state as a snapshot, which takes as much room again: %w", err)

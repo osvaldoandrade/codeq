@@ -216,7 +216,7 @@ func TestAGroupIsFormedAgainAfterAnInterruptedStart(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				d := &DB{pebble: files.DB(), cfg: first.cfg}
+				d := &DB{pebble: files.DB(), cfg: first.cfg, fsm: newFSM(walsync.NewWriter(files.DB(), false))}
 				if err := d.formGroup(stoppingSnapshots{SnapshotStore: snapshots, at: at}, captured); !errors.Is(err, errStopped) {
 					return fmt.Errorf("the group was formed: %w", err)
 				}
