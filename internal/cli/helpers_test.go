@@ -28,18 +28,18 @@ func TestShellQuoteKeepsEachArgumentOneWord(t *testing.T) {
 
 func TestSplitImageRefSeparatesRepositoryFromTagOrDigest(t *testing.T) {
 	t.Parallel()
-	tests := []struct{ image, repo, tag string }{
-		{"", "ghcr.io/osvaldoandrade/codeq-service", "0.1.0"},
-		{"codeq", "codeq", "latest"},
-		{"ghcr.io/acme/codeq:1.2.3", "ghcr.io/acme/codeq", "1.2.3"},
-		{"localhost:5000/codeq", "localhost:5000/codeq", "latest"},
-		{"localhost:5000/codeq:dev", "localhost:5000/codeq", "dev"},
-		{"ghcr.io/acme/codeq@sha256:abc", "ghcr.io/acme/codeq", "sha256:abc"},
+	tests := []struct{ image, repository, tag, digest string }{
+		{"codeq", "codeq", "latest", ""},
+		{"ghcr.io/acme/codeq:1.2.3", "ghcr.io/acme/codeq", "1.2.3", ""},
+		{" localhost:5000/codeq ", "localhost:5000/codeq", "latest", ""},
+		{"localhost:5000/codeq:dev", "localhost:5000/codeq", "dev", ""},
+		{"ghcr.io/acme/codeq@sha256:abc", "ghcr.io/acme/codeq", "", "sha256:abc"},
+		{"localhost:5000/codeq:1.2.3@sha256:abc", "localhost:5000/codeq", "", "sha256:abc"},
 	}
 	for _, tt := range tests {
-		repo, tag := splitImageRef(tt.image)
-		if repo != tt.repo || tag != tt.tag {
-			t.Errorf("splitImageRef(%q) = %q, %q; want %q, %q", tt.image, repo, tag, tt.repo, tt.tag)
+		repository, tag, digest := splitImageRef(tt.image)
+		if repository != tt.repository || tag != tt.tag || digest != tt.digest {
+			t.Errorf("splitImageRef(%q) = %q, %q, %q; want %q, %q, %q", tt.image, repository, tag, digest, tt.repository, tt.tag, tt.digest)
 		}
 	}
 }

@@ -185,6 +185,9 @@ func TestTheShippedFilesLeaveTheSyncToTheServer(t *testing.T) {
 		waits(t, env, true)
 	}
 	t.Run("chart", func(t *testing.T) { leaves(t, chart(t)) })
+	t.Run("chart with values-raft.yaml", func(t *testing.T) {
+		waits(t, chart(t, "--values", shipped.Path("helm", "codeq", "values-raft.yaml")), true)
+	})
 	t.Run("local-dev", func(t *testing.T) {
 		leaves(t, shipped.Compose(t, composeFile(t, "local-dev", "compose.yaml"), "codeq", nil))
 	})
@@ -200,10 +203,11 @@ func TestTheShippedFilesLeaveTheSyncToTheServer(t *testing.T) {
 	})
 }
 
-// render renders the Helm chart of the repository and returns the manifests, or
-// what helm says when it refuses to. A machine without helm skips the test,
-// except in CI, where a check that does not run would look like one that passes.
-func render(t *testing.T, args ...string) (manifests, refusal string) {
+// render renders the Helm chart of the repository for a release of the given name
+// and returns the manifests, or what helm says when it refuses to. A machine
+// without helm skips the test, except in CI, where a check that does not run would
+// look like one that passes.
+func render(t *testing.T, release string, args []string) (manifests, refusal string) {
 	t.Helper()
 	helm, err := exec.LookPath("helm")
 	if err != nil {
@@ -212,7 +216,7 @@ func render(t *testing.T, args ...string) (manifests, refusal string) {
 		}
 		t.Skip("helm is not installed; the chart is not checked")
 	}
-	rendered, err := exec.CommandContext(t.Context(), helm, append([]string{"template", "codeq", shipped.Path("helm", "codeq")}, args...)...).Output()
+	rendered, err := exec.CommandContext(t.Context(), helm, append([]string{"template", release, shipped.Path("helm", "codeq")}, args...)...).Output()
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && len(exit.Stderr) > 0 {
@@ -223,22 +227,40 @@ func render(t *testing.T, args ...string) (manifests, refusal string) {
 	return string(rendered), ""
 }
 
-// chart renders the chart and returns the environment of its container.
+// manifestsOf returns the manifests of a release of the chart.
+func manifestsOf(t *testing.T, release string, args ...string) string {
+	t.Helper()
+	manifests, refusal := render(t, release, args)
+	if refusal != "" {
+		t.Fatalf("helm template %s %v: %s", release, args, refusal)
+	}
+	return manifests
+}
+
+// refusalOf returns what helm says when the chart refuses args. It fails the test
+// when the chart accepts them.
+func refusalOf(t *testing.T, args ...string) string {
+	t.Helper()
+	_, refusal := render(t, "codeq", args)
+	if refusal == "" {
+		t.Fatalf("helm template %v: the chart accepts it", args)
+	}
+	return refusal
+}
+
+// chart returns the environment of the server in the first pod of the Helm
+// chart, which is the only one unless args say otherwise.
 func chart(t *testing.T, args ...string) map[string]string {
 	t.Helper()
-	manifests, refusal := render(t, args...)
-	if refusal != "" {
-		t.Fatalf("helm template: %s", refusal)
-	}
-	return shipped.Container(t, manifests)
+	return shipped.Pods(t, manifestsOf(t, "codeq", args...))["codeq-0"]
 }
 
 // The server of the chart runs with the values of the chart: all of them are
-// in the ConfigMap, and the deployment tells the server where that is.
+// in the ConfigMap, and the pod tells the server where that is.
 func TestTheChartConfiguresTheServer(t *testing.T) {
 	env := chart(t)
 	if env["CODEQ_CONFIG_PATH"] == "" {
-		t.Fatal("the deployment does not set CODEQ_CONFIG_PATH")
+		t.Fatal("the pod does not set CODEQ_CONFIG_PATH")
 	}
 	got := validated(t, env)
 
@@ -291,7 +313,7 @@ func TestTheChartConfiguresTheServer(t *testing.T) {
 // delete it from: true in v0.5.x, false in v0.6.0. So false is accepted.
 func TestTheChartRefusesAllowProducerAsWorkerWhenItIsOn(t *testing.T) {
 	for _, set := range []string{"--set", "--set-string"} {
-		_, refusal := render(t, set, "config.allowProducerAsWorker=true")
+		refusal := refusalOf(t, set, "config.allowProducerAsWorker=true")
 		for _, part := range []string{"config.allowProducerAsWorker was removed in v0.7.0", "worker scopes", "eventTypes", "delete this value or set it to false", "UPGRADING.md"} {
 			if !strings.Contains(refusal, part) {
 				t.Errorf("%s: helm refuses true with %q, want it to say %q", set, refusal, part)
@@ -302,23 +324,20 @@ func TestTheChartRefusesAllowProducerAsWorkerWhenItIsOn(t *testing.T) {
 }
 
 // The chart has no value for the settings of the deprecated worker subscriptions.
-// The defaults of an older chart, which helm upgrade --reuse-values keeps, are in
-// no file to delete them from, so they must not make the server warn. A value
-// that an operator chose still reaches the server, which names the setting.
+// One that an operator has, for example in a copy of the values of an older
+// chart, reaches the server, which names it.
 func TestTheChartWritesTheSubscriptionSettingsOfAnOperatorOnly(t *testing.T) {
 	const minimum, cleanup = "subscriptionMinIntervalSeconds", "subscriptionCleanupIntervalSeconds"
-	older := writeFile(t, "config: {"+minimum+": 5, "+cleanup+": 60}\n")
-	validated(t, chart(t, "-f", older))
+	validated(t, chart(t))
 
-	env := chart(t, "-f", older, "--set", "config."+minimum+"=7", "--set", "config."+cleanup+"=300")
-	stdout, stderr, status := run(t, env, "--validate")
+	stdout, stderr, status := run(t, chart(t, "--set", "config."+minimum+"=5", "--set", "config."+cleanup+"=60"), "--validate")
 	lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
 	if status != 0 || len(lines) != 2 ||
 		!strings.HasPrefix(lines[0], `[WARN] configuration key "`+minimum+`" `) ||
 		!strings.HasPrefix(lines[1], `[WARN] configuration key "`+cleanup+`" `) {
 		t.Fatalf("exit status %d, standard error:\n%s\nwant 0 and one warning about each setting", status, stderr)
 	}
-	expect(t, settings(t, stdout), map[string]any{minimum: 7, cleanup: 300})
+	expect(t, settings(t, stdout), map[string]any{minimum: 5, cleanup: 60})
 }
 
 func TestTheChartInProduction(t *testing.T) {
@@ -331,26 +350,27 @@ func TestTheChartInProduction(t *testing.T) {
 		"--set", "config.logLevel=warn",
 		"--set", "config.logFormat=text",
 	}
-	// The secret comes from the Secret, through a variable, or without one
-	// from the file. Its characters mean something to YAML.
+	// The secret goes through a Secret, never through the ConfigMap. Its
+	// characters mean something to YAML.
 	const secret = `a: "b" #c`
-	for name, enabled := range map[string]string{"with a Secret": "true", "without": "false"} {
-		t.Run(name, func(t *testing.T) {
-			env := chart(t, append(production, "--set", "secrets.enabled="+enabled, "--set-string", "secrets.webhookHmacSecret="+secret)...)
-			expect(t, validated(t, env), map[string]any{
-				"env": "prod", "identityServiceUrl": "https://id.example.com", "identityAudience": "my-producers",
-				"workerIssuer": "https://id.example.com", "logLevel": "warn", "logFormat": "text",
-				"producerAuthProvider": "jwks", "workerAuthProvider": "jwks", "webhookHmacSecret": "***",
-			})
-			expectOutboundPolicy(t, validated(t, env), true)
-			if got := env["WEBHOOK_HMAC_SECRET"]; enabled == "true" && got != secret {
-				t.Errorf("WEBHOOK_HMAC_SECRET = %q, want %q", got, secret)
-			}
-		})
+	manifests := manifestsOf(t, "codeq", append(production, "--set-string", "secrets.webhookHmacSecret="+secret)...)
+	if strings.Contains(manifests, secret) {
+		t.Error("the manifests have the secret in plain text")
+	}
+	env := shipped.Pods(t, manifests)["codeq-0"]
+	got := validated(t, env)
+	expect(t, got, map[string]any{
+		"env": "prod", "identityServiceUrl": "https://id.example.com", "identityAudience": "my-producers",
+		"workerIssuer": "https://id.example.com", "logLevel": "warn", "logFormat": "text",
+		"producerAuthProvider": "jwks", "workerAuthProvider": "jwks", "webhookHmacSecret": "***",
+	})
+	expectOutboundPolicy(t, got, true)
+	if got := env["WEBHOOK_HMAC_SECRET"]; got != secret {
+		t.Errorf("WEBHOOK_HMAC_SECRET = %q, want %q", got, secret)
 	}
 
 	// What an operator puts in extraEnv wins over the file, as before.
-	env := chart(t, "--set", "extraEnv[0].name=LOG_LEVEL", "--set", "extraEnv[0].value=error")
+	env = chart(t, "--set", "extraEnv[0].name=LOG_LEVEL", "--set", "extraEnv[0].value=error")
 	expect(t, validated(t, env), map[string]any{"logLevel": "error", "env": "dev"})
 
 	// Without the settings of an identity provider prod does not start, and

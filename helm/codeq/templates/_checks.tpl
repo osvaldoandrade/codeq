@@ -1,0 +1,145 @@
+{{/*
+What stops a release before Helm changes anything, each with what to do about
+it. validate.yaml runs all of them.
+*/}}
+
+{{/* Values that cannot work. */}}
+{{- define "codeq.checkValues" -}}
+{{- if not .Values.raft -}}
+{{- fail "these are the values of an older chart, which helm upgrade --reuse-values keeps, its image included. Give your own values with -f instead" -}}
+{{- end -}}
+
+{{- if not (has (int .Values.replicaCount) (list 1 3 5)) -}}
+{{- fail (printf "replicaCount is %v. It is 1 for a single node, and 3 or 5 for a Raft cluster of that many nodes" .Values.replicaCount) -}}
+{{- end -}}
+{{- if not (has (toString .Values.raft.bootstrap) (list "auto" "true" "false")) -}}
+{{- fail (printf "raft.bootstrap is %q. It is auto, true or false" (toString .Values.raft.bootstrap)) -}}
+{{- end -}}
+{{- if (.Values.autoscaling | default dict).enabled -}}
+{{- fail "autoscaling is gone since v0.8.0: a data directory belongs to one server, and the members of a cluster are added one at a time. Delete autoscaling and set replicaCount" -}}
+{{- end -}}
+
+{{- range $volume := list "pebble" "artifacts" -}}
+{{- if and (include "codeq.clustered" $) (index $.Values.persistence $volume).existingClaim -}}
+{{- fail (printf "persistence.%s.existingClaim names one volume, and each of the %v nodes of a cluster needs its own. It is for replicaCount 1" $volume $.Values.replicaCount) -}}
+{{- end -}}
+{{- end -}}
+{{- if and (include "codeq.clustered" .) (not .Values.persistence.pebble.enabled) -}}
+{{- fail "a Raft cluster needs persistence.pebble.enabled: a node that forgets what it has voted for and stored can take acknowledged tasks with it" -}}
+{{- end -}}
+
+{{- if eq (toString .Values.config.allowProducerAsWorker) "true" -}}
+{{- fail "config.allowProducerAsWorker was removed in v0.7.0: it let every token that may create tasks work on them too; give the tokens of your workers the worker scopes they use and eventTypes, and delete this value or set it to false; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/main/UPGRADING.md)" -}}
+{{- end -}}
+{{- range $setting := list "webhookHmacSecret" "identityServiceApiKey" -}}
+{{- if index $.Values.config $setting -}}
+{{- fail (printf "config.%s is a secret, and config ends up in a ConfigMap. Set secrets.%s" $setting $setting) -}}
+{{- end -}}
+{{- end -}}
+{{- $persistence := .Values.config.persistenceConfig -}}
+{{- if and $persistence (not (kindIs "map" $persistence)) -}}
+{{- fail "config.persistenceConfig has to be a mapping, because the chart adds the path to it" -}}
+{{- end -}}
+{{- if ($persistence | default dict).path -}}
+{{- fail "the chart sets config.persistenceConfig.path. Set persistence.pebble.path, where the volume is mounted" -}}
+{{- end -}}
+{{- range $setting := list "enabled" "selfId" "muxEnabled" "bindAddr" "bootstrap" "peers" "peerHTTPAddrs" -}}
+{{- if hasKey ($.Values.config.raft | default dict) $setting -}}
+{{- fail (printf "the chart sets config.raft.%s, from replicaCount and raft.bootstrap. Delete it" $setting) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+A change that a live release cannot make. Helm answers lookup only when it talks
+to Kubernetes: helm template finds nothing, and neither does this check.
+*/}}
+{{- define "codeq.checkUpgrade" -}}
+{{- with include "codeq.liveConfig" . -}}
+{{- $was := ((. | fromYaml).raft | default dict).enabled | default false -}}
+{{- $will := eq (include "codeq.clustered" $) "true" -}}
+{{- if and $will (not $was) -}}
+{{- fail (printf "this release is a single node and replicaCount is now %v. A cluster does not take over the tasks of a single node. Install the cluster as a second release; the README of the chart has the steps under \"From a single node to a cluster\"" $.Values.replicaCount) -}}
+{{- end -}}
+{{- if and $was (not $will) -}}
+{{- fail "this release is a cluster and replicaCount is now 1. One node of a cluster need not have its last writes. Install a single node as a second release; the README of the chart has the steps under \"From a single node to a cluster\", which work in this direction too" -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* Under another name the release would be a new one without tasks, and Helm
+would delete the server that has them. */ -}}
+{{- range $set := (lookup "apps/v1" "StatefulSet" .Release.Namespace "").items -}}
+{{- if and (include "codeq.isOurs" (dict "root" $ "object" $set)) (ne $set.metadata.name (include "codeq.fullname" $)) -}}
+{{- fail (printf "the objects of this release are called %s, its volumes and the Service that your clients use included, and these values would call them %s. Set fullnameOverride=%s to keep them" $set.metadata.name (include "codeq.fullname" $) $set.metadata.name) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Up to v0.7.0 the chart installed a Deployment, and called its objects codeq
+whatever the name of the release was. A release from then goes on with its tasks
+when it keeps its names and its server is down before the new one starts. These
+checks look for what would go wrong otherwise, before Helm changes anything.
+*/}}
+{{- define "codeq.checkMove" -}}
+{{- $namespace := .Release.Namespace -}}
+{{- $fullname := include "codeq.fullname" . -}}
+{{- $guide := "The README of the chart has the steps under \"Moving from the chart of v0.7.0\"" -}}
+
+{{- range $deployment := (lookup "apps/v1" "Deployment" $namespace "").items -}}
+{{- if include "codeq.isOurs" (dict "root" $ "object" $deployment) -}}
+{{- $name := $deployment.metadata.name -}}
+{{- if and (ne $name $fullname) (not $.Values.fullnameOverride) -}}
+{{- fail (printf "the objects of this release are called %s, its volume and the Service that your clients use included, and this chart would call them %s. Set fullnameOverride=%s to keep them. %s" $name $fullname $name $guide) -}}
+{{- end -}}
+{{- /* The old chart gave its pods all the labels. The pods of the StatefulSet have
+fewer and do not count: an upgrade that failed halfway leaves one, and has to be
+repeated. */ -}}
+{{- $pods := list -}}
+{{- range $pod := (lookup "v1" "Pod" $namespace "").items -}}
+{{- if include "codeq.isOurs" (dict "root" $ "object" $pod) -}}
+{{- $pods = append $pods $pod.metadata.name -}}
+{{- end -}}
+{{- end -}}
+{{- if or $pods (gt (int $deployment.spec.replicas) 0) -}}
+{{- $selector := printf "app.kubernetes.io/name=%s,app.kubernetes.io/instance=%s" (index $deployment.metadata.labels "app.kubernetes.io/name") $.Release.Name -}}
+{{- fail (printf "the server of this release still runs. Stop it first, so that no two servers have the store open: kubectl scale deployment %s --namespace %s --replicas=0 && kubectl wait pod --for=delete --namespace %s --selector %s --timeout=2m. %s" $name $namespace $namespace $selector $guide) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- $made := list -}}
+{{- $used := list -}}
+{{- range $volume := list "pebble" "artifacts" -}}
+{{- $claim := include "codeq.claimName" (dict "root" $ "volume" $volume) -}}
+{{- $used = append $used $claim -}}
+{{- if not (index $.Values.persistence $volume).existingClaim -}}{{- $made = append $made $claim -}}{{- end -}}
+{{- end -}}
+{{- range $claim := (lookup "v1" "PersistentVolumeClaim" $namespace "").items -}}
+{{- $name := $claim.metadata.name -}}
+{{- if include "codeq.isOurs" (dict "root" $ "object" $claim) -}}
+{{- if and (hasSuffix "-pebble" $name) (not (has $name $used)) -}}
+{{- $with := "replicaCount=1 and persistence.pebble.enabled=true" -}}
+{{- if ne $name (printf "%s-pebble" $fullname) -}}{{- $with = printf "%s and persistence.pebble.existingClaim=%s" $with $name -}}{{- end -}}
+{{- fail (printf "the claim %s has the tasks of this release, and with these values nothing uses it. To go on with them, run a single node with it: %s. To start without them, delete the claim. %s" $name $with $guide) -}}
+{{- end -}}
+{{- $policy := index ($claim.metadata.annotations | default dict) "helm.sh/resource-policy" | toString -}}
+{{- if and $.Release.IsUpgrade (not (has $name $made)) (ne $policy "keep") -}}
+{{- fail (printf "Helm would delete the claim %s, and the data on it, because the release does not have it any more. Tell it not to: kubectl annotate pvc %s --namespace %s helm.sh/resource-policy=keep. %s" $name $name $namespace $guide) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" for an object that this chart made for the release, or nothing. When the
+chart is a part of another one, the other parts are in the release too, and only
+the name of the application tells them apart. Called with a dict: root, object.
+*/}}
+{{- define "codeq.isOurs" -}}
+{{- $labels := .object.metadata.labels | default dict -}}
+{{- if and
+      (eq (index $labels "app.kubernetes.io/instance" | toString) .root.Release.Name)
+      (eq (index $labels "app.kubernetes.io/managed-by" | toString) .root.Release.Service)
+      (or .root.Chart.IsRoot (eq (index $labels "app.kubernetes.io/name" | toString) (include "codeq.name" .root))) -}}true{{- end -}}
+{{- end -}}

@@ -15,8 +15,8 @@
   Delete them: the first has no effect, and without the second the server removes
   expired subscriptions every 60 seconds
   ([#792](https://github.com/osvaldoandrade/codeq/issues/792)).
-- The Helm chart has no value for either of these settings any more. It writes
-  one only if you set it to something other than the default of the older charts,
-  5 and 60. Those charts always write both, so the server warns at each start
-  until you upgrade the chart too
+- The Helm chart has no value for either of these settings any more and writes one
+  only if you set it. The charts before v0.8.0 always write both, so the server
+  warns at each start until you upgrade the chart too. If your values began as a
+  copy of theirs, delete both there
   ([#792](https://github.com/osvaldoandrade/codeq/issues/792)).

@@ -1,60 +1,14 @@
-{{- /* A setting that is gone. This chart does not write it, so a release that has
-it on stops here with the reason, instead of losing it without a word. */}}
-{{- if eq (toString .Values.config.allowProducerAsWorker) "true" }}
-{{- fail "config.allowProducerAsWorker was removed in v0.7.0: it let every token that may create tasks work on them too; give the tokens of your workers the worker scopes they use and eventTypes, and delete this value or set it to false; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/main/UPGRADING.md)" }}
-{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "codeq.fullname" . }}-config
+  name: {{ include "codeq.configName" . }}
   labels:
-{{ include "codeq.labels" . | indent 4 }}
+    {{- include "codeq.labels" . | nindent 4 }}
 data:
-  scheduler-api.yaml: |
-    port: {{ .Values.config.port }}
-    persistenceProvider: pebble
-    persistenceConfig:
-      path: {{ .Values.persistence.pebble.path | quote }}
-
-    identityServiceUrl: {{ .Values.config.identityServiceUrl | quote }}
-    identityAudience: {{ .Values.config.identityAudience | quote }}
-    identityServiceApiKey: {{- if .Values.secrets.enabled }} ""{{- else }} {{ .Values.secrets.identityServiceApiKey | quote }}{{- end }}
-
-    logLevel: {{ .Values.config.logLevel | quote }}
-    logFormat: {{ .Values.config.logFormat | quote }}
-    env: {{ .Values.config.env | quote }}
-    timezone: {{ .Values.config.timezone | quote }}
-
-    defaultLeaseSeconds: {{ .Values.config.defaultLeaseSeconds }}
-    requeueInspectLimit: {{ .Values.config.requeueInspectLimit }}
-
-    localArtifactsDir: {{ .Values.config.localArtifactsDir | quote }}
-
-    maxAttemptsDefault: {{ .Values.config.maxAttemptsDefault }}
-    maxDeferralsDefault: {{ .Values.config.maxDeferralsDefault }}
-    backoffPolicy: {{ .Values.config.backoffPolicy | quote }}
-    backoffBaseSeconds: {{ .Values.config.backoffBaseSeconds }}
-    backoffMaxSeconds: {{ .Values.config.backoffMaxSeconds }}
-
-    workerJwksUrl: {{ .Values.config.workerJwksUrl | quote }}
-    workerAudience: {{ .Values.config.workerAudience | quote }}
-    workerIssuer: {{ .Values.config.workerIssuer | quote }}
-    allowedClockSkewSeconds: {{ .Values.config.allowedClockSkewSeconds }}
-
-    webhookHmacSecret: {{- if .Values.secrets.enabled }} ""{{- else }} {{ .Values.secrets.webhookHmacSecret | quote }}{{- end }}
-    {{- /* Two deprecated settings, which the server warns about. Charts before
-    v0.8.0 had 5 and 60 here, and helm upgrade --reuse-values keeps them, though no
-    file has them to delete. They change nothing, so only other values are written. */}}
-    {{- with .Values.config.subscriptionMinIntervalSeconds }}
-    {{- if ne (toString .) "5" }}
-    subscriptionMinIntervalSeconds: {{ . }}
-    {{- end }}
-    {{- end }}
-    {{- with .Values.config.subscriptionCleanupIntervalSeconds }}
-    {{- if ne (toString .) "60" }}
-    subscriptionCleanupIntervalSeconds: {{ . }}
-    {{- end }}
-    {{- end }}
-    resultWebhookMaxAttempts: {{ .Values.config.resultWebhookMaxAttempts }}
-    resultWebhookBaseBackoffSeconds: {{ .Values.config.resultWebhookBaseBackoffSeconds }}
-    resultWebhookMaxBackoffSeconds: {{ .Values.config.resultWebhookMaxBackoffSeconds }}
+  {{- /* One file for each pod, under its name: the members of a cluster differ in
+  who they are. Each file is complete and can be given to codeq-server --validate. */}}
+  {{- $bootstrap := include "codeq.bootstrap" . }}
+  {{- range $ordinal := until (int .Values.replicaCount) }}
+  {{ include "codeq.fullname" $ }}-{{ $ordinal }}.yaml: |
+    {{- include "codeq.podConfig" (dict "root" $ "ordinal" $ordinal "bootstrap" $bootstrap) | nindent 4 }}
+  {{- end }}

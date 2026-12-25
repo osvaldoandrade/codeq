@@ -1,0 +1,34 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "codeq.fullname" . }}
+  labels:
+    {{- include "codeq.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "codeq.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        {{- range $name, $port := include "codeq.clientPorts" . | fromYaml }}
+        - port: {{ $name }}
+        {{- end }}
+      {{- with .Values.networkPolicy.clients }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- if include "codeq.clustered" . }}
+    # The nodes replicate on one port, and forward requests to the leader and ask
+    # each other for their version on the other.
+    - ports:
+        - port: raft
+        - port: http
+      from:
+        - podSelector:
+            matchLabels:
+              {{- include "codeq.selectorLabels" . | nindent 14 }}
+    {{- end }}
+{{- end }}

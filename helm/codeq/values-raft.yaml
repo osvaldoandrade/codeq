@@ -1,0 +1,31 @@
+# A Raft cluster of three nodes: it goes on while one of them is down. Copy this
+# file and replace the URLs of example.com with those of your identity provider;
+# until then the cluster runs and accepts no token. Everything that is not here
+# has the default of values.yaml.
+
+replicaCount: 3
+
+config:
+  producerStreamAddr: ":9092"
+  workerStreamAddr: ":9091"
+
+  # Who issues the tokens of the producers and of the workers.
+  identityJwksUrl: "https://issuer.example.com/.well-known/jwks.json"
+  identityIssuer: "https://issuer.example.com"
+  workerJwksUrl: "https://issuer.example.com/.well-known/jwks.json"
+  workerIssuer: "https://issuer.example.com"
+
+  # With prod the server also insists on secrets.webhookHmacSecret.
+  # env: prod
+
+persistence:
+  pebble:
+    size: 20Gi
+
+# A node has all the tasks, so each one needs what the whole cluster needs.
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
+  limits:
+    memory: 2Gi

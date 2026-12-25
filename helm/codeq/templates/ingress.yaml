@@ -4,14 +4,14 @@ kind: Ingress
 metadata:
   name: {{ include "codeq.fullname" . }}
   labels:
-{{ include "codeq.labels" . | indent 4 }}
+    {{- include "codeq.labels" . | nindent 4 }}
   {{- with .Values.ingress.annotations }}
   annotations:
-{{ toYaml . | indent 4 }}
+    {{- toYaml . | nindent 4 }}
   {{- end }}
 spec:
-  {{- if .Values.ingress.className }}
-  ingressClassName: {{ .Values.ingress.className }}
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
   {{- end }}
   rules:
     {{- range .Values.ingress.hosts }}
@@ -25,11 +25,11 @@ spec:
               service:
                 name: {{ include "codeq.fullname" $ }}
                 port:
-                  number: {{ $.Values.service.port }}
+                  name: http
           {{- end }}
     {{- end }}
   {{- with .Values.ingress.tls }}
   tls:
-{{ toYaml . | indent 4 }}
+    {{- toYaml . | nindent 4 }}
   {{- end }}
 {{- end }}

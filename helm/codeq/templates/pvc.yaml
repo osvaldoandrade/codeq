@@ -1,43 +1,21 @@
-{{- if .Values.persistence.artifacts.enabled }}
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: {{ include "codeq.fullname" . }}-artifacts
-  labels:
-{{ include "codeq.labels" . | indent 4 }}
-  annotations:
-    # Helm leaves the claim, and the data on it, when a release is uninstalled
-    # or a later chart has no such claim any more.
-    helm.sh/resource-policy: keep
-spec:
-  accessModes:
-    - ReadWriteOnce
-  resources:
-    requests:
-      storage: {{ .Values.persistence.artifacts.size }}
-  {{- if .Values.persistence.artifacts.storageClass }}
-  storageClassName: {{ .Values.persistence.artifacts.storageClass }}
-  {{- end }}
-{{- end }}
-{{- if .Values.persistence.pebble.enabled }}
+{{- /* The volumes of a single node. The nodes of a cluster get theirs from the
+StatefulSet. A single node has them under the names they had when the chart
+installed a Deployment, so that a release from then goes on with its tasks. */ -}}
+{{- range $volume := list "pebble" "artifacts" }}
+{{- $settings := index $.Values.persistence $volume }}
+{{- if and $settings.enabled (not $settings.existingClaim) (not (include "codeq.clustered" $)) }}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: {{ include "codeq.fullname" . }}-pebble
+  name: {{ include "codeq.claimName" (dict "root" $ "volume" $volume) }}
   labels:
-{{ include "codeq.labels" . | indent 4 }}
+    {{- include "codeq.labels" $ | nindent 4 }}
   annotations:
     # Helm leaves the claim, and the data on it, when a release is uninstalled
-    # or a later chart has no such claim any more.
+    # or no longer has it.
     helm.sh/resource-policy: keep
 spec:
-  accessModes:
-    - ReadWriteOnce
-  resources:
-    requests:
-      storage: {{ .Values.persistence.pebble.size }}
-  {{- if .Values.persistence.pebble.storageClass }}
-  storageClassName: {{ .Values.persistence.pebble.storageClass }}
-  {{- end }}
+  {{- include "codeq.claimSpec" $settings | nindent 2 }}
+{{- end }}
 {{- end }}

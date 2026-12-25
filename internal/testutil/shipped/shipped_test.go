@@ -46,47 +46,58 @@ func TestDotEnv(t *testing.T) {
 	}
 }
 
-func TestContainerReadsTheMountedFileAndTheSecrets(t *testing.T) {
-	const rendered = `
+func TestPodsReadTheirOwnFileAndTheSecrets(t *testing.T) {
+	const manifests = `
 apiVersion: v1
 kind: Secret
 metadata: {name: codeq-secrets}
-data: {webhookHmacSecret: czNjcjN0}
+data: {WEBHOOK_HMAC_SECRET: czNjcjN0, LOG_LEVEL: ZGVidWc=}
 ---
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: codeq-config}
 data:
-  codeq.yaml: |
+  codeq-0.yaml: |
     port: 9000
+  codeq-1.yaml: |
+    port: 9001
 ---
 apiVersion: apps/v1
-kind: Deployment
+kind: StatefulSet
 metadata: {name: codeq}
 spec:
+  replicas: 2
   template:
     spec:
       containers:
         - name: codeq
+          envFrom:
+            - {secretRef: {name: codeq-secrets}}
           env:
-            - {name: CODEQ_CONFIG_PATH, value: /etc/codeq/codeq.yaml}
-            - {name: PORT, value: "9001"}
-            - name: WEBHOOK_HMAC_SECRET
-              valueFrom: {secretKeyRef: {name: codeq-secrets, key: webhookHmacSecret}}
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - {name: CODEQ_CONFIG_PATH, value: /etc/codeq/$(POD_NAME).yaml}
+            - {name: LOG_LEVEL, value: warn}
           volumeMounts:
-            - {name: config, mountPath: /etc/codeq/codeq.yaml, subPath: codeq.yaml}
+            - {name: config, mountPath: /etc/codeq}
             - {name: data, mountPath: /var/lib/codeq}
       volumes:
         - {name: config, configMap: {name: codeq-config}}
         - {name: data, emptyDir: {}}
 `
-	got := Container(t, rendered)
-	file, err := os.ReadFile(got["CODEQ_CONFIG_PATH"])
-	if err != nil || strings.TrimSpace(string(file)) != "port: 9000" {
-		t.Errorf("CODEQ_CONFIG_PATH = %q, which holds %q, %v; want the content of the ConfigMap", got["CODEQ_CONFIG_PATH"], file, err)
+	pods := Pods(t, manifests)
+	if len(pods) != 2 {
+		t.Fatalf("Pods = %v, want two", pods)
 	}
-	if got["PORT"] != "9001" || got["WEBHOOK_HMAC_SECRET"] != "s3cr3t" || len(got) != 3 {
-		t.Errorf("environment = %v", got)
+	for name, want := range map[string]string{"codeq-0": "port: 9000", "codeq-1": "port: 9001"} {
+		got := pods[name]
+		file, err := os.ReadFile(got["CODEQ_CONFIG_PATH"])
+		if err != nil || strings.TrimSpace(string(file)) != want {
+			t.Errorf("%s: CODEQ_CONFIG_PATH = %q, which holds %q, %v; want %q", name, got["CODEQ_CONFIG_PATH"], file, err, want)
+		}
+		if got["POD_NAME"] != name || got["WEBHOOK_HMAC_SECRET"] != "s3cr3t" || got["LOG_LEVEL"] != "warn" || len(got) != 4 {
+			t.Errorf("%s: environment = %v", name, got)
+		}
 	}
 }
 
