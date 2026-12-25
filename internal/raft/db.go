@@ -35,7 +35,12 @@ type Config struct {
 	// Optional. When set, LeaderHTTPAddr() returns the leader's HTTP
 	// URL so the status endpoint + smart clients can route writes
 	// directly to the leader.
-	PeerHTTPAddrs   map[string]string
+	PeerHTTPAddrs map[string]string
+	// PeerDialAddrs maps every other peer ID to the address this node
+	// dials to reach it, in place of the peer's address in the replicated
+	// configuration (PeerAddrs). Optional; empty dials the configured
+	// addresses. It never changes the address this node advertises.
+	PeerDialAddrs   map[string]string
 	HeartbeatMS     int           // raft heartbeat (default 1000)
 	ElectionMS      int           // raft election (default 1000)
 	LeaderLeaseMS   int           // raft leader lease (default 500)
@@ -269,18 +274,9 @@ func openInternal(ctx context.Context, cfg Config, pdb *pebbledb.DB, ownPebble b
 		d.fsm.writeOptions = pebbledb.Sync
 	}
 
-	var trans hraft.Transport
-	if cfg.StreamLayer != nil {
-		// Mux mode: the caller pre-built a StreamLayer that demuxes
-		// connections from a shared listener. NewNetworkTransport
-		// drives raft's wire protocol on top.
-		trans = hraft.NewNetworkTransport(cfg.StreamLayer, 3, 10*time.Second, os.Stderr)
-	} else {
-		t, err := hraft.NewTCPTransport(cfg.BindAddr, nil, 3, 10*time.Second, os.Stderr)
-		if err != nil {
-			return nil, fmt.Errorf("tcp transport: %w", err)
-		}
-		trans = t
+	trans, err := openTransport(cfg)
+	if err != nil {
+		return nil, err
 	}
 	d.trans = trans
 

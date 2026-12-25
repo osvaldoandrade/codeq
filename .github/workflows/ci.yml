@@ -134,3 +134,31 @@ jobs:
           cache: true
       - name: gosec
         run: make gosec
+
+  # Three server processes per scenario, with nodes killed, paused and
+  # partitioned under load (docs/resilience.md). A job of its own: it takes
+  # minutes and shares nothing with the others.
+  chaos:
+    name: chaos
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: .go-version
+          cache: true
+      - name: Fault-injection scenarios (short set)
+        run: make test-chaos CHAOS_ARGS="-chaos.artifacts=${RUNNER_TEMP}/chaos"
+      # A scenario that passes removes its files; what is left belongs to
+      # scenarios that failed or hit a known issue.
+      - name: Upload histories, final states and node logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: chaos
+          path: |
+            ${{ runner.temp }}/chaos
+            !${{ runner.temp }}/chaos/**/data
+          if-no-files-found: ignore
+          retention-days: 14

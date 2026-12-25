@@ -1,0 +1,225 @@
+//go:build chaos && unix
+
+package chaos
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Every scenario keeps a majority of nodes running and connected at all
+// times, so the cluster is expected to accept writes again after each step,
+// not only after the last heal.
+
+// The leader is killed with SIGKILL again and again while clients write.
+// Each kill forces an election among the two survivors; the killed node
+// comes back with whatever its disk holds and has to catch up.
+func TestChaos_KillLeader(t *testing.T) {
+	runScenario(t, func(s *scenario) {
+		for s.running() {
+			leader := s.leader()
+			if leader == "" || !s.inject("kill", leader, true, func() error { return s.cluster.Kill(leader) }) || !s.settle("kill "+leader) {
+				return
+			}
+			s.dwell(500*time.Millisecond, 1500*time.Millisecond)
+			if !s.inject("restart", leader, true, func() error { return s.cluster.Restart(leader) }) || !s.settle("restart "+leader) {
+				return
+			}
+			s.dwell(500*time.Millisecond, 1500*time.Millisecond)
+		}
+	})
+}
+
+// The leader is cut off from both followers. It can no longer commit, the
+// two followers elect one of themselves, and after the heal the old leader
+// has to give up whatever it accepted alone.
+func TestChaos_PartitionLeader(t *testing.T) {
+	runScenario(t, func(s *scenario) {
+		for s.running() {
+			leader := s.leader()
+			if leader == "" {
+				return
+			}
+			majority := s.cluster.Others(leader)
+			target := leader + " | " + strings.Join(majority, ",")
+			if !s.inject("partition", target, true, func() error {
+				s.cluster.Partition([]string{leader}, majority)
+				// The majority must elect one of its own. If the isolated
+				// node still led with a quorum, the cut would have cut nothing.
+				_, err := s.cluster.WaitLeaderAmong(majority, *flagRecovery)
+				return err
+			}) || !s.settle("partition "+target) {
+				return
+			}
+			s.dwell(1*time.Second, 2500*time.Millisecond)
+			if !s.inject("heal", target, true, func() error { s.cluster.Heal(); return nil }) || !s.settle("heal") {
+				return
+			}
+			s.dwell(500*time.Millisecond, 1500*time.Millisecond)
+		}
+	})
+}
+
+// One link between the leader and one follower is degraded, a different way
+// each round: the follower stops hearing the leader, the leader stops
+// hearing the follower, or the link becomes slow in both directions. The
+// leader keeps its quorum through the other follower in every case.
+func TestChaos_OneWayPartition(t *testing.T) {
+	runScenario(t, func(s *scenario) {
+		for round := 0; s.running(); round++ {
+			leader := s.leader()
+			if leader == "" {
+				return
+			}
+			follower := s.pick(s.cluster.Others(leader))
+			name, target, degrade := oneWayFault(s, round, leader, follower)
+			if !s.inject(name, target, true, func() error { degrade(); return nil }) || !s.settle(name+" "+target) {
+				return
+			}
+			s.dwell(1500*time.Millisecond, 3*time.Second)
+			if !s.inject("heal", target, true, func() error { s.cluster.Heal(); return nil }) || !s.settle("heal") {
+				return
+			}
+			s.dwell(500*time.Millisecond, 1500*time.Millisecond)
+		}
+	})
+}
+
+func oneWayFault(s *scenario, round int, leader, follower string) (name, target string, degrade func()) {
+	switch round % 3 {
+	case 0:
+		return "partition-one-way", leader + " -/-> " + follower, func() { s.cluster.PartitionOneWay(leader, follower) }
+	case 1:
+		return "partition-one-way", follower + " -/-> " + leader, func() { s.cluster.PartitionOneWay(follower, leader) }
+	default:
+		const slow = 200 * time.Millisecond
+		return "latency", fmt.Sprintf("%s <-> %s %s", leader, follower, slow), func() {
+			s.cluster.Latency(leader, follower, slow)
+			s.cluster.Latency(follower, leader, slow)
+		}
+	}
+}
+
+// A follower is stopped with SIGSTOP for several election timeouts and then
+// continued. It wakes up believing no time has passed, with requests in its
+// sockets from before the pause.
+func TestChaos_PauseFollower(t *testing.T) {
+	runScenario(t, func(s *scenario) {
+		for s.running() {
+			leader := s.leader()
+			if leader == "" {
+				return
+			}
+			follower := s.pick(s.cluster.Others(leader))
+			if !s.inject("pause", follower, true, func() error { return s.cluster.Pause(follower) }) || !s.settle("pause "+follower) {
+				return
+			}
+			// The election timeout is 300 ms; the pause lasts five to ten.
+			s.dwell(5*raftElectionMS*time.Millisecond, 10*raftElectionMS*time.Millisecond)
+			if !s.inject("resume", follower, true, func() error { return s.cluster.Resume(follower) }) || !s.settle("resume "+follower) {
+				return
+			}
+			s.dwell(500*time.Millisecond, 1500*time.Millisecond)
+		}
+	})
+}
+
+// Every node in turn is shut down with SIGTERM and started again, as a
+// rolling restart does, while clients write.
+func TestChaos_RestartLoop(t *testing.T) {
+	runScenario(t, func(s *scenario) {
+		for round := 0; s.running(); round++ {
+			id := s.cluster.ids[round%len(s.cluster.ids)]
+			if !s.inject("restart", id, true, func() error { return s.cluster.Restart(id) }) || !s.settle("restart "+id) {
+				return
+			}
+			s.dwell(500*time.Millisecond, 1500*time.Millisecond)
+		}
+	})
+}
+
+// A follower is killed and stays down for seconds while the other two keep
+// accepting writes. After its restart it must hold everything the leader
+// acknowledged in the meantime; the final state then compares every node.
+func TestChaos_FollowerCatchUp(t *testing.T) {
+	runScenario(t, func(s *scenario) {
+		for s.running() {
+			leader := s.leader()
+			if leader == "" {
+				return
+			}
+			follower := s.pick(s.cluster.Others(leader))
+			if !s.inject("kill", follower, true, func() error { return s.cluster.Kill(follower) }) || !s.settle("kill "+follower) {
+				return
+			}
+			s.dwell(3*time.Second, 5*time.Second)
+			finished := s.finishedSoFar()
+			if !s.inject("restart", follower, true, func() error { return s.cluster.Restart(follower) }) || !s.settle("restart "+follower) {
+				return
+			}
+			if !s.awaitCaughtUp(follower, finished) {
+				return
+			}
+			s.dwell(500*time.Millisecond, 1500*time.Millisecond)
+		}
+	})
+}
+
+// finishedSoFar returns the tasks whose result the server has acknowledged:
+// tasks every node must end up holding as finished.
+func (s *scenario) finishedSoFar() []string {
+	seen := map[string]bool{}
+	for _, op := range s.history.Ops() {
+		if op.Kind == KindResult && op.Outcome == Ack {
+			seen[op.TaskID] = true
+		}
+	}
+	return sortedKeys(seen)
+}
+
+// awaitCaughtUp waits until a node that was down returns, from its own
+// store, every given task as finished.
+func (s *scenario) awaitCaughtUp(node string, finished []string) bool {
+	started := time.Now()
+	behind := finished
+	for {
+		var still []string
+		for _, id := range behind {
+			if t, found, err := s.api.GetTask(node, id); err != nil || !found || !terminal(t.Status) {
+				still = append(still, id)
+			}
+		}
+		if len(still) == 0 {
+			s.t.Logf("%s holds all %d tasks finished before its restart, %s after it", node, len(finished), time.Since(started).Round(time.Millisecond))
+			return true
+		}
+		if time.Since(started) > catchUpTimeout {
+			s.problem("%s still lacks %d of %d finished tasks %s after its restart, for example %s",
+				node, len(still), len(finished), catchUpTimeout, still[0])
+			return false
+		}
+		behind = still
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// An attempt during which the machine has no local port to spare is void:
+// whatever it observed is discarded, nothing is reported as a violation, and
+// the scenario runs again.
+func TestChaos_AttemptWithoutPortsIsVoid(t *testing.T) {
+	attempts := 0
+	runScenario(t, func(s *scenario) {
+		attempts++
+		if attempts == 1 {
+			// What a client sees when the operating system refuses it a
+			// port, and the kind of failure that follows from it.
+			s.env.exhausted.Add(1)
+			s.problem("simulated: no write was acknowledged because no connection could be opened")
+		}
+	})
+	if attempts != 2 {
+		t.Fatalf("the scenario ran %d times, want a void attempt and a fair one", attempts)
+	}
+}

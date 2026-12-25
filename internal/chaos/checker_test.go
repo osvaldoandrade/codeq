@@ -1,0 +1,526 @@
+package chaos
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestCheck_ValidRunBreaksNothing(t *testing.T) {
+	rep := checkRun(validRun())
+	if !rep.OK() {
+		t.Fatalf("a valid run was rejected: %v", rep.Violations)
+	}
+	if len(rep.Notes) != 0 {
+		t.Fatalf("a valid run produced notes: %v", rep.Notes)
+	}
+}
+
+func TestCheck_EmptyRun(t *testing.T) {
+	if rep := Check(nil, FinalState{}, DefaultOptions()); !rep.OK() {
+		t.Fatalf("an empty run was rejected: %v", rep.Violations)
+	}
+}
+
+// A server that acknowledges a create it then loses (for example one that
+// answers before the write is committed) leaves the client with a task no
+// node can read. This is the evidence the harness exists to produce.
+func TestCheck_I1_AcknowledgedTaskLost(t *testing.T) {
+	r := validRun()
+	r.eachNode(func(n *NodeState) {
+		delete(n.Tasks, "t-a")
+		delete(n.Results, "t-a")
+	})
+	wantViolation(t, checkRun(r), i1, "acked-task-missing")
+}
+
+func TestCheck_I1_AcknowledgedTaskLostOnOneNode(t *testing.T) {
+	r := validRun()
+	delete(r.final.Nodes[2].Tasks, "u-b")
+	delete(r.final.Nodes[2].Results, "u-b")
+	rep := checkRun(r)
+	wantViolation(t, rep, i1, "acked-task-missing", i7)
+	if !strings.Contains(rep.Violations[0].Detail, "n3") {
+		t.Fatalf("the violation does not name the node: %s", rep.Violations[0])
+	}
+}
+
+func TestCheck_I1_TaskNotFinished(t *testing.T) {
+	r := validRun()
+	// The create was acknowledged and no worker ever received the task.
+	stuck := task("u-z", cmdMain, "z", 5000)
+	r.create(4990, 5010, Ack, Op{Logical: "z"}, &stuck)
+	r.finish(stuck, StatusPending, 0, "")
+	rep := checkRun(r)
+	wantViolation(t, rep, i1, "task-not-finished")
+	if !strings.Contains(rep.Violations[0].Detail, "create acknowledged: true") {
+		t.Fatalf("the violation hides that the create was acknowledged: %s", rep.Violations[0])
+	}
+}
+
+// The server acknowledged the result and the task is back to waiting: a
+// lease-expiry requeue computed from the task as it was before the result
+// overwrote the completion.
+func TestCheck_I1_AcknowledgedResultUndone(t *testing.T) {
+	r := validRun()
+	r.eachNode(func(n *NodeState) {
+		reopened := n.Tasks["u-d"]
+		reopened.Status, reopened.Location = StatusPending, "DELAYED_ZSET"
+		n.Tasks["u-d"] = reopened
+	})
+	rep := checkRun(r)
+	wantViolation(t, rep, i1, "acknowledged-result-undone")
+	if len(rep.Violations) != 1 {
+		t.Fatalf("want the one violation, got %v", rep.Violations)
+	}
+}
+
+// A task whose create was never acknowledged is not promised to exist, but
+// when it exists it has to finish like any other.
+func TestCheck_I1_UnacknowledgedTaskNotFinished(t *testing.T) {
+	r := validRun()
+	orphan := task("u-x", cmdMain, "x", 5000)
+	r.create(4990, 7990, Unknown, Op{Logical: "x"}, nil)
+	r.finish(orphan, StatusInProgress, 1, "")
+	rep := checkRun(r)
+	wantViolation(t, rep, i1, "task-not-finished")
+	if !strings.Contains(rep.Violations[0].Detail, "create acknowledged: false") {
+		t.Fatalf("the violation hides that the create was not acknowledged: %s", rep.Violations[0])
+	}
+}
+
+func TestCheck_I1_CompletedWithoutResult(t *testing.T) {
+	r := validRun()
+	r.eachNode(func(n *NodeState) { delete(n.Results, "u-b") })
+	wantViolation(t, checkRun(r), i1, "completed-without-result")
+}
+
+func TestCheck_I1_CompletedWithoutSubmission(t *testing.T) {
+	r := validRun()
+	for i := range r.ops {
+		if r.ops[i].Kind == KindResult && r.ops[i].TaskID == "u-b" {
+			r.ops[i].Outcome = Rejected
+		}
+	}
+	wantViolation(t, checkRun(r), i1, "completed-without-submission")
+}
+
+func TestCheck_I1_StoredResultWasRejected(t *testing.T) {
+	r := validRun()
+	// The server refused the late result of the first worker, yet stores it.
+	r.eachNode(func(n *NodeState) { n.Results["u-d"] = Result{Status: StatusCompleted, Token: "tok-d-late"} })
+	wantViolation(t, checkRun(r), i1, "stored-result-not-submitted")
+}
+
+func TestCheck_I1_FailedWithoutCause(t *testing.T) {
+	r := validRun()
+	r.eachNode(func(n *NodeState) {
+		dead := n.Tasks["u-c"]
+		dead.Status, dead.Attempts, dead.MaxAttempts = StatusFailed, 3, 100
+		n.Tasks["u-c"] = dead
+		delete(n.Results, "u-c")
+	})
+	wantViolation(t, checkRun(r), i1, "failed-without-cause")
+}
+
+func TestCheck_I1_DeliveredAfterFinish(t *testing.T) {
+	r := validRun()
+	// The task was completed under a valid lease at 620 ms; ten seconds
+	// later, long after that lease would have ended, it is handed out again.
+	r.claim(10_600, 10_620, "w1", "d-again", taskIdem, 2)
+	wantViolation(t, checkRun(r), i1, "delivered-after-finish")
+}
+
+func TestCheck_I1_FinishedTwice(t *testing.T) {
+	r := validRun()
+	// The first worker gave the task back, the second finished it under its
+	// lease. A stale copy of the first worker's result must not be
+	// acknowledged after that.
+	r.result(1300, 1320, Ack, "w1", "d3", "u-c", StatusCompleted, "tok-c-stale")
+	wantViolation(t, checkRun(r), i1, "finished-twice")
+}
+
+func TestCheck_I2_TwoDeliveriesFinished(t *testing.T) {
+	r := validRun()
+	// A second worker receives the task 50 ms after the first, and the
+	// server acknowledges the result of each.
+	r.claim(1350, 1370, "w2", "d-early", taskLapsed, 2)
+	r.result(1380, 1395, Ack, "w2", "d-early", "u-d", StatusCompleted, "tok-d-early")
+	r.result(1400, 1420, Ack, "w1", "d5", "u-d", StatusCompleted, "tok-d-first")
+	rep := checkRun(r)
+	wantViolation(t, rep, i2, "two-deliveries-finished", i1)
+	wantViolation(t, rep, i2, "delivered-under-valid-lease", i1)
+}
+
+// A late result that is accepted next to a legitimate redelivery is the
+// duplicate at-least-once delivery permits: the first lease may have expired
+// before the second claim.
+func TestCheck_I2_LateResultNextToRedeliveryIsTolerated(t *testing.T) {
+	r := validRun()
+	for i := range r.ops {
+		if r.ops[i].Token == "tok-d-late" {
+			r.ops[i].Outcome, r.ops[i].Start, r.ops[i].End = Ack, at(4400), at(4420)
+		}
+	}
+	if rep := checkRun(r); !rep.OK() {
+		t.Fatalf("a late result before a legitimate redelivery was rejected: %v", rep.Violations)
+	}
+}
+
+func TestCheck_I2_DeliveredUnderValidLease(t *testing.T) {
+	r := validRun()
+	// A second worker receives the task 200 ms after the first, which has
+	// neither answered nor run out of lease.
+	r.claim(1500, 1520, "w2", "d-early", taskLapsed, 2)
+	wantViolation(t, checkRun(r), i2, "delivered-under-valid-lease")
+}
+
+func TestCheck_I2_RedeliveryAfterAbandonIsAllowed(t *testing.T) {
+	r := validRun()
+	r.followup(KindAbandon, 1400, 1420, Unknown, "w1", "d5", "u-d")
+	r.claim(1500, 1520, "w2", "d-early", taskLapsed, 2)
+	if rep := checkRun(r); !rep.OK() {
+		t.Fatalf("a redelivery after an abandon of unknown outcome was rejected: %v", rep.Violations)
+	}
+}
+
+func TestCheck_I2_AcceptedFromNonHolder(t *testing.T) {
+	r := validRun()
+	// The first worker lost its lease; the second one holds the task from
+	// 6020 ms. The server must refuse the first worker's nack.
+	r.followup(KindNack, 6050, 6070, Ack, "w1", "d5", "u-d")
+	wantViolation(t, checkRun(r), i2, "accepted-from-non-holder")
+}
+
+func TestCheck_I3_CreateMadeTwoTasks(t *testing.T) {
+	r := validRun()
+	// The retry of the named create made a second task.
+	twin := task("u-a2", cmdMain, "a", 3260)
+	r.claim(3500, 3520, "w2", "d-twin", twin, 1)
+	r.result(3600, 3620, Ack, "w2", "d-twin", "u-a2", StatusCompleted, "tok-a2")
+	r.finish(twin, StatusCompleted, 1, "tok-a2")
+	wantViolation(t, checkRun(r), i3, "create-made-two-tasks")
+}
+
+func TestCheck_I3_IdempotencyKeyAnsweredWithTwoTasks(t *testing.T) {
+	r := validRun()
+	other := task("u-b2", cmdMain, "b", 460)
+	for i := range r.ops {
+		if r.ops[i].Kind == KindCreate && r.ops[i].IdemKey == "i-b" && r.ops[i].Start.Equal(at(450)) {
+			r.ops[i].Task = &other
+		}
+	}
+	r.claim(4000, 4020, "w2", "d-b2", other, 1)
+	r.result(4100, 4120, Ack, "w2", "d-b2", "u-b2", StatusCompleted, "tok-b2")
+	r.finish(other, StatusCompleted, 1, "tok-b2")
+	wantViolation(t, checkRun(r), i3, "idempotency-key-two-tasks")
+}
+
+func TestCheck_I3_CreateAnsweredWithOtherTask(t *testing.T) {
+	r := validRun()
+	for i := range r.ops {
+		if r.ops[i].Kind == KindCreate && r.ops[i].TaskID == "t-a" && r.ops[i].Outcome == Ack {
+			r.ops[i].Task = &taskIdem
+		}
+	}
+	rep := checkRun(r)
+	wantViolation(t, rep, i3, "create-answered-other-id")
+	wantViolation(t, rep, i3, "create-answered-other-task")
+}
+
+func TestCheck_I3_TaskCreatedTwice(t *testing.T) {
+	r := validRun()
+	// After a leader change the retried create wrote the task again.
+	r.eachNode(func(n *NodeState) {
+		again := n.Tasks["t-a"]
+		again.CreatedAt = at(3260)
+		n.Tasks["t-a"] = again
+	})
+	wantViolation(t, checkRun(r), i3, "task-created-twice")
+}
+
+func TestCheck_I4_CreatedWhileAnotherWaited(t *testing.T) {
+	r := validRun()
+	// A third task of the key is created at 2060 ms, before the first one
+	// is claimed at 2110 ms.
+	extra := task("u-k2", cmdDedup, "j", 2060)
+	extra.DedupKey = "k"
+	r.create(2055, 2075, Ack, Op{Logical: "j", DedupKey: "k", Command: cmdDedup}, &extra)
+	r.claim(2600, 2620, "w1", "d-k2", extra, 1)
+	r.result(2700, 2720, Ack, "w1", "d-k2", "u-k2", StatusCompleted, "tok-k2")
+	r.finish(extra, StatusCompleted, 1, "tok-k2")
+	wantViolation(t, checkRun(r), i4, "created-while-another-waited")
+}
+
+// Without a worker having seen the first claim, the checker cannot place the
+// release of the key and stays silent.
+func TestCheck_I4_FirstClaimUnseenIsInconclusive(t *testing.T) {
+	r := validRun()
+	// The only claim of the first task a worker saw reports three attempts,
+	// so an earlier claim, which released the key, went unseen.
+	for i := range r.ops {
+		if r.ops[i].Delivery == "d10" && r.ops[i].Kind == KindClaim {
+			r.ops[i].Task.Attempts = 3
+		}
+	}
+	extra := task("u-k2", cmdDedup, "j", 2060)
+	extra.DedupKey = "k"
+	r.claim(2150, 2170, "w2", "d-k2", extra, 1)
+	r.result(2180, 2195, Ack, "w2", "d-k2", "u-k2", StatusCompleted, "tok-k2")
+	r.finish(extra, StatusCompleted, 1, "tok-k2")
+	if rep := checkRun(r); !rep.OK() {
+		t.Fatalf("an inconclusive pair was rejected: %v", rep.Violations)
+	}
+}
+
+func TestCheck_I4_JoinedClaimedTask(t *testing.T) {
+	r := validRun()
+	// The key was released by the claim at 2120 ms; a create sent after
+	// that must not be answered with the claimed task.
+	r.create(2250, 2270, Ack, Op{Logical: "late", DedupKey: "k", Command: cmdDedup}, &taskDedup1)
+	wantViolation(t, checkRun(r), i4, "joined-claimed-task")
+}
+
+func TestCheck_I4_JoinedAnotherKey(t *testing.T) {
+	r := validRun()
+	r.create(2040, 2060, Ack, Op{Logical: "other", DedupKey: "another-key", Command: cmdDedup}, &taskDedup1)
+	wantViolation(t, checkRun(r), i4, "joined-another-key")
+}
+
+func TestCheck_I5_TwoTasksInOneSlot(t *testing.T) {
+	r := validRun()
+	// A new leader fired the slot of second 2 again, 500 ms after the first.
+	twin := task("s-2b", cmdTick, "", 2540)
+	r.claim(2650, 2670, "w1", "d-s2b", twin, 1)
+	r.result(2680, 2695, Ack, "w1", "d-s2b", "s-2b", StatusCompleted, "tok-s2b")
+	r.finish(twin, StatusCompleted, 1, "tok-s2b")
+	wantViolation(t, checkRun(r), i5, "two-tasks-in-one-slot")
+}
+
+func TestCheck_I5_SlotRecordedWithTwoTasks(t *testing.T) {
+	r := validRun()
+	other := task("s-2c", cmdTick, "", 3100)
+	r.claim(3200, 3220, "w1", "d-s2c", other, 1)
+	r.result(3230, 3245, Ack, "w1", "d-s2c", "s-2c", StatusCompleted, "tok-s2c")
+	r.finish(other, StatusCompleted, 1, "tok-s2c")
+	r.fired(3300, 2, "s-2c")
+	wantViolation(t, checkRun(r), i5, "slot-has-two-tasks")
+}
+
+func TestCheck_I5_TaskRecordedForTwoSlots(t *testing.T) {
+	r := validRun()
+	r.fired(3300, 3, "s-2")
+	wantViolation(t, checkRun(r), i5, "task-has-two-slots")
+}
+
+func TestCheck_I5_TaskCreatedBeforeItsSlot(t *testing.T) {
+	r := validRun()
+	early := task("s-5", cmdTick, "", 4500)
+	r.claim(4600, 4620, "w1", "d-s5", early, 1)
+	r.result(4630, 4645, Ack, "w1", "d-s5", "s-5", StatusCompleted, "tok-s5")
+	r.finish(early, StatusCompleted, 1, "tok-s5")
+	r.fired(5200, 5, "s-5")
+	wantViolation(t, checkRun(r), i5, "task-before-its-slot")
+}
+
+// A new leader fired the slot of second 2 again, late enough for the copy
+// to fall into the next second. The times alone look like a healthy
+// schedule; the schedule's own records give the copy away, because the
+// slots it could belong to are recorded with other tasks.
+func TestCheck_I5_TaskWithoutSlot(t *testing.T) {
+	r := validRun()
+	copyOfSlot2 := task("s-2x", cmdTick, "", 3100)
+	slot4 := task("s-4", cmdTick, "", 4050)
+	for _, extra := range []Task{copyOfSlot2, slot4} {
+		r.claim(4500, 4520, "w1", "d-"+extra.ID, extra, 1)
+		r.result(4530, 4545, Ack, "w1", "d-"+extra.ID, extra.ID, StatusCompleted, "tok-"+extra.ID)
+		r.finish(extra, StatusCompleted, 1, "tok-"+extra.ID)
+	}
+	// Slot 3 was skipped by design; slot 4 has its task. Had the copy been
+	// the task of slot 3, the record of slot 3 would name it.
+	r.fired(4700, 4, "s-4")
+	if rep := checkRun(r); !rep.OK() {
+		t.Fatalf("a task whose slot was never read was rejected: %v", rep.Violations)
+	}
+	r.fired(3500, 3, "s-3-other")
+	wantViolation(t, checkRun(r), i5, "task-without-slot")
+}
+
+func TestCheck_I5_ScheduleDidNotResume(t *testing.T) {
+	r := validRun()
+	kept := r.ops[:0]
+	for _, op := range r.ops {
+		if (op.Task != nil && op.Task.ID == "s-3") || op.TaskID == "s-3" || (op.Schedule != nil && op.Schedule.LastTaskID == "s-3") {
+			continue
+		}
+		kept = append(kept, op)
+	}
+	r.ops = kept
+	r.eachNode(func(n *NodeState) {
+		delete(n.Tasks, "s-3")
+		delete(n.Results, "s-3")
+	})
+	wantViolation(t, checkRun(r), i5, "schedule-did-not-resume")
+}
+
+func TestCheck_I5_SkippedWithoutSchedule(t *testing.T) {
+	r := validRun()
+	twin := task("s-2b", cmdTick, "", 2540)
+	r.finish(twin, StatusCompleted, 1, "")
+	if rep := Check(r.ops, r.final, DefaultOptions()); len(rep.Violations) != 1 || rep.Violations[0].Invariant != i1 {
+		t.Fatalf("want only the missing result of the extra task, got %v", rep.Violations)
+	}
+}
+
+func TestCheck_I6_NoWriteAfterFault(t *testing.T) {
+	r := validRun()
+	// Leave no create acknowledged in the fifteen seconds after the final heal.
+	for i := range r.ops {
+		if r.ops[i].Kind == KindCreate && r.ops[i].Logical == "p" {
+			r.ops[i].Start, r.ops[i].End = at(8100), at(23_500)
+		}
+	}
+	rep := checkRun(r)
+	wantViolation(t, rep, i6, "no-write-after-fault")
+	if len(rep.Violations) != 1 || !strings.Contains(rep.Violations[0].Detail, FaultFinalHeal) {
+		t.Fatalf("want one violation naming the fault, got %v", rep.Violations)
+	}
+}
+
+// A create sent before the fault ended says nothing about recovery.
+func TestCheck_I6_WriteSentBeforeTheFaultDoesNotCount(t *testing.T) {
+	r := validRun()
+	for i := range r.ops {
+		if r.ops[i].Kind == KindCreate && r.ops[i].Logical == "p" {
+			r.ops[i].Start = at(8005)
+		}
+	}
+	wantViolation(t, checkRun(r), i6, "no-write-after-fault")
+}
+
+func TestCheck_I7_NodesDisagreeOnTask(t *testing.T) {
+	r := validRun()
+	lagging := r.final.Nodes[1].Tasks["u-c"]
+	lagging.Attempts = 1
+	r.final.Nodes[1].Tasks["u-c"] = lagging
+	wantViolation(t, checkRun(r), i7, "nodes-disagree-on-task")
+}
+
+func TestCheck_I7_NodesDisagreeOnResult(t *testing.T) {
+	r := validRun()
+	r.final.Nodes[2].Results["u-c"] = Result{Status: StatusCompleted, Token: "tok-other"}
+	wantViolation(t, checkRun(r), i7, "nodes-disagree-on-result")
+}
+
+func TestCheck_I7_NodesDisagreeOnQueue(t *testing.T) {
+	r := validRun()
+	r.final.Nodes[0].Queues[cmdMain] = QueueStats{DLQ: 2}
+	wantViolation(t, checkRun(r), i7, "nodes-disagree-on-queue")
+}
+
+// A counter that still counts a finished task is a stale index entry, which
+// listings skip: worth a note, not a violation.
+func TestCheck_StaleCounterIsANote(t *testing.T) {
+	r := validRun()
+	r.eachNode(func(n *NodeState) { n.Queues[cmdMain] = QueueStats{Ready: 1, DLQ: 1} })
+	rep := checkRun(r)
+	if !rep.OK() {
+		t.Fatalf("a stale counter was reported as a violation: %v", rep.Violations)
+	}
+	if len(rep.Notes) != 3 || rep.Notes[0].Kind != NoteStaleCounter || !strings.Contains(rep.Notes[0].Detail, "1 ready") {
+		t.Fatalf("want one note per node about the stale counter, got %v", rep.Notes)
+	}
+}
+
+func TestCheck_NotesAStoreThatWentBackInTime(t *testing.T) {
+	r := validRun()
+	// n2 had returned the schedule after slot 9; 300 ms later it returns
+	// it after slot 1.
+	r.fired(9700, 1, "s-1")
+	rep := checkRun(r)
+	if !rep.OK() {
+		t.Fatalf("a backward read was reported as a violation: %v", rep.Violations)
+	}
+	if len(rep.Notes) != 1 || !rep.HasNote(NoteStoreWentBack) || !strings.Contains(rep.Notes[0].String(), "store-went-back: n2 returned") {
+		t.Fatalf("want one note about n2, got %v", rep.Notes)
+	}
+	// A store can go back to before the schedule's first slot.
+	blank := validRun()
+	blank.fired(9700, 0, "")
+	blank.ops[len(blank.ops)-1].Schedule.LastRunAt = time.Time{}
+	if rep := checkRun(blank); len(rep.Notes) != 1 || !strings.Contains(rep.Notes[0].Detail, "no slot at all") {
+		t.Fatalf("want a note about a store with no slot, got %v", rep.Notes)
+	}
+	// Another node that merely lags behind is not a store going backwards.
+	lagging := validRun()
+	lagging.fired(9700, 1, "s-1")
+	lagging.ops[len(lagging.ops)-1].Node = "n3"
+	if rep := checkRun(lagging); len(rep.Notes) != 0 || rep.HasNote(NoteStoreWentBack) {
+		t.Fatalf("a node that lags was reported: %v", rep.Notes)
+	}
+}
+
+// The server acknowledged a result that came as the lease ran out, and
+// then handed the task to another worker. No rule forbids a delivery after
+// an expired lease, so this is a note; it is still a result the server had.
+func TestCheck_NotesATaskDeliveredAgainAfterItsResult(t *testing.T) {
+	r := validRun()
+	for i := range r.ops {
+		if r.ops[i].Token == "tok-d-late" {
+			r.ops[i].Outcome, r.ops[i].Start, r.ops[i].End = Ack, at(4400), at(4420)
+		}
+	}
+	rep := checkRun(r)
+	if !rep.OK() {
+		t.Fatalf("a redelivery after a late result was reported as a violation: %v", rep.Violations)
+	}
+	if len(rep.Notes) != 1 || rep.Notes[0].Kind != NoteRedeliveredAfterResult ||
+		!strings.Contains(rep.Notes[0].Detail, "1 tasks") || !strings.Contains(rep.Notes[0].Detail, "u-d") {
+		t.Fatalf("want one note about u-d, got %v", rep.Notes)
+	}
+}
+
+func TestCheck_NotesReplicationFailuresAnsweredAsClientErrors(t *testing.T) {
+	r := validRun()
+	r.create(5000, 5010, Unknown, Op{Logical: "q"}, nil)
+	r.ops[len(r.ops)-1].Status = 400
+	r.ops[len(r.ops)-1].Error = "commit enqueue: raft apply: leadership lost while committing log"
+	r.create(5020, 5030, Unknown, Op{Logical: "q2"}, nil)
+	r.ops[len(r.ops)-1].Status = 503
+	r.ops[len(r.ops)-1].Error = "leader_unavailable"
+	rep := checkRun(r)
+	if !rep.OK() || len(rep.Notes) != 1 || rep.Notes[0].Kind != NoteClientErrorForReplication ||
+		!strings.Contains(rep.Notes[0].Detail, "1 writes") || !strings.Contains(rep.Notes[0].Detail, "leadership lost") {
+		t.Fatalf("want one note counting the 400, got violations %v and notes %v", rep.Violations, rep.Notes)
+	}
+}
+
+func TestViolation_TasksListsEveryTaskInvolved(t *testing.T) {
+	r := validRun()
+	twin := task("u-a2", cmdMain, "a", 3260)
+	r.finish(twin, StatusCompleted, 1, "")
+	var found *Violation
+	rep := checkRun(r)
+	for i := range rep.Violations {
+		if rep.Violations[i].Rule == "create-made-two-tasks" {
+			found = &rep.Violations[i]
+		}
+	}
+	if found == nil || len(found.Tasks()) != 2 || found.Tasks()[0] != "t-a" || found.Tasks()[1] != "u-a2" {
+		t.Fatalf("want a violation that involves t-a and u-a2, got %+v", rep.Violations)
+	}
+	if got := (Violation{Invariant: i6}).Tasks(); got != nil {
+		t.Fatalf("a violation about no task lists %v", got)
+	}
+}
+
+func TestViolation_String(t *testing.T) {
+	with := Violation{Invariant: i1, Rule: "acked-task-missing", Task: "t-a", Detail: "gone"}.String()
+	if with != "I1 acked-task-missing: task t-a: gone" {
+		t.Fatalf("String() = %q", with)
+	}
+	without := Violation{Invariant: i6, Rule: "no-write-after-fault", Detail: "stuck"}.String()
+	if without != "I6 no-write-after-fault: stuck" {
+		t.Fatalf("String() = %q", without)
+	}
+}

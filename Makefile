@@ -75,8 +75,8 @@ fmt: tools-lint ## Format code (gofumpt + gci + goimports); generated files are 
 	@golangci-lint fmt $(PKGS)
 
 .PHONY: vet
-vet: ## Run go vet, including the tagged performance scenarios.
-	$(GO) vet -tags=$(BENCH_TAG) $(PKGS)
+vet: ## Run go vet, including the tagged performance and fault-injection scenarios.
+	$(GO) vet -tags=$(BENCH_TAG),$(CHAOS_TAG) $(PKGS)
 
 # Linters with no finding anywhere in the repository. They are enforced on
 # every line, not only on new ones, so a clean category cannot regress. Add a
@@ -232,3 +232,18 @@ tidy-check: ## Fail when go.mod or go.sum differ from go mod tidy.
 .PHONY: clean
 clean: ## Remove build artifacts and coverage outputs.
 	rm -rf $(BIN_DIR) $(COVER_PROFILE) $(COVER_HTML)
+
+##@ Fault injection
+
+# The scenarios of internal/chaos start real server processes, so they are
+# behind this tag and a plain `go test ./...` never runs them.
+CHAOS_TAG  := chaos
+# Extra flags for the scenarios, e.g. CHAOS_ARGS='-chaos.seed=7 -run KillLeader'.
+CHAOS_ARGS ?=
+
+.PHONY: test-chaos test-chaos-long
+test-chaos: ## Run the fault-injection scenarios on three-node clusters (short set; docs/resilience.md).
+	$(GO) test -tags=$(CHAOS_TAG) -count=1 -timeout=15m -v ./internal/chaos/ $(CHAOS_ARGS)
+
+test-chaos-long: ## Run the fault-injection scenarios with five minutes of faults each.
+	$(GO) test -tags=$(CHAOS_TAG) -count=1 -timeout=90m -v ./internal/chaos/ -chaos.duration=5m $(CHAOS_ARGS)
