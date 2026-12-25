@@ -6,11 +6,14 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/testutil/hold"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
@@ -135,14 +138,31 @@ func (s *newLeaderSuite) leader(t *testing.T) (*raftTestNode, []*raftTestNode) {
 	return leader, others
 }
 
+// raise brings the cluster to the newest cluster version. It would not get there
+// by itself: the nodes have no HTTP address to ask each other for their build.
+func (s *newLeaderSuite) raise(t *testing.T) {
+	t.Helper()
+	newest := clusterversion.State{ID: "new-leader-suite", Version: clusterversion.Build().Max}
+	wait.Until(t, wait.DefaultTimeout, "every node to be at the newest cluster version", func() bool {
+		leader, _ := s.leader(t)
+		group, _ := leader.app.RaftGroups[0].(*raftpkg.DB)
+		if err := group.SetGuarded(newest.Encode(), group.LeadershipEpoch()); err != nil {
+			return false
+		}
+		return !slices.ContainsFunc(s.nodes, func(n *raftTestNode) bool { return n.app.ClusterReport().Current != newest.Version })
+	})
+}
+
 // TestRaftNewLeaderServesOnlyFromItsWholeLog sends writes over HTTP to a node
 // at the moment it has won an election and has applied nothing of what the
 // previous leader acknowledged. Every write is decided from a read, so each
 // one must wait and then be answered as the previous leader would have: the
 // acknowledged tasks for repeated creates, and no refusal for the holder of a
-// lease or an operator who names a task the store does not show yet (#814).
+// lease, or an operator or a producer who names a task the store does not show
+// yet (#814).
 func TestRaftNewLeaderServesOnlyFromItsWholeLog(t *testing.T) {
 	s := startNewLeaderSuite(t)
+	s.raise(t)
 	old, followers := s.leader(t)
 	const held, broken = `{"command":"HELD","payload":{},"taskId":"held"}`, `{"command":"BROKEN","payload":{},"taskId":"broken","maxAttempts":1}`
 	s.must(t, old, http.StatusAccepted, http.MethodPost, "/tasks", `{"command":"WARMUP","payload":{},"taskId":"warm-up"}`)
@@ -162,6 +182,7 @@ func TestRaftNewLeaderServesOnlyFromItsWholeLog(t *testing.T) {
 	for by, body := range creates {
 		acked[by] = s.must(t, old, http.StatusAccepted, http.MethodPost, "/tasks", body)
 	}
+	s.must(t, old, http.StatusAccepted, http.MethodPost, "/tasks", `{"command":"UNWANTED","payload":{},"taskId":"unwanted"}`)
 	s.must(t, old, http.StatusAccepted, http.MethodPost, "/tasks", held)
 	s.must(t, old, http.StatusOK, http.MethodPost, "/tasks/claim", `{"commands":["HELD"],"leaseSeconds":300}`)
 	s.must(t, old, http.StatusAccepted, http.MethodPost, "/tasks", broken)
@@ -184,6 +205,7 @@ func TestRaftNewLeaderServesOnlyFromItsWholeLog(t *testing.T) {
 	writes := []write{
 		{"result", "/tasks/held/result", `{"status":"COMPLETED","result":{"ok":true}}`, http.StatusOK},
 		{"requeue", "/admin/tasks/broken/requeue", "", http.StatusOK},
+		{"cancel", "/tasks/unwanted/cancel", "", http.StatusOK},
 	}
 	for by, body := range creates {
 		writes = append(writes, write{by, "/tasks", body, http.StatusAccepted})

@@ -222,6 +222,30 @@ func (c *fwdCluster) others(leader int) []int {
 	return out
 }
 
+// stopLeaderOfAll stops the node that leads every group and returns the two that
+// are left, once both know the new leader of each. The groups elect it one by one,
+// so the two usually share them.
+func (c *fwdCluster) stopLeaderOfAll(first int) []int {
+	c.t.Helper()
+	c.nodes[first].stop()
+	left := c.others(first)
+	var leads []int
+	wait.Until(c.t, 20*time.Second, "both to know the new leader of every group", func() bool {
+		var known bool
+		leads, known = c.settled()
+		for _, node := range left {
+			for _, group := range c.nodes[node].app.RaftGroups {
+				if id, _ := group.LeaderInfo(); id == c.nodes[first].id {
+					return false
+				}
+			}
+		}
+		return known
+	})
+	c.t.Logf("groups led by each node: %v", leads)
+	return left
+}
+
 type fwdResp struct {
 	status int
 	header http.Header
