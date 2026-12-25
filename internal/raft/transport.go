@@ -15,26 +15,35 @@ const (
 	transportTimeout = 10 * time.Second
 )
 
+// networkTransport is what hashicorp/raft uses of a transport between
+// processes. It looks for the last two by type assertion: a wrapper that lacks
+// them turns pre-votes off and leaves connections open, without an error.
+type networkTransport interface {
+	hraft.Transport
+	hraft.WithClose
+	hraft.WithPreVote
+}
+
 // openTransport builds the Raft network transport: on the caller's
 // StreamLayer in mux mode (every shard shares one listener), otherwise on
 // its own TCP listener at cfg.BindAddr.
-func openTransport(cfg Config) (hraft.Transport, error) {
+func openTransport(cfg Config) (networkTransport, error) {
 	if len(cfg.PeerDialAddrs) > 0 {
 		return openTransportDialing(cfg)
 	}
 	if cfg.StreamLayer != nil {
-		return hraft.NewNetworkTransport(cfg.StreamLayer, transportMaxPool, transportTimeout, os.Stderr), nil
+		return pipelineTransport{hraft.NewNetworkTransport(cfg.StreamLayer, transportMaxPool, transportTimeout, os.Stderr)}, nil
 	}
 	t, err := hraft.NewTCPTransport(cfg.BindAddr, nil, transportMaxPool, transportTimeout, os.Stderr)
 	if err != nil {
 		return nil, fmt.Errorf("tcp transport: %w", err)
 	}
-	return t, nil
+	return pipelineTransport{t}, nil
 }
 
 // openTransportDialing is openTransport for a node that reaches its peers at
 // cfg.PeerDialAddrs. The transport logs to stderr, as the default one does.
-func openTransportDialing(cfg Config) (hraft.Transport, error) {
+func openTransportDialing(cfg Config) (networkTransport, error) {
 	dialer := newPeerDialer(cfg.SelfID, cfg.PeerDialAddrs)
 	tc := &hraft.NetworkTransportConfig{
 		ServerAddressProvider: dialer,
@@ -56,7 +65,7 @@ func openTransportDialing(cfg Config) (hraft.Transport, error) {
 	// which a TCP transport knows only once it listens. Raft is not running
 	// yet, so nothing has asked.
 	dialer.local = t.LocalAddr()
-	return t, nil
+	return pipelineTransport{t}, nil
 }
 
 // peerDialer is the hashicorp/raft ServerAddressProvider behind

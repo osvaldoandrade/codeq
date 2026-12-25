@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	hraft "github.com/hashicorp/raft"
-
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
@@ -206,19 +204,15 @@ func TestOpen_PeerDialAddrsCarryEveryRPC(t *testing.T) {
 }
 
 // The provider is consulted for outgoing RPCs only; a node with no
-// PeerDialAddrs keeps the transport it always had.
+// PeerDialAddrs has none.
 func TestOpenTransport_DefaultHasNoAddressProvider(t *testing.T) {
 	trans, err := openTransport(Config{SelfID: "node-1", BindAddr: "127.0.0.1:0"})
 	if err != nil {
 		t.Fatalf("openTransport: %v", err)
 	}
-	nt, ok := trans.(*hraft.NetworkTransport)
-	if !ok {
-		t.Fatalf("transport is %T, want *hraft.NetworkTransport", trans)
-	}
-	defer func() { _ = nt.Close() }()
+	defer func() { _ = trans.Close() }()
 	// Without a provider EncodePeer returns the address it is given.
-	if got := string(nt.EncodePeer("node-2", "node-2.ns:7000")); got != "node-2.ns:7000" {
+	if got := string(trans.EncodePeer("node-2", "node-2.ns:7000")); got != "node-2.ns:7000" {
 		t.Fatalf("EncodePeer rewrote the peer address to %q", got)
 	}
 }
