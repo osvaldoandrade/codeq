@@ -102,7 +102,14 @@ func TestMembersOfANewLeader(t *testing.T) {
 	if put, del := second.Put(ctx, testMember("n5")), second.Delete(ctx, "n4"); !isNotLeader(put) || !isNotLeader(del) {
 		t.Fatalf("a follower wrote: %v and %v", put, del)
 	}
+	held, err := first.Leadership(ctx)
+	if _, none := second.Leadership(ctx); err != nil || !isNotLeader(none) {
+		t.Fatalf("leadership of the leader: %v, of the follower: %v", err, none)
+	}
 	f.elect()
+	if next, err := second.Leadership(ctx); err != nil || next == held {
+		t.Fatalf("the next leadership is %d, %v, after %d", next, err, held)
+	}
 	if err := second.Delete(ctx, "n4"); err != nil {
 		t.Fatal(err)
 	}

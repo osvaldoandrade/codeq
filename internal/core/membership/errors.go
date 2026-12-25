@@ -248,10 +248,10 @@ func (e *UnreachableError) Error() string {
 	return fmt.Sprintf("%s does not answer at %s: %v", e.ID, e.Addr, e.Cause)
 }
 
-// Unwrap gives the error the code domain.ErrMemberNotReady, and its cause.
-func (e *UnreachableError) Unwrap() []error {
-	return []error{domain.ErrMemberNotReady.Withf("%s", e.Error()), e.Cause}
-}
+// Unwrap gives the error the code domain.ErrMemberNotReady. It leaves out the
+// cause, which can be an answer that got lost: nothing depends on that one, and
+// the node can be asked again.
+func (e *UnreachableError) Unwrap() error { return domain.ErrMemberNotReady.Withf("%s", e.Error()) }
 
 // QuorumError refuses a removal that would leave a group with too few voters
 // that can confirm a write.

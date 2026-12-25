@@ -75,6 +75,13 @@ func (s *MemberStore) read() (members map[string]membership.Member, err error) {
 	return members, nil
 }
 
+// Leadership returns the leadership of the first shard that this node holds, once
+// its store has what the leaders before it committed. Every leadership has a
+// number of its own. On another node the error says who leads.
+func (s *MemberStore) Leadership(ctx context.Context) (uint64, error) {
+	return s.db.currentLeadership(ctx)
+}
+
 // Put stores the record of a member. A record that says the same already is
 // not written again. Only the leader of the first shard can, and only once it
 // holds what the leaders before it committed.

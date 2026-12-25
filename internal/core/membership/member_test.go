@@ -216,10 +216,11 @@ func TestAStepOnOtherMembersCanBeTriedAgain(t *testing.T) {
 
 func TestUnreachableMemberCanBeTriedAgain(t *testing.T) {
 	t.Parallel()
-	cause := errors.New("connection refused")
-	err := &UnreachableError{ID: "n4", Addr: "http://host-4:8080", Cause: cause}
-	if !errors.Is(err, cause) || domain.CodeOf(err) != domain.ErrMemberNotReady.Code || err.Error() != "n4 does not answer at http://host-4:8080: connection refused" {
-		t.Errorf("%v with the code %s", err, domain.CodeOf(err))
+	for _, cause := range []error{errors.New("connection refused"), domain.ErrOutcomeUnknown} {
+		err := &UnreachableError{ID: "n4", Addr: "http://host-4:8080", Cause: cause}
+		if domain.CodeOf(err) != domain.ErrMemberNotReady.Code || err.Error() != "n4 does not answer at http://host-4:8080: "+cause.Error() {
+			t.Errorf("%v with the code %s", err, domain.CodeOf(err))
+		}
 	}
 }
 

@@ -68,7 +68,7 @@ func (f *Forwarder) forward(c *gin.Context, st *requestState, target string) {
 func (f *Forwarder) relay(c *gin.Context, st *requestState, target string) {
 	start := time.Now()
 	st.spendWait(start)
-	timeout := f.timeout + time.Duration(st.waitSeconds)*time.Second
+	timeout := f.timeout + st.longer + time.Duration(st.waitSeconds)*time.Second
 	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
 	defer cancel()
 
@@ -263,7 +263,7 @@ func (f *Forwarder) record(c *gin.Context, result, target string, status int, el
 }
 
 // withoutURL returns what went wrong without the method and the URL that
-// http.Client puts before it: the line has the route, and the query is the
+// http.Client puts before it: a log line has the route, and the query is the
 // client's.
 func withoutURL(err error) error {
 	var failed *url.Error
