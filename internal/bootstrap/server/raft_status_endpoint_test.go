@@ -130,7 +130,7 @@ type singleNodeRaftApp struct {
 func openSingleNodeRaftApp(t *testing.T) singleNodeRaftApp {
 	t.Helper()
 	port := pickContiguousFreePorts(t, 1)
-	pcfg, _ := json.Marshal(map[string]any{"path": t.TempDir() + "/pebble"})
+	pcfg := raftStorage(t.TempDir()+"/pebble", 1, false)
 	cfg := &config.Config{
 		Port:                               0,
 		Timezone:                           "UTC",

@@ -158,7 +158,7 @@ func probeWrite(serverURL string) int {
 
 func newRaftAppFor307(t *testing.T, id string, peers, httpAddrs map[string]string, bootstrap bool) (*Application, error) {
 	t.Helper()
-	pcfg, _ := json.Marshal(map[string]any{"path": t.TempDir() + "/pebble"})
+	pcfg := raftStorage(t.TempDir()+"/pebble", 1, false)
 	cfg := &config.Config{
 		Port:                               0,
 		Timezone:                           "UTC",

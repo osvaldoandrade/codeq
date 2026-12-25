@@ -22,7 +22,7 @@ import (
 // Single-node bootstrap; multi-node failover lives in T9.
 func TestNewApplication_RaftEnabled(t *testing.T) {
 	dir := t.TempDir()
-	pcfg, _ := json.Marshal(map[string]any{"path": dir + "/pebble"})
+	pcfg := raftStorage(dir+"/pebble", 1, false)
 
 	cfg := &config.Config{
 		Port:                               0,
