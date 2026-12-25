@@ -331,20 +331,19 @@ func (rt *pebbleRuntime) openRaft() error {
 	if err := rt.readJoining(); err != nil {
 		return err
 	}
+	retain := rt.snapshotRetain()
+	metrics.RaftSnapshotRetain.Set(float64(retain))
+	groups := rt.raftConfigs(retain)
+	if err := rt.recoverGroups(groups); err != nil {
+		return err
+	}
 	mux, err := openMuxAcceptor(rt.cfg, rt.tls.raft, rt.logger)
 	if err != nil {
 		return err
 	}
 	rt.mux = mux
-	retain := rt.snapshotRetain()
-	metrics.RaftSnapshotRetain.Set(float64(retain))
 	for i, shardDB := range rt.dbs {
-		var guard *raftpkg.KeyGuard
-		if i == 0 {
-			// The cluster record lives in the first shard.
-			guard = rt.member.guard()
-		}
-		rdb, err := rt.openRaftShard(i, shardDB, retain, guard)
+		rdb, err := rt.openRaftShard(i, shardDB, groups[i])
 		if err != nil {
 			return err
 		}
@@ -470,22 +469,33 @@ func openMuxAcceptor(cfg *config.Config, security *raftpkg.Security, logger *slo
 	return acc, nil
 }
 
-func (rt *pebbleRuntime) openRaftShard(idx int, shardDB *pebblestore.DB, snapshotRetain int, guard *raftpkg.KeyGuard) (*raftpkg.DB, error) {
-	raftCfg := raftSettings(rt.cfg)
-	raftCfg.Logger = rt.logger.With("shard", idx)
-	raftCfg.Path = shardDataPath(rt.pc, idx)
-	raftCfg.HTTPAddr = rt.directory.Of
-	// Resolved by snapshotRetain; zero selects the raft package default (2).
-	raftCfg.SnapshotRetain = snapshotRetain
-	raftCfg.StoreMarks = shardDB.OpenMarks()
-	raftCfg.Applied = shardDB.NoteApplied
-	raftCfg.Guard = guard
+// raftConfigs returns the settings of every shard's Raft group, without those of
+// its transport.
+func (rt *pebbleRuntime) raftConfigs(snapshotRetain int) []raftpkg.Config {
+	groups := make([]raftpkg.Config, len(rt.dbs))
+	for i, shardDB := range rt.dbs {
+		raftCfg := raftSettings(rt.cfg)
+		raftCfg.Logger = rt.logger.With("shard", i)
+		raftCfg.Path = shardDataPath(rt.pc, i)
+		raftCfg.HTTPAddr = rt.directory.Of
+		// Resolved by snapshotRetain; zero selects the raft package default (2).
+		raftCfg.SnapshotRetain = snapshotRetain
+		raftCfg.StoreMarks = shardDB.OpenMarks()
+		raftCfg.Applied = shardDB.NoteApplied
+		if hook := raftBeforeApply; hook != nil {
+			raftCfg.BeforeApply = func(index uint64) { hook(rt.cfg.Raft.SelfID, index) }
+		}
+		groups[i] = raftCfg
+	}
+	// The cluster record lives in the first shard.
+	groups[0].Guard = rt.member.guard()
+	return groups
+}
+
+func (rt *pebbleRuntime) openRaftShard(idx int, shardDB *pebblestore.DB, raftCfg raftpkg.Config) (*raftpkg.DB, error) {
 	raftCfg.Security = rt.tls.raft
 	if err := applyShardTransport(rt.cfg, rt.mux, idx, &raftCfg); err != nil {
 		return nil, err
-	}
-	if hook := raftBeforeApply; hook != nil {
-		raftCfg.BeforeApply = func(index uint64) { hook(rt.cfg.Raft.SelfID, index) }
 	}
 	rdb, err := raftpkg.OpenWithPebble(rt.bgCtx, raftCfg, shardDB.Writer())
 	if err != nil {

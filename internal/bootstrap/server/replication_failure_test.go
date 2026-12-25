@@ -109,8 +109,9 @@ func goesOn(route string) bool {
 // that changes its members. This node leads it, and a step with its members
 // fails like every other write.
 type failingGroup struct {
-	store *pebblestore.MemberStore
-	raft  *failingRaft
+	membersapp.Groups // what a recovery asks for, which none of the routes here does
+	store             *pebblestore.MemberStore
+	raft              *failingRaft
 }
 
 const (
@@ -121,7 +122,6 @@ const (
 func (failingGroup) Self() string      { return "node-1" }
 func (failingGroup) Count() int        { return 1 }
 func (failingGroup) Leader(int) string { return "node-1" }
-func (failingGroup) Arrived() error    { return nil }
 
 func (failingGroup) View(context.Context) (membership.Node, error) {
 	return membership.Node{ID: "node-1", Cluster: failingCluster, Groups: []membership.Group{{Leader: "node-1"}}}, nil

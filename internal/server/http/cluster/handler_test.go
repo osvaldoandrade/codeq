@@ -46,6 +46,10 @@ type fakeService struct {
 	err error
 	// upgrading is why the cluster cannot do anything yet.
 	upgrading error
+	// lost says that the cluster has lost its quorum, and restart which node
+	// has to start again for a removal then.
+	lost    bool
+	restart string
 }
 
 func (s *fakeService) Available() error { return s.upgrading }
@@ -66,6 +70,14 @@ func (s *fakeService) Add(_ context.Context, m membership.Member, by string, wit
 func (s *fakeService) Remove(_ context.Context, id, by string, force bool) (membership.Outcome, error) {
 	s.got = asked{id: id, by: by, force: force}
 	return s.outcome()
+}
+
+func (s *fakeService) RemoveLost(_ context.Context, id, by string) (membership.Outcome, bool, error) {
+	if !s.lost {
+		return membership.Outcome{}, false, nil
+	}
+	s.got = asked{id: id, by: by}
+	return membership.Outcome{ID: id, Groups: 2, Changed: true, Restart: s.restart}, s.err == nil, s.err
 }
 
 func (s *fakeService) Transfer(_ context.Context, to, by string) (membership.Outcome, error) {
@@ -96,7 +108,7 @@ func ask(service Service, method, path, body string) *httptest.ResponseRecorder 
 	available, clustered := middleware.RequireAvailable(h.Available), middleware.RequireAvailable(h.Clustered)
 	routes.GET("/members", available, h.Members)
 	routes.POST("/members", available, h.Add)
-	routes.DELETE("/members/:"+IDParam, available, h.Remove)
+	routes.DELETE("/members/:"+IDParam, h.RemoveLost, available, h.Remove)
 	routes.POST("/transfer", available, h.Transfer)
 	routes.GET("/node", clustered, h.View)
 	routes.POST("/node/welcome", clustered, h.Welcome)
@@ -207,6 +219,34 @@ func TestTheRoutesDuringAnUpgrade(t *testing.T) {
 		rec := ask(service, method, path, oneStep)
 		if refused := strings.Contains(rec.Body.String(), "feature_unavailable"); rec.Code != want || refused != (want != http.StatusOK) || refused && service.got.by != "" {
 			t.Errorf("%s: %d %s", route, rec.Code, rec.Body)
+		}
+	}
+}
+
+// Without a quorum the node that is asked for a forced removal answers itself,
+// also when the cluster has stopped in the middle of an upgrade. It answers no
+// other request that way.
+func TestAForcedRemovalWithoutAQuorum(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		service fakeService
+		query   string
+		status  int
+		answer  string
+	}{
+		"it has to start again":  {fakeService{lost: true, restart: "n1"}, "?force=true", http.StatusAccepted, `"restart":"n1"`},
+		"nothing is left to do":  {fakeService{lost: true}, "?force=true", http.StatusOK, `{"id":"n4","groups":2,"changed":true}`},
+		"during an upgrade":      {fakeService{lost: true, restart: "n1", upgrading: domain.ErrFeatureUnavailable}, "?force=true", http.StatusAccepted, `"restart":"n1"`},
+		"the member is not lost": {fakeService{lost: true, err: &membership.NotLostError{ID: "n4", Reason: "it answers"}}, "?force=true", http.StatusConflict, `"error":"member_refused"`},
+		"without force":          {fakeService{lost: true, err: domain.ErrLeaderUnavailable}, "", http.StatusServiceUnavailable, `"error":"leader_unavailable"`},
+		"nobody can tell":        {fakeService{lost: true}, "?force=1", http.StatusBadRequest, `"field":"force"`},
+		"there is a leader":      {fakeService{upgrading: domain.ErrFeatureUnavailable}, "?force=true", http.StatusServiceUnavailable, `"error":"feature_unavailable"`},
+	} {
+		if rec := ask(&tc.service, http.MethodDelete, member+tc.query, ""); rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.answer) {
+			t.Errorf("%s: %d %s, want %d with %s", name, rec.Code, rec.Body, tc.status, tc.answer)
+		}
+		if tc.service.restart != "" && (tc.service.got.id != "n4" || tc.service.got.by != "ops") {
+			t.Errorf("%s: the service was asked for %+v", name, tc.service.got)
 		}
 	}
 }

@@ -147,8 +147,12 @@ func SetupMappings(app *Application) {
 		cluster.Use(middleware.RequireAvailable(clusterHandler.Available))
 		cluster.GET("/cluster/members", fwd.Single(), clusterHandler.Members)
 		cluster.POST("/cluster/members", control, fwd.Longer(clusterhttp.AddTimeout), clusterHandler.Add)
-		cluster.DELETE("/cluster/members/:"+clusterhttp.IDParam, control, fwd.Longer(clusterhttp.ChangeTimeout), clusterHandler.Remove)
 		cluster.POST("/cluster/transfer", control, fwd.Longer(clusterhttp.ChangeTimeout), clusterHandler.Transfer)
+		// A member that is lost for good can be left behind without a leader. No
+		// leader means that the cluster version cannot rise, so the route does not
+		// ask for one first.
+		admin(middleware.RequireScope(auth.ScopeOperator)).DELETE("/cluster/members/:"+clusterhttp.IDParam, control, clusterHandler.RemoveLost,
+			middleware.RequireAvailable(clusterHandler.Available), fwd.Longer(clusterhttp.ChangeTimeout), clusterHandler.Remove)
 		// What that leader asks of one node, which can be the one it adds.
 		node := unattached.Group("/admin/cluster/node", middleware.AuthMiddleware(app.ProducerValidator, app.Config),
 			middleware.RequireScope(auth.ScopeOperator), middleware.RequireAvailable(clusterHandler.Clustered))

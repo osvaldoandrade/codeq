@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 )
 
 // LostAfter is for how long a node must have heard of no leader before it can be
@@ -99,6 +101,16 @@ func (r Recovery) Without(lost, self string, groups []Stalled) (next Recovery, c
 
 // Leaves reports whether a node is one of the lost.
 func (r Recovery) Leaves(id string) bool { return slices.Contains(r.Lost, id) }
+
+// CheckLost judges the answer that came from the address of a member that is
+// said to be lost. Another node may have that address by now. A build that does
+// not say who it is counts as the member.
+func CheckLost(id, addr string, r clusterversion.Report) error {
+	if r.NodeID != "" && r.NodeID != id {
+		return nil
+	}
+	return &NotLostError{ID: id, Reason: "it answers at " + addr}
+}
 
 func (g Stalled) has(id string) bool {
 	return slices.ContainsFunc(g.Servers, func(s Server) bool { return s.ID == id })

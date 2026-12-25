@@ -1,0 +1,88 @@
+package server
+
+import (
+	"bytes"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/membership"
+	"github.com/osvaldoandrade/codeq/internal/memberaddr"
+	"github.com/osvaldoandrade/codeq/internal/peerversion"
+	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
+	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
+	"github.com/osvaldoandrade/codeq/pkg/config"
+)
+
+// A node was told to go on without node-2 and starts again. It does not when
+// anything shows that the quorum was not lost, and forgets the order then. An
+// order it cannot carry out stays, and the start fails.
+func TestAPlannedRecoveryIsCheckedAgain(t *testing.T) {
+	answers, another := nodeThatSays(t, `{"nodeId":"node-2"}`), nodeThatSays(t, `{"nodeId":"node-9"}`)
+	nameless := nodeThatSays(t, `{"version":"0.6.0"}`) // an earlier release
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	// The store of the test has no log: its group ends at entry zero.
+	planned := func(last uint64) membership.Recovery {
+		return membership.Recovery{Lost: []string{"node-2"}, Groups: []membership.Remainder{{
+			Last: membership.Entry{Index: last}, Servers: []membership.Server{{ID: "node-1", RaftAddr: "127.0.0.1:7000", Voter: true}},
+		}}}
+	}
+	for name, tc := range map[string]struct {
+		plan membership.Recovery
+		addr string // of the lost node
+		void string // the reason in the log
+		err  string
+	}{
+		"there is none":             {addr: answers},
+		"the log has moved on":      {plan: planned(5), addr: down.URL, void: "a leader has written to the log since"},
+		"the lost node is there":    {plan: planned(0), addr: answers, void: "it answers at " + answers},
+		"it cannot be carried out":  {plan: planned(0), addr: down.URL, err: "raft shard 0: go on without the lost members"},
+		"another one has answered":  {plan: planned(0), addr: another, err: "raft shard 0: go on without the lost members"},
+		"the lost node has no name": {plan: planned(0), addr: nameless, void: "it answers at " + nameless},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, nil))
+			db, err := pebblestore.Open(pebblestore.Options{Path: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+			if len(tc.plan.Lost) > 0 {
+				if err := datadir.PlanRecovery(db.Raw(), tc.plan); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg := &config.Config{Raft: config.RaftConfig{Enabled: true, SelfID: "node-1", PeerHTTPAddrs: map[string]string{"node-2": tc.addr}}}
+			directory := memberaddr.New(func() (map[string]membership.Member, error) { return nil, nil }, cfg.Raft.PeerHTTPAddrs, logger)
+			rt := &pebbleRuntime{
+				cfg: cfg, pc: pebbleConfig{Path: t.TempDir(), NumShards: 1}, logger: logger, bgCtx: t.Context(), directory: directory,
+				peers: peerversion.New(directory.Of, nil), dbs: []*pebblestore.DB{db},
+				member: newClusterMember(cfg, "", clusterversion.NewGate(), nil, logger),
+			}
+			err = rt.recoverGroups(rt.raftConfigs(1))
+			if (err != nil) != (tc.err != "") || err != nil && !strings.Contains(err.Error(), tc.err) {
+				t.Fatalf("error = %v, want %q", err, tc.err)
+			}
+			if said := strings.Contains(logs.String(), eventRecoveryVoid); said != (tc.void != "") || !strings.Contains(logs.String(), tc.void) {
+				t.Errorf("the log has %q, want %q", logs.String(), tc.void)
+			}
+			if left, err := datadir.Recovery(db.Raw()); err != nil || (len(left.Lost) > 0) != (tc.err != "") {
+				t.Errorf("the order that is left: %+v, %v", left, err)
+			}
+		})
+	}
+}
+
+// nodeThatSays answers every request with the same body.
+func nodeThatSays(t *testing.T, version string) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, version) }))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}

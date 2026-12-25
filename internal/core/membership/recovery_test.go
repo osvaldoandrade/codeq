@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -112,6 +113,17 @@ func TestARecoveryIsVoidOnceALogHasMovedOn(t *testing.T) {
 	}
 	if plan.Fits(Ends(before[:1])) {
 		t.Error("the recovery counts for fewer groups than it was planned for")
+	}
+}
+
+// Whoever answers for a lost member is that member, unless it says otherwise.
+func TestCheckLost(t *testing.T) {
+	t.Parallel()
+	for answers, lost := range map[string]bool{"n2": false, "": false, "n9": true} {
+		err := CheckLost("n2", "http://n2", clusterversion.Report{NodeID: answers})
+		if lost != (err == nil) {
+			t.Errorf("%q answers for n2: %v", answers, err)
+		}
 	}
 }
 

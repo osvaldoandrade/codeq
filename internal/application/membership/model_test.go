@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	core "github.com/osvaldoandrade/codeq/internal/core/membership"
@@ -47,6 +48,8 @@ type model struct {
 
 type modelGroup struct {
 	leader string
+	// since is when the group lost its last leader.
+	since time.Time
 	// last is the last entry of the log, and config the last configuration.
 	last, config uint64
 	servers      []core.Server
@@ -68,6 +71,8 @@ type modelNode struct {
 	members [][]core.Server
 	// turn is shared by everything that runs on the node.
 	turn *Turn
+	// recovery is what the node does when it starts the next time.
+	recovery core.Recovery
 }
 
 // newModel builds a cluster of members n1 to n<voters>, one group for each
@@ -165,7 +170,7 @@ func (m *model) asked(id string) {
 func (m *model) elect(group int) {
 	g := m.groups[group]
 	was := g.leader
-	g.leader = ""
+	g.leader, g.since = "", time.Now()
 	if group == 0 {
 		m.leads++
 	}
@@ -180,13 +185,14 @@ func (m *model) elect(group int) {
 	}
 }
 
-// kill ends the process of a node. The groups it led elect another one.
+// kill ends the process of a node. The groups it led elect another one. A
+// leader whose quorum has gone with the node steps down.
 func (m *model) kill(id string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.nodes[id].down = true
 	for i, g := range m.groups {
-		if g.leader == id {
+		if g.leader == id || g.leader != "" && !m.quorum(g) {
 			m.elect(i)
 		}
 	}
@@ -470,6 +476,40 @@ func (g modelGroups) Arrived() error {
 	defer g.m.mu.Unlock()
 	g.m.nodes[g.node].joining = false
 	return nil
+}
+
+func (g modelGroups) Stalled() (groups []core.Stalled, err error) {
+	return groups, g.alive(func() error {
+		g.m.mu.Lock()
+		defer g.m.mu.Unlock()
+		n := g.m.nodes[g.node]
+		for i, group := range g.m.groups {
+			stalled := core.Stalled{Last: core.Entry{Index: n.holds[i], Term: 1}, Servers: slices.Clone(n.members[i])}
+			if group.leader == "" {
+				stalled.Silent = time.Since(group.since)
+			}
+			groups = append(groups, stalled)
+		}
+		return nil
+	})
+}
+
+func (g modelGroups) Recovery() (r core.Recovery, err error) {
+	return r, g.alive(func() error {
+		g.m.mu.Lock()
+		defer g.m.mu.Unlock()
+		r = g.m.nodes[g.node].recovery
+		return nil
+	})
+}
+
+func (g modelGroups) Plan(r core.Recovery) error {
+	return g.do("plan", func() error {
+		g.m.mu.Lock()
+		defer g.m.mu.Unlock()
+		g.m.nodes[g.node].recovery = r
+		return nil
+	})
 }
 
 func (g modelGroups) Lead(context.Context) (lead Lead, err error) {

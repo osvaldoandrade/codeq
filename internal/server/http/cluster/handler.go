@@ -46,6 +46,9 @@ type Service interface {
 	Members(ctx context.Context) (membership.Overview, error)
 	Add(ctx context.Context, m membership.Member, by string, within time.Duration) (membership.Outcome, error)
 	Remove(ctx context.Context, id, by string, force bool) (membership.Outcome, error)
+	// RemoveLost is Remove once the quorum is lost. planned is false while it is
+	// not, and then nothing has happened.
+	RemoveLost(ctx context.Context, id, by string) (outcome membership.Outcome, planned bool, err error)
 	Transfer(ctx context.Context, to, by string) (membership.Outcome, error)
 
 	View(ctx context.Context) (membership.Node, error)
@@ -113,6 +116,25 @@ func (h *Handler) Remove(c *gin.Context) {
 	}
 	outcome, err := h.service.Remove(leaderforward.WithCaller(c), c.Param(IDParam), middleware.Subject(c), force)
 	answer(c, outcome, err)
+}
+
+// RemoveLost answers a forced removal when the quorum of the cluster is lost.
+// Remove needs a leader and there is none, so the node that was asked is told to
+// go on without the member. It does when it starts the next time, and until then
+// the answer is 202. Remove answers every other request.
+func (h *Handler) RemoveLost(c *gin.Context) {
+	if force, err := wantsForce(c); err != nil || !force || h.service == nil {
+		return
+	}
+	outcome, planned, err := h.service.RemoveLost(leaderforward.WithCaller(c), c.Param(IDParam), middleware.Subject(c))
+	switch {
+	case err != nil:
+		apierror.Write(c, err)
+	case planned && outcome.Restart != "":
+		c.AbortWithStatusJSON(http.StatusAccepted, outcome)
+	case planned:
+		c.AbortWithStatusJSON(http.StatusOK, outcome)
+	}
 }
 
 // Transfer hands the leadership of every group to one member. The body can name

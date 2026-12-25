@@ -65,6 +65,13 @@ type Groups interface {
 	Take(ctx context.Context, group int, step core.Step) (core.Group, error)
 	// Arrived ends what core.Node.Joining says.
 	Arrived() error
+	// Stalled returns what this node knows about every group when it hears no
+	// leader, and since when.
+	Stalled() ([]core.Stalled, error)
+	// Recovery returns what this node was told to do with its groups when it
+	// starts the next time. The zero value is nothing. Plan replaces it.
+	Recovery() (core.Recovery, error)
+	Plan(r core.Recovery) error
 }
 
 // Lead is one leadership of the first group. It ends with the leadership and
@@ -190,7 +197,9 @@ func (s *Service) Members(ctx context.Context) (core.Overview, error) {
 	if err != nil {
 		return core.Overview{}, err
 	}
-	return core.NewOverview(own, s.reports(ctx, own), s.Address, records), nil
+	overview := core.NewOverview(own, s.reports(ctx, own), s.Address, records)
+	overview.Recovery, err = s.planned()
+	return overview, err
 }
 
 // elsewhere returns the error that names the leader of the first group when
