@@ -65,19 +65,20 @@ func (s *awaitScheduler) AwaitManyTasks(ctx, wait context.Context, _ string, _ [
 	return s.many(ctx, wait, max)
 }
 
+// readyServer is a server that knows the token of openReadyStream.
+func readyServer(scheduler Scheduler) *Server {
+	return New(scheduler, nil, mapValidator{readyToken: &auth.Claims{
+		Subject: "w", EventTypes: []string{"*"}, Scopes: []string{"codeq:claim", "codeq:result", "codeq:heartbeat"}, Raw: map[string]any{"tenantId": "tenant-a"},
+	}}, nil, 60)
+}
+
 // openReadyStream runs Stream for an authenticated worker. ended receives what
 // Stream returned.
-func openReadyStream(t *testing.T, scheduler Scheduler, configure ...func(*Server)) (stream *readyStream, hangUp context.CancelFunc, ended <-chan error) {
+func openReadyStream(t *testing.T, srv *Server) (stream *readyStream, hangUp context.CancelFunc, ended <-chan error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	stream = &readyStream{ctx: ctx, in: make(chan *workerpb.WorkerEvent, 8), sent: make(chan *workerpb.ServerEvent, 8)}
-	srv := New(scheduler, nil, mapValidator{readyToken: &auth.Claims{
-		Subject: "w", EventTypes: []string{"*"}, Scopes: []string{"codeq:claim", "codeq:result", "codeq:heartbeat"}, Raw: map[string]any{"tenantId": "tenant-a"},
-	}}, nil, 60)
-	for _, set := range configure {
-		set(srv)
-	}
 	done := make(chan error, 1)
 	go func() { done <- srv.Stream(stream) }()
 	stream.in <- &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: readyToken}}}
@@ -116,7 +117,7 @@ func requireEnded(t *testing.T, ended <-chan error, want error) {
 
 func TestReadyIsAnsweredWithWhatTheClaimReturned(t *testing.T) {
 	t.Parallel()
-	stream, _, _ := openReadyStream(t, &awaitScheduler{
+	stream, _, _ := openReadyStream(t, readyServer(&awaitScheduler{
 		one: func(_, _ context.Context) (*domain.Task, error) { return &domain.Task{ID: "single"}, nil },
 		many: func(_, _ context.Context, max int) ([]*domain.Task, error) {
 			if max != 3 {
@@ -124,7 +125,7 @@ func TestReadyIsAnsweredWithWhatTheClaimReturned(t *testing.T) {
 			}
 			return []*domain.Task{{ID: "first"}, {ID: "second"}}, nil
 		},
-	})
+	}))
 	stream.ready(0)
 	if got := stream.next(t).GetTask().GetTask().GetId(); got != "single" {
 		t.Fatalf("assigned %q", got)
@@ -142,10 +143,10 @@ func TestReadyIsAnsweredWithWhatTheClaimReturned(t *testing.T) {
 func TestFailedClaimIsAnErrorEvent(t *testing.T) {
 	t.Parallel()
 	lost, want := fmt.Errorf("claim: %w", domain.ErrLeaderUnavailable), domain.ErrLeaderUnavailable
-	stream, _, _ := openReadyStream(t, &awaitScheduler{
+	stream, _, _ := openReadyStream(t, readyServer(&awaitScheduler{
 		one:  func(_, _ context.Context) (*domain.Task, error) { return nil, lost },
 		many: func(_, _ context.Context, _ int) ([]*domain.Task, error) { return nil, lost },
-	})
+	}))
 	for _, count := range []int32{1, 2} {
 		stream.ready(count)
 		if got := stream.next(t).GetError(); got.GetCode() != want.Code || got.GetMessage() != want.Message {
@@ -190,7 +191,7 @@ func TestFailedClaimOfAnEndedStreamIsOnlyLogged(t *testing.T) {
 func TestWaitingReadysEndWhenTheWorkerClosesItsSide(t *testing.T) {
 	t.Parallel()
 	waiting := make(chan struct{}, 2)
-	stream, _, ended := openReadyStream(t, &awaitScheduler{
+	stream, _, ended := openReadyStream(t, readyServer(&awaitScheduler{
 		one: func(ctx, wait context.Context) (*domain.Task, error) {
 			waiting <- struct{}{}
 			<-wait.Done()
@@ -204,7 +205,7 @@ func TestWaitingReadysEndWhenTheWorkerClosesItsSide(t *testing.T) {
 			<-wait.Done()
 			return nil, nil
 		},
-	})
+	}))
 	stream.ready(1)
 	stream.ready(2)
 	<-waiting
@@ -222,14 +223,14 @@ func TestWaitingReadysEndWhenTheWorkerClosesItsSide(t *testing.T) {
 func TestWaitingReadysEndWithTheStream(t *testing.T) {
 	t.Parallel()
 	waiting := make(chan struct{}, 1)
-	stream, hangUp, ended := openReadyStream(t, &awaitScheduler{
+	stream, hangUp, ended := openReadyStream(t, readyServer(&awaitScheduler{
 		one: func(ctx, wait context.Context) (*domain.Task, error) {
 			waiting <- struct{}{}
 			<-wait.Done()
 			<-ctx.Done()
 			return nil, ctx.Err()
 		},
-	})
+	}))
 	stream.ready(1)
 	<-waiting
 	hangUp()

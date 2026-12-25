@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"testing"
 	"time"
@@ -11,11 +12,13 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
+	"github.com/osvaldoandrade/codeq/internal/testutil/hold"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
+	"github.com/osvaldoandrade/codeq/pkg/workerclient"
 )
 
 // oneAMinute is a bucket that gives burst requests and practically no more
@@ -232,6 +235,67 @@ func TestEveryReadyOverTheRateGetsItsTaskE2E(t *testing.T) {
 	}
 	if took := time.Since(start); took < (2*readys-1)*interval {
 		t.Fatalf("%d Readys got their tasks in %s, which is over the rate", 2*readys, took)
+	}
+}
+
+// TestAReadyBeyondTheOpenOnesIsRefusedE2E: the Ready is dropped, the metric
+// counts it, and the one that is open gets the next task.
+func TestAReadyBeyondTheOpenOnesIsRefusedE2E(t *testing.T) {
+	const command = "open-ready"
+	s := newBindingSuiteWith(t, func(cfg *config.Config) { cfg.Limits.MaxReadyPerStream = new(int64(1)) })
+	before := rateLimitHits(t, "worker", "open_ready")
+	stream := s.ratedStream(s.workerToken(isoTenantA, "worker-1"))
+	stream.ready(command)
+	stream.ready(command)
+	if e := stream.next().GetError(); e.GetCode() != domain.ErrRateLimited.Code {
+		t.Fatalf("a second open Ready: %v", e)
+	}
+	if got := rateLimitHits(t, "worker", "open_ready") - before; got != 1 {
+		t.Fatalf("the metric counts %v refused Readys, want 1", got)
+	}
+	want := s.createTask(s.producerToken(isoTenantA), command)
+	if got := stream.task(); got != want {
+		t.Fatalf("the open Ready got %s, want %s", got, want)
+	}
+}
+
+// TestAWorkerWithMoreSlotsThanOpenReadysE2E: the server holds one Ready of the
+// stream and refuses those of the other slots. The Go client asks again for them,
+// so every slot of the worker gets a task.
+func TestAWorkerWithMoreSlotsThanOpenReadysE2E(t *testing.T) {
+	const command, slots = "crowded-worker", 3
+	s := newBindingSuiteWith(t, func(cfg *config.Config) { cfg.Limits.MaxReadyPerStream = new(int64(1)) })
+	worker, err := workerclient.New(workerclient.Config{
+		Addr: s.workerAddr, Token: s.workerToken(isoTenantA, "worker-1"), Commands: []string{command},
+		Concurrency: slots, IdleBackoff: time.Millisecond, Logger: slog.New(slog.NewTextHandler(t.Output(), nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worker.Close()
+	before := rateLimitHits(t, "worker", "open_ready")
+	var gate hold.Gate
+	gate.Close()
+	ctx, stop := context.WithCancel(t.Context())
+	ended := make(chan error, 1)
+	go func() {
+		ended <- worker.Run(ctx, func(context.Context, workerclient.Task) workerclient.Result {
+			gate.Wait()
+			return workerclient.Completed(nil)
+		})
+	}()
+
+	wait.Until(t, wait.DefaultTimeout, "the Readys of the other slots to be refused", func() bool {
+		return rateLimitHits(t, "worker", "open_ready")-before >= slots-1
+	})
+	for range slots {
+		s.createTask(s.producerToken(isoTenantA), command)
+	}
+	wait.Until(t, wait.DefaultTimeout, "a task for every slot at once", func() bool { return gate.Waiting() == slots })
+	gate.Open()
+	stop()
+	if err := <-ended; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the worker ended with %v", err)
 	}
 }
 

@@ -70,8 +70,8 @@ type Server struct {
 	ProducerValidator auth.Validator
 	Logger            *slog.Logger
 	DefaultLease      int
-	// Limits bounds the items of one message and the payload of its results.
-	// The zero value bounds neither.
+	// Limits bounds the items of one message, the payload of its results and
+	// the Readys that a stream holds open. The zero value bounds nothing.
 	Limits limits.Limits
 	// RateLimits bounds how many Readys of a tenant claim in a time. The others
 	// wait. nil does not bound them.
@@ -126,6 +126,9 @@ type streamSession struct {
 	// release gives back the tasks of an assignment that did not reach the
 	// worker; see undelivered.
 	release func(claimed []*domain.Task)
+	// openReadys counts the Readys without an answer. admitReady adds one and
+	// handleReady takes it off.
+	openReadys atomic.Int64
 }
 
 // sendChanBuffer bounds how many ServerEvents we'll queue ahead of the
@@ -228,7 +231,7 @@ func (s *Server) Stream(stream workerpb.WorkerStream_StreamServer) error {
 			// Re-Hello is a protocol error.
 			_ = sess.sendError(errAlreadyAuthenticated)
 		case *workerpb.WorkerEvent_Ready:
-			if !sess.requireScope("codeq:claim") {
+			if !sess.requireScope("codeq:claim") || !s.admitReady(sess) {
 				continue
 			}
 			wg.Add(1)
@@ -351,24 +354,45 @@ func (s *Server) handleHello(stream workerpb.WorkerStream_StreamServer) (*stream
 	return sess, nil
 }
 
+// admitReady opens one more Ready, unless the stream holds as many as it may.
+// The refused one is answered and dropped.
+func (s *Server) admitReady(sess *streamSession) bool {
+	if err := s.Limits.Ready(sess.openReadys.Load()); err != nil {
+		metrics.RateLimitHitsTotal.WithLabelValues(ratelimit.Claim.Scope, "open_ready").Inc()
+		_ = sess.sendError(domain.AsError(err))
+		return false
+	}
+	sess.openReadys.Add(1)
+	return true
+}
+
 // handleReady answers one Ready. It holds the Ready until there is a task or
 // wait ends, and answers a claim that failed with an error event, so an open
 // stream always gets its reply.
 func (s *Server) handleReady(ctx, wait context.Context, sess *streamSession, req *workerpb.Ready) {
+	answer := s.answerReady(ctx, wait, sess, req)
+	// Before the answer: a worker that has it may send its next Ready at once.
+	sess.openReadys.Add(-1)
+	if answer != nil {
+		_ = sess.send(answer)
+	}
+}
+
+// answerReady claims for one Ready and returns what the worker is told, or nil
+// when nobody waits for an answer any more.
+func (s *Server) answerReady(ctx, wait context.Context, sess *streamSession, req *workerpb.Ready) *workerpb.ServerEvent {
 	commands, ok := s.resolveCommands(sess, req.Commands)
 	if !ok {
-		_ = sess.sendError(domain.ErrEventTypeNotAllowed)
-		return
+		return errorEvent(domain.ErrEventTypeNotAllowed)
 	}
 	if err := s.Limits.ClaimBatch(int(req.Count)); err != nil {
-		_ = sess.sendError(domain.AsError(err))
-		return
+		return errorEvent(domain.AsError(err))
 	}
 	// A Ready over the rate of the tenant is held and not refused: a worker built
 	// with v0.6 does not repeat one that was refused, and its slot gets no more
-	// tasks. Nobody waits for an answer when the wait ends first.
+	// tasks.
 	if s.RateLimits.Wait(wait, ratelimit.Claim, sess.tenantID) != nil {
-		return
+		return nil
 	}
 	lease := int(req.LeaseSeconds)
 	if lease <= 0 {
@@ -377,38 +401,37 @@ func (s *Server) handleReady(ctx, wait context.Context, sess *streamSession, req
 	// count=0 / count=1 → legacy single-task path. count > 1 → batch.
 	count := int(req.Count)
 	if count <= 1 {
-		s.handleReadyOne(ctx, wait, sess, commands, lease)
-		return
+		return s.answerReadyOne(ctx, wait, sess, commands, lease)
 	}
-	s.handleReadyBatch(ctx, wait, sess, commands, lease, count)
+	return s.answerReadyBatch(ctx, wait, sess, commands, lease, count)
 }
 
 // claimEnded answers a Ready that got no task. A claim that failed is an error
 // event. One that ended because the worker closed the stream, or its side of
 // it, has nobody waiting for an answer.
-func (s *Server) claimEnded(ctx context.Context, sess *streamSession, err error) {
+func (s *Server) claimEnded(ctx context.Context, sess *streamSession, err error) *workerpb.ServerEvent {
 	if err == nil {
-		return
+		return nil
 	}
 	refusal := s.refusal(ctx, sess, err) // logs a failure of the server
-	if ctx.Err() == nil {
-		_ = sess.sendError(refusal)
+	if ctx.Err() != nil {
+		return nil
 	}
+	return errorEvent(refusal)
 }
 
-// handleReadyOne waits for one task and sends it as a TaskAssignment.
-func (s *Server) handleReadyOne(ctx, wait context.Context, sess *streamSession, commands []domain.Command, lease int) {
+// answerReadyOne waits for one task and returns it as a TaskAssignment.
+func (s *Server) answerReadyOne(ctx, wait context.Context, sess *streamSession, commands []domain.Command, lease int) *workerpb.ServerEvent {
 	task, err := s.Scheduler.AwaitTask(ctx, wait, sess.workerID, commands, lease, sess.tenantID)
 	if err != nil || task == nil {
-		s.claimEnded(ctx, sess, err)
-		return
+		return s.claimEnded(ctx, sess, err)
 	}
-	_ = sess.send(&workerpb.ServerEvent{
+	return &workerpb.ServerEvent{
 		Event: &workerpb.ServerEvent_Task{Task: &workerpb.TaskAssignment{Task: taskToProto(task)}},
-	})
+	}
 }
 
-// handleReadyBatch claims up to `count` tasks and sends them as one
+// answerReadyBatch claims up to `count` tasks and returns them as one
 // TaskBatch. Phase 7 swap: instead of N serial ClaimTask calls (each
 // committing its own Pebble batch), we issue a single ClaimManyTasks
 // which the Pebble backend services with one pop loop + one batch
@@ -418,19 +441,18 @@ func (s *Server) handleReadyOne(ctx, wait context.Context, sess *streamSession, 
 // It waits for the first task, not for the batch to fill: once a claim
 // returns something we send TaskBatch immediately, because ClaimMany
 // already drained the channels in one shot.
-func (s *Server) handleReadyBatch(ctx, wait context.Context, sess *streamSession, commands []domain.Command, lease, count int) {
+func (s *Server) answerReadyBatch(ctx, wait context.Context, sess *streamSession, commands []domain.Command, lease, count int) *workerpb.ServerEvent {
 	got, err := s.Scheduler.AwaitManyTasks(ctx, wait, sess.workerID, commands, lease, count, sess.tenantID)
 	if err != nil || len(got) == 0 {
-		s.claimEnded(ctx, sess, err)
-		return
+		return s.claimEnded(ctx, sess, err)
 	}
 	tasks := make([]*workerpb.Task, len(got))
 	for i, t := range got {
 		tasks[i] = taskToProto(t)
 	}
-	_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_TaskBatch{
+	return &workerpb.ServerEvent{Event: &workerpb.ServerEvent_TaskBatch{
 		TaskBatch: &workerpb.TaskBatch{Tasks: tasks},
-	}})
+	}}
 }
 
 // handleResultBatch is the batched submit path. All N results go through one
@@ -715,14 +737,16 @@ func (s *streamSession) offer(ev *workerpb.ServerEvent) {
 	}
 }
 
-// sendError reports a failure that belongs to no ack. The code matters: a worker
+// errorEvent reports a failure that belongs to no ack. The code matters: a worker
 // takes any but the three that ServerError names in workerpb.proto for the answer
 // to a Ready, and sends another one.
-func (s *streamSession) sendError(e *domain.Error) error {
-	return s.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_Error{
+func errorEvent(e *domain.Error) *workerpb.ServerEvent {
+	return &workerpb.ServerEvent{Event: &workerpb.ServerEvent_Error{
 		Error: &workerpb.ServerError{Code: e.Code, Message: e.Message},
-	}})
+	}}
 }
+
+func (s *streamSession) sendError(e *domain.Error) error { return s.send(errorEvent(e)) }
 
 func (s *streamSession) requireScope(scope string) bool {
 	if s.claims != nil && s.claims.HasScope(scope) {
