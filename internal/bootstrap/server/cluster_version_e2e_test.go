@@ -125,8 +125,9 @@ func (c *versionCluster) tryStart(n *versionNode, b build, change func(*config.C
 	if b != current {
 		// The build knows no cluster version, so it neither raises one nor
 		// can run at one.
+		latest := buildVersions
 		buildVersions = func() clusterversion.Range { return clusterversion.Range{} }
-		defer func() { buildVersions = clusterversion.Build }()
+		defer func() { buildVersions = latest }()
 	}
 	app, err := NewApplication(cfg)
 	if err != nil {

@@ -419,6 +419,15 @@ func isolationCases() map[string]isolationCase {
 			w.expectAsMissing(w.adminB, objectCall{method: method, path: path}, w.tasks, uuid.NewString())
 		}}
 	}
+	// What only the operator of the installation may do says nothing to the
+	// administrator of a tenant.
+	operator := func(method, path string) isolationCase {
+		return isolationCase{run: func(w *isolationWorld) {
+			if r := w.call(method, pathAdmin+path, w.adminB, map[string]any{}); r.status != http.StatusForbidden {
+				w.t.Errorf("%s %s for an administrator: %d %s", method, path, r.status, r.raw)
+			}
+		}}
+	}
 	return map[string]isolationCase{
 		"GET /metrics":              {exempt: "metrics for the operator's scraper: totals across tenants and no task data. Only an operator who sets metrics.tenantLabel gets the tenants by name"},
 		"GET /livez":                {exempt: "liveness probe: says that the process serves HTTP and nothing else"},
@@ -469,6 +478,14 @@ func isolationCases() map[string]isolationCase {
 		"DELETE /v1/codeq/admin/tasks/:id":                 adminTask(http.MethodDelete, ""),
 		"POST /v1/codeq/admin/tasks/cleanup":               {run: (*isolationWorld).cleanupCase},
 		"GET /v1/codeq/admin/audit":                        {run: (*isolationWorld).auditCase},
+
+		"GET /v1/codeq/admin/cluster/members":             operator(http.MethodGet, "/cluster/members"),
+		"POST /v1/codeq/admin/cluster/members":            operator(http.MethodPost, "/cluster/members"),
+		"DELETE /v1/codeq/admin/cluster/members/:id":      operator(http.MethodDelete, "/cluster/members/node-1"),
+		"POST /v1/codeq/admin/cluster/transfer":           operator(http.MethodPost, "/cluster/transfer"),
+		"GET /v1/codeq/admin/cluster/node":                operator(http.MethodGet, "/cluster/node"),
+		"POST /v1/codeq/admin/cluster/node/welcome":       operator(http.MethodPost, "/cluster/node/welcome"),
+		"POST /v1/codeq/admin/cluster/node/groups/:group": operator(http.MethodPost, "/cluster/node/groups/0"),
 	}
 }
 

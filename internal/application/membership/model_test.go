@@ -408,7 +408,7 @@ func (c *caller) service() *Service {
 		Address:   c.m.address,
 		AddressIn: func(addr string, _ int) (string, error) { return addr, nil },
 		Cluster:   func() clusterversion.State { return clusterversion.State{ID: ourCluster, Version: ourVersion} },
-		Available: func() error { return c.m.available },
+		Feature:   func() error { return c.m.available },
 		Logger:    slog.New(slog.NewTextHandler(c.m.t.Output(), nil)),
 	})
 }

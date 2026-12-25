@@ -1,0 +1,248 @@
+package cluster
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/osvaldoandrade/codeq/internal/core/membership"
+	"github.com/osvaldoandrade/codeq/internal/server/middleware"
+	"github.com/osvaldoandrade/codeq/pkg/auth"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+)
+
+const (
+	members  = "/cluster/members"
+	member   = members + "/n4"
+	transfer = "/cluster/transfer"
+	node     = "/cluster/node"
+	welcome  = node + "/welcome"
+	step     = node + "/groups/1"
+
+	newMember = `{"id":"n4","raftAddr":"host-4:7000","httpAddr":"http://host-4:8080"}`
+	oneStep   = `{"action":"demote","clusterId":"c","id":"n4","after":7}`
+)
+
+// asked is what the service was asked for.
+type asked struct {
+	member  membership.Member
+	id, by  string
+	within  time.Duration
+	force   bool
+	welcome membership.Welcome
+	group   int
+	step    membership.Step
+}
+
+type fakeService struct {
+	got asked
+	err error
+	// upgrading is why the cluster cannot do anything yet.
+	upgrading error
+}
+
+func (s *fakeService) Available() error { return s.upgrading }
+
+func (s *fakeService) outcome() (membership.Outcome, error) {
+	return membership.Outcome{ID: "n4", Groups: 2, Changed: true}, s.err
+}
+
+func (s *fakeService) Members(context.Context) (membership.Overview, error) {
+	return membership.Overview{Cluster: "c", Groups: []membership.GroupOverview{}}, s.err
+}
+
+func (s *fakeService) Add(_ context.Context, m membership.Member, by string, within time.Duration) (membership.Outcome, error) {
+	s.got = asked{member: m, by: by, within: within}
+	return s.outcome()
+}
+
+func (s *fakeService) Remove(_ context.Context, id, by string, force bool) (membership.Outcome, error) {
+	s.got = asked{id: id, by: by, force: force}
+	return s.outcome()
+}
+
+func (s *fakeService) Transfer(_ context.Context, to, by string) (membership.Outcome, error) {
+	s.got = asked{id: to, by: by}
+	return s.outcome()
+}
+
+func (s *fakeService) View(context.Context) (membership.Node, error) {
+	return membership.Node{ID: "n4", Groups: []membership.Group{}}, s.err
+}
+
+func (s *fakeService) Welcome(_ context.Context, w membership.Welcome) (membership.Node, error) {
+	s.got = asked{welcome: w}
+	return membership.Node{ID: "n4", Groups: []membership.Group{}}, s.err
+}
+
+func (s *fakeService) Take(_ context.Context, group int, step membership.Step) (membership.Group, error) {
+	s.got = asked{group: group, step: step}
+	return membership.Group{Number: group, Leader: "n1", Servers: []membership.Server{}}, s.err
+}
+
+// ask sends a request of the operator "ops" to the routes of a service.
+func ask(service Service, method, path, body string) *httptest.ResponseRecorder {
+	gin.SetMode(gin.TestMode)
+	e := gin.New()
+	routes := e.Group("/cluster", func(c *gin.Context) { c.Set("userClaims", &auth.Claims{Subject: "ops"}) })
+	h := NewHandler(service)
+	available, clustered := middleware.RequireAvailable(h.Available), middleware.RequireAvailable(h.Clustered)
+	routes.GET("/members", available, h.Members)
+	routes.POST("/members", available, h.Add)
+	routes.DELETE("/members/:"+IDParam, available, h.Remove)
+	routes.POST("/transfer", available, h.Transfer)
+	routes.GET("/node", clustered, h.View)
+	routes.POST("/node/welcome", clustered, h.Welcome)
+	routes.POST("/node/groups/:"+GroupParam, clustered, h.Take)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+	return rec
+}
+
+func TestTheRoutesOfACluster(t *testing.T) {
+	t.Parallel()
+	const outcome = `{"id":"n4","groups":2,"changed":true}`
+	view := `{"id":"n4","groups":[]}`
+	added := membership.Member{ID: "n4", RaftAddr: "host-4:7000", HTTPAddr: "http://host-4:8080"}
+	for _, tc := range []struct {
+		method, path, body string
+		want               asked
+		answer             string
+	}{
+		{http.MethodGet, members, "", asked{}, `{"clusterId":"c","groups":[]}`},
+		{http.MethodPost, members, newMember, asked{member: added, by: "ops", within: 2 * time.Minute}, outcome},
+		{http.MethodPost, members + "?timeoutSeconds=3600", newMember, asked{member: added, by: "ops", within: time.Hour}, outcome},
+		{http.MethodDelete, member, "", asked{id: "n4", by: "ops"}, outcome},
+		{http.MethodDelete, member + "?force=false", "", asked{id: "n4", by: "ops"}, outcome},
+		{http.MethodDelete, member + "?force=true", "", asked{id: "n4", by: "ops", force: true}, outcome},
+		{http.MethodPost, transfer, `{"to":"n2"}`, asked{id: "n2", by: "ops"}, outcome},
+		{http.MethodPost, transfer, "", asked{by: "ops"}, outcome},
+		{http.MethodGet, node, "", asked{}, view},
+		// Another node can be of a later release, which knows more fields.
+		{http.MethodPost, welcome, `{"clusterId":"c","entries":[3,4],"zone":"b"}`, asked{welcome: membership.Welcome{Cluster: "c", Entries: []uint64{3, 4}}}, view},
+		{http.MethodPost, step, oneStep, asked{group: 1, step: membership.Step{Action: membership.Demote, Cluster: "c", ID: "n4", After: 7}}, `"leader":"n1"`},
+	} {
+		service := &fakeService{}
+		rec := ask(service, tc.method, tc.path, tc.body)
+		got, want := service.got, tc.want
+		if len(got.welcome.Entries) != len(want.welcome.Entries) || got.welcome.Cluster != want.welcome.Cluster {
+			t.Errorf("%s %s: welcomed with %+v", tc.method, tc.path, got.welcome)
+		}
+		got.welcome, want.welcome = membership.Welcome{}, membership.Welcome{}
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tc.answer) || got.member != want.member || got.id != want.id ||
+			got.by != want.by || got.within != want.within || got.force != want.force || got.group != want.group || got.step != want.step {
+			t.Errorf("%s %s %s: %d %s after %+v, want %s after %+v", tc.method, tc.path, tc.body, rec.Code, rec.Body, got, tc.answer, want)
+		}
+	}
+}
+
+func TestRequestsThatMakeNoSense(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		method, path, body string
+		status             int
+		answer             string
+	}{
+		{http.MethodPost, members, "", http.StatusBadRequest, "invalid body: EOF"},
+		{http.MethodPost, members, `{"id":"n4","raftAddress":"host-4:7000"}`, http.StatusBadRequest, "raftAddress"},
+		{http.MethodPost, members, newMember + newMember, http.StatusBadRequest, "only one JSON object is allowed"},
+		{http.MethodPost, members + "?timeoutSeconds=0", newMember, http.StatusBadRequest, `"field":"timeoutSeconds"`},
+		{http.MethodPost, members + "?timeoutSeconds=3601", newMember, http.StatusBadRequest, "must be a number from 1 to 3600"},
+		{http.MethodPost, members + "?timeoutSeconds=2m", newMember, http.StatusBadRequest, "timeoutSeconds"},
+		{http.MethodDelete, member + "?force", "", http.StatusBadRequest, `"field":"force"`},
+		{http.MethodDelete, member + "?force=yes", "", http.StatusBadRequest, "must be true or false"},
+		{http.MethodPost, transfer, `{"id":"n2"}`, http.StatusBadRequest, "unknown field"},
+		{http.MethodPost, welcome, "[]", http.StatusBadRequest, "invalid body"},
+		{http.MethodPost, step, "{", http.StatusBadRequest, "invalid body"},
+		{http.MethodPost, node + "/groups/first", oneStep, http.StatusNotFound, "there is no group"},
+	} {
+		service := &fakeService{}
+		if rec := ask(service, tc.method, tc.path, tc.body); rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.answer) || service.got.by != "" {
+			t.Errorf("%s %s %s: %d %s after %+v, want %d with %q", tc.method, tc.path, tc.body, rec.Code, rec.Body, service.got, tc.status, tc.answer)
+		}
+	}
+}
+
+func TestErrorsOfTheService(t *testing.T) {
+	t.Parallel()
+	for route, body := range map[string]string{
+		"GET " + members: "", "POST " + members: newMember, "DELETE " + member: "", "POST " + transfer: "",
+		"GET " + node: "", "POST " + welcome: "{}", "POST " + step: oneStep,
+	} {
+		method, path, _ := strings.Cut(route, " ")
+		for err, want := range map[error]int{
+			&membership.QuorumError{ID: "n4"}: http.StatusConflict,
+			errors.New("the store is closed"): http.StatusInternalServerError,
+		} {
+			rec := ask(&fakeService{err: err}, method, path, body)
+			var answer domain.Error
+			if json.Unmarshal(rec.Body.Bytes(), &answer) != nil || rec.Code != want || answer.Code != domain.CodeOf(err) {
+				t.Errorf("%s: %d %s, want %d %s", route, rec.Code, rec.Body, want, domain.CodeOf(err))
+			}
+		}
+		if rec := ask(nil, method, path, body); rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "without raft.enabled") {
+			t.Errorf("%s without Raft: %d %s", route, rec.Code, rec.Body)
+		}
+	}
+}
+
+// A node can be asked about itself while the cluster is being upgraded. The
+// members can be changed after it.
+func TestTheRoutesDuringAnUpgrade(t *testing.T) {
+	t.Parallel()
+	for route, want := range map[string]int{
+		"GET " + members: http.StatusServiceUnavailable, "POST " + members: http.StatusServiceUnavailable,
+		"DELETE " + member: http.StatusServiceUnavailable, "POST " + transfer: http.StatusServiceUnavailable,
+		"GET " + node: http.StatusOK, "POST " + welcome: http.StatusOK, "POST " + step: http.StatusOK,
+	} {
+		method, path, _ := strings.Cut(route, " ")
+		service := &fakeService{upgrading: domain.ErrFeatureUnavailable}
+		rec := ask(service, method, path, oneStep)
+		if refused := strings.Contains(rec.Body.String(), "feature_unavailable"); rec.Code != want || refused != (want != http.StatusOK) || refused && service.got.by != "" {
+			t.Errorf("%s: %d %s", route, rec.Code, rec.Body)
+		}
+	}
+}
+
+// elsewhere is the error of a node that does not lead.
+type elsewhere struct{}
+
+func (elsewhere) Error() string          { return "not the leader" }
+func (elsewhere) LeaderHTTPAddr() string { return "http://n1" }
+func (elsewhere) Unwrap() error {
+	return domain.ErrLeaderUnavailable.Withf("this step is for the leader")
+}
+
+// What an operator asks for goes to the leader. What one node asks of another
+// stays there: the error is for the one that asked. Without a gate the
+// forwarder answers with its own text.
+func TestOnlyRequestsOfAnOperatorAreForwarded(t *testing.T) {
+	t.Parallel()
+	for path, forwarded := range map[string]bool{members: true, node: false} {
+		rec := ask(&fakeService{err: elsewhere{}}, http.MethodGet, path, "")
+		if own := strings.Contains(rec.Body.String(), "this step is for the leader"); rec.Code != http.StatusServiceUnavailable || own == forwarded {
+			t.Errorf("GET %s: %d %s", path, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestHowLongTheLeaderMayTake(t *testing.T) {
+	t.Parallel()
+	for query, want := range map[string]time.Duration{"": 2 * time.Minute, "?timeoutSeconds=5": 5 * time.Second, "?timeoutSeconds=-5": 0} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, members+query, http.NoBody)
+		if got := AddTimeout(c); got != want {
+			t.Errorf("%q: %v, want %v", query, got, want)
+		}
+		if got := ChangeTimeout(c); got != 30*time.Second {
+			t.Errorf("a change may take %v", got)
+		}
+	}
+}

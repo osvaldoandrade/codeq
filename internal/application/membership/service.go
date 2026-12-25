@@ -102,9 +102,9 @@ type Config struct {
 	AddressIn func(raftAddr string, group int) (string, error)
 	// Cluster returns the ID and the version of the cluster.
 	Cluster func() clusterversion.State
-	// Available returns an error while a node of the cluster may not know the
+	// Feature returns an error while a node of the cluster may not know the
 	// member records. The answer changes while a cluster is upgraded.
-	Available func() error
+	Feature func() error
 	// Turn is shared with everything else that must not run while the members
 	// change.
 	Turn   *Turn
@@ -126,6 +126,10 @@ func NewService(cfg Config) *Service {
 	}
 	return &Service{Config: cfg}
 }
+
+// Available returns an error while the cluster cannot change its members, or
+// show them, because one of them may run an earlier release.
+func (s *Service) Available() error { return s.Feature() }
 
 // View returns the part of this node in every group, as it sees them. Another
 // node asks for it when it changes the members.
@@ -172,6 +176,9 @@ func (s *Service) Take(ctx context.Context, group int, step core.Step) (core.Gro
 // first group answers it. While that group has no leader any node does, with
 // what it knows: who the members are, and which of them answer.
 func (s *Service) Members(ctx context.Context) (core.Overview, error) {
+	if err := s.Available(); err != nil {
+		return core.Overview{}, err
+	}
 	if err := s.elsewhere(ctx); err != nil {
 		return core.Overview{}, err
 	}

@@ -16,10 +16,13 @@ import (
 	"github.com/gin-gonic/gin"
 
 	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
+	membersapp "github.com/osvaldoandrade/codeq/internal/application/membership"
 	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
+	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/raft"
@@ -86,6 +89,93 @@ type writeRequest struct {
 	body        any
 }
 
+// The routes about the members of the cluster.
+const (
+	addsMember     = "POST /v1/codeq/admin/cluster/members"
+	removesMember  = "DELETE /v1/codeq/admin/cluster/members/:id"
+	movesLead      = "POST /v1/codeq/admin/cluster/transfer"
+	takesStep      = "POST /v1/codeq/admin/cluster/node/groups/:group"
+	welcomesMember = "POST /v1/codeq/admin/cluster/node/welcome"
+)
+
+// goesOn reports whether a route changes the members. That takes many writes,
+// and the same request goes on where one of them has failed, whatever became of
+// that one.
+func goesOn(route string) bool {
+	return route == addsMember || route == removesMember || route == movesLead
+}
+
+// failingGroup is the only group of a cluster of three nodes, for the service
+// that changes its members. This node leads it, and a step with its members
+// fails like every other write.
+type failingGroup struct {
+	store *pebblestore.MemberStore
+	raft  *failingRaft
+}
+
+const (
+	failingCluster = "failing"
+	failingFence   = 7
+)
+
+func (failingGroup) Self() string      { return "node-1" }
+func (failingGroup) Count() int        { return 1 }
+func (failingGroup) Leader(int) string { return "node-1" }
+func (failingGroup) Arrived() error    { return nil }
+
+func (failingGroup) View(context.Context) (membership.Node, error) {
+	return membership.Node{ID: "node-1", Cluster: failingCluster, Groups: []membership.Group{{Leader: "node-1"}}}, nil
+}
+
+func (g failingGroup) Take(_ context.Context, _ int, step membership.Step) (membership.Group, error) {
+	if step.Action != membership.Fence {
+		return membership.Group{}, g.raft.Replicate(nil)
+	}
+	group := membership.Group{Leader: "node-1", LastIndex: failingFence, Fence: failingFence}
+	for _, id := range []string{"node-1", "node-2", "node-3"} {
+		group.Servers = append(group.Servers, membership.Server{ID: id, RaftAddr: id + ":7000", Voter: true, Answers: true, LastLog: failingFence})
+	}
+	return group, nil
+}
+
+func (g failingGroup) Lead(context.Context) (membersapp.Lead, error) { return failingLead{g}, nil }
+
+// failingLead ends with the first write.
+type failingLead struct{ failingGroup }
+
+func (l failingLead) Confirm(context.Context) error {
+	if l.raft.lost {
+		return &membership.LeadLostError{}
+	}
+	return nil
+}
+func (l failingLead) Put(ctx context.Context, m membership.Member) error { return l.store.Put(ctx, m) }
+func (l failingLead) Delete(ctx context.Context, id string) error        { return l.store.Delete(ctx, id) }
+
+// nodeToAdd is node-4, which waits to be added.
+type nodeToAdd struct{ membersapp.Nodes }
+
+func (nodeToAdd) Version(context.Context, string) (clusterversion.Report, error) {
+	return clusterversion.Report{NodeID: "node-4"}, nil
+}
+
+func (nodeToAdd) View(context.Context, string) (membership.Node, error) {
+	return membership.Node{ID: "node-4", Joining: true, Groups: []membership.Group{{Address: "node-4:7000"}}}, nil
+}
+
+// newFailingMembers returns the service that changes the members of that cluster.
+func newFailingMembers(db *pebblestore.DB, raft *failingRaft, logger *slog.Logger) *membersapp.Service {
+	store := pebblestore.NewMemberStore(db)
+	return membersapp.NewService(membersapp.Config{
+		Groups: failingGroup{store: store, raft: raft}, Nodes: nodeToAdd{}, Records: store.All,
+		Address:   func(string) string { return "" },
+		AddressIn: func(raftAddr string, _ int) (string, error) { return raftAddr, nil },
+		Cluster:   func() clusterversion.State { return clusterversion.State{ID: failingCluster} },
+		Feature:   func() error { return nil },
+		Turn:      membersapp.NewTurn(), Logger: logger, Poll: time.Millisecond,
+	})
+}
+
 func newReplicatedApp(t *testing.T) *replicatedApp {
 	t.Helper()
 	ctx := context.Background()
@@ -108,7 +198,7 @@ func newReplicatedApp(t *testing.T) *replicatedApp {
 	must(err)
 	queueStates, err := pebblestore.OpenQueueStateStore(db)
 	must(err)
-	discard := slog.New(slog.DiscardHandler)
+	discard, broken := slog.New(slog.DiscardHandler), &failingRaft{}
 	scheduler := services.NewSchedulerService(tasks, nil, nil, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900,
 		services.WithCancellation(func() error { return nil }))
 	app := &Application{
@@ -121,10 +211,12 @@ func newReplicatedApp(t *testing.T) *replicatedApp {
 		Topics:    topicsapp.NewService(pebblestore.NewTopicStore(db), time.Now),
 		Schedules: schedulesapp.NewService(pebblestore.NewScheduleStore(db), schedulesapp.ParseCron, time.Now, schedulesapp.WithTasks(scheduler)),
 		Audit:     auditapp.NewTrail(pebblestore.NewAuditStore(db), func() bool { return true }, time.Now, discard),
+		Members:   newFailingMembers(db, broken, discard),
 		Logger:    discard,
-		ProducerValidator: claimsByToken{"admin": {
-			Subject: "admin", Scopes: []string{"codeq:admin"}, Raw: map[string]any{"tenantId": tenant},
-		}},
+		ProducerValidator: claimsByToken{
+			"admin":    {Subject: "admin", Scopes: []string{"codeq:admin"}, Raw: map[string]any{"tenantId": tenant}},
+			"operator": {Subject: "operator", Scopes: []string{"codeq:operator"}, Raw: map[string]any{"tenantId": tenant}},
+		},
 		WorkerValidator: claimsByToken{worker: {
 			Subject: worker, EventTypes: []string{"*"}, Raw: map[string]any{"tenantId": tenant},
 			Scopes: []string{"codeq:claim", "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result", "codeq:subscribe"},
@@ -167,8 +259,8 @@ func newReplicatedApp(t *testing.T) *replicatedApp {
 	_, _, err = app.Schedules.Upsert(ctx, tenant, "hourly", schedule.Spec{Cron: "@hourly", Command: command})
 	must(err)
 
-	out := &replicatedApp{engine: app.Engine, store: db.Raw(), raft: &failingRaft{}, trail: app.Audit}
-	db.AttachReplicator(out.raft)
+	out := &replicatedApp{engine: app.Engine, store: db.Raw(), raft: broken, trail: app.Audit}
+	db.AttachReplicator(broken)
 	done := map[string]any{keyStatus: statusCompleted, keyResult: okResult}
 	policy := map[string]any{"priorityTiers": []int{0}, "maxAttempts": 1, "deadLetterTopicRef": "dlq"}
 	out.writes = map[string]writeRequest{
@@ -198,6 +290,11 @@ func newReplicatedApp(t *testing.T) *replicatedApp {
 		"POST /v1/codeq/admin/queues/:command/resume":        {pathAdminQueues + "/" + halted + "/" + endOfPause, "admin", nil},
 		"POST /v1/codeq/admin/queues/:command/purge":         {pathAdminQueues + "/" + command + "/" + purgeAction + "?state=ready", "admin", nil},
 		"POST /v1/codeq/admin/tasks/cleanup":                 {pathCleanup, "admin", nil},
+
+		addsMember:    {pathAdmin + "/cluster/members", "operator", membership.Member{ID: "node-4", RaftAddr: "node-4:7000", HTTPAddr: "http://node-4"}},
+		removesMember: {pathAdmin + "/cluster/members/node-3", "operator", nil},
+		movesLead:     {pathAdmin + "/cluster/transfer", "operator", nil},
+		takesStep:     {pathAdmin + "/cluster/node/groups/0", "operator", membership.Step{Action: membership.Demote, ID: "node-3", Cluster: failingCluster, After: failingFence}},
 	}
 	return out
 }
@@ -238,10 +335,11 @@ func TestReplicationFailuresAreNeverTheClientsFault(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, route := range app.engine.Routes() {
-			if route.Method == http.MethodGet {
+			key := route.Method + " " + route.Path
+			// A node that is welcomed remembers that in its own directory only.
+			if route.Method == http.MethodGet || key == welcomesMember {
 				continue
 			}
-			key := route.Method + " " + route.Path
 			write, known := app.writes[key]
 			if !known {
 				t.Errorf("%s: no request that writes; add one to newReplicatedApp", key)
@@ -258,6 +356,12 @@ func TestReplicationFailuresAreNeverTheClientsFault(t *testing.T) {
 			if key == "POST /v1/codeq/tasks/batch" && tc.want == domain.ErrOutcomeUnknown {
 				if rec.Code != http.StatusOK || strings.Count(rec.Body.String(), `"error":"outcome_unknown"`) != 1 || strings.Count(rec.Body.String(), `"error":"leader_unavailable"`) != 1 {
 					t.Errorf("%s, %s: %d %s; want the first item unknown and the second refused", key, tc.name, rec.Code, rec.Body.String())
+				}
+				continue
+			}
+			if goesOn(key) {
+				if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "1" || !strings.Contains(rec.Body.String(), `"error":"leader_unavailable","message":"the change is not finished`) {
+					t.Errorf("%s, %s: %d %s; want an answer that says to repeat it", key, tc.name, rec.Code, rec.Body.String())
 				}
 				continue
 			}

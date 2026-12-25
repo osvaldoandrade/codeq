@@ -10,12 +10,14 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus"
 
 	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
+	membersapp "github.com/osvaldoandrade/codeq/internal/application/membership"
 	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
@@ -94,6 +96,11 @@ type pebbleRuntime struct {
 	// directory resolves the HTTP address of every node of the cluster. It is
 	// nil without Raft, as peers is.
 	directory *memberaddr.Directory
+	// joining says that this node has begun with an empty data directory to join
+	// a cluster and does not hold the state of that cluster yet. turn keeps a
+	// change of the members and a raise of the cluster version apart.
+	joining atomic.Bool
+	turn    *membersapp.Turn
 	// loops holds the wait of every loop that background has started.
 	loops []func()
 	// stopTracing flushes and stops the span exporter; nil until startTracing.
@@ -114,6 +121,7 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 		loc:    loc,
 		logger: cfg.Logger(os.Stdout),
 		opts:   opts,
+		turn:   membersapp.NewTurn(),
 	}
 	warnDevelopmentShortcuts(rt.logger, cfg)
 	warnAboutSettings(rt.logger, cfg)
@@ -318,6 +326,9 @@ func (rt *pebbleRuntime) openRaft() error {
 	rt.directory = memberaddr.New(pebblestore.NewMemberStore(rt.dbs[0]).All, rt.cfg.Raft.PeerHTTPAddrs, rt.logger)
 	rt.peers = peerversion.New(rt.directory.Of, rt.tls.dialPeers(peerversion.DialTimeout))
 	if err := rt.checkPeers(); err != nil {
+		return err
+	}
+	if err := rt.readJoining(); err != nil {
 		return err
 	}
 	mux, err := openMuxAcceptor(rt.cfg, rt.tls.raft, rt.logger)
@@ -874,6 +885,7 @@ func (rt *pebbleRuntime) attachRaft(app *Application) {
 		Logger:  rt.logger,
 		DialTLS: rt.tls.dialPeers(leaderforward.DialTimeout),
 	})
+	app.Members = rt.newMembersService(app.LeaderForward)
 }
 
 // raftGroups is what this node knows of its Raft groups now, by shard.

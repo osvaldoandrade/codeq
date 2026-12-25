@@ -384,6 +384,16 @@ func (d *DB) runOpen(fn func()) bool {
 	return true
 }
 
+// WhileOpen runs fn on the store itself, for what belongs to this node alone and
+// is not replicated. It fails with ErrClosed once the DB is closing, and Close
+// waits for a running fn to return.
+func (d *DB) WhileOpen(fn func(store *pebbledb.DB) error) (err error) {
+	if !d.runOpen(func() { err = fn(d.db) }) {
+		return ErrClosed
+	}
+	return err
+}
+
 // Raw exposes the underlying pebble.DB for advanced callers (tests,
 // migrations). Production repository code should go through the helpers.
 func (d *DB) Raw() *pebbledb.DB { return d.db }

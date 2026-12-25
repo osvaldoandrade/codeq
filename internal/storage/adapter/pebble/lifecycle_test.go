@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	pebbledb "github.com/cockroachdb/pebble"
+
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -44,6 +46,9 @@ func TestCloseWaitsForRunningBackgroundWork(t *testing.T) {
 	if err = <-closed; err != nil {
 		t.Fatalf("Close: %v", err)
 	}
+	if err := db.WhileOpen(func(*pebbledb.DB) error { t.Error("work ran after Close"); return nil }); !errors.Is(err, ErrClosed) {
+		t.Fatalf("WhileOpen after Close = %v", err)
+	}
 	if db.runOpen(func() { t.Error("work ran after Close") }) {
 		t.Fatal("runOpen accepted work after Close")
 	}
@@ -61,7 +66,7 @@ func TestHealthReportsAClosedStoreInsteadOfPanicking(t *testing.T) {
 		t.Fatalf("Health of an open store: %v", err)
 	}
 	// The key Health reads may exist; the store is healthy all the same.
-	if err = db.Set(healthKey, []byte("x")); err != nil {
+	if err = db.WhileOpen(func(store *pebbledb.DB) error { return store.Set(healthKey, []byte("x"), pebbledb.NoSync) }); err != nil {
 		t.Fatal(err)
 	}
 	if err = db.Health(t.Context()); err != nil {

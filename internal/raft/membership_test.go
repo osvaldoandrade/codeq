@@ -106,7 +106,7 @@ func TestANewMemberCatchesUpAndVotes(t *testing.T) {
 		// With one entry left in the log, only a snapshot brings the rest.
 		cfg := v.raft.ReloadableConfig()
 		cfg.TrailingLogs = 1
-		if err := errors.Join(v.raft.ReloadConfig(cfg), v.raft.Snapshot().Error()); err != nil {
+		if err := errors.Join(v.raft.ReloadConfig(cfg), v.Snapshot()); err != nil {
 			t.Fatal(err)
 		}
 	}

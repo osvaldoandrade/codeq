@@ -19,6 +19,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/readiness"
+	clusterhttp "github.com/osvaldoandrade/codeq/internal/server/http/cluster"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -58,7 +59,10 @@ type Application struct {
 	// LeaderForward relays follower writes to the Raft leader in-process
 	// (platform ADR-0022 C1.5). Nil when Raft is disabled; a nil
 	// forwarder passes requests through.
-	LeaderForward   *leaderforward.Forwarder
+	LeaderForward *leaderforward.Forwarder
+	// Members changes the members of the cluster while it runs, and shows them.
+	// Nil when Raft is disabled.
+	Members         clusterhttp.Service
 	TracingShutdown func(context.Context) error
 	// Readiness decides GET /readyz and GET /healthz: the storage check, the
 	// Raft check in Raft mode, and a draining flag that nothing sets yet.

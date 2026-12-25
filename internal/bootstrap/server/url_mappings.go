@@ -12,6 +12,7 @@ import (
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	audithttp "github.com/osvaldoandrade/codeq/internal/server/http/audit"
+	clusterhttp "github.com/osvaldoandrade/codeq/internal/server/http/cluster"
 	raftstatushttp "github.com/osvaldoandrade/codeq/internal/server/http/raftstatus"
 	scheduleshttp "github.com/osvaldoandrade/codeq/internal/server/http/schedules"
 	taskshttp "github.com/osvaldoandrade/codeq/internal/server/http/tasks"
@@ -138,6 +139,22 @@ func SetupMappings(app *Application) {
 		deadLetters.POST("/queues/:command/dlq/requeue", control, fwd.Batch(), taskshttp.NewRequeueDLQController(app.Scheduler).Handle)
 		// Cleanup of the caller tenant's finished tasks past retention.
 		deadLetters.POST("/tasks/cleanup", control, fwd.Batch(), middleware.RateLimit(app.RateLimits, ratelimit.Cleanup), taskshttp.NewCleanupExpiredController(app.Scheduler).Handle)
+
+		// The members of the cluster (ADR 0023). The leader of the first shard
+		// group carries a change out, and waits for a node that is added.
+		clusterHandler := clusterhttp.NewHandler(app.Members)
+		cluster := admin(middleware.RequireScope(auth.ScopeOperator))
+		cluster.Use(middleware.RequireAvailable(clusterHandler.Available))
+		cluster.GET("/cluster/members", fwd.Single(), clusterHandler.Members)
+		cluster.POST("/cluster/members", control, fwd.Longer(clusterhttp.AddTimeout), clusterHandler.Add)
+		cluster.DELETE("/cluster/members/:"+clusterhttp.IDParam, control, fwd.Longer(clusterhttp.ChangeTimeout), clusterHandler.Remove)
+		cluster.POST("/cluster/transfer", control, fwd.Longer(clusterhttp.ChangeTimeout), clusterHandler.Transfer)
+		// What that leader asks of one node, which can be the one it adds.
+		node := unattached.Group("/admin/cluster/node", middleware.AuthMiddleware(app.ProducerValidator, app.Config),
+			middleware.RequireScope(auth.ScopeOperator), middleware.RequireAvailable(clusterHandler.Clustered))
+		node.GET("", clusterHandler.View)
+		node.POST("/welcome", control, clusterHandler.Welcome)
+		node.POST("/groups/:"+clusterhttp.GroupParam, control, clusterHandler.Take)
 	}
 }
 

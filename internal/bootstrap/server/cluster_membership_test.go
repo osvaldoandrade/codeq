@@ -30,8 +30,9 @@ func TestTheLogSaysWhatANodeIsOnce(t *testing.T) {
 	}{
 		{[]membership.Standing{membership.NotAdded, membership.NotAdded}, []string{"belongs to no cluster yet"}},
 		{[]membership.Standing{membership.Removed, membership.NonVoter}, nil}, // a snapshot from before it was added
-		{[]membership.Standing{membership.NonVoter, membership.NonVoter}, []string{"is being added"}},
+		{[]membership.Standing{membership.NonVoter, membership.NonVoter}, []string{"has no vote in its cluster"}},
 		{[]membership.Standing{membership.Voter, membership.Voter, membership.Voter}, []string{"is a member of the cluster now"}},
+		{[]membership.Standing{membership.LostState, membership.LostState}, []string{"started with an empty data directory"}},
 		{[]membership.Standing{membership.Removed, membership.Removed, membership.Removed}, []string{"it was removed"}},
 	} {
 		logs.Reset()

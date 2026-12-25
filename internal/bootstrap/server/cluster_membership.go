@@ -34,13 +34,12 @@ func (rt *pebbleRuntime) standing() membership.Standing {
 	}
 	groups := make([]membership.Standing, 0, len(rt.raftNodes))
 	for _, node := range rt.raftNodes {
-		standing := node.Standing()
-		if standing == membership.Voter {
-			return standing // as InCluster decides, without asking the others
+		groups = append(groups, node.Standing())
+		if groups[len(groups)-1] == membership.Voter {
+			break // InCluster decides by it, whatever the others are
 		}
-		groups = append(groups, standing)
 	}
-	return membership.InCluster(groups, false)
+	return membership.InCluster(groups, rt.joining.Load())
 }
 
 // checkServing returns why this node must not serve requests, or nil.
@@ -68,6 +67,9 @@ func membersOnly(check func() error) grpc.ServerOption {
 		return handler(srv, stream)
 	})
 }
+
+// eventMemberStanding marks what the log says about this node as a member.
+const eventMemberStanding = "codeq_member_standing"
 
 // standingInterval separates two looks of the standing log.
 const standingInterval = time.Second
@@ -114,18 +116,21 @@ func (l *standingLog) look(now membership.Standing) {
 		return
 	}
 	l.said = now
-	const event = "codeq_member_standing"
+	attrs := []any{"event", eventMemberStanding, "standing", now}
 	switch now {
 	case membership.Voter:
-		l.logger.Info("this node is a member of the cluster now", "event", event, "standing", now)
+		l.logger.Info("this node is a member of the cluster now", attrs...)
 	case membership.NonVoter:
-		l.logger.Info("this node is being added to its cluster; it serves requests once it has caught up", "event", event, "standing", now)
+		l.logger.Info("this node has no vote in its cluster and serves no requests: it is being added or removed", attrs...)
 	case membership.NotAdded:
 		l.logger.Info("this node belongs to no cluster yet and serves no requests; the node that forms the cluster contacts it, or an operator adds it",
-			"event", event, "standing", now, "add", l.addCommand)
+			append(attrs, "add", l.addCommand)...)
 	case membership.Removed:
 		l.logger.Warn("this node is not a member of its cluster and serves no requests: it was removed; add it again, or stop it and delete its data directory",
-			"event", event, "standing", now, "add", l.addCommand)
+			append(attrs, "add", l.addCommand)...)
+	case membership.LostState:
+		l.logger.Warn("this node has a vote in its cluster and started with an empty data directory, so it serves no requests; remove it from the cluster, then add it",
+			append(attrs, "add", l.addCommand)...)
 	}
 }
 

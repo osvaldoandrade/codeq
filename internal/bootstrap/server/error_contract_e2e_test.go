@@ -16,6 +16,7 @@ import (
 
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
+	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -126,6 +127,16 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 		schedules = pathAdmin + "/schedules"
 	)
 	producer, admin, worker := s.producerToken(isoTenantA), staticProducerTok, staticWorkerTok
+	operator := s.scopedToken("platform", []string{auth.ScopeOperator}, nil)
+	const cluster = pathAdmin + "/cluster"
+	// The cluster routes of a node without Raft. The tests of the handler and of
+	// a cluster have the other refusals.
+	noCluster := func(path string) []refusal {
+		return []refusal{
+			{name: "no operator", path: cluster + path, token: admin, code: domain.ErrForbidden},
+			{name: "no Raft", path: cluster + path, token: operator, code: domain.ErrFeatureUnavailable},
+		}
+	}
 	onlyRender := s.workerToken("local-tenant", "render-worker", "render")
 	bearing := func(size int64) any {
 		return sized(s.t, size, func(pad string) any { return map[string]any{keyCommand: "c", keyPayload: pad} })
@@ -260,6 +271,13 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 			{name: "cutoff in the future", path: pathCleanup, token: admin, body: map[string]any{keyBefore: "2999-01-01T00:00:00Z"}, code: domain.ErrInvalidRequest},
 			{name: "malformed body", path: pathCleanup, token: admin, body: malformed, code: domain.ErrInvalidRequest},
 		},
+		"GET /v1/codeq/admin/cluster/members":             noCluster("/members"),
+		"POST /v1/codeq/admin/cluster/members":            noCluster("/members"),
+		"DELETE /v1/codeq/admin/cluster/members/:id":      noCluster("/members/node-4"),
+		"POST /v1/codeq/admin/cluster/transfer":           noCluster("/transfer"),
+		"GET /v1/codeq/admin/cluster/node":                noCluster("/node"),
+		"POST /v1/codeq/admin/cluster/node/welcome":       noCluster("/node/welcome"),
+		"POST /v1/codeq/admin/cluster/node/groups/:group": noCluster("/node/groups/0"),
 		// Without Raft there is no quorum to verify, and the node drains.
 		"GET /readyz/raft": {{name: "no Raft", path: "/readyz/raft", code: domain.ErrNotReady}},
 		"GET /readyz":      {{name: "draining", path: "/readyz", code: domain.ErrNotReady}},
@@ -300,7 +318,7 @@ func TestEveryRouteRefusesWithADocumentedCode(t *testing.T) {
 			s.expect(r, apierror.Status(tc.code.Code), tc.code.Code, key+", "+tc.name)
 		}
 		if strings.HasPrefix(route.Path, "/v1/") {
-			path := strings.NewReplacer(":id", "t-1", ":name", "n", ":topicName", "n", ":command", "c").Replace(route.Path)
+			path := strings.NewReplacer(":id", "t-1", ":name", "n", ":topicName", "n", ":command", "c", ":group", "0").Replace(route.Path)
 			s.expect(s.call(route.Method, path, "", nil), http.StatusUnauthorized, domain.ErrUnauthorized.Code, key+", without a token")
 		}
 	}

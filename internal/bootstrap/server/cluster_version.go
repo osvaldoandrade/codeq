@@ -383,7 +383,7 @@ func (rt *pebbleRuntime) startRaiser() {
 	}
 	store := pebblestore.NewClusterStore(rt.dbs[0], rt.raftNodes[0].SetGuarded)
 	raiser := upgrade.NewRaiser(rt.member.report, raftCluster{groups: rt.raftNodes}, rt.peers, store,
-		upgrade.Options{Retry: raiseRetry, Logger: rt.logger})
+		upgrade.Options{Retry: raiseRetry, Turn: rt.turn, Logger: rt.logger})
 	rt.background(func(ctx context.Context) (wait func()) {
 		var rounds sync.WaitGroup
 		rounds.Go(func() { raiser.Run(ctx) })

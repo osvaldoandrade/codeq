@@ -405,7 +405,7 @@ func TestANodeThatBeginsEmptyIsJoining(t *testing.T) {
 	}
 	joining(false, true)
 	joining(true, true)
-	if err := Joined(stores); err != nil {
+	if err := Joined(stores[0]); err != nil {
 		t.Fatal(err)
 	}
 	joining(true, false)

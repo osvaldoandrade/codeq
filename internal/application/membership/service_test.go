@@ -404,6 +404,29 @@ func TestAnOperationWaitsForALeader(t *testing.T) {
 	})
 }
 
+// While the cluster is being upgraded, a node that leads says so itself, and one
+// that does not has asked before it sends anybody to the leader.
+func TestNothingWorksBeforeEveryNodeKnowsTheRecords(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		m := newModel(t, 3, "n1", "n2")
+		m.available = domain.ErrFeatureUnavailable
+		s := m.on("n1")
+		_, removed := s.Remove(t.Context(), "n3", "ops", false)
+		_, transferred := s.Transfer(t.Context(), "n3", "ops")
+		_, shown := s.Members(t.Context())
+		for _, err := range []error{s.Available(), removed, transferred, shown} {
+			if !errors.Is(err, domain.ErrFeatureUnavailable) {
+				t.Errorf("the error is %v", err)
+			}
+		}
+		if got := m.leaders(); !slices.Equal(got, []string{"n1", "n2"}) {
+			t.Errorf("the leaders are %q", got)
+		}
+		m.expect("before the upgrade", "n1", "n2", "n3")
+	})
+}
+
 func TestAnotherNodeIsAskedToDecide(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

@@ -497,6 +497,10 @@ func (d *DB) deliverLeader(isLeader bool) {
 	}
 }
 
+// Snapshot writes a snapshot of what the state machine holds and compacts the
+// log behind it now. Raft does it by itself once enough entries were written.
+func (d *DB) Snapshot() error { return d.raft.Snapshot().Error() }
+
 // LeadershipEpoch identifies the leadership this node holds: its current Raft
 // term. A leadership lost and won back is a later term, so work prepared in
 // one leadership is recognized as stale in the next. The term is read from

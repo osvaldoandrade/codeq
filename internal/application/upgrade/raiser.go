@@ -60,10 +60,20 @@ type Options struct {
 	Look time.Duration
 	// Retry separates two rounds of asking the members while one of them
 	// holds the version back.
-	Retry  time.Duration
-	Now    func() time.Time
-	NewID  func() string
+	Retry time.Duration
+	Now   func() time.Time
+	NewID func() string
+	// Turn, if any, is held during a round. While something else has it the
+	// version stays: a member that is being added was accepted for the version
+	// the cluster is at.
+	Turn   Turn
 	Logger *slog.Logger
+}
+
+// Turn is what only one thing on this node can have at a time.
+type Turn interface {
+	Try() bool
+	End()
 }
 
 // Raiser raises the cluster version from the node that leads.
@@ -129,6 +139,12 @@ func (r *Raiser) look(ctx context.Context) {
 	now := r.opts.Now()
 	if now.Before(r.nextRound) {
 		return
+	}
+	if r.opts.Turn != nil {
+		if !r.opts.Turn.Try() {
+			return
+		}
+		defer r.opts.Turn.End()
 	}
 	r.nextRound = now.Add(r.opts.Retry)
 	target, clusterID, holding := r.agree(ctx, self)

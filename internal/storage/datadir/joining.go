@@ -29,7 +29,7 @@ func Joining(stores []*pebbledb.DB, join bool) (bool, error) {
 	case join && !was:
 		err = stores[0].Set(joiningKey, []byte("true"), pebbledb.Sync)
 	case !join && was:
-		err = Joined(stores)
+		err = Joined(stores[0])
 	}
 	if err != nil {
 		return false, fmt.Errorf("mark the data directory of a node that joins: %w", err)
@@ -37,9 +37,10 @@ func Joining(stores []*pebbledb.DB, join bool) (bool, error) {
 	return join, nil
 }
 
-// Joined ends what Joining reports: the stores hold the state of the cluster.
-func Joined(stores []*pebbledb.DB) error {
-	if err := stores[0].Delete(joiningKey, pebbledb.Sync); err != nil {
+// Joined ends what Joining reports: the stores, of which it gets the first, hold
+// the state of the cluster.
+func Joined(first *pebbledb.DB) error {
+	if err := first.Delete(joiningKey, pebbledb.Sync); err != nil {
 		return fmt.Errorf("mark the data directory of a node that has joined: %w", err)
 	}
 	return nil
