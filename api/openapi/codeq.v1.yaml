@@ -3039,7 +3039,9 @@ components:
           type: string
           format: date-time
         updatedAt:
-          description: When the task last changed. A heartbeat and a progress report count.
+          description: |
+            When the task last changed. A heartbeat, a progress report and the end of a
+            delay count.
           type: string
           format: date-time
         finishedAt:

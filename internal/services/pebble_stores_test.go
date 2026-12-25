@@ -28,6 +28,8 @@ func openPebbleStoresWith(t *testing.T, backoffPolicy string) pebbleStores {
 		t.Fatalf("pebble open: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
+	// As in a cluster in which every node runs this version.
+	db.SetFinishedIndex(func() error { return nil })
 	tasks, err := pebblestore.OpenTaskRepository(db, time.UTC, backoffPolicy, 1, 10)
 	if err != nil {
 		t.Fatalf("open task repository: %v", err)

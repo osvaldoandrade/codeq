@@ -62,6 +62,23 @@ func LogAttempt(t *domain.Task, ended domain.Attempt, at time.Time) {
 	t.AttemptLog = append(slices.Clip(kept), ended)
 }
 
+// RunTime is how long the worker of t had it when the worker ended the delivery at
+// the given time, with a result or a nack. t is the task as that left it. It
+// reports false when t does not tell when it was claimed, as in a cluster that
+// keeps no attempt log yet.
+func RunTime(t *domain.Task, ended time.Time) (time.Duration, bool) {
+	// A task with an absolute deadline is deleted with its result, and t still
+	// says who had it. Any other has the delivery in its log.
+	claimed := t.ClaimedAt
+	if n := len(t.AttemptLog); claimed == nil && n > 0 && t.AttemptLog[n-1].EndedAt.Equal(t.UpdatedAt) {
+		claimed = t.AttemptLog[n-1].ClaimedAt
+	}
+	if claimed == nil {
+		return 0, false
+	}
+	return max(ended.Sub(*claimed), 0), true
+}
+
 // cut returns the first bytes of s, limit at most, without splitting a
 // character.
 func cut(s string, limit int) string {

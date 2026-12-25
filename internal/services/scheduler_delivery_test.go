@@ -10,6 +10,7 @@ import (
 	"time"
 
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
+	"github.com/osvaldoandrade/codeq/internal/testutil/metric"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -292,5 +293,60 @@ func TestReleaseClaimsPastTheBoundSendsTheCallback(t *testing.T) {
 	f.ReleaseClaims(ctx, []*domain.Task{f.claimNext(t)})
 	if got := f.callbacks.snapshot(); len(got) != 1 || got[0].task.ID != task.ID || got[0].rec.Error != coretask.ReasonMaxDeferrals {
 		t.Fatalf("callbacks %+v; want one with MAX_DEFERRALS", got)
+	}
+}
+
+// TestARunEndsWithTheResultOrTheNack: only a worker that took part in the end of
+// a delivery tells how long the task takes.
+func TestARunEndsWithTheResultOrTheNack(t *testing.T) {
+	ctx := context.Background()
+	stores := openPebbleStores(t)
+	f := &deliveryFixture{SchedulerService: NewSchedulerService(stores.tasks, nil, nil, time.UTC, time.Now, 60, 50, 5, "exponential", 5, deliveryMaxWait)}
+	results := NewResultsService(stores.results, nil, nil, slog.Default(), time.Now, time.UTC)
+	done := domain.SubmitResultRequest{WorkerID: deliveryWorker, TenantID: deliveryTenant, Status: domain.StatusCompleted}
+	runs := func() float64 {
+		return metric.Process(t).Total("codeq_task_run_seconds_count", map[string]string{"command": string(deliveryCommand)})
+	}
+	for _, tc := range []struct {
+		name string
+		end  func(task *domain.Task) error
+		want float64
+	}{
+		{"result", func(task *domain.Task) error { _, err := results.Submit(ctx, task.ID, done); return err }, 1},
+		{"results of a batch", func(task *domain.Task) error {
+			answers, err := results.BatchSubmit(ctx, []domain.BatchSubmitItem{{TaskID: task.ID, SubmitResultRequest: done}, {TaskID: "unknown", SubmitResultRequest: done}})
+			return errors.Join(err, answers[0].Err)
+		}, 1},
+		{"nack", func(task *domain.Task) error {
+			_, err := f.NackTask(ctx, task.ID, deliveryWorker, deliveryTenant, coretask.Nack{})
+			return err
+		}, 1},
+		{"last nack", func(task *domain.Task) error {
+			_, err := f.NackTask(ctx, task.ID, deliveryWorker, deliveryTenant, coretask.Nack{NotRetryable: true})
+			return err
+		}, 1},
+		{"refused nack", func(task *domain.Task) error {
+			if _, err := f.NackTask(ctx, task.ID, "another worker", deliveryTenant, coretask.Nack{}); err == nil {
+				return errors.New("a stranger may nack the task")
+			}
+			return nil
+		}, 0},
+		{"defer", func(task *domain.Task) error {
+			_, err := f.DeferTask(ctx, task.ID, deliveryWorker, deliveryTenant, 0, "")
+			return err
+		}, 0},
+		{"abandon", func(task *domain.Task) error {
+			_, err := f.Abandon(ctx, task.ID, deliveryWorker, deliveryTenant)
+			return err
+		}, 0},
+		{"claim that reached nobody", func(task *domain.Task) error { f.ReleaseClaims(ctx, []*domain.Task{task}); return nil }, 0},
+	} {
+		task, before := f.held(ctx, t, 5), runs()
+		if err := tc.end(task); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := runs() - before; got != tc.want {
+			t.Errorf("%s: %v runs were counted, want %v", tc.name, got, tc.want)
+		}
 	}
 }

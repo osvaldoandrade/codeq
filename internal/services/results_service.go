@@ -147,6 +147,14 @@ func countResult(t *domain.Task, result domain.ResultRecord) {
 	if d := result.CompletedAt.Sub(t.CreatedAt).Seconds(); d >= 0 {
 		metrics.TaskProcessingLatencySeconds.WithLabelValues(command, status).Observe(d)
 	}
+	countRun(t, result.CompletedAt)
+}
+
+// countRun counts the time that a worker had t until it ended the delivery.
+func countRun(t *domain.Task, ended time.Time) {
+	if d, known := coretask.RunTime(t, ended); known {
+		metrics.TaskRunSeconds.WithLabelValues(metrics.Command(t.Command)).Observe(d.Seconds())
+	}
 }
 
 // Results that are refused for what they say.

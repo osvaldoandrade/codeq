@@ -104,3 +104,27 @@ func TestDeferralOutcome(t *testing.T) {
 		t.Errorf("an abandon ends as %q", got)
 	}
 }
+
+func TestRunTime(t *testing.T) {
+	claimed := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	ended := claimed.Add(90 * time.Second)
+	earlier := domain.Attempt{N: 1, ClaimedAt: &claimed, EndedAt: claimed.Add(time.Second), Outcome: domain.AttemptNacked}
+	logged := domain.Attempt{N: 2, ClaimedAt: &claimed, EndedAt: ended, Outcome: domain.AttemptCompleted}
+	for name, tc := range map[string]struct {
+		task  domain.Task
+		ended time.Time
+		want  time.Duration
+		known bool
+	}{
+		"a task that ended or went back": {domain.Task{UpdatedAt: ended, AttemptLog: []domain.Attempt{earlier, logged}}, ended, 90 * time.Second, true},
+		"a task deleted with its result": {domain.Task{UpdatedAt: claimed, ClaimedAt: &claimed, AttemptLog: []domain.Attempt{earlier}}, ended, 90 * time.Second, true},
+		"a clock that was set back":      {domain.Task{UpdatedAt: ended, AttemptLog: []domain.Attempt{logged}}, claimed.Add(-time.Second), 0, true},
+		"no attempt log":                 {domain.Task{UpdatedAt: ended}, ended, 0, false},
+		"a claim from before the log":    {domain.Task{UpdatedAt: ended, AttemptLog: []domain.Attempt{{N: 1, EndedAt: ended}}}, ended, 0, false},
+		"a delivery that was not logged": {domain.Task{UpdatedAt: ended, AttemptLog: []domain.Attempt{earlier}}, ended, 0, false},
+	} {
+		if got, known := RunTime(&tc.task, tc.ended); got != tc.want || known != tc.known {
+			t.Errorf("%s: %v, %v; want %v, %v", name, got, known, tc.want, tc.known)
+		}
+	}
+}
