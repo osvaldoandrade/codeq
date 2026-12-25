@@ -180,7 +180,7 @@ func TestAForwardedActionIsTheLeadersToRecord(t *testing.T) {
 	defer leader.Close()
 	forwarder := func(url string) *leaderforward.Forwarder {
 		return leaderforward.New(leaderforward.Config{
-			PeerHTTPAddrs: map[string]string{"codeq-1": leader.URL}, SelfID: "codeq-0",
+			Peers: func() map[string]string { return map[string]string{"codeq-1": leader.URL} }, SelfID: "codeq-0",
 			Groups: []leaderforward.Leadership{notLeader{url}},
 		})
 	}

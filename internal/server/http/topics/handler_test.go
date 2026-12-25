@@ -156,8 +156,10 @@ func TestHandlerForwardsFollowerWritesToConfiguredLeader(t *testing.T) {
 	}))
 	defer leader.Close()
 	fwd := leaderforward.New(leaderforward.Config{
-		PeerHTTPAddrs: map[string]string{"node-1": "http://self.invalid:8080", "node-2": leader.URL},
-		SelfID:        "node-1",
+		Peers: func() map[string]string {
+			return map[string]string{"node-1": "http://self.invalid:8080", "node-2": leader.URL}
+		},
+		SelfID: "node-1",
 	})
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()

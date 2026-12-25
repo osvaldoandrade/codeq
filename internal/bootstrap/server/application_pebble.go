@@ -22,6 +22,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
+	"github.com/osvaldoandrade/codeq/internal/memberaddr"
 	"github.com/osvaldoandrade/codeq/internal/memlimit"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
@@ -90,6 +91,9 @@ type pebbleRuntime struct {
 	// other members which versions they support.
 	member *clusterMember
 	peers  *peerversion.Client
+	// directory resolves the HTTP address of every node of the cluster. It is
+	// nil without Raft, as peers is.
+	directory *memberaddr.Directory
 	// loops holds the wait of every loop that background has started.
 	loops []func()
 	// stopTracing flushes and stops the span exporter; nil until startTracing.
@@ -311,7 +315,8 @@ func (rt *pebbleRuntime) openRaft() error {
 	if !rt.cfg.Raft.Enabled {
 		return nil
 	}
-	rt.peers = peerversion.New(rt.cfg.Raft.PeerHTTPAddrs, rt.tls.dialPeers(peerversion.DialTimeout))
+	rt.directory = memberaddr.New(pebblestore.NewMemberStore(rt.dbs[0]).All, rt.cfg.Raft.PeerHTTPAddrs, rt.logger)
+	rt.peers = peerversion.New(rt.directory.Of, rt.tls.dialPeers(peerversion.DialTimeout))
 	if err := rt.checkPeers(); err != nil {
 		return err
 	}
@@ -457,6 +462,7 @@ func (rt *pebbleRuntime) openRaftShard(idx int, shardDB *pebblestore.DB, snapsho
 	raftCfg := raftSettings(rt.cfg)
 	raftCfg.Logger = rt.logger.With("shard", idx)
 	raftCfg.Path = shardDataPath(rt.pc, idx)
+	raftCfg.HTTPAddr = rt.directory.Of
 	// Resolved by snapshotRetain; zero selects the raft package default (2).
 	raftCfg.SnapshotRetain = snapshotRetain
 	raftCfg.StoreMarks = shardDB.OpenMarks()
@@ -482,7 +488,6 @@ func raftSettings(cfg *config.Config) raftpkg.Config {
 	return raftpkg.Config{
 		SelfID:        cfg.Raft.SelfID,
 		Bootstrap:     cfg.Raft.Bootstrap,
-		PeerHTTPAddrs: cfg.Raft.PeerHTTPAddrs,
 		HeartbeatMS:   cfg.Raft.HeartbeatMS,
 		ElectionMS:    cfg.Raft.ElectionMS,
 		LeaderLeaseMS: cfg.Raft.LeaderLeaseMS,
@@ -876,11 +881,11 @@ func (rt *pebbleRuntime) attachRaft(app *Application) {
 		groups[i] = db
 	}
 	app.LeaderForward = leaderforward.New(leaderforward.Config{
-		PeerHTTPAddrs: rt.cfg.Raft.PeerHTTPAddrs,
-		SelfID:        rt.cfg.Raft.SelfID,
-		Groups:        groups,
-		Logger:        rt.logger,
-		DialTLS:       rt.tls.dialPeers(leaderforward.DialTimeout),
+		Peers:   rt.directory.All,
+		SelfID:  rt.cfg.Raft.SelfID,
+		Groups:  groups,
+		Logger:  rt.logger,
+		DialTLS: rt.tls.dialPeers(leaderforward.DialTimeout),
 	})
 }
 

@@ -66,9 +66,11 @@ func TestBatchClaimForwardsOnlyWhenNothingClaimed(t *testing.T) {
 	}))
 	defer leader.Close()
 	fwd := leaderforward.New(leaderforward.Config{
-		PeerHTTPAddrs: map[string]string{"codeq-0": "http://self:8080", "codeq-1": leader.URL},
-		SelfID:        "codeq-0",
-		Groups:        []leaderforward.Leadership{standalone{}},
+		Peers: func() map[string]string {
+			return map[string]string{"codeq-0": "http://self:8080", "codeq-1": leader.URL}
+		},
+		SelfID: "codeq-0",
+		Groups: []leaderforward.Leadership{standalone{}},
 	})
 	run := func(claimed int) *httptest.ResponseRecorder {
 		calls := 0

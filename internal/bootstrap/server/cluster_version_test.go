@@ -13,6 +13,8 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/membership"
+	"github.com/osvaldoandrade/codeq/internal/memberaddr"
 	"github.com/osvaldoandrade/codeq/internal/peerversion"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
@@ -219,12 +221,18 @@ func TestAStartingNodeComparesClustersWithItsPeers(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			var log bytes.Buffer
-			cfg := &config.Config{Raft: config.RaftConfig{Enabled: true, SelfID: "node-1", PeerHTTPAddrs: map[string]string{"node-1": peer(other)}}}
-			for id, addr := range tc.peers {
-				cfg.Raft.PeerHTTPAddrs[id] = addr
-			}
+			// Of the two sources of an address each case uses both: node-3 has
+			// a member record, the others are in the setting.
+			cfg := &config.Config{Raft: config.RaftConfig{Enabled: true, SelfID: "node-1", PeerHTTPAddrs: map[string]string{
+				"node-1": peer(other), "node-2": tc.peers["node-2"], "node-3": "http://127.0.0.1:1",
+			}}}
+			records := map[string]membership.Member{"node-3": {ID: "node-3", HTTPAddr: tc.peers["node-3"]}}
 			logger := slog.New(slog.NewTextHandler(&log, nil))
-			rt := &pebbleRuntime{cfg: cfg, logger: logger, bgCtx: t.Context(), peers: peerversion.New(cfg.Raft.PeerHTTPAddrs, nil), member: newClusterMember(cfg, tc.own, clusterversion.NewGate(), nil, logger)}
+			directory := memberaddr.New(func() (map[string]membership.Member, error) { return records, nil }, cfg.Raft.PeerHTTPAddrs, logger)
+			rt := &pebbleRuntime{
+				cfg: cfg, logger: logger, bgCtx: t.Context(), directory: directory, peers: peerversion.New(directory.Of, nil),
+				member: newClusterMember(cfg, tc.own, clusterversion.NewGate(), nil, logger),
+			}
 			err := rt.checkPeers()
 			var foreign *clusterversion.ForeignClusterError
 			switch {

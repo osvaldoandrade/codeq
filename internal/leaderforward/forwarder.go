@@ -6,8 +6,8 @@
 // (workload clusters reaching CodeQ through the regional edge) cannot resolve
 // that URL, so a follower now forwards the request itself:
 //
-//   - the target is accepted only when it is exactly one of the configured
-//     RAFT_PEER_HTTP_ADDRS values and is not this node's own URL;
+//   - the target is accepted only when it is exactly the URL of another node
+//     of the cluster, from its member record or from RAFT_PEER_HTTP_ADDRS;
 //   - method, path, query, the buffered body, Authorization and the trace
 //     context are preserved, and X-CodeQ-Forwarded: 1 is added;
 //   - redirects are never followed and a 3xx answer is never relayed;
@@ -72,9 +72,10 @@ type Leadership interface {
 
 // Config builds a Forwarder.
 type Config struct {
-	// PeerHTTPAddrs is the configured RAFT_PEER_HTTP_ADDRS map
-	// (peer ID -> base URL). Only its values are forward targets.
-	PeerHTTPAddrs map[string]string
+	// Peers returns the base URL of every node of the cluster by its ID. Only
+	// these are forward targets. It is asked for every request, because nodes
+	// can join and leave while this one runs.
+	Peers func() map[string]string
 	// SelfID is this node's Raft ID; its own URL is never a target.
 	SelfID string
 	// Groups lists every Raft group this process serves, in shard order.
@@ -94,17 +95,16 @@ type Config struct {
 // Forwarder relays requests to the Raft leader. A nil *Forwarder is valid:
 // its middleware passes requests through and a not-leader error becomes 503.
 type Forwarder struct {
-	peers   map[string]struct{}
-	self    string
+	peers   func() map[string]string
+	selfID  string
 	groups  []Leadership
 	logger  *slog.Logger
 	timeout time.Duration
 	client  *http.Client
 }
 
-// New validates the configured peers and returns a Forwarder. Peer values
-// that are not absolute http(s) base URLs are excluded from the allow-list,
-// so a malformed entry can never become a target.
+// New returns a Forwarder. Peer values that are not absolute http(s) base URLs
+// are never a target; the ones that are there now are logged.
 func New(cfg Config) *Forwarder {
 	logger := cfg.Logger
 	if logger == nil {
@@ -118,9 +118,13 @@ func New(cfg Config) *Forwarder {
 	if transport == nil {
 		transport = newTransport(cfg.DialTLS)
 	}
+	peers := cfg.Peers
+	if peers == nil {
+		peers = func() map[string]string { return nil }
+	}
 	f := &Forwarder{
-		peers:   make(map[string]struct{}, len(cfg.PeerHTTPAddrs)),
-		self:    cfg.PeerHTTPAddrs[cfg.SelfID],
+		peers:   peers,
+		selfID:  cfg.SelfID,
 		groups:  append([]Leadership(nil), cfg.Groups...),
 		logger:  logger,
 		timeout: timeout,
@@ -131,15 +135,10 @@ func New(cfg Config) *Forwarder {
 			},
 		},
 	}
-	for id, addr := range cfg.PeerHTTPAddrs {
+	for id, addr := range peers() {
 		if !validPeerURL(addr) {
 			logger.Warn("raft peer HTTP address excluded from leader forwarding", "event", "codeq_leader_forward_config", "peer", id)
-			continue
 		}
-		if id == cfg.SelfID {
-			continue
-		}
-		f.peers[addr] = struct{}{}
 	}
 	return f
 }
@@ -173,14 +172,22 @@ func validPeerURL(raw string) bool {
 	return u.RawQuery == "" && !u.ForceQuery && u.Fragment == ""
 }
 
-// allowedTarget reports whether addr is exactly a configured peer URL other
-// than this node's own.
+// allowedTarget reports whether addr is exactly the URL of another node, and
+// not this node's own.
 func (f *Forwarder) allowedTarget(addr string) bool {
-	if addr == "" || addr == f.self {
+	if !validPeerURL(addr) {
 		return false
 	}
-	_, ok := f.peers[addr]
-	return ok
+	peers := f.peers()
+	if addr == peers[f.selfID] {
+		return false
+	}
+	for _, peer := range peers {
+		if peer == addr {
+			return true
+		}
+	}
+	return false
 }
 
 // targetURL joins the peer base URL with the original escaped path and

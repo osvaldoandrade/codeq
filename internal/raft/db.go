@@ -39,11 +39,12 @@ type Config struct {
 	BindAddr      string
 	Bootstrap     bool
 	PeerAddrs     map[string]string // id → raft bind addr
-	// PeerHTTPAddrs maps peer ID → HTTP base URL ("http://host:port").
-	// Optional. When set, LeaderHTTPAddr() returns the leader's HTTP
-	// URL so the status endpoint + smart clients can route writes
-	// directly to the leader.
-	PeerHTTPAddrs map[string]string
+	// HTTPAddr returns the HTTP base URL ("http://host:port") of a node by
+	// its ID, or "" when it is not known. Optional. It is asked every time,
+	// because members can join while the node runs. When set,
+	// LeaderHTTPAddr() returns the leader's HTTP URL so the status endpoint
+	// + smart clients can route writes directly to the leader.
+	HTTPAddr func(id string) string
 	// PeerDialAddrs maps every other peer ID to the address this node
 	// dials to reach it, in place of the peer's address in the replicated
 	// configuration (PeerAddrs). Optional; empty dials the configured
@@ -599,16 +600,16 @@ func (d *DB) LeaderInfo() (id, addr string) {
 	return string(rawID), string(rawAddr)
 }
 
-// LeaderHTTPAddr returns the leader's HTTP base URL when cfg.PeerHTTPAddrs
-// has an entry for the leader, or "" otherwise. Used by the status
-// endpoint and (future) smart clients to route writes directly at the
-// leader's HTTP listener instead of relying on retry-on-not-leader.
+// LeaderHTTPAddr returns the leader's HTTP base URL when cfg.HTTPAddr
+// knows it, or "" otherwise. Used by the status endpoint and (future)
+// smart clients to route writes directly at the leader's HTTP listener
+// instead of relying on retry-on-not-leader.
 func (d *DB) LeaderHTTPAddr() string {
 	id, _ := d.LeaderInfo()
-	if id == "" || len(d.cfg.PeerHTTPAddrs) == 0 {
+	if id == "" || d.cfg.HTTPAddr == nil {
 		return ""
 	}
-	return d.cfg.PeerHTTPAddrs[id]
+	return d.cfg.HTTPAddr(id)
 }
 
 // SelfID returns the configured raft ServerID for this node.

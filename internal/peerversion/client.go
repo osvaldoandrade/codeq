@@ -1,6 +1,6 @@
 // Package peerversion asks the other nodes of a Raft cluster which cluster
-// versions they support (ADR 0024). A node answers on GET /version, at the
-// HTTP address raft.peerHTTPAddrs gives for it.
+// versions they support (ADR 0024). A node answers on GET /version, at its
+// HTTP address.
 package peerversion
 
 import (
@@ -28,17 +28,17 @@ const (
 
 // Client asks peers for their report. It is safe for concurrent use.
 type Client struct {
-	addrs map[string]string
-	http  *http.Client
+	address func(node string) string
+	http    *http.Client
 }
 
-// New returns a client for the peers in addrs, a map of node ID to HTTP base
-// URL. dialTLS opens the connections to the https:// ones; without it they
-// have to present a certificate that the system trusts, and this node presents
-// none.
-func New(addrs map[string]string, dialTLS func(ctx context.Context, network, addr string) (net.Conn, error)) *Client {
+// New returns a client. address returns the HTTP base URL of a node by its ID,
+// or "" when nobody has given one. dialTLS opens the connections to the
+// https:// ones; without it they have to present a certificate that the system
+// trusts, and this node presents none.
+func New(address func(node string) string, dialTLS func(ctx context.Context, network, addr string) (net.Conn, error)) *Client {
 	dialer := &net.Dialer{Timeout: DialTimeout, KeepAlive: 30 * time.Second}
-	return &Client{addrs: addrs, http: &http.Client{
+	return &Client{address: address, http: &http.Client{
 		Transport: &http.Transport{
 			// Peers are reached directly, as leader forwarding does.
 			Proxy:               nil,
@@ -53,15 +53,29 @@ func New(addrs map[string]string, dialTLS func(ctx context.Context, network, add
 	}}
 }
 
-// Report asks one node. A release that serves no /version, or one whose
-// answer has no cluster versions, supports version 0 and nothing above it:
-// that is the zero Report, not an error.
+// Report asks one member.
 func (c *Client) Report(ctx context.Context, node string) (clusterversion.Report, error) {
-	addr := c.addrs[node]
+	addr := c.address(node)
 	if addr == "" {
 		return clusterversion.Report{}, &NoAddressError{Node: node}
 	}
-	url := strings.TrimSuffix(addr, "/") + "/version"
+	report, err := c.At(ctx, addr)
+	if err != nil {
+		return clusterversion.Report{}, err
+	}
+	if report.NodeID != "" && report.NodeID != node {
+		return clusterversion.Report{}, &WrongNodeError{URL: versionURL(addr), Asked: node, Answered: report.NodeID}
+	}
+	return report, nil
+}
+
+func versionURL(addr string) string { return strings.TrimSuffix(addr, "/") + "/version" }
+
+// At asks whichever node answers at an HTTP base URL. A release that serves no
+// /version, or one whose answer has no cluster versions, supports version 0
+// and nothing above it: that is the zero Report, not an error.
+func (c *Client) At(ctx context.Context, addr string) (clusterversion.Report, error) {
+	url := versionURL(addr)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
 		return clusterversion.Report{}, fmt.Errorf("ask for its version: %w", err)
@@ -84,14 +98,11 @@ func (c *Client) Report(ctx context.Context, node string) (clusterversion.Report
 	if err := json.Unmarshal(body, &report); err != nil {
 		return clusterversion.Report{}, fmt.Errorf("read its version from %s: %w", url, err)
 	}
-	if report.NodeID != "" && report.NodeID != node {
-		return clusterversion.Report{}, &WrongNodeError{URL: url, Asked: node, Answered: report.NodeID}
-	}
 	return report, nil
 }
 
-// NoAddressError reports a member raft.peerHTTPAddrs does not name. Nobody
-// can tell which build it runs.
+// NoAddressError reports a member that has no record and that
+// raft.peerHTTPAddrs does not name. Nobody can tell which build it runs.
 type NoAddressError struct {
 	Node string
 }
@@ -111,9 +122,9 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("%s answered %d %s", e.URL, e.Status, http.StatusText(e.Status))
 }
 
-// WrongNodeError reports an address that leads to another node than the one
-// raft.peerHTTPAddrs gives it for, such as a load balancer in front of the
-// cluster. Its answer says nothing about the node that was asked.
+// WrongNodeError reports an address that leads to another node than the one it
+// is given for, such as a load balancer in front of the cluster. Its answer
+// says nothing about the node that was asked.
 type WrongNodeError struct {
 	URL      string
 	Asked    string
@@ -121,5 +132,5 @@ type WrongNodeError struct {
 }
 
 func (e *WrongNodeError) Error() string {
-	return fmt.Sprintf("%s, the address raft.peerHTTPAddrs gives for %s, was answered by %s", e.URL, e.Asked, e.Answered)
+	return fmt.Sprintf("%s, the address given for %s, was answered by %s", e.URL, e.Asked, e.Answered)
 }

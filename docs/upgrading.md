@@ -123,7 +123,7 @@ minutes: `the cluster version cannot rise yet`, with one reason for each member.
 | `… sets raft.maxClusterVersion to N` | Remove the pin when you want the version to rise |
 | `… did not report its build: raft.peerHTTPAddrs has no address for …` | Add the address on every node |
 | `… did not report its build: …` | The node is down or cannot be reached over HTTP from the leader. With an `https://` address the leader also has to trust its certificate ([the HTTP listeners of the nodes](security/transport.md#the-http-listeners-of-the-nodes)) |
-| `… the address raft.peerHTTPAddrs gives for A, was answered by B` | The address leads to another node, such as a load balancer; give each node its own |
+| `… the address given for A, was answered by B` | The address leads to another node, such as a load balancer; give each node its own |
 | `… belongs to another cluster, …` | That node runs on the volume of another cluster; see below |
 
 ### The catalog protocol settings

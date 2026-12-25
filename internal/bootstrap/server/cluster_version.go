@@ -284,7 +284,7 @@ func (rt *pebbleRuntime) checkPeers() error {
 		same    bool
 		foreign []*clusterversion.ForeignClusterError
 	)
-	for id := range rt.cfg.Raft.PeerHTTPAddrs {
+	for id := range rt.directory.All() {
 		if id == rt.cfg.Raft.SelfID {
 			continue
 		}
