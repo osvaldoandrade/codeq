@@ -18,6 +18,7 @@ import (
 	"github.com/cockroachdb/pebble/vfs"
 	"github.com/cockroachdb/pebble/vfs/errorfs"
 
+	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -55,11 +56,11 @@ func (fs syncDataFaultFS) OpenReadWrite(name string, opts ...vfs.OpenOption) (vf
 
 func testRawDurableDB(t *testing.T, fs vfs.FS, path string) (*DB, func()) {
 	t.Helper()
-	raw, err := pebbledb.Open(path, &pebbledb.Options{FS: fs})
+	store, err := storeopen.Open(path, &pebbledb.Options{FS: fs})
 	if err != nil {
 		t.Fatal(err)
 	}
-	db := &DB{db: raw, commitCh: make(chan *commitReq, commitChanBuf), stopCh: make(chan struct{}), stopped: make(chan struct{}), Leases: newLeaseTable(), fsyncOnCommit: true}
+	db := &DB{store: store, db: store.DB(), commitCh: make(chan *commitReq, commitChanBuf), stopCh: make(chan struct{}), stopped: make(chan struct{}), Leases: newLeaseTable(), fsyncOnCommit: true}
 	go db.commitLoop()
 	var once sync.Once
 	closeDB := func() { once.Do(func() { _ = db.Close() }) }

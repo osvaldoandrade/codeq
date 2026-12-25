@@ -11,6 +11,8 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 	"github.com/cockroachdb/pebble/bloom"
+
+	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 )
 
 // Replicator is satisfied by anything that knows how to ship a
@@ -83,7 +85,8 @@ func (e *NotLeaderError) Is(target error) bool { return target == ErrNotLeader }
 // The replicator (raft) does its own batching at the log-entry level,
 // so coalescing on top would just add latency.
 type DB struct {
-	db       *pebbledb.DB
+	store    *storeopen.Store
+	db       *pebbledb.DB // the store's Pebble; closed through store
 	seq      atomic.Uint64
 	commitCh chan *commitReq
 	stopCh   chan struct{}
@@ -261,13 +264,14 @@ func Open(opts Options) (*DB, error) {
 		pOpts.Levels[i].FilterType = pebbledb.TableFilter
 	}
 
-	d, err := pebbledb.Open(opts.Path, pOpts)
+	store, err := storeopen.Open(opts.Path, pOpts)
 	if err != nil {
 		return nil, fmt.Errorf("pebble open %s: %w", opts.Path, err)
 	}
 
 	wrapper := &DB{
-		db:            d,
+		store:         store,
+		db:            store.DB(),
 		commitCh:      make(chan *commitReq, commitChanBuf),
 		stopCh:        make(chan struct{}),
 		stopped:       make(chan struct{}),
@@ -275,7 +279,7 @@ func Open(opts Options) (*DB, error) {
 		fsyncOnCommit: opts.FsyncOnCommit,
 	}
 	if err := wrapper.recoverSeq(); err != nil {
-		_ = d.Close()
+		_ = store.Close()
 		return nil, fmt.Errorf("recover seq: %w", err)
 	}
 	go wrapper.commitLoop()
@@ -296,7 +300,7 @@ func (d *DB) Close() error {
 	// out from under it.
 	close(d.stopCh)
 	<-d.stopped
-	return d.db.Close()
+	return d.store.Close()
 }
 
 // runOpen runs fn unless the DB is closing, and reports whether it ran.
@@ -314,6 +318,10 @@ func (d *DB) runOpen(fn func()) bool {
 // Raw exposes the underlying pebble.DB for advanced callers (tests,
 // migrations). Production repository code should go through the helpers.
 func (d *DB) Raw() *pebbledb.DB { return d.db }
+
+// OpenMarks names this open of the store and the one before it. Raft uses it
+// to tell whether anybody else has written the store since its last run.
+func (d *DB) OpenMarks() storeopen.Marks { return d.store.Marks() }
 
 // NextSeq returns a monotonically increasing uint64 used to order entries
 // within a pending priority bucket. Sequence numbers are unique within a
