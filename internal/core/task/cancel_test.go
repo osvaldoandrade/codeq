@@ -29,6 +29,16 @@ func TestCancelNamesTheTaskItsCallerMayCancel(t *testing.T) {
 	}
 }
 
+func TestCancelReasonIsBounded(t *testing.T) {
+	t.Parallel()
+	for size, valid := range map[int]bool{0: true, MaxCancelReason: true, MaxCancelReason + 1: false} {
+		err := Cancel{Reason: strings.Repeat("r", size)}.Validate()
+		if (err == nil) != valid || (err != nil) != errors.Is(err, domain.ErrInvalidRequest) {
+			t.Errorf("a reason of %d bytes: %v, want valid = %v", size, err, valid)
+		}
+	}
+}
+
 func TestAlreadyFinished(t *testing.T) {
 	t.Parallel()
 	for status, refused := range map[domain.TaskStatus]bool{

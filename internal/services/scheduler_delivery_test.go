@@ -257,7 +257,7 @@ func TestReleaseClaims(t *testing.T) {
 	if _, err := f.NackTask(ctx, claimed[0].ID, deliveryWorker, deliveryTenant, coretask.Nack{NotRetryable: true}); err != nil {
 		t.Fatalf("nack: %v", err)
 	}
-	if err := f.Heartbeat(ctx, claimed[1].ID, deliveryWorker, deliveryTenant, 600); err != nil {
+	if _, err := f.Heartbeat(ctx, claimed[1].ID, deliveryWorker, deliveryTenant, 600); err != nil {
 		t.Fatalf("heartbeat: %v", err)
 	}
 	gone, cancel := context.WithCancel(ctx)

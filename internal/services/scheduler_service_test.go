@@ -299,7 +299,7 @@ func TestHeartbeatSuccess(t *testing.T) {
 	}
 
 	// Heartbeat
-	err := svc.Heartbeat(ctx, task.ID, "worker-1", "", 30)
+	_, err := svc.Heartbeat(ctx, task.ID, "worker-1", "", 30)
 	if err != nil {
 		t.Errorf("Heartbeat failed: %v", err)
 	}
@@ -316,7 +316,7 @@ func TestHeartbeatDefaultExtend(t *testing.T) {
 	}
 
 	// Heartbeat with 0 extend (should use default)
-	err := svc.Heartbeat(ctx, task.ID, "worker-1", "", 0)
+	_, err := svc.Heartbeat(ctx, task.ID, "worker-1", "", 0)
 	if err != nil {
 		t.Errorf("Heartbeat failed: %v", err)
 	}

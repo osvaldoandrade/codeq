@@ -10,14 +10,16 @@ import (
 
 	"github.com/bytedance/sonic"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// Heartbeat extends the lease workerID holds on a task of tenantID.
-func (r *TaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error {
+// Heartbeat extends the lease workerID holds on a task of tenantID. It reports
+// whether somebody has asked to cancel the task, which does not end the lease.
+func (r *TaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (cancelRequested bool, err error) {
 	t, stripe, err := r.lockHeld(ctx, taskID, workerID, tenantID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer stripe.Unlock()
 
@@ -25,7 +27,7 @@ func (r *TaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenant
 	until := now.Add(time.Duration(extendSeconds) * time.Second).UTC()
 	until, err = r.db.limitTaskLease(t, until)
 	if err != nil {
-		return err
+		return false, err
 	}
 	t.LeaseUntil = taskLeaseText(t, until)
 	t.UpdatedAt = now
@@ -35,18 +37,18 @@ func (r *TaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenant
 	b := r.db.Batch()
 	defer b.Close()
 	if err := b.Set(KeyTask(taskID), updated, nil); err != nil {
-		return err
+		return false, err
 	}
 	// Phase 6 / M2: KeyLease eliminated; lease lives in memory.
 	ttlScore := taskTTLScore(t, now.Add(taskRetention))
 	if err := b.Set(KeyTTLIndex(ttlScore, taskID), nil, nil); err != nil {
-		return err
+		return false, err
 	}
 	if err := r.db.CommitBatch(b); err != nil {
-		return err
+		return false, err
 	}
 	r.leases.Extend(taskID, workerID, tenantID, taskLeaseUnix(until))
-	return nil
+	return coretask.CancelRequested(t), nil
 }
 
 // lockHeld is the start of every lease-holder operation. It passes the leader
@@ -130,25 +132,34 @@ func (d *DB) leasedTask(id string) (*domain.Task, error) {
 // Progress replaces the progress value of an in-progress task leased to
 // workerID. It rewrites only the task body, in one batch on the same
 // replicated write path as Heartbeat, and leaves the lease and queue
-// indexes untouched. The value is never cleared by later transitions.
-func (r *TaskRepository) Progress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error {
+// indexes untouched. The value is never cleared by later transitions. Like
+// Heartbeat it reports whether somebody has asked to cancel the task.
+func (r *TaskRepository) Progress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) (cancelRequested bool, err error) {
 	t, stripe, err := r.lockHeld(ctx, taskID, workerID, tenantID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer stripe.Unlock()
 
 	t.Progress = progress
 	t.UpdatedAt = r.now()
-	updated, err := sonic.Marshal(t)
+	if err := r.db.rewriteTask(t); err != nil {
+		return false, err
+	}
+	return coretask.CancelRequested(t), nil
+}
+
+// rewriteTask commits the body of t, whose stripe the caller holds, and nothing
+// else: the task stays where it is.
+func (d *DB) rewriteTask(t *domain.Task) error {
+	body, err := sonic.Marshal(t)
 	if err != nil {
 		return fmt.Errorf("marshal task: %w", err)
 	}
-
-	b := r.db.Batch()
+	b := d.Batch()
 	defer b.Close()
-	if err := b.Set(KeyTask(taskID), updated, nil); err != nil {
+	if err := b.Set(KeyTask(t.ID), body, nil); err != nil {
 		return err
 	}
-	return r.db.CommitBatch(b)
+	return d.CommitBatch(b)
 }

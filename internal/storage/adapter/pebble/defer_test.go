@@ -24,8 +24,8 @@ func (f *countFixture) deferTask(t *testing.T, task *domain.Task, delaySeconds i
 	return returned
 }
 
-// counterOf sums the series of a counter whose labels include want, as a
-// scrape of the registry shows them.
+// counterOf sums the series of a counter, or of a gauge, whose labels include
+// want, as a scrape of the registry shows them.
 func counterOf(t *testing.T, name string, want map[string]string) float64 {
 	t.Helper()
 	families, err := prometheus.DefaultGatherer.Gather()
@@ -45,7 +45,7 @@ func counterOf(t *testing.T, name string, want map[string]string) float64 {
 				}
 			}
 			if matched == len(want) {
-				total += series.GetCounter().GetValue()
+				total += series.GetCounter().GetValue() + series.GetGauge().GetValue()
 			}
 		}
 	}

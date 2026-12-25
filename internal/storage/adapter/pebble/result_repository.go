@@ -12,6 +12,7 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
+	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -113,9 +114,9 @@ func (r *ResultRepository) Finish(ctx context.Context, submission coretask.Submi
 }
 
 // FinishMany ends several tasks, each with the result of the worker that holds
-// it. Those that end like any other task share one commit. An acknowledged task
-// with an absolute deadline leaves nothing to retain (ADR 0012) and retires in
-// a commit of its own.
+// it. Those that end like any other task share one commit. A task with an
+// absolute deadline that was acknowledged (ADR 0012) or cancelled leaves nothing
+// to retain and retires in a commit of its own.
 func (r *ResultRepository) FinishMany(ctx context.Context, submissions []coretask.Submission) []coretask.Finished {
 	out := make([]coretask.Finished, len(submissions))
 	if err := r.db.RequireCurrentLeader(ctx); err != nil {
@@ -136,7 +137,7 @@ func (r *ResultRepository) FinishMany(ctx context.Context, submissions []coretas
 		task, err := r.submittable(s, taken)
 		switch {
 		case err != nil:
-		case task.ExpiresAt != nil && s.Result.Status == domain.StatusCompleted:
+		case task.ExpiresAt != nil && s.Result.Status != domain.StatusFailed:
 			err = r.db.retireCompletedAbsolute(task)
 		default:
 			together = append(together, i)
@@ -147,6 +148,11 @@ func (r *ResultRepository) FinishMany(ctx context.Context, submissions []coretas
 		out[i] = coretask.Finished{Task: task, Err: err}
 	}
 	r.finishTogether(submissions, together, out)
+	for i, s := range submissions {
+		if out[i].Err == nil && s.Result.Status == domain.StatusCancelled {
+			metrics.TaskCancelledTotal.WithLabelValues(string(out[i].Task.Command), coretask.PhaseInProgress).Inc()
+		}
+	}
 	return out
 }
 
@@ -160,6 +166,9 @@ func (r *ResultRepository) submittable(s coretask.Submission, taken map[string]s
 		return nil, err
 	}
 	if err := coretask.SubmitterMay(task, s.WorkerID); err != nil {
+		return nil, err
+	}
+	if err := coretask.OutcomeMay(task, s.Result.Status); err != nil {
 		return nil, err
 	}
 	if _, again := taken[id]; again {
@@ -224,10 +233,11 @@ func (r *ResultRepository) commitCompletions(submissions []coretask.Submission, 
 	return nil
 }
 
-// stageCompletion adds to b the end of t, which is in progress, with the
-// result its worker submitted, and starts its retention. The lease is in
-// memory; the caller drops it once b is committed.
+// stageCompletion adds to b the end of t with result, which its worker
+// submitted or which says that the task was cancelled, and starts its
+// retention. The lease is in memory; the caller drops it once b is committed.
 func (d *DB) stageCompletion(b *pebbledb.Batch, t *domain.Task, result domain.ResultRecord, now time.Time) error {
+	result = coretask.SettledResult(t, result)
 	record, err := sonic.Marshal(result)
 	if err != nil {
 		return fmt.Errorf("marshal result: %w", err)

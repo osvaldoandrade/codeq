@@ -122,7 +122,23 @@ func TestCapHoldsUntilALeaseEnds(t *testing.T) {
 		_, err := f.repo.Nack(context.Background(), task.id, countWorker, countTenant, coretask.Nack{NotRetryable: true}, coretask.Limits{MaxAttempts: 3})
 		return err
 	}}
-	for _, end := range []change{completeIt, failIt, batchIt, nackIt, nackLater, last, deferIt, takeBack, expired(sweepIt), expired(repairIt)} {
+	// Somebody has asked to cancel the task before its delivery ends. The request
+	// alone makes no room, because the worker still has the task.
+	cancelled := func(end change) change {
+		return change{end.name + " after a cancel", func(f *changeFixture, task changed) error {
+			if err := cancelIt.run(f, task); err != nil {
+				return err
+			}
+			if places := f.db.Leases.inFlight.usage(refOf(task.cmd, countTenant)).places; places != 3 {
+				return fmt.Errorf("%d tasks are in flight after the cancel, want 3", places)
+			}
+			return end.run(f, task)
+		}}
+	}
+	for _, end := range []change{
+		completeIt, failIt, batchIt, nackIt, nackLater, last, deferIt, takeBack, expired(sweepIt), expired(repairIt),
+		cancelled(stopIt), cancelled(nackIt), cancelled(deferIt), cancelled(takeBack), cancelled(expired(sweepIt)), cancelled(expired(repairIt)),
+	} {
 		for name, claim := range bothClaims {
 			t.Run(end.name+", "+name, func(t *testing.T) {
 				t.Parallel()

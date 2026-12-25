@@ -24,12 +24,16 @@ func (expiredTasks) Get(context.Context, string) (*domain.Task, error) {
 	return nil, domain.ErrTaskExpired
 }
 
-func (expiredTasks) Heartbeat(context.Context, string, string, string, int) error {
-	return domain.ErrTaskExpired
+func (expiredTasks) Heartbeat(context.Context, string, string, string, int) (bool, error) {
+	return false, domain.ErrTaskExpired
 }
 
-func (expiredTasks) Progress(context.Context, string, string, string, json.RawMessage) error {
-	return domain.ErrTaskExpired
+func (expiredTasks) Progress(context.Context, string, string, string, json.RawMessage) (bool, error) {
+	return false, domain.ErrTaskExpired
+}
+
+func (expiredTasks) CancelTask(context.Context, coretask.Cancel) (coretask.Cancelled, error) {
+	return coretask.Cancelled{}, domain.ErrTaskExpired
 }
 
 func (expiredTasks) Defer(context.Context, string, string, string, coretask.Deferral, coretask.Limits) (coretask.Returned, error) {

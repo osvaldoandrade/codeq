@@ -123,9 +123,9 @@ func (s *taskScheduler) GetTask(context.Context, string) (*domain.Task, error) {
 	return s.task, s.err
 }
 
-func (s *taskScheduler) Heartbeat(context.Context, string, string, string, int) error {
+func (s *taskScheduler) Heartbeat(context.Context, string, string, string, int) (bool, error) {
 	atomic.AddInt32(&s.hits, 1)
-	return nil
+	return s.cancelRequested, nil
 }
 
 func TestGetTaskVisibility(t *testing.T) {

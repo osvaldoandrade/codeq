@@ -23,6 +23,11 @@ const (
 	PhaseInProgress = "in_progress"
 )
 
+// MaxCancelReason is the longest reason of a cancel, in bytes. The reason is a
+// part of the stored task, which every heartbeat writes again, so it stays
+// small.
+const MaxCancelReason = 1024
+
 // Cancel asks to cancel a task.
 type Cancel struct {
 	TaskID string
@@ -34,6 +39,14 @@ type Cancel struct {
 	// Reason is why, in the words of the caller. It is the error of a task that
 	// ends CANCELLED.
 	Reason string
+}
+
+// Validate refuses a reason that is too long.
+func (c Cancel) Validate() error {
+	if len(c.Reason) > MaxCancelReason {
+		return domain.ErrInvalidRequest.Withf("'reason' has %d bytes, over the limit of %d", len(c.Reason), MaxCancelReason)
+	}
+	return nil
 }
 
 // Names reports whether t is the task that c asks about.

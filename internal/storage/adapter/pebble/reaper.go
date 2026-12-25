@@ -62,8 +62,8 @@ type ReaperOptions struct {
 	BackoffBaseSeconds int
 	BackoffMaxSeconds  int
 	MaxAttemptsDefault int
-	// DLQCallback fires when a task is moved to DLQ due to lease expiry
-	// (after max attempts). Optional. A claim can find the lease expired
+	// DLQCallback fires when a task ends due to lease expiry: it is moved to
+	// DLQ after max attempts, or cancelled. Optional. A claim can find the lease expired
 	// before the reaper does: give the repository the same callback with
 	// TaskRepository.SetDeadLetterCallback.
 	DLQCallback DeadLetterCallback
@@ -90,10 +90,10 @@ type ReaperOptions struct {
 	OnDelayed func(cmd domain.Command, tenantID string)
 }
 
-// DeadLetterCallback is told once of every task that was dead-lettered because
-// its last lease ran out, after the commit, with a synthetic ResultRecord that
-// describes the failure. Every other dead letter follows from a request, and
-// the service that served it reports it.
+// DeadLetterCallback is told once of every task that ended because its lease ran
+// out, after the commit, with a ResultRecord that describes the end: the task was
+// dead-lettered, or CANCELLED if somebody had asked for that. Every other end
+// follows from a request, and the service that served it reports it.
 type DeadLetterCallback func(ctx context.Context, t domain.Task, rec domain.ResultRecord)
 
 // report tells the callback of t. The caller no longer holds the stripe of the
@@ -104,7 +104,7 @@ func (fn DeadLetterCallback) report(ctx context.Context, t *domain.Task) {
 	}
 	fn(context.WithoutCancel(ctx), *t, domain.ResultRecord{
 		TaskID:      t.ID,
-		Status:      domain.StatusFailed,
+		Status:      t.Status,
 		Error:       t.Error,
 		CompletedAt: t.UpdatedAt,
 	})
@@ -410,7 +410,8 @@ const (
 	// leaseRetire: the row's absolute deadline passed; it retires with the
 	// tick's batch.
 	leaseRetire
-	// leaseRequeue: the in-progress row goes back to delayed (or DLQ).
+	// leaseRequeue: the in-progress row goes back to delayed, or ends in the
+	// DLQ or CANCELLED.
 	leaseRequeue
 	// leaseKept: the requeue failed, and the next sweep tries again.
 	leaseKept
@@ -419,7 +420,7 @@ const (
 // endExpiredLease decides the fate of one expired lease entry and carries it
 // out while it holds the stripe of the task, so what it decided from is what
 // it changes. Two things wait until the stripe is free: the retirement of the
-// tick, which the caller does, and the callback of a dead letter.
+// tick, which the caller does, and the callback of a task that ended.
 func (r *Reaper) endExpiredLease(ctx context.Context, id string, now int64) (*domain.Task, leaseAction, error) {
 	stripe := r.db.lockTask(id)
 	t, action, err := r.inspectExpiredLease(id, now)
@@ -427,7 +428,7 @@ func (r *Reaper) endExpiredLease(ctx context.Context, id string, now int64) (*do
 		action = leaseKept
 	}
 	stripe.Unlock()
-	if action == leaseRequeue && t.Status == domain.StatusFailed {
+	if action == leaseRequeue && t.Status.Finished() {
 		r.dlqCallback.report(ctx, t)
 	}
 	return t, action, err
@@ -506,10 +507,14 @@ func (r *Reaper) retireExpired(expired []*domain.Task, moved *int) error {
 }
 
 // requeueExpiredOne moves a single in-progress task back into delayed with
-// backoff (or DLQ if this was its last delivery). The caller holds the stripe
-// of the task and has read it under the stripe.
+// backoff (or DLQ if this was its last delivery), or ends it if somebody has
+// asked to cancel it. The caller holds the stripe of the task and has read it
+// under the stripe.
 func (r *Reaper) requeueExpiredOne(t *domain.Task, delaySeconds int) error {
 	now := r.clock().In(r.tz)
+	if coretask.CancelRequested(t) {
+		return r.db.endRequested(t, now)
+	}
 	b := r.db.Batch()
 	defer b.Close()
 	last := coretask.AttemptsSpent(t, coretask.Limits{MaxAttempts: r.maxAttemptsDefault})

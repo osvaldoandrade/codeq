@@ -176,7 +176,7 @@ func TestRequeueDLQTaskClearsProgress(t *testing.T) {
 	if _, ok, err := repo.Claim(ctx, dlqWorker, []domain.Command{dlqCmd}, 60, 50, 1, dlqTenant); err != nil || !ok {
 		t.Fatalf("claim: ok=%v err=%v", ok, err)
 	}
-	if err := repo.Progress(ctx, task.ID, dlqWorker, dlqTenant, json.RawMessage(payloadN1)); err != nil {
+	if _, err := repo.Progress(ctx, task.ID, dlqWorker, dlqTenant, json.RawMessage(payloadN1)); err != nil {
 		t.Fatalf("progress: %v", err)
 	}
 	if returned, err := repo.Nack(ctx, task.ID, dlqWorker, dlqTenant, coretask.Nack{Reason: dlqReason}, coretask.Limits{MaxAttempts: 1}); err != nil || !returned.DeadLettered {

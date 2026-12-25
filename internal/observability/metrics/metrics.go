@@ -28,8 +28,9 @@ var (
 	// until a new leader has applied its log (ADR 0015).
 	ReaperTicks = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: namespace, Name: "reaper_ticks_total", Help: "Reaper sweeps by sweep (lease, ttl) and outcome (idle, progress, stalled, error, deferred)."}, []string{"sweep", labelOutcome})
 	// AbsoluteCompletedPurged counts absolute tasks removed entirely on their
-	// acknowledged completion (ADR 0012).
-	AbsoluteCompletedPurged = prometheus.NewCounter(prometheus.CounterOpts{Namespace: namespace, Name: "absolute_completed_purged_total", Help: "Absolute tasks removed entirely on acknowledged completion."})
+	// acknowledged completion (ADR 0012), or because they were cancelled
+	// (ADR 0019).
+	AbsoluteCompletedPurged = prometheus.NewCounter(prometheus.CounterOpts{Namespace: namespace, Name: "absolute_completed_purged_total", Help: "Absolute tasks removed entirely on acknowledged completion or cancellation."})
 )
 
 var (
@@ -64,8 +65,8 @@ var (
 	)
 
 	// TaskCompletedTotal counts finished tasks. reason is one of the Reason
-	// constants of internal/core/task for a FAILED one, and empty for a
-	// COMPLETED one.
+	// constants of internal/core/task for a FAILED one, and empty for any
+	// other.
 	TaskCompletedTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: namespace,
@@ -84,6 +85,18 @@ var (
 			Help:      "Total number of deliveries given back unused, which count as a deferral of the task and not as an attempt.",
 		},
 		[]string{"command"},
+	)
+
+	// TaskCancelledTotal counts tasks that ended CANCELLED. phase is one of the
+	// Phase constants of internal/core/task: where the cancel found the task. A
+	// request to cancel a task in progress counts when the task ends so.
+	TaskCancelledTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "task_cancelled_total",
+			Help:      "Total number of tasks that ended CANCELLED, labeled by where the cancel found them (waiting, in_progress).",
+		},
+		[]string{"command", "phase"},
 	)
 
 	TaskProcessingLatencySeconds = prometheus.NewHistogramVec(
@@ -209,6 +222,7 @@ func init() {
 		ClaimAttemptsTotal,
 		TaskCompletedTotal,
 		TaskDeferredTotal,
+		TaskCancelledTotal,
 		TaskProcessingLatencySeconds,
 		LeaseExpiredTotal,
 		WebhookDeliveriesTotal,

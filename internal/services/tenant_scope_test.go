@@ -120,10 +120,9 @@ func taskSnapshot(t *testing.T, scheduler SchedulerService, id string) string {
 // dead-letter a task it may touch.
 func schedulerLeaseCalls(scheduler SchedulerService, taskID, worker, tenant string) map[string]error {
 	ctx := context.Background()
-	out := map[string]error{
-		"heartbeat": scheduler.Heartbeat(ctx, taskID, worker, tenant, 600),
-		"progress":  scheduler.ReportProgress(ctx, taskID, worker, tenant, json.RawMessage(`{"pct":99}`)),
-	}
+	out := map[string]error{}
+	_, out["heartbeat"] = scheduler.Heartbeat(ctx, taskID, worker, tenant, 600)
+	_, out["progress"] = scheduler.ReportProgress(ctx, taskID, worker, tenant, json.RawMessage(`{"pct":99}`))
 	_, out["abandon"] = scheduler.Abandon(ctx, taskID, worker, tenant)
 	_, out["defer"] = scheduler.DeferTask(ctx, taskID, worker, tenant, 0, "busy")
 	_, out["nack"] = scheduler.NackTask(ctx, taskID, worker, tenant, coretask.Nack{Reason: "boom"})
@@ -154,7 +153,7 @@ func TestLeaseHolderOperationsOfAnotherTenantAnswerAsUnknown(t *testing.T) {
 
 	// The holder keeps its operations; with one attempt allowed its nack
 	// dead-letters the task and sends the callback.
-	if err := scheduler.Heartbeat(context.Background(), task.ID, scopeWorker, scopeTenantA, 600); err != nil {
+	if _, err := scheduler.Heartbeat(context.Background(), task.ID, scopeWorker, scopeTenantA, 600); err != nil {
 		t.Fatalf("holder heartbeat: %v", err)
 	}
 	if returned, err := scheduler.NackTask(context.Background(), task.ID, scopeWorker, scopeTenantA, coretask.Nack{Reason: "boom"}); err != nil || !returned.DeadLettered {

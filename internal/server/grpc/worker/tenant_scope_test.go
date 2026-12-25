@@ -31,9 +31,9 @@ func (b *recordingBackend) note(op, taskID, workerID, tenantID string) {
 	b.calls = append(b.calls, strings.Join([]string{op, taskID, workerID, tenantID}, "|"))
 }
 
-func (b *recordingBackend) Heartbeat(_ context.Context, taskID, workerID, tenantID string, _ int) error {
+func (b *recordingBackend) Heartbeat(_ context.Context, taskID, workerID, tenantID string, _ int) (bool, error) {
 	b.note("heartbeat", taskID, workerID, tenantID)
-	return domain.ErrTaskNotFound
+	return false, domain.ErrTaskNotFound
 }
 
 func (b *recordingBackend) Abandon(_ context.Context, taskID, workerID, tenantID string) (coretask.Returned, error) {

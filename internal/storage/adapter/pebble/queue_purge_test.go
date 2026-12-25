@@ -638,15 +638,15 @@ func TestFailedPurgeLeavesEveryTaskClaimable(t *testing.T) {
 
 // ---------------- races ----------------
 
-// Tasks are created, delayed, claimed, given back and purged at once. Each ends
-// either delivered or purged, and at the end the entries and the counter of the
-// delayed tasks agree with that.
+// Tasks are created, delayed, claimed, given back, cancelled and purged at once.
+// Each ends either delivered, cancelled or purged, and at the end the entries and
+// the counter of the delayed tasks agree with that.
 func TestPurgeRacingEverythingElse(t *testing.T) {
 	ctx := context.Background()
 	repo, db := newDLQRepo(t)
 	repo.reconcile.interval = 0
 	const n = 600
-	var created, purged atomic.Int64
+	var created, purged, cancelled atomic.Int64
 	var delivered sync.Map
 	stop := make(chan struct{})
 	running := func() bool {
@@ -665,11 +665,23 @@ func TestPurgeRacingEverythingElse(t *testing.T) {
 				if rand.IntN(3) == 0 {
 					visibleAt = time.Now().Add(rand.N(1200 * time.Millisecond))
 				}
-				if _, err := repo.Enqueue(ctx, dlqCmd, `{}`, rand.IntN(10), "", 100, "", "", "", visibleAt, dlqTenant); err != nil {
+				task, err := repo.Enqueue(ctx, dlqCmd, `{}`, rand.IntN(10), "", 100, "", "", "", visibleAt, dlqTenant)
+				if err != nil {
 					t.Errorf("enqueue: %v", err)
 					return
 				}
 				created.Add(1)
+				if rand.IntN(3) != 0 {
+					continue
+				}
+				switch out, err := repo.CancelTask(ctx, cancelOf(task, "")); {
+				case errors.Is(err, domain.ErrTaskNotFound): // it is purged
+				case err != nil:
+					t.Errorf("cancel: %v", err)
+					return
+				case out.Ended:
+					cancelled.Add(1)
+				}
 			}
 		})
 	}
@@ -684,9 +696,13 @@ func TestPurgeRacingEverythingElse(t *testing.T) {
 				case !ok:
 				case rand.IntN(2) == 0:
 					nack := coretask.Nack{DelaySeconds: rand.IntN(2)}
-					if _, err := repo.Nack(ctx, task.ID, dlqWorker, dlqTenant, nack, coretask.Limits{MaxAttempts: 100}); err != nil {
+					returned, err := repo.Nack(ctx, task.ID, dlqWorker, dlqTenant, nack, coretask.Limits{MaxAttempts: 100})
+					if err != nil {
 						t.Errorf("nack: %v", err)
 						return
+					}
+					if returned.Cancelled {
+						cancelled.Add(1)
 					}
 				default:
 					delivered.Store(task.ID, true)
@@ -729,8 +745,8 @@ func TestPurgeRacingEverythingElse(t *testing.T) {
 		}
 		return true
 	})
-	if kept+purged.Load() != created.Load() {
-		t.Errorf("%d tasks were delivered and %d purged, of %d", kept, purged.Load(), created.Load())
+	if kept+purged.Load()+cancelled.Load() != created.Load() {
+		t.Errorf("%d tasks were delivered, %d purged and %d cancelled, of %d", kept, purged.Load(), cancelled.Load(), created.Load())
 	}
 	if st := mustStats(t, repo); st.InProgress != kept || st.Ready != 0 || st.Delayed != 0 {
 		t.Errorf("counters %+v, want %d in progress", st, kept)

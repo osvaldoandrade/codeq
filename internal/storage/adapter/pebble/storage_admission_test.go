@@ -86,7 +86,7 @@ func TestStorageAdmissionRefusesNewTasksButKeepsDrainPaths(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("claim under pressure: ok=%v err=%v", ok, err)
 	}
-	if err := tasks.Heartbeat(ctx, claimed.ID, "w1", "tenant-a", 120); err != nil {
+	if _, err := tasks.Heartbeat(ctx, claimed.ID, "w1", "tenant-a", 120); err != nil {
 		t.Fatalf("heartbeat under pressure: %v", err)
 	}
 	finishAs(t, results, "w1", "tenant-a", claimed.ID, domain.StatusCompleted)

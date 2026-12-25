@@ -49,10 +49,13 @@ type SchedulerService interface {
 	// domain.ErrTaskNotFound for an unknown task and for a task of another
 	// tenant, domain.ErrTaskNotInProgress for a task nobody holds, and
 	// domain.ErrNotLeaseOwner for a task another worker holds.
-	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error
+	//
+	// Heartbeat and ReportProgress tell the worker whether somebody has asked
+	// to cancel its task. The others end such a task CANCELLED (ADR 0019).
+	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (cancelRequested bool, err error)
 	// ReportProgress stores the progress value the lease holder reports for
 	// an in-progress task. It is validated by the caller.
-	ReportProgress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error
+	ReportProgress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) (cancelRequested bool, err error)
 	// NackTask gives back a task whose run failed. A delay over the maximum
 	// backoff is shortened to it. A nack that leaves the delay to the server
 	// and names one too fails with domain.ErrInvalidRequest.
@@ -71,6 +74,12 @@ type SchedulerService interface {
 	// returns when its lease ends.
 	ReleaseClaims(ctx context.Context, claimed []*domain.Task)
 	GetTask(ctx context.Context, id string) (*domain.Task, error)
+	// CancelTask cancels the task that cancel names, for a caller that may, and
+	// returns the task as it is then: CANCELLED when it waited, and in progress
+	// with a cancel request when a worker holds it. Repeating a cancel returns
+	// the task and changes nothing. It fails with domain.ErrTaskNotFound,
+	// domain.ErrTaskAlreadyFinished, or what WithCancellation refuses it with.
+	CancelTask(ctx context.Context, cancel coretask.Cancel) (*domain.Task, error)
 	// AdminQueues counts the queue entries of one tenant.
 	AdminQueues(ctx context.Context, tenantID string) (map[string]any, error)
 	// AdminQueuesAllTenants counts the queue entries of every tenant. The
@@ -147,6 +156,10 @@ type schedulerService struct {
 	maxAttemptsDefault  int
 	maxDeferralsDefault int
 	backoffMaxSeconds   int
+	// cancellation says why tasks cannot be cancelled now; nil means never.
+	cancellation func() error
+	// cancelNotice is told of cancel requests; nil when nobody listens.
+	cancelNotice func(task *domain.Task)
 }
 
 // NewSchedulerService builds the scheduler over the task repository.
@@ -388,25 +401,27 @@ func namedWorker(workerID string) error {
 }
 
 // Heartbeat extends the lease workerID of tenantID holds on a task.
-func (s *schedulerService) Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) error {
+func (s *schedulerService) Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (cancelRequested bool, err error) {
 	if err := namedWorker(workerID); err != nil {
-		return err
+		return false, err
 	}
 	if err := s.limits.ExtendLease(extendSeconds); err != nil {
-		return err
+		return false, err
 	}
 	if extendSeconds <= 0 {
 		extendSeconds = s.defaultLease
 	}
-	return expiredIsUnknown(s.repo.Heartbeat(ctx, taskID, workerID, tenantID, extendSeconds))
+	cancelRequested, err = s.repo.Heartbeat(ctx, taskID, workerID, tenantID, extendSeconds)
+	return cancelRequested, expiredIsUnknown(err)
 }
 
 // ReportProgress passes the validated progress value to the repository.
-func (s *schedulerService) ReportProgress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) error {
+func (s *schedulerService) ReportProgress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) (cancelRequested bool, err error) {
 	if err := namedWorker(workerID); err != nil {
-		return err
+		return false, err
 	}
-	return expiredIsUnknown(s.repo.Progress(ctx, taskID, workerID, tenantID, progress))
+	cancelRequested, err = s.repo.Progress(ctx, taskID, workerID, tenantID, progress)
+	return cancelRequested, expiredIsUnknown(err)
 }
 
 // NackTask gives back a task workerID of tenantID holds and whose run failed.
@@ -481,25 +496,26 @@ func (s *schedulerService) deliveryLimits() coretask.Limits {
 }
 
 // finishReturn ends an operation that gave a task back. The producer of a task
-// that had its last delivery gets the result callback.
+// that ended with it gets the result callback.
 func (s *schedulerService) finishReturn(ctx context.Context, returned coretask.Returned, err error) (coretask.Returned, error) {
 	if err != nil {
 		return coretask.Returned{}, expiredIsUnknown(err)
 	}
-	if returned.DeadLettered {
-		s.sendDeadLetterCallback(ctx, returned.Task)
+	if returned.DeadLettered || returned.Cancelled {
+		s.sendEndCallback(ctx, returned.Task)
 	}
 	return returned, nil
 }
 
-// sendDeadLetterCallback sends the result callback of the dead-lettered t.
-func (s *schedulerService) sendDeadLetterCallback(ctx context.Context, t *domain.Task) {
+// sendEndCallback sends the result callback of t, which ended without a result
+// of its worker: dead-lettered or cancelled.
+func (s *schedulerService) sendEndCallback(ctx context.Context, t *domain.Task) {
 	if s.callback == nil {
 		return
 	}
 	s.callback.Send(context.WithoutCancel(ctx), *t, domain.ResultRecord{
 		TaskID:      t.ID,
-		Status:      domain.StatusFailed,
+		Status:      t.Status,
 		Error:       t.Error,
 		CompletedAt: s.now().In(s.tz),
 	})
