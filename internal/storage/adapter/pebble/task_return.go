@@ -105,28 +105,36 @@ func (r *TaskRepository) repairLease(ctx context.Context, id string, entry []byt
 	if err := r.ensureLeaderDispatch(ctx); err != nil {
 		return false, err
 	}
+	returned, err := r.endLeaseBehind(id, entry, limits)
+	if returned.DeadLettered {
+		r.leaseDeadLetter.report(ctx, returned.Task)
+	}
+	return returned.Task != nil, err
+}
+
+// endLeaseBehind is repairLease under the stripe of the task. It returns no
+// task when there was no lease to end.
+func (r *TaskRepository) endLeaseBehind(id string, entry []byte, limits coretask.Limits) (coretask.Returned, error) {
 	stripe := r.db.lockTask(id)
 	defer stripe.Unlock()
 	t, err := r.db.leasedTask(id)
 	if err != nil {
-		return false, err
+		return coretask.Returned{}, err
 	}
 	if t == nil {
 		// The scan that found the entry is older than the task, or a release
 		// before v0.6.0 left the entry behind.
-		return false, r.dropEntry(entry)
+		return coretask.Returned{}, r.dropEntry(entry)
 	}
 	if until, leased := storedLeaseEnd(t); leased && until > r.now().Unix() {
 		r.leases.Set(id, t.WorkerID, t.Command, t.TenantID, until)
-		return false, nil
+		return coretask.Returned{}, nil
 	}
 	metrics.LeaseExpiredTotal.WithLabelValues(string(t.Command)).Inc()
 	if coretask.AttemptsSpent(t, limits) {
-		_, err = r.deadLetter(t, coretask.ReasonLeaseExpired, "")
-	} else {
-		_, err = r.requeue(t, r.backoffDelay(t))
+		return r.deadLetter(t, coretask.ReasonLeaseExpired, "")
 	}
-	return err == nil, err
+	return r.requeue(t, r.backoffDelay(t))
 }
 
 // backoffDelay is the delay the configured policy gives t before its next

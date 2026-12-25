@@ -31,6 +31,10 @@ type TaskRepository struct {
 
 	reconcile reconcileTracker
 
+	// leaseDeadLetter is told of the tasks a claim dead-letters because it
+	// found their last lease expired (SetDeadLetterCallback).
+	leaseDeadLetter DeadLetterCallback
+
 	// queues is the claim fast path: one FIFO of (seq, id) hints per
 	// (cmd, tenant, prio). Producers enqueue to Pebble AND publish the hint;
 	// consumers pop it and commit the claim batch. Every access holds
@@ -276,6 +280,12 @@ func openTaskRepository(db *DB, tz *time.Location, backoffPolicy string, backoff
 	}
 	return r, nil
 }
+
+// SetDeadLetterCallback sets what is told of a task whose last lease ran out
+// when a claim finds it. Whether a claim or the reaper finds it is a matter of
+// timing, so both get the same callback (ReaperOptions.DLQCallback). It must run
+// before the first claim.
+func (r *TaskRepository) SetDeadLetterCallback(fn DeadLetterCallback) { r.leaseDeadLetter = fn }
 
 func (r *TaskRepository) now() time.Time {
 	if r.clock != nil {

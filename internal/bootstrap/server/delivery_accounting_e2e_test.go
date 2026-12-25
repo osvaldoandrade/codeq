@@ -1,14 +1,19 @@
 package server
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // ADR 0016 through the production router: what a delivery is, how a worker
@@ -287,6 +292,46 @@ func (s *bindingSuite) failuresAreDeadLettered() {
 		if got := s.metric(series); got != 2 {
 			s.t.Fatalf("%s = %v, want 2", series, got)
 		}
+	}
+}
+
+// TestExpiredLastLeaseCallsTheWebhook: a worker died with the last delivery of
+// a task, and after a restart of the server a claim is the first to see it: the
+// reaper sweeps for the first time two seconds later. The producer is told as if
+// the reaper had found the task (#762).
+func TestExpiredLastLeaseCallsTheWebhook(t *testing.T) {
+	const command = "expired-last-lease"
+	hooks := newCaptureSink()
+	receiver := httptest.NewServer(hooks)
+	t.Cleanup(receiver.Close)
+	var id string
+	s := newBindingSuiteWith(t, func(cfg *config.Config) {
+		suiteData(t, cfg, func(db *pebblestore.DB, repo *pebblestore.TaskRepository) {
+			ctx := context.Background()
+			if _, err := repo.Enqueue(ctx, command, `1`, 0, receiver.URL, 1, "", "", "", time.Time{}, "local-tenant"); err != nil {
+				t.Fatal(err)
+			}
+			held, ok, err := repo.Claim(ctx, "a-worker-that-died", []domain.Command{command}, 60, 50, 1, "local-tenant")
+			if err != nil || !ok {
+				t.Fatalf("claim: %v, %v", ok, err)
+			}
+			held.LeaseUntil = time.Unix(1, 0).UTC().Format(time.RFC3339)
+			body, err := json.Marshal(held)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Set(pebblestore.KeyTask(held.ID), body); err != nil {
+				t.Fatal(err)
+			}
+			id = held.ID
+		})
+	})
+	s.expect(s.call(http.MethodPost, pathClaim, staticWorkerTok, map[string]any{keyCommands: []string{command}}), http.StatusNoContent, "", "claim")
+	if got := hooks.wait(t, id, wait.DefaultTimeout); got[keyStatus] != statusFailed || got[keyError] != "LEASE_EXPIRED" {
+		t.Fatalf("the webhook was told %v", got)
+	}
+	if task := s.read(id); task[keyStatus] != statusFailed || task[keyError] != "LEASE_EXPIRED" {
+		t.Fatalf("the task is %v", task)
 	}
 }
 

@@ -638,6 +638,7 @@ func (rt *pebbleRuntime) startReapers(callback services.ResultCallbackService) {
 		shardOpts := opts
 		repo := rt.taskShards[i]
 		shardOpts.OnDelayed = repo.NoteDelayed
+		repo.SetDeadLetterCallback(opts.DLQCallback)
 		if rt.cfg.Raft.Enabled && rt.raftNodes[i] != nil {
 			ref := rt.raftNodes[i]
 			shardOpts.LeaderGate = ref.IsLeader

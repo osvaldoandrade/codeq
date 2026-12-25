@@ -29,7 +29,7 @@ type Reaper struct {
 	backoffBaseSeconds int
 	backoffMaxSeconds  int
 	maxAttemptsDefault int
-	dlqCallback        func(ctx context.Context, t domain.Task, rec domain.ResultRecord)
+	dlqCallback        DeadLetterCallback
 	// leaderGate, when non-nil, is invoked at the start of every tick.
 	// Returning false skips the tick. Used in raft mode so only the
 	// leader sweeps — followers would either write through raft.Apply
@@ -63,9 +63,10 @@ type ReaperOptions struct {
 	BackoffMaxSeconds  int
 	MaxAttemptsDefault int
 	// DLQCallback fires when a task is moved to DLQ due to lease expiry
-	// (after max attempts). Invoked once per task, post-commit, with a
-	// synthetic ResultRecord describing the failure. Optional.
-	DLQCallback func(ctx context.Context, t domain.Task, rec domain.ResultRecord)
+	// (after max attempts). Optional. A claim can find the lease expired
+	// before the reaper does: give the repository the same callback with
+	// TaskRepository.SetDeadLetterCallback.
+	DLQCallback DeadLetterCallback
 	// LeaderGate, when set, is consulted at the start of every reaper
 	// tick. When it returns false the tick is a no-op. Wired by
 	// internal/bootstrap/server/application_pebble.go to raft.DB.IsLeader when raft is
@@ -87,6 +88,26 @@ type ReaperOptions struct {
 	// delayed counter; without that bump Claim skips the delayed scan
 	// and the task never becomes pending again.
 	OnDelayed func(cmd domain.Command, tenantID string)
+}
+
+// DeadLetterCallback is told once of every task that was dead-lettered because
+// its last lease ran out, after the commit, with a synthetic ResultRecord that
+// describes the failure. Every other dead letter follows from a request, and
+// the service that served it reports it.
+type DeadLetterCallback func(ctx context.Context, t domain.Task, rec domain.ResultRecord)
+
+// report tells the callback of t. The caller no longer holds the stripe of the
+// task, because the callback may use the task.
+func (fn DeadLetterCallback) report(ctx context.Context, t *domain.Task) {
+	if fn == nil {
+		return
+	}
+	fn(context.WithoutCancel(ctx), *t, domain.ResultRecord{
+		TaskID:      t.ID,
+		Status:      domain.StatusFailed,
+		Error:       t.Error,
+		CompletedAt: t.UpdatedAt,
+	})
 }
 
 func NewReaper(db *DB, tz *time.Location, logger *slog.Logger, opts ReaperOptions) *Reaper {
@@ -406,13 +427,8 @@ func (r *Reaper) endExpiredLease(ctx context.Context, id string, now int64) (*do
 		action = leaseKept
 	}
 	stripe.Unlock()
-	if action == leaseRequeue && t.Status == domain.StatusFailed && r.dlqCallback != nil {
-		r.dlqCallback(context.WithoutCancel(ctx), *t, domain.ResultRecord{
-			TaskID:      t.ID,
-			Status:      domain.StatusFailed,
-			Error:       t.Error,
-			CompletedAt: t.UpdatedAt,
-		})
+	if action == leaseRequeue && t.Status == domain.StatusFailed {
+		r.dlqCallback.report(ctx, t)
 	}
 	return t, action, err
 }

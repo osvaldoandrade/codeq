@@ -18,6 +18,11 @@
   entry of a task together with the task. They left it behind, so the `dlq`
   count kept tasks that no longer existed until a bulk requeue dropped them
   ([#762](https://github.com/osvaldoandrade/codeq/issues/762)).
+- The webhook of a task is called whenever its last lease runs out. It was
+  called when the background sweep found the expired lease, and not when a claim
+  on the same queue found it first, so a queue with waiting workers often failed
+  a task without telling its producer
+  ([#762](https://github.com/osvaldoandrade/codeq/issues/762)).
 - `codeq_task_completed_total` has the new label `reason`. It is empty for a
   completed task and says why a failed one was dead-lettered: `MAX_ATTEMPTS`,
   `LEASE_EXPIRED`, `MAX_DEFERRALS`, `NOT_RETRYABLE` or `FAILED_RESULT`. A query

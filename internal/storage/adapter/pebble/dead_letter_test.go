@@ -2,6 +2,8 @@ package pebble
 
 import (
 	"context"
+	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -136,6 +138,93 @@ func TestEveryFailedTaskIsDeadLettered(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// leaseFinders are what notices that a lease ran out.
+var leaseFinders = []change{sweepIt, claimIt, claimManyIt}
+
+// onDeadLetter gives the reaper and the claims of f the callback fn, as the
+// server does.
+func (f *changeFixture) onDeadLetter(fn DeadLetterCallback) {
+	f.repo.SetDeadLetterCallback(fn)
+	f.reaper.dlqCallback = fn
+}
+
+// expiredDelivery is a new task of cmd whose first lease has run out.
+func (f *changeFixture) expiredDelivery(t *testing.T, cmd domain.Command, maxAttempts int) changed {
+	t.Helper()
+	created := f.enqueue(t, cmd, maxAttempts)
+	if held := f.claim(t, cmd); held == nil || held.ID != created.ID {
+		t.Fatalf("claimed %+v, want %s", held, created.ID)
+	}
+	f.expireLease(t, created)
+	return changed{id: created.ID, cmd: cmd}
+}
+
+// TestExpiredLastLeaseIsReported: a task whose last lease ran out is reported
+// with the same record whoever finds it, the reaper or a claim. The report
+// comes after the commit and outside the stripe of the task, so the callback may
+// change the task. One that has deliveries left is not reported (#762).
+func TestExpiredLastLeaseIsReported(t *testing.T) {
+	for _, find := range leaseFinders {
+		t.Run(find.name, func(t *testing.T) {
+			f := newChangeFixture(t)
+			var tasks []domain.Task
+			var records []domain.ResultRecord
+			f.onDeadLetter(func(_ context.Context, task domain.Task, record domain.ResultRecord) {
+				tasks, records = append(tasks, task), append(records, record)
+				if !f.deadLettered(t, &task) {
+					t.Error("the report came before the commit")
+				}
+				// Nothing else runs here, so a taken stripe is the reporter's.
+				stripe := &f.db.stripes.mu[f.db.stripes.of(task.ID)]
+				if !stripe.TryLock() {
+					t.Error("the report came inside the stripe of the task")
+					return
+				}
+				stripe.Unlock()
+			})
+
+			retried := f.expiredDelivery(t, "deliveries-left", 2)
+			if err := find.run(f, retried); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.stored(t, retried.id); got.Status == domain.StatusFailed || len(records) != 0 {
+				t.Fatalf("a task with deliveries left is %+v and was reported: %+v", got, records)
+			}
+
+			last := f.expiredDelivery(t, "last-delivery", 1)
+			if err := find.run(f, last); err != nil {
+				t.Fatal(err)
+			}
+			dead := f.stored(t, last.id)
+			if len(records) != 1 || dead.Status != domain.StatusFailed {
+				t.Fatalf("the task is %+v and the reports are %+v; want it FAILED and one report", dead, records)
+			}
+			want := domain.ResultRecord{TaskID: dead.ID, Status: domain.StatusFailed, Error: coretask.ReasonLeaseExpired, CompletedAt: tasks[0].UpdatedAt}
+			if tasks[0].ID != dead.ID || tasks[0].Status != dead.Status || tasks[0].Error != dead.Error || !tasks[0].UpdatedAt.Equal(dead.UpdatedAt) || !reflect.DeepEqual(records[0], want) {
+				t.Fatalf("reported %+v of %+v; want %+v of %+v", records[0], tasks[0], want, dead)
+			}
+		})
+	}
+}
+
+// TestExpiredLastLeaseIsReportedOnce: two that find the same expired lease at
+// the same moment send one report.
+func TestExpiredLastLeaseIsReportedOnce(t *testing.T) {
+	f := newChangeFixture(t)
+	var reports atomic.Int32
+	f.onDeadLetter(func(context.Context, domain.Task, domain.ResultRecord) { reports.Add(1) })
+	for _, first := range leaseFinders {
+		for _, second := range leaseFinders {
+			task := f.expiredDelivery(t, domain.Command("found-twice"), 1)
+			reports.Store(0)
+			firstErr, secondErr := interleave(f.db, func() error { return first.run(f, task) }, func() error { return second.run(f, task) })
+			if firstErr != nil || secondErr != nil || reports.Load() != 1 {
+				t.Errorf("%s: %v, %s in its window: %v, %d reports; want one", first.name, firstErr, second.name, secondErr, reports.Load())
+			}
+		}
 	}
 }
 
