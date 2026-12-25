@@ -19,6 +19,7 @@ import (
 	"github.com/cockroachdb/pebble/vfs"
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/storage/statecopy"
 	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
 )
 
@@ -62,7 +63,7 @@ func write(t *testing.T, states ...state) ([]byte, Manifest) {
 		}
 		view := db.NewSnapshot()
 		defer func() { _ = view.Close() }()
-		return statestream.Write(w, view)
+		return statecopy.Write(w, view)
 	})
 	if err != nil {
 		t.Fatal(err)

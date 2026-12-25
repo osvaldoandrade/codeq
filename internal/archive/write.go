@@ -14,7 +14,7 @@ import (
 
 // Write writes an archive to w. m describes it, and m.Shards has every shard
 // with all but the length and the checksum, which Write adds. For each of them,
-// in this order, stream writes the state (statestream.Write). Write returns the
+// in this order, stream writes the state (statecopy.Write). Write returns the
 // manifest it has written.
 //
 // After an error w holds an archive without its end.

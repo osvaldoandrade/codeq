@@ -17,17 +17,17 @@
 // Every release so far writes this version, so members of different releases
 // read each other's snapshots, and a backup can be read by a later release. A
 // change raises the version, and then no earlier release reads the stream.
+//
+// This package knows no store, so a program that only checks a backup does not
+// carry one. Package statecopy moves a state between a store and a stream.
 package statestream
 
 import (
 	"bufio"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"io"
 	"math"
-
-	pebbledb "github.com/cockroachdb/pebble"
 )
 
 const (
@@ -50,83 +50,65 @@ const (
 	tagEnd   = byte(0x00)
 )
 
-const (
-	// bufferSize is what a stream is written and read in.
-	bufferSize = 64 << 10
-	// perIterator is how much of the state one iterator reads. An open
-	// iterator keeps every table and memtable the store had when it was
-	// opened. A client can take hours for a large backup, and what
-	// compactions replace in that time would all stay on the disk.
-	perIterator = 64 << 20
-)
+// bufferSize is what a stream is written and read in.
+const bufferSize = 64 << 10
 
-// Write writes the replicated range of a store, as state shows it, to w.
-func Write(w io.Writer, state *pebbledb.Snapshot) error {
-	bw := bufio.NewWriterSize(w, bufferSize)
+// Entries is where the entries of a stream come from. Next behaves as that of a
+// Reader.
+type Entries interface {
+	Next() (key, value []byte, err error)
+}
+
+// Writer writes a stream entry by entry.
+type Writer struct {
+	dest *bufio.Writer
+}
+
+// NewWriter begins a stream in w.
+func NewWriter(w io.Writer) (*Writer, error) {
+	dest := bufio.NewWriterSize(w, bufferSize)
 	header := binary.BigEndian.AppendUint32([]byte(magic), version1)
-	if _, err := bw.Write(header); err != nil {
+	if _, err := dest.Write(header); err != nil {
+		return nil, fmt.Errorf("state stream: %w", err)
+	}
+	return &Writer{dest: dest}, nil
+}
+
+// Add writes the next entry. Every key comes after the one before it, and lies
+// in the replicated range.
+func (w *Writer) Add(key, value []byte) error {
+	if err := w.dest.WriteByte(tagEntry); err != nil {
 		return fmt.Errorf("state stream: %w", err)
 	}
-	for next := []byte(Prefix); next != nil; {
-		var err error
-		if next, err = writeRange(bw, state, next, perIterator); err != nil {
+	for _, field := range [][]byte{key, value} {
+		if err := w.field(field); err != nil {
 			return fmt.Errorf("state stream: %w", err)
 		}
-	}
-	if err := bw.WriteByte(tagEnd); err != nil {
-		return fmt.Errorf("state stream: %w", err)
-	}
-	if err := bw.Flush(); err != nil {
-		return fmt.Errorf("state stream: %w", err)
 	}
 	return nil
 }
 
-// writeRange writes the entries from the key from on, until it has written
-// limit bytes. It returns the key to go on from, or nil at the end of the
-// range.
-func writeRange(bw *bufio.Writer, state *pebbledb.Snapshot, from []byte, limit int) (next []byte, err error) {
-	it, err := state.NewIter(&pebbledb.IterOptions{LowerBound: from, UpperBound: []byte(End)})
-	if err != nil {
-		return nil, err
-	}
-	defer func() { err = errors.Join(err, it.Close()) }()
-	written := 0
-	for ok := it.First(); ok; ok = it.Next() {
-		if written >= limit {
-			return append([]byte(nil), it.Key()...), nil
-		}
-		value, err := it.ValueAndErr()
-		if err != nil {
-			return nil, err
-		}
-		if err := writeEntry(bw, it.Key(), value); err != nil {
-			return nil, err
-		}
-		written += len(it.Key()) + len(value)
-	}
-	return nil, it.Error()
-}
-
-func writeEntry(bw *bufio.Writer, key, value []byte) error {
-	if err := bw.WriteByte(tagEntry); err != nil {
-		return err
-	}
-	if err := writeField(bw, key); err != nil {
-		return err
-	}
-	return writeField(bw, value)
-}
-
-func writeField(bw *bufio.Writer, field []byte) error {
+func (w *Writer) field(field []byte) error {
 	if uint64(len(field)) > math.MaxUint32 {
 		return fmt.Errorf("a field of %d bytes has no place in the format", len(field))
 	}
 	var length [4]byte
 	binary.BigEndian.PutUint32(length[:], uint32(len(field))) // #nosec G115 -- bounded above.
-	if _, err := bw.Write(length[:]); err != nil {
+	if _, err := w.dest.Write(length[:]); err != nil {
 		return err
 	}
-	_, err := bw.Write(field)
+	_, err := w.dest.Write(field)
 	return err
+}
+
+// End writes the end of the stream. Without it a reader takes the stream for one
+// that was cut off.
+func (w *Writer) End() error {
+	if err := w.dest.WriteByte(tagEnd); err != nil {
+		return fmt.Errorf("state stream: %w", err)
+	}
+	if err := w.dest.Flush(); err != nil {
+		return fmt.Errorf("state stream: %w", err)
+	}
+	return nil
 }

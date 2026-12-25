@@ -17,6 +17,7 @@ import (
 	"github.com/cockroachdb/pebble/vfs/errorfs"
 	hraft "github.com/hashicorp/raft"
 
+	"github.com/osvaldoandrade/codeq/internal/storage/statecopy"
 	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
@@ -141,7 +142,7 @@ func restoreInto(db *pebbledb.DB, snapshot io.Reader) error {
 	}
 	return errors.Join(
 		db.DeleteRange([]byte(statestream.Prefix), []byte(statestream.End), pebbledb.NoSync),
-		statestream.Load(entries, walsync.NewWriter(db, false), nil),
+		statecopy.Load(entries, walsync.NewWriter(db, false), nil),
 	)
 }
 

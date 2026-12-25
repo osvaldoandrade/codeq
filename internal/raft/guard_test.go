@@ -14,7 +14,7 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 	hraft "github.com/hashicorp/raft"
 
-	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
+	"github.com/osvaldoandrade/codeq/internal/storage/statecopy"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
@@ -171,7 +171,7 @@ func snapshotOf(t *testing.T, pairs map[string]string) io.ReadCloser {
 	}
 	defer snapshot.Release()
 	var stream bytes.Buffer
-	if err := statestream.Write(&stream, snapshot.(*fsmSnapshot).snap); err != nil {
+	if err := statecopy.Write(&stream, snapshot.(*fsmSnapshot).snap); err != nil {
 		t.Fatal(err)
 	}
 	return io.NopCloser(&stream)

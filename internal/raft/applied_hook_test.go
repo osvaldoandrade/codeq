@@ -10,7 +10,7 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 	hraft "github.com/hashicorp/raft"
 
-	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
+	"github.com/osvaldoandrade/codeq/internal/storage/statecopy"
 )
 
 // change is one call of Config.Applied: the writes it reported and what a
@@ -83,7 +83,7 @@ func TestAppliedReportsAReplacedState(t *testing.T) {
 		s := source.NewSnapshot()
 		defer func() { _ = s.Close() }()
 		var stream bytes.Buffer
-		if err := statestream.Write(&stream, s); err != nil {
+		if err := statecopy.Write(&stream, s); err != nil {
 			t.Fatal(err)
 		}
 		return stream.Bytes()

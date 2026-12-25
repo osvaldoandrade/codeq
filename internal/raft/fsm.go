@@ -12,6 +12,7 @@ import (
 	hraft "github.com/hashicorp/raft"
 
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
+	"github.com/osvaldoandrade/codeq/internal/storage/statecopy"
 	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
 	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 )
@@ -216,7 +217,7 @@ func (f *fsm) Snapshot() (hraft.FSMSnapshot, error) {
 
 // Restore loads FSM state from a snapshot stream. Called by raft on
 // startup or after an install_snapshot RPC. The reader carries the
-// format statestream.Write produces.
+// format statecopy.Write produces.
 func (f *fsm) Restore(rc io.ReadCloser) error {
 	defer rc.Close()
 	f.mu.Lock()
@@ -243,7 +244,7 @@ func (f *fsm) restore(r io.Reader, at uint64) error {
 	if err := f.clear(); err != nil {
 		return fmt.Errorf("fsm restore: %w", err)
 	}
-	err = statestream.Load(entries, f.writer, nil)
+	err = statecopy.Load(entries, f.writer, nil)
 	f.noteApplied(nil) // a reader may have seen the state while it was empty
 	if err != nil {
 		return fmt.Errorf("fsm restore: %w", err)
@@ -286,7 +287,7 @@ type fsmSnapshot struct {
 // called; on failure, sink.Cancel runs. Either way the pebble.Snapshot
 // is closed via Release.
 func (s *fsmSnapshot) Persist(sink hraft.SnapshotSink) error {
-	if err := statestream.Write(sink, s.snap); err != nil {
+	if err := statecopy.Write(sink, s.snap); err != nil {
 		_ = sink.Cancel()
 		return fmt.Errorf("fsm snapshot persist: %w", err)
 	}

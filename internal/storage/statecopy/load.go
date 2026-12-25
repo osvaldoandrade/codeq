@@ -1,4 +1,4 @@
-package statestream
+package statecopy
 
 import (
 	"errors"
@@ -7,17 +7,13 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
+	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
 	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 )
 
-// Entries is what Load reads from. Next behaves as that of a Reader.
-type Entries interface {
-	Next() (key, value []byte, err error)
-}
-
 // Load writes the entries that are left to the store of w, in batches. It
 // leaves out those that keep refuses; a nil keep takes all.
-func Load(entries Entries, w *walsync.Writer, keep func(key []byte) bool) error {
+func Load(entries statestream.Entries, w *walsync.Writer, keep func(key []byte) bool) error {
 	b := batches{writer: w, batch: w.DB().NewBatch()}
 	defer func() { _ = b.batch.Close() }()
 	for {
