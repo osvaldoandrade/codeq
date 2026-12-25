@@ -35,7 +35,7 @@ func NewUnenforced(tenantID, topicName string, policy Policy, now time.Time, pen
 		if err := validateLimits(policy); err != nil {
 			return err
 		}
-		return policy.validateDispatch()
+		return policy.validateDispatch(len(policy.PriorityTiers))
 	})
 }
 

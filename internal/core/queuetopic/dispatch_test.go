@@ -28,6 +28,12 @@ func TestDispatchPolicyIsValidated(t *testing.T) {
 		{"negative burst", Dispatch{MaxDispatchPerSecond: 1, DispatchBurst: -1}, "dispatchBurst"},
 		{"burst over the highest", Dispatch{MaxDispatchPerSecond: 1, DispatchBurst: 100001}, "dispatchBurst"},
 		{"burst of no rate", Dispatch{DispatchBurst: 5}, "dispatchBurst"},
+		{"highest limit per key", Dispatch{MaxInFlightPerKey: 10000}, ""},
+		{"negative limit per key", Dispatch{MaxInFlightPerKey: -1}, "maxInFlightPerKey"},
+		{"limit per key over the highest", Dispatch{MaxInFlightPerKey: 10001}, "maxInFlightPerKey"},
+		{"ordered", Dispatch{Ordered: true}, ""},
+		{"ordered with the limit it has anyway", Dispatch{Ordered: true, MaxInFlightPerKey: 1}, ""},
+		{"ordered with two at a time", Dispatch{Ordered: true, MaxInFlightPerKey: 2}, "maxInFlightPerKey"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -40,6 +46,23 @@ func TestDispatchPolicyIsValidated(t *testing.T) {
 				t.Fatalf("error %v, want %s refused", err, tc.field)
 			}
 		})
+	}
+}
+
+// A task of a higher priority would pass those before it, so an ordered queue
+// has one priority.
+func TestAnOrderedQueueHasOnePriority(t *testing.T) {
+	t.Parallel()
+	policy := dispatchPolicy(Dispatch{Ordered: true})
+	policy.PriorityTiers = []int{3, 5}
+	_, err := New(testPaymentsTenant, testEventsTopic, policy, time.Now())
+	var refused *ValidationError
+	if !errors.As(err, &refused) || refused.Field != "ordered" {
+		t.Fatalf("error %v, want ordered refused", err)
+	}
+	policy.Ordered = false
+	if _, err := New(testPaymentsTenant, testEventsTopic, policy, time.Now()); err != nil {
+		t.Fatalf("two priorities without an order are refused: %v", err)
 	}
 }
 
@@ -68,10 +91,10 @@ func TestDispatchBurst(t *testing.T) {
 func TestDispatchIsPartOfThePolicy(t *testing.T) {
 	t.Parallel()
 	var policy Policy
-	if err := json.Unmarshal([]byte(`{"maxConsumers":3,"maxDispatchPerSecond":0.5,"dispatchBurst":4}`), &policy); err != nil {
+	if err := json.Unmarshal([]byte(`{"maxConsumers":3,"maxDispatchPerSecond":0.5,"dispatchBurst":4,"maxInFlightPerKey":2,"ordered":true}`), &policy); err != nil {
 		t.Fatal(err)
 	}
-	if policy.MaxConsumers != 3 || policy.Dispatch != (Dispatch{MaxDispatchPerSecond: 0.5, DispatchBurst: 4}) {
+	if policy.MaxConsumers != 3 || policy.Dispatch != (Dispatch{MaxDispatchPerSecond: 0.5, DispatchBurst: 4, MaxInFlightPerKey: 2, Ordered: true}) {
 		t.Fatalf("read as %+v", policy)
 	}
 	body, err := json.Marshal(dispatchPolicy(Dispatch{}))
@@ -81,7 +104,12 @@ func TestDispatchIsPartOfThePolicy(t *testing.T) {
 	if want := `{"priorityTiers":[0],"maxAttempts":5,"deadLetterTopicRef":"events-dlq"}`; string(body) != want {
 		t.Fatalf("a policy that sets none of them is stored as %s, want %s", body, want)
 	}
-	for _, other := range []Dispatch{{MaxDispatchPerSecond: 0.5}, {MaxDispatchPerSecond: 0.6, DispatchBurst: 4}} {
+	for _, other := range []Dispatch{
+		{DispatchBurst: 4, MaxInFlightPerKey: 2, Ordered: true},
+		{MaxDispatchPerSecond: 0.5, MaxInFlightPerKey: 2, Ordered: true},
+		{MaxDispatchPerSecond: 0.5, DispatchBurst: 4, Ordered: true},
+		{MaxDispatchPerSecond: 0.5, DispatchBurst: 4, MaxInFlightPerKey: 2},
+	} {
 		if changed := policy; SamePolicy(policy, policy) {
 			if changed.Dispatch = other; SamePolicy(policy, changed) {
 				t.Errorf("%+v passes for the same policy as %+v", other, policy.Dispatch)
