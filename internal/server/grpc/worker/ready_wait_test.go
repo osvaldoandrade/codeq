@@ -34,8 +34,12 @@ type readyStream struct {
 func (s *readyStream) Context() context.Context { return s.ctx }
 
 func (s *readyStream) Send(ev *workerpb.ServerEvent) error {
-	s.sent <- ev
-	return nil
+	select {
+	case s.sent <- ev:
+		return nil
+	case <-s.ctx.Done():
+		return s.ctx.Err()
+	}
 }
 
 func (s *readyStream) Recv() (*workerpb.WorkerEvent, error) {

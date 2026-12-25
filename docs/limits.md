@@ -169,6 +169,10 @@ arrives as the `code` of the ack ([errors](errors.md#streams)):
   `rate_limited`, and is dropped, so the slot has to
   [ask again](errors.md#streams). `codeq_rate_limit_hits_total` counts it with the
   operation `open_ready`.
+- The server works on at most 1024 messages of a stream at a time, besides the
+  open `Ready` requests. So the memory that a stream takes is bounded. If you write
+  a client, read the answers while you send: the server stops reading the stream
+  when that many of its messages are unanswered.
 - Both listeners receive messages of up to four times `maxBodyBytes`, and at
   least 1 MiB, so that a message somewhat over the limit is still answered. A
   larger one ends the stream with `RESOURCE_EXHAUSTED`.
