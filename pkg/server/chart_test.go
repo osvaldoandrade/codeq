@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/shipped"
+	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
 // The Helm chart gives the server its settings and Kubernetes the objects
@@ -211,6 +213,35 @@ func TestTheChartConfiguresAuthentication(t *testing.T) {
 			t.Errorf("the chart makes %s next to the Secret of the operator", name)
 		}
 	}
+}
+
+// The README of the chart shows how to name an identity provider, and which fixed
+// tokens to use without one.
+func TestTheTokensInTheREADMEOfTheChart(t *testing.T) {
+	examples := shipped.Blocks(t, shipped.Path("helm", "codeq", "README.md"), "### Tokens", "yaml")
+	if len(examples) != 2 {
+		t.Fatalf("the README has %d examples of tokens, want an identity provider and fixed tokens", len(examples))
+	}
+	values := func(example string) string {
+		path := filepath.Join(t.TempDir(), "values.yaml")
+		if err := os.WriteFile(path, []byte(example), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	// All that production needs besides them is a secret for the webhooks.
+	expect(t, validated(t, chart(t, "-f", values(examples[0]), "--set", "config.env=prod", "--set", "secrets.webhookHmacSecret=s3cr3t")),
+		map[string]any{"env": "prod", "producerAuthProvider": "jwks", "workerAuthProvider": "jwks"})
+
+	env := chart(t, "-f", values(examples[1]))
+	for name, value := range env {
+		t.Setenv(name, value)
+	}
+	cfg, err := config.Check(env["CODEQ_CONFIG_PATH"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	passesATask(t, cfg)
 }
 
 // A single node has the claims that the chart made when it installed a

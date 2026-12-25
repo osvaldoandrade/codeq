@@ -71,11 +71,26 @@ func TestEveryExampleConfigurationIsValid(t *testing.T) {
 }
 
 // An example is worth something when its producer can hand a task to its
-// worker. Only what cannot be the same in a test is changed: the port, the
-// directories, and the guard that refuses tasks when the disk is nearly full.
+// worker.
 func TestEveryExampleConfigurationWorks(t *testing.T) {
-	token := func(t *testing.T, block json.RawMessage) string {
-		t.Helper()
+	for _, path := range exampleFiles(t) {
+		t.Run(filepath.Base(path), func(t *testing.T) {
+			cfg, err := config.Check(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			passesATask(t, cfg)
+		})
+	}
+}
+
+// passesATask runs a server with the fixed tokens of a configuration, creates a
+// task with the one and claims it with the other. Only what cannot be the same
+// in a test is changed: the port, the directories, and the guard that refuses
+// tasks when the disk is nearly full.
+func passesATask(t *testing.T, cfg *config.Config) {
+	t.Helper()
+	token := func(block json.RawMessage) string {
 		var provider struct {
 			Token string `json:"token"`
 		}
@@ -84,29 +99,21 @@ func TestEveryExampleConfigurationWorks(t *testing.T) {
 		}
 		return provider.Token
 	}
-	for _, path := range exampleFiles(t) {
-		t.Run(filepath.Base(path), func(t *testing.T) {
-			cfg, err := config.Check(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			cfg.Port = 0
-			cfg.LocalArtifactsDir = t.TempDir()
-			cfg.PersistenceConfig = testConfig(t).PersistenceConfig
-			cfg.Storage = config.StorageConfig{}
-			r := start(t, WithConfig(cfg))
-			status, body := r.call(t, http.MethodPost, "/v1/codeq/tasks", token(t, cfg.ProducerAuthConfig), `{"command":"GENERATE_MASTER","payload":{"n":1}}`)
-			if status != http.StatusAccepted {
-				t.Fatalf("create: status %d, body %s", status, body)
-			}
-			status, body = r.call(t, http.MethodPost, "/v1/codeq/tasks/claim", token(t, cfg.WorkerAuthConfig), `{"commands":["GENERATE_MASTER"],"leaseSeconds":60}`)
-			if status != http.StatusOK || !strings.Contains(body, "GENERATE_MASTER") {
-				t.Fatalf("claim: status %d, body %s; want the task", status, body)
-			}
-			if err := r.stop(t); err != nil {
-				t.Fatalf("Run returned %v, want nil", err)
-			}
-		})
+	cfg.Port = 0
+	cfg.LocalArtifactsDir = t.TempDir()
+	cfg.PersistenceConfig = testConfig(t).PersistenceConfig
+	cfg.Storage = config.StorageConfig{}
+	r := start(t, WithConfig(cfg))
+	status, body := r.call(t, http.MethodPost, "/v1/codeq/tasks", token(cfg.ProducerAuthConfig), `{"command":"GENERATE_MASTER","payload":{"n":1}}`)
+	if status != http.StatusAccepted {
+		t.Fatalf("create: status %d, body %s", status, body)
+	}
+	status, body = r.call(t, http.MethodPost, "/v1/codeq/tasks/claim", token(cfg.WorkerAuthConfig), `{"commands":["GENERATE_MASTER"],"leaseSeconds":60}`)
+	if status != http.StatusOK || !strings.Contains(body, "GENERATE_MASTER") {
+		t.Fatalf("claim: status %d, body %s; want the task", status, body)
+	}
+	if err := r.stop(t); err != nil {
+		t.Fatalf("Run returned %v, want nil", err)
 	}
 }
 

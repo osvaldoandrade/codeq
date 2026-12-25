@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -23,6 +24,57 @@ func Path(elem ...string) string {
 	_, self, _, _ := runtime.Caller(0)
 	root := filepath.Join(filepath.Dir(self), "..", "..", "..")
 	return filepath.Join(append([]string{root}, elem...)...)
+}
+
+// read returns the content of a file whose path is one that Path returns, and of
+// none outside the repository.
+func read(file string) ([]byte, error) {
+	name, err := filepath.Rel(Path(), file)
+	if err != nil {
+		return nil, err
+	}
+	repo, err := os.OpenRoot(Path())
+	if err != nil {
+		return nil, err
+	}
+	defer repo.Close()
+	return repo.ReadFile(name)
+}
+
+// blockOrHeading matches a code block, with its indentation, its language and its
+// text, or the beginning of a heading.
+var blockOrHeading = regexp.MustCompile("(?ms)^( *)```(\\w*)\n(.*?)^ *```$|^#+ ")
+
+// Blocks returns the code blocks that a section of a markdown file of the
+// repository has in one language, without the indentation of a list they are in.
+// A section is the text from its heading to the next one, of whatever level. It
+// fails the test when there is no such block: a test that runs what a document
+// says has nothing to run then.
+func Blocks(tb testing.TB, file, heading, language string) []string {
+	tb.Helper()
+	document, err := read(file)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	found := blocks(string(document), heading, language)
+	if len(found) == 0 {
+		tb.Fatalf("%s has no block of %s under %q", file, language, heading)
+	}
+	return found
+}
+
+func blocks(document, heading, language string) []string {
+	_, section, _ := strings.Cut(document, "\n"+heading+"\n")
+	var found []string
+	for _, match := range blockOrHeading.FindAllStringSubmatch(section, -1) {
+		if strings.HasPrefix(match[0], "#") {
+			break
+		}
+		if match[2] == language {
+			found = append(found, strings.ReplaceAll("\n"+match[3], "\n"+match[1], "\n")[1:])
+		}
+	}
+	return found
 }
 
 // DotEnv returns the variables of a .env file.

@@ -3,6 +3,8 @@ package shipped
 import (
 	"maps"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -43,6 +45,39 @@ func TestDotEnv(t *testing.T) {
 	got := DotEnv("# comment\nA=1\n\n#B=2\nC={\"x\":\"y=z\"}\nD=\n")
 	if want := map[string]string{"A": "1", "C": `{"x":"y=z"}`, "D": ""}; !maps.Equal(got, want) {
 		t.Errorf("DotEnv = %v, want %v", got, want)
+	}
+}
+
+func TestBlocksOfOneSection(t *testing.T) {
+	const document = "# Title\n" +
+		"```bash\nbefore\n```\n" +
+		"## Steps\n" +
+		"```bash\n# not a heading\nfirst\n  indented\n```\n" +
+		"```yaml\n# neither\nsecond: 2\n```\n" +
+		"1. In a list:\n\n" +
+		"   ```bash\n   third\n     indented\n   ```\n" +
+		"### After\n" +
+		"```bash\nafter\n```\n"
+	for language, want := range map[string][]string{
+		"bash": {"# not a heading\nfirst\n  indented\n", "third\n  indented\n"},
+		"yaml": {"# neither\nsecond: 2\n"},
+	} {
+		if got := blocks(document, "## Steps", language); !slices.Equal(got, want) {
+			t.Errorf("blocks of %s = %q, want %q", language, got, want)
+		}
+	}
+}
+
+func TestBlocksComeFromTheRepository(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "document.md")
+	if err := os.WriteFile(outside, []byte("text"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read(outside); err == nil {
+		t.Error("read returns a file that is not in the repository")
+	}
+	if got := Blocks(t, Path("helm", "codeq", "README.md"), "## Install", "bash"); !strings.Contains(got[0], "helm install") {
+		t.Errorf("the first block is %q, want the command that installs the chart", got[0])
 	}
 }
 

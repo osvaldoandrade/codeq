@@ -1,122 +1,339 @@
-# codeQ Helm Chart
+# codeQ Helm chart
 
-This chart deploys codeQ. Persistence is Pebble, configured as the
-persistence provider. The chart does not deploy a separate database.
+Installs codeQ as a StatefulSet: a single node, or a Raft cluster of three or
+five. codeQ keeps its tasks on the disks of its nodes, so nothing else is
+installed with it.
 
-## Quick install
+From v0.8.0 on every release of codeQ publishes the chart as
+`oci://ghcr.io/osvaldoandrade/charts/codeq`. The two have one version: the chart
+`x.y.z` runs the server `x.y.z`. It needs Kubernetes 1.23 and Helm 3.8, or later
+ones.
 
-```bash
-helm upgrade --install codeq ./helm/codeq \
-  -f ./helm/codeq/values-small.yaml \
-  --namespace codeq --create-namespace \
-  --set secrets.enabled=true \
-  --set secrets.webhookHmacSecret=YOUR_SECRET \
-  --set config.env=prod \
-  --set config.identityServiceUrl=https://api.storifly.ai \
-  --set config.workerJwksUrl=https://your-jwks \
-  --set config.workerIssuer=https://issuer
-```
+- [Install](#install)
+- [Configuration](#configuration), [tokens](#tokens) and [streams](#streams)
+- [Forming the cluster](#forming-the-cluster) and
+  [scaling a cluster](#scaling-a-cluster)
+- [Upgrades](#upgrades), and [moving from the chart of v0.7.0](#moving-from-the-chart-of-v070)
+- [From a single node to a cluster](#from-a-single-node-to-a-cluster)
+- [Volumes](#volumes): [more disk](#more-disk), a lost volume, uninstalling
+- [Metrics and network policy](#metrics-and-network-policy)
 
-## Size profiles
+## Install
 
-The `codeq install` command emits a values file for `dev`, `small`, `medium`,
-or `large`. Every profile persists on Pebble.
-
-Example:
+A single node, with the values you change in `my-values.yaml`:
 
 ```bash
-helm upgrade --install codeq ./helm/codeq \
-  -f ./helm/codeq/values-medium.yaml \
-  --namespace codeq --create-namespace \
-  --set persistence.pebble.enabled=true \
-  --set secrets.enabled=true \
-  --set secrets.webhookHmacSecret=YOUR_SECRET \
-  --set config.env=prod \
-  --set config.identityServiceUrl=https://issuer.example.com \
-  --set config.workerJwksUrl=https://issuer.example.com/.well-known/jwks.json \
-  --set config.workerIssuer=https://issuer.example.com
+helm install codeq oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z \
+  --namespace codeq --create-namespace -f my-values.yaml
+kubectl rollout status statefulset/codeq --namespace codeq
 ```
 
-## Persistence
-
-CodeQ persists on Pebble. The chart mounts `persistence.pebble.path` from a PVC when `persistence.pebble.enabled` is true.
-
-Helm keeps the volume claims, `codeq-pebble` with the tasks and
-`codeq-artifacts`, when you uninstall the release. An install under the same
-name and in the same namespace finds its tasks again. To delete them for good,
-delete the claims of the release, here one with the name `codeq`:
+For a cluster, begin with `values-raft.yaml`, which is part of the chart. It has
+three nodes and opens both streams:
 
 ```bash
-kubectl delete pvc -n codeq -l app.kubernetes.io/instance=codeq
+helm pull oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z --untar
+cp codeq/values-raft.yaml my-values.yaml
 ```
 
-## Probes
+| `replicaCount` | Goes on while |
+| --- | --- |
+| `1`, the default | its pod runs. A restart or an upgrade is a pause. |
+| `3` | one node is down |
+| `5` | two nodes are down |
 
-The liveness probe calls `GET /livez` and the readiness probe calls
-`GET /readyz`. Both need a server image that serves them: releases up to
-0.5.15 do not, and a pod running one of those never becomes ready. Set
-`image.tag` accordingly.
+Every node of a cluster holds all the tasks and needs the disk for them. More
+nodes make a cluster safer, not faster. The chart accepts no other number.
+
+`codeq install --target kubernetes` asks a few questions and writes the values and
+the `helm` command. In a checkout of the repository, `./helm/codeq` is the chart.
+
+### Names
+
+The objects have the name of the release if it has `codeq` in it, and
+`<release>-codeq` otherwise. `fullnameOverride` gives them another one. Choose
+before you install: the volumes have the name too. For a release called `codeq`:
+
+| Object | What it is for |
+| --- | --- |
+| Service `codeq` | Clients: HTTP on `service.port`, 80, and the streams that are open |
+| Service `codeq-headless` | One certain node: `codeq-0.codeq-headless.<namespace>.svc`. The nodes find each other this way, before they are ready |
+| StatefulSet `codeq` | The pods `codeq-0`, `codeq-1` and so on |
+| ConfigMap `codeq-config` | The configuration file of each pod |
+| Secret `codeq-secrets` | The settings under `secrets`, if you set one |
 
 ## Configuration
 
-The values under `config`, and `persistence.pebble.path`, are the configuration
-file of the server. The chart renders them into a ConfigMap, mounts it at
-`/app/etc/scheduler-api.yaml` and points `CODEQ_CONFIG_PATH` there. A change to
-one of them restarts the pods. For a setting that has no value here, set its
-environment variable in `extraEnv`; a variable wins over the file.
+`config` is the configuration file of the server, and any setting of
+[`codeq.example.yml`](../../deploy/config/codeq.example.yml) can be in it. The
+chart adds the path of the volume and, in a cluster, who the nodes are. A change
+restarts the pods, one at a time. A variable in `extraEnv` wins over the file.
 
-- The file needs a server of v0.6.0 or later. An older one stops at
-  `persistenceConfig`, so set `image.tag` accordingly.
-- The server listens on `config.port`. Keep `service.targetPort` equal to it.
-- `config.env` is `dev` unless you set it. In `prod` the server refuses to start
-  without `config.workerJwksUrl`, `config.workerIssuer` and
-  `secrets.webhookHmacSecret`.
-- The server posts webhooks and callbacks to public addresses only. If your
-  receivers run in the cluster, list them in `extraEnv`, for example
-  `WEBHOOKS_ALLOWED_HOSTS` with the value `*.svc.cluster.local`.
-
-To see what a release would run with before you install it, give the rendered
-file to `codeq-server --validate`. With `secrets.enabled` the webhook secret is
-not in the file, because it reaches the server through a variable; set
-`WEBHOOK_HMAC_SECRET` for the check too.
+The server refuses to start with a setting it does not know. To find out before
+you install, give it the file the chart would write for a pod:
 
 ```bash
-helm template codeq ./helm/codeq -f my-values.yaml --show-only templates/configmap.yaml \
-  | yq '.data["scheduler-api.yaml"]' > codeq.yml
+helm template codeq oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z \
+  -f my-values.yaml --show-only templates/configmap.yaml \
+  | yq '.data["codeq-0.yaml"]' > codeq.yml
 CODEQ_CONFIG_PATH=./codeq.yml codeq-server --validate
 ```
 
-## Console wizard
+- Secrets do not belong in `config`, which ends up in a ConfigMap. Set them under
+  `secrets`, or keep them in a Secret of your own and name it in
+  `secrets.existingSecret`; `values.yaml` lists its keys. The check above does not
+  see them: set their variables for it too, such as `WEBHOOK_HMAC_SECRET`.
+- `config.env` is `dev`. With `prod` the server refuses to start without
+  `config.workerJwksUrl`, `config.workerIssuer` and `secrets.webhookHmacSecret`.
+- The server posts webhooks to public addresses only. For receivers in the
+  Kubernetes cluster, set `config.webhooks.allowedHosts`, for example to
+  `["*.svc.cluster.local"]`.
 
-The CLI can generate a Docker or Helm installation bundle:
+### Tokens
 
-```bash
-codeq install
+Producers and workers present tokens that your identity provider signs:
+
+```yaml
+config:
+  identityJwksUrl: https://issuer.example.com/.well-known/jwks.json
+  identityIssuer: https://issuer.example.com
+  workerJwksUrl: https://issuer.example.com/.well-known/jwks.json
+  workerIssuer: https://issuer.example.com
 ```
 
-For a non-interactive Kubernetes plan:
+To try codeQ without one, give it two fixed tokens. Anyone who has them can use
+the queues, so do not do this where it matters:
 
-```bash
-codeq install \
-  --target kubernetes \
-  --size medium \
-  --namespace codeq \
-  --identity-service-url https://issuer.example.com \
-  --worker-jwks-url https://issuer.example.com/.well-known/jwks.json \
-  --worker-issuer https://issuer.example.com
+```yaml
+config:
+  producerAuthProvider: static
+  workerAuthProvider: static
+secrets:
+  producerAuthConfig:
+    token: a-long-random-string
+    subject: producer
+    raw: {tenantId: acme}
+  workerAuthConfig:
+    token: another-long-random-string
+    subject: worker
+    raw: {tenantId: acme}
+    eventTypes: ["*"]
+    scopes: ["codeq:claim", "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result"]
 ```
 
-## Values
+### Streams
 
-Key values:
+`config.producerStreamAddr` and `config.workerStreamAddr` open the gRPC streams.
+The Services and the pods get their ports from there.
 
-- `image.repository`, `image.tag`: codeQ image
-- `persistence.pebble.path`: Pebble data directory inside the pod
-- `config.env`: `dev` or `prod`
-- `config.identityServiceUrl`: Tikti base URL / issuer (used to derive `identityJwksUrl` by default)
-- `config.identityAudience`: audience of the producer tokens
-- `config.workerJwksUrl`, `config.workerIssuer`: required for worker JWT validation
-- `secrets.enabled`: enable Secret for `webhookHmacSecret` (and legacy `identityServiceApiKey`)
-- `persistence.pebble.enabled`: persist the Pebble directory on a PVC
+A stream stays with the node it was opened on, and a node takes and gives tasks
+only for the shards it leads. In a cluster, open one stream to each node through
+the headless Service, for example to `codeq-0.codeq-headless.codeq.svc:9091`,
+`codeq-1...` and `codeq-2...`. A producer stream to a node that does not lead is
+answered `leader_unavailable`; a worker stream to one gets no tasks.
 
-See `values.yaml` for the complete list.
+Over HTTP any node will do while there is one shard, the default: it passes a
+request on to the leader. With a higher `config.persistenceConfig.numShards` the
+shards can have different leaders, for example after an upgrade. A node then serves
+claims and batches only for the shards it leads, and answers `503` if it leads none.
+So let an HTTP worker ask every node too.
+
+## Forming the cluster
+
+The first pod forms the cluster, with all the nodes that `replicaCount` says, the
+first time it starts with an empty volume. It must never do that again: if it came
+back with a new, empty volume, together with others that are empty, they could
+become a cluster without tasks, and the node that still has the tasks would follow
+it.
+
+So `raft.bootstrap` is `auto`: the first `helm upgrade` that finds a node ready
+takes the permission away, for good. Run it once after the install, with the
+values of the install. It restarts nothing.
+
+- **When the first install fails**, correct the values, run `helm upgrade`, and
+  delete the pods. They come back with the new values, all of them together.
+  Kubernetes alone may replace only one and wait for it, and a node is not ready
+  without the others. Without `--wait=false`, kubectl can take a new pod for the
+  old one of that name, and wait for ever.
+
+  ```bash
+  kubectl delete pod --selector app.kubernetes.io/instance=codeq --wait=false
+  ```
+
+- **When Helm does not talk to Kubernetes**, because a tool such as Argo CD
+  renders the chart, `auto` cannot see that the cluster exists. Set
+  `raft.bootstrap: false` once it does. The chart cannot check an upgrade there
+  either, so read the notes of the release and do the steps yourself.
+
+## Scaling a cluster
+
+Choose 3 or 5 when you install. A node that a higher `replicaCount` adds later is
+not a member of the cluster: it gets no tasks and does not become ready. A lower
+one takes nodes away that the others still count on for a majority. The way to
+change the members of a cluster that runs comes with
+[#784](https://github.com/osvaldoandrade/codeq/issues/784).
+
+## Upgrades
+
+```bash
+helm upgrade codeq oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z \
+  --namespace codeq -f my-values.yaml
+```
+
+The pods are replaced one at a time, each after the one before it is ready. While
+a cluster changes its leader, a request can be answered `503`
+`leader_unavailable`; nothing was written then, so the client repeats it. A single
+node does not answer until its new pod is ready.
+
+- Read [UPGRADING.md](../../UPGRADING.md) first, and
+  [docs/upgrading.md](../../docs/upgrading.md) for how far you can go at once and
+  until when you can go back. `RAFT_MAX_CLUSTER_VERSION`, which keeps the way back
+  open, goes into `extraEnv`. The way back is `helm rollback`.
+- Give your values with `-f`. `--reuse-values` goes on with the defaults of the
+  chart that you had, and a new chart can need values it did not have.
+- The chart looks at what is installed and refuses an upgrade that would lose tasks.
+  Whoever runs Helm has to be allowed to list Deployments, StatefulSets, Pods and
+  volume claims in the namespace. The role `edit` of Kubernetes is enough.
+
+### Moving from the chart of v0.7.0
+
+Up to v0.7.0 the chart installed a Deployment. This one goes on with its volume,
+so the tasks stay, but the old server has to be down before the new one starts:
+only one can have the store open. Clients get no answer in between. The upgrade
+is refused, and changes nothing, while the old server runs and when the new one
+would not find the volume.
+
+The commands are for a release called `codeq` in the current namespace.
+
+1. Run v0.7.0 first; no release can be left out. If you got there with `image.tag`
+   and an older chart, tell Helm to keep the volume, as the chart of v0.7.0 does:
+
+   ```bash
+   kubectl annotate pvc codeq-pebble helm.sh/resource-policy=keep
+   ```
+
+2. Go through `my-values.yaml`:
+   - Delete `image.tag`, or it keeps the old server. Without it the chart runs the
+     server it was published with.
+   - Delete `autoscaling`, and set `replicaCount: 1`. A single node cannot become a
+     cluster by an upgrade; see
+     [the next section](#from-a-single-node-to-a-cluster).
+   - Delete `secrets.enabled` and `service.targetPort`. A secret is used when it is
+     set, and the port is `config.port`.
+   - Add `fullnameOverride: codeq` if the release has another name. The old chart
+     called its objects `codeq` whatever the release was called.
+   - To be able to go back, hold the
+     [cluster version](../../docs/upgrading.md#a-node-without-raft) at the one of
+     v0.7.0. Remove this once you know that you stay:
+
+     ```yaml
+     extraEnv:
+       - name: RAFT_MAX_CLUSTER_VERSION
+         value: "2"
+     ```
+
+3. Stop the old server, and wait until it has closed its store:
+
+   ```bash
+   kubectl scale deployment codeq --replicas=0
+   kubectl wait pod --for=delete --selector app.kubernetes.io/instance=codeq --timeout=2m
+   ```
+
+4. Upgrade:
+
+   ```bash
+   helm upgrade codeq oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z -f my-values.yaml
+   kubectl rollout status statefulset/codeq --timeout=10m
+   ```
+
+   If it fails halfway, correct the values and run it again.
+
+The way back is the same in the other direction. `helm history codeq` shows the last
+revision that had the old chart, here `1`:
+
+```bash
+kubectl scale statefulset codeq --replicas=0
+kubectl wait pod --for=delete --selector app.kubernetes.io/instance=codeq --timeout=2m
+helm rollback codeq 1
+kubectl rollout status deployment/codeq --timeout=10m
+```
+
+## From a single node to a cluster
+
+A cluster does not take over the tasks of a single node, and the chart refuses to
+turn one into the other. Run both until the first is empty:
+
+1. Install the cluster as a second release, for example `codeq-cluster`. Create
+   the topics and the schedules there too.
+2. Point the producers at the Service `codeq-cluster`, and give both releases
+   workers.
+3. When `GET /v1/codeq/admin/queues` of the old one shows no tasks, for each of your
+   tenants, take its workers away and `helm uninstall` it. Its volume, with the
+   results of its tasks, stays until you delete the claim.
+
+A cluster becomes a single node the same way.
+
+## Volumes
+
+A single node has the claims `codeq-pebble`, with the tasks, and `codeq-artifacts`
+if `persistence.artifacts.enabled` is set. Each node of a cluster has its own:
+`pebble-codeq-0`, `pebble-codeq-1` and so on. Artifacts, the files a worker sends
+with a result, are only on the node that took the result.
+
+**In a cluster a task is on the disks of most nodes before its producer has the
+answer.** So a crash of all nodes loses none, and the disks decide how long a write
+takes: choose a storage class with fast ones
+([figures](../../docs/performance.md#a-cluster-with-and-without-the-syncs)). A single
+node answers first, and a crash can take the tasks of the last 100 ms, or of a longer
+time on a slow disk. `config.persistenceConfig.fsyncOnCommit` changes either
+([what a crash can take](../../docs/storage-safety.md#when-an-acknowledged-write-is-on-the-disk)).
+
+**Uninstalling keeps the claims.** An install with the same name, in the same
+namespace, goes on with the tasks. To get rid of them, delete the claims:
+
+```bash
+kubectl delete pvc --selector app.kubernetes.io/instance=codeq
+```
+
+**A volume you already have**, such as one made from a snapshot, goes into
+`persistence.pebble.existingClaim`. That is for a single node.
+
+**A node of a cluster that lost its volume** gets everything again from the
+others. It has forgotten which tasks it confirmed, so do this only while all the
+others run and are up to date;
+[Storage safety](../../docs/storage-safety.md#a-node-that-starts-with-an-empty-data-directory)
+says how to see that. Then delete its claim and its pod:
+
+```bash
+kubectl delete pvc pebble-codeq-2 --wait=false
+kubectl delete pod codeq-2
+```
+
+### More disk
+
+The storage class has to allow it (`allowVolumeExpansion`). For a single node,
+raise `persistence.pebble.size` and upgrade.
+
+Kubernetes does not change the claims of a cluster that way, and refuses the
+upgrade. Enlarge the claims, delete the StatefulSet but not its pods, and upgrade
+with the new size, which makes the StatefulSet again. The pods go on running:
+
+```bash
+for node in 0 1 2; do
+  kubectl patch pvc pebble-codeq-$node -p '{"spec":{"resources":{"requests":{"storage":"50Gi"}}}}'
+done
+kubectl delete statefulset codeq --cascade=orphan
+helm upgrade codeq oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z -f my-values.yaml
+```
+
+## Metrics and network policy
+
+Every pod serves `/metrics` on its HTTP port, without a token. With the Prometheus
+operator, `serviceMonitor.enabled` scrapes each of them.
+
+`networkPolicy.enabled` closes the port that the nodes use among themselves to
+everyone else, and lets only `networkPolicy.clients` in on the others: your
+producers and workers, the ingress controller, Prometheus. While the list is empty
+everyone may use those.
+
+[`values.yaml`](values.yaml) has all the values and explains them.
