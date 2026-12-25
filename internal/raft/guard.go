@@ -210,14 +210,13 @@ func (d *DB) SetGuarded(value []byte, epoch uint64) error {
 // Members returns the ID of every server in the group's latest
 // configuration, voters or not, this node included.
 func (d *DB) Members() ([]string, error) {
-	f := d.raft.GetConfiguration()
-	if err := f.Error(); err != nil {
-		return nil, fmt.Errorf("raft configuration: %w", err)
+	members, err := d.Configuration()
+	if err != nil {
+		return nil, err
 	}
-	servers := f.Configuration().Servers
-	ids := make([]string, len(servers))
-	for i, s := range servers {
-		ids[i] = string(s.ID)
+	ids := make([]string, len(members))
+	for i, m := range members {
+		ids[i] = m.ID
 	}
 	return ids, nil
 }

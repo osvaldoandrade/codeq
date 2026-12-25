@@ -176,6 +176,9 @@ func (c Config) raftConfig() *hraft.Config {
 	rcfg.SnapshotInterval = c.snapshotInterval()
 	rcfg.SnapshotThreshold = c.snapshotThreshold()
 	rcfg.TrailingLogs = c.trailingLogs()
+	// A node that is removed stays in the process as a follower that nobody
+	// writes to, so it can be added again without a restart.
+	rcfg.ShutdownOnRemove = false
 	rcfg.Logger = raftLogger(c.logger())
 	return rcfg
 }
@@ -204,6 +207,8 @@ type DB struct {
 	cfg    Config
 	start  StartPoint
 	opened time.Time
+	// contacts holds the last answer of every member while this node leads.
+	contacts *contacts
 
 	seq atomic.Uint64
 
@@ -312,6 +317,7 @@ func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, erro
 		stopCh:       make(chan struct{}),
 		applyCh:      make(chan *applyReq, raftApplyChanBuf),
 		applyStopped: make(chan struct{}),
+		contacts:     &contacts{},
 	}
 
 	snaps, err := newSnapshotStore(snapshotDirName(cfg.Path), cfg.snapshotRetain(), cfg.logger())
@@ -328,9 +334,11 @@ func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, erro
 	if d.start, err = d.fsm.start(cfg.StoreMarks); err != nil {
 		return nil, fmt.Errorf("state machine: %w", err)
 	}
-	if d.trans, err = openTransport(cfg); err != nil {
+	trans, err := openTransport(cfg)
+	if err != nil {
 		return nil, err
 	}
+	d.trans = contactTransport{networkTransport: trans, contacts: d.contacts}
 	if err := d.startRaft(files); err != nil {
 		return nil, err
 	}
