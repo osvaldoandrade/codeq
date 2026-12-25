@@ -112,6 +112,7 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 	}
 	warnDevelopmentShortcuts(rt.logger, cfg)
 	warnAboutSettings(rt.logger, cfg)
+	warnOpenRaft(rt.logger, cfg)
 	// The policy is built and the certificates are read before any store
 	// opens, so a mistake in them stops the start without side effects.
 	policy, err := newWebhookPolicy(cfg)
@@ -312,7 +313,7 @@ func (rt *pebbleRuntime) openRaft() error {
 	if err := rt.checkPeers(); err != nil {
 		return err
 	}
-	mux, err := openMuxAcceptor(rt.cfg)
+	mux, err := openMuxAcceptor(rt.cfg, rt.tls.raft)
 	if err != nil {
 		return err
 	}
@@ -325,7 +326,7 @@ func (rt *pebbleRuntime) openRaft() error {
 			// The cluster record lives in the first shard.
 			guard = rt.member.guard()
 		}
-		rdb, err := openRaftShard(rt.bgCtx, rt.cfg, rt.pc, mux, i, shardDB, retain, guard)
+		rdb, err := rt.openRaftShard(i, shardDB, retain, guard)
 		if err != nil {
 			return err
 		}
@@ -345,6 +346,7 @@ func (rt *pebbleRuntime) openRaft() error {
 		"advertiseAddr", advertiseAddr,
 		"peers", len(rt.cfg.Raft.Peers),
 		"shards", len(rt.dbs),
+		"tls", rt.cfg.TLS.Effective().Raft.Mode,
 		"snapshotRetain", retain)
 	return nil
 }
@@ -438,32 +440,33 @@ func (rt *pebbleRuntime) snapshotFootprint() (diskguard.SnapshotFootprint, error
 	return fp, errors.Join(errs...)
 }
 
-func openMuxAcceptor(cfg *config.Config) (*raftpkg.MuxAcceptor, error) {
+func openMuxAcceptor(cfg *config.Config, security *raftpkg.Security) (*raftpkg.MuxAcceptor, error) {
 	if !cfg.Raft.MuxEnabled {
 		return nil, nil
 	}
-	acc, err := raftpkg.NewMuxAcceptorAdvertising(cfg.Raft.BindAddr, muxAdvertiseAddr(cfg), os.Stderr)
+	acc, err := raftpkg.NewMuxAcceptorAdvertising(cfg.Raft.BindAddr, muxAdvertiseAddr(cfg), security, os.Stderr)
 	if err != nil {
 		return nil, fmt.Errorf("raft mux acceptor: %w", err)
 	}
 	return acc, nil
 }
 
-func openRaftShard(ctx context.Context, cfg *config.Config, pc pebbleConfig, mux *raftpkg.MuxAcceptor, idx int, shardDB *pebblestore.DB, snapshotRetain int, guard *raftpkg.KeyGuard) (*raftpkg.DB, error) {
-	raftCfg := raftSettings(cfg)
-	raftCfg.Path = shardDataPath(pc, idx)
+func (rt *pebbleRuntime) openRaftShard(idx int, shardDB *pebblestore.DB, snapshotRetain int, guard *raftpkg.KeyGuard) (*raftpkg.DB, error) {
+	raftCfg := raftSettings(rt.cfg)
+	raftCfg.Path = shardDataPath(rt.pc, idx)
 	// Resolved by snapshotRetain; zero selects the raft package default (2).
 	raftCfg.SnapshotRetain = snapshotRetain
 	raftCfg.StoreMarks = shardDB.OpenMarks()
 	raftCfg.Applied = shardDB.NoteApplied
 	raftCfg.Guard = guard
-	if err := applyShardTransport(cfg, mux, idx, &raftCfg); err != nil {
+	raftCfg.Security = rt.tls.raft
+	if err := applyShardTransport(rt.cfg, rt.mux, idx, &raftCfg); err != nil {
 		return nil, err
 	}
 	if hook := raftBeforeApply; hook != nil {
-		raftCfg.BeforeApply = func(index uint64) { hook(cfg.Raft.SelfID, index) }
+		raftCfg.BeforeApply = func(index uint64) { hook(rt.cfg.Raft.SelfID, index) }
 	}
-	rdb, err := raftpkg.OpenWithPebble(ctx, raftCfg, shardDB.Writer())
+	rdb, err := raftpkg.OpenWithPebble(rt.bgCtx, raftCfg, shardDB.Writer())
 	if err != nil {
 		return nil, fmt.Errorf("raft open shard %d: %w", idx, err)
 	}

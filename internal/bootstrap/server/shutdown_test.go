@@ -21,7 +21,9 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/services"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/testutil/hold"
+	"github.com/osvaldoandrade/codeq/internal/testutil/pki"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
 	"github.com/osvaldoandrade/codeq/pkg/workerclient"
@@ -191,6 +193,24 @@ func (s heldSubscriptions) CleanupExpired(ctx context.Context, limit int, before
 	return s.SubscriptionRepository.CleanupExpired(ctx, limit, before)
 }
 
+// heldReload holds the loop that follows the certificates once it has a new one.
+type heldReload struct {
+	slog.Handler
+	gate *hold.Gate
+}
+
+func (heldReload) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h heldReload) Handle(_ context.Context, line slog.Record) error {
+	line.Attrs(func(a slog.Attr) bool {
+		if a.Equal(slog.String("event", "codeq_certificate_reloaded")) {
+			h.gate.Wait()
+		}
+		return true
+	})
+	return nil
+}
+
 // TestShutdownWaitsForALoopInTheMiddleOfItsWork: a loop that is told to stop
 // finishes what it has begun, and may read its store for that.
 func TestShutdownWaitsForALoopInTheMiddleOfItsWork(t *testing.T) {
@@ -212,6 +232,19 @@ func TestShutdownWaitsForALoopInTheMiddleOfItsWork(t *testing.T) {
 			rt.cfg.SubscriptionCleanupIntervalSeconds = 1
 			rt.subRepo = heldSubscriptions{rt.subRepo, gate}
 			rt.startSubscriptionCleanup()
+		},
+		// The new certificate is in use, and the loop has the other ones to read.
+		"certificates": func(t *testing.T, rt *pebbleRuntime, gate *hold.Gate) {
+			t.Helper()
+			ca, dir := pki.NewCA(t, "codeq"), t.TempDir()
+			files := pki.Write(t, dir, ca.Issue(t, "first"), ca)
+			rt.cfg.TLS.HTTP = config.TLSListenerConfig{CertFile: files.Cert, KeyFile: files.Key}
+			security, err := openTLS(rt.cfg, slog.New(heldReload{slog.DiscardHandler, gate}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pki.Write(t, dir, ca.Issue(t, "second"), ca)
+			rt.background(security.follow)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

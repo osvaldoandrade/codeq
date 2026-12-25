@@ -158,6 +158,9 @@ func TestARaftNodeWaitsForTheDiskUnlessToldNotTo(t *testing.T) {
 			}
 			var logs bytes.Buffer
 			rt := &pebbleRuntime{cfg: cfg, pc: pc, logger: slog.New(slog.NewJSONHandler(&logs, nil)), bgCtx: t.Context()}
+			if rt.tls, err = openTLS(cfg, rt.logger); err != nil {
+				t.Fatal(err)
+			}
 			if err := rt.openDataDirectory(); err != nil {
 				t.Fatal(err)
 			}

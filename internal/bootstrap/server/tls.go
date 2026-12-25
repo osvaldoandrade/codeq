@@ -3,9 +3,12 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io/fs"
 	"log/slog"
+	"net"
+	"net/netip"
 	"strings"
 	"sync"
 
@@ -14,6 +17,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/certs"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
+	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
@@ -23,7 +27,12 @@ const (
 	settingTLSHTTP           = "tls.http"
 	settingTLSWorkerStream   = "tls.workerStream"
 	settingTLSProducerStream = "tls.producerStream"
+	settingTLSRaft           = "tls.raft"
 )
+
+// reloadInterval is how often the server looks for new certificates. Tests
+// shorten it.
+var reloadInterval = certs.PollInterval
 
 // transportTLS holds the certificates of the server (ADR 0022).
 type transportTLS struct {
@@ -32,6 +41,9 @@ type transportTLS struct {
 	// http, workerStream and producerStream are the listeners. One that is nil
 	// speaks plaintext.
 	http, workerStream, producerStream *tls.Config
+	// raft is for both ends of the connections between nodes, nil when they
+	// speak plaintext.
+	raft *raftpkg.Security
 }
 
 // openTLS reads the certificates that the listeners of this server need. The
@@ -54,6 +66,7 @@ func openTLS(cfg *config.Config, logger *slog.Logger) (*transportTLS, error) {
 	t.http = t.listener(settingTLSHTTP, blocks.HTTP, "h2", "http/1.1")
 	t.workerStream = t.listener(settingTLSWorkerStream, blocks.WorkerStream)
 	t.producerStream = t.listener(settingTLSProducerStream, blocks.ProducerStream)
+	t.raft = t.raftSecurity(blocks.Raft, logger)
 	return t, nil
 }
 
@@ -67,13 +80,31 @@ func (t *transportTLS) listener(setting string, block config.TLSListenerConfig, 
 	return source.Server(&tls.Config{MinVersion: block.MinVersionID(), ClientAuth: block.ClientAuthType(), NextProtos: protocols})
 }
 
+// raftSecurity returns the TLS of the Raft port, nil when tls.raft.mode is off.
+func (t *transportTLS) raftSecurity(block config.TLSRaftConfig, logger *slog.Logger) *raftpkg.Security {
+	source, ok := t.sources[settingTLSRaft]
+	if !ok {
+		return nil
+	}
+	permissive := block.Mode == config.RaftTLSPermissive
+	return &raftpkg.Security{
+		// A session is never resumed, so every connection shows a certificate
+		// that is checked against the CA of the moment.
+		Accept:          source.Server(&tls.Config{MinVersion: block.MinVersionID(), ClientAuth: tls.RequireAndVerifyClientCert, SessionTicketsDisabled: true}),
+		Dial:            source.Peer(&tls.Config{MinVersion: block.MinVersionID()}),
+		AcceptPlaintext: permissive,
+		DialPlaintext:   permissive && !block.DialTLS,
+		Logger:          logger,
+	}
+}
+
 // follow takes over the files that change, until ctx ends. wait returns when
 // the last reading of them has.
 func (t *transportTLS) follow(ctx context.Context) (wait func()) {
 	var reading sync.WaitGroup
 	if len(t.sources) > 0 {
 		reading.Go(func() {
-			runEvery(ctx, certs.PollInterval, func() {
+			runEvery(ctx, reloadInterval, func() {
 				for _, source := range t.sources {
 					source.Reload()
 				}
@@ -84,7 +115,7 @@ func (t *transportTLS) follow(ctx context.Context) (wait func()) {
 }
 
 // certificateFiles returns the files that the listeners of this server take
-// their certificates from. A stream that is not configured to listen needs
+// their certificates from. A listener that is not configured to listen needs
 // none, even when there is a block for it.
 func certificateFiles(cfg *config.Config) []certs.Files {
 	blocks := cfg.TLS.Effective()
@@ -107,7 +138,50 @@ func certificateFiles(cfg *config.Config) []certs.Files {
 		}
 		all = append(all, files)
 	}
+	if raft := blocks.Raft; cfg.Raft.Enabled && raft.Mode != config.RaftTLSOff {
+		all = append(all, certs.Files{
+			Setting: settingTLSRaft, Cert: raft.CertFile, Key: raft.KeyFile, CA: raft.ClientCAFile,
+			// A node shows its certificate to the peers that connect to it and
+			// to the ones it connects to.
+			Uses: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		})
+	}
 	return all
+}
+
+// warnOpenRaft logs a warning at every start while the Raft port takes peers
+// that show no certificate: with plaintext on an address that other machines
+// may reach, unless the operator has said that this is meant, and in the
+// permissive mode that a cluster passes through on its way to TLS.
+func warnOpenRaft(logger *slog.Logger, cfg *config.Config) {
+	if !cfg.Raft.Enabled {
+		return
+	}
+	switch cfg.TLS.Effective().Raft.Mode {
+	case config.RaftTLSOff:
+		if !cfg.Raft.AllowInsecure && !onLoopback(cfg.Raft.BindAddr) {
+			logger.Warn("Raft listens off loopback without TLS: nothing encrypts what it replicates, and nothing identifies a peer. "+
+				"From v0.9.0 the server refuses to start like this. Give the nodes certificates (docs/security/transport.md), "+
+				"or set raft.allowInsecure: true where something else protects the port",
+				"event", "codeq_raft_plaintext", "setting", "raft.allowInsecure", "bindAddr", cfg.Raft.BindAddr)
+		}
+	case config.RaftTLSPermissive:
+		logger.Warn("tls.raft.mode is permissive: this node still takes peers without a certificate. "+
+			"Set it to strict once every node runs with tls.raft.dialTLS: true",
+			"event", "codeq_raft_tls_permissive", "setting", "tls.raft.mode")
+	}
+}
+
+// onLoopback reports whether only this machine can reach a listener at addr.
+// A name other than localhost can resolve to anything, so it counts as
+// reachable.
+func onLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return false
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback() || strings.EqualFold(host, "localhost")
 }
 
 // CheckCertificates reads the certificates that the listeners of cfg would

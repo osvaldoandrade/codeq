@@ -14,6 +14,7 @@ import (
 	hraft "github.com/hashicorp/raft"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/hold"
+	"github.com/osvaldoandrade/codeq/internal/testutil/pki"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
@@ -342,8 +343,10 @@ func TestClosingAPipelineEndsItsGoroutine(t *testing.T) {
 // heartbeat after it is closed.
 func TestEveryTransportOpensOurPipelines(t *testing.T) {
 	network := &memoryNetwork{}
+	security := newSecurity(t, pki.NewCA(t, "cluster"), io.Discard)
 	for name, cfg := range map[string]Config{
 		"own listener":             {SelfID: "n1", BindAddr: "127.0.0.1:0"},
+		"own listener, TLS":        {SelfID: "n1", BindAddr: "127.0.0.1:0", Security: security},
 		"shared listener":          {SelfID: "n1", StreamLayer: network.join("shared")},
 		"own listener, dialing":    {SelfID: "n1", BindAddr: "127.0.0.1:0", PeerDialAddrs: map[string]string{"n2": "127.0.0.1:1"}},
 		"shared listener, dialing": {SelfID: "n1", StreamLayer: network.join("dialing"), PeerDialAddrs: map[string]string{"n2": "nowhere"}},

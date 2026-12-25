@@ -45,7 +45,7 @@ func TestOpenMuxAcceptorSingleVoterWildcardPeer(t *testing.T) {
 		Enabled: true, SelfID: advertiseTestSelf, BindAddr: net.JoinHostPort("127.0.0.1", "0"), MuxEnabled: true,
 		Peers: map[string]string{advertiseTestSelf: advertiseTestBind},
 	}}
-	acc, err := openMuxAcceptor(cfg)
+	acc, err := openMuxAcceptor(cfg, nil)
 	if err != nil {
 		t.Fatalf("openMuxAcceptor: %v", err)
 	}
