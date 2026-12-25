@@ -2,7 +2,6 @@ package pebble
 
 import (
 	"context"
-	"errors"
 
 	pebbledb "github.com/cockroachdb/pebble"
 
@@ -22,7 +21,7 @@ func (d *DB) writeOptions() *pebbledb.WriteOptions {
 // task in memory; presence alone is not a durable receipt.
 func (r *TaskRepository) confirmAbsoluteReplay(ctx context.Context, task *domain.Task) (*domain.Task, error) {
 	if !r.db.DurableWrites() {
-		return nil, errors.New("absoluteExpiry requires fsyncOnCommit=true on every storage member")
+		return nil, errExpiryNotDurable
 	}
 	if err := r.ensureLeaderDispatch(ctx); err != nil {
 		return nil, err

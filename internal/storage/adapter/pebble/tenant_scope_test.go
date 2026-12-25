@@ -477,7 +477,7 @@ func assertLeaseNeedsTenant(t *testing.T, repo repository.TaskRepository) {
 		{"a tenant that differs in case", scopeWorker, "Tenant-A"},
 	} {
 		for op, err := range leaseHolderCalls(repo, task.ID, caller.worker, caller.tenant) {
-			if err == nil || err.Error() != "not-found" || err.Error() != unknown[op].Error() {
+			if !errors.Is(err, domain.ErrTaskNotFound) || err.Error() != unknown[op].Error() {
 				t.Fatalf("%s by %s: %v; want the answer of an unknown task (%v)", op, caller.name, err, unknown[op])
 			}
 		}
@@ -494,8 +494,8 @@ func assertLeaseNeedsTenant(t *testing.T, repo repository.TaskRepository) {
 	if err := repo.Progress(ctx, task.ID, scopeWorker, scopeTenantA, json.RawMessage(`{"pct":10}`)); err != nil {
 		t.Fatalf("holder progress: %v", err)
 	}
-	if err := repo.Progress(ctx, task.ID, "someone-else", scopeTenantA, json.RawMessage(`1`)); err == nil || err.Error() != "not-owner" {
-		t.Fatalf("another worker of the tenant: %v, want not-owner", err)
+	if err := repo.Progress(ctx, task.ID, "someone-else", scopeTenantA, json.RawMessage(`1`)); !errors.Is(err, domain.ErrNotLeaseOwner) {
+		t.Fatalf("another worker of the tenant: %v, want ErrNotLeaseOwner", err)
 	}
 	if _, _, err := repo.Nack(ctx, task.ID, scopeWorker, scopeTenantA, 0, 3, "retry"); err != nil {
 		t.Fatalf("holder nack: %v", err)
@@ -582,8 +582,8 @@ func TestExpiredTaskOfAnotherTenantIsStillNotFound(t *testing.T) {
 	clock.Store(task.ExpiresAt.Add(time.Second).UnixNano())
 
 	for op, err := range leaseHolderCalls(repo, task.ID, scopeWorker, scopeTenantB) {
-		if err == nil || err.Error() != "not-found" {
-			t.Fatalf("%s of an expired task of another tenant: %v, want not-found", op, err)
+		if !errors.Is(err, domain.ErrTaskNotFound) {
+			t.Fatalf("%s of an expired task of another tenant: %v, want ErrTaskNotFound", op, err)
 		}
 	}
 	for op, err := range leaseHolderCalls(repo, task.ID, scopeWorker, scopeTenantA) {

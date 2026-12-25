@@ -9,6 +9,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/osvaldoandrade/codeq/internal/authclaims"
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -40,86 +42,81 @@ type createReq struct {
 
 func (h *createTaskController) Handle(c *gin.Context) {
 	var req createReq
-	if err := c.ShouldBindJSON(&req); err != nil || bytes.Equal(bytes.TrimSpace(req.Payload), []byte("null")) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+	if err := c.ShouldBindJSON(&req); err != nil {
+		respondError(c, apierror.Body(err))
+		return
+	}
+	if bytes.Equal(bytes.TrimSpace(req.Payload), []byte("null")) {
+		respondError(c, errPayloadRequired)
 		return
 	}
 	scope, _ := middleware.GetBindingScope(c)
 	if scope != nil {
-		if code, reason := publishDenial(scope, req.Command, req.Webhook); code != "" {
-			middleware.DenyBinding(c, scope, http.StatusForbidden, code, reason, nil)
+		if refusal, reason := publishDenial(scope, req.Command, req.Webhook); refusal != nil {
+			middleware.DenyBinding(c, scope, refusal, reason)
 			return
 		}
 	}
 	// A reserved cf- command needs a grant that names it; the wildcard and
 	// codeq:admin never create one (CFP-122 contracts §8).
 	if !middleware.ProducerCommandGrant(c).MayCreate(req.Command) {
-		middleware.DenyReservedCreate(c, req.Command, nil)
+		middleware.DenyReservedCreate(c, req.Command)
 		return
 	}
-	if !validIdempotencyKey(req.Idempotency) {
-		c.JSON(http.StatusBadRequest, gin.H{errorField: errInvalidIdempotency})
-		return
-	}
-	payloadJSON, err := canonicalPayload(req.Payload, req.ExpiresAt != "")
+	task, err := createTask(c, h.svc, scope, req)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
-		return
-	}
-
-	var runAt time.Time
-	if req.RunAt != "" {
-		t, err := time.Parse(time.RFC3339, req.RunAt)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid 'runAt' (use RFC3339)"})
-			return
-		}
-		runAt = t
-	}
-	if req.DelaySecs < 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid 'delaySeconds' (must be >= 0)"})
-		return
-	}
-
-	// Extract tenant ID from the request context
-	tenantID := ""
-	if v, ok := c.Get("tenantID"); ok {
-		if tid, ok := v.(string); ok {
-			tenantID = tid
-		}
-	}
-
-	idempotencyKey := storageIdempotencyKey(scope, tenantID, req.Idempotency)
-	ctx, err := createExpiryContext(c.Request.Context(), req.ExpiresAt)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-	task, err := h.svc.CreateTask(ctx, req.Command, payloadJSON, req.Priority, req.Webhook, req.MaxAttempts, idempotencyKey, req.Deduplication, req.TaskID, runAt, req.DelaySecs, tenantID)
-	if errors.Is(err, domain.ErrAbsoluteExpiryCapacity) {
-		c.Header("Retry-After", "30")
-		c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": "absolute_expiry_capacity", "message": "Log queue metadata capacity is full. Review its configured per-shard budget and cleanup health."})
-		return
-	}
-	if errors.Is(err, domain.ErrStorageCapacity) {
-		respondStorageCapacity(c)
-		return
-	}
-	if errors.Is(err, domain.ErrTaskExpired) {
-		c.AbortWithStatusJSON(http.StatusGone, gin.H{"error": "task_expired"})
-		return
-	}
-	if errors.Is(err, domain.ErrTaskIDConflict) {
-		c.AbortWithStatusJSON(http.StatusConflict, gin.H{"error": domain.ErrTaskIDConflict.Code})
-		return
-	}
-	if errors.Is(err, domain.ErrIdempotencyConflict) || (err == nil && !bindingMayReplay(scope, task)) {
-		respondIdempotencyConflict(c, tenantID)
-		return
-	}
-	if err != nil {
-		respondWriteError(c, err)
+		respondError(c, err)
 		return
 	}
 	c.JSON(http.StatusAccepted, task)
+}
+
+// runAt checks when the client wants the task to become claimable and returns
+// the absolute time, or zero when the request gives none.
+func (r createReq) runAt() (time.Time, error) {
+	if r.DelaySecs < 0 {
+		return time.Time{}, errInvalidDelay
+	}
+	if r.RunAt == "" {
+		return time.Time{}, nil
+	}
+	at, err := time.Parse(time.RFC3339, r.RunAt)
+	if err != nil {
+		return time.Time{}, errInvalidRunAt
+	}
+	return at, nil
+}
+
+// createTask creates the task of one create request, alone or in a batch. The
+// caller has authorized its command. The tenant always comes from the token.
+func createTask(c *gin.Context, svc taskCreator, scope *authclaims.BindingScope, req createReq) (*domain.Task, error) {
+	if !validIdempotencyKey(req.Idempotency) {
+		return nil, errInvalidIdempotency
+	}
+	payloadJSON, err := canonicalPayload(req.Payload, req.ExpiresAt != "")
+	if err != nil {
+		return nil, err
+	}
+	runAt, err := req.runAt()
+	if err != nil {
+		return nil, err
+	}
+	ctx, err := createExpiryContext(c.Request.Context(), req.ExpiresAt)
+	if err != nil {
+		return nil, err
+	}
+
+	tenantID := middleware.GetTenantID(c)
+	idempotencyKey := storageIdempotencyKey(scope, tenantID, req.Idempotency)
+	task, err := svc.CreateTask(ctx, req.Command, payloadJSON, req.Priority, req.Webhook, req.MaxAttempts, idempotencyKey, req.Deduplication, req.TaskID, runAt, req.DelaySecs, tenantID)
+	if err == nil && !bindingMayReplay(scope, task) {
+		err = domain.ErrIdempotencyConflict
+	}
+	if errors.Is(err, domain.ErrIdempotencyConflict) {
+		recordIdempotencyConflict(c, tenantID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return task, nil
 }

@@ -5,6 +5,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -16,16 +17,19 @@ func NewSubmitResultController(s services.ResultsService) *submitResultControlle
 	return &submitResultController{svc: s}
 }
 
+// Handle answers 200 with the stored result, or the error of a lease-holder
+// operation: 404 task_not_found, 409 task_not_in_progress or 403
+// not_lease_owner.
 func (h *submitResultController) Handle(c *gin.Context) {
 	id := c.Param("id")
 	var req domain.SubmitResultRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		respondError(c, apierror.Body(err))
 		return
 	}
 	claims, ok := middleware.GetWorkerClaims(c)
 	if !ok || claims == nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "missing worker claims"})
+		respondError(c, domain.ErrUnauthorized)
 		return
 	}
 	if denyUnlessBindingOwner(c, id, resultsLookup(h.svc.Get)) {
@@ -37,21 +41,7 @@ func (h *submitResultController) Handle(c *gin.Context) {
 	req.TenantID = middleware.GetTenantID(c)
 	rec, err := h.svc.Submit(c.Request.Context(), id, req)
 	if err != nil {
-		// Forward "not leader" before the per-error status map
-		// — otherwise a NotLeaderError would fall into 400.
-		if maybeForwardLeader(c, err) {
-			return
-		}
-		status := http.StatusBadRequest
-		switch err.Error() {
-		case "task not found":
-			status = http.StatusNotFound
-		case "not-owner":
-			status = http.StatusForbidden
-		case "not-in-progress":
-			status = http.StatusConflict
-		}
-		c.JSON(status, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, rec)

@@ -11,7 +11,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -31,7 +30,7 @@ func adminTaskService(owner string, getErr, opErr error, calls *int) *mockSchedu
 				return nil, getErr
 			}
 			if id != dlqAdminTaskID {
-				return nil, errors.New("not-found")
+				return nil, domain.ErrTaskNotFound
 			}
 			return &domain.Task{ID: id, Command: dlqAdminCmd, TenantID: owner}, nil
 		},
@@ -66,7 +65,7 @@ func errorBody(t *testing.T, rec *httptest.ResponseRecorder) string {
 	t.Helper()
 	var body map[string]string
 	_ = json.Unmarshal(rec.Body.Bytes(), &body)
-	return body[errorField]
+	return body["error"]
 }
 
 func TestAdminTaskControllersMapEveryOutcome(t *testing.T) {
@@ -80,11 +79,11 @@ func TestAdminTaskControllersMapEveryOutcome(t *testing.T) {
 		calls         int
 	}{
 		{"success", dlqAdminTenant, dlqAdminTaskID, nil, nil, http.StatusOK, http.StatusNoContent, "", 1},
-		{"missing task", dlqAdminTenant, "other", nil, nil, http.StatusNotFound, http.StatusNotFound, adminNotFoundBody, 0},
-		{"other tenant", "tenant-b", dlqAdminTaskID, nil, nil, http.StatusNotFound, http.StatusNotFound, adminNotFoundBody, 0},
-		{"read failure", dlqAdminTenant, dlqAdminTaskID, errors.New("disk"), nil, http.StatusInternalServerError, http.StatusInternalServerError, "disk", 0},
-		{"gone before the write", dlqAdminTenant, dlqAdminTaskID, nil, errors.New("not-found"), http.StatusNotFound, http.StatusNotFound, adminNotFoundBody, 1},
-		{"write failure", dlqAdminTenant, dlqAdminTaskID, nil, errors.New("disk"), http.StatusInternalServerError, http.StatusInternalServerError, "disk", 1},
+		{"missing task", dlqAdminTenant, "other", nil, nil, http.StatusNotFound, http.StatusNotFound, domain.ErrTaskNotFound.Code, 0},
+		{"other tenant", "tenant-b", dlqAdminTaskID, nil, nil, http.StatusNotFound, http.StatusNotFound, domain.ErrTaskNotFound.Code, 0},
+		{"read failure", dlqAdminTenant, dlqAdminTaskID, errors.New("disk"), nil, http.StatusInternalServerError, http.StatusInternalServerError, domain.ErrInternal.Code, 0},
+		{"gone before the write", dlqAdminTenant, dlqAdminTaskID, nil, domain.ErrTaskNotFound, http.StatusNotFound, http.StatusNotFound, domain.ErrTaskNotFound.Code, 1},
+		{"write failure", dlqAdminTenant, dlqAdminTaskID, nil, errors.New("disk"), http.StatusInternalServerError, http.StatusInternalServerError, domain.ErrInternal.Code, 1},
 	} {
 		params := gin.Params{{Key: "id", Value: tc.id}}
 		calls := 0
@@ -141,9 +140,7 @@ func TestAdminDLQControllersAnswerNotLeader(t *testing.T) {
 		"bulk requeue": NewRequeueDLQController(svc).Handle,
 	} {
 		rec := serveAdmin(t, http.MethodPost, "/", params, handle)
-		if rec.Code != http.StatusServiceUnavailable || errorBody(t, rec) != leaderforward.CodeLeaderUnavailable {
-			t.Fatalf("%s: %d %s", name, rec.Code, rec.Body.String())
-		}
+		expectError(t, name, rec, domain.ErrLeaderUnavailable)
 	}
 }
 

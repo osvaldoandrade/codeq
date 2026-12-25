@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -44,7 +45,7 @@ func TestCreateTaskRefusesAWebhookThePolicyDoesNotAllow(t *testing.T) {
 		t.Fatalf("refused creates left %+v in the queue (%v)", stats, err)
 	}
 	// The shape check still answers first, with its own message.
-	if _, err := svc.CreateTask(ctx, "render", `{}`, 0, "ftp://example.com", 3, "", "", "", time.Time{}, 0, scopeTenantA); err == nil || err.Error() != "invalid webhook url" {
+	if _, err := svc.CreateTask(ctx, "render", `{}`, 0, "ftp://example.com", 3, "", "", "", time.Time{}, 0, scopeTenantA); !errors.Is(err, errInvalidWebhook) {
 		t.Fatalf("malformed webhook: %v", err)
 	}
 	for _, webhook := range []string{"", "https://hooks.example.com/a", "http://8.8.8.8/hook"} {
@@ -66,7 +67,7 @@ func TestSubscriptionRefusesACallbackThePolicyDoesNotAllow(t *testing.T) {
 	if stores.subs.HasActive(ctx, "render", scopeTenantA) {
 		t.Fatal("a refused subscription was stored")
 	}
-	if _, err := svc.Create(ctx, scopeTenantA, "not-a-url", []domain.Command{"render"}, "", "", 60, 0); err == nil || err.Error() != "invalid callback url" {
+	if _, err := svc.Create(ctx, scopeTenantA, "not-a-url", []domain.Command{"render"}, "", "", 60, 0); !errors.Is(err, errInvalidCallbackURL) {
 		t.Fatalf("malformed callback: %v", err)
 	}
 	if _, err := svc.Create(ctx, scopeTenantA, "https://worker.example.com/notify", []domain.Command{"render"}, "", "", 60, 0); err != nil {

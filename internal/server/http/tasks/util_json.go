@@ -3,7 +3,6 @@ package tasks
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"io"
 )
 
@@ -19,13 +18,13 @@ func canonicalPayload(raw json.RawMessage, preserveNumbers bool) (string, error)
 	}
 	var value any
 	if err := decoder.Decode(&value); err != nil {
-		return "", err
+		return "", errInvalidPayload
 	}
 	if preserveNumbers && value == nil {
-		return "", errors.New("invalid 'payload'")
+		return "", errPayloadRequired
 	}
 	if decoder.Decode(new(any)) != io.EOF {
-		return "", errors.New("invalid 'payload'")
+		return "", errInvalidPayload
 	}
 	b, err := json.Marshal(value)
 	if err != nil {

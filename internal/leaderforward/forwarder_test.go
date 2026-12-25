@@ -3,7 +3,9 @@ package leaderforward
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,6 +21,7 @@ import (
 
 	_ "github.com/osvaldoandrade/codeq/internal/observability/metrics" // registers codeq_leader_forward_total
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 const (
@@ -29,8 +32,18 @@ const (
 	peerOneURL      = "http://codeq-1.codecloud-queue.svc.cluster.local:8080"
 	userinfoPeerURL = "http://user:pw@codeq-1:8080"
 	selfURL         = "http://codeq-0.codecloud-queue.svc.cluster.local:8080"
-	unavailable     = `{"error":"leader_unavailable"}`
 )
+
+// unavailable is the body of every 503 this package writes.
+var unavailable = errorBody(domain.ErrLeaderUnavailable)
+
+func errorBody(e *domain.Error) string {
+	b, err := json.Marshal(e)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
 
 // fakeGroup is one Raft group: err is why this node may not write to it, and
 // behind is why its store is not current although this node leads.
@@ -288,7 +301,7 @@ func TestTimeoutAndClaimWaitExtension(t *testing.T) {
 	f := newForwarder(t, leader.URL, []Leadership{follower(leader.URL)}, nil)
 	f.timeout = 100 * time.Millisecond
 	// The request reached the leader before the timeout: ambiguous, 504.
-	expectAmbiguous(t, do(engine(f.Single(), nil), testRoute, `{}`, nil), http.StatusGatewayTimeout, CodeForwardTimeout, "timeout")
+	expectAmbiguous(t, do(engine(f.Single(), nil), testRoute, `{}`, nil), http.StatusGatewayTimeout, domain.ErrLeaderForwardTimeout, "timeout")
 	// waitSeconds=1 extends the claim budget to 1.1 s.
 	rec := do(engine(f.Claim(), nil), testRoute+"/claim", `{"waitSeconds":1}`, nil)
 	if rec.Code != http.StatusAccepted {
@@ -310,7 +323,7 @@ func TestBodyLimitOnlyAppliesToForwarding(t *testing.T) {
 	big := strings.Repeat("x", int(MaxBodyBytes)+1)
 	f := newForwarder(t, leader.URL, []Leadership{follower(leader.URL)}, nil)
 	rec := do(engine(f.Single(), nil), testRoute, big, nil)
-	if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), CodeRequestTooLarge) {
+	if rec.Code != http.StatusRequestEntityTooLarge || rec.Body.String() != errorBody(errTooLargeToForward) {
 		t.Fatalf("oversize forward: %d %s", rec.Code, rec.Body.String())
 	}
 	if leader.calls.Load() != 0 {
@@ -407,6 +420,42 @@ func TestHandleNotLeader(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	if HandleNotLeader(c, errors.New("other")) {
 		t.Fatal("non-leader error handled")
+	}
+}
+
+// TestUnknownOutcomeIsNeverForwarded: one write of the request may have been
+// applied before another one found that this node no longer leads. Sending the
+// request to the leader would run the first write a second time.
+func TestUnknownOutcomeIsNeverForwarded(t *testing.T) {
+	leader := newLeader(t, accepted)
+	f := newForwarder(t, leader.URL, []Leadership{leaderGroup}, nil)
+	unknown := fmt.Errorf("commit: %w", domain.ErrOutcomeUnknown)
+	for name, err := range map[string]error{
+		"alone":                   unknown,
+		"and then not the leader": errors.Join(unknown, hintErr(leader.URL)),
+		"after not the leader":    errors.Join(hintErr(leader.URL), unknown),
+	} {
+		rec := do(engine(f.Single(), func(c *gin.Context) { WriteError(c, err) }), testRoute, `{}`, nil)
+		if rec.Code != http.StatusGatewayTimeout || rec.Body.String() != errorBody(domain.ErrOutcomeUnknown) || rec.Header().Get("Retry-After") != "" {
+			t.Fatalf("%s: %d %s, headers %v", name, rec.Code, rec.Body.String(), rec.Header())
+		}
+	}
+	if got := leader.calls.Load(); got != 0 {
+		t.Fatalf("the leader received %d requests, want none", got)
+	}
+}
+
+func TestWriteErrorForwardsARefusedWriteAndAnswersTheRest(t *testing.T) {
+	leader := newLeader(t, accepted)
+	f := newForwarder(t, leader.URL, []Leadership{leaderGroup}, nil)
+	answer := func(err error) *httptest.ResponseRecorder {
+		return do(engine(f.Single(), func(c *gin.Context) { WriteError(c, err, gin.H{"index": 2}) }), testRoute, `{}`, nil)
+	}
+	if rec := answer(hintErr(leader.URL)); rec.Code != http.StatusAccepted || leader.calls.Load() != 1 {
+		t.Fatalf("refused write: %d %s after %d calls of the leader", rec.Code, rec.Body.String(), leader.calls.Load())
+	}
+	if rec := answer(domain.ErrTaskNotFound); rec.Code != http.StatusNotFound || rec.Body.String() != `{"error":"task_not_found","index":2,"message":"no such task"}` {
+		t.Fatalf("other error: %d %s", rec.Code, rec.Body.String())
 	}
 }
 

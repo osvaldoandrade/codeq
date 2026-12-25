@@ -2,13 +2,12 @@ package services
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
-
-const progressNotOwner = "not-owner"
 
 func TestReportProgressPassesThroughToRepository(t *testing.T) {
 	ctx, svc := setupSchedulerTest(t)
@@ -26,7 +25,7 @@ func TestReportProgressPassesThroughToRepository(t *testing.T) {
 	if err != nil || string(got.Progress) != `{"pct":40}` {
 		t.Fatalf("progress %q err %v", got.Progress, err)
 	}
-	if err := svc.ReportProgress(ctx, task.ID, "worker-2", "", json.RawMessage(`1`)); err == nil || err.Error() != progressNotOwner {
-		t.Fatalf("other worker: err %v, want %s", err, progressNotOwner)
+	if err := svc.ReportProgress(ctx, task.ID, "worker-2", "", json.RawMessage(`1`)); !errors.Is(err, domain.ErrNotLeaseOwner) {
+		t.Fatalf("other worker: err %v, want ErrNotLeaseOwner", err)
 	}
 }

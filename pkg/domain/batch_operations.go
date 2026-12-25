@@ -20,9 +20,10 @@ type BatchSubmitItem struct {
 	SubmitResultRequest SubmitResultRequest
 }
 
-// BatchSubmitResponse represents the response for a single batch submit item
+// BatchSubmitResponse is the outcome of one item of a batch submit: the
+// stored result, or the reason the item was refused.
 type BatchSubmitResponse struct {
 	TaskID string
 	Result *ResultRecord
-	Error  string
+	Err    error
 }

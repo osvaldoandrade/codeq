@@ -139,7 +139,7 @@ func TestRaftSnapshotHeadroomRefusesCreates(t *testing.T) {
 		t.Fatalf("snapshot estimate = %v", v)
 	}
 	time.Sleep(1100 * time.Millisecond) // let the 1s admission sample expire
-	if status, raw := create(2); status != http.StatusTooManyRequests || !strings.Contains(raw, domain.StorageCapacityCode) {
+	if status, raw := create(2); status != http.StatusTooManyRequests || !strings.Contains(raw, domain.ErrStorageCapacity.Code) {
 		t.Fatalf("create inside snapshot headroom: %d %s", status, raw)
 	}
 

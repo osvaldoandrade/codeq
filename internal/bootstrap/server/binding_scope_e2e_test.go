@@ -435,7 +435,7 @@ func (s *bindingSuite) readIsolation(publish, subscribe string) {
 	}
 	for name, token := range allowed {
 		s.expect(s.call(http.MethodGet, "/v1/codeq/tasks/"+id, token, nil), http.StatusOK, "", name+" GET task")
-		s.expect(s.call(http.MethodGet, "/v1/codeq/tasks/"+id+"/result", token, nil), http.StatusNotFound, "result not found", name+" GET result")
+		s.expect(s.call(http.MethodGet, "/v1/codeq/tasks/"+id+"/result", token, nil), http.StatusNotFound, "not_found", name+" GET result")
 	}
 	missingTask := s.call(http.MethodGet, "/v1/codeq/tasks/does-not-exist", publish, nil)
 	missingResult := s.call(http.MethodGet, "/v1/codeq/tasks/does-not-exist/result?waitSeconds=5", publish, nil)
@@ -453,7 +453,7 @@ func (s *bindingSuite) readIsolation(publish, subscribe string) {
 	// Legacy static tokens keep reading their own tenant.
 	s.expect(s.call(http.MethodGet, "/v1/codeq/tasks/"+localID, staticProducerTok, nil), http.StatusOK, "", "static own tenant")
 	s.expect(s.call(http.MethodGet, "/v1/codeq/tasks/"+localID, staticWorkerTok, nil), http.StatusOK, "", "static worker own tenant")
-	s.expect(s.call(http.MethodGet, "/v1/codeq/tasks/"+localID, publish, nil), http.StatusNotFound, "not found", "binding reads local-tenant")
+	s.expect(s.call(http.MethodGet, "/v1/codeq/tasks/"+localID, publish, nil), http.StatusNotFound, "task_not_found", "binding reads local-tenant")
 }
 
 func (s *bindingSuite) claim(token string) apiResult {
@@ -471,7 +471,7 @@ func (s *bindingSuite) workerOwnership(publish, subscribe string) {
 	s.drain(subscribe)
 	id := s.createTask(publish, bindingTopic)
 	r := s.call(http.MethodPost, pathClaim, subscribe, map[string]any{keyCommands: []string{"other-topic"}})
-	s.expect(r, http.StatusForbidden, "event type not allowed", "claim other command")
+	s.expect(r, http.StatusForbidden, "event_type_not_allowed", "claim other command")
 	r = s.claim(subscribe)
 	s.expect(r, http.StatusOK, "", "claim")
 	if r.body["id"] != id || r.body["tenantId"] != tenantConveste {
@@ -482,10 +482,10 @@ func (s *bindingSuite) workerOwnership(publish, subscribe string) {
 	for name, token := range map[string]string{"other pod": otherPod, "other tenant": otherTenant} {
 		for _, action := range []string{"heartbeat", "abandon", "nack", keyResult} {
 			r = s.call(http.MethodPost, "/v1/codeq/tasks/"+id+"/"+action, token, map[string]any{keyStatus: statusCompleted, keyResult: okResult})
-			s.expect(r, http.StatusForbidden, "not-owner", name+" "+action)
+			s.expect(r, http.StatusForbidden, "not_lease_owner", name+" "+action)
 		}
 		r = s.call(http.MethodPost, "/v1/codeq/tasks/does-not-exist/heartbeat", token, map[string]any{})
-		s.expect(r, http.StatusForbidden, "not-owner", name+" missing task")
+		s.expect(r, http.StatusForbidden, "not_lease_owner", name+" missing task")
 	}
 	s.expect(s.call(http.MethodPost, "/v1/codeq/tasks/"+id+"/heartbeat", subscribe, map[string]any{"extendSeconds": 30}), http.StatusOK, "", "owner heartbeat")
 	s.expect(s.call(http.MethodPost, "/v1/codeq/tasks/"+id+"/abandon", subscribe, nil), http.StatusOK, "", "owner abandon")
@@ -501,13 +501,13 @@ func (s *bindingSuite) workerOwnership(publish, subscribe string) {
 	}})
 	s.expect(r, http.StatusOK, "", "batch results")
 	results, _ := r.body["results"].([]any)
-	if len(results) != 2 || results[0].(map[string]any)["error"] != "not-owner" || results[1].(map[string]any)["error"] != nil {
+	if len(results) != 2 || results[0].(map[string]any)["error"] != "not_lease_owner" || results[1].(map[string]any)["error"] != nil {
 		s.t.Fatalf("batch results not per-item owner checked: %s", r.raw)
 	}
 	s.expect(s.call(http.MethodGet, "/v1/codeq/tasks/"+id+"/result", publish, nil), http.StatusOK, "", "publisher reads result")
 	// The unclaimed task cannot be completed by a binding worker (strict owner).
 	r = s.call(http.MethodPost, "/v1/codeq/tasks/"+second+"/result", subscribe, map[string]any{keyStatus: statusCompleted, keyResult: okResult})
-	s.expect(r, http.StatusForbidden, "not-owner", "unclaimed result")
+	s.expect(r, http.StatusForbidden, "not_lease_owner", "unclaimed result")
 	r = s.claim(subscribe)
 	s.expect(r, http.StatusOK, "", "claim second")
 	s.expect(s.call(http.MethodPost, "/v1/codeq/tasks/"+second+"/nack", subscribe, map[string]any{"delaySeconds": 5}), http.StatusOK, "", "owner nack")

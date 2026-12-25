@@ -7,18 +7,16 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
+	"github.com/osvaldoandrade/codeq/internal/leaderforward"
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 const (
-	errorKey        = "error"
 	keySubscription = "subscriptionId"
 	keyExpiresAt    = "expiresAt"
-	// errEventTypeNotAllowed is the refusal the claim routes give a command
-	// the token's grant does not cover.
-	errEventTypeNotAllowed = "event type not allowed"
 )
 
 type createSubscriptionController struct{ svc services.SubscriptionService }
@@ -45,22 +43,22 @@ type createSubscriptionReq struct {
 func (h *createSubscriptionController) Handle(c *gin.Context) {
 	var req createSubscriptionReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{errorKey: "invalid body"})
+		leaderforward.WriteError(c, apierror.Body(err))
 		return
 	}
 	claims, ok := middleware.GetWorkerClaims(c)
 	if !ok || claims == nil {
-		c.JSON(http.StatusUnauthorized, gin.H{errorKey: "missing worker claims"})
+		leaderforward.WriteError(c, domain.ErrUnauthorized)
 		return
 	}
 	eventTypes, ok := grantedEventTypes(commandgrant.FromEventTypes(claims.EventTypes), req.EventTypes)
 	if !ok {
-		c.JSON(http.StatusForbidden, gin.H{errorKey: errEventTypeNotAllowed})
+		leaderforward.WriteError(c, domain.ErrEventTypeNotAllowed)
 		return
 	}
 	sub, err := h.svc.Create(c.Request.Context(), middleware.GetTenantID(c), req.CallbackURL, eventTypes, req.DeliveryMode, req.GroupID, req.TTLSeconds, req.MinIntervalSeconds)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{errorKey: err.Error()})
+		leaderforward.WriteError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{

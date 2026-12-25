@@ -117,7 +117,7 @@ func (m *mockSchedulerService) RequeueDLQTask(ctx context.Context, taskID string
 	if m.requeueTaskFunc != nil {
 		return m.requeueTaskFunc(ctx, taskID)
 	}
-	return nil, errors.New("not-found")
+	return nil, domain.ErrTaskNotFound
 }
 
 func (m *mockSchedulerService) RequeueDLQ(ctx context.Context, cmd domain.Command, tenantID string, limit int) (*domain.DLQRequeue, error) {
@@ -131,7 +131,7 @@ func (m *mockSchedulerService) DeleteTask(ctx context.Context, taskID string) er
 	if m.deleteTaskFunc != nil {
 		return m.deleteTaskFunc(ctx, taskID)
 	}
-	return errors.New("not-found")
+	return domain.ErrTaskNotFound
 }
 
 func (m *mockSchedulerService) CleanupExpired(ctx context.Context, tenantID string, limit int, before time.Time) (int, error) {
@@ -162,7 +162,7 @@ func (m *mockResultsService) BatchSubmit(ctx context.Context, items []domain.Bat
 	for i, item := range items {
 		rec, err := m.Submit(ctx, item.TaskID, item.SubmitResultRequest)
 		if err != nil {
-			responses[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Error: err.Error()}
+			responses[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Err: err}
 		} else {
 			responses[i] = domain.BatchSubmitResponse{TaskID: item.TaskID, Result: rec}
 		}
@@ -252,7 +252,7 @@ func TestBatchCreateTask_PartialFailure(t *testing.T) {
 		createFunc: func(_ context.Context, _ domain.Command, _ string, _ int, _ string, _ int, _ string, _ string, _ string, _ time.Time, _ int, _ string) (*domain.Task, error) {
 			callCount++
 			if callCount == 2 {
-				return nil, errors.New("invalid command")
+				return nil, domain.ErrInvalidCommand
 			}
 			return &domain.Task{ID: fmt.Sprintf("task-%d", callCount), Status: domain.StatusPending}, nil
 		},
@@ -284,8 +284,8 @@ func TestBatchCreateTask_PartialFailure(t *testing.T) {
 	if resp.Results[0].Task == nil {
 		t.Error("first result should succeed")
 	}
-	if resp.Results[1].Error == "" {
-		t.Error("second result should have error")
+	if got := resp.Results[1]; got.Error != domain.ErrInvalidCommand.Code || got.Message != domain.ErrInvalidCommand.Message || got.Task != nil {
+		t.Errorf("second result %+v; want the code and the message of its error", got)
 	}
 	if resp.Results[2].Task == nil {
 		t.Error("third result should succeed")
@@ -304,9 +304,7 @@ func TestBatchCreateTask_ExceedsMax(t *testing.T) {
 	ctx, rec := newTestContext(t, body)
 	ctrl.Handle(ctx)
 
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", rec.Code)
-	}
+	expectError(t, "101 tasks", rec, errCreateBatchTooLarge)
 }
 
 func TestBatchCreateTask_EmptyBody(t *testing.T) {
@@ -317,9 +315,7 @@ func TestBatchCreateTask_EmptyBody(t *testing.T) {
 	ctx, rec := newTestContext(t, body)
 	ctrl.Handle(ctx)
 
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", rec.Code)
-	}
+	expectCode(t, "empty body", rec, domain.ErrInvalidRequest)
 }
 
 func TestBatchCreateTask_InvalidRunAt(t *testing.T) {
@@ -343,8 +339,8 @@ func TestBatchCreateTask_InvalidRunAt(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if resp.Results[0].Error == "" {
-		t.Error("expected error for invalid runAt")
+	if got := resp.Results[0]; got.Error != errInvalidRunAt.Code || got.Message != errInvalidRunAt.Message {
+		t.Errorf("result %+v; want %v", got, errInvalidRunAt)
 	}
 }
 
@@ -413,9 +409,7 @@ func TestBatchClaimTask_ExceedsMax(t *testing.T) {
 	setWorkerClaims(ctx, "worker-1", []string{"*"})
 	ctrl.Handle(ctx)
 
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", rec.Code)
-	}
+	expectError(t, "count 11", rec, errClaimBatchTooLarge)
 }
 
 func TestBatchClaimTask_MissingClaims(t *testing.T) {
@@ -426,9 +420,7 @@ func TestBatchClaimTask_MissingClaims(t *testing.T) {
 	ctx, rec := newTestContext(t, body)
 	ctrl.Handle(ctx)
 
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401, got %d", rec.Code)
-	}
+	expectError(t, "no claims", rec, domain.ErrUnauthorized)
 }
 
 func TestBatchClaimTask_ForbiddenCommand(t *testing.T) {
@@ -443,9 +435,7 @@ func TestBatchClaimTask_ForbiddenCommand(t *testing.T) {
 	setWorkerClaims(ctx, "worker-1", []string{"GENERATE_MASTER"})
 	ctrl.Handle(ctx)
 
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403, got %d", rec.Code)
-	}
+	expectError(t, "command outside the grant", rec, domain.ErrEventTypeNotAllowed)
 }
 
 func TestBatchClaimTask_ErrorReported(t *testing.T) {
@@ -461,9 +451,7 @@ func TestBatchClaimTask_ErrorReported(t *testing.T) {
 	setWorkerClaims(ctx, "worker-1", []string{"*"})
 	ctrl.Handle(ctx)
 
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("expected 500, got %d: %s", rec.Code, rec.Body.String())
-	}
+	expectError(t, "storage failure", rec, domain.ErrInternal)
 }
 
 func TestBatchClaimTask_PartialErrorReported(t *testing.T) {
@@ -488,8 +476,9 @@ func TestBatchClaimTask_PartialErrorReported(t *testing.T) {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
 	var resp struct {
-		Tasks []*domain.Task `json:"tasks"`
-		Error string         `json:"error"`
+		Tasks   []*domain.Task `json:"tasks"`
+		Error   string         `json:"error"`
+		Message string         `json:"message"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal: %v", err)
@@ -497,8 +486,8 @@ func TestBatchClaimTask_PartialErrorReported(t *testing.T) {
 	if len(resp.Tasks) != 2 {
 		t.Fatalf("expected 2 tasks, got %d", len(resp.Tasks))
 	}
-	if resp.Error == "" {
-		t.Error("expected error field in response")
+	if resp.Error != domain.ErrInternal.Code || resp.Message != domain.ErrInternal.Message {
+		t.Errorf("error %q %q; want the code and the message of an internal error", resp.Error, resp.Message)
 	}
 }
 
@@ -546,7 +535,7 @@ func TestBatchSubmitResult_PartialFailure(t *testing.T) {
 	svc := &mockResultsService{
 		submitFunc: func(_ context.Context, taskID string, req domain.SubmitResultRequest) (*domain.ResultRecord, error) {
 			if taskID == "t2" {
-				return nil, errors.New("task not found")
+				return nil, domain.ErrTaskNotFound
 			}
 			return &domain.ResultRecord{TaskID: taskID, Status: req.Status}, nil
 		},
@@ -575,8 +564,8 @@ func TestBatchSubmitResult_PartialFailure(t *testing.T) {
 	if resp.Results[0].Error != "" || resp.Results[0].Result == nil {
 		t.Error("first should succeed")
 	}
-	if resp.Results[1].Error == "" {
-		t.Error("second should have error")
+	if got := resp.Results[1]; got.TaskID != "t2" || got.Error != domain.ErrTaskNotFound.Code || got.Message != domain.ErrTaskNotFound.Message || got.Result != nil {
+		t.Errorf("second %+v; want the code and the message of its error", got)
 	}
 }
 
@@ -592,9 +581,7 @@ func TestBatchSubmitResult_MissingClaims(t *testing.T) {
 	ctx, rec := newTestContext(t, body)
 	ctrl.Handle(ctx)
 
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401, got %d", rec.Code)
-	}
+	expectError(t, "no claims", rec, domain.ErrUnauthorized)
 }
 
 func TestBatchSubmitResult_ExceedsMax(t *testing.T) {
@@ -610,9 +597,7 @@ func TestBatchSubmitResult_ExceedsMax(t *testing.T) {
 	setWorkerClaims(ctx, "worker-1", []string{"*"})
 	ctrl.Handle(ctx)
 
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", rec.Code)
-	}
+	expectError(t, "101 results", rec, errResultBatchTooLarge)
 }
 
 func TestBatchSubmitResult_EmptyBody(t *testing.T) {
@@ -624,8 +609,30 @@ func TestBatchSubmitResult_EmptyBody(t *testing.T) {
 	setWorkerClaims(ctx, "worker-1", []string{"*"})
 	ctrl.Handle(ctx)
 
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", rec.Code)
+	expectCode(t, "empty body", rec, domain.ErrInvalidRequest)
+}
+
+// A batch of results that stored nothing gets one answer: the client reads
+// from the status whether to send it again, and nothing is said about a
+// failure of the server.
+func TestBatchSubmitResult_NothingStored(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want *domain.Error
+	}{
+		{fmt.Errorf("commit: %w", domain.ErrOutcomeUnknown), domain.ErrOutcomeUnknown},
+		{errors.New("pebble: disk on fire"), domain.ErrInternal},
+		{&fakeLeaderHint{url: "http://leader"}, domain.ErrLeaderUnavailable},
+	} {
+		svc := &mockResultsService{batchSubmitFunc: func(_ context.Context, items []domain.BatchSubmitItem) ([]domain.BatchSubmitResponse, error) {
+			return []domain.BatchSubmitResponse{{TaskID: items[0].TaskID, Err: tc.err}}, tc.err
+		}}
+		ctx, rec := newTestContext(t, jsonBody(t, map[string]any{keyResults: []any{
+			map[string]any{keyTaskID: "t1", keyStatus: "COMPLETED", keyResult: map[string]any{}},
+		}}))
+		setWorkerClaims(ctx, "worker-1", []string{"*"})
+		NewBatchSubmitResultController(svc).Handle(ctx)
+		expectError(t, tc.err.Error(), rec, tc.want)
 	}
 }
 

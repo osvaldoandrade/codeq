@@ -94,10 +94,10 @@ func TestAdminCleanupIsTenantScopedE2E(t *testing.T) {
 	} {
 		for tenant, admin := range map[string]string{isoTenantA: adminA, isoTenantB: adminB} {
 			r := s.call(http.MethodPost, pathCleanup, admin, map[string]any{keyBefore: before, keyLimit: 1000})
-			s.expect(r, http.StatusBadRequest, "invalid 'before' (must not be in the future)", name+" as "+tenant)
+			s.expect(r, http.StatusBadRequest, "invalid_request", name+" as "+tenant)
 		}
 	}
-	s.expect(s.call(http.MethodPost, pathCleanup, adminB, map[string]any{keyBefore: "soon"}), http.StatusBadRequest, "invalid 'before' (use RFC3339)", "malformed cutoff")
+	s.expect(s.call(http.MethodPost, pathCleanup, adminB, map[string]any{keyBefore: "soon"}), http.StatusBadRequest, "invalid_request", "malformed cutoff")
 
 	// A cutoff of now (the default) is accepted. The task is inside its
 	// retention, so nothing is removed for its own tenant or for another.
@@ -190,7 +190,7 @@ func TestLeaseHolderRoutesNeedTheTasksTenantE2E(t *testing.T) {
 	if after.status != http.StatusOK || after.raw != before.raw {
 		t.Fatalf("the task changed:\n before %s\n after  %s", before.raw, after.raw)
 	}
-	s.expect(s.call(http.MethodGet, pathTasks+"/"+id+"/result", adminA, nil), http.StatusNotFound, "result not found", "no result stored")
+	s.expect(s.call(http.MethodGet, pathTasks+"/"+id+"/result", adminA, nil), http.StatusNotFound, "not_found", "no result stored")
 
 	// The holder keeps every operation.
 	calls := leaseRouteCalls(id)
@@ -267,7 +267,7 @@ func TestSubscriptionsAreTenantScopedE2E(t *testing.T) {
 	// gets the answer of an unknown one.
 	missing := s.call(http.MethodPost, pathSubscriptions+"/"+missingID+"/heartbeat", workerB, map[string]any{"ttlSeconds": 1})
 	foreign := s.call(http.MethodPost, pathSubscriptions+"/"+subA+"/heartbeat", workerB, map[string]any{"ttlSeconds": 1})
-	s.expect(missing, http.StatusNotFound, "not-found", "heartbeat of an unknown subscription")
+	s.expect(missing, http.StatusNotFound, "not_found", "heartbeat of an unknown subscription")
 	s.expectSameAsMissing(foreign, subA, missing, missingID, "heartbeat of another tenant's subscription")
 	s.expect(s.call(http.MethodPost, pathSubscriptions+"/"+subA+"/heartbeat", workerA, map[string]any{"ttlSeconds": 600}), http.StatusOK, "", "owner heartbeat")
 	s.createTask(producerA, command)
@@ -283,7 +283,7 @@ func TestSubscriptionsAreTenantScopedE2E(t *testing.T) {
 		"a reserved command with a wildcard": {workerA, []string{"cf-logs"}},
 	} {
 		r := s.call(http.MethodPost, pathSubscriptions, tc.token, map[string]any{"callbackUrl": hookNarrow.url, claimEventTypes: tc.eventTypes})
-		s.expect(r, http.StatusForbidden, "event type not allowed", name)
+		s.expect(r, http.StatusForbidden, "event_type_not_allowed", name)
 	}
 	// Without event types a token subscribes to the commands it names.
 	s.subscribeE2E(narrow, hookNarrow.url)

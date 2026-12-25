@@ -90,11 +90,8 @@ func TestCreateTaskEmptyCommand(t *testing.T) {
 
 	_, err := svc.CreateTask(ctx, "", `{"key":"value"}`, 5, "", 3, "", "", "", time.Time{}, 0, "")
 
-	if err == nil {
-		t.Fatal("Expected error for empty command")
-	}
-	if err.Error() != "invalid command" {
-		t.Errorf("Expected 'invalid command', got %v", err)
+	if !errors.Is(err, errCommandRequired) || !errors.Is(err, domain.ErrInvalidRequest) {
+		t.Errorf("Expected errCommandRequired, got %v", err)
 	}
 }
 
@@ -113,11 +110,8 @@ func TestCreateTaskInvalidWebhook(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := svc.CreateTask(ctx, domain.CmdGenerateMaster, `{"key":"value"}`, 5, tt.webhook, 3, "", "", "", time.Time{}, 0, "")
-			if err == nil {
-				t.Fatal("Expected error for invalid webhook")
-			}
-			if err.Error() != "invalid webhook url" {
-				t.Errorf("Expected 'invalid webhook url', got %v", err)
+			if !errors.Is(err, errInvalidWebhook) || !errors.Is(err, domain.ErrInvalidRequest) {
+				t.Errorf("Expected errInvalidWebhook, got %v", err)
 			}
 		})
 	}
@@ -239,11 +233,8 @@ func TestClaimTaskEmptyWorkerID(t *testing.T) {
 
 	_, _, err := svc.ClaimTask(ctx, "", []domain.Command{domain.CmdGenerateMaster}, 60, 0, "")
 
-	if err == nil {
-		t.Fatal("Expected error for empty workerID")
-	}
-	if err.Error() != "workerId is required" {
-		t.Errorf("Expected 'workerId is required', got %v", err)
+	if !errors.Is(err, errWorkerRequired) || !errors.Is(err, domain.ErrInvalidRequest) {
+		t.Errorf("Expected errWorkerRequired, got %v", err)
 	}
 }
 
@@ -368,11 +359,8 @@ func TestNackTaskEmptyWorkerID(t *testing.T) {
 
 	_, _, err := svc.NackTask(ctx, "task-123", "", "", 0, "error")
 
-	if err == nil {
-		t.Fatal("Expected error for empty workerID")
-	}
-	if err.Error() != "workerId is required" {
-		t.Errorf("Expected 'workerId is required', got %v", err)
+	if !errors.Is(err, errWorkerRequired) || !errors.Is(err, domain.ErrInvalidRequest) {
+		t.Errorf("Expected errWorkerRequired, got %v", err)
 	}
 }
 

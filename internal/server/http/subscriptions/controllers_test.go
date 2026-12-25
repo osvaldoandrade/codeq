@@ -87,8 +87,11 @@ func errorOf(t *testing.T, rec *httptest.ResponseRecorder) string {
 	t.Helper()
 	var body map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &body)
-	text, _ := body[errorKey].(string)
-	return text
+	code, _ := body["error"].(string)
+	if message, _ := body["message"].(string); message == "" {
+		t.Errorf("body %s has no message", rec.Body.String())
+	}
+	return code
 }
 
 func TestCreateSubscribesTheTokensTenantToGrantedEventTypes(t *testing.T) {
@@ -133,8 +136,8 @@ func TestCreateRefusesEventTypesTheTokenMayNotClaim(t *testing.T) {
 	for _, tt := range tests {
 		svc := &recordingService{}
 		rec := serve(t, NewCreateSubscriptionController(svc).Handle, createBody(t, tt.requested...), nil, tt.token)
-		if rec.Code != http.StatusForbidden || errorOf(t, rec) != errEventTypeNotAllowed || len(svc.creates) != 0 {
-			t.Errorf("%s: status %d body %s, %d creates; want 403 %q and no create", tt.name, rec.Code, rec.Body.String(), len(svc.creates), errEventTypeNotAllowed)
+		if rec.Code != http.StatusForbidden || errorOf(t, rec) != domain.ErrEventTypeNotAllowed.Code || len(svc.creates) != 0 {
+			t.Errorf("%s: status %d body %s, %d creates; want 403 %s and no create", tt.name, rec.Code, rec.Body.String(), len(svc.creates), domain.ErrEventTypeNotAllowed.Code)
 		}
 	}
 }
@@ -142,21 +145,26 @@ func TestCreateRefusesEventTypesTheTokenMayNotClaim(t *testing.T) {
 func TestCreateRejectsBadRequests(t *testing.T) {
 	svc := &recordingService{}
 	handle := NewCreateSubscriptionController(svc).Handle
-	if rec := serve(t, handle, `{"eventTypes":["render"]}`, nil, []string{"*"}); rec.Code != http.StatusBadRequest || errorOf(t, rec) != "invalid body" {
+	if rec := serve(t, handle, `{"eventTypes":["render"]}`, nil, []string{"*"}); rec.Code != http.StatusBadRequest || errorOf(t, rec) != domain.ErrInvalidRequest.Code {
 		t.Errorf("missing callbackUrl: %d %s", rec.Code, rec.Body.String())
 	}
-	if rec := serve(t, handle, `not json`, nil, []string{"*"}); rec.Code != http.StatusBadRequest {
-		t.Errorf("malformed body: %d", rec.Code)
+	if rec := serve(t, handle, `not json`, nil, []string{"*"}); rec.Code != http.StatusBadRequest || errorOf(t, rec) != domain.ErrInvalidRequest.Code {
+		t.Errorf("malformed body: %d %s", rec.Code, rec.Body.String())
 	}
-	if rec := serve(t, handle, createBody(t, "render"), nil, nil); rec.Code != http.StatusUnauthorized {
+	if rec := serve(t, handle, createBody(t, "render"), nil, nil); rec.Code != http.StatusUnauthorized || errorOf(t, rec) != domain.ErrUnauthorized.Code {
 		t.Errorf("no worker claims: %d %s", rec.Code, rec.Body.String())
 	}
 	if len(svc.creates) != 0 {
 		t.Fatalf("refused requests reached the service: %q", svc.creates)
 	}
-	svc.err = errors.New("invalid callback url")
-	if rec := serve(t, handle, createBody(t, "render"), nil, []string{"*"}); rec.Code != http.StatusBadRequest || errorOf(t, rec) != "invalid callback url" {
+	svc.err = domain.ErrInvalidRequest.Withf("invalid 'callbackUrl'")
+	if rec := serve(t, handle, createBody(t, "render"), nil, []string{"*"}); rec.Code != http.StatusBadRequest || rec.Body.String() != `{"error":"invalid_request","message":"invalid 'callbackUrl'"}` {
 		t.Errorf("service refusal: %d %s", rec.Code, rec.Body.String())
+	}
+	// A failure of the storage is no fault of the client.
+	svc.err = errors.New("storage unavailable")
+	if rec := serve(t, handle, createBody(t, "render"), nil, []string{"*"}); rec.Code != http.StatusInternalServerError || errorOf(t, rec) != domain.ErrInternal.Code {
+		t.Errorf("storage failure: %d %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -174,17 +182,20 @@ func TestHeartbeatRenewsForTheTokensTenant(t *testing.T) {
 	if rec := serve(t, NewHeartbeatSubscriptionController(svc).Handle, ``, params, []string{"*"}); rec.Code != http.StatusOK {
 		t.Fatalf("empty body: %d %s", rec.Code, rec.Body.String())
 	}
+	if rec := serve(t, NewHeartbeatSubscriptionController(svc).Handle, `{"ttlSeconds":"long"}`, params, []string{"*"}); rec.Code != http.StatusBadRequest || errorOf(t, rec) != domain.ErrInvalidRequest.Code || len(svc.renewals) != 2 {
+		t.Fatalf("malformed body: %d %s after %d renewals", rec.Code, rec.Body.String(), len(svc.renewals))
+	}
 }
 
 // TestHeartbeatOfAnotherTenantsSubscriptionIsNotFound: the service reports a
-// subscription of another tenant with the sentinel of an unknown one, and
-// the route answers 404 for both.
+// subscription of another tenant with the error of an unknown one, and the
+// route answers 404 for both.
 func TestHeartbeatOfAnotherTenantsSubscriptionIsNotFound(t *testing.T) {
 	params := gin.Params{{Key: "id", Value: "sub-of-tenant-b"}}
-	svc := &recordingService{err: errors.New(repoNotFound)}
+	svc := &recordingService{err: domain.ErrNotFound.Withf("no such subscription")}
 	rec := serve(t, NewHeartbeatSubscriptionController(svc).Handle, `{}`, params, []string{"*"})
-	if rec.Code != http.StatusNotFound || strings.TrimSpace(rec.Body.String()) != `{"error":"not-found"}` {
-		t.Fatalf("status %d body %s; want 404 not-found", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusNotFound || rec.Body.String() != `{"error":"not_found","message":"no such subscription"}` {
+		t.Fatalf("status %d body %s; want 404 not_found", rec.Code, rec.Body.String())
 	}
 	svc.err = errors.New("storage unavailable")
 	if rec := serve(t, NewHeartbeatSubscriptionController(svc).Handle, `{}`, params, []string{"*"}); rec.Code != http.StatusInternalServerError {

@@ -33,9 +33,9 @@ const (
 	fwdToken       = "dev-token"
 	fwdCommand     = "GENERATE_MASTER"
 	fwdRetryAfter  = "Retry-After"
-	fwdUnavailable = leaderforward.CodeLeaderUnavailable
-	fwdTimeout     = leaderforward.CodeForwardTimeout
-	fwdInterrupted = leaderforward.CodeForwardInterrupted
+	fwdUnavailable = "leader_unavailable"
+	fwdTimeout     = "leader_forward_timeout"
+	fwdInterrupted = "leader_forward_interrupted"
 	fwdBatchPath   = pathTasks + "/batch"
 	fwdBatchClaim  = pathClaim + "/batch"
 	fwdBatchResult = pathTasks + "/batch/results"
@@ -393,13 +393,13 @@ func TestLeaderForward_FollowerWritesBatchesAndClaims(t *testing.T) {
 	t.Run("body limit", func(t *testing.T) {
 		c.t = t
 		big := []byte(`{"command":"` + fwdCommand + `","payload":"` + strings.Repeat("x", int(leaderforward.MaxBodyBytes)) + `"}`)
-		c.expect(c.call(f[0], http.MethodPost, pathTasks, fwdToken, big, nil), http.StatusRequestEntityTooLarge, leaderforward.CodeRequestTooLarge, "oversize forward")
+		c.expect(c.call(f[0], http.MethodPost, pathTasks, fwdToken, big, nil), http.StatusRequestEntityTooLarge, "payload_too_large", "oversize forward")
 		// The leader applies no new limit: it reads the whole body and
 		// answers with its usual validation (no command), not 413. A valid
 		// 16 MiB task is not replicated here to keep 50 ms test elections
 		// stable under -race.
 		noCommand := []byte(`{"payload":"` + strings.Repeat("x", int(leaderforward.MaxBodyBytes)) + `"}`)
-		c.expect(c.call(leader, http.MethodPost, pathTasks, fwdToken, noCommand, nil), http.StatusBadRequest, "invalid body", "leader reads large bodies")
+		c.expect(c.call(leader, http.MethodPost, pathTasks, fwdToken, noCommand, nil), http.StatusBadRequest, "invalid_request", "leader reads large bodies")
 	})
 
 	if got := scrapeForward(t, pathTasks, "ok"); got < 1 {
@@ -541,7 +541,7 @@ func TestLeaderForward_MuxMultiShard(t *testing.T) {
 		case leads[n] > 0:
 			c.expect(r, http.StatusOK, "", "partial leader keeps per-item semantics")
 			for _, it := range batchItems(t, r, "partial leader") {
-				if e, _ := it["error"].(string); it["task"] == nil && !strings.Contains(e, "not leader") {
+				if e, _ := it["error"].(string); it["task"] == nil && e != fwdUnavailable {
 					t.Fatalf("unexpected per-item error: %s", r.raw)
 				}
 			}
@@ -604,8 +604,8 @@ func TestLeaderForward_BindingTokensReauthorizedOnLeader(t *testing.T) {
 		t.Fatalf("claimed %s", r.raw)
 	}
 	hb := pathTasks + "/" + id + "/heartbeat"
-	c.expect(c.call(f[0], http.MethodPost, hb, otherTenant, map[string]any{}, nil), http.StatusForbidden, "not-owner", "cross-tenant heartbeat via follower")
-	c.expect(c.call(leader, http.MethodPost, hb, otherTenant, map[string]any{}, map[string]string{leaderforward.HeaderForwarded: "1"}), http.StatusForbidden, "not-owner", "forged forward header on leader")
+	c.expect(c.call(f[0], http.MethodPost, hb, otherTenant, map[string]any{}, nil), http.StatusForbidden, "not_lease_owner", "cross-tenant heartbeat via follower")
+	c.expect(c.call(leader, http.MethodPost, hb, otherTenant, map[string]any{}, map[string]string{leaderforward.HeaderForwarded: "1"}), http.StatusForbidden, "not_lease_owner", "forged forward header on leader")
 	c.expect(c.call(f[0], http.MethodPost, hb, subscribe, map[string]any{fwdExtend: 30}, nil), http.StatusOK, "", "owner heartbeat via follower")
 	c.expect(c.call(f[1], http.MethodPost, pathTasks+"/"+id+"/result", subscribe, map[string]any{keyStatus: statusCompleted, keyResult: okResult}, nil), http.StatusOK, "", "owner result via follower")
 }

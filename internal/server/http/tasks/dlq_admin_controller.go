@@ -1,7 +1,6 @@
 package tasks
 
 import (
-	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -10,14 +9,6 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
-)
-
-const (
-	// adminNotFoundBody is the 404 error of GET /tasks/{id}, reused so the
-	// admin task routes give no more existence information than a read.
-	adminNotFoundBody = "not found"
-	// repoNotFound is the repositories' missing-task sentinel message.
-	repoNotFound = "not-found"
 )
 
 // ---------------- POST /admin/tasks/:id/requeue ----------------
@@ -32,16 +23,17 @@ func NewRequeueTaskController(svc queueOperator) *requeueTaskController {
 }
 
 // Handle answers 200 with the requeued task, 404 when the task does not
-// exist or belongs to another tenant, 409 task_not_in_dlq when it is not
-// dead-lettered, or 500.
+// exist or belongs to another tenant, or 409 task_not_in_dlq when it is not
+// dead-lettered.
 func (h *requeueTaskController) Handle(c *gin.Context) {
 	taskID := c.Param("id")
-	if !adminTaskVisible(c, h.svc, taskID) {
+	if _, err := visibleTask(c, h.svc, taskID); err != nil {
+		respondError(c, err)
 		return
 	}
 	task, err := h.svc.RequeueDLQTask(c.Request.Context(), taskID)
 	if err != nil {
-		respondAdminTaskError(c, err)
+		respondError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, task)
@@ -58,50 +50,18 @@ func NewDeleteTaskController(svc queueOperator) *deleteTaskController {
 }
 
 // Handle answers 204 once the task is gone, 404 when it does not exist or
-// belongs to another tenant, 409 task_in_progress while a worker holds it,
-// or 500.
+// belongs to another tenant, or 409 task_in_progress while a worker holds it.
 func (h *deleteTaskController) Handle(c *gin.Context) {
 	taskID := c.Param("id")
-	if !adminTaskVisible(c, h.svc, taskID) {
+	if _, err := visibleTask(c, h.svc, taskID); err != nil {
+		respondError(c, err)
 		return
 	}
 	if err := h.svc.DeleteTask(c.Request.Context(), taskID); err != nil {
-		respondAdminTaskError(c, err)
+		respondError(c, err)
 		return
 	}
 	c.Status(http.StatusNoContent)
-}
-
-// adminTaskVisible reads the task and reports whether the caller may act on
-// it. It answers 404 itself for a missing task or one outside the caller's
-// tenant (the GET /tasks/{id} rule), and 500 for a storage failure.
-func adminTaskVisible(c *gin.Context, svc taskReader, taskID string) bool {
-	task, err := svc.GetTask(c.Request.Context(), taskID)
-	switch {
-	case err != nil && err.Error() != repoNotFound:
-		c.JSON(http.StatusInternalServerError, gin.H{errorField: err.Error()})
-		return false
-	case err != nil || !taskVisible(c, task):
-		c.JSON(http.StatusNotFound, gin.H{errorField: adminNotFoundBody})
-		return false
-	}
-	return true
-}
-
-// respondAdminTaskError forwards a Raft not-leader error to the leader and
-// maps the other errors of the admin task routes to their statuses.
-func respondAdminTaskError(c *gin.Context, err error) {
-	if maybeForwardLeader(c, err) {
-		return
-	}
-	switch {
-	case errors.Is(err, domain.ErrTaskNotInDLQ), errors.Is(err, domain.ErrTaskInProgress):
-		c.JSON(http.StatusConflict, gin.H{errorField: domain.CodeOf(err)})
-	case err.Error() == repoNotFound:
-		c.JSON(http.StatusNotFound, gin.H{errorField: adminNotFoundBody})
-	default:
-		c.JSON(http.StatusInternalServerError, gin.H{errorField: err.Error()})
-	}
 }
 
 // ---------------- POST /admin/queues/:command/dlq/requeue ----------------
@@ -115,31 +75,27 @@ func NewRequeueDLQController(svc queueOperator) *requeueDLQController {
 	return &requeueDLQController{svc}
 }
 
-// Handle answers 200 with {"requeued": n, "remaining": bool}, 400 for a
-// missing command or an invalid limit, or 500. A client drains the queue
-// by repeating the call while remaining is true.
+// Handle answers 200 with {"requeued": n, "remaining": bool}, or 400 for a
+// missing command or an invalid limit. A client drains the queue by repeating
+// the call while remaining is true.
 func (h *requeueDLQController) Handle(c *gin.Context) {
 	cmd := strings.TrimSpace(c.Param("command"))
 	if cmd == "" {
-		c.JSON(http.StatusBadRequest, gin.H{errorField: errCommandRequired})
+		respondError(c, errCommandRequired)
 		return
 	}
 	limit := 0
 	if raw := c.Query("limit"); raw != "" {
 		var err error
 		if limit, err = strconv.Atoi(raw); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{errorField: domain.ErrInvalidRequeueLimit.Error()})
+			respondError(c, domain.ErrInvalidRequeueLimit)
 			return
 		}
 	}
 	out, err := h.svc.RequeueDLQ(c.Request.Context(), domain.Command(cmd), middleware.GetTenantID(c), limit)
-	switch {
-	case err == nil:
-		c.JSON(http.StatusOK, out)
-	case maybeForwardLeader(c, err):
-	case errors.Is(err, domain.ErrInvalidRequeueLimit):
-		c.JSON(http.StatusBadRequest, gin.H{errorField: err.Error()})
-	default:
-		c.JSON(http.StatusInternalServerError, gin.H{errorField: err.Error()})
+	if err != nil {
+		respondError(c, err)
+		return
 	}
+	c.JSON(http.StatusOK, out)
 }

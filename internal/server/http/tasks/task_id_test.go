@@ -36,9 +36,7 @@ func TestCreateTaskIDConflictIs409WithoutTask(t *testing.T) {
 	var seen []string
 	ctx, rec := newTestContext(t, jsonBody(t, map[string]any{keyCommand: string(domain.CmdGenerateMaster), keyPayload: 1, keyTaskID: sampleTaskID}))
 	NewCreateTaskController(taskIDRecorder(&seen, domain.ErrTaskIDConflict)).Handle(ctx)
-	if rec.Code != http.StatusConflict || rec.Body.String() != `{"error":"task_id_conflict"}` {
-		t.Fatalf("status %d body %s, want 409 with only the code", rec.Code, rec.Body.String())
-	}
+	expectError(t, "an ID that is taken", rec, domain.ErrTaskIDConflict)
 }
 
 func TestCreateTaskInvalidTaskIDIs400(t *testing.T) {

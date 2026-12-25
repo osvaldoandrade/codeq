@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -12,9 +13,6 @@ import (
 )
 
 const (
-	// errTaskNotFound is the missing-task text, shared with foreign tasks so
-	// the route is not an existence oracle.
-	errTaskNotFound = "task not found"
 	// maxLongPollSeconds caps `?waitSeconds=` to keep connection budgets
 	// predictable. Producers that want to wait longer should retry.
 	maxLongPollSeconds = 60
@@ -23,6 +21,9 @@ const (
 	// effectively free; tighter intervals add CPU without changing
 	// perceived latency.
 	longPollInterval = 100 * time.Millisecond
+
+	keyTask   = "task"
+	keyResult = "result"
 )
 
 type getResultController struct{ svc services.ResultsService }
@@ -31,30 +32,32 @@ func NewGetResultController(s services.ResultsService) *getResultController {
 	return &getResultController{svc: s}
 }
 
-// Handle returns the stored result for a task. With `?waitSeconds=N`
-// the request is held open until either the result becomes available
-// or the deadline elapses (long-poll). Without the query param the
+// Handle returns the stored result for a task: 404 task_not_found for an
+// unknown task and 404 not_found for one without a result. With
+// `?waitSeconds=N` the request is held open until either the result becomes
+// available or the deadline elapses (long-poll). Without the query param the
 // behavior is the original fire-and-return.
 func (h *getResultController) Handle(c *gin.Context) {
 	id := c.Param("id")
 	wait := parseWaitSeconds(c.Query("waitSeconds"))
 
-	rec, task, err := h.svc.Get(c.Request.Context(), id)
-	if resultHidden(c, task, err) {
-		writeTaskNotFound(c)
+	result, err := h.visibleResult(c, id)
+	if wait > 0 && errors.Is(err, domain.ErrNotFound) {
+		// The task exists and may still get its result. For every other
+		// error no amount of waiting helps.
+		h.longPoll(c, id, wait)
 		return
 	}
-	if err == nil {
-		c.JSON(http.StatusOK, gin.H{"task": task, "result": rec})
+	respondResult(c, result, err)
+}
+
+// respondResult answers with the result, or with the reason there is none.
+func respondResult(c *gin.Context, result gin.H, err error) {
+	if err != nil {
+		respondError(c, err)
 		return
 	}
-	if wait == 0 || err.Error() == errTaskNotFound {
-		// No long-poll requested, or the task itself doesn't exist —
-		// no amount of waiting will make a result appear.
-		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-		return
-	}
-	h.longPoll(c, id, wait)
+	c.JSON(http.StatusOK, result)
 }
 
 func (h *getResultController) longPoll(c *gin.Context, id string, wait int) {
@@ -69,46 +72,33 @@ func (h *getResultController) longPoll(c *gin.Context, id string, wait int) {
 			// Client gave up; nothing left to send.
 			return
 		case <-deadline.C:
-			rec, task, err := h.svc.Get(c.Request.Context(), id)
-			if resultHidden(c, task, err) {
-				writeTaskNotFound(c)
-				return
-			}
-			if err != nil {
-				c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-				return
-			}
-			c.JSON(http.StatusOK, gin.H{"task": task, "result": rec})
+			result, err := h.visibleResult(c, id)
+			respondResult(c, result, err)
 			return
 		case <-tick.C:
-			rec, task, err := h.svc.Get(c.Request.Context(), id)
-			if resultHidden(c, task, err) {
-				writeTaskNotFound(c)
-				return
-			}
-			if err != nil {
+			result, err := h.visibleResult(c, id)
+			if errors.Is(err, domain.ErrNotFound) {
 				continue
 			}
-			c.JSON(http.StatusOK, gin.H{"task": task, "result": rec})
+			respondResult(c, result, err)
 			return
 		}
 	}
 }
 
-// resultHidden reports whether a lookup returned a task the token may not
-// read (or a result without its task). A missing task (task nil with an
-// error) keeps today's response; a foreign task is answered with the same
-// "task not found" body immediately, without long-polling, so neither the
-// body nor the latency reveals that it exists.
-func resultHidden(c *gin.Context, task *domain.Task, err error) bool {
-	if task == nil && err != nil {
-		return false
+// visibleResult reads a task and its result for the caller. A task the token
+// may not read (or a result without its task) is an unknown task, whether or
+// not it has a result. It is answered at once, without long-polling, so
+// neither the body nor the latency reveals that it exists.
+func (h *getResultController) visibleResult(c *gin.Context, id string) (gin.H, error) {
+	rec, task, err := h.svc.Get(c.Request.Context(), id)
+	if (task != nil || err == nil) && !taskVisible(c, task) {
+		return nil, domain.ErrTaskNotFound
 	}
-	return !taskVisible(c, task)
-}
-
-func writeTaskNotFound(c *gin.Context) {
-	c.JSON(http.StatusNotFound, gin.H{"error": errTaskNotFound})
+	if err != nil {
+		return nil, err
+	}
+	return gin.H{keyTask: task, keyResult: rec}, nil
 }
 
 func parseWaitSeconds(raw string) int {

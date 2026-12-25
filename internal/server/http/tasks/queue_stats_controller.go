@@ -20,12 +20,12 @@ func NewQueueStatsController(svc queueInspector) *queueStatsController {
 func (h *queueStatsController) Handle(c *gin.Context) {
 	cmd := strings.TrimSpace(c.Param("command"))
 	if cmd == "" {
-		c.JSON(http.StatusBadRequest, gin.H{errorField: errCommandRequired})
+		respondError(c, errCommandRequired)
 		return
 	}
 	out, err := h.svc.QueueStats(c.Request.Context(), domain.Command(cmd), middleware.GetTenantID(c))
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, out)

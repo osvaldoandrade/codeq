@@ -258,9 +258,12 @@ func indexScopes(sub *domain.Subscription) []subscriptionScope {
 	return scopes
 }
 
+// errNoSubscription answers for a subscription that the tenant does not have.
+var errNoSubscription = domain.ErrNotFound.Withf("no such subscription")
+
 // Heartbeat extends a subscription of tenantID. A subscription of another
-// tenant, or one stored without a tenant, fails with "not-found" exactly as
-// an unknown one does, and is left as it is.
+// tenant, or one stored without a tenant, fails exactly as an unknown one
+// does, and is left as it is.
 func (r *subscriptionRepo) Heartbeat(ctx context.Context, id, tenantID string, ttlSeconds int) (*domain.Subscription, error) {
 	if ttlSeconds <= 0 {
 		ttlSeconds = 60
@@ -274,7 +277,7 @@ func (r *subscriptionRepo) Heartbeat(ctx context.Context, id, tenantID string, t
 		return nil, err
 	}
 	if sub.TenantID == "" || sub.TenantID != tenantID {
-		return nil, errors.New("not-found")
+		return nil, errNoSubscription
 	}
 	now := r.now()
 	oldExpires := unixSeconds(sub.ExpiresAt)
@@ -306,11 +309,13 @@ func (r *subscriptionRepo) Heartbeat(ctx context.Context, id, tenantID string, t
 	return sub, nil
 }
 
+// Get returns the stored subscription, or an error with the code of
+// domain.ErrNotFound.
 func (r *subscriptionRepo) Get(ctx context.Context, id string) (*domain.Subscription, error) {
 	v, err := r.db.Get(keySub(id))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return nil, errors.New("not-found")
+			return nil, errNoSubscription
 		}
 		return nil, err
 	}

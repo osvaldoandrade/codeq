@@ -3,6 +3,7 @@ package pebble
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -57,18 +58,20 @@ func TestProgressLeaseHolderWritesAndKeepsItAcrossNack(t *testing.T) {
 		t.Fatalf("progress changed lease state: %+v", got)
 	}
 
-	if err := repo.Progress(ctx, task.ID, progressOther, "", json.RawMessage(`99`)); err == nil || err.Error() != "not-owner" {
-		t.Fatalf("other worker: err %v, want not-owner", err)
+	if err := repo.Progress(ctx, task.ID, progressOther, "", json.RawMessage(`99`)); !errors.Is(err, domain.ErrNotLeaseOwner) {
+		t.Fatalf("other worker: err %v, want ErrNotLeaseOwner", err)
 	}
 	if _, _, err := repo.Nack(ctx, task.ID, progressWorker, "", 0, 3, "retry"); err != nil {
 		t.Fatalf("nack: %v", err)
 	}
 	got, _ = repo.Get(ctx, task.ID)
 	wantProgress(t, got, `{"done":3,"total":10}`)
-	// A pending task has no worker, so an empty caller passes the owner
-	// comparison and must still be refused by the state check.
-	if err := repo.Progress(ctx, task.ID, "", "", json.RawMessage(`1`)); err == nil || err.Error() != "not-in-progress" {
-		t.Fatalf("pending task: err %v, want not-in-progress", err)
+	// Nobody holds a pending task. That is the answer for every worker, the
+	// one that held the task before included.
+	for _, worker := range []string{"", progressWorker, progressOther} {
+		if err := repo.Progress(ctx, task.ID, worker, "", json.RawMessage(`1`)); !errors.Is(err, domain.ErrTaskNotInProgress) {
+			t.Fatalf("pending task, worker %q: err %v, want ErrTaskNotInProgress", worker, err)
+		}
 	}
 
 	again, ok, err := repo.Claim(ctx, progressOther, []domain.Command{domain.CmdGenerateMaster}, 60, 50, 3, "")
@@ -85,8 +88,8 @@ func TestProgressLeaseHolderWritesAndKeepsItAcrossNack(t *testing.T) {
 
 func TestProgressUnknownTask(t *testing.T) {
 	repo := NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
-	if err := repo.Progress(context.Background(), "missing", progressWorker, "", json.RawMessage(`1`)); err == nil || err.Error() != "not-found" {
-		t.Fatalf("err %v, want not-found", err)
+	if err := repo.Progress(context.Background(), "missing", progressWorker, "", json.RawMessage(`1`)); !errors.Is(err, domain.ErrTaskNotFound) {
+		t.Fatalf("err %v, want ErrTaskNotFound", err)
 	}
 }
 
@@ -109,7 +112,7 @@ func TestShardedProgressRoutesToOwningShard(t *testing.T) {
 		}
 		wantProgress(t, got, string(value))
 	}
-	if err := sharded.Progress(ctx, "missing", progressWorker, "", json.RawMessage(`1`)); err == nil || err.Error() != "not-found" {
-		t.Fatalf("sharded unknown: err %v, want not-found", err)
+	if err := sharded.Progress(ctx, "missing", progressWorker, "", json.RawMessage(`1`)); !errors.Is(err, domain.ErrTaskNotFound) {
+		t.Fatalf("sharded unknown: err %v, want ErrTaskNotFound", err)
 	}
 }

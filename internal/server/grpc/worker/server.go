@@ -449,8 +449,8 @@ func (s *Server) handleResultBatch(ctx context.Context, sess *streamSession, req
 		} else {
 			for k, resp := range resps {
 				i := itemIdx[k]
-				if resp.Error != "" {
-					acks[i] = &workerpb.ResultAck{TaskId: resp.TaskID, Ok: false, ErrorMessage: resp.Error}
+				if resp.Err != nil {
+					acks[i] = &workerpb.ResultAck{TaskId: resp.TaskID, Ok: false, ErrorMessage: resp.Err.Error()}
 				} else {
 					acks[i] = &workerpb.ResultAck{TaskId: resp.TaskID, Ok: true}
 				}

@@ -12,13 +12,14 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-const (
-	errorKey        = "error"
-	maxRequestBytes = 1 << 20
-)
+const maxRequestBytes = 1 << 20
+
+var errDeletionPolicy = domain.ErrInvalidRequest.Withf("'deletionPolicy=Delete' is required")
 
 // Service is the transport-owned use-case boundary.
 type Service interface {
@@ -41,13 +42,13 @@ func NewHandler(service Service) *Handler {
 func (h *Handler) Upsert(c *gin.Context) {
 	var policy queuetopic.Policy
 	if err := decodePolicy(c, &policy); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{errorKey: "invalid request body: " + err.Error()})
+		leaderforward.WriteError(c, apierror.Body(err))
 		return
 	}
 
 	topic, created, _, err := h.service.Upsert(c.Request.Context(), middleware.GetTenantID(c), c.Param("topicName"), policy)
 	if err != nil {
-		writeError(c, err)
+		leaderforward.WriteError(c, err)
 		return
 	}
 	status := http.StatusOK
@@ -61,7 +62,7 @@ func (h *Handler) Upsert(c *gin.Context) {
 func (h *Handler) Get(c *gin.Context) {
 	topic, err := h.service.Get(c.Request.Context(), middleware.GetTenantID(c), c.Param("topicName"))
 	if err != nil {
-		writeError(c, err)
+		leaderforward.WriteError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, topic)
@@ -70,11 +71,11 @@ func (h *Handler) Get(c *gin.Context) {
 // Delete requires the caller to state the destructive provider policy.
 func (h *Handler) Delete(c *gin.Context) {
 	if c.Query("deletionPolicy") != "Delete" {
-		c.JSON(http.StatusBadRequest, gin.H{errorKey: "deletionPolicy=Delete is required"})
+		leaderforward.WriteError(c, errDeletionPolicy)
 		return
 	}
 	if err := h.service.Delete(c.Request.Context(), middleware.GetTenantID(c), c.Param("topicName")); err != nil {
-		writeError(c, err)
+		leaderforward.WriteError(c, err)
 		return
 	}
 	c.Status(http.StatusNoContent)
@@ -93,29 +94,4 @@ func decodePolicy(c *gin.Context, policy *queuetopic.Policy) error {
 		return err
 	}
 	return nil
-}
-
-func writeError(c *gin.Context, err error) {
-	// A follower forwards the write to the configured leader in-process
-	// (platform ADR-0022 C1.5) or answers 503 leader_unavailable; it never
-	// answers 307.
-	if leaderforward.HandleNotLeader(c, err) {
-		return
-	}
-	var validation *queuetopic.ValidationError
-	var notFound *queuetopic.NotFoundError
-	var conflict *queuetopic.ConflictError
-	var unavailable *queuetopic.UnavailableError
-	switch {
-	case errors.As(err, &validation):
-		c.JSON(http.StatusUnprocessableEntity, gin.H{errorKey: validation.Error(), "field": validation.Field})
-	case errors.As(err, &notFound):
-		c.JSON(http.StatusNotFound, gin.H{errorKey: notFound.Error()})
-	case errors.As(err, &conflict):
-		c.JSON(http.StatusConflict, gin.H{errorKey: conflict.Error()})
-	case errors.As(err, &unavailable):
-		c.JSON(http.StatusServiceUnavailable, gin.H{errorKey: unavailable.Error()})
-	default:
-		c.JSON(http.StatusInternalServerError, gin.H{errorKey: "queue topic operation failed"})
-	}
 }

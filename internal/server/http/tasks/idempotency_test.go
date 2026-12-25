@@ -14,7 +14,6 @@ import (
 const (
 	keyIdempotency   = "idempotencyKey"
 	clientKey        = "order-42"
-	conflictBody     = `{"error":"idempotency_conflict"}`
 	secretPayload    = "secret"
 	namespacedClient = bindingTenant + "\x00" + topicA + "\x00" + clientKey
 	tenantClient     = bindingTenant + "\x00" + clientKey
@@ -90,8 +89,9 @@ func TestCreateTaskRejectsNULInIdempotencyKey(t *testing.T) {
 			withScope(c, publishScope())
 		}
 		NewCreateTaskController(recordingScheduler(&called, ownTask("t"), nil)).Handle(c)
-		if rec.Code != http.StatusBadRequest || called != "" || !bodyHasError(t, rec, errInvalidIdempotency) {
-			t.Fatalf("%s: status %d called %q body %s", name, rec.Code, called, rec.Body.String())
+		expectError(t, name, rec, errInvalidIdempotency)
+		if called != "" {
+			t.Fatalf("%s: the scheduler was asked for the key %q", name, called)
 		}
 	}
 }
@@ -116,9 +116,8 @@ func TestCreateTaskIdempotencyConflictHasNoBody(t *testing.T) {
 			c.Set("tenantID", otherTenant)
 		}
 		NewCreateTaskController(recordingScheduler(&seen, tc.task, tc.err)).Handle(c)
-		if rec.Code != http.StatusConflict || strings.TrimSpace(rec.Body.String()) != conflictBody {
-			t.Fatalf("%s: status %d body %s, want 409 %s", name, rec.Code, rec.Body.String(), conflictBody)
-		}
+		// The code and its message, and nothing of the task.
+		expectError(t, name, rec, domain.ErrIdempotencyConflict)
 	}
 }
 
@@ -152,10 +151,10 @@ func TestBatchCreateIdempotency(t *testing.T) {
 	if out.Results[0]["task"] == nil {
 		t.Fatalf("fresh key not created: %v", out.Results[0])
 	}
-	if out.Results[1]["error"] != codeIdempotencyConflict || out.Results[1]["task"] != nil {
+	if out.Results[1]["error"] != domain.ErrIdempotencyConflict.Code || out.Results[1]["task"] != nil {
 		t.Fatalf("taken key: %v, want idempotency_conflict and no task", out.Results[1])
 	}
-	if out.Results[2]["error"] != errInvalidIdempotency || out.Results[2]["task"] != nil {
+	if out.Results[2]["message"] != errInvalidIdempotency.Message || out.Results[2]["task"] != nil {
 		t.Fatalf("NUL key: %v", out.Results[2])
 	}
 	want := []string{bindingTenant + "\x00" + topicA + "\x00fresh", bindingTenant + "\x00" + topicA + "\x00taken", ""}
@@ -188,7 +187,7 @@ func TestBatchCreateScopesEveryKeyByTenant(t *testing.T) {
 	if strings.Join(keys, "|") != strings.Join(want, "|") {
 		t.Fatalf("stored keys = %q, want %q", keys, want)
 	}
-	if !bodyContains(rec, errInvalidIdempotency) {
+	if !bodyContains(rec, errInvalidIdempotency.Message) {
 		t.Fatalf("the item whose key holds NUL was not refused: %s", rec.Body.String())
 	}
 }

@@ -89,15 +89,15 @@ func (s *bindingSuite) dlqLifecycle() {
 		s.t.Fatalf("delete: %d %q, want 204 with no body", r.status, r.raw)
 	}
 	s.expect(s.call(http.MethodGet, pathTasks+"/"+id, staticProducerTok, nil), http.StatusNotFound, "", "read deleted")
-	s.expect(s.call(http.MethodDelete, pathAdminTask(id), staticProducerTok, nil), http.StatusNotFound, "not found", "delete twice")
-	s.expect(s.call(http.MethodPost, pathAdminTask(id)+"/requeue", staticProducerTok, nil), http.StatusNotFound, "not found", "requeue deleted")
+	s.expect(s.call(http.MethodDelete, pathAdminTask(id), staticProducerTok, nil), http.StatusNotFound, "task_not_found", "delete twice")
+	s.expect(s.call(http.MethodPost, pathAdminTask(id)+"/requeue", staticProducerTok, nil), http.StatusNotFound, "task_not_found", "requeue deleted")
 }
 
 func (s *bindingSuite) dlqAccess() {
 	id := s.deadLetterE2E()
 	otherAdmin := s.adminToken(tenantConveste)
-	s.expect(s.call(http.MethodPost, pathAdminTask(id)+"/requeue", otherAdmin, nil), http.StatusNotFound, "not found", "other tenant requeue")
-	s.expect(s.call(http.MethodDelete, pathAdminTask(id), otherAdmin, nil), http.StatusNotFound, "not found", "other tenant delete")
+	s.expect(s.call(http.MethodPost, pathAdminTask(id)+"/requeue", otherAdmin, nil), http.StatusNotFound, "task_not_found", "other tenant requeue")
+	s.expect(s.call(http.MethodDelete, pathAdminTask(id), otherAdmin, nil), http.StatusNotFound, "task_not_found", "other tenant delete")
 	r := s.call(http.MethodPost, pathBulkDLQ, otherAdmin, nil)
 	s.expect(r, http.StatusOK, "", "other tenant bulk")
 	if r.raw != `{"requeued":0,"remaining":false}` {

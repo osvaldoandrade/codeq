@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -39,11 +40,8 @@ func TestSubscriptionServiceCreateEmptyURL(t *testing.T) {
 
 	_, err := svc.Create(ctx, subscriptionTestTenant, "", []domain.Command{domain.CmdGenerateMaster}, "fanout", "", 3600, 30)
 
-	if err == nil {
-		t.Fatal("Expected error for empty callback URL")
-	}
-	if err.Error() != "callbackUrl is required" {
-		t.Errorf("Expected 'callbackUrl is required', got %v", err)
+	if !errors.Is(err, errCallbackURLRequired) || !errors.Is(err, domain.ErrInvalidRequest) {
+		t.Errorf("Expected errCallbackURLRequired, got %v", err)
 	}
 }
 
@@ -62,11 +60,8 @@ func TestSubscriptionServiceCreateInvalidURL(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := svc.Create(ctx, subscriptionTestTenant, tt.url, []domain.Command{domain.CmdGenerateMaster}, "fanout", "", 3600, 30)
-			if err == nil {
-				t.Fatal("Expected error for invalid callback URL")
-			}
-			if err.Error() != "invalid callback url" {
-				t.Errorf("Expected 'invalid callback url', got %v", err)
+			if !errors.Is(err, errInvalidCallbackURL) || !errors.Is(err, domain.ErrInvalidRequest) {
+				t.Errorf("Expected errInvalidCallbackURL, got %v", err)
 			}
 		})
 	}
@@ -101,11 +96,8 @@ func TestSubscriptionServiceCreateInvalidDeliveryMode(t *testing.T) {
 
 	_, err := svc.Create(ctx, subscriptionTestTenant, "https://example.com/callback", []domain.Command{domain.CmdGenerateMaster}, "invalid-mode", "", 3600, 30)
 
-	if err == nil {
-		t.Fatal("Expected error for invalid delivery mode")
-	}
-	if err.Error() != "invalid deliveryMode" {
-		t.Errorf("Expected 'invalid deliveryMode', got %v", err)
+	if !errors.Is(err, errInvalidDeliveryMode) || !errors.Is(err, domain.ErrInvalidRequest) {
+		t.Errorf("Expected errInvalidDeliveryMode, got %v", err)
 	}
 }
 
@@ -114,11 +106,8 @@ func TestSubscriptionServiceCreateGroupModeWithoutGroupID(t *testing.T) {
 
 	_, err := svc.Create(ctx, subscriptionTestTenant, "https://example.com/callback", []domain.Command{domain.CmdGenerateMaster}, "group", "", 3600, 30)
 
-	if err == nil {
-		t.Fatal("Expected error for group mode without groupId")
-	}
-	if err.Error() != "groupId is required" {
-		t.Errorf("Expected 'groupId is required', got %v", err)
+	if !errors.Is(err, errGroupIDRequired) || !errors.Is(err, domain.ErrInvalidRequest) {
+		t.Errorf("Expected errGroupIDRequired, got %v", err)
 	}
 }
 

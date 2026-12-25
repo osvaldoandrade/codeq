@@ -424,13 +424,13 @@ func resultCases() []gateCase {
 		}},
 		{name: "batch of results", acked: heldTask, act: func(r *gateRun) {
 			got, err := r.after.submit.BatchSubmit(ctx, batch)
-			if err != nil || len(got) != 1 || got[0].Error != "" {
+			if err != nil || len(got) != 1 || got[0].Err != nil {
 				r.t.Fatalf("the holder's result was refused: %+v err=%v", got, err)
 			}
 		}},
 		{name: "batch with a result of a worker that lost the lease", first: heldTask, acked: moved, act: func(r *gateRun) {
 			got, err := r.after.submit.BatchSubmit(ctx, batch)
-			if err == nil && (len(got) != 1 || got[0].Error == "") {
+			if err == nil && (len(got) != 1 || got[0].Err == nil) {
 				r.t.Errorf("the result was accepted: %+v", got)
 			}
 			stillHeldByW2(r)

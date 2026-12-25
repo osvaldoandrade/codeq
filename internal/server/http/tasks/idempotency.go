@@ -2,7 +2,6 @@ package tasks
 
 import (
 	"log/slog"
-	"net/http"
 
 	"github.com/gin-gonic/gin"
 
@@ -14,14 +13,10 @@ import (
 )
 
 const (
-	codeIdempotencyConflict = "idempotency_conflict"
-	errorField              = "error"
-	errCommandRequired      = "command is required"
-	errInvalidIdempotency   = "invalid 'idempotencyKey'"
-	maxLoggedRequestID      = 128
-	unmatchedRoute          = "unmatched"
-	conflictKindBinding     = "binding"
-	conflictKindToken       = "token"
+	maxLoggedRequestID  = 128
+	unmatchedRoute      = "unmatched"
+	conflictKindBinding = "binding"
+	conflictKindToken   = "token"
 )
 
 // validIdempotencyKey rejects a client key containing NUL for every token
@@ -54,14 +49,9 @@ func bindingMayReplay(scope *authclaims.BindingScope, task *domain.Task) bool {
 	return scope == nil || (task != nil && task.TenantID == scope.TenantID && string(task.Command) == scope.EventType)
 }
 
-// respondIdempotencyConflict answers 409 {"error":"idempotency_conflict"}
-// with no task, records a bounded metric and writes one secret-free audit
-// line (never the idempotency key, task ID, payload or token).
-func respondIdempotencyConflict(c *gin.Context, tenantID string) {
-	recordIdempotencyConflict(c, tenantID)
-	c.AbortWithStatusJSON(http.StatusConflict, gin.H{errorField: codeIdempotencyConflict})
-}
-
+// recordIdempotencyConflict counts a create answered with
+// domain.ErrIdempotencyConflict in a bounded metric and writes one secret-free
+// audit line (never the idempotency key, task ID, payload or token).
 func recordIdempotencyConflict(c *gin.Context, tenantID string) {
 	route := c.FullPath()
 	if route == "" {

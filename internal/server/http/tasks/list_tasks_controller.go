@@ -1,7 +1,6 @@
 package tasks
 
 import (
-	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,32 +20,29 @@ func NewListTasksController(svc queueInspector) *listTasksController {
 }
 
 // Handle validates the state, limit and cursor query parameters and answers
-// 200 with a domain.TaskPage, 400 for invalid input, or 500.
+// 200 with a domain.TaskPage, or 400 for invalid input.
 func (h *listTasksController) Handle(c *gin.Context) {
 	cmd := strings.TrimSpace(c.Param("command"))
 	if cmd == "" {
-		c.JSON(http.StatusBadRequest, gin.H{errorField: errCommandRequired})
+		respondError(c, errCommandRequired)
 		return
 	}
 	state, err := domain.ParseQueueState(c.Query("state"))
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{errorField: err.Error()})
+		respondError(c, err)
 		return
 	}
 	limit := 0
 	if raw := c.Query("limit"); raw != "" {
 		if limit, err = strconv.Atoi(raw); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{errorField: domain.ErrInvalidListLimit.Error()})
+			respondError(c, domain.ErrInvalidListLimit)
 			return
 		}
 	}
 	page, err := h.svc.ListTasks(c.Request.Context(), domain.Command(cmd), middleware.GetTenantID(c), state, limit, c.Query("cursor"))
-	switch {
-	case errors.Is(err, domain.ErrInvalidListLimit), errors.Is(err, domain.ErrInvalidCursor), errors.Is(err, domain.ErrInvalidQueueState):
-		c.JSON(http.StatusBadRequest, gin.H{errorField: err.Error()})
-	case err != nil:
-		c.JSON(http.StatusInternalServerError, gin.H{errorField: err.Error()})
-	default:
-		c.JSON(http.StatusOK, page)
+	if err != nil {
+		respondError(c, err)
+		return
 	}
+	c.JSON(http.StatusOK, page)
 }

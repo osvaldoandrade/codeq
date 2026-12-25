@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"slices"
@@ -599,7 +600,8 @@ func (w *isolationWorld) createCase() {
 	// A task ID is one namespace for every tenant, the documented exception
 	// to rule 3 of ADR 0018: the answer is a 409 that carries no task.
 	named := create(map[string]any{keyCommand: confDead, keyTaskID: confTaskID})
-	if named.status != http.StatusConflict || named.raw != `{"error":"`+codeTaskID+`"}` {
+	taken, _ := json.Marshal(domain.ErrTaskIDConflict)
+	if named.status != http.StatusConflict || named.raw != string(taken) {
 		w.t.Fatalf("create with tenant A's task ID: %d %s; want 409 %s and nothing else", named.status, named.raw, codeTaskID)
 	}
 }

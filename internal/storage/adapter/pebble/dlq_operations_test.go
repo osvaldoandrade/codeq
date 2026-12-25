@@ -22,7 +22,6 @@ const (
 	dlqOtherTenant = "tenant-b"
 	dlqWorker      = "w-dlq"
 	dlqReason      = "boom"
-	dlqNotFound    = "not-found"
 	payloadN1      = `{"n":1}`
 )
 
@@ -211,8 +210,8 @@ func TestRequeueDLQTaskRefusesTasksOutsideTheDLQ(t *testing.T) {
 			t.Fatalf("%s: refused requeue changed the task: %+v", name, after)
 		}
 	}
-	if _, err := repo.RequeueDLQTask(ctx, "missing"); err == nil || err.Error() != dlqNotFound {
-		t.Fatalf("missing task: err %v, want %s", err, dlqNotFound)
+	if _, err := repo.RequeueDLQTask(ctx, "missing"); !errors.Is(err, domain.ErrTaskNotFound) {
+		t.Fatalf("missing task: err %v, want ErrTaskNotFound", err)
 	}
 }
 
@@ -374,14 +373,14 @@ func TestDeleteTaskRemovesTheTaskAndItsIndexEntries(t *testing.T) {
 		if err := repo.DeleteTask(ctx, task.ID); err != nil {
 			t.Fatalf("delete %s: %v", name, err)
 		}
-		if _, err := repo.Get(ctx, task.ID); err == nil || err.Error() != dlqNotFound {
+		if _, err := repo.Get(ctx, task.ID); !errors.Is(err, domain.ErrTaskNotFound) {
 			t.Fatalf("%s: body survived (err %v)", name, err)
 		}
 		if keys := indexKeys(t, db, task.ID); len(keys) != 0 || has(t, db, KeyResult(task.ID)) {
 			t.Fatalf("%s: left index entries %q or a result", name, keys)
 		}
-		if err := repo.DeleteTask(ctx, task.ID); err == nil || err.Error() != dlqNotFound {
-			t.Fatalf("%s: second delete err %v, want %s", name, err, dlqNotFound)
+		if err := repo.DeleteTask(ctx, task.ID); !errors.Is(err, domain.ErrTaskNotFound) {
+			t.Fatalf("%s: second delete err %v, want ErrTaskNotFound", name, err)
 		}
 	}
 	if st := mustStats(t, repo); st != (domain.QueueStats{Command: dlqCmd}) {

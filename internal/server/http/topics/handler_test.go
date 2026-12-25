@@ -2,6 +2,7 @@ package topics
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 type fakeService struct {
@@ -41,19 +43,31 @@ func (s *fakeService) Delete(_ context.Context, tenantID, topicName string) erro
 	return s.err
 }
 
+// codeOf returns the code of an error response, which always has a message.
+func codeOf(t *testing.T, response *httptest.ResponseRecorder) string {
+	t.Helper()
+	var body domain.Error
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || body.Message == "" {
+		t.Fatalf("status %d body %s (%v); want a code and a message", response.Code, response.Body.String(), err)
+	}
+	return body.Code
+}
+
 func TestHandlerUpsert(t *testing.T) {
 	tests := []struct {
 		name    string
 		body    string
 		service *fakeService
 		status  int
+		code    string
 	}{
 		{name: "create", body: validBody, service: &fakeService{created: true}, status: http.StatusCreated},
 		{name: "update", body: validBody, service: &fakeService{changed: true}, status: http.StatusOK},
-		{name: "malformed", body: `{`, service: &fakeService{}, status: http.StatusBadRequest},
-		{name: "unknown field", body: `{"priorityTiers":[0],"maxAttempts":1,"deadLetterTopicRef":"events-dlq","extra":true}`, service: &fakeService{}, status: http.StatusBadRequest},
-		{name: "multiple objects", body: validBody + `{}`, service: &fakeService{}, status: http.StatusBadRequest},
-		{name: "validation", body: validBody, service: &fakeService{err: &queuetopic.ValidationError{Field: "topicName", Message: "invalid"}}, status: http.StatusUnprocessableEntity},
+		{name: "malformed", body: `{`, service: &fakeService{}, status: http.StatusBadRequest, code: "invalid_request"},
+		{name: "unknown field", body: `{"priorityTiers":[0],"maxAttempts":1,"deadLetterTopicRef":"events-dlq","extra":true}`, service: &fakeService{}, status: http.StatusBadRequest, code: "invalid_request"},
+		{name: "multiple objects", body: validBody + `{}`, service: &fakeService{}, status: http.StatusBadRequest, code: "invalid_request"},
+		{name: "too large", body: `{"deadLetterTopicRef":"` + strings.Repeat("x", maxRequestBytes) + `"}`, service: &fakeService{}, status: http.StatusRequestEntityTooLarge, code: "payload_too_large"},
+		{name: "validation", body: validBody, service: &fakeService{err: &queuetopic.ValidationError{Field: "topicName", Message: "invalid"}}, status: http.StatusUnprocessableEntity, code: "validation_failed"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -64,6 +78,12 @@ func TestHandlerUpsert(t *testing.T) {
 			if tt.status < 300 && tt.service.topic.TopicID != testPhysicalTopicID {
 				t.Fatalf("topic = %#v", tt.service.topic)
 			}
+			if tt.code != "" && codeOf(t, response) != tt.code {
+				t.Fatalf("body = %s, want %s", response.Body.String(), tt.code)
+			}
+			if tt.code == "validation_failed" && !strings.Contains(response.Body.String(), `"field":"topicName"`) {
+				t.Fatalf("body = %s, want it to name the field", response.Body.String())
+			}
 		})
 	}
 }
@@ -73,18 +93,22 @@ func TestHandlerGetErrorMapping(t *testing.T) {
 		name   string
 		err    error
 		status int
+		code   string
 	}{
 		{name: "success", status: http.StatusOK},
-		{name: "not found", err: &queuetopic.NotFoundError{TopicID: testPhysicalTopicID}, status: http.StatusNotFound},
-		{name: "conflict", err: &queuetopic.ConflictError{TopicID: testPhysicalTopicID}, status: http.StatusConflict},
-		{name: "unavailable", err: &queuetopic.UnavailableError{Reason: "raft"}, status: http.StatusServiceUnavailable},
-		{name: "internal", err: errors.New("backend"), status: http.StatusInternalServerError},
+		{name: "not found", err: &queuetopic.NotFoundError{TopicID: testPhysicalTopicID}, status: http.StatusNotFound, code: "not_found"},
+		{name: "conflict", err: &queuetopic.ConflictError{TopicID: testPhysicalTopicID}, status: http.StatusConflict, code: "topic_in_use"},
+		{name: "unavailable", err: &queuetopic.UnavailableError{Reason: "raft"}, status: http.StatusServiceUnavailable, code: "feature_unavailable"},
+		{name: "internal", err: errors.New("backend"), status: http.StatusInternalServerError, code: "internal"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			response := request(t, &fakeService{err: tt.err}, http.MethodGet, "/v1/codeq/admin/topics/events", "")
 			if response.Code != tt.status {
 				t.Fatalf("status = %d, body=%s", response.Code, response.Body.String())
+			}
+			if tt.code != "" && codeOf(t, response) != tt.code {
+				t.Fatalf("body = %s, want %s", response.Body.String(), tt.code)
 			}
 		})
 	}
@@ -93,8 +117,8 @@ func TestHandlerGetErrorMapping(t *testing.T) {
 func TestHandlerDeleteRequiresExplicitPolicy(t *testing.T) {
 	service := &fakeService{}
 	response := request(t, service, http.MethodDelete, "/v1/codeq/admin/topics/events", "")
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("missing policy status = %d", response.Code)
+	if response.Code != http.StatusBadRequest || codeOf(t, response) != "invalid_request" {
+		t.Fatalf("missing policy status = %d body = %s", response.Code, response.Body.String())
 	}
 
 	response = request(t, service, http.MethodDelete, "/v1/codeq/admin/topics/events?deletionPolicy=Delete", "")
@@ -114,7 +138,7 @@ func TestHandlerFollowerWritesNeverRedirect(t *testing.T) {
 		if response.Code != http.StatusServiceUnavailable || response.Header().Get("Location") != "" {
 			t.Fatalf("%s: status = %d location=%q body=%s", name, response.Code, response.Header().Get("Location"), response.Body.String())
 		}
-		if response.Header().Get("Retry-After") != "1" || !strings.Contains(response.Body.String(), leaderforward.CodeLeaderUnavailable) {
+		if response.Header().Get("Retry-After") != "1" || !strings.Contains(response.Body.String(), domain.ErrLeaderUnavailable.Code) {
 			t.Fatalf("%s: not a retryable leader_unavailable: %v %s", name, response.Header(), response.Body.String())
 		}
 	}

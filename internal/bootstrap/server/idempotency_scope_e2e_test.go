@@ -95,9 +95,9 @@ func (s *bindingSuite) idempotencyTenantScope() {
 	// A NUL in a client key could write a component of a stored key: refused
 	// for every token kind.
 	forged := s.createWithKey(staticProducerTok, bindingTopic, tenantConveste+"\x00"+bindingTopic+"\x00"+idemKey, 1)
-	s.expect(forged, http.StatusBadRequest, "invalid 'idempotencyKey'", "NUL in key")
+	s.expect(forged, http.StatusBadRequest, "invalid_request", "NUL in key")
 	forged = s.createWithKey(s.adminToken(idemOtherTenant), bindingTopic, idemLocalTenant+"\x00"+idemKey, 1)
-	s.expect(forged, http.StatusBadRequest, "invalid 'idempotencyKey'", "another tenant's stored key as a client key")
+	s.expect(forged, http.StatusBadRequest, "invalid_request", "another tenant's stored key as a client key")
 }
 
 func (s *bindingSuite) idempotencyBindingNamespaces() {
