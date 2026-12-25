@@ -3667,6 +3667,10 @@ components:
               - properties: {error: {enum: [leader_unavailable, auth_unavailable, feature_unavailable]}}
     PublishUnavailable:
       description: |
+        - `publish_incomplete`: some of the tasks are stored, and the message says why
+          the others may not be. Send the message again under its ID until all of them
+          are. A server with one shard answers this only if the tasks of the message
+          have more than 16 MiB of payload together. This answer has no `Retry-After`.
         - `leader_unavailable`: the Raft cluster has no leader that can take the
           request now. This request has stored nothing.
         - `auth_unavailable`: the token could not be checked, because the keys of
@@ -3683,7 +3687,14 @@ components:
             allOf:
               - $ref: '#/components/schemas/PublishError'
               - properties:
-                  error: {enum: [leader_unavailable, auth_unavailable, feature_unavailable]}
+                  error:
+                    enum: [publish_incomplete, leader_unavailable, auth_unavailable, feature_unavailable]
+          example:
+            error: publish_incomplete
+            message: >-
+              the message is stored for some of its subscriptions only; publish it again with its messageId
+              until all of them have it: no leader can take the request now; repeat it shortly
+            messageId: order-4711
     SubscriptionNotDeleted:
       description: |
         The subscription is still there. A request with `purge=true` can have deleted
@@ -3874,6 +3885,7 @@ components:
         - leader_unavailable
         - not_leader
         - auth_unavailable
+        - publish_incomplete
         - feature_unavailable
         - not_ready
         - member_not_ready

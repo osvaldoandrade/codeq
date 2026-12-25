@@ -17,6 +17,7 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
+	"github.com/osvaldoandrade/codeq/internal/core/fanout"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
@@ -115,10 +116,11 @@ type waitingWorld struct {
 	quota      int64 // of each queue
 	clock      atomic.Int64
 
-	waiting *WaitingTasks
-	tasks   *ShardedTaskRepository
-	results *ShardedResultRepository
-	shards  []worldShard
+	waiting   *WaitingTasks
+	tasks     *ShardedTaskRepository
+	results   *ShardedResultRepository
+	publisher *Publisher
+	shards    []worldShard
 
 	deadlines atomic.Int64 // tasks with a deadline so far
 	mu        sync.Mutex
@@ -244,6 +246,12 @@ func (w *waitingWorld) open(t *testing.T) {
 		results = append(results, NewResultRepository(db, time.UTC))
 	}
 	w.tasks, w.results = mustShardedTasks(tasks), mustShardedResults(results)
+	topics := NewTopicStore(w.shards[0].db)
+	storeTopic(t, topics, mustTopic(t, "tenant-a", 0, testNow))
+	for _, name := range worldSubscriptions {
+		storeSubscription(t, topics, subscriptionOf(t, "tenant-a", name, 5, testNow))
+	}
+	w.publisher = NewPublisher(topics, tasks...)
 }
 
 func (w *waitingWorld) close() {
@@ -270,12 +278,13 @@ func (w *waitingWorld) dbs() []*DB {
 	return dbs
 }
 
-// worldTopics is the catalog of every waitingWorld. The dead letters of one queue
-// are copied to another one of its tenant, and those have no copies.
+// worldTopics has the policies of every waitingWorld. The dead letters of one queue
+// and of one subscription are copied to another queue of the tenant, and those have
+// no copies.
 var worldTopics = expiryPolicyReader(func(_ context.Context, tenant, name string) (queuetopic.Topic, error) {
 	topic := queuetopic.Topic{TenantID: tenant, TopicName: name, UpdatedAt: time.Unix(0, 0)}
 	switch tenant + "/" + name {
-	case "tenant-a/first":
+	case "tenant-a/first", "tenant-a/events:audit":
 		topic.Policy.DeadLetterTopicRef = "second"
 	case "tenant-a/second":
 	case "tenant-a/" + absoluteTestTopic:
@@ -287,11 +296,25 @@ var worldTopics = expiryPolicyReader(func(_ context.Context, tenant, name string
 })
 
 // worldQueues has one command in several tenants, and a tenant with several
-// commands. The last queue is the one of the tasks with a deadline.
+// commands, those of its subscriptions among them. The last queue is the one of the
+// tasks with a deadline.
 var worldQueues = []struct {
 	cmd    domain.Command
 	tenant string
-}{{"First", "tenant-a"}, {"first", "tenant-b"}, {"first", ""}, {"second", "tenant-a"}, {absoluteTestTopic, "tenant-a"}}
+}{
+	{"First", "tenant-a"},
+	{"first", "tenant-b"},
+	{"first", ""},
+	{"second", "tenant-a"},
+	{"events:audit", "tenant-a"},
+	{"events:billing", "tenant-a"},
+	{absoluteTestTopic, "tenant-a"},
+}
+
+// worldSubscriptions are those of the topic "events" of tenant-a.
+var worldSubscriptions = []string{"audit", "billing"}
+
+func aMessage(r *rand.Rand) string { return fmt.Sprintf("message-%d", r.IntN(8)) }
 
 // aTask names a task, new or old.
 func (w *waitingWorld) aTask(r *rand.Rand) string {
@@ -302,6 +325,9 @@ func (w *waitingWorld) aTask(r *rand.Rand) string {
 	}
 	if n := w.deadlines.Load(); n > 0 && r.IntN(4) == 0 {
 		return fmt.Sprintf("deadline-%d", n-r.Int64N(min(n, 6)))
+	}
+	if r.IntN(4) == 0 {
+		return fanout.CopyID(aMessage(r), worldSubscriptions[r.IntN(len(worldSubscriptions))])
 	}
 	return fmt.Sprintf("task-%d", r.IntN(24))
 }
@@ -393,6 +419,14 @@ var worldDeeds = []deed{
 			}
 		}
 		return some(made, nil)
+	}},
+	{"publish", func(w *waitingWorld, r *rand.Rand) error {
+		m := fanout.Message{ID: aMessage(r), Named: true, TenantID: "tenant-a", Topic: "events", Payload: `{}`}
+		if r.IntN(2) == 0 {
+			m.VisibleAt = w.soon(r)
+		}
+		out, err := w.publisher.Publish(context.Background(), m)
+		return some(out.Stored, err)
 	}},
 	{"claim", func(w *waitingWorld, r *rand.Rand) error {
 		q := worldQueues[r.IntN(len(worldQueues))]
@@ -980,16 +1014,16 @@ func TestRecountWaitsForACommitThatNobodyCounts(t *testing.T) {
 // TestPublishOverAnEntryThatIsThere: so it is for the delayed copies of a message.
 // One of the two has its entry already.
 func TestPublishOverAnEntryThatIsThere(t *testing.T) {
-	for name, declared := range map[string]limits.Limits{"no quota": {}, "a quota": {MaxQueuedPerQueue: 10}} {
+	for name, quota := range map[string]int64{"no quota": 0, "a quota": 10} {
 		t.Run(name, func(t *testing.T) {
-			f := newFannedWith(t, declared, "audit", "billing")
+			f := newFannedWith(t, 1, quota, "audit", "billing")
 			m := message("m-1")
-			m.VisibleAt = f.tasks.now().Add(time.Hour)
-			if err := f.db.Set(KeyDelayed("events:billing", "acme", unixSeconds(m.VisibleAt), "m-1:billing"), nil); err != nil {
+			m.VisibleAt = time.Now().Add(time.Hour)
+			if err := f.shards[0].Set(KeyDelayed("events:billing", "acme", unixSeconds(m.VisibleAt), "m-1:billing"), nil); err != nil {
 				t.Fatal(err)
 			}
 			f.publish(m)
-			requireCounted(t, "after the publish", f.waiting, f.db)
+			f.requireCounted("after the publish")
 			for _, queue := range []domain.Command{"events:audit", "events:billing"} {
 				if got := f.waiting.Of(queue, "acme"); got != (WaitingCount{Delayed: 1}) {
 					t.Errorf("counted %+v in %s, want its one copy", got, queue)

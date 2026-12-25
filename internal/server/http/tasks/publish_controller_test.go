@@ -101,7 +101,7 @@ func TestPublishControllerRefusesABody(t *testing.T) {
 // named, and a part of it may be stored.
 func TestFailedPublishNamesItsMessage(t *testing.T) {
 	for body, id := range map[string]string{`{"payload":1}`: "generated", `{"payload":1,"messageId":"order-1"}`: "order-1"} {
-		for _, cause := range []error{domain.ErrOutcomeUnknown, domain.ErrStorageCapacity, errors.New("disk fault")} {
+		for _, cause := range []error{domain.ErrPublishIncomplete, domain.ErrOutcomeUnknown, domain.ErrStorageCapacity, errors.New("disk fault")} {
 			status, answer := publishTo(t, &messageRecorder{err: cause}, "orders", body)
 			if status < 400 || answer["error"] != domain.CodeOf(cause) || answer["messageId"] != id {
 				t.Errorf("%s fails with %v: %d %v", body, cause, status, answer)

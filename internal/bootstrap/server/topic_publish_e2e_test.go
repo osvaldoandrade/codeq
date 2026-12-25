@@ -69,67 +69,71 @@ func (s *wakeupServer) addSubscription(t *testing.T, status int, name string, po
 // Every subscription gets a task of its own, and what happens to one of them
 // changes nothing for the others. This is the acceptance criterion of issue #791.
 func TestSubscriptionsWorkIndependently(t *testing.T) {
-	const unpaid = "unpaid"
-	s := startWakeupServer(t, 1)
-	counters := func() [2]float64 {
-		return [2]float64{s.metric(t, `codeq_topic_published_total{topic="orders"}`), s.metric(t, `codeq_topic_fanout_tasks_total{topic="orders"}`)}
-	}
-	before := counters()
-	s.subscribe(t, nil)
-	s.limitQueue(t, unpaid, map[string]any{keyMaxAttempts: 3})
-	s.addSubscription(t, http.StatusCreated, fanBilling, map[string]any{keyMaxAttempts: 1, "deadLetterTopicRef": unpaid})
-	s.addSubscription(t, http.StatusCreated, fanAudit, map[string]any{keyMaxAttempts: 2})
-	s.addSubscription(t, http.StatusCreated, fanSearch, nil)
+	for name, shards := range storeSizes {
+		t.Run(name, func(t *testing.T) {
+			const unpaid = "unpaid"
+			s := startWakeupServer(t, shards)
+			counters := func() [2]float64 {
+				return [2]float64{s.metric(t, `codeq_topic_published_total{topic="orders"}`), s.metric(t, `codeq_topic_fanout_tasks_total{topic="orders"}`)}
+			}
+			before := counters()
+			s.subscribe(t, nil)
+			s.limitQueue(t, unpaid, map[string]any{keyMaxAttempts: 3})
+			s.addSubscription(t, http.StatusCreated, fanBilling, map[string]any{keyMaxAttempts: 1, "deadLetterTopicRef": unpaid})
+			s.addSubscription(t, http.StatusCreated, fanAudit, map[string]any{keyMaxAttempts: 2})
+			s.addSubscription(t, http.StatusCreated, fanSearch, nil)
 
-	waiting := s.longPoll(t, 20, fanSearchQueue)
-	s.publish(t, map[string]any{keyMessageID: "order-1", keyMetadata: map[string]string{"region": "eu"}}, fanBilling, fanAudit, fanSearch)
-	if after := counters(); after != [2]float64{before[0] + 1, before[1] + 3} {
-		t.Fatalf("the counters went from %v to %v", before, after)
-	}
-	requireDelivered(t, waiting, "order-1:search")
+			waiting := s.longPoll(t, 20, fanSearchQueue)
+			s.publish(t, map[string]any{keyMessageID: "order-1", keyMetadata: map[string]string{"region": "eu"}}, fanBilling, fanAudit, fanSearch)
+			if after := counters(); after != [2]float64{before[0] + 1, before[1] + 3} {
+				t.Fatalf("the counters went from %v to %v", before, after)
+			}
+			requireDelivered(t, waiting, "order-1:search")
 
-	claimed := s.want(t, http.StatusOK, "", http.MethodPost, pathClaim, map[string]any{keyCommands: []string{fanQueue}, fwdLease: 60})
-	for field, value := range map[string]any{
-		keyID: "order-1:billing", keyCommand: fanQueue, keyPayload: exactNumbers, keyMetadata: map[string]any{"region": "eu"},
-		keyMaxAttempts: 1.0, keyMessageID: "order-1", keySubscription: fanBilling,
-	} {
-		if !reflect.DeepEqual(claimed.body[field], value) {
-			t.Errorf("%s of the claimed copy is %v, want %v", field, claimed.body[field], value)
-		}
-	}
+			claimed := s.want(t, http.StatusOK, "", http.MethodPost, pathClaim, map[string]any{keyCommands: []string{fanQueue}, fwdLease: 60})
+			for field, value := range map[string]any{
+				keyID: "order-1:billing", keyCommand: fanQueue, keyPayload: exactNumbers, keyMetadata: map[string]any{"region": "eu"},
+				keyMaxAttempts: 1.0, keyMessageID: "order-1", keySubscription: fanBilling,
+			} {
+				if !reflect.DeepEqual(claimed.body[field], value) {
+					t.Errorf("%s of the claimed copy is %v, want %v", field, claimed.body[field], value)
+				}
+			}
 
-	// Billing fails for good, audit fails and is tried again, search works.
-	s.settle(t, "order-1:billing", "nack", map[string]any{fwdDelay: 0})
-	if id := s.take(t, fanAuditQueue); id != "order-1:audit" {
-		t.Fatalf("claimed %q for audit", id)
-	}
-	s.settle(t, "order-1:audit", "nack", map[string]any{fwdDelay: 0})
-	s.expectTasks(t, fanQueue, map[string]int{keyDLQ: 1}, "billing had one attempt")
-	s.expectTasks(t, fanAuditQueue, map[string]int{keyReady: 1}, "audit has another attempt")
-	s.expectTasks(t, fanSearchQueue, map[string]int{keyInProgress: 1}, "search still works")
-	s.complete(t, "order-1:search")
-	if id := s.take(t, fanAuditQueue); id != "order-1:audit" {
-		t.Fatalf("claimed %q for audit, want its copy again", id)
-	}
-	s.settle(t, "order-1:audit", "nack", map[string]any{fwdDelay: 0})
-	s.expectTasks(t, fanAuditQueue, map[string]int{keyDLQ: 1}, "audit had two attempts")
-	s.expectTasks(t, fanSearchQueue, map[string]int{}, "search is done")
+			// Billing fails for good, audit fails and is tried again, search works.
+			s.settle(t, "order-1:billing", "nack", map[string]any{fwdDelay: 0})
+			if id := s.take(t, fanAuditQueue); id != "order-1:audit" {
+				t.Fatalf("claimed %q for audit", id)
+			}
+			s.settle(t, "order-1:audit", "nack", map[string]any{fwdDelay: 0})
+			s.expectTasks(t, fanQueue, map[string]int{keyDLQ: 1}, "billing had one attempt")
+			s.expectTasks(t, fanAuditQueue, map[string]int{keyReady: 1}, "audit has another attempt")
+			s.expectTasks(t, fanSearchQueue, map[string]int{keyInProgress: 1}, "search still works")
+			s.complete(t, "order-1:search")
+			if id := s.take(t, fanAuditQueue); id != "order-1:audit" {
+				t.Fatalf("claimed %q for audit, want its copy again", id)
+			}
+			s.settle(t, "order-1:audit", "nack", map[string]any{fwdDelay: 0})
+			s.expectTasks(t, fanAuditQueue, map[string]int{keyDLQ: 1}, "audit had two attempts")
+			s.expectTasks(t, fanSearchQueue, map[string]int{}, "search is done")
 
-	// The dead letter of billing is copied to the topic that its subscription
-	// names. The one that audit names does not exist.
-	s.expectTasks(t, unpaid, map[string]int{keyReady: 1}, "after the dead letter of billing")
-	routed := s.want(t, http.StatusOK, "", http.MethodPost, pathClaim, map[string]any{keyCommands: []string{unpaid}})
-	origin, _ := routed.body["deadLetter"].(map[string]any)
-	if routed.body[keyPayload] != exactNumbers || origin["sourceCommand"] != fanQueue || origin["taskId"] != "order-1:billing" {
-		t.Fatalf("the routed dead letter: %s", routed.raw)
-	}
+			// The dead letter of billing is copied to the topic that its subscription
+			// names. The one that audit names does not exist.
+			s.expectTasks(t, unpaid, map[string]int{keyReady: 1}, "after the dead letter of billing")
+			routed := s.want(t, http.StatusOK, "", http.MethodPost, pathClaim, map[string]any{keyCommands: []string{unpaid}})
+			origin, _ := routed.body["deadLetter"].(map[string]any)
+			if routed.body[keyPayload] != exactNumbers || origin["sourceCommand"] != fanQueue || origin["taskId"] != "order-1:billing" {
+				t.Fatalf("the routed dead letter: %s", routed.raw)
+			}
 
-	requeued := s.want(t, http.StatusOK, "", http.MethodPost, queuePath(fanAuditQueue)+"/dlq/requeue", nil)
-	if requeued.body["requeued"] != 1.0 {
-		t.Fatalf("requeue: %s", requeued.raw)
+			requeued := s.want(t, http.StatusOK, "", http.MethodPost, queuePath(fanAuditQueue)+"/dlq/requeue", nil)
+			if requeued.body["requeued"] != 1.0 {
+				t.Fatalf("requeue: %s", requeued.raw)
+			}
+			s.expectTasks(t, fanAuditQueue, map[string]int{keyReady: 1}, "audit once more")
+			s.expectTasks(t, fanQueue, map[string]int{keyDLQ: 1}, "billing was not requeued")
+		})
 	}
-	s.expectTasks(t, fanAuditQueue, map[string]int{keyReady: 1}, "audit once more")
-	s.expectTasks(t, fanQueue, map[string]int{keyDLQ: 1}, "billing was not requeued")
 }
 
 // The webhook of a message hears of each of its tasks, and which subscription the task
@@ -186,78 +190,86 @@ func TestRepeatedPublish(t *testing.T) {
 // A subscription gets what is published while it exists, and of that what its
 // filter accepts.
 func TestWhoGetsAMessage(t *testing.T) {
-	s := startWakeupServer(t, 1)
-	s.subscribe(t, nil)
-	s.publish(t, map[string]any{keyMessageID: "too-early"})
-	s.addSubscription(t, http.StatusCreated, fanBilling, nil)
-	s.expectTasks(t, fanQueue, map[string]int{}, "a new subscription")
-	s.addSubscription(t, http.StatusCreated, fanAudit, map[string]any{keyFilter: map[string]any{keyMetadata: map[string]string{"region": "eu", "kind": "paid"}}})
-	for _, tc := range []struct {
-		metadata map[string]string
-		names    []string
-	}{
-		{nil, []string{fanBilling}},
-		{map[string]string{"region": "eu"}, []string{fanBilling}},
-		{map[string]string{"region": "eu", "kind": "open"}, []string{fanBilling}},
-		{map[string]string{"region": "eu", "kind": "paid", "by": "ada"}, []string{fanBilling, fanAudit}},
-	} {
-		s.publish(t, map[string]any{keyMetadata: tc.metadata}, tc.names...)
-	}
-	s.publish(t, map[string]any{fwdDelay: 3600}, fanBilling)
-	s.expectTasks(t, fanQueue, map[string]int{keyReady: 4, keyDelayed: 1}, "every message goes to billing")
-	s.expectTasks(t, fanAuditQueue, map[string]int{keyReady: 1}, "one message has what audit asks for")
+	for name, shards := range storeSizes {
+		t.Run(name, func(t *testing.T) {
+			s := startWakeupServer(t, shards)
+			s.subscribe(t, nil)
+			s.publish(t, map[string]any{keyMessageID: "too-early"})
+			s.addSubscription(t, http.StatusCreated, fanBilling, nil)
+			s.expectTasks(t, fanQueue, map[string]int{}, "a new subscription")
+			s.addSubscription(t, http.StatusCreated, fanAudit, map[string]any{keyFilter: map[string]any{keyMetadata: map[string]string{"region": "eu", "kind": "paid"}}})
+			for _, tc := range []struct {
+				metadata map[string]string
+				names    []string
+			}{
+				{nil, []string{fanBilling}},
+				{map[string]string{"region": "eu"}, []string{fanBilling}},
+				{map[string]string{"region": "eu", "kind": "open"}, []string{fanBilling}},
+				{map[string]string{"region": "eu", "kind": "paid", "by": "ada"}, []string{fanBilling, fanAudit}},
+			} {
+				s.publish(t, map[string]any{keyMetadata: tc.metadata}, tc.names...)
+			}
+			s.publish(t, map[string]any{fwdDelay: 3600}, fanBilling)
+			s.expectTasks(t, fanQueue, map[string]int{keyReady: 4, keyDelayed: 1}, "every message goes to billing")
+			s.expectTasks(t, fanAuditQueue, map[string]int{keyReady: 1}, "one message has what audit asks for")
 
-	s.want(t, http.StatusNoContent, "", http.MethodDelete, subscriptionPath(fanTopic, fanBilling)+confirmDelete+"&purge=true", nil)
-	s.publish(t, nil)
-	s.expectTasks(t, fanQueue, map[string]int{}, "nothing for a subscription that is gone")
+			s.want(t, http.StatusNoContent, "", http.MethodDelete, subscriptionPath(fanTopic, fanBilling)+confirmDelete+"&purge=true", nil)
+			s.publish(t, nil)
+			s.expectTasks(t, fanQueue, map[string]int{}, "nothing for a subscription that is gone")
+		})
+	}
 }
 
 // A message goes to all of its subscriptions or to none of them, and the publisher
 // is told the ID to repeat it under.
 func TestRefusedPublishReachesNobody(t *testing.T) {
-	s := startWakeupServerAt(t, t.TempDir(), 1, func(cfg *config.Config) { cfg.Limits.MaxQueuedPerQueue = 2 })
-	s.subscribe(t, nil, fanBilling, fanAudit)
-	for name, tc := range map[string]struct {
-		topic  string
-		fields map[string]any
-		status int
-		code   string
-	}{
-		"an unknown topic":              {topic: "invoices", status: http.StatusNotFound, code: "not_found"},
-		"the queue of a subscription":   {topic: fanQueue, status: http.StatusNotFound, code: "not_found"},
-		"an ID with a space":            {fields: map[string]any{keyMessageID: "order 1"}, status: http.StatusBadRequest, code: "invalid_request"},
-		"a priority that is no tier":    {fields: map[string]any{"priority": 3}, status: http.StatusBadRequest, code: "invalid_request"},
-		"a webhook that is no web page": {fields: map[string]any{keyWebhook: "ftp://example.com"}, status: http.StatusBadRequest, code: "invalid_request"},
-		"a delay over the limit":        {fields: map[string]any{fwdDelay: overflowSeconds}, status: http.StatusBadRequest, code: "invalid_request"},
-	} {
-		topic := tc.topic
-		if topic == "" {
-			topic = fanTopic
-		}
-		r := s.want(t, tc.status, tc.code, http.MethodPost, publishPath(topic), message(tc.fields))
-		if text, _ := r.body["message"].(string); text == "" {
-			t.Errorf("%s: %s", name, r.raw)
-		}
-	}
-	for _, queue := range []string{fanQueue, fanAuditQueue} {
-		s.expectTasks(t, queue, map[string]int{}, "after refused messages")
-	}
+	for name, shards := range storeSizes {
+		t.Run(name, func(t *testing.T) {
+			s := startWakeupServerAt(t, t.TempDir(), shards, func(cfg *config.Config) { cfg.Limits.MaxQueuedPerQueue = 2 })
+			s.subscribe(t, nil, fanBilling, fanAudit)
+			for name, tc := range map[string]struct {
+				topic  string
+				fields map[string]any
+				status int
+				code   string
+			}{
+				"an unknown topic":              {topic: "invoices", status: http.StatusNotFound, code: "not_found"},
+				"the queue of a subscription":   {topic: fanQueue, status: http.StatusNotFound, code: "not_found"},
+				"an ID with a space":            {fields: map[string]any{keyMessageID: "order 1"}, status: http.StatusBadRequest, code: "invalid_request"},
+				"a priority that is no tier":    {fields: map[string]any{"priority": 3}, status: http.StatusBadRequest, code: "invalid_request"},
+				"a webhook that is no web page": {fields: map[string]any{keyWebhook: "ftp://example.com"}, status: http.StatusBadRequest, code: "invalid_request"},
+				"a delay over the limit":        {fields: map[string]any{fwdDelay: overflowSeconds}, status: http.StatusBadRequest, code: "invalid_request"},
+			} {
+				topic := tc.topic
+				if topic == "" {
+					topic = fanTopic
+				}
+				r := s.want(t, tc.status, tc.code, http.MethodPost, publishPath(topic), message(tc.fields))
+				if text, _ := r.body["message"].(string); text == "" {
+					t.Errorf("%s: %s", name, r.raw)
+				}
+			}
+			for _, queue := range []string{fanQueue, fanAuditQueue} {
+				s.expectTasks(t, queue, map[string]int{}, "after refused messages")
+			}
 
-	first := map[string]any{keyMessageID: "order-1"}
-	s.publish(t, first, fanBilling, fanAudit)
-	s.fill(t, fanQueue, 1)
-	second := map[string]any{keyMessageID: "order-2"}
-	for range 2 {
-		refused := s.want(t, http.StatusTooManyRequests, "queue_full", http.MethodPost, publishPath(fanTopic), message(second))
-		if text, _ := refused.body["message"].(string); refused.body[keyMessageID] != "order-2" || !strings.Contains(text, fanQueue) {
-			t.Fatalf("a full queue: %s", refused.raw)
-		}
+			first := map[string]any{keyMessageID: "order-1"}
+			s.publish(t, first, fanBilling, fanAudit)
+			s.fill(t, fanQueue, 1)
+			second := map[string]any{keyMessageID: "order-2"}
+			for range 2 {
+				refused := s.want(t, http.StatusTooManyRequests, "queue_full", http.MethodPost, publishPath(fanTopic), message(second))
+				if text, _ := refused.body["message"].(string); refused.body[keyMessageID] != "order-2" || !strings.Contains(text, fanQueue) {
+					t.Fatalf("a full queue: %s", refused.raw)
+				}
+			}
+			s.expectTasks(t, fanAuditQueue, map[string]int{keyReady: 1}, "billing was full")
+			s.publish(t, first, fanBilling, fanAudit) // needs no room
+			s.take(t, fanQueue)
+			s.publish(t, second, fanBilling, fanAudit)
+			s.expectTasks(t, fanQueue, map[string]int{keyReady: 2, keyInProgress: 1}, "a place was free")
+		})
 	}
-	s.expectTasks(t, fanAuditQueue, map[string]int{keyReady: 1}, "billing was full")
-	s.publish(t, first, fanBilling, fanAudit) // needs no room
-	s.take(t, fanQueue)
-	s.publish(t, second, fanBilling, fanAudit)
-	s.expectTasks(t, fanQueue, map[string]int{keyReady: 2, keyInProgress: 1}, "a place was free")
 }
 
 // A create goes to the queue it names. Subscriptions of the topic with that name

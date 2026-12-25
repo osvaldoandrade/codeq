@@ -59,6 +59,7 @@ may add codes.
 | `leader_unavailable` | 503 | Raft: no leader can take the request now, the node that got it could not confirm with a majority that it still leads, or it has no tasks to answer from: it is empty and does not know yet whether it is new, waits to be added to the cluster, was removed, or is loading a snapshot of the shard. The write was not applied. Below cluster version 3 only the leader takes a [backup](recovery.md#which-node-takes-it), and the message names it. |
 | `not_leader` | 503 | Streams only: the node leads no shard of the Raft cluster, so it has no tasks to hand out and takes none. |
 | `auth_unavailable` | 503 | The token could not be checked, because the key set of its issuer is not available. |
+| `publish_incomplete` | 503 | Some subscriptions of the topic have the message of a [publish](subscriptions.md#when-a-publish-fails), and others may be without it. The message of the error says why. |
 | `feature_unavailable` | 503 | The installation does not offer the feature. The message names the setting that turns it on, the [cluster version](upgrading.md#the-cluster-version) it needs, or the node of another release that has to be upgraded first. |
 | `not_ready` | 503 | A readiness probe failed. |
 | `member_not_ready` | 503 | Raft: the node that is being added does not answer yet, or has not caught up with the log yet. |
@@ -72,6 +73,7 @@ may add codes.
 | `leader_unavailable`, `not_leader`, `auth_unavailable`, `rate_limited`, `queue_full`, `storage_capacity`, `absolute_expiry_capacity` | Yes, any request, after the seconds in `Retry-After`, or in `retry_after` on a [stream](#streams). Nothing was written. After `not_leader` another node can take it at once. |
 | `member_not_ready` | Yes, the same request, after the seconds in `Retry-After`. It goes on where the last one stopped. |
 | `outcome_unknown`, `leader_forward_timeout`, `leader_forward_interrupted` | The request may or may not have been applied. Send a create again only with the same `taskId` or `idempotencyKey`, which gives back the task if it exists. Send a publish again with the `messageId` of the answer. Every [run of a schedule](schedules.md#run-now) creates a task, so look for that task first. Any other request is safe to send again. These answers have no `Retry-After`. |
+| `publish_incomplete` | Yes, with the `messageId` of the answer, until the answer is `202`. A repeat stores only what is missing. The answer has no `Retry-After`: wait a second, and longer each time. |
 | `internal` | It may help, with the same care as for an unknown outcome. |
 | Every other code | No. The same request gets the same answer until something else changes. |
 

@@ -141,6 +141,8 @@ get an answer to it.
 - An ID is free again when all tasks of the message are gone, which is some time
   after they were finished ([retention](../README.md#queue-topic-administration)). A
   message that reached nobody leaves nothing, so its ID is free at once.
+- On a server with [several shards](#several-shards) a repeat can store a task again
+  that is gone already. So do not wait with it until the first tasks are.
 
 ### When a publish fails
 
@@ -149,17 +151,41 @@ chose when the request had none. Send the message again with it, as
 [Errors](errors.md#which-requests-to-send-again) says. An error answer without
 `messageId` has stored nothing.
 
-A message is stored for all of its subscriptions or for none. That includes the
-[quota](limits.md#quotas) `limits.maxQueuedPerQueue`: when the queue of one
-subscription is full, the publish is refused with `429 queue_full` for all of them,
-and the message says which queue it is. A subscription whose workers are gone fills
-up and then stops the topic, so watch its counters, and delete the subscription or
-purge its queue when nobody needs it any more. A repeat needs room only for the
-tasks that are missing.
+A message is stored for all of its subscriptions or for none, except when the
+answer is [`503 publish_incomplete`](#several-shards). The
+[quota](limits.md#quotas) `limits.maxQueuedPerQueue` works like that too: when the
+queue of one subscription is full, the publish is refused with `429 queue_full` for
+all of them, and the message says which queue it is. A subscription whose workers
+are gone fills up and then stops the topic, so watch its counters, and delete the
+subscription or purge its queue when nobody needs it any more. A repeat needs room
+only for the tasks that are missing.
 
 Two metrics count the messages: `codeq_topic_published_total`, and
 `codeq_topic_fanout_tasks_total` for the tasks that they became. Both have the label
 `topic`. A repeat that stores nothing is not counted.
+
+### Several shards
+
+A server with one shard, the default, writes the tasks of a message together. One
+with more shards (`numShards`) writes those of one shard after those of another.
+When such a write fails, some subscriptions have the message and others may be
+without it. The answer is `503 publish_incomplete` then. Publish the message again,
+with the `messageId` of the answer, until you get `202`: every repeat stores only
+what is missing. The same can happen on one shard to a message whose tasks have more
+than 16 MiB of payload together.
+
+- What can refuse a message is asked of all shards before the first write. A repeat
+  that cannot complete the message yet, because a queue is full for example, gets
+  `publish_incomplete` again, and the message says why.
+- The subscriptions that the first publish found are the ones that get the message
+  from a repeat. One that was deleted in the meantime does not.
+- In Raft mode one node has to lead every shard that gets a task of the message.
+  While the lead is split the answer is `503 leader_unavailable`, and nothing is
+  stored.
+- A task that was finished, and removed by the retention of its subscription, looks
+  like one that was never stored. A repeat stores it again, unless a task that was
+  stored later is still there. The retention is 24 hours unless the policy says
+  something else.
 
 ## The queue of a subscription
 

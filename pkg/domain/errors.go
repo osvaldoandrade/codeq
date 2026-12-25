@@ -219,6 +219,10 @@ var (
 	ErrNotLeader = newCode("not_leader", "this node leads no shard of the cluster; open the stream on the leader")
 	// ErrAuthUnavailable: the token could not be checked.
 	ErrAuthUnavailable = newCode("auth_unavailable", "the token cannot be checked now; retry shortly")
+	// ErrPublishIncomplete: a message that was published to a topic is stored for
+	// some of its subscriptions and may be missing for the others. Publishing it
+	// again under the same ID stores what is missing.
+	ErrPublishIncomplete = newCode("publish_incomplete", "the message is stored for some of its subscriptions only; publish it again with its messageId until all of them have it")
 	// ErrFeatureUnavailable: the installation does not offer the feature. The
 	// message names the setting that turns it on, or the cluster version it
 	// needs.
