@@ -9,6 +9,9 @@ docker compose \
   up -d
 ```
 
+The [web console](../../../docs/console.md) is at `http://localhost:8080/console/`.
+Sign in with `dev-token`.
+
 Optional observability:
 
 ```bash
