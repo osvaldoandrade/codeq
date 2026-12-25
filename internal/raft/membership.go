@@ -24,11 +24,13 @@ type Member struct {
 // MemberStatus is a member as the leader of the group sees it.
 type MemberStatus struct {
 	Member
-	// Answers says that the member has answered since the time the survey asks
-	// about. It holds for the leader itself.
+	// Answers says that the member has answered the leader a moment ago. It
+	// holds for the leader itself. It does not say that the member receives
+	// the log: heartbeats go their own way, and one that gets nothing else
+	// goes on answering them.
 	Answers bool
 	// LastContact is when it last answered this leader, or zero when it never
-	// has. LastLog is the last entry it had in its log then.
+	// has, and LastLog the last entry it had in its log then.
 	LastContact time.Time
 	LastLog     uint64
 }
@@ -131,25 +133,35 @@ func (d *DB) member(id string) (Member, bool, error) {
 	return members[i], true, nil
 }
 
+// removed reports whether the group goes on without this node: the node has the
+// members of the group, and is none of them. One that was never added has no
+// members at all.
+func (d *DB) removed() bool {
+	servers := d.raft.GetConfiguration().Configuration().Servers
+	return len(servers) > 0 && !slices.ContainsFunc(servers, func(s hraft.Server) bool { return string(s.ID) == d.cfg.SelfID })
+}
+
 // Progress returns how far this node is with the log.
 func (d *DB) Progress() Progress {
 	return Progress{Term: d.raft.CurrentTerm(), LastIndex: d.raft.LastIndex(), AppliedIndex: d.raft.AppliedIndex()}
 }
 
-// Survey tells which members have answered this leader since a point in time.
-// A caller that decides something from it passes the present, so that nobody
-// counts who has just gone. One that only shows it passes Recently.
+// Survey tells how far the log of every member is. It returns once each of
+// them has the entry, or when the ones that do not have had time to get it.
 //
-// It returns once every member has answered, or when the ones that are silent
-// have had time to. Only the leader knows: another node gets the error of a
-// write that was not made.
-func (d *DB) Survey(ctx context.Context, since time.Time) (Survey, error) {
-	term := d.LeadershipEpoch()
+// Whoever decides something from a survey writes an entry first and asks for
+// that one: a member that has it receives the log, which an answer alone does
+// not prove. Whoever only shows the members asks for entry 0.
+//
+// Only the leader knows. Another node gets the error of a write that was not
+// made.
+func (d *DB) Survey(ctx context.Context, entry uint64) (Survey, error) {
+	term, asked := d.LeadershipEpoch(), time.Now()
 	for {
 		if !d.leads(term) {
 			return Survey{}, notWritten(ErrNotLeader)
 		}
-		survey, settled, err := d.look(term, since)
+		survey, settled, err := d.look(term, entry, asked)
 		if err != nil || settled {
 			return survey, err
 		}
@@ -164,22 +176,19 @@ func (d *DB) Survey(ctx context.Context, since time.Time) (Survey, error) {
 // surveyPoll separates two looks at the answers.
 const surveyPoll = 5 * time.Millisecond
 
-// Recently is the time since which a member that is there has answered.
-func (d *DB) Recently() time.Time { return time.Now().Add(-d.cfg.answerWindow()) }
-
 // leads reports whether this node holds the leadership of a term.
 func (d *DB) leads(term uint64) bool { return d.IsLeader() && d.LeadershipEpoch() == term }
 
-// look builds a survey from the answers so far. It is settled when nobody is
-// silent, or when the time to answer is over. That time starts with the first
-// request of the leadership: a leader that has just been elected has not heard
-// from anybody.
-func (d *DB) look(term uint64, since time.Time) (survey Survey, settled bool, err error) {
+// look builds a survey from the answers so far. It is settled when every
+// member has the entry, or when the time to get it is over. That time starts
+// with the first request of the leadership: a leader that has just been
+// elected has not heard from anybody.
+func (d *DB) look(term, entry uint64, asked time.Time) (survey Survey, settled bool, err error) {
 	members, err := d.Configuration()
 	if err != nil {
 		return Survey{}, false, err
 	}
-	now := time.Now()
+	now, window := time.Now(), d.cfg.answerWindow()
 	survey = Survey{LastIndex: d.raft.LastIndex(), Members: make([]MemberStatus, len(members))}
 	settled = true
 	for i, m := range members {
@@ -188,15 +197,17 @@ func (d *DB) look(term uint64, since time.Time) (survey Survey, settled bool, er
 			continue
 		}
 		last, began := d.contacts.in(term, m.ID)
-		answers := last.at.After(since)
-		survey.Members[i] = MemberStatus{Member: m, Answers: answers, LastContact: last.at, LastLog: last.lastLog}
+		survey.Members[i] = MemberStatus{Member: m, Answers: now.Sub(last.at) < window, LastContact: last.at, LastLog: last.lastLog}
+		if !last.at.IsZero() && last.lastLog >= entry {
+			continue
+		}
 		if began.IsZero() {
 			began = now
 		}
-		if began.Before(since) {
-			began = since
+		if began.Before(asked) {
+			began = asked
 		}
-		settled = settled && (answers || now.After(began.Add(d.cfg.answerWindow())))
+		settled = settled && now.Sub(began) >= window
 	}
 	return survey, settled, nil
 }

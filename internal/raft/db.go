@@ -589,9 +589,10 @@ func (d *DB) LeaderObservation() <-chan bool { return d.leaderCh }
 // LeaderInfo returns the current leader's id and bind address according
 // to local state. Both are empty if no leader is known (election in
 // progress). This is the local view — under network partition it can
-// disagree with other nodes for a brief window.
+// disagree with other nodes for a brief window. A node that was removed from
+// the group has no leader, whoever it heard from last.
 func (d *DB) LeaderInfo() (id, addr string) {
-	if d.raft == nil {
+	if d.raft == nil || d.removed() {
 		return "", ""
 	}
 	rawAddr, rawID := d.raft.LeaderWithID()

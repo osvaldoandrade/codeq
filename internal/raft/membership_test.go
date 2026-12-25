@@ -183,7 +183,7 @@ func TestOnlyTheLeaderChangesTheMembers(t *testing.T) {
 		"demote":   func() error { _, err := follower.DemoteVoter(ctx, leader.SelfID(), 0); return err },
 		"remove":   func() error { _, err := follower.RemoveServer(ctx, leader.SelfID(), 0); return err },
 		"transfer": func() error { return follower.TransferLeadership(ctx, follower.SelfID()) },
-		"survey":   func() error { _, err := follower.Survey(ctx, time.Now()); return err },
+		"survey":   func() error { _, err := follower.Survey(ctx, 0); return err },
 	} {
 		if err := call(); !errors.Is(err, ErrNotLeader) || !errors.Is(err, domain.ErrLeaderUnavailable) {
 			t.Errorf("%s on a follower: %v, want ErrNotLeader with leader_unavailable", name, err)
@@ -212,8 +212,13 @@ func TestARemovedMemberCanBeAddedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]bool{rest[0].SelfID(): true, rest[1].SelfID(): true}
-	for _, v := range rest {
+	for _, v := range voters {
 		v.awaitVotes(t, want)
+	}
+	// It has heard from the leader an instant ago, and must not send anybody
+	// there any more.
+	if id, addr := gone.LeaderInfo(); id != "" || addr != "" {
+		t.Fatalf("the removed member follows %s at %s", id, addr)
 	}
 	write(t, rest, 21, 40)
 	if again, err := leader.RemoveServer(ctx, gone.SelfID(), index); err != nil || again <= index {
@@ -264,38 +269,70 @@ func TestSurveyTellsWhoIsThere(t *testing.T) {
 	write(t, voters, 1, 10)
 	leader, ctx := leaderOf(t, voters), testContext(t)
 
-	survey, err := leader.Survey(ctx, time.Now())
+	entry, err := leader.FenceConfiguration(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(survey.Members) != 3 {
+	survey, err := leader.Survey(ctx, entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(survey.Members) != 3 || survey.LastIndex < entry {
 		t.Fatalf("a survey of three voters: %+v", survey)
 	}
 	for i, m := range survey.Members {
-		if m.ID != voters[i].SelfID() || m.Addr != voters[i].cfg.BindAddr || !m.Voter || !m.Answers || m.LastContact.IsZero() || m.LastLog == 0 {
-			t.Errorf("member %d: %+v, want it to answer", i, m)
+		if m.ID != voters[i].SelfID() || m.Addr != voters[i].cfg.BindAddr || !m.Voter || !m.Answers || m.LastContact.IsZero() || m.LastLog < entry {
+			t.Errorf("member %d: %+v, want it to answer and to have entry %d", i, m, entry)
 		}
 	}
 
 	gone := voters[slices.IndexFunc(voters, func(v *raftVoter) bool { return v != leader })]
-	left := time.Now()
 	gone.stop(t)
-	if survey, err = leader.Survey(ctx, time.Now()); err != nil {
+	if entry, err = leader.FenceConfiguration(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if survey, err = leader.Survey(ctx, entry); err != nil {
 		t.Fatal(err)
 	}
 	for _, m := range survey.Members {
-		if m.Answers == (m.ID == gone.cfg.SelfID) {
-			t.Errorf("after %s has gone: %+v", gone.cfg.SelfID, m)
-		}
-		if m.ID == gone.cfg.SelfID && (m.LastContact.IsZero() || m.LastContact.After(left.Add(time.Second))) {
-			t.Errorf("%s answered last at %s, it stopped at %s", m.ID, m.LastContact, left)
+		if there := m.ID != gone.cfg.SelfID; m.Answers != there || (m.LastLog >= entry) != there || m.LastContact.IsZero() {
+			t.Errorf("after %s has gone: %+v, the entry is %d", gone.cfg.SelfID, m, entry)
 		}
 	}
-	// It answered a moment ago still counts for who only wants to show it.
-	short, cancel := context.WithCancel(ctx)
+	// Whoever only shows the members does not wait for the one that is gone.
+	asked := time.Now()
+	if _, err := leader.Survey(ctx, 0); err != nil || time.Since(asked) > leader.cfg.answerWindow()/2 {
+		t.Errorf("a survey to look at took %s: %v", time.Since(asked), err)
+	}
+	left, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := leader.Survey(short, time.Now().Add(time.Hour)); !errors.Is(err, context.Canceled) {
+	if _, err := leader.Survey(left, entry+1000); !errors.Is(err, context.Canceled) {
 		t.Errorf("a survey whose caller has left: %v", err)
+	}
+}
+
+// A member can answer every heartbeat and get nothing of the log. A survey
+// must not take it for one that could confirm a write.
+func TestSurveyTellsWhoGetsTheLog(t *testing.T) {
+	voters := startVoters(t, 3, false)
+	write(t, voters, 1, 10)
+	leader, ctx := leaderOf(t, voters), testContext(t)
+	starved := voters[slices.IndexFunc(voters, func(v *raftVoter) bool { return v != leader })]
+	starved.awaitState(t, written(10))
+	leader.network.starve(starved.cfg.BindAddr)
+
+	entry, err := leader.FenceConfiguration(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	survey, err := leader.Survey(ctx, entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range survey.Members {
+		if gets := m.ID != starved.SelfID(); !m.Answers || (m.LastLog >= entry) != gets {
+			t.Errorf("%s gets no log: %+v, the entry is %d", starved.SelfID(), m, entry)
+		}
 	}
 }
 

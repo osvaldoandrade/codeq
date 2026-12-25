@@ -1,6 +1,7 @@
 package raft
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net"
@@ -15,6 +16,8 @@ import (
 type memoryNetwork struct {
 	mu    sync.Mutex
 	nodes map[string]*endpoint
+	// starved is the address that no log entry reaches, or "".
+	starved string
 }
 
 // endpoint is a voter's place in the network while the voter runs. Closing it
@@ -39,7 +42,8 @@ func (n *memoryNetwork) join(address string) *endpoint {
 }
 
 func (e *endpoint) Dial(to hraft.ServerAddress, timeout time.Duration) (net.Conn, error) {
-	near, far := net.Pipe()
+	pipe, far := net.Pipe()
+	near := &memoryConn{Conn: pipe, network: e.network, to: string(to)}
 	e.network.mu.Lock()
 	peer := e.network.nodes[string(to)]
 	if peer != nil {
@@ -58,6 +62,36 @@ func (e *endpoint) Dial(to hraft.ServerAddress, timeout time.Duration) (net.Conn
 	case <-time.After(timeout):
 		return nil, fmt.Errorf("dial %s: timed out", to)
 	}
+}
+
+// starve loses every log entry on its way to an address from now on, and lets
+// the heartbeats through.
+func (n *memoryNetwork) starve(address string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.starved = address
+}
+
+func (n *memoryNetwork) starves(address string) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.starved == address
+}
+
+// memoryConn is the end of a connection that opened it, which is the one that
+// sends requests.
+type memoryConn struct {
+	net.Conn
+	network *memoryNetwork
+	to      string
+}
+
+func (c *memoryConn) Write(request []byte) (int, error) {
+	// Raft sends the names of the fields of an entry along with the entry.
+	if bytes.Contains(request, []byte("AppendedAt")) && c.network.starves(c.to) {
+		return len(request), nil
+	}
+	return c.Conn.Write(request)
 }
 
 func (e *endpoint) Accept() (net.Conn, error) {
