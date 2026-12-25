@@ -72,6 +72,7 @@ refused like any other create.
 | The `metadata` of a task | 16 entries, with keys of 64 characters and values of 256 bytes ([the rule](../README.md#put-metadata-on-a-task)) | `400 invalid_request` |
 | A page of a task listing | 500 tasks | `400 invalid_request` |
 | What a listing with a `metadata` filter reads | The page ends after 5,000 tasks, however few of them match, and has a `nextCursor` | none |
+| What a listing of `completed`, `failed` or `cancelled` tasks looks at | The page ends after 10,000 finished tasks of a shard, however few of them have that status, and has a `nextCursor` | none |
 | A requeue of a dead-letter queue | 1000 tasks per call | `400 invalid_request` |
 | `waitSeconds` of a claim and of a result | Longer waits end after 30 and 60 seconds | none |
 | `delaySeconds` of a nack or a defer | A longer delay is `backoffMaxSeconds`; the answer says which delay was applied | none |

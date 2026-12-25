@@ -17,7 +17,7 @@ import (
 
 func (f *countFixture) deferTask(t *testing.T, task *domain.Task, delaySeconds int, limits coretask.Limits) coretask.Returned {
 	t.Helper()
-	returned, err := f.repo.Defer(context.Background(), task.ID, countWorker, countTenant, delaySeconds, limits)
+	returned, err := f.repo.Defer(context.Background(), task.ID, countWorker, countTenant, coretask.Deferral{DelaySeconds: delaySeconds}, limits)
 	if err != nil {
 		t.Fatalf("defer: %v", err)
 	}
@@ -175,7 +175,7 @@ func TestDeferredTaskStillExpires(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("claim: %v %v", ok, err)
 	}
-	if _, err := repo.Defer(ctx, claimed.ID, absoluteTestWorker, "tenant-a", 7*24*3600, coretask.Limits{}); err != nil {
+	if _, err := repo.Defer(ctx, claimed.ID, absoluteTestWorker, "tenant-a", coretask.Deferral{DelaySeconds: 7 * 24 * 3600}, coretask.Limits{}); err != nil {
 		t.Fatalf("defer: %v", err)
 	}
 	waiting, err := repo.Get(ctx, task.ID)

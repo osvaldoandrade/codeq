@@ -19,7 +19,7 @@ import (
 // The words queue keys use for their states. A command and a tenant may be
 // called like one, and every key has to be read back to what it was written
 // for all the same.
-var stateWords = []string{"pending", "delayed", "inprog", "dlq"}
+var stateWords = []string{"pending", "delayed", "inprog", "dlq", "done"}
 
 // awkwardTenants are the tenants of these tests. Two of them have the length
 // that lets a tenant and a state fill the eight bytes of a sequence.
@@ -69,7 +69,7 @@ func TestEveryKeyIsReadBackToWhatItWasWrittenFor(t *testing.T) {
 	scores := []uint64{0, uint64(time.Now().Unix()), spells("\x00\x00\x00\x00/dlq"), spells("\x00\x00\x00\x01/dlq"), 253402300799} // the last second of the year 9999
 	noScores := []uint64{1 << 40, spells("acme/dlq"), spells("a/ab/dlq"), spells("_/inprog"), math.MaxUint64}
 	// A command from before the rule for names may hold the byte of a priority.
-	raw := []domain.Command{"/", "a/", "/a", "a//b", "GENERATE_Master", "a/b/pending/\t", "a/b/pending/\t/c", "a/b/delayed/\x00\x00\x00"}
+	raw := []domain.Command{"/", "a/", "/a", "a//b", "GENERATE_Master", "a/b/pending/\t", "a/b/pending/\t/c", "a/b/delayed/\x00\x00\x00", "a/b/done/\x00\x00\x00"}
 
 	for i, cmd := range append(raw, awkwardCommands()...) {
 		for _, tenant := range awkwardTenants() {
@@ -102,6 +102,7 @@ func TestEveryKeyIsReadBackToWhatItWasWrittenFor(t *testing.T) {
 				}
 				for _, n := range scores {
 					check(KeyDelayed(cmd, tenant, n, id), written{state: domain.QueueStateDelayed, order: n, id: id}, unsure)
+					check(KeyDone(cmd, tenant, n, id), written{state: queuekey.Finished, order: n, id: id}, unsure)
 				}
 				for _, n := range noScores {
 					check(KeyDelayed(cmd, tenant, n, id), written{state: domain.QueueStateDelayed, order: n, id: id}, true)
@@ -171,10 +172,12 @@ func (q queueFixture) expectFound(t *testing.T, repo *TaskRepository, when strin
 }
 
 // awkwardStore is a store with a queue of every awkward name for every awkward
-// tenant. Many of their keys lie below the prefix of another queue.
+// tenant. Many of their keys lie below the prefix of another queue. The failed
+// task of each queue is among its finished ones, too.
 func awkwardStore(t *testing.T) (*DB, *TaskRepository, []queueFixture) {
 	t.Helper()
 	db := openTestDB(t)
+	keepFinished(db)
 	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
 	var queues []queueFixture
 	for _, cmd := range awkwardCommands() {
@@ -253,6 +256,7 @@ func TestAQueueTouchesOnlyItsOwnEntries(t *testing.T) {
 			}
 			for state, id := range map[domain.QueueState]string{
 				domain.QueueStateReady: q.ready, domain.QueueStateDelayed: q.later, domain.QueueStateInProgress: q.leased, domain.QueueStateDLQ: q.failed,
+				domain.QueueStateFailed: q.failed,
 			} {
 				page, err := repo.ListTasks(ctx, q.cmd, q.tenant, state, nil, 1, "")
 				if err != nil || len(page.Tasks) != 1 || page.Tasks[0].ID != id || page.NextCursor != "" {

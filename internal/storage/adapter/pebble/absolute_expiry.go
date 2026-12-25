@@ -608,10 +608,11 @@ func (d *DB) purgeRestoredReferences(b *pebbledb.Batch, task *domain.Task) error
 			return err
 		}
 	}
-	if err := b.Delete(KeyInprog(task.Command, task.TenantID, task.ID), nil); err != nil {
-		return err
-	}
-	return b.Delete(KeyDLQ(task.Command, task.TenantID, task.ID), nil)
+	return errors.Join(
+		b.Delete(KeyInprog(task.Command, task.TenantID, task.ID), nil),
+		b.Delete(KeyDLQ(task.Command, task.TenantID, task.ID), nil),
+		stageUnlist(b, task),
+	)
 }
 
 func (d *DB) purgeRestoredRange(b *pebbledb.Batch, id string, lo, hi []byte) error {

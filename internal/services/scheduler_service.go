@@ -424,20 +424,24 @@ func (s *schedulerService) NackTask(ctx context.Context, taskID, workerID, tenan
 
 // DeferTask gives back a task workerID of tenantID holds and did not run.
 func (s *schedulerService) DeferTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (coretask.Returned, error) {
-	if err := namedWorker(workerID); err != nil {
-		return coretask.Returned{}, err
-	}
-	returned, err := s.repo.Defer(ctx, taskID, workerID, tenantID, s.returnDelay(delaySeconds), s.deliveryLimits())
-	if err == nil {
-		slog.DebugContext(ctx, "task given back unused", "task", taskID, "tenant", tenantID, "worker", workerID,
-			"reason", reason, "delaySeconds", returned.DelaySeconds, "deferrals", returned.Deferrals())
-	}
-	return s.finishReturn(ctx, returned, err)
+	return s.giveBack(ctx, taskID, workerID, tenantID, coretask.Deferral{DelaySeconds: s.returnDelay(delaySeconds), Reason: reason})
 }
 
 // Abandon gives a task workerID of tenantID holds back to the ready queue.
 func (s *schedulerService) Abandon(ctx context.Context, taskID, workerID, tenantID string) (coretask.Returned, error) {
-	return s.DeferTask(ctx, taskID, workerID, tenantID, 0, "abandoned")
+	return s.giveBack(ctx, taskID, workerID, tenantID, coretask.Deferral{Abandoned: true})
+}
+
+func (s *schedulerService) giveBack(ctx context.Context, taskID, workerID, tenantID string, deferral coretask.Deferral) (coretask.Returned, error) {
+	if err := namedWorker(workerID); err != nil {
+		return coretask.Returned{}, err
+	}
+	returned, err := s.repo.Defer(ctx, taskID, workerID, tenantID, deferral, s.deliveryLimits())
+	if err == nil {
+		slog.DebugContext(ctx, "task given back unused", "task", taskID, "tenant", tenantID, "worker", workerID,
+			"outcome", deferral.Outcome(), "reason", deferral.Reason, "delaySeconds", returned.DelaySeconds, "deferrals", returned.Deferrals())
+	}
+	return s.finishReturn(ctx, returned, err)
 }
 
 // releaseTimeout bounds one ReleaseClaims. Nobody waits for it, but it keeps a

@@ -1,14 +1,15 @@
 // Package queuekey reads the keys of the queue index, which has one key per
-// queued task:
+// queued task and one per finished task:
 //
 //	codeq/q/<command>/<tenant>/pending/<priority>/<sequence>/<id>
 //	codeq/q/<command>/<tenant>/delayed/<score>/<id>
 //	codeq/q/<command>/<tenant>/inprog/<id>
 //	codeq/q/<command>/<tenant>/dlq/<id>
+//	codeq/q/<command>/<tenant>/done/<time>/<id>
 //
-// The priority is one byte, the sequence and the score are eight, all of them
-// raw. The storage adapter writes the keys (KeyPending and its neighbors).
-// Whoever takes one apart does it here.
+// The priority is one byte, the sequence, the score and the time are eight, all
+// of them raw. The storage adapter writes the keys (KeyPending and its
+// neighbors). Whoever takes one apart does it here.
 //
 // The names in a key can look like its structure. A command and a tenant may
 // be called "pending", and a command stored before v0.6.0 may hold slashes
@@ -39,21 +40,27 @@ const (
 	Prefix = "codeq/q/"
 
 	// Pending, Delayed, Inprog and DLQ stand behind the tenant, one for each
-	// state of a queued task.
+	// state of a queued task, and Done for a finished one.
 	Pending = "/pending/"
 	Delayed = "/delayed/"
 	Inprog  = "/inprog/"
 	DLQ     = "/dlq/"
+	Done    = "/done/"
 
 	// NoTenant stands for the tenant of a task that has none.
 	NoTenant = "_"
 
+	// TimeEnd is past every score and every time in a key: they are seconds
+	// since 1970, and no time a client can send is later than the year 9999.
+	TimeEnd = 1 << 40
+
 	taskPrefix = "codeq/tasks/"
 	orderLen   = 8
-	// scoreEnd is past every score: a score is a time in seconds since 1970,
-	// and no time a client can send is later than the year 9999.
-	scoreEnd = 1 << 40
 )
+
+// Finished is the state of the key of a finished task. No listing asks for it:
+// how the task ended is not in the key but in its value.
+const Finished domain.QueueState = "finished"
 
 // Entry is a key of the index, taken apart. Command, Tenant and ID point into
 // the key.
@@ -62,8 +69,10 @@ type Entry struct {
 	Tenant   []byte // empty for a task without a tenant
 	State    domain.QueueState
 	Priority int    // of a ready task
-	Order    uint64 // the sequence of a ready task, the score of a delayed one
+	Order    uint64 // the sequence of a ready task, the score of a delayed one, the time a finished one ended at
 	ID       []byte
+
+	prefix []byte // what all keys of this queue and state start with
 }
 
 // Read reads a key of the index back to what it was written for. It reports
@@ -76,12 +85,11 @@ func Read(key []byte, get func(key []byte) ([]byte, error)) (Entry, bool) {
 	if len(key) < len(Prefix) || string(key[:len(Prefix)]) != Prefix {
 		return Entry{}, false
 	}
-	key = key[len(Prefix):]
 	end := bytes.LastIndexByte(key, '/') + 1
 	if end == len(key) {
 		return Entry{}, false
 	}
-	head, id := key[:end], key[end:]
+	head, id := key[len(Prefix):end], key[end:]
 	var likelier Entry
 	found := false
 	for as := range readings {
@@ -93,7 +101,7 @@ func Read(key []byte, get func(key []byte) ([]byte, error)) (Entry, bool) {
 		if !ok {
 			continue
 		}
-		entry.ID = id
+		entry.ID, entry.prefix = id, key[:len(Prefix)+at+len(readings[as].mark)]
 		if found { // there is no key with three readings
 			if entry.isOfTask(get) {
 				return entry, true
@@ -103,6 +111,24 @@ func Read(key []byte, get func(key []byte) ([]byte, error)) (Entry, bool) {
 		likelier, found = entry, true
 	}
 	return likelier, found
+}
+
+// Behind returns a key behind all entries of the queue and the state of e, for
+// whoever does not want to read them one by one. It sorts before the names of
+// old commands that lie below the same prefix ("a/b/done/c" below the finished
+// tasks of command a and tenant b): a priority and a score start with a byte
+// below ten, the time of a finished task with three zero bytes, and only a name
+// with such control characters does too. For a leased task and a dead letter it
+// returns nil, because their IDs sort among those names.
+func (e *Entry) Behind() []byte {
+	switch e.State {
+	case domain.QueueStateReady, domain.QueueStateDelayed:
+		return append(bytes.Clone(e.prefix), coretask.MaxPriority+1)
+	case Finished:
+		return binary.BigEndian.AppendUint64(bytes.Clone(e.prefix), TimeEnd)
+	default:
+		return nil
+	}
 }
 
 // isOfTask reports whether the body of the task names the queue of e.
@@ -133,6 +159,7 @@ type reading struct {
 var readings = [...]reading{
 	{state: domain.QueueStateReady, mark: Pending, fixed: 1 + 1 + orderLen + 1}, // <priority>/<sequence>/
 	{state: domain.QueueStateDelayed, mark: Delayed, fixed: orderLen + 1},       // <score>/
+	{state: Finished, mark: Done, fixed: orderLen + 1},                          // <time>/
 	{state: domain.QueueStateInProgress, mark: Inprog},
 	{state: domain.QueueStateDLQ, mark: DLQ},
 	{state: domain.QueueStateDelayed, mark: Delayed, fixed: orderLen + 1, late: true},
@@ -162,12 +189,12 @@ func (r *reading) entry(head []byte, at int) (Entry, bool) {
 			return Entry{}, false
 		}
 		e.Priority, e.Order = int(fixed[0]), binary.BigEndian.Uint64(fixed[2:])
-	case domain.QueueStateDelayed:
+	case domain.QueueStateDelayed, Finished:
 		e.Order = binary.BigEndian.Uint64(fixed)
-		if (e.Order >= scoreEnd) != r.late {
+		if (e.Order >= TimeEnd) != r.late {
 			return Entry{}, false
 		}
-	case domain.QueueStateInProgress, domain.QueueStateDLQ:
+	default: // the key of a leased task and of a dead letter has nothing more
 	}
 	return e, true
 }

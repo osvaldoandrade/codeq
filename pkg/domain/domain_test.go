@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"errors"
 	"testing"
 )
 
@@ -250,5 +251,28 @@ func TestSubmitResultRequestFields(t *testing.T) {
 	}
 	if len(req.Artifacts) != 1 {
 		t.Errorf("Expected 1 artifact, got %d", len(req.Artifacts))
+	}
+}
+
+func TestQueueStatesNameWhatTheyList(t *testing.T) {
+	finished := map[QueueState]TaskStatus{QueueStateCompleted: StatusCompleted, QueueStateFailed: StatusFailed, QueueStateCancelled: StatusCancelled}
+	for _, state := range []QueueState{QueueStateReady, QueueStateDelayed, QueueStateInProgress, QueueStateDLQ, QueueStateCompleted, QueueStateFailed, QueueStateCancelled} {
+		if got, err := ParseQueueState(string(state)); err != nil || got != state {
+			t.Errorf("ParseQueueState(%q) = %q, %v", state, got, err)
+		}
+		status, ended := state.FinishedStatus()
+		if want, ok := finished[state]; ended != ok || status != want || ended && !status.Finished() {
+			t.Errorf("%q lists tasks with the status %q, finished=%v", state, status, ended)
+		}
+	}
+	for _, state := range []string{"", "COMPLETED", "done", "pending"} {
+		if _, err := ParseQueueState(state); !errors.Is(err, ErrInvalidQueueState) {
+			t.Errorf("ParseQueueState(%q) = %v", state, err)
+		}
+	}
+	for _, status := range []TaskStatus{StatusPending, StatusInProgress, ""} {
+		if status.Finished() {
+			t.Errorf("%q counts as finished", status)
+		}
 	}
 }

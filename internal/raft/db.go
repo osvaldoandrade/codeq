@@ -643,7 +643,8 @@ func (d *DB) WaitFollower(ctx context.Context) error {
 func (d *DB) NextSeq() uint64 { return d.seq.Add(1) }
 
 // recoverSeq goes through the queue index for the highest sequence in use, as
-// the storage adapter does.
+// the storage adapter does. It steps over the finished tasks of a queue, which
+// have none and can be millions.
 func (d *DB) recoverSeq() error {
 	iter, err := d.pebble.NewIter(&pebbledb.IterOptions{
 		LowerBound: []byte(queuekey.Prefix),
@@ -655,10 +656,16 @@ func (d *DB) recoverSeq() error {
 	defer iter.Close()
 
 	var maxSeq uint64
-	for valid := iter.First(); valid; valid = iter.Next() {
-		if entry, ok := queuekey.Read(iter.Key(), d.Get); ok && entry.State == domain.QueueStateReady {
+	for valid := iter.First(); valid; {
+		entry, _ := queuekey.Read(iter.Key(), d.Get)
+		if entry.State == queuekey.Finished {
+			valid = iter.SeekGE(entry.Behind())
+			continue
+		}
+		if entry.State == domain.QueueStateReady {
 			maxSeq = max(maxSeq, entry.Order)
 		}
+		valid = iter.Next()
 	}
 	d.seq.Store(maxSeq)
 	return iter.Error()

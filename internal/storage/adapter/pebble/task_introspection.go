@@ -89,9 +89,10 @@ func (r *TaskRepository) countPlainCommands(tenantID string, counts map[string]a
 			continue
 		}
 		prefix := append(append([]byte(nil), first...), tenant...)
-		for valid = it.SeekGE(prefix); valid && bytes.HasPrefix(it.Key(), prefix); valid = it.Next() {
+		var entry queuekey.Entry
+		for valid = it.SeekGE(prefix); valid && bytes.HasPrefix(it.Key(), prefix); valid = past(it, entry) {
 			// An old command can start with these two segments.
-			if entry, ok := r.db.entryOf(it.Key()); ok && bytes.IndexByte(entry.Command, '/') < 0 {
+			if entry, ok = r.db.entryOf(it.Key()); ok && bytes.IndexByte(entry.Command, '/') < 0 {
 				countIn(counts, entry)
 			}
 		}
@@ -124,19 +125,25 @@ func (r *TaskRepository) AdminQueuesAllTenants(ctx context.Context) (map[string]
 	defer it.Close()
 
 	out := make(map[string]any)
-	for valid := it.First(); valid; valid = it.Next() {
+	var entry queuekey.Entry
+	for valid := it.First(); valid; valid = past(it, entry) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if entry, ok := r.db.entryOf(it.Key()); ok {
+		var ok bool
+		if entry, ok = r.db.entryOf(it.Key()); ok {
 			countIn(out, entry)
 		}
 	}
 	return out, it.Error()
 }
 
-// countIn adds one to the count of the entry's queue.
+// countIn adds one to the count of the entry's queue. A finished task is in
+// none.
 func countIn(counts map[string]any, entry queuekey.Entry) {
+	if entry.State == queuekey.Finished {
+		return
+	}
 	label := entryLabel(entry)
 	// A missing count reads as zero.
 	prev, _ := counts[label].(int64)
@@ -159,8 +166,9 @@ func entryLabel(entry queuekey.Entry) string {
 		return label + ":inprog"
 	case domain.QueueStateDLQ:
 		return label + ":dlq"
+	default:
+		return label
 	}
-	return label
 }
 
 // CleanupExpired sweeps the ttl_index for entries older than `before`.
@@ -288,19 +296,10 @@ func dropExpiredBodies(db *DB, hits []ttlHit) (int, error) {
 		if err = b.Delete(hit.key, nil); err != nil {
 			return 0, err
 		}
-		if task.Status != domain.StatusCompleted && task.Status != domain.StatusFailed {
+		if !task.Status.Finished() {
 			continue
 		}
-		if err := b.Delete(KeyTask(hit.id), nil); err != nil {
-			return 0, err
-		}
-		// The result belongs to the reaped body. Keeping it leaked one
-		// record per completed task forever and handed it to a later
-		// task that reuses the ID (ADR-0008) before its own result.
-		if err := b.Delete(KeyResult(hit.id), nil); err != nil {
-			return 0, err
-		}
-		if err := dropDeadLetterEntry(b, &task); err != nil {
+		if err := stageRemoval(b, &task); err != nil {
 			return 0, err
 		}
 		dropped = append(dropped, hit.id)

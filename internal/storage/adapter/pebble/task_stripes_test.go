@@ -67,6 +67,7 @@ func interleaveAt(db *DB, at func(window func()), first, second func() error) (f
 // and changed.
 type changeFixture struct {
 	*countFixture
+	t       *testing.T
 	results *ResultRepository
 	runs    int
 }
@@ -75,7 +76,9 @@ func newChangeFixture(t *testing.T) *changeFixture {
 	t.Helper()
 	counted := newCountFixture(t)
 	counted.reaper.now = counted.repo.clock
-	return &changeFixture{countFixture: counted, results: NewResultRepository(counted.db, time.UTC)}
+	results := NewResultRepository(counted.db, time.UTC)
+	results.clock = counted.repo.clock
+	return &changeFixture{countFixture: counted, t: t, results: results}
 }
 
 // withoutBackoff makes a task whose lease ran out due again at once, in the
@@ -131,7 +134,7 @@ var (
 		return f.repo.Heartbeat(context.Background(), task.id, countWorker, countTenant, 600)
 	}}
 	deferIt = change{"defer", func(f *changeFixture, task changed) error {
-		_, err := f.repo.Defer(context.Background(), task.id, countWorker, countTenant, 0, coretask.Limits{MaxAttempts: 3})
+		_, err := f.repo.Defer(context.Background(), task.id, countWorker, countTenant, coretask.Deferral{}, coretask.Limits{MaxAttempts: 3})
 		return err
 	}}
 	sweepIt = change{"sweep of the reaper", func(f *changeFixture, task changed) error {
@@ -367,8 +370,8 @@ func (f *changeFixture) describe(t *testing.T, task changed) string {
 		return fmt.Sprintf("%s, entries %v, leased %v", codeOf(err), f.entries(t, task), leased)
 	}
 	kinds := f.entries(t, task)
-	state := fmt.Sprintf("%s at %s, worker %q, lease ends %v, attempts %d, deferrals %d, error %q, progress %s, result %v, entries %v, leased %v",
-		got.Status, got.LastKnownLocation, got.WorkerID, got.LeaseUntil != "", got.Attempts, got.Deferrals, got.Error, got.Progress, stored(t, f.db, KeyResult(task.id)), kinds, leased)
+	state := fmt.Sprintf("%s at %s, worker %q, lease ends %v, claimed %v, finished %v, attempts %d, deferrals %d, error %q, progress %s, result %v, entries %v, leased %v, log %v",
+		got.Status, got.LastKnownLocation, got.WorkerID, got.LeaseUntil != "", got.ClaimedAt != nil, got.FinishedAt != nil, got.Attempts, got.Deferrals, got.Error, got.Progress, stored(t, f.db, KeyResult(task.id)), kinds, leased, ends(got.AttemptLog))
 	if got.Status == domain.StatusPending {
 		f.skew += time.Hour // whatever it waits for is over
 		if again := f.claim(t, task.cmd); again == nil || again.ID != task.id {
@@ -381,9 +384,20 @@ func (f *changeFixture) describe(t *testing.T, task changed) string {
 // TestTwoChangesOfATaskEndLikeOneAfterTheOther puts every change of a task into
 // the window between the read and the commit of every other one, from every
 // state in which both are possible. Task, index entries, lease and answers must
-// come out as if one had run after the other, in either order.
+// come out as if one had run after the other, in either order. It does so while
+// the store keeps the finished index and the attempt logs, and while it does not
+// yet.
 func TestTwoChangesOfATaskEndLikeOneAfterTheOther(t *testing.T) {
-	f := newChangeFixture(t)
+	t.Run("as v0.6.0 stores tasks", func(t *testing.T) { testTwoChangesOfATask(t, newChangeFixture(t)) })
+	t.Run("with the finished index", func(t *testing.T) {
+		f := newFinishFixture(t)
+		testTwoChangesOfATask(t, f)
+		checkFinishedIndex(t, f.db)
+	})
+}
+
+func testTwoChangesOfATask(t *testing.T, f *changeFixture) {
+	t.Helper()
 	for _, from := range taskStates {
 		t.Run(from.name, func(t *testing.T) {
 			// run brings a new task into the state and changes it twice.

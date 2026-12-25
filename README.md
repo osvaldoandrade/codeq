@@ -259,6 +259,38 @@ moves `expiresAt`.
 A server older than v0.6.0 answers `404` on `/defer` without the error code
 `task_not_found`. A client that has to work with both falls back to `nack`.
 
+### See how the attempts of a task ended
+
+A task remembers its last ten attempts in `attemptLog`, the oldest first.
+`GET /v1/codeq/tasks/<id>` and the listings show it; a worker does not get it
+with its claim:
+
+```json
+"attemptLog": [
+  {"n": 1, "workerId": "worker-7", "claimedAt": "2026-12-25T10:00:00.2Z",
+   "endedAt": "2026-12-25T10:00:03.7Z", "outcome": "nack", "error": "no disk"},
+  {"n": 2, "workerId": "worker-3", "claimedAt": "2026-12-25T10:00:09.1Z",
+   "endedAt": "2026-12-25T10:00:21.4Z", "outcome": "completed"}
+]
+```
+
+| `outcome` | How the attempt ended |
+|---|---|
+| `completed`, `failed` | the worker submitted a result with that status; `error` is the one of the result |
+| `nack` | the worker gave the task back because its run failed; `error` is the `reason` |
+| `deferred` | the worker gave the task back without running it; `error` is the `reason`, or `UNDELIVERED` when the claim did not reach the worker and the server took it back |
+| `abandoned` | the worker gave up the task |
+| `lease_expired` | the lease ran out |
+| `cancelled` | the task was cancelled while the worker held it |
+
+`n` is what `attempts` was during the attempt. An attempt that did not count
+gives its number to the next one, and a requeue from the dead-letter queue
+starts again at 1 and keeps the log. An `error` over 1 KiB is cut in the log. A
+task in progress shows since when in `claimedAt`, and a finished one when it
+ended in `finishedAt`. All of this starts at
+[cluster version](docs/upgrading.md#the-cluster-version) 2, when every node runs
+v0.7.0; an attempt that was claimed before has no `claimedAt`.
+
 ### Errors and limits
 
 Every error response has the same body, with a stable code to match on and a
@@ -408,7 +440,8 @@ node of the cluster still runs a release before v0.7.0, topic operations answer
 
 An admin, or a token with `codeq:queues:read`, can page through the tasks of one
 queue state of its tenant — `ready` (claim order), `delayed`, `inProgress` or
-`dlq`:
+`dlq` — and through the ones that finished as `completed`, `failed` or
+`cancelled`:
 
 ```bash
 curl 'http://localhost:8080/v1/codeq/admin/queues/GENERATE_MASTER/tasks?state=inProgress&limit=100' \
@@ -417,12 +450,27 @@ curl 'http://localhost:8080/v1/codeq/admin/queues/GENERATE_MASTER/tasks?state=in
 
 The response is `{"tasks":[…],"nextCursor":"…"}`; pass `cursor=<nextCursor>`
 to get the next page until `nextCursor` is absent. `limit` defaults to 100
-(max 500). See [ADR 0005](docs/adr/0005-list-tasks-by-queue-state.md).
+(max 500). A page can hold fewer tasks than that, or none, and still have a
+`nextCursor`. See [ADR 0005](docs/adr/0005-list-tasks-by-queue-state.md).
+
+Finished tasks come in the order they finished in, the last ones first and to
+the second. `failed` shows the tasks of `dlq` in that order, because every
+failed task is dead-lettered. They are listed until retention removes them. The
+completed tasks of a topic with absolute expiry are not listed, because they
+leave nothing behind
+([ADR 0012](docs/adr/0012-acknowledged-absolute-tasks-leave-nothing.md)). The
+three states answer `503` `feature_unavailable` below
+[cluster version](docs/upgrading.md#the-cluster-version) 2, and tasks that
+finished before the cluster reached it are not listed.
+
+The listing costs one more entry in the store for each finished task until
+retention removes it. With the time it finished and the log of a single attempt
+that is about 300 bytes per task.
 
 `metadata.<key>=<value>` lists only the tasks with that
-[metadata](#put-metadata-on-a-task). Repeat it with other keys to narrow the
-listing: a task has to match all of them, exactly. Percent-encode a `+` or a `%`
-in a key or a value.
+[metadata](#put-metadata-on-a-task), in every state. Repeat it with other keys to
+narrow the listing: a task has to match all of them, exactly. Percent-encode a
+`+` or a `%` in a key or a value.
 
 ```bash
 curl 'http://localhost:8080/v1/codeq/admin/queues/SEND_INVOICE/tasks?state=dlq&metadata.owner=billing&metadata.kind=invoice' \

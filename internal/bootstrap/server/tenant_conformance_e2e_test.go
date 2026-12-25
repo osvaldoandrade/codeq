@@ -88,7 +88,7 @@ const (
 var confCommands = []string{confReady, confDelayed, confClaimed, confDead, confDone}
 
 // confListings are the queue listings that show tenant A's tasks.
-var confListings = map[string]string{confReady: "ready", confDelayed: "delayed", confClaimed: "inProgress", confDead: "dlq"}
+var confListings = map[string]string{confReady: "ready", confDelayed: "delayed", confClaimed: "inProgress", confDead: "dlq", confDone: "completed"}
 
 // isolationWorld is the server with tenant A's objects in it and the tokens
 // of tenant B, who tries every route against them. Tenant C owns nothing.
@@ -857,7 +857,7 @@ func (w *isolationWorld) queueCountersCase() {
 // queueListingCase: every state of every command of tenant A lists nothing
 // for tenant B, and a cursor from tenant A's listing is no cursor for it.
 func (w *isolationWorld) queueListingCase() {
-	for _, state := range []string{"ready", "delayed", "inProgress", "dlq"} {
+	for _, state := range append([]string{"ready", "delayed", "inProgress", "dlq"}, finishedListings...) {
 		w.expectAsUnused(http.MethodGet, func(command string) string { return pathAdminQueues + "/" + command + "/tasks?state=" + state })
 	}
 	page := w.call(http.MethodGet, pathAdminQueues+"/"+confReady+"/tasks?state=ready&limit=1", w.adminA, nil)

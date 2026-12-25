@@ -16,6 +16,7 @@
 package pebble
 
 import (
+	"bytes"
 	"encoding/binary"
 	"strings"
 
@@ -39,6 +40,7 @@ import (
 //	codeq/q/<cmd>/<tenant>/inprog/<id>                       → ""
 //	codeq/q/<cmd>/<tenant>/delayed/<score_be8>/<id>          → ""
 //	codeq/q/<cmd>/<tenant>/dlq/<id>                          → ""
+//	codeq/q/<cmd>/<tenant>/done/<finished_unix_be8>/<id>     → status (task_finish.go)
 //
 //	codeq/_cluster                              → the cluster record, first shard only (cluster_store.go)
 //
@@ -59,6 +61,7 @@ const (
 	segInprog  = queuekey.Inprog
 	segDelayed = queuekey.Delayed
 	segDLQ     = queuekey.DLQ
+	segDone    = queuekey.Done
 
 	emptyTenant = queuekey.NoTenant
 )
@@ -199,6 +202,25 @@ func KeyDLQ(cmd domain.Command, tenantID, id string) []byte {
 func PrefixDLQ(cmd domain.Command, tenantID string) (lower, upper []byte) {
 	p := []byte(queueBase(cmd, tenantID) + segDLQ)
 	return p, prefixUpper(p)
+}
+
+// KeyDone orders the finished tasks of a queue by the second in which they
+// finished.
+func KeyDone(cmd domain.Command, tenantID string, finishedUnix uint64, id string) []byte {
+	base := queueBase(cmd, tenantID) + segDone
+	k := make([]byte, 0, len(base)+8+1+len(id))
+	k = append(k, base...)
+	k = append(k, be8(finishedUnix)...)
+	k = append(k, '/')
+	k = append(k, id...)
+	return k
+}
+
+// PrefixDone covers the finished tasks of a queue. The names of old commands
+// that lie below the same prefix ("a/b/done/c") come behind it.
+func PrefixDone(cmd domain.Command, tenantID string) (lower, upper []byte) {
+	p := []byte(queueBase(cmd, tenantID) + segDone)
+	return p, append(bytes.Clone(p), be8(queuekey.TimeEnd)...)
 }
 
 // PrefixTTL covers the entire ttl_index for the reaper.

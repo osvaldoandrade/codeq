@@ -31,6 +31,8 @@ type TaskRepository interface {
 	// EnqueueWithReady behaves like Enqueue but also reports whether this insert just
 	// transitioned the immediate pending queue from empty to non-empty.
 	EnqueueWithReady(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, bool, error)
+	// Claim leases a task to workerID. The task comes back without its attempt
+	// log, which is for those who follow the task and not for its worker.
 	Claim(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, inspectLimit int, maxAttemptsDefault int, tenantID string) (*domain.Task, bool, error)
 	// ClaimWaiter lets a claim wait for the queues of (commands, tenantID)
 	// when it finds nothing in them. The caller closes it.
@@ -51,7 +53,7 @@ type TaskRepository interface {
 	// Defer gives back a task the worker did not run. The delivery is undone
 	// and counts as a deferral; once the task has used up its deferrals, a
 	// Defer is a Nack.
-	Defer(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, limits coretask.Limits) (coretask.Returned, error)
+	Defer(ctx context.Context, taskID, workerID, tenantID string, deferral coretask.Deferral, limits coretask.Limits) (coretask.Returned, error)
 	// Release is Defer, without a delay, for a claim that did not reach its
 	// worker. claimed is the task as the claim returned it. When that delivery
 	// has ended meanwhile it changes nothing and fails like the lease-holder
@@ -73,8 +75,9 @@ type TaskRepository interface {
 	// ListTasks returns up to limit tasks of one (cmd, tenant) queue state,
 	// resuming after cursor (empty for the first page). See ADR 0005. It lists
 	// the tasks that carry every entry of metadata, or every task when metadata
-	// is empty. A filtered call reads a bounded number of tasks, so its page may
-	// be short, or empty, and still have a cursor.
+	// is empty. A filtered call reads a bounded number of tasks, and one for
+	// finished tasks a bounded number of entries, so its page may be short, or
+	// empty, and still have a cursor.
 	ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, metadata map[string]string, limit int, cursor string) (*domain.TaskPage, error)
 	// CleanupFinished removes up to limit finished (completed or failed)
 	// tasks of one tenant whose retention ended at or before the given time,

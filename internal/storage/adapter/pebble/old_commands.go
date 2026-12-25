@@ -7,8 +7,6 @@ import (
 	"sync"
 	"time"
 
-	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
-	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -47,8 +45,8 @@ func (d *DB) oldCommands() ([]domain.Command, error) {
 }
 
 // findOldCommands walks the index for the names of old commands. It jumps over
-// the ready and the delayed tasks of a queue, and reads the leased tasks and
-// the dead letters one by one.
+// the ready, the delayed and the finished tasks of a queue, and reads the
+// leased tasks and the dead letters one by one.
 func (d *DB) findOldCommands() ([]domain.Command, error) {
 	lower := []byte(pQueue)
 	it, err := d.Iter(lower, prefixUpper(lower))
@@ -64,7 +62,7 @@ func (d *DB) findOldCommands() ([]domain.Command, error) {
 		}
 		// A score that is no time can lie behind the target of the jump, and
 		// the walk must not go back.
-		if next := d.behindOrdered(entry); bytes.Compare(next, it.Key()) > 0 {
+		if next := entry.Behind(); bytes.Compare(next, it.Key()) > 0 {
 			valid = it.SeekGE(next)
 		} else {
 			valid = it.Next()
@@ -74,17 +72,4 @@ func (d *DB) findOldCommands() ([]domain.Command, error) {
 		return nil, err
 	}
 	return slices.Sorted(maps.Keys(names)), nil
-}
-
-// behindOrdered returns a key behind the ready or the delayed tasks of the
-// queue that entry is in, and before the names of old commands that lie below
-// the same prefix. A priority and a score start with a byte below ten, and
-// only a name with a control character there does too. For a leased task and a
-// dead letter it returns nil: their IDs sort among such names.
-func (d *DB) behindOrdered(entry queuekey.Entry) []byte {
-	if entry.State != domain.QueueStateReady && entry.State != domain.QueueStateDelayed {
-		return nil
-	}
-	prefix, _ := d.entriesOf(domain.Command(entry.Command), string(entry.Tenant), entry.State).bounds()
-	return append(prefix, coretask.MaxPriority+1)
 }

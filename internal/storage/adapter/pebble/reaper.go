@@ -513,11 +513,12 @@ func (r *Reaper) requeueExpiredOne(t *domain.Task, delaySeconds int) error {
 	b := r.db.Batch()
 	defer b.Close()
 	last := coretask.AttemptsSpent(t, coretask.Limits{MaxAttempts: r.maxAttemptsDefault})
+	ended := coretask.EndAttempt(t, domain.AttemptLeaseExpired, "")
 	var err error
 	if last {
-		err = stageDeadLetter(b, t, coretask.ReasonLeaseExpired, now)
+		err = r.db.stageFinish(b, t, domain.StatusFailed, coretask.ReasonLeaseExpired, ended, now)
 	} else {
-		err = stageDelayed(b, t, now.Add(time.Duration(delaySeconds)*time.Second), now)
+		err = r.db.stageDelayed(b, t, now.Add(time.Duration(delaySeconds)*time.Second), ended, now)
 	}
 	if err != nil {
 		return err

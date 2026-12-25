@@ -392,7 +392,7 @@ func resultCases() []gateCase {
 	ctx := context.Background()
 	// moved gives the task to another worker after the first one lost it.
 	moved := func(r *gateRun) {
-		_, err := r.before.tasks.Defer(ctx, "t1", gateWorker, gateTenant, 0, coretask.Limits{})
+		_, err := r.before.tasks.Defer(ctx, "t1", gateWorker, gateTenant, coretask.Deferral{}, coretask.Limits{})
 		r.must(err)
 		r.before.claim(r.t, "w2")
 	}

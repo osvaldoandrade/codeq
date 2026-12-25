@@ -121,6 +121,9 @@ func (r *TaskRepository) ListTasks(ctx context.Context, cmd domain.Command, tena
 
 // listTasks is ListTasks with the reads its filter has left.
 func (r *TaskRepository) listTasks(cmd domain.Command, tenantID string, state domain.QueueState, metadata map[string]string, limit int, cursor string, reads *int) (*domain.TaskPage, error) {
+	if status, finished := state.FinishedStatus(); finished {
+		return r.listFinished(cmd, tenantID, status, metadata, limit, cursor, reads)
+	}
 	ranges, err := stateRanges(cmd, tenantID, state)
 	if err != nil {
 		return nil, err
