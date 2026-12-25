@@ -89,7 +89,7 @@ func (h *createTaskController) Handle(c *gin.Context) {
 		}
 	}
 
-	idempotencyKey := storageIdempotencyKey(scope, req.Idempotency)
+	idempotencyKey := storageIdempotencyKey(scope, tenantID, req.Idempotency)
 	ctx, err := createExpiryContext(c.Request.Context(), req.ExpiresAt)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
