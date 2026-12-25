@@ -282,7 +282,7 @@ func newCallbackCounter(t *testing.T) *callbackCounter {
 func TestNotifierReachesOnlySubscriptionsOfTheTasksTenant(t *testing.T) {
 	ctx := context.Background()
 	stores := openPebbleStores(t)
-	subs := NewSubscriptionService(stores.subs)
+	subs := NewSubscriptionService(stores.subs, nil)
 	notifier := NewNotifierService(stores.subs, slog.Default(), "", 5, nil, ratelimit.Bucket{}, nil)
 	a, b, orphan := newCallbackCounter(t), newCallbackCounter(t), newCallbackCounter(t)
 
@@ -357,7 +357,7 @@ func TestSchedulerNotifiesForTheTasksTenant(t *testing.T) {
 func TestSubscriptionServiceBindsASubscriptionToItsTenant(t *testing.T) {
 	ctx := context.Background()
 	stores := openPebbleStores(t)
-	svc := NewSubscriptionService(stores.subs)
+	svc := NewSubscriptionService(stores.subs, nil)
 
 	if _, err := svc.Create(ctx, "", "https://example.com/hook", []domain.Command{"render"}, "", "", 60, 0); err == nil || err.Error() != "tenant is required" {
 		t.Fatalf("create without a tenant: %v", err)

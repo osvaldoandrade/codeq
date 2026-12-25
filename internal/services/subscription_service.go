@@ -21,12 +21,15 @@ type SubscriptionService interface {
 }
 
 type subscriptionService struct {
-	repo repository.SubscriptionRepository
+	repo     repository.SubscriptionRepository
+	webhooks WebhookPolicy
 }
 
-// NewSubscriptionService builds the subscription service over repo.
-func NewSubscriptionService(repo repository.SubscriptionRepository) SubscriptionService {
-	return &subscriptionService{repo: repo}
+// NewSubscriptionService builds the subscription service over repo. webhooks
+// is the outbound policy a callback URL must pass; nil checks only that the
+// URL is an absolute http(s) one.
+func NewSubscriptionService(repo repository.SubscriptionRepository, webhooks WebhookPolicy) SubscriptionService {
+	return &subscriptionService{repo: repo, webhooks: webhooks}
 }
 
 // Delivery modes of a subscription.
@@ -45,6 +48,11 @@ func (s *subscriptionService) Create(ctx context.Context, tenantID, callbackURL 
 	}
 	if err := validCallbackURL(callbackURL); err != nil {
 		return nil, err
+	}
+	if s.webhooks != nil {
+		if err := s.webhooks.Check(callbackURL); err != nil {
+			return nil, err
+		}
 	}
 	deliveryMode, err := validDelivery(deliveryMode, groupID)
 	if err != nil {

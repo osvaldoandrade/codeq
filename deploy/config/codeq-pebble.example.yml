@@ -67,6 +67,15 @@ cleanupIntervalSeconds: 3600      # run cleanup every hour
 #    producerJwksUrl: https://your-issuer.example.com/.well-known/jwks.json
 #    producerIssuer: https://your-issuer.example.com
 
+# Outbound policy for the URLs clients ask the server to call (task and
+# schedule webhooks, subscription callbacks). The defaults accept any http or
+# https destination, which suits a local setup whose receivers listen on
+# localhost. See README.md in this directory before exposing the server.
+# webhooks:
+#   allowedSchemes: ["http", "https"]
+#   allowedHosts: []            # empty: any host
+#   denyPrivateNetworks: false  # default false; true from v0.6.0
+
 # Webhooks (optional)
 # webhookHandlers:
 #   - url: https://your-service.example.com/webhooks/codeq

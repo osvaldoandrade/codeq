@@ -1,0 +1,182 @@
+package server
+
+import (
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+	"github.com/osvaldoandrade/codeq/pkg/config"
+)
+
+// The webhook-policy e2e tests run the production router with the
+// webhooks.* settings and hold it to the outbound policy: a destination the
+// operator does not allow is refused with 400 when a task, a schedule or a
+// subscription names it, and is not called even when its URL was accepted.
+
+const refusedPrefix = "destination not allowed: "
+
+// under returns the receiver's URL with host in place of its address. host
+// must lead to the loopback interface the receiver listens on.
+func (h *hookReceiver) under(t *testing.T, host string) string {
+	t.Helper()
+	u, err := url.Parse(h.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "http://" + net.JoinHostPort(host, u.Port()) + "/hook"
+}
+
+// completeE2E claims the one ready task of command as a worker of tenant A
+// and completes it, which makes the server send its result callback.
+func (s *bindingSuite) completeE2E(command, id string) {
+	s.t.Helper()
+	worker := s.workerToken(isoTenantA, "worker-1")
+	claimed := s.call(http.MethodPost, pathClaim, worker, map[string]any{keyCommands: []string{command}})
+	s.expect(claimed, http.StatusOK, "", "claim")
+	if claimed.body[keyID] != id {
+		s.t.Fatalf("claimed %v, want %s", claimed.body[keyID], id)
+	}
+	done := s.call(http.MethodPost, pathTasks+"/"+id+"/result", worker, map[string]any{keyStatus: statusCompleted, keyResult: okResult})
+	s.expect(done, http.StatusOK, "", "result")
+}
+
+// deliveries returns how many callbacks of one kind and outcome the server
+// counted for command. Each test uses its own command, so the count is its
+// own although the registry is shared by the process.
+func (s *bindingSuite) deliveries(kind, command, outcome string) bool {
+	s.t.Helper()
+	line := `codeq_webhook_deliveries_total{command="` + command + `",kind="` + kind + `",outcome="` + outcome + `"} 1`
+	return strings.Contains(s.call(http.MethodGet, "/metrics", "", nil).raw, line)
+}
+
+func (s *bindingSuite) expectRefused(r apiResult, label string) {
+	s.t.Helper()
+	text, _ := r.body["error"].(string)
+	if r.status != http.StatusBadRequest || !strings.HasPrefix(text, refusedPrefix) {
+		s.t.Fatalf("%s: %d %s; want 400 %q...", label, r.status, r.raw, refusedPrefix)
+	}
+}
+
+// TestWebhookDefaultPolicyE2E: without a webhooks block every http(s)
+// destination is accepted and called, a loopback one included.
+func TestWebhookDefaultPolicyE2E(t *testing.T) {
+	s := newBindingSuite(t)
+	hook := newHookReceiver(t)
+	const command = "iso-hook-default"
+	r := s.call(http.MethodPost, pathTasks, s.producerToken(isoTenantA), map[string]any{keyCommand: command, keyPayload: 1, keyWebhook: hook.url})
+	s.expect(r, http.StatusAccepted, "", "create with a loopback webhook")
+	id, _ := r.body[keyID].(string)
+	s.completeE2E(command, id)
+	wait.Until(t, wait.DefaultTimeout, "the result callback", func() bool { return hook.hits.Load() == 1 })
+}
+
+// TestWebhookPrivateNetworksDeniedE2E: with webhooks.denyPrivateNetworks a
+// private address is refused wherever a client can name a destination, and
+// a name that only resolves to one is not called.
+func TestWebhookPrivateNetworksDeniedE2E(t *testing.T) {
+	s := newBindingSuiteWith(t, func(cfg *config.Config) {
+		deny := true
+		cfg.Webhooks.DenyPrivateNetworks = &deny
+	})
+	hook := newHookReceiver(t)
+	producer, admin, worker := s.producerToken(isoTenantA), s.adminToken(isoTenantA), s.workerToken(isoTenantA, "worker-1")
+	const command = "iso-hook-denied"
+	create := func(webhook string) map[string]any {
+		return map[string]any{keyCommand: command, keyPayload: 1, keyWebhook: webhook}
+	}
+
+	// Written as an address, the destination is refused when it is named.
+	s.expectRefused(s.call(http.MethodPost, pathTasks, producer, create(hook.url)), "task webhook")
+	s.expectRefused(s.call(http.MethodPost, pathTasks, producer, create("http://169.254.169.254/latest/meta-data")), "link-local task webhook")
+	batch := s.call(http.MethodPost, pathTasksBatch, producer, map[string]any{keyTasks: []any{create(hook.url), create("")}})
+	s.expect(batch, http.StatusOK, "", "batch")
+	results, _ := batch.body[keyResults].([]any)
+	if len(results) != 2 {
+		t.Fatalf("batch results: %s", batch.raw)
+	}
+	first, _ := results[0].(map[string]any)
+	second, _ := results[1].(map[string]any)
+	if text, _ := first["error"].(string); !strings.HasPrefix(text, refusedPrefix) || first[keyTask] != nil || second[keyTask] == nil {
+		t.Fatalf("batch: %s; want the first item refused and the second created", batch.raw)
+	}
+	ack := s.streamCreateTask(producer, &producerpb.CreateTask{Seq: 1, Command: command, Payload: []byte(`1`), Webhook: hook.url})
+	if ack.Ok || !strings.HasPrefix(ack.ErrorMessage, refusedPrefix) {
+		t.Fatalf("stream create with a loopback webhook: %v", ack)
+	}
+	schedule := s.call(http.MethodPut, pathAdmin+"/schedules/iso-hook", admin, map[string]any{"cron": "@yearly", keyCommand: command, keyWebhook: hook.url})
+	s.expectRefused(schedule, "schedule webhook")
+	if schedule.body["field"] != keyWebhook {
+		t.Fatalf("schedule refusal does not name the field: %s", schedule.raw)
+	}
+	s.expect(s.call(http.MethodGet, pathAdmin+"/schedules/iso-hook", admin, nil), http.StatusNotFound, "", "refused schedule was not stored")
+	s.expectRefused(s.call(http.MethodPost, pathSubscriptions, worker, map[string]any{"callbackUrl": hook.url, claimEventTypes: []string{command}}), "subscription callback")
+
+	// A name says nothing about where it leads, so the URL is accepted. The
+	// connection is what gets refused: the listener is never reached.
+	byName := hook.under(t, "localhost")
+	s.subscribeE2E(worker, byName, command)
+	r := s.call(http.MethodPost, pathTasks, producer, create(byName))
+	s.expect(r, http.StatusAccepted, "", "create with a webhook by name")
+	id, _ := r.body[keyID].(string)
+	if !s.deliveries("queue_ready", command, "failure") {
+		t.Fatalf("the notification to a name that resolves to loopback was not counted as failed")
+	}
+	// The batch item above is ahead of this task in the queue.
+	other, _ := second[keyTask].(map[string]any)
+	otherID, _ := other[keyID].(string)
+	s.completeE2E(command, otherID)
+	s.completeE2E(command, id)
+	wait.Until(t, wait.DefaultTimeout, "the refused result callback to be dropped", func() bool {
+		return s.deliveries("task_result", command, "failure")
+	})
+	if hook.hits.Load() != 0 {
+		t.Fatalf("%d requests reached a destination on the loopback interface", hook.hits.Load())
+	}
+
+	// A public address and a public name are still accepted.
+	for _, webhook := range []string{"https://hooks.example.com/a", "http://93.184.216.34/hook"} {
+		s.expect(s.call(http.MethodPost, pathTasks, producer, map[string]any{keyCommand: "iso-hook-public", keyPayload: 1, keyWebhook: webhook}), http.StatusAccepted, "", "create with "+webhook)
+	}
+}
+
+// TestWebhookAllowedHostsE2E: with webhooks.allowedHosts only a named host is
+// accepted, and naming a host is how an internal receiver stays reachable
+// while private networks are denied.
+func TestWebhookAllowedHostsE2E(t *testing.T) {
+	s := newBindingSuiteWith(t, func(cfg *config.Config) {
+		deny := true
+		cfg.Webhooks.DenyPrivateNetworks = &deny
+		cfg.Webhooks.AllowedHosts = []string{"127.0.0.1", "*.hooks.example.com"}
+		cfg.Webhooks.AllowedSchemes = []string{"http"}
+	})
+	hook := newHookReceiver(t)
+	producer := s.producerToken(isoTenantA)
+	const command = "iso-hook-named"
+	create := func(webhook string) apiResult {
+		return s.call(http.MethodPost, pathTasks, producer, map[string]any{keyCommand: command, keyPayload: 1, keyWebhook: webhook})
+	}
+
+	for name, webhook := range map[string]string{
+		"a host that is not named":        hook.under(t, "localhost"),
+		"a public host that is not named": "http://example.org/hook",
+		"the domain of a suffix entry":    "http://hooks.example.com/hook",
+		"a scheme that is not allowed":    "https://a.hooks.example.com/hook",
+	} {
+		s.expectRefused(create(webhook), name)
+	}
+	s.expect(create("http://a.hooks.example.com/hook"), http.StatusAccepted, "", "a host under a named suffix")
+
+	// The named loopback address is accepted and called. The task created
+	// just above is ahead of it in the queue.
+	r := create(hook.url)
+	s.expect(r, http.StatusAccepted, "", "a named internal receiver")
+	id, _ := r.body[keyID].(string)
+	worker := s.workerToken(isoTenantA, "worker-1")
+	s.expect(s.call(http.MethodPost, pathClaim, worker, map[string]any{keyCommands: []string{command}}), http.StatusOK, "", "claim the first task")
+	s.completeE2E(command, id)
+	wait.Until(t, wait.DefaultTimeout, "the result callback to the named receiver", func() bool { return hook.hits.Load() == 1 })
+}

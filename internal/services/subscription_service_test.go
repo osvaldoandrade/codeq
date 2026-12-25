@@ -14,7 +14,7 @@ const subscriptionTestTenant = "tenant-a"
 func setupSubscriptionServiceTest(t *testing.T) (context.Context, SubscriptionService) {
 	t.Helper()
 	repo := openPebbleStores(t).subs
-	svc := NewSubscriptionService(repo)
+	svc := NewSubscriptionService(repo, nil)
 
 	return context.Background(), svc
 }

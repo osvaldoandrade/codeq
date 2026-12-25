@@ -177,8 +177,16 @@ func (s *bindingSuite) idempotencyBatch() {
 	}
 }
 
-// streamCreate opens a producer stream with token and sends one create.
+// streamCreate opens a producer stream with token and sends one create of
+// bindingTopic under the idempotency key.
 func (s *bindingSuite) streamCreate(token, key string) *producerpb.CreateAck {
+	s.t.Helper()
+	return s.streamCreateTask(token, &producerpb.CreateTask{Seq: 1, Command: bindingTopic, Payload: []byte(`1`), IdempotencyKey: key})
+}
+
+// streamCreateTask opens a producer stream with token, sends create and
+// returns its ack.
+func (s *bindingSuite) streamCreateTask(token string, create *producerpb.CreateTask) *producerpb.CreateAck {
 	s.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -190,7 +198,6 @@ func (s *bindingSuite) streamCreate(token, key string) *producerpb.CreateAck {
 	if _, err := stream.Recv(); err != nil {
 		s.t.Fatalf("producer hello: %v", err)
 	}
-	create := &producerpb.CreateTask{Seq: 1, Command: bindingTopic, Payload: []byte(`1`), IdempotencyKey: key}
 	_ = stream.Send(&producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Create{Create: create}})
 	ev, err := stream.Recv()
 	if err != nil || ev.GetCreateAck() == nil {

@@ -65,10 +65,28 @@ type batchClaimer interface {
 	ClaimMany(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, max int, inspectLimit int, maxAttemptsDefault int, tenantID string) ([]*domain.Task, error)
 }
 
+// WebhookPolicy decides whether the server may call a URL a client supplied:
+// the webhook of a task or the callback URL of a subscription. It returns a
+// typed error for a destination the operator's outbound policy refuses.
+// internal/webhookpolicy implements it.
+type WebhookPolicy interface {
+	Check(rawURL string) error
+}
+
+// SchedulerOption sets an optional collaborator of the scheduler service.
+type SchedulerOption func(*schedulerService)
+
+// WithWebhookPolicy makes the scheduler refuse a create whose webhook the
+// outbound policy does not allow. Without it only the URL shape is checked.
+func WithWebhookPolicy(policy WebhookPolicy) SchedulerOption {
+	return func(s *schedulerService) { s.webhooks = policy }
+}
+
 type schedulerService struct {
 	repo                repository.TaskRepository
 	notifier            NotifierService
 	callback            ResultCallbackService
+	webhooks            WebhookPolicy
 	tz                  *time.Location
 	now                 func() time.Time
 	defaultLease        int
@@ -77,14 +95,15 @@ type schedulerService struct {
 	backoffMaxSeconds   int
 }
 
-func NewSchedulerService(repo repository.TaskRepository, notifier NotifierService, callback ResultCallbackService, tz *time.Location, now func() time.Time, defaultLease, inspectLimit, maxAttemptsDefault int, backoffPolicy string, backoffBaseSeconds int, backoffMaxSeconds int) SchedulerService {
+// NewSchedulerService builds the scheduler over the task repository.
+func NewSchedulerService(repo repository.TaskRepository, notifier NotifierService, callback ResultCallbackService, tz *time.Location, now func() time.Time, defaultLease, inspectLimit, maxAttemptsDefault int, backoffPolicy string, backoffBaseSeconds int, backoffMaxSeconds int, opts ...SchedulerOption) SchedulerService {
 	if maxAttemptsDefault <= 0 {
 		maxAttemptsDefault = 5
 	}
 	if backoffMaxSeconds <= 0 {
 		backoffMaxSeconds = 900
 	}
-	return &schedulerService{
+	s := &schedulerService{
 		repo:                repo,
 		notifier:            notifier,
 		callback:            callback,
@@ -95,6 +114,24 @@ func NewSchedulerService(repo repository.TaskRepository, notifier NotifierServic
 		maxAttemptsDefault:  maxAttemptsDefault,
 		backoffMaxSeconds:   backoffMaxSeconds,
 	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
+}
+
+// checkWebhook applies the outbound policy to the webhook of a new task.
+// validateCreate has already required an absolute http(s) URL; the policy
+// adds what the operator restricts beyond that.
+func (s *schedulerService) checkWebhook(span trace.Span, webhook string) error {
+	if webhook == "" || s.webhooks == nil {
+		return nil
+	}
+	if err := s.webhooks.Check(webhook); err != nil {
+		span.SetStatus(codes.Error, "webhook destination not allowed")
+		return err
+	}
+	return nil
 }
 
 // validateCreate rejects a create the scheduler must not enqueue: an empty
@@ -174,6 +211,9 @@ func (s *schedulerService) CreateTask(ctx context.Context, cmd domain.Command, p
 	}
 
 	if err := validateCreate(span, cmd, webhook, idempotencyKey, deduplicationKey, taskID); err != nil {
+		return nil, err
+	}
+	if err := s.checkWebhook(span, webhook); err != nil {
 		return nil, err
 	}
 	if maxAttempts <= 0 {

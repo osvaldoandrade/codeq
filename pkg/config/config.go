@@ -76,6 +76,7 @@ type Config struct {
 	Sharding                           ShardingConfig  `yaml:"sharding"`
 	Cluster                            ClusterConfig   `yaml:"cluster"`
 	Raft                               RaftConfig      `yaml:"raft"`
+	Webhooks                           WebhooksConfig  `yaml:"webhooks"`
 	Storage                            StorageConfig   `yaml:"storage"`
 	Memory                             MemoryConfig    `yaml:"memory"`
 	// WorkerStreamAddr enables the bidirectional worker gRPC stream when
@@ -249,6 +250,7 @@ func applyEnvAndDefaults(c *Config) {
 	applyTaskPolicyEnv(c)
 	applyDefaults(c)
 	applyStorageEnvAndDefaults(c)
+	applyWebhooksEnvAndDefaults(c)
 
 	slog.Info("configuration loaded",
 		"port", c.Port, "persistence", c.PersistenceProvider, "identity", c.IdentityServiceURL,

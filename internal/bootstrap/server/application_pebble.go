@@ -32,6 +32,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/services"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/storage/diskguard"
+	"github.com/osvaldoandrade/codeq/internal/webhookpolicy"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -86,30 +87,34 @@ type pebbleConfig struct {
 // pebbleRuntime is the composition root for one process. Each method
 // owns one setup step so no function carries the whole startup graph.
 type pebbleRuntime struct {
-	cfg          *config.Config
-	pc           pebbleConfig
-	loc          *time.Location
-	logger       *slog.Logger
-	webhook      *http.Client
-	opts         []ApplicationOption
-	dbs          []*pebblestore.DB
-	raftNodes    []*raftpkg.DB
-	mux          *raftpkg.MuxAcceptor
-	bgCtx        context.Context
-	bgCancel     context.CancelFunc
-	taskShards   []*pebblestore.TaskRepository
-	resultShards []*pebblestore.ResultRepository
-	taskRepo     repository.TaskRepository
-	resultRepo   repository.ResultRepository
-	subRepo      repository.SubscriptionRepository
-	subs         services.SubscriptionService
-	grpcSrv      *grpc.Server
-	grpcLis      net.Listener
-	pool         *cluster.ClientPool
-	limiter      *ratelimit.InMemoryLimiter
-	topicStore   *pebblestore.TopicStore
-	guard        *diskguard.Guard
-	monitorDone  chan struct{}
+	cfg    *config.Config
+	pc     pebbleConfig
+	loc    *time.Location
+	logger *slog.Logger
+	// webhookPolicy is the outbound policy for the URLs clients ask the
+	// server to call; webhook is the client that enforces it on every
+	// callback and notification.
+	webhookPolicy *webhookpolicy.Policy
+	webhook       *http.Client
+	opts          []ApplicationOption
+	dbs           []*pebblestore.DB
+	raftNodes     []*raftpkg.DB
+	mux           *raftpkg.MuxAcceptor
+	bgCtx         context.Context
+	bgCancel      context.CancelFunc
+	taskShards    []*pebblestore.TaskRepository
+	resultShards  []*pebblestore.ResultRepository
+	taskRepo      repository.TaskRepository
+	resultRepo    repository.ResultRepository
+	subRepo       repository.SubscriptionRepository
+	subs          services.SubscriptionService
+	grpcSrv       *grpc.Server
+	grpcLis       net.Listener
+	pool          *cluster.ClientPool
+	limiter       *ratelimit.InMemoryLimiter
+	topicStore    *pebblestore.TopicStore
+	guard         *diskguard.Guard
+	monitorDone   chan struct{}
 	// stopTracing flushes and stops the span exporter; nil until startTracing.
 	stopTracing func(context.Context) error
 	// pressure is used only by the storage monitor goroutine.
@@ -120,14 +125,21 @@ type pebbleRuntime struct {
 // Rate limiting is process-local (one bucket map per process).
 func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Application, error) {
 	rt := &pebbleRuntime{
-		cfg:     cfg,
-		loc:     locationOrUTC(cfg.Timezone),
-		logger:  slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})),
-		webhook: &http.Client{Timeout: 15 * time.Second},
-		opts:    opts,
+		cfg:    cfg,
+		loc:    locationOrUTC(cfg.Timezone),
+		logger: slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		opts:   opts,
 	}
 	rt.warnDeprecatedConfig()
 	warnDevelopmentShortcuts(rt.logger, cfg)
+	// The policy is built before any store opens, so a mistake in it stops
+	// the start without side effects.
+	policy, err := newWebhookPolicy(cfg)
+	if err != nil {
+		return nil, err
+	}
+	rt.webhookPolicy = policy
+	rt.webhook = policy.HTTPClient(webhookTimeout)
 	pc, err := parsePebbleConfig(cfg)
 	if err != nil {
 		return nil, err
@@ -612,6 +624,7 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 		rt.taskRepo, notifier, callback, rt.loc, time.Now,
 		rt.cfg.DefaultLeaseSeconds, rt.cfg.RequeueInspectLimit, rt.cfg.MaxAttemptsDefault,
 		rt.cfg.BackoffPolicy, rt.cfg.BackoffBaseSeconds, rt.cfg.BackoffMaxSeconds,
+		services.WithWebhookPolicy(rt.webhookPolicy),
 	)
 	results := services.NewResultsService(
 		rt.resultRepo, providers.NewLocalUploader(rt.cfg.LocalArtifactsDir), callback, rt.logger, time.Now, rt.loc,
@@ -660,7 +673,7 @@ func (rt *pebbleRuntime) flushTracing(ctx context.Context) {
 }
 
 func (rt *pebbleRuntime) notificationServices() (services.NotifierService, services.SubscriptionCleanupService, services.ResultCallbackService) {
-	rt.subs = services.NewSubscriptionService(rt.subRepo)
+	rt.subs = services.NewSubscriptionService(rt.subRepo, rt.webhookPolicy)
 	bucket := ratelimit.Bucket(rt.cfg.RateLimit.Webhook)
 	notifier := services.NewNotifierService(rt.subRepo, rt.logger, rt.cfg.WebhookHmacSecret, rt.cfg.SubscriptionMinIntervalSeconds, rt.limiter, bucket, rt.webhook)
 	cleanup := services.NewSubscriptionCleanupService(rt.subRepo, rt.logger, rt.cfg.SubscriptionCleanupIntervalSeconds)
@@ -716,6 +729,11 @@ func (rt *pebbleRuntime) startSchedules(notifier services.NotifierService, callb
 	if sharded, ok := rt.taskRepo.(*pebblestore.ShardedTaskRepository); ok {
 		tasks = sharded.OnShard(0)
 	}
+	// The runner's scheduler takes no webhook policy: the webhook of a
+	// schedule is checked when the schedule is written. A slot of a schedule
+	// stored under an older policy still creates its task, and the callback
+	// client refuses the delivery; refusing the create would fail the same
+	// slot again on every tick.
 	creator := services.NewSchedulerService(
 		tasks, notifier, callback, rt.loc, time.Now,
 		rt.cfg.DefaultLeaseSeconds, rt.cfg.RequeueInspectLimit, rt.cfg.MaxAttemptsDefault,
@@ -726,7 +744,7 @@ func (rt *pebbleRuntime) startSchedules(notifier services.NotifierService, callb
 		opts.LeaderGate = rt.raftNodes[0].IsLeader
 	}
 	schedulesapp.NewRunner(store, creator, schedulesapp.ParseCron, opts).Start(rt.bgCtx)
-	return schedulesapp.NewService(store, schedulesapp.ParseCron, time.Now)
+	return schedulesapp.NewService(store, schedulesapp.ParseCron, time.Now, schedulesapp.WithWebhookPolicy(rt.webhookPolicy))
 }
 
 func (rt *pebbleRuntime) httpEngine() *gin.Engine {
