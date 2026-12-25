@@ -1,73 +1,75 @@
 name: Cut Release
 
+# Tags the head of the branch that it is started on, and starts the release
+# workflow for the tag. CONTRIBUTING.md ("Cutting a release") has the procedure.
+
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version (e.g. 0.6.0, or 0.6.0-rc.1 for a release candidate)"
+        description: "Version (e.g. 0.8.0, or 0.8.0-rc.1 for a release candidate)"
         required: true
+        type: string
 
-permissions:
-  actions: write
-  contents: write
+permissions: {}
 
 concurrency:
   group: cut-release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  TAG: v${{ inputs.version }}
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  tag:
+  # What can refuse a release comes before the tag, because a tag that was
+  # pushed stays. The release workflow checks all of it again.
+  check:
+    name: check
     runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      actions: read  # the result of CI
+      contents: read
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
         with:
-          fetch-depth: 0
-
-      - name: Validate version
-        shell: bash
-        run: |
-          set -euo pipefail
-          ver="${{ inputs.version }}"
-          if ! [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
-            echo "Invalid version: $ver" >&2
-            exit 1
-          fi
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
+          ref: ${{ github.sha }}
+          fetch-depth: 0  # with the tags: this one may be on another commit
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
         with:
-          go-version-file: go.mod
-
-      - name: Changelog has a section for this version
-        # The release workflow refuses a version that CHANGELOG.md does not
-        # describe. Checking here keeps a tag from being pushed for a release
-        # that cannot be published.
-        shell: bash
+          go-version-file: .go-version
+          cache: false
+      - name: The version is valid and free
+        run: scripts/release/plan.sh "$TAG"
+      - name: The changelog has a section for this version
+        run: go run ./internal/tools/changelog notes "${TAG#v}"
+      - name: CI is green on this commit
         env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          go run ./internal/tools/changelog notes "$VERSION" >/dev/null
+          GITHUB_TOKEN: ${{ github.token }}
+        run: go run ./internal/tools/release ci --commit "$GITHUB_SHA"
 
-      - name: Create and push tag
-        shell: bash
-        run: |
-          set -euo pipefail
-          TAG="v${{ inputs.version }}"
-          git fetch --tags
-          if git rev-parse "$TAG" >/dev/null 2>&1; then
-            echo "Tag already exists: $TAG" >&2
-            exit 1
-          fi
-          git tag "$TAG"
-          git push origin "$TAG"
-
-      - name: Dispatch release workflow
-        shell: bash
+  tag:
+    name: tag
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write  # start the release workflow
+      contents: write  # push the tag
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          ref: ${{ github.sha }}
+      - name: Push the tag
+        run: scripts/release/push-tag.sh "$TAG"
+      # A tag that a workflow pushes does not start the workflows that wait for
+      # a tag.
+      - name: Start the release workflow
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          TAG="v${{ inputs.version }}"
-          gh workflow run release.yml --ref "$TAG" -f tag="$TAG"
+        run: gh workflow run release.yml --ref "$TAG" --raw-field tag="$TAG"
