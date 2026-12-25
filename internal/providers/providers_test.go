@@ -66,6 +66,22 @@ func TestLocalUploaderRejectsEscapingPath(t *testing.T) {
 	}
 }
 
+// TestLocalUploaderCleansNoPath: a path that would have to be cleaned is refused,
+// also when it stays below the root.
+func TestLocalUploaderCleansNoPath(t *testing.T) {
+	tmpDir := t.TempDir()
+	uploader := NewLocalUploader(tmpDir)
+
+	for _, objectPath := range []string{"", ".", "results/id/../log.txt", "results/./log.txt", "results//log.txt", "results/id/", "results/log\x00.txt"} {
+		if url, err := uploader.UploadBytes(context.Background(), objectPath, "text/plain", []byte("no")); err == nil {
+			t.Errorf("%q was stored as %s", objectPath, url)
+		}
+	}
+	if entries, err := os.ReadDir(tmpDir); err != nil || len(entries) != 0 {
+		t.Errorf("the root has %v (%v), want nothing", entries, err)
+	}
+}
+
 func TestLocalUploaderRejectsSymlinkParent(t *testing.T) {
 	tmpDir := t.TempDir()
 	outside := t.TempDir()

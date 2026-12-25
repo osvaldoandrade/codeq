@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -88,6 +89,7 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 
 	// First pass: collect artifacts to upload and existing artifacts with URLs
 	var toUpload []domain.ArtifactIn
+	var objPaths []string // of toUpload
 	for _, a := range req.Artifacts {
 		if a.URL != "" {
 			outsMu.Lock()
@@ -98,7 +100,12 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 		if a.ContentBase64 == "" {
 			continue
 		}
+		objPath, err := artifactPath(taskID, a.Name)
+		if err != nil {
+			return nil, refused(span, err)
+		}
 		toUpload = append(toUpload, a)
+		objPaths = append(objPaths, objPath)
 	}
 
 	// Second pass: decode and upload artifacts concurrently (max 5 concurrent uploads)
@@ -108,9 +115,9 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 		var uploadErr error
 		var errMu sync.Mutex
 
-		for _, a := range toUpload {
+		for i, a := range toUpload {
 			wg.Add(1)
-			go func(artifact domain.ArtifactIn) {
+			go func(artifact domain.ArtifactIn, objPath string) {
 				defer wg.Done()
 				sem <- struct{}{}
 				defer func() { <-sem }()
@@ -130,7 +137,6 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 					return
 				}
 
-				objPath := path.Join("results", taskID, artifact.Name)
 				url, err := s.uploader.UploadBytes(taskCtx, objPath, artifact.ContentType, data)
 				if err != nil {
 					errMu.Lock()
@@ -145,7 +151,7 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 				outsMu.Lock()
 				outs = append(outs, domain.ArtifactOut{Name: artifact.Name, URL: url})
 				outsMu.Unlock()
-			}(a)
+			}(a, objPaths[i])
 		}
 
 		wg.Wait()
@@ -197,6 +203,18 @@ var (
 	errInvalidStatus  = domain.ErrInvalidRequest.Withf("invalid 'status' (use COMPLETED, FAILED or CANCELLED)")
 	errNumberTooLarge = domain.ErrInvalidRequest.Withf("invalid 'result' (a number in it is larger than 1.7976931348623157e308)")
 )
+
+// artifactPath returns where the content of an inline artifact is stored, in the
+// directory of its result. The name is cleaned, so /log.txt and ./log.txt are both
+// log.txt there. A name that leaves the directory, that is empty then or that no
+// file can have is refused.
+func artifactPath(taskID, name string) (string, error) {
+	inside := path.Join(".", name) // relative, so that a leading ".." stays visible
+	if _, err := filepath.Localize(inside); err != nil || inside == "." {
+		return "", domain.ErrInvalidRequest.Withf("artifact %q: invalid 'name' (use a path that stays with the result, like logs/out.txt)", name)
+	}
+	return "results/" + taskID + "/" + inside, nil
+}
 
 // validateOutcome checks that a result carries what its status requires, and
 // that whoever reads it can.

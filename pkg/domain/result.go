@@ -23,6 +23,8 @@ type SubmitResultRequest struct {
 // ArtifactIn is a file a worker attaches to a result, either inline
 // (ContentBase64) or by reference (URL).
 type ArtifactIn struct {
+	// Name of an inline artifact is a path that stays with the result, such as
+	// log.txt or logs/out.txt.
 	Name          string `json:"name" binding:"required"`
 	URL           string `json:"url,omitempty"`
 	ContentBase64 string `json:"contentBase64,omitempty"`
