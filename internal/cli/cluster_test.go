@@ -82,6 +82,11 @@ func TestClusterCommandsSendTheirRequest(t *testing.T) {
 			`{"id":"node-9","groups":2,"changed":false}`, "DELETE /v1/codeq/admin/cluster/members/node-9?force=false",
 			"nothing to do: the cluster has no member node-9",
 		},
+		{
+			[]string{"remove", "node-3", "--force"},
+			`{"id":"node-3","groups":2,"changed":true,"restart":"node-1"}`, "DELETE /v1/codeq/admin/cluster/members/node-3?force=true",
+			"node-1 goes on without node-3 when it starts the next time\ngive up every other lost member in the same way, restart node-1, and run this command again\n",
+		},
 		{[]string{"transfer"}, `{"id":"node-2","groups":1,"changed":true}`, "POST /v1/codeq/admin/cluster/transfer {}", "node-2 leads the shard group"},
 		{[]string{"transfer", "node-4"}, doneNode4, `POST /v1/codeq/admin/cluster/transfer {"to":"node-4"}`, "node-4 leads all 2 shard groups"},
 	} {
@@ -101,11 +106,11 @@ func TestClusterMembersShowsEveryGroup(t *testing.T) {
 		{"group":1,"leader":"","members":[{"id":"n1","raftAddr":"n1:7001","httpAddr":"http://n1:8080","suffrage":"voter","leader":false}]}],
 		"leftover":[{"id":"n5","raftAddr":"n5:7000","httpAddr":"http://n5:8080"}]}`
 	url, seen := answers(t, overview)
-	want := `GROUP  MEMBER  ROLE          RAFT ADDRESS  HTTP ADDRESS    APPLIED                        LAST CONTACT
-0      n1      leader        n1:7000       http://n1:8080  120                            -
-0      n4      non-voter     n4:7000       -               its HTTP address is not known  15ms
-1      n1      voter         n1:7001       http://n1:8080  -                              -
--      n5      not finished  n5:7000       http://n5:8080  -                              -
+	want := `GROUP  MEMBER  ROLE          RAFT ADDRESS  HTTP ADDRESS    APPLIED  LAST CONTACT
+0      n1      leader        n1:7000       http://n1:8080  120      -
+0      n4      non-voter     n4:7000       -               -        15ms  its HTTP address is not known
+1      n1      voter         n1:7001       http://n1:8080  -        -
+-      n5      not finished  n5:7000       http://n5:8080  -        -
 `
 	if got := output(t, clusterArgs(url, "members")...); got != want {
 		t.Errorf("codeq cluster members printed\n%s\nwant\n%s", got, want)
@@ -115,6 +120,11 @@ func TestClusterMembersShowsEveryGroup(t *testing.T) {
 	}
 	if got := seen(); got[0] != "GET /v1/codeq/admin/cluster/members" {
 		t.Errorf("the request is %q", got[0])
+	}
+
+	url, _ = answers(t, `{"groups":[],"recovery":{"restart":"n1","lost":["n2","n3"]}}`)
+	if got := output(t, clusterArgs(url, "members")...); !strings.HasSuffix(got, "\nn1 goes on without n2, n3 when it starts the next time\n") {
+		t.Errorf("codeq cluster members printed\n%s", got)
 	}
 }
 

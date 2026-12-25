@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -133,7 +134,9 @@ func clusterRemoveCmd(connect connector) *cobra.Command {
 		Short: "Take a node out of every shard group",
 		Long: "Takes a node out of every shard group, whether it runs or not.\n\n" +
 			"The server refuses when too few members would be left to confirm a write. With --force it goes as far as\n" +
-			"the members that are left can still decide together, without one to spare.",
+			"the members that are left can still decide together, without one to spare.\n\n" +
+			"When so many members are lost for good that the others have no leader any more, use --force with the address\n" +
+			"of one that is left. It goes on without the lost ones when it starts the next time.",
 		Example: "codeq cluster remove node-3",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -146,17 +149,26 @@ func clusterRemoveCmd(connect connector) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if !outcome.Changed && requests == 1 {
-				_, err = fmt.Fprintf(o.out, "nothing to do: the cluster has no member %s\n", outcome.ID)
-				return err
-			}
-			_, err = fmt.Fprintf(o.out, "%s is no member of the cluster any more\n", outcome.ID)
-			return err
+			return printRemoval(o.out, outcome, requests)
 		},
 	}
 	cmd.Flags().BoolVar(&force, "force", false, "Remove it although the cluster tolerates no further failure after it")
 	cmd.Flags().DurationVar(&within, "timeout", 2*time.Minute, "How long to try")
 	return cmd
+}
+
+func printRemoval(out io.Writer, outcome membership.Outcome, requests int) error {
+	var err error
+	switch {
+	case outcome.Restart != "":
+		_, err = fmt.Fprintf(out, "%[1]s is still a member: the cluster has lost its quorum, and %[2]s goes on without %[1]s when it starts the next time\n"+
+			"give up every other lost member in the same way, restart %[2]s, and run this command again\n", outcome.ID, outcome.Restart)
+	case !outcome.Changed && requests == 1:
+		_, err = fmt.Fprintf(out, "nothing to do: the cluster has no member %s\n", outcome.ID)
+	default:
+		_, err = fmt.Fprintf(out, "%s is no member of the cluster any more\n", outcome.ID)
+	}
+	return err
 }
 
 func clusterTransferCmd(connect connector) *cobra.Command {
@@ -260,19 +272,28 @@ func passes(code string) bool {
 	}
 }
 
-// printMembers writes one line for each member of each group.
+// printMembers writes one line for each member of each group. What keeps a member
+// from answering can be long, so it comes after the columns.
 func printMembers(out io.Writer, overview membership.Overview) error {
 	table := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(table, "GROUP\tMEMBER\tROLE\tRAFT ADDRESS\tHTTP ADDRESS\tAPPLIED\tLAST CONTACT")
 	for _, g := range overview.Groups {
 		for _, m := range g.Members {
-			_, _ = fmt.Fprintf(table, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n", g.Number, m.ID, role(m), m.RaftAddr, orDash(m.HTTPAddr), applied(m), lastContact(m))
+			_, _ = fmt.Fprintf(table, "%d\t%s\t%s\t%s\t%s\t%s\t%s", g.Number, m.ID, role(m), m.RaftAddr, orDash(m.HTTPAddr), applied(m), lastContact(m))
+			if m.Problem != "" {
+				_, _ = fmt.Fprint(table, "\t"+m.Problem)
+			}
+			_, _ = fmt.Fprintln(table)
 		}
 	}
 	for _, m := range overview.Leftover {
 		_, _ = fmt.Fprintf(table, "-\t%s\tnot finished\t%s\t%s\t-\t-\n", m.ID, m.RaftAddr, orDash(m.HTTPAddr))
 	}
-	return table.Flush()
+	if err := table.Flush(); err != nil || overview.Recovery == nil {
+		return err
+	}
+	_, err := fmt.Fprintf(out, "%s goes on without %s when it starts the next time\n", overview.Recovery.Restart, strings.Join(overview.Recovery.Lost, ", "))
+	return err
 }
 
 func role(m membership.MemberOverview) string {
@@ -283,14 +304,10 @@ func role(m membership.MemberOverview) string {
 }
 
 func applied(m membership.MemberOverview) string {
-	switch {
-	case m.AppliedIndex != nil:
-		return strconv.FormatUint(*m.AppliedIndex, 10)
-	case m.Problem != "":
-		return m.Problem
-	default:
+	if m.AppliedIndex == nil {
 		return "-"
 	}
+	return strconv.FormatUint(*m.AppliedIndex, 10)
 }
 
 func lastContact(m membership.MemberOverview) string {
