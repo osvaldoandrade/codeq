@@ -107,8 +107,10 @@ func newSandbox(t *testing.T) *sandbox {
 		// What the stand-ins need of the machine.
 		"MACHINE_PATH": os.Getenv("PATH"),
 		"REAL_CAT":     needProgram(t, "cat"),
+		"REAL_CHMOD":   needProgram(t, "chmod"),
 		"REAL_CP":      needProgram(t, "cp"),
 		"REAL_HEAD":    needProgram(t, "head"),
+		"REAL_MKDIR":   needProgram(t, "mkdir"),
 	}
 	box.write("log", "")
 	return box
@@ -263,6 +265,26 @@ func (s *sandbox) script(shell []string, path string, args ...string) outcome {
 	return s.run(nil, slices.Concat(shell, []string{shipped.Path(filepath.FromSlash(path))}, args)...)
 }
 
+// git runs the git of the machine in a directory of the sandbox and returns
+// what it prints.
+func (s *sandbox) git(dir string, args ...string) string {
+	s.t.Helper()
+	got := s.run(nil, append([]string{
+		needProgram(s.t, "git"), "-C", s.path(dir),
+		"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main",
+	}, args...)...)
+	got.requireStatus(s.t, 0)
+	return strings.TrimSpace(got.stdout)
+}
+
+// commit records all that is in a repository of the sandbox.
+func (s *sandbox) commit(dir, message string) string {
+	s.t.Helper()
+	s.git(dir, "add", ".")
+	s.git(dir, "commit", "--quiet", "--allow-empty", "-m", message)
+	return s.git(dir, "rev-parse", "HEAD")
+}
+
 // files lists the files and directories below a directory of the sandbox.
 func (s *sandbox) files(dir string) []string {
 	s.t.Helper()
@@ -303,8 +325,10 @@ func TestStandInsDoNotStartThemselves(t *testing.T) {
 			box.standIn(name, name)
 			self := box.path("bin", name)
 			box.write("real/"+name, self+"\n")
-			for _, program := range []string{"REAL_CAT", "REAL_CP", "REAL_HEAD"} {
-				box.env[program] = self
+			for variable := range box.env {
+				if strings.HasPrefix(variable, "REAL_") {
+					box.env[variable] = self
+				}
 			}
 			box.env["MACHINE_PATH"] = box.path("bin")
 			box.env["DURING_COPY"] = "disk full"

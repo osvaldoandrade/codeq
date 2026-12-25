@@ -38,7 +38,7 @@ func (f *fakeGitHub) draft(dir, tag string) result {
 
 func (f *fakeGitHub) publish(tag string) result {
 	f.t.Helper()
-	return f.call("", "publish", "--commit", testCommit, "--tag", tag, "--image", testImage, "--digest", digestOf(indexOf(testCommit)))
+	return f.call("", commandPublish, "--commit", testCommit, "--tag", tag, "--image", testImage, "--digest", digestOf(indexOf(testCommit)))
 }
 
 // requirePublished fails the test when the release of a tag is not public with
@@ -189,11 +189,6 @@ func TestLatestIsTheHighestFinalVersion(t *testing.T) {
 			} else {
 				f.requireLatest("v1.2.2", oldCommit)
 			}
-			got := f.call("", "latest", "--tag", c.tag)
-			got.require(t, exitOK)
-			if want := fmt.Sprintf("latest=%t\n", c.latest); got.stdout != want {
-				t.Errorf("latest prints %q, want %q", got.stdout, want)
-			}
 		})
 	}
 }
@@ -204,9 +199,9 @@ func TestDraftDoesNotCountForLatest(t *testing.T) {
 	f := newFakeGitHub(t)
 	f.publishedBefore("v3.0.0")
 	f.releaseWith("v3.0.0")[0].draft = true
-	if got := f.call("", "latest", "--tag", testTag); got.stdout != "latest=true\n" {
-		t.Errorf("latest prints %q: %s", got.stdout, got.log)
-	}
+	f.draft(directory(t, builtFiles()), testTag).require(t, exitOK)
+	f.publish(testTag).require(t, exitOK)
+	f.requireLatest(testTag, testCommit)
 }
 
 func TestDraftIsRefused(t *testing.T) {
@@ -354,7 +349,7 @@ func TestImageOfAnotherCommitIsNotPublished(t *testing.T) {
 	t.Parallel()
 	f := newFakeGitHub(t)
 	f.draft(directory(t, builtFiles()), testTag).require(t, exitOK)
-	got := f.call("", "publish", "--commit", testCommit, "--tag", testTag, "--image", testImage, "--digest", digestOf(indexOf(oldCommit)))
+	got := f.call("", commandPublish, "--commit", testCommit, "--tag", testTag, "--image", testImage, "--digest", digestOf(indexOf(oldCommit)))
 	got.require(t, exitFailed, `is of commit "`+oldCommit+`", not of `+testCommit)
 	if _, tagged := f.images["1.2.3"]; tagged {
 		t.Error("the image was tagged")
@@ -381,7 +376,7 @@ func TestImageOfAnEarlierRunIsFound(t *testing.T) {
 			f.images["1.2.4"] = digestOf(indexOf(testCommit))
 			f.manifests[digestOf("{}")] = "{}"
 			f.images["0.1.0"] = digestOf("{}")
-			got := f.call("", "image", "--commit", testCommit, "--tag", c.tag, "--image", testImage)
+			got := f.call("", commandImage, "--commit", testCommit, "--tag", c.tag, "--image", testImage)
 			got.require(t, c.status, c.log)
 			if got.stdout != c.stdout {
 				t.Errorf("stdout is %q, want %q", got.stdout, c.stdout)
@@ -407,7 +402,7 @@ func TestReleaseOnALaterPageIsFound(t *testing.T) {
 	for n := range 120 {
 		f.releases = slices.Insert(f.releases, 0, &fakeRelease{id: f.id(), tag: fmt.Sprintf("v0.0.%d", n)})
 	}
-	if got := f.call("", "latest", "--tag", testTag); got.stdout != "latest=false\n" {
-		t.Errorf("latest prints %q: %s", got.stdout, got.log)
-	}
+	f.draft(directory(t, builtFiles()), testTag).require(t, exitOK)
+	f.publish(testTag).require(t, exitOK)
+	f.requireLatest("v1.2.2", oldCommit)
 }

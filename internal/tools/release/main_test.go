@@ -14,19 +14,19 @@ func TestWrongCommandLine(t *testing.T) {
 	}{
 		"nothing":            {nil, "no command given"},
 		"an unknown command": {[]string{"undo"}, `unknown command "undo"`},
-		"an unknown flag":    {[]string{"ci", "--force"}, "flag provided but not defined: -force"},
-		"an argument":        {[]string{"latest", "--tag", testTag, "now"}, `unexpected argument "now"`},
-		"no commit":          {[]string{"ci"}, `--commit is missing or malformed: ""`},
-		"a short commit":     {[]string{"ci", "--commit", testCommit[:12]}, "--commit is missing or malformed"},
-		"a branch":           {[]string{"latest", "--tag", "main"}, `--tag is missing or malformed: "main"`},
-		"no v":               {[]string{"latest", "--tag", "1.2.3"}, "--tag is missing or malformed"},
-		"another suffix":     {[]string{"latest", "--tag", "v1.2.3-beta.1"}, "--tag is missing or malformed"},
+		"an unknown flag":    {[]string{commandCI, "--force"}, "flag provided but not defined: -force"},
+		"an argument":        {[]string{commandCI, "--commit", testCommit, "now"}, `unexpected argument "now"`},
+		"no commit":          {[]string{commandCI}, `--commit is missing or malformed: ""`},
+		"a short commit":     {[]string{commandCI, "--commit", testCommit[:12]}, "--commit is missing or malformed"},
+		"a branch":           {[]string{commandImage, "--commit", testCommit, "--tag", "main"}, `--tag is missing or malformed: "main"`},
+		"no v":               {[]string{commandImage, "--commit", testCommit, "--tag", "1.2.3"}, "--tag is missing or malformed"},
+		"another suffix":     {[]string{commandImage, "--commit", testCommit, "--tag", "v1.2.3-beta.1"}, "--tag is missing or malformed"},
 		"an image with a tag": {
-			[]string{"image", "--commit", testCommit, "--tag", testTag, "--image", testImage + ":1.2.3"},
+			[]string{commandImage, "--commit", testCommit, "--tag", testTag, "--image", testImage + ":1.2.3"},
 			"--image is missing or malformed",
 		},
 		"a tag for a digest": {
-			[]string{"publish", "--commit", testCommit, "--tag", testTag, "--image", testImage, "--digest", "latest"},
+			[]string{commandPublish, "--commit", testCommit, "--tag", testTag, "--image", testImage, "--digest", "latest"},
 			"--digest is missing or malformed",
 		},
 	}
@@ -46,14 +46,14 @@ func TestRepositoryIsNeeded(t *testing.T) {
 	t.Parallel()
 	var log bytes.Buffer
 	nothing := func(string) string { return "" }
-	status := run(t.Context(), []string{"latest", "--tag", testTag}, nothing, web{}, strings.NewReader(""), &log, &log)
+	status := run(t.Context(), []string{commandCI, "--commit", testCommit}, nothing, web{}, strings.NewReader(""), &log, &log)
 	result{status: status, log: log.String()}.require(t, exitUsage, "GITHUB_REPOSITORY is not set")
 }
 
 func TestHelp(t *testing.T) {
 	t.Parallel()
 	f := newFakeGitHub(t)
-	for _, args := range [][]string{{"help"}, {"--help"}, {"publish", "--help"}} {
+	for _, args := range [][]string{{"help"}, {"--help"}, {commandPublish, "--help"}} {
 		got := f.call("", args...)
 		got.require(t, exitOK)
 		for name := range commands {

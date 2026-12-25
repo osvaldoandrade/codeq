@@ -469,29 +469,18 @@ func TestInstallerBuildsFromSourceOnlyWithoutARelease(t *testing.T) {
 func TestInstallerBuildsFromSourceAtAnyRef(t *testing.T) {
 	t.Parallel()
 	origin := newSandbox(t)
-	git := func(args ...string) string {
-		t.Helper()
-		got := origin.run(nil, append([]string{
-			needProgram(t, "git"), "-C", origin.path("home"),
-			"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main",
-		}, args...)...)
-		got.requireStatus(t, 0)
-		return strings.TrimSpace(got.stdout)
-	}
 	commit := func(content string) string {
 		t.Helper()
 		origin.write("home/cmd/codeq/main.go", content)
-		git("add", ".")
-		git("commit", "--quiet", "-m", content)
-		return git("rev-parse", "HEAD")
+		return origin.commit("home", content)
 	}
-	git("init", "--quiet")
+	origin.git("home", "init", "--quiet")
 	commit("the first commit")
-	git("tag", testTag)
+	origin.git("home", "tag", testTag)
 	second := commit("the second commit")
-	git("checkout", "--quiet", "-b", "release/1.2")
+	origin.git("home", "checkout", "--quiet", "-b", "release/1.2")
 	commit("the release branch")
-	git("checkout", "--quiet", "main")
+	origin.git("home", "checkout", "--quiet", "main")
 	commit("the head of main")
 
 	for ref, want := range map[string]string{

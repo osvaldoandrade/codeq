@@ -6,13 +6,11 @@
 //	release image   --commit <sha> --tag <tag> --image <name>
 //	release draft   --commit <sha> --tag <tag> --dir <directory> <notes.md
 //	release publish --commit <sha> --tag <tag> --image <name> --digest <digest>
-//	release latest  --tag <tag>
 //
 // ci waits until the CI workflow is green on the commit. image looks for the
 // image that an earlier run has published for the version. draft creates the
 // draft of the GitHub release, with every file of the directory attached.
-// publish gives the image its tags and publishes the draft. latest says whether
-// the version is the highest final one.
+// publish gives the image its tags and publishes the draft.
 //
 // Every command can run again after a failure, its own or that of a later step:
 // it looks at what is there and does the rest.
@@ -44,7 +42,6 @@ const usage = `usage: release <command> [flags]
   image    print the digest of the published image of a version (--commit, --tag, --image)
   draft    create or complete the draft of a release (--commit, --tag, --dir; its text on stdin)
   publish  publish the image and the draft of a release (--commit, --tag, --image, --digest)
-  latest   say whether a version is the highest final one (--tag)
 `
 
 // Exit statuses.
@@ -97,12 +94,19 @@ type command struct {
 	run   func(ctx context.Context, env *environment, opts options) error
 }
 
+// The commands.
+const (
+	commandCI      = "ci"
+	commandImage   = "image"
+	commandDraft   = "draft"
+	commandPublish = "publish"
+)
+
 var commands = map[string]command{
-	"ci":      {needs: []string{flagCommit}, run: requireCI},
-	"image":   {needs: []string{flagCommit, flagTag, flagImage}, run: findImage},
-	"draft":   {needs: []string{flagCommit, flagTag, flagDir}, run: draftRelease},
-	"publish": {needs: []string{flagCommit, flagTag, flagImage, flagDigest}, run: publishRelease},
-	"latest":  {needs: []string{flagTag}, run: printLatest},
+	commandCI:      {needs: []string{flagCommit}, run: requireCI},
+	commandImage:   {needs: []string{flagCommit, flagTag, flagImage}, run: findImage},
+	commandDraft:   {needs: []string{flagCommit, flagTag, flagDir}, run: draftRelease},
+	commandPublish: {needs: []string{flagCommit, flagTag, flagImage, flagDigest}, run: publishRelease},
 }
 
 func main() {
@@ -140,7 +144,7 @@ func dispatch(ctx context.Context, args []string, getenv func(string) string, co
 	if len(args) == 0 {
 		return &usageError{msg: "no command given"}
 	}
-	if args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+	if name := strings.TrimLeft(args[0], "-"); name == "help" || name == "h" {
 		return flag.ErrHelp
 	}
 	cmd, known := commands[args[0]]

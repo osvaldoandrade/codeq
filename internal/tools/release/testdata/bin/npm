@@ -1,0 +1,39 @@
+#!/bin/sh
+# The registry of npm and its client. The registry is the file "registry" of the
+# sandbox, a line with the versions in JSON. What it installs says that it is
+# the version in the file "installed", or the one that was asked for.
+[ -z "${IN_STAND_IN:-}" ] || { echo "$0: started by a stand-in" >&2; exit 125; }
+IN_STAND_IN=1 PATH=/nonexistent/bin
+export IN_STAND_IN PATH
+
+printf 'npm %s\n' "$*" >>"$SANDBOX/log"
+[ "$1" != "${FAILS:-}" ] || exit 1
+case "$1" in
+  view)
+    "$REAL_CAT" "$SANDBOX/registry" || exit
+    # A version that is published shows up in the answer after the next one.
+    if [ -e "$SANDBOX/published" ]; then
+      IFS= read -r versions <"$SANDBOX/registry"
+      IFS= read -r version <"$SANDBOX/published"
+      echo "${versions%]}, \"$version\"]" >"$SANDBOX/registry"
+    fi
+    ;;
+  version)
+    for version in "$@"; do :; done
+    echo "$version" >"$SANDBOX/version"
+    ;;
+  publish)
+    "$REAL_CP" "$SANDBOX/version" "$SANDBOX/published"
+    ;;
+  install)
+    while [ $# -gt 1 ]; do
+      [ "$1" != --prefix ] || prefix="$2"
+      shift
+    done
+    IFS= read -r installed <"$SANDBOX/installed"
+    "$REAL_MKDIR" "$prefix/bin"
+    echo "#!/bin/sh
+echo 'codeq version ${installed:-${1##*@}} (commit c, built b, g)'" >"$prefix/bin/codeq"
+    "$REAL_CHMOD" 755 "$prefix/bin/codeq"
+    ;;
+esac

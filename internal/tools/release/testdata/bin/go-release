@@ -1,0 +1,36 @@
+#!/bin/sh
+# "Builds" a binary of a release: a script that says what the linker was told to
+# put into it. $FORGETS names a variable that the program does not have, and
+# $SAYS is what it says about itself instead.
+[ -z "${IN_STAND_IN:-}" ] || { echo "$0: started by a stand-in" >&2; exit 125; }
+IN_STAND_IN=1 PATH=/nonexistent/bin
+export IN_STAND_IN PATH
+
+case "$1 $2" in
+  "env GOHOSTOS") echo linux && exit ;;
+  "env GOHOSTARCH") echo amd64 && exit ;;
+esac
+printf 'GOTOOLCHAIN=%s GOENV=%s GOFLAGS=%s CGO_ENABLED=%s GOOS=%s GOARCH=%s go %s\n' \
+  "$GOTOOLCHAIN" "$GOENV" "$GOFLAGS" "$CGO_ENABLED" "$GOOS" "$GOARCH" "$*" >>"$SANDBOX/log"
+version="" commit="" built_at="" out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -ldflags)
+      for flag in $2; do
+        case "$flag" in
+          "main.${FORGETS:-}="*) ;;
+          main.version=*) version="${flag#*=}" ;;
+          main.commit=*) commit="${flag#*=}" ;;
+          main.builtAt=*) built_at="${flag#*=}" ;;
+        esac
+      done
+      ;;
+    -o) out="$2" ;;
+  esac
+  shift
+done
+echo "#!/bin/sh
+# $version $commit $built_at
+echo '${SAYS:-codeq version $version (commit $commit, built $built_at, go)}'
+exit 2" >"$out"
+"$REAL_CHMOD" 755 "$out"

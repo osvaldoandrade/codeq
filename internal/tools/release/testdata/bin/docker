@@ -1,0 +1,12 @@
+#!/bin/sh
+# Has one image, with the files image/<architecture> of the sandbox as the
+# archives that "docker cp" makes. A container is called by its architecture.
+[ -z "${IN_STAND_IN:-}" ] || { echo "$0: started by a stand-in" >&2; exit 125; }
+IN_STAND_IN=1 PATH=/nonexistent/bin
+export IN_STAND_IN PATH
+
+printf 'docker %s\n' "$*" >>"$SANDBOX/log"
+case "$1" in
+  create) echo "${3#linux/}" ;;
+  cp) "$REAL_CAT" "$SANDBOX/image/${2%%:*}" ;;
+esac

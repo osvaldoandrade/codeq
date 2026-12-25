@@ -18,14 +18,17 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 COPY . .
 
 # cmd/server hands main.version, main.commit and main.builtAt to
-# internal/buildinfo; the server reports them on GET /version.
+# internal/buildinfo; the server reports them on GET /version. The flags are
+# those of scripts/release/build.sh, so the image of a release holds the server
+# that the release attaches.
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     BUILT_AT="${BUILT_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" && \
     CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
-    go build -trimpath \
+    go build -trimpath -buildvcs=false \
       -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.builtAt=${BUILT_AT}" \
-      -o /out/codeq-server ./cmd/server
+      -o /out/codeq-server ./cmd/server && \
+    mkdir -p /out/data/pebble /out/data/artifacts
 
 FROM gcr.io/distroless/static-debian12:nonroot
 
@@ -36,11 +39,10 @@ LABEL org.opencontainers.image.source="https://github.com/osvaldoandrade/codeq" 
 WORKDIR /app
 COPY --from=build /out/codeq-server /app/codeq-server
 
-# Pre-create writable data dirs owned by nonroot. Distroless has no shell,
-# so we materialize the directory tree by COPYing a placeholder; docker
-# preserves the parent-dir ownership for any volume mounted on top.
-COPY --from=build --chown=nonroot:nonroot /out/codeq-server /var/lib/codeq/pebble/.keep
-COPY --from=build --chown=nonroot:nonroot /out/codeq-server /var/lib/codeq/artifacts/.keep
+# Pre-create writable data dirs owned by nonroot. Distroless has no shell, so
+# the empty directories come from the build stage; docker preserves their
+# ownership for any volume mounted on top.
+COPY --from=build --chown=nonroot:nonroot /out/data /var/lib/codeq
 
 USER nonroot:nonroot
 EXPOSE 8080

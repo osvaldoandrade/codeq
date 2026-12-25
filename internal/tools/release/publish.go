@@ -115,14 +115,3 @@ func (g *github) isNewest(ctx context.Context, v version) (bool, error) {
 	}
 	return true, nil
 }
-
-// printLatest says for the workflow whether a version is the one that "latest"
-// stands for.
-func printLatest(ctx context.Context, env *environment, opts options) error {
-	newest, err := env.github.isNewest(ctx, opts.version)
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(env.stdout, "latest=%t\n", newest)
-	return nil
-}

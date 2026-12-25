@@ -1,0 +1,15 @@
+#!/bin/sh
+# A program that only has to be called: it writes its call to the log and has
+# success, unless the call contains $FAILS.
+[ -z "${IN_STAND_IN:-}" ] || { echo "$0: started by a stand-in" >&2; exit 125; }
+IN_STAND_IN=1 PATH=/nonexistent/bin
+export IN_STAND_IN PATH
+
+printf '%s %s\n' "${0##*/}" "$*" >>"$SANDBOX/log"
+[ -n "${FAILS:-}" ] || exit 0
+case "$*" in
+  *"$FAILS"*)
+    echo "${0##*/}: refused" >&2
+    exit 1
+    ;;
+esac
