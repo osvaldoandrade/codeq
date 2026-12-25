@@ -23,7 +23,9 @@ its own tenant.
 - `GET /v1/codeq/tasks/{id}/result`
 - `GET /v1/codeq/raft/status`
 
-The producer stream needs no scope either.
+The producer stream needs no scope either. The token of the
+[topic controller](#administration) is the exception: it opens none of these
+routes and neither of the two streams.
 
 ## Administration
 

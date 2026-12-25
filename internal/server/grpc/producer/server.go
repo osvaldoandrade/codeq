@@ -207,10 +207,13 @@ func (s *Server) handleHello(stream producerpb.ProducerStream_StreamServer) (*st
 		return nil, authstatus.Stream(err)
 	}
 	// Binding-scoped tokens are HTTP-only: the stream has no per-command or
-	// webhook authorization (platform ADR-0022 C1.2).
-	if authclaims.RequiresBindingScope(claims) {
-		metrics.BindingScopeDeniedTotal.WithLabelValues(authclaims.ErrStreamNotAllowed.Error(), streamRoute).Inc()
-		return nil, status.Error(codes.PermissionDenied, authclaims.ErrStreamNotAllowed.Error())
+	// webhook authorization (platform ADR-0022 C1.2). A topic controller
+	// creates no task over HTTP either.
+	if refused := authclaims.RefusedOnStream(claims); refused != nil {
+		if errors.Is(refused, authclaims.ErrStreamNotAllowed) {
+			metrics.BindingScopeDeniedTotal.WithLabelValues(authclaims.ErrStreamNotAllowed.Error(), streamRoute).Inc()
+		}
+		return nil, status.Error(codes.PermissionDenied, refused.Error())
 	}
 	tenantID, err := authclaims.ResolveTenantID(claims)
 	if err != nil {

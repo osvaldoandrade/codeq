@@ -305,8 +305,8 @@ func (s *Server) handleHello(stream workerpb.WorkerStream_StreamServer) (*stream
 		metrics.BindingScopeDeniedTotal.WithLabelValues(authclaims.ErrStreamNotAllowed.Error(), streamRoute).Inc()
 		return nil, status.Error(codes.PermissionDenied, authclaims.ErrStreamNotAllowed.Error())
 	}
-	if errors.Is(err, errTopicController) {
-		return nil, status.Error(codes.PermissionDenied, errTopicController.Error())
+	if errors.Is(err, authclaims.ErrTopicControllerNotAllowed) {
+		return nil, status.Error(codes.PermissionDenied, authclaims.ErrTopicControllerNotAllowed.Error())
 	}
 	if err != nil {
 		return nil, authstatus.Stream(err)
@@ -606,7 +606,7 @@ func (s *Server) authenticate(ctx context.Context, token string) (*auth.Claims, 
 
 	claims, err := auth.ValidateContext(ctx, s.Validator, token)
 	if err == nil {
-		if refused := refusedOnStream(claims); refused != nil {
+		if refused := authclaims.RefusedOnStream(claims); refused != nil {
 			return nil, refused
 		}
 		err = validateWorkerClaims(claims)
@@ -628,29 +628,13 @@ func (s *Server) workerFromProducer(ctx context.Context, token string, workerErr
 		// Unavailability of either validator is Unavailable (ADR 0014).
 		return nil, auth.PreferUnavailable(workerErr, err)
 	}
-	if refused := refusedOnStream(claims); refused != nil {
+	if refused := authclaims.RefusedOnStream(claims); refused != nil {
 		return nil, refused
 	}
 	if worker := authclaims.WorkerClaims(claims, s.AllowProducerAsWorker, s.WorkerAudience); worker != nil {
 		return worker, nil
 	}
 	return nil, workerErr
-}
-
-// refusedOnStream returns the error for a valid token whose own contract keeps
-// it off the stream, whichever validator accepted it.
-func refusedOnStream(claims *auth.Claims) error {
-	switch {
-	case authclaims.RequiresBindingScope(claims):
-		// Binding-scoped tokens are HTTP-only (platform ADR-0022 C1.2).
-		return authclaims.ErrStreamNotAllowed
-	case claims.HasScope(auth.ScopeTopicsManage):
-		// The topic controller works on topics and nothing else
-		// (docs/platform-topic-authority.md).
-		return errTopicController
-	default:
-		return nil
-	}
 }
 
 func validateWorkerClaims(claims *auth.Claims) error {
@@ -771,9 +755,6 @@ var (
 	errInvalidStatus        = domain.ErrInvalidRequest.Withf("invalid 'status' (use COMPLETED or FAILED)")
 	errInvalidResultJSON    = domain.ErrInvalidRequest.Withf("invalid 'result_json' (use one JSON object)")
 )
-
-// errTopicController refuses the stream to a valid topic-controller token.
-var errTopicController = errors.New("a topic-controller token does not open the worker stream")
 
 // errMissingAnswers is a results service that did not answer for every item.
 var errMissingAnswers = errors.New("the batch submit returned a mismatched result count")

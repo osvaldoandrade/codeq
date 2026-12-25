@@ -5,3 +5,6 @@
   workers use a custom authentication provider, check that it sets
   `Claims.Subject`; the `static` provider always does
   ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).
+- A topic-controller token (`codeq:topics:manage`) opens no stream. The producer
+  stream and the worker stream refuse it with `PERMISSION_DENIED`
+  ([#768](https://github.com/osvaldoandrade/codeq/issues/768)).
