@@ -12,9 +12,9 @@ import "github.com/osvaldoandrade/codeq/pkg/config"
 //
 // The two other timeouts are half of their default. An election takes one to two of
 // them, and so many tests wait for one that a full second would make this package
-// three quarters of a minute slower. Shorter ones do not pay: a voter writes its
-// vote to disk before it answers, and when the votes come too late the election
-// starts over.
+// about 40 seconds slower. Shorter ones do not pay: the votes have to come in within
+// one timeout, or the election starts over, and a busy machine has needed more than
+// 300 ms for that.
 //
 // A node without peers loses its lead to nobody. The tests of one node set 50 ms, so
 // that it leads at once.
