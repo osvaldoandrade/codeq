@@ -2,6 +2,7 @@ package schedules
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -68,11 +69,85 @@ func TestParseCronRejectsBadInput(t *testing.T) {
 		{"* * * * * *", "", fieldCron}, // seconds field is not part of the dialect
 		{"@sometimes", "", fieldCron},
 		{"* * * * *", "Mars/Olympus", fieldTimezone},
+		{"TZ=UTC", "", fieldCron},
+		{"CRON_TZ=UTC * * * * *", "", fieldCron},
 	} {
 		_, err := ParseCron(tc.rule, tc.tz)
 		var v *schedule.ValidationError
 		if !errors.As(err, &v) || v.Field != tc.field {
 			t.Fatalf("ParseCron(%q, %q) = %v, want a %s validation error", tc.rule, tc.tz, err, tc.field)
 		}
+	}
+}
+
+// firingDays returns the weekdays a rule for midnight fires on.
+func firingDays(t *testing.T, weekdays string) string {
+	t.Helper()
+	rule := "0 0 * * " + weekdays
+	expr, err := ParseCron(rule, "")
+	if err != nil {
+		t.Fatalf("%q: %v", rule, err)
+	}
+	days := make([]string, 0, 7)
+	saturday := mustTime(t, "2026-12-26T23:59:59Z")
+	for slot := expr.Next(saturday); slot.Before(saturday.AddDate(0, 0, 7)); slot = expr.Next(slot) {
+		days = append(days, slot.Weekday().String()[:3])
+	}
+	return strings.Join(days, " ")
+}
+
+// Crontab calls Sunday both 0 and 7.
+func TestParseCronAcceptsSevenAsSunday(t *testing.T) {
+	const everyDay = "Sun Mon Tue Wed Thu Fri Sat"
+	for weekdays, want := range map[string]string{
+		"7":       "Sun",
+		"0,7":     "Sun",
+		"3,7":     "Sun Wed",
+		"7,":      "Sun",
+		"5-7":     "Sun Fri Sat",
+		"fri-7":   "Sun Fri Sat",
+		"SUN-7":   everyDay,
+		"0-7":     everyDay,
+		"1-7":     everyDay,
+		"7-7":     "Sun",
+		"1-3,6-7": "Sun Mon Tue Wed Sat",
+		// A step counts from the first day of its range, so Sunday is only in
+		// the ranges that reach it.
+		"1-7/2": "Sun Mon Wed Fri",
+		"2-7/2": "Tue Thu Sat",
+		"1-7/6": "Sun Mon",
+		"1-7/9": "Mon",
+		"7/2":   "Sun",
+		"07":    "Sun",
+		// These hold a 7 that names no day, or none, and mean what they did.
+		"*/7": "Sun",
+		"5/1": "Fri Sat",
+		"0":   "Sun",
+		"5-6": "Fri Sat",
+		"*":   everyDay,
+	} {
+		if got := firingDays(t, weekdays); got != want {
+			t.Errorf("day of week %q fires on %q, want %q", weekdays, got, want)
+		}
+	}
+}
+
+func TestParseCronRejectsMistakesAroundSeven(t *testing.T) {
+	for _, rule := range []string{
+		"0 0 * * 8", "0 0 * * 5-8", "0 0 * * 7-2", "0 0 * * x-7", "0 0 * * 7/0", "0 0 * * 7/x",
+		"0 0 * * 1-7/0", "0 0 * * 1-7/2/2", "0 0 * * 1-7-7", "0 0 * * -7", "0 0 * 7", "0 0 * * 7 7",
+	} {
+		var v *schedule.ValidationError
+		if _, err := ParseCron(rule, ""); !errors.As(err, &v) || v.Field != fieldCron {
+			t.Errorf("ParseCron(%q) = %v, want a %s validation error", rule, err, fieldCron)
+		}
+	}
+	// A 7 elsewhere is no Sunday.
+	expr, err := ParseCron("7 7 7 7 *", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := expr.Next(mustTime(t, "2026-01-01T00:00:00Z")).Format(time.RFC3339); got != "2026-07-07T07:07:00Z" {
+		t.Fatalf("7 in the other fields: %s", got)
 	}
 }
