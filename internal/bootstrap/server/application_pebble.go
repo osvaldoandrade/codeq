@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 
@@ -84,6 +85,8 @@ type pebbleRuntime struct {
 	member     *clusterMember
 	peers      *peerversion.Client
 	raiserDone chan struct{}
+	// reapers wait for the reaper of a shard to end, each for its own.
+	reapers []func()
 	// stopTracing flushes and stops the span exporter; nil until startTracing.
 	stopTracing func(context.Context) error
 	// pressure is used only by the storage monitor goroutine.
@@ -698,7 +701,7 @@ func (rt *pebbleRuntime) startReapers(callback services.ResultCallbackService) {
 			// (ADR 0015), never on a state older than the committed log.
 			shardOpts.LeaderReady = repo.EnsureLeaderDispatch
 		}
-		pebblestore.NewReaper(shardDB, rt.loc, rt.logger, shardOpts).Start(rt.bgCtx)
+		rt.reapers = append(rt.reapers, pebblestore.NewReaper(shardDB, rt.loc, rt.logger, shardOpts).Start(rt.bgCtx))
 	}
 }
 
@@ -983,10 +986,19 @@ func (rt *pebbleRuntime) stopStorageMonitor() {
 	}
 }
 
+// stopReapers waits for the reapers. The one of a shard reads the topic catalog
+// too, which is in the store of the first shard.
+func (rt *pebbleRuntime) stopReapers() {
+	for _, wait := range rt.reapers {
+		wait()
+	}
+}
+
 func (rt *pebbleRuntime) shutdown(ctx context.Context, worker, producer *grpcServerHandle) error {
 	_ = rt.limiter.Close()
 	rt.bgCancel()
 	rt.stopStorageMonitor()
+	rt.stopReapers()
 	stopGRPCServer(ctx, worker)
 	stopGRPCServer(ctx, producer)
 	rt.flushTracing(ctx)
@@ -1004,6 +1016,7 @@ func (rt *pebbleRuntime) closeAfterFailure() {
 	if rt.bgCancel != nil {
 		rt.bgCancel()
 	}
+	rt.stopReapers()
 	rt.flushTracing(context.Background())
 	rt.closeRaft("raft close after startup failure")
 	if rt.mux != nil {
@@ -1032,8 +1045,10 @@ func (rt *pebbleRuntime) closeMux(msg string) {
 	}
 }
 
+// closeDBs closes the first store last. It holds the topics and subscriptions,
+// and what is still going on in the other shards may ask for them.
 func (rt *pebbleRuntime) closeDBs(msg string) {
-	for _, db := range rt.dbs {
+	for _, db := range slices.Backward(rt.dbs) {
 		if err := db.Close(); err != nil {
 			rt.logger.Warn(msg, "err", err)
 		}

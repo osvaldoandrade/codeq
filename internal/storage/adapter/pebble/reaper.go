@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/bytedance/sonic"
@@ -157,12 +158,16 @@ func NewReaper(db *DB, tz *time.Location, logger *slog.Logger, opts ReaperOption
 	}
 }
 
-// Start runs the reaper loops until ctx is canceled. Returns nil when
-// shutdown is graceful; logs and continues on individual tick errors so
-// transient failures don't take the reaper offline.
-func (r *Reaper) Start(ctx context.Context) {
-	go r.loop(ctx, r.leaseInterval, r.leaseSweep, sweepLease)
-	go r.loop(ctx, r.ttlInterval, r.ttlSweep, sweepTTLLabel)
+// Start runs the reaper loops until ctx is canceled. It logs a tick that fails
+// and goes on, so transient failures don't take the reaper offline.
+//
+// wait returns when the loops have ended. Until then a tick may still read this
+// store and the one with the topic catalog, so neither may be closed.
+func (r *Reaper) Start(ctx context.Context) (wait func()) {
+	var loops sync.WaitGroup
+	loops.Go(func() { r.loop(ctx, r.leaseInterval, r.leaseSweep, sweepLease) })
+	loops.Go(func() { r.loop(ctx, r.ttlInterval, r.ttlSweep, sweepTTLLabel) })
+	return loops.Wait
 }
 
 const (

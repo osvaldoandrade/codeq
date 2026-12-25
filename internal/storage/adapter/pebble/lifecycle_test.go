@@ -1,9 +1,12 @@
 package pebble
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // Close waits for background work that is already reading Pebble and refuses
@@ -73,5 +76,37 @@ func TestHealthReportsAClosedStoreInsteadOfPanicking(t *testing.T) {
 	var unopened *DB
 	if err = unopened.Health(t.Context()); !errors.Is(err, ErrClosed) {
 		t.Fatalf("Health of a nil store = %v, want ErrClosed", err)
+	}
+}
+
+// TestTheReaperIsWaitedFor: a tick that has begun is finished before wait
+// returns, and none begins after the loops were told to stop.
+func TestTheReaperIsWaitedFor(t *testing.T) {
+	f := newChangeFixture(t)
+	last := f.expiredDelivery(t, "last-delivery", 1)
+	entered, release := make(chan struct{}), make(chan struct{})
+	reaper := NewReaper(f.db, time.UTC, nil, ReaperOptions{
+		LeaseInterval: time.Millisecond,
+		DLQCallback: func(context.Context, domain.Task, domain.ResultRecord) {
+			close(entered)
+			<-release
+		},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopped := reaper.Start(ctx)
+	<-entered
+	cancel()
+	ended := make(chan struct{})
+	go func() { stopped(); close(ended) }()
+	select {
+	case <-ended:
+		t.Fatal("the wait was over in the middle of a tick")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	<-ended
+	if got := f.stored(t, last.id); got.Status != domain.StatusFailed {
+		t.Fatalf("the task of the tick is %+v", got)
 	}
 }
