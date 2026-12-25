@@ -594,9 +594,12 @@ func TestANodeIsWelcomedOnceItHoldsTheState(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := newModel(t, 3, "n1", "n2")
 		n4, s := m.nodes["n4"], m.on("n4")
-		w := core.Welcome{Cluster: ourCluster, Entries: []uint64{5, 7}}
+		w := core.Welcome{Cluster: ourCluster, Terms: []uint64{1, 1}, Entries: []uint64{5, 7}}
+		if _, err := s.Welcome(t.Context(), core.Welcome{Cluster: ourCluster, Terms: []uint64{1}, Entries: []uint64{5, 7}}); !errors.Is(err, domain.ErrInvalidRequest) || n4.admitted {
+			t.Errorf("a welcome to other groups: %v", err)
+		}
 		n4.holds = []uint64{5, 6}
-		if node, err := s.Welcome(t.Context(), w); err != nil || !node.Joining || !n4.joining {
+		if node, err := s.Welcome(t.Context(), w); err != nil || !node.Joining || !n4.joining || !n4.admitted {
 			t.Errorf("before it holds the state: %+v, %v", node, err)
 		}
 		n4.holds[1] = 7

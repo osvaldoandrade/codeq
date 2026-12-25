@@ -138,7 +138,7 @@ func TestTheRoutesOfACluster(t *testing.T) {
 		{http.MethodPost, transfer, "", asked{by: "ops"}, outcome},
 		{http.MethodGet, node, "", asked{}, view},
 		// Another node can be of a later release, which knows more fields.
-		{http.MethodPost, welcome, `{"clusterId":"c","entries":[3,4],"zone":"b"}`, asked{welcome: membership.Welcome{Cluster: "c", Entries: []uint64{3, 4}}}, view},
+		{http.MethodPost, welcome, `{"clusterId":"c","terms":[1,2],"entries":[3,4],"zone":"b"}`, asked{welcome: membership.Welcome{Cluster: "c", Terms: []uint64{1, 2}, Entries: []uint64{3, 4}}}, view},
 		{http.MethodPost, step, oneStep, asked{group: 1, step: membership.Step{Action: membership.Demote, Cluster: "c", ID: "n4", After: 7}}, `"leader":"n1"`},
 	} {
 		service := &fakeService{}

@@ -94,18 +94,40 @@ func (m Member) CheckState(leaders []Group, node Node, w Welcome) error {
 	return nil
 }
 
-// Welcome tells a new member what it has to hold before it is one: an entry of
-// each group that was written after the group had it. A node that starts with an
-// empty directory can read in the log that it was a voter once, if it has been a
-// member before. When it has got past the welcome, what it reads is about now.
+// Welcome tells a node that it is a member of every group now. Until then it
+// takes no part in any of them. A node that starts with an empty directory may
+// have been a member before and have forgotten it, so the welcome also tells it
+// what is from before: a leader of an earlier term, and everything it reads in
+// the log up to an entry that was written after the group had it. When it has got
+// past that one, what it reads is about now.
 type Welcome struct {
-	Cluster string   `json:"clusterId"`
+	Cluster string `json:"clusterId"`
+	// Terms and Entries have one element for each group.
+	Terms   []uint64 `json:"terms"`
 	Entries []uint64 `json:"entries"`
+}
+
+// NewWelcome returns the welcome of a node that groups, as their leaders reported
+// them behind a fence, have as a member.
+func NewWelcome(cluster string, groups []Group) Welcome {
+	w := Welcome{Cluster: cluster}
+	for _, g := range groups {
+		w.Terms, w.Entries = append(w.Terms, g.Term), append(w.Entries, g.Fence)
+	}
+	return w
+}
+
+// CheckLayout decides whether the welcome is one for a node with this many groups.
+func (w Welcome) CheckLayout(groups int) error {
+	if len(w.Terms) != groups || len(w.Entries) != groups {
+		return &InvalidMemberError{Field: "terms and entries", Problem: fmt.Sprintf("must have one element for each of the %d shard groups", groups)}
+	}
+	return nil
 }
 
 // Held reports whether a node has applied every entry of the welcome.
 func (w Welcome) Held(node Node) bool {
-	if len(w.Entries) != len(node.Groups) {
+	if w.CheckLayout(len(node.Groups)) != nil {
 		return false
 	}
 	for i, g := range node.Groups {
@@ -185,10 +207,9 @@ func (e *AnnouncedAddressError) Error() string {
 		e.Group, e.Announced, e.Given)
 }
 
-// LostStateError reports a voter that comes back with an empty data directory.
-// It has forgotten which writes it confirmed, so its vote could elect a leader
-// that does not have them. Removing it takes the vote away; added again it
-// votes once it has the log.
+// LostStateError reports a voter that comes back with an empty data directory. It
+// takes no part in the cluster until it is added, and that is only safe once
+// nobody counts its vote: it has forgotten which writes it has confirmed.
 type LostStateError struct {
 	ID    string
 	Group int

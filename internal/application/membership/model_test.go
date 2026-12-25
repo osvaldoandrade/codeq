@@ -65,6 +65,9 @@ type modelNode struct {
 	deaf    bool
 	lag     int
 	joining bool
+	// admitted lets a node that waits to be added take part in the groups. It
+	// lasts as long as the process.
+	admitted bool
 	// holds is the last entry the node has of each group, and members are the
 	// members of each as it knows them.
 	holds   []uint64
@@ -124,10 +127,15 @@ func (g *modelGroup) server(id string) *core.Server {
 	return &g.servers[i]
 }
 
+// answers reports whether a node answers the others on their Raft connections.
+func (m *model) answers(id string) bool {
+	n := m.nodes[id]
+	return n != nil && !n.down && (!n.joining || n.admitted)
+}
+
 // gets reports whether log entries reach a node.
 func (m *model) gets(id string) bool {
-	n := m.nodes[id]
-	return n != nil && !n.down && !n.deaf && n.lag == 0
+	return m.answers(id) && !m.nodes[id].deaf && m.nodes[id].lag == 0
 }
 
 // quorum reports whether the voters of a group can commit an entry.
@@ -190,7 +198,7 @@ func (m *model) elect(group int) {
 func (m *model) kill(id string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.nodes[id].down = true
+	m.nodes[id].down, m.nodes[id].admitted = true, false
 	for i, g := range m.groups {
 		if g.leader == id || g.leader != "" && !m.quorum(g) {
 			m.elect(i)
@@ -326,7 +334,7 @@ func (m *model) check(step core.Step) {
 // view is what a node knows about one group.
 func (m *model) view(node string, group int) core.Group {
 	n, g := m.nodes[node], m.groups[group]
-	v := core.Group{Number: group, Address: n.raftAddr, AppliedIndex: n.holds[group], LastIndex: n.holds[group], Servers: slices.Clone(n.members[group])}
+	v := core.Group{Number: group, Address: n.raftAddr, Term: 1, AppliedIndex: n.holds[group], LastIndex: n.holds[group], Servers: slices.Clone(n.members[group])}
 	if slices.ContainsFunc(v.Servers, func(s core.Server) bool { return s.ID == node }) {
 		v.Leader = g.leader
 	}
@@ -334,9 +342,9 @@ func (m *model) view(node string, group int) core.Group {
 		return v
 	}
 	for i, s := range v.Servers {
-		if other := m.nodes[s.ID]; other != nil && !other.down {
+		if m.answers(s.ID) {
 			ago := int64(1)
-			v.Servers[i].Answers, v.Servers[i].LastContactMs, v.Servers[i].LastLog = true, &ago, other.holds[group]
+			v.Servers[i].Answers, v.Servers[i].LastContactMs, v.Servers[i].LastLog = true, &ago, m.nodes[s.ID].holds[group]
 		}
 	}
 	return v
@@ -469,6 +477,16 @@ func (g modelGroups) Take(_ context.Context, group int, step core.Step) (after c
 		return err
 	})
 	return after, err
+}
+
+func (g modelGroups) Admit(terms []uint64) {
+	g.m.mu.Lock()
+	defer g.m.mu.Unlock()
+	if len(terms) != len(g.m.groups) || slices.Contains(terms, 0) {
+		g.m.t.Errorf("%s is admitted by leaders of the terms %v", g.node, terms)
+	}
+	g.m.nodes[g.node].admitted = true
+	g.m.replicate()
 }
 
 func (g modelGroups) Arrived() error {

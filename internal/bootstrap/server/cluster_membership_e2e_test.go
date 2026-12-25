@@ -333,20 +333,13 @@ func TestANodeServesOnlyWhileItIsAMember(t *testing.T) {
 		_, err := leader.AddNonvoter(ctx, n.id, raftAddr, 0)
 		return err
 	})
-	// It gets the log and has no vote: it may be far behind.
-	wait.Until(t, wait.DefaultTimeout, "node-4 to learn that it is being added", func() bool {
-		return n.app.CheckServing().Error() == (&membership.NotServingError{Standing: membership.NonVoter}).Error()
-	})
-	if code, body := doJSON(t, t.Context(), http.MethodGet, n.server.URL+pathTasks+"/"+task, fwdToken, nil, nil); code != http.StatusServiceUnavailable || !strings.Contains(body, "has not caught up") {
-		t.Fatalf("a node without a vote answers %d %s", code, body)
+	// It is a member, and takes no part before somebody tells it so. Then it gets
+	// the log. It has no vote: it may be far behind.
+	const more = 1 << 40 // entries than there are
+	welcome := membership.Welcome{Terms: []uint64{1, 1}, Entries: []uint64{more, more}, Cluster: c.nodes[0].app.ClusterReport().ClusterID}
+	if code, body := c.operate(n, http.MethodPost, pathCluster+"/node/welcome", welcome, nil); code != http.StatusOK {
+		t.Fatalf("the welcome: %d %s", code, body)
 	}
-
-	// It has a vote, and nobody has told it that it holds what goes with it. A
-	// node that lost its disk finds itself there when it is started to join.
-	c.onLeaders("promote node-4", func(ctx context.Context, leader *raftpkg.DB) error {
-		_, err := leader.AddVoter(ctx, n.id, raftAddr, 0)
-		return err
-	})
 	expectAnswer := func(standing membership.Standing) {
 		t.Helper()
 		wait.Until(t, wait.DefaultTimeout, "node-4 to be "+string(standing), func() bool {
@@ -354,15 +347,9 @@ func TestANodeServesOnlyWhileItIsAMember(t *testing.T) {
 			return errors.As(n.app.CheckServing(), &not) && not.Standing == standing
 		})
 	}
-	expectAnswer(membership.LostState)
+	expectAnswer(membership.NonVoter)
 	waitReadiness(t, n.server.URL, "/readyz", http.StatusServiceUnavailable, bodyNotServing)
-	expectRefusals(t, n, "it started with an empty data directory")
-	if code, body := c.operate(c.nodes[0], http.MethodPost, pathMembers, memberOf(n), nil); code != http.StatusConflict || !strings.Contains(body, "remove node-4 first") {
-		t.Fatalf("a voter without its data is added: %d %s", code, body)
-	}
-	c.remove(c.nodes[0], n.id)
-	expectAnswer(membership.Removed)
-
+	expectRefusals(t, n, "has not caught up")
 	c.add(c.nodes[0], n)
 	serves := func() {
 		t.Helper()
@@ -381,8 +368,7 @@ func TestANodeServesOnlyWhileItIsAMember(t *testing.T) {
 	c.restart(n, current, c.joining(n, raftAddr, withStreams))
 	expectNoMember(t, n, membership.Removed, "it was removed")
 
-	// With an empty directory it waits again. The log it gets then says that it
-	// once had a vote, and it does not take that for one of today.
+	// With an empty directory it waits again.
 	n.stop()
 	n.dir = t.TempDir() + "/pebble"
 	c.start(n, current, c.joining(n, raftAddr, withStreams))

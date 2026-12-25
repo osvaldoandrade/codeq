@@ -111,11 +111,29 @@ func (g shardGroups) Take(ctx context.Context, group int, step membership.Step) 
 	return g.rt.raftNodes[group].Take(ctx, group, step)
 }
 
+// Admit lets this node get the log of every group, from the leader of the given
+// term on.
+func (g shardGroups) Admit(terms []uint64) {
+	for i, group := range g.rt.raftNodes {
+		group.Admit(terms[i])
+	}
+}
+
 // Arrived says that this node holds the state of the cluster it joins. From here
-// on it serves requests when it has a vote.
+// on it takes part in elections, and serves requests when it has a vote.
 func (g shardGroups) Arrived() error {
+	for _, db := range g.rt.dbs[1:] {
+		if err := db.WhileOpen(datadir.Sync); err != nil {
+			return err
+		}
+	}
 	if err := g.rt.dbs[0].WhileOpen(datadir.Joined); err != nil {
 		return err
+	}
+	for _, group := range g.rt.raftNodes {
+		if err := group.Arrive(); err != nil {
+			return err
+		}
 	}
 	g.rt.joining.Store(false)
 	g.rt.logger.Info("this node holds the state of the cluster it joins", "event", eventMemberStanding)

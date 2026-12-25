@@ -37,10 +37,8 @@ func (e *NotServingError) Error() string {
 		return "this node has no vote in its cluster: it is being added and has not caught up yet, or it is being removed"
 	case Removed:
 		return "this node is not a member of its cluster: it was removed, and what it stores is out of date"
-	case LostState:
-		return "this node has a vote in its cluster and not the data that goes with it: it started with an empty data directory"
 	default:
-		return "this node belongs to no cluster yet: it waits to be added to one"
+		return "this node belongs to no cluster and waits to be added to one; if it was a member before, it has to be removed first"
 	}
 }
 

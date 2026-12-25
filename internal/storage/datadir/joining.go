@@ -46,6 +46,15 @@ func Joined(first *pebbledb.DB) error {
 	return nil
 }
 
+// Sync puts on disk what was written to a store. The mark in the first store
+// speaks for the others too, so they are synced before it goes.
+func Sync(db *pebbledb.DB) error {
+	if err := db.LogData(nil, pebbledb.Sync); err != nil {
+		return fmt.Errorf("sync the store of a node that has joined: %w", err)
+	}
+	return nil
+}
+
 func has(db *pebbledb.DB, key []byte) (bool, error) {
 	_, closer, err := db.Get(key)
 	if errors.Is(err, pebbledb.ErrNotFound) {

@@ -123,13 +123,10 @@ func (l *standingLog) look(now membership.Standing) {
 	case membership.NonVoter:
 		l.logger.Info("this node has no vote in its cluster and serves no requests: it is being added or removed", attrs...)
 	case membership.NotAdded:
-		l.logger.Info("this node belongs to no cluster yet and serves no requests; the node that forms the cluster contacts it, or an operator adds it",
-			append(attrs, "add", l.addCommand)...)
+		l.logger.Info("this node belongs to no cluster and serves no requests; the node that forms the cluster contacts it, or an operator adds it, "+
+			"and removes it before that if it was a member", append(attrs, "add", l.addCommand)...)
 	case membership.Removed:
 		l.logger.Warn("this node is not a member of its cluster and serves no requests: it was removed; add it again, or stop it and delete its data directory",
-			append(attrs, "add", l.addCommand)...)
-	case membership.LostState:
-		l.logger.Warn("this node has a vote in its cluster and started with an empty data directory, so it serves no requests; remove it from the cluster, then add it",
 			append(attrs, "add", l.addCommand)...)
 	}
 }

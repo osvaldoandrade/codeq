@@ -145,16 +145,14 @@ func (o *operation) put(ctx context.Context, m core.Member) error {
 
 // awaitState waits until the new member holds what every group had when it
 // began to wait, and keeps up with the leaders. It tells the member what that
-// is, so that it knows itself from then on that it has the state of the cluster.
+// is. Before that the member takes no part in the groups, and once it has got that
+// far it knows itself that it has the state of the cluster.
 func (o *operation) awaitState(ctx context.Context, m core.Member) error {
 	began, err := o.lookAtAll(ctx, core.Step{Action: core.Learn, ID: m.ID})
 	if err != nil {
 		return err
 	}
-	welcome := core.Welcome{Cluster: o.cluster.ID, Entries: make([]uint64, len(began))}
-	for i, g := range began {
-		welcome.Entries[i] = g.Fence
-	}
+	welcome := core.NewWelcome(o.cluster.ID, began)
 	return o.insist(ctx, func() (bool, error) {
 		// The leaders first: what they have by then the member may have later.
 		leaders, err := o.leading(ctx)

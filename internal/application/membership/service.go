@@ -63,7 +63,10 @@ type Groups interface {
 	// Take does one step in a group that this node leads, and returns the group
 	// after it.
 	Take(ctx context.Context, group int, step core.Step) (core.Group, error)
-	// Arrived ends what core.Node.Joining says.
+	// Admit lets this node take part in the groups as one that is being added:
+	// it gets the log, from the leader of the given term in each group on.
+	// Arrived ends that, and what core.Node.Joining says with it.
+	Admit(terms []uint64)
 	Arrived() error
 	// Stalled returns what this node knows about every group when it hears no
 	// leader, and since when.
@@ -142,9 +145,11 @@ func (s *Service) Available() error { return s.Feature() }
 // node asks for it when it changes the members.
 func (s *Service) View(ctx context.Context) (core.Node, error) { return s.Groups.View(ctx) }
 
-// Welcome tells this node which entries were written after it had become a member
-// of every group. Once it holds them it does not wait to be added any more, and
-// serves as soon as it has a vote. Until then it only reports how far it is.
+// Welcome tells this node that it is a member of every group. From then on it gets
+// the log. Once it holds the entries of the welcome it does not wait to be added
+// any more, and serves as soon as it has a vote. Until then it only reports how far
+// it is. A node that has started again since needs another welcome, so the one who
+// adds it repeats them.
 func (s *Service) Welcome(ctx context.Context, w core.Welcome) (core.Node, error) {
 	node, err := s.Groups.View(ctx)
 	if err != nil {
@@ -153,7 +158,14 @@ func (s *Service) Welcome(ctx context.Context, w core.Welcome) (core.Node, error
 	if node.Cluster != "" && node.Cluster != w.Cluster {
 		return core.Node{}, &core.MisdirectedStepError{Meant: w.Cluster, Here: node.Cluster}
 	}
-	if !node.Joining || !w.Held(node) {
+	if err := w.CheckLayout(len(node.Groups)); err != nil {
+		return core.Node{}, err
+	}
+	if !node.Joining {
+		return node, nil
+	}
+	if !w.Held(node) {
+		s.Groups.Admit(w.Terms)
 		return node, nil
 	}
 	if err := s.Groups.Arrived(); err != nil {

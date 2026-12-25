@@ -2,6 +2,7 @@ package membership
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -235,7 +236,16 @@ func TestCheckState(t *testing.T) {
 		}
 		return groups
 	}
-	welcome := Welcome{Cluster: "ours", Entries: []uint64{50, 70}}
+	welcome := NewWelcome("ours", []Group{{Term: 3, Fence: 50}, {Term: 4, Fence: 70}})
+	if welcome.Cluster != "ours" || !slices.Equal(welcome.Terms, []uint64{3, 4}) || !slices.Equal(welcome.Entries, []uint64{50, 70}) {
+		t.Fatalf("the welcome is %+v", welcome)
+	}
+	for _, groups := range []int{1, 2, 3} {
+		var invalid *InvalidMemberError
+		if err := welcome.CheckLayout(groups); (err != nil) != (groups != 2) || err != nil && !errors.As(err, &invalid) {
+			t.Errorf("a welcome to two groups on a node with %d: %v", groups, err)
+		}
+	}
 	var (
 		behind *CatchingUpError
 		layout *LayoutError

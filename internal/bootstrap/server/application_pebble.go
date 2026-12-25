@@ -478,6 +478,7 @@ func (rt *pebbleRuntime) raftConfigs(snapshotRetain int) []raftpkg.Config {
 		raftCfg.Logger = rt.logger.With("shard", i)
 		raftCfg.Path = shardDataPath(rt.pc, i)
 		raftCfg.HTTPAddr = rt.directory.Of
+		raftCfg.Joining = rt.joining.Load()
 		// Resolved by snapshotRetain; zero selects the raft package default (2).
 		raftCfg.SnapshotRetain = snapshotRetain
 		raftCfg.StoreMarks = shardDB.OpenMarks()

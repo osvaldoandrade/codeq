@@ -51,7 +51,7 @@ func TestNodesAskEachOther(t *testing.T) {
 	if node, err := nodes.View(ctx, addr); err != nil || node.ID != "n4" {
 		t.Errorf("view: %+v, %v", node, err)
 	}
-	if node, err := nodes.Welcome(ctx, addr, membership.Welcome{Cluster: "c", Entries: []uint64{1, 2}}); err != nil || node.ID != "n4" ||
+	if node, err := nodes.Welcome(ctx, addr, membership.Welcome{Cluster: "c", Terms: []uint64{1, 1}, Entries: []uint64{1, 2}}); err != nil || node.ID != "n4" ||
 		service.got.welcome.Cluster != "c" || !slices.Equal(service.got.welcome.Entries, []uint64{1, 2}) {
 		t.Errorf("welcome: %+v, %v after %+v", node, err, service.got)
 	}
