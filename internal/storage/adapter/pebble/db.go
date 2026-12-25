@@ -13,6 +13,7 @@ import (
 	"github.com/cockroachdb/pebble/bloom"
 
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // Replicator is satisfied by anything that knows how to ship a
@@ -24,11 +25,15 @@ import (
 // d.db), so local reads via Get/Iter still see the replicated state.
 type Replicator interface {
 	IsLeader() bool
+	// Replicate returns nil once the batch is committed and applied here.
+	// The error of a batch that never entered the log has the code
+	// domain.ErrLeaderUnavailable, and the error of a batch that may still
+	// take effect has the code domain.ErrOutcomeUnknown.
 	Replicate(repr []byte) error
 	// LeaderHTTPAddr returns the leader's HTTP base URL (per the
 	// configured peer map) when known, or "" otherwise. Used to fill
-	// the LeaderURL on NotLeaderError so controllers can respond with
-	// HTTP 307 + Location.
+	// the LeaderURL on NotLeaderError so the HTTP layer can forward the
+	// request.
 	LeaderHTTPAddr() string
 }
 
@@ -40,11 +45,12 @@ type Replicator interface {
 var ErrNotLeader = errors.New("pebble: not leader")
 
 // NotLeaderError is the typed error returned by write APIs in raft
-// mode when the local node isn't the leader. LeaderURL is the
-// leader's HTTP base URL when known (resolved from the configured
-// peer map) — controllers use it to write a 307 redirect.
+// mode when the local node isn't the leader and nothing was written.
+// LeaderURL is the leader's HTTP base URL when known (resolved from the
+// configured peer map); the HTTP layer forwards the request to it.
 //
-// Satisfies pkg/domain.LeaderHint via the LeaderHTTPAddr() method.
+// Satisfies pkg/domain.LeaderHint via the LeaderHTTPAddr() method, and has
+// the code of domain.ErrLeaderUnavailable for a caller that cannot forward.
 type NotLeaderError struct {
 	LeaderURL string
 }
@@ -63,6 +69,9 @@ func (e *NotLeaderError) LeaderHTTPAddr() string { return e.LeaderURL }
 // Is matches the package-level ErrNotLeader sentinel so existing
 // errors.Is callers keep working without code changes.
 func (e *NotLeaderError) Is(target error) bool { return target == ErrNotLeader }
+
+// Unwrap gives the error its code.
+func (e *NotLeaderError) Unwrap() error { return domain.ErrLeaderUnavailable }
 
 // DB wraps a *pebble.DB with the helpers the repository implementations
 // need: a process-wide monotonic sequence counter (used to order pending
@@ -420,6 +429,19 @@ func (d *DB) Has(key []byte) (bool, error) {
 	return true, nil
 }
 
+// replicate hands b to the replicator and keeps the error of a failed write:
+// its code says whether b can still take effect. Only a write refused because
+// the leadership moved after RequireWriteLeader changes: it becomes the
+// NotLeaderError it would have been a moment later, so that the request is
+// forwarded to the new leader.
+func (d *DB) replicate(b *pebbledb.Batch) error {
+	err := d.repl.Replicate(b.Repr())
+	if errors.Is(err, domain.ErrLeaderUnavailable) && !d.repl.IsLeader() {
+		return &NotLeaderError{LeaderURL: d.repl.LeaderHTTPAddr()}
+	}
+	return err
+}
+
 // Set writes a single key/value. With a replicator attached the write
 // flows through Replicate (raft) as a 1-op batch; otherwise it commits
 // directly with the configured fsync policy.
@@ -434,7 +456,7 @@ func (d *DB) Set(key, value []byte) error {
 		if err := b.Set(key, value, nil); err != nil {
 			return err
 		}
-		return d.repl.Replicate(b.Repr())
+		return d.replicate(b)
 	}
 	return d.db.Set(key, value, d.writeOptions())
 }
@@ -451,7 +473,7 @@ func (d *DB) Delete(key []byte) error {
 		if err := b.Delete(key, nil); err != nil {
 			return err
 		}
-		return d.repl.Replicate(b.Repr())
+		return d.replicate(b)
 	}
 	return d.db.Delete(key, d.writeOptions())
 }
@@ -509,7 +531,7 @@ func (d *DB) commitBatchRaw(b *pebbledb.Batch) error {
 		// Replicator owns serialization; the local pebble write happens
 		// on every node via the FSM. The caller still owns b and must
 		// Close it (the standard defer-Close pattern).
-		return d.repl.Replicate(b.Repr())
+		return d.replicate(b)
 	}
 	req := &commitReq{batch: b, done: make(chan error, 1)}
 	select {

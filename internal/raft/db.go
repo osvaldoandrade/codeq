@@ -143,12 +143,6 @@ func (c Config) applyTimeout() time.Duration {
 	return 10 * time.Second
 }
 
-// ErrNotLeader is returned by write APIs when this node is not the
-// current raft leader. The repository layer is expected to surface this
-// to clients (who may retry against a different node) rather than
-// transparently forwarding — that's a cluster-router concern.
-var ErrNotLeader = errors.New("raft: not leader")
-
 // ErrNotFound mirrors pebble.ErrNotFound so callers don't need to import
 // pebbledb.
 var ErrNotFound = pebbledb.ErrNotFound
@@ -462,13 +456,14 @@ func (d *DB) LeadershipEpoch() uint64 {
 
 // Barrier blocks until every log entry committed before the call has
 // been applied to the local FSM. A new leader calls it before scanning
-// Pebble to rebuild the dispatch index.
+// Pebble to rebuild the dispatch index. It writes nothing of the caller's, so
+// a failure is an ApplyError with domain.ErrLeaderUnavailable.
 func (d *DB) Barrier(ctx context.Context) error {
 	if d == nil || d.raft == nil {
 		return errors.New("raft: db not open")
 	}
 	if !d.IsLeader() {
-		return ErrNotLeader
+		return notWritten(ErrNotLeader)
 	}
 	timeout := 2 * time.Second
 	if dl, ok := ctx.Deadline(); ok {
@@ -476,7 +471,10 @@ func (d *DB) Barrier(ctx context.Context) error {
 			timeout = remain
 		}
 	}
-	return d.raft.Barrier(timeout).Error()
+	if err := d.raft.Barrier(timeout).Error(); err != nil {
+		return notWritten(fmt.Errorf("raft barrier: %w", err))
+	}
+	return nil
 }
 
 // Close stops raft, closes the transport, and (if Open opened the
@@ -711,15 +709,15 @@ func (d *DB) Iter(lower, upper []byte) (*pebbledb.Iterator, error) {
 func (d *DB) Batch() *pebbledb.Batch { return d.pebble.NewBatch() }
 
 // CommitBatch hands the batch's Repr to raft. Blocks until the raft
-// entry is committed by the quorum and applied on this node. Returns
-// ErrNotLeader if this node is not currently the leader.
+// entry is committed by the quorum and applied on this node, or returns
+// an ApplyError.
 //
 // The caller still owns the batch and must Close it after CommitBatch
 // returns — the underlying write has been applied to Pebble through
 // the FSM, not through the caller's batch.
 func (d *DB) CommitBatch(b *pebbledb.Batch) error {
 	if !d.IsLeader() {
-		return ErrNotLeader
+		return notWritten(ErrNotLeader)
 	}
 	repr := b.Repr()
 	if len(repr) == 0 {
@@ -727,16 +725,7 @@ func (d *DB) CommitBatch(b *pebbledb.Batch) error {
 	}
 	cp := make([]byte, len(repr))
 	copy(cp, repr)
-	f := d.raft.Apply(cp, d.cfg.applyTimeout())
-	if err := f.Error(); err != nil {
-		return fmt.Errorf("raft apply: %w", err)
-	}
-	if resp := f.Response(); resp != nil {
-		if applyErr, ok := resp.(error); ok && applyErr != nil {
-			return applyErr
-		}
-	}
-	return nil
+	return applyResult(d.raft.Apply(cp, d.cfg.applyTimeout()))
 }
 
 // Replicate ships a serialized pebble.Batch through raft and waits for
@@ -746,8 +735,8 @@ func (d *DB) CommitBatch(b *pebbledb.Batch) error {
 // this from internal/storage/adapter/pebble.DB to keep the existing
 // repository surface unchanged while writes flow through raft.
 //
-// Returns ErrNotLeader if this node isn't the leader, or wraps the
-// raft Apply error otherwise.
+// A failure is an ApplyError, which says whether the write can still
+// take effect.
 //
 // Concurrent calls coalesce through the apply loop: multiple in-flight
 // Replicates queue on applyCh and the loop merges up to raftMergeBatch
@@ -755,12 +744,12 @@ func (d *DB) CommitBatch(b *pebbledb.Batch) error {
 // done channel and an independent error response.
 //
 // A batch is proposed only in the leadership it was submitted under: if this
-// node loses its leadership while the batch waits here, the submitter gets
-// ErrNotLeader even when the node leads again by then.
+// node loses its leadership while the batch waits here, the batch is refused as
+// not written even when the node leads again by then.
 func (d *DB) Replicate(repr []byte) error {
 	term := d.LeadershipEpoch()
 	if !d.IsLeader() {
-		return ErrNotLeader
+		return notWritten(ErrNotLeader)
 	}
 	if len(repr) == 0 {
 		return nil
@@ -773,7 +762,7 @@ func (d *DB) Replicate(repr []byte) error {
 	select {
 	case d.applyCh <- req:
 	case <-d.stopCh:
-		return errors.New("raft: db closing")
+		return notWritten(errClosing)
 	}
 	return <-req.done
 }
@@ -807,7 +796,7 @@ func (d *DB) applyLoop() {
 			for {
 				select {
 				case req := <-d.applyCh:
-					req.done <- errors.New("raft: db closing")
+					req.done <- notWritten(errClosing)
 				default:
 					return
 				}
@@ -816,7 +805,7 @@ func (d *DB) applyLoop() {
 		}
 		term := d.LeadershipEpoch()
 		if first.term != term {
-			first.done <- ErrNotLeader
+			first.done <- notWritten(ErrNotLeader)
 			continue
 		}
 
@@ -833,7 +822,7 @@ func (d *DB) applyLoop() {
 			select {
 			case more := <-d.applyCh:
 				if more.term != term {
-					more.done <- ErrNotLeader
+					more.done <- notWritten(ErrNotLeader)
 					continue
 				}
 				tmp := d.pebble.NewBatch()
@@ -860,22 +849,14 @@ func (d *DB) applyLoop() {
 		if !d.IsLeader() || d.LeadershipEpoch() != term {
 			_ = merged.Close()
 			for _, r := range reqs {
-				r.done <- ErrNotLeader
+				r.done <- notWritten(ErrNotLeader)
 			}
 			continue
 		}
 
 		cp := append([]byte(nil), merged.Repr()...)
 		_ = merged.Close()
-		f := d.raft.Apply(cp, d.cfg.applyTimeout())
-		err := f.Error()
-		if err != nil {
-			err = fmt.Errorf("raft apply: %w", err)
-		} else if resp := f.Response(); resp != nil {
-			if applyErr, ok := resp.(error); ok && applyErr != nil {
-				err = applyErr
-			}
-		}
+		err := applyResult(d.raft.Apply(cp, d.cfg.applyTimeout()))
 		for _, r := range reqs {
 			r.done <- err
 		}
@@ -885,7 +866,7 @@ func (d *DB) applyLoop() {
 // Set replicates a single-key write through raft.
 func (d *DB) Set(key, value []byte) error {
 	if !d.IsLeader() {
-		return ErrNotLeader
+		return notWritten(ErrNotLeader)
 	}
 	b := d.pebble.NewBatch()
 	defer b.Close()
@@ -898,7 +879,7 @@ func (d *DB) Set(key, value []byte) error {
 // Delete replicates a single-key delete through raft.
 func (d *DB) Delete(key []byte) error {
 	if !d.IsLeader() {
-		return ErrNotLeader
+		return notWritten(ErrNotLeader)
 	}
 	b := d.pebble.NewBatch()
 	defer b.Close()

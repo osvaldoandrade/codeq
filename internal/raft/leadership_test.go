@@ -11,6 +11,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/hold"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // setRepr is a batch that sets one key, as a repository submits it.
@@ -73,12 +74,17 @@ func TestBatchOfAnEarlierLeadershipIsNotProposed(t *testing.T) {
 		d.applyCh <- req
 		return req.done
 	}
+	// It was never written, so whoever sent it may send it again.
+	refused := func(err error) {
+		t.Helper()
+		if !errors.Is(err, ErrNotLeader) || !errors.Is(err, domain.ErrLeaderUnavailable) {
+			t.Fatalf("batch of an earlier leadership: %v, want ErrNotLeader with leader_unavailable", err)
+		}
+	}
 	term := d.LeadershipEpoch()
 
 	// Alone at the head of the queue.
-	if err := <-submit("codeq/stale-first", term-1); !errors.Is(err, ErrNotLeader) {
-		t.Fatalf("batch of an earlier leadership: %v, want ErrNotLeader", err)
-	}
+	refused(<-submit("codeq/stale-first", term-1))
 	// Behind a proposal, together with a batch of this leadership.
 	apply.Close()
 	first := submit("codeq/first", term)
@@ -88,9 +94,7 @@ func TestBatchOfAnEarlierLeadershipIsNotProposed(t *testing.T) {
 	if err := errors.Join(<-first, <-current); err != nil {
 		t.Fatalf("batches of this leadership: %v", err)
 	}
-	if err := <-stale; !errors.Is(err, ErrNotLeader) {
-		t.Fatalf("batch of an earlier leadership: %v, want ErrNotLeader", err)
-	}
+	refused(<-stale)
 	for key, want := range map[string]error{
 		"codeq/first": nil, "codeq/current": nil,
 		"codeq/stale-first": pebbledb.ErrNotFound, "codeq/stale-second": pebbledb.ErrNotFound,
