@@ -366,12 +366,17 @@ func (s *scenario) undoEverything() error {
 
 // awaitScheduleAfter waits until the schedule of a command has fired a slot
 // later than t. The checker decides whether it did; this only gives it the time
-// to.
+// to. The schedule that fires every slot needs two of them, because the checker
+// counts its tasks from one slot to the next.
 func (s *scenario) awaitScheduleAfter(command string, t time.Time) {
+	slots := 1
+	if command == commandCatchUp {
+		slots = 2
+	}
 	deadline := time.Now().Add(*flagRecovery)
 	for n := 0; time.Now().Before(deadline); n++ {
 		op := s.api.ReadSchedule(s.cluster.ids[n%len(s.cluster.ids)], command)
-		if op.Schedule != nil && op.Schedule.LastRunAt.After(t) {
+		if op.Schedule != nil && op.Schedule.LastRunAt.After(t) && len(op.Schedule.RecentRuns) >= slots {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -598,18 +603,12 @@ func (s *scenario) checkTamperingIsDetected(ops []Op, final FinalState, opt Opti
 	s.checkSecondTaskIsDetected(ops, final, opt)
 }
 
-// checkSecondTaskIsDetected gives a slot of the schedule that fires every slot
-// a second task, as a leader would that fires it again. Only what the reads
-// recorded can give that task away, so this also shows that they recorded
-// enough.
+// checkSecondTaskIsDetected gives the first recorded slot of the schedule that
+// fires every slot a second task, as a leader would that fires it again. Only
+// what the reads recorded can give that task away, so this also shows that they
+// recorded enough.
 func (s *scenario) checkSecondTaskIsDetected(ops []Op, final FinalState, opt Options) {
-	fired := ""
-	for i := range ops {
-		if op := &ops[i]; op.Command == opt.CatchUpCommand && op.Schedule != nil && op.Schedule.LastTaskID != "" {
-			fired = op.Schedule.LastTaskID
-			break
-		}
-	}
+	fired := firstRecordedTask(ops, opt.CatchUpCommand)
 	again, ok := final.view(fired)
 	if !ok {
 		s.t.Errorf("no read of the schedule of %s names a task; the schedule did nothing", opt.CatchUpCommand)
@@ -623,6 +622,23 @@ func (s *scenario) checkSecondTaskIsDetected(ops []Op, final FinalState, opt Opt
 	if !hasRule(Check(ops, twice, opt), "more-tasks-than-slots", again.ID) {
 		s.t.Errorf("the checker did not notice a second task for the slot of task %s", fired)
 	}
+}
+
+// firstRecordedTask returns the task of the earliest slot that a read of the
+// schedule of a command names.
+func firstRecordedTask(ops []Op, command string) string {
+	var first SlotRun
+	for i := range ops {
+		if ops[i].Command != command || ops[i].Schedule == nil {
+			continue
+		}
+		for _, run := range ops[i].Schedule.RecentRuns {
+			if run.TaskID != "" && (first.TaskID == "" || run.Slot.Before(first.Slot)) {
+				first = run
+			}
+		}
+	}
+	return first.TaskID
 }
 
 // checkForgedDeliveryIsDetected does the same with the history: it moves a
