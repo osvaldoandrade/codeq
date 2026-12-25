@@ -192,6 +192,12 @@ every node before a client uses it.
 administrative action, 90 days unless you set it.
 [docs/audit.md](../../docs/audit.md) describes the trail.
 
+## Metrics
+
+The `metrics` block says how much detail `GET /metrics` has.
+[docs/observability.md](../../docs/observability.md#series-per-command) lists its
+settings.
+
 ## Outbound policy for callbacks
 
 Clients give the server URLs to call: the `webhook` of a task or a schedule

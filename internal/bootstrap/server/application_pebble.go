@@ -125,6 +125,7 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 	if rt.tls, err = openTLS(cfg, rt.logger); err != nil {
 		return nil, err
 	}
+	metrics.SetMaxSeries(cfg.Metrics.OrDefaults().MaxSeries)
 	pc, err := openPebbleDir(cfg)
 	if err != nil {
 		return nil, err

@@ -201,17 +201,17 @@ func (n *notifierService) dispatch(ctx context.Context, sub domain.Subscription,
 		// The text of err holds the URL, and that can hold credentials.
 		why := webhookpolicy.Explain(err)
 		span.SetStatus(codes.Error, why)
-		metrics.WebhookDeliveriesTotal.WithLabelValues("queue_ready", string(cmd), "failure").Inc()
+		metrics.WebhookDeliveriesTotal.WithLabelValues("queue_ready", metrics.Command(cmd), "failure").Inc()
 		n.logger.Warn("notify failed", "subscription", sub.ID, "host", host, "err", why)
 		return
 	}
 	_ = resp.Body.Close()
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		metrics.WebhookDeliveriesTotal.WithLabelValues("queue_ready", string(cmd), "success").Inc()
+		metrics.WebhookDeliveriesTotal.WithLabelValues("queue_ready", metrics.Command(cmd), "success").Inc()
 		return
 	}
 	span.SetStatus(codes.Error, resp.Status)
-	metrics.WebhookDeliveriesTotal.WithLabelValues("queue_ready", string(cmd), "failure").Inc()
+	metrics.WebhookDeliveriesTotal.WithLabelValues("queue_ready", metrics.Command(cmd), "failure").Inc()
 }
 
 func (n *notifierService) addSignature(req *http.Request, body []byte) {

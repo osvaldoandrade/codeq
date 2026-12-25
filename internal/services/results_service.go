@@ -138,7 +138,7 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 
 // countResult counts a task that ended with the result of its worker.
 func countResult(t *domain.Task, result domain.ResultRecord) {
-	command, status := string(t.Command), string(result.Status)
+	command, status := metrics.Command(t.Command), string(result.Status)
 	reason := ""
 	if result.Status == domain.StatusFailed {
 		reason = coretask.ReasonFailedResult

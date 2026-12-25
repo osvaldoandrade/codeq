@@ -96,7 +96,7 @@ func (r *TaskRepository) deferHeld(t *domain.Task, deferral coretask.Deferral, l
 	returned, err := r.requeue(t, deferral.DelaySeconds, ended)
 	if err == nil && deferred {
 		returned.Deferred = true
-		metrics.TaskDeferredTotal.WithLabelValues(string(t.Command)).Inc()
+		metrics.TaskDeferredTotal.WithLabelValues(metrics.Command(t.Command)).Inc()
 	}
 	return returned, err
 }
@@ -135,7 +135,7 @@ func (r *TaskRepository) endLeaseBehind(id string, entry []byte, limits coretask
 		r.leases.restore(t, until)
 		return coretask.Returned{}, nil
 	}
-	metrics.LeaseExpiredTotal.WithLabelValues(string(t.Command)).Inc()
+	metrics.LeaseExpiredTotal.WithLabelValues(metrics.Command(t.Command)).Inc()
 	ended := coretask.EndAttempt(t, domain.AttemptLeaseExpired, "")
 	switch {
 	case coretask.CancelRequested(t):
@@ -181,9 +181,9 @@ func (r *TaskRepository) deadLetter(t *domain.Task, reason, detail string, ended
 	}
 	r.leases.Delete(t.ID)
 	r.db.announceRoute(route)
-	metrics.TaskCompletedTotal.WithLabelValues(string(t.Command), string(t.Status), reason).Inc()
+	metrics.TaskCompletedTotal.WithLabelValues(metrics.Command(t.Command), string(t.Status), reason).Inc()
 	if d := now.Sub(t.CreatedAt).Seconds(); d >= 0 {
-		metrics.TaskProcessingLatencySeconds.WithLabelValues(string(t.Command), string(t.Status)).Observe(d)
+		metrics.TaskProcessingLatencySeconds.WithLabelValues(metrics.Command(t.Command), string(t.Status)).Observe(d)
 	}
 	return coretask.Returned{Task: t, DeadLettered: true}, nil
 }

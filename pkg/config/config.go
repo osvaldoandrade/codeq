@@ -82,6 +82,7 @@ type Config struct {
 	Webhooks                           WebhooksConfig  `yaml:"webhooks"`
 	Limits                             LimitsConfig    `yaml:"limits"`
 	Audit                              AuditConfig     `yaml:"audit"`
+	Metrics                            MetricsConfig   `yaml:"metrics"`
 	Storage                            StorageConfig   `yaml:"storage"`
 	Memory                             MemoryConfig    `yaml:"memory"`
 	// WorkerStreamAddr enables the bidirectional worker gRPC stream when
@@ -261,6 +262,7 @@ func overlay(f *file, errs []error) (*Config, []error) {
 	applyWebhooksDefaults(c)
 	applyLimitsDefaults(c)
 	applyAuditDefaults(c)
+	applyMetricsDefaults(c)
 	applyAuthDefaults(c)
 	return c, errs
 }
@@ -324,6 +326,7 @@ func applyEnvironment(c *Config, get func(string) string) []error {
 	applyStorageEnv(env, c)
 	applyWebhooksEnv(env, c)
 	applyLimitsEnv(env, c)
+	applyMetricsEnv(env, c)
 	applyRateLimitEnv(env, c)
 	applyAuditEnv(env, c)
 	return env.errs
@@ -517,6 +520,7 @@ func (c *Config) problems() []error {
 	errs := validateStorage(c)
 	errs = append(errs, validateLimits(c)...)
 	errs = append(errs, validateAudit(c)...)
+	errs = append(errs, validateMetrics(c)...)
 	errs = append(errs, validateListeners(c)...)
 	errs = append(errs, validateTLS(c)...)
 	errs = append(errs, validateLogging(c)...)

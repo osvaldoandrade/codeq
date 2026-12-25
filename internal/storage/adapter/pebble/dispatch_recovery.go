@@ -414,7 +414,7 @@ func (r *TaskRepository) lookAt(ctx context.Context, cmd domain.Command, tenantI
 func (v *queueView) turnAway(cmd domain.Command, refused refusal) {
 	v.ready = 0
 	if refused == outOfTokens {
-		metrics.DispatchThrottledTotal.WithLabelValues(string(cmd)).Inc()
+		metrics.DispatchThrottledTotal.WithLabelValues(metrics.Command(cmd)).Inc()
 	}
 }
 

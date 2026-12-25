@@ -258,7 +258,7 @@ func (f *InFlight) loadLocked(command domain.Command, queue queueRef) *queueLoad
 	// The names can be pieces of a decoded task, which the counters would hold
 	// in memory with its payload.
 	queue = queueRef{cmd: domain.Command(strings.Clone(string(queue.cmd))), tenant: strings.Clone(queue.tenant)}
-	q := &queueLoad{queue: queue, gauge: metrics.QueueInFlight.WithLabelValues(strings.Clone(string(command)))}
+	q := &queueLoad{queue: queue, gauge: metrics.QueueInFlight.WithLabelValues(metrics.Command(command))}
 	if f.tenantMax > 0 {
 		if q.tenant = f.tenants[queue.tenant]; q.tenant == nil {
 			q.tenant = &tenantLoad{turnedAway: make(map[queueRef]struct{})}

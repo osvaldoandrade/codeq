@@ -122,7 +122,7 @@ func (s *schedulerService) claimOne(ctx context.Context, c claimRequest) (*domai
 		return nil, err
 	}
 	countClaim(1, nil)
-	metrics.TaskClaimedTotal.WithLabelValues(string(task.Command)).Inc()
+	metrics.TaskClaimedTotal.WithLabelValues(metrics.Command(task.Command)).Inc()
 	return task, nil
 }
 
@@ -132,7 +132,7 @@ func (s *schedulerService) claimMany(ctx context.Context, c claimRequest, max in
 		tasks, err := bc.ClaimMany(ctx, c.workerID, c.commands, c.leaseSeconds, max, s.requeueInspectLimit, s.maxAttemptsDefault, c.tenantID)
 		countClaim(len(tasks), err)
 		for _, t := range tasks {
-			metrics.TaskClaimedTotal.WithLabelValues(string(t.Command)).Inc()
+			metrics.TaskClaimedTotal.WithLabelValues(metrics.Command(t.Command)).Inc()
 		}
 		return tasks, err
 	}
