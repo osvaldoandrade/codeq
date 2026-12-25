@@ -740,6 +740,51 @@ func TestCreateOverAnEntryThatIsThere(t *testing.T) {
 	}
 }
 
+// TestRecountWaitsForACommitThatNobodyCounts: a worker reports a failure to a new
+// leader, and the dead letter gets a copy in another queue. A result needs the
+// barrier of the leadership and not its numbers, so the index can be counted
+// while the commit is on its way. Nobody else will count the copy.
+func TestRecountWaitsForACommitThatNobodyCounts(t *testing.T) {
+	shard, _ := newLedStore(t)
+	ctx, results := context.Background(), NewResultRepository(shard.db, time.UTC)
+	if _, err := shard.repo.Enqueue(ctx, "first", `{}`, 0, "", 3, "", "", "", time.Time{}, "tenant-a"); err != nil {
+		t.Fatal(err)
+	}
+	task, _, err := shard.repo.Claim(ctx, countWorker, []domain.Command{"first"}, 60, 50, 3, "tenant-a")
+	if err != nil || task == nil {
+		t.Fatalf("claim: %v, %v", task, err)
+	}
+	shard.leader.lose(t, shard.db)
+	shard.leader.epoch.Add(1)
+	shard.leader.follower.Store(false)
+
+	rebuilt := make(chan error, 1)
+	shard.leader.before = func() error {
+		go func() { rebuilt <- shard.repo.ensureLeaderDispatch(ctx) }()
+		wait.Until(t, wait.DefaultTimeout, "the count to wait or to be done", func() bool {
+			if len(rebuilt) > 0 || !shard.db.waiting.commits.TryRLock() {
+				return true
+			}
+			shard.db.waiting.commits.RUnlock()
+			return false
+		})
+		return nil
+	}
+	if _, err := results.Finish(ctx, submissionBy(countWorker, "tenant-a", task.ID, domain.StatusFailed)); err != nil {
+		t.Fatal(err)
+	}
+	if shard.leader.before != nil {
+		t.Fatal("the result wrote nothing")
+	}
+	if err := <-rebuilt; err != nil {
+		t.Fatal(err)
+	}
+	requireCounted(t, "after the result", shard.db.waiting.tasks, shard.db)
+	if got := shard.db.waiting.tasks.Of("second", "tenant-a"); got != (WaitingCount{Ready: 1}) {
+		t.Fatalf("counted %+v, want the copy", got)
+	}
+}
+
 // TestLastWriteToAnEntryDecides: a batch may touch one entry several times, and
 // may write what is there already or delete what is not.
 func TestLastWriteToAnEntryDecides(t *testing.T) {
