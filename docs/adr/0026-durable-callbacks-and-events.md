@@ -1,6 +1,6 @@
 # ADR 0026: Durable callbacks and task lifecycle events
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-25
 - **Deciders**: @osvaldoandrade (maintainer)
 - **Tracks**: [roadmap to 1.0](../roadmap-1.0.md) item M3
@@ -129,15 +129,29 @@ HMAC-SHA256 over `timestamp.body`.
 - **Exactly-once delivery**: it needs the receiver's cooperation in any
   case. An event ID gives the receiver what it needs with at-least-once.
 
-## Open questions
+## Open questions, settled
+
+Settled on 2026-12-25, when the roadmap was started. They hold unless a later
+ADR changes them.
 
 1. There is one signing secret per installation. Should a tenant be able
    to set its own?
+
+   *Answer*: One secret per installation in 1.0.
+
 2. Should a queue policy be able to name a callback for every task of the
    queue, so that producers need not set `webhook` on each task?
+
+   *Answer*: Not in 1.0. The producer names the callback on the task.
+
 3. Is 24 hours the right delivery window?
+
+   *Answer*: Yes, 24 hours, configurable.
+
 4. Should the compatibility fields last one release (proposed) or until
    1.0?
+
+   *Answer*: One release.
 
 ## References
 

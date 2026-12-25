@@ -1,6 +1,6 @@
 # ADR 0018: Tenant isolation and least-privilege scopes
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-25
 - **Deciders**: @osvaldoandrade (maintainer)
 - **Tracks**: [roadmap to 1.0](../roadmap-1.0.md) items N2 and D9
@@ -108,18 +108,37 @@ isolation case. The suite runs with the integration tests, next to
 - **Leave isolation to code review**: the audit shows review did not keep
   it.
 
-## Open questions
+## Open questions, settled
+
+Settled on 2026-12-25, when the roadmap was started. They hold unless a later
+ADR changes them.
 
 1. Client-chosen task IDs (ADR 0008) are one namespace for all tenants: a
    second tenant creating an existing ID gets `409`. Scoping them by tenant
    changes the primary key of a task and every route that takes an ID.
    Should that happen before the on-disk format freezes, or is the
    documented `409` an accepted exception to rule 3?
+
+   *Answer*: Task IDs stay one namespace for all tenants, and the `409` for
+   an ID that exists elsewhere is the documented exception to rule 3. The ID
+   is the primary key of a task and part of every route; scoping it would
+   change both for a case a tenant avoids by choosing IDs that are not
+   guessable.
+
 2. On HTTP the worker identity is the token subject, so two processes that
    share a token are one worker and can settle each other's tasks. Should
    HTTP workers be able to send an instance label, as stream workers do?
+
+   *Answer*: Not in 1.0. An instance label for HTTP workers can be added
+   later without breaking anyone, because its absence means what it means
+   today.
+
 3. Rule 6 needs the identity provider to issue worker scopes and command
    grants on API keys. Which claims will it use?
+
+   *Answer*: The claims worker tokens carry already: the `codeq:*` worker
+   scopes and the command grant (`eventTypes`). A token that has both may
+   work, whoever issued it.
 
 ## References
 

@@ -1,6 +1,6 @@
 # ADR 0017: The v1 contract: errors, limits, task metadata, OpenAPI, versioned protos, removed surface
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-25
 - **Deciders**: @osvaldoandrade (maintainer)
 - **Tracks**: [roadmap to 1.0](../roadmap-1.0.md) items N1, D7, D8, D12, Q8, C1–C3 and R1; issues #736, #664, #687
@@ -174,14 +174,29 @@ install whose streams are off (the default,
   ADR would need a second implementation in `internal/cluster`, or would
   silently not exist there.
 
-## Open questions
+## Open questions, settled
+
+Settled on 2026-12-25, when the roadmap was started. They hold unless a later
+ADR changes them.
 
 1. Are 1 MiB, 30 days and 12 hours the right defaults?
+
+   *Answer*: Yes: 1 MiB, 30 days and 12 hours. Each is a configuration key,
+   so an installation that needs more sets more.
+
 2. Inline artifacts: remove them, or replace the local-disk uploader with
    an object-store one? Today they are written to the disk of one node and
    there is no route to read them back.
+
+   *Answer*: Inline artifacts are removed in v1.0.0. A result carries JSON;
+   a large output belongs in the caller's own storage, with a reference in
+   the result.
+
 3. Should the announcing release refuse to start on a removed
    configuration key, or only warn?
+
+   *Answer*: The announcing release warns. The release that removes a key
+   refuses to start with it and points to `UPGRADING.md`.
 
 ## References
 

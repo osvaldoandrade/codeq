@@ -1,6 +1,6 @@
 # ADR 0025: Fan-out topics with subscriptions; retiring queue-ready subscriptions
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-25
 - **Deciders**: @osvaldoandrade (maintainer)
 - **Tracks**: [roadmap to 1.0](../roadmap-1.0.md) items M1 and M2
@@ -133,15 +133,34 @@ meaning.
   a path off the create call, to deliver a hint that a waiting claim no
   longer needs.
 
-## Open questions
+## Open questions, settled
+
+Settled on 2026-12-25, when the roadmap was started. They hold unless a later
+ADR changes them.
 
 1. Explicit publish (proposed), or fan out on create?
+
+   *Answer*: Explicit publish. `POST /tasks` keeps meaning one task.
+
 2. Should a schedule be able to publish to a topic, not only enqueue a
    command?
+
+   *Answer*: Not in 1.0. A schedule enqueues a command.
+
 3. Do filters belong in 1.0, or can they follow?
+
+   *Answer*: In 1.0, as exact matches on metadata.
+
 4. Is 16 the right default bound?
+
+   *Answer*: Yes, 16, configurable.
+
 5. Does any deployment depend on queue-ready callbacks today? If so, the
    removal needs a replacement first.
+
+   *Answer*: None is known. Sous, the main consumer, does not use them. They
+   are deprecated in v0.8.0 and removed in v0.9.0, which leaves one release
+   to object.
 
 ## References
 

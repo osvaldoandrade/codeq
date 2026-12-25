@@ -1,6 +1,6 @@
 # ADR 0023: Cluster operations: membership, leadership transfer, drain, backup and durable defaults
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-25
 - **Deciders**: @osvaldoandrade (maintainer)
 - **Tracks**: [roadmap to 1.0](../roadmap-1.0.md) items O2–O5
@@ -129,14 +129,32 @@ with.
 - **Sync the log and vote but not the state machine**: they share one
   Pebble store and one write-ahead log per shard, so there is one setting.
 
-## Open questions
+## Open questions, settled
+
+Settled on 2026-12-25, when the roadmap was started. They hold unless a later
+ADR changes them.
 
 1. Should adding a member wait for the promotion, or return at once with
    an operation to poll?
+
+   *Answer*: It waits, with a timeout. The call is idempotent, so a caller
+   that times out repeats it.
+
 2. Should a backup be able to stream straight to object storage, or is a
    local file enough for 1.0?
+
+   *Answer*: A stream to the caller, which the CLI writes to a file, is
+   enough for 1.0.
+
 3. Should the single-node default become durable too?
+
+   *Answer*: No. A single node keeps its default, and the documentation says
+   exactly what can be lost.
+
 4. Should `force` removal exist at all in 1.0?
+
+   *Answer*: Yes. Without it a cluster that has lost two nodes of three for
+   good could not drop them.
 
 ## References
 

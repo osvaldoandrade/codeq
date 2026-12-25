@@ -1,6 +1,6 @@
 # ADR 0020: Queue policy is enforced: retry, retention, dead-letter routing, pause and purge
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-25
 - **Deciders**: @osvaldoandrade (maintainer)
 - **Tracks**: [roadmap to 1.0](../roadmap-1.0.md) items Q1, Q2 and Q9; issue #744
@@ -136,17 +136,38 @@ that ends each attempt, which already rewrites the body.
 - **Pause by refusing creates**: producers would have to buffer; a pause
   is meant to stop consumption while work accumulates.
 
-## Open questions
+## Open questions, settled
+
+Settled on 2026-12-25, when the roadmap was started. They hold unless a later
+ADR changes them.
 
 1. Is the topic's `maxAttempts` only a default, or also a ceiling on the
    value a task may ask for?
+
+   *Answer*: Only a default. A task's own value wins.
+
 2. `deadLetterTopicRef`: copy and keep the original (proposed), or move
    the task?
+
+   *Answer*: Copy, and keep the original dead-lettered in its own queue,
+   where it can be requeued.
+
 3. A create with a priority outside `priorityTiers`: refuse (proposed), or
    clamp to the nearest lower tier?
+
+   *Answer*: Refuse with `400`. Clamping would hide a producer's mistake.
+
 4. `maxConsumers` counts tasks in progress here. The platform contract may
    mean distinct workers, which codeQ does not track. Which is intended?
+
+   *Answer*: Tasks in progress at once. codeQ does not track distinct
+   workers, and the number of tasks running is what protects the system
+   behind the queue.
+
 5. Is 14 days the right default for dead-lettered tasks?
+
+   *Answer*: Yes, 14 days: long enough for someone to come back from a
+   holiday to it.
 
 ## References
 

@@ -1,6 +1,6 @@
 # ADR 0019: Task cancellation
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-25
 - **Deciders**: @osvaldoandrade (maintainer)
 - **Tracks**: [roadmap to 1.0](../roadmap-1.0.md) item Q3
@@ -101,14 +101,29 @@ by result submission; the event `task.cancelled` (ADR 0026).
   every reader would learn a new status. Here the new status is the
   purpose: producers need to see that the task was cancelled.
 
-## Open questions
+## Open questions, settled
+
+Settled on 2026-12-25, when the roadmap was started. They hold unless a later
+ADR changes them.
 
 1. Should every producer token of the tenant be able to cancel, or only
    one whose grant covers the command?
+
+   *Answer*: Only a producer whose grant covers the command, besides
+   `codeq:tasks:cancel` and an administrator of the tenant. Whoever may
+   create the task may cancel it.
+
 2. On a topic with absolute expiry, does a cancel retire the row as an
    acknowledgement does (ADR 0012), or keep it until its deadline?
+
+   *Answer*: It retires the row as an acknowledgement does (ADR 0012). The
+   task will not run, so nothing is gained by keeping it until its deadline.
+
 3. Should a cancel request shorten the lease, so that an unresponsive
    worker is given up on sooner?
+
+   *Answer*: No. The lease keeps its length, so a worker that is finishing
+   is not cut short.
 
 ## References
 

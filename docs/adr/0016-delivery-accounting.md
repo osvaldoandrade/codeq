@@ -1,6 +1,6 @@
 # ADR 0016: Delivery accounting: attempts count deliveries, defer, dead-lettered failures
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-25
 - **Deciders**: @osvaldoandrade (maintainer)
 - **Tracks**: [roadmap to 1.0](../roadmap-1.0.md) items D1–D4 and D6; issue #740
@@ -130,17 +130,36 @@ like any single-task write (`fwd.Single`).
   listable and requeueable on their own**: two places to look for failed
   work, and two requeue rules.
 
-## Open questions
+## Open questions, settled
+
+Settled on 2026-12-25, when the roadmap was started. They hold unless a later
+ADR changes them.
 
 1. Should `abandon` stay uncounted, or count as a delivery like `nack`?
+
+   *Answer*: `abandon` stays uncounted. It is a deferral with no delay.
+
 2. Is 1000 the right `maxDeferralsDefault`, and should 0 mean "no bound"?
    Should a queue policy (ADR 0020) be able to set its own default?
+
+   *Answer*: `maxDeferralsDefault` is 1000. A task's own `maxDeferrals`
+   greater than zero overrides it; zero or absent means the default. There
+   is no unbounded setting, and a queue policy does not set its own default
+   in 1.0.
+
 3. Should a failed result enter the dead-letter queue, or stay in a
    separate `failed` state that can also be listed and requeued? The first
    is simpler; the second keeps the dead-letter count for tasks that need
    an operator.
+
+   *Answer*: A failed result enters the dead-letter queue. There is one
+   place to look for failed work and one rule to requeue it.
+
 4. Should a claim released by the server count as a deferral, or return
    the task with no trace at all?
+
+   *Answer*: A claim released by the server counts as a deferral, so the
+   task shows that it happened and the bound applies to it.
 
 ## References
 
