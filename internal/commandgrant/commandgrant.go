@@ -63,6 +63,9 @@ func FromEventTypes(eventTypes []string) Grant {
 // Wildcard reports whether the grant holds the wildcard event type.
 func (g Grant) Wildcard() bool { return g.wildcard }
 
+// Empty reports whether the grant covers no command at all.
+func (g Grant) Empty() bool { return !g.wildcard && len(g.explicit) == 0 }
+
 // Explicit returns a copy of the exactly named commands, in grant order.
 func (g Grant) Explicit() []domain.Command {
 	if len(g.explicit) == 0 {

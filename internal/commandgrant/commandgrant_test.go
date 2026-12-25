@@ -72,6 +72,19 @@ func TestWildcardPlusExplicitReservedGrant(t *testing.T) {
 	}
 }
 
+func TestAGrantThatCoversNoCommandIsEmpty(t *testing.T) {
+	for _, eventTypes := range [][]string{nil, {}, {""}, {"", ""}} {
+		if g := FromEventTypes(eventTypes); !g.Empty() {
+			t.Errorf("%q: not empty, %+v", eventTypes, g)
+		}
+	}
+	for _, eventTypes := range [][]string{{Wildcard}, {"render"}, {"", "cf-logs"}} {
+		if g := FromEventTypes(eventTypes); g.Empty() {
+			t.Errorf("%q: empty", eventTypes)
+		}
+	}
+}
+
 func TestFilterDropsReservedAndBlankForWildcard(t *testing.T) {
 	g := FromEventTypes([]string{Wildcard})
 	got := g.Filter([]domain.Command{"GENERATE_MASTER", "cf-logs", " ", "topic-a", "cf-communications"})

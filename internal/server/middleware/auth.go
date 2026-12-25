@@ -70,6 +70,7 @@ var (
 var (
 	errTenantClaims    = domain.ErrForbidden.Withf("invalid tenant claims")
 	errTopicController = domain.ErrForbidden.Withf("a topic-controller token does not allow this request")
+	errNoWorkerScope   = domain.ErrForbidden.Withf("the token has no worker scope")
 )
 
 // A server without a validator refuses every token, and says why in its log.
@@ -92,8 +93,8 @@ func validateBearer(ctx context.Context, validator auth.Validator, authHeader st
 }
 
 // abortAuthFailure answers auth_unavailable with Retry-After when the token
-// could not be evaluated (no usable key set, ADR 0014) and unauthorized with a
-// fixed message when it was refused. Neither path accepts the request.
+// could not be evaluated (no usable key set, ADR 0014) and one of the fixed
+// answers above when it was refused. Neither path accepts the request.
 func abortAuthFailure(c *gin.Context, err error) {
 	if retry, ok := auth.RetryAfter(err); ok {
 		c.Header("Retry-After", strconv.Itoa(int(math.Ceil(retry.Seconds()))))
@@ -104,7 +105,7 @@ func abortAuthFailure(c *gin.Context, err error) {
 }
 
 func publicRefusal(err error) error {
-	for _, fixed := range []error{errMissingAuthorization, errInvalidAuthorization, errMissingEventTypes, errMissingScope} {
+	for _, fixed := range []error{errMissingAuthorization, errInvalidAuthorization, errMissingEventTypes, errMissingScope, errNoWorkerScope, errTopicController} {
 		if errors.Is(err, fixed) {
 			return fixed
 		}
