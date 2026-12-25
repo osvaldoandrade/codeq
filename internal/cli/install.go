@@ -16,6 +16,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// defaultIdentityAudience is the audience of the producer tokens that codeq
+// auth login asks for.
+const defaultIdentityAudience = "codeq-producer"
+
 type installOptions struct {
 	Target             string
 	Size               string
@@ -26,6 +30,7 @@ type installOptions struct {
 	Image              string
 	Domain             string
 	IdentityServiceURL string
+	IdentityAudience   string
 	WorkerJwksURL      string
 	WorkerIssuer       string
 	WorkerAudience     string
@@ -71,6 +76,7 @@ func installCmd(ui *ui) *cobra.Command {
 		OutputDir:          "codeq-install",
 		Image:              "ghcr.io/osvaldoandrade/codeq-service:latest",
 		IdentityServiceURL: "https://issuer.example.com",
+		IdentityAudience:   defaultIdentityAudience,
 		WorkerJwksURL:      "https://issuer.example.com/.well-known/jwks.json",
 		WorkerIssuer:       "https://issuer.example.com",
 		WorkerAudience:     "codeq-worker",
@@ -162,6 +168,7 @@ func installCmd(ui *ui) *cobra.Command {
 	cmd.Flags().StringVar(&opts.Image, "image", opts.Image, "codeQ server image")
 	cmd.Flags().StringVar(&opts.Domain, "domain", opts.Domain, "Ingress host for Kubernetes")
 	cmd.Flags().StringVar(&opts.IdentityServiceURL, "identity-service-url", opts.IdentityServiceURL, "Producer identity service base URL")
+	cmd.Flags().StringVar(&opts.IdentityAudience, "identity-audience", opts.IdentityAudience, "Producer token audience")
 	cmd.Flags().StringVar(&opts.WorkerJwksURL, "worker-jwks-url", opts.WorkerJwksURL, "Worker JWKS URL")
 	cmd.Flags().StringVar(&opts.WorkerIssuer, "worker-issuer", opts.WorkerIssuer, "Worker token issuer")
 	cmd.Flags().StringVar(&opts.WorkerAudience, "worker-audience", opts.WorkerAudience, "Worker token audience")
@@ -278,6 +285,7 @@ func runInstallWizard(opts *installOptions) error {
 	}
 	if !profile.DevAuth {
 		opts.IdentityServiceURL = prompt(reader, "Identity service URL", opts.IdentityServiceURL)
+		opts.IdentityAudience = prompt(reader, "Producer audience", emptyOr(opts.IdentityAudience, defaultIdentityAudience))
 		opts.WorkerJwksURL = prompt(reader, "Worker JWKS URL", opts.WorkerJwksURL)
 		opts.WorkerIssuer = prompt(reader, "Worker issuer", opts.WorkerIssuer)
 		opts.WorkerAudience = prompt(reader, "Worker audience", emptyOr(opts.WorkerAudience, "codeq-worker"))
@@ -369,12 +377,13 @@ services:
       - "${CODEQ_PORT:-8080}:8080"
     environment:
       PORT: "8080"
-      ENV: ${CODEQ_ENV}
+      CODEQ_ENV: ${CODEQ_ENV}
       LOG_LEVEL: ${CODEQ_LOG_LEVEL}
       LOG_FORMAT: json
       PERSISTENCE_PROVIDER: pebble
       PERSISTENCE_CONFIG: '{"path":"/var/lib/codeq/pebble"}'
       IDENTITY_SERVICE_URL: ${IDENTITY_SERVICE_URL}
+      IDENTITY_AUDIENCE: ${IDENTITY_AUDIENCE}
       WORKER_JWKS_URL: ${WORKER_JWKS_URL}
       WORKER_ISSUER: ${WORKER_ISSUER}
       WORKER_AUDIENCE: ${WORKER_AUDIENCE}
@@ -442,6 +451,7 @@ func renderDockerInstallEnv(opts installOptions, profile installProfile) string 
 		envKV("PERSISTENCE_PROVIDER", "pebble"),
 		envKV("PERSISTENCE_CONFIG", `{"path":"/var/lib/codeq/pebble"}`),
 		envKV("IDENTITY_SERVICE_URL", identityURL),
+		envKV("IDENTITY_AUDIENCE", emptyOr(opts.IdentityAudience, defaultIdentityAudience)),
 		envKV("WORKER_JWKS_URL", workerJwksURL),
 		envKV("WORKER_ISSUER", workerIssuer),
 		envKV("WORKER_AUDIENCE", emptyOr(opts.WorkerAudience, "codeq-worker")),
@@ -511,6 +521,7 @@ config:
   logFormat: json
   persistenceProvider: pebble
   identityServiceUrl: %q
+  identityAudience: %q
   workerJwksUrl: %q
   workerIssuer: %q
   workerAudience: %q
@@ -547,7 +558,8 @@ persistence:
 
 %s
 %s`, imageRepo, imageTag, profile.Replicas, envMode, logLevel,
-		opts.IdentityServiceURL, opts.WorkerJwksURL, opts.WorkerIssuer, emptyOr(opts.WorkerAudience, "codeq-worker"),
+		opts.IdentityServiceURL, emptyOr(opts.IdentityAudience, defaultIdentityAudience),
+		opts.WorkerJwksURL, opts.WorkerIssuer, emptyOr(opts.WorkerAudience, "codeq-worker"),
 		profile.RequeueInspectLimit, opts.WebhookHmacSecret,
 		profile.Name != "dev", profile.MinReplicas, profile.MaxReplicas, profile.TargetCPU,
 		profile.CPURequest, profile.MemoryRequest, profile.CPULimit, profile.MemoryLimit,

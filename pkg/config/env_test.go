@@ -2,6 +2,9 @@ package config
 
 import (
 	"errors"
+	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -199,5 +202,70 @@ func TestAnErrorAboutAVariableRepeatsNoSecret(t *testing.T) {
 		if len(errs) != 1 || strings.Contains(errs[0].Error(), secret) {
 			t.Errorf("%s: errors = %v, want one without the value", name, errs)
 		}
+	}
+}
+
+// A setting in a shipped compose file that the server does not read looks
+// configured and is not. PERSISTENCE_CONFIG tells which services are codeQ.
+func TestTheServerReadsEveryVariableTheComposeFilesSet(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("..", "..", "deploy", "docker-compose", "*", "compose.yaml"))
+	if err != nil || len(files) < 3 {
+		t.Fatalf("compose files = %v, %v; want at least the three shipped ones", files, err)
+	}
+	read := append(variables(), "GIN_MODE") // gin reads this one itself
+	for _, path := range files {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var compose struct {
+			Services map[string]struct {
+				Environment yaml.Node `yaml:"environment"`
+			} `yaml:"services"`
+		}
+		if err := yaml.Unmarshal(data, &compose); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		servers := 0
+		for service, s := range compose.Services {
+			set := environmentNames(t, &s.Environment)
+			if !slices.Contains(set, "PERSISTENCE_CONFIG") {
+				continue
+			}
+			servers++
+			for _, name := range set {
+				if !slices.Contains(read, name) {
+					t.Errorf("%s: service %s sets %s, which the server does not read", path, service, name)
+				}
+			}
+		}
+		if servers == 0 {
+			t.Errorf("%s: found no codeQ server", path)
+		}
+	}
+}
+
+// environmentNames returns the variables of a compose service, which writes
+// them as a mapping or as a list of NAME=value.
+func environmentNames(t *testing.T, node *yaml.Node) []string {
+	t.Helper()
+	switch node.Kind {
+	case yaml.MappingNode:
+		var set map[string]string
+		if err := node.Decode(&set); err != nil {
+			t.Fatal(err)
+		}
+		return slices.Sorted(maps.Keys(set))
+	case yaml.SequenceNode:
+		var set []string
+		if err := node.Decode(&set); err != nil {
+			t.Fatal(err)
+		}
+		for i := range set {
+			set[i], _, _ = strings.Cut(set[i], "=")
+		}
+		return set
+	default:
+		return nil
 	}
 }

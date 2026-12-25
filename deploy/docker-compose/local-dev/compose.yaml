@@ -13,7 +13,7 @@ services:
       - PORT=8080
       - PERSISTENCE_PROVIDER=pebble
       - PERSISTENCE_CONFIG={"path":"/var/lib/codeq/pebble"}
-      - ENV=dev
+      - CODEQ_ENV=dev
       - LOG_LEVEL=debug
       - LOG_FORMAT=text
       - LOCAL_ARTIFACTS_DIR=/app/.artifacts

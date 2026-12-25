@@ -1,0 +1,105 @@
+package cli
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/osvaldoandrade/codeq/internal/testutil/shipped"
+	"github.com/osvaldoandrade/codeq/pkg/server"
+)
+
+// A bundle is what an operator installs without looking inside, so each one
+// is read here as its tool would read it and given to the server.
+
+// installSizes are the sizes of codeq install and what the server has to make
+// of each.
+var installSizes = map[string]map[string]any{
+	"dev":    {"env": "dev", "logLevel": "debug", "requeueInspectLimit": 200, "producerAuthProvider": "static", "workerAuthProvider": "static", "allowProducerAsWorker": false},
+	"small":  {"env": "prod", "logLevel": "info", "requeueInspectLimit": 200, "producerAuthProvider": "jwks", "workerAuthProvider": "jwks", "allowProducerAsWorker": false},
+	"medium": {"env": "prod", "logLevel": "info", "requeueInspectLimit": 500, "producerAuthProvider": "jwks", "workerAuthProvider": "jwks", "allowProducerAsWorker": false},
+	"large":  {"env": "prod", "logLevel": "info", "requeueInspectLimit": 1000, "producerAuthProvider": "jwks", "workerAuthProvider": "jwks", "allowProducerAsWorker": false},
+}
+
+// bundle runs codeq install with args and returns the content of the file it
+// wrote under the given names.
+func bundle(t *testing.T, args []string, names ...string) []string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "bundle")
+	if err := run(t, append([]string{"install", "--no-prompt", "--output-dir", dir}, args...)...); err != nil {
+		t.Fatalf("codeq install: %v", err)
+	}
+	files := make([]string, len(names))
+	for i, name := range names {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[i] = string(data)
+	}
+	return files
+}
+
+// expectServer fails the test unless the server accepts env and runs with the
+// wanted settings.
+func expectServer(t *testing.T, env map[string]string, want map[string]any) {
+	t.Helper()
+	for name, value := range env {
+		t.Setenv(name, value)
+	}
+	var out bytes.Buffer
+	if err := server.Validate(&out); err != nil {
+		t.Fatalf("the server refuses the bundle:\n%v", err)
+	}
+	var got map[string]any
+	if err := yaml.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range want {
+		if got[key] != value {
+			t.Errorf("%s = %v, want %v", key, got[key], value)
+		}
+	}
+}
+
+func TestEveryDockerBundleConfiguresTheServer(t *testing.T) {
+	for size, want := range installSizes {
+		t.Run(size, func(t *testing.T) {
+			files := bundle(t, []string{"--target", "docker", "--size", size}, "compose.yaml", ".env")
+			env := shipped.Compose(t, files[0], "codeq", shipped.DotEnv(files[1]))
+			if env["CODEQ_ENV"] != want["env"] {
+				t.Errorf("CODEQ_ENV = %q, want %q", env["CODEQ_ENV"], want["env"])
+			}
+			expectServer(t, env, want)
+		})
+	}
+}
+
+// The audience of the producer tokens depends on who issues them, like the
+// one of the workers.
+func TestTheProducerAudienceOfABundle(t *testing.T) {
+	for name, c := range map[string]struct {
+		args []string
+		want string
+	}{
+		"default": {nil, "codeq-producer"},
+		"flag":    {[]string{"--identity-audience", "my-producers"}, "my-producers"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := bundle(t, append([]string{"--target", "docker", "--size", "small"}, c.args...), "compose.yaml", ".env")
+			expectServer(t, shipped.Compose(t, files[0], "codeq", shipped.DotEnv(files[1])), map[string]any{"identityAudience": c.want})
+
+			var values struct {
+				Config struct {
+					IdentityAudience string `yaml:"identityAudience"`
+				} `yaml:"config"`
+			}
+			if err := yaml.Unmarshal([]byte(bundle(t, append([]string{"--target", "kubernetes"}, c.args...), "values.yaml")[0]), &values); err != nil || values.Config.IdentityAudience != c.want {
+				t.Errorf("identityAudience = %q, %v; want %q", values.Config.IdentityAudience, err, c.want)
+			}
+		})
+	}
+}

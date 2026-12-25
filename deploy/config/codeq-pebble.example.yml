@@ -8,6 +8,9 @@
 #
 # Several codeQ processes share state through Raft. Each process keeps its
 # own Pebble directory. Persistence is selected with persistenceProvider.
+#
+# The server refuses a key it does not know. Check a file before you use it:
+#   CODEQ_CONFIG_PATH=./codeq.yml codeq-server --validate
 
 # Core Settings
 port: 8080
@@ -65,18 +68,33 @@ backoffBaseSeconds: 5             # base delay for backoff calculation
 #   maxResultBatch: 100
 #   maxClaimBatch: 10
 
-# Retention & Cleanup
-retentionSeconds: 86400           # keep tasks for 24 hours
-cleanupIntervalSeconds: 3600      # run cleanup every hour
+# Authentication: one fixed token for producers and one for workers, both in
+# the same tenant, because a worker only sees the tasks of its own. This is for
+# development: anybody who has the token is that producer or worker.
+producerAuthProvider: static
+producerAuthConfig:
+  token: dev-token
+  subject: producer-dev
+  raw:
+    role: ADMIN
+    tenantId: dev-tenant
+workerAuthProvider: static
+workerAuthConfig:
+  token: dev-token
+  subject: worker-dev
+  scopes: ["codeq:claim", "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result", "codeq:subscribe"]
+  eventTypes: ["*"]
+  raw:
+    tenantId: dev-tenant
 
-# Authentication (optional)
-# Uncomment to enable JWT authentication for workers and producers
-#auth:
-#  jwt:
-#    workerJwksUrl: https://your-issuer.example.com/.well-known/jwks.json
-#    workerIssuer: https://your-issuer.example.com
-#    producerJwksUrl: https://your-issuer.example.com/.well-known/jwks.json
-#    producerIssuer: https://your-issuer.example.com
+# To accept JWTs signed by an identity provider, delete the block above and
+# name its key set instead:
+# identityJwksUrl: https://your-issuer.example.com/.well-known/jwks.json
+# identityIssuer: https://your-issuer.example.com
+# identityAudience: codeq-producer
+# workerJwksUrl: https://your-issuer.example.com/.well-known/jwks.json
+# workerIssuer: https://your-issuer.example.com
+# workerAudience: codeq-worker
 
 # Outbound policy for the URLs clients ask the server to call (task and
 # schedule webhooks, subscription callbacks). The defaults accept any http or
@@ -87,11 +105,8 @@ cleanupIntervalSeconds: 3600      # run cleanup every hour
 #   allowedHosts: []            # empty: any host
 #   denyPrivateNetworks: false  # default false; true from v0.6.0
 
-# Webhooks (optional)
-# webhookHandlers:
-#   - url: https://your-service.example.com/webhooks/codeq
-#     signingKey: your-secret-signing-key
-#     retries: 3
+# Webhooks (optional): the key that signs result callbacks and notifications
+# webhookHmacSecret: your-secret-signing-key
 
 # Tracing (optional - requires Jaeger or Grafana Tempo)
 # tracingEnabled: false
@@ -100,5 +115,4 @@ cleanupIntervalSeconds: 3600      # run cleanup every hour
 # tracingOtlpInsecure: true
 # tracingSampleRatio: 1.0
 
-# For detailed configuration reference, see docs/14-configuration.md
-# For Pebble storage architecture and performance details, see docs/07b-storage-pebble.md
+# See README.md in this directory for how the file and the environment combine.

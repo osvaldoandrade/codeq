@@ -1,8 +1,12 @@
 # Example codeQ configuration
+#
+# Every key here is one the server knows; it refuses to start on any other.
+# Check a file before you use it, with the environment of the server:
+#   CODEQ_CONFIG_PATH=./codeq.yml codeq-server --validate
 
 # Core settings
 port: 8080
-env: production
+env: prod  # dev or prod
 timezone: America/Sao_Paulo
 logLevel: info
 logFormat: json
@@ -20,11 +24,14 @@ persistenceConfig:
   path: /var/lib/codeq/pebble
 
 # === Authentication ===
+# The two tokens name the same tenant: a worker only sees the tasks of its own.
 # Producer authentication (for task submission)
 producerAuthProvider: static
 producerAuthConfig:
   token: "your-producer-token-here"
   subject: "api-client"
+  raw:
+    tenantId: "acme"
 
 # Worker authentication (for task claiming)
 workerAuthProvider: static
@@ -33,6 +40,8 @@ workerAuthConfig:
   subject: "worker-1"
   scopes: ["codeq:claim", "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result", "codeq:subscribe"]
   eventTypes: ["GENERATE_MASTER", "GENERATE_CREATIVE"]
+  raw:
+    tenantId: "acme"
 
 # Optional worker streaming gRPC listener. When set, workers can use a
 # long-lived bidirectional stream instead of the HTTP claim/result hot path.
