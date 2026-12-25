@@ -73,6 +73,7 @@ type Config struct {
 	RateLimit                          RateLimitConfig `yaml:"rateLimit"`
 	Raft                               RaftConfig      `yaml:"raft"`
 	Webhooks                           WebhooksConfig  `yaml:"webhooks"`
+	Limits                             LimitsConfig    `yaml:"limits"`
 	Storage                            StorageConfig   `yaml:"storage"`
 	Memory                             MemoryConfig    `yaml:"memory"`
 	// WorkerStreamAddr enables the bidirectional worker gRPC stream when
@@ -230,6 +231,7 @@ func applyEnvAndDefaults(c *Config) {
 	applyDefaults(c)
 	applyStorageEnvAndDefaults(c)
 	applyWebhooksEnvAndDefaults(c)
+	applyLimitsEnvAndDefaults(c)
 
 	slog.Info("configuration loaded",
 		"port", c.Port, "persistence", c.PersistenceProvider, "identity", c.IdentityServiceURL,
@@ -654,7 +656,7 @@ func (c *Config) Validate() error {
 	if c.AbsoluteIdentityBudget < 0 {
 		return errors.New("absoluteExpiryMaxIdentitiesPerShard must be positive")
 	}
-	errs := validateStorage(c)
+	errs := append(validateStorage(c), validateLimits(c)...)
 	env := strings.ToLower(strings.TrimSpace(c.Env))
 	dev := env == "dev"
 
