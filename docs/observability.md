@@ -95,7 +95,7 @@ scrape.
 | Metric | What it tells |
 |---|---|
 | `codeq_raft_is_leader{shard}` | 1 on the node that leads the shard, 0 on the others |
-| `codeq_raft_term{shard}` | A number that every election raises. It is above 4 billion in a cluster that has [gone on without lost nodes](cluster-operations.md#when-the-quorum-is-lost-for-good), and that is no problem |
+| `codeq_raft_term{shard}` | A number that every election raises, and every handover. It is above 4 billion in a cluster that has [gone on without lost nodes](cluster-operations.md#when-the-quorum-is-lost-for-good), and that is no problem |
 | `codeq_raft_last_contact_seconds{shard}` | How long ago the node heard from the leader, 0 on the leader |
 | `codeq_raft_commit_index{shard}` | The newest entry of the log that the node knows to be on more than half of the voters |
 | `codeq_raft_applied_index{shard}` | The newest entry that is in the store of the node |
@@ -111,7 +111,8 @@ grows, so they leave such a shard out.
 
 The leader of a shard can hand it over to another node. That is quicker than an
 election: the shard takes no writes for some milliseconds. The node that led it until
-then counts it and writes it to its log.
+then counts it and writes it to its log, with the `reason`: `leaders_apart` when
+[one node is to lead every shard](cluster-operations.md#one-leader-for-every-shard).
 
 | Metric | What it tells |
 |---|---|
@@ -121,6 +122,7 @@ then counts it and writes it to its log.
 |---|---|
 | `codeq_shard_handed_over` | The node `to` leads the shard now |
 | `codeq_shard_handover_failed` | The shard has not arrived there. `err` says why |
+| `codeq_shard_handover_waits` | The shard stays for now, because the node `to` cannot take it. `err` says why. Until that changes, only the metric counts on |
 
 ## What to alert on
 
@@ -171,10 +173,14 @@ them](cluster-operations.md#when-the-quorum-is-lost-for-good).
 
 ### CodeqLeadershipUnstable
 
-A shard had more than three elections within half an hour. Each of them holds up its
-queues for some seconds. A rolling upgrade does this once. Otherwise the leader is
-too slow to answer in time, because of a slow disk or a busy processor, or the
-network between the nodes loses packets.
+The leader of a shard changed more than three times within half an hour. Each election
+holds up the queues of the shard for some seconds. A rolling upgrade does this once. In
+a cluster with several shards a failure can count twice: an election and, ten seconds
+later, the handover to
+[the node that leads them all](cluster-operations.md#one-leader-for-every-shard).
+`codeq_raft_handovers_total` has those. Otherwise the leader is too slow to answer in
+time, because of a slow disk or a busy processor, or the network between the nodes
+loses packets.
 
 ### CodeqMemberCutOff
 

@@ -106,8 +106,7 @@ config:
   #   # true: a task is on disk before its producer has the answer. That is the
   #   # default of a cluster, and false the one of a single node.
   #   fsyncOnCommit: true
-  #   # How many stores share the writes. It cannot change once there is data. In a
-  #   # cluster, the workers have to know about it; see "Streams" in README.md.
+  #   # How many stores share the writes. It cannot change once there is data.
   #   numShards: 1
   # webhooks:
   #   # The receivers inside your network. Others in it are refused.

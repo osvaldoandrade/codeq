@@ -134,11 +134,13 @@ the headless Service, for example to `codeq-0.codeq-headless.codeq.svc:9091`,
 `codeq-1...` and `codeq-2...`. A producer stream to a node that does not lead is
 answered `leader_unavailable`; a worker stream to one gets no tasks.
 
-Over HTTP any node will do while there is one shard, the default: it passes a
-request on to the leader. With a higher `config.persistenceConfig.numShards` the
-shards can have different leaders, for example after an upgrade. A node then serves
-claims and batches only for the shards it leads, and answers `503` if it leads none.
-So let an HTTP worker ask every node too.
+Over HTTP any node will do: it passes a request on to the leader. With a higher
+`config.persistenceConfig.numShards` the shards can have different leaders for some
+seconds after a node has failed or was replaced. A node then serves claims and batches
+only for the shards it leads, and answers `503` if it leads none.
+[One node leads them all again](https://github.com/osvaldoandrade/codeq/blob/main/docs/cluster-operations.md#one-leader-for-every-shard)
+soon after, unless `config.raft.keepLeadersTogether` is `false`. With that setting,
+let an HTTP worker ask every node too.
 
 ### TLS
 

@@ -162,11 +162,12 @@ task with a concurrency key, or no two of one key of the ordered queue.
 | `TestChaos_RestartLoop` | shut down and start every node in turn |
 | `TestChaos_FollowerCatchUp` | kill a follower, keep writing for seconds, restart it and wait until it holds everything finished meanwhile |
 | `TestChaos_ReplaceMember` | cut a node off, remove it meanwhile and connect it again; then start it empty and add it while the link to the leader, to the other follower, or between the leader and both is cut |
+| `TestChaos_LeadersTogether` | in a cluster with four shards: kill, pause or shut down the node that leads them all, bring it back, repeat. One node has to lead them all again within a minute, and no shard may be handed over without an election before |
 
 ## Run it
 
 ```
-make test-chaos         # every scenario with 20 s of faults: about 5 minutes
+make test-chaos         # every scenario with 20 s of faults: about 6 minutes
 make test-chaos-long    # 5 minutes of faults per scenario
 ```
 
