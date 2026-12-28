@@ -830,12 +830,22 @@ func (d *DB) CommitBatch(b *pebbledb.Batch) error {
 // node loses its leadership while the batch waits here, the batch is refused as
 // not written even when the node leads again by then.
 func (d *DB) Replicate(repr []byte) error {
-	term := d.LeadershipEpoch()
+	_, err := d.ReplicateIn(repr)
+	return err
+}
+
+// ReplicateIn is Replicate, and returns the leadership that the batch was
+// proposed in. A batch that was written is the word of a majority that this
+// node led that leadership after the call began, and it stays that when the
+// leadership has ended since: the store behind this node confirms answers
+// with it (ConfirmLeadership). The term is 0 when nothing was proposed.
+func (d *DB) ReplicateIn(repr []byte) (term uint64, err error) {
+	term = d.LeadershipEpoch()
 	if !d.IsLeader() {
-		return notWritten(ErrNotLeader)
+		return 0, notWritten(ErrNotLeader)
 	}
 	if len(repr) == 0 {
-		return nil
+		return 0, nil
 	}
 	req := &applyReq{
 		repr: repr,
@@ -845,9 +855,9 @@ func (d *DB) Replicate(repr []byte) error {
 	select {
 	case d.applyCh <- req:
 	case <-d.stopCh:
-		return notWritten(errClosing)
+		return 0, notWritten(errClosing)
 	}
-	return <-req.done
+	return term, <-req.done
 }
 
 // applyLoop is the single owner of d.raft.Apply. It pops the first
@@ -978,6 +988,10 @@ func (d *DB) Delete(key []byte) error {
 type pebbleReplicator interface {
 	IsLeader() bool
 	Replicate(repr []byte) error
+	// What the store needs to confirm the leadership behind an answer.
+	ReplicateIn(repr []byte) (term uint64, err error)
+	ConfirmLeadership(ctx context.Context) error
+	SoleVoter() bool
 }
 
 var _ pebbleReplicator = (*DB)(nil)

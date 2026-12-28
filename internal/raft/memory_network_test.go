@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -25,6 +26,12 @@ type memoryNetwork struct {
 	// resumed is closed when it goes on.
 	paused  string
 	resumed chan struct{}
+	// asking is a voter, and held are voters that it asks: their answers stay
+	// on their way to it until arrived is closed. waiting counts them.
+	asking  string
+	held    []string
+	arrived chan struct{}
+	waiting int
 }
 
 // endpoint is a voter's place in the network while the voter runs. Closing it
@@ -107,6 +114,40 @@ func (n *memoryNetwork) send(from, to string) error {
 	return nil
 }
 
+// hold keeps what some voters answer another on its way: the voter that asked
+// reads nothing of it. The function that is returned lets it all arrive.
+func (n *memoryNetwork) hold(asking string, answering ...string) (release func()) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.asking, n.held, n.arrived, n.waiting = asking, answering, make(chan struct{}), 0
+	return func() {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		n.asking, n.held = "", nil
+		close(n.arrived)
+	}
+}
+
+// answersOnTheirWay returns how many answers hold keeps back now.
+func (n *memoryNetwork) answersOnTheirWay() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.waiting
+}
+
+// arrive returns when an answer may reach the voter that asked for it.
+func (n *memoryNetwork) arrive(asking, answering string) {
+	n.mu.Lock()
+	arrived := n.arrived
+	if n.asking != asking || !slices.Contains(n.held, answering) {
+		n.mu.Unlock()
+		return
+	}
+	n.waiting++
+	n.mu.Unlock()
+	<-arrived
+}
+
 // requests returns how many requests were sent to an address, whether it has
 // answered them or not.
 func (n *memoryNetwork) requests(address string) int {
@@ -164,6 +205,16 @@ func (c *memoryConn) Write(request []byte) (int, error) {
 		c.network.offer(c.to)
 	}
 	return c.Conn.Write(request)
+}
+
+// Read takes an answer off the connection, which lets the other side go on,
+// and hands it over once it may arrive.
+func (c *memoryConn) Read(answer []byte) (int, error) {
+	n, err := c.Conn.Read(answer)
+	if n > 0 {
+		c.network.arrive(c.from, c.to)
+	}
+	return n, err
 }
 
 func (e *endpoint) Accept() (net.Conn, error) {
