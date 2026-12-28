@@ -276,7 +276,7 @@ func TestAWorkerWithMoreSlotsThanOpenReadysE2E(t *testing.T) {
 	s := newBindingSuiteWith(t, func(cfg *config.Config) { cfg.Limits.MaxReadyPerStream = new(int64(1)) })
 	worker, err := workerclient.New(workerclient.Config{
 		Addr: s.workerAddr, Token: s.workerToken(isoTenantA, "worker-1"), Commands: []string{command},
-		Concurrency: slots, IdleBackoff: time.Millisecond, Logger: slog.New(slog.NewTextHandler(t.Output(), nil)),
+		Concurrency: slots, Logger: slog.New(slog.NewTextHandler(t.Output(), nil)),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -303,7 +303,7 @@ func TestAWorkerWithMoreSlotsThanOpenReadysE2E(t *testing.T) {
 	wait.Until(t, wait.DefaultTimeout, "a task for every slot at once", func() bool { return gate.Waiting() == slots })
 	gate.Open()
 	stop()
-	if err := <-ended; !errors.Is(err, context.Canceled) {
+	if err := <-ended; err != nil {
 		t.Fatalf("the worker ended with %v", err)
 	}
 }

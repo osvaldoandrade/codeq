@@ -5,7 +5,6 @@ package charttest
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"testing"
@@ -125,11 +124,7 @@ func streamATask(t *testing.T, n *namespace, api *codeq) {
 		t.Fatal(err)
 	}
 	defer func() { _ = producer.Close() }()
-	session, err := producer.Connect(ctx)
-	if err != nil {
-		t.Fatalf("producer stream: %v", err)
-	}
-	id, err := session.Produce(ctx, producerclient.CreateRequest{Command: streamed, Payload: json.RawMessage(`{"n":1}`)})
+	id, err := producer.Produce(ctx, producerclient.CreateRequest{Command: streamed, Payload: json.RawMessage(`{"n":1}`)})
 	if err != nil {
 		t.Fatalf("producer stream: %v", err)
 	}
@@ -146,7 +141,7 @@ func streamATask(t *testing.T, n *namespace, api *codeq) {
 	}()
 	api.expectAll(t, []string{id}, "COMPLETED")
 	cancel()
-	if err := <-ended; err != nil && !errors.Is(err, context.Canceled) {
+	if err := <-ended; err != nil {
 		t.Errorf("worker stream: %v", err)
 	}
 }

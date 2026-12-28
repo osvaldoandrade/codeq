@@ -76,19 +76,10 @@ func produceOn(b *testing.B, addr string) func() {
 	if err != nil {
 		b.Fatalf("producerclient.New: %v", err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	sess, err := cli.Connect(ctx)
-	if err != nil {
-		b.Fatalf("producer Connect: %v", err)
-	}
-	b.Cleanup(func() {
-		sess.Close()
-		cancel()
-		_ = cli.Close()
-	})
+	b.Cleanup(func() { _ = cli.Close() })
 	return func() {
 		req := producerclient.CreateRequest{Command: "GENERATE_MASTER", Payload: []byte(`{"bench":true}`)}
-		if _, err := sess.Produce(ctx, req); err != nil {
+		if _, err := cli.Produce(b.Context(), req); err != nil {
 			b.Errorf("produce: %v", err)
 		}
 	}

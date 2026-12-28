@@ -31,10 +31,9 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/testutil/pki"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
-	"github.com/osvaldoandrade/codeq/pkg/producerclient"
-	"github.com/osvaldoandrade/codeq/pkg/workerclient"
 )
 
 // newStoppable is a runtime with the stores of some shards and nothing else. The
@@ -373,17 +372,34 @@ func (h heldMessages) Publish(ctx context.Context, m fanout.Message, runAt time.
 	return h.MessagePublisher.Publish(ctx, m, runAt, delaySeconds)
 }
 
+// untilItIsCut opens a stream, sends requests and returns when the server has ended it.
+func untilItIsCut[C, S any](t *testing.T, open func(context.Context, ...grpc.CallOption) (grpc.BidiStreamingClient[C, S], error), requests ...*C) {
+	t.Helper()
+	stream, err := open(t.Context())
+	for _, request := range requests {
+		if err == nil {
+			err = stream.Send(request)
+		}
+	}
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	for err == nil {
+		_, err = stream.Recv()
+	}
+}
+
 // TestShutdownWaitsForTheWorkOfAStream: a client stays connected, so a shutdown
 // cuts its stream when the time is up. What the stream has in progress still
 // uses the stores.
 func TestShutdownWaitsForTheWorkOfAStream(t *testing.T) {
 	const addr, token = "127.0.0.1:0", "dev-token"
-	plain := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
 	type stream = *grpcServerHandle
 	for name, tc := range map[string]struct {
 		serve func(*pebbleRuntime, *Application, heldWork) (worker, producer stream, err error)
-		// use sends the stream one request and returns when it is cut.
-		use func(t *testing.T, addr string)
+		// use sends a stream one request and returns when it is cut.
+		use func(*testing.T, *grpc.ClientConn)
 	}{
 		"claim": {
 			serve: func(rt *pebbleRuntime, app *Application, held heldWork) (stream, stream, error) {
@@ -391,15 +407,11 @@ func TestShutdownWaitsForTheWorkOfAStream(t *testing.T) {
 				srv, err := startWorkerStreamServer(rt.cfg, held, nil, nil, app.WorkerValidator, nil, worker.NewSessions(), nil, app.Readiness, nil, nil, rt.logger)
 				return srv, nil, err
 			},
-			use: func(t *testing.T, addr string) {
+			use: func(t *testing.T, conn *grpc.ClientConn) {
 				t.Helper()
-				client, err := workerclient.New(workerclient.Config{Addr: addr, Token: token, Commands: []string{"render"}, Concurrency: 1, DialOptions: plain})
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				defer client.Close()
-				_ = client.Run(context.Background(), func(context.Context, workerclient.Task) workerclient.Result { return workerclient.Completed(nil) })
+				untilItIsCut(t, workerv1.NewWorkerStreamClient(conn).Stream,
+					&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: token}}},
+					&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{Commands: []string{"render"}}}})
 			},
 		},
 		"create": {
@@ -408,20 +420,11 @@ func TestShutdownWaitsForTheWorkOfAStream(t *testing.T) {
 				srv, err := startProducerStreamServer(rt.cfg, held, nil, nil, nil, app.ProducerValidator, nil, app.Readiness, nil, nil, rt.logger)
 				return nil, srv, err
 			},
-			use: func(t *testing.T, addr string) {
+			use: func(t *testing.T, conn *grpc.ClientConn) {
 				t.Helper()
-				client, err := producerclient.New(producerclient.Config{Addr: addr, Token: token, DialOptions: plain})
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				defer client.Close()
-				session, err := client.Connect(context.Background())
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				_, _ = session.Produce(context.Background(), producerclient.CreateRequest{Command: "render", Payload: []byte(`{}`)})
+				untilItIsCut(t, producerv1.NewProducerStreamClient(conn).Stream,
+					&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: token}}},
+					&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Create{Create: &producerv1.CreateTask{Seq: 1, Command: "render", Payload: []byte(`{}`)}}})
 			},
 		},
 		"publish": {
@@ -432,14 +435,11 @@ func TestShutdownWaitsForTheWorkOfAStream(t *testing.T) {
 				srv, err := startProducerStreamServer(rt.cfg, held, heldMessages{messages, held.gate}, nil, nil, app.ProducerValidator, nil, app.Readiness, nil, nil, rt.logger)
 				return nil, srv, err
 			},
-			use: func(t *testing.T, addr string) {
+			use: func(t *testing.T, conn *grpc.ClientConn) {
 				t.Helper()
-				send, err := publisherAt(context.Background(), t, addr, token)
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				_, _ = send(&producerv1.Publish{Topic: "orders", Payload: []byte(`{}`)})
+				untilItIsCut(t, producerv1.NewProducerStreamClient(conn).Stream,
+					&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: token}}},
+					&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Publish{Publish: &producerv1.Publish{Seq: 1, Topic: "orders", Payload: []byte(`{}`)}}})
 			},
 		},
 	} {
@@ -458,8 +458,13 @@ func TestShutdownWaitsForTheWorkOfAStream(t *testing.T) {
 				t.Fatal(err)
 			}
 			srv := cmp.Or(workers, producers)
+			conn, err := grpc.NewClient(srv.lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
 			left := make(chan struct{})
-			go func() { defer close(left); tc.use(t, srv.lis.Addr().String()) }()
+			go func() { defer close(left); tc.use(t, conn) }()
 
 			over, cancel := context.WithCancel(context.Background())
 			cancel()

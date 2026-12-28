@@ -57,18 +57,12 @@ func TestRaftProfile_GRPC4Shard(t *testing.T) {
 	nodes, cleanup := startGRPCCluster(t, numNodes, numShards, false)
 	t.Cleanup(cleanup)
 
-	// Per-node producer session + worker client.
-	prodSess := make([]*producerclient.Session, numNodes)
+	// Per-node producer client + worker client.
+	producers := make([]*producerclient.Client, 0, numNodes)
 	workerClis := make([]*workerclient.Client, numNodes)
-	cancels := make([]context.CancelFunc, 0, numNodes)
 	t.Cleanup(func() {
-		for _, c := range cancels {
-			c()
-		}
-		for _, s := range prodSess {
-			if s != nil {
-				s.Close()
-			}
+		for _, p := range producers {
+			_ = p.Close()
 		}
 		for _, w := range workerClis {
 			if w != nil {
@@ -77,7 +71,7 @@ func TestRaftProfile_GRPC4Shard(t *testing.T) {
 		}
 	})
 	for i, n := range nodes {
-		pcli, err := producerclient.New(producerclient.Config{
+		producer, err := producerclient.New(producerclient.Config{
 			Addr:     n.producerAddr,
 			Token:    "dev-token",
 			Insecure: true,
@@ -85,13 +79,7 @@ func TestRaftProfile_GRPC4Shard(t *testing.T) {
 		if err != nil {
 			t.Fatalf("[%s] producerclient.New: %v", n.id, err)
 		}
-		pctx, pcancel := context.WithCancel(context.Background())
-		cancels = append(cancels, pcancel)
-		sess, err := pcli.Connect(pctx)
-		if err != nil {
-			t.Fatalf("[%s] Connect: %v", n.id, err)
-		}
-		prodSess[i] = sess
+		producers = append(producers, producer)
 
 		wcli, err := workerclient.New(workerclient.Config{
 			Addr:         n.workerAddr,
@@ -107,9 +95,9 @@ func TestRaftProfile_GRPC4Shard(t *testing.T) {
 		workerClis[i] = wcli
 	}
 
-	_ = grpcWarmup(prodSess, 4*time.Second)
+	_ = grpcWarmup(producers, 4*time.Second)
 	wctx, wcancel := context.WithTimeout(context.Background(), warmup)
-	runGRPCCycle(wctx, prodSess, workerClis, concurrent, 1, nil, nil)
+	runGRPCCycle(wctx, producers, workerClis, concurrent, 1, nil, nil)
 	wcancel()
 
 	runtime.SetBlockProfileRate(1)
@@ -129,7 +117,7 @@ func TestRaftProfile_GRPC4Shard(t *testing.T) {
 	var created, completed atomic.Int64
 	mctx, mcancel := context.WithTimeout(context.Background(), window)
 	start := time.Now()
-	runGRPCCycle(mctx, prodSess, workerClis, concurrent, 1, &created, &completed)
+	runGRPCCycle(mctx, producers, workerClis, concurrent, 1, &created, &completed)
 	mcancel()
 	elapsed := time.Since(start)
 	pprof.StopCPUProfile()

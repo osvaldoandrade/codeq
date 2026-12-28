@@ -192,18 +192,13 @@ func TestAProducerClientWithMoreCreatesThanTheServerTakes(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 	ctx, cancel := context.WithTimeout(t.Context(), 6*wait.DefaultTimeout)
 	defer cancel()
-	session, err := client.Connect(ctx)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer session.Close()
 
 	var acked atomic.Int64
 	var producers sync.WaitGroup
 	for range callers {
 		producers.Go(func() {
 			for range each {
-				if _, err := session.Produce(ctx, producerclient.CreateRequest{Command: "render", Payload: []byte(`1`)}); err == nil {
+				if _, err := client.Produce(ctx, producerclient.CreateRequest{Command: "render", Payload: []byte(`1`)}); err == nil {
 					acked.Add(1)
 				}
 			}
