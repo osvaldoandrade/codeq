@@ -55,6 +55,10 @@ type Tally struct {
 	// often a task of the ordered queue was delivered again while a later one of its
 	// key waited.
 	Keyed, Filled, BackInLine int
+	// Told is the number of tasks whose receiver accepted a callback. ToldLate is
+	// how many of them had one that it did not accept, and ToldAgain how many had
+	// more than one that it did.
+	Told, ToldLate, ToldAgain int
 }
 
 // Summarize tallies the history of a run with the given options.
@@ -89,6 +93,7 @@ func Summarize(ops []Op, opt Options) Tally {
 	}
 	t.countCancels(ops)
 	t.countKeys(c)
+	t.countCallbacks(ops)
 	return t
 }
 
@@ -191,6 +196,25 @@ func (s sequenced) waitedDuring(claim *Op) bool {
 	return s.answered.Before(claim.Start) && (s.delivered.IsZero() || s.delivered.After(claim.End))
 }
 
+func (t *Tally) countCallbacks(ops []Op) {
+	accepted, others := map[string]int{}, map[string]bool{}
+	for i := range ops {
+		switch op := &ops[i]; {
+		case op.Kind != KindCallback:
+		case op.Outcome == Ack:
+			accepted[op.TaskID]++
+		default:
+			others[op.TaskID] = true
+		}
+	}
+	t.Told, t.ToldAgain = len(accepted), moreThanOnce(accepted)
+	for id := range accepted {
+		if others[id] {
+			t.ToldLate++
+		}
+	}
+}
+
 func (t *Tally) count(op *Op) {
 	if t.Counts[op.Kind] == nil {
 		t.Counts[op.Kind] = map[Outcome]int{}
@@ -236,7 +260,7 @@ func moreThanOnce(seen map[string]int) int {
 func (t Tally) String() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "faults injected: %d\n", t.Faults)
-	for _, kind := range []Kind{KindCreate, KindClaim, KindResult, KindNack, KindAbandon, KindHeartbeat, KindCancel, KindSchedule, KindPauseQueue, KindResumeQueue} {
+	for _, kind := range []Kind{KindCreate, KindClaim, KindResult, KindNack, KindAbandon, KindHeartbeat, KindCancel, KindSchedule, KindPauseQueue, KindResumeQueue, KindCallback} {
 		c := t.Counts[kind]
 		if len(c) == 0 {
 			continue
@@ -249,6 +273,7 @@ func (t Tally) String() string {
 	fmt.Fprintf(&b, "pauses confirmed: %d (%s in all, with %d creates for the paused queue)\n", t.Held, t.HeldFor.Round(time.Millisecond), t.HeldBack)
 	fmt.Fprintf(&b, "tasks cancelled while they waited: %d; while a worker held them: %d (%d of them ended by a CANCELLED result)\n", t.CancelledWaiting, t.CancelledHeld, t.Stopped)
 	fmt.Fprintf(&b, "deliveries with a concurrency key: %d (%d filled a key with a limit above one); ordered tasks delivered again while a later one waited: %d\n", t.Keyed, t.Filled, t.BackInLine)
+	fmt.Fprintf(&b, "tasks whose receiver accepted a callback: %d (%d of them not at the first attempt, %d more than once)\n", t.Told, t.ToldLate, t.ToldAgain)
 	keys := sortedKeys(t.Unknown)
 	sort.SliceStable(keys, func(i, j int) bool { return t.Unknown[keys[i]] > t.Unknown[keys[j]] })
 	for _, k := range keys {

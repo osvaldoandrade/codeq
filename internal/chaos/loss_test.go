@@ -49,6 +49,37 @@ func TestLoss_After(t *testing.T) {
 	}
 }
 
+func TestLoss_After_ACallback(t *testing.T) {
+	tests := map[string]struct {
+		start, end int
+		outcome    Outcome
+		kept, sure bool
+	}{
+		"accepted before the request for the backup":        {2900, 2999, Ack, true, true},
+		"refused before the request for the backup":         {2900, 2999, Rejected, true, true},
+		"accepted while the backup was taken":               {3005, 3010, Ack, true, false},
+		"sent before the request and accepted after it":     {2900, 3010, Ack, true, false},
+		"refused while the backup was taken":                {3005, 3010, Rejected, false, false},
+		"left without an answer while the backup was taken": {3005, 3010, Unknown, false, false},
+		"accepted after the backup":                         {3021, 3022, Ack, false, false},
+		"accepted when the restored cluster has sent it":    {7000, 7001, Ack, true, true},
+		"refused when the restored cluster has sent it":     {7000, 7001, Rejected, true, true},
+		"accepted when the last node was gone":              {4999, 5001, Ack, true, false},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			ops := []Op{{Kind: KindCallback, Start: at(tt.start), End: at(tt.end), Outcome: tt.outcome}}
+			after := loss.After(ops)
+			if len(after) == 1 != tt.kept {
+				t.Fatalf("got %+v, want it kept: %t", after, tt.kept)
+			}
+			if tt.kept && (after[0].InDoubt == tt.sure || after[0].Outcome != tt.outcome) {
+				t.Fatalf("got the outcome %s, in doubt: %t; want %s and %t", after[0].Outcome, after[0].InDoubt, tt.outcome, !tt.sure)
+			}
+		})
+	}
+}
+
 // restoredRun is a cluster that was lost and restored. Everything up to the backup
 // is that of validRun, whose tasks were finished by then. Then a task is created and
 // lost, one that waited at the backup is finished and is finished again after the
@@ -90,6 +121,75 @@ func TestLoss_ARestoredClusterAgreesWithTheHistoryAfterTheLoss(t *testing.T) {
 		if !slices.ContainsFunc(rep.Violations, func(v Violation) bool { return v.Task == task && v.Rule == rule }) {
 			t.Errorf("no %s for task %s without the loss: %v", rule, task, rep.Violations)
 		}
+	}
+}
+
+// toldAcrossTheLoss is the restored run with a receiver. It has heard of task u-b before
+// the backup and hears of it again, because the backup owes that callback. It heard of
+// two tasks while the backup was taken: the backup has the end of u-quick and knows that
+// the callback has arrived, and it does not have the end of u-late, which ends again. And
+// it hears of both ends of u-waited, of which the restored cluster knows the second.
+func toldAcrossTheLoss() *run {
+	r, waited, _, _ := restoredRun()
+	quick, late := task("u-quick", cmdMain, "quick", 2810), task("u-late", cmdMain, "late", 2710)
+	r.create(2800, 2820, Ack, Op{Logical: "quick"}, &quick)
+	r.worked(2900, quick)
+	r.create(2700, 2720, Ack, Op{Logical: "late"}, &late)
+	r.claim(2950, 2960, "w1", "d-late", late, 1)
+	r.result(3004, 3006, Ack, "w1", "d-late", late.ID, StatusCompleted, "tok-late")
+	r.claim(6700, 6720, "w2", "d-late-again", late, 2)
+	r.result(6730, 6750, Ack, "w2", "d-late-again", late.ID, StatusCompleted, "tok-late-again")
+	r.finish(late, StatusCompleted, 2, "tok-late-again")
+	r.eachNode(func(n *NodeState) {
+		for _, id := range []string{taskIdem.ID, quick.ID, late.ID, waited.ID} {
+			t := n.Tasks[id]
+			t.Webhook = "http://receiver/"
+			n.Tasks[id] = t
+		}
+	})
+	completed := func(id, token string) Event { return event(id, eventCompleted, StatusCompleted, token) }
+	r.called(600, Ack, taskIdem.ID, completed("e-b", "tok-u-b"))
+	r.called(3008, Ack, quick.ID, completed("e-quick", "tok-u-quick"))
+	r.called(3010, Ack, late.ID, completed("e-late", "tok-late"))
+	r.called(4300, Ack, waited.ID, completed("e-old", "tok-old"))
+	r.called(6150, Ack, taskIdem.ID, completed("e-b", "tok-u-b"))
+	r.called(6500, Ack, waited.ID, completed("e-new", "tok-new"))
+	r.called(6800, Ack, late.ID, completed("e-late-again", "tok-late-again"))
+	return r
+}
+
+func TestLoss_TheReceiverHearsOfWhatTheRestoredClusterKnows(t *testing.T) {
+	check := func(r *run) Report {
+		opt := DefaultOptions()
+		opt.CallbacksSince = at(100)
+		return Check(loss.After(r.ops), r.final, opt)
+	}
+	if rep := check(toldAcrossTheLoss()); !rep.OK() {
+		t.Fatalf("a restored cluster was rejected: %v", rep.Violations)
+	}
+	for name, tt := range map[string]struct {
+		rule, task string
+		harm       func(r *run)
+	}{
+		"nobody was told of an end that the backup has": {"callback-lost", "u-quick", func(r *run) {
+			r.op(KindCallback, 3008).Outcome = Rejected
+		}},
+		"only the lost cluster has told of a task that ended again": {"callback-lost", "u-waited", func(r *run) {
+			r.op(KindCallback, 6500).Outcome = Rejected
+		}},
+		"the event has another ID after the restore": {"callback-changed", "u-b", func(r *run) {
+			r.op(KindCallback, 6150).Event.ID = "e-b-again"
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := toldAcrossTheLoss()
+			tt.harm(r)
+			rep := check(r)
+			wantViolation(t, rep, i13, tt.rule)
+			if len(rep.Violations) != 1 || rep.Violations[0].Task != tt.task {
+				t.Fatalf("want the one violation about %s, got %v", tt.task, rep.Violations)
+			}
+		})
 	}
 }
 

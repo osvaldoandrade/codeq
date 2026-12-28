@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -98,6 +99,8 @@ type workload struct {
 	// node can run a release that does not know the status CANCELLED, and for
 	// which a result with it is not a valid request.
 	cancels atomic.Bool
+	// callbacks is what the nodes have said about the callbacks they owe.
+	callbacks atomic.Pointer[outbox]
 
 	producing sync.WaitGroup
 	working   sync.WaitGroup
@@ -113,11 +116,22 @@ type workload struct {
 	probes    map[string]*api
 }
 
+// outbox is what the nodes say about the callbacks that the cluster owes.
+type outbox struct {
+	// ask are the nodes that have not said yet that the cluster keeps them. since is
+	// when the last one had, and zero until then.
+	ask   []string
+	since time.Time
+	// refused says that one of them has answered that it does not.
+	refused bool
+}
+
 func startWorkload(a *api, seed uint64, nodes []string) *workload {
 	w := &workload{
 		api: a, seed: seed, nodes: nodes,
 		stopProducing: make(chan struct{}), stopWorking: make(chan struct{}), probes: map[string]*api{},
 	}
+	w.callbacks.Store(&outbox{ask: nodes})
 	for _, node := range nodes {
 		w.probes[node] = w.client()
 	}
@@ -135,8 +149,9 @@ func startWorkload(a *api, seed uint64, nodes []string) *workload {
 		w.producing.Add(1)
 		go w.watchSchedule(command, w.client())
 	}
-	w.producing.Add(1)
+	w.producing.Add(2)
 	go w.operate(w.client())
+	go w.watchOutbox(w.client())
 	for id := range workerCount {
 		for slot := range slotsPerWorker {
 			w.working.Add(1)
@@ -163,15 +178,16 @@ func (w *workload) client() *api {
 	return c
 }
 
-// StopProducing ends the producers, the readers of the schedules and the
-// operator and waits for their last requests.
+// StopProducing ends the producers, the readers of the schedules, the operator and
+// whoever asks for the outbox, and waits for their last requests.
 func (w *workload) StopProducing() {
 	close(w.stopProducing)
 	w.producing.Wait()
 }
 
 // StopWorking ends the workers and waits for their last requests, the late
-// results and the probes included. After it the history is complete.
+// results and the probes included. After it only callbacks can still come into the
+// history.
 func (w *workload) StopWorking() {
 	close(w.stopWorking)
 	w.working.Wait()
@@ -452,6 +468,32 @@ func (w *workload) watchSchedule(command string, api *api) {
 		if !pause(w.stopProducing, between(rng, 150*time.Millisecond, 350*time.Millisecond)) {
 			return
 		}
+	}
+}
+
+// watchOutbox asks one node after another for the callbacks it owes, until each of
+// them has answered. A node never goes back on that, because the cluster version it
+// waits for only rises. Only a cluster that was lost and restored is asked again.
+func (w *workload) watchOutbox(api *api) {
+	defer w.producing.Done()
+	for i := 0; pause(w.stopProducing, 250*time.Millisecond); i++ {
+		known := w.callbacks.Load()
+		if len(known.ask) == 0 {
+			continue
+		}
+		node := known.ask[i%len(known.ask)]
+		_, refused, err := api.CallbacksOwed(node)
+		if err != nil {
+			continue
+		}
+		next := &outbox{ask: known.ask, refused: known.refused || refused}
+		if !refused {
+			next.ask = slices.DeleteFunc(slices.Clone(known.ask), func(id string) bool { return id == node })
+		}
+		if len(next.ask) == 0 {
+			next.since = time.Now()
+		}
+		w.callbacks.CompareAndSwap(known, next) // unless the cluster was lost meanwhile
 	}
 }
 

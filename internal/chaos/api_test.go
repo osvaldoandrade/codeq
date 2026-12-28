@@ -66,15 +66,16 @@ type counters struct {
 // makes for itself are not. Clients of one run share the history and the
 // counters and each keep their own connections.
 type api struct {
-	cluster *Cluster
-	history *History
-	env     *environment
-	count   *counters
-	http    *http.Client
+	cluster  *Cluster
+	history  *History
+	receiver *receiver
+	env      *environment
+	count    *counters
+	http     *http.Client
 }
 
-func newAPI(c *Cluster, h *History, env *environment) *api {
-	return &api{cluster: c, history: h, env: env, count: &counters{}, http: env.client()}
+func newAPI(c *Cluster, h *History, r *receiver, env *environment) *api {
+	return &api{cluster: c, history: h, receiver: r, env: env, count: &counters{}, http: env.client()}
 }
 
 // session returns a client for another goroutine of the same run.
@@ -99,6 +100,7 @@ type wireTask struct {
 	Deferrals         int       `json:"deferrals"`
 	MaxAttempts       int       `json:"maxAttempts"`
 	DeduplicationKey  string    `json:"deduplicationKey"`
+	Webhook           string    `json:"webhook"`
 	LastKnownLocation string    `json:"lastKnownLocation"`
 	Error             string    `json:"error"`
 	CreatedAt         time.Time `json:"createdAt"`
@@ -126,7 +128,7 @@ func (w wireTask) view() Task {
 	return Task{
 		ID: w.ID, Command: w.Command, Logical: w.payload().K, Status: w.Status,
 		WorkerID: w.WorkerID, LeaseUntil: w.LeaseUntil, Attempts: w.Attempts, Deferrals: w.Deferrals, MaxAttempts: w.MaxAttempts,
-		DedupKey: w.DeduplicationKey, Location: w.LastKnownLocation, Error: w.Error,
+		DedupKey: w.DeduplicationKey, Webhook: w.Webhook, Location: w.LastKnownLocation, Error: w.Error,
 		CreatedAt: w.CreatedAt.UTC(), UpdatedAt: w.UpdatedAt.UTC(),
 		CancelRequestedAt: w.CancelRequestedAt, CancelReason: w.CancelReason,
 		ConcurrencyKey: w.ConcurrencyKey, ConcurrencyLimit: w.ConcurrencyLimit,
@@ -285,8 +287,9 @@ type createSpec struct {
 // send it again whatever became of it.
 func (spec createSpec) repeats() bool { return spec.TaskID != "" || spec.IdemKey != "" }
 
-// body is the create as the server reads it.
-func (spec createSpec) body() map[string]any {
+// body is the create as the server reads it. The receiver says whether it names a
+// webhook.
+func (spec createSpec) body(r *receiver) map[string]any {
 	attempts := maxAttempts
 	if spec.Poison {
 		attempts = poisonAttempts
@@ -298,6 +301,7 @@ func (spec createSpec) body() map[string]any {
 	}
 	for field, value := range map[string]string{
 		"taskId": spec.TaskID, "idempotencyKey": spec.IdemKey, "deduplicationKey": spec.DedupKey, "concurrencyKey": spec.Key,
+		"webhook": r.webhook(spec.Logical),
 	} {
 		if value != "" {
 			body[field] = value
@@ -322,7 +326,7 @@ func (spec createSpec) op(client, node string) Op {
 // Create sends one POST /tasks and records it.
 func (a *api) Create(client, node string, spec createSpec) Op {
 	op := a.begin(spec.op(client, node))
-	ans := a.send(node, http.MethodPost, "/v1/codeq/tasks", producerToken, spec.body(), cmp.Or(spec.Timeout, requestTimeout))
+	ans := a.send(node, http.MethodPost, "/v1/codeq/tasks", producerToken, spec.body(a.receiver), cmp.Or(spec.Timeout, requestTimeout))
 	op.Task = decodeTask(&ans)
 	return a.record(op, ans)
 }
@@ -331,7 +335,7 @@ func (a *api) Create(client, node string, spec createSpec) Op {
 func (a *api) CreateBatch(client, node string, specs []createSpec) []Op {
 	bodies := make([]any, len(specs))
 	for i, spec := range specs {
-		bodies[i] = spec.body()
+		bodies[i] = spec.body(a.receiver)
 	}
 	sent := a.begin(Op{}).Start
 	answers := itemAnswers(a.send(node, http.MethodPost, "/v1/codeq/tasks/batch", producerToken, map[string]any{"tasks": bodies}, requestTimeout), len(specs))
@@ -585,6 +589,26 @@ func (a *api) PauseQueue(client, node, command string) Op {
 func (a *api) ResumeQueue(client, node, command string) Op {
 	op := a.begin(Op{Kind: KindResumeQueue, Client: client, Node: node, Command: command})
 	return a.record(op, a.send(node, http.MethodPost, queuePath(command, "resume"), producerToken, nil, requestTimeout))
+}
+
+// CallbacksOwed asks a node whether its own store holds a callback that has not
+// arrived yet. refused says that the cluster does not keep callbacks: not before a
+// later cluster version, or not at all.
+func (a *api) CallbacksOwed(node string) (owed, refused bool, err error) {
+	ans := a.fetch(node, "/v1/codeq/admin/callbacks?state=pending&limit=1")
+	switch {
+	case ans.err != nil:
+		return false, false, ans.err
+	case ans.status == http.StatusNotFound || ans.reason() == featureUnavailable:
+		return false, true, nil
+	case ans.status != http.StatusOK:
+		return false, false, fmt.Errorf("list the callbacks of %s: status %d: %s", node, ans.status, ans.reason())
+	}
+	var page struct {
+		Callbacks []json.RawMessage `json:"callbacks"`
+	}
+	err = json.Unmarshal(ans.body, &page)
+	return len(page.Callbacks) > 0, false, err
 }
 
 // GetTask reads a task from one node's own store. The bool is false when
