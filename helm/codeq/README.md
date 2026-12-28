@@ -295,16 +295,20 @@ codeq cluster add codeq-4 --raft-addr codeq-4.codeq-headless.codeq.svc:7000 --ht
 Each one ends when the node has all the tasks and a vote.
 
 **From five to three.** The pods with the highest numbers go, so take these nodes
-out of the cluster first, and then upgrade with `replicaCount: 3`:
+out of the cluster first. A removed node ends at once when its pod is stopped, so the
+last command waits until the Service sends it no more requests, about 15 seconds:
 
 ```bash
 codeq cluster remove codeq-4
 codeq cluster remove codeq-3
+kubectl wait pod codeq-4 codeq-3 --for=condition=Ready=false --timeout=1m
 ```
 
-The chart cannot see whether you did. If you forget it, the cluster still counts
-five nodes, and the three that are left are just the majority: writes stop whenever
-one of them restarts. The two commands still work while all three run. If one of
+Then upgrade with `replicaCount: 3`.
+
+The chart cannot see whether you removed the nodes. If you forget it, the cluster still
+counts five, and the three that are left are just the majority: writes stop whenever
+one of them restarts. `codeq cluster remove` still works while all three run. If one of
 them does not come back, upgrade with `replicaCount: 5` again; the volumes of the
 nodes that went are still there.
 
