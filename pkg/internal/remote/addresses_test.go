@@ -79,6 +79,19 @@ func TestBackoffGrows(t *testing.T) {
 	}
 }
 
+// Clients that fail together come back one by one: half of each pause is left to chance.
+func TestPausesAreSpread(t *testing.T) {
+	const clients = 64
+	pauses := map[time.Duration]bool{}
+	for range clients {
+		var b Backoff
+		pauses[b.Next(0)] = true
+	}
+	if len(pauses) < clients*3/4 {
+		t.Errorf("%d clients have only %d different pauses", clients, len(pauses))
+	}
+}
+
 func TestBackoffWaitEndsWithTheContext(t *testing.T) {
 	var b Backoff
 	if !b.Wait(t.Context(), 0) {
