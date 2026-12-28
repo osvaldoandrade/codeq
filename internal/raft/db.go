@@ -549,15 +549,43 @@ func (d *DB) answered(f hraft.Future) bool {
 	}
 }
 
-// propose gives an entry to Raft and returns what became of it, or an ApplyError.
-func (d *DB) propose(entry []byte) error {
-	f := d.raft.Apply(entry, d.cfg.applyTimeout())
-	if !d.answered(f) {
-		// The quorum has it, so the next start of this node applies it.
-		return outcomeUnknown(fmt.Errorf("raft apply: %w", hraft.ErrRaftShutdown))
+// propose gives an entry to Raft in the leadership of a term, and returns what became
+// of it, or an ApplyError.
+//
+// While this node hands the leadership to another one, Raft refuses every entry and
+// writes nothing of it. That lasts for some milliseconds, in which nobody else leads
+// either. So the entry waits here. It is refused when the other node leads, and tried
+// again when the transfer has failed.
+func (d *DB) propose(entry []byte, term uint64) error {
+	giveUp := time.Now().Add(d.cfg.election() + transferSlack)
+	for {
+		f := d.raft.Apply(entry, d.cfg.applyTimeout())
+		if !d.answered(f) {
+			// The quorum has it, so the next start of this node applies it.
+			return outcomeUnknown(fmt.Errorf("raft apply: %w", hraft.ErrRaftShutdown))
+		}
+		if !errors.Is(f.Error(), hraft.ErrLeadershipTransferInProgress) || time.Now().After(giveUp) {
+			return applyResult(f)
+		}
+		select {
+		case <-d.stopCh:
+			return notWritten(errClosing)
+		case <-time.After(transferPoll):
+		}
+		if !d.leads(term) {
+			return notWritten(ErrNotLeader)
+		}
 	}
-	return applyResult(f)
 }
+
+const (
+	// transferSlack is how much longer than an election timeout an entry waits for the
+	// end of a transfer. Raft gives one up after that timeout, and goes on refusing
+	// entries until the other node has answered or cannot be reached.
+	transferSlack = time.Second
+	// transferPoll separates two tries. A transfer takes a few of them.
+	transferPoll = 2 * time.Millisecond
+)
 
 // forwardLeaderChanges relays raft's LeaderCh to our buffered chan so
 // the reaper (and tests) can wait on a non-blocking signal. The latest
@@ -881,6 +909,7 @@ func (d *DB) Batch() *pebbledb.Batch { return d.pebble.NewBatch() }
 // returns — the underlying write has been applied to Pebble through
 // the FSM, not through the caller's batch.
 func (d *DB) CommitBatch(b *pebbledb.Batch) error {
+	term := d.LeadershipEpoch()
 	if !d.IsLeader() {
 		return notWritten(ErrNotLeader)
 	}
@@ -890,7 +919,7 @@ func (d *DB) CommitBatch(b *pebbledb.Batch) error {
 	}
 	cp := make([]byte, len(repr))
 	copy(cp, repr)
-	return d.propose(cp)
+	return d.propose(cp, term)
 }
 
 // Replicate ships a serialized pebble.Batch through raft and waits for
@@ -1048,7 +1077,7 @@ func (d *DB) applyLoop() {
 
 		cp := append([]byte(nil), merged.Repr()...)
 		_ = merged.Close()
-		err := d.propose(cp)
+		err := d.propose(cp, term)
 		for _, r := range reqs {
 			r.done <- err
 		}

@@ -3,8 +3,10 @@ package raft
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -391,6 +393,75 @@ func TestTransferLeadership(t *testing.T) {
 	}
 	for _, v := range voters {
 		v.awaitState(t, written(30))
+	}
+}
+
+// writeUntil has a few writers write to a voter until each of them is refused or stop is
+// closed, and returns the refusals and how many writes were acknowledged.
+func writeUntil(v *raftVoter, stop <-chan struct{}) (refusals func() ([]error, int)) {
+	const writers = 4
+	refused, acknowledged := make([]error, writers), make([]int, writers)
+	var writes sync.WaitGroup
+	for w := range writers {
+		writes.Go(func() {
+			for i := 0; refused[w] == nil; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if refused[w] = v.Set(fmt.Appendf(nil, "codeq/%d/%d", w, i), nil); refused[w] == nil {
+					acknowledged[w]++
+				}
+			}
+		})
+	}
+	return func() (errs []error, acks int) {
+		writes.Wait()
+		for w, err := range refused {
+			if acks += acknowledged[w]; err != nil {
+				errs = append(errs, err)
+			}
+		}
+		return errs, acks
+	}
+}
+
+// A write that comes while the leadership moves is refused when the next leader is
+// there, and not before: whoever sent it would find no leader until then.
+func TestAWriteWaitsForTheEndOfATransfer(t *testing.T) {
+	voters := startVoters(t, 3, false)
+	for range voters {
+		leader := leaderOf(t, voters)
+		to := voters[(slices.Index(voters, leader)+1)%len(voters)]
+		refusals := writeUntil(leader, nil)
+		if err := leader.TransferLeadership(testContext(t), to.SelfID()); err != nil {
+			t.Fatal(err)
+		}
+		errs, _ := refusals()
+		for _, err := range errs {
+			if !errors.Is(err, ErrNotLeader) || !errors.Is(err, domain.ErrLeaderUnavailable) {
+				t.Errorf("a write during the transfer: %v, want ErrNotLeader", err)
+			}
+		}
+	}
+}
+
+// A transfer that fails holds the writes up and refuses none.
+func TestAWriteOutlastsATransferThatFails(t *testing.T) {
+	voters := startVoters(t, 3, false)
+	leader := leaderOf(t, voters)
+	gone := voters[(slices.Index(voters, leader)+1)%len(voters)]
+	gone.stop(t)
+	failed := make(chan struct{})
+	refusals := writeUntil(leader, failed)
+	var notArrived *TransferError
+	if err := leader.TransferLeadership(testContext(t), gone.cfg.SelfID); !errors.As(err, &notArrived) {
+		t.Fatalf("transfer to a voter that is down: %v", err)
+	}
+	close(failed)
+	if errs, acks := refusals(); len(errs) > 0 || acks == 0 {
+		t.Errorf("%d writes were acknowledged, and these were refused: %v", acks, errs)
 	}
 }
 
