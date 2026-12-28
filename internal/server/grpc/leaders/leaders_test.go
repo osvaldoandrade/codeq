@@ -299,6 +299,27 @@ func TestManyStreamsAskTheLeaderOnce(t *testing.T) {
 	}, ledBy(other))
 }
 
+// TestAClientThatHasGoneDoesNotWaitForTheAnswer: nobody reads what it would be told, and
+// its stream ends at once, while another one asks the leader.
+func TestAClientThatHasGoneDoesNotWaitForTheAnswer(t *testing.T) {
+	watched(t, func(n node) {
+		n.peers.takes = askTimeout / 2
+		var asks sync.WaitGroup
+		asks.Go(func() { n.Workers().Leader(n.t.Context()) })
+		synctest.Wait()
+		gone, leave := context.WithCancel(n.t.Context())
+		leave()
+		began := time.Now()
+		if addr := n.Workers().Leader(gone); addr != "" || time.Since(began) != 0 {
+			n.t.Errorf("after %s the address is %q, want none and at once", time.Since(began), addr)
+		}
+		asks.Wait()
+		if asked := n.peers.asked.Load(); asked != 1 {
+			n.t.Errorf("the leader was asked %d times", asked)
+		}
+	}, ledBy(other))
+}
+
 // TestALeaderThatDoesNotAnswerHoldsNobodyUp: the clients are sent away without an
 // address, and the log says so once.
 func TestALeaderThatDoesNotAnswerHoldsNobodyUp(t *testing.T) {
