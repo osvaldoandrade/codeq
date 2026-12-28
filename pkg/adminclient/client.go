@@ -35,6 +35,9 @@
 // Every node of a cluster answers a question from its own copy of the data. That can be
 // a moment behind a change that another node has made.
 //
+// A server that is newer than this package can answer with a value that is not in the
+// comment of a field, such as another Callback.Type. Such a value is no error.
+//
 // # Lists
 //
 // A list that has pages comes in two forms. ListTasks returns one page, and its
