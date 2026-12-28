@@ -30,6 +30,15 @@ type grpcServerHandle struct {
 	notice *drain.Notice
 }
 
+// streams returns how many streams the server has, and how many have ended because their
+// time was over. A server that was not started has none.
+func (h *grpcServerHandle) streams() (open, unfinished int64) {
+	if h == nil {
+		return 0, 0
+	}
+	return h.notice.Streams()
+}
+
 // errNoWorkerValidator refuses a worker stream that could authenticate nobody.
 var errNoWorkerValidator = errors.New("workerStreamAddr set but no worker validator configured")
 
@@ -86,8 +95,8 @@ func startWorkerStreamServer(
 // the time to say so then.
 const cutTime = 250 * time.Millisecond
 
-// stopGRPCServers ends the streams of both servers at the same time.
-func stopGRPCServers(ctx context.Context, handles []*grpcServerHandle) {
+// stopGRPCServers ends the streams of all servers at the same time.
+func stopGRPCServers(ctx context.Context, handles ...*grpcServerHandle) {
 	var stopping sync.WaitGroup
 	for _, handle := range handles {
 		stopping.Go(func() { stopGRPCServer(ctx, handle) })

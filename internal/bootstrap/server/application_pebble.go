@@ -1011,9 +1011,13 @@ func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.Schedu
 		rt.closeAfterFailure()
 		return nil, err
 	}
-	streams := []*grpcServerHandle{workerStream, producerStream}
-	app.TracingShutdown = func(ctx context.Context) error { return rt.shutdown(ctx, streams...) }
-	app.drain = &nodeDrain{rt: rt, ready: app.Readiness, streams: streams, close: app.TracingShutdown, balancer: balancerTime}
+	app.TracingShutdown = func(ctx context.Context) error {
+		return rt.shutdown(ctx, workerStream, producerStream)
+	}
+	app.drain = &nodeDrain{
+		rt: rt, ready: app.Readiness, workers: workerStream, producers: producerStream,
+		close: app.TracingShutdown, balancer: balancerTime,
+	}
 	if rt.cfg.Raft.Enabled {
 		rt.startHandoverSeries(handoverShutdown)
 	}
@@ -1021,7 +1025,7 @@ func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.Schedu
 	rt.findOut()
 	rt.startRaiser()
 	rt.startGathering(app.gatherAfter)
-	rt.watchStanding(streams)
+	rt.watchStanding(workerStream, producerStream)
 	rt.watchCatchUp()
 	rt.followHistory()
 	return app, nil
@@ -1144,10 +1148,10 @@ func (rt *pebbleRuntime) stopLoops() {
 	}
 }
 
-func (rt *pebbleRuntime) shutdown(ctx context.Context, streams ...*grpcServerHandle) error {
+func (rt *pebbleRuntime) shutdown(ctx context.Context, worker, producer *grpcServerHandle) error {
 	_ = rt.limiter.Close()
 	rt.stopLoops()
-	stopGRPCServers(ctx, streams)
+	stopGRPCServers(ctx, worker, producer)
 	rt.flushTracing(ctx)
 	rt.closeRaft("raft close")
 	rt.closeMux("mux acceptor close")

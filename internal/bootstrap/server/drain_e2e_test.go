@@ -68,14 +68,17 @@ func (c *versionCluster) gather(shards int) *versionNode {
 	return leader
 }
 
-// startSharded starts a cluster in which one node leads every shard. Its nodes do not
-// wait for load balancers, because every client here notices at once.
-func startSharded(t *testing.T, shards int) (c *versionCluster, sharded func(*config.Config)) {
+// startSharded starts a cluster in which one node leads every shard. changes edit the
+// configuration of each node.
+func startSharded(t *testing.T, shards int, changes ...func(*config.Config)) (c *versionCluster, sharded func(*config.Config)) {
 	t.Helper()
 	c = newVersionCluster(t)
 	sharded = func(cfg *config.Config) {
 		self := slices.IndexFunc(c.nodes, func(n *versionNode) bool { return n.id == cfg.Raft.SelfID })
 		cfg.PersistenceConfig = raftStorage(c.nodes[self].dir, shards, false)
+		for _, change := range changes {
+			change(cfg)
+		}
 	}
 	for _, i := range []int{1, 2, 0} {
 		c.start(c.nodes[i], current, sharded)

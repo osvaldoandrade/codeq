@@ -73,8 +73,8 @@ func (app *Application) Shutdown(ctx context.Context, srv *http.Server, why stri
 type nodeDrain struct {
 	rt    *pebbleRuntime
 	ready *readiness.State
-	// streams are the servers of the worker and the producer streams, or nil.
-	streams []*grpcServerHandle
+	// workers and producers are the servers of the streams, or nil.
+	workers, producers *grpcServerHandle
 	// close closes the streams, Raft and the stores.
 	close func(ctx context.Context) error
 	// balancer is balancerTime. A test has no load balancer.
@@ -168,11 +168,13 @@ func (s *stopping) endClaims() {
 // refuses new streams.
 func (s *stopping) endStreams() {
 	began := time.Now()
-	open, _ := countStreams(s.streams)
+	workers, _ := s.workers.streams()
+	producers, _ := s.producers.streams()
+	about := []any{"workers", workers, "producers", producers}
 	ctx, cancel := context.WithDeadline(s.ctx, s.until.streams)
 	defer cancel()
 	ended := make(chan struct{})
-	go func() { stopGRPCServers(ctx, s.streams); close(ended) }()
+	go func() { stopGRPCServers(ctx, s.workers, s.producers); close(ended) }()
 	select {
 	case <-ended:
 	case <-ctx.Done():
@@ -183,25 +185,22 @@ func (s *stopping) endStreams() {
 		case <-time.After(cutTime):
 		}
 	}
-	left, unfinished := countStreams(s.streams)
-	if left+unfinished > 0 {
-		s.did(slog.LevelWarn, "streams", began, "the time was over before all streams had ended, and a task whose result did not come runs again; "+
-			"a longer shutdown.gracePeriodSeconds gives the workers more time", "streams", open, "unfinished", left+unfinished)
-		return
+	switch workers, producers := unfinished(s.workers), unfinished(s.producers); {
+	case workers > 0:
+		s.did(slog.LevelWarn, "streams", began, "the time was over before all workers had left, and a task whose result did not come runs again; "+
+			"a longer shutdown.gracePeriodSeconds gives them more time", append(about, "workersCut", workers, "producersCut", producers)...)
+	case producers > 0:
+		s.did(slog.LevelWarn, "streams", began, "the time was over before all producers had left; one with a client from before v0.8.0 goes on until then",
+			append(about, "producersCut", producers)...)
+	default:
+		s.did(slog.LevelInfo, "streams", began, "the streams have ended", about...)
 	}
-	s.did(slog.LevelInfo, "streams", began, "the streams have ended", "streams", open)
 }
 
-// countStreams returns how many streams are open, and how many had to end before they
-// had finished.
-func countStreams(handles []*grpcServerHandle) (open, unfinished int64) {
-	for _, handle := range handles {
-		if handle != nil {
-			o, u := handle.notice.Streams()
-			open, unfinished = open+o, unfinished+u
-		}
-	}
-	return open, unfinished
+// unfinished counts the streams that had something left to say when their time was over.
+func unfinished(server *grpcServerHandle) int64 {
+	open, cut := server.streams()
+	return open + cut
 }
 
 // endBackground stops the loops. It leaves some of the time to the handover.

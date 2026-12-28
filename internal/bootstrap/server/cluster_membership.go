@@ -91,7 +91,7 @@ const standingInterval = time.Second
 // watchStanding writes to the log what this node is in its cluster, when that
 // is anything but a full member and when it changes, and ends the streams of a node
 // that was removed.
-func (rt *pebbleRuntime) watchStanding(streams []*grpcServerHandle) {
+func (rt *pebbleRuntime) watchStanding(streams ...*grpcServerHandle) {
 	if !rt.cfg.Raft.Enabled {
 		return
 	}
