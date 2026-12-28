@@ -314,17 +314,17 @@ func TestANewerDataFormatIsRefused(t *testing.T) {
 	t.Parallel()
 	path := t.TempDir()
 	store := openStore(t, path)
-	if err := writeMarker(store.DB(), Marker{FormatVersion: 2, NumShards: 7, CreatedBy: "0.9.0"}); err != nil {
+	if err := writeMarker(store.DB(), Marker{FormatVersion: newestFormat + 1, NumShards: 7, CreatedBy: "0.9.0"}); err != nil {
 		t.Fatal(err)
 	}
 	closeStore(t, store)
 	for _, configured := range []int{1, 2} {
 		_, _, err := start(t, path, configured)
 		var newer *FormatVersionError
-		if !errors.As(err, &newer) || newer.Found != 2 {
+		if !errors.As(err, &newer) || newer.Found != 3 {
 			t.Fatalf("configured %d: error = %v, want a FormatVersionError", configured, err)
 		}
-		if !strings.Contains(err.Error(), "data format 2, written by codeQ 0.9.0, and this build knows 1") {
+		if !strings.Contains(err.Error(), "data format 3, written by codeQ 0.9.0, and this build knows 2") {
 			t.Errorf("message = %s", err)
 		}
 	}

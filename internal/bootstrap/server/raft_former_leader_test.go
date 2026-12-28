@@ -666,6 +666,8 @@ var answersUnconfirmed = map[string]string{
 	takesStep:      "one step of such a change, asked of this node by the leader that carries the change out",
 	welcomesMember: "tells a node that it was added, which the node keeps in its own directory",
 
+	"POST /v1/codeq/admin/cluster/backup": "a backup: a commit of every shard comes before what it sends, and an archive is too long to hold",
+
 	"POST /v1/codeq/admin/cluster/node/transferred": "keeps the audit record of a transfer to this node, which only the node itself has to believe",
 }
 

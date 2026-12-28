@@ -9,6 +9,8 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 	hraft "github.com/hashicorp/raft"
+
+	"github.com/osvaldoandrade/codeq/internal/storage/statecopy"
 )
 
 // readSnapshot replaces the state of db with a snapshot stream, as Raft does
@@ -48,9 +50,9 @@ func TestSnapshot_RoundTrip(t *testing.T) {
 
 	var buf bytes.Buffer
 	snap := src.NewSnapshot()
-	if err := writeSnapshot(&buf, snap); err != nil {
+	if err := statecopy.Write(&buf, snap); err != nil {
 		_ = snap.Close()
-		t.Fatalf("writeSnapshot: %v", err)
+		t.Fatalf("statecopy.Write: %v", err)
 	}
 	_ = snap.Close()
 
@@ -93,7 +95,7 @@ func TestSnapshot_RestoreWipesExistingState(t *testing.T) {
 
 	var buf bytes.Buffer
 	snap := src.NewSnapshot()
-	_ = writeSnapshot(&buf, snap)
+	_ = statecopy.Write(&buf, snap)
 	_ = snap.Close()
 
 	if err := readSnapshot(&buf, dst); err != nil {
@@ -122,9 +124,9 @@ func TestSnapshot_EmptySource(t *testing.T) {
 
 	var buf bytes.Buffer
 	snap := src.NewSnapshot()
-	if err := writeSnapshot(&buf, snap); err != nil {
+	if err := statecopy.Write(&buf, snap); err != nil {
 		_ = snap.Close()
-		t.Fatalf("writeSnapshot: %v", err)
+		t.Fatalf("statecopy.Write: %v", err)
 	}
 	_ = snap.Close()
 
@@ -148,8 +150,8 @@ func TestSnapshot_BadMagic(t *testing.T) {
 
 func TestSnapshot_UnsupportedVersion(t *testing.T) {
 	dst := openSnapshotTestDB(t)
-	// CDQS + version 99 + eof tag
-	bad := []byte{'C', 'D', 'Q', 'S', 0x00, 0x00, 0x00, 0x63, snapshotTagEOF}
+	// CDQS + version 99 + end tag
+	bad := []byte{'C', 'D', 'Q', 'S', 0x00, 0x00, 0x00, 0x63, 0x00}
 	err := readSnapshot(bytes.NewReader(bad), dst)
 	if err == nil {
 		t.Fatal("readSnapshot: want error on unsupported version, got nil")
@@ -161,7 +163,7 @@ func TestSnapshot_TruncatedStream(t *testing.T) {
 	_ = src.Set([]byte("codeq/tasks/a"), []byte("hello"), pebbledb.NoSync)
 	var buf bytes.Buffer
 	snap := src.NewSnapshot()
-	_ = writeSnapshot(&buf, snap)
+	_ = statecopy.Write(&buf, snap)
 	_ = snap.Close()
 
 	// Lop off the trailing EOF byte to simulate truncation.

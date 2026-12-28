@@ -32,7 +32,7 @@ import (
 // nothing from there.
 const location = "https://codeq.invalid/openapi.json"
 
-// Every body in the document is JSON.
+// Every body in the document is JSON, except the answers that are a file.
 const (
 	contentType = "Content-Type"
 	mediaType   = "application/json"
@@ -84,11 +84,21 @@ type Body struct {
 	Examples map[string]any     `json:"-"`
 }
 
-// Response is what an operation answers with one status.
+// Response is what an operation answers with one status. It has a Body or a File,
+// or nothing after its headers.
 type Response struct {
 	Description string
 	Headers     []*Parameter `json:"-"`
-	Body        *Body        `json:"-"` // nil when the answer has no body
+	Body        *Body        `json:"-"`
+	File        string       `json:"-"` // the media type of a body that is no JSON
+}
+
+// mediaType returns the type of what follows the headers, or "".
+func (r *Response) mediaType() string {
+	if r.Body != nil {
+		return mediaType
+	}
+	return r.File
 }
 
 var readAPI = sync.OnceValues(func() (*Document, error) {
@@ -309,8 +319,15 @@ func (n node) response() *Response {
 	for _, name := range headers.names() {
 		r.Headers = append(r.Headers, headers.header(name))
 	}
-	if n.member("content").exists() {
-		r.Body = n.body()
+	for _, name := range n.member("content").names() {
+		if name == mediaType {
+			r.Body = n.body()
+		} else {
+			r.File = name
+		}
+	}
+	if r.Body != nil && r.File != "" {
+		n.doc.fail(n, "the answer is %s or %s, and the tests cannot tell which", mediaType, r.File)
 	}
 	return r
 }

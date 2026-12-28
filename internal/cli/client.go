@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -19,19 +20,42 @@ type client struct {
 }
 
 func (c *client) request(method, path string, token string, body any) (int, []byte, error) {
-	var buf *bytes.Reader
+	req, err := c.newRequest(context.Background(), method, path, token, body)
+	if err != nil {
+		return 0, nil, err
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, out, nil
+}
+
+// stream sends a request whose answer takes as long as it takes. ctx ends it.
+func (c *client) stream(ctx context.Context, method, path, token string) (*http.Response, error) {
+	req, err := c.newRequest(ctx, method, path, token, nil)
+	if err != nil {
+		return nil, err
+	}
+	unhurried := *c.httpClient
+	unhurried.Timeout = 0
+	return unhurried.Do(req)
+}
+
+func (c *client) newRequest(ctx context.Context, method, path, token string, body any) (*http.Request, error) {
+	buf := bytes.NewReader(nil)
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return 0, nil, err
+			return nil, err
 		}
 		buf = bytes.NewReader(b)
-	} else {
-		buf = bytes.NewReader(nil)
 	}
-	req, err := http.NewRequest(method, c.baseURL+path, buf)
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, buf)
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -42,13 +66,7 @@ func (c *client) request(method, path string, token string, body any) (int, []by
 	if c.admin {
 		req.Header.Set("X-Role", "ADMIN")
 	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer resp.Body.Close()
-	out, _ := io.ReadAll(resp.Body)
-	return resp.StatusCode, out, nil
+	return req, nil
 }
 
 func newClient(baseURL, producerToken, workerToken string, admin bool, security *tlsSettings) (*client, error) {

@@ -8,13 +8,14 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
 )
 
 // clusterKey holds the record a cluster keeps about itself, in the first
 // shard. '_' sorts before the lowercase letter every other key of the
 // replicated range starts with, so a snapshot lists the record first and a
 // node can judge the snapshot before it stores any of it (raft.KeyGuard).
-const clusterKey = namespace + "_cluster"
+const clusterKey = statestream.ClusterKey
 
 // ClusterKey returns the key of the cluster record.
 func ClusterKey() []byte { return []byte(clusterKey) }

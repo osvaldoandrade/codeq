@@ -134,6 +134,16 @@ Choose the number before the first start. It decides where every task is
 stored, so a server refuses to start on a data directory that was created with
 another number ([the data directory](docs/upgrading.md#the-data-directory)).
 
+### Backup and restore
+
+`codeq admin backup -o codeq.tar` writes everything a running cluster stores to one
+file and checks it. `codeq-server restore --from codeq.tar --data-dir <dir>` makes
+the data directory of a node from it, which starts alone or as the first node of a
+new cluster. This is also the way from a single node to a cluster. The file is not
+encrypted and holds every payload.
+[docs/recovery.md](docs/recovery.md) has the steps, says what comes back, and what
+to do when nodes are lost.
+
 ### Group commit
 
 Both the Pebble layer and the Raft FSM batch concurrent writes. The writes of a

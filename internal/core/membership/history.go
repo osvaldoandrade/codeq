@@ -15,6 +15,9 @@ import (
 // removed earlier, and for one that is left and that nobody has told. So only nodes
 // with the same history may decide something together.
 type History struct {
+	// Began is the first Raft term of its groups when the cluster began with a
+	// backup, and zero when it began empty. See Begin.
+	Began uint64 `json:"began,omitempty"`
 	// Losses are the members that the cluster has gone on without, in order. One
 	// that was added again and lost again is there twice.
 	Losses []string `json:"losses,omitempty"`
@@ -37,13 +40,42 @@ const (
 )
 
 // termsPerLoss is how many Raft terms there are from one loss to the next. No group
-// holds so many elections.
-const termsPerLoss = 1 << 32
+// holds so many elections: at one a second that takes two years. It must not be much
+// more either. As a time (Begin) it is about a minute, and a cluster that is restored
+// once more has to begin later than the last one, which may have gone on without lost
+// members since.
+//
+// A term has 64 bits, and nothing brings a cluster to the end of them. The time of a
+// restore is 1.8e15 now, an election adds one, and a loss this many: that leaves room
+// for more than two hundred billion losses. The numbers of JSON and of a metric are
+// exact up to 2^53. That leaves a hundred million losses, or the time until 2255.
+const termsPerLoss = 1 << 26
 
 // Since returns the first Raft term of the groups in this history. Every term from
 // before the last loss is a lower one, so a request, and an entry in a log, tell by
 // their term when they are from before it.
-func (h History) Since() uint64 { return uint64(len(h.Losses)) * termsPerLoss }
+func (h History) Since() uint64 { return h.Began + uint64(len(h.Losses))*termsPerLoss }
+
+// Begin returns the history of a cluster that begins with a backup. captured is the
+// highest term that the backup names.
+//
+// The cluster that the backup was taken of had the same nodes at the same addresses,
+// and they can come back like members that were lost. So can those of a cluster that
+// was restored earlier. The new one begins in a later term than any of them: that is
+// the time in microseconds since 1970, and no group holds a million elections a
+// second. So the second of two restores in one second is ahead of the first, too.
+//
+// The clock can be wrong. The terms of the cluster in the backup may then be later than
+// the time, if it was restored itself, and it has held elections since the capture. The
+// new one still begins as far behind the capture as after a loss, which is later than
+// all of them. Only the order of two restores that do not follow from each other is
+// lost with the clock. Two of the same backup begin in the same term when both times
+// are before the capture. And after a restore with a clock that was ahead, one of an
+// older backup begins in an earlier term, until that time has come. The nodes of the
+// one, if any are left, can then take part in the other.
+func Begin(now time.Time, captured uint64) History {
+	return History{Began: max(uint64(max(now.UnixMicro(), 0)), captured+termsPerLoss)}
+}
 
 // Recovered returns the history once all groups of this node go on. When others
 // have stayed, it waits for them: the node that elects a leader first with members
@@ -94,7 +126,7 @@ func (h History) Next(s Start) (next History, void string, err error) {
 	if len(lost) == 0 {
 		return h, void, nil
 	}
-	next = History{Losses: AddLosses(h.Losses, lost), Stayed: Staying(groups, lost), Phase: Recovering}
+	next = History{Began: h.Began, Losses: AddLosses(h.Losses, lost), Stayed: Staying(groups, lost), Phase: Recovering}
 	if err := next.check(s, lost); err != nil {
 		return h, void, err
 	}

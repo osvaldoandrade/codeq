@@ -18,6 +18,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
+	"github.com/osvaldoandrade/codeq/internal/server/download"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -77,8 +78,9 @@ func (f *Forwarder) relay(c *gin.Context, st *requestState, target string) {
 	start := time.Now()
 	st.spendWait(start)
 	timeout := f.timeout + st.longer + time.Duration(st.waitSeconds)*time.Second
-	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
-	defer cancel()
+	ctx, limit := withLimit(c.Request.Context(), timeout)
+	defer limit.stop()
+	st.limit = limit
 
 	req, err := f.newRequest(ctx, c, st, target)
 	if err != nil {
@@ -96,7 +98,61 @@ func (f *Forwarder) relay(c *gin.Context, st *requestState, target string) {
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
-	f.relayResponse(c, resp, target, start)
+	f.relayResponse(c, st, resp, target, start)
+}
+
+// limit bounds the time of a forward. Unlike the deadline of a context it can
+// be moved.
+type limit struct {
+	timer  *time.Timer
+	cancel context.CancelCauseFunc
+}
+
+// withLimit returns a context that ends after d, unless the limit moves.
+func withLimit(parent context.Context, d time.Duration) (context.Context, *limit) {
+	ctx, cancel := context.WithCancelCause(parent)
+	return ctx, &limit{cancel: cancel, timer: time.AfterFunc(d, func() { cancel(context.DeadlineExceeded) })}
+}
+
+// move lets the context end after d from now, if it has not ended yet.
+func (l *limit) move(d time.Duration) { l.timer.Reset(d) }
+
+// lift lets the context go on without a limit until move sets another.
+func (l *limit) lift() { l.timer.Stop() }
+
+func (l *limit) stop() {
+	l.lift()
+	l.cancel(nil)
+}
+
+// streamBuffer is how much of the answer to a Stream route is held.
+const streamBuffer = 64 << 10
+
+// relayBody copies the body of the leader's answer to the client. It has what
+// is left of the time of the request, and on a Stream route as long as it takes.
+func relayBody(c *gin.Context, st *requestState, body io.Reader) error {
+	if st.idle == 0 {
+		_, err := io.Copy(c.Writer, body)
+		return err
+	}
+	return download.Send(c.Request.Context(), c.Writer, st.idle, func(out io.Writer) error {
+		_, err := io.CopyBuffer(out, &patientReader{r: body, limit: st.limit, idle: st.idle}, make([]byte, streamBuffer))
+		return err
+	})
+}
+
+// patientReader gives the leader idle for every read. Between two reads the
+// time belongs to the client, whose writes have a limit of their own.
+type patientReader struct {
+	r     io.Reader
+	limit *limit
+	idle  time.Duration
+}
+
+func (p *patientReader) Read(b []byte) (int, error) {
+	p.limit.move(p.idle)
+	defer p.limit.lift()
+	return p.r.Read(b)
 }
 
 // send performs the forward and reports whether the request was sent: the
@@ -132,7 +188,7 @@ func refusedPlaintext(target string, resp *http.Response) bool {
 }
 
 // relayResponse copies the leader's answer, refusing any 3xx.
-func (f *Forwarder) relayResponse(c *gin.Context, resp *http.Response, target string, start time.Time) {
+func (f *Forwarder) relayResponse(c *gin.Context, st *requestState, resp *http.Response, target string, start time.Time) {
 	if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		f.refuse(c, resultRedirect, target, nil)
@@ -149,7 +205,7 @@ func (f *Forwarder) relayResponse(c *gin.Context, resp *http.Response, target st
 		}
 	}
 	c.Writer.WriteHeader(resp.StatusCode)
-	_, copyErr := io.Copy(c.Writer, resp.Body)
+	copyErr := relayBody(c, st, resp.Body)
 	result := resultOK
 	if resp.StatusCode == http.StatusServiceUnavailable {
 		result = resultUpstreamUnavailable
@@ -195,7 +251,7 @@ func classify(parent, ctx context.Context) string {
 	switch {
 	case parent.Err() != nil:
 		return resultCanceled
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+	case errors.Is(context.Cause(ctx), context.DeadlineExceeded):
 		return resultTimeout
 	default:
 		return resultError

@@ -66,8 +66,8 @@ func (g shardGroups) Self() string { return g.rt.cfg.Raft.SelfID }
 // Count returns how many groups there are.
 func (g shardGroups) Count() int { return len(g.rt.raftNodes) }
 
-// Losses returns the members that the cluster has gone on without.
-func (g shardGroups) Losses() []string { return g.rt.member.history().Losses }
+// History returns the history of the cluster as this node knows it.
+func (g shardGroups) History() membership.History { return g.rt.member.history().History }
 
 // Leader returns who leads a group as far as this node knows, or "".
 func (g shardGroups) Leader(group int) string {
@@ -81,8 +81,9 @@ func (g shardGroups) Leader(group int) string {
 
 // View returns the part of this node in every group.
 func (g shardGroups) View(ctx context.Context) (membership.Node, error) {
+	h := g.History()
 	node := membership.Node{
-		ID: g.Self(), Cluster: g.rt.member.membership.ID(), Losses: g.Losses(), Awaited: g.rt.member.history().awaited,
+		ID: g.Self(), Cluster: g.rt.member.membership.ID(), Began: h.Began, Losses: h.Losses, Awaited: g.rt.member.history().awaited,
 		Joining: g.rt.joining.Load(), Groups: make([]membership.Group, g.Count()),
 	}
 	var asked sync.WaitGroup
@@ -106,8 +107,7 @@ func (g shardGroups) Take(ctx context.Context, group int, step membership.Step) 
 // the welcome on. What it gets is from the history of the cluster, so it keeps that
 // first.
 func (g shardGroups) Admit(w membership.Welcome) error {
-	if !slices.Equal(w.Losses, g.Losses()) {
-		h := membership.History{Losses: w.Losses}
+	if h, own := w.History(), g.History(); h.Began != own.Began || !slices.Equal(h.Losses, own.Losses) {
 		if err := g.rt.dbs[0].WhileOpen(func(first *pebbledb.DB) error { return datadir.KeepHistory(first, h) }); err != nil {
 			return err
 		}

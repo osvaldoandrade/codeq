@@ -12,8 +12,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 )
 
-// FormatVersion is the layout of a data directory that this build writes and
-// the newest it can read.
+// FormatVersion is the layout of a data directory that this build writes.
 const FormatVersion = 1
 
 // markerKey holds the marker of a store. Keys under local/ belong to this
@@ -42,6 +41,9 @@ type Marker struct {
 	CreatedBy string `json:"createdBy"`
 	// LastOpen is the mark of the last open by a build that keeps the marker.
 	LastOpen uint64 `json:"lastOpen"`
+	// Restored says that the state of the store comes from a backup and that no
+	// Raft log knows it yet. The store has RestoredFormatVersion then.
+	Restored *Restored `json:"restored,omitempty"`
 }
 
 // current reports whether the marker still describes the store, given the
@@ -74,11 +76,16 @@ func ReadMarker(db *pebbledb.DB) (m Marker, found bool, err error) {
 // start, and a marker lost to a power failure would be written again from a
 // configuration that may have changed.
 func writeMarker(db *pebbledb.DB, m Marker) error {
+	return m.write(func(key, value []byte) error { return db.Set(key, value, pebbledb.Sync) })
+}
+
+// write passes the key and the value of the marker to set.
+func (m Marker) write(set func(key, value []byte) error) error {
 	value, err := json.Marshal(m)
-	if err != nil {
-		return fmt.Errorf("write the marker of a store: %w", err)
+	if err == nil {
+		err = set(markerKey, value)
 	}
-	if err := db.Set(markerKey, value, pebbledb.Sync); err != nil {
+	if err != nil {
 		return fmt.Errorf("write the marker of a store: %w", err)
 	}
 	return nil
@@ -114,9 +121,13 @@ type Directory struct {
 
 // Open looks at the data directory path, which exists, before any of its
 // stores is opened. It returns a ShardCountError when the directory was
-// created with another number of shards, as far as the stores in it tell.
+// created with another number of shards, as far as the stores in it tell, and an
+// UnfinishedRestoreError when a restore into it has not come to its end.
 // createdBy is the version of the running build.
 func Open(path string, numShards int, createdBy string) (*Directory, error) {
+	if err := checkRestore(path); err != nil {
+		return nil, err
+	}
 	found, err := readLayout(path)
 	if err != nil {
 		return nil, err
@@ -241,7 +252,7 @@ func (d *Directory) Claim(index int, db *pebbledb.DB, marks storeopen.Marks) (Ma
 		// Open has compared the layout with the configuration. SetCluster
 		// adds the cluster again, from the replicated state.
 		d.reopened = append(d.reopened, index)
-		m = Marker{FormatVersion: FormatVersion, NumShards: d.numShards, ShardIndex: index, CreatedBy: m.CreatedBy}
+		m = Marker{NumShards: d.numShards, ShardIndex: index, CreatedBy: m.CreatedBy}.from(m.Restored)
 	}
 	// A refused start has opened the store as well. The marker is renewed
 	// before it is judged, so it still counts when the operator has put the
@@ -277,7 +288,7 @@ func (d *Directory) check(m Marker, index int) error {
 // checkFormat comes before any other check: in a newer format the rest of
 // the marker may mean something else.
 func (m Marker) checkFormat(dir string) error {
-	if m.FormatVersion > FormatVersion {
+	if m.FormatVersion > newestFormat {
 		return &FormatVersionError{Path: dir, Found: m.FormatVersion, CreatedBy: m.CreatedBy}
 	}
 	return nil
@@ -348,5 +359,5 @@ type FormatVersionError struct {
 
 func (e *FormatVersionError) Error() string {
 	return fmt.Sprintf("the store in %s has data format %d, written by codeQ %s, and this build knows %d at most: run a release that knows the format (docs/upgrading.md)",
-		e.Path, e.Found, e.CreatedBy, FormatVersion)
+		e.Path, e.Found, e.CreatedBy, newestFormat)
 }

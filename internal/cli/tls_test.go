@@ -15,10 +15,10 @@ import (
 )
 
 // tlsServer is a codeQ server with a certificate of ca that asks its clients
-// for one as auth says.
-func tlsServer(t *testing.T, ca *pki.CA, auth tls.ClientAuthType) *httptest.Server {
+// for one as auth says, and gives every request the same answer.
+func tlsServer(t *testing.T, ca *pki.CA, auth tls.ClientAuthType, answer http.Handler) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{}`) }))
+	srv := httptest.NewUnstartedServer(answer)
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	srv.TLS = &tls.Config{
 		MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{ca.Issue(t, "server").TLS(t)}, ClientAuth: auth, ClientCAs: ca.Pool(),
@@ -32,7 +32,8 @@ func TestTheFlagsForAServerWithTLS(t *testing.T) {
 	ca := pki.NewCA(t, "codeq")
 	files := pki.Write(t, t.TempDir(), ca.Issue(t, "operator"), ca)
 	other := pki.Write(t, t.TempDir(), ca.Issue(t, "other"), pki.NewCA(t, "other"))
-	open, closed := tlsServer(t, ca, tls.NoClientCert), tlsServer(t, ca, tls.RequireAndVerifyClientCert)
+	empty := sends([]byte(`{}`))
+	open, closed := tlsServer(t, ca, tls.NoClientCert, empty), tlsServer(t, ca, tls.RequireAndVerifyClientCert, empty)
 	for name, tc := range map[string]struct {
 		server *httptest.Server
 		flags  []string
@@ -69,11 +70,9 @@ func TestAProfileKeepsItsTLSSettings(t *testing.T) {
 	dir := t.TempDir()
 	files := pki.Write(t, dir, ca.Issue(t, "operator"), ca)
 	other := pki.Write(t, t.TempDir(), ca.Issue(t, "other"), pki.NewCA(t, "other"))
-	srv := tlsServer(t, ca, tls.RequireAndVerifyClientCert)
+	srv := tlsServer(t, ca, tls.RequireAndVerifyClientCert, sends([]byte(`{}`)))
 
-	if err := run(t, "version"); err != nil { // leaves an environment without variables and a directory without a profile
-		t.Fatal(err)
-	}
+	withoutSettings(t)
 	t.Chdir(dir)
 	expect := func(when, want string, args ...string) {
 		t.Helper()

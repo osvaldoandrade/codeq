@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
 )
 
 // SmallVolumeMaxBytes is the largest data volume treated as "small" when
@@ -183,7 +185,7 @@ func (d *DB) SnapshotDiskUsage() (SnapshotDiskUsage, error) {
 // (the keys a snapshot copies). Pebble reports compressed sstable bytes, so
 // it is a lower bound on the uncompressed snapshot.
 func (d *DB) LiveStateBytes() (uint64, error) {
-	n, err := d.pebble.EstimateDiskUsage([]byte(snapshotStatePrefix), []byte(snapshotStateEnd))
+	n, err := d.pebble.EstimateDiskUsage([]byte(statestream.Prefix), []byte(statestream.End))
 	if err != nil {
 		return 0, fmt.Errorf("raft: estimate state size: %w", err)
 	}

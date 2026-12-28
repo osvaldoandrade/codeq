@@ -124,7 +124,8 @@ const (
 func (failingGroup) Self() string      { return "node-1" }
 func (failingGroup) Count() int        { return 1 }
 func (failingGroup) Leader(int) string { return "node-1" }
-func (failingGroup) Losses() []string  { return nil }
+
+func (failingGroup) History() membership.History { return membership.History{} }
 
 func (failingGroup) View(context.Context) (membership.Node, error) {
 	return membership.Node{ID: "node-1", Cluster: failingCluster, Groups: []membership.Group{{Leader: "node-1"}}}, nil
@@ -349,10 +350,10 @@ func TestReplicationFailuresAreNeverTheClientsFault(t *testing.T) {
 		}
 		for _, route := range app.engine.Routes() {
 			key := route.Method + " " + route.Path
-			// A node that is welcomed remembers that in its own directory only. The
-			// other one writes nothing but an audit record, and no request fails for
-			// the want of that.
-			if route.Method == http.MethodGet || key == welcomesMember || key == keepsRecord {
+			// A backup only reads. A node that is welcomed remembers that in its own
+			// directory only. The one that keeps a record writes nothing but that, and no
+			// request fails for the want of it.
+			if route.Method == http.MethodGet || key == takesBackup || key == welcomesMember || key == keepsRecord {
 				continue
 			}
 			write, known := app.writes[key]

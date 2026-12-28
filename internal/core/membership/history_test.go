@@ -13,9 +13,11 @@ import (
 
 func TestTheTermsOfAHistory(t *testing.T) {
 	t.Parallel()
-	for since, losses := range map[uint64][]string{0: nil, 1 << 32: {"n3"}, 3 << 32: {"n3", "n4", "n4"}} {
-		if got := (History{Losses: losses}).Since(); got != since {
-			t.Errorf("after the losses %q the terms begin at %d, want %d", losses, got, since)
+	for _, began := range []uint64{0, 1_798_000_000_000_000} {
+		for since, losses := range map[uint64][]string{0: nil, 1 << 26: {"n3"}, 3 << 26: {"n3", "n4", "n4"}} {
+			if got := (History{Began: began, Losses: losses}).Since(); got != began+since {
+				t.Errorf("after the losses %q the terms begin %d after the first one, want %d", losses, got-began, since)
+			}
 		}
 	}
 	for stayed, phase := range map[string]Phase{"n1": "", "n1 n2": Awaiting} {
@@ -23,6 +25,47 @@ func TestTheTermsOfAHistory(t *testing.T) {
 		if got, want := h.Recovered(), (History{Losses: h.Losses, Stayed: h.Stayed, Phase: phase}); !reflect.DeepEqual(got, want) {
 			t.Errorf("once the groups of one of %q go on: %+v, want %+v", stayed, got, want)
 		}
+	}
+}
+
+// The nodes of a cluster that is restored from a backup, and those of every cluster
+// that was restored before it, are in earlier terms than the new one.
+func TestTheFirstTermOfARestoredCluster(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 25, 20, 0, 0, 0, time.UTC)
+	micro := uint64(now.UnixMicro())
+	for name, tc := range map[string]struct {
+		now      time.Time
+		captured uint64
+		want     uint64
+	}{
+		"a backup of a node without Raft": {now, 0, micro},
+		"a backup of a cluster":           {now, 3, micro},
+		"a clock that is ahead":           {now.AddDate(10, 0, 0), 3, uint64(now.AddDate(10, 0, 0).UnixMicro())},
+		// The backup is of a cluster that was restored later than now, by the clock of
+		// this machine. It may have held elections since the capture.
+		"a clock that is behind": {now, micro + 2, micro + 2 + 1<<26},
+		"a clock before 1970":    {time.Unix(-5, 0), 3, 3 + 1<<26},
+	} {
+		if got := Begin(tc.now, tc.captured); got.Since() != tc.want || len(got.Losses)+len(got.Stayed) != 0 || got.Phase != "" {
+			t.Errorf("%s: the cluster begins with %+v, want the term %d", name, got, tc.want)
+		}
+	}
+	if micro >= 1<<53 {
+		t.Error("the term does not fit into a number of JSON")
+	}
+
+	// Another restore of the same backup, on another machine a moment later. The first
+	// cluster has held a few elections since.
+	if first, second := Begin(now, 3), Begin(now.Add(time.Millisecond), 3); second.Since() <= first.Since()+100 {
+		t.Errorf("a millisecond later a cluster begins in term %d, and the one before began in %d", second.Since(), first.Since())
+	}
+
+	// It has lost two of three nodes since, and what was left as well.
+	before := Begin(now, 3)
+	before.Losses = []string{"n2", "n3"}
+	if again := Begin(now.Add(5*time.Minute), 3); again.Since() <= before.Since() {
+		t.Errorf("five minutes later a cluster begins in term %d, and the one before is in %d", again.Since(), before.Since())
 	}
 }
 
@@ -86,7 +129,7 @@ func TestHowANodeGoesOn(t *testing.T) {
 		if tc.voters != "" {
 			groups[1] = stalled(groups[1].Last, strings.Fields(tc.voters)...)
 		}
-		h := History{Losses: strings.Fields(tc.losses)}
+		h := History{Began: 40, Losses: strings.Fields(tc.losses)}
 		s := Start{Own: says(own, tc.losses), Answers: map[string]clusterversion.Report{}, Now: now, Groups: func() ([]Stalled, error) { return groups, nil }}
 		if tc.told != "" {
 			s.Told = Recovery{Lost: strings.Fields(tc.told), Ends: Ends(groups), At: now}
@@ -102,7 +145,7 @@ func TestHowANodeGoesOn(t *testing.T) {
 		want := h
 		if tc.want != "" {
 			r := says(own, tc.want)
-			want = History{Losses: r.Losses, Stayed: r.Stayed, Phase: Recovering}
+			want = History{Began: 40, Losses: r.Losses, Stayed: r.Stayed, Phase: Recovering}
 		}
 		if !reflect.DeepEqual(next, want) || void != tc.void {
 			t.Errorf("%s: %+v, void %q; want %+v, %q", tc.name, next, void, want, tc.void)

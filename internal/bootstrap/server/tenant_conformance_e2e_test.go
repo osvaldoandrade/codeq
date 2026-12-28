@@ -498,6 +498,7 @@ func isolationCases() map[string]isolationCase {
 		"POST /v1/codeq/admin/cluster/node/welcome":       operator(http.MethodPost, "/cluster/node/welcome"),
 		"POST /v1/codeq/admin/cluster/node/groups/:group": operator(http.MethodPost, "/cluster/node/groups/0"),
 		"POST /v1/codeq/admin/cluster/node/transferred":   operator(http.MethodPost, "/cluster/node/transferred"),
+		takesBackup: operator(http.MethodPost, "/cluster/backup"),
 	}
 }
 

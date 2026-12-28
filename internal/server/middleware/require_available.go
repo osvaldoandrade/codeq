@@ -19,3 +19,12 @@ func RequireAvailable(available func() error) gin.HandlerFunc {
 		c.Next()
 	}
 }
+
+// When runs then for a request while holds returns true. It refuses nobody.
+func When(holds func() bool, then gin.HandlerFunc) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if holds() {
+			then(c)
+		}
+	}
+}

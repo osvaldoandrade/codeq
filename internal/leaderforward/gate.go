@@ -35,6 +35,10 @@ type requestState struct {
 	// check of the leadership: see heldAnswer.
 	held    *heldAnswer
 	settled bool
+	// idle is set for a Stream route: how long either side may pause.
+	idle time.Duration
+	// limit bounds the forward in progress.
+	limit *limit
 }
 
 // routeKind selects the pre-dispatch leadership rule of a route.
@@ -71,6 +75,14 @@ type view struct {
 // holds the answer of this node until its leadership is confirmed.
 func (f *Forwarder) Single() gin.HandlerFunc { return f.middleware(kindSingle, true, nil) }
 
+// Stream gates a route like Single whose answer can be of any length. The
+// leader has the usual time to begin it. From then on it goes on for as long as
+// neither the leader nor the client pauses for idle, and nothing of it is held
+// here.
+func (f *Forwarder) Stream(idle time.Duration) gin.HandlerFunc {
+	return f.middleware(kindSingle, false, func(_ *gin.Context, st *requestState) { st.idle = idle })
+}
+
 // Longer gates a route like Single, for requests that can take the leader long
 // to answer. by returns how much longer than the timeout of the others. Its
 // answer is not held: these routes change the members of the group, which
@@ -101,9 +113,9 @@ func (f *Forwarder) Claim() gin.HandlerFunc {
 }
 
 // middleware builds the gate of a route. hold says whether the answer of
-// this node waits for its leadership to be confirmed. patience, if any, sets
-// how long the leader may take.
-func (f *Forwarder) middleware(kind routeKind, hold bool, patience func(*gin.Context, *requestState)) gin.HandlerFunc {
+// this node waits for its leadership to be confirmed. timing, if any,
+// says how long the answer to a request may take.
+func (f *Forwarder) middleware(kind routeKind, hold bool, timing func(*gin.Context, *requestState)) gin.HandlerFunc {
 	if f == nil {
 		return func(c *gin.Context) { c.Next() }
 	}
@@ -114,8 +126,8 @@ func (f *Forwarder) middleware(kind routeKind, hold bool, patience func(*gin.Con
 			return
 		}
 		st.fwd = f
-		if patience != nil {
-			patience(c, st)
+		if timing != nil {
+			timing(c, st)
 		}
 		c.Set(stateContextKey, st)
 		v := f.leadership()

@@ -119,7 +119,8 @@ tags:
     description: See what administrators did, when, and what came of it.
   - name: cluster
     description: >-
-      See who leads the Raft groups, add and remove nodes, and move the leadership.
+      See who leads the Raft groups, add and remove nodes, move the leadership, and
+      take a backup.
       [Operating a cluster](https://github.com/osvaldoandrade/codeq/blob/main/docs/cluster-operations.md)
       says when to use which.
   - name: health
@@ -2104,6 +2105,51 @@ paths:
         '503': {$ref: '#/components/responses/ChangeNotFinished'}
         '504': {$ref: '#/components/responses/MembersForwardTimeout'}
 
+  /v1/codeq/admin/cluster/backup:
+    post:
+      operationId: takeBackup
+      tags: [cluster]
+      summary: Take a backup
+      description: |
+        Answers with a tar archive of everything that the cluster stores, of every
+        tenant: each shard as it was at one moment after the request came in. It
+        needs the scope `codeq:operator`, which `codeq:admin` does not include.
+
+        `codeq-server restore` makes the first node of a new cluster from the archive.
+        [Recovery](https://github.com/osvaldoandrade/codeq/blob/main/docs/recovery.md)
+        says how, and which tasks run a second time afterwards. The archive has the
+        payloads and the results of all tasks, and the URLs of webhooks with the
+        credentials in them: protect it like the data directory.
+
+        The server sends the archive while it reads its store, so a backup can fail
+        after the status `200`. The connection then ends before the body does. Check
+        every archive before you count on it. `codeq admin backup` takes one and
+        checks it; `codeq admin backup --verify <file>` checks one that you have.
+
+        In a Raft cluster the node that leads every shard takes the backup. The others
+        pass the request on to it from
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        3 on. Below it they answer `leader_unavailable`, and the message names the node
+        to ask.
+      security:
+        - producer: ['codeq:operator']
+      responses:
+        '200':
+          description: The archive. It is not compressed, and its length is not known before its end.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/x-tar: {}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/NoBackupNow'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '429': {$ref: '#/components/responses/VolumeFull'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/FeatureWriteUnavailable'}
+        '504': {$ref: '#/components/responses/OutcomeUnknown'}
+
   # ------------------------------------------------------------------ health
 
   /livez:
@@ -2738,6 +2784,29 @@ components:
             allOf:
               - $ref: '#/components/schemas/Error'
               - properties: {error: {enum: [member_refused, quorum_at_risk]}}
+    NoBackupNow:
+      description: |
+        - `backup_in_progress`: the node is sending a backup already. It takes one at
+          a time.
+        - `leadership_split`: several nodes lead the shards, and `leaders` says which.
+          [Move the leadership](https://github.com/osvaldoandrade/codeq/blob/main/docs/cluster-operations.md#move-the-leadership)
+          to one of them first.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties:
+                  error: {enum: [backup_in_progress, leadership_split]}
+                  leaders:
+                    description: Who leads each shard. Only `leadership_split` has it.
+                    type: array
+                    items: {$ref: '#/components/schemas/ShardLeader'}
+          example:
+            error: leadership_split
+            message: one node has to lead every shard for a backup, and they are led by different ones (shard 0 by node-1, shard 1 by node-2)
+            leaders: [{shard: 0, nodeId: node-1}, {shard: 1, nodeId: node-2}]
     TaskExpired:
       description: '`task_expired`: `expiresAt` has passed, or `taskId` names a task that expired.'
       headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
@@ -2838,6 +2907,19 @@ components:
             allOf:
               - $ref: '#/components/schemas/Error'
               - properties: {error: {enum: [quota_exceeded]}}
+    VolumeFull:
+      description: |
+        `storage_capacity`: the data volume of the server is nearly full. A backup
+        would keep the space in use that finished tasks give back.
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+        Retry-After: {$ref: '#/components/headers/Retry-After'}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [storage_capacity]}}
     Internal:
       description: |
         `internal`: the server failed. Its log has the reason, under the ID in
@@ -3143,6 +3225,8 @@ components:
         - topic_in_use
         - member_refused
         - quorum_at_risk
+        - backup_in_progress
+        - leadership_split
         - task_expired
         - payload_too_large
         - validation_failed
@@ -4756,6 +4840,7 @@ components:
         - cluster.member_add
         - cluster.member_remove
         - cluster.transfer
+        - cluster.backup
     AuditRecord:
       description: |
         One action of an administrator. A long text of a client is cut and ends in
@@ -4780,7 +4865,8 @@ components:
         target:
           description: |
             The topic, the schedule, the queue, the task or the node of the cluster.
-            Empty for a cleanup, which is for the whole tenant.
+            Empty for a cleanup, which is for the whole tenant, and for a backup, which
+            is for all of them.
           type: string
         requestId:
           description: The `X-Request-Id` of the request.
@@ -4790,9 +4876,11 @@ components:
             - `succeeded`: the action changed something.
             - `refused`: a rule of the server refused it. `code` says which one.
             - `partial`: the action works in steps, and one of them failed. `detail`
-              counts what the steps before it did.
+              counts what the steps before it did. Or a backup ended before all of it
+              was sent.
             - `unknown`: nobody knows whether all of it was written. `detail` counts
-              what is known to be done.
+              what is known to be done. Or a backup is being sent, or its node was
+              lost before the end.
           type: string
           enum: [succeeded, refused, partial, unknown]
         code:
@@ -4863,6 +4951,14 @@ components:
                 Whether the cluster goes on without the node only when the node that
                 was asked starts the next time.
               type: boolean
+            bytes:
+              description: How much of a backup was sent.
+              type: integer
+              minimum: 0
+            shards:
+              description: How many shards of a backup were sent whole.
+              type: integer
+              minimum: 0
 
     # --------------------------------------------------------------- cluster
 
@@ -5092,6 +5188,17 @@ components:
         hasLeader:
           description: Whether the group has a leader.
           type: boolean
+    ShardLeader:
+      type: object
+      required: [shard, nodeId]
+      properties:
+        shard:
+          description: The first shard is 0.
+          type: integer
+          minimum: 0
+        nodeId:
+          description: The ID of the node that leads it.
+          type: string
 
     # ---------------------------------------------------------------- health
 

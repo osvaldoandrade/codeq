@@ -111,6 +111,7 @@ var (
 	ScheduleReasons = introduce(3, "schedule-reasons", "the history of a schedule has a refused slot as `missed`, and no `error`")
 	ClusterMembers  = introduce(3, "cluster-members", "listing and changing the members, and moving the leadership, answer 503")
 	WorkerNames     = introduce(3, "worker-names", "the header `X-Worker-Id` has no effect: over HTTP a worker is the subject of its token")
+	ClusterBackup   = introduce(3, "cluster-backup", "the node that leads every shard takes a backup, as at every version, and the others answer 503 with its name")
 )
 
 // introduce declares a feature: the cluster version that turns it on, its

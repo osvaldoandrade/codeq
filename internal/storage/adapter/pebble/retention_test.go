@@ -12,6 +12,7 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
+	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -103,6 +104,65 @@ func TestRetentionCountsFromTheEndOfTheTask(t *testing.T) {
 			checkFinishedIndex(t, f.db)
 		}
 	}
+}
+
+// TestAKeyForASingleUseOutlivesItsTask: the retention takes the task of a slot
+// and leaves its key, which goes on to say that the slot has fired. The key of a
+// client makes a new task by then.
+func TestAKeyForASingleUseOutlivesItsTask(t *testing.T) {
+	const cmd = domain.Command("plain")
+	key := schedule.SlotKey("acme.nightly", time.Unix(0, 0))
+	plain, once := context.Background(), coretask.WithSingleUseKey(context.Background())
+	for name, end := range map[string]func(f *policyFixture, task *domain.Task){
+		"its retention is over": func(f *policyFixture, task *domain.Task) {
+			f.skew += 24*time.Hour + 2*time.Second
+			if f.sweepAll(t); !f.gone(t, task) {
+				t.Fatal("the task is still there")
+			}
+		},
+		"it was deleted": func(f *policyFixture, task *domain.Task) {
+			if err := f.repo.DeleteTask(plain, task.ID); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newPolicyFixture(t)
+			create := func(ctx context.Context) (*domain.Task, error) {
+				return f.repo.Enqueue(ctx, cmd, `{}`, 0, "", 5, key, "", "", time.Time{}, countTenant)
+			}
+			task, err := create(once)
+			if err != nil {
+				t.Fatal(err)
+			}
+			finishAs(t, f.results, countWorker, countTenant, f.claim(t, cmd).ID, domain.StatusCompleted)
+			if again, err := create(once); err != nil || again.ID != task.ID || again.Status != domain.StatusCompleted {
+				t.Fatalf("while the task is stored: %+v, %v", again, err)
+			}
+			end(f, task)
+			var spent *coretask.SpentKeyError
+			if again, err := create(once); again != nil || !errors.As(err, &spent) || spent.TaskID != task.ID {
+				t.Fatalf("a second create of %s: %+v, %v", task.ID, again, err)
+			}
+			if again, err := create(plain); err != nil || again.ID == task.ID {
+				t.Fatalf("a client that repeats its key: %+v, %v", again, err)
+			}
+		})
+	}
+	t.Run("it cannot be read", func(t *testing.T) {
+		f := newPolicyFixture(t)
+		task, err := f.repo.Enqueue(once, cmd, `{}`, 0, "", 5, key, "", "", time.Time{}, countTenant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.db.Set(KeyTask(task.ID), []byte("{")); err != nil {
+			t.Fatal(err)
+		}
+		// Nobody knows whether it has run, so the slot has to be tried again.
+		if again, err := f.repo.Enqueue(once, cmd, `{}`, 0, "", 5, key, "", "", time.Time{}, countTenant); err == nil || errors.As(err, new(*coretask.SpentKeyError)) {
+			t.Fatalf("a second create: %+v, %v", again, err)
+		}
+	})
 }
 
 // TestRetentionLeavesWaitingAndRunningTasksAlone, however old they are.

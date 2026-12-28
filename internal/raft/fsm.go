@@ -1,7 +1,6 @@
 package raft
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -14,6 +13,8 @@ import (
 	hraft "github.com/hashicorp/raft"
 
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
+	"github.com/osvaldoandrade/codeq/internal/storage/statecopy"
+	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
 	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 )
 
@@ -30,7 +31,7 @@ import (
 //
 // Snapshot captures a consistent view of the codeq/ keyspace via
 // pebble.NewSnapshot and streams it through the SnapshotSink using the
-// format defined in snapshot.go. Restore reverses that — wipes the
+// format of internal/storage/statestream. Restore reverses that — wipes the
 // existing codeq/ range and re-populates from the stream.
 //
 // raft guarantees ApplyBatch is serialized; Snapshot may run concurrently
@@ -56,8 +57,9 @@ type fsm struct {
 	// applied entries carry the record. It is off when the mark is unknown,
 	// and whenever the state is not what the entries up to the last applied
 	// one make it: during a restore, and after an entry could not be applied.
+	// Capture reads it without the lock.
 	opener    uint64
-	recording bool
+	recording atomic.Bool
 	// resume is the entry the store held when it was opened, until Raft has
 	// handed out the log up to it again; zero otherwise.
 	resume entryID
@@ -141,7 +143,7 @@ func (f *fsm) apply(entries []*hraft.Log) []error {
 		if broken != nil {
 			// The state lacks this entry from here on. The record stays at the
 			// one before, so the next start applies it again.
-			f.recording = false
+			f.recording.Store(false)
 			outcome[done] = broken
 			done++
 		}
@@ -193,7 +195,7 @@ func (f *fsm) add(batch *pebbledb.Batch, repr []byte) error {
 func (f *fsm) commit(batch *pebbledb.Batch, entries []*hraft.Log) error {
 	last := entries[len(entries)-1]
 	var err error
-	if f.recording {
+	if f.recording.Load() {
 		record := appliedRecord{last: entryID{index: last.Index, term: last.Term}, opener: f.opener}
 		err = batch.Set(appliedKey, record.encode(), nil)
 	}
@@ -201,7 +203,7 @@ func (f *fsm) commit(batch *pebbledb.Batch, entries []*hraft.Log) error {
 		err = f.writer.Commit(batch)
 	}
 	if err != nil {
-		f.recording = false // as in apply
+		f.recording.Store(false) // as in apply
 		return fmt.Errorf("fsm apply: commit: %w", err)
 	}
 	f.reached.Store(last.Index)
@@ -288,7 +290,7 @@ func (f *fsm) Snapshot() (hraft.FSMSnapshot, error) {
 
 // Restore loads FSM state from a snapshot stream. Called by raft on
 // startup or after an install_snapshot RPC. The reader carries the
-// format produced by writeSnapshot.
+// format statecopy.Write produces.
 func (f *fsm) Restore(rc io.ReadCloser) error {
 	defer rc.Close()
 	f.mu.Lock()
@@ -308,34 +310,35 @@ func (f *fsm) Restore(rc io.ReadCloser) error {
 // so a start that finds a half-loaded state restores the snapshot again; the
 // next entry applied after it makes the new record. The caller holds f.mu.
 func (f *fsm) restore(r io.Reader, at uint64) error {
-	br := bufio.NewReader(r)
-	if err := validateSnapshotHeader(br); err != nil {
+	entries, err := statestream.NewReader(r)
+	if err != nil {
 		return fmt.Errorf("fsm restore: %w", err)
 	}
 	if err := f.clear(); err != nil {
 		return fmt.Errorf("fsm restore: %w", err)
 	}
-	err := restoreSnapshotEntries(br, f.writer)
+	err = statecopy.Load(entries, f.writer, nil)
 	f.noteApplied(nil) // a reader may have seen the state while it was empty
 	if err != nil {
 		return fmt.Errorf("fsm restore: %w", err)
 	}
 	f.reached.Store(at)
-	f.recording = f.opener != 0
+	f.recording.Store(f.opener != 0)
 	return nil
 }
 
 // clear empties the state and drops the record in one batch. The caller holds
 // f.mu.
 func (f *fsm) clear() error {
-	f.resume, f.recording = entryID{}, false
+	f.resume = entryID{}
+	f.recording.Store(false)
 	f.reached.Store(0)
 	batch := f.pebble.NewBatch()
 	defer batch.Close()
 	err := errors.Join(
 		batch.Delete(appliedKey, nil),
 		// Replace, not merge: the state ends up exactly as in the snapshot.
-		batch.DeleteRange([]byte(snapshotStatePrefix), []byte(snapshotStateEnd), nil),
+		batch.DeleteRange([]byte(statestream.Prefix), []byte(statestream.End), nil),
 	)
 	if err == nil {
 		err = f.writer.Commit(batch)
@@ -357,7 +360,7 @@ type fsmSnapshot struct {
 // called; on failure, sink.Cancel runs. Either way the pebble.Snapshot
 // is closed via Release.
 func (s *fsmSnapshot) Persist(sink hraft.SnapshotSink) error {
-	if err := writeSnapshot(sink, s.snap); err != nil {
+	if err := statecopy.Write(sink, s.snap); err != nil {
 		_ = sink.Cancel()
 		return fmt.Errorf("fsm snapshot persist: %w", err)
 	}

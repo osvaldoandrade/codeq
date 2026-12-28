@@ -168,7 +168,7 @@ func TestTheRoutesOfACluster(t *testing.T) {
 		{http.MethodPost, transfer, `{"to":"n2"}`, asked{id: "n2", by: "ops"}, outcome},
 		{http.MethodPost, transfer, "", asked{by: "ops"}, outcome},
 		{http.MethodGet, node, "", asked{}, view},
-		{http.MethodPost, welcome, `{"clusterId":"c","losses":[],"terms":[1,2],"entries":[3,4]}`, asked{welcome: membership.Welcome{Cluster: "c", Terms: []uint64{1, 2}, Entries: []uint64{3, 4}}}, view},
+		{http.MethodPost, welcome, `{"clusterId":"c","began":0,"losses":[],"terms":[1,2],"entries":[3,4]}`, asked{welcome: membership.Welcome{Cluster: "c", Terms: []uint64{1, 2}, Entries: []uint64{3, 4}}}, view},
 		{http.MethodPost, step, oneStep, asked{group: 1, step: membership.Step{Action: membership.Demote, Cluster: "c", ID: "n4", After: 7}}, `"leader":"n1"`},
 		{http.MethodPost, moved, allMoved, asked{moved: membership.Transferred{Cluster: "c", Groups: 2}}, outcome},
 	} {
@@ -206,7 +206,7 @@ func TestRequestsThatMakeNoSense(t *testing.T) {
 		{http.MethodPost, step, "{", http.StatusBadRequest, "invalid body"},
 		{http.MethodPost, moved, "", http.StatusBadRequest, "invalid body"},
 		// A node of a later release means more by these than this one would do.
-		{http.MethodPost, welcome, `{"clusterId":"c","losses":[],"terms":[1,2],"entries":[3,4],"zone":"b"}`, http.StatusBadRequest, "unknown field"},
+		{http.MethodPost, welcome, `{"clusterId":"c","began":0,"losses":[],"terms":[1,2],"entries":[3,4],"zone":"b"}`, http.StatusBadRequest, "unknown field"},
 		{http.MethodPost, step, `{"action":"demote","clusterId":"c","id":"n4","after":7,"witness":true}`, http.StatusBadRequest, "unknown field"},
 		{http.MethodPost, moved, `{"clusterId":"c","groups":2,"zone":"b"}`, http.StatusBadRequest, "unknown field"},
 		{http.MethodPost, node + "/groups/first", oneStep, http.StatusNotFound, "there is no group"},

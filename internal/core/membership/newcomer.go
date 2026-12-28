@@ -125,7 +125,11 @@ func (m Member) CheckState(leaders []Group, node Node, w Welcome) error {
 // past that one, what it reads is about now.
 type Welcome struct {
 	Cluster string `json:"clusterId"`
-	// Losses are those of History. The new member has none of the cluster yet.
+	// Began and Losses are those of History. The new member has none of the cluster
+	// yet. Began is a pointer, so that a welcome without it is not one that says 0.
+	// Such a welcome is refused. No release sends one: the first that can add a member
+	// is also the first that restores a backup.
+	Began  *uint64  `json:"began"`
 	Losses []string `json:"losses"`
 	// Terms and Entries have one element for each group.
 	Terms   []uint64 `json:"terms"`
@@ -135,7 +139,7 @@ type Welcome struct {
 // NewWelcome returns the welcome of a node that a cluster has as a member in every
 // group, with the groups as their leaders reported them behind a fence.
 func NewWelcome(cluster Node) Welcome {
-	w := Welcome{Cluster: cluster.Cluster, Losses: append([]string{}, cluster.Losses...)}
+	w := Welcome{Cluster: cluster.Cluster, Began: new(cluster.Began), Losses: append([]string{}, cluster.Losses...)}
 	for _, g := range cluster.Groups {
 		w.Terms, w.Entries = append(w.Terms, g.Term), append(w.Entries, g.Fence)
 	}
@@ -143,18 +147,24 @@ func NewWelcome(cluster Node) Welcome {
 }
 
 // Validate reports the first field that the welcome lacks. Nothing stands in for
-// one: a node that did not know of the losses would listen to the members that the
-// cluster has gone on without.
+// one: a node that did not know when the cluster was restored, or of the losses,
+// would listen to members that the cluster has gone on without.
 func (w Welcome) Validate() error {
 	switch {
 	case w.Cluster == "":
 		return &InvalidMemberError{Field: "clusterId", Problem: "is required"}
+	case w.Began == nil:
+		return &InvalidMemberError{Field: "began", Problem: "is required, and 0 for a cluster that was never restored"}
 	case w.Losses == nil:
 		return &InvalidMemberError{Field: "losses", Problem: "is required, and empty for a cluster without any"}
 	default:
 		return nil
 	}
 }
+
+// History returns the history that the new member goes on with. The welcome has to
+// be valid.
+func (w Welcome) History() History { return History{Began: *w.Began, Losses: w.Losses} }
 
 // CheckLayout decides whether the welcome is one for a node with this many groups.
 func (w Welcome) CheckLayout(groups int) error {

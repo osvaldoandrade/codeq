@@ -78,6 +78,7 @@ var routeScopes = map[string][]string{
 	"DELETE /v1/codeq/admin/tasks/:id":                 {auth.ScopeDLQManage},
 	"POST /v1/codeq/admin/tasks/cleanup":               {auth.ScopeDLQManage},
 
+	takesBackup:                                       {auth.ScopeOperator},
 	"GET /v1/codeq/admin/cluster/members":             {auth.ScopeOperator},
 	"POST /v1/codeq/admin/cluster/members":            {auth.ScopeOperator},
 	"DELETE /v1/codeq/admin/cluster/members/:id":      {auth.ScopeOperator},

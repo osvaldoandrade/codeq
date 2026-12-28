@@ -1,6 +1,9 @@
 package task
 
-import "context"
+import (
+	"context"
+	"fmt"
+)
 
 // This file holds what whoever takes a create tells storage about its values.
 // The policy of the queue is decided there, together with the write: only then
@@ -9,6 +12,7 @@ import "context"
 type (
 	serverAttemptsKey   struct{}
 	acceptedPriorityKey struct{}
+	singleUseKey        struct{}
 )
 
 // WithServerAttempts says that the maxAttempts of a create is the default of
@@ -35,4 +39,29 @@ func WithAcceptedPriority(ctx context.Context) context.Context {
 func AcceptedPriority(ctx context.Context) bool {
 	marked, _ := ctx.Value(acceptedPriorityKey{}).(bool)
 	return marked
+}
+
+// WithSingleUseKey says that the idempotency key of a create names something
+// that happens once, as the slot of a schedule does. A client that repeats a key
+// after its task is gone gets a new task. Here the key has done its work, and
+// the create fails with a SpentKeyError.
+func WithSingleUseKey(ctx context.Context) context.Context {
+	return context.WithValue(ctx, singleUseKey{}, true)
+}
+
+// SingleUseKey reports whether WithSingleUseKey marked the create.
+func SingleUseKey(ctx context.Context) bool {
+	marked, _ := ctx.Value(singleUseKey{}).(bool)
+	return marked
+}
+
+// SpentKeyError refuses a create whose key is for a single use and has made a
+// task that is no longer stored: its retention is over, or somebody deleted it.
+type SpentKeyError struct {
+	// TaskID is the task the key has made.
+	TaskID string
+}
+
+func (e *SpentKeyError) Error() string {
+	return fmt.Sprintf("the key has made the task %s, which is no longer stored", e.TaskID)
 }

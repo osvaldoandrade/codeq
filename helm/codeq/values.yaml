@@ -28,6 +28,10 @@ raft:
   # Set it to false after the first install when something other than helm install
   # and helm upgrade applies the chart; see "Forming the cluster" in README.md.
   bootstrap: auto
+  # The volume of the first node holds a restored backup. That node forms the cluster
+  # alone then, and the others wait until you add them. It means nothing once the
+  # cluster exists; see "From a single node to a cluster" in README.md.
+  restored: false
 
 serviceAccount:
   create: true

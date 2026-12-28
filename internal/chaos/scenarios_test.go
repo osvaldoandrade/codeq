@@ -192,6 +192,27 @@ func TestChaos_FollowerCatchUp(t *testing.T) {
 	})
 }
 
+// Backups are taken while the leader is cut off, killed or shut down. Then every node
+// is lost for good, and a new cluster goes on from the last backup with the same
+// clients. It has to agree with everything that was acknowledged before the backup,
+// and with everything it acknowledges itself.
+func TestChaos_RestoreBackup(t *testing.T) {
+	runScenario(t, func(s *scenario) {
+		if !s.addBallast() {
+			return
+		}
+		// A slow machine may take as long for the ballast as the faults are to last.
+		s.deadline = time.Now().Add(*flagDuration)
+		var last *backup
+		for round := 0; last == nil || s.running(); round++ {
+			if last = s.backupsDuringAFault(round); last == nil {
+				return
+			}
+		}
+		s.goOnFrom(last)
+	})
+}
+
 // A node is cut off and removed while it cannot hear of it, comes back as it
 // was, and is then replaced: it starts with an empty disk and is added while
 // another link is cut. What was removed must disturb nobody, and what was

@@ -18,6 +18,7 @@ import (
 	"github.com/cockroachdb/pebble/vfs/errorfs"
 	hraft "github.com/hashicorp/raft"
 
+	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
 	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 )
 
@@ -72,7 +73,7 @@ type singleCommits struct {
 func (s *singleCommits) after(t *testing.T, h history, index uint64) state {
 	t.Helper()
 	if s.at == 0 {
-		if err := s.db.DeleteRange([]byte(snapshotStatePrefix), []byte(snapshotStateEnd), pebbledb.NoSync); err != nil {
+		if err := s.db.DeleteRange([]byte(statestream.Prefix), []byte(statestream.End), pebbledb.NoSync); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -293,7 +294,8 @@ func TestAFailedCommitFailsAllItsEntries(t *testing.T) {
 			continue
 		}
 		f := newFSM(walsync.NewWriter(db, false))
-		f.opener, f.recording = 1, true
+		f.opener = 1
+		f.recording.Store(true)
 		f.applied = func([]byte) { t.Error("the hook heard of an entry that is not in the store") }
 		responses := f.ApplyBatch(history{}.extend(1, 4))
 		if len(responses) != 4 {
@@ -304,7 +306,7 @@ func TestAFailedCommitFailsAllItsEntries(t *testing.T) {
 				t.Errorf("entry %d: %v, want %v", i+1, response, pebbledb.ErrReadOnly)
 			}
 		}
-		if f.recording {
+		if f.recording.Load() {
 			t.Error("the next entry would be recorded although these are missing")
 		}
 		_ = db.Close()

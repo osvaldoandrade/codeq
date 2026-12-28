@@ -55,6 +55,9 @@ type Config struct {
 	// one (hearing). So no entry from before the recovery has the term of one from
 	// after it, and logs that went different ways are never taken for the same. All
 	// that are left have to be given the same. Zero is a group that never did that.
+	//
+	// A group that begins with the state of a backup begins in this term too, far
+	// above those of the cluster that the backup was taken of (restored.go).
 	Since uint64
 	// PeerDialAddrs maps every other peer ID to the address this node
 	// dials to reach it, in place of the peer's address in the replicated
@@ -178,6 +181,14 @@ func (c Config) applyTimeout() time.Duration {
 		return c.ApplyTimeout
 	}
 	return 10 * time.Second
+}
+
+// selfAddr is the address of this node in the configuration of its group.
+func (c Config) selfAddr() string {
+	if addr := c.PeerAddrs[c.SelfID]; addr != "" {
+		return addr
+	}
+	return c.BindAddr
 }
 
 // raftConfig is the configuration of the hashicorp/raft group.
@@ -344,7 +355,7 @@ func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, erro
 	d.fsm = newMachine(cfg, w, files)
 	// First thing on an open store: until the record carries the mark of this
 	// open, a crash costs the next start a replay.
-	if d.start, err = d.fsm.start(cfg.StoreMarks); err != nil {
+	if d.start, err = d.comeUp(files); err != nil {
 		return nil, fmt.Errorf("state machine: %w", err)
 	}
 	if !cfg.Waiting {
@@ -450,7 +461,7 @@ func (d *DB) bootstrap(rcfg *hraft.Config, files raftFiles) error {
 	}
 	peers := d.cfg.PeerAddrs
 	if len(peers) == 0 {
-		peers = map[string]string{d.cfg.SelfID: d.cfg.BindAddr}
+		peers = map[string]string{d.cfg.SelfID: d.cfg.selfAddr()}
 	}
 	var configuration hraft.Configuration
 	for id, addr := range peers {
