@@ -251,9 +251,9 @@ The new leader sends again what the old one was sending at that moment, with the
 `id`, because the old one can no longer store that it has arrived. The nodes also move
 the leadership of a shard [on purpose](cluster-operations.md#one-leader-for-every-shard).
 
-When a server stops, it starts no more deliveries and gives the ones in progress
-three seconds. What is left waits in the store for the next start, or for the
-next leader.
+A server that [stops](cluster-operations.md#stop-a-node) starts no more deliveries and
+gives the ones in progress three seconds. An answer that comes in that time counts.
+What is left waits in the store for the next leader, or for the next start.
 
 All of this is the feature `callback-outbox`, which waits for
 [cluster version](upgrading.md#the-cluster-version) 4. A cluster reaches it by

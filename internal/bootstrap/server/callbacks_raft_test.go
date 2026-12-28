@@ -1,7 +1,10 @@
 package server
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,20 +42,26 @@ func startCallbackCluster(t *testing.T, shards, attempts int) *callbackCluster {
 	return c
 }
 
+// finish completes a task with this webhook through a node, and returns its ID.
+func (c *callbackCluster) finish(node int, command, webhook string) string {
+	c.t.Helper()
+	created := c.call(node, http.MethodPost, pathTasks, fwdToken, map[string]any{keyCommand: command, keyPayload: 1, keyWebhook: webhook}, nil)
+	c.expect(created, http.StatusAccepted, "", "create")
+	id := c.take(node, command)
+	if id == "" || id != created.body[keyID] {
+		c.t.Fatalf("claimed %q after the create of %v", id, created.body[keyID])
+	}
+	c.complete(node, id)
+	return id
+}
+
 // owe completes n tasks through a node and returns the first callback that the
 // receiver has refused for each of them, by the ID of the task.
 func (c *callbackCluster) owe(node, n int, command string) map[string]arrival {
 	c.t.Helper()
 	refused := map[string]arrival{}
 	for range n {
-		created := c.call(node, http.MethodPost, pathTasks, fwdToken, map[string]any{keyCommand: command, keyPayload: 1, keyWebhook: c.hook.url}, nil)
-		c.expect(created, http.StatusAccepted, "", "create")
-		id := c.take(node, command)
-		if id == "" || id != created.body[keyID] {
-			c.t.Fatalf("claimed %q after the create of %v", id, created.body[keyID])
-		}
-		c.complete(node, id)
-		refused[id] = arrival{}
+		refused[c.finish(node, command, c.hook.url)] = arrival{}
 	}
 	for id := range refused {
 		refused[id] = c.hook.wait(c.t, id, 1)[0]
@@ -107,6 +116,20 @@ func (c *callbackCluster) crash(leader int) (left []int) {
 	wait.Until(c.t, wakeupTimeout, "the leader to stop", c.nodes[leader].closed.Load)
 	left, _ = c.stopLeaderOfAll(leader)
 	return left
+}
+
+// drain stops a node as a signal does, and returns how long that took. ctx ends with
+// the second signal.
+func (c *callbackCluster) drain(ctx context.Context, node int) time.Duration {
+	c.t.Helper()
+	n, began := c.nodes[node], time.Now()
+	n.app.drain.balancer = 0
+	if err := n.app.Drain(ctx, n.server.Config, "a test"); err != nil {
+		c.t.Errorf("%s: %v", n.id, err)
+	}
+	n.closed.Store(true)
+	n.server.Close()
+	return time.Since(began)
 }
 
 // cut makes everything that a node and the others send to each other go nowhere.
@@ -177,6 +200,56 @@ func TestCallbacksFollowTheLeadership(t *testing.T) {
 		if times := len(accepted(c.hook.of(id))); times > 2 {
 			t.Errorf("the receiver has accepted the callback of %s %d times", id, times)
 		}
+	}
+}
+
+// TestAStopWithCallbacksOnTheirWay: the leader is told to stop while it sends some.
+// One that arrives within the next seconds counts, because the node still leads and can
+// store that. One that does not is cut short, and the next leader sends the same event.
+// After a second signal the node waits for no receiver.
+func TestAStopWithCallbacksOnTheirWay(t *testing.T) {
+	const command = "event-of-a-node-that-stops"
+	c := startCallbackCluster(t, 1, noLimit)
+	leader := c.waitLeaderOfAll(20 * time.Second)
+	stops := c.nodes[leader].app.drain.rt.bgCtx
+	c.hook.answer(http.StatusNoContent)
+	var asked sync.Map
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		answer := httptest.NewRecorder()
+		c.hook.ServeHTTP(answer, req)
+		if _, again := asked.LoadOrStore(req.URL.Path, true); req.URL.Path == "/late" {
+			<-stops.Done()
+		} else if !again {
+			<-req.Context().Done() // the node has cut the connection
+			return
+		}
+		w.WriteHeader(answer.Code)
+	}))
+	t.Cleanup(receiver.Close)
+
+	late, silent := c.finish(leader, command, receiver.URL+"/late"), c.finish(leader, command, receiver.URL+"/silent")
+	c.hook.wait(t, late, 1)
+	c.hook.wait(t, silent, 1)
+	if took := c.drain(context.Background(), leader); took > webhookTimeout*2/3 {
+		t.Errorf("the node stopped after %s, and the receiver does not answer", took)
+	}
+	calls := c.hook.wait(t, silent, 2)
+	if first, again := calls[0], calls[1]; again.eventID() != first.eventID() || again.raw != first.raw || again.attempt() != 1 {
+		t.Errorf("the next leader sent %s as attempt %d:\n%s\nand the one before %s:\n%s", again.eventID(), again.attempt(), again.raw, first.eventID(), first.raw)
+	}
+	next := c.waitLeaderOfAll(20 * time.Second)
+	for _, node := range c.others(leader) {
+		c.expectNoneLeft(node)
+	}
+	if n := len(c.hook.of(late)); n != 1 {
+		t.Errorf("the callback that arrived during the stop was sent %d times", n)
+	}
+
+	c.hook.wait(t, c.finish(next, command, receiver.URL+"/silent-too"), 1)
+	hurried, signal := context.WithCancel(context.Background())
+	signal()
+	if took := c.drain(hurried, next); took > hurryTime {
+		t.Errorf("the node stopped %s after the second signal", took)
 	}
 }
 

@@ -105,10 +105,12 @@ and ends:
 2. It tells the workers on its streams to leave. They get no new tasks, finish the ones
    that they have, and the node stores the results. The producers on its streams go on
    until then, because no other node takes their tasks yet, and leave after the workers.
-3. It hands out no tasks over HTTP either: a claim that waits gets an empty answer. A
-   [backup](recovery.md#take-a-backup) that it sends breaks off. For an administrative
-   request it waits, for five seconds at most. Then another node takes over every shard
-   that this one leads, which takes some milliseconds and no election.
+3. It hands out no tasks over HTTP either: a claim that waits gets an empty answer. It
+   sends no other [callback](callbacks.md), and those on their way get three seconds to
+   arrive. The next leader sends the ones that are left. A
+   [backup](recovery.md#take-a-backup) that this node sends breaks off. For an
+   administrative request it waits, for five seconds at most. Then another node takes
+   over every shard that this one leads, which takes some milliseconds and no election.
 4. It goes on answering HTTP until five seconds after the signal, and passes the
    requests on to the new leader. A load balancer or a Service of Kubernetes needs some
    seconds to notice that a node is not ready, and sends it requests until then.
@@ -120,12 +122,14 @@ Tasks in progress keep their leases, so a worker over HTTP sends its result to a
 other node.
 
 A single node has nobody who takes over, so it skips the five seconds and ends as soon
-as its workers have finished. When nothing is going on, that is at once as a rule. Two
-things can hold it up: an HTTP connection that was opened and has not sent a request
-yet, for about six seconds, and a store that Pebble is compacting, until that is done.
+as its workers have finished. When nothing is going on, that is at once as a rule. Three
+things can hold it up: a callback whose receiver does not answer, for three seconds, an
+HTTP connection that was opened and has not sent a request yet, for about six seconds,
+and a store that Pebble is compacting, until that is done.
 
 A second signal skips every wait but the one for the disk, and the node ends within
-about two seconds. The tasks of its workers may run again.
+about two seconds. The tasks of its workers may run again, and a callback that was on
+its way may arrive twice.
 
 Neither a second signal nor the end of the grace period loses a write that the node has
 acknowledged. The node syncs all its stores before it closes the first one, and once more

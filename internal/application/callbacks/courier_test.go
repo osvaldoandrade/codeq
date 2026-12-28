@@ -854,6 +854,37 @@ func TestTheServerStops(t *testing.T) {
 	})
 }
 
+// TestAServerThatDoesNotWaitForReceivers: its courier goes on until the server stops,
+// and then cuts short what is in progress as soon as nobody wants to wait any more.
+func TestAServerThatDoesNotWaitForReceivers(t *testing.T) {
+	for name, waits := range map[string]time.Duration{"at once": 0, "after a while": grace / 3} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				until, end := context.WithCancel(context.Background())
+				defer end()
+				f := startCourier(t, func(o *Options, _ *fixture) { o.WaitUntil = until })
+				if waits == 0 {
+					end()
+				}
+				f.owe("acme", "down")
+				quick := f.owe("acme", "receiver")
+				f.pass(time.Second)
+				if f.sender.hasArrived(quick.ID) != 1 {
+					t.Error("the courier has stopped before the server did")
+				}
+				f.stop()
+				time.AfterFunc(waits, end)
+				began := time.Now()
+				f.wait()
+				if took := time.Since(began); took != waits {
+					t.Errorf("the server waited %s, want %s", took, waits)
+				}
+				f.expect(1, 0)
+			})
+		})
+	}
+}
+
 // TestTheServerStopsWithNews: while the loop is busy the server stops and another
 // callback becomes due. The loop learns of both at once, and leaves the callback.
 func TestTheServerStopsWithNews(t *testing.T) {

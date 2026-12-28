@@ -77,6 +77,7 @@ func newLeaving(t *testing.T, grace time.Duration) *pebbleRuntime {
 	rt.bgCtx, rt.bgCancel = context.WithCancel(t.Context())
 	rt.claims, rt.endClaims = context.WithCancel(t.Context())
 	rt.passedOn, rt.endPassedOn = context.WithCancel(t.Context())
+	rt.callbacks, rt.endCallbacks = context.WithCancel(t.Context())
 	return rt
 }
 
@@ -85,15 +86,20 @@ func newLeaving(t *testing.T, grace time.Duration) *pebbleRuntime {
 func TestAStopThatHangs(t *testing.T) {
 	const grace = 30 * time.Second
 	for name, tc := range map[string]struct {
-		loop, stores bool          // what hangs
-		signal       time.Duration // when the second one comes, 0 is never
-		took         time.Duration
+		loop, receiver, stores bool          // what hangs
+		broken                 bool          // the node cannot go on
+		signal                 time.Duration // when the second one comes, 0 is never
+		took                   time.Duration
 	}{
 		"nothing": {},
 		// It gets half of the time that is left until the handover has to end.
-		"a loop":                        {loop: true, took: 10500 * time.Millisecond},
-		"the stores":                    {stores: true, took: grace},
-		"the stores, and somebody asks": {stores: true, signal: 3 * time.Second, took: 3*time.Second + hurryTime},
+		"a loop": {loop: true, took: 10500 * time.Millisecond},
+		// The stores do not close before the loop has ended that waits for the receiver.
+		"the receiver of a callback":                    {receiver: true, took: 10500 * time.Millisecond},
+		"the receiver of a callback, and somebody asks": {receiver: true, signal: 3 * time.Second, took: 3 * time.Second},
+		"the same on a node that cannot go on":          {receiver: true, broken: true, signal: 3 * time.Second, took: 3 * time.Second},
+		"the stores":                                    {stores: true, took: grace},
+		"the stores, and somebody asks":                 {stores: true, signal: 3 * time.Second, took: 3*time.Second + hurryTime},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -105,7 +111,14 @@ func TestAStopThatHangs(t *testing.T) {
 					}
 				}
 				rt := newLeaving(t, grace)
-				rt.background(func(context.Context) func() { return func() { wait(tc.loop) } })
+				rt.background(func(context.Context) func() {
+					return func() {
+						wait(tc.loop)
+						if tc.receiver {
+							<-rt.callbacks.Done()
+						}
+					}
+				})
 				ctx, signal := context.WithCancel(t.Context())
 				defer signal()
 				if tc.signal > 0 {
@@ -113,10 +126,20 @@ func TestAStopThatHangs(t *testing.T) {
 				}
 				node := &nodeDrain{
 					rt: rt, ready: readiness.New(rt.logger), balancer: balancerTime,
-					close: func(context.Context) error { wait(tc.stores); return nil },
+					close: func(context.Context) error {
+						if tc.receiver {
+							rt.stopLoops()
+						}
+						wait(tc.stores)
+						return nil
+					},
+				}
+				stop := node.run
+				if tc.broken {
+					stop = (&Application{drain: node}).Shutdown
 				}
 				began := time.Now()
-				err := node.run(ctx, &http.Server{}, "a test")
+				err := stop(ctx, &http.Server{}, "a test")
 				if took := time.Since(began); took != tc.took {
 					t.Errorf("the stop took %s, want %s", took, tc.took)
 				}

@@ -187,7 +187,10 @@ Settled on 2026-12-25, with the implementation (#793).
    looks whether it leads before every attempt, and only the leader can
    store an outcome. So the deliveries in progress at the change are the
    ones that can be repeated, and those the old leader begins before its
-   lease ends (`raft.leaderLeaseMS`, half a second by default).
+   lease ends (`raft.leaderLeaseMS`, half a second by default). A node that is
+   told to stop begins none, and waits for the answers while it still leads,
+   for three seconds at most. So a planned stop repeats only the callbacks
+   whose receivers take longer.
 
 4. How does one receiver that is down not hold back the others?
 

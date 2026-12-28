@@ -1,7 +1,8 @@
 - The callback to the `webhook` of a task or a schedule is stored by the commit that
   ends the task and sent afterwards. A restart, a crash or a change of the Raft leader
   no longer loses the callbacks that have not arrived: the server delivers them when
-  it is back, or the next leader does
+  it is back, or the next leader does. A server that is told to stop waits for the
+  answers to those on their way, for three seconds at most
   ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
 - `GET /v1/codeq/admin/callbacks?state=failed` lists the callbacks that were given
   up after their last attempt, with the reason, and

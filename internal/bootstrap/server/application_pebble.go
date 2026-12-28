@@ -109,10 +109,11 @@ type pebbleRuntime struct {
 	// loops holds the wait of every loop that background has started.
 	loops []func()
 	// leaving says that this node stops. claims ends when it hands out no more tasks,
-	// and passedOn when it waits no longer for the claims that it has passed on.
-	leaving                atomic.Bool
-	claims, passedOn       context.Context
-	endClaims, endPassedOn context.CancelFunc
+	// passedOn when it waits no longer for the claims that it has passed on, and
+	// callbacks when it waits no longer for the receivers of those that are on their way.
+	leaving                              atomic.Bool
+	claims, passedOn, callbacks          context.Context
+	endClaims, endPassedOn, endCallbacks context.CancelFunc
 	// stopTracing flushes and stops the span exporter; nil until startTracing.
 	stopTracing func(context.Context) error
 	// pressure is used only by the storage monitor goroutine.
@@ -170,6 +171,7 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 	rt.bgCtx, rt.bgCancel = context.WithCancel(context.Background())
 	rt.claims, rt.endClaims = context.WithCancel(context.Background())
 	rt.passedOn, rt.endPassedOn = context.WithCancel(context.Background())
+	rt.callbacks, rt.endCallbacks = context.WithCancel(context.Background())
 	rt.background(rt.tls.follow)
 	if err = rt.joinCluster(); err != nil {
 		rt.closeAfterFailure()

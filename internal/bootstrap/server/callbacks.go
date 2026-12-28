@@ -25,6 +25,7 @@ func (rt *pebbleRuntime) startCallbacks() *callbacksapp.Service {
 		MaxDelay:  time.Duration(rt.cfg.ResultWebhookMaxBackoffSeconds) * time.Second,
 		Limiter:   rt.limiter,
 		Bucket:    ratelimit.Bucket(rt.cfg.RateLimit.Webhook),
+		WaitUntil: rt.callbacks,
 		Logger:    rt.logger,
 	}
 	sender := callbacksapp.NewHTTPSender(rt.webhook, rt.cfg.WebhookHmacSecret)

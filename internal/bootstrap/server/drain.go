@@ -122,9 +122,10 @@ type nodeDrain struct {
 //     again otherwise. The producers stay until the workers have left: a create on a
 //     stream is not passed on either, so nobody else could take theirs until then.
 //  3. The background work ends BEFORE THE LEADERSHIP GOES. Whatever a loop does as the
-//     leader and records afterwards, the next leader would do again. A backup that a
-//     client is loading breaks off. Like every administrative action it leaves a record
-//     at its end, which only the leader can write.
+//     leader and records afterwards, the next leader would do again. The callbacks are an
+//     example: no other one is sent, and those on their way have some seconds to arrive.
+//     A backup that a client is loading breaks off. Like every administrative action it
+//     leaves a record at its end, which only the leader can write.
 //  4. Claims end, and another node takes the shards over.
 //  5. HTTP goes on for a moment. The node passes on what it gets.
 //  6. HTTP, Raft and the stores close.
@@ -154,6 +155,7 @@ func (d *nodeDrain) begin(ctx context.Context, why string) *stopping {
 	d.workers.leave()
 	d.producers.leave()
 	d.rt.leaving.Store(true)
+	context.AfterFunc(ctx, d.rt.endCallbacks)
 	grace := d.rt.cfg.Shutdown.GracePeriod()
 	s := &stopping{nodeDrain: d, ctx: ctx, began: time.Now(), logger: d.rt.logger.With("event", eventDrain)}
 	s.until = deadlinesOf(s.began, grace)
@@ -277,6 +279,8 @@ func (s *stopping) endBackground() {
 	case <-ended:
 		s.did(slog.LevelInfo, "background", began, "the background work has ended")
 	case <-ctx.Done():
+		// The next leader sends a callback again that has not arrived by now.
+		s.rt.endCallbacks()
 		s.did(slog.LevelWarn, "background", began, "some background work goes on until the stores close")
 	}
 }

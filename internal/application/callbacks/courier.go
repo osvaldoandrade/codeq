@@ -83,7 +83,10 @@ type Options struct {
 	// Limiter and Bucket bound the attempts to deliver to one URL.
 	Limiter ratelimit.Limiter
 	Bucket  ratelimit.Bucket
-	Logger  *slog.Logger
+	// WaitUntil ends when a server that stops waits no longer for the receivers. Without
+	// it they have their time.
+	WaitUntil context.Context
+	Logger    *slog.Logger
 }
 
 func (o Options) withDefaults() Options {
@@ -95,6 +98,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.MaxDelay <= 0 {
 		o.MaxDelay = 30 * time.Minute
+	}
+	if o.WaitUntil == nil {
+		o.WaitUntil = context.Background()
 	}
 	if o.Logger == nil {
 		o.Logger = slog.Default()
@@ -172,6 +178,7 @@ func (c *Courier) Start(ctx context.Context) (wait func()) {
 		c.run(ctx, sending)
 		cut := time.AfterFunc(grace, stop)
 		defer cut.Stop()
+		defer context.AfterFunc(c.opts.WaitUntil, stop)()
 		c.deliveries.Wait()
 	})
 	return loop.Wait
