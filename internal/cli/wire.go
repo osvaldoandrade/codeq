@@ -36,9 +36,10 @@ type wire struct {
 	// download says that a good answer is too long to be kept.
 	download bool
 
-	// sent counts the requests of the call that is under way, and last is the latest.
-	sent int
-	last *exchange
+	// sent counts the requests of the call that is under way, and last is the latest. shut
+	// counts the ones for which the server has refused the connection.
+	sent, shut int
+	last       *exchange
 }
 
 // exchange is a request, and what came back for it.
@@ -56,7 +57,7 @@ type exchange struct {
 
 // begin forgets the requests of the call before.
 func (w *wire) begin(lost func()) {
-	w.lost, w.failed, w.sent, w.last = lost, 0, 0, nil
+	w.lost, w.failed, w.sent, w.shut, w.last = lost, 0, 0, 0, nil
 }
 
 // RoundTrip sends a request.
@@ -97,10 +98,17 @@ func movedTo(r *http.Request, resp *http.Response) string {
 // breaks notes that a request has ended without an answer.
 func (w *wire) breaks(e *exchange, err error) {
 	e.broken = err
+	if _, refused := errors.AsType[*turnedAway](err); refused {
+		w.shut++
+	}
 	if w.failed++; w.failed == w.patience {
 		w.lost()
 	}
 }
+
+// shutOut reports whether the server has refused each connection of the call. Then it knows
+// nothing of the request.
+func (w *wire) shutOut() bool { return w.sent > 0 && w.shut == w.sent }
 
 // recorded is the body of an answer.
 type recorded struct {

@@ -84,7 +84,7 @@ func (s *tlsSettings) transport() (http.RoundTripper, error) {
 		ExpectContinueTimeout: time.Second,
 	}
 	if *s == (tlsSettings{}) {
-		return transport, nil
+		return outspoken{transport}, nil
 	}
 	config := &tls.Config{MinVersion: tls.VersionTLS12}
 	if s.CACert != "" {
@@ -112,5 +112,5 @@ func (s *tlsSettings) transport() (http.RoundTripper, error) {
 		config.InsecureSkipVerify = true
 	}
 	transport.TLSClientConfig = config
-	return transport, nil
+	return outspoken{transport}, nil
 }

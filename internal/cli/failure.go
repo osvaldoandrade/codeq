@@ -45,7 +45,7 @@ func (c *conn) explain(err error) error {
 	if errors.Is(err, errNobody) && last.broken != nil {
 		text = last.node + ": " + last.broken.Error()
 	}
-	if unknown := domain.ErrOutcomeUnknown; errors.Is(err, unknown) && !strings.Contains(text, unknown.Code+": ") {
+	if unknown := domain.ErrOutcomeUnknown; errors.Is(err, unknown) && !strings.Contains(text, unknown.Code+": ") && !c.wire.shutOut() {
 		text = unknown.Code + ": " + text
 	}
 	return &failure{text: printable(text) + last.reference(text), advice: c.advice(err), err: err}
@@ -99,6 +99,8 @@ func (e *exchange) reference(text string) string {
 // advice returns what to do about an error of a client, as far as there is something.
 func (c *conn) advice(err error) string {
 	switch {
+	case c.wire.shutOut():
+		return "The server has refused the connection. If it asks for a certificate, name yours with --client-cert and --client-key."
 	case c.persistent && errors.Is(err, context.DeadlineExceeded):
 		return "Run the command again: the cluster goes on from where it is."
 	case errors.Is(err, domain.ErrOutcomeUnknown):
