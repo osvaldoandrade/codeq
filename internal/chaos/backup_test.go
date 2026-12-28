@@ -177,8 +177,9 @@ func (c *Cluster) Lose() error {
 }
 
 // Restore makes a new cluster from a backup, as docs/recovery.md says: the command
-// writes the data directory of one node, and that node forms the cluster.
-func (c *Cluster) Restore(id, from string) error {
+// writes the data directory of one node, and that node forms the cluster. env is added
+// to its environment.
+func (c *Cluster) Restore(id, from string, env ...string) error {
 	n := c.nodes[id]
 	n.mark("restore %s", from)
 	cmd := exec.Command(n.binary, "restore", "--from", from, "--data-dir", n.data())
@@ -186,7 +187,7 @@ func (c *Cluster) Restore(id, from string) error {
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("restore on %s: %w\n%s", id, err, c.LogTail(id, 20))
 	}
-	n.env = append(n.env, "RAFT_BOOTSTRAP=true")
+	n.env = append(append(n.env, "RAFT_BOOTSTRAP=true"), env...)
 	c.ids = []string{id}
 	return c.Restart(id)
 }
@@ -301,26 +302,37 @@ func (s *scenario) requireAcknowledged(b *backup) {
 	}
 }
 
-// goOnFrom ends every node for good a few seconds after a backup, restores the
-// cluster from it, and has the producers send again what they know to be lost. Then
-// the cluster gets its other nodes back.
+// goOnFrom loses the cluster a few seconds after a backup, goes on with it on one
+// node, and gives it its other nodes back.
 func (s *scenario) goOnFrom(b *backup) bool {
+	members := s.cluster.ids
+	node := s.loseAndRestore(b)
+	return node != "" && s.killAndRestart(node) && s.growAgain(node, slices.DeleteFunc(slices.Clone(members), func(id string) bool { return id == node }))
+}
+
+// loseAndRestore ends every node for good a few seconds after a backup, restores the
+// cluster from it on one of them, and has the producers send again what they know to
+// be lost. env is added to the environment of that node, which is returned, or "".
+func (s *scenario) loseAndRestore(b *backup, env ...string) string {
 	s.dwell(2*time.Second, 4*time.Second)
 	if !s.inject("lose-every-node", "", false, s.cluster.Lose) {
-		return false
+		return ""
 	}
 	s.loss = &Loss{Asked: b.asked, Begun: b.begun, Ended: time.Now()}
 	node := s.pick(s.cluster.ids)
-	others := s.cluster.Others(node)
-	if !s.inject("restore", node, true, func() error { return s.cluster.Restore(node, b.path) }) || !s.settle("restore "+node) {
-		return false
+	if !s.inject("restore", node, true, func() error { return s.cluster.Restore(node, b.path, env...) }) || !s.settle("restore "+node) {
+		return ""
 	}
 	s.createAgain()
 	s.dwell(1*time.Second, 2*time.Second)
-	// What it has now is in a log of its own, and it goes on from there.
+	return node
+}
+
+// killAndRestart kills the only node there is. What it has is in a log of its own, and
+// it goes on from there.
+func (s *scenario) killAndRestart(node string) bool {
 	return s.inject("kill", node, false, func() error { return s.cluster.Kill(node) }) &&
-		s.inject("restart", node, true, func() error { return s.cluster.Restart(node) }) && s.settle("restart "+node) &&
-		s.growAgain(node, others)
+		s.inject("restart", node, true, func() error { return s.cluster.Restart(node) }) && s.settle("restart "+node)
 }
 
 // growAgain adds the other nodes to the restored one, with empty disks. Then that one

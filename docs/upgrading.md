@@ -189,8 +189,9 @@ A cluster with Raft can also be brought back from a [backup](recovery.md), which
 needs no stop. It comes back as **one** node, because members are added from cluster
 version 3 on, and v0.7.0 cannot add any. While the version is still pinned, take it
 from the node that leads every shard: `codeq admin backup -o before-the-raise.tar`.
-Restore it with the same release and the same pin, and go back with that node once it
-has started.
+When no node leads them all, make the copies instead: the leadership can be moved
+from version 3 on. Restore the backup with the same release and the same pin, and go
+back with that node once it has started.
 
 If you cannot afford the loss, keep the pin until you are sure, and roll forward
 after the raise.
@@ -263,16 +264,20 @@ invariants). CI runs it on every pull request, as the job `upgrade`:
   back to the old release on the marked directories. A cluster from before
   v0.7.0 does this twice, pinned at `0` and at `1`. Then every node goes to the
   new release without the pin, up to the raise.
+- **Back from the raise**: a backup is taken while the version is pinned, then the
+  cluster is raised and all its nodes are lost. The backup is restored on one of
+  them, which goes back to the old release and is upgraded again.
 
-After the raise each adds a schedule with `catchUp`, which asks for a cluster
-version. An ordered topic asks for one too. When the previous release is v0.7.0
-or newer the topic exists from the start, and the old and the new nodes work on
-it together. An older release does not offer it, so it comes after the raise.
+Each adds a schedule with `catchUp` once the cluster has the version that it asks
+for. An ordered topic asks for one too. When the previous release is v0.7.0 or newer
+the topic exists from the start, and the old and the new nodes work on it together. An
+older release does not offer it, so it comes after the raise.
 
 After each run no acknowledged task may be lost, no task finished under a
 valid lease may be delivered again, the concurrency keys must have held their
 limits and their order, tasks must have been delivered in every phase, and all
-nodes must hold the same state.
+nodes must hold the same state. What happened between the backup and the loss is
+gone, as after every restore.
 
 The previous release is the newest `v*` tag before the checked-out commit. A tag
 on the commit itself does not count, and neither does a release candidate. To
