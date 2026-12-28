@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"testing"
@@ -301,7 +302,8 @@ func TestEveryResultIsCounted(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			stores := openPebbleStores(t)
-			command := domain.Command("COUNTED_RESULTS_" + name)
+			// The counters are those of the process, and a second run of the test adds to them.
+			command := domain.Command(fmt.Sprintf("COUNTED_RESULTS_%s_%d", name, time.Now().UnixNano()))
 			var ids []string
 			for range outcomes {
 				if _, err := stores.tasks.Enqueue(ctx, command, `{}`, 0, "", 5, "", "", "", time.Time{}, ""); err != nil {

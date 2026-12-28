@@ -57,18 +57,12 @@ func loopback(port int) string { return "127.0.0.1:" + strconv.Itoa(port) }
 func Free(n int) ([]int, error) {
 	mu.Lock()
 	defer mu.Unlock()
-	if own.guard == nil {
-		var err error
-		// Test binaries run side by side with neighboring process IDs.
-		if own, err = takeBlock(os.Getpid()); err != nil {
-			return nil, err
-		}
+	if err := needBlock(); err != nil {
+		return nil, err
 	}
 	var out []int
 	for tries := 1; len(out) < n && tries < blockSize; tries++ {
-		port := own.first + 1 + next%(blockSize-1)
-		next++
-		if unused(port) {
+		if port := candidate(); unused(port) {
 			out = append(out, port)
 		}
 	}
@@ -76,6 +70,47 @@ func Free(n int) ([]int, error) {
 		return nil, fmt.Errorf("found only %d of %d free ports in %d-%d", len(out), n, own.first+1, own.first+blockSize-1)
 	}
 	return out, nil
+}
+
+// Row returns the first of n ports that follow each other, each of them free as Free
+// says. It is for a server that listens on a port and on the ones after it.
+func Row(n int) (int, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	if err := needBlock(); err != nil {
+		return 0, err
+	}
+	first, length := 0, 0
+	for range 2 * blockSize {
+		switch port := candidate(); {
+		case !unused(port):
+			length = 0
+		case length > 0 && port == first+length:
+			length++
+		default:
+			first, length = port, 1
+		}
+		if length == n {
+			return first, nil
+		}
+	}
+	return 0, fmt.Errorf("found no %d free ports in a row in %d-%d", n, own.first+1, own.first+blockSize-1)
+}
+
+// needBlock sees to it that this process has a block.
+func needBlock() (err error) {
+	if own.guard == nil {
+		// Test binaries run side by side with neighboring process IDs.
+		own, err = takeBlock(os.Getpid())
+	}
+	return err
+}
+
+// candidate returns the port of the block that comes next.
+func candidate() int {
+	port := own.first + 1 + next%(blockSize-1)
+	next++
+	return port
 }
 
 // unused reports whether a server can listen on the port, on every interface as

@@ -47,6 +47,10 @@ docker run --rm -e REDOCLY_TELEMETRY=off -v "$PWD:/spec" redocly/cli \
   Generator, for example, refuses such an answer unless you generate it with
   `--additional-properties` set to
   `disallowAdditionalPropertiesIfNotPresent=false,enumUnknownDefaultCase=true`.
+- **Higher limits.** Any release can raise a limit of the document: a length, a
+  number of items, a largest number. An answer can go up to the new limit then. Do
+  not check answers against the limits, and see to it that a generated client does
+  not do so either.
 - **Breaking changes.** Until 1.0, a change that breaks clients is announced one
   release ahead in [UPGRADING.md](../UPGRADING.md). From 1.0 on, it needs a new
   major version ([ADR 0017](adr/0017-v1-contract.md)). An operation that a later

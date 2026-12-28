@@ -60,10 +60,13 @@ info:
     ## Fields and values you do not know
 
     A later release may add fields to an answer, and values to an `enum` in one:
-    ignore a field that you do not know, and accept such a value. The server
-    ignores unknown fields of a request too, except where the schema of the body
-    allows no others. There it answers `400`. It ignores an unknown parameter,
-    except in the list of the audit records.
+    ignore a field that you do not know, and accept such a value. A limit can rise
+    in a later release: a length, a number of items, a largest number. Do not check
+    answers against it.
+
+    The server ignores unknown fields of a request too, except where the schema of
+    the body allows no others. There it answers `400`. It ignores an unknown
+    parameter, except in the list of the audit records.
 
     ## Deprecated operations
 
