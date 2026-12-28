@@ -60,6 +60,20 @@ max by (command) (codeq_queue_oldest_ready_age_seconds)
   with the same [concurrency key](dispatch-limits.md#tasks-that-share-a-key). When
   most ready tasks are parked, more workers do not help.
 
+## How many tasks come and go
+
+| Metric | What it counts |
+|---|---|
+| `codeq_task_created_total{command}` | The tasks that were created |
+| `codeq_task_claimed_total{command}` | The deliveries to a worker. A task that is delivered three times counts three times |
+| `codeq_task_completed_total{command,status,reason}` | The tasks that ended, by the status they have now: `COMPLETED`, `FAILED` or `CANCELLED`. The `reason` says [why one failed](#codeqhighfailurerate) |
+| `codeq_task_cancelled_total{command,phase}` | The [cancelled](../README.md#cancel-a-task) ones among them, by where the cancel found the task: `waiting`, or `in_progress` at a worker |
+| `codeq_claim_attempts_total{outcome}` | How often a claim looked for a task: `claimed` when it got one or more, `empty` when there was none for it, `error` when the look failed |
+
+While more tasks are created than end, the queue grows. Many looks that find nothing are
+no fault: a claim that waits looks again when a task may be ready for it, and every five
+seconds. They show that workers are idle.
+
 ## How long tasks wait and run
 
 | Metric | What it tells |
