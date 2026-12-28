@@ -25,8 +25,8 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/ports"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
-	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -301,7 +301,7 @@ func (c *formerCluster) prepare() *formerWorld {
 	w.nacked, w.beaten, w.abandoned = held("FORMER_NACK"), held("FORMER_HEARTBEAT"), held("FORMER_ABANDON")
 	w.deferred, w.progressed = held("FORMER_DEFER"), held("FORMER_PROGRESS")
 	w.inBatch, w.onTheStream = held("FORMER_BATCH"), held("FORMER_STREAM")
-	for range 6 {
+	for range unknownTasks {
 		w.unknown = append(w.unknown, held("FORMER_STREAMS"))
 	}
 	w.toCancel = c.task(heir, "FORMER_TO_CANCEL", nil)
@@ -468,6 +468,10 @@ func TestAFormerLeaderAnswersNothingFromItsStore(t *testing.T) {
 
 // ------------------------------------------------------------------ streams
 
+// unknownTasks is how many messages of a worker formerStreamCases has, each of them
+// about a task of its own.
+const unknownTasks = 7
+
 type formerStreams struct {
 	answers chan [2]string // the message, and the code of its ack
 	want    int
@@ -484,26 +488,26 @@ func (w *formerWorld) dial(addr string) *grpc.ClientConn {
 }
 
 // openStreams opens both streams on node-1 and says hello.
-func (w *formerWorld) openStreams() (producerpb.ProducerStream_StreamClient, workerpb.WorkerStream_StreamClient) {
+func (w *formerWorld) openStreams() (producerv1.ProducerStream_StreamClient, workerv1.WorkerStream_StreamClient) {
 	t := w.c.t
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	producer, err := producerpb.NewProducerStreamClient(w.dial(w.c.producer[formerNode])).Stream(ctx)
+	producer, err := producerv1.NewProducerStreamClient(w.dial(w.c.producer[formerNode])).Stream(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := producer.Send(&producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Hello{Hello: &producerpb.Hello{Token: fwdToken}}}); err != nil {
+	if err := producer.Send(&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: fwdToken}}}); err != nil {
 		t.Fatal(err)
 	}
 	if hello, err := producer.Recv(); err != nil || hello.GetHelloAck() == nil {
 		t.Fatalf("the producer stream of node-1 answered hello with %v, %v", hello, err)
 	}
-	worker, err := workerpb.NewWorkerStreamClient(w.dial(w.c.workers[formerNode])).Stream(ctx)
+	worker, err := workerv1.NewWorkerStreamClient(w.dial(w.c.workers[formerNode])).Stream(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := worker.Send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: fwdToken}}}); err != nil {
+	if err := worker.Send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: fwdToken}}}); err != nil {
 		t.Fatal(err)
 	}
 	if hello, err := worker.Recv(); err != nil || hello.GetHelloAck() == nil {
@@ -514,29 +518,30 @@ func (w *formerWorld) openStreams() (producerpb.ProducerStream_StreamClient, wor
 
 // formerStreamCases names what a client can send on the two streams, and what
 // node-1 is sent of it. A message without a case is one whose ack nobody
-// confirms: see TestEveryStreamMessageIsConfirmedOrNot.
+// confirms: see TestEveryStreamMessageIsConfirmedOrNot. The names from before
+// v0.9.0 are served by the same code.
 func formerStreamCases(w *formerWorld) map[string]any {
-	create := func(seq uint64, command string) *producerpb.CreateTask {
-		return &producerpb.CreateTask{Seq: seq, Command: command, Payload: []byte(`{"k":"v"}`), DeduplicationKey: formerDedup}
+	create := func(seq uint64, command string) *producerv1.CreateTask {
+		return &producerv1.CreateTask{Seq: seq, Command: command, Payload: []byte(`{"k":"v"}`), DeduplicationKey: formerDedup}
 	}
-	result := func(id string) *workerpb.Result {
-		return &workerpb.Result{TaskId: id, Status: "COMPLETED", ResultJson: []byte(`{"ok":true}`)}
+	result := func(id string) *workerv1.Result {
+		return &workerv1.Result{TaskId: id, Status: "COMPLETED", ResultJson: []byte(`{"ok":true}`)}
 	}
-	var unknown []string
-	if w != nil {
-		unknown = w.unknown
-	} else {
-		unknown = make([]string, 6)
+	if w == nil {
+		w = &formerWorld{unknown: make([]string, unknownTasks)}
 	}
+	unknown := w.unknown
 	return map[string]any{
-		"producer.create":       &producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Create{Create: create(1, "FORMER_JOIN")}},
-		"producer.create_batch": &producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_CreateBatch{CreateBatch: &producerpb.CreateTaskBatch{Tasks: []*producerpb.CreateTask{create(2, "FORMER_JOIN"), create(3, "FORMER_JOIN")}}}},
-		"worker.result":         &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Result{Result: result(unknown[0])}},
-		"worker.result_batch":   &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_ResultBatch{ResultBatch: &workerpb.ResultBatch{Results: []*workerpb.Result{result(unknown[1])}}}},
-		"worker.nack":           &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Nack{Nack: &workerpb.Nack{TaskId: unknown[2], DelaySeconds: 1}}},
-		"worker.defer":          &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Defer{Defer: &workerpb.Defer{TaskId: unknown[3], DelaySeconds: 1}}},
-		"worker.heartbeat":      &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Heartbeat{Heartbeat: &workerpb.Heartbeat{TaskId: unknown[4], ExtendSeconds: 30}}},
-		"worker.abandon":        &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Abandon{Abandon: &workerpb.Abandon{TaskId: unknown[5]}}},
+		"producer.create":       &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Create{Create: create(1, "FORMER_JOIN")}},
+		"producer.create_batch": &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_CreateBatch{CreateBatch: &producerv1.CreateTaskBatch{Tasks: []*producerv1.CreateTask{create(2, "FORMER_JOIN"), create(3, "FORMER_JOIN")}}}},
+		"producer.cancel":       &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Cancel{Cancel: &producerv1.CancelTask{Seq: 4, TaskId: w.cancelled}}},
+		"worker.result":         &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Result{Result: result(unknown[0])}},
+		"worker.result_batch":   &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_ResultBatch{ResultBatch: &workerv1.ResultBatch{Results: []*workerv1.Result{result(unknown[1])}}}},
+		"worker.nack":           &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Nack{Nack: &workerv1.Nack{TaskId: unknown[2], DelaySeconds: 1}}},
+		"worker.defer":          &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Defer{Defer: &workerv1.Defer{TaskId: unknown[3], DelaySeconds: 1}}},
+		"worker.heartbeat":      &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Heartbeat{Heartbeat: &workerv1.Heartbeat{TaskId: unknown[4], ExtendSeconds: 30}}},
+		"worker.abandon":        &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Abandon{Abandon: &workerv1.Abandon{TaskId: unknown[5]}}},
+		"worker.progress":       &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Progress{Progress: &workerv1.Progress{TaskId: unknown[6], Value: []byte(`{"done":1}`)}}},
 		// Not confirmed, each for its reason.
 		"producer.hello": "opens the stream and reads no task",
 		"worker.hello":   "opens the stream and reads no task",
@@ -546,7 +551,7 @@ func formerStreamCases(w *formerWorld) map[string]any {
 
 // askStreams sends every message of formerStreamCases to node-1 and collects
 // the codes of the acks.
-func (w *formerWorld) askStreams(producer producerpb.ProducerStream_StreamClient, worker workerpb.WorkerStream_StreamClient) *formerStreams {
+func (w *formerWorld) askStreams(producer producerv1.ProducerStream_StreamClient, worker workerv1.WorkerStream_StreamClient) *formerStreams {
 	t := w.c.t
 	t.Helper()
 	s := &formerStreams{answers: make(chan [2]string, 32)}
@@ -557,10 +562,13 @@ func (w *formerWorld) askStreams(producer producerpb.ProducerStream_StreamClient
 				return
 			}
 			if ack := ev.GetCreateAck(); ack != nil {
-				s.answers <- [2]string{"producer.create", ack.Code}
+				s.answers <- [2]string{"producer.create", ack.GetRefusal().GetCode()}
+			}
+			if ack := ev.GetCancelAck(); ack != nil {
+				s.answers <- [2]string{"producer.cancel", ack.GetRefusal().GetCode()}
 			}
 			for _, ack := range ev.GetCreateAckBatch().GetAcks() {
-				s.answers <- [2]string{fmt.Sprintf("producer.create_batch #%d", ack.Seq), ack.Code}
+				s.answers <- [2]string{fmt.Sprintf("producer.create_batch #%d", ack.GetSeq()), ack.GetRefusal().GetCode()}
 			}
 		}
 	}()
@@ -572,30 +580,32 @@ func (w *formerWorld) askStreams(producer producerpb.ProducerStream_StreamClient
 			}
 			switch {
 			case ev.GetResultAck() != nil:
-				s.answers <- [2]string{"worker.result", ev.GetResultAck().Code}
+				s.answers <- [2]string{"worker.result", ev.GetResultAck().GetRefusal().GetCode()}
 			case ev.GetResultAckBatch() != nil:
-				for _, ack := range ev.GetResultAckBatch().Acks {
-					s.answers <- [2]string{"worker.result_batch", ack.Code}
+				for _, ack := range ev.GetResultAckBatch().GetAcks() {
+					s.answers <- [2]string{"worker.result_batch", ack.GetRefusal().GetCode()}
 				}
 			case ev.GetNackAck() != nil:
-				s.answers <- [2]string{"worker.nack", ev.GetNackAck().Code}
+				s.answers <- [2]string{"worker.nack", ev.GetNackAck().GetRefusal().GetCode()}
 			case ev.GetDeferAck() != nil:
-				s.answers <- [2]string{"worker.defer", ev.GetDeferAck().Code}
+				s.answers <- [2]string{"worker.defer", ev.GetDeferAck().GetRefusal().GetCode()}
 			case ev.GetHeartbeatAck() != nil:
-				s.answers <- [2]string{"worker.heartbeat", ev.GetHeartbeatAck().Code}
+				s.answers <- [2]string{"worker.heartbeat", ev.GetHeartbeatAck().GetRefusal().GetCode()}
 			case ev.GetAbandonAck() != nil:
-				s.answers <- [2]string{"worker.abandon", ev.GetAbandonAck().Code}
+				s.answers <- [2]string{"worker.abandon", ev.GetAbandonAck().GetRefusal().GetCode()}
+			case ev.GetProgressAck() != nil:
+				s.answers <- [2]string{"worker.progress", ev.GetProgressAck().GetRefusal().GetCode()}
 			}
 		}
 	}()
 	for name, message := range formerStreamCases(w) {
 		switch m := message.(type) {
-		case *producerpb.ProducerEvent:
+		case *producerv1.ProducerEvent:
 			if err := producer.Send(m); err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
 			s.want++
-		case *workerpb.WorkerEvent:
+		case *workerv1.WorkerEvent:
 			if err := worker.Send(m); err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
@@ -626,7 +636,7 @@ func (s *formerStreams) await(t *testing.T) map[string]string {
 // confirmation. A new message fails here until somebody has decided.
 func TestEveryStreamMessageIsConfirmedOrNot(t *testing.T) {
 	cases := formerStreamCases(nil)
-	messages := append(clientMessages("worker", workerpb.File_workerpb_proto), clientMessages("producer", producerpb.File_producerpb_proto)...)
+	messages := append(clientMessages("worker", workerv1.File_codeq_worker_v1_worker_proto), clientMessages("producer", producerv1.File_codeq_producer_v1_producer_proto)...)
 	for _, message := range messages {
 		if _, decided := cases[message]; !decided {
 			t.Errorf("%s has no case in formerStreamCases: is its ack decided from the store without a commit?", message)
