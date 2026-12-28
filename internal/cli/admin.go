@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -90,7 +91,7 @@ func adminBackupCmd(connect func() (*backupSource, error)) *cobra.Command {
 
 // checkBackup reads the backup in the file at path to its end.
 func checkBackup(ctx context.Context, out io.Writer, path string) error {
-	file, err := os.Open(path)
+	file, err := os.Open(filepath.Clean(path))
 	if err != nil {
 		return err
 	}

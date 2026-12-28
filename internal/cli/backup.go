@@ -183,7 +183,7 @@ func mayTakeName(path string, force bool) error {
 
 // syncDir makes a new name in dir last, where the file system can.
 func syncDir(dir string) {
-	d, err := os.Open(dir)
+	d, err := os.Open(filepath.Clean(dir))
 	if err != nil {
 		return
 	}
