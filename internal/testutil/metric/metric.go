@@ -8,12 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
@@ -35,12 +35,48 @@ func Scrape(tb testing.TB, baseURL string) Samples {
 	return parse(tb, resp)
 }
 
-// Process reads the global metrics of this process.
-func Process(tb testing.TB) Samples {
+// Process reads the global metrics of this process, or only those with the names. A
+// histogram has one name here, x_seconds.
+//
+// A test process has the series of every command that one of its tests used. When
+// these are thousands, it takes a second under the race detector to write all
+// metrics, and a few milliseconds to write one.
+func Process(tb testing.TB, names ...string) Samples {
 	tb.Helper()
+	handler := promhttp.Handler()
+	if len(names) > 0 {
+		some := prometheus.NewRegistry()
+		some.MustRegister(selection(names))
+		handler = promhttp.HandlerFor(some, promhttp.HandlerOpts{})
+	}
 	rec := httptest.NewRecorder()
-	promhttp.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	return parse(tb, rec.Result())
+}
+
+// selection collects the global metrics with these names.
+type selection []string
+
+// Describe tells nothing, so a registry takes what Collect returns.
+func (selection) Describe(chan<- *prometheus.Desc) {}
+
+// Collect passes on the metrics that were asked for.
+func (s selection) Collect(ch chan<- prometheus.Metric) {
+	all := make(chan prometheus.Metric, 1024)
+	go func() { prometheus.DefaultRegisterer.(*prometheus.Registry).Collect(all); close(all) }()
+	selected := map[*prometheus.Desc]bool{} // the series of a metric share one
+	for m := range all {
+		desc := m.Desc()
+		is, known := selected[desc]
+		if !known {
+			found := describedAs.FindStringSubmatch(desc.String())
+			is = found != nil && slices.Contains(s, found[1])
+			selected[desc] = is
+		}
+		if is {
+			ch <- m
+		}
+	}
 }
 
 func parse(tb testing.TB, resp *http.Response) Samples {
@@ -93,19 +129,26 @@ func (s Samples) Values(name, label string) []string {
 	return slices.Compact(values)
 }
 
-var pair = regexp.MustCompile(`(\w+)="((?:[^"\\]|\\.)*)"`)
-
-// labelsOf returns the labels of a series if it is called name.
+// labelsOf returns the labels of a series if it is called name. The text format
+// escapes a value as Go does.
 func labelsOf(series, name string) (map[string]string, bool) {
 	called, list, _ := strings.Cut(series, "{")
 	if called != name {
 		return nil, false
 	}
 	labels := map[string]string{}
-	for _, match := range pair.FindAllStringSubmatch(list, -1) {
-		labels[match[1]] = strings.NewReplacer(`\\`, `\`, `\"`, `"`, `\n`, "\n").Replace(match[2])
+	for {
+		label, rest, more := strings.Cut(list, "=")
+		if !more {
+			return labels, true
+		}
+		quoted, err := strconv.QuotedPrefix(rest)
+		if err != nil {
+			return nil, false
+		}
+		labels[label], _ = strconv.Unquote(quoted)
+		list = strings.TrimPrefix(rest[len(quoted):], ",")
 	}
-	return labels, true
 }
 
 func includes(labels, want map[string]string) bool {

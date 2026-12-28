@@ -93,7 +93,12 @@ func TestConcurrentClaimNeverDoubleAssigns(t *testing.T) {
 	}
 
 	// Give the workers up to 2 seconds to drain.
-	time.Sleep(2 * time.Second)
+	drained := make(chan struct{})
+	go func() { wg.Wait(); close(drained) }()
+	select {
+	case <-drained:
+	case <-time.After(2 * time.Second):
+	}
 	close(stop)
 	wg.Wait()
 

@@ -27,7 +27,7 @@ func (f *countFixture) deferTask(t *testing.T, task *domain.Task, delaySeconds i
 // want, as a scrape of the registry shows them.
 func counterOf(t *testing.T, name string, want map[string]string) float64 {
 	t.Helper()
-	return metric.Process(t).Total(name, want)
+	return metric.Process(t, name).Total(name, want)
 }
 
 func deferredTotal(t *testing.T, cmd domain.Command) float64 {

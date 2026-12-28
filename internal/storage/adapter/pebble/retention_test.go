@@ -552,6 +552,7 @@ func TestCleanupOfATenantFollowsThePolicies(t *testing.T) {
 // TestFinishedQueuesAreFoundOnce, whatever they are called, and none that has
 // only work.
 func TestFinishedQueuesAreFoundOnce(t *testing.T) {
+	t.Parallel()
 	db, repo, queues := awkwardStore(t)
 	name := func(cmd, tenantID string) string { return cmd + "|" + tenantID }
 	want := make([]string, 0, len(queues))

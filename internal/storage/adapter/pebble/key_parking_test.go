@@ -195,6 +195,7 @@ func TestEndOfADeliveryLetsTheNextOfItsKeyGo(t *testing.T) {
 				t.Parallel()
 				const cmd = domain.Command("key-ends")
 				f := newChangeFixture(t)
+				f.stopTime()
 				f.repo.reconcile.interval = time.Hour // only end ends a lease
 				withPolicy(string(cmd), queuetopic.Policy{Dispatch: queuetopic.Dispatch{Ordered: ordered}}, f.db)
 				f.createKeyed(t, cmd, inKey("a", 0, 3)...)
@@ -271,6 +272,7 @@ func TestLateSweepLeavesAHold(t *testing.T) {
 	t.Parallel()
 	const cmd = domain.Command("key-late-sweep")
 	f := newChangeFixture(t)
+	f.stopTime()
 	f.repo.reconcile.interval = time.Hour
 	withPolicy(string(cmd), orderedPolicy, f.db)
 	f.createKeyed(t, cmd, inKey("a", 0, 2)...)

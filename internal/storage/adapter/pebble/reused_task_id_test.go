@@ -324,10 +324,12 @@ func TestDueEntryOfAnotherQueueIsDropped(t *testing.T) {
 // neither its inspection budget nor a place in its batch, however many there
 // are. The first claim after a mass deletion gets the task behind them.
 func TestDeletedTasksDoNotHideTheNextOne(t *testing.T) {
+	t.Parallel()
 	const deleted = 4 * defaultInspectLimit
 	for name, hintCap := range map[string]int{"every task has a hint": maxHintsPerQueue, "the queue is too deep": 7} {
 		for way := range hintClaims {
 			t.Run(name+"/"+way, func(t *testing.T) {
+				t.Parallel()
 				f := newCountFixture(t)
 				f.repo.hintCap = hintCap
 				const cmd = domain.Command("mass-deletion")
