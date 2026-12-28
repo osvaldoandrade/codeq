@@ -257,6 +257,7 @@ func TestOpenAPIHasTheFieldsOfTheTypes(t *testing.T) {
 		"PurgedQueue":         domain.QueuePurge{},
 		"RequeuedDeadLetters": domain.DLQRequeue{},
 		"Topic":               queuetopic.Topic{},
+		"TopicPage":           queuetopic.Page{},
 		"Topic.policy":        queuetopic.Policy{}, // a request may leave more out
 		"Retry":               queuetopic.Retry{},
 		"ScheduleSpec":        schedule.Spec{},

@@ -66,7 +66,7 @@ info:
 
     The server ignores unknown fields of a request too, except where the schema of
     the body allows no others. There it answers `400`. It ignores an unknown
-    parameter, except in the list of the audit records.
+    parameter, except in the list of the topics and in that of the audit records.
 
     ## Clusters
 
@@ -112,7 +112,8 @@ tags:
       Give a queue a policy: attempts, retries, priorities, retention, limits. The
       scope `codeq:topics:manage` is reserved for the
       [topic controller](https://github.com/osvaldoandrade/codeq/blob/main/docs/platform-topic-authority.md)
-      of a platform. Any other token needs `codeq:admin` here.
+      of a platform. Any other token needs `codeq:admin` here, or
+      `codeq:queues:read` to list the topics.
   - name: schedules
     description: Create a task at every slot of a cron rule.
   - name: audit
@@ -1340,6 +1341,52 @@ paths:
         '504': {$ref: '#/components/responses/OutcomeUnknown'}
 
   # ------------------------------------------------------------------ topics
+
+  /v1/codeq/admin/topics:
+    get:
+      operationId: listTopics
+      tags: [topics]
+      summary: List the topics
+      description: |
+        Returns one page of the topics of the tenant with their policies, ordered
+        by name. It needs the scope `codeq:queues:read`, or `codeq:topics:manage`
+        in the token of a topic controller.
+
+        Send the `nextCursor` of a page as `cursor` to get the next one, until a
+        page has none. A topic that is there all the time is on exactly one page,
+        also when others are created and deleted meanwhile.
+
+        A follower answers with its own copy of the topics, which can be behind
+        that of the leader.
+        [List the topics](https://github.com/osvaldoandrade/codeq/blob/main/README.md#list-the-topics)
+        says what it can miss.
+
+        A parameter that is not in this list, or that is there twice, is refused.
+      security:
+        - producer: ['codeq:queues:read']
+        - producer: ['codeq:topics:manage']
+        - producer: ['codeq:admin']
+      parameters:
+        - name: limit
+          in: query
+          description: The largest number of topics on the page.
+          schema: {type: integer, minimum: 1, maximum: 500, default: 100}
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the page before.
+          schema: {type: string}
+      responses:
+        '200':
+          description: One page of topics.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TopicPage'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/FeatureReadUnavailable'}
 
   /v1/codeq/admin/topics/{topicName}:
     parameters:
@@ -4407,6 +4454,16 @@ components:
           version: 1
           createdAt: '2026-12-25T10:00:00Z'
           updatedAt: '2026-12-25T10:00:00Z'
+    TopicPage:
+      type: object
+      required: [topics]
+      properties:
+        topics:
+          type: array
+          items: {$ref: '#/components/schemas/Topic'}
+        nextCursor:
+          description: The `cursor` for the next page. The last page has none.
+          type: string
 
     # ------------------------------------------------------------- schedules
 

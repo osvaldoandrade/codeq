@@ -114,9 +114,11 @@ func SetupMappings(app *Application) {
 
 		queues := admin(middleware.RequireScope(auth.ScopeQueuesRead))
 		queues.GET("/queues/:command/tasks", taskshttp.NewListTasksController(app.Scheduler).Handle)
-		// The topic controller reads the counters of the topics it manages.
-		counters := admin(middleware.RequireScope(auth.ScopeQueuesRead, auth.ScopeTopicsManage))
-		counters.GET("/queues/:command", taskshttp.NewQueueStatsController(app.Scheduler).Handle)
+		// The topic controller reads the list of the topics it manages, and the
+		// counters of their queues.
+		topicReads := admin(middleware.RequireScope(auth.ScopeQueuesRead, auth.ScopeTopicsManage))
+		topicReads.GET("/topics", topicHandler.List)
+		topicReads.GET("/queues/:command", taskshttp.NewQueueStatsController(app.Scheduler).Handle)
 		// The list covers every tenant with ?allTenants=true.
 		queueList := admin(middleware.OperatorForAllTenants(middleware.RequireScope(auth.ScopeQueuesRead)))
 		queueList.GET("/queues", taskshttp.NewQueuesAdminController(app.Scheduler).Handle)

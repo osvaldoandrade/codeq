@@ -196,6 +196,13 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 		"GET /v1/codeq/raft/status": {
 			{name: "malformed token", path: "/v1/codeq/raft/status", token: "wrong", code: domain.ErrUnauthorized},
 		},
+		"GET /v1/codeq/admin/topics": {
+			{name: "limit out of range", path: topics + "?limit=501", token: admin, code: domain.ErrInvalidRequest},
+			{name: "malformed cursor", path: topics + "?cursor=x", token: admin, code: domain.ErrInvalidRequest},
+			{name: "unknown parameter", path: topics + "?allTenants=true", token: admin, code: domain.ErrInvalidRequest},
+			{name: "limit given twice", path: topics + "?limit=1&limit=2", token: admin, code: domain.ErrInvalidRequest},
+			{name: "no administrator", path: topics, token: producer, code: domain.ErrForbidden},
+		},
 		"PUT /v1/codeq/admin/topics/:topicName": {
 			{name: "malformed body", path: topics + "/events", token: admin, body: malformed, code: domain.ErrInvalidRequest},
 			{name: "invalid name", path: topics + "/Not_A_Topic", token: admin, body: policy, code: domain.ErrValidationFailed},

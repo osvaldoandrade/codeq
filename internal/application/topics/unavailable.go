@@ -26,6 +26,11 @@ func (s *unavailableStore) Get(context.Context, string, string) (queuetopic.Topi
 	return queuetopic.Topic{}, &queuetopic.UnavailableError{Reason: s.reason}
 }
 
+// List fails closed because this store has no safe persistence path.
+func (s *unavailableStore) List(context.Context, string, int, string) (queuetopic.Page, error) {
+	return queuetopic.Page{}, &queuetopic.UnavailableError{Reason: s.reason}
+}
+
 // Delete fails closed because this store has no safe persistence path.
 func (s *unavailableStore) Delete(context.Context, string, string) error {
 	return &queuetopic.UnavailableError{Reason: s.reason}

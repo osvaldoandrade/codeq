@@ -17,7 +17,8 @@ const (
 
 	// ScopeSchedulesManage opens the recurring schedules.
 	ScopeSchedulesManage = "codeq:schedules:manage"
-	// ScopeQueuesRead opens the counters and the task listings of the queues.
+	// ScopeQueuesRead opens the counters and the task listings of the queues, the
+	// list of the topics and the audit trail.
 	ScopeQueuesRead = "codeq:queues:read"
 	// ScopeQueuesManage is reserved for pausing, resuming and purging a queue.
 	// No route asks for it yet.

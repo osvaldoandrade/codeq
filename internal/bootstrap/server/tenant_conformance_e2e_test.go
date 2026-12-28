@@ -62,8 +62,10 @@ const (
 	// confOwn is a command only tenant B creates tasks for.
 	confOwn = "conf-own"
 
-	confTopic    = "conf-topic"
-	confSchedule = "conf-schedule"
+	// Tenant A has two topics, so its listing has a second page.
+	confTopic      = "conf-topic"
+	confOtherTopic = "conf-topic-2"
+	confSchedule   = "conf-schedule"
 	// Keys and the task ID tenant A chose. Tenant B uses the same ones.
 	confKey         = "conf-key"
 	confStreamKey   = "conf-stream-key"
@@ -157,8 +159,9 @@ func newIsolationWorld(t *testing.T) *isolationWorld {
 	parked := w.call(http.MethodPost, pathClaim, w.workerA, map[string]any{keyCommands: []string{confKeyed}})
 	w.expect(parked, http.StatusNoContent, "", "claim while the concurrency key is taken")
 
-	topic := w.call(http.MethodPut, pathAdmin+"/topics/"+confTopic, w.adminA, topicBody(20))
-	w.expect(topic, http.StatusCreated, "", "topic of tenant A")
+	for _, name := range []string{confTopic, confOtherTopic} {
+		w.expect(w.call(http.MethodPut, topicPath(name), w.adminA, topicBody(20)), http.StatusCreated, "", "topic of tenant A")
+	}
 	schedule := w.call(http.MethodPut, pathAdmin+"/schedules/"+confSchedule, w.adminA, scheduleBody("of-tenant-a"))
 	w.expect(schedule, http.StatusCreated, "", "schedule of tenant A")
 
@@ -288,6 +291,7 @@ func (w *isolationWorld) snapshot() map[string]string {
 	view := map[string]string{
 		"result of the finished task": read(pathTasks + "/" + w.tasks[taskDone] + "/result"),
 		"topic":                       read(pathAdmin + "/topics/" + confTopic),
+		"topic list":                  read(pathAdmin + "/topics"),
 		"schedule":                    read(pathAdmin + "/schedules/" + confSchedule),
 		"schedule list":               read(pathAdmin + "/schedules"),
 		"queue list":                  read(pathQueueList),
@@ -455,6 +459,7 @@ func isolationCases() map[string]isolationCase {
 		"GET /v1/codeq/tasks/:id":        {run: (*isolationWorld).readTaskCase},
 		"GET /v1/codeq/tasks/:id/result": {run: (*isolationWorld).readResultCase},
 
+		"GET /v1/codeq/admin/topics":               {run: (*isolationWorld).listTopicsCase},
 		"PUT /v1/codeq/admin/topics/:topicName":    {run: (*isolationWorld).putTopicCase},
 		"GET /v1/codeq/admin/topics/:topicName":    {run: (*isolationWorld).readTopicCase},
 		"DELETE /v1/codeq/admin/topics/:topicName": {run: (*isolationWorld).deleteTopicCase},
@@ -813,6 +818,14 @@ func (w *isolationWorld) readTopicCase() {
 func (w *isolationWorld) deleteTopicCase() {
 	path := func(name string) string { return topicPath(name) + "?deletionPolicy=Delete" }
 	w.expectAsMissing(w.adminB, objectCall{method: http.MethodDelete, path: path}, map[string]string{"topic": confTopic}, missingName())
+}
+
+func (w *isolationWorld) listTopicsCase() {
+	listing := pathAdmin + "/topics"
+	if got := w.sameAsTenantC(http.MethodGet, listing, nil); got.raw != `{"topics":[]}` {
+		w.t.Fatalf("topic list of tenant B: %s", got.raw)
+	}
+	w.expectNoCursor(listing + "?")
 }
 
 // -------------------------------------------------------------- schedules
