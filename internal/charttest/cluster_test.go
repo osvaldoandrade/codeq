@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -44,8 +45,8 @@ func clusterCommand(command string, args ...string) []string {
 }
 
 // The cluster of values-raft.yaml forms, serves through the Service for clients,
-// and loses nothing when its nodes are replaced, and when one of them loses its
-// volume.
+// and loses nothing when its nodes are replaced, when one of them loses its
+// volume, and when the cluster grows and shrinks.
 func TestCluster(t *testing.T) {
 	// The README of the chart has its commands for this name and this namespace.
 	n := newNamespace(t, "codeq")
@@ -88,7 +89,9 @@ func TestCluster(t *testing.T) {
 	n.refused("the objects of this release are called codeq", clusterCommand("upgrade", "--set", "fullnameOverride=tasks")...)
 
 	load = api.startLoad("members")
-	servers = replaceANode(t, n, append(first, acknowledged...))
+	replaceANode(t, n, append(first, acknowledged...))
+	addNodes(t, n, append(first, acknowledged...))
+	servers = removeNodes(t, n)
 	acknowledged = load.finish(t)
 	complete(t, acknowledged, servers[0])
 	api.expectAll(t, append(first, acknowledged...), "COMPLETED")
@@ -101,14 +104,50 @@ func readmeBlocks(t *testing.T, heading string) []string {
 }
 
 // replaceANode takes the volume of a node away. The node is not a member again
-// before an operator says so, and then it gets every task from the others. It
-// returns a client of each node.
-func replaceANode(t *testing.T, n *namespace, finished []string) []*codeq {
+// before an operator says so, and then it gets every task from the others.
+func replaceANode(t *testing.T, n *namespace, finished []string) {
 	t.Helper()
 	n.restarted("codeq-2", func() { n.readme(readmeBlocks(t, "### A lost volume")[0]) })
-	servers := expectMembers(t, n, nodes)
-	servers[2].expectAll(t, finished, "COMPLETED")
-	return servers
+	expectMembers(t, n, nodes)[2].expectAll(t, finished, "COMPLETED")
+}
+
+const moreNodes = 5
+
+// addNodes makes a cluster of five. The new nodes have no setting that the others do
+// not have, and wait all the same until somebody runs the commands that Helm prints. One
+// of them starts again before that.
+func addNodes(t *testing.T, n *namespace, finished []string) {
+	t.Helper()
+	said := n.run("helm", clusterCommand("upgrade", "--set", fmt.Sprintf("replicaCount=%d", moreNodes))...)
+	commands := regexp.MustCompile(`codeq cluster add .*`).FindAllString(said, -1)
+	add := strings.Join(commands, "\n") + "\n"
+	if want := readmeBlocks(t, "## Scaling a cluster")[0]; add != want {
+		t.Fatalf("helm says\n%sand the README of the chart\n%s", add, want)
+	}
+	theyWait := func() {
+		for i, command := range commands {
+			n.waitForLog(podName(nodes+i), command)
+		}
+		expectMembers(t, n, nodes)
+	}
+	theyWait()
+	n.run("kubectl", "delete", "pod", podName(moreNodes-1))
+	theyWait()
+
+	n.readme(add)
+	n.run("kubectl", "rollout", "status", "statefulset/codeq", "--timeout", readyTimeout.String())
+	expectMembers(t, n, moreNodes)[moreNodes-1].expectAll(t, finished, "COMPLETED")
+}
+
+// removeNodes makes it a cluster of three again and returns a client of each node.
+func removeNodes(t *testing.T, n *namespace) []*codeq {
+	t.Helper()
+	n.readme(readmeBlocks(t, "## Scaling a cluster")[1])
+	n.run("helm", clusterCommand("upgrade", "--wait")...)
+	for i := nodes; i < moreNodes; i++ {
+		n.run("kubectl", "wait", "pod/"+podName(i), "--for=delete", "--timeout", readyTimeout.String())
+	}
+	return expectMembers(t, n, nodes)
 }
 
 // expectMembers requires that all pods are ready, and that they and nobody else

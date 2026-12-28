@@ -170,6 +170,15 @@ func (n *namespace) expectReady(count int) {
 	}
 }
 
+// waitForLog waits until the log of a pod has a text.
+func (n *namespace) waitForLog(pod, text string) {
+	n.t.Helper()
+	wait.Until(n.t, readyTimeout, "the log of "+pod+" to say "+text, func() bool {
+		log, err := n.try("kubectl", "logs", pod)
+		return err == nil && strings.Contains(log, text)
+	})
+}
+
 // report prints what there is to know about a test that failed.
 func (n *namespace) report() {
 	for _, about := range [][]string{

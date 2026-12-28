@@ -276,11 +276,36 @@ with the command that adds it.
 
 ## Scaling a cluster
 
-Choose 3 or 5 when you install. A node that a higher `replicaCount` adds later is
-not a member of the cluster: it gets no tasks and does not become ready. A lower
-one takes nodes away that the others still count on for a majority. The way to
-change the members of a cluster that runs comes with
-[#784](https://github.com/osvaldoandrade/codeq/issues/784).
+The commands are for a release called `codeq` in the namespace `codeq`. Change the
+number of nodes in an upgrade of its own, while all of them are ready.
+
+**From three to five.** Upgrade with `replicaCount: 5`, and without `--wait`, which
+would wait for the new nodes while they wait for you. Then add them. Helm prints the
+commands with the names of your release, and each new node has its own in its log:
+
+```bash
+codeq cluster add codeq-3 --raft-addr codeq-3.codeq-headless.codeq.svc:7000 --http-addr http://codeq-3.codeq-headless.codeq.svc:8080
+codeq cluster add codeq-4 --raft-addr codeq-4.codeq-headless.codeq.svc:7000 --http-addr http://codeq-4.codeq-headless.codeq.svc:8080
+```
+
+Each one ends when the node has all the tasks and a vote.
+
+**From five to three.** The pods with the highest numbers go, so take these nodes
+out of the cluster first, and then upgrade with `replicaCount: 3`:
+
+```bash
+codeq cluster remove codeq-4
+codeq cluster remove codeq-3
+```
+
+The chart cannot see whether you did. If you forget it, the cluster still counts
+five nodes, and the three that are left are just the majority: writes stop whenever
+one of them restarts. The two commands still work while all three run. If one of
+them does not come back, upgrade with `replicaCount: 5` again; the volumes of the
+nodes that went are still there.
+
+Delete the claims of nodes that you do not want back. One that comes back with its
+old volume has to be added like a new one.
 
 ## Upgrades
 
