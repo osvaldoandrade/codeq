@@ -71,19 +71,13 @@ type TaskRepository interface {
 	// Get fails with domain.ErrTaskNotFound, or with domain.ErrTaskExpired
 	// for a task that is stored and past its deadline.
 	Get(ctx context.Context, taskID string) (*domain.Task, error)
-	// AdminQueues counts the queue entries of one tenant, by command and
-	// queue, and names its paused queues. It counts no entry of another tenant.
-	AdminQueues(ctx context.Context, tenantID string) (map[string]any, error)
-	// AdminQueuesAllTenants does the same for every tenant. It is
-	// the one listing that crosses tenants, so only the view of an operator
-	// may ask for it (ADR 0018 rule 4).
-	AdminQueuesAllTenants(ctx context.Context) (map[string]any, error)
 	QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error)
 	// ListQueues returns the queues that have a task or are paused, in the order
 	// of their tenants and then of their commands: up to query.Limit of them,
 	// resuming after query.Cursor. It lists no queue of another tenant, unless
-	// query asks for all tenants, and what AdminQueuesAllTenants says about that
-	// holds here too. It fails with domain.ErrInvalidCursor.
+	// query asks for all tenants. That is the one listing that crosses tenants, so
+	// only the view of an operator may ask for it (ADR 0018 rule 4). It fails with
+	// domain.ErrInvalidCursor.
 	ListQueues(ctx context.Context, query domain.QueueQuery) (*domain.QueuePage, error)
 	// ListTasks returns up to limit tasks of one (cmd, tenant) queue state,
 	// resuming after cursor (empty for the first page). See ADR 0005. It lists

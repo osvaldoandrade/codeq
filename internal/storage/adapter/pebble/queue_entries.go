@@ -216,20 +216,10 @@ func (q queueEntries) each(lower, upper []byte, visit func(entry queuekey.Entry)
 var queueStates = [...]domain.QueueState{domain.QueueStateReady, domain.QueueStateDelayed, domain.QueueStateInProgress, domain.QueueStateDLQ}
 
 // eachQueued calls visit with every entry of a queue, whatever its state is. The
-// entry is valid until visit returns. All of them are read at one moment: a task
-// that goes from one state to another meanwhile is met exactly once.
-func (d *DB) eachQueued(cmd domain.Command, tenantID string, visit func(entry queuekey.Entry)) error {
-	it, err := d.Iter(nil, nil)
-	if err != nil {
-		return err
-	}
-	defer it.Close()
-	return d.eachQueuedBy(it, cmd, tenantID, visit)
-}
-
-// eachQueuedBy does the same with an iterator of the caller, which can go from one
-// queue to the next and sees all of them as they were when it was opened.
-func (d *DB) eachQueuedBy(it *pebbledb.Iterator, cmd domain.Command, tenantID string, visit func(entry queuekey.Entry)) error {
+// entry is valid until visit returns. The iterator can go from one queue to the next,
+// and sees all of them as they were when the caller opened it: a task that goes from
+// one state to another meanwhile is met exactly once.
+func (d *DB) eachQueued(it *pebbledb.Iterator, cmd domain.Command, tenantID string, visit func(entry queuekey.Entry)) error {
 	for _, state := range queueStates {
 		queue := d.entriesOf(cmd, tenantID, state)
 		it.SetBounds(queue.bounds()) // it still sees the store as it was at first

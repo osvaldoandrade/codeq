@@ -164,7 +164,7 @@ func PrefixPendingPrio(cmd domain.Command, tenantID string, prio int) (lower, up
 }
 
 // PrefixPendingAllPrios is the bound that walks every priority for a
-// (cmd, tenant) in one scan — used by AdminQueues / QueueStats.
+// (cmd, tenant) in one scan.
 func PrefixPendingAllPrios(cmd domain.Command, tenantID string) (lower, upper []byte) {
 	base := queueBase(cmd, tenantID) + segPending
 	return []byte(base), prefixUpper([]byte(base))

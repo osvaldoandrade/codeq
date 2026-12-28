@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -62,8 +63,8 @@ func TestNarrowScopesDoTheirJob(t *testing.T) {
 		s.t = t
 		token := only(auth.ScopeQueuesRead)
 		id := s.createTask(producer, command)
-		if list := s.call(http.MethodGet, pathAdminQueues, token, nil); list.status != http.StatusOK || list.raw != `{"codeq:q:narrow:tenant-a:pending:0":1}` {
-			t.Fatalf("queues: %d %s", list.status, list.raw)
+		if queues := s.readyQueues(token, ""); !slices.Equal(queues, []string{command + " 1"}) {
+			t.Fatalf("queues: %q", queues)
 		}
 		if ready := s.readyDepth(token, command); ready != 1 {
 			t.Fatalf("counters: %v ready, want 1", ready)
@@ -108,9 +109,8 @@ func TestAllTenantsViewIsForOperators(t *testing.T) {
 	// The operator belongs to a tenant of its own, which has no queues.
 	operator := s.scopedToken("platform", []string{auth.ScopeOperator}, nil)
 
-	got := s.call(http.MethodGet, all, operator, nil)
-	if want := `{"codeq:q:view-b:tenant-b:pending:0":1,"codeq:q:view:tenant-a:pending:0":1,"codeq:q:view:tenant-b:pending:0":1}`; got.status != http.StatusOK || got.raw != want {
-		t.Fatalf("operator: %d %s, want %s", got.status, got.raw, want)
+	if got, want := s.readyQueues(operator, everyTenant), []string{"tenant-a view 1", "tenant-b view 1", "tenant-b view-b 1"}; !slices.Equal(got, want) {
+		t.Fatalf("operator: %q, want %q", got, want)
 	}
 	for name, token := range map[string]string{
 		"an administrator":                      s.adminToken(isoTenantA),
@@ -126,8 +126,8 @@ func TestAllTenantsViewIsForOperators(t *testing.T) {
 	}
 	// The scope widens this one view and nothing else.
 	both := s.scopedToken(isoTenantA, []string{auth.ScopeOperator, auth.ScopeQueuesRead}, nil)
-	if own := s.call(http.MethodGet, pathAdminQueues, both, nil); own.raw != `{"codeq:q:view:tenant-a:pending:0":1}` {
-		t.Fatalf("an operator that reads its own queues: %d %s", own.status, own.raw)
+	if own := s.readyQueues(both, ""); !slices.Equal(own, []string{"view 1"}) {
+		t.Fatalf("an operator that reads its own queues: %q", own)
 	}
 	s.checked.Allow("allTenants") // the counters ignore it
 	if stats := s.call(http.MethodGet, pathAdminQueues+"/view-b?allTenants=true", both, nil); stats.status != http.StatusOK || stats.body["ready"] != float64(0) {

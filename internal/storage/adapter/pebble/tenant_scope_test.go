@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
 	"strconv"
 	"strings"
 	"testing"
@@ -25,31 +24,19 @@ const (
 	scopeWorker  = "worker-1"
 )
 
-// queueCounts reads AdminQueues for tenant as plain counts, and holds ListQueues to
-// them.
+// queueCounts returns the numbers in the list of the queues of one tenant.
 func queueCounts(t *testing.T, repo repository.TaskRepository, tenant string) map[string]int64 {
 	t.Helper()
-	raw, err := repo.AdminQueues(context.Background(), tenant)
-	if err != nil {
-		t.Fatalf("AdminQueues(%q): %v", tenant, err)
-	}
-	return sameCounts(t, repo, raw, domain.QueueQuery{TenantID: tenant})
+	return listedCounts(t, repo, domain.QueueQuery{TenantID: tenant})
 }
 
-// sameCounts returns the counts of an old listing, after it has compared them with
-// what ListQueues answers to query, page by page.
-func sameCounts(t *testing.T, repo repository.TaskRepository, raw map[string]any, query domain.QueueQuery) map[string]int64 {
+// listedCounts reads a list of queues to its last page and returns its numbers by
+// labels such as "render:tenant-a:ready:0", "render:tenant-a:dlq" and
+// "render:tenant-a:paused". The tenant is not in the label when a queue has none.
+func listedCounts(t *testing.T, repo repository.TaskRepository, query domain.QueueQuery) map[string]int64 {
 	t.Helper()
-	out := make(map[string]int64, len(raw))
-	for label, v := range raw {
-		n, ok := v.(int64)
-		if !ok {
-			t.Fatalf("count of %s is %T, want int64", label, v)
-		}
-		out[label] = n
-	}
-	query.Limit = 1 + len(out)/8
-	listed := map[string]int64{}
+	query.Limit = 20
+	counts := map[string]int64{}
 	for _, q := range listedQueues(t, repo, query) {
 		tenant := query.TenantID
 		if query.AllTenants {
@@ -57,29 +44,30 @@ func sameCounts(t *testing.T, repo repository.TaskRepository, raw map[string]any
 		} else if q.TenantID != "" {
 			t.Errorf("the list of one tenant names the tenant %q", q.TenantID)
 		}
-		label := "codeq:q:" + string(q.Command)
-		if tenant != "" {
-			label += ":" + tenant
-		}
+		label := queueLabel(string(q.Command), tenant)
 		add := func(state string, n int64) {
 			if n > 0 {
-				listed[label+":"+state] += n
+				counts[label+":"+state] += n
 			}
 		}
 		for _, p := range q.ReadyByPriority {
-			add("pending:"+strconv.Itoa(p.Priority), p.Count)
+			add("ready:"+strconv.Itoa(p.Priority), p.Count)
 		}
 		add("delayed", q.Delayed)
-		add("inprog", q.InProgress)
+		add("inProgress", q.InProgress)
 		add("dlq", q.DLQ)
 		if q.Paused {
 			add("paused", 1)
 		}
 	}
-	if !maps.Equal(listed, out) {
-		t.Errorf("the list of the queues has the counts %v, want %v", listed, out)
+	return counts
+}
+
+func queueLabel(command, tenant string) string {
+	if tenant == "" {
+		return command
 	}
-	return out
+	return command + ":" + tenant
 }
 
 // seedTenantQueues gives tenant A ready, delayed, in-progress and
@@ -123,15 +111,15 @@ func assertQueueCountsAreTenantScoped(t *testing.T, repo repository.TaskReposito
 	seedTenantQueues(t, repo)
 
 	wantA := map[string]int64{
-		"codeq:q:render:tenant-a:pending:0": 2,
-		"codeq:q:render:tenant-a:pending:7": 1,
-		"codeq:q:render:tenant-a:delayed":   1,
-		"codeq:q:encode:tenant-a:inprog":    1,
-		"codeq:q:export:tenant-a:dlq":       1,
+		"render:tenant-a:ready:0":    2,
+		"render:tenant-a:ready:7":    1,
+		"render:tenant-a:delayed":    1,
+		"encode:tenant-a:inProgress": 1,
+		"export:tenant-a:dlq":        1,
 	}
 	wantB := map[string]int64{
-		"codeq:q:render:tenant-b:pending:0":  1,
-		"codeq:q:billing:tenant-b:pending:3": 1,
+		"render:tenant-b:ready:0":  1,
+		"billing:tenant-b:ready:3": 1,
 	}
 	for tenant, want := range map[string]map[string]int64{scopeTenantA: wantA, scopeTenantB: wantB} {
 		got := queueCounts(t, repo, tenant)
@@ -152,11 +140,11 @@ func assertQueueCountsAreTenantScoped(t *testing.T, repo repository.TaskReposito
 	}
 }
 
-func TestAdminQueuesCountsOnlyTheTenant(t *testing.T) {
+func TestTheQueueListCountsOnlyTheTenant(t *testing.T) {
 	assertQueueCountsAreTenantScoped(t, NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5))
 }
 
-func TestShardedAdminQueuesCountsOnlyTheTenant(t *testing.T) {
+func TestTheQueueListOfAllShardsCountsOnlyTheTenant(t *testing.T) {
 	shards := make([]*TaskRepository, 3)
 	for i := range shards {
 		shards[i] = NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
@@ -164,10 +152,10 @@ func TestShardedAdminQueuesCountsOnlyTheTenant(t *testing.T) {
 	assertQueueCountsAreTenantScoped(t, mustShardedTasks(shards))
 }
 
-// TestAdminQueuesSkipsCommandsOfOtherTenants walks a keyspace where the
+// TestTheQueueListSkipsCommandsOfOtherTenants walks a keyspace where the
 // tenant's commands sit between commands only other tenants use, including
 // names that share a prefix with the tenant's own.
-func TestAdminQueuesSkipsCommandsOfOtherTenants(t *testing.T) {
+func TestTheQueueListSkipsCommandsOfOtherTenants(t *testing.T) {
 	ctx := context.Background()
 	repo := NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
 	for _, q := range []struct{ cmd, tenant string }{
@@ -184,7 +172,7 @@ func TestAdminQueuesSkipsCommandsOfOtherTenants(t *testing.T) {
 		}
 	}
 	got := queueCounts(t, repo, scopeTenantA)
-	if len(got) != 2 || got["codeq:q:render:tenant-a:pending:0"] != 1 || got["codeq:q:render.v2:tenant-a:pending:0"] != 1 {
+	if len(got) != 2 || got["render:tenant-a:ready:0"] != 1 || got["render.v2:tenant-a:ready:0"] != 1 {
 		t.Fatalf("tenant A sees %v, want its two commands", got)
 	}
 	for label := range queueCounts(t, repo, scopeTenantB) {
@@ -192,7 +180,7 @@ func TestAdminQueuesSkipsCommandsOfOtherTenants(t *testing.T) {
 			t.Fatalf("tenant B sees %s", label)
 		}
 	}
-	if legacy := queueCounts(t, repo, ""); len(legacy) != 1 || legacy["codeq:q:legacy:pending:0"] != 1 {
+	if legacy := queueCounts(t, repo, ""); len(legacy) != 1 || legacy["legacy:ready:0"] != 1 {
 		t.Fatalf("tenant-less bucket sees %v, want only its own entry", legacy)
 	}
 }

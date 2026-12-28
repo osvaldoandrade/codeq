@@ -89,14 +89,9 @@ type SchedulerService interface {
 	// the task and changes nothing. It fails with domain.ErrTaskNotFound,
 	// domain.ErrTaskAlreadyFinished, or what WithCancellation refuses it with.
 	CancelTask(ctx context.Context, cancel coretask.Cancel) (*domain.Task, error)
-	// AdminQueues counts the queue entries of one tenant.
-	AdminQueues(ctx context.Context, tenantID string) (map[string]any, error)
-	// AdminQueuesAllTenants counts the queue entries of every tenant. The
-	// caller must be an operator (ADR 0018 rule 4).
-	AdminQueuesAllTenants(ctx context.Context) (map[string]any, error)
 	QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error)
 	// ListQueues returns one page of the queues that have a task or are paused.
-	// Whoever asks for those of all tenants must be an operator.
+	// Whoever asks for those of all tenants must be an operator (ADR 0018 rule 4).
 	ListQueues(ctx context.Context, query domain.QueueQuery) (*domain.QueuePage, error)
 	// ListTasks returns one page of the tasks in a queue state that carry
 	// every entry of metadata; an empty metadata lists them all. A page with a
@@ -526,16 +521,6 @@ func (s *schedulerService) sendEndCallback(ctx context.Context, t *domain.Task) 
 func (s *schedulerService) GetTask(ctx context.Context, id string) (*domain.Task, error) {
 	task, err := s.repo.Get(ctx, id)
 	return task, expiredIsUnknown(err)
-}
-
-// AdminQueues counts the queue entries of one tenant.
-func (s *schedulerService) AdminQueues(ctx context.Context, tenantID string) (map[string]any, error) {
-	return s.repo.AdminQueues(ctx, tenantID)
-}
-
-// AdminQueuesAllTenants counts the queue entries of every tenant.
-func (s *schedulerService) AdminQueuesAllTenants(ctx context.Context) (map[string]any, error) {
-	return s.repo.AdminQueuesAllTenants(ctx)
 }
 
 func (s *schedulerService) QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error) {

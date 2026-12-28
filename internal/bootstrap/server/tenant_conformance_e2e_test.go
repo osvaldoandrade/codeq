@@ -299,8 +299,7 @@ func (w *isolationWorld) snapshot() map[string]string {
 		"topic":                       read(pathAdmin + "/topics/" + confTopic),
 		"schedule":                    read(pathAdmin + "/schedules/" + confSchedule),
 		"schedule list":               read(pathAdmin + "/schedules"),
-		"queue list":                  read(pathQueueList),
-		"queue counts":                read(pathAdminQueues),
+		"queue list":                  read(pathAdminQueues),
 		keyTrail:                      read(pathAudit),
 		replayOfKey:                   replay(map[string]any{keyCommand: confReady, keyIdempotency: confKey}),
 		replayOfStreamKey:             replay(map[string]any{keyCommand: confReady, keyIdempotency: confStreamKey}),
@@ -946,12 +945,10 @@ func (w *isolationWorld) listSchedulesCase() {
 // queueListCase: nothing of tenant A is in the lists of tenant B, and a cursor from
 // tenant A's list is no cursor for it.
 func (w *isolationWorld) queueListCase() {
-	for path, empty := range map[string]string{pathAdminQueues: `{}`, pathQueueList: `{"queues":[]}`} {
-		if got := w.sameAsTenantC(http.MethodGet, path, nil); got.raw != empty {
-			w.t.Fatalf("queue list of tenant B at %s: %s", path, got.raw)
-		}
+	if got := w.sameAsTenantC(http.MethodGet, pathAdminQueues, nil); got.raw != noQueues {
+		w.t.Fatalf("queue list of tenant B: %s", got.raw)
 	}
-	w.expectNoCursor(pathQueueList)
+	w.expectNoCursor(pathAdminQueues + "?allTenants=false")
 }
 
 // expectNoCursor requires that the cursor of tenant A's first page of a listing gets

@@ -72,7 +72,7 @@ out a change calls the others with the token of the request, so all nodes have t
 the same tokens.
 
 ```bash
-curl 'http://localhost:8080/v1/codeq/admin/queues?format=list&allTenants=true' \
+curl 'http://localhost:8080/v1/codeq/admin/queues?allTenants=true' \
   -H 'Authorization: Bearer <operator-token>'
 ```
 

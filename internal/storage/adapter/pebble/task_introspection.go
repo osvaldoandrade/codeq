@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -71,7 +70,7 @@ func (c *queueCounter) stats(ctx context.Context, cmd domain.Command, tenantID s
 	}
 	var ready [coretask.MaxPriority + 1]int64
 	for i, shard := range c.shards {
-		if err := shard.db.eachQueuedBy(c.its[i], cmd, tenantID, func(entry queuekey.Entry) {
+		if err := shard.db.eachQueued(c.its[i], cmd, tenantID, func(entry queuekey.Entry) {
 			*counts[entry.State]++
 			if entry.State == domain.QueueStateReady {
 				ready[entry.Priority]++
@@ -88,107 +87,6 @@ func (c *queueCounter) stats(ctx context.Context, cmd domain.Command, tenantID s
 	var err error
 	stats.DispatchStats, err = dispatchStats(ctx, c.shards, cmd, tenantID, stats.Ready)
 	return stats, err
-}
-
-// AdminQueues counts the queue entries of one tenant per command and queue.
-// Queue keys are ordered by command and then by tenant, so the walk seeks to
-// the tenant's entries of each command and skips the rest of that command:
-// its cost follows the number of commands and the tenant's own entries, and
-// it counts nothing that belongs to another tenant. The queues of an old
-// command with a slash lie elsewhere and are looked up by its name. The labels
-// keep the shape of the original Redis keys.
-//
-// The paused queues are in the list too (addPaused).
-func (r *TaskRepository) AdminQueues(ctx context.Context, tenantID string) (map[string]any, error) {
-	out := make(map[string]any)
-	r.addPaused(out, func(ref queueRef) bool { return ref.tenantID() == tenantID })
-	if err := r.db.eachPlainCommand(ctx, tenantID, func(entry queuekey.Entry) bool { countIn(out, entry); return true }); err != nil {
-		return nil, err
-	}
-	old, err := r.db.oldCommands()
-	if err != nil {
-		return nil, err
-	}
-	for _, cmd := range old {
-		if err := r.db.eachQueued(cmd, tenantID, func(entry queuekey.Entry) { countIn(out, entry) }); err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
-}
-
-// AdminQueuesAllTenants counts the queue entries of every tenant, with the
-// labels of AdminQueues. It reads every entry of the store, so it is for the
-// view of an operator and stops when nobody waits for it any more.
-func (r *TaskRepository) AdminQueuesAllTenants(ctx context.Context) (map[string]any, error) {
-	lower := []byte(pQueue)
-	it, err := r.db.Iter(lower, prefixUpper(lower))
-	if err != nil {
-		return nil, err
-	}
-	defer it.Close()
-
-	out := make(map[string]any)
-	r.addPaused(out, func(queueRef) bool { return true })
-	var entry queuekey.Entry
-	for valid := it.First(); valid; valid = past(it, entry) {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		var ok bool
-		if entry, ok = r.db.entryOf(it.Key()); ok {
-			countIn(out, entry)
-		}
-	}
-	return out, it.Error()
-}
-
-// addPaused adds each paused queue that wanted takes, as a label with the number 1.
-// The shard with the records of the paused queues does this for all shards. A queue
-// without a task has no other label.
-func (r *TaskRepository) addPaused(counts map[string]any, wanted func(queueRef) bool) {
-	for ref := range r.db.pausedHere().all() {
-		if wanted(ref) {
-			counts[queueLabel(string(ref.cmd), ref.tenantID())+":paused"] = int64(1)
-		}
-	}
-}
-
-// countIn adds one to the count of the entry's queue. A finished task is in
-// none.
-func countIn(counts map[string]any, entry queuekey.Entry) {
-	if entry.State == queuekey.Finished {
-		return
-	}
-	label := entryLabel(entry)
-	// A missing count reads as zero.
-	prev, _ := counts[label].(int64)
-	counts[label] = prev + 1
-}
-
-func queueLabel(command, tenantID string) string {
-	if tenantID == "" {
-		return "codeq:q:" + command
-	}
-	return "codeq:q:" + command + ":" + tenantID
-}
-
-// entryLabel names the queue of an entry as the Redis backend did, for example
-// "codeq:q:generate_master:acme:pending:0". Ready entries show their priority.
-func entryLabel(entry queuekey.Entry) string {
-	label := queueLabel(string(entry.Command), string(entry.Tenant))
-	switch entry.State {
-	case domain.QueueStateReady:
-		return label + ":pending:" + strconv.Itoa(entry.Priority)
-	case domain.QueueStateDelayed:
-		return label + ":delayed"
-	case domain.QueueStateInProgress:
-		return label + ":inprog"
-	case domain.QueueStateDLQ:
-		return label + ":dlq"
-	default:
-		return label
-	}
 }
 
 // CleanupExpired sweeps the ttl_index for entries older than `before`.
