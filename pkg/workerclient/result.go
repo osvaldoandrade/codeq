@@ -1,166 +1,181 @@
-// Package workerclient is the Go SDK for the codeq worker streaming
-// gRPC API. The high-level entry point is Client.Run, which opens a
-// long-lived bidirectional stream, authenticates once, and dispatches
-// claimed tasks to a user-provided Handler running on a configurable
-// number of concurrent slots. Phase 2 of the throughput refactor relies
-// on this client to bypass the per-call HTTP middleware tax.
 package workerclient
 
 import (
-	"time"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// Task is the unit of work the handler receives. It mirrors the
-// server-side domain.Task but exposes only the fields a handler
-// usually needs.
-type Task struct {
-	ID       string
-	Command  string
-	Payload  []byte
-	Priority int
-	// Attempts is the number of this delivery: 1 on the first one.
-	Attempts int
-	// MaxAttempts is how many times the task is delivered at most.
-	MaxAttempts int
-	// Deferrals is how many deliveries were given back unused, with Defer or
-	// Abandon or by the server. None of them is in Attempts.
-	Deferrals int
-	// MaxDeferrals bounds Deferrals. 0 means the default of the server.
-	MaxDeferrals int
-	TenantID     string
-	Webhook      string
-	LeaseUntil   string
-	CreatedAt    time.Time
-	ExpiresAt    *time.Time
-	// Metadata is what the producer says about the task next to its payload.
-	// It is the same on every delivery.
-	Metadata map[string]string
-	// TraceParent and TraceState are the W3C trace context the task was
-	// created in, or empty. The context of the handler continues it already;
-	// they are here for a handler that passes it on in its own way.
-	TraceParent string
-	TraceState  string
-	// DeadLetter says which task this one was made of, when the server added
-	// it to a dead-letter topic. It is nil on every other task.
-	DeadLetter *DeadLetter
-	// ConcurrencyKey is what the task has in common with other tasks of the
-	// queue, of which only so many are in progress at once. It is empty when the
-	// producer named none.
-	ConcurrencyKey string
-	// ConcurrencyLimit is how many that are, when the producer said so and not
-	// the topic. 0 otherwise.
-	ConcurrencyLimit int
+// Result is what a Handler returns: one of Completed, Failed, FailedWith,
+// Cancelled, Nack, NackWithBackoff and Defer. The zero Result is a mistake in the
+// handler. It gives the task back as NackWithBackoff does, with a reason that says
+// so.
+type Result struct {
+	kind         resultKind
+	body         any
+	reason       string
+	delaySeconds int
 }
 
-// DeadLetter is a task that failed in another queue of the tenant. It is still
-// there, until it is requeued, deleted or its retention ends.
-type DeadLetter struct {
-	SourceCommand string
-	TaskID        string
-	// Attempts is how often that task was delivered.
-	Attempts int
-	// Error is why it failed.
-	Error    string
-	FailedAt time.Time
-}
-
-// resultKind discriminates the ways a handler can dispose of a task.
+// resultKind tells the ways apart in which a handler can end its work on a task.
 type resultKind int
 
 const (
-	resultCompleted resultKind = iota
+	resultMissing resultKind = iota
+	resultCompleted
 	resultFailed
-	resultNacked
-	resultAbandoned
-	resultDeferred
 	resultCancelled
+	resultNacked
+	resultNackedWithBackoff
+	resultDeferred
 )
 
-// Result is what a Handler returns. Construct one with Completed, Failed,
-// Cancelled, Nack, Defer, or Abandon — the zero value is invalid and the client
-// will reject it.
-type Result struct {
-	kind         resultKind
-	body         map[string]any
-	err          string
-	delaySeconds int
-	backoff      bool
-	reason       string
-}
+// Completed ends a task that is done. body becomes its result, and the producer
+// reads it. It has to encode to a JSON object: a struct, a map with string keys, or
+// a json.RawMessage with an object in it. nil means that there is no result.
+//
+// The server cannot store anything else, and nothing over its limits.maxBodyBytes.
+// The task ends as with Failed then, with a reason that says so: the next delivery
+// would do the work again and fail the same way.
+func Completed(body any) Result { return Result{kind: resultCompleted, body: body} }
 
-// endings are the results that end a task, with the status it then has. The
-// others give it back.
-var endings = map[resultKind]domain.TaskStatus{
-	resultCompleted: domain.StatusCompleted,
-	resultFailed:    domain.StatusFailed,
-	resultCancelled: domain.StatusCancelled,
-}
+// Failed ends a task as failed, whatever its attempts: no retry can help it. It
+// goes to the dead-letter queue, from where an administrator can requeue it. For a
+// run that may succeed the next time return NackWithBackoff.
+func Failed(reason string) Result { return Result{kind: resultFailed, reason: reason} }
 
-func (r Result) ends() bool {
-	_, ends := endings[r.kind]
-	return ends
-}
-
-// Completed marks a task done with an optional result payload. The
-// payload is JSON-encoded by the server; pass nil for "no payload".
-func Completed(body map[string]any) Result {
-	return Result{kind: resultCompleted, body: body}
-}
-
-// Failed ends a task as failed with a human-readable error, whatever its
-// attempts: no retry can help it. The task goes to the dead-letter queue, from
-// where an administrator can requeue it. For a run that may succeed the next
-// time return Nack.
-func Failed(err string) Result {
-	return Result{kind: resultFailed, err: err}
+// FailedWith is Failed with a result, for a producer that wants to know more than
+// the reason. body follows the rules of Completed.
+func FailedWith(reason string, body any) Result {
+	return Result{kind: resultFailed, reason: reason, body: body}
 }
 
 // Cancelled ends a task that the handler stopped because somebody had asked to
-// cancel it: the cause of its context is ErrCancelRequested. The error of the
-// task is the reason of the cancel. For any other task the server refuses the
-// result, which the client logs, and the task comes back when its lease ends; a
-// handler that stops for a reason of its own returns Nack or Defer.
-//
-// Cancelled needs a server of v0.7.0 or later, as every cancel does.
-func Cancelled() Result {
-	return Result{kind: resultCancelled}
-}
+// cancel it: the cause of its context is ErrCancelRequested. For any other task it
+// is a mistake in the handler, and the task goes back as with NackWithBackoff.
+func Cancelled() Result { return Result{kind: resultCancelled} }
 
-// Nack gives back a task whose run failed: it returns to the queue after
-// delaySeconds. The delivery counts, and after the last one, Task.MaxAttempts,
-// the task goes to the dead-letter queue with reason as its error.
-// delaySeconds<0 is clamped to 0.
+// Nack gives back a task whose run failed. It can be claimed again after
+// delaySeconds. The delivery counts, and after the last one, Task.MaxAttempts, the
+// task goes to the dead-letter queue with reason as its error. A negative delay
+// means none.
 func Nack(delaySeconds int, reason string) Result {
-	if delaySeconds < 0 {
-		delaySeconds = 0
-	}
-	return Result{kind: resultNacked, delaySeconds: delaySeconds, reason: reason}
+	return Result{kind: resultNacked, delaySeconds: max(delaySeconds, 0), reason: reason}
 }
 
-// NackWithBackoff is Nack with the delay left to the server, which computes it
-// from its backoff policy and Task.Attempts. A server older than v0.6.0 does
-// not know the request and makes the task claimable at once.
+// NackWithBackoff is Nack with the delay left to the server, which computes it from
+// the retry policy of the topic and Task.Attempts.
 func NackWithBackoff(reason string) Result {
-	return Result{kind: resultNacked, backoff: true, reason: reason}
+	return Result{kind: resultNackedWithBackoff, reason: reason}
 }
 
-// Defer gives back a task the handler did not run, for example because a
-// resource it needs is busy: the task returns to the queue after delaySeconds
-// and the delivery does not count against Task.MaxAttempts. A task can be
-// deferred Task.MaxDeferrals times; after that a Defer counts as a Nack does.
-// reason goes to the log of the server. delaySeconds<0 is clamped to 0.
-//
-// Defer needs a server of v0.6.0 or later. An older one answers an error
-// event, which the client logs, and the task comes back when its lease ends.
+// Defer gives back a task that the handler did not run, for example because the
+// process has no room for it. It can be claimed again after delaySeconds, and the
+// delivery does not count. After Task.MaxDeferrals of them a Defer counts as a Nack
+// does. reason is kept in the attempt log of the task. A negative delay means none.
 func Defer(delaySeconds int, reason string) Result {
 	return Result{kind: resultDeferred, delaySeconds: max(delaySeconds, 0), reason: reason}
 }
 
-// Abandon is Defer without a delay: the task goes straight back to pending,
-// another worker can claim it immediately, and the delivery does not count.
-// Used by workers that are shutting down cleanly mid-task.
-func Abandon() Result {
-	return Result{kind: resultAbandoned}
+// Abandon is Defer without a delay and without a reason.
+//
+// Deprecated: Defer(0, "") does the same. v1.0.0 removes Abandon.
+func Abandon() Result { return Defer(0, "") }
+
+// outcome is what the server is told about a task.
+type outcome struct {
+	kind resultKind
+	// body is a JSON object, or nil.
+	body         []byte
+	reason       string
+	delaySeconds int
+}
+
+const (
+	// maxReason is how long a reason can be, in bytes. A longer one is cut, so that
+	// no error text of a handler is refused for its length.
+	maxReason = 64 << 10
+
+	missingReason = "the handler gave no reason"
+)
+
+var errMissingResult = errors.New("the handler returned no result, but the zero value of workerclient.Result")
+
+// outcome returns what the server is told, and an error when that is not what the
+// handler has returned.
+func (r Result) outcome() (outcome, error) {
+	o := outcome{kind: r.kind, reason: shortened(r.reason), delaySeconds: r.delaySeconds}
+	switch r.kind {
+	case resultMissing:
+		return outcome{kind: resultNackedWithBackoff, reason: errMissingResult.Error()}, errMissingResult
+	case resultCompleted, resultFailed:
+		body, err := encodeObject(r.body)
+		if err != nil {
+			return o.withoutBody(err), err
+		}
+		o.body = body
+	case resultCancelled, resultNacked, resultNackedWithBackoff, resultDeferred:
+	}
+	if o.kind == resultFailed && o.reason == "" {
+		o.reason = missingReason // the server wants one
+	}
+	return o, nil
+}
+
+// withoutBody is the outcome of a task whose result the server cannot store.
+func (o outcome) withoutBody(why error) outcome {
+	reason := "the result was not stored: " + why.Error()
+	if o.reason != "" {
+		reason = o.reason + "; " + reason
+	}
+	return outcome{kind: resultFailed, reason: shortened(reason)}
+}
+
+// instead returns what to tell the server about a task when it has refused o with
+// err, and false when there is nothing else to say.
+func (o outcome) instead(err error) (outcome, bool) {
+	switch {
+	case o.body != nil && (errors.Is(err, domain.ErrPayloadTooLarge) || errors.Is(err, domain.ErrInvalidRequest)):
+		return o.withoutBody(err), true
+	case o.kind == resultCancelled && errors.Is(err, domain.ErrCancelNotRequested):
+		return outcome{kind: resultNackedWithBackoff, reason: "the handler returned Cancelled: " + err.Error()}, true
+	default:
+		return o, false
+	}
+}
+
+// failed reports whether the span of the run that ended so is that of a failure.
+func (o outcome) failed() bool {
+	return o.kind == resultFailed || o.kind == resultNacked || o.kind == resultNackedWithBackoff
+}
+
+// encodeObject returns v as a JSON object, and nil for a v that is nothing.
+func encodeObject(v any) ([]byte, error) {
+	if v == nil {
+		return nil, nil
+	}
+	body, err := json.Marshal(v)
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("it cannot be encoded: %w", err)
+	case bytes.Equal(body, []byte("null")): // a nil map or pointer
+		return nil, nil
+	case body[0] != '{':
+		return nil, fmt.Errorf("it is not a JSON object but a %T", v)
+	}
+	return body, nil
+}
+
+// shortened returns a reason as the server takes it. The text of an error can be long, and
+// can have bytes in it that are no text.
+func shortened(reason string) string {
+	reason = strings.ToValidUTF8(reason, "\uFFFD")
+	if len(reason) <= maxReason {
+		return reason
+	}
+	return strings.ToValidUTF8(reason[:maxReason], "")
 }

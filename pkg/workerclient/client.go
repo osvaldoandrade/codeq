@@ -1,3 +1,29 @@
+// Package workerclient runs the tasks of a codeQ server.
+//
+// A Client claims tasks, hands each one to a Handler and tells the server what
+// the handler returned. While a handler runs, the client keeps the lease of its
+// task, so a handler may take as long as it needs.
+//
+//	client, err := workerclient.New(workerclient.Config{
+//		HTTPBaseURL: "https://codeq.example.com",
+//		Token:       token,
+//		Commands:    []string{"send-email"},
+//		Concurrency: 8,
+//	})
+//	if err != nil {
+//		return err
+//	}
+//	defer client.Close()
+//	return client.Run(ctx, func(ctx context.Context, t workerclient.Task) workerclient.Result {
+//		if err := send(ctx, t.Payload); err != nil {
+//			return workerclient.NackWithBackoff(err.Error())
+//		}
+//		return workerclient.Completed(nil)
+//	})
+//
+// A task is delivered at least once. When a worker dies, or loses the server for
+// longer than its lease, another worker gets the task, so a handler has to bear
+// that a task was begun before.
 package workerclient
 
 import (
@@ -5,670 +31,332 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"math/rand/v2"
-	"slices"
+	"net/http"
+	"os"
+	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
-	"github.com/bytedance/sonic"
-	"go.opentelemetry.io/otel"
+	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/credentials/insecure"
 
-	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+	"github.com/osvaldoandrade/codeq/pkg/internal/remote"
 )
 
-// Handler processes one task and returns the disposition. Implementations
-// must be safe for concurrent invocation — Client.Run will fan out up to
-// Config.Concurrency calls in parallel.
+// Handler runs one task and returns what became of it. Run calls it from
+// Config.Concurrency goroutines at the same time.
 //
-// ctx is in the trace the task was created in. A program that has set a
-// tracer provider (otel.SetTracerProvider) gets one span around each call, a
-// child of the span that created the task. Without a provider nothing is
-// recorded, and the requests a handler makes with ctx still carry the trace.
+// ctx is in the trace that the task was created in. It does not end when Run is
+// told to stop: a handler has Config.DrainTimeout to finish then. It ends early
+// for one of three reasons, and context.Cause(ctx) says which:
 //
-// ctx ends when the handler returns, when Run ends, and when somebody asks to
-// cancel the task, possibly before the handler is called. In the last case its
-// cause is ErrCancelRequested, and a handler that stops for it returns
-// Cancelled. One that goes on returns what became of the work, and that is how
-// the task ends.
+//   - Somebody has asked to cancel the task. The cause is ErrCancelRequested. A
+//     handler that stops for it returns Cancelled. One that goes on returns what
+//     became of the work, and that is how the task ends.
+//   - The lease is lost. The cause is ErrLeaseLost. Another worker may have the
+//     task by now, and what the handler returns is dropped.
+//   - Run has waited for Config.DrainTimeout. The cause is why Run stops, such as
+//     that of its context. The task goes back to the queue and the delivery does
+//     not count, whatever the handler returns, unless that is Completed, or
+//     Cancelled for a task that somebody has asked to cancel.
+//
+// A handler that panics has failed: the client logs the panic with its stack, and
+// the task goes back as with NackWithBackoff.
 type Handler func(ctx context.Context, t Task) Result
 
-// Config controls Client behavior. Addr and Token are required; the
-// rest have sensible defaults documented per-field.
+// Config says where the server is, who the worker is and what it takes. Addr or
+// HTTPBaseURL is required, and Token or TokenSource. New refuses a setting that
+// would have no effect.
 type Config struct {
-	// Addr is the gRPC dial target of the codeq worker stream server
-	// (e.g. "localhost:9091"). Required.
+	// Addr is the worker stream of the server (workerStreamAddr), as host:port.
+	// Set either Addr or HTTPBaseURL.
+	//
+	// The nodes of a cluster are separated by commas. The client uses one
+	// connection. It begins with any of the nodes, goes on to the next one when a
+	// node does not answer, and to the leader when a node names it. In an
+	// installation that spreads the leaders of its shards over the nodes on
+	// purpose, each node hands out the tasks of its own shards only: run a client
+	// for each node there.
 	Addr string
 
-	// Token is the bearer token presented in Hello. Required.
+	// HTTPBaseURL is the URL of the HTTP API, such as https://codeq.example.com.
+	// It is for a server whose streams are off, which they are by default. The
+	// client then waits for tasks with long polls, one for each free handler.
+	// Several nodes are separated by commas, and the client goes on to the next
+	// one when a node does not answer.
+	HTTPBaseURL string
+
+	// Token goes with every request. Set either Token or TokenSource. The token of a
+	// worker needs the scopes codeq:claim, codeq:heartbeat, codeq:nack and
+	// codeq:result, and its eventTypes have to allow the Commands.
 	Token string
 
-	// WorkerID identifies this worker for lease ownership. If empty the
-	// server uses the JWT subject from Token.
+	// TokenSource returns the token, for tokens that end. The client asks for one
+	// before its first request, keeps it, and asks again when the server has
+	// refused it. refused is that token then, and empty the first time. A source
+	// that keeps its tokens must not return this one again.
+	//
+	// An error is an outage like any other for a worker: the client logs it and
+	// asks again after a pause. It never calls TokenSource twice at the same time.
+	TokenSource func(ctx context.Context, refused string) (token string, err error)
+
+	// WorkerID is the name under which the worker holds its leases, inside the
+	// tenant of its token: up to 255 printable ASCII characters. No two processes
+	// may share one. Without it the client makes one of the name of the host and a
+	// random part.
 	WorkerID string
 
-	// Commands restricts what this worker pulls. nil/empty means the
-	// commands that the token's eventTypes claim lists. "*" lists none, so
-	// with a token that has nothing else Commands is required: the server
-	// refuses a claim for no command, and Run returns the reason.
+	// Commands are the queues the worker takes tasks from. Without any it takes
+	// those that the eventTypes of its token list. "*" lists none, so a token
+	// with nothing else needs Commands, and Run returns the refusal otherwise.
 	Commands []string
 
-	// Concurrency is the number of in-flight tasks the client maintains.
-	// Defaults to 1. Each slot holds one Ready→Task(s)→Result(s) cycle.
+	// Concurrency is how many handlers run at the same time. Defaults to 1.
 	Concurrency int
 
-	// LeaseSeconds is sent on each Ready. 0 means "server default".
-	LeaseSeconds int
-
-	// BatchSize controls how many tasks each slot tries to claim per
-	// Ready, and how many Results coalesce into one ResultBatch. 0/1
-	// keeps the legacy single-task path (one Ready → one Task → one
-	// Result per cycle). >1 enables Phase 6 / Q2 batching: each cycle
-	// pulls up to BatchSize Tasks via Ready{count=BatchSize} → server
-	// replies with TaskBatch, and the resulting Results are sent back
-	// as one ResultBatch. Amortizes gRPC framing + Pebble commit cost
-	// across the batch. The server refuses a size over its
-	// limits.maxClaimBatch, 10 unless the operator changed it.
+	// BatchSize is how many tasks the client asks for at a time. They run one
+	// after another in the place of one handler, so it only pays for tasks that
+	// take milliseconds. Defaults to 1. The server refuses more than its
+	// limits.maxClaimBatch, which is 10 unless the operator changed it.
 	BatchSize int
 
-	// IdleBackoff is how long a slot waits before it asks for a task again
-	// when the server could not claim one, for example because another node
-	// leads. It doubles with every such answer in a row, up to 5s, and a
-	// task sets it back. Up to half of each wait is cut off at random. An
-	// empty queue is no reason to wait: the server answers when it has a
-	// task. Defaults to 50ms.
-	IdleBackoff time.Duration
+	// LeaseSeconds is how long the server waits for a sign of life from the
+	// worker before it gives the task to another one. It does not limit how long
+	// a handler takes, because the client renews the lease. 0 means the default
+	// of the server.
+	LeaseSeconds int
 
-	// TLS encrypts the connection. An empty &tls.Config{} trusts the CAs of
-	// the system. RootCAs names the CA of the server, and Certificates has the
-	// client's own certificate for a server that asks for one;
-	// GetClientCertificate can return one that is renewed while the client
-	// runs. TLS wins over transport credentials in DialOptions.
+	// DrainTimeout is how long Run waits for the handlers once its context has
+	// ended. Defaults to 25 seconds: Kubernetes kills a process 30 seconds after
+	// it has told it to stop. A negative one gives every task back at once.
+	DrainTimeout time.Duration
+
+	// OnSettled, if set, is called once for every handler that has returned, when
+	// it is known what became of its task. err is nil when the server has stored
+	// what the handler returned. Otherwise it says why not: the lease was lost
+	// (ErrLeaseLost), the server refused the result, the worker had to stop before
+	// the handler was done, or no answer came until then. The client logs these as
+	// well.
+	//
+	// Handlers that run at the same time have their calls at the same time. The
+	// next handler begins when OnSettled has returned.
+	OnSettled func(t Task, err error)
+
+	// TracerProvider records a span around each handler, as a child of the span
+	// that created the task. Defaults to otel.GetTracerProvider().
+	TracerProvider trace.TracerProvider
+
+	// TLS encrypts the connection. An empty &tls.Config{} trusts the CAs of the
+	// system, and so does an https URL without it. RootCAs names the CA of the
+	// server, and Certificates has the client's own certificate for a server that
+	// asks for one; GetClientCertificate can return one that is renewed while the
+	// client runs. TLS wins over transport credentials in DialOptions.
 	TLS *tls.Config
 
-	// Insecure says that the connection is meant to be in plaintext, as it is
-	// to a server on the same machine: the token and the payloads travel
-	// readable for everybody on the way. Without it, and without TLS and
-	// DialOptions, the connection is in plaintext too, and New logs a warning.
+	// Insecure says that the connection is meant to be in plaintext, as it is to
+	// a server on the same machine: the token and the payloads travel readable
+	// for everybody on the way. Without it New logs a warning about a connection in
+	// plaintext. It excludes TLS and an https URL.
 	Insecure bool
 
-	// DialOptions are forwarded to grpc.NewClient. When neither TLS nor
-	// Insecure is set, they have to bring the transport credentials.
+	// DialOptions are passed on to grpc.NewClient. They need Addr. When neither TLS
+	// nor Insecure is set, they have to bring the transport credentials.
 	DialOptions []grpc.DialOption
 
-	// Logger receives structured info/warn/error events. Defaults to
-	// slog.Default().
+	// HTTPTransport carries the requests to HTTPBaseURL. Clients with the same one
+	// share its connections, which helps a process with a client for each of many
+	// tenants. It brings its own TLS settings, so TLS has to be empty. Close does
+	// not close it.
+	HTTPTransport http.RoundTripper
+
+	// Logger defaults to slog.Default().
 	Logger *slog.Logger
+
+	// IdleBackoff has no effect.
+	//
+	// Deprecated: the client chooses its pauses itself. v1.0.0 removes IdleBackoff.
+	IdleBackoff time.Duration
+}
+
+var (
+	// ErrCancelRequested is the cause of the context of a handler when somebody
+	// has asked to cancel its task. context.Cause(ctx) wraps it, with the reason
+	// that was given.
+	ErrCancelRequested = errors.New("workerclient: somebody has asked to cancel the task")
+
+	// ErrLeaseLost is the cause of the context of a handler when its task is no
+	// longer the worker's, because the server has not heard from the worker for as
+	// long as the lease, or because the task was deleted.
+	ErrLeaseLost = errors.New("workerclient: the lease of the task is lost")
+
+	// ErrDraining was what Run returned when its node stopped.
+	//
+	// Deprecated: Run goes on at another node, and never returns it. v1.0.0 removes
+	// ErrDraining.
+	ErrDraining = errors.New("workerclient: the server hands out no more tasks on this stream")
+)
+
+// defaultDrainTimeout leaves 5 of the 30 seconds that Kubernetes gives a process to
+// what Run does after it.
+const defaultDrainTimeout = 25 * time.Second
+
+// Client is a worker. Make one with New, and end it with Close.
+type Client struct {
+	cfg    Config
+	remote *remote.Remote
+	timing timing
+	// open returns the transport for a run.
+	open func(*run) transport
+
+	// life ends with Close.
+	life context.Context
+	end  context.CancelCauseFunc
+
+	mu sync.Mutex
+	// running is closed when the Run that goes on has returned. It is nil without
+	// one.
+	running chan struct{}
+}
+
+// New checks the settings and returns a client. It does not connect: Run does.
+func New(cfg Config) (*Client, error) {
+	cfg.defaults()
+	if err := cfg.check(); err != nil {
+		return nil, err
+	}
+	server, err := remote.Settings{
+		Addr: cfg.Addr, HTTPBaseURL: cfg.HTTPBaseURL, Token: cfg.Token, TokenSource: cfg.TokenSource,
+		TLS: cfg.TLS, Insecure: cfg.Insecure, DialOptions: cfg.DialOptions, HTTPTransport: cfg.HTTPTransport, Logger: cfg.Logger,
+	}.Remote()
+	if err != nil {
+		return nil, fmt.Errorf("workerclient: %w", err)
+	}
+	c := &Client{cfg: cfg, remote: server, timing: usual}
+	c.open = func(r *run) transport {
+		if server.Streams != nil {
+			return newOverStream(r, server)
+		}
+		return newOverHTTP(cfg, server)
+	}
+	c.life, c.end = context.WithCancelCause(context.Background())
+	return c, nil
+}
+
+// check refuses what no server has to be asked about.
+func (c *Config) check() error {
+	hasAddr, hasURL := len(remote.SplitAddresses(c.Addr)) > 0, len(remote.SplitAddresses(c.HTTPBaseURL)) > 0
+	switch {
+	case !hasAddr && !hasURL:
+		return errors.New("workerclient: Addr or HTTPBaseURL is required")
+	case hasAddr && hasURL:
+		return errors.New("workerclient: Addr and HTTPBaseURL exclude each other, because a worker takes its tasks from one of them")
+	case !domain.ValidWorkerID(c.WorkerID):
+		return fmt.Errorf("workerclient: WorkerID has to be printable ASCII of at most %d characters", domain.MaxWorkerIDLength)
+	case !utf8.ValidString(strings.Join(c.Commands, "")):
+		return errors.New("workerclient: Commands has a name that is not UTF-8")
+	}
+	return nil
 }
 
 func (c *Config) defaults() {
-	if c.Concurrency <= 0 {
-		c.Concurrency = 1
+	c.Concurrency = max(c.Concurrency, 1)
+	c.BatchSize = max(c.BatchSize, 1)
+	c.LeaseSeconds = max(c.LeaseSeconds, 0)
+	if c.DrainTimeout == 0 {
+		c.DrainTimeout = defaultDrainTimeout
 	}
-	if c.IdleBackoff <= 0 {
-		c.IdleBackoff = 50 * time.Millisecond
-	}
-	if c.Logger == nil {
-		c.Logger = slog.Default()
-	}
-}
-
-// dialOptions returns the options to dial with: what secures the connection,
-// and what the caller adds. A later option wins over an earlier one, and the
-// order is such that credentials always win over plaintext.
-func (c *Config) dialOptions() ([]grpc.DialOption, error) {
-	plaintext := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
-	switch {
-	case c.TLS != nil && c.Insecure:
-		return nil, errors.New("workerclient: TLS and Insecure exclude each other")
-	case c.TLS != nil:
-		return append(slices.Clone(c.DialOptions), grpc.WithTransportCredentials(credentials.NewTLS(c.TLS))), nil
-	case c.Insecure:
-		return append(plaintext, c.DialOptions...), nil
-	case len(c.DialOptions) == 0:
-		c.Logger.Warn("the connection to codeQ is not encrypted: set TLS, or Insecure if that is meant", "addr", c.Addr)
-		return plaintext, nil
-	default:
-		return c.DialOptions, nil
+	if c.WorkerID = strings.TrimSpace(c.WorkerID); c.WorkerID == "" {
+		host, _ := os.Hostname() // the random part is a name too
+		c.WorkerID = newName(host)
 	}
 }
 
-// ErrDraining is what Run returns when the server has asked the worker to leave,
-// because its node stops or was taken out of the cluster. The handlers have returned
-// by then, and the server has answered their results. Call Run again after a short
-// pause: behind a load balancer it gets to another node.
-var ErrDraining = errors.New("workerclient: the server hands out no more tasks on this stream")
-
-// Client is the long-lived worker stream client. Use New to construct
-// one, Run to start dispatching tasks, and Close to release the
-// underlying connection.
-type Client struct {
-	cfg  Config
-	conn *grpc.ClientConn
+// newName returns a name for a worker that nobody else has, which says on which host the
+// worker runs.
+func newName(host string) string {
+	unique := uuid.NewString()[:8]
+	host = strings.Map(func(r rune) rune {
+		if r <= ' ' || r > '~' {
+			return '-'
+		}
+		return r
+	}, host)
+	return strings.TrimPrefix(host[:min(len(host), domain.MaxWorkerIDLength-1-len(unique))]+"-"+unique, "-")
 }
 
-// New dials the server and returns a Client ready for Run. The
-// connection stays open until Close is called.
-func New(cfg Config) (*Client, error) {
-	if cfg.Addr == "" {
-		return nil, errors.New("workerclient: Addr is required")
-	}
-	if cfg.Token == "" {
-		return nil, errors.New("workerclient: Token is required")
-	}
-	cfg.defaults()
-
-	opts, err := cfg.dialOptions()
-	if err != nil {
-		return nil, err
-	}
-	conn, err := grpc.NewClient(cfg.Addr, opts...)
-	if err != nil {
-		return nil, fmt.Errorf("workerclient: dial %s: %w", cfg.Addr, err)
-	}
-	return &Client{cfg: cfg, conn: conn}, nil
-}
-
-// Close releases the underlying gRPC connection. Safe to call multiple
-// times.
-func (c *Client) Close() error {
-	if c == nil || c.conn == nil {
-		return nil
-	}
-	return c.conn.Close()
-}
-
-// Run opens a stream, completes the Hello handshake, and dispatches
-// tasks to h until ctx is canceled or a fatal stream error occurs.
-// The returned error is the cause of termination — nil only when the
-// server cleanly closed the stream.
+// Run hands tasks to h until ctx ends, and then returns nil.
 //
-// Run ends with ErrDraining when the server stops. It asks for no more tasks then,
-// lets the handlers finish and reports their results. The server waits for them, but
-// not for ever (shutdown.gracePeriodSeconds). When it has ended the stream before, the
-// error wraps that reason too, and the tasks without a result go back to the queue.
+// Nothing that passes by itself ends it: a server that does not answer, a change
+// of the leader, a claim that fails. Run logs when that begins and when it is
+// over, and tries again after a pause that grows up to 5 seconds. The handlers go
+// on meanwhile, and what they return is delivered as soon as the server answers.
 //
-// A claim that the server refuses for good ends Run: a token without the scope
-// to claim, a command the token does not cover, or a BatchSize over the limit of
-// the server. The error has the code of the REST API, which errors.Is and
-// domain.CodeOf read. A refused result, nack or abandon is logged with its code;
-// the task goes back to the queue when its lease ends.
+// Once ctx has ended, Run takes no more tasks, gives those back that no handler
+// has begun, and waits for the handlers, for Config.DrainTimeout at most. Then it
+// ends their contexts, gives them a second to return, gives the tasks back that are
+// not done and returns. A handler that does not stop for that goes on running, and
+// what it returns is dropped.
 //
-// After any other failure of a claim Run asks again, see Config.IdleBackoff. It
-// logs once that claims fail and once that they work again. In a Raft cluster only
-// a node that leads hands out tasks. Run stays connected to its node while another
-// one leads, and gets tasks when its node does.
+// Run returns an error when the server refuses for good what the client asks for,
+// after it has waited for its handlers in the same way. errors.Is tells the reasons
+// apart: domain.ErrUnauthorized for a token that is not valid, and for one that
+// TokenSource has just returned; domain.ErrForbidden and
+// domain.ErrEventTypeNotAllowed for one that does not allow the claim; and
+// domain.ErrInvalidRequest for settings that are over a limit of the server.
+//
+// Run also returns an error, at once, when another Run of the client goes on, and
+// after Close.
 func (c *Client) Run(ctx context.Context, h Handler) error {
 	if h == nil {
-		return errors.New("workerclient: Handler is required")
+		return errors.New("workerclient: a Handler is required")
 	}
-	// The stream ends with Run, also when Run ends before the server does.
-	streamCtx, closeStream := context.WithCancel(ctx)
-	defer closeStream()
-	stream, err := workerpb.NewWorkerStreamClient(c.conn).Stream(streamCtx)
+	returned, err := c.begin()
 	if err != nil {
-		return fmt.Errorf("workerclient: open stream: %w", err)
-	}
-
-	sess := newSession(ctx, c.cfg, stream)
-	defer sess.closeWriter()
-	return sess.run(ctx, h)
-}
-
-// session bundles the per-Run mutable state. One session per Run call.
-// Sends are funneled through a single writer goroutine reading from
-// sendCh instead of a mutex around stream.Send: profile (Phase 6)
-// pinned the client-side sendMu at ~26% of the mutex profile under
-// 128-slot load, with the per-slot Ready/Result loops fighting each
-// other for the lock.
-type session struct {
-	cfg    Config
-	stream workerpb.WorkerStream_StreamClient
-	// batchCh delivers each Ready's response to one slot. For
-	// BatchSize<=1 the batch contains exactly one task (legacy single-
-	// task path). For BatchSize>1 it contains up to BatchSize tasks
-	// from a single TaskBatch — kept together so the slot can issue
-	// one ResultBatch in response without serial Send overhead. An empty
-	// batch says that the Ready brought nothing and has to be sent again.
-	batchCh chan []*heldTask
-	// ended is closed when the stream has ended.
-	ended chan struct{}
-	// drained is closed when the server has said that no more tasks come. The reader
-	// closes it.
-	drained chan struct{}
-	log     *slog.Logger
-	tracer  trace.Tracer
-	// held are the tasks that came through batchCh, for the cancels that come
-	// after them.
-	held heldTasks
-
-	// Only the reader uses these two. served says that a task has come on
-	// this stream, so the token has the scope to claim.
-	served bool
-	failed failures
-	// draw returns a random time below n, for the pauses of the slots. A test
-	// sets its own.
-	draw func(n time.Duration) time.Duration
-
-	ctx        context.Context
-	sendCh     chan *workerpb.WorkerEvent
-	sendErr    atomic.Pointer[error]
-	noMore     sync.Once // closes sendCh
-	writerDone chan struct{}
-}
-
-// sendChanBufferClient is sized to absorb a burst of Ready/Result
-// messages from every slot in flight. 256 keeps queueing latency low
-// while avoiding spurious context cancellations during gRPC flushes.
-const sendChanBufferClient = 256
-
-func newSession(ctx context.Context, cfg Config, stream workerpb.WorkerStream_StreamClient) *session {
-	s := &session{
-		cfg:        cfg,
-		stream:     stream,
-		batchCh:    make(chan []*heldTask),
-		ended:      make(chan struct{}),
-		drained:    make(chan struct{}),
-		log:        cfg.Logger,
-		tracer:     otel.Tracer(tracerName),
-		draw:       rand.N[time.Duration],
-		ctx:        ctx,
-		sendCh:     make(chan *workerpb.WorkerEvent, sendChanBufferClient),
-		writerDone: make(chan struct{}),
-	}
-	go s.writeLoop()
-	return s
-}
-
-func (s *session) writeLoop() {
-	defer close(s.writerDone)
-	for ev := range s.sendCh {
-		if s.sendErr.Load() != nil {
-			continue
-		}
-		if err := s.stream.Send(ev); err != nil {
-			cp := err
-			s.sendErr.Store(&cp)
-		}
-	}
-	// The server answers what it has got, and ends the stream after that.
-	_ = s.stream.CloseSend()
-}
-
-// closeWriter sends what is waiting and closes the worker's side of the stream.
-func (s *session) closeWriter() {
-	s.noMore.Do(func() { close(s.sendCh) })
-	<-s.writerDone
-}
-
-func (s *session) send(ev *workerpb.WorkerEvent) error {
-	if errPtr := s.sendErr.Load(); errPtr != nil {
-		return *errPtr
-	}
-	select {
-	case s.sendCh <- ev:
-		return nil
-	case <-s.ctx.Done():
-		return s.ctx.Err()
-	}
-}
-
-func (s *session) run(ctx context.Context, h Handler) error {
-	if err := s.handshake(); err != nil {
 		return err
 	}
-
-	// Reader fan-outs Task assignments into batchCh. The slot that sent a
-	// result, a nack, a defer or an abandon has already moved on when its ack
-	// arrives, so an ack is only looked at for a refusal to log.
-	readerErrCh := make(chan error, 1)
-	go func() {
-		readerErrCh <- s.readLoop(ctx)
-		close(s.ended)
-	}()
-
-	// N slots in parallel, each looping: Ready → Task → Handler → Result.
-	var wg sync.WaitGroup
-	wg.Add(s.cfg.Concurrency)
-	for range s.cfg.Concurrency {
-		go func() {
-			defer wg.Done()
-			s.slotLoop(ctx, h)
-		}()
+	defer returned()
+	if err := newRun(ctx, c, h).work(); err != nil {
+		return fmt.Errorf("workerclient: %w", err)
 	}
-	wg.Wait()
+	return nil
+}
 
-	// Slot loop only exits on ctx.Done, at the end of the stream, or when the
-	// server hands out no more tasks. In the last case the results of the
-	// handlers are on their way, and the server ends the stream when it has
-	// answered them. readerErrCh delivers the underlying cause.
-	leaves := s.isDrained()
-	if leaves {
-		s.closeWriter()
-	}
-	err := <-readerErrCh
+// begin makes room for a Run. The caller calls returned when it is over.
+func (c *Client) begin() (returned func(), err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	switch {
-	case ctx.Err() != nil && err == nil:
-		return ctx.Err()
-	case leaves && err != nil:
-		return fmt.Errorf("%w: %w", ErrDraining, err)
-	case leaves:
-		return ErrDraining
+	case c.life.Err() != nil:
+		return nil, fmt.Errorf("workerclient: %w", remote.ErrClosed)
+	case c.running != nil:
+		return nil, errors.New("workerclient: the client runs already: raise Config.Concurrency for more handlers")
 	}
-	return err
+	running := make(chan struct{})
+	c.running = running
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.running = nil
+		close(running)
+	}, nil
 }
 
-// isDrained says whether the server has said that no more tasks come.
-func (s *session) isDrained() bool {
-	select {
-	case <-s.drained:
-		return true
-	default:
-		return false
+// Close ends the client and a Run that goes on, without waiting for its handlers:
+// their contexts end and their tasks go back to the queue. To let them finish, end
+// the context of Run and wait until it has returned. Calling Close again does
+// nothing.
+func (c *Client) Close() error {
+	c.end(remote.ErrClosed)
+	c.mu.Lock()
+	running := c.running
+	c.mu.Unlock()
+	if running != nil {
+		<-running
 	}
-}
-
-func (s *session) handshake() error {
-	hello := &workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{
-		Hello: &workerpb.Hello{Token: s.cfg.Token, WorkerId: s.cfg.WorkerID},
-	}}
-	if err := s.send(hello); err != nil {
-		return fmt.Errorf("workerclient: send hello: %w", err)
-	}
-	ack, err := s.stream.Recv()
-	if err != nil {
-		return fmt.Errorf("workerclient: recv helloack: %w", err)
-	}
-	switch e := ack.Event.(type) {
-	case *workerpb.ServerEvent_HelloAck:
-		s.log.Debug("workerclient: hello ok",
-			"workerId", e.HelloAck.WorkerId,
-			"tenantId", e.HelloAck.TenantId)
-		return nil
-	case *workerpb.ServerEvent_Error:
-		return fmt.Errorf("workerclient: server rejected hello: %s (%s)",
-			e.Error.Message, e.Error.Code)
-	default:
-		return fmt.Errorf("workerclient: unexpected hello reply: %T", ack.Event)
-	}
-}
-
-func (s *session) readLoop(ctx context.Context) error {
-	for {
-		ev, err := s.stream.Recv()
-		if err != nil {
-			if errors.Is(err, io.EOF) || ctx.Err() != nil {
-				return nil //nolint:nilerr // a closed stream or a canceled context ends the loop normally
-			}
-			return fmt.Errorf("workerclient: stream recv: %w", err)
-		}
-		switch e := ev.Event.(type) {
-		case *workerpb.ServerEvent_Task:
-			if !s.assign(ctx, []*workerpb.Task{e.Task.Task}) {
-				return nil
-			}
-		case *workerpb.ServerEvent_TaskBatch:
-			if !s.assign(ctx, e.TaskBatch.Tasks) {
-				return nil
-			}
-		case *workerpb.ServerEvent_TaskCancel:
-			s.held.stop(e.TaskCancel.TaskId, e.TaskCancel.Reason)
-		case *workerpb.ServerEvent_Error:
-			if err := s.serverError(ctx, e.Error); err != nil {
-				return err
-			}
-		case *workerpb.ServerEvent_HelloAck:
-			// Re-HelloAck shouldn't happen; ignore.
-		case *workerpb.ServerEvent_Drain:
-			if !s.isDrained() {
-				s.log.Info("workerclient: the server hands out no more tasks, Run ends with the handlers",
-					"graceSeconds", e.Drain.GraceSeconds)
-				close(s.drained)
-			}
-		default:
-			s.logRefusedAck(ev)
-		}
-	}
-}
-
-// assign hands the answer to a Ready, the tasks of one assignment or none, to a
-// slot that waits. It does not matter which: the Readys of a client are all the
-// same. No slot waits any more when the server has said that no more tasks come.
-// assign reports false when ctx ends first.
-func (s *session) assign(ctx context.Context, tasks []*workerpb.Task) bool {
-	if len(tasks) > 0 {
-		s.tasksCame()
-	}
-	select {
-	case s.batchCh <- s.held.take(ctx, tasks):
-		return true
-	case <-s.drained:
-		return true
-	case <-ctx.Done():
-		return false
-	}
-}
-
-// ack is what every ack of the worker stream has.
-type ack interface {
-	GetTaskId() string
-	GetOk() bool
-	GetCode() string
-	GetErrorMessage() string
-}
-
-// logRefusedAck logs the refusals in an ack event. The worker can do nothing
-// about them: the task has moved on, or goes back to the queue when its lease
-// ends.
-func (s *session) logRefusedAck(ev *workerpb.ServerEvent) {
-	switch e := ev.Event.(type) {
-	case *workerpb.ServerEvent_ResultAck:
-		s.logRefusal(e.ResultAck)
-	case *workerpb.ServerEvent_ResultAckBatch:
-		for _, a := range e.ResultAckBatch.Acks {
-			s.logRefusal(a)
-		}
-	case *workerpb.ServerEvent_HeartbeatAck:
-		s.logRefusal(e.HeartbeatAck)
-	case *workerpb.ServerEvent_NackAck:
-		s.logRefusal(e.NackAck)
-	case *workerpb.ServerEvent_DeferAck:
-		s.logRefusal(e.DeferAck)
-	case *workerpb.ServerEvent_AbandonAck:
-		s.logRefusal(e.AbandonAck)
-	default:
-		s.log.Warn("workerclient: unknown server event", "type", fmt.Sprintf("%T", ev.Event))
-	}
-}
-
-func (s *session) logRefusal(a ack) {
-	if !a.GetOk() {
-		s.log.Warn("workerclient: the server refused a message",
-			"taskId", a.GetTaskId(), "code", a.GetCode(), "msg", a.GetErrorMessage())
-	}
-}
-
-func (s *session) slotLoop(ctx context.Context, h Handler) {
-	batchSize := s.cfg.BatchSize
-	if batchSize < 1 {
-		batchSize = 1
-	}
-	var pause time.Duration // before the last Ready, zero after a task
-	for {
-		if ctx.Err() != nil || s.isDrained() {
-			return
-		}
-		if err := s.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Ready{
-			Ready: &workerpb.Ready{
-				Commands:     s.cfg.Commands,
-				LeaseSeconds: wireInt32(s.cfg.LeaseSeconds),
-				Count:        wireInt32(batchSize),
-			},
-		}}); err != nil {
-			s.log.Warn("workerclient: send ready", "err", err)
-			return
-		}
-
-		select {
-		case batch := <-s.batchCh:
-			if len(batch) == 0 {
-				pause = s.cfg.nextPause(pause)
-				if !s.pause(pause) {
-					return
-				}
-				continue
-			}
-			pause = 0
-			s.dispatchBatch(h, batch)
-		case <-s.drained:
-			return
-		case <-s.ended:
-			return
-		case <-ctx.Done():
-			return
-		}
-	}
-}
-
-// dispatchBatch invokes the handler for every task in the batch and
-// coalesces the results into one ResultBatch send when len(batch)>1.
-// Only the results that end a task carry through the batch path, because
-// BatchSubmit on the server only handles Submit. Nack, Defer and Abandon are
-// rare under load and fall back to per-message sends.
-func (s *session) dispatchBatch(h Handler, batch []*heldTask) {
-	if len(batch) == 1 {
-		s.dispatch(h, batch[0])
-		return
-	}
-	results := make([]*workerpb.Result, 0, len(batch))
-	for _, task := range batch {
-		res := s.runHandler(h, task)
-		if !res.ends() {
-			_ = s.applyResult(task.Id, res)
-			continue
-		}
-		// Unlike a task that came alone, one of a batch ends without its body
-		// when the body does not marshal.
-		end, _ := endOf(task.Id, res)
-		results = append(results, end)
-	}
-	if len(results) > 0 {
-		if err := s.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_ResultBatch{
-			ResultBatch: &workerpb.ResultBatch{Results: results},
-		}}); err != nil {
-			s.log.Warn("workerclient: send result batch", "err", err)
-		}
-	}
-}
-
-// runHandler runs h for a task, which a cancel reaches until h returns.
-func (s *session) runHandler(h Handler, task *heldTask) Result {
-	defer s.held.settle(task)
-	return s.handle(task.ctx, h, protoToTask(task.Task))
-}
-
-func (s *session) dispatch(h Handler, task *heldTask) {
-	res := s.runHandler(h, task)
-	if err := s.applyResult(task.Id, res); err != nil {
-		s.log.Warn("workerclient: apply result",
-			"taskId", task.Id, "kind", res.kind, "err", err)
-	}
-}
-
-// endOf is the message for a result that ends the task. With an error it is
-// complete but for the body.
-func endOf(taskID string, r Result) (*workerpb.Result, error) {
-	end := &workerpb.Result{TaskId: taskID, Status: string(endings[r.kind]), Error: r.err}
-	if r.body == nil {
-		return end, nil
-	}
-	body, err := sonic.Marshal(r.body)
-	if err != nil {
-		return end, fmt.Errorf("marshal result body: %w", err)
-	}
-	end.ResultJson = body
-	return end, nil
-}
-
-func (s *session) applyResult(taskID string, r Result) error {
-	if r.ends() {
-		end, err := endOf(taskID, r)
-		if err != nil {
-			return err
-		}
-		return s.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Result{Result: end}})
-	}
-	switch r.kind {
-	case resultNacked:
-		return s.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Nack{
-			Nack: &workerpb.Nack{
-				TaskId:       taskID,
-				DelaySeconds: wireInt32(r.delaySeconds),
-				Backoff:      r.backoff,
-				Reason:       r.reason,
-			},
-		}})
-	case resultDeferred:
-		return s.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Defer{
-			Defer: &workerpb.Defer{
-				TaskId:       taskID,
-				DelaySeconds: wireInt32(r.delaySeconds),
-				Reason:       r.reason,
-			},
-		}})
-	case resultAbandoned:
-		return s.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Abandon{
-			Abandon: &workerpb.Abandon{TaskId: taskID},
-		}})
-	default:
-		return errors.New("workerclient: invalid Result (zero value?)")
-	}
-}
-
-func protoToTask(p *workerpb.Task) Task {
-	if p == nil {
-		return Task{}
-	}
-	result := Task{
-		ID:           p.Id,
-		Command:      p.Command,
-		Payload:      p.Payload,
-		Priority:     int(p.Priority),
-		Attempts:     int(p.Attempts),
-		MaxAttempts:  int(p.MaxAttempts),
-		Deferrals:    int(p.Deferrals),
-		MaxDeferrals: int(p.MaxDeferrals),
-		TenantID:     p.TenantId,
-		Webhook:      p.Webhook,
-		LeaseUntil:   p.LeaseUntil,
-		Metadata:     p.Metadata,
-		TraceParent:  p.TraceParent,
-		TraceState:   p.TraceState,
-
-		ConcurrencyKey:   p.ConcurrencyKey,
-		ConcurrencyLimit: int(p.ConcurrencyLimit),
-	}
-	if p.CreatedAt != nil {
-		result.CreatedAt = p.CreatedAt.AsTime()
-	}
-	if p.ExpiresAt != nil {
-		value := p.ExpiresAt.AsTime()
-		result.ExpiresAt = &value
-	}
-	if origin := p.DeadLetter; origin != nil {
-		result.DeadLetter = &DeadLetter{
-			SourceCommand: origin.SourceCommand,
-			TaskID:        origin.TaskId,
-			Attempts:      int(origin.Attempts),
-			Error:         origin.Error,
-			FailedAt:      origin.FailedAt.AsTime(),
-		}
-	}
-	return result
+	c.remote.Close()
+	return nil
 }
