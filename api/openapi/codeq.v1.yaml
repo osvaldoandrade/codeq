@@ -37,6 +37,11 @@ info:
     [Scopes](https://github.com/osvaldoandrade/codeq/blob/main/docs/security/scopes.md)
     lists all of them, and what the token of a worker needs next to its scopes.
 
+    A server that has a certificate answers on `https://` only. It can ask for a
+    certificate of the client too, which opens the connection and does not take the
+    place of the token:
+    [Transport security](https://github.com/osvaldoandrade/codeq/blob/main/docs/security/transport.md).
+
     ## Errors
 
     Every answer with a status of 400 or above has a code in `error` and a text
