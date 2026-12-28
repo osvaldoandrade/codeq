@@ -110,6 +110,7 @@ var (
 	AuditTrail      = introduce(3, "audit-trail", "administrative actions are in the log only, and the listing of the trail is empty")
 	ScheduleReasons = introduce(3, "schedule-reasons", "the history of a schedule has a refused slot as `missed`, and no `error`")
 	ClusterMembers  = introduce(3, "cluster-members", "listing and changing the members, and moving the leadership, answer 503")
+	ClusterBackup   = introduce(3, "cluster-backup", "the node that leads every shard takes a backup, as at every version, and the others answer 503 with its name")
 )
 
 // introduce declares a feature: the cluster version that turns it on, its

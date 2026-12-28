@@ -33,6 +33,7 @@ func (rt *pebbleRuntime) startBackups(announce func(context.Context) error) *bac
 			CreatedBy:  archive.Build{Version: build.Version, Commit: build.Commit},
 			DataFormat: datadir.FormatVersion,
 			Announce:   announce,
+			Everywhere: func() bool { return rt.gate.Enabled(clusterversion.ClusterBackup) },
 			VolumeFull: rt.guard.Blocked,
 			Logger:     rt.logger,
 		})

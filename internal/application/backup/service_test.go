@@ -243,7 +243,13 @@ func TestABackupNeedsTheLeaderOfEveryShard(t *testing.T) {
 	f.shards[1].leader = ""
 	f.refused(t, domain.ErrLeaderUnavailable)
 	f.shards[0].leader, f.shards[1].leader = otherNode, otherNode
-	f.refused(t, domain.ErrLeaderUnavailable)
+	for everywhere, advice := range map[bool]string{true: "repeat the request there or shortly", false: "ask that node for the backup"} {
+		f.opts.Everywhere = func() bool { return everywhere }
+		_, err := f.Begin(context.Background(), "operator")
+		if !errors.Is(err, domain.ErrLeaderUnavailable) || !strings.Contains(err.Error(), otherNode+" leads every shard: "+advice) {
+			t.Fatalf("every node takes a backup: %t, and one that does not lead says %v", everywhere, err)
+		}
+	}
 	if len(f.events) != 0 {
 		t.Fatalf("a refused backup did %v", f.events)
 	}

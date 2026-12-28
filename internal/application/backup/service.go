@@ -61,6 +61,9 @@ type Options struct {
 	// runs before anything leaves this node, and a backup that it fails for is
 	// not sent. Nil keeps no record.
 	Announce func(ctx context.Context) error
+	// Everywhere reports whether every node of the cluster takes backups. Nil is
+	// always.
+	Everywhere func() bool
 	// VolumeFull reports whether the data volume is so full that it takes no
 	// new tasks. A backup would keep the space from coming back. Nil is never.
 	VolumeFull func() bool
@@ -134,6 +137,11 @@ func (e *SplitError) describe() *domain.Error {
 	return domain.ErrLeadershipSplit.Withf("one node has to lead every shard for a backup, and they are led by different ones (%s): transfer the leadership to one of them first",
 		strings.Join(parts, ", "))
 }
+
+// Everywhere reports whether every node of the cluster takes backups. Before that a
+// request must not be passed on to the leader, because the release before does not
+// know it.
+func (s *Service) Everywhere() bool { return s.opts.Everywhere == nil || s.opts.Everywhere() }
 
 // Begin captures the whole cluster for the caller by. It fails before anything
 // is captured when this node does not lead every shard.
@@ -213,7 +221,11 @@ func (s *Service) requireLeadership() error {
 		return nil
 	case slices.ContainsFunc(leaders, func(l Leader) bool { return l.NodeID != leaders[0].NodeID }):
 		return &SplitError{Leaders: leaders}
+	case s.Everywhere(): // the leadership has moved since the request was passed on, or not
+		return domain.ErrLeaderUnavailable.Withf("%s leads every shard: repeat the request there or shortly", leaders[0].NodeID)
 	default:
-		return domain.ErrLeaderUnavailable.Withf("%s leads the shards; repeat the request there or shortly", leaders[0].NodeID)
+		return domain.ErrLeaderUnavailable.Withf("%s leads every shard: ask that node for the backup. The others pass the request on from cluster version %d on, "+
+			"which comes by itself once every node runs a build that supports it, unless raft.maxClusterVersion holds it back (docs/upgrading.md)",
+			leaders[0].NodeID, clusterversion.ClusterBackup.Since())
 	}
 }

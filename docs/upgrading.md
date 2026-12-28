@@ -52,6 +52,7 @@ release before v0.7.0, because that node cannot say what it supports.
 | 3 | `audit-trail` | The [audit trail](audit.md) of administrative actions, `GET /v1/codeq/admin/audit` | administrative actions are in the log only, and the listing of the trail is empty |
 | 3 | `schedule-reasons` | Why a slot created no task, in the [history](schedules.md#history) of the schedule: the outcome `refused` and `error` | the history of a schedule has a refused slot as `missed`, and no `error` |
 | 3 | `cluster-members` | [The members of a running cluster](cluster-operations.md) (`/v1/codeq/admin/cluster`): adding and removing nodes and moving the leadership | listing and changing the members, and moving the leadership, answer 503 |
+| 3 | `cluster-backup` | A [backup](recovery.md) through any node (`POST /v1/codeq/admin/cluster/backup`) | the node that leads every shard takes a backup, as at every version, and the others answer 503 with its name |
 
 The leader raises the version by itself, once every member of the Raft
 configuration, voter or not, reports a build that supports a higher one. It
@@ -178,15 +179,21 @@ does not know:
   it acts on the result. It hands out the tasks of a paused queue, for example,
   without a word about it.
 
-The way back is then a [backup](recovery.md) from before the raise, and what
-happened since is lost. Take it when every node runs the new release and the
-version is still pinned: `codeq admin backup -o before-the-raise.tar`. Restore it
-with the same release and the same pin. The cluster is then at the version from
-before, and you can go back as above. If you cannot afford the loss, keep the pin
-until you are sure, and roll forward after the raise.
+The way back is then a copy from before the raise, and what happened since is lost.
+Take it when every node runs the new release and the version is still pinned: stop
+all nodes, copy the data directory of each, and start them again. When you put all
+copies back, the cluster is the one from before the raise, and you can go back as
+above. This works with every release.
 
-v0.7.0 and earlier have no backup command. A copy of the data directories, taken
-while every node is stopped, works there, and loses what happened since too.
+A cluster with Raft can also be brought back from a [backup](recovery.md), which
+needs no stop. It comes back as **one** node, because members are added from cluster
+version 3 on, and v0.7.0 cannot add any. While the version is still pinned, take it
+from the node that leads every shard: `codeq admin backup -o before-the-raise.tar`.
+Restore it with the same release and the same pin, and go back with that node once it
+has started.
+
+If you cannot afford the loss, keep the pin until you are sure, and roll forward
+after the raise.
 
 ## The data directory
 

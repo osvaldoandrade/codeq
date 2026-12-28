@@ -143,9 +143,10 @@ func SetupMappings(app *Application) {
 		deadLetters.POST("/tasks/cleanup", control, fwd.Batch(), middleware.RateLimit(app.RateLimits, ratelimit.Cleanup), taskshttp.NewCleanupExpiredController(app.Scheduler).Handle)
 
 		// A copy of everything the cluster stores, of every tenant, sent by the
-		// node that leads every shard.
+		// node that leads every shard. That one takes it at every cluster version: a
+		// backup from before a raise is the way back from it.
 		backups := admin(middleware.RequireScope(auth.ScopeOperator))
-		backups.POST("/cluster/backup", control, fwd.Stream(download.Idle), backuphttp.NewHandler(app.Backups, download.Idle).Take)
+		backups.POST("/cluster/backup", control, middleware.When(app.Backups.Everywhere, fwd.Stream(download.Idle)), backuphttp.NewHandler(app.Backups, download.Idle).Take)
 		// The members of the cluster (ADR 0023). The leader of the first shard
 		// group carries a change out, and waits for a node that is added.
 		clusterHandler := clusterhttp.NewHandler(app.Members)

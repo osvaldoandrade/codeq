@@ -88,10 +88,13 @@ too.
 
 ### Which node takes it
 
-Every node takes the request and passes it on to the leader. One node has to lead
-every shard for that. When several nodes lead, the answer is `409` with the code
-`leadership_split` and the name of each leader. Move the leadership to one of them
-and repeat the request:
+Every node takes the request and passes it on to the leader. (While a cluster is
+being [upgraded](upgrading.md) from v0.7.0 it does not yet: ask the leader. The
+answer of any other node has its name.)
+
+One node has to lead every shard for a backup. When several nodes lead, the answer is
+`409` with the code `leadership_split` and the name of each leader. Move the
+leadership to one of them and repeat the request:
 
 ```bash
 codeq cluster transfer codeq-0
@@ -243,7 +246,7 @@ on since:
 | Tasks that were waiting | Wait again, in their old order. A delayed task becomes ready at its time, or at once when that has passed. |
 | Tasks that were in progress | Are delivered again when their lease ends, as after the loss of a worker. That counts as an attempt. A worker that still holds a valid lease can send its result. |
 | Tasks that finished after the backup | **Run again.** The new cluster does not know that they were done. |
-| Tasks that were created after the backup | Are gone. A producer that repeats a create with the same `idempotencyKey` or `taskId` creates the task again, and gets the old one if it is there. |
+| Tasks that were created after the backup | Are gone. A producer that repeats the whole request, with its `idempotencyKey` or `taskId`, creates the task again, and gets the old one if it is there. |
 | Finished tasks and results | Are there until their retention ends. It counts from the end of the task, so some go soon after the start. |
 | Tasks with an [absolute deadline](absolute-expiry.md) that has passed | Are gone. |
 | Paused queues | **Stay paused.** Resume them when you are ready. |
