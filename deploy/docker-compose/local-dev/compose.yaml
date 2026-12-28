@@ -29,8 +29,12 @@ services:
       - TRACING_OTLP_INSECURE=${TRACING_OTLP_INSECURE:-true}
       - TRACING_SAMPLE_RATIO=${TRACING_SAMPLE_RATIO:-1.0}
     # GOTOOLCHAIN lets Go fetch the version of go.mod when the image has an older one.
-    command: ["sh", "-c", "GOTOOLCHAIN=auto go run ./cmd/server"]
+    # The server takes the place of the shell, because "go run" would not tell it to stop.
+    command: ["sh", "-c", "GOTOOLCHAIN=auto go build -o /tmp/codeq-server ./cmd/server && exec /tmp/codeq-server"]
     restart: unless-stopped
+    # Longer than the server takes to stop (shutdown.gracePeriodSeconds, 30 unless you
+    # set it). Docker kills it after 10 seconds otherwise.
+    stop_grace_period: 40s
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:8080/readyz || exit 1"]
       interval: 5s

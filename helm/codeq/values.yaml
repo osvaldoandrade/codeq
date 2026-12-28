@@ -82,8 +82,9 @@ tolerations: []
 affinity: {}
 topologySpreadConstraints: []
 
-# How long the server may take to stop. It finishes the requests in flight and
-# closes its store.
+# How long Kubernetes waits for a server to stop before it kills it. The server hands
+# its shards to another node, finishes what it works on and closes its store, within
+# config.shutdown.gracePeriodSeconds, so this has to be larger.
 terminationGracePeriodSeconds: 60
 # How long the server may take to start before Kubernetes starts it again. It
 # opens its store and reads its queues first; a large store needs minutes.
@@ -115,6 +116,10 @@ config:
   # webhooks:
   #   # The receivers inside your network. Others in it are refused.
   #   allowedHosts: ["*.svc.cluster.local"]
+  # shutdown:
+  #   # How long the server takes to stop at most. Give the workers on the streams
+  #   # more time here, and raise terminationGracePeriodSeconds with it.
+  #   gracePeriodSeconds: 30
   identityServiceUrl: "http://api.codecompany.ai"
   identityAudience: "codeq-producer"
   timezone: "America/Sao_Paulo"

@@ -197,6 +197,14 @@ every node before a client uses it.
 administrative action, 90 days unless you set it.
 [docs/audit.md](../../docs/audit.md) describes the trail.
 
+## Shutdown
+
+`shutdown.gracePeriodSeconds` is how long the server takes to stop at most, 30
+seconds unless you set it. Kubernetes, Docker or systemd have to wait for longer
+before they kill it.
+[docs/cluster-operations.md](../../docs/cluster-operations.md#stop-a-node) says what
+the server does in that time.
+
 ## Metrics
 
 The `metrics` block says how much detail `GET /metrics` has.

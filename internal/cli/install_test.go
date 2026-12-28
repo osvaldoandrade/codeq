@@ -7,10 +7,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/osvaldoandrade/codeq/internal/buildinfo"
+	"github.com/osvaldoandrade/codeq/internal/testutil/shipped"
+	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
 func mustProfile(t *testing.T, size string) installProfile {
@@ -148,6 +151,9 @@ func TestDockerBundleWritesPrivateFilesAndTheCommandToRun(t *testing.T) {
 	}
 	if _, ok := parsed["services"]; !ok {
 		t.Error("compose.yaml defines no services")
+	}
+	if got := shipped.StopGracePeriod(t, string(compose), "codeq"); got <= config.DefaultGracePeriodSeconds*time.Second {
+		t.Errorf("Docker kills the server after %s, and it can take %d s to stop", got, config.DefaultGracePeriodSeconds)
 	}
 	if got := strings.Join(bundle.Command, " "); !strings.HasPrefix(got, "docker compose --env-file ") || !strings.HasSuffix(got, " up -d") {
 		t.Errorf("command = %q", got)

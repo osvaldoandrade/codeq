@@ -117,6 +117,15 @@ limits:
 audit:
   retentionSeconds: 7776000
 
+# === Shutdown ===
+# How long the server takes to stop at most, 30 seconds unless you set it. The
+# workers on the streams have half of a short period, and all but 15 seconds of a
+# longer one, to finish what they work on. Whatever stops the server has to wait for
+# longer before it kills it. See docs/cluster-operations.md, "Stop a node".
+# Env: SHUTDOWN_GRACE_PERIOD_SECONDS.
+shutdown:
+  gracePeriodSeconds: 30
+
 # === Backoff Configuration ===
 # The delay before the next delivery of a task whose lease ran out, or that was
 # nacked with "backoff": true, unless the topic of its queue has a retry of its

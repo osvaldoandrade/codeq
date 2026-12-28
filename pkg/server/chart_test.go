@@ -415,6 +415,9 @@ func TestTheChartRefusesWhatCannotWork(t *testing.T) {
 		{"replicaCount=3,persistence.pebble.existingClaim=codeq-pebble", "replicaCount 1"},
 		{"replicaCount=3,persistence.artifacts.existingClaim=codeq-artifacts", "replicaCount 1"},
 		{"replicaCount=3,persistence.pebble.enabled=false", "needs persistence.pebble.enabled"},
+		{"terminationGracePeriodSeconds=" + strconv.Itoa(config.DefaultGracePeriodSeconds+4), "to " + strconv.Itoa(config.DefaultGracePeriodSeconds+5) + " or more"},
+		{"config.shutdown.gracePeriodSeconds=56", "to 61 or more"},
+		{"terminationGracePeriodSeconds=null", "to 35 or more"}, // Kubernetes waits for 30 seconds then
 		{"config.webhookHmacSecret=x", "Set secrets.webhookHmacSecret"},
 		{"config.identityServiceApiKey=x", "Set secrets.identityServiceApiKey"},
 		{"config.persistenceConfig.path=/data", "Set persistence.pebble.path"},

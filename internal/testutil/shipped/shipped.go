@@ -4,6 +4,7 @@
 package shipped
 
 import (
+	"cmp"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -125,6 +127,25 @@ func Compose(tb testing.TB, data, service string, vars map[string]string) map[st
 		set[name] = substitute(tb, value, vars)
 	}
 	return set
+}
+
+// StopGracePeriod returns how long docker compose waits for a service of the compose
+// file data to stop before it kills it.
+func StopGracePeriod(tb testing.TB, data, service string) time.Duration {
+	tb.Helper()
+	var file struct {
+		Services map[string]struct {
+			StopGracePeriod string `yaml:"stop_grace_period"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal([]byte(data), &file); err != nil {
+		tb.Fatalf("compose file: %v", err)
+	}
+	period, err := time.ParseDuration(cmp.Or(file.Services[service].StopGracePeriod, "10s"))
+	if err != nil {
+		tb.Fatalf("stop_grace_period of %s: %v", service, err)
+	}
+	return period
 }
 
 // substitute replaces ${NAME}, ${NAME:-default} and ${NAME:?message}.
