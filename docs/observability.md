@@ -130,6 +130,21 @@ the processor. A container is killed soon after. Give it
 the log of the node says what is in memory. On the node that leads, most of it belongs
 to tasks that are ready or in progress.
 
+### CodeqCertificateExpiring
+
+A certificate that a node uses expires within seven days. After that clients refuse
+the server, and the nodes of a cluster refuse each other. The label `setting` names
+the file. Put a new certificate there, and the node
+[takes it without a restart](security/transport.md#when-a-certificate-has-expired).
+Lower the threshold when your certificates are valid for less than two weeks.
+
+### CodeqAuditRecordLost
+
+The [audit trail](audit.md#how-far-you-can-rely-on-it) lacks the record of a bulk
+action, of a run of a schedule or of a refusal, because the store did not take it. The
+log of the node has the whole record in a line with the level `ERROR`. Look at why the
+store refuses writes.
+
 ### CodeqShardWithoutLeader
 
 No node leads a shard, so nobody can create, claim or finish its tasks: these

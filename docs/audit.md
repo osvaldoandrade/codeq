@@ -138,8 +138,8 @@ took effect.
 The record of a bulk action, of a run of a schedule and of a refusal is written
 right after the action, before the request ends. If that write fails, the action
 stays as it is and the client is not told. The server then logs the whole record
-as an error and counts it in `codeq_audit_write_failures_total`. Set an alert on
-that counter.
+as an error and counts it in `codeq_audit_write_failures_total`. The alert
+[`CodeqAuditRecordLost`](observability.md#codeqauditrecordlost) watches that counter.
 
 Every record is also one line in the log of the node that ran the action, at the
 level `info` and with `"event":"codeq_audit"`.

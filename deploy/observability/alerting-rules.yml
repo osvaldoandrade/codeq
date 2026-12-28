@@ -27,6 +27,25 @@ groups:
           description: "The heap is close to its limit, or the server spends its time collecting garbage."
           runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqmemorypressure
 
+      - alert: CodeqCertificateExpiring
+        expr: codeq_tls_certificate_expiry_timestamp_seconds - time() < 7 * 24 * 3600
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "A certificate of the codeQ node {{ $labels.instance }} has not been renewed"
+          description: "The certificate of {{ $labels.setting }} has {{ $value | humanizeDuration }} left."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqcertificateexpiring
+
+      - alert: CodeqAuditRecordLost
+        expr: increase(codeq_audit_write_failures_total[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The audit trail lacks a record of the codeQ node {{ $labels.instance }}"
+          description: "The store did not take the record. The log of the node has all of it."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqauditrecordlost
+
   - name: codeq.raft
     rules:
       - alert: CodeqShardWithoutLeader
