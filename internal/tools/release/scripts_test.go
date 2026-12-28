@@ -72,6 +72,51 @@ func TestPlanSaysWhatIsReleased(t *testing.T) {
 	}
 }
 
+// CI runs on the commit of a release twice: before it has its tag, and with it.
+func TestPreviousIsTheReleaseBefore(t *testing.T) {
+	t.Parallel()
+	box, _ := newCheckout(t)
+	requirePrevious := func(when, want string) {
+		t.Helper()
+		got := box.inCheckout("previous.sh")
+		if want == "" {
+			if got.status == 0 || got.stdout != "" || !strings.Contains(got.stderr, "git fetch --tags") {
+				t.Errorf("%s: status %d, stdout %q, stderr %q; want an error that says how to get the tags", when, got.status, got.stdout, got.stderr)
+			}
+			return
+		}
+		if got.status != 0 || got.stdout != want+"\n" {
+			t.Errorf("%s: status %d, stdout %q, stderr %q; want %s", when, got.status, got.stdout, got.stderr, want)
+		}
+	}
+	requirePrevious("before the first release", "")
+	for _, commit := range []struct {
+		tags []string
+		want string
+	}{
+		{tags: []string{"v0.1.0"}, want: ""},
+		{want: "v0.1.0"},
+		{tags: []string{"v0.2.0-rc.1"}, want: "v0.1.0"},
+		{tags: []string{"nightly"}, want: "v0.1.0"},
+		{tags: []string{"v0.2.0-rc.2", "v0.2.0"}, want: "v0.1.0"},
+		{want: "v0.2.0"},
+	} {
+		box.commit("repo", "a change")
+		for _, tag := range commit.tags {
+			box.git("repo", "tag", tag)
+		}
+		requirePrevious(fmt.Sprintf("on a commit with the tags %q", commit.tags), commit.want)
+	}
+
+	// A fix for an older release is not on the way to this commit.
+	box.git("repo", "checkout", "--quiet", "-b", "release/0.1", "v0.1.0")
+	box.commit("repo", "a fix")
+	requirePrevious("on the branch of the older release", "v0.1.0")
+	box.git("repo", "tag", "v0.1.1")
+	box.git("repo", "checkout", "--quiet", "main")
+	requirePrevious("next to a fix for the older release", "v0.2.0")
+}
+
 func TestPlanRefusesOtherTags(t *testing.T) {
 	t.Parallel()
 	box, _ := newCheckout(t)

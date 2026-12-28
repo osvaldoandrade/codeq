@@ -253,6 +253,18 @@ The end-to-end tests of the route then check its answers against the document.
 The tests notice a success that no request gets, but not a refusal. Give an operation
 only the statuses and codes that its handler, or a middleware before it, can answer.
 
+`make api-check` compares the document with the one of the last release, which it
+reads from the release tag (`git fetch --tags`). An addition passes. A change that
+breaks a client fails, such as a route or a field that is gone, a new required field,
+or a value that the server no longer takes. Take it back, or announce it in a
+`breaking` or `removed` [fragment](#changelog) that names the operation as the check
+prints it, like `GET /v1/codeq/admin/queues`.
+
+[oasdiff](https://github.com/oasdiff/oasdiff) finds the changes, and `contract` in
+`internal/tools/changelog/api.go` has those that codeQ judges in another way. The
+check does not see a change inside `if`, `then` or `else`: when you change a schema
+there, decide for yourself whether it breaks a client.
+
 Write for a person who calls the route and has not read the code: a summary, a
 description that says what the caller needs, and an example. Do not close the
 schema of an answer with `additionalProperties: false`, because a later release
@@ -387,6 +399,8 @@ the changelog.
   release.
 - The file holds one or more markdown bullets and no heading. Say what changed
   and, when it matters, what the reader has to do.
+- A `breaking` or `removed` fragment about the HTTP API names the operation, like
+  `GET /v1/codeq/admin/queues`. `make api-check` looks for that name.
 - A change that breaks clients or operators is announced one release ahead:
   an `upcoming` fragment in the release before it, and a `breaking` fragment
   in the pull request that makes the change.

@@ -31,6 +31,9 @@ const (
 	categoryUpcoming = "upcoming"
 )
 
+// categoryRemoved announces what a release takes away, as categoryBreaking does.
+const categoryRemoved = "removed"
+
 // categories lists the kinds of change in the order of their subsections.
 var categories = []category{
 	{name: "security", heading: "Security"},
@@ -38,7 +41,7 @@ var categories = []category{
 	{name: "added", heading: "Added"},
 	{name: "changed", heading: "Changed"},
 	{name: "deprecated", heading: "Deprecated"},
-	{name: "removed", heading: "Removed"},
+	{name: categoryRemoved, heading: "Removed"},
 	{name: "fixed", heading: "Fixed"},
 	{name: categoryUpcoming, heading: "Announced for the next release"},
 }

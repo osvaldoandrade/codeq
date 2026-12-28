@@ -116,7 +116,8 @@ before the freeze too.
 truth for HTTP. A test walks the registered routes (`gin.Engine.Routes()`)
 and fails when a route is missing from the document or the document names
 a route that is not registered. The document is published with each
-release.
+release. CI compares it with the document of the last release tag, and a
+change that breaks clients fails unless the changelog announces it.
 
 **Protos.** The packages become `codeq.worker.v1` and `codeq.producer.v1`.
 For one release the server registers the old and the new service names;
