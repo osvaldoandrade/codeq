@@ -31,6 +31,8 @@ import (
 const (
 	endingCmd  = domain.Command("ending")
 	endingHook = "https://user:pw@receiver.example/hook?token=s3cret"
+	// endingNote is in the metadata of the tasks.
+	endingNote = "order 4711 of a customer"
 )
 
 // endingFixture is a store in which tasks end that somebody wants to hear of.
@@ -95,6 +97,7 @@ func (f *endingFixture) noteCallers() {
 func (f *endingFixture) create(t *testing.T, cmd domain.Command, delay time.Duration, maxAttempts int) *domain.Task {
 	t.Helper()
 	ctx, visible := domain.WithConcurrency(context.Background(), f.key, 0), time.Time{}
+	ctx = domain.WithTaskMetadata(ctx, map[string]string{"note": endingNote})
 	if cmd == absoluteTestTopic {
 		ctx = domain.WithTaskExpiry(ctx, f.repo.clock().Add(time.Hour))
 	}
@@ -434,11 +437,13 @@ type sentEvent struct {
 		Command  domain.Command    `json:"command"`
 		Status   domain.TaskStatus `json:"status"`
 		Attempts int               `json:"attempts"`
+		Metadata map[string]string `json:"metadata"`
 	} `json:"task"`
-	Result map[string]any    `json:"result"`
-	Error  string            `json:"error"`
-	TaskID string            `json:"taskId"`
-	Status domain.TaskStatus `json:"status"`
+	Result         map[string]any    `json:"result"`
+	Error          string            `json:"error"`
+	ContentExpired bool              `json:"contentExpired"`
+	TaskID         string            `json:"taskId"`
+	Status         domain.TaskStatus `json:"status"`
 }
 
 func readEvent(t *testing.T, body []byte) sentEvent {
@@ -494,9 +499,13 @@ func TestEveryEndingHasItsEvent(t *testing.T) {
 // ended that was like before until then.
 func (f *endingFixture) expectEvent(t *testing.T, before *domain.Task, want callback.Type, failure string, result bool) {
 	t.Helper()
+	expired, keys := want == callback.TaskExpired, 2 // the entry and the event
+	if before.ExpiresAt != nil && !expired {
+		keys = 3 // and the event without its content
+	}
 	owed := pendingOf(t, f.outbox)
-	if len(owed) != 1 || outboxKeys(t, f.db) != 2 {
-		t.Fatalf("the outbox has %d keys, and pending are %+v", outboxKeys(t, f.db), owed)
+	if len(owed) != 1 || outboxKeys(t, f.db) != keys {
+		t.Fatalf("the outbox has %d callbacks in %d keys, want one in %d", len(owed), outboxKeys(t, f.db), keys)
 	}
 	d := owed[0]
 	if len(f.noted) != 1 || f.noted[0].Lane != d.Lane() || f.noted[0].DueAt.After(d.DueAt) {
@@ -514,6 +523,9 @@ func (f *endingFixture) expectEvent(t *testing.T, before *domain.Task, want call
 	}
 	if status := statusOf[want]; event.Task.Status != status || event.Status != status {
 		t.Errorf("the event has the status %s, want %s", event.Status, status)
+	}
+	if event.ContentExpired != expired || (event.Task.Metadata["note"] == endingNote) == expired {
+		t.Errorf("the event of a task whose deadline has passed (%v) is %s", expired, d.Body)
 	}
 	if (event.Result["task"] == before.ID) != result || (event.Result != nil) != result {
 		t.Errorf("the event has the result %v, want one: %v", event.Result, result)
@@ -624,12 +636,11 @@ func TestATaskWithoutAWebhookCostsNothing(t *testing.T) {
 			if n, k, f := run(true, ""); n != commits || k != keys || f.asked != 0 || outboxKeys(t, f.db) != 0 || len(f.noted) != 0 {
 				t.Errorf("%d commits, %d keys, asked %d times; without an outbox %d and %d", n, k, f.asked, commits, keys)
 			}
-			extra := 0
-			if ending.want != "" {
-				extra = 2
-			}
-			if n, k, _ := run(true, endingHook); n != commits || k != keys+extra {
-				t.Errorf("with a webhook %d commits and %d keys, want %d and %d", n, k, commits, keys+extra)
+			// A webhook adds the keys of its callback, and no commit.
+			n, k, f := run(true, endingHook)
+			extra := outboxKeys(t, f.db)
+			if n != commits || k != keys+extra || (extra > 0) != (ending.want != "") {
+				t.Errorf("with a webhook %d commits and %d keys, %d of them in the outbox; without it %d and %d", n, k, extra, commits, keys)
 			}
 		})
 	}

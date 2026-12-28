@@ -15,6 +15,12 @@
 - `artifacts` is always a list in a callback. It was `null` for a single result without
   artifacts, and an empty list for one of a batch
   ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- Nothing of a task is kept past its
+  [absolute deadline](https://github.com/osvaldoandrade/codeq/blob/main/docs/absolute-expiry.md),
+  also not in a callback that waits for its receiver. One that is sent after the
+  deadline says `"contentExpired": true` and has no `result`, `error`, `artifacts` or
+  `metadata`
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
 - The events start at cluster version 4, together with the stored callbacks. Until
   then the body is the one of v0.8. `docs/callbacks.md` describes the event, how to
   check its signature and what a receiver has to do

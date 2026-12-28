@@ -4,6 +4,8 @@
 - **Date**: 2026-12-25
 - **Deciders**: @osvaldoandrade (maintainer)
 - **Tracks**: [roadmap to 1.0](../roadmap-1.0.md) item M3
+- **Amends**: ADR 0012, for a task with a `webhook`: its callback stays until it
+  has arrived or is given up (question 9 at the end)
 
 Code references are to `main` at `095589c`.
 
@@ -163,10 +165,10 @@ Settled on 2026-12-25, with the implementation (#793).
    task can be deleted, purged, requeued or cleaned up while its callback is
    pending, and one with an absolute deadline leaves nothing behind when it
    is completed (ADR 0012). With the bytes in the entry none of this loses
-   the callback or changes it. The price is one more copy of the result
-   while the callback is owed. A callback that was given up belongs to its
-   task and goes with it; when the task is gone by then, the log and the
-   metrics are what is left.
+   the callback or changes it. Only an absolute deadline does (question 9).
+   The price is one more copy of the result while the callback is owed. A
+   callback that was given up belongs to its task and goes with it; when the
+   task is gone by then, the log and the metrics are what is left.
 
 2. What is the ID of an event made of?
 
@@ -235,8 +237,23 @@ Settled on 2026-12-25, with the implementation (#793).
    a longer life only loses more of them at a restart, so those keep their
    five attempts.
 
+9. What does a stored callback keep of a task whose absolute deadline has
+   passed?
+
+   *Answer* (2026-12-28): Nothing that was in the task. ADR 0010 has a task
+   gone at its deadline, and a callback that waits for its receiver must not
+   be where its result stays. The entry of such a task holds the event
+   without `result`, `error`, `artifacts` and `metadata`. The whole event is
+   a record of its own, keyed by the deadline, which attempts read until
+   then and which the sweep of the expired tasks removes. An attempt after
+   the deadline sends the other one, and `contentExpired` in it says why the
+   rest is missing. Giving the callback up at the deadline would keep as
+   little, but the producer would not hear how its task has ended. So what
+   is left for as long as the window lasts is which task it was, how and
+   when it has ended, and where to send that.
+
 ## References
 
-- ADR 0010 (absolute expiry), ADR 0016 (failures), ADR 0019
-  (cancellation).
+- ADR 0010 (absolute expiry), ADR 0012 (acknowledged absolute tasks), ADR
+  0016 (failures), ADR 0019 (cancellation).
 - ADR 0018 (`codeq:dlq:manage`), ADR 0024 (cluster version).

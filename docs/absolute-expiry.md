@@ -73,10 +73,12 @@ answer 404 (`task_not_found`), and the ID can be used again.
 
 The [result callback](callbacks.md) is sent as for any other task, also when nothing
 else is left of it. A task that has not ended by its deadline sends `task.expired`.
-A pending callback holds the result, so a result can be in the store after the
-deadline while the receiver does not take it. `resultWebhookWindowSeconds`, 24 hours
-by default, bounds that. Set it lower, or name no `webhook`, if the results may not
-be kept that long.
+A callback that has not arrived by the deadline is still sent, without anything that
+was in the task: `result`, `error`, `artifacts` and `metadata` are empty in it, and
+`contentExpired` says so. The sweep removes them from the store, usually within half
+a minute. What stays is which task it was, its tenant and `webhook`, and how and when
+it has ended. That goes when the callback has arrived or is given up, after
+`resultWebhookWindowSeconds` at the latest, which is 24 hours by default.
 
 Claims, heartbeat, result, retry, defer, abandon and DLQ requeue never extend expiry.
 Leases are capped at the effective deadline. Reads/listing/claims hide expired

@@ -9,15 +9,27 @@ import (
 )
 
 // The keys of the outbox (outbox.go). A tenant, the hash of a destination and
-// the IDs of a task and of an event hold no slash. The two times are eight raw
-// bytes each, milliseconds since 1970, so a key is read from its end.
+// the IDs of a task and of an event hold no slash. Every time is eight raw bytes,
+// milliseconds since 1970, so a key with two of them is read from its end.
 const (
-	pOutboxBody   = namespace + "outbox/body/"
-	pOutboxDue    = namespace + "outbox/due/"
-	pOutboxFailed = namespace + "outbox/failed/"
+	pOutboxBody    = namespace + "outbox/body/"
+	pOutboxContent = namespace + "outbox/content/"
+	pOutboxDue     = namespace + "outbox/due/"
+	pOutboxFailed  = namespace + "outbox/failed/"
 )
 
 func keyOutboxBody(eventID string) []byte { return []byte(pOutboxBody + eventID) }
+
+// contentBefore covers the content that nobody may keep at the given time. It ends
+// before the content that goes in that very millisecond.
+func contentBefore(at time.Time) (lower, upper []byte) {
+	return []byte(pOutboxContent), append([]byte(pOutboxContent), be8(unixMillis(at))...)
+}
+
+func keyOutboxContent(until time.Time, eventID string) []byte {
+	_, key := contentBefore(until)
+	return append(append(key, '/'), eventID...)
+}
 
 // prefixLane covers the pending callbacks of a lane, in the order in which they
 // are due.

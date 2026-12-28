@@ -669,6 +669,9 @@ func (d *DB) sweepAbsolute(ctx context.Context, limit int) (int, error) {
 	if err := d.RequireWriteLeader(); err != nil {
 		return 0, err
 	}
+	if err := d.sweepContent(); err != nil {
+		return 0, err
+	}
 	d.absoluteMu.Lock()
 	defer d.absoluteMu.Unlock()
 	ids, last, more, err := d.absoluteSweepPage(limit)

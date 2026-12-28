@@ -39,7 +39,7 @@ func ParseState(s string) (State, error) {
 }
 
 // Delivery is an event on its way to the webhook of its task. It is stored next
-// to the event, which never changes, and written again after every attempt.
+// to the event and written again after every attempt.
 type Delivery struct {
 	// ID is the ID of the event.
 	ID       string `json:"id"`
@@ -57,6 +57,10 @@ type Delivery struct {
 	TraceParent string    `json:"traceParent,omitempty"`
 	TraceState  string    `json:"traceState,omitempty"`
 	OccurredAt  time.Time `json:"occurredAt"`
+	// ContentUntil is the absolute deadline of a task that had one and has ended
+	// before it. The event is sent with its content until then, and without it
+	// afterwards (Event.WithoutContent).
+	ContentUntil time.Time `json:"contentUntil,omitzero"`
 	// DueAt is when the next attempt may start, by the clock of whoever leads
 	// then.
 	DueAt time.Time `json:"dueAt"`

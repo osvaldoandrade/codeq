@@ -4,7 +4,8 @@
 //
 // The producer of a task with a webhook hears of its end through one event. The
 // commit that ends the task makes the event, and every attempt to deliver it
-// sends the same bytes under the same ID.
+// sends the same bytes under the same ID. Only an absolute deadline changes them:
+// once that has passed, the event has no content any more (Event.WithoutContent).
 package callback
 
 import (
@@ -87,6 +88,9 @@ type Event struct {
 	Result    map[string]any       `json:"result"`
 	Error     string               `json:"error"`
 	Artifacts []domain.ArtifactOut `json:"artifacts"`
+	// ContentExpired says that the absolute deadline of the task has passed
+	// (WithoutContent).
+	ContentExpired bool `json:"contentExpired,omitempty"`
 	Outcome
 }
 
@@ -134,6 +138,17 @@ func NewEvent(id string, t *domain.Task, reason string, result *domain.ResultRec
 		event.Artifacts = append(event.Artifacts, result.Artifacts...)
 	}
 	return event
+}
+
+// WithoutContent returns the event without what the producer and the worker have
+// put into the task: its metadata, its result, its error and its artifacts. None of
+// that may be told, or kept, after the absolute deadline of the task (ADR 0010). What
+// is left says which task it is and how it has ended.
+func (e Event) WithoutContent() Event {
+	e.Task.Metadata = map[string]string{}
+	e.Result, e.Error, e.Artifacts = nil, "", []domain.ArtifactOut{}
+	e.ContentExpired = true
+	return e
 }
 
 // Body is the event as it is sent. Equal events have equal bodies.

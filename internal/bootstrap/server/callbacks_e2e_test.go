@@ -356,18 +356,64 @@ func TestCallbacksBelowTheClusterVersionE2E(t *testing.T) {
 	}
 }
 
+// startDeadlineServer starts a server that gives the tasks of a command an absolute
+// deadline.
+func startDeadlineServer(t *testing.T, command string, prepare ...func(*config.Config)) *wakeupServer {
+	t.Helper()
+	s := startWakeupServerAt(t, t.TempDir(), 1, append(prepare, durable)...)
+	policy := map[string]any{logsPrioritiesKey: []int{0}, logsAttemptsKey: 1, logsRetentionKey: 3600, logsAbsoluteFlag: true}
+	if r := s.call(t, http.MethodPut, pathTopic(command), policy); r.status != http.StatusCreated {
+		t.Fatalf("policy of %s: status %d, %s", command, r.status, r.raw)
+	}
+	return s
+}
+
+func deadlineIn(lifetime time.Duration) string {
+	return time.Now().Add(lifetime).UTC().Format(time.RFC3339Nano)
+}
+
+// TestACallbackAfterTheDeadlineE2E: the receiver of a completed task is down until the
+// absolute deadline of the task has passed. It gets the same event then, without
+// anything that was in the task.
+func TestACallbackAfterTheDeadlineE2E(t *testing.T) {
+	const command = "event-after-the-deadline"
+	s := startDeadlineServer(t, command, tellsReceivers(noLimit), func(cfg *config.Config) {
+		cfg.ResultWebhookBaseBackoffSeconds, cfg.ResultWebhookMaxBackoffSeconds = 1, 1
+	})
+	hook := newEventReceiver(t, http.StatusServiceUnavailable)
+	id := s.create(t, map[string]any{
+		keyCommand: command, keyWebhook: hook.url, keyMetadata: map[string]string{"owner": "billing"}, logsExpiryKey: deadlineIn(3 * time.Second),
+	})
+	s.take(t, command)
+	s.complete(t, id)
+
+	whole := hook.wait(t, id, 1)[0]
+	var late arrival
+	wait.Until(t, wakeupTimeout, "an attempt after the deadline", func() bool {
+		all := hook.of(id)
+		late = all[len(all)-1]
+		return late.body["contentExpired"] == true
+	})
+	delivered := s.nextDelivery(t, command)
+	hook.answer(http.StatusNoContent)
+	if whole.body["contentExpired"] != nil || whole.body[keyResult] == nil || !strings.Contains(whole.raw, "billing") {
+		t.Errorf("before the deadline the event is\n%s", whole.raw)
+	}
+	if late.body[keyResult] != nil || strings.Contains(late.raw, "billing") {
+		t.Errorf("after the deadline the event is\n%s", late.raw)
+	}
+	late.expectSigned(t)
+	expectFields(t, "the event after the deadline", late.body, map[string]any{
+		keyID: whole.eventID(), "type": string(callback.TaskCompleted), fwdTaskID: id, keyStatus: statusCompleted, "occurredAt": whole.body["occurredAt"],
+	})
+	wait.Until(t, wakeupTimeout, "the callback to be delivered", delivered)
+}
+
 // TestEachWayToEndATaskIsToldE2E ends tasks through the API, or lets time end
 // them, and reads what their receivers hear.
 func TestEachWayToEndATaskIsToldE2E(t *testing.T) {
-	s := startWakeupServerAt(t, t.TempDir(), 1, func(cfg *config.Config) {
-		cfg.PersistenceConfig, _ = json.Marshal(map[string]any{topicPersistencePathKey: t.TempDir(), "fsyncOnCommit": true})
-		tellsReceivers(3)(cfg)
-	})
 	const deadlined = "event-with-a-deadline"
-	policy := map[string]any{logsPrioritiesKey: []int{0}, logsAttemptsKey: 1, logsRetentionKey: 3600, logsAbsoluteFlag: true}
-	if r := s.call(t, http.MethodPut, pathTopic(deadlined), policy); r.status != http.StatusCreated {
-		t.Fatalf("policy of %s: status %d, %s", deadlined, r.status, r.raw)
-	}
+	s := startDeadlineServer(t, deadlined, tellsReceivers(3))
 	hook := newEventReceiver(t, http.StatusNoContent)
 	for name, tc := range map[string]struct {
 		event         callback.Type
@@ -380,6 +426,15 @@ func TestEachWayToEndATaskIsToldE2E(t *testing.T) {
 		"a result": {
 			event: callback.TaskCompleted, status: statusCompleted, lease: 60,
 			end: func(id string) { s.complete(t, id) },
+		},
+		"a result in a batch": {
+			event: callback.TaskCompleted, status: statusCompleted, lease: 60,
+			end: func(id string) {
+				batch := map[string]any{keyResults: []any{map[string]any{fwdTaskID: id, keyStatus: statusCompleted, keyResult: okResult}}}
+				if r := s.call(t, http.MethodPost, pathResults, batch); r.status != http.StatusOK {
+					t.Errorf("results: status %d, %s", r.status, r.raw)
+				}
+			},
 		},
 		"a failure": {
 			event: callback.TaskFailed, status: statusFailed, error: "no such customer", lease: 60,
@@ -427,7 +482,7 @@ func TestEachWayToEndATaskIsToldE2E(t *testing.T) {
 			task := map[string]any{keyCommand: command, keyWebhook: hook.url}
 			maps.Copy(task, tc.create)
 			if tc.lifetime > 0 {
-				task[logsExpiryKey] = time.Now().Add(tc.lifetime).UTC().Format(time.RFC3339Nano)
+				task[logsExpiryKey] = deadlineIn(tc.lifetime)
 			}
 			id := s.create(t, task)
 			if tc.lease > 0 {
@@ -444,6 +499,10 @@ func TestEachWayToEndATaskIsToldE2E(t *testing.T) {
 			})
 			subject, _ := told.body["task"].(map[string]any)
 			expectFields(t, "the task of the event", subject, map[string]any{keyID: id, keyStatus: tc.status})
+			// It is a list for a result that came alone too, which the store has none of.
+			if artifacts, isList := told.body["artifacts"].([]any); !isList || len(artifacts) != 0 {
+				t.Errorf("the artifacts of the event are %v, want an empty list", told.body["artifacts"])
+			}
 		})
 	}
 }

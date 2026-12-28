@@ -34,6 +34,12 @@ import (
 // the callback is pending, and one with an absolute deadline that was completed
 // is gone at once (ADR 0012). A callback that was given up is different: it
 // belongs to the task and goes with it.
+//
+// What is in a task with an absolute deadline is gone when that has passed
+// (ADR 0010). The body of its callback therefore is the event without its content
+// (callback.Event.WithoutContent), and the whole event is a third key,
+// outbox/content, which begins with the deadline. Attempts send the whole event
+// until then, and a sweep removes it.
 
 // Outbox is the outbox of one shard.
 type Outbox struct {
@@ -140,8 +146,8 @@ func (o *Outbox) due(lane callback.Lane, from, now time.Time, limit int, skip fu
 		return nil, next, err
 	}
 	defer it.Close()
-	arrived := o.db.Batch()
-	defer arrived.Close()
+	stale := o.db.Batch()
+	defer stale.Close()
 	for valid := it.First(); valid; valid = it.Next() {
 		key := readOwedKey(it.Key())
 		if skip(key.eventID) {
@@ -151,23 +157,23 @@ func (o *Outbox) due(lane callback.Lane, from, now time.Time, limit int, skip fu
 			next = key.DueAt
 			break
 		}
-		if owed, err = o.load(owed, it, key.eventID, arrived); err != nil {
+		if owed, err = o.load(owed, it, key.eventID, stale); err != nil {
 			return nil, next, err
 		}
 	}
-	if err := it.Error(); err != nil || arrived.Empty() {
+	if err := it.Error(); err != nil || stale.Empty() {
 		return owed, next, err
 	}
-	return owed, next, o.db.commitBatchRaw(arrived)
+	return owed, next, o.db.commitBatchRaw(stale)
 }
 
 // load adds the callback at it to owed or, when its event has arrived, the removal
-// of its entry to arrived. An entry that cannot be decoded is reported and left
+// of its entry to stale. An entry that cannot be decoded is reported and left
 // where it is, or those behind it would wait for good.
-func (o *Outbox) load(owed []callback.Owed, it *pebbledb.Iterator, eventID string, arrived *pebbledb.Batch) ([]callback.Owed, error) {
+func (o *Outbox) load(owed []callback.Owed, it *pebbledb.Iterator, eventID string, stale *pebbledb.Batch) ([]callback.Owed, error) {
 	body, err := o.db.Get(keyOutboxBody(eventID))
 	if errors.Is(err, ErrNotFound) {
-		return owed, arrived.Delete(it.Key(), nil)
+		return owed, stale.Delete(it.Key(), nil)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("callback %s: %w", eventID, err)
@@ -177,14 +183,47 @@ func (o *Outbox) load(owed []callback.Owed, it *pebbledb.Iterator, eventID strin
 		slog.Error("a callback cannot be read", "event", "codeq_callback_unreadable", "id", eventID, "err", err)
 		return owed, nil
 	}
+	if err := o.addContent(&loaded, stale); err != nil {
+		return nil, fmt.Errorf("content of callback %s: %w", eventID, err)
+	}
 	return append(owed, loaded), nil
+}
+
+// addContent puts the whole event of a task with an absolute deadline into owed, as
+// long as that has not passed. If the topic has got a shorter retention since the
+// task ended, the content goes here, before its sweep, which knows the old deadline.
+func (o *Outbox) addContent(owed *callback.Owed, stale *pebbledb.Batch) error {
+	if owed.ContentUntil.IsZero() {
+		return nil
+	}
+	key := keyOutboxContent(owed.ContentUntil, owed.ID)
+	whole, err := o.db.Get(key)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	policy, err := o.db.policyFor(context.Background(), owed.Command, owed.TenantID)
+	if err != nil {
+		return err
+	}
+	until := owed.ContentUntil
+	if policy.AbsoluteExpiry {
+		until = applyAbsolutePolicyDeadline(&domain.Task{CreatedAt: owed.TaskCreatedAt}, policy.Policy, until)
+	}
+	if !o.db.expiryTime().Before(until) {
+		return stale.Delete(key, nil)
+	}
+	owed.Body = whole
+	return nil
 }
 
 // Delivered removes the callback d, which has arrived. Like the other outcomes of
 // an attempt it reports false, and changes nothing, when d is not as it was before
 // the attempt: another leader has made one meanwhile, and its outcome counts.
 func (o *Outbox) Delivered(ctx context.Context, d callback.Delivery) (bool, error) {
-	return o.settle(ctx, &d, func(b *pebbledb.Batch) error { return b.Delete(keyOutboxBody(d.ID), nil) })
+	return o.settle(ctx, &d, func(b *pebbledb.Batch) error { return stageForgetEvent(b, &d) })
 }
 
 // Postpone puts next, which is d after an attempt that failed, in the place of d.
@@ -213,7 +252,7 @@ func (o *Outbox) GiveUp(ctx context.Context, d, given callback.Delivery) (settle
 			return err
 		}
 		if !kept {
-			return b.Delete(keyOutboxBody(d.ID), nil)
+			return stageForgetEvent(b, &d)
 		}
 		entry, err := json.Marshal(given)
 		if err != nil {

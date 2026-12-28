@@ -53,6 +53,12 @@ with `GET /v1/codeq/tasks/{id}/result?waitSeconds=30`.
   when the worker sent none. `artifacts` is always a list, which can be empty.
 - `occurredAt` is when the task ended. For `task.expired` that is the deadline.
   The event follows when the server removes the task, usually within half a minute.
+- `contentExpired` is `true` in an event that is sent after the
+  [absolute deadline](absolute-expiry.md) of its task, and is left out otherwise.
+  Nothing that was in a task is kept past its deadline, so `result` is `null` then,
+  `error` is empty, and there are no `artifacts` and no `metadata`. That is so for
+  every `task.expired`, and for another event when no attempt before the deadline
+  has succeeded.
 
 A task that is deleted or purged has not ended, and sends nothing.
 
@@ -219,10 +225,12 @@ the words may change in any release:
 |---|---|---|
 | The task is deleted or purged, or its retention ends | is delivered all the same | goes with the task |
 | The task is requeued from the dead letters | is delivered; the next end of the task has an event of its own | stays with the task |
-| The task had an [absolute deadline](absolute-expiry.md) and was completed or cancelled, so that nothing else is left of it | is delivered; given up, it is gone | |
+| The task has an [absolute deadline](absolute-expiry.md) and is completed or cancelled, so that nothing else is left of it | is delivered; given up, it is gone | |
+| The absolute deadline of the task passes | is delivered with `contentExpired`, and without what was in the task | goes with the task |
 
 A pending callback holds the whole event. The result can therefore stay in the
-store for as long as the window lasts, even if its task is gone.
+store for as long as the window lasts, even if its task is gone. Only an absolute
+deadline ends that sooner.
 
 The copy of a dead letter in a
 [dead-letter topic](../README.md#dead-letter-topics) has no `webhook`. The end of the

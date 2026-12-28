@@ -153,6 +153,35 @@ func TestAnEventWithoutAResult(t *testing.T) {
 	}
 }
 
+// TestAnEventWithoutItsContent: it says which task has ended and how, and nothing
+// that the producer or the worker had put into the task. The event itself keeps it.
+func TestAnEventWithoutItsContent(t *testing.T) {
+	t.Parallel()
+	done := held()
+	done.Status = domain.StatusFailed
+	event := NewEvent("evt-1", &done, task.ReasonFailedResult, &domain.ResultRecord{
+		Result: map[string]any{"rows": 7}, Error: "no such account", Artifacts: []domain.ArtifactOut{{Name: "log"}}, CompletedAt: ended,
+	}, ended)
+	whole, err := event.Body()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bare, err := event.WithoutContent().Body()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"id":"evt-1","type":"task.failed","occurredAt":"2026-12-25T10:02:00Z","tenantId":"acme",` +
+		`"task":{"id":"t-1","command":"invoice.send","status":"FAILED","attempts":2,"deferrals":1,"metadata":{}},` +
+		`"result":null,"error":"","artifacts":[],"contentExpired":true,` +
+		`"taskId":"t-1","eventType":"invoice.send","status":"FAILED","completedAt":"2026-12-25T10:02:00Z"}`
+	if string(bare) != want {
+		t.Errorf("without its content the event is\n%s\nwant\n%s", bare, want)
+	}
+	if again, err := event.Body(); err != nil || string(again) != string(whole) || strings.Contains(string(whole), "contentExpired") {
+		t.Errorf("the whole event is\n%s, %v\nafterwards, and was\n%s", again, err, whole)
+	}
+}
+
 // TestArtifactsAreAList: a result that came alone and one of a batch say in
 // different ways that there are none, and their receivers do not see that.
 func TestArtifactsAreAList(t *testing.T) {

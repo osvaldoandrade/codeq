@@ -1,7 +1,9 @@
 package pebble
 
 import (
+	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	pebbledb "github.com/cockroachdb/pebble"
@@ -45,13 +47,49 @@ func (d *DB) stageCallback(b *pebbledb.Batch, eventID string, t *domain.Task, en
 		result = &end.submission.Result
 	}
 	event := callback.NewEvent(eventID, t, end.reason, result, occurredAt)
-	body, err := event.Body()
-	if err != nil {
-		return nil, err
-	}
 	owed := callback.NewDelivery(event, t, now)
 	owed.SentIn(end.submission.TraceParent, end.submission.TraceState)
-	return &owed, errors.Join(b.Set(keyOutboxBody(eventID), body, nil), stageOwed(b, &owed))
+	if err := d.stageEvent(b, &owed, t, event); err != nil {
+		return nil, err
+	}
+	return &owed, stageOwed(b, &owed)
+}
+
+// stageEvent adds to b the event that owed is to deliver, which tells of t. If t has
+// an absolute deadline, that is the event without its content, and the whole event
+// apart from it, unless the deadline has passed.
+func (d *DB) stageEvent(b *pebbledb.Batch, owed *callback.Delivery, t *domain.Task, event callback.Event) error {
+	if t.ExpiresAt != nil {
+		until, err := d.taskDeadline(t)
+		if err != nil && !errors.Is(err, domain.ErrTaskExpired) {
+			return err
+		}
+		if err == nil && d.expiryTime().Before(until) {
+			owed.ContentUntil = until.UTC()
+			if err := stageBody(b, keyOutboxContent(until, event.ID), event); err != nil {
+				return err
+			}
+		}
+		event = event.WithoutContent()
+	}
+	return stageBody(b, keyOutboxBody(event.ID), event)
+}
+
+func stageBody(b *pebbledb.Batch, key []byte, event callback.Event) error {
+	body, err := event.Body()
+	if err != nil {
+		return err
+	}
+	return b.Set(key, body, nil)
+}
+
+// stageForgetEvent adds to b the removal of the event of c.
+func stageForgetEvent(b *pebbledb.Batch, c *callback.Delivery) error {
+	err := b.Delete(keyOutboxBody(c.ID), nil)
+	if !c.ContentUntil.IsZero() {
+		err = errors.Join(err, b.Delete(keyOutboxContent(c.ContentUntil, c.ID), nil))
+	}
+	return err
 }
 
 // stageRetiredCallback adds to b the callback of a task with an absolute deadline
@@ -98,10 +136,39 @@ func (d *DB) stageForgetCallbacks(b *pebbledb.Batch, t *domain.Task) error {
 	}
 	defer it.Close()
 	for valid := it.First(); valid; valid = it.Next() {
-		eventID := string(it.Key()[len(prefix):])
-		if err := errors.Join(b.Delete(it.Key(), nil), b.Delete(keyOutboxBody(eventID), nil)); err != nil {
+		var given callback.Delivery
+		_ = json.Unmarshal(it.Value(), &given) // the content of one that cannot be read goes at its deadline
+		given.ID = string(it.Key()[len(prefix):])
+		if err := errors.Join(b.Delete(it.Key(), nil), stageForgetEvent(b, &given)); err != nil {
 			return err
 		}
 	}
 	return it.Error()
+}
+
+// sweepContent removes the content of the callbacks whose tasks are past their
+// absolute deadline. Whoever delivers such a callback does not read it any more
+// (Outbox.load). It needs no lock: once the deadline has passed nobody writes such
+// a key, and one from a commit that was on its way is there for the next sweep.
+func (d *DB) sweepContent() error {
+	lower, upper := contentBefore(d.expiryTime())
+	it, err := d.Iter(lower, upper)
+	if err != nil {
+		return err
+	}
+	var first []byte
+	if it.First() {
+		first = slices.Clone(it.Key())
+	}
+	if err := errors.Join(it.Error(), it.Close()); err != nil || first == nil {
+		return err
+	}
+	b := d.Batch()
+	defer b.Close()
+	// Not from lower on: the store has to work more with every range that overlaps
+	// the ones of the sweeps before.
+	if err := b.DeleteRange(first, upper, nil); err != nil {
+		return err
+	}
+	return d.commitBatchRaw(b)
 }
