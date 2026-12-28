@@ -132,9 +132,11 @@ config:
   workerAudience: "codeq-worker"
   workerIssuer: ""
   allowedClockSkewSeconds: 60
-  resultWebhookMaxAttempts: 5
-  resultWebhookBaseBackoffSeconds: 2
-  resultWebhookMaxBackoffSeconds: 60
+  # How the server repeats a callback that its receiver did not take. These are its
+  # defaults, and v0.9.0 has other ones (UPGRADING.md).
+  # resultWebhookMaxAttempts: 5
+  # resultWebhookBaseBackoffSeconds: 2
+  # resultWebhookMaxBackoffSeconds: 60
 
 # Settings that are secrets. They reach the server as environment variables from
 # a Secret, never through the ConfigMap.
