@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/metric"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -66,13 +67,13 @@ func (s *bindingSuite) completeE2E(command, id string) {
 	s.expect(done, http.StatusOK, "", "result")
 }
 
-// deliveries returns how many callbacks of one kind and outcome the server
-// counted for command. Each test uses its own command, so the count is its
-// own although the registry is shared by the process.
-func (s *bindingSuite) deliveries(kind, command, outcome string) bool {
+// failedCallbacks returns how many result callbacks for command have failed. The
+// servers of a test process share the counter, so a test looks at the difference
+// that it makes.
+func (s *bindingSuite) failedCallbacks(command string) float64 {
 	s.t.Helper()
-	line := `codeq_webhook_deliveries_total{command="` + command + `",kind="` + kind + `",outcome="` + outcome + `"} 1`
-	return strings.Contains(s.call(http.MethodGet, "/metrics", "", nil).raw, line)
+	return metric.Scrape(s.t, s.base).Total("codeq_webhook_deliveries_total",
+		map[string]string{"command": command, "kind": "task_result", "outcome": "failure"})
 }
 
 func (s *bindingSuite) expectRefused(r apiResult, label string) {
@@ -142,10 +143,11 @@ func TestWebhookPrivateNetworksDeniedE2E(t *testing.T) {
 	// The batch item above is ahead of this task in the queue.
 	other, _ := second[keyTask].(map[string]any)
 	otherID, _ := other[keyID].(string)
+	failed := s.failedCallbacks(command)
 	s.completeE2E(command, otherID)
 	s.completeE2E(command, id)
 	wait.Until(t, wait.DefaultTimeout, "the refused result callback to be dropped", func() bool {
-		return s.deliveries("task_result", command, "failure")
+		return s.failedCallbacks(command) == failed+1
 	})
 	if hook.hits.Load() != 0 {
 		t.Fatalf("%d requests reached a destination on the loopback interface", hook.hits.Load())
