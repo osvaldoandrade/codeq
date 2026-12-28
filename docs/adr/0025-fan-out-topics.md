@@ -302,6 +302,55 @@ Settled on 2026-12-28, before the release:
     In the batch of the last one it could be lost with that batch, and nobody
     would know who deleted the tasks.
 
+20. What does a publish confirm before it writes, and before it answers (#884)?
+
+    *Answer*: Its answer is held like that of any write (ADR 0028). It stands
+    without a confirmation when it names only tasks that this request has
+    written. A repeat also names tasks that it has read, and a message for nobody
+    has written nothing, so a majority has to bear those answers out. A repeat that
+    has just completed its message can be refused then, and its answer has the
+    `messageId`, as every error does after which a task can be stored (answer 10).
+
+    With several shards that is not enough, because each of them has a leader of
+    its own. A node that stood still can have lost the first shard and lead the
+    one that gets the copies. The commit there succeeds, with an old list, and a
+    subscription that was acknowledged before the publish gets nothing. So the
+    store confirms that it leads the first shard after it has read the list and
+    before it writes the first copy. When the publisher has named the message, it
+    does the same for the shards where it has looked for earlier copies: one that
+    it does not see there says who gets the message. The shard that is written
+    first needs no question, because the commit there fails when the lead is
+    lost. So a server with one shard asks nobody.
+
+    A commit also fails when this node has lost the lead of the shard since the
+    publish began and has won it back. Another node can have stored the same
+    message there in between, or deleted a subscription, and the publish has not
+    read that.
+
+    The deletion of a subscription reads its queue on every shard and writes to
+    the first one, so it confirms the others in the same way.
+
+    A publish that goes on to the leader keeps the ID that the message has here,
+    also when this node chose it. Otherwise a message of which some copies are
+    stored would become a second one.
+
+Settled on 2026-12-29, before the release:
+
+21. How are the subscriptions of a topic listed, and who may see them?
+
+    *Answer*: In pages, like the topics (#887): `limit` and `cursor`, and any other
+    parameter is refused. A topic has 100 subscriptions at most, so one page has all
+    of them unless the request wants less. A later release may allow more, and
+    clients that were written without pages would miss the rest then.
+    `codeq:queues:read` is enough, as it is for the topics: a subscription is a
+    queue, and who may see its tasks may see its policy and its filter.
+
+22. What does the `webhook` of a message hear?
+
+    *Answer*: An event for each of its tasks, when that task ends (ADR 0026). There
+    is none for the message as a whole. Its tasks end apart from each other, on
+    different shards, and none of them knows that it is the last one.
+
 ## References
 
 - ADR 0008 (client-chosen task IDs and their replay rule).

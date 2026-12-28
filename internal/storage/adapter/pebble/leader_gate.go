@@ -132,8 +132,14 @@ func (d *DB) currentLeadership(ctx context.Context) (uint64, error) {
 // leadership first (leadership.Request).
 func (d *DB) noteLeadership(ctx context.Context, epoch uint64) {
 	if r := leadership.From(ctx); r != nil {
-		r.Note(d, leadership.Mark{Term: epoch, Number: d.confirmed.begun.Load(), Leads: true})
+		r.Note(d, d.markIn(epoch))
 	}
+}
+
+// markIn returns this moment in the leadership of epoch, which the store has passed
+// the barrier of.
+func (d *DB) markIn(epoch uint64) leadership.Mark {
+	return leadership.Mark{Term: epoch, Number: d.confirmed.begun.Load(), Leads: true}
 }
 
 // confirmer is a replicator that can ask the voters of its group whether it

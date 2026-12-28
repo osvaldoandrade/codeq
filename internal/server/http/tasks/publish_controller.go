@@ -83,6 +83,7 @@ func (h *publishController) Handle(c *gin.Context) {
 	message.TenantID, message.Topic = middleware.GetTenantID(c), topic
 	ctx := tracing.ContextWithRemoteParent(c.Request.Context(), req.TraceParent, req.TraceState)
 	published, err := h.svc.Publish(ctx, message, runAt, req.DelaySecs)
+	leaderforward.NameMessage(c, published.MessageID)
 	if err != nil {
 		leaderforward.WriteError(c, err, leaderforward.MessageField(published.MessageID))
 		return

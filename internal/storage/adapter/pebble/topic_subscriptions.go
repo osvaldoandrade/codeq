@@ -159,11 +159,9 @@ func (s *TopicStore) topic(ctx context.Context, tenantID, name string) (queuetop
 
 // published reads what a publish to a topic depends on, the topic and its
 // subscriptions, or returns a NotFoundError. The caller holds the lock of the
-// topic for reading. Only the leader knows the subscriptions as they are.
+// topic for reading and has passed the leader gate of the catalog: only the leader
+// knows the subscriptions as they are.
 func (s *TopicStore) published(ctx context.Context, tenantID, topic string) (queuetopic.Topic, []queuetopic.Subscription, error) {
-	if err := s.checkWrite(ctx); err != nil {
-		return queuetopic.Topic{}, nil, err
-	}
 	stored, err := s.topic(ctx, tenantID, topic)
 	if err != nil {
 		return queuetopic.Topic{}, nil, err
@@ -180,7 +178,7 @@ func (s *TopicStore) published(ctx context.Context, tenantID, topic string) (que
 // The tasks of a queue are spread over the shards, and only the leader of a shard
 // knows all that it holds. So this node has to lead every one of them.
 func (s *TopicStore) DeleteSubscription(ctx context.Context, tenantID, topic, name string, vacate func(context.Context) error) error {
-	if err := s.requireEveryShard(ctx); err != nil {
+	if _, err := s.readEveryShard(ctx); err != nil {
 		return err
 	}
 	unlock, err := s.lockTopic(ctx, tenantID, topic)
@@ -192,10 +190,14 @@ func (s *TopicStore) DeleteSubscription(ctx context.Context, tenantID, topic, na
 	if err != nil || !exists {
 		return err
 	}
-	if err := s.requireEveryShard(ctx); err != nil {
+	reads, err := s.readEveryShard(ctx)
+	if err != nil {
 		return err
 	}
 	if err := vacate(ctx); err != nil {
+		return err
+	}
+	if err := reads.confirm(ctx, s.db); err != nil {
 		return err
 	}
 	command := queuetopic.SubscriptionCommand(topic, name)
@@ -223,14 +225,15 @@ func (s *TopicStore) lockTopic(ctx context.Context, tenantID, topic string) (fun
 	return lock.Unlock, nil
 }
 
-// requireEveryShard passes the leader gate of all shards.
-func (s *TopicStore) requireEveryShard(ctx context.Context) error {
+// readEveryShard passes the leader gate of all shards, which are read from then on.
+func (s *TopicStore) readEveryShard(ctx context.Context) (shardReads, error) {
+	var reads shardReads
 	for _, shard := range s.shards {
-		if err := shard.RequireCurrentLeader(ctx); err != nil {
-			return err
+		if err := reads.begin(ctx, shard); err != nil {
+			return nil, err
 		}
 	}
-	return nil
+	return reads, nil
 }
 
 // requireNoSubscriptions refuses a change of a topic that subscriptions do not

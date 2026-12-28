@@ -22,6 +22,7 @@ import (
 	taskshttp "github.com/osvaldoandrade/codeq/internal/server/http/tasks"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -70,6 +71,67 @@ func TestPublishWithSeveralLeaders(t *testing.T) {
 		c.publish(node, order, fanBilling, fanSearch)
 		c.publish(node, map[string]any{keyMessageID: "order-2"}, fanBilling, fanSearch)
 	}
+}
+
+// The first shard has the list of the subscriptions. While nobody confirms that this
+// node leads it, a message is not stored on another shard either: the leader of the
+// first may have a subscription by now that this node does not know. The publisher
+// hears that no leader took the message, and under which ID to publish it again.
+func TestPublishStoresNothingWhileTheCatalogIsInDoubt(t *testing.T) {
+	const catalog, elsewhere = 0, 1
+	for _, transport := range batchTransports {
+		t.Run(transport, func(t *testing.T) {
+			n := newUnsureNode(t, 2)
+			for _, path := range []string{topicPath(fanTopic), subscriptionPath(fanTopic, fanBilling)} {
+				if status, _, raw := n.call(http.MethodPut, path, "producer", limitedPolicy(nil)); status != http.StatusCreated {
+					t.Fatalf("%s: %d %s", path, status, raw)
+				}
+			}
+			var id string
+			for i := 0; id == "" || n.shardOf(id+":"+fanBilling) != elsewhere; i++ {
+				id = fmt.Sprintf("order-%d", i)
+			}
+
+			n.groups[catalog].answers(silent)
+			if code, named := n.publish(transport, id); code != fwdUnavailable || named != id {
+				t.Errorf("the publish was answered with %q for %q, want %s for %s", code, named, fwdUnavailable, id)
+			}
+			if _, there := n.stored(id + ":" + fanBilling); there {
+				t.Error("the refused publish has stored a task")
+			}
+			n.groups[catalog].answers(nil)
+			if code, named := n.publish(transport, id); code != "" || named != id {
+				t.Errorf("once a majority answers, the publish gets %q for %q", code, named)
+			}
+			if _, there := n.stored(id + ":" + fanBilling); !there {
+				t.Error("the publish has stored nothing")
+			}
+			if got := [2]int32{n.groups[catalog].asked.Load(), n.groups[elsewhere].asked.Load()}; got != [2]int32{2, 0} {
+				t.Errorf("the shards were asked %v times, want the one with the catalog once for each publish", got)
+			}
+		})
+	}
+}
+
+// publish gives a message to fanTopic, over HTTP or on the producer stream. It returns
+// the code of the refusal, or "", and the ID of the message.
+func (n *unsureNode) publish(transport, id string) (code, message string) {
+	n.t.Helper()
+	if transport == "HTTP" {
+		_, body, _ := n.call(http.MethodPost, publishPath(fanTopic), "producer", map[string]any{keyMessageID: id, keyPayload: 1})
+		code, _ = body[keyError].(string)
+		message, _ = body[keyMessageID].(string)
+		return code, message
+	}
+	send, err := publisherAt(n.t.Context(), n.t, n.producer, "producer")
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	ack, err := send(&producerv1.Publish{Topic: fanTopic, MessageId: id, Payload: []byte(`1`)})
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	return ack.GetRefusal().GetCode(), ack.GetMessageId()
 }
 
 // shardRaft stands in for the Raft group of a shard that this node leads. While err

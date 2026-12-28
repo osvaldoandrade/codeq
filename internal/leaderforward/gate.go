@@ -325,7 +325,7 @@ func (st *requestState) spendWait(now time.Time) {
 }
 
 // nameMessage finds out the ID of the message that the request publishes, and
-// writes a new one into a body without.
+// writes one into a body without: the one of NameMessage, or else a new one.
 func (st *requestState) nameMessage() {
 	if !st.publish {
 		return
@@ -336,9 +336,22 @@ func (st *requestState) nameMessage() {
 	if json.Unmarshal(st.body, &named) != nil {
 		return // the leader refuses it
 	}
-	if st.messageID = named.MessageID; st.messageID == "" {
+	if named.MessageID != "" {
+		st.messageID = named.MessageID
+		return
+	}
+	if st.messageID == "" {
 		st.messageID = uuid.NewString()
-		st.body = withField(st.body, messageField, strconv.Quote(st.messageID))
+	}
+	st.body = withField(st.body, messageField, strconv.Quote(st.messageID))
+}
+
+// NameMessage is for the handler of a publish, once it has worked on the message
+// under an ID. When this node turns out not to lead after all, the message goes to
+// the leader under the same ID, and what is stored of it already is not stored again.
+func NameMessage(c *gin.Context, id string) {
+	if st := stateFrom(c); st != nil {
+		st.messageID = id
 	}
 }
 

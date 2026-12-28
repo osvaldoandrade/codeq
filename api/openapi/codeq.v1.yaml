@@ -3672,7 +3672,7 @@ components:
           are. A server with one shard answers this only if the tasks of the message
           have more than 16 MiB of payload together. This answer has no `Retry-After`.
         - `leader_unavailable`: the Raft cluster has no leader that can take the
-          request now. This request has stored nothing.
+          request now. Send the message again under its ID.
         - `auth_unavailable`: the token could not be checked, because the keys of
           its issuer are not available.
         - `feature_unavailable`: the server does not offer the feature. The message

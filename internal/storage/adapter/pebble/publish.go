@@ -88,12 +88,17 @@ type publish struct {
 	// has it. Both are empty when the server chose the ID, which is a new one.
 	copies map[string]*domain.Task
 	taken  map[string]bool
-	out    fanout.Published
+	// reads are the shards that decide who gets the message.
+	reads shardReads
+	out   fanout.Published
 }
 
 func (w *publish) run(ctx context.Context) error {
 	for _, shard := range w.shards {
 		w.epochs = append(w.epochs, shard.db.leadershipEpoch())
+	}
+	if err := w.reads.begin(ctx, w.shards[0].db); err != nil { // it holds the catalog
+		return err
 	}
 	topic, subs, err := w.catalog.published(ctx, w.m.TenantID, w.m.Topic)
 	if err != nil {
@@ -111,11 +116,29 @@ func (w *publish) run(ctx context.Context) error {
 		return err
 	}
 	recipients, left := w.plan()
-	if err := w.check(topic.Policy, left); err != nil {
+	if err := w.check(topic.Policy, left); err != nil || len(left) == 0 {
+		return err
+	}
+	return w.complete(ctx, left, recipients)
+}
+
+// complete stores the copies that are left.
+//
+// Before the first one is written, this node confirms that it leads the shards it has
+// the subscriptions and the other copies from. A write to one shard succeeds also when
+// another node has taken over the catalog and added a subscription, and the publisher
+// would hear that everybody has the message.
+func (w *publish) complete(ctx context.Context, left [][]string, recipients fanout.Recipients) error {
+	if err := w.reads.confirm(ctx, w.shards[w.shardOf(left[0][0])].db); err != nil {
 		return err
 	}
 	if err := w.storeAll(ctx, left, recipients); err != nil {
 		return w.incomplete(err)
+	}
+	if !w.out.Repeated {
+		// The answer names only what was written just now. That of a repeat names
+		// copies that were read as well, which a majority has to bear out.
+		w.shards[0].db.stored(ctx)
 	}
 	return nil
 }
@@ -171,13 +194,19 @@ func (w *publish) lockCopies(candidates [][]string) (unlock func()) {
 
 // lead passes the leader gate of every shard that has a copy or may get one. A node
 // that does not lead one of them could not finish the message, so it does not
-// begin.
+// begin. Only the copies of a message that the publisher named are looked up.
 func (w *publish) lead(ctx context.Context, candidates [][]string) error {
 	for i, names := range candidates {
 		if len(names) == 0 {
 			continue
 		}
 		if err := w.shards[i].ensureLeaderDispatch(ctx); err != nil {
+			return err
+		}
+		if i == 0 || !w.m.Named {
+			continue
+		}
+		if err := w.reads.begin(ctx, w.shards[i].db); err != nil {
 			return err
 		}
 	}
@@ -307,9 +336,6 @@ func (w *publish) check(policy queuetopic.Policy, left [][]string) error {
 // is written. From then on it does not matter whether somebody waits for the
 // answer.
 func (w *publish) storeAll(ctx context.Context, left [][]string, recipients fanout.Recipients) error {
-	if len(left) == 0 {
-		return nil
-	}
 	places, err := w.admit(ctx, left)
 	if err != nil {
 		return err
