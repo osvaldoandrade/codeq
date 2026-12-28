@@ -7,7 +7,7 @@ import { indent } from './json.js';
 import { block, button, copyButton, facts, field, link, named, section, state, table, when } from './parts.js';
 import { say, screen } from './screen.js';
 import { can } from './session.js';
-import { lastRun, listOf, ranFor } from './task-list.js';
+import { listOf, ranFor } from './task-list.js';
 
 // task is the screen of one task: how it is doing, why, and everything the server
 // knows about it.

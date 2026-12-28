@@ -23,7 +23,7 @@ const unseen = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b
 
 // visible writes such characters as their codes. A line that ends the Windows way
 // is an ordinary line.
-export function visible(text) {
+function visible(text) {
   return text.replaceAll('\r\n', '\n').replace(unseen, (c) => `\\u{${c.codePointAt(0).toString(16)}}`);
 }
 

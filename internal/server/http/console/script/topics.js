@@ -27,8 +27,8 @@ async function find(name, signal) {
 
 // ---------------------------------------------------------------------- list
 
-// The API has no list of the topics. The queues that hold a task are known, and
-// each of them can be asked for its topic.
+// The API has no list of the topics. It has one of the queues, and each of them can
+// be asked for its topic.
 const most = 200;
 
 function list() {
@@ -72,13 +72,13 @@ const overview = (all) => table({
 });
 
 const none = (names) => empty(h('p', {}, names.length > 0
-  ? `None of the ${plural(names.length, 'queue')} that hold a task now has a topic. They work by the settings of the server.`
-  : 'No queue holds a task now, so the console knows no name to ask for.'));
+  ? 'No queue in the list of queues has a topic now. They work by the settings of the server.'
+  : 'There is no queue now, so the console knows no name to ask for.'));
 
 const remark = (names, all) => {
   const without = Math.min(names.length, most) - all.length;
   return h('p', { class: 'hint' }, [
-    'The API does not list the topics. These are the ones of the queues that hold a task now.',
+    'The API does not list the topics. These are the ones of the queues in the list of queues.',
     all.length > 0 && without > 0 && `${plural(without, 'more queue')} ${without === 1 ? 'has' : 'have'} none.`,
     names.length > most && `The console has asked for the first ${number(most)} queues only.`,
     'Any other topic opens by its name.',

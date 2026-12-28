@@ -62,10 +62,10 @@ function lister() {
   );
 }
 
-// queueInput asks for a queue and offers the names of those that hold tasks. It
-// reads them when somebody comes to the input, because the server has work with
+// queueInput asks for a queue and offers the names of those in the list of queues.
+// It reads them when somebody comes to the input, because the server has work with
 // them.
-export function queueInput() {
+function queueInput() {
   const names = h('datalist', { id: 'queue-names' });
   const control = h('input', { type: 'text', required: true, list: 'queue-names', autocomplete: 'off', spellcheck: 'false', class: 'name' });
   control.addEventListener('focus', async () => {

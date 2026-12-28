@@ -20,7 +20,7 @@ export function setClock(date) {
   if (!Number.isNaN(difference)) ahead = Math.abs(difference) < 3000 ? 0 : difference;
 }
 
-export const now = () => Date.now() + ahead;
+const now = () => Date.now() + ahead;
 
 // since says how long ago a time was, in milliseconds.
 export const since = (time) => now() - new Date(time);

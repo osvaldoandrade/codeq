@@ -29,7 +29,7 @@ const filtersOf = (params) => Object.entries(params).filter(([name]) => name.sta
 const attempts = ({ attempts: made, maxAttempts: allowed }) => (allowed ? `${number(made)} of ${number(allowed)}` : number(made));
 
 // The last run of a task that has ended.
-export const lastRun = ({ attemptLog = [] }) => attemptLog.at(-1);
+const lastRun = ({ attemptLog = [] }) => attemptLog.at(-1);
 
 export function ranFor(attempt) {
   if (!attempt?.claimedAt || !attempt.endedAt) return undefined;

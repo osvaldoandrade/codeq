@@ -51,8 +51,10 @@ function moving({ ready, inProgress }, next) {
   if (inProgress > 0) {
     return { tone: 'good', sign: 'dot', word: 'Working', sentence: `Workers hold ${plural(inProgress, 'task')}, and ${number(ready)} more ${are} ready.` };
   }
+  // Without the next task nobody knows for how long they have been ready.
+  if (!next) return { tone: 'quiet', sign: 'ring', word: 'Ready', sentence: `${plural(ready, 'task')} ${are} ready.` };
   // Between the arrival of a task and its claim there is always a moment.
-  if (next && since(next.createdAt) < 10_000) {
+  if (since(next.createdAt) < 10_000) {
     return { tone: 'good', sign: 'dot', word: 'Just arrived', sentence: `${plural(ready, 'task')} ${are} ready. The next one was created a moment ago.` };
   }
   return { tone: 'bad', sign: 'triangle', word: 'No worker', sentence: `${plural(ready, 'task')} ${are} ready, and no worker holds one. Look whether the workers of this queue are running and may claim it.` };

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -159,6 +160,11 @@ func buttons(page *chromePage) string {
 	return labels
 }
 
+// asked returns what the page has asked the API for.
+func asked(page *chromePage) []string {
+	return slices.DeleteFunc(page.requests(), func(request string) bool { return !strings.Contains(request, "/v1/") })
+}
+
 func TestConsoleInABrowser(t *testing.T) {
 	w := newConsoleWorld(t)
 	for _, step := range []struct {
@@ -174,6 +180,7 @@ func TestConsoleInABrowser(t *testing.T) {
 		{"errors", (*consoleWorld).errors},
 		{"a change whose outcome nobody knows", (*consoleWorld).openOutcome},
 		{"a token that ends", (*consoleWorld).refusedLater},
+		{"the list of queues", (*consoleWorld).listOfQueues},
 		{"lists refresh", (*consoleWorld).liveLists},
 		{"the way back", (*consoleWorld).theWayBack},
 		{"keyboard only", (*consoleWorld).keyboardOnly},
@@ -433,6 +440,43 @@ func (w *consoleWorld) refusedLater() {
 	page.shows("Next to be claimed")
 }
 
+func (w *consoleWorld) listOfQueues() {
+	w.create("browser-list-a")
+	w.expect(w.call(http.MethodPost, pathAdminQueues+"/browser-list-b/pause", w.admin(), nil), http.StatusOK, "", "pause")
+	page := w.open(w.admin(), "queues?filter=browser-list")
+	row := func(name, text string) string {
+		return fmt.Sprintf(`document.querySelector('[data-key="%s"]')?.innerText.includes('%s')`, name, text)
+	}
+	page.until("the task of the first queue", row("browser-list-a", "Just arrived"))
+	page.until("the paused queue without a task", row("browser-list-b", "Paused"))
+	w.create("browser-list-c")
+	page.until("a queue that is new", row("browser-list-c", "Just arrived"))
+
+	// The filter works with what is there, and nothing asks for the queues again.
+	page.click("input[type=checkbox]", "")
+	page.quiet()
+	before := len(asked(page))
+	page.fill("Filter by name", "list-c")
+	page.until("the other queues to go", "document.querySelectorAll('tbody tr').length === 1")
+	if wait.Poll(time.Second, func() bool { return len(asked(page)) > before }) {
+		w.t.Errorf("the filter sent %q", asked(page)[before:])
+	}
+	page.click("input[type=checkbox]", "")
+
+	w.instead(http.MethodGet, "/admin/queues", func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "application/json")
+		next, entry := `,"nextCursor":"second"`, `{"command":"page-%s","ready":0,"delayed":0,"inProgress":4000,"dlq":0,"paused":false}`
+		cursor := r.URL.Query().Get("cursor")
+		if cursor != "" {
+			next = ""
+		}
+		_, _ = fmt.Fprintf(rw, `{"queues":[`+entry+`]%s}`, "of-"+cursor, next)
+	})
+	page.open(w.base + "/console/queues")
+	page.until("the queues of both pages", row("page-of-", "Working")+" && "+row("page-of-second", "4,000"))
+	page.shows("2 queues with 0 ready, 8,000 in progress")
+}
+
 func (w *consoleWorld) liveLists() {
 	first := w.create("browser-live")
 	page := w.open(w.admin(), "tasks?queue=browser-live&state=ready")
@@ -451,10 +495,10 @@ func (w *consoleWorld) liveLists() {
 
 	page.click("input[type=checkbox]", "")
 	page.quiet()
-	before := len(page.requests())
+	before := len(asked(page))
 	third := w.create("browser-live")
-	if wait.Poll(7*time.Second, func() bool { return len(page.requests()) > before }) {
-		w.t.Errorf("the page asks although Live is off: %q", page.requests()[before:])
+	if wait.Poll(7*time.Second, func() bool { return len(asked(page)) > before }) {
+		w.t.Errorf("the page asks although Live is off: %q", asked(page)[before:])
 	}
 	page.click("button", "Refresh")
 	page.until("the third task", row(third))

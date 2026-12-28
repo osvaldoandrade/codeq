@@ -6,26 +6,44 @@ import { who } from './session.js';
 const lifetime = 60_000;
 let answered = { at: -Infinity };
 
-// allQueues lists the queues with their depths. The API knows them from the tasks:
-// a queue is there while it holds one that waits, is in progress or has failed.
+// allQueues lists the queues with their statistics. The API has a queue in the list
+// while a task of it waits, is in progress or is a dead letter, and while the queue
+// is paused.
 //
-// The server reads all of those tasks for the answer, so the console keeps it for a
-// while, and asks again before that only when somebody wants it to.
+// The server counts all of those tasks for the answer. A view that only needs the
+// names gets the last answer for a while, and with asked a new one.
 export async function allQueues({ signal, asked } = {}) {
   if (asked || Date.now() - answered.at > lifetime || answered.of !== who()) {
-    const counts = await call('GET', ['admin', 'queues'], { signal });
-    answered = { at: Date.now(), of: who(), queues: sum(counts) };
+    answered = { at: Date.now(), of: who(), queues: await listQueues(signal) };
   }
   return answered.queues;
 }
 
+// The API has at most this many queues on a page.
+const page = 500;
+
+async function listQueues(signal) {
+  const queues = [];
+  let cursor;
+  do {
+    const answer = await call('GET', ['admin', 'queues'], { signal, query: { limit: page, cursor } });
+    for (const { command: name, ...stats } of answer.queues) queues.push({ ...stats, name });
+    cursor = answer.nextCursor;
+  } while (cursor);
+  return queues;
+}
+
 // readQueue asks how a queue is doing, and for the task that is claimed next.
 export async function readQueue(name, signal) {
-  const path = ['admin', 'queues', name];
-  const stats = await call('GET', path, { signal });
-  if (stats.ready === 0) return { ...stats, name };
-  const { tasks } = await call('GET', [...path, 'tasks'], { signal, query: { state: 'ready', limit: 1 } });
-  return { ...stats, name, next: tasks[0] };
+  const stats = await call('GET', ['admin', 'queues', name], { signal });
+  return { ...stats, name, next: stats.ready > 0 ? await nextTask(name, signal) : undefined };
+}
+
+// nextTask asks for the task of a queue that is claimed next. There is none when
+// the last one has been claimed meanwhile.
+export async function nextTask(name, signal) {
+  const { tasks } = await call('GET', ['admin', 'queues', name, 'tasks'], { signal, query: { state: 'ready', limit: 1 } });
+  return tasks[0];
 }
 
 // lastFailure asks for the task of a queue that failed last. A cluster that keeps
@@ -47,22 +65,4 @@ export function topicOf(queue) {
   const tenant = `${who().tenantId}.`;
   const name = (queue.startsWith(tenant) ? queue.slice(tenant.length) : queue).toLowerCase();
   return /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/.test(name) ? name : undefined;
-}
-
-// A count is under a label such as codeq:q:send_mail:acme:pending:5, with the
-// tenant and, for the tasks that are ready, the priority.
-const labels = /^codeq:q:(.+):(?:pending:\d+|(delayed|inprog|dlq))$/s;
-const states = { delayed: 'delayed', inprog: 'inProgress', dlq: 'dlq' };
-
-function sum(counts) {
-  const tenant = `:${who().tenantId}`;
-  const queues = new Map();
-  for (const [label, count] of Object.entries(counts)) {
-    const [, queue, state] = labels.exec(label) ?? [];
-    if (queue === undefined) continue;
-    const name = queue.endsWith(tenant) ? queue.slice(0, -tenant.length) : queue;
-    if (!queues.has(name)) queues.set(name, { name, ready: 0, inProgress: 0, delayed: 0, dlq: 0 });
-    queues.get(name)[states[state] ?? 'ready'] += count;
-  }
-  return [...queues.values()].sort((a, b) => a.name.localeCompare(b.name));
 }

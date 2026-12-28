@@ -1,8 +1,8 @@
-import { addressable, call, each } from './api.js';
+import { addressable, call } from './api.js';
 import { ask, repeat } from './dialog.js';
 import { h } from './dom.js';
 import { number, plural } from './format.js';
-import { button, empty, link, named, state, table, when } from './parts.js';
+import { askForRows, button, empty, link, named, state, table, when } from './parts.js';
 import { allQueues, lastFailure } from './queue-data.js';
 import { say, screen } from './screen.js';
 import { can } from './session.js';
@@ -13,35 +13,41 @@ export const deadLetters = (params) => (params.queue ? ofQueue(params) : overvie
 // ------------------------------------------------------- queues that have some
 
 function overview() {
-  const read = new Map();
   let queues = [];
-  return screen({
+  // The task that failed last, by the name of the queue. Each takes a request, so
+  // only the rows in view get one.
+  let last = new Map();
+  const self = screen({
     title: 'Dead letters',
-    async load({ signal, asked, paint }) {
-      queues = (await allQueues({ signal, asked })).filter(({ dlq }) => dlq > 0).sort((a, b) => b.dlq - a.dlq);
-      paint();
-      await each(queues.filter(({ name }) => addressable(name)), async ({ name }) => {
-        const [{ dlq }, last] = await Promise.all([call('GET', ['admin', 'queues', name], { signal }), lastFailure(name, signal)]);
-        read.set(name, { name, dlq, last });
-      });
+    follow: true,
+    async load({ signal, moved, paint }) {
+      if (!moved) {
+        const first = queues.length === 0;
+        queues = (await allQueues({ signal, asked: true })).filter(({ dlq }) => dlq > 0).sort((a, b) => b.dlq - a.dlq);
+        last = new Map();
+        // What is in view is known once the rows are there.
+        if (first) paint();
+      }
+      await askForRows(self.element, { known: last, get: (name) => addressable(name) && lastFailure(name, signal), paint });
     },
     render: () => ({
       body: queues.length > 0
-        ? list(queues.map((queue) => read.get(queue.name) ?? queue))
+        ? list(queues, last)
         : empty(h('p', {}, 'No queue has a dead letter. A task becomes one when its last attempt has failed, and stays one for 14 days unless the topic says otherwise.')),
     }),
   });
+  return self;
 }
 
-const list = (queues) => table({
+const list = (queues, last) => table({
   label: 'Queues with dead letters',
   rows: queues,
   key: ({ name }) => name,
   columns: [
     { title: 'Queue', cell: ({ name }) => (addressable(name) ? link('dead-letters', { queue: name }, named(name)) : named(name)) },
     { title: 'Dead letters', kind: 'number', cell: ({ dlq }) => number(dlq) },
-    { title: 'Last one', kind: 'number', cell: ({ last }) => when(last?.finishedAt) },
-    { title: 'Its error', kind: 'long', cell: ({ last }) => last?.error },
+    { title: 'Last one', kind: 'number', cell: ({ name }) => when(last.get(name)?.finishedAt) },
+    { title: 'Its error', kind: 'long', cell: ({ name }) => last.get(name)?.error },
   ],
 });
 

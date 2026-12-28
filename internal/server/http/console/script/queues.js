@@ -1,11 +1,11 @@
 import { address, rename } from './address.js';
-import { addressable, call, each } from './api.js';
+import { addressable, call } from './api.js';
 import { condition } from './condition.js';
 import { ask, repeat } from './dialog.js';
 import { h } from './dom.js';
 import { number, plural } from './format.js';
-import { block, button, copyButton, empty, facts, field, link, named, section, state, table, when } from './parts.js';
-import { allQueues, lastFailure, readQueue, topicOf } from './queue-data.js';
+import { askForRows, block, button, copyButton, empty, facts, field, link, named, section, state, table, when } from './parts.js';
+import { allQueues, lastFailure, nextTask, readQueue, topicOf } from './queue-data.js';
 import { say, screen } from './screen.js';
 import { can } from './session.js';
 
@@ -28,54 +28,47 @@ const orders = {
 // More rows than this take a browser too long, and a person too.
 const most = 500;
 
-// The rows that are in view. Only they are kept up to date, because the server
-// counts the tasks of a queue one by one.
-const inView = (element) => [...element.querySelectorAll('tbody tr')].filter((row) => {
-  const { top, bottom } = row.getBoundingClientRect();
-  return bottom > 0 && top < innerHeight;
-}).map((row) => row.dataset.key);
-
 function list({ sort = 'name', filter = '' }) {
   const order = orders[sort] ?? orders.name;
   const wanted = h('input', { type: 'search', value: filter, autocomplete: 'off', spellcheck: 'false' });
-  const read = new Map();
-  let names = [];
+  let all = [];
+  // The task that is claimed next, by the name of the queue. The list of queues does
+  // not have it, and each takes a request, so only the rows in view get one.
+  let next = new Map();
 
-  // What the per-queue route says is newer than the list and says more.
-  const matching = () => names
-    .filter((queue) => queue.name.includes(wanted.value.trim().toLowerCase()))
-    .map((queue) => read.get(queue.name) ?? queue);
+  const matching = () => all.filter(({ name }) => name.includes(wanted.value.trim().toLowerCase()));
 
   const self = screen({
     title: 'Queues',
     tools: h('div', { class: 'tools' }, field('Filter by name', wanted)),
     follow: true,
-    // The names come once, and again with the button. After that only the rows that
-    // are in view are asked for, each by itself.
-    async load({ signal, asked, paint }) {
-      names = (await allQueues({ signal, asked })).toSorted(order);
-      if (asked) read.clear();
-      paint();
-      await each(inView(self.element).filter(addressable), async (name) => {
-        read.set(name, await readQueue(name, signal));
-      });
+    async load({ signal, moved, paint }) {
+      if (!moved) {
+        const first = all.length === 0;
+        all = (await allQueues({ signal, asked: true })).toSorted(order);
+        next = new Map();
+        // What is in view is known once the rows are there.
+        if (first) paint();
+      }
+      const waiting = new Set(all.filter(({ name, ready }) => ready > 0 && addressable(name)).map(({ name }) => name));
+      await askForRows(self.element, { known: next, get: (name) => waiting.has(name) && nextTask(name, signal), paint });
     },
     render() {
       const rows = matching();
-      if (rows.length === 0) return { body: nothing(names.length, wanted.value.trim()) };
-      return { body: [totals(rows), overview(rows.slice(0, most), sort, wanted.value), tooMany(rows.length)] };
+      if (rows.length === 0) return { body: nothing(all.length, wanted.value.trim()) };
+      return { body: [totals(rows), overview(rows.slice(0, most), { next, sort, filter: wanted.value }), tooMany(rows.length)] };
     },
   });
 
   wanted.addEventListener('input', () => {
     rename(address('queues', { sort: sort === 'name' ? '' : sort, filter: wanted.value }));
     self.redraw();
-    self.refresh();
+    self.move();
   });
   return self;
 }
 
-function overview(rows, sort, filter) {
+function overview(rows, { next, sort, filter }) {
   const by = (key) => ({
     sort: address('queues', { sort: key === 'name' ? '' : key, filter }),
     sorted: sort === key && (key === 'name' ? 'ascending' : 'descending'),
@@ -86,10 +79,9 @@ function overview(rows, sort, filter) {
     key: ({ name }) => name,
     columns: [
       { title: 'Queue', ...by('name'), cell: ({ name }) => (addressable(name) ? link('queues', { name }, named(name)) : named(name)) },
-      // The list of all queues does not say whether one is paused.
-      { title: 'State', kind: 'how', cell: (row) => ('paused' in row ? shortly(condition(row, row.next)) : '…') },
+      { title: 'State', kind: 'how', cell: (row) => shortly(condition(row, next.get(row.name))) },
       ...depths.map(([key, title]) => ({ title, kind: 'number', ...by(key), cell: (row) => amount(row[key]) })),
-      { title: 'Next task created', kind: 'number wide', cell: ({ next: task }) => when(task?.createdAt) },
+      { title: 'Next task created', kind: 'number wide', cell: ({ name }) => when(next.get(name)?.createdAt) },
     ],
   });
 }
@@ -102,9 +94,9 @@ function totals(rows) {
 const tooMany = (count) => count > most && h('p', { class: 'hint' }, `These are the first ${number(most)} of ${number(count)} queues. Filter by name to find another one.`);
 
 function nothing(others, name) {
-  if (name === '') return empty(h('p', {}, 'No queue holds a task. A queue appears here with its first task, and is gone when no task of it waits, is in progress or has failed.'));
+  if (name === '') return empty(h('p', {}, 'There is no queue. One appears here with its first task, and is gone when no task of it waits, is in progress or is a dead letter, unless it is paused.'));
   return empty(
-    h('p', {}, others > 0 ? 'No queue that holds a task has this in its name.' : 'No queue holds a task.'),
+    h('p', {}, others > 0 ? 'No queue in this list has this in its name.' : 'There is no queue.'),
     addressable(name) && h('p', {}, link('queues', { name }, 'Open the queue ', named(name))),
   );
 }

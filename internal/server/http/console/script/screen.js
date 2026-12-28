@@ -17,7 +17,7 @@ function message(content, stays) {
 
 export const say = (...text) => message(h('p', {}, state('good', 'check', ''), text), false);
 
-export const complain = (error, again) => message(problem(error, again), true);
+const complain = (error, again) => message(problem(error, again), true);
 
 export function hush() {
   clearTimeout(fading);
@@ -83,6 +83,7 @@ function put(part, content, now) {
 const byRequest = Symbol('request');
 const byChange = Symbol('change');
 const byTime = Symbol('time');
+const byMove = Symbol('move');
 
 // How long a button stays pressed at least. The second click of a double click must
 // not hit what comes in its place.
@@ -100,14 +101,15 @@ let live = localStorage.getItem(setting) !== 'off';
 //   trail    what the screen belongs to: [view, params, title].
 //   tools    an element that stays as it is while the body is refreshed.
 //   load     gets what the screen shows from the API. asked says that somebody
-//            pressed "Refresh", and paint shows a part of it already.
+//            pressed "Refresh", moved that only what is in view has changed since
+//            the last time, and paint shows a part of it already.
 //   render   makes { state, actions, tabs, body } of it. It is called again with
 //            every refresh, and only what differs is changed.
 //   refreshes  when load runs again: 'live' is every few seconds, 'asked' only when
 //            somebody presses "Refresh", and 'never' is for a form, which must not
 //            change while it is filled in.
-//   follow   says that load only gets what is in view, so it has to run again
-//            when the page is scrolled.
+//   follow   says that load gets a part of it only for what is in view, so it has
+//            to run again when the page is scrolled.
 export function screen({ title, named: isName, trail, tools, load = () => undefined, render, refreshes = 'live', follow }) {
   const heading = h('h1', { tabindex: '-1' }, isName ? [named(title), copyButton(title, 'the name')] : title);
   const status = h('span', { class: 'updated' });
@@ -132,6 +134,8 @@ export function screen({ title, named: isName, trail, tools, load = () => undefi
   let timer;
   let retry;
   let settled;
+  // When it is time to ask for everything again. Without an answer it is.
+  let due;
   let loaded = 0;
   let failures = 0;
   let changes = 0;
@@ -184,10 +188,12 @@ export function screen({ title, named: isName, trail, tools, load = () => undefi
     const mine = new AbortController();
     request = mine;
     const began = performance.now();
+    const moved = why === byMove && due !== undefined && (began < due || !live);
+    if (!moved) due = undefined;
     try {
-      const fresh = await load({ signal: mine.signal, asked, paint: (part) => paint(part, why) });
+      const fresh = await load({ signal: mine.signal, asked, moved, paint: (part) => paint(part, why) });
       if (mine.signal.aborted) return;
-      loaded = Date.now();
+      if (!moved) loaded = Date.now();
       paint(fresh, why);
       if (failures > 0) hush();
       failures = 0;
@@ -196,7 +202,11 @@ export function screen({ title, named: isName, trail, tools, load = () => undefi
       failures += 1;
       fail(error);
     }
-    plan(performance.now() - began);
+    const ended = performance.now();
+    const wait = Math.max(interval, rest * (ended - began)) * 2 ** Math.min(failures, 4);
+    if (failures > 0) due = undefined;
+    else if (!moved) due = ended + wait;
+    plan(due === undefined ? wait : due - ended);
   }
 
   // fail says that the data could not be read. What is shown already stays, with
@@ -211,10 +221,9 @@ export function screen({ title, named: isName, trail, tools, load = () => undefi
     }
   }
 
-  function plan(took) {
+  function plan(wait) {
     clearTimeout(timer);
-    if (!live || refreshes !== 'live' || document.hidden) return;
-    timer = setTimeout(() => refresh(byTime), Math.max(interval, rest * took) * 2 ** Math.min(failures, 4));
+    if (live && refreshes === 'live' && !document.hidden) timer = setTimeout(() => refresh(byTime), wait);
   }
 
   function watch() {
@@ -222,9 +231,9 @@ export function screen({ title, named: isName, trail, tools, load = () => undefi
     else if (live) refresh(byTime);
   }
 
-  function scrolled() {
+  function move() {
     clearTimeout(settled);
-    settled = setTimeout(() => refresh(byTime), 300);
+    settled = setTimeout(() => refresh(byMove), 300);
   }
 
   const self = {
@@ -233,7 +242,9 @@ export function screen({ title, named: isName, trail, tools, load = () => undefi
     // refresh shows how things are after a dialog.
     refresh: () => refresh(byRequest),
     // redraw shows the same data again, after something else has changed.
-    redraw: () => put(body, render(data, self).body, true),
+    redraw: () => painted && put(body, render(data, self).body, true),
+    // move says that something else is in view now.
+    move,
     // enter starts the screen, also one that somebody comes back to.
     enter() {
       entered = true;
@@ -241,14 +252,14 @@ export function screen({ title, named: isName, trail, tools, load = () => undefi
         toggle.checked = live;
         document.addEventListener('visibilitychange', watch);
       }
-      if (follow) addEventListener('scroll', scrolled, { passive: true });
+      if (follow) addEventListener('scroll', move, { passive: true });
       if (refreshes === 'live' || loaded === 0) refresh(byRequest);
     },
     leave() {
       entered = false;
       pause();
       document.removeEventListener('visibilitychange', watch);
-      removeEventListener('scroll', scrolled);
+      removeEventListener('scroll', move);
     },
     // change makes a change that needs no dialog. The button waits for the answer.
     // It keeps the focus meanwhile, which a disabled one would lose.

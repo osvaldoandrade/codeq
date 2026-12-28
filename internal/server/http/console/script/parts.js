@@ -1,5 +1,5 @@
 import { address } from './address.js';
-import { ApiError } from './api.js';
+import { ApiError, each } from './api.js';
 import { drawing, h } from './dom.js';
 import { exact, number, relative } from './format.js';
 
@@ -17,7 +17,7 @@ export const named = (text) => h('code', {}, text);
 export const state = (tone, sign, word) => h('span', { class: `state ${tone}` }, drawing(sign), word);
 
 // none stands where there is no value.
-export const none = () => h('span', { class: 'none' }, '–');
+const none = () => h('span', { class: 'none' }, '–');
 
 const missing = (value) => value === undefined || value === null || value === false || value === '';
 
@@ -104,6 +104,23 @@ export function table({ label, columns, rows, key }) {
       'tr', { role: 'row', 'data-key': key(row) }, columns.map((column, i) => cell(column, row, i === 0)),
     ))),
   );
+}
+
+const rowsInView = (element) => [...element.querySelectorAll('tbody tr')].filter((row) => {
+  const { top, bottom } = row.getBoundingClientRect();
+  return bottom > 0 && top < innerHeight;
+}).map((row) => row.dataset.key);
+
+// askForRows puts into known what get finds out about each row of a table that is in
+// view, for what takes a request of its own. Painting it can bring other rows into
+// view, such as one that is new, so it looks twice.
+export async function askForRows(element, { known, get, paint }) {
+  const ask = () => each(rowsInView(element).filter((key) => !known.has(key)), async (key) => {
+    known.set(key, await get(key));
+  });
+  await ask();
+  paint();
+  await ask();
 }
 
 // facts lists what is known about one thing. A fact without a value is left out.
