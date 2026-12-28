@@ -6,11 +6,15 @@ import (
 	"net/http/httptest"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // everyRoute has the routes that all views need.
@@ -293,5 +297,31 @@ func TestTheScriptKnowsEveryView(t *testing.T) {
 	}
 	if len(names) != len(allViews()) {
 		t.Errorf("script/main.js knows %d views and the navigation has %d", len(names), len(allViews()))
+	}
+}
+
+// TestTheConsoleKnowsWhichErrorsWroteNothing holds a list in the script to the codes
+// of the API. A change that a server could not carry out may have happened all the
+// same, and the console says so unless docs/errors.md says that nothing was written.
+// A new code has to go into one of the two lists.
+func TestTheConsoleKnowsWhichErrorsWroteNothing(t *testing.T) {
+	t.Parallel()
+	// A node that is being added is not ready yet, and an add goes on where the
+	// last one stopped.
+	open := []*domain.Error{
+		domain.ErrInternal, domain.ErrLeaderForwardInterrupted, domain.ErrMemberNotReady, domain.ErrPublishIncomplete, domain.ErrLeaderForwardTimeout, domain.ErrOutcomeUnknown,
+	}
+	list := regexp.MustCompile(`(?m)^const untouched = new Set\(\[(.*)\]\);$`).FindStringSubmatch(embeddedFiles(t)["script/api.js"])
+	if list == nil {
+		t.Fatal("api.js has no list of the codes that wrote nothing")
+	}
+	for _, code := range domain.ErrorCodes() {
+		if apierror.Status(code) < http.StatusInternalServerError {
+			continue
+		}
+		mayHaveWritten := slices.ContainsFunc(open, func(e *domain.Error) bool { return e.Code == code })
+		if wroteNothing := strings.Contains(list[1], "'"+code+"'"); wroteNothing == mayHaveWritten {
+			t.Errorf("%s: the script says that it wrote nothing: %t; want %t", code, wroteNothing, !mayHaveWritten)
+		}
 	}
 }

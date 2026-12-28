@@ -24,8 +24,9 @@ export function onRefusedToken(react) {
 }
 
 // The codes that say that nothing was written, among those of a server that could
-// not do what it was asked for (docs/errors.md).
-const untouched = new Set(['auth_unavailable', 'feature_unavailable', 'leader_unavailable', 'not_ready']);
+// not do what it was asked for (docs/errors.md). A test holds them to the codes of
+// the API. A refusal has another status, and leaves everything as it was too.
+const untouched = new Set(['auth_unavailable', 'feature_unavailable', 'leader_unavailable', 'not_leader', 'not_ready']);
 
 // An ApiError is an answer that is none: a refusal of the API, or the lack of an
 // answer, whose status is 0.
