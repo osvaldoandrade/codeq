@@ -47,10 +47,13 @@ func (m Member) CheckNode(ours, node Node, addressIn func(group int) string) err
 	if reason == nil {
 		reason = m.checkPast(ours, node)
 	}
-	if reason == nil {
-		return nil
+	switch {
+	case reason != nil:
+		return &RefusedError{ID: m.ID, Reason: reason}
+	case node.Undecided:
+		return &StillAskingError{ID: m.ID}
 	}
-	return &RefusedError{ID: m.ID, Reason: reason}
+	return nil
 }
 
 // checkLayout decides whether the node has the groups of the cluster and the
@@ -82,7 +85,7 @@ func (m Member) checkPast(ours, node Node) error {
 			}
 		}
 	}
-	if !node.Joining && slices.ContainsFunc(node.Groups, hasNothing) {
+	if !node.Joining && !node.Undecided && slices.ContainsFunc(node.Groups, hasNothing) {
 		return &NotWaitingError{}
 	}
 	return nil
@@ -268,8 +271,8 @@ func (e *LostStateError) Error() string {
 	return fmt.Sprintf("it votes in group %d and its data directory was empty when it started; remove %s first, then add it", e.Group, e.ID)
 }
 
-// NotWaitingError reports an empty node that nobody has started to join a
-// cluster. It may wait for the first node of another one to reach it, and it
+// NotWaitingError reports an empty node that does not wait to be added. It has taken
+// itself for a founder of another cluster, or had nobody to ask (FirstStart), and it
 // would not know itself that a vote it reads in the log is an old one.
 type NotWaitingError struct{}
 

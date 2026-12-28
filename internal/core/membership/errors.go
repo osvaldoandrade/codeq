@@ -47,6 +47,51 @@ func (e *NotServingError) Error() string {
 // one. A node whose cluster is just being formed has always answered that.
 func (e *NotServingError) Unwrap() error { return domain.ErrLeaderUnavailable.Withf("%s", e.Error()) }
 
+// UndecidedError reports a node that holds nothing of a cluster and does not know
+// yet whether it is there for the first time (FirstStart).
+type UndecidedError struct {
+	// Silent are the others that have not answered. When all have, nobody has
+	// formed the cluster yet.
+	Silent []string
+}
+
+func (e *UndecidedError) Error() string {
+	if len(e.Silent) == 0 {
+		return "no node has formed the cluster yet: this one waits for the one that has raft.bootstrap"
+	}
+	return "this node holds nothing of a cluster and asks the others whether it was a member before; still without an answer: " + strings.Join(e.Silent, ", ")
+}
+
+// Unwrap gives the error the code domain.ErrLeaderUnavailable, as for a node that
+// waits to be added.
+func (e *UndecidedError) Unwrap() error { return domain.ErrLeaderUnavailable.Withf("%s", e.Error()) }
+
+// StillAskingError reports a node that is to be added and does not know yet whether
+// it is there for the first time. It finds out by itself.
+type StillAskingError struct {
+	ID string
+}
+
+func (e *StillAskingError) Error() string {
+	return e.ID + " holds nothing of a cluster and still asks the others whether it was a member before; its log and its /readyz say who has not answered"
+}
+
+// Unwrap gives the error the code domain.ErrMemberNotReady.
+func (e *StillAskingError) Unwrap() error { return domain.ErrMemberNotReady.Withf("%s", e.Error()) }
+
+// OwnDataError reports a node that has run without Raft and finds a cluster that
+// was formed before. Only an empty node can join one: the state of the cluster
+// would take the place of what this one has stored.
+type OwnDataError struct {
+	// By is a member of that cluster.
+	By string
+}
+
+func (e *OwnDataError) Error() string {
+	return fmt.Sprintf("the data directory holds tasks from before this node had raft.enabled, and %s is a member of a cluster that was formed before: "+
+		"a node joins it with an empty data directory only", e.By)
+}
+
 // RefusedError reports a node that cannot join. Reason is the typed error that
 // says why: a build the cluster has moved past, a node of another cluster, an
 // address that another node answers.

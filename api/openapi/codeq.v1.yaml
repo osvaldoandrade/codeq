@@ -5307,6 +5307,11 @@ components:
         nodeId:
           description: The `raft.selfId` of this node. Left out without Raft.
           type: string
+        empty:
+          description: |
+            Says that this node of a Raft cluster holds nothing of it yet: it is there
+            for the first time, or it has lost its data directory. Left out without Raft.
+          type: boolean
         losses:
           description: |
             The nodes that the cluster has gone on without, each time it had lost its
@@ -5327,3 +5332,4 @@ components:
           clusterVersion: 2
           clusterId: 5b0d6c0e-58f1-4ac5-9d55-1f2a0c7b9e10
           nodeId: codeq-0
+          empty: false

@@ -151,6 +151,18 @@ func TestTheVersionRisesToWhatTheOldestMemberSupports(t *testing.T) {
 	}
 }
 
+// Its cluster is above version 0, so a member that is empty has lost its data. An
+// operator needs a later version to replace it.
+func TestTheVersionRisesPastAMemberThatLostItsData(t *testing.T) {
+	f, empty := newFixture(), true
+	f.self.Current, f.self.ClusterID = 2, ownID
+	f.reports[nodeC] = clusterversion.Report{Max: 3, Empty: &empty}
+	f.round()
+	if f.version() != 3 {
+		t.Fatalf("version %d, want 3, log:\n%s", f.version(), f.log.String())
+	}
+}
+
 func TestWhatHoldsTheVersionBack(t *testing.T) {
 	cases := map[string]struct {
 		change func(f *fixture)
@@ -161,6 +173,10 @@ func TestWhatHoldsTheVersionBack(t *testing.T) {
 		"a pin on another member": {func(f *fixture) {
 			f.reports[nodeC] = clusterversion.Report{Max: 3, Pin: pinned(0)}
 		}, nodeC + " sets raft.maxClusterVersion to 0"},
+		"a member that may not know yet whether it is new": {func(f *fixture) {
+			empty := true
+			f.reports[nodeC] = clusterversion.Report{Max: 3, Empty: &empty}
+		}, nodeC + " holds nothing of the cluster yet"},
 		"a member of another cluster": {func(f *fixture) {
 			f.self.ClusterID = ownID
 			f.reports[nodeC] = clusterversion.Report{Max: 3, ClusterID: "cluster-z"}

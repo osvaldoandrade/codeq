@@ -73,8 +73,11 @@ type Node struct {
 	Awaited []string `json:"awaited,omitempty"`
 	// Joining says that the node started with an empty data directory to be
 	// added to a cluster, and has not got the state of that cluster since.
-	Joining bool    `json:"joining,omitempty"`
-	Groups  []Group `json:"groups"`
+	Joining bool `json:"joining,omitempty"`
+	// Undecided says that the node holds nothing of a cluster and does not know yet
+	// whether it is there for the first time (FirstStart).
+	Undecided bool    `json:"undecided,omitempty"`
+	Groups    []Group `json:"groups"`
 }
 
 // Members returns the ID of every member of any of the groups, in order.

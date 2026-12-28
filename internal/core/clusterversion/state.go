@@ -124,12 +124,21 @@ type Report struct {
 	ClusterID string `json:"clusterId,omitempty"`
 	// NodeID is raft.selfId, for a node of a Raft cluster.
 	NodeID string `json:"nodeId,omitempty"`
+	// Empty says that a node with Raft holds nothing of a cluster: no entry of its
+	// log and no vote. It is there for the first time, or it has lost its data
+	// directory. It is false once the node has either, and nil for a node without
+	// Raft and in the answer of a release before v0.8.0, which does not tell.
+	Empty *bool `json:"empty,omitempty"`
 	// Losses are the members that the cluster has gone on without, each time it had
 	// lost its quorum for good, and Stayed those it went on with the last time.
 	// Every member of a cluster has the same losses.
 	Losses []string `json:"losses,omitempty"`
 	Stayed []string `json:"stayed,omitempty"`
 }
+
+// WithoutRaft says that a server without Raft has answered. It belongs to no cluster,
+// and has a version of its own. A release before v0.7.0 does not tell.
+func (r Report) WithoutRaft() bool { return r.Max > 0 && r.NodeID == "" }
 
 // Accepts is the highest cluster version the node agrees to: what its build
 // supports, or less when the node is pinned.
