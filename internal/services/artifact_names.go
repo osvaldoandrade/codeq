@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -56,6 +57,26 @@ func fileAndDirectory(uploads []upload) error {
 		}
 	}
 	return nil
+}
+
+// oneForEachFile returns one upload for each file. Two artifacts are the same file when
+// they have the same name, or names such as log.txt and ./log.txt. Both would be written
+// at the same time, and the file would have parts of each. So it gets the content of the
+// last one, as if they had been stored one after the other, and all have its URL.
+func oneForEachFile(uploads []upload) []upload {
+	files := make([]upload, 0, len(uploads))
+	at := make(map[string]int, len(uploads)) // from the path of a file to its place in files
+	for _, u := range uploads {
+		i, again := at[u.path]
+		if !again {
+			at[u.path] = len(files)
+			files = append(files, u)
+			continue
+		}
+		u.places = slices.Concat(files[i].places, u.places)
+		files[i] = u
+	}
+	return files
 }
 
 // wrongName refuses an artifact for its name. rule is what the name does not follow.

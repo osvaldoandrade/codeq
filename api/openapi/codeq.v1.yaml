@@ -3713,7 +3713,8 @@ components:
             one that leaves it, such as `../log.txt`, is refused. So is one of more
             than 3072 bytes, one with more than 255 bytes in a part of the path, and
             one that is the directory of another inline artifact of the result, such
-            as `logs` next to `logs/out.txt`.
+            as `logs` next to `logs/out.txt`. Two inline artifacts with the same name
+            are one file, with the content of the last one.
           type: string
         url:
           description: Where the file is. The server stores the URL and does not read it.

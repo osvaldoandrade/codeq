@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -139,6 +141,49 @@ func TestWhatAFileSystemKeepsIsStored(t *testing.T) {
 			t.Errorf("the artifact %.40q has %q (%v), want log", name, content, err)
 		}
 	}
+}
+
+// TestAFileOfAResultIsStoredOnce: artifacts that are the same file are not written at
+// the same time, and the file has the content of the last one. The result keeps all of
+// them, in the order of the request.
+func TestAFileOfAResultIsStoredOnce(t *testing.T) {
+	stores, items := claimedBatch(t, 1)
+	id, req, dir := items[0].TaskID, items[0].SubmitResultRequest, t.TempDir()
+	stored := &countedStore{Uploader: providers.NewLocalUploader(dir)}
+	svc := NewResultsService(stores.results, stored, nil, slog.Default(), time.Now, time.UTC)
+	var want []domain.ArtifactOut
+	contents := map[string]string{} // of each file
+	for i, a := range []struct{ name, file string }{
+		{"log.txt", "log.txt"}, {"out/a", "out/a"}, {"./log.txt", "log.txt"}, {"b", "b"}, {"log.txt", "log.txt"}, {"out//a", "out/a"},
+	} {
+		content := strings.Repeat(a.name, 10-i)
+		contents[a.file] = content
+		req.Artifacts = append(req.Artifacts, domain.ArtifactIn{Name: a.name, ContentBase64: base64.StdEncoding.EncodeToString([]byte(content))})
+		want = append(want, domain.ArtifactOut{Name: a.name, URL: "file://" + filepath.Join(dir, "results", id, a.file)})
+	}
+	record, err := svc.Submit(context.Background(), id, req)
+	if err != nil || !slices.Equal(record.Artifacts, want) {
+		t.Fatalf("Submit: %+v, %v; want the artifacts %+v", record, err, want)
+	}
+	if n := stored.n.Load(); n != int64(len(contents)) {
+		t.Errorf("%d files were stored, want each of the %d once", n, len(contents))
+	}
+	for file, content := range contents {
+		if got, err := os.ReadFile(filepath.Join(dir, "results", id, file)); err != nil || string(got) != content {
+			t.Errorf("%s has %q (%v), want %q", file, got, err, content)
+		}
+	}
+}
+
+// countedStore counts the files that it stores.
+type countedStore struct {
+	providers.Uploader
+	n atomic.Int64
+}
+
+func (s *countedStore) UploadBytes(ctx context.Context, objectPath, contentType string, data []byte) (string, error) {
+	s.n.Add(1)
+	return s.Uploader.UploadBytes(ctx, objectPath, contentType, data)
 }
 
 // TestTheNameOfALinkedArtifactIsFree: the server stores nothing under it, so it is

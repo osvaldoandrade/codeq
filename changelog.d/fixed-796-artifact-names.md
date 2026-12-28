@@ -7,3 +7,7 @@
   results only that result is refused.
   [docs/limits.md](https://github.com/osvaldoandrade/codeq/blob/main/docs/limits.md)
   has the rule ([#796](https://github.com/osvaldoandrade/codeq/issues/796)).
+- Two inline artifacts of a result with the same `name` are one file with the content
+  of the last one. They were stored at the same time, so the file could have parts of
+  both, or on macOS the answer was `500 internal`
+  ([#796](https://github.com/osvaldoandrade/codeq/issues/796)).

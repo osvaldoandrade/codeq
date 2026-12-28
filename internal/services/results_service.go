@@ -106,7 +106,7 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 		return nil, refused(span, err)
 	}
 
-	if err := s.storeUploads(taskCtx, uploads, outs); err != nil {
+	if err := s.storeUploads(taskCtx, oneForEachFile(uploads), outs); err != nil {
 		span.RecordError(err)
 		return nil, refused(span, err)
 	}
@@ -168,7 +168,7 @@ var (
 // upload is an inline artifact, whose content is stored before the result.
 type upload struct {
 	domain.ArtifactIn
-	place   int // of the artifact in the result
+	places  []int // of the artifact in the result, several when it is there again
 	path    string
 	content []byte
 }
@@ -182,7 +182,7 @@ func keptArtifacts(artifacts []domain.ArtifactIn) (kept []domain.ArtifactOut, in
 			continue
 		}
 		if a.URL == "" {
-			inline = append(inline, upload{ArtifactIn: a, place: len(kept)})
+			inline = append(inline, upload{ArtifactIn: a, places: []int{len(kept)}})
 		}
 		kept = append(kept, domain.ArtifactOut{Name: a.Name, URL: a.URL})
 	}
@@ -213,7 +213,9 @@ func (s *resultsService) storeUploads(ctx context.Context, uploads []upload, kep
 				mu.Unlock()
 				return
 			}
-			kept[u.place].URL = url
+			for _, place := range u.places {
+				kept[place].URL = url
+			}
 		})
 	}
 	running.Wait()
