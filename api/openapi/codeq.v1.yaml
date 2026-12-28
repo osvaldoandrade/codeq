@@ -29,7 +29,9 @@ info:
     A request carries its token in the header `Authorization: Bearer <token>`.
     The token belongs to one tenant, and a request sees and changes only what
     belongs to that tenant. A task, a topic, a schedule or a subscription of
-    another tenant is answered as if it did not exist.
+    another tenant is answered as if it did not exist. The name of a tenant has 2 to
+    63 characters: lower-case letters, digits and dashes, and a letter first. A token
+    that does not name exactly one tenant gets `403`.
 
     There are tokens of producers and tokens of workers. An operation says which
     one it takes, and names the scopes that open it. Where it names several, one
@@ -1607,7 +1609,6 @@ paths:
               schema: {$ref: '#/components/schemas/Schedules'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
-        '422': {$ref: '#/components/responses/ValidationFailed'}
         '500': {$ref: '#/components/responses/Internal'}
         '503': {$ref: '#/components/responses/FeatureReadUnavailable'}
 
@@ -1873,7 +1874,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '500': {$ref: '#/components/responses/Internal'}
-        '503': {$ref: '#/components/responses/FeatureReadUnavailable'}
+        '503': {$ref: '#/components/responses/AuthUnavailable'}
 
   # ----------------------------------------------------------------- cluster
 
@@ -2415,7 +2416,8 @@ components:
           operation. The message says which.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
-        - `route_not_allowed`: a binding-scoped token does not open this route.
+        - `route_not_allowed`: the policy of a binding-scoped token does not cover
+          this route.
       headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
       content:
         application/json:
@@ -2428,8 +2430,8 @@ components:
       description: |
         The token is valid and does not allow the request.
 
-        - `forbidden`: it is a token of the topic controller, or its tenant
-          claims contradict each other.
+        - `forbidden`: it is a token of the topic controller, or it does not name
+          exactly one tenant.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
       headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
@@ -2446,7 +2448,8 @@ components:
         - `forbidden`: it is not a token for creating tasks. The message says why.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
-        - `route_not_allowed`: a binding-scoped token does not open this route.
+        - `route_not_allowed`: the policy of a binding-scoped token does not cover
+          this route.
         - `event_type_not_allowed`: the token does not cover the command. A
           command that starts with `cf-` is reserved, and `eventTypes` has to
           name it.
@@ -2472,7 +2475,8 @@ components:
         - `forbidden`: it is not a token for creating tasks. The message says why.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
-        - `route_not_allowed`: a binding-scoped token does not open this route.
+        - `route_not_allowed`: the policy of a binding-scoped token does not cover
+          this route.
         - `event_type_not_allowed`: the token does not cover the command of the
           item `index`. A command that starts with `cf-` is reserved, and
           `eventTypes` has to name it.
@@ -2504,7 +2508,8 @@ components:
           message says why.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
-        - `route_not_allowed`: a binding-scoped token does not open this route.
+        - `route_not_allowed`: the policy of a binding-scoped token does not cover
+          this route.
         - `event_type_not_allowed`: the token may not create the task either. Its
           command starts with `cf-` and is reserved, and `eventTypes` has to name
           it.
@@ -2525,7 +2530,8 @@ components:
           operation. The message says which.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
-        - `route_not_allowed`: a binding-scoped token does not open this route.
+        - `route_not_allowed`: the policy of a binding-scoped token does not cover
+          this route.
         - `event_type_not_allowed`: its `eventTypes` do not cover a command that
           the request is about. `*` covers every command except the reserved ones
           that start with `cf-`.
@@ -2546,7 +2552,8 @@ components:
           operation. The message says which.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
-        - `route_not_allowed`: a binding-scoped token does not open this route.
+        - `route_not_allowed`: the policy of a binding-scoped token does not cover
+          this route.
       headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
       content:
         application/json:
@@ -2754,8 +2761,7 @@ components:
     ValidationFailed:
       description: |
         `validation_failed`: a field breaks its rules. `field` names it: a field of
-        the body, the name in the path, or `tenantId` when topics and schedules do
-        not work for the tenant of the token because of its name.
+        the body, or the name in the path.
       headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
       content:
         application/json:

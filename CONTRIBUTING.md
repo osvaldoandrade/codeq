@@ -245,6 +245,9 @@ The end-to-end tests of the route then check its answers against the document.
 | `TestOpenAPIExamplesAreAccepted` | the server accepts every example; what has to exist first is in its table `before` |
 | `TestDocumentedRequestsFitOpenAPI` | the `curl` examples of the README and of `docs/` fit the document |
 
+The tests notice a success that no request gets, but not a refusal. Give an operation
+only the statuses and codes that its handler, or a middleware before it, can answer.
+
 Write for a person who calls the route and has not read the code: a summary, a
 description that says what the caller needs, and an example. Do not close the
 schema of an answer with `additionalProperties: false`, because a later release
