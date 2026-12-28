@@ -87,7 +87,7 @@ func (c *Config) nextPause(last time.Duration) time.Duration {
 	return min(max(c.IdleBackoff, 2*last), c.longestPause())
 }
 
-// pause waits for d, and reports false when the stream ends first. Up to half of d
+// pause waits for d, and reports false when no more tasks come. Up to half of d
 // is cut off at random, so that slots and workers that failed together do not all
 // come back together.
 func (s *session) pause(d time.Duration) bool {
@@ -96,6 +96,8 @@ func (s *session) pause(d time.Duration) bool {
 	select {
 	case <-timer.C:
 		return true
+	case <-s.drained:
+		return false
 	case <-s.ended:
 		return false
 	}

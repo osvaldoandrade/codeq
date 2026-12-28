@@ -169,6 +169,12 @@ type CreateRequest struct {
 	ConcurrencyLimit int
 }
 
+// ErrDraining is what Produce and ProduceBatch return when the server has asked the
+// producer to leave, because its node stops or was taken out of the cluster. Nothing
+// was sent, so the same call can be made on another Session: close this one, and call
+// Connect again after a short pause. Behind a load balancer it gets to another node.
+var ErrDraining = errors.New("producerclient: the server takes no more creates on this session")
+
 // Session is one authenticated stream. Produce on it is safe to call
 // from many goroutines concurrently. Close to release reader goroutine
 // and stream resources. Sends go through a dedicated writer goroutine
@@ -188,10 +194,18 @@ type Session struct {
 	streamCtx  context.Context
 	sendCh     chan *producerpb.ProducerEvent
 	sendErr    atomic.Pointer[error]
+	noMore     sync.Once // closes sendCh
 	writerDone chan struct{}
 
 	seq     atomic.Uint64
 	pending sync.Map // seq → chan ackResult
+
+	// calls counts the calls that wait for an answer. When the server has asked
+	// the producer to leave, no other begins, and the last one that ends closes
+	// the producer's side of the stream.
+	callsMu  sync.Mutex
+	calls    int
+	draining bool
 
 	readErr   error
 	readErrMu sync.Mutex
@@ -232,7 +246,7 @@ func (c *Client) Connect(ctx context.Context) (*Session, error) {
 	}
 	go sess.writeLoop()
 	if err := sess.handshake(); err != nil {
-		close(sess.sendCh)
+		sess.closeWriter()
 		<-sess.writerDone
 		cancel()
 		return nil, err
@@ -251,6 +265,45 @@ func (s *Session) writeLoop() {
 			cp := err
 			s.sendErr.Store(&cp)
 		}
+	}
+	// The server answers what it has got, and ends the stream after that.
+	_ = s.stream.CloseSend()
+}
+
+// closeWriter has the writer send what is waiting and close the producer's side of
+// the stream.
+func (s *Session) closeWriter() {
+	s.noMore.Do(func() { close(s.sendCh) })
+}
+
+// begin counts a call, unless the server has asked the producer to leave.
+func (s *Session) begin() error {
+	s.callsMu.Lock()
+	defer s.callsMu.Unlock()
+	if s.draining {
+		return ErrDraining
+	}
+	s.calls++
+	return nil
+}
+
+// finish is the end of a call that has begun.
+func (s *Session) finish() {
+	s.callsMu.Lock()
+	defer s.callsMu.Unlock()
+	s.calls--
+	if s.draining && s.calls == 0 {
+		s.closeWriter()
+	}
+}
+
+// drain lets no other call begin. The ones that wait get their answers.
+func (s *Session) drain() {
+	s.callsMu.Lock()
+	defer s.callsMu.Unlock()
+	s.draining = true
+	if s.calls == 0 {
+		s.closeWriter()
 	}
 }
 
@@ -326,6 +379,10 @@ func (s *Session) readLoop() {
 				"code", e.Error.Code, "msg", e.Error.Message)
 		case *producerpb.ServerEvent_HelloAck:
 			// Re-HelloAck shouldn't happen; ignore.
+		case *producerpb.ServerEvent_Drain:
+			s.cli.cfg.Logger.Info("producerclient: the server takes no more creates on this session",
+				"graceSeconds", e.Drain.GraceSeconds)
+			s.drain()
 		default:
 			s.cli.cfg.Logger.Warn("producerclient: unknown server event",
 				"type", fmt.Sprintf("%T", ev.Event))
@@ -376,11 +433,17 @@ func (s *Session) deliver(ack *producerpb.CreateAck) {
 //
 //	if errors.Is(err, domain.ErrTaskIDConflict) { ... }
 //
-// domain.CodeOf reads the code of any error; docs/errors.md lists them.
+// domain.CodeOf reads the code of any error; docs/errors.md lists them. After
+// ErrDraining the create was not sent. After any other end of the stream the server
+// may have stored it: repeat it with the same IdempotencyKey or TaskID.
 func (s *Session) Produce(ctx context.Context, req CreateRequest) (string, error) {
 	if s.closed.Load() {
 		return "", errors.New("producerclient: session closed")
 	}
+	if err := s.begin(); err != nil {
+		return "", err
+	}
+	defer s.finish()
 	if err := s.peekReadErr(); err != nil {
 		return "", err
 	}
@@ -451,6 +514,10 @@ func (s *Session) ProduceBatch(ctx context.Context, reqs []CreateRequest) ([]Bat
 	if s.closed.Load() {
 		return nil, errors.New("producerclient: session closed")
 	}
+	if err := s.begin(); err != nil {
+		return nil, err
+	}
+	defer s.finish()
 	if err := s.peekReadErr(); err != nil {
 		return nil, err
 	}
@@ -563,13 +630,12 @@ func (s *Session) Close() error {
 	}
 	// Drain the writer first so any in-flight send completes (or fails
 	// cleanly via sendErr) before we tear the stream down. Closing
-	// sendCh signals writeLoop to exit once it finishes the queue.
-	close(s.sendCh)
+	// sendCh signals writeLoop to exit once it finishes the queue. Its last
+	// act tells the server we're done writing — it gets a clean EOF on its
+	// Recv loop. cancel() then propagates the close to the reader so it
+	// exits as well.
+	s.closeWriter()
 	<-s.writerDone
-	// CloseSend tells the server we're done writing — it gets a clean
-	// EOF on its Recv loop. cancel() then propagates the close to the
-	// reader so it exits as well.
-	_ = s.stream.CloseSend()
 	s.cancel()
 	<-s.readDone
 	return nil

@@ -1,6 +1,7 @@
 package workerclient
 
 import (
+	"cmp"
 	"context"
 	"io"
 	"log/slog"
@@ -20,13 +21,15 @@ import (
 // has anything left to do, so a pause has its exact length and an hour passes at
 // once.
 type serverEnd struct {
-	grpc.ClientStream // the client calls none of its methods
+	grpc.ClientStream // the client calls none of its other methods
 
 	t       *testing.T
 	ctx     context.Context
 	stop    context.CancelFunc // ends the context of the worker
 	sent    chan *workerpb.WorkerEvent
 	answers chan *workerpb.ServerEvent // closed when the server ends the stream
+	failure error                      // why it ends it, nil for no reason
+	closed  chan struct{}              // closed when the worker closes its side
 	ended   chan error                 // what the worker returned
 
 	slots, open int
@@ -45,12 +48,17 @@ func (s *serverEnd) Recv() (*workerpb.ServerEvent, error) {
 	select {
 	case ev, open := <-s.answers:
 		if !open {
-			return nil, io.EOF
+			return nil, cmp.Or(s.failure, io.EOF)
 		}
 		return ev, nil
 	case <-s.ctx.Done():
 		return nil, s.ctx.Err()
 	}
+}
+
+func (s *serverEnd) CloseSend() error {
+	close(s.closed)
+	return nil
 }
 
 // inFull stands in for the random part of a pause and cuts nothing off.
@@ -67,7 +75,8 @@ func startWorker(t *testing.T, cfg Config, draw func(time.Duration) time.Duratio
 	ctx, stop := context.WithCancel(context.Background())
 	server := &serverEnd{
 		t: t, ctx: ctx, stop: stop, slots: cfg.Concurrency,
-		sent: make(chan *workerpb.WorkerEvent, 256), answers: make(chan *workerpb.ServerEvent, 256), ended: make(chan error, 1),
+		sent: make(chan *workerpb.WorkerEvent, 256), answers: make(chan *workerpb.ServerEvent, 256),
+		closed: make(chan struct{}), ended: make(chan error, 1),
 	}
 	worker := newSession(ctx, cfg, server)
 	if draw != nil {
