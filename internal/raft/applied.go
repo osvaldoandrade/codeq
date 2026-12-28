@@ -47,7 +47,8 @@ import (
 //     state and left the record alone, and it may stop halfway. The record
 //     carries the mark of the open that wrote it and counts only if that is
 //     the open right before this one (storeopen.Marks), so every write since
-//     went through this state machine.
+//     went through this state machine. The mark of this open is as good: it
+//     comes from a recovery (Recover), which runs before the group opens.
 //  4. The log can change under the record. Without fsyncOnCommit a cluster
 //     that loses power can lose entries it had committed, and its next leader
 //     puts others in their place. The state then holds writes the cluster no
@@ -167,7 +168,7 @@ func (f *fsm) whyReplay(record appliedRecord, recorded bool, marks storeopen.Mar
 	switch {
 	case !recorded:
 		return replayNoRecord, nil
-	case marks.Previous == 0 || record.opener != marks.Previous:
+	case record.opener != marks.Current && (marks.Previous == 0 || record.opener != marks.Previous):
 		return replayReopened, nil
 	case record.last.index < snapshot.index:
 		return replaySnapshot, nil

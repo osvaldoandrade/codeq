@@ -19,9 +19,27 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-// Excluded has the routes that the document leaves out, and why.
+// Excluded has the routes that the document leaves out, and why. The paths are
+// written as the router has them.
 var Excluded = map[string]string{
 	"GET /metrics": "it answers in the text format of Prometheus, which has a specification of its own",
+
+	"GET /v1/codeq/admin/cluster/node":                betweenNodes,
+	"POST /v1/codeq/admin/cluster/node/welcome":       betweenNodes,
+	"POST /v1/codeq/admin/cluster/node/groups/:group": betweenNodes,
+	"POST /v1/codeq/admin/cluster/node/transferred":   betweenNodes,
+}
+
+const betweenNodes = "it is the protocol between the nodes of a cluster, which can change in any release"
+
+// excluded reports whether the document leaves out the route of a request.
+func excluded(method, path string) bool {
+	for route := range Excluded {
+		if of, template, _ := strings.Cut(route, " "); of == method && matches(template, path) {
+			return true
+		}
+	}
+	return false
 }
 
 // Checked is a handler whose requests and answers are held to the document.
@@ -82,7 +100,7 @@ func (c *Checked) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *Checked) check(method, path string, query url.Values, sent []byte, answer *recorder) error {
-	if _, excluded := Excluded[method+" "+path]; excluded {
+	if excluded(method, path) {
 		return nil
 	}
 	o := c.doc.Find(method, path)

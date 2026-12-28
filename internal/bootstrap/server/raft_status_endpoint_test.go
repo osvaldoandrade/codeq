@@ -21,6 +21,7 @@ type raftStatusResp struct {
 	Groups    []struct {
 		ShardIdx       int    `json:"shardIdx"`
 		IsLeader       bool   `json:"isLeader"`
+		Standing       string `json:"standing"`
 		SelfID         string `json:"selfId"`
 		SelfAddr       string `json:"selfAddr"`
 		LeaderID       string `json:"leaderId"`

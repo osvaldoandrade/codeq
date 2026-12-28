@@ -12,6 +12,10 @@ import (
 // registered under /v1/codeq/admin and is not here fails
 // TestEveryAdminWriteHasAnAuditAction. The cancel is the one route of
 // administrators outside of that prefix, because producers use it too.
+//
+// A transfer has two routes. The operator asks one node for it, and that node,
+// which cannot write any more afterwards, asks the new leader on the other one to
+// keep the record.
 var adminActions = audithttp.Actions{
 	"/v1/codeq/admin/topics/:topicName":           {http.MethodPut: audit.TopicUpsert, http.MethodDelete: audit.TopicDelete},
 	"/v1/codeq/admin/schedules/:name":             {http.MethodPut: audit.ScheduleUpsert, http.MethodDelete: audit.ScheduleDelete},
@@ -23,5 +27,9 @@ var adminActions = audithttp.Actions{
 	"/v1/codeq/admin/tasks/:id/requeue":           {http.MethodPost: audit.TaskRequeue},
 	"/v1/codeq/admin/tasks/cleanup":               {http.MethodPost: audit.TaskCleanup},
 	"/v1/codeq/admin/queues/:command/dlq/requeue": {http.MethodPost: audit.DLQRequeue},
+	"/v1/codeq/admin/cluster/members":             {http.MethodPost: audit.ClusterMemberAdd},
+	"/v1/codeq/admin/cluster/members/:id":         {http.MethodDelete: audit.ClusterMemberRemove},
+	"/v1/codeq/admin/cluster/transfer":            {http.MethodPost: audit.ClusterTransfer},
+	"/v1/codeq/admin/cluster/node/transferred":    {http.MethodPost: audit.ClusterTransfer},
 	"/v1/codeq/tasks/:id/cancel":                  {http.MethodPost: audit.TaskCancel},
 }

@@ -230,6 +230,37 @@ func TestASingleVoterRaisesAtOnce(t *testing.T) {
 }
 
 // Members are asked once per retry interval, not every time the raiser looks.
+// turn is held by something else while busy.
+type turn struct {
+	busy  bool
+	taken int
+}
+
+func (t *turn) Try() bool {
+	if !t.busy {
+		t.taken++
+	}
+	return !t.busy
+}
+
+func (t *turn) End() { t.taken-- }
+
+// A member that is being added was accepted for the version the cluster is at,
+// so that stays until the change has ended. Then the members are asked at once.
+func TestTheVersionStaysWhileTheMembersChange(t *testing.T) {
+	f, change := newFixture(), &turn{busy: true}
+	f.raiser.opts.Turn = change
+	f.round()
+	if f.version() != 0 || f.asked[nodeB] != 0 {
+		t.Fatalf("raised to %d during a change, after asking %v", f.version(), f.asked)
+	}
+	change.busy = false
+	f.raiser.look(context.Background())
+	if f.version() != 3 || change.taken != 0 {
+		t.Fatalf("version %d after the change, the turn is taken %d times", f.version(), change.taken)
+	}
+}
+
 func TestMembersAreNotAskedMoreOftenThanTheInterval(t *testing.T) {
 	f := newFixture()
 	delete(f.reports, nodeC)

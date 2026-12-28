@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/osvaldoandrade/codeq/internal/core/membership"
 )
 
 type fakeShard struct{ err error }
@@ -21,11 +23,12 @@ type fakeGroup struct {
 	leaderID, leaderAddr string
 }
 
-func (g fakeGroup) IsLeader() bool               { return g.leading }
-func (g fakeGroup) SelfID() string               { return "node-1" }
-func (g fakeGroup) BindAddr() string             { return "127.0.0.1:7000" }
-func (g fakeGroup) LeaderInfo() (string, string) { return g.leaderID, g.leaderAddr }
-func (g fakeGroup) LeaderHTTPAddr() string       { return "" }
+func (g fakeGroup) IsLeader() bool                { return g.leading }
+func (g fakeGroup) SelfID() string                { return "node-1" }
+func (g fakeGroup) BindAddr() string              { return "127.0.0.1:7000" }
+func (g fakeGroup) LeaderInfo() (string, string)  { return g.leaderID, g.leaderAddr }
+func (g fakeGroup) LeaderHTTPAddr() string        { return "" }
+func (g fakeGroup) Standing() membership.Standing { return membership.Voter }
 
 func TestStorageCheckNeedsEveryShard(t *testing.T) {
 	t.Parallel()

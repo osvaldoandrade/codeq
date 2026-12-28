@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -26,7 +27,11 @@ func ask(t *testing.T, status int, body string) (clusterversion.Report, error) {
 	}))
 	defer srv.Close()
 	// A base URL may end in a slash.
-	return New(map[string]string{askedNode: srv.URL + "/"}, nil).Report(context.Background(), askedNode)
+	return New(at(map[string]string{askedNode: srv.URL + "/"}), nil).Report(context.Background(), askedNode)
+}
+
+func at(addrs map[string]string) func(string) string {
+	return func(node string) string { return addrs[node] }
 }
 
 func TestReportReadsTheAnswerOfThePeer(t *testing.T) {
@@ -50,7 +55,7 @@ func TestAnOlderReleaseSupportsVersionZero(t *testing.T) {
 		"a build only":  {http.StatusOK, `{"version":"0.6.0","commit":"abc","builtAt":"","goVersion":"go1.26"}`},
 	}
 	for name, a := range answers {
-		if got, err := ask(t, a.status, a.body); err != nil || got != (clusterversion.Report{}) {
+		if got, err := ask(t, a.status, a.body); err != nil || !reflect.DeepEqual(got, clusterversion.Report{}) {
 			t.Errorf("%s: %+v, %v; want the zero report", name, got, err)
 		}
 	}
@@ -69,8 +74,8 @@ func TestAnAnswerThatSaysNothingIsAnError(t *testing.T) {
 	}
 }
 
-// Every address of raft.peerHTTPAddrs may be a load balancer. Its answers come
-// from any node, so they must not count for the one that was asked.
+// The address of a node may be that of a load balancer. Its answers come from
+// any node, so they must not count for the one that was asked.
 func TestTheAnswerOfAnotherNodeDoesNotCount(t *testing.T) {
 	_, err := ask(t, http.StatusOK, `{"maxClusterVersion":4,"nodeId":"node-1"}`)
 	var wrong *WrongNodeError
@@ -79,10 +84,23 @@ func TestTheAnswerOfAnotherNodeDoesNotCount(t *testing.T) {
 	}
 }
 
+// A node that is about to join is asked by its address, before anybody knows
+// whether it is the one that was meant.
+func TestAtAsksWhoeverAnswers(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"minClusterVersion":2,"maxClusterVersion":3,"nodeId":"node-9"}`))
+	}))
+	defer srv.Close()
+	c := New(func(string) string { t.Error("asked for the address of a node"); return "" }, nil)
+	if got, err := c.At(context.Background(), srv.URL); err != nil || got.NodeID != "node-9" || got.Max != 3 {
+		t.Fatalf("At = %+v, %v", got, err)
+	}
+}
+
 func TestAPeerThatCannotBeAsked(t *testing.T) {
 	down := httptest.NewServer(http.NotFoundHandler())
 	down.Close()
-	c := New(map[string]string{"down": down.URL, "malformed": "http://bad host"}, nil)
+	c := New(at(map[string]string{"down": down.URL, "malformed": "http://bad host"}), nil)
 	var missing *NoAddressError
 	if _, err := c.Report(context.Background(), "unknown"); !errors.As(err, &missing) || !strings.Contains(err.Error(), "no address for unknown") {
 		t.Errorf("a node without an address: %v", err)

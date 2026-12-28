@@ -373,6 +373,44 @@ func TestSetClusterNamesTheClusterOnce(t *testing.T) {
 	}
 }
 
+// A node that begins empty to join a cluster is one that joins until it is told
+// otherwise, whatever arrives in its stores and however often it starts.
+func TestANodeThatBeginsEmptyIsJoining(t *testing.T) {
+	t.Parallel()
+	path := t.TempDir()
+	if _, _, err := start(t, path, 2); err != nil {
+		t.Fatal(err)
+	}
+	var stores []*pebbledb.DB
+	for i := range 2 {
+		store := openStore(t, ShardPath(path, 2, i))
+		defer closeStore(t, store)
+		stores = append(stores, store.DB())
+	}
+	joining := func(join, want bool) {
+		t.Helper()
+		if got, err := Joining(stores, join); err != nil || got != want {
+			t.Fatalf("joining = %v, %v, want %v", got, err, want)
+		}
+	}
+	joining(true, true)
+	joining(false, false) // configured differently while nothing has arrived
+	joining(true, true)
+	if data, err := holdsData(stores[0]); err != nil || data {
+		t.Fatalf("the mark counts as data: %v, %v", data, err)
+	}
+	// The first entry arrives in the last store.
+	if err := stores[1].Set([]byte("raft/log/1"), []byte("x"), pebbledb.Sync); err != nil {
+		t.Fatal(err)
+	}
+	joining(false, true)
+	joining(true, true)
+	if err := Joined(stores[0]); err != nil {
+		t.Fatal(err)
+	}
+	joining(true, false)
+}
+
 // earlierRelease runs a release that knows no marker on a directory: it takes
 // any number of shards and writes to each of its stores.
 func earlierRelease(t *testing.T, path string, numShards int) {

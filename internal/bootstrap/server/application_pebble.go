@@ -10,18 +10,21 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus"
 
 	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
+	membersapp "github.com/osvaldoandrade/codeq/internal/application/membership"
 	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
+	"github.com/osvaldoandrade/codeq/internal/memberaddr"
 	"github.com/osvaldoandrade/codeq/internal/memlimit"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
@@ -90,6 +93,14 @@ type pebbleRuntime struct {
 	// other members which versions they support.
 	member *clusterMember
 	peers  *peerversion.Client
+	// directory resolves the HTTP address of every node of the cluster. It is
+	// nil without Raft, as peers is.
+	directory *memberaddr.Directory
+	// joining says that this node has begun with an empty data directory to join
+	// a cluster and does not hold the state of that cluster yet. turn keeps a
+	// change of the members and a raise of the cluster version apart.
+	joining atomic.Bool
+	turn    *membersapp.Turn
 	// loops holds the wait of every loop that background has started.
 	loops []func()
 	// stopTracing flushes and stops the span exporter; nil until startTracing.
@@ -110,6 +121,7 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 		loc:    loc,
 		logger: cfg.Logger(os.Stdout),
 		opts:   opts,
+		turn:   membersapp.NewTurn(),
 	}
 	warnDevelopmentShortcuts(rt.logger, cfg)
 	warnAboutSettings(rt.logger, cfg)
@@ -311,8 +323,19 @@ func (rt *pebbleRuntime) openRaft() error {
 	if !rt.cfg.Raft.Enabled {
 		return nil
 	}
-	rt.peers = peerversion.New(rt.cfg.Raft.PeerHTTPAddrs, rt.tls.dialPeers(peerversion.DialTimeout))
-	if err := rt.checkPeers(); err != nil {
+	rt.directory = memberaddr.New(pebblestore.NewMemberStore(rt.dbs[0]).All, rt.cfg.Raft.PeerHTTPAddrs, rt.logger)
+	rt.peers = peerversion.New(rt.directory.Of, rt.tls.dialPeers(peerversion.DialTimeout))
+	peers, err := rt.checkPeers()
+	if err != nil {
+		return err
+	}
+	if err := rt.readJoining(); err != nil {
+		return err
+	}
+	retain := rt.snapshotRetain()
+	metrics.RaftSnapshotRetain.Set(float64(retain))
+	groups := rt.raftConfigs(retain)
+	if err := rt.openHistory(groups, peers); err != nil {
 		return err
 	}
 	mux, err := openMuxAcceptor(rt.cfg, rt.tls.raft, rt.logger)
@@ -320,15 +343,8 @@ func (rt *pebbleRuntime) openRaft() error {
 		return err
 	}
 	rt.mux = mux
-	retain := rt.snapshotRetain()
-	metrics.RaftSnapshotRetain.Set(float64(retain))
 	for i, shardDB := range rt.dbs {
-		var guard *raftpkg.KeyGuard
-		if i == 0 {
-			// The cluster record lives in the first shard.
-			guard = rt.member.guard()
-		}
-		rdb, err := rt.openRaftShard(i, shardDB, retain, guard)
+		rdb, err := rt.openRaftShard(i, shardDB, groups[i])
 		if err != nil {
 			return err
 		}
@@ -338,6 +354,7 @@ func (rt *pebbleRuntime) openRaft() error {
 	if rt.guard != nil {
 		rt.guard.SetSnapshotSizer(rt.snapshotFootprint)
 	}
+	rt.warnPeersDiffer()
 	advertiseAddr := ""
 	if len(rt.raftNodes) > 0 && rt.raftNodes[0] != nil {
 		advertiseAddr = rt.raftNodes[0].AdvertiseAddr()
@@ -453,21 +470,33 @@ func openMuxAcceptor(cfg *config.Config, security *raftpkg.Security, logger *slo
 	return acc, nil
 }
 
-func (rt *pebbleRuntime) openRaftShard(idx int, shardDB *pebblestore.DB, snapshotRetain int, guard *raftpkg.KeyGuard) (*raftpkg.DB, error) {
-	raftCfg := raftSettings(rt.cfg)
-	raftCfg.Logger = rt.logger.With("shard", idx)
-	raftCfg.Path = shardDataPath(rt.pc, idx)
-	// Resolved by snapshotRetain; zero selects the raft package default (2).
-	raftCfg.SnapshotRetain = snapshotRetain
-	raftCfg.StoreMarks = shardDB.OpenMarks()
-	raftCfg.Applied = shardDB.NoteApplied
-	raftCfg.Guard = guard
+// raftConfigs returns the settings of every shard's Raft group, without those of
+// its transport.
+func (rt *pebbleRuntime) raftConfigs(snapshotRetain int) []raftpkg.Config {
+	groups := make([]raftpkg.Config, len(rt.dbs))
+	for i, shardDB := range rt.dbs {
+		raftCfg := raftSettings(rt.cfg)
+		raftCfg.Logger = rt.logger.With("shard", i)
+		raftCfg.Path = shardDataPath(rt.pc, i)
+		raftCfg.HTTPAddr = rt.directory.Of
+		// Resolved by snapshotRetain; zero selects the raft package default (2).
+		raftCfg.SnapshotRetain = snapshotRetain
+		raftCfg.StoreMarks = shardDB.OpenMarks()
+		raftCfg.Applied = shardDB.NoteApplied
+		if hook := raftBeforeApply; hook != nil {
+			raftCfg.BeforeApply = func(index uint64) { hook(rt.cfg.Raft.SelfID, index) }
+		}
+		groups[i] = raftCfg
+	}
+	// The cluster record lives in the first shard.
+	groups[0].Guard = rt.member.guard()
+	return groups
+}
+
+func (rt *pebbleRuntime) openRaftShard(idx int, shardDB *pebblestore.DB, raftCfg raftpkg.Config) (*raftpkg.DB, error) {
 	raftCfg.Security = rt.tls.raft
 	if err := applyShardTransport(rt.cfg, rt.mux, idx, &raftCfg); err != nil {
 		return nil, err
-	}
-	if hook := raftBeforeApply; hook != nil {
-		raftCfg.BeforeApply = func(index uint64) { hook(rt.cfg.Raft.SelfID, index) }
 	}
 	rdb, err := raftpkg.OpenWithPebble(rt.bgCtx, raftCfg, shardDB.Writer())
 	if err != nil {
@@ -482,7 +511,6 @@ func raftSettings(cfg *config.Config) raftpkg.Config {
 	return raftpkg.Config{
 		SelfID:        cfg.Raft.SelfID,
 		Bootstrap:     cfg.Raft.Bootstrap,
-		PeerHTTPAddrs: cfg.Raft.PeerHTTPAddrs,
 		HeartbeatMS:   cfg.Raft.HeartbeatMS,
 		ElectionMS:    cfg.Raft.ElectionMS,
 		LeaderLeaseMS: cfg.Raft.LeaderLeaseMS,
@@ -491,21 +519,6 @@ func raftSettings(cfg *config.Config) raftpkg.Config {
 		// Zero or less selects the raft package default (2048).
 		TrailingLogs: uint64(max(cfg.Raft.TrailingLogs, 0)), // #nosec G115 -- clamped non-negative
 	}
-}
-
-// muxAdvertiseAddr is the address this voter announces to its peers.
-// hashicorp/raft records and compares votes by the candidate's advertised
-// address, so voters that all advertised the shared wildcard listener
-// ("[::]:7000") looked like one candidate and one term could elect two
-// leaders. In a group of more than one voter each advertises its own peer
-// address (Config.Validate guarantees they are distinct and dialable). A
-// single voter has no competing candidate and keeps the listener address,
-// exactly as before, whatever its own peers entry says.
-func muxAdvertiseAddr(cfg *config.Config) string {
-	if len(cfg.Raft.Peers) < 2 {
-		return ""
-	}
-	return cfg.Raft.Peers[cfg.Raft.SelfID]
 }
 
 func applyShardTransport(cfg *config.Config, mux *raftpkg.MuxAcceptor, idx int, raftCfg *raftpkg.Config) error {
@@ -852,6 +865,8 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 		HTTPTLS:    rt.tls.http,
 
 		ClusterReport: rt.member.report,
+		CheckMember:   rt.checkMember,
+		CheckServing:  rt.checkServing,
 		Fatal:         rt.member.stopped,
 	}
 	app.Metrics.MustRegister(rt.startQueueGauges())
@@ -876,12 +891,13 @@ func (rt *pebbleRuntime) attachRaft(app *Application) {
 		groups[i] = db
 	}
 	app.LeaderForward = leaderforward.New(leaderforward.Config{
-		PeerHTTPAddrs: rt.cfg.Raft.PeerHTTPAddrs,
-		SelfID:        rt.cfg.Raft.SelfID,
-		Groups:        groups,
-		Logger:        rt.logger,
-		DialTLS:       rt.tls.dialPeers(leaderforward.DialTimeout),
+		Peers:   rt.directory.All,
+		SelfID:  rt.cfg.Raft.SelfID,
+		Groups:  groups,
+		Logger:  rt.logger,
+		DialTLS: rt.tls.dialPeers(leaderforward.DialTimeout),
 	})
+	app.Members = rt.newMembersService(app.LeaderForward)
 }
 
 // raftGroups is what this node knows of its Raft groups now, by shard.
@@ -941,12 +957,13 @@ func installValidator(scope *auth.Scope, installed *auth.Validator, provider aut
 }
 
 func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.SchedulerService, results services.ResultsService) (*Application, error) {
-	workerStream, err := startWorkerStreamServer(rt.cfg, scheduler, results, app.RateLimits, app.WorkerValidator, app.ProducerValidator, rt.workers, rt.tls.workerStream, rt.logger)
+	members := membersOnly(rt.checkServing)
+	workerStream, err := startWorkerStreamServer(rt.cfg, scheduler, results, app.RateLimits, app.WorkerValidator, app.ProducerValidator, rt.workers, rt.tls.workerStream, rt.logger, members)
 	if err != nil {
 		rt.closeAfterFailure()
 		return nil, err
 	}
-	producerStream, err := startProducerStreamServer(rt.cfg, scheduler, app.RateLimits, app.ProducerValidator, rt.tls.producerStream, rt.logger)
+	producerStream, err := startProducerStreamServer(rt.cfg, scheduler, app.RateLimits, app.ProducerValidator, rt.tls.producerStream, rt.logger, members)
 	if err != nil {
 		stopGRPCServer(context.Background(), workerStream)
 		rt.closeAfterFailure()
@@ -957,6 +974,8 @@ func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.Schedu
 	}
 	rt.startStorageMonitor()
 	rt.startRaiser()
+	rt.watchStanding()
+	rt.followHistory()
 	return app, nil
 }
 

@@ -84,6 +84,13 @@ curl -s -H "$AUTH" http://localhost:8081/v1/codeq/raft/status | jq -r '.groups[0
 # Submit a write to either of them; it lands and replicates.
 ```
 
+## Adding, removing and replacing nodes
+
+`codeq cluster` does that while the cluster runs, with a token that has the scope
+`codeq:operator`. The `dev-token` of this template does not have it.
+[`docs/cluster-operations.md`](../../../docs/cluster-operations.md) has the steps, also
+for a cluster that has lost two of its three nodes for good.
+
 ## Certificates
 
 The nodes of this template talk to each other in plaintext, inside the network

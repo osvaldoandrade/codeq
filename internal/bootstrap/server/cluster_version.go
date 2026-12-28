@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -152,6 +154,8 @@ type clusterMember struct {
 	membership *clusterversion.Membership
 	stores     []*pebblestore.DB
 	logger     *slog.Logger
+	// known is what this node knows about the history of the cluster.
+	known atomic.Pointer[clusterHistory]
 	// stopped receives the reason when this node cannot stay in its cluster.
 	stopped chan error
 }
@@ -159,6 +163,7 @@ type clusterMember struct {
 func newClusterMember(cfg *config.Config, clusterID string, gate *clusterversion.Gate, stores []*pebblestore.DB, logger *slog.Logger) *clusterMember {
 	m := &clusterMember{build: buildVersions(), gate: gate, stores: stores, logger: logger, stopped: make(chan error, 1)}
 	m.membership = clusterversion.NewMembership(m.build, clusterID, m.gate)
+	m.known.Store(&clusterHistory{})
 	if cfg.Raft.MaxClusterVersion != nil {
 		pin := clusterversion.Version(*cfg.Raft.MaxClusterVersion)
 		m.pin = &pin
@@ -171,9 +176,10 @@ func newClusterMember(cfg *config.Config, clusterID string, gate *clusterversion
 
 // report is what this node says about itself on GET /version.
 func (m *clusterMember) report() clusterversion.Report {
+	h := m.history()
 	return clusterversion.Report{
 		Min: m.build.Min, Max: m.build.Max, Current: m.gate.Version(), Pin: m.pin,
-		ClusterID: m.membership.ID(), NodeID: m.nodeID,
+		ClusterID: m.membership.ID(), NodeID: m.nodeID, Losses: h.Losses, Stayed: h.Stayed,
 	}
 }
 
@@ -229,13 +235,16 @@ func (m *clusterMember) guard() *raftpkg.KeyGuard {
 					"enabled", featureNames(clusterversion.Between(from, state.Version)), "clusterId", state.ID)
 			}
 		},
-		Refused: func(reason error) {
-			m.logger.Error("this node cannot stay in its cluster and stops", "err", reason)
-			select {
-			case m.stopped <- reason:
-			default: // it is stopping already
-			}
-		},
+		Refused: m.stop,
+	}
+}
+
+// stop ends the server, because this node cannot go on in its cluster as it is.
+func (m *clusterMember) stop(reason error) {
+	m.logger.Error("this node cannot go on in its cluster as it is and stops", "err", reason)
+	select {
+	case m.stopped <- reason:
+	default: // it is stopping already
 	}
 }
 
@@ -267,46 +276,75 @@ func earlyFeatures(cfg *config.Config) []clusterversion.Feature {
 	return early
 }
 
-// checkPeers asks the peers which cluster they belong to, before Raft can
-// mix this node's log with theirs. It refuses to start when a peer names
-// another cluster and none names this node's. A peer that does not answer in
-// time says nothing: when a whole cluster starts, nobody answers yet.
-func (rt *pebbleRuntime) checkPeers() error {
-	own := rt.member.membership.ID()
-	if own == "" {
-		return nil
-	}
+// askPeers asks the other nodes who they are. The answers have the ID of the node
+// that was asked, or its URL when raft.join names it. One that does not answer in
+// time is left out: when a whole cluster starts, nobody answers yet.
+func (rt *pebbleRuntime) askPeers() map[string]clusterversion.Report {
 	ctx, cancel := context.WithTimeout(rt.bgCtx, peerCheckTimeout)
 	defer cancel()
 	var (
 		mu      sync.Mutex
 		asked   sync.WaitGroup
-		same    bool
-		foreign []*clusterversion.ForeignClusterError
+		reports = map[string]clusterversion.Report{}
 	)
-	for id := range rt.cfg.Raft.PeerHTTPAddrs {
-		if id == rt.cfg.Raft.SelfID {
-			continue
-		}
+	ask := func(peer string, question func() (clusterversion.Report, error)) {
 		asked.Go(func() {
-			report, err := rt.peers.Report(ctx, id)
-			if err != nil || report.ClusterID == "" {
+			report, err := question()
+			if err != nil {
 				return
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if report.ClusterID == own {
-				same = true
-				return
-			}
-			foreign = append(foreign, &clusterversion.ForeignClusterError{Own: own, Other: report.ClusterID, Peer: id})
+			reports[peer] = report
 		})
 	}
+	for id := range rt.directory.All() {
+		if id != rt.cfg.Raft.SelfID {
+			ask(id, func() (clusterversion.Report, error) { return rt.peers.Report(ctx, id) })
+		}
+	}
+	for _, addr := range rt.cfg.Raft.Join {
+		ask(addr, func() (clusterversion.Report, error) { return rt.peers.At(ctx, addr) })
+	}
 	asked.Wait()
+	return reports
+}
+
+// checkPeers asks the peers which cluster they belong to, before Raft can
+// mix this node's log with theirs. A node that has no cluster yet asks only
+// the members it is to join.
+func (rt *pebbleRuntime) checkPeers() (peers map[string]clusterversion.Report, err error) {
+	switch own := rt.member.membership.ID(); {
+	case own != "":
+		peers = rt.askPeers()
+		return peers, rt.checkCluster(own, peers)
+	case len(rt.cfg.Raft.Join) > 0:
+		peers = rt.askPeers()
+		return peers, rt.checkJoin(peers)
+	default:
+		return nil, nil
+	}
+}
+
+// checkCluster refuses to start when a peer names another cluster and none
+// names this node's.
+func (rt *pebbleRuntime) checkCluster(own string, peers map[string]clusterversion.Report) error {
+	var (
+		same    bool
+		foreign []*clusterversion.ForeignClusterError
+	)
+	for _, peer := range slices.Sorted(maps.Keys(peers)) {
+		switch id := peers[peer].ClusterID; id {
+		case "":
+		case own:
+			same = true
+		default:
+			foreign = append(foreign, &clusterversion.ForeignClusterError{Own: own, Other: id, Peer: peer})
+		}
+	}
 	if len(foreign) == 0 {
 		return nil
 	}
-	slices.SortFunc(foreign, func(a, b *clusterversion.ForeignClusterError) int { return strings.Compare(a.Peer, b.Peer) })
 	if same {
 		rt.logger.Error("one peer belongs to this node's cluster and another does not; stop the other one", "err", foreign[0])
 		return nil
@@ -349,7 +387,7 @@ func (rt *pebbleRuntime) startRaiser() {
 	}
 	store := pebblestore.NewClusterStore(rt.dbs[0], rt.raftNodes[0].SetGuarded)
 	raiser := upgrade.NewRaiser(rt.member.report, raftCluster{groups: rt.raftNodes}, rt.peers, store,
-		upgrade.Options{Retry: raiseRetry, Logger: rt.logger})
+		upgrade.Options{Retry: raiseRetry, Turn: rt.turn, Logger: rt.logger})
 	rt.background(func(ctx context.Context) (wait func()) {
 		var rounds sync.WaitGroup
 		rounds.Go(func() { raiser.Run(ctx) })

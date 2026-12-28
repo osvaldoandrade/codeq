@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"net/http"
 	"net/http/httptest"
 	"sync"
 	"sync/atomic"
@@ -180,7 +179,7 @@ func startGRPCCluster(t *testing.T, numNodes, numShards int, synced bool, change
 	servers := make([]*httptest.Server, numNodes)
 	httpAddrs := make(map[string]string, numNodes)
 	for i, id := range ids {
-		s := httptest.NewUnstartedServer(http.NotFoundHandler())
+		s := httptest.NewUnstartedServer(&fwdNode{})
 		s.Start()
 		servers[i] = s
 		httpAddrs[id] = s.URL
@@ -242,7 +241,7 @@ func startGRPCCluster(t *testing.T, numNodes, numShards int, synced bool, change
 			t.Fatalf("[%s] NewApplication: %v", id, err)
 		}
 		SetupMappings(a)
-		servers[idx].Config.Handler = a.Engine
+		servers[idx].Config.Handler.(*fwdNode).handler.Store(a.Engine)
 		nodes[idx] = &grpcNode{
 			id:           id,
 			server:       servers[idx],

@@ -44,7 +44,7 @@ func TestRaft_FollowerForwardsInsteadOf307(t *testing.T) {
 	// placeholder, learn the URL, then swap.
 	ids := []string{"node-1", "node-2", "node-3"}
 	for i, id := range ids {
-		s := httptest.NewUnstartedServer(http.NotFoundHandler())
+		s := httptest.NewUnstartedServer(&fwdNode{id: id})
 		s.Start()
 		httpAddrs[id] = s.URL
 		srvs[i] = s
@@ -80,9 +80,9 @@ func TestRaft_FollowerForwardsInsteadOf307(t *testing.T) {
 			t.Fatalf("[%s] NewApplication: %v", id, err)
 		}
 		SetupMappings(app)
-		// Swap the httptest server's handler from NotFound to the app
-		// engine. The httptest server keeps its listener and URL.
-		srvs[origIdx].Config.Handler = openapi.Check(t, app.Engine)
+		// So far the server answers 404, also to the nodes that run already
+		// and ask their peers. From here on it answers for the application.
+		srvs[origIdx].Config.Handler.(*fwdNode).handler.Store(openapi.Check(t, app.Engine))
 		apps[origIdx] = app
 	}
 

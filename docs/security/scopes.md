@@ -46,7 +46,7 @@ service the ones it needs: a service that manages schedules needs
 | `codeq:dlq:manage` | `POST /v1/codeq/admin/tasks/{id}/requeue`<br>`DELETE /v1/codeq/admin/tasks/{id}`<br>`POST /v1/codeq/admin/queues/{command}/dlq/requeue`<br>`POST /v1/codeq/admin/tasks/cleanup` |
 | `codeq:tasks:cancel` | `POST /v1/codeq/tasks/{id}/cancel`, also for the tasks the token may not create |
 | `codeq:topics:manage` | `PUT /v1/codeq/admin/topics/{topicName}`<br>`GET /v1/codeq/admin/topics/{topicName}`<br>`DELETE /v1/codeq/admin/topics/{topicName}`<br>`GET /v1/codeq/admin/queues/{command}` |
-| `codeq:operator` | `GET /v1/codeq/admin/queues?allTenants=true`<br>`GET /v1/codeq/admin/audit?allTenants=true` |
+| `codeq:operator` | `GET /v1/codeq/admin/queues?allTenants=true`<br>`GET /v1/codeq/admin/audit?allTenants=true`<br>`GET /v1/codeq/admin/cluster/members`<br>`POST /v1/codeq/admin/cluster/members`<br>`DELETE /v1/codeq/admin/cluster/members/{id}`<br>`POST /v1/codeq/admin/cluster/transfer`<br>`GET /v1/codeq/admin/cluster/node`<br>`POST /v1/codeq/admin/cluster/node/welcome`<br>`POST /v1/codeq/admin/cluster/node/groups/{group}`<br>`POST /v1/codeq/admin/cluster/node/transferred` |
 
 `codeq:admin` opens every route of this table except the ones of
 `codeq:operator`. The claim `role` with the value `ADMIN` does the same.
@@ -64,6 +64,12 @@ even `codeq:admin`, so the administrator of a tenant never sees another tenant.
 Give it only to the people and the tools that run the installation. It opens
 nothing for a single tenant: a token that also has to look at the queues of its
 own tenant needs `codeq:queues:read` too.
+
+It also opens the routes about the [members of the cluster](../cluster-operations.md).
+Whoever has it can add a node of their own, which then gets every task of every tenant,
+unless [TLS between the nodes](transport.md#raft) keeps it out. The node that carries
+out a change calls the others with the token of the request, so all nodes have to accept
+the same tokens.
 
 ```bash
 curl 'http://localhost:8080/v1/codeq/admin/queues?format=list&allTenants=true' \

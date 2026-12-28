@@ -59,6 +59,8 @@ var statuses = map[string]int{
 	domain.ErrIdempotencyConflict.Code: http.StatusConflict,
 	domain.ErrTaskIDConflict.Code:      http.StatusConflict,
 	domain.ErrTopicInUse.Code:          http.StatusConflict,
+	domain.ErrMemberRefused.Code:       http.StatusConflict,
+	domain.ErrQuorumAtRisk.Code:        http.StatusConflict,
 
 	domain.ErrTaskExpired.Code: http.StatusGone,
 
@@ -80,6 +82,7 @@ var statuses = map[string]int{
 	domain.ErrAuthUnavailable.Code:    http.StatusServiceUnavailable,
 	domain.ErrFeatureUnavailable.Code: http.StatusServiceUnavailable,
 	domain.ErrNotReady.Code:           http.StatusServiceUnavailable,
+	domain.ErrMemberNotReady.Code:     http.StatusServiceUnavailable,
 
 	domain.ErrLeaderForwardTimeout.Code: http.StatusGatewayTimeout,
 	domain.ErrOutcomeUnknown.Code:       http.StatusGatewayTimeout,
@@ -91,6 +94,7 @@ var statuses = map[string]int{
 // outcome unknown never gets one: it would invite a blind retry.
 var retryAfter = map[string]string{
 	domain.ErrLeaderUnavailable.Code: "1",
+	domain.ErrMemberNotReady.Code:    "5",
 	// Each task a worker claims makes room for another.
 	domain.ErrQueueFull.Code: "5",
 	// Space returns as workers drain the queue and cleanup and compaction

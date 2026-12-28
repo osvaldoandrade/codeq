@@ -32,6 +32,8 @@ type raftVoter struct {
 	cfg     Config
 	network *memoryNetwork
 	files   *storeopen.Store
+	// idle, when set, runs once on the open store before the group opens.
+	idle func(cfg Config, w *walsync.Writer) error
 
 	mu sync.Mutex
 	// applied lists the entries the state machine wrote since the last start.
@@ -58,7 +60,14 @@ func (v *raftVoter) start(t *testing.T) {
 		v.applied = append(v.applied, index)
 		v.seen = append(v.seen, now)
 	}
-	if v.DB, err = OpenWithPebble(context.Background(), v.cfg, walsync.NewWriter(db, v.cfg.FsyncOnCommit)); err != nil {
+	w := walsync.NewWriter(db, v.cfg.FsyncOnCommit)
+	if idle := v.idle; idle != nil {
+		v.idle = nil
+		if err := idle(v.cfg, w); err != nil {
+			t.Fatalf("before the start of %s: %v", v.cfg.SelfID, err)
+		}
+	}
+	if v.DB, err = OpenWithPebble(context.Background(), v.cfg, w); err != nil {
 		t.Fatalf("start %s: %v", v.cfg.SelfID, err)
 	}
 }

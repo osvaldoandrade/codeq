@@ -13,7 +13,7 @@ import (
 // does not lead the group.
 var ErrNotLeader = errors.New("raft: not leader")
 
-// errClosing refuses a write that arrives while the DB closes.
+// errClosing refuses what arrives while the DB closes.
 var errClosing = errors.New("raft: db closing")
 
 // ApplyError is a replicated write that failed. Code says whether the write

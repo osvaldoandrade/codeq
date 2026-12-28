@@ -24,7 +24,7 @@ func FuzzForwardTarget(f *testing.F) {
 	}
 	const self = "http://codeq-0:8080"
 	f.Fuzz(func(t *testing.T, peer, hint, requestURI string) {
-		fw := New(Config{PeerHTTPAddrs: map[string]string{"codeq-0": self, peerOneID: peer}, SelfID: "codeq-0"})
+		fw := New(Config{Peers: nodes(map[string]string{"codeq-0": self, peerOneID: peer}), SelfID: "codeq-0"})
 		if !fw.allowedTarget(hint) {
 			return
 		}

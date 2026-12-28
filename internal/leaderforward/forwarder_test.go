@@ -111,12 +111,18 @@ func newForwarder(t *testing.T, leaderURL string, groups []Leadership, logs io.W
 		logs = io.Discard
 	}
 	return New(Config{
-		PeerHTTPAddrs: peers,
-		SelfID:        selfID,
-		Groups:        groups,
-		Logger:        slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		Timeout:       2 * time.Second,
+		Peers:   nodes(peers),
+		SelfID:  selfID,
+		Groups:  groups,
+		Logger:  slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Timeout: 2 * time.Second,
 	})
+}
+
+// nodes returns the same addresses every time, as a cluster does that nobody
+// changes.
+func nodes(addrs map[string]string) func() map[string]string {
+	return func() map[string]string { return addrs }
 }
 
 // engine registers route with the given gate; the local handler answers
@@ -303,9 +309,28 @@ func TestOnlyExactConfiguredPeersAreTargets(t *testing.T) {
 	}
 }
 
+// Nodes join and leave while this one runs, and the credentials of a client go
+// to a node only while it is in the cluster.
+func TestTargetsFollowTheMembersOfTheCluster(t *testing.T) {
+	leader := newLeader(t, accepted)
+	peers := map[string]string{selfID: selfURL}
+	f := New(Config{Peers: func() map[string]string { return peers }, SelfID: selfID, Groups: []Leadership{follower(leader.URL)}})
+	e := engine(f.Batch(), nil)
+	expectUnavailable(t, do(e, testRoute, `{}`, nil), "before the leader joined")
+	peers = map[string]string{selfID: selfURL, "codeq-3": leader.URL}
+	if rec := do(e, testRoute, `{}`, nil); rec.Code != http.StatusAccepted {
+		t.Fatalf("after the leader joined: %d %s", rec.Code, rec.Body.String())
+	}
+	peers = map[string]string{selfID: selfURL}
+	expectUnavailable(t, do(e, testRoute, `{}`, nil), "after the leader left")
+	if got := leader.calls.Load(); got != 1 {
+		t.Fatalf("the leader got %d requests, want 1", got)
+	}
+}
+
 func TestMalformedPeerURLsAreExcluded(t *testing.T) {
 	for _, bad := range []string{"ftp://codeq-1:8080", userinfoPeerURL, "http://codeq-1:8080?x=1", "http://codeq-1:8080#f", "codeq-1:8080", "http://"} {
-		f := New(Config{PeerHTTPAddrs: map[string]string{peerOneID: bad}, SelfID: selfID})
+		f := New(Config{Peers: nodes(map[string]string{peerOneID: bad}), SelfID: selfID})
 		if f.allowedTarget(bad) {
 			t.Fatalf("malformed peer %q accepted", bad)
 		}

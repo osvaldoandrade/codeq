@@ -124,6 +124,11 @@ type Report struct {
 	ClusterID string `json:"clusterId,omitempty"`
 	// NodeID is raft.selfId, for a node of a Raft cluster.
 	NodeID string `json:"nodeId,omitempty"`
+	// Losses are the members that the cluster has gone on without, each time it had
+	// lost its quorum for good, and Stayed those it went on with the last time.
+	// Every member of a cluster has the same losses.
+	Losses []string `json:"losses,omitempty"`
+	Stayed []string `json:"stayed,omitempty"`
 }
 
 // Accepts is the highest cluster version the node agrees to: what its build

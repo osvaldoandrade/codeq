@@ -5,6 +5,8 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/osvaldoandrade/codeq/internal/core/membership"
 )
 
 // RaftGroupStatus is the local mirror of the bootstrap/server.RaftGroupStatus
@@ -13,6 +15,7 @@ import (
 // are nominal-by-method.
 type RaftGroupStatus interface {
 	IsLeader() bool
+	Standing() membership.Standing
 	SelfID() string
 	BindAddr() string
 	LeaderInfo() (id, addr string)
@@ -33,14 +36,17 @@ func NewRaftStatusController(groups []RaftGroupStatus) *raftStatusController {
 }
 
 type raftGroupView struct {
-	ShardIdx       int    `json:"shardIdx"`
-	IsLeader       bool   `json:"isLeader"`
-	SelfID         string `json:"selfId"`
-	SelfAddr       string `json:"selfAddr"`
-	LeaderID       string `json:"leaderId"`
-	LeaderAddr     string `json:"leaderAddr"`
-	LeaderHTTPAddr string `json:"leaderHTTPAddr,omitempty"`
-	HasLeader      bool   `json:"hasLeader"`
+	ShardIdx int  `json:"shardIdx"`
+	IsLeader bool `json:"isLeader"`
+	// Standing is what this node is in the group: voter, non-voter, removed
+	// or not-added.
+	Standing       membership.Standing `json:"standing"`
+	SelfID         string              `json:"selfId"`
+	SelfAddr       string              `json:"selfAddr"`
+	LeaderID       string              `json:"leaderId"`
+	LeaderAddr     string              `json:"leaderAddr"`
+	LeaderHTTPAddr string              `json:"leaderHTTPAddr,omitempty"`
+	HasLeader      bool                `json:"hasLeader"`
 }
 
 type raftStatusResponse struct {
@@ -61,6 +67,7 @@ func (h *raftStatusController) Handle(c *gin.Context) {
 		resp.Groups = append(resp.Groups, raftGroupView{
 			ShardIdx:       i,
 			IsLeader:       g.IsLeader(),
+			Standing:       g.Standing(),
 			SelfID:         g.SelfID(),
 			SelfAddr:       g.BindAddr(),
 			LeaderID:       leaderID,

@@ -2,8 +2,8 @@
 
 codeQ records what administrators do: who changed a topic, who changed or ran a
 schedule, who paused or purged a queue, who requeued, cancelled or deleted tasks,
-when, and what came of it. The records are replicated like the tasks, so they
-survive a restart and a change of leader.
+who added or removed a node of the cluster, when, and what came of it. The records
+are replicated like the tasks, so they survive a restart and a change of leader.
 
 ## Reading it
 
@@ -96,11 +96,17 @@ there.
 | `task.cancel` | `POST /v1/codeq/tasks/{id}/cancel` | The task | `command`, the `status` that the task had, and the `reason`, when the client gave one |
 | `task.cleanup` | `POST /v1/codeq/admin/tasks/cleanup` | Empty: it is for the whole tenant | `before`, the cutoff, and `deleted`, the number of tasks |
 | `dlq.requeue` | `POST /v1/codeq/admin/queues/{command}/dlq/requeue` | The command | `requeued`, the number of tasks, and whether there are any `remaining` |
+| `cluster.member_add` | `POST /v1/codeq/admin/cluster/members` | The node | Its `raftAddr`, and `groups`, the number of shard groups in which the request changed something |
+| `cluster.member_remove` | `DELETE /v1/codeq/admin/cluster/members/{id}` | The node | `force`, `groups` as above, and `planned` when the node that was asked goes on without the member [at its next start](cluster-operations.md#when-the-quorum-is-lost-for-good) |
+| `cluster.transfer` | `POST /v1/codeq/admin/cluster/transfer` | The node that leads now | `groups` as above |
 
 Producers cancel their own tasks with the same request, and that leaves no record.
 Only a cancel by an administrator, or by a token with `codeq:tasks:cancel`, is an
 action here. A `status` of `IN_PROGRESS` means that a worker had the task: it was
 told, and [decides how the task ends](../README.md#cancel-a-task).
+
+The three actions on the [cluster](cluster-operations.md) are about no tenant. Their
+records are in the trail of the tenant whose token asked for them.
 
 Later releases add actions. A name keeps its spelling and its meaning.
 
@@ -110,7 +116,7 @@ Later releases add actions. A name keeps its spelling and its meaning.
 |---|---|
 | `succeeded` | The action changed something |
 | `refused` | A rule of codeQ refused the action, for example because a worker holds the task. `code` says which one |
-| `partial` | A purge, a cleanup or a requeue of a dead-letter queue works in steps, and one of them failed. `detail` counts what the steps before it did |
+| `partial` | A purge, a cleanup, a requeue of a dead-letter queue or a change of the cluster works in steps, and one of them failed. `detail` counts what the steps before it did. A request that goes on from there has a record of its own |
 | `unknown` | The client got `outcome_unknown`. `detail` counts what is known to be done |
 
 These leave none:
@@ -135,11 +141,15 @@ replicated write together with their record: either both are there or neither is
 If a client got `outcome_unknown` for such a request, the trail tells whether it
 took effect.
 
-The record of a bulk action, of a run of a schedule and of a refusal is written
-right after the action, before the request ends. If that write fails, the action
-stays as it is and the client is not told. The server then logs the whole record
-as an error and counts it in `codeq_audit_write_failures_total`. The alert
+The record of a bulk action, of a run of a schedule, of a change of the cluster and
+of a refusal is written right after the action, before the request ends. If that
+write fails, the action stays as it is and the client is not told. The server then
+logs the whole record as an error and counts it in
+`codeq_audit_write_failures_total`. The alert
 [`CodeqAuditRecordLost`](observability.md#codeqauditrecordlost) watches that counter.
+
+That is always so for `planned`: the cluster has lost its quorum then, and nobody can
+write to it. Such a record is only in the log of the node that you asked.
 
 Every record is also one line in the log of the node that ran the action, at the
 level `info` and with `"event":"codeq_audit"`.

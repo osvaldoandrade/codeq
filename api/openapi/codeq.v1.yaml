@@ -76,6 +76,10 @@ info:
     write on to the leader and returns the answer; it never redirects. A read is
     answered by the node that got it, which can be a moment behind the leader.
 
+    A node that waits to be added to a cluster, or that was removed from it, has no
+    tasks to work with. It answers reads and writes with `503` and
+    `leader_unavailable`, so send them to another node.
+
     ## Request IDs and times
 
     Every answer of an operation has the ID of its request in `X-Request-Id`, and
@@ -112,7 +116,10 @@ tags:
   - name: audit
     description: See what administrators did, when, and what came of it.
   - name: cluster
-    description: See which node leads each Raft group.
+    description: >-
+      See who leads the Raft groups, add and remove nodes, and move the leadership.
+      [Operating a cluster](https://github.com/osvaldoandrade/codeq/blob/main/docs/cluster-operations.md)
+      says when to use which.
   - name: health
     description: Probes and the version of the server. They take no token.
 
@@ -275,7 +282,7 @@ paths:
         '403': {$ref: '#/components/responses/ReadForbidden'}
         '404': {$ref: '#/components/responses/TaskNotFound'}
         '500': {$ref: '#/components/responses/Internal'}
-        '503': {$ref: '#/components/responses/AuthUnavailable'}
+        '503': {$ref: '#/components/responses/ReadUnavailable'}
 
   /v1/codeq/tasks/{id}/cancel:
     parameters:
@@ -564,7 +571,7 @@ paths:
         '403': {$ref: '#/components/responses/ReadForbidden'}
         '404': {$ref: '#/components/responses/ResultNotFound'}
         '500': {$ref: '#/components/responses/Internal'}
-        '503': {$ref: '#/components/responses/AuthUnavailable'}
+        '503': {$ref: '#/components/responses/ReadUnavailable'}
 
   /v1/codeq/tasks/batch/results:
     post:
@@ -1113,7 +1120,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '500': {$ref: '#/components/responses/Internal'}
-        '503': {$ref: '#/components/responses/AuthUnavailable'}
+        '503': {$ref: '#/components/responses/ReadUnavailable'}
 
   /v1/codeq/admin/queues/{command}:
     parameters:
@@ -1143,7 +1150,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '500': {$ref: '#/components/responses/Internal'}
-        '503': {$ref: '#/components/responses/AuthUnavailable'}
+        '503': {$ref: '#/components/responses/ReadUnavailable'}
 
   /v1/codeq/admin/queues/{command}/tasks:
     parameters:
@@ -1872,6 +1879,207 @@ paths:
         '500': {$ref: '#/components/responses/Internal'}
         '503': {$ref: '#/components/responses/AuthUnavailable'}
 
+  /v1/codeq/admin/cluster/members:
+    get:
+      operationId: listMembers
+      tags: [cluster]
+      summary: List the members of the cluster
+      description: |
+        Says for each Raft group, of which there is one per shard, who belongs to
+        it, who leads it, and how far each member is. The leader of the first group
+        answers. While that group has no leader, the node that got the request
+        answers with what it knows. It needs the scope `codeq:operator`, which
+        `codeq:admin` does not include.
+
+        This needs
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        3.
+      security:
+        - producer: ['codeq:operator']
+      responses:
+        '200':
+          description: The members, group by group.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Members'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/FeatureReadUnavailable'}
+        '504': {$ref: '#/components/responses/MembersForwardTimeout'}
+    post:
+      operationId: addMember
+      tags: [cluster]
+      summary: Add a node to the cluster
+      description: |
+        Makes a node a member of every Raft group, and answers once it votes in all
+        of them. The node has to run already, with an empty data directory and the
+        setting `raft.join`:
+        [Add a node](https://github.com/osvaldoandrade/codeq/blob/main/docs/cluster-operations.md#add-a-node)
+        has the steps. The cluster serves all the time, and the node does not count
+        for a quorum before it has the state of every group.
+
+        You can send this request again. It goes on from where the last one ended,
+        and changes nothing for a node that is a member already.
+
+        The leader asks the other nodes and the new one with the token of the
+        request. It needs the scope `codeq:operator`, which `codeq:admin` does not
+        include.
+
+        This needs
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        3.
+      security:
+        - producer: ['codeq:operator']
+      parameters:
+        - name: timeoutSeconds
+          in: query
+          description: How long to wait for the node to get the state of the cluster.
+          schema: {type: integer, minimum: 1, maximum: 3600, default: 120}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Member'
+              unevaluatedProperties: false
+            examples:
+              fourth:
+                summary: A fourth node
+                value:
+                  id: codeq-3
+                  raftAddr: codeq-3.codeq-headless:7000
+                  httpAddr: http://codeq-3.codeq-headless:8080
+      responses:
+        '200':
+          description: The node is a member of every group.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChangedMember'}
+        '400': {$ref: '#/components/responses/InvalidMember'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/MemberRefused'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/AddNotFinished'}
+        '504': {$ref: '#/components/responses/MembersForwardTimeout'}
+
+  /v1/codeq/admin/cluster/members/{id}:
+    parameters:
+      - $ref: '#/components/parameters/MemberID'
+    delete:
+      operationId: removeMember
+      tags: [cluster]
+      summary: Remove a node from the cluster
+      description: |
+        Takes a node out of every Raft group. It does not matter whether the node
+        runs, and a leader hands its groups over before it goes. Stop it afterwards,
+        and delete its data directory. You can send this request again, and one for a
+        node that is no member changes nothing.
+
+        The server refuses a removal after which too few members would be left that
+        can confirm a write.
+
+        It needs the scope `codeq:operator`, which `codeq:admin` does not include.
+
+        This needs
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        3, except with `force` in a cluster that has lost its quorum.
+      security:
+        - producer: ['codeq:operator']
+      parameters:
+        - name: force
+          in: query
+          description: |
+            Remove the node also when the next failure after that stops the cluster:
+            one of two nodes, for example.
+
+            In a cluster that has lost its quorum for good, this tells the node that
+            gets the request to go on without the member when it starts the next time.
+            Writes can be lost then. Read
+            [When the quorum is lost for good](https://github.com/osvaldoandrade/codeq/blob/main/docs/cluster-operations.md#when-the-quorum-is-lost-for-good)
+            first.
+          schema: {type: boolean, default: false}
+      responses:
+        '200':
+          description: The node is no member of any group.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChangedMember'}
+        '202':
+          description: |
+            The cluster has lost its quorum, and the node is still a member. `recovery`
+            says which node has to start again to go on without it.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ChangedMember'
+                  - required: [recovery]
+        '400': {$ref: '#/components/responses/InvalidMember'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/RemovalRefused'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/ChangeNotFinished'}
+        '504': {$ref: '#/components/responses/MembersForwardTimeout'}
+
+  /v1/codeq/admin/cluster/transfer:
+    post:
+      operationId: transferLeadership
+      tags: [cluster]
+      summary: Move the leadership to another node
+      description: |
+        Gives one member the leadership of every Raft group. Clients notice a short
+        wait, while a leader that is stopped costs an election. So send this before
+        you stop a node. Without a body, or without `to`, the server chooses the
+        member. You can send this request again.
+
+        It needs the scope `codeq:operator`, which `codeq:admin` does not include.
+
+        This needs
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        3.
+      security:
+        - producer: ['codeq:operator']
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TransferLeadership'}
+            examples:
+              named:
+                summary: To one member
+                value: {to: codeq-2}
+              any:
+                summary: To the member that suits best
+                value: {}
+      responses:
+        '200':
+          description: The member in `id` leads every group.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChangedMember'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/TransferRefused'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '502': {$ref: '#/components/responses/LeaderForwardInterrupted'}
+        '503': {$ref: '#/components/responses/ChangeNotFinished'}
+        '504': {$ref: '#/components/responses/MembersForwardTimeout'}
+
   # ------------------------------------------------------------------ health
 
   /livez:
@@ -1900,7 +2108,8 @@ paths:
       summary: Check that the node is ready
       description: |
         Answers `200` when the node can do its work: its store can be read and,
-        in a Raft cluster, every shard group knows its leader. It answers `503`
+        in a Raft cluster, it is a member and every shard group knows its leader. So
+        a node that waits to be added is not ready. It answers `503`
         otherwise, and while the server shuts down. The answer takes a second at
         most. Use it for readiness probes, and not for liveness probes: a restart
         does not bring back a leader.
@@ -2036,6 +2245,13 @@ components:
       description: The `subscriptionId` of the subscription.
       schema: {type: string}
       example: 0b0f7f0e-9d2f-4f0e-8f55-0d1a7c1f7a55
+    MemberID:
+      name: id
+      in: path
+      required: true
+      description: The `raft.selfId` of the node.
+      schema: {type: string}
+      example: codeq-3
     Traceparent:
       name: traceparent
       in: header
@@ -2414,6 +2630,63 @@ components:
             allOf:
               - $ref: '#/components/schemas/Error'
               - properties: {error: {enum: [topic_in_use]}}
+    InvalidMember:
+      description: |
+        `invalid_request`: the body is not such an object, or a value is not
+        allowed. Then `field` names the field of the body or the parameter.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties:
+                  error: {enum: [invalid_request]}
+                  field: {type: string}
+          example: {error: invalid_request, message: '''timeoutSeconds'' must be a number from 1 to 3600', field: timeoutSeconds}
+    MemberRefused:
+      description: |
+        `member_refused`: the node cannot join the cluster as it is, or not at these
+        addresses. The message says why. For example, its data directory is not
+        empty, another node answers at `httpAddr`, or its release is too old for the
+        cluster.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [member_refused]}}
+          example: {error: member_refused, message: 'codeq-3 cannot join: its data directory belongs to cluster 7d1f and this is cluster 5b0d; start it with an empty directory'}
+    RemovalRefused:
+      description: |
+        The node is still a member.
+
+        - `quorum_at_risk`: too few members would be left that can confirm a write.
+          The message says which ones do not answer, or that `force` removes the node
+          all the same.
+        - `member_refused`: the cluster has lost its quorum, and the node that `force`
+          gives up for lost is not: it answers.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [quorum_at_risk, member_refused]}}
+    TransferRefused:
+      description: |
+        The leadership stays where it is.
+
+        - `member_refused`: the member in `to` cannot lead now. The message says why.
+        - `quorum_at_risk`: no other member can lead now.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [member_refused, quorum_at_risk]}}
     TaskExpired:
       description: '`task_expired`: `expiresAt` has passed, or `taskId` names a task that expired.'
       headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
@@ -2551,6 +2824,73 @@ components:
             allOf:
               - $ref: '#/components/schemas/Error'
               - properties: {error: {enum: [auth_unavailable]}}
+    ReadUnavailable:
+      description: |
+        - `leader_unavailable`: the node that got the request is no member of its
+          Raft cluster. Send the request to another node.
+        - `auth_unavailable`: the token could not be checked, because the keys of
+          its issuer are not available.
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+        Retry-After: {$ref: '#/components/headers/Retry-After'}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [leader_unavailable, auth_unavailable]}}
+    ChangeNotFinished:
+      description: |
+        The change is not made, or not in every group. Send the same request again,
+        and it goes on from there.
+
+        - `leader_unavailable`: the cluster has no leader now that can go on with it,
+          or another change of the members is under way.
+        - `auth_unavailable`: the token could not be checked, because the keys of
+          its issuer are not available.
+        - `feature_unavailable`: the cluster does not do this now. The message says
+          which setting or which cluster version it needs, or which node runs a
+          release that does not understand the leader. This answer has no
+          `Retry-After`.
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+        Retry-After:
+          description: How many seconds to wait before you send the request again.
+          schema: {type: integer, minimum: 1}
+          example: 1
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [leader_unavailable, auth_unavailable, feature_unavailable]}}
+    AddNotFinished:
+      description: |
+        The node is not a member of every group yet. Send the same request again, and
+        it goes on from there.
+
+        - `member_not_ready`: the node does not answer yet, or does not have the state
+          of the cluster yet.
+        - `leader_unavailable`: the cluster has no leader now that can go on with it,
+          or another change of the members is under way.
+        - `auth_unavailable`: the token could not be checked, because the keys of
+          its issuer are not available.
+        - `feature_unavailable`: the cluster does not do this now. The message says
+          which setting or which cluster version it needs, or which node runs a
+          release that does not understand the leader. This answer has no
+          `Retry-After`.
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+        Retry-After:
+          description: How many seconds to wait before you send the request again.
+          schema: {type: integer, minimum: 1}
+          example: 5
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [member_not_ready, leader_unavailable, auth_unavailable, feature_unavailable]}}
     WriteUnavailable:
       description: |
         Nothing was written.
@@ -2571,6 +2911,9 @@ components:
           example: {error: leader_unavailable, message: no leader can take the request now; repeat it shortly}
     FeatureReadUnavailable:
       description: |
+        - `leader_unavailable`: the node that got the request is no member of its
+          Raft cluster, or does not reach the leader. Send the request to another
+          node.
         - `auth_unavailable`: the token could not be checked, because the keys of
           its issuer are not available.
         - `feature_unavailable`: the server does not offer the feature. The message
@@ -2584,7 +2927,7 @@ components:
           schema:
             allOf:
               - $ref: '#/components/schemas/Error'
-              - properties: {error: {enum: [auth_unavailable, feature_unavailable]}}
+              - properties: {error: {enum: [leader_unavailable, auth_unavailable, feature_unavailable]}}
     FeatureWriteUnavailable:
       description: |
         Nothing was written.
@@ -2632,6 +2975,18 @@ components:
             allOf:
               - $ref: '#/components/schemas/Error'
               - properties: {error: {enum: [leader_forward_timeout]}}
+    MembersForwardTimeout:
+      description: |
+        `leader_forward_timeout`: a follower sent the request to the leader and got
+        no answer in time. A change may or may not be made. Send the same request
+        again, and it goes on from there.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [leader_forward_timeout]}}
     LocalOutcomeUnknown:
       description: |
         `outcome_unknown`: the leader wrote the change to its log and lost its
@@ -2670,6 +3025,7 @@ components:
             status: unavailable
             checks:
               - {name: storage, status: ok}
+              - {name: membership, status: ok}
               - {name: raft, status: failed}
     RaftNotReady:
       description: |
@@ -2735,6 +3091,8 @@ components:
         - idempotency_conflict
         - task_id_conflict
         - topic_in_use
+        - member_refused
+        - quorum_at_risk
         - task_expired
         - payload_too_large
         - validation_failed
@@ -2749,6 +3107,7 @@ components:
         - auth_unavailable
         - feature_unavailable
         - not_ready
+        - member_not_ready
         - leader_forward_timeout
         - outcome_unknown
     RateLimit:
@@ -4336,6 +4695,9 @@ components:
         - task.cancel
         - task.cleanup
         - dlq.requeue
+        - cluster.member_add
+        - cluster.member_remove
+        - cluster.transfer
     AuditRecord:
       description: |
         One action of an administrator. A long text of a client is cut and ends in
@@ -4359,8 +4721,8 @@ components:
         action: {$ref: '#/components/schemas/AuditAction'}
         target:
           description: |
-            The topic, the schedule, the queue or the task. Empty for a cleanup, which
-            is for the whole tenant.
+            The topic, the schedule, the queue, the task or the node of the cluster.
+            Empty for a cleanup, which is for the whole tenant.
           type: string
         requestId:
           description: The `X-Request-Id` of the request.
@@ -4428,6 +4790,21 @@ components:
               description: The `before` of a cleanup.
               type: string
               format: date-time
+            groups:
+              description: In how many Raft groups the request changed something.
+              type: integer
+              minimum: 0
+            raftAddr:
+              description: The Raft address of a node that was added.
+              type: string
+            force:
+              description: Whether a removal had `force`.
+              type: boolean
+            planned:
+              description: |
+                Whether the cluster goes on without the node only when the node that
+                was asked starts the next time.
+              type: boolean
 
     # --------------------------------------------------------------- cluster
 
@@ -4451,15 +4828,176 @@ components:
           groups:
             - shardIdx: 0
               isLeader: false
+              standing: voter
               selfId: codeq-1
               selfAddr: codeq-1.codeq-headless:7000
               leaderId: codeq-0
               leaderAddr: codeq-0.codeq-headless:7000
               leaderHTTPAddr: http://codeq-0.codeq-headless:8080
               hasLeader: true
+    Member:
+      description: A node of the cluster.
+      type: object
+      required: [id, raftAddr, httpAddr]
+      properties:
+        id:
+          description: |
+            The `raft.selfId` of the node: 1 to 200 letters, digits and the characters
+            `._:-`.
+          type: string
+        raftAddr:
+          description: |
+            Where the other nodes reach its Raft listener. Without `raft.muxEnabled`
+            it is the address of the first group, and the others follow on the next
+            ports.
+          type: string
+        httpAddr:
+          description: The base URL of its HTTP API.
+          type: string
+    ChangedMember:
+      type: object
+      required: [id, groups, changed]
+      properties:
+        id:
+          description: The node that joined, that left, or that leads now.
+          type: string
+        groups:
+          description: How many Raft groups have the change. It is all of them.
+          type: integer
+          minimum: 0
+        changed:
+          description: Whether this request changed something.
+          type: boolean
+        recovery: {$ref: '#/components/schemas/PlannedRecovery'}
+      examples:
+        - {id: codeq-3, groups: 4, changed: true}
+        - id: codeq-2
+          groups: 4
+          changed: true
+          recovery: {restart: codeq-0, lost: [codeq-1, codeq-2], stay: [codeq-0]}
+    PlannedRecovery:
+      description: How the cluster goes on without members that are lost for good.
+      type: object
+      required: [restart, lost, stay]
+      properties:
+        restart:
+          description: The node that has to start again. The cluster goes on from its data.
+          type: string
+        lost:
+          description: |
+            The nodes that are left behind. They must never come back with the data
+            directory they had.
+          type: array
+          items: {type: string}
+        stay:
+          description: |
+            The members that the cluster goes on with, as far as this node knows. If one
+            that is left is not among them, do not restart this node.
+          type: array
+          items: {type: string}
+    TransferLeadership:
+      description: The server refuses a body with any other field.
+      type: object
+      properties:
+        to:
+          description: The `raft.selfId` of the member that is to lead.
+          type: string
+      additionalProperties: false
+    Members:
+      type: object
+      required: [groups]
+      properties:
+        clusterId:
+          type: string
+        groups:
+          description: The groups in the order of their shards.
+          type: array
+          items: {$ref: '#/components/schemas/MembersOfGroup'}
+        leftover:
+          description: |
+            Nodes that are in no group although the cluster has their addresses: a
+            request to add or to remove them did not finish. Send it again.
+          type: array
+          items: {$ref: '#/components/schemas/Member'}
+        recovery: {$ref: '#/components/schemas/PlannedRecovery'}
+        awaited:
+          description: |
+            The members that this node waits for after a recovery. No group has a leader
+            before they go on with it.
+          type: array
+          items: {type: string}
+      examples:
+        - clusterId: 5b0d6c0e-58f1-4ac5-9d55-1f2a0c7b9e10
+          groups:
+            - group: 0
+              leader: codeq-0
+              members:
+                - id: codeq-0
+                  raftAddr: codeq-0.codeq-headless:7000
+                  httpAddr: http://codeq-0.codeq-headless:8080
+                  suffrage: voter
+                  leader: true
+                  lastContactMs: 0
+                  appliedIndex: 4711
+                - id: codeq-1
+                  raftAddr: codeq-1.codeq-headless:7000
+                  httpAddr: http://codeq-1.codeq-headless:8080
+                  suffrage: voter
+                  leader: false
+                  problem: 'http://codeq-1.codeq-headless:8080 has not answered: connection refused'
+    MembersOfGroup:
+      type: object
+      required: [group, leader, members]
+      properties:
+        group:
+          description: The shard of the group. The first one is 0.
+          type: integer
+          minimum: 0
+        leader:
+          description: The ID of the leader. Empty while there is none.
+          type: string
+        members:
+          type: array
+          items: {$ref: '#/components/schemas/MemberOfGroup'}
+    MemberOfGroup:
+      type: object
+      required: [id, raftAddr, httpAddr, suffrage, leader]
+      properties:
+        id:
+          description: The `raft.selfId` of the node.
+          type: string
+        raftAddr:
+          description: Where the other nodes reach the node in this group.
+          type: string
+        httpAddr:
+          description: The base URL of its HTTP API. Empty when nobody has given one.
+          type: string
+        suffrage:
+          description: |
+            Whether the node votes. One that is being added or removed does not.
+          type: string
+          enum: [voter, non-voter]
+        leader:
+          description: Whether the node leads the group.
+          type: boolean
+        lastContactMs:
+          description: |
+            How many milliseconds ago the node has answered the leader. Left out when it
+            never has, and while there is no leader.
+          type: integer
+          minimum: 0
+        appliedIndex:
+          description: |
+            The last entry of the log that is in the store of the node. The differences
+            show who is behind. Left out when the node does not say.
+          type: integer
+          minimum: 0
+        problem:
+          description: Why the node does not say how far it is.
+          type: string
     RaftGroup:
       type: object
-      required: [shardIdx, isLeader, selfId, selfAddr, leaderId, leaderAddr, hasLeader]
+      required: [shardIdx, isLeader, standing, selfId, selfAddr, leaderId, leaderAddr, hasLeader]
       properties:
         shardIdx:
           description: The shard of the group. The first one is 0.
@@ -4468,6 +5006,16 @@ components:
         isLeader:
           description: Whether this node leads the group.
           type: boolean
+        standing:
+          description: |
+            What this node is in the group.
+
+            - `voter`: a member that votes.
+            - `non-voter`: a member without a vote. It is being added or removed.
+            - `removed`: no member any more.
+            - `not-added`: no member yet.
+          type: string
+          enum: [voter, non-voter, removed, not-added]
         selfId:
           description: The ID of this node.
           type: string
@@ -4481,7 +5029,7 @@ components:
           description: The Raft address of the leader. Empty while there is none.
           type: string
         leaderHTTPAddr:
-          description: The HTTP address of the leader, if it is configured.
+          description: The HTTP address of the leader, if this node knows it.
           type: string
         hasLeader:
           description: Whether the group has a leader.
@@ -4513,13 +5061,14 @@ components:
         - status: ok
           checks:
             - {name: storage, status: ok}
+            - {name: membership, status: ok}
             - {name: raft, status: ok}
     ReadinessCheck:
       type: object
       required: [name, status]
       properties:
         name:
-          description: '`storage`, and `raft` in a Raft cluster.'
+          description: '`storage`, and `membership` and `raft` in a Raft cluster.'
           type: string
         status:
           type: string
@@ -4588,6 +5137,16 @@ components:
         nodeId:
           description: The `raft.selfId` of this node. Left out without Raft.
           type: string
+        losses:
+          description: |
+            The nodes that the cluster has gone on without, each time it had lost its
+            quorum for good.
+          type: array
+          items: {type: string}
+        stayed:
+          description: The nodes that it went on with the last time.
+          type: array
+          items: {type: string}
       examples:
         - version: 0.7.0
           commit: 3f0677db8a5d6a2f0f0f4a8f3a5e3f1f0b7a9c11

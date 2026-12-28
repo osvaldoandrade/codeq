@@ -28,6 +28,8 @@ type requestState struct {
 	// arrived. Zero for every other request.
 	waitSeconds int
 	arrived     time.Time
+	// longer is how much more time than usual the leader has for an answer.
+	longer time.Duration
 }
 
 // routeKind selects the pre-dispatch leadership rule of a route.
@@ -61,16 +63,30 @@ type view struct {
 }
 
 // Single gates a single-task or single-topic write route.
-func (f *Forwarder) Single() gin.HandlerFunc { return f.middleware(kindSingle, false) }
+func (f *Forwarder) Single() gin.HandlerFunc { return f.middleware(kindSingle, nil) }
+
+// Longer gates a route like Single, for requests that can take the leader long
+// to answer. by returns how much longer than the timeout of the others.
+func (f *Forwarder) Longer(by func(*gin.Context) time.Duration) gin.HandlerFunc {
+	return f.middleware(kindSingle, func(c *gin.Context, st *requestState) { st.longer = by(c) })
+}
 
 // Batch gates a batch write route before any item is processed.
-func (f *Forwarder) Batch() gin.HandlerFunc { return f.middleware(kindGated, false) }
+func (f *Forwarder) Batch() gin.HandlerFunc { return f.middleware(kindGated, nil) }
 
 // Claim gates the long-poll claim route; the forward timeout grows by the
 // request's waitSeconds (capped like the scheduler at 30 s).
-func (f *Forwarder) Claim() gin.HandlerFunc { return f.middleware(kindGated, true) }
+func (f *Forwarder) Claim() gin.HandlerFunc {
+	return f.middleware(kindGated, func(_ *gin.Context, st *requestState) {
+		if !st.overflow {
+			st.waitSeconds, st.arrived = claimWaitSeconds(st.body), time.Now()
+		}
+	})
+}
 
-func (f *Forwarder) middleware(kind routeKind, longPoll bool) gin.HandlerFunc {
+// middleware builds the gate of a route. patience, if any, sets how long the
+// leader may take.
+func (f *Forwarder) middleware(kind routeKind, patience func(*gin.Context, *requestState)) gin.HandlerFunc {
 	if f == nil {
 		return func(c *gin.Context) { c.Next() }
 	}
@@ -81,8 +97,8 @@ func (f *Forwarder) middleware(kind routeKind, longPoll bool) gin.HandlerFunc {
 			return
 		}
 		st.fwd = f
-		if longPoll && !st.overflow {
-			st.waitSeconds, st.arrived = claimWaitSeconds(st.body), time.Now()
+		if patience != nil {
+			patience(c, st)
 		}
 		c.Set(stateContextKey, st)
 		v := f.leadership()

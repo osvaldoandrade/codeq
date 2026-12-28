@@ -71,6 +71,12 @@ absoluteExpiryMaxIdentitiesPerShard: 1000000
 # raft:
 #   maxClusterVersion: 2
 
+# A node that is to join a Raft cluster that already runs starts with an empty data
+# directory and the HTTP addresses of members here. It waits until an operator adds
+# it; docs/cluster-operations.md has the steps and the other settings of a node.
+# raft:
+#   join: ["http://node-1:8080", "http://node-2:8080"]
+
 # Scheduling
 defaultLeaseSeconds: 300          # 5 minutes (worker task claim duration)
 maxAttemptsDefault: 5             # deliveries of a task before it is dead-lettered

@@ -62,6 +62,8 @@ func (e *Entry) Close(answer Answer) (Record, Verdict) {
 // when there is nothing to tell.
 func (e *Entry) outcome(end ending) (Outcome, bool) {
 	switch {
+	case e.handedOn:
+		return "", false
 	case e.applied:
 		return Succeeded, !e.unchanged
 	case end == refused && e.changes == 0:
@@ -123,6 +125,8 @@ var stops = map[string]bool{
 	domain.ErrAuthUnavailable.Code:    true,
 	domain.ErrFeatureUnavailable.Code: true,
 	domain.ErrNotReady.Code:           true,
+	// The new member still catches up, and the same request goes on from there.
+	domain.ErrMemberNotReady.Code: true,
 
 	// The leader has the request, or may have it, and writes the record.
 	domain.ErrLeaderForwardInterrupted.Code: true,

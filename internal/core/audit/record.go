@@ -28,6 +28,10 @@ var (
 	TaskCancel     = declare("task.cancel")
 	TaskCleanup    = declare("task.cleanup")
 	DLQRequeue     = declare("dlq.requeue")
+
+	ClusterMemberAdd    = declare("cluster.member_add")
+	ClusterMemberRemove = declare("cluster.member_remove")
+	ClusterTransfer     = declare("cluster.transfer")
 )
 
 // actions holds every action in the order they are declared.
@@ -73,8 +77,8 @@ type Record struct {
 	// Actor is the subject of that token.
 	Actor  string `json:"actor"`
 	Action Action `json:"action"`
-	// Target names what the action was for: a topic, a schedule, a task or a
-	// command. It is empty for an action on the whole tenant.
+	// Target names what the action was for: a topic, a schedule, a task, a
+	// command or a node. It is empty for an action on the whole tenant.
 	Target    string  `json:"target"`
 	RequestID string  `json:"requestId"`
 	Outcome   Outcome `json:"outcome"`
@@ -114,6 +118,16 @@ const (
 	DetailRemaining = "remaining"
 	// DetailBefore is the cutoff of a cleanup.
 	DetailBefore = "before"
+	// DetailGroups counts the shard groups in which a change of the cluster has
+	// changed something.
+	DetailGroups = "groups"
+	// DetailRaftAddr is where the others reach a node that is added.
+	DetailRaftAddr = "raftAddr"
+	// DetailForce says whether a member was removed with force.
+	DetailForce = "force"
+	// DetailPlanned says that a node goes on without the member when it starts
+	// the next time.
+	DetailPlanned = "planned"
 )
 
 // Bounds of the texts of a record, in characters. A path and a request ID come

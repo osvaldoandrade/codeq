@@ -173,6 +173,9 @@ type DB struct {
 	// paused is the set of paused queues, the same one in every shard of a
 	// node. It is nil until OpenQueueStateStore, and no queue is paused then.
 	paused atomic.Pointer[pausedQueues]
+	// members is the cache of the member records of the cluster, which are in
+	// the same shard as the topics. It is nil in the others and without Raft.
+	members atomic.Pointer[memberCache]
 
 	// finishedIndex says why the cluster does not keep the finished index and
 	// the attempt logs, or returns nil when it does. Without it the store does
@@ -379,6 +382,16 @@ func (d *DB) runOpen(fn func()) bool {
 	}
 	fn()
 	return true
+}
+
+// WhileOpen runs fn on the store itself, for what belongs to this node alone and
+// is not replicated. It fails with ErrClosed once the DB is closing, and Close
+// waits for a running fn to return.
+func (d *DB) WhileOpen(fn func(store *pebbledb.DB) error) (err error) {
+	if !d.runOpen(func() { err = fn(d.db) }) {
+		return ErrClosed
+	}
+	return err
 }
 
 // Raw exposes the underlying pebble.DB for advanced callers (tests,

@@ -1,0 +1,241 @@
+package raft
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	hraft "github.com/hashicorp/raft"
+)
+
+// hearing decides which requests of the other nodes this one hears.
+//
+// A node that has to be added to a group may have been a voter that lost its data
+// directory. It has forgotten in which term it was, whom it voted for and which
+// entries it has confirmed, and not everybody knows that. A member that was away
+// for a while still counts its vote, and so does the beginning of the log that it
+// gets. Its vote could elect a leader without an entry that counts as written
+// because this node had it. Its answers could keep a leader of an earlier term in
+// office, one that stood still for a while, next to the real one. And it could
+// take itself for the only voter there is.
+//
+// So it waits (Config.Waiting). It is down, as far as the others can tell, until
+// it is admitted. Then it gets the log, from the leaders of that day on. It votes
+// and stands for election once it has arrived.
+//
+// A group that has gone on without members that were lost for good (Recover) has
+// to be deaf to them. They can come back with the data they had, and nobody has to
+// do anything for that: the power returns, and they start. They are a quorum of
+// the group they know, so one of them leads, and it sends its log to whoever is
+// left as well. hashicorp/raft follows the leader of a later term whoever it is,
+// and drops what that one does not have: everything since the recovery. So the
+// terms go on far above those from before (Config.Since), and a request of an
+// earlier one is refused. The refusal does not say the term. Whoever learned it
+// would go on from there.
+type hearing struct {
+	// since is the first term whose requests the node hears. It is zero while the
+	// node waits and is not admitted.
+	since   atomic.Uint64
+	arrived atomic.Bool
+}
+
+// never is an election timeout that does not run out.
+const never = 100 * 365 * 24 * time.Hour
+
+var (
+	errNoElections = errors.New("this node takes no part in elections of the group yet")
+	errEarlierTerm = errors.New("the request is from before this node was added to the group, or from before the group went on without members that were lost for good")
+)
+
+// Admit lets a node that waits receive the log of the group, from the leader of
+// the given term and from later ones.
+func (d *DB) Admit(term uint64) { d.hearing.from(term) }
+
+// from raises the first term that the node hears.
+func (h *hearing) from(term uint64) {
+	for before := h.since.Load(); before < term && !h.since.CompareAndSwap(before, term); before = h.since.Load() {
+	}
+}
+
+// arrive ends the wait. A node that was never admitted hears the terms from since
+// on.
+func (h *hearing) arrive(since uint64) {
+	h.from(since)
+	h.arrived.Store(true)
+}
+
+// Arrive makes a node that waits a member like any other. The caller knows that it
+// holds the state of the group, or that the others it had to wait for hold the same
+// one.
+func (d *DB) Arrive() error {
+	d.hearing.arrive(d.cfg.Since)
+	settings := d.raft.ReloadableConfig()
+	settings.HeartbeatTimeout, settings.ElectionTimeout = d.cfg.heartbeat(), d.cfg.election()
+	if err := d.raft.ReloadConfig(settings); err != nil {
+		return fmt.Errorf("raft: take part in elections: %w", err)
+	}
+	return nil
+}
+
+// admitted reports whether other nodes can reach this one.
+func (h *hearing) admitted() bool { return h.since.Load() != 0 || h.arrived.Load() }
+
+// refuses returns why the node does not hear a request, or nil.
+func (h *hearing) refuses(request any) error {
+	arrived, since := h.arrived.Load(), h.since.Load()
+	term, election := termOf(request)
+	switch {
+	case election && !arrived:
+		return errNoElections
+	case since == 0 && !arrived, term < since:
+		return errEarlierTerm
+	}
+	return nil
+}
+
+// termOf returns the term in which a request was sent, and whether the request is
+// about an election.
+func termOf(request any) (term uint64, election bool) {
+	switch r := request.(type) {
+	case *hraft.AppendEntriesRequest:
+		return r.Term, false
+	case *hraft.InstallSnapshotRequest:
+		return r.Term, false
+	case *hraft.RequestVoteRequest:
+		return r.Term, true
+	case *hraft.RequestPreVoteRequest:
+		return r.Term, true
+	}
+	// A leader that hands over does not say its term. It asks for an election, and
+	// that one is held in the group as this node knows it.
+	return math.MaxUint64, true
+}
+
+// waitingLayer hangs up on every other node until this one is admitted. A
+// request can be refused as well, but a leader whose log has moved on would go
+// on sending a snapshot of the whole state for that.
+type waitingLayer struct {
+	hraft.StreamLayer
+	admitted func() bool
+}
+
+// Accept returns the next connection that comes after the admission.
+func (l waitingLayer) Accept() (net.Conn, error) {
+	for {
+		conn, err := l.StreamLayer.Accept()
+		if err != nil || l.admitted() {
+			return conn, err
+		}
+		_ = conn.Close()
+	}
+}
+
+// listen opens the listener of a group that has a port of its own.
+func listen(cfg Config) (hraft.StreamLayer, error) {
+	if cfg.Security != nil {
+		return listenSecure(cfg.BindAddr, cfg.Security)
+	}
+	return listenTCP(cfg.BindAddr)
+}
+
+// tcpLayer is the TCP listener of one shard group. It does what the one of
+// hashicorp/raft does, which cannot be wrapped.
+type tcpLayer struct {
+	net.Listener
+}
+
+// listenTCP listens on addr, which has to be the address the others reach this
+// node at, because it is the one the group announces.
+func listenTCP(addr string) (hraft.StreamLayer, error) {
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	if err := ValidateAdvertiseAddr(listener.Addr().String()); err != nil {
+		_ = listener.Close()
+		return nil, err
+	}
+	return tcpLayer{listener}, nil
+}
+
+// Dial connects to the group on another node.
+func (tcpLayer) Dial(address hraft.ServerAddress, timeout time.Duration) (net.Conn, error) {
+	return net.DialTimeout("tcp", string(address), timeout)
+}
+
+// sieve hands Raft only the requests of other nodes that refuses lets through.
+// Whoever sent one of the others gets the reason.
+type sieve struct {
+	networkTransport
+	refuses  func(request any) error
+	requests chan hraft.RPC
+	closing  sync.Once
+	closed   chan struct{}
+}
+
+func newSieve(t networkTransport, refuses func(request any) error) *sieve {
+	s := &sieve{networkTransport: t, refuses: refuses, requests: make(chan hraft.RPC), closed: make(chan struct{})}
+	// goroutine: ends with Close.
+	go s.run()
+	return s
+}
+
+func (s *sieve) run() {
+	for {
+		select {
+		case <-s.closed:
+			return
+		case request := <-s.networkTransport.Consumer():
+			if err := s.refuses(request.Command); err != nil {
+				refuse(request, err)
+				continue
+			}
+			select {
+			case s.requests <- request:
+			case <-s.closed:
+				return
+			}
+		}
+	}
+}
+
+// Consumer returns the requests that Raft gets.
+func (s *sieve) Consumer() <-chan hraft.RPC { return s.requests }
+
+// SetHeartbeatHandler hands Raft the heartbeats that it gets. They do not come
+// through Consumer.
+func (s *sieve) SetHeartbeatHandler(handle func(hraft.RPC)) {
+	s.networkTransport.SetHeartbeatHandler(func(heartbeat hraft.RPC) {
+		if err := s.refuses(heartbeat.Command); err != nil {
+			refuse(heartbeat, err)
+			return
+		}
+		handle(heartbeat)
+	})
+}
+
+// Close ends the transport. A request that is on its way to Raft gets no answer.
+func (s *sieve) Close() error {
+	s.closing.Do(func() { close(s.closed) })
+	return s.networkTransport.Close()
+}
+
+// refuse answers a request that Raft does not get.
+func refuse(request hraft.RPC, reason error) {
+	if request.Reader == nil {
+		request.Respond(nil, reason)
+		return
+	}
+	// A snapshot follows its request on the same connection. What is not read
+	// of it would be taken for the next requests.
+	// goroutine: ends with the snapshot, or with the connection.
+	go func() {
+		_, _ = io.Copy(io.Discard, request.Reader)
+		request.Respond(nil, reason)
+	}()
+}

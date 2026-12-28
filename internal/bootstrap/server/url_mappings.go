@@ -12,6 +12,7 @@ import (
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	audithttp "github.com/osvaldoandrade/codeq/internal/server/http/audit"
+	clusterhttp "github.com/osvaldoandrade/codeq/internal/server/http/cluster"
 	raftstatushttp "github.com/osvaldoandrade/codeq/internal/server/http/raftstatus"
 	scheduleshttp "github.com/osvaldoandrade/codeq/internal/server/http/schedules"
 	taskshttp "github.com/osvaldoandrade/codeq/internal/server/http/tasks"
@@ -26,10 +27,13 @@ func SetupMappings(app *Application) {
 	registerHealth(app)
 	app.Engine.GET("/metrics", gin.WrapH(metricsHandler(app.Metrics)))
 
-	v1 := app.Engine.Group("/v1/codeq")
+	// These answer on a node that is no member of its cluster too.
+	unattached := app.Engine.Group("/v1/codeq")
+	v1 := unattached.Group("", requireMember(app.CheckServing))
 	producer := v1.Group("", middleware.AuthMiddleware(app.ProducerValidator, app.Config))
 	worker := v1.Group("", middleware.WorkerAuthMiddleware(app.WorkerValidator, app.ProducerValidator))
-	anyAuth := v1.Group("", middleware.AnyAuthMiddleware(app.WorkerValidator, app.ProducerValidator, app.Config))
+	anyToken := middleware.AnyAuthMiddleware(app.WorkerValidator, app.ProducerValidator, app.Config)
+	anyAuth := v1.Group("", anyToken)
 	// The body limit runs after authentication, the binding route allow-list
 	// and worker scope checks, and before leader forwarding, so every node
 	// applies it itself.
@@ -73,10 +77,10 @@ func SetupMappings(app *Application) {
 		anyAuth.GET("/tasks/:id/result", taskshttp.NewGetResultController(app.Results).Handle)
 
 		// Raft status — local-node view of per-shard leadership.
-		// Public (anyAuth) so ops tooling and Prometheus scrapers
+		// Public (any token) so ops tooling and Prometheus scrapers
 		// can poll without an admin token. The payload reveals no
 		// task data, only routing metadata (peer IDs + bind addrs).
-		anyAuth.GET("/raft/status", raftstatushttp.NewRaftStatusController(adaptRaftGroups(app.RaftGroups)).Handle)
+		unattached.GET("/raft/status", anyToken, raftstatushttp.NewRaftStatusController(adaptRaftGroups(app.RaftGroups)).Handle)
 
 		// The administrative routes, one group per scope that opens them, so
 		// a route cannot be added without choosing its scope. An administrator
@@ -135,6 +139,30 @@ func SetupMappings(app *Application) {
 		deadLetters.POST("/queues/:command/dlq/requeue", control, fwd.Batch(), taskshttp.NewRequeueDLQController(app.Scheduler).Handle)
 		// Cleanup of the caller tenant's finished tasks past retention.
 		deadLetters.POST("/tasks/cleanup", control, fwd.Batch(), middleware.RateLimit(app.RateLimits, ratelimit.Cleanup), taskshttp.NewCleanupExpiredController(app.Scheduler).Handle)
+
+		// The members of the cluster (ADR 0023). The leader of the first shard
+		// group carries a change out, and waits for a node that is added.
+		clusterHandler := clusterhttp.NewHandler(app.Members)
+		available := middleware.RequireAvailable(clusterHandler.Available)
+		cluster := admin(middleware.RequireScope(auth.ScopeOperator))
+		cluster.Use(available)
+		cluster.POST("/cluster/members", control, fwd.Longer(clusterhttp.AddTimeout), clusterHandler.Add)
+		cluster.POST("/cluster/transfer", control, fwd.Longer(clusterhttp.ChangeTimeout), clusterHandler.Transfer)
+		// The other two work without a leader, and on a member that waits for
+		// others to go on with it: it says whom it waits for, and an operator can
+		// give that one up. Members that are lost for good can be left behind below
+		// the cluster version of the other routes, which cannot rise then.
+		authenticated, operator := middleware.AuthMiddleware(app.ProducerValidator, app.Config), middleware.RequireScope(auth.ScopeOperator)
+		stalled := unattached.Group("/admin/cluster/members", requireMember(app.CheckMember), authenticated, operator, audited)
+		stalled.GET("", available, fwd.Single(), clusterHandler.Members)
+		stalled.DELETE("/:"+clusterhttp.IDParam, control, clusterHandler.RemoveLost,
+			requireMember(app.CheckServing), available, fwd.Longer(clusterhttp.ChangeTimeout), clusterHandler.Remove)
+		// What that leader asks of one node, which can be the one it adds.
+		node := unattached.Group("/admin/cluster/node", authenticated, operator, middleware.RequireAvailable(clusterHandler.Clustered))
+		node.GET("", clusterHandler.View)
+		node.POST("/welcome", control, clusterHandler.Welcome)
+		node.POST("/groups/:"+clusterhttp.GroupParam, control, clusterHandler.Take)
+		node.POST("/transferred", audited, control, clusterHandler.Transferred)
 	}
 }
 

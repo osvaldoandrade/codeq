@@ -77,6 +77,21 @@ var routeScopes = map[string][]string{
 	"POST /v1/codeq/admin/tasks/:id/requeue":           {auth.ScopeDLQManage},
 	"DELETE /v1/codeq/admin/tasks/:id":                 {auth.ScopeDLQManage},
 	"POST /v1/codeq/admin/tasks/cleanup":               {auth.ScopeDLQManage},
+
+	"GET /v1/codeq/admin/cluster/members":             {auth.ScopeOperator},
+	"POST /v1/codeq/admin/cluster/members":            {auth.ScopeOperator},
+	"DELETE /v1/codeq/admin/cluster/members/:id":      {auth.ScopeOperator},
+	"POST /v1/codeq/admin/cluster/transfer":           {auth.ScopeOperator},
+	"GET /v1/codeq/admin/cluster/node":                {auth.ScopeOperator},
+	"POST /v1/codeq/admin/cluster/node/welcome":       {auth.ScopeOperator},
+	"POST /v1/codeq/admin/cluster/node/groups/:group": {auth.ScopeOperator},
+	"POST /v1/codeq/admin/cluster/node/transferred":   {auth.ScopeOperator},
+}
+
+// forOperators reports whether a row is about the installation and not about a
+// tenant, so that only codeq:operator opens it.
+func forOperators(row string) bool {
+	return slices.Equal(routeScopes[row], []string{auth.ScopeOperator})
 }
 
 // wideningScopes open nothing by themselves: they let a token do more on a route
@@ -117,7 +132,7 @@ func (s *bindingSuite) scopedToken(tenant string, scopes, eventTypes []string, m
 func (s *bindingSuite) request(row, token string) apiResult {
 	s.t.Helper()
 	method, path, _ := strings.Cut(row, " ")
-	path = strings.NewReplacer(":id", "no-such-task", ":name", "no-such-schedule", ":topicName", "no-such-topic", ":command", "scopes").Replace(path)
+	path = strings.NewReplacer(":id", "no-such-task", ":name", "no-such-schedule", ":topicName", "no-such-topic", ":command", "scopes", ":group", "0").Replace(path)
 	return s.call(method, path, token, map[string]any{})
 }
 
@@ -233,7 +248,7 @@ func TestAnAdministratorOpensEveryRouteOfItsTenant(t *testing.T) {
 		for _, row := range slices.Sorted(maps.Keys(routeScopes)) {
 			got := s.request(row, token)
 			switch {
-			case strings.HasSuffix(row, allTenants):
+			case forOperators(row):
 				s.expect(got, http.StatusForbidden, domain.ErrForbidden.Code, name+", "+row)
 			case strings.Contains(row, adminPrefix) || len(routeScopes[row]) == 0:
 				if !opened(got) {

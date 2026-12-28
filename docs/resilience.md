@@ -5,9 +5,8 @@ replicated state survives the loss of a node. `internal/chaos` tests those
 promises against real server processes while nodes are killed, paused and
 cut off from each other.
 
-This is the first part of roadmap item R4 (#802): the harness and six
-scenarios. Disk and clock faults, membership changes and the soak report
-come later.
+This is the first part of roadmap item R4 (#802): the harness and seven
+scenarios. Disk and clock faults and the soak report come later.
 
 ## What runs
 
@@ -32,6 +31,7 @@ therefore:
 | One-way partition | stall the bytes one node sends to another; the other direction still flows |
 | Latency | delay the bytes one node sends to another |
 | Heal | remove every cut and delay |
+| Replace a node | remove it through the [routes an operator uses](cluster-operations.md), start it again with an empty data directory and `raft.join`, and add it |
 
 `raft.peerDialAddrs` (`RAFT_PEER_DIAL_ADDRS`, `id=host:port,...`) exists for
 this. It makes a voter dial each peer at the given address instead of the
@@ -39,6 +39,9 @@ peer's address in `raft.peers`, which stays what the cluster replicates and
 what each voter advertises. When set it has to name every peer except the
 node itself; unset, nothing changes. Without it every node would dial a peer
 at the same address, and nothing in between could tell the callers apart.
+A member record holds one HTTP address for everybody, so the requests that are
+forwarded to a node that was replaced go to it directly. Its Raft traffic still
+passes the proxies.
 
 A cut stalls a connection; it never drops or reorders bytes inside one. A
 stalled request is delivered when the link heals, as TCP would deliver it
@@ -158,11 +161,12 @@ task with a concurrency key, or no two of one key of the ordered queue.
 | `TestChaos_PauseFollower` | pause a follower for five to ten election timeouts, resume |
 | `TestChaos_RestartLoop` | shut down and start every node in turn |
 | `TestChaos_FollowerCatchUp` | kill a follower, keep writing for seconds, restart it and wait until it holds everything finished meanwhile |
+| `TestChaos_ReplaceMember` | cut a node off, remove it meanwhile and connect it again; then start it empty and add it while the link to the leader, to the other follower, or between the leader and both is cut |
 
 ## Run it
 
 ```
-make test-chaos         # every scenario with 20 s of faults: about 4 minutes
+make test-chaos         # every scenario with 20 s of faults: about 5 minutes
 make test-chaos-long    # 5 minutes of faults per scenario
 ```
 
@@ -235,7 +239,6 @@ the server.
 ## Not covered yet
 
 - Full and slow disks, clock jumps.
-- Membership changes during a fault (needs #784).
 - Pausing or one-way isolating the leader, which the proxy and the cluster
   already support.
 - More than one Pebble shard, the gRPC streams (and with them the `TaskCancel`

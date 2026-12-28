@@ -31,6 +31,7 @@ func startProducerStreamServer(
 	producerValidator auth.Validator,
 	security *tls.Config,
 	logger *slog.Logger,
+	opts ...grpc.ServerOption,
 ) (*grpcServerHandle, error) {
 	addr := strings.TrimSpace(cfg.ProducerStreamAddr)
 	if addr == "" {
@@ -47,7 +48,7 @@ func startProducerStreamServer(
 
 	server := producer.New(scheduler, producerValidator, logger)
 	server.Limits, server.RateLimits = declaredLimits(cfg), rates
-	grpcSrv := grpc.NewServer(streamOptions(server.Limits, security)...)
+	grpcSrv := grpc.NewServer(append(opts, streamOptions(server.Limits, security)...)...)
 	producerpb.RegisterProducerStreamServer(grpcSrv, server)
 	go func() {
 		if err := grpcSrv.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {

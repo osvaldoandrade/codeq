@@ -123,12 +123,12 @@ func (d *DB) topicCache() *topicCache {
 
 // NoteApplied tells the DB that a Raft state machine has written to its store.
 // Such a write goes past the methods of the DB on every node, so what the DB
-// remembers about the store, the topics and the paused queues, is corrected
-// here. repr holds the writes in the form of pebble.Batch.Repr. It is nil after
-// the whole state was replaced.
+// remembers about the store, the topics, the paused queues and the members of
+// the cluster, is corrected here. repr holds the writes in the form of
+// pebble.Batch.Repr. It is nil after the whole state was replaced.
 func (d *DB) NoteApplied(repr []byte) {
-	known := catalogMemory{topics: d.topics.Load(), paused: d.pausedHere()}
-	if known.topics == nil && known.paused == nil {
+	known := catalogMemory{topics: d.topics.Load(), paused: d.pausedHere(), members: d.members.Load()}
+	if known == (catalogMemory{}) {
 		return // the catalogs are in another shard
 	}
 	if repr == nil {
@@ -159,11 +159,12 @@ func (d *DB) NoteApplied(repr []byte) {
 // it, and NoteApplied looks at every one.
 var catalogKeysStart = []byte(namespace + "admin/")
 
-// catalogMemory is what a DB remembers about the catalogs in its store. Either
+// catalogMemory is what a DB remembers about the catalogs in its store. Any
 // field may be nil.
 type catalogMemory struct {
-	topics *topicCache
-	paused *pausedQueues
+	topics  *topicCache
+	paused  *pausedQueues
+	members *memberCache
 }
 
 // written brings the memory up to date about the record at key.
@@ -176,6 +177,9 @@ func (m catalogMemory) written(key []byte) {
 	if ref, isState := refOfStateKey(key); isState {
 		m.paused.look(ref)
 	}
+	if bytes.HasPrefix(key, memberKeysStart) {
+		m.members.reset()
+	}
 }
 
 // rangeDeleted is written for every key from start up to end.
@@ -186,10 +190,14 @@ func (m catalogMemory) rangeDeleted(start, end []byte) {
 	if bytes.Compare(start, queueStateKeysEnd) < 0 && bytes.Compare(end, queueStateKeysStart) > 0 {
 		m.paused.refresh()
 	}
+	if bytes.Compare(start, memberKeysEnd) < 0 && bytes.Compare(end, memberKeysStart) > 0 {
+		m.members.reset()
+	}
 }
 
 // replaced is written for every key.
 func (m catalogMemory) replaced() {
 	m.topics.reset()
 	m.paused.refresh()
+	m.members.reset()
 }

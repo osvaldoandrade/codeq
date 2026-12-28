@@ -18,6 +18,7 @@ import (
 	"github.com/cockroachdb/pebble/bloom"
 	hraft "github.com/hashicorp/raft"
 
+	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
@@ -39,11 +40,22 @@ type Config struct {
 	BindAddr      string
 	Bootstrap     bool
 	PeerAddrs     map[string]string // id → raft bind addr
-	// PeerHTTPAddrs maps peer ID → HTTP base URL ("http://host:port").
-	// Optional. When set, LeaderHTTPAddr() returns the leader's HTTP
-	// URL so the status endpoint + smart clients can route writes
-	// directly to the leader.
-	PeerHTTPAddrs map[string]string
+	// HTTPAddr returns the HTTP base URL ("http://host:port") of a node by
+	// its ID, or "" when it is not known. Optional. It is asked every time,
+	// because members can join while the node runs. When set,
+	// LeaderHTTPAddr() returns the leader's HTTP URL so the status endpoint
+	// + smart clients can route writes directly to the leader.
+	HTTPAddr func(id string) string
+	// Waiting keeps the node out of the group. It gets no log before Admit, and
+	// takes no part in elections before Arrive (hearing).
+	Waiting bool
+	// Since is the first term of the group after it has gone on without members
+	// that were lost for good (Recover), and far above those from before. The node
+	// opens the group in that term at least, and refuses a request of an earlier
+	// one (hearing). So no entry from before the recovery has the term of one from
+	// after it, and logs that went different ways are never taken for the same. All
+	// that are left have to be given the same. Zero is a group that never did that.
+	Since uint64
 	// PeerDialAddrs maps every other peer ID to the address this node
 	// dials to reach it, in place of the peer's address in the replicated
 	// configuration (PeerAddrs). Optional; empty dials the configured
@@ -176,6 +188,9 @@ func (c Config) raftConfig() *hraft.Config {
 	rcfg.SnapshotInterval = c.snapshotInterval()
 	rcfg.SnapshotThreshold = c.snapshotThreshold()
 	rcfg.TrailingLogs = c.trailingLogs()
+	// A node that is removed stays in the process as a follower that nobody
+	// writes to, so it can be added again without a restart.
+	rcfg.ShutdownOnRemove = false
 	rcfg.Logger = raftLogger(c.logger())
 	return rcfg
 }
@@ -204,6 +219,9 @@ type DB struct {
 	cfg    Config
 	start  StartPoint
 	opened time.Time
+	// contacts holds the last answer of every member while this node leads.
+	contacts *contacts
+	hearing  hearing
 
 	seq atomic.Uint64
 
@@ -312,25 +330,28 @@ func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, erro
 		stopCh:       make(chan struct{}),
 		applyCh:      make(chan *applyReq, raftApplyChanBuf),
 		applyStopped: make(chan struct{}),
+		contacts:     &contacts{},
 	}
 
-	snaps, err := newSnapshotStore(snapshotDirName(cfg.Path), cfg.snapshotRetain(), cfg.logger())
+	files, err := openFiles(cfg, w)
 	if err != nil {
-		return nil, fmt.Errorf("snapshot store: %w", err)
+		return nil, err
 	}
-	d.snaps = snaps
-	files := raftFiles{logs: newLogStore(w), stable: newStableStore(w), snaps: snaps}
-	d.fsm = newFSM(w)
-	d.fsm.logger, d.fsm.beforeApply, d.fsm.applied = cfg.logger(), cfg.BeforeApply, cfg.Applied
-	d.fsm.log, d.fsm.snapshots = files.logs, snaps
+	d.snaps = files.snaps
+	d.fsm = newMachine(cfg, w, files)
 	// First thing on an open store: until the record carries the mark of this
 	// open, a crash costs the next start a replay.
 	if d.start, err = d.fsm.start(cfg.StoreMarks); err != nil {
 		return nil, fmt.Errorf("state machine: %w", err)
 	}
-	if d.trans, err = openTransport(cfg); err != nil {
+	if !cfg.Waiting {
+		d.hearing.arrive(cfg.Since)
+	}
+	trans, err := openHearing(cfg, &d.hearing)
+	if err != nil {
 		return nil, err
 	}
+	d.trans = contactTransport{networkTransport: trans, contacts: d.contacts}
 	if err := d.startRaft(files); err != nil {
 		return nil, err
 	}
@@ -350,7 +371,23 @@ func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, erro
 type raftFiles struct {
 	logs   *logStore
 	stable *stableStore
-	snaps  hraft.SnapshotStore
+	snaps  *sweepingSnapshotStore
+}
+
+func openFiles(cfg Config, w *walsync.Writer) (raftFiles, error) {
+	snaps, err := newSnapshotStore(snapshotDirName(cfg.Path), cfg.snapshotRetain(), cfg.logger())
+	if err != nil {
+		return raftFiles{}, fmt.Errorf("snapshot store: %w", err)
+	}
+	return raftFiles{logs: newLogStore(w), stable: newStableStore(w), snaps: snaps}, nil
+}
+
+// newMachine returns the state machine of a voter, which has yet to start.
+func newMachine(cfg Config, w *walsync.Writer, files raftFiles) *fsm {
+	f := newFSM(w)
+	f.logger, f.beforeApply, f.applied = cfg.logger(), cfg.BeforeApply, cfg.Applied
+	f.log, f.snapshots = files.logs, files.snaps
+	return f
 }
 
 // startRaft runs Raft over the store the state machine has just come up from.
@@ -359,7 +396,14 @@ func (d *DB) startRaft(files raftFiles) error {
 	// Raft still takes its position from the newest snapshot and hands out
 	// the log after it; the state machine skips what the store holds.
 	rcfg.NoSnapshotRestoreOnStart = d.start.Resumed != 0
+	if d.cfg.Waiting {
+		// What it reads in the log can be from a time when it had a vote.
+		rcfg.HeartbeatTimeout, rcfg.ElectionTimeout = never, never
+	}
 
+	if err := raiseTerm(files.stable, d.cfg.Since); err != nil {
+		return err
+	}
 	started := make(chan struct{})
 	files.logs.cut = d.cutOnceStarted(started)
 	if d.cfg.Bootstrap {
@@ -487,6 +531,10 @@ func (d *DB) deliverLeader(isLeader bool) {
 	}
 }
 
+// Snapshot writes a snapshot of what the state machine holds and compacts the
+// log behind it now. Raft does it by itself once enough entries were written.
+func (d *DB) Snapshot() error { return d.raft.Snapshot().Error() }
+
 // LeadershipEpoch identifies the leadership this node holds: its current Raft
 // term. A leadership lost and won back is a later term, so work prepared in
 // one leadership is recognized as stale in the next. The term is read from
@@ -581,25 +629,30 @@ func (d *DB) LeaderObservation() <-chan bool { return d.leaderCh }
 // LeaderInfo returns the current leader's id and bind address according
 // to local state. Both are empty if no leader is known (election in
 // progress). This is the local view — under network partition it can
-// disagree with other nodes for a brief window.
+// disagree with other nodes for a brief window. A node that is not in the
+// group has no leader, whoever it heard from last: it was removed, or the list
+// of the members is still on its way to it.
 func (d *DB) LeaderInfo() (id, addr string) {
 	if d.raft == nil {
+		return "", ""
+	}
+	if s := d.Standing(); s == membership.Removed || s == membership.NotAdded {
 		return "", ""
 	}
 	rawAddr, rawID := d.raft.LeaderWithID()
 	return string(rawID), string(rawAddr)
 }
 
-// LeaderHTTPAddr returns the leader's HTTP base URL when cfg.PeerHTTPAddrs
-// has an entry for the leader, or "" otherwise. Used by the status
-// endpoint and (future) smart clients to route writes directly at the
-// leader's HTTP listener instead of relying on retry-on-not-leader.
+// LeaderHTTPAddr returns the leader's HTTP base URL when cfg.HTTPAddr
+// knows it, or "" otherwise. Used by the status endpoint and (future)
+// smart clients to route writes directly at the leader's HTTP listener
+// instead of relying on retry-on-not-leader.
 func (d *DB) LeaderHTTPAddr() string {
 	id, _ := d.LeaderInfo()
-	if id == "" || len(d.cfg.PeerHTTPAddrs) == 0 {
+	if id == "" || d.cfg.HTTPAddr == nil {
 		return ""
 	}
-	return d.cfg.PeerHTTPAddrs[id]
+	return d.cfg.HTTPAddr(id)
 }
 
 // SelfID returns the configured raft ServerID for this node.

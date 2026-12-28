@@ -40,8 +40,8 @@ A variable is named after its setting: `defaultLeaseSeconds` is
   setting is not set.
 
 `raft.peers`, `raft.peerHTTPAddrs` and `raft.peerDialAddrs` are written
-`name=value,name=value` in their variables, and the lists under `webhooks`
-`value,value`.
+`name=value,name=value` in their variables, and `raft.join` and the lists under
+`webhooks` `value,value`.
 
 ## Checking a configuration
 

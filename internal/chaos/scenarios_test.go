@@ -167,6 +167,30 @@ func TestChaos_FollowerCatchUp(t *testing.T) {
 	})
 }
 
+// A node is cut off and removed while it cannot hear of it, comes back as it
+// was, and is then replaced: it starts with an empty disk and is added while
+// another link is cut. What was removed must disturb nobody, and what was
+// added must hold everything once it is asked.
+func TestChaos_ReplaceMember(t *testing.T) {
+	runScenario(t, func(s *scenario) {
+		for round := 0; s.running(); round++ {
+			leader := s.leader()
+			if leader == "" {
+				return
+			}
+			node := leader
+			if round%2 == 1 {
+				node = s.pick(s.cluster.Others(leader))
+			}
+			rest := s.cluster.Others(node)
+			if !s.removeBehindItsBack(node, rest) || !s.replaceDuringACut(round, node, rest) {
+				return
+			}
+			s.dwell(500*time.Millisecond, 1500*time.Millisecond)
+		}
+	})
+}
+
 // finishedSoFar returns the tasks whose result the server has acknowledged:
 // tasks every node must end up holding as finished.
 func (s *scenario) finishedSoFar() []string {

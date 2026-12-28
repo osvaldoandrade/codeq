@@ -15,9 +15,11 @@ import (
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/readiness"
+	clusterhttp "github.com/osvaldoandrade/codeq/internal/server/http/cluster"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -29,6 +31,7 @@ import (
 // importing internal/raft transitively.
 type RaftGroupStatus interface {
 	IsLeader() bool
+	Standing() membership.Standing
 	SelfID() string
 	BindAddr() string
 	LeaderInfo() (id, addr string)
@@ -56,7 +59,10 @@ type Application struct {
 	// LeaderForward relays follower writes to the Raft leader in-process
 	// (platform ADR-0022 C1.5). Nil when Raft is disabled; a nil
 	// forwarder passes requests through.
-	LeaderForward   *leaderforward.Forwarder
+	LeaderForward *leaderforward.Forwarder
+	// Members changes the members of the cluster while it runs, and shows them.
+	// Nil when Raft is disabled.
+	Members         clusterhttp.Service
 	TracingShutdown func(context.Context) error
 	// Readiness decides GET /readyz and GET /healthz: the storage check, the
 	// Raft check in Raft mode, and a draining flag that nothing sets yet.
@@ -67,6 +73,12 @@ type Application struct {
 	// ClusterReport is what GET /version says about this node as a member of
 	// its cluster.
 	ClusterReport func() clusterversion.Report
+	// CheckMember returns why this node is no full member of its cluster: it has
+	// not been added, or was removed. CheckServing returns why it must not answer
+	// requests about tasks, which is that, or that it waits for other members to go
+	// on with it.
+	CheckMember  func() error
+	CheckServing func() error
 	// Fatal receives an error when the node can no longer run and the
 	// process has to stop: it met the state of another cluster, or its build
 	// cannot apply what the cluster has moved on to.

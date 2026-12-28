@@ -40,6 +40,8 @@ type Entry struct {
 	// which is the whole action succeeded.
 	staged  bool
 	applied bool
+	// handedOn says that the record of the action is kept by another node.
+	handedOn bool
 }
 
 // Open starts the entry of an action. kept says whether the trail takes
@@ -68,6 +70,18 @@ func NewContext(ctx context.Context, entry *Entry) context.Context {
 func FromContext(ctx context.Context) *Entry {
 	entry, _ := ctx.Value(contextKey{}).(*Entry)
 	return entry
+}
+
+// Target notes what the action is for, when the path of its route does not say
+// it.
+func (e *Entry) Target(name string) {
+	e.note(func() { e.record.Target = bounded(name, maxNameLength) })
+}
+
+// HandedOn notes that another node has brought the action to its end and keeps
+// the record of all of it, also of what this node has done.
+func (e *Entry) HandedOn() {
+	e.note(func() { e.handedOn = true })
 }
 
 // Unchanged notes that the target already was as the action wants it. Such an
