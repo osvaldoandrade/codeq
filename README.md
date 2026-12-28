@@ -803,9 +803,10 @@ unless the queue is paused.
 In a Raft cluster the three routes turn on by themselves at
 [cluster version](docs/upgrading.md#the-cluster-version) 2, when no node runs a
 release before v0.7.0 any more; until then they answer `503`
-`feature_unavailable`. When the shards of a cluster have different leaders, a
-claim on another leader than the one of the first shard can still get a task for
-a moment after the pause was answered. See
+`feature_unavailable`. While one node leads every shard, nothing is handed out once
+the pause is answered. When
+[several nodes lead](docs/cluster-operations.md#one-leader-for-every-shard), each stops
+as soon as the pause has reached it, normally within a tenth of a second. See
 [ADR 0020](docs/adr/0020-enforced-queue-policy.md).
 
 ### Dead-letter administration

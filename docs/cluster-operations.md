@@ -224,6 +224,11 @@ A shard takes no writes for some milliseconds while it moves. A request that com
 then gets `503` `leader_unavailable` with `Retry-After: 1`. A claim over HTTP that waits
 goes on at the new leader, with the rest of its wait.
 
+While one node leads every shard, nothing is handed out from a queue once the request
+to [pause](../README.md#pause-resume-and-purge-a-queue) it is answered. When several
+nodes lead, each stops as soon as the pause has reached it, normally within a tenth of
+a second.
+
 A shard stays where it is while the other node cannot take it, because that one has no
 vote yet, lacks the newest writes, or does not answer `200` on `/readyz`. The log says
 so once, as `codeq_shard_handover_waits`, and the shard moves when the node is ready.
