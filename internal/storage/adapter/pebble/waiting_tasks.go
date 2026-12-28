@@ -14,40 +14,58 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// WaitingCount is how many tasks of one queue wait for a worker.
+// WaitingCount is how many tasks of one queue wait for a worker, and how many
+// dead letters for an administrator.
 type WaitingCount struct {
 	// Ready tasks can be claimed now.
 	Ready int64
 	// Delayed tasks can be claimed later: they were created with a delay, or
 	// they wait for the next delivery after a failed one.
 	Delayed int64
+	// DeadLetters are the failed tasks that somebody can still put back.
+	DeadLetters int64
 }
 
-// Total is Ready and Delayed together.
+// Total is how many tasks wait for a worker, now or later.
 func (c WaitingCount) Total() int64 { return c.Ready + c.Delayed }
 
-func (c *WaitingCount) add(delayed bool, n int64) {
-	if delayed {
-		c.Delayed += n
-	} else {
+// add changes the number of the tasks in state by n.
+func (c *WaitingCount) add(state domain.QueueState, n int64) {
+	switch state {
+	case domain.QueueStateReady:
 		c.Ready += n
+	case domain.QueueStateDelayed:
+		c.Delayed += n
+	case domain.QueueStateDLQ:
+		c.DeadLetters += n
+	default:
 	}
 }
 
-// WaitingQueue is a queue with waiting tasks. Its command is in lower case, as
-// the queue index spells it.
-type WaitingQueue struct {
-	Command  domain.Command
-	TenantID string
-	WaitingCount
+// waits reports whether a WaitingCount has the tasks in state.
+func waits(state domain.QueueState) bool {
+	return state == domain.QueueStateReady || state == domain.QueueStateDelayed || state == domain.QueueStateDLQ
 }
 
-// WaitingTasks counts the waiting tasks of every queue, a queue being one
-// (command, tenant). The shards of a node share one count, because the tasks of
-// a queue are spread over all of them.
+// addTimes adds the numbers of n, each of them times factor.
+func (c *WaitingCount) addTimes(factor int64, n WaitingCount) {
+	c.Ready += factor * n.Ready
+	c.Delayed += factor * n.Delayed
+	c.DeadLetters += factor * n.DeadLetters
+}
+
+// shown is the numbers without the moment in which they are below zero
+// (queueCount).
+func (c WaitingCount) shown() WaitingCount {
+	return WaitingCount{Ready: max(c.Ready, 0), Delayed: max(c.Delayed, 0), DeadLetters: max(c.DeadLetters, 0)}
+}
+
+// WaitingTasks counts the waiting tasks of every queue and its dead letters, a
+// queue being one (command, tenant). The shards of a node share one count, because
+// the tasks of a queue are spread over all of them.
 //
 // The numbers follow the queue index. Every commit that adds or removes the
-// entry of a waiting task changes them, whatever it is for (DB.commitCounted),
+// entry of such a task changes them, whatever it is for (DB.commitCounted),
 // so nobody else has to keep them right, and they are exact once the commit has
 // returned. They are held in memory only. The scan that builds the dispatch
 // index, when a store opens and when this node becomes the leader of a shard,
@@ -87,33 +105,9 @@ func (w *WaitingTasks) Of(cmd domain.Command, tenantID string) WaitingCount {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if q := w.queues[refOf(cmd, tenantID)]; q != nil {
-		return q.shown()
+		return q.all.shown()
 	}
 	return WaitingCount{}
-}
-
-// Queues returns every queue that has waiting tasks, in no order.
-func (w *WaitingTasks) Queues() []WaitingQueue {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	queues := make([]WaitingQueue, 0, len(w.queues))
-	for ref, q := range w.queues {
-		n := q.shown()
-		if n == (WaitingCount{}) {
-			continue
-		}
-		tenantID := ref.tenant
-		if tenantID == emptyTenant {
-			tenantID = ""
-		}
-		queues = append(queues, WaitingQueue{Command: ref.cmd, TenantID: tenantID, WaitingCount: n})
-	}
-	return queues
-}
-
-// shown is the numbers without the moment in which they are below zero.
-func (q *queueCount) shown() WaitingCount {
-	return WaitingCount{Ready: max(q.all.Ready, 0), Delayed: max(q.all.Delayed, 0)}
 }
 
 // queueLocked returns the numbers of ref, to change them. The caller holds mu,
@@ -261,6 +255,19 @@ func (s *shardCount) countIfLed(ctx context.Context) error {
 	return nil
 }
 
+// queues returns the numbers of every queue in this shard alone.
+func (s *shardCount) queues() map[queueRef]WaitingCount {
+	s.tasks.mu.Lock()
+	defer s.tasks.mu.Unlock()
+	queues := make(map[queueRef]WaitingCount)
+	for ref, q := range s.tasks.queues {
+		if n := q.byShard[s.index].shown(); n != (WaitingCount{}) {
+			queues[ref] = n
+		}
+	}
+	return queues
+}
+
 // of returns the numbers of a queue in this shard alone.
 func (s *shardCount) of(cmd domain.Command, tenantID string) WaitingCount {
 	s.tasks.mu.Lock()
@@ -272,8 +279,8 @@ func (s *shardCount) of(cmd domain.Command, tenantID string) WaitingCount {
 }
 
 // recount replaces the numbers of this shard by what scan finds. scan calls
-// count with the entry of every waiting task. If it fails, the shard is not
-// counted.
+// count with the entry of every waiting task and of every dead letter. If it
+// fails, the shard is not counted.
 func (s *shardCount) recount(scan func(count func(entry queuekey.Entry)) error) error {
 	s.commits.Lock()
 	defer s.commits.Unlock()
@@ -286,7 +293,7 @@ func (s *shardCount) recount(scan func(count func(entry queuekey.Entry)) error) 
 			found[queueRef{cmd: domain.Command(cmd), tenant: string(tenant)}] = n
 			s.db.learnSpelling(entry)
 		}
-		n.add(entry.State == domain.QueueStateDelayed, 1)
+		n.add(entry.State, 1)
 	})
 	s.tasks.mu.Lock()
 	defer s.tasks.mu.Unlock()
@@ -297,8 +304,7 @@ func (s *shardCount) recount(scan func(count func(entry queuekey.Entry)) error) 
 	for ref, n := range found {
 		q := s.tasks.queueLocked(ref)
 		q.byShard[s.index] = *n
-		q.all.Ready += n.Ready
-		q.all.Delayed += n.Delayed
+		q.all.addTimes(1, *n)
 	}
 	s.counted = true
 	return nil
@@ -321,19 +327,18 @@ func (s *shardCount) dropLocked() {
 	s.leadership.Store(0)
 	for _, q := range s.tasks.queues {
 		n := &q.byShard[s.index]
-		q.all.Ready -= n.Ready
-		q.all.Delayed -= n.Delayed
+		q.all.addTimes(-1, *n)
 		*n = WaitingCount{}
 		s.tasks.tidyLocked(q)
 	}
 }
 
-// entryChange is what a batch does to the entry of one waiting task. The slices
-// point into the batch.
+// entryChange is what a batch does to the entry of one waiting task or dead
+// letter. The slices point into the batch.
 type entryChange struct {
 	key         []byte
 	cmd, tenant []byte
-	delayed     bool
+	state       domain.QueueState
 	added       bool // removed otherwise
 }
 
@@ -356,8 +361,8 @@ var (
 	queueKeysEnd   = prefixUpper(queueKeysStart)
 )
 
-// waitingEntries returns what b does to the entries of waiting tasks, in the
-// order of the batch.
+// waitingEntries returns what b does to the entries of waiting tasks and dead
+// letters, in the order of the batch.
 func (d *DB) waitingEntries(b *pebbledb.Batch) ([]entryChange, error) {
 	var changes []entryChange
 	reader := b.Reader()
@@ -389,14 +394,14 @@ func touchesQueues(kind pebbledb.InternalKeyKind, key, value []byte) bool {
 }
 
 // changeOf names the queue of the entry at key. It is false unless the entry is
-// that of a waiting task.
+// that of a waiting task or a dead letter.
 func (d *DB) changeOf(key []byte) (entryChange, bool) {
 	entry, ok := d.entryOf(key)
-	if !ok || (entry.State != domain.QueueStateReady && entry.State != domain.QueueStateDelayed) {
+	if !ok || !waits(entry.State) {
 		return entryChange{}, false
 	}
 	cmd, tenant := namesOf(entry)
-	return entryChange{key: key, cmd: cmd, tenant: tenant, delayed: entry.State == domain.QueueStateDelayed}, true
+	return entryChange{key: key, cmd: cmd, tenant: tenant, state: entry.State}, true
 }
 
 // lastOfEach returns the last change of every entry, which is the one that
@@ -416,7 +421,7 @@ func lastOfEach(changes []entryChange) []entryChange {
 }
 
 // countedCommit is a commit on its way and what it does to the numbers. nil is
-// a commit that touches no entry of a waiting task.
+// a commit that touches no entry of a waiting task or a dead letter.
 type countedCommit struct {
 	shard   *shardCount
 	changes []entryChange
@@ -495,8 +500,8 @@ func (c *countedCommit) follow() {
 		if !change.added {
 			n = -1
 		}
-		q.all.add(change.delayed, n)
-		q.byShard[c.shard.index].add(change.delayed, n)
+		q.all.add(change.state, n)
+		q.byShard[c.shard.index].add(change.state, n)
 		w.tidyLocked(q)
 	}
 	c.place.leaveLocked()

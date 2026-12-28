@@ -435,7 +435,7 @@ func TestWalksStepOverFinishedTasks(t *testing.T) {
 	if db.Leases.Len() != len(commands) {
 		t.Errorf("%d leases were found again, want %d", db.Leases.Len(), len(commands))
 	}
-	if counted := db.waiting.tasks.Queues(); len(counted) != len(commands) {
+	if counted := db.waiting.queues(); len(counted) != len(commands) {
 		t.Errorf("tasks wait in %d queues, want %d: %+v", len(counted), len(commands), counted)
 	}
 	if queues, err := repo.AdminQueues(ctx, listTenant); err != nil || !maps.Equal(queues, want) {

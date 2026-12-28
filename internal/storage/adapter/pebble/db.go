@@ -142,7 +142,8 @@ type DB struct {
 	// stripes keep two changes of one task apart (lockTask).
 	stripes taskStripes
 
-	// waiting counts the tasks of this shard that wait for a worker.
+	// waiting counts the tasks of this shard that wait for a worker, and its dead
+	// letters.
 	waiting *shardCount
 
 	// Absolute-only coordination. Legacy batches never acquire this lock.
@@ -420,7 +421,7 @@ func (d *DB) RaiseSeq(floor uint64) {
 // checkpoint, but the workloads we care about fit comfortably.
 func (d *DB) recoverSeq() error {
 	var maxSeq uint64
-	err := d.eachEntry(domain.QueueStateReady, func(entry queuekey.Entry, _ []byte) { maxSeq = max(maxSeq, entry.Order) })
+	err := d.eachEntry(func(entry queuekey.Entry, _ []byte) { maxSeq = max(maxSeq, entry.Order) }, domain.QueueStateReady)
 	d.seq.Store(maxSeq)
 	return err
 }

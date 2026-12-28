@@ -139,7 +139,7 @@ func (w *keyWorld) read() *worldState {
 	for state, tasks := range map[domain.QueueState]*[]worldTask{
 		domain.QueueStateReady: &s.ready, domain.QueueStateInProgress: &s.running, domain.QueueStateDelayed: &s.delayed,
 	} {
-		err := w.db.eachEntry(state, func(entry queuekey.Entry, value []byte) {
+		err := w.db.eachEntry(func(entry queuekey.Entry, value []byte) {
 			note := readNote(value)
 			task := worldTask{id: string(entry.ID), key: note.key, limit: note.limit, prio: entry.Priority, seq: entry.Order, held: note.held}
 			stored := w.stored(w.t, task.id)
@@ -147,7 +147,7 @@ func (w *keyWorld) read() *worldState {
 				w.t.Fatalf("the entry of %s says %+v and the task has the key %q with the limit %d", task.id, note, stored.ConcurrencyKey, stored.ConcurrencyLimit)
 			}
 			*tasks = append(*tasks, task)
-		})
+		}, state)
 		if err != nil {
 			w.t.Fatal(err)
 		}
@@ -224,7 +224,11 @@ func (w *keyWorld) check() {
 	}
 	w.checkLines(s)
 	w.checkRooms(s)
-	want := WaitingCount{Ready: int64(len(s.ready)), Delayed: int64(len(s.delayed))}
+	dead, err := w.db.entriesOf(worldCmd, countTenant, domain.QueueStateDLQ).count()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	want := WaitingCount{Ready: int64(len(s.ready)), Delayed: int64(len(s.delayed)), DeadLetters: dead}
 	if got := w.db.waiting.of(worldCmd, countTenant); got != want {
 		w.t.Fatalf("%+v are counted, the store has %+v", got, want)
 	}

@@ -2,6 +2,7 @@ package pebble
 
 import (
 	"bytes"
+	"slices"
 
 	pebbledb "github.com/cockroachdb/pebble"
 
@@ -13,9 +14,9 @@ import (
 // reports false for any other key. The entry points into key.
 func (d *DB) entryOf(key []byte) (queuekey.Entry, bool) { return queuekey.Read(key, d.Get) }
 
-// eachEntry calls visit with every entry of the queue index in state, and with
-// its value. Both are valid until visit returns.
-func (d *DB) eachEntry(state domain.QueueState, visit func(entry queuekey.Entry, value []byte)) error {
+// eachEntry calls visit with every entry of the queue index in one of states, and
+// with its value. Both are valid until visit returns.
+func (d *DB) eachEntry(visit func(entry queuekey.Entry, value []byte), states ...domain.QueueState) error {
 	lower := []byte(pQueue)
 	it, err := d.Iter(lower, prefixUpper(lower))
 	if err != nil {
@@ -25,7 +26,7 @@ func (d *DB) eachEntry(state domain.QueueState, visit func(entry queuekey.Entry,
 	var entry queuekey.Entry
 	for valid := it.First(); valid; valid = past(it, entry) {
 		var ok bool
-		if entry, ok = d.entryOf(it.Key()); ok && entry.State == state {
+		if entry, ok = d.entryOf(it.Key()); ok && slices.Contains(states, entry.State) {
 			visit(entry, it.Value())
 		}
 	}
