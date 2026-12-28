@@ -161,8 +161,8 @@ for that need cluster version 3. So in an upgrade from v0.7:
 To keep the way back to v0.7, start the node with v0.7.0 and an empty data directory
 instead. It takes its old place at once, so read [when that is
 safe](https://github.com/osvaldoandrade/codeq/blob/v0.7.0/docs/storage-safety.md#a-node-that-starts-with-an-empty-data-directory)
-first. v0.7.0 refuses a directory in which a newer release has waited to be added (`has
-data format 2`).
+first. v0.7.0 refuses a directory in which a newer release has asked the other nodes or
+has waited to be added (`has data format 2`).
 
 ### The catalog protocol settings
 
@@ -247,10 +247,10 @@ has opened the store in the meantime; the marker is then written again.
 |---|---|---|
 | 1 | v0.7.0 and later | The format of every directory that a server has created |
 | 2 | v0.8.0 and later | A directory that [a restore](recovery.md) has written. The field `restored` names the cluster the backup was taken of, and is the only difference |
-| 2, in the first store only | v0.8.0 and later | The directory of a node that [waits to be added to a cluster](cluster-operations.md#add-a-node), or is being added |
+| 2, in the first store only | v0.8.0 and later | The directory of a node that holds nothing of a cluster and [asks the others](storage-safety.md#a-node-that-starts-with-an-empty-data-directory), that [waits to be added](cluster-operations.md#add-a-node), or that is being added |
 
-A node that is added puts the format back to 1 once it has the whole state. An older
-release would take part in the cluster with a part of it.
+Such a node puts the format back to 1 when it has the whole state, or has found out that
+its cluster is new. An older release would take part in the cluster before that.
 
 The node that forms a cluster with a restored directory puts the format back to 1
 at that start: the state is in its Raft log then, and the directory is like any
@@ -265,7 +265,7 @@ The server checks it at every start and refuses a directory it does not fit:
 | `created with numShards 4 and the configuration says 8` | `numShards` in `persistenceConfig` was changed | Set it back. The number of shards decides where each task is stored, so it is chosen before the first start; changing it for a directory that holds data needs an offline tool, which is planned after 1.0 |
 | `is shard 1 and shard 0 belongs there` | A shard directory was renamed or mounted in the wrong place | Put each directory back |
 | `belongs to cluster A and peer codeq-1 is cluster B` | The volume of another cluster is attached | Attach the right volume. If it is lost, [replace the node](cluster-operations.md#replace-a-node) |
-| `has data format 2, written by codeQ …` | A later release wrote the store. The node was [waiting to be added to a cluster](#a-node-that-loses-its-data-during-the-upgrade), or its state is [from a backup](recovery.md) | Run a release that knows the format. Only if the node was waiting to be added, you can empty its data directory instead: nothing is lost with it |
+| `has data format 2, written by codeQ …` | A later release wrote the store. The node [had started empty](#a-node-that-loses-its-data-during-the-upgrade) and was no member of a cluster yet, or its state is [from a backup](recovery.md) | Run a release that knows the format. Only if the node had started empty, you can empty its data directory instead: nothing is lost with it. If the cluster was there before, read [when the older release may start](#a-node-that-loses-its-data-during-the-upgrade) first |
 | `holds a part of a backup only` | A restore into the directory was interrupted, or is still running | Run the same `codeq-server restore` command again |
 | `holds the state of a backup, and a cluster has to begin with it` | A restored node starts with Raft and without `raft.bootstrap` | Set it on this node ([recovery](recovery.md#3-start-the-node)) |
 

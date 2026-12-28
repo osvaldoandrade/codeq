@@ -101,9 +101,11 @@ operators is [Operating a cluster](../cluster-operations.md).
   enough. To form a cluster takes the answer of every other node, because one that is
   silent may have all of the data. The price is that the first start of a cluster needs
   every node once.
-- *The directory of a node that waits has data format 2.* v0.7.0 would let the node take
-  part at once, and refuses a format that it does not know. The format is 1 again when
-  the node has the whole state.
+- *The directory of a node that asks or waits has data format 2.* v0.7.0 would let the
+  node take part at once, and refuses a format that it does not know. The format is 1
+  again when the node has the whole state, or knows that its cluster is new. A directory
+  with tasks from a time without Raft keeps format 1, because an older release has to be
+  able to go on with them.
 - *`force` without a quorum takes effect when one node starts again.* An operator
   tells one node that is left which members are lost. The node checks that the
   quorum is gone and that they do not answer. When it starts, within an hour, it
