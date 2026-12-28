@@ -152,15 +152,15 @@ in-process. No client ever receives 307.
   excluded at startup. Any other hint, including an unknown leader during an
   election, gives 503 `{"error":"leader_unavailable"}` with `Retry-After: 1`.
 - **Request.** Same method, escaped path and query, the buffered body, and
-  only `Authorization`, `Content-Type`, the dev-only `X-Role` and the request
-  ID, plus `X-CodeQ-Forwarded: 1`. The client never uses an environment proxy
-  and never follows redirects; a 3xx answer is turned into 503. Only
-  `Content-Type` and `Retry-After` are copied back. A claim whose node loses
-  the leadership while it waits is forwarded with the rest of its
+  only `Authorization`, `Content-Type`, the dev-only `X-Role`, `X-Worker-Id`
+  and the request ID, plus `X-CodeQ-Forwarded: 1`. The client never uses an
+  environment proxy and never follows redirects; a 3xx answer is turned into
+  503. Only `Content-Type` and `Retry-After` are copied back. A claim whose
+  node loses the leadership while it waits is forwarded with the rest of its
   `waitSeconds`, so its caller never waits longer than it asked.
 - **Timeout and ambiguous outcomes.** 10 s, or `waitSeconds` (capped at 30,
-  like the scheduler) + 10 s on `POST /tasks/claim`. The answer depends on
-  whether the leader can have received the whole request:
+  like the scheduler) + 10 s on `POST /tasks/claim` and its batch. The answer
+  depends on whether the leader can have received the whole request:
   - not sent (dial or TLS failure, connection refused, or the leader stopped
     reading before the transport accepted every request byte): 503
     `leader_unavailable` with `Retry-After: 1`, like no leader, loop and

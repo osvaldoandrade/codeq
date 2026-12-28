@@ -864,6 +864,7 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 		Metrics:    prometheus.NewRegistry(),
 		HTTPTLS:    rt.tls.http,
 
+		WorkerNames:   func() bool { return rt.gate.Enabled(clusterversion.WorkerNames) },
 		ClusterReport: rt.member.report,
 		CheckMember:   rt.checkMember,
 		CheckServing:  rt.checkServing,

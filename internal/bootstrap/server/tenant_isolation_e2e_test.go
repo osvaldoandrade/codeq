@@ -140,16 +140,16 @@ func (s *bindingSuite) expectSameAsMissing(got apiResult, id string, missing api
 	}
 }
 
-// leaseRouteCalls are the lease-holder routes, each with a body it accepts.
-func leaseRouteCalls(id string) map[string]struct {
+// routeCall is a POST request to a route with a body that it accepts.
+type routeCall struct {
 	path string
 	body map[string]any
-} {
+}
+
+// leaseRouteCalls are the calls of the lease-holder routes about the task id.
+func leaseRouteCalls(id string) map[string]routeCall {
 	done := map[string]any{keyStatus: statusCompleted, keyResult: okResult}
-	return map[string]struct {
-		path string
-		body map[string]any
-	}{
+	return map[string]routeCall{
 		"heartbeat":     {pathTasks + "/" + id + "/heartbeat", map[string]any{"extendSeconds": 600}},
 		"progress":      {pathTasks + "/" + id + "/progress", map[string]any{"progress": map[string]any{"pct": 99}}},
 		"abandon":       {pathTasks + "/" + id + "/abandon", map[string]any{}},

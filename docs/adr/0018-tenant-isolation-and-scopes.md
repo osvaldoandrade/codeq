@@ -4,6 +4,8 @@
 - **Date**: 2026-12-25
 - **Deciders**: @osvaldoandrade (maintainer)
 - **Tracks**: [roadmap to 1.0](../roadmap-1.0.md) items N2 and D9
+- **Revised**: 2026-12-28: workers can name themselves over HTTP (question 2,
+  [#906](https://github.com/osvaldoandrade/codeq/issues/906)).
 
 ## Context
 
@@ -132,6 +134,11 @@ ADR changes them.
    *Answer*: Not in 1.0. An instance label for HTTP workers can be added
    later without breaking anyone, because its absence means what it means
    today.
+
+   *Revised answer*: Yes, with the header `X-Worker-Id`. Without a label, a
+   process that has lost its lease to another one with the same token does not
+   hear of it, and can take the task away from the other one. It is a label as
+   `worker_id` is on the stream, and a binding-scoped token cannot choose it.
 
 3. Rule 6 needs the identity provider to issue worker scopes and command
    grants on API keys. Which claims will it use?

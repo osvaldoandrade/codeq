@@ -37,15 +37,15 @@ func (h *nackController) Handle(c *gin.Context) {
 		respondError(c, err)
 		return
 	}
-	claims, ok := middleware.GetWorkerClaims(c)
-	if !ok || claims == nil {
+	workerID, ok := middleware.GetWorkerID(c)
+	if !ok {
 		respondError(c, domain.ErrUnauthorized)
 		return
 	}
 	if denyUnlessBindingOwner(c, taskID, schedulerLookup(h.svc.GetTask)) {
 		return
 	}
-	returned, err := h.svc.NackTask(c.Request.Context(), taskID, claims.Subject, middleware.GetTenantID(c), coretask.Nack{
+	returned, err := h.svc.NackTask(c.Request.Context(), taskID, workerID, middleware.GetTenantID(c), coretask.Nack{
 		DelaySeconds: req.DelaySeconds,
 		Backoff:      req.Backoff,
 		NotRetryable: req.Retryable != nil && !*req.Retryable,

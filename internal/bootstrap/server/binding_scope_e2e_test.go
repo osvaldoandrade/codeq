@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
+	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
@@ -493,22 +494,33 @@ func (s *bindingSuite) workerOwnership(publish, subscribe string) {
 	id := s.createTask(publish, bindingTopic)
 	r := s.call(http.MethodPost, pathClaim, subscribe, map[string]any{keyCommands: []string{"other-topic"}})
 	s.expect(r, http.StatusForbidden, "event_type_not_allowed", "claim other command")
-	r = s.claim(subscribe)
+	// A binding works for its subject, whatever name its requests carry.
+	r = s.callWith(http.MethodPost, pathClaim, subscribe, map[string]any{fwdLease: 60}, middleware.HeaderWorkerID, "somebody-else")
 	s.expect(r, http.StatusOK, "", "claim")
-	if r.body["id"] != id || r.body["tenantId"] != tenantConveste {
+	owner, _ := r.body[keyWorkerID].(string)
+	if r.body["id"] != id || r.body["tenantId"] != tenantConveste || !strings.HasSuffix(owner, ":pod-1") {
 		s.t.Fatalf("claimed unexpected task: %s", r.raw)
 	}
 	otherPod := s.bindingToken(policySubscribe, tenantConveste, bindingTopic, "pod-2", nil)
 	otherTenant := s.bindingToken(policySubscribe, "other", bindingTopic, "pod-1", nil)
 	for name, token := range map[string]string{"other pod": otherPod, "other tenant": otherTenant} {
-		for _, action := range []string{"heartbeat", "abandon", "nack", "defer", keyResult} {
-			r = s.call(http.MethodPost, "/v1/codeq/tasks/"+id+"/"+action, token, map[string]any{keyStatus: statusCompleted, keyResult: okResult})
-			s.expect(r, http.StatusForbidden, "not_lease_owner", name+" "+action)
+		for _, header := range [][]string{nil, {middleware.HeaderWorkerID, owner}} {
+			for _, action := range []string{"heartbeat", "progress", "abandon", "nack", "defer", keyResult} {
+				call := leaseRouteCalls(id)[action]
+				r = s.callWith(http.MethodPost, call.path, token, call.body, header...)
+				s.expect(r, http.StatusForbidden, "not_lease_owner", name+" "+action)
+			}
+			batch := leaseRouteCalls(id)["batch results"]
+			r = s.callWith(http.MethodPost, batch.path, token, batch.body, header...)
+			s.expect(r, http.StatusOK, "", name+" batch results")
+			if items, _ := r.body[keyResults].([]any); len(items) != 1 || items[0].(map[string]any)[keyError] != "not_lease_owner" {
+				s.t.Fatalf("%s batch results: %s", name, r.raw)
+			}
+			r = s.callWith(http.MethodPost, "/v1/codeq/tasks/does-not-exist/heartbeat", token, map[string]any{}, header...)
+			s.expect(r, http.StatusForbidden, "not_lease_owner", name+" missing task")
 		}
-		r = s.call(http.MethodPost, "/v1/codeq/tasks/does-not-exist/heartbeat", token, map[string]any{})
-		s.expect(r, http.StatusForbidden, "not_lease_owner", name+" missing task")
 	}
-	s.expect(s.call(http.MethodPost, "/v1/codeq/tasks/"+id+"/heartbeat", subscribe, map[string]any{"extendSeconds": 30}), http.StatusOK, "", "owner heartbeat")
+	s.expect(s.callWith(http.MethodPost, "/v1/codeq/tasks/"+id+"/heartbeat", subscribe, map[string]any{"extendSeconds": 30}, middleware.HeaderWorkerID, "somebody-else"), http.StatusOK, "", "owner heartbeat")
 	s.expect(s.call(http.MethodPost, "/v1/codeq/tasks/"+id+"/abandon", subscribe, nil), http.StatusOK, "", "owner abandon")
 	r = s.claim(subscribe)
 	s.expect(r, http.StatusOK, "", "re-claim")

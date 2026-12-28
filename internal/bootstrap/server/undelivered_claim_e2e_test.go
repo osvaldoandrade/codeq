@@ -145,6 +145,7 @@ func TestUndeliveredClaimsAreTakenBack(t *testing.T) {
 		"lost-claim":        {1, claimHTTP(pathClaim, map[string]any{keyCommands: []string{"lost-claim"}})},
 		"lost-long-poll":    {1, claimHTTP(pathClaim, map[string]any{keyCommands: []string{"lost-long-poll"}, "waitSeconds": 20})},
 		"lost-batch":        {3, claimHTTP(pathClaim+"/batch", map[string]any{keyCommands: []string{"lost-batch"}, "count": 3})},
+		"lost-batch-wait":   {3, claimHTTP(pathClaim+"/batch", map[string]any{keyCommands: []string{"lost-batch-wait"}, "count": 3, "waitSeconds": 20})},
 		"lost-stream":       {1, claimStream("lost-stream", 1)},
 		"lost-stream-batch": {3, claimStream("lost-stream-batch", 3)},
 	} {

@@ -30,7 +30,7 @@ The first column is the word that the [list of the pages](#page-by-page) uses.
 | lease | 300 seconds by default, not 60. The Go client sends no heartbeats, so a handler that runs longer than its lease is started a second time and its first result is refused. The leases of a batch all start with the claim, and the client sends the results after the last task. The lease has to cover the whole batch. |
 | ending | A task is `PENDING`, `IN_PROGRESS`, `COMPLETED`, `FAILED` or `CANCELLED`. A result `FAILED` is not retried: the task goes to the dead letters at once. A nack, a defer, an abandon or the end of a lease brings a task back. |
 | attempts | A claim counts an attempt, and nothing else does. After the end of a lease, or a nack with a delay, a task waits in `delayed` and not in `pending`. |
-| owner | Over HTTP the worker is the subject of the token, and a `workerId` in the body is ignored. Workers with the same token are one worker. A result that comes too late is refused with `not_lease_owner` or `task_not_in_progress`, and one that was accepted is final. See [operations of a lease holder](errors.md#operations-of-a-lease-holder). |
+| owner | Over HTTP the worker is the name in the header `X-Worker-Id`, or the subject of the token without one, and a `workerId` in the body is ignored. Workers that share a token and send no name are one worker. A result that comes too late is refused with `not_lease_owner` or `task_not_in_progress`, and one that was accepted is final. See [operations of a lease holder](errors.md#operations-of-a-lease-holder). |
 | redirect | No answer is a `307`. A follower forwards the request to the leader and answers `503 leader_unavailable` when it knows none. A `GET` is answered from the copy of the node, where a task created a moment ago may still be missing. |
 | ring | The cluster without Raft is gone since v0.6.0, with its port 9090, `pkg/cluster` and the client that knows the shards. A server with `cluster`, `sharding` or `CLUSTER_GRPC_ADDR` in its configuration does not start. In a Raft cluster every node has a copy of every shard. |
 | shards | One shard is the default. The number is fixed when the data directory is created: with another one the server does not start, and nothing converts the data. See [the data directory](upgrading.md#the-data-directory). |
@@ -159,9 +159,9 @@ can take the place of the page. **Correct**: single statements are wrong.
   - ending (L13, L39), attempts (L31), owner (L19, L41), ring (L47), shards (L17).
 - [ ] [Tasks and Results](https://github.com/osvaldoandrade/codeq/wiki/Concepts-Tasks-And-Results).
   Replace.
-  - L109: a task that failed without a result of a worker never gets one, and
-    `GET .../result` keeps answering `404`. Read the `status` of the task. With
-    `waitSeconds` the request waits for the result.
+  - L109: `GET .../result` answers for every task that has ended, also when no worker
+    sent a result, and with `404` until then. With `waitSeconds` the request waits for
+    the end of the task.
   - L45, L49, L98: the server writes artifacts to files on the node that took the
     result, and a body has 1 MiB at most. For more, the worker uploads the file and
     sends its `url`. The `name` of an artifact in the body is a path that stays with

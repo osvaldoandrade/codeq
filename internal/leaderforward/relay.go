@@ -39,17 +39,22 @@ const (
 	logEvent          = "codeq_leader_forward"
 	maxLoggedValueLen = 256
 	unknownRoute      = "unknown"
+
+	headerAuthorization = "Authorization"
+	headerContentType   = "Content-Type"
+	headerRole          = "X-Role"
 )
 
 // forwardedRequestHeaders are the request headers sent to the leader as they
 // came. Authorization and the dev-only X-Role are the leader's authentication
-// input. newRequest adds X-Request-Id, which keeps one correlation ID across
-// both hops, and the trace context, so that a task created through a follower
-// keeps the trace of its producer. No other header is sent.
-var forwardedRequestHeaders = []string{"Authorization", "Content-Type", "X-Role"}
+// input, and X-Worker-Id names the worker the request is from. newRequest adds
+// X-Request-Id, which keeps one correlation ID across both hops, and the trace
+// context, so that a task created through a follower keeps the trace of its
+// producer. No other header is sent.
+var forwardedRequestHeaders = []string{headerAuthorization, headerContentType, headerRole, "X-Worker-Id"}
 
 // relayedResponseHeaders are the only leader response headers copied back.
-var relayedResponseHeaders = []string{"Content-Type", "Retry-After", "WWW-Authenticate"}
+var relayedResponseHeaders = []string{headerContentType, "Retry-After", "WWW-Authenticate"}
 
 // forward applies the loop, target and size rules, then relays.
 func (f *Forwarder) forward(c *gin.Context, st *requestState, target string) {

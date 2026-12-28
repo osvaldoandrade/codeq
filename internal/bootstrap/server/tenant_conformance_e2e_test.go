@@ -16,6 +16,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
+	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -40,7 +41,8 @@ import (
 
 const (
 	// confWorkerID is the worker identity of tenant A's worker. Tenant B's
-	// worker presents the same one: an identity is a label inside a tenant.
+	// worker presents the same one, in X-Worker-Id and in Hello: an identity is
+	// a label inside a tenant.
 	confWorkerID = "conf-worker"
 
 	// One command per state, so a claim in the setup takes the task it means.
@@ -133,7 +135,7 @@ func newIsolationWorld(t *testing.T) *isolationWorld {
 		w.pastRetention = seedTaskFinishedLongAgo(t, cfg, confOld, isoTenantA, domain.StatusCompleted)
 	})
 	w.producerA, w.workerA, w.adminA = w.producerToken(isoTenantA), w.workerToken(isoTenantA, confWorkerID), w.adminToken(isoTenantA)
-	w.producerB, w.workerB, w.adminB = w.producerToken(isoTenantB), w.workerToken(isoTenantB, confWorkerID), w.adminToken(isoTenantB)
+	w.producerB, w.workerB, w.adminB = w.producerToken(isoTenantB), w.workerToken(isoTenantB, "worker-of-tenant-b"), w.adminToken(isoTenantB)
 	w.adminC = w.adminToken("tenant-c")
 	w.hookA = newHookReceiver(t)
 	w.subscription = w.subscribeE2E(w.workerA, w.hookA.url, confCommands...)
@@ -238,6 +240,15 @@ func (w *isolationWorld) createA(body map[string]any) string {
 		w.t.Fatalf("create as tenant A returned no id: %s", r.raw)
 	}
 	return id
+}
+
+// call sends a request. Tenant B's worker names itself after tenant A's.
+func (w *isolationWorld) call(method, path, token string, body any) apiResult {
+	w.t.Helper()
+	if token == w.workerB {
+		return w.callWith(method, path, token, body, middleware.HeaderWorkerID, confWorkerID)
+	}
+	return w.callWith(method, path, token, body)
 }
 
 // claimA leases the task id of command to tenant A's worker for long enough
@@ -725,8 +736,8 @@ func (w *isolationWorld) claimCase() {
 	own := w.ownTask(confOwn)
 	mixed := w.call(http.MethodPost, pathClaim, w.workerB, map[string]any{keyCommands: append(slices.Clone(confCommands), confOwn)})
 	w.expect(mixed, http.StatusOK, "", "claim with a task of tenant B behind tenant A's")
-	if w.expectOwn(mixed.body, "", "claim") != own {
-		w.t.Fatalf("claimed %s, want tenant B's own task %s", mixed.raw, own)
+	if w.expectOwn(mixed.body, "", "claim") != own || mixed.body[keyWorkerID] != confWorkerID {
+		w.t.Fatalf("claimed %s, want tenant B's own task %s leased to %s", mixed.raw, own, confWorkerID)
 	}
 	w.expect(w.call(http.MethodPost, pathTasks+"/"+own+"/abandon", w.workerB, nil), http.StatusOK, "", "abandon tenant B's task")
 	w.forget(own)

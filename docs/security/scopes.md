@@ -114,8 +114,13 @@ Besides its scopes, a worker token needs two things:
   `*` stands for every command except the reserved ones that start with `cf-`,
   which have to be named. A blank entry grants nothing.
 - A subject: the claim `sub`. A lease belongs to a worker inside a tenant, and
-  over HTTP the subject is that worker. On the stream, `worker_id` in `Hello`
-  can name the worker instead.
+  the subject is that worker. Over HTTP the header `X-Worker-Id` can name the
+  worker instead, and on the stream `worker_id` in `Hello`.
+
+The name of a worker is a label inside the tenant of its token. It tells workers
+apart and does not protect them from each other: one that sends the name of another
+worker of its tenant acts for it. Give a worker that must not be able to do so a
+[binding-scoped token](#binding-scoped-tokens).
 
 A token without a grant, without any worker scope or without a subject is
 refused on these routes, and a stream whose `Hello` and token name no worker
@@ -151,7 +156,7 @@ Two things to know about such a token:
 - `eventTypes` counts in both directions. A reserved `cf-` command in the list
   may be created, and claimed too once the token has the scopes of a worker.
 - Over HTTP, processes that share a token are one worker and can finish each
-  other's tasks.
+  other's tasks, unless each of them sends a name of its own in `X-Worker-Id`.
 
 ## Binding-scoped tokens
 
@@ -161,6 +166,9 @@ tasks, or the worker scopes but `codeq:subscribe` to work on them. No scope of
 this page widens it. A binding-scoped token that carries another scope, and a
 token with `codeq:publish` that is not binding-scoped, get
 `403 binding_scope_denied`.
+
+A binding-scoped token holds the leases of its tasks under its subject, and works on
+no others. The server ignores the header `X-Worker-Id` of its requests.
 
 ## Upgrading a cluster
 

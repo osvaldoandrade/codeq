@@ -83,7 +83,7 @@ func TestBatchClaimForwardsOnlyWhenNothingClaimed(t *testing.T) {
 		}}
 		gin.SetMode(gin.TestMode)
 		e := gin.New()
-		e.POST("/v1/codeq/tasks/claim/batch", func(c *gin.Context) { setWorkerClaims(c, "worker-1", []string{"*"}) }, fwd.Batch(), NewBatchClaimTaskController(sched, testLimits).Handle)
+		e.POST("/v1/codeq/tasks/claim/batch", func(c *gin.Context) { setWorkerClaims(c, "worker-1", []string{"*"}) }, fwd.Claim(), NewBatchClaimTaskController(sched, testLimits).Handle)
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/codeq/tasks/claim/batch", strings.NewReader(`{"count":2}`)))
 		return rec

@@ -238,6 +238,10 @@ or a delayed task is due, and with `204` when the time is up. On the worker
 stream a `Ready` waits for as long as the worker keeps its side of the stream
 open.
 
+`POST /v1/codeq/tasks/claim/batch` takes a `count` too, and answers with up to
+that many `tasks`. With `waitSeconds` it waits for a first one and then takes what
+is there.
+
 Report progress while holding the lease (any JSON value up to 64 KiB, kept
 across retries and returned by `GET /v1/codeq/tasks/<id>`):
 
@@ -266,6 +270,25 @@ dead-lettered.
 
 The [API reference](docs/api.md) has every route, with its parameters, its
 answers and their error codes.
+
+### Give each worker a name
+
+A claimed task shows who holds it in `workerId`. That is the subject of the token, so
+processes that share a token are one worker, and each can extend or end the leases
+of the others. Give every process a name to tell them apart:
+
+```bash
+curl -X POST http://localhost:8080/v1/codeq/tasks/claim \
+  -H 'Authorization: Bearer <worker-token>' \
+  -H 'X-Worker-Id: renderer-7f9c4d5b6-x2x9k' \
+  -H 'Content-Type: application/json' \
+  -d '{"commands":["GENERATE_MASTER"],"leaseSeconds":120,"waitSeconds":10}'
+```
+
+Send the same `X-Worker-Id` with every request about the task. A process that
+stood still until its lease was over then hears `not_lease_owner` once another one
+has the task, and stops. The name of the host or the pod is a good one. It means
+what `worker_id` means on the worker stream.
 
 ### Deliveries, and giving a task back
 

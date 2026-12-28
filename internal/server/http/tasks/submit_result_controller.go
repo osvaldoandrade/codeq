@@ -27,17 +27,16 @@ func (h *submitResultController) Handle(c *gin.Context) {
 		respondError(c, apierror.Body(err))
 		return
 	}
-	claims, ok := middleware.GetWorkerClaims(c)
-	if !ok || claims == nil {
+	workerID, ok := middleware.GetWorkerID(c)
+	if !ok {
 		respondError(c, domain.ErrUnauthorized)
 		return
 	}
 	if denyUnlessBindingOwner(c, id, resultsLookup(h.svc.Get)) {
 		return
 	}
-	// The lease holder is the token's worker inside the token's tenant; the
-	// body never names either.
-	req.WorkerID = claims.Subject
+	// The body never names the lease holder or its tenant.
+	req.WorkerID = workerID
 	req.TenantID = middleware.GetTenantID(c)
 	rec, err := h.svc.Submit(c.Request.Context(), id, req)
 	if err != nil {

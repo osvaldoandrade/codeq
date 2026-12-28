@@ -207,6 +207,7 @@ refused like any other create.
 | `concurrencyLimit` of a task | 1 to 10000. As `maxInFlightPerKey` of a topic, 0 to 10000 | `400 invalid_request`, `422 validation_failed` |
 | The `name` of an inline artifact (`contentBase64`) of a result | A path that stays with its result, such as `logs/out.txt`. `../log.txt` and an empty name are refused. The `name` of a linked one (`url`) is free | `400 invalid_request` |
 | `reason` of a cancel | 1024 bytes | `400 invalid_request` |
+| The header `X-Worker-Id` | 255 printable ASCII characters, with no space at either end | `400 invalid_request` |
 | The header `X-Request-Id` | 128 bytes. The server gives the request another ID if it is longer | none |
 | A page of a task listing | 500 tasks | `400 invalid_request` |
 | A page of the list of the queues | 500 queues | `400 invalid_request` |

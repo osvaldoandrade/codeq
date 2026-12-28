@@ -61,15 +61,15 @@ func (h *progressController) Handle(c *gin.Context) {
 		respondError(c, err)
 		return
 	}
-	claims, ok := middleware.GetWorkerClaims(c)
-	if !ok || claims == nil {
+	workerID, ok := middleware.GetWorkerID(c)
+	if !ok {
 		respondError(c, domain.ErrUnauthorized)
 		return
 	}
 	if denyUnlessBindingOwner(c, taskID, schedulerLookup(h.svc.GetTask)) {
 		return
 	}
-	cancelRequested, err := h.svc.ReportProgress(c.Request.Context(), taskID, claims.Subject, middleware.GetTenantID(c), progress)
+	cancelRequested, err := h.svc.ReportProgress(c.Request.Context(), taskID, workerID, middleware.GetTenantID(c), progress)
 	if err != nil {
 		respondError(c, err)
 		return

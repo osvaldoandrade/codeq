@@ -27,6 +27,7 @@ import (
 
 const (
 	keyWaitSeconds = "waitSeconds"
+	keyCount       = "count"
 	wakeupTimeout  = 20 * time.Second
 	// wakeupFallback is the claimFallback of the storage adapter: how often a
 	// waiting claim looks again although nothing happened.
@@ -219,6 +220,53 @@ func TestLongPollGetsADelayedTaskWhenItIsDue(t *testing.T) {
 	// Delayed tasks are due by the second, so up to one second early.
 	if late := d.at.Sub(due); late > time.Second || late < -time.Second {
 		t.Fatalf("delivered %s after its due time", late)
+	}
+}
+
+// TestAWaitingBatchClaimTakesWhatIsThere: a batch claim waits for a first task and
+// takes what else is there. It does not wait for as many as it may have.
+func TestAWaitingBatchClaimTakesWhatIsThere(t *testing.T) {
+	const patience = 20 // seconds
+	s := startWakeupServer(t, 1)
+	claim := func(seconds int) (status int, ids []string) {
+		r := s.call(t, http.MethodPost, pathClaim+"/batch", map[string]any{keyCommands: []string{fwdCommand}, fwdLease: 60, keyCount: 3, keyWaitSeconds: seconds})
+		tasks, _ := r.body[keyTasks].([]any)
+		for _, task := range tasks {
+			id, _ := task.(map[string]any)[keyID].(string)
+			ids = append(ids, id)
+		}
+		return r.status, ids
+	}
+	expect := func(what string, status int, ids, want []string, took time.Duration) {
+		t.Helper()
+		if status != http.StatusOK || !slices.Equal(ids, want) || took >= patience*time.Second {
+			t.Fatalf("%s: status %d with %v after %s, want %v without waiting for more", what, status, ids, took, want)
+		}
+	}
+
+	type answer struct {
+		status int
+		ids    []string
+	}
+	before, got := claimAttempts(t), make(chan answer, 1)
+	go func() {
+		status, ids := claim(patience)
+		got <- answer{status, ids}
+	}()
+	waitForIdleClaims(t, before, 1)
+	start := time.Now()
+	id := s.create(t, nil)
+	first := <-got
+	expect("a claim that waited", first.status, first.ids, []string{id}, time.Since(start))
+
+	ready := []string{s.create(t, nil), s.create(t, nil)}
+	start = time.Now()
+	status, ids := claim(patience)
+	expect("a claim of two ready tasks", status, ids, ready, time.Since(start))
+
+	start = time.Now()
+	if status, ids := claim(1); status != http.StatusNoContent || time.Since(start) < time.Second {
+		t.Fatalf("a claim of nothing: status %d with %v after %s, want %d after a second", status, ids, time.Since(start), http.StatusNoContent)
 	}
 }
 

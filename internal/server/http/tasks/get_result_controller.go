@@ -32,11 +32,10 @@ func NewGetResultController(s services.ResultsService) *getResultController {
 	return &getResultController{svc: s}
 }
 
-// Handle returns the stored result for a task: 404 task_not_found for an
-// unknown task and 404 not_found for one without a result. With
-// `?waitSeconds=N` the request is held open until either the result becomes
-// available or the deadline elapses (long-poll). Without the query param the
-// behavior is the original fire-and-return.
+// Handle returns how a task ended, with its result if it has one: 404
+// task_not_found for an unknown task and 404 not_found for one that has not
+// ended. With `?waitSeconds=N` the request is held open until the task has ended
+// or the time is up (long poll).
 func (h *getResultController) Handle(c *gin.Context) {
 	id := c.Param("id")
 	wait := parseWaitSeconds(c.Query("waitSeconds"))

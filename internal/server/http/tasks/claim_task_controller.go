@@ -30,19 +30,12 @@ func (h *claimTaskController) Handle(c *gin.Context) {
 		respondError(c, err)
 		return
 	}
-	claims, okClaims := middleware.GetWorkerClaims(c)
-	if !okClaims || claims == nil {
-		respondError(c, domain.ErrUnauthorized)
+	workerID, commands, err := claimant(c, req.Commands)
+	if err != nil {
+		respondError(c, err)
 		return
 	}
-	// A wildcard grant never matches a reserved cf- command (ADR-0032 §4.8).
-	grant := commandgrant.FromEventTypes(claims.EventTypes)
-	commands := grant.ForClaim(req.Commands)
-	if !grant.AllowsAll(commands) {
-		respondError(c, domain.ErrEventTypeNotAllowed)
-		return
-	}
-	task, ok, err := h.svc.ClaimTask(c.Request.Context(), claims.Subject, commands, req.LeaseSeconds, req.WaitSeconds, middleware.GetTenantID(c))
+	task, ok, err := h.svc.ClaimTask(c.Request.Context(), workerID, commands, req.LeaseSeconds, req.WaitSeconds, middleware.GetTenantID(c))
 	if err != nil {
 		respondError(c, err)
 		return
@@ -55,6 +48,23 @@ func (h *claimTaskController) Handle(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, task)
+}
+
+// claimant returns the worker that claims and the commands it claims tasks of. Its token
+// must grant every one of them, and a wildcard never matches a reserved cf- command
+// (ADR-0032 §4.8).
+func claimant(c *gin.Context, requested []domain.Command) (workerID string, commands []domain.Command, err error) {
+	workerID, ok := middleware.GetWorkerID(c)
+	claims, _ := middleware.GetWorkerClaims(c)
+	if !ok || claims == nil {
+		return "", nil, domain.ErrUnauthorized
+	}
+	grant := commandgrant.FromEventTypes(claims.EventTypes)
+	commands = grant.ForClaim(requested)
+	if !grant.AllowsAll(commands) {
+		return "", nil, domain.ErrEventTypeNotAllowed
+	}
+	return workerID, commands, nil
 }
 
 // releaseUnreceived gives the claimed tasks back when the caller stopped

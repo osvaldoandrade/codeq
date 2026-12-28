@@ -74,8 +74,8 @@ func (f *Forwarder) Longer(by func(*gin.Context) time.Duration) gin.HandlerFunc 
 // Batch gates a batch write route before any item is processed.
 func (f *Forwarder) Batch() gin.HandlerFunc { return f.middleware(kindGated, nil) }
 
-// Claim gates the long-poll claim route; the forward timeout grows by the
-// request's waitSeconds (capped like the scheduler at 30 s).
+// Claim gates a claim, which can be a long poll; the forward timeout grows by
+// the request's waitSeconds (capped like the scheduler at 30 s).
 func (f *Forwarder) Claim() gin.HandlerFunc {
 	return f.middleware(kindGated, func(_ *gin.Context, st *requestState) {
 		if !st.overflow {

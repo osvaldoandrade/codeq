@@ -35,7 +35,7 @@ func call(t *testing.T, f *Forwarder, addr string, timeout time.Duration, in, ou
 	})
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("the body of the client"))
 	for name, value := range map[string]string{
-		"Authorization": testToken, "X-Role": "ADMIN", "X-Request-Id": "req-1", "Cookie": "secret=1", "Content-Type": "text/plain",
+		headerAuthorization: testToken, headerRole: "ADMIN", "X-Request-Id": "req-1", "Cookie": "secret=1", headerContentType: "text/plain",
 		"Traceparent": spans.TraceParent,
 	} {
 		req.Header.Set(name, value)
@@ -65,8 +65,8 @@ func TestCallSendsWhoAsks(t *testing.T) {
 		t.Errorf("the node got %s %s %s", seen.method, seen.uri, seen.body)
 	}
 	for name, want := range map[string]string{
-		"Authorization": testToken, "X-Role": "ADMIN", "X-Request-Id": "req-1", "Traceparent": spans.TraceParent,
-		"Content-Type": "application/json", HeaderForwarded: "1", "Cookie": "",
+		headerAuthorization: testToken, headerRole: "ADMIN", "X-Request-Id": "req-1", "Traceparent": spans.TraceParent,
+		headerContentType: "application/json", HeaderForwarded: "1", "Cookie": "",
 	} {
 		if v := seen.header.Get(name); v != want {
 			t.Errorf("%s = %q, want %q", name, v, want)

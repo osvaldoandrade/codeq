@@ -29,7 +29,9 @@ info:
     A request carries its token in the header `Authorization: Bearer <token>`.
     The token belongs to one tenant, and a request sees and changes only what
     belongs to that tenant. A task, a topic, a schedule or a subscription of
-    another tenant is answered as if it did not exist.
+    another tenant is answered as if it did not exist. The name of a tenant has 2 to
+    63 characters: lower-case letters, digits and dashes, and a letter first. A token
+    that does not name exactly one tenant gets `403`.
 
     There are tokens of producers and tokens of workers. An operation says which
     one it takes, and names the scopes that open it. Where it names several, one
@@ -502,6 +504,8 @@ paths:
         result there.
       security:
         - worker: ['codeq:result']
+      parameters:
+        - $ref: '#/components/parameters/WorkerID'
       requestBody:
         required: true
         content:
@@ -542,9 +546,10 @@ paths:
         Returns a finished task with its result. It needs the token of a producer
         or of a worker, and no scope.
 
-        A task can be dead-lettered without a result of its worker, because its
-        last attempt was given back or its lease ran out. The answer then says how
-        it ended: `FAILED`, the `error` and the time, as its webhook gets them.
+        A task can end without a result of its worker: somebody cancels it, or it is
+        dead-lettered because its last attempt was given back or its lease ran out.
+        The answer then says how it ended: the `status`, the `error` and the time, as
+        its webhook gets them.
 
         `404` means one of two things: the tenant has no such task
         (`task_not_found`), or the task has not ended (`not_found`).
@@ -555,9 +560,9 @@ paths:
         - name: waitSeconds
           in: query
           description: |
-            How long to wait for a result before the answer is `not_found`. The
-            server waits for 60 seconds at most, and not at all for a value that
-            is not a positive number.
+            How long to wait for the end of the task before the answer is
+            `not_found`. The server waits for 60 seconds at most, and not at all for
+            a value that is not a positive number.
           schema: {type: integer, minimum: 0, default: 0}
           example: 30
       responses:
@@ -588,6 +593,8 @@ paths:
         not affect the others.
       security:
         - worker: ['codeq:result']
+      parameters:
+        - $ref: '#/components/parameters/WorkerID'
       requestBody:
         required: true
         content:
@@ -643,6 +650,8 @@ paths:
         looks empty.
       security:
         - worker: ['codeq:claim']
+      parameters:
+        - $ref: '#/components/parameters/WorkerID'
       requestBody:
         required: false
         content:
@@ -696,14 +705,19 @@ paths:
       tags: [workers]
       summary: Claim several tasks
       description: |
-        Claims up to `count` tasks, by the rules of a single claim. It does not
-        wait for them. It needs the scope `codeq:claim`.
+        Claims up to `count` tasks, by the rules of a single claim. It needs the
+        scope `codeq:claim`.
 
-        `204` means that there is nothing to claim. A claim that fails after it
-        got some tasks still answers `200` with those tasks, and says in `error`
-        and `message` why there are not more.
+        `204` means that there is nothing to claim. With `waitSeconds` the request
+        waits for a first task before it answers so. Once it has one, it takes what
+        else is there and does not wait for `count` tasks.
+
+        A claim that fails after it got some tasks still answers `200` with those
+        tasks, and says in `error` and `message` why there are not more.
       security:
         - worker: ['codeq:claim']
+      parameters:
+        - $ref: '#/components/parameters/WorkerID'
       requestBody:
         required: true
         content:
@@ -712,7 +726,7 @@ paths:
             examples:
               ten:
                 summary: Up to ten tasks of two commands
-                value: {commands: [GENERATE_MASTER, SEND_INVOICE], count: 10, leaseSeconds: 120}
+                value: {commands: [GENERATE_MASTER, SEND_INVOICE], count: 10, leaseSeconds: 120, waitSeconds: 30}
       responses:
         '200':
           description: The tasks, which the worker now holds.
@@ -753,6 +767,8 @@ paths:
         the task. Stop the work, and submit a result with the status `CANCELLED`.
       security:
         - worker: ['codeq:heartbeat']
+      parameters:
+        - $ref: '#/components/parameters/WorkerID'
       requestBody:
         required: false
         content:
@@ -795,6 +811,8 @@ paths:
         heartbeat. It needs the scope `codeq:heartbeat`.
       security:
         - worker: ['codeq:heartbeat']
+      parameters:
+        - $ref: '#/components/parameters/WorkerID'
       requestBody:
         required: true
         content:
@@ -840,6 +858,8 @@ paths:
         900 unless it is configured otherwise.
       security:
         - worker: ['codeq:nack']
+      parameters:
+        - $ref: '#/components/parameters/WorkerID'
       requestBody:
         required: false
         content:
@@ -890,6 +910,8 @@ paths:
         like a nack, and the status is `requeued` or `dlq`.
       security:
         - worker: ['codeq:nack']
+      parameters:
+        - $ref: '#/components/parameters/WorkerID'
       requestBody:
         required: false
         content:
@@ -930,6 +952,8 @@ paths:
         the scope `codeq:abandon`.
       security:
         - worker: ['codeq:abandon']
+      parameters:
+        - $ref: '#/components/parameters/WorkerID'
       responses:
         '200':
           description: Where the task is now.
@@ -937,6 +961,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Abandoned'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/LeaseForbidden'}
         '404': {$ref: '#/components/responses/TaskNotFound'}
@@ -1584,7 +1609,6 @@ paths:
               schema: {$ref: '#/components/schemas/Schedules'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
-        '422': {$ref: '#/components/responses/ValidationFailed'}
         '500': {$ref: '#/components/responses/Internal'}
         '503': {$ref: '#/components/responses/FeatureReadUnavailable'}
 
@@ -1850,7 +1874,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '500': {$ref: '#/components/responses/Internal'}
-        '503': {$ref: '#/components/responses/FeatureReadUnavailable'}
+        '503': {$ref: '#/components/responses/AuthUnavailable'}
 
   # ----------------------------------------------------------------- cluster
 
@@ -2202,10 +2226,10 @@ components:
       type: http
       scheme: bearer
       description: |
-        A token that carries a subject, which names the worker, the list
-        `eventTypes` of the commands it may claim, and a scope for each operation
-        it uses. The server accepts it from workers, or from producers that also
-        work.
+        A token that carries a subject, which names the worker unless the header
+        `X-Worker-Id` does, the list `eventTypes` of the commands it may claim, and
+        a scope for each operation it uses. The server accepts it from workers, or
+        from producers that also work.
 
   parameters:
     TaskID:
@@ -2252,6 +2276,24 @@ components:
       description: The `raft.selfId` of the node.
       schema: {type: string}
       example: codeq-3
+    WorkerID:
+      name: X-Worker-Id
+      in: header
+      description: |
+        The name of the worker, which tells processes that share a token apart. A
+        lease belongs to the worker that claimed the task, so send the same name
+        with every request about the task. Without a name the worker is the subject
+        of the token.
+
+        It is the `worker_id` of the worker stream, a label inside the tenant of the
+        token. A token that is bound to one topic works for its subject only, and
+        the server ignores the name.
+
+        This needs
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        3. Below it the server ignores every name.
+      schema: {type: string, maxLength: 255, pattern: '^[!-~]([ -~]*[!-~])?$'}
+      example: renderer-7f9c4d5b6-x2x9k
     Traceparent:
       name: traceparent
       in: header
@@ -2374,7 +2416,8 @@ components:
           operation. The message says which.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
-        - `route_not_allowed`: a binding-scoped token does not open this route.
+        - `route_not_allowed`: the policy of a binding-scoped token does not cover
+          this route.
       headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
       content:
         application/json:
@@ -2387,8 +2430,8 @@ components:
       description: |
         The token is valid and does not allow the request.
 
-        - `forbidden`: it is a token of the topic controller, or its tenant
-          claims contradict each other.
+        - `forbidden`: it is a token of the topic controller, or it does not name
+          exactly one tenant.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
       headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
@@ -2405,7 +2448,8 @@ components:
         - `forbidden`: it is not a token for creating tasks. The message says why.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
-        - `route_not_allowed`: a binding-scoped token does not open this route.
+        - `route_not_allowed`: the policy of a binding-scoped token does not cover
+          this route.
         - `event_type_not_allowed`: the token does not cover the command. A
           command that starts with `cf-` is reserved, and `eventTypes` has to
           name it.
@@ -2431,7 +2475,8 @@ components:
         - `forbidden`: it is not a token for creating tasks. The message says why.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
-        - `route_not_allowed`: a binding-scoped token does not open this route.
+        - `route_not_allowed`: the policy of a binding-scoped token does not cover
+          this route.
         - `event_type_not_allowed`: the token does not cover the command of the
           item `index`. A command that starts with `cf-` is reserved, and
           `eventTypes` has to name it.
@@ -2463,7 +2508,8 @@ components:
           message says why.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
-        - `route_not_allowed`: a binding-scoped token does not open this route.
+        - `route_not_allowed`: the policy of a binding-scoped token does not cover
+          this route.
         - `event_type_not_allowed`: the token may not create the task either. Its
           command starts with `cf-` and is reserved, and `eventTypes` has to name
           it.
@@ -2484,7 +2530,8 @@ components:
           operation. The message says which.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
-        - `route_not_allowed`: a binding-scoped token does not open this route.
+        - `route_not_allowed`: the policy of a binding-scoped token does not cover
+          this route.
         - `event_type_not_allowed`: its `eventTypes` do not cover a command that
           the request is about. `*` covers every command except the reserved ones
           that start with `cf-`.
@@ -2505,7 +2552,8 @@ components:
           operation. The message says which.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
-        - `route_not_allowed`: a binding-scoped token does not open this route.
+        - `route_not_allowed`: the policy of a binding-scoped token does not cover
+          this route.
       headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
       content:
         application/json:
@@ -2530,8 +2578,10 @@ components:
           example: {error: task_not_found, message: no such task}
     ResultNotFound:
       description: |
-        - `task_not_found`: the tenant of the token has no such task.
-        - `not_found`: the task has no result yet.
+        - `task_not_found`: the tenant of the token has no such task. A task with
+          `expiresAt` leaves nothing behind when it is completed or cancelled, or
+          when that time passes, and gets this answer from then on.
+        - `not_found`: the task has not ended.
       headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
       content:
         application/json:
@@ -2711,8 +2761,7 @@ components:
     ValidationFailed:
       description: |
         `validation_failed`: a field breaks its rules. `field` names it: a field of
-        the body, the name in the path, or `tenantId` when topics and schedules do
-        not work for the tenant of the token because of its name.
+        the body, or the name in the path.
       headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
       content:
         application/json:
@@ -3641,7 +3690,7 @@ components:
           type: array
           items: {$ref: '#/components/schemas/ArtifactUpload'}
         workerId:
-          description: Ignored. The worker is the subject of the token.
+          description: Ignored. The header `X-Worker-Id` or the subject of the token names the worker.
           type: string
       if:
         title: A failed task
@@ -3821,6 +3870,10 @@ components:
           items: {type: string}
         leaseSeconds:
           description: How long the worker holds each task, as for a single claim.
+          type: integer
+          minimum: 0
+        waitSeconds:
+          description: How long the request waits for the first task, as for a single claim.
           type: integer
           minimum: 0
     ClaimedTasks:

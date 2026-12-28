@@ -5,7 +5,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
@@ -26,9 +25,12 @@ func NewBatchClaimTaskController(svc taskClaimer, declared limits.Limits) *batch
 type batchClaimReq struct {
 	Commands     []domain.Command `json:"commands,omitempty"`
 	LeaseSeconds int              `json:"leaseSeconds,omitempty"`
+	WaitSeconds  int              `json:"waitSeconds,omitempty"`
 	Count        int              `json:"count" binding:"required,min=1"`
 }
 
+// Handle waits for the first task as a single claim does, and then takes what is
+// there.
 func (h *batchClaimTaskController) Handle(c *gin.Context) {
 	var req batchClaimReq
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -39,26 +41,17 @@ func (h *batchClaimTaskController) Handle(c *gin.Context) {
 		respondError(c, err)
 		return
 	}
-
-	claims, okClaims := middleware.GetWorkerClaims(c)
-	if !okClaims || claims == nil {
-		respondError(c, domain.ErrUnauthorized)
+	workerID, commands, err := claimant(c, req.Commands)
+	if err != nil {
+		respondError(c, err)
 		return
 	}
 
-	// A wildcard grant never matches a reserved cf- command (ADR-0032 §4.8).
-	grant := commandgrant.FromEventTypes(claims.EventTypes)
-	commands := grant.ForClaim(req.Commands)
-	if !grant.AllowsAll(commands) {
-		respondError(c, domain.ErrEventTypeNotAllowed)
-		return
-	}
-
-	tenantID := middleware.GetTenantID(c)
+	tenantID, wait := middleware.GetTenantID(c), req.WaitSeconds
 	var tasks []*domain.Task
 	var claimErr error
 	for range req.Count {
-		task, ok, err := h.svc.ClaimTask(c.Request.Context(), claims.Subject, commands, req.LeaseSeconds, 0, tenantID)
+		task, ok, err := h.svc.ClaimTask(c.Request.Context(), workerID, commands, req.LeaseSeconds, wait, tenantID)
 		if err != nil {
 			claimErr = err
 			break
@@ -66,7 +59,7 @@ func (h *batchClaimTaskController) Handle(c *gin.Context) {
 		if !ok {
 			break
 		}
-		tasks = append(tasks, task)
+		tasks, wait = append(tasks, task), 0
 	}
 
 	if len(tasks) == 0 {
