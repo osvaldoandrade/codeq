@@ -84,8 +84,10 @@ func TestClusterCommandsSendTheirRequest(t *testing.T) {
 		},
 		{
 			[]string{"remove", "node-3", "--force"},
-			`{"id":"node-3","groups":2,"changed":true,"restart":"node-1"}`, "DELETE /v1/codeq/admin/cluster/members/node-3?force=true",
-			"node-1 goes on without node-3 when it starts the next time\ntell every node that is left the same about every lost member, restart all of them, and run this command again\n",
+			`{"id":"node-3","groups":2,"changed":true,"recovery":{"restart":"node-1","lost":["node-2","node-3"],"stay":["node-1"]}}`, "DELETE /v1/codeq/admin/cluster/members/node-3?force=true",
+			"node-1 goes on alone when it starts the next time and leaves node-2, node-3 behind, which must never come back with the old data directory\n" +
+				"give up every other lost member on node-1 as well, restart it, and run this command again; the others that are left follow when they start again\n" +
+				"do not restart node-1 if a node is left that is not named here: it has missed that one, which has to go on instead\n",
 		},
 		{[]string{"transfer"}, `{"id":"node-2","groups":1,"changed":true}`, "POST /v1/codeq/admin/cluster/transfer {}", "node-2 leads the shard group"},
 		{[]string{"transfer", "node-4"}, doneNode4, `POST /v1/codeq/admin/cluster/transfer {"to":"node-4"}`, "node-4 leads all 2 shard groups"},
@@ -122,8 +124,8 @@ func TestClusterMembersShowsEveryGroup(t *testing.T) {
 		t.Errorf("the request is %q", got[0])
 	}
 
-	url, _ = answers(t, `{"groups":[],"recovery":{"restart":"n1","lost":["n2","n3"]}}`)
-	if got := output(t, clusterArgs(url, "members")...); !strings.HasSuffix(got, "\nn1 goes on without n2, n3 when it starts the next time\n") {
+	url, _ = answers(t, `{"groups":[],"recovery":{"restart":"n1","lost":["n2","n3"],"stay":["n1","n4","n5"]}}`)
+	if got := output(t, clusterArgs(url, "members")...); !strings.HasSuffix(got, "\nn1 goes on with n4, n5 when it starts the next time and leaves n2, n3 behind, which must never come back with the old data directory\n") {
 		t.Errorf("codeq cluster members printed\n%s", got)
 	}
 }
@@ -202,7 +204,7 @@ func TestClusterCommandsCheckTheirArguments(t *testing.T) {
 // What a command needs to know to be used is in its help.
 func TestHelpOfTheClusterCommands(t *testing.T) {
 	for command, says := range map[string]string{
-		"": "codeq:operator", "add": "Start the node first, with raft.join", "remove": "Tell every node that is left",
+		"": "codeq:operator", "add": "Start the node first, with raft.join", "remove": "Ask one that names every node that is\nleft",
 	} {
 		if got := output(t, clusterArgs("http://localhost", append(strings.Fields(command), "--help")...)...); !strings.Contains(got, says) {
 			t.Errorf("codeq cluster %s --help does not say %q:\n%s", command, says, got)

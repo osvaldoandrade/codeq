@@ -61,7 +61,10 @@ type modelNode struct {
 	id, raftAddr, httpAddr string
 	report                 clusterversion.Report
 	cluster                string
-	down                   bool
+	// losses are the members that the cluster has gone on without, as far as the
+	// data of the node tells.
+	losses []string
+	down   bool
 	// deaf says that no log entry reaches the node, while it answers. lag is
 	// how often it has to be asked how far it is before it has the log.
 	deaf    bool
@@ -480,7 +483,7 @@ func (g modelGroups) View(context.Context) (node core.Node, err error) {
 			g.m.mu.Lock()
 			defer g.m.mu.Unlock()
 			n := g.m.nodes[g.node]
-			node = core.Node{ID: g.node, Cluster: n.cluster, Joining: n.joining}
+			node = core.Node{ID: g.node, Cluster: n.cluster, Losses: n.losses, Joining: n.joining}
 			for i := range g.m.groups {
 				node.Groups = append(node.Groups, g.m.view(g.node, i))
 			}
@@ -498,14 +501,18 @@ func (g modelGroups) Take(_ context.Context, group int, step core.Step) (after c
 	return after, err
 }
 
-func (g modelGroups) Admit(terms []uint64) {
-	g.m.mu.Lock()
-	defer g.m.mu.Unlock()
-	if len(terms) != len(g.m.groups) || slices.Contains(terms, 0) {
-		g.m.t.Errorf("%s is admitted by leaders of the terms %v", g.node, terms)
-	}
-	g.m.nodes[g.node].admitted = true
-	g.m.replicate()
+func (g modelGroups) Admit(w core.Welcome) error {
+	return g.do("admit", func() error {
+		g.m.mu.Lock()
+		defer g.m.mu.Unlock()
+		if len(w.Terms) != len(g.m.groups) || slices.Contains(w.Terms, 0) {
+			g.m.t.Errorf("%s is admitted by leaders of the terms %v", g.node, w.Terms)
+		}
+		n := g.m.nodes[g.node]
+		n.losses, n.admitted = w.Losses, true
+		g.m.replicate()
+		return nil
+	})
 }
 
 func (g modelGroups) Arrived() error {
@@ -529,6 +536,12 @@ func (g modelGroups) Stalled() (groups []core.Stalled, err error) {
 		}
 		return nil
 	})
+}
+
+func (g modelGroups) Losses() []string {
+	g.m.mu.Lock()
+	defer g.m.mu.Unlock()
+	return g.m.nodes[g.node].losses
 }
 
 func (g modelGroups) Recovery() (r core.Recovery, err error) {

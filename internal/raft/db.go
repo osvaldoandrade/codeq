@@ -46,11 +46,16 @@ type Config struct {
 	// LeaderHTTPAddr() returns the leader's HTTP URL so the status endpoint
 	// + smart clients can route writes directly to the leader.
 	HTTPAddr func(id string) string
-	// Joining says that the node has to be added to the group, by whoever leads
-	// it. Its directory was empty and it does not hold the state yet. It takes
-	// no part in the group before Admit, and none in elections before Arrive
-	// (joining).
-	Joining bool
+	// Waiting keeps the node out of the group. It gets no log before Admit, and
+	// takes no part in elections before Arrive (hearing).
+	Waiting bool
+	// Since is the first term of the group after it has gone on without members
+	// that were lost for good (Recover), and far above those from before. The node
+	// opens the group in that term at least, and refuses a request of an earlier
+	// one (hearing). So no entry from before the recovery has the term of one from
+	// after it, and logs that went different ways are never taken for the same. All
+	// that are left have to be given the same. Zero is a group that never did that.
+	Since uint64
 	// PeerDialAddrs maps every other peer ID to the address this node
 	// dials to reach it, in place of the peer's address in the replicated
 	// configuration (PeerAddrs). Optional; empty dials the configured
@@ -216,8 +221,7 @@ type DB struct {
 	opened time.Time
 	// contacts holds the last answer of every member while this node leads.
 	contacts *contacts
-	// joining is what this node may do in the group while it is being added.
-	joining joining
+	hearing  hearing
 
 	seq atomic.Uint64
 
@@ -340,7 +344,10 @@ func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, erro
 	if d.start, err = d.fsm.start(cfg.StoreMarks); err != nil {
 		return nil, fmt.Errorf("state machine: %w", err)
 	}
-	trans, err := d.openTransport()
+	if !cfg.Waiting {
+		d.hearing.arrive(cfg.Since)
+	}
+	trans, err := openHearing(cfg, &d.hearing)
 	if err != nil {
 		return nil, err
 	}
@@ -358,14 +365,6 @@ func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, erro
 
 	_ = ctx
 	return d, nil
-}
-
-// openTransport connects the node with the others, as far as it is to take part.
-func (d *DB) openTransport() (networkTransport, error) {
-	if d.cfg.Joining {
-		return openJoining(d.cfg, &d.joining)
-	}
-	return openTransport(d.cfg)
 }
 
 // raftFiles is what a voter keeps on disk for Raft itself.
@@ -397,11 +396,14 @@ func (d *DB) startRaft(files raftFiles) error {
 	// Raft still takes its position from the newest snapshot and hands out
 	// the log after it; the state machine skips what the store holds.
 	rcfg.NoSnapshotRestoreOnStart = d.start.Resumed != 0
-	if d.cfg.Joining {
+	if d.cfg.Waiting {
 		// What it reads in the log can be from a time when it had a vote.
 		rcfg.HeartbeatTimeout, rcfg.ElectionTimeout = never, never
 	}
 
+	if err := raiseTerm(files.stable, d.cfg.Since); err != nil {
+		return err
+	}
 	started := make(chan struct{})
 	files.logs.cut = d.cutOnceStarted(started)
 	if d.cfg.Bootstrap {

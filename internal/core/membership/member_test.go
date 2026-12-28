@@ -188,9 +188,9 @@ func TestCheckNode(t *testing.T) {
 		{"a node that was removed", []Group{three, three}, report(three, member), true},
 	} {
 		if tc.known {
-			tc.node.Cluster = "ours"
+			tc.node.Cluster, tc.node.Losses = "ours", []string{"n5"}
 		}
-		if err := fourth.CheckNode("ours", tc.ours, tc.node, addressIn); err != nil {
+		if err := fourth.CheckNode(Node{Cluster: "ours", Losses: []string{"n5"}, Groups: tc.ours}, tc.node, addressIn); err != nil {
 			t.Errorf("%s: %v", tc.name, err)
 		}
 	}
@@ -200,8 +200,13 @@ func TestCheckNode(t *testing.T) {
 		announced *AnnouncedAddressError
 		lostState *LostStateError
 		ownGroup  *OwnGroupError
+		past      *PastError
 		waits     *NotWaitingError
 	)
+	ours := func(n Node, losses ...string) Node {
+		n.Cluster, n.Losses = "ours", losses
+		return n
+	}
 	elsewhere := joining(report(Group{}, Group{}))
 	elsewhere.Groups[1].Address = "[::]:7001"
 	for _, tc := range []struct {
@@ -217,8 +222,11 @@ func TestCheckNode(t *testing.T) {
 		{"the same once it has read who votes", []Group{member, member}, joining(report(member, member)), &lostState, "votes in group 0 and its data directory was empty"},
 		{"a group of its own", []Group{three, three}, joining(report(Group{}, own)), &ownGroup, "its group 1 has members of its own (n0, n4)"},
 		{"a node that waits for another cluster", []Group{three, three}, report(Group{}, Group{}), &waits, "start it with raft.join and an empty data directory"},
+		{"a node that was left behind", []Group{three, three}, ours(report(member, member)), &past, "the cluster has gone on without n5, and its data directory is from before that; start it with an empty one"},
+		{"one that got a part of the state before that", []Group{three, three}, ours(joining(report(Group{}, half))), &past, "is from before that"},
+		{"one that has gone on without others", []Group{three, three}, ours(report(member, member), "n3", "n5"), &past, "its data directory has gone on without n3, and the cluster has not; start it with an empty one"},
 	} {
-		err := fourth.CheckNode("ours", tc.ours, tc.node, addressIn)
+		err := fourth.CheckNode(Node{Cluster: "ours", Losses: []string{"n5"}, Groups: tc.ours}, tc.node, addressIn)
 		if !errors.As(err, tc.as) || !errors.Is(err, domain.ErrMemberRefused) || !strings.HasPrefix(err.Error(), "n4 cannot join: ") || !strings.Contains(err.Error(), tc.text) {
 			t.Errorf("%s: %v, want %T that says %q", tc.name, err, tc.as, tc.text)
 		}
@@ -255,8 +263,8 @@ func TestCheckState(t *testing.T) {
 		}
 		return groups
 	}
-	welcome := NewWelcome("ours", []Group{{Term: 3, Fence: 50}, {Term: 4, Fence: 70}})
-	if welcome.Cluster != "ours" || !slices.Equal(welcome.Terms, []uint64{3, 4}) || !slices.Equal(welcome.Entries, []uint64{50, 70}) {
+	welcome := NewWelcome(Node{Cluster: "ours", Losses: []string{"n5"}, Groups: []Group{{Term: 3, Fence: 50}, {Term: 4, Fence: 70}}})
+	if welcome.Cluster != "ours" || !slices.Equal(welcome.Losses, []string{"n5"}) || !slices.Equal(welcome.Terms, []uint64{3, 4}) || !slices.Equal(welcome.Entries, []uint64{50, 70}) {
 		t.Fatalf("the welcome is %+v", welcome)
 	}
 	for _, groups := range []int{1, 2, 3} {

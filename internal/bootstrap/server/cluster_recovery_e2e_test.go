@@ -2,7 +2,7 @@ package server
 
 import (
 	"errors"
-	"io"
+	"fmt"
 	"net/http"
 	"os"
 	"slices"
@@ -30,15 +30,20 @@ func TestAClusterGoesOnWithoutItsQuorum(t *testing.T) {
 	three.stop()
 
 	// Nobody can tell a lost node from one that is cut off, so it is asked again.
-	two.handler.Store(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{"nodeId":"node-2"}`) }))
+	cluster := one.app.ClusterReport().ClusterID
+	isBack := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"nodeId":"node-2","clusterId":%q}`, cluster)
+	})
+	two.handler.Store(isBack)
 	if status, answer, _ := c.leaveBehind(one, two.id); status != http.StatusConflict || !strings.Contains(answer, "it answers at "+two.server.URL) {
 		t.Fatalf("a node that answers is left behind: %d %s", status, answer)
 	}
 	two.handler.Store(http.HandlerFunc(nil))
 	for _, lost := range []*versionNode{three, two} {
 		status, answer, outcome := c.leaveBehind(one, lost.id)
-		if want := (membership.Outcome{ID: lost.id, Groups: 2, Changed: true, Restart: one.id}); status != http.StatusAccepted || outcome != want {
-			t.Fatalf("leave %s behind: %d %s, want %+v", lost.id, status, answer, want)
+		if status != http.StatusAccepted || outcome.ID != lost.id || !outcome.Changed || outcome.Recovery == nil ||
+			outcome.Recovery.Restart != one.id || !slices.Contains(outcome.Recovery.Lost, lost.id) || !slices.Contains(outcome.Recovery.Stay, one.id) {
+			t.Fatalf("leave %s behind: %d %s", lost.id, status, answer)
 		}
 	}
 	if status, answer := c.operate(one, http.MethodDelete, pathMembers+"/"+two.id, nil, nil); status != http.StatusServiceUnavailable {
@@ -46,15 +51,19 @@ func TestAClusterGoesOnWithoutItsQuorum(t *testing.T) {
 	}
 	var overview membership.Overview
 	if status, answer := c.operate(one, http.MethodGet, pathMembers, nil, &overview); status != http.StatusOK || overview.Recovery == nil ||
-		overview.Recovery.Restart != one.id || !slices.Equal(overview.Recovery.Lost, []string{two.id, three.id}) || len(overview.Groups[1].Members) != 3 {
+		overview.Recovery.Restart != one.id || !slices.Equal(overview.Recovery.Lost, []string{two.id, three.id}) ||
+		!slices.Equal(overview.Recovery.Stay, []string{one.id}) || len(overview.Groups[1].Members) != 3 {
 		t.Errorf("the members before the restart: %d %s", status, answer)
 	}
 
-	// The first start dies between the two groups, and the next one goes on.
+	// The first start dies between the two groups. A lost node is back when the next
+	// one runs, and that comes too late: one group goes on without it already.
 	settings := raftSettings(one.app.Config)
 	one.stop()
-	recoverFirstGroup(t, one, settings)
+	beginRecovery(t, one, settings, two.id, three.id)
+	two.handler.Store(isBack)
 	c.start(one, current, c.configured(one, nil))
+	two.handler.Store(http.HandlerFunc(nil))
 	c.expectMembers(one, one)
 	if overview := c.members(one); overview.Recovery != nil {
 		t.Errorf("the recovery is still to come: %+v", overview.Recovery)
@@ -71,10 +80,11 @@ func TestAClusterGoesOnWithoutItsQuorum(t *testing.T) {
 	l.expectKept(t, five)
 }
 
-// Three of five nodes are lost. Of the two that are left each lacks the last
-// tasks of one shard group, so each has to be the leader of the other one's
-// group. Neither can be before both know that the lost ones do not count.
-func TestEverySurvivorIsToldWhoIsLost(t *testing.T) {
+// Three of five nodes are lost. Of the two that are left each lacks the last tasks
+// of one shard group, so each has to lead the group in which the other one is
+// behind. One is told of all three and starts again. It waits for the other one,
+// which was told of one and finds out about the rest.
+func TestThoseWhoAreLeftGoOnTogether(t *testing.T) {
 	c := newMemberCluster(t, 2, nil)
 	one, two, three := c.nodes[0], c.nodes[1], c.nodes[2]
 	four, five := c.newcomer("node-4", nil), c.newcomer("node-5", nil)
@@ -108,19 +118,37 @@ func TestEverySurvivorIsToldWhoIsLost(t *testing.T) {
 		}
 	}
 
-	for _, n := range left {
-		for _, lost := range []*versionNode{three, four, five} {
-			if status, answer, outcome := c.leaveBehind(n, lost.id); status != http.StatusAccepted || outcome.Restart != n.id {
-				t.Fatalf("%s leaves %s behind: %d %s", n.id, lost.id, status, answer)
+	lost := []*versionNode{three, four, five}
+	for n, told := range map[*versionNode][]*versionNode{one: lost, two: lost[:1]} {
+		for _, gone := range told {
+			if status, answer, outcome := c.leaveBehind(n, gone.id); status != http.StatusAccepted || outcome.Recovery.Restart != n.id {
+				t.Fatalf("%s leaves %s behind: %d %s", n.id, gone.id, status, answer)
 			}
 		}
 	}
-	for _, n := range left {
-		n.stop()
+	c.restart(one, current, c.configured(one, nil))
+	var (
+		awaiting *membership.AwaitingError
+		outdated *membership.OutdatedError
+	)
+	if err := one.app.CheckServing(); !errors.As(err, &awaiting) || !slices.Equal(awaiting.Nodes, []string{two.id}) {
+		t.Errorf("node-1 is the only one that goes on: %v", err)
 	}
-	for _, n := range left {
-		c.start(n, current, c.configured(n, nil))
+	if status, body := healthGet(t, one.server.URL, "/readyz"); status != http.StatusServiceUnavailable || !strings.Contains(body, `{"name":"membership","status":"failed"}`) {
+		t.Errorf("node-1 is ready: %d %s", status, body)
 	}
+	select {
+	case err := <-two.app.Fatal:
+		if !errors.As(err, &outdated) || !slices.Equal(outdated.Lost, []string{three.id, four.id, five.id}) {
+			t.Errorf("node-2 stops: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("node-2 does not notice that node-1 has gone on")
+	}
+	if one.leads() || two.leads() {
+		t.Error("somebody leads a group before both have gone on")
+	}
+	c.restart(two, current, c.configured(two, nil))
 	c.waitHeld(left, left)
 	for _, n := range left {
 		for _, id := range tasks {
@@ -129,12 +157,89 @@ func TestEverySurvivorIsToldWhoIsLost(t *testing.T) {
 			}
 		}
 	}
-	for _, lost := range []*versionNode{three, four, five} { // each has a record
-		if again := c.remove(two, lost.id); !again.Changed {
-			t.Errorf("nothing was left of %s: %+v", lost.id, again)
+	for _, gone := range lost { // each has a record
+		if again := c.remove(two, gone.id); !again.Changed {
+			t.Errorf("nothing was left of %s: %+v", gone.id, again)
 		}
 	}
 	c.expectMembers(two, one, two)
+}
+
+// The power returns after one of three nodes was told to go on without the other
+// two. Nobody has emptied their directories, so they are a quorum of the cluster
+// they know: they have a leader and take writes before the third node is there. It
+// keeps what it has, and the two stop as soon as it answers. While it runs they do
+// not start at all.
+func TestThoseLeftBehindStop(t *testing.T) {
+	c := newMemberCluster(t, 2, nil)
+	left, lost := c.nodes[0], c.nodes[1:]
+	kept := []string{c.createTask()}
+	c.waitHeld([]*versionNode{left}, c.nodes)
+	for _, n := range lost {
+		n.stop()
+	}
+	for _, n := range lost {
+		if status, answer, _ := c.leaveBehind(left, n.id); status != http.StatusAccepted {
+			t.Fatalf("leave %s behind: %d %s", n.id, status, answer)
+		}
+	}
+	c.restart(left, current, c.configured(left, nil))
+	for range 10 {
+		kept = append(kept, c.createTask())
+	}
+
+	var gone *membership.LeftBehindError
+	if err := c.tryStart(lost[0], current, c.configured(lost[0], nil)); !errors.As(err, &gone) || gone.ID != lost[0].id || gone.By != left.id {
+		t.Fatalf("a node that was left behind starts next to the one that has gone on: %v", err)
+	}
+
+	left.stop()
+	for _, n := range lost {
+		c.start(n, current, c.configured(n, nil))
+	}
+	var own struct {
+		ID string `json:"id"`
+	}
+	wait.Until(t, 30*time.Second, "the two that were left behind to take a write", func() bool {
+		status, _ := doJSON(t, t.Context(), http.MethodPost, lost[1].server.URL+pathTasks, fwdToken, map[string]any{keyCommand: fwdCommand, keyPayload: 1}, &own)
+		return status == http.StatusAccepted
+	})
+	c.start(left, current, c.configured(left, nil))
+	for _, n := range lost {
+		select {
+		case err := <-n.app.Fatal:
+			if !errors.As(err, &gone) || gone.ID != n.id || gone.By != left.id {
+				t.Errorf("%s stops: %v", n.id, err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatalf("%s goes on", n.id)
+		}
+		n.stop()
+	}
+	c.expectMembers(left, left)
+	holds := func(id string) int {
+		status, _ := doJSON(t, t.Context(), http.MethodGet, left.server.URL+pathTasks+"/"+id, fwdToken, nil, nil)
+		return status
+	}
+	for _, id := range kept {
+		if status := holds(id); status != http.StatusOK {
+			t.Errorf("a task of the node that has gone on: %d", status)
+		}
+	}
+	if status := holds(own.ID); status != http.StatusNotFound {
+		t.Errorf("a task of the two that were left behind: %d", status)
+	}
+
+	// With an empty directory a node is one like any other: it can start again, and
+	// leave and come back with its data.
+	again := lost[0]
+	c.loseDisk(again, left.server.URL)
+	c.add(left, again)
+	c.restart(again, current, c.configured(again, nil))
+	c.expectMembers(left, left, again)
+	c.change(left, http.MethodDelete, pathMembers+"/"+again.id+"?force=true", nil)
+	c.add(left, again)
+	c.expectMembers(left, left, again)
 }
 
 // shardCopy is what a node had in one of its shards at some time.
@@ -183,9 +288,9 @@ func (c *memberCluster) leaveBehind(through *versionNode, id string) (status int
 	return status, answer, outcome
 }
 
-// recoverFirstGroup does what a start does that dies after the first of two
-// groups.
-func recoverFirstGroup(t *testing.T, n *versionNode, settings raftpkg.Config) {
+// beginRecovery does what a start does that dies after the first of two groups has
+// gone on without the lost members.
+func beginRecovery(t *testing.T, n *versionNode, settings raftpkg.Config, lost ...string) {
 	t.Helper()
 	settings.Path = datadir.ShardPath(n.dir, 2, 0)
 	db, err := pebblestore.Open(pebblestore.Options{Path: settings.Path, FsyncOnCommit: true})
@@ -198,9 +303,13 @@ func recoverFirstGroup(t *testing.T, n *versionNode, settings raftpkg.Config) {
 		}
 	}()
 	settings.StoreMarks, settings.Applied = db.OpenMarks(), db.NoteApplied
-	plan, err := datadir.Recovery(db.Raw())
+	next := membership.History{Losses: lost, Stayed: []string{n.id}, Phase: membership.Recovering}
+	group, err := raftpkg.Stored(settings, db.Writer())
 	if err == nil {
-		err = raftpkg.Recover(settings, db.Writer(), plan.Groups[0].Servers)
+		err = datadir.BeginRecovery(db.Raw(), next)
+	}
+	if err == nil {
+		err = raftpkg.Recover(settings, db.Writer(), group.Only(next.Stayed))
 	}
 	if err != nil {
 		t.Fatal(err)

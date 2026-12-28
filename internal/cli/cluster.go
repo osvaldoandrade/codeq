@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -136,9 +137,10 @@ func clusterRemoveCmd(connect connector) *cobra.Command {
 			"The server refuses when too few members would be left to confirm a write. With --force it goes as far as\n" +
 			"the members that are left can still decide together, without one to spare.\n\n" +
 			"When so many members are lost for good that the others have no leader any more, --force tells the node at\n" +
-			"--base-url to go on without the lost member when it starts the next time. Tell every node that is left, for\n" +
-			"every lost member, and then restart all of them: each may have writes that the others lack. A lost node must\n" +
-			"never start again with the data it had.",
+			"--base-url to go on without the lost member when it starts the next time. Ask one that names every node that is\n" +
+			"left (codeq cluster members), give up every lost member there, and restart it within the hour. The others that\n" +
+			"are left stop as soon as they notice, and go on with it when they start again: each may have writes that the\n" +
+			"others lack, so the cluster waits for all of them. A lost node must never start again with the data it had.",
 		Example: "codeq cluster remove node-3",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -162,9 +164,11 @@ func clusterRemoveCmd(connect connector) *cobra.Command {
 func printRemoval(out io.Writer, outcome membership.Outcome, requests int) error {
 	var err error
 	switch {
-	case outcome.Restart != "":
-		_, err = fmt.Fprintf(out, "%[1]s is still a member: the cluster has lost its quorum, and %[2]s goes on without %[1]s when it starts the next time\n"+
-			"tell every node that is left the same about every lost member, restart all of them, and run this command again\n", outcome.ID, outcome.Restart)
+	case outcome.Recovery != nil:
+		_, err = fmt.Fprintf(out, "%[1]s is still a member, because the cluster has lost its quorum\n%[3]s\n"+
+			"give up every other lost member on %[2]s as well, restart it, and run this command again; the others that are left follow when they start again\n"+
+			"do not restart %[2]s if a node is left that is not named here: it has missed that one, which has to go on instead\n",
+			outcome.ID, outcome.Recovery.Restart, toCome(outcome.Recovery))
 	case !outcome.Changed && requests == 1:
 		_, err = fmt.Fprintf(out, "nothing to do: the cluster has no member %s\n", outcome.ID)
 	default:
@@ -294,8 +298,18 @@ func printMembers(out io.Writer, overview membership.Overview) error {
 	if err := table.Flush(); err != nil || overview.Recovery == nil {
 		return err
 	}
-	_, err := fmt.Fprintf(out, "%s goes on without %s when it starts the next time\n", overview.Recovery.Restart, strings.Join(overview.Recovery.Lost, ", "))
+	_, err := fmt.Fprintln(out, toCome(overview.Recovery))
 	return err
+}
+
+// toCome says what a node does when it starts the next time.
+func toCome(r *membership.Planned) string {
+	with := "alone"
+	if others := slices.DeleteFunc(slices.Clone(r.Stay), func(id string) bool { return id == r.Restart }); len(others) > 0 {
+		with = "with " + strings.Join(others, ", ")
+	}
+	return fmt.Sprintf("%s goes on %s when it starts the next time and leaves %s behind, which must never come back with the old data directory",
+		r.Restart, with, strings.Join(r.Lost, ", "))
 }
 
 func role(m membership.MemberOverview) string {

@@ -235,7 +235,7 @@ func TestAStartingNodeComparesClustersWithItsPeers(t *testing.T) {
 				cfg: cfg, logger: logger, bgCtx: t.Context(), directory: directory, peers: peerversion.New(directory.Of, nil),
 				member: newClusterMember(cfg, tc.own, clusterversion.NewGate(), nil, logger),
 			}
-			err := rt.checkPeers()
+			_, err := rt.checkPeers()
 			var foreign *clusterversion.ForeignClusterError
 			switch {
 			case tc.refused == "" && err != nil:

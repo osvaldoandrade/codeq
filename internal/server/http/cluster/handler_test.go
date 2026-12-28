@@ -77,7 +77,11 @@ func (s *fakeService) RemoveLost(_ context.Context, id, by string) (membership.O
 		return membership.Outcome{}, false, nil
 	}
 	s.got = asked{id: id, by: by}
-	return membership.Outcome{ID: id, Groups: 2, Changed: true, Restart: s.restart}, s.err == nil, s.err
+	outcome := membership.Outcome{ID: id, Groups: 2, Changed: true}
+	if s.restart != "" {
+		outcome.Recovery = &membership.Planned{Restart: s.restart, Lost: []string{id}, Stay: []string{s.restart}}
+	}
+	return outcome, s.err == nil, s.err
 }
 
 func (s *fakeService) Transfer(_ context.Context, to, by string) (membership.Outcome, error) {
@@ -234,7 +238,7 @@ func TestAForcedRemovalWithoutAQuorum(t *testing.T) {
 		status  int
 		answer  string
 	}{
-		"it has to start again":  {fakeService{lost: true, restart: "n1"}, "?force=true", http.StatusAccepted, `"restart":"n1"`},
+		"it has to start again":  {fakeService{lost: true, restart: "n1"}, "?force=true", http.StatusAccepted, `"recovery":{"restart":"n1","lost":["n4"],"stay":["n1"]}`},
 		"nothing is left to do":  {fakeService{lost: true}, "?force=true", http.StatusOK, `{"id":"n4","groups":2,"changed":true}`},
 		"during an upgrade":      {fakeService{lost: true, restart: "n1", upgrading: domain.ErrFeatureUnavailable}, "?force=true", http.StatusAccepted, `"restart":"n1"`},
 		"the member is not lost": {fakeService{lost: true, err: &membership.NotLostError{ID: "n4", Reason: "it answers"}}, "?force=true", http.StatusConflict, `"error":"member_refused"`},

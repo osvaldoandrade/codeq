@@ -33,30 +33,30 @@ func TestLostMembersAreLeftBehind(t *testing.T) {
 		}
 		time.Sleep(core.LostAfter)
 		for _, step := range []struct {
-			lost string
-			want core.Outcome
-			all  []string
+			lost      string
+			want      core.Outcome
+			all, stay []string
 		}{
-			{"n3", core.Outcome{ID: "n3", Groups: 2, Changed: true, Restart: "n1"}, []string{"n3"}},
-			{"n3", core.Outcome{ID: "n3", Groups: 2, Restart: "n1"}, []string{"n3"}},
-			{"n2", core.Outcome{ID: "n2", Groups: 2, Changed: true, Restart: "n1"}, []string{"n2", "n3"}},
-			{"n9", core.Outcome{ID: "n9", Groups: 2}, []string{"n2", "n3"}},
+			{"n3", core.Outcome{ID: "n3", Groups: 2, Changed: true, Recovery: &core.Planned{}}, []string{"n3"}, []string{"n1", "n2"}},
+			{"n3", core.Outcome{ID: "n3", Groups: 2, Recovery: &core.Planned{}}, []string{"n3"}, []string{"n1", "n2"}},
+			{"n2", core.Outcome{ID: "n2", Groups: 2, Changed: true, Recovery: &core.Planned{}}, []string{"n2", "n3"}, []string{"n1"}},
+			{"n9", core.Outcome{ID: "n9", Groups: 2}, []string{"n2", "n3"}, []string{"n1"}},
 		} {
+			time.Sleep(50 * time.Minute) // an order counts for an hour, and the next one renews it
+			toCome := &core.Planned{Restart: "n1", Lost: step.all, Stay: step.stay}
+			if step.want.Recovery != nil {
+				step.want.Recovery = toCome
+			}
 			o, planned, err := s.RemoveLost(t.Context(), step.lost, "ops")
-			if !planned || err != nil || o != step.want {
+			if !planned || err != nil || !reflect.DeepEqual(o, step.want) {
 				t.Errorf("remove %s: %+v, %v, %v; want %+v", step.lost, o, planned, err, step.want)
 			}
 			overview, err := s.Members(t.Context())
-			if want := (&core.Planned{Restart: "n1", Lost: step.all}); err != nil || !reflect.DeepEqual(overview.Recovery, want) {
-				t.Errorf("after %s the overview says %+v (%v), want %+v", step.lost, overview.Recovery, err, want)
+			if err != nil || !reflect.DeepEqual(overview.Recovery, toCome) {
+				t.Errorf("after %s the overview says %+v (%v), want %+v", step.lost, overview.Recovery, err, toCome)
 			}
 		}
-		for i, g := range m.nodes["n1"].recovery.Groups {
-			if len(g.Servers) != 1 || g.Servers[0].ID != "n1" {
-				t.Errorf("group %d goes on with %+v", i, g.Servers)
-			}
-		}
-		if got := events(log); !slices.Equal(got, []string{eventRecoveryPlanned, eventRecoveryPlanned}) {
+		if got := events(log); !slices.Equal(got, []string{eventRecoveryPlanned, eventRecoveryPlanned, eventRecoveryPlanned}) {
 			t.Errorf("the log has %q", got)
 		}
 
@@ -98,7 +98,7 @@ func TestAMemberThatAnswersIsNotLost(t *testing.T) {
 		}
 		// Nobody can be asked without an address, and the operator insists.
 		s.Address = func(string) string { return "" }
-		if o, planned, err := s.RemoveLost(t.Context(), "n2", "ops"); !planned || err != nil || o.Restart != "n1" {
+		if o, planned, err := s.RemoveLost(t.Context(), "n2", "ops"); !planned || err != nil || o.Recovery == nil || o.Recovery.Restart != "n1" {
 			t.Errorf("remove a member without an address: %+v, %v, %v", o, planned, err)
 		}
 	})

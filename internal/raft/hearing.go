@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -12,24 +13,33 @@ import (
 	hraft "github.com/hashicorp/raft"
 )
 
-// joining keeps a node that has to be added to a group (Config.Joining) out of
-// the decisions of that group until it holds the state.
+// hearing decides which requests of the other nodes this one hears.
 //
-// The node may have been a voter that lost its data directory. It has forgotten
-// in which term it was, whom it voted for and which entries it has confirmed, and
-// not everybody knows that. A member that was away for a while still counts its
-// vote, and so does the beginning of the log that it gets. Its vote could elect a
-// leader without an entry that counts as written because this node had it. Its
-// answers could keep a leader of an earlier term in office, one that stood still
-// for a while, next to the real one. And it could take itself for the only voter
-// there is.
+// A node that has to be added to a group may have been a voter that lost its data
+// directory. It has forgotten in which term it was, whom it voted for and which
+// entries it has confirmed, and not everybody knows that. A member that was away
+// for a while still counts its vote, and so does the beginning of the log that it
+// gets. Its vote could elect a leader without an entry that counts as written
+// because this node had it. Its answers could keep a leader of an earlier term in
+// office, one that stood still for a while, next to the real one. And it could
+// take itself for the only voter there is.
 //
-// So it is down, as far as the others can tell, until it is admitted. Then it
-// gets the log, from the leaders of that day on. It votes and stands for election
-// once it has arrived.
-type joining struct {
-	// since is the first term whose leader the node follows. It is zero until
-	// the node is admitted.
+// So it waits (Config.Waiting). It is down, as far as the others can tell, until
+// it is admitted. Then it gets the log, from the leaders of that day on. It votes
+// and stands for election once it has arrived.
+//
+// A group that has gone on without members that were lost for good (Recover) has
+// to be deaf to them. They can come back with the data they had, and nobody has to
+// do anything for that: the power returns, and they start. They are a quorum of
+// the group they know, so one of them leads, and it sends its log to whoever is
+// left as well. hashicorp/raft follows the leader of a later term whoever it is,
+// and drops what that one does not have: everything since the recovery. So the
+// terms go on far above those from before (Config.Since), and a request of an
+// earlier one is refused. The refusal does not say the term. Whoever learned it
+// would go on from there.
+type hearing struct {
+	// since is the first term whose requests the node hears. It is zero while the
+	// node waits and is not admitted.
 	since   atomic.Uint64
 	arrived atomic.Bool
 }
@@ -38,22 +48,32 @@ type joining struct {
 const never = 100 * 365 * 24 * time.Hour
 
 var (
-	errNoElections   = errors.New("this node is being added to the group and takes no part in elections before it holds the state")
-	errEarlierLeader = errors.New("this node is being added to the group and follows no leader from before that")
+	errNoElections = errors.New("this node takes no part in elections of the group yet")
+	errEarlierTerm = errors.New("the request is from before this node was added to the group, or from before the group went on without members that were lost for good")
 )
 
-// Admit lets a node that was opened with Config.Joining receive the log of the
-// group, from the leader of the given term and from later ones.
-func (d *DB) Admit(term uint64) {
-	since := &d.joining.since
-	for before := since.Load(); before < term && !since.CompareAndSwap(before, term); before = since.Load() {
+// Admit lets a node that waits receive the log of the group, from the leader of
+// the given term and from later ones.
+func (d *DB) Admit(term uint64) { d.hearing.from(term) }
+
+// from raises the first term that the node hears.
+func (h *hearing) from(term uint64) {
+	for before := h.since.Load(); before < term && !h.since.CompareAndSwap(before, term); before = h.since.Load() {
 	}
 }
 
-// Arrive makes a node that was opened with Config.Joining a member like any
-// other. The caller knows that it holds the state of the group.
+// arrive ends the wait. A node that was never admitted hears the terms from since
+// on.
+func (h *hearing) arrive(since uint64) {
+	h.from(since)
+	h.arrived.Store(true)
+}
+
+// Arrive makes a node that waits a member like any other. The caller knows that it
+// holds the state of the group, or that the others it had to wait for hold the same
+// one.
 func (d *DB) Arrive() error {
-	d.joining.arrived.Store(true)
+	d.hearing.arrive(d.cfg.Since)
 	settings := d.raft.ReloadableConfig()
 	settings.HeartbeatTimeout, settings.ElectionTimeout = d.cfg.heartbeat(), d.cfg.election()
 	if err := d.raft.ReloadConfig(settings); err != nil {
@@ -63,26 +83,37 @@ func (d *DB) Arrive() error {
 }
 
 // admitted reports whether other nodes can reach this one.
-func (j *joining) admitted() bool { return j.since.Load() != 0 || j.arrived.Load() }
+func (h *hearing) admitted() bool { return h.since.Load() != 0 || h.arrived.Load() }
 
-// refuses returns why the node takes no part in a request, or nil.
-func (j *joining) refuses(request any) error {
-	if j.arrived.Load() {
-		return nil
-	}
-	var term uint64
-	switch r := request.(type) {
-	case *hraft.AppendEntriesRequest:
-		term = r.Term
-	case *hraft.InstallSnapshotRequest:
-		term = r.Term
-	default:
+// refuses returns why the node does not hear a request, or nil.
+func (h *hearing) refuses(request any) error {
+	arrived, since := h.arrived.Load(), h.since.Load()
+	term, election := termOf(request)
+	switch {
+	case election && !arrived:
 		return errNoElections
-	}
-	if since := j.since.Load(); since == 0 || term < since {
-		return errEarlierLeader
+	case since == 0 && !arrived, term < since:
+		return errEarlierTerm
 	}
 	return nil
+}
+
+// termOf returns the term in which a request was sent, and whether the request is
+// about an election.
+func termOf(request any) (term uint64, election bool) {
+	switch r := request.(type) {
+	case *hraft.AppendEntriesRequest:
+		return r.Term, false
+	case *hraft.InstallSnapshotRequest:
+		return r.Term, false
+	case *hraft.RequestVoteRequest:
+		return r.Term, true
+	case *hraft.RequestPreVoteRequest:
+		return r.Term, true
+	}
+	// A leader that hands over does not say its term. It asks for an election, and
+	// that one is held in the group as this node knows it.
+	return math.MaxUint64, true
 }
 
 // waitingLayer hangs up on every other node until this one is admitted. A

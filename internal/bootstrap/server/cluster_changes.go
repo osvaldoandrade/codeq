@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 
 	pebbledb "github.com/cockroachdb/pebble"
@@ -79,6 +80,9 @@ func (g shardGroups) Self() string { return g.rt.cfg.Raft.SelfID }
 // Count returns how many groups there are.
 func (g shardGroups) Count() int { return len(g.rt.raftNodes) }
 
+// Losses returns the members that the cluster has gone on without.
+func (g shardGroups) Losses() []string { return g.rt.member.history().Losses }
+
 // Leader returns who leads a group as far as this node knows, or "".
 func (g shardGroups) Leader(group int) string {
 	node := g.rt.raftNodes[group]
@@ -92,7 +96,7 @@ func (g shardGroups) Leader(group int) string {
 // View returns the part of this node in every group.
 func (g shardGroups) View(ctx context.Context) (membership.Node, error) {
 	node := membership.Node{
-		ID: g.Self(), Cluster: g.rt.member.membership.ID(), Joining: g.rt.joining.Load(),
+		ID: g.Self(), Cluster: g.rt.member.membership.ID(), Losses: g.Losses(), Joining: g.rt.joining.Load(),
 		Groups: make([]membership.Group, g.Count()),
 	}
 	var asked sync.WaitGroup
@@ -112,12 +116,21 @@ func (g shardGroups) Take(ctx context.Context, group int, step membership.Step) 
 	return g.rt.raftNodes[group].Take(ctx, group, step)
 }
 
-// Admit lets this node get the log of every group, from the leader of the given
-// term on.
-func (g shardGroups) Admit(terms []uint64) {
-	for i, group := range g.rt.raftNodes {
-		group.Admit(terms[i])
+// Admit lets this node get the log of every group, from the leader of the term in
+// the welcome on. What it gets is from the history of the cluster, so it keeps that
+// first.
+func (g shardGroups) Admit(w membership.Welcome) error {
+	if !slices.Equal(w.Losses, g.Losses()) {
+		h := membership.History{Losses: w.Losses}
+		if err := g.rt.dbs[0].WhileOpen(func(first *pebbledb.DB) error { return datadir.KeepHistory(first, h) }); err != nil {
+			return err
+		}
+		g.rt.member.setHistory(h)
 	}
+	for i, group := range g.rt.raftNodes {
+		group.Admit(w.Terms[i])
+	}
+	return nil
 }
 
 // Arrived says that this node holds the state of the cluster it joins. From here

@@ -2,6 +2,7 @@ package membership
 
 import (
 	"context"
+	"time"
 
 	core "github.com/osvaldoandrade/codeq/internal/core/membership"
 )
@@ -51,15 +52,12 @@ func (s *Service) leaveBehind(ctx context.Context, id, by string, groups []core.
 	if err != nil {
 		return core.Outcome{}, err
 	}
-	next, changed, err := earlier.Without(id, s.Groups.Self(), groups)
+	next, changed, err := earlier.Without(id, s.Groups.Self(), groups, time.Now())
 	if err != nil {
 		return core.Outcome{}, err
 	}
 	outcome := core.Outcome{ID: id, Groups: s.Groups.Count(), Changed: changed}
-	if next.Leaves(id) {
-		outcome.Restart = s.Groups.Self()
-	}
-	if !changed {
+	if !next.Leaves(id) {
 		return outcome, nil
 	}
 	if err := s.gone(ctx, id); err != nil {
@@ -68,8 +66,9 @@ func (s *Service) leaveBehind(ctx context.Context, id, by string, groups []core.
 	if err := s.Groups.Plan(next); err != nil {
 		return core.Outcome{}, err
 	}
+	outcome.Recovery = s.toCome(next, groups)
 	s.Logger.WarnContext(ctx, "the quorum is lost; this node goes on without the lost members when it starts the next time",
-		"event", eventRecoveryPlanned, "lost", next.Lost, "by", by)
+		"event", eventRecoveryPlanned, "lost", next.Lost, "stay", outcome.Recovery.Stay, "by", by)
 	return outcome, nil
 }
 
@@ -83,7 +82,7 @@ func (s *Service) gone(ctx context.Context, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, reportTimeout)
 	defer cancel()
 	if report, err := s.Nodes.Version(ctx, addr); err == nil {
-		return core.CheckLost(id, addr, report)
+		return core.CheckLost(id, addr, s.Cluster().ID, report)
 	}
 	return nil // no answer is what a lost node gives
 }
@@ -96,8 +95,12 @@ func (s *Service) planned() (*core.Planned, error) {
 		return nil, err
 	}
 	groups, err := s.Groups.Stalled()
-	if err != nil || !plan.Fits(core.Ends(groups)) {
+	if err != nil || plan.Void(core.Ends(groups), time.Now()) != "" {
 		return nil, err
 	}
-	return &core.Planned{Restart: s.Groups.Self(), Lost: plan.Lost}, nil
+	return s.toCome(plan, groups), nil
+}
+
+func (s *Service) toCome(plan core.Recovery, groups []core.Stalled) *core.Planned {
+	return &core.Planned{Restart: s.Groups.Self(), Lost: plan.Lost, Stay: core.Staying(groups, plan.Lost)}
 }

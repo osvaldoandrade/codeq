@@ -53,9 +53,9 @@ type shardHealth interface {
 }
 
 // newReadiness builds what GET /readyz checks: every local Pebble shard
-// answers a read and, in Raft mode, this node is a member of its cluster and
-// every local group knows a leader. A node without Raft, with one shard or
-// several, checks storage only.
+// answers a read and, in Raft mode, this node is a member of its cluster, waits
+// for nobody to go on after a loss, and every local group knows a leader. A node
+// without Raft, with one shard or several, checks storage only.
 func (rt *pebbleRuntime) newReadiness(groups []RaftGroupStatus) *readiness.State {
 	shards := make([]shardHealth, len(rt.dbs))
 	for i, db := range rt.dbs {

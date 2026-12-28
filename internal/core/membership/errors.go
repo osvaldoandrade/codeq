@@ -102,6 +102,82 @@ func (e *SettingError) Error() string {
 // Unwrap gives the error the code domain.ErrMemberRefused.
 func (e *SettingError) Unwrap() error { return domain.ErrMemberRefused.Withf("%s", e.Error()) }
 
+// LeftBehindError reports a node that the cluster has gone on without. It was given
+// up for lost, or had no vote, and has come back with the data it had.
+type LeftBehindError struct {
+	ID string
+	// By is a node that has gone on without it.
+	By string
+}
+
+func (e *LeftBehindError) Error() string {
+	return fmt.Sprintf("%s has gone on without %s after the cluster had lost its quorum for good, and what %s has written since is not in the cluster: "+
+		"it takes part again once it has an empty data directory and was added", e.By, e.ID, e.ID)
+}
+
+// OutdatedError reports a node that has not gone on without lost members when the
+// others did.
+type OutdatedError struct {
+	Lost []string
+}
+
+func (e *OutdatedError) Error() string {
+	return fmt.Sprintf("the cluster has gone on without %s after it had lost its quorum for good: this node has to start again to do the same", strings.Join(e.Lost, ", "))
+}
+
+// AwaitingError reports a node that has gone on without lost members and takes no
+// part yet, because others that stay have not said the same.
+type AwaitingError struct {
+	Nodes []string
+}
+
+func (e *AwaitingError) Error() string {
+	return fmt.Sprintf("this node has gone on without the members that were lost for good and waits until %s does the same", strings.Join(e.Nodes, ", "))
+}
+
+// Unwrap gives the error the code domain.ErrLeaderUnavailable: the cluster has no
+// leader before that.
+func (e *AwaitingError) Unwrap() error { return domain.ErrLeaderUnavailable.Withf("%s", e.Error()) }
+
+// DividedError reports two nodes of a cluster that do not go on without its lost
+// members together, because each knows other members.
+type DividedError struct {
+	// ID is the node that does not go on, and Stay who it would go on with. Other
+	// has gone on already, with OtherStay.
+	ID        string
+	Stay      []string
+	Other     string
+	OtherStay []string
+}
+
+func (e *DividedError) Error() string {
+	return fmt.Sprintf("%s has gone on without the members that were lost for good, with %s, and %s would with %s: one of the two has missed a change of the members and has to be given up",
+		e.Other, someOrNobody(e.OtherStay), e.ID, someOrNobody(e.Stay))
+}
+
+func someOrNobody(ids []string) string {
+	if len(ids) == 0 {
+		return "nobody"
+	}
+	return strings.Join(ids, ", ")
+}
+
+// PastError reports a node whose data directory is from the cluster, and from
+// before that has gone on without lost members, or from a part of the cluster that
+// has gone on without others.
+type PastError struct {
+	// Theirs are the losses that the node knows of, and Ours the ones of the
+	// cluster.
+	Theirs, Ours []string
+}
+
+func (e *PastError) Error() string {
+	if missed := beyond(e.Ours, e.Theirs); len(missed) > 0 {
+		return fmt.Sprintf("the cluster has gone on without %s, and its data directory is from before that; start it with an empty one", strings.Join(missed, ", "))
+	}
+	return fmt.Sprintf("its data directory has gone on without %s, and the cluster has not; start it with an empty one", strings.Join(beyond(e.Theirs, e.Ours), ", "))
+}
+
 // UndialableMemberError refuses a second member while the first one is known
 // by an address that only it can use.
 type UndialableMemberError struct {

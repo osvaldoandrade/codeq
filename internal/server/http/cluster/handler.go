@@ -130,7 +130,7 @@ func (h *Handler) RemoveLost(c *gin.Context) {
 	switch {
 	case err != nil:
 		apierror.Write(c, err)
-	case planned && outcome.Restart != "":
+	case planned && outcome.Recovery != nil:
 		c.AbortWithStatusJSON(http.StatusAccepted, outcome)
 	case planned:
 		c.AbortWithStatusJSON(http.StatusOK, outcome)

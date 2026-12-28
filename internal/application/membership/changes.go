@@ -83,7 +83,7 @@ func (o *operation) admit(ctx context.Context, m core.Member, addrs []string) ([
 	if err != nil {
 		return nil, err
 	}
-	if err := m.CheckNode(o.cluster.ID, groups, node, func(group int) string { return addrs[group] }); err != nil {
+	if err := m.CheckNode(o.clusterOf(groups), node, func(group int) string { return addrs[group] }); err != nil {
 		return nil, err
 	}
 	for i, g := range groups {
@@ -92,6 +92,11 @@ func (o *operation) admit(ctx context.Context, m core.Member, addrs []string) ([
 		}
 	}
 	return groups, nil
+}
+
+// clusterOf returns the cluster with its groups as their leaders see them.
+func (o *operation) clusterOf(groups []core.Group) core.Node {
+	return core.Node{Cluster: o.cluster.ID, Losses: o.Groups.Losses(), Groups: groups}
 }
 
 // record writes the record of the new member. It comes first, so that every
@@ -155,7 +160,7 @@ func (o *operation) awaitState(ctx context.Context, m core.Member) error {
 	if err != nil {
 		return err
 	}
-	welcome := core.NewWelcome(o.cluster.ID, began)
+	welcome := core.NewWelcome(o.clusterOf(began))
 	return o.insist(ctx, func() (bool, error) {
 		// The leaders first: what they have by then the member may have later.
 		leaders, err := o.leading(ctx)

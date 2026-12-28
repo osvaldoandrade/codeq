@@ -64,10 +64,12 @@ type Groups interface {
 	// after it.
 	Take(ctx context.Context, group int, step core.Step) (core.Group, error)
 	// Admit lets this node take part in the groups as one that is being added:
-	// it gets the log, from the leader of the given term in each group on.
+	// it gets the log from the leaders that the welcome tells it to follow.
 	// Arrived ends that, and what core.Node.Joining says with it.
-	Admit(terms []uint64)
+	Admit(w core.Welcome) error
 	Arrived() error
+	// Losses returns what core.Node.Losses says about this node.
+	Losses() []string
 	// Stalled returns what this node knows about every group when it hears no
 	// leader, and since when.
 	Stalled() ([]core.Stalled, error)
@@ -167,7 +169,9 @@ func (s *Service) Welcome(ctx context.Context, w core.Welcome) (core.Node, error
 		return node, nil
 	}
 	if !w.Held(node) {
-		s.Groups.Admit(w.Terms)
+		if err := s.Groups.Admit(w); err != nil {
+			return core.Node{}, err
+		}
 		return node, nil
 	}
 	if err := s.Groups.Arrived(); err != nil {

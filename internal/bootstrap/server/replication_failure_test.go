@@ -122,6 +122,7 @@ const (
 func (failingGroup) Self() string      { return "node-1" }
 func (failingGroup) Count() int        { return 1 }
 func (failingGroup) Leader(int) string { return "node-1" }
+func (failingGroup) Losses() []string  { return nil }
 
 func (failingGroup) View(context.Context) (membership.Node, error) {
 	return membership.Node{ID: "node-1", Cluster: failingCluster, Groups: []membership.Group{{Leader: "node-1"}}}, nil

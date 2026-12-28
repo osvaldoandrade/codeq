@@ -325,7 +325,8 @@ func (rt *pebbleRuntime) openRaft() error {
 	}
 	rt.directory = memberaddr.New(pebblestore.NewMemberStore(rt.dbs[0]).All, rt.cfg.Raft.PeerHTTPAddrs, rt.logger)
 	rt.peers = peerversion.New(rt.directory.Of, rt.tls.dialPeers(peerversion.DialTimeout))
-	if err := rt.checkPeers(); err != nil {
+	peers, err := rt.checkPeers()
+	if err != nil {
 		return err
 	}
 	if err := rt.readJoining(); err != nil {
@@ -334,7 +335,7 @@ func (rt *pebbleRuntime) openRaft() error {
 	retain := rt.snapshotRetain()
 	metrics.RaftSnapshotRetain.Set(float64(retain))
 	groups := rt.raftConfigs(retain)
-	if err := rt.recoverGroups(groups); err != nil {
+	if err := rt.openHistory(groups, peers); err != nil {
 		return err
 	}
 	mux, err := openMuxAcceptor(rt.cfg, rt.tls.raft, rt.logger)
@@ -478,7 +479,6 @@ func (rt *pebbleRuntime) raftConfigs(snapshotRetain int) []raftpkg.Config {
 		raftCfg.Logger = rt.logger.With("shard", i)
 		raftCfg.Path = shardDataPath(rt.pc, i)
 		raftCfg.HTTPAddr = rt.directory.Of
-		raftCfg.Joining = rt.joining.Load()
 		// Resolved by snapshotRetain; zero selects the raft package default (2).
 		raftCfg.SnapshotRetain = snapshotRetain
 		raftCfg.StoreMarks = shardDB.OpenMarks()
@@ -974,6 +974,7 @@ func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.Schedu
 	rt.startStorageMonitor()
 	rt.startRaiser()
 	rt.watchStanding()
+	rt.followHistory()
 	return app, nil
 }
 

@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
@@ -43,7 +44,12 @@ func (rt *pebbleRuntime) standing() membership.Standing {
 }
 
 // checkServing returns why this node must not serve requests, or nil.
-func (rt *pebbleRuntime) checkServing() error { return membership.CheckServing(rt.standing()) }
+func (rt *pebbleRuntime) checkServing() error {
+	if err := rt.member.checkTogether(); err != nil {
+		return err
+	}
+	return membership.CheckServing(rt.standing())
+}
 
 // requireMember answers 503 while the node must not serve requests.
 func requireMember(check func() error) gin.HandlerFunc {
@@ -192,15 +198,15 @@ func muxAdvertiseAddr(cfg *config.Config) string {
 // checkJoin decides from what the members of raft.join say whether this build
 // can run in their cluster. A node that is refused here would be refused when
 // it is added; it is told now, before it waits for that.
-func (rt *pebbleRuntime) checkJoin(members []peerReport) error {
+func (rt *pebbleRuntime) checkJoin(members map[string]clusterversion.Report) error {
 	answered := false
-	for _, m := range members {
-		if m.ClusterID == "" {
+	for _, member := range slices.Sorted(maps.Keys(members)) {
+		if members[member].ClusterID == "" {
 			continue // a node that waits itself, or an older release
 		}
 		answered = true
-		if err := rt.member.build.Check(m.Current); err != nil {
-			return fmt.Errorf("this node cannot join the cluster of %s: %w", m.peer, err)
+		if err := rt.member.build.Check(members[member].Current); err != nil {
+			return fmt.Errorf("this node cannot join the cluster of %s: %w", member, err)
 		}
 	}
 	if !answered {

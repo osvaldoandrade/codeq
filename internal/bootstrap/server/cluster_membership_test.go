@@ -117,7 +117,7 @@ func TestAJoiningNodeAsksTheMembersWhetherItCanRun(t *testing.T) {
 				cfg: cfg, logger: logger, bgCtx: t.Context(), directory: directory, peers: peerversion.New(directory.Of, nil),
 				member: newClusterMember(cfg, tc.own, clusterversion.NewGate(), nil, logger),
 			}
-			err := rt.checkPeers()
+			_, err := rt.checkPeers()
 			if (err != nil) != (tc.refused != nil) || err != nil && !errors.As(err, tc.refused) {
 				t.Fatalf("error = %v, want %T", err, tc.refused)
 			}

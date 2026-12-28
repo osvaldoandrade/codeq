@@ -113,13 +113,16 @@ func (d *DB) Configuration() ([]Member, error) {
 	if err := f.Error(); err != nil {
 		return nil, fmt.Errorf("raft configuration: %w", err)
 	}
-	servers := f.Configuration().Servers
-	members := make([]Member, len(servers))
-	for i, s := range servers {
+	return membersOf(f.Configuration()), nil
+}
+
+func membersOf(c hraft.Configuration) []Member {
+	members := make([]Member, len(c.Servers))
+	for i, s := range c.Servers {
 		members[i] = Member{ID: string(s.ID), Addr: string(s.Address), Voter: s.Suffrage == hraft.Voter}
 	}
 	slices.SortFunc(members, func(a, b Member) int { return strings.Compare(a.ID, b.ID) })
-	return members, nil
+	return members
 }
 
 // member returns the member with an ID, if the group has it.

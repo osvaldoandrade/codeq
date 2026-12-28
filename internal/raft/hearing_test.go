@@ -23,7 +23,7 @@ func (v *raftVoter) loseDisk(t *testing.T) {
 	if err := errors.Join(os.RemoveAll(v.cfg.Path), os.MkdirAll(v.statePath(), 0o700)); err != nil {
 		t.Fatal(err)
 	}
-	v.cfg.Bootstrap, v.cfg.Joining = false, true
+	v.cfg.Bootstrap, v.cfg.Waiting, v.cfg.Since = false, true, 0
 }
 
 // awaitAsked waits until somebody has sent a voter a few more requests. It returns
@@ -234,9 +234,9 @@ func says(err, reason error) bool { return err != nil && strings.Contains(err.Er
 
 // What a node that is being added does with every kind of request: nothing before
 // it is admitted, then what the leader of that day or a later one sends, and all
-// of them once it has arrived.
+// of them once it has arrived, but still none from before.
 func TestWhatAJoiningNodeAnswers(t *testing.T) {
-	voter := &raftVoter{network: &memoryNetwork{}, cfg: Config{SelfID: "n1", BindAddr: "voter-n1", Joining: true, HeartbeatMS: 60_000, ElectionMS: 60_000, LeaderLeaseMS: 60_000}}
+	voter := &raftVoter{network: &memoryNetwork{}, cfg: Config{SelfID: "n1", BindAddr: "voter-n1", Waiting: true, HeartbeatMS: 60_000, ElectionMS: 60_000, LeaderLeaseMS: 60_000}}
 	added := newcomer(t, []*raftVoter{voter}, "n1")
 	other := newPeer(t, added)
 	members := &hraft.Log{Index: 1, Term: 5, Type: hraft.LogConfiguration, Data: hraft.EncodeConfiguration(hraft.Configuration{
@@ -244,7 +244,7 @@ func TestWhatAJoiningNodeAnswers(t *testing.T) {
 	})}
 
 	for _, err := range append(other.elect(7), other.entries(7), other.entries(7, members), other.snapshot(7)) {
-		if err == nil || says(err, errNoElections) || says(err, errEarlierLeader) {
+		if err == nil || says(err, errNoElections) || says(err, errEarlierTerm) {
 			t.Errorf("before it is admitted: %v, want that nobody answers", err)
 		}
 	}
@@ -252,7 +252,7 @@ func TestWhatAJoiningNodeAnswers(t *testing.T) {
 	added.Admit(5)
 	added.Admit(4) // a leader that was deposed meanwhile
 	for _, err := range []error{other.entries(4), other.entries(4, members), other.snapshot(4)} {
-		if !says(err, errEarlierLeader) {
+		if !says(err, errEarlierTerm) {
 			t.Errorf("a leader from before: %v", err)
 		}
 	}
@@ -264,7 +264,7 @@ func TestWhatAJoiningNodeAnswers(t *testing.T) {
 	if err := errors.Join(other.entries(5), other.entries(5, members)); err != nil {
 		t.Errorf("the leader of today: %v", err)
 	}
-	if err := other.snapshot(6); err == nil || says(err, errEarlierLeader) || !strings.Contains(err.Error(), "unsupported snapshot version") {
+	if err := other.snapshot(6); err == nil || says(err, errEarlierTerm) || !strings.Contains(err.Error(), "unsupported snapshot version") {
 		t.Errorf("a snapshot of the next leader: %v, want that Raft looks at it", err)
 	}
 	if at := added.Progress(); at.LastIndex != 1 || at.Term != 5 {
@@ -279,6 +279,11 @@ func TestWhatAJoiningNodeAnswers(t *testing.T) {
 			t.Errorf("after it has arrived: %v", err)
 		}
 	}
+	for _, err := range append(other.elect(4)[:2], other.entries(4), other.snapshot(4)) {
+		if !says(err, errEarlierTerm) {
+			t.Errorf("from before, after it has arrived: %v", err)
+		}
+	}
 }
 
 // The first member of a cluster was its only voter once. When it is added again
@@ -289,7 +294,7 @@ func TestAJoiningNodeDoesNotElectItself(t *testing.T) {
 		Servers: []hraft.Server{{ID: "n1", Address: "voter-n1"}},
 	})}
 	start := func(joining bool) *raftVoter {
-		voter := &raftVoter{network: &memoryNetwork{}, cfg: Config{Joining: joining, HeartbeatMS: 50, ElectionMS: 50, LeaderLeaseMS: 50}}
+		voter := &raftVoter{network: &memoryNetwork{}, cfg: Config{Waiting: joining, HeartbeatMS: 50, ElectionMS: 50, LeaderLeaseMS: 50}}
 		n := newcomer(t, []*raftVoter{voter}, "n1")
 		n.Admit(1)
 		if err := newPeer(t, n).entries(1, alone); err != nil {
@@ -346,8 +351,8 @@ func TestAJoiningNodeBecomesAMember(t *testing.T) {
 // others can reach. Until the node is admitted it hangs up on them.
 func TestTheListenerOfAJoiningNode(t *testing.T) {
 	t.Parallel()
-	d := &DB{cfg: Config{BindAddr: "127.0.0.1:0", Joining: true}}
-	trans, err := d.openTransport()
+	d := &DB{cfg: Config{BindAddr: "127.0.0.1:0", Waiting: true}}
+	trans, err := openHearing(d.cfg, &d.hearing)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +381,7 @@ func TestTheListenerOfAJoiningNode(t *testing.T) {
 		t.Errorf("a request over TCP: %v", err)
 	}
 	for _, addr := range []string{own, "0.0.0.0:0"} {
-		if _, err := openJoining(Config{BindAddr: addr}, &joining{}); err == nil {
+		if _, err := openHearing(Config{BindAddr: addr, Waiting: true}, &hearing{}); err == nil {
 			t.Errorf("a group listens on %s", addr)
 		}
 	}

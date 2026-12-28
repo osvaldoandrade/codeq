@@ -34,8 +34,13 @@ func (v *raftVoter) offline(t *testing.T, fn func(cfg Config, w *walsync.Writer)
 	return err
 }
 
+// afterTheLoss is the first term of a group in these tests once it has gone on
+// without lost members.
+const afterTheLoss = 1 << 32
+
 // goOnWith makes the voter go on with these voters when it starts the next time.
 func (v *raftVoter) goOnWith(voters ...*raftVoter) func(cfg Config, w *walsync.Writer) error {
+	v.cfg.Since = afterTheLoss
 	var servers []membership.Server
 	for _, stays := range voters {
 		servers = append(servers, membership.Server{ID: stays.cfg.SelfID, RaftAddr: stays.cfg.BindAddr, Voter: true})
@@ -97,8 +102,9 @@ func TestAVoterGoesOnWithoutTheLost(t *testing.T) {
 			left.stop(t)
 			recover := left.goOnWith(left)
 			left.idle = func(cfg Config, w *walsync.Writer) error {
-				if last, err := LastEntry(cfg, w); err != nil || last != alone.Last {
-					t.Errorf("the log ends at %+v (%v) and ended at %+v before", last, err, alone.Last)
+				stored, err := Stored(cfg, w)
+				if err != nil || stored.Last != alone.Last || !slices.Equal(stored.Servers, alone.Servers) {
+					t.Errorf("the group is stored as %+v (%v) and was %+v before", stored, err, alone)
 				}
 				return recover(cfg, w)
 			}
@@ -113,6 +119,9 @@ func TestAVoterGoesOnWithoutTheLost(t *testing.T) {
 			only := map[string]bool{left.cfg.SelfID: true}
 			left.awaitVotes(t, only)
 			write(t, voters, 81, 90)
+			if term := left.Progress().Term; term <= afterTheLoss {
+				t.Errorf("the group goes on in term %d", term)
+			}
 			if s, err := left.Stalled(); err != nil || s.Silent != 0 {
 				t.Errorf("a leader has heard of none for %s (%v)", s.Silent, err)
 			}
@@ -256,6 +265,219 @@ func TestWhoIsLeftAgreesOnTheLaterLog(t *testing.T) {
 	}
 }
 
+// Two of three voters were given up for lost, and the third one has gone on
+// alone. Then they start again with the data they had. They are a quorum of the
+// group they know, so one of them leads, and sends its log to the third one as
+// well. That one keeps what it has written. It does not tell the others in which
+// term it is: they would go on from there, and it would have to follow them.
+func TestTheLostDoNotOverwriteWhoIsLeft(t *testing.T) {
+	voters := startVoters(t, 3, false)
+	write(t, voters, 1, 20)
+	left := follower(t, voters)
+	left.awaitState(t, written(20))
+	loseTheOthers(t, voters, left)
+	left.stop(t)
+	left.idle = left.goOnWith(left)
+	left.start(t)
+	write(t, []*raftVoter{left}, 21, 30)
+
+	lost := left.others(voters)
+	for _, v := range lost {
+		v.start(t)
+	}
+	write(t, lost, 101, 120)
+	left.stayApartFrom(t, lost)
+	if !left.leads() {
+		t.Error("the voter that is left has lost its leadership")
+	}
+	requireState(t, left.pebble, written(30), "after the lost have come back")
+	write(t, []*raftVoter{left}, 31, 35)
+}
+
+// stayApartFrom waits until a voter that has gone on without the lost was asked by
+// them a few times, and fails when one of the lost has learned in which term it
+// is.
+func (v *raftVoter) stayApartFrom(t *testing.T, lost []*raftVoter) {
+	t.Helper()
+	learned := func() bool {
+		return slices.ContainsFunc(lost, func(v *raftVoter) bool { return v.Progress().Term >= afterTheLoss })
+	}
+	v.awaitAsked(t, learned)
+	if learned() {
+		t.Fatalf("one of the lost has got the term of the group from %s", v.cfg.SelfID)
+	}
+}
+
+// Four of five voters were given up for lost, and one of them was added again with
+// an empty directory. The other three come back. They count that one as one of
+// theirs. It hears none of them, neither while it is being added nor later.
+func TestWhoWasAddedAgainDoesNotFollowTheLost(t *testing.T) {
+	voters := startVoters(t, 5, false)
+	write(t, voters, 1, 20)
+	left, again, lost := voters[0], voters[1], voters[2:]
+	left.awaitState(t, written(20))
+	loseTheOthers(t, voters, left)
+	left.stop(t)
+	left.idle = left.goOnWith(left)
+	left.start(t)
+	write(t, []*raftVoter{left}, 21, 30)
+
+	again.loseDisk(t)
+	again.start(t)
+	ctx := testContext(t)
+	if _, err := left.AddNonvoter(ctx, again.cfg.SelfID, again.cfg.BindAddr, 0); err != nil {
+		t.Fatal(err)
+	}
+	again.Admit(left.Progress().Term)
+	again.awaitState(t, written(30))
+	for _, v := range lost {
+		v.start(t)
+	}
+	write(t, lost, 101, 120)
+	again.stayApartFrom(t, lost)
+
+	if err := again.Arrive(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := left.AddVoter(ctx, again.cfg.SelfID, again.cfg.BindAddr, 0); err != nil {
+		t.Fatal(err)
+	}
+	again.stayApartFrom(t, lost)
+	both := []*raftVoter{left, again}
+	write(t, both, 31, 40)
+
+	again.stop(t)
+	again.cfg.Waiting, again.cfg.Since = false, afterTheLoss // what its directory says by now
+	again.start(t)
+	again.stayApartFrom(t, lost)
+	write(t, both, 41, 45)
+	for _, v := range both {
+		v.awaitState(t, written(45))
+	}
+}
+
+// Three of five voters are lost, and the two that are left start again one after
+// the other. The second one still has the members from before when the first one is
+// back. It would elect that one, and its log would move on, so the first one waits.
+func TestWhoIsLeftWaitsForTheOthers(t *testing.T) {
+	voters := startVoters(t, 5, false)
+	write(t, voters, 1, 20)
+	first, second := voters[0], voters[1]
+	both := []*raftVoter{first, second}
+	for _, v := range both {
+		v.awaitState(t, written(20))
+	}
+	for _, v := range voters[2:] {
+		v.stop(t)
+	}
+	goOn := func(v *raftVoter) {
+		v.stop(t)
+		v.idle, v.cfg.Waiting = v.goOnWith(both...), true
+		v.start(t)
+	}
+	goOn(first)
+	ends := second.Progress().LastIndex
+	first.awaitAsked(t, func() bool { return anyLeads(both...) })
+	if anyLeads(both...) || second.Progress().LastIndex != ends {
+		t.Fatalf("the voter that has not gone on yet is at %+v, and its log ended at %d", second.Progress(), ends)
+	}
+
+	goOn(second)
+	for _, v := range both {
+		if err := v.Arrive(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, both, 21, 30)
+	for _, v := range both {
+		v.awaitState(t, written(30))
+	}
+}
+
+// Three of six voters are left. One of them followed the last leader and has
+// writes that the other two never got. Those two go on first, and in the terms
+// from before one of them would lead in the very term of that leader. Their logs
+// would then name the same entry when the third one comes, with something else in
+// it.
+func TestLogsThatWentDifferentWaysAreNotTakenForTheSame(t *testing.T) {
+	voters := startVoters(t, 6, false)
+	write(t, voters, 1, 20)
+	for _, v := range voters {
+		v.awaitState(t, written(20))
+	}
+	two, third, rest := voters[:2], voters[2], voters[2:]
+	for _, v := range two {
+		v.stop(t)
+	}
+	write(t, rest, 101, 120)
+	atLeast := func(v *raftVoter) bool { return counter(v.pebble) == 120 }
+	wait.Until(t, wait.DefaultTimeout, "the third voter to have the writes", func() bool { return atLeast(third) })
+	for _, v := range rest[1:] {
+		v.stop(t)
+	}
+	ended, err := third.Stalled()
+	if err != nil {
+		t.Fatal(err)
+	}
+	third.stop(t)
+
+	for _, v := range two {
+		goOn := v.goOnWith(voters[:3]...)
+		v.idle = func(cfg Config, w *walsync.Writer) error {
+			return errors.Join(raiseTerm(newStableStore(w), ended.Last.Term-1), goOn(cfg, w))
+		}
+		v.start(t)
+	}
+	write(t, two, 21, 60)
+	if last := leaderOf(t, two).Progress().LastIndex; last <= ended.Last.Index {
+		t.Fatalf("the log ends at %d, before the one of the third voter at %d", last, ended.Last.Index)
+	}
+	third.idle = third.goOnWith(voters[:3]...)
+	third.start(t)
+	third.awaitState(t, written(60))
+	write(t, voters[:3], 61, 65)
+	for _, v := range voters[:3] {
+		v.awaitState(t, written(65))
+	}
+}
+
+// Raft finds the members of a group in the last entry that changes them, or in the
+// newest snapshot. So does whoever looks while the group is not open.
+func TestWhatIsStoredOfAGroup(t *testing.T) {
+	voters := startVoters(t, 1, false)
+	v := voters[0]
+	write(t, voters, 1, 5)
+	ctx := testContext(t)
+	for i, id := range []string{"n2", "n3", "n4"} {
+		if _, err := v.AddNonvoter(ctx, id, "voter-"+id, 0); err != nil {
+			t.Fatal(err)
+		}
+		write(t, voters, 6+i, 6+i)
+		if i == 1 {
+			if err := v.Snapshot(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		open, err := v.Stalled()
+		if err != nil {
+			t.Fatal(err)
+		}
+		v.stop(t)
+		err = v.offline(t, func(cfg Config, w *walsync.Writer) error {
+			stored, err := Stored(cfg, w)
+			if err == nil && (stored.Last != open.Last || !slices.Equal(stored.Servers, open.Servers) || len(stored.Servers) != i+2) {
+				t.Errorf("with %s: stored is %+v, and the open group had %+v", id, stored, open)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		v.start(t)
+		leaderOf(t, voters)
+	}
+}
+
 // The log goes once the state is saved, so a state that lacks an entry stops
 // the recovery before it changes anything.
 func TestARecoveryStopsAtAnEntryItCannotApply(t *testing.T) {
@@ -283,8 +505,8 @@ func TestARecoveryStopsAtAnEntryItCannotApply(t *testing.T) {
 		if snapshot, err := newestSnapshot(files.snaps); err != nil || snapshot != (entryID{}) {
 			t.Errorf("it left a snapshot of entry %+v (%v)", snapshot, err)
 		}
-		if end, err := LastEntry(cfg, w); err != nil || end != broken {
-			t.Errorf("the log ends at %+v (%v), want all of it up to %+v", end, err, broken)
+		if stored, err := Stored(cfg, w); err != nil || stored.Last != broken {
+			t.Errorf("the log ends at %+v (%v), want all of it up to %+v", stored.Last, err, broken)
 		}
 		return nil
 	})
@@ -311,13 +533,13 @@ func TestARecoveryAsksTheGuard(t *testing.T) {
 		})
 	}
 	err := v.offline(t, func(cfg Config, w *walsync.Writer) error {
-		last, err := LastEntry(cfg, w)
+		stored, err := Stored(cfg, w)
 		if err != nil {
 			return err
 		}
 		b := w.DB().NewBatch()
 		defer b.Close()
-		entry := &hraft.Log{Index: last.Index + 1, Term: last.Term, Type: hraft.LogCommand, Extensions: []byte("7")}
+		entry := &hraft.Log{Index: stored.Last.Index + 1, Term: stored.Last.Term, Type: hraft.LogCommand, Extensions: []byte("7")}
 		if err := b.Set(key, entry.Extensions, nil); err != nil {
 			return err
 		}

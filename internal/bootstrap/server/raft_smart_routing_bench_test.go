@@ -106,7 +106,7 @@ func startSmartCluster(t *testing.T, numNodes, numShards int, synced bool) ([]*s
 	servers := make([]*httptest.Server, numNodes)
 	httpAddrs := make(map[string]string, numNodes)
 	for i, id := range ids {
-		s := httptest.NewUnstartedServer(http.NotFoundHandler())
+		s := httptest.NewUnstartedServer(&fwdNode{})
 		s.Start()
 		servers[i] = s
 		httpAddrs[id] = s.URL
@@ -161,7 +161,7 @@ func startSmartCluster(t *testing.T, numNodes, numShards int, synced bool) ([]*s
 			t.Fatalf("[%s] NewApplication: %v", id, err)
 		}
 		SetupMappings(app)
-		servers[idx].Config.Handler = app.Engine
+		servers[idx].Config.Handler.(*fwdNode).handler.Store(app.Engine)
 		nodes[idx] = &smartNode{id: id, server: servers[idx], app: app}
 	}
 

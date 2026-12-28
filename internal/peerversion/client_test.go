@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -54,7 +55,7 @@ func TestAnOlderReleaseSupportsVersionZero(t *testing.T) {
 		"a build only":  {http.StatusOK, `{"version":"0.6.0","commit":"abc","builtAt":"","goVersion":"go1.26"}`},
 	}
 	for name, a := range answers {
-		if got, err := ask(t, a.status, a.body); err != nil || got != (clusterversion.Report{}) {
+		if got, err := ask(t, a.status, a.body); err != nil || !reflect.DeepEqual(got, clusterversion.Report{}) {
 			t.Errorf("%s: %+v, %v; want the zero report", name, got, err)
 		}
 	}

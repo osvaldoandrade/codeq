@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -152,6 +154,8 @@ type clusterMember struct {
 	membership *clusterversion.Membership
 	stores     []*pebblestore.DB
 	logger     *slog.Logger
+	// known is what this node knows about the history of the cluster.
+	known atomic.Pointer[clusterHistory]
 	// stopped receives the reason when this node cannot stay in its cluster.
 	stopped chan error
 }
@@ -159,6 +163,7 @@ type clusterMember struct {
 func newClusterMember(cfg *config.Config, clusterID string, gate *clusterversion.Gate, stores []*pebblestore.DB, logger *slog.Logger) *clusterMember {
 	m := &clusterMember{build: buildVersions(), gate: gate, stores: stores, logger: logger, stopped: make(chan error, 1)}
 	m.membership = clusterversion.NewMembership(m.build, clusterID, m.gate)
+	m.known.Store(&clusterHistory{})
 	if cfg.Raft.MaxClusterVersion != nil {
 		pin := clusterversion.Version(*cfg.Raft.MaxClusterVersion)
 		m.pin = &pin
@@ -171,9 +176,10 @@ func newClusterMember(cfg *config.Config, clusterID string, gate *clusterversion
 
 // report is what this node says about itself on GET /version.
 func (m *clusterMember) report() clusterversion.Report {
+	h := m.history()
 	return clusterversion.Report{
 		Min: m.build.Min, Max: m.build.Max, Current: m.gate.Version(), Pin: m.pin,
-		ClusterID: m.membership.ID(), NodeID: m.nodeID,
+		ClusterID: m.membership.ID(), NodeID: m.nodeID, Losses: h.Losses, Stayed: h.Stayed,
 	}
 }
 
@@ -229,13 +235,16 @@ func (m *clusterMember) guard() *raftpkg.KeyGuard {
 					"enabled", featureNames(clusterversion.Between(from, state.Version)), "clusterId", state.ID)
 			}
 		},
-		Refused: func(reason error) {
-			m.logger.Error("this node cannot stay in its cluster and stops", "err", reason)
-			select {
-			case m.stopped <- reason:
-			default: // it is stopping already
-			}
-		},
+		Refused: m.stop,
+	}
+}
+
+// stop ends the server, because this node cannot go on in its cluster as it is.
+func (m *clusterMember) stop(reason error) {
+	m.logger.Error("this node cannot go on in its cluster as it is and stops", "err", reason)
+	select {
+	case m.stopped <- reason:
+	default: // it is stopping already
 	}
 }
 
@@ -267,22 +276,16 @@ func earlyFeatures(cfg *config.Config) []clusterversion.Feature {
 	return early
 }
 
-// peerReport is what another node said about itself. peer is its ID, or its
-// URL when raft.join names it.
-type peerReport struct {
-	clusterversion.Report
-	peer string
-}
-
-// askPeers asks the other nodes who they are. One that does not answer in time
-// is left out: when a whole cluster starts, nobody answers yet.
-func (rt *pebbleRuntime) askPeers() []peerReport {
+// askPeers asks the other nodes who they are. The answers have the ID of the node
+// that was asked, or its URL when raft.join names it. One that does not answer in
+// time is left out: when a whole cluster starts, nobody answers yet.
+func (rt *pebbleRuntime) askPeers() map[string]clusterversion.Report {
 	ctx, cancel := context.WithTimeout(rt.bgCtx, peerCheckTimeout)
 	defer cancel()
 	var (
 		mu      sync.Mutex
 		asked   sync.WaitGroup
-		reports []peerReport
+		reports = map[string]clusterversion.Report{}
 	)
 	ask := func(peer string, question func() (clusterversion.Report, error)) {
 		asked.Go(func() {
@@ -292,7 +295,7 @@ func (rt *pebbleRuntime) askPeers() []peerReport {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			reports = append(reports, peerReport{Report: report, peer: peer})
+			reports[peer] = report
 		})
 	}
 	for id := range rt.directory.All() {
@@ -304,38 +307,39 @@ func (rt *pebbleRuntime) askPeers() []peerReport {
 		ask(addr, func() (clusterversion.Report, error) { return rt.peers.At(ctx, addr) })
 	}
 	asked.Wait()
-	slices.SortFunc(reports, func(a, b peerReport) int { return strings.Compare(a.peer, b.peer) })
 	return reports
 }
 
 // checkPeers asks the peers which cluster they belong to, before Raft can
 // mix this node's log with theirs. A node that has no cluster yet asks only
 // the members it is to join.
-func (rt *pebbleRuntime) checkPeers() error {
+func (rt *pebbleRuntime) checkPeers() (peers map[string]clusterversion.Report, err error) {
 	switch own := rt.member.membership.ID(); {
 	case own != "":
-		return rt.checkCluster(own, rt.askPeers())
+		peers = rt.askPeers()
+		return peers, rt.checkCluster(own, peers)
 	case len(rt.cfg.Raft.Join) > 0:
-		return rt.checkJoin(rt.askPeers())
+		peers = rt.askPeers()
+		return peers, rt.checkJoin(peers)
 	default:
-		return nil
+		return nil, nil
 	}
 }
 
 // checkCluster refuses to start when a peer names another cluster and none
 // names this node's.
-func (rt *pebbleRuntime) checkCluster(own string, peers []peerReport) error {
+func (rt *pebbleRuntime) checkCluster(own string, peers map[string]clusterversion.Report) error {
 	var (
 		same    bool
 		foreign []*clusterversion.ForeignClusterError
 	)
-	for _, p := range peers {
-		switch p.ClusterID {
+	for _, peer := range slices.Sorted(maps.Keys(peers)) {
+		switch id := peers[peer].ClusterID; id {
 		case "":
 		case own:
 			same = true
 		default:
-			foreign = append(foreign, &clusterversion.ForeignClusterError{Own: own, Other: p.ClusterID, Peer: p.peer})
+			foreign = append(foreign, &clusterversion.ForeignClusterError{Own: own, Other: id, Peer: peer})
 		}
 	}
 	if len(foreign) == 0 {

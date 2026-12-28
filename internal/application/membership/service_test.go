@@ -38,12 +38,18 @@ func TestAMemberIsAddedAndRemoved(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		m := newModel(t, 3, "n1", "n2", "n1")
+		for _, id := range []string{"n1", "n2", "n3"} {
+			m.nodes[id].losses = []string{"n4", "n9"} // n4 was a member once, and has an empty directory now
+		}
 		s, log := m.logged("n1")
 		outcome, err := s.Add(t.Context(), core.Member{ID: "n4", RaftAddr: "host-n4:7000", HTTPAddr: "http://n4/"}, "ops", time.Minute)
 		if err != nil || outcome != (core.Outcome{ID: "n4", Groups: 3, Changed: true}) {
 			t.Fatalf("add: %+v, %v", outcome, err)
 		}
 		m.expect("after the add", "n1", "n2", "n3", "n4")
+		if losses := m.nodes["n4"].losses; !slices.Equal(losses, []string{"n4", "n9"}) {
+			t.Errorf("the new member knows of the losses %q", losses)
+		}
 		// The new member finds the others by their records.
 		for _, id := range []string{"n1", "n2", "n3", "n4"} {
 			if m.records[id] != newMember(id) {
@@ -89,6 +95,10 @@ func TestARefusedMemberLeavesNothingBehind(t *testing.T) {
 			member.RaftAddr, m.nodes["n4"].raftAddr = m.nodes["n2"].raftAddr, m.nodes["n2"].raftAddr
 		}, new(*core.AddressConflictError), domain.ErrMemberRefused},
 		{"another address in the settings", func(m *model, _ *core.Member) { m.settings["n4"] = "http://n4:8080" }, new(*core.SettingError), domain.ErrMemberRefused},
+		{"a node that was left behind", func(m *model, _ *core.Member) {
+			m.nodes["n1"].losses, m.nodes["n4"].joining, m.nodes["n4"].cluster = []string{"n4"}, false, ourCluster
+			m.nodes["n4"].members[1] = slices.Clone(m.groups[1].servers)
+		}, new(*core.PastError), domain.ErrMemberRefused},
 		{"an upgrade that is not over", func(m *model, _ *core.Member) { m.available = domain.ErrFeatureUnavailable }, nil, domain.ErrFeatureUnavailable},
 	} {
 		synctest.Test(t, func(t *testing.T) {

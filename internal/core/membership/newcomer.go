@@ -40,12 +40,12 @@ func (m Member) CheckVersion(cluster clusterversion.State, r clusterversion.Repo
 }
 
 // CheckNode decides from what a node reports about its groups whether it can
-// join. ours is every group of the cluster with the ID cluster, and addressIn
+// join. ours is the cluster, with every group as its leader sees it, and addressIn
 // gives the Raft address the member has in one of them.
-func (m Member) CheckNode(cluster string, ours []Group, node Node, addressIn func(group int) string) error {
-	reason := checkLayout(ours, node, addressIn)
+func (m Member) CheckNode(ours, node Node, addressIn func(group int) string) error {
+	reason := checkLayout(ours.Groups, node, addressIn)
 	if reason == nil {
-		reason = m.checkPast(cluster, ours, node)
+		reason = m.checkPast(ours, node)
 	}
 	if reason == nil {
 		return nil
@@ -69,19 +69,33 @@ func checkLayout(ours []Group, node Node, addressIn func(group int) string) erro
 
 // checkPast decides whether what the node has in its data directory goes with
 // what the cluster knows about the member.
-func (m Member) checkPast(cluster string, ours []Group, node Node) error {
+func (m Member) checkPast(ours, node Node) error {
 	hasNothing := func(g Group) bool { return g.Standing(m.ID) == NotAdded }
 	for i, theirs := range node.Groups {
 		empty := hasNothing(theirs)
-		switch standing := ours[i].Standing(m.ID); {
+		switch standing := ours.Groups[i].Standing(m.ID); {
 		case standing == Voter && (node.Joining || empty):
 			return &LostStateError{ID: m.ID, Group: i}
-		case standing == Removed && !empty && node.Cluster != cluster:
-			return &OwnGroupError{Group: i, Members: theirs.ids()}
+		case standing == Removed && !empty:
+			if err := checkOrigin(ours, node, i); err != nil {
+				return err
+			}
 		}
 	}
 	if !node.Joining && slices.ContainsFunc(node.Groups, hasNothing) {
 		return &NotWaitingError{}
+	}
+	return nil
+}
+
+// checkOrigin decides whether the data that a node has in a group is from the
+// cluster, and from no other past of it.
+func checkOrigin(ours, node Node, group int) error {
+	if node.Cluster != ours.Cluster {
+		return &OwnGroupError{Group: group, Members: node.Groups[group].ids()}
+	}
+	if !slices.Equal(node.Losses, ours.Losses) {
+		return &PastError{Theirs: node.Losses, Ours: ours.Losses}
 	}
 	return nil
 }
@@ -111,16 +125,18 @@ func (m Member) CheckState(leaders []Group, node Node, w Welcome) error {
 // past that one, what it reads is about now.
 type Welcome struct {
 	Cluster string `json:"clusterId"`
+	// Losses are those of History. The new member has none of the cluster yet.
+	Losses []string `json:"losses,omitempty"`
 	// Terms and Entries have one element for each group.
 	Terms   []uint64 `json:"terms"`
 	Entries []uint64 `json:"entries"`
 }
 
-// NewWelcome returns the welcome of a node that groups, as their leaders reported
-// them behind a fence, have as a member.
-func NewWelcome(cluster string, groups []Group) Welcome {
-	w := Welcome{Cluster: cluster}
-	for _, g := range groups {
+// NewWelcome returns the welcome of a node that a cluster has as a member in every
+// group, with the groups as their leaders reported them behind a fence.
+func NewWelcome(cluster Node) Welcome {
+	w := Welcome{Cluster: cluster.Cluster, Losses: cluster.Losses}
+	for _, g := range cluster.Groups {
 		w.Terms, w.Entries = append(w.Terms, g.Term), append(w.Entries, g.Fence)
 	}
 	return w

@@ -41,14 +41,53 @@ func serversOf(members []Member) []membership.Server {
 	return servers
 }
 
-// LastEntry returns the last entry a group has on this node, while it is not
-// open.
-func LastEntry(cfg Config, w *walsync.Writer) (membership.Entry, error) {
+// Stored returns what this node holds of a group that is not open: where its log
+// ends, and the members it knows.
+func Stored(cfg Config, w *walsync.Writer) (membership.Stalled, error) {
 	files, err := openFiles(cfg, w)
 	if err != nil {
-		return membership.Entry{}, err
+		return membership.Stalled{}, err
 	}
-	return lastEntry(files.logs, files.snaps)
+	last, err := lastEntry(files.logs, files.snaps)
+	if err != nil {
+		return membership.Stalled{}, err
+	}
+	servers, err := storedMembers(files)
+	if err != nil {
+		return membership.Stalled{}, err
+	}
+	return membership.Stalled{Last: last, Servers: servers}, nil
+}
+
+// storedMembers returns the members of a group as Raft finds them when it starts:
+// from the last entry of the log that changes them, or from the newest snapshot
+// when there is none after it.
+func storedMembers(files raftFiles) ([]membership.Server, error) {
+	snapshots, err := files.snaps.List()
+	if err != nil {
+		return nil, fmt.Errorf("list snapshots: %w", err)
+	}
+	var (
+		members hraft.Configuration
+		after   uint64
+	)
+	if len(snapshots) > 0 {
+		members, after = snapshots[0].Configuration, snapshots[0].Index
+	}
+	end, err := files.logs.LastIndex()
+	if err != nil {
+		return nil, fmt.Errorf("last log entry: %w", err)
+	}
+	for index := after + 1; index <= end; index++ {
+		var entry hraft.Log
+		if err := files.logs.GetLog(index, &entry); err != nil {
+			return nil, fmt.Errorf("log entry %d: %w", index, err)
+		}
+		if entry.Type == hraft.LogConfiguration {
+			members = hraft.DecodeConfiguration(entry.Data)
+		}
+	}
+	return serversOf(membersOf(members)), nil
 }
 
 // lastEntry is the end of the log, or the entry of the newest snapshot when the
@@ -104,6 +143,22 @@ func Recover(cfg Config, w *walsync.Writer, servers []membership.Server) error {
 		return fmt.Errorf("go on without the lost members: %w", guard.explain(err))
 	}
 	return machine.keep()
+}
+
+// termKey is where hashicorp/raft keeps the term a node is in.
+var termKey = []byte("CurrentTerm")
+
+// raiseTerm brings a node that does not run to a term, unless it is in a later
+// one.
+func raiseTerm(stable hraft.StableStore, term uint64) error {
+	now, err := stable.GetUint64(termKey)
+	if err == nil && now < term {
+		err = stable.SetUint64(termKey, term)
+	}
+	if err != nil {
+		return fmt.Errorf("raise the term: %w", err)
+	}
+	return nil
 }
 
 func configurationOf(servers []membership.Server) hraft.Configuration {
