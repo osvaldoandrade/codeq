@@ -3,12 +3,14 @@
 package charttest
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
-	"strconv"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/testutil/shipped"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
@@ -30,7 +32,7 @@ config:
 secrets:
   producerAuthConfig: %s
   workerAuthConfig: %s
-`, shards, producerAuth, workerAuth)
+`, shards, operatorAuth, workerAuth)
 
 // clusterCommand returns the arguments of helm for a release with values-raft.yaml
 // and my-values.yaml.
@@ -42,10 +44,12 @@ func clusterCommand(command string, args ...string) []string {
 }
 
 // The cluster of values-raft.yaml forms, serves through the Service for clients,
-// and loses nothing when its nodes are replaced or one of them loses its volume.
+// and loses nothing when its nodes are replaced, and when one of them loses its
+// volume.
 func TestCluster(t *testing.T) {
-	n := newNamespace(t, "cluster")
-	readme := shipped.Path("helm", "codeq", "README.md")
+	// The README of the chart has its commands for this name and this namespace.
+	n := newNamespace(t, "codeq")
+	n.installCLI()
 	// The first install fails, because its image does not exist, and an upgrade with
 	// the right one goes on from there.
 	n.write("my-values.yaml", clusterValues+imageValues("none"))
@@ -54,12 +58,10 @@ func TestCluster(t *testing.T) {
 	}
 	n.write("my-values.yaml", clusterValues+imageValues(currentServer))
 	n.run("helm", clusterCommand("upgrade")...)
-	n.readme(shipped.Blocks(t, readme, "## Forming the cluster", "bash")[0])
+	n.readme(readmeBlocks(t, "## Forming the cluster")[0])
 	n.run("kubectl", "rollout", "status", "statefulset/codeq", "--timeout", readyTimeout.String())
-	if ready := n.run("kubectl", "get", "statefulset", "codeq", "--output", "jsonpath={.status.readyReplicas}"); ready != strconv.Itoa(nodes) {
-		t.Fatalf("%s nodes are ready after the install, want %d", ready, nodes)
-	}
-	servers := eachNode(n)
+	n.expectReady(nodes)
+	servers := eachNode(n, nodes)
 	expectOneLeaderPerShard(t, servers)
 
 	api := n.expose(30080)
@@ -69,13 +71,14 @@ func TestCluster(t *testing.T) {
 
 	// Every pod is replaced while a producer goes on.
 	load := api.startLoad("upgrade")
-	n.run("helm", clusterCommand("upgrade", "--wait", "--set", "image.tag="+nextServer)...)
+	n.write("my-values.yaml", clusterValues+imageValues(nextServer))
+	n.run("helm", clusterCommand("upgrade", "--wait")...)
 	acknowledged := load.finish(t)
 	images := n.run("kubectl", "get", "pods", "--output", "jsonpath={.items[*].spec.containers[*].image}")
 	if want := strings.TrimSpace(strings.Repeat(image(nextServer)+" ", nodes)); images != want {
 		t.Fatalf("the pods run %s after the upgrade, want %s", images, want)
 	}
-	servers = eachNode(n)
+	servers = eachNode(n, nodes)
 	expectOneLeaderPerShard(t, servers)
 	complete(t, acknowledged, servers[0])
 	api.expectAll(t, acknowledged, "COMPLETED")
@@ -86,28 +89,76 @@ func TestCluster(t *testing.T) {
 		t.Errorf("after an upgrade %d nodes may form a cluster and %d may not, want none and %d", on, off, nodes)
 	}
 
-	// A node without its volume gets every task from the others.
-	replace := shipped.Blocks(t, readme, "## Volumes", "bash")[1]
-	n.restarted("codeq-2", func() { n.readme(replace) })
-	servers = eachNode(n)
-	servers[2].expectAll(t, append(first, acknowledged...), "COMPLETED")
-	expectOneLeaderPerShard(t, servers)
-
 	n.refused("this release is a cluster and replicaCount is now 1", clusterCommand("upgrade", "--set", "replicaCount=1")...)
 	n.refused("the objects of this release are called codeq", clusterCommand("upgrade", "--set", "fullnameOverride=tasks")...)
+
+	load = api.startLoad("members")
+	servers = replaceANode(t, n, append(first, acknowledged...))
+	acknowledged = load.finish(t)
+	complete(t, acknowledged, servers[0])
+	api.expectAll(t, append(first, acknowledged...), "COMPLETED")
+}
+
+// readmeBlocks returns the commands in a section of the README of the chart.
+func readmeBlocks(t *testing.T, heading string) []string {
+	t.Helper()
+	return shipped.Blocks(t, shipped.Path("helm", "codeq", "README.md"), heading, "bash")
+}
+
+// replaceANode takes the volume of a node away. The node is not a member again
+// before an operator says so, and then it gets every task from the others. It
+// returns a client of each node.
+func replaceANode(t *testing.T, n *namespace, finished []string) []*codeq {
+	t.Helper()
+	n.restarted("codeq-2", func() { n.readme(readmeBlocks(t, "### A lost volume")[0]) })
+	servers := expectMembers(t, n, nodes)
+	servers[2].expectAll(t, finished, "COMPLETED")
+	return servers
+}
+
+// expectMembers requires that all pods are ready, and that they and nobody else
+// vote in every shard. It returns a client of each node.
+func expectMembers(t *testing.T, n *namespace, count int) []*codeq {
+	t.Helper()
+	n.expectReady(count)
+	servers := eachNode(n, count)
+	expectOneLeaderPerShard(t, servers)
+	var want []string
+	for i := range count {
+		want = append(want, fmt.Sprintf("codeq-%d voter", i))
+	}
+	var overview membership.Overview
+	if err := json.Unmarshal([]byte(n.run("bash", "-c", "codeq cluster members --json")), &overview); err != nil {
+		t.Fatal(err)
+	}
+	if len(overview.Groups) != shards {
+		t.Fatalf("the cluster has %d shards, want %d", len(overview.Groups), shards)
+	}
+	for _, group := range overview.Groups {
+		var members []string
+		for _, member := range group.Members {
+			members = append(members, fmt.Sprintf("%s %s", member.ID, member.Suffrage))
+		}
+		slices.Sort(members)
+		if !slices.Equal(members, want) {
+			t.Errorf("the members of shard %d are %q, want %q", group.Number, members, want)
+		}
+	}
+	return servers
 }
 
 func podName(i int) string { return fmt.Sprintf("codeq-%d", i) }
 
-// eachNode returns a client of every node of the release codeq.
-func eachNode(n *namespace) []*codeq {
+// eachNode returns a client of every node of the release codeq, a cluster with count
+// nodes.
+func eachNode(n *namespace, count int) []*codeq {
 	n.t.Helper()
-	return eachNodeOf(n, "codeq")
+	return eachNodeOf(n, "codeq", count)
 }
 
-func eachNodeOf(n *namespace, release string) []*codeq {
+func eachNodeOf(n *namespace, release string, count int) []*codeq {
 	n.t.Helper()
-	servers := make([]*codeq, nodes)
+	servers := make([]*codeq, count)
 	for i := range servers {
 		pod := fmt.Sprintf("%s-%d", release, i)
 		servers[i] = newCodeQ(n.forward("pod/"+pod, 8080))

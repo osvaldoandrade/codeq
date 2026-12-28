@@ -42,11 +42,14 @@ func newNamespace(t *testing.T, name string) *namespace {
 		t.Fatal(err)
 	}
 	n.write("kubeconfig", string(config))
-	// Helm and kubectl have variables that lead to another cluster.
+	// Helm, kubectl and codeq have variables that lead to another cluster.
 	n.env = slices.DeleteFunc(os.Environ(), func(variable string) bool {
-		return strings.HasPrefix(variable, "HELM_") || strings.HasPrefix(variable, "KUBE")
+		return strings.HasPrefix(variable, "HELM_") || strings.HasPrefix(variable, "KUBE") || strings.HasPrefix(variable, "CODEQ_")
 	})
-	n.env = append(n.env, "KUBECONFIG="+filepath.Join(n.dir, "kubeconfig"))
+	n.env = append(n.env, "KUBECONFIG="+filepath.Join(n.dir, "kubeconfig"), "CODEQ_CONFIG_DIR="+n.dir)
+	// The documents name the namespace codeq, so more than one test works there, and
+	// what the one before had goes while the tests run on.
+	n.run("kubectl", "wait", "namespace/"+name, "--for=delete", "--timeout", readyTimeout.String())
 	n.run("kubectl", "create", "namespace", name)
 	n.run("kubectl", "config", "set-context", "--current", "--namespace", name)
 	t.Cleanup(func() {
@@ -113,13 +116,15 @@ func (n *namespace) readme(commands string) {
 	n.run("bash", "-euo", "pipefail", "-c", commands)
 }
 
-// expose makes the Service for clients reachable from this machine and returns a
-// client of it. The chart has no value for a node port, so the test sets it.
+// expose makes the Service for clients reachable from this machine, for the
+// command codeq too, and returns a client of it. The chart has no value for a node
+// port, so the test sets it.
 func (n *namespace) expose(nodePort int) *codeq {
 	n.t.Helper()
 	n.run("kubectl", "patch", "service", "codeq", "--patch", fmt.Sprintf(`{"spec":{"ports":[{"port":80,"nodePort":%d}]}}`, nodePort))
-	address := n.run("docker", "port", *flagName+"-control-plane", strconv.Itoa(nodePort)+"/tcp")
-	return newCodeQ(address)
+	api := newCodeQ(n.run("docker", "port", *flagName+"-control-plane", strconv.Itoa(nodePort)+"/tcp"))
+	n.env = append(n.env, "CODEQ_BASE_URL="+api.url, "CODEQ_PRODUCER_TOKEN="+producerToken)
+	return api
 }
 
 // forward connects a port of a pod or of a Service with a free one of this
@@ -155,6 +160,14 @@ func (n *namespace) restarted(pod string, replace func()) {
 		uid, ready, _ := strings.Cut(now, " ")
 		return err == nil && uid != before && ready == "True"
 	})
+}
+
+// expectReady requires that so many pods are ready, and no more.
+func (n *namespace) expectReady(count int) {
+	n.t.Helper()
+	if ready := n.run("kubectl", "get", "statefulset", "codeq", "--output", "jsonpath={.status.readyReplicas}"); ready != strconv.Itoa(count) {
+		n.t.Fatalf("%q nodes are ready, want %d", ready, count)
+	}
 }
 
 // report prints what there is to know about a test that failed.

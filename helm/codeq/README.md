@@ -13,11 +13,12 @@ check who built it.
 - [Install](#install)
 - [Configuration](#configuration), [tokens](#tokens), [streams](#streams) and
   [TLS](#tls)
-- [Forming the cluster](#forming-the-cluster) and
-  [scaling a cluster](#scaling-a-cluster)
+- [Forming the cluster](#forming-the-cluster), [its members](#members-of-the-cluster)
+  and [scaling it](#scaling-a-cluster)
 - [Upgrades](#upgrades), and [moving from the chart of v0.7.0](#moving-from-the-chart-of-v070)
 - [From a single node to a cluster](#from-a-single-node-to-a-cluster)
-- [Volumes](#volumes): [more disk](#more-disk), a lost volume, uninstalling
+- [Volumes](#volumes): [a lost volume](#a-lost-volume), [more disk](#more-disk),
+  uninstalling
 - [Metrics and network policy](#metrics-and-network-policy)
 
 ## Install
@@ -259,6 +260,26 @@ values of the install. It restarts nothing.
   `raft.bootstrap: false` once it does. The chart cannot check an upgrade there
   either, so read the notes of the release and do the steps yourself.
 
+## Members of the cluster
+
+Kubernetes says which pods run, and the cluster knows its members: the nodes whose
+votes make a majority. After the cluster has formed, only the command
+[`codeq cluster`](../../docs/cluster-operations.md) changes them. A pod that starts
+does not become a member by itself, and one that is gone stays one.
+
+The command needs a token with the [scope](../../docs/security/scopes.md)
+`codeq:operator`; a fixed token gets it with `scopes: ["codeq:operator"]` in
+`secrets.producerAuthConfig`. Every node takes the request:
+
+```bash
+kubectl port-forward service/codeq 8080:80 --namespace codeq &
+export CODEQ_BASE_URL=http://localhost:8080 CODEQ_PRODUCER_TOKEN=...
+codeq cluster members
+```
+
+A node that is not a member does not serve and is not ready. It says so in its log,
+with the command that adds it.
+
 ## Scaling a cluster
 
 Choose 3 or 5 when you install. A node that a higher `replicaCount` adds later is
@@ -429,16 +450,23 @@ kubectl delete pvc --selector app.kubernetes.io/instance=codeq
 **A volume you already have**, such as one made from a snapshot, goes into
 `persistence.pebble.existingClaim`. That is for a single node.
 
-**A node of a cluster that lost its volume** gets everything again from the
-others. It has forgotten which tasks it confirmed, so do this only while all the
-others run and are up to date;
-[Storage safety](../../docs/storage-safety.md#a-node-that-starts-with-an-empty-data-directory)
-says how to see that. Then delete its claim and its pod:
+### A lost volume
+
+A node of a cluster gets everything again from the others. It has also forgotten
+which tasks it confirmed, so it does not count as a member any more: it does not
+serve until you remove it from [the cluster](#members-of-the-cluster) and add it
+again ([why](../../docs/storage-safety.md#a-node-that-starts-with-an-empty-data-directory)).
+Do this for one node at a time, while the others are ready. For `codeq-2` of
+a release called `codeq` in the namespace `codeq`:
 
 ```bash
+codeq cluster remove codeq-2
 kubectl delete pvc pebble-codeq-2 --wait=false
 kubectl delete pod codeq-2
+codeq cluster add codeq-2 --raft-addr codeq-2.codeq-headless.codeq.svc:7000 --http-addr http://codeq-2.codeq-headless.codeq.svc:8080
 ```
+
+Leave out the two in the middle when the pod runs with a volume that is empty.
 
 ### More disk
 
