@@ -173,7 +173,7 @@ func TestOneTokenCreatesAndWorks(t *testing.T) {
 	for name, token := range map[string]string{
 		"a producer": s.producerToken(isoTenantA), "an administrator": s.adminToken(isoTenantA), "a grant alone": noScope, "worker scopes alone": noGrant,
 	} {
-		s.expect(claim(token), http.StatusUnauthorized, domain.ErrUnauthorized.Code, name)
+		s.expect(claim(token), http.StatusForbidden, domain.ErrForbidden.Code, name)
 	}
 
 	// The same tokens on the worker stream.

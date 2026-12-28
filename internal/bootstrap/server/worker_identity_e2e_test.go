@@ -47,6 +47,18 @@ func (s *bindingSuite) hold(worker string) string {
 	return id
 }
 
+// workerRoutes returns every worker route there is, by the table of scopes.
+func workerRoutes(t *testing.T) []string {
+	t.Helper()
+	routes := slices.DeleteFunc(slices.Sorted(maps.Keys(routeScopes)), func(row string) bool {
+		return len(routeScopes[row]) == 0 || strings.Contains(row, adminPrefix)
+	})
+	if len(routes) < 10 {
+		t.Fatalf("the table has the worker routes %q, want at least 10", routes)
+	}
+	return routes
+}
+
 func TestWorkerRoutesAskForASubject(t *testing.T) {
 	const holder = "worker-with-a-name"
 	s := newBindingSuite(t)
@@ -58,22 +70,13 @@ func TestWorkerRoutesAskForASubject(t *testing.T) {
 	for from, token := range s.namelessTokens() {
 		refused := func(r apiResult, route string) {
 			t.Helper()
-			s.expect(r, http.StatusUnauthorized, domain.ErrUnauthorized.Code, from+", "+route)
+			s.expect(r, http.StatusForbidden, domain.ErrForbidden.Code, from+", "+route)
 			if r.body["message"] != "a worker token must name its subject" {
 				t.Errorf("%s, %s: %s", from, route, r.raw)
 			}
 		}
-		// Every worker route there is, by the table of scopes.
-		asked := 0
-		for _, row := range slices.Sorted(maps.Keys(routeScopes)) {
-			if len(routeScopes[row]) == 0 || strings.Contains(row, adminPrefix) {
-				continue
-			}
+		for _, row := range workerRoutes(t) {
 			refused(s.request(row, token), row)
-			asked++
-		}
-		if asked < 10 {
-			t.Fatalf("%d worker routes were called, want at least 10", asked)
 		}
 		// The operations of a lease holder, on a task that is held.
 		for op, call := range leaseRouteCalls(id) {

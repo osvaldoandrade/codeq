@@ -39,6 +39,10 @@ info:
     [Scopes](https://github.com/osvaldoandrade/codeq/blob/main/docs/security/scopes.md)
     lists all of them, and what the token of a worker needs next to its scopes.
 
+    `401` means that the request has no token, or one that is not valid: get a new
+    one. `403` means that a valid token does not allow the request. `message` says
+    what it lacks, and a new token of the same kind gets the same answer.
+
     A server that has a certificate answers on `https://` only. It can ask for a
     certificate of the client too, which opens the connection and does not take the
     place of the token:
@@ -2459,11 +2463,7 @@ components:
           example: {error: invalid_request, message: '''expiresAt'' is required for this topic'}
     Unauthorized:
       description: |
-        `unauthorized`: the request has no token, or one that is not valid. An
-        operation for workers also answers this to a valid token without a
-        subject, without `eventTypes` or without any scope, and an operation that
-        takes the tokens of producers and of workers to a worker token without
-        `eventTypes`. From v0.9.0 these tokens get `403` with `forbidden`.
+        `unauthorized`: the request has no token, or one that is not valid.
       headers:
         X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
         WWW-Authenticate: {$ref: '#/components/headers/WWW-Authenticate'}
@@ -2478,8 +2478,8 @@ components:
       description: |
         The token is valid and does not allow the request.
 
-        - `forbidden`: it lacks the scope, or it is not a token for this
-          operation. The message says which.
+        - `forbidden`: it lacks the scope or something else that the operation asks
+          for. The message says what.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
         - `route_not_allowed`: the policy of a binding-scoped token does not cover
@@ -2496,8 +2496,8 @@ components:
       description: |
         The token is valid and does not allow the request.
 
-        - `forbidden`: it is a token of the topic controller, or it does not name
-          exactly one tenant.
+        - `forbidden`: it is a worker token without `eventTypes` or a token of the
+          topic controller, or it does not name exactly one tenant.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
       headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
@@ -2592,8 +2592,8 @@ components:
       description: |
         The token is valid and does not allow the request.
 
-        - `forbidden`: it lacks the scope, or it is not a token for this
-          operation. The message says which.
+        - `forbidden`: it lacks the scope or something else that the operation asks
+          for. The message says what.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
         - `route_not_allowed`: the policy of a binding-scoped token does not cover
@@ -2614,8 +2614,8 @@ components:
       description: |
         - `not_lease_owner`: another worker holds the task. A binding-scoped token
           gets this for every task it does not hold, also for an unknown one.
-        - `forbidden`: the token lacks the scope, or is not a token for this
-          operation. The message says which.
+        - `forbidden`: the token lacks the scope or something else that the operation
+          asks for. The message says what.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
         - `route_not_allowed`: the policy of a binding-scoped token does not cover

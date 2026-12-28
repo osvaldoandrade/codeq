@@ -227,7 +227,7 @@ func TestEachScopeOpensItsRoutes(t *testing.T) {
 				refused = forbidden(none, "without a scope")
 			} else {
 				// A token without any scope is no worker's.
-				s.expect(s.request(row, none), http.StatusUnauthorized, domain.ErrUnauthorized.Code, "without a scope")
+				s.expect(s.request(row, none), http.StatusForbidden, domain.ErrForbidden.Code, "without a scope")
 				others := slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool { return slices.Contains(opens, scope) })
 				refused = forbidden(s.scopedToken(isoTenantA, others, everyCommand), "every scope but the one it needs")
 			}
@@ -257,7 +257,7 @@ func TestAnAdministratorOpensEveryRouteOfItsTenant(t *testing.T) {
 				}
 			default:
 				// Administering a tenant does not make a worker.
-				s.expect(got, http.StatusUnauthorized, domain.ErrUnauthorized.Code, name+", "+row)
+				s.expect(got, http.StatusForbidden, domain.ErrForbidden.Code, name+", "+row)
 			}
 		}
 	}
