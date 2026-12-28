@@ -1,6 +1,7 @@
 // Package openapi holds the HTTP API to its OpenAPI document,
 // api/openapi/codeq.v1.yaml. Check looks at every request and every answer of a
 // server under test and fails the test for what the document does not say.
+// CheckDelivery does the same for a request that the server sends.
 //
 // The schemas of OpenAPI 3.1 are JSON Schema 2020-12, so a JSON Schema validator
 // decides whether a value fits one. This package finds the schema that a message
@@ -15,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -42,6 +44,7 @@ const (
 type Document struct {
 	Tags       []string                      // in the order of the document
 	Operations []*Operation                  // ordered by path
+	Webhooks   map[string]*Operation         // what the server sends, by name and without responses
 	Schemas    map[string]*jsonschema.Schema // the ones in the components, by name
 
 	root     any
@@ -49,10 +52,11 @@ type Document struct {
 	errs     []error // what is wrong with the document
 }
 
-// Operation is what a document says about one method of one path.
+// Operation is what a document says about one method of one path, or about a
+// webhook.
 type Operation struct {
 	Method      string `json:"-"` // in upper case
-	Path        string `json:"-"` // with {braces} around the parameters
+	Path        string `json:"-"` // with {braces} around the parameters, or the name of the webhook
 	ID          string `json:"operationId"`
 	Summary     string
 	Description string
@@ -135,7 +139,10 @@ func Parse(data []byte) (*Document, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := &Document{root: root, compiler: jsonschema.NewCompiler(), Schemas: map[string]*jsonschema.Schema{}}
+	d := &Document{
+		Webhooks: map[string]*Operation{}, Schemas: map[string]*jsonschema.Schema{},
+		root: root, compiler: jsonschema.NewCompiler(),
+	}
 	d.compiler.DefaultDraft(jsonschema.Draft2020)
 	d.compiler.AssertFormat()
 	if err := d.compiler.AddResource(location, root); err != nil {
@@ -152,6 +159,13 @@ func Parse(data []byte) (*Document, error) {
 	for _, path := range paths.names() {
 		d.addPath(path, paths.member(path))
 	}
+	webhooks := d.at("webhooks")
+	for _, name := range webhooks.names() {
+		// The answer comes from a server that is not ours, so there is nothing to
+		// hold it to.
+		item := webhooks.member(name)
+		d.Webhooks[name] = item.member("post").operation(http.MethodPost, name, item.member("parameters"))
+	}
 	return d, errors.Join(d.errs...)
 }
 
@@ -161,14 +175,7 @@ func (d *Document) addPath(path string, item node) {
 			continue
 		}
 		at := item.member(method)
-		o := &Operation{Method: strings.ToUpper(method), Path: path, Responses: map[int]*Response{}}
-		at.decode(o)
-		for _, parameter := range append(item.member("parameters").items(), at.member("parameters").items()...) {
-			o.Parameters = append(o.Parameters, parameter.follow().parameter())
-		}
-		if request := at.member("requestBody"); request.exists() {
-			o.Request = request.follow().body()
-		}
+		o := at.operation(strings.ToUpper(method), path, item.member("parameters"))
 		responses := at.member("responses")
 		for _, code := range responses.names() {
 			status, err := strconv.Atoi(code)
@@ -288,6 +295,20 @@ func (n node) schema() *jsonschema.Schema {
 		n.doc.fail(n, "%v", err)
 	}
 	return schema
+}
+
+// operation reads an operation without its responses. shared has the parameters of
+// its path.
+func (n node) operation(method, path string, shared node) *Operation {
+	o := &Operation{Method: method, Path: path, Responses: map[int]*Response{}}
+	n.decode(o)
+	for _, parameter := range append(shared.items(), n.member("parameters").items()...) {
+		o.Parameters = append(o.Parameters, parameter.follow().parameter())
+	}
+	if request := n.member("requestBody"); request.exists() {
+		o.Request = request.follow().body()
+	}
+	return o
 }
 
 func (n node) parameter() *Parameter {

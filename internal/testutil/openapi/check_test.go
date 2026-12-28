@@ -103,6 +103,38 @@ func TestCheckRequest(t *testing.T) {
 	}
 }
 
+func TestCheckDelivery(t *testing.T) {
+	moved := parse(t, petStore).Webhooks["petMoved"]
+	sent := func(more ...string) http.Header {
+		h := http.Header{"Content-Type": {"application/json"}, "User-Agent": {"Go-http-client/1.1"}, "Accept-Encoding": {"gzip"}, "Content-Length": {"23"}, "X-Pet": {"7"}}
+		for i := 0; i < len(more); i += 2 {
+			h.Set(more[i], more[i+1])
+		}
+		return h
+	}
+	const pet = `{"name":"Rex","legs":4}`
+	for what, tc := range map[string]struct {
+		header http.Header
+		body   string
+		wrong  string
+	}{
+		"what is described":           {header: sent("X-Reason", "sale"), body: pet},
+		"credentials":                 {header: sent("Authorization", "Basic QW5uOnB3"), body: pet},
+		"a header that is missing":    {header: http.Header{"Content-Type": {"application/json"}}, body: pet, wrong: "the header X-Pet is missing"},
+		"a header with a wrong value": {header: sent("X-Reason", "no more room"), body: pet, wrong: "X-Reason: jsonschema validation failed"},
+		"another header":              {header: sent("X-Owner", "Ann"), body: pet, wrong: "the document does not mention the header X-Owner"},
+		"another content type":        {header: sent("Content-Type", "text/plain"), body: pet, wrong: `the content type is "text/plain" instead of application/json`},
+		"no body":                     {header: sent(), wrong: "the body is no JSON value"},
+		"a field that is missing":     {header: sent(), body: `{"legs":4}`, wrong: "missing property 'name'"},
+		"a field without a mention":   {header: sent(), body: `{"name":"Rex","legs":4,"tail":true}`, wrong: "the document does not mention /tail"},
+	} {
+		expect(t, what, moved.CheckDelivery(tc.header, []byte(tc.body)), tc.wrong)
+	}
+	moved.Security = []map[string][]string{{}}
+	expect(t, "credentials that the document has not", moved.CheckDelivery(sent("Authorization", "Basic QW5uOnB3"), []byte(pet)),
+		"the document does not mention the header Authorization")
+}
+
 func TestUnmentionedFields(t *testing.T) {
 	d := parse(t, petStore)
 	pets := d.Find("GET", "/pets/search").Responses[200].Body.Schema

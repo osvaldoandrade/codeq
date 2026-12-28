@@ -3,6 +3,7 @@ package openapi
 import (
 	"encoding/json"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"regexp"
@@ -85,6 +86,11 @@ func TestTheDocumentIsValid(t *testing.T) {
 	}
 }
 
+// all returns the operations of the server and the requests that it sends.
+func (d *Document) all() []*Operation {
+	return slices.AppendSeq(slices.Clone(d.Operations), maps.Values(d.Webhooks))
+}
+
 // Every example in the document fits its schema, and has no field that the
 // schema does not mention.
 func TestTheExamplesFit(t *testing.T) {
@@ -106,7 +112,7 @@ func TestTheExamplesFit(t *testing.T) {
 			check(where+", "+name, b.Schema, value)
 		}
 	}
-	for _, o := range d.Operations {
+	for _, o := range d.all() {
 		body("the request of "+o.ID, o.Request)
 		for _, p := range o.Parameters {
 			if p.Example != nil {
@@ -139,7 +145,7 @@ func TestEveryOperationIsExplained(t *testing.T) {
 		t.Errorf("tags = %q, want %q", d.Tags, want)
 	}
 	routes, used := map[string]string{}, map[string]bool{}
-	for _, o := range d.Operations {
+	for _, o := range d.all() {
 		route := o.Method + " " + o.Path
 		if other, taken := routes[o.ID]; taken || o.ID == "" {
 			t.Errorf("%s has the operationId %q, which %q has too", route, o.ID, other)
@@ -229,32 +235,37 @@ func TestNoPatternHoldsALength(t *testing.T) {
 	}
 }
 
-// A client accepts a field that a later release adds, so no schema of an answer
-// forbids the fields that it does not mention.
+// A client accepts a field that a later release adds, so no schema of an answer, or
+// of what a webhook gets, forbids the fields that it does not mention.
 func TestAnswersMayGetMoreFields(t *testing.T) {
 	forbidding := func(d *Document) []string {
-		var found []string
+		sent := map[string]*Body{}
+		for name, webhook := range d.Webhooks {
+			sent[name] = webhook.Request
+		}
 		for _, o := range d.Operations {
 			for status, response := range o.Responses {
-				if response.Body == nil {
-					continue
-				}
-				for _, schema := range everySchema(response.Body.Schema) {
-					if schema.AdditionalProperties == false || schema.UnevaluatedProperties != nil {
-						found = append(found, answerOf(o, status))
-					}
-				}
+				sent[answerOf(o, status)] = response.Body
 			}
 		}
+		var found []string
+		for what, body := range sent {
+			if body != nil && slices.ContainsFunc(everySchema(body.Schema), func(schema *jsonschema.Schema) bool {
+				return schema.AdditionalProperties == false || schema.UnevaluatedProperties != nil
+			}) {
+				found = append(found, what)
+			}
+		}
+		slices.Sort(found)
 		return found
 	}
 	if found := forbidding(API(t)); len(found) > 0 {
-		t.Errorf("these answers forbid fields that they do not mention: %q", found)
+		t.Errorf("these forbid fields that they do not mention: %q", found)
 	}
 	for _, strict := range []string{"additionalProperties: false", "unevaluatedProperties: false"} {
 		pets := strings.Replace(petStore, "format: date-time}", "format: date-time}\n      "+strict, 1)
-		if found := forbidding(parse(t, pets)); len(found) == 0 {
-			t.Errorf("an answer with a schema that says %q is not found", strict)
+		if found, want := forbidding(parse(t, pets)), []string{"getPet 200", "petMoved", "putPet 200", "searchPets 200"}; !slices.Equal(found, want) {
+			t.Errorf("a schema that says %q is found in %q, want %q", strict, found, want)
 		}
 	}
 }
@@ -265,7 +276,7 @@ func TestAnswersMayGetMoreFields(t *testing.T) {
 func TestNoFieldHasADefault(t *testing.T) {
 	withDefault := func(d *Document) []string {
 		var bodies []*jsonschema.Schema
-		for _, o := range d.Operations {
+		for _, o := range d.all() {
 			if o.Request != nil {
 				bodies = append(bodies, o.Request.Schema)
 			}
@@ -378,6 +389,16 @@ func TestParse(t *testing.T) {
 	}
 	if !slices.Equal(names, []string{"path id", "query dryRun", "query labels"}) {
 		t.Errorf("parameters = %q", names)
+	}
+	moved := d.Webhooks["petMoved"]
+	if len(d.Webhooks) != 1 || moved == nil {
+		t.Fatalf("webhooks = %v", d.Webhooks)
+	}
+	if moved.ID != "petMoved" || moved.Method != http.MethodPost || len(moved.Parameters) != 2 || moved.Request == nil || len(moved.Request.Examples) != 1 {
+		t.Errorf("webhook = %+v", moved)
+	}
+	if slices.ContainsFunc(d.Operations, func(o *Operation) bool { return o.ID == moved.ID }) {
+		t.Error("the webhook passes for an operation of the server")
 	}
 }
 
@@ -495,6 +516,23 @@ paths:
       tags: [health]
       responses:
         '204': {description: Alive.}
+webhooks:
+  petMoved:
+    parameters:
+      - {name: X-Pet, in: header, required: true, schema: {type: string}}
+    post:
+      operationId: petMoved
+      security: [{}, {token: []}]
+      parameters:
+        - {name: X-Reason, in: header, schema: {type: string, maxLength: 5}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Pet'}
+            example: {name: Rex, legs: 4}
+      responses:
+        2XX: {description: The new owner knows.}
 components:
   securitySchemes:
     token: {type: http, scheme: bearer}
