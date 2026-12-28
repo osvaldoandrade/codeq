@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -41,6 +42,10 @@ func (b failingBackend) AwaitManyTasks(_, _ context.Context, _ string, _ []domai
 func (b failingBackend) ReleaseClaims(context.Context, []*domain.Task) {}
 func (b failingBackend) Heartbeat(context.Context, string, string, string, int) (coretask.Extended, error) {
 	return coretask.Extended{}, b.err
+}
+
+func (b failingBackend) ReportProgress(context.Context, string, string, string, json.RawMessage) (bool, error) {
+	return false, b.err
 }
 
 func (b failingBackend) Abandon(context.Context, string, string, string) (coretask.Returned, error) {
@@ -83,6 +88,7 @@ func everyMessage() []proto.Message {
 		completed("t"),
 		&workerv1.ResultBatch{Results: []*workerv1.Result{completed("t"), completed("t")}},
 		&workerv1.Heartbeat{TaskId: "t"},
+		&workerv1.Progress{TaskId: "t", Value: []byte("0.5")},
 		&workerv1.Nack{TaskId: "t"},
 		&workerv1.Defer{TaskId: "t"},
 		&workerv1.Abandon{TaskId: "t"},
@@ -91,7 +97,7 @@ func everyMessage() []proto.Message {
 
 // taskOf returns the task that an ack is for, and that of the first ack of a batch.
 func taskOf(ev *workerv1.ServerEvent) string {
-	acks := []interface{ GetTaskId() string }{ev.GetResultAck(), ev.GetHeartbeatAck(), ev.GetNackAck(), ev.GetDeferAck(), ev.GetAbandonAck()}
+	acks := []interface{ GetTaskId() string }{ev.GetResultAck(), ev.GetHeartbeatAck(), ev.GetNackAck(), ev.GetDeferAck(), ev.GetAbandonAck(), ev.GetProgressAck()}
 	for _, ack := range ev.GetResultAckBatch().GetAcks() {
 		acks = append(acks, ack)
 	}
@@ -110,7 +116,7 @@ func TestEveryMessageOfAWorkerIsInThisList(t *testing.T) {
 	}
 	events := (&workerv1.WorkerEvent{}).ProtoReflect().Descriptor().Fields()
 	for i := range events.Len() {
-		if name := events.Get(i).Message().Name(); !kinds[name] && name != "Progress" {
+		if name := events.Get(i).Message().Name(); !kinds[name] {
 			t.Errorf("the tests of the refusals have no %s", name)
 		}
 	}
@@ -170,7 +176,7 @@ func TestARefusalHasTheCodeOfTheRESTAPI(t *testing.T) {
 func TestAMessageWithoutItsScopeIsRefusedInItsAck(t *testing.T) {
 	needs := map[protoreflect.Name]string{
 		"Ready": auth.ScopeClaim, "Result": auth.ScopeResult, "ResultBatch": auth.ScopeResult, "Heartbeat": auth.ScopeHeartbeat,
-		"Nack": auth.ScopeNack, "Defer": auth.ScopeNack, "Abandon": auth.ScopeAbandon,
+		"Progress": auth.ScopeHeartbeat, "Nack": auth.ScopeNack, "Defer": auth.ScopeNack, "Abandon": auth.ScopeAbandon,
 	}
 	for _, message := range everyMessage() {
 		scope := needs[message.ProtoReflect().Descriptor().Name()]

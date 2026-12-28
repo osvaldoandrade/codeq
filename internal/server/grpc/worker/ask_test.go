@@ -30,6 +30,8 @@ func event(t *testing.T, message proto.Message) *workerv1.WorkerEvent {
 		ev.Event = &workerv1.WorkerEvent_Defer{Defer: m}
 	case *workerv1.Heartbeat:
 		ev.Event = &workerv1.WorkerEvent_Heartbeat{Heartbeat: m}
+	case *workerv1.Progress:
+		ev.Event = &workerv1.WorkerEvent_Progress{Progress: m}
 	case *workerv1.Abandon:
 		ev.Event = &workerv1.WorkerEvent_Abandon{Abandon: m}
 	default:
@@ -70,7 +72,7 @@ func refusalsIn(ev *workerv1.ServerEvent) []*workerv1.Refusal {
 	}
 	for _, refusal := range []*workerv1.Refusal{
 		ev.GetReadyRefused().GetRefusal(), ev.GetResultAck().GetRefusal(), ev.GetHeartbeatAck().GetRefusal(), ev.GetNackAck().GetRefusal(),
-		ev.GetDeferAck().GetRefusal(), ev.GetAbandonAck().GetRefusal(), ev.GetError().GetRefusal(),
+		ev.GetDeferAck().GetRefusal(), ev.GetAbandonAck().GetRefusal(), ev.GetProgressAck().GetRefusal(), ev.GetError().GetRefusal(),
 	} {
 		if refusal != nil {
 			return []*workerv1.Refusal{refusal}

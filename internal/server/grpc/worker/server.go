@@ -1,7 +1,7 @@
 // Package worker implements the worker-facing streaming gRPC server.
 // Workers open a long-lived bidirectional stream, send Hello once to
-// authenticate, then loop sending Ready/Result/Nack/Defer/Heartbeat/Abandon
-// events. The server pushes Task assignments down the same stream when
+// authenticate, then loop sending Ready/Result/Nack/Defer/Heartbeat/Progress/
+// Abandon events. The server pushes Task assignments down the same stream when
 // claims succeed, and a TaskCancel when somebody asks to cancel a task the
 // worker holds. This removes the per-call HTTP middleware tax that
 // dominated CPU at peak load after Phase 1.2.
@@ -9,6 +9,7 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -52,6 +53,7 @@ type Scheduler interface {
 	// the worker ID a client sends in Hello is a label inside the tenant of
 	// its token, never an identity on its own (ADR 0018 rule 2).
 	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (coretask.Extended, error)
+	ReportProgress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) (cancelRequested bool, err error)
 	NackTask(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack) (coretask.Returned, error)
 	DeferTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (coretask.Returned, error)
 	Abandon(ctx context.Context, taskID, workerID, tenantID string) (coretask.Returned, error)
@@ -366,6 +368,8 @@ func (s *Server) requestOf(wait context.Context, sess *streamSession, ev *worker
 		return request{auth.ScopeNack, func(ctx context.Context) (answer, error) { return s.deferTask(ctx, sess, e.Defer) }, false}
 	case *workerv1.WorkerEvent_Heartbeat:
 		return request{auth.ScopeHeartbeat, func(ctx context.Context) (answer, error) { return s.heartbeat(ctx, sess, e.Heartbeat) }, false}
+	case *workerv1.WorkerEvent_Progress:
+		return request{auth.ScopeHeartbeat, func(ctx context.Context) (answer, error) { return s.progress(ctx, sess, e.Progress) }, false}
 	case *workerv1.WorkerEvent_Abandon:
 		return request{auth.ScopeAbandon, func(ctx context.Context) (answer, error) { return s.abandon(ctx, sess, e.Abandon) }, false}
 	}
@@ -489,10 +493,7 @@ func (s *Server) claim(ctx, wait context.Context, sess *streamSession, req *work
 	if err := s.Limits.ClaimBatch(int(req.Count)); err != nil {
 		return nil, err
 	}
-	// A Ready over the rate of the tenant is held and not refused: a worker built
-	// with v0.6 does not repeat one that was refused, and its slot gets no more
-	// tasks.
-	if s.RateLimits.Wait(wait, ratelimit.Claim, sess.tenantID) != nil {
+	if !s.withinRate(wait, sess) {
 		return nil, nil
 	}
 	lease := int(req.LeaseSeconds)
@@ -510,6 +511,13 @@ func (s *Server) claim(ctx, wait context.Context, sess *streamSession, req *work
 	return &workerv1.ServerEvent{
 		Event: &workerv1.ServerEvent_Task{Task: &workerv1.TaskAssignment{Task: taskToProto(task)}},
 	}, nil
+}
+
+// withinRate holds a Ready until the rate of its tenant lets it claim. It reports
+// false when wait has ended first. The Ready is not refused: a worker built with v0.6
+// does not repeat one that was, and its slot gets no more tasks.
+func (s *Server) withinRate(wait context.Context, sess *streamSession) bool {
+	return s.RateLimits.Wait(wait, ratelimit.Claim, sess.tenantID) == nil
 }
 
 // claimMany claims up to `count` tasks and returns them as one
@@ -693,6 +701,21 @@ func (s *Server) heartbeat(ctx context.Context, sess *streamSession, req *worker
 	}}, nil
 }
 
+// progress stores how far a task is. The lease stays as it is.
+func (s *Server) progress(ctx context.Context, sess *streamSession, req *workerv1.Progress) (*workerv1.ServerEvent, error) {
+	value, err := coretask.ProgressValue(req.Value)
+	var cancelRequested bool
+	if err == nil {
+		cancelRequested, err = s.Scheduler.ReportProgress(ctx, req.TaskId, sess.workerID, sess.tenantID, value)
+	}
+	if err = s.confirmed(ctx, err); err != nil {
+		return nil, err
+	}
+	return &workerv1.ServerEvent{Event: &workerv1.ServerEvent_ProgressAck{
+		ProgressAck: &workerv1.ProgressAck{TaskId: req.TaskId, Ok: true, CancelRequested: cancelRequested},
+	}}, nil
+}
+
 func (s *Server) abandon(ctx context.Context, sess *streamSession, req *workerv1.Abandon) (*workerv1.ServerEvent, error) {
 	returned, err := s.Scheduler.Abandon(ctx, req.TaskId, sess.workerID, sess.tenantID)
 	if err = s.confirmed(ctx, err); err != nil {
@@ -846,6 +869,9 @@ func taskToProto(t *domain.Task) *workerv1.Task {
 
 		ConcurrencyKey:   t.ConcurrencyKey,
 		ConcurrencyLimit: safeint.Int32(t.ConcurrencyLimit),
+		DeduplicationKey: t.DeduplicationKey,
+
+		Progress: t.Progress,
 	}
 	if !t.CreatedAt.IsZero() {
 		pt.CreatedAt = timestamppb.New(t.CreatedAt)
@@ -856,6 +882,9 @@ func taskToProto(t *domain.Task) *workerv1.Task {
 	if t.ExpiresAt != nil {
 		pt.ExpiresAt = timestamppb.New(*t.ExpiresAt)
 	}
+	if t.ClaimedAt != nil {
+		pt.ClaimedAt = timestamppb.New(*t.ClaimedAt)
+	}
 	if origin := t.DeadLetter; origin != nil {
 		pt.DeadLetter = &workerv1.DeadLetter{
 			SourceCommand: string(origin.SourceCommand),
@@ -863,6 +892,9 @@ func taskToProto(t *domain.Task) *workerv1.Task {
 			Attempts:      safeint.Int32(origin.Attempts),
 			Error:         origin.Error,
 			FailedAt:      timestamppb.New(origin.FailedAt),
+		}
+		for _, command := range origin.Path {
+			pt.DeadLetter.Path = append(pt.DeadLetter.Path, string(command))
 		}
 	}
 	return pt

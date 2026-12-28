@@ -60,6 +60,7 @@ func service(file protoreflect.FileDescriptor, open func(grpc.ServerStream) erro
 
 type workerStream struct{ grpc.ServerStream }
 
+// SendMsg sends an event of codeq.worker.v1 as one of workerpb.
 func (s workerStream) SendMsg(m any) error {
 	if ev, ok := m.(*workerv1.ServerEvent); ok {
 		m = workerEvent(ev)
@@ -69,6 +70,7 @@ func (s workerStream) SendMsg(m any) error {
 
 type producerStream struct{ grpc.ServerStream }
 
+// SendMsg sends an event of codeq.producer.v1 as one of producerpb.
 func (s producerStream) SendMsg(m any) error {
 	if ev, ok := m.(*producerv1.ServerEvent); ok {
 		m = producerEvent(ev)
@@ -96,22 +98,37 @@ const deadLettered = "dlq"
 
 // workerEvent returns the event of workerpb that says what ev says.
 func workerEvent(ev *workerv1.ServerEvent) any {
-	out := &workerpb.ServerEvent{}
-	var why *workerv1.Refusal
 	switch e := ev.Event.(type) {
 	case *workerv1.ServerEvent_ReadyRefused:
 		return workerError(e.ReadyRefused.GetRefusal())
 	case *workerv1.ServerEvent_Error:
 		return workerError(e.Error.GetRefusal())
+	}
+	ack, why := workerAck(ev)
+	switch {
+	case ack == nil:
+		return ev // it is the same in both
+	case why.GetCode() == domain.ErrForbidden.Code:
+		// The token lacks the scope for the message. An old client gets that as a
+		// ServerError, whatever it has sent.
+		return workerError(why)
+	default:
+		return ack
+	}
+}
+
+// workerAck returns the old form of an ack and why it is a refusal, if it is one. It
+// returns nil for an event that is no ack.
+func workerAck(ev *workerv1.ServerEvent) (out *workerpb.ServerEvent, why *workerv1.Refusal) {
+	out = &workerpb.ServerEvent{}
+	switch e := ev.Event.(type) {
 	case *workerv1.ServerEvent_ResultAck:
 		why = e.ResultAck.GetRefusal()
 		out.Event = &workerpb.ServerEvent_ResultAck{ResultAck: resultAck(e.ResultAck)}
 	case *workerv1.ServerEvent_ResultAckBatch:
-		acks := make([]*workerpb.ResultAck, len(e.ResultAckBatch.GetAcks()))
-		for i, ack := range e.ResultAckBatch.GetAcks() {
-			why, acks[i] = ack.GetRefusal(), resultAck(ack)
-		}
-		out.Event = &workerpb.ServerEvent_ResultAckBatch{ResultAckBatch: &workerpb.ResultAckBatch{Acks: acks}}
+		var acks *workerpb.ResultAckBatch
+		acks, why = resultAckBatch(e.ResultAckBatch)
+		out.Event = &workerpb.ServerEvent_ResultAckBatch{ResultAckBatch: acks}
 	case *workerv1.ServerEvent_HeartbeatAck:
 		ack := e.HeartbeatAck
 		why = ack.GetRefusal()
@@ -140,19 +157,23 @@ func workerEvent(ev *workerv1.ServerEvent) any {
 			TaskId: ack.GetTaskId(), Ok: ack.GetOk(), Code: why.GetCode(), ErrorMessage: text(why),
 		}}
 	default:
-		return ev // it is the same in both
+		return nil, nil
 	}
-	if why.GetCode() == domain.ErrForbidden.Code {
-		// The token lacks the scope for the message. An old client gets that as a
-		// ServerError, whatever it has sent.
-		return workerError(why)
-	}
-	return out
+	return out, why
 }
 
 func resultAck(ack *workerv1.ResultAck) *workerpb.ResultAck {
 	why := ack.GetRefusal()
 	return &workerpb.ResultAck{TaskId: ack.GetTaskId(), Ok: ack.GetOk(), Code: why.GetCode(), ErrorMessage: text(why)}
+}
+
+// resultAckBatch returns the old form of batch, and the refusal of its last ack.
+func resultAckBatch(batch *workerv1.ResultAckBatch) (old *workerpb.ResultAckBatch, last *workerv1.Refusal) {
+	old = &workerpb.ResultAckBatch{Acks: make([]*workerpb.ResultAck, len(batch.GetAcks()))}
+	for i, ack := range batch.GetAcks() {
+		old.Acks[i], last = resultAck(ack), ack.GetRefusal()
+	}
+	return old, last
 }
 
 func workerError(why refusal) *workerpb.ServerEvent {

@@ -38,13 +38,11 @@ func refused(ev *workerv1.WorkerEvent, why *workerv1.Refusal) *workerv1.ServerEv
 	case *workerv1.WorkerEvent_Result:
 		out.Event = &workerv1.ServerEvent_ResultAck{ResultAck: &workerv1.ResultAck{TaskId: e.Result.GetTaskId(), Refusal: why}}
 	case *workerv1.WorkerEvent_ResultBatch:
-		acks := make([]*workerv1.ResultAck, len(e.ResultBatch.GetResults()))
-		for i, r := range e.ResultBatch.GetResults() {
-			acks[i] = &workerv1.ResultAck{TaskId: r.GetTaskId(), Refusal: why}
-		}
-		out.Event = &workerv1.ServerEvent_ResultAckBatch{ResultAckBatch: &workerv1.ResultAckBatch{Acks: acks}}
+		out.Event = &workerv1.ServerEvent_ResultAckBatch{ResultAckBatch: refusedBatch(e.ResultBatch, why)}
 	case *workerv1.WorkerEvent_Heartbeat:
 		out.Event = &workerv1.ServerEvent_HeartbeatAck{HeartbeatAck: &workerv1.HeartbeatAck{TaskId: e.Heartbeat.GetTaskId(), Refusal: why}}
+	case *workerv1.WorkerEvent_Progress:
+		out.Event = &workerv1.ServerEvent_ProgressAck{ProgressAck: &workerv1.ProgressAck{TaskId: e.Progress.GetTaskId(), Refusal: why}}
 	case *workerv1.WorkerEvent_Nack:
 		out.Event = &workerv1.ServerEvent_NackAck{NackAck: &workerv1.NackAck{TaskId: e.Nack.GetTaskId(), Refusal: why}}
 	case *workerv1.WorkerEvent_Defer:
@@ -55,4 +53,13 @@ func refused(ev *workerv1.WorkerEvent, why *workerv1.Refusal) *workerv1.ServerEv
 		out.Event = &workerv1.ServerEvent_Error{Error: &workerv1.ServerError{Refusal: why}}
 	}
 	return out
+}
+
+// refusedBatch refuses every result of a batch for the same reason.
+func refusedBatch(batch *workerv1.ResultBatch, why *workerv1.Refusal) *workerv1.ResultAckBatch {
+	acks := make([]*workerv1.ResultAck, len(batch.GetResults()))
+	for i, r := range batch.GetResults() {
+		acks[i] = &workerv1.ResultAck{TaskId: r.GetTaskId(), Refusal: why}
+	}
+	return &workerv1.ResultAckBatch{Acks: acks}
 }

@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -37,6 +38,11 @@ func (b *recordingBackend) note(op, taskID, workerID, tenantID string) {
 func (b *recordingBackend) Heartbeat(_ context.Context, taskID, workerID, tenantID string, _ int) (coretask.Extended, error) {
 	b.note("heartbeat", taskID, workerID, tenantID)
 	return coretask.Extended{}, domain.ErrTaskNotFound
+}
+
+func (b *recordingBackend) ReportProgress(_ context.Context, taskID, workerID, tenantID string, _ json.RawMessage) (bool, error) {
+	b.note("progress", taskID, workerID, tenantID)
+	return false, domain.ErrTaskNotFound
 }
 
 func (b *recordingBackend) Abandon(_ context.Context, taskID, workerID, tenantID string) (coretask.Returned, error) {
@@ -105,6 +111,7 @@ func TestLeaseHolderMessagesCarryTheSessionTenant(t *testing.T) {
 		want    *workerv1.ServerEvent
 	}{
 		{&workerv1.Heartbeat{TaskId: scopeTask, ExtendSeconds: 30}, &workerv1.ServerEvent{Event: &workerv1.ServerEvent_HeartbeatAck{HeartbeatAck: &workerv1.HeartbeatAck{TaskId: scopeTask, Refusal: why}}}},
+		{&workerv1.Progress{TaskId: scopeTask, Value: []byte("1")}, &workerv1.ServerEvent{Event: &workerv1.ServerEvent_ProgressAck{ProgressAck: &workerv1.ProgressAck{TaskId: scopeTask, Refusal: why}}}},
 		{&workerv1.Abandon{TaskId: scopeTask}, &workerv1.ServerEvent{Event: &workerv1.ServerEvent_AbandonAck{AbandonAck: &workerv1.AbandonAck{TaskId: scopeTask, Refusal: why}}}},
 		{&workerv1.Nack{TaskId: scopeTask}, &workerv1.ServerEvent{Event: &workerv1.ServerEvent_NackAck{NackAck: &workerv1.NackAck{TaskId: scopeTask, Refusal: why}}}},
 		{&workerv1.Defer{TaskId: scopeTask}, &workerv1.ServerEvent{Event: &workerv1.ServerEvent_DeferAck{DeferAck: &workerv1.DeferAck{TaskId: scopeTask, Refusal: why}}}},
@@ -117,7 +124,7 @@ func TestLeaseHolderMessagesCarryTheSessionTenant(t *testing.T) {
 	}
 
 	who := "|" + scopeTask + "|" + scopeWorker + "|" + scopeTenant
-	want := []string{"heartbeat" + who, "abandon" + who, "nack" + who, "defer" + who, "result" + who, "result-batch" + who, "result-batch" + who}
+	want := []string{"heartbeat" + who, "progress" + who, "abandon" + who, "nack" + who, "defer" + who, "result" + who, "result-batch" + who, "result-batch" + who}
 	if strings.Join(backend.calls, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("backend calls:\n%s\nwant:\n%s", strings.Join(backend.calls, "\n"), strings.Join(want, "\n"))
 	}
