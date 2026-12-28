@@ -102,12 +102,17 @@ func newBindingSuite(t *testing.T, fsync ...bool) *bindingSuite {
 	t.Helper()
 	return newBindingSuiteWith(t, func(cfg *config.Config) {
 		if len(fsync) > 0 && fsync[0] {
-			var persistence map[string]any
-			_ = json.Unmarshal(cfg.PersistenceConfig, &persistence)
-			persistence["fsyncOnCommit"] = true
-			cfg.PersistenceConfig, _ = json.Marshal(persistence)
+			durable(cfg)
 		}
 	})
+}
+
+// durable makes the server flush every commit, which absolute expiry asks for.
+func durable(cfg *config.Config) {
+	var persistence map[string]any
+	_ = json.Unmarshal(cfg.PersistenceConfig, &persistence)
+	persistence["fsyncOnCommit"] = true
+	cfg.PersistenceConfig, _ = json.Marshal(persistence)
 }
 
 // newBindingSuiteWith builds the suite after prepare has seen its

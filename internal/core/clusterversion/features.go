@@ -108,6 +108,7 @@ var (
 	QueuePolicy     = introduce(2, "queue-policy", "the policy of a topic is stored and not applied, except absolute expiry, and `retry` and `dlqRetentionSeconds` answer 503")
 	ConcurrencyKeys = introduce(2, "concurrency-keys", "a create with a `concurrencyKey`, and a topic with `maxInFlightPerKey` or `ordered`, answer 503")
 	AuditTrail      = introduce(3, "audit-trail", "administrative actions are in the log only, and the listing of the trail is empty")
+	ScheduleReasons = introduce(3, "schedule-reasons", "the history of a schedule has a refused slot as `missed`, and no `error`")
 )
 
 // introduce declares a feature: the cluster version that turns it on, its

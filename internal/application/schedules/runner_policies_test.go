@@ -3,6 +3,7 @@ package schedules
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -23,14 +24,20 @@ func slotKeys(minutes ...int) []string {
 }
 
 // history writes the entries of a schedule, the latest first, as the minute of
-// their slot and their outcome.
+// their slot, their outcome and the error.
 func history(s schedule.Schedule) string {
 	entries := make([]string, len(s.RecentRuns))
 	for i, run := range s.RecentRuns {
 		entries[i] = run.Slot.Format("15:04") + " " + string(run.Outcome)
+		if run.Error != "" {
+			entries[i] += " (" + run.Error + ")"
+		}
 	}
 	return strings.Join(entries, ", ")
 }
+
+// errFull is the answer of a queue that is at its quota.
+var errFull = domain.ErrQueueFull.Withf("no room")
 
 // TestRunnerCatchUp: nobody led for five and a half minutes, so the slots of
 // 10:01 to 10:04 were missed and 10:05 is in time.
@@ -214,17 +221,17 @@ func TestRunnerMissesASlotWhoseQueueIsFull(t *testing.T) {
 	r, store, creator, clk := newRunnerFixture(t, "* * * * *")
 	var log strings.Builder
 	r.logger = slog.New(slog.NewTextHandler(&log, nil))
-	tick := func(minute int, full bool) {
-		creator.full = full
+	tick := func(minute int, answer error) {
+		creator.refuse = answer
 		clk.t = runnerStart.Add(time.Duration(minute) * time.Minute)
 		r.tick(context.Background())
-		creator.full = false // a worker makes room
+		creator.refuse = nil // a worker makes room
 		r.tick(context.Background())
 	}
 
-	tick(1, false)
+	tick(1, nil)
 	last := store.sc
-	tick(2, true)
+	tick(2, errFull)
 	if !slices.Equal(creator.calls, slotKeys(1, 2)) {
 		t.Fatalf("creates = %q, want one for each slot", creator.calls)
 	}
@@ -235,16 +242,47 @@ func TestRunnerMissesASlotWhoseQueueIsFull(t *testing.T) {
 	if strings.Count(out, "codeq_schedule_slot_missed") != 1 || !strings.Contains(out, "schedule=tenant-a.sync") || !strings.Contains(out, "slot=2026-10-08T10:02:00") {
 		t.Fatalf("the log does not name the missed slot once: %s", out)
 	}
-	tick(3, false)
-	if got, want := history(store.sc), "10:03 fired, 10:02 missed, 10:01 fired"; got != want {
+	tick(3, nil)
+	if got, want := history(store.sc), "10:03 fired, 10:02 missed (no room), 10:01 fired"; got != want {
 		t.Fatalf("history %q, want %q", got, want)
+	}
+}
+
+// TestRunnerGivesUpASlotWhoseTaskIsRefused: the task would be refused on the next
+// tick too, so the history says why, once for each slot. Any other failure may
+// pass, and the slot is tried again. A node of v0.7.0 knows neither the outcome
+// nor the reason.
+func TestRunnerGivesUpASlotWhoseTaskIsRefused(t *testing.T) {
+	noExpiry := domain.ErrInvalidRequest.Withf("no 'expiresAt'")
+	for name, tc := range map[string]struct {
+		answer error
+		older  bool
+		tried  []string
+		want   string
+	}{
+		"refused":                          {noExpiry, false, slotKeys(1, 2), "10:02 refused (no 'expiresAt'), 10:01 refused (no 'expiresAt')"},
+		"refused while a node is of v0.7":  {noExpiry, true, slotKeys(1, 2), "10:02 missed, 10:01 missed"},
+		"full while a node is of v0.7":     {errFull, true, slotKeys(1, 2), "10:02 missed, 10:01 missed"},
+		"a feature that is not there yet":  {domain.ErrFeatureUnavailable, false, slotKeys(1, 1, 1, 1), ""},
+		"a store that does not work today": {errors.New("disk on fire"), false, slotKeys(1, 1, 1, 1), ""},
+	} {
+		r, store, creator, clk := newRunnerFixture(t, "* * * * *")
+		r.reasons = func() bool { return !tc.older }
+		creator.refuse = tc.answer
+		for minute := 1; minute <= 2; minute++ {
+			clk.t = runnerStart.Add(time.Duration(minute) * time.Minute)
+			r.tick(context.Background())
+			r.tick(context.Background())
+		}
+		if got := history(store.sc); !slices.Equal(creator.calls, tc.tried) || got != tc.want {
+			t.Errorf("%s: tried %q with the history %q, want %q and %q", name, creator.calls, got, tc.tried, tc.want)
+		}
 	}
 }
 
 // TestRunnerCatchUpWithAFullQueue: a slot that a policy fires late meets the
 // full queue once, like any other, and the bound of the catch-up holds.
 func TestRunnerCatchUpWithAFullQueue(t *testing.T) {
-	const missed = "10:05 missed, 10:04 missed, 10:03 missed, 10:02 missed, 10:01 missed"
 	for name, tc := range map[string]struct {
 		catchUp *schedule.CatchUp
 		tried   []string
@@ -255,10 +293,19 @@ func TestRunnerCatchUpWithAFullQueue(t *testing.T) {
 		"all up to two": {&schedule.CatchUp{Policy: schedule.CatchUpAll, Max: 2}, slotKeys(1, 2, 5)},
 	} {
 		r, store, creator, clk := newSpecFixture(t, schedule.Spec{Cron: "* * * * *", CatchUp: tc.catchUp})
-		creator.full = true
+		creator.refuse = errFull
 		clk.t = runnerStart.Add(5*time.Minute + 30*time.Second)
 		r.tick(context.Background())
 		r.tick(context.Background())
+		var entries []string // the ones that were tried say why there is no task
+		for minute := 5; minute > 0; minute-- {
+			entry := fmt.Sprintf("10:%02d missed", minute)
+			if slices.Contains(tc.tried, slotKeys(minute)[0]) {
+				entry += " (no room)"
+			}
+			entries = append(entries, entry)
+		}
+		missed := strings.Join(entries, ", ")
 		if !slices.Equal(creator.calls, tc.tried) || history(store.sc) != missed {
 			t.Errorf("%s: tried %q with the history %q, want %q and %q", name, creator.calls, history(store.sc), tc.tried, missed)
 		}
@@ -273,19 +320,19 @@ func TestRunnerCatchUpWithAFullQueue(t *testing.T) {
 // only if it is refused again.
 func TestRunnerTriesASlotAgainThatWasNotRecorded(t *testing.T) {
 	for name, tc := range map[string]struct {
-		fullFirst, fullAgain bool
-		want                 string
+		first, again error
+		want         string
 	}{
-		"the task was created, then the queue is full": {false, true, "10:01 fired"},
-		"the queue was full and has room again":        {true, false, "10:01 fired"},
-		"the queue is full both times":                 {true, true, "10:01 missed"},
+		"the task was created, then the queue is full": {nil, errFull, "10:01 fired"},
+		"the queue was full and has room again":        {errFull, nil, "10:01 fired"},
+		"the queue is full both times":                 {errFull, errFull, "10:01 missed (no room)"},
 	} {
 		r, store, creator, clk := newRunnerFixture(t, "* * * * *")
 		store.advanceErr = errors.New("not leader")
 		clk.t = runnerStart.Add(time.Minute)
-		creator.full = tc.fullFirst
+		creator.refuse = tc.first
 		r.tick(context.Background())
-		creator.full = tc.fullAgain
+		creator.refuse = tc.again
 		r.tick(context.Background())
 		if !slices.Equal(creator.calls, slotKeys(1, 1)) || history(store.sc) != tc.want {
 			t.Errorf("%s: creates = %q with the history %q, want the slot twice and %q", name, creator.calls, history(store.sc), tc.want)

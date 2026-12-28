@@ -9,3 +9,6 @@
 - A paused schedule has no `nextRunAt` in the answers. It had
   `0001-01-01T00:00:00Z`
   ([#886](https://github.com/osvaldoandrade/codeq/issues/886)).
+- A schedule for a topic with `absoluteExpiry` is refused with `422`, because it has
+  no `expiresAt` for its tasks. The server stored it, and none of its slots fired
+  ([#886](https://github.com/osvaldoandrade/codeq/issues/886)).

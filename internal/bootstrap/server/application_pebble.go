@@ -759,9 +759,8 @@ func (rt *pebbleRuntime) startSchedules(notifier services.NotifierService, callb
 	// policy: the webhook of a schedule is checked when the schedule is
 	// written. A slot of a schedule stored under an older policy still creates
 	// its task, and the callback client refuses the delivery; refusing the
-	// create would fail the same slot again on every tick. It takes no declared
-	// limits for the same reason: a jitter may be longer than the delay a
-	// client can ask for.
+	// create would give up every slot. It takes no declared limits for the same
+	// reason: a jitter may be longer than the delay a client can ask for.
 	creator := services.NewSchedulerService(
 		tasks, notifier, callback, rt.loc, time.Now,
 		rt.cfg.DefaultLeaseSeconds, rt.cfg.RequeueInspectLimit, rt.cfg.MaxAttemptsDefault,
@@ -770,12 +769,13 @@ func (rt *pebbleRuntime) startSchedules(notifier services.NotifierService, callb
 	opts := schedulesapp.RunnerOptions{
 		Logger: rt.logger, LeaderGate: rt.firesSchedules,
 		Upgraded: func() bool { return rt.gate.Enabled(clusterversion.SchedulesV2) },
+		Reasons:  func() bool { return rt.gate.Enabled(clusterversion.ScheduleReasons) },
 	}
 	rt.background(schedulesapp.NewRunner(store, creator, schedulesapp.ParseCron, opts).Start)
 	available := func() error { return rt.gate.Require(clusterversion.ScheduleCatalog) }
 	return schedulesapp.NewService(schedulesapp.NewGatedStore(store, available), schedulesapp.ParseCron, time.Now,
 		schedulesapp.WithWebhookPolicy(rt.webhookPolicy),
-		schedulesapp.WithPriorityPolicy(rt.dbs[0]),
+		schedulesapp.WithQueuePolicy(rt.dbs[0]),
 		schedulesapp.WithTasks(creator),
 		schedulesapp.WithLimits(declaredLimits(rt.cfg)),
 		schedulesapp.WithUpgraded(func() error { return rt.gate.Require(clusterversion.SchedulesV2) }),

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"time"
 
@@ -69,8 +70,12 @@ type RunnerOptions struct {
 	// schedules gained in v0.7.0. Until it does the runner writes none of
 	// them, so it keeps no history. Nil means always.
 	Upgraded func() bool
-	Now      func() time.Time
-	Logger   *slog.Logger
+	// Reasons reports whether every node of the cluster knows why a slot created
+	// no task: schedule.OutcomeRefused and Run.Error, which are new in v0.8.0.
+	// Until it does the history has such a slot as missed. Nil means always.
+	Reasons func() bool
+	Now     func() time.Time
+	Logger  *slog.Logger
 	// Draw returns a random number from 0 up to and without n, for the jitter
 	// of a schedule. Nil means the random source of the process.
 	Draw func(n int) int
@@ -88,6 +93,7 @@ type Runner struct {
 	interval time.Duration
 	leader   func() bool
 	upgraded func() bool
+	reasons  func() bool
 	now      func() time.Time
 	logger   *slog.Logger
 	draw     func(n int) int
@@ -100,7 +106,7 @@ type Runner struct {
 func NewRunner(store Store, tasks Tasks, parse schedule.Parser, opts RunnerOptions) *Runner {
 	r := &Runner{
 		store: store, tasks: tasks, parse: parse, interval: opts.Interval, leader: opts.LeaderGate,
-		upgraded: opts.Upgraded, now: opts.Now, logger: opts.Logger, draw: opts.Draw, warned: map[string]time.Time{},
+		upgraded: opts.Upgraded, reasons: opts.Reasons, now: opts.Now, logger: opts.Logger, draw: opts.Draw, warned: map[string]time.Time{},
 	}
 	if r.interval <= 0 {
 		r.interval = defaultTickInterval
@@ -110,6 +116,9 @@ func NewRunner(store Store, tasks Tasks, parse schedule.Parser, opts RunnerOptio
 	}
 	if r.upgraded == nil {
 		r.upgraded = always
+	}
+	if r.reasons == nil {
+		r.reasons = always
 	}
 	if r.now == nil {
 		r.now = time.Now
@@ -223,7 +232,7 @@ func (r *Runner) fire(ctx context.Context, s schedule.Schedule, now time.Time) (
 	}
 	step.Next, step.CatchUpRuns = decision.Next, decision.CatchUpRuns
 	if r.upgraded() {
-		step.Runs = runs
+		step.Runs = r.recordable(runs)
 	}
 	after, applied, err := r.store.Advance(ctx, s.ScheduleID, step)
 	if err != nil {
@@ -238,12 +247,24 @@ func (r *Runner) fire(ctx context.Context, s schedule.Schedule, now time.Time) (
 	return after, true
 }
 
+// recordable returns runs as every node of the cluster can read them.
+func (r *Runner) recordable(runs []schedule.Run) []schedule.Run {
+	if r.reasons() {
+		return runs
+	}
+	known := slices.Clone(runs)
+	for i := range known {
+		known[i].Error = ""
+		if known[i].Outcome == schedule.OutcomeRefused {
+			known[i].Outcome = schedule.OutcomeMissed
+		}
+	}
+	return known
+}
+
 // settle creates the task of the due slot of s, unless the overlap policy holds
-// the slot back, and returns the entry of the slot for the history.
-//
-// A slot whose queue is full is missed, whatever the catch-up policy. As a
-// failure it would be tried on every tick and fire as soon as a worker makes
-// room, however late that is.
+// the slot back, and returns the entry of the slot for the history. After an
+// error the slot is tried again.
 func (r *Runner) settle(ctx context.Context, s schedule.Schedule) (schedule.Run, error) {
 	run := schedule.Run{Slot: s.NextRunAt, Outcome: schedule.OutcomeSkippedOverlap}
 	if s.Spec.Overlap == schedule.OverlapSkip {
@@ -256,17 +277,36 @@ func (r *Runner) settle(ctx context.Context, s schedule.Schedule) (schedule.Run,
 		delay = r.draw(s.Spec.JitterSeconds + 1)
 	}
 	task, err := createTask(ctx, r.tasks, s, schedule.SlotKey(s.ScheduleID, s.NextRunAt), delay)
-	if errors.Is(err, domain.ErrQueueFull) {
-		r.logger.Warn("the queue of a schedule is full; the slot creates no task, see docs/limits.md",
-			"event", "codeq_schedule_slot_missed", "schedule", s.ScheduleID, "slot", s.NextRunAt, "err", err)
-		run.Outcome = schedule.OutcomeMissed
-		return run, nil
-	}
 	if err != nil {
-		return run, err
+		return r.giveUp(s, run, err)
 	}
 	r.warnOldCommand(s)
 	run.Outcome, run.TaskID, run.FiredAt = schedule.OutcomeFired, task.ID, r.now().UTC()
+	return run, nil
+}
+
+// giveUp returns the entry of a slot that gets no task because of err, or err
+// itself for a slot to try again.
+//
+// A slot whose queue is full is missed, whatever the catch-up policy. As a
+// failure it would be tried on every tick and fire as soon as a worker makes
+// room, however late that is. A task that the server refuses for what it is, such
+// as one without the expiresAt that its topic asks for, is refused on every tick,
+// and only the log would say why the schedule does nothing.
+func (r *Runner) giveUp(s schedule.Schedule, run schedule.Run, err error) (schedule.Run, error) {
+	message, event := "", ""
+	switch {
+	case errors.Is(err, domain.ErrQueueFull):
+		run.Outcome = schedule.OutcomeMissed
+		message, event = "the queue of a schedule is full; the slot creates no task, see docs/limits.md", "codeq_schedule_slot_missed"
+	case errors.Is(err, domain.ErrInvalidRequest):
+		run.Outcome = schedule.OutcomeRefused
+		message, event = "the task of a schedule was refused; the slot creates none, see docs/schedules.md", "codeq_schedule_slot_refused"
+	default:
+		return run, err
+	}
+	r.logger.Warn(message, "event", event, "schedule", s.ScheduleID, "slot", run.Slot, "err", err)
+	run.Error = domain.AsError(err).Message
 	return run, nil
 }
 

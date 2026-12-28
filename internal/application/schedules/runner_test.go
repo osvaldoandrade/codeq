@@ -80,8 +80,8 @@ type idempotentCreator struct {
 	byKey  map[string]string
 	calls  []string
 	delays []int
-	failOn int  // fail the n-th call (1-based); 0 never
-	full   bool // refuse what is new, as a queue at its quota does
+	failOn int   // fail the n-th call (1-based); 0 never
+	refuse error // the answer to what is new, as of a queue at its quota
 	// refusable counts the calls whose priority the queue may refuse.
 	refusable int
 
@@ -105,8 +105,8 @@ func (c *idempotentCreator) CreateTask(ctx context.Context, cmd domain.Command, 
 		c.byKey, c.status = map[string]string{}, map[string]domain.TaskStatus{}
 	}
 	id, ok := c.byKey[key]
-	if !ok && c.full {
-		return nil, domain.ErrQueueFull.Withf("no room")
+	if !ok && c.refuse != nil {
+		return nil, c.refuse
 	}
 	if !ok {
 		id = "task-" + strconv.Itoa(len(c.byKey)+1)

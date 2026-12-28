@@ -84,17 +84,37 @@ func TestUpsertWithoutAPolicyChecksOnlyTheShape(t *testing.T) {
 	}
 }
 
-// tiers allows the priorities of one queue.
-type tiers struct {
+// topicOfSync is what the topic of one queue wants of its tasks.
+type topicOfSync struct {
 	allowed []int
-	err     error
+	expires bool
+	err     error // of either question
 }
 
-func (p tiers) AllowsPriority(_ context.Context, cmd domain.Command, tenantID string, priority int) (bool, error) {
+func (p topicOfSync) AllowsPriority(_ context.Context, cmd domain.Command, tenantID string, priority int) (bool, error) {
 	if cmd != "SYNC" || tenantID != "acme" {
 		return false, errors.New("asked about another queue")
 	}
 	return slices.Contains(p.allowed, priority), p.err
+}
+
+func (p topicOfSync) RequiresExpiry(_ context.Context, cmd domain.Command, tenantID string) (bool, error) {
+	if cmd != "SYNC" || tenantID != "acme" {
+		return false, errors.New("asked about another queue")
+	}
+	return p.expires, p.err
+}
+
+// TestUpsertRefusesATopicWithAbsoluteExpiry: it wants an expiresAt in every task,
+// and a schedule has none to give.
+func TestUpsertRefusesATopicWithAbsoluteExpiry(t *testing.T) {
+	store := &upserts{}
+	topic := topicOfSync{allowed: []int{0}, expires: true}
+	_, _, err := NewService(store, ParseCron, time.Now, WithQueuePolicy(topic)).
+		Upsert(context.Background(), "acme", "nightly", schedule.Spec{Cron: "@hourly", Command: "SYNC"})
+	if refused, ok := errors.AsType[*schedule.ValidationError](err); !ok || refused.Field != "command" || store.stored != 0 {
+		t.Fatalf("%v with %d schedules stored, want the command refused", err, store.stored)
+	}
 }
 
 // TestUpsertAppliesThePriorityPolicy: a schedule whose tasks the queue would
@@ -105,7 +125,7 @@ func TestUpsertAppliesThePriorityPolicy(t *testing.T) {
 	spec := func(priority int) schedule.Spec {
 		return schedule.Spec{Cron: "@hourly", Command: "SYNC", Priority: priority}
 	}
-	svc := NewService(store, ParseCron, time.Now, WithPriorityPolicy(tiers{allowed: []int{3, 5}}))
+	svc := NewService(store, ParseCron, time.Now, WithQueuePolicy(topicOfSync{allowed: []int{3, 5}}))
 	for priority, allowed := range map[int]bool{0: false, 3: true, 4: false, 5: true} {
 		before := store.stored
 		_, _, err := svc.Upsert(ctx, "acme", "nightly", spec(priority))
@@ -117,7 +137,7 @@ func TestUpsertAppliesThePriorityPolicy(t *testing.T) {
 		}
 	}
 	fault := errors.New("catalog unavailable")
-	svc = NewService(store, ParseCron, time.Now, WithPriorityPolicy(tiers{allowed: []int{3}, err: fault}))
+	svc = NewService(store, ParseCron, time.Now, WithQueuePolicy(topicOfSync{allowed: []int{3}, err: fault}))
 	if _, _, err := svc.Upsert(ctx, "acme", "nightly", spec(3)); !errors.Is(err, fault) {
 		t.Errorf("a policy that cannot be read: %v", err)
 	}

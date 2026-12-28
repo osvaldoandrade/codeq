@@ -1563,9 +1563,9 @@ paths:
         [Recurring schedules](https://github.com/osvaldoandrade/codeq/blob/main/docs/schedules.md)
         explains all of this.
 
-        A schedule cannot create tasks for a topic with `absoluteExpiry`, because
-        it has no `expiresAt` for them. The server stores it without an error, and
-        none of its slots fires.
+        A schedule for a topic with `absoluteExpiry` is refused with `422`, because
+        it has no `expiresAt` for its tasks. If the topic of a stored schedule gets
+        that policy later, the slots create no task, and `recentRuns` says why.
 
         These need
         [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
@@ -4135,9 +4135,18 @@ components:
               `overlap` is `skip`.
             - `missed`: nobody fired the slot in time, and `catchUp` gave it up. Or
               its queue was full.
+            - `refused`: the server refused the task, for example because the topic
+              of the command has `absoluteExpiry`. Below
+              [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+              3 such a slot is `missed`.
             - `manual`: somebody ran the schedule by hand.
           type: string
-          enum: [fired, skipped_overlap, missed, manual]
+          enum: [fired, skipped_overlap, missed, refused, manual]
+        error:
+          description: |
+            Why the server created no task: the queue was full, or the task was
+            refused. It needs cluster version 3.
+          type: string
     Schedules:
       type: object
       required: [schedules]

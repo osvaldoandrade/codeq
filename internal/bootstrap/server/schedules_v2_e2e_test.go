@@ -126,6 +126,72 @@ func TestAPausedScheduleHasNoNextRunE2E(t *testing.T) {
 	}
 }
 
+// absoluteTopic gives the topic a policy by which each of its tasks needs an
+// expiresAt.
+func (s *bindingSuite) absoluteTopic(name string) {
+	s.t.Helper()
+	r := s.call(http.MethodPut, pathAdmin+"/topics/"+name, staticProducerTok, map[string]any{
+		logsPrioritiesKey: []int{0}, logsAttemptsKey: 5, logsDLQKey: name + "-dlq", logsRetentionKey: 3600, logsAbsoluteFlag: true,
+	})
+	s.expect(r, http.StatusCreated, "", "create the topic "+name)
+}
+
+// TestAScheduleForAbsoluteExpiryIsRefusedE2E, when it is stored: it has no
+// expiresAt for its tasks, so none of its slots could create one.
+func TestAScheduleForAbsoluteExpiryIsRefusedE2E(t *testing.T) {
+	const command = "slots-that-expire"
+	s := newBindingSuite(t, true)
+	s.absoluteTopic(command)
+	path := pathSchedules + "/" + command
+	r := s.call(http.MethodPut, path, staticProducerTok, map[string]any{keyCron: "@hourly", keyCommand: command})
+	s.expect(r, http.StatusUnprocessableEntity, "validation_failed", "schedule for a topic with absolute expiry")
+	if r.body["field"] != keyCommand {
+		t.Fatalf("the refusal is %s, want it to name the command", r.raw)
+	}
+	s.expect(s.call(http.MethodGet, path, staticProducerTok, nil), http.StatusNotFound, "not_found", "the refused schedule")
+}
+
+// TestTheHistorySaysWhyASlotIsRefusedE2E: the topic of a stored schedule got an
+// absolute expiry. The slots are given up one by one, and the history says why. A
+// cluster with a node of v0.7.0, which does not know that outcome, has them as
+// missed.
+func TestTheHistorySaysWhyASlotIsRefusedE2E(t *testing.T) {
+	const command = "slots-refused"
+	for name, tc := range map[string]struct {
+		pin     int
+		outcome schedule.Outcome
+		reason  string
+	}{
+		"v0.8.0": {3, schedule.OutcomeRefused, "'expiresAt' is required for this topic"},
+		"v0.7.0": {2, schedule.OutcomeMissed, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newBindingSuiteWith(t, func(cfg *config.Config) {
+				durable(cfg)
+				pinAt(tc.pin)(cfg)
+			})
+			s.putSchedule(command, map[string]any{keyCron: "@every 1s", keyCommand: command})
+			s.absoluteTopic(command)
+			var record scheduleRecord
+			wait.Until(t, wait.DefaultTimeout, "two slots to be refused", func() bool {
+				record = s.getSchedule(command)
+				return strings.Count(record.outcomes(), string(tc.outcome)) >= 2
+			})
+			for _, run := range record.RecentRuns[:2] {
+				if run.Outcome != tc.outcome || run.Error != tc.reason || run.TaskID != "" || run.Slot.IsZero() {
+					t.Errorf("the history says %+v, want %s with %q", run, tc.outcome, tc.reason)
+				}
+			}
+			if !record.NextRunAt.After(record.RecentRuns[0].Slot) {
+				t.Errorf("the schedule stays at %s after the slot of %s", record.NextRunAt, record.RecentRuns[0].Slot)
+			}
+			wait.Until(t, wait.DefaultTimeout, "the refused slots to be counted", func() bool {
+				return s.metric(`codeq_schedule_fires_total{outcome="refused"}`) >= 2
+			})
+		})
+	}
+}
+
 // TestScheduleCatchUpPoliciesE2E: nobody led for five hours, so five slots of an
 // hourly schedule were missed. Each policy fires the number it states.
 func TestScheduleCatchUpPoliciesE2E(t *testing.T) {
