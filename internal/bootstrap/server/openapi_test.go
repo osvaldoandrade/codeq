@@ -431,6 +431,26 @@ func withField(value any, field string) []any {
 	return copies
 }
 
+// TestOpenAPISaysWhereABodyIsNeeded: the server refuses a request without a body
+// exactly where the document requires one.
+func TestOpenAPISaysWhereABodyIsNeeded(t *testing.T) {
+	s := newBindingSuite(t, true)
+	worker := s.workerToken("local-tenant", "terse-worker", "GENERATE_MASTER")
+	for _, o := range openapi.API(t).Operations {
+		if o.Request == nil {
+			continue
+		}
+		token := staticProducerTok
+		if _, forWorkers := o.Security[0]["worker"]; forWorkers {
+			token = worker
+		}
+		r := s.call(o.Method, exampleTarget(o, "no-such-id"), token, nil)
+		if refused := r.status == http.StatusBadRequest; refused != o.Request.Required {
+			t.Errorf("%s: the document requires a body: %t; the server answers a request without one with %d %s", o.ID, o.Request.Required, r.status, r.raw)
+		}
+	}
+}
+
 // TestOpenAPIForbidsUnknownFieldsAsTheServerDoes: the server refuses a body with
 // a field that it does not know exactly where the schema of the body does, in
 // the body itself and in the objects inside it.

@@ -7,7 +7,6 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
-	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -27,8 +26,8 @@ type claimReq struct {
 
 func (h *claimTaskController) Handle(c *gin.Context) {
 	var req claimReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, apierror.Body(err))
+	if err := bindOptional(c, &req); err != nil {
+		respondError(c, err)
 		return
 	}
 	claims, okClaims := middleware.GetWorkerClaims(c)

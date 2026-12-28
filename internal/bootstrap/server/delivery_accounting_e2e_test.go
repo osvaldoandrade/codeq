@@ -119,6 +119,30 @@ func TestDeliveryAccountingE2E(t *testing.T) {
 	t.Run("past maxDeferrals it counts", func(t *testing.T) { s.t = t; s.deferPastTheBound() })
 	t.Run("who may defer", func(t *testing.T) { s.t = t; s.deferRefusals() })
 	t.Run("every failed task is dead-lettered", func(t *testing.T) { s.t = t; s.failuresAreDeadLettered() })
+	t.Run("a worker can leave out the body", func(t *testing.T) { s.t = t; s.withoutABody() })
+}
+
+// withoutABody: a claim, a heartbeat, a nack and a defer without a body do what
+// they do with an empty object. The claim is for the commands of the token.
+func (s *bindingSuite) withoutABody() {
+	const command = "no-body"
+	worker := s.workerToken(suiteTenant, "terse-worker", command)
+	id := s.accountedTask(command, nil)
+	for i, action := range []struct{ name, want string }{
+		{"nack", `{"status":"requeued","delaySeconds":0}`},
+		{"defer", `{"status":"deferred","delaySeconds":0,"deferrals":1}`},
+	} {
+		claimed := s.call(http.MethodPost, pathClaim, worker, nil)
+		s.expect(claimed, http.StatusOK, "", "claim without a body")
+		if claimed.body[keyID] != id {
+			s.t.Fatalf("claimed %s, want the task %s", claimed.raw, id)
+		}
+		s.expectCounters(claimed.body, i+1, 0, "claimed task")
+		s.expect(s.call(http.MethodPost, pathTasks+"/"+id+"/heartbeat", worker, nil), http.StatusOK, "", "heartbeat without a body")
+		if r := s.call(http.MethodPost, pathTasks+"/"+id+"/"+action.name, worker, nil); r.status != http.StatusOK || r.raw != action.want {
+			s.t.Fatalf("%s without a body answered %d %s, want %s", action.name, r.status, r.raw, action.want)
+		}
+	}
 }
 
 func (s *bindingSuite) attemptsAreDeliveries() {

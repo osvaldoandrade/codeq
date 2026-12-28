@@ -1,14 +1,11 @@
 package tasks
 
 import (
-	"errors"
-	"io"
 	"net/http"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 )
 
@@ -37,8 +34,8 @@ const (
 // removed. A follower forwards the call to the leader, like every other write.
 func (h *cleanupExpiredController) Handle(c *gin.Context) {
 	var req cleanupReq
-	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
-		respondError(c, apierror.Body(err))
+	if err := bindOptional(c, &req); err != nil {
+		respondError(c, err)
 		return
 	}
 

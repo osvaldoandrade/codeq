@@ -3,3 +3,6 @@
   `webhook` of the task gets them. It answered `404` for such a task, and with
   `waitSeconds` only after the whole wait
   ([#886](https://github.com/osvaldoandrade/codeq/issues/886)).
+- A claim, a heartbeat, a `nack` and a `defer` over HTTP can leave out the body,
+  since each of its fields has a default. They answered `400` to a request
+  without one ([#886](https://github.com/osvaldoandrade/codeq/issues/886)).

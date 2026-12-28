@@ -614,8 +614,8 @@ paths:
         Gives the worker a task of the commands it names, and a lease on it. No
         other worker gets the task while the lease lasts. Finish the task, give
         it back or extend the lease before it ends: after that the task can be
-        claimed again, and the lost delivery counts as an attempt. It needs the
-        scope `codeq:claim`.
+        claimed again, and the lost delivery counts as an attempt. The body is
+        optional. It needs the scope `codeq:claim`.
 
         The commands are tried in the order of the request. Within one, a task
         with a higher `priority` comes first, and of two with the same one the
@@ -631,7 +631,7 @@ paths:
       security:
         - worker: ['codeq:claim']
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema: {$ref: '#/components/schemas/ClaimTask'}
@@ -729,7 +729,8 @@ paths:
       summary: Extend the lease on a task
       description: |
         Moves the end of the lease to `extendSeconds` from now. Send it well
-        before the lease ends. It needs the scope `codeq:heartbeat`.
+        before the lease ends. The body is optional. It needs the scope
+        `codeq:heartbeat`.
 
         `task_not_found`, `task_not_in_progress` and `not_lease_owner` mean that
         the worker has lost the task and should stop working on it. This holds
@@ -740,7 +741,7 @@ paths:
       security:
         - worker: ['codeq:heartbeat']
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema: {$ref: '#/components/schemas/Heartbeat'}
@@ -818,7 +819,8 @@ paths:
       description: |
         Ends the delivery and has the task tried again after the delay. The
         delivery counts as an attempt: after the last one the task fails and goes
-        to the dead-letter queue. It needs the scope `codeq:nack`.
+        to the dead-letter queue. The body is optional. It needs the scope
+        `codeq:nack`.
 
         The answer says where the task is now, and which delay the server
         applied. It shortens `delaySeconds` to its `backoffMaxSeconds`, which is
@@ -826,7 +828,7 @@ paths:
       security:
         - worker: ['codeq:nack']
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema: {$ref: '#/components/schemas/Nack'}
@@ -868,15 +870,15 @@ paths:
       description: |
         Ends the delivery without counting it as an attempt, for example because
         the worker has no free slot. The task can be claimed again after the
-        delay, which the server shortens as for a nack. It needs the scope
-        `codeq:nack`.
+        delay, which the server shortens as for a nack. The body is optional. It
+        needs the scope `codeq:nack`.
 
         A task can be deferred `maxDeferrals` times. After that a deferral counts
         like a nack, and the status is `requeued` or `dlq`.
       security:
         - worker: ['codeq:nack']
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema: {$ref: '#/components/schemas/Defer'}

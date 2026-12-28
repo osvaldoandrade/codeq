@@ -5,7 +5,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -38,8 +37,8 @@ type deferResp struct {
 func (h *deferController) Handle(c *gin.Context) {
 	taskID := c.Param("id")
 	var req deferReq
-	if err := c.ShouldBindJSON(&req); err != nil {
-		respondError(c, apierror.Body(err))
+	if err := bindOptional(c, &req); err != nil {
+		respondError(c, err)
 		return
 	}
 	claims, ok := middleware.GetWorkerClaims(c)
