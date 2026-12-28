@@ -134,15 +134,22 @@ store fails to open as before and needs more space.
 ## A node that starts with an empty data directory
 
 A node of a cluster whose disk was replaced, or whose data directory you have
-emptied, starts under its old ID, and the leader sends it the state. **Do this
-only while all other nodes run and are up to date.**
+emptied, has forgotten which writes it had confirmed and whom it had voted for. A
+write is acknowledged when two nodes of three have it. When these two are the leader
+and the node that is empty now, and the leader fails before the node has the write
+again, the third node can win the election with the vote of the empty one. The write
+is then gone, although the client has its answer, and the old leader drops it too
+when it comes back.
 
-The empty node has forgotten which writes it had confirmed, and it votes in
-elections all the same. A write is acknowledged when two nodes of three have it.
-When these two are the leader and the node that is empty now, and the leader fails
-before the node has the write again, the third node can win the election without
-it. The write is then gone, although the client has its answer, and the old leader
-drops it too when it comes back.
+**So such a node is a new one, also under its old ID.** Remove the old member, start
+the node with `raft.join`, and add it: [Replace a
+node](cluster-operations.md#replace-a-node) has the commands. The node then does not
+vote until it has the state of every shard, and the others count without it as long.
+
+A node that starts empty under its old ID without `raft.join` gets the state from the
+leader too, but it votes at once. Do that only below
+[cluster version](upgrading.md#the-cluster-version) 3, where the commands do not work
+yet, and **only while all other nodes run and are up to date**:
 
 1. Bring back every other node that is down. `GET /readyz` has to answer `200` on
    each of them.
@@ -155,9 +162,6 @@ drops it too when it comes back.
 4. Leave the other nodes running until this one shows the same numbers as they
    do. `GET /readyz` answers `200` before that, as soon as the node knows the
    leader.
-
-From v0.8.0 on, such a node waits until an operator has removed it from the
-cluster and added it again.
 
 ## When an acknowledged write is on the disk
 

@@ -95,7 +95,7 @@ scrape.
 | Metric | What it tells |
 |---|---|
 | `codeq_raft_is_leader{shard}` | 1 on the node that leads the shard, 0 on the others |
-| `codeq_raft_term{shard}` | A number that every election raises |
+| `codeq_raft_term{shard}` | A number that every election raises. It is above 4 billion in a cluster that has [gone on without lost nodes](cluster-operations.md#when-the-quorum-is-lost-for-good), and that is no problem |
 | `codeq_raft_last_contact_seconds{shard}` | How long ago the node heard from the leader, 0 on the leader |
 | `codeq_raft_commit_index{shard}` | The newest entry of the log that the node knows to be on more than half of the voters |
 | `codeq_raft_applied_index{shard}` | The newest entry that is in the store of the node |
@@ -141,9 +141,10 @@ Lower the threshold when your certificates are valid for less than two weeks.
 ### CodeqAuditRecordLost
 
 The [audit trail](audit.md#how-far-you-can-rely-on-it) lacks the record of a bulk
-action, of a run of a schedule or of a refusal, because the store did not take it. The
-log of the node has the whole record in a line with the level `ERROR`. Look at why the
-store refuses writes.
+action, of a run of a schedule, of a change of the cluster or of a refusal, because the
+store did not take it. The log of the node has the whole record in a line with the level
+`ERROR`. Look at why the store refuses writes. When you have told a node to go on without
+lost nodes, it is because the cluster has no quorum, and you need not do anything.
 
 ### CodeqShardWithoutLeader
 
@@ -151,7 +152,9 @@ No node leads a shard, so nobody can create, claim or finish its tasks: these
 requests answer `503`. More than half of the voters have to be up and reach each
 other. Find out which are down or cut off. `GET /v1/codeq/raft/status` tells how a
 node sees its shards. If only Prometheus cannot reach the leader, `CodeqTargetDown`
-fires too and the shard is fine.
+fires too and the shard is fine. When so many nodes are lost for good that less than a
+majority is left, the others can [go on without
+them](cluster-operations.md#when-the-quorum-is-lost-for-good).
 
 ### CodeqLeadershipUnstable
 
@@ -164,7 +167,9 @@ network between the nodes loses packets.
 
 The shard has a leader, and a node has not heard from it for 30 seconds. The other
 nodes go on without it, with one copy less. Look at the network between that node
-and the leader, on the port of Raft.
+and the leader, on the port of Raft. A node that waits to be added to the cluster, or
+that was removed and still runs, looks the same. Its log
+[says which](cluster-operations.md#a-node-that-is-not-ready).
 
 ### CodeqMemberBehind
 

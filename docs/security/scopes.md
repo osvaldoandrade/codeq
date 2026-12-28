@@ -65,6 +65,12 @@ Give it only to the people and the tools that run the installation. It opens
 nothing for a single tenant: a token that also has to look at the queues of its
 own tenant needs `codeq:queues:read` too.
 
+It also opens the routes about the [members of the cluster](../cluster-operations.md).
+Whoever has it can add a node of their own, which then gets every task of every tenant,
+unless [TLS between the nodes](transport.md#raft) keeps it out. The node that carries
+out a change calls the others with the token of the request, so all nodes have to accept
+the same tokens.
+
 ```bash
 curl 'http://localhost:8080/v1/codeq/admin/queues?format=list&allTenants=true' \
   -H 'Authorization: Bearer <operator-token>'

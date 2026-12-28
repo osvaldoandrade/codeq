@@ -77,6 +77,38 @@ node with an address that contradicts the setting of the leader is refused,
 and every request to add a node brings the records of the others up to date
 with the settings.
 
+Amendment (2026-12-28): what was decided while this was built. The guide for
+operators is [Operating a cluster](../cluster-operations.md).
+
+- *A change can stop at any point.* The shard groups change one after the other,
+  and a leader can go away in between. A node that votes in one group is a member
+  of all of them and has caught up with each: it becomes a member of every group
+  before it votes in the first, and loses its vote in every group before it leaves
+  the first. So every state in between serves tasks, and the same request goes on
+  from it. The leader of shard 0 decides. It writes the members into the log of a
+  group as they are, has a quorum confirm that it still leads, and then changes the
+  group on the condition that nothing has touched the members since. What a leader
+  has decided that is not one any more is refused.
+- *A node that waits to be added takes no part in Raft.* It may be a member that
+  has lost its disk and does not know which writes it has confirmed. A vote of it
+  could lose one of them. It gets the log once it is added, and votes once it has
+  the state of every group.
+- *`force` without a quorum takes effect when one node starts again.* An operator
+  tells one node that is left which members are lost. The node checks that the
+  quorum is gone and that they do not answer. When it starts, within an hour, it
+  goes on with a configuration without them. The others that are left ask each
+  other every few seconds and do the same.
+- *Lost nodes that come back must not overwrite the cluster.* They can be a quorum
+  of the group that they know, and Raft follows whoever has the higher term. So a
+  cluster remembers whom it has gone on without. Every such loss raises the terms
+  by 2^32, nodes refuse Raft requests from before it, and a lost node that hears of
+  it stops.
+- *The routes between the nodes are no part of the API.* The node that carries out
+  a change calls the others below `/v1/codeq/admin/cluster/node`. Any release can
+  change these routes, and the OpenAPI document leaves them out. A node refuses a
+  request with a field that it does not know, or without one that it needs, before
+  it does anything.
+
 **Shutdown drains.** On SIGTERM, within `shutdown.gracePeriodSeconds`
 (default 30):
 
@@ -141,6 +173,12 @@ with.
   quorum before it holds the log.
 - **Remove unreachable members automatically**: a partition would shrink
   the cluster by itself. Removal stays an operator's decision.
+- **Give the cluster a new ID when it goes on without lost members**: the stores of
+  the nodes that are left have the old one, and a node with another ID cannot start.
+  A list of the lost IDs alone does not do either: an ID can be added again, and
+  then be lost again.
+- **Order the recovery on every node that is left**: orders that name different
+  nodes would split the cluster. One node decides, and the others follow it.
 - **Copy the data directory as a backup**: without a barrier it can hold a
   torn view, and it couples the backup to the Pebble format.
 - **Sync the log and vote but not the state machine**: they share one

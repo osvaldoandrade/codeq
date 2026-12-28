@@ -40,7 +40,7 @@ may add codes.
 | `idempotency_conflict` | 409 | The idempotency key belongs to a task the caller may not see. |
 | `task_id_conflict` | 409 | The task ID belongs to a task of another tenant or, in a topic with an absolute deadline, to a task with other content. |
 | `topic_in_use` | 409 | A topic with an absolute deadline still holds tasks, or the records that refuse their replay, so it cannot be deleted and its deadline policy cannot be turned off. |
-| `member_refused` | 409 | Raft: the node cannot take the part in the cluster that the request gives it. It runs a release the cluster has moved past, it belongs to another cluster, another node answers its address, `raft.peerHTTPAddrs` gives it another address, or it cannot lead. The message says which. |
+| `member_refused` | 409 | Raft: the node cannot take the part in the cluster that the request gives it. It runs a release the cluster has moved past, it belongs to another cluster or has data from before this one [went on without lost members](cluster-operations.md#when-the-quorum-is-lost-for-good), another node answers its address, `raft.peerHTTPAddrs` gives it another address, it cannot lead, or it is to be given up as lost and answers. The message says which. |
 | `quorum_at_risk` | 409 | Raft: the change would leave a shard group with too few voters that can confirm a write, or nobody can take over the leadership. The message says who is missing. |
 | `task_expired` | 410 | A create names a deadline that has passed, or the ID of a task that expired. |
 | `payload_too_large` | 413 | The request body is over [`limits.maxBodyBytes`](limits.md), or over the fixed limit of a route that carries no payload. |
@@ -54,7 +54,7 @@ may add codes.
 | `leader_forward_interrupted` | 502 | Raft: a follower sent the request to the leader and the connection broke before the answer. |
 | `leader_unavailable` | 503 | Raft: no leader can take the request now, or the node that got it is not a member of the cluster: it waits to be added, or was removed. The write was not applied. |
 | `auth_unavailable` | 503 | The token could not be checked, because the key set of its issuer is not available. |
-| `feature_unavailable` | 503 | The installation does not offer the feature. The message names the setting that turns it on, or the [cluster version](upgrading.md#the-cluster-version) it needs. |
+| `feature_unavailable` | 503 | The installation does not offer the feature. The message names the setting that turns it on, the [cluster version](upgrading.md#the-cluster-version) it needs, or the node of another release that has to be upgraded first. |
 | `not_ready` | 503 | A readiness probe failed. |
 | `member_not_ready` | 503 | Raft: the node that is being added does not answer yet, or has not caught up with the log yet. |
 | `leader_forward_timeout` | 504 | Raft: a follower sent the request to the leader and got no answer in time. |

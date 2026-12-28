@@ -27,6 +27,9 @@ The design is [ADR 0023](adr/0023-cluster-operations.md).
 - **Every node has to run v0.8.0 or later.** Below
   [cluster version](upgrading.md#the-cluster-version) 3 the commands answer
   `feature_unavailable`. Going on without a lost quorum works at every version.
+  While a later upgrade is half done, two releases may not understand each other
+  about a change. The answer is `feature_unavailable` too, and names the node:
+  finish the upgrade and repeat the command.
 - **Every command can be repeated.** The leader can change in the middle of one,
   or a node can die. The cluster goes on serving in every state that this leaves,
   and the same command goes on from there. `codeq` repeats it by itself until
@@ -54,6 +57,9 @@ Each shard is a Raft group of its own, so a member has one line per shard.
 
 A text at the end of a line says why the member does not answer.
 
+[Alerts](observability.md#what-to-alert-on) for Prometheus tell you when a shard has no
+leader, and when a member is cut off or falls behind.
+
 ## Add a node
 
 A cluster of three keeps serving when one node fails, a cluster of five when two
@@ -76,10 +82,16 @@ do. Four nodes tolerate no more than three, so grow by two.
    members, and the node must not set `raft.bootstrap`. Without `raft.muxEnabled`
    the others dial `raft.bindAddr`, so that has to be an address and not a port
    alone.
+
+   With [TLS between the nodes](security/transport.md#raft) the node needs a
+   certificate of the same CA. When the addresses in `raft.join` begin with
+   `https://`, it needs `raft.peerHTTPCAFile` like the others.
 2. Start it with an empty data directory. It asks the members whether its release
    can run in their cluster, and waits. `GET /livez` answers `200` and `GET
    /readyz` answers `503`. A rolling update stops in front of such a node until
-   you have added it. Its log has the command for the next step.
+   you have added it. Its log has the command for the next step. Fill in the last
+   value, the HTTP address of the node, when the log has a placeholder there: the
+   node only knows it from its own entry in `raft.peerHTTPAddrs`.
 3. Run that command:
 
    ```
@@ -90,7 +102,8 @@ do. Four nodes tolerate no more than three, so grow by two.
 The node gets the state of all shards while the cluster serves. It counts for the
 quorum only once it has everything. The command waits for that, up to ten minutes
 or `--timeout`; when the time runs out, the node goes on, and the same command
-waits again.
+waits again. Under full load, or with a slow disk, the node can take long to catch
+up. Nothing is lost by it: repeat the command, or wait for a quieter hour.
 
 The other nodes need no new setting: they get
 [the addresses](#the-addresses-of-the-nodes) with the command. `raft.join` can stay
@@ -117,7 +130,9 @@ The command answers `quorum_at_risk` when too few members would be left that can
 confirm a write. The message says which of two cases it is:
 
 - `bring the missing voters back, or remove them first`: another member is down.
-  Remove the one that is down, not one that runs.
+  Remove the one that is down, not one that runs. A member that has just started
+  again needs a moment before it gets the log. When the message names such a one,
+  wait a few seconds and repeat the command.
 - `force=true removes it all the same`: the members that are left can decide, but
   the next failure stops them. An example is going from two nodes to one. Add
   `--force` if you want that.
@@ -342,5 +357,8 @@ is `false` when there was nothing to do. A forced removal without a quorum answe
 the same request again. `member_refused` and `quorum_at_risk` stay until you have done
 what the message says ([errors](errors.md)).
 
-The routes under `/v1/codeq/admin/cluster/node` are for the nodes. The one that carries
-out a change calls the others with the token of your request.
+The [OpenAPI document](api.md) has every field and every answer.
+
+The routes under `/v1/codeq/admin/cluster/node` are for the nodes, and can change in
+any release. The node that carries out a change calls the others with the token of your
+request.

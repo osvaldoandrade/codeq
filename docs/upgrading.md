@@ -55,9 +55,10 @@ release before v0.7.0, because that node cannot say what it supports.
 
 The leader raises the version by itself, once every member of the Raft
 configuration, voter or not, reports a build that supports a higher one. It
-asks each member for `GET /version` at its address in `raft.peerHTTPAddrs`. A
-member that does not answer, or has no address there, holds the version where
-it is. The version never goes down.
+asks each member for `GET /version` at its address in `raft.peerHTTPAddrs`, or at
+the one it was [added with](cluster-operations.md#the-addresses-of-the-nodes). A
+member that does not answer, or has no address, holds the version where it is. The
+version never goes down.
 
 `GET /version` on any node shows where the cluster stands. It needs no token:
 
@@ -76,6 +77,7 @@ it is. The version never goes down.
 | `pinnedClusterVersion` | `raft.maxClusterVersion` of this node, when set |
 | `clusterId` | The cluster this node belongs to; absent until the first raise |
 | `nodeId` | `raft.selfId`; absent without Raft |
+| `losses`, `stayed` | The nodes that the cluster has [gone on without](cluster-operations.md#when-the-quorum-is-lost-for-good) after it had lost its quorum for good, and those it went on with the last time; absent if that never happened |
 
 ## Rolling upgrade of a Raft cluster
 
@@ -84,8 +86,8 @@ it is. The version never goes down.
    release: `codeq-server --validate` ([README](../README.md#configuration)). A
    setting that is gone would stop the node in step 4.
 2. Check that every node names all of its peers in `raft.peerHTTPAddrs`
-   (`RAFT_PEER_HTTP_ADDRS`). Without the addresses the upgrade works, and the
-   cluster version stays where it is.
+   (`RAFT_PEER_HTTP_ADDRS`), apart from those that `codeq cluster add` has added.
+   Without the addresses the upgrade works, and the cluster version stays where it is.
 3. Decide whether you want to be able to go back. If so, pin the cluster
    version on every node, together with the new release, at the version of the
    release you run now: its `maxClusterVersion` on `GET /version`, or `1` for a
@@ -97,7 +99,10 @@ it is. The version never goes down.
 4. Replace the nodes one at a time: stop one, start the new release on the
    same data directory, and wait until `GET /readyz` answers `200` before you
    go on. The order does not matter. While a node is down the other two keep
-   the quorum; when it was the leader, writes pause for an election.
+   the quorum; when it was the leader, writes pause for an election. From cluster
+   version 3 on they do not, if you
+   [move the leadership away](cluster-operations.md#move-the-leadership) before you
+   stop it.
 5. When the last node runs the new release, the version rises within seconds,
    as far as the pin allows. Each node logs `cluster version raised` with the
    features that are on now.
@@ -199,7 +204,7 @@ The server checks it at every start and refuses a directory it does not fit:
 |---|---|---|
 | `created with numShards 4 and the configuration says 8` | `numShards` in `persistenceConfig` was changed | Set it back. The number of shards decides where each task is stored, so it is chosen before the first start; changing it for a directory that holds data needs an offline tool, which is planned after 1.0 |
 | `is shard 1 and shard 0 belongs there` | A shard directory was renamed or mounted in the wrong place | Put each directory back |
-| `belongs to cluster A and peer codeq-1 is cluster B` | The volume of another cluster is attached | Attach the right volume, or start with an empty directory; the node then receives the data from the leader |
+| `belongs to cluster A and peer codeq-1 is cluster B` | The volume of another cluster is attached | Attach the right volume. If it is lost, [replace the node](cluster-operations.md#replace-a-node) |
 | `has data format 2, written by codeQ …` | A later release wrote the store | Run a release that knows the format |
 
 Releases before v0.7.0 accepted a new `numShards`, and the stores that the new

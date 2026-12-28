@@ -177,6 +177,9 @@ a certificate:
 - Every node needs `https://` in `raft.peerHTTPAddrs`, and the certificate of a
   node has to be good for the host name that its peers use there. A node whose own
   entry is still `http://` refuses to start.
+- A node that the others know only from `codeq cluster add` needs the command once
+  more after its restart, with the `https://` address
+  ([the addresses of the nodes](../cluster-operations.md#the-addresses-of-the-nodes)).
 - `raft.peerHTTPCAFile` names the CA of these certificates. Without it the CAs of
   the system count.
 - A node that a peer asks for a certificate presents the one of its own

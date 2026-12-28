@@ -83,10 +83,11 @@ data:
   else. Use it for liveness probes.
 - `GET /readyz` — `200` when the node can serve its role, `503` otherwise. Every
   local Pebble shard must answer a read. In Raft mode every local shard group
-  must also know a leader, itself or a peer: the leader and the followers are
-  all ready, and a node that has lost its leader is not. The answer takes at
-  most one second, and its body names each check:
-  `{"status":"ok","checks":[{"name":"storage","status":"ok"},{"name":"raft","status":"ok"}]}`.
+  must also know a leader, itself or a peer, and the node must be a member with a
+  vote: the leader and the followers are all ready, and a node that has lost its
+  leader, waits [to be added](docs/cluster-operations.md#add-a-node) or was removed
+  is not. The answer takes at most one second, and its body names each check:
+  `{"status":"ok","checks":[{"name":"storage","status":"ok"},{"name":"membership","status":"ok"},{"name":"raft","status":"ok"}]}`.
   A `503` adds the `error` and `message` of every error response. Why a check
   failed is in the server log. Use it for readiness probes.
 - `GET /healthz` — the same answer as `/readyz`, for probes that already call
@@ -588,8 +589,9 @@ policy returns `400`.
 
 The catalog is durable in Pebble. In Raft mode, topic
 writes flow through the shard-0 replicated FSM, followers forward writes
-in-process to a leader configured in `RAFT_PEER_HTTP_ADDRS` (never `307`; `503`
-`leader_unavailable` when no configured leader is known; `504`/`502` without
+in-process to the leader, at its address in `RAFT_PEER_HTTP_ADDRS` or the one it was
+[added with](docs/cluster-operations.md#the-addresses-of-the-nodes) (never `307`; `503`
+`leader_unavailable` when no such leader is known; `504`/`502` without
 `Retry-After` when the outcome of the write is unknown, see
 [docs/errors.md](docs/errors.md)), and snapshots include the catalog. While a
 node of the cluster still runs a release before v0.7.0, topic operations answer
@@ -1007,7 +1009,8 @@ hands out the tasks of the shards it leads, so connect a worker to every node. W
 its node leads none, the worker waits. When that changes it goes to work, after five
 seconds at the latest. A producer has to connect to the leader: any other node refuses
 its creates with `leader_unavailable`. Over HTTP a node forwards them to the leader,
-whose address it has from `raft.peerHTTPAddrs`.
+whose address it has from `raft.peerHTTPAddrs` or from the command that
+[added it](docs/cluster-operations.md#the-addresses-of-the-nodes).
 
 `pkg/server` runs the server itself: `cmd/server` is one call to
 `server.Main`. A program that needs its own authentication provider compiled
@@ -1044,13 +1047,14 @@ internal/             unexported packages
   certs/              loads the certificates of the listeners and follows their files
   cli/                codeq CLI commands, profile config, installer
   core/               domain rules with no storage or transport imports
-  application/        use-cases (schedules, topics, the audit trail, raising the cluster version)
+  application/        use-cases (schedules, topics, the audit trail, the members of a cluster, raising the cluster version)
+  leaderforward/      sends a request to the leader, and says who is asking
   peerversion/        asks the peers of a node for GET /version
   raft/               replicated log, FSM, mux transport (:7000)
   readiness/          readiness checks and the draining flag behind /readyz
   repository/         storage contracts consumed by the services
   server/
-    http/             HTTP handlers by resource (tasks, subscriptions, topics, schedules, audit, raftstatus, health)
+    http/             HTTP handlers by resource (tasks, subscriptions, topics, schedules, audit, cluster, raftstatus, health)
     grpc/             producer (:9092) and worker (:9091) stream servers
     middleware/       auth, tracing, rate-limit, tenant extraction
   observability/      Prometheus collectors and OpenTelemetry setup
@@ -1075,6 +1079,9 @@ For high availability, use Raft replication: the
 [Compose files of a cluster](deploy/docker-compose/raft-cluster/README.md) start three
 nodes and show what happens when the leader dies, and the
 [Helm chart](helm/codeq/README.md) runs a cluster on Kubernetes.
+[Operating a cluster](docs/cluster-operations.md) says how to add, remove and replace
+nodes while it runs, how to move the leadership, and how to go on when most of the
+nodes are lost for good.
 
 ## Install the CLI
 
