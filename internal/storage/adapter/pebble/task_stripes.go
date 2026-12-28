@@ -1,9 +1,6 @@
 package pebble
 
-import (
-	"slices"
-	"sync"
-)
+import "sync"
 
 // lockTask takes the stripe of one task. The caller unlocks what it returns.
 //
@@ -38,30 +35,5 @@ func (d *DB) lockTask(id string) *sync.Mutex {
 	return &d.stripes.mu[stripe]
 }
 
-// lockTasks takes the stripes of several tasks, always in the same order, so
-// two callers with tasks in common never wait for each other.
-func (d *DB) lockTasks(ids []string) heldStripes {
-	held := make([]int, len(ids))
-	for i, id := range ids {
-		held[i] = d.stripes.of(id)
-	}
-	slices.Sort(held)
-	held = slices.Compact(held)
-	for _, stripe := range held {
-		d.stripes.lock(stripe)
-	}
-	return heldStripes{stripes: &d.stripes, held: held}
-}
-
-// heldStripes are the stripes of several tasks.
-type heldStripes struct {
-	stripes *stripes
-	held    []int
-}
-
-// Unlock gives all of them back.
-func (h heldStripes) Unlock() {
-	for _, stripe := range h.held {
-		h.stripes.mu[stripe].Unlock()
-	}
-}
+// lockTasks takes the stripes of several tasks.
+func (d *DB) lockTasks(ids []string) heldStripes { return d.stripes.lockAll(ids) }

@@ -621,8 +621,8 @@ func (d *DB) commitBatchContext(ctx context.Context, b *pebbledb.Batch) error {
 }
 
 // commitBatchKnown is commitBatchContext for a caller that may know what b does
-// to the queue index. For known and p see shardCount.begin.
-func (d *DB) commitBatchKnown(ctx context.Context, b *pebbledb.Batch, known bool, p *place) error {
+// to the queue index. For known and places see shardCount.begin.
+func (d *DB) commitBatchKnown(ctx context.Context, b *pebbledb.Batch, known bool, places []*place) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -636,7 +636,7 @@ func (d *DB) commitBatchKnown(ctx context.Context, b *pebbledb.Batch, known bool
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	err = d.commitCounted(b, known, p)
+	err = d.commitCounted(b, known, places)
 	if err == nil && unlock != nil {
 		d.observeAbsoluteCount()
 	}
@@ -646,10 +646,10 @@ func (d *DB) commitBatchKnown(ctx context.Context, b *pebbledb.Batch, known bool
 func (d *DB) commitBatchRaw(b *pebbledb.Batch) error { return d.commitCounted(b, false, nil) }
 
 // commitCounted is the one way a write leaves this DB, and the numbers of
-// waiting tasks follow it. For known and p see shardCount.begin.
-func (d *DB) commitCounted(b *pebbledb.Batch, known bool, p *place) error {
+// waiting tasks follow it. For known and places see shardCount.begin.
+func (d *DB) commitCounted(b *pebbledb.Batch, known bool, places []*place) error {
 	d.noteWrite()
-	counted, err := d.waiting.begin(b, known, p)
+	counted, err := d.waiting.begin(b, known, places)
 	if err != nil {
 		return err
 	}

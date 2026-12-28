@@ -3,7 +3,39 @@ package task
 import (
 	"context"
 	"fmt"
+	"time"
+
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
+
+// Create asks for one task of a batch. What else a create says is in its Context, as
+// for a create that comes alone: the metadata, the deadline and the concurrency key of
+// the task, and the trace that it belongs to.
+type Create struct {
+	Context     context.Context
+	Command     domain.Command
+	Payload     string
+	Priority    int
+	Webhook     string
+	MaxAttempts int
+	// A create has one of these at most.
+	IdempotencyKey, DeduplicationKey, TaskID string
+	// RunAt is when the task can be claimed; zero means at once.
+	RunAt time.Time
+	// DelaySeconds is RunAt counted from now. The service makes a RunAt of it, and
+	// storage does not look at it.
+	DelaySeconds int
+	TenantID     string
+}
+
+// Created is what became of a Create: its task, which can be one that an earlier
+// create has made, or the reason that there is none.
+type Created struct {
+	Task *domain.Task
+	// Ready says that the task is new and can be claimed at once.
+	Ready bool
+	Err   error
+}
 
 // This file holds what whoever takes a create tells storage about its values.
 // The policy of the queue is decided there, together with the write: only then

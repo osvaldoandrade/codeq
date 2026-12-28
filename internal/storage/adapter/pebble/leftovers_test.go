@@ -156,6 +156,15 @@ var waysIn = []wayIn{
 		n.delay = time.Minute
 		return n
 	})},
+	{"created in a batch and with an idempotency key", "", func(w *leftoverWorld, queue domain.Command, key string) *domain.Task {
+		w.known(key)
+		made := w.tasks.EnqueueMany([]coretask.Create{{
+			Context: context.Background(), Command: queue, Payload: `{}`, MaxAttempts: 2,
+			IdempotencyKey: coretask.TenantIdempotencyKey(leftoverTenant, key), TenantID: leftoverTenant,
+		}})
+		w.must(made[0].Err)
+		return made[0].Task
+	}},
 	{"created for the slot of a schedule", "", func(w *leftoverWorld, queue domain.Command, key string) *domain.Task { return w.fire(queue, key) }},
 	{"copied to a dead-letter topic", sourceQueue, func(w *leftoverWorld, queue domain.Command, key string) *domain.Task { return w.copied(queue, key) }},
 	{"created with a deadline and an ID of its own", deadlineQueue, created(func(key string) newTask { return newTask{id: key} })},

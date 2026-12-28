@@ -47,127 +47,210 @@ func (r *TaskRepository) EnqueueWithReady(ctx context.Context, cmd domain.Comman
 // the creates its predecessor acknowledged.
 func (r *TaskRepository) EnqueueNamed(ctx context.Context, id string, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, visibleAt time.Time, tenantID string) (*domain.Task, bool, error) {
 	defer r.db.lockKey(KeyTask(id)).Unlock()
-	if err := r.ensureLeaderDispatch(ctx); err != nil {
-		return nil, false, err
+	return r.create(id, &coretask.Create{
+		Context: ctx, Command: cmd, Payload: payload, Priority: priority, Webhook: webhook, MaxAttempts: maxAttempts,
+		TaskID: id, RunAt: visibleAt, TenantID: tenantID,
+	}, createKeys{})
+}
+
+// namedTask returns the task with the ID that c names, or nil when there is none.
+// The caller holds the stripe of the ID.
+func (r *TaskRepository) namedTask(c *coretask.Create) (*domain.Task, error) {
+	if err := r.ensureLeaderDispatch(c.Context); err != nil {
+		return nil, err
 	}
-	absolute, err := r.db.validateExpiryIntent(ctx, cmd, tenantID)
+	absolute, err := r.db.validateExpiryIntent(c.Context, c.Command, c.TenantID)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	existing, err := r.db.Get(KeyTask(id))
+	existing, err := r.db.Get(KeyTask(c.TaskID))
 	switch {
 	case err == nil:
 		var task domain.Task
 		if uerr := sonic.Unmarshal(existing, &task); uerr != nil {
-			return nil, false, fmt.Errorf("decode task %s: %w", id, uerr)
+			return nil, fmt.Errorf("decode task %s: %w", c.TaskID, uerr)
 		}
-		if task.TenantID != tenantID {
-			return nil, false, domain.ErrTaskIDConflict
+		if task.TenantID != c.TenantID {
+			return nil, domain.ErrTaskIDConflict
 		}
 		if absolute || task.ExpiresAt != nil {
-			if task.ExpiresAt == nil || task.Command != cmd || task.Payload != payload {
-				return nil, false, domain.ErrTaskIDConflict
+			if task.ExpiresAt == nil || task.Command != c.Command || task.Payload != c.Payload {
+				return nil, domain.ErrTaskIDConflict
 			}
 			if err := r.db.checkTaskExpiry(&task); err != nil {
-				return nil, false, err
+				return nil, err
 			}
-			confirmed, err := r.confirmAbsoluteReplay(ctx, &task)
-			return confirmed, false, err
+			return r.confirmAbsoluteReplay(c.Context, &task)
 		}
-		return &task, false, nil
+		return &task, nil
 	case !errors.Is(err, ErrNotFound):
-		return nil, false, fmt.Errorf("task id lookup: %w", err)
+		return nil, fmt.Errorf("task id lookup: %w", err)
 	}
-	if err := r.db.replayRetired(id, tenantID, cmd, payload); err != nil {
-		return nil, false, err
-	}
-	return r.EnqueueWithID(ctx, id, cmd, payload, priority, webhook, maxAttempts, "", "", visibleAt, tenantID)
+	return nil, r.db.replayRetired(c.TaskID, c.TenantID, c.Command, c.Payload)
 }
 
 // EnqueueWithID is the variant whose caller picks the task ID. The sharded
 // repository picks one that hashes to the shard the task must live on, so
 // every later lookup by ID routes back to that shard. Other callers pass
 // uuid.NewString() and get the original semantics.
-//
-// In a create with a concurrency key the idempotency key and the deduplication
-// key count within that key. So they do on a store with one shard as well: how
-// many shards a store has must not change what a create answers.
 func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey string, visibleAt time.Time, tenantID string) (*domain.Task, bool, error) {
-	concurrencyKey, concurrencyLimit := domain.RequestedConcurrency(ctx)
-	idempotencyKey = coretask.KeyedIdempotencyKey(cmd, concurrencyKey, idempotencyKey)
-	var dedupeKey []byte
-	if deduplicationKey != "" {
-		dedupeKey = KeyDedupeWithin(cmd, tenantID, concurrencyKey, deduplicationKey)
+	c := coretask.Create{
+		Context: ctx, Command: cmd, Payload: payload, Priority: priority, Webhook: webhook, MaxAttempts: maxAttempts,
+		IdempotencyKey: idempotencyKey, DeduplicationKey: deduplicationKey, RunAt: visibleAt, TenantID: tenantID,
 	}
-	unlock, err := r.lockCreateKey(idempotencyKey, dedupeKey)
+	keys := keysOf(&c)
+	unlock, err := r.lockCreateKey(keys)
 	if err != nil {
 		return nil, false, err
 	}
 	defer unlock()
-	if existing, found, err := r.precheckCreate(ctx, cmd, payload, tenantID, idempotencyKey, dedupeKey); found || err != nil {
+	return r.create(id, &c, keys)
+}
+
+// createKeys are the keys of a create as the store has them. A create has one of the
+// two at most.
+type createKeys struct {
+	idempotency string // KeyIdempo makes the key of its record
+	dedupe      []byte
+}
+
+// keysOf returns the keys of c. In a create with a concurrency key the idempotency
+// key and the deduplication key count within that key. So they do on a store with
+// one shard as well: how many shards a store has must not change what a create
+// answers.
+func keysOf(c *coretask.Create) createKeys {
+	concurrencyKey, _ := domain.RequestedConcurrency(c.Context)
+	keys := createKeys{idempotency: coretask.KeyedIdempotencyKey(c.Command, concurrencyKey, c.IdempotencyKey)}
+	if c.DeduplicationKey != "" {
+		keys.dedupe = KeyDedupeWithin(c.Command, c.TenantID, concurrencyKey, c.DeduplicationKey)
+	}
+	return keys
+}
+
+// create makes the task of c under id, or returns the one that an earlier create has
+// made. The caller holds the stripe of the key that c is looked up by.
+func (r *TaskRepository) create(id string, c *coretask.Create, keys createKeys) (*domain.Task, bool, error) {
+	existing, a, err := r.decide(id, c, keys)
+	if existing != nil || err != nil {
 		return existing, false, err
 	}
-	// Replays above wrote nothing; only a genuinely new task meets the policy
-	// of its queue and the data-volume guard, before any absolute-expiry
-	// metadata is reserved.
-	policy, err := r.db.policyFor(ctx, cmd, tenantID)
+	defer a.place.giveBack() // unless it has become the task
+	created := r.settle(&a, r.commitArrivals([]*arrival{&a}))
+	return created.Task, created.Ready, created.Err
+}
+
+// arrival is a new task between the decision to create it and the commit.
+type arrival struct {
+	ctx  context.Context // of its create
+	task *domain.Task
+	// body is the task as it is stored.
+	body      []byte
+	visibleAt time.Time
+	delayed   bool
+	keys      createKeys
+	place     *place
+	// epoch is the leadership in which it was decided.
+	epoch uint64
+	// seq is the sequence of its entry, once that is staged. A delayed task has none.
+	seq uint64
+	// item is the number of its create in a batch.
+	item int
+}
+
+// decide returns the task that an earlier create has made for c. When there is none it
+// makes the new one, which has its place in the queue and is not written yet. The
+// caller holds the stripe of the key that c is looked up by, until the commit.
+func (r *TaskRepository) decide(id string, c *coretask.Create, keys createKeys) (existing *domain.Task, a arrival, err error) {
+	epoch := r.db.leadershipEpoch()
+	if c.TaskID != "" {
+		if existing, err = r.namedTask(c); existing != nil || err != nil {
+			return existing, arrival{}, err
+		}
+	}
+	if existing, err = r.precheckCreate(c, keys); existing != nil || err != nil {
+		return existing, arrival{}, err
+	}
+	a, err = r.arrive(id, c)
+	a.keys, a.epoch = keys, epoch
+	return nil, a, err
+}
+
+// settle ends the arrival of a task. err is why no commit has written it, or nil when
+// one has. The caller gives the place back.
+func (r *TaskRepository) settle(a *arrival, err error) coretask.Created {
 	if err != nil {
-		return nil, false, err
+		if errors.Is(err, domain.ErrAbsoluteExpiryCapacity) {
+			r.db.noteAbsoluteRefusal()
+		}
+		return coretask.Created{Err: err}
+	}
+	if a.keys.idempotency != "" {
+		r.db.keysAdded.Add(1)
+	}
+	// The answer is the task that was written just now, unlike the task of an earlier
+	// create, which a majority has to bear out.
+	r.db.stored(a.ctx)
+	r.announceEnqueue(a.task, a.delayed, a.seq)
+	return coretask.Created{Task: a.task, Ready: !a.delayed}
+}
+
+// arrive makes the task that c asks for. The replays before it wrote nothing; only
+// a genuinely new task meets the policy of its queue and the data-volume guard,
+// before any absolute-expiry metadata is reserved.
+func (r *TaskRepository) arrive(id string, c *coretask.Create) (arrival, error) {
+	ctx, maxAttempts := c.Context, c.MaxAttempts
+	policy, err := r.db.policyFor(ctx, c.Command, c.TenantID)
+	if err != nil {
+		return arrival{}, err
 	}
 	if !coretask.AcceptedPriority(ctx) {
-		if err := checkPriority(policy.Policy, priority); err != nil {
-			return nil, false, err
+		if err := checkPriority(policy.Policy, c.Priority); err != nil {
+			return arrival{}, err
 		}
 	}
 	if coretask.ServerAttempts(ctx) {
 		maxAttempts = cmp.Or(policy.MaxAttempts, maxAttempts)
 	}
 	if err := r.db.admitCreate(); err != nil {
-		return nil, false, err
+		return arrival{}, err
 	}
 
 	now := r.now()
 	traceParent, traceState := domain.TaskTraceContext(ctx)
+	concurrencyKey, concurrencyLimit := domain.RequestedConcurrency(ctx)
 	task := &domain.Task{
 		ID:          id,
-		Command:     cmd,
-		Payload:     payload,
-		Priority:    coretask.NormalizePriority(priority),
-		Webhook:     webhook,
+		Command:     c.Command,
+		Payload:     c.Payload,
+		Priority:    coretask.NormalizePriority(c.Priority),
+		Webhook:     c.Webhook,
 		Metadata:    domain.RequestedTaskMetadata(ctx),
 		TraceParent: traceParent,
 		TraceState:  traceState,
 		MaxAttempts: maxAttempts,
 		Status:      domain.StatusPending,
-		TenantID:    tenantID,
+		TenantID:    c.TenantID,
 		CreatedAt:   now,
 		UpdatedAt:   now,
 
 		MaxDeferrals:     domain.RequestedMaxDeferrals(ctx),
-		DeduplicationKey: deduplicationKey,
+		DeduplicationKey: c.DeduplicationKey,
 		ConcurrencyKey:   concurrencyKey,
 		ConcurrencyLimit: concurrencyLimit,
 	}
 	if err := r.db.acceptTaskExpiry(ctx, task, policy); err != nil {
-		return nil, false, err
+		return arrival{}, err
 	}
-	delayed := !visibleAt.IsZero() && visibleAt.After(now)
-	task.LastKnownLocation = coretask.EnqueueLocation(delayed)
-
-	place, err := r.db.waiting.tasks.takePlace(ctx, cmd, tenantID)
-	if err != nil {
-		return nil, false, err
+	a := arrival{ctx: ctx, task: task, visibleAt: c.RunAt, delayed: !c.RunAt.IsZero() && c.RunAt.After(now)}
+	task.LastKnownLocation = coretask.EnqueueLocation(a.delayed)
+	if a.place, err = r.db.waiting.tasks.takePlace(ctx, c.Command, c.TenantID); err != nil {
+		return arrival{}, err
 	}
-	defer place.giveBack()
-	pendingSeq, err := r.commitEnqueue(task, visibleAt, delayed, idempotencyKey, dedupeKey, place)
-	if err != nil {
-		return nil, false, err
+	if a.body, err = sonic.Marshal(task); err != nil {
+		a.place.giveBack()
+		return arrival{}, fmt.Errorf("encode task %s: %w", id, err)
 	}
-	// The answer is the task that was written just now, unlike the replays
-	// above, which a majority has to bear out.
-	r.db.stored(ctx)
-	r.announceEnqueue(task, delayed, pendingSeq)
-	return task, !delayed, nil
+	return a, nil
 }
 
 // announceEnqueue runs after the enqueue batch commits. It publishes the ID
@@ -191,31 +274,31 @@ func (r *TaskRepository) announceEnqueue(task *domain.Task, delayed bool, pendin
 // The gate comes first because each of the others decides the create from what
 // the store holds: a follower answers not-leader instead of a replay from its
 // own copy, and a new leader waits until it has applied its predecessor's
-// entries. found reports that the create must return existing instead of
-// writing a task.
-func (r *TaskRepository) precheckCreate(ctx context.Context, cmd domain.Command, payload, tenantID, idempotencyKey string, dedupeKey []byte) (*domain.Task, bool, error) {
+// entries. It returns the task that the create gets instead of a new one, or nil.
+func (r *TaskRepository) precheckCreate(c *coretask.Create, keys createKeys) (*domain.Task, error) {
+	ctx := c.Context
 	if err := r.ensureLeaderDispatch(ctx); err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	if _, err := r.db.validateExpiryIntent(ctx, cmd, tenantID); err != nil {
-		return nil, false, err
+	if _, err := r.db.validateExpiryIntent(ctx, c.Command, c.TenantID); err != nil {
+		return nil, err
 	}
-	if idempotencyKey != "" {
-		if replay, found, err := r.replayIdempotencyKey(ctx, idempotencyKey, tenantID); found || err != nil {
-			if err == nil && coretask.AbsoluteReplayChanged(replay, cmd, payload) {
-				return nil, false, domain.ErrTaskIDConflict
+	if keys.idempotency != "" {
+		if replay, found, err := r.replayIdempotencyKey(ctx, keys.idempotency, c.TenantID); found || err != nil {
+			if err == nil && coretask.AbsoluteReplayChanged(replay, c.Command, c.Payload) {
+				return nil, domain.ErrTaskIDConflict
 			}
-			return replay, found, err
+			return replay, err
 		}
 	}
-	if dedupeKey == nil {
-		return nil, false, nil
+	if keys.dedupe == nil {
+		return nil, nil
 	}
-	existing, err := r.waitingDuplicate(dedupeKey)
-	if err == nil {
-		existing, err = r.confirmWaitingReplay(ctx, existing, cmd, payload)
+	existing, err := r.waitingDuplicate(keys.dedupe)
+	if err != nil {
+		return nil, err
 	}
-	return existing, existing != nil, err
+	return r.confirmWaitingReplay(ctx, existing, c.Command, c.Payload)
 }
 
 func (r *TaskRepository) confirmWaitingReplay(ctx context.Context, existing *domain.Task, cmd domain.Command, payload string) (*domain.Task, error) {
@@ -300,81 +383,90 @@ func (r *TaskRepository) idempotentTask(ctx context.Context, storedKey string) (
 // setEnqueueMappings adds the deduplication and idempotency mappings of a new
 // task to its enqueue batch. The idempotency mapping goes last so a
 // successful commit makes the whole tuple visible.
-func setEnqueueMappings(b *pebbledb.Batch, id, idempotencyKey string, dedupeKey []byte) error {
-	if dedupeKey != nil {
-		if err := b.Set(dedupeKey, []byte(id), nil); err != nil {
+func setEnqueueMappings(b *pebbledb.Batch, id string, keys createKeys) error {
+	if keys.dedupe != nil {
+		if err := b.Set(keys.dedupe, []byte(id), nil); err != nil {
 			return err
 		}
 	}
-	if idempotencyKey != "" {
-		return b.Set(KeyIdempo(idempotencyKey), []byte(id), nil)
+	if keys.idempotency != "" {
+		return b.Set(KeyIdempo(keys.idempotency), []byte(id), nil)
 	}
 	return nil
 }
 
-// commitEnqueue writes a new task in one batch: its body, time entry, pending
-// or delayed bucket, and the deduplication and idempotency mappings when
-// present. The task takes the place p in its queue. It returns the pending
-// sequence number (zero for a delayed task).
-func (r *TaskRepository) commitEnqueue(task *domain.Task, visibleAt time.Time, delayed bool, idempotencyKey string, dedupeKey []byte, p *place) (uint64, error) {
-	taskJSON, _ := sonic.Marshal(task)
-
+// commitArrivals writes new tasks in one commit, and they stand in their queues in
+// the order they have here. It writes all of them or none.
+func (r *TaskRepository) commitArrivals(arrivals []*arrival) error {
 	b := r.db.Batch()
 	defer b.Close()
+	ready := true
+	var places []*place
+	for _, a := range arrivals {
+		// Another leader may have used the keys since, and this store may not know yet.
+		if a.epoch != r.db.leadershipEpoch() {
+			return cmp.Or(r.db.RequireWriteLeader(), error(&NotLeaderError{db: r.db}))
+		}
+		if err := r.stageArrival(b, a); err != nil {
+			return err
+		}
+		ready = ready && !a.delayed
+		if a.place != nil {
+			places = append(places, a.place)
+		}
+	}
+	// The entry of a ready task is new, because its sequence is. The key of a
+	// delayed one is the second and the ID of the task, and an entry that an
+	// older release has left behind can have the same.
+	err := r.db.commitBatchKnown(context.Background(), b, ready, places)
+	if err != nil {
+		return fmt.Errorf("commit enqueue: %w", err)
+	}
+	return nil
+}
 
-	// Persist task body.
-	if err := b.Set(KeyTask(task.ID), taskJSON, nil); err != nil {
-		return 0, err
+// stageArrival adds a new task to b: its body, time entry, pending or delayed
+// bucket, and the deduplication and idempotency mappings when present.
+func (r *TaskRepository) stageArrival(b *pebbledb.Batch, a *arrival) error {
+	task := a.task
+	if err := b.Set(KeyTask(task.ID), a.body, nil); err != nil {
+		return err
 	}
 	if err := r.db.stageTimeEntry(b, task, task.CreatedAt); err != nil {
-		return 0, err
+		return err
 	}
 	// Pending vs delayed bucket. On an ordered queue the delayed task of a
 	// concurrency key goes before the ones that were created after it, once it
 	// is due.
-	var pendingSeq uint64
-	if delayed {
+	if a.delayed {
 		var place uint64
 		if task.ConcurrencyKey != "" {
 			place = r.db.NextSeq()
 		}
-		if err := setDelayed(b, task, visibleAt, place, false); err != nil {
-			return 0, err
+		if err := setDelayed(b, task, a.visibleAt, place, false); err != nil {
+			return err
 		}
 	} else {
-		pendingSeq = r.db.NextSeq()
-		if err := setReady(b, task, pendingSeq); err != nil {
-			return 0, err
+		a.seq = r.db.NextSeq()
+		if err := setReady(b, task, a.seq); err != nil {
+			return err
 		}
 	}
-	if err := setEnqueueMappings(b, task.ID, idempotencyKey, dedupeKey); err != nil {
-		return 0, err
-	}
-
-	// The entry of a ready task is new, because its sequence is. The key of a
-	// delayed one is the second and the ID of the task, and an entry that an
-	// older release has left behind can have the same.
-	if err := r.db.commitBatchKnown(context.Background(), b, !delayed, p); err != nil {
-		return 0, fmt.Errorf("commit enqueue: %w", err)
-	}
-	if idempotencyKey != "" {
-		r.db.keysAdded.Add(1)
-	}
-	return pendingSeq, nil
+	return setEnqueueMappings(b, task.ID, a.keys)
 }
 
 // lockCreateKey holds the stripe of the create's idempotency or
 // deduplication key from its lookup to its commit, and returns the unlock.
 // A create carries at most one of the two keys; taking two stripes could
 // deadlock on one non-reentrant mutex, so both together are refused.
-func (r *TaskRepository) lockCreateKey(idempotencyKey string, dedupeKey []byte) (func(), error) {
+func (r *TaskRepository) lockCreateKey(keys createKeys) (func(), error) {
 	switch {
-	case idempotencyKey != "" && dedupeKey != nil:
+	case keys.idempotency != "" && keys.dedupe != nil:
 		return nil, domain.ErrDeduplicationWithIdempotency
-	case idempotencyKey != "":
-		return r.db.lockKey(KeyIdempo(idempotencyKey)).Unlock, nil
-	case dedupeKey != nil:
-		return r.db.lockKey(dedupeKey).Unlock, nil
+	case keys.idempotency != "":
+		return r.db.lockKey(KeyIdempo(keys.idempotency)).Unlock, nil
+	case keys.dedupe != nil:
+		return r.db.lockKey(keys.dedupe).Unlock, nil
 	default:
 		return func() {}, nil
 	}

@@ -439,11 +439,11 @@ type countedCommit struct {
 	shard   *shardCount
 	changes []entryChange
 	held    []entryChange
-	place   *place // of the task that the commit creates
+	places  []*place // of the tasks that the commit creates
 }
 
 // begin finds out what the commit of b will do to the numbers. The caller calls
-// end when the commit is done. p is the place of the task that b creates, if
+// end when the commit is done. places are those of the tasks that b creates, if
 // there is a quota.
 //
 // An entry counts by whether it is in the index before the commit and after it.
@@ -456,7 +456,7 @@ type countedCommit struct {
 // A claim knows that, and so does the create of a task that is ready at once.
 // They decide the throughput of a queue, and looking would cost each of them a
 // read.
-func (s *shardCount) begin(b *pebbledb.Batch, known bool, p *place) (*countedCommit, error) {
+func (s *shardCount) begin(b *pebbledb.Batch, known bool, places []*place) (*countedCommit, error) {
 	changes, err := s.db.waitingEntries(b)
 	if err != nil || len(changes) == 0 {
 		return nil, err
@@ -467,7 +467,7 @@ func (s *shardCount) begin(b *pebbledb.Batch, known bool, p *place) (*countedCom
 		// before this commit is done, and has to wait for it all the same.
 		return &countedCommit{shard: s}, nil
 	}
-	c := &countedCommit{shard: s, changes: changes, place: p}
+	c := &countedCommit{shard: s, changes: changes, places: places}
 	if known {
 		return c, nil
 	}
@@ -517,7 +517,9 @@ func (c *countedCommit) follow() {
 		q.byShard[c.shard.index].add(change.state, n)
 		w.tidyLocked(q)
 	}
-	c.place.leaveLocked()
+	for _, p := range c.places {
+		p.leaveLocked()
+	}
 }
 
 // hold waits until no other commit on its way changes one of the entries, and
