@@ -6,11 +6,11 @@ import { h } from './dom.js';
 import { number, relative, seconds, since } from './format.js';
 import { choiceField, editor, jsonField, numberField, textField } from './form.js';
 import { indent } from './json.js';
-import { block, button, copyButton, empty, facts, link, named, section, state, table, when } from './parts.js';
+import { block, button, copyButton, empty, facts, link, named, paging, section, state, table, when } from './parts.js';
 import { say, screen } from './screen.js';
 
-export function schedules({ name, edit }) {
-  if (!name) return list();
+export function schedules({ name, edit, ...params }) {
+  if (!name) return list(params);
   return edit ? editing(name) : schedule(name);
 }
 
@@ -22,28 +22,34 @@ const zone = ({ timezone }) => timezone ?? 'UTC';
 
 // ---------------------------------------------------------------------- list
 
-const list = () => screen({
+const pageSize = 100;
+
+const list = (params) => screen({
   title: 'Schedules',
-  load: async ({ signal }) => (await call('GET', ['admin', 'schedules'], { signal })).schedules,
-  render: (all) => ({
-    body: all.length === 0
-      ? empty(h('p', {}, 'There is no schedule. A schedule creates tasks by a cron rule; ', named('PUT /v1/codeq/admin/schedules/{name}'), ' makes one.'))
-      : table({
-        label: 'Schedules',
-        rows: all,
-        key: ({ name }) => name,
-        columns: [
-          { title: 'Schedule', cell: ({ name }) => link('schedules', { name }, named(name)) },
-          { title: 'State', kind: 'how', cell: condition },
-          { title: 'Rule', kind: 'wide', cell: ({ spec }) => [named(spec.cron), ' ', h('span', { class: 'hint' }, zone(spec))] },
-          { title: 'Queue', kind: 'wide', cell: ({ spec }) => named(spec.command) },
-          { title: 'Next run', kind: 'number wide', cell: ({ nextRunAt }) => when(nextRunAt) },
-          // The list of the server does not have the runs by hand.
-          { title: 'Last run by rule', kind: 'number wide', cell: ({ lastRunAt }) => when(lastRunAt) },
-        ],
-      }),
+  load: ({ signal }) => call('GET', ['admin', 'schedules'], { signal, query: { limit: pageSize, cursor: params.cursor } }),
+  render: ({ schedules: listed, nextCursor }) => ({
+    body: [listed.length > 0 ? overview(listed) : nothing(params.cursor), paging('schedules', params, nextCursor)],
   }),
 });
+
+const overview = (listed) => table({
+  label: 'Schedules',
+  rows: listed,
+  key: ({ name }) => name,
+  columns: [
+    { title: 'Schedule', cell: ({ name }) => link('schedules', { name }, named(name)) },
+    { title: 'State', kind: 'how', cell: condition },
+    { title: 'Rule', kind: 'wide', cell: ({ spec }) => [named(spec.cron), ' ', h('span', { class: 'hint' }, zone(spec))] },
+    { title: 'Queue', kind: 'wide', cell: ({ spec }) => named(spec.command) },
+    { title: 'Next run', kind: 'number wide', cell: ({ nextRunAt }) => when(nextRunAt) },
+    // The list of the server does not have the runs by hand.
+    { title: 'Last run by rule', kind: 'number wide', cell: ({ lastRunAt }) => when(lastRunAt) },
+  ],
+});
+
+const nothing = (later) => empty(later
+  ? h('p', {}, 'The list ends here.')
+  : h('p', {}, 'There is no schedule. A schedule creates tasks by a cron rule; ', named('PUT /v1/codeq/admin/schedules/{name}'), ' makes one.'));
 
 // -------------------------------------------------------------- one schedule
 

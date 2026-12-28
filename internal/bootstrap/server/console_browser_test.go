@@ -211,6 +211,7 @@ func TestConsoleInABrowser(t *testing.T) {
 		{"schedules", (*consoleWorld).schedules},
 		{"topics", (*consoleWorld).topics},
 		{"metadata and pages", (*consoleWorld).filterAndPages},
+		{"pages of topics and schedules", (*consoleWorld).catalogPages},
 		{"audit", (*consoleWorld).audit},
 		{"cluster", (*consoleWorld).cluster},
 	} {
@@ -326,12 +327,14 @@ func (w *consoleWorld) readOnly() {
 	token := w.scopedToken(consoleTenant, []string{auth.ScopeQueuesRead}, nil)
 	page := w.open(token, "queues?name=browser-read")
 	page.shows("Next to be claimed")
-	if views := navigation(page); views != "Queues, Tasks, Dead letters, Audit" {
+	if views := navigation(page); views != "Queues, Tasks, Dead letters, Topics, Audit" {
 		w.t.Errorf("the navigation offers %q", views)
 	}
+	w.expect(w.call(http.MethodPut, pathAdmin+"/topics/browser-read", w.admin(), map[string]any{"priorityTiers": []int{0}, keyMaxAttempts: 3}), http.StatusCreated, "", "create the topic")
 	for _, address := range []string{
 		"queues?name=browser-read", "tasks?id=" + failed, "tasks?id=" + waiting,
 		"dead-letters?queue=browser-read", "tasks?queue=browser-read&state=ready",
+		"topics?name=browser-read", "topics?name=browser-read&edit=1", "topics?name=browser-none", "topics",
 	} {
 		page.open(w.base + "/console/" + address)
 		page.until("what "+address+" shows", "document.querySelector('.updated')?.textContent.startsWith('Updated')")
@@ -339,6 +342,9 @@ func (w *consoleWorld) readOnly() {
 			w.t.Errorf("%s has the buttons %s for a token that only reads", address, found)
 		}
 	}
+	// The last view was the list of topics.
+	page.click("a", "browser-read")
+	page.shows("What administrators did")
 	page.open(w.base + "/console/schedules")
 	page.shows("This view takes a token with the scope codeq:schedules:manage, and yours does not hold it.")
 
@@ -349,6 +355,7 @@ func (w *consoleWorld) readOnly() {
 		{http.MethodPost, pathAdminQueues + "/browser-read/dlq/requeue"},
 		{http.MethodPost, pathAdmin + "/tasks/" + failed + "/requeue"},
 		{http.MethodDelete, pathAdmin + "/tasks/" + failed},
+		{http.MethodPut, pathAdmin + "/topics/browser-read"},
 	} {
 		w.expect(w.call(change.method, change.path, token, nil), http.StatusForbidden, "forbidden", change.method+" "+change.path)
 	}
@@ -434,8 +441,12 @@ func (w *consoleWorld) errors() {
 	page.until("the message to go", "document.querySelector('#messages').textContent === '' && document.querySelector('.updated').textContent.startsWith('Updated')")
 
 	// A refusal of a change stays in the dialog, where it can be tried again.
-	w.instead(http.MethodPost, "/pause", refuse(http.StatusServiceUnavailable, "leader_unavailable", "no leader is known"))
+	w.instead(http.MethodPost, "/pause", refuse(http.StatusForbidden, "forbidden", "the token has no scope codeq:queues:manage"))
 	page.click("button", "Pause …")
+	page.press("Enter")
+	page.shows("This token may not do that")
+	page.shows("The token has no scope codeq:queues:manage. Nothing was changed.")
+	w.instead(http.MethodPost, "/pause", refuse(http.StatusServiceUnavailable, "leader_unavailable", "no leader is known"))
 	page.press("Enter")
 	page.shows("The server cannot do this now")
 	page.shows("No leader is known. Nothing was changed. Try again in 3 s.")
@@ -709,7 +720,9 @@ func (w *consoleWorld) topics() {
 
 	// What the form has no field for stays.
 	w.withDeadlines("browser-deadline")
-	page.open(w.base + "/console/topics?name=browser-deadline&edit=1")
+	page.open(w.base + "/console/topics")
+	page.click("tbody a", "browser-deadline")
+	page.click("a", "Edit")
 	page.fill("Attempts", "4")
 	page.click("button", "Save")
 	page.shows("Saved the policy of browser-deadline.")
@@ -739,6 +752,25 @@ func (w *consoleWorld) filterAndPages() {
 	}
 	page.click("button", "Remove the filter customer=c&1")
 	page.until("all tasks", rows(50))
+}
+
+// catalogPages goes through the lists of the topics and the schedules, which have a
+// hundred on a page.
+func (w *consoleWorld) catalogPages() {
+	name := func(i int) string { return fmt.Sprintf("zz-browser-%03d", i) }
+	for i := range 101 {
+		w.expect(w.call(http.MethodPut, pathAdmin+"/topics/"+name(i), w.admin(), map[string]any{"priorityTiers": []int{0}, keyMaxAttempts: 3}), http.StatusCreated, "", "create a topic")
+		w.expect(w.call(http.MethodPut, pathAdmin+"/schedules/"+name(i), w.admin(), map[string]any{keyCron: "@yearly", keyCommand: "browser-yearly"}), http.StatusCreated, "", "create a schedule")
+	}
+	page := w.open(w.admin(), "")
+	for _, view := range []string{"Topics", "Schedules"} {
+		page.click("nav a", view)
+		page.until("a full page of "+view, "document.querySelectorAll('tbody tr').length === 100")
+		page.click("a", "Next page")
+		page.until("the last page of "+view, "document.querySelector('tbody tr:last-child th')?.innerText.trim() === '"+name(100)+"' && document.querySelector('.paging').innerText.trim() === 'First page'")
+		page.click("a", "First page")
+		page.until("the first page of "+view, "document.querySelectorAll('tbody tr').length === 100 && document.querySelector('.paging').innerText.trim() === 'Next page'")
+	}
 }
 
 func (w *consoleWorld) audit() {

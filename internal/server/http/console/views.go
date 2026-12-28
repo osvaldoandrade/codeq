@@ -32,7 +32,7 @@ func allViews() []view {
 		{Path: "tasks", Title: "Tasks", route: "GET /v1/codeq/tasks/:id"},
 		{Path: "dead-letters", Title: "Dead letters", Scope: auth.ScopeQueuesRead, route: "GET /v1/codeq/admin/queues/:command/tasks"},
 		{Path: "schedules", Title: "Schedules", Scope: auth.ScopeSchedulesManage, route: "GET /v1/codeq/admin/schedules"},
-		{Path: "topics", Title: "Topics", Scope: auth.ScopeAdmin, route: "GET /v1/codeq/admin/topics/:topicName"},
+		{Path: "topics", Title: "Topics", Scope: auth.ScopeQueuesRead, route: "GET /v1/codeq/admin/topics"},
 		// An operator reads the trail of all tenants, and no queue of a tenant.
 		{Path: "audit", Title: "Audit", Scope: auth.ScopeQueuesRead + " " + auth.ScopeOperator, route: "GET /v1/codeq/admin/audit"},
 		{Path: "cluster", Title: "Cluster", Scope: auth.ScopeOperator, route: "GET /v1/codeq/admin/cluster/members"},

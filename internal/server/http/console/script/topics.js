@@ -1,17 +1,20 @@
 import { address, go } from './address.js';
-import { call, each } from './api.js';
+import { call } from './api.js';
 import { trailOf } from './audit.js';
 import { h } from './dom.js';
-import { number, plural, seconds } from './format.js';
+import { number, seconds } from './format.js';
 import { checkField, choiceField, editor, numberField, numbersField, textField } from './form.js';
-import { empty, facts, field, link, named, section, table, when } from './parts.js';
-import { allQueues, topicOf } from './queue-data.js';
+import { empty, facts, field, link, named, paging, section, table, when } from './parts.js';
 import { say, screen } from './screen.js';
+import { can } from './session.js';
 
-export function topics({ name, edit }) {
-  if (!name) return list();
-  return edit ? editing(name) : topic(name);
+export function topics({ name, edit, ...params }) {
+  if (!name) return list(params);
+  return edit && governs() ? editing(name) : topic(name);
 }
+
+// Whoever may read the queues may see the topics. Changing one takes an administrator.
+const governs = () => can('codeq:admin');
 
 const pathOf = (name) => ['admin', 'topics', name];
 
@@ -28,25 +31,16 @@ async function find(name, signal) {
 
 // ---------------------------------------------------------------------- list
 
-// The API has no list of the topics. It has one of the queues, and each of them can
-// be asked for its topic.
-const most = 200;
+const pageSize = 100;
 
-function list() {
-  return screen({
-    title: 'Topics',
-    tools: opener(),
-    refreshes: 'asked',
-    async load({ signal, asked }) {
-      const known = (await allQueues({ signal, asked })).map(({ name }) => topicOf(name)).filter(Boolean);
-      const names = [...new Set(known)];
-      const found = new Map();
-      await each(names.slice(0, most), async (name) => { found.set(name, await find(name, signal)); });
-      return { names, all: names.map((name) => found.get(name)).filter(Boolean) };
-    },
-    render: ({ names, all }) => ({ body: [all.length > 0 ? overview(all) : none(names), remark(names, all)] }),
-  });
-}
+const list = (params) => screen({
+  title: 'Topics',
+  tools: opener(),
+  load: ({ signal }) => call('GET', ['admin', 'topics'], { signal, query: { limit: pageSize, cursor: params.cursor } }),
+  render: ({ topics: listed, nextCursor }) => ({
+    body: [listed.length > 0 ? overview(listed) : nothing(params.cursor), paging('topics', params, nextCursor)],
+  }),
+});
 
 function opener() {
   const name = h('input', { type: 'text', required: true, maxlength: '63', autocomplete: 'off', spellcheck: 'false', class: 'name' });
@@ -57,9 +51,9 @@ function opener() {
   return h('form', { class: 'tools', onsubmit: submit }, field('Name of the topic', name), h('button', { type: 'submit' }, 'Open'));
 }
 
-const overview = (all) => table({
+const overview = (listed) => table({
   label: 'Topics',
-  rows: all,
+  rows: listed,
   key: ({ topicName }) => topicName,
   columns: [
     { title: 'Topic', cell: ({ topicName }) => link('topics', { name: topicName }, named(topicName)) },
@@ -72,19 +66,13 @@ const overview = (all) => table({
   ],
 });
 
-const none = (names) => empty(h('p', {}, names.length > 0
-  ? 'No queue in the list of queues has a topic now. They work by the settings of the server.'
-  : 'There is no queue now, so the console knows no name to ask for.'));
-
-const remark = (names, all) => {
-  const without = Math.min(names.length, most) - all.length;
-  return h('p', { class: 'hint' }, [
-    'The API does not list the topics. These are the ones of the queues in the list of queues.',
-    all.length > 0 && without > 0 && `${plural(without, 'more queue')} ${without === 1 ? 'has' : 'have'} none.`,
-    names.length > most && `The console has asked for the first ${number(most)} queues only.`,
-    'Any other topic opens by its name.',
-  ].filter(Boolean).join(' '));
-};
+function nothing(later) {
+  if (later) return empty(h('p', {}, 'The list ends here.'));
+  return empty(
+    h('p', {}, 'There is no topic. A topic is the policy of the queue with its name: attempts, retries, priorities, limits, and how long finished tasks are kept. A queue without one works by the settings of the server.'),
+    governs() && h('p', {}, 'Open the name of a queue above to set a policy for it.'),
+  );
+}
 
 // ----------------------------------------------------------------- one topic
 
@@ -94,7 +82,7 @@ const topic = (name) => screen({
   trail: ['topics', {}, 'Topics'],
   load: async ({ signal }) => ({ found: await find(name, signal) }),
   render: ({ found }) => ({
-    actions: h('a', { href: address('topics', { name, edit: 1 }), class: 'button' }, found ? 'Edit' : 'Set a policy'),
+    actions: governs() && h('a', { href: address('topics', { name, edit: 1 }), class: 'button' }, found ? 'Edit' : 'Set a policy'),
     body: found ? policyOf(found) : empty(
       h('p', {}, 'There is no topic ', named(name), '. A queue of this name works by the settings of the server until somebody sets a policy for it.'),
     ),

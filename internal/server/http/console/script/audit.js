@@ -168,7 +168,7 @@ function placeOf({ action, target, outcome, tenantId }) {
   if (tenantId !== who().tenantId || !addressable(target) || (verb === 'delete' && outcome !== 'refused')) return undefined;
   switch (kind) {
     case 'topic':
-      return can('codeq:admin') && ['topics', { name: target }];
+      return can('codeq:queues:read') && ['topics', { name: target }];
     case 'schedule':
       return can('codeq:schedules:manage') && ['schedules', { name: target }];
     case 'queue':

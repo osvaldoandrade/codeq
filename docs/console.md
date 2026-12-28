@@ -48,7 +48,7 @@ The navigation has only the views that the server offers and that the token may 
 | Tasks | A task with its payload, result, error, progress and metadata, and how each attempt ended. The tasks of a queue by state and metadata | Cancel, requeue, delete | None for a task of the tenant, and `codeq:queues:read` for the lists. `codeq:tasks:cancel` to cancel, `codeq:dlq:manage` to requeue and delete |
 | Dead letters | The queues that have some, with the last error, and the failed tasks of each | Requeue one, or all of a queue | `codeq:queues:read`, and `codeq:dlq:manage` for the actions |
 | Schedules | The rule, the next run, and what became of the last ten | Pause, resume, run now, edit | `codeq:schedules:manage` |
-| Topics | The policies of the topics whose queues are in the list of queues, and of any other one by its name | Edit a policy, or set one for a queue without a topic | `codeq:admin` |
+| Topics | The topics with their policies | Edit a policy, or set one for a queue without a topic | `codeq:queues:read`, and `codeq:admin` for the actions |
 | Audit | What administrators did, by action, target, actor and time | – | `codeq:queues:read`, or `codeq:operator` for every tenant |
 | Cluster | The nodes: who leads, who does not answer, how far each is behind. The shards with their leader and applied index. The build of the node that you have opened | – | `codeq:operator` |
 

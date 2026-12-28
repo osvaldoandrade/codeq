@@ -158,7 +158,7 @@ const lastOne = (task) => task && section('Last dead letter', facts([
 const elsewhere = (name) => section('More of this queue', h('ul', { class: 'links' }, [
   h('li', {}, link('tasks', { queue: name, state: 'completed' }, 'Completed tasks')),
   h('li', {}, link('tasks', { queue: name, state: 'cancelled' }, 'Cancelled tasks')),
-  can('codeq:admin') && topicOf(name) && h('li', {}, link('topics', { name: topicOf(name) }, 'Policy of the topic')),
+  topicOf(name) && h('li', {}, link('topics', { name: topicOf(name) }, 'Policy of the topic')),
   h('li', {}, trailOf(name)),
 ]));
 
