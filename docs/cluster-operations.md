@@ -1,7 +1,8 @@
 # Operating a cluster
 
-How to look at the members of a running Raft cluster, add, remove and replace a
-node, move the leadership, and go on when most of the nodes are lost for good.
+How to start a new Raft cluster, look at the members of one that runs, add, remove
+and replace a node, move the leadership, and go on when most of the nodes are lost for
+good.
 The design is [ADR 0023](adr/0023-cluster-operations.md).
 
 **The cluster takes no writes and some of its nodes will not come back?** Go to
@@ -9,12 +10,44 @@ The design is [ADR 0023](adr/0023-cluster-operations.md).
 
 | What you want to do | How |
 |---|---|
+| [Start a new cluster](#start-a-new-cluster) | start all of its nodes |
 | [See the members](#see-the-members) | `codeq cluster members` |
 | [Add a node](#add-a-node) | start it with `raft.join`, then `codeq cluster add <id> --raft-addr <host:port> --http-addr <url>` |
 | [Remove a node](#remove-a-node) | `codeq cluster remove <id>` |
 | [Replace a node](#replace-a-node) that is dead or has lost its disk | remove it, start it empty, add it |
 | [Move the leadership](#move-the-leadership) | `codeq cluster transfer [id]` |
 | [Have one node lead every shard](#one-leader-for-every-shard), or not | nothing, or `raft.keepLeadersTogether: false` |
+
+## Start a new cluster
+
+1. Give all nodes the same `raft.peers`, with the Raft address of each, and the same
+   `raft.peerHTTPAddrs`, with their HTTP addresses. Exactly one gets
+   `raft.bootstrap: true`.
+2. Start all of them, in any order, with empty data directories.
+3. Take `raft.bootstrap` away when the cluster runs. The node needs no restart for that.
+   If all nodes ever start [with empty directories by
+   mistake](storage-safety.md#a-node-that-starts-with-an-empty-data-directory), they then
+   wait and do not form a new cluster without your tasks.
+
+An empty node cannot know whether it is new or has [lost its
+data](storage-safety.md#a-node-that-starts-with-an-empty-data-directory), so it asks the
+others whether there was a cluster before. When all of them have answered and there was
+none, the one with `raft.bootstrap` forms it. **The first start therefore needs every
+node once.** Later a majority is enough.
+
+Until then the nodes answer `503`. Their logs name the ones that have not answered, and
+so does the check `membership` of `GET /readyz`:
+
+```
+this node holds nothing of a cluster and asks the others whether it was a member before; still without an answer: node-3
+```
+
+If a node cannot start at all, take it out of both settings on the others, restart them,
+and [add it](#add-a-node) later.
+
+In Kubernetes no node is ready before it has reached the others. In manifests of your own
+set `podManagementPolicy: Parallel` in the StatefulSet and `publishNotReadyAddresses:
+true` in its headless Service. The [Helm chart](../helm/codeq/README.md) has both.
 
 ## Before the first command
 
@@ -151,14 +184,18 @@ confirmed, nor whom it has voted for, so the cluster has to forget the old one
 first:
 
 1. Check with `codeq cluster members` that the others answer.
-2. Remove the dead node: `codeq cluster remove node-3`.
-3. Start the new one [with `raft.join`](#add-a-node) and an empty data directory.
+2. Remove the old member: `codeq cluster remove node-3`.
+3. Start the node with an empty data directory and the settings of the old one. If it
+   runs already, leave it running.
 4. Add it: `codeq cluster add node-3 --raft-addr node-3:7000 --http-addr
    http://node-3:8080`.
 
-Do not start it empty under its old ID **without** `raft.join`: it then takes part
-in elections at once, and
-[acknowledged writes can be lost](storage-safety.md#a-node-that-starts-with-an-empty-data-directory).
+A node that comes back without its data before you have removed it [finds that out by
+itself](storage-safety.md#a-node-that-starts-with-an-empty-data-directory). It answers
+`503` until it is added, and `codeq cluster members` says about it `its data directory
+was empty when it started`. For this it asks the nodes in its `raft.peerHTTPAddrs`. If it
+does not have that setting, start it only after step 2, and [with
+`raft.join`](#add-a-node).
 
 If the old machine may start again with its old disk, give the new one another ID.
 There must never be two nodes with the same one.
@@ -221,11 +258,14 @@ The log of a node that answers `503` on `/readyz` names the check that failed:
 | The log says | What to do |
 |---|---|
 | `this node belongs to no cluster and waits to be added to one` | [Add it](#add-a-node). If it was a member before and has lost its data, [remove it first](#replace-a-node). |
+| `this node holds nothing of a cluster and asks the others whether it was a member before; still without an answer: …` | Start the nodes that it names. If they run, the log has the reason why each did not answer: this node has to reach them over HTTP. |
+| `no node has formed the cluster yet: this one waits for the one that has raft.bootstrap` | In a [new cluster](#start-a-new-cluster) set `raft.bootstrap: true` on one node, and restart it. **Do not do that if the cluster had tasks**: all of its nodes have started with empty data directories. Stop them, put the right directories back, and start them. If those are lost, [restore a backup](recovery.md). |
 | `this node has no vote in its cluster` | It is being added or removed. Wait; if the command was interrupted, repeat it. |
 | `this node is not a member of its cluster: it was removed` | Stop it and delete its data directory. To use it again, start it empty and add it. |
 | `no leader known`, on this node only | Look for it in `codeq cluster members` on another node. A node that was down while it was removed does not know that it was. |
 | `no leader known`, on every node | [The quorum is lost](#when-the-quorum-is-lost-for-good), for a moment or for good. |
 | `this node cannot join the cluster of …`, and the server ends | It runs a release that the cluster has moved past. Install the one of the others. |
+| `the data directory holds tasks from before this node had raft.enabled`, and the server ends | A cluster does not take over the tasks of a single node. Give the node an empty data directory to join, or take `raft.enabled` away to get to its tasks. |
 
 ## When the quorum is lost for good
 
@@ -261,6 +301,9 @@ Then look at every node that does not answer.
   the network. Do not go on.
 - **It is switched off and its data is gone**: it is lost. Go on if so many are lost
   that less than a majority is left.
+
+A node about which the list says `its data directory was empty when it started` is lost
+too. Leave it running.
 
 ### 2. Tell one node
 

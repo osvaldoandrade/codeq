@@ -12,6 +12,9 @@
 # persisted state and ignores the flag on subsequent restarts. Set the
 # others to false during initial cluster formation — they'll receive
 # the cluster configuration from the leader via AppendEntries.
+# The first start needs all three nodes: each asks the others whether there
+# was a cluster before. Later two are enough. A node whose volume is new
+# waits until it is removed and added (docs/cluster-operations.md).
 #
 # To enable multi-shard raft (M2), add `"numShards": 4` (or N) to
 # PERSISTENCE_CONFIG before the first start; a node refuses a volume that

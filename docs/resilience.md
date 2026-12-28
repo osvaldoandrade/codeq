@@ -32,6 +32,7 @@ therefore:
 | Latency | delay the bytes one node sends to another |
 | Heal | remove every cut and delay |
 | Replace a node | remove it through the [routes an operator uses](cluster-operations.md), start it again with an empty data directory and `raft.join`, and add it |
+| Lose a disk | kill a node and start it with an empty data directory and the settings it has always had |
 | Lose the cluster | `SIGKILL` for every node at once, and their data directories are deleted |
 | Restore it | `codeq-server restore` with a [backup](recovery.md), then the start of the one node it wrote |
 
@@ -175,6 +176,7 @@ task with a concurrency key, or no two of one key of the ordered queue.
 | `TestChaos_RestartLoop` | shut down and start every node in turn |
 | `TestChaos_FollowerCatchUp` | kill a follower, keep writing for seconds, restart it and wait until it holds everything finished meanwhile |
 | `TestChaos_ReplaceMember` | cut a node off, remove it meanwhile and connect it again; then start it empty and add it while the link to the leader, to the other follower, or between the leader and both is cut |
+| `TestChaos_LoseDisk` | cut a follower off while tasks are written, kill both others, connect the follower again and start one of the two without its disk; then start the last one, and remove and add the empty one |
 | `TestChaos_RestoreBackup` | take a backup while the leader is cut off, killed or shut down, and repeat; then lose every node, restore the last backup on one of them, add the others to it with empty disks and kill the restored one |
 | `TestChaos_LeadersTogether` | in a cluster with four shards: kill, pause or shut down the node that leads them all, bring it back, repeat. One node has to lead them all again within a minute, and no shard may be handed over without an election before |
 

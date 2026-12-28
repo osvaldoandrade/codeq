@@ -73,7 +73,9 @@ absoluteExpiryMaxIdentitiesPerShard: 1000000
 
 # A node that is to join a Raft cluster that already runs starts with an empty data
 # directory and the HTTP addresses of members here. It waits until an operator adds
-# it; docs/cluster-operations.md has the steps and the other settings of a node.
+# it; docs/cluster-operations.md has the steps and the other settings of a node. A
+# node that was a member and lost its data does not need this: it asks the nodes in
+# raft.peerHTTPAddrs and waits by itself.
 # raft:
 #   join: ["http://node-1:8080", "http://node-2:8080"]
 

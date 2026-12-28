@@ -68,7 +68,7 @@ version never goes down.
 {
   "version": "0.8.0", "commit": "…", "builtAt": "…", "goVersion": "…",
   "minClusterVersion": 0, "maxClusterVersion": 3, "clusterVersion": 2,
-  "pinnedClusterVersion": 2, "clusterId": "…", "nodeId": "codeq-0"
+  "pinnedClusterVersion": 2, "clusterId": "…", "nodeId": "codeq-0", "empty": false
 }
 ```
 
@@ -79,6 +79,7 @@ version never goes down.
 | `pinnedClusterVersion` | `raft.maxClusterVersion` of this node, when set |
 | `clusterId` | The cluster this node belongs to; absent until the first raise |
 | `nodeId` | `raft.selfId`; absent without Raft |
+| `empty` | `true` on a node that holds nothing of a cluster: it starts for the first time, or it has [lost its data directory](storage-safety.md#a-node-that-starts-with-an-empty-data-directory); absent without Raft |
 | `losses`, `stayed` | The nodes that the cluster has [gone on without](cluster-operations.md#when-the-quorum-is-lost-for-good) after it had lost its quorum for good, and those it went on with the last time; absent if that never happened |
 
 ## Rolling upgrade of a Raft cluster
@@ -140,6 +141,28 @@ minutes: `the cluster version cannot rise yet`, with one reason for each member.
 | `… did not report its build: …` | The node is down or cannot be reached over HTTP from the leader. With an `https://` address the leader also has to trust its certificate ([the HTTP listeners of the nodes](security/transport.md#the-http-listeners-of-the-nodes)) |
 | `… the address given for A, was answered by B` | The address leads to another node, such as a load balancer; give each node its own |
 | `… belongs to another cluster, …` | That node runs on the volume of another cluster; see below |
+| `… holds nothing of the cluster yet` | The cluster is new, and the node has not received anything of it. This passes within seconds. If it does not, the log of that node says why |
+
+### A node that loses its data during the upgrade
+
+A node of v0.8.0 or later that starts with an empty data directory [waits until you
+have removed it from the cluster and added it
+again](storage-safety.md#a-node-that-starts-with-an-empty-data-directory). The commands
+for that need cluster version 3. So in an upgrade from v0.7:
+
+1. Start the node with the new release and an empty data directory. It answers `503` on
+   `GET /readyz`. Go on without waiting for it.
+2. Upgrade the other nodes one at a time. In a cluster of three, writes stop while one
+   of them restarts, because the empty node confirms none.
+3. The version rises although that node waits. If you have pinned it, remove the pin
+   first, on the empty node too.
+4. [Remove the empty node and add it](cluster-operations.md#replace-a-node).
+
+To keep the way back to v0.7, start the node with v0.7.0 and an empty data directory
+instead. It takes its old place at once, so read [when that is
+safe](https://github.com/osvaldoandrade/codeq/blob/v0.7.0/docs/storage-safety.md#a-node-that-starts-with-an-empty-data-directory)
+first. v0.7.0 refuses a directory in which a newer release has waited to be added (`has
+data format 2`).
 
 ### The catalog protocol settings
 
@@ -224,6 +247,10 @@ has opened the store in the meantime; the marker is then written again.
 |---|---|---|
 | 1 | v0.7.0 and later | The format of every directory that a server has created |
 | 2 | v0.8.0 and later | A directory that [a restore](recovery.md) has written. The field `restored` names the cluster the backup was taken of, and is the only difference |
+| 2, in the first store only | v0.8.0 and later | The directory of a node that [waits to be added to a cluster](cluster-operations.md#add-a-node), or is being added |
+
+A node that is added puts the format back to 1 once it has the whole state. An older
+release would take part in the cluster with a part of it.
 
 The node that forms a cluster with a restored directory puts the format back to 1
 at that start: the state is in its Raft log then, and the directory is like any
@@ -238,7 +265,7 @@ The server checks it at every start and refuses a directory it does not fit:
 | `created with numShards 4 and the configuration says 8` | `numShards` in `persistenceConfig` was changed | Set it back. The number of shards decides where each task is stored, so it is chosen before the first start; changing it for a directory that holds data needs an offline tool, which is planned after 1.0 |
 | `is shard 1 and shard 0 belongs there` | A shard directory was renamed or mounted in the wrong place | Put each directory back |
 | `belongs to cluster A and peer codeq-1 is cluster B` | The volume of another cluster is attached | Attach the right volume. If it is lost, [replace the node](cluster-operations.md#replace-a-node) |
-| `has data format 2, written by codeQ …` | A later release wrote the store, or restored it from a backup | Run a release that knows the format |
+| `has data format 2, written by codeQ …` | A later release wrote the store. The node was [waiting to be added to a cluster](#a-node-that-loses-its-data-during-the-upgrade), or its state is [from a backup](recovery.md) | Run a release that knows the format. Only if the node was waiting to be added, you can empty its data directory instead: nothing is lost with it |
 | `holds a part of a backup only` | A restore into the directory was interrupted, or is still running | Run the same `codeq-server restore` command again |
 | `holds the state of a backup, and a cluster has to begin with it` | A restored node starts with Raft and without `raft.bootstrap` | Set it on this node ([recovery](recovery.md#3-start-the-node)) |
 
@@ -277,6 +304,10 @@ invariants). CI runs it on every pull request, as the job `upgrade`:
 - **Back from the raise**: a backup is taken while the version is pinned, then the
   cluster is raised and all its nodes are lost. The backup is restored on one of
   them, which goes back to the old release and is upgraded again.
+- **A lost disk**, when the old release is v0.7.0 or newer: a node starts empty with the
+  new release while another one still runs the old one. The version rises although the
+  node waits, the old release does not start on its directory, and the node is removed
+  and added.
 
 Each adds a schedule with `catchUp` once the cluster has the version that it asks
 for. An ordered topic asks for one too. When the previous release is v0.7.0 or newer

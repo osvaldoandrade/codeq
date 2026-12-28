@@ -93,6 +93,17 @@ operators is [Operating a cluster](../cluster-operations.md).
   has lost its disk and does not know which writes it has confirmed. A vote of it
   could lose one of them. It gets the log once it is added, and votes once it has
   the state of every group.
+- *An empty node finds out by itself that it has to wait.* Nobody thinks of
+  `raft.join` when a disk is lost. So a node with an empty data directory asks the
+  others before it takes part in anything. The version of a cluster rises above 0 only
+  after every member has said that it holds something of the cluster. An empty node that
+  meets a higher version has lost its data, or was never added. One such answer is
+  enough. To form a cluster takes the answer of every other node, because one that is
+  silent may have all of the data. The price is that the first start of a cluster needs
+  every node once.
+- *The directory of a node that waits has data format 2.* v0.7.0 would let the node take
+  part at once, and refuses a format that it does not know. The format is 1 again when
+  the node has the whole state.
 - *`force` without a quorum takes effect when one node starts again.* An operator
   tells one node that is left which members are lost. The node checks that the
   quorum is gone and that they do not answer. When it starts, within an hour, it
