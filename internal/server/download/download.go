@@ -6,6 +6,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"runtime"
 	"time"
 )
 
@@ -56,7 +57,12 @@ func (w *writer) Write(p []byte) (int, error) {
 	if err := w.ctx.Err(); err != nil {
 		return 0, err
 	}
-	return w.w.Write(p)
+	n, err := w.w.Write(p)
+	// A client that has read something wakes this goroutine on the thread that waits
+	// for the network. While that one goes on with the next piece, nobody looks for
+	// other requests, for up to 10 ms. The yield wakes a thread that does.
+	runtime.Gosched()
+	return n, err
 }
 
 // breakOff keeps everything back that is written from now on, the end of the body
