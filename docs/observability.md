@@ -59,8 +59,6 @@ max by (command) (codeq_queue_oldest_ready_age_seconds)
 - `codeq_dispatch_parked{command}` counts the ready tasks that wait for another task
   with the same [concurrency key](dispatch-limits.md#tasks-that-share-a-key). When
   most ready tasks are parked, more workers do not help.
-- `codeq_queue_depth{command,queue="ready"}` is the old name of
-  `codeq_queue_tasks{state="ready"}`. It is deprecated, and v0.9.0 removes it.
 
 ## How long tasks wait and run
 

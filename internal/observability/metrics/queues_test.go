@@ -76,8 +76,8 @@ func TestQueueGaugesAddUp(t *testing.T) {
 		{Command: "add-up-busy", Tenant: "b", Ready: 5, Paused: true},
 		{Command: "add-up-busy", Tenant: "a", Ready: 4, OldestReady: 7 * time.Second},
 	}
-	busy := together(states("add-up-busy", "", 12, 1, 2, 5, 90), map[string]float64{"depth add-up-busy ready": 12, "paused add-up-busy": 1})
-	quiet := together(states(idle, "", 0, 0, 0, 0, 0), map[string]float64{"depth add-up-idle ready": 0})
+	busy := together(states("add-up-busy", "", 12, 1, 2, 5, 90), map[string]float64{"paused add-up-busy": 1})
+	quiet := states(idle, "", 0, 0, 0, 0, 0)
 	expectGauges(t, "with one label", queueGauges(t, registry, "add-up-"), together(busy, quiet))
 
 	// The leader reports a shard, and nobody else.
@@ -86,7 +86,7 @@ func TestQueueGaugesAddUp(t *testing.T) {
 	node.leads = true
 	Command("add-up-busy")
 	expectGauges(t, "when the queue is empty", queueGauges(t, registry, "add-up-"),
-		together(quiet, states("add-up-busy", "", 0, 0, 0, 0, 0), map[string]float64{"depth add-up-busy ready": 0}))
+		together(quiet, states("add-up-busy", "", 0, 0, 0, 0, 0)))
 }
 
 func TestQueueGaugesWithTheTenant(t *testing.T) {
@@ -101,7 +101,7 @@ func TestQueueGaugesWithTheTenant(t *testing.T) {
 	}
 	got := queueGauges(t, registry, cmd)
 	want := together(states(cmd, "a", 7, 0, 0, 0, 1), states(cmd, "b\uFFFD", 0, 0, 0, 1, 0),
-		map[string]float64{"paused per-tenant b\uFFFD": 1, "depth per-tenant ready": 8})
+		map[string]float64{"paused per-tenant b\uFFFD": 1})
 	for name, value := range states(cmd, "", 1, 0, 0, 0, 0) {
 		want[name+" "] = value // the tenant is empty
 	}

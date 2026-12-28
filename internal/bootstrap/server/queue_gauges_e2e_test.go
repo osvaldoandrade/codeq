@@ -26,7 +26,7 @@ type queueState struct {
 }
 
 // queueGaugeNames are the metrics that these tests read from a node.
-var queueGaugeNames = []string{"codeq_queue_tasks", "codeq_queue_oldest_ready_age_seconds", "codeq_queue_paused", "codeq_queue_depth"}
+var queueGaugeNames = []string{"codeq_queue_tasks", "codeq_queue_oldest_ready_age_seconds", "codeq_queue_paused"}
 
 // scraped is one scrape of each of some nodes.
 type scraped []metric.Samples
@@ -163,8 +163,7 @@ func queueWays() map[string]queueWay {
 }
 
 // Whatever became of its tasks, a queue has the numbers in the metrics that the admin
-// route has, also after a restart. The old gauge went wrong with every task that went
-// back to its queue.
+// route has, also after a restart.
 func TestTheQueueGaugesSayWhatTheAdminRouteSays(t *testing.T) {
 	t.Parallel()
 	for _, shards := range []int{1, 3} {
@@ -196,13 +195,6 @@ func TestTheQueueGaugesSayWhatTheAdminRouteSays(t *testing.T) {
 			paused := fmt.Sprintf("Paused-%d", shards)
 			c.call(http.StatusOK, http.MethodPost, "/admin/queues/"+paused+"/resume", "", nil)
 			expectGauges(t, "after the resume", map[string]queueState{paused: {ready: 3}}, c)
-
-			all := scrapeAll(t, c)
-			for command, state := range want {
-				if depth := all[0].Total("codeq_queue_depth", map[string]string{"command": command, "queue": "ready"}); depth != state.ready {
-					t.Errorf("%s: codeq_queue_depth is %v while %v tasks are ready", command, depth, state.ready)
-				}
-			}
 		})
 	}
 }

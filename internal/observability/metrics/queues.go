@@ -47,7 +47,7 @@ type queueCollector struct {
 	perTenant bool
 	maxRows   int
 
-	tasks, oldestReady, paused, depth *prometheus.Desc
+	tasks, oldestReady, paused *prometheus.Desc
 
 	// places are the rows with a tenant that have series of their own. An empty
 	// queue keeps its place while there is room, so its graph goes down to zero and
@@ -77,13 +77,12 @@ func NewQueueCollector(queues func() (queues []Queue, leads bool), perTenant boo
 		tasks:       desc("tasks", "Tasks in a queue by state (ready, delayed, in_progress, dlq), as the store has them. A node reports the shards that it leads, so the sum over the nodes describes the cluster.", append([]string{"state"}, labels...)...),
 		oldestReady: desc("oldest_ready_age_seconds", "How long the task that waits longest has been ready, 0 when none is and while the queue is paused. A node reports the shards that it leads, so the highest value of the nodes describes the cluster.", labels...),
 		paused:      desc("paused", "1 for a queue that is paused, absent for any other. Only the leader of the first shard reports it.", labels...),
-		depth:       desc("depth", `Deprecated, and removed in a later release: use codeq_queue_tasks{state="ready"}, which has the same numbers.`, "queue", commandLabel),
 	}
 }
 
 // Describe sends the descriptors of the queue gauges.
 func (c *queueCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, desc := range []*prometheus.Desc{c.tasks, c.oldestReady, c.paused, c.depth} {
+	for _, desc := range []*prometheus.Desc{c.tasks, c.oldestReady, c.paused} {
 		ch <- desc
 	}
 }
@@ -97,7 +96,6 @@ func (c *queueCollector) Collect(ch chan<- prometheus.Metric) {
 	gauge := func(desc *prometheus.Desc, value float64, labels ...string) {
 		ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, value, labels...)
 	}
-	depth := map[string]int64{}
 	for row, q := range c.rows(queues) {
 		labels := []string{row.command}
 		if c.perTenant {
@@ -110,10 +108,6 @@ func (c *queueCollector) Collect(ch chan<- prometheus.Metric) {
 		if q.Paused {
 			gauge(c.paused, 1, labels...)
 		}
-		depth[row.command] += q.Ready
-	}
-	for command, ready := range depth {
-		gauge(c.depth, float64(ready), "ready", command)
 	}
 }
 
