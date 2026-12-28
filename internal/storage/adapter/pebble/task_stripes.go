@@ -35,7 +35,8 @@ const taskStripeCount = 1 << 16
 // Two changes need no stripe. A create writes a task nobody else knows yet, or
 // holds the lock of the ID its caller chose (EnqueueNamed). The retirement of
 // tasks past their absolute deadline has a lock of its own, absoluteMu, which
-// every commit of such a task passes.
+// every commit of such a task passes. The lease table comes after the commit and
+// outside that lock: see dropRetiredLease.
 type taskStripes struct {
 	seed maphash.Seed
 	mu   [taskStripeCount]sync.Mutex

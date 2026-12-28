@@ -707,6 +707,122 @@ func TestClaimDropsAnEntryTheSweepRemoved(t *testing.T) {
 	requireCounted(t, "after both", shard.db.waiting.tasks, shard.db)
 }
 
+// policyReleased is a topic catalog that runs then, once, when a commit of a task
+// with a deadline has let go of its locks and whoever made it does not know yet.
+type policyReleased struct {
+	TopicPolicyReader
+	then func()
+}
+
+func (r *policyReleased) AcquireAbsolutePolicyRead() func() {
+	return func() {
+		if then := r.then; then != nil {
+			r.then = nil
+			then()
+		}
+	}
+}
+
+// TestNoLeaseOfARetiredTask: the sweep of the deadlines takes no stripe. So it can
+// retire a task after a claim has committed, or a sweep of the leases has read the
+// task, and before either of them puts the lease into the table. It finds no lease
+// to drop then, and the task would hold a place until the lease has run out.
+func TestNoLeaseOfARetiredTask(t *testing.T) {
+	ctx, queue := context.Background(), []domain.Command{absoluteTestTopic}
+	claimMany := func(shard *worldShard) error {
+		_, err := shard.repo.ClaimMany(ctx, countWorker, queue, 60, 5, 50, 3, "tenant-a")
+		return err
+	}
+	afterCommit := func(shard *worldShard, sweep func()) {
+		shard.db.SetTopicPolicyReader(&policyReleased{TopicPolicyReader: worldTopics, then: sweep})
+	}
+	// atRead lets then happen while somebody who holds the stripe of the task asks
+	// for the time, and answers with the time before.
+	atRead := func(shard *worldShard, clock func() time.Time, then func()) func() time.Time {
+		return func() time.Time {
+			now, stripe := clock(), &shard.db.stripes.mu[shard.db.stripes.of("retired")]
+			if stripe.TryLock() {
+				stripe.Unlock()
+			} else if then != nil {
+				sweep := then
+				then = nil
+				sweep()
+			}
+			return now
+		}
+	}
+	for name, tc := range map[string]struct {
+		claimed bool // before
+		arm     func(shard *worldShard, sweep func())
+		act     func(shard *worldShard) error
+	}{
+		"a claim": {
+			arm: afterCommit,
+			act: func(shard *worldShard) error {
+				_, _, err := shard.repo.Claim(ctx, countWorker, queue, 60, 50, 3, "tenant-a")
+				return err
+			},
+		},
+		"a claim of several": {
+			arm: afterCommit,
+			act: claimMany,
+		},
+		"a claim that looks for expired leases": {
+			claimed: true,
+			arm: func(shard *worldShard, sweep func()) {
+				shard.db.Leases.Delete("retired")
+				shard.repo.clock = atRead(shard, shard.repo.clock, sweep)
+			},
+			act: func(shard *worldShard) error {
+				return some(shard.repo.requeueExpired(ctx, absoluteTestTopic, 50, 3, "tenant-a"))
+			},
+		},
+		"a sweep of the leases": {
+			claimed: true,
+			arm: func(shard *worldShard, sweep func()) {
+				shard.db.Leases.Set("retired", countWorker, absoluteTestTopic, "tenant-a", 1)
+				shard.db.expiryNow = atRead(shard, shard.db.expiryNow, sweep)
+			},
+			act: func(shard *worldShard) error { return some(shard.reaper.sweepLeases(ctx)) },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			shard, clock := newLedStore(t)
+			lives := time.Hour
+			for _, id := range []string{"retired", "kept"} { // in this order, for the claim of one
+				deadline := domain.WithTaskExpiry(ctx, time.Unix(0, clock.Load()).Add(lives))
+				if _, err := shard.repo.Enqueue(deadline, absoluteTestTopic, `{}`, 0, "", 3, "", "", id, time.Time{}, "tenant-a"); err != nil {
+					t.Fatal(err)
+				}
+				lives += time.Hour / 2
+			}
+			if tc.claimed {
+				if err := claimMany(shard); err != nil {
+					t.Fatal(err)
+				}
+			}
+			swept := 0
+			tc.arm(shard, func() {
+				clock.Add(int64(time.Hour + time.Second))
+				var err error
+				if swept, err = shard.db.sweepAbsolute(ctx, 10); err != nil {
+					t.Errorf("sweep: %v", err)
+				}
+			})
+			if err := tc.act(shard); err != nil && !errors.Is(err, errNothing) {
+				t.Fatal(err)
+			}
+			if swept != 1 {
+				t.Fatalf("the sweep retired %d tasks, want the one that is past its deadline", swept)
+			}
+			if lease, held := shard.db.Leases.Get("retired"); held {
+				t.Errorf("the task is gone and has the lease %+v", lease)
+			}
+			requireCounted(t, "after both", shard.db.waiting.tasks, shard.db)
+		})
+	}
+}
+
 // TestRecountWaitsForACommitOnItsWay: a create of an earlier leadership is still
 // on its way when the index is counted for the next one. The store has the task
 // already, and its create has yet to count it.

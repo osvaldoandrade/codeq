@@ -133,6 +133,7 @@ func (r *TaskRepository) endLeaseBehind(id string, entry []byte, limits coretask
 	}
 	if until, leased := storedLeaseEnd(t); leased && until > r.now().Unix() {
 		r.leases.restore(t, until)
+		r.db.dropRetiredLease(t)
 		return coretask.Returned{}, nil
 	}
 	metrics.LeaseExpiredTotal.WithLabelValues(metrics.Command(t.Command)).Inc()
