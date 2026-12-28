@@ -17,25 +17,64 @@ import (
 func TestNewRefuses(t *testing.T) {
 	own := &tls.Config{MinVersion: tls.VersionTLS12}
 	source := func(context.Context, string) (string, error) { return "t", nil }
-	for what, cfg := range map[string]Config{
-		"no address":                   {Token: "t"},
-		"addresses without a node":     {HTTPBaseURL: " , ", Token: "t"},
-		"no token":                     {HTTPBaseURL: "https://codeq"},
-		"an empty token":               {HTTPBaseURL: "https://codeq", Token: " \n"},
-		"two tokens":                   {HTTPBaseURL: "https://codeq", Token: "t", TokenSource: source},
-		"an address in place of a URL": {HTTPBaseURL: "codeq:8080", Token: "t"},
-		"the path of the API":          {HTTPBaseURL: "https://codeq/v1/codeq", Token: "t"},
-		"TLS to an http URL":           {HTTPBaseURL: "http://codeq", Token: "t", TLS: own},
-		"plaintext to an https URL":    {HTTPBaseURL: "https://codeq", Token: "t", Insecure: true},
-		"two settings of TLS":          {HTTPBaseURL: "https://codeq", Token: "t", TLS: own, HTTPTransport: http.DefaultTransport},
+	for what, tc := range map[string]struct {
+		cfg    Config
+		reason string // of an AddressError
+	}{
+		"no address":                   {Config{Token: "t"}, noAddress},
+		"addresses without a node":     {Config{HTTPBaseURL: " , ", Token: "t"}, noAddress},
+		"no token":                     {Config{HTTPBaseURL: "https://codeq"}, ""},
+		"an empty token":               {Config{HTTPBaseURL: "https://codeq", Token: " \n"}, ""},
+		"two tokens":                   {Config{HTTPBaseURL: "https://codeq", Token: "t", TokenSource: source}, ""},
+		"an address in place of a URL": {Config{HTTPBaseURL: "codeq:8080", Token: "t"}, `it is not an http or https URL: "codeq:8080"`},
+		"the path of the API":          {Config{HTTPBaseURL: "https://codeq/v1/codeq", Token: "t"}, `it is the part before /v1/codeq, which the client adds itself: "https://codeq/v1/codeq"`},
+		"TLS to an http URL":           {Config{HTTPBaseURL: "http://codeq", Token: "t", TLS: own}, ""},
+		"plaintext to an https URL":    {Config{HTTPBaseURL: "https://codeq", Token: "t", Insecure: true}, ""},
+		"two settings of TLS":          {Config{HTTPBaseURL: "https://codeq", Token: "t", TLS: own, HTTPTransport: http.DefaultTransport}, ""},
 	} {
-		c, err := New(cfg)
+		c, err := New(tc.cfg)
 		if err == nil {
 			_ = c.Close()
 			t.Errorf("a client was made with %s", what)
-		} else if !strings.HasPrefix(err.Error(), "adminclient: ") {
-			t.Errorf("%s: %v", what, err)
+			continue
 		}
+		if !strings.HasPrefix(err.Error(), "adminclient: ") || reasonOf(err) != tc.reason || !strings.Contains(err.Error(), tc.reason) {
+			t.Errorf("%s: %v, and the address is wrong because %q", what, err, reasonOf(err))
+		}
+	}
+	// What else is wrong is said too.
+	if _, err := New(Config{HTTPBaseURL: "codeq:8080"}); reasonOf(err) == "" || !strings.Contains(err.Error(), "Token or TokenSource is required") {
+		t.Errorf("neither an address nor a token: %v", err)
+	}
+}
+
+// reasonOf returns the reason of an AddressError, and nothing for another error.
+func reasonOf(err error) string {
+	var wrong *AddressError
+	if !errors.As(err, &wrong) {
+		return ""
+	}
+	return wrong.Reason
+}
+
+// Whoever has a flag for the address tells its users that the flag is wrong.
+func TestTheAddressOfSomethingElse(t *testing.T) {
+	for what, tc := range map[string]struct {
+		status int
+		reason string
+	}{
+		"another server": {http.StatusNotFound, "http://one answered Not Found without an error of codeQ; is that another server?"},
+		"a redirect":     {http.StatusMovedPermanently, `http://one answered Moved Permanently without an error of codeQ; the client does not follow the redirect to ""`},
+		"a failure":      {http.StatusBadGateway, ""},
+		"no token":       {http.StatusUnauthorized, ""},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			c := (&nodes{replies: []reply{{status: tc.status, body: "<html>"}}}).client(t, oneNode)
+			_, err := c.GetTopic(t.Context(), "orders")
+			if err == nil || reasonOf(err) != tc.reason || tc.reason != "" && err.Error() != "adminclient: HTTPBaseURL: "+tc.reason {
+				t.Errorf("%s: %v, and the address is wrong because %q", what, err, reasonOf(err))
+			}
+		})
 	}
 }
 

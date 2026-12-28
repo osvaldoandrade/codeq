@@ -2,7 +2,6 @@ package adminclient
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"time"
 
@@ -168,12 +167,12 @@ func (c *Client) RemoveMember(ctx context.Context, id string) (*MemberChange, er
 // It is also how a cluster goes on that has lost its quorum for good. What only the
 // lost nodes had is gone then, so follow docs/cluster-operations.md of the server. All
 // lost nodes have to be given up at the same node, and the answer comes from that one.
-// The call therefore refuses a client with several addresses in HTTPBaseURL. It cannot
-// see a load balancer behind a single one: give it the address of the node itself.
+// The call therefore returns an AddressError when HTTPBaseURL has several addresses. It
+// cannot see a load balancer behind a single one: give it the address of the node itself.
 func (c *Client) ForceRemoveMember(ctx context.Context, id string) (*MemberChange, error) {
 	r := request(http.MethodDelete, memberPath, id).where("force", "true").change()
 	if c.api.Nodes().Len() > 1 {
-		r.err = errors.New("a forced removal has to go to one node: use a client with its address alone in HTTPBaseURL")
+		r.err = &remote.AddressError{Reason: "a forced removal has to go to one node: give the address of that node alone"}
 	}
 	return fetch[MemberChange](ctx, c, r)
 }

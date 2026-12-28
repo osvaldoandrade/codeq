@@ -72,7 +72,7 @@ func TestForceRemoveMemberGoesToOneNode(t *testing.T) {
 	server := &nodes{replies: []reply{{status: http.StatusAccepted, body: `{"id":"n-2","groups":4,"changed":true,"recovery":{"restart":"n-0","lost":["n-2"],"stay":["n-0"]}}`}}}
 	synctest.Test(t, func(t *testing.T) {
 		c := server.client(t, threeNodes)
-		if _, err := c.ForceRemoveMember(t.Context(), "n-2"); err == nil || !strings.Contains(err.Error(), "HTTPBaseURL") {
+		if _, err := c.ForceRemoveMember(t.Context(), "n-2"); !strings.Contains(reasonOf(err), "one node") {
 			t.Errorf("with three addresses: %v", err)
 		}
 	})

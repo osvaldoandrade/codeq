@@ -91,7 +91,7 @@ func TestHowTheConnectionIsSecured(t *testing.T) {
 			case (err == nil) != tc.connects:
 				t.Errorf("Produce returned %v, want a task = %v", err, tc.connects)
 			case tc.connects:
-			case !strings.Contains(err.Error(), "the last try: ") && !strings.Contains(err.Error(), "is HTTPBaseURL its address?"):
+			case !strings.Contains(err.Error(), "the last try: ") && !strings.Contains(err.Error(), "producerclient: HTTPBaseURL: "):
 				t.Errorf("Produce returned %v, want why there is no connection", err)
 			}
 			if tc.cfg.Addr != "" {

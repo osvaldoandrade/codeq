@@ -172,7 +172,7 @@ func TestAnErrorAnswerIsTheErrorOfTheServer(t *testing.T) {
 			status: 429, header: map[string]string{"Retry-After": "3"}, body: `{"detail":"slow"}`,
 			is: domain.ErrRateLimited, verdict: Later, wait: 3 * time.Second,
 		},
-		"another server": {status: 404, body: "404 page not found", verdict: Refused, text: "is HTTPBaseURL its address?"},
+		"another server": {status: 404, body: "404 page not found", verdict: Refused, text: "without an error of codeQ; is that another server?"},
 		"a redirect": {
 			status: 307, header: map[string]string{"Location": "https://other.example.com"},
 			verdict: Refused, text: `does not follow the redirect to "https://other.example.com"`,

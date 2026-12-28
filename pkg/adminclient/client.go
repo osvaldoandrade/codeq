@@ -119,7 +119,7 @@ type Client struct {
 // does.
 func New(cfg Config) (*Client, error) {
 	if len(remote.SplitAddresses(cfg.HTTPBaseURL)) == 0 {
-		return nil, named(errors.New("HTTPBaseURL is required"))
+		return nil, named(&remote.AddressError{Reason: noAddress})
 	}
 	server, err := remote.Settings{
 		HTTPBaseURL: cfg.HTTPBaseURL, Token: cfg.Token, TokenSource: cfg.TokenSource,
@@ -132,7 +132,33 @@ func New(cfg Config) (*Client, error) {
 }
 
 // named returns err with the name of this package before it, as every method does.
-func named(err error) error { return fmt.Errorf("adminclient: %w", err) }
+func named(err error) error {
+	var wrong *remote.AddressError
+	if errors.As(err, &wrong) {
+		err = &AddressError{Reason: wrong.Reason, err: err}
+	}
+	return fmt.Errorf("adminclient: %w", err)
+}
+
+// AddressError says that HTTPBaseURL is wrong: it is missing or no base URL, something else
+// than codeQ answers there, or it has several addresses and ForceRemoveMember needs that of
+// one node.
+type AddressError struct {
+	// Reason says what is wrong and does not name the field, for a program whose users
+	// know the address by the name of a flag, for example.
+	Reason string
+
+	// err is the whole error: New finds what is wrong with the other fields too.
+	err error
+}
+
+// noAddress is the Reason when there is no HTTPBaseURL.
+const noAddress = "it is required"
+
+func (e *AddressError) Error() string { return e.err.Error() }
+
+// Unwrap returns what else the error says.
+func (e *AddressError) Unwrap() error { return e.err }
 
 // Close ends the calls that still run, with an error, and closes the connections.
 // Calling it again does nothing.

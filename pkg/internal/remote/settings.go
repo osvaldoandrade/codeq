@@ -166,6 +166,19 @@ func (r *Remote) Close() {
 	}
 }
 
+// AddressError says that Settings.HTTPBaseURL is wrong: it is no base URL, or something else
+// than codeQ is there.
+type AddressError struct {
+	// Reason says why, and does not name the setting.
+	Reason string
+}
+
+func (e *AddressError) Error() string { return "HTTPBaseURL: " + e.Reason }
+
+func wrongAddress(format string, args ...any) error {
+	return &AddressError{Reason: fmt.Sprintf(format, args...)}
+}
+
 // baseURLs returns the base URLs of a setting, without a slash at the end.
 func baseURLs(setting string) ([]string, error) {
 	urls := SplitAddresses(setting)
@@ -174,13 +187,13 @@ func baseURLs(setting string) ([]string, error) {
 		u, err := url.Parse(urls[i])
 		switch {
 		case err != nil: // its text has the URL, and that can have a password
-			return nil, errors.New("HTTPBaseURL is not a URL")
+			return nil, wrongAddress("it is not a URL")
 		case u.Scheme != "http" && u.Scheme != "https" || u.Host == "":
-			return nil, fmt.Errorf("HTTPBaseURL is not an http or https URL: %q", u.Redacted())
+			return nil, wrongAddress("it is not an http or https URL: %q", u.Redacted())
 		case u.User != nil, u.RawQuery != "", u.Fragment != "":
-			return nil, fmt.Errorf("HTTPBaseURL can have a scheme, a host and a path, and nothing else: %q", u.Redacted())
+			return nil, wrongAddress("it can have a scheme, a host and a path, and nothing else: %q", u.Redacted())
 		case strings.HasSuffix(u.Path, "/v1/codeq"):
-			return nil, fmt.Errorf("HTTPBaseURL is the part before /v1/codeq, which the client adds itself: %q", u.Redacted())
+			return nil, wrongAddress("it is the part before /v1/codeq, which the client adds itself: %q", u.Redacted())
 		}
 	}
 	return urls, nil
