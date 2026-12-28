@@ -135,12 +135,18 @@ func (w *consoleWorld) claimNext(command string) string {
 // fail makes a dead letter with the error reason and returns its ID.
 func (w *consoleWorld) fail(command, reason string, fields ...map[string]any) string {
 	id := w.create(command, append(fields, map[string]any{keyMaxAttempts: 1})...)
+	w.failNext(command, id, reason)
+	return id
+}
+
+// failNext lets a worker take the next task of a queue, which has to be the one with
+// this ID, and give it back with the error reason.
+func (w *consoleWorld) failNext(command, id, reason string) {
 	if got := w.claimNext(command); got != id {
 		w.t.Fatalf("claimed %s, want %s", got, id)
 	}
 	r := w.call(http.MethodPost, pathTasks+"/"+id+"/nack", w.workerToken(consoleTenant, "worker-1"), map[string]any{keyDelay: 0, keyReason: reason})
 	w.expect(r, http.StatusOK, "", "nack")
-	return id
 }
 
 func (w *consoleWorld) task(id string) map[string]any {
@@ -294,8 +300,16 @@ func (w *consoleWorld) requeueAll() {
 	first, second := w.fail("browser-all", "first"), w.fail("browser-all", "second")
 	page := w.open(w.admin(), "dead-letters?queue=browser-all")
 	// One of them by its own button: the row says so and stays where it is.
-	page.click("button", "Requeue "+first)
-	page.until("the row to say so", fmt.Sprintf(`document.querySelector('[data-key="%s"]')?.innerText.includes('Requeued')`, first))
+	row := fmt.Sprintf(`document.querySelector('[data-key="%s"]')`, first)
+	requeue := func() {
+		page.click("button", "Requeue "+first)
+		page.until("the row to say so", row+"?.innerText.includes('Requeued')")
+	}
+	requeue()
+	// It fails once more while the page is open.
+	w.failNext("browser-all", first, "once more")
+	page.until("the button to be back", row+"?.querySelector('button[aria-label^=Requeue]')")
+	requeue()
 	page.click("button", "Requeue all …")
 	page.click("dialog button", "Requeue all of them")
 	page.shows("Requeued 1 task of browser-all.")

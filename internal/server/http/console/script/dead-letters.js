@@ -55,17 +55,19 @@ const list = (queues, last) => table({
 
 function ofQueue(params) {
   const { queue } = params;
-  const requeued = new Set();
+  // The rows whose task somebody has requeued. One that fails again comes with a later
+  // answer, in a row of its own.
+  const requeued = new WeakSet();
   const again = (self) => ({
     title: 'Action',
     kind: 'action',
-    cell: ({ id }) => (requeued.has(id)
+    cell: (task) => (requeued.has(task)
       ? state('good', 'check', 'Requeued')
       : button('Requeue', (event) => self.change(event, async () => {
-        await call('POST', ['admin', 'tasks', id, 'requeue']);
-        requeued.add(id);
+        await call('POST', ['admin', 'tasks', task.id, 'requeue']);
+        requeued.add(task);
         self.redraw();
-      }), { 'aria-label': `Requeue ${id}` })),
+      }), { 'aria-label': `Requeue ${task.id}` })),
   });
   return taskList({
     view: 'dead-letters',
