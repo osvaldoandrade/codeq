@@ -1,10 +1,13 @@
 package server
 
 import (
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
@@ -14,10 +17,29 @@ import (
 
 // The webhook-policy e2e tests run the production router with the
 // webhooks.* settings and hold it to the outbound policy: a destination the
-// operator does not allow is refused with 400 when a task, a schedule or a
-// subscription names it, and is not called even when its URL was accepted.
+// operator does not allow is refused with 400 when a task or a schedule names
+// it, and is not called even when its URL was accepted.
 
 const refusedPrefix = "destination not allowed: "
+
+// hookReceiver is a callback destination that counts what it receives.
+type hookReceiver struct {
+	url  string
+	hits atomic.Int64
+}
+
+func newHookReceiver(t *testing.T) *hookReceiver {
+	t.Helper()
+	h := &hookReceiver{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		h.hits.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(server.Close)
+	h.url = server.URL
+	return h
+}
 
 // under returns the receiver's URL with host in place of its address. host
 // must lead to the loopback interface the receiver listens on.
@@ -81,7 +103,7 @@ func TestWebhookPrivateNetworksAllowedE2E(t *testing.T) {
 func TestWebhookPrivateNetworksDeniedE2E(t *testing.T) {
 	s := newBindingSuiteWith(t, func(cfg *config.Config) { cfg.Webhooks = config.WebhooksConfig{} })
 	hook := newHookReceiver(t)
-	producer, admin, worker := s.producerToken(isoTenantA), s.adminToken(isoTenantA), s.workerToken(isoTenantA, "worker-1")
+	producer, admin := s.producerToken(isoTenantA), s.adminToken(isoTenantA)
 	const command = "iso-hook-denied"
 	create := func(webhook string) map[string]any {
 		return map[string]any{keyCommand: command, keyPayload: 1, keyWebhook: webhook}
@@ -111,18 +133,12 @@ func TestWebhookPrivateNetworksDeniedE2E(t *testing.T) {
 		t.Fatalf("schedule refusal does not name the field: %s", schedule.raw)
 	}
 	s.expect(s.call(http.MethodGet, pathAdmin+"/schedules/iso-hook", admin, nil), http.StatusNotFound, "", "refused schedule was not stored")
-	s.expectRefused(s.call(http.MethodPost, pathSubscriptions, worker, map[string]any{"callbackUrl": hook.url, claimEventTypes: []string{command}}), "subscription callback")
 
 	// A name says nothing about where it leads, so the URL is accepted. The
 	// connection is what gets refused: the listener is never reached.
-	byName := hook.under(t, "localhost")
-	s.subscribeE2E(worker, byName, command)
-	r := s.call(http.MethodPost, pathTasks, producer, create(byName))
+	r := s.call(http.MethodPost, pathTasks, producer, create(hook.under(t, "localhost")))
 	s.expect(r, http.StatusAccepted, "", "create with a webhook by name")
 	id, _ := r.body[keyID].(string)
-	if !s.deliveries("queue_ready", command, "failure") {
-		t.Fatalf("the notification to a name that resolves to loopback was not counted as failed")
-	}
 	// The batch item above is ahead of this task in the queue.
 	other, _ := second[keyTask].(map[string]any)
 	otherID, _ := other[keyID].(string)

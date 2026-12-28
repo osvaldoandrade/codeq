@@ -35,7 +35,6 @@ const (
 	tokLegacyProducer = "legacy-producer"
 	tokLegacyWorker   = "legacy-worker"
 	pathTask1         = routeTasks + "/t1"
-	pathSubscriptions = "/v1/codeq/workers/subscriptions"
 	pathTopic         = "/v1/codeq/admin/topics/cflow-executar"
 )
 
@@ -116,8 +115,6 @@ func newBindingRouter(cfg *config.Config) *routerFixture {
 	for _, p := range []string{"/tasks/claim", "/tasks/claim/batch", "/tasks/:id/heartbeat", "/tasks/:id/progress", "/tasks/:id/abandon", "/tasks/:id/nack", "/tasks/:id/defer", "/tasks/:id/result", "/tasks/batch/results"} {
 		worker.POST(p, ok)
 	}
-	worker.POST("/workers/subscriptions", RequireWorkerScope("codeq:subscribe"), ok)
-	worker.POST("/workers/subscriptions/:id/heartbeat", RequireWorkerScope("codeq:subscribe"), ok)
 	anyAuth.GET("/tasks/:id", ok)
 	anyAuth.GET("/tasks/:id/result", ok)
 	anyAuth.GET("/raft/status", ok)
@@ -170,8 +167,6 @@ var bindingRouteMatrix = []routeCase{
 	{http.MethodPost, "/v1/codeq/tasks/t1/defer", http.StatusUnauthorized, http.StatusOK},
 	{http.MethodPost, pathTask1 + "/result", http.StatusUnauthorized, http.StatusOK},
 	{http.MethodPost, "/v1/codeq/tasks/batch/results", http.StatusUnauthorized, http.StatusOK},
-	{http.MethodPost, pathSubscriptions, http.StatusUnauthorized, http.StatusForbidden},
-	{http.MethodPost, "/v1/codeq/workers/subscriptions/s1/heartbeat", http.StatusUnauthorized, http.StatusForbidden},
 	{http.MethodGet, "/v1/codeq/admin/queues", http.StatusForbidden, http.StatusUnauthorized},
 	{http.MethodPost, "/v1/codeq/admin/tasks/cleanup", http.StatusForbidden, http.StatusUnauthorized},
 	{http.MethodGet, "/v1/codeq/admin/queues/cflow-executar", http.StatusForbidden, http.StatusUnauthorized},
@@ -223,7 +218,6 @@ func TestLegacyTokensUnchangedByBindingGuard(t *testing.T) {
 		{http.MethodGet, "/v1/codeq/admin/queues", tokLegacyProducer},
 		{http.MethodPost, "/v1/codeq/admin/tasks/cleanup", tokLegacyProducer},
 		{http.MethodGet, pathTask1, tokLegacyProducer},
-		{http.MethodPost, pathSubscriptions, tokLegacyWorker},
 		{http.MethodPost, routeTasksClaim, tokLegacyWorker},
 		{http.MethodGet, pathTask1, tokLegacyWorker},
 	}
@@ -278,7 +272,7 @@ func TestAProducerTokenIsNoWorker(t *testing.T) {
 	publishWithoutBinding.Scopes = []string{authclaims.PublishScope}
 	f.producer["publish-without-binding"] = publishWithoutBinding
 	for _, token := range []string{tokPublish, "publish-without-binding", tokLegacyProducer} {
-		for _, path := range []string{routeTasksClaim, pathTask1 + "/result", pathSubscriptions} {
+		for _, path := range []string{routeTasksClaim, pathTask1 + "/result"} {
 			if code, body := f.do(t, http.MethodPost, path, token); code != http.StatusUnauthorized {
 				t.Fatalf("%s on %s: status %d body %v, want %d", token, path, code, body, http.StatusUnauthorized)
 			}

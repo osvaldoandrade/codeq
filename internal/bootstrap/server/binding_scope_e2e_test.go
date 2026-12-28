@@ -562,10 +562,6 @@ func (s *bindingSuite) routeAllowList(publish, subscribe string) {
 		s.expect(s.call(rc.method, rc.path, publish, map[string]any{}), http.StatusForbidden, "route_not_allowed", "publish "+rc.path)
 		s.expect(s.call(rc.method, rc.path, subscribe, map[string]any{}), http.StatusUnauthorized, "", "subscribe "+rc.path)
 	}
-	sub := map[string]any{"callbackUrl": "http://169.254.169.254/", claimEventTypes: []string{bindingTopic}}
-	s.expect(s.call(http.MethodPost, "/v1/codeq/workers/subscriptions", subscribe, sub), http.StatusForbidden, "route_not_allowed", "subscribe subscriptions")
-	s.expect(s.call(http.MethodPost, "/v1/codeq/workers/subscriptions/x/heartbeat", subscribe, map[string]any{}), http.StatusForbidden, "route_not_allowed", "subscription heartbeat")
-	s.expect(s.call(http.MethodPost, "/v1/codeq/workers/subscriptions", publish, sub), http.StatusUnauthorized, "", "publish subscriptions")
 	for _, path := range []string{pathClaim, "/v1/codeq/tasks/claim/batch", "/v1/codeq/tasks/x/heartbeat", "/v1/codeq/tasks/batch/results"} {
 		s.expect(s.call(http.MethodPost, path, publish, map[string]any{}), http.StatusUnauthorized, "", "publish "+path)
 	}

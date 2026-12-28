@@ -216,17 +216,13 @@ func TestPauseAndResumeSurviveARestart(t *testing.T) {
 }
 
 // A pause is about one queue of one tenant. The same command of another tenant
-// and the other commands of this one go on. The subscriptions of the paused
-// queue hear nothing until the resume, which tells them what waits.
+// and the other commands of this one go on.
 func TestPauseHoldsBackOneQueueOfOneTenant(t *testing.T) {
 	s := newBindingSuite(t)
 	const command, other = "pause-e2e", "pause-e2e-other"
 	manage := s.scopedToken(isoTenantA, []string{auth.ScopeQueuesManage}, nil)
-	hookA, hookB := newHookReceiver(t), newHookReceiver(t)
 	producerA, workerA := s.producerToken(isoTenantA), s.workerToken(isoTenantA, "worker-1")
 	producerB, workerB := s.producerToken(isoTenantB), s.workerToken(isoTenantB, "worker-1")
-	s.subscribeE2E(workerA, hookA.url, command)
-	s.subscribeE2E(workerB, hookB.url, command)
 	claims := func(token, command, want string) {
 		t.Helper()
 		single := s.call(http.MethodPost, pathClaim, token, map[string]any{keyCommands: []string{command}})
@@ -244,17 +240,11 @@ func TestPauseHoldsBackOneQueueOfOneTenant(t *testing.T) {
 
 	s.expect(s.call(http.MethodPost, pathAdminQueues+"/"+command+"/pause", manage, nil), http.StatusOK, "", "pause")
 	idA, idB, idOther := s.createTask(producerA, command), s.createTask(producerB, command), s.createTask(producerA, other)
-	if a, b := hookA.hits.Load(), hookB.hits.Load(); a != 0 || b != 1 {
-		t.Fatalf("a task for each tenant while tenant A is paused: %d calls for A and %d for B, want 0 and 1", a, b)
-	}
 	claims(workerA, command, "")
 	claims(workerB, command, idB)
 	claims(workerA, other, idOther)
 
 	s.expect(s.call(http.MethodPost, pathAdminQueues+"/"+command+"/resume", manage, nil), http.StatusOK, "", "resume")
-	if a, b := hookA.hits.Load(), hookB.hits.Load(); a != 1 || b != 1 {
-		t.Fatalf("after the resume: %d calls for A and %d for B, want one each", a, b)
-	}
 	claims(workerA, command, idA)
 }
 

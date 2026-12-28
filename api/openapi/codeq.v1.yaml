@@ -28,10 +28,10 @@ info:
 
     A request carries its token in the header `Authorization: Bearer <token>`.
     The token belongs to one tenant, and a request sees and changes only what
-    belongs to that tenant. A task, a topic, a schedule or a subscription of
-    another tenant is answered as if it did not exist. The name of a tenant has 2 to
-    63 characters: lower-case letters, digits and dashes, and a letter first. A token
-    that does not name exactly one tenant gets `403`.
+    belongs to that tenant. A task, a topic or a schedule of another tenant is
+    answered as if it did not exist. The name of a tenant has 2 to 63 characters:
+    lower-case letters, digits and dashes, and a letter first. A token that does not
+    name exactly one tenant gets `403`.
 
     There are tokens of producers and tokens of workers. An operation says which
     one it takes, and names the scopes that open it. Where it names several, one
@@ -67,13 +67,6 @@ info:
     The server ignores unknown fields of a request too, except where the schema of
     the body allows no others. There it answers `400`. It ignores an unknown
     parameter, except in the list of the audit records.
-
-    ## Deprecated operations
-
-    An operation that is marked as deprecated works as before, and a later release
-    removes it. Each of its answers, a refusal too, has a header `Deprecation` with
-    the time since when it is deprecated, and a header `Link` to the page that says
-    what to use instead.
 
     ## Clusters
 
@@ -986,110 +979,6 @@ paths:
         '503': {$ref: '#/components/responses/WriteUnavailable'}
         '504': {$ref: '#/components/responses/OutcomeUnknown'}
 
-  /v1/codeq/workers/subscriptions:
-    post:
-      operationId: createSubscription
-      deprecated: true
-      tags: [workers]
-      summary: Be called when tasks are ready
-      description: |
-        v0.9.0 removes this operation. A claim with `waitSeconds` or a worker stream
-        [takes its place](https://github.com/osvaldoandrade/codeq/blob/main/docs/worker-subscriptions.md).
-
-        Has the server post to `callbackUrl` when a task of the commands becomes
-        ready. The call has no task in it: the worker still has to claim. The
-        subscription ends after `ttlSeconds` unless the worker renews it. It
-        needs the scope `codeq:subscribe`.
-
-        In a Raft cluster send this request to the leader. No other node sends it
-        on: they answer `503` with `leader_unavailable`.
-      security:
-        - worker: ['codeq:subscribe']
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: '#/components/schemas/CreateSubscription'}
-            examples:
-              everyWorker:
-                summary: Every worker of the command is called
-                value:
-                  callbackUrl: https://worker-7.example.com/codeq/ready
-                  eventTypes: [GENERATE_MASTER]
-                  ttlSeconds: 300
-              oneOfAGroup:
-                summary: The members of a group take turns
-                value:
-                  callbackUrl: https://worker-7.example.com/codeq/ready
-                  eventTypes: [GENERATE_MASTER]
-                  deliveryMode: group
-                  groupId: renderers
-                  ttlSeconds: 300
-      responses:
-        '200':
-          description: The subscription.
-          headers:
-            X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
-            Deprecation: {$ref: '#/components/headers/Deprecation'}
-            Link: {$ref: '#/components/headers/Link'}
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Subscription'}
-        '400': {$ref: '#/components/responses/InvalidRequest'}
-        '401': {$ref: '#/components/responses/Unauthorized'}
-        '403': {$ref: '#/components/responses/CommandForbidden'}
-        '413': {$ref: '#/components/responses/PayloadTooLarge'}
-        '500': {$ref: '#/components/responses/Internal'}
-        '503': {$ref: '#/components/responses/WriteUnavailable'}
-        '504': {$ref: '#/components/responses/LocalOutcomeUnknown'}
-
-  /v1/codeq/workers/subscriptions/{id}/heartbeat:
-    parameters:
-      - $ref: '#/components/parameters/SubscriptionID'
-    post:
-      operationId: heartbeatSubscription
-      deprecated: true
-      tags: [workers]
-      summary: Renew a subscription
-      description: |
-        v0.9.0 removes this operation, together with the one that creates a
-        subscription.
-
-        Keeps a subscription for another `ttlSeconds` from now. The body is
-        optional. It needs the scope `codeq:subscribe`.
-
-        In a Raft cluster send this request to the leader, as for a new
-        subscription.
-      security:
-        - worker: ['codeq:subscribe']
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema: {$ref: '#/components/schemas/RenewSubscription'}
-            examples:
-              fiveMinutes:
-                summary: Five more minutes
-                value: {ttlSeconds: 300}
-      responses:
-        '200':
-          description: The subscription with its new end.
-          headers:
-            X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
-            Deprecation: {$ref: '#/components/headers/Deprecation'}
-            Link: {$ref: '#/components/headers/Link'}
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/Subscription'}
-        '400': {$ref: '#/components/responses/InvalidRequest'}
-        '401': {$ref: '#/components/responses/Unauthorized'}
-        '403': {$ref: '#/components/responses/Forbidden'}
-        '404': {$ref: '#/components/responses/NotFound'}
-        '413': {$ref: '#/components/responses/PayloadTooLarge'}
-        '500': {$ref: '#/components/responses/Internal'}
-        '503': {$ref: '#/components/responses/WriteUnavailable'}
-        '504': {$ref: '#/components/responses/LocalOutcomeUnknown'}
-
   # ------------------------------------------------------------------ queues
 
   /v1/codeq/admin/queues:
@@ -1325,10 +1214,10 @@ paths:
       tags: [queues]
       summary: Resume a queue
       description: |
-        Ends the pause of a queue. A claim that waits gets a task at once, and
-        the subscriptions are called if tasks have gathered. To resume a queue
-        that is not paused changes nothing. The body is optional; its reason goes
-        to the log of the server. It needs the scope `codeq:queues:manage`.
+        Ends the pause of a queue. A claim that waits gets a task at once. To
+        resume a queue that is not paused changes nothing. The body is optional;
+        its reason goes to the log of the server. It needs the scope
+        `codeq:queues:manage`.
 
         This needs
         [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
@@ -2327,13 +2216,6 @@ components:
         with a letter or a digit at both ends.
       schema: {type: string, maxLength: 200, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'}
       example: nightly-sync
-    SubscriptionID:
-      name: id
-      in: path
-      required: true
-      description: The `subscriptionId` of the subscription.
-      schema: {type: string}
-      example: 0b0f7f0e-9d2f-4f0e-8f55-0d1a7c1f7a55
     MemberID:
       name: id
       in: path
@@ -2398,18 +2280,6 @@ components:
       description: The answer is about this moment and must not be cached.
       required: true
       schema: {type: string, enum: [no-store]}
-    Deprecation:
-      description: |
-        Since when the operation is deprecated: `@` and the Unix time, as in
-        [RFC 9745](https://www.rfc-editor.org/rfc/rfc9745).
-      required: true
-      schema: {type: string, pattern: '^@[0-9]+$'}
-      example: '@1798156800'
-    Link:
-      description: The page that says what to use instead of the operation.
-      required: true
-      schema: {type: string, pattern: '^<https://[^>]+>; rel="deprecation"'}
-      example: '<https://github.com/osvaldoandrade/codeq/blob/main/docs/worker-subscriptions.md>; rel="deprecation"; type="text/html"'
 
   responses:
     # Each error response names the codes it can have, in its description for
@@ -3139,17 +3009,6 @@ components:
             allOf:
               - $ref: '#/components/schemas/Error'
               - properties: {error: {enum: [leader_forward_timeout]}}
-    LocalOutcomeUnknown:
-      description: |
-        `outcome_unknown`: the leader wrote the change to its log and lost its
-        quorum before it knew whether the change holds.
-      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
-      content:
-        application/json:
-          schema:
-            allOf:
-              - $ref: '#/components/schemas/Error'
-              - properties: {error: {enum: [outcome_unknown]}}
     NotReady:
       description: '`not_ready`: the node cannot do its work now, or the server shuts down.'
       headers:
@@ -4157,70 +4016,6 @@ components:
           enum: [requeued, dlq, cancelled]
       examples:
         - {status: requeued}
-    CreateSubscription:
-      type: object
-      required: [callbackUrl]
-      properties:
-        callbackUrl:
-          description: |
-            Where the server posts when a task is ready: an absolute `http` or
-            `https` URL that the operator allows.
-          type: string
-          format: uri
-        eventTypes:
-          description: |
-            The commands to be called for. Without any they are the ones that
-            `eventTypes` of the token lists. For a token with `*` they are then
-            `GENERATE_MASTER` and `GENERATE_CREATIVE`.
-          type: array
-          items: {type: string}
-        ttlSeconds:
-          description: How long the subscription lasts. Zero or nothing means 60.
-          type: integer
-          minimum: 0
-        deliveryMode:
-          description: |
-            - `fanout`, or nothing: every subscription is called.
-            - `group`: the subscriptions with the same `groupId` take turns.
-            - `hash`: one of the subscriptions with this mode is called, another one
-              each minute.
-          type: string
-          enum: [fanout, group, hash]
-        groupId:
-          description: The group. The mode `group` needs one.
-          type: string
-        minIntervalSeconds:
-          description: The shortest time between two calls. Zero or nothing means no limit.
-          type: integer
-          minimum: 0
-      if:
-        title: The mode group
-        required: [deliveryMode]
-        properties: {deliveryMode: {const: group}}
-      then:
-        required: [groupId]
-        properties: {groupId: {minLength: 1}}
-      else:
-        title: The other modes
-    RenewSubscription:
-      type: object
-      properties:
-        ttlSeconds:
-          description: How long the subscription lasts from now. Zero or nothing means 60.
-          type: integer
-          minimum: 0
-    Subscription:
-      type: object
-      required: [subscriptionId, expiresAt]
-      properties:
-        subscriptionId:
-          type: string
-        expiresAt:
-          description: When the subscription ends unless it is renewed.
-          type: string
-          format: date-time
-      examples:
-        - {subscriptionId: 0b0f7f0e-9d2f-4f0e-8f55-0d1a7c1f7a55, expiresAt: '2026-12-25T10:05:00Z'}
 
     # ---------------------------------------------------------------- queues
 

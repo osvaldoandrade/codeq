@@ -185,14 +185,6 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 			{name: "no results", path: pathTasks + "/batch/results", token: worker, body: map[string]any{keyResults: []any{}}, code: domain.ErrInvalidRequest},
 			{name: "one malformed item", path: pathTasks + "/batch/results", token: worker, body: map[string]any{keyResults: []any{map[string]any{fwdTaskID: tasks.held, keyStatus: statusCompleted}, 1}}, code: domain.ErrInvalidRequest},
 		},
-		"POST /v1/codeq/workers/subscriptions": {
-			{name: "no callback", path: pathSubscriptions, token: worker, body: map[string]any{}, code: domain.ErrInvalidRequest},
-			{name: "event type outside the grant", path: pathSubscriptions, token: onlyRender, body: map[string]any{"callbackUrl": "https://example.com/x", claimEventTypes: []string{"export"}}, code: domain.ErrEventTypeNotAllowed},
-		},
-		"POST /v1/codeq/workers/subscriptions/:id/heartbeat": {
-			{name: "unknown subscription", path: pathSubscriptions + "/none/heartbeat", token: worker, body: map[string]any{}, code: domain.ErrNotFound},
-			{name: "malformed body", path: pathSubscriptions + "/none/heartbeat", token: worker, body: malformed, code: domain.ErrInvalidRequest},
-		},
 		"GET /v1/codeq/tasks/:id": {
 			{name: "unknown task", path: pathTasks + "/no-such-task", token: admin, code: domain.ErrTaskNotFound},
 			{name: "task of another tenant", path: pathTasks + "/" + tasks.foreign, token: worker, code: domain.ErrTaskNotFound},

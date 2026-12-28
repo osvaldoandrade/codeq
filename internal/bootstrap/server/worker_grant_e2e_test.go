@@ -42,8 +42,8 @@ func TestABlankEventTypeGrantsNothing(t *testing.T) {
 				}
 				asked++
 			}
-			if asked < 10 {
-				t.Fatalf("%d worker routes were called, want at least 10", asked)
+			if asked < 9 {
+				t.Fatalf("%d worker routes were called, want at least 9", asked)
 			}
 			if _, _, err := s.streamAs(ctx, token, ""); status.Code(err) != codes.Unauthenticated {
 				t.Errorf("%s, %q on the stream: %v, want %s", from, eventTypes, err, codes.Unauthenticated)
