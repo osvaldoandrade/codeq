@@ -239,3 +239,36 @@ func TestRepeatAfterTheLastCopiesAreGone(t *testing.T) {
 		t.Errorf("the repeat has not stored it again: %v", err)
 	}
 }
+
+// While a snapshot replaces the state of a shard its reads fail. A publish does not
+// take that for a topic without subscriptions, and a repeat not for a copy that is
+// missing, or it would give the message to others than the first one.
+func TestAReadThatFailsHidesNothingFromAPublish(t *testing.T) {
+	for name, published := range map[string]bool{"a new message": false, "a repeat that completes a message": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newFanned(t, 3, "audit", "billing")
+			for n, failed := 1, true; failed; n++ {
+				m := f.messageOn(fmt.Sprintf("m%d", n), map[string]int{"audit": 1, "billing": 2})
+				if published {
+					f.publish(m)
+					f.remove(fanout.CopyID(m.ID, "billing"))
+					f.subscribe("late", nil)
+				}
+				heal := failLook(int64(n), f.shards...)
+				out, err := f.publisher.Publish(t.Context(), m)
+				failed = heal()
+				switch {
+				case err == nil && receivers(out) != "audit billing":
+					t.Errorf("after read %d has failed the publish answers with the copies for %q", n, receivers(out))
+				case failed && (errors.Is(err, domain.ErrLeaderUnavailable) || errors.Is(err, domain.ErrPublishIncomplete)): // the publisher repeats it
+				case err != nil:
+					t.Errorf("after read %d has failed: %v", n, err)
+				}
+				if again := f.publish(m); receivers(again) != "audit billing" || len(f.stored()) != 2*n {
+					t.Errorf("after read %d has failed a repeat answers with the copies for %q, and %d are stored, want two of each message", n, receivers(again), len(f.stored()))
+				}
+				f.unsubscribe("late")
+			}
+		})
+	}
+}

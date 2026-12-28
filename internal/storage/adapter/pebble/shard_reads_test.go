@@ -223,6 +223,27 @@ func TestDeletionConfirmsTheShardsThatLookEmpty(t *testing.T) {
 	}
 }
 
+// A queue that cannot be read is not an empty one, and its subscription stays.
+func TestAReadThatFailsDeletesNoSubscription(t *testing.T) {
+	const queue = domain.Command("events:billing")
+	f := newFanned(t, 3, "billing")
+	f.publish(f.messageOn("m", map[string]int{"billing": 1}))
+	for n, failed := int64(1), true; failed; n++ {
+		heal := failLook(n, f.shards...)
+		err := f.topics.DeleteSubscription(t.Context(), "acme", "events", "billing", func(ctx context.Context) error {
+			out, err := f.tasks.PurgeQueue(ctx, queue, "acme", domain.QueueStateReady, 0)
+			if err == nil && out.Remaining {
+				err = domain.ErrSubscriptionInUse
+			}
+			return err
+		})
+		if failed = heal(); !errors.Is(err, domain.ErrSubscriptionInUse) && (!failed || !errors.Is(err, domain.ErrLeaderUnavailable)) {
+			t.Errorf("after read %d has failed the deletion of a subscription with a task says %v", n, err)
+		}
+		f.subscribed("billing") // it is still there
+	}
+}
+
 // A publish that has stored every task that it answers with keeps its answer when the
 // node loses all of its shards. That goes for a shard that it only passed the gate of,
 // to count the tasks for a quota. Any other answer waits for a majority.
