@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -37,6 +38,53 @@ func TestArtifactNamesE2E(t *testing.T) {
 	for _, name := range []string{"log.txt", "logs/out.txt"} {
 		if content, err := os.ReadFile(filepath.Join(stored, "results", id, name)); err != nil || string(content) != "hello" {
 			t.Errorf("%s has %q (%v), want hello", name, content, err)
+		}
+	}
+}
+
+// TestArtifactsOfABatchE2E: a batch of results keeps the artifacts of each one, the
+// linked and the inline ones. A result with a wrong name is refused on its own, and
+// its worker can send it again.
+func TestArtifactsOfABatchE2E(t *testing.T) {
+	const command = "batch-artifacts"
+	stored := t.TempDir()
+	s := newBindingSuiteWith(t, func(cfg *config.Config) { cfg.LocalArtifactsDir = stored })
+	for range 2 {
+		s.createTask(staticProducerTok, command)
+	}
+	ids := s.claimAll(command, 2)
+	item := func(id, name string) any {
+		return map[string]any{fwdTaskID: id, keyStatus: statusCompleted, keyResult: okResult, "artifacts": []any{
+			map[string]any{"name": "report", "url": "https://example.com/report"},
+			map[string]any{"name": name, "contentBase64": "aGVsbG8="},
+		}}
+	}
+	submit := func(items ...any) []any {
+		r := s.call(http.MethodPost, pathTasks+"/batch/results", staticWorkerTok, map[string]any{keyResults: items})
+		s.expect(r, http.StatusOK, "", "a batch of results")
+		return r.body[keyResults].([]any)
+	}
+
+	answers := submit(item(ids[0], "log.txt"), item(ids[1], "../log.txt"))
+	if refused := answers[1].(map[string]any); refused[keyError] != "invalid_request" || refused["result"] != nil {
+		t.Errorf("the item with ../log.txt is answered with %v, want invalid_request", refused)
+	}
+	s.expectTaskStatus(ids[1], "IN_PROGRESS")
+	submit(item(ids[1], "log.txt"))
+
+	for _, id := range ids {
+		r := s.call(http.MethodGet, pathTasks+"/"+id+"/result", staticProducerTok, nil)
+		s.expect(r, http.StatusOK, "", "read the result")
+		file := filepath.Join(stored, "results", id, "log.txt")
+		want := []any{
+			map[string]any{"name": "report", "url": "https://example.com/report"},
+			map[string]any{"name": "log.txt", "url": "file://" + file},
+		}
+		if got := r.body["result"].(map[string]any)["artifacts"]; !reflect.DeepEqual(got, want) {
+			t.Errorf("the result has the artifacts %v, want %v", got, want)
+		}
+		if content, err := os.ReadFile(file); err != nil || string(content) != "hello" {
+			t.Errorf("%s has %q (%v), want hello", file, content, err)
 		}
 	}
 }
