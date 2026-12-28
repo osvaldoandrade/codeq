@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // SmallVolumeMaxBytes is the largest data volume treated as "small" when
@@ -39,6 +40,8 @@ type SnapshotDiskUsage struct {
 	// OnDiskBytes is every byte under the directory, including retained
 	// older snapshots and an in-progress (.tmp) one.
 	OnDiskBytes uint64
+	// latest names the newest complete snapshot; zero when none exists yet.
+	latest snapshotID
 }
 
 const (
@@ -69,11 +72,7 @@ func MeasureSnapshotDir(dir string) (SnapshotDiskUsage, error) {
 	if err != nil {
 		return SnapshotDiskUsage{}, fmt.Errorf("raft: read snapshot dir: %w", err)
 	}
-	var (
-		out    SnapshotDiskUsage
-		newest snapshotID
-		found  bool
-	)
+	var out SnapshotDiskUsage
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -85,8 +84,8 @@ func MeasureSnapshotDir(dir string) (SnapshotDiskUsage, error) {
 		}
 		out.OnDiskBytes += size
 		id, stateBytes, ok := completeSnapshot(sub, e.Name())
-		if ok && (!found || newest.less(id)) {
-			newest, found, out.LatestBytes = id, true, stateBytes
+		if ok && out.latest.less(id) {
+			out.latest, out.LatestBytes = id, stateBytes
 		}
 	}
 	return out, nil
@@ -133,7 +132,20 @@ func dirFileBytes(dir string) (uint64, error) {
 	return total, nil
 }
 
-type snapshotID struct{ term, index, msec uint64 }
+// snapshotID is the name of a snapshot: the entry it was taken at and when.
+// The zero value names none.
+type snapshotID struct {
+	term, index uint64
+	msec        int64
+}
+
+// takenAt is when the snapshot was begun, the zero time for no snapshot.
+func (a snapshotID) takenAt() time.Time {
+	if a == (snapshotID{}) {
+		return time.Time{}
+	}
+	return time.UnixMilli(a.msec)
+}
 
 func (a snapshotID) less(b snapshotID) bool {
 	if a.term != b.term {
@@ -150,15 +162,13 @@ func parseSnapshotID(name string) (snapshotID, bool) {
 	if len(parts) != 3 {
 		return snapshotID{}, false
 	}
-	var vals [3]uint64
-	for i, p := range parts {
-		v, err := strconv.ParseUint(p, 10, 64)
-		if err != nil {
-			return snapshotID{}, false
-		}
-		vals[i] = v
+	term, termErr := strconv.ParseUint(parts[0], 10, 64)
+	index, indexErr := strconv.ParseUint(parts[1], 10, 64)
+	msec, msecErr := strconv.ParseInt(parts[2], 10, 64)
+	if errors.Join(termErr, indexErr, msecErr) != nil {
+		return snapshotID{}, false
 	}
-	return snapshotID{term: vals[0], index: vals[1], msec: vals[2]}, true
+	return snapshotID{term: term, index: index, msec: msec}, true
 }
 
 // SnapshotRetain reports the retention this node runs with.

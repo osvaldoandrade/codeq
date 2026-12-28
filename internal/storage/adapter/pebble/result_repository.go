@@ -154,7 +154,7 @@ func (r *ResultRepository) FinishMany(ctx context.Context, submissions []coretas
 	r.finishTogether(submissions, together, out)
 	for i, s := range submissions {
 		if out[i].Err == nil && s.Result.Status == domain.StatusCancelled {
-			metrics.TaskCancelledTotal.WithLabelValues(string(out[i].Task.Command), coretask.PhaseInProgress).Inc()
+			metrics.TaskCancelledTotal.WithLabelValues(metrics.Command(out[i].Task.Command), coretask.PhaseInProgress).Inc()
 		}
 	}
 	return out

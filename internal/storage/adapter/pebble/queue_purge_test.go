@@ -301,20 +301,27 @@ func TestPurgeHoldsTheStripesOfItsTasks(t *testing.T) {
 	}
 }
 
-// The delayed move and a purge work through the same entries. The flag of the
-// queue keeps the move out until the purge has committed.
+// The delayed move and a purge work through the same entries. The purge has the
+// delayed tasks of the queue, which keeps the move out, until it has committed.
 func TestPurgeKeepsTheDelayedMoveOut(t *testing.T) {
 	repo, db := newDLQRepo(t)
 	enqueueTask(t, repo, 0, inAnHour(), dlqTenant)
-	var flags []int32
-	db.onWrite = func() { flags = append(flags, repo.delayedMoveFlagFor(dlqCmd, dlqTenant).Load()) }
+	taken := func() bool {
+		free, ok := repo.takeDelayed(dlqCmd, dlqTenant)
+		if ok {
+			free()
+		}
+		return !ok
+	}
+	var atCommit []bool
+	db.onWrite = func() { atCommit = append(atCommit, taken()) }
 	got := mustPurge(t, repo, domain.QueueStateDelayed, purgeAll)
 	db.onWrite = nil
-	if got.Purged != 1 || !slices.Equal(flags, []int32{1}) {
-		t.Fatalf("%+v with the flag at %v when it committed, want one task and one commit with the flag taken", got, flags)
+	if got.Purged != 1 || !slices.Equal(atCommit, []bool{true}) {
+		t.Fatalf("%+v with the delayed tasks taken: %v when it committed, want one task and one commit with them taken", got, atCommit)
 	}
-	if flag := repo.delayedMoveFlagFor(dlqCmd, dlqTenant).Load(); flag != 0 {
-		t.Fatalf("the flag is still %d after the purge", flag)
+	if taken() {
+		t.Fatal("the delayed tasks are still taken after the purge")
 	}
 }
 

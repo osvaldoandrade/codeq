@@ -11,7 +11,6 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
-	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -200,9 +199,6 @@ func (p *purge) waitsHere(t *domain.Task) bool {
 func (p *purge) count(entries, tasks int) {
 	p.left -= entries
 	p.purged += tasks
-	if p.entries.state == domain.QueueStateReady {
-		metrics.QueueDepth.WithLabelValues(string(p.cmd), "ready").Sub(float64(tasks))
-	}
 }
 
 // PurgeQueue walks the shards in order and purges up to limit entries on the

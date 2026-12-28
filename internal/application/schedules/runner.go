@@ -59,7 +59,8 @@ func createTask(ctx context.Context, tasks TaskCreator, s schedule.Schedule, key
 
 // RunnerOptions tunes the firing loop. Zero values select the defaults.
 type RunnerOptions struct {
-	// Interval between due scans; default one second.
+	// Interval between due scans, which begin when a full interval has passed;
+	// default one second.
 	Interval time.Duration
 	// LeaderGate reports whether this node may fire. Nil means always (a
 	// node without Raft is its own leader).
@@ -131,18 +132,28 @@ func always() bool { return true }
 func (r *Runner) Start(ctx context.Context) (wait func()) {
 	var loop sync.WaitGroup
 	loop.Go(func() {
-		ticker := time.NewTicker(r.interval)
-		defer ticker.Stop()
 		for {
+			timer := time.NewTimer(untilNext(time.Now(), r.interval))
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return
-			case <-ticker.C:
+			case <-timer.C:
 				r.tick(ctx)
 			}
 		}
 	})
 	return loop.Wait
+}
+
+// untilNext returns how long it is from now to the next full interval.
+//
+// A slot comes with a full second. A loop that looks at any other time finds two
+// slots of "@every 1s" at once when it looks a moment too early for the first of
+// them and a moment later than usual the next time, and most catch-up policies
+// then give one up.
+func untilNext(now time.Time, interval time.Duration) time.Duration {
+	return now.Truncate(interval).Add(interval).Sub(now)
 }
 
 // tick settles every due slot. Errors are logged and retried on the next

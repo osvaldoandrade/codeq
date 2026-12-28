@@ -59,6 +59,14 @@ func refOf(cmd domain.Command, tenantID string) queueRef {
 	return queueRef{cmd: domain.Command(cmdSeg(cmd)), tenant: tenantSeg(tenantID)}
 }
 
+// tenantID returns the tenant as a task has it.
+func (ref queueRef) tenantID() string {
+	if ref.tenant == emptyTenant {
+		return ""
+	}
+	return ref.tenant
+}
+
 // waitedQueue is a queue at least one claim waits for.
 type waitedQueue struct {
 	places  int           // claims that look at the queue or sleep

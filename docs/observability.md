@@ -1,0 +1,331 @@
+# Observability
+
+Every node serves its metrics at `GET /metrics` on the HTTP port, in the text
+format of Prometheus and without a token.
+
+[`deploy/observability`](../deploy/observability) has two files for them:
+
+- [`alerting-rules.yml`](../deploy/observability/alerting-rules.yml), the alerts for
+  Prometheus. [What to alert on](#what-to-alert-on) explains each of them. Give every
+  cluster a scrape job of its own, with `codeq` in its name. The `serviceMonitor` of the
+  [Helm chart](../helm/codeq/README.md#metrics-and-network-policy) does so, unless
+  `nameOverride` or `fullnameOverride` takes the word out of its names.
+- [`dashboard.json`](../deploy/observability/dashboard.json), a dashboard for Grafana
+  10.3 or later. Import it and pick the data source and the job.
+
+The [local development stack](../deploy/docker-compose/local-dev/README.md) starts
+Prometheus and Grafana with both.
+
+## Several nodes
+
+Scrape every node of a cluster and not the load balancer in front of it: each node
+knows only what happens on it. A counter goes up on the node that did the work,
+which is the leader for nearly everything that is done with tasks. So add up the
+nodes, and never look at the one that leads now:
+
+```
+sum by (command) (rate(codeq_task_created_total[5m]))
+```
+
+The counters start at 0 when a node starts. `rate` and `increase` take care of that.
+
+## Queues
+
+| Metric | What it tells |
+|---|---|
+| `codeq_queue_tasks{command,state}` | How many tasks a queue has, by their state: `ready`, `delayed`, `in_progress`, or `dlq` for the dead letters |
+| `codeq_queue_oldest_ready_age_seconds{command}` | How long the task that waits longest has been ready, 0 when none is |
+| `codeq_queue_paused{command}` | 1 while the queue is paused. There is no such series for any other queue |
+
+They say what `GET /v1/codeq/admin/queues/{command}` says, for all tenants together.
+A node looks at its queues every 15 seconds and not at every scrape.
+
+Only the node that leads a shard reports its tasks, and it stops as soon as it loses
+the lead. So the sum over the nodes is the number in the cluster, and the highest age
+is the age in the cluster:
+
+```
+sum by (command, state) (codeq_queue_tasks)
+max by (command) (codeq_queue_oldest_ready_age_seconds)
+```
+
+- The age says more than the number. A thousand ready tasks are fine when the workers
+  get through them within a second. A single one that is an hour old is not.
+- The age begins when a worker could have the task, as the
+  [wait](#how-long-tasks-wait-and-run) does. A delayed task whose time has come counts,
+  although its state is `delayed` until a worker asks for it. For a task that comes
+  back from a worker the age begins again.
+- A paused queue has the age 0, because its tasks do not wait for a worker.
+- `codeq_dispatch_parked{command}` counts the ready tasks that wait for another task
+  with the same [concurrency key](dispatch-limits.md#tasks-that-share-a-key). When
+  most ready tasks are parked, more workers do not help.
+- `codeq_queue_depth{command,queue="ready"}` is the old name of
+  `codeq_queue_tasks{state="ready"}`. It is deprecated, and v0.9.0 removes it.
+
+## How long tasks wait and run
+
+| Metric | What it tells |
+|---|---|
+| `codeq_task_wait_seconds{command}` | How long a task was ready before a worker claimed it |
+| `codeq_task_run_seconds{command}` | The time from the claim to the result or the nack of the worker |
+| `codeq_task_processing_latency_seconds{command,status}` | The time from the create to the end of the task, with every delay and every attempt |
+
+The first two describe deliveries: a task that is delivered three times counts
+three times. All three are histograms. This is the time within which 95% of the
+tasks of each command were claimed:
+
+```
+histogram_quantile(0.95, sum by (command, le) (rate(codeq_task_wait_seconds_bucket[5m])))
+```
+
+- The wait begins when a worker could have the task: when it is created, when it
+  comes back from a worker or from the dead-letter queue, or when its delay is
+  over. A pause and a [dispatch limit](dispatch-limits.md) make it longer.
+- When the wait grows, the workers do not keep up. Compare it with the run: either
+  each task takes longer than before, or there are more of them.
+- A delivery without an answer is not in the run, because nobody knows when the
+  worker gave up. `codeq_lease_expired_total` counts those. A task that a worker
+  deferred or abandoned is not in it either: it did not run.
+
+## Raft
+
+A node with Raft has these for each shard. They are read at the moment of the
+scrape.
+
+| Metric | What it tells |
+|---|---|
+| `codeq_raft_is_leader{shard}` | 1 on the node that leads the shard, 0 on the others |
+| `codeq_raft_term{shard}` | A number that every election raises |
+| `codeq_raft_last_contact_seconds{shard}` | How long ago the node heard from the leader, 0 on the leader |
+| `codeq_raft_commit_index{shard}` | The newest entry of the log that the node knows to be on more than half of the voters |
+| `codeq_raft_applied_index{shard}` | The newest entry that is in the store of the node |
+| `codeq_raft_last_snapshot_age_seconds{shard}` | The age of the newest snapshot on the node, if there is one. In a shard with few writes it grows old, and that is no problem |
+| `codeq_raft_peers{shard}` | How many nodes vote in the shard |
+
+`codeq_raft_applied_index` is 0 while a snapshot from the leader replaces the store.
+It also is 0 in a shard that nobody has ever written to, once its log was cut. Only
+the first shard is sure to have a write. In a cluster that was restored from a
+backup such a shard seems to lack about 1.8 quadrillion entries, and lacks none.
+The first write ends that. The alert and the dashboard look at how fast the log
+grows, so they leave such a shard out.
+
+## What to alert on
+
+Every alert in `alerting-rules.yml` links to its section here. The thresholds are a
+start. Change them where your tasks need others: five minutes are long for a mail
+with a password, and nothing for a nightly report.
+
+### CodeqTargetDown
+
+Prometheus gets no metrics from a node. A cluster goes on while more than half of
+its nodes are up, a single server does not. Look at the process and at the last
+lines of its log. A server that cannot write to its disk
+[stops by itself](storage-safety.md#when-an-acknowledged-write-is-on-the-disk).
+
+### CodeqMemoryPressure
+
+The heap of a node stays close to its limit, or the garbage collection takes much of
+the processor. A container is killed soon after. Give it
+[more memory](storage-safety.md#memory-sizing). The line `codeq_memory_pressure` in
+the log of the node says what is in memory. On the node that leads, most of it belongs
+to tasks that are ready or in progress.
+
+### CodeqCertificateExpiring
+
+A certificate that a node uses expires within seven days. After that clients refuse
+the server, and the nodes of a cluster refuse each other. The label `setting` names
+the file. Put a new certificate there, and the node
+[takes it without a restart](security/transport.md#when-a-certificate-has-expired).
+Lower the threshold when your certificates are valid for less than two weeks.
+
+### CodeqAuditRecordLost
+
+The [audit trail](audit.md#how-far-you-can-rely-on-it) lacks the record of a bulk
+action, of a run of a schedule or of a refusal, because the store did not take it. The
+log of the node has the whole record in a line with the level `ERROR`. Look at why the
+store refuses writes.
+
+### CodeqShardWithoutLeader
+
+No node leads a shard, so nobody can create, claim or finish its tasks: these
+requests answer `503`. More than half of the voters have to be up and reach each
+other. Find out which are down or cut off. `GET /v1/codeq/raft/status` tells how a
+node sees its shards. If only Prometheus cannot reach the leader, `CodeqTargetDown`
+fires too and the shard is fine.
+
+### CodeqLeadershipUnstable
+
+A shard had more than three elections within half an hour. Each of them holds up its
+queues for some seconds. A rolling upgrade does this once. Otherwise the leader is
+too slow to answer in time, because of a slow disk or a busy processor, or the
+network between the nodes loses packets.
+
+### CodeqMemberCutOff
+
+The shard has a leader, and a node has not heard from it for 30 seconds. The other
+nodes go on without it, with one copy less. Look at the network between that node
+and the leader, on the port of Raft.
+
+### CodeqMemberBehind
+
+The store of a node lacks what the shard has written in the last two minutes or
+more, for ten minutes. When the leader fails, such a node cannot take over soon. It
+was away for long and still catches up, or it is slower than the leader: compare the
+disks and the processors.
+
+### CodeqVolumeFull
+
+The data volume of a node is over its threshold. The node refuses every create with
+`storage_capacity`. Claims and results go on, so workers make room. Enlarge the
+volume, or [delete tasks](../README.md#pause-resume-and-purge-a-queue) that nobody
+needs. [Data-volume admission](storage-safety.md#data-volume-admission-storage_capacity)
+explains the threshold.
+
+### CodeqVolumeFilling
+
+The data volume is less than ten points away from the threshold of
+[`CodeqVolumeFull`](#codeqvolumefull). There still is time to do the same.
+
+### CodeqDiskSlow
+
+One in a hundred syncs of the write-ahead log takes more than 0.1 seconds. The next
+sync waits ten times as long as the last one took, so a crash of the machine can take
+[the writes of a second](storage-safety.md#when-an-acknowledged-write-is-on-the-disk)
+or more. A slow disk also makes a leader lose its lead. Network volumes with a limit
+on operations are a common reason.
+
+### CodeqTasksWaitLong
+
+A task of a command has been ready for more than five minutes and no worker has taken
+it. Compare with [how long the tasks run](#how-long-tasks-wait-and-run). When that
+has not changed, there are too few workers, or a
+[dispatch limit](dispatch-limits.md#what-the-statistics-say) holds the tasks back:
+`codeq_dispatch_throttled_total` tells about the rate, and `codeq_dispatch_parked`
+about tasks that wait for their key. If only tasks with a low priority wait, the
+workers are busy with the others.
+
+### CodeqNoTasksClaimed
+
+Tasks of a command are ready, no worker holds one, and none was claimed for ten
+minutes. Check that workers for this command run and that their token has its name,
+its tenant and the scope to claim. In an
+[ordered queue](dispatch-limits.md#tasks-in-order) a task that waits for its next
+attempt can hold back all others with its key.
+
+### CodeqDeadLetters
+
+A command has dead letters. `GET /v1/codeq/admin/queues/{command}/tasks?state=dlq`
+[lists them](../README.md#list-the-tasks-of-a-queue-state) with their errors. Repair
+the cause, then [put them back](../README.md#dead-letter-administration) or delete
+them. The server deletes them by itself when their retention is over, after 14 days
+unless the topic says otherwise. Raise the threshold for a command that always has
+some.
+
+### CodeqQueuePaused
+
+A queue has been [paused](../README.md#pause-resume-and-purge-a-queue) for a day, and
+its tasks pile up. `GET /v1/codeq/admin/queues/{command}` says who paused it and why.
+Resume it, or silence the alert when the pause is meant to last.
+
+### CodeqHighFailureRate
+
+More than a tenth of the tasks of a command that end are dead letters. The label
+`reason` of `codeq_task_completed_total` says why: `FAILED_RESULT` and
+`NOT_RETRYABLE` when a worker said so, `MAX_ATTEMPTS`, `LEASE_EXPIRED` and
+`MAX_DEFERRALS` when the attempts or the deferrals were used up. Repair the cause,
+then [put the tasks back](../README.md#dead-letter-administration).
+
+### CodeqLeaseExpirySpiking
+
+The lease of more than one in twenty claimed tasks of a command runs out. Its worker
+crashed, lost its connection or needs more time than the lease gives. The task is
+delivered again, so its work may be done twice. When `codeq_task_run_seconds` comes
+close to the lease, let the workers send heartbeats or ask for a longer lease.
+
+### CodeqRateLimitSustained
+
+Clients are over a [rate limit](limits.md#rate-limits) for ten minutes. The label
+`scope` says which one. Raise it, or slow the client down.
+
+### CodeqQuotaReached
+
+Creates are refused because a [quota](limits.md#quotas) is used up. The label `quota`
+is its setting. When it is the quota of a queue, the workers do not keep up or the
+queue is paused.
+
+### CodeqWebhookFailureRate
+
+More than a fifth of the webhooks for a command fail. The label `kind` says which:
+`task_result` tells a producer about a finished task, `queue_ready` tells a
+subscription about new ones. The receiver is down, too slow, or refuses them.
+
+### CodeqSchedulesMissed
+
+A slot of a recurring schedule passed without a task, because nobody led the shard at
+that time or the queue was full. The [history](schedules.md#history) of the schedule
+names the slot, and [missed slots](schedules.md#missed-slots) explains the choices.
+
+### CodeqTooManyCommands
+
+More commands than `metrics.maxSeries` were seen, or more queues of tenants when they
+have series of their own, and the rest counts together. See the next section.
+
+## Series per command
+
+The metrics about tasks have the label `command`. Clients make up commands, each of
+them takes about 90 series, most of them buckets of histograms, and a series stays
+in the memory of the server and of Prometheus. So the number of commands is bounded.
+The first `metrics.maxSeries` commands that a server meets have series of their own,
+and all others count together under the command `_other`, which no task can have.
+After a restart the places are free again.
+
+A queue is the same whether its command is written in upper or lower case. The
+metrics have it as the server saw it first.
+
+`codeq_metrics_folded_total{label="command"}` counts how often something went to
+`_other`. When it grows, look at the commands. Often they contain something that is
+different for every task, such as an ID, which belongs into the payload or the
+metadata of the task.
+
+With `metrics.tenantLabel: true` the three metrics about [queues](#queues) also have
+the label `tenant`. Everybody who can read `/metrics` then sees the IDs of the
+tenants. Each command of each tenant takes five series, and `metrics.maxSeries` bounds
+them in the same way: what is over it counts under the tenant `_other`, and
+`codeq_metrics_folded_total{label="tenant"}` goes up. An empty queue makes room for one
+with tasks.
+
+| Setting | Environment | Default | Meaning |
+|---|---|---|---|
+| `metrics.maxSeries` | `METRICS_MAX_SERIES` | `2000` | How many commands have series of their own, from 1 to 1000000. |
+| `metrics.tenantLabel` | `METRICS_TENANT_LABEL` | `false` | Whether the metrics about queues tell the tenants apart. |
+| `metrics.sampleIntervalSeconds` | `METRICS_SAMPLE_INTERVAL_SECONDS` | `15` | How many seconds pass between two looks at the queues, from 1 to 3600. |
+
+Add the key `metrics` to the configuration file once every node runs v0.8.0 or
+later: v0.7.x refuses a file with a key it does not know.
+
+## Access log
+
+With `accessLog: true` (`ACCESS_LOG`) a node writes a line to its log for every
+HTTP request, when the answer is complete. It is off by default. The lines are at
+the level `INFO` and are written whatever `logLevel` is. For the key `accessLog` in
+the configuration file the same holds as for `metrics`: every node has to run v0.8.0
+or later.
+
+```json
+{"time":"2026-12-25T18:40:03.512Z","level":"INFO","msg":"request","event":"codeq_request","method":"POST","route":"/v1/codeq/tasks/:id/result","status":200,"durationMs":1.734,"tenantId":"acme","requestId":"4f1c2a9d5b7e4c0f8a3d6e1b2c9f7a50"}
+```
+
+| Field | Meaning |
+|---|---|
+| `route` | The pattern of the route, never the path itself. `unmatched` is a request for which there is no route. |
+| `status` | The status of the answer, or 499 when the client left before there was one. |
+| `durationMs` | How long the answer took. A claim that waits for a task takes as long as it waits. |
+| `tenantId` | The tenant of the token. It is empty when the request had none that the server accepts. |
+| `requestId` | The `X-Request-Id` of the request, cut after 128 characters, or the one that the server gave it. The answer has it too. |
+
+Nothing else of a request is in the line: no token, no header, no query, no task ID
+and no payload. A follower that sends a request on to the leader writes a line, and
+the leader writes one with the same `requestId`.
+
+Requests for `/metrics` and the health checks are in the log like all others. The
+messages on the gRPC streams of workers and producers are not.

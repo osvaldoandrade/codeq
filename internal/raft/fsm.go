@@ -5,8 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
+	"log/slog"
 	"sync"
+	"sync/atomic"
 
 	pebbledb "github.com/cockroachdb/pebble"
 	hraft "github.com/hashicorp/raft"
@@ -37,7 +38,7 @@ type fsm struct {
 	writer      *walsync.Writer
 	beforeApply func(index uint64)  // see Config.BeforeApply
 	applied     func(writes []byte) // see Config.Applied
-	logOut      io.Writer
+	logger      *slog.Logger
 
 	// The snapshots and the log Raft runs on: what a start compares the
 	// record with, and what rebuild reads.
@@ -58,12 +59,18 @@ type fsm struct {
 	// handed out the log up to it again; zero otherwise.
 	resume entryID
 	// reached is the last write Raft has handed over, or the entry of the
-	// newest snapshot before the first one.
-	reached uint64
+	// newest snapshot before the first one. Zero while the state is empty.
+	// holdsUpTo reads it without the lock.
+	reached atomic.Uint64
+
+	// reading is held by whoever reads the log while Raft may close, and
+	// closed ends that.
+	reading sync.RWMutex
+	closed  bool
 }
 
 func newFSM(w *walsync.Writer) *fsm {
-	return &fsm{pebble: w.DB(), writer: w, logOut: os.Stderr}
+	return &fsm{pebble: w.DB(), writer: w, logger: slog.Default()}
 }
 
 // hasWrites reports whether a log entry carries a batch for the state.
@@ -125,9 +132,48 @@ func (f *fsm) apply(log *hraft.Log) error {
 		f.recording = false
 		return fmt.Errorf("fsm apply: commit: %w", err)
 	}
-	f.reached = log.Index
+	f.reached.Store(log.Index)
 	f.noteApplied(log.Data)
 	return nil
+}
+
+// holdsUpTo returns the last entry the state holds, of those up to handed, the
+// last one Raft has handed over. Raft counts an entry as applied when it goes
+// into the queue of the state machine, and that queue has room for thousands:
+// a node that gets a long log at once is behind it for seconds.
+//
+// Entries without writes never get here (hasWrites). The state holds them when
+// it holds every write before them, so the log says how far it is.
+//
+// While a snapshot replaces the state, the state is empty and holds nothing that
+// the log does not have any more. A group without a single write looks the same
+// once its log is cut, which takes thousands of elections; it says zero until
+// the first write.
+func (f *fsm) holdsUpTo(handed uint64) uint64 {
+	f.reading.RLock()
+	defer f.reading.RUnlock()
+	reached := f.reached.Load()
+	if f.closed {
+		return min(reached, handed)
+	}
+	for i := reached + 1; i <= handed; i++ {
+		var entry hraft.Log
+		err := f.log.GetLog(i, &entry)
+		if errors.Is(err, hraft.ErrLogNotFound) && reached != 0 {
+			continue // cut off behind a snapshot of the state
+		}
+		if err != nil || hasWrites(&entry) {
+			return i - 1
+		}
+	}
+	return handed
+}
+
+// close ends the reads of the log. The store may close after it.
+func (f *fsm) close() {
+	f.reading.Lock()
+	defer f.reading.Unlock()
+	f.closed = true
 }
 
 // noteApplied reports a change of the store. nil stands for any change.
@@ -163,15 +209,21 @@ func (f *fsm) Restore(rc io.ReadCloser) error {
 	defer rc.Close()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.restore(rc)
+	// Raft does not say which one it is. It restores the newest, and the
+	// leader sends one only when it is newer than what is here.
+	snapshot, err := newestSnapshot(f.snapshots)
+	if err != nil {
+		return fmt.Errorf("fsm restore: %w", err)
+	}
+	return f.restore(rc, snapshot.index)
 }
 
-// restore replaces the state with a snapshot. A stream that is no snapshot
-// of this version is refused before anything changes. From the moment the
-// state is emptied until the snapshot is loaded there is no record, so a
-// start that finds a half-loaded state restores the snapshot again; the next
-// entry applied after it makes the new record. The caller holds f.mu.
-func (f *fsm) restore(r io.Reader) error {
+// restore replaces the state with the snapshot taken at entry at. A stream that
+// is no snapshot of this version is refused before anything changes. From the
+// moment the state is emptied until the snapshot is loaded there is no record,
+// so a start that finds a half-loaded state restores the snapshot again; the
+// next entry applied after it makes the new record. The caller holds f.mu.
+func (f *fsm) restore(r io.Reader, at uint64) error {
 	br := bufio.NewReader(r)
 	if err := validateSnapshotHeader(br); err != nil {
 		return fmt.Errorf("fsm restore: %w", err)
@@ -184,6 +236,7 @@ func (f *fsm) restore(r io.Reader) error {
 	if err != nil {
 		return fmt.Errorf("fsm restore: %w", err)
 	}
+	f.reached.Store(at)
 	f.recording = f.opener != 0
 	return nil
 }
@@ -192,6 +245,7 @@ func (f *fsm) restore(r io.Reader) error {
 // f.mu.
 func (f *fsm) clear() error {
 	f.resume, f.recording = entryID{}, false
+	f.reached.Store(0)
 	batch := f.pebble.NewBatch()
 	defer batch.Close()
 	err := errors.Join(

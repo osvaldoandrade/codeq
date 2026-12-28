@@ -169,6 +169,12 @@ func numbersOf(prefix string, value reflect.Value) (keys []string, numbers []int
 	return keys, numbers
 }
 
+// variableOf returns the name of the variable of a setting: that of maxA in the
+// group b is B_MAX_A.
+func variableOf(key string) string {
+	return strings.ToUpper(strings.ReplaceAll(regexp.MustCompile("([A-Z])").ReplaceAllString(key, "_$1"), ".", "_"))
+}
+
 // TestLimitsAreDocumented holds the tables of docs/limits.md to the settings:
 // every key of the limits and of the rate limits, with its variable and its
 // default.
@@ -182,7 +188,7 @@ func TestLimitsAreDocumented(t *testing.T) {
 	keys, defaults = append(keys, rates...), append(defaults, off...)
 	var variables, refused []string
 	for i, key := range keys {
-		variable := strings.ToUpper(strings.ReplaceAll(regexp.MustCompile("([A-Z])").ReplaceAllString(key, "_$1"), ".", "_"))
+		variable := variableOf(key)
 		row := fmt.Sprintf("| `%s` | `%s` | `%d`", key, variable, defaults[i])
 		if !strings.Contains(string(doc), row) {
 			t.Errorf("docs/limits.md has no row that starts with %s", row)

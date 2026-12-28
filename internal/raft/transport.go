@@ -2,7 +2,6 @@ package raft
 
 import (
 	"fmt"
-	"os"
 	"time"
 
 	hraft "github.com/hashicorp/raft"
@@ -44,9 +43,9 @@ func openTransport(cfg Config) (networkTransport, error) {
 		return openTransportDialing(cfg)
 	}
 	if cfg.StreamLayer != nil {
-		return guarded(hraft.NewNetworkTransport(cfg.StreamLayer, transportMaxPool, transportTimeout, os.Stderr)), nil
+		return guarded(hraft.NewNetworkTransportWithLogger(cfg.StreamLayer, transportMaxPool, transportTimeout, raftLogger(cfg.logger()))), nil
 	}
-	t, err := hraft.NewTCPTransport(cfg.BindAddr, nil, transportMaxPool, transportTimeout, os.Stderr)
+	t, err := hraft.NewTCPTransportWithLogger(cfg.BindAddr, nil, transportMaxPool, transportTimeout, raftLogger(cfg.logger()))
 	if err != nil {
 		return nil, fmt.Errorf("tcp transport: %w", err)
 	}
@@ -54,7 +53,7 @@ func openTransport(cfg Config) (networkTransport, error) {
 }
 
 // openTransportDialing is openTransport for a node that reaches its peers at
-// cfg.PeerDialAddrs. The transport logs to stderr, as the default one does.
+// cfg.PeerDialAddrs.
 func openTransportDialing(cfg Config) (networkTransport, error) {
 	dialer := newPeerDialer(cfg.SelfID, cfg.PeerDialAddrs)
 	tc := &hraft.NetworkTransportConfig{
@@ -62,6 +61,7 @@ func openTransportDialing(cfg Config) (networkTransport, error) {
 		Stream:                cfg.StreamLayer,
 		MaxPool:               transportMaxPool,
 		Timeout:               transportTimeout,
+		Logger:                raftLogger(cfg.logger()),
 	}
 	var t *hraft.NetworkTransport
 	if cfg.StreamLayer != nil {

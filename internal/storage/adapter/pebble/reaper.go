@@ -514,7 +514,7 @@ func decodeTask(body []byte) (*domain.Task, bool) {
 // reports whether it moved. A failure is logged and leaves the entry for the
 // next sweep.
 func (r *Reaper) requeueExpiredLease(id string, t *domain.Task) bool {
-	metrics.LeaseExpiredTotal.WithLabelValues(string(t.Command)).Inc()
+	metrics.LeaseExpiredTotal.WithLabelValues(metrics.Command(t.Command)).Inc()
 	server := queuetopic.Retry{Policy: r.backoffPolicy, BaseSeconds: r.backoffBaseSeconds, MaxSeconds: r.backoffMaxSeconds}
 	delaySeconds, err := r.db.retryDelay(t, server)
 	if err == nil {
@@ -574,7 +574,7 @@ func (r *Reaper) requeueExpiredOne(t *domain.Task, delaySeconds int) error {
 		}
 		return nil
 	}
-	metrics.TaskCompletedTotal.WithLabelValues(string(t.Command), string(t.Status), coretask.ReasonLeaseExpired).Inc()
+	metrics.TaskCompletedTotal.WithLabelValues(metrics.Command(t.Command), string(t.Status), coretask.ReasonLeaseExpired).Inc()
 	return nil
 }
 

@@ -106,7 +106,7 @@ $COMPOSE --profile loadtest run --rm -e RATE=1000 -e DURATION=1h -e WORKER_VUS=3
 - P99 claim latency below `CLAIM_P99_MS` (default 100ms) in
   `01_sustained_throughput.js`.
 - Queue depth visible via `/v1/codeq/admin/queues/:command` and the
-  `codeq_queue_depth{command,queue}` Prometheus metric.
+  `codeq_queue_tasks{command,state}` Prometheus metric.
 
 ## In-process Go benchmarks
 

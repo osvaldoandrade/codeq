@@ -12,11 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
-
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/repository"
+	"github.com/osvaldoandrade/codeq/internal/testutil/metric"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -59,23 +58,7 @@ func withPolicy(name string, policy queuetopic.Policy, dbs ...*DB) *policyBook {
 // metricOf reads the gauge or counter called name for one command.
 func metricOf(t *testing.T, name string, command domain.Command) float64 {
 	t.Helper()
-	families, err := prometheus.DefaultGatherer.Gather()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, family := range families {
-		if family.GetName() != name {
-			continue
-		}
-		for _, m := range family.GetMetric() {
-			for _, l := range m.GetLabel() {
-				if l.GetName() == "command" && l.GetValue() == string(command) {
-					return m.GetGauge().GetValue() + m.GetCounter().GetValue()
-				}
-			}
-		}
-	}
-	return 0
+	return metric.Process(t).Total(name, map[string]string{"command": string(command)})
 }
 
 // requireInFlight checks what the statistics of a queue say about its workers.

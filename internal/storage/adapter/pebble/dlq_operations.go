@@ -14,7 +14,6 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
-	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -95,15 +94,15 @@ func (r *TaskRepository) release(taskID string) {
 	r.noteFootprintLocked()
 }
 
-// lockDelayed takes the delayed-move flag of (cmd, tenant), waiting while
-// the delayed sweep holds it, so the sweep cannot move a task out of that
-// bucket until the returned unlock runs.
-func (r *TaskRepository) lockDelayed(ctx context.Context, cmd domain.Command, tenantID string) (func(), error) {
-	flag := r.delayedMoveFlagFor(cmd, tenantID)
-	if err := r.waitUntil(ctx, func() bool { return flag.CompareAndSwap(0, 1) }); err != nil {
-		return nil, err
-	}
-	return func() { flag.Store(0) }, nil
+// lockDelayed takes the delayed tasks of (cmd, tenant), waiting while the
+// delayed sweep has them, so the sweep cannot move a task out of that bucket
+// until the returned unlock runs.
+func (r *TaskRepository) lockDelayed(ctx context.Context, cmd domain.Command, tenantID string) (unlock func(), err error) {
+	err = r.waitUntil(ctx, func() (ok bool) {
+		unlock, ok = r.takeDelayed(cmd, tenantID)
+		return ok
+	})
+	return unlock, err
 }
 
 // ---------- requeue one task ----------
@@ -127,7 +126,7 @@ func (r *TaskRepository) RequeueDLQTask(ctx context.Context, taskID string) (*do
 	if err != nil {
 		return nil, err
 	}
-	r.publishRequeued(task, seq)
+	r.publish(task, seq)
 	return task, nil
 }
 
@@ -199,12 +198,6 @@ func (r *TaskRepository) stageRequeue(b *pebbledb.Batch, task *domain.Task, dlqK
 	)
 }
 
-// publishRequeued makes a committed requeue claimable.
-func (r *TaskRepository) publishRequeued(task *domain.Task, seq uint64) {
-	r.publish(task, seq)
-	metrics.QueueDepth.WithLabelValues(string(task.Command), "ready").Inc()
-}
-
 // ---------- requeue a dead-letter queue ----------
 
 // RequeueDLQ requeues up to limit tasks of the (cmd, tenant) dead-letter
@@ -267,7 +260,7 @@ func (r *TaskRepository) requeueDLQChunk(cmd domain.Command, tenantID string, af
 		return 0, nil, err
 	}
 	for _, s := range staged {
-		r.publishRequeued(s.task, s.seq)
+		r.publish(s.task, s.seq)
 	}
 	return len(staged), keys[len(keys)-1], nil
 }
@@ -437,8 +430,8 @@ func stageDequeue(b *pebbledb.Batch, entry []byte) error {
 	return b.Delete(entry, nil)
 }
 
-// noteLeft takes a task that has left its queue without a claim out of the gauge
-// of the ready tasks, and out of its concurrency key. t shows where it waited.
+// noteLeft takes a task that has left its queue without a claim out of its
+// concurrency key. t shows where it waited.
 func (r *TaskRepository) noteLeft(t *domain.Task) {
 	if t.LastKnownLocation == domain.LocationDelayed {
 		r.leases.endHold(t.ID)
@@ -447,7 +440,6 @@ func (r *TaskRepository) noteLeft(t *domain.Task) {
 	if t.ConcurrencyKey != "" {
 		r.forgetParked(t)
 	}
-	metrics.QueueDepth.WithLabelValues(string(t.Command), "ready").Dec()
 }
 
 // findIndexEntry returns the key of id in [lower, upper), whose keys are

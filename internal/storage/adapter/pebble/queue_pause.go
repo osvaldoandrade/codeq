@@ -297,6 +297,9 @@ func (p *pausedQueues) refresh() {
 }
 
 func (p *pausedQueues) all() map[queueRef]domain.QueuePause {
+	if p == nil {
+		return nil
+	}
 	if queues := p.queues.Load(); queues != nil {
 		return *queues
 	}

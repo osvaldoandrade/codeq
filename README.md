@@ -697,6 +697,9 @@ pause and are notified at its end when tasks wait.
 `GET /v1/codeq/admin/queues/GENERATE_MASTER` shows `paused`, `pausedAt`,
 `pausedBy` (the subject of the token) and `pauseReason`. Both calls can be
 repeated: to pause a paused queue answers with the pause it already has.
+So that nobody forgets one, `GET /v1/codeq/admin/queues` lists every paused queue
+of the tenant as `"codeq:q:generate_master:acme:paused": 1`, and the metric
+[`codeq_queue_paused`](docs/observability.md#queues) is 1 for it.
 
 A purge answers `{"purged":n,"remaining":true|false}`; repeat it while
 `remaining` is true. It deletes the tasks for good, with their results, and
@@ -849,6 +852,8 @@ rules.
   without the settings of a real installation.
 - `logLevel` (`LOG_LEVEL`: `debug`, `info`, `warn` or `error`) and `logFormat`
   (`LOG_FORMAT`: `json` or `text`) decide what the server logs and how.
+  `accessLog: true` (`ACCESS_LOG`) adds [a line for every HTTP
+  request](docs/observability.md#access-log).
 - `tls` gives the listeners their [certificates](docs/security/transport.md). A
   new certificate on disk is used without a restart.
 
@@ -1088,7 +1093,10 @@ The plan to 1.0 (features, their order and the exit criteria) is in
 [docs/roadmap-1.0.md](docs/roadmap-1.0.md). Design decisions are recorded as
 [ADRs](docs/adr/README.md). How the delivery promises are tested against
 killed, paused and partitioned nodes is in
-[docs/resilience.md](docs/resilience.md).
+[docs/resilience.md](docs/resilience.md). What the metrics mean, what to alert on and
+what the access log says is in [docs/observability.md](docs/observability.md), with
+alert rules for Prometheus and a dashboard for Grafana in
+[deploy/observability](deploy/observability).
 
 What each release changed is in [CHANGELOG.md](CHANGELOG.md). What breaks in a
 release, and what the release after it will change, is in

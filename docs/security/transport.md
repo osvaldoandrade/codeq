@@ -242,7 +242,8 @@ name.
 | `codeq_tls_reloads_total` | `setting`, `outcome` | `ok`: a new certificate was taken. `failed` grows for as long as the files cannot be used |
 | `codeq_raft_connections_total` | `direction`, `outcome` | Raft connections, `accepted` and `dialed`, that use `tls` or `plaintext` or have `failed`. Counted while the mode is `permissive` or `strict` |
 
-An alert for a renewal that does not happen:
+[`CodeqCertificateExpiring`](../observability.md#codeqcertificateexpiring) is the
+alert for a renewal that does not happen:
 
 ```promql
 codeq_tls_certificate_expiry_timestamp_seconds - time() < 7 * 24 * 3600

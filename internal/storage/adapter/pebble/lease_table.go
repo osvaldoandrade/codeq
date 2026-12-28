@@ -52,6 +52,10 @@ type leaseTable struct {
 	mu     sync.RWMutex
 	m      map[string]leaseEntry
 	counts bool
+	// perQueue is how many leases with a place each queue has in this table.
+	// InFlight counts the places of all shards together, and those of the claims
+	// that have no lease yet.
+	perQueue map[*queueLoad]int64
 	// keys is the room that the tasks take in their concurrency keys. It
 	// follows the leases as the places do.
 	keys keyRooms
@@ -65,6 +69,7 @@ func newLeaseTable() *leaseTable {
 		inFlight: NewInFlight(0),
 		m:        make(map[string]leaseEntry, 1024),
 		counts:   true,
+		perQueue: make(map[*queueLoad]int64),
 	}
 }
 
@@ -106,9 +111,35 @@ func (t *leaseTable) putLocked(taskID string, e leaseEntry) {
 	if !t.counts {
 		// The shard went to another leader while the claim committed.
 		replaced, e.place = e.place, nil
+	} else {
+		t.countLocked(replaced, -1)
+		t.countLocked(e.place, 1)
 	}
 	t.m[taskID] = e
 	t.inFlight.giveUp(replaced)
+}
+
+// countLocked changes the number of leases in the queue of place, unless there is
+// no place. Caller holds mu.
+func (t *leaseTable) countLocked(place *queueLoad, n int64) {
+	if place == nil {
+		return
+	}
+	if t.perQueue[place] += n; t.perQueue[place] == 0 {
+		delete(t.perQueue, place)
+	}
+}
+
+// queues returns how many tasks of each queue are in progress in this shard. It
+// has none while this node does not lead the shard.
+func (t *leaseTable) queues() map[queueRef]int64 {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	leases := make(map[queueRef]int64, len(t.perQueue))
+	for place, n := range t.perQueue {
+		leases[place.queue] += n
+	}
+	return leases
 }
 
 // Delete drops the entry for taskID, and its room or its hold on its
@@ -137,6 +168,7 @@ func (t *leaseTable) drop(taskID string) {
 // caller gives up.
 func (t *leaseTable) dropLocked(taskID string) *queueLoad {
 	place := t.m[taskID].place
+	t.countLocked(place, -1)
 	delete(t.m, taskID)
 	if t.ended != nil {
 		t.ended[taskID] = struct{}{}
@@ -229,6 +261,7 @@ func (t *leaseTable) counting() bool {
 // mu.
 func (t *leaseTable) uncountLocked() {
 	t.forgetRoomsLocked()
+	clear(t.perQueue)
 	for id, e := range t.m {
 		if e.place != nil {
 			t.inFlight.giveUp(e.place)
@@ -289,7 +322,7 @@ func (r *TaskRepository) recoverLeases() error {
 		r.leases = r.db.Leases
 	}
 	defer r.leases.recovering()()
-	return r.db.eachEntry(domain.QueueStateInProgress, func(entry queuekey.Entry, value []byte) {
+	return r.db.eachEntry(func(entry queuekey.Entry, value []byte) {
 		r.db.RaiseSeq(readNote(value).seq) // the task can come back with it
 		id := string(entry.ID)
 		taskJSON, err := r.db.Get(KeyTask(id))
@@ -303,7 +336,7 @@ func (r *TaskRepository) recoverLeases() error {
 		if until, leased := storedLeaseEnd(&t); leased {
 			r.leases.recover(&t, until)
 		}
-	})
+	}, domain.QueueStateInProgress)
 }
 
 // storedLeaseEnd returns when the lease in the body of t ends, in the seconds

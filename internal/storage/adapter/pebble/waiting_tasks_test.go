@@ -30,30 +30,42 @@ func delayedIn(repo *TaskRepository, cmd domain.Command, tenantID string) int64 
 	return repo.db.waiting.of(cmd, tenantID).Delayed
 }
 
-// indexed counts the waiting tasks of every queue in the store itself.
-func indexed(t *testing.T, db *DB) map[queueRef]WaitingCount {
+// indexed counts the tasks of every queue in the store itself: those that wait
+// with the dead letters, and those in progress.
+func indexed(t *testing.T, db *DB) (waiting map[queueRef]WaitingCount, inProgress map[queueRef]int64) {
 	t.Helper()
 	it, err := db.Iter([]byte(pQueue), prefixUpper([]byte(pQueue)))
 	if err != nil {
 		t.Fatalf("read the index: %v", err)
 	}
 	defer it.Close()
-	found := map[queueRef]WaitingCount{}
+	waiting, inProgress = map[queueRef]WaitingCount{}, map[queueRef]int64{}
 	for valid := it.First(); valid; valid = it.Next() {
 		entry, ok := queuekey.Read(it.Key(), db.Get)
-		if !ok || (entry.State != domain.QueueStateReady && entry.State != domain.QueueStateDelayed) {
+		ref := refOf(domain.Command(entry.Command), string(entry.Tenant))
+		n := waiting[ref]
+		switch {
+		case !ok:
+			continue
+		case entry.State == domain.QueueStateReady:
+			n.Ready++
+		case entry.State == domain.QueueStateDelayed:
+			n.Delayed++
+		case entry.State == domain.QueueStateDLQ:
+			n.DeadLetters++
+		case entry.State == domain.QueueStateInProgress:
+			inProgress[ref]++
+			continue
+		default:
 			continue
 		}
-		ref := refOf(domain.Command(entry.Command), string(entry.Tenant))
-		n := found[ref]
-		n.add(entry.State == domain.QueueStateDelayed, 1)
-		found[ref] = n
+		waiting[ref] = n
 	}
-	return found
+	return waiting, inProgress
 }
 
 // counted returns one of the numbers of every queue. It has those below zero
-// too, which Of and Queues do not show.
+// too, which Of does not show.
 func counted(waiting *WaitingTasks, number func(q *queueCount) WaitingCount) map[queueRef]WaitingCount {
 	waiting.mu.Lock()
 	defer waiting.mu.Unlock()
@@ -72,14 +84,17 @@ func requireCounted(t *testing.T, when string, waiting *WaitingTasks, dbs ...*DB
 	t.Helper()
 	all := map[queueRef]WaitingCount{}
 	for i, db := range dbs {
-		want := indexed(t, db)
+		want, inProgress := indexed(t, db)
 		got := counted(waiting, func(q *queueCount) WaitingCount { return q.byShard[db.waiting.index] })
 		if !maps.Equal(got, want) {
 			t.Fatalf("%s: counted %+v in shard %d, its index holds %+v", when, got, i, want)
 		}
+		if leased := db.Leases.queues(); !maps.Equal(leased, inProgress) {
+			t.Fatalf("%s: %+v are leased in shard %d, its index holds %+v", when, leased, i, inProgress)
+		}
 		for ref, n := range want {
 			sum := all[ref]
-			all[ref] = WaitingCount{Ready: sum.Ready + n.Ready, Delayed: sum.Delayed + n.Delayed}
+			all[ref] = WaitingCount{Ready: sum.Ready + n.Ready, Delayed: sum.Delayed + n.Delayed, DeadLetters: sum.DeadLetters + n.DeadLetters}
 		}
 	}
 	if got := counted(waiting, func(q *queueCount) WaitingCount { return q.all }); !maps.Equal(got, all) {
@@ -868,17 +883,13 @@ func TestNumbersOfAQueue(t *testing.T) {
 		}
 	}
 	waiting := f.db.waiting.tasks
-	want := map[string]WaitingCount{
-		"print of tenant-a": {Ready: 1, Delayed: 2}, "print of tenant-b": {Ready: 1}, "print of ": {Delayed: 1}, "scan of tenant-a": {Ready: 1},
+	want := map[queueRef]WaitingCount{
+		refOf("print", "tenant-a"): {Ready: 1, Delayed: 2}, refOf("print", "tenant-b"): {Ready: 1}, refOf("print", ""): {Delayed: 1}, refOf("scan", "tenant-a"): {Ready: 1},
 	}
-	got := map[string]WaitingCount{}
-	for _, q := range waiting.Queues() {
-		got[fmt.Sprintf("%s of %s", q.Command, q.TenantID)] = q.WaitingCount
+	if got := f.db.waiting.queues(); !maps.Equal(got, want) {
+		t.Fatalf("queues: %+v, want %+v", got, want)
 	}
-	if !maps.Equal(got, want) {
-		t.Fatalf("Queues: %+v, want %+v", got, want)
-	}
-	if got := waiting.Of("pRiNt", "tenant-a"); got != want["print of tenant-a"] || got.Total() != 3 {
+	if got := waiting.Of("pRiNt", "tenant-a"); got != want[refOf("print", "tenant-a")] || got.Total() != 3 {
 		t.Fatalf("Of: %+v, %d in all", got, got.Total())
 	}
 	if got := waiting.Of("print", "tenant-c"); got != (WaitingCount{}) {
@@ -911,7 +922,7 @@ func TestOnlyTheLeaderCountsWaitingTasks(t *testing.T) {
 		t.Fatalf("the leader counts %+v", got)
 	}
 	for _, v := range others {
-		if got := v.db.waiting.tasks.Queues(); len(got) != 0 {
+		if got := v.db.waiting.queues(); len(got) != 0 {
 			t.Fatalf("%s does not lead and counts %+v", v.id, got)
 		}
 	}

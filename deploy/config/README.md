@@ -138,10 +138,15 @@ the ones `codeq auth login` asks for.
 ## Logs
 
 `logLevel` (`debug`, `info`, `warn` or `error`) and `logFormat` (`json` or
-`text`) apply to the log of the server, which goes to the standard output. Raft
-and Pebble write lines of their own to the standard error, whatever the two
-settings say. Set `GIN_MODE=debug` to have the HTTP framework print the list of
-routes to the standard output when the server starts.
+`text`) apply to the log of the server, which goes to the standard output. The
+lines about Raft are part of it: their messages begin with `raft:`, and `shard`
+says which group they are about. Pebble writes lines of its own to the standard
+error, whatever the two settings say. Set `GIN_MODE=debug` to have the HTTP
+framework print the list of routes to the standard output when the server starts.
+
+`accessLog: true` (`ACCESS_LOG`) adds a line for every HTTP request, whatever
+`logLevel` says. It is off by default.
+[docs/observability.md](../../docs/observability.md#access-log) shows one.
 
 ## Settings that widen access
 
@@ -191,6 +196,12 @@ every node before a client uses it.
 `audit.retentionSeconds` is how long the server keeps the record of an
 administrative action, 90 days unless you set it.
 [docs/audit.md](../../docs/audit.md) describes the trail.
+
+## Metrics
+
+The `metrics` block says how much detail `GET /metrics` has.
+[docs/observability.md](../../docs/observability.md#series-per-command) lists its
+settings.
 
 ## Outbound policy for callbacks
 

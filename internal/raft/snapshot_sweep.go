@@ -1,12 +1,12 @@
 package raft
 
 import (
-	"fmt"
-	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	hraft "github.com/hashicorp/raft"
 )
@@ -26,17 +26,19 @@ import (
 type sweepingSnapshotStore struct {
 	hraft.SnapshotStore
 	dir string // the FileSnapshotStore's own "snapshots" directory
-	log io.Writer
+	log *slog.Logger
 
 	mu   sync.Mutex
 	open map[string]struct{}
+	// latest names the newest complete snapshot. Whoever asks how old it is
+	// must not wait for a disk that has stopped answering.
+	latest atomic.Pointer[snapshotID]
 }
 
-func newSweepingSnapshotStore(inner hraft.SnapshotStore, dir string, logOut io.Writer) *sweepingSnapshotStore {
-	if logOut == nil {
-		logOut = io.Discard
-	}
-	return &sweepingSnapshotStore{SnapshotStore: inner, dir: dir, log: logOut, open: make(map[string]struct{})}
+func newSweepingSnapshotStore(inner hraft.SnapshotStore, dir string, logger *slog.Logger) *sweepingSnapshotStore {
+	s := &sweepingSnapshotStore{SnapshotStore: inner, dir: dir, log: logger, open: make(map[string]struct{})}
+	s.latest.Store(&snapshotID{})
+	return s
 }
 
 // Create opens a snapshot sink through the wrapped store and tracks it until
@@ -55,17 +57,23 @@ func (s *sweepingSnapshotStore) Create(version hraft.SnapshotVersion, index, ter
 	return &sweepingSnapshotSink{SnapshotSink: sink, store: s}, nil
 }
 
-func (s *sweepingSnapshotStore) release(id string) {
+// release ends the tracking of a sink. complete says that its snapshot is in
+// place. Two sinks can be open at once, one for a snapshot of this node and
+// one for a snapshot from the leader, and the older one may finish last.
+func (s *sweepingSnapshotStore) release(id string, complete bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.open, id)
+	if name, ok := parseSnapshotID(id); ok && complete && s.latest.Load().less(name) {
+		s.latest.Store(&name)
+	}
 	s.sweepLocked()
 }
 
 func (s *sweepingSnapshotStore) sweepLocked() {
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
-		fmt.Fprintf(s.log, "raft: snapshot sweep: read %s: %v\n", s.dir, err)
+		s.log.Warn("raft: look for abandoned snapshots", "dir", s.dir, "err", err)
 		return
 	}
 	for _, e := range entries {
@@ -81,10 +89,10 @@ func (s *sweepingSnapshotStore) sweepLocked() {
 			continue
 		}
 		if err := os.RemoveAll(filepath.Join(s.dir, name)); err != nil {
-			fmt.Fprintf(s.log, "raft: snapshot sweep: remove abandoned snapshot %s: %v\n", name, err)
+			s.log.Warn("raft: remove an abandoned snapshot", "snapshot", name, "err", err)
 			continue
 		}
-		fmt.Fprintf(s.log, "raft: snapshot sweep: removed abandoned snapshot %s\n", name)
+		s.log.Info("raft: removed an abandoned snapshot", "snapshot", name)
 	}
 }
 
@@ -99,7 +107,7 @@ type sweepingSnapshotSink struct {
 // Close finishes the snapshot, then releases it and sweeps abandoned ones.
 func (k *sweepingSnapshotSink) Close() error {
 	err := k.SnapshotSink.Close()
-	k.once.Do(func() { k.store.release(k.ID()) })
+	k.once.Do(func() { k.store.release(k.ID(), err == nil) })
 	return err
 }
 
@@ -107,6 +115,6 @@ func (k *sweepingSnapshotSink) Close() error {
 // including this one when the wrapped Cancel could not remove it.
 func (k *sweepingSnapshotSink) Cancel() error {
 	err := k.SnapshotSink.Cancel()
-	k.once.Do(func() { k.store.release(k.ID()) })
+	k.once.Do(func() { k.store.release(k.ID(), false) })
 	return err
 }

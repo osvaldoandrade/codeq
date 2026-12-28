@@ -163,7 +163,10 @@ Not done, and why:
   helpers; splitting them further needs those helpers extracted first.
 - **Prometheus collectors are package-level variables registered at init.**
   This is the client library's standard pattern; an injected registry would
-  touch every call site for no behavior change.
+  touch every call site for no behavior change. The exception is what describes
+  one node and not its process, such as the state of its Raft groups: those
+  collectors are in the registry of the `Application` (`Application.Metrics`),
+  and `GET /metrics` serves both.
 
 ## Alternatives considered
 

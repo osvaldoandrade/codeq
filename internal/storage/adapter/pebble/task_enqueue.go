@@ -178,13 +178,12 @@ func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domai
 // Pebble and the overflowed queue is refilled from it by a claim once it drains.
 // A drop here costs a bounded scan, not correctness.
 func (r *TaskRepository) announceEnqueue(task *domain.Task, delayed bool, pendingSeq uint64) {
-	metrics.TaskCreatedTotal.WithLabelValues(string(task.Command)).Inc()
+	metrics.TaskCreatedTotal.WithLabelValues(metrics.Command(task.Command)).Inc()
 	if delayed {
 		r.NoteDelayed(task.Command, task.TenantID)
 		return
 	}
 	r.publish(task, pendingSeq)
-	metrics.QueueDepth.WithLabelValues(string(task.Command), "ready").Inc()
 }
 
 // precheckCreate runs, under the create key's stripe, the checks a create

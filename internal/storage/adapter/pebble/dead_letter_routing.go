@@ -170,7 +170,7 @@ func (d *DB) announceRoute(route deadLetterRoute) {
 	if route.outcome == "" {
 		return
 	}
-	metrics.DeadLetterRoutesTotal.WithLabelValues(string(route.source.Command), route.outcome).Inc()
+	metrics.DeadLetterRoutesTotal.WithLabelValues(metrics.Command(route.source.Command), route.outcome).Inc()
 	if route.copied == nil {
 		d.warnUnrouted(route)
 		return

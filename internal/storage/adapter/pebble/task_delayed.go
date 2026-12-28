@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"time"
 
 	"github.com/bytedance/sonic"
 
@@ -39,15 +40,15 @@ func (r *TaskRepository) moveDueDelayedForTenant(ctx context.Context, cmd domain
 	// same task gets claimed twice. Only the second claim wins the
 	// in-progress bit, but BOTH workers think they own it, and the
 	// loser's Submit then fails with task_not_in_progress once the
-	// first worker finalizes the task. The CAS-flag pattern (vs a
+	// first worker finalizes the task. Taking them or leaving (vs a
 	// mutex) means concurrent Claim callers don't block waiting for
 	// the sweep — they fall through to the channel pop and pick up
 	// the hints the winning sweeper publishes.
-	flag := r.delayedMoveFlagFor(cmd, tenantID)
-	if !flag.CompareAndSwap(0, 1) {
+	free, ok := r.takeDelayed(cmd, tenantID)
+	if !ok {
 		return 0, nil
 	}
-	defer flag.Store(0)
+	defer free()
 	now := r.now()
 	lower, upper := PrefixDelayedUpTo(cmd, tenantID, unixSeconds(now))
 	it, err := r.db.Iter(lower, upper)
@@ -60,6 +61,7 @@ func (r *TaskRepository) moveDueDelayedForTenant(ctx context.Context, cmd domain
 	type entry struct {
 		delayedKey []byte
 		id         string
+		due        time.Time
 		note       entryNote
 	}
 	batchEntries := make([]entry, 0, limit)
@@ -67,7 +69,7 @@ func (r *TaskRepository) moveDueDelayedForTenant(ctx context.Context, cmd domain
 	ordered := false // asked only for a task with a concurrency key
 	for valid := it.First(); valid && len(batchEntries) < limit; valid = it.Next() {
 		if e, ok := delayed.find(it.Key()); ok {
-			due := entry{delayedKey: bytes.Clone(it.Key()), id: string(e.ID), note: readNote(it.Value())}
+			due := entry{delayedKey: bytes.Clone(it.Key()), id: string(e.ID), due: secondsTime(e.Order), note: readNote(it.Value())}
 			ordered = ordered || due.note.key != ""
 			batchEntries = append(batchEntries, due)
 		}
@@ -166,7 +168,10 @@ func (r *TaskRepository) moveDueDelayedForTenant(ctx context.Context, cmd domain
 		t.LastKnownLocation = domain.LocationPending
 		t.WorkerID = ""
 		t.LeaseUntil = ""
-		t.UpdatedAt = now
+		// It is ready since its time came, however late a claim looks.
+		if e.due.After(t.UpdatedAt) {
+			t.UpdatedAt = e.due.In(now.Location())
+		}
 		updated, _ := sonic.Marshal(&t)
 		if err := b.Delete(e.delayedKey, nil); err != nil {
 			return moved, err

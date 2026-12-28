@@ -11,6 +11,12 @@ func unixSeconds(value time.Time) uint64 {
 	return nonNegativeInt64(value.Unix())
 }
 
+// secondsTime reads back what unixSeconds has encoded.
+func secondsTime(score uint64) time.Time {
+	seconds, _ := storedInt64(score)
+	return time.Unix(seconds, 0)
+}
+
 func nonNegativeInt64(value int64) uint64 {
 	if value < 0 {
 		return 0

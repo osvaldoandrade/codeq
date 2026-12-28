@@ -131,7 +131,7 @@ func (f *fsm) start(marks storeopen.Marks) (StartPoint, error) {
 	}
 	f.opener = marks.Current
 	f.recording = marks.Current != 0
-	f.reached = snapshot.index
+	f.reached.Store(snapshot.index)
 	if replay != "" {
 		if err := f.writer.Delete(appliedKey); err != nil {
 			return StartPoint{}, fmt.Errorf("drop applied record: %w", err)
@@ -232,11 +232,11 @@ func (f *fsm) holds(entry *hraft.Log) bool {
 	case recorded.index == 0:
 		return false
 	case entry.Index < recorded.index && entry.Term <= recorded.term:
-		f.reached = entry.Index
+		f.reached.Store(entry.Index)
 		return true
 	case entry.Index == recorded.index && entry.Term == recorded.term:
 		// Raft has confirmed everything the state holds.
-		f.reached = entry.Index
+		f.reached.Store(entry.Index)
 		f.resume = entryID{}
 		return true
 	}
@@ -281,8 +281,9 @@ func (f *fsm) cutLog(from, handedOver uint64) error {
 // not come back to this place: it begins from a snapshot, the newest one Raft
 // can read.
 func (f *fsm) rebuild(why string) {
-	fmt.Fprintf(f.logOut, "raft: the store holds log entries up to %d that the cluster has lost (%s); building it again from the newest snapshot and the log\n", f.resume.index, why)
-	if err := f.replay(f.reached); err != nil {
+	f.logger.Warn("raft: the store holds log entries that the cluster has lost; building it again from the newest snapshot and the log",
+		"appliedIndex", f.resume.index, "reason", why)
+	if err := f.replay(f.reached.Load()); err != nil {
 		panic(fmt.Errorf("raft: cannot build the state again: %w", err))
 	}
 }
@@ -328,5 +329,5 @@ func (f *fsm) restoreNewest() (uint64, error) {
 		return 0, fmt.Errorf("open snapshot: %w", err)
 	}
 	defer source.Close()
-	return snapshots[0].Index + 1, f.restore(source)
+	return snapshots[0].Index + 1, f.restore(source, snapshots[0].Index)
 }

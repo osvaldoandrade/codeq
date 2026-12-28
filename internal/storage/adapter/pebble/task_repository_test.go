@@ -2,6 +2,8 @@ package pebble
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -301,5 +303,50 @@ func TestAdminQueuesAggregates(t *testing.T) {
 	}
 	if total != 3 {
 		t.Fatalf("total entries=%d, want 3", total)
+	}
+}
+
+// The names of queues come from clients. What the claims remember about a queue goes
+// when it says nothing any more.
+func TestClaimsForgetTheQueuesTheyAskedFor(t *testing.T) {
+	size := func(m *sync.Map) (n int) {
+		m.Range(func(any, any) bool { n++; return true })
+		return n
+	}
+
+	db := openTestDB(t)
+	repo := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
+	for i := range 20 {
+		cmd := domain.Command(fmt.Sprintf("RENDER_%d", i))
+		if _, err := repo.Enqueue(t.Context(), cmd, `{}`, 0, "", 3, "", "", "", time.Now().Add(time.Hour), "acme"); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := repo.Claim(t.Context(), "w", []domain.Command{cmd}, 60, 50, 3, "acme"); ok || err != nil {
+			t.Fatalf("claim of a delayed task: %v, %v", ok, err)
+		}
+	}
+	if n := size(&repo.delayedMoves); n != 0 {
+		t.Errorf("the delayed tasks of %d queues are taken after the claims", n)
+	}
+
+	tracker := reconcileTracker{interval: time.Second}
+	const begin = int64(time.Hour)
+	for i := range 1000 {
+		if !tracker.shouldRunAt(begin, domain.Command(fmt.Sprintf("RENDER_%d", i)), "acme") {
+			t.Fatalf("the first claim of queue %d does not look for expired leases", i)
+		}
+	}
+	later := begin + int64(forgetInterval)
+	for _, step := range []struct {
+		after time.Duration
+		cmd   domain.Command
+		runs  bool
+	}{{-500 * time.Millisecond, "MAIL", true}, {0, "RENDER_1", true}, {0, "MAIL", false}, {time.Second, "MAIL", true}} {
+		if runs := tracker.shouldRunAt(later+int64(step.after), step.cmd, "acme"); runs != step.runs {
+			t.Errorf("%s after a minute and %s: %v, want %v", step.cmd, step.after, runs, step.runs)
+		}
+	}
+	if n := size(&tracker.last); n != 2 {
+		t.Errorf("%d queues are remembered, want the two of the last second", n)
 	}
 }

@@ -2,6 +2,7 @@ package raft
 
 import (
 	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -87,7 +88,7 @@ func TestParseSnapshotIDOrdering(t *testing.T) {
 // store so the directory layout assumptions stay pinned to the dependency.
 func TestMeasureSnapshotDirMatchesFileSnapshotStore(t *testing.T) {
 	base := filepath.Join(t.TempDir(), "snapshots")
-	store, err := newSnapshotStore(base, 1)
+	store, err := newSnapshotStore(base, 1, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}

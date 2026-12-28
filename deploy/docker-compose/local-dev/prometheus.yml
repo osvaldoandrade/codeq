@@ -3,7 +3,7 @@ global:
   evaluation_interval: 5s
 
 rule_files:
-  - alerting-rules.yml
+  - codeq/alerting-rules.yml
 
 scrape_configs:
   - job_name: "prometheus"

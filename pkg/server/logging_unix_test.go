@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -24,6 +25,8 @@ type startedBinary struct {
 	logs string
 	// stop ends it as an orchestrator does and returns its exit status.
 	stop func() int
+	// errors returns its standard error once it is gone.
+	errors func() string
 	// process is the server, and ended is closed once it is gone.
 	process *os.Process
 	ended   <-chan struct{}
@@ -80,7 +83,7 @@ func startBinary(t *testing.T, body string, env map[string]string) *startedBinar
 		if !up {
 			t.Fatalf("the server did not answer within %s", runTimeout)
 		}
-		return &startedBinary{url: url, logs: out.Name(), process: cmd.Process, ended: ended, stop: func() int {
+		return &startedBinary{url: url, logs: out.Name(), process: cmd.Process, ended: ended, errors: errs.String, stop: func() int {
 			_ = cmd.Process.Signal(syscall.SIGTERM)
 			select {
 			case <-ended:
@@ -189,5 +192,84 @@ func TestWarnAndJSONTakeEffect(t *testing.T) {
 	}
 	if !refused {
 		t.Errorf("the refused create was not logged:\n%s", strings.Join(b.lines(t), "\n"))
+	}
+}
+
+// Raft writes to the log of the server, not past it, and says for which shard.
+func TestRaftFollowsTheLogSettings(t *testing.T) {
+	addr := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	b := startBinary(t, logFile(t, "info", "json"), map[string]string{
+		"PERSISTENCE_CONFIG": fmt.Sprintf(`{"path":%q,"numShards":2}`, filepath.Join(t.TempDir(), "pebble")),
+		"RAFT_ENABLED":       "true", "RAFT_MUX_ENABLED": "true", "RAFT_BOOTSTRAP": "true",
+		"RAFT_SELF_ID": "a", "RAFT_BIND_ADDR": addr, "RAFT_PEERS": "a=" + addr,
+	})
+	wait.Until(t, runTimeout, "leaders for both shards", func() bool {
+		status, _, err := tryCall(http.MethodGet, b.url+"/readyz", "", "")
+		return err == nil && status == http.StatusOK
+	})
+	if status := b.stop(); status != 0 {
+		t.Errorf("exit status %d after SIGTERM, want 0", status)
+	}
+	leads := make(map[int]bool)
+	for _, line := range b.lines(t) {
+		var r struct {
+			Level, Msg string
+			Shard      int
+		}
+		if err := json.Unmarshal([]byte(line), &r); err != nil || r.Level == "DEBUG" {
+			t.Errorf("not a line of the json format at the info level: %q", line)
+		}
+		if r.Msg == "raft: entering leader state" {
+			leads[r.Shard] = true
+		}
+	}
+	if !leads[0] || !leads[1] {
+		t.Errorf("the log says that these shards got a leader: %v", leads)
+	}
+	if errs := b.errors(); strings.Contains(errs, "raft") {
+		t.Errorf("Raft writes to the standard error:\n%s", errs)
+	}
+}
+
+// The access log is off unless somebody asks for it, and then it does not follow
+// the level of the other lines.
+func TestTheAccessLogIsThereWhenItIsAskedFor(t *testing.T) {
+	for _, setting := range []string{"", "true"} {
+		b := startBinary(t, logFile(t, "error", "json"), map[string]string{"ACCESS_LOG": setting})
+		status, body, err := tryCall(http.MethodPost, b.url+"/v1/codeq/tasks", producerToken, `{"command":"RENDER","payload":{"card":"4111-1111"},"taskId":"order-17"}`)
+		if err != nil || status != http.StatusAccepted {
+			t.Fatalf("create: status %d, body %s, %v", status, body, err)
+		}
+		if status, _, err = tryCall(http.MethodGet, b.url+"/v1/codeq/tasks/order-17", producerToken, ""); err != nil || status != http.StatusOK {
+			t.Fatalf("read: status %d, %v", status, err)
+		}
+		if status := b.stop(); status != 0 {
+			t.Errorf("exit status %d after SIGTERM, want 0", status)
+		}
+		var logged []string
+		for _, line := range b.lines(t) {
+			for _, private := range []string{producerToken, "4111-1111", "order-17"} {
+				if strings.Contains(line, private) {
+					t.Errorf("the log has %q: %s", private, line)
+				}
+			}
+			var r struct {
+				Event, Method, Route, TenantID, RequestID string
+				Status                                    int
+			}
+			if json.Unmarshal([]byte(line), &r) == nil && r.Event == "codeq_request" && r.Route != "/metrics" {
+				logged = append(logged, fmt.Sprintf("%s %s %d for %s", r.Method, r.Route, r.Status, r.TenantID))
+				if r.RequestID == "" {
+					t.Errorf("no request ID: %s", line)
+				}
+			}
+		}
+		var want []string
+		if setting == "true" {
+			want = []string{"POST /v1/codeq/tasks 202 for acme", "GET /v1/codeq/tasks/:id 200 for acme"}
+		}
+		if !slices.Equal(logged, want) {
+			t.Errorf("ACCESS_LOG=%q: the requests in the log are %q, want %q", setting, logged, want)
+		}
 	}
 }

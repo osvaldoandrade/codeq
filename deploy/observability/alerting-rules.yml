@@ -1,0 +1,262 @@
+# Prometheus alert rules for codeQ.
+#
+# Load the file under rule_files. Each cluster needs a scrape job of its own, with
+# codeq in its name. docs/observability.md says for each alert what it means and what
+# to do about it. The thresholds are a start: a queue whose tasks may wait for an hour
+# needs others.
+
+groups:
+  - name: codeq.nodes
+    rules:
+      - alert: CodeqTargetDown
+        expr: up{job=~".*codeq.*"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "codeQ node {{ $labels.instance }} cannot be reached"
+          description: "Prometheus gets no metrics from the node: the process or the network is down."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqtargetdown
+
+      - alert: CodeqMemoryPressure
+        expr: increase(codeq_memory_pressure_warnings_total[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "codeQ node {{ $labels.instance }} is short of memory"
+          description: "The heap is close to its limit, or the server spends its time collecting garbage."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqmemorypressure
+
+      - alert: CodeqCertificateExpiring
+        expr: codeq_tls_certificate_expiry_timestamp_seconds - time() < 7 * 24 * 3600
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "A certificate of the codeQ node {{ $labels.instance }} has not been renewed"
+          description: "The certificate of {{ $labels.setting }} has {{ $value | humanizeDuration }} left."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqcertificateexpiring
+
+      - alert: CodeqAuditRecordLost
+        expr: increase(codeq_audit_write_failures_total[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The audit trail lacks a record of the codeQ node {{ $labels.instance }}"
+          description: "The store did not take the record. The log of the node has all of it."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqauditrecordlost
+
+  - name: codeq.raft
+    rules:
+      - alert: CodeqShardWithoutLeader
+        expr: sum by (job, shard) (codeq_raft_is_leader) == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Shard {{ $labels.shard }} has no leader"
+          description: "Nobody can create, claim or finish the tasks of this shard."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqshardwithoutleader
+
+      - alert: CodeqLeadershipUnstable
+        expr: max by (job, shard) (changes(codeq_raft_term[30m])) > 3
+        labels:
+          severity: warning
+        annotations:
+          summary: "Shard {{ $labels.shard }} elects one leader after the other"
+          description: "{{ $value }} elections in 30 minutes. Each of them stops the queues of the shard for a moment."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqleadershipunstable
+
+      # While the shard has no leader, CodeqShardWithoutLeader says so once.
+      - alert: CodeqMemberCutOff
+        expr: >-
+          codeq_raft_last_contact_seconds > 30
+          and on (job, shard) sum by (job, shard) (codeq_raft_is_leader) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Node {{ $labels.instance }} does not hear the leader of shard {{ $labels.shard }}"
+          description: "The last contact was {{ $value | humanizeDuration }} ago. The shard has one copy less that is up to date."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqmembercutoff
+
+      # How long the group needed for the entries that the store of a node lacks. An
+      # idle group has no pace, so it is left out: its members can report 0 as their
+      # applied index for as long as nobody writes.
+      - alert: CodeqMemberBehind
+        expr: >-
+          (
+            max by (job, shard) (codeq_raft_commit_index)
+            - on (job, shard) group_right () codeq_raft_applied_index
+          )
+          / on (job, shard) group_left ()
+          (deriv((max by (job, shard) (codeq_raft_commit_index))[5m:30s]) > 0)
+          > 120
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Node {{ $labels.instance }} is behind in shard {{ $labels.shard }}"
+          description: "Its store lacks what the group has written in the last {{ $value | humanizeDuration }}."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqmemberbehind
+
+  - name: codeq.storage
+    rules:
+      - alert: CodeqVolumeFull
+        expr: codeq_storage_admission_blocked == 1
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The data volume of {{ $labels.instance }} is too full for new tasks"
+          description: "The node refuses every create with storage_capacity until there is room again."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqvolumefull
+
+      # The configured threshold is 0 on a node that does not watch its volume.
+      - alert: CodeqVolumeFilling
+        expr: >-
+          codeq_storage_data_dir_used_ratio > codeq_storage_admission_effective_threshold_ratio - 0.1
+          and codeq_storage_admission_threshold_ratio > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The data volume of {{ $labels.instance }} is filling up"
+          description: "{{ $value | humanizePercentage }} are in use. The node refuses new tasks soon."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqvolumefilling
+
+      - alert: CodeqDiskSlow
+        expr: histogram_quantile(0.99, sum by (job, instance, le) (rate(codeq_storage_sync_duration_seconds_bucket[10m]))) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The disk of {{ $labels.instance }} is slow"
+          description: "One sync of the write-ahead log in a hundred takes {{ $value | humanizeDuration }} or more."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqdiskslow
+
+  - name: codeq.queues
+    rules:
+      - alert: CodeqTasksWaitLong
+        expr: max by (job, command) (codeq_queue_oldest_ready_age_seconds) > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Tasks of {{ $labels.command }} wait too long"
+          description: "The oldest one has been ready for {{ $value | humanizeDuration }}."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqtaskswaitlong
+
+      # The age is 0 in a paused queue.
+      - alert: CodeqNoTasksClaimed
+        expr: >-
+          max by (job, command) (codeq_queue_oldest_ready_age_seconds) > 0
+          unless on (job, command) sum by (job, command) (rate(codeq_task_claimed_total[10m])) > 0
+          unless on (job, command) sum by (job, command) (codeq_queue_inflight) > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Nobody works on {{ $labels.command }}"
+          description: "A task has been ready for {{ $value | humanizeDuration }}, and no worker holds or claims any."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqnotasksclaimed
+
+      - alert: CodeqHighFailureRate
+        expr: >-
+          sum by (job, command) (rate(codeq_task_completed_total{status="FAILED"}[10m]))
+          / sum by (job, command) (rate(codeq_task_completed_total[10m]))
+          > 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Many tasks of {{ $labels.command }} fail"
+          description: "{{ $value | humanizePercentage }} of the tasks that end become dead letters."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqhighfailurerate
+
+      - alert: CodeqDeadLetters
+        expr: sum by (job, command) (codeq_queue_tasks{state="dlq"}) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.command }} has dead letters"
+          description: "{{ $value }} tasks have failed for good. They wait until somebody puts them back or their retention is over."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqdeadletters
+
+      # Counted every 5 minutes over a day. With "for" the day would begin again after
+      # each change of the leader, because the queue has no series for a moment.
+      - alert: CodeqQueuePaused
+        expr: count_over_time((max by (job, command) (codeq_queue_paused))[1d:5m]) > 0.95 * 24 * 12
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.command }} has been paused for a day"
+          description: "No worker gets its tasks until somebody resumes the queue."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqqueuepaused
+
+      - alert: CodeqLeaseExpirySpiking
+        expr: >-
+          sum by (job, command) (rate(codeq_lease_expired_total[15m]))
+          / sum by (job, command) (rate(codeq_task_claimed_total[15m]))
+          > 0.05
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Workers of {{ $labels.command }} do not answer in time"
+          description: "The lease of {{ $value | humanizePercentage }} of the claimed tasks runs out."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqleaseexpiryspiking
+
+  - name: codeq.clients
+    rules:
+      - alert: CodeqRateLimitSustained
+        expr: sum by (job, scope, operation) (rate(codeq_rate_limit_hits_total[5m])) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Clients are over the rate limit of {{ $labels.scope }}"
+          description: "{{ $value | humanize }} requests per second for {{ $labels.operation }} are refused."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqratelimitsustained
+
+      - alert: CodeqQuotaReached
+        expr: sum by (job, quota) (rate(codeq_quota_refused_total[5m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The quota {{ $labels.quota }} is used up"
+          description: "{{ $value | humanize }} creates per second are refused."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqquotareached
+
+      - alert: CodeqWebhookFailureRate
+        expr: >-
+          sum by (job, command, kind) (rate(codeq_webhook_deliveries_total{outcome="failure"}[10m]))
+          / sum by (job, command, kind) (rate(codeq_webhook_deliveries_total[10m]))
+          > 0.2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Webhooks for {{ $labels.command }} fail"
+          description: "{{ $value | humanizePercentage }} of the deliveries of the kind {{ $labels.kind }} fail."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqwebhookfailurerate
+
+      - alert: CodeqSchedulesMissed
+        expr: sum by (job) (increase(codeq_schedule_fires_total{outcome="missed"}[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "A recurring schedule missed a slot"
+          description: "No task was created for about {{ $value | humanize }} slots within an hour."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqschedulesmissed
+
+      - alert: CodeqTooManyCommands
+        expr: sum by (job, label) (increase(codeq_metrics_folded_total[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The metrics do not tell all values of {{ $labels.label }} apart"
+          description: "More than metrics.maxSeries different ones were seen. The rest counts together as _other."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqtoomanycommands

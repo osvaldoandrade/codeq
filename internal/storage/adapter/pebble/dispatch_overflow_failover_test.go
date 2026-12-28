@@ -3,7 +3,6 @@ package pebble
 import (
 	"context"
 	"fmt"
-	"io"
 	"path/filepath"
 	"testing"
 	"time"
@@ -40,7 +39,7 @@ func openOverflowCluster(t *testing.T, ctx context.Context) []*overflowVoter {
 	voters := make([]*overflowVoter, 3)
 	peers := make(map[string]string, len(voters))
 	for i := range voters {
-		acc, err := raftpkg.NewMuxAcceptor("127.0.0.1:0", io.Discard)
+		acc, err := raftpkg.NewMuxAcceptor("127.0.0.1:0", nil)
 		if err != nil {
 			t.Fatalf("listener: %v", err)
 		}

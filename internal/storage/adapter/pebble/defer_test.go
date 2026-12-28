@@ -6,9 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
-
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
+	"github.com/osvaldoandrade/codeq/internal/testutil/metric"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -28,28 +27,7 @@ func (f *countFixture) deferTask(t *testing.T, task *domain.Task, delaySeconds i
 // want, as a scrape of the registry shows them.
 func counterOf(t *testing.T, name string, want map[string]string) float64 {
 	t.Helper()
-	families, err := prometheus.DefaultGatherer.Gather()
-	if err != nil {
-		t.Fatalf("gather: %v", err)
-	}
-	total := 0.0
-	for _, family := range families {
-		if family.GetName() != name {
-			continue
-		}
-		for _, series := range family.GetMetric() {
-			matched := 0
-			for _, label := range series.GetLabel() {
-				if value, wanted := want[label.GetName()]; wanted && value == label.GetValue() {
-					matched++
-				}
-			}
-			if matched == len(want) {
-				total += series.GetCounter().GetValue() + series.GetGauge().GetValue()
-			}
-		}
-	}
-	return total
+	return metric.Process(t).Total(name, want)
 }
 
 func deferredTotal(t *testing.T, cmd domain.Command) float64 {

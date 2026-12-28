@@ -4,18 +4,17 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"log/slog"
 	"testing"
 
 	pebbledb "github.com/cockroachdb/pebble"
 	hraft "github.com/hashicorp/raft"
-
-	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 )
 
 // readSnapshot replaces the state of db with a snapshot stream, as Raft does
 // on a follower that is too far behind.
 func readSnapshot(r io.Reader, db *pebbledb.DB) error {
-	return newFSM(walsync.NewWriter(db, false)).Restore(io.NopCloser(r))
+	return newLoneFSM(db).Restore(io.NopCloser(r))
 }
 
 func openSnapshotTestDB(t *testing.T) *pebbledb.DB {
@@ -178,7 +177,7 @@ func TestSnapshot_TruncatedStream(t *testing.T) {
 
 func TestSnapshot_NewSnapshotStoreCreatesDir(t *testing.T) {
 	dir := t.TempDir() + "/snaps"
-	store, err := newSnapshotStore(dir, 0)
+	store, err := newSnapshotStore(dir, 0, slog.Default())
 	if err != nil {
 		t.Fatalf("newSnapshotStore: %v", err)
 	}
@@ -196,7 +195,7 @@ func TestSnapshot_NewSnapshotStoreCreatesDir(t *testing.T) {
 
 func TestSnapshot_StoreRetainsConfiguredCount(t *testing.T) {
 	for _, tc := range []struct{ retain, want int }{{0, DefaultSnapshotRetain}, {1, 1}, {2, 2}, {3, 3}} {
-		store, err := newSnapshotStore(t.TempDir(), tc.retain)
+		store, err := newSnapshotStore(t.TempDir(), tc.retain, slog.Default())
 		if err != nil {
 			t.Fatalf("newSnapshotStore(%d): %v", tc.retain, err)
 		}

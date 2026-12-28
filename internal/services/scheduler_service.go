@@ -464,6 +464,9 @@ func (s *schedulerService) NackTask(ctx context.Context, taskID, workerID, tenan
 	}
 	nack.DelaySeconds = s.returnDelay(nack.DelaySeconds)
 	returned, err := s.repo.Nack(ctx, taskID, workerID, tenantID, nack, s.deliveryLimits())
+	if err == nil {
+		countRun(returned.Task, returned.Task.UpdatedAt)
+	}
 	return s.finishReturn(ctx, returned, err)
 }
 

@@ -2,7 +2,7 @@ package raft
 
 import (
 	"errors"
-	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -14,15 +14,11 @@ import (
 func newTestSweepingStore(t *testing.T) (*sweepingSnapshotStore, string) {
 	t.Helper()
 	base := filepath.Join(t.TempDir(), "snapshots")
-	store, err := newSnapshotStore(base, 2)
+	store, err := newSnapshotStore(base, 2, slog.Default())
 	if err != nil {
 		t.Fatalf("newSnapshotStore: %v", err)
 	}
-	sweeping, ok := store.(*sweepingSnapshotStore)
-	if !ok {
-		t.Fatalf("newSnapshotStore returned %T, want *sweepingSnapshotStore", store)
-	}
-	return sweeping, filepath.Join(base, "snapshots")
+	return store, filepath.Join(base, "snapshots")
 }
 
 func mustDir(t *testing.T, path string) {
@@ -134,7 +130,7 @@ func (s *failingStore) Create(hraft.SnapshotVersion, uint64, uint64, hraft.Confi
 
 func TestSweepingStoreRemovesWhatAFailedCreateLeaves(t *testing.T) {
 	dir := t.TempDir()
-	store := newSweepingSnapshotStore(&failingStore{dir: dir, failCreate: true}, dir, io.Discard)
+	store := newSweepingSnapshotStore(&failingStore{dir: dir, failCreate: true}, dir, slog.Default())
 	if _, err := store.Create(hraft.SnapshotVersionMax, 500, 5, hraft.Configuration{}, 1, nil); err == nil {
 		t.Fatal("Create should fail")
 	}
@@ -147,7 +143,7 @@ func TestSweepingStoreRemovesWhatAFailedCloseLeaves(t *testing.T) {
 	for _, finish := range []string{"Close", "Cancel"} {
 		t.Run(finish, func(t *testing.T) {
 			dir := t.TempDir()
-			store := newSweepingSnapshotStore(&failingStore{dir: dir}, dir, io.Discard)
+			store := newSweepingSnapshotStore(&failingStore{dir: dir}, dir, slog.Default())
 			sink, err := store.Create(hraft.SnapshotVersionMax, 500, 5, hraft.Configuration{}, 1, nil)
 			if err != nil {
 				t.Fatalf("Create: %v", err)
@@ -179,7 +175,7 @@ func TestSweepingStoreRemovesWhatAFailedCloseLeaves(t *testing.T) {
 func TestSweepingStoreConcurrentSnapshotsNeverSweepEachOther(t *testing.T) {
 	const writers = 8
 	base := filepath.Join(t.TempDir(), "snapshots")
-	store, err := newSnapshotStore(base, writers)
+	store, err := newSnapshotStore(base, writers, slog.Default())
 	if err != nil {
 		t.Fatalf("newSnapshotStore: %v", err)
 	}

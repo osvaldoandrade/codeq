@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"sync"
 	"time"
@@ -33,7 +34,7 @@ type MuxAcceptor struct {
 	groups map[uint32]*muxStreamLayer
 	closed bool
 
-	logger io.Writer
+	logger *slog.Logger
 }
 
 // NewMuxAcceptor opens a TCP listener at bindAddr and starts the
@@ -41,8 +42,8 @@ type MuxAcceptor struct {
 // receives connections whose group-ID prefix matches. Its groups
 // advertise the listener address; a multi-voter deployment that binds a
 // wildcard address must use NewMuxAcceptorAdvertising instead.
-func NewMuxAcceptor(bindAddr string, logOut io.Writer) (*MuxAcceptor, error) {
-	return NewMuxAcceptorAdvertising(bindAddr, "", nil, logOut)
+func NewMuxAcceptor(bindAddr string, logger *slog.Logger) (*MuxAcceptor, error) {
+	return NewMuxAcceptorAdvertising(bindAddr, "", nil, logger)
 }
 
 // NewMuxAcceptorAdvertising is NewMuxAcceptor whose groups advertise
@@ -54,9 +55,9 @@ func NewMuxAcceptor(bindAddr string, logOut io.Writer) (*MuxAcceptor, error) {
 //
 // With a security the connections of all groups use TLS, and the group ID
 // travels inside it. A nil one is plaintext.
-func NewMuxAcceptorAdvertising(bindAddr, advertise string, security *Security, logOut io.Writer) (*MuxAcceptor, error) {
-	if logOut == nil {
-		logOut = io.Discard
+func NewMuxAcceptorAdvertising(bindAddr, advertise string, security *Security, logger *slog.Logger) (*MuxAcceptor, error) {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
 	}
 	var adv net.Addr
 	if advertise != "" {
@@ -74,7 +75,7 @@ func NewMuxAcceptorAdvertising(bindAddr, advertise string, security *Security, l
 		advertise: adv,
 		security:  security,
 		groups:    make(map[uint32]*muxStreamLayer),
-		logger:    logOut,
+		logger:    logger,
 	}
 	go a.acceptLoop()
 	return a, nil
@@ -149,7 +150,7 @@ func (a *MuxAcceptor) acceptLoop() {
 			if closed {
 				return
 			}
-			fmt.Fprintf(a.logger, "mux: accept error: %v\n", err)
+			a.logger.Warn("raft: accept a connection", "err", err)
 			continue
 		}
 		go a.routeConn(conn)
@@ -179,9 +180,9 @@ func (a *MuxAcceptor) routeConn(conn net.Conn) {
 	a.mu.Unlock()
 	if !ok {
 		if idBuf[0] == recordHandshake && a.security == nil {
-			fmt.Fprintf(a.logger, "mux: %s uses TLS and this node does not (tls.raft.mode is off), dropping connection\n", conn.RemoteAddr())
+			a.logger.Warn("raft: closed a connection that uses TLS, because tls.raft.mode is off", "remote", conn.RemoteAddr().String())
 		} else {
-			fmt.Fprintf(a.logger, "mux: unknown groupID %d, dropping connection\n", groupID)
+			a.logger.Warn("raft: closed a connection for a shard that this node does not have", "shard", groupID)
 		}
 		_ = conn.Close()
 		return

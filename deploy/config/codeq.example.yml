@@ -10,6 +10,9 @@ env: prod  # dev or prod
 timezone: America/Sao_Paulo
 logLevel: info
 logFormat: json
+# One line in the log for every HTTP request, without its token and its payload.
+# See docs/observability.md. Env: ACCESS_LOG.
+accessLog: false
 
 # Development shortcut, off unless set. When true, a request whose token
 # carries no role takes its role from the X-Role request header, so any
@@ -178,6 +181,19 @@ rateLimit:
   admin:
     requestsPerMinute: 100
     burstSize: 10
+
+# === Metrics ===
+# See docs/observability.md.
+metrics:
+  # How many commands have series of their own in GET /metrics. Those that come
+  # later count together, under "_other". Env: METRICS_MAX_SERIES.
+  maxSeries: 2000
+  # Give the gauges of the queues the label "tenant". Whoever can read the metrics
+  # sees the tenants then. Env: METRICS_TENANT_LABEL.
+  tenantLabel: false
+  # How often a node looks at the queues it leads for these gauges. Env:
+  # METRICS_SAMPLE_INTERVAL_SECONDS.
+  sampleIntervalSeconds: 15
 
 # === Storage ===
 localArtifactsDir: /tmp/codeq-artifacts

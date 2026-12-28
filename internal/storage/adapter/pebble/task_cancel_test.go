@@ -47,17 +47,24 @@ func (f *changeFixture) heldAndCancelled(t *testing.T, cmd domain.Command) *doma
 	return f.stored(t, task.ID)
 }
 
-// cancelCounts are the metrics of one command that a cancel changes. They count
-// for the whole process, so a test compares them with what they were before.
+// cancelCounts are the numbers of one command that a cancel changes: how many of its
+// tasks are ready, and its counters. These count for the whole process, so a test
+// compares them with what they were before.
 type cancelCounts struct{ ready, waiting, inProgress, ended float64 }
 
-func cancelCountsOf(t *testing.T, cmd domain.Command) cancelCounts {
+func cancelCountsOf(t *testing.T, db *DB, cmd domain.Command) cancelCounts {
 	t.Helper()
 	of := func(name, label, value string) float64 {
 		return counterOf(t, name, map[string]string{"command": string(cmd), label: value})
 	}
+	var ready int64
+	for ref, n := range db.waiting.queues() {
+		if ref.cmd == refOf(cmd, ref.tenant).cmd {
+			ready += n.Ready
+		}
+	}
 	return cancelCounts{
-		ready:      of("codeq_queue_depth", "queue", "ready"),
+		ready:      float64(ready),
 		waiting:    of("codeq_task_cancelled_total", "phase", coretask.PhaseWaiting),
 		inProgress: of("codeq_task_cancelled_total", "phase", coretask.PhaseInProgress),
 		ended:      of("codeq_task_completed_total", "status", string(domain.StatusCancelled)),
@@ -122,7 +129,7 @@ func TestCancelEndsAWaitingTask(t *testing.T) {
 				}
 				return task
 			}
-			counts := cancelCountsOf(t, cmd)
+			counts := cancelCountsOf(t, f.db, cmd)
 			task := create()
 
 			writes := 0
@@ -151,8 +158,8 @@ func TestCancelEndsAWaitingTask(t *testing.T) {
 			}
 			counts.waiting++
 			counts.ended++
-			if got := cancelCountsOf(t, cmd); got != counts {
-				t.Errorf("the metrics are %+v, want %+v", got, counts)
+			if got := cancelCountsOf(t, f.db, cmd); got != counts {
+				t.Errorf("the counts are %+v, want %+v", got, counts)
 			}
 			if stored(t, f.db, KeyDedupe(cmd, countTenant, "channel-7")) {
 				t.Error("the deduplication key still points at the cancelled task")
@@ -319,7 +326,7 @@ func TestEveryEndOfACancelledDelivery(t *testing.T) {
 			f.reaper.dlqCallback = tell
 
 			cmd := domain.Command("cancel-ends-" + strings.ReplaceAll(name, " ", "-"))
-			counts := cancelCountsOf(t, cmd)
+			counts := cancelCountsOf(t, f.db, cmd)
 			task := f.heldAndCancelled(t, cmd)
 			commits := countWrites(f.db)
 			end.run(t, f, task)
@@ -331,9 +338,9 @@ func TestEveryEndOfACancelledDelivery(t *testing.T) {
 			if log := ends(ended.AttemptLog); !slices.Equal(log, []attemptEnd{{1, domain.AttemptCancelled, end.want}}) || ended.AttemptLog[0].WorkerID != countWorker || !ended.AttemptLog[0].EndedAt.Equal(*ended.FinishedAt) {
 				t.Errorf("the log is %+v; want the attempt of %s, cancelled", ended.AttemptLog, countWorker)
 			}
-			got := cancelCountsOf(t, cmd)
+			got := cancelCountsOf(t, f.db, cmd)
 			if got.inProgress != counts.inProgress+1 || got.waiting != counts.waiting || got.ready != counts.ready {
-				t.Errorf("the metrics went from %+v to %+v, want one more cancelled in progress", counts, got)
+				t.Errorf("the counts went from %+v to %+v, want one more cancelled in progress", counts, got)
 			}
 			if f.deadLettered(t, task) {
 				t.Error("the task is in the dead-letter queue")
@@ -359,15 +366,15 @@ func TestAWorkerThatIsDoneFinishesACancelledTask(t *testing.T) {
 		t.Run(string(status), func(t *testing.T) {
 			f := newFinishFixture(t)
 			cmd := domain.Command("cancel-late-" + string(status))
-			counts := cancelCountsOf(t, cmd)
+			counts := cancelCountsOf(t, f.db, cmd)
 			task := f.heldAndCancelled(t, cmd)
 			finishAs(t, f.results, countWorker, countTenant, task.ID, status)
 			got := f.stored(t, task.ID)
 			if got.Status != status || got.CancelRequestedAt == nil || got.CancelReason != cancelReason || got.Error == cancelReason {
 				t.Fatalf("the task is %+v; want it %s with the request", got, status)
 			}
-			if after := cancelCountsOf(t, cmd); after != counts {
-				t.Errorf("the metrics went from %+v to %+v, want no cancelled task", counts, after)
+			if after := cancelCountsOf(t, f.db, cmd); after != counts {
+				t.Errorf("the counts went from %+v to %+v, want no cancelled task", counts, after)
 			}
 			if f.deadLettered(t, got) != (status == domain.StatusFailed) {
 				t.Errorf("%s and dead-lettered: %v", status, f.deadLettered(t, got))
@@ -552,7 +559,7 @@ func TestCancelOfAnAbsoluteTaskLeavesNothing(t *testing.T) {
 				visible = time.Unix(0, clock.Load()).Add(tc.visible)
 			}
 			task := enqueueAbsolute(t, repo, clock, id, "", visible, 100)
-			before := cancelCountsOf(t, absoluteTestTopic).ready
+			before := cancelCountsOf(t, db, absoluteTestTopic).ready
 			if last := tc.end(t, db, repo, results, task); last != nil && (last.Status != domain.StatusCancelled || last.Error != cancelReason || last.WorkerID != "") {
 				t.Fatalf("answered with %+v; want the cancelled task", last)
 			}
@@ -563,8 +570,8 @@ func TestCancelOfAnAbsoluteTaskLeavesNothing(t *testing.T) {
 			if got := delayedIn(repo, absoluteTestTopic, tenant); got != 0 {
 				t.Errorf("%d delayed tasks are counted, want none", got)
 			}
-			if got := cancelCountsOf(t, absoluteTestTopic).ready; tc.visible == 0 && got != before-1 {
-				t.Errorf("the depth went from %v to %v, want one less", before, got)
+			if got := cancelCountsOf(t, db, absoluteTestTopic).ready; tc.visible == 0 && got != before-1 {
+				t.Errorf("%v tasks were ready and now %v are, want one less", before, got)
 			}
 			if _, err := repo.CancelTask(ctx, cancelOf(task, cancelReason)); !errors.Is(err, domain.ErrTaskNotFound) {
 				t.Errorf("a repeated cancel: %v, want ErrTaskNotFound", err)
@@ -798,7 +805,7 @@ func TestCancelAndPurgeCountATaskOnce(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, purge first: %v", state, purgeFirst), func(t *testing.T) {
 				f := newFinishFixture(t)
 				cmd := domain.Command(fmt.Sprintf("cancel-or-purge-%s-%v", state, purgeFirst))
-				counts := cancelCountsOf(t, cmd)
+				counts := cancelCountsOf(t, f.db, cmd)
 				var visibleAt time.Time
 				if delay > 0 {
 					visibleAt = f.repo.now().Add(delay)
@@ -835,8 +842,8 @@ func TestCancelAndPurgeCountATaskOnce(t *testing.T) {
 				if got := delayedIn(f.repo, cmd, countTenant); got != 0 {
 					t.Errorf("%d delayed tasks are counted, want none", got)
 				}
-				if got := cancelCountsOf(t, cmd); got != counts {
-					t.Errorf("the metrics are %+v, want %+v", got, counts)
+				if got := cancelCountsOf(t, f.db, cmd); got != counts {
+					t.Errorf("the counts are %+v, want %+v", got, counts)
 				}
 			})
 		}

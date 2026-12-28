@@ -1,7 +1,10 @@
 package server
 
 import (
+	"net/http"
+
 	"github.com/gin-gonic/gin"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
@@ -21,7 +24,7 @@ import (
 func SetupMappings(app *Application) {
 	registerRaftReadiness(app)
 	registerHealth(app)
-	app.Engine.GET("/metrics", gin.WrapH(promhttp.Handler()))
+	app.Engine.GET("/metrics", gin.WrapH(metricsHandler(app.Metrics)))
 
 	v1 := app.Engine.Group("/v1/codeq")
 	producer := v1.Group("", middleware.AuthMiddleware(app.ProducerValidator, app.Config))
@@ -133,6 +136,16 @@ func SetupMappings(app *Application) {
 		// Cleanup of the caller tenant's finished tasks past retention.
 		deadLetters.POST("/tasks/cleanup", control, fwd.Batch(), middleware.RateLimit(app.RateLimits, ratelimit.Cleanup), taskshttp.NewCleanupExpiredController(app.Scheduler).Handle)
 	}
+}
+
+// metricsHandler serves the metrics of the process together with those of one
+// node; node is nil in an Application that was put together by hand.
+func metricsHandler(node *prometheus.Registry) http.Handler {
+	all := prometheus.Gatherers{prometheus.DefaultGatherer}
+	if node != nil {
+		all = append(all, node)
+	}
+	return promhttp.InstrumentMetricHandler(prometheus.DefaultRegisterer, promhttp.HandlerFor(all, promhttp.HandlerOpts{}))
 }
 
 // adaptRaftGroups converts the RaftGroupStatus slice to the controllers

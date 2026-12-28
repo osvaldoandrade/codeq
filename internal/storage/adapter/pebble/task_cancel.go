@@ -122,7 +122,7 @@ func (r *TaskRepository) cancelWaiting(ctx context.Context, t *domain.Task, entr
 	if entry != nil || t.ExpiresAt != nil {
 		r.noteLeft(&waited)
 	}
-	metrics.TaskCancelledTotal.WithLabelValues(string(t.Command), coretask.PhaseWaiting).Inc()
+	metrics.TaskCancelledTotal.WithLabelValues(metrics.Command(t.Command), coretask.PhaseWaiting).Inc()
 	return coretask.Cancelled{Task: t, Ended: true}, nil
 }
 
@@ -155,7 +155,7 @@ func (d *DB) endRequested(t *domain.Task, now time.Time) error {
 	if err := d.endCancelled(context.Background(), t, t.CancelReason, now, nil); err != nil {
 		return err
 	}
-	metrics.TaskCancelledTotal.WithLabelValues(string(t.Command), coretask.PhaseInProgress).Inc()
+	metrics.TaskCancelledTotal.WithLabelValues(metrics.Command(t.Command), coretask.PhaseInProgress).Inc()
 	return nil
 }
 
@@ -175,7 +175,7 @@ func (d *DB) endCancelled(ctx context.Context, t *domain.Task, reason string, no
 	} else if err := d.commitCancelled(ctx, t, reason, now, also); err != nil {
 		return err
 	}
-	metrics.TaskCompletedTotal.WithLabelValues(string(t.Command), string(t.Status), "").Inc()
+	metrics.TaskCompletedTotal.WithLabelValues(metrics.Command(t.Command), string(t.Status), "").Inc()
 	return nil
 }
 

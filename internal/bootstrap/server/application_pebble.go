@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/prometheus/client_golang/prometheus"
 
 	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
 	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
@@ -124,6 +125,7 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 	if rt.tls, err = openTLS(cfg, rt.logger); err != nil {
 		return nil, err
 	}
+	metrics.SetMaxSeries(cfg.Metrics.OrDefaults().MaxSeries)
 	pc, err := openPebbleDir(cfg)
 	if err != nil {
 		return nil, err
@@ -313,7 +315,7 @@ func (rt *pebbleRuntime) openRaft() error {
 	if err := rt.checkPeers(); err != nil {
 		return err
 	}
-	mux, err := openMuxAcceptor(rt.cfg, rt.tls.raft)
+	mux, err := openMuxAcceptor(rt.cfg, rt.tls.raft, rt.logger)
 	if err != nil {
 		return err
 	}
@@ -440,11 +442,11 @@ func (rt *pebbleRuntime) snapshotFootprint() (diskguard.SnapshotFootprint, error
 	return fp, errors.Join(errs...)
 }
 
-func openMuxAcceptor(cfg *config.Config, security *raftpkg.Security) (*raftpkg.MuxAcceptor, error) {
+func openMuxAcceptor(cfg *config.Config, security *raftpkg.Security, logger *slog.Logger) (*raftpkg.MuxAcceptor, error) {
 	if !cfg.Raft.MuxEnabled {
 		return nil, nil
 	}
-	acc, err := raftpkg.NewMuxAcceptorAdvertising(cfg.Raft.BindAddr, muxAdvertiseAddr(cfg), security, os.Stderr)
+	acc, err := raftpkg.NewMuxAcceptorAdvertising(cfg.Raft.BindAddr, muxAdvertiseAddr(cfg), security, logger)
 	if err != nil {
 		return nil, fmt.Errorf("raft mux acceptor: %w", err)
 	}
@@ -453,6 +455,7 @@ func openMuxAcceptor(cfg *config.Config, security *raftpkg.Security) (*raftpkg.M
 
 func (rt *pebbleRuntime) openRaftShard(idx int, shardDB *pebblestore.DB, snapshotRetain int, guard *raftpkg.KeyGuard) (*raftpkg.DB, error) {
 	raftCfg := raftSettings(rt.cfg)
+	raftCfg.Logger = rt.logger.With("shard", idx)
 	raftCfg.Path = shardDataPath(rt.pc, idx)
 	// Resolved by snapshotRetain; zero selects the raft package default (2).
 	raftCfg.SnapshotRetain = snapshotRetain
@@ -804,6 +807,9 @@ func (rt *pebbleRuntime) httpEngine() *gin.Engine {
 	hideRouteList()
 	engine := gin.New()
 	engine.NoRoute(func(c *gin.Context) { apierror.Write(c, errNoRoute) })
+	if rt.cfg.AccessLog {
+		engine.Use(middleware.AccessLogMiddleware(accessLogger(rt.cfg)))
+	}
 	engine.Use(gin.CustomRecovery(answerPanic), middleware.RequestIDMiddleware())
 	if rt.cfg.TracingEnabled {
 		engine.Use(middleware.TracingMiddleware(rt.cfg.TracingServiceName))
@@ -812,6 +818,15 @@ func (rt *pebbleRuntime) httpEngine() *gin.Engine {
 	}
 	engine.Use(middleware.LoggerMiddleware(rt.logger))
 	return engine
+}
+
+// accessLogger returns the logger of the access log. It writes to the log of the
+// server and in its format, but whatever logLevel says: whoever sets accessLog has
+// asked for these lines.
+func accessLogger(cfg *config.Config) *slog.Logger {
+	everything := *cfg
+	everything.LogLevel = "info"
+	return everything.Logger(os.Stdout)
 }
 
 func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.SchedulerService, results services.ResultsService) *Application {
@@ -833,11 +848,13 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 		Logger:     rt.logger,
 		TZ:         rt.loc,
 		RateLimits: ratelimit.NewAPI(rt.limiter, ratelimit.Bucket(rates.Producer), ratelimit.Bucket(rates.Worker), ratelimit.Bucket(rates.Admin)),
+		Metrics:    prometheus.NewRegistry(),
 		HTTPTLS:    rt.tls.http,
 
 		ClusterReport: rt.member.report,
 		Fatal:         rt.member.stopped,
 	}
+	app.Metrics.MustRegister(rt.startQueueGauges())
 	rt.attachRaft(app)
 	app.Readiness = rt.newReadiness(app.RaftGroups)
 	return app
@@ -853,6 +870,7 @@ func (rt *pebbleRuntime) attachRaft(app *Application) {
 			app.RaftGroups = append(app.RaftGroups, node)
 		}
 	}
+	app.Metrics.MustRegister(metrics.NewRaftCollector(rt.raftGroups))
 	groups := make([]leaderforward.Leadership, len(rt.dbs))
 	for i, db := range rt.dbs {
 		groups[i] = db
@@ -864,6 +882,15 @@ func (rt *pebbleRuntime) attachRaft(app *Application) {
 		Logger:        rt.logger,
 		DialTLS:       rt.tls.dialPeers(leaderforward.DialTimeout),
 	})
+}
+
+// raftGroups is what this node knows of its Raft groups now, by shard.
+func (rt *pebbleRuntime) raftGroups() []metrics.RaftGroup {
+	groups := make([]metrics.RaftGroup, len(rt.raftNodes))
+	for shard, node := range rt.raftNodes {
+		groups[shard] = node.GroupState()
+	}
+	return groups
 }
 
 func (rt *pebbleRuntime) applyOptions(app *Application) error {

@@ -18,6 +18,12 @@ docker compose \
   --profile obs up -d
 ```
 
+This adds Prometheus on http://localhost:9090 with the alert rules of
+[`deploy/observability`](../../observability), Grafana on http://localhost:3000
+(`admin`, `admin`) with the codeQ dashboard, and Jaeger on http://localhost:16686.
+[docs/observability.md](../../../docs/observability.md) explains the alerts and the
+metrics.
+
 Load testing:
 
 ```bash

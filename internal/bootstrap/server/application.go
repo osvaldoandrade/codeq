@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/prometheus/client_golang/prometheus"
 
 	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
 	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
@@ -60,6 +61,9 @@ type Application struct {
 	// Readiness decides GET /readyz and GET /healthz: the storage check, the
 	// Raft check in Raft mode, and a draining flag that nothing sets yet.
 	Readiness *readiness.State
+	// Metrics holds the collectors that describe this node, and not the whole
+	// process: its Raft groups. GET /metrics serves them with the others.
+	Metrics *prometheus.Registry
 	// ClusterReport is what GET /version says about this node as a member of
 	// its cluster.
 	ClusterReport func() clusterversion.Report

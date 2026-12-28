@@ -2,6 +2,7 @@ package pebble
 
 import (
 	"bytes"
+	"slices"
 
 	pebbledb "github.com/cockroachdb/pebble"
 
@@ -13,9 +14,9 @@ import (
 // reports false for any other key. The entry points into key.
 func (d *DB) entryOf(key []byte) (queuekey.Entry, bool) { return queuekey.Read(key, d.Get) }
 
-// eachEntry calls visit with every entry of the queue index in state, and with
-// its value. Both are valid until visit returns.
-func (d *DB) eachEntry(state domain.QueueState, visit func(entry queuekey.Entry, value []byte)) error {
+// eachEntry calls visit with every entry of the queue index in one of states, and
+// with its value. Both are valid until visit returns.
+func (d *DB) eachEntry(visit func(entry queuekey.Entry, value []byte), states ...domain.QueueState) error {
 	lower := []byte(pQueue)
 	it, err := d.Iter(lower, prefixUpper(lower))
 	if err != nil {
@@ -25,7 +26,7 @@ func (d *DB) eachEntry(state domain.QueueState, visit func(entry queuekey.Entry,
 	var entry queuekey.Entry
 	for valid := it.First(); valid; valid = past(it, entry) {
 		var ok bool
-		if entry, ok = d.entryOf(it.Key()); ok && entry.State == state {
+		if entry, ok = d.entryOf(it.Key()); ok && slices.Contains(states, entry.State) {
 			visit(entry, it.Value())
 		}
 	}
@@ -134,6 +135,33 @@ func (q queueEntries) each(lower, upper []byte, visit func(entry queuekey.Entry)
 		}
 	}
 	return it.Error()
+}
+
+// queueStates are the states of a queued task.
+var queueStates = [...]domain.QueueState{domain.QueueStateReady, domain.QueueStateDelayed, domain.QueueStateInProgress, domain.QueueStateDLQ}
+
+// eachQueued calls visit with every entry of a queue, whatever its state is. The
+// entry is valid until visit returns. All of them are read at one moment: a task
+// that goes from one state to another meanwhile is met exactly once.
+func (d *DB) eachQueued(cmd domain.Command, tenantID string, visit func(entry queuekey.Entry)) error {
+	it, err := d.Iter(nil, nil)
+	if err != nil {
+		return err
+	}
+	defer it.Close()
+	for _, state := range queueStates {
+		queue := d.entriesOf(cmd, tenantID, state)
+		it.SetBounds(queue.bounds()) // it still sees the store as it was at first
+		for valid := it.First(); valid; valid = it.Next() {
+			if entry, ok := queue.find(it.Key()); ok {
+				visit(entry)
+			}
+		}
+		if err := it.Error(); err != nil {
+			return err // the next state would hide it
+		}
+	}
+	return nil
 }
 
 // keysAfter returns up to want keys of entries of q in span that sort after the

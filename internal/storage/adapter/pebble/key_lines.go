@@ -289,7 +289,7 @@ func newLineQueue(bucket bucketRef, hintCap int, all *atomic.Int64) *lineQueue {
 		lines:   make(map[string]*keyLine),
 		lacking: make(map[*keyLine]struct{}),
 		all:     all,
-		gauge:   metrics.DispatchParked.WithLabelValues(string(bucket.cmd)),
+		gauge:   metrics.DispatchParked.WithLabelValues(metrics.Command(bucket.cmd)),
 	}
 }
 
