@@ -134,10 +134,9 @@ type shardLeaders interface {
 	LeaderElsewhere() error
 }
 
-// WebhookPolicy decides whether the server may call a URL a client supplied:
-// the webhook of a task or the callback URL of a subscription. It returns a
-// typed error for a destination the operator's outbound policy refuses.
-// internal/webhookpolicy implements it.
+// WebhookPolicy decides whether the server may call the webhook that a client
+// gave a task. It returns a typed error for a destination the operator's
+// outbound policy refuses. internal/webhookpolicy implements it.
 type WebhookPolicy interface {
 	Check(rawURL string) error
 }
@@ -183,7 +182,6 @@ func WithClaimsUntil(end context.Context) SchedulerOption {
 
 type schedulerService struct {
 	repo                repository.TaskRepository
-	notifier            NotifierService
 	callback            ResultCallbackService
 	webhooks            WebhookPolicy
 	limits              limits.Limits
@@ -206,7 +204,7 @@ type schedulerService struct {
 }
 
 // NewSchedulerService builds the scheduler over the task repository.
-func NewSchedulerService(repo repository.TaskRepository, notifier NotifierService, callback ResultCallbackService, tz *time.Location, now func() time.Time, defaultLease, inspectLimit, maxAttemptsDefault int, backoffPolicy string, backoffBaseSeconds int, backoffMaxSeconds int, opts ...SchedulerOption) SchedulerService {
+func NewSchedulerService(repo repository.TaskRepository, callback ResultCallbackService, tz *time.Location, now func() time.Time, defaultLease, inspectLimit, maxAttemptsDefault int, backoffPolicy string, backoffBaseSeconds int, backoffMaxSeconds int, opts ...SchedulerOption) SchedulerService {
 	if maxAttemptsDefault <= 0 {
 		maxAttemptsDefault = 5
 	}
@@ -215,7 +213,6 @@ func NewSchedulerService(repo repository.TaskRepository, notifier NotifierServic
 	}
 	s := &schedulerService{
 		repo:                repo,
-		notifier:            notifier,
 		callback:            callback,
 		tz:                  tz,
 		now:                 now,
@@ -618,19 +615,17 @@ const (
 	MaxDLQRequeueLimit = 1000
 )
 
-// RequeueDLQTask requeues one dead-lettered task and wakes the workers
-// subscribed to its command.
+// RequeueDLQTask requeues one dead-lettered task.
 func (s *schedulerService) RequeueDLQTask(ctx context.Context, taskID string) (*domain.Task, error) {
 	task, err := s.repo.RequeueDLQTask(ctx, taskID)
 	if err != nil {
 		return nil, expiredIsUnknown(err)
 	}
-	s.notifyReady(ctx, task.Command, task.TenantID)
 	return task, nil
 }
 
-// RequeueDLQ validates the request, requeues one page of the dead-letter
-// queue and wakes the subscribed workers when anything moved.
+// RequeueDLQ validates the request and requeues one page of the dead-letter
+// queue.
 func (s *schedulerService) RequeueDLQ(ctx context.Context, cmd domain.Command, tenantID string, limit int) (*domain.DLQRequeue, error) {
 	if strings.TrimSpace(string(cmd)) == "" {
 		return nil, errCommandRequired
@@ -646,20 +641,10 @@ func (s *schedulerService) RequeueDLQ(ctx context.Context, cmd domain.Command, t
 		return nil, err
 	}
 	audit.FromContext(ctx).Flag(audit.DetailRemaining, out.Remaining)
-	if out.Requeued > 0 {
-		s.notifyReady(ctx, cmd, tenantID)
-	}
 	return out, nil
 }
 
 // DeleteTask deletes a task that is not in progress.
 func (s *schedulerService) DeleteTask(ctx context.Context, taskID string) error {
 	return expiredIsUnknown(s.repo.DeleteTask(ctx, taskID))
-}
-
-// notifyReady tells the subscriptions of tenantID that cmd has ready tasks.
-func (s *schedulerService) notifyReady(ctx context.Context, cmd domain.Command, tenantID string) {
-	if s.notifier != nil {
-		s.notifier.NotifyQueueReady(ctx, cmd, tenantID)
-	}
 }

@@ -219,7 +219,7 @@ func TestABatchClaimThatFailsAnswersWithWhatItClaimed(t *testing.T) {
 	app := &Application{
 		Config:    &config.Config{},
 		Engine:    (&pebbleRuntime{cfg: &config.Config{}, logger: discard}).httpEngine(),
-		Scheduler: services.NewSchedulerService(tasks, nil, nil, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900),
+		Scheduler: services.NewSchedulerService(tasks, nil, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900),
 		Logger:    discard,
 		WorkerValidator: claimsByToken{worker: {
 			Subject: worker, EventTypes: []string{"*"}, Scopes: []string{"codeq:claim"}, Raw: map[string]any{"tenantId": tenant},

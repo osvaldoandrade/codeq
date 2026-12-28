@@ -54,6 +54,7 @@ release before v0.7.0, because that node cannot say what it supports.
 | 3 | `cluster-members` | [The members of a running cluster](cluster-operations.md) (`/v1/codeq/admin/cluster`): adding and removing nodes and moving the leadership | listing and changing the members, and moving the leadership, answer 503 |
 | 3 | `worker-names` | The header `X-Worker-Id`, with which [workers that share a token](security/scopes.md#working-on-tasks) name themselves over HTTP | the header `X-Worker-Id` has no effect: over HTTP a worker is the subject of its token |
 | 3 | `cluster-backup` | A [backup](recovery.md) through any node (`POST /v1/codeq/admin/cluster/backup`) | the node that leads every shard takes a backup, as at every version, and the others answer 503 with its name |
+| 4 | `worker-subscription-sweep` | The records of the [worker subscriptions](worker-subscriptions.md), which v0.9.0 does not have any more, are removed | what worker subscriptions have stored stays, because a node of v0.8.0 still uses it |
 
 The leader raises the version by itself, once every member of the Raft
 configuration, voter or not, reports a build that supports a higher one. It

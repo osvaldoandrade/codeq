@@ -19,7 +19,6 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/testutil/spans"
 	"github.com/osvaldoandrade/codeq/internal/webhookpolicy"
-	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // The tests in this file hold the services to the outbound policy: a
@@ -38,7 +37,7 @@ func denyPrivate(t *testing.T) *webhookpolicy.Policy {
 func TestCreateTaskRefusesAWebhookThePolicyDoesNotAllow(t *testing.T) {
 	ctx := context.Background()
 	stores := openPebbleStores(t)
-	svc := NewSchedulerService(stores.tasks, nil, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900, WithWebhookPolicy(denyPrivate(t)))
+	svc := NewSchedulerService(stores.tasks, nil, time.UTC, time.Now, 60, 50, 3, "fixed", 1, 900, WithWebhookPolicy(denyPrivate(t)))
 
 	for _, webhook := range []string{"http://127.0.0.1:9000/hook", "http://10.0.0.5/hook", "http://169.254.169.254/latest", "http://[::1]/hook"} {
 		task, err := svc.CreateTask(ctx, "render", `{}`, 0, webhook, 3, "", "", "", time.Time{}, 0, scopeTenantA)
@@ -57,26 +56,6 @@ func TestCreateTaskRefusesAWebhookThePolicyDoesNotAllow(t *testing.T) {
 		if _, err := svc.CreateTask(ctx, "render", `{}`, 0, webhook, 3, "", "", "", time.Time{}, 0, scopeTenantA); err != nil {
 			t.Errorf("create with webhook %q: %v", webhook, err)
 		}
-	}
-}
-
-func TestSubscriptionRefusesACallbackThePolicyDoesNotAllow(t *testing.T) {
-	ctx := context.Background()
-	stores := openPebbleStores(t)
-	svc := NewSubscriptionService(stores.subs, denyPrivate(t))
-
-	sub, err := svc.Create(ctx, scopeTenantA, "http://192.168.1.10/notify", []domain.Command{"render"}, "", "", 60, 0)
-	if sub != nil || !webhookpolicy.IsDenied(err) {
-		t.Fatalf("create = %+v, %v; want a refusal by the policy", sub, err)
-	}
-	if stores.subs.HasActive(ctx, "render", scopeTenantA) {
-		t.Fatal("a refused subscription was stored")
-	}
-	if _, err := svc.Create(ctx, scopeTenantA, "not-a-url", []domain.Command{"render"}, "", "", 60, 0); !errors.Is(err, errInvalidCallbackURL) {
-		t.Fatalf("malformed callback: %v", err)
-	}
-	if _, err := svc.Create(ctx, scopeTenantA, "https://worker.example.com/notify", []domain.Command{"render"}, "", "", 60, 0); err != nil {
-		t.Fatalf("allowed callback: %v", err)
 	}
 }
 

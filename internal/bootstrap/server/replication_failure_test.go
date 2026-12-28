@@ -210,14 +210,14 @@ func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicated
 	queueStates, err := pebblestore.OpenQueueStateStore(db)
 	must(err)
 	discard, broken := slog.New(slog.DiscardHandler), &failingRaft{}
-	scheduler := services.NewSchedulerService(tasks, nil, nil, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900,
+	scheduler := services.NewSchedulerService(tasks, nil, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900,
 		services.WithCancellation(func() error { return nil }))
 	app := &Application{
 		Config:        &config.Config{},
 		Engine:        (&pebbleRuntime{cfg: &config.Config{}, logger: discard}).httpEngine(),
 		Scheduler:     scheduler,
 		Results:       services.NewResultsService(pebblestore.NewResultRepository(db, time.UTC), nil, nil, discard, time.Now, time.UTC),
-		Queues:        queuesapp.NewService(queueStates, tasks, nil, func() error { return nil }, discard, time.Now),
+		Queues:        queuesapp.NewService(queueStates, tasks, func() error { return nil }, discard, time.Now),
 		Topics:        topicsapp.NewService(pebblestore.NewTopicStore(db), time.Now),
 		Schedules:     schedulesapp.NewService(pebblestore.NewScheduleStore(db), schedulesapp.ParseCron, time.Now, schedulesapp.WithTasks(scheduler)),
 		Audit:         auditapp.NewTrail(pebblestore.NewAuditStore(db), func() bool { return true }, time.Now, discard),

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
-	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -79,11 +78,9 @@ func TestBatchSubmitFiresCallbackPerItem(t *testing.T) {
 func TestNackTerminalFiresCallback(t *testing.T) {
 	stores := openPebbleStores(t)
 	taskRepo := stores.tasks
-	mockSubRepo := &mockSubscriptionRepo{}
-	notifier := NewNotifierService(mockSubRepo, nil, "test-secret", 5, nil, ratelimit.Bucket{}, nil)
 	cb := &captureCallback{}
 	// maxAttemptsDefault=1 so the first Nack lands the task in DLQ.
-	svc := NewSchedulerService(taskRepo, notifier, cb, time.UTC, time.Now, 60, 50, 1, "exp_full_jitter", 5, 900)
+	svc := NewSchedulerService(taskRepo, cb, time.UTC, time.Now, 60, 50, 1, "exp_full_jitter", 5, 900)
 
 	created, err := svc.CreateTask(context.Background(), domain.CmdGenerateMaster, `{"k":1}`, 0, "https://hook.example/x", 1, "", "", "", time.Time{}, 0, "")
 	if err != nil {
@@ -121,11 +118,9 @@ func TestNackTerminalFiresCallback(t *testing.T) {
 func TestNackNonTerminalDoesNotFireCallback(t *testing.T) {
 	stores := openPebbleStores(t)
 	taskRepo := stores.tasks
-	mockSubRepo := &mockSubscriptionRepo{}
-	notifier := NewNotifierService(mockSubRepo, nil, "test-secret", 5, nil, ratelimit.Bucket{}, nil)
 	cb := &captureCallback{}
 	// maxAttempts=5; first Nack should retry, not DLQ.
-	svc := NewSchedulerService(taskRepo, notifier, cb, time.UTC, time.Now, 60, 50, 5, "exp_full_jitter", 5, 900)
+	svc := NewSchedulerService(taskRepo, cb, time.UTC, time.Now, 60, 50, 5, "exp_full_jitter", 5, 900)
 
 	created, _ := svc.CreateTask(context.Background(), domain.CmdGenerateMaster, `{"k":1}`, 0, "https://hook.example/y", 5, "", "", "", time.Time{}, 0, "")
 	_, _, _ = svc.ClaimTask(context.Background(), "w1", []domain.Command{domain.CmdGenerateMaster}, 30, 0, "")

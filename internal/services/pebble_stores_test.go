@@ -11,7 +11,6 @@ import (
 type pebbleStores struct {
 	tasks   repository.TaskRepository
 	results repository.ResultRepository
-	subs    repository.SubscriptionRepository
 }
 
 func openPebbleStores(t *testing.T) pebbleStores {
@@ -37,6 +36,5 @@ func openPebbleStoresWith(t *testing.T, backoffPolicy string) pebbleStores {
 	return pebbleStores{
 		tasks:   tasks,
 		results: pebblestore.NewResultRepository(db, time.UTC),
-		subs:    pebblestore.NewSubscriptionRepository(db, time.UTC),
 	}
 }
