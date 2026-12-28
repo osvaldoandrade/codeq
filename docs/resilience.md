@@ -59,7 +59,17 @@ windows that only exist while a message is on its way.
   finds some of them waiting, some in the hands of a worker and some finished.
   A cancel is sent again while its outcome is unknown, and one in four once
   more, with another reason, after it was acknowledged.
-- Eight worker loops under four worker identities claim with long-poll and
+- One producer creates four to six tasks at a time with a common
+  [`concurrencyKey`](dispatch-limits.md#tasks-that-share-a-key), of which two may
+  run at once. There are three such keys, and the producers who cancel use them
+  too.
+- Three producers fill an [ordered](dispatch-limits.md#tasks-in-order) queue, each
+  with a key of its own. They wait for the answer to one create before they send
+  the next, and send three in a row, so that a task that fails or comes back has
+  others behind it. Half of the tasks that a worker nacks there wait four seconds
+  for their next delivery, longer than an election takes: the new leader must not
+  hand out the ones behind them.
+- Twelve worker loops under four worker identities claim with long-poll and
   then complete, fail, nack or abandon the task, or stop answering so the
   lease expires. Some of those come back after the lease is gone and submit
   a result anyway, and some finish just as their lease runs out. Some send
@@ -69,9 +79,10 @@ windows that only exist while a message is on its way.
 - Two schedules with `@every 1s` enqueue into a command of their own each: one
   with the defaults, and one with `catchUp` `all`, which has to make up for
   every slot that came while nobody led ([schedules](schedules.md)).
-- An operator pauses one of three queues, all but the one of the second schedule,
-  sends the pause again after half a second to two seconds, resumes the queue and
-  picks the next one. The producers do not know and go on.
+- An operator pauses one of four queues, all but the one of the second schedule and
+  the one with the limited keys, sends the pause again after half a second to two
+  seconds, resumes the queue and picks the next one. The producers do not know and
+  go on.
 
 A client counts only a 2xx as an acknowledgement. 403, 404, 409 and a
 `503 feature_unavailable`, the answer of a cluster that does not offer the
@@ -102,6 +113,7 @@ from every node's own store, and checks:
 | I9 | Failures are honest | no request is answered `400` or `500`: all of them are valid, so what a fault causes is a `502`, `503` or `504`; a create of which every copy was refused, `leader_unavailable` included, made no task |
 | I10 | A paused queue hands out nothing | no task of a queue is delivered while the queue certainly is paused; an acknowledged pause lasts until somebody resumes the queue |
 | I11 | A cancel holds | after an acknowledged cancel no claim returns the task; when the answer says `CANCELLED`, the task was under no valid lease and ends that way; when it shows a request, the request stays on the task, every later heartbeat tells the worker of it, and without a result from the worker the task ends `CANCELLED`; nothing ends `CANCELLED` that nobody cancelled; a cancel finds every task whose create was acknowledged before |
+| I12 | A concurrency key holds | no task is delivered while as many others of its key certainly are in progress as its limit allows, which is one in the ordered queue; the ordered queue delivers no task of a key before an earlier one has ended, where the create of the earlier one was answered before the other was sent |
 
 "Certainly" matters for I2: delivery is at least once, so a second delivery
 after a lease expired or was given back is correct. The checker flags a
@@ -116,6 +128,13 @@ was paused all the time between them, and only then does the checker look for a
 delivery: one that was asked for and answered in that time, or whose lease the
 server began in it.
 
+And it matters for I12. A task counts as in progress from the answer to its claim
+until its worker sends something that may end the lease, or until the lease may have
+run out. A late result for an earlier delivery ends the lease too when the same
+worker has the task again, because the server knows a worker by its name. That an
+earlier task had not ended is certain when the server accepts something for it
+later: a claim, a heartbeat, a nack, an abandon or a result.
+
 The checker (`chaos.Check`) is a pure function of the history and the final
 state. Its unit tests feed it one valid run and one run per rule, among them
 an acknowledged task that no node can read afterwards: what a server that
@@ -123,9 +142,11 @@ acknowledges before it commits would leave behind. After every scenario that
 passes, the harness also damages a copy of what it recorded and requires the
 checker to notice: it removes an acknowledged task from the final state, gives a
 slot of the second schedule a second task, moves a delivery into one of the
-pauses, and lets a worker claim a task after its cancel. A scenario in which no
-pause was acknowledged twice, or no waiting task was cancelled, fails, unless the
-cluster refuses such requests to the end.
+pauses, lets a worker claim a task after its cancel, hands out one task of a
+concurrency key too many, and one of the ordered queue too early. A scenario in
+which no pause was acknowledged twice, or no waiting task was cancelled, fails,
+unless the cluster refuses such requests to the end. So does one that handed out no
+task with a concurrency key, or no two of one key of the ordered queue.
 
 ## Scenarios
 

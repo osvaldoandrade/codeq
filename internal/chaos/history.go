@@ -103,6 +103,10 @@ type Task struct {
 	// task in the hands of a worker.
 	CancelRequestedAt string `json:"cancelRequestedAt,omitempty"`
 	CancelReason      string `json:"cancelReason,omitempty"`
+	// ConcurrencyKey and ConcurrencyLimit are what the server knows of them. A
+	// release before v0.7.0 ignores those of a create.
+	ConcurrencyKey   string `json:"concurrencyKey,omitempty"`
+	ConcurrencyLimit int    `json:"concurrencyLimit,omitempty"`
 }
 
 // same reports whether two views describe the same stored task.
