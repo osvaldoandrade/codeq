@@ -51,11 +51,8 @@ import (
 )
 
 const (
-	// httpShutdownTimeout bounds the wait for requests in flight when the
-	// server stops.
-	httpShutdownTimeout = 10 * time.Second
 	// closeTimeout bounds the flush of buffered spans and the stop of the
-	// gRPC streams before the stores close.
+	// gRPC streams when the server cannot listen for HTTP and closes again.
 	closeTimeout = 5 * time.Second
 	// readHeaderTimeout bounds how long a client may take to send its
 	// request headers.
@@ -72,16 +69,13 @@ type options struct {
 	cfg      *config.Config
 	producer auth.Validator
 	worker   auth.Validator
-	// drain is how long the requests in flight get to finish when the
-	// server stops. Tests shorten it.
-	drain time.Duration
 	// listening, when set, receives the listener of the HTTP API before
 	// it serves. Tests use it to serve on port 0.
 	listening func(net.Listener)
 }
 
 func newOptions(opts []Option) *options {
-	o := &options{drain: httpShutdownTimeout}
+	o := &options{}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(o)
@@ -125,11 +119,14 @@ func WithWorkerValidator(v auth.Validator) Option {
 }
 
 // Run starts a codeQ server and serves until ctx is canceled or the process
-// receives SIGINT or SIGTERM. It then stops accepting requests, ends a backup
-// that is being sent, waits up to ten seconds for the other requests in flight
-// and closes the connections of those that are still not done, flushes buffered
-// trace spans, closes the stores and returns nil. When ctx is already done, Run
-// returns nil without starting anything.
+// receives SIGINT or SIGTERM. It then lets the clients go: the server says that
+// it is not ready, the streams report what they have in progress, a backup that is
+// being sent ends, another node of the cluster takes over the shards, and the
+// requests in flight end. After that it closes the stores and returns nil. All of it
+// takes shutdown.gracePeriodSeconds at most, and a server without other nodes and
+// streams stops at once. A second signal ends every wait, and a third one the
+// process. When the stores are not closed in time, Run returns an error. When ctx is
+// already done, Run returns nil without starting anything.
 //
 // Unless WithConfig is given, the configuration is the file named by
 // CODEQ_CONFIG_PATH, if any, overlaid by the environment and the defaults
@@ -147,10 +144,10 @@ func WithWorkerValidator(v auth.Validator) Option {
 // (it joins everything that is wrong with it, a config.RemovedKeyError for a
 // setting that no longer exists included), when the server cannot be built,
 // which includes a certificate that cannot be read, and when the HTTP listener
-// cannot be opened or fails. It also stops, in the same way, and returns the
-// reason when the node cannot stay in its Raft cluster: its data belongs to
-// another cluster, or the cluster has been upgraded past what this build
-// supports. Everything Run opened is closed before it returns.
+// cannot be opened or fails. It also stops, and waits only for the requests in
+// flight, and returns the reason when the node cannot stay in its Raft cluster: its
+// data belongs to another cluster, or the cluster has been upgraded past what this
+// build supports. Everything Run opened is closed before it returns.
 func Run(ctx context.Context, opts ...Option) error {
 	if ctx.Err() != nil {
 		return nil
@@ -187,79 +184,66 @@ func Run(ctx context.Context, opts ...Option) error {
 		closeApplication(ctx, app)
 		return fmt.Errorf("http server: %w", err)
 	}
-	// The deferred calls run in reverse: the profiling listener closes, the
-	// application closes, and only then are the signals released, so a
-	// second signal during the shutdown does not kill the process halfway
-	// through it.
-	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	defer closeApplication(ctx, app)
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(signals)
 	defer startPprof()()
 	if o.listening != nil {
 		o.listening(lis)
 	}
-	ctx, fatal := untilFatal(ctx, app.Fatal)
-	if err := serve(ctx, srv, lis, o.drain); err != nil {
-		return err
-	}
-	return fatal()
+	return serve(ctx, srv, lis, app, signals)
 }
 
-// untilFatal returns a context that also ends when reason delivers an error,
-// and a function that returns that error once the context has ended, or nil
-// when it ended for another reason.
-func untilFatal(ctx context.Context, reason <-chan error) (context.Context, func() error) {
-	ctx, cancel := context.WithCancel(ctx)
-	received := make(chan error, 1)
-	go func() {
-		defer cancel()
-		select {
-		case err := <-reason:
-			received <- fmt.Errorf("server stopped: %w", err)
-		case <-ctx.Done():
-			received <- nil
-		}
-	}()
-	return ctx, func() error {
-		cancel()
-		return <-received
-	}
-}
-
-// serve answers requests on lis, with TLS when srv has a certificate, until
-// ctx ends, then stops accepting and gives the requests in flight up to drain
-// to finish. It returns once srv has stopped serving, so the listener is
-// closed by then.
-func serve(ctx context.Context, srv *http.Server, lis net.Listener, drain time.Duration) error {
+// serve answers requests on lis, with TLS when srv has a certificate, until the
+// server is told to stop or cannot go on. It returns once the application is closed, and
+// lis with it.
+func serve(ctx context.Context, srv *http.Server, lis net.Listener, app *bootstrap.Application, signals chan os.Signal) error {
 	accept := srv.Serve
 	if srv.TLSConfig != nil {
 		accept = func(lis net.Listener) error { return srv.ServeTLS(lis, "", "") }
 	}
 	served := make(chan error, 1)
-	go func() { served <- accept(lis) }()
-	var err error
-	returned := false
+	go func() {
+		served <- accept(lis)
+		close(served)
+	}()
+	// The reason to stop can be there before accept has begun. Then srv does not know lis
+	// when it shuts down, and accept closes it.
+	defer func() { <-served }()
+	var why string
+	var failed error
 	select {
-	case err = <-served:
-		// It returns before Shutdown only when the listener failed.
-		returned = true
 	case <-ctx.Done():
+		why = "the context of the server has ended"
+	case s := <-signals:
+		why = s.String()
+	case err := <-served:
+		// It returns before the server stops only when the listener failed.
+		failed = fmt.Errorf("http server: %w", err)
+	case err := <-app.Fatal:
+		failed = fmt.Errorf("server stopped: %w", err)
 	}
-	drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), drain)
+	hurry, cancel := untilSignal(signals)
 	defer cancel()
-	if srv.Shutdown(drainCtx) != nil {
-		// The wait is over. Closing the connections that are still open
-		// cancels their requests, so no handler goes on using the stores
-		// that close next.
-		_ = srv.Close()
+	if failed != nil {
+		return errors.Join(failed, app.Shutdown(hurry, srv, failed.Error()))
 	}
-	if !returned {
-		err = <-served
-	}
-	if err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return fmt.Errorf("http server: %w", err)
-	}
-	return nil
+	return app.Drain(hurry, srv, why)
+}
+
+// untilSignal returns a context that ends with the next signal. The one after that
+// ends the process, as it does in a program that does not listen for it.
+func untilSignal(signals chan os.Signal) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		select {
+		case <-signals:
+			signal.Stop(signals)
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
 }
 
 // config returns the configuration to serve. Like config.Check, it returns
@@ -322,9 +306,8 @@ func setMemoryLimit(cfg *config.Config) {
 		mem.LimitBytes, mem.LimitSource, mem.GoLimitBytes, mem.GoLimitSource)
 }
 
-// closeApplication flushes the trace exporter and closes the gRPC streams,
-// Raft and the stores. It runs once the HTTP server has stopped, so the
-// spans of the last requests are included.
+// closeApplication closes an application that never served: the streams, Raft and
+// the stores.
 func closeApplication(ctx context.Context, app *bootstrap.Application) {
 	if app.TracingShutdown == nil {
 		return

@@ -1,8 +1,8 @@
 // Package readiness decides whether this node can serve its role. The wiring
 // registers one named check per condition (storage, Raft) and the HTTP layer
 // reports the outcome on GET /readyz and GET /healthz. SetDraining makes the
-// node unready whatever its checks say; it is there for a graceful shutdown,
-// and nothing calls it yet.
+// node unready whatever its checks say: it is the first thing that a node does
+// when it is told to stop.
 package readiness
 
 import (

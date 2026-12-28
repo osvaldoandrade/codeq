@@ -43,6 +43,8 @@ type workload struct {
 	// longest time between two of them.
 	lastAck time.Time
 	longest time.Duration
+	// twice has the creates that failed again when they were repeated once.
+	twice []string
 }
 
 // startWorkload starts two producers and two workers, and waits until tasks go
@@ -98,14 +100,15 @@ func (l *workload) post(ctx context.Context, url string, body any, out any) int 
 }
 
 // insist sends a request to one node after the other until one of them gives an
-// answer that counts.
-func (l *workload) insist(ctx context.Context, first int, path string, body any, counts func(status int) bool) {
-	for i := first; ctx.Err() == nil; i++ {
-		if counts(l.post(ctx, l.urls[i%len(l.urls)]+path, body, nil)) {
-			return
+// answer that counts, and returns how many have not.
+func (l *workload) insist(ctx context.Context, first int, path string, body any, counts func(status int) bool) (failed int) {
+	for ; ctx.Err() == nil; failed++ {
+		if counts(l.post(ctx, l.urls[(first+failed)%len(l.urls)]+path, body, nil)) {
+			break
 		}
 		pause(ctx)
 	}
+	return failed
 }
 
 // pause is the rhythm of the load. It keeps a client from asking a node that is
@@ -120,7 +123,7 @@ func pause(ctx context.Context) {
 func (l *workload) produce(ctx context.Context, producer int) {
 	for i := 0; ctx.Err() == nil; i++ {
 		id := fmt.Sprintf("load-%d-%d", producer, i)
-		l.insist(ctx, i, pathTasks, map[string]any{keyCommand: loadCommand, keyPayload: i, fwdTaskID: id}, func(status int) bool {
+		failed := l.insist(ctx, i, pathTasks, map[string]any{keyCommand: loadCommand, keyPayload: i, fwdTaskID: id}, func(status int) bool {
 			if status != http.StatusAccepted {
 				return false
 			}
@@ -131,6 +134,11 @@ func (l *workload) produce(ctx context.Context, producer int) {
 			l.lastAck = time.Now()
 			return true
 		})
+		if failed > 1 {
+			l.mu.Lock()
+			l.twice = append(l.twice, id)
+			l.mu.Unlock()
+		}
 		pause(ctx)
 	}
 }
@@ -186,6 +194,14 @@ func (l *workload) measure() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.longest, l.lastAck = 0, time.Now()
+}
+
+// failedTwice returns the creates that were not acknowledged when they were repeated
+// once, on another node.
+func (l *workload) failedTwice() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.twice)
 }
 
 func (l *workload) gap() time.Duration {

@@ -70,11 +70,15 @@ type Application struct {
 	Members clusterhttp.Service
 	// downloads is the context of the answers that go on for as long as their client
 	// reads, also of those that this node passes on from the leader.
-	downloads       context.Context
-	endDownloads    context.CancelFunc
+	downloads    context.Context
+	endDownloads context.CancelFunc
+	// TracingShutdown closes everything but the HTTP server, at once. Drain and
+	// Shutdown end with it.
 	TracingShutdown func(context.Context) error
+	// drain is what Drain and Shutdown do.
+	drain *drain
 	// Readiness decides GET /readyz and GET /healthz: the storage check, the
-	// Raft check in Raft mode, and a draining flag that nothing sets yet.
+	// Raft check in Raft mode, and whether the node stops (Drain).
 	Readiness *readiness.State
 	// Metrics holds the collectors that describe this node, and not the whole
 	// process: its Raft groups. GET /metrics serves them with the others.
