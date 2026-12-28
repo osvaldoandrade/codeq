@@ -217,6 +217,11 @@ func runUpgrade(t *testing.T, schedules, env []string, steps func(u *upgrade)) {
 				u.start, u.goBack = report.Max, report.Max
 				u.awaitVersion(report.Max)
 			}
+			// A previous release that orders a queue has the ordered queue from the
+			// start, so that the old and the new nodes work on it together.
+			if u.start >= clusterversion.ConcurrencyKeys.Since() && !u.createOrdered() {
+				return
+			}
 			if u.phase("three nodes of the previous release") {
 				steps(u)
 			}
@@ -467,6 +472,14 @@ func (u *upgrade) createTheRest() bool {
 			u.problem("%v", err)
 			return false
 		}
+	}
+	return u.ordered || u.createOrdered()
+}
+
+// createOrdered creates the ordered queue.
+func (u *upgrade) createOrdered() bool {
+	if !u.ok() {
+		return false
 	}
 	if err := u.orderQueue(); err != nil {
 		u.problem("%v", err)
