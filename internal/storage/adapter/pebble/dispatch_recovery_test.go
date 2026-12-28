@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -135,5 +136,32 @@ func TestRequeueExpiredWithoutMemoryLeaseRequeues(t *testing.T) {
 	}
 	if _, ok := db.Leases.Get(task.ID); ok {
 		t.Fatal("memory lease survived requeue")
+	}
+}
+
+// The keys of a store have commands in lower case. A server that starts learns from
+// the tasks how their producers spell them, so a queue keeps its name in the metrics.
+func TestTheMetricsSpellACommandAsItsProducerDoes(t *testing.T) {
+	t.Parallel()
+	const cmd, name = domain.Command("SPELLED_BY_ITS_PRODUCER"), "spelled_by_its_producer"
+	db := openTestDB(t)
+	body, err := json.Marshal(domain.Task{ID: "stored", Command: cmd, TenantID: countTenant, Status: domain.StatusPending, UpdatedAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kv := range [][2][]byte{{KeyTask("stored"), body}, {KeyPending(cmd, countTenant, 0, 2, "stored"), nil}, {KeyPending("without-a-task", countTenant, 0, 1, "gone"), nil}} {
+		if err := db.Raw().Set(kv[0], kv[1], nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	NewTaskRepository(db, time.UTC, "fixed", 1, 5)
+	if label, known := metrics.CommandOf(name); label != string(cmd) || !known {
+		t.Errorf("the queue %s has the label %q, %v", name, label, known)
+	}
+	if label := metrics.Command(name); label != string(cmd) {
+		t.Errorf("a worker that spells the command otherwise counts under %q", label)
+	}
+	if label, known := metrics.CommandOf("without-a-task"); known {
+		t.Errorf("an entry that leads to no task taught the label %q", label)
 	}
 }

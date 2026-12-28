@@ -17,6 +17,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
+// commandLabel is the label whose value matches in every spelling, see Total.
+const commandLabel = "command"
+
 // Samples is one scrape: the value of every series under its name and labels, as
 // the text format writes them.
 type Samples map[string]float64
@@ -64,6 +67,10 @@ func parse(tb testing.TB, resp *http.Response) Samples {
 
 // Total adds up the series called name whose labels include want. A histogram has
 // the names of the text format, such as x_seconds_count.
+//
+// A command matches however it is written. All spellings have one series, under the
+// one that the process met first, and in a test process that depends on the tests
+// that ran before. Values tells the spelling.
 func (s Samples) Total(name string, want map[string]string) float64 {
 	total := 0.0
 	for series, value := range s {
@@ -103,7 +110,8 @@ func labelsOf(series, name string) (map[string]string, bool) {
 
 func includes(labels, want map[string]string) bool {
 	for name, value := range want {
-		if got, ok := labels[name]; !ok || got != value {
+		got, ok := labels[name]
+		if !ok || got != value && (name != commandLabel || !strings.EqualFold(got, value)) {
 			return false
 		}
 	}

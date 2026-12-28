@@ -14,7 +14,8 @@ func TestSeriesAreFoundByTheirLabels(t *testing.T) {
 	labels := []string{"queue", "state"}
 	gauge := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "metric_test_tasks"}, labels)
 	histogram := prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "metric_test_seconds"}, labels)
-	for _, c := range []prometheus.Collector{gauge, histogram} {
+	runs := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "metric_test_runs"}, []string{commandLabel})
+	for _, c := range []prometheus.Collector{gauge, histogram, runs} {
 		if err := prometheus.Register(c); err != nil {
 			t.Fatal(err)
 		}
@@ -24,6 +25,7 @@ func TestSeriesAreFoundByTheirLabels(t *testing.T) {
 	gauge.WithLabelValues("a", "ready").Set(3)
 	gauge.WithLabelValues("a", "delayed").Set(4.5)
 	gauge.WithLabelValues(odd, "ready").Set(50)
+	runs.WithLabelValues("Render").Set(6)
 	histogram.WithLabelValues("a", "ready").Observe(1.5)
 	histogram.WithLabelValues("a", "delayed").Observe(2)
 	histogram.WithLabelValues(odd, "ready").Observe(100)
@@ -46,6 +48,9 @@ func TestSeriesAreFoundByTheirLabels(t *testing.T) {
 			if total != tc.total || count != tc.count || sum != tc.sum {
 				t.Errorf("%s, %v: total %v, count %v, sum %v, want %v, %v, %v", from, tc.want, total, count, sum, tc.total, tc.count, tc.sum)
 			}
+		}
+		if n := s.Total("metric_test_runs", map[string]string{commandLabel: "render"}); n != 6 {
+			t.Errorf("%s: %v runs of a command that is written in another way, want 6", from, n)
 		}
 		if queues := s.Values("metric_test_tasks", "queue"); !slices.Equal(queues, []string{"a", odd}) {
 			t.Errorf("%s: the queues are %q", from, queues)

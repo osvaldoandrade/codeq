@@ -3,6 +3,7 @@ package pebble
 import (
 	"log/slog"
 
+	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -50,6 +51,22 @@ func (r *TaskRepository) recoverQueues(count func(entry queuekey.Entry)) error {
 			r.leases.recoverHold(string(entry.ID), keyRef{queue: refOf(domain.Command(entry.Command), string(entry.Tenant)), name: note.key})
 		}
 	})
+}
+
+// learnSpelling tells the metrics how the producer of a task spells its command,
+// unless they know one. The keys of the store have the command in lower case, and so
+// would the metrics of a queue that nobody has used since the process started.
+func (d *DB) learnSpelling(entry queuekey.Entry) {
+	if _, known := metrics.CommandOf(string(entry.Command)); known {
+		return
+	}
+	body, err := d.Get(KeyTask(string(entry.ID)))
+	if err != nil {
+		return
+	}
+	if task, ok := decodeTask(body); ok {
+		metrics.Command(task.Command)
+	}
 }
 
 // encodeLease / parseLease / KeyLease retired in Phase 6 / M2 — lease

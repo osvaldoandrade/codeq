@@ -37,24 +37,40 @@ var commands = newBound(commandLabel)
 // it decides. Before the first one there is no bound.
 func SetMaxSeries(n int) { commands.max.Store(int64(n)) }
 
-// Command returns the value of the command label for cmd: the command as it is
-// spelled, or Other. Clients make up commands, so no metric takes one without
-// asking here.
+// Command returns the value of the command label for cmd, or Other. Clients make up
+// commands, so no metric takes one without asking here.
+//
+// The label is the command as it is spelled. A queue is the same in whatever case
+// clients write its command, so all of them have one label: the spelling that the
+// process met first.
 func Command(cmd domain.Command) string { return commands.label(string(cmd)) }
+
+// CommandOf is Command for the name of a queue in the keys of the store, which is in
+// lower case. It returns false for a command that the process has not met. It does
+// not take the name for the spelling, because the next client may have another one.
+func CommandOf(name string) (label string, known bool) {
+	if label, ok := commands.labelOf(name); ok || !commands.full() {
+		return label, ok
+	}
+	return Other, true
+}
 
 // bound keeps the number of series of a label finite whose values clients make
 // up. The first max values stand for themselves and all later ones for Other.
 // Nobody loses a place again, so a series means the same as long as the process
-// runs.
+// runs. Values that differ only in case are one.
 //
-// A lookup takes no lock and allocates nothing unless the value is new.
+// A lookup takes no lock, and it allocates nothing for the first spelling of a
+// value.
 type bound struct {
 	max    atomic.Int64
 	folded prometheus.Counter
 
-	known sync.Map // the values with a place, each with its label
-	// size is how many there are. adding guards both against two new values at
-	// once.
+	// labels has the label of every value with a place under the value in lower
+	// case, and spelled under its first spelling.
+	labels, spelled sync.Map
+	// size is how many labels there are. adding guards all of it against two new
+	// values at once.
 	size   atomic.Int64
 	adding sync.Mutex
 }
@@ -66,31 +82,61 @@ func newBound(label string) *bound {
 }
 
 func (b *bound) label(value string) string {
-	if label, ok := b.known.Load(value); ok {
+	if label, ok := b.spelled.Load(value); ok {
 		return label.(string)
 	}
-	if b.size.Load() < b.max.Load() {
-		b.add(value)
+	name := strings.ToLower(value)
+	if label, ok := b.labelOf(name); ok {
+		return label
 	}
-	// Somebody else may have given the last place to the same value.
-	if label, ok := b.known.Load(value); ok {
-		return label.(string)
+	if label, ok := b.add(name, value); ok {
+		return label
 	}
 	b.folded.Inc()
 	return Other
 }
 
-// add gives value a place, if there is one left.
-func (b *bound) add(value string) {
+// labelOf returns the label of the value that is name in lower case, if it has one.
+func (b *bound) labelOf(name string) (string, bool) {
+	if label, ok := b.labels.Load(name); ok {
+		return label.(string), true
+	}
+	return "", false
+}
+
+func (b *bound) full() bool { return b.size.Load() >= b.max.Load() }
+
+// add gives value, which is name in lower case, a place and returns its label. It
+// returns false when there is no place left.
+func (b *bound) add(name, value string) (string, bool) {
+	if b.full() {
+		return "", false
+	}
 	b.adding.Lock()
 	defer b.adding.Unlock()
-	if b.size.Load() >= b.max.Load() {
-		return
+	if label, ok := b.labelOf(name); ok || b.full() {
+		return label, ok
 	}
-	// value can be a piece of a decoded task, which the label would keep in
-	// memory with its payload.
-	value = strings.Clone(value)
-	if _, there := b.known.LoadOrStore(value, value); !there {
-		b.size.Add(1)
-	}
+	// Both can be a piece of a decoded task, which the maps would keep in memory
+	// with its payload.
+	name, value = strings.Clone(name), strings.Clone(value)
+	label := validLabel(value)
+	b.labels.Store(name, label)
+	b.spelled.Store(value, label)
+	b.size.Add(1)
+	return label, true
+}
+
+// validLabel returns value as a label can have it. The client library panics over
+// one that is no UTF-8.
+func validLabel(value string) string { return strings.ToValidUTF8(value, "\uFFFD") }
+
+// all returns every label in use, without Other.
+func (b *bound) all() []string {
+	var labels []string
+	b.labels.Range(func(_, label any) bool {
+		labels = append(labels, label.(string))
+		return true
+	})
+	return labels
 }

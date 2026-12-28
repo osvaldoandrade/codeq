@@ -213,6 +213,9 @@ The first `metrics.maxSeries` commands that a server meets have series of their 
 and all others count together under the command `_other`, which no task can have.
 After a restart the places are free again.
 
+A queue is the same whether its command is written in upper or lower case. The
+metrics have it as the server saw it first.
+
 `codeq_metrics_folded_total{label="command"}` counts how often something went to
 `_other`. When it grows, look at the commands. Often they contain something that is
 different for every task, such as an ID, which belongs into the payload or the

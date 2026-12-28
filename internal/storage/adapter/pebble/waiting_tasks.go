@@ -284,6 +284,7 @@ func (s *shardCount) recount(scan func(count func(entry queuekey.Entry)) error) 
 		if n == nil {
 			n = &WaitingCount{}
 			found[queueRef{cmd: domain.Command(cmd), tenant: string(tenant)}] = n
+			s.db.learnSpelling(entry)
 		}
 		n.add(entry.State == domain.QueueStateDelayed, 1)
 	})

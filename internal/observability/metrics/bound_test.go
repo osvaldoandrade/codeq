@@ -1,9 +1,12 @@
 package metrics
 
 import (
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
+
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/metric"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -13,6 +16,12 @@ func testBound(label string, limit int64) *bound {
 	b := newBound(label)
 	b.max.Store(limit)
 	return b
+}
+
+// folded is how often a value of a label had to count under Other.
+func folded(t *testing.T, label string) float64 {
+	t.Helper()
+	return metric.Process(t).Total("codeq_metrics_folded_total", map[string]string{"label": label})
 }
 
 func TestTheFirstValuesOfABoundedLabelKeepTheirSeries(t *testing.T) {
@@ -26,8 +35,8 @@ func TestTheFirstValuesOfABoundedLabelKeepTheirSeries(t *testing.T) {
 			t.Fatalf("%q counts under %q, want %q", step.value, got, step.want)
 		}
 	}
-	if folded := metric.Process(t).Total("codeq_metrics_folded_total", map[string]string{"label": name}); folded != 3 {
-		t.Errorf("%v values were folded, want 3", folded)
+	if n := folded(t, name); n != 3 {
+		t.Errorf("%v values were folded, want 3", n)
 	}
 
 	// A server with a higher bound makes room for more.
@@ -39,6 +48,43 @@ func TestTheFirstValuesOfABoundedLabelKeepTheirSeries(t *testing.T) {
 	b.max.Store(1)
 	if a, d := b.label("a"), b.label("d"); a != "a" || d != Other {
 		t.Errorf("with a lower bound, a counts under %q and d under %q", a, d)
+	}
+}
+
+// The store knows a command in lower case only, and clients may differ in how they
+// write it. All of it is one queue and has one label, which takes one place.
+func TestTheSpellingsOfAValueHaveOneLabel(t *testing.T) {
+	t.Parallel()
+	b := testBound("spellings", 2)
+	if _, known := b.labelOf("render"); known {
+		t.Error("a value has a label that nobody has used")
+	}
+	for _, step := range []struct{ value, want string }{
+		{"Render", "Render"}, {"render", "Render"}, {"RENDER", "Render"}, {"scan", "scan"}, {"Scan", "scan"}, {"mail", Other}, {"rendeR", "Render"},
+	} {
+		if got := b.label(step.value); got != step.want {
+			t.Errorf("%q counts under %q, want %q", step.value, got, step.want)
+		}
+	}
+	if label, known := b.labelOf("render"); label != "Render" || !known {
+		t.Errorf("the queue render has the label %q, %v", label, known)
+	}
+	if labels := slices.Sorted(slices.Values(b.all())); !slices.Equal(labels, []string{"Render", "scan"}) {
+		t.Errorf("the labels are %q", labels)
+	}
+}
+
+// Before v0.6.0 a command could be anything. The client library panics over a label
+// that is no UTF-8.
+func TestALabelIsUTF8(t *testing.T) {
+	t.Parallel()
+	b := testBound("bytes", 5)
+	gauge := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "bound_test_bytes"}, []string{"bytes"})
+	for range 2 {
+		gauge.WithLabelValues(b.label("caf\xe9")).Inc()
+	}
+	if got := b.label("caf\xe9"); got != "caf\uFFFD" {
+		t.Errorf("the label is %q", got)
 	}
 }
 
