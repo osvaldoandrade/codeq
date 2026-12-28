@@ -2,6 +2,7 @@ package schedules
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"math"
 	"time"
@@ -127,10 +128,9 @@ func NewService(store Store, parse schedule.Parser, now func() time.Time, opts .
 	return s
 }
 
-// Upsert creates or reconciles a schedule idempotently. A webhook the
-// outbound policy refuses fails with the policy's error before anything is
-// stored: the schedule would create tasks whose callbacks could never be
-// delivered.
+// Upsert creates or reconciles a schedule idempotently. It stores none whose
+// tasks the server would refuse. A stored schedule can always be paused, whatever
+// has changed since: see onlyPauses.
 func (s *Service) Upsert(ctx context.Context, tenantID, name string, spec schedule.Spec) (schedule.Schedule, bool, error) {
 	desired, err := schedule.New(tenantID, name, spec, s.parse, s.now())
 	if err != nil {
@@ -139,18 +139,44 @@ func (s *Service) Upsert(ctx context.Context, tenantID, name string, spec schedu
 	if err := s.requireUpgraded(newerPart(name, desired.Spec)); err != nil {
 		return schedule.Schedule{}, false, err
 	}
-	if err := s.checkInterval(desired.Spec); err != nil {
-		return schedule.Schedule{}, false, err
+	pauses, err := s.onlyPauses(ctx, desired)
+	if err == nil && !pauses {
+		err = s.checkTasks(ctx, desired)
 	}
-	if s.webhooks != nil && desired.Spec.Webhook != "" {
-		if err := s.webhooks.Check(desired.Spec.Webhook); err != nil {
-			return schedule.Schedule{}, false, err
-		}
-	}
-	if err := s.checkQueue(ctx, desired); err != nil {
+	if err != nil {
 		return schedule.Schedule{}, false, err
 	}
 	return s.store.Upsert(ctx, desired)
+}
+
+// onlyPauses reports whether desired is what is stored, except that it is paused. The
+// limits, the outbound policy and the topic may have changed since it was stored. They
+// are no reason to refuse this: a paused schedule creates no tasks.
+func (s *Service) onlyPauses(ctx context.Context, desired schedule.Schedule) (bool, error) {
+	if !desired.Spec.Paused {
+		return false, nil
+	}
+	stored, err := s.store.Current(ctx, desired.TenantID, desired.Name)
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil
+	}
+	stored.Spec.Paused = true
+	return schedule.SameSpec(stored.Spec, desired.Spec), err
+}
+
+// checkTasks refuses a schedule that fires too often, or whose tasks would be
+// refused. A webhook that the outbound policy does not allow is among the reasons,
+// because the callbacks could never be delivered.
+func (s *Service) checkTasks(ctx context.Context, desired schedule.Schedule) error {
+	if err := s.checkInterval(desired.Spec); err != nil {
+		return err
+	}
+	if s.webhooks != nil && desired.Spec.Webhook != "" {
+		if err := s.webhooks.Check(desired.Spec.Webhook); err != nil {
+			return err
+		}
+	}
+	return s.checkQueue(ctx, desired)
 }
 
 // checkInterval refuses a rule that fires more often than the server allows. It
