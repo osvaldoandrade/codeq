@@ -371,6 +371,44 @@ func TestResults(t *testing.T) {
 	}
 }
 
+// A task can end without a result from a worker. Whoever waits for it hears of that at
+// once: the server holds the request for longer than this test takes.
+func TestATaskThatEndsWithoutAResult(t *testing.T) {
+	for name, connect := range transports {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := startServer(t)
+			c := s.client(connect, producerclient.Config{})
+			for want, end := range map[domain.TaskStatus]func(id string) error{
+				domain.StatusFailed: func(id string) error {
+					s.claim() // the only attempt
+					s.Call(http.MethodPost, "/tasks/"+id+"/nack", `{"reason":"no answer"}`, nil)
+					return nil
+				},
+				domain.StatusCancelled: func(id string) error {
+					_, err := c.Cancel(t.Context(), id, "a new order")
+					return err
+				},
+			} {
+				id := s.produce(c, producerclient.CreateRequest{MaxAttempts: 1})
+				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+				var record *domain.ResultRecord
+				var err error
+				ended := make(chan struct{})
+				go func() { defer close(ended); record, err = c.WaitResult(ctx, id) }()
+				if err := end(id); err != nil {
+					t.Fatal(err)
+				}
+				<-ended
+				cancel()
+				if !errors.Is(err, producerclient.ErrNotCompleted) || record.Status != want {
+					t.Errorf("WaitResult returned %+v, %v for a task that is %s", record, err, want)
+				}
+			}
+		})
+	}
+}
+
 // Close ends the calls that go on, and no call begins after it.
 func TestClose(t *testing.T) {
 	for name, connect := range transports {
