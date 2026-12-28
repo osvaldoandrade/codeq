@@ -77,6 +77,9 @@ type modelNode struct {
 	deaf    bool
 	lag     int
 	joining bool
+	// lost says that the node has lost its data directory while it was a member. The
+	// others count its vote until it is removed.
+	lost bool
 	// admitted lets a node that waits to be added take part in the groups. It
 	// lasts as long as the process.
 	admitted bool
@@ -232,6 +235,29 @@ func (m *model) restart(id string) {
 	m.replicate()
 }
 
+// lose takes away the data directory of a node, which is back at once and waits to be
+// added. If it led the first group, that one has another leader by then. The others
+// take the node for the leader of its other groups for another second.
+func (m *model) lose(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := m.nodes[id]
+	n.lost, n.joining, n.admitted, n.cluster, n.losses = true, true, false, "", nil
+	n.holds, n.members = make([]uint64, len(m.groups)), make([][]core.Server, len(m.groups))
+	if m.groups[0].leader == id {
+		m.elect(0)
+	}
+	time.AfterFunc(time.Second, func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		for i, g := range m.groups {
+			if g.leader == id {
+				m.elect(i)
+			}
+		}
+	})
+}
+
 // move gives a group another leader. The old one goes on running.
 func (m *model) move(group int) {
 	m.mu.Lock()
@@ -330,7 +356,7 @@ func (m *model) check(step core.Step) {
 				if s.Voter {
 					votes++
 				}
-				if s.Voter && !n.down && !n.deaf && n.holds[i] < g.last {
+				if s.Voter && !n.down && !n.deaf && !n.lost && n.holds[i] < g.last {
 					m.t.Errorf("after %+v %s votes in group %d and has not caught up with it", step, id, i)
 				}
 			}
@@ -338,7 +364,7 @@ func (m *model) check(step core.Step) {
 				m.t.Errorf("after %+v %s leads group %d without a vote", step, id, i)
 			}
 		}
-		if votes > 0 && (memberOf != len(m.groups) || n.joining) {
+		if votes > 0 && (memberOf != len(m.groups) || n.joining && !n.lost) {
 			m.t.Errorf("after %+v %s has %d votes, is a member of %d groups out of %d, and waits to be added: %v", step, id, votes, memberOf, len(m.groups), n.joining)
 		}
 	}
@@ -435,9 +461,13 @@ func (c *caller) service() *Service {
 		Address:    c.m.address,
 		Configured: c.m.configured,
 		AddressIn:  func(addr string, _ int) (string, error) { return addr, nil },
-		Cluster:    func() clusterversion.State { return clusterversion.State{ID: ourCluster, Version: ourVersion} },
-		Feature:    func() error { return c.m.available },
-		Logger:     slog.New(slog.NewTextHandler(c.m.t.Output(), nil)),
+		Cluster: func() clusterversion.State {
+			c.m.mu.Lock()
+			defer c.m.mu.Unlock()
+			return clusterversion.State{ID: c.m.nodes[c.node].cluster, Version: ourVersion}
+		},
+		Feature: func() error { return c.m.available },
+		Logger:  slog.New(slog.NewTextHandler(c.m.t.Output(), nil)),
 	})
 }
 

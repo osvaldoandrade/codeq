@@ -257,19 +257,31 @@ func (e *NotTakenError) Unwrap() []error {
 	return []error{domain.ErrLeaderUnavailable.Withf("%s", e.Error()), e.Cause}
 }
 
-// MisdirectedStepError reports a step that reached a node of another cluster:
-// the address of the node it was meant for leads somewhere else.
+// MisdirectedStepError reports a step that reached a node of another cluster: the
+// address of the node it was meant for leads somewhere else. Or it reached a node that
+// has lost its data directory, while the others still take it for the leader.
 type MisdirectedStepError struct {
-	// Meant is the cluster the step names, and Here the one of this node.
+	// Meant is the cluster the step names, and Here the one of this node. It is empty
+	// when this node holds nothing of a cluster.
 	Meant, Here string
 }
 
 func (e *MisdirectedStepError) Error() string {
+	if e.Here == "" {
+		return fmt.Sprintf("the step is for cluster %q and this node holds nothing of a cluster", e.Meant)
+	}
 	return fmt.Sprintf("the step is for cluster %q and this node belongs to cluster %q", e.Meant, e.Here)
 }
 
-// Unwrap gives the error the code domain.ErrMemberRefused.
-func (e *MisdirectedStepError) Unwrap() error { return domain.ErrMemberRefused.Withf("%s", e.Error()) }
+// Unwrap gives the error the code domain.ErrMemberRefused. An empty node gets
+// domain.ErrLeaderUnavailable: the others elect another leader in a moment, and the
+// step can be tried again.
+func (e *MisdirectedStepError) Unwrap() error {
+	if e.Here == "" {
+		return domain.ErrLeaderUnavailable.Withf("%s", e.Error())
+	}
+	return domain.ErrMemberRefused.Withf("%s", e.Error())
+}
 
 // NotLostError refuses to go on without a member as if it were lost for good.
 type NotLostError struct {

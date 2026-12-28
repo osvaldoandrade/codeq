@@ -230,7 +230,7 @@ func TestErrorsOfTheService(t *testing.T) {
 		"DELETE " + member: {"", &membership.QuorumError{ID: "n4"}, http.StatusConflict},
 		"POST " + transfer: {"", &membership.TargetError{ID: "n4", Reason: "it does not vote"}, http.StatusConflict},
 		"GET " + node:      {"", domain.ErrLeaderUnavailable, http.StatusServiceUnavailable},
-		"POST " + welcome:  {"{}", &membership.MisdirectedStepError{}, http.StatusConflict},
+		"POST " + welcome:  {"{}", &membership.MisdirectedStepError{Here: "theirs"}, http.StatusConflict},
 		"POST " + step:     {oneStep, &membership.NotTakenError{Cause: errors.New("changed")}, http.StatusServiceUnavailable},
 		"POST " + moved:    {allMoved, &membership.InvalidMemberError{Field: "groups"}, http.StatusBadRequest},
 	} {

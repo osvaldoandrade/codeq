@@ -232,7 +232,8 @@ func (o *operation) leaderAddr(group int) (string, error) {
 }
 
 // leading returns every group as the node that leads it reports it now, without
-// writing anything.
+// writing anything. A node that was the leader a moment ago is no measure for a new
+// member, least of all when it has lost its data since.
 func (o *operation) leading(ctx context.Context) ([]core.Group, error) {
 	groups, views := make([]core.Group, o.Groups.Count()), map[string]core.Node{}
 	for i := range groups {
@@ -247,7 +248,7 @@ func (o *operation) leading(ctx context.Context) ([]core.Group, error) {
 			}
 			views[addr] = view
 		}
-		if i >= len(view.Groups) {
+		if i >= len(view.Groups) || view.Groups[i].Leader != view.ID {
 			return nil, &core.NoLeaderError{Group: i}
 		}
 		groups[i] = view.Groups[i]

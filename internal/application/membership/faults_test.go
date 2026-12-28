@@ -142,6 +142,15 @@ var faults = []fault{
 		c.m.kill("n2")
 		return err
 	}},
+	{name: "the leader of another group loses its data before", down: true, goes: func(c *caller, effect func() error) error {
+		c.m.lose("n2")
+		return effect()
+	}},
+	{name: "the leader of another group loses its data after", down: true, goes: func(c *caller, effect func() error) error {
+		err := effect()
+		c.m.lose("n2")
+		return err
+	}},
 	{name: "the call fails", goes: func(*caller, func() error) error {
 		return domain.ErrLeaderUnavailable.Withf("connection refused")
 	}},

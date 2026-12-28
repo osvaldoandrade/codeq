@@ -169,6 +169,7 @@ func TestErrorsOfAnOperation(t *testing.T) {
 		{&NoLeaderError{Group: 1}, domain.ErrLeaderUnavailable, "group 1 has no leader now"},
 		{&NoAddressError{ID: "n2", Group: 1}, domain.ErrFeatureUnavailable, "n2 leads group 1 and its HTTP address is not known: set raft.peerHTTPAddrs"},
 		{&MisdirectedStepError{Meant: "ours", Here: "theirs"}, domain.ErrMemberRefused, `for cluster "ours" and this node belongs to cluster "theirs"`},
+		{&MisdirectedStepError{Meant: "ours"}, domain.ErrLeaderUnavailable, `for cluster "ours" and this node holds nothing of a cluster`},
 		{&BusyError{}, domain.ErrLeaderUnavailable, "another change of the members is running"},
 		{&LeadLostError{}, domain.ErrLeaderUnavailable, "does not lead the cluster any more"},
 		{&HandedOverError{To: "n2"}, domain.ErrLeaderUnavailable, "n2 leads now"},
