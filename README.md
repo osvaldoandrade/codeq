@@ -94,7 +94,8 @@ data:
   `{"status":"ok","checks":[{"name":"storage","status":"ok"},{"name":"membership","status":"ok"},{"name":"raft","status":"ok"},{"name":"replication","status":"ok"}]}`.
   A `503` adds the `error` and `message` of every error response. Why a check
   failed is in the server log, and for `membership` and `replication` also in its
-  `reason`. Use it for readiness probes.
+  `reason`. A node that [stops](docs/cluster-operations.md#stop-a-node) has the status
+  `draining` and no checks. Use it for readiness probes.
 - `GET /healthz` — the same answer as `/readyz`, for probes that already call
   it.
 - `GET /version` — `version`, `commit`, `builtAt` and `goVersion` of the running
@@ -629,7 +630,7 @@ The catalog is durable in Pebble. In Raft mode, topic
 writes flow through the shard-0 replicated FSM, followers forward writes
 in-process to the leader, at its address in `RAFT_PEER_HTTP_ADDRS` or the one it was
 [added with](docs/cluster-operations.md#the-addresses-of-the-nodes) (never `307`; `503`
-`leader_unavailable` when no such leader is known; `504`/`502` without
+`leader_unavailable` when no such leader is known within two seconds; `504`/`502` without
 `Retry-After` when the outcome of the write is unknown, see
 [docs/errors.md](docs/errors.md)), and snapshots include the catalog. While a
 node of the cluster still runs a release before v0.7.0, topic operations answer
@@ -1051,6 +1052,12 @@ its creates with `leader_unavailable`. Over HTTP a node forwards them to the lea
 whose address it has from `raft.peerHTTPAddrs` or from the command that
 [added it](docs/cluster-operations.md#the-addresses-of-the-nodes).
 
+A node that [stops](docs/cluster-operations.md#stop-a-node) tells its clients to leave.
+`Run` then lets the handlers finish, sends their results and returns
+`workerclient.ErrDraining`. `Produce` returns `producerclient.ErrDraining` and has sent
+nothing. Wait a moment and connect again, to another node or to the same one when it is
+back: the clients do not do that by themselves.
+
 `pkg/server` runs the server itself: `cmd/server` is one call to
 `server.Main`. A program that needs its own authentication provider compiled
 in registers it with `auth.RegisterProvider` and calls `server.Main` from its
@@ -1119,8 +1126,8 @@ For high availability, use Raft replication: the
 nodes and show what happens when the leader dies, and the
 [Helm chart](helm/codeq/README.md) runs a cluster on Kubernetes.
 [Operating a cluster](docs/cluster-operations.md) says how to add, remove and replace
-nodes while it runs, how to move the leadership, and how to go on when most of the
-nodes are lost for good.
+nodes while it runs, how to stop one without a break for the clients, how to move the
+leadership, and how to go on when most of the nodes are lost for good.
 
 ## Install the CLI
 

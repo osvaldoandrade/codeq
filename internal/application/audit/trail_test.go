@@ -6,7 +6,9 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -170,6 +172,50 @@ func TestARecordThatCannotBeStoredIsCountedAndLogged(t *testing.T) {
 	if lines[0]["level"] != "ERROR" || lines[0]["error"] != "no quorum" || lines[0]["outcome"] != "partial" || lines[0]["code"] != "internal" || detail["deleted"] != 12.0 {
 		t.Fatalf("log line %v does not hold the record and the reason", lines[0])
 	}
+}
+
+// slowStore needs a second for each record.
+type slowStore struct {
+	mu sync.Mutex
+	fakeStore
+}
+
+func (s *slowStore) Append(r audit.Record) error {
+	time.Sleep(time.Second)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fakeStore.Append(r)
+}
+
+// Whoever waits for the actions under way finds their records in the store afterwards, or
+// is told that one goes on.
+func TestTheTrailIsSettledOnceEveryActionHasItsRecord(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &slowStore{}
+		trail, _ := newTestTrail(store, true)
+		settled := func(within time.Duration) (after time.Duration, err error) {
+			ctx, cancel := context.WithTimeout(t.Context(), within)
+			defer cancel()
+			began := time.Now()
+			err = trail.Settled(ctx)
+			return time.Since(began), err
+		}
+		if after, err := settled(time.Minute); after != 0 || err != nil {
+			t.Errorf("before the first action: %v after %s", err, after)
+		}
+		for round := range 2 {
+			for _, takes := range []time.Duration{2 * time.Second, 4 * time.Second} {
+				entry := trail.Open(testSubject)
+				time.AfterFunc(takes, func() { trail.Finish(t.Context(), entry, audit.Answer{}) })
+			}
+			if after, err := settled(3 * time.Second); after != 3*time.Second || !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("round %d: %v after %s, and an action was under way", round, err, after)
+			}
+			if after, err := settled(time.Minute); after != 2*time.Second || err != nil || len(store.appended) != 2*(round+1) {
+				t.Errorf("round %d: %v after %s with %d records, want none after 2s with %d", round, err, after, len(store.appended), 2*(round+1))
+			}
+		}
+	})
 }
 
 func TestListBoundsThePage(t *testing.T) {

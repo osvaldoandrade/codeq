@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -81,7 +80,9 @@ func clusterOf(t *testing.T, r *running) string {
 // The client reads nothing after the first byte, and the state is more than the
 // connection holds.
 func TestAStopDoesNotWaitForABackup(t *testing.T) {
-	r := start(t, WithConfig(inDirectory(t, filepath.Join(t.TempDir(), "pebble"), 1)), withDrain(time.Hour))
+	cfg := inDirectory(t, filepath.Join(t.TempDir(), "pebble"), 1)
+	cfg.Shutdown.GracePeriodSeconds = 3600
+	r := start(t, WithConfig(cfg))
 	task := `{"command":"RENDER","payload":"` + strings.Repeat("x", 1_000_000) + `"}`
 	for range 40 {
 		if status, answer := r.call(t, http.MethodPost, "/v1/codeq/tasks", operatorToken, task); status != http.StatusAccepted {

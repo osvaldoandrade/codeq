@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -172,6 +173,19 @@ func TestTheDevelopmentComposeFilesAreValid(t *testing.T) {
 		expect(t, raft, map[string]any{"enabled": true, "selfId": node, "bootstrap": node == "node-a", "muxEnabled": true, "allowInsecure": true})
 		if len(peers) != 3 {
 			t.Errorf("%s: peers = %v, want three", node, peers)
+		}
+	}
+}
+
+// Docker kills a container ten seconds after it has told it to stop, unless the file
+// gives it longer. A server needs its whole grace period when a worker is slow.
+func TestTheComposeFilesLetTheServerStop(t *testing.T) {
+	for stack, servers := range map[string][]string{"production": {"codeq"}, "local-dev": {"codeq"}, "raft-cluster": {"node-a", "node-b", "node-c"}} {
+		file := composeFile(t, stack, "compose.yaml")
+		for _, server := range servers {
+			if got := shipped.StopGracePeriod(t, file, server); got <= config.DefaultGracePeriodSeconds*time.Second {
+				t.Errorf("%s: Docker kills %s after %s, and it can take %d s to stop", stack, server, got, config.DefaultGracePeriodSeconds)
+			}
 		}
 	}
 }

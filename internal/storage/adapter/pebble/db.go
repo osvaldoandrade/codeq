@@ -58,6 +58,8 @@ var ErrNotLeader = errors.New("pebble: not leader")
 // the code of domain.ErrLeaderUnavailable for a caller that cannot forward.
 type NotLeaderError struct {
 	LeaderURL string
+	// db is the store of the group.
+	db *DB
 }
 
 func (e *NotLeaderError) Error() string {
@@ -70,6 +72,16 @@ func (e *NotLeaderError) Error() string {
 // LeaderHTTPAddr returns the configured HTTP URL for the current
 // leader, or "" if unknown. Satisfies pkg/domain.LeaderHint.
 func (e *NotLeaderError) LeaderHTTPAddr() string { return e.LeaderURL }
+
+// RequireWriteLeader asks the group again: it returns nil once this node leads it, and an
+// error that names the leader of that time until then. The HTTP layer waits with it for
+// the next leader.
+func (e *NotLeaderError) RequireWriteLeader() error {
+	if e.db == nil {
+		return e
+	}
+	return e.db.RequireWriteLeader()
+}
 
 // Is matches the package-level ErrNotLeader sentinel so existing
 // errors.Is callers keep working without code changes.
@@ -272,7 +284,7 @@ var errStateReplaced = domain.ErrLeaderUnavailable.Withf("this node has just loa
 // what the store holds goes through RequireCurrentLeader before the read.
 func (d *DB) RequireWriteLeader() error {
 	if d.repl != nil && !d.repl.IsLeader() {
-		return &NotLeaderError{LeaderURL: d.repl.LeaderHTTPAddr()}
+		return &NotLeaderError{LeaderURL: d.repl.LeaderHTTPAddr(), db: d}
 	}
 	return nil
 }
@@ -554,7 +566,7 @@ func (d *DB) replicate(b *pebbledb.Batch) (term uint64, err error) {
 		err = d.repl.Replicate(b.Repr())
 	}
 	if errors.Is(err, domain.ErrLeaderUnavailable) && !d.repl.IsLeader() {
-		return 0, &NotLeaderError{LeaderURL: d.repl.LeaderHTTPAddr()}
+		return 0, &NotLeaderError{LeaderURL: d.repl.LeaderHTTPAddr(), db: d}
 	}
 	return term, err
 }

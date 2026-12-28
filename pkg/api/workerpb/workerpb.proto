@@ -99,7 +99,8 @@ message Hello {
 // The server holds a Ready until it has a task for it. Send one Ready per
 // free slot and do not repeat it: each Ready the server holds gets its own
 // task. The server gives a Ready up when the worker closes its side of the
-// stream, and when the claim fails, for example because another node leads.
+// stream, when it sends Drain, and when the claim fails, for example because
+// another node leads.
 // It answers a failed claim with a ServerError. The slot then sends another
 // Ready after a pause, or it never gets a task again.
 message Ready {
@@ -312,6 +313,20 @@ message ServerError {
   string code = 2;
 }
 
+// Drain says that this node gives the stream no more tasks: it stops soon, or it
+// no longer serves this cluster. The server sends it once for a stream. It gives up
+// every Ready it holds, and one that comes later gets no answer. It takes and
+// answers all other messages until the stream ends.
+//
+// A worker lets its handlers finish, sends what they came to, and closes the stream
+// when it has the acks. Another node has the tasks that come next. The server ends the
+// stream too, with the status Unavailable: when the worker holds no task of this
+// node and has been silent for a second, and otherwise when grace_seconds are over.
+message Drain {
+  // grace_seconds is how long the server keeps the stream open at most.
+  int32 grace_seconds = 1;
+}
+
 message ServerEvent {
   oneof event {
     HelloAck hello_ack = 1;
@@ -325,6 +340,7 @@ message ServerEvent {
     ResultAckBatch result_ack_batch = 9;
     DeferAck defer_ack = 10;
     TaskCancel task_cancel = 11;
+    Drain drain = 12;
   }
 }
 

@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
+	"net"
 	"testing"
 	"time"
 
+	hraft "github.com/hashicorp/raft"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
+	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/worker"
@@ -150,6 +153,55 @@ func TestTheFirstStoreIsClosedLast(t *testing.T) {
 	}
 	<-closed
 	_ = rt.limiter.Close()
+}
+
+// heldNetwork is the network of a Raft group with a member that does not answer: the
+// group cannot close before the gate opens.
+type heldNetwork struct {
+	net.Listener
+	gate *hold.Gate
+}
+
+func (heldNetwork) Dial(addr hraft.ServerAddress, within time.Duration) (net.Conn, error) {
+	return net.DialTimeout("tcp", string(addr), within)
+}
+
+func (n heldNetwork) Close() error {
+	n.gate.Wait()
+	return n.Listener.Close()
+}
+
+// TestTheGroupsCloseAtTheSameTime: each of them can take ten seconds, and a node with
+// many shards has to be gone before it is killed.
+func TestTheGroupsCloseAtTheSameTime(t *testing.T) {
+	const groups = 3
+	rt := &pebbleRuntime{logger: slog.New(slog.DiscardHandler)}
+	var gate hold.Gate
+	for range groups {
+		lis, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		group, err := raftpkg.Open(context.Background(), raftpkg.Config{
+			Path: t.TempDir(), SelfID: "n1", BindAddr: lis.Addr().String(), Bootstrap: true, StreamLayer: heldNetwork{lis, &gate},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt.raftNodes = append(rt.raftNodes, group)
+	}
+	gate.Close()
+	defer gate.Open()
+	closed := make(chan struct{})
+	go func() { rt.closeRaft("close"); close(closed) }()
+	wait.Until(t, wait.DefaultTimeout, "all groups closing", func() bool { return gate.Waiting() == groups })
+	select {
+	case <-closed:
+		t.Fatal("the groups are closed while they still have to")
+	default:
+	}
+	gate.Open()
+	<-closed
 }
 
 // stopWhileHeld stops the server while the gate holds something in the middle of

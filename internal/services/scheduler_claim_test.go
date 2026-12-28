@@ -167,6 +167,80 @@ func TestClaimTaskEndsWithItsCaller(t *testing.T) {
 	}
 }
 
+// A node that stops hands out no more tasks: a claim that waits ends at once and
+// empty, and a later one does not even look.
+func TestClaimsEndWithTheNode(t *testing.T) {
+	t.Parallel()
+	end, stop := context.WithCancel(context.Background())
+	defer stop()
+	batches := func(spy *spyRepo) repository.TaskRepository {
+		return &batchSpyRepo{spyRepo: spy, claimMany: func(int) ([]*domain.Task, error) { return nil, nil }}
+	}
+	svc, spy := newSpyService(t, batches, WithClaimsUntil(end))
+	ctx := context.Background()
+	claims := map[string]func() (int, error){
+		"one": func() (int, error) {
+			_, got, err := svc.ClaimTask(ctx, awaitWorker, awaitCommands, awaitLease, 0, "")
+			if got {
+				return 1, err
+			}
+			return 0, err
+		},
+		"one that waits": func() (int, error) {
+			_, got, err := svc.ClaimTask(ctx, awaitWorker, awaitCommands, awaitLease, 30, "")
+			if got {
+				return 1, err
+			}
+			return 0, err
+		},
+		"many": func() (int, error) {
+			tasks, err := svc.ClaimManyTasks(ctx, awaitWorker, awaitCommands, awaitLease, 5, "")
+			return len(tasks), err
+		},
+		"a Ready": func() (int, error) {
+			task, err := svc.AwaitTask(ctx, ctx, awaitWorker, awaitCommands, awaitLease, "")
+			if task != nil {
+				return 1, err
+			}
+			return 0, err
+		},
+		"a Ready for many": func() (int, error) {
+			tasks, err := svc.AwaitManyTasks(ctx, ctx, awaitWorker, awaitCommands, awaitLease, 5, "")
+			return len(tasks), err
+		},
+	}
+	waiting := []string{"one that waits", "a Ready", "a Ready for many"}
+	ended := make(chan string, len(waiting))
+	for _, name := range waiting {
+		go func() {
+			if tasks, err := claims[name](); tasks != 0 || err != nil {
+				t.Errorf("%s, as it waited: %d tasks, %v; want none and no error", name, tasks, err)
+			}
+			ended <- name
+		}()
+	}
+	wait.Until(t, wait.DefaultTimeout, "the claims to wait", func() bool { return spy.waiting.Load() == int64(len(waiting)) })
+	stop()
+	for range waiting {
+		select {
+		case <-ended:
+		case <-time.After(wait.DefaultTimeout):
+			t.Fatal("a claim goes on waiting")
+		}
+	}
+
+	createAwaited(t, svc)
+	looked := spy.claims.Load()
+	for name, claim := range claims {
+		if tasks, err := claim(); tasks != 0 || err != nil {
+			t.Errorf("%s, after the end: %d tasks, %v; want none and no error", name, tasks, err)
+		}
+	}
+	if now := spy.claims.Load(); now != looked {
+		t.Errorf("the claims after the end have looked for a task %d times", now-looked)
+	}
+}
+
 // waitSeconds is capped at 30, and it bounds the wait, not the claim: an
 // attempt that is about to commit must not be cut off by the deadline.
 func TestClaimTaskWaitIsCappedAndSeparateFromTheClaim(t *testing.T) {

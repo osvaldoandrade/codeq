@@ -137,6 +137,11 @@ then counts it and writes it to its log, with the `reason`: `leaders_apart` when
 | `codeq_shard_handover_failed` | The shard has not arrived there. `err` says why |
 | `codeq_shard_handover_waits` | The shard stays for now, because the node `to` cannot take it. `err` says why. Until that changes, only the metric counts on |
 
+A node that [stops](cluster-operations.md#stop-a-node) hands over all its shards, with
+the `reason` `shutdown`. Its log has a line with the `event` `codeq_drain` for every step
+of the stop. Look there rather than at the metric, which can end with the node before
+Prometheus has read it.
+
 ## What to alert on
 
 Every alert in `alerting-rules.yml` links to its section here. The thresholds are a
@@ -187,13 +192,15 @@ them](cluster-operations.md#when-the-quorum-is-lost-for-good).
 ### CodeqLeadershipUnstable
 
 The leader of a shard changed more than three times within half an hour. Each election
-holds up the queues of the shard for some seconds. A rolling upgrade does this once. In
-a cluster with several shards a failure can count twice: an election and, ten seconds
-later, the handover to
+holds up the queues of the shard for some seconds. A rolling upgrade of three nodes
+changes the leader three times at most, and without an election: a node that leads
+[hands its shards over](cluster-operations.md#stop-a-node) before it ends. In a cluster
+with several shards a failure can count twice: an election and, ten seconds later, the
+handover to
 [the node that leads them all](cluster-operations.md#one-leader-for-every-shard).
-`codeq_raft_handovers_total` has those. Otherwise the leader is too slow to answer in
-time, because of a slow disk or a busy processor, or the network between the nodes
-loses packets.
+`codeq_raft_handovers_total` has the handovers. Otherwise the leader is too slow to
+answer in time, because of a slow disk or a busy processor, or the network between the
+nodes loses packets.
 
 ### CodeqMemberCutOff
 

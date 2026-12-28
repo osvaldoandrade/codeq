@@ -28,6 +28,14 @@ it. validate.yaml runs all of them.
 {{- fail "a Raft cluster needs persistence.pebble.enabled: a node that forgets what it has voted for and stored can take acknowledged tasks with it" -}}
 {{- end -}}
 
+{{- /* 30 is what the server takes unless it is told otherwise. The rest is for
+Kubernetes, which begins to count before the server does. */ -}}
+{{- $stop := (.Values.config.shutdown | default dict).gracePeriodSeconds | default 30 | int -}}
+{{- $needed := add $stop 5 | int -}}
+{{- if lt (int .Values.terminationGracePeriodSeconds) $needed -}}
+{{- fail (printf "terminationGracePeriodSeconds is %v, and the server takes up to %d seconds to stop (config.shutdown.gracePeriodSeconds). Kubernetes would kill it before it has finished. Set terminationGracePeriodSeconds to %d or more" .Values.terminationGracePeriodSeconds $stop $needed) -}}
+{{- end -}}
+
 {{- if eq (toString .Values.config.allowProducerAsWorker) "true" -}}
 {{- fail "config.allowProducerAsWorker was removed in v0.7.0: it let every token that may create tasks work on them too; give the tokens of your workers the worker scopes they use and eventTypes, and delete this value or set it to false; see UPGRADING.md (https://github.com/osvaldoandrade/codeq/blob/main/UPGRADING.md)" -}}
 {{- end -}}

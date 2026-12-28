@@ -72,6 +72,12 @@ may add codes.
 | `internal` | It may help, with the same care as for an unknown outcome. |
 | Every other code | No. The same request gets the same answer until something else changes. |
 
+Over HTTP a node waits for up to two seconds for a leader before it answers a write
+with `leader_unavailable`. That is long enough when a node is
+[stopped](cluster-operations.md#stop-a-node), and for most elections after a failure.
+In a cluster that has lost its quorum every write is refused after these two seconds.
+Claims, the streams and the commands about the members of the cluster do not wait.
+
 A request that works on many tasks, such as a requeue of a dead-letter queue
 or a cleanup, may have done a part of its work before it failed. Sending it
 again goes on from there.
@@ -142,13 +148,21 @@ a little before that, and longer each time: a node that does not lead answers
 `leader_unavailable` for as long as another one does. The Go client does all of
 this.
 
+A node that stops, or was removed from its cluster, sends a `Drain` once on every
+stream. It gives a worker no more tasks then, and answers no `Ready`. It takes and
+answers everything else, so finish what you have, close your side of the stream when
+the last ack has come, and open another one, which goes to another node behind a load
+balancer. The node ends the stream when nothing is open any more, and at the latest
+after `grace_seconds`. The Go clients leave by themselves, see [below](#go).
+
 A stream has no `Retry-After`. The message of a create that was refused with
 `rate_limited` has the seconds to wait. After `queue_full` wait five seconds, as
 over HTTP.
 
 The stream itself ends with a gRPC status and no code: `UNAUTHENTICATED` or
 `PERMISSION_DENIED` when `Hello` was refused, `UNAVAILABLE` when the token
-could not be checked, `DEADLINE_EXCEEDED` when `Hello` did not come in time, and
+could not be checked or the node has ended the stream after a `Drain`,
+`DEADLINE_EXCEEDED` when `Hello` did not come in time, and
 `RESOURCE_EXHAUSTED` when a message was larger than the listener accepts (see
 [limits](limits.md#on-the-streams)).
 
@@ -169,3 +183,12 @@ case errors.Is(err, domain.ErrOutcomeUnknown):
 
 `domain.CodeOf(err)` returns the code of any error. The body of an HTTP error
 decodes into a `domain.Error`.
+
+When a node [stops](cluster-operations.md#stop-a-node), the clients of the streams end
+with an error of their own. Neither connects again by itself. Wait a moment and do it,
+for example with a pause of a second that doubles up to 30 seconds:
+
+- `Run` returns `workerclient.ErrDraining` once the handlers have returned and the node
+  has stored their results.
+- `Produce` and `ProduceBatch` return `producerclient.ErrDraining` for tasks that they
+  have not sent. Close the session and send them on a new one.

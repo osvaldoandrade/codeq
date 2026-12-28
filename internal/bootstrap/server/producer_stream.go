@@ -12,6 +12,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/leadership"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/producer"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
@@ -50,7 +51,7 @@ func startProducerStreamServer(
 
 	server := producer.New(scheduler, producerValidator, logger)
 	server.Limits, server.RateLimits = declaredLimits(cfg), rates
-	server.Groups = groups
+	server.Groups, server.Notice = groups, drain.NewNotice()
 	grpcSrv := grpc.NewServer(append(opts, streamOptions(server.Limits, security)...)...)
 	producerpb.RegisterProducerStreamServer(grpcSrv, server)
 	go func() {
@@ -60,5 +61,5 @@ func startProducerStreamServer(
 	}()
 	logger.Info("producer streaming gRPC enabled", "addr", addr, "tls", security != nil)
 
-	return &grpcServerHandle{srv: grpcSrv, lis: lis}, nil
+	return &grpcServerHandle{srv: grpcSrv, lis: lis, notice: server.Notice}, nil
 }

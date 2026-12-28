@@ -415,7 +415,8 @@ func (x *Hello) GetWorkerId() string {
 // The server holds a Ready until it has a task for it. Send one Ready per
 // free slot and do not repeat it: each Ready the server holds gets its own
 // task. The server gives a Ready up when the worker closes its side of the
-// stream, and when the claim fails, for example because another node leads.
+// stream, when it sends Drain, and when the claim fails, for example because
+// another node leads.
 // It answers a failed claim with a ServerError. The slot then sends another
 // Ready after a pause, or it never gets a task again.
 type Ready struct {
@@ -1764,6 +1765,60 @@ func (x *ServerError) GetCode() string {
 	return ""
 }
 
+// Drain says that this node gives the stream no more tasks: it stops soon, or it
+// no longer serves this cluster. The server sends it once for a stream. It gives up
+// every Ready it holds, and one that comes later gets no answer. It takes and
+// answers all other messages until the stream ends.
+//
+// A worker lets its handlers finish, sends what they came to, and closes the stream
+// when it has the acks. Another node has the tasks that come next. The server ends the
+// stream too, with the status Unavailable: when the worker holds no task of this
+// node and has been silent for a second, and otherwise when grace_seconds are over.
+type Drain struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// grace_seconds is how long the server keeps the stream open at most.
+	GraceSeconds  int32 `protobuf:"varint,1,opt,name=grace_seconds,json=graceSeconds,proto3" json:"grace_seconds,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Drain) Reset() {
+	*x = Drain{}
+	mi := &file_workerpb_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Drain) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Drain) ProtoMessage() {}
+
+func (x *Drain) ProtoReflect() protoreflect.Message {
+	mi := &file_workerpb_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Drain.ProtoReflect.Descriptor instead.
+func (*Drain) Descriptor() ([]byte, []int) {
+	return file_workerpb_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *Drain) GetGraceSeconds() int32 {
+	if x != nil {
+		return x.GraceSeconds
+	}
+	return 0
+}
+
 type ServerEvent struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Event:
@@ -1779,6 +1834,7 @@ type ServerEvent struct {
 	//	*ServerEvent_ResultAckBatch
 	//	*ServerEvent_DeferAck
 	//	*ServerEvent_TaskCancel
+	//	*ServerEvent_Drain
 	Event         isServerEvent_Event `protobuf_oneof:"event"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1786,7 +1842,7 @@ type ServerEvent struct {
 
 func (x *ServerEvent) Reset() {
 	*x = ServerEvent{}
-	mi := &file_workerpb_proto_msgTypes[22]
+	mi := &file_workerpb_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1798,7 +1854,7 @@ func (x *ServerEvent) String() string {
 func (*ServerEvent) ProtoMessage() {}
 
 func (x *ServerEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_workerpb_proto_msgTypes[22]
+	mi := &file_workerpb_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1811,7 +1867,7 @@ func (x *ServerEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServerEvent.ProtoReflect.Descriptor instead.
 func (*ServerEvent) Descriptor() ([]byte, []int) {
-	return file_workerpb_proto_rawDescGZIP(), []int{22}
+	return file_workerpb_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ServerEvent) GetEvent() isServerEvent_Event {
@@ -1920,6 +1976,15 @@ func (x *ServerEvent) GetTaskCancel() *TaskCancel {
 	return nil
 }
 
+func (x *ServerEvent) GetDrain() *Drain {
+	if x != nil {
+		if x, ok := x.Event.(*ServerEvent_Drain); ok {
+			return x.Drain
+		}
+	}
+	return nil
+}
+
 type isServerEvent_Event interface {
 	isServerEvent_Event()
 }
@@ -1968,6 +2033,10 @@ type ServerEvent_TaskCancel struct {
 	TaskCancel *TaskCancel `protobuf:"bytes,11,opt,name=task_cancel,json=taskCancel,proto3,oneof"`
 }
 
+type ServerEvent_Drain struct {
+	Drain *Drain `protobuf:"bytes,12,opt,name=drain,proto3,oneof"`
+}
+
 func (*ServerEvent_HelloAck) isServerEvent_Event() {}
 
 func (*ServerEvent_Task) isServerEvent_Event() {}
@@ -1989,6 +2058,8 @@ func (*ServerEvent_ResultAckBatch) isServerEvent_Event() {}
 func (*ServerEvent_DeferAck) isServerEvent_Event() {}
 
 func (*ServerEvent_TaskCancel) isServerEvent_Event() {}
+
+func (*ServerEvent_Drain) isServerEvent_Event() {}
 
 var File_workerpb_proto protoreflect.FileDescriptor
 
@@ -2124,7 +2195,9 @@ const file_workerpb_proto_rawDesc = "" +
 	"\x04code\x18\x04 \x01(\tR\x04code\";\n" +
 	"\vServerError\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x12\x12\n" +
-	"\x04code\x18\x02 \x01(\tR\x04code\"\xee\x04\n" +
+	"\x04code\x18\x02 \x01(\tR\x04code\",\n" +
+	"\x05Drain\x12#\n" +
+	"\rgrace_seconds\x18\x01 \x01(\x05R\fgraceSeconds\"\x97\x05\n" +
 	"\vServerEvent\x121\n" +
 	"\thello_ack\x18\x01 \x01(\v2\x12.workerpb.HelloAckH\x00R\bhelloAck\x12.\n" +
 	"\x04task\x18\x02 \x01(\v2\x18.workerpb.TaskAssignmentH\x00R\x04task\x124\n" +
@@ -2141,7 +2214,8 @@ const file_workerpb_proto_rawDesc = "" +
 	"\tdefer_ack\x18\n" +
 	" \x01(\v2\x12.workerpb.DeferAckH\x00R\bdeferAck\x127\n" +
 	"\vtask_cancel\x18\v \x01(\v2\x14.workerpb.TaskCancelH\x00R\n" +
-	"taskCancelB\a\n" +
+	"taskCancel\x12'\n" +
+	"\x05drain\x18\f \x01(\v2\x0f.workerpb.DrainH\x00R\x05drainB\a\n" +
 	"\x05event2J\n" +
 	"\fWorkerStream\x12:\n" +
 	"\x06Stream\x12\x15.workerpb.WorkerEvent\x1a\x15.workerpb.ServerEvent(\x010\x01B2Z0github.com/osvaldoandrade/codeq/pkg/api/workerpbb\x06proto3"
@@ -2158,7 +2232,7 @@ func file_workerpb_proto_rawDescGZIP() []byte {
 	return file_workerpb_proto_rawDescData
 }
 
-var file_workerpb_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
+var file_workerpb_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
 var file_workerpb_proto_goTypes = []any{
 	(*Task)(nil),                  // 0: workerpb.Task
 	(*DeadLetter)(nil),            // 1: workerpb.DeadLetter
@@ -2182,17 +2256,18 @@ var file_workerpb_proto_goTypes = []any{
 	(*DeferAck)(nil),              // 19: workerpb.DeferAck
 	(*AbandonAck)(nil),            // 20: workerpb.AbandonAck
 	(*ServerError)(nil),           // 21: workerpb.ServerError
-	(*ServerEvent)(nil),           // 22: workerpb.ServerEvent
-	nil,                           // 23: workerpb.Task.MetadataEntry
-	(*timestamppb.Timestamp)(nil), // 24: google.protobuf.Timestamp
+	(*Drain)(nil),                 // 22: workerpb.Drain
+	(*ServerEvent)(nil),           // 23: workerpb.ServerEvent
+	nil,                           // 24: workerpb.Task.MetadataEntry
+	(*timestamppb.Timestamp)(nil), // 25: google.protobuf.Timestamp
 }
 var file_workerpb_proto_depIdxs = []int32{
-	24, // 0: workerpb.Task.created_at:type_name -> google.protobuf.Timestamp
-	24, // 1: workerpb.Task.updated_at:type_name -> google.protobuf.Timestamp
-	24, // 2: workerpb.Task.expires_at:type_name -> google.protobuf.Timestamp
-	23, // 3: workerpb.Task.metadata:type_name -> workerpb.Task.MetadataEntry
+	25, // 0: workerpb.Task.created_at:type_name -> google.protobuf.Timestamp
+	25, // 1: workerpb.Task.updated_at:type_name -> google.protobuf.Timestamp
+	25, // 2: workerpb.Task.expires_at:type_name -> google.protobuf.Timestamp
+	24, // 3: workerpb.Task.metadata:type_name -> workerpb.Task.MetadataEntry
 	1,  // 4: workerpb.Task.dead_letter:type_name -> workerpb.DeadLetter
-	24, // 5: workerpb.DeadLetter.failed_at:type_name -> google.protobuf.Timestamp
+	25, // 5: workerpb.DeadLetter.failed_at:type_name -> google.protobuf.Timestamp
 	4,  // 6: workerpb.ResultBatch.results:type_name -> workerpb.Result
 	2,  // 7: workerpb.WorkerEvent.hello:type_name -> workerpb.Hello
 	3,  // 8: workerpb.WorkerEvent.ready:type_name -> workerpb.Ready
@@ -2216,13 +2291,14 @@ var file_workerpb_proto_depIdxs = []int32{
 	14, // 26: workerpb.ServerEvent.result_ack_batch:type_name -> workerpb.ResultAckBatch
 	19, // 27: workerpb.ServerEvent.defer_ack:type_name -> workerpb.DeferAck
 	17, // 28: workerpb.ServerEvent.task_cancel:type_name -> workerpb.TaskCancel
-	10, // 29: workerpb.WorkerStream.Stream:input_type -> workerpb.WorkerEvent
-	22, // 30: workerpb.WorkerStream.Stream:output_type -> workerpb.ServerEvent
-	30, // [30:31] is the sub-list for method output_type
-	29, // [29:30] is the sub-list for method input_type
-	29, // [29:29] is the sub-list for extension type_name
-	29, // [29:29] is the sub-list for extension extendee
-	0,  // [0:29] is the sub-list for field type_name
+	22, // 29: workerpb.ServerEvent.drain:type_name -> workerpb.Drain
+	10, // 30: workerpb.WorkerStream.Stream:input_type -> workerpb.WorkerEvent
+	23, // 31: workerpb.WorkerStream.Stream:output_type -> workerpb.ServerEvent
+	31, // [31:32] is the sub-list for method output_type
+	30, // [30:31] is the sub-list for method input_type
+	30, // [30:30] is the sub-list for extension type_name
+	30, // [30:30] is the sub-list for extension extendee
+	0,  // [0:30] is the sub-list for field type_name
 }
 
 func init() { file_workerpb_proto_init() }
@@ -2241,7 +2317,7 @@ func file_workerpb_proto_init() {
 		(*WorkerEvent_ResultBatch)(nil),
 		(*WorkerEvent_Defer)(nil),
 	}
-	file_workerpb_proto_msgTypes[22].OneofWrappers = []any{
+	file_workerpb_proto_msgTypes[23].OneofWrappers = []any{
 		(*ServerEvent_HelloAck)(nil),
 		(*ServerEvent_Task)(nil),
 		(*ServerEvent_ResultAck)(nil),
@@ -2253,6 +2329,7 @@ func file_workerpb_proto_init() {
 		(*ServerEvent_ResultAckBatch)(nil),
 		(*ServerEvent_DeferAck)(nil),
 		(*ServerEvent_TaskCancel)(nil),
+		(*ServerEvent_Drain)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -2260,7 +2337,7 @@ func file_workerpb_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_workerpb_proto_rawDesc), len(file_workerpb_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   24,
+			NumMessages:   25,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

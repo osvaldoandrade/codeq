@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -16,10 +17,12 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	bootstrap "github.com/osvaldoandrade/codeq/internal/bootstrap/server"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -52,12 +55,6 @@ func withListening(f func(net.Listener)) Option {
 	return func(o *options) { o.listening = f }
 }
 
-// withDrain shortens the time the requests in flight get when the server
-// stops.
-func withDrain(d time.Duration) Option {
-	return func(o *options) { o.drain = d }
-}
-
 // dataDir returns the Pebble directory that cfg names.
 func dataDir(t *testing.T, cfg *config.Config) string {
 	t.Helper()
@@ -86,6 +83,48 @@ func (r *running) claimInBackground(token string, waitSeconds int) <-chan claimA
 		answered <- claimAnswer{status: status, err: err}
 	}()
 	return answered
+}
+
+// stuckRequest sends a claim whose body never ends, and returns the channel that
+// receives its outcome. The handler of such a request returns when its connection
+// closes. An http.Client would not notice that: it waits for its own body first.
+func (r *running) stuckRequest(t *testing.T, token string) <-chan claimAnswer {
+	t.Helper()
+	conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", r.port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	_, err = fmt.Fprintf(conn, "POST /v1/codeq/tasks/claim HTTP/1.1\r\nHost: codeq\r\nAuthorization: Bearer %s\r\n"+
+		"Content-Type: application/json\r\nContent-Length: 1000\r\n\r\n{", token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answered := make(chan claimAnswer, 1)
+	go func() {
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			answered <- claimAnswer{err: err}
+			return
+		}
+		_ = resp.Body.Close()
+		answered <- claimAnswer{status: resp.StatusCode}
+	}()
+	return answered
+}
+
+// expectCut fails unless the server has closed the connection of a request without an
+// answer.
+func expectCut(t *testing.T, answered <-chan claimAnswer) {
+	t.Helper()
+	select {
+	case got := <-answered:
+		if got.err == nil {
+			t.Fatalf("a request that does not end has the status %d, want a closed connection", got.status)
+		}
+	case <-time.After(runTimeout):
+		t.Fatal("a request that does not end was never cut")
+	}
 }
 
 // waitingWorker is a worker validator that tells the test, on called, when a
@@ -412,29 +451,46 @@ func TestRunWaitsForTheRequestsInFlight(t *testing.T) {
 	}
 }
 
-// A request that outlasts the drain is not left running over stores that
-// are about to close: its connection is closed, which cancels it.
-func TestRunDropsTheRequestsThatOutlastTheDrain(t *testing.T) {
+// A claim that waits for a task does not hold up a server that stops, however long it
+// wants to wait.
+func TestAWaitingClaimEndsWithTheServer(t *testing.T) {
 	worker := waitingWorker()
-	r := start(t, WithConfig(testConfig(t)), WithWorkerValidator(worker), withDrain(100*time.Millisecond))
+	r := start(t, WithConfig(testConfig(t)), WithWorkerValidator(worker))
 	answered := r.claimInBackground("w", 30)
+	worker.reached(t)
+
+	began := time.Now()
+	if err := r.stop(t); err != nil {
+		t.Fatalf("Run returned %v, want nil", err)
+	}
+	// The requests in flight have ten seconds, and this one is not to use them.
+	if took := time.Since(began); took > 5*time.Second {
+		t.Errorf("the server took %s to stop", took)
+	}
+	select {
+	case got := <-answered:
+		if got.err != nil || got.status != http.StatusNoContent {
+			t.Fatalf("the claim that waited: status %d, err %v; want 204", got.status, got.err)
+		}
+	case <-time.After(runTimeout):
+		t.Fatal("the claim that waited was never answered")
+	}
+}
+
+// A request that does not end in time is not left running over stores that are about
+// to close: its connection is closed, which cancels it.
+func TestRunDropsTheRequestsThatOutlastTheGracePeriod(t *testing.T) {
+	worker := waitingWorker()
+	cfg := testConfig(t)
+	cfg.Shutdown.GracePeriodSeconds = 1
+	r := start(t, WithConfig(cfg), WithWorkerValidator(worker))
+	answered := r.stuckRequest(t, "w")
 	worker.reached(t)
 
 	if err := r.stop(t); err != nil {
 		t.Fatalf("Run returned %v, want nil", err)
 	}
-	select {
-	case got := <-answered:
-		// The long poll had 30 seconds left. Its connection was closed, so
-		// the client gets an error at once: neither a status nor its own
-		// timeout.
-		var timeout net.Error
-		if got.err == nil || (errors.As(got.err, &timeout) && timeout.Timeout()) {
-			t.Fatalf("claim that outlasted the drain: status %d, err %v; want a closed connection", got.status, got.err)
-		}
-	case <-time.After(runTimeout):
-		t.Fatal("the claim that outlasted the drain was never cut")
-	}
+	expectCut(t, answered)
 }
 
 func TestRunStartsNothingWhenTheContextIsAlreadyDone(t *testing.T) {
@@ -746,6 +802,44 @@ func TestRunReportsAListenerThatFailsAndClosesTheStores(t *testing.T) {
 	r.createTask(t, producerToken)
 	if err := r.stop(t); err != nil {
 		t.Fatalf("Run returned %v, want nil", err)
+	}
+}
+
+// slowListener takes longer to close than the stores do, and says when it has.
+type slowListener struct {
+	net.Listener
+	closed atomic.Bool
+}
+
+func (l *slowListener) Close() error {
+	time.Sleep(500 * time.Millisecond)
+	defer l.closed.Store(true)
+	return l.Listener.Close()
+}
+
+// The reason to stop can be there before the server has begun to accept connections. Its
+// port is closed all the same when serve returns.
+func TestAServerThatStopsBeforeItAcceptsClosesItsPort(t *testing.T) {
+	app, err := bootstrap.NewApplication(testConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := &slowListener{Listener: lis}
+	reason, fatal := errors.New("this node cannot go on"), make(chan error, 1)
+	fatal <- reason
+	app.Fatal = fatal
+	// With one processor the goroutine that accepts begins when this one waits.
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	srv := &http.Server{Handler: app.Engine, ReadHeaderTimeout: readHeaderTimeout}
+	if err := serve(t.Context(), srv, port, app, make(chan os.Signal, 1)); !errors.Is(err, reason) {
+		t.Errorf("serve returned %v, want the reason", err)
+	}
+	if !port.closed.Load() {
+		t.Error("the port is still open")
 	}
 }
 

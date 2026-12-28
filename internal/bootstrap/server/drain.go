@@ -1,0 +1,360 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"time"
+
+	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
+	"github.com/osvaldoandrade/codeq/internal/readiness"
+)
+
+// The times of a node that stops. docs/cluster-operations.md tells an operator about
+// them.
+const (
+	// balancerTime is how long a node goes on serving HTTP after it has said that it is
+	// not ready. A load balancer or a Kubernetes Service sends it requests until it has
+	// noticed, and that takes some seconds.
+	balancerTime = 5 * time.Second
+	// actionTime bounds the wait for the administrative actions under way.
+	actionTime = 5 * time.Second
+	// handoverTime bounds the handover of the shards. When it fails, the others elect a
+	// leader, as they do for a node that is killed.
+	handoverTime = 5 * time.Second
+	// requestTime bounds the wait for the requests in flight.
+	requestTime = 10 * time.Second
+	// closeTime bounds the flush of buffered spans, and the wait for the streams of a
+	// node that could not drain them.
+	closeTime = 5 * time.Second
+	// hurryTime is what the stores get to close after a second signal.
+	hurryTime = 2 * time.Second
+	// restTime is what the steps after the streams get together.
+	restTime = 15 * time.Second
+)
+
+// eventDrain marks what the log says about a node that stops.
+const eventDrain = "codeq_drain"
+
+// handoverShutdown says in the metric and in the log why the shards of a node that
+// stops go to another one.
+const handoverShutdown = "shutdown"
+
+// UnfinishedStopError reports that the time was over before a node had closed its
+// stores. Nothing that it has acknowledged is lost: that is in the stores and in the
+// log, and the next start reads it.
+type UnfinishedStopError struct {
+	After time.Duration
+}
+
+func (e *UnfinishedStopError) Error() string {
+	return fmt.Sprintf("the server has not closed its stores within %s and ends without that", e.After.Round(time.Millisecond))
+}
+
+// Drain ends the service of an application that is told to stop, and returns when
+// everything is closed. Before that it lets the clients go: the workers on the streams
+// report what they have, another node takes over the shards, and HTTP is served until
+// load balancers have noticed. All of it lasts for the grace period at most. ctx ends
+// every wait, for whoever does not want to wait any more. why says in the log what has
+// stopped the server.
+//
+// srv is what serves the HTTP API of the application.
+func (app *Application) Drain(ctx context.Context, srv *http.Server, why string) error {
+	return app.drain.run(ctx, srv, why)
+}
+
+// Shutdown ends an application that cannot go on: its listener has failed, or the node
+// cannot stay in its cluster. It waits for the requests in flight and for nothing else.
+func (app *Application) Shutdown(ctx context.Context, srv *http.Server, why string) error {
+	s := app.drain.begin(ctx, why)
+	s.endClaims()
+	return s.finish(srv)
+}
+
+// nodeDrain ends the service of a node.
+type nodeDrain struct {
+	rt    *pebbleRuntime
+	ready *readiness.State
+	// workers and producers are the servers of the streams, or nil.
+	workers, producers *grpcServerHandle
+	// trail has the administrative actions under way.
+	trail *auditapp.Trail
+	// close closes the streams, Raft and the stores.
+	close func(ctx context.Context) error
+	// balancer is balancerTime. A test has no load balancer.
+	balancer time.Duration
+}
+
+// run drains the node and closes it. The order is the point of it:
+//
+//  1. The node says that it is not ready. Everything else goes on as before.
+//  2. The streams end while the node still leads, because what a worker reports on
+//     its stream is stored by a leader and not passed on. A finished task would run
+//     again otherwise.
+//  3. The background work ends BEFORE THE LEADERSHIP GOES. Whatever a loop does as the
+//     leader and records afterwards, the next leader would do again. A backup that a
+//     client is loading breaks off. Like every administrative action it leaves a record
+//     at its end, which only the leader can write.
+//  4. Claims end, and another node takes the shards over.
+//  5. HTTP goes on for a moment. The node passes on what it gets.
+//  6. HTTP, Raft and the stores close.
+//
+// A node without others hands out no more tasks from the beginning on. Nobody could
+// take over, so it stops as soon as it can.
+func (d *nodeDrain) run(ctx context.Context, srv *http.Server, why string) error {
+	s := d.begin(ctx, why)
+	alone := !d.rt.hasOthers()
+	if alone {
+		s.endClaims()
+	}
+	s.endStreams()
+	s.endBackground()
+	if !alone {
+		s.endClaims()
+		s.awaitActions()
+		s.handOver()
+		s.awaitBalancers()
+	}
+	return s.finish(srv)
+}
+
+// begin says that the node stops, first of all to those who ask whether it is ready.
+func (d *nodeDrain) begin(ctx context.Context, why string) *stopping {
+	d.ready.SetDraining(true)
+	d.rt.leaving.Store(true)
+	grace := d.rt.cfg.Shutdown.GracePeriod()
+	s := &stopping{nodeDrain: d, ctx: ctx, began: time.Now(), logger: d.rt.logger.With("event", eventDrain)}
+	s.until = deadlinesOf(s.began, grace)
+	s.logger.Info("this node stops, a second signal ends it at once", "step", "begin", "why", why, "gracePeriod", grace.String())
+	return s
+}
+
+// deadlines say until when a part of the stop can last at most. Each part begins as
+// soon as the one before has ended, which is long before that as a rule.
+type deadlines struct {
+	streams, handover, requests, end time.Time
+}
+
+func deadlinesOf(began time.Time, grace time.Duration) deadlines {
+	rest := min(restTime, grace/2)
+	end := began.Add(grace)
+	return deadlines{streams: end.Add(-rest), handover: end.Add(-rest * 2 / 3), requests: end.Add(-rest / 3), end: end}
+}
+
+// stopping is one stop of a node.
+type stopping struct {
+	*nodeDrain
+	// ctx ends when nobody wants to wait any more.
+	ctx    context.Context
+	began  time.Time
+	until  deadlines
+	logger *slog.Logger
+}
+
+// within returns a context that ends after a time, and not later than until.
+func (s *stopping) within(limit time.Duration, until time.Time) (context.Context, context.CancelFunc) {
+	if by := time.Now().Add(limit); by.Before(until) {
+		until = by
+	}
+	return context.WithDeadline(s.ctx, until)
+}
+
+// did writes to the log what a step came to and how long it took.
+func (s *stopping) did(level slog.Level, step string, began time.Time, what string, about ...any) {
+	s.logger.Log(context.WithoutCancel(s.ctx), level, what, append([]any{"step", step, "tookMs", time.Since(began).Milliseconds()}, about...)...)
+}
+
+// endClaims has this node hand out no more tasks. A claim that waits gets its answer now.
+func (s *stopping) endClaims() {
+	began := time.Now()
+	s.rt.endClaims()
+	s.did(slog.LevelInfo, "claims", began, "this node hands out no more tasks")
+}
+
+// endStreams has the workers and producers on the streams report what they have, and
+// refuses new streams.
+func (s *stopping) endStreams() {
+	began := time.Now()
+	workers, _ := s.workers.streams()
+	producers, _ := s.producers.streams()
+	about := []any{"workers", workers, "producers", producers}
+	ctx, cancel := context.WithDeadline(s.ctx, s.until.streams)
+	defer cancel()
+	ended := make(chan struct{})
+	go func() { stopGRPCServers(ctx, s.workers, s.producers); close(ended) }()
+	select {
+	case <-ended:
+	case <-ctx.Done():
+		// The streams are cut now. The work that one has in progress goes on, and
+		// closeAll waits for it before it closes the stores.
+		select {
+		case <-ended:
+		case <-time.After(cutTime):
+		}
+	}
+	switch workers, producers := unfinished(s.workers), unfinished(s.producers); {
+	case workers > 0:
+		s.did(slog.LevelWarn, "streams", began, "the time was over before all workers had left, and a task whose result did not come runs again; "+
+			"a longer shutdown.gracePeriodSeconds gives them more time", append(about, "workersCut", workers, "producersCut", producers)...)
+	case producers > 0:
+		s.did(slog.LevelWarn, "streams", began, "the time was over before all producers had left; one with a client from before v0.8.0 goes on until then",
+			append(about, "producersCut", producers)...)
+	default:
+		s.did(slog.LevelInfo, "streams", began, "the streams have ended", about...)
+	}
+}
+
+// unfinished counts the streams that had something left to say when their time was over.
+func unfinished(server *grpcServerHandle) int64 {
+	open, cut := server.streams()
+	return open + cut
+}
+
+// endBackground stops the loops. It leaves some of the time to the handover.
+func (s *stopping) endBackground() {
+	began := time.Now()
+	ctx, cancel := s.within(time.Until(s.until.handover)/2, s.until.handover)
+	defer cancel()
+	ended := make(chan struct{})
+	go func() { s.rt.stopLoops(); close(ended) }()
+	select {
+	case <-ended:
+		s.did(slog.LevelInfo, "background", began, "the background work has ended")
+	case <-ctx.Done():
+		s.did(slog.LevelWarn, "background", began, "some background work goes on until the stores close")
+	}
+}
+
+// awaitActions waits for the records of the administrative actions under way.
+func (s *stopping) awaitActions() {
+	began := time.Now()
+	ctx, cancel := s.within(min(actionTime, time.Until(s.until.handover)/2), s.until.handover)
+	defer cancel()
+	if s.trail.Settled(ctx) != nil {
+		s.did(slog.LevelWarn, "actions", began, "an administrative action goes on, and what this node has done of it is only in the log")
+		return
+	}
+	s.did(slog.LevelInfo, "actions", began, "no administrative action is under way")
+}
+
+// handOver gives the shards of this node to another one.
+func (s *stopping) handOver() {
+	began := time.Now()
+	ctx, cancel := s.within(handoverTime, s.until.handover)
+	defer cancel()
+	left := s.rt.handover().Leave(ctx, handoverShutdown)
+	switch {
+	case len(left.Kept) > 0:
+		s.did(slog.LevelWarn, "handover", began, "no other node could take over all shards of this one, they elect a leader when it is gone",
+			"moved", left.Moved, "to", left.To, "kept", left.Kept, "err", left.Why)
+	case left.Why != nil:
+		s.did(slog.LevelWarn, "handover", began, "this node could not find out what it leads, the shards elect a leader when it is gone", "err", left.Why)
+	case left.Moved > 0:
+		s.did(slog.LevelInfo, "handover", began, "another node leads the shards of this one", "moved", left.Moved, "to", left.To)
+	default:
+		s.did(slog.LevelInfo, "handover", began, "this node leads no shard")
+	}
+}
+
+// awaitBalancers goes on serving HTTP until load balancers have noticed that this node
+// is not ready, if the node can pass the requests on to another one.
+func (s *stopping) awaitBalancers() {
+	began := time.Now()
+	if !s.rt.replaced() {
+		s.did(slog.LevelInfo, "wait", began, "no other node can take the requests of this one, so it does not wait for load balancers")
+		return
+	}
+	ctx, cancel := s.within(time.Until(s.began.Add(s.balancer)), s.until.handover)
+	defer cancel()
+	<-ctx.Done()
+	s.did(slog.LevelInfo, "wait", began, "load balancers had the time to notice that this node is not ready")
+}
+
+// finish ends HTTP and closes the node.
+func (s *stopping) finish(srv *http.Server) error {
+	s.endRequests(srv)
+	return s.closeAll()
+}
+
+// endRequests waits for the requests in flight. A claim that this node has passed on can
+// wait on the leader for much longer than that, so it ends without a task.
+func (s *stopping) endRequests(srv *http.Server) {
+	began := time.Now()
+	s.rt.endPassedOn()
+	ctx, cancel := s.within(requestTime, s.until.requests)
+	defer cancel()
+	if srv.Shutdown(ctx) == nil {
+		s.did(slog.LevelInfo, "http", began, "the requests in flight have ended")
+		return
+	}
+	// The wait is over. Closing the connections that are still open cancels their
+	// requests, so no handler goes on using the stores that close next.
+	_ = srv.Close()
+	s.did(slog.LevelWarn, "http", began, "some requests in flight were cut off")
+}
+
+// closeAll closes the streams, Raft and the stores. A loop or a request that does not
+// end holds them open, and then the process ends without that.
+func (s *stopping) closeAll() error {
+	began := time.Now()
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		ctx, cancel := s.within(closeTime, s.until.end)
+		defer cancel()
+		_ = s.close(ctx)
+	}()
+	over := time.NewTimer(time.Until(s.until.end))
+	defer over.Stop()
+	hurried := make(chan struct{})
+	defer context.AfterFunc(s.ctx, func() { time.AfterFunc(hurryTime, func() { close(hurried) }) })()
+	select {
+	case <-closed:
+		s.did(slog.LevelInfo, "close", began, "Raft and the stores are closed")
+	case <-over.C:
+	case <-hurried:
+	}
+	took := time.Since(s.began)
+	select {
+	case <-closed:
+		s.logger.Info("this node has stopped", "step", "end", "tookMs", took.Milliseconds())
+		return nil
+	default:
+		return &UnfinishedStopError{After: took}
+	}
+}
+
+// hasOthers reports whether another node votes in a shard group of this one.
+func (rt *pebbleRuntime) hasOthers() bool {
+	if !rt.cfg.Raft.Enabled {
+		return false
+	}
+	for _, group := range rt.raftNodes {
+		members, err := group.Configuration()
+		if err != nil {
+			return true // it may have some
+		}
+		for _, m := range members {
+			if m.Voter && m.ID != rt.cfg.Raft.SelfID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// replaced reports whether another node leads every shard, so that this one can pass
+// on what it gets. One that is no member passes nothing on.
+func (rt *pebbleRuntime) replaced() bool {
+	if !rt.cfg.Raft.Enabled || rt.checkServing() != nil {
+		return false
+	}
+	groups := shardGroups{rt: rt}
+	for group := range groups.Count() {
+		if leader := groups.Leader(group); leader == "" || leader == groups.Self() {
+			return false
+		}
+	}
+	return true
+}

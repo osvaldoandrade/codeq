@@ -34,6 +34,9 @@ services:
     container_name: codeq-raft-node-a
     hostname: node-a
     restart: unless-stopped
+    # Longer than the server takes to stop (shutdown.gracePeriodSeconds, 30 unless you
+    # set it), here and for the other nodes. Docker kills it after 10 seconds otherwise.
+    stop_grace_period: 40s
     ports:
       - "8080:8080"
     environment: &raft_env
@@ -101,6 +104,7 @@ services:
     container_name: codeq-raft-node-b
     hostname: node-b
     restart: unless-stopped
+    stop_grace_period: 40s
     ports:
       - "8081:8080"
     environment:
@@ -124,6 +128,7 @@ services:
     container_name: codeq-raft-node-c
     hostname: node-c
     restart: unless-stopped
+    stop_grace_period: 40s
     ports:
       - "8082:8080"
     environment:

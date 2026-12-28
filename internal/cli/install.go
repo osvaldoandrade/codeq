@@ -424,6 +424,9 @@ services:
       - codeq-artifacts:/var/lib/codeq/artifacts
       - codeq-pebble:/var/lib/codeq/pebble
     restart: unless-stopped
+    # Longer than the server takes to stop (shutdown.gracePeriodSeconds, 30 unless you
+    # set it). Docker kills it after 10 seconds otherwise.
+    stop_grace_period: 40s
     networks:
       - codeq
 

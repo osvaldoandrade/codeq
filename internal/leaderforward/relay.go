@@ -57,24 +57,32 @@ var forwardedRequestHeaders = []string{headerAuthorization, headerContentType, h
 // relayedResponseHeaders are the only leader response headers copied back.
 var relayedResponseHeaders = []string{headerContentType, "Retry-After", "WWW-Authenticate"}
 
-// forward applies the loop, target and size rules, then relays. What it
-// writes is the answer of the leader or of this package, so a held answer
-// lets it pass.
-func (f *Forwarder) forward(c *gin.Context, st *requestState, target string) {
+// forward applies the loop, target and size rules, then relays. It returns nil when it
+// has answered the request. Otherwise nothing of the request was written, and another
+// leader can take it: forward has answered nothing then, and returns the function that
+// refuses the request.
+//
+// What is written from here on is the answer of the leader or of this package, so a
+// held answer lets it pass.
+func (f *Forwarder) forward(c *gin.Context, st *requestState, target string) (refuse func()) {
 	st.release()
 	switch {
 	case c.GetHeader(HeaderForwarded) != "":
 		f.refuse(c, resultLoop, target, nil)
+	case target == "", target == f.peers()[f.selfID]:
+		// This node knows no leader yet, or not yet that it does not lead any more.
+		return func() { f.refuse(c, resultUnconfigured, target, nil) }
 	case !f.allowedTarget(target):
 		f.refuse(c, resultUnconfigured, target, nil)
 	case st.overflow:
 		f.answer(c, resultTooLarge, target, errTooLargeToForward, 0, nil)
 	default:
-		f.relay(c, st, target)
+		return f.relay(c, st, target)
 	}
+	return nil
 }
 
-func (f *Forwarder) relay(c *gin.Context, st *requestState, target string) {
+func (f *Forwarder) relay(c *gin.Context, st *requestState, target string) (refuse func()) {
 	start := time.Now()
 	st.spendWait(start)
 	timeout := f.timeout + st.longer + time.Duration(st.waitSeconds)*time.Second
@@ -85,20 +93,36 @@ func (f *Forwarder) relay(c *gin.Context, st *requestState, target string) {
 	req, err := f.newRequest(ctx, c, st, target)
 	if err != nil {
 		f.refuse(c, resultError, target, err)
-		return
+		return nil
+	}
+	goesOn := func() bool { return true }
+	if st.claims {
+		goesOn = context.AfterFunc(f.claimsUntil, func() { limit.cancel(nil) })
 	}
 	resp, sent, err := f.send(req)
+	waited := goesOn()
 	if err != nil {
 		result := classify(c.Request.Context(), ctx)
+		if !waited && result != resultCanceled {
+			f.noTask(c, target, time.Since(start))
+			return nil
+		}
 		if sent {
 			f.ambiguous(c, result, target, time.Since(start), err)
-			return
+			return nil
 		}
-		f.refuse(c, result, target, err)
-		return
+		return func() { f.refuse(c, result, target, err) }
 	}
 	defer func() { _ = resp.Body.Close() }()
-	f.relayResponse(c, st, resp, target, start)
+	return f.relayResponse(c, st, resp, target, start)
+}
+
+// noTask answers a claim that this node has passed on and does not wait for any more. The
+// leader sees that nobody waits, and gives back a task that it has just handed out.
+func (f *Forwarder) noTask(c *gin.Context, target string, elapsed time.Duration) {
+	c.Status(http.StatusNoContent)
+	c.Writer.WriteHeaderNow()
+	f.record(c, resultCanceled, target, http.StatusNoContent, elapsed, context.Cause(f.claimsUntil))
 }
 
 // limit bounds the time of a forward. Unlike the deadline of a context it can
@@ -187,17 +211,34 @@ func refusedPlaintext(target string, resp *http.Response) bool {
 	return resp.StatusCode == http.StatusBadRequest && !resp.ProtoAtLeast(1, 1) && strings.HasPrefix(target, "http://")
 }
 
-// relayResponse copies the leader's answer, refusing any 3xx.
-func (f *Forwarder) relayResponse(c *gin.Context, st *requestState, resp *http.Response, target string, start time.Time) {
+// maxRefusal is more than a node writes to say that it does not lead.
+const maxRefusal = 4096
+
+// relayResponse copies the leader's answer, refusing any 3xx. When the node says that it
+// does not lead, relayResponse returns the function that copies its answer.
+func (f *Forwarder) relayResponse(c *gin.Context, st *requestState, resp *http.Response, target string, start time.Time) (refuse func()) {
 	if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxRefusal))
 		f.refuse(c, resultRedirect, target, nil)
-		return
+		return nil
 	}
 	if refusedPlaintext(target, resp) {
 		f.refuse(c, resultError, target, errPeerUsesTLS)
-		return
+		return nil
 	}
+	if resp.StatusCode == http.StatusServiceUnavailable {
+		answer, err := io.ReadAll(io.LimitReader(resp.Body, maxRefusal))
+		if err == nil && domain.CodeOf(answeredError(target, resp, answer)) == domain.ErrLeaderUnavailable.Code {
+			return func() { f.copyResponse(c, st, resp, bytes.NewReader(answer), target, start) }
+		}
+		f.copyResponse(c, st, resp, io.MultiReader(bytes.NewReader(answer), resp.Body), target, start)
+		return nil
+	}
+	f.copyResponse(c, st, resp, resp.Body, target, start)
+	return nil
+}
+
+func (f *Forwarder) copyResponse(c *gin.Context, st *requestState, resp *http.Response, body io.Reader, target string, start time.Time) {
 	c.Set(relayedKey, true)
 	for _, name := range relayedResponseHeaders {
 		if v := resp.Header.Get(name); v != "" {
@@ -205,7 +246,7 @@ func (f *Forwarder) relayResponse(c *gin.Context, st *requestState, resp *http.R
 		}
 	}
 	c.Writer.WriteHeader(resp.StatusCode)
-	copyErr := relayBody(c, st, resp.Body)
+	copyErr := relayBody(c, st, body)
 	result := resultOK
 	if resp.StatusCode == http.StatusServiceUnavailable {
 		result = resultUpstreamUnavailable

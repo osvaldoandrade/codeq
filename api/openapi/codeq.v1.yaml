@@ -75,7 +75,9 @@ info:
     ## Clusters
 
     In a Raft cluster you can send a request to any node. A follower sends a
-    write on to the leader and returns the answer; it never redirects. A read is
+    write on to the leader and returns the answer; it never redirects. While the
+    leader changes, a write waits for the next one for up to two seconds, and gets
+    `503` and `leader_unavailable` when there is none by then. A read is
     answered by the node that got it, which can be a moment behind the leader.
 
     A node that waits to be added to a cluster, or that was removed from it, has no

@@ -105,8 +105,8 @@ func (s *schedulerService) awaitOne(ctx, wait context.Context, c claimRequest) (
 }
 
 // untilClaimed repeats claim until it took something or failed, and waits for
-// activity on the queues of c in between. When wait ends first it returns
-// ctx.Err(), which is nil if only the wait is over.
+// activity on the queues of c in between. When wait ends first, or the claims of this
+// node do, it returns ctx.Err(), which is nil if only the wait is over.
 func (s *schedulerService) untilClaimed(ctx, wait context.Context, c claimRequest, claim func() (bool, error)) error {
 	// Under a backlog every claim finds a task at once. None of them waits
 	// then, and publishers have nobody to look after.
@@ -115,6 +115,9 @@ func (s *schedulerService) untilClaimed(ctx, wait context.Context, c claimReques
 	}
 	waiter := s.repo.ClaimWaiter(c.commands, c.tenantID)
 	defer waiter.Close()
+	wait, giveUp := context.WithCancel(wait)
+	defer giveUp()
+	defer context.AfterFunc(s.claimsEnd, giveUp)()
 	for {
 		if claimed, err := claim(); claimed || err != nil {
 			return err
@@ -125,8 +128,14 @@ func (s *schedulerService) untilClaimed(ctx, wait context.Context, c claimReques
 	}
 }
 
+// claimsEnded reports that this node hands out no more tasks, because it stops.
+func (s *schedulerService) claimsEnded() bool { return s.claimsEnd.Err() != nil }
+
 // claimOne runs one claim for one task. It returns nil when there is none.
 func (s *schedulerService) claimOne(ctx context.Context, c claimRequest) (*domain.Task, error) {
+	if s.claimsEnded() {
+		return nil, nil
+	}
 	task, ok, err := s.repo.Claim(ctx, c.workerID, c.commands, c.leaseSeconds, s.requeueInspectLimit, s.maxAttemptsDefault, c.tenantID)
 	if err != nil || !ok || task == nil {
 		countClaim(0, err)
@@ -139,6 +148,9 @@ func (s *schedulerService) claimOne(ctx context.Context, c claimRequest) (*domai
 
 // claimMany runs one claim for up to max tasks.
 func (s *schedulerService) claimMany(ctx context.Context, c claimRequest, max int) ([]*domain.Task, error) {
+	if s.claimsEnded() {
+		return nil, nil
+	}
 	if bc, ok := s.repo.(batchClaimer); ok {
 		tasks, err := bc.ClaimMany(ctx, c.workerID, c.commands, c.leaseSeconds, max, s.requeueInspectLimit, s.maxAttemptsDefault, c.tenantID)
 		countClaim(len(tasks), err)

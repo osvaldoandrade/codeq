@@ -25,7 +25,7 @@ therefore:
 | Fault | How |
 |---|---|
 | Kill a node | `SIGKILL`: no shutdown code runs |
-| Restart a node | start it again; a running node gets `SIGTERM` first, as in a rolling restart |
+| Restart a node | start it again; a running node gets `SIGTERM` first, as in a rolling restart, and [hands its shards over](cluster-operations.md#stop-a-node) before it ends |
 | Pause and resume | `SIGSTOP`, `SIGCONT` |
 | Partition | stall every byte between two sets of nodes, both ways |
 | One-way partition | stall the bytes one node sends to another; the other direction still flows |
@@ -94,7 +94,8 @@ A client counts only a 2xx as an acknowledgement. 403, 404, 409 and a
 `503 feature_unavailable`, the answer of a cluster that does not offer the
 request, are refusals. A `503 leader_unavailable` says that nothing was written: the
 client sends the operation again, and the checker holds the server to its
-word. Any other 5xx, a timeout and a broken connection are an **unknown
+word. A write waits for up to two seconds for a new leader before it gets that
+answer, so a cluster without a quorum refuses every write only after that time. Any other 5xx, a timeout and a broken connection are an **unknown
 outcome**: the operation may or may not have happened, and may still happen
 ([errors](errors.md#which-requests-to-send-again)).
 

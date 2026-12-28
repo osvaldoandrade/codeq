@@ -133,6 +133,8 @@ func newForwarder(t *testing.T, leaderURL string, groups []Leadership, logs io.W
 		Groups:  groups,
 		Logger:  slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Timeout: 2 * time.Second,
+		// await_test.go has the tests of the wait.
+		LeaderWait: 10 * time.Millisecond,
 	})
 }
 

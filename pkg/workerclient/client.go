@@ -139,6 +139,12 @@ func (c *Config) dialOptions() ([]grpc.DialOption, error) {
 	}
 }
 
+// ErrDraining is what Run returns when the server has asked the worker to leave,
+// because its node stops or was taken out of the cluster. The handlers have returned
+// by then, and the server has answered their results. Call Run again after a short
+// pause: behind a load balancer it gets to another node.
+var ErrDraining = errors.New("workerclient: the server hands out no more tasks on this stream")
+
 // Client is the long-lived worker stream client. Use New to construct
 // one, Run to start dispatching tasks, and Close to release the
 // underlying connection.
@@ -182,6 +188,11 @@ func (c *Client) Close() error {
 // tasks to h until ctx is canceled or a fatal stream error occurs.
 // The returned error is the cause of termination — nil only when the
 // server cleanly closed the stream.
+//
+// Run ends with ErrDraining when the server stops. It asks for no more tasks then,
+// lets the handlers finish and reports their results. The server waits for them, but
+// not for ever (shutdown.gracePeriodSeconds). When it has ended the stream before, the
+// error wraps that reason too, and the tasks without a result go back to the queue.
 //
 // A claim that the server refuses for good ends Run: a token without the scope
 // to claim, a command the token does not cover, or a BatchSize over the limit of
@@ -227,9 +238,12 @@ type session struct {
 	// batch says that the Ready brought nothing and has to be sent again.
 	batchCh chan []*heldTask
 	// ended is closed when the stream has ended.
-	ended  chan struct{}
-	log    *slog.Logger
-	tracer trace.Tracer
+	ended chan struct{}
+	// drained is closed when the server has said that no more tasks come. The reader
+	// closes it.
+	drained chan struct{}
+	log     *slog.Logger
+	tracer  trace.Tracer
 	// held are the tasks that came through batchCh, for the cancels that come
 	// after them.
 	held heldTasks
@@ -245,6 +259,7 @@ type session struct {
 	ctx        context.Context
 	sendCh     chan *workerpb.WorkerEvent
 	sendErr    atomic.Pointer[error]
+	noMore     sync.Once // closes sendCh
 	writerDone chan struct{}
 }
 
@@ -259,6 +274,7 @@ func newSession(ctx context.Context, cfg Config, stream workerpb.WorkerStream_St
 		stream:     stream,
 		batchCh:    make(chan []*heldTask),
 		ended:      make(chan struct{}),
+		drained:    make(chan struct{}),
 		log:        cfg.Logger,
 		tracer:     otel.Tracer(tracerName),
 		draw:       rand.N[time.Duration],
@@ -281,10 +297,13 @@ func (s *session) writeLoop() {
 			s.sendErr.Store(&cp)
 		}
 	}
+	// The server answers what it has got, and ends the stream after that.
+	_ = s.stream.CloseSend()
 }
 
+// closeWriter sends what is waiting and closes the worker's side of the stream.
 func (s *session) closeWriter() {
-	close(s.sendCh)
+	s.noMore.Do(func() { close(s.sendCh) })
 	<-s.writerDone
 }
 
@@ -325,12 +344,34 @@ func (s *session) run(ctx context.Context, h Handler) error {
 	}
 	wg.Wait()
 
-	// Slot loop only exits on ctx.Done or at the end of the stream.
-	// readerErrCh delivers the underlying cause.
-	if err := <-readerErrCh; err != nil {
-		return err
+	// Slot loop only exits on ctx.Done, at the end of the stream, or when the
+	// server hands out no more tasks. In the last case the results of the
+	// handlers are on their way, and the server ends the stream when it has
+	// answered them. readerErrCh delivers the underlying cause.
+	leaves := s.isDrained()
+	if leaves {
+		s.closeWriter()
 	}
-	return ctx.Err()
+	err := <-readerErrCh
+	switch {
+	case ctx.Err() != nil && err == nil:
+		return ctx.Err()
+	case leaves && err != nil:
+		return fmt.Errorf("%w: %w", ErrDraining, err)
+	case leaves:
+		return ErrDraining
+	}
+	return err
+}
+
+// isDrained says whether the server has said that no more tasks come.
+func (s *session) isDrained() bool {
+	select {
+	case <-s.drained:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *session) handshake() error {
@@ -384,6 +425,12 @@ func (s *session) readLoop(ctx context.Context) error {
 			}
 		case *workerpb.ServerEvent_HelloAck:
 			// Re-HelloAck shouldn't happen; ignore.
+		case *workerpb.ServerEvent_Drain:
+			if !s.isDrained() {
+				s.log.Info("workerclient: the server hands out no more tasks, Run ends with the handlers",
+					"graceSeconds", e.Drain.GraceSeconds)
+				close(s.drained)
+			}
 		default:
 			s.logRefusedAck(ev)
 		}
@@ -392,13 +439,16 @@ func (s *session) readLoop(ctx context.Context) error {
 
 // assign hands the answer to a Ready, the tasks of one assignment or none, to a
 // slot that waits. It does not matter which: the Readys of a client are all the
-// same. assign reports false when ctx ends first.
+// same. No slot waits any more when the server has said that no more tasks come.
+// assign reports false when ctx ends first.
 func (s *session) assign(ctx context.Context, tasks []*workerpb.Task) bool {
 	if len(tasks) > 0 {
 		s.tasksCame()
 	}
 	select {
 	case s.batchCh <- s.held.take(ctx, tasks):
+		return true
+	case <-s.drained:
 		return true
 	case <-ctx.Done():
 		return false
@@ -451,7 +501,7 @@ func (s *session) slotLoop(ctx context.Context, h Handler) {
 	}
 	var pause time.Duration // before the last Ready, zero after a task
 	for {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || s.isDrained() {
 			return
 		}
 		if err := s.send(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Ready{
@@ -476,6 +526,8 @@ func (s *session) slotLoop(ctx context.Context, h Handler) {
 			}
 			pause = 0
 			s.dispatchBatch(h, batch)
+		case <-s.drained:
+			return
 		case <-s.ended:
 			return
 		case <-ctx.Done():

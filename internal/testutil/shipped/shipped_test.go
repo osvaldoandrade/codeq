@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestComposeSubstitutesAsDockerComposeDoes(t *testing.T) {
@@ -36,6 +37,12 @@ services:
 		t.Errorf("mapping = %v, want %v", got, want)
 	}
 	want = map[string]string{"JSON": `{"token":"t","raw":{"role":"ADMIN"}}`, "PLAIN": "a=b"}
+	if got := StopGracePeriod(t, file+"    stop_grace_period: 1m30s\n", "list"); got != 90*time.Second {
+		t.Errorf("list has %s to stop, want 90s", got)
+	}
+	if got := StopGracePeriod(t, file, "mapping"); got != 10*time.Second {
+		t.Errorf("mapping has %s to stop, want what Docker gives it", got)
+	}
 	if got := Compose(t, file, "list", vars); !maps.Equal(got, want) {
 		t.Errorf("list = %v, want %v", got, want)
 	}

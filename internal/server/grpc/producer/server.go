@@ -29,6 +29,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/crew"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/handshake"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -57,6 +58,8 @@ type Server struct {
 	// a commit, the task a create joined for example, is sent only once the
 	// node is confirmed as their leader (ADR 0028). Empty without Raft.
 	Groups []leadership.Group
+	// Notice tells the streams when this node serves them no longer. nil never does.
+	Notice *drain.Notice
 }
 
 // New builds a Server. Validator is required — without it the server
@@ -87,6 +90,9 @@ type streamSession struct {
 	sendCh     chan *producerpb.ServerEvent
 	sendErr    atomic.Pointer[error]
 	writerDone chan struct{}
+	// taken has the messages that the server works on. It closes when the server ends
+	// the stream.
+	taken *drain.Gate
 }
 
 // sendChanBuffer caps how many CreateAcks queue ahead of the writer.
@@ -101,6 +107,7 @@ func newStreamSession(ctx context.Context, stream producerpb.ProducerStream_Stre
 		ctx:        ctx,
 		sendCh:     make(chan *producerpb.ServerEvent, sendChanBuffer),
 		writerDone: make(chan struct{}),
+		taken:      drain.NewGate(),
 	}
 	go s.writeLoop()
 	return s
@@ -148,8 +155,10 @@ func (s *streamSession) sendError(e *domain.Error) error {
 // CreateTask events fan out to the goroutines of a crew so a slow Pebble
 // commit can't head-of-line the read loop.
 func (s *Server) Stream(stream producerpb.ProducerStream_StreamServer) error {
+	call, leave := s.Notice.Join()
+	defer leave()
 	ctx := stream.Context()
-	sess, err := s.handleHello(stream)
+	sess, err := s.handleHello(stream, call)
 	if err != nil {
 		return err
 	}
@@ -160,35 +169,53 @@ func (s *Server) Stream(stream producerpb.ProducerStream_StreamServer) error {
 	creates := crew.New(crew.PerStream)
 	defer creates.Wait()
 
+	// The stream is read in a goroutine of its own, because a Recv ends only together
+	// with this call.
+	received := make(chan error, 1)
+	go func() { received <- s.receive(ctx, sess, creates) }()
+	select {
+	case err := <-received:
+		return err
+	case <-call.Given():
+	}
+	_ = sess.send(&producerpb.ServerEvent{Event: &producerpb.ServerEvent_Drain{Drain: &producerpb.Drain{GraceSeconds: call.GraceSeconds()}}})
+	return call.Await(received, sess.taken, func() bool { return false })
+}
+
+// receive reads the messages of a stream until the client closes it, and until the
+// server has ended it.
+func (s *Server) receive(ctx context.Context, sess *streamSession, creates *crew.Crew) error {
 	for {
-		ev, err := stream.Recv()
+		ev, err := sess.stream.Recv()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
 			return err
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-
+		if !sess.taken.Enter() {
+			return nil
+		}
 		switch e := ev.Event.(type) {
+		case *producerpb.ProducerEvent_Create:
+			creates.Do(func() { s.handleCreate(ctx, sess, e.Create); sess.taken.Leave() })
+		case *producerpb.ProducerEvent_CreateBatch:
+			creates.Do(func() { s.handleCreateBatch(ctx, sess, e.CreateBatch); sess.taken.Leave() })
 		case *producerpb.ProducerEvent_Hello:
 			_ = sess.sendError(errAlreadyAuthenticated)
-		case *producerpb.ProducerEvent_Create:
-			creates.Do(func() { s.handleCreate(ctx, sess, e.Create) })
-		case *producerpb.ProducerEvent_CreateBatch:
-			creates.Do(func() { s.handleCreateBatch(ctx, sess, e.CreateBatch) })
+			sess.taken.Leave()
 		default:
 			_ = sess.sendError(errUnknownEvent)
+			sess.taken.Leave()
 		}
 	}
 }
 
-func (s *Server) handleHello(stream producerpb.ProducerStream_StreamServer) (*streamSession, error) {
-	first, err := handshake.First(stream.Recv)
+func (s *Server) handleHello(stream producerpb.ProducerStream_StreamServer, call *drain.Call) (*streamSession, error) {
+	first, err := handshake.First(stream.Recv, call)
 	if err != nil {
 		return nil, err
 	}

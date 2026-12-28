@@ -1,8 +1,8 @@
 # Operating a cluster
 
-How to start a new Raft cluster, look at the members of one that runs, add, remove
-and replace a node, move the leadership, and go on when most of the nodes are lost for
-good.
+How to start a new Raft cluster, look at the members of one that runs, stop, add,
+remove and replace a node, move the leadership, and go on when most of the nodes are
+lost for good.
 The design is [ADR 0023](adr/0023-cluster-operations.md).
 
 **The cluster takes no writes and some of its nodes will not come back?** Go to
@@ -12,6 +12,7 @@ The design is [ADR 0023](adr/0023-cluster-operations.md).
 |---|---|
 | [Start a new cluster](#start-a-new-cluster) | start all of its nodes |
 | [See the members](#see-the-members) | `codeq cluster members` |
+| [Stop a node](#stop-a-node), or start it again | `SIGTERM`: it hands its work over by itself |
 | [Add a node](#add-a-node) | start it with `raft.join`, then `codeq cluster add <id> --raft-addr <host:port> --http-addr <url>` |
 | [Remove a node](#remove-a-node) | `codeq cluster remove <id>` |
 | [Replace a node](#replace-a-node) that is dead or has lost its disk | remove it, start it empty, add it |
@@ -94,6 +95,60 @@ A text at the end of a line says why the member does not answer.
 [Alerts](observability.md#what-to-alert-on) for Prometheus tell you when a shard has no
 leader, and when a member is cut off or falls behind.
 
+## Stop a node
+
+Send it `SIGTERM`, as Kubernetes, Docker and systemd do. The node hands its work over
+and ends:
+
+1. It is not ready any more. `/readyz` and `/healthz` answer `503` with the status
+   `draining`, and `/livez` goes on with `200`.
+2. It tells the workers and producers on its streams to leave. The workers get no new
+   tasks. They finish the ones that they have, and the node stores the results.
+3. It hands out no tasks over HTTP either: a claim that waits gets an empty answer. A
+   [backup](recovery.md#take-a-backup) that it sends breaks off. For an administrative
+   request it waits, for five seconds at most. Then another node takes over every shard
+   that this one leads, which takes some milliseconds and no election.
+4. It goes on answering HTTP until five seconds after the signal, and passes the
+   requests on to the new leader. A load balancer or a Service of Kubernetes needs some
+   seconds to notice that a node is not ready, and sends it requests until then.
+5. It finishes the requests in flight and closes its stores.
+
+Behind a load balancer clients notice nothing but a short wait. A client that knows
+the addresses of the nodes goes to another one when this one refuses the connection.
+Tasks in progress keep their leases, so a worker over HTTP sends its result to any
+other node.
+
+A single node has nobody who takes over, so it skips the five seconds and ends as soon
+as its workers have finished: at once when nothing is going on. A second signal skips
+every wait, and the node ends within about two seconds. That loses nothing the node has
+acknowledged. The tasks of its workers may run again.
+
+| Setting | Environment variable | Default | What it does |
+|---|---|---|---|
+| `shutdown.gracePeriodSeconds` | `SHUTDOWN_GRACE_PERIOD_SECONDS` | `30` | How long all of this takes at most, 1 to 3600 seconds |
+
+**Set it to the time that your longest task on a stream takes, plus 15 seconds.** The
+last 15 seconds belong to the steps after the streams, or the second half of a grace
+period below 30 seconds. A worker that has not finished by then loses its stream, and
+its task runs again when the lease is over.
+
+**Whatever sends the signal has to wait for longer than that** before it kills the node:
+
+| The node runs in | Setting | If you do not set it |
+|---|---|---|
+| Kubernetes | `terminationGracePeriodSeconds` | 30 seconds. The [Helm chart](../helm/codeq/README.md) sets 60, and refuses a value that is too small |
+| Docker | `stop_grace_period` in the compose file, or `docker stop -t` | 10 seconds. The compose files of codeQ set 40 |
+| systemd | `TimeoutStopSec` | 90 seconds |
+
+The log has a line for every step, with the `event` `codeq_drain`, the name of the
+`step` and how long it took (`tookMs`). These warnings ask for something:
+
+| `step` | The message begins with | What to do |
+|---|---|---|
+| `streams` | `the time was over before all workers had left` | Raise the grace period, or make the tasks shorter. `workersCut` says how many workers it was. |
+| `streams` | `the time was over before all producers had left` | Update the producers. A client from before v0.8.0 does not understand that it is to leave, and goes on creating until its stream is cut. Every create that it got an answer to is stored. |
+| `handover` | `no other node could take over all shards of this one` | `err` says why. The other nodes elect a leader when this one is gone, and the shards take no writes for a second or two until then. [Look at the members](#see-the-members) before you stop the next node. |
+
 ## Add a node
 
 A cluster of three keeps serving when one node fails, a cluster of five when two
@@ -153,7 +208,8 @@ node-4 is no member of the cluster any more
 ```
 
 It does not matter whether the node runs. A leader hands its groups over before it
-goes. Afterwards stop the node and delete its data directory. Until then it answers
+goes, and the workers and producers on the streams of the node are told to leave.
+Afterwards stop the node and delete its data directory. Until then it answers
 `503`, and its log says that it was removed.
 
 **Remove a node before you switch it off for good.** A member that is only switched
@@ -208,8 +264,8 @@ node-2 leads all 4 shard groups
 ```
 
 Without an ID the member that suits best gets the leadership. Clients notice
-nothing but a short wait, while a leader that is stopped costs an election. So move
-the leadership away before you stop a node.
+nothing but a short wait. You do not need this before you [stop a node](#stop-a-node):
+from v0.8.0 on it does the same by itself.
 
 ## One leader for every shard
 
@@ -220,9 +276,10 @@ election, each node hands the shards that it leads to the leader of the first sh
 one after the other. After a failure one node leads them all again within about 15
 seconds.
 
-A shard takes no writes for some milliseconds while it moves. A request that comes just
-then gets `503` `leader_unavailable` with `Retry-After: 1`. A claim over HTTP that waits
-goes on at the new leader, with the rest of its wait.
+A shard takes no writes for some milliseconds while it moves. A write over HTTP that
+comes just then waits for the new leader, and gets `503` `leader_unavailable` only if
+there is none after two seconds. A claim over HTTP that waits goes on at the new leader,
+with the rest of its wait.
 
 While one node leads every shard, nothing is handed out from a queue once the request
 to [pause](../README.md#pause-resume-and-purge-a-queue) it is answered. When several

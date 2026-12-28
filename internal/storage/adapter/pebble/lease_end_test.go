@@ -2,6 +2,7 @@ package pebble
 
 import (
 	"context"
+	"maps"
 	"testing"
 	"time"
 
@@ -59,5 +60,35 @@ func TestLeaseNeverEndsEarly(t *testing.T) {
 				t.Fatalf("%s: the sweep moved %d tasks once the lease ended, %v", name, moved, err)
 			}
 		}
+	}
+}
+
+// TestWhoHoldsALease: a node that stops waits for the workers that have a task whose
+// result it can store. A lease that is over holds nothing, and neither does one of a shard
+// that another node leads.
+func TestWhoHoldsALease(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	db := &DB{Leases: newLeaseTable()}
+	for task, lease := range map[string]struct {
+		worker, tenant string
+		until          int64
+	}{
+		"one":     {"w1", "tenant-a", now.Unix() + 60},
+		"another": {"w1", "tenant-a", now.Unix()},
+		"foreign": {"w1", "tenant-b", now.Unix() + 60},
+		"over":    {"w2", "tenant-a", now.Unix() - 1},
+	} {
+		db.Leases.Set(task, lease.worker, domain.CmdGenerateMaster, lease.tenant, lease.until)
+	}
+	held := map[LeaseHolder]struct{}{{"w9", "tenant-a"}: {}} // another shard has this one
+	db.AddLeaseHolders(now, held)
+	want := map[LeaseHolder]struct{}{{"w9", "tenant-a"}: {}, {"w1", "tenant-a"}: {}, {"w1", "tenant-b"}: {}}
+	if !maps.Equal(held, want) {
+		t.Errorf("%v hold a lease, want %v", held, want)
+	}
+	db.Leases.setCounting(false)
+	clear(held)
+	if db.AddLeaseHolders(now, held); len(held) > 0 {
+		t.Errorf("%v hold a lease of a shard that this node does not lead", held)
 	}
 }

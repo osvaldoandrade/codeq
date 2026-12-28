@@ -357,9 +357,11 @@ func TestANodeServesOnlyWhileItIsAMember(t *testing.T) {
 	}
 	serves()
 
+	streamsEnded := clientsOnStreams(t, n)
 	c.remove(c.nodes[0], n.id)
 	expectAnswer(membership.Removed)
 	expectNoMember(t, n, membership.Removed, "it was removed")
+	streamsEnded() // the node tells them to go to another one
 	// It knows it after a restart too.
 	c.restart(n, current, c.joining(n, raftAddr, withStreams))
 	expectNoMember(t, n, membership.Removed, "it was removed")

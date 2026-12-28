@@ -30,9 +30,15 @@ type requestState struct {
 	arrived     time.Time
 	// longer is how much more time than usual the leader has for an answer.
 	longer time.Duration
-	// held is the answer of a write this node serves itself, while its
-	// handlers run. settled says that what is written from now on needs no
-	// check of the leadership: see heldAnswer.
+	// waitUntil is when the request stops waiting for a leader. It is zero for a
+	// request that does not wait.
+	waitUntil time.Time
+	// claims says that the request asks for tasks.
+	claims bool
+	// hold says that the answer of this node waits for its leadership to be
+	// confirmed. held is that answer while the handlers of the request run, and
+	// settled says that what is written from now on needs no check: see heldAnswer.
+	hold    bool
 	held    *heldAnswer
 	settled bool
 	// idle is set for a Stream route: how long either side may pause.
@@ -65,88 +71,109 @@ const (
 
 // view is a snapshot of this node's write leadership across its groups.
 type view struct {
-	groups  int
-	leads   int
+	groups int
+	leads  int
+	// known counts the groups that another node leads and says so.
+	known   int
 	target  string
 	unified bool
 }
 
-// Single gates a single-task or single-topic write route. Like Batch it
-// holds the answer of this node until its leadership is confirmed.
+// Single gates a single-task or single-topic write route. Like Batch it holds a
+// request that comes while there is no leader until there is one (await.go), and
+// the answer of this node until its leadership is confirmed (hold.go).
 func (f *Forwarder) Single() gin.HandlerFunc { return f.middleware(kindSingle, true, nil) }
 
 // Stream gates a route like Single whose answer can be of any length. The
 // leader has the usual time to begin it. From then on it goes on for as long as
-// neither the leader nor the client pauses for idle, and nothing of it is held
-// here.
+// neither the leader nor the client pauses for idle. Neither the request nor its
+// answer is held.
 func (f *Forwarder) Stream(idle time.Duration) gin.HandlerFunc {
 	return f.middleware(kindSingle, false, func(_ *gin.Context, st *requestState) { st.idle = idle })
 }
 
 // Longer gates a route like Single, for requests that can take the leader long
-// to answer. by returns how much longer than the timeout of the others. Its
-// answer is not held: these routes change the members of the group, which
-// they fence with a write of their own, and the node that has just handed the
-// leadership over has to say so itself.
+// to answer. by returns how much longer than the timeout of the others. These
+// routes change the members of the cluster. Their requests are not held, because
+// who sends them wants to know at once that there is no leader. Neither are their
+// answers: these routes fence what they do with a write of their own, and the node
+// that has just handed the leadership over has to say so itself.
 func (f *Forwarder) Longer(by func(*gin.Context) time.Duration) gin.HandlerFunc {
 	return f.middleware(kindSingle, false, func(c *gin.Context, st *requestState) { st.longer = by(c) })
 }
 
 // Read gates a route that reads what only the leader knows, and writes
-// nothing. Its answer is not held: a leader that reaches no majority has to
-// be able to say who does not answer.
+// nothing. It is not held: this node answers it as well as it can when there is
+// no leader, and a leader that reaches no majority has to be able to say who does
+// not answer.
 func (f *Forwarder) Read() gin.HandlerFunc { return f.middleware(kindSingle, false, nil) }
 
 // Batch gates a batch write route before any item is processed.
 func (f *Forwarder) Batch() gin.HandlerFunc { return f.middleware(kindGated, true, nil) }
 
 // Claim gates a claim, which can be a long poll; the forward timeout grows by
-// the request's waitSeconds (capped like the scheduler at 30 s). The answer of a
-// claim is not held: a task it returns was leased with a commit, and when it
-// finds none in a store that is behind, the worker asks again.
+// the request's waitSeconds (capped like the scheduler at 30 s). A claim is not
+// held: a worker that gets no task asks again. Neither is its answer: a task that it
+// returns was leased with a commit.
 func (f *Forwarder) Claim() gin.HandlerFunc {
 	return f.middleware(kindGated, false, func(_ *gin.Context, st *requestState) {
+		st.claims = true
 		if !st.overflow {
 			st.waitSeconds, st.arrived = claimWaitSeconds(st.body), time.Now()
 		}
 	})
 }
 
-// middleware builds the gate of a route. hold says whether the answer of
-// this node waits for its leadership to be confirmed. timing, if any,
-// says how long the answer to a request may take.
+// middleware builds the gate of a route. hold says whether a request waits for a
+// leader, and the answer of this node for its leadership to be confirmed. timing, if
+// any, says how long the answer to a request may take.
 func (f *Forwarder) middleware(kind routeKind, hold bool, timing func(*gin.Context, *requestState)) gin.HandlerFunc {
 	if f == nil {
 		return func(c *gin.Context) { c.Next() }
 	}
 	return func(c *gin.Context) {
-		st, err := bufferBody(c)
-		if err != nil {
+		st := &requestState{fwd: f, hold: hold}
+		if hold && c.GetHeader(HeaderForwarded) == "" {
+			st.waitUntil = time.Now().Add(f.leaderWait)
+			// The body is read afterwards: many requests can wait at a time.
+			st.await(c.Request.Context(), func() bool { return !f.leadership().leaderless(kind) })
+		}
+		if err := st.bufferBody(c); err != nil {
 			apierror.Write(c, apierror.Body(err))
 			return
 		}
-		st.fwd = f
 		if timing != nil {
 			timing(c, st)
 		}
 		c.Set(stateContextKey, st)
+		f.dispatch(c, kind, st)
+	}
+}
+
+// dispatch has the node that leads serve the request. That can be this one.
+func (f *Forwarder) dispatch(c *gin.Context, kind routeKind, st *requestState) {
+	for pause := sameLeaderPause; ; pause *= 2 {
 		v := f.leadership()
 		switch decide(kind, v) {
 		case decideForward:
-			f.forward(c, st, v.target)
-			c.Abort()
+			if f.followView(c, kind, st, v, pause) {
+				c.Abort()
+				return
+			}
 		case decideUnavailable:
 			f.refuse(c, resultNoLeader, v.target, nil)
+			return
 		case decideLocal:
 			if err := f.awaitCurrent(c.Request.Context(), v); err != nil {
 				f.notCurrent(c, st, err)
 				return
 			}
-			if !hold {
+			if st.hold {
+				f.serveHeld(c, st)
+			} else {
 				c.Next()
-				return
 			}
-			f.serveHeld(c, st)
+			return
 		}
 	}
 }
@@ -178,7 +205,7 @@ func (f *Forwarder) awaitCurrent(ctx context.Context, v view) error {
 func (f *Forwarder) notCurrent(c *gin.Context, st *requestState, err error) {
 	var hint domain.LeaderHint
 	if errors.As(err, &hint) {
-		f.forward(c, st, hint.LeaderHTTPAddr())
+		f.follow(c, st, err)
 		c.Abort()
 		return
 	}
@@ -212,6 +239,9 @@ func (f *Forwarder) leadership() view {
 			continue
 		}
 		addr := hintAddr(err)
+		if addr != "" {
+			v.known++
+		}
 		switch {
 		case !seen:
 			v.target, seen = addr, true
@@ -236,15 +266,14 @@ func hintAddr(err error) string {
 // bufferBody reads the request body once so it can be replayed to the
 // leader. Bodies above MaxBodyBytes stay streamable for local handling but
 // are marked as not forwardable.
-func bufferBody(c *gin.Context) (*requestState, error) {
-	st := &requestState{}
+func (st *requestState) bufferBody(c *gin.Context) error {
 	body := c.Request.Body
 	if body == nil || body == http.NoBody {
-		return st, nil
+		return nil
 	}
 	buf, err := io.ReadAll(io.LimitReader(body, MaxBodyBytes+1))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if int64(len(buf)) > MaxBodyBytes {
 		st.overflow = true
@@ -252,11 +281,11 @@ func bufferBody(c *gin.Context) (*requestState, error) {
 			io.Reader
 			io.Closer
 		}{io.MultiReader(bytes.NewReader(buf), body), body}
-		return st, nil
+		return nil
 	}
 	st.body = buf
 	c.Request.Body = io.NopCloser(bytes.NewReader(buf))
-	return st, nil
+	return nil
 }
 
 func claimWaitSeconds(body []byte) int {
@@ -332,7 +361,7 @@ func HandleNotLeader(c *gin.Context, err error) bool {
 		none.refuse(c, resultDisabled, "", nil)
 		return true
 	}
-	st.fwd.forward(c, st, hint.LeaderHTTPAddr())
+	st.fwd.follow(c, st, err)
 	c.Abort()
 	return true
 }

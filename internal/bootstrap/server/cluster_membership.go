@@ -89,8 +89,9 @@ const eventMemberStanding = "codeq_member_standing"
 const standingInterval = time.Second
 
 // watchStanding writes to the log what this node is in its cluster, when that
-// is anything but a full member and when it changes.
-func (rt *pebbleRuntime) watchStanding() {
+// is anything but a full member and when it changes, and ends the streams of a node
+// that was removed.
+func (rt *pebbleRuntime) watchStanding(streams ...*grpcServerHandle) {
 	if !rt.cfg.Raft.Enabled {
 		return
 	}
@@ -99,13 +100,28 @@ func (rt *pebbleRuntime) watchStanding() {
 		var looks sync.WaitGroup
 		looks.Go(func() {
 			runEvery(ctx, standingInterval, func() {
-				if rt.asking.Load() == nil { // findOut writes about it before
-					l.look(rt.standing())
+				// findOut writes about the standing while it asks.
+				if rt.asking.Load() == nil && l.look(rt.standing()) {
+					rt.endStreamsOfARemovedNode(l.said, streams)
 				}
 			})
 		})
 		return looks.Wait
 	})
+}
+
+// endStreamsOfARemovedNode sends the clients on the streams away from a node that has no
+// tasks for them any more. When the node is a member again, new streams may stay.
+func (rt *pebbleRuntime) endStreamsOfARemovedNode(now membership.Standing, streams []*grpcServerHandle) {
+	for _, handle := range streams {
+		switch {
+		case handle == nil:
+		case now == membership.Removed:
+			handle.notice.Give(deadlinesOf(time.Now(), rt.cfg.Shutdown.GracePeriod()).streams)
+		case now == membership.Voter:
+			handle.notice.Renew()
+		}
+	}
 }
 
 // addCommand is what an operator runs to add this node to a cluster.
@@ -129,11 +145,12 @@ type standingLog struct {
 	said, before membership.Standing
 }
 
-func (l *standingLog) look(now membership.Standing) {
+// look returns true when the node has become something else, which said has then.
+func (l *standingLog) look(now membership.Standing) (changed bool) {
 	settled := now == l.before
 	l.before = now
 	if !settled || now == l.said {
-		return
+		return false
 	}
 	l.said = now
 	attrs := []any{"event", eventMemberStanding, "standing", now}
@@ -152,6 +169,7 @@ func (l *standingLog) look(now membership.Standing) {
 		l.logger.Warn("this node is not a member of its cluster and serves no requests: it was removed; add it again, or stop it and delete its data directory",
 			append(attrs, "add", l.addCommand)...)
 	}
+	return true
 }
 
 // warnPeersDiffer tells the operator that raft.peers is not what the cluster

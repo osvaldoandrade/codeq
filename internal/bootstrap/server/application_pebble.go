@@ -108,6 +108,11 @@ type pebbleRuntime struct {
 	catchUp *catchUp
 	// loops holds the wait of every loop that background has started.
 	loops []func()
+	// leaving says that this node stops. claims ends when it hands out no more tasks,
+	// and passedOn when it waits no longer for the claims that it has passed on.
+	leaving                atomic.Bool
+	claims, passedOn       context.Context
+	endClaims, endPassedOn context.CancelFunc
 	// stopTracing flushes and stops the span exporter; nil until startTracing.
 	stopTracing func(context.Context) error
 	// pressure is used only by the storage monitor goroutine.
@@ -163,6 +168,8 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 	}
 	rt.startStorageSync()
 	rt.bgCtx, rt.bgCancel = context.WithCancel(context.Background())
+	rt.claims, rt.endClaims = context.WithCancel(context.Background())
+	rt.passedOn, rt.endPassedOn = context.WithCancel(context.Background())
 	rt.background(rt.tls.follow)
 	if err = rt.joinCluster(); err != nil {
 		rt.closeAfterFailure()
@@ -644,6 +651,7 @@ func policyDefaults(cfg *config.Config) queuetopic.Policy {
 func (rt *pebbleRuntime) finish() (*Application, error) {
 	rt.limiter = ratelimit.NewInMemoryLimiter()
 	rt.workers = worker.NewSessions()
+	rt.workers.Busy = (&leaseHolders{rt: rt}).has
 	rt.startTracing()
 	notifier, callback := rt.notificationServices()
 	rt.startReapers(notifier, callback)
@@ -658,6 +666,7 @@ func (rt *pebbleRuntime) finish() (*Application, error) {
 		services.WithCancellation(func() error { return rt.gate.Require(clusterversion.Cancellation) }),
 		services.WithCancelNotice(rt.workers.CancelTask),
 		services.WithConcurrencyKeys(func() error { return rt.gate.Require(clusterversion.ConcurrencyKeys) }),
+		services.WithClaimsUntil(rt.claims),
 	)
 	results := services.NewResultsService(
 		rt.resultRepo, providers.NewLocalUploader(rt.cfg.LocalArtifactsDir), callback, rt.logger, time.Now, rt.loc,
@@ -837,6 +846,7 @@ func answerPanic(c *gin.Context, recovered any) {
 func (rt *pebbleRuntime) httpEngine() *gin.Engine {
 	hideRouteList()
 	engine := gin.New()
+	engine.Use(rt.sendAway)
 	engine.NoRoute(func(c *gin.Context) { apierror.Write(c, errNoRoute) })
 	if rt.cfg.AccessLog {
 		engine.Use(middleware.AccessLogMiddleware(accessLogger(rt.cfg)))
@@ -849,6 +859,15 @@ func (rt *pebbleRuntime) httpEngine() *gin.Engine {
 	}
 	engine.Use(middleware.LoggerMiddleware(rt.logger))
 	return engine
+}
+
+// sendAway has a client open another connection for its next request while this node
+// stops. A load balancer leads that one to another node, and a connection that is open
+// already stays where it is.
+func (rt *pebbleRuntime) sendAway(c *gin.Context) {
+	if rt.leaving.Load() {
+		c.Header("Connection", "close")
+	}
 }
 
 // accessLogger returns the logger of the access log. It writes to the log of the
@@ -916,7 +935,10 @@ func (rt *pebbleRuntime) attachRaft(app *Application) {
 		Groups:  groups,
 		Logger:  rt.logger,
 		DialTLS: rt.tls.dialPeers(leaderforward.DialTimeout),
+
+		ClaimsUntil: rt.passedOn,
 	})
+	app.LeaderForward.ServeHere(app.Engine)
 	app.Members = rt.newMembersService(app.LeaderForward)
 }
 
@@ -992,11 +1014,18 @@ func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.Schedu
 	app.TracingShutdown = func(ctx context.Context) error {
 		return rt.shutdown(ctx, workerStream, producerStream)
 	}
+	app.drain = &nodeDrain{
+		rt: rt, ready: app.Readiness, workers: workerStream, producers: producerStream, trail: app.Audit,
+		close: app.TracingShutdown, balancer: balancerTime,
+	}
+	if rt.cfg.Raft.Enabled {
+		rt.startHandoverSeries(handoverShutdown)
+	}
 	rt.startStorageMonitor()
 	rt.findOut()
 	rt.startRaiser()
 	rt.startGathering(app.gatherAfter)
-	rt.watchStanding()
+	rt.watchStanding(workerStream, producerStream)
 	rt.watchCatchUp()
 	rt.followHistory()
 	return app, nil
@@ -1104,7 +1133,8 @@ func (rt *pebbleRuntime) background(start func(ctx context.Context) (wait func()
 	rt.loops = append(rt.loops, start(rt.bgCtx))
 }
 
-// stopLoops tells the loops to stop and returns when the last one has ended.
+// stopLoops tells the loops to stop and returns when the last one has ended. It can be
+// called again.
 //
 // Raft is still open then, so a loop that waits for a commit gets its answer. It
 // does not wait for long when the quorum is gone: this node gives up the lead
@@ -1121,8 +1151,7 @@ func (rt *pebbleRuntime) stopLoops() {
 func (rt *pebbleRuntime) shutdown(ctx context.Context, worker, producer *grpcServerHandle) error {
 	_ = rt.limiter.Close()
 	rt.stopLoops()
-	stopGRPCServer(ctx, worker)
-	stopGRPCServer(ctx, producer)
+	stopGRPCServers(ctx, worker, producer)
 	rt.flushTracing(ctx)
 	rt.closeRaft("raft close")
 	rt.closeMux("mux acceptor close")
@@ -1143,15 +1172,21 @@ func (rt *pebbleRuntime) closeAfterFailure() {
 	rt.closeDBs("pebble close after startup failure")
 }
 
+// closeRaft closes the groups side by side. One of them can take ten seconds: it waits
+// for the answer of a member that has accepted a request and says nothing.
 func (rt *pebbleRuntime) closeRaft(msg string) {
+	var closing sync.WaitGroup
 	for _, node := range rt.raftNodes {
 		if node == nil {
 			continue
 		}
-		if err := node.Close(); err != nil {
-			rt.logger.Warn(msg, "err", err)
-		}
+		closing.Go(func() {
+			if err := node.Close(); err != nil {
+				rt.logger.Warn(msg, "err", err)
+			}
+		})
 	}
+	closing.Wait()
 }
 
 func (rt *pebbleRuntime) closeMux(msg string) {

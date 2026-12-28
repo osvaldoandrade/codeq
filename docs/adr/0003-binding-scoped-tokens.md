@@ -201,6 +201,31 @@ in-process. No client ever receives 307.
   route, method, result, status, leader URL, request ID and duration; never
   `Authorization`, the body or a token.
 
+Amendment (2026-12-28) to the target and the 503, from the work on the shutdown of a node
+([ADR 0023](0023-cluster-operations.md), #786). A shard has no leader for some
+milliseconds while one node hands it to another, and for a second or two after its
+leader was lost. A write that came then got the 503 at once, and a client that repeated
+it at once got it again.
+
+- *A write waits for the next leader*, for two seconds in all from its arrival. The node
+  looks at what Raft tells it, reads the body only after that, and then forwards the
+  request or serves it. It does the same when the leader could not be reached or has
+  refused the request before it wrote anything. After the two seconds the answer is the
+  503 from above. A 504 or 502 is never followed by another try.
+- *Only the node that got the request from the client waits.* One that carries
+  `X-CodeQ-Forwarded` is refused at once, so the time counts once. Claims do not wait,
+  and neither do reads and the routes that change the members of the cluster.
+- *An answer that nobody confirms any more is dropped*, and the request goes to the next
+  leader in the same way. That is an answer without a commit
+  ([ADR 0028](0028-one-change-of-a-task-at-a-time.md#answers-without-a-commit)) whose node
+  has lost the lead while it asked the others. A node that gets no majority and knows of
+  no other leader refuses the request at once. It has asked for up to two seconds then.
+- *A node that became the leader meanwhile serves the request itself.* The handler that
+  ran before has answered nothing and cannot run twice, so the request goes through the
+  HTTP API of the node once more, as a forwarded one does.
+- *A claim that a stopping node has passed on ends with an empty answer.* It can wait on
+  the leader for longer than the node has. The metric counts it as `canceled`.
+
 **Which Raft group decides.** There is one Raft group per Pebble shard.
 `RAFT_MUX_ENABLED` only shares the Raft transport port; it does not change
 the group set. Both installations run one shard with mux enabled, so every

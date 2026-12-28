@@ -107,6 +107,11 @@ backoffBaseSeconds: 5             # the longest delay after the first delivery i
 # audit:
 #   retentionSeconds: 7776000  # 90 days
 
+# How long the server takes to stop at most. This is the default; see
+# docs/cluster-operations.md, "Stop a node".
+# shutdown:
+#   gracePeriodSeconds: 30
+
 # Authentication: one fixed token for producers and one for workers, both in
 # the same tenant, because a worker only sees the tasks of its own. This is for
 # development: anybody who has the token is that producer or worker.

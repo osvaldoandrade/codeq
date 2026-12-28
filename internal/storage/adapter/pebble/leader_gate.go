@@ -425,9 +425,9 @@ func (d *DB) storedUnless(ctx context.Context, err *error) {
 func (d *DB) notLeader(src leadershipSource) error {
 	if src.IsLeader() {
 		// It still takes itself for the leader, so it knows no better one.
-		return &NotLeaderError{}
+		return &NotLeaderError{db: d}
 	}
-	return &NotLeaderError{LeaderURL: d.repl.LeaderHTTPAddr()}
+	return &NotLeaderError{LeaderURL: d.repl.LeaderHTTPAddr(), db: d}
 }
 
 // RequireCurrentLeader is the leader gate of the shard that holds the task.

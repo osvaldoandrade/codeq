@@ -8,11 +8,14 @@ import (
 	"log/slog"
 	"net"
 	"strings"
+	"sync"
+	"time"
 
 	"google.golang.org/grpc"
 
 	"github.com/osvaldoandrade/codeq/internal/core/leadership"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/worker"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
@@ -23,6 +26,17 @@ import (
 type grpcServerHandle struct {
 	srv *grpc.Server
 	lis net.Listener
+	// notice tells the streams of the server to end.
+	notice *drain.Notice
+}
+
+// streams returns how many streams the server has, and how many have ended because their
+// time was over. A server that was not started has none.
+func (h *grpcServerHandle) streams() (open, unfinished int64) {
+	if h == nil {
+		return 0, 0
+	}
+	return h.notice.Streams()
 }
 
 // errNoWorkerValidator refuses a worker stream that could authenticate nobody.
@@ -63,8 +77,7 @@ func startWorkerStreamServer(
 	)
 	server.ProducerValidator = producerValidator
 	server.Limits, server.RateLimits = declaredLimits(cfg), rates
-	server.Sessions = sessions
-	server.Groups = groups
+	server.Groups, server.Sessions, server.Notice = groups, sessions, drain.NewNotice()
 
 	grpcSrv := grpc.NewServer(append(opts, streamOptions(server.Limits, security)...)...)
 	workerpb.RegisterWorkerStreamServer(grpcSrv, server)
@@ -75,12 +88,30 @@ func startWorkerStreamServer(
 	}()
 	logger.Info("worker streaming gRPC enabled", "addr", addr, "tls", security != nil)
 
-	return &grpcServerHandle{srv: grpcSrv, lis: lis}, nil
+	return &grpcServerHandle{srv: grpcSrv, lis: lis, notice: server.Notice}, nil
 }
 
+// cutTime is how much earlier the streams end by themselves than they are cut. They have
+// the time to say so then.
+const cutTime = 250 * time.Millisecond
+
+// stopGRPCServers ends the streams of all servers at the same time.
+func stopGRPCServers(ctx context.Context, handles ...*grpcServerHandle) {
+	var stopping sync.WaitGroup
+	for _, handle := range handles {
+		stopping.Go(func() { stopGRPCServer(ctx, handle) })
+	}
+	stopping.Wait()
+}
+
+// stopGRPCServer refuses new streams and has the clients of the open ones finish. It cuts
+// what is left when ctx ends.
 func stopGRPCServer(ctx context.Context, handle *grpcServerHandle) {
 	if handle == nil {
 		return
+	}
+	if by, bounded := ctx.Deadline(); bounded {
+		handle.notice.Give(by.Add(-cutTime))
 	}
 	if handle.srv != nil {
 		done := make(chan struct{})

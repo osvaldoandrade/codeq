@@ -172,6 +172,14 @@ func WithConcurrencyKeys(available func() error) SchedulerOption {
 	return func(s *schedulerService) { s.concurrencyKeys = available }
 }
 
+// WithClaimsUntil lets nobody claim a task any more once end is over. A claim that
+// waits ends then, like one whose queue stayed empty, and a later one finds nothing. A
+// node that stops needs that: whoever got a task from it now would have to report to
+// another one. Without this option claims never end.
+func WithClaimsUntil(end context.Context) SchedulerOption {
+	return func(s *schedulerService) { s.claimsEnd = end }
+}
+
 type schedulerService struct {
 	repo                repository.TaskRepository
 	notifier            NotifierService
@@ -192,6 +200,8 @@ type schedulerService struct {
 	concurrencyKeys func() error
 	// cancelNotice is told of cancel requests; nil when nobody listens.
 	cancelNotice func(task *domain.Task)
+	// claimsEnd is over once nobody may claim a task any more.
+	claimsEnd context.Context
 }
 
 // NewSchedulerService builds the scheduler over the task repository.
@@ -212,6 +222,7 @@ func NewSchedulerService(repo repository.TaskRepository, notifier NotifierServic
 		requeueInspectLimit: inspectLimit,
 		maxAttemptsDefault:  maxAttemptsDefault,
 		backoffMaxSeconds:   backoffMaxSeconds,
+		claimsEnd:           context.Background(),
 	}
 	for _, opt := range opts {
 		opt(s)

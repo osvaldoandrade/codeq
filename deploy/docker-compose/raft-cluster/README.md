@@ -14,8 +14,8 @@ of how many shards are configured.
 
 It also wires `RAFT_PEER_HTTP_ADDRS` so a write that lands on a follower
 is forwarded in-process to the leader and the client gets the leader's
-answer directly. Followers never answer `307`; when no configured leader is
-known they answer `503` `leader_unavailable` with `Retry-After: 1`. If the
+answer directly. Followers never answer `307`; when they know no configured leader
+for two seconds they answer `503` `leader_unavailable` with `Retry-After: 1`. If the
 forwarded request already reached the leader and then timed out or the
 connection broke, the outcome is unknown: `504` `leader_forward_timeout` or
 `502` `leader_forward_interrupted`. So is a write that the leader had in its
@@ -83,6 +83,11 @@ curl -s -H "$AUTH" http://localhost:8081/v1/codeq/raft/status | jq -r '.groups[0
 
 # Submit a write to either of them; it lands and replicates.
 ```
+
+With `stop` instead of `kill` there is no election: the node hands the leadership over
+before it ends. Its log says how, in the lines with `codeq_drain`.
+[`docs/cluster-operations.md`](../../../docs/cluster-operations.md#stop-a-node) has the
+steps.
 
 ## Adding, removing and replacing nodes
 

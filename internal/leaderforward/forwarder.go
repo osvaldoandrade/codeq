@@ -13,6 +13,8 @@
 //   - redirects are never followed and a 3xx answer is never relayed;
 //   - a request that already carries X-CodeQ-Forwarded is never forwarded
 //     again and gets 503 leader_unavailable with Retry-After: 1;
+//   - a write that comes while there is no leader waits for the next one, for
+//     two seconds at most, and then gets the same 503 (await.go);
 //   - a node that has just won an election serves a write only once its store
 //     holds what the previous leader committed, because handlers read a task
 //     before they change it; if that fails the answer is the same 503;
@@ -27,6 +29,7 @@
 package leaderforward
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"log/slog"
@@ -91,8 +94,14 @@ type Config struct {
 	// Without it they have to present a certificate that the system trusts,
 	// and this node presents none.
 	DialTLS func(ctx context.Context, network, addr string) (net.Conn, error)
+	// ClaimsUntil ends when this node stops waiting for the answers to the claims that
+	// it has passed on. They get none then, and their callers no task. Without it they
+	// wait as long as their callers want.
+	ClaimsUntil context.Context
 	// Timeout overrides DefaultTimeout (tests only).
 	Timeout time.Duration
+	// LeaderWait overrides DefaultLeaderWait (tests only).
+	LeaderWait time.Duration
 	// Transport overrides the HTTP transport (tests only).
 	Transport http.RoundTripper
 }
@@ -108,6 +117,12 @@ type Forwarder struct {
 	logger      *slog.Logger
 	timeout     time.Duration
 	client      *http.Client
+	// leaderWait is how long a request waits for a leader.
+	leaderWait time.Duration
+	// claimsUntil is Config.ClaimsUntil, and never ends without one.
+	claimsUntil context.Context
+	// here is the HTTP API of this node, or nil (ServeHere).
+	here http.Handler
 }
 
 // New returns a Forwarder. Peer values that are not absolute http(s) base URLs
@@ -129,12 +144,18 @@ func New(cfg Config) *Forwarder {
 	if peers == nil {
 		peers = func() map[string]string { return nil }
 	}
+	claimsUntil := cfg.ClaimsUntil
+	if claimsUntil == nil {
+		claimsUntil = context.Background()
+	}
 	f := &Forwarder{
-		peers:   peers,
-		selfID:  cfg.SelfID,
-		groups:  append([]Leadership(nil), cfg.Groups...),
-		logger:  logger,
-		timeout: timeout,
+		peers:       peers,
+		selfID:      cfg.SelfID,
+		groups:      append([]Leadership(nil), cfg.Groups...),
+		logger:      logger,
+		timeout:     timeout,
+		leaderWait:  cmp.Or(cfg.LeaderWait, DefaultLeaderWait),
+		claimsUntil: claimsUntil,
 		client: &http.Client{
 			Transport: transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error {

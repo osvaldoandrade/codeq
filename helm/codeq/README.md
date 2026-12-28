@@ -295,10 +295,15 @@ helm upgrade codeq oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z \
   --namespace codeq -f my-values.yaml
 ```
 
-The pods are replaced one at a time, each after the one before it is ready. While
-a cluster changes its leader, a request can be answered `503`
-`leader_unavailable`; nothing was written then, so the client repeats it. A single
-node does not answer until its new pod is ready.
+The pods are replaced one at a time, each after the one before it is ready. A pod of
+v0.8.0 or later [hands its work over](../../docs/cluster-operations.md#stop-a-node)
+before it ends: a write waits for a moment, and the workers on the streams finish
+their tasks and have to [connect again](../../docs/errors.md#go). A single node does
+not answer until its new pod is ready.
+
+If your workers need more than 15 seconds for a task on a stream, raise
+`config.shutdown.gracePeriodSeconds`, and `terminationGracePeriodSeconds` with it. The
+chart refuses an upgrade in which Kubernetes would kill a pod too early.
 
 A pod of a cluster is ready when it has caught up with the others. Under load that
 can take minutes, or not come to an end:
