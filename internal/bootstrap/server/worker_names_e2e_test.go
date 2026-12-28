@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/leadership"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
@@ -183,6 +184,10 @@ type followerOf string
 func (addr followerOf) RequireWriteLeader() error { return ledBy(addr) }
 
 func (addr followerOf) RequireCurrentLeader(context.Context) error { return ledBy(addr) }
+
+func (addr followerOf) LeadershipMark() leadership.Mark { return leadership.Mark{} }
+
+func (addr followerOf) ConfirmLeadership(context.Context, leadership.Mark) error { return ledBy(addr) }
 
 type ledBy string
 

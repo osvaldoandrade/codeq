@@ -19,6 +19,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/osvaldoandrade/codeq/internal/core/leadership"
 	_ "github.com/osvaldoandrade/codeq/internal/observability/metrics" // registers codeq_leader_forward_total
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/internal/testutil/spans"
@@ -47,10 +48,26 @@ func errorBody(e *domain.Error) string {
 }
 
 // fakeGroup is one Raft group: err is why this node may not write to it, and
-// behind is why its store is not current although this node leads.
-type fakeGroup struct{ err, behind error }
+// behind is why its store is not current although this node leads. lost is
+// what a majority answers when the node asks whether it still leads, and asked
+// counts how often it did.
+type fakeGroup struct {
+	err, behind, lost error
+	asked             *atomic.Int32
+}
 
 func (g fakeGroup) RequireWriteLeader() error { return g.err }
+
+func (g fakeGroup) LeadershipMark() leadership.Mark {
+	return leadership.Mark{Term: 1, Leads: g.err == nil}
+}
+
+func (g fakeGroup) ConfirmLeadership(context.Context, leadership.Mark) error {
+	if g.asked != nil {
+		g.asked.Add(1)
+	}
+	return g.lost
+}
 
 func (g fakeGroup) RequireCurrentLeader(context.Context) error {
 	if g.err != nil {

@@ -154,7 +154,7 @@ func SetupMappings(app *Application) {
 		// the cluster version of the other routes, which cannot rise then.
 		authenticated, operator := middleware.AuthMiddleware(app.ProducerValidator, app.Config), middleware.RequireScope(auth.ScopeOperator)
 		stalled := unattached.Group("/admin/cluster/members", requireMember(app.CheckMember), authenticated, operator, audited)
-		stalled.GET("", available, fwd.Single(), clusterHandler.Members)
+		stalled.GET("", available, fwd.Read(), clusterHandler.Members)
 		stalled.DELETE("/:"+clusterhttp.IDParam, control, clusterHandler.RemoveLost,
 			requireMember(app.CheckServing), available, fwd.Longer(clusterhttp.ChangeTimeout), clusterHandler.Remove)
 		// What that leader asks of one node, which can be the one it adds.

@@ -21,6 +21,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
 	"github.com/osvaldoandrade/codeq/internal/authstatus"
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
+	"github.com/osvaldoandrade/codeq/internal/core/leadership"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
@@ -52,6 +53,10 @@ type Server struct {
 	Limits limits.Limits
 	// RateLimits bounds how many tasks a tenant creates in a time. nil does not.
 	RateLimits *ratelimit.API
+	// Groups are the Raft groups of the node. An ack that was decided without
+	// a commit, the task a create joined for example, is sent only once the
+	// node is confirmed as their leader (ADR 0028). Empty without Raft.
+	Groups []leadership.Group
 }
 
 // New builds a Server. Validator is required — without it the server
@@ -229,8 +234,33 @@ func (s *Server) handleHello(stream producerpb.ProducerStream_StreamServer) (*st
 }
 
 func (s *Server) handleCreate(ctx context.Context, sess *streamSession, req *producerpb.CreateTask) {
-	ack := s.processCreate(ctx, sess, req)
+	ctx = s.begin(ctx)
+	ack := s.confirmed(ctx, sess, s.processCreate(ctx, sess, req))
 	_ = sess.send(&producerpb.ServerEvent{Event: &producerpb.ServerEvent_CreateAck{CreateAck: ack}})
+}
+
+// begin returns the context of one message, in which the leader gates of the
+// stores note the groups its acks are decided from.
+func (s *Server) begin(ctx context.Context) context.Context {
+	if len(s.Groups) == 0 {
+		return ctx
+	}
+	ctx, _ = leadership.Begin(ctx, s.Groups)
+	return ctx
+}
+
+// confirmed returns ack, unless it says something that the store of this
+// node has to bear out and the node is not confirmed as the leader: then the
+// producer is told that no leader took the create, and nothing was written
+// for it. The acks of one message share a confirmation.
+func (s *Server) confirmed(ctx context.Context, sess *streamSession, ack *producerpb.CreateAck) *producerpb.CreateAck {
+	if len(s.Groups) == 0 || ack == nil || !ack.Ok && !apierror.StatusDecidedFromTheStore(apierror.Status(ack.Code)) {
+		return ack
+	}
+	if err := leadership.Confirm(ctx); err != nil {
+		return refusedCreate(ack.Seq, apierror.Stream(ctx, s.Logger, err, "route", streamRoute, "tenantId", sess.tenantID))
+	}
+	return ack
 }
 
 // processCreate validates one CreateTask request, invokes the scheduler,
@@ -329,11 +359,12 @@ func (s *Server) handleCreateBatch(ctx context.Context, sess *streamSession, req
 		return
 	}
 	_ = sess.send(&producerpb.ServerEvent{Event: &producerpb.ServerEvent_CreateAckBatch{
-		CreateAckBatch: &producerpb.CreateAckBatch{Acks: s.processBatch(ctx, sess, req.Tasks)},
+		CreateAckBatch: &producerpb.CreateAckBatch{Acks: s.processBatch(s.begin(ctx), sess, req.Tasks)},
 	}})
 }
 
-// processBatch creates every task of a batch, or none. A batch over a limit is
+// processBatch creates every task of a batch, or none, and returns the acks
+// as they may be sent: see confirmed. A batch over a limit is
 // refused whole, like the same batch over HTTP. So is a batch holding a
 // reserved cf- command the session's grant does not name, before any create
 // (CFP-122 contracts §8): the refused item's ack has the code
@@ -344,7 +375,7 @@ func (s *Server) processBatch(ctx context.Context, sess *streamSession, tasks []
 	acks := make([]*producerpb.CreateAck, len(tasks))
 	if err := s.batchOverLimit(tasks); err != nil {
 		for i, t := range tasks {
-			acks[i] = refusedCreate(t.GetSeq(), domain.AsError(err))
+			acks[i] = s.confirmed(ctx, sess, refusedCreate(t.GetSeq(), domain.AsError(err)))
 		}
 		return acks
 	}
@@ -363,11 +394,16 @@ func (s *Server) processBatch(ctx context.Context, sess *streamSession, tasks []
 			if acks[i] == nil {
 				acks[i] = refusedCreate(t.GetSeq(), domain.ErrBatchRefused)
 			}
+			acks[i] = s.confirmed(ctx, sess, acks[i])
 		}
 		return acks
 	}
+	// Each task is a create of its own, with its own part of the message: one
+	// that was written keeps its ack whatever happens to the ones beside it,
+	// and those that wait for a majority share the round.
 	for i, t := range tasks {
-		acks[i] = s.processCreate(ctx, sess, t)
+		item, _ := leadership.Part(ctx)
+		acks[i] = s.confirmed(item, sess, s.processCreate(item, sess, t))
 	}
 	return acks
 }

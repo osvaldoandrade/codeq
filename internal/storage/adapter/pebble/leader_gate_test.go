@@ -98,11 +98,34 @@ type logReplicator struct {
 	// its caller hears of it.
 	onBarrier    func() error
 	afterBarrier func()
+
+	// deposed says that the others have elected another leader, which this
+	// voter has not heard of: it leads until it asks them or tries to write.
+	deposed atomic.Bool
+	// alone says that the voter is the only one of its group.
+	alone atomic.Bool
+	// rounds counts the times the voter asked the others whether it leads.
+	rounds atomic.Int64
+	// onConfirm, when set, runs while the voter asks them.
+	onConfirm func()
+	// afterEpoch, when set, runs each time somebody has read the term of the
+	// voter, before the reader goes on with it.
+	afterEpoch func()
+	// afterWrite, when set, runs when a majority has taken a write, before
+	// the writer hears of it.
+	afterWrite func()
 }
 
-func (r *logReplicator) IsLeader() bool          { return r.leading.Load() }
-func (r *logReplicator) LeaderHTTPAddr() string  { return "http://the-leader" }
-func (r *logReplicator) LeadershipEpoch() uint64 { return r.epoch.Load() }
+func (r *logReplicator) IsLeader() bool         { return r.leading.Load() }
+func (r *logReplicator) LeaderHTTPAddr() string { return "http://the-leader" }
+
+func (r *logReplicator) LeadershipEpoch() uint64 {
+	epoch := r.epoch.Load()
+	if r.afterEpoch != nil {
+		r.afterEpoch()
+	}
+	return epoch
+}
 
 func (r *logReplicator) Barrier(context.Context) error {
 	r.barriers.Add(1)
@@ -118,12 +141,45 @@ func (r *logReplicator) Barrier(context.Context) error {
 	return err
 }
 
-func (r *logReplicator) Replicate(repr []byte) error {
+// ConfirmLeadership asks the others, who know whether they have elected
+// another leader.
+func (r *logReplicator) ConfirmLeadership(context.Context) error {
+	r.rounds.Add(1)
+	if r.onConfirm != nil {
+		r.onConfirm()
+	}
+	if r.deposed.Load() {
+		r.leading.Store(false)
+	}
 	if !r.leading.Load() {
 		return ErrNotLeader
 	}
+	return nil
+}
+
+func (r *logReplicator) SoleVoter() bool { return r.alone.Load() }
+
+func (r *logReplicator) Replicate(repr []byte) error {
+	_, err := r.ReplicateIn(repr)
+	return err
+}
+
+// ReplicateIn writes in the leadership the voter holds when it is called.
+func (r *logReplicator) ReplicateIn(repr []byte) (uint64, error) {
+	term := r.epoch.Load()
+	// The others refuse the entries of a leader they have replaced.
+	if r.deposed.Load() {
+		r.leading.Store(false)
+	}
+	if !r.leading.Load() {
+		return 0, ErrNotLeader
+	}
 	r.log.append(repr)
-	return r.catchUp()
+	err := r.catchUp()
+	if r.afterWrite != nil {
+		r.afterWrite()
+	}
+	return term, err
 }
 
 // catchUp applies every entry of the log this voter has not applied yet.

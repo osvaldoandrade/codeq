@@ -123,6 +123,9 @@ type DB struct {
 	// gate keeps a new leader from deciding writes before its store holds
 	// what the previous leaders committed (RequireCurrentLeader).
 	gate leaderGate
+	// confirmed keeps a leader from answering a write without a commit before
+	// a majority has confirmed that it leads (ConfirmLeadership).
+	confirmed confirmations
 
 	// Leases is the Phase 6 / M2 in-memory lease table, shared between
 	// TaskRepository (writer) and ResultRepository (clearer on submit).
@@ -484,12 +487,19 @@ func (d *DB) Has(key []byte) (bool, error) {
 // the leadership moved after RequireWriteLeader changes: it becomes the
 // NotLeaderError it would have been a moment later, so that the request is
 // forwarded to the new leader.
-func (d *DB) replicate(b *pebbledb.Batch) error {
-	err := d.repl.Replicate(b.Repr())
-	if errors.Is(err, domain.ErrLeaderUnavailable) && !d.repl.IsLeader() {
-		return &NotLeaderError{LeaderURL: d.repl.LeaderHTTPAddr()}
+//
+// term is the leadership that b was written in, when the replicator says so
+// (confirmer), and 0 otherwise.
+func (d *DB) replicate(b *pebbledb.Batch) (term uint64, err error) {
+	if src, ok := d.repl.(confirmer); ok {
+		term, err = src.ReplicateIn(b.Repr())
+	} else {
+		err = d.repl.Replicate(b.Repr())
 	}
-	return err
+	if errors.Is(err, domain.ErrLeaderUnavailable) && !d.repl.IsLeader() {
+		return 0, &NotLeaderError{LeaderURL: d.repl.LeaderHTTPAddr()}
+	}
+	return term, err
 }
 
 // Set writes a single key/value, as a batch of one operation.
@@ -585,7 +595,15 @@ func (d *DB) write(b *pebbledb.Batch) error {
 		// Replicator owns serialization; the local pebble write happens
 		// on every node via the FSM. The caller still owns b and must
 		// Close it (the standard defer-Close pattern).
-		return d.replicate(b)
+		//
+		// A write that a majority takes is also the proof that this node led
+		// after the write began, for every answer that waits for one.
+		number := d.confirmed.begin()
+		term, err := d.replicate(b)
+		if err == nil {
+			d.confirmed.succeeded(term, number)
+		}
+		return err
 	}
 	req := &commitReq{batch: b, done: make(chan error, 1)}
 	select {

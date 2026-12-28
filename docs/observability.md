@@ -109,6 +109,20 @@ backup such a shard seems to lack about 1.8 quadrillion entries, and lacks none.
 The first write ends that. The alert and the dashboard look at how fast the log
 grows, so they leave such a shard out.
 
+A leader answers a write that changed nothing, a create that joined a waiting
+task for example, only once a majority has confirmed that it still leads
+([ADR 0028](adr/0028-one-change-of-a-task-at-a-time.md#answers-without-a-commit)).
+A write that was stored at the same time confirms it too, so the node asks only
+when there is none:
+
+| Metric | What it tells |
+|---|---|
+| `codeq_leadership_rounds_total{result}` | How often the node asked a majority whether it still leads. `confirmed`: it does. `refused`: another node leads, or no majority answered in time, and the answers that waited went to the leader or were `503 leader_unavailable` |
+| `codeq_leadership_waits_total` | How many answers waited for such a round. Answers that wait at the same time share one |
+
+Refused rounds are expected around an election. Many of them on a node that goes
+on leading say that it reaches its followers too slowly.
+
 ## What to alert on
 
 Every alert in `alerting-rules.yml` links to its section here. The thresholds are a

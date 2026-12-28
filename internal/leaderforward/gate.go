@@ -30,6 +30,11 @@ type requestState struct {
 	arrived     time.Time
 	// longer is how much more time than usual the leader has for an answer.
 	longer time.Duration
+	// held is the answer of a write this node serves itself, while its
+	// handlers run. settled says that what is written from now on needs no
+	// check of the leadership: see heldAnswer.
+	held    *heldAnswer
+	settled bool
 }
 
 // routeKind selects the pre-dispatch leadership rule of a route.
@@ -62,31 +67,43 @@ type view struct {
 	unified bool
 }
 
-// Single gates a single-task or single-topic write route.
-func (f *Forwarder) Single() gin.HandlerFunc { return f.middleware(kindSingle, nil) }
+// Single gates a single-task or single-topic write route. Like Batch it
+// holds the answer of this node until its leadership is confirmed.
+func (f *Forwarder) Single() gin.HandlerFunc { return f.middleware(kindSingle, true, nil) }
 
 // Longer gates a route like Single, for requests that can take the leader long
-// to answer. by returns how much longer than the timeout of the others.
+// to answer. by returns how much longer than the timeout of the others. Its
+// answer is not held: these routes change the members of the group, which
+// they fence with a write of their own, and the node that has just handed the
+// leadership over has to say so itself.
 func (f *Forwarder) Longer(by func(*gin.Context) time.Duration) gin.HandlerFunc {
-	return f.middleware(kindSingle, func(c *gin.Context, st *requestState) { st.longer = by(c) })
+	return f.middleware(kindSingle, false, func(c *gin.Context, st *requestState) { st.longer = by(c) })
 }
 
+// Read gates a route that reads what only the leader knows, and writes
+// nothing. Its answer is not held: a leader that reaches no majority has to
+// be able to say who does not answer.
+func (f *Forwarder) Read() gin.HandlerFunc { return f.middleware(kindSingle, false, nil) }
+
 // Batch gates a batch write route before any item is processed.
-func (f *Forwarder) Batch() gin.HandlerFunc { return f.middleware(kindGated, nil) }
+func (f *Forwarder) Batch() gin.HandlerFunc { return f.middleware(kindGated, true, nil) }
 
 // Claim gates a claim, which can be a long poll; the forward timeout grows by
-// the request's waitSeconds (capped like the scheduler at 30 s).
+// the request's waitSeconds (capped like the scheduler at 30 s). The answer of a
+// claim is not held: a task it returns was leased with a commit, and when it
+// finds none in a store that is behind, the worker asks again.
 func (f *Forwarder) Claim() gin.HandlerFunc {
-	return f.middleware(kindGated, func(_ *gin.Context, st *requestState) {
+	return f.middleware(kindGated, false, func(_ *gin.Context, st *requestState) {
 		if !st.overflow {
 			st.waitSeconds, st.arrived = claimWaitSeconds(st.body), time.Now()
 		}
 	})
 }
 
-// middleware builds the gate of a route. patience, if any, sets how long the
-// leader may take.
-func (f *Forwarder) middleware(kind routeKind, patience func(*gin.Context, *requestState)) gin.HandlerFunc {
+// middleware builds the gate of a route. hold says whether the answer of
+// this node waits for its leadership to be confirmed. patience, if any, sets
+// how long the leader may take.
+func (f *Forwarder) middleware(kind routeKind, hold bool, patience func(*gin.Context, *requestState)) gin.HandlerFunc {
 	if f == nil {
 		return func(c *gin.Context) { c.Next() }
 	}
@@ -113,7 +130,11 @@ func (f *Forwarder) middleware(kind routeKind, patience func(*gin.Context, *requ
 				f.notCurrent(c, st, err)
 				return
 			}
-			c.Next()
+			if !hold {
+				c.Next()
+				return
+			}
+			f.serveHeld(c, st)
 		}
 	}
 }

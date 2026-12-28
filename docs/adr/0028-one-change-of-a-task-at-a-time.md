@@ -3,7 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-12-25
 - **Deciders**: @osvaldoandrade (maintainer)
-- **Tracks**: issue #818
+- **Tracks**: issues #818 and #884
 
 ## Context
 
@@ -90,6 +90,110 @@ task passes (ADR 0013).
 - A lease can end up to a second late, in favor of its worker.
 - During a rolling upgrade the rule holds while an upgraded node leads.
 
+## Answers without a commit
+
+Added for #884.
+
+The leader gate lets a node pass that takes itself for the leader. A node
+whose process got no CPU for longer than its lease (a container that is
+throttled, a frozen virtual machine, `SIGSTOP`) does so for a moment after it
+goes on, while the others have elected another leader that has changed the
+store since. A commit of such a node fails, so the order of the gate, the read
+and the commit protects every write. It does not protect an answer that needs
+no commit: the task that a create joined by its `deduplicationKey`, the replay
+of an `idempotencyKey` or a `taskId`, `task_not_found` for a task the new leader
+has accepted, a second cancel, the pause of a queue that is paused, a topic or a
+schedule that did not change, a bulk action that found nothing.
+
+1. **An answer below 500 to a write leaves a leader only after its leadership
+   was confirmed, after the request came in.** The two exceptions are a `429`,
+   which tells the caller to come back whatever this node knows, and the answer
+   of a claim: a task it returns was leased with a commit, and when it finds
+   none in a store that is behind, the worker asks again. Reads stay local and a
+   moment behind, as documented.
+2. **A write that a majority took is a confirmation.** Every replicated commit of
+   a store takes a number before it is handed to Raft, and a request remembers
+   the last number given out when it came in, with the term. Its leadership is
+   confirmed once a commit with a higher number has succeeded in that term:
+   that commit began after the request came in. So a request that commits waits
+   for nothing, and under load the others ride on the commits around them. What
+   a majority agreed to in a term stays true when the term is over, and Raft
+   says in which term it wrote. A request whose write was taken keeps its
+   confirmation when the node hands the leadership over right after, and is not
+   given to the new leader to be done again.
+3. **Otherwise the node asks a majority**, once for all the requests that wait
+   (`ConfirmLeadership` in `internal/raft`). A request that came in while a round
+   was asking waits for the next one, because the answers of that round may be
+   older than the request. The only voter of a group asks nobody, and neither
+   does a node without Raft. A round ends with the leadership: when the node
+   hands it over or hears of another leader, the answers that wait are refused
+   at once. Only a node whose clock stands still and that reaches nobody waits
+   for the bound of a round, two seconds.
+4. **A round counts a voter only for a request that was sent after the round
+   began.** `VerifyLeader` of hashicorp/raft sends a heartbeat to every member
+   at once and ends the leadership when one refuses it, and the node uses it
+   for that. Its count alone does not hold. It takes the next answer of each
+   member, also the answer to a heartbeat that left before, and a node that
+   wakes up finds exactly such answers waiting. It also takes the answer of a
+   member without a vote, which has no say in who leads. So the transport
+   numbers the requests of the node and keeps the last one each member
+   accepted, and the round counts the voters among them. No clock is read: a
+   clock that stood still with the process would not show the pause.
+5. **A request that has written what it answers with needs nobody.** The store
+   tells the request after the commit of a new task, a nack, a deferral, a
+   heartbeat, a progress report, the requeue or the deletion of one task. A
+   result is stored exactly when its task is finished, so of the results only a
+   refusal waits. Such an answer says what is in the log of a majority, and it
+   stands whatever becomes of the leadership afterwards.
+6. **There is one place where it happens**: where the answer leaves. Over HTTP
+   that is the gate every write route has for the forwarding
+   (`internal/leaderforward`), which checks with the first byte of the answer
+   and keeps nothing in memory. On the streams it is the ack. The leader gate of
+   a store only notes, in the request, that the request was decided from its
+   group; a request that named no group may still have read one, so every group
+   the node leads is confirmed for it. A batch gives each item a part of the
+   request to itself, so that an item which was written keeps its answer
+   whatever happens to the one beside it.
+7. **A node that is not confirmed is a node that does not lead.** The request is
+   forwarded to the leader, or answered `503 leader_unavailable`, which is safe
+   to repeat: nothing was written. It is never `outcome_unknown`.
+
+A route that writes has a gate that holds its answer or is named with its reason
+in `answersUnconfirmed` (`internal/bootstrap/server`), and a message of a stream
+has a case in `formerStreamCases`. A test fails for one that has neither. The
+routes that change the members of a group are not held: they fence with a write
+of their own (ADR 0023), and a node that has just handed the leadership over has
+to say so itself.
+
+What it costs is in `TestRaftBench_AnswersWithoutACommit`: three nodes on the
+loopback interface of one machine that was busy with other work, six runs
+before and six after, in turns. The table has the median of the runs, and the
+lowest and the highest in brackets.
+
+| Request | At once | Before | After |
+|---|---|---|---|
+| A create that commits | 1 | p50 0.30 ms (0.25 to 0.87) | p50 0.31 ms (0.24 to 0.97), no round |
+| | 64 | p50 1.67 ms (1.48 to 2.75), 13 100/s | p50 2.17 ms (1.37 to 2.53), 10 500/s, no round |
+| A create that joins a waiting task | 1 | p50 0.12 ms (0.06 to 0.45) | p50 0.22 ms (0.12 to 1.07), a round for each |
+| | 64 | p50 1.17 ms (0.94 to 1.31), 32 800/s | p50 1.69 ms (1.23 to 2.09), 19 900/s, 338 rounds for 6 400 answers |
+| The replay of an `idempotencyKey` | 1 | p50 0.11 ms (0.08 to 0.20) | p50 0.26 ms (0.17 to 0.43), a round for each |
+| | 64 | p50 1.06 ms (0.91 to 1.63), 31 400/s | p50 1.85 ms (1.24 to 2.69), 20 300/s, 341 rounds for 6 400 answers |
+
+A request that commits asks nobody, in no run, and its figures lie within what
+the runs differ by: of the six pairs of runs with 64 at once, it was faster
+after in three and faster before in three. An answer without a commit takes one
+round trip to the followers longer. On one machine that is about 0.1 ms, and
+between machines what a heartbeat takes. With 64 requests at once about 18
+answers share a round, and a third fewer of them are answered in a second.
+
+`codeq_leadership_rounds_total{result}` counts the rounds and
+`codeq_leadership_waits_total` the answers that waited for one.
+
+Not chosen: a Raft barrier as the round, which needs no numbering and writes an
+entry to the log of every node for each round; and a lease, by which a leader
+answers alone for some time after a majority last agreed, which rests on the
+clock of the node that stood still.
+
 ## Alternatives considered
 
 - **Refuse a result once its lease has ended**: it throws away work that is
@@ -106,5 +210,6 @@ task passes (ADR 0013).
 ## References
 
 - Issue #818 (both cases, with the requests that led to them).
+- Issue #884 (the answers of a leader that stood still).
 - ADR 0007 and ADR 0009 (the windows this closes).
 - ADR 0015 (refilling a hint queue from the store).

@@ -11,7 +11,7 @@ import (
 func (s *Server) handleDefer(ctx context.Context, sess *streamSession, req *workerpb.Defer) {
 	ack := &workerpb.DeferAck{TaskId: req.TaskId}
 	returned, err := s.Scheduler.DeferTask(ctx, req.TaskId, sess.workerID, sess.tenantID, int(req.DelaySeconds), req.Reason)
-	if err != nil {
+	if err = s.confirmed(ctx, err); err != nil {
 		e := s.refusal(ctx, sess, err)
 		ack.Code, ack.ErrorMessage = e.Code, e.Error()
 	} else {

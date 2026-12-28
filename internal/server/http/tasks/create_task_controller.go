@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -79,7 +80,7 @@ func (h *createTaskController) Handle(c *gin.Context) {
 		middleware.DenyReservedCreate(c, req.Command)
 		return
 	}
-	task, err := createTask(c, h.svc, scope, req)
+	task, err := createTask(c.Request.Context(), c, h.svc, scope, req)
 	if err != nil {
 		respondError(c, err)
 		return
@@ -103,27 +104,33 @@ func (r createReq) runAt() (time.Time, error) {
 	return at, nil
 }
 
+// checked returns the payload of a create request as it is stored and the
+// time of its first run, or what is wrong with the request.
+func (r createReq) checked() (payloadJSON string, runAt time.Time, err error) {
+	if !domain.ValidCommand(r.Command) {
+		return "", time.Time{}, domain.ErrInvalidCommand
+	}
+	if !validIdempotencyKey(r.Idempotency) {
+		return "", time.Time{}, errInvalidIdempotency
+	}
+	if payloadJSON, err = canonicalPayload(r.Payload); err != nil {
+		return "", time.Time{}, err
+	}
+	if payloadJSON == nullPayload && r.ExpiresAt != "" {
+		return "", time.Time{}, errPayloadRequired
+	}
+	runAt, err = r.runAt()
+	return payloadJSON, runAt, err
+}
+
 // createTask creates the task of one create request, alone or in a batch. The
 // caller has authorized its command. The tenant always comes from the token.
-func createTask(c *gin.Context, svc taskCreator, scope *authclaims.BindingScope, req createReq) (*domain.Task, error) {
-	if !domain.ValidCommand(req.Command) {
-		return nil, domain.ErrInvalidCommand
-	}
-	if !validIdempotencyKey(req.Idempotency) {
-		return nil, errInvalidIdempotency
-	}
-	payloadJSON, err := canonicalPayload(req.Payload)
+func createTask(ctx context.Context, c *gin.Context, svc taskCreator, scope *authclaims.BindingScope, req createReq) (*domain.Task, error) {
+	payloadJSON, runAt, err := req.checked()
 	if err != nil {
 		return nil, err
 	}
-	if payloadJSON == nullPayload && req.ExpiresAt != "" {
-		return nil, errPayloadRequired
-	}
-	runAt, err := req.runAt()
-	if err != nil {
-		return nil, err
-	}
-	ctx, err := createExpiryContext(c.Request.Context(), req.ExpiresAt)
+	ctx, err = createExpiryContext(ctx, req.ExpiresAt)
 	if err != nil {
 		return nil, err
 	}

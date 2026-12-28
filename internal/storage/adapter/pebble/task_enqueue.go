@@ -167,6 +167,9 @@ func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domai
 	if err != nil {
 		return nil, false, err
 	}
+	// The answer is the task that was written just now, unlike the replays
+	// above, which a majority has to bear out.
+	r.db.stored(ctx)
 	r.announceEnqueue(task, delayed, pendingSeq)
 	return task, !delayed, nil
 }
