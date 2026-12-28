@@ -1,8 +1,10 @@
 - From v0.9.0 the worker routes answer `403` with `forbidden` to a valid token that
-  has no `eventTypes` or no scope at all. v0.8.0 answers `401` with `unauthorized`,
-  as it does to a token that is not valid. The `message` still says what the token
-  lacks. If your worker gets a new token after a `401`, see to it that it reports a
-  `403` as an error: a new token of the same kind does not help
+  has no subject (`sub`), no `eventTypes` or no scope at all. A worker token without
+  `eventTypes` gets the same from `GET /v1/codeq/tasks/{id}`,
+  `GET /v1/codeq/tasks/{id}/result` and `GET /v1/codeq/raft/status`. v0.8.0 answers
+  `401` with `unauthorized`, as it does to a token that is not valid. The `message`
+  says what the token lacks. If your worker gets a new token after a `401`, see to it
+  that it reports a `403` as an error: a new token of the same kind does not help
   ([#886](https://github.com/osvaldoandrade/codeq/issues/886)).
 - From v0.9.0 `GET /v1/codeq/admin/queues` always answers with a list that has one
   entry for each queue. v0.8.0 does so when you ask for it with `format=list`, and
