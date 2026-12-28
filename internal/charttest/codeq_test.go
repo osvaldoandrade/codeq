@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 const (
@@ -27,7 +28,7 @@ const (
 
 	// acknowledgedWithin bounds how long a producer repeats a request, and
 	// finishedWithin how long the worker may take until it has finished its next task.
-	// That is longer than a lease: a task comes again when its result got lost.
+	// That is longer than a lease: a task comes again when the answer to its claim got lost.
 	acknowledgedWithin = time.Minute
 	finishedWithin     = 3 * time.Minute
 )
@@ -197,7 +198,8 @@ func complete(t *testing.T, ids []string, server *codeq) {
 		var finished string
 		var last error
 		if !wait.Poll(finishedWithin, func() bool { finished, last = server.finishOne(); return finished != "" }) {
-			t.Fatalf("%d of %d tasks are left, and the worker has finished none for %s (last answer: %v)", len(open), len(ids), finishedWithin, last)
+			t.Fatalf("%d of %d tasks are left, and the worker has finished none for %s (last answer: %v). The server has %s",
+				len(open), len(ids), finishedWithin, last, server.states(open))
 		}
 		delete(open, finished)
 	}
@@ -213,26 +215,48 @@ func (c *codeq) finishOne() (id string, err error) {
 		map[string]any{"commands": []string{command}, "leaseSeconds": 60}, &task); err != nil || task.ID == "" {
 		return "", err
 	}
-	if err := c.call(http.MethodPost, "/v1/codeq/tasks/"+task.ID+"/result", workerToken,
-		map[string]any{"status": "COMPLETED", "result": map[string]bool{"ok": true}}, nil); err != nil {
+	// The server can have a result whose answer got lost, and then nobody gets the task
+	// again. So the worker repeats it, and is refused if the first one was stored.
+	if !wait.Poll(acknowledgedWithin, func() bool {
+		err = c.call(http.MethodPost, "/v1/codeq/tasks/"+task.ID+"/result", workerToken,
+			map[string]any{"status": "COMPLETED", "result": map[string]bool{"ok": true}}, nil)
+		return err == nil || strings.Contains(err.Error(), domain.ErrTaskNotInProgress.Code)
+	}) {
 		return "", err
 	}
 	return task.ID, nil
+}
+
+// state returns the state in which the server has a task.
+func (c *codeq) state(id string) (string, error) {
+	var task struct {
+		Status string `json:"status"`
+	}
+	err := c.call(http.MethodGet, "/v1/codeq/tasks/"+id, producerToken, nil, &task)
+	return task.Status, err
+}
+
+// states says in which state the server has some of the tasks.
+func (c *codeq) states(ids map[string]bool) string {
+	var said []string
+	for id := range ids {
+		if len(said) == 10 {
+			return strings.Join(append(said, "and more"), ", ")
+		}
+		state, err := c.state(id)
+		said = append(said, fmt.Sprintf("%s as %q (%v)", id, state, err))
+	}
+	return strings.Join(said, ", ")
 }
 
 // expectAll waits until the server holds every one of ids in a state.
 func (c *codeq) expectAll(t *testing.T, ids []string, state string) {
 	t.Helper()
 	for _, id := range ids {
-		var task struct {
-			Status string `json:"status"`
-		}
+		var now string
 		var err error
-		if !wait.Poll(readyTimeout, func() bool {
-			err = c.call(http.MethodGet, "/v1/codeq/tasks/"+id, producerToken, nil, &task)
-			return err == nil && task.Status == state
-		}) {
-			t.Fatalf("task %s is %q, %v; want %s", id, task.Status, err, state)
+		if !wait.Poll(readyTimeout, func() bool { now, err = c.state(id); return err == nil && now == state }) {
+			t.Fatalf("task %s is %q, %v; want %s", id, now, err, state)
 		}
 	}
 }
