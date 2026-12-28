@@ -18,6 +18,7 @@ func TestWrongCommandLine(t *testing.T) {
 		"an argument":        {[]string{commandCI, "--commit", testCommit, "now"}, `unexpected argument "now"`},
 		"no commit":          {[]string{commandCI}, `--commit is missing or malformed: ""`},
 		"a short commit":     {[]string{commandCI, "--commit", testCommit[:12]}, "--commit is missing or malformed"},
+		"no ref":             {[]string{commandLongTests, "--commit", testCommit}, `--ref is missing or malformed: ""`},
 		"a branch":           {[]string{commandImage, "--commit", testCommit, "--tag", "main"}, `--tag is missing or malformed: "main"`},
 		"no v":               {[]string{commandImage, "--commit", testCommit, "--tag", "1.2.3"}, "--tag is missing or malformed"},
 		"another suffix":     {[]string{commandImage, "--commit", testCommit, "--tag", "v1.2.3-beta.1"}, "--tag is missing or malformed"},

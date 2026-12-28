@@ -416,6 +416,10 @@ Ensure all checks pass before requesting review. A commit is released only when
 every job has succeeded on it, so no job of this workflow may be skipped or be
 allowed to fail.
 
+The **Chaos (nightly)** workflow runs what takes too long for a pull request, on
+`main` once a day and on any branch or tag when somebody starts it. A release needs
+it as well; see [The long tests](#the-long-tests).
+
 ### Cutting a release
 
 For maintainers. A release `x.y.z` is cut from `main`, and a fix for an older
@@ -433,19 +437,25 @@ minor release from its branch `release/x.y`:
    Then correct the wiki as [`docs/wiki-review.md`](docs/wiki-review.md) describes:
    nothing fails when it is wrong.
 2. Commit the result, open a pull request and merge it.
-3. Run the **Cut Release** workflow on that branch, with the version:
+3. Start [the long tests](#the-long-tests) on that commit, and leave the branch
+   there until they are green:
+   ````bash
+   gh workflow run chaos-nightly.yml --ref main
+   ````
+4. Run the **Cut Release** workflow on that branch, with the version:
    ````bash
    gh workflow run cut-release.yml --ref main -f version=x.y.z
    ````
-   It checks that `CHANGELOG.md` has the section and that CI is green on the
-   head of the branch, and waits for a run that has not ended. Then it pushes
-   the tag `vx.y.z` and starts the **Release** workflow. A tag that you push by
-   hand starts that workflow too, and has to pass the same checks.
+   It checks that `CHANGELOG.md` has the section and that the long tests and CI
+   are green on the head of the branch, and waits for a run of CI that has not
+   ended. Then it pushes the tag `vx.y.z` and starts the **Release** workflow. A
+   tag that you push by hand starts that workflow too, and has to pass the same
+   checks.
 
-A branch has the workflows of the release it starts from, and those of v0.7.0 are
-older than this procedure: they do not ask for a green CI, and they make every
-final version the latest one. Before you release a fix from `release/0.7`,
-cherry-pick the pull request that closed
+A branch has the workflows of the release it starts from. Those of v0.8 do not ask
+for the long tests. Those of v0.7.0 are older than this procedure: they do not ask
+for a green CI either, and they make every final version the latest one. Before you
+release a fix from `release/0.7`, cherry-pick the pull request that closed
 [#800](https://github.com/osvaldoandrade/codeq/issues/800) into it.
 
 The Release workflow is one chain. A job starts only when those before it have
@@ -454,7 +464,7 @@ succeeded:
 | Job | What it does |
 | --- | --- |
 | `plan` | Reads the commit of the tag and the section of the version in `CHANGELOG.md`, which becomes the text of the release. Without the section the run ends here. |
-| `gate` | Needs a run of CI on exactly this commit in which every job has succeeded. When CI has not run on it, starts CI on the tag and waits. |
+| `gate` | Needs a run of the long tests and one of CI on exactly this commit, in which every job has succeeded. When CI has not run on it, starts CI on the tag and waits. When the long tests have not, ends and says how to start them. |
 | `binaries`, `image` | Build the command and the server for each platform, and the image. The image goes to the registry without a tag. The OpenAPI document of the commit joins the binaries. |
 | `chart` | Packages the Helm chart with the version of the release. It is a file of the release from here on, like the binaries. |
 | `sbom` | Writes a bill of materials for each binary and for the image. |
@@ -465,6 +475,26 @@ succeeded:
 | `install` | Installs the new release with `install.sh`, on Linux and on macOS. |
 | `publish-chart` | Pushes the chart to the registry, as `charts/codeq`. |
 | `publish-npm` | Publishes the npm package; see [below](#the-npm-package). |
+
+#### The long tests
+
+They are the jobs of the **Chaos (nightly)** workflow
+([`docs/resilience.md`](docs/resilience.md) says what they do). Every version needs
+them, a release candidate and a fix release too: what they find are lost and
+repeated tasks, and a small change can cause those as well as a large one.
+
+- What counts is a run on exactly the commit of the release, with the default
+  times. The seed is free. The title of a run says whether it counts: "Long tests",
+  or "Long tests with other times". One that the clock has started counts as well.
+- `main` can go on while they run: push the commit as the branch `release/x.y`, and
+  start both workflows there. If it has gone on already, look for the run of Cut
+  Release that ended because of the missing tests: it keeps its commit, so repeat it
+  when they are green (`gh run rerun <run>`).
+- **They have failed.** The run names the scenario and the seed. If the cause is in
+  the code, fix it: the release then has another commit, and that needs a run of its
+  own. If it is not, for instance because a runner was lost, repeat that same run
+  (`gh run rerun <run> --failed`), which keeps the seed. A new run does not help,
+  because with another seed it does not take back what this one has found.
 
 #### When a run fails
 
@@ -483,6 +513,7 @@ published, and changes nothing about a release that is.
   `gh workflow run release.yml --ref main -f tag=vx.y.z`. It still builds the
   source of the tag. The signatures then name `refs/heads/main` in place of the
   tag, so say in the text of the release that this is the ref to verify it with.
+  For a fix release, do this on its branch `release/x.y`.
 - **`install`, `publish-chart` or `publish-npm` fails again.** The release is out
   by then. What is broken in it is fixed by the next patch release: a version is
   never published twice.

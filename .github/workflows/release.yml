@@ -1,8 +1,8 @@
 name: Release
 
-# Makes the release of a tag. Nothing is built before the whole test suite has
-# passed on its commit; nothing gets a public name before all of it is built,
-# signed and verified; and "latest" moves last.
+# Makes the release of a tag. Nothing is built before the whole test suite and the
+# long tests have passed on its commit; nothing gets a public name before all of
+# it is built, signed and verified; and "latest" moves last.
 #
 # A run that failed can be repeated, from the job that failed or as a whole: it
 # goes on with what is there. CONTRIBUTING.md ("Cutting a release") has the
@@ -79,8 +79,9 @@ jobs:
         if: github.ref != format('refs/tags/{0}', env.TAG)
         run: echo "::warning::This run was started on $GITHUB_REF. The signatures and the provenance of the release will name that ref, and not $TAG."
 
-  # The whole test suite has passed on the commit: the CI workflow is green on
-  # it. For a commit that CI has not run on, this starts CI and waits.
+  # The whole test suite has passed on the commit: the long tests are green on it,
+  # and so is the CI workflow. For a commit that CI has not run on, this starts CI
+  # and waits. The long tests take hours, so this only looks for their result.
   gate:
     name: gate
     needs: plan
@@ -105,6 +106,10 @@ jobs:
         with:
           go-version-file: .go-version
           cache: false
+      - name: The long tests are green on the commit
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: go run ./internal/tools/release long-tests --commit "$COMMIT" --ref "$TAG"
       - name: CI is green on the commit
         env:
           GITHUB_TOKEN: ${{ github.token }}

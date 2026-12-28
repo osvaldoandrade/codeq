@@ -5,6 +5,11 @@ name: Chaos (nightly)
 # one is given, so every night explores another schedule of faults and any
 # failure names the seed that reproduces its choices.
 
+# A release needs a run with the default times on its commit, and GitHub does not
+# tell what a run was started with. So the title says it: an input that can make a
+# run shorter belongs in this condition. internal/tools/release reads the title.
+run-name: ${{ (inputs.duration || '5m') == '5m' && 'Long tests' || 'Long tests with other times' }}
+
 on:
   schedule:
     - cron: "23 4 * * *"
@@ -22,8 +27,10 @@ on:
 
 permissions: {}
 
+# Each commit has a queue of its own. In a common one, a run that waits is
+# cancelled when the next one comes, and a release can need just that one.
 concurrency:
-  group: chaos-nightly
+  group: chaos-nightly-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:

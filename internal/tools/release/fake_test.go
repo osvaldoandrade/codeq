@@ -74,12 +74,23 @@ type fakeRelease struct {
 type fakeJob struct{ name, conclusion string }
 
 type fakeRun struct {
+	workflow   string // the name of its file
 	number     int
+	attempt    int
+	title      string
 	event      string
 	commit     string
 	status     string
 	conclusion string
 	jobs       []fakeJob
+}
+
+// id is the number that the API and the page of a run have. The one of the run
+// counts the runs of one workflow.
+func (r *fakeRun) id() int { return 52_000_000_000 + r.number }
+
+func (r *fakeRun) page() string {
+	return fmt.Sprintf("https://github.com/%s/actions/runs/%d", testRepo, r.id())
 }
 
 // fakeGitHub is GitHub as far as a release needs it: the API, the host that
@@ -97,7 +108,7 @@ type fakeGitHub struct {
 	manifests map[string]string // by digest
 	images    map[string]string // the digest of each tag of the image
 	runs      []*fakeRun
-	starts    []string // the refs on which CI was started
+	starts    []string // "ci.yml on v1.2.3"
 	lastID    int64
 	requests  int
 
@@ -131,9 +142,9 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 	mux.HandleFunc("PATCH "+api+repo+"/releases/{id}", f.updateRelease)
 	mux.HandleFunc("DELETE "+api+repo+"/releases/assets/{id}", f.deleteAsset)
 	mux.HandleFunc("POST uploads.github.com/repos/"+repo+"/releases/{id}/assets", f.uploadAsset)
-	mux.HandleFunc("GET "+api+repo+"/actions/workflows/ci.yml/runs", f.listRuns)
-	mux.HandleFunc("POST "+api+repo+"/actions/workflows/ci.yml/dispatches", f.startRun)
-	mux.HandleFunc("GET "+api+repo+"/actions/runs/{number}/jobs", f.listJobs)
+	mux.HandleFunc("GET "+api+repo+"/actions/workflows/{workflow}/runs", f.listRuns)
+	mux.HandleFunc("POST "+api+repo+"/actions/workflows/{workflow}/dispatches", f.startRun)
+	mux.HandleFunc("GET "+api+repo+"/actions/runs/{id}/jobs", f.listJobs)
 	mux.HandleFunc("GET ghcr.io/token", f.grantToken)
 	mux.HandleFunc("GET ghcr.io/v2/osvaldoandrade/codeq-service/manifests/{reference}", f.getManifest)
 	mux.HandleFunc("PUT ghcr.io/v2/osvaldoandrade/codeq-service/manifests/{reference}", f.putManifest)
@@ -380,11 +391,11 @@ func (f *fakeGitHub) uploadAsset(w http.ResponseWriter, r *http.Request) {
 func (f *fakeGitHub) listRuns(w http.ResponseWriter, r *http.Request) {
 	runs := []map[string]any{}
 	for _, run := range f.runs {
-		if run.commit == r.URL.Query().Get("head_sha") {
+		if run.workflow == r.PathValue("workflow") && run.commit == r.URL.Query().Get("head_sha") {
 			runs = append(runs, map[string]any{
-				"id": run.number, "run_number": run.number, "event": run.event, "head_sha": run.commit,
-				"status": run.status, "conclusion": run.conclusion,
-				"html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", testRepo, run.number),
+				"id": run.id(), "run_number": run.number, "run_attempt": run.attempt, "display_title": run.title,
+				"event": run.event, "head_sha": run.commit, "status": run.status, "conclusion": run.conclusion,
+				"html_url": run.page(),
 			})
 		}
 	}
@@ -399,14 +410,14 @@ func (f *fakeGitHub) startRun(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, "Problems parsing JSON")
 		return
 	}
-	f.starts = append(f.starts, content.Ref)
+	f.starts = append(f.starts, r.PathValue("workflow")+" on "+content.Ref)
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (f *fakeGitHub) listJobs(w http.ResponseWriter, r *http.Request) {
 	jobs := []map[string]any{}
 	for _, run := range f.runs {
-		if strconv.Itoa(run.number) != r.PathValue("number") {
+		if strconv.Itoa(run.id()) != r.PathValue("id") {
 			continue
 		}
 		for _, job := range run.jobs {

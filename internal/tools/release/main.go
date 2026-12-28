@@ -2,15 +2,17 @@
 // shell. The workflows cut-release.yml and release.yml call it; CONTRIBUTING.md
 // ("Cutting a release") describes the whole run.
 //
-//	release ci      --commit <sha> [--start <ref>]
-//	release image   --commit <sha> --tag <tag> --image <name>
-//	release draft   --commit <sha> --tag <tag> --dir <directory> <notes.md
-//	release publish --commit <sha> --tag <tag> --image <name> --digest <digest>
+//	release long-tests --commit <sha> --ref <ref>
+//	release ci         --commit <sha> [--start <ref>]
+//	release image      --commit <sha> --tag <tag> --image <name>
+//	release draft      --commit <sha> --tag <tag> --dir <directory> <notes.md
+//	release publish    --commit <sha> --tag <tag> --image <name> --digest <digest>
 //
-// ci waits until the CI workflow is green on the commit. image looks for the
-// image that an earlier run has published for the version. draft creates the
-// draft of the GitHub release, with every file of the directory attached.
-// publish gives the image its tags and publishes the draft.
+// long-tests fails unless the tests that take hours have passed on the commit. ci
+// waits until the CI workflow is green on the commit. image looks for the image
+// that an earlier run has published for the version. draft creates the draft of
+// the GitHub release, with every file of the directory attached. publish gives
+// the image its tags and publishes the draft.
 //
 // Every command can run again after a failure, its own or that of a later step:
 // it looks at what is there and does the rest.
@@ -38,10 +40,11 @@ import (
 
 const usage = `usage: release <command> [flags]
 
-  ci       wait until CI is green on a commit (--commit, --start)
-  image    print the digest of the published image of a version (--commit, --tag, --image)
-  draft    create or complete the draft of a release (--commit, --tag, --dir; its text on stdin)
-  publish  publish the image and the draft of a release (--commit, --tag, --image, --digest)
+  long-tests  fail unless the long tests have passed on a commit (--commit, --ref)
+  ci          wait until CI is green on a commit (--commit, --start)
+  image       print the digest of the published image of a version (--commit, --tag, --image)
+  draft       create or complete the draft of a release (--commit, --tag, --dir; its text on stdin)
+  publish     publish the image and the draft of a release (--commit, --tag, --image, --digest)
 `
 
 // Exit statuses.
@@ -54,6 +57,7 @@ const (
 // The flags that say what the release is.
 const (
 	flagCommit = "commit"
+	flagRef    = "ref"
 	flagTag    = "tag"
 	flagImage  = "image"
 	flagDigest = "digest"
@@ -68,6 +72,7 @@ func (e *usageError) Error() string { return e.msg }
 // options is the parsed command line of one command.
 type options struct {
 	commit  string
+	ref     string // the branch or the tag that names the commit
 	version version
 	image   string // the name of the image, with its registry
 	digest  string
@@ -96,17 +101,19 @@ type command struct {
 
 // The commands.
 const (
-	commandCI      = "ci"
-	commandImage   = "image"
-	commandDraft   = "draft"
-	commandPublish = "publish"
+	commandLongTests = "long-tests"
+	commandCI        = "ci"
+	commandImage     = "image"
+	commandDraft     = "draft"
+	commandPublish   = "publish"
 )
 
 var commands = map[string]command{
-	commandCI:      {needs: []string{flagCommit}, run: requireCI},
-	commandImage:   {needs: []string{flagCommit, flagTag, flagImage}, run: findImage},
-	commandDraft:   {needs: []string{flagCommit, flagTag, flagDir}, run: draftRelease},
-	commandPublish: {needs: []string{flagCommit, flagTag, flagImage, flagDigest}, run: publishRelease},
+	commandLongTests: {needs: []string{flagCommit, flagRef}, run: requireLongTests},
+	commandCI:        {needs: []string{flagCommit}, run: requireCI},
+	commandImage:     {needs: []string{flagCommit, flagTag, flagImage}, run: findImage},
+	commandDraft:     {needs: []string{flagCommit, flagTag, flagDir}, run: draftRelease},
+	commandPublish:   {needs: []string{flagCommit, flagTag, flagImage, flagDigest}, run: publishRelease},
 }
 
 func main() {
@@ -182,6 +189,7 @@ func parseOptions(cmd command, args []string) (options, error) {
 	flags := flag.NewFlagSet("release", flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // run reports the error, with the usage text
 	flags.StringVar(&opts.commit, flagCommit, "", "")
+	flags.StringVar(&opts.ref, flagRef, "", "")
 	flags.StringVar(&tag, flagTag, "", "")
 	flags.StringVar(&opts.image, flagImage, "", "")
 	flags.StringVar(&opts.digest, flagDigest, "", "")
@@ -202,6 +210,7 @@ func parseOptions(cmd command, args []string) (options, error) {
 	opts.version, _ = parseTag(tag)
 	valid := map[string]bool{
 		flagCommit: commitPattern.MatchString(opts.commit),
+		flagRef:    opts.ref != "",
 		flagTag:    opts.version.tag != "",
 		flagImage:  imagePattern.MatchString(opts.image),
 		flagDigest: digestPattern.MatchString(opts.digest),

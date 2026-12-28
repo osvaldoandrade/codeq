@@ -7,15 +7,14 @@ import (
 
 const (
 	statusRunning   = "in_progress"
-	eventPush       = "push"
-	eventDispatch   = "workflow_dispatch"
 	conclusionError = "failure"
 )
 
 // greenRun is a run of CI on the commit of the release that had success.
 func greenRun(number int) *fakeRun {
 	return &fakeRun{
-		number: number, event: eventPush, commit: testCommit, status: statusCompleted, conclusion: conclusionSuccess,
+		workflow: ciWorkflow, number: number, attempt: 1, title: "a change",
+		event: eventPush, commit: testCommit, status: statusCompleted, conclusion: conclusionSuccess,
 		jobs: []fakeJob{{"build", conclusionSuccess}, {"test", conclusionSuccess}},
 	}
 }
@@ -27,14 +26,14 @@ func (f *fakeGitHub) ci(args ...string) result {
 
 func TestCommitNeedsAGreenRunOfCI(t *testing.T) {
 	t.Parallel()
-	const page = "https://github.com/osvaldoandrade/codeq/actions/runs/7"
+	const page = "https://github.com/osvaldoandrade/codeq/actions/runs/52000000007"
 	cases := map[string]struct {
 		run    func(run *fakeRun)
 		status int
 		log    string
 	}{
 		"green":             {func(*fakeRun) {}, exitOK, "CI is green on commit " + testCommit + " (build, test): " + page},
-		"green, by hand":    {func(r *fakeRun) { r.event = eventDispatch }, exitOK, "CI is green"},
+		"green, by hand":    {func(r *fakeRun) { r.event = eventByHand }, exitOK, "CI is green"},
 		"failed":            {func(r *fakeRun) { r.conclusion, r.jobs[1].conclusion = conclusionError, conclusionError }, exitFailed, `the CI job "test" ended with "failure"`},
 		"timed out":         {func(r *fakeRun) { r.conclusion = "timed_out" }, exitFailed, `its result is "timed_out": ` + page},
 		"a job was skipped": {func(r *fakeRun) { r.jobs[1].conclusion = conclusionSkipped }, exitFailed, `the CI job "test" ended with "skipped"`},
@@ -128,12 +127,12 @@ func TestCIIsStartedOnceWhenItDidNotRun(t *testing.T) {
 				}
 				if seen++; seen == 4 {
 					run := greenRun(7)
-					run.event = eventDispatch
+					run.event = eventByHand
 					f.runs = append(f.runs, run)
 				}
 			}
 			f.ci("--start", testTag, "--grace", "1m").require(t, exitOK, "starting it on v1.2.3", "CI is green")
-			if !slices.Equal(f.starts, []string{testTag}) {
+			if !slices.Equal(f.starts, []string{"ci.yml on " + testTag}) {
 				t.Errorf("CI was started on %q", f.starts)
 			}
 		})
@@ -144,7 +143,7 @@ func TestCIThatDoesNotStartIsAnError(t *testing.T) {
 	t.Parallel()
 	f := newFakeGitHub(t)
 	f.ci("--start", testTag).require(t, exitFailed, "CI has not run on commit "+testCommit)
-	if !slices.Equal(f.starts, []string{testTag}) {
+	if !slices.Equal(f.starts, []string{"ci.yml on " + testTag}) {
 		t.Errorf("CI was started on %q", f.starts)
 	}
 }

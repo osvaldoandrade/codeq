@@ -32,7 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
-      actions: read  # the result of CI
+      actions: read  # the results of the tests
       contents: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
@@ -48,6 +48,12 @@ jobs:
         run: scripts/release/plan.sh "$TAG"
       - name: The changelog has a section for this version
         run: go run ./internal/tools/changelog notes "${TAG#v}"
+      # These tests take hours, so nothing here waits for them. Without a result
+      # this stops at once, and says how to start them.
+      - name: The long tests are green on this commit
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: go run ./internal/tools/release long-tests --commit "$GITHUB_SHA" --ref "$GITHUB_REF_NAME"
       - name: CI is green on this commit
         env:
           GITHUB_TOKEN: ${{ github.token }}
