@@ -1,5 +1,6 @@
 import { address, go } from './address.js';
 import { call } from './api.js';
+import { trailOf } from './audit.js';
 import { ask } from './dialog.js';
 import { h } from './dom.js';
 import { number, plural, relative, since, span } from './format.js';
@@ -162,6 +163,7 @@ function about(found) {
       ['Deduplication key', found.deduplicationKey && named(found.deduplicationKey)],
       ['Webhook', found.webhook && [named(found.webhook), copyButton(found.webhook, 'the webhook')]],
       ['Trace', found.traceParent && [named(found.traceParent), copyButton(found.traceParent, 'the trace')]],
+      ['Audit', trailOf(found.id)],
     ])),
     pairs.length > 0 && section('Metadata', facts(pairs.map(([key, value]) => [named(key), named(value)]))),
     deadLetter && section('Copy of a dead letter', facts([

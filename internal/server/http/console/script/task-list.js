@@ -2,7 +2,7 @@ import { address, go } from './address.js';
 import { call } from './api.js';
 import { h } from './dom.js';
 import { number, span } from './format.js';
-import { button, copyButton, empty, field, link, named, table, when } from './parts.js';
+import { button, copyButton, empty, field, link, named, paging, table, when } from './parts.js';
 import { screen } from './screen.js';
 
 // A list of the tasks of one queue in one state, a page at a time. The address has
@@ -157,13 +157,4 @@ function nothing({ queue, state, filtered, more, later }) {
   if (filtered) return empty(h('p', {}, 'No task in this list has this metadata.'));
   const [before, after] = absent[state];
   return empty(h('p', {}, before, named(queue), after));
-}
-
-function paging(view, params, next) {
-  const { cursor, ...first } = params;
-  if (!cursor && !next) return undefined;
-  return h(
-    'nav', { class: 'paging', 'aria-label': 'Pages' },
-    cursor && link(view, first, 'First page'), next && link(view, { ...params, cursor: next }, 'Next page'),
-  );
 }

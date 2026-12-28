@@ -15,9 +15,10 @@ type view struct {
 	Path string
 	// Title is its name for people.
 	Title string
-	// Scope opens the view. The script hides the entry from a token that does
-	// not hold it, and an empty one shows it to every token. It decides what is
-	// offered and nothing else: the API checks each request by itself.
+	// Scope opens the view. With several of them, separated by spaces, each one
+	// does. The script hides the entry from a token that holds none, and an empty
+	// one shows it to every token. It decides what is offered and nothing else:
+	// the API checks each request by itself.
 	Scope string
 	// route is the request of the API the view cannot do without. A server
 	// that does not have it does not offer the view.
@@ -32,6 +33,8 @@ func allViews() []view {
 		{Path: "dead-letters", Title: "Dead letters", Scope: auth.ScopeQueuesRead, route: "GET /v1/codeq/admin/queues/:command/tasks"},
 		{Path: "schedules", Title: "Schedules", Scope: auth.ScopeSchedulesManage, route: "GET /v1/codeq/admin/schedules"},
 		{Path: "topics", Title: "Topics", Scope: auth.ScopeAdmin, route: "GET /v1/codeq/admin/topics/:topicName"},
+		// An operator reads the trail of all tenants, and no queue of a tenant.
+		{Path: "audit", Title: "Audit", Scope: auth.ScopeQueuesRead + " " + auth.ScopeOperator, route: "GET /v1/codeq/admin/audit"},
 	}
 }
 

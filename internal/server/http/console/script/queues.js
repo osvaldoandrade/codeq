@@ -1,5 +1,6 @@
 import { address, rename } from './address.js';
 import { addressable, call } from './api.js';
+import { trailOf } from './audit.js';
 import { condition } from './condition.js';
 import { ask, repeat } from './dialog.js';
 import { h } from './dom.js';
@@ -158,6 +159,7 @@ const elsewhere = (name) => section('More of this queue', h('ul', { class: 'link
   h('li', {}, link('tasks', { queue: name, state: 'completed' }, 'Completed tasks')),
   h('li', {}, link('tasks', { queue: name, state: 'cancelled' }, 'Cancelled tasks')),
   can('codeq:admin') && topicOf(name) && h('li', {}, link('topics', { name: topicOf(name) }, 'Policy of the topic')),
+  h('li', {}, trailOf(name)),
 ]));
 
 // ------------------------------------------------------------------- changes

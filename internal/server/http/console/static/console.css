@@ -672,6 +672,11 @@ input[type="radio"] {
   accent-color: var(--accent);
 }
 
+/* Its parts have a height of their own, which would make it taller than the others. */
+input[type="datetime-local"] {
+  padding-block: 0;
+}
+
 input.name,
 textarea {
   font-family: var(--mono);

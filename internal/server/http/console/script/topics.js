@@ -1,5 +1,6 @@
 import { address, go } from './address.js';
 import { call, each } from './api.js';
+import { trailOf } from './audit.js';
 import { h } from './dom.js';
 import { number, plural, seconds } from './format.js';
 import { checkField, choiceField, editor, numberField, numbersField, textField } from './form.js';
@@ -145,6 +146,7 @@ function policyOf({ topicName, policy, version, createdAt, updatedAt }) {
         ['Version', number(version)],
         ['Created', when(createdAt)],
         ['Changed', when(updatedAt)],
+        ['Audit', trailOf(topicName)],
       ]))));
 }
 

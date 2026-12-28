@@ -1,5 +1,6 @@
 import { address, go } from './address.js';
 import { call } from './api.js';
+import { trailOf } from './audit.js';
 import { ask } from './dialog.js';
 import { h } from './dom.js';
 import { number, relative, seconds, since } from './format.js';
@@ -114,7 +115,7 @@ const payload = ({ payload: value }) => {
 
 const missedSlots = { none: 'None runs later', one: 'The first one runs later', all: 'All of them run later' };
 
-const about = ({ spec, nextRunAt, lastRunAt, lastTaskId, createdAt, updatedAt, version }) => [
+const about = ({ name, spec, nextRunAt, lastRunAt, lastTaskId, createdAt, updatedAt, version }) => [
   section('Rule', facts([
     ['Rule', named(spec.cron)],
     ['Time zone', zone(spec)],
@@ -131,7 +132,9 @@ const about = ({ spec, nextRunAt, lastRunAt, lastTaskId, createdAt, updatedAt, v
     ['Attempts', spec.maxAttempts ? number(spec.maxAttempts) : 'as the queue has it'],
     ['Webhook', spec.webhook && [named(spec.webhook), copyButton(spec.webhook, 'the webhook')]],
   ])),
-  section('This schedule', facts([['Version', number(version)], ['Created', when(createdAt)], ['Changed', when(updatedAt)]])),
+  section('This schedule', facts([
+    ['Version', number(version)], ['Created', when(createdAt)], ['Changed', when(updatedAt)], ['Audit', trailOf(name)],
+  ])),
 ];
 
 // ------------------------------------------------------------------- changes

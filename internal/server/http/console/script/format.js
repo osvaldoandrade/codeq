@@ -49,6 +49,13 @@ const pad = (n) => String(n).padStart(2, '0');
 const dayOf = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 const timeOf = (date) => `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 
+// localMinute writes a time the way an input for a time has it, and nothing for a text
+// that is no time.
+export function localMinute(time) {
+  const date = new Date(time ?? NaN);
+  return Number.isNaN(date.getTime()) ? '' : `${dayOf(date)}T${timeOf(date).slice(0, 5)}`;
+}
+
 // exact writes a time in full: where the user is, and in UTC, which is what logs
 // have. Where that is the same there is only one.
 export function exact(date) {

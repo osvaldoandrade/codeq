@@ -3,10 +3,12 @@
 package server
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,7 +23,8 @@ import (
 
 // TestConsolePictures takes a picture of every view of the web console, in
 // light and dark, wide and narrow, and writes them to the directory that
-// CODEQ_PICTURES names. It checks nothing: the pictures are for people.
+// CODEQ_PICTURES names. It checks nothing: the pictures are for people. Each view is
+// a subtest, so -run 'TestConsolePictures/(seed|audit)' takes only some.
 func TestConsolePictures(t *testing.T) {
 	directory := os.Getenv("CODEQ_PICTURES")
 	if directory == "" {
@@ -38,7 +41,10 @@ func TestConsolePictures(t *testing.T) {
 	s := newBindingSuiteWith(t, func(cfg *config.Config) {
 		cfg.PersistenceConfig = data
 		cfg.Console.Enabled = true
-		suiteData(t, cfg, func(db *pebblestore.DB, _ *pebblestore.TaskRepository) { age(t, db) })
+		suiteData(t, cfg, func(db *pebblestore.DB, _ *pebblestore.TaskRepository) {
+			age(t, db)
+			ageTrail(t, db)
+		})
 	})
 	// A queue is found held back by the claim that would have been next.
 	worker := s.workerToken(shopTenant, "crm-1")
@@ -46,17 +52,19 @@ func TestConsolePictures(t *testing.T) {
 		s.expect(s.call(http.MethodPost, pathClaim, worker, map[string]any{keyCommands: []string{command}, "leaseSeconds": 600}), status, "", "claim "+command)
 	}
 	b := startChrome(t)
-	token := s.scopedToken(shopTenant, []string{auth.ScopeAdmin}, nil, func(claims map[string]any) {
-		claims[claimSubject] = "ana.souza"
-		claims["email"] = "ana.souza@shop.example"
-		claims[claimExpiry] = time.Now().Add(8 * time.Hour).Unix()
-	})
+	token := administrator(s, "ana.souza")
 	page := b.page(t)
 	page.open(s.base + "/console/")
 	id := func(command, state string) string {
 		listed := s.call(http.MethodGet, pathAdminQueues+"/"+command+"/tasks?limit=1&state="+state, token, nil)
 		s.expect(listed, http.StatusOK, "", "a task of "+command)
 		return listed.body[keyTasks].([]any)[0].(map[string]any)[keyID].(string)
+	}
+	latest := func(action string) string {
+		listed := s.call(http.MethodGet, pathAudit+"?limit=1&action="+action, token, nil)
+		s.expect(listed, http.StatusOK, "", "a record of "+action)
+		found := listed.body["records"].([]any)[0].(map[string]any)
+		return url.Values{"id": {found["id"].(string)}, "at": {found["at"].(string)}}.Encode()
 	}
 	picture := func(name string) {
 		page.quiet()
@@ -102,23 +110,32 @@ func TestConsolePictures(t *testing.T) {
 		{"18-topics", "topics"},
 		{"19-topic", "topics?name=charge-card"},
 		{"20-topic-edit", "topics?name=charge-card&edit=1"},
-		{"21-empty", "tasks?queue=no-such-queue&state=ready"},
-		{"22-not-found", "tasks?id=no-such-task"},
+		{"21-audit", "audit"},
+		{"22-audit-record", "audit?" + latest("queue.pause")},
+		{"23-audit-filter", "audit?action=queue.purge&target=import-orders"},
+		{"30-empty", "tasks?queue=no-such-queue&state=ready"},
+		{"31-not-found", "tasks?id=no-such-task"},
 	} {
-		page.open(s.base + "/console/" + view.address)
-		page.until("the view "+view.address, "document.querySelector('h1') && !document.body.innerText.includes('Loading …')")
-		picture(view.name)
+		t.Run(view.name, func(t *testing.T) {
+			page.t = t
+			page.open(s.base + "/console/" + view.address)
+			page.until("the view "+view.address, "document.querySelector('h1') && !document.body.innerText.includes('Loading …')")
+			picture(view.name)
+		})
 	}
-	page.open(s.base + "/console/queues?name=charge-card")
-	page.click("button", "Purge …")
-	picture("23-purge")
-	page.open(s.base + "/console/queues?name=send_email")
-	page.click("button", "Pause …")
-	page.click("dialog button", "Pause")
-	page.shows("Paused send_email")
-	picture("24-message")
-	page.click("button", "Tenant "+shopTenant)
-	picture("25-menu")
+	t.Run("what opens", func(t *testing.T) {
+		page.t = t
+		page.open(s.base + "/console/queues?name=charge-card")
+		page.click("button", "Purge …")
+		picture("32-purge")
+		page.open(s.base + "/console/queues?name=send_email")
+		page.click("button", "Pause …")
+		page.click("dialog button", "Pause")
+		page.shows("Paused send_email")
+		picture("33-message")
+		page.click("button", "Tenant "+shopTenant)
+		picture("34-menu")
+	})
 	if complaints := page.complaints(); len(complaints) > 0 {
 		t.Errorf("the browser complained: %q", complaints)
 	}
@@ -126,12 +143,22 @@ func TestConsolePictures(t *testing.T) {
 
 const shopTenant = "shop"
 
+// administrator is the token of somebody who runs the queues of the shop.
+func administrator(s *bindingSuite, name string) string {
+	return s.scopedToken(shopTenant, []string{auth.ScopeAdmin}, nil, func(claims map[string]any) {
+		claims[claimSubject] = name
+		claims["email"] = name + "@shop.example"
+		claims[claimExpiry] = time.Now().Add(8 * time.Hour).Unix()
+	})
+}
+
 // shop fills a server with what the queues of a shop could look like on a bad
 // night.
 type shop struct{ *bindingSuite }
 
 func (s *shop) seed() {
 	admin, producer, worker := s.adminToken(shopTenant), s.producerToken(shopTenant), s.workerToken(shopTenant, "mailer-7f9c4b-x2x")
+	ana, joao := administrator(s.bindingSuite, "ana.souza"), administrator(s.bindingSuite, "joao.lima")
 	create := func(command string, n int, fields map[string]any) {
 		for start := 0; start < n; start += 100 {
 			batch := make([]map[string]any, 0, 100)
@@ -161,11 +188,12 @@ func (s *shop) seed() {
 		r := s.call(http.MethodPost, pathTasks+"/"+id+"/"+action, worker, body)
 		s.expect(r, http.StatusOK, "", action)
 	}
-	admins := func(method, path string, body any) {
-		if r := s.call(method, pathAdmin+path, admin, body); r.status >= 300 {
+	changes := func(who, method, path string, body any) {
+		if r := s.call(method, pathAdmin+path, who, body); r.status >= 300 {
 			s.t.Fatalf("%s %s: %d %s", method, path, r.status, r.raw)
 		}
 	}
+	admins := func(method, path string, body any) { changes(admin, method, path, body) }
 	policy := func(topic string, fields map[string]any) {
 		body := map[string]any{"priorityTiers": []int{0, 5, 9}, "maxAttempts": 5}
 		for name, value := range fields {
@@ -197,7 +225,6 @@ func (s *shop) seed() {
 	claim("resize-image")
 	claim("resize-image")
 	create("charge-card", 14, map[string]any{keyConcurrencyKey: "customer-1204"})
-	admins(http.MethodPost, "/queues/charge-card/pause", map[string]any{keyReason: "Payment provider is down, INC-4211"})
 	create("sync-crm", 10, nil)
 	act(claim("sync-crm"), "result", map[string]any{keyStatus: statusCompleted, keyResult: okResult})
 	create("export-report", 5, map[string]any{keyDelay: 7200})
@@ -223,8 +250,16 @@ func (s *shop) seed() {
 	schedule("nightly-cleanup", map[string]any{"cron": "0 3 * * *", "timezone": "America/Sao_Paulo", "overlap": "skip", "jitterSeconds": 120})
 	schedule("crm-sync", map[string]any{"cron": "@every 10m", keyCommand: "sync-crm"})
 	schedule("monthly-invoices", map[string]any{"cron": "0 6 1 * *", "paused": true})
-	admins(http.MethodPost, "/schedules/nightly-cleanup/run", nil)
-	admins(http.MethodPost, "/schedules/nightly-cleanup/run", nil)
+	changes(ana, http.MethodPost, "/schedules/nightly-cleanup/run", nil)
+	changes(ana, http.MethodPost, "/schedules/nightly-cleanup/run", nil)
+	changes(joao, http.MethodPut, "/topics/sync-crm", map[string]any{"priorityTiers": []int{0, 5, 9}, "maxAttempts": 5, "maxDispatchPerSecond": 0.01, "maxConsumers": 20})
+	create("resend-invoices", 12, nil)
+	held := claim("resend-invoices")
+	s.expect(s.call(http.MethodDelete, pathAdmin+"/tasks/"+held, joao, nil), http.StatusConflict, "task_in_progress", "delete a task that a worker holds")
+	act(held, "result", map[string]any{keyStatus: statusCompleted, keyResult: okResult})
+	changes(joao, http.MethodPost, "/queues/resend-invoices/purge?state=ready&limit=5", nil)
+	changes(joao, http.MethodPost, "/queues/resend-invoices/purge?state=ready", nil)
+	changes(ana, http.MethodPost, "/queues/charge-card/pause", map[string]any{keyReason: "Payment provider is down, INC-4211"})
 }
 
 // age moves the times of the stored tasks into the past, each by another time,
@@ -266,6 +301,42 @@ func age(t *testing.T, db *pebblestore.DB) {
 		}
 		if err == nil && after != nil {
 			err = db.Set(after, []byte(task[keyStatus].(string)))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// ageTrail does the same with the audit trail: the older a record is, the longer ago
+// was the one before it. The time is in the key of a record too, behind the tenant.
+func ageTrail(t *testing.T, db *pebblestore.DB) {
+	t.Helper()
+	prefix := "codeq/admin/audit/" + shopTenant + "/"
+	it, err := db.Iter([]byte(prefix), append([]byte(prefix), 0xff))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = it.Close() }()
+	by := 40 * time.Minute
+	for ok := it.Last(); ok; ok = it.Prev() {
+		var record map[string]any
+		if err := json.Unmarshal(it.Value(), &record); err != nil {
+			t.Fatal(err)
+		}
+		at, err := time.Parse(time.RFC3339Nano, record["at"].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		at, by = at.Add(-by), by*8/5
+		record["at"] = at.Format(time.RFC3339Nano)
+		raw, err := json.Marshal(record)
+		if err == nil {
+			err = db.Delete(append([]byte(nil), it.Key()...))
+		}
+		if err == nil {
+			key := binary.BigEndian.AppendUint64([]byte(prefix), uint64(at.UnixNano()))
+			err = db.Set(append(append(key, '/'), record[keyID].(string)...), raw)
 		}
 		if err != nil {
 			t.Fatal(err)

@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -323,5 +324,21 @@ func TestTheConsoleKnowsWhichErrorsWroteNothing(t *testing.T) {
 		if wroteNothing := strings.Contains(list[1], "'"+code+"'"); wroteNothing == mayHaveWritten {
 			t.Errorf("%s: the script says that it wrote nothing: %t; want %t", code, wroteNothing, !mayHaveWritten)
 		}
+	}
+}
+
+// The filter of the view Audit offers the actions by name.
+func TestTheFilterOffersEveryAction(t *testing.T) {
+	t.Parallel()
+	list := regexp.MustCompile(`(?s)\nconst actions = \[(.*?)\];`).FindStringSubmatch(embeddedFiles(t)["script/audit.js"])
+	if list == nil {
+		t.Fatal("audit.js has no list of the actions")
+	}
+	var offered []audit.Action
+	for _, name := range regexp.MustCompile(`'([^']+)'`).FindAllStringSubmatch(list[1], -1) {
+		offered = append(offered, audit.Action(name[1]))
+	}
+	if !slices.Equal(offered, audit.Actions()) {
+		t.Errorf("the filter offers %q; want %q", offered, audit.Actions())
 	}
 }

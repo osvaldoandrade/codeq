@@ -1,5 +1,6 @@
 import { go, here, onArrival } from './address.js';
 import { onRefusedToken } from './api.js';
+import { audit } from './audit.js';
 import { deadLetters } from './dead-letters.js';
 import { drawing, h } from './dom.js';
 import { since } from './format.js';
@@ -12,17 +13,19 @@ import { tasks } from './tasks.js';
 import { topics } from './topics.js';
 
 // The views by the name they have in the address.
-const views = { queues, tasks, 'dead-letters': deadLetters, schedules, topics };
+const views = { queues, tasks, 'dead-letters': deadLetters, schedules, topics, audit };
 
 const main = document.getElementById('main');
 const menu = document.getElementById('views');
 const person = document.getElementById('who');
 
 // The entries of the navigation. The server writes one for each view it has the
-// routes for.
-const entries = [...menu.querySelectorAll('a')].map((link) => ({ link, view: link.getAttribute('href'), scope: link.dataset.scope }));
+// routes for. Any of the scopes of an entry opens its view.
+const entries = [...menu.querySelectorAll('a')].map((link) => ({ link, view: link.getAttribute('href'), scopes: link.dataset.scope.split(' ') }));
 
 const known = entries.filter(({ view }) => Object.hasOwn(views, view));
+
+const opens = ({ scopes }) => scopes.some(can);
 
 // -------------------------------------------------------------------- places
 
@@ -43,7 +46,7 @@ function leave() {
 function show() {
   const { view, params } = here();
   if (view === '') {
-    go(known.find(({ scope }) => can(scope)).view, { replace: true });
+    go(known.find(opens).view, { replace: true });
     return;
   }
   const first = !current;
@@ -75,8 +78,9 @@ function show() {
 function screenOf(view, params) {
   const entry = known.find((one) => one.view === view);
   if (!entry) return notice('There is no such view', 'This server has no view with the name ', named(view), '.');
-  if (can(entry.scope)) return views[view](params);
-  return notice(entry.link.textContent, 'This view takes a token with the scope ', named(entry.scope), ', and yours does not hold it.');
+  if (opens(entry)) return views[view](params);
+  const scopes = entry.scopes.map((scope, i) => [i > 0 && ' or ', named(scope)]);
+  return notice(entry.link.textContent, 'This view takes a token with the scope ', scopes, ', and yours does not hold it.');
 }
 
 const notice = (title, ...text) => screen({ title, refreshes: 'never', render: () => ({ body: empty(h('p', {}, text)) }) });
@@ -101,7 +105,7 @@ let ending;
 // begin shows the console of somebody who has signed in.
 function begin() {
   const { subject, email, tenantId, role, scopes, eventTypes, expiresAt } = who();
-  for (const { link, view, scope } of entries) link.hidden = !Object.hasOwn(views, view) || !can(scope);
+  for (const entry of entries) entry.link.hidden = !known.includes(entry) || !opens(entry);
   menu.hidden = false;
   const lines = (texts) => texts.length > 0 && texts.map((text) => h('div', {}, named(text)));
   const ends = h('span', { class: 'ends', hidden: true }, 'Token ends ', when(expiresAt));

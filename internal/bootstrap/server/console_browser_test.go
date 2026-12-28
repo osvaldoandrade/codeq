@@ -86,6 +86,11 @@ func (w *consoleWorld) open(token, address string) *chromePage {
 	t.Cleanup(func() {
 		for _, request := range page.requests() {
 			_, target, _ := strings.Cut(request, " ")
+			// Chrome draws the sign of an input for a time with an address that goes
+			// nowhere.
+			if strings.HasPrefix(target, "data:") {
+				continue
+			}
 			if !strings.HasPrefix(target, w.base+"/") || strings.Contains(target, token) {
 				t.Errorf("the page sent %s; want requests to %s, without the token in the address", request, w.base)
 			}
@@ -166,6 +171,13 @@ func buttons(page *chromePage) string {
 	return labels
 }
 
+// navigation returns the views that the console offers.
+func navigation(page *chromePage) string {
+	var views string
+	page.eval("[...document.querySelectorAll('#views a')].filter((a) => a.checkVisibility()).map((a) => a.textContent).join(', ')", &views)
+	return views
+}
+
 // asked returns what the page has asked the API for.
 func asked(page *chromePage) []string {
 	return slices.DeleteFunc(page.requests(), func(request string) bool { return !strings.Contains(request, "/v1/") })
@@ -193,6 +205,7 @@ func TestConsoleInABrowser(t *testing.T) {
 		{"schedules", (*consoleWorld).schedules},
 		{"topics", (*consoleWorld).topics},
 		{"metadata and pages", (*consoleWorld).filterAndPages},
+		{"audit", (*consoleWorld).audit},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			w.t = t
@@ -298,9 +311,7 @@ func (w *consoleWorld) readOnly() {
 	token := w.scopedToken(consoleTenant, []string{auth.ScopeQueuesRead}, nil)
 	page := w.open(token, "queues?name=browser-read")
 	page.shows("Next to be claimed")
-	var views string
-	page.eval("[...document.querySelectorAll('#views a')].filter((a) => a.checkVisibility()).map((a) => a.textContent).join(', ')", &views)
-	if views != "Queues, Tasks, Dead letters" {
+	if views := navigation(page); views != "Queues, Tasks, Dead letters, Audit" {
 		w.t.Errorf("the navigation offers %q", views)
 	}
 	for _, address := range []string{
@@ -704,4 +715,62 @@ func (w *consoleWorld) filterAndPages() {
 	}
 	page.click("button", "Remove the filter customer=c&1")
 	page.until("all tasks", rows(50))
+}
+
+func (w *consoleWorld) audit() {
+	const queue = "browser-audit"
+	id := w.create(queue)
+	page := w.open(w.admin(), "queues?name="+queue)
+	page.click("button", "Pause …")
+	page.write("INC-7 <b>bold</b>")
+	page.press("Enter")
+	page.shows("Paused " + queue + ".")
+	refused := w.call(http.MethodPost, pathAdmin+"/tasks/"+id+"/requeue", w.admin(), nil)
+	w.expect(refused, http.StatusConflict, "task_not_in_dlq", "requeue a task that has not failed")
+
+	// Who did it, and what the log has more about.
+	page.click("a", "What administrators did")
+	page.shows("Reason: INC-7 <b>bold</b>")
+	page.click("a", "queue.pause")
+	page.shows("Who did it")
+	page.shows("INC-7 <b>bold</b>")
+	var request string
+	page.eval("document.querySelector('[aria-label=\"Copy the request ID\"]').dataset.text", &request)
+	records := w.call(http.MethodGet, pathAudit+"?action=queue.pause&target="+queue, w.admin(), nil)
+	if !strings.Contains(records.raw, fmt.Sprintf(`"requestId":%q`, request)) {
+		w.t.Errorf("the page has the request ID %q, and the trail says %s", request, records.raw)
+	}
+
+	// The filter goes into the address, and what the server refused is there too.
+	page.click("nav a", "Audit")
+	rows := func(n int) string { return fmt.Sprintf("document.querySelectorAll('tbody tr').length === %d", n) }
+	page.fill("Target", id)
+	page.press("Enter")
+	page.until("the one record of the task", rows(1))
+	page.shows("Refused")
+	page.shows("Code: task_not_in_dlq")
+	page.until("the filter in the address", "new URLSearchParams(location.search).get('target') === "+fmt.Sprintf("%q", id))
+	page.eval("document.querySelector('input[type=datetime-local]').value = '2100-01-01T00:00'", nil)
+	page.click("button", "Filter")
+	page.shows("No record fits.")
+	page.until("the time in the address", "new URLSearchParams(location.search).get('since') === new Date(2100, 0, 1).toISOString()")
+	page.open(w.base + "/console/audit?id=no-such-record&at=2026-12-28T00:00:00Z")
+	page.shows("There is no such record.")
+
+	// An operator reads what the administrators of every tenant did.
+	other := w.call(http.MethodPost, pathAdminQueues+"/"+queue+"/pause", w.adminToken(isoTenantB), nil)
+	w.expect(other, http.StatusOK, "", "pause the queue of another tenant")
+	operator := w.open(w.scopedToken(consoleTenant, []string{auth.ScopeOperator}, nil), "audit?target="+queue)
+	operator.until("the records of both tenants", rows(2))
+	operator.shows(isoTenantB)
+	if views := navigation(operator); views != "Tasks, Audit" {
+		w.t.Errorf("the navigation offers an operator %q", views)
+	}
+	var links string
+	operator.eval("[...document.querySelectorAll('td a')].map((a) => a.href).join(', ')", &links)
+	if links != "" {
+		w.t.Errorf("the targets lead to %s, which an operator may not see", links)
+	}
+	operator.click("a", "queue.pause")
+	operator.shows("Who did it")
 }

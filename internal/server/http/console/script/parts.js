@@ -123,6 +123,18 @@ export async function askForRows(element, { known, get, paint }) {
   await ask();
 }
 
+// paging leads through a list that the API hands out in pages. params are the ones of
+// the address, with the place in the list as the cursor, and next is the cursor of the
+// page after this one.
+export function paging(view, params, next) {
+  const { cursor, ...first } = params;
+  if (!cursor && !next) return undefined;
+  return h(
+    'nav', { class: 'paging', 'aria-label': 'Pages' },
+    cursor && link(view, first, 'First page'), next && link(view, { ...params, cursor: next }, 'Next page'),
+  );
+}
+
 // facts lists what is known about one thing. A fact without a value is left out.
 export function facts(list) {
   return h('dl', { class: 'facts' }, list
