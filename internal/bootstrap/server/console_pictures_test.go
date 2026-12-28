@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -38,9 +40,8 @@ func TestConsolePictures(t *testing.T) {
 		s := newBindingSuiteWith(t, func(cfg *config.Config) { cfg.PersistenceConfig = data })
 		(&shop{bindingSuite: s}).seed()
 	})
-	s := newBindingSuiteWith(t, func(cfg *config.Config) {
+	s := newConsoleWorld(t, func(cfg *config.Config) {
 		cfg.PersistenceConfig = data
-		cfg.Console.Enabled = true
 		suiteData(t, cfg, func(db *pebblestore.DB, _ *pebblestore.TaskRepository) {
 			age(t, db)
 			ageTrail(t, db)
@@ -51,9 +52,8 @@ func TestConsolePictures(t *testing.T) {
 	for command, status := range map[string]int{"sync-crm": http.StatusOK, "ship-order": http.StatusNoContent} {
 		s.expect(s.call(http.MethodPost, pathClaim, worker, map[string]any{keyCommands: []string{command}, "leaseSeconds": 600}), status, "", "claim "+command)
 	}
-	b := startChrome(t)
-	token := administrator(s, "ana.souza")
-	page := b.page(t)
+	token := administrator(s.bindingSuite, "ana.souza")
+	page := s.browser.page(t)
 	page.open(s.base + "/console/")
 	id := func(command, state string) string {
 		listed := s.call(http.MethodGet, pathAdminQueues+"/"+command+"/tasks?limit=1&state="+state, token, nil)
@@ -113,11 +113,24 @@ func TestConsolePictures(t *testing.T) {
 		{"21-audit", "audit"},
 		{"22-audit-record", "audit?" + latest("queue.pause")},
 		{"23-audit-filter", "audit?action=queue.purge&target=import-orders"},
+		{"24-cluster", "cluster"},
+		{"25-cluster-node-away", "cluster"},
+		{"26-cluster-none", "cluster"},
 		{"30-empty", "tasks?queue=no-such-queue&state=ready"},
 		{"31-not-found", "tasks?id=no-such-task"},
 	} {
 		t.Run(view.name, func(t *testing.T) {
 			page.t = t
+			answers := clusters[view.name]
+			meddle := func(rw http.ResponseWriter, r *http.Request) bool {
+				answer, ok := answers[r.URL.Path]
+				if ok {
+					rw.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(rw, answer)
+				}
+				return ok
+			}
+			s.meddle.Store(&meddle)
 			page.open(s.base + "/console/" + view.address)
 			page.until("the view "+view.address, "document.querySelector('h1') && !document.body.innerText.includes('Loading …')")
 			picture(view.name)
@@ -141,11 +154,47 @@ func TestConsolePictures(t *testing.T) {
 	}
 }
 
+// clusters has the answers of a cluster for the pictures of it, by the name of the
+// picture. The server of the others runs by itself.
+var clusters = map[string]map[string]string{
+	"24-cluster":           {"/version": buildOfThree, pathMembers: membersOfThree(false)},
+	"25-cluster-node-away": {"/version": buildOfThree, pathMembers: membersOfThree(true)},
+}
+
+const buildOfThree = `{"version":"0.9.0","commit":"3f0677db8a5d6a2f0f0f4a8f3a5e3f1f0b7a9c11","builtAt":"2026-12-20T12:00:00Z","goVersion":"go1.26.12",` +
+	`"minClusterVersion":0,"maxClusterVersion":4,"clusterVersion":4,"clusterId":"5b0d6c0e-58f1-4ac5-9d55-1f2a0c7b9e10","nodeId":"codeq-1"}`
+
+// membersOfThree is what the leader of a cluster of three nodes says about four
+// shards, with one node that is down or not.
+func membersOfThree(away bool) string {
+	overview := membership.Overview{Cluster: "5b0d6c0e-58f1-4ac5-9d55-1f2a0c7b9e10"}
+	for shard := range 4 {
+		group := membership.GroupOverview{Number: shard, Leader: "codeq-0"}
+		for node := range 3 {
+			id := fmt.Sprintf("codeq-%d", node)
+			applied, contact := uint64(918_204+31_337*shard-node*shard), int64(node*(11+7*shard))
+			m := membership.MemberOverview{
+				ID: id, RaftAddr: id + ".codeq-headless:7000", HTTPAddr: "http://" + id + ".codeq-headless:8080",
+				Suffrage: membership.Voter, Leader: node == 0, LastContactMs: &contact, AppliedIndex: &applied,
+			}
+			if away && node == 2 {
+				contact, m.AppliedIndex = 754_000, nil
+				m.Problem = m.HTTPAddr + ` has not answered: Get "` + m.HTTPAddr + `/v1/codeq/admin/cluster/node": dial tcp: lookup codeq-2.codeq-headless: no such host`
+			}
+			group.Members = append(group.Members, m)
+		}
+		overview.Groups = append(overview.Groups, group)
+	}
+	encoded, _ := json.Marshal(overview)
+	return string(encoded)
+}
+
 const shopTenant = "shop"
 
-// administrator is the token of somebody who runs the queues of the shop.
+// administrator is the token of somebody who runs the queues of the shop, and the
+// installation as well.
 func administrator(s *bindingSuite, name string) string {
-	return s.scopedToken(shopTenant, []string{auth.ScopeAdmin}, nil, func(claims map[string]any) {
+	return s.scopedToken(shopTenant, []string{auth.ScopeAdmin, auth.ScopeOperator}, nil, func(claims map[string]any) {
 		claims[claimSubject] = name
 		claims["email"] = name + "@shop.example"
 		claims[claimExpiry] = time.Now().Add(8 * time.Hour).Unix()
