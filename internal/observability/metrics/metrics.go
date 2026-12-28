@@ -182,6 +182,28 @@ var (
 		[]string{labelRoute, "result"},
 	)
 
+	// LeadershipRoundsTotal counts the times a node asked a majority of a Raft
+	// group whether it still leads, before answers that needed no commit
+	// (ADR 0028). result is "confirmed" or "refused".
+	LeadershipRoundsTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "leadership_rounds_total",
+			Help:      "Total number of times this node asked a majority of a Raft group whether it still leads, labeled by result.",
+		},
+		[]string{"result"},
+	)
+
+	// LeadershipWaitsTotal counts the answers that waited for such a round.
+	// Many answers share one round, so this grows faster than the rounds.
+	LeadershipWaitsTotal = prometheus.NewCounter(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "leadership_waits_total",
+			Help:      "Total number of answers that waited for a majority to confirm that this node leads.",
+		},
+	)
+
 	// IdempotencyConflictTotal counts create requests refused with 409
 	// idempotency_conflict because the key already maps to a task the caller
 	// may not replay (another tenant, or another topic for a binding token).
@@ -242,6 +264,8 @@ func init() {
 		RateLimitHitsTotal,
 		BindingScopeDeniedTotal,
 		LeaderForwardTotal,
+		LeadershipRoundsTotal,
+		LeadershipWaitsTotal,
 		IdempotencyConflictTotal,
 		ScheduleFiresTotal,
 		ScheduleFireDelaySeconds,

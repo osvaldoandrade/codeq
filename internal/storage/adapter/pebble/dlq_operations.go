@@ -126,6 +126,7 @@ func (r *TaskRepository) RequeueDLQTask(ctx context.Context, taskID string) (*do
 	if err != nil {
 		return nil, err
 	}
+	r.db.stored(ctx)
 	r.publish(task, seq)
 	return task, nil
 }
@@ -342,7 +343,11 @@ func (r *TaskRepository) DeleteTask(ctx context.Context, taskID string) error {
 		return err
 	}
 	defer r.release(taskID)
-	return r.deleteReserved(ctx, taskID)
+	if err := r.deleteReserved(ctx, taskID); err != nil {
+		return err
+	}
+	r.db.stored(ctx)
+	return nil
 }
 
 // deleteReserved deletes a reserved task.
