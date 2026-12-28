@@ -866,8 +866,12 @@ func (x *DeadLetter) GetPath() []string {
 type Hello struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Token string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
-	// worker_id is the name under which the worker holds its leases. Without one
-	// it is the subject of the token.
+	// worker_id is the name under which the worker holds its leases: 1 to 255
+	// printable ASCII characters, with no space at either end. Any other name ends
+	// the stream with the status INVALID_ARGUMENT. Without one the worker goes by
+	// the subject of its token. Processes that share a token need names of their
+	// own, or none of them hears that it has lost a task to another one. The name
+	// of the host or the pod is a good one.
 	WorkerId      string `protobuf:"bytes,2,opt,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

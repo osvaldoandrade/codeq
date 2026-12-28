@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -152,42 +153,79 @@ func TestAReadyIsForWhatItRequestsOrWhatTheGrantNames(t *testing.T) {
 	}
 }
 
-// TestASessionActsForAWorkerWithAName: Hello names the worker, or the subject
-// of the token does. A session with neither does not open.
-func TestASessionActsForAWorkerWithAName(t *testing.T) {
-	const command = "render"
-	hello := func(srv *Server, workerID string) (string, error) {
-		stream := &eventStream{ctx: context.Background(), events: []*workerv1.WorkerEvent{
-			{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: tokenOfTest, WorkerId: workerID}}},
-		}}
-		if err := srv.Stream(stream); err != nil || len(stream.sent) != 1 {
-			return "", err
+// session is what became of a Hello: whose the session is, or why there is none.
+type session struct {
+	worker, refusal string
+	ends            codes.Code
+}
+
+// hello opens a stream for a worker of this name, under the name of the service in v1
+// or under the old one.
+func hello(srv *Server, workerID string, old bool) session {
+	stream := &eventStream{ctx: context.Background(), events: []*workerv1.WorkerEvent{
+		{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: tokenOfTest, WorkerId: workerID}}},
+	}}
+	end := status.Convert(srv.open(stream, old))
+	got := session{ends: end.Code()}
+	for _, detail := range end.Details() {
+		if why, ok := detail.(*workerv1.Refusal); ok {
+			got.refusal = why.GetCode()
 		}
-		return stream.sent[0].GetHelloAck().GetWorkerId(), nil
 	}
-	for _, tc := range []struct{ subject, workerID, want string }{
-		{subject: "api-key-1", workerID: "", want: "api-key-1"},
-		{subject: "api-key-1", workerID: " machine-7 ", want: "machine-7"},
-		{subject: "", workerID: "machine-7", want: "machine-7"},
-		{subject: "", workerID: ""},
-		{subject: "", workerID: "  "},
-		{subject: " ", workerID: "\t"},
+	if len(stream.sent) > 0 {
+		got.worker = stream.sent[0].GetHelloAck().GetWorkerId()
+	}
+	return got
+}
+
+// TestASessionActsForAWorkerWithAName: Hello names the worker, or the subject of the
+// token does. A session with neither does not open. v1 has a rule for the name in Hello.
+// The service with the old name takes the ones that it has always taken, and nothing
+// holds the subject to the rule: the issuer of the token chose it.
+func TestASessionActsForAWorkerWithAName(t *testing.T) {
+	const machine, key = "machine-7", "api-key-1"
+	longest := strings.Repeat("w", domain.MaxWorkerIDLength)
+	is := func(worker string) session { return session{worker: worker} }
+	nameless := session{ends: codes.Unauthenticated, refusal: domain.ErrUnauthorized.Code}
+	misnamed := session{ends: codes.InvalidArgument, refusal: domain.ErrInvalidRequest.Code}
+	for _, tc := range []struct {
+		subject, workerID string
+		v1, old           session
+	}{
+		{key, "", is(key), is(key)},
+		{key, machine, is(machine), is(machine)},
+		{"", machine, is(machine), is(machine)},
+		{key, longest, is(longest), is(longest)},
+		{key, longest + "w", misnamed, is(longest + "w")},
+		{key, " " + machine + " ", misnamed, is(machine)},
+		{key, "wörker", misnamed, is("wörker")},
+		{key, "  ", misnamed, is(key)},
+		{"clé", "", is("clé"), is("clé")},
+		{"", "", nameless, nameless},
+		{"", "  ", misnamed, nameless},
+		{" ", "", nameless, nameless},
+		{" ", "\t", misnamed, nameless},
 	} {
-		claims := producerClaims([]string{auth.ScopeClaim}, []string{command})
+		claims := producerClaims([]string{auth.ScopeClaim}, []string{"render"})
 		claims.Subject = tc.subject
 		for name, srv := range map[string]*Server{
 			"the worker validator accepts it":   {Validator: mapValidator{tokenOfTest: claims}},
 			"the producer validator accepts it": {Validator: mapValidator{}, ProducerValidator: mapValidator{tokenOfTest: claims}},
 		} {
-			got, err := hello(srv, tc.workerID)
-			wantStatus := codes.OK
-			if tc.want == "" {
-				wantStatus = codes.Unauthenticated
-			}
-			if got != tc.want || status.Code(err) != wantStatus {
-				t.Errorf("%s, subject %q and worker_id %q: the session is of %q (%v), want %q and %s", name, tc.subject, tc.workerID, got, err, tc.want, wantStatus)
+			for old, want := range map[bool]session{false: tc.v1, true: tc.old} {
+				if got := hello(srv, tc.workerID, old); got != want {
+					t.Errorf("%s, subject %q and worker_id %q, old name %t: %+v, want %+v", name, tc.subject, tc.workerID, old, got, want)
+				}
 			}
 		}
+	}
+}
+
+// Only a client with a token hears what is wrong with its name.
+func TestTheTokenIsCheckedBeforeTheNameOfTheWorker(t *testing.T) {
+	want := session{ends: codes.Unauthenticated, refusal: domain.ErrUnauthorized.Code}
+	if got := hello(&Server{Validator: mapValidator{}}, "wörker", false); got != want {
+		t.Errorf("a bad name with a bad token: %+v, want %+v", got, want)
 	}
 }
 

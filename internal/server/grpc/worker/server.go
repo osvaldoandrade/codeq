@@ -256,7 +256,7 @@ func (s *Server) open(stream workerv1.WorkerStream_StreamServer, old bool) error
 func (s *Server) serve(stream workerv1.WorkerStream_StreamServer, old bool) error {
 	call, leave := s.Notice.Join()
 	defer leave()
-	sess, err := s.handleHello(stream, call)
+	sess, err := s.handleHello(stream, call, old)
 	if err != nil {
 		return err
 	}
@@ -470,7 +470,7 @@ func (s *Server) refusal(ctx context.Context, sess *streamSession, err error) *w
 	return refusalOf(apierror.Stream(ctx, s.Logger, err, "route", streamRoute, "tenantId", sess.tenantID))
 }
 
-func (s *Server) handleHello(stream workerv1.WorkerStream_StreamServer, call *drain.Call) (*streamSession, error) {
+func (s *Server) handleHello(stream workerv1.WorkerStream_StreamServer, call *drain.Call, old bool) (*streamSession, error) {
 	first, err := handshake.First(stream.Recv, call)
 	if err != nil {
 		return nil, err
@@ -479,7 +479,7 @@ func (s *Server) handleHello(stream workerv1.WorkerStream_StreamServer, call *dr
 	if !ok {
 		return nil, ending.Because(codes.FailedPrecondition, domain.ErrInvalidRequest.Withf("first event must be Hello"))
 	}
-	who, claims, err := s.identify(stream.Context(), hello.Hello)
+	who, claims, err := s.identify(stream.Context(), hello.Hello, old)
 	if err != nil {
 		return nil, err
 	}
@@ -495,7 +495,7 @@ func (s *Server) handleHello(stream workerv1.WorkerStream_StreamServer, call *dr
 
 // identify returns the worker that Hello opens the stream for, with the claims
 // of its token. Its error ends the stream.
-func (s *Server) identify(ctx context.Context, hello *workerv1.Hello) (holder, *auth.Claims, error) {
+func (s *Server) identify(ctx context.Context, hello *workerv1.Hello, old bool) (holder, *auth.Claims, error) {
 	if s.Validator == nil {
 		return holder{}, nil, ending.Because(codes.Internal, domain.ErrInternal.Withf("no worker validator configured"))
 	}
@@ -503,20 +503,38 @@ func (s *Server) identify(ctx context.Context, hello *workerv1.Hello) (holder, *
 	if err != nil {
 		return holder{}, nil, ending.Token(err, streamRoute)
 	}
-	workerID := strings.TrimSpace(hello.GetWorkerId())
-	if workerID == "" {
-		workerID = claims.Subject
-	}
-	// A lease belongs to a worker inside a tenant (ADR 0018 rule 2), so a
-	// session acts for a worker that has a name.
-	if strings.TrimSpace(workerID) == "" {
-		return holder{}, nil, ending.Because(codes.Unauthenticated, domain.ErrUnauthorized.Withf("a worker token must name its subject, or Hello its worker_id"))
+	workerID, err := nameOf(hello, claims.Subject, old)
+	if err != nil {
+		return holder{}, nil, err
 	}
 	tenantID, err := authclaims.ResolveTenantID(claims)
 	if err != nil {
 		return holder{}, nil, ending.Because(codes.PermissionDenied, domain.ErrForbidden.Withf("invalid tenant claims"))
 	}
 	return holder{tenantID: tenantID, workerID: workerID}, claims, nil
+}
+
+// nameOf returns the name under which the worker holds its leases: the one in hello,
+// or else the subject of its token. The name in hello follows the rule for workers. A
+// client of before v0.9.0 did not know the rule, so it may keep any name.
+func nameOf(hello *workerv1.Hello, subject string, old bool) (string, error) {
+	name := hello.GetWorkerId()
+	if old {
+		name = strings.TrimSpace(name)
+	}
+	switch {
+	case name == "":
+		name = subject
+	case !old && !domain.ValidWorkerID(name):
+		return "", ending.Because(codes.InvalidArgument, domain.ErrInvalidRequest.Withf(
+			"invalid worker_id (use 1 to %d printable ASCII characters, with no space at either end)", domain.MaxWorkerIDLength))
+	}
+	// A lease belongs to a worker inside a tenant (ADR 0018 rule 2), so a
+	// session acts for a worker that has a name.
+	if strings.TrimSpace(name) == "" {
+		return "", ending.Because(codes.Unauthenticated, domain.ErrUnauthorized.Withf("a worker token must name its subject, or Hello its worker_id"))
+	}
+	return name, nil
 }
 
 // claim holds one Ready until there is a task or wait ends, and returns the answer
