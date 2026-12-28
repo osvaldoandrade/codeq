@@ -89,8 +89,10 @@ func SetupMappings(app *Application) {
 		// task data, only routing metadata (peer IDs + bind addrs).
 		unattached.GET("/raft/status", anyToken, raftstatushttp.NewRaftStatusController(adaptRaftGroups(app.RaftGroups)).Handle)
 
-		// What the token of the request says, for every valid token.
-		v1.GET("/whoami", middleware.AnyTokenMiddleware(app.ProducerValidator, app.WorkerValidator), whoamihttp.Handle)
+		// What the token of the request says, for every valid token. The web
+		// console asks this first, and an operator can need it on a node that
+		// waits for its cluster.
+		unattached.GET("/whoami", middleware.AnyTokenMiddleware(app.ProducerValidator, app.WorkerValidator), whoamihttp.Handle)
 
 		// The administrative routes, one group per scope that opens them, so
 		// a route cannot be added without choosing its scope. An administrator

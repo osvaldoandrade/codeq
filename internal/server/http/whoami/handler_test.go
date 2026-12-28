@@ -10,8 +10,15 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 )
+
+// TestOpenAPIHasTheFieldsOfTheTypes: the document of the HTTP API has the fields
+// that this handler answers.
+func TestOpenAPIHasTheFieldsOfTheTypes(t *testing.T) {
+	openapi.API(t).CheckTypes(t, map[string]any{"Identity": answer{}})
+}
 
 // oneToken accepts the token "t" with these claims.
 type oneToken struct{ claims *auth.Claims }

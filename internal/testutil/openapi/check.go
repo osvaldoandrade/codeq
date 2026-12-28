@@ -28,9 +28,17 @@ var Excluded = map[string]string{
 	"POST /v1/codeq/admin/cluster/node/welcome":       betweenNodes,
 	"POST /v1/codeq/admin/cluster/node/groups/:group": betweenNodes,
 	"POST /v1/codeq/admin/cluster/node/transferred":   betweenNodes,
+
+	"GET /console":        forABrowser,
+	"HEAD /console":       forABrowser,
+	"GET /console/*path":  forABrowser,
+	"HEAD /console/*path": forABrowser,
 }
 
-const betweenNodes = "it is the protocol between the nodes of a cluster, which can change in any release"
+const (
+	betweenNodes = "it is the protocol between the nodes of a cluster, which can change in any release"
+	forABrowser  = "it is the web console, a page with its files, which uses the API and is no part of it"
+)
 
 // excluded reports whether the document leaves out the route of a request.
 func excluded(method, path string) bool {

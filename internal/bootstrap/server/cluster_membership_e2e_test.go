@@ -283,6 +283,9 @@ func expectRefusals(t *testing.T, n *versionNode, reason string) {
 	if code, body := healthGet(t, n.server.URL, "/version"); code != http.StatusOK || !strings.Contains(body, `"nodeId":"`+n.id+`"`) {
 		t.Fatalf("GET /version = %d %s", code, body)
 	}
+	if code, body := doJSON(t, t.Context(), http.MethodGet, n.server.URL+pathWhoAmI, fwdToken, nil, nil); code != http.StatusOK {
+		t.Fatalf("GET /whoami = %d %s", code, body)
+	}
 	for method, path := range map[string]string{http.MethodGet: pathTasks + "/some-task", http.MethodPost: pathTasks} {
 		code, body := doJSON(t, t.Context(), method, n.server.URL+path, fwdToken, map[string]any{keyCommand: fwdCommand, keyPayload: 1}, nil)
 		if code != http.StatusServiceUnavailable || !strings.Contains(body, `"error":"leader_unavailable"`) || !strings.Contains(body, reason) {

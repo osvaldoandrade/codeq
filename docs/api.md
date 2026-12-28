@@ -76,6 +76,8 @@ docker run --rm -e REDOCLY_TELEMETRY=off -v "$PWD:/spec" redocly/cli \
 ## What is not in it
 
 - `GET /metrics`, which answers in the text format of Prometheus.
+- The page and the files of the [web console](console.md) under `/console`. It uses
+  the routes that the document has.
 - The routes under `/v1/codeq/admin/cluster/node`, which are the protocol between
   the nodes of a cluster. They can change in any release.
 - [The gRPC streams](streams.md) for producers and workers.

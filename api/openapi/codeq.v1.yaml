@@ -21,9 +21,10 @@ info:
     submits a result or gives the task back.
 
     This document describes every HTTP route of the server except `/metrics`,
-    which answers in the text format of Prometheus. Its webhook `taskEnded` is the
-    request that the server sends to the `webhook` of a task. Producers and workers
-    can also use gRPC streams; their protocol is in
+    which answers in the text format of Prometheus, and the pages of the
+    [web console](https://github.com/osvaldoandrade/codeq/blob/main/docs/console.md).
+    The webhook `taskEnded` is the request that the server sends to the `webhook` of a
+    task. Producers and workers can also use gRPC streams; their protocol is in
     [pkg/api](https://github.com/osvaldoandrade/codeq/tree/main/pkg/api).
 
     ## Tokens
@@ -135,6 +136,8 @@ tags:
       them again.
   - name: audit
     description: See what administrators did, when, and what came of it.
+  - name: tokens
+    description: See what the server reads in a token.
   - name: cluster
     description: >-
       See who leads the Raft groups, add and remove nodes, move the leadership, and
@@ -2241,6 +2244,36 @@ paths:
         '500': {$ref: '#/components/responses/Internal'}
         '503': {$ref: '#/components/responses/AuthUnavailable'}
 
+  # ------------------------------------------------------------------ tokens
+
+  /v1/codeq/whoami:
+    get:
+      operationId: whoAmI
+      tags: [tokens]
+      summary: See what your token says
+      description: |
+        Returns what the server reads in the token of the request: its tenant, its
+        subject, its scopes and its event types. It takes every valid token, whatever
+        the token may do, and needs no scope.
+
+        It does not say what the scopes open.
+        [Scopes](https://github.com/osvaldoandrade/codeq/blob/main/docs/security/scopes.md)
+        does.
+      security:
+        - producer: []
+        - worker: []
+      responses:
+        '200':
+          description: What the token says.
+          headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Identity'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NobodyInParticular'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/AuthUnavailable'}
+
   # ----------------------------------------------------------------- cluster
 
   /v1/codeq/raft/status:
@@ -2983,6 +3016,20 @@ components:
 
         - `forbidden`: it is a worker token without `eventTypes` or a token of the
           topic controller, or it does not name exactly one tenant.
+        - `binding_scope_denied`: the binding inside a binding-scoped token is not
+          valid.
+      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - properties: {error: {enum: [forbidden, binding_scope_denied]}}
+    NobodyInParticular:
+      description: |
+        The token is valid and does not say whose it is.
+
+        - `forbidden`: it does not name exactly one tenant.
         - `binding_scope_denied`: the binding inside a binding-scoped token is not
           valid.
       headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
@@ -5986,6 +6033,46 @@ components:
               description: How many shards of a backup were sent whole.
               type: integer
               minimum: 0
+
+    # ---------------------------------------------------------------- tokens
+
+    Identity:
+      type: object
+      required: [tenantId, scopes, eventTypes]
+      properties:
+        subject:
+          description: The claim `sub`. Left out if the token has none.
+          type: string
+        email:
+          description: The claim `email`. Left out if the token has none.
+          type: string
+        tenantId:
+          description: The tenant that the token belongs to.
+          type: string
+        role:
+          description: |
+            The claim `role`, in upper case. Left out if the token has none. `ADMIN`
+            opens what `codeq:admin` does.
+          type: string
+        scopes:
+          description: The scopes of the token, also the ones that codeQ does not know.
+          type: array
+          items: {type: string}
+        eventTypes:
+          description: The commands that a worker may claim with the token. `*` is every command.
+          type: array
+          items: {type: string}
+        expiresAt:
+          description: When the token ends. Left out if it does not end.
+          type: string
+          format: date-time
+      examples:
+        - subject: ops@acme.example
+          email: ops@acme.example
+          tenantId: acme
+          scopes: ['codeq:queues:read', 'codeq:dlq:manage']
+          eventTypes: []
+          expiresAt: '2026-12-25T11:00:00Z'
 
     # --------------------------------------------------------------- cluster
 
