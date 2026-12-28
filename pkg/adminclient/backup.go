@@ -12,6 +12,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // A backup is a tar archive. Its first entry has the version of the format. The state of
@@ -31,11 +33,11 @@ const (
 // The backup holds the payloads and the results of every tenant: keep it like the data
 // directory. docs/recovery.md of the server says how to start a server from it.
 //
-// The node that leads all shards writes it. While several nodes lead them, the call is
-// refused with the code leadership_split: TransferLeadership brings them together.
+// The node that leads all shards writes it. While several nodes lead them, the error is a
+// LeadershipSplitError: TransferLeadership brings the shards together.
 func (c *Client) Backup(ctx context.Context, w io.Writer) error {
 	r := request(http.MethodPost, clusterPath+"/backup")
-	r.Wait = changeTime
+	r.Wait, r.Refused = changeTime, withLeaders
 	r.Download = func(body io.Reader) error {
 		arriving := io.TeeReader(body, w)
 		if err := checkBackup(arriving); err != nil {
@@ -45,6 +47,37 @@ func (c *Client) Backup(ctx context.Context, w io.Writer) error {
 		return err
 	}
 	return c.do(ctx, r, nil)
+}
+
+// LeadershipSplitError is the error of a Backup that the server has refused with
+// domain.ErrLeadershipSplit, because no node leads every shard.
+type LeadershipSplitError struct {
+	// Leaders has the leader of each shard. It is never empty.
+	Leaders []ShardLeader
+
+	err error
+}
+
+// ShardLeader is the leader of one shard.
+type ShardLeader struct {
+	Shard  int    `json:"shard"`
+	NodeID string `json:"nodeId"`
+}
+
+func (e *LeadershipSplitError) Error() string { return e.err.Error() }
+
+// Unwrap returns the *domain.Error.
+func (e *LeadershipSplitError) Unwrap() error { return e.err }
+
+// withLeaders returns the error of a backup with the leaders that the answer names.
+func withLeaders(refusal error, body []byte) error {
+	var split struct {
+		Leaders []ShardLeader `json:"leaders"`
+	}
+	if !errors.Is(refusal, domain.ErrLeadershipSplit) || json.Unmarshal(body, &split) != nil || len(split.Leaders) == 0 {
+		return refusal
+	}
+	return &LeadershipSplitError{Leaders: split.Leaders, err: refusal}
 }
 
 // flaw is why something is no whole backup.

@@ -467,7 +467,7 @@ func TestTypesHaveTheFieldsOfTheDocument(t *testing.T) {
 		"TopicSubscription": Subscription{}, "SubscriptionFilter": SubscriptionFilter{},
 		"ScheduleSpec": ScheduleSpec{}, "CatchUp": CatchUp{}, "Schedule": Schedule{}, "ScheduleRun": ScheduleRun{}, "Schedules": SchedulePage{},
 		"QueuePage": QueuePage{}, "AuditPage": AuditPage{}, "AuditRecord": AuditRecord{}, "CallbackPage": CallbackPage{}, "Callback": Callback{},
-		"Member": Member{}, "Members": Cluster{}, "MembersOfGroup": Shard{}, "MemberOfGroup": ShardMember{}, "ChangedMember": MemberChange{}, "PlannedRecovery": Recovery{},
+		"Member": Member{}, "Members": Cluster{}, "MembersOfGroup": Shard{}, "MemberOfGroup": ShardMember{}, "ChangedMember": MemberChange{}, "PlannedRecovery": Recovery{}, "ShardLeader": ShardLeader{},
 		"RaftStatus": raftStatus{}, "RaftGroup": ShardStatus{}, "Version": ServerVersion{}, "Identity": Identity{},
 	}
 	document := openapi.API(t)

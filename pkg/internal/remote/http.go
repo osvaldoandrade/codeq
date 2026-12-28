@@ -38,6 +38,9 @@ type Request struct {
 	// Answer.Body. Such a request only reads. Once its answer has begun it is not sent
 	// again, because Download has seen a part of it: the error is no Failure then.
 	Download func(body io.Reader) error
+	// Refused, if set, returns the error for an answer with this body, which can say more
+	// than refusal, the error that it has otherwise.
+	Refused func(refusal error, body []byte) error
 }
 
 // OnlyReads reports whether nobody asks if the request was applied.
@@ -153,7 +156,11 @@ func (h *HTTP) exchange(ctx context.Context, node, token string, r Request) (*An
 	body := &tracked{Reader: resp.Body, moved: e.moved}
 	if resp.StatusCode/100 != 2 {
 		text, _ := io.ReadAll(io.LimitReader(body, maxErrorBody))
-		return nil, refusal(node, resp, text)
+		err := refusal(node, resp, text)
+		if r.Refused != nil {
+			err = r.Refused(err, text)
+		}
+		return nil, err
 	}
 	answer := &Answer{Node: node, Status: resp.StatusCode, Header: resp.Header}
 	if r.Download != nil {

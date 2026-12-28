@@ -197,13 +197,32 @@ func statesIn(content []byte) []entry {
 	}
 }
 
+// The refusal because of the leaders says who they are, so that the caller can choose one.
 func TestABackupIsRefused(t *testing.T) {
-	server := &nodes{replies: []reply{refusal(http.StatusConflict, "leadership_split")}}
-	synctest.Test(t, func(t *testing.T) {
-		c := server.client(t, threeNodes)
-		var file bytes.Buffer
-		if err := c.Backup(t.Context(), &file); domain.CodeOf(err) != "leadership_split" || file.Len() != 0 || len(server.got) != 1 {
-			t.Errorf("got %v and %d bytes after %d requests", err, file.Len(), len(server.got))
-		}
-	})
+	const leaders = `"leaders":[{"shard":0,"nodeId":"n-1"},{"shard":1,"nodeId":"n-3"}]`
+	for what, tc := range map[string]struct {
+		code, more string
+		leaders    []ShardLeader
+	}{
+		"several nodes lead":      {"leadership_split", "," + leaders, []ShardLeader{{0, "n-1"}, {1, "n-3"}}},
+		"nobody says who":         {"leadership_split", "", nil},
+		"the list is of no use":   {"leadership_split", `,"leaders":[]`, nil},
+		"the list is another one": {"leadership_split", `,"leaders":"n-1"`, nil},
+		"another reason":          {"backup_in_progress", "," + leaders, nil},
+	} {
+		server := &nodes{replies: []reply{{status: http.StatusConflict, body: `{"error":"` + tc.code + `","message":"because"` + tc.more + `}`}}}
+		synctest.Test(t, func(t *testing.T) {
+			c := server.client(t, threeNodes)
+			var file bytes.Buffer
+			err := c.Backup(t.Context(), &file)
+			var refused *domain.Error
+			if !errors.As(err, &refused) || refused.Code != tc.code || err.Error() != "adminclient: "+tc.code+": because" || file.Len() != 0 || len(server.got) != 1 {
+				t.Errorf("%s: %v and %d bytes after %d requests", what, err, file.Len(), len(server.got))
+			}
+			var split *LeadershipSplitError
+			if errors.As(err, &split) != (tc.leaders != nil) || split != nil && !slices.Equal(split.Leaders, tc.leaders) {
+				t.Errorf("%s: the leaders are %+v, want %v", what, split, tc.leaders)
+			}
+		})
+	}
 }
