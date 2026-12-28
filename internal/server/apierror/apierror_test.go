@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/osvaldoandrade/codeq/internal/core/leadership"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/internal/webhookpolicy"
@@ -336,5 +337,52 @@ func TestBodySaysWhyABodyWasRefused(t *testing.T) {
 		if tc.err == nil || got.Code != tc.want.Code || !strings.Contains(got.Message, tc.says) {
 			t.Errorf("%s: %v (from %v); want %s saying %q", tc.name, got, tc.err, tc.want.Code, tc.says)
 		}
+	}
+}
+
+// lostGroup is the Raft group of a node that leads it no more and has not noticed.
+type lostGroup struct{ asked int }
+
+func (*lostGroup) LeadershipMark() leadership.Mark { return leadership.Mark{Term: 1, Leads: true} }
+
+func (g *lostGroup) ConfirmLeadership(context.Context, leadership.Mark) error {
+	g.asked++
+	return domain.ErrLeaderUnavailable
+}
+
+// What a former leader has read may be old, so its answer is that it does not lead. An
+// outcome that says nothing about the store is the answer as it is, and costs no round.
+func TestAnOutcomeFromTheStoreNeedsTheLeader(t *testing.T) {
+	broken := errors.New("the disk is broken")
+	for name, tc := range map[string]struct {
+		outcome   error
+		fromStore bool
+	}{
+		"the write is done":            {nil, true},
+		"there is no such task":        {domain.ErrTaskNotFound, true},
+		"another worker has the lease": {domain.ErrNotLeaseOwner, true},
+		"the ID is taken":              {domain.ErrTaskIDConflict, true},
+		"no node leads":                {domain.ErrLeaderUnavailable, false},
+		"the outcome is not known":     {domain.ErrOutcomeUnknown, false},
+		"the server has failed":        {broken, false},
+		"the tenant is over its rate":  {domain.ErrRateLimited, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := DecidedFromTheStore(tc.outcome); got != tc.fromStore {
+				t.Errorf("decided from the store: %v, want %v", got, tc.fromStore)
+			}
+			group := &lostGroup{}
+			ctx, _ := leadership.Begin(t.Context(), []leadership.Group{group})
+			want, rounds := tc.outcome, 0
+			if tc.fromStore {
+				want, rounds = domain.ErrLeaderUnavailable, 1
+			}
+			if got := Confirmed(ctx, tc.outcome); !errors.Is(got, want) || group.asked != rounds {
+				t.Errorf("on a former leader: %v after %d rounds, want %v after %d", got, group.asked, want, rounds)
+			}
+			if got := Confirmed(t.Context(), tc.outcome); !errors.Is(got, tc.outcome) {
+				t.Errorf("on a node without Raft: %v, want %v", got, tc.outcome)
+			}
+		})
 	}
 }
