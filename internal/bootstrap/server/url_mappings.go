@@ -143,19 +143,22 @@ func SetupMappings(app *Application) {
 		// The members of the cluster (ADR 0023). The leader of the first shard
 		// group carries a change out, and waits for a node that is added.
 		clusterHandler := clusterhttp.NewHandler(app.Members)
+		available := middleware.RequireAvailable(clusterHandler.Available)
 		cluster := admin(middleware.RequireScope(auth.ScopeOperator))
-		cluster.Use(middleware.RequireAvailable(clusterHandler.Available))
-		cluster.GET("/cluster/members", fwd.Single(), clusterHandler.Members)
+		cluster.Use(available)
 		cluster.POST("/cluster/members", control, fwd.Longer(clusterhttp.AddTimeout), clusterHandler.Add)
 		cluster.POST("/cluster/transfer", control, fwd.Longer(clusterhttp.ChangeTimeout), clusterHandler.Transfer)
-		// A member that is lost for good can be left behind without a leader. No
-		// leader means that the cluster version cannot rise, so the route does not
-		// ask for one first.
-		admin(middleware.RequireScope(auth.ScopeOperator)).DELETE("/cluster/members/:"+clusterhttp.IDParam, control, clusterHandler.RemoveLost,
-			middleware.RequireAvailable(clusterHandler.Available), fwd.Longer(clusterhttp.ChangeTimeout), clusterHandler.Remove)
+		// The other two work without a leader, and on a member that waits for
+		// others to go on with it: it says whom it waits for, and an operator can
+		// give that one up. Members that are lost for good can be left behind below
+		// the cluster version of the other routes, which cannot rise then.
+		authenticated, operator := middleware.AuthMiddleware(app.ProducerValidator, app.Config), middleware.RequireScope(auth.ScopeOperator)
+		stalled := unattached.Group("/admin/cluster/members", requireMember(app.CheckMember), authenticated, operator)
+		stalled.GET("", available, fwd.Single(), clusterHandler.Members)
+		stalled.DELETE("/:"+clusterhttp.IDParam, control, clusterHandler.RemoveLost,
+			requireMember(app.CheckServing), available, fwd.Longer(clusterhttp.ChangeTimeout), clusterHandler.Remove)
 		// What that leader asks of one node, which can be the one it adds.
-		node := unattached.Group("/admin/cluster/node", middleware.AuthMiddleware(app.ProducerValidator, app.Config),
-			middleware.RequireScope(auth.ScopeOperator), middleware.RequireAvailable(clusterHandler.Clustered))
+		node := unattached.Group("/admin/cluster/node", authenticated, operator, middleware.RequireAvailable(clusterHandler.Clustered))
 		node.GET("", clusterHandler.View)
 		node.POST("/welcome", control, clusterHandler.Welcome)
 		node.POST("/groups/:"+clusterhttp.GroupParam, control, clusterHandler.Take)

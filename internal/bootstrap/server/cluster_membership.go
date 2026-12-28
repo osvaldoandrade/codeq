@@ -48,8 +48,11 @@ func (rt *pebbleRuntime) checkServing() error {
 	if err := rt.member.checkTogether(); err != nil {
 		return err
 	}
-	return membership.CheckServing(rt.standing())
+	return rt.checkMember()
 }
+
+// checkMember returns why this node is no full member of its cluster, or nil.
+func (rt *pebbleRuntime) checkMember() error { return membership.CheckServing(rt.standing()) }
 
 // requireMember answers 503 while the node must not serve requests.
 func requireMember(check func() error) gin.HandlerFunc {

@@ -66,8 +66,10 @@ type Node struct {
 	// Cluster is the ID of the cluster its data belongs to, or empty while it
 	// belongs to none.
 	Cluster string `json:"clusterId,omitempty"`
-	// Losses are those of History.
-	Losses []string `json:"losses,omitempty"`
+	// Losses are those of History, and Awaited the members that the node waits for
+	// before it takes part again.
+	Losses  []string `json:"losses,omitempty"`
+	Awaited []string `json:"awaited,omitempty"`
 	// Joining says that the node started with an empty data directory to be
 	// added to a cluster, and has not got the state of that cluster since.
 	Joining bool    `json:"joining,omitempty"`

@@ -29,6 +29,9 @@ type Overview struct {
 	// Recovery is there when the node that answers was told to go on without
 	// members that are lost for good.
 	Recovery *Planned `json:"recovery,omitempty"`
+	// Awaited are the members that the node waits for once it has gone on so,
+	// because they have not. No group gets a leader before that.
+	Awaited []string `json:"awaited,omitempty"`
 }
 
 // Planned is a recovery that is to come.
@@ -83,7 +86,7 @@ func NewOverview(own Node, others map[string]Report, address func(id string) str
 	for id, r := range others {
 		reports[id] = r
 	}
-	o := Overview{Cluster: own.Cluster, Groups: make([]GroupOverview, len(own.Groups))}
+	o := Overview{Cluster: own.Cluster, Groups: make([]GroupOverview, len(own.Groups)), Awaited: own.Awaited}
 	members := map[string]bool{}
 	for i, g := range own.Groups {
 		// What the leader says about the others counts. Without a leader every

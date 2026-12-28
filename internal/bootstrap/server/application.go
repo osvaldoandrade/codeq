@@ -73,8 +73,11 @@ type Application struct {
 	// ClusterReport is what GET /version says about this node as a member of
 	// its cluster.
 	ClusterReport func() clusterversion.Report
-	// CheckServing returns why this node must not answer requests about tasks:
-	// it has not been added to its cluster, or was removed from it.
+	// CheckMember returns why this node is no full member of its cluster: it has
+	// not been added, or was removed. CheckServing returns why it must not answer
+	// requests about tasks, which is that, or that it waits for other members to go
+	// on with it.
+	CheckMember  func() error
 	CheckServing func() error
 	// Fatal receives an error when the node can no longer run and the
 	// process has to stop: it met the state of another cluster, or its build

@@ -18,7 +18,7 @@ func TestNewOverview(t *testing.T) {
 		}
 		return servers
 	}
-	own := Node{ID: "n1", Cluster: "c", Groups: []Group{
+	own := Node{ID: "n1", Cluster: "c", Awaited: []string{"n2"}, Groups: []Group{
 		{Number: 0, Leader: "n1", AppliedIndex: 20, Servers: members(true)},
 		{Number: 1, Leader: "n2", AppliedIndex: 30, Servers: members(false)},
 		{Number: 2, AppliedIndex: 40, Servers: members(false)},
@@ -39,7 +39,7 @@ func TestNewOverview(t *testing.T) {
 	}
 	o := NewOverview(own, map[string]Report{"n2": {Node: other}, "n4": {Problem: "its HTTP address is not known"}}, address, records)
 
-	if o.Cluster != "c" || len(o.Groups) != 3 {
+	if o.Cluster != "c" || len(o.Groups) != 3 || !slices.Equal(o.Awaited, []string{"n2"}) {
 		t.Fatalf("overview = %+v", o)
 	}
 	if got := []string{o.Groups[0].Leader, o.Groups[1].Leader, o.Groups[2].Leader}; !slices.Equal(got, []string{"n1", "n2", ""}) {

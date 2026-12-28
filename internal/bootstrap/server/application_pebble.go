@@ -865,6 +865,7 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 		HTTPTLS:    rt.tls.http,
 
 		ClusterReport: rt.member.report,
+		CheckMember:   rt.checkMember,
 		CheckServing:  rt.checkServing,
 		Fatal:         rt.member.stopped,
 	}

@@ -295,10 +295,15 @@ func printMembers(out io.Writer, overview membership.Overview) error {
 	for _, m := range overview.Leftover {
 		_, _ = fmt.Fprintf(table, "-\t%s\tnot finished\t%s\t%s\t-\t-\n", m.ID, m.RaftAddr, orDash(m.HTTPAddr))
 	}
-	if err := table.Flush(); err != nil || overview.Recovery == nil {
-		return err
+	err := table.Flush()
+	switch {
+	case err != nil:
+	case overview.Recovery != nil:
+		_, err = fmt.Fprintln(out, toCome(overview.Recovery))
+	case len(overview.Awaited) > 0:
+		_, err = fmt.Fprintf(out, "there is no leader until these have gone on without the lost members as well: %s\n"+
+			"start each of them again, or give it up too if it does not come back (codeq cluster remove <id> --force)\n", strings.Join(overview.Awaited, ", "))
 	}
-	_, err := fmt.Fprintln(out, toCome(overview.Recovery))
 	return err
 }
 

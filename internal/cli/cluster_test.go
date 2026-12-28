@@ -124,9 +124,16 @@ func TestClusterMembersShowsEveryGroup(t *testing.T) {
 		t.Errorf("the request is %q", got[0])
 	}
 
-	url, _ = answers(t, `{"groups":[],"recovery":{"restart":"n1","lost":["n2","n3"],"stay":["n1","n4","n5"]}}`)
-	if got := output(t, clusterArgs(url, "members")...); !strings.HasSuffix(got, "\nn1 goes on with n4, n5 when it starts the next time and leaves n2, n3 behind, which must never come back with the old data directory\n") {
-		t.Errorf("codeq cluster members printed\n%s", got)
+	for answer, last := range map[string]string{
+		`{"groups":[],"recovery":{"restart":"n1","lost":["n2","n3"],"stay":["n1","n4","n5"]}}`:             "\nn1 goes on with n4, n5 when it starts the next time and leaves n2, n3 behind, which must never come back with the old data directory\n",
+		`{"groups":[],"recovery":{"restart":"n1","lost":["n4","n5"],"stay":["n1"]},"awaited":["n4","n5"]}`: "\nn1 goes on alone when it starts the next time and leaves n4, n5 behind, which must never come back with the old data directory\n",
+		`{"groups":[],"awaited":["n4","n5"]}`: "LAST CONTACT\nthere is no leader until these have gone on without the lost members as well: n4, n5\n" +
+			"start each of them again, or give it up too if it does not come back (codeq cluster remove <id> --force)\n",
+	} {
+		url, _ := answers(t, answer)
+		if got := output(t, clusterArgs(url, "members")...); !strings.HasSuffix(got, last) {
+			t.Errorf("codeq cluster members printed\n%s\nwant it to end with%s", got, last)
+		}
 	}
 }
 

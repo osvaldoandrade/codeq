@@ -165,6 +165,56 @@ func TestThoseWhoAreLeftGoOnTogether(t *testing.T) {
 	c.expectMembers(two, one, two)
 }
 
+// Two of four nodes are lost. One of the others has gone on without them and waits
+// for the last one, which does not come back either. It says so to the operator, who
+// gives that one up as well.
+func TestANodeThatWaitsCanGiveUpAnother(t *testing.T) {
+	c := newMemberCluster(t, 1, nil)
+	one, two, three := c.nodes[0], c.nodes[1], c.nodes[2]
+	four := c.newcomer("node-4", nil)
+	c.add(one, four)
+	kept := c.createTask()
+	c.waitHeld([]*versionNode{one}, append(slices.Clone(c.nodes), four))
+	three.stop()
+	four.stop()
+	for _, lost := range []string{three.id, four.id} {
+		if status, answer, _ := c.leaveBehind(one, lost); status != http.StatusAccepted {
+			t.Fatalf("leave %s behind: %d %s", lost, status, answer)
+		}
+	}
+	c.restart(one, current, c.configured(one, nil))
+
+	var overview membership.Overview
+	if status, answer := c.operate(one, http.MethodGet, pathMembers, nil, &overview); status != http.StatusOK || overview.Recovery != nil ||
+		!slices.Equal(overview.Awaited, []string{two.id}) || len(overview.Groups[0].Members) != 2 {
+		t.Errorf("the members while node-1 waits: %d %s", status, answer)
+	}
+	for request, body := range map[string]any{
+		"DELETE " + pathMembers + "/" + two.id: nil, "POST " + pathMembers: memberOf(two), "POST " + pathTransfer: nil,
+	} {
+		method, path, _ := strings.Cut(request, " ")
+		if status, answer := c.operate(one, method, path, body, nil); status != http.StatusServiceUnavailable || !strings.Contains(answer, "waits until node-2 does the same") {
+			t.Errorf("%s while node-1 waits = %d %s", request, status, answer)
+		}
+	}
+	if status, answer, _ := c.leaveBehind(one, two.id); status != http.StatusConflict || !strings.Contains(answer, "it answers at "+two.server.URL) {
+		t.Errorf("a node that answers is given up: %d %s", status, answer)
+	}
+	two.stop()
+	if status, answer, outcome := c.leaveBehind(one, two.id); status != http.StatusAccepted || !slices.Equal(outcome.Recovery.Stay, []string{one.id}) {
+		t.Fatalf("leave node-2 behind: %d %s", status, answer)
+	}
+	c.restart(one, current, c.configured(one, nil))
+	c.waitHeld([]*versionNode{one}, []*versionNode{one})
+	if status, answer := doJSON(t, t.Context(), http.MethodGet, one.server.URL+pathTasks+"/"+kept, fwdToken, nil, nil); status != http.StatusOK {
+		t.Errorf("the task of before = %d %s", status, answer)
+	}
+	c.createTask()
+	if overview := c.members(one); len(overview.Awaited) != 0 || len(overview.Groups[0].Members) != 1 {
+		t.Errorf("the members afterwards: %+v", overview)
+	}
+}
+
 // The power returns after one of three nodes was told to go on without the other
 // two. Nobody has emptied their directories, so they are a quorum of the cluster
 // they know: they have a leader and take writes before the third node is there. It

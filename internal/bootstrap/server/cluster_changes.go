@@ -82,8 +82,8 @@ func (g shardGroups) Leader(group int) string {
 // View returns the part of this node in every group.
 func (g shardGroups) View(ctx context.Context) (membership.Node, error) {
 	node := membership.Node{
-		ID: g.Self(), Cluster: g.rt.member.membership.ID(), Losses: g.Losses(), Joining: g.rt.joining.Load(),
-		Groups: make([]membership.Group, g.Count()),
+		ID: g.Self(), Cluster: g.rt.member.membership.ID(), Losses: g.Losses(), Awaited: g.rt.member.history().awaited,
+		Joining: g.rt.joining.Load(), Groups: make([]membership.Group, g.Count()),
 	}
 	var asked sync.WaitGroup
 	errs := make([]error, g.Count())
