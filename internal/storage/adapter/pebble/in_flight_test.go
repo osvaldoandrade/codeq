@@ -58,7 +58,7 @@ func withPolicy(name string, policy queuetopic.Policy, dbs ...*DB) *policyBook {
 // metricOf reads the gauge or counter called name for one command.
 func metricOf(t *testing.T, name string, command domain.Command) float64 {
 	t.Helper()
-	return metric.Process(t).Total(name, map[string]string{"command": string(command)})
+	return metric.Process(t, name).Total(name, map[string]string{"command": string(command)})
 }
 
 // requireInFlight checks what the statistics of a queue say about its workers.

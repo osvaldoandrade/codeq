@@ -26,7 +26,7 @@ func TestTheWaitOfATaskStartsWhenItIsReady(t *testing.T) {
 			f.repo.clock = func() time.Time { return now }
 			cmd := domain.Command("waits-" + name)
 			waits := func() (float64, float64) {
-				got, labels := metric.Process(t), map[string]string{"command": string(cmd)}
+				got, labels := metric.Process(t, "codeq_task_wait_seconds"), map[string]string{"command": string(cmd)}
 				return got.Total("codeq_task_wait_seconds_count", labels), got.Total("codeq_task_wait_seconds_sum", labels)
 			}
 			nack := func(delay int) func(*domain.Task) error {
