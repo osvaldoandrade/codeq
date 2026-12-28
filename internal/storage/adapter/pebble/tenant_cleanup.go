@@ -184,5 +184,5 @@ func (r *TaskRepository) stageFinishedRemoval(b *pebbledb.Batch, tenantID string
 	if err != nil || task == nil {
 		return false, err
 	}
-	return true, errors.Join(b.Delete(e.key, nil), stageRemoval(b, task))
+	return true, errors.Join(b.Delete(e.key, nil), r.db.stageRemoval(b, task))
 }

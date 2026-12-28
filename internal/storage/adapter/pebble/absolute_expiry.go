@@ -14,6 +14,7 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
+	"github.com/osvaldoandrade/codeq/internal/core/callback"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
@@ -552,9 +553,13 @@ func (d *DB) stageAbsolutePurge(b *pebbledb.Batch, keys *freeStripes, identity *
 		return err
 	}
 	if task != nil && !hasRefs {
-		if err = d.purgeRestoredReferences(b, task); err != nil {
-			return err
-		}
+		err = d.purgeRestoredReferences(b, task)
+	}
+	if task != nil {
+		err = errors.Join(err, d.stageForgetCallbacks(b, task))
+	}
+	if err != nil {
+		return err
 	}
 	if identity.RetiredAt == nil {
 		retired := now
@@ -766,7 +771,7 @@ func (r *absoluteRetirement) stageSweptIdentity(id string, now time.Time) error 
 		return err
 	}
 	return r.stage(id, task != nil, nil, func(b *pebbledb.Batch) (int64, error) {
-		if err := d.stageAbsolutePurge(b, r.keys, identity, task, now); err != nil {
+		if err := errors.Join(r.stageExpiry(b, task, now), d.stageAbsolutePurge(b, r.keys, identity, task, now)); err != nil {
 			return 0, err
 		}
 		// stageAbsolutePurge restarts the replay window of a row it retires
@@ -845,26 +850,34 @@ func stageAbsoluteIdentityKeysRemoval(b *pebbledb.Batch, identity *absoluteIdent
 // re-published ID or a row retired by its deadline in between is refused
 // instead of being purged. The cancel of an administrator has its audit record
 // in the same batch.
-func (d *DB) retireCompletedAbsolute(ctx context.Context, seen *domain.Task) error {
+//
+// s is the result the task ends with. Only its callback keeps it, for as long as
+// it takes to deliver that. The answer says whether there is one.
+func (d *DB) retireCompletedAbsolute(ctx context.Context, seen *domain.Task, s coretask.Submission) (bool, error) {
 	d.absoluteMu.Lock()
 	defer d.absoluteMu.Unlock()
 	task, err := d.acknowledgedAbsoluteRow(seen)
 	if err != nil {
-		return err
+		return false, err
 	}
 	b, keys := d.Batch(), d.freeKeys()
 	defer b.Close()
 	defer keys.Unlock()
+	owed, err := d.stageRetiredCallback(b, task, s)
+	if err != nil {
+		return false, err
+	}
 	if err = d.stageCompletedRetirement(b, keys, task); err != nil {
-		return err
+		return false, err
 	}
 	if err = commitAuditedWith(ctx, b, d.commitBatchRaw); err != nil {
-		return fmt.Errorf("retire completed absolute task: %w", err)
+		return false, fmt.Errorf("retire completed absolute task: %w", err)
 	}
 	d.Leases.Delete(task.ID)
+	d.noteOwed(owed)
 	d.observeAbsoluteCount()
 	metrics.AbsoluteCompletedPurged.Inc()
-	return nil
+	return owed != nil, nil
 }
 
 // acknowledgedAbsoluteRow re-reads the row under the absolute lock and
@@ -988,6 +1001,8 @@ type absoluteRetirement struct {
 	expired int
 	// marks are set to true once the staged rows they belong to commit.
 	marks []*bool
+	// owed are the callbacks of the staged rows.
+	owed []*callback.Delivery
 }
 
 // errAbsoluteRetirementTermChanged reports staged retirements abandoned
@@ -1086,8 +1101,30 @@ func (r *absoluteRetirement) stageExpiredRow(task *domain.Task, retired *bool) e
 				return 0, err
 			}
 		}
-		return delta, d.stageAbsolutePurge(b, r.keys, identity, task, now)
+		return delta, errors.Join(r.stageExpiryOf(b, task, now), d.stageAbsolutePurge(b, r.keys, identity, task, now))
 	})
+}
+
+// stageExpiryOf is stageExpiry for a row that was read before absoluteMu was
+// taken. Another retirement can have removed it since, and told of its end.
+func (r *absoluteRetirement) stageExpiryOf(b *pebbledb.Batch, seen *domain.Task, now time.Time) error {
+	if seen.Webhook == "" {
+		return nil
+	}
+	row, err := r.d.absoluteTaskRow(seen.ID)
+	if err != nil {
+		return err
+	}
+	return r.stageExpiry(b, row, now)
+}
+
+// stageExpiry adds the callback of a row whose deadline has passed to b. If the
+// row fails to stage after that, the callback is in no commit; announcing it all
+// the same only makes somebody look for it.
+func (r *absoluteRetirement) stageExpiry(b *pebbledb.Batch, row *domain.Task, now time.Time) error {
+	owed, err := r.d.stageExpiry(b, row, now)
+	r.owed = append(r.owed, owed)
+	return err
 }
 
 // commit replicates the staged rows in one write and starts an empty batch
@@ -1097,8 +1134,8 @@ func (r *absoluteRetirement) commit() (int, error) {
 		return 0, nil
 	}
 	err := r.replicate()
-	ids, expired, marks := r.ids, r.expired, r.marks
-	r.ids, r.expired, r.changed, r.marks = map[string]bool{}, 0, false, nil
+	ids, expired, marks, owed := r.ids, r.expired, r.marks, r.owed
+	r.ids, r.expired, r.changed, r.marks, r.owed = map[string]bool{}, 0, false, nil, nil
 	// The next rows adjust the stored count, which this commit (or another
 	// leader's write, after a failure) may have changed; reread it.
 	countErr := r.rereadCount()
@@ -1113,6 +1150,7 @@ func (r *absoluteRetirement) commit() (int, error) {
 			r.d.Leases.Delete(id)
 		}
 	}
+	r.d.noteOwed(owed...)
 	r.d.observeAbsoluteCount()
 	metrics.AbsoluteExpiredPurged.Add(float64(expired))
 	return expired, countErr

@@ -49,7 +49,7 @@ func (s *ShardedResultRepository) GetResult(ctx context.Context, id string) (*do
 }
 
 // Finish routes to the shard that owns the task.
-func (s *ShardedResultRepository) Finish(ctx context.Context, submission coretask.Submission) (*domain.Task, error) {
+func (s *ShardedResultRepository) Finish(ctx context.Context, submission coretask.Submission) (coretask.Finished, error) {
 	return s.shards[s.shardOf(submission.Result.TaskID)].Finish(ctx, submission)
 }
 

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -268,7 +269,8 @@ func TestOutcomeOfAnAttempt(t *testing.T) {
 }
 
 // TestACallbackIsGivenUpToItsTask: it stays with the task, and without the task
-// nothing stays.
+// nothing stays. Until that is committed nobody can remove the task, and the same
+// goes for the way back.
 func TestACallbackIsGivenUpToItsTask(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -295,10 +297,18 @@ func TestACallbackIsGivenUpToItsTask(t *testing.T) {
 		} else if err := f.db.Delete(KeyTask("t-1")); err != nil {
 			t.Fatal(err)
 		}
+		deadline := tc.change != nil && task.ExpiresAt != nil
+		commits := 0
+		f.db.onWrite = func() {
+			commits++
+			if stripe, free := tryStripe(f.db, "t-1"), tryLock(&f.db.absoluteMu); stripe || free == deadline {
+				t.Errorf("%s: the task can be removed meanwhile", name)
+			}
+		}
 		given, _ := callback.Policy{MaxAttempts: 1, Window: time.Hour}.After(d, &callback.Failure{Reason: "answered 410"}, outboxEpoch, 0)
 		settled, kept, err := f.outbox.GiveUp(ctx, d, given)
-		if !settled || kept != tc.kept || err != nil {
-			t.Errorf("%s: settled %v, kept %v, %v", name, settled, kept, err)
+		if !settled || kept != tc.kept || err != nil || commits != 1 {
+			t.Errorf("%s: settled %v, kept %v, %v in %d commits", name, settled, kept, err, commits)
 		}
 		if got := f.list(t, outboxTenant, callback.StatePending); len(got) != 0 {
 			t.Errorf("%s: %v is still pending", name, got)
@@ -310,12 +320,26 @@ func TestACallbackIsGivenUpToItsTask(t *testing.T) {
 		if n := outboxKeys(t, f.db); n != want {
 			t.Errorf("%s: %d keys are left, want %d", name, n, want)
 		}
-		if !f.db.absoluteMu.TryLock() {
-			t.Fatalf("%s: the lock of absolute tasks is still held", name)
+		if err := f.outbox.Redeliver(ctx, outboxTenant, d.ID); (err == nil) != tc.kept || err == nil && commits != 2 {
+			t.Errorf("%s: redeliver: %v after %d commits", name, err, commits)
 		}
-		f.db.absoluteMu.Unlock()
+		if !tryStripe(f.db, "t-1") || !tryLock(&f.db.absoluteMu) {
+			t.Fatalf("%s: a lock is still held", name)
+		}
 	}
 }
+
+// tryLock reports whether nobody holds mu.
+func tryLock(mu *sync.Mutex) bool {
+	free := mu.TryLock()
+	if free {
+		mu.Unlock()
+	}
+	return free
+}
+
+// tryStripe reports whether nobody holds the stripe of a task.
+func tryStripe(db *DB, taskID string) bool { return tryLock(&db.stripes.mu[db.stripes.of(taskID)]) }
 
 func TestListOfCallbacks(t *testing.T) {
 	t.Parallel()
@@ -420,6 +444,52 @@ func TestRedeliver(t *testing.T) {
 		if err := f.outbox.Redeliver(ctx, outboxTenant, id); err != nil || before.Load() != 0 {
 			t.Errorf("redeliver a pending callback: %v after %d writes", err, before.Load())
 		}
+	}
+}
+
+// callbackCases: the previous leader changed what the server owes a producer.
+func callbackCases() []gateCase {
+	ctx := context.Background()
+	var d callback.Delivery
+	pending := func(v *voter) []callback.Owed {
+		owed, err := readPending(NewOutbox(v.db))
+		if err != nil {
+			return nil
+		}
+		return owed
+	}
+	ended := func(r *gateRun) {
+		r.before.db.SetCallbackOutbox(func() bool { return true })
+		_, err := r.before.tasks.Enqueue(ctx, gateCommand, `{}`, 0, outboxHook, 1, "", "", "t1", time.Time{}, gateTenant)
+		r.must(err)
+		r.before.claim(r.t, gateWorker)
+		_, err = r.before.tasks.Nack(ctx, "t1", gateWorker, gateTenant, coretask.Nack{Reason: "broken"}, coretask.Limits{MaxAttempts: 1})
+		r.must(err)
+		d = pending(r.before)[0].Delivery
+	}
+	givenUp := func(r *gateRun) {
+		_, kept, err := NewOutbox(r.before.db).GiveUp(ctx, d, d)
+		if r.must(err); !kept {
+			r.t.Fatal("the callback is gone")
+		}
+	}
+	return []gateCase{
+		{name: "callback of a task that ended", acked: ended, act: func(r *gateRun) {
+			_, err := NewOutbox(r.after.db).Leadership(ctx)
+			if r.must(err); len(pending(r.after)) != 1 {
+				r.t.Fatal("the new leader delivers without the callbacks of the one before")
+			}
+		}},
+		{name: "outcome of a delivery that began before", first: ended, acked: givenUp, act: func(r *gateRun) {
+			if settled, err := NewOutbox(r.after.db).Delivered(ctx, d); err != nil || settled {
+				r.t.Fatalf("the outcome counts although another leader gave the callback up: %v, %v", settled, err)
+			}
+		}},
+		{name: "redelivery of a callback", first: ended, acked: givenUp, act: func(r *gateRun) {
+			if err := NewOutbox(r.after.db).Redeliver(ctx, gateTenant, d.ID); err != nil || len(pending(r.after)) != 1 {
+				r.t.Fatalf("redeliver: %v, pending are %+v", err, pending(r.after))
+			}
+		}},
 	}
 }
 

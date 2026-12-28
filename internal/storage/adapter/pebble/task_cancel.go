@@ -111,7 +111,8 @@ func (r *TaskRepository) entryToCancel(t *domain.Task) ([]byte, error) {
 func (r *TaskRepository) cancelWaiting(ctx context.Context, t *domain.Task, entry []byte, reason string) (coretask.Cancelled, error) {
 	waited := *t
 	leave := func(b *pebbledb.Batch) error { return errors.Join(r.releaseDedupe(b, &waited), stageDequeue(b, entry)) }
-	if err := r.db.endCancelled(ctx, t, reason, "", r.now(), leave); err != nil {
+	stored, err := r.db.endCancelled(ctx, t, reason, "", r.now(), leave)
+	if err != nil {
 		if errors.Is(err, domain.ErrTaskNotInProgress) {
 			// The deadline has retired the row since it was read, and somebody
 			// has created another task with its ID.
@@ -123,7 +124,7 @@ func (r *TaskRepository) cancelWaiting(ctx context.Context, t *domain.Task, entr
 		r.noteLeft(&waited)
 	}
 	metrics.TaskCancelledTotal.WithLabelValues(metrics.Command(t.Command), coretask.PhaseWaiting).Inc()
-	return coretask.Cancelled{Task: t, Ended: true}, nil
+	return coretask.Cancelled{Task: t, Ended: true, CallbackStored: stored}, nil
 }
 
 // requestCancel records on the task t, if a worker holds it, that somebody has
@@ -149,15 +150,16 @@ func (r *TaskRepository) requestCancel(ctx context.Context, t *domain.Task, reas
 // endRequested ends the task t, which is in progress, as CANCELLED: its worker
 // gave it back, or its lease ran out, after somebody had asked to cancel it. It
 // stands in for whatever would have become of the task otherwise. why is what
-// the worker said, if it did. The caller holds the stripe of the task. No
-// administrator acts here: when one asked for the cancel, the audit record came
-// with the request.
-func (d *DB) endRequested(t *domain.Task, why string, now time.Time) error {
-	if err := d.endCancelled(context.Background(), t, t.CancelReason, why, now, nil); err != nil {
-		return err
+// the worker said, if it did. The caller holds the stripe of the task. It returns
+// what endCancelled does. No administrator acts here: when one asked for the
+// cancel, the audit record came with the request.
+func (d *DB) endRequested(t *domain.Task, why string, now time.Time) (bool, error) {
+	stored, err := d.endCancelled(context.Background(), t, t.CancelReason, why, now, nil)
+	if err != nil {
+		return false, err
 	}
 	metrics.TaskCancelledTotal.WithLabelValues(metrics.Command(t.Command), coretask.PhaseInProgress).Inc()
-	return nil
+	return stored, nil
 }
 
 // endCancelled ends the task t as CANCELLED, with reason as its error, in one
@@ -166,34 +168,37 @@ func (d *DB) endRequested(t *domain.Task, why string, now time.Time) error {
 // leaves nothing behind, as after an acknowledgement (ADR 0012); every key of
 // it goes. Either way t shows in the end what became of the task. The delivery
 // in hand is logged with why, or with reason if nobody said why it ended. When
-// ctx is the request of an administrator, its audit record is in the commit.
-func (d *DB) endCancelled(ctx context.Context, t *domain.Task, reason, why string, now time.Time, also func(*pebbledb.Batch) error) error {
+// ctx is the request of an administrator, its audit record is in the commit. The
+// answer says whether the commit stored a callback for the task.
+func (d *DB) endCancelled(ctx context.Context, t *domain.Task, reason, why string, now time.Time, also func(*pebbledb.Batch) error) (stored bool, err error) {
+	cancel := coretask.Submission{Result: coretask.CancelledResult(t.ID, reason, now)}
 	if t.ExpiresAt != nil {
-		if err := d.retireCompletedAbsolute(ctx, t); err != nil {
-			return err
+		if stored, err = d.retireCompletedAbsolute(ctx, t, cancel); err != nil {
+			return false, err
 		}
 		t.Status, t.LastKnownLocation, t.Error = domain.StatusCancelled, domain.LocationNone, reason
 		t.WorkerID, t.LeaseUntil, t.ClaimedAt, t.UpdatedAt = "", "", nil, now
-	} else if err := d.commitCancelled(ctx, t, reason, why, now, also); err != nil {
-		return err
+	} else if stored, err = d.commitCancelled(ctx, t, cancel, why, now, also); err != nil {
+		return false, err
 	}
 	metrics.TaskCompletedTotal.WithLabelValues(metrics.Command(t.Command), string(t.Status), "").Inc()
-	return nil
+	return stored, nil
 }
 
-func (d *DB) commitCancelled(ctx context.Context, t *domain.Task, reason, why string, now time.Time, also func(*pebbledb.Batch) error) error {
+func (d *DB) commitCancelled(ctx context.Context, t *domain.Task, cancel coretask.Submission, why string, now time.Time, also func(*pebbledb.Batch) error) (bool, error) {
 	b := d.Batch()
 	defer b.Close()
-	route, err := d.stageCompletion(b, t, coretask.CancelledResult(t.ID, reason, now), why, now)
+	added, err := d.stageCompletion(b, t, cancel, why, now)
 	if err == nil && also != nil {
 		err = also(b)
 	}
 	if err == nil {
 		err = d.commitAudited(ctx, b)
 	}
-	if err == nil {
-		d.Leases.Delete(t.ID)
-		d.announceRoute(route)
+	if err != nil {
+		return false, err
 	}
-	return err
+	d.Leases.Delete(t.ID)
+	d.announce(added)
+	return added.owed != nil, nil
 }

@@ -1,7 +1,6 @@
 package pebble
 
 import (
-	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -113,9 +112,9 @@ const storedResult = "codeq:results"
 
 // Finish ends a task with the result of the worker that holds it, in one
 // commit.
-func (r *ResultRepository) Finish(ctx context.Context, submission coretask.Submission) (*domain.Task, error) {
+func (r *ResultRepository) Finish(ctx context.Context, submission coretask.Submission) (coretask.Finished, error) {
 	out := r.FinishMany(ctx, []coretask.Submission{submission})
-	return out[0].Task, out[0].Err
+	return out[0], out[0].Err
 }
 
 // FinishMany ends several tasks, each with the result of the worker that holds
@@ -140,17 +139,18 @@ func (r *ResultRepository) FinishMany(ctx context.Context, submissions []coretas
 	together := make([]int, 0, len(submissions))
 	for i, s := range submissions {
 		task, err := r.submittable(s, taken)
+		stored := false
 		switch {
 		case err != nil:
 		case task.ExpiresAt != nil && s.Result.Status != domain.StatusFailed:
-			err = r.db.retireCompletedAbsolute(ctx, task)
+			stored, err = r.db.retireCompletedAbsolute(ctx, task, s)
 		default:
 			together = append(together, i)
 		}
 		if err != nil {
 			task = nil
 		}
-		out[i] = coretask.Finished{Task: task, Err: err}
+		out[i] = coretask.Finished{Task: task, CallbackStored: stored, Err: err}
 	}
 	r.finishTogether(submissions, together, out)
 	for i, s := range submissions {
@@ -223,11 +223,11 @@ func (r *ResultRepository) commitCompletions(submissions []coretask.Submission, 
 	b := r.db.Batch()
 	defer b.Close()
 	ended := make([]domain.Task, len(positions))
-	routes := make([]deadLetterRoute, len(positions))
+	added := make([]followUp, len(positions))
 	for n, i := range positions {
 		ended[n] = *out[i].Task
 		var err error
-		if routes[n], err = r.db.stageCompletion(b, &ended[n], submissions[i].Result, "", now); err != nil {
+		if added[n], err = r.db.stageCompletion(b, &ended[n], submissions[i], "", now); err != nil {
 			return err
 		}
 	}
@@ -235,29 +235,26 @@ func (r *ResultRepository) commitCompletions(submissions []coretask.Submission, 
 		return err
 	}
 	for n, i := range positions {
-		out[i].Task = &ended[n]
-		r.db.announceRoute(routes[n])
+		out[i].Task, out[i].CallbackStored = &ended[n], added[n].owed != nil
 	}
+	r.db.announce(added...)
 	return nil
 }
 
-// stageCompletion adds to b the end of t with result, which its worker
-// submitted or which says that the task was cancelled, and starts its
-// retention. The attempt log has the delivery with why as its error, or with the
-// error of the result if why is empty. The lease is in memory; the caller drops
-// it once b is committed. It returns what stageFinish does.
-func (d *DB) stageCompletion(b *pebbledb.Batch, t *domain.Task, result domain.ResultRecord, why string, now time.Time) (deadLetterRoute, error) {
-	result = coretask.SettledResult(t, result)
-	record, err := sonic.Marshal(result)
+// stageCompletion adds to b the end of t with the result s, as endingBy says, and
+// starts its retention. The lease is in memory; the caller drops it once b is
+// committed. It returns what stageFinish does.
+func (d *DB) stageCompletion(b *pebbledb.Batch, t *domain.Task, s coretask.Submission, why string, now time.Time) (followUp, error) {
+	end := endingBy(t, s, why)
+	record, err := sonic.Marshal(end.submission.Result)
 	if err != nil {
-		return deadLetterRoute{}, fmt.Errorf("marshal result: %w", err)
+		return followUp{}, fmt.Errorf("marshal result: %w", err)
 	}
-	ended := coretask.EndAttempt(t, coretask.OutcomeOf(result.Status), cmp.Or(why, result.Error))
 	t.ResultKey = storedResult
 	if err := errors.Join(b.Set(KeyResult(t.ID), record, nil), d.stageTimeEntry(b, t, now)); err != nil {
-		return deadLetterRoute{}, err
+		return followUp{}, err
 	}
-	return d.stageFinish(b, t, result.Status, result.Error, ended, now)
+	return d.stageFinish(b, t, end, now)
 }
 
 // DecodeBase64 decodes the content of an artifact, with or without the padding

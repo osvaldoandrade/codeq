@@ -21,7 +21,7 @@ import (
 // A callback is two keys. outbox/body holds the event as every attempt sends it.
 // The other key holds the callback.Delivery and says where it stands: outbox/due
 // while it is pending, outbox/failed once it was given up. The batch that ends the
-// task writes both, and one that has arrived has neither.
+// task writes both (outbox_stage.go), and one that has arrived has neither.
 //
 // The pending callbacks lie in lanes, one for each tenant and destination, and in
 // a lane by the time at which they are due. So nobody has to read past those of a
@@ -119,45 +119,61 @@ func (o *Outbox) Lanes(after callback.Lane, limit int) (lanes []callback.LaneDue
 // The keys of callbacks that have arrived stay in Pebble as tombstones for a
 // while, and they are at the head of the lane. from lets the caller begin behind
 // them.
+//
+// One end of a task can be committed twice: a commit with an unknown outcome takes
+// effect after all, and so does the one of the worker who has tried again. That
+// makes two entries and, because the event is the same, one body. When one of them
+// has arrived the other has lost its body, and Due drops it.
 func (o *Outbox) Due(lane callback.Lane, from, now time.Time, limit int, skip func(eventID string) bool) (owed []callback.Owed, next time.Time, err error) {
-	err = o.read(func() error {
-		it, err := o.db.Iter(keyLaneFrom(lane, from), prefixUpper(prefixLane(lane)))
-		if err != nil {
-			return err
-		}
-		defer it.Close()
-		for valid := it.First(); valid; valid = it.Next() {
-			key := readOwedKey(it.Key())
-			if skip(key.eventID) {
-				continue
-			}
-			if len(owed) == limit || key.DueAt.After(now) {
-				next = key.DueAt
-				break
-			}
-			delivery, err := o.load(it.Value(), key.eventID)
-			if err != nil {
-				return err
-			}
-			owed = append(owed, delivery)
-		}
-		return it.Error()
+	err = o.read(func() (err error) {
+		owed, next, err = o.due(lane, from, now, limit, skip)
+		return err
 	})
 	return owed, next, err
 }
 
-// load decodes a callback and reads its body.
-func (o *Outbox) load(entry []byte, eventID string) (callback.Owed, error) {
-	var owed callback.Owed
-	if err := json.Unmarshal(entry, &owed.Delivery); err != nil {
-		return owed, fmt.Errorf("decode callback %s: %w", eventID, err)
-	}
-	body, err := o.db.Get(keyOutboxBody(eventID))
+func (o *Outbox) due(lane callback.Lane, from, now time.Time, limit int, skip func(eventID string) bool) (owed []callback.Owed, next time.Time, err error) {
+	it, err := o.db.Iter(keyLaneFrom(lane, from), prefixUpper(prefixLane(lane)))
 	if err != nil {
-		return owed, fmt.Errorf("body of callback %s: %w", eventID, err)
+		return nil, next, err
 	}
-	owed.Body = body
-	return owed, nil
+	defer it.Close()
+	arrived := o.db.Batch()
+	defer arrived.Close()
+	for valid := it.First(); valid; valid = it.Next() {
+		key := readOwedKey(it.Key())
+		if skip(key.eventID) {
+			continue
+		}
+		if len(owed) == limit || key.DueAt.After(now) {
+			next = key.DueAt
+			break
+		}
+		if owed, err = o.load(owed, it, key.eventID, arrived); err != nil {
+			return nil, next, err
+		}
+	}
+	if err := it.Error(); err != nil || arrived.Empty() {
+		return owed, next, err
+	}
+	return owed, next, o.db.commitBatchRaw(arrived)
+}
+
+// load adds the callback at it to owed or, when its event has arrived, the removal
+// of its entry to arrived.
+func (o *Outbox) load(owed []callback.Owed, it *pebbledb.Iterator, eventID string, arrived *pebbledb.Batch) ([]callback.Owed, error) {
+	body, err := o.db.Get(keyOutboxBody(eventID))
+	if errors.Is(err, ErrNotFound) {
+		return owed, arrived.Delete(it.Key(), nil)
+	}
+	loaded := callback.Owed{Body: body}
+	if err == nil {
+		err = json.Unmarshal(it.Value(), &loaded.Delivery)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("callback %s: %w", eventID, err)
+	}
+	return append(owed, loaded), nil
 }
 
 // Delivered removes the callback d, which has arrived. Like the other outcomes of

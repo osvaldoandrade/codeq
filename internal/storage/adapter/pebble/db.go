@@ -204,6 +204,9 @@ type DB struct {
 	// not keep them. See SetFinishedIndex.
 	finishedIndex func() error
 
+	// callbackOutbox says whether the cluster keeps the callbacks it owes in
+	// the outbox. Without it the store does not. See SetCallbackOutbox.
+	callbackOutbox func() bool
 	// onOwed is told of every callback that becomes due (Outbox.OnOwed).
 	onOwed atomic.Pointer[func(lane callback.Lane, dueAt time.Time)]
 

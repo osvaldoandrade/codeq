@@ -70,7 +70,7 @@ func TestFinishThatFailsChangesNothing(t *testing.T) {
 	task := f.claimNew(t, "finish-fails")
 	f.db.AttachReplicator(&failingReplicator{err: domain.ErrLeaderUnavailable, leadsAfter: true})
 	finished, err := results.Finish(context.Background(), submissionBy(countWorker, countTenant, task.ID, domain.StatusCompleted))
-	if !errors.Is(err, domain.ErrLeaderUnavailable) || finished != nil {
+	if !errors.Is(err, domain.ErrLeaderUnavailable) || finished.Task != nil {
 		t.Fatalf("finish: %+v, %v; want ErrLeaderUnavailable", finished, err)
 	}
 	f.db.AttachReplicator(nil)

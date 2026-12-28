@@ -237,7 +237,7 @@ func (d *DB) stageDrop(b *pebbledb.Batch, entry []byte, id string) (bool, error)
 	case task.FinishedAt == nil || !bytes.Equal(doneKey(task), entry):
 		return true, b.Delete(entry, nil) // the entry of nothing
 	}
-	return true, stageRemoval(b, task)
+	return true, d.stageRemoval(b, task)
 }
 
 // ---------- the walk of the reaper ----------

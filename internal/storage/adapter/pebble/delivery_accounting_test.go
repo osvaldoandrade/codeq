@@ -26,11 +26,17 @@ type countFixture struct {
 	repo   *TaskRepository
 	reaper *Reaper
 	skew   time.Duration
+	// webhook is the one of the tasks that the fixture creates.
+	webhook string
 }
 
 func newCountFixture(t *testing.T) *countFixture {
 	t.Helper()
-	f := &countFixture{db: openTestDB(t)}
+	return countFixtureOn(openTestDB(t))
+}
+
+func countFixtureOn(db *DB) *countFixture {
+	f := &countFixture{db: db}
 	f.repo = NewTaskRepository(f.db, time.UTC, "fixed", 1, 5)
 	f.repo.reconcile.interval = 0
 	f.repo.clock = func() time.Time { return time.Now().Add(f.skew) }
@@ -42,7 +48,7 @@ func newCountFixture(t *testing.T) *countFixture {
 
 func (f *countFixture) enqueue(t *testing.T, cmd domain.Command, maxAttempts int) *domain.Task {
 	t.Helper()
-	task, err := f.repo.Enqueue(context.Background(), cmd, `{}`, 0, "", maxAttempts, "", "", "", time.Time{}, countTenant)
+	task, err := f.repo.Enqueue(context.Background(), cmd, `{}`, 0, f.webhook, maxAttempts, "", "", "", time.Time{}, countTenant)
 	if err != nil {
 		t.Fatalf("enqueue: %v", err)
 	}

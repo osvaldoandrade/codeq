@@ -495,12 +495,12 @@ func (s *schedulerService) deliveryLimits() coretask.Limits {
 }
 
 // finishReturn ends an operation that gave a task back. The producer of a task
-// that ended with it gets the result callback.
+// that ended with it gets the result callback, unless the outbox has it.
 func (s *schedulerService) finishReturn(ctx context.Context, returned coretask.Returned, err error) (coretask.Returned, error) {
 	if err != nil {
 		return coretask.Returned{}, expiredIsUnknown(err)
 	}
-	if returned.DeadLettered || returned.Cancelled {
+	if (returned.DeadLettered || returned.Cancelled) && !returned.CallbackStored {
 		s.sendEndCallback(ctx, returned.Task)
 	}
 	return returned, nil

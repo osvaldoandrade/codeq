@@ -393,10 +393,9 @@ func TestACancelledTaskIsListedAndNotDeadLettered(t *testing.T) {
 		f.enqueue(t, cmd, 3).ID: {},
 	}
 	for id, log := range logs {
-		task, now := f.stored(t, id), f.repo.now()
-		b := f.db.Batch()
-		_, err := f.db.stageCompletion(b, task, domain.ResultRecord{TaskID: id, Status: domain.StatusCancelled, Error: reason, CompletedAt: now}, "", now)
-		if err := errors.Join(err, f.db.CommitBatch(b), b.Close()); err != nil {
+		now := f.repo.now()
+		cancel := coretask.Submission{Result: coretask.CancelledResult(id, reason, now)}
+		if _, err := f.db.commitCancelled(context.Background(), f.stored(t, id), cancel, "", now, nil); err != nil {
 			t.Fatal(err)
 		}
 		got := f.stored(t, id)

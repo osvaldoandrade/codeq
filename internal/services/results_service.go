@@ -121,16 +121,19 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 	}
 	// Uploads take time, and the task may be somebody else's by now. The store
 	// looks again before it writes.
-	finished, err := s.repo.Finish(taskCtx, coretask.Submission{WorkerID: req.WorkerID, TenantID: req.TenantID, Result: rec})
+	traceParent, traceState := tracing.TraceContextStrings(taskCtx)
+	finished, err := s.repo.Finish(taskCtx, coretask.Submission{
+		WorkerID: req.WorkerID, TenantID: req.TenantID, Result: rec, TraceParent: traceParent, TraceState: traceState,
+	})
 	if err != nil {
 		span.RecordError(err)
 		return nil, refused(span, expiredIsUnknown(err))
 	}
-	rec = coretask.SettledResult(finished, rec)
+	rec = coretask.SettledResult(finished.Task, rec)
 
-	countResult(finished, rec)
+	countResult(finished.Task, rec)
 
-	if s.callback != nil {
+	if s.callback != nil && !finished.CallbackStored {
 		s.callback.Send(context.WithoutCancel(taskCtx), *task, rec)
 	}
 
@@ -295,6 +298,7 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 	positions := make([]int, 0, len(items)) // of each submission in items
 	var alone []int                         // the items with inline artifacts
 	now := s.now().In(s.loc)
+	traceParent, traceState := tracing.TraceContextStrings(ctx)
 	for i, item := range items {
 		responses[i].TaskID = item.TaskID
 		req := item.SubmitResultRequest
@@ -318,7 +322,7 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 			Error:       req.Error,
 			Artifacts:   append([]domain.ArtifactOut{}, artifacts...),
 			CompletedAt: now,
-		}})
+		}, TraceParent: traceParent, TraceState: traceState})
 		positions = append(positions, i)
 	}
 	if len(submissions) == 0 && len(alone) == 0 {
@@ -345,7 +349,7 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 		submissions[j].Result = coretask.SettledResult(finished.Task, submissions[j].Result)
 		responses[positions[j]].Result = &submissions[j].Result
 		countResult(finished.Task, submissions[j].Result)
-		if s.callback != nil {
+		if s.callback != nil && !finished.CallbackStored {
 			s.callback.Send(callbackCtx, *finished.Task, submissions[j].Result)
 		}
 	}

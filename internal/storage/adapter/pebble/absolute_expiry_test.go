@@ -122,17 +122,24 @@ func TestAbsoluteExpiryKeepsItsRules(t *testing.T) {
 
 func absoluteFixture(tb testing.TB) (*DB, *TaskRepository, *ResultRepository, *atomic.Int64) {
 	tb.Helper()
+	db := openAbsoluteDB(tb)
+	clock := &atomic.Int64{}
+	clock.Store(time.Now().UTC().UnixNano())
+	db.expiryNow = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
+	return db, NewTaskRepository(db, time.UTC, "fixed", 1, 5), NewResultRepository(db, time.UTC), clock
+}
+
+// openAbsoluteDB opens a store with a topic whose tasks have an absolute deadline.
+func openAbsoluteDB(tb testing.TB) *DB {
+	tb.Helper()
 	db, err := Open(Options{Path: tb.TempDir(), FsyncOnCommit: true})
 	if err != nil {
 		tb.Fatal(err)
 	}
 	tb.Cleanup(func() { _ = db.Close() })
-	clock := &atomic.Int64{}
-	clock.Store(time.Now().UTC().UnixNano())
-	db.expiryNow = func() time.Time { return time.Unix(0, clock.Load()).UTC() }
 	attachAbsolutePolicy(db, 7200, nil, time.Now())
 	prepareAbsolute(db)
-	return db, NewTaskRepository(db, time.UTC, "fixed", 1, 5), NewResultRepository(db, time.UTC), clock
+	return db
 }
 
 func attachAbsolutePolicy(db *DB, retention int, floor *time.Time, updated time.Time) {
