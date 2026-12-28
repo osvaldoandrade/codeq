@@ -88,6 +88,38 @@ func TestForceRemoveMemberGoesToOneNode(t *testing.T) {
 	})
 }
 
+// The reason of such a refusal ends by itself, so nobody has to repeat the call.
+func TestAChangeWaitsForAMember(t *testing.T) {
+	const wait = time.Minute
+	notReady := reply{status: http.StatusServiceUnavailable, body: `{"error":"member_not_ready","message":"n-1 lacks 12 entries of group 1"}`, after: "5"}
+	changed := reply{status: http.StatusOK, body: `{"id":"n-1","groups":4,"changed":true}`}
+	for what, call := range map[string]func(context.Context, *Client) (*MemberChange, error){
+		"a removal":          func(ctx context.Context, c *Client) (*MemberChange, error) { return c.RemoveMember(ctx, "n-1") },
+		"a forced removal":   func(ctx context.Context, c *Client) (*MemberChange, error) { return c.ForceRemoveMember(ctx, "n-1") },
+		"a transfer":         func(ctx context.Context, c *Client) (*MemberChange, error) { return c.TransferLeadership(ctx, "n-1") },
+		"a transfer to some": func(ctx context.Context, c *Client) (*MemberChange, error) { return c.TransferLeadership(ctx, "") },
+	} {
+		for _, ready := range []bool{true, false} {
+			server := &nodes{replies: []reply{notReady, notReady, notReady}}
+			if ready {
+				server.replies = append(server.replies, changed)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				c := server.client(t, oneNode)
+				began := time.Now()
+				change, err := call(within(t, wait), c)
+				took := time.Since(began)
+				if ready && (err != nil || change.ID != "n-1" || len(server.got) != 4 || took < 15*time.Second) {
+					t.Errorf("%s: %+v, %v after %d requests and %v", what, change, err, len(server.got), took)
+				}
+				if !ready && (!errors.Is(err, context.DeadlineExceeded) || domain.CodeOf(err) != "member_not_ready" || took != wait) {
+					t.Errorf("%s: %v after %v", what, err, took)
+				}
+			})
+		}
+	}
+}
+
 // The code is that of a later release of pkg/domain, or of this one.
 func TestRemoveMemberIsRefused(t *testing.T) {
 	server := &nodes{replies: []reply{refusal(http.StatusConflict, "quorum_at_risk")}}

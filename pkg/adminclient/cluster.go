@@ -138,8 +138,14 @@ func (c *Client) AddMember(ctx context.Context, m Member) (*MemberChange, error)
 	// before the context ends.
 	step := max(time.Second, min(time.Until(deadline)-time.Second, joinStep).Truncate(time.Second))
 	r := request(http.MethodPost, membersPath).where("timeoutSeconds", number(int(step/time.Second))).with(m)
+	return fetch[MemberChange](ctx, c, r.change())
+}
+
+// change returns the request as one that changes who belongs to the cluster or who leads
+// it. It waits for a member that is not ready for that.
+func (r call) change() call {
 	r.Wait, r.waits = changeTime, passes
-	return fetch[MemberChange](ctx, c, r)
+	return r
 }
 
 // passes reports whether a refusal ends by itself, as that of a node that is not ready.
@@ -151,10 +157,10 @@ func passes(refusal error) bool {
 // RemoveMember takes a node out of the cluster, whether it runs or not. It is refused
 // with domain.ErrQuorumAtRisk when too few members would be left that can confirm a
 // write. A node that is no member is no error.
+//
+// While a member is not ready for the change, RemoveMember waits until the context ends.
 func (c *Client) RemoveMember(ctx context.Context, id string) (*MemberChange, error) {
-	r := request(http.MethodDelete, memberPath, id)
-	r.Wait = changeTime
-	return fetch[MemberChange](ctx, c, r)
+	return fetch[MemberChange](ctx, c, request(http.MethodDelete, memberPath, id).change())
 }
 
 // ForceRemoveMember takes a node out although the next failure stops the cluster then.
@@ -165,8 +171,7 @@ func (c *Client) RemoveMember(ctx context.Context, id string) (*MemberChange, er
 // The call therefore refuses a client with several addresses in HTTPBaseURL. It cannot
 // see a load balancer behind a single one: give it the address of the node itself.
 func (c *Client) ForceRemoveMember(ctx context.Context, id string) (*MemberChange, error) {
-	r := request(http.MethodDelete, memberPath, id).where("force", "true")
-	r.Wait = changeTime
+	r := request(http.MethodDelete, memberPath, id).where("force", "true").change()
 	if c.api.Nodes().Len() > 1 {
 		r.err = errors.New("a forced removal has to go to one node: use a client with its address alone in HTTPBaseURL")
 	}
@@ -177,12 +182,13 @@ func (c *Client) ForceRemoveMember(ctx context.Context, id string) (*MemberChang
 // leaves the choice to the server.
 //
 // The server can choose another member each time, so the client does not send such a
-// request again when its outcome is unknown.
+// request again when its outcome is unknown. While a member is not ready for the change,
+// TransferLeadership waits until the context ends.
 func (c *Client) TransferLeadership(ctx context.Context, to string) (*MemberChange, error) {
 	r := request(http.MethodPost, clusterPath+"/transfer").with(struct {
 		To string `json:"to,omitempty"`
-	}{to})
-	r.Wait, r.once = changeTime, to == ""
+	}{to}).change()
+	r.once = to == ""
 	return fetch[MemberChange](ctx, c, r)
 }
 
