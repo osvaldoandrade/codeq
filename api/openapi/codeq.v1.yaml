@@ -1236,8 +1236,11 @@ paths:
           explode: true
           schema:
             type: object
+            propertyNames:
+              description: At most 64 characters behind `metadata.`.
+              maxLength: 73
             patternProperties:
-              '^metadata\.[A-Za-z0-9._:@+-]{1,64}$': {type: string, maxLength: 256}
+              '^metadata\.[A-Za-z0-9._:@+-]+$': {type: string, maxLength: 256}
             additionalProperties: false
           example: {metadata.owner: billing, metadata.kind: invoice}
       responses:
@@ -3271,7 +3274,8 @@ components:
     CommandName:
       description: "1 to 200 characters from `A-Z a-z 0-9 . _ : @ + -`, the first one a letter or a digit."
       type: string
-      pattern: '^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,199}$'
+      maxLength: 200
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._:@+-]*$'
     Label:
       description: |
         A DNS label: 1 to 63 lower-case letters, digits and hyphens, with a letter
@@ -3348,7 +3352,8 @@ components:
             `idempotencyKey` and `deduplicationKey`, and on a server with several
             shards without `concurrencyKey`.
           type: string
-          pattern: '^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,199}$'
+          maxLength: 200
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._:@+-]*$'
         idempotencyKey:
           description: |
             A key for this create. While its task is kept, another create with the
@@ -3372,7 +3377,8 @@ components:
             [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
             2, and is answered with `feature_unavailable` below it.
           type: string
-          pattern: '^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,127}$'
+          maxLength: 128
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._:@+-]*$'
         concurrencyLimit:
           description: |
             The task starts once fewer tasks with its `concurrencyKey` than this are
@@ -3396,7 +3402,8 @@ components:
           maxProperties: 16
           propertyNames:
             description: Keys that start with `codeq.` are reserved for the server.
-            pattern: '^[A-Za-z0-9._:@+-]{1,64}$'
+            maxLength: 64
+            pattern: '^[A-Za-z0-9._:@+-]+$'
             not: {pattern: '^codeq\.'}
           additionalProperties:
             description: At most 256 bytes in UTF-8.

@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -184,6 +185,47 @@ func TestEveryComponentIsUsed(t *testing.T) {
 	}
 	if found < 80 {
 		t.Errorf("the document has %d components; the test does not find them any more", found)
+	}
+}
+
+// patternsOf returns every pattern in a part of a document, for a value and for the names
+// of fields.
+func patternsOf(part any) []string {
+	var patterns []string
+	switch part := part.(type) {
+	case map[string]any:
+		for key, value := range part {
+			switch pattern, isText := value.(string); {
+			case key == "pattern" && isText:
+				patterns = append(patterns, pattern)
+			case key == "patternProperties":
+				patterns = slices.AppendSeq(patterns, maps.Keys(value.(map[string]any)))
+			}
+			patterns = append(patterns, patternsOf(value)...)
+		}
+	case []any:
+		for _, value := range part {
+			patterns = append(patterns, patternsOf(value)...)
+		}
+	}
+	return patterns
+}
+
+// The length of a name stands in maxLength. When a release allows longer names, a number
+// rises there. Of two patterns nobody can tell which one allows more.
+func TestNoPatternHoldsALength(t *testing.T) {
+	length := regexp.MustCompile(`\{[0-9]+,[0-9]+\}`)
+	withLength := func(d *Document) []string {
+		return slices.DeleteFunc(patternsOf(d.root), func(pattern string) bool { return !length.MatchString(pattern) })
+	}
+	if found := withLength(API(t)); len(found) > 0 {
+		t.Errorf("these patterns hold a length, which belongs in maxLength: %q", found)
+	}
+	for _, holding := range []string{"pattern: '^[a-z]{1,9}$'", "patternProperties: {'^[a-z]{1,9}$': {}}"} {
+		pets := strings.Replace(petStore, "legs: {type: integer, minimum: 0}", "legs: {"+holding+"}", 1)
+		if found := withLength(parse(t, pets)); len(found) != 1 {
+			t.Errorf("the length in %s is not found", holding)
+		}
 	}
 }
 

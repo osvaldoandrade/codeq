@@ -240,6 +240,8 @@ The end-to-end tests of the route then check its answers against the document.
 | `TestOpenAPINamesTokensAndScopes` | the operation names the token and the scopes that open the route |
 | `TestOpenAPIHasTheFieldsOfTheTypes`, also in the packages of the handlers | a schema has the fields of the Go type it describes |
 | `TestOpenAPIParametersAreRead` | the server reads each query parameter of the document: it refuses a wrong value |
+| `TestOpenAPIAllowsTheNamesOfTheServer` | the document allows the names that the server takes, and no others |
+| `TestNoPatternHoldsALength` | a length stands in `maxLength` and not in a `pattern`, so that longer names are a higher number |
 | `TestOpenAPIHasTheErrorCodes` | the codes are the ones of `pkg/domain`, each with its status |
 | `TestOpenAPIHasTheAuditActions` | the document has every action of the audit trail |
 | `TestOpenAPIExamplesAreAccepted` | the server accepts every example; what has to exist first is in its table `before` |
