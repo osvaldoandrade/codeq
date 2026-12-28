@@ -65,6 +65,20 @@ func namedReadyCount(t *testing.T, repo repository.TaskRepository, cmd domain.Co
 	return stats.Ready
 }
 
+// The creates that one producer stream has on its way at the same time must not wait for
+// each other's commits: the Go client gives each of them an ID.
+func TestCreatesWithAnIDRarelyShareALock(t *testing.T) {
+	const creates = 1024
+	repo := NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5)
+	locks := map[*sync.Mutex]bool{}
+	for i := range creates {
+		locks[repo.idempoStripe(string(KeyTask(fmt.Sprintf("task-%d", i))))] = true
+	}
+	if len(locks) < creates*3/4 {
+		t.Errorf("%d creates share %d locks", creates, len(locks))
+	}
+}
+
 func TestNamedTaskLifecycle(t *testing.T) {
 	assertNamedTaskLifecycle(t, NewTaskRepository(openTestDB(t), time.UTC, "fixed", 1, 5))
 }

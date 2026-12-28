@@ -356,6 +356,13 @@ func (r *TaskRepository) commitEnqueue(task *domain.Task, visibleAt time.Time, d
 	return pendingSeq, nil
 }
 
+// createStripeCount is how many locks the creates with an ID or a key share by its
+// hash. A create holds its lock until its commit is done, and one fsync or one Raft
+// round is for all the commits that wait for it. So with few locks few creates share
+// it: with 32 of them, 256 producers got a fifth of what they get without a key.
+// These take 32 KiB.
+const createStripeCount = 4096
+
 // lockCreateKey holds the stripe of the create's idempotency or
 // deduplication key from its lookup to its commit, and returns the unlock.
 // A create carries at most one of the two keys; taking two stripes could

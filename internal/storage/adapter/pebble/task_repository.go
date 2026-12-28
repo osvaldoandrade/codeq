@@ -76,7 +76,7 @@ type TaskRepository struct {
 	// idempotency and the deduplication key (lockCreateKey). The lookup and
 	// the batch that records the key are not one Pebble compare-and-swap, so
 	// two creates that both miss the key would both commit a task.
-	idempoStripes [32]sync.Mutex
+	idempoStripes [createStripeCount]sync.Mutex
 
 	// dispatchMu guards the hint queues, queued/inflight sets, and the
 	// leadership-rebuild flag. Lock order: dispatchMu, then leaseTable.mu.
