@@ -13,8 +13,8 @@ import "sync"
 // their own (limits.Limits.MaxReadyPerStream).
 const PerStream = 1024
 
-// Crew is the goroutines for the messages of one stream. The goroutine that reads
-// the stream calls its methods.
+// Crew is the goroutines for the messages of one stream. Whoever reads the stream
+// calls Do, for one message after another, and nobody does once Wait is called.
 type Crew struct {
 	limit int // on size. 0 is none
 

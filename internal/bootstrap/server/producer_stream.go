@@ -13,6 +13,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/leadership"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/leaders"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/producer"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -31,6 +32,7 @@ func startProducerStreamServer(
 	rates *ratelimit.API,
 	trail producer.Trail,
 	producerValidator auth.Validator,
+	guide *leaders.Guide,
 	security *tls.Config,
 	groups []leadership.Group,
 	logger *slog.Logger,
@@ -52,7 +54,7 @@ func startProducerStreamServer(
 	server := producer.New(scheduler, producerValidator, logger)
 	server.Limits, server.RateLimits, server.Audit = declaredLimits(cfg), rates, trail
 	server.MaxMessageBytes = maxStreamMessageBytes(server.Limits)
-	server.Groups, server.Notice = groups, drain.NewNotice()
+	server.Groups, server.Notice, server.Leaders = groups, drain.NewNotice(), guide
 	grpcSrv := grpc.NewServer(append(opts, streamOptions(server.Limits, security)...)...)
 	server.Register(grpcSrv)
 	go func() {

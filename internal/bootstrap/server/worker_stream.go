@@ -16,6 +16,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/leadership"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/leaders"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/worker"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -38,6 +39,23 @@ func (h *grpcServerHandle) streams() (open, unfinished int64) {
 	return h.notice.Streams()
 }
 
+// announced returns where the node says that it takes the streams of h, on GET
+// /version: at the address that its settings give the clients or, without one, at the
+// port of the listener.
+func (h *grpcServerHandle) announced(advertised string) string {
+	if h == nil {
+		return ""
+	}
+	if addr := strings.TrimSpace(advertised); addr != "" {
+		return addr
+	}
+	_, port, err := net.SplitHostPort(h.lis.Addr().String())
+	if err != nil {
+		return ""
+	}
+	return ":" + port
+}
+
 // errNoWorkerValidator refuses a worker stream that could authenticate nobody.
 var errNoWorkerValidator = errors.New("workerStreamAddr set but no worker validator configured")
 
@@ -49,6 +67,7 @@ func startWorkerStreamServer(
 	workerValidator auth.Validator,
 	producerValidator auth.Validator,
 	sessions *worker.Sessions,
+	guide *leaders.Guide,
 	security *tls.Config,
 	groups []leadership.Group,
 	logger *slog.Logger,
@@ -77,7 +96,7 @@ func startWorkerStreamServer(
 	server.ProducerValidator = producerValidator
 	server.Limits, server.RateLimits = declaredLimits(cfg), rates
 	server.MaxMessageBytes = maxStreamMessageBytes(server.Limits)
-	server.Groups, server.Sessions, server.Notice = groups, sessions, drain.NewNotice()
+	server.Groups, server.Sessions, server.Notice, server.Leaders = groups, sessions, drain.NewNotice(), guide
 
 	grpcSrv := grpc.NewServer(append(opts, streamOptions(server.Limits, security)...)...)
 	server.Register(grpcSrv)

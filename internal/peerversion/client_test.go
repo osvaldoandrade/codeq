@@ -3,6 +3,8 @@ package peerversion
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -17,6 +19,14 @@ const askedNode = "node-2"
 // ask serves one answer on GET /version and returns what the client makes of it.
 func ask(t *testing.T, status int, body string) (clusterversion.Report, error) {
 	t.Helper()
+	client, _ := answering(t, status, body)
+	return client.Report(context.Background(), askedNode)
+}
+
+// answering returns a client whose peer has one answer on GET /version, and the host at
+// which it reaches the peer.
+func answering(t *testing.T, status int, body string) (client *Client, host string) {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/version" {
 			t.Errorf("request = %s %s", r.Method, r.URL.Path)
@@ -25,9 +35,9 @@ func ask(t *testing.T, status int, body string) (clusterversion.Report, error) {
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(body))
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	// A base URL may end in a slash.
-	return New(at(map[string]string{askedNode: srv.URL + "/"}), nil).Report(context.Background(), askedNode)
+	return New(at(map[string]string{askedNode: srv.URL + "/"}), nil), srv.Listener.Addr().(*net.TCPAddr).IP.String()
 }
 
 func at(addrs map[string]string) func(string) string {
@@ -137,5 +147,52 @@ func TestAPeerThatCannotBeAsked(t *testing.T) {
 	}
 	if err := c.Ready(context.Background(), "unknown"); !errors.As(err, &missing) {
 		t.Errorf("a node without an address: %v", err)
+	}
+}
+
+// A node knows the port of its listener and not the host at which the others reach it.
+// They know that one: it is where they ask.
+func TestThePeerSaysWhereItTakesStreams(t *testing.T) {
+	const both = `{"nodeId":"node-2","workerStreamAddr":%q,"producerStreamAddr":%q}`
+	for name, tc := range map[string]struct {
+		body             string
+		worker, producer string // HOST is where the peer answers
+	}{
+		"its ports":                {fmt.Sprintf(both, ":9091", ":9092"), "HOST:9091", "HOST:9092"},
+		"the addresses of a proxy": {fmt.Sprintf(both, "workers.example.com:443", "[2001:db8::1]:9092"), "workers.example.com:443", "[2001:db8::1]:9092"},
+		"one listener is off":      {`{"nodeId":"node-2","producerStreamAddr":":9092"}`, "", "HOST:9092"},
+		"a release that says none": {`{"nodeId":"node-2","maxClusterVersion":3}`, "", ""},
+		"something else":           {fmt.Sprintf(both, "9091", "node-2:"), "", ""},
+	} {
+		client, host := answering(t, http.StatusOK, tc.body)
+		got, err := client.Streams(context.Background(), askedNode)
+		at := strings.NewReplacer("HOST", host)
+		if want := (Streams{Worker: at.Replace(tc.worker), Producer: at.Replace(tc.producer)}); err != nil || got != want {
+			t.Errorf("%s: %+v, %v; want %+v", name, got, err, want)
+		}
+	}
+}
+
+func TestThePeerIsReachedAtAnIPv6Address(t *testing.T) {
+	if got, want := (Streams{Worker: ":9091"}).at("http://[fd00::7]:8080/"), "[fd00::7]:9091"; got.Worker != want {
+		t.Errorf("the worker stream is at %q, want %q", got.Worker, want)
+	}
+	if got := (Streams{Worker: ":9091", Producer: "p.example.com:443"}).at("node-2"); got != (Streams{Producer: "p.example.com:443"}) {
+		t.Errorf("without a host to ask at: %+v", got)
+	}
+}
+
+// The address of a node that answers for another one would send clients to the wrong
+// place.
+func TestStreamsOfAnotherNodeAreNotTaken(t *testing.T) {
+	client, _ := answering(t, http.StatusOK, `{"nodeId":"node-1","workerStreamAddr":":9091"}`)
+	got, err := client.Streams(context.Background(), askedNode)
+	var wrong *WrongNodeError
+	if !errors.As(err, &wrong) || got != (Streams{}) {
+		t.Errorf("the streams of another node: %+v, %v", got, err)
+	}
+	var unknown *NoAddressError
+	if got, err := client.Streams(context.Background(), "node-9"); !errors.As(err, &unknown) || got != (Streams{}) {
+		t.Errorf("a node without an address: %+v, %v", got, err)
 	}
 }

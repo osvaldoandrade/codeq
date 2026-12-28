@@ -82,6 +82,7 @@ version never goes down.
 | `nodeId` | `raft.selfId`; absent without Raft |
 | `empty` | `true` on a node that holds nothing of a cluster: it starts for the first time, or it has [lost its data directory](storage-safety.md#a-node-that-starts-with-an-empty-data-directory); absent without Raft |
 | `losses`, `stayed` | The nodes that the cluster has [gone on without](cluster-operations.md#when-the-quorum-is-lost-for-good) after it had lost its quorum for good, and those it went on with the last time; absent if that never happened |
+| `workerStreamAddr`, `producerStreamAddr` | Where clients reach the [streams](../deploy/config/README.md#streams) of the node. A port alone goes with the host at which you reach the node. Absent while the listener is off |
 
 ## Rolling upgrade of a Raft cluster
 

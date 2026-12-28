@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -35,6 +36,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/leaders"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/worker"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/internal/services"
@@ -989,17 +991,21 @@ func installValidator(scope *auth.Scope, installed *auth.Validator, provider aut
 }
 
 func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.SchedulerService, results services.ResultsService) (*Application, error) {
-	members := membersOnly(rt.checkServing)
-	workerStream, err := startWorkerStreamServer(rt.cfg, scheduler, results, app.RateLimits, app.WorkerValidator, app.ProducerValidator, rt.workers, rt.tls.workerStream, app.LeaderForward.Groups(), rt.logger, members)
+	members, watch := membersOnly(rt.checkServing), rt.watchLeaders()
+	workerStream, err := startWorkerStreamServer(rt.cfg, scheduler, results, app.RateLimits, app.WorkerValidator, app.ProducerValidator, rt.workers, watch.Workers(), rt.tls.workerStream, app.LeaderForward.Groups(), rt.logger, members)
 	if err != nil {
 		rt.closeAfterFailure()
 		return nil, err
 	}
-	producerStream, err := startProducerStreamServer(rt.cfg, scheduler, app.RateLimits, app.Audit, app.ProducerValidator, rt.tls.producerStream, app.LeaderForward.Groups(), rt.logger, members)
+	producerStream, err := startProducerStreamServer(rt.cfg, scheduler, app.RateLimits, app.Audit, app.ProducerValidator, watch.Producers(), rt.tls.producerStream, app.LeaderForward.Groups(), rt.logger, members)
 	if err != nil {
 		stopGRPCServer(context.Background(), workerStream)
 		rt.closeAfterFailure()
 		return nil, err
+	}
+	app.Streams = peerversion.Streams{
+		Worker:   workerStream.announced(rt.cfg.WorkerStreamAdvertiseAddr),
+		Producer: producerStream.announced(rt.cfg.ProducerStreamAdvertiseAddr),
 	}
 	app.TracingShutdown = func(ctx context.Context) error {
 		return rt.shutdown(ctx, workerStream, producerStream)
@@ -1085,6 +1091,25 @@ func (rt *pebbleRuntime) observeMemoryPressure(now time.Time, dispatch pebblesto
 		"leases", dispatch.Leases,
 		"dispatchOverflowedQueues", dispatch.Overflowed,
 	)
+}
+
+// watchLeaders observes who leads the shards, for the streams of this node. It returns
+// nil when no stream asks: without Raft, and without a listener for streams.
+func (rt *pebbleRuntime) watchLeaders() *leaders.Watch {
+	if !rt.cfg.Raft.Enabled || strings.TrimSpace(rt.cfg.WorkerStreamAddr+rt.cfg.ProducerStreamAddr) == "" {
+		return nil
+	}
+	groups := make([]leaders.Group, len(rt.raftNodes))
+	for shard, node := range rt.raftNodes {
+		groups[shard] = node
+	}
+	watch := leaders.NewWatch(groups, rt.peers.Streams, rt.logger)
+	rt.background(func(ctx context.Context) (wait func()) {
+		var running sync.WaitGroup
+		running.Go(func() { watch.Run(ctx) })
+		return running.Wait
+	})
+	return watch
 }
 
 func (rt *pebbleRuntime) leadsAnyGroup() bool {

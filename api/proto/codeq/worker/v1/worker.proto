@@ -171,7 +171,7 @@ message Hello {
 // The server holds a Ready until it has a task for it. Send one Ready per free
 // slot and do not repeat it: each Ready the server holds gets its own task. The
 // server gives a Ready up with a ReadyRefused when it cannot claim for it. It gives
-// up all of them with a Drain, and when the worker closes its side of the stream.
+// up all of them with a Drain, and when the worker or the server ends the stream.
 message Ready {
   // commands are the ones the worker asks for. Without any, the Ready is for
   // the ones that the eventTypes of the token list. "*" lists none, so a worker
@@ -434,12 +434,15 @@ message Drain {
 //   - "not_leader": this node of the cluster has no tasks to hand out, because it
 //     leads none of its shards. The event comes in place of a HelloAck, or later
 //     when the node has lost its last shard, and the stream ends with the status
-//     UNAVAILABLE. Another node has the tasks.
+//     UNAVAILABLE. Another node has the tasks. What the worker has sent and got no
+//     answer to was not done.
 message ServerError {
   reserved 1, 2;
   // leader_addr comes with "not_leader" when this node knows it: the address,
-  // host:port, at which the leader takes the streams of workers. It is a hint. A
-  // worker that cannot reach it tries the addresses that it was given.
+  // host:port, at which the leader takes the streams of workers. The worker need not
+  // wait before it goes there. It is a hint: a worker that gets none, or that cannot
+  // reach it, tries the addresses that it was given, and waits for the retry_after of
+  // the refusal before it comes back to one that has sent it away.
   string leader_addr = 3;
   Refusal refusal = 15;
 }

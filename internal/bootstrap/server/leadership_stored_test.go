@@ -200,10 +200,10 @@ func newUnsureNode(t *testing.T, shards int) *unsureNode {
 	n.engine = openapi.Check(t, app.Engine)
 	for _, start := range []func() (*grpcServerHandle, error){
 		func() (*grpcServerHandle, error) {
-			return startProducerStreamServer(cfg, app.Scheduler, nil, nil, app.ProducerValidator, nil, app.LeaderForward.Groups(), discard)
+			return startProducerStreamServer(cfg, app.Scheduler, nil, nil, app.ProducerValidator, nil, nil, app.LeaderForward.Groups(), discard)
 		},
 		func() (*grpcServerHandle, error) {
-			return startWorkerStreamServer(cfg, app.Scheduler, app.Results, nil, app.WorkerValidator, app.ProducerValidator, nil, nil, app.LeaderForward.Groups(), discard)
+			return startWorkerStreamServer(cfg, app.Scheduler, app.Results, nil, app.WorkerValidator, app.ProducerValidator, nil, nil, nil, app.LeaderForward.Groups(), discard)
 		},
 	} {
 		stream, err := start()

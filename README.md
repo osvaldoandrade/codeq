@@ -99,9 +99,10 @@ data:
 - `GET /healthz` — the same answer as `/readyz`, for probes that already call
   it.
 - `GET /version` — `version`, `commit`, `builtAt` and `goVersion` of the running
-  binary, and its [cluster version](docs/upgrading.md#the-cluster-version). The
-  metric `codeq_build_info{version,commit,go_version}` reports the same build,
-  and `codeq version` prints the build of the CLI.
+  binary, its [cluster version](docs/upgrading.md#the-cluster-version), and where it
+  takes [streams](deploy/config/README.md#streams). The metric
+  `codeq_build_info{version,commit,go_version}` reports the same build, and
+  `codeq version` prints the build of the CLI.
 
 Do not point a liveness probe at `/readyz` or `/healthz`: a Raft node without a
 leader answers `503`, and restarting it does not give it one. In Raft mode a

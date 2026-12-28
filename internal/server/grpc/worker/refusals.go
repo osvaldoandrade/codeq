@@ -1,8 +1,11 @@
 package worker
 
 import (
+	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/types/known/durationpb"
 
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/ending"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/leaders"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -26,6 +29,17 @@ func refusalOf(e *domain.Error) *workerv1.Refusal {
 		refusal.RetryAfter = durationpb.New(wait)
 	}
 	return refusal
+}
+
+// notLeader tells the worker that this node has no tasks to hand out, and where the
+// leader takes workers. It returns the error that ends the stream.
+func (s *streamSession) notLeader(guide *leaders.Guide) error {
+	if err := s.send(&workerv1.ServerEvent{Event: &workerv1.ServerEvent_Error{Error: &workerv1.ServerError{
+		LeaderAddr: guide.Leader(s.ctx), Refusal: refusalOf(domain.ErrNotLeader),
+	}}}); err != nil {
+		return err
+	}
+	return ending.Because(codes.Unavailable, domain.ErrNotLeader)
 }
 
 // refused returns the answer to an event that the server does not do: the ack of

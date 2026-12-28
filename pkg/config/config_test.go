@@ -271,6 +271,37 @@ func TestListenersHaveToBeAddresses(t *testing.T) {
 	}
 }
 
+// A client dials the advertised address as it is, so it has to be one that leads
+// somewhere, and there has to be a stream behind it.
+func TestAdvertisedAddressesHaveToLeadSomewhere(t *testing.T) {
+	for addr, want := range map[string]bool{
+		"workers.example.com:443": true, "10.0.0.7:9091": true, "[2001:db8::1]:9091": true, " node-1:9091 ": true, "": true, "  ": true,
+		":9091": false, "node-1": false, "node-1:0": false, "node-1:": false, "node-1:https": false, "node-1:65536": false, "node-1:-1": false,
+		"0.0.0.0:9091": false, "[::]:9091": false, "http://node-1:9091": false, " node-1 :9091": false,
+	} {
+		both := Config{
+			Env: "dev", WorkerAudience: "w", WorkerStreamAddr: ":9091", ProducerStreamAddr: ":9092",
+			WorkerStreamAdvertiseAddr: addr, ProducerStreamAdvertiseAddr: addr,
+		}
+		refused := []string{"workerStreamAdvertiseAddr", "producerStreamAdvertiseAddr"}
+		if want {
+			refused = nil
+		}
+		if keys := invalidKeys(&both); !slices.Equal(keys, refused) {
+			t.Errorf("%q: refused %v, want %v", addr, keys, refused)
+		}
+	}
+	// The one of the workers does not stand in for the one of the producers.
+	alone := Config{
+		Env: "dev", WorkerAudience: "w", WorkerStreamAddr: ":9091",
+		WorkerStreamAdvertiseAddr: "node-1:9091", ProducerStreamAdvertiseAddr: "node-1:9092",
+	}
+	var invalid *ValueError
+	if err := alone.Validate(); !errors.As(err, &invalid) || invalid.Key != "producerStreamAdvertiseAddr" || !strings.Contains(invalid.Problem, "needs producerStreamAddr") {
+		t.Errorf("an address without a stream behind it: %v", err)
+	}
+}
+
 // Check goes on where the loaders stop: the errors of the values come with the
 // ones of the file and the environment, and so does what could be read.
 func TestCheckReportsTheLoadAndTheValuesTogether(t *testing.T) {

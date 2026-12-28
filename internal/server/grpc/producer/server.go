@@ -32,6 +32,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/ending"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/handshake"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/leaders"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/oldnames"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -76,6 +77,9 @@ type Server struct {
 	Groups []leadership.Group
 	// Notice tells the streams when this node serves them no longer. nil never does.
 	Notice *drain.Notice
+	// Leaders knows whether this node can store tasks, and which one can when it
+	// cannot. nil is for a node without Raft.
+	Leaders *leaders.Guide
 }
 
 // New builds a Server. Validator is required — without it the server
@@ -96,7 +100,7 @@ func New(scheduler Scheduler, validator auth.Validator, logger *slog.Logger) *Se
 func (s *Server) Register(to grpc.ServiceRegistrar) {
 	producerv1.RegisterProducerStreamServer(to, s)
 	to.RegisterService(oldnames.Producer(func(stream grpc.ServerStream) error {
-		return s.Stream(&grpc.GenericServerStream[producerv1.ProducerEvent, producerv1.ServerEvent]{ServerStream: stream})
+		return s.open(&grpc.GenericServerStream[producerv1.ProducerEvent, producerv1.ServerEvent]{ServerStream: stream}, true)
 	}), s)
 }
 
@@ -178,6 +182,17 @@ func (s *streamSession) sendError(e *domain.Error) error {
 	}})
 }
 
+// notLeader tells the producer that this node stores no tasks, and where the leader
+// takes producers. It returns the error that ends the stream.
+func (s *streamSession) notLeader(guide *leaders.Guide) error {
+	if err := s.send(&producerv1.ServerEvent{Event: &producerv1.ServerEvent_Error{Error: &producerv1.ServerError{
+		LeaderAddr: guide.Leader(s.ctx), Refusal: refusalOf(domain.ErrNotLeader),
+	}}}); err != nil {
+		return err
+	}
+	return ending.Because(codes.Unavailable, domain.ErrNotLeader)
+}
+
 // refusalOf is e as the producer gets it.
 func refusalOf(e *domain.Error) *producerv1.Refusal {
 	refusal := &producerv1.Refusal{Code: e.Code, Message: e.Message}
@@ -192,13 +207,18 @@ func refusalOf(e *domain.Error) *producerv1.Refusal {
 // events fan out to the goroutines of a crew so a slow Pebble commit
 // can't head-of-line the read loop.
 func (s *Server) Stream(stream producerv1.ProducerStream_StreamServer) error {
-	return ending.Status(s.serve(stream), refusalOf)
+	return s.open(stream, false)
 }
 
-func (s *Server) serve(stream producerv1.ProducerStream_StreamServer) error {
+// open serves a stream. old says that its client has opened it under the name from
+// before v0.9.0, and does not understand everything that this package can say.
+func (s *Server) open(stream producerv1.ProducerStream_StreamServer, old bool) error {
+	return ending.Status(s.serve(stream, old), refusalOf)
+}
+
+func (s *Server) serve(stream producerv1.ProducerStream_StreamServer, old bool) error {
 	call, leave := s.Notice.Join()
 	defer leave()
-	ctx := stream.Context()
 	sess, err := s.handleHello(stream, call)
 	if err != nil {
 		return err
@@ -207,20 +227,53 @@ func (s *Server) serve(stream producerv1.ProducerStream_StreamServer) error {
 	// a final CreateAck in flight could race the stream's runtime
 	// teardown.
 	defer sess.closeWriter()
+
+	guide := s.Leaders
+	if old {
+		guide = nil // the stream stays, as it always has, and each create is refused
+	}
+	over, serves := guide.Serves()
+	if !serves {
+		return sess.notLeader(guide)
+	}
+	if err := sess.send(&producerv1.ServerEvent{Event: &producerv1.ServerEvent_HelloAck{
+		HelloAck: &producerv1.HelloAck{TenantId: sess.tenantID, Subject: sess.subject, MaxMessageBytes: int64(s.MaxMessageBytes)},
+	}}); err != nil {
+		return err
+	}
+	err = s.work(sess, call, guide, over)
+	if errors.Is(err, domain.ErrNotLeader) {
+		return sess.notLeader(guide)
+	}
+	return err
+}
+
+// work takes the messages of the producer until the stream has to end, and returns
+// why: domain.ErrNotLeader when over is done. Every message that it has taken is
+// answered then.
+func (s *Server) work(sess *streamSession, call *drain.Call, guide *leaders.Guide, over context.Context) error {
+	ctx := sess.ctx
 	messages := crew.New(crew.PerStream)
 	defer messages.Wait()
 
 	// The stream is read in a goroutine of its own, because a Recv ends only together
 	// with this call.
-	received := make(chan error, 1)
-	go func() { received <- s.receive(ctx, sess, messages) }()
+	ended := make(chan error, 2) // room for what receive returns, and for the end of over
+	go func() { ended <- s.receive(ctx, sess, messages) }()
+	defer context.AfterFunc(over, func() { ended <- domain.ErrNotLeader })()
+	var why error
 	select {
-	case err := <-received:
-		return err
+	case why = <-ended:
 	case <-call.Given():
+		_ = sess.send(&producerv1.ServerEvent{Event: &producerv1.ServerEvent_Drain{Drain: &producerv1.Drain{
+			GraceSeconds: call.GraceSeconds(), LeaderAddr: guide.Successor(ctx),
+		}}})
+		why = call.Await(ended, sess.taken, func() bool { return false })
 	}
-	_ = sess.send(&producerv1.ServerEvent{Event: &producerv1.ServerEvent_Drain{Drain: &producerv1.Drain{GraceSeconds: call.GraceSeconds()}}})
-	return call.Await(received, sess.taken, func() bool { return false })
+	if errors.Is(why, domain.ErrNotLeader) {
+		<-sess.taken.Close()
+	}
+	return why
 }
 
 // receive reads the messages of a stream until the client closes it, and until the
@@ -302,12 +355,6 @@ func (s *Server) handleHello(stream producerv1.ProducerStream_StreamServer, call
 	sess.subject = claims.Subject
 	sess.grant = commandgrant.FromEventTypes(claims.EventTypes)
 	sess.cancelsAny = authclaims.IsAdmin(claims) || claims.HasScope(auth.ScopeTasksCancel)
-	if err := sess.send(&producerv1.ServerEvent{Event: &producerv1.ServerEvent_HelloAck{
-		HelloAck: &producerv1.HelloAck{TenantId: sess.tenantID, Subject: sess.subject, MaxMessageBytes: int64(s.MaxMessageBytes)},
-	}}); err != nil {
-		sess.closeWriter()
-		return nil, err
-	}
 	return sess, nil
 }
 

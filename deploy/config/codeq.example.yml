@@ -46,9 +46,18 @@ workerAuthConfig:
   raw:
     tenantId: "acme"
 
-# Optional worker streaming gRPC listener. When set, workers can use a
-# long-lived bidirectional stream instead of the HTTP claim/result hot path.
+# === gRPC streams ===
+# One long-lived stream for each worker and each producer in place of a request
+# per call. A listener is off until it has an address.
+# Env: WORKER_STREAM_ADDR, PRODUCER_STREAM_ADDR.
 # workerStreamAddr: ":9091"
+# producerStreamAddr: ":9092"
+# In a cluster, the address at which clients reach these listeners of this node.
+# It is needed only when they cannot use the host at which the other nodes reach
+# this one over HTTP. README.md has the details.
+# Env: WORKER_STREAM_ADVERTISE_ADDR, PRODUCER_STREAM_ADVERTISE_ADDR.
+# workerStreamAdvertiseAddr: "codeq-0.example.com:9091"
+# producerStreamAdvertiseAddr: "codeq-0.example.com:9092"
 
 # === Certificates ===
 # With a certificate a listener speaks TLS, without one plaintext. The block

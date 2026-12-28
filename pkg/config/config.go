@@ -101,6 +101,15 @@ type Config struct {
 	// throughput refactor.
 	ProducerStreamAddr string `yaml:"producerStreamAddr"`
 
+	// WorkerStreamAdvertiseAddr and ProducerStreamAdvertiseAddr are the
+	// addresses, host:port, at which clients reach the streams of this node when
+	// something stands in between, such as a proxy. While this node leads a Raft
+	// cluster the other ones send the clients of their own streams there. Without
+	// them they name the host at which they reach this node over HTTP, and the port
+	// it listens on.
+	WorkerStreamAdvertiseAddr   string `yaml:"workerStreamAdvertiseAddr"`
+	ProducerStreamAdvertiseAddr string `yaml:"producerStreamAdvertiseAddr"`
+
 	// superfluous are the settings to delete that only the loader can see: the
 	// removed ones that it found and ignored, and the deprecated ones that go
 	// away whatever their value. Deprecations returns them.
@@ -371,6 +380,8 @@ func applyServerEnv(env *environment, c *Config) {
 	env.boolean(&c.DevAllowRoleHeader, "DEV_ALLOW_ROLE_HEADER")
 	env.text(&c.WorkerStreamAddr, "WORKER_STREAM_ADDR")
 	env.text(&c.ProducerStreamAddr, "PRODUCER_STREAM_ADDR")
+	env.text(&c.WorkerStreamAdvertiseAddr, "WORKER_STREAM_ADVERTISE_ADDR")
+	env.text(&c.ProducerStreamAdvertiseAddr, "PRODUCER_STREAM_ADVERTISE_ADDR")
 }
 
 // LeadersTogether resolves KeepLeadersTogether: true while it is not set.
@@ -596,7 +607,44 @@ func validateListeners(c *Config) []error {
 			errs = append(errs, &ValueError{Key: a.key, Problem: fmt.Sprintf("%q %s", a.addr, problem)})
 		}
 	}
+	return append(errs, validateAdvertised(c)...)
+}
+
+// validateAdvertised checks the addresses that clients are sent to. They dial them
+// as they are, from machines that may know no names of ports.
+func validateAdvertised(c *Config) []error {
+	var errs []error
+	for _, s := range []struct{ key, addr, listener, listens string }{
+		{"workerStreamAdvertiseAddr", c.WorkerStreamAdvertiseAddr, "workerStreamAddr", c.WorkerStreamAddr},
+		{"producerStreamAdvertiseAddr", c.ProducerStreamAdvertiseAddr, "producerStreamAddr", c.ProducerStreamAddr},
+	} {
+		addr := strings.TrimSpace(s.addr)
+		if addr == "" {
+			continue
+		}
+		if problem := advertisedProblem(addr); problem != "" {
+			errs = append(errs, &ValueError{Key: s.key, Problem: fmt.Sprintf("%q %s", addr, problem)})
+		}
+		if strings.TrimSpace(s.listens) == "" {
+			errs = append(errs, &ValueError{Key: s.key, Problem: "needs " + s.listener + ": without it this node takes no such streams"})
+		}
+	}
 	return errs
+}
+
+// advertisedProblem says why no client can connect to addr.
+func advertisedProblem(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || host == "" || strings.TrimSpace(host) != host {
+		return "is not host:port"
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+		return "is a wildcard address, which leads clients nowhere"
+	}
+	if number, err := strconv.Atoi(port); err != nil || number < 1 || number > maxPort {
+		return "has an invalid port"
+	}
+	return ""
 }
 
 // listenerProblem says why no server can listen on addr. Whether this one can,

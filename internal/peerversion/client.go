@@ -1,9 +1,11 @@
 // Package peerversion asks the other nodes of a Raft cluster which cluster
-// versions they support (ADR 0024), and whether they are ready. A node answers
-// on GET /version and GET /readyz, at its HTTP address.
+// versions they support (ADR 0024), where they take gRPC streams, and whether
+// they are ready. A node answers on GET /version and GET /readyz, at its HTTP
+// address.
 package peerversion
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -11,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -53,52 +56,104 @@ func New(address func(node string) string, dialTLS func(ctx context.Context, net
 	}}
 }
 
-// Report asks one member.
-func (c *Client) Report(ctx context.Context, node string) (clusterversion.Report, error) {
-	addr := c.address(node)
-	if addr == "" {
-		return clusterversion.Report{}, &NoAddressError{Node: node}
-	}
-	report, err := c.At(ctx, addr)
-	if err != nil {
-		return clusterversion.Report{}, err
-	}
-	if report.NodeID != "" && report.NodeID != node {
-		return clusterversion.Report{}, &WrongNodeError{URL: versionURL(addr), Asked: node, Answered: report.NodeID}
-	}
-	return report, nil
+// Streams are the addresses at which a node takes the gRPC streams of its clients.
+// The field of a listener that is off is empty.
+//
+// On GET /version an address is host:port when the settings of the node name one for
+// its clients. Otherwise it is :port, because a node does not know at which of its
+// names or addresses the others reach it.
+type Streams struct {
+	Worker   string `json:"workerStreamAddr,omitempty"`
+	Producer string `json:"producerStreamAddr,omitempty"`
 }
 
-func versionURL(addr string) string { return strings.TrimSuffix(addr, "/") + "/version" }
+// at returns the addresses with a host in each: where a node has named none, the one
+// at which it answers over HTTP. What is no address is left out.
+func (s Streams) at(httpAddr string) Streams {
+	var host string
+	if u, err := url.Parse(httpAddr); err == nil {
+		host = u.Hostname()
+	}
+	full := func(addr string) string {
+		own, port, err := net.SplitHostPort(addr)
+		if err != nil || port == "" || own == "" && host == "" {
+			return ""
+		}
+		return net.JoinHostPort(cmp.Or(own, host), port)
+	}
+	return Streams{Worker: full(s.Worker), Producer: full(s.Producer)}
+}
+
+// answer is what this package reads of GET /version.
+type answer struct {
+	clusterversion.Report
+	Streams
+}
+
+// Report asks one member.
+func (c *Client) Report(ctx context.Context, node string) (clusterversion.Report, error) {
+	got, err := c.ask(ctx, node)
+	return got.Report, err
+}
+
+// Streams asks one member where it takes streams. Each address it returns has a host
+// and a port. A release before v0.9.0 does not say: that is the zero Streams, not an
+// error.
+func (c *Client) Streams(ctx context.Context, node string) (Streams, error) {
+	got, err := c.ask(ctx, node)
+	return got.at(c.address(node)), err
+}
 
 // At asks whichever node answers at an HTTP base URL. A release that serves no
 // /version, or one whose answer has no cluster versions, supports version 0
 // and nothing above it: that is the zero Report, not an error.
 func (c *Client) At(ctx context.Context, addr string) (clusterversion.Report, error) {
-	url := versionURL(addr)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
+	got, err := c.get(ctx, versionURL(addr))
+	return got.Report, err
+}
+
+func versionURL(addr string) string { return strings.TrimSuffix(addr, "/") + "/version" }
+
+func (c *Client) ask(ctx context.Context, node string) (answer, error) {
+	addr := c.address(node)
+	if addr == "" {
+		return answer{}, &NoAddressError{Node: node}
+	}
+	target := versionURL(addr)
+	got, err := c.get(ctx, target)
 	if err != nil {
-		return clusterversion.Report{}, fmt.Errorf("ask for its version: %w", err)
+		return answer{}, err
+	}
+	if got.NodeID != "" && got.NodeID != node {
+		return answer{}, &WrongNodeError{URL: target, Asked: node, Answered: got.NodeID}
+	}
+	return got, nil
+}
+
+func (c *Client) get(ctx context.Context, target string) (answer, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, http.NoBody)
+	if err != nil {
+		return answer{}, fmt.Errorf("ask for its version: %w", err)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return clusterversion.Report{}, fmt.Errorf("ask for its version: %w", err)
+		return answer{}, fmt.Errorf("ask for its version: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	switch {
 	case err != nil:
-		return clusterversion.Report{}, fmt.Errorf("read its version: %w", err)
+		return answer{}, fmt.Errorf("read its version: %w", err)
 	case resp.StatusCode == http.StatusNotFound:
-		return clusterversion.Report{}, nil
+		return answer{}, nil
 	case resp.StatusCode != http.StatusOK:
-		return clusterversion.Report{}, &StatusError{URL: url, Status: resp.StatusCode}
+		return answer{}, &StatusError{URL: target, Status: resp.StatusCode}
 	}
-	var report clusterversion.Report
-	if err := json.Unmarshal(body, &report); err != nil {
-		return clusterversion.Report{}, fmt.Errorf("read its version from %s: %w", url, err)
+	var got answer
+	if err := json.Unmarshal(body, &got); err != nil {
+		return answer{}, fmt.Errorf("read its version from %s: %w", target, err)
 	}
-	return report, nil
+	return got, nil
 }
 
 // Ready asks a member whether it takes requests now, and returns why not. It does not

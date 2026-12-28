@@ -2207,13 +2207,14 @@ paths:
       tags: [health]
       summary: Read the version
       description: |
-        Returns the build of the server, and the
+        Returns the build of the server, the
         [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version),
-        which says which features every node of the cluster can use.
+        which says which features every node of the cluster can use, and where
+        the node takes gRPC streams.
       security: []
       responses:
         '200':
-          description: The build and the cluster version.
+          description: The build, the cluster version and the addresses of the streams.
           headers:
             X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
             Cache-Control: {$ref: '#/components/headers/Cache-Control'}
@@ -5203,14 +5204,28 @@ components:
           description: The nodes that it went on with the last time.
           type: array
           items: {type: string}
+        workerStreamAddr:
+          description: |
+            Where this node takes the gRPC streams of workers: the
+            `workerStreamAdvertiseAddr` of its settings, or `:<port>` at the
+            host of the node. Left out when it takes none.
+          type: string
+        producerStreamAddr:
+          description: |
+            Where this node takes the gRPC streams of producers: the
+            `producerStreamAdvertiseAddr` of its settings, or `:<port>` at the
+            host of the node. Left out when it takes none.
+          type: string
       examples:
-        - version: 0.7.0
+        - version: 0.9.0
           commit: 3f0677db8a5d6a2f0f0f4a8f3a5e3f1f0b7a9c11
           builtAt: '2026-12-25T12:00:00Z'
           goVersion: go1.26.12
           minClusterVersion: 0
-          maxClusterVersion: 2
-          clusterVersion: 2
+          maxClusterVersion: 3
+          clusterVersion: 3
           clusterId: 5b0d6c0e-58f1-4ac5-9d55-1f2a0c7b9e10
           nodeId: codeq-0
           empty: false
+          workerStreamAddr: ':9091'
+          producerStreamAddr: ':9092'

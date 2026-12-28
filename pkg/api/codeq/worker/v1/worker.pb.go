@@ -924,7 +924,7 @@ func (x *Hello) GetWorkerId() string {
 // The server holds a Ready until it has a task for it. Send one Ready per free
 // slot and do not repeat it: each Ready the server holds gets its own task. The
 // server gives a Ready up with a ReadyRefused when it cannot claim for it. It gives
-// up all of them with a Drain, and when the worker closes its side of the stream.
+// up all of them with a Drain, and when the worker or the server ends the stream.
 type Ready struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// commands are the ones the worker asks for. Without any, the Ready is for
@@ -2333,12 +2333,15 @@ func (x *Drain) GetLeaderAddr() string {
 //   - "not_leader": this node of the cluster has no tasks to hand out, because it
 //     leads none of its shards. The event comes in place of a HelloAck, or later
 //     when the node has lost its last shard, and the stream ends with the status
-//     UNAVAILABLE. Another node has the tasks.
+//     UNAVAILABLE. Another node has the tasks. What the worker has sent and got no
+//     answer to was not done.
 type ServerError struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// leader_addr comes with "not_leader" when this node knows it: the address,
-	// host:port, at which the leader takes the streams of workers. It is a hint. A
-	// worker that cannot reach it tries the addresses that it was given.
+	// host:port, at which the leader takes the streams of workers. The worker need not
+	// wait before it goes there. It is a hint: a worker that gets none, or that cannot
+	// reach it, tries the addresses that it was given, and waits for the retry_after of
+	// the refusal before it comes back to one that has sent it away.
 	LeaderAddr    string   `protobuf:"bytes,3,opt,name=leader_addr,json=leaderAddr,proto3" json:"leader_addr,omitempty"`
 	Refusal       *Refusal `protobuf:"bytes,15,opt,name=refusal,proto3" json:"refusal,omitempty"`
 	unknownFields protoimpl.UnknownFields

@@ -1087,12 +1087,15 @@ func (x *Drain) GetLeaderAddr() string {
 //   - "not_leader": this node of the cluster stores no tasks, because it leads none
 //     of its shards. The event comes in place of a HelloAck, or later when the node
 //     has lost its last shard, and the stream ends with the status UNAVAILABLE.
-//     Another node takes the tasks.
+//     Another node takes the tasks. What the producer has sent and got no answer to
+//     was not done.
 type ServerError struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// leader_addr comes with "not_leader" when this node knows it: the address,
-	// host:port, at which the leader takes the streams of producers. It is a hint. A
-	// producer that cannot reach it tries the addresses that it was given.
+	// host:port, at which the leader takes the streams of producers. The producer need
+	// not wait before it goes there. It is a hint: a producer that gets none, or that
+	// cannot reach it, tries the addresses that it was given, and waits for the
+	// retry_after of the refusal before it comes back to one that has sent it away.
 	LeaderAddr    string   `protobuf:"bytes,3,opt,name=leader_addr,json=leaderAddr,proto3" json:"leader_addr,omitempty"`
 	Refusal       *Refusal `protobuf:"bytes,15,opt,name=refusal,proto3" json:"refusal,omitempty"`
 	unknownFields protoimpl.UnknownFields

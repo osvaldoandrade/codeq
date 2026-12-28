@@ -14,6 +14,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/bytedance/sonic"
@@ -34,6 +35,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/ending"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/handshake"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/leaders"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/oldnames"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -94,6 +96,9 @@ type Server struct {
 	Groups []leadership.Group
 	// Notice tells the streams when this node serves them no longer. nil never does.
 	Notice *drain.Notice
+	// Leaders knows whether this node has tasks to hand out, and which one has when
+	// it does not. nil is for a node without Raft.
+	Leaders *leaders.Guide
 }
 
 // begin returns the context of one message that is not a Ready, in which the
@@ -135,7 +140,7 @@ func New(scheduler Scheduler, results ResultSubmitter, validator auth.Validator,
 func (s *Server) Register(to grpc.ServiceRegistrar) {
 	workerv1.RegisterWorkerStreamServer(to, s)
 	to.RegisterService(oldnames.Worker(func(stream grpc.ServerStream) error {
-		return s.Stream(&grpc.GenericServerStream[workerv1.WorkerEvent, workerv1.ServerEvent]{ServerStream: stream})
+		return s.open(&grpc.GenericServerStream[workerv1.WorkerEvent, workerv1.ServerEvent]{ServerStream: stream}, true)
 	}), s)
 }
 
@@ -239,13 +244,18 @@ func (s *streamSession) closeWriter() {
 // events fan out to the goroutines of two crews, so the read loop blocks
 // on Pebble or the scheduler only when a whole crew does.
 func (s *Server) Stream(stream workerv1.WorkerStream_StreamServer) error {
-	return ending.Status(s.serve(stream), refusalOf)
+	return s.open(stream, false)
 }
 
-func (s *Server) serve(stream workerv1.WorkerStream_StreamServer) error {
+// open serves a stream. old says that its client has opened it under the name from
+// before v0.9.0, and does not understand everything that this package can say.
+func (s *Server) open(stream workerv1.WorkerStream_StreamServer, old bool) error {
+	return ending.Status(s.serve(stream, old), refusalOf)
+}
+
+func (s *Server) serve(stream workerv1.WorkerStream_StreamServer, old bool) error {
 	call, leave := s.Notice.Join()
 	defer leave()
-	ctx := stream.Context()
 	sess, err := s.handleHello(stream, call)
 	if err != nil {
 		return err
@@ -254,6 +264,34 @@ func (s *Server) serve(stream workerv1.WorkerStream_StreamServer) error {
 	// otherwise the gRPC runtime can reap the stream while a final Send
 	// is still in flight.
 	defer sess.closeWriter()
+
+	guide := s.Leaders
+	if old {
+		guide = nil // the stream stays, as it always has, and gets no tasks
+	}
+	over, serves := guide.Serves()
+	if !serves {
+		return sess.notLeader(guide)
+	}
+	if err := sess.send(&workerv1.ServerEvent{
+		Event: &workerv1.ServerEvent_HelloAck{
+			HelloAck: &workerv1.HelloAck{WorkerId: sess.workerID, TenantId: sess.tenantID, MaxMessageBytes: int64(s.MaxMessageBytes)},
+		},
+	}); err != nil {
+		return err
+	}
+	err = s.work(sess, call, guide, over)
+	if errors.Is(err, domain.ErrNotLeader) {
+		return sess.notLeader(guide)
+	}
+	return err
+}
+
+// work takes the messages of the worker until the stream has to end, and returns why:
+// domain.ErrNotLeader when over is done. Every message that it has taken is answered
+// then.
+func (s *Server) work(sess *streamSession, call *drain.Call, guide *leaders.Guide, over context.Context) error {
+	ctx := sess.ctx
 	// From here on the worker hears of cancel requests for the tasks it holds.
 	s.Sessions.add(sess)
 	defer s.Sessions.remove(sess) // before the writer closes
@@ -272,19 +310,27 @@ func (s *Server) serve(stream workerv1.WorkerStream_StreamServer) error {
 	// The read loop has a goroutine of its own, because a Recv ends only together
 	// with this call. Per-event work goes to the crews so a slow ClaimTask can't
 	// head-of-line a Result.
-	received := make(chan error, 1)
-	go func() { received <- s.receive(ctx, wait, sess, readys, messages) }()
+	ended := make(chan error, 2) // room for what receive returns, and for the end of over
+	go func() { ended <- s.receive(ctx, wait, sess, readys, messages) }()
+	defer context.AfterFunc(over, func() { ended <- domain.ErrNotLeader })()
+	// The assignments that are on their way go out before anything that tells the
+	// worker to leave.
+	endReadys := sync.OnceFunc(func() { stopWaiting(); <-sess.held.Close() })
+	var why error
 	select {
-	case err := <-received:
-		return err
+	case why = <-ended:
 	case <-call.Given():
+		endReadys()
+		_ = sess.send(&workerv1.ServerEvent{Event: &workerv1.ServerEvent_Drain{Drain: &workerv1.Drain{
+			GraceSeconds: call.GraceSeconds(), LeaderAddr: guide.Successor(ctx),
+		}}})
+		why = call.Await(ended, sess.taken, func() bool { return s.Sessions.busy(sess) })
 	}
-	// This node hands out no more tasks. The assignments that are on their way go out
-	// before Drain does.
-	stopWaiting()
-	<-sess.held.Close()
-	_ = sess.send(&workerv1.ServerEvent{Event: &workerv1.ServerEvent_Drain{Drain: &workerv1.Drain{GraceSeconds: call.GraceSeconds()}}})
-	return call.Await(received, sess.taken, func() bool { return s.Sessions.busy(sess) })
+	if errors.Is(why, domain.ErrNotLeader) {
+		endReadys()
+		<-sess.taken.Close()
+	}
+	return why
 }
 
 // receive reads the messages of a stream until the client closes it, and until the
@@ -444,15 +490,6 @@ func (s *Server) handleHello(stream workerv1.WorkerStream_StreamServer, call *dr
 	sess.claims = claims
 	sess.grant = commandgrant.FromEventTypes(claims.EventTypes)
 	sess.release = func(claimed []*domain.Task) { s.Scheduler.ReleaseClaims(sess.ctx, claimed) }
-
-	if err := sess.send(&workerv1.ServerEvent{
-		Event: &workerv1.ServerEvent_HelloAck{
-			HelloAck: &workerv1.HelloAck{WorkerId: who.workerID, TenantId: who.tenantID, MaxMessageBytes: int64(s.MaxMessageBytes)},
-		},
-	}); err != nil {
-		sess.closeWriter()
-		return nil, err
-	}
 	return sess, nil
 }
 

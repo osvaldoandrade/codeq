@@ -11,6 +11,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/buildinfo"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/peerversion"
 	"github.com/osvaldoandrade/codeq/internal/readiness"
 )
 
@@ -26,8 +27,9 @@ func (p *fixedProber) Probe(context.Context) readiness.Report {
 }
 
 var testVersion = Version{
-	Info:   buildinfo.Info{Version: "1.2.3", Commit: "0123abc", BuiltAt: "2026-12-25T10:00:00Z", GoVersion: "go1.26.12"},
-	Report: clusterversion.Report{Min: 1, Max: 4, Current: 3, ClusterID: "c-1", NodeID: "node-2"},
+	Info:    buildinfo.Info{Version: "1.2.3", Commit: "0123abc", BuiltAt: "2026-12-25T10:00:00Z", GoVersion: "go1.26.12"},
+	Report:  clusterversion.Report{Min: 1, Max: 4, Current: 3, ClusterID: "c-1", NodeID: "node-2"},
+	Streams: peerversion.Streams{Worker: ":9091", Producer: "producers.example.com:443"},
 }
 
 // get serves one request the way the server routes it: no authentication
@@ -110,7 +112,7 @@ func TestLiveAnswersOKWithoutProbingTheNode(t *testing.T) {
 	}
 }
 
-func TestVersionAnswersTheBuildAndTheClusterVersionsAndNothingElse(t *testing.T) {
+func TestVersionAnswersTheBuildTheClusterVersionsTheStreamsAndNothingElse(t *testing.T) {
 	prober := &fixedProber{report: readiness.Report{Status: readiness.StatusUnavailable}}
 
 	response := get(t, prober, "/version")
@@ -125,6 +127,7 @@ func TestVersionAnswersTheBuildAndTheClusterVersionsAndNothingElse(t *testing.T)
 	want := map[string]any{
 		"version": "1.2.3", "commit": "0123abc", "builtAt": "2026-12-25T10:00:00Z", "goVersion": "go1.26.12",
 		"minClusterVersion": 1.0, "maxClusterVersion": 4.0, "clusterVersion": 3.0, "clusterId": "c-1", "nodeId": "node-2",
+		"workerStreamAddr": ":9091", "producerStreamAddr": "producers.example.com:443",
 	}
 	if len(body) != len(want) {
 		t.Fatalf("body = %v, want exactly the keys of %v", body, want)
