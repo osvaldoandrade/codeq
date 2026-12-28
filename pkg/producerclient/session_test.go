@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
 )
@@ -517,35 +516,33 @@ func (s *codeq) connect(c *producerclient.Client) *producerclient.Session {
 }
 
 // Those who still create with a session that is closed get an error, and the program goes
-// on.
+// on. The client of v0.8.0 panicked in one of about 30 rounds, because its Close closed
+// the channel that Produce sends on.
 func TestASessionThatIsClosedMeanwhile(t *testing.T) {
 	s := startServer(t)
 	c := s.client(transports["stream"], producerclient.Config{})
 	req := producerclient.CreateRequest{Command: command, Payload: []byte(`{}`)}
-	for range 20 {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	for round := range 200 {
 		sess := s.connect(c)
-		var created atomic.Int64
 		var calls sync.WaitGroup
-		for range 8 {
+		for i := range 16 {
 			calls.Go(func() {
-				for {
-					if _, err := sess.Produce(context.Background(), req); err != nil {
-						return
+				var err error
+				for err == nil {
+					if i%4 == 0 {
+						_, err = sess.ProduceBatch(ctx, []producerclient.CreateRequest{req, req})
+					} else {
+						_, err = sess.Produce(ctx, req)
 					}
-					created.Add(1)
 				}
-			})
-			calls.Go(func() {
-				for {
-					results, err := sess.ProduceBatch(context.Background(), []producerclient.CreateRequest{req, req})
-					if err != nil {
-						return
-					}
-					created.Add(int64(len(results)))
+				if ctx.Err() != nil {
+					t.Error("a create has waited for its context, though the session was closed")
 				}
 			})
 		}
-		wait.Until(t, wait.DefaultTimeout, "the producers to begin", func() bool { return created.Load() > 50 })
+		time.Sleep(time.Duration(round%7) * time.Millisecond) // another moment each time
 		for range 2 {
 			calls.Go(func() {
 				if err := sess.Close(); err != nil {
@@ -554,7 +551,7 @@ func TestASessionThatIsClosedMeanwhile(t *testing.T) {
 			})
 		}
 		calls.Wait()
-		if _, err := sess.Produce(t.Context(), req); err == nil || !strings.Contains(err.Error(), "session closed") {
+		if _, err := sess.Produce(ctx, req); err == nil || !strings.Contains(err.Error(), "session closed") {
 			t.Errorf("Produce returned %v after Close", err)
 		}
 	}
