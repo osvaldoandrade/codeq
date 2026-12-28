@@ -10,6 +10,7 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 	"github.com/cockroachdb/pebble/bloom"
+	"github.com/cockroachdb/pebble/vfs"
 
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
@@ -328,6 +329,9 @@ type Options struct {
 	// L0StopWritesThreshold stops writes at this many L0 files. Zero keeps
 	// the legacy 64.
 	L0StopWritesThreshold int
+	// FS is where the store is. Nil is the file system of the machine; tests
+	// bring one that they can hold back.
+	FS vfs.FS
 }
 
 const (
@@ -378,6 +382,7 @@ func Open(opts Options) (*DB, error) {
 		// Never left to Pebble's default: see datadir.PebbleFormat for when
 		// it may be raised.
 		FormatMajorVersion: datadir.PebbleFormat,
+		FS:                 opts.FS,
 	}
 	// Single L0 level option to favor write throughput in our queue workload.
 	for i := range pOpts.Levels {
@@ -426,8 +431,11 @@ func (d *DB) Close() error {
 	// out from under it.
 	close(d.stopCh)
 	<-d.stopped
-	d.writer.Close()
-	return d.store.Close()
+	err := d.writer.Close()
+	if closing := d.store.Close(); err == nil {
+		err = closing
+	}
+	return err
 }
 
 // runOpen runs fn unless the DB is closing, and reports whether it ran.

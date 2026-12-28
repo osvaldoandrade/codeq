@@ -32,6 +32,8 @@ type Writer struct {
 	// syncing is held during a sync, so that Close can wait for its end.
 	syncing sync.Mutex
 	closed  bool
+	// lost is the error of the sync that has failed. There is only one, see giveUp.
+	lost error
 }
 
 // NewWriter returns the Writer of db. With durable set every commit reaches
@@ -87,12 +89,48 @@ func (w *Writer) noted(err error) error {
 // commit. It calls onDisk once that is over and only the disk is left to wait
 // for.
 //
-// After an error the write-ahead log is lost for good, see giveUp.
+// After an error the write-ahead log is lost for good, see giveUp. Every later
+// sync returns the same error.
 func (w *Writer) Sync(onDisk func()) error {
 	w.syncing.Lock()
 	defer w.syncing.Unlock()
-	if w.closed {
-		return nil // closing the store syncs it
+	return w.sync(onDisk)
+}
+
+// SyncRest syncs the store if it has commits that no sync has covered. When a
+// sync is under way it waits for the end of it, because its commits count as
+// covered from the start on. So without an error every commit that had
+// returned before the call is on the disk.
+func (w *Writer) SyncRest() error {
+	w.syncing.Lock()
+	defer w.syncing.Unlock()
+	return w.syncRest()
+}
+
+// Close syncs what is left, and there are no more syncs after it. It comes
+// before the store is closed, and after the last commit: Pebble syncs the log
+// when it closes too, but it waits for its compactions first. That can take
+// longer than the process has, and one that ends meanwhile would take along
+// what is still in its memory.
+func (w *Writer) Close() error {
+	w.syncing.Lock()
+	defer w.syncing.Unlock()
+	err := w.syncRest()
+	w.closed = true
+	return err
+}
+
+func (w *Writer) syncRest() error {
+	if !w.unsynced.Load() {
+		return nil
+	}
+	return w.sync(func() {})
+}
+
+// sync is Sync for those who hold syncing.
+func (w *Writer) sync(onDisk func()) error {
+	if w.closed || w.lost != nil {
+		return w.lost
 	}
 	w.unsynced.Store(false)
 	// Pebble syncs its log only for a commit that asks for it. This one
@@ -110,6 +148,7 @@ func (w *Writer) Sync(onDisk func()) error {
 	}
 	if err != nil {
 		w.unsynced.Store(true)
+		w.lost = err
 		return err
 	}
 	return b.Close()
@@ -125,12 +164,4 @@ func (w *Writer) giveUp() {
 	if !w.closed {
 		_ = w.db.LogData(nil, pebble.Sync)
 	}
-}
-
-// Close waits for a running sync and refuses later ones. It comes before the
-// store is closed, which writes and syncs the rest of the log.
-func (w *Writer) Close() {
-	w.syncing.Lock()
-	defer w.syncing.Unlock()
-	w.closed = true
 }
