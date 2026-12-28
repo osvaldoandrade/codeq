@@ -71,11 +71,19 @@ func TestCluster(t *testing.T) {
 	complete(t, first, servers[0])
 	api.expectAll(t, first, "COMPLETED")
 
-	// Every pod is replaced while a producer goes on.
-	load := api.startLoad("upgrade")
+	// Every pod is replaced while two producers go on. One of them keeps its
+	// connection, which ends with the node. A node that stops hands its work over, so
+	// whoever has to repeat a request has to do it once.
+	loads := []*load{api.startLoad("upgrade"), api.connectingAgain().startLoad("upgrade-reconnecting")}
 	n.write("my-values.yaml", clusterValues+imageValues(nextServer))
 	n.run("helm", clusterCommand("upgrade", "--wait")...)
-	acknowledged := load.finish(t)
+	var acknowledged []string
+	for _, load := range loads {
+		acknowledged = append(acknowledged, load.finish(t)...)
+		if len(load.twice) > 0 {
+			t.Errorf("%d creates failed twice while the nodes were replaced, want none:\n%s", len(load.twice), strings.Join(load.twice, "\n"))
+		}
+	}
 	images := n.run("kubectl", "get", "pods", "--output", "jsonpath={.items[*].spec.containers[*].image}")
 	if want := strings.TrimSpace(strings.Repeat(image(nextServer)+" ", nodes)); images != want {
 		t.Fatalf("the pods run %s after the upgrade, want %s", images, want)
@@ -88,7 +96,7 @@ func TestCluster(t *testing.T) {
 	n.refused("this release is a cluster and replicaCount is now 1", clusterCommand("upgrade", "--set", "replicaCount=1")...)
 	n.refused("the objects of this release are called codeq", clusterCommand("upgrade", "--set", "fullnameOverride=tasks")...)
 
-	load = api.startLoad("members")
+	load := api.startLoad("members")
 	replaceANode(t, n, append(first, acknowledged...))
 	addNodes(t, n, append(first, acknowledged...))
 	servers = removeNodes(t, n)

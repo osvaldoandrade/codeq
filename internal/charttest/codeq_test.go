@@ -42,6 +42,12 @@ func newCodeQ(address string) *codeq {
 	return &codeq{url: "http://" + address, http: http.Client{Timeout: 10 * time.Second}}
 }
 
+// connectingAgain returns a client of the same Service that opens a connection for
+// every request, so that each one goes to a node that the Service picks.
+func (c *codeq) connectingAgain() *codeq {
+	return &codeq{url: c.url, http: http.Client{Timeout: c.http.Timeout, Transport: &http.Transport{DisableKeepAlives: true}}}
+}
+
 // call sends a request and decodes the answer into answer, if there is one. Any
 // status but 2xx is an error.
 func (c *codeq) call(method, path, token string, body, answer any) error {
@@ -73,20 +79,24 @@ func (c *codeq) call(method, path, token string, body, answer any) error {
 }
 
 // create creates a task and returns its ID. Like any producer it repeats the
-// request, under the same idempotency key, until a server acknowledges it.
-func (c *codeq) create(key string) (id string, err error) {
+// request, under the same idempotency key, until a server acknowledges it. failures
+// has the answers before that.
+func (c *codeq) create(key string) (id string, failures []error, err error) {
 	var task struct {
 		ID string `json:"id"`
 	}
 	acknowledged := wait.Poll(acknowledgedWithin, func() bool {
-		err = c.call(http.MethodPost, "/v1/codeq/tasks", producerToken,
+		err := c.call(http.MethodPost, "/v1/codeq/tasks", producerToken,
 			map[string]any{"command": command, "payload": map[string]string{"key": key}, "idempotencyKey": key}, &task)
+		if err != nil {
+			failures = append(failures, err)
+		}
 		return err == nil
 	})
 	if !acknowledged {
-		return "", fmt.Errorf("%s was not acknowledged within %s: %w", key, acknowledgedWithin, err)
+		return "", failures, fmt.Errorf("%s was not acknowledged within %s: %w", key, acknowledgedWithin, failures[len(failures)-1])
 	}
-	return task.ID, nil
+	return task.ID, failures, nil
 }
 
 // createSome creates tasks, one after the other, and returns their IDs.
@@ -95,7 +105,7 @@ func (c *codeq) createSome(t *testing.T, name string, count int) []string {
 	ids := make([]string, count)
 	for i := range ids {
 		var err error
-		if ids[i], err = c.create(fmt.Sprintf("%s-%d", name, i)); err != nil {
+		if ids[i], _, err = c.create(fmt.Sprintf("%s-%d", name, i)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -104,30 +114,42 @@ func (c *codeq) createSome(t *testing.T, name string, count int) []string {
 
 // load is a producer that goes on creating tasks.
 type load struct {
+	name    string
 	stop    chan struct{}
 	stopped chan struct{}
 	// ids are the tasks that were acknowledged, and slowest is the longest time
 	// one of them took.
 	ids     []string
 	slowest time.Duration
-	err     error
+	// again is how many of them failed at the first request, and twice says what
+	// happened to those that failed at the second one too.
+	again int
+	twice []string
+	err   error
 }
 
 // startLoad creates about ten tasks a second until finish is called.
 func (c *codeq) startLoad(name string) *load {
-	l := &load{stop: make(chan struct{}), stopped: make(chan struct{})}
+	l := &load{name: name, stop: make(chan struct{}), stopped: make(chan struct{})}
 	go func() {
 		defer close(l.stopped)
 		pace := time.NewTicker(100 * time.Millisecond)
 		defer pace.Stop()
 		for n := 0; ; n++ {
 			started := time.Now()
-			id, err := c.create(fmt.Sprintf("%s-%d", name, n))
+			key := fmt.Sprintf("%s-%d", name, n)
+			id, failures, err := c.create(key)
 			if err != nil {
 				l.err = err
 				return
 			}
 			l.ids, l.slowest = append(l.ids, id), max(l.slowest, time.Since(started))
+			if len(failures) > 0 {
+				l.again++
+			}
+			if len(failures) > 1 {
+				l.twice = append(l.twice, fmt.Sprintf("%s failed %d times, first with %q and then with %q", key, len(failures), failures[0], failures[1]))
+			}
 			select {
 			case <-l.stop:
 				return
@@ -146,7 +168,8 @@ func (l *load) finish(t *testing.T) []string {
 	if l.err != nil {
 		t.Fatal(l.err)
 	}
-	t.Logf("%d tasks were acknowledged, the slowest one after %s", len(l.ids), l.slowest.Round(time.Millisecond))
+	t.Logf("%s: %d tasks were acknowledged, the slowest one after %s; %d failed at first, and %d of them twice",
+		l.name, len(l.ids), l.slowest.Round(time.Millisecond), l.again, len(l.twice))
 	return l.ids
 }
 
