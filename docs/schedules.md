@@ -47,7 +47,8 @@ with a letter or a digit.
 
 The answer has the schedule as it is stored, with `nextRunAt`, `lastRunAt` (the
 last slot that fired), `lastTaskId` (its task) and `recentRuns`. A `PUT` that
-changes neither `cron`, `timezone` nor `paused` keeps `nextRunAt`.
+changes neither `cron`, `timezone` nor `paused` keeps `nextRunAt`. A paused
+schedule has none.
 
 The [topic](../README.md#queue-topic-administration) of the command can say which
 priorities its tasks may have, and a `PUT` with another `priority` answers `422`.

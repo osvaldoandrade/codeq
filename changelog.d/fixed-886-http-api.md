@@ -6,3 +6,6 @@
 - A claim, a heartbeat, a `nack` and a `defer` over HTTP can leave out the body,
   since each of its fields has a default. They answered `400` to a request
   without one ([#886](https://github.com/osvaldoandrade/codeq/issues/886)).
+- A paused schedule has no `nextRunAt` in the answers. It had
+  `0001-01-01T00:00:00Z`
+  ([#886](https://github.com/osvaldoandrade/codeq/issues/886)).

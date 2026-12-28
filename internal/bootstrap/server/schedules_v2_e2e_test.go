@@ -108,6 +108,24 @@ func afterAnOutage(t *testing.T, outage time.Duration, limits config.LimitsConfi
 	})
 }
 
+// TestAPausedScheduleHasNoNextRunE2E: the answers to its owner have no nextRunAt
+// until it resumes.
+func TestAPausedScheduleHasNoNextRunE2E(t *testing.T) {
+	const name, next = "at-rest", "nextRunAt"
+	s := newBindingSuite(t)
+	for _, paused := range []bool{true, false, true} {
+		put := s.call(http.MethodPut, pathSchedules+"/"+name, staticProducerTok, map[string]any{keyCron: "@daily", keyCommand: name, "paused": paused})
+		got := s.call(http.MethodGet, pathSchedules+"/"+name, staticProducerTok, nil)
+		list := s.call(http.MethodGet, pathSchedules, staticProducerTok, nil)
+		s.expect(got, http.StatusOK, "", "read the schedule")
+		for route, r := range map[string]apiResult{"put": put, "get": got, "list": list} {
+			if has := strings.Contains(r.raw, next); has == paused {
+				t.Errorf("paused=%v: the %s answers %d %s", paused, route, r.status, r.raw)
+			}
+		}
+	}
+}
+
 // TestScheduleCatchUpPoliciesE2E: nobody led for five hours, so five slots of an
 // hourly schedule were missed. Each policy fires the number it states.
 func TestScheduleCatchUpPoliciesE2E(t *testing.T) {

@@ -4045,7 +4045,7 @@ components:
         properties: {max: {const: 0}}
     Schedule:
       type: object
-      required: [scheduleId, tenantId, name, spec, version, nextRunAt, createdAt, updatedAt]
+      required: [scheduleId, tenantId, name, spec, version, createdAt, updatedAt]
       properties:
         scheduleId:
           description: The tenant and the name, with a dot between them.
@@ -4060,7 +4060,7 @@ components:
           type: integer
           minimum: 1
         nextRunAt:
-          description: The next slot. While the schedule is paused it is `0001-01-01T00:00:00Z`.
+          description: The next slot. A schedule that is paused, or whose rule has no slot left, has none.
           type: string
           format: date-time
         lastRunAt:
