@@ -542,9 +542,10 @@ paths:
         Returns a finished task with its result. It needs the token of a producer
         or of a worker, and no scope.
 
-        A task can be dead-lettered without a result of its worker, because its
-        last attempt was given back or its lease ran out. The answer then says how
-        it ended: `FAILED`, the `error` and the time, as its webhook gets them.
+        A task can end without a result of its worker: somebody cancels it, or it is
+        dead-lettered because its last attempt was given back or its lease ran out.
+        The answer then says how it ended: the `status`, the `error` and the time, as
+        its webhook gets them.
 
         `404` means one of two things: the tenant has no such task
         (`task_not_found`), or the task has not ended (`not_found`).
@@ -555,9 +556,9 @@ paths:
         - name: waitSeconds
           in: query
           description: |
-            How long to wait for a result before the answer is `not_found`. The
-            server waits for 60 seconds at most, and not at all for a value that
-            is not a positive number.
+            How long to wait for the end of the task before the answer is
+            `not_found`. The server waits for 60 seconds at most, and not at all for
+            a value that is not a positive number.
           schema: {type: integer, minimum: 0, default: 0}
           example: 30
       responses:
@@ -2530,8 +2531,10 @@ components:
           example: {error: task_not_found, message: no such task}
     ResultNotFound:
       description: |
-        - `task_not_found`: the tenant of the token has no such task.
-        - `not_found`: the task has no result yet.
+        - `task_not_found`: the tenant of the token has no such task. A task with
+          `expiresAt` leaves nothing behind when it is completed or cancelled, or
+          when that time passes, and gets this answer from then on.
+        - `not_found`: the task has not ended.
       headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
       content:
         application/json:

@@ -159,9 +159,9 @@ can take the place of the page. **Correct**: single statements are wrong.
   - ending (L13, L39), attempts (L31), owner (L19, L41), ring (L47), shards (L17).
 - [ ] [Tasks and Results](https://github.com/osvaldoandrade/codeq/wiki/Concepts-Tasks-And-Results).
   Replace.
-  - L109: a task that failed without a result of a worker never gets one, and
-    `GET .../result` keeps answering `404`. Read the `status` of the task. With
-    `waitSeconds` the request waits for the result.
+  - L109: `GET .../result` answers for every task that has ended, also when no worker
+    sent a result, and with `404` until then. With `waitSeconds` the request waits for
+    the end of the task.
   - L45, L49, L98: the server writes artifacts to files on the node that took the
     result, and a body has 1 MiB at most. For more, the worker uploads the file and
     sends its `url`. The `name` of an artifact in the body is a path that stays with

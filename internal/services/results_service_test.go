@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"reflect"
 	"testing"
 	"time"
 
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
+	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/internal/testutil/metric"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -76,6 +78,49 @@ func TestResultsServiceGetResultNotFound(t *testing.T) {
 	}
 	if got == nil || got.ID != task.ID {
 		t.Errorf("the task without a result = %+v, want it returned with the error", got)
+	}
+}
+
+// withoutResult is a store with one task, whose result it does not find.
+type withoutResult struct {
+	repository.ResultRepository
+	task domain.Task
+}
+
+func (s withoutResult) GetTaskAndResult(context.Context, string) (*domain.Task, *domain.ResultRecord, error) {
+	return &s.task, nil, domain.ErrNotFound
+}
+
+// TestATaskThatEndedWithoutAResultSaysHow: the task is all there is to say how it
+// ended. One that had a result is just being removed.
+func TestATaskThatEndedWithoutAResultSaysHow(t *testing.T) {
+	ended := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		status    domain.TaskStatus
+		resultKey string
+		found     bool
+	}{
+		{domain.StatusPending, "", false},
+		{domain.StatusInProgress, "", false},
+		{domain.StatusFailed, "", true},
+		{domain.StatusCancelled, "", true},
+		{domain.StatusCompleted, "codeq:results", false},
+	} {
+		task := domain.Task{ID: "t", Status: tc.status, Error: "why", FinishedAt: &ended, ResultKey: tc.resultKey}
+		svc := NewResultsService(withoutResult{task: task}, nil, nil, slog.Default(), time.Now, time.UTC)
+		result, got, err := svc.Get(context.Background(), task.ID)
+		if got == nil || got.ID != task.ID {
+			t.Errorf("%s: the task is %v", tc.status, got)
+		}
+		if !tc.found {
+			if result != nil || !errors.Is(err, domain.ErrNotFound) {
+				t.Errorf("%s: %v, %v; want %v", tc.status, result, err, domain.ErrNotFound)
+			}
+			continue
+		}
+		if want := (domain.ResultRecord{TaskID: task.ID, Status: tc.status, Error: "why", CompletedAt: ended}); err != nil || !reflect.DeepEqual(*result, want) {
+			t.Errorf("%s: %+v, %v; want %+v", tc.status, result, err, want)
+		}
 	}
 }
 

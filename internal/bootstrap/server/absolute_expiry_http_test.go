@@ -4,6 +4,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 const (
@@ -222,6 +224,44 @@ func TestAbsoluteExpiryHTTPKeepsLargeJSONNumbersSingleAndBatch(t *testing.T) {
 		}
 	}
 	s.expect(s.call(http.MethodPost, pathTasks, publish, map[string]any{keyCommand: logsTestTopic, keyPayload: nil, logsExpiryKey: time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)}), http.StatusBadRequest, "", "null payload")
+}
+
+// TestAWaiterHearsThatATaskWithADeadlineIsGone: such a task leaves nothing
+// behind when it ends (ADR 0012), so there is no status to answer with. Whoever
+// waits for its result hears then that there is no such task, and not only when
+// the time to wait is up.
+func TestAWaiterHearsThatATaskWithADeadlineIsGone(t *testing.T) {
+	const command, patience = "deadline-awaited", 30 * time.Second
+	s := newBindingSuite(t, true)
+	s.absoluteTopic(command)
+	for id, task := range map[string]struct {
+		lifetime time.Duration
+		end      func(id string) // nil: its time passes
+	}{
+		"its-time-passes": {lifetime: 5 * time.Second},
+		"cancelled":       {lifetime: 30 * time.Minute, end: func(id string) { s.withdraw(id, withdrawn) }},
+		"completed": {lifetime: 30 * time.Minute, end: func(id string) {
+			s.deliver(command, id, 1, 0)
+			done := map[string]any{keyStatus: statusCompleted, keyResult: okResult}
+			s.expect(s.call(http.MethodPost, pathTasks+"/"+id+"/result", staticWorkerTok, done), http.StatusOK, "", "complete")
+		}},
+	} {
+		s.accountedTask(command, map[string]any{fwdTaskID: id, logsExpiryKey: time.Now().Add(task.lifetime).UTC().Format(time.RFC3339Nano)})
+		path, start := pathTasks+"/"+id+"/result", time.Now()
+		answer := make(chan apiResult, 1)
+		go func() {
+			defer close(answer)
+			answer <- s.call(http.MethodGet, fmt.Sprintf("%s?waitSeconds=%d", path, int(patience.Seconds())), staticProducerTok, nil)
+		}()
+		if task.end != nil {
+			s.expect(s.call(http.MethodGet, path, staticProducerTok, nil), http.StatusNotFound, "not_found", id+", before the end")
+			task.end(id)
+		}
+		s.expect(<-answer, http.StatusNotFound, domain.ErrTaskNotFound.Code, id+", to whoever waits")
+		if waited := time.Since(start); waited >= patience {
+			t.Errorf("%s: the answer came after %s, when the time to wait was up", id, waited)
+		}
+	}
 }
 
 func newAbsoluteExpiryServer(t *testing.T, budget int) *httptest.Server {

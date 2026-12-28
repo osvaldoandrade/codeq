@@ -367,15 +367,21 @@ func TestExpiredLastLeaseCallsTheWebhook(t *testing.T) {
 }
 
 // TestAWaiterForTheResultHearsOfTheDeadLetter: a task whose last delivery came
-// back gets no result from a worker. Whoever waits for one is told how the task
-// ended, as soon as it has, and whoever asks later is told the same.
+// back, or whose last lease ran out, gets no result from a worker. Whoever waits
+// for one is told how the task ended, as soon as it has, and whoever asks later is
+// told the same.
 func TestAWaiterForTheResultHearsOfTheDeadLetter(t *testing.T) {
 	const command = "dead-letter-awaited"
 	hooks, hookURL := newCallbacks(t)
 	s := newBindingSuite(t)
-	for reason, nack := range map[string]map[string]any{
-		"boom":          {keyReason: "boom"},
-		"NOT_RETRYABLE": {"retryable": false},
+	for reason, end := range map[string]func(id string){
+		"boom": func(id string) {
+			s.giveBack("nack", id, map[string]any{keyReason: "boom"}, `{"status":"dlq","delaySeconds":0}`)
+		},
+		"NOT_RETRYABLE": func(id string) {
+			s.giveBack("nack", id, map[string]any{"retryable": false}, `{"status":"dlq","delaySeconds":0}`)
+		},
+		"LEASE_EXPIRED": s.letLeaseEnd,
 	} {
 		id := s.accountedTask(command, map[string]any{keyMaxAttempts: 1, keyWebhook: hookURL})
 		s.deliver(command, id, 1, 0)
@@ -386,7 +392,7 @@ func TestAWaiterForTheResultHearsOfTheDeadLetter(t *testing.T) {
 			defer close(answer)
 			answer <- s.call(http.MethodGet, path+"?waitSeconds=30", staticProducerTok, nil)
 		}()
-		s.giveBack("nack", id, nack, `{"status":"dlq","delaySeconds":0}`)
+		end(id)
 		waited := <-answer
 		s.expect(waited, http.StatusOK, "", "wait for the result")
 		if later := s.call(http.MethodGet, path, staticProducerTok, nil); later.raw != waited.raw {
