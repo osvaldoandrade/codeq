@@ -13,12 +13,18 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
 )
 
+// nodePrefix has the routes on which a node asks another one for its part in a
+// change of the cluster. The action is the request of the operator behind that.
+const nodePrefix = adminPrefix + "cluster/node"
+
 // adminWrites returns the registered writes that are for the audit trail: all of
-// them under the administrative prefix, and elsewhere what adminActions names.
+// them under the administrative prefix but not under nodePrefix, and there and
+// elsewhere what adminActions names.
 func adminWrites(routes gin.RoutesInfo) gin.RoutesInfo {
 	return slices.DeleteFunc(slices.Clone(routes), func(route gin.RouteInfo) bool {
 		named := adminActions[route.Path][route.Method] != ""
-		return route.Method == http.MethodGet || !named && !strings.HasPrefix(route.Path, adminPrefix)
+		ofAdministrators := strings.HasPrefix(route.Path, adminPrefix) && !strings.HasPrefix(route.Path, nodePrefix)
+		return route.Method == http.MethodGet || !named && !ofAdministrators
 	})
 }
 
@@ -83,7 +89,7 @@ func documentedActions(t *testing.T) (map[audit.Action]string, []audit.Action) {
 		}
 	}
 	rows, order := map[audit.Action]string{}, []audit.Action{}
-	for _, row := range regexp.MustCompile("(?m)^\\| `([a-z.]+)` \\| `[A-Z]+ /.*$").FindAllStringSubmatch(string(raw), -1) {
+	for _, row := range regexp.MustCompile("(?m)^\\| `([a-z._]+)` \\| `[A-Z]+ /.*$").FindAllStringSubmatch(string(raw), -1) {
 		rows[audit.Action(row[1])], order = row[0], append(order, audit.Action(row[1]))
 	}
 	return rows, order
@@ -98,6 +104,9 @@ func TestDocumentedActions(t *testing.T) {
 	}
 	param := regexp.MustCompile(`:(\w+)`)
 	for path, actions := range adminActions {
+		if strings.HasPrefix(path, nodePrefix) {
+			continue // no request of a client
+		}
 		for method, action := range actions {
 			if request := "`" + method + " " + param.ReplaceAllString(path, "{$1}") + "`"; !strings.Contains(rows[action], request) {
 				t.Errorf("docs/audit.md does not say that %s is %s: %s", action, request, rows[action])

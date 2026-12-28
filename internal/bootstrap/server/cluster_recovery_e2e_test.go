@@ -35,6 +35,7 @@ func TestAClusterGoesOnWithoutItsQuorum(t *testing.T) {
 		_, _ = fmt.Fprintf(w, `{"nodeId":"node-2","clusterId":%q}`, cluster)
 	})
 	two.handler.Store(isBack)
+	unwritten := counterValue(t, "codeq_audit_write_failures_total")
 	if status, answer, _ := c.leaveBehind(one, two.id); status != http.StatusConflict || !strings.Contains(answer, "it answers at "+two.server.URL) {
 		t.Fatalf("a node that answers is left behind: %d %s", status, answer)
 	}
@@ -45,6 +46,11 @@ func TestAClusterGoesOnWithoutItsQuorum(t *testing.T) {
 			outcome.Recovery.Restart != one.id || !slices.Contains(outcome.Recovery.Lost, lost.id) || !slices.Contains(outcome.Recovery.Stay, one.id) {
 			t.Fatalf("leave %s behind: %d %s", lost.id, status, answer)
 		}
+	}
+	// Without a leader there is no audit trail, so the log has the refusal and both
+	// orders.
+	if got := counterValue(t, "codeq_audit_write_failures_total") - unwritten; got != 3 {
+		t.Errorf("%v audit records could not be written, want 3", got)
 	}
 	if status, answer := c.operate(one, http.MethodDelete, pathMembers+"/"+two.id, nil, nil); status != http.StatusServiceUnavailable {
 		t.Errorf("a removal without force = %d %s", status, answer)

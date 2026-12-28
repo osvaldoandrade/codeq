@@ -46,7 +46,7 @@ service the ones it needs: a service that manages schedules needs
 | `codeq:dlq:manage` | `POST /v1/codeq/admin/tasks/{id}/requeue`<br>`DELETE /v1/codeq/admin/tasks/{id}`<br>`POST /v1/codeq/admin/queues/{command}/dlq/requeue`<br>`POST /v1/codeq/admin/tasks/cleanup` |
 | `codeq:tasks:cancel` | `POST /v1/codeq/tasks/{id}/cancel`, also for the tasks the token may not create |
 | `codeq:topics:manage` | `PUT /v1/codeq/admin/topics/{topicName}`<br>`GET /v1/codeq/admin/topics/{topicName}`<br>`DELETE /v1/codeq/admin/topics/{topicName}`<br>`GET /v1/codeq/admin/queues/{command}` |
-| `codeq:operator` | `GET /v1/codeq/admin/queues?allTenants=true`<br>`GET /v1/codeq/admin/audit?allTenants=true`<br>`GET /v1/codeq/admin/cluster/members`<br>`POST /v1/codeq/admin/cluster/members`<br>`DELETE /v1/codeq/admin/cluster/members/{id}`<br>`POST /v1/codeq/admin/cluster/transfer`<br>`GET /v1/codeq/admin/cluster/node`<br>`POST /v1/codeq/admin/cluster/node/welcome`<br>`POST /v1/codeq/admin/cluster/node/groups/{group}` |
+| `codeq:operator` | `GET /v1/codeq/admin/queues?allTenants=true`<br>`GET /v1/codeq/admin/audit?allTenants=true`<br>`GET /v1/codeq/admin/cluster/members`<br>`POST /v1/codeq/admin/cluster/members`<br>`DELETE /v1/codeq/admin/cluster/members/{id}`<br>`POST /v1/codeq/admin/cluster/transfer`<br>`GET /v1/codeq/admin/cluster/node`<br>`POST /v1/codeq/admin/cluster/node/welcome`<br>`POST /v1/codeq/admin/cluster/node/groups/{group}`<br>`POST /v1/codeq/admin/cluster/node/transferred` |
 
 `codeq:admin` opens every route of this table except the ones of
 `codeq:operator`. The claim `role` with the value `ADMIN` does the same.

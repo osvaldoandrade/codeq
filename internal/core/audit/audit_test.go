@@ -28,11 +28,11 @@ func openTest(kept bool) *Entry {
 }
 
 func TestActionsAreUniqueDottedNames(t *testing.T) {
-	name := regexp.MustCompile(`^[a-z]+(\.[a-z]+)+$`)
+	name := regexp.MustCompile(`^[a-z]+(\.[a-z]+(_[a-z]+)*)+$`)
 	seen := map[Action]bool{}
 	for _, action := range Actions() {
 		if !name.MatchString(string(action)) || seen[action] {
-			t.Errorf("action %q is not unique or not lowercase words joined by dots", action)
+			t.Errorf("action %q is not unique or not lowercase words joined by dots and underscores", action)
 		}
 		seen[action] = true
 	}
@@ -63,6 +63,7 @@ func TestCloseDecidesWhatTheTrailSays(t *testing.T) {
 	absent := func(e *Entry) { e.Versions(0, 0); commit(e) }
 	cannotStage := func(e *Entry) { e.Stage(func(Record) error { return errors.New("no room") }); e.Applied() }
 	count := func(n int) func(*Entry) { return func(e *Entry) { e.Count("requeued", n) } }
+	handOn := func(e *Entry) { count(64)(e); e.HandedOn() }
 
 	for _, tc := range []struct {
 		name    string
@@ -103,6 +104,7 @@ func TestCloseDecidesWhatTheTrailSays(t *testing.T) {
 		{"ran on the leader", nothing, relayed, Silent, ""},
 		{"ran on the leader after a refused batch here", stage, relayed, Silent, ""},
 		{"ran here in part, then on the leader", count(64), relayed, Owed, Partial},
+		{"begun here, and another node has the record of all of it", handOn, success, Silent, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			entry := openTest(true)
@@ -154,6 +156,7 @@ func TestEveryErrorCodeIsARefusalOrAStop(t *testing.T) {
 		domain.ErrTaskInProgress, domain.ErrTaskNotInProgress, domain.ErrTaskAlreadyFinished, domain.ErrTaskNotInDLQ, domain.ErrCancelNotRequested,
 		domain.ErrIdempotencyConflict, domain.ErrTaskIDConflict, domain.ErrTopicInUse, domain.ErrTaskExpired,
 		domain.ErrValidationFailed, domain.ErrStorageCapacity, domain.ErrAbsoluteExpiryCapacity, domain.ErrQueueFull, domain.ErrQuotaExceeded,
+		domain.ErrMemberRefused, domain.ErrQuorumAtRisk,
 	}
 	classes := map[string]ending{domain.ErrOutcomeUnknown.Code: unsure}
 	for _, e := range refusals {
@@ -196,6 +199,12 @@ func TestAnEntryNotesFacts(t *testing.T) {
 		t.Errorf("detail %s", got)
 	}
 
+	named := openTest(true)
+	named.Target("node-4")
+	if record, _ := named.Close(Answer{}); record.Target != "node-4" {
+		t.Errorf("the target is %q, want the one that was noted", record.Target)
+	}
+
 	refused := openTest(true)
 	refused.Versions(3, 4)
 	if record, _ := refused.Close(Answer{Code: domain.ErrTopicInUse.Code}); record.VersionBefore != 3 || record.VersionAfter != 0 {
@@ -234,8 +243,10 @@ func TestTheContextCarriesTheEntry(t *testing.T) {
 		t.Fatalf("a context without an entry gave %+v", none)
 	}
 	// Code that also runs without an administrator notes facts all the same.
+	none.Target("t")
 	none.Unchanged()
 	none.Applied()
+	none.HandedOn()
 	none.Versions(1, 2)
 	none.Count("n", 1)
 	none.Flag("f", true)
@@ -253,6 +264,9 @@ func TestTextsAreBounded(t *testing.T) {
 	entry.Text("reason", long)
 	record, _ := entry.Close(Answer{})
 	reason, _ := record.Detail["reason"].(string)
+	noted := openTest(true)
+	noted.Target(long)
+	late, _ := noted.Close(Answer{})
 	for name, tc := range map[string]struct {
 		text  string
 		limit int
@@ -261,6 +275,8 @@ func TestTextsAreBounded(t *testing.T) {
 		"target":    {record.Target, maxNameLength},
 		"requestId": {record.RequestID, maxRequestIDLength},
 		"reason":    {reason, maxTextLength},
+
+		"target that is noted later": {late.Target, maxNameLength},
 	} {
 		if n := utf8.RuneCountInString(tc.text); n != tc.limit || !utf8.ValidString(tc.text) || !strings.HasSuffix(tc.text, "é"+ellipsis) {
 			t.Errorf("%s has %d characters and ends in %q, want %d and a mark for the cut", name, n, tc.text[len(tc.text)-8:], tc.limit)

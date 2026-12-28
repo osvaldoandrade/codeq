@@ -4,8 +4,13 @@ import (
 	"context"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	core "github.com/osvaldoandrade/codeq/internal/core/membership"
 )
+
+// eventWithoutAudit marks the log of a node that has moved the leadership and
+// found nobody to keep the audit record of that.
+const eventWithoutAudit = "codeq_transfer_without_audit_record"
 
 // Add makes a node a voting member of every group. by is who asks for it, and
 // within how long the new member may take to catch up. The node waits for it
@@ -21,6 +26,9 @@ func (s *Service) Add(ctx context.Context, m core.Member, by string, within time
 	if err := m.Validate(); err != nil {
 		return core.Outcome{}, err
 	}
+	entry := audit.FromContext(ctx)
+	entry.Target(m.ID)
+	entry.Text(audit.DetailRaftAddr, m.RaftAddr)
 	c := change{event: eventAdded, done: "a node is a member of the cluster now", member: m.ID, by: by}
 	return s.run(ctx, within, c, func(ctx context.Context, o *operation) (core.Outcome, error) {
 		addrs, err := o.addresses(m)
@@ -125,7 +133,7 @@ func (o *operation) record(ctx context.Context, m core.Member, first core.Group)
 	if records[m.ID] == m {
 		return nil
 	}
-	o.changed = true
+	o.touch(ctx, 0)
 	return o.put(ctx, m)
 }
 
@@ -184,6 +192,7 @@ func (o *operation) awaitState(ctx context.Context, m core.Member) error {
 // leadership over first. If the operation stops half way, the same request goes
 // on from there, and Add puts the node back.
 func (s *Service) Remove(ctx context.Context, id, by string, force bool) (core.Outcome, error) {
+	audit.FromContext(ctx).Flag(audit.DetailForce, force)
 	c := change{event: eventRemoved, done: "a node is no member of the cluster any more", member: id, by: by}
 	return s.run(ctx, ChangeTimeout, c, func(ctx context.Context, o *operation) (core.Outcome, error) {
 		self := o.Groups.Self()
@@ -234,7 +243,7 @@ func (o *operation) forget(ctx context.Context, id string) error {
 	if _, found := records[id]; !found {
 		return nil
 	}
-	o.changed = true
+	o.touch(ctx, 0)
 	return o.insist(ctx, func() (bool, error) {
 		err := o.lead.Delete(ctx, id)
 		return err == nil, err
@@ -264,7 +273,10 @@ func (o *operation) handOver(ctx context.Context, force bool) (core.Outcome, err
 		return core.Outcome{}, unfinished(&core.HandedOverError{To: to})
 	}
 	outcome, err := o.Nodes.Remove(ctx, addr, self, force)
-	if err != nil && passes(ctx, err) {
+	switch {
+	case err == nil:
+		audit.FromContext(ctx).HandedOn()
+	case passes(ctx, err):
 		err = unfinished(err)
 	}
 	return outcome, err
@@ -274,20 +286,49 @@ func (o *operation) handOver(ctx context.Context, force bool) (core.Outcome, err
 // that suits best when to is empty. by is who asks for it. The first group comes
 // last, because its leader directs the others.
 func (s *Service) Transfer(ctx context.Context, to, by string) (core.Outcome, error) {
+	audit.FromContext(ctx).Target(to)
 	c := change{event: eventTransferred, done: "the leadership of the cluster was transferred", member: to, by: by}
 	return s.run(ctx, ChangeTimeout, c, func(ctx context.Context, o *operation) (core.Outcome, error) {
 		to, err := o.target(ctx, to)
 		if err != nil {
 			return core.Outcome{}, err
 		}
+		audit.FromContext(ctx).Target(to)
 		transfer := func(g core.Group) (core.Next, error) { return g.ToTransfer(to) }
 		for i := o.Groups.Count() - 1; i >= 0; i-- {
 			if err := o.settle(ctx, i, core.Step{Action: core.Transfer, ID: to}, transfer); err != nil {
 				return core.Outcome{}, err
 			}
 		}
+		if to != o.Groups.Self() {
+			o.handOnRecord(ctx, to)
+		}
 		return o.outcome(to), nil
 	})
+}
+
+// handOnRecord has the node that leads every group now keep the audit record of
+// the transfer. The transfer is done, whatever comes of this. When that node does
+// not take the record, the log of this one has it.
+func (o *operation) handOnRecord(ctx context.Context, to string) {
+	done := core.Transferred{Cluster: o.cluster.ID, Groups: len(o.changed)}
+	if err := o.Nodes.Transferred(ctx, o.Address(to), done); err != nil {
+		o.Logger.WarnContext(ctx, "the new leader has not taken the audit record of the transfer", "event", eventWithoutAudit, "member", to, "err", err)
+		return
+	}
+	audit.FromContext(ctx).HandedOn()
+}
+
+// Transferred keeps the audit record of a transfer to this node, for the node that
+// has carried it out.
+func (s *Service) Transferred(ctx context.Context, t core.Transferred) (core.Outcome, error) {
+	if err := t.Check(s.Cluster().ID, s.Groups.Count()); err != nil {
+		return core.Outcome{}, err
+	}
+	entry := audit.FromContext(ctx)
+	entry.Target(s.Groups.Self())
+	entry.Count(audit.DetailGroups, t.Groups)
+	return core.Outcome{ID: s.Groups.Self(), Groups: s.Groups.Count(), Changed: true}, nil
 }
 
 // target returns the member that is to lead every group. It is the one that was

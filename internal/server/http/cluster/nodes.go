@@ -14,14 +14,15 @@ import (
 
 // Where the server has the routes that a node asks another one on.
 const (
-	membersPath = "/v1/codeq/admin/cluster/members"
-	nodePath    = "/v1/codeq/admin/cluster/node"
-	welcomePath = nodePath + "/welcome"
-	groupsPath  = nodePath + "/groups"
+	membersPath     = "/v1/codeq/admin/cluster/members"
+	nodePath        = "/v1/codeq/admin/cluster/node"
+	welcomePath     = nodePath + "/welcome"
+	groupsPath      = nodePath + "/groups"
+	transferredPath = nodePath + "/transferred"
 )
 
 const (
-	// questionTimeout bounds what a node answers from memory.
+	// questionTimeout bounds what a node answers from memory, or with one write.
 	questionTimeout = 5 * time.Second
 	// stepTimeout bounds one step in a group: an entry that a quorum confirms,
 	// or a leadership that arrives.
@@ -69,6 +70,13 @@ func (n Nodes) Remove(ctx context.Context, addr, id string, force bool) (outcome
 	path := membersPath + "/" + url.PathEscape(id) + "?" + forceQuery + "=" + strconv.FormatBool(force)
 	err = n.call(ctx, membersapp.ChangeTimeout, http.MethodDelete, addr, path, nil, &outcome)
 	return outcome, err
+}
+
+// Transferred has the node that leads every group now keep the audit record of the
+// transfer.
+func (n Nodes) Transferred(ctx context.Context, addr string, t membership.Transferred) error {
+	var kept membership.Outcome
+	return n.call(ctx, questionTimeout, http.MethodPost, addr, transferredPath, t, &kept)
 }
 
 func (n Nodes) call(ctx context.Context, timeout time.Duration, method, addr, path string, in, out any) error {

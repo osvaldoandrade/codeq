@@ -153,7 +153,7 @@ func SetupMappings(app *Application) {
 		// give that one up. Members that are lost for good can be left behind below
 		// the cluster version of the other routes, which cannot rise then.
 		authenticated, operator := middleware.AuthMiddleware(app.ProducerValidator, app.Config), middleware.RequireScope(auth.ScopeOperator)
-		stalled := unattached.Group("/admin/cluster/members", requireMember(app.CheckMember), authenticated, operator)
+		stalled := unattached.Group("/admin/cluster/members", requireMember(app.CheckMember), authenticated, operator, audited)
 		stalled.GET("", available, fwd.Single(), clusterHandler.Members)
 		stalled.DELETE("/:"+clusterhttp.IDParam, control, clusterHandler.RemoveLost,
 			requireMember(app.CheckServing), available, fwd.Longer(clusterhttp.ChangeTimeout), clusterHandler.Remove)
@@ -162,6 +162,7 @@ func SetupMappings(app *Application) {
 		node.GET("", clusterHandler.View)
 		node.POST("/welcome", control, clusterHandler.Welcome)
 		node.POST("/groups/:"+clusterhttp.GroupParam, control, clusterHandler.Take)
+		node.POST("/transferred", audited, control, clusterHandler.Transferred)
 	}
 }
 

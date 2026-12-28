@@ -1,6 +1,7 @@
 package membership
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -17,6 +18,28 @@ type Outcome struct {
 	// Recovery is there while the change is still to come, because the quorum is
 	// lost: the member is one of the nodes that are left behind.
 	Recovery *Planned `json:"recovery,omitempty"`
+}
+
+// Transferred tells a node that a transfer to it is done. The one that has carried
+// it out leads no group any more and cannot write, so the new leader keeps the
+// record of the action.
+type Transferred struct {
+	// Cluster is the ID of the cluster the message is for.
+	Cluster string `json:"clusterId"`
+	// Groups is how many groups the transfer has given another leader.
+	Groups int `json:"groups"`
+}
+
+// Check returns an error on a node that this cannot be about: one of another
+// cluster, or with fewer groups.
+func (t Transferred) Check(cluster string, groups int) error {
+	if t.Cluster != cluster {
+		return &MisdirectedStepError{Meant: t.Cluster, Here: cluster}
+	}
+	if t.Groups < 1 || t.Groups > groups {
+		return &InvalidMemberError{Field: "groups", Problem: fmt.Sprintf("must be a number from 1 to %d", groups)}
+	}
+	return nil
 }
 
 // Overview is who belongs to a cluster, group by group.

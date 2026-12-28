@@ -163,6 +163,16 @@ const (
 	cancelTaskRoute     = "POST /v1/codeq/tasks/:id/cancel"
 )
 
+// clusterWrites are the ones about the cluster. An administrator of a tenant
+// cannot use them. What they leave is in TestANodeJoinsUnderLoadLeadsAndLeaves
+// and TestARemovalLeavesAQuorum.
+var clusterWrites = map[string]string{
+	addsMember:    pathMembers,
+	removesMember: pathMembers + "/node-4",
+	movesLead:     pathTransfer,
+	keepsRecord:   pathAdmin + "/cluster/node/transferred",
+}
+
 // steps uses every administrative write in every way that ends differently for
 // the trail.
 func (w *auditWorld) steps(cutoff string) []auditStep {
@@ -298,6 +308,11 @@ func TestEveryAdminWriteLeavesOneRecord(t *testing.T) {
 			t.Fatalf("%s: the trail is\n%s\nwant\n%s", label, a, b)
 		}
 	}
+	for route, path := range clusterWrites {
+		sent[route] = true
+		method, _, _ := strings.Cut(route, " ")
+		w.expect(w.call(method, path, w.admin, nil), http.StatusForbidden, "", route)
+	}
 	for _, route := range adminWrites(w.engine.Routes()) {
 		if !sent[route.Method+" "+route.Path] {
 			t.Errorf("%s %s: the test does not send it; add its steps to auditWorld.steps", route.Method, route.Path)
@@ -311,14 +326,7 @@ func TestEveryAdminWriteLeavesOneRecord(t *testing.T) {
 	if got := w.trail(w.admin, ""); len(got) != len(want) {
 		t.Fatalf("a request that was not let in left a record: %+v", got[0])
 	}
-	rows, _ := documentedActions(t)
-	for _, record := range want {
-		for fact := range record.Detail {
-			if !strings.Contains(rows[record.Action], "`"+fact+"`") {
-				t.Errorf("docs/audit.md does not say that the detail of %s has %q", record.Action, fact)
-			}
-		}
-	}
+	expectDocumentedFacts(t, want)
 	w.expectNoSecretIn(data, len(want))
 
 	// The next server on the same directory reads what the first one wrote.
@@ -328,11 +336,24 @@ func TestEveryAdminWriteLeavesOneRecord(t *testing.T) {
 	}
 }
 
+// expectDocumentedFacts holds the detail of each record to the row of its action.
+func expectDocumentedFacts(t *testing.T, records []audit.Record) {
+	t.Helper()
+	rows, _ := documentedActions(t)
+	for _, record := range records {
+		for fact := range record.Detail {
+			if !strings.Contains(rows[record.Action], "`"+fact+"`") {
+				t.Errorf("docs/audit.md does not say that the detail of %s has %q", record.Action, fact)
+			}
+		}
+	}
+}
+
 // auditFields are the fields that a record may have, and auditFacts those of
 // its detail. A field that is added needs a look at what it can hold.
 var (
 	auditFields = []string{"id", "at", "tenantId", "actor", "action", "target", "requestId", "outcome", "code", "versionBefore", "versionAfter", "detail"}
-	auditFacts  = []string{"command", "taskId", "status", "paused", "reason", "state", "purged", "requeued", "deleted", "remaining", "before"}
+	auditFacts  = []string{"command", "taskId", "status", "paused", "reason", "state", "purged", "requeued", "deleted", "remaining", "before", "groups", "raftAddr", "force", "planned"}
 )
 
 // expectNoSecretIn stops the server and reads the records as they are stored.

@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	core "github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -26,8 +27,17 @@ type operation struct {
 	*Service
 	lead    Lead
 	cluster clusterversion.State
-	// changed says that the operation has changed something.
-	changed bool
+	// changed has the groups in which the operation has changed something.
+	changed map[int]bool
+}
+
+// touch notes that the operation changes something in a group. It comes before
+// the change, which may have been made although it seems to fail.
+func (o *operation) touch(ctx context.Context, group int) {
+	if !o.changed[group] {
+		o.changed[group] = true
+		audit.FromContext(ctx).Count(audit.DetailGroups, 1)
+	}
 }
 
 // change is what the log says about an operation.
@@ -36,7 +46,8 @@ type change struct {
 	member, by  string
 }
 
-// run carries out one operation, and writes to the log what became of it.
+// run carries out one operation, and writes to the log what became of it. The
+// audit trail has the entry of the request (audit.FromContext).
 func (s *Service) run(ctx context.Context, within time.Duration, c change, do func(ctx context.Context, o *operation) (core.Outcome, error)) (core.Outcome, error) {
 	ctx, cancel := context.WithTimeout(ctx, within)
 	defer cancel()
@@ -54,21 +65,23 @@ func (s *Service) run(ctx context.Context, within time.Duration, c change, do fu
 	if err := s.Available(); err != nil {
 		return core.Outcome{}, err
 	}
-	o := &operation{Service: s, lead: lead, cluster: s.Cluster()}
+	o := &operation{Service: s, lead: lead, cluster: s.Cluster(), changed: map[int]bool{}}
 	outcome, err := do(ctx, o)
 	switch {
-	case err != nil && o.changed:
+	case err != nil && len(o.changed) > 0:
 		s.Logger.WarnContext(ctx, "a change of the members of the cluster is not finished; repeat it", "event", eventUnfinished,
 			"change", c.event, "member", c.member, "by", c.by, "err", err)
 	case err == nil && outcome.Changed:
 		s.Logger.InfoContext(ctx, c.done, "event", c.event, "member", outcome.ID, "groups", outcome.Groups, "by", c.by)
+	case err == nil:
+		audit.FromContext(ctx).Unchanged()
 	}
 	return outcome, err
 }
 
 // outcome is the result of an operation that every group has.
 func (o *operation) outcome(id string) core.Outcome {
-	return core.Outcome{ID: id, Groups: o.Groups.Count(), Changed: o.changed}
+	return core.Outcome{ID: id, Groups: o.Groups.Count(), Changed: len(o.changed) > 0}
 }
 
 // insist repeats something until it is done or fails for a reason that does not
@@ -148,8 +161,7 @@ func (o *operation) settle(ctx context.Context, group int, purpose core.Step, ne
 			return true, nil
 		}
 		step.After = g.Fence
-		// Also when it fails: it may have been made all the same.
-		o.changed = true
+		o.touch(ctx, group)
 		if _, err := o.take(ctx, group, step.Step); err != nil {
 			return false, err
 		}

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
@@ -245,6 +246,31 @@ func (c *memberCluster) giveLead(group int, to *versionNode, among ...*versionNo
 	})
 }
 
+// trail returns the audit records that a node has, the oldest first, once the
+// newest is one of an action on a target.
+func (c *memberCluster) trail(on *versionNode, action audit.Action, target string) []audit.Record {
+	c.t.Helper()
+	var page audit.Page
+	wait.Until(c.t, 20*time.Second, fmt.Sprintf("the record of %s %s on %s", action, target, on.id), func() bool {
+		page = audit.Page{}
+		status, _ := c.operate(on, http.MethodGet, pathAudit+"?limit=500", nil, &page)
+		return status == http.StatusOK && len(page.Records) > 0 && page.Records[0].Action == action && page.Records[0].Target == target
+	})
+	expectDocumentedFacts(c.t, page.Records)
+	for _, r := range page.Records {
+		if r.Actor != "ops" || r.TenantID != "dev-tenant" || r.RequestID == "" {
+			c.t.Errorf("a record does not say who has sent which request: %+v", r)
+		}
+	}
+	slices.Reverse(page.Records)
+	return page.Records
+}
+
+// did is what a record says about its action.
+func did(r audit.Record) string {
+	return strings.TrimSpace(fmt.Sprintf("%s %s %v %s", r.Target, r.Outcome, r.Detail, r.Code))
+}
+
 // A fourth node joins under load. The logs of the others do not reach back to the
 // beginning, so it needs a snapshot of every group. Then it leads, and the nodes
 // that know it from its record only forward to it. In the end it removes itself.
@@ -306,6 +332,21 @@ func TestANodeJoinsUnderLoadLeadsAndLeaves(t *testing.T) {
 				t.Errorf("the repeated removal is %+v", again)
 			}
 			l.expectKept(t, c.leaderOf(0, c.nodes...))
+
+			// Each change has left one record, on whichever node it has ended. Only a
+			// transfer was asked for as often as an election got in its way.
+			trail := c.trail(two, audit.ClusterMemberRemove, four.id)
+			added, transferred, removed := trail[0], trail[1:len(trail)-1], trail[len(trail)-1]
+			if want := "node-4 succeeded map[groups:2 raftAddr:" + memberOf(four).RaftAddr + "]"; added.Action != audit.ClusterMemberAdd || did(added) != want {
+				t.Errorf("the trail begins with %+v, want %s", added, want)
+			}
+			if want := "node-4 succeeded map[force:false groups:2]"; did(removed) != want {
+				t.Errorf("the trail ends with %+v, want %s", removed, want)
+			}
+			if !slices.ContainsFunc(transferred, func(r audit.Record) bool { return r.Outcome == audit.Succeeded }) ||
+				slices.ContainsFunc(transferred, func(r audit.Record) bool { return r.Action != audit.ClusterTransfer || r.Target != four.id }) {
+				t.Errorf("between the two the trail has %+v, want the transfer to node-4", transferred)
+			}
 		})
 	}
 }
@@ -370,6 +411,10 @@ func TestARemovalLeavesAQuorum(t *testing.T) {
 	c.expectMembers(one, one)
 	refused(one, one.id, "?force=true", "node-1 is the only voter")
 	c.waitWrites()
+	trail := c.trail(one, audit.ClusterMemberRemove, one.id)
+	if last := trail[len(trail)-1]; did(last) != "node-1 refused map[force:true] quorum_at_risk" {
+		t.Errorf("the refusal has left %+v", last)
+	}
 }
 
 // A transfer hands over what an election would have to decide after a timeout.

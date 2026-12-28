@@ -96,6 +96,7 @@ const (
 	movesLead      = "POST /v1/codeq/admin/cluster/transfer"
 	takesStep      = "POST /v1/codeq/admin/cluster/node/groups/:group"
 	welcomesMember = "POST /v1/codeq/admin/cluster/node/welcome"
+	keepsRecord    = "POST /v1/codeq/admin/cluster/node/transferred"
 )
 
 // goesOn reports whether a route changes the members. That takes many writes,
@@ -337,8 +338,10 @@ func TestReplicationFailuresAreNeverTheClientsFault(t *testing.T) {
 		}
 		for _, route := range app.engine.Routes() {
 			key := route.Method + " " + route.Path
-			// A node that is welcomed remembers that in its own directory only.
-			if route.Method == http.MethodGet || key == welcomesMember {
+			// A node that is welcomed remembers that in its own directory only. The
+			// other one writes nothing but an audit record, and no request fails for
+			// the want of that.
+			if route.Method == http.MethodGet || key == welcomesMember || key == keepsRecord {
 				continue
 			}
 			write, known := app.writes[key]

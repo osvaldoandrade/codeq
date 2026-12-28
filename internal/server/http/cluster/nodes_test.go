@@ -27,6 +27,7 @@ func serve(t *testing.T, service Service) string {
 	e.GET(nodePath, h.View)
 	e.POST(welcomePath, h.Welcome)
 	e.POST(groupsPath+"/:"+GroupParam, h.Take)
+	e.POST(transferredPath, h.Transferred)
 	srv := httptest.NewServer(e)
 	t.Cleanup(srv.Close)
 	return srv.URL
@@ -65,6 +66,11 @@ func TestNodesAskEachOther(t *testing.T) {
 		}
 	}
 
+	done := membership.Transferred{Cluster: "c", Groups: 2}
+	if err := nodes.Transferred(ctx, addr, done); err != nil || service.got.moved != done {
+		t.Errorf("transferred: %v after %+v", err, service.got)
+	}
+
 	service.err = &membership.NotTakenError{Group: 3, Cause: errors.New("configuration changed since 7")}
 	if group, err := nodes.Take(ctx, addr, 3, step); domain.CodeOf(err) != domain.ErrLeaderUnavailable.Code || !strings.Contains(err.Error(), "configuration changed since 7") || group.Leader != "" {
 		t.Errorf("a step that is not taken: %+v, %v", group, err)
@@ -98,6 +104,7 @@ func TestEveryQuestionEnds(t *testing.T) {
 		"welcome": {func() error { _, err := nodes.Welcome(t.Context(), "", membership.Welcome{}); return err }, 5 * time.Second},
 		"take":    {func() error { _, err := nodes.Take(t.Context(), "", 0, membership.Step{}); return err }, 15 * time.Second},
 		"remove":  {func() error { _, err := nodes.Remove(t.Context(), "", "n4", false); return err }, 30 * time.Second},
+		"moved":   {func() error { return nodes.Transferred(t.Context(), "", membership.Transferred{}) }, 5 * time.Second},
 	} {
 		if err := tc.ask(); err != nil || given <= tc.max-2*time.Second || given > tc.max {
 			t.Errorf("%s may take %v, %v; want %v", name, given, err, tc.max)

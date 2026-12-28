@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	core "github.com/osvaldoandrade/codeq/internal/core/membership"
 )
 
@@ -48,6 +49,8 @@ func (s *Service) lostQuorum() ([]core.Stalled, error) {
 
 // leaveBehind adds a member to those that this node goes on without.
 func (s *Service) leaveBehind(ctx context.Context, id, by string, groups []core.Stalled) (core.Outcome, error) {
+	entry := audit.FromContext(ctx)
+	entry.Flag(audit.DetailForce, true)
 	earlier, err := s.Groups.Recovery()
 	if err != nil {
 		return core.Outcome{}, err
@@ -57,6 +60,9 @@ func (s *Service) leaveBehind(ctx context.Context, id, by string, groups []core.
 		return core.Outcome{}, err
 	}
 	outcome := core.Outcome{ID: id, Groups: s.Groups.Count(), Changed: changed}
+	if !changed {
+		entry.Unchanged()
+	}
 	if !next.Leaves(id) {
 		return outcome, nil
 	}
@@ -66,6 +72,7 @@ func (s *Service) leaveBehind(ctx context.Context, id, by string, groups []core.
 	if err := s.Groups.Plan(next); err != nil {
 		return core.Outcome{}, err
 	}
+	entry.Flag(audit.DetailPlanned, true)
 	outcome.Recovery = s.toCome(next, groups)
 	s.Logger.WarnContext(ctx, "the quorum is lost; this node goes on without the lost members when it starts the next time",
 		"event", eventRecoveryPlanned, "lost", next.Lost, "stay", outcome.Recovery.Stay, "by", by)

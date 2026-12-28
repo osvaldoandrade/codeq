@@ -332,6 +332,8 @@ The commands use these routes of the HTTP API. They need the scope `codeq:operat
 | `DELETE /v1/codeq/admin/cluster/members/{id}` | Removes a node. `?force=true` is `--force`. |
 | `POST /v1/codeq/admin/cluster/transfer` with `{"to": "node-2"}` or without a body | Moves the leadership. |
 
+A change leaves a record in the [audit trail](audit.md#actions).
+
 A change answers `200` with `{"id": "node-4", "groups": 4, "changed": true}`. `changed`
 is `false` when there was nothing to do. A forced removal without a quorum answers
 `202`, and `recovery` says what comes with the next start.

@@ -1,6 +1,6 @@
 // Package cluster exposes the members of a Raft cluster over HTTP (ADR 0023):
 // four routes for an operator, which the leader of the first shard group
-// answers, and three about one node, which that node answers itself. The leader
+// answers, and four about one node, which that node answers itself. The leader
 // asks them of the others when it carries out what the operator wants.
 package cluster
 
@@ -54,6 +54,7 @@ type Service interface {
 	View(ctx context.Context) (membership.Node, error)
 	Welcome(ctx context.Context, w membership.Welcome) (membership.Node, error)
 	Take(ctx context.Context, group int, step membership.Step) (membership.Group, error)
+	Transferred(ctx context.Context, t membership.Transferred) (membership.Outcome, error)
 }
 
 var errNoCluster = domain.ErrFeatureUnavailable.Withf("this node runs without raft.enabled and has no other members")
@@ -220,6 +221,17 @@ func (h *Handler) Take(c *gin.Context) {
 	}
 	group, err := h.service.Take(leaderforward.WithCaller(c), number, step)
 	answerItself(c, group, err)
+}
+
+// Transferred keeps the audit record of a transfer to this node.
+func (h *Handler) Transferred(c *gin.Context) {
+	var t membership.Transferred
+	if err := decode(c, &t, lenient); err != nil {
+		apierror.Write(c, apierror.Body(err))
+		return
+	}
+	outcome, err := h.service.Transferred(leaderforward.WithCaller(c), t)
+	answerItself(c, outcome, err)
 }
 
 // strictness says what happens to a field that a body has and this build does

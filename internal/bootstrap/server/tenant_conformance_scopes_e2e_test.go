@@ -85,6 +85,7 @@ var routeScopes = map[string][]string{
 	"GET /v1/codeq/admin/cluster/node":                {auth.ScopeOperator},
 	"POST /v1/codeq/admin/cluster/node/welcome":       {auth.ScopeOperator},
 	"POST /v1/codeq/admin/cluster/node/groups/:group": {auth.ScopeOperator},
+	"POST /v1/codeq/admin/cluster/node/transferred":   {auth.ScopeOperator},
 }
 
 // forOperators reports whether a row is about the installation and not about a

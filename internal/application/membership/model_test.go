@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	core "github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -30,6 +31,9 @@ var (
 	errFollower = domain.ErrLeaderUnavailable.Withf("this node does not lead the group")
 )
 
+// handOnCall is the call that comes after a transfer.
+const handOnCall = "transferred"
+
 // model is a cluster in memory. With the members of its groups it does what
 // Raft does: a change needs a quorum and the configuration it was decided on.
 // There is no log to read, only how long it is.
@@ -46,6 +50,9 @@ type model struct {
 	settings map[string]string
 	// available is what the cluster version says about member records.
 	available error
+	// trail has the audit records in the order they were written, and unwritten
+	// those of nodes that led no group at the end of their action.
+	trail, unwritten []string
 }
 
 type modelGroup struct {
@@ -676,10 +683,46 @@ func (n modelNodes) Take(ctx context.Context, addr string, group int, step core.
 	return after, err
 }
 
+func (n modelNodes) Transferred(ctx context.Context, addr string, t core.Transferred) error {
+	return n.ask(handOnCall, addr, func(target *Service) error {
+		return n.m.recorded(ctx, target, audit.ClusterTransfer, "", func(ctx context.Context) error {
+			_, err := target.Transferred(ctx, t)
+			return err
+		})
+	})
+}
+
 func (n modelNodes) Remove(ctx context.Context, addr, id string, force bool) (outcome core.Outcome, err error) {
-	err = n.ask("remove "+id, addr, func(target *Service) (err error) {
-		outcome, err = target.Remove(ctx, id, "", force)
-		return err
+	err = n.ask("remove "+id, addr, func(target *Service) error {
+		return n.m.recorded(ctx, target, audit.ClusterMemberRemove, id, func(ctx context.Context) (err error) {
+			outcome, err = target.Remove(ctx, id, "", force)
+			return err
+		})
 	})
 	return outcome, err
+}
+
+// recorded runs the request of an action on a node behind the audit trail, as the
+// server does. Only a node that leads a group can write the record.
+func (m *model) recorded(ctx context.Context, on *Service, action audit.Action, target string, run func(ctx context.Context) error) error {
+	entry := audit.Open(audit.Subject{Action: action, Target: target}, true, time.Now)
+	err := run(audit.NewContext(ctx, entry))
+	record, verdict := entry.Close(audit.Answer{Code: domain.CodeOf(err)})
+	if verdict == audit.Silent {
+		return err
+	}
+	words := []string{string(record.Action), record.Target, string(record.Outcome)}
+	if record.Code != "" {
+		words = append(words, record.Code)
+	}
+	for _, name := range slices.Sorted(maps.Keys(record.Detail)) {
+		words = append(words, fmt.Sprintf("%s=%v", name, record.Detail[name]))
+	}
+	line := strings.Join(words, " ")
+	if slices.Contains(m.leaders(), on.Groups.Self()) {
+		m.trail = append(m.trail, line)
+	} else {
+		m.unwritten = append(m.unwritten, line)
+	}
+	return err
 }

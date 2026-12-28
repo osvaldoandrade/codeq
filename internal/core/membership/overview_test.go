@@ -69,3 +69,28 @@ func TestNewOverview(t *testing.T) {
 		t.Errorf("members = %q", got)
 	}
 }
+
+// Whoever has the token of an operator can send this message, so a node believes
+// no more of it than what can have happened.
+func TestWhichTransferANodeKeepsARecordOf(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		t    Transferred
+		want string
+	}{
+		{"one group", Transferred{Cluster: "c", Groups: 1}, ""},
+		{"every group", Transferred{Cluster: "c", Groups: 4}, ""},
+		{"no group", Transferred{Cluster: "c"}, "'groups' must be a number from 1 to 4"},
+		{"more groups than there are", Transferred{Cluster: "c", Groups: 5}, "'groups' must be a number from 1 to 4"},
+		{"another cluster", Transferred{Cluster: "d", Groups: 1}, `the step is for cluster "d" and this node belongs to cluster "c"`},
+	} {
+		got := ""
+		if err := tc.t.Check("c", 4); err != nil {
+			got = err.Error()
+		}
+		if got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

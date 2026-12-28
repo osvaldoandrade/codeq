@@ -25,9 +25,11 @@ const (
 	node     = "/cluster/node"
 	welcome  = node + "/welcome"
 	step     = node + "/groups/1"
+	moved    = node + "/transferred"
 
 	newMember = `{"id":"n4","raftAddr":"host-4:7000","httpAddr":"http://host-4:8080"}`
 	oneStep   = `{"action":"demote","clusterId":"c","id":"n4","after":7}`
+	allMoved  = `{"clusterId":"c","groups":2}`
 )
 
 // asked is what the service was asked for.
@@ -39,6 +41,7 @@ type asked struct {
 	welcome membership.Welcome
 	group   int
 	step    membership.Step
+	moved   membership.Transferred
 }
 
 type fakeService struct {
@@ -103,6 +106,11 @@ func (s *fakeService) Take(_ context.Context, group int, step membership.Step) (
 	return membership.Group{Number: group, Leader: "n1", Servers: []membership.Server{}}, s.err
 }
 
+func (s *fakeService) Transferred(_ context.Context, t membership.Transferred) (membership.Outcome, error) {
+	s.got = asked{moved: t}
+	return s.outcome()
+}
+
 // ask sends a request of the operator "ops" to the routes of a service.
 func ask(service Service, method, path, body string) *httptest.ResponseRecorder {
 	gin.SetMode(gin.TestMode)
@@ -117,6 +125,7 @@ func ask(service Service, method, path, body string) *httptest.ResponseRecorder 
 	routes.GET("/node", clustered, h.View)
 	routes.POST("/node/welcome", clustered, h.Welcome)
 	routes.POST("/node/groups/:"+GroupParam, clustered, h.Take)
+	routes.POST("/node/transferred", clustered, h.Transferred)
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
 	return rec
@@ -144,6 +153,7 @@ func TestTheRoutesOfACluster(t *testing.T) {
 		// Another node can be of a later release, which knows more fields.
 		{http.MethodPost, welcome, `{"clusterId":"c","terms":[1,2],"entries":[3,4],"zone":"b"}`, asked{welcome: membership.Welcome{Cluster: "c", Terms: []uint64{1, 2}, Entries: []uint64{3, 4}}}, view},
 		{http.MethodPost, step, oneStep, asked{group: 1, step: membership.Step{Action: membership.Demote, Cluster: "c", ID: "n4", After: 7}}, `"leader":"n1"`},
+		{http.MethodPost, moved, allMoved, asked{moved: membership.Transferred{Cluster: "c", Groups: 2}}, outcome},
 	} {
 		service := &fakeService{}
 		rec := ask(service, tc.method, tc.path, tc.body)
@@ -153,7 +163,7 @@ func TestTheRoutesOfACluster(t *testing.T) {
 		}
 		got.welcome, want.welcome = membership.Welcome{}, membership.Welcome{}
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tc.answer) || got.member != want.member || got.id != want.id ||
-			got.by != want.by || got.within != want.within || got.force != want.force || got.group != want.group || got.step != want.step {
+			got.by != want.by || got.within != want.within || got.force != want.force || got.group != want.group || got.step != want.step || got.moved != want.moved {
 			t.Errorf("%s %s %s: %d %s after %+v, want %s after %+v", tc.method, tc.path, tc.body, rec.Code, rec.Body, got, tc.answer, want)
 		}
 	}
@@ -177,6 +187,7 @@ func TestRequestsThatMakeNoSense(t *testing.T) {
 		{http.MethodPost, transfer, `{"id":"n2"}`, http.StatusBadRequest, "unknown field"},
 		{http.MethodPost, welcome, "[]", http.StatusBadRequest, "invalid body"},
 		{http.MethodPost, step, "{", http.StatusBadRequest, "invalid body"},
+		{http.MethodPost, moved, "", http.StatusBadRequest, "invalid body"},
 		{http.MethodPost, node + "/groups/first", oneStep, http.StatusNotFound, "there is no group"},
 	} {
 		service := &fakeService{}
@@ -190,7 +201,7 @@ func TestErrorsOfTheService(t *testing.T) {
 	t.Parallel()
 	for route, body := range map[string]string{
 		"GET " + members: "", "POST " + members: newMember, "DELETE " + member: "", "POST " + transfer: "",
-		"GET " + node: "", "POST " + welcome: "{}", "POST " + step: oneStep,
+		"GET " + node: "", "POST " + welcome: "{}", "POST " + step: oneStep, "POST " + moved: allMoved,
 	} {
 		method, path, _ := strings.Cut(route, " ")
 		for err, want := range map[error]int{
@@ -216,7 +227,7 @@ func TestTheRoutesDuringAnUpgrade(t *testing.T) {
 	for route, want := range map[string]int{
 		"GET " + members: http.StatusServiceUnavailable, "POST " + members: http.StatusServiceUnavailable,
 		"DELETE " + member: http.StatusServiceUnavailable, "POST " + transfer: http.StatusServiceUnavailable,
-		"GET " + node: http.StatusOK, "POST " + welcome: http.StatusOK, "POST " + step: http.StatusOK,
+		"GET " + node: http.StatusOK, "POST " + welcome: http.StatusOK, "POST " + step: http.StatusOK, "POST " + moved: http.StatusOK,
 	} {
 		method, path, _ := strings.Cut(route, " ")
 		service := &fakeService{upgrading: domain.ErrFeatureUnavailable}

@@ -99,6 +99,7 @@ type Nodes interface {
 	Welcome(ctx context.Context, addr string, w core.Welcome) (core.Node, error)
 	Take(ctx context.Context, addr string, group int, step core.Step) (core.Group, error)
 	Remove(ctx context.Context, addr, id string, force bool) (core.Outcome, error)
+	Transferred(ctx context.Context, addr string, t core.Transferred) error
 }
 
 // Config is what a Service works with.

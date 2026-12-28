@@ -239,8 +239,9 @@ func TestAnOperationCanBeRepeatedAfterAnyFault(t *testing.T) {
 		for _, f := range faults {
 			atEveryCall(t, e, f, func(m *model, what string, err error) {
 				if err == nil {
-					// It has got over the fault by itself.
-					if f.ends {
+					// It has got over the fault by itself, or it was done already and
+					// only the audit record was not handed on.
+					if f.ends && !strings.Contains(what, handOnCall) {
 						m.t.Errorf("%s: it succeeds", what)
 					}
 					if e.name != transferring().name {
