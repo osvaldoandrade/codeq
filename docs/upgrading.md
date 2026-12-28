@@ -145,10 +145,14 @@ with the writes. In an upgrade from v0.7.0 that is most often the disk: by defau
 and the old ones do not. There are three ways out:
 
 - Wait until there is less to write. The other nodes serve in the meantime.
-- Give the new nodes `"fsyncOnCommit": false` in `persistenceConfig` for the time of
-  the upgrade. They then write as v0.7.0 does, and the cluster is as safe as it was
-  before. When all nodes run the new release, delete the setting and restart them
-  one at a time.
+- Give the new nodes `"fsyncOnCommit": false` in `persistenceConfig`. They then write
+  as v0.7.0 does, and the cluster is as safe as it was before. Later, when there is
+  less to write, delete the setting and restart the nodes one at a time. The first of
+  them has to keep up with others that do not sync, so under the same load you would
+  get here again. If the load never goes down, set
+  [`rateLimit.producer`](limits.md#rate-limits) together with `fsyncOnCommit: false`
+  and delete both together: producers get `429 rate_limited` for what is over the
+  limit until all nodes sync.
 - Stop the next node all the same. No write is lost, but writes wait until the new
   node has caught up.
 
