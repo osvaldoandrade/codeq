@@ -221,8 +221,9 @@ three-node cluster of real processes with producers, workers and a schedule
 invariants). CI runs it on every pull request, as the job `upgrade`:
 
 - **Upgrade**: one new node and two old, two new and one old, each with an old
-  node leading and then a new one; three new, then the raise. The catalogs
-  answer `503` until the raise and work after it.
+  node leading and then a new one; three new, then the raise. The audit trail
+  stays empty until the raise and has records after it. In a cluster from before
+  v0.7.0 the catalogs answer `503` until the raise.
 - **Rollback**: every node goes to the new release with the version pinned, and
   back to the old release on the marked directories. A cluster from before
   v0.7.0 does this twice, pinned at `0` and at `1`. Then every node goes to the
