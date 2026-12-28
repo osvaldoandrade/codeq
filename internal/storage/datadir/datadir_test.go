@@ -422,6 +422,42 @@ func TestANodeThatBeginsEmptyIsJoining(t *testing.T) {
 	}
 }
 
+// A release that does not know the mark of a node that joins must not start on its
+// directory, and refuses a data format that it does not know. This one starts on it,
+// also after that other release has tried.
+func TestANodeThatJoinsHasADataFormatOfItsOwn(t *testing.T) {
+	t.Parallel()
+	path := t.TempDir()
+	formats := func(first int) {
+		t.Helper()
+		_, markers, err := start(t, path, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, format := range []int{first, FormatVersion} {
+			want := Marker{FormatVersion: format, NumShards: 2, ShardIndex: i, CreatedBy: testBuild, LastOpen: markers[i].LastOpen}
+			if markers[i] != want {
+				t.Fatalf("the marker of store %d is %+v, want %+v", i, markers[i], want)
+			}
+		}
+	}
+	open := func(use func(db *pebbledb.DB) error) {
+		t.Helper()
+		store := openStore(t, ShardPath(path, 2, 0))
+		defer closeStore(t, store)
+		if err := use(store.DB()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	formats(FormatVersion)
+	open(func(db *pebbledb.DB) error { _, err := Joining(db, true, true); return err })
+	formats(joiningFormatVersion)
+	open(func(*pebbledb.DB) error { return nil }) // and nothing says who it was
+	formats(joiningFormatVersion)
+	open(Joined)
+	formats(FormatVersion)
+}
+
 // earlierRelease runs a release that knows no marker on a directory: it takes
 // any number of shards and writes to each of its stores.
 func earlierRelease(t *testing.T, path string, numShards int) {

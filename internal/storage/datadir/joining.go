@@ -12,6 +12,13 @@ import (
 // empty to join a cluster and does not hold the state of that cluster yet.
 var joiningKey = []byte("local/joining")
 
+// joiningFormatVersion is the format of the first store while it has that mark. The
+// mark is all that is different, and a release that does not know it would let the
+// node take part at once: without what it has confirmed before, or with a part of the
+// state. An unknown format is what every release since v0.7.0 refuses. The first release
+// that knows this mark is also the first that knows a restored store.
+const joiningFormatVersion = RestoredFormatVersion
+
 // Joining reports whether a node still has to get the state of the cluster it joins.
 // first is the first of its stores. While they hold nothing (empty), join decides, and
 // it is remembered: what the node gets later does not show whether it is all. A node
@@ -21,15 +28,34 @@ func Joining(first *pebbledb.DB, empty, join bool) (bool, error) {
 	if err != nil || !empty || was == join {
 		return was, err
 	}
-	if join {
-		err = first.Set(joiningKey, []byte("true"), pebbledb.Sync)
+	return join, mark(first, join)
+}
+
+// mark writes that a node joins a cluster, or that it does not any more.
+func mark(first *pebbledb.DB, joining bool) error {
+	m, found, err := ReadMarker(first)
+	if err != nil {
+		return err
+	}
+	b := first.NewBatch()
+	defer func() { _ = b.Close() }()
+	set := func(key, value []byte) error { return b.Set(key, value, nil) }
+	m = m.from(m.Restored)
+	if joining {
+		m.FormatVersion, err = joiningFormatVersion, set(joiningKey, []byte("true"))
 	} else {
-		err = Joined(first)
+		err = b.Delete(joiningKey, nil)
+	}
+	if err == nil && found {
+		err = m.write(set)
+	}
+	if err == nil {
+		err = b.Commit(pebbledb.Sync)
 	}
 	if err != nil {
-		return false, fmt.Errorf("mark the data directory of a node that joins: %w", err)
+		return fmt.Errorf("mark the data directory of a node that joins: %w", err)
 	}
-	return join, nil
+	return nil
 }
 
 // HoldsTasks reports whether a store holds more than what belongs to the node, and
@@ -57,12 +83,7 @@ var raftStart, raftEnd = []byte("raft/"), []byte("raft0")
 
 // Joined ends what Joining reports: the stores, of which it gets the first, hold
 // the state of the cluster.
-func Joined(first *pebbledb.DB) error {
-	if err := first.Delete(joiningKey, pebbledb.Sync); err != nil {
-		return fmt.Errorf("mark the data directory of a node that has joined: %w", err)
-	}
-	return nil
-}
+func Joined(first *pebbledb.DB) error { return mark(first, false) }
 
 // Sync puts on disk what was written to a store. The mark in the first store
 // speaks for the others too, so they are synced before it goes.
