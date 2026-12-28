@@ -284,15 +284,18 @@ func TestATenantGoesOnAfterARestore(t *testing.T) {
 	for _, from := range []struct {
 		name   string
 		shards int
-		start  func(c *versionCluster, shards int) *versionNode
+		start  func(t *testing.T, shards int) (*versionCluster, *versionNode)
 	}{
 		{"one node with three shards", 3, startSingle},
-		{"three nodes with two shards", 2, (*versionCluster).startOperated},
+		{"three nodes with two shards", 2, func(t *testing.T, shards int) (*versionCluster, *versionNode) {
+			t.Helper()
+			c, leader, _ := newLedCluster(t, shards)
+			return c.versionCluster, leader
+		}},
 	} {
-		old := newVersionCluster(t)
-		before := settle(newFinishedClient(t, from.start(old, from.shards).server.URL))
+		old, oldNode := from.start(t, from.shards)
+		before := settle(newFinishedClient(t, oldNode.server.URL))
 		saw := before.sees()
-		oldNode := old.nodeAt(before.url)
 		oldID := oldNode.app.ClusterReport().ClusterID
 		backup := saveBackup(t, oldNode)
 		before.moveOn()
@@ -331,22 +334,11 @@ func (n *versionNode) waitLead(t *testing.T) {
 }
 
 // startSingle starts the first node without Raft.
-func startSingle(c *versionCluster, shards int) *versionNode {
-	c.t.Helper()
+func startSingle(t *testing.T, shards int) (*versionCluster, *versionNode) {
+	t.Helper()
+	c := newVersionCluster(t)
 	c.start(c.nodes[0], current, withoutRaft(shards))
-	return c.nodes[0]
-}
-
-// nodeAt returns the node that a client talks to.
-func (c *versionCluster) nodeAt(url string) *versionNode {
-	c.t.Helper()
-	for _, n := range c.nodes {
-		if strings.HasPrefix(url, n.server.URL) {
-			return n
-		}
-	}
-	c.t.Fatalf("no node at %s", url)
-	return nil
+	return c, c.nodes[0]
 }
 
 // requireSame compares what the tenant sees with what it saw before the backup.
@@ -363,8 +355,8 @@ func (u *tenant) requireSame(saw map[string]string) {
 // A backup is restored into as many shards as it has. A configuration with
 // another number is refused, like that of any other directory.
 func TestARestoredDirectoryKeepsItsShards(t *testing.T) {
-	old := newVersionCluster(t)
-	backup := saveBackup(t, startSingle(old, 2))
+	_, single := startSingle(t, 2)
+	backup := saveBackup(t, single)
 	c := newVersionCluster(t)
 	restoreInto(t, c.nodes[0], backup)
 	var shards *datadir.ShardCountError
@@ -377,8 +369,8 @@ func TestARestoredDirectoryKeepsItsShards(t *testing.T) {
 // A cluster begins with the node that has the state of the backup. One that
 // waits for the others would never serve it.
 func TestARestoredNodeHasToFormTheCluster(t *testing.T) {
-	old := newVersionCluster(t)
-	backup := saveBackup(t, startSingle(old, 2))
+	_, single := startSingle(t, 2)
+	backup := saveBackup(t, single)
 	c := newVersionCluster(t)
 	restoreInto(t, c.nodes[0], backup)
 	waiting := func(cfg *config.Config) {

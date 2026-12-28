@@ -41,45 +41,11 @@ func operated(shards int) func(*config.Config) {
 	}
 }
 
-// startOperated starts every node of the cluster and waits until one of them
-// leads every shard.
-func (c *versionCluster) startOperated(shards int) (leader *versionNode) {
-	c.t.Helper()
-	for _, i := range []int{1, 2, 0} { // the first one bootstraps, and finds its peers listening
-		c.start(c.nodes[i], current, operated(shards))
-	}
-	c.waitVersion(clusterversion.Build().Max)
-	return c.waitOneLeader(operated(shards))
-}
-
-// waitOneLeader waits until one node leads every shard. Each shard elects its
-// leader by itself, so a node that leads only some of them restarts and loses
-// those.
-func (c *versionCluster) waitOneLeader(change func(*config.Config)) (leader *versionNode) {
-	c.t.Helper()
-	wait.Until(c.t, time.Minute, "one node to lead every shard", func() bool {
-		var some *versionNode
-		for _, n := range c.nodes {
-			leads := 0
-			for _, group := range n.app.RaftGroups {
-				if group.IsLeader() {
-					leads++
-				}
-			}
-			if leads == len(n.app.RaftGroups) {
-				leader = n
-				return true
-			}
-			if leads > 0 {
-				some = n
-			}
-		}
-		if some != nil {
-			c.restart(some, current, change)
-		}
-		return false
-	})
-	return leader
+// newLedCluster starts three nodes, and the first one leads every shard.
+func newLedCluster(t *testing.T, shards int) (c *memberCluster, leader, follower *versionNode) {
+	t.Helper()
+	c = newMemberCluster(t, shards, nil)
+	return c, c.leadsAll(c.nodes[0]), c.nodes[1]
 }
 
 // producers create tasks until they are stopped, and remember when each was
@@ -213,8 +179,7 @@ func (c content) hasTask(id string) bool {
 // asked for it.
 func TestBackupOfALiveCluster(t *testing.T) {
 	const shards = 2
-	c := newVersionCluster(t)
-	c.startOperated(shards)
+	c, _, _ := newLedCluster(t, shards)
 	id := c.waitVersion(clusterversion.Build().Max)
 	l := startProducers(t, c.nodes...)
 	for _, n := range c.nodes {
@@ -222,7 +187,7 @@ func TestBackupOfALiveCluster(t *testing.T) {
 		wait.Until(t, wait.DefaultTimeout, "some tasks since the last backup", func() bool {
 			return len(l.before(time.Now()))-len(l.before(start)) >= 50
 		})
-		c.waitOneLeader(operated(shards))
+		c.leadsAll(c.nodes[0])
 		resp := askForBackup(t, n)
 		if resp.status != http.StatusOK || resp.contentType != "application/x-tar" {
 			body, _ := io.ReadAll(resp.body)
@@ -303,15 +268,8 @@ func backupRecords(t *testing.T, n *versionNode) []audit.Record {
 // much. It is one record, on every node, also for a request that a follower passed on
 // and for a client that left in the middle.
 func TestABackupIsOnRecordBeforeItIsSent(t *testing.T) {
-	c := newVersionCluster(t)
-	leader := c.startOperated(2)
+	c, leader, follower := newLedCluster(t, 2)
 	fill(t, leader, 40<<20)
-	var follower *versionNode
-	for _, n := range c.nodes {
-		if n != leader {
-			follower = n
-		}
-	}
 	expect := func(records []audit.Record, i int, answer backupAnswer, outcome audit.Outcome, code string) audit.Record {
 		t.Helper()
 		if len(records) <= i {
@@ -319,7 +277,7 @@ func TestABackupIsOnRecordBeforeItIsSent(t *testing.T) {
 		}
 		r := records[i]
 		if r.Outcome != outcome || r.Code != code || r.RequestID != answer.requestID || r.RequestID == "" ||
-			r.Actor != "operator" || r.TenantID != "dev-tenant" || r.Target != "" {
+			r.Actor != "ops" || r.TenantID != "dev-tenant" || r.Target != "" {
 			t.Fatalf("record %+v, want %s %q for the request %s", r, outcome, code, answer.requestID)
 		}
 		return r
@@ -390,15 +348,8 @@ func (c *countingReader) Read(p []byte) (int, error) {
 // A client that does not read its backup holds up nobody but the next backup,
 // and that one only until the client leaves.
 func TestABackupNobodyReads(t *testing.T) {
-	c := newVersionCluster(t)
-	leader := c.startOperated(1)
+	_, leader, follower := newLedCluster(t, 1)
 	fill(t, leader, 40<<20)
-	var follower *versionNode
-	for _, n := range c.nodes {
-		if n != leader {
-			follower = n
-		}
-	}
 	for name, asked := range map[string]*versionNode{"from the leader": leader, "through a follower": follower} {
 		t.Run(name, func(t *testing.T) {
 			resp := askForBackup(t, asked)
@@ -436,41 +387,9 @@ func TestABackupNobodyReads(t *testing.T) {
 }
 
 func TestABackupNeedsOneLeader(t *testing.T) {
-	c := newVersionCluster(t)
-	c.startOperated(2)
-	// The shards elect their leaders one by one. Whoever is alone with one of
-	// them answers with the leaders.
-	split := func() bool {
-		leaders := map[string]bool{}
-		for _, group := range c.nodes[0].app.RaftGroups {
-			id, _ := group.LeaderInfo()
-			leaders[id] = true
-		}
-		return len(leaders) == 2 && !leaders[""]
-	}
-	for range 20 {
-		if split() {
-			break
-		}
-		for _, n := range c.nodes {
-			if n.app.RaftGroups[0].IsLeader() {
-				c.restart(n, current, operated(2))
-				break
-			}
-		}
-		wait.Until(t, wait.DefaultTimeout, "a leader for each shard", func() bool {
-			for _, n := range c.nodes {
-				for _, group := range n.app.RaftGroups {
-					if id, _ := group.LeaderInfo(); id == "" {
-						return false
-					}
-				}
-			}
-			return true
-		})
-	}
-	if !split() {
-		t.Skip("the shards kept electing one node; TestABackupNeedsTheLeaderOfEveryShard has the rule itself")
+	c := newMemberCluster(t, 2, nil)
+	for group, n := range c.nodes[:2] {
+		c.giveLead(group, n, c.nodes...)
 	}
 	var leaders []string
 	for _, n := range c.nodes {
