@@ -209,6 +209,7 @@ refused like any other create.
 | `reason` of a cancel | 1024 bytes | `400 invalid_request` |
 | The header `X-Request-Id` | 128 bytes. The server gives the request another ID if it is longer | none |
 | A page of a task listing | 500 tasks | `400 invalid_request` |
+| A page of the list of the queues | 500 queues | `400 invalid_request` |
 | What a listing with a `metadata` filter reads | The page ends after 5,000 tasks, however few of them match, and has a `nextCursor` | none |
 | What a listing of `completed`, `failed` or `cancelled` tasks looks at | The page ends after 10,000 finished tasks of a shard, however few of them have that status, and has a `nextCursor` | none |
 | A page of the [audit trail](audit.md) | 500 records | `400 invalid_request` |

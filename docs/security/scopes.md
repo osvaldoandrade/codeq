@@ -66,19 +66,23 @@ nothing for a single tenant: a token that also has to look at the queues of its
 own tenant needs `codeq:queues:read` too.
 
 ```bash
-curl 'http://localhost:8080/v1/codeq/admin/queues?allTenants=true' \
+curl 'http://localhost:8080/v1/codeq/admin/queues?format=list&allTenants=true' \
   -H 'Authorization: Bearer <operator-token>'
 ```
 
 ```json
-{"codeq:q:render:acme:pending:0": 12, "codeq:q:render:globex:dlq": 1, "codeq:q:mail:acme:paused": 1}
+{
+  "queues": [
+    {"command": "render", "tenantId": "acme", "ready": 12, "delayed": 0, "inProgress": 0, "dlq": 0, "readyByPriority": [{"priority": 0, "count": 12}], "paused": false},
+    {"command": "render", "tenantId": "globex", "ready": 0, "delayed": 0, "inProgress": 0, "dlq": 1, "paused": false}
+  ]
+}
 ```
 
-A key has the command, the tenant and the queue, and for ready tasks the
-priority. A key that ends with `paused` is no number of tasks: it says that the
-queue is [paused](../../README.md#pause-resume-and-purge-a-queue). Tasks stored
-without a tenant have a key without one. The server reads every queue entry it
-stores to answer, so do not poll this often.
+It is [the list that a tenant has of its own queues](../../README.md#list-the-queues),
+with a `tenantId` in each entry, in the order of the tenants. The entry of tasks
+stored without a tenant has none. The server looks at every queue it stores to
+answer, so do not poll this often.
 
 The same parameter on `GET /v1/codeq/admin/audit` lists what the administrators
 of all tenants did ([audit trail](../audit.md)). Without `codeq:operator` it is

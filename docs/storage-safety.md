@@ -146,10 +146,10 @@ drops it too when it comes back.
 
 1. Bring back every other node that is down. `GET /readyz` has to answer `200` on
    each of them.
-2. Wait until they are up to date. `GET /v1/codeq/admin/queues?allTenants=true`
-   (scope `codeq:operator`) then shows the same numbers of ready, delayed and
-   running tasks on each of them while nothing is written: every node answers it
-   from its own store.
+2. Wait until they are up to date.
+   `GET /v1/codeq/admin/queues?format=list&allTenants=true` (scope `codeq:operator`)
+   then shows the same numbers of ready, delayed and running tasks on each of them
+   while nothing is written: every node answers it from its own store.
 3. Stop the node, empty its data directory and start it. After the loss of a disk,
    start it with the new one.
 4. Leave the other nodes running until this one shows the same numbers as they

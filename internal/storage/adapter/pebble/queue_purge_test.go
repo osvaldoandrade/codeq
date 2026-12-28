@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -82,8 +83,11 @@ func TestPurgeRemovesTheTasksOfOneState(t *testing.T) {
 	if _, err := repo.PurgeQueue(context.Background(), dlqCmd, dlqTenant, "finished", purgeAll); !errors.Is(err, domain.ErrInvalidPurgeState) {
 		t.Fatalf("purge of an unknown state: %v", err)
 	}
-	want := domain.QueueStats{Command: dlqCmd, Ready: 3, Delayed: 3, InProgress: 1, DLQ: 2}
-	if st := mustStats(t, repo); st != want {
+	want := domain.QueueStats{
+		Command: dlqCmd, Ready: 3, Delayed: 3, InProgress: 1, DLQ: 2,
+		ReadyByPriority: []domain.PriorityCount{{Priority: 9, Count: 1}, {Priority: 4, Count: 1}, {Priority: 0, Count: 1}},
+	}
+	if st := mustStats(t, repo); !reflect.DeepEqual(st, want) {
 		t.Fatalf("setup: %+v, want %+v", st, want)
 	}
 	for state, counter := range map[domain.QueueState]*int64{
@@ -93,7 +97,10 @@ func TestPurgeRemovesTheTasksOfOneState(t *testing.T) {
 			t.Fatalf("purge %s: %+v, want %d tasks and nothing remaining", state, got, len(in[state]))
 		}
 		*counter = 0
-		if st := mustStats(t, repo); st != want {
+		if state == domain.QueueStateReady {
+			want.ReadyByPriority = nil
+		}
+		if st := mustStats(t, repo); !reflect.DeepEqual(st, want) {
 			t.Fatalf("after the purge of %s: %+v, want %+v", state, st, want)
 		}
 		for _, task := range in[state] {

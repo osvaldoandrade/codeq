@@ -2,6 +2,7 @@ package pebble
 
 import (
 	"container/list"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -65,6 +66,16 @@ func (ref queueRef) tenantID() string {
 		return ""
 	}
 	return ref.tenant
+}
+
+// name spells the queue in one word: <tenant>/<cmd>. The command comes last because
+// an old one may contain a '/', which a tenant never does.
+func (ref queueRef) name() string { return ref.tenant + "/" + string(ref.cmd) }
+
+// refOfName returns the queue with a name, and false for what is no name.
+func refOfName(name string) (queueRef, bool) {
+	tenant, cmd, ok := strings.Cut(name, "/")
+	return queueRef{cmd: domain.Command(cmd), tenant: tenant}, ok
 }
 
 // waitedQueue is a queue at least one claim waits for.

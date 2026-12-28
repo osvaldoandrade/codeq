@@ -444,6 +444,8 @@ func TestWalksStepOverFinishedTasks(t *testing.T) {
 	if queues, err := repo.AdminQueuesAllTenants(ctx); err != nil || !maps.Equal(queues, want) {
 		t.Errorf("the queues are %v, %v; want %v", queues, err, want)
 	}
+	sameCounts(t, repo, want, domain.QueueQuery{TenantID: listTenant})
+	sameCounts(t, repo, want, domain.QueueQuery{AllTenants: true})
 	if old, err := db.oldCommands(); err != nil || !slices.Equal(old, slices.Sorted(slices.Values(commands[1:]))) {
 		t.Errorf("the old commands are %q, %v; want %q", old, err, commands[1:])
 	}

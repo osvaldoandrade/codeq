@@ -239,6 +239,8 @@ func TestOpenAPIHasTheFieldsOfTheTypes(t *testing.T) {
 		"Result":              domain.ResultRecord{},
 		"Artifact":            domain.ArtifactOut{},
 		"QueueStats":          domain.QueueStats{},
+		"QueuePage":           domain.QueuePage{},
+		"PriorityCount":       domain.PriorityCount{},
 		"PurgedQueue":         domain.QueuePurge{},
 		"RequeuedDeadLetters": domain.DLQRequeue{},
 		"Topic":               queuetopic.Topic{},

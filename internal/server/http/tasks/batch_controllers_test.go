@@ -164,6 +164,10 @@ func (m *mockSchedulerService) QueueStats(context.Context, domain.Command, strin
 	return nil, nil
 }
 
+func (m *mockSchedulerService) ListQueues(context.Context, domain.QueueQuery) (*domain.QueuePage, error) {
+	return &domain.QueuePage{Queues: []domain.QueueStats{}}, nil
+}
+
 func (m *mockSchedulerService) ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, metadata map[string]string, limit int, cursor string) (*domain.TaskPage, error) {
 	if m.listFunc != nil {
 		return m.listFunc(ctx, cmd, tenantID, state, metadata, limit, cursor)

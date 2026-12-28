@@ -631,6 +631,40 @@ ones behind it.
 rules. Both need [cluster version](docs/upgrading.md#the-cluster-version) 2; below it
 a create with a `concurrencyKey` answers `503` `feature_unavailable`.
 
+### List the queues
+
+An admin, or a token with `codeq:queues:read`, can list the queues of its tenant:
+
+```bash
+curl 'http://localhost:8080/v1/codeq/admin/queues?format=list' \
+  -H 'Authorization: Bearer <admin-token>'
+```
+
+```json
+{
+  "queues": [
+    {
+      "command": "generate_master", "ready": 12, "delayed": 0, "inProgress": 20, "dlq": 1,
+      "readyByPriority": [{"priority": 3, "count": 12}], "paused": false, "inFlight": 20
+    }
+  ]
+}
+```
+
+Each entry says what `GET /v1/codeq/admin/queues/{command}` says about the queue. A
+queue is in the list as long as it has a task that waits, runs or lies in the
+dead-letter queue, and while it is [paused](#pause-resume-and-purge-a-queue). The
+queues come in the order of their names, which are in lower case.
+
+`limit` defaults to 100 (max 500). A page that is not the last one has a
+`nextCursor`: pass `cursor=<nextCursor>` to get the next page. A queue that is there
+all the time is on one page exactly, whatever else comes and goes meanwhile. For
+every page the server looks for all queues of the tenant, and counts the tasks of
+those on it.
+
+Without `format=list` the answer has a number for each queue and state, such as
+`{"codeq:q:generate_master:acme:pending:3": 12}`. v0.9.0 always answers with the list.
+
 ### List the tasks of a queue state
 
 An admin, or a token with `codeq:queues:read`, can page through the tasks of one
@@ -716,8 +750,8 @@ pause and are notified at its end when tasks wait.
 `GET /v1/codeq/admin/queues/GENERATE_MASTER` shows `paused`, `pausedAt`,
 `pausedBy` (the subject of the token) and `pauseReason`. Both calls can be
 repeated: to pause a paused queue answers with the pause it already has.
-So that nobody forgets one, `GET /v1/codeq/admin/queues` lists every paused queue
-of the tenant as `"codeq:q:generate_master:acme:paused": 1`, and the metric
+So that nobody forgets one, a paused queue is in
+[the list of the queues](#list-the-queues) also when it has no tasks, and the metric
 [`codeq_queue_paused`](docs/observability.md#queues) is 1 for it.
 
 A purge answers `{"purged":n,"remaining":true|false}`; repeat it while

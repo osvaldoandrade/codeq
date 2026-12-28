@@ -2,6 +2,7 @@ package pebble
 
 import (
 	"bytes"
+	"context"
 	"slices"
 
 	pebbledb "github.com/cockroachdb/pebble"
@@ -28,6 +29,80 @@ func (d *DB) eachEntry(visit func(entry queuekey.Entry, value []byte), states ..
 		var ok bool
 		if entry, ok = d.entryOf(it.Key()); ok && slices.Contains(states, entry.State) {
 			visit(entry, it.Value())
+		}
+	}
+	return it.Error()
+}
+
+// eachPlainCommand calls visit with the entries of a tenant whose command has no
+// slash, command by command. When visit returns false it goes on with the next
+// command.
+func (d *DB) eachPlainCommand(ctx context.Context, tenantID string, visit func(entry queuekey.Entry) bool) error {
+	lower := []byte(pQueue)
+	it, err := d.Iter(lower, prefixUpper(lower))
+	if err != nil {
+		return err
+	}
+	defer it.Close()
+
+	tenant := tenantSeg(tenantID) + "/"
+	for valid := it.First(); valid; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		first, ok := firstSegment(it.Key())
+		if !ok {
+			valid = it.Next()
+			continue
+		}
+		prefix := append(append([]byte(nil), first...), tenant...)
+		var entry queuekey.Entry
+		for valid = it.SeekGE(prefix); valid && bytes.HasPrefix(it.Key(), prefix); valid = past(it, entry) {
+			// An old command can start with these two segments.
+			if entry, ok = d.entryOf(it.Key()); ok && bytes.IndexByte(entry.Command, '/') < 0 && !visit(entry) {
+				break
+			}
+		}
+		valid = it.SeekGE(prefixUpper(first))
+	}
+	return it.Error()
+}
+
+// firstSegment returns the "codeq/q/<segment>/" a queue key starts with, as a
+// copy the caller may keep while the iterator moves. For a command without a
+// slash the segment is the command.
+func firstSegment(key []byte) ([]byte, bool) {
+	rest, ok := bytes.CutPrefix(key, []byte(pQueue))
+	end := bytes.IndexByte(rest, '/')
+	if !ok || end <= 0 {
+		return nil, false
+	}
+	return bytes.Clone(key[:len(pQueue)+end+1]), true
+}
+
+// eachQueue calls visit with an entry, or more, of every queue in each of its states,
+// until visit fails. It jumps over the ready, the delayed and the finished tasks of a
+// queue, and reads the leased tasks and the dead letters one by one.
+func (d *DB) eachQueue(visit func(entry queuekey.Entry) error) error {
+	lower := []byte(pQueue)
+	it, err := d.Iter(lower, prefixUpper(lower))
+	if err != nil {
+		return err
+	}
+	defer it.Close()
+	for valid := it.First(); valid; {
+		entry, ok := d.entryOf(it.Key())
+		if ok {
+			if err := visit(entry); err != nil {
+				return err
+			}
+		}
+		// A score that is no time can lie behind the target of the jump, and
+		// the walk must not go back.
+		if next := entry.Behind(); bytes.Compare(next, it.Key()) > 0 {
+			valid = it.SeekGE(next)
+		} else {
+			valid = it.Next()
 		}
 	}
 	return it.Error()
@@ -149,6 +224,12 @@ func (d *DB) eachQueued(cmd domain.Command, tenantID string, visit func(entry qu
 		return err
 	}
 	defer it.Close()
+	return d.eachQueuedBy(it, cmd, tenantID, visit)
+}
+
+// eachQueuedBy does the same with an iterator of the caller, which can go from one
+// queue to the next and sees all of them as they were when it was opened.
+func (d *DB) eachQueuedBy(it *pebbledb.Iterator, cmd domain.Command, tenantID string, visit func(entry queuekey.Entry)) error {
 	for _, state := range queueStates {
 		queue := d.entriesOf(cmd, tenantID, state)
 		it.SetBounds(queue.bounds()) // it still sees the store as it was at first

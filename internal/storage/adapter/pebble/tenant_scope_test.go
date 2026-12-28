@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,13 +25,21 @@ const (
 	scopeWorker  = "worker-1"
 )
 
-// queueCounts reads AdminQueues for tenant as plain counts.
+// queueCounts reads AdminQueues for tenant as plain counts, and holds ListQueues to
+// them.
 func queueCounts(t *testing.T, repo repository.TaskRepository, tenant string) map[string]int64 {
 	t.Helper()
 	raw, err := repo.AdminQueues(context.Background(), tenant)
 	if err != nil {
 		t.Fatalf("AdminQueues(%q): %v", tenant, err)
 	}
+	return sameCounts(t, repo, raw, domain.QueueQuery{TenantID: tenant})
+}
+
+// sameCounts returns the counts of an old listing, after it has compared them with
+// what ListQueues answers to query, page by page.
+func sameCounts(t *testing.T, repo repository.TaskRepository, raw map[string]any, query domain.QueueQuery) map[string]int64 {
+	t.Helper()
 	out := make(map[string]int64, len(raw))
 	for label, v := range raw {
 		n, ok := v.(int64)
@@ -38,6 +47,37 @@ func queueCounts(t *testing.T, repo repository.TaskRepository, tenant string) ma
 			t.Fatalf("count of %s is %T, want int64", label, v)
 		}
 		out[label] = n
+	}
+	query.Limit = 1 + len(out)/8
+	listed := map[string]int64{}
+	for _, q := range listedQueues(t, repo, query) {
+		tenant := query.TenantID
+		if query.AllTenants {
+			tenant = q.TenantID
+		} else if q.TenantID != "" {
+			t.Errorf("the list of one tenant names the tenant %q", q.TenantID)
+		}
+		label := "codeq:q:" + string(q.Command)
+		if tenant != "" {
+			label += ":" + tenant
+		}
+		add := func(state string, n int64) {
+			if n > 0 {
+				listed[label+":"+state] += n
+			}
+		}
+		for _, p := range q.ReadyByPriority {
+			add("pending:"+strconv.Itoa(p.Priority), p.Count)
+		}
+		add("delayed", q.Delayed)
+		add("inprog", q.InProgress)
+		add("dlq", q.DLQ)
+		if q.Paused {
+			add("paused", 1)
+		}
+	}
+	if !maps.Equal(listed, out) {
+		t.Errorf("the list of the queues has the counts %v, want %v", listed, out)
 	}
 	return out
 }

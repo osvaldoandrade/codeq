@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -44,31 +45,16 @@ func (d *DB) oldCommands() ([]domain.Command, error) {
 	return names, nil
 }
 
-// findOldCommands walks the index for the names of old commands. It jumps over
-// the ready, the delayed and the finished tasks of a queue, and reads the
-// leased tasks and the dead letters one by one.
+// findOldCommands walks the index for the names of old commands.
 func (d *DB) findOldCommands() ([]domain.Command, error) {
-	lower := []byte(pQueue)
-	it, err := d.Iter(lower, prefixUpper(lower))
-	if err != nil {
-		return nil, err
-	}
-	defer it.Close()
 	names := map[domain.Command]struct{}{}
-	for valid := it.First(); valid; {
-		entry, ok := d.entryOf(it.Key())
-		if ok && bytes.IndexByte(entry.Command, '/') >= 0 {
+	err := d.eachQueue(func(entry queuekey.Entry) error {
+		if bytes.IndexByte(entry.Command, '/') >= 0 {
 			names[domain.Command(entry.Command)] = struct{}{}
 		}
-		// A score that is no time can lie behind the target of the jump, and
-		// the walk must not go back.
-		if next := entry.Behind(); bytes.Compare(next, it.Key()) > 0 {
-			valid = it.SeekGE(next)
-		} else {
-			valid = it.Next()
-		}
-	}
-	if err := it.Error(); err != nil {
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	return slices.Sorted(maps.Keys(names)), nil

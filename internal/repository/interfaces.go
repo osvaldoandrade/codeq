@@ -75,6 +75,12 @@ type TaskRepository interface {
 	// may ask for it (ADR 0018 rule 4).
 	AdminQueuesAllTenants(ctx context.Context) (map[string]any, error)
 	QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error)
+	// ListQueues returns the queues that have a task or are paused, in the order
+	// of their tenants and then of their commands: up to query.Limit of them,
+	// resuming after query.Cursor. It lists no queue of another tenant, unless
+	// query asks for all tenants, and what AdminQueuesAllTenants says about that
+	// holds here too. It fails with domain.ErrInvalidCursor.
+	ListQueues(ctx context.Context, query domain.QueueQuery) (*domain.QueuePage, error)
 	// ListTasks returns up to limit tasks of one (cmd, tenant) queue state,
 	// resuming after cursor (empty for the first page). See ADR 0005. It lists
 	// the tasks that carry every entry of metadata, or every task when metadata

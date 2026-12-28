@@ -1050,30 +1050,65 @@ paths:
     get:
       operationId: listQueues
       tags: [queues]
-      summary: Count the tasks in every queue
+      summary: List the queues
       description: |
-        Counts the tasks in each queue of the tenant, and names the queues that are
-        paused. It needs the scope `codeq:queues:read`.
+        With `format=list` it returns one page of the queues of the tenant, in the
+        order of their names. Each one looks like the answer of
+        `GET /v1/codeq/admin/queues/{command}`, with the name in lower case. A queue
+        is in the list as long as it has a task that waits, runs or lies in the
+        dead-letter queue, and while it is paused. It needs the scope
+        `codeq:queues:read`.
 
-        With `allTenants=true` it counts the queues of every tenant. That needs
-        the scope `codeq:operator`, which `codeq:admin` does not include. The
-        server reads every queue entry it stores to answer, so do not ask often.
+        Send the `nextCursor` of a page as `cursor` to get the next one, until a
+        page has none. The last page can be empty. A queue that is there all the
+        time is on one page exactly, whatever else comes and goes.
+
+        Without `format` it answers with the number of tasks by queue and state, in
+        one object. From v0.9.0 on it always answers with the list, so use
+        `format=list` now.
+
+        With `allTenants=true` it covers the queues of every tenant, in the order of
+        their tenants and then of their names. That needs the scope
+        `codeq:operator`, which `codeq:admin` does not include. The server looks at
+        every queue it stores to answer, so do not ask often.
       security:
         - producer: ['codeq:queues:read']
         - producer: ['codeq:admin']
         - producer: ['codeq:operator']
       parameters:
+        - name: format
+          in: query
+          description: What the answer looks like. `list` gives one entry for each queue.
+          schema: {type: string, enum: [list]}
+          example: list
+        - name: limit
+          in: query
+          description: |
+            The largest number of queues on the page. It is 100 if you leave it out.
+            Without `format=list` it is refused.
+          schema: {type: integer, minimum: 1, maximum: 500}
+        - name: cursor
+          in: query
+          description: |
+            The `nextCursor` of the page before. Leave the other parameters as they
+            were. Without `format=list` it is refused.
+          schema: {type: string}
         - name: allTenants
           in: query
-          description: Count the queues of every tenant.
+          description: Answer for the queues of every tenant.
           schema: {type: boolean, default: false}
       responses:
         '200':
-          description: The number of tasks in each queue that has any, and the paused queues.
+          description: The queues in the form that `format` asks for.
           headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/QueueCounts'}
+              schema:
+                oneOf:
+                  - title: With format=list
+                    $ref: '#/components/schemas/QueuePage'
+                  - title: Without format
+                    $ref: '#/components/schemas/QueueCounts'
         '400': {$ref: '#/components/responses/InvalidRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -3674,12 +3709,60 @@ components:
       additionalProperties: {type: integer, minimum: 1}
       examples:
         - {'codeq:q:generate_master:acme:pending:3': 12, 'codeq:q:generate_master:acme:dlq': 1, 'codeq:q:generate_master:acme:paused': 1}
+    QueuePage:
+      type: object
+      required: [queues]
+      properties:
+        queues:
+          type: array
+          items: {$ref: '#/components/schemas/QueueStats'}
+        nextCursor:
+          description: The `cursor` for the next page. The last page has none.
+          type: string
+      examples:
+        - queues:
+            - command: generate_master
+              ready: 12
+              delayed: 0
+              inProgress: 20
+              dlq: 1
+              readyByPriority: [{priority: 3, count: 12}]
+              paused: false
+              inFlight: 20
+              maxInFlight: 20
+            - command: send_invoice
+              ready: 0
+              delayed: 0
+              inProgress: 0
+              dlq: 0
+              paused: true
+              pausedAt: '2026-12-25T10:05:12.4Z'
+              pausedBy: ops@acme.example
+              pauseReason: The mail provider is down
+              inFlight: 0
+    PriorityCount:
+      type: object
+      required: [priority, count]
+      properties:
+        priority:
+          type: integer
+          minimum: 0
+          maximum: 9
+        count:
+          description: How many of the `ready` tasks have this priority.
+          type: integer
+          minimum: 1
     QueueStats:
       description: The tasks of a queue by the state they are in, its pause and its limits.
       allOf:
         - type: object
           required: [ready, delayed, inProgress, dlq]
           properties:
+            tenantId:
+              description: |
+                The tenant of the queue, in a list that covers every tenant. Left out
+                in any other answer, and for tasks without a tenant.
+              type: string
             ready:
               description: Tasks that can be claimed, as soon as a pause and the limits allow it.
               type: integer
@@ -3696,6 +3779,12 @@ components:
               description: Failed tasks.
               type: integer
               minimum: 0
+            readyByPriority:
+              description: |
+                The `ready` tasks by their priority, the highest one first. Left out if
+                there are none.
+              type: array
+              items: {$ref: '#/components/schemas/PriorityCount'}
             inFlight:
               description: |
                 Tasks in progress that count toward `maxInFlight`, in the shards that
@@ -3745,6 +3834,7 @@ components:
           delayed: 0
           inProgress: 20
           dlq: 1
+          readyByPriority: [{priority: 9, count: 2}, {priority: 3, count: 110}]
           paused: false
           inFlight: 20
           maxInFlight: 20

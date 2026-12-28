@@ -359,9 +359,9 @@ turn one into the other. Run both until the first is empty:
    the topics and the schedules there too.
 2. Point the producers at the Service `codeq-cluster`, and give both releases
    workers.
-3. When `GET /v1/codeq/admin/queues` of the old one shows no tasks, for each of your
-   tenants, take its workers away and `helm uninstall` it. Its volume, with the
-   results of its tasks, stays until you delete the claim.
+3. When `GET /v1/codeq/admin/queues?format=list` of the old one shows no tasks, for
+   each of your tenants, take its workers away and `helm uninstall` it. Its volume,
+   with the results of its tasks, stays until you delete the claim.
 
 A cluster becomes a single node the same way.
 

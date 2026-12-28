@@ -94,6 +94,9 @@ type SchedulerService interface {
 	// caller must be an operator (ADR 0018 rule 4).
 	AdminQueuesAllTenants(ctx context.Context) (map[string]any, error)
 	QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error)
+	// ListQueues returns one page of the queues that have a task or are paused.
+	// Whoever asks for those of all tenants must be an operator.
+	ListQueues(ctx context.Context, query domain.QueueQuery) (*domain.QueuePage, error)
 	// ListTasks returns one page of the tasks in a queue state that carry
 	// every entry of metadata; an empty metadata lists them all. A page with a
 	// cursor is not the last one, however few tasks it holds.
@@ -568,12 +571,35 @@ func (s *schedulerService) QueueStats(ctx context.Context, cmd domain.Command, t
 	return s.repo.QueueStats(ctx, cmd, tenantID)
 }
 
+// ListQueues validates the size of the page and pages the repository.
+func (s *schedulerService) ListQueues(ctx context.Context, query domain.QueueQuery) (*domain.QueuePage, error) {
+	var err error
+	if query.Limit, err = pageSize(query.Limit); err != nil {
+		return nil, err
+	}
+	return s.repo.ListQueues(ctx, query)
+}
+
 const (
-	// DefaultTaskListLimit is the page size of a task listing that sets none.
-	DefaultTaskListLimit = 100
-	// MaxTaskListLimit bounds a page: every task carries its payload.
-	MaxTaskListLimit = 500
+	// DefaultListLimit is the page size of a listing of tasks or queues that sets
+	// none.
+	DefaultListLimit = 100
+	// MaxListLimit bounds a page: every task carries its payload, and the tasks of
+	// every queue are counted.
+	MaxListLimit = 500
 )
+
+// pageSize returns how many entries the page of a listing has at most when limit
+// was asked for.
+func pageSize(limit int) (int, error) {
+	if limit == 0 {
+		return DefaultListLimit, nil
+	}
+	if limit < 1 || limit > MaxListLimit {
+		return 0, domain.ErrInvalidListLimit
+	}
+	return limit, nil
+}
 
 // ListTasks validates the listing request and pages the repository.
 func (s *schedulerService) ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, metadata map[string]string, limit int, cursor string) (*domain.TaskPage, error) {
@@ -586,11 +612,9 @@ func (s *schedulerService) ListTasks(ctx context.Context, cmd domain.Command, te
 	if err := domain.ValidateMetadataFilter(metadata); err != nil {
 		return nil, err
 	}
-	if limit == 0 {
-		limit = DefaultTaskListLimit
-	}
-	if limit < 1 || limit > MaxTaskListLimit {
-		return nil, domain.ErrInvalidListLimit
+	limit, err := pageSize(limit)
+	if err != nil {
+		return nil, err
 	}
 	return s.repo.ListTasks(ctx, cmd, tenantID, state, metadata, limit, cursor)
 }
