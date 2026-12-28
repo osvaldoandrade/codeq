@@ -1,0 +1,392 @@
+package remote
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"slices"
+	"sync"
+	"time"
+
+	"google.golang.org/grpc"
+
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+)
+
+// Protocol is what the streams of workers and those of producers do not have in common.
+// Out are the messages of the client and In those of the server. An answer is an A, and
+// belongs to the oldest message with its key, a K.
+//
+// The functions that end with (locked) are called with the lock of the Stream.
+type Protocol[Out, In any, K comparable, A any] struct {
+	// Kind is worker or producer, for the errors.
+	Kind string
+	// Open opens a stream.
+	Open func(context.Context, *grpc.ClientConn) (grpc.BidiStreamingClient[Out, In], error)
+	// Hello returns the first message, which has the token.
+	Hello func(token string) *Out
+	// Greeting reads the answer to it: the size of the largest message that the server
+	// takes, in bytes, or why it does not take the stream. An Elsewhere has the leader.
+	Greeting func(*In) (most int64, err error)
+	// Event does what the server says on a link.
+	Event func(*Link[Out, In, K, A], *In)
+	// Final reports whether the error of a try to open a stream is that of the next one
+	// too. Then nobody waits for a link any longer.
+	Final func(error) bool
+
+	// Together returns what goes out for these messages (locked). Without it each one
+	// goes out by itself.
+	Together func([]*Message[Out, In, K, A]) []*Out
+	// Attached is told of a new link before anything is sent on it, and Ended that a link
+	// is over (locked). Refused is told of a Final error (locked). They can be missing.
+	Attached func(*Link[Out, In, K, A])
+	Ended    func(*Link[Out, In, K, A])
+	Refused  func(error)
+	// Failed is told why no node takes a stream, before each pause. It can be missing.
+	Failed func(error)
+}
+
+// Stream is how a client talks to the server over gRPC. It uses one link at a time. It
+// makes the first one when there is something to send, and the next one when that link has
+// ended or its node gives the client up.
+//
+// Its lock also guards what the client knows about its links.
+type Stream[Out, In any, K comparable, A any] struct {
+	sync.Mutex
+
+	protocol Protocol[Out, In, K, A]
+	server   *Remote
+	// silence is how long a node may take to accept a stream, and how long it may owe
+	// answers without giving any.
+	silence time.Duration
+
+	// life is the context of every link.
+	life context.Context
+	end  context.CancelCauseFunc
+	// working counts the goroutines.
+	working sync.WaitGroup
+
+	// current is the link that takes messages, and nil while there is none.
+	current *Link[Out, In, K, A]
+	// waiting are the messages that wait for a link, by their numbers.
+	waiting    map[uint64]*Message[Out, In, K, A]
+	numbered   uint64
+	connecting bool
+	// failed is why the last try to make a link has failed, and nil once there is one.
+	failed error
+
+	// pause and last, the last link, belong to the goroutine that connects.
+	pause Backoff
+	last  *Link[Out, In, K, A]
+}
+
+// NewStream returns a stream that has not connected yet. It ends with life at the latest.
+func NewStream[Out, In any, K comparable, A any](life context.Context, server *Remote, silence time.Duration, p Protocol[Out, In, K, A]) *Stream[Out, In, K, A] {
+	s := &Stream[Out, In, K, A]{protocol: p, server: server, silence: silence, waiting: map[uint64]*Message[Out, In, K, A]{}}
+	s.life, s.end = context.WithCancelCause(life)
+	return s
+}
+
+// Close ends the stream and waits for its goroutines. A call that waits returns ErrClosed.
+func (s *Stream[Out, In, K, A]) Close() {
+	s.end(ErrClosed)
+	s.working.Wait()
+}
+
+// Go runs f in a goroutine that Close waits for.
+func (s *Stream[Out, In, K, A]) Go(f func()) { s.working.Go(f) }
+
+// Life is the context that ends with the stream.
+func (s *Stream[Out, In, K, A]) Life() context.Context { return s.life }
+
+// Current returns the link that takes messages, or nil (locked).
+func (s *Stream[Out, In, K, A]) Current() *Link[Out, In, K, A] { return s.current }
+
+// Connect makes a link, unless there is one or that is under way (locked).
+func (s *Stream[Out, In, K, A]) Connect() {
+	if s.current != nil || s.connecting || s.life.Err() != nil {
+		return
+	}
+	s.connecting = true
+	s.working.Go(s.connectNow)
+}
+
+// connectNow tries until there is a link, or until the error is final.
+func (s *Stream[Out, In, K, A]) connectNow() {
+	s.breathe()
+	var past search
+	for s.life.Err() == nil {
+		node := s.server.Streams.Current()
+		l, err := s.open(node, &past)
+		switch {
+		case err == nil:
+			s.attach(l)
+			return
+		case s.life.Err() != nil:
+			return
+		case s.protocol.Final(err):
+			s.refuse(err)
+			return
+		}
+		s.Lock()
+		s.failed = err
+		s.Unlock()
+		if named := s.leave(node, err); past.goesOn(named, isSourceError(err), s.server.Streams.Len()) {
+			continue
+		}
+		if s.protocol.Failed != nil {
+			s.protocol.Failed(err)
+		}
+		_, atLeast := Judge(err)
+		s.pause.Wait(s.life, atLeast)
+	}
+}
+
+// breathe waits when the last link has ended too soon. These pauses grow as long as the
+// links end without having answered anything.
+func (s *Stream[Out, In, K, A]) breathe() {
+	if s.last == nil {
+		return
+	}
+	s.Lock()
+	soon, answered := time.Since(s.last.made) <= LongestPause, !s.last.heard.IsZero()
+	s.Unlock()
+	if !soon || answered {
+		s.pause.Reset()
+	}
+	if soon {
+		s.pause.Wait(s.life, 0)
+	}
+}
+
+// search is what connectNow remembers of its tries.
+type search struct {
+	// replaced says that the server has refused a token and the client has got another.
+	replaced bool
+	// missed counts the nodes since the last pause that have not taken the stream, and
+	// followed says that one of them has named the leader.
+	missed   int
+	followed bool
+}
+
+// goesOn reports whether the next node is asked without a pause: that is so until every
+// node was asked. A leader that a node has named is asked in addition, but only one,
+// because two nodes can name each other. A token source that fails has no next node.
+func (s *search) goesOn(named, noToken bool, nodes int) bool {
+	if named && !s.followed {
+		s.followed = true
+		return true
+	}
+	if s.missed++; s.missed < nodes && !noToken {
+		return true
+	}
+	s.missed, s.followed = 0, false
+	return false
+}
+
+// open opens a stream to a node. A token that the server refuses is replaced once.
+func (s *Stream[Out, In, K, A]) open(node string, past *search) (*Link[Out, In, K, A], error) {
+	for {
+		token, err := s.server.Tokens.Get(s.life)
+		if err != nil {
+			return nil, err
+		}
+		l, err := s.openLink(node, token)
+		if !errors.Is(err, domain.ErrUnauthorized) || !s.server.Tokens.Refused(token) || past.replaced {
+			return l, err
+		}
+		past.replaced = true
+	}
+}
+
+// Elsewhere is the refusal of a node that does not take the stream because it is not the
+// leader.
+type Elsewhere struct {
+	// Leader is the node that takes it, if this one knows it.
+	Leader string
+	Err    error
+}
+
+func (e *Elsewhere) Error() string { return e.Err.Error() }
+
+// Unwrap returns the refusal.
+func (e *Elsewhere) Unwrap() error { return e.Err }
+
+// leave goes on to another node: to the leader that this one has named, which leave
+// reports, or to the next one. No node is to blame for a token source that fails.
+func (s *Stream[Out, In, K, A]) leave(node string, err error) (named bool) {
+	if isSourceError(err) {
+		return false
+	}
+	var other *Elsewhere
+	if errors.As(err, &other) && other.Leader != "" {
+		s.server.Streams.Follow(node, other.Leader)
+		return true
+	}
+	s.server.Streams.Leave(node)
+	return false
+}
+
+// isSourceError reports whether err is that of the token source of the client.
+func isSourceError(err error) bool {
+	var failed *SourceError
+	return errors.As(err, &failed)
+}
+
+// attach makes l the current link and sends what waits. The goroutines of the link begin
+// only now, so that nothing comes from a link that is not attached.
+func (s *Stream[Out, In, K, A]) attach(l *Link[Out, In, K, A]) {
+	s.last, l.made = l, time.Now()
+	s.Lock()
+	defer s.Unlock()
+	s.connecting, s.failed = false, nil
+	s.current = l
+	if s.protocol.Attached != nil {
+		s.protocol.Attached(l)
+	}
+	for _, m := range s.takeWaiting() {
+		l.push(m)
+	}
+	s.working.Go(l.write)
+	s.working.Go(func() {
+		l.read()
+		s.ended(l)
+	})
+}
+
+// takeWaiting returns the messages that wait, the first one first (locked).
+func (s *Stream[Out, In, K, A]) takeWaiting() []*Message[Out, In, K, A] {
+	messages := make([]*Message[Out, In, K, A], 0, len(s.waiting))
+	for _, m := range s.waiting {
+		messages = append(messages, m)
+	}
+	clear(s.waiting)
+	inOrder(messages)
+	return messages
+}
+
+func inOrder[Out, In any, K comparable, A any](messages []*Message[Out, In, K, A]) {
+	slices.SortFunc(messages, func(a, b *Message[Out, In, K, A]) int { return cmp.Compare(a.number, b.number) })
+}
+
+// refuse tells everybody who waits that there will be no link. The next message makes
+// the client try again.
+func (s *Stream[Out, In, K, A]) refuse(err error) {
+	s.Lock()
+	defer s.Unlock()
+	s.connecting = false
+	for _, m := range s.takeWaiting() {
+		m.answered <- reply[A]{err: err}
+	}
+	if s.protocol.Refused != nil {
+		s.protocol.Refused(err)
+	}
+}
+
+// ended is called when a link has ended. What it owes goes out again on another one, or
+// its callers are told.
+func (s *Stream[Out, In, K, A]) ended(l *Link[Out, In, K, A]) {
+	s.Lock()
+	defer s.Unlock()
+	if s.current == l {
+		s.current = nil
+		s.server.Logger.Debug("the stream to codeQ has ended", "addr", l.Node, "err", l.err)
+		s.server.Streams.Leave(l.Node)
+	}
+	for _, m := range l.takeUnanswered() {
+		mayBeDone := m.sent && !l.undone
+		m.Unclear = m.Unclear || mayBeDone
+		if mayBeDone && !m.Again {
+			m.answered <- reply[A]{err: &Failure{Sent: true, Err: l.err}}
+			continue
+		}
+		m.sent = false
+		s.submit(m)
+	}
+	if s.protocol.Ended != nil {
+		s.protocol.Ended(l)
+	}
+}
+
+// submit sends a message on the current link, or keeps it for the next one (locked).
+func (s *Stream[Out, In, K, A]) submit(m *Message[Out, In, K, A]) {
+	if s.current != nil {
+		s.current.push(m)
+		return
+	}
+	s.waiting[m.number] = m
+	s.Connect()
+}
+
+// MoveOn leaves the node of a link that wants the client to go, for the leader if that is
+// known. The link answers what it has got. undone says that it does not, and that nothing
+// of it was done.
+func (s *Stream[Out, In, K, A]) MoveOn(l *Link[Out, In, K, A], leader string, undone bool) {
+	s.Lock()
+	defer s.Unlock()
+	l.undone = l.undone || undone
+	if s.current != l {
+		return
+	}
+	s.server.Logger.Debug("the node of codeQ gives the stream up", "addr", l.Node, "leader", leader)
+	s.leave(l.Node, &Elsewhere{Leader: leader})
+	s.Detach(l, s.silence)
+	s.Connect()
+}
+
+// Detach closes a link and makes room for the next one (locked). The link has that long to
+// answer what it owes.
+func (s *Stream[Out, In, K, A]) Detach(l *Link[Out, In, K, A], within time.Duration) {
+	if s.current != l {
+		return
+	}
+	s.current = nil
+	l.close()
+	s.working.Go(func() {
+		late := time.NewTimer(within)
+		defer late.Stop()
+		select {
+		case <-l.over:
+		case <-late.C:
+			l.cut(errSilent)
+		}
+	})
+}
+
+// Call sends a message and returns its answer. It waits until there is one, until ctx
+// ends, or until the stream is closed. A message is good for one call.
+//
+// When a link ends without the answer, a message with Again goes out on the next link, and
+// has Unclear from then on. The error of a later refusal does not say that. For any other
+// message the error is a Failure.
+func (s *Stream[Out, In, K, A]) Call(ctx context.Context, m *Message[Out, In, K, A]) (answer A, err error) {
+	if err := m.prepare(); err != nil {
+		return answer, err
+	}
+	s.Lock()
+	s.numbered++
+	m.number = s.numbered
+	s.submit(m)
+	s.Unlock()
+	select {
+	case r := <-m.answered:
+		return r.answer, r.err
+	case <-ctx.Done():
+		err = Ended(ctx)
+	case <-s.life.Done():
+		err = ErrClosed
+	}
+	s.Lock()
+	defer s.Unlock()
+	select {
+	case r := <-m.answered: // at the last moment
+		return r.answer, r.err
+	default:
+	}
+	delete(s.waiting, m.number)
+	m.gone = true
+	if s.current == nil && s.failed != nil {
+		err = &expired{ended: err, last: s.failed}
+	}
+	return answer, &Failure{Sent: m.sent || m.Unclear, Err: err}
+}
