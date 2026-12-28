@@ -128,6 +128,19 @@ func (c *memberCluster) joining(n *versionNode, raftAddr string, change func(*co
 	})
 }
 
+// createTask creates a task once the group it belongs to has a leader.
+func (c *memberCluster) createTask() (id string) {
+	c.t.Helper()
+	var task struct {
+		ID string `json:"id"`
+	}
+	wait.Until(c.t, 20*time.Second, "a task", func() bool {
+		status, _ := doJSON(c.t, c.t.Context(), http.MethodPost, c.nodes[0].server.URL+pathTasks, fwdToken, map[string]any{keyCommand: fwdCommand, keyPayload: 1}, &task)
+		return status == http.StatusAccepted
+	})
+	return task.ID
+}
+
 // operate sends a request of an operator to a node.
 func (c *memberCluster) operate(n *versionNode, method, path string, body, out any) (int, string) {
 	c.t.Helper()
@@ -304,13 +317,7 @@ func expectRefusals(t *testing.T, n *versionNode, reason string) {
 // left; it also remembers the leader of that day.
 func TestANodeServesOnlyWhileItIsAMember(t *testing.T) {
 	c := newMemberCluster(t, 2, nil)
-	status, created := doJSON(t, t.Context(), http.MethodPost, c.nodes[0].server.URL+pathTasks, fwdToken, map[string]any{keyCommand: fwdCommand, keyPayload: 1}, nil)
-	var task struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal([]byte(created), &task); err != nil || status != http.StatusAccepted {
-		t.Fatalf("create = %d %s", status, created)
-	}
+	task := c.createTask()
 	streams, err := ports.Free(2)
 	if err != nil {
 		t.Fatal(err)
@@ -330,7 +337,7 @@ func TestANodeServesOnlyWhileItIsAMember(t *testing.T) {
 	wait.Until(t, wait.DefaultTimeout, "node-4 to learn that it is being added", func() bool {
 		return n.app.CheckServing().Error() == (&membership.NotServingError{Standing: membership.NonVoter}).Error()
 	})
-	if code, body := doJSON(t, t.Context(), http.MethodGet, n.server.URL+pathTasks+"/"+task.ID, fwdToken, nil, nil); code != http.StatusServiceUnavailable || !strings.Contains(body, "has not caught up") {
+	if code, body := doJSON(t, t.Context(), http.MethodGet, n.server.URL+pathTasks+"/"+task, fwdToken, nil, nil); code != http.StatusServiceUnavailable || !strings.Contains(body, "has not caught up") {
 		t.Fatalf("a node without a vote answers %d %s", code, body)
 	}
 
@@ -348,7 +355,7 @@ func TestANodeServesOnlyWhileItIsAMember(t *testing.T) {
 		})
 	}
 	expectAnswer(membership.LostState)
-	waitReadiness(t, n.server.URL, "/readyz", http.StatusServiceUnavailable, bodyLostState)
+	waitReadiness(t, n.server.URL, "/readyz", http.StatusServiceUnavailable, bodyNotServing)
 	expectRefusals(t, n, "it started with an empty data directory")
 	if code, body := c.operate(c.nodes[0], http.MethodPost, pathMembers, memberOf(n), nil); code != http.StatusConflict || !strings.Contains(body, "remove node-4 first") {
 		t.Fatalf("a voter without its data is added: %d %s", code, body)
@@ -361,7 +368,7 @@ func TestANodeServesOnlyWhileItIsAMember(t *testing.T) {
 		t.Helper()
 		waitReadiness(t, n.server.URL, "/readyz", http.StatusOK, bodyReadyRaft)
 		wait.Until(t, wait.DefaultTimeout, "the task on node-4", func() bool {
-			code, _ := doJSON(t, t.Context(), http.MethodGet, n.server.URL+pathTasks+"/"+task.ID, fwdToken, nil, nil)
+			code, _ := doJSON(t, t.Context(), http.MethodGet, n.server.URL+pathTasks+"/"+task, fwdToken, nil, nil)
 			return code == http.StatusOK
 		})
 	}

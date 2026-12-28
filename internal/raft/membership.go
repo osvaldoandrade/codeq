@@ -49,7 +49,7 @@ type Survey struct {
 type Progress struct {
 	Term uint64
 	// LastIndex is the last entry in its log, and AppliedIndex the last one
-	// that went to its state machine.
+	// its store holds.
 	LastIndex, AppliedIndex uint64
 }
 
@@ -143,9 +143,9 @@ func (d *DB) Standing() membership.Standing {
 	return membership.StandingIn(len(servers), i >= 0, i >= 0 && servers[i].Suffrage == hraft.Voter)
 }
 
-// Progress returns how far this node is with the log.
+// Progress returns how far this node is with the log. It answers after Close too.
 func (d *DB) Progress() Progress {
-	return Progress{Term: d.raft.CurrentTerm(), LastIndex: d.raft.LastIndex(), AppliedIndex: d.raft.AppliedIndex()}
+	return Progress{Term: d.raft.CurrentTerm(), LastIndex: d.raft.LastIndex(), AppliedIndex: d.fsm.holdsUpTo(d.raft.AppliedIndex())}
 }
 
 // Survey tells how far the log of every member is. It returns once each of

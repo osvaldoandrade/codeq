@@ -16,6 +16,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
+	"github.com/osvaldoandrade/codeq/internal/testutil/hold"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -534,6 +535,47 @@ func rawJSON(client *http.Client, method, url string, body any) (int, string) {
 	defer resp.Body.Close()
 	answer, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, string(answer)
+}
+
+// A new member can have the whole log and still be busy writing it to its store,
+// which is what it answers from. Until the store holds what the cluster had when
+// the node was added, the node has no vote and serves nobody.
+func TestANewMemberServesOnceItsStoreIsThere(t *testing.T) {
+	const id = "node-4"
+	var store hold.Gate
+	raftBeforeApply = func(node string, _ uint64) {
+		if node == id {
+			store.Wait()
+		}
+	}
+	t.Cleanup(func() { raftBeforeApply = nil })
+	c := newMemberCluster(t, 2, nil)
+	task := c.createTask()
+
+	store.Close()
+	defer store.Open()
+	n := c.newcomer(id, nil)
+	var status int
+	var answer string
+	wait.Until(t, 60*time.Second, "an add that waits for the store of node-4", func() bool {
+		status, answer = c.operate(c.nodes[0], http.MethodPost, pathMembers+"?timeoutSeconds=2", memberOf(n), nil)
+		return status != http.StatusServiceUnavailable || strings.Contains(answer, "its store has entry")
+	})
+	if status != http.StatusServiceUnavailable || !strings.Contains(answer, `"error":"member_not_ready"`) {
+		t.Fatalf("an add with a store that is behind = %d %s", status, answer)
+	}
+	for i, g := range n.groups() {
+		if at := g.Progress(); g.Standing() == membership.Voter || i == 0 && at.AppliedIndex >= at.LastIndex {
+			t.Errorf("group %d of a node with a store that is behind: %s at %+v", i, g.Standing(), at)
+		}
+	}
+	waitReadiness(t, n.server.URL, "/readyz", http.StatusServiceUnavailable, bodyNotServing)
+
+	store.Open()
+	c.add(c.nodes[0], n)
+	if status, answer := doJSON(t, t.Context(), http.MethodGet, n.server.URL+pathTasks+"/"+task, fwdToken, nil, nil); status != http.StatusOK {
+		t.Errorf("the first read of a new member = %d %s, want the task that was there before it", status, answer)
+	}
 }
 
 // While one member holds the cluster at the version of the last release, nobody
