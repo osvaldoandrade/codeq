@@ -215,6 +215,12 @@ func (s *TopicStore) Get(ctx context.Context, tenantID, name string) (queuetopic
 	return entry.topic, nil
 }
 
+// List returns one page of the topics of a tenant (catalogPage).
+func (s *TopicStore) List(ctx context.Context, tenantID string, limit int, cursor string) (queuetopic.Page, error) {
+	topics, next, err := catalogPage(ctx, s.db, topicKeyPrefix, tenantID, limit, cursor, decodeTopic)
+	return queuetopic.Page{Topics: topics, NextCursor: next}, err
+}
+
 // Delete removes a topic catalog entry idempotently. Followers are rejected
 // even when the key is already absent so they never acknowledge local writes.
 func (s *TopicStore) Delete(ctx context.Context, tenantID, name string) error {
@@ -284,14 +290,20 @@ func (s *TopicStore) read(topicID string) (queuetopic.Topic, bool, error) {
 	if err != nil {
 		return queuetopic.Topic{}, false, fmt.Errorf("read queue topic %q: %w", topicID, err)
 	}
+	topic, err := decodeTopic(topicID, payload)
+	return topic, err == nil, err
+}
+
+// decodeTopic decodes the record that is stored for a topic.
+func decodeTopic(topicID string, record []byte) (queuetopic.Topic, error) {
 	var topic queuetopic.Topic
-	if err := json.Unmarshal(payload, &topic); err != nil {
-		return queuetopic.Topic{}, false, fmt.Errorf("decode queue topic %q: %w", topicID, err)
+	if err := json.Unmarshal(record, &topic); err != nil {
+		return queuetopic.Topic{}, fmt.Errorf("decode queue topic %q: %w", topicID, err)
 	}
 	if topic.TopicID != topicID || queuetopic.PhysicalID(topic.TenantID, topic.TopicName) != topicID {
-		return queuetopic.Topic{}, false, fmt.Errorf("decode queue topic %q: stored identity does not match key", topicID)
+		return queuetopic.Topic{}, fmt.Errorf("decode queue topic %q: stored identity does not match key", topicID)
 	}
-	return topic, true, nil
+	return topic, nil
 }
 
 func topicKey(topicID string) []byte {
