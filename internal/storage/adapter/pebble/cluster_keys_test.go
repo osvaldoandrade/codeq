@@ -32,6 +32,8 @@ var stateKeys = map[string]string{
 	"codeq/admin/topics/":    "a topic",
 	"codeq/admin/schedules/": "a schedule",
 	"codeq/admin/queues/":    "the pause of a queue",
+	"codeq/admin/audit/":     "what an administrator did",
+	"codeq/admin/members/":   aboutTheCluster,
 	"codeq/sub/":             "a subscription",
 	"codeq/sub_event/":       "the subscriptions of an event",
 	"codeq/sub_throttle/":    "when a subscription was notified",

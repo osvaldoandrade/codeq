@@ -10,7 +10,7 @@ import (
 // from the backup of another one has to do without them, or its nodes would meet
 // the old ones again. All other keys belong to the users, and a restore brings
 // them back as they were.
-var clusterKeys = [][]byte{ClusterKey()}
+var clusterKeys = [][]byte{ClusterKey(), memberKeysStart}
 
 // DescribesCluster reports whether key is about the cluster itself.
 func DescribesCluster(key []byte) bool {

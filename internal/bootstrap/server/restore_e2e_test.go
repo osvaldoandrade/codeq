@@ -220,7 +220,12 @@ func withoutRaft(shards int) func(*config.Config) {
 // saveBackup takes a backup through n and returns the file with it.
 func saveBackup(t *testing.T, n *versionNode) string {
 	t.Helper()
-	backup := askForBackup(t, n)
+	return saveAnswer(t, askForBackup(t, n))
+}
+
+// saveAnswer writes the backup that a node sends into a file.
+func saveAnswer(t *testing.T, backup backupAnswer) string {
+	t.Helper()
 	raw, err := io.ReadAll(backup.body)
 	if err != nil || backup.status != http.StatusOK {
 		t.Fatalf("the backup: %d, %v, %.500s", backup.status, err, raw)
@@ -236,7 +241,7 @@ func saveBackup(t *testing.T, n *versionNode) string {
 func restoreInto(t *testing.T, n *versionNode, from string) restore.Result {
 	t.Helper()
 	done, err := restore.Run(t.Context(), restore.Options{
-		From: from, DataDir: n.dir, Build: "test", Versions: clusterversion.Build(), Sizes: testSizing(),
+		From: from, DataDir: n.dir, Build: "test", Versions: buildVersions(), Sizes: testSizing(),
 	})
 	if err != nil {
 		t.Fatal(err)
