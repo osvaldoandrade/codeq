@@ -609,9 +609,21 @@ func (d *DB) write(b *pebbledb.Batch) error {
 	select {
 	case d.commitCh <- req:
 	case <-d.stopCh:
-		return errors.New("db closed")
+		return ErrClosed
 	}
-	return <-req.done
+	select {
+	case err := <-req.done:
+		return err
+	case <-d.stopped:
+	}
+	// The commit loop has answered everything that it took before it ended. This
+	// request may have come into the queue after that, and then nobody takes it.
+	select {
+	case err := <-req.done:
+		return err
+	default:
+		return ErrClosed
+	}
 }
 
 // commitLoop is the single goroutine that owns the Pebble write side.
@@ -635,7 +647,7 @@ func (d *DB) commitLoop() {
 			for {
 				select {
 				case req := <-d.commitCh:
-					req.done <- errors.New("db closed")
+					req.done <- ErrClosed
 				default:
 					return
 				}
@@ -681,8 +693,8 @@ func (d *DB) Iter(lower, upper []byte) (*pebbledb.Iterator, error) {
 	return d.db.NewIter(&pebbledb.IterOptions{LowerBound: lower, UpperBound: upper})
 }
 
-// ErrClosed is returned by Health for a store that was never opened or that
-// Close has started to close.
+// ErrClosed is returned by a write, and by Health, for a store that was never
+// opened or that Close has started to close. The write is not stored.
 var ErrClosed = errors.New("pebble: store is closed")
 
 // healthKey is a key the server never writes; reading it exercises the
