@@ -2,12 +2,15 @@
 // workerpb.WorkerStream and producerpb.ProducerStream, to the clients that still
 // open them so.
 //
-// A gRPC call is the name of a method and the bytes of its messages. The packages
-// codeq.worker.v1 and codeq.producer.v1 have every message and every field of the
-// old ones under the same number. So the server reads and writes the messages of
-// an old client with the types of v1, and nothing has to be translated. The test
-// of this package holds the files to that: whatever is added to an old one has to
-// be in v1 too.
+// A gRPC call is the name of a method and the bytes of its messages. What the
+// packages codeq.worker.v1 and codeq.producer.v1 have from the old ones is there
+// under the same numbers. So the server reads what an old client sends with the
+// types of v1, and an old client reads most of what the server sends. The refusals
+// are different: v1 has a message for them, where the old packages have a code and a
+// text in every ack. This package puts them there.
+//
+// The test of this package holds the files to that: whatever is added to an old one
+// has to be in v1 too, or be translated here.
 //
 // The release after v0.9.0 removes this package together with the two old ones.
 package oldnames
@@ -16,18 +19,27 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// Worker is the service workerpb.WorkerStream. open gets each stream.
+// Worker is the service workerpb.WorkerStream. open gets each stream and sends the
+// events of v1 on it.
 func Worker(open func(grpc.ServerStream) error) *grpc.ServiceDesc {
-	return service(workerpb.File_workerpb_proto, open)
+	return service(workerpb.File_workerpb_proto, func(stream grpc.ServerStream) error {
+		return open(workerStream{stream})
+	})
 }
 
-// Producer is the service producerpb.ProducerStream. open gets each stream.
+// Producer is the service producerpb.ProducerStream. open gets each stream and sends
+// the events of v1 on it.
 func Producer(open func(grpc.ServerStream) error) *grpc.ServiceDesc {
-	return service(producerpb.File_producerpb_proto, open)
+	return service(producerpb.File_producerpb_proto, func(stream grpc.ServerStream) error {
+		return open(producerStream{stream})
+	})
 }
 
 // service is the one service of file, with its one method.
@@ -44,4 +56,133 @@ func service(file protoreflect.FileDescriptor, open func(grpc.ServerStream) erro
 		}},
 		Metadata: file.Path(),
 	}
+}
+
+type workerStream struct{ grpc.ServerStream }
+
+func (s workerStream) SendMsg(m any) error {
+	if ev, ok := m.(*workerv1.ServerEvent); ok {
+		m = workerEvent(ev)
+	}
+	return s.ServerStream.SendMsg(m)
+}
+
+type producerStream struct{ grpc.ServerStream }
+
+func (s producerStream) SendMsg(m any) error {
+	if ev, ok := m.(*producerv1.ServerEvent); ok {
+		m = producerEvent(ev)
+	}
+	return s.ServerStream.SendMsg(m)
+}
+
+// refusal is a Refusal of either package.
+type refusal interface {
+	GetCode() string
+	GetMessage() string
+}
+
+// text is what the old acks have next to the code. It starts with the code, for the
+// clients that are older than the field for it.
+func text(why refusal) string {
+	if why.GetCode() == "" {
+		return ""
+	}
+	return (&domain.Error{Code: why.GetCode(), Message: why.GetMessage()}).Error()
+}
+
+// deadLettered is the status of a task that has had its last delivery.
+const deadLettered = "dlq"
+
+// workerEvent returns the event of workerpb that says what ev says.
+func workerEvent(ev *workerv1.ServerEvent) any {
+	out := &workerpb.ServerEvent{}
+	var why *workerv1.Refusal
+	switch e := ev.Event.(type) {
+	case *workerv1.ServerEvent_ReadyRefused:
+		return workerError(e.ReadyRefused.GetRefusal())
+	case *workerv1.ServerEvent_Error:
+		return workerError(e.Error.GetRefusal())
+	case *workerv1.ServerEvent_ResultAck:
+		why = e.ResultAck.GetRefusal()
+		out.Event = &workerpb.ServerEvent_ResultAck{ResultAck: resultAck(e.ResultAck)}
+	case *workerv1.ServerEvent_ResultAckBatch:
+		acks := make([]*workerpb.ResultAck, len(e.ResultAckBatch.GetAcks()))
+		for i, ack := range e.ResultAckBatch.GetAcks() {
+			why, acks[i] = ack.GetRefusal(), resultAck(ack)
+		}
+		out.Event = &workerpb.ServerEvent_ResultAckBatch{ResultAckBatch: &workerpb.ResultAckBatch{Acks: acks}}
+	case *workerv1.ServerEvent_HeartbeatAck:
+		ack := e.HeartbeatAck
+		why = ack.GetRefusal()
+		out.Event = &workerpb.ServerEvent_HeartbeatAck{HeartbeatAck: &workerpb.HeartbeatAck{
+			TaskId: ack.GetTaskId(), Ok: ack.GetOk(), CancelRequested: ack.GetCancelRequested(),
+			Code: why.GetCode(), ErrorMessage: text(why),
+		}}
+	case *workerv1.ServerEvent_NackAck:
+		ack := e.NackAck
+		why = ack.GetRefusal()
+		out.Event = &workerpb.ServerEvent_NackAck{NackAck: &workerpb.NackAck{
+			TaskId: ack.GetTaskId(), Ok: ack.GetOk(), AppliedDelaySeconds: ack.GetAppliedDelaySeconds(),
+			Dlq: ack.GetStatus() == deadLettered, Code: why.GetCode(), ErrorMessage: text(why),
+		}}
+	case *workerv1.ServerEvent_DeferAck:
+		ack := e.DeferAck
+		why = ack.GetRefusal()
+		out.Event = &workerpb.ServerEvent_DeferAck{DeferAck: &workerpb.DeferAck{
+			TaskId: ack.GetTaskId(), Ok: ack.GetOk(), AppliedDelaySeconds: ack.GetAppliedDelaySeconds(), Deferrals: ack.GetDeferrals(),
+			Dlq: ack.GetStatus() == deadLettered, Code: why.GetCode(), ErrorMessage: text(why),
+		}}
+	case *workerv1.ServerEvent_AbandonAck:
+		ack := e.AbandonAck
+		why = ack.GetRefusal()
+		out.Event = &workerpb.ServerEvent_AbandonAck{AbandonAck: &workerpb.AbandonAck{
+			TaskId: ack.GetTaskId(), Ok: ack.GetOk(), Code: why.GetCode(), ErrorMessage: text(why),
+		}}
+	default:
+		return ev // it is the same in both
+	}
+	if why.GetCode() == domain.ErrForbidden.Code {
+		// The token lacks the scope for the message. An old client gets that as a
+		// ServerError, whatever it has sent.
+		return workerError(why)
+	}
+	return out
+}
+
+func resultAck(ack *workerv1.ResultAck) *workerpb.ResultAck {
+	why := ack.GetRefusal()
+	return &workerpb.ResultAck{TaskId: ack.GetTaskId(), Ok: ack.GetOk(), Code: why.GetCode(), ErrorMessage: text(why)}
+}
+
+func workerError(why refusal) *workerpb.ServerEvent {
+	return &workerpb.ServerEvent{Event: &workerpb.ServerEvent_Error{
+		Error: &workerpb.ServerError{Code: why.GetCode(), Message: why.GetMessage()},
+	}}
+}
+
+// producerEvent returns the event of producerpb that says what ev says.
+func producerEvent(ev *producerv1.ServerEvent) any {
+	switch e := ev.Event.(type) {
+	case *producerv1.ServerEvent_Error:
+		why := e.Error.GetRefusal()
+		return &producerpb.ServerEvent{Event: &producerpb.ServerEvent_Error{
+			Error: &producerpb.ServerError{Code: why.GetCode(), Message: why.GetMessage()},
+		}}
+	case *producerv1.ServerEvent_CreateAck:
+		return &producerpb.ServerEvent{Event: &producerpb.ServerEvent_CreateAck{CreateAck: createAck(e.CreateAck)}}
+	case *producerv1.ServerEvent_CreateAckBatch:
+		acks := make([]*producerpb.CreateAck, len(e.CreateAckBatch.GetAcks()))
+		for i, ack := range e.CreateAckBatch.GetAcks() {
+			acks[i] = createAck(ack)
+		}
+		return &producerpb.ServerEvent{Event: &producerpb.ServerEvent_CreateAckBatch{CreateAckBatch: &producerpb.CreateAckBatch{Acks: acks}}}
+	default:
+		return ev // it is the same in both
+	}
+}
+
+func createAck(ack *producerv1.CreateAck) *producerpb.CreateAck {
+	why := ack.GetRefusal()
+	return &producerpb.CreateAck{Seq: ack.GetSeq(), Ok: ack.GetOk(), TaskId: ack.GetTaskId(), Code: why.GetCode(), ErrorMessage: text(why)}
 }

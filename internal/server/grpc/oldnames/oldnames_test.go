@@ -51,6 +51,9 @@ func missingFields(was, is protoreflect.MessageDescriptor) []string {
 	var problems []string
 	for i := range was.Fields().Len() {
 		field := was.Fields().Get(i)
+		if is.ReservedRanges().Has(field.Number()) {
+			continue // see TestWhatV1SaysInAnotherFieldIsTranslated
+		}
 		where := fmt.Sprintf("%s.%s = %d", was.Name(), field.Name(), field.Number())
 		problems = append(problems, differs(where, fieldShape(field), fieldShape(is.Fields().ByNumber(field.Number())))...)
 	}

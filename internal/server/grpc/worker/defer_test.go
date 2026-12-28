@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
@@ -31,23 +32,40 @@ func (b *deferringBackend) DeferTask(_ context.Context, _, _, _ string, delaySec
 	return b.returned, nil
 }
 
-func TestDeferAckSaysWhatBecameOfTheTask(t *testing.T) {
+func (b *deferringBackend) NackTask(context.Context, string, string, string, coretask.Nack) (coretask.Returned, error) {
+	return b.returned, nil
+}
+
+func (b *deferringBackend) Abandon(context.Context, string, string, string) (coretask.Returned, error) {
+	return b.returned, nil
+}
+
+// TestTheAckOfAReturnSaysWhatBecameOfTheTask: in the words of the HTTP API.
+func TestTheAckOfAReturnSaysWhatBecameOfTheTask(t *testing.T) {
 	task := &domain.Task{Deferrals: 4}
 	for name, tc := range map[string]struct {
-		returned coretask.Returned
-		dlq      bool
+		returned                coretask.Returned
+		deferral, nack, abandon string
 	}{
-		"deferred":                       {coretask.Returned{Task: task, DelaySeconds: 20, Deferred: true}, false},
-		"no deferrals left":              {coretask.Returned{Task: task, DelaySeconds: 20}, false},
-		"no deferrals and attempts left": {coretask.Returned{Task: task, DeadLettered: true}, true},
+		"the delivery was undone":     {coretask.Returned{Task: task, DelaySeconds: 20, Deferred: true}, "deferred", "requeued", "requeued"},
+		"the delivery counted":        {coretask.Returned{Task: task, DelaySeconds: 20}, "requeued", "requeued", "requeued"},
+		"it was the last delivery":    {coretask.Returned{Task: task, DeadLettered: true}, "dlq", "dlq", "dlq"},
+		"somebody asked to cancel it": {coretask.Returned{Task: task, Cancelled: true}, "cancelled", "cancelled", "cancelled"},
 	} {
 		backend := &deferringBackend{returned: tc.returned}
-		sess := scopedSession(t)
-		(&Server{Scheduler: backend}).handleDefer(context.Background(), sess, &workerv1.Defer{TaskId: scopeTask, DelaySeconds: 25, Reason: "no room"})
-		ack := sent(t, sess).GetDeferAck()
-		if ack == nil || !ack.Ok || ack.TaskId != scopeTask || ack.Code != "" || ack.ErrorMessage != "" ||
-			ack.Deferrals != 4 || int(ack.AppliedDelaySeconds) != tc.returned.DelaySeconds || ack.Dlq != tc.dlq {
-			t.Errorf("%s: ack %+v for %+v", name, ack, tc.returned)
+		srv, sess := &Server{Scheduler: backend}, scopedSession(t)
+		delay := int32(tc.returned.DelaySeconds)
+		for _, c := range []struct {
+			message proto.Message
+			want    *workerv1.ServerEvent
+		}{
+			{&workerv1.Defer{TaskId: scopeTask, DelaySeconds: 25, Reason: "no room"}, &workerv1.ServerEvent{Event: &workerv1.ServerEvent_DeferAck{DeferAck: &workerv1.DeferAck{TaskId: scopeTask, Ok: true, Deferrals: 4, AppliedDelaySeconds: delay, Status: tc.deferral}}}},
+			{&workerv1.Nack{TaskId: scopeTask}, &workerv1.ServerEvent{Event: &workerv1.ServerEvent_NackAck{NackAck: &workerv1.NackAck{TaskId: scopeTask, Ok: true, AppliedDelaySeconds: delay, Status: tc.nack}}}},
+			{&workerv1.Abandon{TaskId: scopeTask}, &workerv1.ServerEvent{Event: &workerv1.ServerEvent_AbandonAck{AbandonAck: &workerv1.AbandonAck{TaskId: scopeTask, Ok: true, Status: tc.abandon}}}},
+		} {
+			if got := ask(t, srv, sess, c.message); !proto.Equal(got, c.want) {
+				t.Errorf("%s: %T is answered with %v, want %v", name, c.message, got, c.want)
+			}
 		}
 		if backend.delaySeconds != 25 || backend.reason != "no room" {
 			t.Errorf("%s: the scheduler was asked for a delay of %d and the reason %q", name, backend.delaySeconds, backend.reason)
@@ -103,9 +121,9 @@ func TestDeferNeedsTheNackScope(t *testing.T) {
 		if len(stream.sent) != 2 {
 			t.Fatalf("%s: the server sent %v, want the hello ack and one answer", scope, stream.sent)
 		}
-		answer := stream.sent[1]
-		if (backend.calls == 1) != allowed || (answer.GetDeferAck() != nil) != allowed || (answer.GetError() != nil) == allowed {
-			t.Errorf("%s: %d defers reached the scheduler, answer %v; want allowed=%v", scope, backend.calls, answer, allowed)
+		ack := stream.sent[1].GetDeferAck()
+		if (backend.calls == 1) != allowed || ack.GetTaskId() != scopeTask || ack.GetOk() != allowed || (ack.GetRefusal().GetCode() == domain.ErrForbidden.Code) == allowed {
+			t.Errorf("%s: %d defers reached the scheduler, answer %v; want allowed=%v", scope, backend.calls, stream.sent[1], allowed)
 		}
 	}
 }

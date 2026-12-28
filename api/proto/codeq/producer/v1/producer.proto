@@ -7,22 +7,39 @@
 //
 // A release adds messages and fields to this package and changes none (ADR
 // 0017). A producer therefore ignores an event and a field it does not know.
+//
+// The reserved numbers are those of fields of producerpb, which was the name of
+// this package before v0.9.0.
 syntax = "proto3";
 
 package codeq.producer.v1;
 
 option go_package = "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1;producerv1";
 
+import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
 
 // ---------------- Service ----------------
 
 service ProducerStream {
   // Stream is one long-lived connection of a producer. The first message is a
-  // Hello, which the server answers with a HelloAck. After that the producer
-  // sends its creates, and the server answers each one once its task is stored or
-  // refused. The answers can come in another order than the creates; seq tells
-  // which one an answer belongs to.
+  // Hello, which has to come within 10 seconds. The server answers it with a
+  // HelloAck. After that the producer sends its creates, and the server answers
+  // each one once its task is stored or refused.
+  //
+  // The answers can come in another order than the creates; seq tells which one an
+  // answer belongs to. The producer has to read while it sends. The server works
+  // on a limited number of its messages at a time, and takes no more of them while
+  // their answers wait to be read.
+  //
+  // When a stream ends, a create without an answer may have been stored or not.
+  // Repeat it on the next stream only with the same task_id or idempotency_key,
+  // which gives back the task that exists.
+  //
+  // When the server ends a stream by itself, the details of the status have a
+  // Refusal. A status without one is about the connection, such as UNAVAILABLE
+  // when it broke, or about a message that is larger than the server takes
+  // (RESOURCE_EXHAUSTED).
   rpc Stream(stream ProducerEvent) returns (stream ServerEvent);
 }
 
@@ -32,6 +49,7 @@ message ProducerEvent {
     Hello hello = 1;
     CreateTask create = 2;
     CreateTaskBatch create_batch = 3;
+    CancelTask cancel = 5;
   }
 }
 
@@ -43,6 +61,7 @@ message ServerEvent {
     ServerError error = 3;
     CreateAckBatch create_ack_batch = 4;
     Drain drain = 5;
+    CancelAck cancel_ack = 7;
   }
 }
 
@@ -50,16 +69,17 @@ message ServerEvent {
 
 // Hello is the first message of every stream, and only the first. The server
 // checks the token and answers with a HelloAck. When it refuses the token it ends
-// the stream with the status UNAUTHENTICATED or PERMISSION_DENIED. Every task of
-// the stream belongs to the tenant of the token.
+// the stream with the status UNAUTHENTICATED or PERMISSION_DENIED, and with
+// UNAVAILABLE when it cannot check it at the moment. Every task of the stream
+// belongs to the tenant of the token.
 message Hello {
   string token = 1;
 }
 
 // CreateTask creates one task.
 message CreateTask {
-  // seq is a number the producer chooses, another one for each create of the
-  // stream. CreateAck.seq has it.
+  // seq is a number the producer chooses, another one for each create and each
+  // cancel of the stream. The ack has it.
   uint64 seq = 1;
   string command = 2;
   // payload is the JSON value the worker gets. The server stores it as it is.
@@ -119,26 +139,54 @@ message CreateTaskBatch {
   repeated CreateTask tasks = 1;
 }
 
+// CancelTask asks to cancel a task that the producer no longer wants (ADR 0019). A
+// task that waits ends CANCELLED at once. The worker of one that is in progress is
+// told and decides how it ends. A task that has ended is refused with the code
+// task_already_finished. Whoever may create a task may cancel it.
+//
+// Send the cancel of a task after the ack of its create: the server works on
+// several messages at a time.
+message CancelTask {
+  uint64 seq = 1; // see CreateTask
+  string task_id = 2;
+  // reason is for the worker and for whoever reads the task, in at most 1024 bytes.
+  string reason = 3;
+}
+
 // ---------------- Server to producer ----------------
+
+// Refusal says why a message did not do what it asked for.
+message Refusal {
+  // code is the error code that the HTTP API has for the same failure
+  // (docs/errors.md), for example task_id_conflict. It keeps its spelling and its
+  // meaning, so match on it.
+  string code = 1;
+  // message says the same in words, for people. It may change in any release.
+  string message = 2;
+  // retry_after is how long to wait before the same message may succeed. It is
+  // there when the server has done nothing and the reason passes by itself, like
+  // the header Retry-After of the HTTP API.
+  google.protobuf.Duration retry_after = 3;
+}
 
 // HelloAck says who the producer is for the server.
 message HelloAck {
   string tenant_id = 1;
   string subject = 2;
+  // max_message_bytes is the size of the largest message that the server takes. A
+  // larger one ends the stream with the status RESOURCE_EXHAUSTED.
+  int64 max_message_bytes = 3;
 }
 
-// CreateAck answers the CreateTask with the same seq. ok=false means the create
-// was refused: code says why, and error_message says it in words.
+// CreateAck answers the CreateTask with the same seq. ok=false comes with the
+// refusal that says why, as in every ack.
 message CreateAck {
+  reserved 4, 5;
   uint64 seq = 1;
   bool ok = 2;
   // task_id is the ID of the task, also of one that existed already.
   string task_id = 3;
-  // error_message is for people. It starts with the code.
-  string error_message = 4;
-  // code is the error code that the HTTP API has for the same failure
-  // (docs/errors.md), for example task_id_conflict. It is empty when ok.
-  string code = 5;
+  Refusal refusal = 15;
 }
 
 // CreateAckBatch answers one CreateTaskBatch, with an ack for each create in the
@@ -147,22 +195,51 @@ message CreateAckBatch {
   repeated CreateAck acks = 1;
 }
 
+// CancelAck answers the CancelTask with the same seq and says how the task is then.
+message CancelAck {
+  uint64 seq = 1;
+  bool ok = 2;
+  string task_id = 3;
+  // status is CANCELLED, or IN_PROGRESS when a worker holds the task and decides
+  // how it ends.
+  string status = 4;
+  // cancel_requested_at is there when a worker holds the task: when somebody first
+  // asked to cancel it.
+  google.protobuf.Timestamp cancel_requested_at = 5;
+  Refusal refusal = 15; // see CreateAck
+}
+
 // Drain says that this node wants no more messages from the stream: it stops soon,
 // or it no longer serves this cluster. The server sends it once for a stream, and
 // takes and answers what comes until the stream ends.
 //
 // The producer closes its side when it has the answers to what it has sent, and
-// sends what comes next to another node. The server ends the stream too, with the
-// status UNAVAILABLE: when every message has its answer and the producer has been
-// silent for a second, and otherwise when grace_seconds are over.
+// sends what comes next on a stream to another node. The server ends the stream too,
+// with the status UNAVAILABLE: when every message has its answer and the producer
+// has been silent for a second, and otherwise when grace_seconds are over.
 message Drain {
   // grace_seconds is how long the server keeps the stream open at most.
   int32 grace_seconds = 1;
+  // leader_addr is there when another node leads already: where that one takes the
+  // streams of producers, like the one of ServerError. The producer goes there at
+  // once. A node that stops gives its lead away only when its streams have ended, so
+  // the field is empty then.
+  string leader_addr = 2;
 }
 
-// ServerError is a failure that belongs to no single create.
+// ServerError is a failure that no other event reports. The code of its refusal
+// tells which one:
+//   - "invalid_request": the server does not know the event it got, or that was a
+//     second Hello. The stream goes on.
+//   - "not_leader": this node of the cluster stores no tasks, because it leads none
+//     of its shards. The event comes in place of a HelloAck, or later when the node
+//     has lost its last shard, and the stream ends with the status UNAVAILABLE.
+//     Another node takes the tasks.
 message ServerError {
-  // code is an error code of the HTTP API (docs/errors.md).
-  string code = 1;
-  string message = 2;
+  reserved 1, 2;
+  // leader_addr comes with "not_leader" when this node knows it: the address,
+  // host:port, at which the leader takes the streams of producers. It is a hint. A
+  // producer that cannot reach it tries the addresses that it was given.
+  string leader_addr = 3;
+  Refusal refusal = 15;
 }

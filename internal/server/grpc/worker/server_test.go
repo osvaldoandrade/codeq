@@ -174,7 +174,7 @@ func TestWorkerStream_HelloAndClaim(t *testing.T) {
 		t.Fatalf("got %T, want ResultAck", got.Event)
 	}
 	if !resAck.ResultAck.Ok {
-		t.Fatalf("ResultAck not ok: %s", resAck.ResultAck.ErrorMessage)
+		t.Fatalf("ResultAck not ok: %v", resAck.ResultAck)
 	}
 	if resAck.ResultAck.TaskId != taskEv.Task.Task.Id {
 		t.Fatalf("ResultAck task id mismatch: got %s, want %s", resAck.ResultAck.TaskId, taskEv.Task.Task.Id)

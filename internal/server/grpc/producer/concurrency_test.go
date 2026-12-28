@@ -63,7 +63,7 @@ func TestKeyedStreamCreatesDrawOnTheRate(t *testing.T) {
 	acks = append(acks, srv.processCreate(ctx, sess, keyedTask("a", 6)))
 	limited := domain.ErrRateLimited.Code
 	for i, want := range []string{"", "", "", limited, limited, limited} {
-		if acks[i].Code != want || acks[i].Ok != (want == "") {
+		if acks[i].GetRefusal().GetCode() != want || acks[i].Ok != (want == "") {
 			t.Fatalf("create %d: %+v, want the code %q", i, acks[i], want)
 		}
 	}

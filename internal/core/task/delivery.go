@@ -108,6 +108,28 @@ func (r Returned) Deferrals() int {
 	return r.Task.Deferrals
 }
 
+// Status names where the task is now: "requeued", "dlq" when it was dead-lettered,
+// or "cancelled" when somebody had asked to cancel it and it has ended.
+func (r Returned) Status() string {
+	switch {
+	case r.DeadLettered:
+		return "dlq"
+	case r.Cancelled:
+		return "cancelled"
+	default:
+		return "requeued"
+	}
+}
+
+// DeferStatus is the Status after a defer, or "deferred" when the delivery was
+// undone.
+func (r Returned) DeferStatus() string {
+	if r.Deferred {
+		return "deferred"
+	}
+	return r.Status()
+}
+
 // Submission is the result a worker submits for a task it holds. Finishing the
 // task with it ends the delivery.
 type Submission struct {

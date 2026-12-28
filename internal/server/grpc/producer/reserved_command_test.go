@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"sort"
 	"sync"
 	"testing"
@@ -91,6 +92,15 @@ func (f *fakeStream) acks() []*producerv1.CreateAck {
 	return out
 }
 
+// codesOf returns the code of each ack, "" for a task that was created.
+func codesOf(acks []*producerv1.CreateAck) []string {
+	codes := make([]string, len(acks))
+	for i, ack := range acks {
+		codes[i] = ack.GetRefusal().GetCode()
+	}
+	return codes
+}
+
 func runStream(t *testing.T, claims *auth.Claims, events ...*producerv1.ProducerEvent) (*recordingCreator, *fakeStream) {
 	t.Helper()
 	creator := &recordingCreator{}
@@ -131,7 +141,7 @@ func TestStream_NonNamingGrantCannotCreateReservedCommand(t *testing.T) {
 			t.Fatalf("%s: created %v, want only GENERATE_MASTER", name, got)
 		}
 		for _, ack := range stream.acks() {
-			if ack.Seq != 3 && (ack.Ok || ack.Code != "event_type_not_allowed") {
+			if ack.Seq != 3 && (ack.Ok || ack.GetRefusal().GetCode() != "event_type_not_allowed") {
 				t.Fatalf("%s: ack %+v, want event_type_not_allowed", name, ack)
 			}
 		}
@@ -153,7 +163,7 @@ func TestStream_BatchWithReservedCommandRefusedWhole(t *testing.T) {
 				t.Fatalf("%s: ack %+v accepted", name, ack)
 			}
 		}
-		if acks[0].Code != "batch_refused" || acks[1].Code != "batch_refused" || acks[2].Code != "event_type_not_allowed" {
+		if codes := codesOf(acks); !slices.Equal(codes, []string{"batch_refused", "batch_refused", "event_type_not_allowed"}) {
 			t.Fatalf("%s: acks %+v; want batch_refused twice and event_type_not_allowed for the reserved item", name, acks)
 		}
 	}

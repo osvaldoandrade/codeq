@@ -129,7 +129,7 @@ func TestFieldsAndValues(t *testing.T) {
 	puppy := maps.Clone(pet)
 	puppy["born"] = true // it requires more than the pet that it refers to
 	for name, want := range map[string]map[string]bool{"Pet": pet, "Puppy": puppy} {
-		if got := fieldsOf(d.Schemas[name]); !maps.Equal(got, want) {
+		if got := Fields(d.Schemas[name]); !maps.Equal(got, want) {
 			t.Errorf("the fields of %s = %v, want %v", name, got, want)
 		}
 	}

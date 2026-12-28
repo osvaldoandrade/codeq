@@ -7,23 +7,40 @@
 //
 // A release adds messages and fields to this package and changes none (ADR
 // 0017). A worker therefore ignores an event and a field it does not know.
+//
+// The reserved numbers are those of fields of workerpb, which was the name of this
+// package before v0.9.0.
 syntax = "proto3";
 
 package codeq.worker.v1;
 
 option go_package = "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1;workerv1";
 
+import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
 
 // ---------------- Service ----------------
 
 service WorkerStream {
   // Stream is one long-lived connection of a worker. The first message is a
-  // Hello, which the server answers with a HelloAck. After that the worker sends
-  // a Ready for every free slot, runs the tasks it gets, and ends each one with a
-  // Result, a Nack, a Defer or an Abandon. It need not wait for an answer before
-  // it sends the next message, and the answers come in any order: each one names
-  // its task.
+  // Hello, which has to come within 10 seconds. The server answers it with a
+  // HelloAck. After that the worker sends a Ready for every free slot, runs the
+  // tasks it gets, and ends each one with a Result, a Nack, a Defer or an Abandon.
+  //
+  // Every message gets one answer. The worker need not wait for it before it sends
+  // the next message, and the answers come in any order: an ack names its task.
+  // The worker has to read while it sends. The server works on a limited number of
+  // its messages at a time, and takes no more of them while their answers wait to
+  // be read.
+  //
+  // Leases belong to the worker and not to the stream. When a stream ends, the
+  // worker opens another one with the same worker_id and reports on that one what
+  // became of the tasks it holds. It repeats there what had no answer.
+  //
+  // When the server ends a stream by itself, the details of the status have a
+  // Refusal. A status without one is about the connection, such as UNAVAILABLE
+  // when it broke, or about a message that is larger than the server takes
+  // (RESOURCE_EXHAUSTED).
   rpc Stream(stream WorkerEvent) returns (stream ServerEvent);
 }
 
@@ -38,6 +55,7 @@ message WorkerEvent {
     Abandon abandon = 6;
     ResultBatch result_batch = 7;
     Defer defer = 8;
+    Progress progress = 9;
   }
 }
 
@@ -56,6 +74,8 @@ message ServerEvent {
     DeferAck defer_ack = 10;
     TaskCancel task_cancel = 11;
     Drain drain = 12;
+    ProgressAck progress_ack = 13;
+    ReadyRefused ready_refused = 14;
   }
 }
 
@@ -106,6 +126,14 @@ message Task {
   // concurrency_limit is how many that are, when the producer said so and not the
   // topic. 0 otherwise.
   int32 concurrency_limit = 22;
+  // claimed_at is when the worker got the task. The time from there to lease_until
+  // is the length of the lease, whatever the clock of the worker says.
+  google.protobuf.Timestamp claimed_at = 25;
+  // progress is the JSON value of the last Progress for the task, also of a worker
+  // that had it before. It is empty when there was none.
+  bytes progress = 26;
+  // deduplication_key is the one the producer gave the task, if any.
+  string deduplication_key = 27;
 }
 
 // DeadLetter is a task that failed in another queue of the tenant. It is still
@@ -118,13 +146,17 @@ message DeadLetter {
   // error is why it failed.
   string error = 4;
   google.protobuf.Timestamp failed_at = 5;
+  // path is there when that task had a dead_letter itself: the queues the payload
+  // was in before source_command, the first one first.
+  repeated string path = 6;
 }
 
 // ---------------- Worker to server ----------------
 
 // Hello is the first message of every stream, and only the first. The server
 // checks the token and answers with a HelloAck. When it refuses the token it ends
-// the stream with the status UNAUTHENTICATED or PERMISSION_DENIED.
+// the stream with the status UNAUTHENTICATED or PERMISSION_DENIED, and with
+// UNAVAILABLE when it cannot check it at the moment.
 message Hello {
   string token = 1;
   // worker_id is the name under which the worker holds its leases. Without one
@@ -138,15 +170,13 @@ message Hello {
 //
 // The server holds a Ready until it has a task for it. Send one Ready per free
 // slot and do not repeat it: each Ready the server holds gets its own task. The
-// server gives a Ready up when the worker closes its side of the stream, when it
-// sends Drain, and when the claim fails, for example because another node leads. It
-// answers a failed claim with a ServerError. The slot then sends another Ready after
-// a pause, or it never gets a task again.
+// server gives a Ready up with a ReadyRefused when it cannot claim for it. It gives
+// up all of them with a Drain, and when the worker closes its side of the stream.
 message Ready {
   // commands are the ones the worker asks for. Without any, the Ready is for
   // the ones that the eventTypes of the token list. "*" lists none, so a worker
-  // with that grant alone names them here: a Ready for no command is answered
-  // with ServerError{code: "invalid_request"}.
+  // with that grant alone names them here: a Ready for no command is refused with
+  // the code invalid_request.
   repeated string commands = 1;
   // lease_seconds is how long the worker holds a task before it has to report it
   // or send a Heartbeat. 0 means the default of the server.
@@ -160,6 +190,8 @@ message Ready {
 // CANCELLED ends a task that somebody has asked to cancel (see TaskCancel) and is
 // refused with the code cancel_not_requested for any other. A worker that has done
 // the work all the same submits COMPLETED: the result is what happened.
+//
+// A Result has no artifacts. A worker that has some submits the result over HTTP.
 message Result {
   string task_id = 1;
   // status is COMPLETED, FAILED or CANCELLED, as in the HTTP API.
@@ -203,7 +235,7 @@ message Nack {
 message Defer {
   string task_id = 1;
   int32 delay_seconds = 2;
-  // reason is for the log of the server; it is not stored with the task.
+  // reason is for the log of the attempts, which the task has over HTTP.
   string reason = 3;
 }
 
@@ -223,13 +255,40 @@ message Heartbeat {
   int32 extend_seconds = 2;
 }
 
+// Progress says how far a task is, for everybody who reads the task and for the
+// worker that gets it next. It replaces the value of the last Progress and does
+// not extend the lease. Wait for the ack before you send another one for the same
+// task: the server works on several messages at a time, and the older value could
+// be the one that stays.
+message Progress {
+  string task_id = 1;
+  // value is a JSON value of at most 64 KiB, and not null.
+  bytes value = 2;
+}
+
 // ---------------- Server to worker ----------------
+
+// Refusal says why a message did not do what it asked for.
+message Refusal {
+  // code is the error code that the HTTP API has for the same failure
+  // (docs/errors.md). It keeps its spelling and its meaning, so match on it.
+  string code = 1;
+  // message says the same in words, for people. It may change in any release.
+  string message = 2;
+  // retry_after is how long to wait before the same message may succeed. It is
+  // there when the server has done nothing and the reason passes by itself, like
+  // the header Retry-After of the HTTP API.
+  google.protobuf.Duration retry_after = 3;
+}
 
 // HelloAck says who the worker is for the server. Its leases belong to worker_id
 // inside tenant_id.
 message HelloAck {
   string worker_id = 1;
   string tenant_id = 2;
+  // max_message_bytes is the size of the largest message that the server takes. A
+  // larger one ends the stream with the status RESOURCE_EXHAUSTED.
+  int64 max_message_bytes = 3;
 }
 
 // TaskAssignment answers one Ready that asked for one task.
@@ -244,19 +303,26 @@ message TaskBatch {
   repeated Task tasks = 1;
 }
 
-// ResultAck answers one Result. ok=false means it was refused: code says why, and
-// error_message says it in words. The other acks work the same way. An operation
-// on a task the worker no longer holds has the code task_not_in_progress, or
-// not_lease_owner once another worker holds it; one on an unknown task has
-// task_not_found.
+// ReadyRefused answers one Ready that gets no task. The slot behind it sends another
+// one after a pause, or it never gets a task again. The pause is the retry_after of
+// the refusal, if it has one. With three codes the next Ready like this one fails
+// too: forbidden, because the token lacks the scope codeq:claim,
+// event_type_not_allowed, because it does not cover the commands, and
+// invalid_request, because the Ready asks for something that the server never gives.
+message ReadyRefused {
+  Refusal refusal = 1;
+}
+
+// ResultAck answers one Result. ok=false comes with the refusal that says why, as
+// in every ack. An operation on a task the worker no longer holds has the code
+// task_not_in_progress, or not_lease_owner once another worker holds it. One on an
+// unknown task has task_not_found, and one that the token lacks the scope for has
+// forbidden.
 message ResultAck {
+  reserved 3, 4;
   string task_id = 1;
   bool ok = 2;
-  // error_message is for people. It starts with the code.
-  string error_message = 3;
-  // code is the error code that the HTTP API has for the same failure
-  // (docs/errors.md). It is empty when ok.
-  string code = 4;
+  Refusal refusal = 15;
 }
 
 // ResultAckBatch answers one ResultBatch, with an ack for each result in the same
@@ -267,49 +333,62 @@ message ResultAckBatch {
 
 // HeartbeatAck answers one Heartbeat.
 message HeartbeatAck {
+  reserved 3, 4;
   string task_id = 1;
   bool ok = 2;
-  string error_message = 3; // see ResultAck
-  string code = 4;          // see ResultAck
   // cancel_requested reports that somebody has asked to cancel the task, as
   // TaskCancel does. The lease is extended all the same.
   bool cancel_requested = 5;
+  Refusal refusal = 15; // see ResultAck
+}
+
+// ProgressAck answers one Progress.
+message ProgressAck {
+  string task_id = 1;
+  bool ok = 2;
+  // cancel_requested reports that somebody has asked to cancel the task, as
+  // TaskCancel does. The value is stored all the same.
+  bool cancel_requested = 3;
+  Refusal refusal = 15; // see ResultAck
 }
 
 // NackAck answers one Nack.
 message NackAck {
+  reserved 3, 5, 6;
   string task_id = 1;
   bool ok = 2;
-  string error_message = 3; // see ResultAck
   // applied_delay_seconds is how long the task waits before it can be claimed
   // again.
   int32 applied_delay_seconds = 4;
-  // dlq reports that this was the last delivery of the task: it is dead-lettered.
-  bool dlq = 5;
-  string code = 6; // see ResultAck
+  // status is what became of the task, as in the HTTP API: "requeued", "dlq" when
+  // this was its last delivery and it is dead-lettered, or "cancelled" when
+  // somebody had asked to cancel it.
+  string status = 7;
+  Refusal refusal = 15; // see ResultAck
 }
 
 // DeferAck answers one Defer.
 message DeferAck {
+  reserved 3, 4, 7;
   string task_id = 1;
   bool ok = 2;
-  string code = 3;          // see ResultAck
-  string error_message = 4; // see ResultAck
   // deferrals is the count of the task after this Defer. It does not grow
   // when the task has no deferrals left and the delivery counted.
   int32 deferrals = 5;
   int32 applied_delay_seconds = 6;
-  // dlq reports that the task had no deferrals and no attempts left: it is
-  // dead-lettered.
-  bool dlq = 7;
+  // status is "deferred" when the delivery did not count, and otherwise one of
+  // those of a NackAck.
+  string status = 8;
+  Refusal refusal = 15; // see ResultAck
 }
 
 // AbandonAck answers one Abandon.
 message AbandonAck {
+  reserved 3, 4;
   string task_id = 1;
   bool ok = 2;
-  string error_message = 3; // see ResultAck
-  string code = 4;          // see ResultAck
+  string status = 5;    // see NackAck
+  Refusal refusal = 15; // see ResultAck
 }
 
 // TaskCancel tells the worker that somebody has asked to cancel a task it holds.
@@ -334,25 +413,33 @@ message TaskCancel {
 // answers all other messages until the stream ends.
 //
 // The worker finishes the tasks that it holds, reports them on this stream, and
-// closes its side when the last answer has come. Another node has the tasks that
-// come next. The server ends the stream too, with the status UNAVAILABLE: when the
-// worker holds no task of this node and has been silent for a second, and otherwise
-// when grace_seconds are over.
+// closes its side when the last answer has come. Then it opens a stream to another
+// node. The server ends the stream too, with the status UNAVAILABLE: when the worker
+// holds no task of this node and has been silent for a second, and otherwise when
+// grace_seconds are over.
 message Drain {
   // grace_seconds is how long the server keeps the stream open at most.
   int32 grace_seconds = 1;
+  // leader_addr is there when another node leads already: where that one takes the
+  // streams of workers, like the one of ServerError. The worker goes there at once
+  // and reports its tasks there. A node that stops gives its lead away only when its
+  // streams have ended, so the field is empty then.
+  string leader_addr = 2;
 }
 
-// ServerError is a failure that no ack reports. Its code tells what it answers:
-//   - "forbidden": any message that the token lacks the scope for.
-//   - "invalid_request": an event the server does not know, a second Hello, or a
-//     Ready that names no command or asks for too many tasks.
-//   - "event_type_not_allowed": a Ready for a command the token does not cover.
-//   - Every other code: a Ready whose claim failed. The next one may succeed.
-// A worker counts on the last rule to know how many of its Readys the server
-// still holds. So a server must not send another code for another message.
+// ServerError is a failure that no other event reports. The code of its refusal
+// tells which one:
+//   - "invalid_request": the server does not know the event it got, or that was a
+//     second Hello. The stream goes on.
+//   - "not_leader": this node of the cluster has no tasks to hand out, because it
+//     leads none of its shards. The event comes in place of a HelloAck, or later
+//     when the node has lost its last shard, and the stream ends with the status
+//     UNAVAILABLE. Another node has the tasks.
 message ServerError {
-  string message = 1;
-  // code is an error code of the HTTP API (docs/errors.md).
-  string code = 2;
+  reserved 1, 2;
+  // leader_addr comes with "not_leader" when this node knows it: the address,
+  // host:port, at which the leader takes the streams of workers. It is a hint. A
+  // worker that cannot reach it tries the addresses that it was given.
+  string leader_addr = 3;
+  Refusal refusal = 15;
 }

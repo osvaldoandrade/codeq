@@ -34,7 +34,7 @@ func (h *abandonController) Handle(c *gin.Context) {
 		respondError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, abandonResp{Status: returnedStatus(returned)})
+	c.JSON(http.StatusOK, abandonResp{Status: returned.Status()})
 }
 
 type abandonResp struct {

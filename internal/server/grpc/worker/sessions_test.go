@@ -124,19 +124,16 @@ func (b *withdrawnBackend) BatchSubmit(_ context.Context, items []domain.BatchSu
 // TestAWorkerHearsWithItsHeartbeatAndStops: the ack of a heartbeat carries the
 // request, and the stream takes a CANCELLED result, alone and in a batch.
 func TestAWorkerHearsWithItsHeartbeatAndStops(t *testing.T) {
-	ctx, sess, backend := context.Background(), scopedSession(t), &withdrawnBackend{}
+	sess, backend := scopedSession(t), &withdrawnBackend{}
 	srv := &Server{Scheduler: backend, Results: backend}
-	srv.handleHeartbeat(ctx, sess, &workerv1.Heartbeat{TaskId: scopeTask})
-	if ack := sent(t, sess).GetHeartbeatAck(); !ack.GetOk() || !ack.GetCancelRequested() {
+	if ack := ask(t, srv, sess, &workerv1.Heartbeat{TaskId: scopeTask}).GetHeartbeatAck(); !ack.GetOk() || !ack.GetCancelRequested() {
 		t.Fatalf("heartbeat ack %+v; want ok and cancel_requested", ack)
 	}
 	stopped := &workerv1.Result{TaskId: scopeTask, Status: string(domain.StatusCancelled)}
-	srv.handleResult(ctx, sess, stopped)
-	if ack := sent(t, sess).GetResultAck(); !ack.GetOk() {
+	if ack := ask(t, srv, sess, stopped).GetResultAck(); !ack.GetOk() {
 		t.Fatalf("result ack %+v", ack)
 	}
-	srv.handleResultBatch(ctx, sess, &workerv1.ResultBatch{Results: []*workerv1.Result{stopped}})
-	if acks := sent(t, sess).GetResultAckBatch().GetAcks(); len(acks) != 1 || !acks[0].GetOk() {
+	if acks := ask(t, srv, sess, &workerv1.ResultBatch{Results: []*workerv1.Result{stopped}}).GetResultAckBatch().GetAcks(); len(acks) != 1 || !acks[0].GetOk() {
 		t.Fatalf("result batch acks %+v", acks)
 	}
 	if len(backend.results) != 2 || backend.results[0] != domain.StatusCancelled || backend.results[1] != domain.StatusCancelled {

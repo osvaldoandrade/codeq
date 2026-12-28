@@ -18,20 +18,19 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
-	"github.com/osvaldoandrade/codeq/internal/authstatus"
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	"github.com/osvaldoandrade/codeq/internal/core/leadership"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
-	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/crew"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/ending"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/handshake"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/oldnames"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
@@ -60,6 +59,9 @@ type Server struct {
 	Limits limits.Limits
 	// RateLimits bounds how many tasks a tenant creates in a time. nil does not.
 	RateLimits *ratelimit.API
+	// MaxMessageBytes is the largest message that the listener takes. The producer
+	// is told, so that it does not lose its stream with a larger one.
+	MaxMessageBytes int
 	// Groups are the Raft groups of the node. An ack that was decided without
 	// a commit, the task a create joined for example, is sent only once the
 	// node is confirmed as their leader (ADR 0028). Empty without Raft.
@@ -161,8 +163,17 @@ func (s *streamSession) send(ev *producerv1.ServerEvent) error {
 // sendError reports a failure that belongs to no create.
 func (s *streamSession) sendError(e *domain.Error) error {
 	return s.send(&producerv1.ServerEvent{Event: &producerv1.ServerEvent_Error{
-		Error: &producerv1.ServerError{Code: e.Code, Message: e.Message},
+		Error: &producerv1.ServerError{Refusal: refusalOf(e)},
 	}})
+}
+
+// refusalOf is e as the producer gets it.
+func refusalOf(e *domain.Error) *producerv1.Refusal {
+	refusal := &producerv1.Refusal{Code: e.Code, Message: e.Message}
+	if wait, passes := domain.RetryAfter(e); passes {
+		refusal.RetryAfter = durationpb.New(wait)
+	}
+	return refusal
 }
 
 // Stream is the bidirectional rpc. First message MUST be Hello; the
@@ -170,6 +181,10 @@ func (s *streamSession) sendError(e *domain.Error) error {
 // CreateTask events fan out to the goroutines of a crew so a slow Pebble
 // commit can't head-of-line the read loop.
 func (s *Server) Stream(stream producerv1.ProducerStream_StreamServer) error {
+	return ending.Status(s.serve(stream), refusalOf)
+}
+
+func (s *Server) serve(stream producerv1.ProducerStream_StreamServer) error {
 	call, leave := s.Notice.Join()
 	defer leave()
 	ctx := stream.Context()
@@ -214,19 +229,29 @@ func (s *Server) receive(ctx context.Context, sess *streamSession, creates *crew
 		if !sess.taken.Enter() {
 			return nil
 		}
-		switch e := ev.Event.(type) {
-		case *producerv1.ProducerEvent_Create:
-			creates.Do(func() { s.handleCreate(ctx, sess, e.Create); sess.taken.Leave() })
-		case *producerv1.ProducerEvent_CreateBatch:
-			creates.Do(func() { s.handleCreateBatch(ctx, sess, e.CreateBatch); sess.taken.Leave() })
-		case *producerv1.ProducerEvent_Hello:
-			_ = sess.sendError(errAlreadyAuthenticated)
+		answer := s.take(ctx, sess, ev)
+		if answer == nil {
 			sess.taken.Leave()
-		default:
-			_ = sess.sendError(errUnknownEvent)
-			sess.taken.Leave()
+			continue
 		}
+		creates.Do(func() { answer(); sess.taken.Leave() })
 	}
+}
+
+// take looks at one event in the read loop. It returns what answers the event, which
+// runs in a crew, or nil when the stream has refused the event already.
+func (s *Server) take(ctx context.Context, sess *streamSession, ev *producerv1.ProducerEvent) func() {
+	switch e := ev.Event.(type) {
+	case *producerv1.ProducerEvent_Create:
+		return func() { s.handleCreate(ctx, sess, e.Create) }
+	case *producerv1.ProducerEvent_CreateBatch:
+		return func() { s.handleCreateBatch(ctx, sess, e.CreateBatch) }
+	case *producerv1.ProducerEvent_Hello:
+		_ = sess.sendError(errAlreadyAuthenticated)
+	default:
+		_ = sess.sendError(errUnknownEvent)
+	}
+	return nil
 }
 
 func (s *Server) handleHello(stream producerv1.ProducerStream_StreamServer, call *drain.Call) (*streamSession, error) {
@@ -236,38 +261,35 @@ func (s *Server) handleHello(stream producerv1.ProducerStream_StreamServer, call
 	}
 	hello, ok := first.Event.(*producerv1.ProducerEvent_Hello)
 	if !ok {
-		return nil, status.Errorf(codes.FailedPrecondition, "first event must be Hello")
+		return nil, ending.Because(codes.FailedPrecondition, domain.ErrInvalidRequest.Withf("first event must be Hello"))
 	}
 	if s.Validator == nil {
-		return nil, status.Errorf(codes.Internal, "no producer validator configured")
+		return nil, ending.Because(codes.Internal, domain.ErrInternal.Withf("no producer validator configured"))
 	}
 	token := strings.TrimSpace(hello.Hello.Token)
 	if token == "" {
-		return nil, status.Errorf(codes.Unauthenticated, "missing token")
+		return nil, ending.Because(codes.Unauthenticated, domain.ErrUnauthorized.Withf("missing token"))
 	}
 	claims, err := auth.ValidateContext(stream.Context(), s.Validator, token)
 	if err != nil {
-		return nil, authstatus.Stream(err)
+		return nil, ending.Token(err, streamRoute)
 	}
 	// Binding-scoped tokens are HTTP-only: the stream has no per-command or
 	// webhook authorization (platform ADR-0022 C1.2). A topic controller
 	// creates no task over HTTP either.
 	if refused := authclaims.RefusedOnStream(claims); refused != nil {
-		if errors.Is(refused, authclaims.ErrStreamNotAllowed) {
-			metrics.BindingScopeDeniedTotal.WithLabelValues(authclaims.ErrStreamNotAllowed.Error(), streamRoute).Inc()
-		}
-		return nil, status.Error(codes.PermissionDenied, refused.Error())
+		return nil, ending.Token(refused, streamRoute)
 	}
 	tenantID, err := authclaims.ResolveTenantID(claims)
 	if err != nil {
-		return nil, status.Error(codes.PermissionDenied, "invalid tenant claims")
+		return nil, ending.Because(codes.PermissionDenied, domain.ErrForbidden.Withf("invalid tenant claims"))
 	}
 	sess := newStreamSession(stream.Context(), stream)
 	sess.tenantID = tenantID
 	sess.subject = claims.Subject
 	sess.grant = commandgrant.FromEventTypes(claims.EventTypes)
 	if err := sess.send(&producerv1.ServerEvent{Event: &producerv1.ServerEvent_HelloAck{
-		HelloAck: &producerv1.HelloAck{TenantId: sess.tenantID, Subject: sess.subject},
+		HelloAck: &producerv1.HelloAck{TenantId: sess.tenantID, Subject: sess.subject, MaxMessageBytes: int64(s.MaxMessageBytes)},
 	}}); err != nil {
 		sess.closeWriter()
 		return nil, err
@@ -296,7 +318,7 @@ func (s *Server) begin(ctx context.Context) context.Context {
 // producer is told that no leader took the create, and nothing was written
 // for it. The acks of one message share a confirmation.
 func (s *Server) confirmed(ctx context.Context, sess *streamSession, ack *producerv1.CreateAck) *producerv1.CreateAck {
-	if len(s.Groups) == 0 || ack == nil || !ack.Ok && !apierror.StatusDecidedFromTheStore(apierror.Status(ack.Code)) {
+	if len(s.Groups) == 0 || !ack.Ok && !apierror.StatusDecidedFromTheStore(apierror.Status(ack.GetRefusal().GetCode())) {
 		return ack
 	}
 	if err := leadership.Confirm(ctx); err != nil {
@@ -347,10 +369,9 @@ func (s *Server) ack(ctx context.Context, sess *streamSession, seq uint64, task 
 	return &producerv1.CreateAck{Seq: seq, Ok: true, TaskId: task.ID}
 }
 
-// refusedCreate is the ack of a create that failed. The text starts with the
-// code for the clients that predate the code field.
+// refusedCreate is the ack of a create that failed.
 func refusedCreate(seq uint64, e *domain.Error) *producerv1.CreateAck {
-	return &producerv1.CreateAck{Seq: seq, Code: e.Code, ErrorMessage: e.Error()}
+	return &producerv1.CreateAck{Seq: seq, Refusal: refusalOf(e)}
 }
 
 // newCreate returns what a request asks the scheduler for. It validates what the
@@ -405,11 +426,8 @@ func newCreate(ctx context.Context, sess *streamSession, cmd domain.Command, req
 // queue delivers the tasks of a concurrency key in the order of their creation
 // (ADR 0021), and that is the order of the message.
 func (s *Server) handleCreateBatch(ctx context.Context, sess *streamSession, req *producerv1.CreateTaskBatch) {
-	if req == nil || len(req.Tasks) == 0 {
-		return
-	}
 	_ = sess.send(&producerv1.ServerEvent{Event: &producerv1.ServerEvent_CreateAckBatch{
-		CreateAckBatch: &producerv1.CreateAckBatch{Acks: s.processBatch(s.begin(ctx), sess, req.Tasks)},
+		CreateAckBatch: &producerv1.CreateAckBatch{Acks: s.processBatch(s.begin(ctx), sess, req.GetTasks())},
 	}})
 }
 

@@ -70,7 +70,7 @@ func TestABatchGoesToTheSchedulerAtOnce(t *testing.T) {
 	}
 	got := make([]answer, len(acks))
 	for i, ack := range acks {
-		got[i] = answer{ack.Seq, ack.TaskId + ack.Code, ack.Ok}
+		got[i] = answer{ack.Seq, ack.TaskId + ack.GetRefusal().GetCode(), ack.Ok}
 	}
 	want := []answer{
 		{11, domain.ErrInvalidCommand.Code, false},

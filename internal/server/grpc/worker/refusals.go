@@ -1,0 +1,58 @@
+package worker
+
+import (
+	"google.golang.org/protobuf/types/known/durationpb"
+
+	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+)
+
+// This file is about what the worker is told when the server does not do what a
+// message asks for.
+
+// Messages of a worker the stream refuses with invalid_request.
+var (
+	errAlreadyAuthenticated = domain.ErrInvalidRequest.Withf("the stream is already authenticated: Hello is only its first message")
+	errUnknownEvent         = domain.ErrInvalidRequest.Withf("unknown event")
+	errNilResult            = domain.ErrInvalidRequest.Withf("empty result")
+	errInvalidStatus        = domain.ErrInvalidRequest.Withf("invalid 'status' (use COMPLETED, FAILED or CANCELLED)")
+	errInvalidResultJSON    = domain.ErrInvalidRequest.Withf("invalid 'result_json' (use one JSON object)")
+)
+
+// refusalOf is e as the worker gets it.
+func refusalOf(e *domain.Error) *workerv1.Refusal {
+	refusal := &workerv1.Refusal{Code: e.Code, Message: e.Message}
+	if wait, passes := domain.RetryAfter(e); passes {
+		refusal.RetryAfter = durationpb.New(wait)
+	}
+	return refusal
+}
+
+// refused returns the answer to an event that the server does not do: the ack of
+// its message, with why in it. An event without an ack gets a ServerError.
+func refused(ev *workerv1.WorkerEvent, why *workerv1.Refusal) *workerv1.ServerEvent {
+	out := &workerv1.ServerEvent{}
+	switch e := ev.Event.(type) {
+	case *workerv1.WorkerEvent_Ready:
+		out.Event = &workerv1.ServerEvent_ReadyRefused{ReadyRefused: &workerv1.ReadyRefused{Refusal: why}}
+	case *workerv1.WorkerEvent_Result:
+		out.Event = &workerv1.ServerEvent_ResultAck{ResultAck: &workerv1.ResultAck{TaskId: e.Result.GetTaskId(), Refusal: why}}
+	case *workerv1.WorkerEvent_ResultBatch:
+		acks := make([]*workerv1.ResultAck, len(e.ResultBatch.GetResults()))
+		for i, r := range e.ResultBatch.GetResults() {
+			acks[i] = &workerv1.ResultAck{TaskId: r.GetTaskId(), Refusal: why}
+		}
+		out.Event = &workerv1.ServerEvent_ResultAckBatch{ResultAckBatch: &workerv1.ResultAckBatch{Acks: acks}}
+	case *workerv1.WorkerEvent_Heartbeat:
+		out.Event = &workerv1.ServerEvent_HeartbeatAck{HeartbeatAck: &workerv1.HeartbeatAck{TaskId: e.Heartbeat.GetTaskId(), Refusal: why}}
+	case *workerv1.WorkerEvent_Nack:
+		out.Event = &workerv1.ServerEvent_NackAck{NackAck: &workerv1.NackAck{TaskId: e.Nack.GetTaskId(), Refusal: why}}
+	case *workerv1.WorkerEvent_Defer:
+		out.Event = &workerv1.ServerEvent_DeferAck{DeferAck: &workerv1.DeferAck{TaskId: e.Defer.GetTaskId(), Refusal: why}}
+	case *workerv1.WorkerEvent_Abandon:
+		out.Event = &workerv1.ServerEvent_AbandonAck{AbandonAck: &workerv1.AbandonAck{TaskId: e.Abandon.GetTaskId(), Refusal: why}}
+	default:
+		out.Event = &workerv1.ServerEvent_Error{Error: &workerv1.ServerError{Refusal: why}}
+	}
+	return out
+}

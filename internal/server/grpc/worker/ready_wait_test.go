@@ -144,7 +144,7 @@ func TestReadyIsAnsweredWithWhatTheClaimReturned(t *testing.T) {
 // A claim that fails is answered, so the slot behind the Ready does not wait
 // for a task that will not come. A node that is no longer the leader is the
 // usual reason.
-func TestFailedClaimIsAnErrorEvent(t *testing.T) {
+func TestAFailedClaimIsAnswered(t *testing.T) {
 	t.Parallel()
 	lost, want := fmt.Errorf("claim: %w", domain.ErrLeaderUnavailable), domain.ErrLeaderUnavailable
 	stream, _, _ := openReadyStream(t, readyServer(&awaitScheduler{
@@ -153,7 +153,7 @@ func TestFailedClaimIsAnErrorEvent(t *testing.T) {
 	}))
 	for _, count := range []int32{1, 2} {
 		stream.ready(count)
-		if got := stream.next(t).GetError(); got.GetCode() != want.Code || got.GetMessage() != want.Message {
+		if got := stream.next(t).GetReadyRefused().GetRefusal(); got.GetCode() != want.Code || got.GetMessage() != want.Message {
 			t.Fatalf("count %d: event %v, want %v", count, got, want)
 		}
 	}
@@ -178,7 +178,7 @@ func TestFailedClaimOfAnEndedStreamIsOnlyLogged(t *testing.T) {
 		srv := &Server{Scheduler: failingBackend{err: tc.err}, Logger: slog.New(slog.NewTextHandler(&log, nil))}
 		sess := scopedSession(t)
 		sess.grant = commandgrant.FromEventTypes([]string{"*"})
-		srv.handleReady(ended, ended, sess, &workerv1.Ready{Commands: []string{"render"}})
+		handle(ended, t, srv, sess, &workerv1.Ready{Commands: []string{"render"}})
 		if n := len(sess.sendCh); n != 0 {
 			t.Errorf("%s: %d events for a stream that has ended", name, n)
 		}

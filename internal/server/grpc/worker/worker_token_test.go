@@ -38,8 +38,8 @@ func open(t *testing.T, worker, producer auth.Validator, command string) ([]stri
 	err := srv.Stream(stream)
 	var refusals []string
 	for _, ev := range stream.sent {
-		if e := ev.GetError(); e != nil {
-			refusals = append(refusals, e.Code)
+		for _, why := range refusalsIn(ev) {
+			refusals = append(refusals, why.GetCode())
 		}
 	}
 	return refusals, err
@@ -142,9 +142,8 @@ func TestAReadyIsForWhatItRequestsOrWhatTheGrantNames(t *testing.T) {
 		sess := scopedSession(t)
 		sess.grant = commandgrant.FromEventTypes(tc.eventTypes)
 		for _, count := range []int32{1, 3} {
-			srv.handleReady(context.Background(), context.Background(), sess, &workerv1.Ready{Commands: tc.requested, Count: count})
-			if e := sent(t, sess).GetError(); e != nil {
-				t.Errorf("%s, count %d: refused with %v", name, count, e)
+			if why := refusalsIn(ask(t, srv, sess, &workerv1.Ready{Commands: tc.requested, Count: count})); why != nil {
+				t.Errorf("%s, count %d: refused with %v", name, count, why)
 			}
 		}
 		if want := [][]domain.Command{tc.want}; !reflect.DeepEqual(rec.one, want) || !reflect.DeepEqual(rec.many, want) {

@@ -204,11 +204,19 @@ func (w *isolationWorld) releaseOwn(id string) {
 	w.forget(id)
 }
 
+// said is a refusal in one line, or "" when there is none.
+func said(why *workerv1.Refusal) string {
+	if why == nil {
+		return ""
+	}
+	return why.GetCode() + ": " + why.GetMessage()
+}
+
 func (w *isolationWorld) workerHeartbeatCase() {
 	w.expectAcksAsMissing("Heartbeat", func(s *workerSession, id string) (bool, string) {
 		s.send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Heartbeat{Heartbeat: &workerv1.Heartbeat{TaskId: id, ExtendSeconds: 7200}}})
 		ack := s.next("the heartbeat ack").GetHeartbeatAck()
-		return ack.GetOk(), ack.GetErrorMessage()
+		return ack.GetOk(), said(ack.GetRefusal())
 	})
 }
 
@@ -216,7 +224,7 @@ func (w *isolationWorld) workerNackCase() {
 	w.expectAcksAsMissing("Nack", func(s *workerSession, id string) (bool, string) {
 		s.send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Nack{Nack: &workerv1.Nack{TaskId: id, Reason: "by tenant B"}}})
 		ack := s.next("the nack ack").GetNackAck()
-		return ack.GetOk() || ack.GetDlq(), ack.GetErrorMessage()
+		return ack.GetOk() || ack.GetStatus() != "", said(ack.GetRefusal())
 	})
 }
 
@@ -224,7 +232,7 @@ func (w *isolationWorld) workerDeferCase() {
 	w.expectAcksAsMissing("Defer", func(s *workerSession, id string) (bool, string) {
 		s.send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Defer{Defer: &workerv1.Defer{TaskId: id, Reason: "by tenant B"}}})
 		ack := s.next("the defer ack").GetDeferAck()
-		return ack.GetOk() || ack.GetDlq(), ack.GetErrorMessage()
+		return ack.GetOk() || ack.GetStatus() != "", said(ack.GetRefusal())
 	})
 }
 
@@ -232,7 +240,7 @@ func (w *isolationWorld) workerAbandonCase() {
 	w.expectAcksAsMissing("Abandon", func(s *workerSession, id string) (bool, string) {
 		s.send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Abandon{Abandon: &workerv1.Abandon{TaskId: id}}})
 		ack := s.next("the abandon ack").GetAbandonAck()
-		return ack.GetOk(), ack.GetErrorMessage()
+		return ack.GetOk(), said(ack.GetRefusal())
 	})
 }
 
@@ -244,7 +252,7 @@ func (w *isolationWorld) workerResultCase() {
 	w.expectAcksAsMissing("Result", func(s *workerSession, id string) (bool, string) {
 		s.send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Result{Result: resultBy(id)}})
 		ack := s.next("the result ack").GetResultAck()
-		return ack.GetOk(), ack.GetErrorMessage()
+		return ack.GetOk(), said(ack.GetRefusal())
 	})
 }
 
@@ -259,11 +267,11 @@ func (w *isolationWorld) workerResultBatchCase() {
 	}
 	session.send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_ResultBatch{ResultBatch: &workerv1.ResultBatch{Results: results}}})
 	acks := session.next("the result batch ack").GetResultAckBatch().GetAcks()
-	if len(acks) != len(ids) || acks[0].GetOk() || acks[0].GetErrorMessage() == "" {
+	if len(acks) != len(ids) || acks[0].GetOk() || said(acks[0].GetRefusal()) == "" {
 		w.t.Fatalf("result batch acks: %v", acks)
 	}
 	for i := 1; i < len(acks); i++ {
-		if acks[i].GetOk() || acks[i].GetErrorMessage() != acks[0].GetErrorMessage() || acks[i].GetTaskId() != ids[i] {
+		if acks[i].GetOk() || said(acks[i].GetRefusal()) != said(acks[0].GetRefusal()) || acks[i].GetTaskId() != ids[i] {
 			w.t.Errorf("result batch ack for tenant A's %s task: %v; want the ack of a task that does not exist: %v", names[i], acks[i], acks[0])
 		}
 	}
@@ -330,7 +338,7 @@ func (w *isolationWorld) expectReusedAcks(acks map[uint64]*producerv1.CreateAck)
 		w.expectOwn(own.body, foreign[seq], "stream create with a key of tenant A")
 		w.forget(ack.GetTaskId())
 	}
-	if named := acks[4]; named.GetOk() || named.GetTaskId() != "" || named.GetCode() != codeTaskID {
+	if named := acks[4]; named.GetOk() || named.GetTaskId() != "" || named.GetRefusal().GetCode() != codeTaskID {
 		w.t.Fatalf("stream create with tenant A's task ID: %v; want %s and no task", named, codeTaskID)
 	}
 }

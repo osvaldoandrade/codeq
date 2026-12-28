@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -40,7 +42,7 @@ func TestStreamCreateScopesTheIdempotencyKeyByTenant(t *testing.T) {
 			}
 		}
 		// NUL would write a component boundary: refused before any create.
-		if ack := srv.processCreate(ctx, sess, create(4, tenant+"\x00order-42")); ack.Ok || ack.Code != errInvalidIdempotency.Code || ack.ErrorMessage != errInvalidIdempotency.Error() {
+		if ack := srv.processCreate(ctx, sess, create(4, tenant+"\x00order-42")); ack.Ok || !proto.Equal(ack.GetRefusal(), refusalOf(errInvalidIdempotency)) {
 			t.Fatalf("%s NUL key: %+v", tenant, ack)
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
@@ -37,11 +38,16 @@ func TestStreamCreatesDrawOnTheRateOfTheTenant(t *testing.T) {
 		}
 		codes := make([]string, len(acks))
 		for i, ack := range acks {
-			if codes[i] = ack.Code; ack.Ok != (ack.Code == "") || ack.Seq != uint64(i) {
+			why := ack.GetRefusal()
+			if codes[i] = why.GetCode(); ack.Ok != (why == nil) || ack.Seq != uint64(i) {
 				t.Errorf("ack %d of %q: %+v", i, commands, ack)
 			}
-			if ack.Code == domain.ErrRateLimited.Code && !strings.Contains(ack.ErrorMessage, "rateLimit.producer") {
-				t.Errorf("the refusal does not name its setting: %q", ack.ErrorMessage)
+			if codes[i] != domain.ErrRateLimited.Code {
+				continue
+			}
+			// The bucket fills with one token a minute.
+			if wait := why.GetRetryAfter().AsDuration(); !strings.Contains(why.GetMessage(), "rateLimit.producer") || wait < time.Second || wait > time.Minute {
+				t.Errorf("the refusal does not name its setting and the time until there is a token: %v", why)
 			}
 		}
 		return codes

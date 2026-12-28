@@ -55,24 +55,10 @@ func (h *nackController) Handle(c *gin.Context) {
 		respondError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, nackResp{Status: returnedStatus(returned), DelaySeconds: returned.DelaySeconds})
+	c.JSON(http.StatusOK, nackResp{Status: returned.Status(), DelaySeconds: returned.DelaySeconds})
 }
 
 type nackResp struct {
 	Status       string `json:"status"`
 	DelaySeconds int    `json:"delaySeconds"`
-}
-
-// returnedStatus names where a task that was given back is now: "requeued",
-// "dlq" when it was dead-lettered, or "cancelled" when somebody had asked to
-// cancel it and it has ended.
-func returnedStatus(returned coretask.Returned) string {
-	switch {
-	case returned.DeadLettered:
-		return "dlq"
-	case returned.Cancelled:
-		return "cancelled"
-	default:
-		return "requeued"
-	}
 }

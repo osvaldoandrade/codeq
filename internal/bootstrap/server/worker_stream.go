@@ -76,6 +76,7 @@ func startWorkerStreamServer(
 	)
 	server.ProducerValidator = producerValidator
 	server.Limits, server.RateLimits = declaredLimits(cfg), rates
+	server.MaxMessageBytes = maxStreamMessageBytes(server.Limits)
 	server.Groups, server.Sessions, server.Notice = groups, sessions, drain.NewNotice()
 
 	grpcSrv := grpc.NewServer(append(opts, streamOptions(server.Limits, security)...)...)

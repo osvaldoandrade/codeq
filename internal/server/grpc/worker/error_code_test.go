@@ -6,11 +6,16 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
@@ -69,69 +74,122 @@ func completed(taskID string) *workerv1.Result {
 	return &workerv1.Result{TaskId: taskID, Status: "COMPLETED", ResultJson: []byte(`{"ok":true}`)}
 }
 
-// refusals sends one event of every kind to a backend that fails with err and
-// returns the code and the text of each answer.
-func refusals(t *testing.T, backend failingBackend, logger *slog.Logger) map[string][2]string {
-	t.Helper()
-	srv := &Server{Scheduler: backend, Results: backend, Logger: logger}
-	ctx := context.Background()
-	out := map[string][2]string{}
-
-	sess := scopedSession(t)
-	sess.grant = commandgrant.FromEventTypes([]string{"*"})
-	srv.handleHeartbeat(ctx, sess, &workerv1.Heartbeat{TaskId: "t"})
-	heartbeat := sent(t, sess).GetHeartbeatAck()
-	out["heartbeat"] = [2]string{heartbeat.GetCode(), heartbeat.GetErrorMessage()}
-	srv.handleAbandon(ctx, sess, &workerv1.Abandon{TaskId: "t"})
-	abandon := sent(t, sess).GetAbandonAck()
-	out["abandon"] = [2]string{abandon.GetCode(), abandon.GetErrorMessage()}
-	srv.handleNack(ctx, sess, &workerv1.Nack{TaskId: "t"})
-	nack := sent(t, sess).GetNackAck()
-	out["nack"] = [2]string{nack.GetCode(), nack.GetErrorMessage()}
-	srv.handleDefer(ctx, sess, &workerv1.Defer{TaskId: "t"})
-	deferred := sent(t, sess).GetDeferAck()
-	out["defer"] = [2]string{deferred.GetCode(), deferred.GetErrorMessage()}
-	srv.handleResult(ctx, sess, completed("t"))
-	result := sent(t, sess).GetResultAck()
-	out["result"] = [2]string{result.GetCode(), result.GetErrorMessage()}
-	srv.handleResultBatch(ctx, sess, &workerv1.ResultBatch{Results: []*workerv1.Result{completed("t")}})
-	batch := sent(t, sess).GetResultAckBatch().GetAcks()
-	out["result batch"] = [2]string{batch[0].GetCode(), batch[0].GetErrorMessage()}
-
-	for name, count := range map[string]int32{"ready": 1, "ready batch": 5} {
-		srv.handleReady(ctx, ctx, sess, &workerv1.Ready{Commands: []string{"render"}, Count: count})
-		failed := sent(t, sess).GetError()
-		out[name] = [2]string{failed.GetCode(), failed.GetCode() + ": " + failed.GetMessage()}
+// everyMessage is one message of each kind that a worker sends after Hello. A Ready is
+// there twice, for one task and for several.
+func everyMessage() []proto.Message {
+	return []proto.Message{
+		&workerv1.Ready{Commands: []string{"render"}},
+		&workerv1.Ready{Commands: []string{"render"}, Count: 5},
+		completed("t"),
+		&workerv1.ResultBatch{Results: []*workerv1.Result{completed("t"), completed("t")}},
+		&workerv1.Heartbeat{TaskId: "t"},
+		&workerv1.Nack{TaskId: "t"},
+		&workerv1.Defer{TaskId: "t"},
+		&workerv1.Abandon{TaskId: "t"},
 	}
-	return out
 }
 
-// TestWorkerAnswersCarryTheCodeOfTheRESTAPI: every ack, and the error of a
-// Ready, has the code an HTTP request gets for the same failure.
-func TestWorkerAnswersCarryTheCodeOfTheRESTAPI(t *testing.T) {
+// taskOf returns the task that an ack is for, and that of the first ack of a batch.
+func taskOf(ev *workerv1.ServerEvent) string {
+	acks := []interface{ GetTaskId() string }{ev.GetResultAck(), ev.GetHeartbeatAck(), ev.GetNackAck(), ev.GetDeferAck(), ev.GetAbandonAck()}
+	for _, ack := range ev.GetResultAckBatch().GetAcks() {
+		acks = append(acks, ack)
+	}
+	for _, ack := range acks {
+		if id := ack.GetTaskId(); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+func TestEveryMessageOfAWorkerIsInThisList(t *testing.T) {
+	kinds := map[protoreflect.Name]bool{"Hello": true}
+	for _, message := range everyMessage() {
+		kinds[message.ProtoReflect().Descriptor().Name()] = true
+	}
+	events := (&workerv1.WorkerEvent{}).ProtoReflect().Descriptor().Fields()
+	for i := range events.Len() {
+		if name := events.Get(i).Message().Name(); !kinds[name] && name != "Progress" {
+			t.Errorf("the tests of the refusals have no %s", name)
+		}
+	}
+}
+
+// TestARefusalHasTheCodeOfTheRESTAPI: whatever a worker sends, the answer to it says
+// why it failed with the code and the wait that an HTTP request gets for the same
+// failure, and an ack still names its task.
+func TestARefusalHasTheCodeOfTheRESTAPI(t *testing.T) {
 	var log strings.Builder
 	logger := slog.New(slog.NewTextHandler(&log, nil))
+	refuse := func(e *domain.Error) *workerv1.Refusal { return &workerv1.Refusal{Code: e.Code, Message: e.Message} }
 	for _, tc := range []struct {
 		err    error
-		want   *domain.Error
+		want   *workerv1.Refusal
+		waits  time.Duration
 		logged bool
 	}{
-		{domain.ErrTaskNotFound, domain.ErrTaskNotFound, false},
-		{domain.ErrTaskNotInProgress, domain.ErrTaskNotInProgress, false},
-		{domain.ErrNotLeaseOwner, domain.ErrNotLeaseOwner, false},
-		{domain.ErrInvalidRequest.Withf("'leaseSeconds' is too long"), domain.ErrInvalidRequest.Withf("'leaseSeconds' is too long"), false},
-		{fmt.Errorf("commit: %w", domain.ErrLeaderUnavailable), domain.ErrLeaderUnavailable, false},
-		{fmt.Errorf("commit: %w", domain.ErrOutcomeUnknown), domain.ErrOutcomeUnknown, true},
-		{errors.New("pebble: disk on fire"), domain.ErrInternal, true},
+		{err: domain.ErrTaskNotFound, want: refuse(domain.ErrTaskNotFound)},
+		{err: domain.ErrTaskNotInProgress, want: refuse(domain.ErrTaskNotInProgress)},
+		{err: domain.ErrNotLeaseOwner, want: refuse(domain.ErrNotLeaseOwner)},
+		{err: domain.ErrInvalidRequest.Withf("'leaseSeconds' is too long"), want: refuse(domain.ErrInvalidRequest.Withf("'leaseSeconds' is too long"))},
+		{err: fmt.Errorf("commit: %w", domain.ErrLeaderUnavailable), want: refuse(domain.ErrLeaderUnavailable), waits: time.Second},
+		{err: fmt.Errorf("commit: %w", domain.ErrOutcomeUnknown), want: refuse(domain.ErrOutcomeUnknown), logged: true},
+		{err: errors.New("pebble: disk on fire"), want: refuse(domain.ErrInternal), logged: true},
 	} {
-		log.Reset()
-		for op, got := range refusals(t, failingBackend{err: tc.err}, logger) {
-			if got != [2]string{tc.want.Code, tc.want.Code + ": " + tc.want.Message} {
-				t.Errorf("%s, %v: answered %q; want %v", op, tc.err, got, tc.want)
+		if tc.waits > 0 {
+			tc.want.RetryAfter = durationpb.New(tc.waits)
+		}
+		for _, message := range everyMessage() {
+			log.Reset()
+			backend := failingBackend{err: tc.err}
+			srv, sess := &Server{Scheduler: backend, Results: backend, Logger: logger}, scopedSession(t)
+			sess.grant = commandgrant.FromEventTypes([]string{"*"})
+			answer := ask(t, srv, sess, message)
+			refusals := refusalsIn(answer)
+			if len(refusals) == 0 {
+				t.Errorf("%T, %v: answered with %v, want a refusal", message, tc.err, answer)
+			}
+			for _, got := range refusals {
+				if !proto.Equal(got, tc.want) {
+					t.Errorf("%T, %v: refused with %v, want %v", message, tc.err, got, tc.want)
+				}
+			}
+			if _, ready := message.(*workerv1.Ready); !ready && taskOf(answer) != "t" {
+				t.Errorf("%T: the refusal %v does not name the task", message, answer)
+			}
+			if got := strings.Contains(log.String(), "codeq_request_failed"); got != tc.logged {
+				t.Errorf("%T, %v: log %q; want the failure logged = %v", message, tc.err, log.String(), tc.logged)
 			}
 		}
-		if got := strings.Contains(log.String(), "codeq_request_failed"); got != tc.logged {
-			t.Errorf("%v: log %q; want the failure logged = %v", tc.err, log.String(), tc.logged)
+	}
+}
+
+// TestAMessageWithoutItsScopeIsRefusedInItsAck: the server does nothing for a message
+// that the token has no scope for, and the answer names the scope.
+func TestAMessageWithoutItsScopeIsRefusedInItsAck(t *testing.T) {
+	needs := map[protoreflect.Name]string{
+		"Ready": auth.ScopeClaim, "Result": auth.ScopeResult, "ResultBatch": auth.ScopeResult, "Heartbeat": auth.ScopeHeartbeat,
+		"Nack": auth.ScopeNack, "Defer": auth.ScopeNack, "Abandon": auth.ScopeAbandon,
+	}
+	for _, message := range everyMessage() {
+		scope := needs[message.ProtoReflect().Descriptor().Name()]
+		sess := scopedSession(t)
+		sess.grant = commandgrant.FromEventTypes([]string{"*"})
+		sess.claims = &auth.Claims{Scopes: slices.DeleteFunc(slices.Clone(allScopes), func(s string) bool { return s == scope })}
+		// A backend that nobody calls: a call would panic.
+		answer := ask(t, &Server{}, sess, message)
+		refusals := refusalsIn(answer)
+		if len(refusals) == 0 {
+			t.Errorf("%T without %s: answered with %v, want a refusal", message, scope, answer)
+		}
+		for _, got := range refusals {
+			if want := "the token lacks the scope " + scope; got.GetCode() != domain.ErrForbidden.Code || got.GetMessage() != want {
+				t.Errorf("%T without %s: refused with %v, want %s: %s", message, scope, got, domain.ErrForbidden.Code, want)
+			}
+		}
+		if open := sess.openReadys.Load(); open != 0 {
+			t.Errorf("%T without %s: %d open Readys", message, scope, open)
 		}
 	}
 }
@@ -156,13 +214,12 @@ func TestResultBatchAnswersEveryItem(t *testing.T) {
 	} {
 		sess := scopedSession(t)
 		srv := &Server{Results: tc.backend, Logger: slog.New(slog.DiscardHandler)}
-		srv.handleResultBatch(context.Background(), sess, batch)
-		acks := sent(t, sess).GetResultAckBatch().GetAcks()
+		acks := ask(t, srv, sess, batch).GetResultAckBatch().GetAcks()
 		if len(acks) != 4 {
 			t.Fatalf("%s: %d acks, want 4", name, len(acks))
 		}
 		for i, want := range []string{tc.first, "invalid_request", "invalid_request", "invalid_request"} {
-			if acks[i].Code != want || acks[i].Ok != (want == "") || acks[i].TaskId != batch.Results[i].GetTaskId() {
+			if acks[i].GetRefusal().GetCode() != want || acks[i].Ok != (want == "") || acks[i].TaskId != batch.Results[i].GetTaskId() {
 				t.Errorf("%s: ack %d is %+v, want the code %q", name, i, acks[i], want)
 			}
 		}
@@ -196,9 +253,9 @@ func (f *eventStream) Send(ev *workerv1.ServerEvent) error {
 	return nil
 }
 
-// TestServerErrorsOfTheWorkerStreamCarryACode: the failures that belong to no
-// ack, through the read loop of the stream.
-func TestServerErrorsOfTheWorkerStreamCarryACode(t *testing.T) {
+// TestTheReadLoopRefusesWhatNobodyDoes: a message gets its refusal in the answer to
+// it, and what has no answer of its own gets a ServerError. The stream goes on.
+func TestTheReadLoopRefusesWhatNobodyDoes(t *testing.T) {
 	hello := &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: "tok"}}}
 	claims := &auth.Claims{Subject: "w", Scopes: []string{"codeq:claim"}, EventTypes: []string{"render"}, Raw: map[string]any{"tenantId": "local-tenant"}}
 	srv := New(failingBackend{}, failingBackend{}, mapValidator{"tok": claims}, nil, 60)
@@ -212,19 +269,23 @@ func TestServerErrorsOfTheWorkerStreamCarryACode(t *testing.T) {
 	if err := srv.Stream(stream); err != nil {
 		t.Fatal(err)
 	}
-	var got []string
-	for _, ev := range stream.sent {
-		if e := ev.GetError(); e != nil {
-			got = append(got, e.Code+": "+e.Message)
-		}
+	noScope := domain.ErrForbidden.Withf("the token lacks the scope codeq:nack")
+	serverError := func(e *domain.Error) *workerv1.ServerEvent {
+		return &workerv1.ServerEvent{Event: &workerv1.ServerEvent_Error{Error: &workerv1.ServerError{Refusal: refusalOf(e)}}}
 	}
-	want := []string{errAlreadyAuthenticated.Error(), errUnknownEvent.Error(), "forbidden: the token lacks the scope codeq:nack", domain.ErrEventTypeNotAllowed.Error()}
+	want := []*workerv1.ServerEvent{
+		serverError(errAlreadyAuthenticated),
+		serverError(errUnknownEvent),
+		{Event: &workerv1.ServerEvent_NackAck{NackAck: &workerv1.NackAck{TaskId: "t", Refusal: refusalOf(noScope)}}},
+		{Event: &workerv1.ServerEvent_ReadyRefused{ReadyRefused: &workerv1.ReadyRefused{Refusal: refusalOf(domain.ErrEventTypeNotAllowed)}}},
+	}
+	got := stream.sent[1:] // after the HelloAck
 	if len(got) != len(want) {
-		t.Fatalf("server errors %q, want %q", got, want)
+		t.Fatalf("the server sent %v, want %v", got, want)
 	}
 	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("server error %d: %q, want %q", i, got[i], want[i])
+		if !proto.Equal(got[i], want[i]) {
+			t.Errorf("answer %d is %v, want %v", i, got[i], want[i])
 		}
 	}
 }

@@ -44,7 +44,7 @@ func TestStreamCreatesAreHeldToTheLimits(t *testing.T) {
 				t.Fatalf("%s, %s: %d acks for %d tasks", tc.name, form, len(acks), len(tc.tasks))
 			}
 			for i, ack := range acks {
-				if ack.Code != tc.want || ack.Ok != (tc.want == "") || ack.Seq != tc.tasks[i].GetSeq() {
+				if ack.GetRefusal().GetCode() != tc.want || ack.Ok != (tc.want == "") || ack.Seq != tc.tasks[i].GetSeq() {
 					t.Errorf("%s, %s: ack %d is %+v, want the code %q", tc.name, form, i, ack, tc.want)
 				}
 			}
@@ -72,7 +72,7 @@ func TestStreamCreatesHoldCommandsToTheRule(t *testing.T) {
 		strings.Repeat("a", 201): domain.ErrInvalidRequest.Code,
 		"":                       domain.ErrInvalidRequest.Code,
 	} {
-		if ack := srv.processCreate(context.Background(), &streamSession{}, &producerv1.CreateTask{Command: command}); ack.Code != want || ack.Ok != (want == "") {
+		if ack := srv.processCreate(context.Background(), &streamSession{}, &producerv1.CreateTask{Command: command}); ack.GetRefusal().GetCode() != want || ack.Ok != (want == "") {
 			t.Errorf("create under %q: %v, want the code %q", command, ack, want)
 		}
 	}
