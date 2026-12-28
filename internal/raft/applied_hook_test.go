@@ -69,9 +69,9 @@ func TestAppliedReportsAnEntryOnceItCanBeRead(t *testing.T) {
 	}
 }
 
-// A snapshot changes any key, and a reader can look at the store between the
-// moment it is emptied and the moment the snapshot is loaded. The hook hears
-// of both.
+// A snapshot changes any key. Nobody can read the store between the moment it is
+// emptied and the moment the snapshot is loaded (DB.View), so the hook hears of it
+// when the state is whole again.
 func TestAppliedReportsAReplacedState(t *testing.T) {
 	source, leader := openFSMTestDB(t)
 	if res := leader.Apply(&hraft.Log{Type: hraft.LogCommand, Data: buildBatchRepr(t, source, func(b *pebbledb.Batch) {
@@ -97,17 +97,25 @@ func TestAppliedReportsAReplacedState(t *testing.T) {
 	if err := f.Restore(io.NopCloser(bytes.NewReader(snapshot))); err != nil {
 		t.Fatal(err)
 	}
-	want := []change{{found: "nothing"}, {found: "snapshot"}}
-	if !slices.EqualFunc(*calls, want, func(a, b change) bool { return a.found == b.found && len(a.writes) == 0 }) {
-		t.Fatalf("the hook heard %q, want %q", *calls, want)
+	heardOnce := func() {
+		t.Helper()
+		if len(*calls) != 1 || (*calls)[0].found != "snapshot" || len((*calls)[0].writes) != 0 {
+			t.Fatalf("the hook heard %q, want one change of any key that shows the snapshot", *calls)
+		}
 	}
+	heardOnce()
 
-	// A stream that ends early leaves part of a state, which is a change too.
+	// A stream that ends early leaves part of a state, and nobody can read that
+	// either. The next one that is loaded to its end is the change.
 	*calls = nil
 	if err := f.Restore(io.NopCloser(bytes.NewReader(snapshot[:len(snapshot)-1]))); err == nil {
 		t.Fatal("half a snapshot was restored without an error")
 	}
-	if len(*calls) != 2 {
+	if len(*calls) != 0 {
 		t.Fatalf("the hook heard %q of a restore that failed", *calls)
 	}
+	if err := f.Restore(io.NopCloser(bytes.NewReader(snapshot))); err != nil {
+		t.Fatal(err)
+	}
+	heardOnce()
 }

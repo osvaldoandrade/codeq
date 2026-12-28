@@ -627,7 +627,7 @@ func TestANewMemberServesOnceItsStoreIsThere(t *testing.T) {
 			t.Errorf("group %d of a node with a store that is behind: %s at %+v", i, g.Standing(), at)
 		}
 	}
-	waitReadiness(t, n.server.URL, "/readyz", http.StatusServiceUnavailable, bodyNoMember(&membership.NotServingError{Standing: membership.NonVoter}, true))
+	waitNoMember(t, n.server.URL, &membership.NotServingError{Standing: membership.NonVoter}, true)
 
 	store.Open()
 	c.add(c.nodes[0], n)
@@ -753,6 +753,6 @@ func TestNodesThatCannotJoin(t *testing.T) {
 	}
 	c.expectMembers(c.nodes[0], c.nodes...)
 	// The one that does not wait says itself what it needs.
-	waitReadiness(t, founder.server.URL, "/readyz", http.StatusServiceUnavailable, bodyNoMember(&membership.NotServingError{Standing: membership.NotContacted}, false))
+	waitNoMember(t, founder.server.URL, &membership.NotServingError{Standing: membership.NotContacted}, false)
 	expectRefusals(t, founder, "one that is to join a cluster starts with raft.join")
 }

@@ -80,7 +80,9 @@ info:
 
     A node that waits to be added to a cluster, or that was removed from it, has no
     tasks to work with. It answers reads and writes with `503` and
-    `leader_unavailable`, so send them to another node.
+    `leader_unavailable`, so send them to another node. A node that was away for long
+    gets a snapshot of the tasks first, and answers reads the same way until it has
+    loaded it.
 
     ## Request IDs and times
 
@@ -2178,9 +2180,11 @@ paths:
       summary: Check that the node is ready
       description: |
         Answers `200` when the node can do its work: its store can be read and,
-        in a Raft cluster, it is a member and every shard group knows its leader. So
-        a node that waits to be added is not ready, and neither is an empty one
-        that still asks the others whether it was a member before. It answers `503`
+        in a Raft cluster, it is a member, every shard group knows its leader, and
+        the node has caught up with the leaders since it started. So a node that
+        waits to be added is not ready, nor is an empty one that still asks the
+        others whether it was a member before, nor one that still applies what it
+        has missed or that loads a snapshot of a shard. It answers `503`
         otherwise, and while the server shuts down. The answer takes a second at
         most. Use it for readiness probes, and not for liveness probes: a restart
         does not bring back a leader.
@@ -2960,7 +2964,8 @@ components:
     ReadUnavailable:
       description: |
         - `leader_unavailable`: the node that got the request is no member of its
-          Raft cluster. Send the request to another node.
+          Raft cluster, or is loading a snapshot of the tasks. Send the request to
+          another node.
         - `auth_unavailable`: the token could not be checked, because the keys of
           its issuer are not available.
       headers:
@@ -3045,8 +3050,8 @@ components:
     FeatureReadUnavailable:
       description: |
         - `leader_unavailable`: the node that got the request is no member of its
-          Raft cluster, or does not reach the leader. Send the request to another
-          node.
+          Raft cluster, does not reach the leader, or is loading a snapshot of the
+          tasks. Send the request to another node.
         - `auth_unavailable`: the token could not be checked, because the keys of
           its issuer are not available.
         - `feature_unavailable`: the server does not offer the feature. The message
@@ -5229,20 +5234,22 @@ components:
             - {name: storage, status: ok}
             - {name: membership, status: ok}
             - {name: raft, status: ok}
+            - {name: replication, status: ok}
     ReadinessCheck:
       type: object
       required: [name, status]
       properties:
         name:
-          description: '`storage`, and `membership` and `raft` in a Raft cluster.'
+          description: '`storage`, and `membership`, `raft` and `replication` in a Raft cluster.'
           type: string
         status:
           type: string
           enum: [ok, failed, timeout]
         reason:
           description: |
-            Why the check `membership` has failed, for a person. The log has the
-            reason of the others.
+            Why the check `membership` or `replication` has failed, for a person:
+            `shard 2: 1240 entries behind`, for example. The log has the reason of
+            the others.
           type: string
     RaftReadiness:
       type: object

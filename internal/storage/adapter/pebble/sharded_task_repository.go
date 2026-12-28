@@ -194,8 +194,11 @@ func (s *ShardedTaskRepository) idempotentTask(ctx context.Context, storedKey st
 	if err := owner.currentIfLeading(ctx); err != nil {
 		return nil, err
 	}
-	if task, err := owner.Get(ctx, string(id)); err == nil {
+	switch task, err := owner.Get(ctx, string(id)); {
+	case err == nil:
 		return task, nil
+	case errors.Is(err, domain.ErrLeaderUnavailable): // the store holds no state now
+		return nil, fmt.Errorf("idempo task lookup: %w", err)
 	}
 	// The key points at a task that no longer exists: the caller recreates
 	// it.

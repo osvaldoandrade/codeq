@@ -20,7 +20,7 @@ Addresses inside the Kubernetes cluster:
 
 On the HTTP port, without a token:
   /livez     the process serves HTTP
-  /readyz    the node can serve: its store answers and, in a cluster, it knows the leader
+  /readyz    the node can serve: its store answers and, in a cluster, it has caught up with the leader
   /version   the release, and where an upgrade stands
   /metrics   for Prometheus
 {{- if and (include "codeq.clustered" .) (include "codeq.bootstrap" .) }}

@@ -41,6 +41,7 @@ type fsm struct {
 	pebble      *pebbledb.DB
 	writer      *walsync.Writer
 	beforeApply func(index uint64)  // see Config.BeforeApply
+	beforeLoad  func()              // see Config.BeforeLoad
 	applied     func(writes []byte) // see Config.Applied
 	logger      *slog.Logger
 
@@ -67,6 +68,9 @@ type fsm struct {
 	// newest snapshot before the first one. Zero while the state is empty.
 	// holdsUpTo reads it without the lock.
 	reached atomic.Uint64
+	// view counts how often the state began to be replaced and was whole again,
+	// so it is odd in between (unfinished). It is read without the lock.
+	view atomic.Uint64
 
 	// reading is held by whoever reads the log while Raft may close, and
 	// closed ends that.
@@ -219,24 +223,31 @@ func (f *fsm) commit(batch *pebbledb.Batch, entries []*hraft.Log) error {
 // a node that gets a long log at once is behind it for seconds.
 //
 // Entries without writes never get here (hasWrites). The state holds them when
-// it holds every write before them, so the log says how far it is.
+// it holds every write before them, so the log says how far it is. It holds what
+// the log does not have any more too: the log is only cut off behind a snapshot
+// of the state.
 //
-// While a snapshot replaces the state, the state is empty and holds nothing that
-// the log does not have any more. A group without a single write looks the same
-// once its log is cut, which takes thousands of elections; it says zero until
-// the first write.
+// While a snapshot replaces the state, the state holds nothing.
 func (f *fsm) holdsUpTo(handed uint64) uint64 {
 	f.reading.RLock()
 	defer f.reading.RUnlock()
 	reached := f.reached.Load()
-	if f.closed {
+	if f.closed || unfinished(f.view.Load()) {
 		return min(reached, handed)
 	}
-	for i := reached + 1; i <= handed; i++ {
+	// The log of a cluster that comes from a backup begins far above zero.
+	first, err := f.log.FirstIndex()
+	if err != nil {
+		return min(reached, handed)
+	}
+	if first == 0 {
+		return handed
+	}
+	for i := max(reached+1, first); i <= handed; i++ {
 		var entry hraft.Log
 		err := f.log.GetLog(i, &entry)
-		if errors.Is(err, hraft.ErrLogNotFound) && reached != 0 {
-			continue // cut off behind a snapshot of the state
+		if errors.Is(err, hraft.ErrLogNotFound) {
+			continue
 		}
 		if err != nil || hasWrites(&entry) {
 			return i - 1
@@ -262,17 +273,32 @@ func (f *fsm) close() {
 	f.closed = true
 }
 
-// noteApplied reports a change of the store. nil stands for any change.
+// noteApplied reports a change of the store. nil stands for any change. Nobody can
+// read the store while the state is unfinished, so finish reports for all of that
+// time.
 func (f *fsm) noteApplied(writes []byte) {
-	if f.applied != nil {
+	if f.applied != nil && !unfinished(f.view.Load()) {
 		f.applied(writes)
 	}
+}
+
+// unfinished reports whether a view is one of a state that is being replaced.
+func unfinished(view uint64) bool { return view%2 != 0 }
+
+// finish ends what clear has begun: the state is whole again.
+func (f *fsm) finish() {
+	f.view.Add(1)
+	f.noteApplied(nil)
 }
 
 // errResuming refuses a snapshot while Raft hands out entries the state
 // already holds. Raft labels a snapshot with the last entry it has handed
 // over, and the state is ahead of it. Raft tries again later.
 var errResuming = errors.New("the state is ahead of the log entries handed over since the start")
+
+// errUnfinished refuses a snapshot of a state that a snapshot of the leader should
+// have replaced, and that could not be loaded to its end.
+var errUnfinished = errors.New("a snapshot of the leader was not loaded to its end")
 
 // Snapshot returns a point-in-time snapshot of the FSM state. The
 // pebble.Snapshot is created inside Snapshot() (synchronous with the
@@ -283,6 +309,9 @@ func (f *fsm) Snapshot() (hraft.FSMSnapshot, error) {
 	defer f.mu.Unlock()
 	if f.resume.index != 0 {
 		return nil, errResuming
+	}
+	if unfinished(f.view.Load()) {
+		return nil, errUnfinished
 	}
 	snap := f.pebble.NewSnapshot()
 	return &fsmSnapshot{snap: snap}, nil
@@ -301,7 +330,11 @@ func (f *fsm) Restore(rc io.ReadCloser) error {
 	if err != nil {
 		return fmt.Errorf("fsm restore: %w", err)
 	}
-	return f.restore(rc, snapshot.index)
+	if err := f.restore(rc, snapshot.index); err != nil {
+		return err
+	}
+	f.finish()
+	return nil
 }
 
 // restore replaces the state with the snapshot taken at entry at. A stream that
@@ -317,9 +350,10 @@ func (f *fsm) restore(r io.Reader, at uint64) error {
 	if err := f.clear(); err != nil {
 		return fmt.Errorf("fsm restore: %w", err)
 	}
-	err = statecopy.Load(entries, f.writer, nil)
-	f.noteApplied(nil) // a reader may have seen the state while it was empty
-	if err != nil {
+	if f.beforeLoad != nil {
+		f.beforeLoad()
+	}
+	if err := statecopy.Load(entries, f.writer, nil); err != nil {
 		return fmt.Errorf("fsm restore: %w", err)
 	}
 	f.reached.Store(at)
@@ -327,9 +361,13 @@ func (f *fsm) restore(r io.Reader, at uint64) error {
 	return nil
 }
 
-// clear empties the state and drops the record in one batch. The caller holds
-// f.mu.
+// clear empties the state and drops the record in one batch. From here on the state
+// is unfinished. The caller fills it and calls finish; when that fails it stays
+// unfinished until the next attempt. The caller holds f.mu.
 func (f *fsm) clear() error {
+	if !unfinished(f.view.Load()) {
+		f.view.Add(1)
+	}
 	f.resume = entryID{}
 	f.recording.Store(false)
 	f.reached.Store(0)
@@ -343,7 +381,6 @@ func (f *fsm) clear() error {
 	if err == nil {
 		err = f.writer.Commit(batch)
 	}
-	f.noteApplied(nil)
 	if err != nil {
 		return fmt.Errorf("snapshot wipe: %w", err)
 	}

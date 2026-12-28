@@ -52,7 +52,7 @@ func openTransport(cfg Config) (networkTransport, error) {
 	return guarded(t), nil
 }
 
-// openHearing is openTransport for a node that does not hear everybody.
+// openHearing is openTransport for a node that hears what h lets through.
 func openHearing(cfg Config, h *hearing) (networkTransport, error) {
 	if cfg.Waiting {
 		if cfg.StreamLayer == nil {
@@ -64,10 +64,10 @@ func openHearing(cfg Config, h *hearing) (networkTransport, error) {
 		cfg.StreamLayer = waitingLayer{StreamLayer: cfg.StreamLayer, admitted: h.admitted}
 	}
 	t, err := openTransport(cfg)
-	if err != nil || !cfg.Waiting && cfg.Since == 0 {
-		return t, err
+	if err != nil {
+		return nil, err
 	}
-	return newSieve(t, h.refuses), nil
+	return newSieve(t, h.hears), nil
 }
 
 // openTransportDialing is openTransport for a node that reaches its peers at

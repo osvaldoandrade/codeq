@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"sync"
 
-	pebbledb "github.com/cockroachdb/pebble"
-
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 )
 
@@ -56,7 +54,7 @@ func (s *MemberStore) All() (map[string]membership.Member, error) {
 }
 
 func (s *MemberStore) read() (members map[string]membership.Member, err error) {
-	iter, err := s.db.db.NewIter(&pebbledb.IterOptions{LowerBound: memberKeysStart, UpperBound: memberKeysEnd})
+	iter, err := s.db.Iter(memberKeysStart, memberKeysEnd)
 	if err != nil {
 		return nil, fmt.Errorf("read the member records: %w", err)
 	}

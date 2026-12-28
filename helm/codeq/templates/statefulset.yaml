@@ -113,8 +113,8 @@ spec:
             timeoutSeconds: 3
             failureThreshold: {{ div (add .Values.startupTimeoutSeconds 4) 5 }}
           # /livez answers whenever the process serves HTTP. /readyz also needs
-          # the store to answer and, in a cluster, a known leader; a restart
-          # repairs neither, so liveness must not probe it.
+          # the store to answer and, in a cluster, to have what a known leader has;
+          # a restart repairs none of that, so liveness must not probe it.
           livenessProbe:
             httpGet:
               path: /livez

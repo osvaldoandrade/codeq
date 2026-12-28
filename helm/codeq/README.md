@@ -300,6 +300,11 @@ a cluster changes its leader, a request can be answered `503`
 `leader_unavailable`; nothing was written then, so the client repeats it. A single
 node does not answer until its new pod is ready.
 
+A pod of a cluster is ready when it has caught up with the others. Under load that
+can take minutes, or not come to an end:
+[what to do then](../../docs/upgrading.md#when-a-new-node-does-not-catch-up). With
+`helm upgrade --wait`, choose a `--timeout` that is long enough.
+
 - Read [UPGRADING.md](../../UPGRADING.md) first, and
   [docs/upgrading.md](../../docs/upgrading.md) for how far you can go at once and
   until when you can go back. `RAFT_MAX_CLUSTER_VERSION`, which keeps the way back

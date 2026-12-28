@@ -16,6 +16,7 @@ import (
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/testutil/hold"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
 // newLeaderSuite is a three-node cluster whose nodes can be stopped from
@@ -26,6 +27,8 @@ type newLeaderSuite struct {
 	peers  map[string]string
 	dir    string
 	client *http.Client
+	// raft changes the Raft settings of every node, if there is anything to change.
+	raft []func(*config.RaftConfig)
 }
 
 // applyBudget lets a node's state machine apply so many entries and then
@@ -60,13 +63,13 @@ func (a httpAnswer) task() (task struct {
 	return task
 }
 
-func startNewLeaderSuite(t *testing.T) *newLeaderSuite {
+func startNewLeaderSuite(t *testing.T, raft ...func(*config.RaftConfig)) *newLeaderSuite {
 	t.Helper()
 	ports := pickThreeFreePorts(t)
 	ids := []string{"node-1", "node-2", "node-3"}
 	s := &newLeaderSuite{
 		apply: map[string]*applyBudget{}, peers: map[string]string{}, dir: t.TempDir(),
-		client: &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 16}},
+		client: &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 16}}, raft: raft,
 	}
 	for i, id := range ids {
 		s.peers[id] = "127.0.0.1:" + ports[i]
@@ -90,7 +93,7 @@ func startNewLeaderSuite(t *testing.T) *newLeaderSuite {
 // start starts a node over its own store, which outlives a shutdown.
 func (s *newLeaderSuite) start(t *testing.T, id string) *raftTestNode {
 	t.Helper()
-	return startRaftNodeAt(t, filepath.Join(s.dir, id), id, s.peers, id == "node-1", false)
+	return startRaftNodeAt(t, filepath.Join(s.dir, id), id, s.peers, id == "node-1", false, s.raft...)
 }
 
 func (s *newLeaderSuite) call(n *raftTestNode, method, path, body string) httpAnswer {

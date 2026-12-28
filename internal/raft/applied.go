@@ -313,6 +313,7 @@ func (f *fsm) replay(through uint64) error {
 			return err
 		}
 	}
+	f.finish()
 	return nil
 }
 

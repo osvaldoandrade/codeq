@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/osvaldoandrade/codeq/internal/buildinfo"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/readiness"
 	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
@@ -20,20 +22,39 @@ const (
 	bodyLive           = `{"status":"ok"}`
 	bodyReadyStorage   = `{"status":"ok","checks":[{"name":"storage","status":"ok"}]}`
 	bodyStorageFailed  = `{"checks":[{"name":"storage","status":"failed"}],"error":"not_ready","message":"the node cannot serve its role now","status":"unavailable"}`
-	bodyReadyRaft      = `{"status":"ok","checks":[{"name":"storage","status":"ok"},{"name":"membership","status":"ok"},{"name":"raft","status":"ok"}]}`
-	bodyRaftLeaderLost = `{"checks":[{"name":"storage","status":"ok"},{"name":"membership","status":"ok"},{"name":"raft","status":"failed"}],"error":"not_ready","message":"the node cannot serve its role now","status":"unavailable"}`
+	bodyReadyRaft      = `{"status":"ok","checks":[{"name":"storage","status":"ok"},{"name":"membership","status":"ok"},{"name":"raft","status":"ok"},{"name":"replication","status":"ok"}]}`
+	bodyRaftLeaderLost = `{"checks":[{"name":"storage","status":"ok"},{"name":"membership","status":"ok"},{"name":"raft","status":"failed"},{"name":"replication","status":"ok"}],"error":"not_ready","message":"the node cannot serve its role now","status":"unavailable"}`
 )
 
-// bodyNoMember is the answer of /readyz on a node that is no member for a reason, and
-// knows a leader or not.
-func bodyNoMember(reason error, leader bool) string {
-	raft := "failed"
-	if leader {
-		raft = "ok"
+// bodyLacks is the answer of /readyz on a member that has not caught up with its
+// cluster.
+func bodyLacks(what string) string {
+	return `{"checks":[{"name":"storage","status":"ok"},{"name":"membership","status":"ok"},{"name":"raft","status":"ok"},{"name":"replication","status":"failed","reason":"` +
+		what + `"}],"error":"not_ready","message":"the node cannot serve its role now","status":"unavailable"}`
+}
+
+// waitNoMember polls /readyz until it says that a node is no member for a reason, and
+// knows a leader or not. Whether the node has the log as well does not matter.
+func waitNoMember(t *testing.T, baseURL string, reason error, leader bool) {
+	t.Helper()
+	want := []readiness.Result{
+		{Name: checkStorage, Status: readiness.StatusOK},
+		{Name: checkMembership, Status: readiness.StatusFailed, Reason: reason.Error()},
+		{Name: checkRaft, Status: readiness.StatusFailed},
 	}
-	why, _ := json.Marshal(reason.Error())
-	return `{"checks":[{"name":"storage","status":"ok"},{"name":"membership","status":"failed","reason":` + string(why) +
-		`},{"name":"raft","status":"` + raft + `"}],"error":"not_ready","message":"the node cannot serve its role now","status":"unavailable"}`
+	if leader {
+		want[2].Status = readiness.StatusOK
+	}
+	var status int
+	var body string
+	if !wait.Poll(wait.DefaultTimeout, func() bool {
+		status, body = healthGet(t, baseURL, "/readyz")
+		var report readiness.Report
+		return status == http.StatusServiceUnavailable && json.Unmarshal([]byte(body), &report) == nil &&
+			len(report.Checks) == 4 && slices.Equal(report.Checks[:3], want)
+	}) {
+		t.Fatalf("GET /readyz = %d %s, want %+v", status, body, want)
+	}
 }
 
 // healthGet calls an endpoint the way a probe does: without a token. It reads

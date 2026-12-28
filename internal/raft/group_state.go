@@ -12,13 +12,15 @@ import (
 // node, so it answers while the group has no leader too, and after Close.
 func (d *DB) GroupState() metrics.RaftGroup {
 	applied := d.fsm.holdsUpTo(d.raft.AppliedIndex())
+	named, _ := d.hearing.lead.committed()
 	state := metrics.RaftGroup{
 		Leader:       d.IsLeader(),
 		Term:         d.raft.CurrentTerm(),
 		AppliedIndex: applied,
 		// A node that starts knows no commit index until the leader names one,
-		// but what it has applied was committed.
-		CommitIndex: max(d.raft.CommitIndex(), applied),
+		// but what it has applied was committed. What the leader names can be
+		// far ahead of the log of this node.
+		CommitIndex: max(d.raft.CommitIndex(), applied, named),
 		SnapshotAt:  d.snaps.latest.Load().takenAt(),
 		Voters:      d.voters(),
 	}

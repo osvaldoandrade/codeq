@@ -59,7 +59,7 @@ func (c *memberCluster) expectUndecided(n *versionNode, silent ...string) {
 	}) {
 		c.t.Fatalf("%s says %v, want that it waits for %q", n.id, last, silent)
 	}
-	waitReadiness(c.t, n.server.URL, "/readyz", http.StatusServiceUnavailable, bodyNoMember(&membership.UndecidedError{Silent: silent}, false))
+	waitNoMember(c.t, n.server.URL, &membership.UndecidedError{Silent: silent}, false)
 	if r := n.app.ClusterReport(); r.Empty == nil || !*r.Empty {
 		c.t.Fatalf("GET /version of %s does not say that it is empty: %+v", n.id, r)
 	}

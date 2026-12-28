@@ -93,7 +93,10 @@ type queueHeads struct {
 }
 
 func (d *DB) openQueueHeads(now time.Time) (*queueHeads, error) {
-	snap := d.db.NewSnapshot()
+	snap, err := d.snapshot()
+	if err != nil {
+		return nil, err
+	}
 	it, err := snap.NewIter(nil)
 	if err != nil {
 		return nil, errors.Join(err, snap.Close())
