@@ -1,7 +1,7 @@
 package tasks
 
 import (
-	"errors"
+	"cmp"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -51,25 +51,28 @@ func (h *batchCreateTaskController) Handle(c *gin.Context) {
 	scope, _ := middleware.GetBindingScope(c)
 
 	results := make([]batchCreateResult, len(req.Tasks))
-	var refused error
-	refusals := 0
+	var noLeader error // of the first item that no leader took
+	stored := false    // whether an item is stored, or may be
 	for i, t := range req.Tasks {
 		task, err := createTask(c, h.svc, scope, t)
+		switch domain.CodeOf(err) {
+		case "", domain.ErrInternal.Code, domain.ErrOutcomeUnknown.Code:
+			stored = true
+		case domain.ErrLeaderUnavailable.Code:
+			noLeader = cmp.Or(noLeader, err)
+		}
 		if err != nil {
-			if errors.Is(err, domain.ErrLeaderUnavailable) {
-				refused = err
-				refusals++
-			}
 			e := apierror.Item(c, err)
 			results[i] = batchCreateResult{Error: e.Code, Message: e.Message}
 			continue
 		}
 		results[i] = batchCreateResult{Task: task}
 	}
-	if refusals == len(results) {
-		// This node stopped leading before the first item, so nothing of the
-		// batch is stored and the new leader can take all of it.
-		respondError(c, refused)
+	if noLeader != nil && !stored {
+		// This node stopped leading before it stored an item, so the new leader can
+		// take all of the batch. It refuses again the items that were refused here
+		// for themselves.
+		respondError(c, noLeader)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"results": results})

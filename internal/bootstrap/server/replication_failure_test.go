@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	pebbledb "github.com/cockroachdb/pebble"
 	"github.com/gin-gonic/gin"
 
 	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
@@ -34,15 +36,30 @@ import (
 // when it may still be committed.
 
 // failingRaft leads until a write reaches it and fails that write with err,
-// after which it follows, as a leader that lost its quorum does.
+// after which it follows, as a leader that lost its quorum does. Before that it
+// takes as many writes into store as takes says.
 type failingRaft struct {
-	err  error
-	lost bool
+	err   error
+	lost  bool
+	store *pebbledb.DB
+	takes int
 }
 
 func (r *failingRaft) IsLeader() bool         { return !r.lost }
 func (r *failingRaft) LeaderHTTPAddr() string { return "http://new-leader:8080" }
-func (r *failingRaft) Replicate([]byte) error { r.lost = true; return r.err }
+func (r *failingRaft) Replicate(repr []byte) error {
+	if r.takes == 0 {
+		r.lost = true
+		return r.err
+	}
+	r.takes--
+	write := r.store.NewBatch()
+	defer write.Close()
+	if err := write.SetRepr(bytes.Clone(repr)); err != nil {
+		return err
+	}
+	return r.store.Apply(write, pebbledb.NoSync)
+}
 
 type claimsByToken map[string]*auth.Claims
 
@@ -57,6 +74,7 @@ func (m claimsByToken) Validate(token string) (*auth.Claims, error) {
 // failingRaft, and one request per route that writes.
 type replicatedApp struct {
 	engine *gin.Engine
+	store  *pebbledb.DB
 	raft   *failingRaft
 	writes map[string]writeRequest
 	trail  *auditapp.Trail
@@ -148,7 +166,7 @@ func newReplicatedApp(t *testing.T) *replicatedApp {
 	_, _, err = app.Schedules.Upsert(ctx, tenant, "hourly", schedule.Spec{Cron: "@hourly", Command: command})
 	must(err)
 
-	out := &replicatedApp{engine: app.Engine, raft: &failingRaft{}, trail: app.Audit}
+	out := &replicatedApp{engine: app.Engine, store: db.Raw(), raft: &failingRaft{}, trail: app.Audit}
 	db.AttachReplicator(out.raft)
 	done := map[string]any{keyStatus: statusCompleted, keyResult: okResult}
 	policy := map[string]any{"priorityTiers": []int{0}, "maxAttempts": 1, "deadLetterTopicRef": "dlq"}

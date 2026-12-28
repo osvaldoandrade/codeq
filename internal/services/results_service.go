@@ -275,6 +275,9 @@ func (s *resultsService) Get(ctx context.Context, taskID string) (*domain.Result
 // BatchSubmit stores the results of several tasks and completes them. A result
 // with inline artifacts is submitted like a single one, and after the others, so
 // that they do not wait for its uploads.
+//
+// Every item has its own answer. The error is for the batch: it is set when no
+// result was stored and this node failed on one, never because items were refused.
 func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSubmitItem) ([]domain.BatchSubmitResponse, error) {
 	responses := make([]domain.BatchSubmitResponse, len(items))
 	submissions := make([]coretask.Submission, 0, len(items))
@@ -312,10 +315,12 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 	}
 
 	completed := 0
-	var failure error // the first one that is not about the item
+	var failure error // of this node, which answers for a batch it stored nothing of
 	refuse := func(i int, err error) {
 		responses[i].Err = err
-		if failure == nil && !deliveryEnded(err) && !errors.Is(err, domain.ErrInvalidRequest) {
+		// A batch without a leader is sent to the new one, all of it. One of which
+		// something may be stored is not, so any other failure comes first.
+		if nodeFailed(err) && (failure == nil || errors.Is(failure, domain.ErrLeaderUnavailable)) {
 			failure = err
 		}
 	}
@@ -345,6 +350,18 @@ func (s *resultsService) BatchSubmit(ctx context.Context, items []domain.BatchSu
 		return responses, nil
 	}
 	return responses, failure
+}
+
+// nodeFailed reports an error that has nothing to do with the result it is the
+// answer to: this node could not store it, or cannot say whether it did. Any other
+// error refuses the one result, for what it says or for the state of its task.
+func nodeFailed(err error) bool {
+	switch domain.CodeOf(err) {
+	case domain.ErrInternal.Code, domain.ErrLeaderUnavailable.Code, domain.ErrOutcomeUnknown.Code:
+		return true
+	default:
+		return false
+	}
 }
 
 // submitterMay reports why workerID may not finish t, a task of its tenant, with

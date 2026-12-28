@@ -97,10 +97,18 @@ place of its task or result, and the other items are not affected by it. A
 batch claim that failed after it claimed some tasks answers with those tasks
 and adds `error` and `message`.
 
-The whole batch is refused, with the body of any other error, when its body or
-its number of items is over a limit, when one item needs a permission the
-token does not have, or for a reason that has nothing to do with the items,
-such as a missing leader.
+The whole batch is refused, with the body of any other error, when
+
+- its body is malformed or over a limit, or it has too many items,
+- one item needs a permission the token does not have,
+- nothing of it was written because no leader can take it
+  (`leader_unavailable`), or
+- it is a batch of results of which none was stored because the server failed
+  (`internal`, `outcome_unknown`). The tasks of a batch create are written one
+  after the other, so there each item has its own answer.
+
+Any other refusal is the answer to its item alone, even when every item of the
+batch is refused.
 
 ## Streams
 
