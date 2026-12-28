@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
+	"github.com/osvaldoandrade/codeq/internal/core/paging"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -33,7 +34,7 @@ func actAs(t *testing.T, tenant string, action audit.Action) (context.Context, *
 // wholeTrail returns every record of the shards, the newest first.
 func wholeTrail(t *testing.T, shards ...*DB) []audit.Record {
 	t.Helper()
-	page, err := NewAuditStore(shards...).List(t.Context(), audit.Query{AllTenants: true, Limit: audit.MaxPageSize})
+	page, err := NewAuditStore(shards...).List(t.Context(), audit.Query{AllTenants: true, Limit: paging.MaxSize})
 	if err != nil || page.NextCursor != "" {
 		t.Fatalf("read the trail: %v, cursor %q", err, page.NextCursor)
 	}

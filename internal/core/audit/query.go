@@ -5,12 +5,6 @@ import (
 	"time"
 )
 
-// Bounds of one page of the trail.
-const (
-	DefaultPageSize = 100
-	MaxPageSize     = 500
-)
-
 // Query selects records of the trail. The newest one comes first.
 type Query struct {
 	// TenantID is the tenant whose records are read. AllTenants reads those of

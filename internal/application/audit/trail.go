@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
+	"github.com/osvaldoandrade/codeq/internal/core/paging"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -146,11 +147,10 @@ func (t *Trail) log(ctx context.Context, level slog.Level, message string, r aud
 
 // List returns one page of the trail, the newest record first.
 func (t *Trail) List(ctx context.Context, query audit.Query) (audit.Page, error) {
-	switch {
-	case query.Limit == 0:
-		query.Limit = audit.DefaultPageSize
-	case query.Limit < 0 || query.Limit > audit.MaxPageSize:
-		return audit.Page{}, domain.ErrInvalidListLimit
+	size, err := paging.Size(query.Limit)
+	if err != nil {
+		return audit.Page{}, err
 	}
+	query.Limit = size
 	return t.store.List(ctx, query)
 }
