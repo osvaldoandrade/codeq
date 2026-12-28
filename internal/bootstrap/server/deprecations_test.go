@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -78,7 +79,39 @@ func TestStartWarnsOnceAboutADeprecatedSetting(t *testing.T) {
 	}
 }
 
-// startWithProducerAsWorker is the child process of the test above. It loads
+// TestTheStartNamesTheSubscriptionSettings: v0.9.0 does not start with a setting
+// of the worker subscriptions, so the log of a start names each one that the
+// configuration has, in the file or as a variable.
+func TestTheStartNamesTheSubscriptionSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "codeq.yml")
+	if err := os.WriteFile(path, []byte("subscriptionCleanupIntervalSeconds: 300\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SUBSCRIPTION_MIN_INTERVAL_SECONDS", "7")
+	cfg, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	warnAboutSettings(slog.New(slog.NewJSONHandler(&log, nil)), cfg)
+
+	var logged []string
+	for entries := json.NewDecoder(&log); entries.More(); {
+		var line deprecationWarning
+		if err := entries.Decode(&line); err != nil {
+			t.Fatal(err)
+		}
+		if line.Level != "WARN" || line.Event != "codeq_deprecated_setting" || !strings.Contains(line.Msg, "v0.9.0 refuses to start with it") {
+			t.Errorf("logged %+v, want a warning about what v0.9.0 does", line)
+		}
+		logged = append(logged, line.Setting)
+	}
+	if want := []string{"subscriptionMinIntervalSeconds", "subscriptionCleanupIntervalSeconds"}; !slices.Equal(logged, want) {
+		t.Errorf("the log names %q, want %q", logged, want)
+	}
+}
+
+// startWithProducerAsWorker is the child process of the first test. It loads
 // its configuration from a file, because only the loader knows the setting.
 func startWithProducerAsWorker(t *testing.T, value string) {
 	t.Helper()

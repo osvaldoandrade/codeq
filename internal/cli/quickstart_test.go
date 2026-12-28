@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -37,8 +38,14 @@ func quickStartCalls(t *testing.T) [][]string {
 	if !strings.Contains(section, "`"+quickStartToken+"`") {
 		t.Errorf("the quick start does not say that the token is %s", quickStartToken)
 	}
+	return curlCalls(section)
+}
+
+// curlCalls returns the curl commands in the examples of text, each as its
+// words.
+func curlCalls(text string) [][]string {
 	var calls [][]string
-	for block := range strings.SplitSeq(section, "```bash\n") {
+	for block := range strings.SplitSeq(text, "```bash\n") {
 		command, _, _ := strings.Cut(block, "```")
 		if strings.HasPrefix(command, "curl -X POST http://localhost:8080/") {
 			calls = append(calls, shellWords(command))
@@ -75,6 +82,16 @@ func shellWords(command string) []string {
 // and with the task id in the place of <id>.
 func curl(t *testing.T, client *http.Client, words []string, url, id string) (status int, answer map[string]any) {
 	t.Helper()
+	status, answer, err := send(client, curlRequest(t, words, url, id))
+	if err != nil {
+		t.Fatalf("%q: %v", words, err)
+	}
+	return status, answer
+}
+
+// curlRequest is the request that curl sends.
+func curlRequest(t *testing.T, words []string, url, id string) *http.Request {
+	t.Helper()
 	var method, target, body string
 	headers := http.Header{}
 	for i := 1; i < len(words); i++ {
@@ -98,21 +115,23 @@ func curl(t *testing.T, client *http.Client, words []string, url, id string) (st
 		t.Fatalf("%q: %v", words, err)
 	}
 	req.Header = headers
+	return req
+}
+
+// send returns the answer to req. Any goroutine may call it.
+func send(client *http.Client, req *http.Request) (status int, answer map[string]any, err error) {
 	resp, err := client.Do(req)
 	if err != nil {
-		t.Fatalf("%q: %v", words, err)
+		return 0, nil, err
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &answer); err != nil {
-			t.Fatalf("%q answers %s: %v", words, raw, err)
+	if err == nil && len(raw) > 0 {
+		if err = json.Unmarshal(raw, &answer); err != nil {
+			err = fmt.Errorf("the answer is %s: %w", raw, err)
 		}
 	}
-	return resp.StatusCode, answer
+	return resp.StatusCode, answer, err
 }
 
 // serveStack runs a server with the environment env, which is the one of a
@@ -218,5 +237,40 @@ func TestTheQuickStartOfTheREADMEDeliversATask(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The deprecated subscription routes link to a page that says what a worker does
+// instead. The claim it shows has to get the task it shows.
+func TestTheClaimOnTheSubscriptionsPageGetsTheTask(t *testing.T) {
+	page, err := os.ReadFile(shipped.Path("docs", "worker-subscriptions.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := curlCalls(string(page))
+	if len(calls) != 2 {
+		t.Fatalf("found %d calls on the page, want a claim and a create: %q", len(calls), calls)
+	}
+	files := bundle(t, nil, "compose.yaml", ".env")
+	client := &http.Client{Timeout: time.Minute, Transport: &http.Transport{}}
+	t.Cleanup(client.CloseIdleConnections)
+	url := serveStack(t, client, shipped.Compose(t, files[0], "codeq", shipped.DotEnv(files[1])))
+
+	type answer struct {
+		status int
+		body   map[string]any
+		err    error
+	}
+	claim, claimed := curlRequest(t, calls[0], url, ""), make(chan answer, 1)
+	go func() {
+		status, body, err := send(client, claim)
+		claimed <- answer{status, body, err}
+	}()
+	status, created := curl(t, client, calls[1], url, "")
+	if status != http.StatusAccepted {
+		t.Fatalf("create: status %d, %v", status, created)
+	}
+	if got := <-claimed; got.err != nil || got.status != http.StatusOK || got.body["id"] != created["id"] {
+		t.Fatalf("claim: status %d, %v, %v; want task %v", got.status, got.body, got.err, created["id"])
 	}
 }

@@ -92,7 +92,7 @@ the same scopes, by message.
 | `codeq:abandon` | `POST /v1/codeq/tasks/{id}/abandon` | `Abandon` |
 | `codeq:nack` | `POST /v1/codeq/tasks/{id}/nack`<br>`POST /v1/codeq/tasks/{id}/defer` | `Nack`, `Defer` |
 | `codeq:result` | `POST /v1/codeq/tasks/{id}/result`<br>`POST /v1/codeq/tasks/batch/results` | `Result`, `ResultBatch` |
-| `codeq:subscribe` | `POST /v1/codeq/workers/subscriptions`<br>`POST /v1/codeq/workers/subscriptions/{id}/heartbeat` | |
+| `codeq:subscribe` | `POST /v1/codeq/workers/subscriptions`<br>`POST /v1/codeq/workers/subscriptions/{id}/heartbeat`<br>[Deprecated](../worker-subscriptions.md): v0.9.0 removes both, and the scope opens nothing then | |
 
 Besides its scopes, a worker token needs two things:
 

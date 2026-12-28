@@ -301,6 +301,26 @@ func TestTheChartRefusesAllowProducerAsWorkerWhenItIsOn(t *testing.T) {
 	}
 }
 
+// The chart has no value for the settings of the deprecated worker subscriptions.
+// The defaults of an older chart, which helm upgrade --reuse-values keeps, are in
+// no file to delete them from, so they must not make the server warn. A value
+// that an operator chose still reaches the server, which names the setting.
+func TestTheChartWritesTheSubscriptionSettingsOfAnOperatorOnly(t *testing.T) {
+	const minimum, cleanup = "subscriptionMinIntervalSeconds", "subscriptionCleanupIntervalSeconds"
+	older := writeFile(t, "config: {"+minimum+": 5, "+cleanup+": 60}\n")
+	validated(t, chart(t, "-f", older))
+
+	env := chart(t, "-f", older, "--set", "config."+minimum+"=7", "--set", "config."+cleanup+"=300")
+	stdout, stderr, status := run(t, env, "--validate")
+	lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
+	if status != 0 || len(lines) != 2 ||
+		!strings.HasPrefix(lines[0], `[WARN] configuration key "`+minimum+`" `) ||
+		!strings.HasPrefix(lines[1], `[WARN] configuration key "`+cleanup+`" `) {
+		t.Fatalf("exit status %d, standard error:\n%s\nwant 0 and one warning about each setting", status, stderr)
+	}
+	expect(t, settings(t, stdout), map[string]any{minimum: 7, cleanup: 300})
+}
+
 func TestTheChartInProduction(t *testing.T) {
 	production := []string{
 		"--set", "config.env=prod",

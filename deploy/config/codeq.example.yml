@@ -106,8 +106,6 @@ backoffMaxSeconds: 900
 
 # === Webhooks ===
 webhookHmacSecret: "your-webhook-secret"
-subscriptionMinIntervalSeconds: 1
-subscriptionCleanupIntervalSeconds: 300
 
 # Result webhooks
 resultWebhookMaxAttempts: 5
