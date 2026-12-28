@@ -273,6 +273,7 @@ footer {
 
 .top,
 .title,
+.above,
 .refreshing,
 .actions {
   display: flex;
@@ -294,11 +295,12 @@ footer {
 }
 
 /* Nothing takes no room, and no gap next to it. */
-:is(.condition, .actions, .above, form > .hint, form > div):empty {
+:is(.condition, .actions, .above > div, form > .hint, form > div):empty,
+.above:not(:has(> :not(:empty))) {
   display: none;
 }
 
-.title .actions,
+:is(.title, .above) .actions,
 .refreshing {
   margin-left: auto;
 }

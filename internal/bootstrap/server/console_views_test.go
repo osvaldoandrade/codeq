@@ -94,6 +94,9 @@ func TestConsoleFitsTheScreen(t *testing.T) {
 		{"12-task-completed", "tasks?id=" + id("send_email", "completed")},
 		{"13-dead-letters", "dead-letters"},
 		{"14-dead-letters-queue", "dead-letters?queue=import-orders"},
+		{"40-callbacks", "callbacks"},
+		{"41-callbacks-on-their-way", "callbacks?state=pending"},
+		{"42-callbacks-none", "callbacks"},
 		{"15-schedules", "schedules"},
 		{"16-schedule", "schedules?name=nightly-cleanup"},
 		{"17-schedule-edit", "schedules?name=nightly-cleanup&edit=1"},
@@ -111,7 +114,7 @@ func TestConsoleFitsTheScreen(t *testing.T) {
 	} {
 		t.Run(one.name, func(t *testing.T) {
 			page.t = t
-			answers := clusters[one.name]
+			answers := standIns[one.name]
 			meddle := func(rw http.ResponseWriter, r *http.Request) bool {
 				answer, ok := answers[r.URL.Path]
 				if ok {
@@ -167,10 +170,17 @@ func TestConsoleFitsTheScreen(t *testing.T) {
 		s.expect(s.call(http.MethodPost, pathClaim, worker, map[string]any{keyCommands: []string{command}, "leaseSeconds": 600}), http.StatusOK, "", "claim again")
 		changes(http.MethodPut, pathAdmin+"/schedules/"+name(200), map[string]any{keyCommand: command, "cron": "@daily", keyPayload: name(400)})
 		changes(http.MethodPost, pathAdminQueues+"/"+command+"/pause", map[string]any{keyReason: name(200)})
+		s.t = t
+		s.instead(http.MethodGet, "/admin/callbacks", func(rw http.ResponseWriter, r *http.Request) {
+			rw.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(rw, `{"callbacks": [{"id": "evt-%[1]s", "type": "task.completed", "state": %[2]q, "taskId": %[1]q, "command": %[1]q,
+				"webhook": "https://%[1]s", "lastError": %[1]q, "attempts": 1900, "lastAttemptAt": "2026-12-25T10:00:21Z", "nextAttemptAt": "2099-12-25T10:00:21Z"}]}`,
+				name(200), r.URL.Query().Get("state"))
+		})
 		for _, address := range []string{
 			"queues", "queues?name=" + command, "tasks?queue=" + command + "&state=ready", "tasks?queue=" + command + "&state=inProgress",
 			"tasks?id=" + task, "schedules", "schedules?name=" + name(200), "schedules?name=" + name(200) + "&edit=1", "audit",
-			"audit?" + latest("queue.pause"), "topics?name=" + name(60),
+			"audit?" + latest("queue.pause"), "topics?name=" + name(60), "callbacks", "callbacks?state=pending",
 		} {
 			page.open(s.base + "/console/" + address)
 			page.until("the view "+address, "document.querySelector('h1') && !document.body.innerText.includes('Loading …')")
@@ -256,11 +266,13 @@ func (p *chromePage) pictures(name string) {
 	p.look(1280, 800, "light")
 }
 
-// clusters has the answers of a cluster for the pictures of it, by the name of the
-// picture. The server of the others runs by itself.
-var clusters = map[string]map[string]string{
-	"24-cluster":           {"/version": buildOfThree, pathMembers: membersOfThree(false)},
-	"25-cluster-node-away": {"/version": buildOfThree, pathMembers: membersOfThree(true)},
+// standIns has answers that the server of this test does not give by itself, for the
+// view of that name: it runs alone, and no receiver of a callback is down for a day.
+var standIns = map[string]map[string]string{
+	"40-callbacks":              {pathCallbacks: someCallbacks("failed")},
+	"41-callbacks-on-their-way": {pathCallbacks: someCallbacks("pending")},
+	"24-cluster":                {"/version": buildOfThree, pathMembers: membersOfThree(false)},
+	"25-cluster-node-away":      {"/version": buildOfThree, pathMembers: membersOfThree(true)},
 }
 
 const buildOfThree = `{"version":"0.9.0","commit":"3f0677db8a5d6a2f0f0f4a8f3a5e3f1f0b7a9c11","builtAt":"2026-12-20T12:00:00Z","goVersion":"go1.26.12",` +

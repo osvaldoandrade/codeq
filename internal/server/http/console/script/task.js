@@ -162,6 +162,8 @@ function about(found) {
       ['Concurrency key', found.concurrencyKey && [named(found.concurrencyKey), found.concurrencyLimit && `, at most ${number(found.concurrencyLimit)} at once`]],
       ['Deduplication key', found.deduplicationKey && named(found.deduplicationKey)],
       ['Webhook', found.webhook && [named(found.webhook), copyButton(found.webhook, 'the webhook')]],
+      // The API cannot be asked for the callback of one task.
+      ['Callback', found.webhook && found.finishedAt && can('codeq:dlq:manage') && link('callbacks', {}, 'Callbacks that have not arrived')],
       ['Trace', found.traceParent && [named(found.traceParent), copyButton(found.traceParent, 'the trace')]],
       ['Audit', trailOf(found.id)],
     ])),

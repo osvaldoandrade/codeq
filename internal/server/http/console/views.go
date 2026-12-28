@@ -31,6 +31,7 @@ func allViews() []view {
 		{Path: "queues", Title: "Queues", Scope: auth.ScopeQueuesRead, route: "GET /v1/codeq/admin/queues"},
 		{Path: "tasks", Title: "Tasks", route: "GET /v1/codeq/tasks/:id"},
 		{Path: "dead-letters", Title: "Dead letters", Scope: auth.ScopeQueuesRead, route: "GET /v1/codeq/admin/queues/:command/tasks"},
+		{Path: "callbacks", Title: "Callbacks", Scope: auth.ScopeDLQManage, route: "GET /v1/codeq/admin/callbacks"},
 		{Path: "schedules", Title: "Schedules", Scope: auth.ScopeSchedulesManage, route: "GET /v1/codeq/admin/schedules"},
 		{Path: "topics", Title: "Topics", Scope: auth.ScopeQueuesRead, route: "GET /v1/codeq/admin/topics"},
 		// An operator reads the trail of all tenants, and no queue of a tenant.

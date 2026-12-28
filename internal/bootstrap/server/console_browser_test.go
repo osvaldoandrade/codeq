@@ -190,7 +190,7 @@ func asked(page *chromePage) []string {
 }
 
 func TestConsoleInABrowser(t *testing.T) {
-	w := newConsoleWorld(t)
+	w := newConsoleWorld(t, tellsReceivers(2))
 	for _, step := range []struct {
 		name string
 		run  func(*consoleWorld)
@@ -208,6 +208,7 @@ func TestConsoleInABrowser(t *testing.T) {
 		{"lists refresh", (*consoleWorld).liveLists},
 		{"the way back", (*consoleWorld).theWayBack},
 		{"keyboard only", (*consoleWorld).keyboardOnly},
+		{"callbacks", (*consoleWorld).callbacks},
 		{"schedules", (*consoleWorld).schedules},
 		{"topics", (*consoleWorld).topics},
 		{"metadata and pages", (*consoleWorld).filterAndPages},

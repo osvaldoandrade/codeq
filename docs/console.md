@@ -47,6 +47,7 @@ The navigation has only the views that the server offers and that the token may 
 | Queues | The queues of the tenant with their state and the number of their tasks. For one queue what holds it up, its limits and the task that is next | Pause, resume, purge | `codeq:queues:read`, and `codeq:queues:manage` for the actions |
 | Tasks | A task with its payload, result, error, progress and metadata, and how each attempt ended. The tasks of a queue by state and metadata | Cancel, requeue, delete | None for a task of the tenant, and `codeq:queues:read` for the lists. `codeq:tasks:cancel` to cancel, `codeq:dlq:manage` to requeue and delete |
 | Dead letters | The queues that have some, with the last error, and the failed tasks of each | Requeue one, or all of a queue | `codeq:queues:read`, and `codeq:dlq:manage` for the actions |
+| Callbacks | The [callbacks](callbacks.md) that the server has given up, with the webhook and the last error, and the ones that are still on their way | Send one again, or all of a page | `codeq:dlq:manage` |
 | Schedules | The rule, the next run, and what became of the last ten | Pause, resume, run now, edit | `codeq:schedules:manage` |
 | Topics | The topics with their policies | Edit a policy, or set one for a queue without a topic | `codeq:queues:read`, and `codeq:admin` for the actions |
 | Audit | What administrators did, by action, target, actor and time | – | `codeq:queues:read`, or `codeq:operator` for every tenant |

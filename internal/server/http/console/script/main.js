@@ -1,6 +1,7 @@
 import { go, here, onArrival } from './address.js';
 import { onRefusedToken } from './api.js';
 import { audit } from './audit.js';
+import { callbacks } from './callbacks.js';
 import { cluster } from './cluster.js';
 import { deadLetters } from './dead-letters.js';
 import { drawing, h } from './dom.js';
@@ -14,7 +15,7 @@ import { tasks } from './tasks.js';
 import { topics } from './topics.js';
 
 // The views by the name they have in the address.
-const views = { queues, tasks, 'dead-letters': deadLetters, schedules, topics, audit, cluster };
+const views = { queues, tasks, 'dead-letters': deadLetters, callbacks, schedules, topics, audit, cluster };
 
 const main = document.getElementById('main');
 const menu = document.getElementById('views');

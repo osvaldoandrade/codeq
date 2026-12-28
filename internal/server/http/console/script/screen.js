@@ -116,7 +116,7 @@ export function screen({ title, named: isName, trail, tools, load = () => undefi
   const status = h('span', { class: 'updated' });
   const condition = h('div', { class: 'condition' });
   const actions = h('div', { class: 'actions' });
-  const tabs = h('div', { class: 'above' });
+  const tabs = h('div');
   const body = h('div', { class: 'body' }, h('p', { class: 'hint', role: 'status' }, 'Loading …'));
   const toggle = h('input', { type: 'checkbox', checked: live });
   const refreshing = refreshes !== 'never' && h(
@@ -127,7 +127,9 @@ export function screen({ title, named: isName, trail, tools, load = () => undefi
     'div', { class: 'screen' },
     h('div', { class: 'top' }, trail ? h('p', { class: 'trail' }, link(...trail)) : [heading, condition], refreshing),
     trail && h('div', { class: 'title' }, heading, condition, actions),
-    tabs, tools, body,
+    // Without a title of its own the actions of a screen are next to its tabs.
+    h('div', { class: 'above' }, tabs, !trail && actions),
+    tools, body,
   );
 
   let entered = false;

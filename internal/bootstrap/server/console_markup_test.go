@@ -83,14 +83,20 @@ func TestConsoleShowsMarkupAsText(t *testing.T) {
 	// The document of the API has the rule of today for the command of a schedule, also
 	// where it describes an answer. One that was stored before v0.6.0 can break it, so
 	// these answers go to the page without being held to the document.
-	schedules := func(rw http.ResponseWriter, r *http.Request) bool {
-		if !strings.HasPrefix(r.URL.Path, pathAdmin+"/schedules") {
+	old := func(rw http.ResponseWriter, r *http.Request) bool {
+		switch {
+		case strings.HasPrefix(r.URL.Path, pathAdmin+"/schedules"):
+			w.engine.ServeHTTP(rw, r)
+		case r.URL.Path == pathCallbacks:
+			// Some of the error is up to whoever answers for the webhook.
+			rw.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(rw, `{"callbacks": [{"id": %[1]q, "type": %[1]q, "state": "failed", "taskId": %[1]q, "command": %[1]q, "webhook": %[1]q, "lastError": %[1]q, "attempts": 1}]}`, markup)
+		default:
 			return false
 		}
-		w.engine.ServeHTTP(rw, r)
 		return true
 	}
-	w.meddle.Store(&schedules)
+	w.meddle.Store(&old)
 	const queue = "browser-markup"
 	ids := w.markedTasks(queue)
 	dead := w.call(http.MethodPost, pathClaim, w.workerToken(consoleTenant, markup), map[string]any{keyCommands: []string{markup}})
@@ -108,6 +114,7 @@ func TestConsoleShowsMarkupAsText(t *testing.T) {
 
 	marked := url.QueryEscape(markup)
 	addresses := []string{
+		"callbacks", "callbacks?state=pending",
 		"queues", "queues?filter=" + marked, "queues?name=" + marked, "queues?name=" + queue,
 		"tasks?queue=" + marked + "&state=ready", "tasks?id=" + marked,
 		"tasks?queue=" + queue + "&state=ready&metadata.customer=" + marked,
