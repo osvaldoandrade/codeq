@@ -82,12 +82,26 @@ too.
   [admission threshold](storage-safety.md#data-volume-admission-storage_capacity),
   and ends the one that is running when that happens.
 - **Memory.** The node holds a few MiB of the backup at a time, however large the
-  store is.
+  store is. Its cache of the store fills up while it reads, within the memory limit.
 - **One at a time.** A second request to a node is answered `409` with the code
   `backup_in_progress`.
 - **A stop does not wait for it.** A node that is stopped ends the backup that it
   sends, or passes on from the leader. The command then fails and leaves no file:
   repeat it.
+
+An example, measured on 28 December 2026 on a runner of GitHub Actions with 4
+processors and 16 GB of memory: one node with a memory limit of 1 GiB, 1.3 GiB of
+state, and 1,000 tasks per second.
+
+| The backup is read | It takes | p99 of a create | Memory of the node |
+|---|---|---|---|
+| Not at all, there is none | | 0.6 ms | 200 MiB |
+| At 50 MiB/s | 26 s | 0.6 ms | 340 MiB |
+| As fast as it comes, 430 to 510 MiB/s | 3 s | 1.5 ms | 500 MiB |
+
+A node that already has as many tasks as it can take does about a fifth fewer while
+a backup is read as fast as it comes. In a cluster of three nodes, where a create
+takes longer anyway, its p99 rose from about 10 to 15 ms.
 
 ### Which node takes it
 
@@ -189,6 +203,8 @@ on this node and on no other, and add the others to it with empty directories.
   before it writes anything.
 - When it is interrupted, run it again. It begins anew, and no server starts with
   the half that is there.
+- On the machine of the [example](#what-it-costs) it wrote the 1.3 GiB in 8 seconds,
+  and the directory was 1.4 times as large as the state.
 - Do not run it on a second node. Each run makes a cluster of its own, and the two
   would refuse each other.
 
@@ -214,7 +230,8 @@ This node forms the cluster alone, whatever else `raft.peers` names. It serves
 tasks as soon as it leads. The first start writes the state once more, as the
 snapshot that the other nodes will get. This takes about as long as the restore,
 and as much room on the disk as the state (`state` in the output of
-`codeq admin backup`). The node answers no request before that is done, so give a
+`codeq admin backup`): in the example 7 seconds, and the directory had twice the
+size of the state then. The node answers no request before that is done, so give a
 startup probe the time. When the start is interrupted, the next one begins again.
 
 The log then has a line for each shard: `the state of a backup is the beginning of
