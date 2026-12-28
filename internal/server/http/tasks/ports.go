@@ -19,7 +19,16 @@ type taskCreator interface {
 }
 
 type taskClaimer interface {
+	claimReleaser
 	ClaimTask(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, waitSeconds int, tenantID string) (*domain.Task, bool, error)
+}
+
+type batchClaimer interface {
+	claimReleaser
+	ClaimManyTasks(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds, waitSeconds, max int, tenantID string) ([]*domain.Task, error)
+}
+
+type claimReleaser interface {
 	ReleaseClaims(ctx context.Context, claimed []*domain.Task)
 }
 

@@ -37,8 +37,8 @@ func (s *interruptedClaims) ClaimTask(ctx context.Context, workerID string, comm
 	return task, ok, err
 }
 
-func (s *interruptedClaims) ClaimManyTasks(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds, count int, tenantID string) ([]*domain.Task, error) {
-	tasks, err := s.SchedulerService.ClaimManyTasks(ctx, workerID, commands, leaseSeconds, count, tenantID)
+func (s *interruptedClaims) ClaimManyTasks(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds, waitSeconds, count int, tenantID string) ([]*domain.Task, error) {
+	tasks, err := s.SchedulerService.ClaimManyTasks(ctx, workerID, commands, leaseSeconds, waitSeconds, count, tenantID)
 	s.lose(ctx, len(tasks))
 	return tasks, err
 }

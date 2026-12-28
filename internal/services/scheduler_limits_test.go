@@ -83,7 +83,7 @@ func TestLeasesAreHeldToTheLimit(t *testing.T) {
 	}
 	_, _, err := svc.ClaimTask(ctx, scopeWorker, commands, 601, 0, scopeTenantA)
 	refused("claim", err)
-	_, err = svc.ClaimManyTasks(ctx, scopeWorker, commands, 601, 2, scopeTenantA)
+	_, err = svc.ClaimManyTasks(ctx, scopeWorker, commands, 601, 0, 2, scopeTenantA)
 	refused("batch claim", err)
 	// A lease that overflows was born expired.
 	_, _, err = svc.ClaimTask(ctx, scopeWorker, commands, 10_000_000_000, 0, scopeTenantA)
@@ -106,7 +106,7 @@ func TestLeasesAreHeldToTheLimit(t *testing.T) {
 			t.Errorf("heartbeat of %d seconds: %v", seconds, err)
 		}
 	}
-	if many, err := svc.ClaimManyTasks(ctx, scopeWorker, commands, 0, 2, scopeTenantA); err != nil || len(many) != 2 {
+	if many, err := svc.ClaimManyTasks(ctx, scopeWorker, commands, 0, 0, 2, scopeTenantA); err != nil || len(many) != 2 {
 		t.Errorf("batch claim with the default lease: %d tasks, %v", len(many), err)
 	}
 }

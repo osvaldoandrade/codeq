@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -102,6 +103,18 @@ func (s *schedulerService) awaitOne(ctx, wait context.Context, c claimRequest) (
 		return task != nil, err
 	})
 	return task, err
+}
+
+// claimWithin runs claim until it took something or failed, for waitSeconds at most and
+// at least once.
+func (s *schedulerService) claimWithin(ctx context.Context, waitSeconds int, c claimRequest, claim func() (bool, error)) error {
+	if waitSeconds <= 0 {
+		_, err := claim()
+		return err
+	}
+	wait, cancel := context.WithTimeout(ctx, time.Duration(min(waitSeconds, maxClaimWaitSeconds))*time.Second)
+	defer cancel()
+	return s.untilClaimed(ctx, wait, c, claim)
 }
 
 // untilClaimed repeats claim until it took something or failed, and waits for

@@ -27,7 +27,7 @@ func folded(t *testing.T, label string) float64 {
 func TestTheFirstValuesOfABoundedLabelKeepTheirSeries(t *testing.T) {
 	t.Parallel()
 	const name = "in_order"
-	b := testBound(name, 2)
+	b, before := testBound(name, 2), folded(t, name)
 	for _, step := range []struct{ value, want string }{
 		{"a", "a"}, {"b", "b"}, {"c", Other}, {"a", "a"}, {"", Other}, {"b", "b"}, {"c", Other},
 	} {
@@ -35,7 +35,7 @@ func TestTheFirstValuesOfABoundedLabelKeepTheirSeries(t *testing.T) {
 			t.Fatalf("%q counts under %q, want %q", step.value, got, step.want)
 		}
 	}
-	if n := folded(t, name); n != 3 {
+	if n := folded(t, name) - before; n != 3 {
 		t.Errorf("%v values were folded, want 3", n)
 	}
 

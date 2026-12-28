@@ -12,13 +12,13 @@ import (
 )
 
 type batchClaimTaskController struct {
-	svc    taskClaimer
+	svc    batchClaimer
 	limits limits.Limits
 }
 
 // NewBatchClaimTaskController serves POST /tasks/claim/batch: one worker
 // claims several tasks, at most declared.MaxClaimBatch.
-func NewBatchClaimTaskController(svc taskClaimer, declared limits.Limits) *batchClaimTaskController {
+func NewBatchClaimTaskController(svc batchClaimer, declared limits.Limits) *batchClaimTaskController {
 	return &batchClaimTaskController{svc, declared}
 }
 
@@ -47,21 +47,7 @@ func (h *batchClaimTaskController) Handle(c *gin.Context) {
 		return
 	}
 
-	tenantID, wait := middleware.GetTenantID(c), req.WaitSeconds
-	var tasks []*domain.Task
-	var claimErr error
-	for range req.Count {
-		task, ok, err := h.svc.ClaimTask(c.Request.Context(), workerID, commands, req.LeaseSeconds, wait, tenantID)
-		if err != nil {
-			claimErr = err
-			break
-		}
-		if !ok {
-			break
-		}
-		tasks, wait = append(tasks, task), 0
-	}
-
+	tasks, claimErr := h.svc.ClaimManyTasks(c.Request.Context(), workerID, commands, req.LeaseSeconds, req.WaitSeconds, req.Count, middleware.GetTenantID(c))
 	if len(tasks) == 0 {
 		// Nothing was claimed here, so a leadership change after the
 		// route gate can still forward the whole request.
@@ -75,8 +61,8 @@ func (h *batchClaimTaskController) Handle(c *gin.Context) {
 	if releaseUnreceived(c, h.svc, tasks) {
 		return
 	}
-	// The tasks claimed before a failure are leased to the caller, so they
-	// are answered together with the reason there are not more.
+	// One shard can fail after another gave tasks. These are leased to the caller, so
+	// they are answered together with the reason there are not more.
 	resp := gin.H{"tasks": tasks}
 	if claimErr != nil {
 		e := apierror.Item(c, claimErr)

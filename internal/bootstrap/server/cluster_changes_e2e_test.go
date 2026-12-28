@@ -676,7 +676,7 @@ func TestTheMembersStayDuringAnUpgrade(t *testing.T) {
 	}
 	pinned = false
 	c.restart(c.nodes[2], current, c.configured(c.nodes[2], nil))
-	c.waitVersion(version)
+	c.waitVersion(clusterversion.Build().Max)
 	c.expectMembers(c.nodes[0], c.nodes...)
 }
 

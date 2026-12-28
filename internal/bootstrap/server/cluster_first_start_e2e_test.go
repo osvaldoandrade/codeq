@@ -229,12 +229,13 @@ func TestTheVersionRisesPastALostDirectory(t *testing.T) {
 
 	pinned = false
 	c.restart(lost, current, c.configured(lost, nil))
-	wait.Until(t, 20*time.Second, "the others to reach the next cluster version", func() bool {
-		return one.app.ClusterReport().Current == version && two.app.ClusterReport().Current == version
+	newest := clusterversion.Build().Max
+	wait.Until(t, 20*time.Second, "the others to reach the newest cluster version", func() bool {
+		return one.app.ClusterReport().Current == newest && two.app.ClusterReport().Current == newest
 	})
 	c.remove(one, lost.id)
 	c.add(one, lost)
-	c.waitVersion(version)
+	c.waitVersion(newest)
 	c.expectMembers(lost, slices.Clone(c.nodes)...)
 }
 

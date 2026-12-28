@@ -996,13 +996,13 @@ func TestShardedCreateFailsWhenItCannotReadTheKey(t *testing.T) {
 			if _, err := createKeyed(s.before, key); err != nil {
 				t.Fatal(err)
 			}
-			for _, f := range s.groups {
-				f.elect()
-			}
 			if behind == "the shard of the key" {
 				shard = s.after.shardOf(tenantKey(key))
 			}
 			s.groups[shard].after.repl.onBarrier = func() error { return noQuorum }
+			for _, f := range s.groups {
+				f.elect()
+			}
 			written := s.written()
 			if got, err := createKeyed(s.after, tenantKey(key)); !errors.Is(err, noQuorum) {
 				t.Fatalf("the create answers %+v err=%v", got, err)
