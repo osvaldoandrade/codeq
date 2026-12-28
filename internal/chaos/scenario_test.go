@@ -481,9 +481,9 @@ func (s *scenario) conclude(final FinalState) verdict {
 		s.checkLoss(ops, final)
 		ops = s.loss.After(ops)
 	}
-	report := Check(ops, final, opt)
+	report, tally := Check(ops, final, opt), Summarize(ops, opt)
 
-	t.Logf("%d operations, %d tasks, %s\n%s", len(ops), countTasks(final), s.recoverySummary(), Summarize(ops, opt))
+	t.Logf("%d operations, %d tasks, %s\n%s", len(ops), countTasks(final), s.recoverySummary(), tally)
 	if s.outOfPorts() {
 		t.Logf("environment: out of ephemeral ports. The attempt's %d violations and %d problems are not reported: "+
 			"connections failed for a reason that is neither the server nor an injected fault", len(report.Violations), len(s.problems))
@@ -497,6 +497,9 @@ func (s *scenario) conclude(final FinalState) verdict {
 		t.Logf("note: %s", note)
 	}
 	if report.OK() && len(s.problems) == 0 {
+		if tally.Batched == 0 {
+			t.Errorf("no create was acknowledged in a batch; the batches did nothing")
+		}
 		s.checkTamperingIsDetected(ops, final, opt)
 		s.checkForgedDeliveryIsDetected(ops, final, opt)
 		s.checkForgedClaimIsDetected(ops, final, opt)

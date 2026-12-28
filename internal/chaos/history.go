@@ -12,7 +12,7 @@ type Kind string
 
 // The operations a history records.
 const (
-	// KindCreate is a POST /tasks.
+	// KindCreate is a POST /tasks, or one create of a POST /tasks/batch.
 	KindCreate Kind = "create"
 	// KindClaim is a POST /tasks/claim.
 	KindClaim Kind = "claim"
@@ -180,6 +180,8 @@ type Op struct {
 	TaskID   string `json:"taskId,omitempty"`
 	IdemKey  string `json:"idempotencyKey,omitempty"`
 	DedupKey string `json:"deduplicationKey,omitempty"`
+	// Batched says that the create came in a batch.
+	Batched bool `json:"batched,omitempty"`
 
 	// Worker is the identity the server knows the worker by.
 	Worker       string `json:"worker,omitempty"`
