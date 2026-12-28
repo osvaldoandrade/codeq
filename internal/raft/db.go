@@ -99,6 +99,9 @@ type Config struct {
 	// commit. Tests hold a voter's state machine back with it, as a slow disk
 	// would, or count what a start applies; production leaves it nil.
 	BeforeApply func(index uint64)
+	// BeforeLoad, when set, runs when a snapshot is about to fill the store, which
+	// has been emptied for it. Tests hold a voter there; production leaves it nil.
+	BeforeLoad func()
 	// Applied, when set, runs after the state machine has changed the store,
 	// on every node and before the one who waits for the write is answered.
 	// Whoever keeps something from the store in memory brings it up to date
@@ -405,7 +408,7 @@ func openFiles(cfg Config, w *walsync.Writer) (raftFiles, error) {
 // newMachine returns the state machine of a voter, which has yet to start.
 func newMachine(cfg Config, w *walsync.Writer, files raftFiles) *fsm {
 	f := newFSM(w)
-	f.logger, f.beforeApply, f.applied = cfg.logger(), cfg.BeforeApply, cfg.Applied
+	f.logger, f.beforeApply, f.beforeLoad, f.applied = cfg.logger(), cfg.BeforeApply, cfg.BeforeLoad, cfg.Applied
 	f.log, f.snapshots = files.logs, files.snaps
 	return f
 }

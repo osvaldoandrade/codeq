@@ -282,6 +282,8 @@ func (r *TaskRepository) idempotentTask(ctx context.Context, storedKey string) (
 	switch {
 	case err == nil:
 		return task, nil
+	case errors.Is(err, domain.ErrLeaderUnavailable): // the store holds no state now
+		return nil, fmt.Errorf("task of an idempotency key: %w", err)
 	case !coretask.SingleUseKey(ctx):
 		// The key points at a task that no longer exists: the caller
 		// recreates it.

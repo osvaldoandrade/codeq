@@ -36,13 +36,11 @@ func TestTheStateMachineHoldsNothingWhileASnapshotReplacesACompactedLog(t *testi
 	counted := &readLog{LogStore: n.logs}
 	n.fsm.log = counted
 	empty := false
-	n.fsm.applied = func(writes []byte) {
-		if writes == nil && !empty { // the state has just been emptied
-			empty = true
-			// One look is enough, wherever the log begins.
-			if got := n.fsm.holdsUpTo(n.handed); got != 0 || counted.reads != 1 {
-				t.Errorf("the empty state holds the entries up to %d of %d after %d reads of the log", got, n.handed, counted.reads)
-			}
+	n.fsm.beforeLoad = func() {
+		empty = true
+		// It does not take the log to know, wherever that begins.
+		if got := n.fsm.holdsUpTo(n.handed); got != 0 || counted.reads != 0 {
+			t.Errorf("the empty state holds the entries up to %d of %d after %d reads of the log", got, n.handed, counted.reads)
 		}
 	}
 	n.install(t)

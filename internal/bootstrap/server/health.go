@@ -12,9 +12,10 @@ import (
 
 // Names of the readiness checks, as GET /readyz reports them.
 const (
-	checkStorage    = "storage"
-	checkMembership = "membership"
-	checkRaft       = "raft"
+	checkStorage     = "storage"
+	checkMembership  = "membership"
+	checkRaft        = "raft"
+	checkReplication = "replication"
 )
 
 // errNoRaftLeader fails the Raft check for a group that knows no leader.
@@ -54,8 +55,9 @@ type shardHealth interface {
 
 // newReadiness builds what GET /readyz checks: every local Pebble shard
 // answers a read and, in Raft mode, this node is a member of its cluster, waits
-// for nobody to go on after a loss, and every local group knows a leader. A node
-// without Raft, with one shard or several, checks storage only.
+// for nobody to go on after a loss, every local group knows a leader, and this node
+// has caught up with them since it started. A node without Raft, with one shard or
+// several, checks storage only.
 func (rt *pebbleRuntime) newReadiness(groups []RaftGroupStatus) *readiness.State {
 	shards := make([]shardHealth, len(rt.dbs))
 	for i, db := range rt.dbs {
@@ -66,7 +68,9 @@ func (rt *pebbleRuntime) newReadiness(groups []RaftGroupStatus) *readiness.State
 		checks = append(checks,
 			// Its reasons name nodes, as GET /version does, and nothing else.
 			readiness.Check{Name: checkMembership, Run: func(context.Context) error { return rt.checkServing() }, Public: true},
-			readiness.Check{Name: checkRaft, Run: raftCheck(groups)})
+			readiness.Check{Name: checkRaft, Run: raftCheck(groups)},
+			// Its reasons are numbers of shards and entries.
+			readiness.Check{Name: checkReplication, Run: rt.catchUp.check, Public: true})
 	}
 	return readiness.New(rt.logger, checks...)
 }

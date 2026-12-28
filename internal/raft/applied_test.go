@@ -512,11 +512,9 @@ func TestTheStateMachineTellsWhatItHoldsAfterASnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	empty := false
-	n.fsm.applied = func(writes []byte) {
-		if writes == nil && !empty { // the state has just been emptied
-			empty = true
-			n.requireHolds(t, 0)
-		}
+	n.fsm.beforeLoad = func() {
+		empty = true
+		n.requireHolds(t, 0)
 	}
 	n.install(t)
 	if !empty {

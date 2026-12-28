@@ -265,6 +265,9 @@ The log of a node that answers `503` on `/readyz` names the check that failed:
 | `this node is not a member of its cluster: it was removed` | Stop it and delete its data directory. To use it again, start it empty and add it. |
 | `no leader known`, on this node only | Look for it in `codeq cluster members` on another node. A node that was down while it was removed does not know that it was. |
 | `no leader known`, on every node | [The quorum is lost](#when-the-quorum-is-lost-for-good), for a moment or for good. |
+| `shard 2: 1240 entries behind` | It was away and catches up. Wait while the number gets smaller, and otherwise [see what you can do](upgrading.md#when-a-new-node-does-not-catch-up). |
+| `the leader has not said yet how far the log is` | It has just started. The leader tries a node that was away every ten seconds or more often. If it takes longer, look at the network between the two. |
+| `loading a snapshot` | It was away for so long that the leader does not have the log any more, and gets the whole shard. Until it has all of it, it answers requests about tasks with `leader_unavailable`. Wait. |
 | `this node cannot join the cluster of …`, and the server ends | It runs a release that the cluster has moved past. Install the one of the others. |
 | `the data directory holds tasks from before this node had raft.enabled`, and the server ends | A cluster does not take over the tasks of a single node. Give the node an empty data directory to join, or take `raft.enabled` away to get to its tasks. |
 

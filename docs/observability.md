@@ -97,22 +97,16 @@ scrape.
 | `codeq_raft_is_leader{shard}` | 1 on the node that leads the shard, 0 on the others |
 | `codeq_raft_term{shard}` | A number that every election raises, and every handover. It is above 67 million in a cluster that has [gone on without lost nodes](cluster-operations.md#when-the-quorum-is-lost-for-good), and that is no problem |
 | `codeq_raft_last_contact_seconds{shard}` | How long ago the node heard from the leader, 0 on the leader |
-| `codeq_raft_commit_index{shard}` | The newest entry of the log that the node knows to be on more than half of the voters |
-| `codeq_raft_applied_index{shard}` | The newest entry that is in the store of the node |
+| `codeq_raft_commit_index{shard}` | The newest entry of the log that is on more than half of the voters. A follower knows it from the leader, also when it does not have the entry itself |
+| `codeq_raft_applied_index{shard}` | The newest entry that is in the store of the node. The difference between the two is what the node lacks |
 | `codeq_raft_last_snapshot_age_seconds{shard}` | The age of the newest snapshot on the node, if there is one. In a shard with few writes it grows old, and that is no problem |
 | `codeq_raft_peers{shard}` | How many nodes vote in the shard |
 
 `codeq_raft_applied_index` is 0 while a snapshot from the leader replaces the store.
-It also is 0 in a shard that nobody has ever written to, once its log was cut. Only
-the first shard is sure to have a write. Such a shard seems to lack its whole log,
-and lacks nothing. The first write ends that. The alert and the dashboard look at how
-fast the log grows, so they leave such a shard out.
 
 A cluster that was [restored from a backup](recovery.md) does not count from 1. Its log
 and its terms begin with the time of the restore in microseconds, which is about 1.8
 quadrillion. So a node seems to lack as many entries there while it loads a snapshot.
-Every shard begins with a snapshot, so one that nobody writes to reports the right
-number.
 
 A leader answers a write that changed nothing, a create that joined a waiting
 task for example, only once a majority has confirmed that it still leads
@@ -214,7 +208,10 @@ that was removed and still runs, looks the same. Its log
 The store of a node lacks what the shard has written in the last two minutes or
 more, for ten minutes. When the leader fails, such a node cannot take over soon. It
 was away for long and still catches up, or it is slower than the leader: compare the
-disks and the processors.
+disks and the processors. After a start `GET /readyz` answers `503`
+[until the node has caught up](cluster-operations.md#a-node-that-is-not-ready). A
+node that falls behind later stays ready, because it still answers reads, and only
+this alert tells you.
 
 ### CodeqVolumeFull
 

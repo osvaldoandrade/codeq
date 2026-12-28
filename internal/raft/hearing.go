@@ -45,6 +45,8 @@ type hearing struct {
 	// node waits and is not admitted.
 	since   atomic.Uint64
 	arrived atomic.Bool
+	// lead is what the requests that the node hears say about the log.
+	lead lead
 }
 
 // never is an election timeout that does not run out.
@@ -88,6 +90,16 @@ func (d *DB) Arrive() error {
 
 // admitted reports whether other nodes can reach this one.
 func (h *hearing) admitted() bool { return h.since.Load() != 0 || h.arrived.Load() }
+
+// hears returns why the node does not hear a request, or nil. It remembers what the
+// others say about the log.
+func (h *hearing) hears(request any) error {
+	if err := h.refuses(request); err != nil {
+		return err
+	}
+	h.lead.hear(request)
+	return nil
+}
 
 // refuses returns why the node does not hear a request, or nil.
 func (h *hearing) refuses(request any) error {
@@ -172,18 +184,18 @@ func (tcpLayer) Dial(address hraft.ServerAddress, timeout time.Duration) (net.Co
 	return net.DialTimeout("tcp", string(address), timeout)
 }
 
-// sieve hands Raft only the requests of other nodes that refuses lets through.
+// sieve hands Raft only the requests of other nodes that hears lets through.
 // Whoever sent one of the others gets the reason.
 type sieve struct {
 	networkTransport
-	refuses  func(request any) error
+	hears    func(request any) error
 	requests chan hraft.RPC
 	closing  sync.Once
 	closed   chan struct{}
 }
 
-func newSieve(t networkTransport, refuses func(request any) error) *sieve {
-	s := &sieve{networkTransport: t, refuses: refuses, requests: make(chan hraft.RPC), closed: make(chan struct{})}
+func newSieve(t networkTransport, hears func(request any) error) *sieve {
+	s := &sieve{networkTransport: t, hears: hears, requests: make(chan hraft.RPC), closed: make(chan struct{})}
 	// goroutine: ends with Close.
 	go s.run()
 	return s
@@ -195,7 +207,7 @@ func (s *sieve) run() {
 		case <-s.closed:
 			return
 		case request := <-s.networkTransport.Consumer():
-			if err := s.refuses(request.Command); err != nil {
+			if err := s.hears(request.Command); err != nil {
 				refuse(request, err)
 				continue
 			}
@@ -215,7 +227,7 @@ func (s *sieve) Consumer() <-chan hraft.RPC { return s.requests }
 // through Consumer.
 func (s *sieve) SetHeartbeatHandler(handle func(hraft.RPC)) {
 	s.networkTransport.SetHeartbeatHandler(func(heartbeat hraft.RPC) {
-		if err := s.refuses(heartbeat.Command); err != nil {
+		if err := s.hears(heartbeat.Command); err != nil {
 			refuse(heartbeat, err)
 			return
 		}

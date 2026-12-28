@@ -140,7 +140,7 @@ func TestThoseWhoAreLeftGoOnTogether(t *testing.T) {
 	if err := one.app.CheckServing(); !errors.As(err, &awaiting) || !slices.Equal(awaiting.Nodes, []string{two.id}) {
 		t.Fatalf("node-1 is the only one that goes on: %v", err)
 	}
-	waitReadiness(t, one.server.URL, "/readyz", http.StatusServiceUnavailable, bodyNoMember(awaiting, false))
+	waitNoMember(t, one.server.URL, awaiting, false)
 	select {
 	case err := <-two.app.Fatal:
 		if !errors.As(err, &outdated) || !slices.Equal(outdated.Lost, []string{three.id, four.id, five.id}) {

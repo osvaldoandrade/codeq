@@ -107,11 +107,8 @@ version never goes down.
    [move the leadership away](cluster-operations.md#move-the-leadership) before you
    stop it.
 
-   Under load, also wait until the new node has caught up, which `/readyz` does
-   not tell: ask the new node itself for a task that was just created, with
-   `GET /v1/codeq/tasks/<id>`. It answers `404` until it has the task. With
-   several shards, ask for several tasks. When the next node goes down before
-   that, writes can wait until the new one has caught up.
+   The new node is ready when it has [caught up](#when-a-new-node-does-not-catch-up)
+   with the others. If the next one goes down before that, writes wait until it has.
 5. When the last node runs the new release, the version rises within seconds,
    as far as the pin allows. Each node logs `cluster version raised` with the
    features that are on now.
@@ -120,13 +117,36 @@ version never goes down.
    last pinned node is gone. **From then on you cannot go back.**
 
 With the [Helm chart](../helm/codeq/README.md#upgrades), `helm upgrade` is step 4:
-it replaces one pod after the other and waits until each is ready. It does not wait
-until a pod has caught up, so upgrade when there is little load. The addresses of
+it replaces one pod after the other and waits until each is ready. The addresses of
 step 2 are there already, and the pin of step 3 goes into `extraEnv`.
 
 A pin on a single node is enough to hold the whole cluster. It never lowers a
 version: a pin below the version the cluster has reached is reported in the log
 and has no effect.
+
+### When a new node does not catch up
+
+A node of v0.8.0 or later answers `503` on `/readyz` after its start until its store
+has what the leader has, but for the last 1,000 entries of the log. The answer says
+how far it is, and so does the log of the node, once a minute:
+
+```
+{"name":"replication","status":"failed","reason":"shard 2: 1240 entries behind"}
+```
+
+After a longer stop up to ten seconds can pass before the leader tries the node
+again. Then the number has to get smaller. If it does not, the node cannot keep up
+with the writes. In an upgrade from v0.7.0 that is most often the disk: by default
+[the new nodes sync every write](storage-safety.md#when-an-acknowledged-write-is-on-the-disk)
+and the old ones do not. There are three ways out:
+
+- Wait until there is less to write. The other nodes serve in the meantime.
+- Give the new nodes `"fsyncOnCommit": false` in `persistenceConfig` for the time of
+  the upgrade. They then write as v0.7.0 does, and the cluster is as safe as it was
+  before. When all nodes run the new release, delete the setting and restart them
+  one at a time.
+- Stop the next node all the same. No write is lost, but writes wait until the new
+  node has caught up.
 
 ### When the version does not rise
 

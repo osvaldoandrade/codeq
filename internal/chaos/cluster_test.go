@@ -383,7 +383,8 @@ func mustJSON(v any) string {
 }
 
 // waitReady waits until the node answers GET /readyz with 200: its store
-// answers and it knows the leader. It reports why when the process is gone.
+// answers, it knows the leader and it has caught up with it. It reports why when
+// the process is gone.
 func (c *Cluster) waitReady(id string, timeout time.Duration) error {
 	n := c.nodes[id]
 	deadline := time.Now().Add(timeout)

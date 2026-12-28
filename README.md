@@ -86,13 +86,15 @@ data:
 - `GET /readyz` — `200` when the node can serve its role, `503` otherwise. Every
   local Pebble shard must answer a read. In Raft mode every local shard group
   must also know a leader, itself or a peer, and the node must be a member with a
-  vote: the leader and the followers are all ready, and a node that has lost its
-  leader, waits [to be added](docs/cluster-operations.md#add-a-node) or was removed
-  is not. The answer takes at most one second, and its body names each check:
-  `{"status":"ok","checks":[{"name":"storage","status":"ok"},{"name":"membership","status":"ok"},{"name":"raft","status":"ok"}]}`.
+  vote that has caught up with the leaders since it started: the leader and the
+  followers are all ready, and a node that has lost its leader, still lacks
+  [a part of the log](docs/cluster-operations.md#a-node-that-is-not-ready), waits
+  [to be added](docs/cluster-operations.md#add-a-node) or was removed is not. The
+  answer takes at most one second, and its body names each check:
+  `{"status":"ok","checks":[{"name":"storage","status":"ok"},{"name":"membership","status":"ok"},{"name":"raft","status":"ok"},{"name":"replication","status":"ok"}]}`.
   A `503` adds the `error` and `message` of every error response. Why a check
-  failed is in the server log, and for `membership` also in its `reason`. Use it for
-  readiness probes.
+  failed is in the server log, and for `membership` and `replication` also in its
+  `reason`. Use it for readiness probes.
 - `GET /healthz` — the same answer as `/readyz`, for probes that already call
   it.
 - `GET /version` — `version`, `commit`, `builtAt` and `goVersion` of the running

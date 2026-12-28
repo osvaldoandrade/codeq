@@ -1,0 +1,196 @@
+package pebble
+
+import (
+	"errors"
+	"fmt"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
+	"github.com/osvaldoandrade/codeq/internal/core/membership"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+)
+
+var errLoading = domain.ErrLeaderUnavailable.Withf("a snapshot is being loaded")
+
+// watchedState is a replicator that knows what each look at the state in the store
+// gets.
+type watchedState struct {
+	Replicator
+	looks *atomic.Int64
+	// view answers the n-th look, counted from one.
+	view func(n int64) (uint64, error)
+}
+
+func (r watchedState) View() (uint64, error) { return r.view(r.looks.Add(1)) }
+
+// While a snapshot replaces the state of a shard, its store has nothing in it, or a
+// part. No read takes that for the state, also not one that was under way before.
+func TestNothingIsReadWhileTheStateIsReplaced(t *testing.T) {
+	ctx := t.Context()
+	db := openTestDB(t)
+	tasks, results := NewTaskRepository(db, time.UTC, "fixed", 1, 5), NewResultRepository(db, time.UTC)
+	schedules, members, cluster := NewScheduleStore(db), NewMemberStore(db), NewClusterStore(db, nil)
+	const tenant, cmd = "acme", domain.CmdGenerateMaster
+	task, err := tasks.Enqueue(ctx, cmd, `{"x":1}`, 5, "", 3, "", "", "", time.Time{}, tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := members.Put(ctx, membership.Member{ID: "node-1", HTTPAddr: "http://node-1"}); err != nil {
+		t.Fatal(err)
+	}
+	reads := map[string]func() error{
+		"Get": func() error { _, err := db.Get(KeyTask(task.ID)); return err },
+		"Has": func() error { _, err := db.Has(KeyTask(task.ID)); return err },
+		"Iter": func() error {
+			it, err := db.Iter(nil, nil)
+			if err == nil {
+				err = it.Close()
+			}
+			return err
+		},
+		"the heads of the queues": func() error {
+			heads, err := db.openQueueHeads(time.Now())
+			if err == nil {
+				heads.close()
+			}
+			return err
+		},
+		"a task":              func() error { _, err := tasks.Get(ctx, task.ID); return err },
+		"a task for a result": func() error { _, err := results.GetTask(ctx, task.ID); return err },
+		"a list of tasks": func() error {
+			_, err := tasks.ListTasks(ctx, cmd, tenant, domain.QueueStateReady, nil, 10, "")
+			return err
+		},
+		"a queue": func() error { _, err := tasks.QueueStats(ctx, cmd, tenant); return err },
+		"a list of queues": func() error {
+			_, err := tasks.ListQueues(ctx, domain.QueueQuery{TenantID: tenant, Limit: 10})
+			return err
+		},
+		"the queues of a tenant": func() error { _, err := tasks.AdminQueues(ctx, tenant); return err },
+		"the schedules":          func() error { _, err := schedules.List(ctx, tenant); return err },
+		"the audit trail":        func() error { _, err := NewAuditStore(db).List(ctx, audit.Query{Limit: 10}); return err },
+		"the cluster record":     func() error { _, _, err := cluster.Load(); return err },
+		"the members": func() error {
+			db.memberCache().reset()
+			_, err := members.All()
+			return err
+		},
+	}
+
+	for _, state := range []struct {
+		is   string
+		view func(n int64) (uint64, error)
+		want error
+	}{
+		{"is whole", func(int64) (uint64, error) { return 4, nil }, nil},
+		{"is being replaced", func(int64) (uint64, error) { return 0, errLoading }, domain.ErrLeaderUnavailable},
+		{"was replaced while it was read", func(n int64) (uint64, error) { return uint64(2 * n), nil }, domain.ErrLeaderUnavailable},
+		{"began to be replaced while it was read", func(n int64) (uint64, error) {
+			if n == 1 {
+				return 4, nil
+			}
+			return 0, errLoading
+		}, domain.ErrLeaderUnavailable},
+	} {
+		for what, read := range reads {
+			db.AttachReplicator(watchedState{Replicator: followerReplicator{}, looks: new(atomic.Int64), view: state.view})
+			if err := read(); !errors.Is(err, state.want) {
+				t.Errorf("%s of a state that %s: %v, want %v", what, state.is, err, state.want)
+			}
+		}
+	}
+}
+
+// failLook lets one look at the state in the stores fail, the n-th from now on. The
+// function that is returned ends that, and reports whether there was such a look.
+func failLook(n int64, dbs ...*DB) (heal func() bool) {
+	looks := new(atomic.Int64)
+	for _, db := range dbs {
+		db.AttachReplicator(watchedState{Replicator: &switchReplicator{db: db.Raw()}, looks: looks, view: func(look int64) (uint64, error) {
+			if look == n {
+				return 0, errLoading
+			}
+			return 4, nil
+		}})
+	}
+	return func() bool {
+		for _, db := range dbs {
+			db.AttachReplicator(&switchReplicator{db: db.Raw()})
+		}
+		return looks.Load() >= n
+	}
+}
+
+// A read that fails says nothing about a task. One that waits for its time is not
+// forgotten because of that, whatever read it is.
+func TestAReadThatFailsForgetsNoDelayedTask(t *testing.T) {
+	const cmd = domain.CmdGenerateMaster
+	for n, failed := int64(1), true; failed; n++ {
+		f := newCountFixture(t)
+		task, err := f.repo.Enqueue(t.Context(), cmd, `{}`, 0, "", 5, "", "", "", time.Now().Add(time.Hour), countTenant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.skew = 2 * time.Hour
+		heal := failLook(n, f.db)
+		_, err = f.repo.moveDueDelayedForTenant(t.Context(), cmd, 10, countTenant)
+		if failed = heal(); failed != errors.Is(err, domain.ErrLeaderUnavailable) {
+			t.Errorf("read %d of the move: failed is %v, and the move says %v", n, failed, err)
+		}
+		if _, err := f.repo.moveDueDelayedForTenant(t.Context(), cmd, 10, countTenant); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.claim(t, cmd); got == nil || got.ID != task.ID {
+			t.Errorf("after read %d of the move has failed the task cannot be claimed", n)
+		}
+	}
+}
+
+// A create that is repeated with its idempotency key does not make a second task
+// because the first one could not be read. With two shards the key lies on another
+// one than its task, as releases before v0.5.16 stored it.
+func TestAReadThatFailsCreatesNoSecondTask(t *testing.T) {
+	const cmd, key = domain.CmdGenerateMaster, "once"
+	for _, shards := range []int{1, 2} {
+		t.Run(fmt.Sprintf("shards=%d", shards), func(t *testing.T) {
+			for n, failed := int64(1), true; failed; n++ {
+				dbs, repos := make([]*DB, shards), make([]*TaskRepository, shards)
+				for i := range dbs {
+					dbs[i] = openTestDB(t)
+					repos[i] = NewTaskRepository(dbs[i], time.UTC, "fixed", 1, 5)
+				}
+				tasks, err := NewShardedTaskRepository(repos)
+				if err != nil {
+					t.Fatal(err)
+				}
+				enqueue := tasks.Enqueue
+				if shards == 1 {
+					enqueue = repos[0].Enqueue
+				}
+				create := func(key, id string) (*domain.Task, error) {
+					return enqueue(t.Context(), cmd, `{}`, 0, "", 5, key, "", id, time.Time{}, countTenant)
+				}
+				at := tasks.shardOf(key)
+				first, err := create("", tasks.idOnShard((at+1)%shards))
+				if err == nil {
+					err = dbs[at].Set(KeyIdempo(key), []byte(first.ID))
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				heal := failLook(n, dbs...)
+				again, err := create(key, "")
+				failed = heal()
+				switch {
+				case err == nil && again.ID != first.ID:
+					t.Errorf("after read %d has failed there is a second task", n)
+				case failed && errors.Is(err, domain.ErrLeaderUnavailable): // the client asks again
+				case err != nil:
+					t.Errorf("after read %d has failed: %v", n, err)
+				}
+			}
+		})
+	}
+}

@@ -35,8 +35,8 @@ with the same metadata;
 a leader proving every local shard returns 200. Concurrent probes are bounded,
 and the entire request has a two-second budget. This endpoint is not liveness.
 It is also not `GET /readyz`, the general readiness probe: `/readyz` answers 200
-on every node whose storage answers and that knows a leader, followers
-included, and asks no quorum.
+on every member whose storage answers, that knows a leader and that has caught up
+with it since the member started, followers included, and asks no quorum.
 
 The platform aggregates shard evidence from its fixed peer Services. Deploy the
 new CodeQ image before requiring this endpoint. An old image without it becomes

@@ -118,6 +118,9 @@ type DB struct {
 	// mode (the standalone path the bench harness uses). Set by
 	// AttachReplicator after construction.
 	repl Replicator
+	// state is the replicator when it can replace the state in the store. Raft
+	// runs before it is attached, and NoteApplied reads the store.
+	state atomic.Pointer[replicatedState]
 	// old names the commands that a tenant's queue list has to look for.
 	old oldCommandList
 	// gate keeps a new leader from deciding writes before its store holds
@@ -220,7 +223,45 @@ func (d *DB) admitCreate() error {
 // CommitBatch flows through r.Replicate instead of the local coalescer.
 // Reads are unaffected (always local). Must be called before any
 // repositories start writing — concurrent attach + write is not safe.
-func (d *DB) AttachReplicator(r Replicator) { d.repl = r }
+func (d *DB) AttachReplicator(r Replicator) {
+	d.repl = r
+	d.state.Store(nil)
+	if state, ok := r.(replicatedState); ok {
+		d.state.Store(&state)
+	}
+}
+
+// replicatedState is the piece of *raft.DB that replaces the state in the store,
+// when a snapshot of the leader arrives for example. It lives here so this
+// package does not import raft.
+type replicatedState interface {
+	// View returns a number that changes when the state is replaced, and an
+	// error while that goes on, because the store holds a part of it then.
+	View() (uint64, error)
+}
+
+// view returns the number of the state that the store holds, or why it holds none.
+// Whoever reads the store asks before the read, and after it with still.
+func (d *DB) view() (uint64, error) {
+	state := d.state.Load()
+	if state == nil {
+		return 0, nil
+	}
+	return (*state).View()
+}
+
+// still returns nil if the store has held the state with that number all the time.
+func (d *DB) still(view uint64) error {
+	now, err := d.view()
+	if err == nil && now != view {
+		return errStateReplaced
+	}
+	return err
+}
+
+// errStateReplaced is what a read gets that began before the state was replaced
+// and ended after it. Nothing was written, so the client repeats the request.
+var errStateReplaced = domain.ErrLeaderUnavailable.Withf("this node has just loaded a snapshot of the shard; repeat the request")
 
 // RequireWriteLeader rejects a write when this DB is attached to a raft
 // follower. Standalone Pebble always passes. Callers still use
@@ -454,7 +495,17 @@ func beUint64(b []byte) uint64 {
 
 // Get returns the value at key. Returns (nil, ErrNotFound) on miss.
 func (d *DB) Get(key []byte) ([]byte, error) {
+	view, err := d.view()
+	if err != nil {
+		return nil, err
+	}
 	v, closer, err := d.db.Get(key)
+	if replaced := d.still(view); replaced != nil {
+		if err == nil {
+			closer.Close()
+		}
+		return nil, replaced
+	}
 	if errors.Is(err, pebbledb.ErrNotFound) {
 		return nil, ErrNotFound
 	}
@@ -471,15 +522,21 @@ func (d *DB) Get(key []byte) ([]byte, error) {
 // Has reports membership without copying the value. Pebble has no direct
 // Exists, so we do a Get and discard.
 func (d *DB) Has(key []byte) (bool, error) {
-	_, closer, err := d.db.Get(key)
-	if errors.Is(err, pebbledb.ErrNotFound) {
-		return false, nil
-	}
+	view, err := d.view()
 	if err != nil {
 		return false, err
 	}
-	closer.Close()
-	return true, nil
+	_, closer, err := d.db.Get(key)
+	if err == nil {
+		closer.Close()
+	}
+	if replaced := d.still(view); replaced != nil {
+		return false, replaced
+	}
+	if errors.Is(err, pebbledb.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // replicate hands b to the replicator and keeps the error of a failed write:
@@ -690,7 +747,32 @@ func (d *DB) commitLoop() {
 
 // Iter returns a new iterator scoped to [lower, upper). Caller MUST Close.
 func (d *DB) Iter(lower, upper []byte) (*pebbledb.Iterator, error) {
-	return d.db.NewIter(&pebbledb.IterOptions{LowerBound: lower, UpperBound: upper})
+	view, err := d.view()
+	if err != nil {
+		return nil, err
+	}
+	it, err := d.db.NewIter(&pebbledb.IterOptions{LowerBound: lower, UpperBound: upper})
+	if err != nil {
+		return nil, err
+	}
+	// It shows the store as it was when the iterator was made.
+	if replaced := d.still(view); replaced != nil {
+		return nil, errors.Join(replaced, it.Close())
+	}
+	return it, nil
+}
+
+// snapshot returns the store as it is now. Caller MUST Close.
+func (d *DB) snapshot() (*pebbledb.Snapshot, error) {
+	view, err := d.view()
+	if err != nil {
+		return nil, err
+	}
+	snap := d.db.NewSnapshot()
+	if replaced := d.still(view); replaced != nil {
+		return nil, errors.Join(replaced, snap.Close())
+	}
+	return snap, nil
 }
 
 // ErrClosed is returned by a write, and by Health, for a store that was never

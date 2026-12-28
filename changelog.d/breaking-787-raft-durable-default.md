@@ -27,9 +27,9 @@
 - During a rolling upgrade the nodes of both releases work together, and the
   cluster is as safe as v0.7.0 is. From the start of the last node with this
   release on it keeps what it acknowledges. The new nodes sync and the old ones do
-  not, so under load a new node can fall behind. Before you stop the next node, wait
-  until the new one has caught up, or writes can stand still until it has
-  ([how to see it](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#rolling-upgrade-of-a-raft-cluster)).
+  not, so under load a new node can need a while to catch up. Wait until `GET
+  /readyz` of the new node answers `200` before you stop the next one
+  ([when it does not](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#when-a-new-node-does-not-catch-up)).
   A node that goes back to v0.7.0 no longer syncs unless `fsyncOnCommit` is `true`,
   and refuses the tasks of a topic with `absoluteExpiry`
   ([#787](https://github.com/osvaldoandrade/codeq/issues/787)).

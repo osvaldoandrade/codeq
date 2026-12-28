@@ -249,10 +249,17 @@ func newPeer(t *testing.T, v *raftVoter) peer {
 // entries sends entries in a term, or a heartbeat when there are none. The node
 // has everything before the first one, and all of them are committed.
 func (p peer) entries(term uint64, entries ...*hraft.Log) error {
-	request := &hraft.AppendEntriesRequest{RPCHeader: p.header, Term: term, Entries: entries}
+	var commit uint64
 	if n := len(entries); n > 0 {
-		request.LeaderCommitIndex = entries[n-1].Index
+		commit = entries[n-1].Index
 	}
+	return p.lead(term, commit, entries...)
+}
+
+// lead sends entries of a log that is committed up to the entry commit. Without
+// one the request is a heartbeat.
+func (p peer) lead(term, commit uint64, entries ...*hraft.Log) error {
+	request := &hraft.AppendEntriesRequest{RPCHeader: p.header, Term: term, Entries: entries, LeaderCommitIndex: commit}
 	var answer hraft.AppendEntriesResponse
 	err := p.AppendEntries("n1", p.target, request, &answer)
 	if err == nil && !answer.Success {

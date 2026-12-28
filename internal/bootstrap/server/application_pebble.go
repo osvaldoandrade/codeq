@@ -104,6 +104,8 @@ type pebbleRuntime struct {
 	asking  atomic.Pointer[membership.UndecidedError]
 	joining atomic.Bool
 	turn    *membersapp.Turn
+	// catchUp knows whether the stores of this node have what the leaders have.
+	catchUp *catchUp
 	// loops holds the wait of every loop that background has started.
 	loops []func()
 	// stopTracing flushes and stops the span exporter; nil until startTracing.
@@ -199,6 +201,11 @@ var storageStat diskguard.StatFunc
 // to have a leader that has not applied its log. It is read when the node
 // opens.
 var raftBeforeApply func(selfID string, index uint64)
+
+// raftBeforeLoad runs on a node that has emptied its store and is about to fill
+// it from a snapshot; nil in production. Tests hold the node there. It is read
+// when the node opens.
+var raftBeforeLoad func(selfID string)
 
 // openStorageGuard builds the data-volume guard when admission is enabled
 // (the config loader enables it by default). A failed startup check is
@@ -491,6 +498,9 @@ func (rt *pebbleRuntime) raftConfigs(snapshotRetain int) []raftpkg.Config {
 		raftCfg.Applied = shardDB.NoteApplied
 		if hook := raftBeforeApply; hook != nil {
 			raftCfg.BeforeApply = func(index uint64) { hook(rt.cfg.Raft.SelfID, index) }
+		}
+		if hook := raftBeforeLoad; hook != nil {
+			raftCfg.BeforeLoad = func() { hook(rt.cfg.Raft.SelfID) }
 		}
 		groups[i] = raftCfg
 	}
@@ -880,6 +890,7 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 	}
 	app.Metrics.MustRegister(rt.startQueueGauges())
 	rt.attachRaft(app)
+	rt.catchUp = newCatchUp(rt.raftNodes)
 	app.Readiness = rt.newReadiness(app.RaftGroups)
 	return app
 }
@@ -986,6 +997,7 @@ func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.Schedu
 	rt.startRaiser()
 	rt.startGathering(app.gatherAfter)
 	rt.watchStanding()
+	rt.watchCatchUp()
 	rt.followHistory()
 	return app, nil
 }

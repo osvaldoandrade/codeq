@@ -253,7 +253,7 @@ func (c *memberCluster) onLeaders(what string, change func(ctx context.Context, 
 // expectNoMember checks everything a node answers while it is no member.
 func expectNoMember(t *testing.T, n *versionNode, standing membership.Standing, reason string) {
 	t.Helper()
-	waitReadiness(t, n.server.URL, "/readyz", http.StatusServiceUnavailable, bodyNoMember(&membership.NotServingError{Standing: standing}, false))
+	waitNoMember(t, n.server.URL, &membership.NotServingError{Standing: standing}, false)
 	view := getStatus(t, n.server.URL)
 	for _, g := range view.Groups {
 		if g.Standing != string(standing) || g.IsLeader || g.HasLeader || g.LeaderHTTPAddr != "" {
@@ -344,7 +344,7 @@ func TestANodeServesOnlyWhileItIsAMember(t *testing.T) {
 		})
 	}
 	expectAnswer(membership.NonVoter)
-	waitReadiness(t, n.server.URL, "/readyz", http.StatusServiceUnavailable, bodyNoMember(&membership.NotServingError{Standing: membership.NonVoter}, true))
+	waitNoMember(t, n.server.URL, &membership.NotServingError{Standing: membership.NonVoter}, true)
 	expectRefusals(t, n, "has not caught up")
 	c.add(c.nodes[0], n)
 	serves := func() {

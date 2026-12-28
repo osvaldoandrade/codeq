@@ -125,10 +125,13 @@ func (r *TaskRepository) moveDueDelayedForTenant(ctx context.Context, cmd domain
 	expiredIDs := map[string]struct{}{}
 	for _, e := range batchEntries {
 		taskJSON, err := r.db.Get(KeyTask(e.id))
-		if err != nil {
+		if errors.Is(err, ErrNotFound) {
 			// Ghost delayed entry — drop and keep going.
 			_ = b.Delete(e.delayedKey, nil)
 			continue
+		}
+		if err != nil {
+			return moved, err
 		}
 		var t domain.Task
 		if err := sonic.Unmarshal(taskJSON, &t); err != nil || !inQueue(&t, cmd, tenantID) {
