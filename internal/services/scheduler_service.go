@@ -35,15 +35,14 @@ type SchedulerService interface {
 	// never interrupts one that is about to commit, and AwaitTask looks for
 	// a task at least once. It returns nil when wait ended first.
 	AwaitTask(ctx, wait context.Context, workerID string, commands []domain.Command, leaseSeconds int, tenantID string) (*domain.Task, error)
-	// AwaitManyTasks is ClaimManyTasks that waits like AwaitTask for the
-	// first task. It does not wait for the batch to fill.
+	// AwaitManyTasks is AwaitTask for up to max tasks. It waits for a first one, and
+	// not for the batch to fill.
 	AwaitManyTasks(ctx, wait context.Context, workerID string, commands []domain.Command, leaseSeconds int, max int, tenantID string) ([]*domain.Task, error)
-	// ClaimManyTasks pops up to max tasks in one round-trip when the
-	// underlying repo supports batched claim (Pebble does via Phase 7's
-	// ClaimMany). Falls back to looping ClaimTask for repos that don't.
-	// Returns the claimed tasks in pop order; may return fewer than max
-	// (or nil) if the queue emptied. It never waits.
-	ClaimManyTasks(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, max int, tenantID string) ([]*domain.Task, error)
+	// ClaimManyTasks is ClaimTask for up to max tasks, in the order in which
+	// ClaimTask would return them. It takes them with one commit for each shard, so
+	// ten tasks do not wait for ten syncs. It waits for a first one, and not for the
+	// batch to fill. An error can come with tasks: it says why there are not more.
+	ClaimManyTasks(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds, waitSeconds, max int, tenantID string) ([]*domain.Task, error)
 	// Heartbeat, ReportProgress, NackTask, DeferTask and Abandon are the
 	// lease-holder operations. The holder is workerID inside tenantID
 	// (ADR 0018 rule 2). They fail with, in this order:
@@ -413,19 +412,6 @@ func (s *schedulerService) CreateTask(ctx context.Context, cmd domain.Command, p
 	return task, nil
 }
 
-// ClaimManyTasks dispatches to repo.ClaimMany when the backend supports
-// it (Pebble), or falls back to looping ClaimTask. The fast path packs
-// up to `max` claims into one Pebble batch with one commit. Single-RTT
-// regardless of N, which is what makes Phase 6 Q2's worker batch
-// actually faster instead of just structurally batched.
-func (s *schedulerService) ClaimManyTasks(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, max int, tenantID string) ([]*domain.Task, error) {
-	c, err := s.newClaim(workerID, commands, leaseSeconds, tenantID)
-	if err != nil || max <= 0 {
-		return nil, err
-	}
-	return s.claimMany(ctx, c, max)
-}
-
 // ClaimTask claims one task, waiting up to waitSeconds for it.
 func (s *schedulerService) ClaimTask(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, waitSeconds int, tenantID string) (*domain.Task, bool, error) {
 	c, err := s.newClaim(workerID, commands, leaseSeconds, tenantID)
@@ -433,21 +419,31 @@ func (s *schedulerService) ClaimTask(ctx context.Context, workerID string, comma
 		return nil, false, err
 	}
 	var task *domain.Task
-	claim := func() (bool, error) {
+	err = s.claimWithin(ctx, waitSeconds, c, func() (bool, error) {
 		var err error
 		if task, err = s.claimOne(ctx, c); task == nil && err == nil {
 			err = s.leaderElsewhere()
 		}
 		return task != nil, err
-	}
-	if waitSeconds <= 0 {
-		_, err = claim()
-	} else {
-		wait, cancel := context.WithTimeout(ctx, time.Duration(min(waitSeconds, maxClaimWaitSeconds))*time.Second)
-		defer cancel()
-		err = s.untilClaimed(ctx, wait, c, claim)
-	}
+	})
 	return task, task != nil, err
+}
+
+// ClaimManyTasks claims up to max tasks at once, waiting up to waitSeconds for the first.
+func (s *schedulerService) ClaimManyTasks(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds, waitSeconds, max int, tenantID string) ([]*domain.Task, error) {
+	c, err := s.newClaim(workerID, commands, leaseSeconds, tenantID)
+	if err != nil || max <= 0 {
+		return nil, err
+	}
+	var tasks []*domain.Task
+	err = s.claimWithin(ctx, waitSeconds, c, func() (bool, error) {
+		var err error
+		if tasks, err = s.claimMany(ctx, c, max); len(tasks) == 0 && err == nil {
+			err = s.leaderElsewhere()
+		}
+		return len(tasks) > 0, err
+	})
+	return tasks, err
 }
 
 // namedWorker refuses an operation on a lease that does not say which worker

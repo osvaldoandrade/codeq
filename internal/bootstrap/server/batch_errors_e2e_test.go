@@ -4,12 +4,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
+	"github.com/osvaldoandrade/codeq/internal/services"
+	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
+	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -19,7 +25,6 @@ const (
 	keyMessage   = "message"
 	pathResults  = pathTasks + "/batch/results"
 	batchCreates = "POST " + pathTasksBatch
-	batchClaims  = "POST " + pathClaim + "/batch"
 	batchResults = "POST " + pathResults
 )
 
@@ -182,24 +187,62 @@ func TestTheLeaderGetsABatchWithARefusedItem(t *testing.T) {
 	}
 }
 
-// TestABatchClaimThatFailsAnswersWithWhatItClaimed: the tasks claimed before the
-// failure are leased to the caller, so it gets them together with the reason
-// there are not more.
+// TestABatchClaimThatFailsAnswersWithWhatItClaimed: every shard gives its tasks with one
+// write. When the write of another shard fails, these tasks are leased to the caller, so
+// it gets them together with the reason there are not more.
 func TestABatchClaimThatFailsAnswersWithWhatItClaimed(t *testing.T) {
-	app := newReplicatedApp(t)
-	*app.raft = failingRaft{store: app.store, takes: 2}
-	if rec := app.send(t, http.MethodPost, app.writes[batchCreates]); rec.Code != http.StatusOK || app.raft.takes != 0 {
-		t.Fatalf("create two tasks: %d %s", rec.Code, rec.Body.String())
+	const command, tenant, worker = "split", "tenant-a", "worker-1"
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
-	claim := app.writes[batchClaims]
-	claim.body.(map[string]any)["count"] = 3
-	*app.raft = failingRaft{store: app.store, takes: 2, err: &raft.ApplyError{Code: domain.ErrLeaderUnavailable, Cause: raft.ErrNotLeader}}
-	rec := app.send(t, http.MethodPost, claim)
+	dbs, shards := make([]*pebblestore.DB, 2), make([]*pebblestore.TaskRepository, 2)
+	for i := range shards {
+		db, err := pebblestore.Open(pebblestore.Options{Path: t.TempDir()})
+		must(err)
+		t.Cleanup(func() { _ = db.Close() })
+		shards[i], err = pebblestore.OpenTaskRepository(db, time.UTC, "fixed", 1, 5)
+		must(err)
+		dbs[i] = db
+	}
+	tasks, err := pebblestore.NewShardedTaskRepository(shards)
+	must(err)
+	discard := slog.New(slog.DiscardHandler)
+	app := &Application{
+		Config:    &config.Config{},
+		Engine:    (&pebbleRuntime{cfg: &config.Config{}, logger: discard}).httpEngine(),
+		Scheduler: services.NewSchedulerService(tasks, nil, nil, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900),
+		Logger:    discard,
+		WorkerValidator: claimsByToken{worker: {
+			Subject: worker, EventTypes: []string{"*"}, Scopes: []string{"codeq:claim"}, Raw: map[string]any{"tenantId": tenant},
+		}},
+	}
+	SetupMappings(app)
+	// "a" and "c" belong to the first shard, "b" and "d" to the second.
+	for _, id := range []string{"a", "b", "c", "d"} {
+		_, err := app.Scheduler.CreateTask(t.Context(), command, `{}`, 0, "", 1, "", "", id, time.Time{}, 0, tenant)
+		must(err)
+	}
+	// The shards take turns in being the first that is asked, and the second one begins.
+	lost := &raft.ApplyError{Code: domain.ErrOutcomeUnknown, Cause: errors.New("leadership lost while committing log")}
+	for i, takes := range []int{0, 1} {
+		dbs[i].AttachReplicator(&failingRaft{store: dbs[i].Raw(), takes: takes, err: lost})
+	}
+
+	claim := writeRequest{pathClaim + "/batch", worker, map[string]any{keyCommands: []string{command}, "count": 4}}
+	rec := (&replicatedApp{engine: app.Engine}).send(t, http.MethodPost, claim)
 	var got struct {
 		Tasks          []domain.Task
 		Error, Message string
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusOK || len(got.Tasks) != 2 || got.Error != domain.ErrLeaderUnavailable.Code || got.Message == "" {
-		t.Fatalf("a claim of three whose third fails: %d %s; want 200 with two tasks and leader_unavailable", rec.Code, rec.Body.String())
+	must(json.Unmarshal(rec.Body.Bytes(), &got))
+	ids := make([]string, len(got.Tasks))
+	for i, task := range got.Tasks {
+		ids[i] = task.ID
+	}
+	if rec.Code != http.StatusOK || !slices.Equal(ids, []string{"b", "d"}) || got.Error != domain.ErrOutcomeUnknown.Code || got.Message == "" {
+		t.Fatalf("a claim of four whose second shard fails: %d %s; want 200 with b, d and outcome_unknown", rec.Code, rec.Body.String())
 	}
 }

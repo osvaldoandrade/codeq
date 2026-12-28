@@ -53,6 +53,9 @@ processors kept 86% to 88% over gRPC and 62% to 65% over HTTP.
   arrive meanwhile share the next three. So a load of hundreds of requests at once
   loses little, and a client that waits for each answer feels every sync: on the
   second disk a request over HTTP took about 9 ms instead of 3 ms.
+- **A batch waits like a single request** when it claims tasks or submits results: all
+  that it writes in a shard goes together. A batch create writes one task after the
+  other.
 - **Three nodes on one drive are the worst case for that drive**, because their syncs
   wait for each other. In production each node has a drive and processors of its own.
 - **Network volumes of a cloud** need about 1 ms for a write. When a log file still

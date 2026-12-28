@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -194,7 +195,11 @@ func TestClaimsEndWithTheNode(t *testing.T) {
 			return 0, err
 		},
 		"many": func() (int, error) {
-			tasks, err := svc.ClaimManyTasks(ctx, awaitWorker, awaitCommands, awaitLease, 5, "")
+			tasks, err := svc.ClaimManyTasks(ctx, awaitWorker, awaitCommands, awaitLease, 0, 5, "")
+			return len(tasks), err
+		},
+		"many that wait": func() (int, error) {
+			tasks, err := svc.ClaimManyTasks(ctx, awaitWorker, awaitCommands, awaitLease, 30, 5, "")
 			return len(tasks), err
 		},
 		"a Ready": func() (int, error) {
@@ -209,7 +214,7 @@ func TestClaimsEndWithTheNode(t *testing.T) {
 			return len(tasks), err
 		},
 	}
-	waiting := []string{"one that waits", "a Ready", "a Ready for many"}
+	waiting := []string{"one that waits", "many that wait", "a Ready", "a Ready for many"}
 	ended := make(chan string, len(waiting))
 	for _, name := range waiting {
 		go func() {
@@ -359,34 +364,45 @@ func TestOnlyAClaimOverHTTPFollowsTheLeader(t *testing.T) {
 		return svc, repo
 	}
 
-	t.Run("a claim that does not wait", func(t *testing.T) {
-		t.Parallel()
-		svc, repo := newSharded(t)
-		if _, ok, err := svc.ClaimTask(ctx, awaitWorker, awaitCommands, 0, 0, ""); ok || err != nil {
-			t.Fatalf("claim = %v, %v while the leaders are apart", ok, err)
-		}
-		repo.elsewhere.Store(&led)
-		if _, ok, err := svc.ClaimTask(ctx, awaitWorker, awaitCommands, 0, 0, ""); ok || !errors.Is(err, led) {
-			t.Fatalf("claim = %v, %v, want %v", ok, err, led)
-		}
-	})
-	t.Run("a claim that waits", func(t *testing.T) {
-		t.Parallel()
-		svc, repo := newSharded(t)
-		repo.waitFor = func(context.Context) bool { repo.elsewhere.Store(&led); return true }
-		if _, ok, err := svc.ClaimTask(ctx, awaitWorker, awaitCommands, 0, 20, ""); ok || !errors.Is(err, led) {
-			t.Fatalf("claim = %v, %v, want %v", ok, err, led)
-		}
-	})
-	t.Run("a claim that finds a task", func(t *testing.T) {
-		t.Parallel()
-		svc, repo := newSharded(t)
-		repo.elsewhere.Store(&led)
-		want := createAwaited(t, svc)
-		if task, ok, err := svc.ClaimTask(ctx, awaitWorker, awaitCommands, 0, 20, ""); err != nil || !ok || task.ID != want.ID {
-			t.Fatalf("claim = %v, %v, %v, want %s", task, ok, err, want.ID)
-		}
-	})
+	for name, claim := range map[string]func(svc SchedulerService, waitSeconds int) (string, error){
+		"a claim": func(svc SchedulerService, waitSeconds int) (string, error) {
+			task, _, err := svc.ClaimTask(ctx, awaitWorker, awaitCommands, 0, waitSeconds, "")
+			return idsOf(task), err
+		},
+		"a batch claim": func(svc SchedulerService, waitSeconds int) (string, error) {
+			tasks, err := svc.ClaimManyTasks(ctx, awaitWorker, awaitCommands, 0, waitSeconds, 5, "")
+			return idsOf(tasks...), err
+		},
+	} {
+		t.Run(name+" that does not wait", func(t *testing.T) {
+			t.Parallel()
+			svc, repo := newSharded(t)
+			if got, err := claim(svc, 0); got != "" || err != nil {
+				t.Fatalf("claimed %q, %v while the leaders are apart", got, err)
+			}
+			repo.elsewhere.Store(&led)
+			if got, err := claim(svc, 0); got != "" || !errors.Is(err, led) {
+				t.Fatalf("claimed %q, %v, want %v", got, err, led)
+			}
+		})
+		t.Run(name+" that waits", func(t *testing.T) {
+			t.Parallel()
+			svc, repo := newSharded(t)
+			repo.waitFor = func(context.Context) bool { repo.elsewhere.Store(&led); return true }
+			if got, err := claim(svc, 20); got != "" || !errors.Is(err, led) {
+				t.Fatalf("claimed %q, %v, want %v", got, err, led)
+			}
+		})
+		t.Run(name+" that finds a task", func(t *testing.T) {
+			t.Parallel()
+			svc, repo := newSharded(t)
+			repo.elsewhere.Store(&led)
+			want := createAwaited(t, svc)
+			if got, err := claim(svc, 20); err != nil || got != want.ID {
+				t.Fatalf("claimed %q, %v, want %s", got, err, want.ID)
+			}
+		})
+	}
 	t.Run("a Ready", func(t *testing.T) {
 		t.Parallel()
 		svc, repo := newSharded(t)
@@ -423,7 +439,7 @@ func TestRefusedClaimNeitherLooksNorWaits(t *testing.T) {
 		"only blank commands":  {awaitWorker, []domain.Command{"", " ", "\t"}, awaitLease, errClaimForNothing},
 	} {
 		_, _, one := svc.ClaimTask(background, tc.worker, tc.commands, tc.lease, 20, "")
-		_, many := svc.ClaimManyTasks(background, tc.worker, tc.commands, tc.lease, 2, "")
+		_, many := svc.ClaimManyTasks(background, tc.worker, tc.commands, tc.lease, 20, 2, "")
 		_, awaited := svc.AwaitTask(background, waiting, tc.worker, tc.commands, tc.lease, "")
 		_, awaitedMany := svc.AwaitManyTasks(background, waiting, tc.worker, tc.commands, tc.lease, 2, "")
 		for i, err := range []error{one, many, awaited, awaitedMany} {
@@ -438,6 +454,80 @@ func TestRefusedClaimNeitherLooksNorWaits(t *testing.T) {
 	if task, err := svc.AwaitTask(background, background, awaitWorker, awaitCommands, awaitLease, ""); err != nil || task == nil {
 		t.Errorf("a claim at the limit: %v, %v; want the task", task, err)
 	}
+}
+
+// idsOf returns the IDs of the tasks, without the nil that stands for none.
+func idsOf(tasks ...*domain.Task) string {
+	var ids []string
+	for _, task := range tasks {
+		if task != nil {
+			ids = append(ids, task.ID)
+		}
+	}
+	return strings.Join(ids, " ")
+}
+
+func TestClaimManyTasks(t *testing.T) {
+	t.Parallel()
+	background := context.Background()
+
+	t.Run("takes what is there with one claim", func(t *testing.T) {
+		t.Parallel()
+		there := []*domain.Task{{ID: "a"}, {ID: "b"}, {ID: "c"}}
+		svc, spy := newSpyService(t, func(spy *spyRepo) repository.TaskRepository {
+			return &batchSpyRepo{spyRepo: spy, claimMany: func(max int) ([]*domain.Task, error) {
+				return there[:min(max, len(there))], nil
+			}}
+		})
+		for max, want := range map[int]string{0: "", 2: "a b", 5: "a b c"} {
+			before := spy.claims.Load()
+			tasks, err := svc.ClaimManyTasks(background, awaitWorker, awaitCommands, 0, 20, max, "")
+			if err != nil || idsOf(tasks...) != want {
+				t.Errorf("up to %d: claimed %q, %v; want %q", max, idsOf(tasks...), err, want)
+			}
+			if n := spy.claims.Load() - before; n != int64(min(max, 1)) {
+				t.Errorf("up to %d: %d claims, want one for all of them", max, n)
+			}
+		}
+	})
+	t.Run("waits for the first task only", func(t *testing.T) {
+		t.Parallel()
+		svc, spy := newSpyService(t, nil)
+		got := make(chan string, 1)
+		go func() {
+			tasks, err := svc.ClaimManyTasks(background, awaitWorker, awaitCommands, 0, 20, 5, "")
+			if err != nil {
+				t.Error(err)
+			}
+			got <- idsOf(tasks...)
+		}()
+		wait.Until(t, wait.DefaultTimeout, "the claim to wait", func() bool { return spy.waiting.Load() == 1 })
+		if want := createAwaited(t, svc); <-got != want.ID {
+			t.Fatalf("claimed something else than %s alone", want.ID)
+		}
+	})
+	t.Run("returns nothing when the wait ends", func(t *testing.T) {
+		t.Parallel()
+		svc, spy := newSpyService(t, nil)
+		spy.waitFor = func(context.Context) bool { return false }
+		if tasks, err := svc.ClaimManyTasks(background, awaitWorker, awaitCommands, 0, 20, 5, ""); len(tasks) != 0 || err != nil {
+			t.Fatalf("claimed %q, %v; want nothing", idsOf(tasks...), err)
+		}
+	})
+	// One shard can fail after another gave tasks. The caller holds these, and is told why
+	// there are not more.
+	t.Run("returns the error with the tasks", func(t *testing.T) {
+		t.Parallel()
+		svc, _ := newSpyService(t, func(spy *spyRepo) repository.TaskRepository {
+			return &batchSpyRepo{spyRepo: spy, claimMany: func(int) ([]*domain.Task, error) {
+				return []*domain.Task{{ID: "leased"}}, errClaimBroke
+			}}
+		})
+		tasks, err := svc.ClaimManyTasks(background, awaitWorker, awaitCommands, 0, 20, 5, "")
+		if idsOf(tasks...) != "leased" || !errors.Is(err, errClaimBroke) {
+			t.Fatalf("claimed %q, %v; want the task and %v", idsOf(tasks...), err, errClaimBroke)
+		}
+	})
 }
 
 func TestAwaitManyTasks(t *testing.T) {

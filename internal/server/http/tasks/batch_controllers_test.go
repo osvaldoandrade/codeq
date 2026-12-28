@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,7 +26,10 @@ import (
 type mockSchedulerService struct {
 	createFunc func(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, runAt time.Time, delaySeconds int, tenantID string) (*domain.Task, error)
 	claimFunc  func(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, waitSeconds int, tenantID string) (*domain.Task, bool, error)
-	listFunc   func(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, metadata map[string]string, limit int, cursor string) (*domain.TaskPage, error)
+	// claimManyFunc, when set, replaces a claim of several tasks. Otherwise it is one
+	// claimFunc for each of them.
+	claimManyFunc func(workerID string, commands []domain.Command, leaseSeconds, waitSeconds, max int, tenantID string) ([]*domain.Task, error)
+	listFunc      func(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, metadata map[string]string, limit int, cursor string) (*domain.TaskPage, error)
 	// DLQ administration (ADR 0009).
 	getTaskFunc     func(ctx context.Context, id string) (*domain.Task, error)
 	requeueTaskFunc func(ctx context.Context, taskID string) (*domain.Task, error)
@@ -82,7 +86,10 @@ func (m *mockSchedulerService) AwaitManyTasks(_, _ context.Context, _ string, _ 
 	return nil, errors.New("not used over HTTP")
 }
 
-func (m *mockSchedulerService) ClaimManyTasks(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, max int, tenantID string) ([]*domain.Task, error) {
+func (m *mockSchedulerService) ClaimManyTasks(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds, waitSeconds, max int, tenantID string) ([]*domain.Task, error) {
+	if m.claimManyFunc != nil {
+		return m.claimManyFunc(workerID, commands, leaseSeconds, waitSeconds, max, tenantID)
+	}
 	out := make([]*domain.Task, 0, max)
 	for range max {
 		t, ok, err := m.ClaimTask(ctx, workerID, commands, leaseSeconds, 0, tenantID)
@@ -468,21 +475,25 @@ func TestBatchClaimTask_NoTasks(t *testing.T) {
 	}
 }
 
-// The claim waits for a first task, and takes the others only if they are there.
-func TestBatchClaimTask_WaitsForTheFirstTaskOnly(t *testing.T) {
-	var waits []int
+// The whole batch is one claim: with a claim for each task, each would wait for a sync
+// of its own.
+func TestBatchClaimTask_ClaimsOnce(t *testing.T) {
+	var asked []string
 	svc := &mockSchedulerService{
-		claimFunc: func(_ context.Context, _ string, _ []domain.Command, _ int, waitSeconds int, _ string) (*domain.Task, bool, error) {
-			waits = append(waits, waitSeconds)
-			return &domain.Task{ID: "task", Status: domain.StatusInProgress}, len(waits) < 3, nil
+		claimManyFunc: func(workerID string, commands []domain.Command, leaseSeconds, waitSeconds, max int, _ string) ([]*domain.Task, error) {
+			asked = append(asked, fmt.Sprintf("%s takes %d of %v for %ds, waits %ds", workerID, max, commands, leaseSeconds, waitSeconds))
+			return []*domain.Task{{ID: "task-1"}, {ID: "task-2"}}, nil
 		},
 	}
-	ctx, rec := newTestContext(t, jsonBody(t, map[string]any{"count": 5, "waitSeconds": 20}))
+	ctx, rec := newTestContext(t, jsonBody(t, map[string]any{"count": 5, "leaseSeconds": 90, "waitSeconds": 20}))
 	setWorkerClaims(ctx, "worker-1", []string{"GENERATE_MASTER"})
 	NewBatchClaimTaskController(svc, testLimits).Handle(ctx)
 
-	if want := []int{20, 0, 0}; rec.Code != http.StatusOK || !slices.Equal(waits, want) {
-		t.Fatalf("answered %d %s after claims that waited %v seconds, want %v", rec.Code, rec.Body.String(), waits, want)
+	if want := []string{"worker-1 takes 5 of [GENERATE_MASTER] for 90s, waits 20s"}; !slices.Equal(asked, want) {
+		t.Errorf("claims: %q, want %q", asked, want)
+	}
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "task-1") || !strings.Contains(rec.Body.String(), "task-2") {
+		t.Errorf("answered %d %s, want both tasks", rec.Code, rec.Body.String())
 	}
 }
 

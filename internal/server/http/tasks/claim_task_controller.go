@@ -72,7 +72,7 @@ func claimant(c *gin.Context, requested []domain.Command) (workerID string, comm
 // commits before its answer is written, so without this the tasks would stay
 // hidden until their leases ran out, and that would count as a delivery
 // (ADR 0016). An answer lost after this point is left to the lease.
-func releaseUnreceived(c *gin.Context, svc taskClaimer, claimed []*domain.Task) bool {
+func releaseUnreceived(c *gin.Context, svc claimReleaser, claimed []*domain.Task) bool {
 	ctx := c.Request.Context()
 	if ctx.Err() == nil {
 		return false
