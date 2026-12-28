@@ -117,6 +117,11 @@ func (r *run) resumeQueue(start, end int, outcome Outcome, command string) *run 
 	return r.add(Op{Kind: KindResumeQueue, Client: "operator", Node: "n2", Start: at(start), End: at(end), Outcome: outcome, Command: command})
 }
 
+// oneLeader records a time in which n1 led every shard.
+func (r *run) oneLeader(from, to int) *run {
+	return r.add(Op{Kind: KindOneLeader, Client: "nemesis", Node: "n1", Start: at(from), End: at(to)})
+}
+
 // finish sets the final state of a task on every node.
 func (r *run) finish(t Task, status string, attempts int, token string) *run {
 	t.Status, t.Attempts, t.UpdatedAt = status, attempts, at(20_000)

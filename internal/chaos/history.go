@@ -34,6 +34,10 @@ const (
 	KindResumeQueue Kind = "resume-queue"
 	// KindFault is a change the nemesis made to the cluster.
 	KindFault Kind = "fault"
+	// KindOneLeader is a time in which Node led every shard, from Start to End. No
+	// other node led one of them, and Node knew every pause that was answered
+	// before.
+	KindOneLeader Kind = "one-leader"
 )
 
 // Outcome is what a client knows about an operation once it ended.

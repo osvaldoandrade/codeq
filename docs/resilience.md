@@ -117,7 +117,7 @@ from every node's own store, and checks:
 | I7 | Convergence | every node returns the same tasks, results and queue counters, and the same queues as paused |
 | I8 | A store never goes back | a node that returned a schedule after one slot never returns it after an earlier one, not after a restart either |
 | I9 | Failures are honest | no request is answered `400` or `500`: all of them are valid, so what a fault causes is a `502`, `503` or `504`; a create of which every copy was refused, `leader_unavailable` included, made no task |
-| I10 | A paused queue hands out nothing | no task of a queue is delivered while the queue certainly is paused; an acknowledged pause lasts until somebody resumes the queue |
+| I10 | A paused queue hands out nothing | no task of a queue is delivered while the queue certainly is paused and, with several shards, one node leads them all; an acknowledged pause lasts until somebody resumes the queue |
 | I11 | A cancel holds | after an acknowledged cancel no claim returns the task; when the answer says `CANCELLED`, the task was under no valid lease and ends that way; when it shows a request, the request stays on the task, every later heartbeat tells the worker of it, and without a result from the worker the task ends `CANCELLED`; nothing ends `CANCELLED` that nobody cancelled; a cancel finds every task whose create was acknowledged before |
 | I12 | A concurrency key holds | no task is delivered while as many others of its key certainly are in progress as its limit allows, which is one in the ordered queue; the ordered queue delivers no task of a key before an earlier one has ended, where the create of the earlier one was answered before the other was sent |
 
@@ -132,7 +132,10 @@ much later. To pause a paused queue changes nothing and answers with the
 instant its pause began. So when two answers name the same instant, the queue
 was paused all the time between them, and only then does the checker look for a
 delivery: one that was asked for and answered in that time, or whose lease the
-server began in it.
+server began in it. With several shards it looks only at the times in which one node
+certainly led them all, because another leader hears of the pause
+[a moment later](cluster-operations.md#one-leader-for-every-shard). Such a time ends
+with the next fault or election.
 
 And it matters for I12. A task counts as in progress from the answer to its claim
 until its worker sends something that may end the lease, or until the lease may have
@@ -160,7 +163,7 @@ checker to notice: it removes an acknowledged task from the final state, gives a
 slot of the second schedule a second task, moves a delivery into one of the
 pauses, lets a worker claim a task after its cancel, hands out one task of a
 concurrency key too many, and one of the ordered queue too early. A scenario in
-which no pause was acknowledged twice, or no waiting task was cancelled, fails,
+which the checker found no pause to look at, or no waiting task was cancelled, fails,
 unless the cluster refuses such requests to the end. So does one that handed out no
 task with a concurrency key, or no two of one key of the ordered queue.
 
@@ -178,7 +181,7 @@ task with a concurrency key, or no two of one key of the ordered queue.
 | `TestChaos_ReplaceMember` | cut a node off, remove it meanwhile and connect it again; then start it empty and add it while the link to the leader, to the other follower, or between the leader and both is cut |
 | `TestChaos_LoseDisk` | cut a follower off while tasks are written, kill both others, connect the follower again and start one of the two without its disk; then start the last one, and remove and add the empty one |
 | `TestChaos_RestoreBackup` | take a backup while the leader is cut off, killed or shut down, and repeat; then lose every node, restore the last backup on one of them, add the others to it with empty disks and kill the restored one |
-| `TestChaos_LeadersTogether` | in a cluster with four shards: kill, pause or shut down the node that leads them all, bring it back, repeat. One node has to lead them all again within a minute, and no shard may be handed over without an election before |
+| `TestChaos_LeadersTogether` | in a cluster with four shards: kill, pause or shut down the node that leads them all, once the operator has paused a queue under it, bring it back, repeat. One node has to lead them all again within a minute, and no shard may be handed over without an election before |
 
 In `TestChaos_RestoreBackup` a leader that was cut off is asked for a backup too, and
 must not send what it has once the others have gone on without it. A leader that is

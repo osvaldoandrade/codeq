@@ -75,6 +75,8 @@ type scenario struct {
 	work     *workload
 	rng      *rand.Rand
 	deadline time.Time
+	// shards is how many shards the cluster has. Zero means one.
+	shards int
 
 	// schedules are the commands of the schedules that were created, and ordered
 	// says that the queue of commandOrdered is an ordered one.
@@ -175,7 +177,7 @@ func attemptScenario(t *testing.T, p plan) verdict {
 	seed := *flagSeed
 	s := &scenario{
 		t: t, seed: seed, dir: scenarioDir(t, seed), env: newEnvironment(*flagRate),
-		history: &History{}, rng: stream(seed, "nemesis"),
+		history: &History{}, rng: stream(seed, "nemesis"), shards: p.cluster.shards,
 	}
 	t.Logf("seed %d, faults for %s, links delayed by %s, at most %d requests per second, working files in %s",
 		seed, *flagDuration, *flagLatency, *flagRate, s.dir)
@@ -231,6 +233,11 @@ func (s *scenario) warmUp(ordered bool) error {
 
 // orderQueue makes the queue of commandOrdered an ordered one and starts the
 // producers that rely on its order. From then on the checker holds the queue to it.
+//
+// The topic is in the first shard, and a node that leads another shard hears of it up to
+// 0.2 s later. With several shards one node leads them all here. Only an election without
+// a fault in this very moment can let another leader deliver the first tasks as if the
+// queue had no order: I12, right at the start of a run.
 func (s *scenario) orderQueue() error {
 	if err := s.api.CreateOrderedTopic(startTimeout); err != nil {
 		return err
@@ -519,7 +526,7 @@ func (s *scenario) conclude(final FinalState) verdict {
 // options are what the checker has to know of this run.
 func (s *scenario) options() Options {
 	opt := DefaultOptions()
-	opt.Recovery = *flagRecovery
+	opt.Recovery, opt.Shards = *flagRecovery, s.shards
 	for _, command := range s.schedules {
 		if command == commandCatchUp {
 			opt.CatchUpCommand = command
@@ -693,12 +700,12 @@ func firstRecordedTask(ops []Op, command string) string {
 // without a pause has not tested I10 at all, which only a cluster that refuses
 // pauses to the end may cause.
 func (s *scenario) checkForgedDeliveryIsDetected(ops []Op, final FinalState, opt Options) {
-	held := heldPauses(ops)
+	held := newChecker(ops, final, opt).pauses()
 	if len(held) == 0 {
 		if refuses(ops, KindPauseQueue) {
 			s.t.Logf("the cluster offers no pause of a queue; the run says nothing about I10")
 		} else {
-			s.t.Errorf("no pause of a queue was confirmed; the operator did nothing")
+			s.t.Errorf("no pause of a queue was confirmed, or with several shards none while one node led them all; the run says nothing about I10")
 		}
 		return
 	}

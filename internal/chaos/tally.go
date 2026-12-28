@@ -38,7 +38,8 @@ type Tally struct {
 	Slots, CaughtUp int
 	// Held is the number of pauses that were confirmed, HeldFor how long they
 	// lasted in all, and HeldBack the number of creates that were acknowledged
-	// for a queue during its pause.
+	// for a queue during its pause. With several shards only the time counts in
+	// which one node led them all.
 	Held     int
 	HeldFor  time.Duration
 	HeldBack int
@@ -80,11 +81,12 @@ func Summarize(ops []Op, opt Options) Tally {
 	t.Resent = moreThanOnce(sent)
 	t.Redelivered = moreThanOnce(delivered)
 	t.Slots, t.CaughtUp = len(slots), slots.late()
-	for _, held := range heldPauses(ops) {
+	c := newChecker(ops, FinalState{}, opt)
+	for _, held := range c.pauses() {
 		t.countPause(held, ops)
 	}
 	t.countCancels(ops)
-	t.countKeys(newChecker(ops, FinalState{}, opt))
+	t.countKeys(c)
 	return t
 }
 

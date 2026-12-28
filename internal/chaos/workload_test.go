@@ -39,6 +39,9 @@ const (
 	deadlineShare = 6
 )
 
+// shortestPause is how long the operator keeps a queue paused at least.
+const shortestPause = 500 * time.Millisecond
+
 // pausedCommands are the queues the operator pauses, the busiest one most
 // often.
 var pausedCommands = []string{commandMain, commandMain, commandDedup, commandTick, commandOrdered}
@@ -426,7 +429,7 @@ func (w *workload) operate(api *api) {
 		command := pausedCommands[rng.IntN(len(pausedCommands))]
 		pauseIt := func(node string) Op { return api.PauseQueue(client, node, command) }
 		if insist(pick, rng, pauseIt) {
-			time.Sleep(between(rng, 500*time.Millisecond, 2*time.Second))
+			time.Sleep(between(rng, shortestPause, 2*time.Second))
 			insist(pick, rng, pauseIt)
 		}
 		insist(pick, rng, func(node string) Op { return api.ResumeQueue(client, node, command) })
