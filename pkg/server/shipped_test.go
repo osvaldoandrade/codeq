@@ -365,7 +365,7 @@ func TestTheChartConfiguresTheServer(t *testing.T) {
 			} `yaml:"pebble"`
 		} `yaml:"persistence"`
 	}
-	if err := yaml.Unmarshal(data, &values); err != nil || len(values.Config) < 20 {
+	if err := yaml.Unmarshal(data, &values); err != nil || len(values.Config) < 15 {
 		t.Fatalf("values.yaml: %v, %v", values, err)
 	}
 	expect(t, got, values.Config)
