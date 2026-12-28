@@ -48,8 +48,8 @@ func newNamespace(t *testing.T, name string) *namespace {
 	})
 	n.env = append(n.env, "KUBECONFIG="+filepath.Join(n.dir, "kubeconfig"), "CODEQ_CONFIG_DIR="+n.dir)
 	// The documents name the namespace codeq, so more than one test works there, and
-	// what the one before had goes while the tests run on.
-	n.run("kubectl", "wait", "namespace/"+name, "--for=delete", "--timeout", readyTimeout.String())
+	// what the one before had goes while the tests run on, or now with -kind.keep.
+	n.run("kubectl", "delete", "namespace", name, "--ignore-not-found", "--timeout", readyTimeout.String())
 	n.run("kubectl", "create", "namespace", name)
 	n.run("kubectl", "config", "set-context", "--current", "--namespace", name)
 	t.Cleanup(func() {
