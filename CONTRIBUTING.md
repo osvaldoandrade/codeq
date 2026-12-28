@@ -523,8 +523,9 @@ published, and changes nothing about a release that is.
 
 A release candidate is a version such as `x.y.z-rc.1`. It is published as a
 prerelease and does not become `latest`: the server image keeps that tag on
-the last final release, and the npm package is published under the dist-tag
-`next`.
+the last final release. npm gets no version while [its job](#the-npm-package) is
+turned off. Once it is on, a candidate goes there under the dist-tag `next`, and
+`npm install` without a version still takes the last final one.
 
 Like any version, a candidate needs its own section in `CHANGELOG.md` before it
 is cut. The first one uses up the fragments, and the section of the second one
@@ -542,7 +543,12 @@ candidates.
 #### The npm package
 
 The job `publish-npm` runs only when the repository variable `PUBLISH_NPM` is
-`true`. A release is complete, and its run green, without it. To turn it on:
+`true`. It is not set today, so the job is skipped, for a candidate as for a final
+release. The run is green all the same, and npm keeps the versions it has.
+
+The job has never published a real release. Turn it on before a candidate rather
+than before a final release: whatever is wrong then is under `next`, where only
+those find it who ask for it. To turn it on:
 
 1. On npmjs.com, add a trusted publisher in the settings of the package
    `@osvaldoandrade/codeq`: GitHub Actions, the repository
