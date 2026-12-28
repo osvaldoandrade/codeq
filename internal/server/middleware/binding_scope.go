@@ -17,7 +17,6 @@ import (
 
 const (
 	bindingScopeContextKey = "bindingScope"
-	maxLoggedRequestID     = 128
 
 	// reasonRouteNotAllowed is the metric reason of a route outside the
 	// allow-list.
@@ -112,7 +111,7 @@ func DenyBinding(c *gin.Context, scope *authclaims.BindingScope, refusal *domain
 	route := routeLabel(c)
 	RecordBindingDenial(reason, route)
 	attrs := []any{"event", "codeq_binding_scope_denied", "code", refusal.Code, "reason", reason, "route", route, "method", c.Request.Method}
-	if id := loggedRequestID(c); id != "" {
+	if id := c.GetString("request_id"); id != "" {
 		attrs = append(attrs, "requestId", id)
 	}
 	if scope != nil {

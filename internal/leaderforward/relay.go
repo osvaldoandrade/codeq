@@ -49,7 +49,7 @@ const (
 var forwardedRequestHeaders = []string{"Authorization", "Content-Type", "X-Role"}
 
 // relayedResponseHeaders are the only leader response headers copied back.
-var relayedResponseHeaders = []string{"Content-Type", "Retry-After"}
+var relayedResponseHeaders = []string{"Content-Type", "Retry-After", "WWW-Authenticate"}
 
 // forward applies the loop, target and size rules, then relays.
 func (f *Forwarder) forward(c *gin.Context, st *requestState, target string) {

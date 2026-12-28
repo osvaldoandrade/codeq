@@ -306,11 +306,10 @@ func TestBindingTenantComesFromTid(t *testing.T) {
 	}
 }
 
-func TestDenyBindingBoundsRequestIDAndAddsExtra(t *testing.T) {
+func TestDenyBindingAddsExtra(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
 	engine.POST("/v1/codeq/tasks/batch", func(c *gin.Context) {
-		c.Set("request_id", strings.Repeat("r", 400))
 		DenyBinding(c, &authclaims.BindingScope{TenantID: mwTenant}, domain.ErrEventTypeNotAllowed, "event_type_not_allowed", gin.H{"index": 3})
 	})
 	rec := httptest.NewRecorder()

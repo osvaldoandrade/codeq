@@ -340,6 +340,20 @@ func TestLeaderUnavailableAnswerIsRelayed(t *testing.T) {
 	expectUnavailable(t, do(engine(f.Single(), nil), testRoute, `{}`, nil), "relayed 503")
 }
 
+// TestThe401OfTheLeaderKeepsItsChallenge: a token can expire on the way.
+func TestThe401OfTheLeaderKeepsItsChallenge(t *testing.T) {
+	const challenge = `Bearer realm="codeq", error="invalid_token"`
+	leader := newLeader(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("WWW-Authenticate", challenge)
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	f := newForwarder(t, leader.URL, []Leadership{follower(leader.URL)}, nil)
+	rec := do(engine(f.Single(), nil), testRoute, `{}`, nil)
+	if got := rec.Header().Get("WWW-Authenticate"); rec.Code != http.StatusUnauthorized || got != challenge {
+		t.Fatalf("relayed %d with the challenge %q, want 401 with %q", rec.Code, got, challenge)
+	}
+}
+
 func TestTransportFailureIsRetryable(t *testing.T) {
 	leader := newLeader(t, accepted)
 	url := leader.URL

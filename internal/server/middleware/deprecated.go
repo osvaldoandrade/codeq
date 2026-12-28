@@ -38,9 +38,8 @@ func WarnFirstUse(logger *slog.Logger, message string) gin.HandlerFunc {
 	var used atomic.Bool
 	return func(c *gin.Context) {
 		if used.CompareAndSwap(false, true) {
-			id := c.GetString("request_id")
 			logger.WarnContext(c.Request.Context(), message, "event", "codeq_deprecated_route",
-				"method", c.Request.Method, "route", routeLabel(c), "requestId", id[:min(len(id), maxLoggedRequestID)])
+				"method", c.Request.Method, "route", routeLabel(c), "requestId", c.GetString("request_id"))
 		}
 		c.Next()
 	}

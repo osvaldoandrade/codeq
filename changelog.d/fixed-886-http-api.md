@@ -16,3 +16,9 @@
 - A schedule for a topic with `absoluteExpiry` is refused with `422`, because it has
   no `expiresAt` for its tasks. The server stored it, and none of its slots fired
   ([#886](https://github.com/osvaldoandrade/codeq/issues/886)).
+- A `401` has the header `WWW-Authenticate: Bearer realm="codeq"`, as RFC 6750 asks
+  for, with `error="invalid_token"` if the request had a token
+  ([#886](https://github.com/osvaldoandrade/codeq/issues/886)).
+- An `X-Request-Id` of more than 128 bytes is replaced by an ID of the server, which
+  the answer and the log have. The log could show another part of it than the answer
+  ([#886](https://github.com/osvaldoandrade/codeq/issues/886)).

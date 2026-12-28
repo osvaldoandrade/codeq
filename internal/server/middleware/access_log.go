@@ -28,15 +28,9 @@ func AccessLogMiddleware(logger *slog.Logger) gin.HandlerFunc {
 			slog.Int("status", c.Writer.Status()),
 			slog.Float64("durationMs", float64(time.Since(start).Microseconds())/1000),
 			slog.String("tenantId", c.GetString("tenantID")),
-			slog.String("requestId", loggedRequestID(c)),
+			slog.String("requestId", c.GetString("request_id")),
 		)
 	}
-}
-
-// loggedRequestID is the request ID as the log has it. A client can send one of
-// any length.
-func loggedRequestID(c *gin.Context) string {
-	return cut(c.GetString("request_id"), maxLoggedRequestID)
 }
 
 func cut(s string, limit int) string { return s[:min(len(s), limit)] }

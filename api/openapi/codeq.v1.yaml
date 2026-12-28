@@ -74,7 +74,8 @@ info:
     ## Request IDs and times
 
     Every answer of an operation has the ID of its request in `X-Request-Id`, and
-    the log of the server shows it. Send the header yourself to choose the ID.
+    the log of the server shows it. Send the header yourself to choose the ID. The
+    server replaces one of more than 128 bytes.
 
     Times are in the format of RFC 3339.
 
@@ -2018,6 +2019,14 @@ components:
       required: true
       schema: {type: string}
       example: 9f86d081884c7d659a2feaa0c55ad015
+    WWW-Authenticate:
+      description: |
+        That the operation wants a bearer token, in the form of
+        [RFC 6750](https://www.rfc-editor.org/rfc/rfc6750). It has
+        `error="invalid_token"` if the request had one.
+      required: true
+      schema: {type: string}
+      example: Bearer realm="codeq", error="invalid_token"
     Retry-After:
       description: How many seconds to wait before you send the request again. Nothing was written.
       schema: {type: integer, minimum: 1}
@@ -2090,7 +2099,9 @@ components:
         `unauthorized`: the request has no token, or one that is not valid. An
         operation for workers also answers this to a token without a subject,
         without `eventTypes` or without any scope.
-      headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
+        WWW-Authenticate: {$ref: '#/components/headers/WWW-Authenticate'}
       content:
         application/json:
           schema:
@@ -4232,8 +4243,8 @@ components:
     AuditRecord:
       description: |
         One action of an administrator. A long text of a client is cut and ends in
-        `…`: `actor` and `target` after 256 characters, `requestId` after 128, and
-        a text in `detail` after 500.
+        `…`: `actor` and `target` after 256 characters, and a text in `detail` after
+        500.
       type: object
       required: [id, at, tenantId, actor, action, target, requestId, outcome]
       properties:
