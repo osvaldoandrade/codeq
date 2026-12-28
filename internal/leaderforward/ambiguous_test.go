@@ -107,7 +107,7 @@ func TestTimeoutBeforeRequestIsSentStays503(t *testing.T) {
 		Peers:   nodes(map[string]string{selfID: selfURL, "codeq-2": leader.URL}),
 		SelfID:  selfID,
 		Groups:  []Leadership{follower(leader.URL)},
-		Timeout: 150 * time.Millisecond,
+		Timeout: 150 * time.Millisecond, LeaderWait: 10 * time.Millisecond,
 		Transport: &http.Transport{
 			Proxy: nil,
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {

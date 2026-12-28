@@ -67,7 +67,7 @@ func TestForwardToALeaderThatRequiresCertificates(t *testing.T) {
 				Peers:  nodes(map[string]string{selfID: selfURL, "codeq-2": tc.leader}),
 				SelfID: selfID,
 				Groups: []Leadership{follower(tc.leader)},
-				Logger: slog.New(slog.NewJSONHandler(&logs, nil)),
+				Logger: slog.New(slog.NewJSONHandler(&logs, nil)), LeaderWait: 10 * time.Millisecond,
 			}
 			if tc.dialer != nil {
 				tc.dialer.Timeout = DialTimeout

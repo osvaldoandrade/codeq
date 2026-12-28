@@ -115,3 +115,27 @@ func TestIsNotLeaderDoesNotHideAnUnknownOutcome(t *testing.T) {
 		t.Fatal("an unknown outcome is taken for a refused write")
 	}
 }
+
+// The error of a write that this node may not take can ask the group again, for a caller
+// that waits for the next leader.
+func TestANotLeaderErrorAsksItsGroupAgain(t *testing.T) {
+	db := openTestDB(t)
+	group := &failingReplicator{failed: true}
+	db.AttachReplicator(group)
+	err := db.RequireWriteLeader()
+	again, ok := errors.AsType[*NotLeaderError](err)
+	if !ok {
+		t.Fatalf("a follower answers %v", err)
+	}
+	if err := again.RequireWriteLeader(); !errors.Is(err, ErrNotLeader) {
+		t.Errorf("asked again, a follower answers %v", err)
+	}
+	group.leadsAfter = true
+	if err := again.RequireWriteLeader(); err != nil {
+		t.Errorf("asked again, the leader answers %v", err)
+	}
+	alone := &NotLeaderError{LeaderURL: "http://leader"}
+	if err := alone.RequireWriteLeader(); !errors.Is(err, ErrNotLeader) {
+		t.Errorf("an error without a group answers %v", err)
+	}
+}

@@ -215,8 +215,11 @@ func (s *stopping) finish(srv *http.Server) error {
 	return s.closeAll()
 }
 
+// endRequests waits for the requests in flight. A claim that this node has passed on can
+// wait on the leader for much longer than that, so it ends without a task.
 func (s *stopping) endRequests(srv *http.Server) {
 	began := time.Now()
+	s.rt.endPassedOn()
 	ctx, cancel := s.within(requestTime, s.until.requests)
 	defer cancel()
 	if srv.Shutdown(ctx) == nil {

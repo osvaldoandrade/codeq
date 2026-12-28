@@ -108,10 +108,11 @@ type pebbleRuntime struct {
 	catchUp *catchUp
 	// loops holds the wait of every loop that background has started.
 	loops []func()
-	// leaving says that this node stops. claims ends when it hands out no more tasks.
-	leaving   atomic.Bool
-	claims    context.Context
-	endClaims context.CancelFunc
+	// leaving says that this node stops. claims ends when it hands out no more tasks,
+	// and passedOn when it waits no longer for the claims that it has passed on.
+	leaving                atomic.Bool
+	claims, passedOn       context.Context
+	endClaims, endPassedOn context.CancelFunc
 	// stopTracing flushes and stops the span exporter; nil until startTracing.
 	stopTracing func(context.Context) error
 	// pressure is used only by the storage monitor goroutine.
@@ -168,6 +169,7 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 	rt.startStorageSync()
 	rt.bgCtx, rt.bgCancel = context.WithCancel(context.Background())
 	rt.claims, rt.endClaims = context.WithCancel(context.Background())
+	rt.passedOn, rt.endPassedOn = context.WithCancel(context.Background())
 	rt.background(rt.tls.follow)
 	if err = rt.joinCluster(); err != nil {
 		rt.closeAfterFailure()
@@ -932,7 +934,10 @@ func (rt *pebbleRuntime) attachRaft(app *Application) {
 		Groups:  groups,
 		Logger:  rt.logger,
 		DialTLS: rt.tls.dialPeers(leaderforward.DialTimeout),
+
+		ClaimsUntil: rt.passedOn,
 	})
+	app.LeaderForward.ServeHere(app.Engine)
 	app.Members = rt.newMembersService(app.LeaderForward)
 }
 

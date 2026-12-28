@@ -59,7 +59,7 @@ func (r *TaskRepository) dispatchPass(ctx context.Context) (bool, error) {
 	if !r.db.repl.IsLeader() {
 		url := r.db.repl.LeaderHTTPAddr()
 		r.dispatchMu.Unlock()
-		return true, &NotLeaderError{LeaderURL: url}
+		return true, &NotLeaderError{LeaderURL: url, db: r.db}
 	}
 	if epoch := r.leadershipEpoch(); r.dispatchReady && r.rebuiltEpoch == epoch {
 		r.dispatchMu.Unlock()
