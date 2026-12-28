@@ -232,8 +232,7 @@ func (r *TaskRepository) confirmWaitingReplay(ctx context.Context, existing *dom
 
 // replayIdempotencyKey looks up the task an idempotency key maps to. If it
 // exists, found is true and the original task is returned to a caller of the
-// same tenant only (mirrors the Redis behavior so SDKs see the same
-// idempotent contract regardless of backend); a caller of another tenant gets
+// same tenant only; a caller of another tenant gets
 // domain.ErrIdempotencyConflict and never the task. A key that maps to a
 // deleted task is not found, and the caller recreates it.
 //

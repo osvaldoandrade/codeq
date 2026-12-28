@@ -50,7 +50,7 @@ Config:
 Examples:
   codeq init
   codeq auth login --email you@company.com
-  codeq task create --event render_video --priority 10 --payload '{"jobId":500}'
+  codeq task create --event render_video --priority 5 --payload '{"jobId":500}'
   codeq worker start --events render_video --concurrency 5
   codeq queue inspect render_video
   codeq install --target kubernetes --size small

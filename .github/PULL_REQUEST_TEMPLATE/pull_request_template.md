@@ -53,7 +53,7 @@ go test ./pkg/...
 <!-- Check all that apply -->
 
 - [ ] Updated relevant documentation in `docs/`
-- [ ] Updated wiki pages if user-facing changes
+- [ ] Added the wiki pages that this makes wrong to `docs/wiki-review.md`
 - [ ] Updated README if needed
 - [ ] Updated CLI help text if command changes
 - [ ] Added/updated code comments

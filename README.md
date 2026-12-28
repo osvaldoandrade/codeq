@@ -32,15 +32,15 @@ belong to `persistenceConfig`;
 [storage safety](docs/storage-safety.md#when-an-acknowledged-write-is-on-the-disk)
 says what each mode can lose.
 
-A node is multi-shard when `numShards` in `persistenceConfig` is greater than
-1. Raft (`raft.enabled`) replicates each shard as its own Raft group, so the
-two combine: three nodes with four shards run four groups of three voters.
+A node is multi-shard when `numShards` in `persistenceConfig` is more than one.
+Raft (`raft.enabled`) replicates each shard as its own Raft group, so the two
+combine: three nodes with four shards run four groups of three voters.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    cli["codeq-cli"]
+    cli["codeq CLI"]
     prod["Go SDK<br/>producer"]
     work["Go SDK<br/>worker"]
 
@@ -49,23 +49,27 @@ flowchart LR
         fsm["FSM → Pebble"]
     end
 
-    data[("./data<br/>Pebble LSM")]
+    data[("data directory<br/>Pebble LSM")]
     peer[("peer node")]
 
     cli -->|"HTTP :8080"| server
     prod -->|"gRPC :9092 stream"| server
     work -->|"gRPC :9091 stream"| server
-    server --> lease --> fsm --> data
-    fsm <-->|"Raft :7000 mux<br/>AppendEntries"| peer
+    lease --- fsm --> data
+    fsm <-->|"Raft :7000<br/>AppendEntries"| peer
 ```
 
 Ports and protocols:
 
-- `:8080` — HTTP/JSON API (Gin), used by `codeq-cli`, curl, and dashboards.
+- `:8080` — HTTP/JSON API (Gin), used by the `codeq` CLI, curl, and dashboards.
 - `:9092` — producer gRPC bidirectional stream (`internal/server/grpc/producer/server.go`).
+  It is off until `producerStreamAddr` (`PRODUCER_STREAM_ADDR`) names the address.
 - `:9091` — worker gRPC bidirectional stream (`internal/server/grpc/worker/server.go`).
-- `:7000` — Raft transport, multiplexed across shards by a 4-byte big-endian
-  group-ID prefix (`internal/raft/mux_transport.go`).
+  It is off until `workerStreamAddr` (`WORKER_STREAM_ADDR`) names the address.
+- `:7000` — Raft transport, with `raft.enabled` only. With `raft.muxEnabled` the
+  shards share the port, told apart by a 4-byte big-endian group-ID prefix
+  (`internal/raft/mux_transport.go`). Without it each shard has a port of its own,
+  counted up from this one.
 
 Health and version, on the HTTP port. They need no token and return no tenant
 data:
@@ -94,8 +98,9 @@ Service with `publishNotReadyAddresses: true`). `GET /readyz/raft` is a
 different, stricter probe: only a leader that has verified its quorum answers
 `200` (see [docs/platform-topic-authority.md](docs/platform-topic-authority.md)).
 
-Every write passes through the in-memory lease table and is then committed to
-Pebble. With Raft enabled, the write is first proposed to the replicated log;
+Every write is committed to Pebble. The leases of the tasks in progress are also
+in a table in memory, which a server reads back from Pebble after a restart.
+With Raft enabled, the write is first proposed to the replicated log;
 once a majority quorum acks, the FSM applies it to Pebble
 (`internal/raft/fsm.go`). The same batch records which log entry it came from,
 so a restarted node goes on from what its store holds
@@ -113,7 +118,7 @@ marker of the data directory and the cluster record are always synced and need n
 When `numShards` in `persistenceConfig` (the JSON object of
 `PERSISTENCE_CONFIG`) is greater than 1, the repository routes each task to
 shard `FNV-1a-64(taskID) % N`
-(`internal/storage/adapter/pebble/sharded_task_repository.go:58-64`). Each shard
+(`shardOf` in `internal/storage/adapter/pebble/sharded_task_repository.go`). Each shard
 owns its own Pebble DB, its own WAL, and its own group-commit coalescer. This
 buys write parallelism on multi-core hardware without crossing the network.
 
@@ -128,13 +133,13 @@ batch are committed together, and where a commit waits for the disk they share
 the wait:
 
 - The Pebble coalescer merges up to **64** in-flight batches per commit
-  (`maxMergeBatch`, `commitChanBuf = 1024`,
-  `internal/storage/adapter/pebble/db.go:117-128`).
+  (`maxMergeBatch`, `commitChanBuf = 1024` in
+  `internal/storage/adapter/pebble/db.go`).
 - The Raft apply loop is the single owner of `raft.Apply`; it drains up to
   **128** queued batches, merges them with `SetRepr`, and replays them in one
-  `raft.Apply` call (`raftMergeBatch`, `internal/raft/db.go:142-154` and
-  `:616-709`). This coalescing recovered 30–50% of Raft throughput, measured
-  with `fsyncOnCommit: false`.
+  `raft.Apply` call (`raftMergeBatch` and `applyLoop` in `internal/raft/db.go`).
+  This coalescing recovered 30–50% of Raft throughput, measured with
+  `fsyncOnCommit: false`.
 
 Bigger batches raise tail latency for the first caller in a batch but lift
 steady-state throughput.
@@ -193,9 +198,9 @@ codeq install --execute
 
 `codeq install` writes a Docker bundle (defaulting to the prebuilt
 `ghcr.io/osvaldoandrade/codeq-service` image), and `--execute` runs
-`docker compose up` for you. The server comes up on `http://localhost:8080`
-with Pebble at `./data`. This is a development stack: the producer token and the
-worker token are both `dev-token`.
+`docker compose up` for you. The server comes up on `http://localhost:8080` and
+keeps its data in a Docker volume. This is a development stack: the producer
+token and the worker token are both `dev-token`.
 
 Create a task over HTTP:
 
@@ -795,10 +800,9 @@ to them at version 2, when no node runs a release before v0.7.0 any more. See
 [ADR 0006](docs/adr/0006-recurring-schedules.md).
 
 For high-throughput producers and workers, use the gRPC streaming API — a
-long-lived bidirectional stream amortizes auth and pipelines acks. See the
-[Producer Stream](https://github.com/osvaldoandrade/codeq/wiki/IO-Producer-Stream)
-and [Worker Stream](https://github.com/osvaldoandrade/codeq/wiki/IO-Worker-Stream)
-wiki pages.
+long-lived bidirectional stream amortizes auth and pipelines acks. The
+[Go SDK](#go-sdk) has a client for each side, and the protocol is in the proto files
+under [`pkg/api`](pkg/api).
 
 ## Configuration
 
@@ -827,7 +831,7 @@ CODEQ_CONFIG_PATH=./codeq.yml codeq-server --validate
 
 # The same with the image, before you upgrade to it:
 docker run --rm -v "$PWD/codeq.yml:/codeq.yml:ro" -e CODEQ_CONFIG_PATH=/codeq.yml \
-  ghcr.io/osvaldoandrade/codeq-service:0.6.0 --validate
+  ghcr.io/osvaldoandrade/codeq-service:0.7.0 --validate
 ```
 
 It prints the effective configuration, with its secrets masked, and exits with
@@ -840,11 +844,16 @@ The Go SDK ships inside the main module — there is no separate package to
 install:
 
 - `pkg/producerclient` — create tasks, single or batched, streaming on `:9092`.
-- `pkg/workerclient` — claim, heartbeat, complete, streaming on `:9091`.
+- `pkg/workerclient` — claim tasks and report how each ended, streaming on `:9091`.
 
 ```bash
-go get github.com/osvaldoandrade/codeq
+go get github.com/osvaldoandrade/codeq/pkg/producerclient \
+  github.com/osvaldoandrade/codeq/pkg/workerclient
 ```
+
+Both use the gRPC streams of the server, which are off by default: set
+`producerStreamAddr: ":9092"` and `workerStreamAddr: ":9091"` in its
+configuration.
 
 Minimal producer:
 
@@ -860,7 +869,8 @@ cli, _ := producerclient.New(producerclient.Config{
 })
 defer cli.Close()
 
-sess, _ := cli.Connect(context.Background())
+ctx := context.Background()
+sess, _ := cli.Connect(ctx)
 defer sess.Close()
 
 taskID, _ := sess.Produce(ctx, producerclient.CreateRequest{
@@ -871,10 +881,10 @@ taskID, _ := sess.Produce(ctx, producerclient.CreateRequest{
 ```
 
 The worker client runs a claim loop for you: pass a `Handler` to
-`workerclient.Run`, and return `Completed`, `Failed`, `Cancelled`, `Nack`,
+the `Run` of a client, and return `Completed`, `Failed`, `Cancelled`, `Nack`,
 `NackWithBackoff`, `Defer`, or `Abandon` per task. Callers outside Go talk to
-the HTTP API on `:8080`
-([REST API reference](https://github.com/osvaldoandrade/codeq/wiki/IO-REST-API)).
+the HTTP API on `:8080`: the [quick start](#quick-start) shows its requests, and
+[docs/errors.md](docs/errors.md) has its error codes.
 
 The context of a handler ends when somebody cancels its task. A handler that
 passes the context on stops by itself, and tells this end from a shutdown by its
@@ -893,10 +903,16 @@ func export(ctx context.Context, t workerclient.Task) workerclient.Result {
 }
 ```
 
+The worker client does not extend the lease of a task while a handler runs. Set
+`LeaseSeconds` to more than the longest task takes; without it the server grants
+300 seconds. When the lease runs out, the task goes to another worker.
+
 A worker gets its tasks from the node it is connected to. In a Raft cluster a node
 hands out the tasks of the shards it leads, so connect a worker to every node. While
 its node leads none, the worker waits. When that changes it goes to work, after five
-seconds at the latest.
+seconds at the latest. A producer has to connect to the leader: any other node refuses
+its creates with `leader_unavailable`. Over HTTP a node forwards them to the leader,
+whose address it has from `raft.peerHTTPAddrs`.
 
 `pkg/server` runs the server itself: `cmd/server` is one call to
 `server.Main`. A program that needs its own authentication provider compiled
@@ -955,13 +971,12 @@ pkg/                  public packages
 deploy/               docker-compose and Kubernetes config
 examples/             example applications and integration patterns
 helm/codeq/           Helm chart and size profiles
-npm/                  npm distribution wrapper for codeq-cli
+npm/                  npm distribution wrapper for the codeq CLI
 ```
 
-For high availability, use Raft replication — see
-[Raft Replication](https://github.com/osvaldoandrade/codeq/wiki/IO-Raft-Replication)
-and
-[Cluster-Level Failover](https://github.com/osvaldoandrade/codeq/wiki/Concepts-Cluster-Level-Failover).
+For high availability, use Raft replication: the
+[Compose files of a cluster](deploy/docker-compose/raft-cluster/README.md) start three
+nodes and show what happens when the leader dies.
 
 ## Install the CLI
 
@@ -992,15 +1007,17 @@ them.
 To generate a Docker or Kubernetes install bundle, run `codeq install`. It
 defaults to the prebuilt `ghcr.io/osvaldoandrade/codeq-service` image — no
 local build step — and accepts `--target docker|kubernetes`, `--size
-dev|small|medium|large`, and `--execute` to launch immediately. See the
-[Get Started](https://github.com/osvaldoandrade/codeq/wiki/Get-Started-Run-Locally)
-wiki page for the full CLI surface.
+dev|small|medium|large`, and `--execute` to launch immediately. `codeq --help` lists
+the other commands, and `codeq <command> --help` the flags of one.
 
 ## Documentation
 
-The full documentation lives in the
-[**codeQ wiki**](https://github.com/osvaldoandrade/codeq/wiki) — 43 pages across
-six sections:
+The documents in [`docs/`](docs) change together with the code. The
+[**codeQ wiki**](https://github.com/osvaldoandrade/codeq/wiki) explains more of the
+ideas behind it, but it was last changed in May 2026 and describes the server of that
+time. Where the two disagree, this repository is right, and
+[docs/wiki-review.md](docs/wiki-review.md) lists what is wrong on each page. The wiki
+has 43 pages across six sections:
 
 - [Get Started](https://github.com/osvaldoandrade/codeq/wiki/Get-Started-Overview) —
   install, run locally, run in Docker, Docker Compose, Kubernetes.
@@ -1038,8 +1055,7 @@ deprecated queue-ready subscriptions is in
 
 Issues and PRs are welcome. Before opening a PR, read
 [CONTRIBUTING.md](CONTRIBUTING.md). Report a vulnerability in private, as
-[SECURITY.md](SECURITY.md) describes. The full documentation lives at
-[github.com/osvaldoandrade/codeq/wiki](https://github.com/osvaldoandrade/codeq/wiki).
+[SECURITY.md](SECURITY.md) describes.
 
 ## License
 

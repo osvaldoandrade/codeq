@@ -46,11 +46,13 @@ type MemoryConfig struct {
 	// of the container limit, in (0, 1] (default 0.70). An explicit
 	// GOMEMLIMIT always wins. Env GO_MEMORY_LIMIT_FRACTION.
 	GoMemoryLimitFraction float64 `yaml:"goMemoryLimitFraction"`
-	// PebbleCacheBytes is the block cache per Pebble shard; 0 derives 15%
-	// of the limit within [8 MiB, 256 MiB]. Env PEBBLE_CACHE_BYTES.
+	// PebbleCacheBytes is the block cache per Pebble shard; 0 divides 15%
+	// of the limit, within [8 MiB, 256 MiB], between the shards. Env
+	// PEBBLE_CACHE_BYTES.
 	PebbleCacheBytes int64 `yaml:"pebbleCacheBytes"`
-	// PebbleMemTableBytes is the memtable size per Pebble shard; 0 derives
-	// 1/32 of the limit within [4 MiB, 64 MiB]. Env PEBBLE_MEMTABLE_BYTES.
+	// PebbleMemTableBytes is the memtable size per Pebble shard; 0 divides
+	// 1/32 of the limit, within [4 MiB, 64 MiB], between the shards. Env
+	// PEBBLE_MEMTABLE_BYTES.
 	PebbleMemTableBytes int64 `yaml:"pebbleMemTableBytes"`
 	// PebbleL0StopWritesThreshold stops writes at this many L0 files
 	// (default 64, unchanged). Env PEBBLE_L0_STOP_WRITES_THRESHOLD.

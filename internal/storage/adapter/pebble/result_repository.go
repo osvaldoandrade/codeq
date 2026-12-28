@@ -258,8 +258,8 @@ func (d *DB) stageCompletion(b *pebbledb.Batch, t *domain.Task, result domain.Re
 	return d.stageFinish(b, t, result.Status, result.Error, ended, now)
 }
 
-// DecodeBase64 mirrors the redis-side helper used by the result service
-// when sniffing artifact bodies.
+// DecodeBase64 decodes the content of an artifact, with or without the padding
+// at its end.
 func (r *ResultRepository) DecodeBase64(str string) ([]byte, error) {
 	if m := len(str) % 4; m != 0 {
 		str += strings.Repeat("=", 4-m)

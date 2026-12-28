@@ -78,7 +78,7 @@ on:
       # etc.
 ```
 
-This prevents the workflow from running when unrelated files (like wiki pages) change.
+This prevents the workflow from running when unrelated files (like `index.html`) change.
 
 #### Skip-If-Match (Pre-activation Checks)
 
@@ -150,6 +150,6 @@ If a workflow is causing issues or creating too much noise:
 
 ## See Also
 
-- [Workflows Documentation](../docs/16-workflows.md) - Detailed workflow descriptions
+- [Workflow definitions](workflows) - The source of each workflow (`.md`) and its compiled form (`.lock.yml`)
 - [Contributing Guide](../CONTRIBUTING.md) - How to contribute to this repository
 - [GitHub Actions Documentation](https://docs.github.com/en/actions) - Official GitHub Actions docs

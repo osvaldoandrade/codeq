@@ -18,13 +18,9 @@ were removed when codeq dropped non-Go SDKs. The supported client path
 is now:
 
 - The Go SDK in [`pkg/producerclient`](../pkg/producerclient) and
-  [`pkg/workerclient`](../pkg/workerclient) for in-process Go callers.
-- The HTTP API documented in
-  [`docs/04-http-api.md`](../docs/04-http-api.md) for everything else
-  (any language with an HTTP client).
-- The gRPC streaming API in
-  [`docs/34-streaming-api-guide.md`](../docs/34-streaming-api-guide.md)
-  for high-throughput producers and workers.
-
-For an end-to-end Go example, see
-[`docs/integrations/go-integration.md`](../docs/integrations/go-integration.md).
+  [`pkg/workerclient`](../pkg/workerclient) for programs in Go. The
+  [README](../README.md#go-sdk) shows a producer and the handler of a worker.
+- The HTTP API for everything else (any language with an HTTP client). The
+  [quick start](../README.md#quick-start) shows its requests.
+- The gRPC streams, for a client you generate from the proto files under
+  [`pkg/api`](../pkg/api).

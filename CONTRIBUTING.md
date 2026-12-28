@@ -53,10 +53,10 @@ go build -o codeq ./cmd/codeq
 
 ### Run Tests
 
-Test the CLI code (does not require private dependencies):
+Test the CLI code:
 
 ````bash
-go test ./cmd/codeq/...
+go test ./internal/cli/...
 ````
 
 Test all public packages:
@@ -65,19 +65,20 @@ Test all public packages:
 go test ./pkg/...
 ````
 
-**Note**: Tests in `internal/` may require private server-side dependencies and are not required for CLI contributions.
+Test every package with `make test-short`. The other suites are under [Testing](#testing).
 
 ## Project Structure
 
 ````
 codeq/
 ├── cmd/                  # Thin entrypoints: codeq (CLI) and server
-├── pkg/                  # Public Go packages; never import internal/
+├── pkg/                  # Public Go packages; only server/ imports internal/
 │   ├── api/             # gRPC stubs of the producer and worker protocols
 │   ├── auth/            # Validator interface and providers
 │   ├── config/          # Configuration
 │   ├── domain/          # Task model shared with clients
 │   ├── producerclient/  # Go producer SDK
+│   ├── server/          # Entry point that runs a server
 │   └── workerclient/    # Go worker SDK
 ├── internal/             # Private implementation
 │   ├── core/            # Domain rules; no storage or transport imports
@@ -142,7 +143,7 @@ Go imports must be organized in the following order (with blank lines separating
 
 1. **Standard library imports** (e.g., `fmt`, `context`, `io`)
 2. **External dependency imports** (e.g., `github.com`, `golang.org`)
-3. **Internal imports** (e.g., `codeq/pkg`, `codeq/internal`)
+3. **Imports of this module** (`github.com/osvaldoandrade/codeq/...`)
 
 Example:
 ````go
@@ -152,14 +153,14 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"codeq/internal/repository"
-	"codeq/pkg/domain"
+	"github.com/osvaldoandrade/codeq/internal/repository"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 ````
 
-Use `goimports -w` to automatically format and organize imports:
+`make fmt` formats the code and sorts the imports:
 ````bash
-goimports -w ./...
+make fmt
 ````
 
 ## Testing
@@ -239,20 +240,21 @@ docker compose \
   --profile loadtest run --rm k6 run /scripts/01_sustained_throughput.js
 
 # Run with custom parameters
-RATE=1000 DURATION=10m WORKER_VUS=200 \
-  docker compose \
-    -f deploy/docker-compose/local-dev/compose.yaml \
-    -f deploy/docker-compose/local-dev/compose.override.yaml \
-    --profile loadtest run --rm k6 run /scripts/01_sustained_throughput.js
+docker compose \
+  -f deploy/docker-compose/local-dev/compose.yaml \
+  -f deploy/docker-compose/local-dev/compose.override.yaml \
+  --profile loadtest run --rm \
+  -e RATE=1000 -e DURATION=10m -e WORKER_VUS=200 \
+  k6 run /scripts/01_sustained_throughput.js
 ````
 
-**Run Go benchmarks** (fast, in-memory):
+**Run a Go benchmark** (the server and its clients in one process, no Docker):
 
 ````bash
-go test -tags=bench ./internal/bench -bench . -benchtime=30s
+go test -tags=bench -run='^$' -bench=BenchmarkHTTP_CreateClaimComplete ./internal/bench
 ````
 
-See [`docs/26-load-testing.md`](docs/26-load-testing.md) and [`loadtest/README.md`](loadtest/README.md) for comprehensive documentation on all load testing scenarios and performance benchmarking.
+See [`loadtest/README.md`](loadtest/README.md) for the scenarios and the benchmarks.
 
 ## Documentation
 
@@ -260,10 +262,10 @@ Documentation is critical! Please update relevant docs when making changes:
 
 ### When to Update Documentation
 
-- **Adding a feature**: Update `docs/`, wiki pages, and README
-- **Changing CLI**: Update `wiki/CLI.md` and command help text
-- **API changes**: Update `docs/04-http-api.md`
-- **Configuration**: Update `docs/14-configuration.md`
+- **Adding a feature**: Update `docs/` and the README
+- **Changing the CLI**: Update the help text of the command
+- **API changes**: Update the README, and [`docs/errors.md`](docs/errors.md), [`docs/limits.md`](docs/limits.md) and [`docs/security/scopes.md`](docs/security/scopes.md)
+- **Configuration**: Update [`deploy/config/README.md`](deploy/config/README.md) and `deploy/config/codeq.example.yml`
 
 ### Documentation Standards
 
@@ -280,11 +282,14 @@ Use:
 - Progressive disclosure (high-level first, details second)
 - Code examples with expected output
 
+`go test ./internal/testutil/doclinks` finds the links to files and headings that do
+not exist.
+
 ### Documentation Locations
 
 - `/docs/`: Technical specifications (architecture, API, internals)
-- `/wiki/`: User-facing guides (getting started, tutorials, use cases)
 - `README.md`: Project overview, quick start
+- The [wiki](https://github.com/osvaldoandrade/codeq/wiki): Concepts and guides. It is a repository of its own that no pull request reaches; [`docs/wiki-review.md`](docs/wiki-review.md) lists what is wrong there
 - Code comments: Implementation details, rationale
 
 ## Submitting Changes
@@ -368,6 +373,8 @@ minor release from its branch `release/x.y`:
    `UPGRADING.md` and deletes the fragments it used.
    For a minor release, also close its cluster version in the golden list of
    `internal/core/clusterversion/features_test.go`: `make ci` fails until it is.
+   Then correct the wiki as [`docs/wiki-review.md`](docs/wiki-review.md) describes:
+   nothing fails when it is wrong.
 2. Commit the result, open a pull request and merge it.
 3. Run the **Cut Release** workflow on that branch, with the version:
    ````bash

@@ -132,8 +132,8 @@ Updated 2026-12-25.
 Done:
 
 - `pkg/` imports nothing from `internal/` (enforced by `depguard`); the gRPC
-  stubs are public in `pkg/api`. `pkg/app` and `pkg/persistence` remain as
-  deprecated packages for one release.
+  stubs are public in `pkg/api`. `pkg/app` and `pkg/persistence` were
+  deprecated for one release and removed in v0.6.0.
 - `cmd/codeq` and `cmd/server` are thin; the CLI lives in `internal/cli` and
   the wiring in `internal/bootstrap/server`.
 - One Pebble package, `internal/storage/adapter/pebble`, split by

@@ -41,7 +41,7 @@ func taskCmd(baseURL, producerToken, workerToken *string, admin *bool, ui *ui) *
 	create := &cobra.Command{
 		Use:     "create",
 		Short:   "Create a task",
-		Example: "codeq task create --event render_video --priority 10 --payload '{\"jobId\":500}'",
+		Example: "codeq task create --event render_video --priority 5 --payload '{\"jobId\":500}'",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if strings.TrimSpace(event) == "" {
 				return errors.New("event is required")

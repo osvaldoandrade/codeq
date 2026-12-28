@@ -1,7 +1,7 @@
 # 3-node codeq cluster with raft replication (M1+M2) on embedded
 # Pebble. Every write goes through hashicorp/raft and lands on every
-# replica's local Pebble via the FSM — automatic failover, no Redis,
-# no external coordinator.
+# replica's local Pebble via the FSM — automatic failover, no external
+# coordinator.
 #
 # Topology:
 #   node-a: HTTP :8080 host, raft :7000 inside the bridge network
@@ -15,14 +15,13 @@
 #
 # To enable multi-shard raft (M2), add `"numShards": 4` (or N) to
 # PERSISTENCE_CONFIG before the first start; a node refuses a volume that
-# was created with another number. Each shard becomes its own raft group on
-# bindAddr+shardIdx — reserve N consecutive ports per node.
+# was created with another number. Each shard becomes its own raft group, and
+# the groups of a node share its port 7000.
 #
 # To upgrade, replace one node at a time. docs/upgrading.md has the steps and
 # says until when you can go back.
 #
-# See docs/40-raft-replication.md for the architecture, startup
-# ordering rules, status endpoint, and operational caveats.
+# README.md next to this file has the commands.
 
 name: codeq-raft
 
@@ -69,8 +68,8 @@ services:
       # All three peers run raft on container-local port 7000.
       RAFT_PEERS: "node-a=node-a:7000,node-b=node-b:7000,node-c=node-c:7000"
       # RAFT_PEER_HTTP_ADDRS surfaces leader HTTP URLs in
-      # /v1/codeq/raft/status and powers the server-side 307
-      # redirect when a follower receives a write. The leader also asks
+      # /v1/codeq/raft/status, and a follower forwards the writes it
+      # receives to the leader's address in it. The leader also asks
       # each node there which release it runs (docs/upgrading.md).
       RAFT_PEER_HTTP_ADDRS: "node-a=http://node-a:8080,node-b=http://node-b:8080,node-c=http://node-c:8080"
       PRODUCER_AUTH_PROVIDER: static

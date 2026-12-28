@@ -1,10 +1,10 @@
 # @osvaldoandrade/codeq (npm)
 
-This package installs the `codeq` native binary from GitHub Releases and
-puts it on your PATH via npm. The npm wrapper is the recommended entry
-point for users who already have a Node.js toolchain — the heavy lifting
-(server runtime, gRPC streams, Pebble persistence) all happens in the
-single Go binary it downloads.
+This package installs `codeq`, the command line tool of
+[codeQ](https://github.com/osvaldoandrade/codeq), a durable task queue
+server. It downloads the binary of the tool from GitHub Releases and puts
+it on your PATH via npm. The server is not part of it: that is the image
+`ghcr.io/osvaldoandrade/codeq-service`, which the tool can set up for you.
 
 The version field in `package.json` is `0.0.0-development`; the actual
 released version comes from the GitHub Releases tag. The postinstall
@@ -21,17 +21,16 @@ not match and npm fails the installation.
 
 The `codeq` CLI is a single Go binary that:
 
-- **Runs the server** (`codeq server` / `codeq run`) — HTTP + gRPC on
-  embedded Pebble, no external broker required. See
-  [_STYLE.md § Value proposition](../docs/_STYLE.md#1-value-proposition).
-- **Scaffolds deployments** (`codeq install --target docker|kubernetes`)
-  — generates a Docker Compose stack with the pre-built `codeq` image or
-  a Helm-ready Kubernetes bundle.
-- **Drives the API** (`codeq tasks ...`, `codeq queues ...`,
-  `codeq cluster ...`) — administrative operations against a running
-  server.
+- **Sets up a server** (`codeq install --target docker|kubernetes`) — writes
+  a Docker Compose stack with the pre-built image, or the values for the
+  Helm chart.
+- **Talks to a running server** — `codeq task create`, `codeq task get`,
+  `codeq task result`, `codeq queue inspect` and `codeq worker start`, which
+  claims tasks to try a queue out.
+- **Keeps your settings** (`codeq init`, `codeq auth`) — the address of the
+  server and the tokens.
 
-Full command surface: [docs/15-cli-reference.md](../docs/15-cli-reference.md).
+`codeq --help` lists the commands, and `codeq <command> --help` their flags.
 
 ## Install
 
@@ -55,12 +54,10 @@ cd codeq-install
 docker compose up -d
 ```
 
-This generates a `codeq-install/` directory with a Compose stack that
-points at a pre-built `osvaldoandrade/codeq` image. Editing the Go
-source in this repo does **not** change that image — you need to
-rebuild and republish, or point Compose at a locally-built tag. The
-generated stack is the fastest path from `npm i -g` to a running
-server.
+This generates a `codeq-install/` directory with a Compose stack that runs
+the pre-built image `ghcr.io/osvaldoandrade/codeq-service`. `CODEQ_IMAGE` in
+its `.env` names the image, if you want to run one of your own. The server
+listens on `http://localhost:8080` and accepts the token `dev-token`.
 
 For Kubernetes:
 
@@ -98,7 +95,5 @@ install script. Install the package again with `--allow-scripts` as above.
 
 ## See also
 
-- [Root README](../README.md) — project overview and quickstart.
-- [Getting started](../docs/00-getting-started.md) — first task, end to end.
-- [CLI reference](../docs/15-cli-reference.md) — every subcommand and flag.
-- [_STYLE.md § Value proposition](../docs/_STYLE.md#1-value-proposition) — what codeq is in one paragraph.
+- [README of codeQ](https://github.com/osvaldoandrade/codeq/blob/main/README.md) — what
+  it is, the quick start and the HTTP API by example.

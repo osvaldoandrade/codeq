@@ -1,1112 +1,513 @@
 <!DOCTYPE html>
-<html lang="en" class="scroll-smooth">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>codeQ | The Queue for Event-Driven Agents</title>
-    <meta name="description" content="codeQ is a reactive scheduling system. Persistent queues, strict leases, and O(1) operations on disk.">
-    <meta name="theme-color" content="#020617">
-
-    <!-- Open Graph -->
-    <meta property="og:type" content="website">
-    <meta property="og:title" content="codeQ | The Queue for Event-Driven Agents">
-    <meta property="og:description" content="Reactive scheduling and completion system. Persistent queues, strict leases, durable on disk.">
-
-    <!-- Tailwind CSS -->
-    <script src="https://cdn.tailwindcss.com"></script>
-    
-    <!-- Chart.js -->
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-    
-    <!-- Font Awesome -->
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    
-    <!-- Fonts -->
-    <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;500;600;700&family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-
-    <script>
-        tailwind.config = {
-            theme: {
-                extend: {
-                    fontFamily: {
-                        sans: ['Inter', 'sans-serif'],
-                        display: ['Space Grotesk', 'sans-serif'],
-                        mono: ['JetBrains Mono', 'monospace'],
-                    },
-                    colors: {
-                        brand: {
-                            bg: '#020617',       // Slate 950
-                            surface: '#0f172a',  // Slate 900
-                            border: '#1e293b',   // Slate 800
-                            primary: '#06b6d4',  // Cyan 500
-                            secondary: '#8b5cf6',// Violet 500
-                            success: '#10b981',  // Emerald 500
-                            error: '#f43f5e',    // Rose 500
-                            text: '#f8fafc',     // Slate 50
-                            muted: '#64748b'     // Slate 500
-                        }
-                    },
-                    backgroundImage: {
-                        'gradient-radial': 'radial-gradient(var(--tw-gradient-stops))',
-                    }
-                }
-            }
-        }
-    </script>
-    <style>
-        body {
-            background-color: #020617;
-            color: #f8fafc;
-        }
-        
-        .glass-panel {
-            background: rgba(15, 23, 42, 0.8);
-            backdrop-filter: blur(12px);
-            -webkit-backdrop-filter: blur(12px);
-            border: 1px solid #1e293b;
-            transition: all 0.3s ease;
-        }
-        
-        .glass-panel:hover {
-            border-color: #06b6d4;
-            box-shadow: 0 4px 30px -5px rgba(6, 182, 212, 0.2);
-        }
-
-        .glow-text {
-            text-shadow: 0 0 20px rgba(6, 182, 212, 0.6);
-        }
-
-        .chart-container {
-            position: relative;
-            width: 100%;
-            height: 300px;
-        }
-
-        .reveal {
-            opacity: 0;
-            transform: translateY(30px);
-            transition: all 0.8s cubic-bezier(0.5, 0, 0, 1);
-        }
-        .reveal.active {
-            opacity: 1;
-            transform: translateY(0);
-        }
-
-        ::-webkit-scrollbar { width: 8px; }
-        ::-webkit-scrollbar-track { background: #020617; }
-        ::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 4px; }
-        ::-webkit-scrollbar-thumb:hover { background: #334155; }
-
-        .tree-line-v { width: 1px; background-color: #1e293b; margin: 0 auto; }
-        .tree-line-h { height: 1px; background-color: #1e293b; }
-
-        .blink {
-            animation: blinker 1s linear infinite;
-        }
-        @keyframes blinker {
-            50% { opacity: 0; }
-        }
-
-        code { font-family: 'JetBrains Mono', monospace; }
-
-        .stat-card {
-            border-left: 2px solid #06b6d4;
-            padding-left: 1rem;
-        }
-    </style>
-</head>
-<body class="antialiased selection:bg-brand-primary selection:text-white font-mono">
-
-    <!-- Navbar -->
-    <nav class="fixed top-0 w-full z-50 border-b border-brand-border bg-brand-bg/90 backdrop-blur-md">
-        <div class="container mx-auto px-6 h-16 flex items-center justify-between">
-            <div class="flex items-center gap-3">
-                <span class="font-display font-bold text-xl tracking-tight text-white hover:text-brand-primary transition-colors cursor-pointer uppercase">
-                    <span class="text-brand-primary">::</span> codeQ
-                </span>
-            </div>
-            
-            <div class="hidden md:flex items-center gap-8 text-xs font-bold uppercase tracking-widest text-brand-muted">
-                <a href="#overview" class="hover:text-white transition-colors">[Overview]</a>
-                <a href="#architecture" class="hover:text-white transition-colors">[How it works]</a>
-                <a href="#features" class="hover:text-white transition-colors">[Features]</a>
-                <a href="#performance" class="hover:text-white transition-colors">[Benchmark]</a>
-                <a href="#faq" class="hover:text-white transition-colors">[FAQ]</a>
-            </div>
-
-            <div class="flex items-center gap-4">
-                <a href="https://osvaldoandrade.github.io/codeq/wiki" target="_blank" class="hidden sm:inline-flex items-center justify-center px-4 py-2 text-xs font-bold text-brand-muted uppercase tracking-wide hover:text-white transition-colors">
-                    Docs
-                </a>
-                <a href="#get-started" class="hidden sm:inline-flex items-center justify-center px-4 py-2 text-xs font-bold text-black bg-white uppercase tracking-wide hover:bg-gray-200 transition-colors">
-                    Get Started
-                </a>
-                <a href="https://github.com/osvaldoandrade/codeq" target="_blank" class="text-brand-muted hover:text-white transition-colors">
-                    <i class="fa-brands fa-github text-lg"></i>
-                </a>
-            </div>
-        </div>
-    </nav>
-
-    <!-- Hero Section -->
-    <header class="relative pt-32 lg:pt-48 pb-12 overflow-hidden">
-        <!-- Ambient Glow -->
-        <div class="absolute top-0 left-1/2 -translate-x-1/2 w-full h-[600px] bg-gradient-radial from-brand-primary/10 to-transparent opacity-40 pointer-events-none"></div>
-
-        <div class="container mx-auto px-4 text-center relative z-10">
-            <h1 class="text-4xl md:text-7xl font-display font-bold leading-none mb-6 text-white tracking-tight reveal">
-                The Queue for <span class="text-brand-primary glow-text">Agents</span>.
-            </h1>
-            
-            <p class="text-lg text-brand-muted max-w-2xl mx-auto mb-10 font-sans reveal" style="transition-delay: 100ms;">
-                Reactive task scheduling for agents. <br class="hidden md:block" />
-                Persistent queues, strict lease ownership, and O(1) operations at a fraction of the cost.
-            </p>
-        </div>
-    </header>
-
-    <main class="space-y-32 pb-32">
-
-        <!-- SECTION: VIDEO OVERVIEW (FIRST) -->
-        <section id="overview" class="container mx-auto px-4 reveal">
-            <div class="max-w-4xl mx-auto border border-brand-border bg-black shadow-2xl p-1 relative group">
-                <div class="relative w-full pb-[56.25%] h-0 bg-brand-surface">
-                    <iframe 
-                        src="https://drive.google.com/file/d/12yzFutp9ts5mQCfR2cXW9AYwA47NrxqR/preview" 
-                        class="absolute top-0 left-0 w-full h-full"
-                        allow="autoplay"
-                        allowfullscreen
-                        frameborder="0">
-                    </iframe>
-                </div>
-            </div>
-        </section>
-
-        <!-- SECTION: ARCHITECTURE INFOGRAM (SECOND) -->
-        <section id="architecture" class="container mx-auto px-4 reveal" style="transition-delay: 200ms;">
-            <div class="text-center mb-12">
-                <h2 class="text-2xl md:text-3xl font-display font-bold mb-2 text-white uppercase tracking-tight">System Architecture</h2>
-                <div class="h-1 w-10 bg-brand-secondary mx-auto"></div>
-            </div>
-            
-            <div class="w-full h-[800px] border border-brand-border bg-black shadow-2xl rounded-xl overflow-hidden relative group">
-                <iframe 
-                    srcdoc='<!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>codeQ | Architecture Infogram</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Inter:wght@300;400;600;800&display=swap" rel="stylesheet">
-    <style>
-        body { font-family: "Inter", sans-serif; background-color: #020617; color: #e2e8f0; overflow: hidden; }
-        .font-mono { font-family: "JetBrains Mono", monospace; }
-        
-        /* Animations */
-        @keyframes flow-dash { to { stroke-dashoffset: -20; } }
-        @keyframes fade-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
-        
-        /* UI Components */
-        .glass-panel { 
-            background: rgba(15, 23, 42, 0.6); 
-            backdrop-filter: blur(12px); 
-            border: 1px solid #1e293b; 
-            transition: all 0.5s cubic-bezier(0.4, 0, 0.2, 1);
-            position: relative;
-            z-index: 10;
-            display: flex;
-            flex-direction: column;
-            justify-content: space-between;
-        }
-        .glass-panel:hover {
-            border-color: #334155;
-            background: rgba(30, 41, 59, 0.8); 
-        }
-        .glass-panel.active { 
-            background: rgba(30, 41, 59, 0.95); 
-            border-color: #06b6d4; 
-            box-shadow: 0 0 40px rgba(6, 182, 212, 0.15); 
-            transform: scale(1.02); 
-            z-index: 50; 
-        }
-        .glass-panel.dimmed {
-            opacity: 0.4;
-            filter: grayscale(0.8);
-            transform: scale(0.98);
-        }
-        
-        /* Connectors (SVG) */
-        .connector-line { 
-            stroke: #334155; 
-            stroke-width: 2; 
-            fill: none; 
-            transition: stroke 0.4s, opacity 0.4s; 
-            opacity: 0.2;
-        }
-        .connector-line.active { 
-            stroke: #06b6d4; 
-            stroke-width: 3; 
-            opacity: 1;
-            filter: drop-shadow(0 0 4px rgba(6, 182, 212, 0.5)); 
-            animation: flow-dash 1s linear infinite; 
-            stroke-dasharray: 8 4; 
-        }
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>codeQ, a durable task queue server</title>
+<meta name="description" content="codeQ is a task queue server written in Go. It keeps its tasks on its own disk, delivers each one at least once over HTTP or gRPC, and runs as one process or as a Raft cluster.">
+<meta property="og:title" content="codeQ, a durable task queue server">
+<meta property="og:description" content="Tasks that are claimed, retried and finished, with no broker and no database to run.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://osvaldoandrade.github.io/codeq/">
+<link rel="canonical" href="https://osvaldoandrade.github.io/codeq/">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#fbfdfd" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1719" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%231387a5' stroke-width='4'%3E%3Ccircle cx='11' cy='11' r='8'/%3E%3Cpath d='m13 13 9 9'/%3E%3C/svg%3E">
+<style>
+:root {
+  color-scheme: light dark;
+  --paper: #fbfdfd;
+  --panel: #eff5f6;
+  --line: #d3dee1;
+  --ink: #14232a;
+  --muted: #4c6069;
+  --accent: #0a6379;
+  --on-accent: #ffffff;
+  --done: #1d7446;
+  --failed: #b02a21;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
 
-        /* Layout Grid - 3 Columns, 3 Rows, Symmetrical */
-        .arch-grid {
-            display: grid;
-            grid-template-columns: 1fr 320px 1fr; 
-            grid-template-rows: 1fr 1fr 1fr;
-            gap: 1.5rem;
-            height: 100%;
-            padding: 2rem;
-            max-width: 1920px;
-            margin: 0 auto;
-            position: relative;
-        }
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #0f1719;
+    --panel: #182326;
+    --line: #2d3d42;
+    --ink: #e2ebed;
+    --muted: #a0b3b9;
+    --accent: #70cce0;
+    --on-accent: #0b2027;
+    --done: #7dd29d;
+    --failed: #f3a49b;
+  }
+}
 
-        /* Custom Scrollbar */
-        ::-webkit-scrollbar { width: 6px; }
-        ::-webkit-scrollbar-track { background: #0f172a; }
-        ::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
-        ::-webkit-scrollbar-thumb:hover { background: #475569; }
-        
-        .label-micro { font-size: 9px; text-transform: uppercase; letter-spacing: 0.05em; color: #64748b; font-weight: 700; margin-bottom: 4px; }
-        .node-icon { font-size: 1.5rem; margin-bottom: 0.5rem; color: #94a3b8; }
-        .glass-panel.active .node-icon { color: #fff; text-shadow: 0 0 10px rgba(6,182,212,0.8); }
-    </style>
+*, *::before, *::after { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 1.0625rem/1.6 system-ui, sans-serif;
+}
+
+.page { max-width: 70rem; margin: 0 auto; padding: 0 1.25rem; }
+
+h1, h2, h3, p, ul, ol, dl, dd, pre { margin: 0; }
+ul, ol { padding: 0; list-style: none; }
+
+h1, h2, h3 { line-height: 1.2; text-wrap: balance; }
+h1 { font-size: clamp(2.15rem, 1.3rem + 3.6vw, 3.4rem); line-height: 1.07; letter-spacing: -0.028em; }
+h2 { font-size: 1.4rem; letter-spacing: -0.012em; }
+h3 { font-size: 1.0625rem; line-height: 1.6; }
+
+p { max-width: 42rem; text-wrap: pretty; }
+
+a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
+a:hover { text-decoration-thickness: 2px; }
+a:focus-visible, pre:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 2px; }
+
+code { font-family: var(--mono); font-size: 0.9em; white-space: nowrap; }
+
+pre {
+  padding: 0.9rem 1.1rem;
+  overflow-x: auto;
+  background: var(--panel);
+  border-radius: 6px;
+  font: 0.875rem/1.6 var(--mono);
+  tab-size: 4;
+}
+pre code { font: inherit; white-space: inherit; }
+
+/* A long command goes on in the next line, further in, and is copied in one piece. */
+pre.shell { white-space: pre-wrap; overflow-wrap: anywhere; }
+.shell span { display: block; padding-left: 2ch; text-indent: -2ch; }
+.shell b { font-weight: inherit; white-space: nowrap; }
+
+/* The name of the page and where else to go. */
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem 2rem;
+  padding: 1.25rem 0;
+}
+.name { display: flex; align-items: center; gap: 0.45rem; font-weight: 700; font-size: 1.2rem; letter-spacing: -0.02em; }
+.name svg { width: 1.35rem; height: 1.35rem; fill: none; stroke: var(--accent); stroke-width: 4; }
+nav { display: flex; gap: 1.4rem; font-size: 0.97rem; }
+nav a, footer a { color: var(--ink); text-decoration-color: var(--line); }
+
+/* What codeQ is, next to the life of a task. */
+
+.opening { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3rem; padding: 2rem 0 4rem; }
+.lead { margin-top: 1.4rem; font-size: 1.1875rem; line-height: 1.55; color: var(--muted); }
+.opening pre { margin-top: 1.9rem; }
+.under { margin-top: 0.7rem; font-size: 0.95rem; color: var(--muted); }
+
+.life { width: 100%; max-width: 27rem; margin: 0; }
+.life svg { display: block; width: 100%; height: auto; }
+.life text { font: 13px system-ui, sans-serif; fill: var(--muted); }
+.life .state { font: 600 14.5px var(--mono); fill: var(--ink); }
+.life .middle { text-anchor: middle; }
+.life .end { text-anchor: end; }
+.life rect { fill: var(--paper); stroke: var(--ink); stroke-width: 1.5; }
+.life .way { fill: none; stroke: var(--muted); stroke-width: 1.5; marker-end: url(#tip); }
+.life marker path { fill: var(--muted); }
+.life .held rect { fill: var(--accent); stroke: var(--accent); }
+.life .held text { fill: var(--on-accent); }
+.life .done rect { stroke: var(--done); }
+.life .done .state { fill: var(--done); }
+.life .failed rect { stroke: var(--failed); }
+.life .failed .state { fill: var(--failed); }
+.life .cancelled rect { stroke: var(--muted); }
+.life .cancelled .state { fill: var(--muted); }
+
+/* The parts: the heading on the left, what it is about on the right. */
+
+.part { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; padding: 3rem 0; border-top: 1px solid var(--line); }
+.body > * + * { margin-top: 1.25rem; }
+.body > * + h3 { margin-top: 2rem; }
+.body > h3 + pre { margin-top: 0.5rem; }
+.body > pre { max-width: 46rem; }
+
+.states dt { font: 600 0.95rem/1.79 var(--mono); }
+.states dd + dt { margin-top: 1.1rem; }
+.states dd { max-width: 38rem; }
+.states .held { color: var(--accent); }
+.states .done { color: var(--done); }
+.states .failed { color: var(--failed); }
+.states .cancelled { color: var(--muted); }
+
+.steps { counter-reset: step; display: grid; gap: 1.75rem; }
+.steps li { counter-increment: step; display: grid; grid-template-columns: 1.9rem minmax(0, 1fr); max-width: 46rem; }
+.steps li::before { content: counter(step); font-weight: 700; color: var(--accent); }
+.steps li > * { grid-column: 2; }
+.steps li::before { grid-row: 1; grid-column: 1; }
+.steps pre { margin: 0.6rem 0; }
+
+.modes { display: grid; gap: 2.25rem; }
+.modes svg { display: block; width: 15rem; max-width: 100%; height: auto; margin-bottom: 1rem; fill: none; stroke: var(--muted); stroke-width: 1.5; }
+.modes .leader { stroke: var(--accent); stroke-width: 2.5; }
+.modes .copies { marker-end: url(#tip); }
+.modes + p { margin-top: 2rem; }
+
+.more { display: grid; gap: 1.6rem 2.5rem; }
+
+.shelves { display: grid; gap: 2.25rem 2.5rem; }
+.shelves ul { margin-top: 0.7rem; display: grid; gap: 0.7rem; }
+.shelves span { display: block; font-size: 0.93rem; line-height: 1.45; color: var(--muted); }
+
+footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.6rem;
+  padding: 1.75rem 0 3rem;
+  border-top: 1px solid var(--line);
+  font-size: 0.95rem;
+}
+
+@media (max-width: 40rem) {
+  pre { padding: 0.8rem 0.85rem; font-size: 0.78rem; tab-size: 2; }
+  .steps li { grid-template-columns: 1.5rem minmax(0, 1fr); }
+  .steps pre { grid-column: 1 / -1; }
+}
+
+@media (min-width: 46rem) {
+  .states { display: grid; grid-template-columns: 9rem minmax(0, 1fr); gap: 1.1rem; }
+  .states dd + dt { margin-top: 0; }
+  .modes { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2rem; }
+  .more { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .shelves { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (min-width: 62rem) {
+  .opening { grid-template-columns: minmax(0, 1fr) 26rem; gap: 4.5rem; align-items: center; padding: 3rem 0 5rem; }
+  .part { grid-template-columns: 12rem minmax(0, 1fr); gap: 3rem; padding: 3.75rem 0; }
+}
+</style>
 </head>
-<body class="h-screen w-screen flex flex-col bg-[#020617]">
-    
-    <!-- Header -->
-    <header class="h-16 border-b border-slate-800 flex items-center justify-between px-8 bg-[#020617]/90 backdrop-blur z-50 shrink-0">
-        <div class="flex items-center gap-4">
-            <div class="w-3 h-3 rounded-full bg-cyan-500 animate-pulse shadow-[0_0_10px_#06b6d4]"></div>
-            <span class="font-display font-bold text-xl tracking-tight text-white">codeQ <span class="text-cyan-500 font-mono text-sm opacity-80 tracking-widest ml-2">// SYSTEM_VIEW</span></span>
-        </div>
-        <div class="flex items-center gap-8 text-xs font-mono text-slate-400">
-            <div class="flex items-center gap-2"><div class="w-1.5 h-1.5 bg-violet-500 rounded-full"></div>PRODUCER_FLOW</div>
-            <div class="flex items-center gap-2"><div class="w-1.5 h-1.5 bg-emerald-500 rounded-full"></div>CORE_LOGIC</div>
-            <div class="flex items-center gap-2"><div class="w-1.5 h-1.5 bg-pink-500 rounded-full"></div>WORKER_FLOW</div>
-        </div>
-    </header>
+<body>
+<div class="page">
 
-    <!-- Main Content -->
-    <div class="flex-1 flex overflow-hidden relative">
-        
-        <!-- Sidebar Narrative -->
-        <div class="w-[400px] h-full z-40 flex flex-col border-r border-slate-800 bg-[#0b1121]/95 backdrop-blur shadow-2xl shrink-0">
-            <div class="flex-1 p-8 overflow-y-auto" id="narrative-box">
-                <!-- Content injected via JS -->
-                <div class="flex flex-col items-center justify-center h-full text-center space-y-8 animate-[fade-in_0.5s_ease-out]">
-                    <div class="relative">
-                        <div class="absolute inset-0 bg-cyan-500/20 blur-xl rounded-full"></div>
-                        <div class="relative w-20 h-20 bg-[#0f172a] rounded-full flex items-center justify-center border border-cyan-500/50 text-cyan-400">
-                            <i class="fa-solid fa-server text-3xl ml-1"></i>
-                        </div>
-                    </div>
-                    <div>
-                        <h2 class="text-2xl font-bold text-white font-display mb-2">Architecture Trace</h2>
-                        <p class="text-cyan-500 font-mono text-xs tracking-[0.2em] uppercase">Status: Online</p>
-                    </div>
-                    <p class="text-slate-400 text-sm leading-relaxed max-w-xs mx-auto">
-                        Visualização simétrica do fluxo de vida de uma tarefa no codeQ.
-                    </p>
-                    <button onclick="startTour()" class="group relative px-8 py-4 bg-cyan-950/50 text-cyan-400 font-mono text-sm font-bold tracking-widest rounded border border-cyan-500/30 hover:bg-cyan-500 hover:text-white hover:border-cyan-400 transition-all overflow-hidden">
-                        <span class="relative z-10">START TRACE</span>
-                        <div class="absolute inset-0 h-full w-full bg-cyan-500/10 scale-x-0 group-hover:scale-x-100 transition-transform origin-left duration-500"></div>
-                    </button>
-                </div>
-            </div>
+<header>
+  <div class="name">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m13 13 9 9"/></svg>
+    codeQ
+  </div>
+  <nav aria-label="Elsewhere">
+    <a href="#documentation">Documentation</a>
+    <a href="https://github.com/osvaldoandrade/codeq/releases">Releases</a>
+    <a href="https://github.com/osvaldoandrade/codeq">GitHub</a>
+  </nav>
+</header>
 
-            <!-- Navigation Controls -->
-            <div class="p-6 border-t border-slate-800 bg-[#020617]">
-                <div class="flex justify-between items-center text-[10px] font-mono text-slate-500 mb-3">
-                    <span class="tracking-widest">TRACE STEP</span>
-                    <span id="step-counter" class="text-cyan-500">0 / 8</span>
-                </div>
-                <div class="w-full bg-slate-800 h-1 rounded-full overflow-hidden mb-6">
-                    <div id="progress-bar" class="h-full bg-gradient-to-r from-cyan-600 to-cyan-400 w-0 transition-all duration-500 ease-out shadow-[0_0_10px_#06b6d4]"></div>
-                </div>
-                <div class="flex gap-3">
-                    <button id="btn-prev" onclick="prevStep()" disabled class="px-4 py-3 rounded border border-slate-700 text-slate-400 hover:text-white hover:border-slate-500 disabled:opacity-30 disabled:hover:border-slate-700 transition-all text-xs font-mono font-bold"><i class="fa-solid fa-chevron-left"></i></button>
-                    <button id="btn-next" onclick="nextStep()" disabled class="flex-1 px-4 py-3 rounded bg-slate-800 text-slate-500 font-mono text-xs font-bold transition-all border border-slate-700 flex items-center justify-center gap-2 group disabled:opacity-50">
-                        <span>WAITING...</span>
-                    </button>
-                </div>
-            </div>
-        </div>
+<main>
 
-        <!-- Architecture Canvas -->
-        <div class="flex-1 bg-[#020617] relative flex items-center justify-center overflow-hidden">
-            <!-- Grid Background -->
-            <div class="absolute inset-0 opacity-20 pointer-events-none" 
-                 style="background-image: radial-gradient(#1e293b 1px, transparent 1px); background-size: 30px 30px;">
-            </div>
+<section class="opening">
+  <div>
+    <h1>A durable task queue with no broker and no database to run</h1>
+    <p class="lead">codeQ is a server written in Go that keeps its tasks on its own disk. Producers create tasks over HTTP or gRPC. Workers claim them, and a task whose worker fails or disappears goes to another one. The same binary runs as a single process or as a replicated Raft cluster.</p>
+<pre class="shell"><code><span>curl -fsSL https://raw.githubusercontent.com/<wbr>osvaldoandrade/codeq/main/install.sh <b>| sh</b></span><span>codeq install --execute</span></code></pre>
+    <p class="under">The first line installs the command line tool. The second starts a development server with Docker on <code>localhost:8080</code>.</p>
+  </div>
 
-            <!-- SVG Connector Layer (Full Screen) -->
-            <svg class="absolute inset-0 w-full h-full pointer-events-none z-0" id="connector-layer">
-                <!-- Dynamic Lines created by JS -->
-            </svg>
+  <figure class="life">
+    <svg viewBox="0 0 400 344" role="img" aria-labelledby="life-name life-text">
+      <title id="life-name">The life of a task</title>
+      <desc id="life-text">A new task is PENDING. A claim makes it IN_PROGRESS. A result ends it as COMPLETED or FAILED. If the worker gives the task back or its lease runs out, it is PENDING again. A cancel ends a task as CANCELLED. A requeue makes a FAILED task PENDING again.</desc>
+      <defs>
+        <marker id="tip" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 .8 9 5 0 9.2z"/></marker>
+      </defs>
+      <path class="way" d="M192 2v32"/>
+      <path class="way" d="M192 92v56"/>
+      <path class="way" d="M192 206v82"/>
+      <path class="way" d="M246 206v24a10 10 0 0 0 10 10h60a10 10 0 0 1 10 10v38"/>
+      <path class="way" d="M138 206v24a10 10 0 0 1-10 10H78a10 10 0 0 0-10 10v38"/>
+      <path class="way" d="M102 64H38a10 10 0 0 0-10 10v214"/>
+      <path class="way" d="M282 178h80a10 10 0 0 0 10-10V86a10 10 0 0 0-10-10h-78"/>
+      <path class="way" d="M380 314h8a10 10 0 0 0 10-10V62a10 10 0 0 0-10-10H284"/>
+      <text x="202" y="21">create</text>
+      <text x="202" y="124">claim</text>
+      <text x="202" y="254">result</text>
+      <text x="46" y="56">cancel</text>
+      <text class="end" x="389" y="264">requeue</text>
+      <text x="291" y="112">given back,<tspan x="291" dy="17">or the lease</tspan><tspan x="291" dy="17">runs out</tspan></text>
+      <g>
+        <rect x="102" y="36" width="180" height="56" rx="6"/>
+        <text class="state middle" x="192" y="60">PENDING</text>
+        <text class="middle" x="192" y="79">ready, or delayed</text>
+      </g>
+      <g class="held">
+        <rect x="102" y="150" width="180" height="56" rx="6"/>
+        <text class="state middle" x="192" y="174">IN_PROGRESS</text>
+        <text class="middle" x="192" y="193">one worker holds the lease</text>
+      </g>
+      <g class="cancelled">
+        <rect x="1" y="290" width="110" height="52" rx="6"/>
+        <text class="state middle" x="56" y="312">CANCELLED</text>
+        <text class="middle" x="56" y="330">withdrawn</text>
+      </g>
+      <g class="done">
+        <rect x="134" y="290" width="116" height="52" rx="6"/>
+        <text class="state middle" x="192" y="312">COMPLETED</text>
+        <text class="middle" x="192" y="330">the result is kept</text>
+      </g>
+      <g class="failed">
+        <rect x="272" y="290" width="108" height="52" rx="6"/>
+        <text class="state middle" x="326" y="312">FAILED</text>
+        <text class="middle" x="326" y="330">a dead letter</text>
+      </g>
+    </svg>
+  </figure>
+</section>
 
-            <!-- Architecture Diagram Grid (3x3 Symmetrical) -->
-            <div class="arch-grid w-full h-full relative z-10">
-                
-                <!-- ROW 1: INPUT / CONTROL / OUTPUT -->
-                
-                <!-- 1.1 Producer -->
-                <div id="node-producer" class="glass-panel rounded-xl p-5 border-t-4 border-t-indigo-500">
-                    <div>
-                        <div class="label-micro text-indigo-400">INPUT SOURCE</div>
-                        <div class="text-lg font-bold text-white"><i class="fa-solid fa-user-astronaut node-icon text-indigo-500"></i> PRODUCER</div>
-                    </div>
-                    <div class="text-xs text-slate-400 font-mono bg-black/20 p-2 rounded">
-                        Agent / CLI / API<br>
-                        POST /v1/tasks
-                    </div>
-                </div>
+<section class="part" id="life-of-a-task">
+  <h2>What happens to a task</h2>
+  <div class="body">
+    <p>A task has a command, which names its queue, and a JSON payload. Its status says where it is.</p>
+    <dl class="states">
+      <dt>PENDING</dt>
+      <dd>It waits in its queue, ready to be claimed or delayed until a time you chose. The highest priority goes first.</dd>
+      <dt class="held">IN_PROGRESS</dt>
+      <dd>A worker claimed it and holds a lease, five minutes long if nobody says otherwise. A heartbeat extends it. When the worker gives the task back or the lease runs out, the task is delivered again.</dd>
+      <dt class="done">COMPLETED</dt>
+      <dd>The worker submitted a result. You can read it, and codeQ sends it to the webhook of the task if there is one.</dd>
+      <dt class="failed">FAILED</dt>
+      <dd>The worker said that no other run can help, or the task used up its deliveries. It waits in the dead-letter queue, from where you can requeue it.</dd>
+      <dt class="cancelled">CANCELLED</dt>
+      <dd>Somebody withdrew it. A task that waits ends at once, and the worker of a running one is told to stop.</dd>
+    </dl>
+    <p>Delivery is at least once. When a lease runs out, nobody knows how far the worker came, and the next one starts again. Make the work safe to repeat.</p>
+  </div>
+</section>
 
-                <!-- 1.2 API Gateway -->
-                <div id="node-api" class="glass-panel rounded-xl p-5 border-t-4 border-t-cyan-500 scale-105 z-20 shadow-xl bg-slate-900/80">
-                    <div>
-                        <div class="label-micro text-cyan-400">CONTROL PLANE</div>
-                        <div class="text-2xl font-bold text-white"><i class="fa-solid fa-network-wired node-icon text-cyan-500"></i> API SERVER</div>
-                    </div>
-                    <div class="grid grid-cols-2 gap-2 mt-2">
-                         <div class="text-[10px] bg-slate-800 p-1 rounded text-center text-slate-300">Auth</div>
-                         <div class="text-[10px] bg-slate-800 p-1 rounded text-center text-slate-300">Validate</div>
-                    </div>
-                </div>
+<section class="part" id="try-it">
+  <h2>Try it</h2>
+  <div class="body">
+    <p>The development server accepts the token <code>dev-token</code>, from producers and from workers.</p>
+    <ol class="steps">
+      <li>
+        <p>Create a task. The answer has its <code>id</code>.</p>
+<pre class="shell"><code>curl localhost:8080/v1/codeq/tasks \
+  -H 'Authorization: Bearer dev-token' \
+  -H 'Content-Type: application/json' \
+  -d '{"command": "RENDER",
+       "payload": {"frame": 1}}'</code></pre>
+      </li>
+      <li>
+        <p>Claim it, as a worker does. The call waits up to ten seconds for a task.</p>
+<pre class="shell"><code>curl localhost:8080/v1/codeq/tasks/claim \
+  -H 'Authorization: Bearer dev-token' \
+  -H 'Content-Type: application/json' \
+  -d '{"commands": ["RENDER"],
+       "waitSeconds": 10}'</code></pre>
+      </li>
+      <li>
+        <p>Finish it. Put the <code>id</code> in place of <code>TASK_ID</code>.</p>
+<pre class="shell"><code><span>curl localhost:8080/v1/codeq/tasks/<wbr>TASK_ID/result \</span>  -H 'Authorization: Bearer dev-token' \
+  -H 'Content-Type: application/json' \
+  -d '{"status": "COMPLETED",
+       "result": {"file": "frame-1.png"}}'</code></pre>
+      </li>
+    </ol>
+    <p>A worker is a loop around steps 2 and 3, in any language. The <a href="https://github.com/osvaldoandrade/codeq/blob/main/README.md#quick-start">README</a> goes on from here: progress, giving a task back, canceling, and the rest of the API.</p>
+  </div>
+</section>
 
-                <!-- 1.3 Worker -->
-                <div id="node-worker" class="glass-panel rounded-xl p-5 border-t-4 border-t-pink-500">
-                    <div>
-                        <div class="label-micro text-pink-400">CONSUMER</div>
-                        <div class="text-lg font-bold text-white"><i class="fa-solid fa-robot node-icon text-pink-500"></i> WORKER</div>
-                    </div>
-                    <div class="text-xs text-slate-400 font-mono bg-black/20 p-2 rounded text-right">
-                        External Pool<br>
-                        Polling / Claim
-                    </div>
-                </div>
-
-
-                <!-- ROW 2: QUEUES / ENGINE / LEASES -->
-
-                <!-- 2.1 Pending Queue -->
-                <div id="node-pending" class="glass-panel rounded-xl p-5 border-l-4 border-l-emerald-500">
-                    <div class="flex justify-between items-start">
-                        <div>
-                            <div class="label-micro text-emerald-500">PRIORITY QUEUES</div>
-                            <div class="text-lg font-bold text-white">PENDING</div>
-                        </div>
-                        <i class="fa-solid fa-layer-group text-emerald-500 opacity-50"></i>
-                    </div>
-                    <div class="space-y-1 mt-2">
-                        <div class="h-2 w-full bg-emerald-900/50 rounded overflow-hidden"><div class="h-full w-3/4 bg-emerald-500/50"></div></div>
-                        <div class="h-2 w-full bg-emerald-900/50 rounded overflow-hidden"><div class="h-full w-1/2 bg-emerald-500/30"></div></div>
-                        <div class="h-2 w-full bg-emerald-900/50 rounded overflow-hidden"><div class="h-full w-1/4 bg-emerald-500/20"></div></div>
-                    </div>
-                    <div class="text-[10px] text-slate-500 font-mono mt-2 text-right">Tier 9..0</div>
-                </div>
-
-                <!-- 2.2 Scheduler Core -->
-                <div id="node-scheduler" class="glass-panel rounded-xl p-5 border-x-4 border-x-cyan-600 bg-slate-900/60">
-                    <div class="text-center">
-                        <div class="label-micro text-cyan-500">CORE LOGIC</div>
-                        <div class="text-xl font-bold text-white mb-2">SCHEDULER</div>
-                    </div>
-                    <div class="flex-1 flex items-center justify-center relative">
-	                     <!-- Visual representation of atomic claim move -->
-	                         <div class="absolute inset-0 border border-dashed border-slate-700 rounded-full animate-[spin_10s_linear_infinite]"></div>
-	                         <i class="fa-solid fa-arrows-rotate text-3xl text-slate-600"></i>
-	                         <div class="absolute bg-slate-900 px-2 text-[10px] font-mono text-cyan-400">ATOMIC CLAIM</div>
-                    </div>
-                </div>
-
-                <!-- 2.3 Active Leases -->
-                <div id="node-leases" class="glass-panel rounded-xl p-5 border-r-4 border-r-pink-500">
-                    <div class="flex justify-between items-start">
-                        <i class="fa-solid fa-stopwatch text-pink-500 opacity-50"></i>
-                        <div class="text-right">
-                            <div class="label-micro text-pink-500">STATE TRACKING</div>
-                            <div class="text-lg font-bold text-white">IN-PROGRESS</div>
-                        </div>
-                    </div>
-                    <div class="grid grid-cols-2 gap-2 mt-4">
-                        <div class="bg-pink-900/20 border border-pink-500/30 p-2 rounded text-center">
-                            <div class="text-lg font-bold text-pink-400">60s</div>
-                            <div class="text-[8px] text-pink-300">TTL</div>
-                        </div>
-                        <div class="bg-slate-800/50 border border-slate-700 p-2 rounded text-center">
-                            <div class="text-lg font-bold text-slate-300">Heartbeat</div>
-                            <div class="text-[8px] text-slate-500">Active</div>
-                        </div>
-                    </div>
-                </div>
-
-
-                <!-- ROW 3: RETRY / STORAGE / RESULT -->
-
-                <!-- 3.1 Delayed/DLQ -->
-                <div id="node-delayed" class="glass-panel rounded-xl p-5 border-b-4 border-b-yellow-500">
-                    <div>
-                        <div class="label-micro text-yellow-500">RETRY LOGIC</div>
-                        <div class="text-lg font-bold text-white">DELAYED / DLQ</div>
-                    </div>
-                    <div class="mt-2 flex gap-2">
-                        <div class="flex-1 bg-yellow-900/20 p-2 rounded border border-yellow-500/20">
-                            <i class="fa-solid fa-clock-rotate-left text-yellow-500 mb-1"></i>
-                            <div class="text-[9px] text-yellow-200">Backoff</div>
-                        </div>
-                         <div class="flex-1 bg-red-900/20 p-2 rounded border border-red-500/20 opacity-50">
-                            <i class="fa-solid fa-skull text-red-500 mb-1"></i>
-                            <div class="text-[9px] text-red-200">Dead</div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- 3.2 Durable state -->
-                <div id="node-durable" class="glass-panel rounded-xl p-5 border-b-4 border-b-white bg-slate-950">
-                    <div class="text-center">
-                        <div class="label-micro text-white">DURABLE STATE</div>
-                        <div class="text-xl font-bold text-white"><i class="fa-solid fa-database text-slate-400 mr-2"></i> CODEQ</div>
-                    </div>
-                    <div class="mt-4 flex justify-center gap-4">
-                         <div class="text-center">
-                             <div class="w-16 h-8 bg-slate-800 rounded border border-slate-700 mx-auto mb-1"></div>
-                             <div class="text-[9px] text-slate-500">On disk</div>
-                         </div>
-                         <div class="text-center">
-                             <div class="w-16 h-8 bg-slate-800 rounded border border-slate-700 mx-auto mb-1"></div>
-                             <div class="text-[9px] text-slate-500">Queue state</div>
-                         </div>
-                    </div>
-                </div>
-
-                <!-- 3.3 Results -->
-                <div id="node-results" class="glass-panel rounded-xl p-5 border-b-4 border-b-blue-500">
-                    <div class="text-right">
-                        <div class="label-micro text-blue-500">FINAL STATE</div>
-                        <div class="text-lg font-bold text-white">RESULTS</div>
-                    </div>
-                    <div class="mt-3 bg-blue-900/20 p-2 rounded border border-blue-500/20 flex items-center justify-between">
-                        <i class="fa-solid fa-file-code text-blue-400"></i>
-                        <div class="text-right">
-                            <div class="text-[10px] text-blue-200 font-mono">task_id.json</div>
-                            <div class="text-[8px] text-blue-400">COMPLETED</div>
-                        </div>
-                    </div>
-                </div>
-
-            </div>
-        </div>
-    </div>
-
-    <script>
-        const narrativeBox = document.getElementById("narrative-box");
-        const progressBar = document.getElementById("progress-bar");
-        const stepCounter = document.getElementById("step-counter");
-        const btnNext = document.getElementById("btn-next");
-        const btnPrev = document.getElementById("btn-prev");
-        const connectorLayer = document.getElementById("connector-layer");
-
-        // Helper to find connections
-        // We will define paths dynamically based on the step
-        const steps = [
-            {
-                title: "1. Task Creation",
-                tag: "PRODUCER",
-                content: "O <strong>Producer</strong> envia uma requisição POST com o payload da tarefa. O <strong>API Server</strong> recebe, autentica o token JWT e valida os parâmetros.",
-                nodes: ["node-producer", "node-api"],
-                links: [["node-producer", "node-api"]]
-            },
-            {
-                title: "2. Priority Enqueue",
-                tag: "SCHEDULING",
-                content: "O <strong>API Server</strong> determina a prioridade (0-9) e insere o ID da tarefa na fila <strong>Pending</strong> correta. O payload fica durável no codeQ.",
-                nodes: ["node-api", "node-pending", "node-durable"],
-                links: [["node-api", "node-pending"], ["node-api", "node-durable"]]
-            },
-            {
-                title: "3. Worker Poll",
-                tag: "CLAIM",
-                content: "O <strong>Worker</strong> faz polling ou recebe um sinal de webhook. Ele solicita uma tarefa (Claim) ao <strong>API Server</strong>.",
-                nodes: ["node-worker", "node-api"],
-                links: [["node-worker", "node-api"]]
-            },
-	            {
-	                title: "4. Atomic Lease",
-	                tag: "LOGIC",
-	                content: "O <strong>Scheduler</strong> reserva a tarefa de forma atômica. Ela sai de <strong>Pending</strong>, entra em <strong>In-Progress</strong> e recebe um lease.",
-	                nodes: ["node-api", "node-scheduler", "node-pending", "node-leases"],
-	                links: [["node-api", "node-scheduler"], ["node-scheduler", "node-pending"], ["node-scheduler", "node-leases"]]
-	            },
-            {
-                title: "5. Execution",
-                tag: "PROCESSING",
-                content: "O <strong>Worker</strong> recebe a tarefa e começa o processamento. Ele deve enviar <strong>Heartbeats</strong> periodicamente para renovar o TTL no <strong>In-Progress</strong>.",
-                nodes: ["node-worker", "node-leases"],
-                links: [["node-worker", "node-leases"]]
-            },
-            {
-                title: "6. Failure / Nack",
-                tag: "RETRY",
-                content: "Se falhar, o worker envia Nack (ou o TTL expira). A tarefa move-se para <strong>Delayed</strong> com um backoff calculado. Após o tempo, volta para <strong>Pending</strong>.",
-                nodes: ["node-leases", "node-delayed", "node-pending"],
-                links: [["node-leases", "node-delayed"], ["node-delayed", "node-pending"]]
-            },
-            {
-                title: "7. Completion",
-                tag: "SUCCESS",
-                content: "No sucesso, o Worker envia o resultado. O sistema remove o Lease de <strong>In-Progress</strong> e grava o output em <strong>Results</strong>.",
-                nodes: ["node-worker", "node-results", "node-leases"],
-                links: [["node-worker", "node-results"], ["node-results", "node-leases"]]
-            },
-            {
-                title: "8. Persistence",
-                tag: "STORAGE",
-                content: "Estados finais e payloads ficam duráveis em disco. A fila não depende de manter tudo em RAM.",
-                nodes: ["node-results", "node-durable"],
-                links: [["node-results", "node-durable"]]
-            }
-        ];
-
-        let currentStep = -1;
-
-        function drawLines(links) {
-            // Clear existing lines
-            connectorLayer.innerHTML = "";
-
-            links.forEach(([startId, endId]) => {
-                const startEl = document.getElementById(startId);
-                const endEl = document.getElementById(endId);
-                
-                if(!startEl || !endEl) return;
-
-                const startRect = startEl.getBoundingClientRect();
-                const endRect = endEl.getBoundingClientRect();
-                const containerRect = document.querySelector(".arch-grid").getBoundingClientRect();
-
-                // Calculate centers relative to SVG container
-                const x1 = startRect.left + startRect.width / 2 - containerRect.left;
-                const y1 = startRect.top + startRect.height / 2 - containerRect.top;
-                const x2 = endRect.left + endRect.width / 2 - containerRect.left;
-                const y2 = endRect.top + endRect.height / 2 - containerRect.top;
-
-                const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-                
-                // Draw Curve
-                const deltaX = Math.abs(x2 - x1);
-                const deltaY = Math.abs(y2 - y1);
-                
-                let d = "";
-                // If vertical alignment is close
-                if (deltaX < 50) {
-                    d = `M ${x1} ${y1} L ${x2} ${y2}`;
-                } 
-                // If horizontal alignment is close
-                else if (deltaY < 50) {
-                    d = `M ${x1} ${y1} L ${x2} ${y2}`;
-                } 
-                // Curve
-                else {
-                    const cp1x = x1; 
-                    const cp1y = y1 + (y2 - y1) * 0.5;
-                    const cp2x = x2;
-                    const cp2y = y2 - (y2 - y1) * 0.5;
-                    d = `M ${x1} ${y1} C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${x2} ${y2}`;
-                }
-
-                path.setAttribute("d", d);
-                path.classList.add("connector-line", "active");
-                connectorLayer.appendChild(path);
-            });
-        }
-
-        function renderStep(index) {
-            const step = steps[index];
-            
-            // Update Narrative
-            narrativeBox.innerHTML = `
-                <div class="animate-[fade-in_0.4s_ease-out]">
-                    <div class="font-mono text-[10px] font-bold mb-3 px-2 py-1 rounded w-fit bg-cyan-900/30 text-cyan-400 border border-cyan-500/30 tracking-widest uppercase">
-                        // ${step.tag}
-                    </div>
-                    <h2 class="text-2xl font-display font-bold mb-4 text-white leading-tight">${step.title}</h2>
-                    <div class="text-sm leading-6 text-slate-300 font-light border-l-2 border-cyan-500/50 pl-4">
-                        ${step.content}
-                    </div>
-                </div>
-            `;
-
-            // Dim all nodes first
-            document.querySelectorAll(".glass-panel").forEach(el => {
-                el.classList.remove("active");
-                el.classList.add("dimmed");
-            });
-
-            // Highlight active nodes
-            step.nodes.forEach(id => {
-                const el = document.getElementById(id);
-                if(el) {
-                    el.classList.remove("dimmed");
-                    el.classList.add("active");
-                }
-            });
-
-            // Draw connections
-            drawLines(step.links);
-
-            // Update UI Controls
-            stepCounter.innerText = `${index + 1} / ${steps.length}`;
-            progressBar.style.width = `${((index + 1) / steps.length) * 100}%`;
-            
-            btnPrev.disabled = index === 0;
-            
-            if (index === steps.length - 1) {
-                btnNext.innerHTML = "<span>RESTART</span><i class=\"fa-solid fa-rotate-left text-emerald-400\"></i>";
-                btnNext.onclick = startTour;
-            } else {
-                btnNext.innerHTML = "<span>NEXT</span><i class=\"fa-solid fa-chevron-right text-cyan-400\"></i>";
-                btnNext.onclick = nextStep;
-                btnNext.disabled = false;
-            }
-        }
-
-        function startTour() {
-            currentStep = 0;
-            renderStep(currentStep);
-        }
-
-        function nextStep() {
-            if (currentStep < steps.length - 1) {
-                currentStep++;
-                renderStep(currentStep);
-            }
-        }
-
-        function prevStep() {
-            if (currentStep > 0) {
-                currentStep--;
-                renderStep(currentStep);
-            }
-        }
-
-        // Initialize state
-        document.querySelectorAll(".glass-panel").forEach(el => el.classList.add("dimmed"));
-    </script>
-</body>
-</html>' 
-                    class="absolute top-0 left-0 w-full h-full"
-                    allowfullscreen
-                    frameborder="0">
-                </iframe>
-            </div>
-        </section>
-
-        <!-- SECTION: CORE FEATURES -->
-        <section id="features" class="container mx-auto px-4 reveal">
-            <div class="text-center mb-16">
-                <h2 class="text-2xl md:text-3xl font-display font-bold mb-2 text-white uppercase tracking-tight">CORE FEATURES</h2>
-                <div class="h-1 w-10 bg-brand-primary mx-auto"></div>
-            </div>
-
-            <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-6 max-w-6xl mx-auto">
-                <!-- Card 1 -->
-                <div class="glass-panel p-8 group hover:bg-brand-surface/50 transition-all duration-300">
-                    <div class="w-12 h-12 mb-6 flex items-center justify-center border border-brand-border bg-black group-hover:border-brand-primary/50 transition-colors">
-                        <i class="fa-solid fa-hard-drive text-2xl text-brand-primary"></i>
-                    </div>
-                    <h3 class="text-white font-bold uppercase mb-3 tracking-wide">Disk Persistence</h3>
-                    <p class="text-brand-muted text-sm leading-relaxed font-sans">
-                        Queue state stays on disk. Enqueue and dequeue stay <strong>O(1)</strong> without holding the whole dataset in RAM.
-                    </p>
-                </div>
-                <!-- Card 2 -->
-                <div class="glass-panel p-8 group hover:bg-brand-surface/50 transition-all duration-300">
-                    <div class="w-12 h-12 mb-6 flex items-center justify-center border border-brand-border bg-black group-hover:border-brand-secondary/50 transition-colors">
-                        <i class="fa-solid fa-lock text-2xl text-brand-secondary"></i>
-                    </div>
-                    <h3 class="text-white font-bold uppercase mb-3 tracking-wide">Strict Leases</h3>
-                    <p class="text-brand-muted text-sm leading-relaxed font-sans">
-                        Workers claim exclusive leases (TTL). Crashed workers automatically release tasks back to the pool, guaranteeing <strong>at-least-once</strong> delivery.
-                    </p>
-                </div>
-                <!-- Card 3 -->
-                <div class="glass-panel p-8 group hover:bg-brand-surface/50 transition-all duration-300">
-                    <div class="w-12 h-12 mb-6 flex items-center justify-center border border-brand-border bg-black group-hover:border-brand-success/50 transition-colors">
-                        <i class="fa-solid fa-layer-group text-2xl text-brand-success"></i>
-                    </div>
-                    <h3 class="text-white font-bold uppercase mb-3 tracking-wide">Priority Tiers</h3>
-                    <p class="text-brand-muted text-sm leading-relaxed font-sans">
-                        Supports 10 priority levels (0-9). High-priority tasks jump the queue, ensuring critical agent operations are processed first.
-                    </p>
-                </div>
-                <!-- Card 4 -->
-                <div class="glass-panel p-8 group hover:bg-brand-surface/50 transition-all duration-300">
-                    <div class="w-12 h-12 mb-6 flex items-center justify-center border border-brand-border bg-black group-hover:border-white/50 transition-colors">
-                        <i class="fa-solid fa-stopwatch text-2xl text-white"></i>
-                    </div>
-                    <h3 class="text-white font-bold uppercase mb-3 tracking-wide">Backoff & DLQ</h3>
-                    <p class="text-brand-muted text-sm leading-relaxed font-sans">
-                        Configurable exponential backoff with jitter. Tasks exceeding `maxAttempts` move to a Dead Letter Queue (DLQ) for inspection.
-                    </p>
-                </div>
-                <!-- Card 5 -->
-                <div class="glass-panel p-8 group hover:bg-brand-surface/50 transition-all duration-300">
-                    <div class="w-12 h-12 mb-6 flex items-center justify-center border border-brand-border bg-black group-hover:border-brand-primary/50 transition-colors">
-                        <i class="fa-solid fa-satellite-dish text-2xl text-brand-primary"></i>
-                    </div>
-                    <h3 class="text-white font-bold uppercase mb-3 tracking-wide">Reactive Signals</h3>
-                    <p class="text-brand-muted text-sm leading-relaxed font-sans">
-                        Pull-based consumption with advisory Webhook signals. Wakes up idle workers immediately when new priority tasks arrive.
-                    </p>
-                </div>
-                <!-- Card 6 -->
-                <div class="glass-panel p-8 group hover:bg-brand-surface/50 transition-all duration-300">
-                    <div class="w-12 h-12 mb-6 flex items-center justify-center border border-brand-border bg-black group-hover:border-brand-secondary/50 transition-colors">
-                        <i class="fa-solid fa-square-check text-2xl text-brand-secondary"></i>
-                    </div>
-                    <h3 class="text-white font-bold uppercase mb-3 tracking-wide">Result Storage</h3>
-                    <p class="text-brand-muted text-sm leading-relaxed font-sans">
-                        Task results are persisted and queryable. Supports result callbacks (Webhooks) to notify upstream agents upon completion.
-                    </p>
-                </div>
-            </div>
-        </section>
-
-        <!-- SECTION: INITIALIZATION -->
-        <section id="get-started" class="container mx-auto px-4 reveal">
-            <div class="text-center mb-12">
-                <h2 class="text-2xl md:text-3xl font-display font-bold mb-2 text-white uppercase tracking-tight">Get started</h2>
-                <div class="h-1 w-10 bg-brand-primary mx-auto"></div>
-            </div>
-
-            <div class="max-w-6xl mx-auto">
-                <div class="border border-brand-border bg-black shadow-2xl">
-                    <div class="flex border-b border-brand-border bg-brand-surface overflow-x-auto">
-                        <button onclick="switchTab('cli-install')" id="btn-cli-install" class="px-6 py-3 text-xs font-bold text-white bg-black border-t-2 border-brand-primary tracking-wider transition-all">CLI</button>
-                        <button onclick="switchTab('cli')" id="btn-cli" class="px-6 py-3 text-xs font-bold text-brand-muted hover:text-white hover:bg-black/50 tracking-wider transition-all">SERVER</button>
-                        <button onclick="switchTab('config')" id="btn-config" class="px-6 py-3 text-xs font-bold text-brand-muted hover:text-white hover:bg-black/50 tracking-wider transition-all">WORKER (GO)</button>
-                    </div>
-
-                    <div id="content-cli-install" class="p-6 bg-black font-mono text-xs overflow-x-auto h-[350px] text-brand-text">
-<pre><code class="language-bash"><span class="text-brand-muted"># 1. Install codeQ CLI via npm</span>
-<span class="text-brand-primary">$</span> npm install -g @codeq/cli
-
-<span class="text-brand-muted"># 2. Verify installation</span>
-<span class="text-brand-primary">$</span> codeq --version
-<span class="text-brand-success">codeq version 1.2.4</span>
-
-<span class="text-brand-muted"># 3. Configure connection (optional)</span>
-<span class="text-brand-primary">$</span> codeq config set endpoint http://localhost:8080</code></pre>
-                    </div>
-
-                    <div id="content-cli" class="p-6 bg-black font-mono text-xs overflow-x-auto h-[350px] text-brand-text hidden">
-<pre><code class="language-bash"><span class="text-brand-muted"># 1. Start the codeQ server</span>
-<span class="text-brand-primary">$</span> helm install codeq ./helm/codeq
-
-<span class="text-brand-muted"># 2. Enqueue a high-priority task for video rendering</span>
-<span class="text-brand-primary">$</span> codeq task create \
-    --event render_video \
-    --priority 9 \
-    --payload '{"jobId": 500, "codec": "h264"}'
-
-<span class="text-brand-muted"># 3. Inspect queue depth</span>
-<span class="text-brand-primary">$</span> codeq queue inspect render_video
-<span class="text-brand-muted">> PENDING: 1 | IN_PROGRESS: 0 | DELAYED: 0</span>
-
-<span class="text-brand-muted"># 4. Start a CLI worker pool (for testing)</span>
-<span class="text-brand-primary">$</span> codeq worker start --events render_video --concurrency 5
-
-<span class="text-brand-success">✔ Worker connected. Processing tasks...</span><span class="blink">_</span></code></pre>
-                    </div>
-
-                    <div id="content-config" class="p-6 bg-black font-mono text-xs overflow-x-auto h-[350px] text-brand-text hidden">
-<pre><code class="language-go"><span class="text-brand-secondary">package</span> main
-
-<span class="text-brand-secondary">func</span> <span class="text-brand-primary">workerLoop</span>() {
-    client := codeq.NewClient(<span class="text-brand-success">"http://codeq-api:8080"</span>)
-    
-    <span class="text-brand-secondary">for</span> {
-        <span class="text-brand-muted">// 1. Claim a task with a 60s lease</span>
-        task, err := client.Claim([]<span class="text-brand-secondary">string</span>{<span class="text-brand-success">"render_video"</span>}, <span class="text-brand-secondary">60</span>)
-        
-        <span class="text-brand-secondary">if</span> task == <span class="text-brand-secondary">nil</span> {
-            time.Sleep(<span class="text-brand-secondary">5</span> * time.Second) <span class="text-brand-muted">// Backoff</span>
-            <span class="text-brand-secondary">continue</span>
-        }
-
-        <span class="text-brand-muted">// 2. Process work (Execute Agent logic)</span>
-        result, err := processVideo(task.Payload)
-
-        <span class="text-brand-muted">// 3. Submit Result (Atomic Completion)</span>
-        <span class="text-brand-secondary">if</span> err != <span class="text-brand-secondary">nil</span> {
-            client.Nack(task.ID, err.Error()) <span class="text-brand-muted">// Trigger Retry</span>
-        } <span class="text-brand-secondary">else</span> {
-            client.Complete(task.ID, result)  <span class="text-brand-muted">// Clear Lease</span>
-        }
-    }
+<section class="part" id="go">
+  <h2>The same in Go</h2>
+  <div class="body">
+    <p>The Go module has a client for producers and one for workers. Each keeps a gRPC stream open instead of sending requests.</p>
+<pre class="shell"><code><span>go get github.com/osvaldoandrade/codeq/<wbr>pkg/producerclient</span><span>go get github.com/osvaldoandrade/codeq/<wbr>pkg/workerclient</span></code></pre>
+    <p>The server opens the two streams only when it is told to. For the development server, put this into <code>codeq-install/compose.override.yaml</code> and run <code>docker compose up -d</code> there.</p>
+<pre tabindex="0"><code>services:
+  codeq:
+    environment:
+      PRODUCER_STREAM_ADDR: ":9092"
+      WORKER_STREAM_ADDR: ":9091"
+    ports: ["9091:9091", "9092:9092"]</code></pre>
+    <h3>A producer</h3>
+<pre tabindex="0"><code>func main() {
+	ctx := context.Background()
+	client, err := producerclient.New(producerclient.Config{
+		Addr:  "localhost:9092",
+		Token: "dev-token",
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	session, err := client.Connect(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	id, err := session.Produce(ctx, producerclient.CreateRequest{
+		Command: "RENDER",
+		Payload: []byte(`{"frame": 1}`),
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("created", id)
 }</code></pre>
-                    </div>
-                </div>
-            </div>
-        </section>
+    <h3>A worker</h3>
+<pre tabindex="0"><code>func main() {
+	client, err := workerclient.New(workerclient.Config{
+		Addr:     "localhost:9091",
+		Token:    "dev-token",
+		Commands: []string{"RENDER"},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Fatal(client.Run(context.Background(), render))
+}
 
-        <!-- SECTION: PERFORMANCE -->
-        <section id="performance" class="container mx-auto px-4 reveal">
-            <div class="text-center mb-16">
-                <h2 class="text-2xl md:text-3xl font-display font-bold mb-2 text-white uppercase tracking-tight">Benchmark</h2>
-                <div class="h-1 w-10 bg-brand-primary mx-auto"></div>
-                <p class="text-brand-muted mt-4 font-sans text-sm max-w-2xl mx-auto">
-                    codeQ keeps queue data on disk, so capacity grows with the disk instead of with RAM.
-                </p>
-            </div>
+func render(ctx context.Context, task workerclient.Task) workerclient.Result {
+	fmt.Printf("rendering %s\n", task.Payload)
+	return workerclient.Completed(map[string]any{"file": "frame-1.png"})
+}</code></pre>
+    <p>The worker client does not extend the lease while your function runs. If a task can take more than five minutes, set <code>LeaseSeconds</code> to more than it takes.</p>
+  </div>
+</section>
 
-            <div class="grid lg:grid-cols-2 gap-8 max-w-6xl mx-auto">
-                
-                <!-- Chart 1: Cost Efficiency -->
-                <div class="glass-panel p-6">
-                    <div class="flex justify-between items-center mb-6">
-                        <h3 class="text-sm font-bold uppercase tracking-widest text-white">Storage Cost vs Capacity</h3>
-                        <span class="text-[10px] bg-brand-primary/20 text-brand-primary px-2 py-1 border border-brand-primary/30">INFRASTRUCTURE</span>
-                    </div>
-                    <div class="chart-container">
-                        <canvas id="latencyVolumeChart"></canvas>
-                    </div>
-                    <p class="text-[10px] text-brand-muted mt-4 font-sans italic text-center">
-                        Disk cost grows with queue depth. Keeping the same data in RAM gets expensive fast.
-                    </p>
-                </div>
+<section class="part" id="modes">
+  <h2>One node or a cluster</h2>
+  <div class="body">
+    <div class="modes">
+      <div>
+        <svg viewBox="0 0 240 90" aria-hidden="true">
+          <defs>
+            <symbol id="store" viewBox="0 0 32 40"><path d="M2 8v24c0 3.3 6.3 6 14 6s14-2.7 14-6V8"/><ellipse cx="16" cy="8" rx="14" ry="6"/></symbol>
+          </defs>
+          <rect x="2" y="2" width="68" height="86" rx="6"/>
+          <use href="#store" x="20" y="25" width="32" height="40"/>
+        </svg>
+        <h3>Single node</h3>
+        <p>One process and one store in a directory. You get this without any setting.</p>
+      </div>
+      <div>
+        <svg viewBox="0 0 240 90" aria-hidden="true">
+          <rect x="2" y="2" width="196" height="86" rx="6"/>
+          <use href="#store" x="20" y="25" width="32" height="40"/>
+          <use href="#store" x="63" y="25" width="32" height="40"/>
+          <use href="#store" x="106" y="25" width="32" height="40"/>
+          <use href="#store" x="149" y="25" width="32" height="40"/>
+        </svg>
+        <h3>Sharded node</h3>
+        <p>One process that writes to several stores in parallel. Choose <code>numShards</code> before the first start, because it cannot change later.</p>
+      </div>
+      <div>
+        <svg viewBox="0 0 240 90" aria-hidden="true">
+          <rect x="2" y="2" width="62" height="86" rx="6"/>
+          <rect class="leader" x="89" y="2" width="62" height="86" rx="6"/>
+          <rect x="176" y="2" width="62" height="86" rx="6"/>
+          <use href="#store" x="17" y="25" width="32" height="40"/>
+          <use href="#store" x="104" y="25" width="32" height="40"/>
+          <use href="#store" x="191" y="25" width="32" height="40"/>
+          <path class="copies" d="M88 45H66"/>
+          <path class="copies" d="M152 45h22"/>
+        </svg>
+        <h3>Raft cluster</h3>
+        <p>Three or five nodes with a copy each. The queue goes on while a majority of them is up. It takes <code>raft.enabled</code> and the addresses of the nodes.</p>
+      </div>
+    </div>
+    <p>Without Raft, the default is to answer a write before it is on the disk and to sync within about 100 ms. A crash can lose what came in between. With <code>fsyncOnCommit: true</code> every write waits for the disk. A cluster that does not wait loses writes only when a majority of its nodes crashes at once. The guide says <a href="https://github.com/osvaldoandrade/codeq/blob/main/docs/storage-safety.md#when-an-acknowledged-write-is-on-the-disk">what each mode can lose</a>.</p>
+  </div>
+</section>
 
-                <!-- Chart 2: Latency Stability -->
-                <div class="glass-panel p-6">
-                    <div class="flex justify-between items-center mb-6">
-                        <h3 class="text-sm font-bold uppercase tracking-widest text-white">Latency vs Queue Depth</h3>
-                        <span class="text-[10px] bg-brand-success/20 text-brand-success px-2 py-1 border border-brand-success/30">STABILITY</span>
-                    </div>
-                    <div class="chart-container">
-                        <canvas id="accuracyCostChart"></canvas>
-                    </div>
-                    <div class="grid grid-cols-2 gap-4 mt-4">
-                        <div class="stat-card">
-                            <div class="text-brand-primary font-bold text-lg">O(1)</div>
-                            <div class="text-[9px] text-brand-muted uppercase">Enqueue/Dequeue Time</div>
-                        </div>
-                        <div class="stat-card border-brand-success">
-                            <div class="text-brand-success font-bold text-lg">~1ms</div>
-                            <div class="text-[9px] text-brand-muted uppercase">Added Latency (vs RAM)</div>
-                        </div>
-                    </div>
-                </div>
+<section class="part" id="features">
+  <h2>What else it does</h2>
+  <div class="body">
+    <div class="more">
+      <div>
+        <h3>Retries and dead letters</h3>
+        <p>A task that fails is delivered again, after a delay or a backoff, five times in all if you do not say otherwise. Then it is a <a href="https://github.com/osvaldoandrade/codeq/blob/main/README.md#dead-letter-administration">dead letter</a> that you can read, requeue or delete.</p>
+      </div>
+      <div>
+        <h3>Delays and schedules</h3>
+        <p>Start a task up to 30 days from now, or let a <a href="https://github.com/osvaldoandrade/codeq/blob/main/docs/schedules.md">schedule</a> create one for each slot of a cron rule.</p>
+      </div>
+      <div>
+        <h3>No duplicates</h3>
+        <p>A create with an idempotency key can be sent again and returns the first task. With a <a href="https://github.com/osvaldoandrade/codeq/blob/main/README.md#deduplicate-while-a-task-waits">deduplication key</a>, creates join the task that still waits.</p>
+      </div>
+      <div>
+        <h3>Limits on what runs</h3>
+        <p><a href="https://github.com/osvaldoandrade/codeq/blob/main/docs/dispatch-limits.md">Bound a queue</a> by the tasks in progress, by the tasks per second, or by a key such as a customer. The tasks of a key can also run in order.</p>
+      </div>
+      <div>
+        <h3>Tenants</h3>
+        <p>The token names the tenant, and a tenant sees only its own tasks. <a href="https://github.com/osvaldoandrade/codeq/blob/main/docs/security/scopes.md">Scopes</a> say what a token may do, <a href="https://github.com/osvaldoandrade/codeq/blob/main/docs/limits.md">quotas and rate limits</a> how much.</p>
+      </div>
+      <div>
+        <h3>Control and insight</h3>
+        <p><a href="https://github.com/osvaldoandrade/codeq/blob/main/README.md#pause-resume-and-purge-a-queue">Pause or purge a queue</a>, list its tasks by state and see how each attempt ended. The server has Prometheus metrics and OpenTelemetry traces.</p>
+      </div>
+    </div>
+  </div>
+</section>
 
-            </div>
-        </section>
+<section class="part" id="when-it-fits">
+  <h2>When it fits</h2>
+  <div class="body">
+    <p>codeQ fits when tasks have to be claimed, retried and finished, and you want to operate one binary and one data directory. Programs in Go have a client. All others speak HTTP.</p>
+    <p>It is not a log. A task goes to one worker, and some time after its end it is deleted. If many readers have to read the same events again, use a log such as Kafka.</p>
+    <p>It has not reached 1.0. Until then a release can change the API, and its <a href="https://github.com/osvaldoandrade/codeq/blob/main/UPGRADING.md">upgrade notes</a> say how.</p>
+  </div>
+</section>
 
-        <!-- SECTION: FAQ -->
-        <section id="faq" class="container mx-auto px-4 reveal">
-            <div class="max-w-6xl mx-auto space-y-4">
-                <div class="text-center mb-12">
-                    <h2 class="text-2xl font-display font-bold mb-2 uppercase tracking-tight">Technical FAQ</h2>
-                    <div class="h-1 w-10 bg-brand-muted mx-auto"></div>
-                </div>
-                
-                <details class="group bg-brand-surface border border-brand-border">
-                    <summary class="flex justify-between items-center font-bold cursor-pointer list-none p-5 text-white text-sm uppercase tracking-wide hover:bg-brand-border/50 transition-colors">
-                        <span>Why keep queue data on disk?</span>
-                        <span class="transition group-open:rotate-180"><i class="fa-solid fa-chevron-down text-brand-primary"></i></span>
-                    </summary>
-                    <div class="text-brand-muted text-sm leading-relaxed px-5 pb-5 pt-0 border-t border-brand-border font-sans mt-4">
-                        Large queues and stored results do not have to live in RAM. codeQ keeps that state on disk, so capacity follows the disk and claim latency stays flat as the queue grows.
-                    </div>
-                </details>
+<section class="part" id="documentation">
+  <h2>Documentation</h2>
+  <div class="body">
+    <div class="shelves">
+      <div>
+        <h3>Use it</h3>
+        <ul>
+          <li><a href="https://github.com/osvaldoandrade/codeq/blob/main/README.md#quick-start">Quick start</a> <span>The HTTP API by example</span></li>
+          <li><a href="https://github.com/osvaldoandrade/codeq/blob/main/README.md#queue-topic-administration">Queue policies</a> <span>Retries, retention and limits</span></li>
+          <li><a href="https://github.com/osvaldoandrade/codeq/blob/main/docs/errors.md">Errors</a> <span>Every code, and what to send again</span></li>
+          <li><a href="https://github.com/osvaldoandrade/codeq/blob/main/docs/limits.md">Limits</a> <span>Sizes, times, quotas and rates</span></li>
+          <li><a href="https://github.com/osvaldoandrade/codeq/blob/main/docs/schedules.md">Schedules</a> <span>Cron rules, missed slots and overlap</span></li>
+          <li><a href="https://github.com/osvaldoandrade/codeq/blob/main/docs/security/scopes.md">Tokens and scopes</a> <span>Which token opens which route</span></li>
+        </ul>
+      </div>
+      <div>
+        <h3>Run it</h3>
+        <ul>
+          <li><a href="https://github.com/osvaldoandrade/codeq/blob/main/deploy/config/README.md">Configuration</a> <span>The file and the environment</span></li>
+          <li><a href="https://github.com/osvaldoandrade/codeq/blob/main/deploy/docker-compose/README.md">Docker Compose</a> <span>One node, or a Raft cluster of three</span></li>
+          <li><a href="https://github.com/osvaldoandrade/codeq/blob/main/helm/codeq/README.md">Helm chart</a> <span>For Kubernetes</span></li>
+          <li><a href="https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md">Upgrading</a> <span>Without downtime, and the way back</span></li>
+          <li><a href="https://github.com/osvaldoandrade/codeq/blob/main/docs/resilience.md">Resilience</a> <span>The faults that the tests inject</span></li>
+        </ul>
+      </div>
+      <div>
+        <h3>Follow it</h3>
+        <ul>
+          <li><a href="https://github.com/osvaldoandrade/codeq/blob/main/CHANGELOG.md">Changelog</a> <span>What each release changed</span></li>
+          <li><a href="https://github.com/osvaldoandrade/codeq/blob/main/docs/roadmap-1.0.md">Roadmap</a> <span>What comes before 1.0</span></li>
+          <li><a href="https://github.com/osvaldoandrade/codeq/blob/main/docs/adr/README.md">Decisions</a> <span>Why it is built this way</span></li>
+          <li><a href="https://github.com/osvaldoandrade/codeq/blob/main/CONTRIBUTING.md">Contributing</a> <span>How to build, test and send a change</span></li>
+          <li><a href="https://github.com/osvaldoandrade/codeq/issues">Issues</a> <span>Report a defect or ask for something</span></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
 
-                <details class="group bg-brand-surface border border-brand-border">
-                    <summary class="flex justify-between items-center font-bold cursor-pointer list-none p-5 text-white text-sm uppercase tracking-wide hover:bg-brand-border/50 transition-colors">
-                        <span>How does the Lease system work?</span>
-                        <span class="transition group-open:rotate-180"><i class="fa-solid fa-chevron-down text-brand-primary"></i></span>
-                    </summary>
-                    <div class="text-brand-muted text-sm leading-relaxed px-5 pb-5 pt-0 border-t border-brand-border font-sans mt-4">
-                        Unlike "fire-and-forget" systems, codeQ requires workers to <code>Claim</code> a task. This grants an exclusive lease (e.g., 60s). If the worker crashes or fails to heartbeat, codeQ automatically returns the task to the pending queue when the lease expires, guaranteeing reliability.
-                    </div>
-                </details>
+</main>
 
-                <details class="group bg-brand-surface border border-brand-border">
-                    <summary class="flex justify-between items-center font-bold cursor-pointer list-none p-5 text-white text-sm uppercase tracking-wide hover:bg-brand-border/50 transition-colors">
-                        <span>Is delivery strictly FIFO?</span>
-                        <span class="transition group-open:rotate-180"><i class="fa-solid fa-chevron-down text-brand-primary"></i></span>
-                    </summary>
-                    <div class="text-brand-muted text-sm leading-relaxed px-5 pb-5 pt-0 border-t border-brand-border font-sans mt-4">
-                        codeQ favors availability and throughput over global ordering. Tasks are FIFO within a specific shard and priority tier (0-9), but strict global ordering is not guaranteed across shards in distributed setups.
-                    </div>
-                </details>
-            </div>
-        </section>
+<footer>
+  <span>codeQ is free software under the <a href="https://github.com/osvaldoandrade/codeq/blob/main/LICENSE">MIT License</a>.</span>
+  <a href="https://github.com/osvaldoandrade/codeq">Source</a>
+  <a href="https://github.com/osvaldoandrade/codeq/releases">Releases</a>
+</footer>
 
-    </main>
-
-    <!-- Footer -->
-    <footer class="border-t border-brand-border bg-[#000000] py-12 font-mono text-xs">
-        <div class="container mx-auto px-6">
-            <div class="grid md:grid-cols-4 gap-8 mb-12">
-                <div class="col-span-2">
-                    <div class="flex items-center gap-2 mb-4">
-                        <span class="font-bold text-lg text-white tracking-widest uppercase">:: codeQ</span>
-                    </div>
-                    <p class="text-brand-muted max-w-sm mb-4">
-                        The persistent queue for autonomous agents. Built for scale, durability, and cost-efficiency.
-                    </p>
-                    <p class="text-brand-primary">Supported by code|company</p>
-                </div>
-                
-                <div>
-                    <h5 class="font-bold text-white mb-4 uppercase tracking-widest">Related Projects</h5>
-                    <ul class="space-y-2 text-brand-muted">
-                        <li><a href="https://osvaldoandrade.github.io/neuron" target="_blank" class="hover:text-brand-primary hover:underline">Neuron</a></li>
-                        <li><a href="https://osvaldoandrade.github.io/tikti" target="_blank" class="hover:text-brand-primary hover:underline">Tikti</a></li>
-                        <li><a href="https://osvaldoandrade.github.io/ledgerdb" target="_blank" class="hover:text-brand-primary hover:underline">LedgerDB</a></li>
-                        <li><a href="https://osvaldoandrade.github.io/sous" target="_blank" class="hover:text-brand-primary hover:underline">Sous</a></li>
-                    </ul>
-                </div>
-                
-                <div>
-                    <h5 class="font-bold text-white mb-4 uppercase tracking-widest">System</h5>
-                    <ul class="space-y-2 text-brand-muted">
-                        <li><a href="https://github.com/osvaldoandrade/codeq" target="_blank" class="hover:text-brand-primary hover:underline">GitHub</a></li>
-                        <li><a href="https://osvaldoandrade.github.io/codeq/wiki" target="_blank" class="hover:text-brand-primary hover:underline">Docs</a></li>
-                    </ul>
-                </div>
-            </div>
-        </div>
-    </footer>
-
-    <script>
-        (function() {
-            const colors = {
-                primary: '#06b6d4',
-                secondary: '#8b5cf6',
-                success: '#10b981',
-                muted: '#64748b',
-                white: '#f8fafc'
-            };
-
-            Chart.defaults.color = colors.muted;
-            Chart.defaults.borderColor = '#1e293b';
-            Chart.defaults.font.family = "'JetBrains Mono', monospace";
-
-            // Scroll Reveal
-            document.addEventListener('DOMContentLoaded', () => {
-                const reveals = document.querySelectorAll('.reveal');
-                const observer = new IntersectionObserver((entries) => {
-                    entries.forEach(entry => {
-                        if(entry.isIntersecting) {
-                            entry.target.classList.add('active');
-                        }
-                    });
-                }, { threshold: 0.1 });
-                reveals.forEach(el => observer.observe(el));
-                initCharts();
-            });
-
-            // Tabs
-            window.switchTab = function(tabName) {
-                const tabs = ['cli-install', 'cli', 'config'];
-                tabs.forEach(t => {
-                    const btn = document.getElementById(`btn-${t}`);
-                    const content = document.getElementById(`content-${t}`);
-                    if (t === tabName) {
-                        content.classList.remove('hidden');
-                        btn.className = 'px-6 py-3 text-xs font-bold text-white bg-black border-t-2 border-brand-primary tracking-wider transition-all';
-                    } else {
-                        content.classList.add('hidden');
-                        btn.className = 'px-6 py-3 text-xs font-bold text-brand-muted hover:text-white hover:bg-black/50 tracking-wider transition-all';
-                    }
-                });
-            }
-
-            function initCharts() {
-                // Chart 1: Cost vs Volume (RAM vs SSD)
-                const ctxLV = document.getElementById('latencyVolumeChart').getContext('2d');
-                new Chart(ctxLV, {
-                    type: 'line',
-                    data: {
-                        labels: ['10k', '100k', '1M', '10M', '100M'],
-                        datasets: [
-                            {
-                                label: 'In-memory cost',
-                                data: [10, 50, 400, 3000, 25000],
-                                borderColor: colors.secondary,
-                                backgroundColor: colors.secondary,
-                                borderWidth: 2,
-                                tension: 0.4
-                            },
-                            {
-                                label: 'codeQ',
-                                data: [2, 5, 15, 40, 100],
-                                borderColor: colors.primary,
-                                backgroundColor: colors.primary,
-                                borderWidth: 2,
-                                tension: 0.4,
-                                fill: true
-                            }
-                        ]
-                    },
-                    options: {
-                        responsive: true,
-                        maintainAspectRatio: false,
-                        scales: {
-                            y: { title: { display: true, text: 'Monthly Cost ($)', font: { size: 10 } }, type: 'logarithmic' }
-                        },
-                        plugins: {
-                            legend: { display: true, position: 'bottom', labels: { boxWidth: 10, font: { size: 10 } } }
-                        }
-                    }
-                });
-
-                // Chart 2: Latency vs Queue Depth
-                const ctxAC = document.getElementById('accuracyCostChart').getContext('2d');
-                new Chart(ctxAC, {
-                    type: 'scatter',
-                    data: {
-                        datasets: [
-                            {
-                                label: 'In-memory queue',
-                                data: [{x: 1000, y: 0.2}, {x: 10000, y: 0.3}, {x: 100000, y: 0.5}],
-                                borderColor: colors.secondary,
-                                backgroundColor: colors.secondary,
-                                pointRadius: 5
-                            },
-                            {
-                                label: 'codeQ',
-                                data: [{x: 1000, y: 1.2}, {x: 10000, y: 1.3}, {x: 100000, y: 1.4}, {x: 1000000, y: 1.5}],
-                                borderColor: colors.primary,
-                                backgroundColor: colors.primary,
-                                pointRadius: 5
-                            }
-                        ]
-                    },
-                    options: {
-                        responsive: true,
-                        maintainAspectRatio: false,
-                        scales: {
-                            x: { title: { display: true, text: 'Queue Depth (Items)', font: { size: 10 } }, type: 'logarithmic' },
-                            y: { title: { display: true, text: 'Op Latency (ms)', font: { size: 10 } }, min: 0 }
-                        },
-                        plugins: {
-                            legend: { display: true, position: 'bottom', labels: { boxWidth: 10, font: { size: 10 } } },
-                            tooltip: {
-                                callbacks: {
-                                    label: (ctx) => `${ctx.dataset.label}: ${ctx.parsed.y}ms @ ${ctx.parsed.x} items`
-                                }
-                            }
-                        }
-                    }
-                });
-            }
-        })();
-    </script>
+</div>
 </body>
 </html>

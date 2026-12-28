@@ -103,8 +103,7 @@ type Config struct {
 }
 
 // RaftConfig enables in-process raft replication on top of the embedded
-// Pebble store (M1 of the raft work — see docs/woolly-stargazing-orbit
-// plan). When Enabled is true, every Set/Delete/CommitBatch on the
+// Pebble store. When Enabled is true, every Set/Delete/CommitBatch on the
 // pebble repository layer flows through a raft.Apply and lands on every
 // replica's Pebble via the FSM. Reads stay local (and may be stale on
 // followers).

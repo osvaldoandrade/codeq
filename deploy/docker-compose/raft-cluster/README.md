@@ -23,9 +23,9 @@ log when it lost its quorum: `504` `outcome_unknown`. None of the three has a
 `Retry-After`; retry a create only with the same `taskId` or
 `idempotencyKey`. See [`docs/errors.md`](../../../docs/errors.md).
 
-See [`docs/40-raft-replication.md`](../../../docs/40-raft-replication.md)
-for the architecture, configuration knobs, status endpoint, and current
-limitations.
+[`docs/storage-safety.md`](../../../docs/storage-safety.md) says what a cluster
+can lose and how a node restarts, and
+[`docs/resilience.md`](../../../docs/resilience.md) how its promises are tested.
 
 ## Quick start
 
@@ -40,17 +40,11 @@ docker compose -f deploy/docker-compose/raft-cluster/compose.yaml up -d
 #   docker build -t codeq-service:local .
 #   CODEQ_IMAGE=codeq-service:local docker compose -f ... up -d
 
-# If the pull fails with "denied" or "manifest unknown", the GHCR
-# package is still private. Either authenticate first:
-#   echo "$GHCR_TOKEN" | docker login ghcr.io -u <user> --password-stdin
-# Or flip the package to public (one-time, persists across releases):
-#   https://github.com/users/osvaldoandrade/packages/container/codeq-service/settings
-#   → "Danger Zone" → "Change package visibility" → Public.
-
 # All three nodes are reachable:
-curl -s http://localhost:8080/v1/codeq/raft/status | jq .   # node-a
-curl -s http://localhost:8081/v1/codeq/raft/status | jq .   # node-b
-curl -s http://localhost:8082/v1/codeq/raft/status | jq .   # node-c
+AUTH='Authorization: Bearer dev-token'
+curl -s -H "$AUTH" http://localhost:8080/v1/codeq/raft/status | jq .   # node-a
+curl -s -H "$AUTH" http://localhost:8081/v1/codeq/raft/status | jq .   # node-b
+curl -s -H "$AUTH" http://localhost:8082/v1/codeq/raft/status | jq .   # node-c
 ```
 
 The status endpoint reports which node is leader for each raft group.
@@ -58,7 +52,7 @@ With the default single-shard config there is exactly one group.
 
 ## Producing tasks
 
-Submit a task to the leader and watch it replicate:
+Submit a task to any node and watch it replicate:
 
 ```bash
 curl -s -X POST http://localhost:8080/v1/codeq/tasks \
@@ -71,27 +65,23 @@ curl -s http://localhost:8081/v1/codeq/tasks/<id> \
   -H 'Authorization: Bearer dev-token' | jq .
 ```
 
-If you hit a follower with the write, you'll get `400 not leader` —
-client retries on a different node (`http://localhost:8081` /
-`:8082`) until it finds the leader. Future server-side forwarding will
-make this automatic; today the client retries.
+A follower forwards the write to the leader, so the client does not have to
+know which node leads.
 
 ## Testing failover
 
 ```bash
 # Find the current leader.
-curl -s http://localhost:8080/v1/codeq/raft/status | jq '.groups[] | select(.isLeader)'
+curl -s -H "$AUTH" http://localhost:8080/v1/codeq/raft/status | jq -r '.groups[0].leaderId'
 
-# Kill it.
-docker compose -f deploy/docker-compose/raft-cluster/compose.yaml stop node-a
+# Kill it, here node-a.
+docker compose -f deploy/docker-compose/raft-cluster/compose.yaml kill node-a
 
-# Wait ~2 seconds (default election timeout).
-sleep 2
+# The other two elect a new leader within a few seconds. Repeat this until it
+# names one of them.
+curl -s -H "$AUTH" http://localhost:8081/v1/codeq/raft/status | jq -r '.groups[0].leaderId'
 
-# The surviving nodes elected a new leader.
-curl -s http://localhost:8081/v1/codeq/raft/status | jq .
-
-# Submit a write against the new leader; it lands and replicates.
+# Submit a write to either of them; it lands and replicates.
 ```
 
 ## Upgrading
@@ -111,5 +101,5 @@ To try it on this template, delete the volumes first
 With the mux transport
 already enabled (`RAFT_MUX_ENABLED=true`), no port-range changes are
 needed — every shard's raft group shares port 7000, demuxed by group
-ID prefix. The 12 raft groups (3 nodes × 4 shards) come up on just
-3 listeners total.
+ID prefix. The four raft groups, each with a member on every node, come up
+on one listener per node.
