@@ -64,10 +64,18 @@ var webhookContract = map[string]bool{
 	"request-property-enum-value-added":   false,
 }
 
+// higherLimit has the names of the changes that raise a limit or take it away: of a
+// length, a number of items or fields, or a number. In a request that is an addition,
+// and in an answer or an event the document tells clients to expect it.
+var higherLimit = regexp.MustCompile(`-max(-[a-z]+)?-(increased|unset)$`)
+
 // breaks reports whether the change takes something from a client. What the contract
 // does not judge breaks when oasdiff warns of it: the server refuses a request that it
 // took before, or gives an answer that a client did not have to expect.
 func (c apiChange) breaks() bool {
+	if higherLimit.MatchString(c.ID) {
+		return false
+	}
 	if strings.HasPrefix(c.Path, webhookPrefix) {
 		if breaks, judged := webhookContract[c.ID]; judged {
 			return breaks

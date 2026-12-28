@@ -324,6 +324,7 @@ func TestWhatBreaksClients(t *testing.T) {
 		"a request needs an old field":     {"required: [command]", "required: [command, priority]", []string{create}},
 		"a field of a request is gone":     {"priority:", "", []string{create}},
 		"a field of a request is shorter":  {"maxLength: 200", "maxLength: 100", []string{create}},
+		"a field of a request has a rule":  {"maxLength: 200", "maxLength: 200, pattern: '^[a-z]*$'", []string{create}},
 		"a field of a request is not null": {`type: [integer, "null"]`, "type: integer", []string{create}},
 		"a field has another default":      {"default: 0", "default: 5", []string{create}},
 
@@ -388,6 +389,106 @@ func TestWhatOnlyAdds(t *testing.T) {
 			// The tool has to see the change, or the case shows nothing.
 			if got.status != exitOK || strings.Contains(got.stdout, "v0.5.16: 0;") || !strings.HasSuffix(got.stdout, "announced: 0\n") {
 				t.Errorf("status %d, stdout %q, stderr\n%s\nwant changes that break nothing", got.status, got.stdout, got.stderr)
+			}
+		})
+	}
+}
+
+// limits are the keywords for a limit, each with the type of a value that has it.
+var limits = map[string]string{
+	"maximum": "integer", "exclusiveMaximum": "integer", "maxLength": "string",
+	"maxItems": "array", "maxContains": "array", "maxProperties": "object",
+	"minimum": "integer", "exclusiveMinimum": "integer", "minLength": "string",
+	"minItems": "array", "minContains": "array", "minProperties": "object",
+}
+
+// limitedPlaces are operations with each place for a value that can have a limit. The
+// path has %s for the name of the limit, and the operation has it for the schema.
+var limitedPlaces = map[string]string{
+	"/answer/%s":           `{"get": {"responses": {"200": {"description": "", "content": {"application/json": {"schema": %s}}}}}}`,
+	"/answer/field/%s":     `{"get": {"responses": {"200": {"description": "", "content": {"application/json": {"schema": {"properties": {"field": %s}}}}}}}}`,
+	"/answer/header/%s":    `{"get": {"responses": {"200": {"description": "", "headers": {"X-Header": {"schema": %s}}}}}}`,
+	"/request/%s":          `{"post": {"requestBody": {"content": {"application/json": {"schema": %s}}}, "responses": {"204": {"description": ""}}}}`,
+	"/request/field/%s":    `{"post": {"requestBody": {"content": {"application/json": {"schema": {"properties": {"field": %s}}}}}, "responses": {"204": {"description": ""}}}}`,
+	"/request/query/%s":    `{"get": {"parameters": [{"name": "query", "in": "query", "schema": %s}], "responses": {"204": {"description": ""}}}}`,
+	"webhook:event.%s":     `{"post": {"requestBody": {"content": {"application/json": {"schema": %s}}}, "responses": {"204": {"description": ""}}}}`,
+	"webhook:field.%s":     `{"post": {"requestBody": {"content": {"application/json": {"schema": {"properties": {"field": %s}}}}}, "responses": {"204": {"description": ""}}}}`,
+	"webhook:in-header.%s": `{"post": {"parameters": [{"name": "X-Header", "in": "header", "schema": %s}], "responses": {"204": {"description": ""}}}}`,
+}
+
+// limitedAPI returns the document of an API with every limit in every place. All of
+// them have the same number, or none has one when it is empty.
+func limitedAPI(number string) string {
+	paths := map[bool][]string{}
+	for place, operation := range limitedPlaces {
+		for limit, kind := range limits {
+			schema := fmt.Sprintf(`{"type": %q, "contains": {"type": "string"}}`, kind)
+			if number != "" {
+				schema = fmt.Sprintf(`{"type": %q, "contains": {"type": "string"}, %q: %s}`, kind, limit, number)
+			}
+			name, webhook := strings.CutPrefix(fmt.Sprintf(place, limit), webhookPrefix)
+			paths[webhook] = append(paths[webhook], fmt.Sprintf("%q: ", name)+fmt.Sprintf(operation, schema))
+		}
+	}
+	return fmt.Sprintf(`{"openapi": "3.1.0", "info": {"title": "Limits", "version": "v1"}, "paths": {%s}, "webhooks": {%s}}`,
+		strings.Join(paths[false], ", "), strings.Join(paths[true], ", "))
+}
+
+// A maximum may rise, also in an answer or an event. A request that the server took
+// before still fits then, and a client counts only on the least that it gets.
+func TestAMaximumMayRise(t *testing.T) {
+	t.Parallel()
+	const (
+		largestSent  = "the most that a client may send"
+		smallestSent = "the least that a client may send"
+		largestGot   = "the most that a client gets"
+		smallestGot  = "the least that a client gets"
+	)
+	kindOf := func(path, limit string) string {
+		sent, largest := strings.HasPrefix(path, "/request/"), strings.Contains(strings.ToLower(limit), "max")
+		switch {
+		case sent && largest:
+			return largestSent
+		case sent:
+			return smallestSent
+		case largest:
+			return largestGot
+		default:
+			return smallestGot
+		}
+	}
+	cases := map[string]struct {
+		before, after string
+		breaks        []string
+	}{
+		"rises":   {"10", "20", []string{smallestSent}},
+		"falls":   {"20", "10", []string{largestSent, smallestGot}},
+		"is new":  {"", "10", []string{largestSent, smallestSent}},
+		"is gone": {"10", "", []string{smallestGot}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			writeFile(t, dir, "old.json", limitedAPI(tc.before))
+			writeFile(t, dir, "new.json", limitedAPI(tc.after))
+			var changes []apiChange
+			report := runOasdiff(t, "changelog", "--format", "json", filepath.Join(dir, "old.json"), filepath.Join(dir, "new.json"))
+			if err := json.Unmarshal([]byte(report), &changes); err != nil {
+				t.Fatal(err)
+			}
+			seen := map[string]apiChange{}
+			for _, c := range changes {
+				seen[c.Path] = c
+			}
+			for place := range limitedPlaces {
+				for limit := range limits {
+					path := fmt.Sprintf(place, limit)
+					change, kind := seen[path], kindOf(path, limit)
+					if want := slices.Contains(tc.breaks, kind); change.ID == "" || change.breaks() != want {
+						t.Errorf("%s, %s: the change %q breaks clients: %t; want %t", path, kind, change.ID, change.breaks(), want)
+					}
+				}
 			}
 		})
 	}

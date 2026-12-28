@@ -254,16 +254,18 @@ The tests notice a success that no request gets, but not a refusal. Give an oper
 only the statuses and codes that its handler, or a middleware before it, can answer.
 
 `make api-check` compares the document with the one of the last release, which it
-reads from the release tag (`git fetch --tags`). An addition passes. A change that
-breaks a client fails, such as a route or a field that is gone, a new required field,
-or a value that the server no longer takes. Take it back, or announce it in a
+reads from the release tag (`git fetch --tags`). An addition passes, and so does a
+higher limit, also in an answer: the document tells clients to expect both. A change
+that breaks a client fails, such as a route or a field that is gone, a new required
+field, or a value that the server no longer takes. Take it back, or announce it in a
 `breaking` or `removed` [fragment](#changelog) that names the operation as the check
 prints it, like `GET /v1/codeq/admin/queues`.
 
-[oasdiff](https://github.com/oasdiff/oasdiff) finds the changes, and `contract` in
+[oasdiff](https://github.com/oasdiff/oasdiff) finds the changes, and
 `internal/tools/changelog/api.go` has those that codeQ judges in another way. The
-check does not see a change inside `if`, `then` or `else`: when you change a schema
-there, decide for yourself whether it breaks a client.
+check does not see a change inside `if`, `then` or `else`, nor one of the names and
+values that the parameter `metadata.<key>` allows. When you change a schema there,
+decide for yourself whether it breaks a client.
 
 Write for a person who calls the route and has not read the code: a summary, a
 description that says what the caller needs, and an example. Do not close the
