@@ -186,3 +186,39 @@ func TestSlotKey(t *testing.T) {
 		t.Fatal("TaskPayload: empty → null, set → the raw JSON")
 	}
 }
+
+func TestSlotOf(t *testing.T) {
+	t.Parallel()
+	slot := time.Date(2026, 10, 8, 10, 8, 0, 0, time.UTC)
+	if id, got, ok := SlotOf(SlotKey("tenant-a.x", slot.Add(time.Millisecond))); !ok || id != "tenant-a.x" || !got.Equal(slot) {
+		t.Errorf("the key of a slot says %q, %s, %v", id, got, ok)
+	}
+	for _, key := range []string{
+		"", "order-1", "tenant-a\x00order-1", "tenant-a\x00schedule\x00order-1",
+		"\x00schedule\x00", "\x00schedule\x00tenant-a.x", "\x00schedule\x00tenant-a.x\x00", "\x00schedule\x00tenant-a.x\x00tomorrow",
+		"\x00keyed\x00SYNC\x00schedule\x002026-10-08T10:08:00Z",
+	} {
+		if id, got, ok := SlotOf(key); ok {
+			t.Errorf("the key %q is taken for the slot %s of %q", key, got, id)
+		}
+	}
+}
+
+func TestPast(t *testing.T) {
+	t.Parallel()
+	slot := time.Date(2026, 10, 8, 10, 8, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		next time.Time
+		want bool
+	}{
+		"it waits for an earlier slot":                   {slot.Add(-time.Second), false},
+		"it waits for the slot":                          {slot, false},
+		"it waits for the slot, which has a millisecond": {slot.Add(time.Millisecond), false},
+		"it waits for a later slot":                      {slot.Add(time.Second), true},
+		"it waits for nothing":                           {time.Time{}, true},
+	} {
+		if got := (Schedule{NextRunAt: tc.next}).Past(slot); got != tc.want {
+			t.Errorf("%s: past %v, want %v", name, got, tc.want)
+		}
+	}
+}

@@ -93,9 +93,12 @@ type newTask struct {
 	delay                                                time.Duration
 }
 
-func (w *leftoverWorld) enqueue(ctx context.Context, tasks interface {
+// enqueuer is the repository, or one shard of it.
+type enqueuer interface {
 	Enqueue(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, error)
-}, queue domain.Command, n newTask) *domain.Task {
+}
+
+func (w *leftoverWorld) enqueue(ctx context.Context, tasks enqueuer, queue domain.Command, n newTask) *domain.Task {
 	w.t.Helper()
 	if strings.HasPrefix(string(queue), deadlineQueue) {
 		ctx = domain.WithTaskExpiry(ctx, w.now().Add(time.Hour))
@@ -513,8 +516,23 @@ func TestNothingIsLeftOfATaskThatIsGone(t *testing.T) {
 			}
 			t.Logf("%d tasks", n)
 			w.sweepAfter(14*dayLong + time.Minute) // the longest retention: that of a dead letter
-			w.sweepAfter(absoluteReplayWindow)
+			w.sweepAfter(absoluteReplayWindow)     // and the key of a slot is kept no longer
 			for _, left := range w.left("codeq/admin/audit/", scheduleKeyPrefix) {
+				t.Error(left)
+			}
+
+			// The records of the administrators have a retention of their own, and a
+			// schedule stays until somebody deletes it.
+			schedules, err := w.schedules.List(context.Background(), leftoverTenant)
+			w.must(err)
+			if len(schedules) == 0 {
+				t.Error("there are no schedules, so the test did not see a slot")
+			}
+			for _, s := range schedules {
+				w.must(w.schedules.Delete(context.Background(), leftoverTenant, s.Name))
+			}
+			w.sweepAfter(auditRetention)
+			for _, left := range w.left() {
 				t.Error(left)
 			}
 		})
