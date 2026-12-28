@@ -65,11 +65,10 @@ type Application struct {
 	// Members changes the members of the cluster while it runs, and shows them.
 	// Nil when Raft is disabled.
 	Members clusterhttp.Service
-	// EndDownloads ends the answers that go on for as long as their client reads,
-	// also those that this node passes on from the leader. A stop calls it first, and
-	// would otherwise wait for them until its time is up.
-	EndDownloads    context.CancelFunc
+	// downloads is the context of the answers that go on for as long as their client
+	// reads, also of those that this node passes on from the leader.
 	downloads       context.Context
+	endDownloads    context.CancelFunc
 	TracingShutdown func(context.Context) error
 	// Readiness decides GET /readyz and GET /healthz: the storage check, the
 	// Raft check in Raft mode, and a draining flag that nothing sets yet.
@@ -95,6 +94,11 @@ type Application struct {
 	// plaintext.
 	HTTPTLS *tls.Config
 }
+
+// EndDownloads ends the answers that go on for as long as their client reads, which
+// are backups. A stop calls it first, and would otherwise wait for them until its time
+// is up.
+func (app *Application) EndDownloads() { app.endDownloads() }
 
 // ApplicationOption configures the Application
 type ApplicationOption func(*Application) error

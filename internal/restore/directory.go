@@ -139,7 +139,7 @@ func (d *directory) release() {
 
 // syncDir makes the names in a directory last.
 func syncDir(path string) error {
-	dir, err := os.Open(path)
+	dir, err := os.Open(filepath.Clean(path))
 	if err != nil {
 		return err
 	}
