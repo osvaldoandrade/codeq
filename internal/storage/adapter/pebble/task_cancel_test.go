@@ -845,11 +845,16 @@ func TestCancelAndPurgeCountATaskOnce(t *testing.T) {
 
 // TestACancelledTaskLeavesWithItsRetention: like any finished task it goes when
 // its time is up, with its result and its entry in the finished index, whether it
-// waited or a worker held it.
+// waited or a worker held it. The clock stands still: a task that ends in a later
+// second than it was created in has two entries in the time index, and a cleanup
+// leaves one of them to the reaper (finishedDue).
 func TestACancelledTaskLeavesWithItsRetention(t *testing.T) {
 	ctx := context.Background()
 	f := newFinishFixture(t)
-	later := func() time.Time { return time.Now().Add(taskRetention + time.Hour) }
+	now := time.Now()
+	f.repo.clock = func() time.Time { return now }
+	f.results.clock = f.repo.clock
+	later := func() time.Time { return now.Add(taskRetention + time.Hour) }
 	for name, clean := range map[string]func() error{
 		"cleanup by the tenant": func() error {
 			_, err := f.repo.CleanupFinished(ctx, countTenant, 100, later())
