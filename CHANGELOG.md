@@ -9,6 +9,90 @@ The sections are built at release time from the fragments that pull requests
 add to [`changelog.d/`](changelog.d/README.md). A pull request adds a fragment
 and leaves this file alone.
 
+## [0.8.0-rc.1] - 2026-12-28
+
+This candidate is made early, to try out how codeQ is built, signed and published
+from v0.8.0 on. It has only a part of what v0.8.0 will have. Do not use it for data
+that you want to keep: what the cluster version 3 means can still change, so a data
+directory that this candidate has written may not open with v0.8.0.
+
+### Breaking changes
+
+- A server with `raft.enabled: true` syncs every commit to disk, unless
+  `fsyncOnCommit` in `persistenceConfig` is `false`. A cluster keeps every write it
+  has acknowledged, even when all of its nodes crash or lose their power at once,
+  and a node no longer forgets a vote it gave. Nothing changes for a server without
+  Raft, nor for one that sets `fsyncOnCommit`
+  ([what a crash can take](https://github.com/osvaldoandrade/codeq/blob/main/docs/storage-safety.md#when-an-acknowledged-write-is-on-the-disk),
+  [#787](https://github.com/osvaldoandrade/codeq/issues/787)).
+- The slower the disks sync, the more this costs: where a sync took a little more
+  than 1 ms, a benchmark kept 71% of its throughput with hundreds of requests at
+  once, and 30% with 32 clients that wait for each answer
+  ([figures](https://github.com/osvaldoandrade/codeq/blob/main/docs/performance.md#a-cluster-with-and-without-the-syncs)).
+  To stay with the old behavior, set `fsyncOnCommit: false` on every node: when a
+  majority of the nodes crashes at once, the writes acknowledged since the last sync
+  can then be lost, as with v0.7.0, and the server logs a warning when it starts
+  (event `codeq_raft_unsynced`)
+  ([#787](https://github.com/osvaldoandrade/codeq/issues/787)).
+- Before you upgrade a cluster, look at `codeq_storage_sync_duration_seconds` of
+  v0.7.0: it shows how long your disks take for a sync. A write waits for three
+  syncs, one after the other, and writes that arrive together share them. A node
+  also stores its vote before it gives it, so keep `raft.heartbeatMS` and
+  `raft.electionMS` (1000 each, unless you set them) far above that time
+  ([#787](https://github.com/osvaldoandrade/codeq/issues/787)).
+- A configuration made from `deploy/config/codeq-pebble.example.yml` holds
+  `fsyncOnCommit: false`, which keeps the old behavior. Delete the line, on every
+  node, to have the cluster sync
+  ([#787](https://github.com/osvaldoandrade/codeq/issues/787)).
+- During a rolling upgrade the nodes of both releases work together, and the
+  cluster is as safe as v0.7.0 is. From the start of the last node with this
+  release on it keeps what it acknowledges. A node that goes back to v0.7.0 no
+  longer syncs unless `fsyncOnCommit` is `true`, and refuses the tasks of a topic
+  with `absoluteExpiry`
+  ([#787](https://github.com/osvaldoandrade/codeq/issues/787)).
+
+### Added
+
+- `SECURITY.md` says how to report a vulnerability in private, what happens then,
+  and which versions get fixes: the latest minor release and the one before it
+  ([#800](https://github.com/osvaldoandrade/codeq/issues/800)).
+- A release has the server as a binary too: `codeq-server-<os>-<arch>` for Linux
+  and macOS, each for amd64 and arm64
+  ([#800](https://github.com/osvaldoandrade/codeq/issues/800)).
+- You can check who built what you run. The files and the image of a release have
+  provenance and a bill of materials (SPDX), and `SHA256SUMS.txt` and the image
+  are signed with cosign. There is no key to install: the signature names the
+  release workflow and the tag. `docs/security/verifying-a-release.md` has the
+  commands for `gh` and for cosign
+  ([#800](https://github.com/osvaldoandrade/codeq/issues/800)).
+- The same commit gives the same binaries on every machine. To compare one with
+  that of a release, build it with `scripts/release/build.sh`
+  ([#800](https://github.com/osvaldoandrade/codeq/issues/800)).
+
+### Changed
+
+- `install.sh` and the npm package check the binary against the `SHA256SUMS.txt`
+  of its release, and refuse it when it does not match, when the list is missing
+  or malformed, and when the download ends early. They print what did not match
+  and install nothing. `install.sh` needs `sha256sum` or `shasum` for that
+  ([#800](https://github.com/osvaldoandrade/codeq/issues/800)).
+- `install.sh` builds from source only when there is no release to install: the
+  platform has no binary, `CODEQ_INSTALL_REF` is not a release tag, or the latest
+  release is not known. It used to do so after a failed download as well. Set
+  `CODEQ_INSTALL_MODE=source` to build in any case, which works for every branch
+  and tag now ([#800](https://github.com/osvaldoandrade/codeq/issues/800)).
+- npm 12 runs the install script of a package only with your permission. Install
+  the command with
+  `npm install -g --allow-scripts=@osvaldoandrade/codeq @osvaldoandrade/codeq`;
+  older versions of npm accept the option too
+  ([#800](https://github.com/osvaldoandrade/codeq/issues/800)).
+- The image tag `latest` is the highest final version. A fix for an older minor
+  release gets the tags of its version and does not become `latest`
+  ([#800](https://github.com/osvaldoandrade/codeq/issues/800)).
+- The server image is a third of its size. It had two more copies of the server
+  as placeholders in its data directories, and each new volume got one of them
+  ([#800](https://github.com/osvaldoandrade/codeq/issues/800)).
+
 ## [0.7.0] - 2026-12-28
 
 ### Security
