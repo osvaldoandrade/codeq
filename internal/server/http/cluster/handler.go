@@ -2,6 +2,13 @@
 // four routes for an operator, which the leader of the first shard group
 // answers, and four about one node, which that node answers itself. The leader
 // asks them of the others when it carries out what the operator wants.
+//
+// Those four are the protocol between the nodes of a cluster. They can change in
+// any release, and two releases meet on them during an upgrade. A node refuses a
+// request that has a field it does not know, or that lacks one it needs, before it
+// does anything, and Nodes says so to the operator. A new field therefore waits
+// for the cluster version at which every node knows it. An answer may have new
+// fields at any time.
 package cluster
 
 import (
@@ -99,7 +106,7 @@ func (h *Handler) Add(c *gin.Context) {
 		return
 	}
 	var m membership.Member
-	if err := decode(c, &m, strict); err != nil {
+	if err := decode(c, &m); err != nil {
 		apierror.Write(c, apierror.Body(err))
 		return
 	}
@@ -144,7 +151,7 @@ func (h *Handler) Transfer(c *gin.Context) {
 	var req struct {
 		To string `json:"to"`
 	}
-	if err := decode(c, &req, strict); err != nil && !errors.Is(err, io.EOF) {
+	if err := decode(c, &req); err != nil && !errors.Is(err, io.EOF) {
 		apierror.Write(c, apierror.Body(err))
 		return
 	}
@@ -199,7 +206,7 @@ func (h *Handler) View(c *gin.Context) {
 // Welcome tells this node what it has to hold before it is a member.
 func (h *Handler) Welcome(c *gin.Context) {
 	var w membership.Welcome
-	if err := decode(c, &w, lenient); err != nil {
+	if err := decode(c, &w); err != nil {
 		apierror.Write(c, apierror.Body(err))
 		return
 	}
@@ -215,7 +222,7 @@ func (h *Handler) Take(c *gin.Context) {
 		return
 	}
 	var step membership.Step
-	if err := decode(c, &step, lenient); err != nil {
+	if err := decode(c, &step); err != nil {
 		apierror.Write(c, apierror.Body(err))
 		return
 	}
@@ -226,7 +233,7 @@ func (h *Handler) Take(c *gin.Context) {
 // Transferred keeps the audit record of a transfer to this node.
 func (h *Handler) Transferred(c *gin.Context) {
 	var t membership.Transferred
-	if err := decode(c, &t, lenient); err != nil {
+	if err := decode(c, &t); err != nil {
 		apierror.Write(c, apierror.Body(err))
 		return
 	}
@@ -234,21 +241,12 @@ func (h *Handler) Transferred(c *gin.Context) {
 	answerItself(c, outcome, err)
 }
 
-// strictness says what happens to a field that a body has and this build does
-// not know. A person has mistyped it. Another node is of a later release.
-type strictness bool
-
-const (
-	strict  strictness = true
-	lenient strictness = false
-)
-
-// decode reads the one JSON object of a body. An empty body is io.EOF.
-func decode(c *gin.Context, into any, how strictness) error {
+// decode reads the one JSON object of a body. An empty body is io.EOF. A field
+// that this build does not know is an error: a person has mistyped it, or a node of
+// a later release means more by the request than this one would do.
+func decode(c *gin.Context, into any) error {
 	decoder := json.NewDecoder(c.Request.Body)
-	if how == strict {
-		decoder.DisallowUnknownFields()
-	}
+	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(into); err != nil {
 		return err
 	}

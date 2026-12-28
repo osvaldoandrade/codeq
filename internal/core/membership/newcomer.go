@@ -126,7 +126,7 @@ func (m Member) CheckState(leaders []Group, node Node, w Welcome) error {
 type Welcome struct {
 	Cluster string `json:"clusterId"`
 	// Losses are those of History. The new member has none of the cluster yet.
-	Losses []string `json:"losses,omitempty"`
+	Losses []string `json:"losses"`
 	// Terms and Entries have one element for each group.
 	Terms   []uint64 `json:"terms"`
 	Entries []uint64 `json:"entries"`
@@ -135,11 +135,25 @@ type Welcome struct {
 // NewWelcome returns the welcome of a node that a cluster has as a member in every
 // group, with the groups as their leaders reported them behind a fence.
 func NewWelcome(cluster Node) Welcome {
-	w := Welcome{Cluster: cluster.Cluster, Losses: cluster.Losses}
+	w := Welcome{Cluster: cluster.Cluster, Losses: append([]string{}, cluster.Losses...)}
 	for _, g := range cluster.Groups {
 		w.Terms, w.Entries = append(w.Terms, g.Term), append(w.Entries, g.Fence)
 	}
 	return w
+}
+
+// Validate reports the first field that the welcome lacks. Nothing stands in for
+// one: a node that did not know of the losses would listen to the members that the
+// cluster has gone on without.
+func (w Welcome) Validate() error {
+	switch {
+	case w.Cluster == "":
+		return &InvalidMemberError{Field: "clusterId", Problem: "is required"}
+	case w.Losses == nil:
+		return &InvalidMemberError{Field: "losses", Problem: "is required, and empty for a cluster without any"}
+	default:
+		return nil
+	}
 }
 
 // CheckLayout decides whether the welcome is one for a node with this many groups.

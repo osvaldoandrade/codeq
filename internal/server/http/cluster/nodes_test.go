@@ -77,6 +77,21 @@ func TestNodesAskEachOther(t *testing.T) {
 	}
 }
 
+// The operator is told that two releases do not understand each other, and not
+// that something is wrong with the request, which was in order.
+func TestAnotherReleaseDoesNotUnderstand(t *testing.T) {
+	t.Parallel()
+	for _, refusal := range []error{domain.ErrInvalidRequest.Withf("unknown field \"witness\""), domain.ErrNotFound} {
+		addr := serve(t, &fakeService{err: refusal})
+		_, err := Nodes{Call: leaderforward.New(leaderforward.Config{}).Call}.View(t.Context(), addr)
+		var other *OtherReleaseError
+		if !errors.As(err, &other) || other.Addr != addr || domain.CodeOf(err) != domain.ErrFeatureUnavailable.Code ||
+			!strings.Contains(err.Error(), refusal.Error()) || !strings.Contains(err.Error(), "finish the upgrade") {
+			t.Errorf("%v: %v", refusal, err)
+		}
+	}
+}
+
 // Every question ends some time, also when the operation it belongs to has all
 // the time in the world.
 func TestEveryQuestionEnds(t *testing.T) {

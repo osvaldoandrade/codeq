@@ -156,6 +156,9 @@ func (s *Service) View(ctx context.Context) (core.Node, error) { return s.Groups
 // it is. A node that has started again since needs another welcome, so the one who
 // adds it repeats them.
 func (s *Service) Welcome(ctx context.Context, w core.Welcome) (core.Node, error) {
+	if err := w.Validate(); err != nil {
+		return core.Node{}, err
+	}
 	node, err := s.Groups.View(ctx)
 	if err != nil {
 		return core.Node{}, err

@@ -3,6 +3,7 @@ package membership
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"slices"
@@ -627,13 +628,81 @@ func TestAStepIsCheckedBeforeItIsTaken(t *testing.T) {
 	})
 }
 
+// The nodes of two releases talk to each other while a cluster is upgraded. What
+// one of them leaves out the other one may need, so it refuses the message and does
+// nothing. A field that a message can do without is named here.
+func TestAMessageThatLacksAField(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		m := newModel(t, 3, "n1", "n1")
+		give := func(body []byte, into any, do func() error) error {
+			if err := json.Unmarshal(body, into); err != nil {
+				t.Fatal(err)
+			}
+			return do()
+		}
+		take := func(body []byte) error {
+			var step core.Step
+			return give(body, &step, func() error { _, err := m.on("n1").Take(t.Context(), 0, step); return err })
+		}
+		welcome := func(body []byte) error {
+			var w core.Welcome
+			return give(body, &w, func() error { _, err := m.on("n4").Welcome(t.Context(), w); return err })
+		}
+		transferred := func(body []byte) error {
+			var moved core.Transferred
+			return give(body, &moved, func() error { _, err := m.on("n1").Transferred(t.Context(), moved); return err })
+		}
+		for _, tc := range []struct {
+			message any
+			send    func(body []byte) error
+			spare   []string
+		}{
+			// A fence changes nothing, and what it is for only says how long the
+			// leader waits for the others before it answers.
+			{core.Step{Action: core.Fence, Cluster: ourCluster, ID: "n4", For: core.Promote}, take, []string{"id", "for"}},
+			{core.Step{Action: core.Learn, Cluster: ourCluster, ID: "n4", RaftAddr: "n4:7000", After: 1}, take, nil},
+			{core.Step{Action: core.Promote, Cluster: ourCluster, ID: "n4", RaftAddr: "n4:7000", After: 1}, take, nil},
+			{core.Step{Action: core.Demote, Cluster: ourCluster, ID: "n3", After: 1}, take, nil},
+			{core.Step{Action: core.Remove, Cluster: ourCluster, ID: "n3", After: 1}, take, nil},
+			// A transfer changes no members.
+			{core.Step{Action: core.Transfer, Cluster: ourCluster, ID: "n2", After: 1}, take, []string{"after"}},
+			{core.Welcome{Cluster: ourCluster, Losses: []string{}, Terms: []uint64{1, 1}, Entries: []uint64{5, 7}}, welcome, nil},
+			{core.Transferred{Cluster: ourCluster, Groups: 2}, transferred, nil},
+		} {
+			whole, err := json.Marshal(tc.message)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]any
+			if err := json.Unmarshal(whole, &fields); err != nil {
+				t.Fatal(err)
+			}
+			for name, value := range fields {
+				delete(fields, name)
+				body, err := json.Marshal(fields)
+				if err != nil {
+					t.Fatal(err)
+				}
+				fields[name] = value
+				if slices.Contains(tc.spare, name) {
+					continue
+				}
+				if err := tc.send(body); !errors.Is(err, domain.ErrInvalidRequest) && !errors.Is(err, domain.ErrMemberRefused) {
+					t.Errorf("%s, which lacks %s: %v", body, name, err)
+				}
+			}
+		}
+	})
+}
+
 func TestANodeIsWelcomedOnceItHoldsTheState(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		m := newModel(t, 3, "n1", "n2")
 		n4, s := m.nodes["n4"], m.on("n4")
-		w := core.Welcome{Cluster: ourCluster, Terms: []uint64{1, 1}, Entries: []uint64{5, 7}}
-		if _, err := s.Welcome(t.Context(), core.Welcome{Cluster: ourCluster, Terms: []uint64{1}, Entries: []uint64{5, 7}}); !errors.Is(err, domain.ErrInvalidRequest) || n4.admitted {
+		w := core.Welcome{Cluster: ourCluster, Losses: []string{}, Terms: []uint64{1, 1}, Entries: []uint64{5, 7}}
+		if _, err := s.Welcome(t.Context(), core.Welcome{Cluster: ourCluster, Losses: []string{}, Terms: []uint64{1}, Entries: []uint64{5, 7}}); !errors.Is(err, domain.ErrInvalidRequest) || n4.admitted {
 			t.Errorf("a welcome to other groups: %v", err)
 		}
 		n4.holds = []uint64{5, 6}
