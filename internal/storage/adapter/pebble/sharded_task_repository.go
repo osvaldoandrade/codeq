@@ -269,6 +269,25 @@ func (s *ShardedTaskRepository) ClaimMany(ctx context.Context, workerID string, 
 	return out, nil
 }
 
+// LeaderElsewhere returns the error that sends a claim to another node: this node
+// leads no shard, and that one leads them all. While the shards have different
+// leaders, or one of them has none that is known here, it returns nil. A claim that
+// waits does so on this node then, and wakes when there is a leader to follow.
+func (s *ShardedTaskRepository) LeaderElsewhere() error {
+	var elsewhere *NotLeaderError
+	for _, shard := range s.shards {
+		var other *NotLeaderError
+		if !errors.As(shard.db.RequireWriteLeader(), &other) || other.LeaderURL == "" {
+			return nil
+		}
+		if elsewhere != nil && elsewhere.LeaderURL != other.LeaderURL {
+			return nil
+		}
+		elsewhere = other
+	}
+	return elsewhere
+}
+
 // Heartbeat routes to the shard that owns taskID.
 func (s *ShardedTaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (coretask.Extended, error) {
 	return s.shards[s.shardOf(taskID)].Heartbeat(ctx, taskID, workerID, tenantID, extendSeconds)
