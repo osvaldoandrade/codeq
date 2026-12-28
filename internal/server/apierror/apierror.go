@@ -84,6 +84,7 @@ var statuses = map[string]int{
 	domain.ErrLeaderForwardInterrupted.Code: http.StatusBadGateway,
 
 	domain.ErrLeaderUnavailable.Code:  http.StatusServiceUnavailable,
+	domain.ErrNotLeader.Code:          http.StatusServiceUnavailable,
 	domain.ErrAuthUnavailable.Code:    http.StatusServiceUnavailable,
 	domain.ErrFeatureUnavailable.Code: http.StatusServiceUnavailable,
 	domain.ErrNotReady.Code:           http.StatusServiceUnavailable,

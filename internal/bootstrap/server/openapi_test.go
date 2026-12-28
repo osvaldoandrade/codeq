@@ -158,8 +158,8 @@ func TestOpenAPIHasTheErrorCodes(t *testing.T) {
 			unanswered = slices.DeleteFunc(unanswered, func(code string) bool { return slices.Contains(inSchema, code) })
 		}
 	}
-	// Only the producer stream answers this one.
-	if want := []string{domain.ErrBatchRefused.Code}; !slices.Equal(unanswered, want) {
+	// Only a stream answers these.
+	if want := []string{domain.ErrBatchRefused.Code, domain.ErrNotLeader.Code}; !slices.Equal(unanswered, want) {
 		t.Errorf("no operation has the codes %q, want %q", unanswered, want)
 	}
 }

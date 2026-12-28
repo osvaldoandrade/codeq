@@ -38,8 +38,11 @@ func RetryAfter(err error) (wait time.Duration, ok bool) {
 // outcome unknown is never one of them: that would invite a blind repeat.
 var retryAfter = map[string]time.Duration{
 	ErrLeaderUnavailable.Code: time.Second,
-	ErrAuthUnavailable.Code:   time.Second,
-	ErrRateLimited.Code:       time.Second,
+	// For a client that has no other node to go to. One that knows the leader
+	// goes there and need not wait.
+	ErrNotLeader.Code:       time.Second,
+	ErrAuthUnavailable.Code: time.Second,
+	ErrRateLimited.Code:     time.Second,
 	// The new member has to start, or to catch up with the log.
 	ErrMemberNotReady.Code: 5 * time.Second,
 	// Each task that a worker claims makes room for another.

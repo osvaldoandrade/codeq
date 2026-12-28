@@ -55,6 +55,7 @@ may add codes.
 | `internal` | 500 | The server failed. The reason is in its log, under the request ID that the response has in `X-Request-Id`. |
 | `leader_forward_interrupted` | 502 | Raft: a follower sent the request to the leader and the connection broke before the answer. |
 | `leader_unavailable` | 503 | Raft: no leader can take the request now, the node that got it could not confirm with a majority that it still leads, or it has no tasks to answer from: it is empty and does not know yet whether it is new, waits to be added to the cluster, was removed, or is loading a snapshot of the shard. The write was not applied. Below cluster version 3 only the leader takes a [backup](recovery.md#which-node-takes-it), and the message names it. |
+| `not_leader` | 503 | Streams only: the node leads no shard of the Raft cluster, so it has no tasks to hand out and takes none. |
 | `auth_unavailable` | 503 | The token could not be checked, because the key set of its issuer is not available. |
 | `feature_unavailable` | 503 | The installation does not offer the feature. The message names the setting that turns it on, the [cluster version](upgrading.md#the-cluster-version) it needs, or the node of another release that has to be upgraded first. |
 | `not_ready` | 503 | A readiness probe failed. |
@@ -66,7 +67,7 @@ may add codes.
 
 | Answer | Send it again? |
 |---|---|
-| `leader_unavailable`, `auth_unavailable`, `rate_limited`, `queue_full`, `storage_capacity`, `absolute_expiry_capacity` | Yes, any request, after the seconds in `Retry-After`. Nothing was written. |
+| `leader_unavailable`, `not_leader`, `auth_unavailable`, `rate_limited`, `queue_full`, `storage_capacity`, `absolute_expiry_capacity` | Yes, any request, after the seconds in `Retry-After`. Nothing was written. After `not_leader` another node can take it at once ([streams](#streams)). |
 | `member_not_ready` | Yes, the same request, after the seconds in `Retry-After`. It goes on where the last one stopped. |
 | `outcome_unknown`, `leader_forward_timeout`, `leader_forward_interrupted` | The request may or may not have been applied. Send a create again only with the same `taskId` or `idempotencyKey`, which gives back the task if it exists. Every [run of a schedule](schedules.md#run-now) creates a task, so look for that task first. Any other request is safe to send again. These answers have no `Retry-After`. |
 | `internal` | It may help, with the same care as for an unknown outcome. |

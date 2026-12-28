@@ -3133,7 +3133,8 @@ components:
     ErrorCode:
       description: |
         What went wrong, for programs. Each answer lists the codes it can have.
-        `batch_refused` is answered on the producer stream only.
+        `batch_refused` is answered on the producer stream only, and `not_leader`
+        on both gRPC streams.
       type: string
       enum:
         - invalid_request
@@ -3170,6 +3171,7 @@ components:
         - internal
         - leader_forward_interrupted
         - leader_unavailable
+        - not_leader
         - auth_unavailable
         - feature_unavailable
         - not_ready

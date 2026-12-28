@@ -20,6 +20,7 @@ func TestRetryAfter(t *testing.T) {
 		"a code whose reason passes":  {err: ErrQueueFull, wait: 5 * time.Second, ok: true},
 		"decoded from an answer":      {err: unavailable, wait: time.Second, ok: true},
 		"wrapped":                     {err: fmt.Errorf("create: %w", unavailable), wait: time.Second, ok: true},
+		"a node without a shard":      {err: ErrNotLeader, wait: time.Second, ok: true},
 		"the server names a time":     {err: &Error{Code: "rate_limited", RetryAfter: 7 * time.Second}, wait: 7 * time.Second, ok: true},
 		"next to a context that ends": {err: fmt.Errorf("%w: %w", context.DeadlineExceeded, unavailable), wait: time.Second, ok: true},
 
