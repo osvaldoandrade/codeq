@@ -79,6 +79,11 @@ func (g shardGroups) Leader(group int) string {
 	return id
 }
 
+// Leadership returns who leads a group as far as this node knows.
+func (g shardGroups) Leadership(group int) membership.Leadership {
+	return membership.Leadership{Leader: g.Leader(group), Term: g.rt.raftNodes[group].LeadershipEpoch()}
+}
+
 // View returns the part of this node in every group.
 func (g shardGroups) View(ctx context.Context) (membership.Node, error) {
 	node := membership.Node{
@@ -99,7 +104,13 @@ func (g shardGroups) View(ctx context.Context) (membership.Node, error) {
 
 // Take does one step in a group that this node leads.
 func (g shardGroups) Take(ctx context.Context, group int, step membership.Step) (membership.Group, error) {
-	return g.rt.raftNodes[group].Take(ctx, group, step)
+	after, err := g.rt.raftNodes[group].Take(ctx, group, step)
+	if err == nil && step.Action == membership.Transfer {
+		// The claims that wait here woke when this node lost the leadership, and
+		// nobody knew the new leader yet. Now they can go there.
+		g.rt.dbs[group].WakeClaims()
+	}
+	return after, err
 }
 
 // Admit lets this node get the log of every group, from the leader of the term in
