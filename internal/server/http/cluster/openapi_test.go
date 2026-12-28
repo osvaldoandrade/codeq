@@ -16,12 +16,13 @@ import (
 // Raft, which refuses every request about the members of a cluster. So the ones
 // that need an answer are here.
 
-// ofMembers returns the operations about the members of a cluster.
+// ofMembers returns the operations about the members of a cluster. A backup is about
+// what they store, and has a handler of its own.
 func ofMembers(t *testing.T) []*openapi.Operation {
 	t.Helper()
 	var found []*openapi.Operation
 	for _, o := range openapi.API(t).Operations {
-		if strings.HasPrefix(o.Path, "/v1/codeq/admin/cluster/") {
+		if strings.HasPrefix(o.Path, "/v1/codeq/admin/cluster/") && o.ID != "takeBackup" {
 			found = append(found, o)
 		}
 	}

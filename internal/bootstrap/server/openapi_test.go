@@ -16,6 +16,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	backupapp "github.com/osvaldoandrade/codeq/internal/application/backup"
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
@@ -69,7 +70,9 @@ func undescribedRoutes(routes gin.RoutesInfo, d *openapi.Document) (missing, sta
 // needsRaft reports whether a server without Raft refuses every request for an
 // operation. These are the ones about the members of a cluster, and
 // internal/server/http/cluster has the tests that skip them here.
-func needsRaft(o *openapi.Operation) bool { return strings.HasPrefix(o.Path, adminPrefix+"cluster/") }
+func needsRaft(o *openapi.Operation) bool {
+	return strings.HasPrefix(o.Path, adminPrefix+"cluster/") && o.Path != pathBackup
+}
 
 func TestOpenAPIDescribesEveryRoute(t *testing.T) {
 	d := openapi.API(t)
@@ -264,6 +267,7 @@ func TestOpenAPIHasTheFieldsOfTheTypes(t *testing.T) {
 		"AuditRecord":         audit.Record{},
 		"Readiness":           readiness.Report{},
 		"ReadinessCheck":      readiness.Result{},
+		"ShardLeader":         backupapp.Leader{},
 		"Version":             health.Version{},
 	})
 }
@@ -331,6 +335,7 @@ func TestOpenAPIExamplesAreAccepted(t *testing.T) {
 	const command, idle = "GENERATE_MASTER", "idle"
 	s := newBindingSuite(t, true)
 	worker := s.workerToken("local-tenant", "examples-worker", command, "SEND_INVOICE", idle)
+	operator := s.scopedToken("platform", []string{auth.ScopeOperator}, nil)
 	created := func() string { return s.createTask(staticProducerTok, command) }
 	claimed := func() string {
 		created()
@@ -384,6 +389,8 @@ func TestOpenAPIExamplesAreAccepted(t *testing.T) {
 			token = ""
 		} else if _, forWorkers := o.Security[0]["worker"]; forWorkers {
 			token = worker
+		} else if slices.Equal(o.Security[0]["producer"], []string{auth.ScopeOperator}) {
+			token = operator
 		}
 		bodies := map[string]any{"no body": nil}
 		if o.Request != nil {
