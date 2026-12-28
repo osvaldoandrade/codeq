@@ -301,8 +301,10 @@ func (*ServerEvent_CancelAck) isServerEvent_Event() {}
 // Hello is the first message of every stream, and only the first. The server
 // checks the token and answers with a HelloAck. When it refuses the token it ends
 // the stream with the status UNAUTHENTICATED or PERMISSION_DENIED, and with
-// UNAVAILABLE when it cannot check it at the moment. Every task of the stream
-// belongs to the tenant of the token.
+// UNAVAILABLE when it cannot check it at the moment. It ends a stream without a
+// Hello after ten seconds, with DEADLINE_EXCEEDED. That status is about the time
+// and not about the message: the same Hello can succeed on another stream. Every
+// task of the stream belongs to the tenant of the token.
 type Hello struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Token         string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`
