@@ -233,6 +233,8 @@ func TestCheckLooksAtEveryExchange(t *testing.T) {
 		"the same without a redirect":                {request: "GET /pets/7/", next: answer(200, asJSON, pet), wrong: `the answer is 200 with the Location "" instead of a redirect to /pets/7`},
 		"a redirect to another path":                 {request: "GET /pets/7/", next: answer(301, "Location: /pets", ""), wrong: `the answer is 301 with the Location "/pets" instead of a redirect to /pets/7`},
 		"a route that is excluded":                   {request: "GET /metrics", next: answer(200, "Content-Type: text/plain", "pets 7")},
+		"one with a parameter":                       {request: "POST /v1/codeq/admin/cluster/node/groups/3", next: answer(200, "Content-Type: text/plain", "pets 7")},
+		"its path with another method":               {request: "GET /v1/codeq/admin/cluster/node/groups/3", next: answer(200, asJSON, pet), wrong: "the document has no such operation"},
 	} {
 		tb := &failures{TB: t}
 		checked := Check(tb, tc.next)

@@ -195,9 +195,11 @@ func (d *Document) Find(method, path string) *Operation {
 	return found
 }
 
+// matches compares a path with one that has parameters, written as in the document
+// or as in the router.
 func matches(template, path string) bool {
 	return slices.EqualFunc(strings.Split(template, "/"), strings.Split(path, "/"), func(want, got string) bool {
-		return want == got || strings.HasPrefix(want, "{") && got != ""
+		return want == got || (strings.HasPrefix(want, "{") || strings.HasPrefix(want, ":")) && got != ""
 	})
 }
 

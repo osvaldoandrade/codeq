@@ -14,18 +14,19 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 const (
-	members  = "/cluster/members"
+	members  = membersPath
 	member   = members + "/n4"
-	transfer = "/cluster/transfer"
-	node     = "/cluster/node"
-	welcome  = node + "/welcome"
-	step     = node + "/groups/1"
-	moved    = node + "/transferred"
+	transfer = "/v1/codeq/admin/cluster/transfer"
+	node     = nodePath
+	welcome  = welcomePath
+	step     = groupsPath + "/1"
+	moved    = transferredPath
 
 	newMember = `{"id":"n4","raftAddr":"host-4:7000","httpAddr":"http://host-4:8080"}`
 	oneStep   = `{"action":"demote","clusterId":"c","id":"n4","after":7}`
@@ -53,6 +54,8 @@ type fakeService struct {
 	// has to start again for a removal then.
 	lost    bool
 	restart string
+	// overview is what Members answers, or nil for an empty one.
+	overview *membership.Overview
 }
 
 func (s *fakeService) Available() error { return s.upgrading }
@@ -62,6 +65,9 @@ func (s *fakeService) outcome() (membership.Outcome, error) {
 }
 
 func (s *fakeService) Members(context.Context) (membership.Overview, error) {
+	if s.overview != nil {
+		return *s.overview, s.err
+	}
 	return membership.Overview{Cluster: "c", Groups: []membership.GroupOverview{}}, s.err
 }
 
@@ -111,11 +117,13 @@ func (s *fakeService) Transferred(_ context.Context, t membership.Transferred) (
 	return s.outcome()
 }
 
-// ask sends a request of the operator "ops" to the routes of a service.
-func ask(service Service, method, path, body string) *httptest.ResponseRecorder {
+// routesOf returns the routes of a service, for the operator "ops". They are held to
+// the OpenAPI document.
+func routesOf(t *testing.T, service Service) *openapi.Checked {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	e := gin.New()
-	routes := e.Group("/cluster", func(c *gin.Context) { c.Set("userClaims", &auth.Claims{Subject: "ops"}) })
+	routes := e.Group("/v1/codeq/admin/cluster", middleware.RequestIDMiddleware(), func(c *gin.Context) { c.Set("userClaims", &auth.Claims{Subject: "ops"}) })
 	h := NewHandler(service)
 	available, clustered := middleware.RequireAvailable(h.Available), middleware.RequireAvailable(h.Clustered)
 	routes.GET("/members", available, h.Members)
@@ -126,9 +134,19 @@ func ask(service Service, method, path, body string) *httptest.ResponseRecorder 
 	routes.POST("/node/welcome", clustered, h.Welcome)
 	routes.POST("/node/groups/:"+GroupParam, clustered, h.Take)
 	routes.POST("/node/transferred", clustered, h.Transferred)
+	return openapi.Check(t, e)
+}
+
+func send(to http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
-	e.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+	to.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
 	return rec
+}
+
+// ask sends one request to the routes of a service.
+func ask(t *testing.T, service Service, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	return send(routesOf(t, service), method, path, body)
 }
 
 func TestTheRoutesOfACluster(t *testing.T) {
@@ -155,7 +173,7 @@ func TestTheRoutesOfACluster(t *testing.T) {
 		{http.MethodPost, moved, allMoved, asked{moved: membership.Transferred{Cluster: "c", Groups: 2}}, outcome},
 	} {
 		service := &fakeService{}
-		rec := ask(service, tc.method, tc.path, tc.body)
+		rec := ask(t, service, tc.method, tc.path, tc.body)
 		got, want := service.got, tc.want
 		if len(got.welcome.Entries) != len(want.welcome.Entries) || got.welcome.Cluster != want.welcome.Cluster {
 			t.Errorf("%s %s: welcomed with %+v", tc.method, tc.path, got.welcome)
@@ -194,7 +212,7 @@ func TestRequestsThatMakeNoSense(t *testing.T) {
 		{http.MethodPost, node + "/groups/first", oneStep, http.StatusNotFound, "there is no group"},
 	} {
 		service := &fakeService{}
-		if rec := ask(service, tc.method, tc.path, tc.body); rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.answer) || service.got.by != "" {
+		if rec := ask(t, service, tc.method, tc.path, tc.body); rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.answer) || service.got.by != "" {
 			t.Errorf("%s %s %s: %d %s after %+v, want %d with %q", tc.method, tc.path, tc.body, rec.Code, rec.Body, service.got, tc.status, tc.answer)
 		}
 	}
@@ -202,22 +220,29 @@ func TestRequestsThatMakeNoSense(t *testing.T) {
 
 func TestErrorsOfTheService(t *testing.T) {
 	t.Parallel()
-	for route, body := range map[string]string{
-		"GET " + members: "", "POST " + members: newMember, "DELETE " + member: "", "POST " + transfer: "",
-		"GET " + node: "", "POST " + welcome: "{}", "POST " + step: oneStep, "POST " + moved: allMoved,
+	for route, tc := range map[string]struct {
+		body   string
+		reason error
+		status int
+	}{
+		"GET " + members:   {"", &membership.NoLeaderError{Group: 1}, http.StatusServiceUnavailable},
+		"POST " + members:  {newMember, &membership.CatchingUpError{ID: "n4"}, http.StatusServiceUnavailable},
+		"DELETE " + member: {"", &membership.QuorumError{ID: "n4"}, http.StatusConflict},
+		"POST " + transfer: {"", &membership.TargetError{ID: "n4", Reason: "it does not vote"}, http.StatusConflict},
+		"GET " + node:      {"", domain.ErrLeaderUnavailable, http.StatusServiceUnavailable},
+		"POST " + welcome:  {"{}", &membership.MisdirectedStepError{}, http.StatusConflict},
+		"POST " + step:     {oneStep, &membership.NotTakenError{Cause: errors.New("changed")}, http.StatusServiceUnavailable},
+		"POST " + moved:    {allMoved, &membership.InvalidMemberError{Field: "groups"}, http.StatusBadRequest},
 	} {
 		method, path, _ := strings.Cut(route, " ")
-		for err, want := range map[error]int{
-			&membership.QuorumError{ID: "n4"}: http.StatusConflict,
-			errors.New("the store is closed"): http.StatusInternalServerError,
-		} {
-			rec := ask(&fakeService{err: err}, method, path, body)
+		for err, want := range map[error]int{tc.reason: tc.status, errors.New("the store is closed"): http.StatusInternalServerError} {
+			rec := ask(t, &fakeService{err: err}, method, path, tc.body)
 			var answer domain.Error
-			if json.Unmarshal(rec.Body.Bytes(), &answer) != nil || rec.Code != want || answer.Code != domain.CodeOf(err) {
+			if json.Unmarshal(rec.Body.Bytes(), &answer) != nil || rec.Code != want || answer.Code != domain.AsError(err).Code {
 				t.Errorf("%s: %d %s, want %d %s", route, rec.Code, rec.Body, want, domain.CodeOf(err))
 			}
 		}
-		if rec := ask(nil, method, path, body); rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "without raft.enabled") {
+		if rec := ask(t, nil, method, path, tc.body); rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "without raft.enabled") {
 			t.Errorf("%s without Raft: %d %s", route, rec.Code, rec.Body)
 		}
 	}
@@ -234,7 +259,7 @@ func TestTheRoutesDuringAnUpgrade(t *testing.T) {
 	} {
 		method, path, _ := strings.Cut(route, " ")
 		service := &fakeService{upgrading: domain.ErrFeatureUnavailable}
-		rec := ask(service, method, path, "{}")
+		rec := ask(t, service, method, path, "{}")
 		if refused := strings.Contains(rec.Body.String(), "feature_unavailable"); rec.Code != want || refused != (want != http.StatusOK) || refused && service.got.by != "" {
 			t.Errorf("%s: %d %s", route, rec.Code, rec.Body)
 		}
@@ -260,7 +285,7 @@ func TestAForcedRemovalWithoutAQuorum(t *testing.T) {
 		"nobody can tell":        {fakeService{lost: true}, "?force=1", http.StatusBadRequest, `"field":"force"`},
 		"there is a leader":      {fakeService{upgrading: domain.ErrFeatureUnavailable}, "?force=true", http.StatusServiceUnavailable, `"error":"feature_unavailable"`},
 	} {
-		if rec := ask(&tc.service, http.MethodDelete, member+tc.query, ""); rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.answer) {
+		if rec := ask(t, &tc.service, http.MethodDelete, member+tc.query, ""); rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.answer) {
 			t.Errorf("%s: %d %s, want %d with %s", name, rec.Code, rec.Body, tc.status, tc.answer)
 		}
 		if tc.service.restart != "" && (tc.service.got.id != "n4" || tc.service.got.by != "ops") {
@@ -284,7 +309,7 @@ func (elsewhere) Unwrap() error {
 func TestOnlyRequestsOfAnOperatorAreForwarded(t *testing.T) {
 	t.Parallel()
 	for path, forwarded := range map[string]bool{members: true, node: false} {
-		rec := ask(&fakeService{err: elsewhere{}}, http.MethodGet, path, "")
+		rec := ask(t, &fakeService{err: elsewhere{}}, http.MethodGet, path, "")
 		if own := strings.Contains(rec.Body.String(), "this step is for the leader"); rec.Code != http.StatusServiceUnavailable || own == forwarded {
 			t.Errorf("GET %s: %d %s", path, rec.Code, rec.Body)
 		}

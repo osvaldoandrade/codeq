@@ -66,6 +66,11 @@ func undescribedRoutes(routes gin.RoutesInfo, d *openapi.Document) (missing, sta
 	return missing, slices.Sorted(maps.Keys(known))
 }
 
+// needsRaft reports whether a server without Raft refuses every request for an
+// operation. These are the ones about the members of a cluster, and
+// internal/server/http/cluster has the tests that skip them here.
+func needsRaft(o *openapi.Operation) bool { return strings.HasPrefix(o.Path, adminPrefix+"cluster/") }
+
 func TestOpenAPIDescribesEveryRoute(t *testing.T) {
 	d := openapi.API(t)
 	missing, stale := undescribedRoutes(newBindingSuite(t).engine.Routes(), d)
@@ -172,12 +177,17 @@ func TestOpenAPIHasTheAuditActions(t *testing.T) {
 // and wideningScopes, and asks the server which kind of token opens each route.
 func TestOpenAPINamesTokensAndScopes(t *testing.T) {
 	s := newBindingSuite(t)
+	operator := s.scopedToken("platform", []string{auth.ScopeOperator}, nil)
 	named := regexp.MustCompile("`(codeq:[a-z:]+)`")
 	for route, o := range operationsByRoute(openapi.API(t)) {
 		scopes := slices.Concat(routeScopes[route], routeScopes[route+"?allTenants=true"])
 		slices.Sort(scopes)
+		tokens := map[string]string{"producer": staticProducerTok, "worker": staticWorkerTok}
+		if forOperators(route) {
+			tokens["producer"] = operator
+		}
 		var want []string
-		for kind, token := range map[string]string{"producer": staticProducerTok, "worker": staticWorkerTok} {
+		for kind, token := range tokens {
 			if !strings.Contains(route, " /v1/") || !opened(s.request(route, token)) {
 				continue
 			}
@@ -187,7 +197,7 @@ func TestOpenAPINamesTokensAndScopes(t *testing.T) {
 			if len(scopes) == 0 {
 				want = append(want, kind)
 			}
-			if strings.Contains(route, adminPrefix) {
+			if strings.Contains(route, adminPrefix) && !forOperators(route) {
 				want = append(want, kind+" "+auth.ScopeAdmin)
 			}
 		}
@@ -296,7 +306,7 @@ func TestOpenAPIParametersAreRead(t *testing.T) {
 	for _, o := range openapi.API(t).Operations {
 		for _, p := range o.Parameters {
 			name := p.Name
-			if p.In != "query" || slices.Contains(lenient, o.ID+" "+name) {
+			if p.In != "query" || slices.Contains(lenient, o.ID+" "+name) || needsRaft(o) {
 				continue
 			}
 			if p.Explode {
@@ -360,13 +370,13 @@ func TestOpenAPIExamplesAreAccepted(t *testing.T) {
 		"getSchedule":           stored(schedulePath("nightly-sync"), scheduleBody("examples")),
 		"runSchedule":           stored(schedulePath("nightly-sync"), scheduleBody("examples")),
 	}
-	// A server without Raft leads nothing. The test of the Raft readiness has the
-	// answer of a leader.
-	const leaderOnly = "getRaftReadiness"
+	// A server without Raft leads nothing and has no members. The test of the Raft
+	// readiness has the answer of a leader.
+	leaderOnly := func(o *openapi.Operation) bool { return o.ID == "getRaftReadiness" || needsRaft(o) }
 
 	d := openapi.API(t)
 	for _, o := range d.Operations {
-		if o.ID == leaderOnly {
+		if leaderOnly(o) {
 			continue
 		}
 		token := staticProducerTok
@@ -398,7 +408,7 @@ func TestOpenAPIExamplesAreAccepted(t *testing.T) {
 
 	for _, o := range d.Operations {
 		for status := range o.Responses {
-			if status < http.StatusMultipleChoices && o.ID != leaderOnly && !s.checked.Saw(o, status) {
+			if status < http.StatusMultipleChoices && !leaderOnly(o) && !s.checked.Saw(o, status) {
 				t.Errorf("%s has not answered %d, so nothing holds that answer to the document: add the request to this test", o.ID, status)
 			}
 		}
@@ -439,7 +449,7 @@ func TestOpenAPISaysWhereABodyIsNeeded(t *testing.T) {
 	s := newBindingSuite(t, true)
 	worker := s.workerToken("local-tenant", "terse-worker", "GENERATE_MASTER")
 	for _, o := range openapi.API(t).Operations {
-		if o.Request == nil {
+		if o.Request == nil || needsRaft(o) {
 			continue
 		}
 		token := staticProducerTok
@@ -462,7 +472,7 @@ func TestOpenAPIForbidsUnknownFieldsAsTheServerDoes(t *testing.T) {
 	s.checked.Allow(unknown)
 	worker := s.workerToken("local-tenant", "curious-worker", "GENERATE_MASTER")
 	for _, o := range openapi.API(t).Operations {
-		if o.Request == nil {
+		if o.Request == nil || needsRaft(o) {
 			continue
 		}
 		token, forbidden := staticProducerTok, 0

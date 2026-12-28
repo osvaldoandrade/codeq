@@ -52,8 +52,9 @@ docker run --rm -e REDOCLY_TELEMETRY=off -v "$PWD:/spec" redocly/cli \
   major version ([ADR 0017](adr/0017-v1-contract.md)). An operation that a later
   release removes is marked as `deprecated`, and each of its answers has a header
   that says so.
-- **Misspelled names.** The server refuses an unknown field in three bodies: the
-  progress of a task, a topic and a schedule. Their schemas say so with
+- **Misspelled names.** The server refuses an unknown field in five bodies: the
+  progress of a task, a topic, a schedule, a new member of the cluster and the
+  target of a transfer. Their schemas say so with
   `additionalProperties: false` or `unevaluatedProperties: false`. Elsewhere it
   ignores the field. It also ignores an unknown query parameter, except in the
   list of the audit records. When an option seems to have no effect, check the
@@ -69,6 +70,8 @@ docker run --rm -e REDOCLY_TELEMETRY=off -v "$PWD:/spec" redocly/cli \
 ## What is not in it
 
 - `GET /metrics`, which answers in the text format of Prometheus.
+- The routes under `/v1/codeq/admin/cluster/node`, which are the protocol between
+  the nodes of a cluster. They can change in any release.
 - The gRPC streams for producers and workers. Their protocol is in
   [`pkg/api`](../pkg/api).
 - The requests that the server sends: the result it posts to the `webhook` of a
