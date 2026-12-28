@@ -21,11 +21,18 @@
   if you look for it in the `workerId` of a task, or if you report over HTTP about tasks
   that came on the stream
   ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
-- Three smaller changes come to the worker client with v0.9.0. A handler that returns
-  the empty `workerclient.Result{}` gives its task back, where today that completes the
-  task. A client has one `Run` at a time and refuses a second one, so make a client for
-  each. `Config.IdleBackoff` has no effect any more, because the client chooses its
-  pauses itself ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- The Go clients of v0.9.0 speak only the new services on the worker stream and the
+  producer stream, which a server has from v0.9.0 on. Upgrade your servers first, and
+  then the programs that are built with `pkg/workerclient` or `pkg/producerclient`.
+  Programs that are built with this release keep working until your servers run v1.0.0
+  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+- Four smaller changes come to the worker client with v0.9.0. A `WorkerID` has 1 to 255
+  printable ASCII characters and no space at either end, where today any text works. A
+  handler that returns the empty `workerclient.Result{}` gives its task back, where
+  today that completes the task. A client has one `Run` at a time and refuses a second
+  one, so make a client for each. `Config.IdleBackoff` has no effect any more, because
+  the client chooses its pauses itself
+  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
 - v1.0.0 removes some names of the Go clients, among them `Connect` and `Session` of
   `pkg/producerclient`. v0.9.0 still has them, marks them as deprecated and says what
   takes their place, so there is nothing to do before
