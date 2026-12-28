@@ -26,12 +26,12 @@ func Execute() {
 // then the saved profile, then flags.
 func newRootCmd() (*cobra.Command, *ui) {
 	baseURL := getenv("CODEQ_BASE_URL", "http://localhost:8080")
-	producerToken := getenv("CODEQ_PRODUCER_TOKEN", "producer-token")
-	workerToken := getenv("CODEQ_WORKER_TOKEN", "")
 	admin := getenvBool("CODEQ_ADMIN", isLocalURL(baseURL))
 	profileName := getenv("CODEQ_PROFILE", "")
 	iamBaseURL := getenv("CODEQ_IAM_BASE_URL", defaultIAMBaseURL)
-	iamAPIKey := getenv("CODEQ_IAM_API_KEY", "")
+	// The help prints the default of a flag. So a secret of the environment is none:
+	// PersistentPreRunE reads these three variables when a command runs.
+	producerToken, workerToken, iamAPIKey := "producer-token", "", ""
 	security := &tlsSettings{}
 	ui := newUI()
 
@@ -48,9 +48,9 @@ func newRootCmd() (*cobra.Command, *ui) {
 
 	root.PersistentFlags().StringVar(&baseURL, "base-url", baseURL, "Base URL for codeQ")
 	root.PersistentFlags().StringVar(&iamBaseURL, "iam-base-url", iamBaseURL, "IAM base URL")
-	root.PersistentFlags().StringVar(&iamAPIKey, "iam-api-key", iamAPIKey, "IAM API key")
-	root.PersistentFlags().StringVar(&producerToken, "producer-token", producerToken, "Producer token")
-	root.PersistentFlags().StringVar(&workerToken, "worker-token", workerToken, "Worker token (JWT)")
+	root.PersistentFlags().StringVar(&iamAPIKey, "iam-api-key", iamAPIKey, "IAM API key (or CODEQ_IAM_API_KEY)")
+	root.PersistentFlags().StringVar(&producerToken, "producer-token", producerToken, "Producer token (or CODEQ_PRODUCER_TOKEN)")
+	root.PersistentFlags().StringVar(&workerToken, "worker-token", workerToken, "Worker token, a JWT (or CODEQ_WORKER_TOKEN)")
 	root.PersistentFlags().BoolVar(&admin, "admin", admin, "Send X-Role: ADMIN (honored only by a server started with devAllowRoleHeader)")
 	root.PersistentFlags().StringVar(&profileName, "profile", profileName, "Config profile")
 	security.addFlags(root)
