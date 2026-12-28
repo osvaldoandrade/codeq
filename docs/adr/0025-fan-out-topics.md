@@ -40,7 +40,8 @@ that holds a long-poll or a stream needs no hint.
 updates one, with the same idempotent contract as a topic. Its body is a
 queue policy (ADR 0020). `GET` reads one or lists them; `DELETE` needs
 `deletionPolicy=Delete` and answers `409` while tasks of the subscription
-wait, unless `purge=true`. The routes need `codeq:topics:manage`.
+wait, unless `purge=true`. The routes need `codeq:topics:manage`, and a
+deletion with `purge=true` also needs `codeq:queues:manage` (answer 18).
 
 The queue of a subscription has the command `<topic>:<name>`. Topic and
 subscription names use lowercase letters, digits and `-`, so the `:` is
@@ -282,6 +283,24 @@ Settled on 2026-12-28, before the release:
     explain that its `messageId` is the `taskId` of the repeat. A publish with a
     `taskId` is refused and not ignored: its publisher would believe that it can
     be repeated, and every repeat would be another message.
+
+18. Who may delete a subscription together with its tasks?
+
+    *Answer*: Whoever may delete the subscription and may purge its queue:
+    `purge=true` needs `codeq:queues:manage` too. The deletion purges the queue,
+    and who may do that must not depend on the route. The topic controller of the
+    platform can have no scope next to `codeq:topics:manage`, so it deletes a
+    subscription only when nothing waits in its queue. An administrator holds both
+    scopes.
+
+19. What does the audit trail have of a subscription?
+
+    *Answer*: `subscription.upsert` and `subscription.delete`, with the command
+    of the queue as the target. The pauses and the purges of the queue have the
+    same target, so one query shows all of it. A deletion that purges takes
+    several commits, and its record is written after them, as that of a purge is.
+    In the batch of the last one it could be lost with that batch, and nobody
+    would know who deleted the tasks.
 
 ## References
 
