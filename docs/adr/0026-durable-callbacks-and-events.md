@@ -153,6 +153,75 @@ ADR changes them.
 
    *Answer*: One release.
 
+## Settled while it was built
+
+Settled on 2026-12-25, with the implementation (#793).
+
+1. Does the outbox entry hold the event, or does it point at the task?
+
+   *Answer*: It holds the event, as the bytes that every attempt sends. The
+   task can be deleted, purged, requeued or cleaned up while its callback is
+   pending, and one with an absolute deadline leaves nothing behind when it
+   is completed (ADR 0012). With the bytes in the entry none of this loses
+   the callback or changes it. The price is one more copy of the result
+   while the callback is owed. A callback that was given up belongs to its
+   task and goes with it; when the task is gone by then, the log and the
+   metrics are what is left.
+
+2. What is the ID of an event made of?
+
+   *Answer*: Of the ID of the task and a hash over when the task was
+   created, when the delivery began that ended it, and its `attempts` and
+   `deferrals`. A commit that is repeated because its outcome was unknown
+   makes the same ID, so one end never looks like two events. A dead letter
+   that is requeued ends in another delivery, and its next event has another
+   ID.
+
+3. Which clock says that a callback is due, and what does a leader do that
+   has lost its leadership and does not know yet?
+
+   *Answer*: The clock of the leader. A due time is absolute, so clocks that
+   differ move the attempts after a change of leader and lose none. A node
+   looks whether it leads before every attempt, and only the leader can
+   store an outcome. So the deliveries in progress at the change are the
+   ones that can be repeated, and those the old leader begins before its
+   lease ends (`raft.leaderLeaseMS`, half a second by default).
+
+4. How does one receiver that is down not hold back the others?
+
+   *Answer*: By limits on the deliveries in progress: 256 on a node, 64 to
+   one host and port, and half of the 256 for all the receivers together
+   that do not answer. A receiver starts with 8, gets twice as many with an
+   answer and half as many without one. Entries are keyed by tenant and
+   receiver before they are keyed by when they are due, so the leader finds
+   the next one of any receiver without reading past those of another, and
+   it reads an entry only when it can send it. A backlog of any length stays
+   on the disk.
+
+5. What happens when the receiver answers with a redirect?
+
+   *Answer*: `307` and `308` are followed, and the outbound policy is
+   applied to each step. After any other redirect the request would be a
+   `GET` without the event, whose answer says nothing about it, so the
+   attempt counts as failed.
+
+6. Which fields go when the compatibility fields go?
+
+   *Answer*: `taskId`, `eventType`, `status` and `completedAt`. `result` and
+   `error` are part of the event, and so is `artifacts`: the event may be
+   the only place where the artifacts of a task with an absolute deadline
+   are left.
+
+7. What happens to callbacks at an upgrade, on the way back, and after a
+   restore?
+
+   *Answer*: Below its cluster version nothing is written to the outbox, and
+   the callbacks are sent from memory as before: a node that restarts for
+   the upgrade loses the ones in its memory, and a node that goes back finds
+   nothing it does not know. After the raise the rules of ADR 0024 hold. A
+   backup has the entries that were pending, and a cluster restored from it
+   sends them again, with the same IDs.
+
 ## References
 
 - ADR 0010 (absolute expiry), ADR 0016 (failures), ADR 0019

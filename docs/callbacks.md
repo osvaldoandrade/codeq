@@ -1,0 +1,277 @@
+# Result callbacks
+
+The producer of a task can name a `webhook`: a URL to which codeQ posts an event
+when the task has ended. The commit that ends the task also stores the callback, so
+a restart, a crash or a change of the leader does not lose it.
+[ADR 0026](adr/0026-durable-callbacks-and-events.md) explains the design.
+
+```bash
+curl -X POST http://localhost:8080/v1/codeq/tasks \
+  -H 'Authorization: Bearer <producer-token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"command":"GENERATE_MASTER","payload":{"jobId":"j-123"},"webhook":"https://app.example.com/codeq"}'
+```
+
+A [schedule](schedules.md) can name the `webhook` of its tasks too. The operator
+decides which destinations are allowed
+([outbound policy](../deploy/config/README.md#outbound-policy-for-callbacks)), and
+a create with any other URL answers `400 invalid_request`.
+
+A task without a `webhook` sends nothing. Its producer can wait for the result
+with `GET /v1/codeq/tasks/{id}/result?waitSeconds=30`.
+
+## The event
+
+```json
+{
+  "id": "evt-9f2c51d07a3be846-4f0c…",
+  "type": "task.completed",
+  "occurredAt": "2026-12-25T10:00:21.4Z",
+  "tenantId": "acme",
+  "task": {
+    "id": "4f0c…", "command": "GENERATE_MASTER", "status": "COMPLETED",
+    "attempts": 1, "deferrals": 0, "metadata": {"customer": "42"}
+  },
+  "result": {"ok": true},
+  "error": "",
+  "artifacts": []
+}
+```
+
+| `type` | How the task ended | `task.status` |
+|---|---|---|
+| `task.completed` | Its worker submitted a result with `COMPLETED` | `COMPLETED` |
+| `task.failed` | Its worker said that no other run can help: a result with `FAILED`, or a nack with `"retryable": false` | `FAILED` |
+| `task.dead_lettered` | Its last delivery was nacked, or the lease of it ran out, or the task came back unused more than `maxDeferrals` times | `FAILED` |
+| `task.cancelled` | Somebody [cancelled](../README.md#cancel-a-task) it | `CANCELLED` |
+| `task.expired` | Its [absolute deadline](absolute-expiry.md) passed first | `EXPIRED` |
+
+- `task` is the task as it was when it ended. `GET /v1/codeq/tasks/{id}` has its
+  other fields, such as `priority` and `concurrencyKey`, for as long as the server
+  keeps the task.
+- `result`, `error` and `artifacts` are what it ended with. `result` is `null`
+  when the worker sent none. `artifacts` is always a list, which can be empty.
+- `occurredAt` is when the task ended. For `task.expired` that is the deadline.
+  The event follows when the server removes the task, usually within half a minute.
+
+A task that is deleted or purged has not ended, and sends nothing.
+
+Later releases can add fields, and types of events. Ignore the ones you do not
+know.
+
+### Receivers of the older body
+
+Before v0.9.0 the body was not an event. It had `taskId`, `eventType`, `status`,
+`result`, `error`, `artifacts` and `completedAt`. v0.9.0 sends all of them, next to
+the fields of the event, and v1.0.0 drops four:
+
+| Dropped in v1.0.0 | Read instead |
+|---|---|
+| `taskId` | `task.id` |
+| `eventType` | `task.command` |
+| `status` | `task.status` |
+| `completedAt` | `occurredAt` |
+
+A `status` of `FAILED` can be a `task.failed` or a `task.dead_lettered`, and
+`EXPIRED` is new. Before v0.9.0 a task that expired sent nothing.
+
+## Headers
+
+| Header | Value |
+|---|---|
+| `X-CodeQ-Event-Id` | The `id` of the event. It is the same on every attempt to deliver it |
+| `X-CodeQ-Delivery-Attempt` | `1` on the first attempt, `2` on the second and so on |
+| `X-CodeQ-Timestamp` | When this attempt was sent, in Unix seconds |
+| `X-CodeQ-Signature` | The HMAC-SHA256 of `<timestamp>.<body>`, in hexadecimal digits |
+| `traceparent`, `tracestate` | The [trace](../README.md#follow-a-trace-through-the-queue) of the task |
+
+The timestamp and the signature are there when the server has a
+`webhookHmacSecret`, which `env: prod` requires. There is one secret for the whole
+installation.
+
+## What a receiver does
+
+1. **Check the signature** over the body as it arrived, before parsing it, and
+   refuse a timestamp that is some minutes old:
+
+   ```python
+   expected = hmac.new(secret, timestamp + b"." + body, hashlib.sha256).hexdigest()
+   if not hmac.compare_digest(expected, signature):
+       return 401
+   ```
+
+2. **Answer with a `2xx` within 15 seconds.** Only the status counts. Work that
+   takes longer comes after the answer.
+3. **Expect an event more than once.** When the answer is lost, or the leader
+   changes at that moment, the event is sent again. Remember the `id` of the events
+   that were handled, for as long as attempts can go on, and answer a repeat with
+   a `2xx`.
+4. **Do not rely on the order.** The events of different tasks overtake each
+   other. A dead letter that is requeued ends again and has another event, with
+   another `id`. Its `occurredAt` tells which one is later.
+
+## Attempts
+
+An attempt has failed when the answer is not a `2xx`, or when there is none within
+15 seconds. The next one follows after a pause that doubles each time. Half of the
+pause is random, so that the callbacks a receiver has missed do not all come back
+at once.
+
+| Setting | Environment | Default | Meaning |
+|---|---|---|---|
+| `resultWebhookMaxAttempts` | `RESULT_WEBHOOK_MAX_ATTEMPTS` | `5` | Attempts before the callback is given up |
+| `resultWebhookBaseBackoffSeconds` | `RESULT_WEBHOOK_BASE_BACKOFF_SECONDS` | `2` | The first pause |
+| `resultWebhookMaxBackoffSeconds` | `RESULT_WEBHOOK_MAX_BACKOFF_SECONDS` | `60` | The longest pause |
+| `resultWebhookWindowSeconds` | `RESULT_WEBHOOK_WINDOW_SECONDS` | `86400` | How long after the end of the task an attempt may start |
+
+**With the defaults a receiver that refuses has had its last attempt after half a
+minute.** That covers its restart and no outage. To keep trying for a day, raise
+the attempts and the longest pause:
+
+```yaml
+resultWebhookMaxAttempts: 100
+resultWebhookMaxBackoffSeconds: 3600
+```
+
+About 40 attempts then fit into the window, and the window ends them.
+
+The window also runs while a callback cannot go out: when no node leads, or when
+there are more callbacks than the receiver takes. A callback whose turn comes after
+its window gets one attempt all the same, unless its receiver is known to be silent.
+
+A destination that the [outbound policy](../deploy/config/README.md#outbound-policy-for-callbacks)
+does not allow is given up at once. The policy is applied on every attempt, also to
+a callback that was stored before the policy changed.
+
+A redirect is followed with `307` and `308` only, and each step has to pass the
+outbound policy. After any other redirect the request would be a `GET` without the
+event, so it counts as a failed attempt.
+
+### Many receivers and slow ones
+
+A receiver that is down does not hold back the callbacks to others. A node has at
+most 256 deliveries in progress, and at most 64 to one host and port. A receiver
+starts with 8, gets twice as many with every answer and half as many after an
+attempt without one. All the receivers that do not answer share half of the 256.
+Tenants take turns, and so do the receivers of a tenant.
+
+To bound the callbacks to one URL further, set
+[`rateLimit.webhook`](limits.md#rate-limits). They wait then, and none is lost
+before its window ends.
+
+## Callbacks that did not arrive
+
+A callback that was given up is kept with its task. A token with the scope
+`codeq:dlq:manage`, or an administrator, can list these callbacks and have one sent
+again, for the tenant of the token:
+
+```bash
+curl 'http://localhost:8080/v1/codeq/admin/callbacks?state=failed&limit=100' \
+  -H 'Authorization: Bearer <admin-token>'
+```
+
+```json
+{
+  "callbacks": [
+    {
+      "id": "evt-9f2c51d07a3be846-4f0c…", "type": "task.completed", "state": "failed",
+      "taskId": "4f0c…", "command": "GENERATE_MASTER", "webhook": "https://app.example.com/codeq",
+      "occurredAt": "2026-12-25T10:00:21.4Z", "attempts": 5,
+      "lastAttemptAt": "2026-12-25T10:00:46.9Z", "lastError": "answered 503"
+    }
+  ],
+  "nextCursor": "…"
+}
+```
+
+`state` is required: `failed`, or `pending` for the callbacks that are still being
+delivered, which also have a `nextAttemptAt`. `limit` is 100 by default and 500 at
+most. While there is a `nextCursor`, pass it as `cursor` to get the next page.
+`webhook` is the URL as the task has it, so whoever may list callbacks sees what is
+in it.
+
+```bash
+curl -X POST http://localhost:8080/v1/codeq/admin/callbacks/evt-9f2c51d07a3be846-4f0c…/redeliver \
+  -H 'Authorization: Bearer <admin-token>'
+```
+
+The answer is `202` before the attempt is made. The callback gets all its attempts
+and a whole window again, with the same `id` and the same body. One that is
+`pending` stays as it is. The answer for a callback that has arrived, or whose task
+is gone, is `404 not_found`.
+
+`lastError` says in words what became of the last attempt. It is for people, and
+the words may change in any release:
+
+| `lastError` | What happened |
+|---|---|
+| `answered 503` | The receiver answered with another status than `2xx`. A redirect that was not followed is named as one |
+| `no answer in time` | No answer came within 15 seconds |
+| `the receiver did not answer in time` | The window ended while the receiver was silent, so there was no other attempt |
+| `connection refused`, `the host name does not resolve`, `the certificate was not accepted: …`, `the connection was closed without an answer`, `the request failed` | There was no connection, or it broke |
+| `destination not allowed: …` | The outbound policy refused the destination |
+
+## When something happens to the task meanwhile
+
+| | A callback that is pending | A callback that was given up |
+|---|---|---|
+| The task is deleted or purged, or its retention ends | is delivered all the same | goes with the task |
+| The task is requeued from the dead letters | is delivered; the next end of the task has an event of its own | stays with the task |
+| The task had an [absolute deadline](absolute-expiry.md) and was completed or cancelled, so that nothing else is left of it | is delivered; given up, it is gone | |
+
+A pending callback holds the whole event. The result can therefore stay in the
+store for as long as the window lasts, even if its task is gone.
+
+The copy of a dead letter in a
+[dead-letter topic](../README.md#dead-letter-topics) has no `webhook`. The end of the
+original is what the producer hears of.
+
+## In a cluster
+
+The node that leads the shard of a task delivers its callbacks. After a change of
+leader the calls come from another address: let a receiver behind a firewall accept
+all nodes. Set the `resultWebhook*` and `webhooks` settings alike on every node.
+
+The new leader sends again what the old one was sending at that moment, with the same
+`id`, because the old one can no longer store that it has arrived. The nodes also move
+the leadership of a shard [on purpose](cluster-operations.md#one-leader-for-every-shard).
+
+When a server stops, it starts no more deliveries and gives the ones in progress
+three seconds. What is left waits in the store for the next start, or for the
+next leader.
+
+All of this is the feature `callback-outbox`, which waits for
+[cluster version](upgrading.md#the-cluster-version) 4. A cluster reaches it by
+itself once every node runs v0.9.0. Until then callbacks work as in v0.8:
+
+- they are kept in memory, and a node that restarts loses the ones it has not
+  delivered, also when it restarts for the upgrade;
+- the body is the older one;
+- the two routes above answer `503 feature_unavailable`.
+
+A node can go back to v0.8 until the cluster version is 4, because nothing is
+stored before that. v0.8 refuses a configuration file with
+`resultWebhookWindowSeconds`: set it once every node runs v0.9.0, and delete it
+before a node goes back.
+
+A [backup](recovery.md) has the callbacks that were pending. A cluster that is restored
+from it delivers them, also the ones that have arrived since, with the same `id`. A task
+that had finished after the backup runs again, and its new end has an event of its own.
+
+## Metrics and log
+
+| Metric | Meaning |
+|---|---|
+| `codeq_callbacks{shard,state}` | Callbacks that are `pending` or `failed`, on the node that leads the shard |
+| `codeq_callback_oldest_pending_age_seconds{shard}` | How long ago the task of the oldest pending callback ended. It grows while a receiver is down |
+| `codeq_callback_attempts_total{outcome}` | Attempts: `delivered`, `rejected` (an answer other than `2xx`), `unanswered`, or `refused` by the outbound policy |
+| `codeq_webhook_deliveries_total{kind="task_result",command,outcome}` | Callbacks that ended with `success`, or with `failure` because they were given up |
+
+The first two are counted every 15 seconds.
+
+The server logs a warning with the event `codeq_callback_given_up` for each
+callback that it gives up, with the `id`, the task, the command, the tenant, the
+host and port of the receiver and the reason. `kept` is `false` when the task is
+gone, and the callback with it. Who had one sent again is in the
+[audit trail](audit.md), as `callback.redeliver`. The URL of a webhook can hold
+credentials, so no metric, log line, trace or audit record has it.

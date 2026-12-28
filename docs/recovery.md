@@ -130,8 +130,8 @@ with the reason.
 ## What a backup holds
 
 Everything the cluster stores: tasks in every state with their payloads, results,
-attempts and metadata, topics, schedules with their history, pauses, idempotency
-and deduplication keys, and the audit trail.
+attempts and metadata, callbacks that have not arrived, topics, schedules with their
+history, pauses, idempotency and deduplication keys, and the audit trail.
 
 - Every write that was acknowledged before the request is in it.
 - Each shard is captured in one moment, and the shards one right after the other.
@@ -258,8 +258,8 @@ A backup that was never restored is a hope. Restore one from time to time into a
 directory of its own, and start a server with it.
 
 That server is a copy of the real one, and it behaves like it. Its schedules fire,
-and it calls the webhooks of the tasks that end. Start it where it reaches neither
-your workers nor your receivers.
+and it sends the [callbacks](callbacks.md) that the backup owes and those of the tasks
+that end. Start it where it reaches neither your workers nor your receivers.
 
 ## What comes back
 
@@ -273,6 +273,7 @@ on since:
 | Tasks that finished after the backup | **Run again.** The new cluster does not know that they were done. |
 | Tasks that were created after the backup | Are gone. A producer that repeats the whole request, with its `idempotencyKey` or `taskId`, creates the task again, and gets the old one if it is there. |
 | Finished tasks and results | Are there until their retention ends. It counts from the end of the task, so some go soon after the start. |
+| [Callbacks](callbacks.md) that had not arrived | Are sent, also the ones that have arrived since the backup. Those have the same `id` again. The end of a task that runs again has another one. |
 | Tasks with an [absolute deadline](absolute-expiry.md) that has passed | Are gone. |
 | Paused queues | **Stay paused.** Resume them when you are ready. |
 | Schedules | Go on. What happens to the slots that were missed is up to [`catchUp`](schedules.md#missed-slots): by default the first one fires. A slot that fired at the moment of the backup does not fire twice. |

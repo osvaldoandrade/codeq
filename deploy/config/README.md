@@ -261,7 +261,8 @@ Three things to know:
 - A URL whose host is a name is accepted when it is registered even if the
   name resolves to a private address; the call is then refused, counted in
   `codeq_webhook_deliveries_total{outcome="failure"}` and logged. A result
-  callback that is refused is not retried.
+  callback that is refused is given up at once. Once you have allowed its
+  destination you can [have it sent again](../../docs/callbacks.md#callbacks-that-did-not-arrive).
 - Redirects are held to the same rules as the first request.
 - The address check sees what the server connects to. If the server reaches
   the internet through an HTTP proxy (`HTTP_PROXY`, `HTTPS_PROXY`), that is

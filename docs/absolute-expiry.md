@@ -69,8 +69,14 @@ A task that ends `CANCELLED` ([ADR 0019](adr/0019-task-cancellation.md)) is
 removed at once, as an acknowledged one is ([ADR 0012](adr/0012-acknowledged-absolute-tasks-leave-nothing.md)):
 body, result, queue entries and identity, without a tombstone. The answer to the
 cancel is the last that is seen of it. After that a read and a repeated cancel
-answer 404 (`task_not_found`), and the ID can be used again. The result callback
-is sent as for any other task.
+answer 404 (`task_not_found`), and the ID can be used again.
+
+The [result callback](callbacks.md) is sent as for any other task, also when nothing
+else is left of it. A task that has not ended by its deadline sends `task.expired`.
+A pending callback holds the result, so a result can be in the store after the
+deadline while the receiver does not take it. `resultWebhookWindowSeconds`, 24 hours
+by default, bounds that. Set it lower, or name no `webhook`, if the results may not
+be kept that long.
 
 Claims, heartbeat, result, retry, defer, abandon and DLQ requeue never extend expiry.
 Leases are capped at the effective deadline. Reads/listing/claims hide expired

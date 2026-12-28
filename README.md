@@ -488,6 +488,40 @@ ended in `finishedAt`. All of this starts at
 [cluster version](docs/upgrading.md#the-cluster-version) 2, when every node runs
 v0.7.0; an attempt that was claimed before has no `claimedAt`.
 
+### Hear how a task ended
+
+A producer that does not want to wait for the result names a `webhook` on the
+create. When the task ends, codeQ posts an event to it:
+
+```json
+{"id": "evt-9f2c51d07a3be846-4f0c…", "type": "task.completed",
+ "occurredAt": "2026-12-25T10:00:21.4Z", "tenantId": "acme",
+ "task": {"id": "4f0c…", "command": "GENERATE_MASTER", "status": "COMPLETED",
+          "attempts": 1, "deferrals": 0, "metadata": {}},
+ "result": {"ok": true}, "error": ""}
+```
+
+`type` is `task.completed`, `task.failed`, `task.dead_lettered`, `task.cancelled`
+or `task.expired`. The commit that ends the task stores the callback too, so a
+restart or a change of the leader does not lose it. codeQ sends it again when the
+receiver does not answer with a `2xx`, so it can arrive more than once, always with
+the same `id`. An admin, or a token with `codeq:dlq:manage`, can list the callbacks
+that were given up after their last attempt, and have one sent again:
+
+```bash
+curl 'http://localhost:8080/v1/codeq/admin/callbacks?state=failed' \
+  -H 'Authorization: Bearer <admin-token>'
+
+curl -X POST http://localhost:8080/v1/codeq/admin/callbacks/<event-id>/redeliver \
+  -H 'Authorization: Bearer <admin-token>'
+```
+
+In a Raft cluster this turns on by itself at
+[cluster version](docs/upgrading.md#the-cluster-version) 4, when no node runs a
+release before v0.9.0 any more. Until then the callbacks are kept in memory, and
+their body is the one of v0.8. [docs/callbacks.md](docs/callbacks.md) has the
+headers, how to check the signature, and how long codeQ tries.
+
 ### Errors and limits
 
 Every error response has the same body, with a stable code to match on and a
@@ -1165,19 +1199,19 @@ internal/             unexported packages
   certs/              loads the certificates of the listeners and follows their files
   cli/                codeq CLI commands, profile config, installer
   core/               domain rules with no storage or transport imports
-  application/        use-cases (schedules, topics, the audit trail, the members of a cluster, raising the cluster version)
+  application/        use-cases (schedules, topics, callbacks, the audit trail, the members of a cluster, raising the cluster version)
   leaderforward/      sends a request to the leader, and says who is asking
   peerversion/        asks the peers of a node for GET /version
   raft/               replicated log, FSM, mux transport (:7000)
   readiness/          readiness checks and the draining flag behind /readyz
   repository/         storage contracts consumed by the services
   server/
-    http/             HTTP handlers by resource (tasks, topics, schedules, audit, cluster, raftstatus, health)
+    http/             HTTP handlers by resource (tasks, topics, schedules, callbacks, audit, cluster, raftstatus, health)
     grpc/             producer (:9092) and worker (:9091) stream servers
     middleware/       auth, tracing, rate-limit, tenant extraction
   observability/      Prometheus collectors and OpenTelemetry setup
   services/           scheduler, results, callbacks
-  storage/adapter/pebble/  Pebble persistence: tasks, results, topics, schedules, audit records
+  storage/adapter/pebble/  Pebble persistence: tasks, results, callbacks, topics, schedules, audit records
   storage/datadir/    the marker of a data directory, checked at every start
 pkg/                  public packages
   api/                gRPC stubs for the producer and worker stream protocols

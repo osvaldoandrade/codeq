@@ -73,6 +73,15 @@ link-local or unspecified address is not called. `deploy/config/README.md`
 describes the settings and their defaults. Evidence: `internal/webhookpolicy`
 tests and the webhook-policy e2e.
 
+A [result callback](../callbacks.md) is stored until its receiver has it, and the
+policy is applied on every attempt. A stricter policy therefore holds for the
+callbacks that are stored already: the ones it refuses are given up. The URL can
+hold credentials. No log line, metric or trace has it, and the listing of the
+callbacks shows it as the task does, to a token with `codeq:dlq:manage` and for the
+tenant of the token only. Evidence:
+`TestTheOutboundPolicyHoldsForAStoredCallbackE2E`, the tests of
+`internal/application/callbacks` and the tenant isolation conformance suite.
+
 Tenant resolution occurs only after the configured validator accepts the token.
 It does not weaken route scopes, worker event types, admin scope, or
 storage-level tenant prefixes; idempotent replay is bound to the resolved

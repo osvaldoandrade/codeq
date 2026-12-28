@@ -130,8 +130,8 @@ What happens over the rate depends on the request:
   message has the seconds to wait.
 - A `Ready` on a worker stream is not refused. The server holds it until the
   tenant may claim again, so the workers get their tasks more slowly.
-- A webhook that says that a queue has tasks is dropped. The one with the result
-  of a task waits.
+- A webhook that says that a queue has tasks is dropped. The one that says how a
+  task has [ended](callbacks.md) waits.
 
 Nothing else is limited. A worker can always send a heartbeat, a nack or a
 result for a task that it holds. Reads and the tasks that a schedule creates by
@@ -213,6 +213,8 @@ refused like any other create.
 | The header `X-Request-Id` | 128 bytes. The server gives the request another ID if it is longer | none |
 | A page of a task listing | 500 tasks | `400 invalid_request` |
 | A page of the list of the queues | 500 queues | `400 invalid_request` |
+| A page of the [callbacks](callbacks.md#callbacks-that-did-not-arrive) | 500 callbacks | `400 invalid_request` |
+| [Result callbacks](callbacks.md#many-receivers-and-slow-ones) that a node delivers at the same time | 256, and 64 to one host and port. Each holds its event in memory, which is as large as the result | none: the others wait in the store |
 | What a listing with a `metadata` filter reads | The page ends after 5,000 tasks, however few of them match, and has a `nextCursor` | none |
 | What a listing of `completed`, `failed` or `cancelled` tasks looks at | The page ends after 10,000 finished tasks of a shard, however few of them have that status, and has a `nextCursor` | none |
 | A page of the [topics](../README.md#list-the-topics) or the [schedules](schedules.md#list-the-schedules) of a tenant | 500 topics or schedules | `400 invalid_request` |
