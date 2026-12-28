@@ -150,7 +150,8 @@ a little before that, and longer each time: a node that does not lead answers
 this.
 
 A node that stops, or was removed from its cluster, sends a `Drain` once on every
-stream. It gives a worker no more tasks then, and answers no `Ready`. It takes and
+stream. When it stops, the producers get it after the last worker has left. The node
+gives a worker no more tasks then, and answers no `Ready`. It takes and
 answers everything else, so finish what you have, close your side of the stream when
 the last ack has come, and open another one, which goes to another node behind a load
 balancer. The node ends the stream when nothing is open any more, and at the latest

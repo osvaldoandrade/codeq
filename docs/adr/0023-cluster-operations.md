@@ -161,6 +161,10 @@ Amendment (2026-12-28), from the work on it (#786). The guide for operators is
   what a loop does as the leader and records afterwards, the next leader would do a
   second time. And the node waits for the administrative requests under way, for five
   seconds at most, because only the leader can write their records in the audit trail.
+- *The workers leave first and the producers after them.* A create on a stream is passed
+  on to nobody either. If the producers were sent away together with the workers, one
+  long task on a stream would keep all of them from creating until it has ended: the node
+  that stops takes no more creates then, and no other one leads yet.
 - *HTTP goes on for five seconds after the signal.* Load balancers and the Services of
   Kubernetes need that long to notice that a node is not ready. The node passes on
   what they send it. This is no setting: a balancer that needs longer can probe more
@@ -173,8 +177,9 @@ Amendment (2026-12-28), from the work on it (#786). The guide for operators is
   has written nothing then. The node that hands over holds such a write until the term
   changes. The one that got it over HTTP holds it until it knows the next leader, for
   up to two seconds ([ADR 0003](0003-binding-scoped-tokens.md#leader-forwarding-platform-adr-0022-c15)). This
-  also covers most elections after a node was lost.
-- *The grace period is divided from its end.* The steps after the streams have the last
+  also covers most elections after a node was lost. A node that has no address of
+  another one passes nothing on, so it refuses the write at once.
+- *The grace period is divided from its end.* The steps after the workers have the last
   15 seconds, or half of a period below 30 seconds, and each has a limit of its own. So
   a longer period gives the workers more time and nothing else.
 - *A node that was removed from the cluster ends its streams with the same event.*

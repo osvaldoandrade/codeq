@@ -84,7 +84,8 @@ func clientsOnStreams(t *testing.T, n *versionNode) (awaitEnd func()) {
 }
 
 // TestTheStreamsOfANodeThatStops end without a loss. What a worker reports on its stream
-// only a leader can store, so the node keeps its shards until the worker has reported.
+// only a leader can store, so the node keeps its shards until the worker has reported. No
+// other node takes a create on a stream until then, so this one goes on taking them.
 func TestTheStreamsOfANodeThatStops(t *testing.T) {
 	const shards = 2
 	c, _ := startSharded(t, shards, withBothStreams(t))
@@ -110,14 +111,20 @@ func TestTheStreamsOfANodeThatStops(t *testing.T) {
 
 	began, stopped := time.Now(), make(chan struct{})
 	go func() { c.drain(leader); close(stopped) }()
-	for err == nil {
-		var id string
-		if id, err = create("ARCHIVE"); err == nil {
-			kept[id] = domain.StatusPending
+	createUntil := func(enough func(created int) bool) (err error) {
+		for created := 0; err == nil && !enough(created); created++ {
+			var id string
+			if id, err = create("ARCHIVE"); err == nil {
+				kept[id] = domain.StatusPending
+			}
 		}
+		return err
 	}
-	if !errors.Is(err, producerclient.ErrDraining) {
-		t.Errorf("after %d creates the producer got %v, want ErrDraining", len(kept), err)
+	told, leave := leader.app.drain.workers.notice.Join()
+	leave()
+	<-told.Given()
+	if err := createUntil(func(created int) bool { return created == 20 }); err != nil {
+		t.Errorf("a create while the worker finishes its task: %v", err)
 	}
 	select {
 	case <-stopped:
@@ -125,6 +132,9 @@ func TestTheStreamsOfANodeThatStops(t *testing.T) {
 	default:
 	}
 	close(finish)
+	if err := createUntil(func(int) bool { return false }); !errors.Is(err, producerclient.ErrDraining) {
+		t.Errorf("after %d creates the producer got %v, want ErrDraining", len(kept), err)
+	}
 	if err := <-ran; !errors.Is(err, workerclient.ErrDraining) || status.Code(err) != codes.Unknown {
 		t.Errorf("Run = %v, want ErrDraining and nothing else", err)
 	}

@@ -117,7 +117,7 @@ func (rt *pebbleRuntime) endStreamsOfARemovedNode(now membership.Standing, strea
 		switch {
 		case handle == nil:
 		case now == membership.Removed:
-			handle.notice.Give(deadlinesOf(time.Now(), rt.cfg.Shutdown.GracePeriod()).streams)
+			handle.notice.Give(deadlinesOf(time.Now(), rt.cfg.Shutdown.GracePeriod()).workers)
 		case now == membership.Voter:
 			handle.notice.Renew()
 		}

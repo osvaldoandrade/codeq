@@ -102,8 +102,9 @@ and ends:
 
 1. It is not ready any more. `/readyz` and `/healthz` answer `503` with the status
    `draining`, and `/livez` goes on with `200`.
-2. It tells the workers and producers on its streams to leave. The workers get no new
-   tasks. They finish the ones that they have, and the node stores the results.
+2. It tells the workers on its streams to leave. They get no new tasks, finish the ones
+   that they have, and the node stores the results. The producers on its streams go on
+   until then, because no other node takes their tasks yet, and leave after the workers.
 3. It hands out no tasks over HTTP either: a claim that waits gets an empty answer. A
    [backup](recovery.md#take-a-backup) that it sends breaks off. For an administrative
    request it waits, for five seconds at most. Then another node takes over every shard
@@ -128,7 +129,7 @@ acknowledged. The tasks of its workers may run again.
 | `shutdown.gracePeriodSeconds` | `SHUTDOWN_GRACE_PERIOD_SECONDS` | `30` | How long all of this takes at most, 1 to 3600 seconds |
 
 **Set it to the time that your longest task on a stream takes, plus 15 seconds.** The
-last 15 seconds belong to the steps after the streams, or the second half of a grace
+last 15 seconds belong to the steps after that, or the second half of a grace
 period below 30 seconds. A worker that has not finished by then loses its stream, and
 its task runs again when the lease is over.
 
@@ -146,7 +147,7 @@ The log has a line for every step, with the `event` `codeq_drain`, the name of t
 | `step` | The message begins with | What to do |
 |---|---|---|
 | `streams` | `the time was over before all workers had left` | Raise the grace period, or make the tasks shorter. `workersCut` says how many workers it was. |
-| `streams` | `the time was over before all producers had left` | Update the producers. A client from before v0.8.0 does not understand that it is to leave, and goes on creating until its stream is cut. Every create that it got an answer to is stored. |
+| `streams` | `the time was over before all producers had left` | Update the producers. A client from before v0.8.0 does not understand that it is to leave, and goes on creating until its stream is cut, five seconds after the workers have left. Every create that it got an answer to is stored. |
 | `handover` | `no other node could take over all shards of this one` | `err` says why. The other nodes elect a leader when this one is gone, and the shards take no writes for a second or two until then. [Look at the members](#see-the-members) before you stop the next node. |
 
 ## Add a node
