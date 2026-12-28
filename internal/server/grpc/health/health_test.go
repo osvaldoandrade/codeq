@@ -81,9 +81,13 @@ func (l *listener) is(want healthgrpc.HealthCheckResponse_ServingStatus, service
 	}
 }
 
+// watch opens a Watch that ends after a day. Without an end, a server that is silent
+// where it should speak would hang the test: a Watch ticks, so fake time never stops.
 func (l *listener) watch(name string) healthgrpc.Health_WatchClient {
 	l.t.Helper()
-	stream, err := l.Watch(l.t.Context(), &healthgrpc.HealthCheckRequest{Service: name})
+	ctx, cancel := context.WithTimeout(l.t.Context(), 24*time.Hour)
+	l.t.Cleanup(cancel)
+	stream, err := l.Watch(ctx, &healthgrpc.HealthCheckRequest{Service: name})
 	if err != nil {
 		l.t.Fatal(err)
 	}
