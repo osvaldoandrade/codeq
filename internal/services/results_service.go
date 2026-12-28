@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -104,8 +102,11 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 			return nil, refused(span, domain.ErrInvalidRequest.Withf("artifact %q: 'contentBase64' is not valid base64", u.Name))
 		}
 	}
+	if err := fileAndDirectory(uploads); err != nil {
+		return nil, refused(span, err)
+	}
 
-	if err := s.storeUploads(taskCtx, uploads, outs); err != nil {
+	if err := s.storeUploads(taskCtx, oneForEachFile(uploads), outs); err != nil {
 		span.RecordError(err)
 		return nil, refused(span, err)
 	}
@@ -167,7 +168,7 @@ var (
 // upload is an inline artifact, whose content is stored before the result.
 type upload struct {
 	domain.ArtifactIn
-	place   int // of the artifact in the result
+	places  []int // of the artifact in the result, several when it is there again
 	path    string
 	content []byte
 }
@@ -181,7 +182,7 @@ func keptArtifacts(artifacts []domain.ArtifactIn) (kept []domain.ArtifactOut, in
 			continue
 		}
 		if a.URL == "" {
-			inline = append(inline, upload{ArtifactIn: a, place: len(kept)})
+			inline = append(inline, upload{ArtifactIn: a, places: []int{len(kept)}})
 		}
 		kept = append(kept, domain.ArtifactOut{Name: a.Name, URL: a.URL})
 	}
@@ -212,23 +213,13 @@ func (s *resultsService) storeUploads(ctx context.Context, uploads []upload, kep
 				mu.Unlock()
 				return
 			}
-			kept[u.place].URL = url
+			for _, place := range u.places {
+				kept[place].URL = url
+			}
 		})
 	}
 	running.Wait()
 	return failure
-}
-
-// artifactPath returns where the content of an inline artifact is stored, in the
-// directory of its result. The name is cleaned, so /log.txt and ./log.txt are both
-// log.txt there. A name that leaves the directory, that is empty then or that no
-// file can have is refused.
-func artifactPath(taskID, name string) (string, error) {
-	inside := path.Join(".", name) // relative, so that a leading ".." stays visible
-	if _, err := filepath.Localize(inside); err != nil || inside == "." {
-		return "", domain.ErrInvalidRequest.Withf("artifact %q: invalid 'name' (use a path that stays with the result, like logs/out.txt)", name)
-	}
-	return "results/" + taskID + "/" + inside, nil
 }
 
 // validateOutcome checks that a result carries what its status requires, and
