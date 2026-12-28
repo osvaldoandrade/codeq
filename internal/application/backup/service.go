@@ -57,6 +57,10 @@ type Options struct {
 	CreatedBy archive.Build
 	// DataFormat is the format of the data directory of this node.
 	DataFormat int
+	// Announce puts the backup that ctx asks for on record (auditapp.Trail). It
+	// runs before anything leaves this node, and a backup that it fails for is
+	// not sent. Nil keeps no record.
+	Announce func(ctx context.Context) error
 	// VolumeFull reports whether the data volume is so full that it takes no
 	// new tasks. A backup would keep the space from coming back. Nil is never.
 	VolumeFull func() bool
@@ -79,6 +83,9 @@ type Service struct {
 // NewService returns the service of a node. When server ends, a backup in
 // progress ends too and no other begins.
 func NewService(server context.Context, opts Options) *Service {
+	if opts.Announce == nil {
+		opts.Announce = func(context.Context) error { return nil }
+	}
 	if opts.VolumeFull == nil {
 		opts.VolumeFull = func() bool { return false }
 	}
@@ -130,6 +137,9 @@ func (e *SplitError) describe() *domain.Error {
 
 // Begin captures the whole cluster for the caller by. It fails before anything
 // is captured when this node does not lead every shard.
+//
+// The backup is on record once Begin returns. The record is made after the
+// capture, so the backup does not hold a record of itself without its end.
 func (s *Service) Begin(ctx context.Context, by string) (*Backup, error) {
 	if err := s.enter(); err != nil {
 		return nil, err
@@ -138,6 +148,10 @@ func (s *Service) Begin(ctx context.Context, by string) (*Backup, error) {
 	if err := b.capture(ctx); err != nil {
 		b.Close()
 		return nil, err
+	}
+	if err := s.opts.Announce(ctx); err != nil {
+		b.Close()
+		return nil, fmt.Errorf("put the backup on record: %w", err)
 	}
 	s.opts.Logger.Info("backup started", "event", "codeq_backup_started", "clusterId", b.manifest.ClusterID, "shards", len(b.views), "by", by)
 	return b, nil

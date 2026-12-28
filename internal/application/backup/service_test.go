@@ -16,6 +16,7 @@ import (
 	"github.com/cockroachdb/pebble/vfs"
 
 	"github.com/osvaldoandrade/codeq/internal/archive"
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/storage/statecopy"
 	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
@@ -75,8 +76,10 @@ type fixture struct {
 	shards []*fakeShard
 	events []string
 	full   bool
-	stop   context.CancelFunc
-	log    bytes.Buffer
+	// unwritable is why no backup can be put on record, if there is a reason.
+	unwritable error
+	stop       context.CancelFunc
+	log        bytes.Buffer
 }
 
 // newFixture is a node that leads two shards, with entries of 1 KiB in each.
@@ -88,6 +91,7 @@ func newFixture(t *testing.T, entries int) *fixture {
 	f.stop = stop
 	opts := Options{
 		CreatedBy: archive.Build{Version: "v0.8.0"}, DataFormat: 1,
+		Announce:   func(context.Context) error { f.events = append(f.events, "announce"); return f.unwritable },
 		VolumeFull: func() bool { return f.full },
 		Now:        func() time.Time { return captured },
 		Logger:     slog.New(slog.NewTextHandler(&f.log, nil)),
@@ -142,6 +146,18 @@ func (f *fixture) refused(t *testing.T, want error) {
 	}
 }
 
+// onRecord returns the context of a request that is in the audit trail, and what the
+// trail says about it at the end: the outcome and how many bytes were sent. The
+// request was answered with a success, like every one that a backup was sent to.
+func onRecord() (ctx context.Context, end func() (outcome audit.Outcome, sent int)) {
+	entry := audit.Open(audit.Subject{Action: audit.ClusterBackup}, true, time.Now)
+	return audit.NewContext(context.Background(), entry), func() (audit.Outcome, int) {
+		r, _ := entry.Close(audit.Answer{})
+		sent, _ := r.Detail[audit.DetailBytes].(int)
+		return r.Outcome, sent
+	}
+}
+
 func TestABackupHoldsWhatWasThereWhenItBegan(t *testing.T) {
 	f := newFixture(t, 100)
 	b := f.begin(t)
@@ -152,11 +168,15 @@ func TestABackupHoldsWhatWasThereWhenItBegan(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := b.Send(context.Background(), &out); err != nil {
+	ctx, outcome := onRecord()
+	if err := b.Send(ctx, &out); err != nil {
 		t.Fatal(err)
 	}
 	b.Close()
 	b.Close() // the second time does nothing
+	if got, sent := outcome(); got != audit.Succeeded || sent != out.Len() {
+		t.Fatalf("the audit trail says %q after %d bytes, and %d were sent", got, sent, out.Len())
+	}
 
 	keys := map[int][]string{}
 	m, err := archive.Read(t.Context(), &out, func(shard int, entries statestream.Entries) error {
@@ -185,9 +205,9 @@ func TestABackupHoldsWhatWasThereWhenItBegan(t *testing.T) {
 			t.Fatalf("shard %+v", s)
 		}
 	}
-	// Every shard is captured before one is sent, and none is held longer than
-	// it takes to send it.
-	want := []string{"capture 0", "capture 1", "send 0", "close 0", "send 1", "close 1"}
+	// Every shard is captured before the backup is on record, and it is on record
+	// before anything is sent. No shard is held longer than it takes to send it.
+	want := []string{"capture 0", "capture 1", "announce", "send 0", "close 0", "send 1", "close 1"}
 	if !slices.Equal(f.events, want) {
 		t.Fatalf("the backup went %v, want %v", f.events, want)
 	}
@@ -202,7 +222,8 @@ func TestANodeTakesOneBackupAtATime(t *testing.T) {
 	f.refused(t, domain.ErrBackupInProgress)
 	first.Close()
 	f.begin(t).Close()
-	if want := []string{"capture 0", "capture 1", "close 0", "close 1"}; !slices.Equal(f.events, append(want, want...)) {
+	// The one that is refused is not announced: the trail says that by itself.
+	if want := []string{"capture 0", "capture 1", "announce", "close 0", "close 1"}; !slices.Equal(f.events, append(want, want...)) {
 		t.Fatalf("the backups went %v", f.events)
 	}
 }
@@ -240,6 +261,9 @@ func TestABackupThatCannotBeginLeavesNothingBehind(t *testing.T) {
 	f.full = true
 	f.refused(t, domain.ErrStorageCapacity)
 	f.full = false
+	f.unwritable = domain.ErrOutcomeUnknown
+	f.refused(t, domain.ErrOutcomeUnknown)
+	f.unwritable = nil
 	f.begin(t).Close()
 }
 
@@ -272,11 +296,15 @@ func TestABackupEndsEarly(t *testing.T) {
 			f := newFixture(t, 3_000)
 			b := f.begin(t)
 			defer b.Close()
-			ctx, client := context.WithCancel(context.Background())
+			audited, outcome := onRecord()
+			ctx, client := context.WithCancel(audited)
 			defer client()
 			w := &stepWriter{after: 1 << 20, then: func() { tc.then(f, client) }}
 			if err := b.Send(ctx, w); !errors.Is(err, tc.want) {
 				t.Fatalf("Send = %v, want %v", err, tc.want)
+			}
+			if got, sent := outcome(); got != audit.Partial || sent < 1<<20 {
+				t.Fatalf("the audit trail says %q after %d bytes", got, sent)
 			}
 			// The first shard alone has more, and nobody waits for the rest.
 			if w.after < -pieceSize {

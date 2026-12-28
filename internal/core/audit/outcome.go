@@ -36,7 +36,11 @@ func (e *Entry) Close(answer Answer) (Record, Verdict) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	outcome, told := e.outcome(endingOf(answer))
+	end := endingOf(answer)
+	if e.interrupted {
+		end = stopped
+	}
+	outcome, told := e.outcome(end)
 	if !told {
 		return Record{}, Silent
 	}
@@ -74,8 +78,8 @@ func (e *Entry) outcome(end ending) (Outcome, bool) {
 		return Unknown, true
 	case end == done:
 		return Succeeded, !e.counted || e.changes > 0
-	default: // it stopped on the way, and says so if it had changed something
-		return Partial, e.changes > 0
+	default: // it stopped on the way, and says so if anything came of it
+		return Partial, e.changes > 0 || e.announced
 	}
 }
 

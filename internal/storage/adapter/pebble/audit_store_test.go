@@ -567,6 +567,33 @@ func TestABulkActionCountsEveryShard(t *testing.T) {
 	}
 }
 
+// How an announced action ended goes over its record, wherever that is. Another
+// shard must not take it when this node does not lead that one any more: the trail
+// would have two records of one action, and they contradict each other.
+func TestAppendReplacesTheRecordOfAnAnnouncedAction(t *testing.T) {
+	first, second := openTestDB(t), openTestDB(t)
+	record := audit.Record{ID: "r", TenantID: "acme", At: testNow, Action: audit.ClusterBackup, Outcome: audit.Unknown}
+	if err := NewAuditStore(second).Append(record); err != nil {
+		t.Fatal(err)
+	}
+	both := NewAuditStore(first, second)
+	record.Outcome = audit.Partial
+	if err := both.Append(record); err != nil {
+		t.Fatal(err)
+	}
+	if got := wholeTrail(t, first, second); len(got) != 1 || got[0].Outcome != audit.Partial {
+		t.Fatalf("the trail has %+v, want one record with the outcome partial", got)
+	}
+	second.AttachReplicator(followerReplicator{})
+	record.Outcome = audit.Succeeded
+	if err := both.Append(record); !errors.Is(err, ErrNotLeader) {
+		t.Fatalf("append for a shard that another node leads: %v, want a not-leader error", err)
+	}
+	if got := wholeTrail(t, first, second); len(got) != 1 || got[0].Outcome != audit.Partial {
+		t.Fatalf("the trail has %+v after an append that failed", got)
+	}
+}
+
 func TestAppendKeepsTheReasonOfAFailure(t *testing.T) {
 	db := openTestDB(t)
 	db.AttachReplicator(&failingReplicator{err: fmt.Errorf("replicate: %w", domain.ErrOutcomeUnknown), leadsAfter: true})

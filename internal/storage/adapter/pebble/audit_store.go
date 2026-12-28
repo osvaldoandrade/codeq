@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -124,13 +125,21 @@ func NewAuditStore(shards ...*DB) *AuditStore {
 // Append writes a record that came with no batch. It goes to the first shard
 // that this node leads. A node that leads none cannot keep a record: it only
 // refuses actions, and sends the others to a leader.
+//
+// How an announced action ended goes over its record, in the shard that has it.
+// When this node does not lead that shard any more, Append fails: in another
+// shard it would be a second record that contradicts the first.
 func (s *AuditStore) Append(record audit.Record) error {
 	payload, err := json.Marshal(record)
 	if err != nil {
 		return fmt.Errorf("encode audit record: %w", err)
 	}
 	key := auditKey(record)
-	for _, shard := range s.shards {
+	shards, err := s.placesFor(key)
+	if err != nil {
+		return fmt.Errorf("look for the audit record: %w", err)
+	}
+	for _, shard := range shards {
 		if err = shard.Set(key, payload); !isNotLeader(err) {
 			break
 		}
@@ -139,6 +148,20 @@ func (s *AuditStore) Append(record audit.Record) error {
 		return fmt.Errorf("append audit record: %w", err)
 	}
 	return nil
+}
+
+// placesFor returns the shards that can take the record under key: the one that
+// has it, or else all of them.
+func (s *AuditStore) placesFor(key []byte) ([]*DB, error) {
+	for i, shard := range s.shards {
+		switch _, err := shard.Get(key); {
+		case err == nil:
+			return s.shards[i : i+1], nil
+		case !errors.Is(err, ErrNotFound):
+			return nil, err
+		}
+	}
+	return s.shards, nil
 }
 
 // ---------- reading ----------

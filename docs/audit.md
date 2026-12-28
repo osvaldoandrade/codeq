@@ -99,14 +99,16 @@ there.
 | `cluster.member_add` | `POST /v1/codeq/admin/cluster/members` | The node | Its `raftAddr`, and `groups`, the number of shard groups in which the request changed something |
 | `cluster.member_remove` | `DELETE /v1/codeq/admin/cluster/members/{id}` | The node | `force`, `groups` as above, and `planned` when the node that was asked goes on without the member [at its next start](cluster-operations.md#when-the-quorum-is-lost-for-good) |
 | `cluster.transfer` | `POST /v1/codeq/admin/cluster/transfer` | The node that leads now | `groups` as above |
+| `cluster.backup` | `POST /v1/codeq/admin/cluster/backup` | Empty: it is for every tenant | `bytes`, how much of the [backup](recovery.md) was sent |
 
 Producers cancel their own tasks with the same request, and that leaves no record.
 Only a cancel by an administrator, or by a token with `codeq:tasks:cancel`, is an
 action here. A `status` of `IN_PROGRESS` means that a worker had the task: it was
 told, and [decides how the task ends](../README.md#cancel-a-task).
 
-The three actions on the [cluster](cluster-operations.md) are about no tenant. Their
-records are in the trail of the tenant whose token asked for them.
+The four actions on the [cluster](cluster-operations.md) are about no tenant, and a
+[backup](recovery.md) holds the data of every tenant. Their records are in the trail
+of the tenant whose token asked for them. `allTenants=true` finds them in any case.
 
 Later releases add actions. A name keeps its spelling and its meaning.
 
@@ -116,8 +118,8 @@ Later releases add actions. A name keeps its spelling and its meaning.
 |---|---|
 | `succeeded` | The action changed something |
 | `refused` | A rule of codeQ refused the action, for example because a worker holds the task. `code` says which one |
-| `partial` | A purge, a cleanup, a requeue of a dead-letter queue or a change of the cluster works in steps, and one of them failed. `detail` counts what the steps before it did. A request that goes on from there has a record of its own |
-| `unknown` | The client got `outcome_unknown`. `detail` counts what is known to be done |
+| `partial` | A purge, a cleanup, a requeue of a dead-letter queue or a change of the cluster works in steps, and one of them failed. `detail` counts what the steps before it did. A request that goes on from there has a record of its own. Or a backup ended before all of it was sent, and `detail` says how much was |
+| `unknown` | The client got `outcome_unknown`. `detail` counts what is known to be done. Or a backup is being sent, or its node was lost before the end |
 
 These leave none:
 
@@ -150,6 +152,11 @@ logs the whole record as an error and counts it in
 
 That is always so for `planned`: the cluster has lost its quorum then, and nobody can
 write to it. Such a record is only in the log of the node that you asked.
+
+Nobody can take back a backup that has left the cluster, so its record comes
+first: it is written before the first byte is sent, and nothing is sent when that
+fails. At its end the same record gets the outcome. `at` is when the backup began,
+and a backup does not hold the record of itself.
 
 Every record is also one line in the log of the node that ran the action, at the
 level `info` and with `"event":"codeq_audit"`.

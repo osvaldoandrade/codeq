@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/archive"
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
@@ -131,6 +132,7 @@ func (l *producers) before(at time.Time) []string {
 type backupAnswer struct {
 	status      int
 	contentType string
+	requestID   string
 	body        io.ReadCloser
 }
 
@@ -147,7 +149,7 @@ func askForBackup(t *testing.T, n *versionNode) backupAnswer {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = resp.Body.Close() })
-	return backupAnswer{status: resp.StatusCode, contentType: resp.Header.Get("Content-Type"), body: resp.Body}
+	return backupAnswer{status: resp.StatusCode, contentType: resp.Header.Get("Content-Type"), requestID: resp.Header.Get("X-Request-Id"), body: resp.Body}
 }
 
 // refusedBackup asks for a backup that n refuses, and returns the answer.
@@ -282,6 +284,107 @@ func fill(t *testing.T, leader *versionNode, size int) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// backupRecords returns what the audit trail of a node says about backups, the newest
+// record first.
+func backupRecords(t *testing.T, n *versionNode) []audit.Record {
+	t.Helper()
+	var page audit.Page
+	path := pathAudit + "?allTenants=true&action=" + string(audit.ClusterBackup)
+	if status, body := doJSON(t, context.Background(), http.MethodGet, n.server.URL+path, fwdToken, nil, &page); status != http.StatusOK {
+		t.Fatalf("read the audit trail of %s: %d %s", n.id, status, body)
+	}
+	return page.Records
+}
+
+// Nobody can take back a backup that has left the cluster. So its record is written
+// before the first byte is sent, and says in the end whether all of it was, or how
+// much. It is one record, on every node, also for a request that a follower passed on
+// and for a client that left in the middle.
+func TestABackupIsOnRecordBeforeItIsSent(t *testing.T) {
+	c := newVersionCluster(t)
+	leader := c.startOperated(2)
+	fill(t, leader, 40<<20)
+	var follower *versionNode
+	for _, n := range c.nodes {
+		if n != leader {
+			follower = n
+		}
+	}
+	expect := func(records []audit.Record, i int, answer backupAnswer, outcome audit.Outcome, code string) audit.Record {
+		t.Helper()
+		if len(records) <= i {
+			t.Fatalf("the trail has %+v, want another record", records)
+		}
+		r := records[i]
+		if r.Outcome != outcome || r.Code != code || r.RequestID != answer.requestID || r.RequestID == "" ||
+			r.Actor != "operator" || r.TenantID != "dev-tenant" || r.Target != "" {
+			t.Fatalf("record %+v, want %s %q for the request %s", r, outcome, code, answer.requestID)
+		}
+		return r
+	}
+
+	left := askForBackup(t, follower)
+	if _, err := io.ReadFull(left.body, make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	begun := expect(backupRecords(t, leader), 0, left, audit.Unknown, "")
+	second := askForBackup(t, leader)
+	expect(backupRecords(t, leader), 0, second, audit.Refused, domain.ErrBackupInProgress.Code)
+	_ = left.body.Close()
+	var records []audit.Record
+	wait.Until(t, wait.DefaultTimeout, "the record of the backup whose client left to have an end", func() bool {
+		records = backupRecords(t, leader)
+		return len(records) == 2 && records[1].Outcome != audit.Unknown
+	})
+	ended := expect(records, 1, left, audit.Partial, "")
+	if sent, _ := ended.Detail[audit.DetailBytes].(float64); sent < 1 || sent >= 40<<20 || ended.ID != begun.ID || !ended.At.Equal(begun.At) {
+		t.Fatalf("the backup began as %+v and ended as %+v", begun, ended)
+	}
+
+	whole := askForBackup(t, follower)
+	counted := &countingReader{r: whole.body}
+	got := readArchive(t, counted)
+	wait.Until(t, wait.DefaultTimeout, "every node to have the record of the whole backup", func() bool {
+		for _, n := range c.nodes {
+			if records = backupRecords(t, n); len(records) != 3 || records[0].Outcome == audit.Unknown {
+				return false
+			}
+		}
+		return true
+	})
+	last := expect(records, 0, whole, audit.Succeeded, "")
+	if sent, _ := last.Detail[audit.DetailBytes].(float64); int64(sent) != counted.n {
+		t.Fatalf("the trail counts %v bytes, and the client got %d", last.Detail[audit.DetailBytes], counted.n)
+	}
+	// The backup has the records of those before it, and none of itself.
+	if !got.hasRecord(ended) || got.hasRecord(last) {
+		t.Fatalf("the backup has the record of the one before: %t, of itself: %t", got.hasRecord(ended), got.hasRecord(last))
+	}
+}
+
+func (c content) hasRecord(r audit.Record) bool {
+	for _, keys := range c.keys {
+		for key := range keys {
+			if strings.HasPrefix(key, statestream.Prefix+"admin/audit/") && strings.HasSuffix(key, "/"+r.ID) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// countingReader counts what is read.
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
 }
 
 // A client that does not read its backup holds up nobody but the next backup,

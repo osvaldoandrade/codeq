@@ -13,7 +13,8 @@ import (
 
 // Store keeps the records.
 type Store interface {
-	// Append writes the record of an action that no batch carried.
+	// Append writes the record of an action that no batch carried. The record
+	// of an action that was announced replaces the one that is there.
 	Append(record audit.Record) error
 	// List returns one page. A cursor that no page gave fails with
 	// domain.ErrInvalidCursor.
@@ -57,6 +58,12 @@ func (u unavailable) List(context.Context, audit.Query) (audit.Page, error) {
 // Open starts the entry of an action that is about to run.
 func (t *Trail) Open(subject audit.Subject) *audit.Entry {
 	return audit.Open(subject, t.kept(), t.now)
+}
+
+// Announce writes the record of the action that ctx belongs to before the action
+// takes effect (audit.Entry.Announce). When it fails, the action must not go on.
+func (t *Trail) Announce(ctx context.Context) error {
+	return audit.FromContext(ctx).Announce(t.store.Append)
 }
 
 // Finish writes what became of an action, now that its request was answered. A

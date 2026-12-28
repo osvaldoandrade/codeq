@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/archive"
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -59,13 +60,17 @@ func (b *Backup) capture(ctx context.Context) error {
 func (b *Backup) Manifest() archive.Manifest { return b.manifest }
 
 // Send writes the archive to w. After an error w has an archive without its
-// end, which nobody takes for a whole one.
+// end, which nobody takes for a whole one. The audit entry of ctx learns how much
+// was sent, and whether that was all.
 func (b *Backup) Send(ctx context.Context, w io.Writer) error {
 	log := b.service.opts.Logger.With("clusterId", b.manifest.ClusterID)
 	out := &checkedWriter{w: w, check: func() error { return errors.Join(ctx.Err(), b.service.interrupted()) }}
 	sent, err := archive.Write(out, b.manifest, b.sendShard)
 	took := b.service.opts.Now().Sub(b.began)
+	entry := audit.FromContext(ctx)
+	entry.Count(audit.DetailBytes, int(out.written))
 	if err != nil {
+		entry.Interrupted()
 		log.Warn("backup ended early", "event", "codeq_backup_failed", "err", err, "sentBytes", out.written, "durationMs", took.Milliseconds())
 		return err
 	}

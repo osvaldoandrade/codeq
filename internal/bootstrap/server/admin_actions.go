@@ -27,6 +27,7 @@ var adminActions = audithttp.Actions{
 	"/v1/codeq/admin/tasks/:id/requeue":           {http.MethodPost: audit.TaskRequeue},
 	"/v1/codeq/admin/tasks/cleanup":               {http.MethodPost: audit.TaskCleanup},
 	"/v1/codeq/admin/queues/:command/dlq/requeue": {http.MethodPost: audit.DLQRequeue},
+	"/v1/codeq/admin/cluster/backup":              {http.MethodPost: audit.ClusterBackup},
 	"/v1/codeq/admin/cluster/members":             {http.MethodPost: audit.ClusterMemberAdd},
 	"/v1/codeq/admin/cluster/members/:id":         {http.MethodDelete: audit.ClusterMemberRemove},
 	"/v1/codeq/admin/cluster/transfer":            {http.MethodPost: audit.ClusterTransfer},

@@ -32,6 +32,7 @@ var (
 	ClusterMemberAdd    = declare("cluster.member_add")
 	ClusterMemberRemove = declare("cluster.member_remove")
 	ClusterTransfer     = declare("cluster.transfer")
+	ClusterBackup       = declare("cluster.backup")
 )
 
 // actions holds every action in the order they are declared.
@@ -54,11 +55,12 @@ const (
 	// Refused says that a rule of the server refused the action and nothing
 	// changed.
 	Refused Outcome = "refused"
-	// Partial says that an action which takes several commits ended after some
-	// of them. The detail counts what they changed.
+	// Partial says that an action which takes several steps ended after some of
+	// them. The detail counts what they did.
 	Partial Outcome = "partial"
 	// Unknown says that a write of the action may or may not have been
-	// applied. The detail counts what is known to have changed.
+	// applied. The detail counts what is known to have changed. An action that
+	// was announced also has it until it ends.
 	Unknown Outcome = "unknown"
 )
 
@@ -128,6 +130,8 @@ const (
 	// DetailPlanned says that a node goes on without the member when it starts
 	// the next time.
 	DetailPlanned = "planned"
+	// DetailBytes is how much of a backup was sent.
+	DetailBytes = "bytes"
 )
 
 // Bounds of the texts of a record, in characters. A path and a request ID come
