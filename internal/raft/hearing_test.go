@@ -13,6 +13,7 @@ import (
 
 	hraft "github.com/hashicorp/raft"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/pki"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
@@ -348,17 +349,53 @@ func TestAJoiningNodeBecomesAMember(t *testing.T) {
 }
 
 // Without a shared listener a group has one of its own, on an address that the
-// others can reach. Until the node is admitted it hangs up on them.
+// others can reach. Until the node is admitted it hangs up on them, and in a
+// cluster with certificates it asks for one from the first connection on.
 func TestTheListenerOfAJoiningNode(t *testing.T) {
 	t.Parallel()
-	d := &DB{cfg: Config{BindAddr: "127.0.0.1:0", Waiting: true}}
-	trans, err := openHearing(d.cfg, &d.hearing)
-	if err != nil {
-		t.Fatal(err)
+	for name, security := range map[string]*Security{
+		"in plaintext":      nil,
+		"with certificates": newSecurity(t, pki.NewCA(t, "cluster"), io.Discard),
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := &DB{cfg: Config{BindAddr: "127.0.0.1:0", Security: security, Waiting: true}}
+			trans, err := openHearing(d.cfg, &d.hearing)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = trans.Close() }()
+			expectHangUp(t, string(trans.LocalAddr()))
+
+			d.Admit(1)
+			ask := func(security *Security) error {
+				t.Helper()
+				other, err := openTransport(Config{BindAddr: "127.0.0.1:0", Security: security})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = other.Close() }()
+				return other.TimeoutNow("n1", trans.LocalAddr(), &hraft.TimeoutNowRequest{}, &hraft.TimeoutNowResponse{})
+			}
+			if err := ask(security); !says(err, errNoElections) {
+				t.Errorf("a request of a member: %v", err)
+			}
+			if err := ask(nil); security != nil && (err == nil || says(err, errNoElections)) {
+				t.Errorf("a request without a certificate was heard: %v", err)
+			}
+			for _, addr := range []string{string(trans.LocalAddr()), "0.0.0.0:0"} {
+				if _, err := openHearing(Config{BindAddr: addr, Security: security, Waiting: true}, &hearing{}); err == nil {
+					t.Errorf("a group listens on %s", addr)
+				}
+			}
+		})
 	}
-	defer func() { _ = trans.Close() }()
-	own := string(trans.LocalAddr())
-	conn, err := net.Dial("tcp", own)
+}
+
+// expectHangUp fails unless whoever listens on addr closes a connection without a
+// word.
+func expectHangUp(t *testing.T, addr string) {
+	t.Helper()
+	conn, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,20 +406,5 @@ func TestTheListenerOfAJoiningNode(t *testing.T) {
 	var timeout net.Error
 	if _, err := conn.Read(make([]byte, 1)); err == nil || errors.As(err, &timeout) && timeout.Timeout() {
 		t.Errorf("the connection to a node that waits: %v, want that it is closed", err)
-	}
-
-	d.Admit(1)
-	other, err := openTransport(Config{BindAddr: "127.0.0.1:0"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = other.Close() }()
-	if err := other.TimeoutNow("n1", trans.LocalAddr(), &hraft.TimeoutNowRequest{}, &hraft.TimeoutNowResponse{}); !says(err, errNoElections) {
-		t.Errorf("a request over TCP: %v", err)
-	}
-	for _, addr := range []string{own, "0.0.0.0:0"} {
-		if _, err := openHearing(Config{BindAddr: addr, Waiting: true}, &hearing{}); err == nil {
-			t.Errorf("a group listens on %s", addr)
-		}
 	}
 }

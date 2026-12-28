@@ -57,7 +57,7 @@ func openHearing(cfg Config, h *hearing) (networkTransport, error) {
 	if cfg.Waiting {
 		if cfg.StreamLayer == nil {
 			var err error
-			if cfg.StreamLayer, err = listenTCP(cfg.BindAddr); err != nil {
+			if cfg.StreamLayer, err = listen(cfg); err != nil {
 				return nil, fmt.Errorf("tcp transport: %w", err)
 			}
 		}

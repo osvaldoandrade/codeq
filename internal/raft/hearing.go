@@ -135,6 +135,14 @@ func (l waitingLayer) Accept() (net.Conn, error) {
 	}
 }
 
+// listen opens the listener of a group that has a port of its own.
+func listen(cfg Config) (hraft.StreamLayer, error) {
+	if cfg.Security != nil {
+		return listenSecure(cfg.BindAddr, cfg.Security)
+	}
+	return listenTCP(cfg.BindAddr)
+}
+
 // tcpLayer is the TCP listener of one shard group. It does what the one of
 // hashicorp/raft does, which cannot be wrapped.
 type tcpLayer struct {

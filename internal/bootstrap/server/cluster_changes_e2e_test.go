@@ -249,9 +249,19 @@ func (c *memberCluster) giveLead(group int, to *versionNode, among ...*versionNo
 // beginning, so it needs a snapshot of every group. Then it leads, and the nodes
 // that know it from its record only forward to it. In the end it removes itself.
 func TestANodeJoinsUnderLoadLeadsAndLeaves(t *testing.T) {
-	for name, mux := range map[string]bool{"one listener": true, "a port for each group": false} {
+	for name, layout := range map[string]struct{ mux, certificates bool }{
+		"one listener":                             {mux: true},
+		"a port for each group":                    {},
+		"a port for each group, with certificates": {certificates: true},
+	} {
 		t.Run(name, func(t *testing.T) {
-			c := newMemberCluster(t, 2, func(cfg *config.Config) { cfg.Raft.MuxEnabled, cfg.Raft.TrailingLogs = mux, 1 })
+			certs := newClusterCerts(t)
+			c := newMemberCluster(t, 2, func(cfg *config.Config) {
+				cfg.Raft.MuxEnabled, cfg.Raft.TrailingLogs = layout.mux, 1
+				if layout.certificates {
+					certs.mode(&versionNode{id: cfg.Raft.SelfID}, config.RaftTLSStrict, false)(cfg)
+				}
+			})
 			one, two, three := c.nodes[0], c.nodes[1], c.nodes[2]
 			l := startWorkload(t, one, two, three)
 			for _, n := range c.nodes {
