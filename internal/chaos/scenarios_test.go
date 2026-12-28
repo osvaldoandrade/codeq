@@ -126,6 +126,31 @@ func TestChaos_PauseFollower(t *testing.T) {
 	})
 }
 
+// The leader is stopped with SIGSTOP for several election timeouts and then
+// continued. The others elect a leader meanwhile and go on. The former leader
+// wakes up believing that it leads, with requests in its sockets that it would
+// answer from a store that is behind: a create with the deduplication key of
+// a task that has finished since, a cancel of a task it has never seen (#884).
+func TestChaos_PauseLeader(t *testing.T) {
+	runScenario(t, func(s *scenario) {
+		for s.running() {
+			leader := s.leader()
+			if leader == "" {
+				return
+			}
+			if !s.inject("pause", leader, true, func() error { return s.cluster.Pause(leader) }) || !s.settle("pause "+leader) {
+				return
+			}
+			// Long enough for the others to elect a leader and to work with it.
+			s.dwell(5*raftElectionMS*time.Millisecond, 10*raftElectionMS*time.Millisecond)
+			if !s.inject("resume", leader, true, func() error { return s.cluster.Resume(leader) }) || !s.settle("resume "+leader) {
+				return
+			}
+			s.dwell(200*time.Millisecond, 600*time.Millisecond)
+		}
+	})
+}
+
 // Every node in turn is shut down with SIGTERM and started again, as a
 // rolling restart does, while clients write.
 func TestChaos_RestartLoop(t *testing.T) {

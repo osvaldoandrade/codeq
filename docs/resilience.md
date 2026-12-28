@@ -159,9 +159,34 @@ task with a concurrency key, or no two of one key of the ordered queue.
 | `TestChaos_PartitionLeader` | cut the leader off from both followers, heal, repeat |
 | `TestChaos_OneWayPartition` | between the leader and one follower: stall one direction, then the other, then slow the link |
 | `TestChaos_PauseFollower` | pause a follower for five to ten election timeouts, resume |
+| `TestChaos_PauseLeader` | pause the leader for five to ten election timeouts, resume |
 | `TestChaos_RestartLoop` | shut down and start every node in turn |
 | `TestChaos_FollowerCatchUp` | kill a follower, keep writing for seconds, restart it and wait until it holds everything finished meanwhile |
 | `TestChaos_ReplaceMember` | cut a node off, remove it meanwhile and connect it again; then start it empty and add it while the link to the leader, to the other follower, or between the leader and both is cut |
+
+### A leader that stood still
+
+`TestChaos_PauseLeader` is there for one fault. A leader whose process gets no
+CPU for longer than its lease does not notice that time has passed. A container
+that is throttled is the common case, in Kubernetes by its CPU limit. A frozen
+virtual machine and `SIGSTOP`, which the test uses, do the same. The others
+elect another leader and go on. When the process runs again it takes itself for
+the leader for a moment, a few milliseconds, and requests wait in its sockets.
+
+A write of such a node fails, because no majority takes its entries. An
+answer that needs no commit used to leave it all the same, from a store that
+had missed what the new leader did since: a create with the deduplication key
+of a task that had finished meanwhile was answered with that task (I4), and a
+cancel of a task the new leader had acknowledged was answered
+`task_not_found` (I11). The node now asks a majority first, and when it is
+told that another leads, the request goes to that leader or is answered
+`503 leader_unavailable`
+([ADR 0028](adr/0028-one-change-of-a-task-at-a-time.md#answers-without-a-commit)).
+
+The pause shows the fault in about one run of two without that. A test with
+real Raft shows it every time: `TestAFormerLeaderAnswersNothingFromItsStore`
+in `internal/bootstrap/server` gives one node a lease that does not end, cuts
+it off, and asks it for everything its store would answer without a commit.
 
 ## Run it
 
@@ -239,8 +264,8 @@ the server.
 ## Not covered yet
 
 - Full and slow disks, clock jumps.
-- Pausing or one-way isolating the leader, which the proxy and the cluster
-  already support.
+- One-way isolating the leader, which the proxy and the cluster already
+  support.
 - More than one Pebble shard, the gRPC streams (and with them the `TaskCancel`
   event), absolute-expiry topics.
 - A soak of hours and its report.
