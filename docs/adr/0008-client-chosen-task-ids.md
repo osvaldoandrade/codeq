@@ -48,8 +48,8 @@ When present, the task is created under that ID, so `GET /tasks/{taskId}`,
 
 Implementation:
 
-- `TaskRepository.EnqueueNamed` holds the ID's stripe (the
-  `idempoStripes` added in 950ecbe, keyed by the task key) from the
+- `TaskRepository.EnqueueNamed` holds the ID's stripe (one of those that
+  950ecbe added for the idempotency keys, by the task key) from the
   existence check to the commit, so two creates of one ID never both
   write.
 - On Raft the existence check comes after the leader gate

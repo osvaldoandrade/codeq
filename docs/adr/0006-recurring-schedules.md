@@ -59,6 +59,11 @@ records the slot with `Advance`, a compare-and-set on
   the election first applies what the previous leader committed (#814).
 - Client keys cannot contain NUL, and binding keys never start with it, so
   a slot key cannot collide with either.
+- The key of a slot outlives its task. It stays for 48 hours after the slot,
+  and longer while the schedule waits for the slot, because until then the
+  slot can come up again: after a failed `Advance`, or under a leader whose
+  clock is behind. Once the key is gone the slot is over, and a create for it
+  is refused without a key too (#928).
 
 **Where it runs.**
 

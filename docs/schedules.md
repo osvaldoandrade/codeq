@@ -5,6 +5,12 @@ exactly one task for each slot of the rule that fires, also when a node restarts
 or the leader of a Raft cluster changes.
 [ADR 0006](adr/0006-recurring-schedules.md) explains how.
 
+The server remembers for 48 hours that a slot has had its task, and longer while the
+schedule still waits for that slot. After that the slot is over, and no task is
+created for it any more. So the clocks of the nodes have to agree within 48 hours: a
+schedule that is stored or resumed on a node whose clock is further behind goes on
+from there and repeats slots.
+
 The routes need the scope `codeq:schedules:manage`, which an administrator has
 too ([scopes](security/scopes.md)). The tenant comes from the token.
 

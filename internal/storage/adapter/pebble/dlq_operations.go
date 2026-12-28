@@ -334,7 +334,7 @@ func indexedID(key []byte) string {
 // read-check-write, and a delayed task also holds the delayed-move flag of
 // its bucket, so neither a claim nor the delayed sweep can bring it back.
 // A deduplication mapping the task holds goes in the same batch. The TTL and
-// idempotency entries stay; ADR 0009 explains why.
+// idempotency entries stay until a sweep finds them; ADR 0009 explains why.
 func (r *TaskRepository) DeleteTask(ctx context.Context, taskID string) error {
 	if err := r.ensureLeaderDispatch(ctx); err != nil {
 		return err

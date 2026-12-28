@@ -31,7 +31,7 @@ seconds.
 
 1. **A change of a task holds the stripe of the task from the read it was
    decided on to the commit.** A store has 65,536 locks, the stripes, which its
-   tasks share by the hash of their ID (`taskStripes` in
+   tasks share by the hash of their ID (`lockTask` in
    `internal/storage/adapter/pebble/task_stripes.go`). This holds for a result,
    a nack, a defer, an abandon, a claim the server takes back, a heartbeat, a
    progress report, the requeue of an expired lease by the reaper and by a
