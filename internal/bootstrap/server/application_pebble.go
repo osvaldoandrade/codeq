@@ -854,6 +854,7 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 		ClusterReport: rt.member.report,
 		Fatal:         rt.member.stopped,
 	}
+	app.Metrics.MustRegister(rt.startQueueGauges())
 	rt.attachRaft(app)
 	app.Readiness = rt.newReadiness(app.RaftGroups)
 	return app

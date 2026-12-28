@@ -419,7 +419,7 @@ func isolationCases() map[string]isolationCase {
 		}}
 	}
 	return map[string]isolationCase{
-		"GET /metrics":              {exempt: "process metrics for the operator's scraper: totals across tenants, with no tenant label and no task data"},
+		"GET /metrics":              {exempt: "metrics for the operator's scraper: totals across tenants and no task data. Only an operator who sets metrics.tenantLabel gets the tenants by name"},
 		"GET /livez":                {exempt: "liveness probe: says that the process serves HTTP and nothing else"},
 		"GET /readyz":               {exempt: "readiness probe: the storage and Raft checks of this node, no tenant data"},
 		"GET /healthz":              {exempt: "the readiness probe under its older name"},

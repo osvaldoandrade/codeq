@@ -9,26 +9,49 @@ import (
 )
 
 func TestMetricsSettings(t *testing.T) {
-	if got := (MetricsConfig{}).OrDefaults(); got != (MetricsConfig{MaxSeries: 2000}) {
+	if got := (MetricsConfig{}).OrDefaults(); got != (MetricsConfig{MaxSeries: 2000, SampleIntervalSeconds: 15}) {
 		t.Errorf("a Config built in code has %+v", got)
 	}
-	path := writeConfig(t, "metrics:\n  maxSeries: 50\n")
+	path := writeConfig(t, "metrics:\n  maxSeries: 50\n  tenantLabel: true\n  sampleIntervalSeconds: 30\n")
 	for _, step := range []struct {
-		variable string
-		want     int
-	}{{"", 50}, {"70", 70}} {
-		t.Setenv("METRICS_MAX_SERIES", step.variable)
+		name      string
+		variables map[string]string
+		want      MetricsConfig
+	}{
+		{"the file", nil, MetricsConfig{MaxSeries: 50, TenantLabel: true, SampleIntervalSeconds: 30}},
+		{
+			"the environment",
+			map[string]string{"METRICS_MAX_SERIES": "70", "METRICS_TENANT_LABEL": "false", "METRICS_SAMPLE_INTERVAL_SECONDS": "5"},
+			MetricsConfig{MaxSeries: 70, SampleIntervalSeconds: 5},
+		},
+	} {
+		for name, value := range step.variables {
+			t.Setenv(name, value)
+		}
 		cfg, err := LoadConfig(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := cfg.Validate(); err != nil || cfg.Metrics.MaxSeries != step.want {
-			t.Errorf("METRICS_MAX_SERIES=%q: maxSeries = %d, %v; want %d", step.variable, cfg.Metrics.MaxSeries, err, step.want)
+		if err := cfg.Validate(); err != nil || cfg.Metrics != step.want {
+			t.Errorf("%s: %+v, %v; want %+v", step.name, cfg.Metrics, err, step.want)
 		}
-		for _, wrong := range []int{-1, 1_000_001} {
-			cfg.Metrics.MaxSeries = wrong
-			if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "metrics.maxSeries must be within [1, 1000000]") {
-				t.Errorf("maxSeries %d: %v", wrong, err)
+	}
+	for key, wrong := range map[string]struct {
+		settings []MetricsConfig
+		highest  int
+	}{
+		"metrics.maxSeries":             {[]MetricsConfig{{MaxSeries: -1}, {MaxSeries: 1_000_001}}, 1_000_000},
+		"metrics.sampleIntervalSeconds": {[]MetricsConfig{{SampleIntervalSeconds: -1}, {SampleIntervalSeconds: 3601}}, 3600},
+	} {
+		for _, settings := range wrong.settings {
+			cfg, err := LoadConfig(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Metrics = settings
+			want := fmt.Sprintf("%s must be within [1, %d]", key, wrong.highest)
+			if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%+v: %v, want %q", settings, err, want)
 			}
 		}
 	}

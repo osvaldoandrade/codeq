@@ -29,6 +29,39 @@ sum by (command) (rate(codeq_task_created_total[5m]))
 
 The counters start at 0 when a node starts. `rate` and `increase` take care of that.
 
+## Queues
+
+| Metric | What it tells |
+|---|---|
+| `codeq_queue_tasks{command,state}` | How many tasks a queue has, by their state: `ready`, `delayed`, `in_progress`, or `dlq` for the dead letters |
+| `codeq_queue_oldest_ready_age_seconds{command}` | How long the task that waits longest has been ready, 0 when none is |
+| `codeq_queue_paused{command}` | 1 while the queue is paused. There is no such series for any other queue |
+
+They say what `GET /v1/codeq/admin/queues/{command}` says, for all tenants together.
+A node looks at its queues every 15 seconds and not at every scrape.
+
+Only the node that leads a shard reports its tasks, and it stops as soon as it loses
+the lead. So the sum over the nodes is the number in the cluster, and the highest age
+is the age in the cluster:
+
+```
+sum by (command, state) (codeq_queue_tasks)
+max by (command) (codeq_queue_oldest_ready_age_seconds)
+```
+
+- The age says more than the number. A thousand ready tasks are fine when the workers
+  get through them within a second. A single one that is an hour old is not.
+- The age begins when a worker could have the task, as the
+  [wait](#how-long-tasks-wait-and-run) does. A delayed task whose time has come counts,
+  although its state is `delayed` until a worker asks for it. For a task that comes
+  back from a worker the age begins again.
+- A paused queue has the age 0, because its tasks do not wait for a worker.
+- `codeq_dispatch_parked{command}` counts the ready tasks that wait for another task
+  with the same [concurrency key](dispatch-limits.md#tasks-that-share-a-key). When
+  most ready tasks are parked, more workers do not help.
+- `codeq_queue_depth{command,queue="ready"}` is the old name of
+  `codeq_queue_tasks{state="ready"}`. It is deprecated, and v0.9.0 removes it.
+
 ## How long tasks wait and run
 
 | Metric | What it tells |
@@ -207,7 +240,7 @@ the next section.
 ## Series per command
 
 The metrics about tasks have the label `command`. Clients make up commands, each of
-them takes about 80 series, most of them buckets of histograms, and a series stays
+them takes about 90 series, most of them buckets of histograms, and a series stays
 in the memory of the server and of Prometheus. So the number of commands is bounded.
 The first `metrics.maxSeries` commands that a server meets have series of their own,
 and all others count together under the command `_other`, which no task can have.
@@ -221,9 +254,18 @@ metrics have it as the server saw it first.
 different for every task, such as an ID, which belongs into the payload or the
 metadata of the task.
 
+With `metrics.tenantLabel: true` the three metrics about [queues](#queues) also have
+the label `tenant`. Everybody who can read `/metrics` then sees the IDs of the
+tenants. Each command of each tenant takes five series, and `metrics.maxSeries` bounds
+them in the same way: what is over it counts under the tenant `_other`, and
+`codeq_metrics_folded_total{label="tenant"}` goes up. An empty queue makes room for one
+with tasks.
+
 | Setting | Environment | Default | Meaning |
 |---|---|---|---|
 | `metrics.maxSeries` | `METRICS_MAX_SERIES` | `2000` | How many commands have series of their own, from 1 to 1000000. |
+| `metrics.tenantLabel` | `METRICS_TENANT_LABEL` | `false` | Whether the metrics about queues tell the tenants apart. |
+| `metrics.sampleIntervalSeconds` | `METRICS_SAMPLE_INTERVAL_SECONDS` | `15` | How many seconds pass between two looks at the queues, from 1 to 3600. |
 
 Add the key `metrics` to the configuration file once every node runs v0.8.0 or
 later: v0.7.x refuses a file with a key it does not know.

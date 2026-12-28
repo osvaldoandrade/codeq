@@ -255,6 +255,19 @@ func (s *shardCount) countIfLed(ctx context.Context) error {
 	return nil
 }
 
+// current returns the leadership in which this shard was counted, as leadership has
+// it, and zero when that one is over. A standalone store has only one.
+func (s *shardCount) current() uint64 {
+	if s.db.repl == nil {
+		return 1
+	}
+	leadership := s.db.leadershipEpoch() + 1
+	if !s.db.repl.IsLeader() || s.leadership.Load() != leadership {
+		return 0
+	}
+	return leadership
+}
+
 // queues returns the numbers of every queue in this shard alone.
 func (s *shardCount) queues() map[queueRef]WaitingCount {
 	s.tasks.mu.Lock()

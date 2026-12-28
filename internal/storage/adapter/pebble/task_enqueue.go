@@ -184,7 +184,6 @@ func (r *TaskRepository) announceEnqueue(task *domain.Task, delayed bool, pendin
 		return
 	}
 	r.publish(task, pendingSeq)
-	metrics.QueueDepth.WithLabelValues(string(task.Command), "ready").Inc()
 }
 
 // precheckCreate runs, under the create key's stripe, the checks a create

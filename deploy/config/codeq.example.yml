@@ -188,6 +188,12 @@ metrics:
   # How many commands have series of their own in GET /metrics. Those that come
   # later count together, under "_other". Env: METRICS_MAX_SERIES.
   maxSeries: 2000
+  # Give the gauges of the queues the label "tenant". Whoever can read the metrics
+  # sees the tenants then. Env: METRICS_TENANT_LABEL.
+  tenantLabel: false
+  # How often a node looks at the queues it leads for these gauges. Env:
+  # METRICS_SAMPLE_INTERVAL_SECONDS.
+  sampleIntervalSeconds: 15
 
 # === Storage ===
 localArtifactsDir: /tmp/codeq-artifacts

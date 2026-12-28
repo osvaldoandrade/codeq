@@ -206,8 +206,11 @@ func assertMetricsExposed(t *testing.T, baseURL string) {
 		t.Fatalf("metrics status %d body=%s", resp.StatusCode, string(b))
 	}
 	body := string(b)
+	if !strings.Contains(body, `codeq_queue_tasks{command="GENERATE_MASTER",state="ready"}`) {
+		t.Fatalf("expected queue tasks metric in /metrics output")
+	}
 	if !strings.Contains(body, `codeq_queue_depth{command="GENERATE_MASTER",queue="ready"}`) {
-		t.Fatalf("expected queue depth metric in /metrics output")
+		t.Fatalf("expected the deprecated queue depth metric in /metrics output")
 	}
 	if !strings.Contains(body, `codeq_task_created_total{command="GENERATE_MASTER"}`) {
 		t.Fatalf("expected task created metric in /metrics output")
