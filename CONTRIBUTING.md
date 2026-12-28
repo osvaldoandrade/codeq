@@ -492,10 +492,16 @@ published, and changes nothing about a release that is.
 A release candidate is a version such as `x.y.z-rc.1`. It is published as a
 prerelease and does not become `latest`: the server image keeps that tag on
 the last final release, and the npm package is published under the dist-tag
-`next`. Like any version, it needs its own section in `CHANGELOG.md` before it
-is cut. `make changelog-release` moves the fragments into that section, so the
-section of the final release lists only what came after the candidate; #803
-decides how the two should share them.
+`next`.
+
+Like any version, a candidate needs its own section in `CHANGELOG.md` before it
+is cut. The first one uses up the fragments, and the section of the second one
+says what came after the first. `make changelog-release VERSION=x.y.z` then puts
+the sections of the candidates of `x.y.z` together in that of the final release,
+in `CHANGELOG.md` and in `UPGRADING.md`, so the final release needs no fragment
+of its own. Read the section before you commit it, and take out what repaired
+only a candidate. A few words that you wrote above the changes of a candidate are
+left out, and the command prints them.
 
 #### The npm package
 

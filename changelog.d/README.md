@@ -34,4 +34,5 @@ also the text of the release on GitHub, where a relative link leads nowhere.
 `make changelog-check` validates the files and is part of `make ci`. At
 release time `make changelog-release VERSION=x.y.z` moves them into
 `CHANGELOG.md` and `UPGRADING.md`, deletes them, and gives the Helm chart the
-version of the release.
+version of the release. A final release also takes over the sections of its
+candidates, so its section has everything since the final release before it.

@@ -9,8 +9,10 @@
 //
 // check validates the fragments. release moves them into a new section of
 // CHANGELOG.md and of UPGRADING.md, deletes them, and gives the Helm chart the
-// version of the release. notes prints the CHANGELOG.md section of one release,
-// which the release workflow publishes as the body of the GitHub release.
+// version of the release. The section of a final release, x.y.z, also takes over
+// those of its candidates, x.y.z-rc.n. notes prints the CHANGELOG.md section of
+// one release, which the release workflow publishes as the body of the GitHub
+// release.
 //
 // Every command takes --dir, the repository root (default ".").
 package main
@@ -33,7 +35,8 @@ const usage = `usage: changelog <command> [--dir <repository root>]
   release <version> [--date YYYY-MM-DD]  move the fragments into CHANGELOG.md and UPGRADING.md, and set the version of the chart
   notes <version>                        print the CHANGELOG.md section of a release
 
-A version is x.y.z or x.y.z-rc.n; the leading "v" of a tag is accepted.
+A version is x.y.z or x.y.z-rc.n; the leading "v" of a tag is accepted. The section
+of x.y.z takes over those of its candidates x.y.z-rc.n.
 `
 
 // Exit statuses.
