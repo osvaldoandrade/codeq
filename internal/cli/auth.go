@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"text/template"
@@ -432,7 +433,7 @@ func iamLoginGeneric(cfg loginConfig, iamBaseURL, apiKey, email, password string
 
 	req, err := http.NewRequest(cfg.Method, loginURL, bytes.NewReader([]byte(bodyStr)))
 	if err != nil {
-		return "", err
+		return "", withoutURL(err)
 	}
 	req.Header.Set("Content-Type", cfg.ContentType)
 	for k, v := range cfg.Headers {
@@ -443,7 +444,7 @@ func iamLoginGeneric(cfg loginConfig, iamBaseURL, apiKey, email, password string
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", err
+		return "", withoutURL(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -505,7 +506,7 @@ func iamExchange(cfg exchangeConfig, iamBaseURL, apiKey, idToken string) (string
 
 	req, err := http.NewRequest(cfg.Method, exchangeURL, bytes.NewReader(b))
 	if err != nil {
-		return "", err
+		return "", withoutURL(err)
 	}
 	req.Header.Set("Content-Type", cfg.ContentType)
 	for k, v := range cfg.Headers {
@@ -516,7 +517,7 @@ func iamExchange(cfg exchangeConfig, iamBaseURL, apiKey, idToken string) (string
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", err
+		return "", withoutURL(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -529,6 +530,20 @@ func iamExchange(cfg exchangeConfig, iamBaseURL, apiKey, idToken string) (string
 		return "", err
 	}
 	return token, nil
+}
+
+// withoutURL returns an error of net/http with the server alone in the place of its URL,
+// because the API key is a part of that.
+func withoutURL(err error) error {
+	var failed *url.Error
+	if !errors.As(err, &failed) {
+		return err
+	}
+	server := "the URL of the identity service"
+	if u, invalid := url.Parse(failed.URL); invalid == nil {
+		server = u.Scheme + "://" + u.Host
+	}
+	return fmt.Errorf("%s: %w", server, failed.Err)
 }
 
 func renderTemplate(tpl string, vars map[string]string) (string, error) {
