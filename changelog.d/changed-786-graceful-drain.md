@@ -25,6 +25,6 @@
   handlers finish, reports their results and returns `workerclient.ErrDraining`.
   `Produce` returns `producerclient.ErrDraining` for a task that it has not sent. Connect
   again after either. A client of v0.7.0 logs a warning about an event that it does not
-  know, and its last results are stored as well. A producer of v0.7.0 that goes on
-  creating delays the end of the node by up to 15 seconds
+  know, and its last results are stored as well. The producers leave after the workers.
+  One of v0.7.0 goes on creating, and loses its stream five seconds after they have left
   ([#786](https://github.com/osvaldoandrade/codeq/issues/786)).

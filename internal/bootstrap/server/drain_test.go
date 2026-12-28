@@ -13,20 +13,21 @@ import (
 	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/readiness"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
 
 // Each part of a stop has some time left, however short the grace period is.
 func TestTheTimesOfAStop(t *testing.T) {
 	began := time.Now()
-	for seconds, want := range map[int][3]time.Duration{
-		config.DefaultGracePeriodSeconds: {15 * time.Second, 20 * time.Second, 25 * time.Second},
-		600:                              {585 * time.Second, 590 * time.Second, 595 * time.Second},
-		6:                                {3 * time.Second, 4 * time.Second, 5 * time.Second},
+	for seconds, want := range map[int][4]time.Duration{
+		config.DefaultGracePeriodSeconds: {15 * time.Second, 17 * time.Second, 21 * time.Second, 25 * time.Second},
+		600:                              {585 * time.Second, 587 * time.Second, 591 * time.Second, 595 * time.Second},
+		6:                                {3 * time.Second, 3400 * time.Millisecond, 4200 * time.Millisecond, 5 * time.Second},
 	} {
 		grace := time.Duration(seconds) * time.Second
 		until := deadlinesOf(began, grace)
-		for i, at := range []time.Time{until.streams, until.handover, until.requests} {
+		for i, at := range []time.Time{until.workers, until.producers, until.handover, until.requests} {
 			if got := at.Sub(began); got != want[i] {
 				t.Errorf("part %d of a stop in %s ends after %s, want %s", i, grace, got, want[i])
 			}
@@ -34,6 +35,37 @@ func TestTheTimesOfAStop(t *testing.T) {
 		if until.end.Sub(began) != grace {
 			t.Errorf("a stop in %s ends after %s", grace, until.end.Sub(began))
 		}
+	}
+}
+
+// The clients on the streams hear how long they have. The producers leave after the workers,
+// and get some time also when the workers have used up theirs.
+func TestTheTimesOfTheStreams(t *testing.T) {
+	for name, tc := range map[string]struct {
+		since              time.Duration // since when the node stops
+		workers, producers int32
+	}{
+		"the node has just been told to stop": {0, 15, 5},
+		"the workers had their time":          {15 * time.Second, 0, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				workers, producers := &grpcServerHandle{notice: drain.NewNotice()}, &grpcServerHandle{notice: drain.NewNotice()}
+				s := &stopping{
+					nodeDrain: &nodeDrain{workers: workers, producers: producers}, ctx: t.Context(),
+					until: deadlinesOf(time.Now().Add(-tc.since), 30*time.Second), logger: slog.New(slog.DiscardHandler),
+				}
+				s.endStreams()
+				for server, want := range map[*grpcServerHandle]int32{workers: tc.workers, producers: tc.producers} {
+					call, leave := server.notice.Join()
+					leave()
+					<-call.Given()
+					if got := call.GraceSeconds(); got != want {
+						t.Errorf("a client hears that it has %d seconds, want %d", got, want)
+					}
+				}
+			})
+		})
 	}
 }
 
@@ -48,7 +80,7 @@ func TestAStopThatHangs(t *testing.T) {
 	}{
 		"nothing": {},
 		// It gets half of the time that is left until the handover has to end.
-		"a loop":                        {loop: true, took: 10 * time.Second},
+		"a loop":                        {loop: true, took: 10500 * time.Millisecond},
 		"the stores":                    {stores: true, took: grace},
 		"the stores, and somebody asks": {stores: true, signal: 3 * time.Second, took: 3*time.Second + hurryTime},
 	} {

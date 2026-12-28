@@ -230,6 +230,18 @@ func (f *Forwarder) allowedTarget(addr string) bool {
 	return false
 }
 
+// knowsOthers reports whether this node has the address of another one, and so a node that
+// it can pass a request on to.
+func (f *Forwarder) knowsOthers() bool {
+	peers := f.peers()
+	for _, peer := range peers {
+		if peer != peers[f.selfID] && validPeerURL(peer) {
+			return true
+		}
+	}
+	return false
+}
+
 // targetURL joins the peer base URL with the original escaped path and
 // query, exactly as the former 307 Location did.
 func targetURL(peer string, original *url.URL) string {

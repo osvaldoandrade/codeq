@@ -18,6 +18,8 @@ const (
 	// not ready. A load balancer or a Kubernetes Service sends it requests until it has
 	// noticed, and that takes some seconds.
 	balancerTime = 5 * time.Second
+	// producerTime is what the producers on the streams get to leave, after the workers.
+	producerTime = 5 * time.Second
 	// actionTime bounds the wait for the administrative actions under way.
 	actionTime = 5 * time.Second
 	// handoverTime bounds the handover of the shards. When it fails, the others elect a
@@ -30,7 +32,7 @@ const (
 	closeTime = 5 * time.Second
 	// hurryTime is what the stores get to close after a second signal.
 	hurryTime = 2 * time.Second
-	// restTime is what the steps after the streams get together.
+	// restTime is what the steps after the workers get together.
 	restTime = 15 * time.Second
 )
 
@@ -91,7 +93,8 @@ type nodeDrain struct {
 //  1. The node says that it is not ready. Everything else goes on as before.
 //  2. The streams end while the node still leads, because what a worker reports on
 //     its stream is stored by a leader and not passed on. A finished task would run
-//     again otherwise.
+//     again otherwise. The producers stay until the workers have left: a create on a
+//     stream is not passed on either, so nobody else could take theirs until then.
 //  3. The background work ends BEFORE THE LEADERSHIP GOES. Whatever a loop does as the
 //     leader and records afterwards, the next leader would do again. A backup that a
 //     client is loading breaks off. Like every administrative action it leaves a record
@@ -133,13 +136,14 @@ func (d *nodeDrain) begin(ctx context.Context, why string) *stopping {
 // deadlines say until when a part of the stop can last at most. Each part begins as
 // soon as the one before has ended, which is long before that as a rule.
 type deadlines struct {
-	streams, handover, requests, end time.Time
+	workers, producers, handover, requests, end time.Time
 }
 
 func deadlinesOf(began time.Time, grace time.Duration) deadlines {
 	rest := min(restTime, grace/2)
 	end := began.Add(grace)
-	return deadlines{streams: end.Add(-rest), handover: end.Add(-rest * 2 / 3), requests: end.Add(-rest / 3), end: end}
+	before := func(fifteenths time.Duration) time.Time { return end.Add(-rest * fifteenths / 15) }
+	return deadlines{workers: before(15), producers: before(13), handover: before(9), requests: before(5), end: end}
 }
 
 // stopping is one stop of a node.
@@ -172,27 +176,20 @@ func (s *stopping) endClaims() {
 	s.did(slog.LevelInfo, "claims", began, "this node hands out no more tasks")
 }
 
-// endStreams has the workers and producers on the streams report what they have, and
-// refuses new streams.
+// endStreams has the workers on the streams report what they have, and the producers leave
+// after them. A worker can take long, and until the last one has left the producers find
+// no other node that takes their tasks.
 func (s *stopping) endStreams() {
 	began := time.Now()
 	workers, _ := s.workers.streams()
 	producers, _ := s.producers.streams()
 	about := []any{"workers", workers, "producers", producers}
-	ctx, cancel := context.WithDeadline(s.ctx, s.until.streams)
+	ctx, cancel := context.WithDeadline(s.ctx, s.until.workers)
 	defer cancel()
-	ended := make(chan struct{})
-	go func() { stopGRPCServers(ctx, s.workers, s.producers); close(ended) }()
-	select {
-	case <-ended:
-	case <-ctx.Done():
-		// The streams are cut now. The work that one has in progress goes on, and
-		// closeAll waits for it before it closes the stores.
-		select {
-		case <-ended:
-		case <-time.After(cutTime):
-		}
-	}
+	awaitStreams(ctx, s.workers)
+	ctx, cancel = s.within(producerTime, s.until.producers)
+	defer cancel()
+	awaitStreams(ctx, s.producers)
 	switch workers, producers := unfinished(s.workers), unfinished(s.producers); {
 	case workers > 0:
 		s.did(slog.LevelWarn, "streams", began, "the time was over before all workers had left, and a task whose result did not come runs again; "+
@@ -202,6 +199,22 @@ func (s *stopping) endStreams() {
 			append(about, "producersCut", producers)...)
 	default:
 		s.did(slog.LevelInfo, "streams", began, "the streams have ended", about...)
+	}
+}
+
+// awaitStreams has the clients on the streams of a server leave, and refuses new streams.
+// It cuts those that are left when ctx ends. The work that one has in progress goes on
+// then, and closeAll waits for it before it closes the stores.
+func awaitStreams(ctx context.Context, server *grpcServerHandle) {
+	ended := make(chan struct{})
+	go func() { stopGRPCServer(ctx, server); close(ended) }()
+	select {
+	case <-ended:
+	case <-ctx.Done():
+		select {
+		case <-ended:
+		case <-time.After(cutTime):
+		}
 	}
 }
 
