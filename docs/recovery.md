@@ -194,7 +194,8 @@ restored the backup of 2026-12-25T21:00:03Z into /var/lib/codeq/pebble
   cluster version   3
   shards            4, and persistenceConfig.numShards has to say the same
 Start one node with this directory. To form a cluster, set raft.bootstrap to true
-on this node and on no other, and add the others to it with empty directories.
+on this node and on no other. Start the others with empty directories and raft.join,
+and add them with codeq cluster add.
 ```
 
 - `--data-dir` is `path` in `persistenceConfig` of the node. It has to be empty or
@@ -240,8 +241,9 @@ a new cluster` (`event=codeq_raft_formed_from_backup`).
 ### 4. Add the other nodes
 
 Until a second and a third node are there, the cluster depends on the first one, as
-a single node does. Start each of them with an empty data directory and without
-`raft.bootstrap`, and add it ([cluster operations](cluster-operations.md)):
+a single node does. Start each of them with an empty data directory, without
+`raft.bootstrap` and with `raft.join`, the HTTP address of the restored node, and
+[add it](cluster-operations.md#add-a-node):
 
 ```bash
 codeq cluster add codeq-1 --raft-addr codeq-1.internal:7000 --http-addr http://codeq-1.internal:8080
@@ -297,49 +299,105 @@ way: the nodes that are added would not get them.
 
 ## In Kubernetes
 
-A restore runs as a Job that mounts the claim of the first pod, while no pod uses
-it. Claims, paths and user are those of the [chart](../helm/codeq/README.md); the
-names are for a release called `codeq` with three nodes.
+The whole way, for a release called `codeq` of the [chart](../helm/codeq/README.md)
+with three nodes, in the namespace `codeq`. A pod writes the volume of the first
+node, and the chart goes on with it.
 
-1. Uninstall the release, or scale it to 0. Delete the claims `pebble-codeq-0`,
-   `pebble-codeq-1` and `pebble-codeq-2` once you have a copy of what you still
-   need: the first has to be empty for the restore, and the others are filled by the
-   first.
-2. Create an empty claim `pebble-codeq-0` with the size and the storage class of
-   your values.
-3. Run the restore. Here the backup is on a volume of its own, `codeq-backup`; an
-   init container that downloads it works as well.
+1. Uninstall the release. Its claims stay. Delete them once you have a copy of what
+   you may still need: the restore needs an empty one, and so do the nodes that are
+   added.
+
+   ```bash
+   helm uninstall codeq --wait
+   kubectl delete pvc pebble-codeq-0 pebble-codeq-1 pebble-codeq-2
+   ```
+
+2. Write this to `codeq-restore.yaml`. The claim gets the size and the storage class
+   of your values, and the image is the one of the release you install.
 
    ```yaml
-   apiVersion: batch/v1
-   kind: Job
+   apiVersion: v1
+   kind: PersistentVolumeClaim
+   metadata:
+     name: pebble-codeq-0
+     labels: {app.kubernetes.io/instance: codeq}
+   spec:
+     accessModes: [ReadWriteOnce]
+     resources: {requests: {storage: 20Gi}}
+   ---
+   apiVersion: v1
+   kind: Pod
    metadata:
      name: codeq-restore
    spec:
-     template:
-       spec:
-         restartPolicy: OnFailure
-         securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532}
-         containers:
-           - name: restore
-             image: ghcr.io/osvaldoandrade/codeq-service:x.y.z
-             args: ["restore", "--from", "/backup/codeq.tar", "--data-dir", "/var/lib/codeq/pebble"]
-             volumeMounts:
-               - {name: pebble, mountPath: /var/lib/codeq/pebble}
-               - {name: backup, mountPath: /backup, readOnly: true}
-         volumes:
-           - name: pebble
-             persistentVolumeClaim: {claimName: pebble-codeq-0}
-           - name: backup
-             persistentVolumeClaim: {claimName: codeq-backup}
+     restartPolicy: OnFailure
+     securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532}
+     initContainers:
+       - name: receive
+         image: busybox:1.37
+         command: [sh, -c, "until [ -e /backup/complete ]; do sleep 1; done"]
+         volumeMounts:
+           - {name: backup, mountPath: /backup}
+     containers:
+       - name: restore
+         image: ghcr.io/osvaldoandrade/codeq-service:x.y.z
+         args: [restore, --from, /backup/codeq.tar, --data-dir, /var/lib/codeq/pebble]
+         volumeMounts:
+           - {name: backup, mountPath: /backup}
+           - {name: pebble, mountPath: /var/lib/codeq/pebble}
+     volumes:
+       - name: backup
+         emptyDir: {}
+       - name: pebble
+         persistentVolumeClaim: {claimName: pebble-codeq-0}
    ```
 
-4. When the Job is complete, install the release. `codeq-0` forms the cluster, and
-   you add the others.
+   The container `receive` waits for you to copy the backup. One that downloads it, or
+   a volume that has it already, does as well.
 
-Use a Job and not an init container of the StatefulSet. An init container runs
-again whenever the pod is replaced, finds a directory that is not empty, and keeps
-the pod from starting.
+3. Restore. When the fifth command does not end, `kubectl logs codeq-restore` says
+   why.
+
+   ```bash
+   kubectl apply -f codeq-restore.yaml
+   kubectl wait pod/codeq-restore --for=jsonpath='{.status.initContainerStatuses[0].state.running}' --timeout=5m
+   kubectl cp codeq.tar codeq-restore:/backup/codeq.tar --container receive
+   kubectl exec codeq-restore --container receive -- touch /backup/complete
+   kubectl wait pod/codeq-restore --for=jsonpath='{.status.phase}'=Succeeded --timeout=1h
+   kubectl logs codeq-restore
+   kubectl delete pod codeq-restore
+   ```
+
+4. Install the release again, without `--wait`. With `raft.restored`, `codeq-0` forms
+   the cluster alone and serves, and the others wait to be added.
+
+   ```bash
+   helm install codeq oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z -f my-values.yaml --set raft.restored=true
+   kubectl wait pod/codeq-0 --for=create --timeout=1m
+   kubectl wait pod/codeq-0 --for=condition=Ready --timeout=10m
+   ```
+
+   Remove `raft.bootstrap: false` from your values if you have set it. The first start
+   writes the state once more: when that needs longer than `startupTimeoutSeconds`, 10
+   minutes, Kubernetes ends it and it begins again, so raise the value for a large
+   state.
+
+5. Add the others. With a certificate for the HTTP listener the second address begins
+   with `https://`.
+
+   ```bash
+   kubectl port-forward service/codeq 8080:80 &
+   export CODEQ_BASE_URL=http://localhost:8080 CODEQ_PRODUCER_TOKEN=...
+   codeq cluster add codeq-1 --raft-addr codeq-1.codeq-headless.codeq.svc:7000 --http-addr http://codeq-1.codeq-headless.codeq.svc:8080
+   codeq cluster add codeq-2 --raft-addr codeq-2.codeq-headless.codeq.svc:7000 --http-addr http://codeq-2.codeq-headless.codeq.svc:8080
+   ```
+
+   When both are ready, run `helm upgrade` once with `my-values.yaml`, as after every
+   install of a [cluster](../helm/codeq/README.md#forming-the-cluster).
+
+Do not restore in an init container of the StatefulSet. It runs again whenever the
+pod is replaced, finds a directory that is not empty, and keeps the pod from
+starting.
 
 ## With Docker
 

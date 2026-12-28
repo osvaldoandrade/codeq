@@ -13,6 +13,10 @@
   has the steps and says what comes back. Tasks that finished after the backup run
   again
   ([#785](https://github.com/osvaldoandrade/codeq/issues/785)).
+- With `raft.restored` the Helm chart makes a cluster from a restored volume. Its
+  [README](https://github.com/osvaldoandrade/codeq/blob/main/helm/codeq/README.md#from-a-single-node-to-a-cluster)
+  has the commands that turn a single node into a cluster
+  ([#785](https://github.com/osvaldoandrade/codeq/issues/785)).
 - A directory that was restored has data format 2 until a cluster was formed with
   it, and a server without Raft keeps that format. Releases before v0.8.0 refuse to
   start with it

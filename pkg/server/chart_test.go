@@ -116,6 +116,26 @@ func TestEveryNodeOfTheChartsClusterFindsTheOthers(t *testing.T) {
 	}
 }
 
+// The first node goes on with a restored volume, and the server lets no node in that
+// does not wait for it. Once the cluster exists a node that lost its volume comes back
+// as the member it is, so nobody waits any more.
+func TestTheOthersWaitForTheRestoredNodeOfTheChart(t *testing.T) {
+	for bootstrap, waiting := range map[string]bool{"auto": true, "true": true, "false": false} {
+		pods := shipped.Pods(t, manifestsOf(t, "codeq", "--namespace", "queues", "-f", shipped.Path("helm", "codeq", raftValues),
+			"--set", "raft.restored=true", "--set", "raft.bootstrap="+bootstrap))
+		for pod, env := range pods {
+			join := list(validated(t, env), "raft", "join")
+			var want []any
+			if waiting && pod != "codeq-0" {
+				want = []any{"http://codeq-0.codeq-headless.queues.svc:8080"}
+			}
+			if len(join) != len(want) || len(want) > 0 && join[0] != want[0] {
+				t.Errorf("raft.bootstrap %s: %s joins %v, want %v", bootstrap, pod, join, want)
+			}
+		}
+	}
+}
+
 // Clients reach what the server listens on, and only that.
 func TestTheChartExposesThePortsOfTheServer(t *testing.T) {
 	expectPorts := func(t *testing.T, all map[string]map[string]any, client, headless map[string]any) {

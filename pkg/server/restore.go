@@ -67,6 +67,7 @@ func describeRestore(out io.Writer, dataDir string, done restore.Result) {
   cluster version   %d
   shards            %d, and persistenceConfig.numShards has to say the same
 Start one node with this directory. To form a cluster, set raft.bootstrap to true
-on this node and on no other, and add the others to it with empty directories.
+on this node and on no other. Start the others with empty directories and raft.join,
+and add them with codeq cluster add.
 `, done.Backup.CapturedAt().Format(time.RFC3339), dataDir, done.ClusterID, done.Backup.ClusterID, done.Backup.ClusterVersion, done.Backup.NumShards)
 }

@@ -99,12 +99,19 @@ func TestCluster(t *testing.T) {
 
 func podName(i int) string { return fmt.Sprintf("codeq-%d", i) }
 
-// eachNode returns a client of every node.
+// eachNode returns a client of every node of the release codeq.
 func eachNode(n *namespace) []*codeq {
+	n.t.Helper()
+	return eachNodeOf(n, "codeq")
+}
+
+func eachNodeOf(n *namespace, release string) []*codeq {
 	n.t.Helper()
 	servers := make([]*codeq, nodes)
 	for i := range servers {
-		servers[i] = newCodeQ(n.forward("pod/"+podName(i), 8080))
+		pod := fmt.Sprintf("%s-%d", release, i)
+		servers[i] = newCodeQ(n.forward("pod/"+pod, 8080))
+		servers[i].pod = pod
 	}
 	return servers
 }
@@ -123,28 +130,28 @@ func expectOneLeaderPerShard(t *testing.T, servers []*codeq) {
 
 func oneLeaderPerShard(servers []*codeq) (map[int]string, error) {
 	leading := map[int]string{}
-	for i, server := range servers {
+	for _, server := range servers {
 		_, own, err := server.leaders()
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", podName(i), err)
+			return nil, fmt.Errorf("%s: %w", server.pod, err)
 		}
 		for _, shard := range own {
 			if other, taken := leading[shard]; taken {
-				return nil, fmt.Errorf("%s and %s both lead shard %d", other, podName(i), shard)
+				return nil, fmt.Errorf("%s and %s both lead shard %d", other, server.pod, shard)
 			}
-			leading[shard] = podName(i)
+			leading[shard] = server.pod
 		}
 	}
 	if len(leading) != shards {
 		return nil, fmt.Errorf("the shards with a leader are %v, want all %d", leading, shards)
 	}
-	for i, server := range servers {
+	for _, server := range servers {
 		known, _, err := server.leaders()
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", podName(i), err)
+			return nil, fmt.Errorf("%s: %w", server.pod, err)
 		}
 		if !maps.Equal(known, leading) {
-			return nil, fmt.Errorf("%s says the leaders are %v, they are %v", podName(i), known, leading)
+			return nil, fmt.Errorf("%s says the leaders are %v, they are %v", server.pod, known, leading)
 		}
 	}
 	return leading, nil

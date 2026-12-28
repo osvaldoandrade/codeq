@@ -164,6 +164,10 @@ who the members are. Called with a dict: root, ordinal, bootstrap.
 {{- $_ := set $raft "bootstrap" (and (eq .bootstrap "true") (eq (int .ordinal) 0)) -}}
 {{- $_ := set $raft "peers" $peers -}}
 {{- $_ := set $raft "peerHTTPAddrs" $peerHTTPAddrs -}}
+{{- /* A node waits to be added when it has raft.join. */ -}}
+{{- if and (eq (toString $root.Values.raft.restored) "true") (eq .bootstrap "true") (gt (int .ordinal) 0) -}}
+{{- $_ := set $raft "join" (list (get $peerHTTPAddrs (printf "%s-0" $fullname))) -}}
+{{- end -}}
 {{- if and $http.caFile (not (hasKey $raft "peerHTTPCAFile")) -}}
 {{- $_ := set $raft "peerHTTPCAFile" $http.caFile -}}
 {{- end -}}

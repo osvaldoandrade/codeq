@@ -35,6 +35,7 @@ const (
 type codeq struct {
 	url  string
 	http http.Client
+	pod  string // the name of the server, unless a Service picks one
 }
 
 func newCodeQ(address string) *codeq {
