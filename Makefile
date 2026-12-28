@@ -28,6 +28,7 @@ GOLANGCI_LINT_VERSION    := v2.12.2
 GOVULNCHECK_VERSION      := v1.1.4
 GOSEC_VERSION            := v2.28.0
 GO_TEST_COVERAGE_VERSION := v2.11.4
+ACTIONLINT_VERSION       := v1.7.12
 BUF_VERSION              := v1.76.0
 PROTOC_GEN_GO_VERSION    := v1.36.12
 PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
@@ -94,6 +95,17 @@ lint-zero: tools-lint ## Reject any finding of the linters that are clean reposi
 lint-audit: tools-lint ## Report the complete pre-existing lint inventory.
 	@golangci-lint run --timeout=5m --issues-exit-code=0 $(PKGS)
 
+# gh-aw generates the lock files and the maintenance workflow; what they hold is
+# not ours to fix. actionlint passes the shell of a workflow to shellcheck.
+WORKFLOWS     := $(filter-out %.lock.yml %/agentics-maintenance.yml,$(wildcard .github/workflows/*.yml))
+SHELL_SCRIPTS := install.sh $(wildcard scripts/*.sh scripts/*/*.sh internal/tools/release/testdata/bin/*)
+
+.PHONY: lint-workflows
+lint-workflows: $(TOOL_BIN)/actionlint ## Check the workflows and the shell scripts (needs shellcheck).
+	@command -v shellcheck >/dev/null || { echo "shellcheck is not installed (https://www.shellcheck.net)" >&2; exit 1; }
+	@actionlint $(WORKFLOWS)
+	@shellcheck $(SHELL_SCRIPTS)
+
 ##@ Test
 
 .PHONY: test
@@ -119,6 +131,10 @@ tenant-mutation: ## Mutation-test the tenant claim security boundary.
 test-integration: ## Run only the end-to-end packages (real HTTP, gRPC, Pebble and Raft).
 	$(GO) test -race -count=1 -timeout=20m \
 		./internal/bootstrap/server/... ./pkg/producerclient/... ./pkg/workerclient/...
+
+.PHONY: test-npm
+test-npm: ## Run the tests of the npm package (needs Node.js 18 or newer).
+	node --test npm/test/postinstall.test.js
 
 .PHONY: cover cover-check
 cover: test cover-check ## Run tests and enforce coverage thresholds.
@@ -174,7 +190,7 @@ ci: tidy-check changelog-check vet lint test cover-check sec ## Full PR gate.
 ##@ Tooling
 
 .PHONY: tools
-tools: tools-lint tools-cover tools-sec tools-proto ## Install all dev tools.
+tools: tools-lint tools-cover tools-sec tools-proto $(TOOL_BIN)/actionlint ## Install all dev tools.
 
 .PHONY: tools-lint
 tools-lint: $(TOOL_BIN)/golangci-lint
@@ -205,6 +221,10 @@ $(TOOL_BIN)/go-test-coverage:
 	@mkdir -p $(TOOL_BIN)
 	$(TOOL_GO) install \
 		github.com/vladopajic/go-test-coverage/v2@$(GO_TEST_COVERAGE_VERSION)
+
+$(TOOL_BIN)/actionlint:
+	@mkdir -p $(TOOL_BIN)
+	$(TOOL_GO) install github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION)
 
 $(TOOL_BIN)/buf:
 	@mkdir -p $(TOOL_BIN)

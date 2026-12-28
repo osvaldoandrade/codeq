@@ -1,0 +1,26 @@
+#!/bin/sh
+# Has one image: image/index.json of the sandbox lists its platforms, and the
+# files image/<architecture> are the archives that "docker cp" makes. A container
+# is called by its architecture. As in the classic image store of Docker, a
+# digest that is there for one platform cannot be had for another.
+[ -z "${IN_STAND_IN:-}" ] || { echo "$0: started by a stand-in" >&2; exit 125; }
+IN_STAND_IN=1 PATH=/nonexistent/bin
+export IN_STAND_IN PATH
+
+printf 'docker %s\n' "$*" >>"$SANDBOX/log"
+case "$1" in
+  buildx) "$REAL_CAT" "$SANDBOX/image/index.json" ;;
+  create)
+    digest="${4##*@}"
+    stored="$SANDBOX/image/${digest#sha256:}.platform"
+    platform=""
+    [ ! -f "$stored" ] || IFS= read -r platform <"$stored"
+    if [ -n "$platform" ] && [ "$platform" != "$3" ]; then
+      echo "cannot overwrite digest $digest" >&2
+      exit 1
+    fi
+    echo "$3" >"$stored"
+    echo "${3#linux/}"
+    ;;
+  cp) "$REAL_CAT" "$SANDBOX/image/${2%%:*}" ;;
+esac

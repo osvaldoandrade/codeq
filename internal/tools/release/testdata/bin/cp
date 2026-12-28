@@ -1,0 +1,14 @@
+#!/bin/sh
+# A copy during which something happens, named in $DURING_COPY: the disk is
+# full, or the script that copies receives a signal.
+[ -z "${IN_STAND_IN:-}" ] || { echo "$0: started by a stand-in" >&2; exit 125; }
+IN_STAND_IN=1 PATH=/nonexistent/bin
+export IN_STAND_IN PATH
+
+if [ "$DURING_COPY" = "disk full" ]; then
+  "$REAL_HEAD" -c 5 "$1" >"$2"
+  echo "cp: $2: No space left on device" >&2
+  exit 1
+fi
+"$REAL_CP" "$1" "$2" || exit
+kill "-$DURING_COPY" "$PPID"

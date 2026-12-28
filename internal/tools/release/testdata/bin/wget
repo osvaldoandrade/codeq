@@ -1,0 +1,23 @@
+#!/bin/sh
+# Answers https://<host>/<path> with the file web/<host>/<path> of the sandbox.
+# Without such a file it leaves an empty one and fails with status 8, like wget.
+[ -z "${IN_STAND_IN:-}" ] || { echo "$0: started by a stand-in" >&2; exit 125; }
+IN_STAND_IN=1 PATH=/nonexistent/bin
+export IN_STAND_IN PATH
+
+printf 'wget %s\n' "$*" >>"$SANDBOX/log"
+out=""
+url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -O) out="$2"; shift ;;
+    https://*) url="$1" ;;
+  esac
+  shift
+done
+file="$SANDBOX/web/${url#https://}"
+if [ ! -f "$file" ]; then
+  : >"$out"
+  exit 8
+fi
+"$REAL_CAT" "$file" >"$out"

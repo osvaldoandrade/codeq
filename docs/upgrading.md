@@ -234,8 +234,9 @@ After each run no acknowledged task may be lost, no task finished under a
 valid lease may be delivered again, tasks must have been delivered in every
 phase, and all nodes must hold the same state.
 
-The previous release is the newest `v*` tag the checked-out commit descends
-from. To test an upgrade from another one:
+The previous release is the newest `v*` tag before the checked-out commit. A tag
+on the commit itself does not count, and neither does a release candidate. To
+test an upgrade from another one:
 `make test-upgrade CHAOS_ARGS='-chaos.previous=v0.6.0'`.
 
 ## For contributors

@@ -9,18 +9,27 @@ on:
   pull_request:
     branches:
       - main
+      - "release/**"
+  # The release workflow starts it on a tag whose commit it has not run on.
+  workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
+# A new push to a pull request replaces the run of the one before. A run on a
+# commit of a branch always comes to its end: a release needs a green run on
+# exactly the commit that it is cut from.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Every job counts for a release (CONTRIBUTING.md, "Cutting a release"): one that
+# fails or is skipped keeps the commit from being released.
 jobs:
   build:
     name: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
@@ -33,19 +42,25 @@ jobs:
       - run: go build ./...
       - name: Generated gRPC stubs match the .proto files
         run: make proto-check
+      - name: The fragments of the changelog are valid
+        run: make changelog-check
 
+  # The tests of "make test" and of "make test-integration" in one run: without
+  # -short, which leaves out what takes a minute.
   test:
     name: test
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
         with:
           go-version-file: .go-version
           cache: true
-      - name: Unit tests with race detector
+      - name: Unit and end-to-end tests with race detector
         run: |
-          go test -short -race -shuffle=on -count=1 -timeout=15m \
+          go test -race -shuffle=on -count=1 -timeout=15m \
             -coverprofile=coverage.out -covermode=atomic ./...
       - name: Upload coverage profile
         if: always()
@@ -58,6 +73,8 @@ jobs:
   lint:
     name: lint-audit (warn-only)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
@@ -73,6 +90,8 @@ jobs:
   lint-delta:
     name: lint
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
         with:
@@ -87,9 +106,10 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          # The first push of a branch has no commit before it: compare with
-          # the point where it left main.
-          if [[ "$BASE_SHA" == 0000000000000000000000000000000000000000 ]]; then
+          # The first push of a branch has no commit before it, and neither has
+          # a run that was started by hand: compare with the point where the
+          # branch left main.
+          if [[ "$BASE_SHA" =~ ^0*$ ]]; then
             BASE_SHA=$(git merge-base refs/remotes/origin/main HEAD)
           fi
           [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
@@ -100,6 +120,8 @@ jobs:
     name: coverage
     needs: test
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
@@ -116,6 +138,8 @@ jobs:
   vulncheck:
     name: vulncheck
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
@@ -128,6 +152,8 @@ jobs:
   gosec:
     name: gosec
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
@@ -137,6 +163,65 @@ jobs:
       - name: gosec
         run: make gosec
 
+  # The workflows, the installer and the scripts of a release.
+  scripts:
+    name: scripts
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: .go-version
+          cache: true
+      - name: actionlint and shellcheck
+        run: make lint-workflows
+
+  npm:
+    name: npm (node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        # The oldest version that the package accepts, and a current one.
+        node: ["18", "24"]
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - run: make test-npm
+
+  # What a release builds, as far as that needs no rights: one binary of each
+  # kind, and the image, which has to hold the same server.
+  release-build:
+    name: release-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: .go-version
+          cache: true
+      - name: Version, commit and build time
+        id: plan
+        run: scripts/release/plan.sh v0.0.0 >>"$GITHUB_OUTPUT"
+      - name: Build the binaries
+        run: scripts/release/build.sh v0.0.0 codeq-linux-amd64 codeq-server-linux-amd64
+      - name: Build the image
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          COMMIT: ${{ steps.plan.outputs.commit }}
+          BUILT_AT: ${{ steps.plan.outputs.built_at }}
+        run: docker build --build-arg VERSION --build-arg COMMIT --build-arg BUILT_AT --tag codeq-service .
+      - name: Compare the two servers
+        run: scripts/release/compare-server.sh codeq-service dist amd64
+
   # Three server processes per scenario, with nodes killed, paused and
   # partitioned under load (docs/resilience.md). A job of its own: it takes
   # minutes and shares nothing with the others.
@@ -144,6 +229,8 @@ jobs:
     name: chaos
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
@@ -171,6 +258,8 @@ jobs:
     name: upgrade
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
         with:

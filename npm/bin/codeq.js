@@ -9,9 +9,9 @@ const exe = process.platform === "win32" ? ".exe" : "";
 const binPath = path.join(__dirname, "..", "native", `codeq${exe}`);
 
 if (!fs.existsSync(binPath)) {
-  console.error("[codeq] Native binary not found.");
-  console.error("[codeq] Reinstall the package to trigger download:");
-  console.error("  npm i -g @osvaldoandrade/codeq@latest");
+  console.error("[codeq] Native binary not found. The install script of this package downloads it,");
+  console.error("[codeq] and npm 12 and newer run such a script only when it is allowed:");
+  console.error("  npm install -g --allow-scripts=@osvaldoandrade/codeq @osvaldoandrade/codeq");
   process.exit(1);
 }
 

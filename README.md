@@ -953,14 +953,23 @@ On macOS, Linux, or Windows via Git Bash:
 curl -fsSL https://raw.githubusercontent.com/osvaldoandrade/codeq/main/install.sh | sh
 ```
 
-The script downloads a prebuilt binary from GitHub Releases and falls back to
-building from source if no binary matches your platform. You can also install
-via npm, a thin wrapper that fetches the same binary:
+The script downloads the binary for your platform from GitHub Releases, checks
+it against the checksums of the release and refuses it when they do not match.
+When there is no binary for your platform it builds from source. You can also
+install via npm, a thin wrapper that fetches and checks the same binary:
 
 ```bash
-npm i -g @osvaldoandrade/codeq
-codeq --help
+npm install -g --allow-scripts=@osvaldoandrade/codeq @osvaldoandrade/codeq
+codeq version
 ```
+
+The package on npm can be older than the latest release; `codeq version` says
+which one you have.
+
+A release also has the server as a binary, `codeq-server-<os>-<arch>`, for Linux
+and macOS. The files and the image are signed;
+[Verifying a release](docs/security/verifying-a-release.md) says how to check
+them.
 
 To generate a Docker or Kubernetes install bundle, run `codeq install`. It
 defaults to the prebuilt `ghcr.io/osvaldoandrade/codeq-service` image — no
@@ -1008,7 +1017,8 @@ cluster without downtime, and until when you can go back, is in
 ## Contributing
 
 Issues and PRs are welcome. Before opening a PR, read
-[CONTRIBUTING.md](CONTRIBUTING.md). The full documentation lives at
+[CONTRIBUTING.md](CONTRIBUTING.md). Report a vulnerability in private, as
+[SECURITY.md](SECURITY.md) describes. The full documentation lives at
 [github.com/osvaldoandrade/codeq/wiki](https://github.com/osvaldoandrade/codeq/wiki).
 
 ## License

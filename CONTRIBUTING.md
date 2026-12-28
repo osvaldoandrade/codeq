@@ -174,6 +174,8 @@ goimports -w ./...
 | `make bench` | Benchmarks, including the scenarios behind the `bench` build tag. |
 | `make test-chaos` | Fault injection on three-node clusters of real server processes; see [docs/resilience.md](docs/resilience.md). |
 | `make test-upgrade` | An upgrade from the previous release, node by node, and a rollback, under load; see [docs/upgrading.md](docs/upgrading.md#what-is-tested). Needs the release tags (`git fetch --tags`). |
+| `make test-npm` | The script that the npm package installs codeQ with. Needs Node.js. |
+| `make lint-workflows` | actionlint and shellcheck over the workflows, `install.sh` and `scripts/`. Needs [shellcheck](https://www.shellcheck.net). |
 | `make fuzz` | Every fuzz target for a short, fixed time. |
 | `make cover` | `make test` plus the floors in `.testcoverage.yml`. |
 
@@ -339,16 +341,24 @@ the changelog.
 
 ### CI/CD Checks
 
-Your PR will trigger automated checks:
+The **CI** workflow runs on every pull request to `main` or to a release branch,
+and on every commit of both:
 
-- **Release workflow**: Tests CLI build
-- **Static workflow**: Deploys documentation preview
+- **build**, **test**, **lint**, **coverage**, **vulncheck** and **gosec** are
+  `make ci`, with the end-to-end tests of `make test-integration`;
+- **chaos** and **upgrade** are `make test-chaos` and `make test-upgrade`;
+- **scripts** and **npm** are `make lint-workflows` and `make test-npm`;
+- **release-build** builds one binary of each kind and the image, the way a
+  release does.
 
-Ensure all checks pass before requesting review.
+Ensure all checks pass before requesting review. A commit is released only when
+every job has succeeded on it, so no job of this workflow may be skipped or be
+allowed to fail.
 
 ### Cutting a release
 
-For maintainers. A release `x.y.z` is cut from `main`:
+For maintainers. A release `x.y.z` is cut from `main`, and a fix for an older
+minor release from its branch `release/x.y`:
 
 1. Build its notes from the fragments:
    ````bash
@@ -359,13 +369,59 @@ For maintainers. A release `x.y.z` is cut from `main`:
    For a minor release, also close its cluster version in the golden list of
    `internal/core/clusterversion/features_test.go`: `make ci` fails until it is.
 2. Commit the result, open a pull request and merge it.
-3. Run the **Cut Release** workflow with the version. It checks that
-   `CHANGELOG.md` has the section, pushes the tag `vx.y.z` and starts the
-   **Release** workflow.
+3. Run the **Cut Release** workflow on that branch, with the version:
+   ````bash
+   gh workflow run cut-release.yml --ref main -f version=x.y.z
+   ````
+   It checks that `CHANGELOG.md` has the section and that CI is green on the
+   head of the branch, and waits for a run that has not ended. Then it pushes
+   the tag `vx.y.z` and starts the **Release** workflow. A tag that you push by
+   hand starts that workflow too, and has to pass the same checks.
 
-The Release workflow builds the CLI binaries and the server image and creates
-the GitHub release, whose body is the changelog section of the version. For a
-version without a section, the job fails before the GitHub release is created.
+A branch has the workflows of the release it starts from, and those of v0.7.0 are
+older than this procedure: they do not ask for a green CI, and they make every
+final version the latest one. Before you release a fix from `release/0.7`,
+cherry-pick the pull request that closed
+[#800](https://github.com/osvaldoandrade/codeq/issues/800) into it.
+
+The Release workflow is one chain. A job starts only when those before it have
+succeeded:
+
+| Job | What it does |
+| --- | --- |
+| `plan` | Reads the commit of the tag and the section of the version in `CHANGELOG.md`, which becomes the text of the release. Without the section the run ends here. |
+| `gate` | Needs a run of CI on exactly this commit in which every job has succeeded. When CI has not run on it, starts CI on the tag and waits. |
+| `binaries`, `image` | Build the command and the server for each platform, and the image. The image goes to the registry without a tag. |
+| `sbom` | Writes a bill of materials for each binary and for the image. |
+| `sign`, `sign-sboms` | Write the checksums and make the signatures and the provenance. There is no key to keep: GitHub vouches for the workflow. |
+| `verify` | Checks everything with the commands of [Verifying a release](docs/security/verifying-a-release.md). |
+| `draft` | Creates the GitHub release as a draft and attaches the files. |
+| `publish` | Gives the image the tags `x.y.z` and `vx.y.z`, publishes the draft, and moves the tag `latest` of the image when this is the highest final version. |
+| `install` | Installs the new release with `install.sh`, on Linux and on macOS. |
+| `publish-npm` | Publishes the npm package; see [below](#the-npm-package). |
+
+#### When a run fails
+
+Nobody gets a release before `publish`, so until there nothing has to be taken
+back. Find out what failed, and then run the failed jobs again
+(`gh run rerun <run> --failed`). Each job looks at what is there and does the
+rest: it completes a draft, keeps an image and a version on npm that are
+published, and changes nothing about a release that is.
+
+- **`gate` says that CI failed.** Look at that run. If the reason is not in the
+  code, run its failed jobs again, and then `gate`. If it is in the code, the
+  tag is on the wrong commit: delete the tag, fix the code and cut the release
+  again.
+- **The mistake is in the Release workflow or in `internal/tools/release`.** Fix
+  it on `main` and start the workflow there, for the same tag:
+  `gh workflow run release.yml --ref main -f tag=vx.y.z`. It still builds the
+  source of the tag. The signatures then name `refs/heads/main` in place of the
+  tag, so say in the text of the release that this is the ref to verify it with.
+- **`install` or `publish-npm` fails again.** The release is out by then. What is
+  broken in it is fixed by the next patch release: a version is never published
+  twice.
+
+#### Release candidates
 
 A release candidate is a version such as `x.y.z-rc.1`. It is published as a
 prerelease and does not become `latest`: the server image keeps that tag on
@@ -375,9 +431,32 @@ is cut. `make changelog-release` moves the fragments into that section, so the
 section of the final release lists only what came after the candidate; #803
 decides how the two should share them.
 
-The npm package is published by a separate job, `publish-npm`, that runs only
-when the repository variable `PUBLISH_NPM` is `true`. A release is complete,
-and its workflow run green, without it.
+#### The npm package
+
+The job `publish-npm` runs only when the repository variable `PUBLISH_NPM` is
+`true`. A release is complete, and its run green, without it. To turn it on:
+
+1. On npmjs.com, add a trusted publisher in the settings of the package
+   `@osvaldoandrade/codeq`: GitHub Actions, the repository
+   `osvaldoandrade/codeq` and the workflow `release.yml`. npm drops one that is
+   not used within two days, so do this when a release is due.
+2. Set the variable: `gh variable set PUBLISH_NPM --body true`.
+
+npm then accepts the package from this workflow alone, and no token has to be
+kept: the secret `NPM_TOKEN` can go.
+
+#### Settings of the repository
+
+The workflows cannot turn these on; a maintainer does it once, in the settings
+of the repository:
+
+- **Private vulnerability reporting** (under Security). [SECURITY.md](SECURITY.md)
+  sends people there.
+- **Immutable releases** (under General). GitHub then refuses to change the
+  files and the tag of a published release. The Release workflow is made for it:
+  it attaches everything while the release is a draft.
+- **Read-only permissions for the token of workflows** (under Actions). Every
+  workflow here asks for what it needs.
 
 ## Questions?
 

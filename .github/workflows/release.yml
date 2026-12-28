@@ -1,5 +1,13 @@
 name: Release
 
+# Makes the release of a tag. Nothing is built before the whole test suite has
+# passed on its commit; nothing gets a public name before all of it is built,
+# signed and verified; and "latest" moves last.
+#
+# A run that failed can be repeated, from the job that failed or as a whole: it
+# goes on with what is there. CONTRIBUTING.md ("Cutting a release") has the
+# procedure.
+
 on:
   push:
     tags:
@@ -7,229 +15,474 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.3.0)"
+        description: "The tag to release (e.g. v0.8.0). It has to exist."
         required: true
         type: string
 
-permissions:
-  contents: write
-  id-token: write
+permissions: {}
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 env:
-  BIN_NAME: codeq
-  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  release:
+  # What is released, and as what.
+  plan:
+    name: plan
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      commit: ${{ steps.plan.outputs.commit }}
+      built_at: ${{ steps.plan.outputs.built_at }}
+      image: ${{ steps.image.outputs.name }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Check out the tag
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
         with:
-          ref: ${{ env.RELEASE_TAG }}
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      # Without a cache, here and below: other workflows write to it, and what
+      # they leave there does not belong in a release.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
         with:
-          go-version-file: go.mod
-
+          go-version-file: .go-version
+          cache: false
+      # The commit is the one that was checked out for the tag. That is not
+      # github.sha when the run was started on another ref.
+      - name: Version, commit and build time
+        id: plan
+        run: scripts/release/plan.sh "$TAG" | tee -a "$GITHUB_OUTPUT"
+      - name: Name of the image
+        id: image
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/codeq-service" | tee -a "$GITHUB_OUTPUT"
+      # The text of the release is the section of this version in CHANGELOG.md.
+      # A version without one stops here.
       - name: Release notes from the changelog
-        # The body of the GitHub release is the section of this version in
-        # CHANGELOG.md. A version without a section stops the job here,
-        # before anything is built or published.
-        shell: bash
-        run: |
-          set -euo pipefail
-          go run ./internal/tools/changelog notes "${RELEASE_TAG#v}" >"${RUNNER_TEMP}/release-notes.md"
-
-      - name: Test
-        # Only test/build the CLI so the release pipeline doesn't depend on any private server-side modules.
-        run: go test ./cmd/codeq/... ./internal/cli/...
-
-      - name: Build binaries
-        shell: bash
-        run: |
-          set -euo pipefail
-          # The commit that was checked out for the tag, which is not
-          # github.sha when the workflow is dispatched from another ref.
-          VERSION="${RELEASE_TAG#v}"
-          COMMIT="$(git rev-parse HEAD)"
-          BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          mkdir -p dist
-          for GOOS in linux darwin windows; do
-            for GOARCH in amd64 arm64; do
-              ext=""
-              if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
-              echo "Building $GOOS/$GOARCH"
-              CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
-                go build -trimpath \
-                -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.builtAt=${BUILT_AT}" \
-                -o "dist/${BIN_NAME}-${GOOS}-${GOARCH}${ext}" \
-                ./cmd/codeq
-            done
-          done
-
-      - name: Checksums
-        shell: bash
-        run: |
-          set -euo pipefail
-          # The list has the names people download the files under, so that
-          # "shasum -a 256 -c SHA256SUMS.txt" works next to them.
-          cd dist
-          shasum -a 256 -- * > "$RUNNER_TEMP/SHA256SUMS.txt"
-          mv "$RUNNER_TEMP/SHA256SUMS.txt" .
-          shasum -a 256 -c SHA256SUMS.txt
-
-      - name: GitHub Release
-        uses: softprops/action-gh-release@v2
+        run: go run ./internal/tools/changelog notes "${TAG#v}" >"$RUNNER_TEMP/notes.md"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          name: ${{ env.RELEASE_TAG }}
-          # The changelog section comes first; the notes GitHub generates
-          # from the merged pull requests follow it.
-          body_path: ${{ runner.temp }}/release-notes.md
-          generate_release_notes: true
-          prerelease: ${{ contains(env.RELEASE_TAG, '-rc.') }}
-          files: |
-            dist/*
+          name: notes
+          path: ${{ runner.temp }}/notes.md
+          if-no-files-found: error
+          overwrite: true
+      - name: The run does not belong to the tag
+        if: github.ref != format('refs/tags/{0}', env.TAG)
+        run: echo "::warning::This run was started on $GITHUB_REF. The signatures and the provenance of the release will name that ref, and not $TAG."
 
-  # Publishing to npm needs the credentials of the npm account, which CI does
-  # not always have. The job runs only when the repository variable
-  # PUBLISH_NPM is "true": a release is complete, and its run green, without it.
+  # The whole test suite has passed on the commit: the CI workflow is green on
+  # it. For a commit that CI has not run on, this starts CI and waits.
+  gate:
+    name: gate
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      actions: write  # start CI
+      contents: read
+      packages: read
+    outputs:
+      # Of the image, when an earlier run has published it.
+      digest: ${{ steps.image.outputs.digest }}
+    env:
+      COMMIT: ${{ needs.plan.outputs.commit }}
+    steps:
+      # The release tool is that of the ref the run was started on, here and
+      # below: a mistake in it can be corrected without another tag.
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: .go-version
+          cache: false
+      - name: CI is green on the commit
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: go run ./internal/tools/release ci --commit "$COMMIT" --start "$TAG"
+      - name: Look for the image of an earlier run
+        id: image
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          IMAGE: ${{ needs.plan.outputs.image }}
+        run: go run ./internal/tools/release image --commit "$COMMIT" --tag "$TAG" --image "$IMAGE" | tee -a "$GITHUB_OUTPUT"
+
+  binaries:
+    name: binaries
+    needs: [plan, gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      names: ${{ steps.names.outputs.names }}
+    steps:
+      # The commit that CI is green on, here and below: the tag can have moved
+      # since.
+      - name: Check out the commit
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: .go-version
+          cache: false
+      - name: Build the binaries
+        run: scripts/release/build.sh "$TAG"
+      - name: Names of the binaries
+        id: names
+        run: |
+          names="$(scripts/release/build.sh --list | jq --raw-input . | jq --slurp --compact-output .)"
+          echo "names=$names" | tee -a "$GITHUB_OUTPUT"
+      - name: Add the OpenAPI document
+        if: hashFiles('api/openapi/codeq.v1.yaml') != ''
+        run: cp api/openapi/codeq.v1.yaml dist/
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: binaries
+          path: dist/
+          if-no-files-found: error
+          overwrite: true
+
+  # The image goes to the registry without a tag: it can be signed and verified
+  # by its digest there, and nobody gets it by the name of the version.
+  image:
+    name: image
+    needs: [plan, gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ needs.gate.outputs.digest || steps.build.outputs.digest }}
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build the image and push it without a tag
+        id: build
+        if: needs.gate.outputs.digest == ''
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          outputs: type=image,name=${{ needs.plan.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          provenance: false  # the job "sign" makes it, as it does for the files
+          build-args: |
+            VERSION=${{ needs.plan.outputs.version }}
+            COMMIT=${{ needs.plan.outputs.commit }}
+            BUILT_AT=${{ needs.plan.outputs.built_at }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ needs.plan.outputs.commit }}
+            org.opencontainers.image.version=${{ needs.plan.outputs.version }}
+          # A later run knows the image of this commit by the revision.
+          annotations: |
+            index:org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            index:org.opencontainers.image.revision=${{ needs.plan.outputs.commit }}
+            index:org.opencontainers.image.version=${{ needs.plan.outputs.version }}
+
+  # A job of its own: the program that looks into the binaries can neither
+  # change nor sign them.
+  sbom:
+    name: sbom
+    needs: [plan, binaries, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: binaries
+          path: dist
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
+        id: syft
+      - name: Write the bills of materials
+        env:
+          SYFT: ${{ steps.syft.outputs.cmd }}
+          IMAGE: ${{ needs.plan.outputs.image }}@${{ needs.image.outputs.digest }}
+        run: scripts/release/sbom.sh "$TAG" dist "$IMAGE" sboms
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: sboms
+          path: sboms/
+          if-no-files-found: error
+          overwrite: true
+
+  # The jobs that sign in the name of this workflow run nothing of the
+  # repository. There is no key: GitHub vouches for the workflow, and Sigstore
+  # gives it a certificate for a few minutes.
+  sign:
+    name: sign
+    needs: [plan, image, sbom]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      attestations: write
+      id-token: write
+      packages: write  # the signature of the image is next to the image
+    env:
+      IMAGE: ${{ needs.plan.outputs.image }}@${{ needs.image.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: binaries
+          path: dist
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: sboms
+          path: dist
+      - name: Checksums
+        run: |
+          cd dist
+          shasum -a 256 -- * | tee "$RUNNER_TEMP/SHA256SUMS.txt"
+          mv "$RUNNER_TEMP/SHA256SUMS.txt" .
+      - name: Provenance of the files
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS.txt
+      - name: Provenance of the image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-name: ${{ needs.plan.outputs.image }}
+          subject-digest: ${{ needs.image.outputs.digest }}
+      - name: Bill of materials of the image for amd64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-name: ${{ needs.plan.outputs.image }}
+          subject-digest: ${{ needs.image.outputs.digest }}
+          sbom-path: dist/codeq-service-linux-amd64.spdx.json
+      - name: Bill of materials of the image for arm64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-name: ${{ needs.plan.outputs.image }}
+          subject-digest: ${{ needs.image.outputs.digest }}
+          sbom-path: dist/codeq-service-linux-arm64.spdx.json
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Sign the image
+        run: cosign sign --yes "$IMAGE"
+      - name: Sign the checksums
+        run: cosign sign-blob --yes --bundle dist/SHA256SUMS.txt.sigstore.json dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+          overwrite: true
+
+  sign-sboms:
+    name: sign the sbom of ${{ matrix.name }}
+    needs: [binaries, sbom]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      attestations: write
+      id-token: write
+    strategy:
+      matrix:
+        name: ${{ fromJSON(needs.binaries.outputs.names) }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: binaries
+          path: dist
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: sboms
+          path: sboms
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-path: dist/${{ matrix.name }}
+          sbom-path: sboms/${{ matrix.name }}.spdx.json
+
+  # The commands that users are given have to accept the release before anybody
+  # gets it.
+  verify:
+    name: verify
+    needs: [plan, image, sign, sign-sboms]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      attestations: read
+      contents: read
+      packages: read
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: release
+          path: dist
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Verify the files and the image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ needs.plan.outputs.image }}@${{ needs.image.outputs.digest }}
+        run: scripts/release/verify.sh dist "$IMAGE"
+
+  # Every file is attached while the release is a draft: a published release can
+  # be immutable.
+  draft:
+    name: draft
+    needs: [plan, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: .go-version
+          cache: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: notes
+          path: ${{ runner.temp }}/notes
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+      - name: Create or complete the draft
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: go run ./internal/tools/release draft --commit "$COMMIT" --tag "$TAG" --dir "$RUNNER_TEMP/release" <"$RUNNER_TEMP/notes/notes.md"
+
+  # The image gets the tags of the version, the draft is published, and the tag
+  # "latest" of the image moves, in this order.
+  publish:
+    name: publish
+    needs: [plan, image, draft]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      packages: write
+    concurrency:
+      group: release-publish  # two releases do not move "latest" at once
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: .go-version
+          cache: false
+      - name: Publish the image and the release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          IMAGE: ${{ needs.plan.outputs.image }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: go run ./internal/tools/release publish --commit "$COMMIT" --tag "$TAG" --image "$IMAGE" --digest "$DIGEST"
+
+  # What users run gives them the release.
+  install:
+    name: install on ${{ matrix.os }}
+    needs: [plan, publish]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - name: Run install.sh
+        env:
+          CODEQ_INSTALL_MODE: binary
+          CODEQ_INSTALL_REF: ${{ env.TAG }}
+          CODEQ_INSTALL_DIR: ${{ runner.temp }}/bin
+          CODEQ_INSTALL_NO_PROFILE: "1"
+        run: sh install.sh
+      - name: The command is that of this release
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          said="$("$RUNNER_TEMP/bin/codeq" version)"
+          echo "$said"
+          [[ "$said" == "codeq version $VERSION (commit $COMMIT, "* ]]
+
+  # Publishing to npm needs an account there that trusts this workflow. The job
+  # runs only when the repository variable PUBLISH_NPM is "true": a release is
+  # complete, and its run green, without it.
   publish-npm:
-    needs: release
+    name: publish-npm
+    needs: [plan, publish]
     if: vars.PUBLISH_NPM == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
       id-token: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Check out the commit
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
         with:
-          ref: ${{ env.RELEASE_TAG }}
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
-          node-version: "20"
-          registry-url: "https://registry.npmjs.org"
-
-      - name: Publish npm package (npmjs)
-        shell: bash
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Publish the package and install it
         env:
+          # npm uses it only when it does not trust this workflow.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            echo "Missing secret NPM_TOKEN (required to publish to registry.npmjs.org)." >&2
-            exit 1
-          fi
-          VERSION="${RELEASE_TAG#v}"
-          # A release candidate is published under the dist-tag "next". The
-          # default, "latest", is what a plain npm install resolves, and it
-          # stays on the last final release.
-          DIST_TAG=latest
-          if [[ "${VERSION}" == *-rc.* ]]; then
-            DIST_TAG=next
-          fi
-          cd npm
-          npm version --no-git-tag-version "$VERSION"
-          npm pack --dry-run
-          npm publish --access public --provenance --tag "$DIST_TAG"
-
-      - name: Smoke test npm install
-        shell: bash
-        run: |
-          set -euo pipefail
-          VERSION="${RELEASE_TAG#v}"
-          PREFIX="${RUNNER_TEMP}/codeq-npm-smoke"
-
-          for attempt in {1..12}; do
-            if npm view "@osvaldoandrade/codeq@${VERSION}" version >/dev/null 2>&1; then
-              break
-            fi
-            if [ "$attempt" -eq 12 ]; then
-              echo "Package @osvaldoandrade/codeq@${VERSION} was not visible on npm after waiting." >&2
-              exit 1
-            fi
-            sleep 10
-          done
-
-          npm install --global --prefix "$PREFIX" "@osvaldoandrade/codeq@${VERSION}"
-          "$PREFIX/bin/codeq" --help
-
-  publish-image:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    env:
-      REGISTRY: ghcr.io
-      IMAGE_NAME: ${{ github.repository_owner }}/codeq-service
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ env.RELEASE_TAG }}
-
-      - name: Compute version
-        id: vars
-        shell: bash
-        run: |
-          set -euo pipefail
-          VERSION="${RELEASE_TAG#v}"
-          IMAGE="${REGISTRY}/${IMAGE_NAME,,}"
-          # A release candidate is published under its own tags only:
-          # "latest" stays on the last final release.
-          {
-            echo "version=${VERSION}"
-            echo "image_lower=${IMAGE}"
-            echo "tags<<EOF"
-            echo "${IMAGE}:${VERSION}"
-            echo "${IMAGE}:${RELEASE_TAG}"
-            if [[ "${RELEASE_TAG}" != *-rc.* ]]; then
-              echo "${IMAGE}:latest"
-            fi
-            echo "EOF"
-          } >>"$GITHUB_OUTPUT"
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and push codeq-service image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
-          provenance: false
-          build-args: |
-            VERSION=${{ steps.vars.outputs.version }}
-            COMMIT=${{ github.sha }}
-          tags: ${{ steps.vars.outputs.tags }}
-          labels: |
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.version=${{ steps.vars.outputs.version }}
-
-      # Package visibility is a one-time setting per package, not per release.
-      # After the first push, set it via:
-      #   https://github.com/users/<owner>/packages/container/codeq-service/settings
-      # → "Danger Zone" → "Change package visibility" → Public.
-      # The setting persists across all subsequent pushes.
+        run: scripts/release/publish-npm.sh "$TAG"

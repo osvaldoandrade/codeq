@@ -1,0 +1,16 @@
+#!/bin/sh
+# Writes the file "found" of the sandbox as the bill of materials, to the path
+# in --output spdx-json=<path>, unless the call contains $FAILS.
+[ -z "${IN_STAND_IN:-}" ] || { echo "$0: started by a stand-in" >&2; exit 125; }
+IN_STAND_IN=1 PATH=/nonexistent/bin
+export IN_STAND_IN PATH
+
+printf 'syft %s\n' "$*" >>"$SANDBOX/log"
+case "$*" in
+  *"${FAILS:-nothing fails}"*) exit 1 ;;
+esac
+for argument in "$@"; do
+  case "$argument" in
+    spdx-json=*) "$REAL_CAT" "$SANDBOX/found" >"${argument#spdx-json=}" ;;
+  esac
+done
