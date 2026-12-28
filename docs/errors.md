@@ -76,6 +76,7 @@ Over HTTP a node waits for up to two seconds for a leader before it answers a wr
 with `leader_unavailable`. That is long enough when a node is
 [stopped](cluster-operations.md#stop-a-node), and for most elections after a failure.
 In a cluster that has lost its quorum every write is refused after these two seconds.
+A node that has the address of no other one (`raft.peerHTTPAddrs`) refuses it at once.
 Claims, the streams and the commands about the members of the cluster do not wait.
 
 A request that works on many tasks, such as a requeue of a dead-letter queue

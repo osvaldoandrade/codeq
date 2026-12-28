@@ -132,9 +132,12 @@ func (n *cluster) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (n *cluster) forwarder(groups ...Leadership) *Forwarder {
+	return n.forwarderTo(map[string]string{selfID: selfURL, "a": nodeA, "b": nodeB}, groups...)
+}
+
+func (n *cluster) forwarderTo(peers map[string]string, groups ...Leadership) *Forwarder {
 	return New(Config{
-		Peers:  nodes(map[string]string{selfID: selfURL, "a": nodeA, "b": nodeB}),
-		SelfID: selfID, Groups: groups, Transport: n, Logger: slog.New(slog.DiscardHandler),
+		Peers: nodes(peers), SelfID: selfID, Groups: groups, Transport: n, Logger: slog.New(slog.DiscardHandler),
 	})
 }
 
@@ -259,6 +262,39 @@ func TestWhatDoesNotWaitForALeader(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// A cluster can do without raft.peerHTTPAddrs when its clients find the leader themselves.
+// They go on to the next node after a refusal, which must not take two seconds: this node
+// passes nothing on, whoever leads next.
+func TestANodeThatKnowsNoAddressRefusesAtOnce(t *testing.T) {
+	led, unknown := []change{{0, selfURL}}, []change{{0, ""}}
+	for name, peers := range map[string]map[string]string{
+		"no address at all": {},
+		"only its own":      {selfID: selfURL},
+		"one of no use":     {selfID: selfURL, "a": "a:8080"},
+		"its own for all":   {selfID: selfURL, "a": selfURL, "b": selfURL},
+	} {
+		for route, gate := range map[string]func(*Forwarder) gin.HandlerFunc{"single": (*Forwarder).Single, "batch": (*Forwarder).Batch} {
+			for groups, others := range map[string][][]change{"one group": nil, "it leads another group": {led}} {
+				t.Run(name+"/"+route+"/"+groups, func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						began, served := time.Now(), 0
+						asked := &history{began, unknown}
+						all := []Leadership{asked}
+						for _, leaders := range others {
+							all = append(all, &history{began, leaders})
+						}
+						f := (&cluster{}).forwarderTo(peers, all...)
+						rec := do(engine(gate(f), refuseUnless(asked, &served)), testRoute, `{}`, nil)
+						if expectUnavailable(t, rec, name); time.Since(began) != 0 {
+							t.Errorf("refused after %s, want at once", time.Since(began))
+						}
+					})
+				})
+			}
+		}
 	}
 }
 

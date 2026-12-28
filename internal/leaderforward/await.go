@@ -15,7 +15,8 @@ import (
 //
 // It waits only as long as nothing of it was written, and only on the node that got it
 // from the client. A node that gets it from another one refuses it at once, so that the
-// time counts once and the first node can look for a better leader.
+// time counts once and the first node can look for a better leader. So does a node that
+// knows the address of no other one: it passes nothing on, whoever leads next.
 
 const (
 	// DefaultLeaderWait is how long a request waits for leaders in all, counted from its
@@ -33,7 +34,7 @@ const (
 )
 
 // await looks until ready returns true. It returns false when the time of the request is
-// over, or its client has gone.
+// over, its client has gone, or this node knows nobody to pass it on to.
 func (st *requestState) await(ctx context.Context, ready func() bool) bool {
 	for pause := firstPoll; ; pause = min(2*pause, lastPoll) {
 		left := time.Until(st.waitUntil)
@@ -42,6 +43,9 @@ func (st *requestState) await(ctx context.Context, ready func() bool) bool {
 		}
 		if ready() {
 			return true
+		}
+		if pause == firstPoll && !st.fwd.knowsOthers() {
+			return false
 		}
 		select {
 		case <-ctx.Done():
