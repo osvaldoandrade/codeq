@@ -9,7 +9,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -91,21 +93,6 @@ var statuses = map[string]int{
 	domain.ErrOutcomeUnknown.Code:       http.StatusGatewayTimeout,
 }
 
-// retryAfter is the Retry-After, in seconds, of the codes whose cause passes
-// by itself. The codes with a delay of their own (rate_limited,
-// auth_unavailable) come with the header already set. A code that leaves the
-// outcome unknown never gets one: it would invite a blind retry.
-var retryAfter = map[string]string{
-	domain.ErrLeaderUnavailable.Code: "1",
-	domain.ErrMemberNotReady.Code:    "5",
-	// Each task a worker claims makes room for another.
-	domain.ErrQueueFull.Code: "5",
-	// Space returns as workers drain the queue and cleanup and compaction
-	// reclaim it: a hint, not a promise.
-	domain.ErrStorageCapacity.Code:        "30",
-	domain.ErrAbsoluteExpiryCapacity.Code: "30",
-}
-
 // Status returns the HTTP status of a code, and 500 for an unknown one.
 func Status(code string) int {
 	if status, known := statuses[code]; known {
@@ -170,8 +157,10 @@ func Write(c *gin.Context, err error, extra ...gin.H) {
 			body[key] = value
 		}
 	}
-	if delay := retryAfter[e.Code]; delay != "" && c.Writer.Header().Get(headerRetryAfter) == "" {
-		c.Header(headerRetryAfter, delay)
+	// The codes with a time of their own (rate_limited, auth_unavailable) come
+	// with the header already set.
+	if wait, passes := domain.RetryAfter(e); passes && c.Writer.Header().Get(headerRetryAfter) == "" {
+		c.Header(headerRetryAfter, strconv.Itoa(int(math.Ceil(wait.Seconds()))))
 	}
 	status := Status(e.Code)
 	if status == http.StatusUnauthorized {
