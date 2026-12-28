@@ -41,15 +41,15 @@ func (h *deferController) Handle(c *gin.Context) {
 		respondError(c, err)
 		return
 	}
-	claims, ok := middleware.GetWorkerClaims(c)
-	if !ok || claims == nil {
+	workerID, ok := middleware.GetWorkerID(c)
+	if !ok {
 		respondError(c, domain.ErrUnauthorized)
 		return
 	}
 	if denyUnlessBindingOwner(c, taskID, schedulerLookup(h.svc.GetTask)) {
 		return
 	}
-	returned, err := h.svc.DeferTask(c.Request.Context(), taskID, claims.Subject, middleware.GetTenantID(c), req.DelaySeconds, req.Reason)
+	returned, err := h.svc.DeferTask(c.Request.Context(), taskID, workerID, middleware.GetTenantID(c), req.DelaySeconds, req.Reason)
 	if err != nil {
 		respondError(c, err)
 		return

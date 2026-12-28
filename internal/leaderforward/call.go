@@ -80,7 +80,7 @@ func newCall(ctx context.Context, method, url string, in any) (*http.Request, er
 	if caller, known := ctx.Value(callerKey{}).(http.Header); known {
 		req.Header = caller.Clone()
 	}
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(headerContentType, "application/json")
 	req.Header.Set(HeaderForwarded, "1")
 	tracing.InjectHeaders(ctx, req.Header)
 	return req, nil

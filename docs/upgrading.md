@@ -52,6 +52,7 @@ release before v0.7.0, because that node cannot say what it supports.
 | 3 | `audit-trail` | The [audit trail](audit.md) of administrative actions, `GET /v1/codeq/admin/audit` | administrative actions are in the log only, and the listing of the trail is empty |
 | 3 | `schedule-reasons` | Why a slot created no task, in the [history](schedules.md#history) of the schedule: the outcome `refused` and `error` | the history of a schedule has a refused slot as `missed`, and no `error` |
 | 3 | `cluster-members` | [The members of a running cluster](cluster-operations.md) (`/v1/codeq/admin/cluster`): adding and removing nodes and moving the leadership | listing and changing the members, and moving the leadership, answer 503 |
+| 3 | `worker-names` | The header `X-Worker-Id`, with which [workers that share a token](security/scopes.md#working-on-tasks) name themselves over HTTP | the header `X-Worker-Id` has no effect: over HTTP a worker is the subject of its token |
 
 The leader raises the version by itself, once every member of the Raft
 configuration, voter or not, reports a build that supports a higher one. It

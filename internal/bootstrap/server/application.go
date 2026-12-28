@@ -53,6 +53,9 @@ type Application struct {
 	ProducerValidator auth.Validator
 	WorkerValidator   auth.Validator
 	RateLimits        *ratelimit.API
+	// WorkerNames reports whether the header X-Worker-Id counts. Without it no
+	// request can name its worker.
+	WorkerNames func() bool
 	// RaftGroups, when non-nil, is the per-shard raft state in raft
 	// mode. Index = shardIdx. Empty when raft is disabled.
 	RaftGroups []RaftGroupStatus

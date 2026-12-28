@@ -21,15 +21,15 @@ func NewAbandonController(svc leaseHolder) *abandonController {
 // not_lease_owner.
 func (h *abandonController) Handle(c *gin.Context) {
 	taskID := c.Param("id")
-	claims, ok := middleware.GetWorkerClaims(c)
-	if !ok || claims == nil {
+	workerID, ok := middleware.GetWorkerID(c)
+	if !ok {
 		respondError(c, domain.ErrUnauthorized)
 		return
 	}
 	if denyUnlessBindingOwner(c, taskID, schedulerLookup(h.svc.GetTask)) {
 		return
 	}
-	returned, err := h.svc.Abandon(c.Request.Context(), taskID, claims.Subject, middleware.GetTenantID(c))
+	returned, err := h.svc.Abandon(c.Request.Context(), taskID, workerID, middleware.GetTenantID(c))
 	if err != nil {
 		respondError(c, err)
 		return

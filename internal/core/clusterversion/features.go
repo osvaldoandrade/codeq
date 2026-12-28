@@ -110,6 +110,7 @@ var (
 	AuditTrail      = introduce(3, "audit-trail", "administrative actions are in the log only, and the listing of the trail is empty")
 	ScheduleReasons = introduce(3, "schedule-reasons", "the history of a schedule has a refused slot as `missed`, and no `error`")
 	ClusterMembers  = introduce(3, "cluster-members", "listing and changing the members, and moving the leadership, answer 503")
+	WorkerNames     = introduce(3, "worker-names", "the header `X-Worker-Id` has no effect: over HTTP a worker is the subject of its token")
 )
 
 // introduce declares a feature: the cluster version that turns it on, its

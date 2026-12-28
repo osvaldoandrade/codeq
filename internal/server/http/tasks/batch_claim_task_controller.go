@@ -5,7 +5,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/osvaldoandrade/codeq/internal/commandgrant"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
@@ -42,18 +41,9 @@ func (h *batchClaimTaskController) Handle(c *gin.Context) {
 		respondError(c, err)
 		return
 	}
-
-	claims, okClaims := middleware.GetWorkerClaims(c)
-	if !okClaims || claims == nil {
-		respondError(c, domain.ErrUnauthorized)
-		return
-	}
-
-	// A wildcard grant never matches a reserved cf- command (ADR-0032 §4.8).
-	grant := commandgrant.FromEventTypes(claims.EventTypes)
-	commands := grant.ForClaim(req.Commands)
-	if !grant.AllowsAll(commands) {
-		respondError(c, domain.ErrEventTypeNotAllowed)
+	workerID, commands, err := claimant(c, req.Commands)
+	if err != nil {
+		respondError(c, err)
 		return
 	}
 
@@ -61,7 +51,7 @@ func (h *batchClaimTaskController) Handle(c *gin.Context) {
 	var tasks []*domain.Task
 	var claimErr error
 	for range req.Count {
-		task, ok, err := h.svc.ClaimTask(c.Request.Context(), claims.Subject, commands, req.LeaseSeconds, wait, tenantID)
+		task, ok, err := h.svc.ClaimTask(c.Request.Context(), workerID, commands, req.LeaseSeconds, wait, tenantID)
 		if err != nil {
 			claimErr = err
 			break

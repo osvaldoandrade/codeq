@@ -84,7 +84,13 @@ order:
 3. Another worker holds it: `403 not_lease_owner`.
 
 A worker that gets any of the three has lost the task. It should stop working
-on it. A result with the status `CANCELLED` passes one more check: when nobody has
+on it.
+
+Over HTTP the worker is the name in the header `X-Worker-Id`, or the subject of the
+token without one. Processes that share a token and send no name are one worker, so
+none of them gets `not_lease_owner` because of another.
+
+A result with the status `CANCELLED` passes one more check: when nobody has
 asked to cancel the task it gets `409 cancel_not_requested`, and the worker still
 holds the task. A result that arrives twice gets `task_not_in_progress` the second
 time.

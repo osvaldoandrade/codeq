@@ -502,6 +502,8 @@ paths:
         result there.
       security:
         - worker: ['codeq:result']
+      parameters:
+        - $ref: '#/components/parameters/WorkerID'
       requestBody:
         required: true
         content:
@@ -589,6 +591,8 @@ paths:
         not affect the others.
       security:
         - worker: ['codeq:result']
+      parameters:
+        - $ref: '#/components/parameters/WorkerID'
       requestBody:
         required: true
         content:
@@ -644,6 +648,8 @@ paths:
         looks empty.
       security:
         - worker: ['codeq:claim']
+      parameters:
+        - $ref: '#/components/parameters/WorkerID'
       requestBody:
         required: false
         content:
@@ -708,6 +714,8 @@ paths:
         tasks, and says in `error` and `message` why there are not more.
       security:
         - worker: ['codeq:claim']
+      parameters:
+        - $ref: '#/components/parameters/WorkerID'
       requestBody:
         required: true
         content:
@@ -757,6 +765,8 @@ paths:
         the task. Stop the work, and submit a result with the status `CANCELLED`.
       security:
         - worker: ['codeq:heartbeat']
+      parameters:
+        - $ref: '#/components/parameters/WorkerID'
       requestBody:
         required: false
         content:
@@ -799,6 +809,8 @@ paths:
         heartbeat. It needs the scope `codeq:heartbeat`.
       security:
         - worker: ['codeq:heartbeat']
+      parameters:
+        - $ref: '#/components/parameters/WorkerID'
       requestBody:
         required: true
         content:
@@ -844,6 +856,8 @@ paths:
         900 unless it is configured otherwise.
       security:
         - worker: ['codeq:nack']
+      parameters:
+        - $ref: '#/components/parameters/WorkerID'
       requestBody:
         required: false
         content:
@@ -894,6 +908,8 @@ paths:
         like a nack, and the status is `requeued` or `dlq`.
       security:
         - worker: ['codeq:nack']
+      parameters:
+        - $ref: '#/components/parameters/WorkerID'
       requestBody:
         required: false
         content:
@@ -934,6 +950,8 @@ paths:
         the scope `codeq:abandon`.
       security:
         - worker: ['codeq:abandon']
+      parameters:
+        - $ref: '#/components/parameters/WorkerID'
       responses:
         '200':
           description: Where the task is now.
@@ -941,6 +959,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Abandoned'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/LeaseForbidden'}
         '404': {$ref: '#/components/responses/TaskNotFound'}
@@ -2206,10 +2225,10 @@ components:
       type: http
       scheme: bearer
       description: |
-        A token that carries a subject, which names the worker, the list
-        `eventTypes` of the commands it may claim, and a scope for each operation
-        it uses. The server accepts it from workers, or from producers that also
-        work.
+        A token that carries a subject, which names the worker unless the header
+        `X-Worker-Id` does, the list `eventTypes` of the commands it may claim, and
+        a scope for each operation it uses. The server accepts it from workers, or
+        from producers that also work.
 
   parameters:
     TaskID:
@@ -2256,6 +2275,24 @@ components:
       description: The `raft.selfId` of the node.
       schema: {type: string}
       example: codeq-3
+    WorkerID:
+      name: X-Worker-Id
+      in: header
+      description: |
+        The name of the worker, which tells processes that share a token apart. A
+        lease belongs to the worker that claimed the task, so send the same name
+        with every request about the task. Without a name the worker is the subject
+        of the token.
+
+        It is the `worker_id` of the worker stream, a label inside the tenant of the
+        token. A token that is bound to one topic works for its subject only, and
+        the server ignores the name.
+
+        This needs
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        3. Below it the server ignores every name.
+      schema: {type: string, maxLength: 255, pattern: '^[!-~]([ -~]*[!-~])?$'}
+      example: renderer-7f9c4d5b6-x2x9k
     Traceparent:
       name: traceparent
       in: header
@@ -3647,7 +3684,7 @@ components:
           type: array
           items: {$ref: '#/components/schemas/ArtifactUpload'}
         workerId:
-          description: Ignored. The worker is the subject of the token.
+          description: Ignored. The header `X-Worker-Id` or the subject of the token names the worker.
           type: string
       if:
         title: A failed task
