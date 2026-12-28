@@ -6,6 +6,10 @@ for another. Each subscription is a queue of its own, so its copies are claimed,
 retried, dead-lettered and finished apart from those of the others.
 [ADR 0025](adr/0025-fan-out-topics.md) explains the design.
 
+All of this needs [cluster version](upgrading.md#the-cluster-version) 4, which a
+cluster reaches by itself when every node runs v0.9.0. Until then these requests answer
+`503 feature_unavailable`.
+
 The [worker subscriptions](worker-subscriptions.md) of releases before v0.9.0 were
 something else: a URL that the server called when a queue had a task. v0.9.0 has
 removed them.

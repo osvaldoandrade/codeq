@@ -772,7 +772,8 @@ task for each message. So a consumer that is slow or fails holds up none of the
 others. A publish that is repeated with the same `messageId` stores nothing twice.
 `POST /v1/codeq/tasks` still creates one task in the queue that it names.
 [docs/subscriptions.md](docs/subscriptions.md) describes the filters, what a repeat
-does and what to do when a publish fails.
+does and what to do when a publish fails. All of this needs
+[cluster version](docs/upgrading.md#the-cluster-version) 4.
 
 ### Limit how much of a queue runs at once
 

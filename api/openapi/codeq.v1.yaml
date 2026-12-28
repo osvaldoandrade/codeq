@@ -1569,6 +1569,10 @@ paths:
 
         A create is no publish: with the name of the topic as its `command` it puts one
         task in the queue of that name, whatever subscriptions the topic has.
+
+        This needs
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        4.
       security:
         - producer: []
       parameters:
@@ -1636,6 +1640,10 @@ paths:
         behind that of the leader.
 
         A parameter that is not in this list, or that is there twice, is refused.
+
+        This needs
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        4.
       security:
         - producer: ['codeq:queues:read']
         - producer: ['codeq:topics:manage']
@@ -1688,6 +1696,10 @@ paths:
 
         A subscription cannot have `absoluteExpiry`, and neither can a topic with
         subscriptions.
+
+        This needs
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        4.
       security:
         - producer: ['codeq:topics:manage']
         - producer: ['codeq:admin']
@@ -1755,6 +1767,10 @@ paths:
         Returns the subscription with its policy and its filter. It needs the scope
         `codeq:queues:read`, or `codeq:topics:manage` in the token of a topic
         controller.
+
+        This needs
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        4.
       security:
         - producer: ['codeq:queues:read']
         - producer: ['codeq:topics:manage']
@@ -1788,6 +1804,10 @@ paths:
         gone already. Send it again, and it goes on with the others.
 
         Tasks that a worker holds stay, and the worker can finish them.
+
+        This needs
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        4.
       security:
         - producer: ['codeq:topics:manage']
         - producer: ['codeq:admin']

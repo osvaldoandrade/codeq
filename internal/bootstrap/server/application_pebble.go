@@ -918,7 +918,7 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 // know the subscriptions of a topic (ADR 0025). Such a node would work through the
 // queue of a subscription without its policy, and delete a topic that has some.
 func (rt *pebbleRuntime) subscriptionsAvailable() error {
-	return rt.gate.Require(clusterversion.DispatchLimits)
+	return rt.gate.Require(clusterversion.Subscriptions)
 }
 
 func (rt *pebbleRuntime) attachRaft(app *Application) {

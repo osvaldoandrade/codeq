@@ -171,6 +171,13 @@ func isCancel(route string) bool {
 	return strings.HasPrefix(route, pathTasks) && path.Base(route) == "cancel"
 }
 
+// isFanOut reports whether a path belongs to the subscriptions of a topic or
+// publishes to it. These routes came with v0.9.0.
+func isFanOut(route string) bool {
+	return strings.HasPrefix(route, pathAdmin+"/topics/") && strings.Contains(route, "/subscriptions") ||
+		strings.HasPrefix(route, "/v1/codeq/topics/")
+}
+
 // asBuild answers GET /version the way the given release does, and has no
 // route that came after it.
 func asBuild(engine http.Handler, b build) http.HandlerFunc {
@@ -178,7 +185,7 @@ func asBuild(engine http.Handler, b build) http.HandlerFunc {
 		switch {
 		case r.URL.Path == "/version" && b == noRoute:
 			http.NotFound(w, r)
-		case b != current && (isQueueControl(r.URL.Path) || isManualRun(r.URL.Path) || isCancel(r.URL.Path)):
+		case b != current && (isQueueControl(r.URL.Path) || isManualRun(r.URL.Path) || isCancel(r.URL.Path) || isFanOut(r.URL.Path)):
 			http.NotFound(w, r)
 		case r.URL.Path == "/version" && b == buildOnly:
 			_, _ = w.Write([]byte(`{"version":"0.6.0","commit":"abc","builtAt":"unknown","goVersion":"go1.26"}`))
