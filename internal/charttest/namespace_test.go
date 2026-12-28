@@ -108,12 +108,17 @@ func (n *namespace) refused(reason string, args ...string) string {
 }
 
 // readme runs commands from the README of the chart, with the chart of this tree
-// in place of a published one.
-func (n *namespace) readme(commands string) {
+// in place of a published one, and returns what they say.
+func (n *namespace) readme(commands string) string {
 	n.t.Helper()
 	commands = strings.ReplaceAll(commands, published, shipped.Path("helm", "codeq"))
 	n.t.Logf("as the README says:\n%s", commands)
-	n.run("bash", "-euo", "pipefail", "-c", commands)
+	return n.run("bash", "-euo", "pipefail", "-c", commands)
+}
+
+// talkTo makes server the one that the command codeq talks to from now on.
+func (n *namespace) talkTo(server *codeq) {
+	n.env = append(n.env, "CODEQ_BASE_URL="+server.url, "CODEQ_PRODUCER_TOKEN="+producerToken)
 }
 
 // expose makes the Service for clients reachable from this machine, for the
@@ -123,7 +128,7 @@ func (n *namespace) expose(nodePort int) *codeq {
 	n.t.Helper()
 	n.run("kubectl", "patch", "service", "codeq", "--patch", fmt.Sprintf(`{"spec":{"ports":[{"port":80,"nodePort":%d}]}}`, nodePort))
 	api := newCodeQ(n.run("docker", "port", *flagName+"-control-plane", strconv.Itoa(nodePort)+"/tcp"))
-	n.env = append(n.env, "CODEQ_BASE_URL="+api.url, "CODEQ_PRODUCER_TOKEN="+producerToken)
+	n.talkTo(api)
 	return api
 }
 

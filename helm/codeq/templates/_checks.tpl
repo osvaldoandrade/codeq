@@ -5,15 +5,17 @@ it. validate.yaml runs all of them.
 
 {{/* Values that cannot work. */}}
 {{- define "codeq.checkValues" -}}
-{{- if not .Values.raft -}}
+{{- if not .Values.networkPolicy -}}
 {{- fail "these are the values of an older chart, which helm upgrade --reuse-values keeps, its image included. Give your own values with -f instead" -}}
 {{- end -}}
 
 {{- if not (has (int .Values.replicaCount) (list 1 3 5)) -}}
 {{- fail (printf "replicaCount is %v. It is 1 for a single node, and 3 or 5 for a Raft cluster of that many nodes" .Values.replicaCount) -}}
 {{- end -}}
-{{- if hasKey .Values.raft "bootstrap" -}}
-{{- fail "raft.bootstrap was a value of the release candidates of v0.8.0. The nodes now find out by themselves whether there was a cluster before. Delete it" -}}
+{{- range $setting := list "bootstrap" "restored" -}}
+{{- if hasKey ($.Values.raft | default dict) $setting -}}
+{{- fail (printf "raft.%s was a value of the release candidates of v0.8.0. The nodes now find out by themselves whether they form a cluster or wait to be added. Delete it" $setting) -}}
+{{- end -}}
 {{- end -}}
 {{- if (.Values.autoscaling | default dict).enabled -}}
 {{- fail "autoscaling is gone since v0.8.0: a data directory belongs to one server, and the members of a cluster are added one at a time. Delete autoscaling and set replicaCount" -}}

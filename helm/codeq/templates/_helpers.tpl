@@ -161,16 +161,13 @@ who the members are. Called with a dict: root, ordinal.
 {{- $_ := set $raft "selfId" (printf "%s-%d" $fullname (int .ordinal)) -}}
 {{- $_ := set $raft "muxEnabled" true -}}
 {{- $_ := set $raft "bindAddr" (printf ":%s" $raftPort) -}}
-{{- /* The first pod may always form a cluster. The server does it only when it has no
-data and each of the others has answered that it has none either. */ -}}
+{{- /* The first pod may always form a cluster. With an empty volume it does that only
+when each of the others has answered that it holds nothing either, and with a restored
+one it forms the cluster alone. The others find out by themselves which it is, and
+whether they have to wait until they are added. */ -}}
 {{- $_ := set $raft "bootstrap" (eq (int .ordinal) 0) -}}
 {{- $_ := set $raft "peers" $peers -}}
 {{- $_ := set $raft "peerHTTPAddrs" $peerHTTPAddrs -}}
-{{- /* A node waits to be added when it has raft.join, and does not read it once it has
-data. */ -}}
-{{- if and (eq (toString $root.Values.raft.restored) "true") (gt (int .ordinal) 0) -}}
-{{- $_ := set $raft "join" (list (get $peerHTTPAddrs (printf "%s-0" $fullname))) -}}
-{{- end -}}
 {{- if and $http.caFile (not (hasKey $raft "peerHTTPCAFile")) -}}
 {{- $_ := set $raft "peerHTTPCAFile" $http.caFile -}}
 {{- end -}}

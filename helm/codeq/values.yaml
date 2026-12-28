@@ -22,12 +22,6 @@ imagePullSecrets: []
 # "Scaling a cluster" in README.md.
 replicaCount: 1
 
-raft:
-  # The volume of the first node holds a restored backup. That node forms the cluster
-  # alone then, and the others wait until you add them. It means nothing once the
-  # cluster exists; see "From a single node to a cluster" in README.md.
-  restored: false
-
 serviceAccount:
   create: true
   name: ""

@@ -119,25 +119,6 @@ func TestEveryNodeOfTheChartsClusterFindsTheOthers(t *testing.T) {
 	}
 }
 
-// The first node goes on with a restored volume, and the server lets no node in that
-// does not wait for it.
-func TestTheOthersWaitForTheRestoredNodeOfTheChart(t *testing.T) {
-	for _, restored := range []bool{true, false} {
-		pods := shipped.Pods(t, manifestsOf(t, "codeq", "--namespace", "queues", "-f", shipped.Path("helm", "codeq", raftValues),
-			"--set", fmt.Sprintf("raft.restored=%t", restored)))
-		for pod, env := range pods {
-			join := list(validated(t, env), "raft", "join")
-			var want []any
-			if restored && pod != "codeq-0" {
-				want = []any{"http://codeq-0.codeq-headless.queues.svc:8080"}
-			}
-			if len(join) != len(want) || len(want) > 0 && join[0] != want[0] {
-				t.Errorf("raft.restored %t: %s joins %v, want %v", restored, pod, join, want)
-			}
-		}
-	}
-}
-
 // Clients reach what the server listens on, and only that.
 func TestTheChartExposesThePortsOfTheServer(t *testing.T) {
 	expectPorts := func(t *testing.T, all map[string]map[string]any, client, headless map[string]any) {
@@ -409,9 +390,10 @@ func TestTheChartRefusesWhatCannotWork(t *testing.T) {
 		{"replicaCount=2", "3 or 5"},
 		{"replicaCount=4", "3 or 5"},
 		{"replicaCount=7", "3 or 5"},
-		{"raft.bootstrap=auto", "Delete it"}, // of a release candidate
+		{"raft.bootstrap=auto", "raft.bootstrap was a value of the release candidates"},
+		{"raft.restored=false", "raft.restored was a value of the release candidates"},
 		// What helm upgrade --reuse-values makes of a release of an older chart.
-		{"raft=null,networkPolicy=null,serviceMonitor=null,podSecurityContext=null,terminationGracePeriodSeconds=null", "--reuse-values"},
+		{"networkPolicy=null,serviceMonitor=null,podSecurityContext=null,terminationGracePeriodSeconds=null", "--reuse-values"},
 		{"autoscaling.enabled=true", "set replicaCount"},
 		{"replicaCount=3,persistence.pebble.existingClaim=codeq-pebble", "replicaCount 1"},
 		{"replicaCount=3,persistence.artifacts.existingClaim=codeq-artifacts", "replicaCount 1"},

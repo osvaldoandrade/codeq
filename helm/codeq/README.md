@@ -429,20 +429,30 @@ are called `codeq` and `codeq-cluster`, in the namespace `codeq`.
    called `pebble-codeq-cluster-0`, and has the label of the new release.
 
 3. Install the cluster, without `--wait`. Its values begin with `values-raft.yaml`,
-   and `config.persistenceConfig.numShards` stays what it was. With `raft.restored`
-   the first node forms the cluster alone, and the others wait to be added:
+   and `config.persistenceConfig.numShards` stays what it was. The first node forms the
+   cluster alone, with what its volume holds, and the others wait to be added:
 
    ```bash
-   helm install codeq-cluster oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z -f my-cluster.yaml --set raft.restored=true
+   helm install codeq-cluster oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z -f my-cluster.yaml
    kubectl wait pod/codeq-cluster-0 --for=create --timeout=1m
    kubectl wait pod/codeq-cluster-0 --for=condition=Ready --timeout=10m
    ```
 
-4. The first node serves already. Add the others to it:
+4. The first node serves already. Look at the members of the cluster:
 
    ```bash
    kubectl port-forward service/codeq-cluster 8081:80 &
    export CODEQ_BASE_URL=http://localhost:8081 CODEQ_PRODUCER_TOKEN=...
+   codeq cluster members
+   ```
+
+   There has to be one, `codeq-cluster-0`. Three mean that the release did not find the
+   volume and formed a cluster without your tasks: nothing is lost, so uninstall it,
+   delete its claims, and begin again with step 2 and the right name for the claim.
+
+   Then add the others:
+
+   ```bash
    codeq cluster add codeq-cluster-1 --raft-addr codeq-cluster-1.codeq-cluster-headless.codeq.svc:7000 --http-addr http://codeq-cluster-1.codeq-cluster-headless.codeq.svc:8080
    codeq cluster add codeq-cluster-2 --raft-addr codeq-cluster-2.codeq-cluster-headless.codeq.svc:7000 --http-addr http://codeq-cluster-2.codeq-cluster-headless.codeq.svc:8080
    kubectl rollout status statefulset/codeq-cluster --timeout=5m

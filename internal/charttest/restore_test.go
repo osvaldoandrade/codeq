@@ -5,6 +5,8 @@ package charttest
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,6 +18,7 @@ const operatorAuth = `{"token":"producer","subject":"producer","scopes":["codeq:
 
 // A single node becomes a cluster with the commands of the README of the chart and
 // the pod of docs/recovery.md, which is also the way back after the loss of every node.
+// Nobody tells the nodes which of them has the backup.
 func TestASingleNodeBecomesACluster(t *testing.T) {
 	n := newNamespace(t, "codeq") // the documents name it
 	n.installCLI()
@@ -39,13 +42,30 @@ secrets:
 	n.refused("this release is a single node", "upgrade", "codeq", shipped.Path("helm", "codeq"), "--values", "my-cluster.yaml")
 
 	steps := shipped.Blocks(t, shipped.Path("helm", "codeq", "README.md"), "## From a single node to a cluster", "bash")
-	if len(steps) != 3 {
-		t.Fatalf("the README has %d steps with commands, want the backup, the install and the nodes", len(steps))
+	if len(steps) != 4 {
+		t.Fatalf("the README has %d steps with commands, want the backup, the install, a look at the members and the nodes", len(steps))
 	}
 	n.withCLI(steps[0], single)
 	n.restoreFor("codeq-cluster")
-	n.readme(steps[1])
-	n.withCLI(steps[2], newCodeQ(n.forward("service/codeq-cluster", 80)))
+
+	// All pods start at the same time, and the first one may need long before it
+	// answers. Here it gets its volume only after the others have asked for it: until
+	// then the pod that has restored it is there again.
+	n.run("kubectl", "apply", "--filename", "codeq-restore.yaml")
+	n.run("kubectl", "wait", "pod/codeq-restore", "--for=condition=PodScheduled", "--timeout", readyTimeout.String())
+	install, ready, _ := strings.Cut(steps[1], "\n")
+	n.readme(install)
+	for i := 1; i < nodes; i++ {
+		n.waitForLog(fmt.Sprintf("codeq-cluster-%d", i), "still without an answer: codeq-cluster-0")
+	}
+	n.run("kubectl", "delete", "pod", "codeq-restore", "--now")
+	n.readme(ready)
+
+	members := n.withCLI(steps[2], newCodeQ(n.forward("service/codeq-cluster", 80)))
+	if named := slices.Compact(regexp.MustCompile(`codeq-cluster-\d`).FindAllString(members, -1)); !slices.Equal(named, []string{"codeq-cluster-0"}) {
+		t.Fatalf("the restored cluster has the members %v, want the first node alone:\n%s", named, members)
+	}
+	n.readme(steps[3])
 
 	servers := eachNodeOf(n, "codeq-cluster", nodes)
 	expectOneLeaderPerShard(t, servers)
@@ -74,16 +94,18 @@ func (n *namespace) installCLI() {
 	}
 }
 
-// withCLI runs commands of the README that use the command codeq. A document forwards
-// a port of its own choice, which may be taken here, so server stands in for it.
-func (n *namespace) withCLI(commands string, server *codeq) {
+// withCLI runs commands of the README that use the command codeq, and returns what they
+// say. A document forwards a port of its own choice, which may be taken here, so server
+// stands in for it, also for the commands after these.
+func (n *namespace) withCLI(commands string, server *codeq) string {
 	n.t.Helper()
 	forward, rest, _ := strings.Cut(commands, "\n")
 	export, rest, _ := strings.Cut(rest, "\n")
 	if !strings.HasPrefix(forward, "kubectl port-forward service/") || !strings.HasPrefix(export, "export CODEQ_BASE_URL=http://localhost:") {
 		n.t.Fatalf("the commands do not begin with the forward of a port and the address of the server:\n%s", commands)
 	}
-	n.readme(fmt.Sprintf("export CODEQ_BASE_URL=%s CODEQ_PRODUCER_TOKEN=%s\n%s", server.url, producerToken, rest))
+	n.talkTo(server)
+	return n.readme(rest)
 }
 
 // restoreFor writes codeq.tar into the claim of the first node of a release, with the
@@ -97,6 +119,7 @@ func (n *namespace) restoreFor(release string) {
 		"pebble-codeq-0":                             "pebble-" + release + "-0",
 		"app.kubernetes.io/instance: codeq":          "app.kubernetes.io/instance: " + release,
 		"ghcr.io/osvaldoandrade/codeq-service:x.y.z": image(currentServer) + "\n      imagePullPolicy: Never",
+		"[ReadWriteOnce]":                            "[ReadWriteOncePod]", // so that a pod can keep it from another
 	} {
 		if !strings.Contains(pod, old) {
 			n.t.Fatalf("the pod of %s does not have %s:\n%s", guide, old, pod)
