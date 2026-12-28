@@ -102,10 +102,14 @@ version never goes down.
 4. Replace the nodes one at a time: stop one, start the new release on the
    same data directory, and wait until `GET /readyz` answers `200` before you
    go on. The order does not matter. While a node is down the other two keep
-   the quorum; when it was the leader, writes pause for an election. From cluster
-   version 3 on they do not, if you
-   [move the leadership away](cluster-operations.md#move-the-leadership) before you
-   stop it.
+   the quorum.
+   - A node of v0.8.0 or later
+     [hands its work over](cluster-operations.md#stop-a-node) before it ends, at every
+     cluster version, also to a node of an earlier release. Give it the time for that:
+     what stops it must not kill it before `shutdown.gracePeriodSeconds` are over.
+   - A node of v0.7.0 just ends. When it was the leader, writes pause for an election,
+     which takes a second or two. The streams of its workers break, and a task whose
+     result was not sent yet runs again when its lease is over.
 
    The new node is ready when it has [caught up](#when-a-new-node-does-not-catch-up)
    with the others. If the next one goes down before that, writes wait until it has.
@@ -205,7 +209,8 @@ step: before you stop it, stop the producers and workers that are connected to i
 over gRPC. Such a release can end in a panic (`pebble: closed`) while they are
 busy, and then lose the last writes it has acknowledged
 ([#786](https://github.com/osvaldoandrade/codeq/issues/786)). From v0.7.0 on a
-stop finishes the work in progress first.
+stop finishes the requests in progress first, and from v0.8.0 on the workers on the
+streams can [finish their tasks](cluster-operations.md#stop-a-node) too.
 
 ## Rolling back
 

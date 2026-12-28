@@ -151,6 +151,35 @@ leader of group 0, ten seconds after the last election, one after the other
 Tasks in progress keep their leases, which are stored. Pending callbacks
 survive because they are stored too (ADR 0026).
 
+Amendment (2026-12-28), from the work on it (#786). The guide for operators is
+[Stop a node](../cluster-operations.md#stop-a-node).
+
+- *The streams end before the leadership goes.* The steps above have it the other way
+  round. What a worker reports on its stream is stored by a leader and passed on to
+  nobody. With the leadership gone first, the results of the last tasks were refused
+  and the tasks ran again. The background work ends before the leadership goes too:
+  what a loop does as the leader and records afterwards, the next leader would do a
+  second time.
+- *HTTP goes on for five seconds after the signal.* Load balancers and the Services of
+  Kubernetes need that long to notice that a node is not ready. The node passes on
+  what they send it. This is no setting: a balancer that needs longer can probe more
+  often. A node that nobody can replace skips it, so a single node ends at once.
+- *One node gets all groups, and all at the same time.* It is the leader of group 0
+  when that is another node, and otherwise the one that votes, has the newest entry
+  and is ready. The groups stay together that way. When a transfer fails the node ends
+  without it, and the others elect a leader.
+- *A write waits instead of failing.* Raft refuses writes while a transfer runs, and
+  has written nothing then. The node that hands over holds such a write until the term
+  changes. The one that got it over HTTP holds it until it knows the next leader, for
+  up to two seconds ([ADR 0003](0003-binding-scoped-tokens.md#leader-forwarding-platform-adr-0022-c15)). This
+  also covers most elections after a node was lost.
+- *The grace period is divided from its end.* The steps after the streams have the last
+  15 seconds, or half of a period below 30 seconds, and each has a limit of its own. So
+  a longer period gives the workers more time and nothing else.
+- *A node that was removed from the cluster ends its streams with the same event.*
+- *The Go clients leave and do not connect again.* The ones of v0.9.0 will
+  ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).
+
 **Backup is online; restore is offline.**
 
 - `POST /v1/codeq/admin/cluster/backup` streams an archive: a manifest
