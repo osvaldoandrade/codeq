@@ -6,9 +6,6 @@
 replicaCount: 3
 
 config:
-  producerStreamAddr: ":9092"
-  workerStreamAddr: ":9091"
-
   # Who issues the tokens of the producers and of the workers.
   identityJwksUrl: "https://issuer.example.com/.well-known/jwks.json"
   identityIssuer: "https://issuer.example.com"

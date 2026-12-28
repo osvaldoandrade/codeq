@@ -31,8 +31,8 @@ helm install codeq oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z \
 kubectl rollout status statefulset/codeq --namespace codeq
 ```
 
-For a cluster, begin with `values-raft.yaml`, which is part of the chart. It has
-three nodes and opens both streams:
+For a cluster of three nodes, begin with `values-raft.yaml`, which is part of the
+chart:
 
 ```bash
 helm pull oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z --untar
@@ -59,7 +59,7 @@ before you install: the volumes have the name too. For a release called `codeq`:
 
 | Object | What it is for |
 | --- | --- |
-| Service `codeq` | Clients: HTTP on `service.port`, 80, and the streams that are open |
+| Service `codeq` | Clients: HTTP on `service.port`, 80, and the streams on 9091 for workers and 9092 for producers |
 | Service `codeq-headless` | One certain node: `codeq-0.codeq-headless.<namespace>.svc`. The nodes find each other this way, before they are ready |
 | StatefulSet `codeq` | The pods `codeq-0`, `codeq-1` and so on |
 | ConfigMap `codeq-config` | The configuration file of each pod |
@@ -130,14 +130,27 @@ secrets:
 
 ### Streams
 
-`config.producerStreamAddr` and `config.workerStreamAddr` open the gRPC streams.
-The Services and the pods get their ports from there.
+The [gRPC streams](https://github.com/osvaldoandrade/codeq/blob/main/docs/streams.md) of
+producers are open on port 9092, and those of workers on 9091 once `config` has
+`workerJwksUrl` or `workerAuthProvider`: the server does not start with a stream that has
+no way to check a token. If you give it one with a variable in `extraEnv`, which the chart
+does not see, set `config.workerStreamAddr: ":9091"` too.
 
-A stream stays with the node it was opened on, and a node takes and gives tasks
-only for the shards it leads. In a cluster, open one stream to each node through
-the headless Service, for example to `codeq-0.codeq-headless.codeq.svc:9091`,
-`codeq-1...` and `codeq-2...`. A producer stream to a node that does not lead is
-answered `leader_unavailable`; a worker stream to one gets no tasks.
+A stream without a certificate stays closed while HTTP has one, because tokens would go
+over it in plaintext. A certificate in `tls.default`, or in `tls.workerStream` and
+`tls.producerStream`, opens it.
+
+`config.workerStreamAddr` and `config.producerStreamAddr` open a stream at another address,
+with a certificate or without, and `""` keeps it closed. The Services and the pods get
+their ports from there.
+
+In a cluster the node that leads takes the streams. Open one through the Service `codeq`.
+A node that does not lead ends it with `not_leader` and names the address of the leader,
+such as `codeq-1.codeq-headless.codeq.svc:9091`. Clients outside Kubernetes cannot go
+there. Give them a load balancer that asks each node for its
+[gRPC health](https://github.com/osvaldoandrade/codeq/blob/main/README.md#architecture)
+with the name of the stream, such as `codeq.worker.v1.WorkerStream`: only the node that
+leads answers `SERVING`.
 
 Over HTTP any node will do: it passes a request on to the leader. With a higher
 `config.persistenceConfig.numShards` the shards can have different leaders for some

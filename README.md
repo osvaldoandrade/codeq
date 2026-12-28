@@ -69,7 +69,8 @@ Ports and protocols:
   It is off until `producerStreamAddr` (`PRODUCER_STREAM_ADDR`) names the address.
 - `:9091` — worker gRPC bidirectional stream (`internal/server/grpc/worker/server.go`).
   It is off until `workerStreamAddr` (`WORKER_STREAM_ADDR`) names the address.
-  [docs/streams.md](docs/streams.md) describes both streams.
+  `codeq install`, the Compose files and the Helm chart set both, and
+  [docs/streams.md](docs/streams.md) describes the two streams.
 - `:7000` — Raft transport, with `raft.enabled` only. With `raft.muxEnabled` the
   shards share the port, told apart by a 4-byte big-endian group-ID prefix
   (`internal/raft/mux_transport.go`). Without it each shard has a port of its own,
@@ -246,8 +247,10 @@ codeq install --execute
 `codeq install` writes a Docker bundle (defaulting to the prebuilt
 `ghcr.io/osvaldoandrade/codeq-service` image), and `--execute` runs
 `docker compose up` for you. The server comes up on `http://localhost:8080` and
-keeps its data in a Docker volume. This is a development stack: the producer
-token and the worker token are both `dev-token`.
+keeps its data in a Docker volume. It takes the [gRPC streams](docs/streams.md) of
+workers on port 9091 and those of producers on 9092. If another program has one of
+these ports, name a free one in `codeq-install/.env`. This is a development stack:
+the producer token and the worker token are both `dev-token`.
 
 Create a task over HTTP:
 

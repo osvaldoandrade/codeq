@@ -192,6 +192,59 @@ func TestTheChartCallsTheHTTPListenerTheWayItSpeaks(t *testing.T) {
 	}
 }
 
+// An operator who gave HTTP a certificate expects no tokens in plaintext. So a stream that
+// has none is open only when the operator wrote its address down, and otherwise the notes
+// of the release say why it is closed.
+func TestTheChartOpensNoPlaintextStreamNextToHTTPS(t *testing.T) {
+	const (
+		explained = "stream is closed: HTTP has a certificate and the stream has none"
+		workers   = "config.workerJwksUrl=https://issuer.example.com/jwks,config.workerIssuer=https://issuer.example.com"
+	)
+	type stream struct {
+		addr string
+		tls  bool
+	}
+	for name, c := range map[string]struct {
+		set                string
+		workers, producers stream
+		explained          int // the streams that the notes explain
+	}{
+		"no certificate":              {"", stream{":9091", false}, stream{":9092", false}, 0},
+		"one certificate for all":     {",tls.default.secretName=codeq-tls", stream{":9091", true}, stream{":9092", true}, 0},
+		"one for HTTP":                {",tls.http.secretName=api-tls", stream{}, stream{}, 2},
+		"one for HTTP and one of two": {",tls.http.secretName=api-tls,tls.workerStream.secretName=worker-tls", stream{":9091", true}, stream{}, 1},
+		"one for HTTP, and addresses": {",tls.http.secretName=api-tls,config.workerStreamAddr=:9091,config.producerStreamAddr=:9092", stream{":9091", false}, stream{":9092", false}, 0},
+		"closed by the operator":      {",tls.http.secretName=api-tls,config.workerStreamAddr=,config.producerStreamAddr=", stream{}, stream{}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			manifests := manifestsOf(t, "codeq", "--set", workers+c.set)
+			pods, _ := withSecrets(t, manifests)
+			validated(t, pods["codeq-0"])
+			cfg, err := config.Check(pods["codeq-0"]["CODEQ_CONFIG_PATH"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			listeners := cfg.TLS.Effective()
+			got := map[string]stream{
+				"grpc-worker":   {cfg.WorkerStreamAddr, cfg.WorkerStreamAddr != "" && listeners.WorkerStream.Enabled()},
+				"grpc-producer": {cfg.ProducerStreamAddr, cfg.ProducerStreamAddr != "" && listeners.ProducerStream.Enabled()},
+			}
+			if want := map[string]stream{"grpc-worker": c.workers, "grpc-producer": c.producers}; !maps.Equal(got, want) {
+				t.Errorf("the server listens on %+v, want %+v", got, want)
+			}
+			ports := servicePorts(chartObjects(t, manifests)["Service/codeq"])
+			for port, listener := range got {
+				if _, open := ports[port]; open != (listener.addr != "") {
+					t.Errorf("the Service has the ports %v, and the server listens on %q for %s", ports, listener.addr, port)
+				}
+			}
+			if notes := notesOf(t, "--set", workers+c.set); strings.Count(notes, explained) != c.explained {
+				t.Errorf("the notes explain another number of closed streams than %d:\n%s", c.explained, notes)
+			}
+		})
+	}
+}
+
 // The settings of a block are the server's, and the server refuses what is wrong
 // with them. That needs all of them: a stream that is told to require
 // certificates and does not would look protected.

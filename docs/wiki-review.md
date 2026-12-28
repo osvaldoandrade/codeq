@@ -26,7 +26,7 @@ The first column is the word that the [list of the pages](#page-by-page) uses.
 | Subject | What is true today |
 | --- | --- |
 | crash | With `fsyncOnCommit: false` a write is acknowledged before it is on the disk. A killed process loses what came after the last background sync, usually about 100 ms. In a cluster it takes a majority of the nodes at about the same time. `fsyncOnCommit: true` loses nothing that was acknowledged, with Raft too. [When an acknowledged write is on the disk](storage-safety.md#when-an-acknowledged-write-is-on-the-disk) names the default. |
-| streams | The gRPC streams are off until `producerStreamAddr` and `workerStreamAddr` are set. They are two services, usually on 9092 for producers and on 9091 for workers. A stream is not forwarded to the leader: a node that leads no shard ends it with `not_leader` and says where the leader is ([in a cluster](streams.md#in-a-cluster)). |
+| streams | The gRPC streams are off until `producerStreamAddr` and `workerStreamAddr` are set, which `codeq install`, the Compose files and the Helm chart do since v0.9.0. They are two services, usually on 9092 for producers and on 9091 for workers. A stream is not forwarded to the leader: a node that leads no shard ends it with `not_leader` and says where the leader is ([in a cluster](streams.md#in-a-cluster)). |
 | lease | 300 seconds by default, not 60. The Go client sends no heartbeats, so a handler that runs longer than its lease is started a second time and its first result is refused. The leases of a batch all start with the claim, and the client sends the results after the last task. The lease has to cover the whole batch. |
 | ending | A task is `PENDING`, `IN_PROGRESS`, `COMPLETED`, `FAILED` or `CANCELLED`. A result `FAILED` is not retried: the task goes to the dead letters at once. A nack, a defer, an abandon or the end of a lease brings a task back. |
 | attempts | A claim counts an attempt, and nothing else does. After the end of a lease, or a nack with a delay, a task waits in `delayed` and not in `pending`. |
@@ -323,8 +323,8 @@ Sous itself was not checked.
   - lease (L62, L82), idempotency (L9, L60), streams (L32, L52), webhooks (L24).
 - [ ] [Get Started](https://github.com/osvaldoandrade/codeq/wiki/Sous-Functions-Get-Started).
   Replace the parts about codeQ.
-  - L11: codeQ does need a change, because its streams are off. It issues no tokens.
-    It checks those of an issuer.
+  - L11: a codeQ with a configuration of its own does need a change, because its
+    streams are off. It issues no tokens. It checks those of an issuer.
   - L35: there is no scope for producers. A worker needs a scope for each operation,
     its `eventTypes`, and the tenant of the producer. See [scopes](security/scopes.md).
   - L51, L53, L69, L71: the streams log one line when they start and none for a

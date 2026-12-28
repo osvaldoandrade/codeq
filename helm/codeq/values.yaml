@@ -94,8 +94,10 @@ extraVolumeMounts: []
 # stands for. Secrets have a place of their own, under secrets.
 config:
   port: 8080
-  # The addresses the streams listen on. Unset, a stream is not open. Each one
-  # needs a way to check the tokens of its clients; see "Tokens" in README.md.
+  # The addresses the gRPC streams listen on. "" keeps a stream closed. Without an address
+  # here producers have ":9092", and workers ":9091" once workerJwksUrl or
+  # workerAuthProvider says who issues their tokens. But a stream without a certificate
+  # stays closed while HTTP has one; see "Streams" in README.md.
   # producerStreamAddr: ":9092"
   # workerStreamAddr: ":9091"
   # persistenceConfig:

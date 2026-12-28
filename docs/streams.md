@@ -9,7 +9,8 @@ limits, scopes and error codes. Three things need HTTP: to read a task or its re
 submit a result with artifacts, and to work with a binding-scoped token, which opens no
 stream.
 
-The streams are off until the server has an address for them
+`codeq install`, the Compose files and the Helm chart open both streams. A server with a
+configuration of your own opens each one when it has an address for it
 ([settings](../deploy/config/README.md#streams)). In Go, `pkg/workerclient` and
 `pkg/producerclient` speak the protocol for you ([Go SDK](../README.md#go-sdk)). This
 page is for whoever writes a client in another language, or has one from before v0.9.0.

@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
@@ -340,6 +341,11 @@ func TestTheDevelopmentStackLoadsTheRulesAndTheDashboard(t *testing.T) {
 // look like one that passes.
 func render(t *testing.T, release string, args []string) (manifests, refusal string) {
 	t.Helper()
+	return renderChart(t, release, shipped.Path("helm", "codeq"), args)
+}
+
+func renderChart(t *testing.T, release, chart string, args []string) (manifests, refusal string) {
+	t.Helper()
 	helm, err := exec.LookPath("helm")
 	if err != nil {
 		if os.Getenv("CI") != "" {
@@ -347,7 +353,7 @@ func render(t *testing.T, release string, args []string) (manifests, refusal str
 		}
 		t.Skip("helm is not installed; the chart is not checked")
 	}
-	rendered, err := exec.CommandContext(t.Context(), helm, append([]string{"template", release, shipped.Path("helm", "codeq")}, args...)...).Output()
+	rendered, err := exec.CommandContext(t.Context(), helm, append([]string{"template", release, chart}, args...)...).Output()
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && len(exit.Stderr) > 0 {
@@ -356,6 +362,28 @@ func render(t *testing.T, release string, args []string) (manifests, refusal str
 		t.Fatalf("helm template: %v", err)
 	}
 	return string(rendered), ""
+}
+
+// notesOf returns what helm install says at the end. helm template leaves that out, so
+// this renders a copy of the chart that has the text in a ConfigMap too.
+func notesOf(t *testing.T, args ...string) string {
+	t.Helper()
+	chart := t.TempDir()
+	if err := os.CopyFS(chart, os.DirFS(shipped.Path("helm", "codeq"))); err != nil {
+		t.Fatal(err)
+	}
+	const object = `{"kind": "ConfigMap", "metadata": {"name": "notes"}, "data": {"text": {{ tpl (.Files.Get "notes.txt") . | toJson }}}}`
+	if err := errors.Join(
+		os.Rename(filepath.Join(chart, "templates", "NOTES.txt"), filepath.Join(chart, "notes.txt")),
+		os.WriteFile(filepath.Join(chart, "templates", "notes.yaml"), []byte(object), 0o600),
+	); err != nil {
+		t.Fatal(err)
+	}
+	manifests, refusal := renderChart(t, "codeq", chart, args)
+	if refusal != "" {
+		t.Fatalf("the notes for %v: %s", args, refusal)
+	}
+	return fmt.Sprint(at(chartObjects(t, manifests)["ConfigMap/notes"], "data", "text"))
 }
 
 // manifestsOf returns the manifests of a release of the chart.
