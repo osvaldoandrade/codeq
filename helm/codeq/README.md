@@ -91,6 +91,10 @@ CODEQ_CONFIG_PATH=./codeq.yml codeq-server --validate
 - The server posts webhooks to public addresses only. For receivers in the
   Kubernetes cluster, set `config.webhooks.allowedHosts`, for example to
   `["*.svc.cluster.local"]`.
+- With several shards (`config.persistenceConfig.numShards`), set no CPU limit under
+  `resources`, or one well above their number. Under a limit the server has about as
+  many threads as the limit has processors, and nothing else runs while all of them
+  [wait for the disk](../../docs/performance.md#with-a-cpu-limit).
 
 ### Tokens
 

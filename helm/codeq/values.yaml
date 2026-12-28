@@ -64,6 +64,8 @@ ingress:
           pathType: Prefix
   tls: []
 
+# With several shards (config.persistenceConfig.numShards), give the CPU a request and no
+# limit, or one well above their number. See "With a CPU limit" in docs/performance.md.
 resources: {}
 nodeSelector: {}
 tolerations: []
