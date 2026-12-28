@@ -44,7 +44,7 @@ func operated(shards int) func(*config.Config) {
 // newLedCluster starts three nodes, and the first one leads every shard.
 func newLedCluster(t *testing.T, shards int) (c *memberCluster, leader, follower *versionNode) {
 	t.Helper()
-	c = newMemberCluster(t, shards, nil)
+	c = newMemberCluster(t, shards, lastingLead)
 	return c, c.leadsAll(c.nodes[0]), c.nodes[1]
 }
 

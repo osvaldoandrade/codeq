@@ -521,9 +521,7 @@ func TestTheLeaderDiesInTheMiddleOfAChange(t *testing.T) {
 		"a removal is taken back": {membership.Demote, remove, add},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := newMemberCluster(t, 2, func(cfg *config.Config) {
-				cfg.Raft.HeartbeatMS, cfg.Raft.ElectionMS, cfg.Raft.LeaderLeaseMS = 500, 500, 250 // a lead stays where the test puts it
-			})
+			c := newMemberCluster(t, 2, nil)
 			decides, leads, asked := c.nodes[0], c.nodes[1], c.nodes[2]
 			four := c.newcomer("node-4", nil)
 			if tc.first == remove {

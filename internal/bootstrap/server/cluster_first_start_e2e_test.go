@@ -143,7 +143,7 @@ func TestAMemberThatLostItsDirectoryFindsOut(t *testing.T) {
 // restored one that they are no members, whoever starts first, and are added as they are.
 func TestTheOthersFindOutThatTheirClusterIsRestored(t *testing.T) {
 	const shards = 2
-	old := newMemberCluster(t, shards, nil)
+	old := newMemberCluster(t, shards, lastingLead)
 	tasks := old.createOn(old.leadsAll(old.nodes[0]), 20)
 	backup := old.backUp(old.nodes[0], old.nodes[0])
 	for _, n := range old.nodes {

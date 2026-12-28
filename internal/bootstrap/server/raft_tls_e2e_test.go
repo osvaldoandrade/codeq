@@ -430,8 +430,7 @@ func TestTheNodesOfAClusterCallEachOtherOverTLS(t *testing.T) {
 		c.start(n, current, func(cfg *config.Config) {
 			cfg.TLS.HTTP = config.TLSListenerConfig{CertFile: files.Cert, KeyFile: files.Key, ClientCAFile: files.CA, ClientAuth: "require"}
 			cfg.Raft.PeerHTTPCAFile = files.CA
-			// The leader stays the same however busy the machine is.
-			cfg.Raft.HeartbeatMS, cfg.Raft.ElectionMS, cfg.Raft.LeaderLeaseMS = 1000, 1000, 1000
+			lastingLead(cfg)
 		})
 		listeners[n].Store(n.app.HTTPTLS)
 	}

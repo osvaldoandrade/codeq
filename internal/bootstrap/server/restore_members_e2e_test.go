@@ -130,7 +130,7 @@ func (c *memberCluster) expectBegan(since time.Time, nodes ...*versionNode) {
 func TestARestoredNodeBecomesAClusterAgain(t *testing.T) {
 	const shards = 2
 	start := time.Now()
-	old := newMemberCluster(t, shards, nil)
+	old := newMemberCluster(t, shards, lastingLead)
 	before := settle(newFinishedClient(t, old.nodes[0].server.URL))
 	saw := before.sees()
 	l := startProducers(t, old.nodes...)

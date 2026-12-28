@@ -53,7 +53,7 @@ func TestRaft3NodeFailover(t *testing.T) {
 	})
 
 	// 3. Wait for a leader to emerge. A single-shard cluster should
-	//    elect one within a second (steadyTimeouts).
+	//    elect one within two seconds (steadyTimeouts).
 	leader, _ := waitForLeader(t, nodes, wait.DefaultTimeout)
 	t.Logf("first leader elected: %s", leader.id)
 

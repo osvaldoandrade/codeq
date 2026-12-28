@@ -96,7 +96,7 @@ func startSharded(t *testing.T, shards int, changes ...func(*config.Config)) (c 
 // repeats a create that has failed once, on another node, and that is always enough.
 func TestARollingRestartUnderLoad(t *testing.T) {
 	const shards = 4
-	c, sharded := startSharded(t, shards)
+	c, sharded := startSharded(t, shards, lastingLead)
 	load := startWorkload(t, c.nodes...)
 	for range c.nodes {
 		leader := c.gather(shards)

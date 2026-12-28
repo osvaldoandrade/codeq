@@ -103,11 +103,9 @@ func (c *versionCluster) config(n *versionNode) *config.Config {
 	cfg := newTopicPebbleConfig(c.t, n.dir)
 	cfg.Raft = config.RaftConfig{
 		Enabled: true, SelfID: n.id, BindAddr: c.raftPeers[n.id], Bootstrap: n == c.nodes[0], Peers: c.raftPeers, PeerHTTPAddrs: c.httpPeers,
-		// The defaults of a real cluster: a lead that is lost because the machine was
-		// busy for 50 ms makes a test about something else fail with an unknown outcome.
-		HeartbeatMS: 1000, ElectionMS: 1000, LeaderLeaseMS: 500,
 		MuxEnabled: true, CommitMS: 10, ApplyTimeoutSeconds: 3,
 	}
+	steadyTimeouts(&cfg.Raft)
 	return cfg
 }
 
