@@ -287,6 +287,23 @@ func TestHasStateTellsARaftStoreFromAnother(t *testing.T) {
 	if found, err := HasState(openSingleNodeDB(t).Raw()); !found || err != nil {
 		t.Fatalf("HasState of a voter = %t, %v", found, err)
 	}
+
+	// A node that no group has reached yet. Raft has written to its store all the same.
+	waiting, err := Open(t.Context(), Config{
+		Path: t.TempDir(), SelfID: "node-1", BindAddr: "127.0.0.1:0", HeartbeatMS: 50, ElectionMS: 50, LeaderLeaseMS: 50, CommitMS: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = waiting.Close() })
+	if _, closer, err := waiting.Raw().Get(slices.Concat(stableKeyPrefix, termKey)); err != nil {
+		t.Fatalf("Raft has written no term: %v", err)
+	} else if err := closer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := HasState(waiting.Raw()); found || err != nil {
+		t.Fatalf("HasState of a node that was never in a group = %t, %v", found, err)
+	}
 }
 
 // guardedPair is a group of two voters, each with its own guard.
