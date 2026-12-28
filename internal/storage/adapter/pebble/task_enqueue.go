@@ -322,8 +322,11 @@ func (r *TaskRepository) confirmWaitingReplay(ctx context.Context, existing *dom
 // key alone, which every tenant shared. That mapping is accepted only when
 // its task belongs to tenantID; a mapping of another tenant is a miss, so two
 // tenants can use the same key. Nothing is written under the old form: the
-// create that follows a miss stores the tenant form. The second read lasts
-// one release, until mappings written before the upgrade have aged out.
+// create that follows a miss stores the tenant form.
+//
+// The second read ends with v1.0.0. A store comes there through every release
+// since v0.6, and v0.8 forgets the mappings of tasks that are gone. One in the
+// old form is then left only for a task of v0.5.15 that has not gone since.
 func (r *TaskRepository) replayIdempotencyKey(ctx context.Context, idempotencyKey, tenantID string) (*domain.Task, bool, error) {
 	task, err := r.idempotentTask(ctx, idempotencyKey)
 	if err != nil {
