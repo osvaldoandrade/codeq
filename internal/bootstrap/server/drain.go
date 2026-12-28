@@ -20,6 +20,10 @@ const (
 	balancerTime = 5 * time.Second
 	// producerTime is what the producers on the streams get to leave, after the workers.
 	producerTime = 5 * time.Second
+	// emptyTime is how long a gRPC server may take to end once it has no stream, and
+	// emptyLook how often awaitStreams looks whether it has one.
+	emptyTime = time.Second
+	emptyLook = emptyTime / 10
 	// actionTime bounds the wait for the administrative actions under way.
 	actionTime = 5 * time.Second
 	// handoverTime bounds the handover of the shards. When it fails, the others elect a
@@ -185,11 +189,11 @@ func (s *stopping) endStreams() {
 	producers, _ := s.producers.streams()
 	about := []any{"workers", workers, "producers", producers}
 	ctx, cancel := context.WithDeadline(s.ctx, s.until.workers)
-	defer cancel()
 	awaitStreams(ctx, s.workers)
+	cancel()
 	ctx, cancel = s.within(producerTime, s.until.producers)
-	defer cancel()
 	awaitStreams(ctx, s.producers)
+	cancel()
 	switch workers, producers := unfinished(s.workers), unfinished(s.producers); {
 	case workers > 0:
 		s.did(slog.LevelWarn, "streams", began, "the time was over before all workers had left, and a task whose result did not come runs again; "+
@@ -205,15 +209,29 @@ func (s *stopping) endStreams() {
 // awaitStreams has the clients on the streams of a server leave, and refuses new streams.
 // It cuts those that are left when ctx ends. The work that one has in progress goes on
 // then, and closeAll waits for it before it closes the stores.
+//
+// gRPC also waits for a connection that has not said a word yet, for connectTimeout, and
+// for one whose client is gone. Nobody on it has anything to report, so awaitStreams
+// returns when the last stream has ended emptyTime ago, and the caller ends ctx.
 func awaitStreams(ctx context.Context, server *grpcServerHandle) {
 	ended := make(chan struct{})
 	go func() { stopGRPCServer(ctx, server); close(ended) }()
-	select {
-	case <-ended:
-	case <-ctx.Done():
+	look := time.NewTicker(emptyLook)
+	defer look.Stop()
+	for empty := time.Now(); time.Since(empty) < emptyTime; {
 		select {
 		case <-ended:
-		case <-time.After(cutTime):
+			return
+		case <-ctx.Done():
+			select {
+			case <-ended:
+			case <-time.After(cutTime):
+			}
+			return
+		case <-look.C:
+			if open, _ := server.streams(); open > 0 {
+				empty = time.Now()
+			}
 		}
 	}
 }
