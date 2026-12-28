@@ -25,6 +25,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
+	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
@@ -123,7 +124,8 @@ const (
 func (failingGroup) Self() string      { return "node-1" }
 func (failingGroup) Count() int        { return 1 }
 func (failingGroup) Leader(int) string { return "node-1" }
-func (failingGroup) Losses() []string  { return nil }
+
+func (failingGroup) History() membership.History { return membership.History{} }
 
 func (failingGroup) View(context.Context) (membership.Node, error) {
 	return membership.Node{ID: "node-1", Cluster: failingCluster, Groups: []membership.Group{{Leader: "node-1"}}}, nil
@@ -180,6 +182,13 @@ func newFailingMembers(db *pebblestore.DB, raft *failingRaft, logger *slog.Logge
 
 func newReplicatedApp(t *testing.T) *replicatedApp {
 	t.Helper()
+	return newWritingApp(t, nil)
+}
+
+// newWritingApp is newReplicatedApp. With a forwarder, the routes get its
+// gates and the store keeps writing: the replication does not break.
+func newWritingApp(t *testing.T, forwarder *leaderforward.Forwarder) *replicatedApp {
+	t.Helper()
 	ctx := context.Background()
 	const (
 		command = "replicated"
@@ -204,17 +213,18 @@ func newReplicatedApp(t *testing.T) *replicatedApp {
 	scheduler := services.NewSchedulerService(tasks, nil, nil, time.UTC, time.Now, 60, 50, 1, "fixed", 1, 900,
 		services.WithCancellation(func() error { return nil }))
 	app := &Application{
-		Config:    &config.Config{},
-		Engine:    (&pebbleRuntime{cfg: &config.Config{}, logger: discard}).httpEngine(),
-		Scheduler: scheduler,
-		Results:   services.NewResultsService(pebblestore.NewResultRepository(db, time.UTC), nil, nil, discard, time.Now, time.UTC),
-		Subs:      services.NewSubscriptionService(pebblestore.NewSubscriptionRepository(db, time.UTC), nil),
-		Queues:    queuesapp.NewService(queueStates, tasks, nil, func() error { return nil }, discard, time.Now),
-		Topics:    topicsapp.NewService(pebblestore.NewTopicStore(db), time.Now),
-		Schedules: schedulesapp.NewService(pebblestore.NewScheduleStore(db), schedulesapp.ParseCron, time.Now, schedulesapp.WithTasks(scheduler)),
-		Audit:     auditapp.NewTrail(pebblestore.NewAuditStore(db), func() bool { return true }, time.Now, discard),
-		Members:   newFailingMembers(db, broken, discard),
-		Logger:    discard,
+		Config:        &config.Config{},
+		Engine:        (&pebbleRuntime{cfg: &config.Config{}, logger: discard}).httpEngine(),
+		Scheduler:     scheduler,
+		Results:       services.NewResultsService(pebblestore.NewResultRepository(db, time.UTC), nil, nil, discard, time.Now, time.UTC),
+		Subs:          services.NewSubscriptionService(pebblestore.NewSubscriptionRepository(db, time.UTC), nil),
+		Queues:        queuesapp.NewService(queueStates, tasks, nil, func() error { return nil }, discard, time.Now),
+		Topics:        topicsapp.NewService(pebblestore.NewTopicStore(db), time.Now),
+		Schedules:     schedulesapp.NewService(pebblestore.NewScheduleStore(db), schedulesapp.ParseCron, time.Now, schedulesapp.WithTasks(scheduler)),
+		Audit:         auditapp.NewTrail(pebblestore.NewAuditStore(db), func() bool { return true }, time.Now, discard),
+		Members:       newFailingMembers(db, broken, discard),
+		Logger:        discard,
+		LeaderForward: forwarder,
 		ProducerValidator: claimsByToken{
 			"admin":    {Subject: "admin", Scopes: []string{"codeq:admin"}, Raw: map[string]any{"tenantId": tenant}},
 			"operator": {Subject: "operator", Scopes: []string{"codeq:operator"}, Raw: map[string]any{"tenantId": tenant}},
@@ -262,7 +272,9 @@ func newReplicatedApp(t *testing.T) *replicatedApp {
 	must(err)
 
 	out := &replicatedApp{engine: app.Engine, store: db.Raw(), raft: broken, trail: app.Audit}
-	db.AttachReplicator(broken)
+	if forwarder == nil {
+		db.AttachReplicator(broken)
+	}
 	done := map[string]any{keyStatus: statusCompleted, keyResult: okResult}
 	policy := map[string]any{"priorityTiers": []int{0}, "maxAttempts": 1, "deadLetterTopicRef": "dlq"}
 	out.writes = map[string]writeRequest{
@@ -338,10 +350,10 @@ func TestReplicationFailuresAreNeverTheClientsFault(t *testing.T) {
 		}
 		for _, route := range app.engine.Routes() {
 			key := route.Method + " " + route.Path
-			// A node that is welcomed remembers that in its own directory only. The
-			// other one writes nothing but an audit record, and no request fails for
-			// the want of that.
-			if route.Method == http.MethodGet || key == welcomesMember || key == keepsRecord {
+			// A backup only reads. A node that is welcomed remembers that in its own
+			// directory only. The one that keeps a record writes nothing but that, and no
+			// request fails for the want of it.
+			if route.Method == http.MethodGet || key == takesBackup || key == welcomesMember || key == keepsRecord {
 				continue
 			}
 			write, known := app.writes[key]

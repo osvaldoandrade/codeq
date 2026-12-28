@@ -42,6 +42,10 @@ type Entry struct {
 	applied bool
 	// handedOn says that the record of the action is kept by another node.
 	handedOn bool
+	// announced says that the trail has the record without its end, and
+	// interrupted that the action stopped after its request was answered.
+	announced   bool
+	interrupted bool
 }
 
 // Open starts the entry of an action. kept says whether the trail takes
@@ -170,6 +174,35 @@ func (e *Entry) Stage(write func(Record) error) {
 // while the server waits for something else.
 func (e *Entry) Applied() {
 	e.note(func() { e.applied = true })
+}
+
+// Announce has write store the record before the action takes effect, for an
+// action that nobody can take back, like handing out a copy of everything. The
+// outcome is unknown until the entry is closed: its record then replaces this
+// one, which has the same ID and the same time. When Announce fails, the action
+// must not go on.
+func (e *Entry) Announce(write func(Record) error) error {
+	if e == nil {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.kept {
+		return nil
+	}
+	e.record.Outcome = Unknown
+	e.stamp()
+	if err := write(e.record); err != nil {
+		return err
+	}
+	e.announced = true
+	return nil
+}
+
+// Interrupted notes that the action stopped on the way although its request was
+// answered with a success: the answer is a stream, and it had begun.
+func (e *Entry) Interrupted() {
+	e.note(func() { e.interrupted = true })
 }
 
 // stamp sets the time of the record once. A store calls Stage with its lock

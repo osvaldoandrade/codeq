@@ -14,6 +14,7 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 	hraft "github.com/hashicorp/raft"
 
+	"github.com/osvaldoandrade/codeq/internal/storage/statecopy"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
@@ -170,7 +171,7 @@ func snapshotOf(t *testing.T, pairs map[string]string) io.ReadCloser {
 	}
 	defer snapshot.Release()
 	var stream bytes.Buffer
-	if err := writeSnapshot(&stream, snapshot.(*fsmSnapshot).snap); err != nil {
+	if err := statecopy.Write(&stream, snapshot.(*fsmSnapshot).snap); err != nil {
 		t.Fatal(err)
 	}
 	return io.NopCloser(&stream)
@@ -248,7 +249,7 @@ func TestARefusedSnapshotOnDiskIsPassedOver(t *testing.T) {
 func TestGuardLeavesAMalformedSnapshotToTheStateMachine(t *testing.T) {
 	_, inner := openFSMTestDB(t)
 	guarded := newGuardedFSM(inner, *new(recordingGuard).guard())
-	for _, stream := range []string{"", "nonsense", snapshotMagic} {
+	for _, stream := range []string{"", "nonsense", "CDQS"} {
 		err := guarded.Restore(io.NopCloser(strings.NewReader(stream)))
 		var refused *RefusedError
 		if err == nil || errors.As(err, &refused) {

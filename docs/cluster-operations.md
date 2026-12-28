@@ -14,6 +14,7 @@ The design is [ADR 0023](adr/0023-cluster-operations.md).
 | [Remove a node](#remove-a-node) | `codeq cluster remove <id>` |
 | [Replace a node](#replace-a-node) that is dead or has lost its disk | remove it, start it empty, add it |
 | [Move the leadership](#move-the-leadership) | `codeq cluster transfer [id]` |
+| [Have one node lead every shard](#one-leader-for-every-shard), or not | nothing, or `raft.keepLeadersTogether: false` |
 
 ## Before the first command
 
@@ -172,6 +173,31 @@ node-2 leads all 4 shard groups
 Without an ID the member that suits best gets the leadership. Clients notice
 nothing but a short wait, while a leader that is stopped costs an election. So move
 the leadership away before you stop a node.
+
+## One leader for every shard
+
+With `numShards` above 1 each shard elects its own leader, and after a failure these
+are often different nodes. A claim only finds the tasks of the shards that its node
+leads. So the nodes bring the leaders back together: ten seconds after the last
+election, each node hands the shards that it leads to the leader of the first shard,
+one after the other. After a failure one node leads them all again within about 15
+seconds.
+
+A shard takes no writes for some milliseconds while it moves. A request that comes just
+then gets `503` `leader_unavailable` with `Retry-After: 1`. A claim over HTTP that waits
+goes on at the new leader, with the rest of its wait.
+
+A shard stays where it is while the other node cannot take it, because that one has no
+vote yet, lacks the newest writes, or does not answer `200` on `/readyz`. The log says
+so once, as `codeq_shard_handover_waits`, and the shard moves when the node is ready.
+When a handover fails, or the other node loses the shard again soon, the next one comes
+later each time, up to ten minutes. The metric
+[`codeq_raft_handovers_total`](observability.md#raft) counts all of them.
+
+To leave every shard where it was elected, for example to spread the work of the
+leaders, set `raft.keepLeadersTogether: false` (`RAFT_KEEP_LEADERS_TOGETHER`) on every
+node. Then a worker has to ask every node: one that leads a part of the shards has only
+their tasks, and one that leads none answers a claim with `503`.
 
 ## The addresses of the nodes
 

@@ -14,6 +14,8 @@ const shardLabel = "shard"
 // JWKS refresh vectors; each vector documents its fixed value set.
 const labelOutcome = "outcome"
 
+const labelReason = "reason"
+
 var (
 	// AbsoluteIdentityUsage tracks accepted tasks and their no-payload replay metadata.
 	AbsoluteIdentityUsage = prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: namespace, Name: "absolute_identity_usage", Help: "Accepted absolute task identities and replay tombstones held per shard."}, []string{shardLabel})
@@ -73,7 +75,7 @@ var (
 			Name:      "task_completed_total",
 			Help:      "Total number of tasks completed, labeled by final status and, for a failed one, by the reason it was dead-lettered.",
 		},
-		[]string{"command", "status", "reason"},
+		[]string{"command", "status", labelReason},
 	)
 
 	// DeadLetterRoutesTotal counts what became of the dead letters whose topic
@@ -167,7 +169,7 @@ var (
 			Name:      "binding_scope_denied_total",
 			Help:      "Total number of refused binding-scoped token requests, labeled by reason and route.",
 		},
-		[]string{"reason", labelRoute},
+		[]string{labelReason, labelRoute},
 	)
 
 	// LeaderForwardTotal counts follower-to-leader forwarding decisions
@@ -180,6 +182,28 @@ var (
 			Help:      "Total number of follower-to-leader request forwards, labeled by route and result.",
 		},
 		[]string{labelRoute, "result"},
+	)
+
+	// LeadershipRoundsTotal counts the times a node asked a majority of a Raft
+	// group whether it still leads, before answers that needed no commit
+	// (ADR 0028). result is "confirmed" or "refused".
+	LeadershipRoundsTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "leadership_rounds_total",
+			Help:      "Total number of times this node asked a majority of a Raft group whether it still leads, labeled by result.",
+		},
+		[]string{"result"},
+	)
+
+	// LeadershipWaitsTotal counts the answers that waited for such a round.
+	// Many answers share one round, so this grows faster than the rounds.
+	LeadershipWaitsTotal = prometheus.NewCounter(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "leadership_waits_total",
+			Help:      "Total number of answers that waited for a majority to confirm that this node leads.",
+		},
 	)
 
 	// IdempotencyConflictTotal counts create requests refused with 409
@@ -242,6 +266,8 @@ func init() {
 		RateLimitHitsTotal,
 		BindingScopeDeniedTotal,
 		LeaderForwardTotal,
+		LeadershipRoundsTotal,
+		LeadershipWaitsTotal,
 		IdempotencyConflictTotal,
 		ScheduleFiresTotal,
 		ScheduleFireDelaySeconds,

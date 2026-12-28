@@ -63,8 +63,8 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Shard {{ $labels.shard }} elects one leader after the other"
-          description: "{{ $value }} elections in 30 minutes. Each of them stops the queues of the shard for a moment."
+          summary: "Shard {{ $labels.shard }} gets one leader after the other"
+          description: "{{ $value }} elections and handovers in 30 minutes. Each election stops the queues of the shard for a moment."
           runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqleadershipunstable
 
       # While the shard has no leader, CodeqShardWithoutLeader says so once.

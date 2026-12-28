@@ -133,6 +133,52 @@ func TestCloseDecidesWhatTheTrailSays(t *testing.T) {
 	}
 }
 
+// An action that hands something out is on record before it does, and the trail
+// always says how it ended: under the same ID and the same time, so that the second
+// record replaces the first.
+func TestAnAnnouncedActionAlwaysSaysHowItEnded(t *testing.T) {
+	stop := func(sent int) func(*Entry) {
+		return func(e *Entry) { e.Count(DetailBytes, sent); e.Interrupted() }
+	}
+	for _, tc := range []struct {
+		name    string
+		act     func(*Entry)
+		answer  Answer
+		outcome Outcome
+	}{
+		{"all of it was sent", func(e *Entry) { e.Count(DetailBytes, 64) }, Answer{}, Succeeded},
+		{"it ended on the way", stop(64), Answer{}, Partial},
+		{"it ended before the first byte", stop(0), Answer{}, Partial},
+		{"nobody counted", func(*Entry) {}, Answer{Cut: true}, Partial},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := openTest(true)
+			var announced Record
+			if err := entry.Announce(func(r Record) error { announced = r; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if announced.Outcome != Unknown || !announced.At.Equal(testNow) || announced.ID == "" {
+				t.Fatalf("announced %+v, want a record whose outcome is unknown", announced)
+			}
+			tc.act(entry)
+			record, verdict := entry.Close(tc.answer)
+			if verdict != Owed || record.Outcome != tc.outcome || record.ID != announced.ID || !record.At.Equal(announced.At) {
+				t.Fatalf("verdict %d, record %+v; want the outcome %q in place of %+v", verdict, record, tc.outcome, announced)
+			}
+		})
+	}
+}
+
+func TestAnActionThatCannotBeAnnouncedDoesNotBegin(t *testing.T) {
+	entry, refused := openTest(true), errors.New("no quorum")
+	if err := entry.Announce(func(Record) error { return refused }); !errors.Is(err, refused) {
+		t.Fatalf("Announce = %v, want %v", err, refused)
+	}
+	if record, verdict := entry.Close(Answer{Code: domain.ErrLeaderUnavailable.Code}); verdict != Silent {
+		t.Fatalf("verdict %d, record %+v; want nothing about an action that did not begin", verdict, record)
+	}
+}
+
 // A cluster that does not take records yet still has them in its log, so the
 // facts are the same and only the write is left out.
 func TestAnEntryThatIsNotKeptIsNeverWritten(t *testing.T) {
@@ -140,6 +186,9 @@ func TestAnEntryThatIsNotKeptIsNeverWritten(t *testing.T) {
 	entry.Stage(func(Record) error { t.Error("staged a record that nobody may write"); return nil })
 	if record, verdict := entry.Close(Answer{}); verdict != Settled || record.Outcome != Succeeded {
 		t.Fatalf("verdict %d, outcome %q; want a record for the log only", verdict, record.Outcome)
+	}
+	if err := entry.Announce(func(Record) error { return errors.New("announced a record that nobody may write") }); err != nil {
+		t.Fatal(err)
 	}
 	refused, verdict := openTest(false).Close(Answer{Code: domain.ErrTaskNotFound.Code})
 	if verdict != Settled || refused.Outcome != Refused {
@@ -157,6 +206,7 @@ func TestEveryErrorCodeIsARefusalOrAStop(t *testing.T) {
 		domain.ErrIdempotencyConflict, domain.ErrTaskIDConflict, domain.ErrTopicInUse, domain.ErrTaskExpired,
 		domain.ErrValidationFailed, domain.ErrStorageCapacity, domain.ErrAbsoluteExpiryCapacity, domain.ErrQueueFull, domain.ErrQuotaExceeded,
 		domain.ErrMemberRefused, domain.ErrQuorumAtRisk,
+		domain.ErrBackupInProgress, domain.ErrLeadershipSplit,
 	}
 	classes := map[string]ending{domain.ErrOutcomeUnknown.Code: unsure}
 	for _, e := range refusals {
@@ -252,6 +302,10 @@ func TestTheContextCarriesTheEntry(t *testing.T) {
 	none.Flag("f", true)
 	none.Text("t", "v")
 	none.Stage(func(Record) error { t.Error("staged the record of no action"); return nil })
+	none.Interrupted()
+	if err := none.Announce(func(Record) error { return errors.New("announced no action") }); err != nil {
+		t.Fatal(err)
+	}
 	if _, verdict := none.Close(Answer{}); verdict != Silent {
 		t.Fatalf("verdict %d without an entry, want Silent", verdict)
 	}

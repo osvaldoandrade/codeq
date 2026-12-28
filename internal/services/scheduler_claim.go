@@ -83,6 +83,17 @@ func (s *schedulerService) AwaitManyTasks(ctx, wait context.Context, workerID st
 	return tasks, err
 }
 
+// leaderElsewhere ends a claim that can only get a task from another node. It is for
+// a claim over HTTP, which that node can take over with the rest of its wait. A Ready
+// of a stream stays: the stream is bound to this node, and a worker that is refused
+// may not ask again.
+func (s *schedulerService) leaderElsewhere() error {
+	if store, ok := s.repo.(shardLeaders); ok {
+		return store.LeaderElsewhere()
+	}
+	return nil
+}
+
 func (s *schedulerService) awaitOne(ctx, wait context.Context, c claimRequest) (*domain.Task, error) {
 	var task *domain.Task
 	err := s.untilClaimed(ctx, wait, c, func() (bool, error) {

@@ -48,13 +48,13 @@ type Tasks interface {
 }
 
 // createTask creates a task from the template of s. An empty key makes a new
-// task on every call.
+// task on every call, and any other one makes a single task ever.
 //
 // The priority was checked when the schedule was stored. A topic that changed
 // since must not keep a slot from ever being recorded, and a manual run makes
 // the same task as a slot.
 func createTask(ctx context.Context, tasks TaskCreator, s schedule.Schedule, key string, delaySeconds int) (*domain.Task, error) {
-	return tasks.CreateTask(coretask.WithAcceptedPriority(ctx), domain.Command(s.Spec.Command), s.Spec.TaskPayload(), s.Spec.Priority,
+	return tasks.CreateTask(coretask.WithSingleUseKey(coretask.WithAcceptedPriority(ctx)), domain.Command(s.Spec.Command), s.Spec.TaskPayload(), s.Spec.Priority,
 		s.Spec.Webhook, s.Spec.MaxAttempts, key, "", "", time.Time{}, delaySeconds, s.TenantID)
 }
 
@@ -84,8 +84,10 @@ type RunnerOptions struct {
 // Runner fires due schedules. Each slot that fires enqueues exactly one task
 // even across crashes and leader changes: the task is created under the slot's
 // idempotency key before the slot is recorded, so a slot fired again (by
-// this node after a failed Advance, or by a new leader that never saw the
-// Advance) resolves to the task already enqueued.
+// this node after a failed Advance, by a new leader that never saw the
+// Advance, or after a restore of a backup that was taken between the two)
+// resolves to the task already enqueued, also when that one has run and is no
+// longer stored.
 type Runner struct {
 	store    Store
 	tasks    Tasks
@@ -264,7 +266,8 @@ func (r *Runner) recordable(runs []schedule.Run) []schedule.Run {
 
 // settle creates the task of the due slot of s, unless the overlap policy holds
 // the slot back, and returns the entry of the slot for the history. After an
-// error the slot is tried again.
+// error the slot is tried again. One that has fired before keeps its task, which can
+// be gone by now.
 func (r *Runner) settle(ctx context.Context, s schedule.Schedule) (schedule.Run, error) {
 	run := schedule.Run{Slot: s.NextRunAt, Outcome: schedule.OutcomeSkippedOverlap}
 	if s.Spec.Overlap == schedule.OverlapSkip {
@@ -277,6 +280,9 @@ func (r *Runner) settle(ctx context.Context, s schedule.Schedule) (schedule.Run,
 		delay = r.draw(s.Spec.JitterSeconds + 1)
 	}
 	task, err := createTask(ctx, r.tasks, s, schedule.SlotKey(s.ScheduleID, s.NextRunAt), delay)
+	if spent := (*coretask.SpentKeyError)(nil); errors.As(err, &spent) {
+		task, err = &domain.Task{ID: spent.TaskID}, nil
+	}
 	if err != nil {
 		return r.giveUp(s, run, err)
 	}

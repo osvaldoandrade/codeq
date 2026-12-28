@@ -279,6 +279,10 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 		"POST /v1/codeq/admin/cluster/node/welcome":       noCluster("/node/welcome"),
 		"POST /v1/codeq/admin/cluster/node/groups/:group": noCluster("/node/groups/0"),
 		"POST /v1/codeq/admin/cluster/node/transferred":   noCluster("/node/transferred"),
+		takesBackup: {
+			{name: "no operator", path: pathBackup, token: admin, code: domain.ErrForbidden},
+			{name: "a body", path: pathBackup, token: operator, body: bearing(maxControlBodyBytes + 1), code: domain.ErrPayloadTooLarge},
+		},
 		// Without Raft there is no quorum to verify, and the node drains.
 		"GET /readyz/raft": {{name: "no Raft", path: "/readyz/raft", code: domain.ErrNotReady}},
 		"GET /readyz":      {{name: "draining", path: "/readyz", code: domain.ErrNotReady}},

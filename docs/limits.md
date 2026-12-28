@@ -86,9 +86,10 @@ purged. A schedule that is due while its queue is full
 [misses the slot](schedules.md#missed-slots) and goes on with the next one.
 
 The number of waiting tasks is exact, also right after a restart or a change of
-the leader. A node counts the shards it leads, and one node normally leads them
-all. While they have different leaders, each of these nodes applies the quota to
-its own shards, and the queue can hold more.
+the leader. A node counts the shards it leads, and
+[one node leads them all](cluster-operations.md#one-leader-for-every-shard). While
+they have different leaders, for some seconds after a failure, each of these nodes
+applies the quota to its own shards, and the queue can hold more.
 
 The counter `codeq_quota_refused_total` has every refusal. Its label `quota` is
 the name of the setting, `maxQueuedPerQueue` for example.
@@ -205,7 +206,7 @@ refused like any other create.
 | The `metadata` of a task | 16 entries, with keys of 64 characters and values of 256 bytes ([the rule](../README.md#put-metadata-on-a-task)) | `400 invalid_request` |
 | The `concurrencyKey` of a task | 128 characters from those of a task ID ([the rules](dispatch-limits.md#tasks-that-share-a-key)) | `400 invalid_request` |
 | `concurrencyLimit` of a task | 1 to 10000. As `maxInFlightPerKey` of a topic, 0 to 10000 | `400 invalid_request`, `422 validation_failed` |
-| The `name` of an inline artifact (`contentBase64`) of a result | A path that stays with its result, such as `logs/out.txt`. `../log.txt` and an empty name are refused. The `name` of a linked one (`url`) is free | `400 invalid_request` |
+| The `name` of an inline artifact (`contentBase64`) of a result | A path that stays with its result, such as `logs/out.txt`. It has up to 3072 bytes, and each part of it up to 255. `../log.txt` and an empty name are refused, and so is a name that is the directory of another inline artifact of the result, such as `logs` next to `logs/out.txt`. Two with the same name are one file, with the content of the last one. The `name` of a linked one (`url`) is free | `400 invalid_request` |
 | `reason` of a cancel | 1024 bytes | `400 invalid_request` |
 | The header `X-Worker-Id` | 255 printable ASCII characters, with no space at either end | `400 invalid_request` |
 | The header `X-Request-Id` | 128 bytes. The server gives the request another ID if it is longer | none |

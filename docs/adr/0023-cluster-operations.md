@@ -109,6 +109,22 @@ operators is [Operating a cluster](../cluster-operations.md).
   request with a field that it does not know, or without one that it needs, before
   it does anything.
 
+**One node leads every shard.** A claim finds only the tasks of the groups that its node
+leads. When the groups have different leaders, a worker that asks one node misses
+tasks, and a node that leads no group cannot answer. Every group elects on its own, so
+this is common after a failure. Each node therefore hands the groups it leads to the
+leader of group 0, ten seconds after the last election, one after the other
+([#882](https://github.com/osvaldoandrade/codeq/issues/882)).
+
+- *The leader of a group decides alone.* It needs what Raft tells it and one
+  `GET /readyz`. No node is preferred, nothing is stored, and a node of the previous
+  release can be the target.
+- *A transfer that does not arrive stops the writes of the group for up to an election
+  timeout.* So the leader looks first: the other node votes, has the newest entry and
+  is ready. Each failure doubles the wait before the next try, up to ten minutes.
+- *`raft.keepLeadersTogether: false` turns it off*, for a cluster whose leaders are to
+  share the work.
+
 **Shutdown drains.** On SIGTERM, within `shutdown.gracePeriodSeconds`
 (default 30):
 
@@ -142,6 +158,23 @@ survive because they are stored too (ADR 0026).
 
 Point-in-time recovery and incremental backups are out of scope.
 
+Amendment (2026-12-25), from the work on it (#785):
+
+- A shard is not one entry of the archive but several, of 4 MiB each. A tar
+  archive states the length of an entry before its content, which nobody knows
+  before the shard has been read. Put together, the parts are the stream.
+- All shards are captured before the first byte is sent, so a slow client does
+  not move them apart.
+- A restored cluster is a new cluster with an ID of its own. The records of the
+  cluster and of its members are left behind. A node of the old cluster that
+  comes back is refused.
+- Raft replicates its log and not the store. A node that began an empty log on a
+  restored store would serve the tasks, and a member added to it would never get
+  them. So the first start with Raft writes the restored state as a snapshot, and
+  the log begins behind it, at a position that no older log has reached
+  (`internal/raft/restored.go`). Until then the directory has a
+  [data format](../upgrading.md#the-data-directory) that earlier releases refuse.
+
 **Raft is durable by default.** With `raft.enabled`, `fsyncOnCommit`
 defaults to true. A single node keeps the current default, and its loss
 window is documented. An operator who accepts the risk sets
@@ -171,6 +204,9 @@ with.
   today. The stored configuration wins, so it changes nothing.
 - **Add a node directly as a voter**: an empty voter counts toward the
   quorum before it holds the log.
+- **Forward a claim to the leaders of all groups**: every node could answer every
+  claim, wherever the leaders are. But a claim that waits would wait on several nodes at
+  once, and the limits of a queue would still count per leading node.
 - **Remove unreachable members automatically**: a partition would shrink
   the cluster by itself. Removal stays an operator's decision.
 - **Give the cluster a new ID when it goes on without lost members**: the stores of

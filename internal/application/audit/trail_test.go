@@ -112,6 +112,33 @@ func TestASettledRecordIsOnlyLogged(t *testing.T) {
 	}
 }
 
+// What an action hands out cannot be taken back, so its record comes first. The one
+// that is written at the end has the same ID, and the log has only that.
+func TestAnAnnouncedActionIsOnRecordBeforeItRuns(t *testing.T) {
+	store := &fakeStore{}
+	trail, log := newTestTrail(store, true)
+	entry := trail.Open(testSubject)
+	ctx := audit.NewContext(t.Context(), entry)
+	if err := trail.Announce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.appended) != 1 || store.appended[0].Outcome != audit.Unknown || len(log(t)) != 0 {
+		t.Fatalf("before the action the trail has %+v and the log %v", store.appended, log(t))
+	}
+	trail.Finish(ctx, entry, audit.Answer{})
+	if len(store.appended) != 2 || store.appended[1].ID != store.appended[0].ID || store.appended[1].Outcome != audit.Succeeded || len(log(t)) != 1 {
+		t.Fatalf("after it the trail got %+v and the log %v", store.appended, log(t))
+	}
+
+	store.err = errors.New("no quorum")
+	if err := trail.Announce(audit.NewContext(t.Context(), trail.Open(testSubject))); !errors.Is(err, store.err) {
+		t.Fatalf("Announce = %v, want %v", err, store.err)
+	}
+	if err := trail.Announce(t.Context()); err != nil {
+		t.Fatalf("a request that no administrator made: %v", err)
+	}
+}
+
 func TestNothingToTellLeavesNoTrace(t *testing.T) {
 	store := &fakeStore{}
 	trail, log := newTestTrail(store, true)

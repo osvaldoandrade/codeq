@@ -104,6 +104,10 @@ type StartPoint struct {
 	// Replay is why the state is built again. It is empty for a voter that
 	// resumed and for one that has no log yet.
 	Replay string
+	// BackupOf is set when this start has formed a group with the state of a
+	// backup: the ID of the cluster the backup was taken of. The log begins with
+	// entry Resumed.
+	BackupOf string
 }
 
 // Why a start does not resume. They go to the operator's log.
@@ -122,7 +126,7 @@ func (f *fsm) start(marks storeopen.Marks) (StartPoint, error) {
 	if err != nil {
 		return StartPoint{}, err
 	}
-	record, recorded, err := f.readRecord()
+	record, recorded, err := readRecord(f.pebble)
 	if err != nil {
 		return StartPoint{}, err
 	}
@@ -131,7 +135,7 @@ func (f *fsm) start(marks storeopen.Marks) (StartPoint, error) {
 		return StartPoint{}, err
 	}
 	f.opener = marks.Current
-	f.recording = marks.Current != 0
+	f.recording.Store(marks.Current != 0)
 	f.reached.Store(snapshot.index)
 	if replay != "" {
 		if err := f.writer.Delete(appliedKey); err != nil {
@@ -191,8 +195,9 @@ func (f *fsm) whyReplay(record appliedRecord, recorded bool, marks storeopen.Mar
 	return "", nil
 }
 
-func (f *fsm) readRecord() (appliedRecord, bool, error) {
-	value, closer, err := f.pebble.Get(appliedKey)
+// readRecord returns the record of a store, or of a view of it.
+func readRecord(store pebbledb.Reader) (appliedRecord, bool, error) {
+	value, closer, err := store.Get(appliedKey)
 	if errors.Is(err, pebbledb.ErrNotFound) {
 		return appliedRecord{}, false, nil
 	}
@@ -264,7 +269,7 @@ func (f *fsm) cutLog(from, handedOver uint64) error {
 	if from > handedOver {
 		return nil
 	}
-	f.recording = false
+	f.recording.Store(false)
 	if err := f.writer.Delete(appliedKey); err != nil {
 		return fmt.Errorf("drop applied record: %w", err)
 	}
@@ -340,7 +345,7 @@ func (f *fsm) restoreNewest() (uint64, error) {
 		return 0, fmt.Errorf("list snapshots: %w", err)
 	}
 	if len(snapshots) == 0 {
-		f.recording = f.opener != 0
+		f.recording.Store(f.opener != 0)
 		return 1, nil
 	}
 	_, source, err := f.snapshots.Open(snapshots[0].ID)

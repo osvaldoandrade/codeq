@@ -68,8 +68,9 @@ type Groups interface {
 	// Arrived ends that, and what core.Node.Joining says with it.
 	Admit(w core.Welcome) error
 	Arrived() error
-	// Losses returns what core.Node.Losses says about this node.
-	Losses() []string
+	// History returns the history of the cluster as this node knows it, with what
+	// core.Node.Began and Losses say about the node.
+	History() core.History
 	// Stalled returns what this node knows about every group when it hears no
 	// leader, and since when.
 	Stalled() ([]core.Stalled, error)

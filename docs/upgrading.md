@@ -53,6 +53,7 @@ release before v0.7.0, because that node cannot say what it supports.
 | 3 | `schedule-reasons` | Why a slot created no task, in the [history](schedules.md#history) of the schedule: the outcome `refused` and `error` | the history of a schedule has a refused slot as `missed`, and no `error` |
 | 3 | `cluster-members` | [The members of a running cluster](cluster-operations.md) (`/v1/codeq/admin/cluster`): adding and removing nodes and moving the leadership | listing and changing the members, and moving the leadership, answer 503 |
 | 3 | `worker-names` | The header `X-Worker-Id`, with which [workers that share a token](security/scopes.md#working-on-tasks) name themselves over HTTP | the header `X-Worker-Id` has no effect: over HTTP a worker is the subject of its token |
+| 3 | `cluster-backup` | A [backup](recovery.md) through any node (`POST /v1/codeq/admin/cluster/backup`) | the node that leads every shard takes a backup, as at every version, and the others answer 503 with its name |
 
 The leader raises the version by itself, once every member of the Raft
 configuration, voter or not, reports a build that supports a higher one. It
@@ -186,11 +187,24 @@ does not know:
   it acts on the result. It hands out the tasks of a paused queue, for example,
   without a word about it.
 
-The way back is then the data from before the upgrade. codeQ has no backup
-command yet ([#785](https://github.com/osvaldoandrade/codeq/issues/785)); a copy
-of the data directories taken while every node was stopped works, and loses
-what happened since. If you cannot afford that, pin the version during the
-upgrade and roll forward after the raise.
+The way back is then a copy from before the raise, and what happened since is lost.
+Take it when every node runs the new release and the version is still pinned: stop
+all nodes, copy the data directory of each, and start them again. When you put all
+copies back, the cluster is the one from before the raise, and you can go back as
+above. This works with every release.
+
+A cluster with Raft can also be brought back from a [backup](recovery.md), which
+needs no stop. It comes back as **one** node, because members are added from cluster
+version 3 on, and v0.7.0 cannot add any. While the version is still pinned, take it
+from the node that leads every shard: `codeq admin backup -o before-the-raise.tar`.
+When several nodes lead, repeat it some seconds later: unless
+`raft.keepLeadersTogether` is `false`,
+[one of them leads every shard then](cluster-operations.md#one-leader-for-every-shard).
+Restore the backup with the same release and the same pin, and go back with that node
+once it has started.
+
+If you cannot afford the loss, keep the pin until you are sure, and roll forward
+after the raise.
 
 ## The data directory
 
@@ -206,6 +220,17 @@ adopted by the first start, with a line in the log (`data directory adopted`).
 `lastOpen` is how a start sees that a release that does not know the marker
 has opened the store in the meantime; the marker is then written again.
 
+| `formatVersion` | Known to | What it is |
+|---|---|---|
+| 1 | v0.7.0 and later | The format of every directory that a server has created |
+| 2 | v0.8.0 and later | A directory that [a restore](recovery.md) has written. The field `restored` names the cluster the backup was taken of, and is the only difference |
+
+The node that forms a cluster with a restored directory puts the format back to 1
+at that start: the state is in its Raft log then, and the directory is like any
+other. A server without Raft keeps format 2, so it cannot go back to a release
+before v0.8.0. Such a release would form a cluster with the directory whose other
+nodes never get the restored tasks, and this is why it has to refuse it.
+
 The server checks it at every start and refuses a directory it does not fit:
 
 | Refusal | Cause | What to do |
@@ -213,7 +238,9 @@ The server checks it at every start and refuses a directory it does not fit:
 | `created with numShards 4 and the configuration says 8` | `numShards` in `persistenceConfig` was changed | Set it back. The number of shards decides where each task is stored, so it is chosen before the first start; changing it for a directory that holds data needs an offline tool, which is planned after 1.0 |
 | `is shard 1 and shard 0 belongs there` | A shard directory was renamed or mounted in the wrong place | Put each directory back |
 | `belongs to cluster A and peer codeq-1 is cluster B` | The volume of another cluster is attached | Attach the right volume. If it is lost, [replace the node](cluster-operations.md#replace-a-node) |
-| `has data format 2, written by codeQ …` | A later release wrote the store | Run a release that knows the format |
+| `has data format 2, written by codeQ …` | A later release wrote the store, or restored it from a backup | Run a release that knows the format |
+| `holds a part of a backup only` | A restore into the directory was interrupted, or is still running | Run the same `codeq-server restore` command again |
+| `holds the state of a backup, and a cluster has to begin with it` | A restored node starts with Raft and without `raft.bootstrap` | Set it on this node ([recovery](recovery.md#3-start-the-node)) |
 
 Releases before v0.7.0 accepted a new `numShards`, and the stores that the new
 number does not use stayed in the directory. The tasks in them have been out of
@@ -247,16 +274,20 @@ invariants). CI runs it on every pull request, as the job `upgrade`:
   back to the old release on the marked directories. A cluster from before
   v0.7.0 does this twice, pinned at `0` and at `1`. Then every node goes to the
   new release without the pin, up to the raise.
+- **Back from the raise**: a backup is taken while the version is pinned, then the
+  cluster is raised and all its nodes are lost. The backup is restored on one of
+  them, which goes back to the old release and is upgraded again.
 
-After the raise each adds a schedule with `catchUp`, which asks for a cluster
-version. An ordered topic asks for one too. When the previous release is v0.7.0
-or newer the topic exists from the start, and the old and the new nodes work on
-it together. An older release does not offer it, so it comes after the raise.
+Each adds a schedule with `catchUp` once the cluster has the version that it asks
+for. An ordered topic asks for one too. When the previous release is v0.7.0 or newer
+the topic exists from the start, and the old and the new nodes work on it together. An
+older release does not offer it, so it comes after the raise.
 
 After each run no acknowledged task may be lost, no task finished under a
 valid lease may be delivered again, the concurrency keys must have held their
 limits and their order, tasks must have been delivered in every phase, and all
-nodes must hold the same state.
+nodes must hold the same state. What happened between the backup and the loss is
+gone, as after every restore.
 
 The previous release is the newest `v*` tag before the checked-out commit. A tag
 on the commit itself does not count, and neither does a release candidate. To

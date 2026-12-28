@@ -22,12 +22,14 @@ import (
 // Nack gives back a task that workerID of tenantID holds and whose run
 // failed. The task waits for its next delivery. It is dead-lettered when this
 // was the last one or the worker says that a retry is useless.
-func (r *TaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack, limits coretask.Limits) (coretask.Returned, error) {
+func (r *TaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack, limits coretask.Limits) (returned coretask.Returned, err error) {
 	t, stripe, err := r.lockHeld(ctx, taskID, workerID, tenantID)
 	if err != nil {
 		return coretask.Returned{}, err
 	}
 	defer stripe.Unlock()
+	// Whichever way the task goes back, it does so with a commit.
+	defer r.db.storedUnless(ctx, &err)
 	ended := coretask.EndAttempt(t, domain.AttemptNacked, nack.Reason)
 	switch {
 	case coretask.CancelRequested(t):
@@ -49,12 +51,13 @@ func (r *TaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID st
 // Defer gives back a task that workerID of tenantID holds and did not run. The
 // delivery is undone. A task without deferrals left is nacked instead: the
 // delivery counts, and the last one dead-letters the task.
-func (r *TaskRepository) Defer(ctx context.Context, taskID, workerID, tenantID string, deferral coretask.Deferral, limits coretask.Limits) (coretask.Returned, error) {
+func (r *TaskRepository) Defer(ctx context.Context, taskID, workerID, tenantID string, deferral coretask.Deferral, limits coretask.Limits) (returned coretask.Returned, err error) {
 	t, stripe, err := r.lockHeld(ctx, taskID, workerID, tenantID)
 	if err != nil {
 		return coretask.Returned{}, err
 	}
 	defer stripe.Unlock()
+	defer r.db.storedUnless(ctx, &err)
 	return r.deferHeld(t, deferral, limits)
 }
 

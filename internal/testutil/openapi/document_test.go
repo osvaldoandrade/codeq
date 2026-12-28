@@ -327,6 +327,9 @@ func TestParse(t *testing.T) {
 	if put.Responses[404].Description != "There is no such pet." || put.Responses[204].Body != nil {
 		t.Errorf("responses = %+v", put.Responses)
 	}
+	if photo := d.Find("GET", "/pets/7/photo").Responses[200]; photo.File != "image/png" || photo.Body != nil {
+		t.Errorf("the answer that is a file = %+v", photo)
+	}
 	var names []string
 	for _, p := range put.Parameters {
 		names = append(names, p.In+" "+p.Name)
@@ -345,6 +348,7 @@ func TestParseRefusesWhatItCannotUse(t *testing.T) {
 		"a schema that is none":         strings.Replace(petStore, "type: integer", "type: number of legs", 1),
 		"a range of statuses":           strings.Replace(petStore, "'404':", "4XX:", 1),
 		"a parameter with a wrong type": strings.Replace(petStore, "required: true", "required: always", 1),
+		"an answer of two kinds":        strings.Replace(petStore, "image/png: {}", "image/png: {}, application/json: {schema: {type: string}}", 1),
 	} {
 		if _, err := Parse([]byte(document)); err == nil {
 			t.Errorf("%s: Parse returns no error", what)
@@ -431,6 +435,11 @@ paths:
                 properties:
                   pets: {type: array, items: {$ref: '#/components/schemas/Pet'}}
                   byName: {type: object, additionalProperties: {$ref: '#/components/schemas/Pet'}}
+  /pets/{id}/photo:
+    get:
+      operationId: getPhoto
+      responses:
+        '200': {description: The photo., content: {image/png: {}}}
   /cats/{id}:
     get:
       operationId: getCat

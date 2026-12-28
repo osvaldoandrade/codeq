@@ -28,6 +28,10 @@ raft:
   # Set it to false after the first install when something other than helm install
   # and helm upgrade applies the chart; see "Forming the cluster" in README.md.
   bootstrap: auto
+  # The volume of the first node holds a restored backup. That node forms the cluster
+  # alone then, and the others wait until you add them. It means nothing once the
+  # cluster exists; see "From a single node to a cluster" in README.md.
+  restored: false
 
 serviceAccount:
   create: true
@@ -106,8 +110,7 @@ config:
   #   # true: a task is on disk before its producer has the answer. That is the
   #   # default of a cluster, and false the one of a single node.
   #   fsyncOnCommit: true
-  #   # How many stores share the writes. It cannot change once there is data. In a
-  #   # cluster, the workers have to know about it; see "Streams" in README.md.
+  #   # How many stores share the writes. It cannot change once there is data.
   #   numShards: 1
   # webhooks:
   #   # The receivers inside your network. Others in it are refused.
@@ -132,9 +135,11 @@ config:
   workerAudience: "codeq-worker"
   workerIssuer: ""
   allowedClockSkewSeconds: 60
-  resultWebhookMaxAttempts: 5
-  resultWebhookBaseBackoffSeconds: 2
-  resultWebhookMaxBackoffSeconds: 60
+  # How the server repeats a callback that its receiver did not take. These are its
+  # defaults, and v0.9.0 has other ones (UPGRADING.md).
+  # resultWebhookMaxAttempts: 5
+  # resultWebhookBaseBackoffSeconds: 2
+  # resultWebhookMaxBackoffSeconds: 60
 
 # Settings that are secrets. They reach the server as environment variables from
 # a Secret, never through the ConfigMap.

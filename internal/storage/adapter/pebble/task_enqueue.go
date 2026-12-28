@@ -167,6 +167,9 @@ func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domai
 	if err != nil {
 		return nil, false, err
 	}
+	// The answer is the task that was written just now, unlike the replays
+	// above, which a majority has to bear out.
+	r.db.stored(ctx)
 	r.announceEnqueue(task, delayed, pendingSeq)
 	return task, !delayed, nil
 }
@@ -265,7 +268,8 @@ func (r *TaskRepository) replayIdempotencyKey(ctx context.Context, idempotencyKe
 }
 
 // idempotentTask returns the live task a stored idempotency key maps to, or
-// nil when the key is not indexed or its task is gone (deleted or expired).
+// nil when the key is not indexed or its task is gone (deleted or expired). A
+// key for a single use whose task is gone is a coretask.SpentKeyError.
 func (r *TaskRepository) idempotentTask(ctx context.Context, storedKey string) (*domain.Task, error) {
 	id, err := r.db.Get(KeyIdempo(storedKey))
 	if errors.Is(err, ErrNotFound) {
@@ -274,12 +278,19 @@ func (r *TaskRepository) idempotentTask(ctx context.Context, storedKey string) (
 	if err != nil {
 		return nil, fmt.Errorf("idempo lookup: %w", err)
 	}
-	if task, err := r.Get(ctx, string(id)); err == nil {
+	task, err := r.Get(ctx, string(id))
+	switch {
+	case err == nil:
 		return task, nil
+	case !coretask.SingleUseKey(ctx):
+		// The key points at a task that no longer exists: the caller
+		// recreates it.
+		return nil, nil
+	case errors.Is(err, domain.ErrTaskNotFound):
+		return nil, &coretask.SpentKeyError{TaskID: string(id)}
+	default:
+		return nil, fmt.Errorf("task of an idempotency key: %w", err)
 	}
-	// The key points at a task that no longer exists: the caller recreates
-	// it.
-	return nil, nil
 }
 
 // setEnqueueMappings adds the deduplication and idempotency mappings of a new
@@ -344,6 +355,13 @@ func (r *TaskRepository) commitEnqueue(task *domain.Task, visibleAt time.Time, d
 	}
 	return pendingSeq, nil
 }
+
+// createStripeCount is how many locks the creates with an ID or a key share by its
+// hash. A create holds its lock until its commit is done, and one fsync or one Raft
+// round is for all the commits that wait for it. So with few locks few creates share
+// it: with 32 of them, 256 producers got a fifth of what they get without a key.
+// These take 32 KiB.
+const createStripeCount = 4096
 
 // lockCreateKey holds the stripe of the create's idempotency or
 // deduplication key from its lookup to its commit, and returns the unlock.

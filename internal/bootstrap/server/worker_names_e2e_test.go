@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/leadership"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
@@ -184,6 +185,10 @@ func (addr followerOf) RequireWriteLeader() error { return ledBy(addr) }
 
 func (addr followerOf) RequireCurrentLeader(context.Context) error { return ledBy(addr) }
 
+func (addr followerOf) LeadershipMark() leadership.Mark { return leadership.Mark{} }
+
+func (addr followerOf) ConfirmLeadership(context.Context, leadership.Mark) error { return ledBy(addr) }
+
 type ledBy string
 
 func (addr ledBy) Error() string { return "the leader is " + string(addr) }
@@ -199,10 +204,11 @@ func (answer toLeader) RoundTrip(r *http.Request) (*http.Response, error) { retu
 // the leader with the name, and gives a claim that waits, single or not, as much more
 // time as it waits.
 func TestAFollowerPassesOnTheNameAndTheWait(t *testing.T) {
-	const name, leader, waitSeconds = "renderer-1", "http://leader.invalid", 20
+	const name, leader, timeout, waitSeconds = "renderer-1", "http://leader.invalid", 100 * time.Millisecond, 2
 	sent := make(chan *http.Request, 1)
 	transport := toLeader(func(r *http.Request) *http.Response {
 		sent <- r
+		<-r.Context().Done() // the leader takes all the time that it has
 		answer := httptest.NewRecorder()
 		answer.Header().Set("Content-Type", "application/json")
 		answer.WriteHeader(http.StatusInternalServerError)
@@ -214,24 +220,25 @@ func TestAFollowerPassesOnTheNameAndTheWait(t *testing.T) {
 			Peers:     func() map[string]string { return map[string]string{"leader": leader} },
 			Groups:    []leaderforward.Leadership{followerOf(leader)},
 			Transport: transport,
+			Timeout:   timeout,
 		})
 	})
 	token := s.workerToken(isoTenantA, "subject-of-the-token")
 	for op, call := range workerRouteCalls("t-1", "forwarded") {
-		limit := leaderforward.DefaultTimeout
-		if strings.HasSuffix(op, "claim") {
+		waits := strings.HasSuffix(op, "claim")
+		if waits {
 			call.body[keyWaitSeconds] = waitSeconds
-			limit += waitSeconds * time.Second
 		}
 		start := time.Now()
 		r := s.callWith(http.MethodPost, call.path, token, call.body, middleware.HeaderWorkerID, name)
+		took := time.Since(start)
 		s.expect(r, http.StatusInternalServerError, domain.ErrInternal.Code, op+" through a follower")
 		forwarded := <-sent
 		if got := forwarded.Header.Get(middleware.HeaderWorkerID); got != name {
 			t.Errorf("%s: the leader was told the name %q, want %q", op, got, name)
 		}
-		if deadline, _ := forwarded.Context().Deadline(); deadline.Before(start.Add(limit)) || deadline.After(time.Now().Add(limit)) {
-			t.Errorf("%s: the leader has %s to answer, want %s", op, deadline.Sub(start), limit)
+		if longer := took > waitSeconds*time.Second; longer != waits {
+			t.Errorf("%s: the leader had %s to answer; want %s, and %d s more: %v", op, took, timeout, waitSeconds, waits)
 		}
 	}
 }

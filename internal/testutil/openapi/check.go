@@ -233,19 +233,22 @@ func (o *Operation) CheckResponse(status int, header http.Header, body []byte) e
 		return fmt.Errorf("%s has no answer with the status %d", o.ID, status)
 	}
 	errs := response.checkHeaders(header)
-	if response.Body == nil {
-		if len(body) > 0 {
-			errs = append(errs, fmt.Errorf("the answer %d of %s has no body", status, o.ID))
-		}
-		return errors.Join(errs...)
+	switch {
+	case response.Body != nil:
+		errs = append(errs, response.Body.check(body))
+	case response.File != "" && len(body) == 0:
+		errs = append(errs, fmt.Errorf("the answer %d of %s has no body, and the document has %s", status, o.ID, response.File))
+	case response.File == "" && len(body) > 0:
+		errs = append(errs, fmt.Errorf("the answer %d of %s has %d bytes after the headers, and the document has no body for it", status, o.ID, len(body)))
 	}
-	return errors.Join(append(errs, response.Body.check(body))...)
+	return errors.Join(errs...)
 }
 
 // checkHeaders reports each header that is missing, malformed or not described.
 func (r *Response) checkHeaders(header http.Header) []error {
 	var errs []error
-	described := map[string]bool{"Content-Length": true, contentType: r.Body != nil, "Connection": true}
+	want := r.mediaType()
+	described := map[string]bool{"Content-Length": true, contentType: want != "", "Connection": true}
 	for _, h := range r.Headers {
 		described[http.CanonicalHeaderKey(h.Name)] = true
 		if value := header.Get(h.Name); value != "" {
@@ -259,8 +262,8 @@ func (r *Response) checkHeaders(header http.Header) []error {
 			errs = append(errs, fmt.Errorf("the document does not mention the header %s", name))
 		}
 	}
-	if got, _, _ := mime.ParseMediaType(header.Get(contentType)); r.Body != nil && got != mediaType {
-		errs = append(errs, fmt.Errorf("the content type is %q instead of %s", got, mediaType))
+	if got, _, _ := mime.ParseMediaType(header.Get(contentType)); want != "" && got != want {
+		errs = append(errs, fmt.Errorf("the content type is %q instead of %s", got, want))
 	}
 	return errs
 }

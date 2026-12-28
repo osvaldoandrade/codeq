@@ -70,6 +70,9 @@ type node struct {
 
 func (n *node) url() string { return "http://127.0.0.1:" + strconv.Itoa(n.httpPort) }
 
+// data is the data directory of the node.
+func (n *node) data() string { return filepath.Join(n.dir, "data") }
+
 // mark writes a line into the node's log, so a fault can be found next to
 // what the node logged around it.
 func (n *node) mark(format string, args ...any) {
@@ -203,6 +206,9 @@ type clusterSpec struct {
 	binary string
 	// env is added to what the harness configures on every node, and wins.
 	env []string
+	// shards is how many shards every node has. Zero leaves it to the server,
+	// which then has one.
+	shards int
 }
 
 // startCluster starts three nodes under dir, each with its own data
@@ -292,15 +298,19 @@ func (c *Cluster) layout(spec clusterSpec, dir string) error {
 		}
 	}
 	for _, id := range c.ids {
-		c.nodes[id].env = append(c.environment(id), spec.env...)
+		c.nodes[id].env = append(c.environment(id, spec.shards), spec.env...)
 	}
 	return nil
 }
 
 // environment is the whole configuration of one node. Nothing is inherited
 // from the caller except the variables a process needs to run at all.
-func (c *Cluster) environment(id string) []string {
+func (c *Cluster) environment(id string, shards int) []string {
 	n := c.nodes[id]
+	store := map[string]any{"path": n.data(), "fsyncOnCommit": true}
+	if shards > 0 {
+		store["numShards"] = shards
+	}
 	var peers, dial, peerHTTP []string
 	for _, other := range c.ids {
 		peers = append(peers, other+"="+c.nodes[other].raftAddr)
@@ -328,7 +338,7 @@ func (c *Cluster) environment(id string) []string {
 		"PORT=" + strconv.Itoa(n.httpPort),
 		"LOCAL_ARTIFACTS_DIR=" + filepath.Join(n.dir, "artifacts"),
 		"PERSISTENCE_PROVIDER=pebble",
-		"PERSISTENCE_CONFIG=" + mustJSON(map[string]any{"path": filepath.Join(n.dir, "data"), "fsyncOnCommit": true}),
+		"PERSISTENCE_CONFIG=" + mustJSON(store),
 		"PRODUCER_AUTH_PROVIDER=static",
 		"PRODUCER_AUTH_CONFIG=" + mustJSON(map[string]any{
 			"token": producerToken, "subject": "chaos-producer", "email": "chaos@codeq.local",
@@ -692,11 +702,7 @@ func (c *Cluster) LogTail(id string, lines int) string {
 // Close kills every node and closes every proxy. It is safe on a cluster
 // that only partly started.
 func (c *Cluster) Close() {
-	for _, id := range c.ids {
-		n := c.nodes[id]
-		if n == nil {
-			continue
-		}
+	for id, n := range c.nodes {
 		if exited, err := n.signal(syscall.SIGKILL, true); err == nil {
 			_ = waitExit(id, exited)
 		}

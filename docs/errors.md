@@ -22,7 +22,7 @@ may add codes.
 | Code | Status | When |
 |---|---|---|
 | `invalid_request` | 400 | The request is wrong: a malformed body, a missing or malformed field, two options that exclude each other, or a value over a [limit](limits.md). The message says what. |
-| `unauthorized` | 401 | The request has no token, or one that is not valid: the header `WWW-Authenticate` has `error="invalid_token"` then. A worker route also answers it to a token without a subject, without `eventTypes` or without any scope; from v0.9.0 the last two get `forbidden`. |
+| `unauthorized` | 401 | The request has no token, or one that is not valid: the header `WWW-Authenticate` has `error="invalid_token"` then. A worker route also answers it to a valid token without a subject, without `eventTypes` or without any scope, and a route for producers and workers to a worker token without `eventTypes`; from v0.9.0 these tokens get `forbidden`. |
 | `forbidden` | 403 | The token is valid and does not allow the request, for example because a [scope](security/scopes.md) is missing. The message says what is. |
 | `binding_scope_denied` | 403 | The binding inside a binding-scoped token is not valid. |
 | `route_not_allowed` | 403 | A binding-scoped token was used on a route its policy does not cover. |
@@ -42,17 +42,19 @@ may add codes.
 | `topic_in_use` | 409 | A topic with an absolute deadline still holds tasks, or the records that refuse their replay, so it cannot be deleted and its deadline policy cannot be turned off. |
 | `member_refused` | 409 | Raft: the node cannot take the part in the cluster that the request gives it. It runs a release the cluster has moved past, it belongs to another cluster or has data from before this one [went on without lost members](cluster-operations.md#when-the-quorum-is-lost-for-good), another node answers its address, `raft.peerHTTPAddrs` gives it another address, it cannot lead, or it is to be given up as lost and answers. The message says which. |
 | `quorum_at_risk` | 409 | Raft: the change would leave a shard group with too few voters that can confirm a write, or nobody can take over the leadership. The message says who is missing. |
+| `backup_in_progress` | 409 | The node is taking a [backup](recovery.md) already. It takes one at a time. |
+| `leadership_split` | 409 | Raft: a [backup](recovery.md) needs one node that leads every shard, and several lead them. `leaders` has the node of each shard. |
 | `task_expired` | 410 | A create names a deadline that has passed, or the ID of a task that expired. |
 | `payload_too_large` | 413 | The request body is over [`limits.maxBodyBytes`](limits.md), or over the fixed limit of a route that carries no payload. |
 | `validation_failed` | 422 | A field of a topic or of a schedule breaks its rules. `field` names it. |
 | `rate_limited` | 429 | The tenant sends more requests than its [rate limit](limits.md#rate-limits) allows. A worker stream answers it to a `Ready` when it [holds too many](limits.md#on-the-streams) open. |
 | `queue_full` | 429 | The queue, one command of one tenant, holds as many waiting tasks as [`limits.maxQueuedPerQueue`](limits.md#quotas) allows. Only new tasks are refused: a nack, a requeue or the end of a lease always puts a task back. |
 | `quota_exceeded` | 429 | The tenant has as many topics or schedules as it may ([quotas](limits.md#quotas)). Only a new one is refused; storing one that exists always works. |
-| `storage_capacity` | 429 | The data volume is above its admission threshold. Only new tasks are refused, so the queue drains ([storage safety](storage-safety.md)). |
+| `storage_capacity` | 429 | The data volume is above its admission threshold. Only new tasks and [backups](recovery.md) are refused, so the queue drains ([storage safety](storage-safety.md)). |
 | `absolute_expiry_capacity` | 429 | The budget for tasks with an absolute deadline is used up ([absolute expiry](absolute-expiry.md)). |
 | `internal` | 500 | The server failed. The reason is in its log, under the request ID that the response has in `X-Request-Id`. |
 | `leader_forward_interrupted` | 502 | Raft: a follower sent the request to the leader and the connection broke before the answer. |
-| `leader_unavailable` | 503 | Raft: no leader can take the request now, or the node that got it is not a member of the cluster: it waits to be added, or was removed. The write was not applied. |
+| `leader_unavailable` | 503 | Raft: no leader can take the request now, the node that got it could not confirm with a majority that it still leads, or it is not a member of the cluster: it waits to be added, or was removed. The write was not applied. Below cluster version 3 only the leader takes a [backup](recovery.md#which-node-takes-it), and the message names it. |
 | `auth_unavailable` | 503 | The token could not be checked, because the key set of its issuer is not available. |
 | `feature_unavailable` | 503 | The installation does not offer the feature. The message names the setting that turns it on, the [cluster version](upgrading.md#the-cluster-version) it needs, or the node of another release that has to be upgraded first. |
 | `not_ready` | 503 | A readiness probe failed. |
@@ -119,6 +121,11 @@ The whole batch is refused, with the body of any other error, when
 
 Any other refusal is the answer to its item alone, even when every item of the
 batch is refused.
+
+An item that was written keeps its answer whatever happens to the others. An
+item that was answered from what is stored, a task that a create joined or a
+result that was refused, gets `leader_unavailable` when the node cannot confirm
+that it still leads. Nothing was written for that item.
 
 ## Streams
 

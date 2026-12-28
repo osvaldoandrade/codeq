@@ -134,11 +134,13 @@ the headless Service, for example to `codeq-0.codeq-headless.codeq.svc:9091`,
 `codeq-1...` and `codeq-2...`. A producer stream to a node that does not lead is
 answered `leader_unavailable`; a worker stream to one gets no tasks.
 
-Over HTTP any node will do while there is one shard, the default: it passes a
-request on to the leader. With a higher `config.persistenceConfig.numShards` the
-shards can have different leaders, for example after an upgrade. A node then serves
-claims and batches only for the shards it leads, and answers `503` if it leads none.
-So let an HTTP worker ask every node too.
+Over HTTP any node will do: it passes a request on to the leader. With a higher
+`config.persistenceConfig.numShards` the shards can have different leaders for some
+seconds after a node has failed or was replaced. A node then serves claims and batches
+only for the shards it leads, and answers `503` if it leads none.
+[One node leads them all again](https://github.com/osvaldoandrade/codeq/blob/main/docs/cluster-operations.md#one-leader-for-every-shard)
+soon after, unless `config.raft.keepLeadersTogether` is `false`. With that setting,
+let an HTTP worker ask every node too.
 
 ### TLS
 
@@ -352,18 +354,55 @@ kubectl rollout status deployment/codeq --timeout=10m
 
 ## From a single node to a cluster
 
-A cluster does not take over the tasks of a single node, and the chart refuses to
-turn one into the other. Run both until the first is empty:
+The chart refuses to turn one into the other: a cluster does not take over the tasks
+of a single node by itself. A backup does it. It becomes the first node of the
+cluster, and the others get everything from that one. The cluster is a second
+release, so the single node and its volume stay until you delete them. Here the two
+are called `codeq` and `codeq-cluster`, in the namespace `codeq`.
 
-1. Install the cluster as a second release, for example `codeq-cluster`. Create
-   the topics and the schedules there too.
-2. Point the producers at the Service `codeq-cluster`, and give both releases
-   workers.
-3. When `GET /v1/codeq/admin/queues?format=list` of the old one shows no tasks, for
-   each of your tenants, take its workers away and `helm uninstall` it. Its volume,
-   with the results of its tasks, stays until you delete the claim.
+1. Stop the producers, or let them wait: what is created after the backup stays
+   behind. Take the backup, with a token that has the
+   [scope](../../docs/security/scopes.md) `codeq:operator`, and stop the node:
 
-A cluster becomes a single node the same way.
+   ```bash
+   kubectl port-forward service/codeq 8080:80 &
+   export CODEQ_BASE_URL=http://localhost:8080 CODEQ_PRODUCER_TOKEN=...
+   codeq admin backup -o codeq.tar
+   kubectl scale statefulset codeq --replicas=0
+   ```
+
+2. Write the volume of the first node, with steps 2 and 3 of
+   [Recovery in Kubernetes](../../docs/recovery.md#in-kubernetes). Its claim is
+   called `pebble-codeq-cluster-0`, and has the label of the new release.
+
+3. Install the cluster, without `--wait`. Its values begin with `values-raft.yaml`,
+   and `config.persistenceConfig.numShards` stays what it was. With `raft.restored`
+   the first node forms the cluster alone, and the others wait to be added:
+
+   ```bash
+   helm install codeq-cluster oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z -f my-cluster.yaml --set raft.restored=true
+   kubectl wait pod/codeq-cluster-0 --for=create --timeout=1m
+   kubectl wait pod/codeq-cluster-0 --for=condition=Ready --timeout=10m
+   ```
+
+4. The first node serves already. Add the others to it:
+
+   ```bash
+   kubectl port-forward service/codeq-cluster 8081:80 &
+   export CODEQ_BASE_URL=http://localhost:8081 CODEQ_PRODUCER_TOKEN=...
+   codeq cluster add codeq-cluster-1 --raft-addr codeq-cluster-1.codeq-cluster-headless.codeq.svc:7000 --http-addr http://codeq-cluster-1.codeq-cluster-headless.codeq.svc:8080
+   codeq cluster add codeq-cluster-2 --raft-addr codeq-cluster-2.codeq-cluster-headless.codeq.svc:7000 --http-addr http://codeq-cluster-2.codeq-cluster-headless.codeq.svc:8080
+   kubectl rollout status statefulset/codeq-cluster --timeout=5m
+   ```
+
+5. Point your clients at the Service `codeq-cluster`, and run `helm upgrade` once
+   with `my-cluster.yaml`, as after every install of a
+   [cluster](#forming-the-cluster). Uninstall the old release when you are sure. Its
+   volume stays until you delete the claim.
+
+A cluster becomes a single node the same way, without step 4. The claim has a name of
+your choice then, and the new release gets it with
+`persistence.pebble.existingClaim`.
 
 ## Volumes
 

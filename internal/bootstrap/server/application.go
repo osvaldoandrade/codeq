@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
+	backupapp "github.com/osvaldoandrade/codeq/internal/application/backup"
 	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
@@ -48,6 +49,7 @@ type Application struct {
 	Topics            *topicsapp.Service
 	Schedules         *schedulesapp.Service
 	Audit             *auditapp.Trail
+	Backups           *backupapp.Service
 	Logger            *slog.Logger
 	TZ                *time.Location
 	ProducerValidator auth.Validator
@@ -65,7 +67,11 @@ type Application struct {
 	LeaderForward *leaderforward.Forwarder
 	// Members changes the members of the cluster while it runs, and shows them.
 	// Nil when Raft is disabled.
-	Members         clusterhttp.Service
+	Members clusterhttp.Service
+	// downloads is the context of the answers that go on for as long as their client
+	// reads, also of those that this node passes on from the leader.
+	downloads       context.Context
+	endDownloads    context.CancelFunc
 	TracingShutdown func(context.Context) error
 	// Readiness decides GET /readyz and GET /healthz: the storage check, the
 	// Raft check in Raft mode, and a draining flag that nothing sets yet.
@@ -90,7 +96,15 @@ type Application struct {
 	// configuration has no certificate for it, and the listener then speaks
 	// plaintext.
 	HTTPTLS *tls.Config
+	// gatherAfter is how long the leaders of the shards stay as they are before a
+	// shard moves. Zero is membership.GatherAfter. Tests set less.
+	gatherAfter time.Duration
 }
+
+// EndDownloads ends the answers that go on for as long as their client reads, which
+// are backups. A stop calls it first, and would otherwise wait for them until its time
+// is up.
+func (app *Application) EndDownloads() { app.endDownloads() }
 
 // ApplicationOption configures the Application
 type ApplicationOption func(*Application) error

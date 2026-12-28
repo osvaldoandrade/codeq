@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/osvaldoandrade/codeq/internal/core/leadership"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -61,6 +62,8 @@ var statuses = map[string]int{
 	domain.ErrTopicInUse.Code:          http.StatusConflict,
 	domain.ErrMemberRefused.Code:       http.StatusConflict,
 	domain.ErrQuorumAtRisk.Code:        http.StatusConflict,
+	domain.ErrBackupInProgress.Code:    http.StatusConflict,
+	domain.ErrLeadershipSplit.Code:     http.StatusConflict,
 
 	domain.ErrTaskExpired.Code: http.StatusGone,
 
@@ -109,6 +112,37 @@ func Status(code string) int {
 		return status
 	}
 	return http.StatusInternalServerError
+}
+
+// DecidedFromTheStore reports whether the outcome of a write says something
+// that the store of this node has to bear out: err is nil, or a refusal with a
+// status that StatusDecidedFromTheStore names. A node that leads a Raft group
+// gives such an answer only once its leadership is confirmed (ADR 0028).
+func DecidedFromTheStore(err error) bool {
+	return err == nil || StatusDecidedFromTheStore(Status(domain.CodeOf(err)))
+}
+
+// Confirmed returns err, the outcome of a write, unless that outcome was
+// decided from the store of a node whose leadership is not confirmed: then it
+// returns the error of a node that does not lead, and nothing was written for
+// it. The request of ctx says which groups to ask (leadership.Request); a
+// context without one needs nothing, as on a node without Raft.
+func Confirmed(ctx context.Context, err error) error {
+	if !DecidedFromTheStore(err) {
+		return err
+	}
+	if lost := leadership.Confirm(ctx); lost != nil {
+		return lost
+	}
+	return err
+}
+
+// StatusDecidedFromTheStore reports whether an answer with an HTTP status may
+// depend on what is stored. An answer of 500 and above says that the request
+// failed, and nothing about the store. A 429 tells the caller to come back
+// later, which it does whatever this node knows. Everything else may.
+func StatusDecidedFromTheStore(status int) bool {
+	return status < http.StatusInternalServerError && status != http.StatusTooManyRequests
 }
 
 // Write answers the request with err and aborts it. The body is

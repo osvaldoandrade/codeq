@@ -95,7 +95,7 @@ scrape.
 | Metric | What it tells |
 |---|---|
 | `codeq_raft_is_leader{shard}` | 1 on the node that leads the shard, 0 on the others |
-| `codeq_raft_term{shard}` | A number that every election raises. It is above 4 billion in a cluster that has [gone on without lost nodes](cluster-operations.md#when-the-quorum-is-lost-for-good), and that is no problem |
+| `codeq_raft_term{shard}` | A number that every election raises, and every handover. It is above 67 million in a cluster that has [gone on without lost nodes](cluster-operations.md#when-the-quorum-is-lost-for-good), and that is no problem |
 | `codeq_raft_last_contact_seconds{shard}` | How long ago the node heard from the leader, 0 on the leader |
 | `codeq_raft_commit_index{shard}` | The newest entry of the log that the node knows to be on more than half of the voters |
 | `codeq_raft_applied_index{shard}` | The newest entry that is in the store of the node |
@@ -104,10 +104,44 @@ scrape.
 
 `codeq_raft_applied_index` is 0 while a snapshot from the leader replaces the store.
 It also is 0 in a shard that nobody has ever written to, once its log was cut. Only
-the first shard is sure to have a write. In a cluster that was restored from a
-backup such a shard seems to lack about 1.8 quadrillion entries, and lacks none.
-The first write ends that. The alert and the dashboard look at how fast the log
-grows, so they leave such a shard out.
+the first shard is sure to have a write. Such a shard seems to lack its whole log,
+and lacks nothing. The first write ends that. The alert and the dashboard look at how
+fast the log grows, so they leave such a shard out.
+
+A cluster that was [restored from a backup](recovery.md) does not count from 1. Its log
+and its terms begin with the time of the restore in microseconds, which is about 1.8
+quadrillion. So a node seems to lack as many entries there while it loads a snapshot.
+Every shard begins with a snapshot, so one that nobody writes to reports the right
+number.
+
+A leader answers a write that changed nothing, a create that joined a waiting
+task for example, only once a majority has confirmed that it still leads
+([ADR 0028](adr/0028-one-change-of-a-task-at-a-time.md#answers-without-a-commit)).
+A write that was stored at the same time confirms it too, so the node asks only
+when there is none:
+
+| Metric | What it tells |
+|---|---|
+| `codeq_leadership_rounds_total{result}` | How often the node asked a majority whether it still leads. `confirmed`: it does. `refused`: another node leads, or no majority answered in time, and the answers that waited went to the leader or were `503 leader_unavailable` |
+| `codeq_leadership_waits_total` | How many answers waited for such a round. Answers that wait at the same time share one |
+
+Refused rounds are expected around an election. Many of them on a node that goes
+on leading say that it reaches its followers too slowly.
+
+The leader of a shard can hand it over to another node. That is quicker than an
+election: the shard takes no writes for some milliseconds. The node that led it until
+then counts it and writes it to its log, with the `reason`: `leaders_apart` when
+[one node is to lead every shard](cluster-operations.md#one-leader-for-every-shard).
+
+| Metric | What it tells |
+|---|---|
+| `codeq_raft_handovers_total{shard,reason,outcome}` | The shards that this node was to hand over, by the reason. The outcome is `moved`; `failed`, if the shard took no writes for a moment and the other node does not lead it; or `waits`, if the other node could not take it now and nothing was tried |
+
+| `event` in the log | What has happened |
+|---|---|
+| `codeq_shard_handed_over` | The node `to` leads the shard now |
+| `codeq_shard_handover_failed` | The shard has not arrived there. `err` says why |
+| `codeq_shard_handover_waits` | The shard stays for now, because the node `to` cannot take it. `err` says why. Until that changes, only the metric counts on |
 
 ## What to alert on
 
@@ -158,10 +192,14 @@ them](cluster-operations.md#when-the-quorum-is-lost-for-good).
 
 ### CodeqLeadershipUnstable
 
-A shard had more than three elections within half an hour. Each of them holds up its
-queues for some seconds. A rolling upgrade does this once. Otherwise the leader is
-too slow to answer in time, because of a slow disk or a busy processor, or the
-network between the nodes loses packets.
+The leader of a shard changed more than three times within half an hour. Each election
+holds up the queues of the shard for some seconds. A rolling upgrade does this once. In
+a cluster with several shards a failure can count twice: an election and, ten seconds
+later, the handover to
+[the node that leads them all](cluster-operations.md#one-leader-for-every-shard).
+`codeq_raft_handovers_total` has those. Otherwise the leader is too slow to answer in
+time, because of a slow disk or a busy processor, or the network between the nodes
+loses packets.
 
 ### CodeqMemberCutOff
 

@@ -31,6 +31,7 @@ func expect(t *testing.T, what string, err error, wrong string) {
 func TestCheckResponse(t *testing.T) {
 	d := parse(t, petStore)
 	get, put, deprecated := d.Find("GET", "/pets/7"), d.Find("PUT", "/pets/7"), d.Find("GET", "/cats/7")
+	photo, png := d.Find("GET", "/pets/7/photo"), http.Header{"Content-Type": {"image/png"}}
 	answered := func(more ...string) http.Header {
 		h := http.Header{"Content-Type": {"application/json; charset=utf-8"}, "Version": {"3"}}
 		for i := 0; i < len(more); i += 2 {
@@ -49,10 +50,13 @@ func TestCheckResponse(t *testing.T) {
 		"what is described":             {operation: get, status: 200, header: answered("Color", "brown", "Content-Length", "23"), body: pet},
 		"no body, as described":         {operation: put, status: 204},
 		"another status":                {operation: get, status: 404, body: `{"error":"no_pet"}`, wrong: "getPet has no answer with the status 404"},
-		"a body where there is none":    {operation: put, status: 204, body: pet, wrong: "the answer 204 of putPet has no body"},
+		"a body where there is none":    {operation: put, status: 204, body: pet, wrong: "the answer 204 of putPet has 23 bytes after the headers, and the document has no body for it"},
 		"a content type without a body": {operation: put, status: 204, header: http.Header{"Content-Type": {"application/json"}}, wrong: "the document does not mention the header Content-Type"},
 		"no body where there is one":    {operation: get, status: 200, header: answered(), wrong: "the body is no JSON value"},
 		"two values":                    {operation: get, status: 200, header: answered(), body: pet + pet, wrong: "the body is no JSON value"},
+		"a file":                        {operation: photo, status: 200, header: png, body: "\x89PNG"},
+		"an empty file":                 {operation: photo, status: 200, header: png, wrong: "the answer 200 of getPhoto has no body, and the document has image/png"},
+		"another kind of file":          {operation: photo, status: 200, header: http.Header{"Content-Type": {"image/gif"}}, body: "GIF89a", wrong: `the content type is "image/gif" instead of image/png`},
 		"another content type":          {operation: get, status: 200, header: answered("Content-Type", "text/plain"), body: pet, wrong: `the content type is "text/plain" instead of application/json`},
 		"a header that is missing":      {operation: get, status: 200, header: http.Header{"Content-Type": {"application/json"}}, body: pet, wrong: "the header Version is missing"},
 		"a header with a wrong type":    {operation: get, status: 200, header: answered("Version", "three"), body: pet, wrong: "Version: jsonschema validation failed"},

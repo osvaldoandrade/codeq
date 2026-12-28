@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -28,8 +29,12 @@ func TestArtifactNamesE2E(t *testing.T) {
 	}
 
 	s.expect(submit("log.txt", "../log.txt"), http.StatusBadRequest, "invalid_request", "a result with ../log.txt")
+	long := strings.Repeat("a", 256)
+	for _, names := range [][]string{{"log.txt", long}, {"log.txt", "logs", "logs/out.txt"}, {"log.txt", strings.Repeat("logs/", 700) + "out.txt"}} {
+		s.expect(submit(names...), http.StatusBadRequest, "invalid_request", "a result with a name that no file can have")
+	}
 	if entries, err := os.ReadDir(stored); err != nil || len(entries) != 0 {
-		t.Errorf("the refused result left %v (%v), want nothing", entries, err)
+		t.Errorf("the refused results left %v (%v), want nothing", entries, err)
 	}
 	s.expectTaskStatus(id, "IN_PROGRESS")
 
@@ -49,15 +54,16 @@ func TestArtifactsOfABatchE2E(t *testing.T) {
 	const command = "batch-artifacts"
 	stored := t.TempDir()
 	s := newBindingSuiteWith(t, func(cfg *config.Config) { cfg.LocalArtifactsDir = stored })
-	for range 2 {
+	for range 4 {
 		s.createTask(staticProducerTok, command)
 	}
-	ids := s.claimAll(command, 2)
-	item := func(id, name string) any {
-		return map[string]any{fwdTaskID: id, keyStatus: statusCompleted, keyResult: okResult, "artifacts": []any{
-			map[string]any{"name": "report", "url": "https://example.com/report"},
-			map[string]any{"name": name, "contentBase64": "aGVsbG8="},
-		}}
+	ids := s.claimAll(command, 4)
+	item := func(id string, names ...string) any {
+		artifacts := []any{map[string]any{"name": "report", "url": "https://example.com/report"}}
+		for _, name := range names {
+			artifacts = append(artifacts, map[string]any{"name": name, "contentBase64": "aGVsbG8="})
+		}
+		return map[string]any{fwdTaskID: id, keyStatus: statusCompleted, keyResult: okResult, "artifacts": artifacts}
 	}
 	submit := func(items ...any) []any {
 		r := s.call(http.MethodPost, pathTasks+"/batch/results", staticWorkerTok, map[string]any{keyResults: items})
@@ -65,12 +71,14 @@ func TestArtifactsOfABatchE2E(t *testing.T) {
 		return r.body[keyResults].([]any)
 	}
 
-	answers := submit(item(ids[0], "log.txt"), item(ids[1], "../log.txt"))
-	if refused := answers[1].(map[string]any); refused[keyError] != "invalid_request" || refused["result"] != nil {
-		t.Errorf("the item with ../log.txt is answered with %v, want invalid_request", refused)
+	answers := submit(item(ids[0], "log.txt"), item(ids[1], "../log.txt"), item(ids[2], strings.Repeat("a", 256)), item(ids[3], "logs", "logs/out.txt"))
+	for i, id := range ids[1:] {
+		if refused := answers[i+1].(map[string]any); refused[keyError] != "invalid_request" || refused["result"] != nil {
+			t.Errorf("item %d is answered with %v, want invalid_request", i+1, refused)
+		}
+		s.expectTaskStatus(id, "IN_PROGRESS")
+		submit(item(id, "log.txt"))
 	}
-	s.expectTaskStatus(ids[1], "IN_PROGRESS")
-	submit(item(ids[1], "log.txt"))
 
 	for _, id := range ids {
 		r := s.call(http.MethodGet, pathTasks+"/"+id+"/result", staticProducerTok, nil)

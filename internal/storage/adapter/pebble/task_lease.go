@@ -45,6 +45,7 @@ func (r *TaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenant
 	if err := r.db.CommitBatch(b); err != nil {
 		return coretask.Extended{}, err
 	}
+	r.db.stored(ctx)
 	r.leases.Extend(taskID, workerID, tenantID, taskLeaseUnix(until))
 	return coretask.Extended{LeaseUntil: t.LeaseUntil, CancelRequested: coretask.CancelRequested(t)}, nil
 }
@@ -142,6 +143,7 @@ func (r *TaskRepository) Progress(ctx context.Context, taskID, workerID, tenantI
 	if err := r.db.rewriteTask(ctx, t); err != nil {
 		return false, err
 	}
+	r.db.stored(ctx)
 	return coretask.CancelRequested(t), nil
 }
 

@@ -163,7 +163,7 @@ func (n *namespace) report() {
 		{"helm", "history", "codeq"},
 		{"kubectl", "get", "deployments,statefulsets,pods,services,persistentvolumeclaims", "--output", "wide"},
 		{"kubectl", "get", "events", "--sort-by", ".lastTimestamp"},
-		{"kubectl", "logs", "--selector", "app.kubernetes.io/instance=codeq", "--prefix", "--tail", "40"},
+		{"kubectl", "logs", "--selector", "app.kubernetes.io/name=codeq", "--prefix", "--tail", "40"},
 	} {
 		out, err := n.try(about[0], about[1:]...)
 		n.t.Logf("%s\n%s\n%v", strings.Join(about, " "), out, err)

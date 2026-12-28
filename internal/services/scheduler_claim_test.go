@@ -254,6 +254,79 @@ func TestAwaitTask(t *testing.T) {
 	})
 }
 
+// shardedSpyRepo is a spyRepo with several shards.
+type shardedSpyRepo struct {
+	*spyRepo
+	// elsewhere is the error that names the leader of every shard, once that is
+	// another node.
+	elsewhere atomic.Pointer[error]
+}
+
+func (r *shardedSpyRepo) LeaderElsewhere() error {
+	if err := r.elsewhere.Load(); err != nil {
+		return *err
+	}
+	return nil
+}
+
+// When another node has come to lead every shard, a claim over HTTP ends with the
+// error that sends it there. A Ready stays with the node of its stream.
+func TestOnlyAClaimOverHTTPFollowsTheLeader(t *testing.T) {
+	t.Parallel()
+	led := errors.New("another node leads every shard")
+	ctx := context.Background()
+	newSharded := func(t *testing.T) (SchedulerService, *shardedSpyRepo) {
+		t.Helper()
+		var repo *shardedSpyRepo
+		svc, _ := newSpyService(t, func(spy *spyRepo) repository.TaskRepository {
+			repo = &shardedSpyRepo{spyRepo: spy}
+			return repo
+		})
+		return svc, repo
+	}
+
+	t.Run("a claim that does not wait", func(t *testing.T) {
+		t.Parallel()
+		svc, repo := newSharded(t)
+		if _, ok, err := svc.ClaimTask(ctx, awaitWorker, awaitCommands, 0, 0, ""); ok || err != nil {
+			t.Fatalf("claim = %v, %v while the leaders are apart", ok, err)
+		}
+		repo.elsewhere.Store(&led)
+		if _, ok, err := svc.ClaimTask(ctx, awaitWorker, awaitCommands, 0, 0, ""); ok || !errors.Is(err, led) {
+			t.Fatalf("claim = %v, %v, want %v", ok, err, led)
+		}
+	})
+	t.Run("a claim that waits", func(t *testing.T) {
+		t.Parallel()
+		svc, repo := newSharded(t)
+		repo.waitFor = func(context.Context) bool { repo.elsewhere.Store(&led); return true }
+		if _, ok, err := svc.ClaimTask(ctx, awaitWorker, awaitCommands, 0, 20, ""); ok || !errors.Is(err, led) {
+			t.Fatalf("claim = %v, %v, want %v", ok, err, led)
+		}
+	})
+	t.Run("a claim that finds a task", func(t *testing.T) {
+		t.Parallel()
+		svc, repo := newSharded(t)
+		repo.elsewhere.Store(&led)
+		want := createAwaited(t, svc)
+		if task, ok, err := svc.ClaimTask(ctx, awaitWorker, awaitCommands, 0, 20, ""); err != nil || !ok || task.ID != want.ID {
+			t.Fatalf("claim = %v, %v, %v, want %s", task, ok, err, want.ID)
+		}
+	})
+	t.Run("a Ready", func(t *testing.T) {
+		t.Parallel()
+		svc, repo := newSharded(t)
+		repo.elsewhere.Store(&led)
+		repo.waitFor = func(context.Context) bool { return false }
+		if task, err := svc.AwaitTask(ctx, ctx, awaitWorker, awaitCommands, 0, ""); task != nil || err != nil {
+			t.Fatalf("Ready = %v, %v, want to wait", task, err)
+		}
+		if tasks, err := svc.AwaitManyTasks(ctx, ctx, awaitWorker, awaitCommands, 0, 5, ""); len(tasks) != 0 || err != nil {
+			t.Fatalf("Ready for several = %v, %v, want to wait", tasks, err)
+		}
+	})
+}
+
 // A claim refused for what it asks neither looks for a task nor waits for one,
 // whichever way it came in.
 func TestRefusedClaimNeitherLooksNorWaits(t *testing.T) {

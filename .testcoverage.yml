@@ -25,23 +25,24 @@ threshold:
 
 # Floors for the layers whose suites are stable. The tool applies an override
 # to every file whose path matches, so each file in these packages must meet
-# the floor on its own; a new file there needs tests in the same PR.
+# the floor on its own; a new file there needs tests in the same PR. The tool
+# names the files under their floor only when a pattern ends in .go$.
 override:
-  - path: ^internal/core/
+  - path: ^internal/core/.*\.go$
     threshold: 90
-  - path: ^internal/application/topics/
+  - path: ^internal/application/topics/.*\.go$
     threshold: 95
-  - path: ^internal/server/http/(topics|schedules)/
+  - path: ^internal/server/http/(topics|schedules)/.*\.go$
     threshold: 90
-  - path: ^internal/(authclaims|authstatus|leaderforward|backoff|memlimit|ratelimit|safeint)/
+  - path: ^internal/(authclaims|authstatus|leaderforward|backoff|memlimit|ratelimit|safeint)/.*\.go$
     threshold: 88
-  - path: ^internal/server/apierror/
+  - path: ^internal/server/apierror/.*\.go$
     threshold: 95
-  - path: ^internal/observability/tracing/
+  - path: ^internal/observability/tracing/.*\.go$
     threshold: 85
-  - path: ^pkg/auth/(jwks|multi)/
+  - path: ^pkg/auth/(jwks|multi)/.*\.go$
     threshold: 88
-  - path: ^pkg/(producerclient|workerclient)/
+  - path: ^pkg/(producerclient|workerclient)/.*\.go$
     threshold: 60
-  - path: ^pkg/server/
+  - path: ^pkg/server/.*\.go$
     threshold: 90

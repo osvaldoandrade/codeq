@@ -123,6 +123,16 @@ type batchClaimer interface {
 	ClaimMany(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, max int, inspectLimit int, maxAttemptsDefault int, tenantID string) ([]*domain.Task, error)
 }
 
+// shardLeaders is the optional repo interface of a store with several shards. Its
+// Claim passes over the shards that other nodes lead, so it finds nothing on a node
+// that leads none, and does not say why. A store with one shard refuses such a
+// claim itself.
+type shardLeaders interface {
+	// LeaderElsewhere returns the error that names the node to go to when this one
+	// leads no shard and that one leads them all, and nil otherwise.
+	LeaderElsewhere() error
+}
+
 // WebhookPolicy decides whether the server may call a URL a client supplied:
 // the webhook of a task or the callback URL of a subscription. It returns a
 // typed error for a destination the operator's outbound policy refuses.
@@ -412,12 +422,19 @@ func (s *schedulerService) ClaimTask(ctx context.Context, workerID string, comma
 		return nil, false, err
 	}
 	var task *domain.Task
+	claim := func() (bool, error) {
+		var err error
+		if task, err = s.claimOne(ctx, c); task == nil && err == nil {
+			err = s.leaderElsewhere()
+		}
+		return task != nil, err
+	}
 	if waitSeconds <= 0 {
-		task, err = s.claimOne(ctx, c)
+		_, err = claim()
 	} else {
 		wait, cancel := context.WithTimeout(ctx, time.Duration(min(waitSeconds, maxClaimWaitSeconds))*time.Second)
 		defer cancel()
-		task, err = s.awaitOne(ctx, wait, c)
+		err = s.untilClaimed(ctx, wait, c, claim)
 	}
 	return task, task != nil, err
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/cockroachdb/pebble/vfs/errorfs"
 	hraft "github.com/hashicorp/raft"
 
+	"github.com/osvaldoandrade/codeq/internal/storage/statecopy"
 	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 )
 
@@ -90,7 +91,7 @@ func TestDurableRaftStorageLayersSyncActualWAL(t *testing.T) {
 	})
 	snapshot := db.NewSnapshot()
 	var buf bytes.Buffer
-	if err = writeSnapshot(&buf, snapshot); err != nil {
+	if err = statecopy.Write(&buf, snapshot); err != nil {
 		t.Fatal(err)
 	}
 	_ = snapshot.Close()

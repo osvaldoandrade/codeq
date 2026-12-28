@@ -90,6 +90,8 @@ type scenario struct {
 	faults     int
 	// stalled is set when the cluster did not recover from a fault in time.
 	stalled bool
+	// loss is set when the cluster was lost and restored from a backup.
+	loss *Loss
 }
 
 // scenarioDir creates the working directory of a scenario: under the
@@ -468,6 +470,10 @@ func (s *scenario) conclude(final FinalState) verdict {
 	t := s.t
 	ops := s.history.Ops()
 	opt := s.options()
+	if s.loss != nil {
+		s.checkLoss(ops, final)
+		ops = s.loss.After(ops)
+	}
 	report := Check(ops, final, opt)
 
 	t.Logf("%d operations, %d tasks, %s\n%s", len(ops), countTasks(final), s.recoverySummary(), Summarize(ops, opt))
@@ -638,7 +644,7 @@ func (s *scenario) checkTamperingIsDetected(ops []Op, final FinalState, opt Opti
 	stale := behind.Nodes[len(behind.Nodes)-1].Tasks[victim]
 	stale.Status = StatusInProgress
 	behind.Nodes[len(behind.Nodes)-1].Tasks[victim] = stale
-	if !hasRule(Check(ops, behind, opt), "nodes-disagree-on-task", victim) {
+	if len(behind.Nodes) > 1 && !hasRule(Check(ops, behind, opt), "nodes-disagree-on-task", victim) {
 		s.t.Errorf("the checker did not notice that one node holds an older state of task %s", victim)
 	}
 	s.checkSecondTaskIsDetected(ops, final, opt)

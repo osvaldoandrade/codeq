@@ -572,3 +572,46 @@ func TestUpgrade_RollBackBeforeTheRaise(t *testing.T) {
 		u.requireLogged(returnedLine, len(held))
 	})
 }
+
+// The way back from a raise (docs/upgrading.md): a backup from before it. The cluster
+// is held at the highest version that the previous release can apply when the backup is
+// taken, and raised after it. Then it is gone. The backup is restored with this build and
+// with the same pin, and the node goes back to the previous release, which goes on with
+// a log that begins at the time of the restore. Later it is upgraded again.
+func TestUpgrade_BackFromTheRaiseWithABackup(t *testing.T) {
+	runUpgrade(t, []string{commandTick}, nil, func(u *upgrade) {
+		pin := envPin + strconv.Itoa(int(u.goBack))
+		if !u.addBallast() || !u.replaceAll(u.current, pin) || !u.awaitVersion(u.goBack) {
+			return
+		}
+		// The backup has the rest of the workload too, if the previous release can.
+		if u.goBack >= clusterversion.ConcurrencyKeys.Since() && !u.createTheRest() {
+			return
+		}
+		if !u.phase(fmt.Sprintf("three new nodes, held at cluster version %d", u.goBack)) {
+			return
+		}
+		// Below version 3 the others do not pass the request on to the leader.
+		taken := u.requestBackup(u.cluster.ids, filepath.Join(u.dir, "before-the-raise.tar"), false, leaderTimeout)()
+		if taken == nil {
+			u.problem("no node has sent a whole backup within %s", leaderTimeout)
+			return
+		}
+		for _, id := range u.cluster.ids {
+			if !u.replace(id, u.current, envPin) {
+				return
+			}
+		}
+		if !u.awaitVersion(clusterversion.Build().Max) || !u.phase("three new nodes after the raise") {
+			return
+		}
+		node := u.loseAndRestore(taken, pin)
+		if node == "" || !u.awaitVersion(u.goBack) || !u.replace(node, u.previous) ||
+			!u.phase("one node of the previous release, from the backup") || !u.killAndRestart(node) || !u.phase("the same after a restart") {
+			return
+		}
+		if u.replace(node, u.current, envPin) && u.awaitVersion(clusterversion.Build().Max) && (u.ordered || u.createTheRest()) {
+			u.phase("the same node after another upgrade")
+		}
+	})
+}

@@ -164,9 +164,10 @@ const (
 )
 
 // clusterWrites are the ones about the cluster. An administrator of a tenant
-// cannot use them. What they leave is in TestANodeJoinsUnderLoadLeadsAndLeaves
-// and TestARemovalLeavesAQuorum.
+// cannot use them. What they leave is in TestABackupIsOnRecordBeforeItIsSent,
+// TestANodeJoinsUnderLoadLeadsAndLeaves and TestARemovalLeavesAQuorum.
 var clusterWrites = map[string]string{
+	takesBackup:   pathBackup,
 	addsMember:    pathMembers,
 	removesMember: pathMembers + "/node-4",
 	movesLead:     pathTransfer,
@@ -353,7 +354,7 @@ func expectDocumentedFacts(t *testing.T, records []audit.Record) {
 // its detail. A field that is added needs a look at what it can hold.
 var (
 	auditFields = []string{"id", "at", "tenantId", "actor", "action", "target", "requestId", "outcome", "code", "versionBefore", "versionAfter", "detail"}
-	auditFacts  = []string{"command", "taskId", "status", "paused", "reason", "state", "purged", "requeued", "deleted", "remaining", "before", "groups", "raftAddr", "force", "planned"}
+	auditFacts  = []string{"command", "taskId", "status", "paused", "reason", "state", "purged", "requeued", "deleted", "remaining", "before", "groups", "raftAddr", "force", "planned", "bytes"}
 )
 
 // expectNoSecretIn stops the server and reads the records as they are stored.

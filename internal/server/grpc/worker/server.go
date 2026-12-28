@@ -23,6 +23,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
 	"github.com/osvaldoandrade/codeq/internal/authstatus"
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
+	"github.com/osvaldoandrade/codeq/internal/core/leadership"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
@@ -80,6 +81,33 @@ type Server struct {
 	// Sessions gets every stream while it is open, so that its worker can be
 	// told of a cancel request. nil means that nobody tells the workers.
 	Sessions *Sessions
+	// Groups are the Raft groups of the node. An ack that was decided without
+	// a commit, the refusal of a result for example, is sent only once the
+	// node is confirmed as their leader (ADR 0028). Empty without Raft.
+	Groups []leadership.Group
+}
+
+// begin returns the context of one message that is not a Ready, in which the
+// leader gates of the stores note the groups its acks are decided from. A
+// Ready has none: the task it gets was leased with a commit, and when it
+// finds none in a store that is behind, it goes on waiting.
+func (s *Server) begin(ctx context.Context) context.Context {
+	if len(s.Groups) == 0 {
+		return ctx
+	}
+	ctx, _ = leadership.Begin(ctx, s.Groups)
+	return ctx
+}
+
+// confirmed returns err, the outcome of what a worker asked for, unless it
+// says something that the store of this node has to bear out and the node is
+// not confirmed as the leader: then the worker is told that no leader took
+// its request, and nothing was written for it.
+func (s *Server) confirmed(ctx context.Context, err error) error {
+	if len(s.Groups) == 0 {
+		return err
+	}
+	return apierror.Confirmed(ctx, err)
 }
 
 // New builds a Server.
@@ -241,32 +269,32 @@ func (s *Server) Stream(stream workerpb.WorkerStream_StreamServer) error {
 			if !sess.requireScope("codeq:result") {
 				continue
 			}
-			messages.Do(func() { s.handleResult(ctx, sess, e.Result) })
+			messages.Do(func() { s.handleResult(s.begin(ctx), sess, e.Result) })
 		case *workerpb.WorkerEvent_ResultBatch:
 			if !sess.requireScope("codeq:result") {
 				continue
 			}
-			messages.Do(func() { s.handleResultBatch(ctx, sess, e.ResultBatch) })
+			messages.Do(func() { s.handleResultBatch(s.begin(ctx), sess, e.ResultBatch) })
 		case *workerpb.WorkerEvent_Nack:
 			if !sess.requireScope("codeq:nack") {
 				continue
 			}
-			messages.Do(func() { s.handleNack(ctx, sess, e.Nack) })
+			messages.Do(func() { s.handleNack(s.begin(ctx), sess, e.Nack) })
 		case *workerpb.WorkerEvent_Defer:
 			if !sess.requireScope("codeq:nack") {
 				continue
 			}
-			messages.Do(func() { s.handleDefer(ctx, sess, e.Defer) })
+			messages.Do(func() { s.handleDefer(s.begin(ctx), sess, e.Defer) })
 		case *workerpb.WorkerEvent_Heartbeat:
 			if !sess.requireScope("codeq:heartbeat") {
 				continue
 			}
-			messages.Do(func() { s.handleHeartbeat(ctx, sess, e.Heartbeat) })
+			messages.Do(func() { s.handleHeartbeat(s.begin(ctx), sess, e.Heartbeat) })
 		case *workerpb.WorkerEvent_Abandon:
 			if !sess.requireScope("codeq:abandon") {
 				continue
 			}
-			messages.Do(func() { s.handleAbandon(ctx, sess, e.Abandon) })
+			messages.Do(func() { s.handleAbandon(s.begin(ctx), sess, e.Abandon) })
 		default:
 			_ = sess.sendError(errUnknownEvent)
 		}
@@ -543,11 +571,16 @@ func submissionOf(sess *streamSession, req *workerpb.Result) (domain.SubmitResul
 	return out, nil
 }
 
-// resultAck answers one result, alone or in a batch: err nil means stored.
+// resultAck answers one result, alone or in a batch: err nil means stored. A
+// result is stored exactly when its task is finished, so only a refusal was
+// read from the store and waits for the leadership to be confirmed. The
+// refusals of a batch share the round, and a stored result is never taken
+// back.
 func (s *Server) resultAck(ctx context.Context, sess *streamSession, taskID string, err error) *workerpb.ResultAck {
 	if err == nil {
 		return &workerpb.ResultAck{TaskId: taskID, Ok: true}
 	}
+	err = s.confirmed(ctx, err)
 	e := s.refusal(ctx, sess, err)
 	return &workerpb.ResultAck{TaskId: taskID, Code: e.Code, ErrorMessage: e.Error()}
 }
@@ -561,7 +594,7 @@ func (s *Server) refusal(ctx context.Context, sess *streamSession, err error) *d
 
 func (s *Server) handleNack(ctx context.Context, sess *streamSession, req *workerpb.Nack) {
 	returned, err := s.Scheduler.NackTask(ctx, req.TaskId, sess.workerID, sess.tenantID, nackOf(req))
-	if err != nil {
+	if err = s.confirmed(ctx, err); err != nil {
 		e := s.refusal(ctx, sess, err)
 		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_NackAck{
 			NackAck: &workerpb.NackAck{TaskId: req.TaskId, Code: e.Code, ErrorMessage: e.Error()},
@@ -584,7 +617,7 @@ func nackOf(req *workerpb.Nack) coretask.Nack {
 
 func (s *Server) handleHeartbeat(ctx context.Context, sess *streamSession, req *workerpb.Heartbeat) {
 	extended, err := s.Scheduler.Heartbeat(ctx, req.TaskId, sess.workerID, sess.tenantID, int(req.ExtendSeconds))
-	if err != nil {
+	if err = s.confirmed(ctx, err); err != nil {
 		e := s.refusal(ctx, sess, err)
 		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_HeartbeatAck{
 			HeartbeatAck: &workerpb.HeartbeatAck{TaskId: req.TaskId, Code: e.Code, ErrorMessage: e.Error()},
@@ -597,7 +630,8 @@ func (s *Server) handleHeartbeat(ctx context.Context, sess *streamSession, req *
 }
 
 func (s *Server) handleAbandon(ctx context.Context, sess *streamSession, req *workerpb.Abandon) {
-	if _, err := s.Scheduler.Abandon(ctx, req.TaskId, sess.workerID, sess.tenantID); err != nil {
+	_, err := s.Scheduler.Abandon(ctx, req.TaskId, sess.workerID, sess.tenantID)
+	if err = s.confirmed(ctx, err); err != nil {
 		e := s.refusal(ctx, sess, err)
 		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_AbandonAck{
 			AbandonAck: &workerpb.AbandonAck{TaskId: req.TaskId, Code: e.Code, ErrorMessage: e.Error()},

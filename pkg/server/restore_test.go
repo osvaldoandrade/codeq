@@ -1,0 +1,184 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
+	"github.com/osvaldoandrade/codeq/pkg/config"
+)
+
+const (
+	operatorToken      = "operator-token"
+	operatorAuthConfig = `{"token":"operator-token","subject":"operator","scopes":["codeq:operator"],"raw":{"tenantId":"acme"}}`
+)
+
+// inDirectory is testConfig over a data directory with a number of shards, for a
+// producer who may also take a backup.
+func inDirectory(t *testing.T, path string, shards int) *config.Config {
+	t.Helper()
+	cfg := testConfig(t)
+	cfg.ProducerAuthConfig = json.RawMessage(operatorAuthConfig)
+	persistence, err := json.Marshal(map[string]any{"path": path, "numShards": shards})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.PersistenceConfig = persistence
+	return cfg
+}
+
+// askForBackup returns the answer to a request for a backup, before its body is read.
+func askForBackup(t *testing.T, url string) (status int, body io.Reader) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url+"/v1/codeq/admin/cluster/backup", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+operatorToken)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	return resp.StatusCode, resp.Body
+}
+
+// takeBackup writes the backup of the server at url to a file and returns its path.
+func takeBackup(t *testing.T, url string) string {
+	t.Helper()
+	status, body := askForBackup(t, url)
+	raw, err := io.ReadAll(body)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("the backup: status %d, %v, %.300q", status, err, raw)
+	}
+	path := filepath.Join(t.TempDir(), "codeq.tar")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// clusterOf returns the ID of the cluster that a server belongs to.
+func clusterOf(t *testing.T, r *running) string {
+	t.Helper()
+	var version struct {
+		ClusterID string `json:"clusterId"`
+	}
+	_, body := r.call(t, http.MethodGet, "/version", "", "")
+	if err := json.Unmarshal([]byte(body), &version); err != nil || version.ClusterID == "" {
+		t.Fatalf("no cluster in %s (%v)", body, err)
+	}
+	return version.ClusterID
+}
+
+// The client reads nothing after the first byte, and the state is more than the
+// connection holds.
+func TestAStopDoesNotWaitForABackup(t *testing.T) {
+	r := start(t, WithConfig(inDirectory(t, filepath.Join(t.TempDir(), "pebble"), 1)), withDrain(time.Hour))
+	task := `{"command":"RENDER","payload":"` + strings.Repeat("x", 1_000_000) + `"}`
+	for range 40 {
+		if status, answer := r.call(t, http.MethodPost, "/v1/codeq/tasks", operatorToken, task); status != http.StatusAccepted {
+			t.Fatalf("create a task: %d %.300s", status, answer)
+		}
+	}
+	status, backup := askForBackup(t, r.url)
+	if _, err := io.ReadFull(backup, make([]byte, 1)); err != nil || status != http.StatusOK {
+		t.Fatalf("the backup begins with %d and %v", status, err)
+	}
+	if err := r.stop(t); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := io.Copy(io.Discard, backup); err == nil {
+		t.Fatalf("the client read %d bytes more and saw the end", n)
+	}
+}
+
+// What an operator does after the loss of a node: the backup, the command, and a
+// server with the directory it wrote.
+func TestARestoredDirectoryIsServed(t *testing.T) {
+	const shards = 3
+	old := start(t, WithConfig(inDirectory(t, filepath.Join(t.TempDir(), "old"), shards)))
+	created := make([]string, 20)
+	for i := range created {
+		created[i] = old.createTask(t, operatorToken)
+	}
+	from, oldID := takeBackup(t, old.url), clusterOf(t, old)
+	lost := old.createTask(t, operatorToken)
+
+	into := filepath.Join(t.TempDir(), "volume", "pebble")
+	stdout, stderr, status := commandLine(t.Context(), []string{restoreName, "--from", from, "--data-dir", into})
+	if status != 0 || stderr != "" {
+		t.Fatalf("exit status %d, errors:\n%s", status, stderr)
+	}
+	restored := start(t, WithConfig(inDirectory(t, into, shards)))
+	newID := clusterOf(t, restored)
+	if newID == oldID {
+		t.Errorf("the restored node is in the cluster of the backup, %s", oldID)
+	}
+	for _, line := range []string{
+		"checking " + from, "writing shard 3 of 3", "restored the backup of ", "into " + into,
+		newID + ", a new one; the backup is of cluster " + oldID, "shards            3, and persistenceConfig.numShards has to say the same",
+	} {
+		if !strings.Contains(stdout, line) {
+			t.Errorf("the output lacks %q:\n%s", line, stdout)
+		}
+	}
+	for _, id := range created {
+		if status, body := restored.call(t, http.MethodGet, "/v1/codeq/tasks/"+id, operatorToken, ""); status != http.StatusOK {
+			t.Errorf("task %s, which was created before the backup: %d %s", id, status, body)
+		}
+	}
+	if status, _ := restored.call(t, http.MethodGet, "/v1/codeq/tasks/"+lost, operatorToken, ""); status != http.StatusNotFound {
+		t.Errorf("the task that was created after the backup: %d, want 404", status)
+	}
+	if err := restored.stop(t); err != nil {
+		t.Fatal(err)
+	}
+
+	// The number of shards is the one of the backup.
+	if _, err := tryStart(t, WithConfig(inDirectory(t, into, 1))); err == nil || !strings.Contains(err.Error(), "numShards") {
+		t.Errorf("another number of shards: %v", err)
+	}
+	// The directory is in use now, and a restore leaves it alone.
+	refuse(t, "is not empty", "--from", from, "--data-dir", into)
+	start(t, WithConfig(inDirectory(t, into, shards)))
+}
+
+// refuse runs a restore that fails with one line that says why.
+func refuse(t *testing.T, why string, args ...string) {
+	t.Helper()
+	stdout, stderr, status := commandLine(t.Context(), append([]string{restoreName}, args...))
+	if status != 1 || !strings.HasPrefix(stderr, "[ERROR] ") || !strings.Contains(stderr, why) ||
+		strings.Count(stderr, "\n") != 1 || strings.Contains(stdout, "restored") {
+		t.Errorf("exit status %d, output:\n%serrors:\n%swant 1 and %q", status, stdout, stderr, why)
+	}
+}
+
+func TestARestoreOfWhatIsNoBackupIsRefused(t *testing.T) {
+	into := filepath.Join(t.TempDir(), "pebble")
+	from := writeFile(t, strings.Repeat("port: 8080\n", 1000))
+	refuse(t, from+": this is not a backup of codeQ", "--from", from, "--data-dir", into)
+	refuse(t, "no such file", "--from", from+".tar", "--data-dir", into)
+	if _, err := os.Stat(into); !os.IsNotExist(err) {
+		t.Errorf("a refused restore made the directory (stat: %v)", err)
+	}
+}
+
+// A server refuses the rest of a restore that was interrupted and says what to do.
+func TestAPartOfABackupIsNotServed(t *testing.T) {
+	into := t.TempDir()
+	if err := os.WriteFile(filepath.Join(into, datadir.UnfinishedRestore), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := tryStart(t, WithConfig(inDirectory(t, into, 1)))
+	if want := fmt.Sprintf("data directory %s holds a part of a backup only", into); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Run = %v, want %q", err, want)
+	}
+}

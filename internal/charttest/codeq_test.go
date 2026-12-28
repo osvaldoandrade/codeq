@@ -35,6 +35,7 @@ const (
 type codeq struct {
 	url  string
 	http http.Client
+	pod  string // the name of the server, unless a Service picks one
 }
 
 func newCodeQ(address string) *codeq {
@@ -150,22 +151,19 @@ func (l *load) finish(t *testing.T) []string {
 }
 
 // complete is a worker: it claims and finishes tasks until all of ids are done. It
-// asks the servers in turn, because a node of a cluster gives out only the tasks of
-// the shards that it leads.
-func complete(t *testing.T, ids []string, servers ...*codeq) {
+// asks one server. In a cluster that has the tasks of every shard, because one node
+// leads them all.
+func complete(t *testing.T, ids []string, server *codeq) {
 	t.Helper()
 	open := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		open[id] = true
 	}
-	claims := 0
 	var last error
 	done := wait.Poll(finishedWithin, func() bool {
 		if len(open) == 0 {
 			return true
 		}
-		server := servers[claims%len(servers)]
-		claims++
 		var task struct {
 			ID string `json:"id"`
 		}

@@ -37,6 +37,9 @@ import (
 // terms go on far above those from before (Config.Since), and a request of an
 // earlier one is refused. The refusal does not say the term. Whoever learned it
 // would go on from there.
+//
+// A cluster that was restored from a backup has to be deaf to the one that the
+// backup was taken of, for the same reasons (restored.go).
 type hearing struct {
 	// since is the first term whose requests the node hears. It is zero while the
 	// node waits and is not admitted.
@@ -49,7 +52,8 @@ const never = 100 * 365 * 24 * time.Hour
 
 var (
 	errNoElections = errors.New("this node takes no part in elections of the group yet")
-	errEarlierTerm = errors.New("the request is from before this node was added to the group, or from before the group went on without members that were lost for good")
+	errEarlierTerm = errors.New("the request is from before this node was added to the group, from before the group went on without members that were lost for good, " +
+		"or from a cluster that a backup was taken of")
 )
 
 // Admit lets a node that waits receive the log of the group, from the leader of

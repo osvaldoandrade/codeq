@@ -1,7 +1,6 @@
 package raft
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"errors"
@@ -19,6 +18,8 @@ import (
 	"github.com/cockroachdb/pebble/vfs/errorfs"
 	hraft "github.com/hashicorp/raft"
 
+	"github.com/osvaldoandrade/codeq/internal/storage/statecopy"
+	"github.com/osvaldoandrade/codeq/internal/storage/statestream"
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
 	"github.com/osvaldoandrade/codeq/internal/storage/walsync"
 )
@@ -93,7 +94,7 @@ func (h history) after(t *testing.T, index uint64) state {
 
 func dump(t *testing.T, db pebbledb.Reader) state {
 	t.Helper()
-	it, err := db.NewIter(&pebbledb.IterOptions{LowerBound: []byte(snapshotStatePrefix), UpperBound: []byte(snapshotStateEnd)})
+	it, err := db.NewIter(&pebbledb.IterOptions{LowerBound: []byte(statestream.Prefix), UpperBound: []byte(statestream.End)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,14 +134,22 @@ func (o oldBuild) apply(t *testing.T, entries ...*hraft.Log) {
 	}
 }
 
+// restoreInto replaces the state of a store with a snapshot and leaves
+// everything else in it alone.
+func restoreInto(db *pebbledb.DB, snapshot io.Reader) error {
+	entries, err := statestream.NewReader(snapshot)
+	if err != nil {
+		return err
+	}
+	return errors.Join(
+		db.DeleteRange([]byte(statestream.Prefix), []byte(statestream.End), pebbledb.NoSync),
+		statecopy.Load(entries, walsync.NewWriter(db, false), nil),
+	)
+}
+
 func (o oldBuild) restore(t *testing.T, content []byte) {
 	t.Helper()
-	br := bufio.NewReader(bytes.NewReader(content))
-	if err := errors.Join(
-		validateSnapshotHeader(br),
-		o.db.DeleteRange([]byte(snapshotStatePrefix), []byte(snapshotStateEnd), pebbledb.NoSync),
-		restoreSnapshotEntries(br, walsync.NewWriter(o.db, false)),
-	); err != nil {
+	if err := restoreInto(o.db, bytes.NewReader(content)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -373,7 +382,7 @@ func (n *diskNode) keepSnapshot(index, term uint64, snap hraft.FSMSnapshot) erro
 
 func (n *diskNode) record(t *testing.T) (appliedRecord, bool) {
 	t.Helper()
-	r, ok, err := n.fsm.readRecord()
+	r, ok, err := readRecord(n.fsm.pebble)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/osvaldoandrade/codeq/internal/core/leadership"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/worker"
 	"github.com/osvaldoandrade/codeq/internal/services"
@@ -36,6 +37,7 @@ func startWorkerStreamServer(
 	producerValidator auth.Validator,
 	sessions *worker.Sessions,
 	security *tls.Config,
+	groups []leadership.Group,
 	logger *slog.Logger,
 	opts ...grpc.ServerOption,
 ) (*grpcServerHandle, error) {
@@ -62,6 +64,7 @@ func startWorkerStreamServer(
 	server.ProducerValidator = producerValidator
 	server.Limits, server.RateLimits = declaredLimits(cfg), rates
 	server.Sessions = sessions
+	server.Groups = groups
 
 	grpcSrv := grpc.NewServer(append(opts, streamOptions(server.Limits, security)...)...)
 	workerpb.RegisterWorkerStreamServer(grpcSrv, server)

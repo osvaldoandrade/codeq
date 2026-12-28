@@ -1017,3 +1017,48 @@ func lostWakeUpRound(t *testing.T, repo repository.TaskRepository, commands []do
 		t.Fatalf("round %d: %d of %d tasks delivered: a task is queued and every claim sleeps", round, got, tasks)
 	}
 }
+
+// seenLeader is what a node knows about the leader of a shard: the node itself
+// leads it, or the one with the address does.
+type seenLeader struct {
+	here bool
+	addr string
+}
+
+func (l seenLeader) IsLeader() bool         { return l.here }
+func (l seenLeader) LeaderHTTPAddr() string { return l.addr }
+func (l seenLeader) Replicate([]byte) error { return ErrNotLeader }
+
+// A claim goes to another node only if every task it could get is there.
+func TestLeaderElsewhereIsTheOneThatLeadsEveryShard(t *testing.T) {
+	const one, other = "http://node-2:8080", "http://node-3:8080"
+	for name, tc := range map[string]struct {
+		leaders []seenLeader
+		want    string
+	}{
+		"another node leads every shard":     {[]seenLeader{{addr: one}, {addr: one}, {addr: one}}, one},
+		"this node leads one of the shards":  {[]seenLeader{{addr: one}, {here: true}, {addr: one}}, ""},
+		"this node leads every shard":        {[]seenLeader{{here: true}, {here: true}}, ""},
+		"the leaders are on different nodes": {[]seenLeader{{addr: one}, {addr: one}, {addr: other}}, ""},
+		"a shard elects its leader":          {[]seenLeader{{addr: one}, {}, {addr: one}}, ""},
+		"no address is known":                {[]seenLeader{{}, {}}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sharded, shards := newShardedDLQRepo(t, len(tc.leaders))
+			for i, leader := range tc.leaders {
+				shards[i].db.AttachReplicator(leader)
+			}
+			err := sharded.LeaderElsewhere()
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("a claim is sent away: %v", err)
+				}
+				return
+			}
+			var elsewhere *NotLeaderError
+			if !errors.As(err, &elsewhere) || elsewhere.LeaderURL != tc.want {
+				t.Fatalf("err = %v, want the way to %s", err, tc.want)
+			}
+		})
+	}
+}

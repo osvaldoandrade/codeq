@@ -104,7 +104,8 @@ func (o *operation) admit(ctx context.Context, m core.Member, addrs []string) ([
 
 // clusterOf returns the cluster with its groups as their leaders see them.
 func (o *operation) clusterOf(groups []core.Group) core.Node {
-	return core.Node{Cluster: o.cluster.ID, Losses: o.Groups.Losses(), Groups: groups}
+	h := o.Groups.History()
+	return core.Node{Cluster: o.cluster.ID, Began: h.Began, Losses: h.Losses, Groups: groups}
 }
 
 // record writes the record of the new member. It comes first, so that every

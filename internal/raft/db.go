@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -55,6 +56,9 @@ type Config struct {
 	// one (hearing). So no entry from before the recovery has the term of one from
 	// after it, and logs that went different ways are never taken for the same. All
 	// that are left have to be given the same. Zero is a group that never did that.
+	//
+	// A group that begins with the state of a backup begins in this term too, far
+	// above those of the cluster that the backup was taken of (restored.go).
 	Since uint64
 	// PeerDialAddrs maps every other peer ID to the address this node
 	// dials to reach it, in place of the peer's address in the replicated
@@ -180,6 +184,14 @@ func (c Config) applyTimeout() time.Duration {
 	return 10 * time.Second
 }
 
+// selfAddr is the address of this node in the configuration of its group.
+func (c Config) selfAddr() string {
+	if addr := c.PeerAddrs[c.SelfID]; addr != "" {
+		return addr
+	}
+	return c.BindAddr
+}
+
 // raftConfig is the configuration of the hashicorp/raft group.
 func (c Config) raftConfig() *hraft.Config {
 	rcfg := hraft.DefaultConfig()
@@ -239,6 +251,10 @@ type DB struct {
 	// pebble.commitLoop makes for the non-raft path. See applyLoop.
 	applyCh      chan *applyReq
 	applyStopped chan struct{}
+	// ended closes once hashicorp/raft has shut down. Nothing gets an answer from
+	// it any more then; see answered.
+	ended     chan struct{}
+	endedOnce sync.Once
 }
 
 // applyReq carries a single submitter's serialized pebble batch through
@@ -333,6 +349,7 @@ func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, erro
 		stopCh:       make(chan struct{}),
 		applyCh:      make(chan *applyReq, raftApplyChanBuf),
 		applyStopped: make(chan struct{}),
+		ended:        make(chan struct{}),
 		contacts:     &contacts{},
 	}
 
@@ -344,7 +361,7 @@ func openInternal(ctx context.Context, cfg Config, w *walsync.Writer) (*DB, erro
 	d.fsm = newMachine(cfg, w, files)
 	// First thing on an open store: until the record carries the mark of this
 	// open, a crash costs the next start a replay.
-	if d.start, err = d.fsm.start(cfg.StoreMarks); err != nil {
+	if d.start, err = d.comeUp(files); err != nil {
 		return nil, fmt.Errorf("state machine: %w", err)
 	}
 	if !cfg.Waiting {
@@ -450,7 +467,7 @@ func (d *DB) bootstrap(rcfg *hraft.Config, files raftFiles) error {
 	}
 	peers := d.cfg.PeerAddrs
 	if len(peers) == 0 {
-		peers = map[string]string{d.cfg.SelfID: d.cfg.BindAddr}
+		peers = map[string]string{d.cfg.SelfID: d.cfg.selfAddr()}
 	}
 	var configuration hraft.Configuration
 	for id, addr := range peers {
@@ -476,11 +493,52 @@ func (d *DB) shutdownRaftOnly() {
 		close(d.stopCh)
 	}
 	if d.raft != nil {
-		_ = d.raft.Shutdown().Error()
+		_ = d.shutdownRaft()
 	}
 	if closer, ok := d.trans.(interface{ Close() error }); ok {
 		_ = closer.Close()
 	}
+}
+
+// shutdownRaft ends hashicorp/raft and waits until none of it runs any more.
+func (d *DB) shutdownRaft() error {
+	err := d.raft.Shutdown().Error()
+	d.endedOnce.Do(func() { close(d.ended) })
+	return err
+}
+
+// answered waits for the answer of hashicorp/raft to an entry. It returns false when
+// there will be none: an entry that is committed when Raft shuts down, and that the
+// state machine has not taken from its queue yet, is forgotten together with whoever
+// waits for it.
+func (d *DB) answered(f hraft.Future) bool {
+	answer := make(chan struct{})
+	// goroutine: ends with the answer. Without one it stays until the process ends.
+	go func() {
+		_ = f.Error()
+		close(answer)
+	}()
+	select {
+	case <-answer:
+		return true
+	case <-d.ended:
+	}
+	select {
+	case <-answer:
+		return true
+	default:
+		return false
+	}
+}
+
+// propose gives an entry to Raft and returns what became of it, or an ApplyError.
+func (d *DB) propose(entry []byte) error {
+	f := d.raft.Apply(entry, d.cfg.applyTimeout())
+	if !d.answered(f) {
+		// The quorum has it, so the next start of this node applies it.
+		return outcomeUnknown(fmt.Errorf("raft apply: %w", hraft.ErrRaftShutdown))
+	}
+	return applyResult(f)
 }
 
 // forwardLeaderChanges relays raft's LeaderCh to our buffered chan so
@@ -567,7 +625,11 @@ func (d *DB) Barrier(ctx context.Context) error {
 			timeout = remain
 		}
 	}
-	if err := d.raft.Barrier(timeout).Error(); err != nil {
+	f := d.raft.Barrier(timeout)
+	if !d.answered(f) {
+		return notWritten(fmt.Errorf("raft barrier: %w", hraft.ErrRaftShutdown))
+	}
+	if err := f.Error(); err != nil {
 		return notWritten(fmt.Errorf("raft barrier: %w", err))
 	}
 	return nil
@@ -586,8 +648,7 @@ func (d *DB) Close() error {
 		close(d.stopCh)
 	}
 	if d.raft != nil {
-		f := d.raft.Shutdown()
-		if err := f.Error(); err != nil {
+		if err := d.shutdownRaft(); err != nil {
 			return fmt.Errorf("raft shutdown: %w", err)
 		}
 	}
@@ -811,7 +872,7 @@ func (d *DB) CommitBatch(b *pebbledb.Batch) error {
 	}
 	cp := make([]byte, len(repr))
 	copy(cp, repr)
-	return applyResult(d.raft.Apply(cp, d.cfg.applyTimeout()))
+	return d.propose(cp)
 }
 
 // Replicate ships a serialized pebble.Batch through raft and waits for
@@ -833,12 +894,22 @@ func (d *DB) CommitBatch(b *pebbledb.Batch) error {
 // node loses its leadership while the batch waits here, the batch is refused as
 // not written even when the node leads again by then.
 func (d *DB) Replicate(repr []byte) error {
-	term := d.LeadershipEpoch()
+	_, err := d.ReplicateIn(repr)
+	return err
+}
+
+// ReplicateIn is Replicate, and returns the leadership that the batch was
+// proposed in. A batch that was written is the word of a majority that this
+// node led that leadership after the call began, and it stays that when the
+// leadership has ended since: the store behind this node confirms answers
+// with it (ConfirmLeadership). The term is 0 when nothing was proposed.
+func (d *DB) ReplicateIn(repr []byte) (term uint64, err error) {
+	term = d.LeadershipEpoch()
 	if !d.IsLeader() {
-		return notWritten(ErrNotLeader)
+		return 0, notWritten(ErrNotLeader)
 	}
 	if len(repr) == 0 {
-		return nil
+		return 0, nil
 	}
 	req := &applyReq{
 		repr: repr,
@@ -848,9 +919,26 @@ func (d *DB) Replicate(repr []byte) error {
 	select {
 	case d.applyCh <- req:
 	case <-d.stopCh:
+		return 0, notWritten(errClosing)
+	}
+	return term, d.outcome(req)
+}
+
+// outcome waits for what becomes of a request in the queue of the apply loop.
+func (d *DB) outcome(req *applyReq) error {
+	select {
+	case err := <-req.done:
+		return err
+	case <-d.applyStopped:
+	}
+	// The apply loop has answered everything that it took before it ended. This
+	// request may have come into the queue after that, and then nobody takes it.
+	select {
+	case err := <-req.done:
+		return err
+	default:
 		return notWritten(errClosing)
 	}
-	return <-req.done
 }
 
 // applyLoop is the single owner of d.raft.Apply. It pops the first
@@ -942,7 +1030,7 @@ func (d *DB) applyLoop() {
 
 		cp := append([]byte(nil), merged.Repr()...)
 		_ = merged.Close()
-		err := applyResult(d.raft.Apply(cp, d.cfg.applyTimeout()))
+		err := d.propose(cp)
 		for _, r := range reqs {
 			r.done <- err
 		}
@@ -981,6 +1069,10 @@ func (d *DB) Delete(key []byte) error {
 type pebbleReplicator interface {
 	IsLeader() bool
 	Replicate(repr []byte) error
+	// What the store needs to confirm the leadership behind an answer.
+	ReplicateIn(repr []byte) (term uint64, err error)
+	ConfirmLeadership(ctx context.Context) error
+	SoleVoter() bool
 }
 
 var _ pebbleReplicator = (*DB)(nil)

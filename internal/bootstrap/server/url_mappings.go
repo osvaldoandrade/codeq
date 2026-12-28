@@ -11,7 +11,9 @@ import (
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
+	"github.com/osvaldoandrade/codeq/internal/server/download"
 	audithttp "github.com/osvaldoandrade/codeq/internal/server/http/audit"
+	backuphttp "github.com/osvaldoandrade/codeq/internal/server/http/backup"
 	clusterhttp "github.com/osvaldoandrade/codeq/internal/server/http/cluster"
 	raftstatushttp "github.com/osvaldoandrade/codeq/internal/server/http/raftstatus"
 	scheduleshttp "github.com/osvaldoandrade/codeq/internal/server/http/schedules"
@@ -140,6 +142,12 @@ func SetupMappings(app *Application) {
 		// Cleanup of the caller tenant's finished tasks past retention.
 		deadLetters.POST("/tasks/cleanup", control, fwd.Batch(), middleware.RateLimit(app.RateLimits, ratelimit.Cleanup), taskshttp.NewCleanupExpiredController(app.Scheduler).Handle)
 
+		// A copy of everything the cluster stores, of every tenant, sent by the
+		// node that leads every shard. That one takes it at every cluster version: a
+		// backup from before a raise is the way back from it.
+		backups := admin(middleware.RequireScope(auth.ScopeOperator))
+		backups.Use(middleware.EndWith(app.downloads))
+		backups.POST("/cluster/backup", control, middleware.When(app.Backups.Everywhere, fwd.Stream(download.Idle)), backuphttp.NewHandler(app.Backups, download.Idle).Take)
 		// The members of the cluster (ADR 0023). The leader of the first shard
 		// group carries a change out, and waits for a node that is added.
 		clusterHandler := clusterhttp.NewHandler(app.Members)
@@ -154,7 +162,7 @@ func SetupMappings(app *Application) {
 		// the cluster version of the other routes, which cannot rise then.
 		authenticated, operator := middleware.AuthMiddleware(app.ProducerValidator, app.Config), middleware.RequireScope(auth.ScopeOperator)
 		stalled := unattached.Group("/admin/cluster/members", requireMember(app.CheckMember), authenticated, operator, audited)
-		stalled.GET("", available, fwd.Single(), clusterHandler.Members)
+		stalled.GET("", available, fwd.Read(), clusterHandler.Members)
 		stalled.DELETE("/:"+clusterhttp.IDParam, control, clusterHandler.RemoveLost,
 			requireMember(app.CheckServing), available, fwd.Longer(clusterhttp.ChangeTimeout), clusterHandler.Remove)
 		// What that leader asks of one node, which can be the one it adds.

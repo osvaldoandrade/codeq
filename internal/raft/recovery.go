@@ -225,7 +225,7 @@ func (m *idleMachine) release() {
 func (f *fsm) keep() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !f.recording {
+	if !f.recording.Load() {
 		return nil
 	}
 	snapshot, err := newestSnapshot(f.snapshots)
