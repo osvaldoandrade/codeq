@@ -48,16 +48,12 @@ type memberCluster struct {
 // be changed.
 func newMemberCluster(t *testing.T, shards int, every func(*config.Config)) *memberCluster {
 	t.Helper()
-	return newMemberClusterAt(t, membershipVersion, shards, every)
+	return newMemberClusterAt(t, clusterversion.ClusterMembers.Since(), shards, every)
 }
 
 // newMemberClusterAt waits until the cluster is at another version instead.
 func newMemberClusterAt(t *testing.T, version clusterversion.Version, shards int, every func(*config.Config)) *memberCluster {
 	t.Helper()
-	buildVersions = func() clusterversion.Range {
-		return clusterversion.Range{Max: max(clusterversion.Build().Max, membershipVersion)}
-	}
-	t.Cleanup(func() { buildVersions = clusterversion.Build })
 	c := &memberCluster{versionCluster: newVersionCluster(t), shards: shards, every: every}
 	for _, n := range c.nodes {
 		c.raftPeers[n.id] = c.freeRaftAddr()

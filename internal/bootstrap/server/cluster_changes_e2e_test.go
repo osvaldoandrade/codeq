@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	"github.com/osvaldoandrade/codeq/internal/testutil/hold"
@@ -581,8 +582,9 @@ func TestANewMemberServesOnceItsStoreIsThere(t *testing.T) {
 // While one member holds the cluster at the version of the last release, nobody
 // changes the members, whichever node is asked.
 func TestTheMembersStayDuringAnUpgrade(t *testing.T) {
-	pin, pinned := int(membershipVersion)-1, true
-	c := newMemberClusterAt(t, membershipVersion-1, 1, func(cfg *config.Config) {
+	version := clusterversion.ClusterMembers.Since()
+	pin, pinned := int(version)-1, true
+	c := newMemberClusterAt(t, version-1, 1, func(cfg *config.Config) {
 		if pinned && cfg.Raft.SelfID == topicNodeThree {
 			cfg.Raft.MaxClusterVersion = &pin
 		}
@@ -601,7 +603,7 @@ func TestTheMembersStayDuringAnUpgrade(t *testing.T) {
 	}
 	pinned = false
 	c.restart(c.nodes[2], current, c.configured(c.nodes[2], nil))
-	c.waitVersion(membershipVersion)
+	c.waitVersion(version)
 	c.expectMembers(c.nodes[0], c.nodes...)
 }
 

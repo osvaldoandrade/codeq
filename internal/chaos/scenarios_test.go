@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 )
 
 // Every scenario keeps a majority of nodes running and connected at all
@@ -174,9 +172,6 @@ func TestChaos_FollowerCatchUp(t *testing.T) {
 // another link is cut. What was removed must disturb nobody, and what was
 // added must hold everything once it is asked.
 func TestChaos_ReplaceMember(t *testing.T) {
-	if clusterversion.Build().Max < 3 && *flagServer == "" {
-		t.Skip("this build runs at no cluster version that keeps a record of its members")
-	}
 	runScenario(t, func(s *scenario) {
 		for round := 0; s.running(); round++ {
 			leader := s.leader()

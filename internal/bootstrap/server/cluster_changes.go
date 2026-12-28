@@ -16,21 +16,7 @@ import (
 	clusterhttp "github.com/osvaldoandrade/codeq/internal/server/http/cluster"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
-	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
-
-// membershipVersion is the cluster version from which on every member knows the
-// member records and the routes that change them.
-const membershipVersion clusterversion.Version = 3
-
-// memberRecords returns an error while the cluster is below that version.
-func (rt *pebbleRuntime) memberRecords() error {
-	if at := rt.gate.Version(); at < membershipVersion {
-		return domain.ErrFeatureUnavailable.Withf("changing the members of a running cluster needs cluster version %d and the cluster is at %d; "+
-			"it rises by itself once every node runs a build that supports it", membershipVersion, at)
-	}
-	return nil
-}
 
 // newMembersService builds what changes the members of the cluster while it
 // runs. Its requests to other nodes take the way of a forwarded one.
@@ -46,7 +32,7 @@ func (rt *pebbleRuntime) newMembersService(forward *leaderforward.Forwarder) *me
 		Cluster: func() clusterversion.State {
 			return clusterversion.State{ID: rt.member.membership.ID(), Version: rt.gate.Version()}
 		},
-		Feature: rt.memberRecords,
+		Feature: func() error { return rt.gate.Require(clusterversion.ClusterMembers) },
 		Turn:    rt.turn,
 		Logger:  rt.logger,
 	})
