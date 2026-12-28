@@ -107,3 +107,20 @@ func TestServerErrorsCarryACode(t *testing.T) {
 		}
 	}
 }
+
+// TestTheServerKnowsEveryMessageOfAProducer: every kind of event that the package has,
+// apart from a second Hello, gets an answer of its own.
+func TestTheServerKnowsEveryMessageOfAProducer(t *testing.T) {
+	stream := &fakeStream{ctx: context.Background()}
+	sess := newStreamSession(stream.ctx, stream)
+	defer sess.closeWriter()
+	kinds := (&producerv1.ProducerEvent{}).ProtoReflect().Descriptor().Fields()
+	for i := range kinds.Len() {
+		ev := &producerv1.ProducerEvent{}
+		event := ev.ProtoReflect()
+		event.Set(kinds.Get(i), event.NewField(kinds.Get(i)))
+		if answer := (&Server{}).take(stream.ctx, sess, ev); answer == nil && ev.GetHello() == nil {
+			t.Errorf("the server does not know the event %s", kinds.Get(i).Name())
+		}
+	}
+}
