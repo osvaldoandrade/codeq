@@ -721,6 +721,8 @@ func TestNodesThatCannotJoin(t *testing.T) {
 
 	foreign := other.newcomer("node-8", nil)
 	other.add(other.nodes[0], foreign)
+	founder := c.newNode("node-9")
+	c.start(founder, current, c.joining(founder, c.freeRaftAddr(), func(cfg *config.Config) { cfg.Raft.Join = nil }))
 
 	good := memberOf(waits)
 	for name, tc := range map[string]struct {
@@ -736,6 +738,7 @@ func TestNodesThatCannotJoin(t *testing.T) {
 		"the ID of a member":         {memberOf(other.nodes[1]), http.StatusConflict, "says that node-2 is at " + c.nodes[1].server.URL},
 		"another number of shards":   {memberOf(small), http.StatusConflict, "it has 1 shard groups and the cluster has 2"},
 		"a node of an older release": {memberOf(earlier), http.StatusConflict, "answers without a node ID"},
+		"a node that does not wait":  {memberOf(founder), http.StatusConflict, "start it with raft.join and an empty data directory"},
 		"nobody":                     {membership.Member{ID: "node-7", RaftAddr: "127.0.0.1:19998", HTTPAddr: "http://127.0.0.1:1"}, http.StatusServiceUnavailable, `"error":"member_not_ready"`},
 	} {
 		var status int
@@ -749,4 +752,7 @@ func TestNodesThatCannotJoin(t *testing.T) {
 		}
 	}
 	c.expectMembers(c.nodes[0], c.nodes...)
+	// The one that does not wait says itself what it needs.
+	waitReadiness(t, founder.server.URL, "/readyz", http.StatusServiceUnavailable, bodyNoMember(&membership.NotServingError{Standing: membership.NotContacted}, false))
+	expectRefusals(t, founder, "one that is to join a cluster starts with raft.join")
 }

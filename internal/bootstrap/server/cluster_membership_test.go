@@ -20,19 +20,23 @@ import (
 )
 
 // A node looks at itself every second. What it is goes to the log once, and
-// something it was for less than two looks does not.
+// something it was for less than two looks does not. The command that adds it is
+// there when the cluster takes the node.
 func TestTheLogSaysWhatANodeIsOnce(t *testing.T) {
+	const addCommand = "codeq cluster add node-4"
 	var logs bytes.Buffer
-	l := &standingLog{logger: slog.New(slog.NewTextHandler(&logs, nil)), addCommand: "codeq cluster add node-4", said: membership.Voter, before: membership.NotAdded}
+	l := &standingLog{logger: slog.New(slog.NewTextHandler(&logs, nil)), addCommand: addCommand, said: membership.Voter, before: membership.NotAdded}
 	for _, step := range []struct {
 		sees []membership.Standing
 		says []string // of the lines it writes
+		adds bool
 	}{
-		{[]membership.Standing{membership.NotAdded, membership.NotAdded}, []string{"belongs to no cluster and serves no requests"}},
-		{[]membership.Standing{membership.Removed, membership.NonVoter}, nil}, // a snapshot from before it was added
-		{[]membership.Standing{membership.NonVoter, membership.NonVoter}, []string{"has no vote in its cluster"}},
-		{[]membership.Standing{membership.Voter, membership.Voter, membership.Voter}, []string{"is a member of the cluster now"}},
-		{[]membership.Standing{membership.Removed, membership.Removed, membership.Removed}, []string{"it was removed"}},
+		{[]membership.Standing{membership.NotContacted, membership.NotContacted}, []string{"start it with raft.join"}, false},
+		{[]membership.Standing{membership.NotAdded, membership.NotAdded}, []string{"serves no requests until an operator adds it"}, true},
+		{[]membership.Standing{membership.Removed, membership.NonVoter}, nil, false}, // a snapshot from before it was added
+		{[]membership.Standing{membership.NonVoter, membership.NonVoter}, []string{"has no vote in its cluster"}, false},
+		{[]membership.Standing{membership.Voter, membership.Voter, membership.Voter}, []string{"is a member of the cluster now"}, false},
+		{[]membership.Standing{membership.Removed, membership.Removed, membership.Removed}, []string{"it was removed"}, true},
 	} {
 		logs.Reset()
 		for _, standing := range step.sees {
@@ -45,9 +49,9 @@ func TestTheLogSaysWhatANodeIsOnce(t *testing.T) {
 		if len(lines) != len(step.says) || len(lines) > 0 && !strings.Contains(lines[0], step.says[0]) {
 			t.Errorf("after %v the log says %q, want one line with %q", step.sees, lines, step.says)
 		}
-	}
-	if !strings.Contains(logs.String(), "codeq cluster add node-4") {
-		t.Errorf("the log does not say how to add the node again: %s", logs.String())
+		if strings.Contains(logs.String(), addCommand) != step.adds {
+			t.Errorf("after %v the log says %q, want the command that adds the node: %t", step.sees, lines, step.adds)
+		}
 	}
 	// A member at the start has nothing to say.
 	logs.Reset()

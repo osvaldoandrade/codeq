@@ -98,6 +98,10 @@ const (
 	NonVoter Standing = "non-voter"
 	// Voter is a full member.
 	Voter Standing = "voter"
+	// NotContacted is a node that is in no group and does not wait to be added. It has
+	// taken itself for one of the first members of a cluster (FirstStart), and the node
+	// that forms the cluster has not contacted it yet. Only InCluster tells that.
+	NotContacted Standing = "not-contacted"
 )
 
 // Standing returns what a node is among the members of the group.
@@ -127,7 +131,8 @@ func StandingIn(members int, member, voter bool) Standing {
 // its first vote after it has caught up with every group, and one that leaves
 // loses its last vote before it leaves the first group. joining is Node.Joining:
 // such a node is being added as soon as it knows of a member. What it reads about
-// itself can be from a time before that.
+// itself can be from a time before that. An operator can add no other node that knows
+// of none (NotWaitingError).
 func InCluster(groups []Standing, joining bool) Standing {
 	for _, standing := range []Standing{Voter, Removed, NonVoter} {
 		if slices.Contains(groups, standing) {
@@ -137,7 +142,10 @@ func InCluster(groups []Standing, joining bool) Standing {
 			return standing
 		}
 	}
-	return NotAdded
+	if joining {
+		return NotAdded
+	}
+	return NotContacted
 }
 
 // CheckServing decides whether a node may answer requests about tasks. One that

@@ -37,6 +37,8 @@ func (e *NotServingError) Error() string {
 		return "this node has no vote in its cluster: it is being added and has not caught up yet, or it is being removed"
 	case Removed:
 		return "this node is not a member of its cluster: it was removed, and what it stores is out of date"
+	case NotContacted:
+		return "this node belongs to no cluster yet: the node that forms the cluster has not contacted it; one that is to join a cluster starts with raft.join"
 	default:
 		return "this node belongs to no cluster and waits to be added to one; if it was a member before, it has to be removed first"
 	}

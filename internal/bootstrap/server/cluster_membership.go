@@ -143,8 +143,11 @@ func (l *standingLog) look(now membership.Standing) {
 	case membership.NonVoter:
 		l.logger.Info("this node has no vote in its cluster and serves no requests: it is being added or removed", attrs...)
 	case membership.NotAdded:
-		l.logger.Info("this node belongs to no cluster and serves no requests; the node that forms the cluster contacts it, or an operator adds it, "+
-			"and removes it before that if it was a member", append(attrs, "add", l.addCommand)...)
+		l.logger.Info("this node belongs to no cluster and serves no requests until an operator adds it, and removes it before that if it was a member",
+			append(attrs, "add", l.addCommand)...)
+	case membership.NotContacted:
+		l.logger.Info("this node belongs to no cluster yet and serves no requests: the node that forms the cluster has to contact it; "+
+			"to add it to one that is there already, start it with raft.join and an empty data directory", attrs...)
 	case membership.Removed:
 		l.logger.Warn("this node is not a member of its cluster and serves no requests: it was removed; add it again, or stop it and delete its data directory",
 			append(attrs, "add", l.addCommand)...)
