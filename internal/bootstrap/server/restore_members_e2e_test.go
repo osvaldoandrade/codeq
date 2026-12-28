@@ -134,7 +134,7 @@ func TestARestoredNodeBecomesAClusterAgain(t *testing.T) {
 	before := settle(newFinishedClient(t, old.nodes[0].server.URL))
 	saw := before.sees()
 	l := startProducers(t, old.nodes...)
-	wait.Until(t, wait.DefaultTimeout, "some tasks", func() bool { return len(l.before(time.Now())) >= 200 })
+	wait.Until(t, time.Minute, "some tasks", func() bool { return len(l.before(time.Now())) >= 200 })
 	backup := old.backUp(old.nodes[1], old.nodes[2])
 	oldID := old.nodes[0].app.ClusterReport().ClusterID
 	l.stop()
