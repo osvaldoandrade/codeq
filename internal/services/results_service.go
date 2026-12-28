@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -103,6 +101,9 @@ func (s *resultsService) Submit(ctx context.Context, taskID string, req domain.S
 		if u.content, err = s.repo.DecodeBase64(u.ContentBase64); err != nil {
 			return nil, refused(span, domain.ErrInvalidRequest.Withf("artifact %q: 'contentBase64' is not valid base64", u.Name))
 		}
+	}
+	if err := fileAndDirectory(uploads); err != nil {
+		return nil, refused(span, err)
 	}
 
 	if err := s.storeUploads(taskCtx, uploads, outs); err != nil {
@@ -217,18 +218,6 @@ func (s *resultsService) storeUploads(ctx context.Context, uploads []upload, kep
 	}
 	running.Wait()
 	return failure
-}
-
-// artifactPath returns where the content of an inline artifact is stored, in the
-// directory of its result. The name is cleaned, so /log.txt and ./log.txt are both
-// log.txt there. A name that leaves the directory, that is empty then or that no
-// file can have is refused.
-func artifactPath(taskID, name string) (string, error) {
-	inside := path.Join(".", name) // relative, so that a leading ".." stays visible
-	if _, err := filepath.Localize(inside); err != nil || inside == "." {
-		return "", domain.ErrInvalidRequest.Withf("artifact %q: invalid 'name' (use a path that stays with the result, like logs/out.txt)", name)
-	}
-	return "results/" + taskID + "/" + inside, nil
 }
 
 // validateOutcome checks that a result carries what its status requires, and

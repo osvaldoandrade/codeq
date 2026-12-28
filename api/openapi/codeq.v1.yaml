@@ -3710,7 +3710,10 @@ components:
           description: |
             What the file is called. With `contentBase64` it is a path that stays
             with the result, such as `log.txt` or `logs/out.txt`. An empty one, or
-            one that leaves it, such as `../log.txt`, is refused.
+            one that leaves it, such as `../log.txt`, is refused. So is one of more
+            than 3072 bytes, one with more than 255 bytes in a part of the path, and
+            one that is the directory of another inline artifact of the result, such
+            as `logs` next to `logs/out.txt`.
           type: string
         url:
           description: Where the file is. The server stores the URL and does not read it.
