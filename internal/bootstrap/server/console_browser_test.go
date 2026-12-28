@@ -41,7 +41,7 @@ func newConsoleWorld(t *testing.T, prepare ...func(cfg *config.Config)) *console
 	w.bindingSuite = newBindingSuiteWith(t, func(cfg *config.Config) {
 		cfg.Console.Enabled = true
 		// A topic with an absolute deadline asks for it.
-		cfg.PersistenceConfig = json.RawMessage(strings.Replace(string(cfg.PersistenceConfig), "{", `{"fsyncOnCommit":true,`, 1))
+		durable(cfg)
 		for _, change := range prepare {
 			change(cfg)
 		}
@@ -148,6 +148,12 @@ func (w *consoleWorld) queue(command string) map[string]any {
 	r := w.call(http.MethodGet, pathAdminQueues+"/"+command, w.admin(), nil)
 	w.expect(r, http.StatusOK, "", "statistics of "+command)
 	return r.body
+}
+
+// withDeadlines makes a topic whose tasks have an absolute deadline.
+func (w *consoleWorld) withDeadlines(topic string) {
+	policy := map[string]any{"priorityTiers": []int{0}, keyMaxAttempts: 3, "retentionSeconds": 600, "absoluteExpiry": true}
+	w.expect(w.call(http.MethodPut, pathAdmin+"/topics/"+topic, w.admin(), policy), http.StatusCreated, "", "create the topic "+topic)
 }
 
 // buttons returns the labels of everything on the screen that changes something:
@@ -586,7 +592,7 @@ func (w *consoleWorld) keyboardOnly() {
 
 func (w *consoleWorld) schedules() {
 	const path = pathAdmin + "/schedules/browser-cron"
-	spec := map[string]any{"cron": "0 3 * * *", keyCommand: "browser-cron", keyPayload: jsonText(`{"id": 9007199254740993}`), "catchUp": map[string]any{"policy": "all", "max": 7}}
+	spec := map[string]any{keyCron: "0 3 * * *", keyCommand: "browser-cron", keyPayload: jsonText(`{"id": 9007199254740993}`), "catchUp": map[string]any{"policy": "all", "max": 7}}
 	w.expect(w.call(http.MethodPut, path, w.admin(), spec), http.StatusCreated, "", "create the schedule")
 	page := w.open(w.admin(), "schedules")
 	page.click("a", "browser-cron")
@@ -613,6 +619,15 @@ func (w *consoleWorld) schedules() {
 			w.t.Errorf("saved %s, want %s in it", saved.raw, want)
 		}
 	}
+
+	// The topic of its queue changed after the schedule was stored.
+	const refused = "browser-refused-slot"
+	w.expect(w.call(http.MethodPut, pathAdmin+"/schedules/"+refused, w.admin(), map[string]any{keyCron: "@every 1s", keyCommand: refused}), http.StatusCreated, "", "create the schedule")
+	w.withDeadlines(refused)
+	page.open(w.base + "/console/schedules?name=" + refused)
+	page.shows("The server refused its last task. The next one is due")
+	page.shows("'expiresAt' is required for this topic")
+	w.expect(w.call(http.MethodDelete, pathAdmin+"/schedules/"+refused, w.admin(), nil), http.StatusNoContent, "", "delete the schedule")
 }
 
 // jsonText is JSON that is sent as it is.
@@ -658,14 +673,12 @@ func (w *consoleWorld) topics() {
 	}
 
 	// What the form has no field for stays.
-	const deadline = pathAdmin + "/topics/browser-deadline"
-	policy := map[string]any{"priorityTiers": []int{0}, keyMaxAttempts: 3, "retentionSeconds": 600, "absoluteExpiry": true}
-	w.expect(w.call(http.MethodPut, deadline, w.admin(), policy), http.StatusCreated, "", "a topic with an absolute deadline")
+	w.withDeadlines("browser-deadline")
 	page.open(w.base + "/console/topics?name=browser-deadline&edit=1")
 	page.fill("Attempts", "4")
 	page.click("button", "Save")
 	page.shows("Saved the policy of browser-deadline.")
-	if saved := w.call(http.MethodGet, deadline, w.admin(), nil); !strings.Contains(saved.raw, `"absoluteExpiry":true`) || !strings.Contains(saved.raw, `"maxAttempts":4`) {
+	if saved := w.call(http.MethodGet, pathAdmin+"/topics/browser-deadline", w.admin(), nil); !strings.Contains(saved.raw, `"absoluteExpiry":true`) || !strings.Contains(saved.raw, `"maxAttempts":4`) {
 		w.t.Errorf("saved %s", saved.raw)
 	}
 }

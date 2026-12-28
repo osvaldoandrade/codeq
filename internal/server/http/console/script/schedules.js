@@ -2,7 +2,7 @@ import { address, go } from './address.js';
 import { call } from './api.js';
 import { ask } from './dialog.js';
 import { h } from './dom.js';
-import { number, relative, seconds } from './format.js';
+import { number, relative, seconds, since } from './format.js';
 import { choiceField, editor, jsonField, numberField, textField } from './form.js';
 import { indent } from './json.js';
 import { block, button, copyButton, empty, facts, link, named, section, state, table, when } from './parts.js';
@@ -66,9 +66,21 @@ const schedule = (name) => screen({
   }),
 });
 
-function sentence({ spec, nextRunAt }) {
+// refusedLately says that the server refused the task of the last slot. A run by hand
+// is no slot. A change of the schedule comes after the slot and may have mended it.
+function refusedLately({ recentRuns = [], updatedAt }) {
+  const last = recentRuns.find(({ slot }) => slot);
+  return last?.outcome === 'refused' && new Date(updatedAt) < new Date(last.slot);
+}
+
+function sentence(found) {
+  const { spec, nextRunAt } = found;
   if (spec.paused) return 'It creates no task until somebody resumes it, and never catches up what it leaves out.';
-  return `It creates the next task ${relative(new Date(nextRunAt))}.`;
+  if (!nextRunAt) return 'Its rule has no time left, so it creates no task any more.';
+  // The server gets to a slot a moment after its time.
+  const due = since(nextRunAt) < 0 ? relative(new Date(nextRunAt)) : 'now';
+  if (!refusedLately(found)) return `It creates the next task ${due}.`;
+  return `The server refused its last task. The next one is due ${due} and is refused too, unless somebody changes the topic or the schedule before.`;
 }
 
 const outcomes = {
@@ -76,7 +88,11 @@ const outcomes = {
   manual: ['good', 'check', 'Run by hand'],
   skipped_overlap: ['quiet', 'slash', 'Skipped, the task before was not finished'],
   missed: ['warn', 'triangle', 'Missed'],
+  refused: ['bad', 'cross', 'Refused'],
 };
+
+// A slot without a task can have a reason in its place.
+const taskOr = ({ taskId, error }) => (taskId ? [link('tasks', { id: taskId }, named(taskId)), copyButton(taskId, 'the ID')] : error);
 
 const lastRuns = ({ recentRuns }) => section('Last runs', recentRuns
   ? table({
@@ -86,7 +102,7 @@ const lastRuns = ({ recentRuns }) => section('Last runs', recentRuns
     columns: [
       { title: 'Time', kind: 'number', cell: ({ slot, firedAt }) => when(slot ?? firedAt) },
       { title: 'Outcome', kind: 'how', cell: ({ outcome }) => state(...(outcomes[outcome] ?? ['quiet', 'ring', outcome])) },
-      { title: 'Task', kind: 'wide', cell: ({ taskId }) => taskId && [link('tasks', { id: taskId }, named(taskId)), copyButton(taskId, 'the ID')] },
+      { title: recentRuns.some(({ error }) => error) ? 'Task, or why there is none' : 'Task', kind: 'wide', cell: taskOr },
     ],
   })
   : h('p', { class: 'hint' }, 'It has not run yet.'));
@@ -102,8 +118,8 @@ const about = ({ spec, nextRunAt, lastRunAt, lastTaskId, createdAt, updatedAt, v
   section('Rule', facts([
     ['Rule', named(spec.cron)],
     ['Time zone', zone(spec)],
-    ['Next run', when(nextRunAt)],
-    ['Last run', when(lastRunAt)],
+    ['Next run', nextRunAt && when(nextRunAt)],
+    ['Last run', lastRunAt && when(lastRunAt)],
     ['Last task', lastTaskId && link('tasks', { id: lastTaskId }, named(lastTaskId))],
     ['Random delay', spec.jitterSeconds && `up to ${seconds(spec.jitterSeconds)}`],
     ['Missed slots', `${missedSlots[spec.catchUp?.policy ?? 'one']}${spec.catchUp?.max ? `, up to ${number(spec.catchUp.max)}` : ''}`],
