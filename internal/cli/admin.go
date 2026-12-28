@@ -50,7 +50,7 @@ func adminBackupCmd(connect func() (*backupSource, error)) *cobra.Command {
 		Short: "Take a backup of a running cluster, or check one",
 		Long: "Takes a backup of everything the cluster stores while it serves tasks, and checks it.\n\n" +
 			"The token needs the scope codeq:operator, and every member takes the request. One node has to lead every\n" +
-			"shard: codeq cluster transfer sees to that.\n\n" +
+			"shard. The nodes see to that some seconds after an election, and codeq cluster transfer does it at once.\n\n" +
 			"The backup holds every payload and result, the URLs of the webhooks with the credentials in them, and the\n" +
 			"record of who changed what, and it is not encrypted. The file is created for its owner alone. Protect it, and\n" +
 			"every copy of it, as you protect the data directory.\n\n" +

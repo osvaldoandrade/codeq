@@ -197,9 +197,11 @@ A cluster with Raft can also be brought back from a [backup](recovery.md), which
 needs no stop. It comes back as **one** node, because members are added from cluster
 version 3 on, and v0.7.0 cannot add any. While the version is still pinned, take it
 from the node that leads every shard: `codeq admin backup -o before-the-raise.tar`.
-When no node leads them all, make the copies instead: the leadership can be moved
-from version 3 on. Restore the backup with the same release and the same pin, and go
-back with that node once it has started.
+When several nodes lead, repeat it some seconds later: unless
+`raft.keepLeadersTogether` is `false`,
+[one of them leads every shard then](cluster-operations.md#one-leader-for-every-shard).
+Restore the backup with the same release and the same pin, and go back with that node
+once it has started.
 
 If you cannot afford the loss, keep the pin until you are sure, and roll forward
 after the raise.

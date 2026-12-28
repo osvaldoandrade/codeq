@@ -453,7 +453,8 @@ func TestABackupBeforeTheVersionRises(t *testing.T) {
 }
 
 func TestABackupNeedsOneLeader(t *testing.T) {
-	c := newMemberCluster(t, 2, nil)
+	together := false
+	c := newMemberCluster(t, 2, func(cfg *config.Config) { cfg.Raft.KeepLeadersTogether = &together })
 	for group, n := range c.nodes[:2] {
 		c.giveLead(group, n, c.nodes...)
 	}

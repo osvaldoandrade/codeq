@@ -109,10 +109,12 @@ Every node takes the request and passes it on to the leader. (While a cluster is
 being [upgraded](upgrading.md) from v0.7.0 it does not yet: ask the leader. The
 answer of any other node has its name.)
 
-One node has to lead every shard for a backup. When several nodes lead, the answer is
-`409` with the code `leadership_split` and the name of each leader.
-[Move the leadership](cluster-operations.md#move-the-leadership) to one of them and
-repeat the request:
+One node has to lead every shard for a backup, and
+[the nodes see to that](cluster-operations.md#one-leader-for-every-shard) some seconds
+after an election. Until then the answer is `409` with the code `leadership_split` and
+the name of each leader: repeat the request. With `raft.keepLeadersTogether: false` the
+leaders stay apart, so [move the leadership](cluster-operations.md#move-the-leadership)
+to one of them first:
 
 ```bash
 codeq cluster transfer codeq-0
@@ -419,7 +421,7 @@ The user of the image, 65532, has to be able to read the backup, and
 
 | It says | What to do |
 |---|---|
-| `one node has to lead every shard` (`leadership_split`) | Move the leadership with `codeq cluster transfer`, and repeat. |
+| `one node has to lead every shard` (`leadership_split`) | Repeat it some seconds later. With `raft.keepLeadersTogether: false`, move the leadership with `codeq cluster transfer` first. |
 | `the data volume is above its admission threshold` (`storage_capacity`) | Make room, or enlarge the volume. To back up a full node as it is, stop it and copy its data directory. |
 | `the connection has ended before the backup` | Look for `codeq_backup_failed` in the log of the node. If there is nothing, look at what lies between. |
 | `the backup is incomplete`, `the backup is damaged` | The file cannot be restored. Use another copy or an earlier backup. |
