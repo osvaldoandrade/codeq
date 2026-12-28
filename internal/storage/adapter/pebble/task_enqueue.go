@@ -17,22 +17,16 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// Enqueue creates a task and returns it, or returns the task an idempotency
-// or deduplication key resolves to. See EnqueueWithID.
+// Enqueue creates a task, under a fresh ID unless taskID names one, and returns
+// it, or returns the task an idempotency or deduplication key resolves to. See
+// EnqueueWithID.
 func (r *TaskRepository) Enqueue(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, error) {
-	task, _, err := r.EnqueueWithReady(ctx, cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, taskID, visibleAt, tenantID)
-	return task, err
-}
-
-// EnqueueWithReady is Enqueue with a fresh task ID, unless taskID names the
-// task. It also reports whether the new task is immediately ready to claim.
-func (r *TaskRepository) EnqueueWithReady(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, bool, error) {
 	if taskID != "" {
 		if idempotencyKey != "" {
-			return nil, false, domain.ErrTaskIDWithIdempotency
+			return nil, domain.ErrTaskIDWithIdempotency
 		}
 		if deduplicationKey != "" {
-			return nil, false, domain.ErrTaskIDWithDeduplication
+			return nil, domain.ErrTaskIDWithDeduplication
 		}
 		return r.EnqueueNamed(ctx, taskID, cmd, payload, priority, webhook, maxAttempts, visibleAt, tenantID)
 	}
@@ -45,7 +39,7 @@ func (r *TaskRepository) EnqueueWithReady(ctx context.Context, cmd domain.Comman
 // held from the lookup to the commit, so two creates of one ID never both
 // write. The lookup comes after the leader gate: a new leader first applies
 // the creates its predecessor acknowledged.
-func (r *TaskRepository) EnqueueNamed(ctx context.Context, id string, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, visibleAt time.Time, tenantID string) (*domain.Task, bool, error) {
+func (r *TaskRepository) EnqueueNamed(ctx context.Context, id string, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, visibleAt time.Time, tenantID string) (*domain.Task, error) {
 	defer r.db.lockKey(KeyTask(id)).Unlock()
 	return r.create(id, &coretask.Create{
 		Context: ctx, Command: cmd, Payload: payload, Priority: priority, Webhook: webhook, MaxAttempts: maxAttempts,
@@ -93,7 +87,7 @@ func (r *TaskRepository) namedTask(c *coretask.Create) (*domain.Task, error) {
 // repository picks one that hashes to the shard the task must live on, so
 // every later lookup by ID routes back to that shard. Other callers pass
 // uuid.NewString() and get the original semantics.
-func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey string, visibleAt time.Time, tenantID string) (*domain.Task, bool, error) {
+func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey string, visibleAt time.Time, tenantID string) (*domain.Task, error) {
 	c := coretask.Create{
 		Context: ctx, Command: cmd, Payload: payload, Priority: priority, Webhook: webhook, MaxAttempts: maxAttempts,
 		IdempotencyKey: idempotencyKey, DeduplicationKey: deduplicationKey, RunAt: visibleAt, TenantID: tenantID,
@@ -101,7 +95,7 @@ func (r *TaskRepository) EnqueueWithID(ctx context.Context, id string, cmd domai
 	keys := keysOf(&c)
 	unlock, err := r.lockCreateKey(keys)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	defer unlock()
 	return r.create(id, &c, keys)
@@ -129,14 +123,14 @@ func keysOf(c *coretask.Create) createKeys {
 
 // create makes the task of c under id, or returns the one that an earlier create has
 // made. The caller holds the stripe of the key that c is looked up by.
-func (r *TaskRepository) create(id string, c *coretask.Create, keys createKeys) (*domain.Task, bool, error) {
+func (r *TaskRepository) create(id string, c *coretask.Create, keys createKeys) (*domain.Task, error) {
 	existing, a, err := r.decide(id, c, keys)
 	if existing != nil || err != nil {
-		return existing, false, err
+		return existing, err
 	}
 	defer a.place.giveBack() // unless it has become the task
 	created := r.settle(&a, r.commitArrivals([]*arrival{&a}))
-	return created.Task, created.Ready, created.Err
+	return created.Task, created.Err
 }
 
 // arrival is a new task between the decision to create it and the commit.
@@ -191,7 +185,7 @@ func (r *TaskRepository) settle(a *arrival, err error) coretask.Created {
 	// create, which a majority has to bear out.
 	r.db.stored(a.ctx)
 	r.announceEnqueue(a.task, a.delayed, a.seq)
-	return coretask.Created{Task: a.task, Ready: !a.delayed}
+	return coretask.Created{Task: a.task}
 }
 
 // arrive makes the task that c asks for. The replays before it wrote nothing; only

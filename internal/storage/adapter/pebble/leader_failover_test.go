@@ -222,7 +222,7 @@ func TestRaftNewLeaderAnswersWhatItsPredecessorAcknowledged(t *testing.T) {
 	wait.Until(t, wait.DefaultTimeout, "the new leader to look for due schedules", func() bool { return runner.scans.Load() >= 3 })
 
 	// Whoever holds the last create holds everything before it.
-	if _, _, err := next.tasks.EnqueueNamed(ctx, "last", "LAST", `{}`, 0, "", 3, time.Time{}, gateTenant); err != nil {
+	if _, err := next.tasks.EnqueueNamed(ctx, "last", "LAST", `{}`, 0, "", 3, time.Time{}, gateTenant); err != nil {
 		t.Fatal(err)
 	}
 	for _, v := range followers {

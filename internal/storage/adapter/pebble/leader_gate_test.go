@@ -280,7 +280,7 @@ func (f *failover) elect() {
 
 func (v *voter) create(t *testing.T, id string) *domain.Task {
 	t.Helper()
-	task, _, err := v.tasks.EnqueueNamed(context.Background(), id, gateCommand, `{}`, 0, "", 3, time.Time{}, gateTenant)
+	task, err := v.tasks.EnqueueNamed(context.Background(), id, gateCommand, `{}`, 0, "", 3, time.Time{}, gateTenant)
 	if err != nil {
 		t.Fatalf("create %s: %v", id, err)
 	}
@@ -669,7 +669,7 @@ func requestedCases() []gateCase {
 func adminCases() []gateCase {
 	ctx := context.Background()
 	dead := func(r *gateRun) {
-		_, _, err := r.before.tasks.EnqueueNamed(ctx, "t1", gateCommand, `{}`, 0, "", 1, time.Time{}, gateTenant)
+		_, err := r.before.tasks.EnqueueNamed(ctx, "t1", gateCommand, `{}`, 0, "", 1, time.Time{}, gateTenant)
 		r.must(err)
 		r.before.claim(r.t, gateWorker)
 		if returned, err := r.before.tasks.Nack(ctx, "t1", gateWorker, gateTenant, coretask.Nack{Reason: "broken"}, coretask.Limits{MaxAttempts: 1}); err != nil || !returned.DeadLettered {
@@ -1009,7 +1009,7 @@ func TestFollowerAnswersNotLeaderBeforeItReads(t *testing.T) {
 	v := f.after
 	for name, run := range map[string]func() error{
 		"named create": func() error {
-			_, _, err := v.tasks.EnqueueNamed(ctx, "t1", gateCommand, `{}`, 0, "", 3, time.Time{}, gateTenant)
+			_, err := v.tasks.EnqueueNamed(ctx, "t1", gateCommand, `{}`, 0, "", 3, time.Time{}, gateTenant)
 			return err
 		},
 		"idempotent create": func() error {
@@ -1174,7 +1174,7 @@ func TestLeaderGateReportsAFailedBarrier(t *testing.T) {
 	if err := v.db.RequireCurrentLeader(context.Background()); !errors.Is(err, failure) {
 		t.Fatalf("gate = %v, want the barrier's failure", err)
 	}
-	if _, _, err := v.tasks.EnqueueNamed(context.Background(), "t1", gateCommand, `{}`, 0, "", 3, time.Time{}, gateTenant); !errors.Is(err, failure) {
+	if _, err := v.tasks.EnqueueNamed(context.Background(), "t1", gateCommand, `{}`, 0, "", 3, time.Time{}, gateTenant); !errors.Is(err, failure) {
 		t.Fatalf("create = %v, want the barrier's failure", err)
 	}
 	v.repl.onBarrier = func() error { v.repl.leading.Store(false); return failure }

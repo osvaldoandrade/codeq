@@ -28,12 +28,9 @@ type LeaderGate interface {
 type TaskRepository interface {
 	LeaderGate
 	Enqueue(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, error)
-	// EnqueueWithReady behaves like Enqueue but also reports whether this insert just
-	// transitioned the immediate pending queue from empty to non-empty.
-	EnqueueWithReady(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, bool, error)
-	// EnqueueMany is EnqueueWithReady for the creates of a batch, whose tasks are
-	// written together. Each create has the outcome that it would have if it came
-	// alone after the ones before it. It looks at RunAt and not at DelaySeconds.
+	// EnqueueMany is Enqueue for the creates of a batch, whose tasks are written
+	// together. Each create has the outcome that it would have if it came alone
+	// after the ones before it. It looks at RunAt and not at DelaySeconds.
 	EnqueueMany(creates []coretask.Create) []coretask.Created
 	// Claim leases a task to workerID. The task comes back without its attempt
 	// log, which is for those who follow the task and not for its worker.

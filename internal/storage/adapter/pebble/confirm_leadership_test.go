@@ -249,7 +249,7 @@ func TestARequestThatStoredItsAnswerIsNotRefused(t *testing.T) {
 	}
 	writes := map[string]func(ctx context.Context, v *voter, id string) error{
 		"a create": func(ctx context.Context, v *voter, _ string) error {
-			_, _, err := v.tasks.EnqueueNamed(ctx, "a-new-task", gateCommand, `{}`, 0, "", 3, time.Time{}, gateTenant)
+			_, err := v.tasks.EnqueueNamed(ctx, "a-new-task", gateCommand, `{}`, 0, "", 3, time.Time{}, gateTenant)
 			return err
 		},
 		"a nack": func(ctx context.Context, v *voter, id string) error {
@@ -315,7 +315,7 @@ func TestARequestThatStoredItsAnswerIsNotRefused(t *testing.T) {
 		v := leadingVoter(t)
 		v.create(t, "named")
 		ctx, req := begin(v)
-		if _, _, err := v.tasks.EnqueueNamed(ctx, "named", gateCommand, `{}`, 0, "", 3, time.Time{}, gateTenant); err != nil {
+		if _, err := v.tasks.EnqueueNamed(ctx, "named", gateCommand, `{}`, 0, "", 3, time.Time{}, gateTenant); err != nil {
 			t.Fatal(err)
 		}
 		lose(v)

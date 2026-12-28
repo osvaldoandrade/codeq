@@ -21,7 +21,7 @@ func (r *TaskRepository) EnqueueMany(creates []coretask.Create) []coretask.Creat
 
 // EnqueueMany creates the tasks of a batch with one commit for each shard, so a batch
 // takes about as long as a single create. What a create gets, and where its task
-// stands in the queue, is what EnqueueWithReady would give it after the ones before it.
+// stands in the queue, is what Enqueue would give it after the ones before it.
 //
 // The creates are decided one after another, in their order over all shards. So a
 // queue that gets full in the middle takes the first ones. The commits of the shards run

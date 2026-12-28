@@ -87,21 +87,14 @@ func (s *ShardedTaskRepository) nextStart() int {
 // ---------------- TaskRepository interface ----------------
 
 // Enqueue creates a task on the shard its ID (or its concurrency, idempotency or
-// deduplication key) routes to. See EnqueueWithReady.
+// deduplication key) routes to.
 func (s *ShardedTaskRepository) Enqueue(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, error) {
-	task, _, err := s.EnqueueWithReady(ctx, cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, taskID, visibleAt, tenantID)
-	return task, err
-}
-
-// EnqueueWithReady is Enqueue that also reports whether the new task is
-// immediately ready to claim.
-func (s *ShardedTaskRepository) EnqueueWithReady(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, bool, error) {
 	c := coretask.Create{Context: ctx, Command: cmd, IdempotencyKey: idempotencyKey, DeduplicationKey: deduplicationKey, TaskID: taskID, TenantID: tenantID}
 	if err := s.checkKeys(&c); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if replay, err := s.replayOf(&c); replay != nil || err != nil {
-		return replay, false, err
+		return replay, err
 	}
 	if taskID != "" {
 		return s.shards[s.shardOf(taskID)].EnqueueNamed(ctx, taskID, cmd, payload, priority, webhook, maxAttempts, visibleAt, tenantID)
@@ -544,19 +537,13 @@ type shardPinnedRepository struct {
 	idx int
 }
 
-// Enqueue creates the task on the pinned shard.
+// Enqueue creates the task on the pinned shard with an ID that shard owns, so
+// every later lookup by ID routes back to it. A client-chosen ID or a
+// deduplication key keeps the ordinary routing: those keys decide their own
+// shard.
 func (p *shardPinnedRepository) Enqueue(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, error) {
-	task, _, err := p.EnqueueWithReady(ctx, cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, taskID, visibleAt, tenantID)
-	return task, err
-}
-
-// EnqueueWithReady creates the task on the pinned shard with an ID that
-// shard owns, so every later lookup by ID routes back to it. A client-chosen
-// ID or a deduplication key keeps the ordinary routing: those keys decide
-// their own shard.
-func (p *shardPinnedRepository) EnqueueWithReady(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, bool, error) {
 	if taskID != "" || deduplicationKey != "" {
-		return p.ShardedTaskRepository.EnqueueWithReady(ctx, cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, taskID, visibleAt, tenantID)
+		return p.ShardedTaskRepository.Enqueue(ctx, cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, taskID, visibleAt, tenantID)
 	}
 	return p.shards[p.idx].EnqueueWithID(ctx, p.idOnShard(p.idx), cmd, payload, priority, webhook, maxAttempts, idempotencyKey, "", visibleAt, tenantID)
 }
@@ -566,7 +553,7 @@ func (p *shardPinnedRepository) EnqueueWithReady(ctx context.Context, cmd domain
 func (p *shardPinnedRepository) EnqueueMany(creates []coretask.Create) []coretask.Created {
 	out := make([]coretask.Created, len(creates))
 	for i, c := range creates {
-		out[i].Task, out[i].Ready, out[i].Err = p.EnqueueWithReady(c.Context, c.Command, c.Payload, c.Priority, c.Webhook, c.MaxAttempts, c.IdempotencyKey, c.DeduplicationKey, c.TaskID, c.RunAt, c.TenantID)
+		out[i].Task, out[i].Err = p.Enqueue(c.Context, c.Command, c.Payload, c.Priority, c.Webhook, c.MaxAttempts, c.IdempotencyKey, c.DeduplicationKey, c.TaskID, c.RunAt, c.TenantID)
 	}
 	return out
 }

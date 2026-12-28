@@ -32,9 +32,7 @@ type Create struct {
 // create has made, or the reason that there is none.
 type Created struct {
 	Task *domain.Task
-	// Ready says that the task is new and can be claimed at once.
-	Ready bool
-	Err   error
+	Err  error
 }
 
 // This file holds what whoever takes a create tells storage about its values.
