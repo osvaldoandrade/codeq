@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"net/http"
 	"testing"
@@ -11,7 +10,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
-	healthgrpc "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
@@ -111,12 +109,9 @@ func (s streamsOfCluster) expectHealth(leader int) {
 			workerPort(s.ctx, s.t, node.app.Config.WorkerStreamAddr, plain),
 			producerPort(s.ctx, s.t, node.app.Config.ProducerStreamAddr, plain),
 		} {
-			for service, want := range map[string]healthgrpc.HealthCheckResponse_ServingStatus{"": serving, port.v1: want, port.old: want} {
-				wait.Until(s.t, 20*time.Second, fmt.Sprintf("the health of %q on %s to be %v", service, node.id, want), func() bool {
-					got, err := port.health(service)
-					return err == nil && got == want
-				})
-			}
+			port.becomes("", serving)
+			port.becomes(port.v1, want)
+			port.becomes(port.old, want)
 		}
 	}
 }

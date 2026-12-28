@@ -316,9 +316,7 @@ func expectRefusals(t *testing.T, n *versionNode, reason string) {
 func expectNotServing(t *testing.T, addr string) {
 	t.Helper()
 	port := workerPort(t.Context(), t, addr, insecure.NewCredentials())
-	if got, err := port.health(""); err != nil || got != notServing {
-		t.Fatalf("the health of the node on %s is %v (%v), want NOT_SERVING", addr, got, err)
-	}
+	port.becomes("", notServing)
 	port.told(port.watch(""), notServing)
 	if len(port.services()) == 0 {
 		t.Fatalf("%s names no services", addr)

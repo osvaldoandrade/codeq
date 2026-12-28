@@ -31,7 +31,7 @@ type grpcServerHandle struct {
 	lis net.Listener
 	// notice tells the streams of the server to end.
 	notice *drain.Notice
-	// health ends with the server, which waits for whoever watches it.
+	// health has to stop before srv, which waits for whoever watches it.
 	health *health.Server
 }
 

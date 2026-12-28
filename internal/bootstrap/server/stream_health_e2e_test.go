@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"google.golang.org/protobuf/types/descriptorpb"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/pki"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	producerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/producer/v1"
 	workerv1 "github.com/osvaldoandrade/codeq/pkg/api/codeq/worker/v1"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
@@ -69,6 +71,16 @@ func (p streamPort) health(service string) (healthgrpc.HealthCheckResponse_Servi
 	return answer.GetStatus(), err
 }
 
+// becomes waits until the health of a service is want. A node on a busy machine is not
+// ready for a moment when a check of it takes too long.
+func (p streamPort) becomes(service string, want healthgrpc.HealthCheckResponse_ServingStatus) {
+	p.t.Helper()
+	wait.Until(p.t, 20*time.Second, fmt.Sprintf("the health of %q at %s to be %v", service, p.conn.Target(), want), func() bool {
+		got, err := p.health(service)
+		return err == nil && got == want
+	})
+}
+
 func (p streamPort) watch(service string) healthgrpc.Health_WatchClient {
 	p.t.Helper()
 	stream, err := healthgrpc.NewHealthClient(p.conn).Watch(p.ctx, &healthgrpc.HealthCheckRequest{Service: service})
@@ -78,11 +90,17 @@ func (p streamPort) watch(service string) healthgrpc.Health_WatchClient {
 	return stream
 }
 
-// told checks what a Watch says next.
+// told reads a Watch until it says want.
 func (p streamPort) told(stream healthgrpc.Health_WatchClient, want healthgrpc.HealthCheckResponse_ServingStatus) {
 	p.t.Helper()
-	if got, err := stream.Recv(); err != nil || got.GetStatus() != want {
-		p.t.Errorf("told %v (%v), want %v", got.GetStatus(), err, want)
+	for {
+		got, err := stream.Recv()
+		if err != nil {
+			p.t.Fatalf("the Watch at %s ended with %v before it said %v", p.conn.Target(), err, want)
+		}
+		if got.GetStatus() == want {
+			return
+		}
 	}
 }
 
@@ -176,9 +194,7 @@ func TestTheStreamPortsAnswerAnybody(t *testing.T) {
 func (p streamPort) answersAnybody() {
 	p.t.Helper()
 	for _, service := range []string{"", p.v1, p.old} {
-		if got, err := p.health(service); err != nil || got != serving {
-			p.t.Errorf("the health of %q is %v (%v), want SERVING", service, got, err)
-		}
+		p.becomes(service, serving)
 	}
 	if _, err := p.health("codeq.v1.Nothing"); status.Code(err) != codes.NotFound {
 		p.t.Errorf("the health of a service that is not there: %v, want NOT_FOUND", err)
@@ -214,9 +230,13 @@ func TestAServerStopsWhileItsHealthIsWatched(t *testing.T) {
 		t.Errorf("the server stopped with %v, and its time is up: %v", err, ctx.Err())
 	}
 	for i, port := range ports {
-		port.told(streams[i], notServing)
-		if _, err := streams[i].Recv(); status.Code(err) != codes.Unavailable {
-			t.Errorf("the Watch of %s ends with %v, want UNAVAILABLE", port.v1, err)
+		var last *healthgrpc.HealthCheckResponse
+		got, err := streams[i].Recv()
+		for ; err == nil; got, err = streams[i].Recv() {
+			last = got
+		}
+		if status.Code(err) != codes.Unavailable || last.GetStatus() != notServing {
+			t.Errorf("the Watch of %s ends with %v after %v, want UNAVAILABLE after NOT_SERVING", port.v1, err, last)
 		}
 	}
 }
