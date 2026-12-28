@@ -5,14 +5,14 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -29,9 +29,9 @@ const consoleTenant = isoTenantA
 type consoleWorld struct {
 	*bindingSuite
 	browser *chrome
-	// meddle, when it is set, sees each request of the API first and says
-	// whether it has answered it.
-	meddle atomic.Pointer[func(c *gin.Context) bool]
+	// meddle, when it is set, sees each request first and says whether it has
+	// answered it.
+	meddle atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
 }
 
 func newConsoleWorld(t *testing.T, prepare ...func(cfg *config.Config)) *consoleWorld {
@@ -44,26 +44,29 @@ func newConsoleWorld(t *testing.T, prepare ...func(cfg *config.Config)) *console
 		for _, change := range prepare {
 			change(cfg)
 		}
-	}, func(app *Application) {
-		app.Engine.Use(func(c *gin.Context) {
-			if answer := w.meddle.Load(); answer != nil && strings.HasPrefix(c.Request.URL.Path, "/v1/") && (*answer)(c) {
-				c.Abort()
-			}
-		})
 	})
+	// It stands in front of what holds the answers to the document of the API,
+	// because an answer of instead can be the one of a proxy, or none.
+	front := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if answered := w.meddle.Load(); answered == nil || !(*answered)(rw, r) {
+			w.checked.ServeHTTP(rw, r)
+		}
+	}))
+	t.Cleanup(front.Close)
+	w.base = front.URL
 	w.browser = startChrome(t)
 	return w
 }
 
 // instead lets answer handle the requests that match, until the test ends or it
 // is called again.
-func (w *consoleWorld) instead(method, suffix string, answer gin.HandlerFunc) {
+func (w *consoleWorld) instead(method, suffix string, answer http.HandlerFunc) {
 	w.t.Helper()
-	meddle := func(c *gin.Context) bool {
-		if c.Request.Method != method || !strings.HasSuffix(c.Request.URL.Path, suffix) {
+	meddle := func(rw http.ResponseWriter, r *http.Request) bool {
+		if r.Method != method || !strings.HasSuffix(r.URL.Path, suffix) {
 			return false
 		}
-		answer(c)
+		answer(rw, r)
 		return true
 	}
 	w.meddle.Store(&meddle)
@@ -348,13 +351,18 @@ func (w *consoleWorld) typedConfirmation() {
 }
 
 // refuse answers like the API does (docs/errors.md).
-func refuse(status int, code, message string) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		c.Header("X-Request-Id", "request-"+code)
-		c.Header("Retry-After", "3")
-		c.JSON(status, gin.H{"error": code, "message": message})
+func refuse(status int, code, message string) http.HandlerFunc {
+	return func(rw http.ResponseWriter, _ *http.Request) {
+		rw.Header().Set("Content-Type", "application/json")
+		rw.Header().Set("X-Request-Id", "request-"+code)
+		rw.Header().Set("Retry-After", "3")
+		rw.WriteHeader(status)
+		_ = json.NewEncoder(rw).Encode(map[string]string{"error": code, "message": message})
 	}
 }
+
+// hangUp ends the connection without an answer.
+func hangUp(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
 
 func (w *consoleWorld) errors() {
 	w.create("browser-errors")
@@ -368,11 +376,7 @@ func (w *consoleWorld) errors() {
 	page.shows("Next to be claimed")
 
 	// What is there stays when a refresh fails, and is marked as old.
-	w.instead(http.MethodGet, "/queues/browser-errors", func(c *gin.Context) {
-		if connection, _, err := c.Writer.Hijack(); err == nil {
-			_ = connection.Close()
-		}
-	})
+	w.instead(http.MethodGet, "/queues/browser-errors", hangUp)
 	page.click("button", "Refresh")
 	page.shows("The server does not answer")
 	page.shows("Not updated since")
@@ -396,14 +400,14 @@ func (w *consoleWorld) openOutcome() {
 	const doubt = "Nobody knows whether this happened"
 	w.create("browser-outcome")
 	page := w.open(w.admin(), "queues?name=browser-outcome")
-	for name, answer := range map[string]gin.HandlerFunc{
+	for name, answer := range map[string]http.HandlerFunc{
 		"an outcome the server does not know": refuse(http.StatusGatewayTimeout, "outcome_unknown", "the outcome is unknown"),
-		"no answer": func(c *gin.Context) {
-			if connection, _, err := c.Writer.Hijack(); err == nil {
-				_ = connection.Close()
-			}
+		"no answer":                           hangUp,
+		"an answer of a proxy": func(rw http.ResponseWriter, _ *http.Request) {
+			rw.Header().Set("Content-Type", "text/html")
+			rw.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(rw, "<h1>Bad gateway</h1>")
 		},
-		"an answer of a proxy": func(c *gin.Context) { c.Data(http.StatusBadGateway, "text/html", []byte("<h1>Bad gateway</h1>")) },
 	} {
 		w.instead(http.MethodPost, "/pause", answer)
 		page.click("button", "Pause …")
