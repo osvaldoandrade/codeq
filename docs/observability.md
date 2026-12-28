@@ -181,18 +181,36 @@ on operations are a common reason.
 
 ### CodeqTasksWaitLong
 
-One task in twenty of a command waits for five minutes or more until a worker takes
+A task of a command has been ready for more than five minutes and no worker has taken
 it. Compare with [how long the tasks run](#how-long-tasks-wait-and-run). When that
 has not changed, there are too few workers, or a
-[dispatch limit](dispatch-limits.md) holds the tasks back:
-`codeq_dispatch_throttled_total` tells about the rate.
+[dispatch limit](dispatch-limits.md#what-the-statistics-say) holds the tasks back:
+`codeq_dispatch_throttled_total` tells about the rate, and `codeq_dispatch_parked`
+about tasks that wait for their key. If only tasks with a low priority wait, the
+workers are busy with the others.
 
 ### CodeqNoTasksClaimed
 
 Tasks of a command are ready, no worker holds one, and none was claimed for ten
 minutes. Check that workers for this command run and that their token has its name,
-its tenant and the scope to claim. A
-[paused queue](../README.md#pause-resume-and-purge-a-queue) looks the same.
+its tenant and the scope to claim. In an
+[ordered queue](dispatch-limits.md#tasks-in-order) a task that waits for its next
+attempt can hold back all others with its key.
+
+### CodeqDeadLetters
+
+A command has dead letters. `GET /v1/codeq/admin/queues/{command}/tasks?state=dlq`
+[lists them](../README.md#list-the-tasks-of-a-queue-state) with their errors. Repair
+the cause, then [put them back](../README.md#dead-letter-administration) or delete
+them. The server deletes them by itself when their retention is over, after 14 days
+unless the topic says otherwise. Raise the threshold for a command that always has
+some.
+
+### CodeqQueuePaused
+
+A queue has been [paused](../README.md#pause-resume-and-purge-a-queue) for a day, and
+its tasks pile up. `GET /v1/codeq/admin/queues/{command}` says who paused it and why.
+Resume it, or silence the alert when the pause is meant to last.
 
 ### CodeqHighFailureRate
 
@@ -234,8 +252,8 @@ names the slot, and [missed slots](schedules.md#missed-slots) explains the choic
 
 ### CodeqTooManyCommands
 
-More commands than `metrics.maxSeries` were seen, and the rest counts together. See
-the next section.
+More commands than `metrics.maxSeries` were seen, or more queues of tenants when they
+have series of their own, and the rest counts together. See the next section.
 
 ## Series per command
 

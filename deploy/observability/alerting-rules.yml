@@ -119,18 +119,19 @@ groups:
   - name: codeq.queues
     rules:
       - alert: CodeqTasksWaitLong
-        expr: histogram_quantile(0.95, sum by (job, command, le) (rate(codeq_task_wait_seconds_bucket[5m]))) > 300
-        for: 10m
+        expr: max by (job, command) (codeq_queue_oldest_ready_age_seconds) > 300
+        for: 5m
         labels:
           severity: warning
         annotations:
           summary: "Tasks of {{ $labels.command }} wait too long"
-          description: "One task in twenty waited for {{ $value | humanizeDuration }} or more until a worker took it."
+          description: "The oldest one has been ready for {{ $value | humanizeDuration }}."
           runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqtaskswaitlong
 
+      # The age is 0 in a paused queue.
       - alert: CodeqNoTasksClaimed
         expr: >-
-          max by (job, command) (codeq_queue_depth{queue="ready"}) > 0
+          max by (job, command) (codeq_queue_oldest_ready_age_seconds) > 0
           unless on (job, command) sum by (job, command) (rate(codeq_task_claimed_total[10m])) > 0
           unless on (job, command) sum by (job, command) (codeq_queue_inflight) > 0
         for: 10m
@@ -138,7 +139,7 @@ groups:
           severity: critical
         annotations:
           summary: "Nobody works on {{ $labels.command }}"
-          description: "{{ $value }} tasks are ready, and no worker holds or claims any."
+          description: "A task has been ready for {{ $value | humanizeDuration }}, and no worker holds or claims any."
           runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqnotasksclaimed
 
       - alert: CodeqHighFailureRate
@@ -153,6 +154,27 @@ groups:
           summary: "Many tasks of {{ $labels.command }} fail"
           description: "{{ $value | humanizePercentage }} of the tasks that end become dead letters."
           runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqhighfailurerate
+
+      - alert: CodeqDeadLetters
+        expr: sum by (job, command) (codeq_queue_tasks{state="dlq"}) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.command }} has dead letters"
+          description: "{{ $value }} tasks have failed for good. They wait until somebody puts them back or their retention is over."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqdeadletters
+
+      # Counted every 5 minutes over a day. With "for" the day would begin again after
+      # each change of the leader, because the queue has no series for a moment.
+      - alert: CodeqQueuePaused
+        expr: count_over_time((max by (job, command) (codeq_queue_paused))[1d:5m]) > 0.95 * 24 * 12
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.command }} has been paused for a day"
+          description: "No worker gets its tasks until somebody resumes the queue."
+          runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqqueuepaused
 
       - alert: CodeqLeaseExpirySpiking
         expr: >-

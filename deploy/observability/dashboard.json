@@ -83,9 +83,9 @@
           "type": "prometheus",
           "uid": "${datasource}"
         },
-        "definition": "label_values(codeq_task_created_total{job=\"$job\"}, command)",
+        "definition": "label_values(codeq_queue_tasks{job=\"$job\"}, command)",
         "query": {
-          "query": "label_values(codeq_task_created_total{job=\"$job\"}, command)",
+          "query": "label_values(codeq_queue_tasks{job=\"$job\"}, command)",
           "refId": "command"
         },
         "refresh": 2,
@@ -277,12 +277,63 @@
     {
       "id": 5,
       "type": "stat",
+      "title": "Claimed",
+      "description": "Tasks that workers took per second. One that is delivered again counts again.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 12,
+        "y": 1
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:/s",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(codeq_task_claimed_total{job=\"$job\", command=~\"$command\"}[$__rate_interval]))",
+          "legendFormat": ""
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "stat",
       "title": "Ended",
       "description": "Tasks that ended per second, however they ended.",
       "gridPos": {
         "h": 4,
         "w": 4,
-        "x": 12,
+        "x": 16,
         "y": 1
       },
       "datasource": {
@@ -326,14 +377,14 @@
       ]
     },
     {
-      "id": 6,
+      "id": 7,
       "type": "stat",
       "title": "Failed",
       "description": "The share of the ended tasks that failed for good and became dead letters.",
       "gridPos": {
         "h": 4,
         "w": 4,
-        "x": 16,
+        "x": 20,
         "y": 1
       },
       "datasource": {
@@ -385,15 +436,15 @@
       ]
     },
     {
-      "id": 7,
+      "id": 8,
       "type": "stat",
-      "title": "In progress",
-      "description": "Tasks that workers hold now.",
+      "title": "Ready",
+      "description": "Tasks that a worker could have now.",
       "gridPos": {
         "h": 4,
         "w": 4,
-        "x": 20,
-        "y": 1
+        "x": 0,
+        "y": 5
       },
       "datasource": {
         "type": "prometheus",
@@ -429,13 +480,280 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(codeq_queue_inflight{job=\"$job\", command=~\"$command\"})",
+          "expr": "sum (codeq_queue_tasks{job=\"$job\", command=~\"$command\", state=\"ready\"})",
           "legendFormat": ""
         }
       ]
     },
     {
-      "id": 8,
+      "id": 9,
+      "type": "stat",
+      "title": "Longest wait",
+      "description": "How long the oldest ready task has been ready.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 5
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 60
+              },
+              {
+                "color": "red",
+                "value": 300
+              }
+            ]
+          },
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(codeq_queue_oldest_ready_age_seconds{job=\"$job\", command=~\"$command\"})",
+          "legendFormat": ""
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "stat",
+      "title": "In progress",
+      "description": "Tasks that workers hold now.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 5
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum (codeq_queue_tasks{job=\"$job\", command=~\"$command\", state=\"in_progress\"})",
+          "legendFormat": ""
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "stat",
+      "title": "Delayed",
+      "description": "Tasks that wait for their time, or for their next attempt.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 12,
+        "y": 5
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum (codeq_queue_tasks{job=\"$job\", command=~\"$command\", state=\"delayed\"})",
+          "legendFormat": ""
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "stat",
+      "title": "Dead letters",
+      "description": "Tasks that failed for good and are still there.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 16,
+        "y": 5
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum (codeq_queue_tasks{job=\"$job\", command=~\"$command\", state=\"dlq\"})",
+          "legendFormat": ""
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "stat",
+      "title": "Paused queues",
+      "description": "Queues whose tasks no worker gets.",
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 20,
+        "y": 5
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "count(max by (command) (codeq_queue_paused{job=\"$job\", command=~\"$command\"})) or vector(0)",
+          "legendFormat": ""
+        }
+      ]
+    },
+    {
+      "id": 14,
       "type": "row",
       "title": "Queues",
       "collapsed": false,
@@ -443,20 +761,20 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 5
+        "y": 9
       },
       "panels": []
     },
     {
-      "id": 9,
+      "id": 15,
       "type": "timeseries",
       "title": "Ready tasks",
-      "description": "Tasks that a worker could claim now. A number that only grows means that the workers do not keep up.",
+      "description": "Tasks that a worker could have now. A number that only grows means that the workers do not keep up.",
       "gridPos": {
         "h": 9,
         "w": 8,
         "x": 0,
-        "y": 6
+        "y": 10
       },
       "datasource": {
         "type": "prometheus",
@@ -496,21 +814,75 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (command) (codeq_queue_depth{job=\"$job\", command=~\"$command\", queue=\"ready\"})",
+          "expr": "sum by (command) (codeq_queue_tasks{job=\"$job\", command=~\"$command\", state=\"ready\"})",
           "legendFormat": "{{command}}"
         }
       ]
     },
     {
-      "id": 10,
+      "id": 16,
+      "type": "timeseries",
+      "title": "Longest wait",
+      "description": "How long the oldest ready task has been ready. It grows by a second per second in a queue that nobody works on, and is 0 in a paused one.",
+      "gridPos": {
+        "h": 9,
+        "w": 8,
+        "x": 8,
+        "y": 10
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ],
+          "sortBy": "Last *",
+          "sortDesc": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (command) (codeq_queue_oldest_ready_age_seconds{job=\"$job\", command=~\"$command\"})",
+          "legendFormat": "{{command}}"
+        }
+      ]
+    },
+    {
+      "id": 17,
       "type": "timeseries",
       "title": "Tasks in progress",
       "description": "Tasks that workers hold.",
       "gridPos": {
         "h": 9,
         "w": 8,
-        "x": 8,
-        "y": 6
+        "x": 16,
+        "y": 10
       },
       "datasource": {
         "type": "prometheus",
@@ -550,21 +922,183 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (command) (codeq_queue_inflight{job=\"$job\", command=~\"$command\"})",
+          "expr": "sum by (command) (codeq_queue_tasks{job=\"$job\", command=~\"$command\", state=\"in_progress\"})",
           "legendFormat": "{{command}}"
         }
       ]
     },
     {
-      "id": 11,
+      "id": 18,
+      "type": "timeseries",
+      "title": "Delayed tasks",
+      "description": "They wait for their time, or for their next attempt.",
+      "gridPos": {
+        "h": 9,
+        "w": 6,
+        "x": 0,
+        "y": 19
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ],
+          "sortBy": "Last *",
+          "sortDesc": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (command) (codeq_queue_tasks{job=\"$job\", command=~\"$command\", state=\"delayed\"})",
+          "legendFormat": "{{command}}"
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "type": "timeseries",
+      "title": "Dead letters",
+      "description": "They failed for good, and wait until somebody puts them back or their retention is over.",
+      "gridPos": {
+        "h": 9,
+        "w": 6,
+        "x": 6,
+        "y": 19
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ],
+          "sortBy": "Last *",
+          "sortDesc": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (command) (codeq_queue_tasks{job=\"$job\", command=~\"$command\", state=\"dlq\"})",
+          "legendFormat": "{{command}}"
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "Ready, but their key is taken",
+      "description": "Ready tasks that wait for another one with the same concurrency key. More workers do not help them.",
+      "gridPos": {
+        "h": 9,
+        "w": 6,
+        "x": 12,
+        "y": 19
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ],
+          "sortBy": "Last *",
+          "sortDesc": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (command) (codeq_dispatch_parked{job=\"$job\", command=~\"$command\"})",
+          "legendFormat": "{{command}}"
+        }
+      ]
+    },
+    {
+      "id": 21,
       "type": "timeseries",
       "title": "In and out",
       "description": "When more tasks are created than end, the queues grow.",
       "gridPos": {
         "h": 9,
-        "w": 8,
-        "x": 16,
-        "y": 6
+        "w": 6,
+        "x": 18,
+        "y": 19
       },
       "datasource": {
         "type": "prometheus",
@@ -666,7 +1200,7 @@
       ]
     },
     {
-      "id": 12,
+      "id": 22,
       "type": "row",
       "title": "Latency",
       "collapsed": false,
@@ -674,12 +1208,12 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 15
+        "y": 28
       },
       "panels": []
     },
     {
-      "id": 13,
+      "id": 23,
       "type": "timeseries",
       "title": "Time until a worker takes a task",
       "description": "From the time a task is ready to its claim. Pauses and dispatch limits are part of it, a requested delay is not.",
@@ -687,7 +1221,7 @@
         "h": 9,
         "w": 8,
         "x": 0,
-        "y": 16
+        "y": 29
       },
       "datasource": {
         "type": "prometheus",
@@ -789,7 +1323,7 @@
       ]
     },
     {
-      "id": 14,
+      "id": 24,
       "type": "timeseries",
       "title": "Time a worker needs",
       "description": "From the claim to the result or the nack. Deliveries without an answer are not in it.",
@@ -797,7 +1331,7 @@
         "h": 9,
         "w": 8,
         "x": 8,
-        "y": 16
+        "y": 29
       },
       "datasource": {
         "type": "prometheus",
@@ -899,7 +1433,7 @@
       ]
     },
     {
-      "id": 15,
+      "id": 25,
       "type": "timeseries",
       "title": "From the create to the end",
       "description": "With every delay, every attempt and the time between them.",
@@ -907,7 +1441,7 @@
         "h": 9,
         "w": 8,
         "x": 16,
-        "y": 16
+        "y": 29
       },
       "datasource": {
         "type": "prometheus",
@@ -1009,7 +1543,7 @@
       ]
     },
     {
-      "id": 16,
+      "id": 26,
       "type": "timeseries",
       "title": "Slowest queues",
       "description": "The time within which 95% of the tasks of a command were claimed, for the ten highest.",
@@ -1017,7 +1551,7 @@
         "h": 9,
         "w": 12,
         "x": 0,
-        "y": 25
+        "y": 38
       },
       "datasource": {
         "type": "prometheus",
@@ -1063,7 +1597,7 @@
       ]
     },
     {
-      "id": 17,
+      "id": 27,
       "type": "timeseries",
       "title": "Slowest tasks",
       "description": "The time within which 95% of the deliveries of a command had an answer, for the ten highest.",
@@ -1071,7 +1605,7 @@
         "h": 9,
         "w": 12,
         "x": 12,
-        "y": 25
+        "y": 38
       },
       "datasource": {
         "type": "prometheus",
@@ -1117,7 +1651,7 @@
       ]
     },
     {
-      "id": 18,
+      "id": 28,
       "type": "row",
       "title": "Workers",
       "collapsed": false,
@@ -1125,12 +1659,12 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 34
+        "y": 47
       },
       "panels": []
     },
     {
-      "id": 19,
+      "id": 29,
       "type": "timeseries",
       "title": "How tasks end",
       "description": "A failed task is in the dead-letter queue.",
@@ -1138,7 +1672,7 @@
         "h": 9,
         "w": 8,
         "x": 0,
-        "y": 35
+        "y": 48
       },
       "datasource": {
         "type": "prometheus",
@@ -1230,7 +1764,7 @@
       ]
     },
     {
-      "id": 20,
+      "id": 30,
       "type": "timeseries",
       "title": "Why tasks fail",
       "description": "The reason that a dead letter has.",
@@ -1238,7 +1772,7 @@
         "h": 9,
         "w": 8,
         "x": 8,
-        "y": 35
+        "y": 48
       },
       "datasource": {
         "type": "prometheus",
@@ -1284,7 +1818,7 @@
       ]
     },
     {
-      "id": 21,
+      "id": 31,
       "type": "timeseries",
       "title": "Leases that ran out",
       "description": "The worker crashed, lost its connection or needs a longer lease. The task is delivered again.",
@@ -1292,7 +1826,7 @@
         "h": 9,
         "w": 8,
         "x": 16,
-        "y": 35
+        "y": 48
       },
       "datasource": {
         "type": "prometheus",
@@ -1338,7 +1872,7 @@
       ]
     },
     {
-      "id": 22,
+      "id": 32,
       "type": "timeseries",
       "title": "Tasks given back unused",
       "description": "A worker deferred or abandoned them, or was gone when they were delivered.",
@@ -1346,7 +1880,7 @@
         "h": 9,
         "w": 8,
         "x": 0,
-        "y": 44
+        "y": 57
       },
       "datasource": {
         "type": "prometheus",
@@ -1392,7 +1926,7 @@
       ]
     },
     {
-      "id": 23,
+      "id": 33,
       "type": "timeseries",
       "title": "Claims",
       "description": "How often a claim looked for a task and what it found. Waiting workers look again and again, so many empty ones are the usual picture of a quiet queue.",
@@ -1400,7 +1934,7 @@
         "h": 9,
         "w": 8,
         "x": 8,
-        "y": 44
+        "y": 57
       },
       "datasource": {
         "type": "prometheus",
@@ -1492,7 +2026,7 @@
       ]
     },
     {
-      "id": 24,
+      "id": 34,
       "type": "timeseries",
       "title": "Held back by the dispatch rate",
       "description": "Claims that maxDispatchPerSecond of a topic turned away. More workers do not help here.",
@@ -1500,7 +2034,7 @@
         "h": 9,
         "w": 8,
         "x": 16,
-        "y": 44
+        "y": 57
       },
       "datasource": {
         "type": "prometheus",
@@ -1546,7 +2080,7 @@
       ]
     },
     {
-      "id": 25,
+      "id": 35,
       "type": "row",
       "title": "Clients, webhooks and schedules",
       "collapsed": false,
@@ -1554,12 +2088,12 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 53
+        "y": 66
       },
       "panels": []
     },
     {
-      "id": 26,
+      "id": 36,
       "type": "timeseries",
       "title": "Over a rate limit",
       "description": "Requests that a rate limit refused, by the kind of client and what it wanted.",
@@ -1567,7 +2101,7 @@
         "h": 9,
         "w": 8,
         "x": 0,
-        "y": 54
+        "y": 67
       },
       "datasource": {
         "type": "prometheus",
@@ -1613,7 +2147,7 @@
       ]
     },
     {
-      "id": 27,
+      "id": 37,
       "type": "timeseries",
       "title": "Creates refused",
       "description": "By a quota, or because the data volume is too full.",
@@ -1621,7 +2155,7 @@
         "h": 9,
         "w": 8,
         "x": 8,
-        "y": 54
+        "y": 67
       },
       "datasource": {
         "type": "prometheus",
@@ -1673,7 +2207,7 @@
       ]
     },
     {
-      "id": 28,
+      "id": 38,
       "type": "timeseries",
       "title": "Webhooks",
       "description": "Deliveries to the receivers of results and of news about queues.",
@@ -1681,7 +2215,7 @@
         "h": 9,
         "w": 8,
         "x": 16,
-        "y": 54
+        "y": 67
       },
       "datasource": {
         "type": "prometheus",
@@ -1758,7 +2292,7 @@
       ]
     },
     {
-      "id": 29,
+      "id": 39,
       "type": "timeseries",
       "title": "Schedules",
       "description": "What became of the slots of the recurring schedules. No task exists for a missed one.",
@@ -1766,7 +2300,7 @@
         "h": 9,
         "w": 8,
         "x": 0,
-        "y": 63
+        "y": 76
       },
       "datasource": {
         "type": "prometheus",
@@ -1903,7 +2437,7 @@
       ]
     },
     {
-      "id": 30,
+      "id": 40,
       "type": "timeseries",
       "title": "Delay of the schedules",
       "description": "How long after its slot a task was created. 95% were faster.",
@@ -1911,7 +2445,7 @@
         "h": 9,
         "w": 8,
         "x": 8,
-        "y": 63
+        "y": 76
       },
       "datasource": {
         "type": "prometheus",
@@ -1968,7 +2502,7 @@
       ]
     },
     {
-      "id": 31,
+      "id": 41,
       "type": "timeseries",
       "title": "Requests sent on to the leader",
       "description": "What came to a node that does not lead the shard, by how the leader answered.",
@@ -1976,7 +2510,7 @@
         "h": 9,
         "w": 8,
         "x": 16,
-        "y": 63
+        "y": 76
       },
       "datasource": {
         "type": "prometheus",
@@ -2022,7 +2556,7 @@
       ]
     },
     {
-      "id": 32,
+      "id": 42,
       "type": "row",
       "title": "Raft",
       "collapsed": false,
@@ -2030,12 +2564,12 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 72
+        "y": 85
       },
       "panels": []
     },
     {
-      "id": 33,
+      "id": 43,
       "type": "state-timeline",
       "title": "Who leads each shard",
       "description": "One line per shard and node. A leadership that moves often points to a slow disk, a busy machine or a bad network.",
@@ -2043,7 +2577,7 @@
         "h": 7,
         "w": 24,
         "x": 0,
-        "y": 73
+        "y": 86
       },
       "datasource": {
         "type": "prometheus",
@@ -2111,7 +2645,7 @@
       ]
     },
     {
-      "id": 34,
+      "id": 44,
       "type": "timeseries",
       "title": "Elections",
       "description": "How often the term of a shard changed within 5 minutes. A restart or an upgrade explains single ones.",
@@ -2119,7 +2653,7 @@
         "h": 9,
         "w": 8,
         "x": 0,
-        "y": 80
+        "y": 93
       },
       "datasource": {
         "type": "prometheus",
@@ -2167,7 +2701,7 @@
       ]
     },
     {
-      "id": 35,
+      "id": 45,
       "type": "timeseries",
       "title": "Silence of the leader",
       "description": "How long ago a node heard from the leader of a shard, for the longest of its shards.",
@@ -2175,7 +2709,7 @@
         "h": 9,
         "w": 8,
         "x": 8,
-        "y": 80
+        "y": 93
       },
       "datasource": {
         "type": "prometheus",
@@ -2221,7 +2755,7 @@
       ]
     },
     {
-      "id": 36,
+      "id": 46,
       "type": "timeseries",
       "title": "Behind the group",
       "description": "How long the group needed for the log entries that the store of a node lacks, for the shard where that is most. Up to the scrape interval is normal, because the nodes are not scraped at the same moment.",
@@ -2229,7 +2763,7 @@
         "h": 9,
         "w": 8,
         "x": 16,
-        "y": 80
+        "y": 93
       },
       "datasource": {
         "type": "prometheus",
@@ -2275,7 +2809,7 @@
       ]
     },
     {
-      "id": 37,
+      "id": 47,
       "type": "timeseries",
       "title": "Voters",
       "description": "A shard needs more than half of them to go on.",
@@ -2283,7 +2817,7 @@
         "h": 9,
         "w": 8,
         "x": 0,
-        "y": 89
+        "y": 102
       },
       "datasource": {
         "type": "prometheus",
@@ -2330,7 +2864,7 @@
       ]
     },
     {
-      "id": 38,
+      "id": 48,
       "type": "timeseries",
       "title": "Age of the last snapshot",
       "description": "A shard with few writes takes one rarely, so an old one alone is not a problem.",
@@ -2338,7 +2872,7 @@
         "h": 9,
         "w": 8,
         "x": 8,
-        "y": 89
+        "y": 102
       },
       "datasource": {
         "type": "prometheus",
@@ -2384,7 +2918,7 @@
       ]
     },
     {
-      "id": 39,
+      "id": 49,
       "type": "timeseries",
       "title": "Size of the snapshots",
       "description": "What the snapshots of all shards take on the data volume.",
@@ -2392,7 +2926,7 @@
         "h": 9,
         "w": 8,
         "x": 16,
-        "y": 89
+        "y": 102
       },
       "datasource": {
         "type": "prometheus",
@@ -2438,7 +2972,7 @@
       ]
     },
     {
-      "id": 40,
+      "id": 50,
       "type": "row",
       "title": "Storage and memory",
       "collapsed": false,
@@ -2446,12 +2980,12 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 98
+        "y": 111
       },
       "panels": []
     },
     {
-      "id": 41,
+      "id": 51,
       "type": "timeseries",
       "title": "Data volume",
       "description": "How full it is, and the threshold from which on the node refuses new tasks.",
@@ -2459,7 +2993,7 @@
         "h": 9,
         "w": 8,
         "x": 0,
-        "y": 99
+        "y": 112
       },
       "datasource": {
         "type": "prometheus",
@@ -2549,7 +3083,7 @@
       ]
     },
     {
-      "id": 42,
+      "id": 52,
       "type": "timeseries",
       "title": "Size of the stores",
       "description": "What the tasks of all shards take on the data volume.",
@@ -2557,7 +3091,7 @@
         "h": 9,
         "w": 8,
         "x": 8,
-        "y": 99
+        "y": 112
       },
       "datasource": {
         "type": "prometheus",
@@ -2603,7 +3137,7 @@
       ]
     },
     {
-      "id": 43,
+      "id": 53,
       "type": "timeseries",
       "title": "Time for a sync of the write-ahead log",
       "description": "The next sync starts ten times later than this one took, if that is longer than syncIntervalMs. A crash of the machine can take the writes since the last one.",
@@ -2611,7 +3145,7 @@
         "h": 9,
         "w": 8,
         "x": 16,
-        "y": 99
+        "y": 112
       },
       "datasource": {
         "type": "prometheus",
@@ -2713,7 +3247,7 @@
       ]
     },
     {
-      "id": 44,
+      "id": 54,
       "type": "timeseries",
       "title": "Sublevels of level 0",
       "description": "How many tables a read has to look at in the worst shard. Above 20 the disk does not keep up with the writes.",
@@ -2721,7 +3255,7 @@
         "h": 9,
         "w": 8,
         "x": 0,
-        "y": 108
+        "y": 121
       },
       "datasource": {
         "type": "prometheus",
@@ -2769,7 +3303,7 @@
       ]
     },
     {
-      "id": 45,
+      "id": 55,
       "type": "timeseries",
       "title": "Compaction debt",
       "description": "What the store still has to rewrite in the background.",
@@ -2777,7 +3311,7 @@
         "h": 9,
         "w": 8,
         "x": 8,
-        "y": 108
+        "y": 121
       },
       "datasource": {
         "type": "prometheus",
@@ -2823,7 +3357,7 @@
       ]
     },
     {
-      "id": 46,
+      "id": 56,
       "type": "timeseries",
       "title": "Memory in use",
       "description": "The live heap after a garbage collection. Close to the limit the server spends its time collecting.",
@@ -2831,7 +3365,7 @@
         "h": 9,
         "w": 8,
         "x": 16,
-        "y": 108
+        "y": 121
       },
       "datasource": {
         "type": "prometheus",
