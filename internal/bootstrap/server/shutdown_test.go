@@ -327,6 +327,11 @@ func (h heldWork) CreateTask(ctx context.Context, cmd domain.Command, payload st
 	return h.SchedulerService.CreateTask(ctx, cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, taskID, runAt, delaySeconds, tenantID)
 }
 
+func (h heldWork) CreateTasks(creates []coretask.Create) []coretask.Created {
+	h.gate.Wait()
+	return h.SchedulerService.CreateTasks(creates)
+}
+
 // TestShutdownWaitsForTheWorkOfAStream: a client stays connected, so a shutdown
 // cuts its stream when the time is up. What the stream has in progress still
 // uses the stores.

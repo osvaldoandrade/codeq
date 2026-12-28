@@ -94,7 +94,7 @@ func (f *fakeStream) acks() []*producerpb.CreateAck {
 func runStream(t *testing.T, claims *auth.Claims, events ...*producerpb.ProducerEvent) (*recordingCreator, *fakeStream) {
 	t.Helper()
 	creator := &recordingCreator{}
-	s := New(creator, tokenValidator{"tok": claims}, nil)
+	s := New(oneByOne{creator}, tokenValidator{"tok": claims}, nil)
 	all := append([]*producerpb.ProducerEvent{{Event: &producerpb.ProducerEvent_Hello{Hello: &producerpb.Hello{Token: "tok"}}}}, events...)
 	stream := &fakeStream{ctx: context.Background(), events: all}
 	if err := s.Stream(stream); err != nil {

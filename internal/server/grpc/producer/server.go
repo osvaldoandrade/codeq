@@ -1,7 +1,8 @@
 // Package producer implements the producer-facing streaming gRPC server.
 // Producers open a long-lived bidirectional stream, send Hello once to
 // authenticate, then pipeline CreateTask events. The server fans out to
-// SchedulerService.CreateTask and acks each event by seq once durable.
+// SchedulerService.CreateTask and acks each event by seq once durable. The
+// tasks of a CreateTaskBatch are created together (SchedulerService.CreateTasks).
 // This removes the per-call HTTP middleware tax that dominated CPU at
 // peak load after Phase 2 lifted the worker side.
 package producer
@@ -36,9 +37,12 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// TaskCreator is the one scheduler operation the producer stream needs.
+// TaskCreator is what the producer stream needs of the scheduler.
 type TaskCreator interface {
 	CreateTask(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, runAt time.Time, delaySeconds int, tenantID string) (*domain.Task, error)
+	// CreateTasks creates the tasks of a batch together. Each create has its own
+	// outcome.
+	CreateTasks(creates []coretask.Create) []coretask.Created
 }
 
 // Server hosts the ProducerStream service. One instance per codeq
@@ -291,27 +295,45 @@ func (s *Server) confirmed(ctx context.Context, sess *streamSession, ack *produc
 }
 
 // processCreate validates one CreateTask request, invokes the scheduler,
-// and returns the resulting CreateAck. Shared by handleCreate (single
-// ack) and handleCreateBatch (acks coalesced into CreateAckBatch).
+// and returns the resulting CreateAck.
 func (s *Server) processCreate(ctx context.Context, sess *streamSession, req *producerpb.CreateTask) *producerpb.CreateAck {
+	c, refusal := s.accept(ctx, sess, req)
+	if refusal != nil {
+		return refusal
+	}
+	task, err := s.Scheduler.CreateTask(c.Context, c.Command, c.Payload, c.Priority, c.Webhook, c.MaxAttempts, c.IdempotencyKey, c.DeduplicationKey, c.TaskID, c.RunAt, c.DelaySeconds, c.TenantID)
+	return s.ack(ctx, sess, req.Seq, task, err)
+}
+
+// accept returns what a CreateTask request, alone or in a batch, asks the scheduler
+// for, or the ack that refuses it.
+func (s *Server) accept(ctx context.Context, sess *streamSession, req *producerpb.CreateTask) (coretask.Create, *producerpb.CreateAck) {
 	if req == nil {
-		return refusedCreate(0, errNilRequest)
+		return coretask.Create{}, refusedCreate(0, errNilRequest)
 	}
 	if refusal := s.RateLimits.Take(ctx, ratelimit.CreateTask, sess.tenantID); refusal != nil {
-		return refusedCreate(req.Seq, refusal.Err())
+		return coretask.Create{}, refusedCreate(req.Seq, refusal.Err())
 	}
 	cmd := domain.Command(strings.TrimSpace(req.Command))
 	if !sess.grant.MayCreate(cmd) {
-		return s.reservedRefusal(sess, req.Seq, cmd)
+		return coretask.Create{}, s.reservedRefusal(sess, req.Seq, cmd)
 	}
 	if err := s.Limits.Body(int64(len(req.Payload))); err != nil {
-		return refusedCreate(req.Seq, domain.AsError(err))
+		return coretask.Create{}, refusedCreate(req.Seq, domain.AsError(err))
 	}
-	task, err := s.create(ctx, sess, cmd, req)
+	c, err := newCreate(ctx, sess, cmd, req)
 	if err != nil {
-		return refusedCreate(req.Seq, apierror.Stream(ctx, s.Logger, err, "route", streamRoute, "tenantId", sess.tenantID))
+		return coretask.Create{}, s.ack(ctx, sess, req.Seq, nil, err)
 	}
-	return &producerpb.CreateAck{Seq: req.Seq, Ok: true, TaskId: task.ID}
+	return c, nil
+}
+
+// ack says what became of a create that was accepted.
+func (s *Server) ack(ctx context.Context, sess *streamSession, seq uint64, task *domain.Task, err error) *producerpb.CreateAck {
+	if err != nil {
+		return refusedCreate(seq, apierror.Stream(ctx, s.Logger, err, "route", streamRoute, "tenantId", sess.tenantID))
+	}
+	return &producerpb.CreateAck{Seq: seq, Ok: true, TaskId: task.ID}
 }
 
 // refusedCreate is the ack of a create that failed. The text starts with the
@@ -320,24 +342,24 @@ func refusedCreate(seq uint64, e *domain.Error) *producerpb.CreateAck {
 	return &producerpb.CreateAck{Seq: seq, Code: e.Code, ErrorMessage: e.Error()}
 }
 
-// create validates what the scheduler does not see of a request and creates
-// its task.
-func (s *Server) create(ctx context.Context, sess *streamSession, cmd domain.Command, req *producerpb.CreateTask) (*domain.Task, error) {
+// newCreate returns what a request asks the scheduler for. It validates what the
+// scheduler does not see of the request.
+func newCreate(ctx context.Context, sess *streamSession, cmd domain.Command, req *producerpb.CreateTask) (coretask.Create, error) {
 	if !domain.ValidCommand(cmd) {
-		return nil, domain.ErrInvalidCommand
+		return coretask.Create{}, domain.ErrInvalidCommand
 	}
 	if req.DelaySeconds < 0 {
-		return nil, errInvalidDelay
+		return coretask.Create{}, errInvalidDelay
 	}
 	// NUL separates the components of a stored idempotency key; no client
 	// key may contain it, on any transport.
 	if !coretask.ValidIdempotencyKey(req.IdempotencyKey) {
-		return nil, errInvalidIdempotency
+		return coretask.Create{}, errInvalidIdempotency
 	}
 	var runAt time.Time
 	if req.RunAt != nil {
 		if req.RunAt.CheckValid() != nil {
-			return nil, errInvalidRunAt
+			return coretask.Create{}, errInvalidRunAt
 		}
 		runAt = req.RunAt.AsTime()
 	}
@@ -347,7 +369,7 @@ func (s *Server) create(ctx context.Context, sess *streamSession, cmd domain.Com
 	}
 	if req.ExpiresAt != nil {
 		if req.ExpiresAt.CheckValid() != nil {
-			return nil, errInvalidExpiresAt
+			return coretask.Create{}, errInvalidExpiresAt
 		}
 		ctx = domain.WithTaskExpiry(ctx, req.ExpiresAt.AsTime())
 	}
@@ -357,30 +379,20 @@ func (s *Server) create(ctx context.Context, sess *streamSession, cmd domain.Com
 	// A stream has no headers per create: these fields are the trace of the
 	// request that asked for this one.
 	ctx = tracing.ContextWithRemoteParent(ctx, req.TraceParent, req.TraceState)
-	return s.Scheduler.CreateTask(
-		ctx,
-		cmd,
-		payload,
-		int(req.Priority),
-		req.Webhook,
-		int(req.MaxAttempts),
+	return coretask.Create{
+		Context: ctx, Command: cmd, Payload: payload, Priority: int(req.Priority), Webhook: req.Webhook, MaxAttempts: int(req.MaxAttempts),
 		// The key is scoped by the tenant of the session, as on HTTP: two
 		// tenants can use the same client key (ADR 0018 rule 3).
-		coretask.TenantIdempotencyKey(sess.tenantID, req.IdempotencyKey),
-		req.DeduplicationKey,
-		req.TaskId,
-		runAt,
-		int(req.DelaySeconds),
-		sess.tenantID,
-	)
+		IdempotencyKey:   coretask.TenantIdempotencyKey(sess.tenantID, req.IdempotencyKey),
+		DeduplicationKey: req.DeduplicationKey, TaskID: req.TaskId,
+		RunAt: runAt, DelaySeconds: int(req.DelaySeconds), TenantID: sess.tenantID,
+	}, nil
 }
 
-// handleCreateBatch creates the tasks of one message one after another and
-// answers all of them with one CreateAckBatch. Their order is part of the
-// protocol: an ordered queue delivers the tasks of a concurrency key in the order
-// of their creation (ADR 0021). It is also cheaper than a goroutine for each task.
-// Those showed up in the profile with a stack each, and all of them waited for the
-// commit coalescer of the storage, which writes one after another anyway.
+// handleCreateBatch creates the tasks of one message together and answers all of
+// them with one CreateAckBatch. Their order is part of the protocol: an ordered
+// queue delivers the tasks of a concurrency key in the order of their creation
+// (ADR 0021), and that is the order of the message.
 func (s *Server) handleCreateBatch(ctx context.Context, sess *streamSession, req *producerpb.CreateTaskBatch) {
 	if req == nil || len(req.Tasks) == 0 {
 		return
@@ -425,14 +437,33 @@ func (s *Server) processBatch(ctx context.Context, sess *streamSession, tasks []
 		}
 		return acks
 	}
-	// Each task is a create of its own, with its own part of the message: one
-	// that was written keeps its ack whatever happens to the ones beside it,
-	// and those that wait for a majority share the round.
-	for i, t := range tasks {
-		item, _ := leadership.Part(ctx)
-		acks[i] = s.confirmed(item, sess, s.processCreate(item, sess, t))
-	}
+	s.createTogether(ctx, sess, tasks, acks)
 	return acks
+}
+
+// createTogether creates the tasks of a batch that nothing refuses as a whole, and
+// puts their acks into acks. Each task is a create of its own, with its own part of
+// the message: one that was written keeps its ack whatever happens to the ones
+// beside it, and those that wait for a majority share the round.
+func (s *Server) createTogether(ctx context.Context, sess *streamSession, tasks []*producerpb.CreateTask, acks []*producerpb.CreateAck) {
+	parts := make([]context.Context, len(tasks))
+	creates, items := make([]coretask.Create, 0, len(tasks)), make([]int, 0, len(tasks))
+	for i, t := range tasks {
+		parts[i], _ = leadership.Part(ctx)
+		c, refusal := s.accept(parts[i], sess, t)
+		if refusal != nil {
+			acks[i] = refusal
+			continue
+		}
+		creates, items = append(creates, c), append(items, i)
+	}
+	for n, created := range s.Scheduler.CreateTasks(creates) {
+		i := items[n]
+		acks[i] = s.ack(parts[i], sess, tasks[i].Seq, created.Task, created.Err)
+	}
+	for i, part := range parts {
+		acks[i] = s.confirmed(part, sess, acks[i])
+	}
 }
 
 // batchOverLimit refuses a batch with too many items or with too much payload.

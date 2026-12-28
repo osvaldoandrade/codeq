@@ -296,11 +296,12 @@ func (x *CreateTask) GetConcurrencyLimit() int32 {
 }
 
 // CreateTaskBatch is a producer pipelining N CreateTasks into a single
-// stream message. Server creates them one after another, in their order, with
-// one goroutine instead of one per CreateTask, and emits a single CreateAckBatch
-// covering every seq. The Pebble commit coalescer (Phase 1.1) merges
-// the resulting writes into fewer commits; combined with the reduced
-// gRPC framing this is the Phase 6 / Q3 batch path for producers.
+// stream message. Server creates them in their order, writes them together, with
+// one write for each shard, and emits a single CreateAckBatch covering every seq.
+// So a batch takes about as long as a single CreateTask. Each create has its own
+// ack: a refused one does not affect the others. When a write fails, the acks of
+// all its creates have the same code. This is the Phase 6 / Q3 batch path for
+// producers.
 type CreateTaskBatch struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Tasks         []*CreateTask          `protobuf:"bytes,1,rep,name=tasks,proto3" json:"tasks,omitempty"`

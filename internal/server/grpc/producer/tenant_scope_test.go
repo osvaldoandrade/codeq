@@ -23,7 +23,7 @@ func (r *keyRecorder) CreateTask(_ context.Context, cmd domain.Command, _ string
 
 func TestStreamCreateScopesTheIdempotencyKeyByTenant(t *testing.T) {
 	rec := &keyRecorder{}
-	srv := New(rec, nil, nil)
+	srv := New(oneByOne{rec}, nil, nil)
 	ctx := context.Background()
 	create := func(seq uint64, key string) *producerpb.CreateTask {
 		return &producerpb.CreateTask{Seq: seq, Command: "render", Payload: []byte(`1`), IdempotencyKey: key}

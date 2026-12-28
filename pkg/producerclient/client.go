@@ -505,8 +505,11 @@ func (s *Session) Produce(ctx context.Context, req CreateRequest) (string, error
 //
 // Compared to N concurrent Produce calls: one stream Send (vs N), one
 // goroutine on the server (vs N event handlers), one CreateAckBatch on the
-// wire (vs N CreateAcks). The server creates the tasks one after another in
-// the order of reqs.
+// wire (vs N CreateAcks). The server creates the tasks in the order of reqs and
+// writes them together, so a batch takes about as long as a single Produce. When
+// that write fails, every task in it has the same Err. After
+// domain.ErrOutcomeUnknown each of them may have been created: send it again only
+// with the same TaskID or IdempotencyKey.
 func (s *Session) ProduceBatch(ctx context.Context, reqs []CreateRequest) ([]BatchResult, error) {
 	if len(reqs) == 0 {
 		return nil, nil

@@ -70,6 +70,14 @@ func (m *mockSchedulerService) CreateTask(ctx context.Context, cmd domain.Comman
 	return &domain.Task{ID: "task-1", Command: cmd, Status: domain.StatusPending}, nil
 }
 
+func (m *mockSchedulerService) CreateTasks(creates []coretask.Create) []coretask.Created {
+	out := make([]coretask.Created, len(creates))
+	for i, c := range creates {
+		out[i].Task, out[i].Err = m.CreateTask(c.Context, c.Command, c.Payload, c.Priority, c.Webhook, c.MaxAttempts, c.IdempotencyKey, c.DeduplicationKey, c.TaskID, c.RunAt, c.DelaySeconds, c.TenantID)
+	}
+	return out
+}
+
 func (m *mockSchedulerService) ClaimTask(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, waitSeconds int, tenantID string) (*domain.Task, bool, error) {
 	if m.claimFunc != nil {
 		return m.claimFunc(ctx, workerID, commands, leaseSeconds, waitSeconds, tenantID)
@@ -364,6 +372,64 @@ func TestBatchCreateTask_PartialFailure(t *testing.T) {
 		if got.Error != want[i].Code || got.Message != want[i].Message || got.Task != nil {
 			t.Errorf("result %d: %+v; want the code and the message of %v", i, got, want[i])
 		}
+	}
+}
+
+// batchRecorder is a scheduler that remembers the batches it gets.
+type batchRecorder struct{ batches [][]coretask.Create }
+
+func (r *batchRecorder) CreateTasks(creates []coretask.Create) []coretask.Created {
+	r.batches = append(r.batches, creates)
+	out := make([]coretask.Created, len(creates))
+	for i, c := range creates {
+		if c.Command == "TAKEN" {
+			out[i].Err = domain.ErrTaskIDConflict
+			continue
+		}
+		out[i].Task = &domain.Task{ID: "made of " + c.Payload, Command: c.Command}
+	}
+	return out
+}
+
+// The scheduler gets the valid items of a request in one call and in their order,
+// because it writes with one commit what comes in one call. Each outcome goes back to
+// its own item.
+func TestBatchCreateTask_GoesToTheSchedulerAtOnce(t *testing.T) {
+	svc := &batchRecorder{}
+	ctx, rec := newTestContext(t, jsonBody(t, map[string]any{"tasks": []map[string]any{
+		{"command": "CMD", "payload": 1, "delaySeconds": -1},
+		{"command": "CMD", "payload": 2},
+		{"command": "TAKEN", "payload": 3},
+		{"command": "not a command", "payload": 4},
+		{"command": "CMD", "payload": 5},
+	}}))
+	NewBatchCreateTaskController(svc, testLimits).Handle(ctx)
+
+	if len(svc.batches) != 1 {
+		t.Fatalf("the scheduler got %d batches, want one", len(svc.batches))
+	}
+	payloads := make([]string, len(svc.batches[0]))
+	for i, c := range svc.batches[0] {
+		payloads[i] = c.Payload
+	}
+	if want := []string{"2", "3", "5"}; !slices.Equal(payloads, want) {
+		t.Errorf("the scheduler got the items %q, want %q", payloads, want)
+	}
+	var resp struct {
+		Results []batchCreateResult `json:"results"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("%d %s: %v", rec.Code, rec.Body.String(), err)
+	}
+	got := make([]string, len(resp.Results))
+	for i, result := range resp.Results {
+		if got[i] = result.Error; result.Task != nil {
+			got[i] += result.Task.ID
+		}
+	}
+	want := []string{errInvalidDelay.Code, "made of 2", domain.ErrTaskIDConflict.Code, domain.ErrInvalidCommand.Code, "made of 5"}
+	if !slices.Equal(got, want) {
+		t.Errorf("the items got %q, want %q", got, want)
 	}
 }
 

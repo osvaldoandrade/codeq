@@ -22,7 +22,7 @@ func (r *deferralRecorder) CreateTask(ctx context.Context, _ domain.Command, _ s
 // does not leave its bound to the next.
 func TestStreamCreatePassesMaxDeferrals(t *testing.T) {
 	rec := &deferralRecorder{}
-	srv, sess := New(rec, nil, nil), &streamSession{tenantID: "tenant-a"}
+	srv, sess := New(oneByOne{rec}, nil, nil), &streamSession{tenantID: "tenant-a"}
 	create := func(maxDeferrals int32) *producerpb.CreateTask {
 		return &producerpb.CreateTask{Command: "render", Payload: []byte(`1`), MaxDeferrals: maxDeferrals}
 	}

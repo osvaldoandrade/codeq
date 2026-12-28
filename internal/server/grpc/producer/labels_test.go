@@ -31,7 +31,7 @@ func (r *labelRecorder) CreateTask(ctx context.Context, _ domain.Command, _ stri
 func TestStreamCreatePassesMetadataAndTraceContext(t *testing.T) {
 	spans.Discard(t)
 	rec := &labelRecorder{}
-	srv, sess := New(rec, nil, nil), &streamSession{tenantID: "tenant-a"}
+	srv, sess := New(oneByOne{rec}, nil, nil), &streamSession{tenantID: "tenant-a"}
 	owner := map[string]string{"owner": "billing"}
 	create := func(metadata map[string]string, parent, state string) *producerpb.CreateTask {
 		return &producerpb.CreateTask{Command: "render", Payload: []byte(`1`), Metadata: metadata, TraceParent: parent, TraceState: state}
