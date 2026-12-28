@@ -204,6 +204,11 @@ much less for each write than a quiet one
   it. Keep `raft.heartbeatMS` and `raft.electionMS` (1000 each, unless you set
   them) far above the time a sync takes. With 50 a busy disk can be too slow to
   elect a leader.
+- A node can fall behind when its disk syncs more slowly than the others commit,
+  for example next to nodes that do not sync. It takes in at most 64 entries of the
+  Raft log with each sync, and an entry holds the writes that went together. When
+  the cluster then needs this node for a majority, writes wait until it has caught
+  up. A node that was away catches up at the same pace.
 - A node with more shards than processors can be slow although its processors are
   idle: the syncs of its stores occupy the threads that run its code. A higher
   `GOMAXPROCS` helps ([several shards](performance.md#several-shards)).

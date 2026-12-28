@@ -3,6 +3,7 @@ package raft
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -203,6 +204,9 @@ type diskNode struct {
 	durable  bool
 	memTable uint64
 	snaps    *memSnapshots
+	// together is how many entries the state machine gets at once, at most. 0
+	// is 64, as with Raft.
+	together int
 
 	store   *storeopen.Store
 	logs    *logStore
@@ -289,17 +293,22 @@ func (n *diskNode) append(t *testing.T, entries ...*hraft.Log) {
 // the log, up to and including index.
 func (n *diskNode) commit(t *testing.T, index uint64) {
 	t.Helper()
-	for i := n.handed + 1; i <= index; i++ {
-		var entry hraft.Log
-		if err := n.logs.GetLog(i, &entry); err != nil {
-			t.Fatalf("log entry %d: %v", i, err)
+	for n.handed < index {
+		var entries []*hraft.Log
+		for n.handed < index && len(entries) < cmp.Or(n.together, 64) {
+			n.handed++
+			entry := new(hraft.Log)
+			if err := n.logs.GetLog(n.handed, entry); err != nil {
+				t.Fatalf("log entry %d: %v", n.handed, err)
+			}
+			if entry.Type == hraft.LogCommand { // Raft keeps the others from the state machine
+				entries = append(entries, entry)
+			}
 		}
-		n.handed = i
-		if entry.Type != hraft.LogCommand {
-			continue // Raft keeps these from the state machine
-		}
-		if res := n.fsm.Apply(&entry); res != nil {
-			t.Fatalf("apply %d: %v", i, res)
+		for i, response := range n.fsm.ApplyBatch(entries) {
+			if response != nil {
+				t.Fatalf("apply %d: %v", entries[i].Index, response)
+			}
 		}
 	}
 	n.requireHolds(t, n.handed)
@@ -1137,7 +1146,8 @@ func (d *crashDisk) restart() {
 // and installs a snapshot from the leader. At each point the next start must
 // either refuse the record, or find exactly the state the record names and
 // the log up to it. Then the voter catches up and must end like one that
-// never crashed.
+// never crashed. The state machine gets the entries one by one or several at
+// once.
 //
 // With fsyncOnCommit every write is a sync. Without it the store keeps what
 // Pebble flushed or rotated, a different cut of the same sequence of writes,
@@ -1179,19 +1189,22 @@ func TestRecordIsNeverAheadOfTheState(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		durable bool
-		entries int // at how many entries starts must resume for the test to mean something
+		durable  bool
+		together int
+		entries  int // at how many entries starts must resume for the test to mean something
 	}{
-		{durable: true, entries: 15}, // power is lost at every write
+		{durable: true, together: 1, entries: 15}, // power is lost at every write
+		{durable: true, together: 4, entries: 5},
 		// Power is lost where Pebble happens to sync: after a clean stop, and
 		// when it rotates its log.
-		{durable: false, entries: 3},
+		{durable: false, together: 1, entries: 3},
+		{durable: false, together: 4, entries: 3},
 	} {
-		t.Run(fmt.Sprintf("fsyncOnCommit=%v", tc.durable), func(t *testing.T) {
+		t.Run(fmt.Sprintf("fsyncOnCommit=%v, %d together", tc.durable, tc.together), func(t *testing.T) {
 			resumed, replayed, finished := map[uint64]int{}, 0, false
 			for stopAt := 0; !finished; stopAt++ {
 				disk := newCrashDisk(t)
-				n := &diskNode{fs: disk, durable: tc.durable, memTable: 64 << 10, snaps: &memSnapshots{}}
+				n := &diskNode{fs: disk, durable: tc.durable, memTable: 64 << 10, snaps: &memSnapshots{}, together: tc.together}
 				kept := n.snaps
 				disk.stopAt, disk.onStop = stopAt, func() { kept = n.snaps.clone() }
 				run(t, n)
@@ -1266,17 +1279,28 @@ func catchUp(t *testing.T, n *diskNode, h history) {
 }
 
 // A killed process leaves the write-ahead log cut at any byte, not only at a
-// sync. The record and the state are one batch there: no cut separates them.
+// sync. The record and the state are one batch there: no cut separates them,
+// nor the entries that were applied together.
 func TestRecordAndStateSurviveACutAtAnyByte(t *testing.T) {
+	for _, together := range []uint64{1, 5} {
+		t.Run(fmt.Sprintf("%d together", together), func(t *testing.T) { cutAtEveryByte(t, together) })
+	}
+}
+
+func cutAtEveryByte(t *testing.T, together uint64) {
+	t.Helper()
 	h := history{}.extend(1, 30).extend(2, 30)
 	n := newDiskNode(t, false)
 	n.append(t, h[:20]...)
 	n.commit(t, 20)
 	n.reopen(t) // the entries after this are in the newest write-ahead log
 	n.begin(t)
-	for index := uint64(21); index <= 60; index++ {
-		n.append(t, h[index-1])
+	n.commit(t, 20)
+	commits := []uint64{0, 20} // where a start can resume
+	for index := 20 + together; index <= 60; index += together {
+		n.append(t, h[index-together:index]...)
 		n.commit(t, index)
+		commits = append(commits, h.lastWrite(index))
 	}
 	// Everything written so far reaches the file with the next sync.
 	if err := n.store.DB().LogData([]byte("fence"), pebbledb.Sync); err != nil {
@@ -1297,15 +1321,26 @@ func TestRecordAndStateSurviveACutAtAnyByte(t *testing.T) {
 		if m.at.Resumed != 0 {
 			requireRecordHolds(t, m, h, when)
 		}
+		if !slices.Contains(commits, m.at.Resumed) {
+			t.Fatalf("%s: resumed after entry %d, in the middle of entries applied together: %v", when, m.at.Resumed, commits)
+		}
 		opened[m.at.Resumed]++
 		catchUp(t, m, h)
 		requireState(t, m.store.DB(), h.after(t, 60), when+", caught up")
 		m.close(t)
 	}
 	n.close(t)
-	if len(opened) < 30 {
-		t.Fatalf("the cuts resumed at only %d different entries: %v", len(opened), opened)
+	if want := int(30 / together); len(opened) < want {
+		t.Fatalf("the cuts resumed at only %d different entries, want %d: %v", len(opened), want, opened)
 	}
+}
+
+// lastWrite is the last entry up to index that carries writes, 0 without one.
+func (h history) lastWrite(index uint64) uint64 {
+	for index > 0 && !hasWrites(h[index-1]) {
+		index--
+	}
+	return index
 }
 
 func newestLog(t *testing.T, fs vfs.FS) string {

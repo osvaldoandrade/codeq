@@ -103,6 +103,12 @@ version never goes down.
    version 3 on they do not, if you
    [move the leadership away](cluster-operations.md#move-the-leadership) before you
    stop it.
+
+   Under load, also wait until the new node has caught up, which `/readyz` does
+   not tell: ask the new node itself for a task that was just created, with
+   `GET /v1/codeq/tasks/<id>`. It answers `404` until it has the task. With
+   several shards, ask for several tasks. When the next node goes down before
+   that, writes can wait until the new one has caught up.
 5. When the last node runs the new release, the version rises within seconds,
    as far as the pin allows. Each node logs `cluster version raised` with the
    features that are on now.
@@ -111,8 +117,9 @@ version never goes down.
    last pinned node is gone. **From then on you cannot go back.**
 
 With the [Helm chart](../helm/codeq/README.md#upgrades), `helm upgrade` is step 4:
-it replaces one pod after the other and waits until each is ready. The addresses
-of step 2 are there already, and the pin of step 3 goes into `extraEnv`.
+it replaces one pod after the other and waits until each is ready. It does not wait
+until a pod has caught up, so upgrade when there is little load. The addresses of
+step 2 are there already, and the pin of step 3 goes into `extraEnv`.
 
 A pin on a single node is enough to hold the whole cluster. It never lowers a
 version: a pin below the version the cluster has reached is reported in the log
