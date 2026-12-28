@@ -298,15 +298,21 @@ func (u *upgrade) leadFrom(binary string) bool {
 	return false
 }
 
+// with calls do, which starts a node that is down, while the node has another binary.
+func (c *Cluster) with(id, binary string, do func() error) error {
+	n := c.nodes[id]
+	own := n.binary
+	n.binary = binary
+	defer func() { n.binary = own }()
+	return do()
+}
+
 // refuses requires that a node that is down does not start with another binary on its
 // data directory, for the reason given.
 func (c *Cluster) refuses(id, binary, reason string) error {
 	n := c.nodes[id]
 	n.mark("start with %s, which has to refuse the data directory", binary)
-	own := n.binary
-	n.binary = binary
-	defer func() { n.binary = own }()
-	if err := n.start(); err != nil {
+	if err := c.with(id, binary, n.start); err != nil {
 		return err
 	}
 	n.mu.Lock()
@@ -652,10 +658,32 @@ func TestUpgrade_BackFromTheRaiseWithABackup(t *testing.T) {
 	})
 }
 
+// waitsEmpty reports whether a release knows the directory of a node that has begun empty
+// and is no member yet (datadir.Joining), and waits on it as this build does. A release
+// before v0.8.0 would take part at once, so it has to refuse the directory.
+func waitsEmpty(version string) bool {
+	var minor int
+	n, _ := fmt.Sscanf(version, "v0.%d.", &minor)
+	return n == 0 || minor >= 8
+}
+
+// goBackEmpty starts a node that waits to be added with the previous release on its
+// directory, and then with its own binary again.
+func (u *upgrade) goBackEmpty(id string) error {
+	if err := u.cluster.Kill(id); err != nil {
+		return err
+	}
+	if !waitsEmpty(previous.version) {
+		return errors.Join(u.cluster.refuses(id, u.previous, "has data format 2"), u.cluster.StartOutside(id))
+	}
+	return errors.Join(u.cluster.with(id, u.previous, func() error {
+		return errors.Join(u.cluster.StartOutside(id), u.cluster.Kill(id))
+	}), u.cluster.StartOutside(id))
+}
+
 // A node loses its disk while the upgrade is half done. With this build it waits to be
-// added, and the commands for that need the next cluster version. The version rises
-// although the node waits. The previous release would take part at once, so it does not
-// start on the directory of a node that waits.
+// added, and the commands for that need cluster version 3. The version rises although
+// the node waits. With the previous release it must not take part at once either.
 func TestUpgrade_LoseDisk(t *testing.T) {
 	runUpgrade(t, []string{commandTick}, nil, func(u *upgrade) {
 		if u.start == 0 {
@@ -671,9 +699,7 @@ func TestUpgrade_LoseDisk(t *testing.T) {
 			!u.replace(last, u.current) || !u.awaitVersionOn([]string{first, last}, clusterversion.Build().Max) {
 			return
 		}
-		if !u.inject("go back", lost, true, func() error {
-			return errors.Join(u.cluster.Kill(lost), u.cluster.refuses(lost, u.previous, "has data format 2"), u.cluster.StartOutside(lost))
-		}) || !u.settle("go back "+lost) {
+		if !u.inject("go back", lost, true, func() error { return u.goBackEmpty(lost) }) || !u.settle("go back "+lost) {
 			return
 		}
 		if u.giveBack(lost) && u.awaitVersion(clusterversion.Build().Max) && u.createTheRest() {
@@ -682,10 +708,11 @@ func TestUpgrade_LoseDisk(t *testing.T) {
 	})
 }
 
-// Only the first store of a directory says that a node has begun empty and is no member
-// yet (datadir.Joining), and a release opens one store after the other. So the previous
-// one has to refuse the directory at the first store, before it changes any of the
-// others: for a node that waits to be added, and for one that still asks. This build goes
+// A node that has begun empty goes back to the previous release: one that waits to be
+// added, and one that still asks. The previous release has to do the same on that
+// directory, or to refuse it. Only the first store says what the node is
+// (datadir.Joining), and a release opens one store after the other. So one that refuses
+// has to do it at the first store, before it changes any of the others. This build goes
 // on with the directory afterwards.
 func TestUpgrade_GoBackWithoutData(t *testing.T) {
 	version, previous := previousRelease(t)
@@ -726,13 +753,19 @@ func TestUpgrade_GoBackWithoutData(t *testing.T) {
 		must(c.awaitReason(lost, tc.reason))
 		must(c.Kill(lost))
 
-		before, err := otherStores(data, shards)
-		must(err)
-		must(c.refuses(lost, previous, datadir.ShardPath(data, shards, 0)+" has data format 2"))
-		after, err := otherStores(data, shards)
-		must(err)
-		if len(before) == 0 || !maps.Equal(before, after) {
-			t.Errorf("%s has changed a store after the first one of a node that %s: %d files before, %d after", version, tc.reason, len(before), len(after))
+		if waitsEmpty(version) {
+			must(c.with(lost, previous, func() error {
+				return errors.Join(c.nodes[lost].start(), c.awaitReason(lost, tc.reason), c.Kill(lost))
+			}))
+		} else {
+			before, err := otherStores(data, shards)
+			must(err)
+			must(c.refuses(lost, previous, datadir.ShardPath(data, shards, 0)+" has data format 2"))
+			after, err := otherStores(data, shards)
+			must(err)
+			if len(before) == 0 || !maps.Equal(before, after) {
+				t.Errorf("%s has changed a store after the first one of a node that %s: %d files before, %d after", version, tc.reason, len(before), len(after))
+			}
 		}
 		must(c.nodes[lost].start())
 		must(c.awaitReason(lost, tc.reason))
