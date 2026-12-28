@@ -388,6 +388,9 @@ func (w *formerWorld) askAll(probes []probe) []answer {
 // TestAFormerLeaderAnswersNothingFromItsStore is the deterministic half of
 // #884. The scenario TestChaos_PauseLeader stops the process of a real leader.
 func TestAFormerLeaderAnswersNothingFromItsStore(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	c := startFormerCluster(t)
 	w := c.prepare()
 

@@ -22,6 +22,9 @@ import (
 // task. The task goes its way. Once the last member is upgraded, every node takes
 // the same cancel.
 func TestCancellationOpensWithTheLastUpgradedMember(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	c, old, upgraded := startBehindAnOldLeader(t)
 	on := newFinishedClient(t, "").at
 	const id, command, cancel = "unwanted", "UPGRADE_CANCEL", "/tasks/unwanted/cancel"

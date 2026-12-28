@@ -188,6 +188,9 @@ func TestSchedulesV2WaitForTheirClusterVersion(t *testing.T) {
 // for: the 404 of that leader would say that there is no such schedule. Once the
 // last member is upgraded, every node takes the run.
 func TestAManualRunWaitsForTheLastUpgradedMember(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	c, old, upgraded := startBehindAnOldLeader(t)
 	send := func(n *versionNode, method, path string, body any) (int, string) {
 		t.Helper()

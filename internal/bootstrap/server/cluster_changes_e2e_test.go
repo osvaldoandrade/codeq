@@ -616,6 +616,9 @@ func rawJSON(client *http.Client, method, url string, body any) (int, string) {
 // which is what it answers from. Until the store holds what the cluster had when
 // the node was added, the node has no vote and serves nobody.
 func TestANewMemberServesOnceItsStoreIsThere(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	const id = "node-4"
 	var store hold.Gate
 	raftBeforeApply = func(node string, _ uint64) {
@@ -732,6 +735,9 @@ func TestTheNodesGetOtherHTTPAddresses(t *testing.T) {
 
 // Nodes that do not fit are refused before anything changes.
 func TestNodesThatCannotJoin(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	c := newMemberCluster(t, 2, nil)
 	other := newMemberCluster(t, 2, nil)
 	waits := c.newcomer("node-4", nil)

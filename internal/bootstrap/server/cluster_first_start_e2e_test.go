@@ -331,6 +331,9 @@ func TestANodeThatStillAsksCanBeAdded(t *testing.T) {
 // take the place of the task. A node of this release knows that it is a cluster of its
 // own. One of a release that knows no clusters has only its task.
 func TestANodeWithTasksOfItsOwnDoesNotJoin(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	var (
 		own     *membership.OwnDataError
 		foreign *clusterversion.ForeignClusterError

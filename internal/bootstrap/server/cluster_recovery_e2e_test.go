@@ -21,6 +21,9 @@ import (
 // them. The third is told to go on alone when it starts the next time. It has
 // every task, and the cluster grows again from there.
 func TestAClusterGoesOnWithoutItsQuorum(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	c := newMemberCluster(t, 2, nil)
 	one, two, three := c.nodes[0], c.nodes[1], c.nodes[2]
 	l := startWorkload(t, c.nodes...)

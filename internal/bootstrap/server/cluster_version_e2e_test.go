@@ -260,6 +260,9 @@ func pinAt(v int) func(*config.Config) {
 // one member runs the previous release, and rises by itself when the last one
 // arrives. The catalogs open with it.
 func TestTheClusterVersionRisesOnceEveryMemberReportsTheNewBuild(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	c := newVersionCluster(t)
 	one, two, three := c.nodes[0], c.nodes[1], c.nodes[2]
 	// The bootstrap node starts last, so that its peers listen already.
@@ -372,6 +375,9 @@ func TestAPinOnOneMemberHoldsTheClusterVersion(t *testing.T) {
 // that has seen the raise, and not on an empty one, where it learns of the
 // raise from the leader.
 func TestAnOlderBuildCannotJoinARaisedCluster(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	c := newVersionCluster(t)
 	c.start(c.nodes[1], current, nil)
 	c.start(c.nodes[2], current, nil)

@@ -376,6 +376,9 @@ func TestRaftFinishedTasksSurviveALeaderChange(t *testing.T) {
 // stores them, and the new states answer what the cluster waits for. Once that
 // member is upgraded, the index and the log start by themselves.
 func TestRaftFinishedTasksStartWithTheClusterVersion(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	cluster := newVersionCluster(t)
 	last := cluster.nodes[2]
 	cluster.start(cluster.nodes[1], current, nil)

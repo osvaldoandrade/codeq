@@ -350,7 +350,9 @@ func TestReadyIdleForOverAMinuteGetsATask(t *testing.T) {
 	if testing.Short() {
 		t.Skip("idles for 65 seconds; run without -short")
 	}
-	t.Parallel()
+	if idlesInOwnProcess(t) {
+		return
+	}
 	s := startWakeupServer(t, 1)
 	single, batch := s.openStream(t), s.openStream(t)
 	single.ready(t, 1)

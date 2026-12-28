@@ -300,6 +300,9 @@ func TestRaftDeadLettersAreCopiedOnceAcrossALeaderChange(t *testing.T) {
 // before, topics are what that release accepts, and what they say changes
 // nothing. Once the member is upgraded, the same topics apply by themselves.
 func TestRaftPoliciesStartWithTheClusterVersion(t *testing.T) {
+	if inOwnProcess(t) {
+		return
+	}
 	cluster := newVersionCluster(t)
 	cluster.allowed = []string{"priorityTiers"} // the release before takes a 10
 	last := cluster.nodes[2]
