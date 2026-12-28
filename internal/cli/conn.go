@@ -42,8 +42,8 @@ type conn struct {
 	// doubt says how to find out whether the server has done what the command asked for.
 	// It is for a change whose answer got lost.
 	doubt string
-	// doing is what somebody at a terminal sees while the command waits.
-	doing string
+	// doing returns what somebody at a terminal sees while the command waits.
+	doing func() string
 	// persistent says that the command goes on although nobody answers for a while.
 	persistent bool
 	// finish ends what belongs to the call that is under way.
@@ -79,7 +79,7 @@ func (a *app) connect(cmd *cobra.Command) (*conn, error) {
 	}
 	c := &conn{
 		app: a, cmd: cmd, stdout: cmd.OutOrStdout(), stderr: cmd.ErrOrStderr(),
-		format: formatOf(cmd), token: token, doing: "Waiting for the server",
+		format: formatOf(cmd), token: token, doing: func() string { return "Waiting for the server" },
 	}
 	c.wire = &wire{
 		next: transport,
@@ -114,13 +114,18 @@ func (c *conn) close() {
 	_ = c.api.Close()
 }
 
-// overdue is why a call has ended that took too long.
-type overdue struct{ limit time.Duration }
+// overdue is why a call has ended that took too long. missed is what it did not do in time.
+type overdue struct {
+	missed string
+	limit  time.Duration
+}
 
-func (e *overdue) Error() string { return fmt.Sprintf("not finished within %v", e.limit) }
+func (e *overdue) Error() string { return fmt.Sprintf("not %s within %v", e.missed, e.limit) }
 
-// Is lets the error match context.DeadlineExceeded.
-func (e *overdue) Is(target error) bool { return target == context.DeadlineExceeded }
+// Is lets the error match both ends of a context, because it is the reason of either.
+func (e *overdue) Is(target error) bool {
+	return target == context.DeadlineExceeded || target == context.Canceled
+}
 
 // errNobody is why a call has ended that found no server.
 var errNobody = errors.New("no server answers")
@@ -128,9 +133,14 @@ var errNobody = errors.New("no server answers")
 // within returns the context of the next call. It ends after limit, and when nobody
 // answers.
 func (c *conn) within(limit time.Duration) context.Context {
+	return c.next(context.WithTimeoutCause(c.cmd.Context(), limit, &overdue{"finished", limit}))
+}
+
+// next begins a call. It returns the context of that, which ends with parent and when nobody
+// answers. end is called once the call has returned.
+func (c *conn) next(parent context.Context, end func()) context.Context {
 	c.settled()
-	timed, end := context.WithTimeoutCause(c.cmd.Context(), limit, &overdue{limit})
-	ctx, giveUp := context.WithCancelCause(timed)
+	ctx, giveUp := context.WithCancelCause(parent)
 	c.wire.begin(func() {
 		if !c.persistent {
 			giveUp(errNobody)
@@ -161,8 +171,9 @@ func (c *conn) show() {
 	if c.stderr != io.Writer(os.Stderr) {
 		return
 	}
+	doing := c.doing
 	c.turn = spinner.New(spinner.CharSets[14], 120*time.Millisecond, spinner.WithWriterFile(os.Stderr))
-	c.turn.Suffix = " " + c.doing
+	c.turn.PreUpdate = func(turn *spinner.Spinner) { turn.Suffix = " " + doing() }
 	c.turn.Start() // it shows nothing where there is no terminal
 }
 

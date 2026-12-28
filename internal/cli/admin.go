@@ -13,39 +13,33 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 
 	"github.com/osvaldoandrade/codeq/internal/archive"
 )
 
 // adminCmd has the commands that concern a whole installation.
-func adminCmd(baseURL, producerToken, workerToken *string, admin *bool, security *tlsSettings) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "admin",
-		Short: "Backup of an installation",
-	}
-	cmd.AddCommand(adminBackupCmd(func() (*backupSource, error) {
-		token := producerAuthToken(*producerToken, *workerToken)
-		if token == "" {
-			return nil, errors.New("token is required (run `codeq auth login` or set token)")
-		}
-		c, err := newClient(*baseURL, *producerToken, *workerToken, *admin, security)
-		if err != nil {
-			return nil, err
-		}
-		return &backupSource{client: c, token: token, begin: backupBegins, idle: backupPauses}, nil
-	}))
-	return cmd
+func (a *app) adminCmd() *cobra.Command {
+	return group(&cobra.Command{Use: "admin", Short: "Backup of an installation"}, a.adminBackupCmd())
 }
 
 // standardOutput stands for the standard output where a file is named.
 const standardOutput = "-"
 
-func adminBackupCmd(connect func() (*backupSource, error)) *cobra.Command {
+func (a *app) adminBackupCmd() *cobra.Command {
 	var (
 		output, verify string
 		force          bool
 	)
+	take := a.online(func(c *conn, _ []string) error {
+		if output == standardOutput {
+			return c.printBackup()
+		}
+		m, err := c.saveBackup(output, force)
+		if err != nil {
+			return err
+		}
+		return describeBackup(c.stdout, output, m)
+	})
 	cmd := &cobra.Command{
 		Use:   "backup",
 		Short: "Take a backup of a running cluster, or check one",
@@ -60,24 +54,14 @@ func adminBackupCmd(connect func() (*backupSource, error)) *cobra.Command {
 			"codeq admin backup -o - | gpg --encrypt --recipient ops@example.com > codeq.tar.gpg\n" +
 			"codeq admin backup --verify codeq.tar",
 		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			if verify != "" {
 				return checkBackup(ctx, cmd.OutOrStdout(), verify)
 			}
-			source, err := connect()
-			if err != nil {
-				return err
-			}
-			if output == standardOutput {
-				return passBackupOn(ctx, source, cmd.OutOrStdout(), cmd.ErrOrStderr())
-			}
-			m, err := saveBackup(ctx, source, output, force)
-			if err != nil {
-				return err
-			}
-			return describeBackup(cmd.OutOrStdout(), output, m)
+			cmd.SetContext(ctx)
+			return take(cmd, args)
 		},
 	}
 	cmd.Flags().StringVarP(&output, "output", "o", "", "File to write the backup to, or - for the standard output")
@@ -103,30 +87,17 @@ func checkBackup(ctx context.Context, out io.Writer, path string) error {
 	return describeBackup(out, path, m)
 }
 
-// passBackupOn writes the backup to out while it arrives, and checks it on the
-// way. Whoever reads out has all of it before the check ends, so the exit status
-// of the command belongs to the backup.
-func passBackupOn(ctx context.Context, source *backupSource, out, messages io.Writer) error {
-	if file, ok := out.(*os.File); ok && term.IsTerminal(int(file.Fd())) {
+// printBackup writes a backup to the standard output. Whoever reads that has all of it
+// before the check ends, so the exit status of the command belongs to the backup.
+func (c *conn) printBackup() error {
+	if terminal(c.stdout) != nil {
 		return errors.New("a backup is nothing for a terminal: name a file, or send the output to a program")
 	}
-	backup, err := source.open(ctx)
+	m, err := c.passOn(c.stdout)
 	if err != nil {
 		return err
 	}
-	passed := io.TeeReader(backup, out)
-	m, err := archive.Verify(ctx, passed)
-	if err == nil {
-		// The backup is complete, and the connection ends as it should.
-		_, err = io.Copy(io.Discard, passed)
-	}
-	if err := errors.Join(err, backup.Close()); err != nil {
-		if backup.failure != nil {
-			return backup.failure
-		}
-		return err
-	}
-	return describeBackup(messages, "standard output", m)
+	return describeBackup(c.stderr, "standard output", m)
 }
 
 // describeBackup says what a backup holds.

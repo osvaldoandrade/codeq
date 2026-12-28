@@ -66,7 +66,7 @@ func newRootCmd() (*cobra.Command, *app) {
 	root.AddCommand(
 		a.taskCmd(), a.queueCmd(), a.dlqCmd(), a.callbackCmd(),
 		a.topicCmd(), a.scheduleCmd(), a.applyCmd(),
-		a.auditCmd(), a.clusterCmd(), adminCmd(&a.baseURL, &a.producerToken, &a.workerToken, &a.role, &a.tls), a.workerCmd(),
+		a.auditCmd(), a.clusterCmd(), a.adminCmd(), a.workerCmd(),
 		a.initCmd(), a.authCmd(), a.installCmd(), a.versionCmd(),
 	)
 	return root, a

@@ -12,6 +12,9 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
+// contentTar is the type of a backup, which can be larger than the memory.
+const contentTar = "application/x-tar"
+
 // asAdmin adds X-Role: ADMIN to the requests that it passes on.
 type asAdmin struct{ next http.RoundTripper }
 
@@ -33,8 +36,6 @@ type wire struct {
 	lost     func()
 	patience int
 	failed   int
-	// download says that a good answer is too long to be kept.
-	download bool
 
 	// sent counts the requests of the call that is under way, and last is the latest. shut
 	// counts the ones for which the server has refused the connection.
@@ -75,7 +76,7 @@ func (w *wire) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	w.failed = 0
 	e.status, e.id, e.moved = resp.StatusCode, resp.Header.Get("X-Request-Id"), movedTo(r, resp)
-	if !w.download || e.refused() {
+	if resp.Header.Get("Content-Type") != contentTar {
 		resp.Body = &recorded{ReadCloser: resp.Body, wire: w, of: e}
 	}
 	return resp, nil

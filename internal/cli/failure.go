@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/osvaldoandrade/codeq/pkg/adminclient"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -109,6 +110,9 @@ func (c *conn) advice(err error) string {
 		return c.anotherToken(errors.Is(err, domain.ErrForbidden))
 	case noSuchRoute(err):
 		return "The server is older than this command. codeq version --server shows its release."
+	}
+	if split, ok := errors.AsType[*adminclient.LeadershipSplitError](err); ok {
+		return "codeq cluster transfer " + shellQuote(split.Leaders[0].NodeID) + " makes one node lead them all."
 	}
 	if wait, passes := domain.RetryAfter(err); passes {
 		return fmt.Sprintf("The server has not done it. The same command can succeed in %v.", wait)

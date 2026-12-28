@@ -42,7 +42,7 @@ func (c *conn) change(b bulk) error {
 			return err
 		}
 		total += n
-		c.doing = fmt.Sprintf("%d tasks %s so far", total, b.verb)
+		c.doing = func() string { return fmt.Sprintf("%d tasks %s so far", total, b.verb) }
 		if !more || n == 0 || b.most(total) <= 0 {
 			return c.changed(b, total, steps, more)
 		}

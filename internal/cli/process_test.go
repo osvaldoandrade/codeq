@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
 	"sync"
 	"syscall"
@@ -20,6 +21,11 @@ func TestMain(m *testing.M) {
 		Execute()
 		os.Exit(0)
 	}
+	// The first use of os/signal starts a goroutine that never ends. In a bubble of a test
+	// it would keep that from ending.
+	first := make(chan os.Signal, 1)
+	signal.Notify(first, os.Interrupt)
+	signal.Stop(first)
 	os.Exit(m.Run())
 }
 

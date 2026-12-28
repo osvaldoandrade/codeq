@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -75,10 +76,35 @@ type reply struct {
 	body   string
 	// location is where the server sends the client instead.
 	location string
-	// late is how long the server takes.
-	late time.Duration
+	// late is how long the server takes, and pause how long it stops in the middle of the
+	// body.
+	late, pause time.Duration
 	// err breaks the connection off: before the request is sent when it is errNoServer.
 	err error
+}
+
+// content returns the body of an answer to the request of ctx.
+func (r *reply) content(ctx context.Context) io.Reader {
+	if r.pause == 0 {
+		return strings.NewReader(r.body)
+	}
+	half := len(r.body) / 2
+	return io.MultiReader(strings.NewReader(r.body[:half]), paused{ctx, r.pause}, strings.NewReader(r.body[half:]))
+}
+
+// paused is the place in an answer where the server stops for a while.
+type paused struct {
+	ctx   context.Context
+	pause time.Duration
+}
+
+func (p paused) Read([]byte) (int, error) {
+	select {
+	case <-time.After(p.pause):
+		return 0, io.EOF
+	case <-p.ctx.Done():
+		return 0, p.ctx.Err()
+	}
 }
 
 var (
@@ -144,7 +170,7 @@ func (n *node) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	answer := &http.Response{
 		StatusCode: reply.status, Status: strconv.Itoa(reply.status) + " " + http.StatusText(reply.status), Request: r,
-		Header: answerHeader(reply.body), Body: io.NopCloser(strings.NewReader(reply.body)),
+		Header: answerHeader(reply.body), Body: io.NopCloser(reply.content(r.Context())),
 	}
 	if reply.location != "" {
 		answer.Header.Set("Location", reply.location)
