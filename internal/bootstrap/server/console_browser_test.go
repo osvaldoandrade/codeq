@@ -387,6 +387,15 @@ func (w *consoleWorld) typedConfirmation() {
 	if stats := w.queue("browser-purge"); stats["ready"] != 0.0 {
 		w.t.Errorf("after the purge: %v", stats)
 	}
+
+	// What cannot be taken back is in the audit trail.
+	for action, target := range map[string]string{"task.cancel": first, "task.delete": first, "queue.purge": "browser-purge"} {
+		trail := w.call(http.MethodGet, pathAudit+"?action="+action+"&target="+target, w.admin(), nil)
+		w.expect(trail, http.StatusOK, "", "the audit trail")
+		if records := trail.body["records"].([]any); len(records) != 1 {
+			w.t.Errorf("the audit trail has %d records of %s for %s; want 1: %s", len(records), action, target, trail.raw)
+		}
+	}
 }
 
 // refuse answers like the API does (docs/errors.md).
