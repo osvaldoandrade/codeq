@@ -140,7 +140,7 @@ func (w *consoleWorld) expectOnlyText(page *chromePage, where, text string) {
 
 // The policy of the page is the second line of defense: the browser refuses what
 // a mistake in the script would try.
-func TestABrowserKeepsToThePolicyOfTheConsole(t *testing.T) {
+func TestConsoleKeepsToItsPolicyInABrowser(t *testing.T) {
 	w := newConsoleWorld(t)
 	elsewhere := strings.Replace(w.base, "127.0.0.1", "localhost", 1)
 	if elsewhere == w.base {

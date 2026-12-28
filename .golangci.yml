@@ -8,6 +8,7 @@ run:
     - chaos
     - upgrade
     - helm
+    - browser
 
 linters:
   default: none

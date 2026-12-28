@@ -346,7 +346,7 @@ func TestCIRunsTheWholeSuite(t *testing.T) {
 	if len(targets) < 8 {
 		t.Fatalf("make ci has the targets %q", targets)
 	}
-	targets = append(targets, "test-chaos", "test-upgrade", "test-npm", "lint-workflows", "lint-helm", "test-helm", "test-alerts")
+	targets = append(targets, "test-chaos", "test-upgrade", "test-npm", "lint-workflows", "lint-helm", "test-helm", "test-alerts", "test-browser")
 
 	// The targets that CI does not call by their name. Its tests include those
 	// of test-integration, which are the ones without -short.
