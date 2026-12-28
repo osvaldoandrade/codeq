@@ -112,11 +112,7 @@ func TestRaft_MultiShard_3Node(t *testing.T) {
 // given, changes its Raft settings.
 func startMultiShardRaftNode(t *testing.T, id string, peers map[string]string, numShards int, bootstrap bool, raft ...func(*config.RaftConfig)) *raftTestNode {
 	t.Helper()
-	pebbleDir := t.TempDir() + "/pebble"
-	pcfg, _ := json.Marshal(map[string]any{
-		"path":      pebbleDir,
-		"numShards": numShards,
-	})
+	pcfg := raftStorage(t.TempDir()+"/pebble", numShards, false)
 	cfg := &config.Config{
 		Port:                               0,
 		Timezone:                           "UTC",

@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -436,7 +435,7 @@ func TestANodeOfAnotherClusterRefusesToJoin(t *testing.T) {
 func TestEveryShardIsMarkedWithTheCluster(t *testing.T) {
 	c := newVersionCluster(t)
 	sharded := func(cfg *config.Config) {
-		cfg.PersistenceConfig, _ = json.Marshal(map[string]any{topicPersistencePathKey: persistencePath(t, cfg), fwdNumShards: 3})
+		cfg.PersistenceConfig = raftStorage(persistencePath(t, cfg), 3, false)
 	}
 	for _, i := range []int{1, 2, 0} {
 		c.start(c.nodes[i], current, sharded)

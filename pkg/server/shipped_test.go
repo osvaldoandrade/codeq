@@ -169,6 +169,37 @@ func TestTheDevelopmentComposeFilesAreValid(t *testing.T) {
 	}
 }
 
+// None of the files writes fsyncOnCommit. So the server decides: a single node
+// does not wait for the disk, and whoever adds Raft to a file gets a cluster
+// that keeps what it acknowledges.
+func TestTheShippedFilesLeaveTheSyncToTheServer(t *testing.T) {
+	waits := func(t *testing.T, env map[string]string, want bool) {
+		t.Helper()
+		block, _ := validated(t, env)["persistenceConfig"].(map[string]any)
+		expect(t, block, map[string]any{"fsyncOnCommit": want})
+	}
+	leaves := func(t *testing.T, env map[string]string) {
+		t.Helper()
+		waits(t, env, false)
+		env["RAFT_ENABLED"], env["RAFT_SELF_ID"], env["RAFT_BIND_ADDR"] = "true", "node-1", "127.0.0.1:7000"
+		waits(t, env, true)
+	}
+	t.Run("chart", func(t *testing.T) { leaves(t, chart(t)) })
+	t.Run("local-dev", func(t *testing.T) {
+		leaves(t, shipped.Compose(t, composeFile(t, "local-dev", "compose.yaml"), "codeq", nil))
+	})
+	t.Run("production", func(t *testing.T) {
+		vars := shipped.DotEnv(composeFile(t, "production", ".env.example"))
+		leaves(t, shipped.Compose(t, composeFile(t, "production", "compose.yaml"), "codeq", vars))
+	})
+	for _, path := range exampleFiles(t) {
+		t.Run(filepath.Base(path), func(t *testing.T) { leaves(t, map[string]string{"CODEQ_CONFIG_PATH": path}) })
+	}
+	t.Run("raft-cluster", func(t *testing.T) {
+		waits(t, shipped.Compose(t, composeFile(t, "raft-cluster", "compose.yaml"), "node-a", nil), true)
+	})
+}
+
 // render renders the Helm chart of the repository and returns the manifests, or
 // what helm says when it refuses to. A machine without helm skips the test,
 // except in CI, where a check that does not run would look like one that passes.

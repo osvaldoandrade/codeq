@@ -15,6 +15,13 @@ func (rt *pebbleRuntime) startStorageSync() {
 	if rt.pc.FsyncOnCommit {
 		return
 	}
+	if rt.cfg.Raft.Enabled {
+		// Raft syncs by default, so the operator has turned it off.
+		rt.logger.Warn("fsyncOnCommit is off in Raft mode: a node that is killed or loses its power forgets the writes since its last sync. "+
+			"When that happens to a majority of the nodes at the same time, writes that the cluster has acknowledged are lost. "+
+			"A node can also forget a vote it gave and vote again, so that one term has two leaders",
+			"event", "codeq_raft_unsynced", "setting", "persistenceConfig.fsyncOnCommit")
+	}
 	interval := time.Duration(rt.pc.SyncIntervalMS) * time.Millisecond
 	if interval <= 0 {
 		rt.logger.Warn("acknowledged writes stay in the memory of the process until later ones push them out: "+

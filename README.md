@@ -14,17 +14,21 @@ replicated Raft cluster, with no external broker or database to operate.
 
 | Mode          | Topology                          | Durability                       | Failure model                               |
 |---------------|-----------------------------------|----------------------------------|---------------------------------------------|
-| Single node   | 1 process, 1 Pebble DB            | Pebble WAL + group commit        | A crash loses the last ~100 ms of writes    |
+| Single node   | 1 process, 1 Pebble DB            | WAL, synced every ~100 ms        | A crash loses the last ~100 ms of writes    |
 | Multi-shard   | 1 process, N Pebble DBs           | Per-shard WAL, FNV-1a routing    | Same as single node, N× write parallelism   |
-| Raft cluster  | 3 (or 5) processes, replicated FSM| WAL + replicated log + snapshots | Tolerates `f = (N-1)/2` node failures       |
+| Raft cluster  | 3 (or 5) processes, replicated FSM| Replicated log, synced on a majority before the answer | Tolerates `f = (N-1)/2` node failures; a crash of all nodes loses nothing |
 
-By default a write is acknowledged before it is on the disk. A sync follows
-within `syncIntervalMs` (100 ms), or within ten times what a sync takes on your
-disk if that is longer. When the process is killed or the machine loses its
-power, the writes since the last sync can be lost; in a cluster only when that
-happens to a majority of the nodes at the same time. With `fsyncOnCommit: true`
-a write is on the disk before it is acknowledged, and a crash loses nothing.
-Both settings belong to `persistenceConfig`;
+What a write waits for before it is acknowledged depends on the mode. With Raft
+it is on the disks of a majority, so a crash loses nothing that was acknowledged,
+even when it hits every node at once. Without Raft it does not wait for the disk:
+a sync follows within `syncIntervalMs` (100 ms), or within ten times what a sync
+takes on your disk if that is longer. When the process is killed or the machine
+loses its power, the writes since the last sync can be lost.
+
+`fsyncOnCommit` changes either: `true` has a single node wait for its disk too,
+and `false` lets a cluster answer before the disks have a write, which is faster
+and can lose writes when a majority of the nodes crashes at once. Both settings
+belong to `persistenceConfig`;
 [storage safety](docs/storage-safety.md#when-an-acknowledged-write-is-on-the-disk)
 says what each mode can lose.
 
@@ -98,10 +102,11 @@ so a restarted node goes on from what its store holds
 ([storage safety](docs/storage-safety.md#restart-of-a-raft-voter)).
 
 What is written to a Pebble store, Raft's log and vote included, goes through its
-one `Writer` in `internal/storage/walsync`. It syncs each commit with
-`fsyncOnCommit: true`. Otherwise it notes that the store has unsynced commits, and
-one loop per process syncs the stores that have some. The marker of the data
-directory and the cluster record are always synced and need no `Writer`.
+one `Writer` in `internal/storage/walsync`. It syncs each commit when
+`fsyncOnCommit` is on, as it is with Raft. Otherwise it notes that the store has
+unsynced commits, and one loop per process syncs the stores that have some. The
+marker of the data directory and the cluster record are always synced and need no
+`Writer`.
 
 ### Sharding
 
@@ -118,8 +123,9 @@ another number ([the data directory](docs/upgrading.md#the-data-directory)).
 
 ### Group commit
 
-Both the Pebble layer and the Raft FSM batch concurrent writes before
-fsync/apply:
+Both the Pebble layer and the Raft FSM batch concurrent writes. The writes of a
+batch are committed together, and where a commit waits for the disk they share
+the wait:
 
 - The Pebble coalescer merges up to **64** in-flight batches per commit
   (`maxMergeBatch`, `commitChanBuf = 1024`,
@@ -127,36 +133,46 @@ fsync/apply:
 - The Raft apply loop is the single owner of `raft.Apply`; it drains up to
   **128** queued batches, merges them with `SetRepr`, and replays them in one
   `raft.Apply` call (`raftMergeBatch`, `internal/raft/db.go:142-154` and
-  `:616-709`). This coalescing recovered 30–50% of Raft throughput.
+  `:616-709`). This coalescing recovered 30–50% of Raft throughput, measured
+  with `fsyncOnCommit: false`.
 
 Bigger batches raise tail latency for the first caller in a batch but lift
 steady-state throughput.
 
 ## Deployment modes and measured throughput
 
-All figures come from in-tree benchmarks on a twelve-core Linux box (loopback
-network, single Pebble shard at `NoSync`, 32 producer goroutines, 128 worker
-slots). Numbers are machine-dependent — re-run them yourself.
+The figures come from benchmarks in this repository, which run the nodes, the
+producers and the workers in one process on one machine. They depend on that
+machine, so run them on yours: [docs/performance.md](docs/performance.md) says how,
+what each of them does, and what other disks and more shards change. A task counts
+when it was created, claimed and completed. All modes have one shard:
 
-| Mode                          | Throughput (create + claim + complete)        | Bench source                                       |
-|-------------------------------|-----------------------------------------------|----------------------------------------------------|
-| Single node, gRPC stream      | **76,639 tasks/s**                            | `internal/bench/profile_full_cycle_test.go`        |
-| 3-node Raft, gRPC stream      | **~9–10k cycles/s** (after the #595 coalescer)| `internal/bootstrap/server/raft_grpc_bench_test.go`                  |
-| 3-node Raft, HTTP REST        | **~3.9k cycles/s** (1-shard and 4-shard)      | `internal/bootstrap/server/raft_smart_routing_bench_test.go`         |
+| Mode                     | `fsyncOnCommit`   | Runner, 4 processors | Linux box, 12 cores |
+|--------------------------|-------------------|----------------------|---------------------|
+| Single node, gRPC stream | `false` (default) | **16,200 tasks/s**   | **76,639 tasks/s**  |
+| 3-node Raft, gRPC stream | `true` (default)  | **6,100 tasks/s**    |                     |
+| 3-node Raft, gRPC stream | `false`           | **6,400 tasks/s**    | **~9–10k tasks/s**  |
+| 3-node Raft, HTTP REST   | `true` (default)  | **1,900 tasks/s**    |                     |
+| 3-node Raft, HTTP REST   | `false`           | **3,900 tasks/s**    | **~3.9k tasks/s**   |
 
-The two gRPC figures leave the completion out. When they were taken, the workers
-of those benchmarks sent completions without a result, and the server refused
-them. The benchmarks complete their tasks now, so new runs cannot be compared
-with these two.
+The runner is one of GitHub's (`ubuntu-latest`, Intel Xeon Platinum 8573C, 16 GB of
+memory, a sync takes 0.5 to 1 ms), measured on 2026-12-25. The Linux box was measured
+in May 2026. Its two gRPC figures leave the completion out: the workers of those
+benchmarks sent completions without a result then, and the server refused them. The
+benchmarks complete their tasks now, so the two columns cannot be compared.
 
-Raft costs 7.5–9× the single-node throughput: every write pays one round-trip
-to a majority across `:7000`, and each node writes it twice, to the replicated
-log and to the state. None of these runs waited for the disk
-(`fsyncOnCommit: false`). Pick Raft when you need fault tolerance (`f = 1` with
-`N = 3`); pick single-node, optionally sharded, when you need the most
-throughput on one box. The HTTP REST path against Raft tops out lower than the
-gRPC path because of the Go `http.Transport` idle-connection mutex on the
-client, not the cluster.
+Raft costs more than half of the throughput of a single node: every write goes to a
+majority over `:7000`, and each node writes it twice, to the replicated log and to
+the state. By default it also waits for three syncs, one after the other. Requests
+that are under way at the same time share them, so they cost little over gRPC, where
+the benchmark has hundreds, and half of the throughput over HTTP, where it has 32
+clients that wait for each answer. Three nodes on one drive are the worst case for
+that drive, because their syncs wait for each other. On a slower disk more is lost:
+where a sync took 1.2 to 1.5 ms, 71% of the throughput was left over gRPC and 30% over
+HTTP ([the table](docs/performance.md#a-cluster-with-and-without-the-syncs)).
+
+Pick Raft when you need fault tolerance (`f = 1` with `N = 3`); pick single-node,
+optionally sharded, when you need the most throughput on one box.
 
 ## When to use codeq
 
@@ -898,10 +914,11 @@ own `main`; see [examples/custom-auth](examples/custom-auth).
 | Single-node throughput (full cycle) | 76,639 tasks/s (gRPC)          | not measured here | not measured here | not measured here | n/a (no task semantics)  |
 
 Only the codeq number is from an in-tree benchmark
-(`internal/bench/profile_full_cycle_test.go`), and it leaves the completion out
-([why](#deployment-modes-and-measured-throughput)). The other rows describe
-storage and topology, not throughput — measure each candidate on your own
-workload.
+(`internal/bench/profile_full_cycle_test.go`). It was measured with
+`fsyncOnCommit: false`, the default of a single node, on a Linux box with twelve
+cores, and it leaves the completion out
+([why](#deployment-modes-and-measured-throughput)). The other rows describe storage
+and topology, not throughput — measure each candidate on your own workload.
 
 ## Repo layout
 

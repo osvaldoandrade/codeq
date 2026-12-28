@@ -27,8 +27,10 @@ type PebbleConfig struct {
 	// and holds a lock on it while it runs. Unset is ./codeq-pebble.
 	Path string `json:"path" yaml:"path"`
 	// FsyncOnCommit makes every commit reach the disk before it is
-	// acknowledged. Off, the default, is faster and an unclean shutdown
-	// loses the commits since the last background sync, see SyncIntervalMS.
+	// acknowledged. Unset is true in Raft mode and false without Raft, so in
+	// Raft mode false is always somebody's choice. Off is faster, and an
+	// unclean shutdown loses the commits since the last background sync, see
+	// SyncIntervalMS. In Raft mode the vote of the node is one of them.
 	FsyncOnCommit bool `json:"fsyncOnCommit" yaml:"fsyncOnCommit"`
 	// SyncIntervalMS is how often, in milliseconds, commits are synced to the
 	// disk in the background while there are unsynced ones. Unset is 100. A
@@ -47,7 +49,7 @@ type PebbleConfig struct {
 // Pebble returns PersistenceConfig decoded, with its defaults filled in. It
 // fails with the same errors as Validate.
 func (c *Config) Pebble() (PebbleConfig, error) {
-	p, errs := decodePebble(c.PersistenceConfig)
+	p, errs := c.decodePebble()
 	if len(errs) > 0 {
 		return PebbleConfig{}, errors.Join(errs...)
 	}
@@ -61,8 +63,10 @@ func (c *Config) Pebble() (PebbleConfig, error) {
 // decodePebble refuses a key that does not exist, as the loader does for the
 // rest of the file: a misspelled fsyncOnCommit is durability the operator
 // asked for and does not have.
-func decodePebble(data json.RawMessage) (PebbleConfig, []error) {
-	p := PebbleConfig{SyncIntervalMS: defaultSyncIntervalMS}
+func (c *Config) decodePebble() (PebbleConfig, []error) {
+	// A key that is missing or null leaves its default as it is.
+	p := PebbleConfig{FsyncOnCommit: c.Raft.Enabled, SyncIntervalMS: defaultSyncIntervalMS}
+	data := c.PersistenceConfig
 	if len(data) == 0 {
 		return p, nil
 	}

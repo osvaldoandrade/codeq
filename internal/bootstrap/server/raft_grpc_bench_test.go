@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
@@ -30,6 +31,10 @@ import (
 // http.Transport.tryPutIdleConn. gRPC streams are persistent HTTP/2
 // connections; concurrent calls on a session multiplex frames over
 // the same connection with no per-request idle-pool churn.
+//
+// It runs with fsyncOnCommit on, which is what a cluster does by default,
+// and off. The nodes share one disk, so with it on they also wait for each
+// other's syncs.
 //
 // Skipped under -short. Run with:
 //
@@ -50,9 +55,9 @@ func TestRaftBench_GRPC(t *testing.T) {
 
 	)
 
-	measure := func(t *testing.T, numShards int) (createRate, completeRate float64) {
+	measure := func(t *testing.T, numShards int, synced bool) (createRate, completeRate float64) {
 		t.Helper()
-		nodes, cleanup := startGRPCCluster(t, numNodes, numShards)
+		nodes, cleanup := startGRPCCluster(t, numNodes, numShards, synced)
 		t.Cleanup(cleanup)
 
 		// N producer sessions per node (gRPC stream.Send is serialized
@@ -117,31 +122,27 @@ func TestRaftBench_GRPC(t *testing.T) {
 		runGRPCCycle(wctx, prodSess, workerClis, concurrent, produceBatch, nil, nil)
 		wcancel()
 
-		var created, completed atomic.Int64
+		var created atomic.Int64
+		// The servers count the completions. A worker that counts for itself
+		// also counts those a server refuses.
+		const completions = "codeq_task_completed_total"
+		before := counterTotal(t, completions)
 		mctx, mcancel := context.WithTimeout(context.Background(), window)
 		start := time.Now()
-		runGRPCCycle(mctx, prodSess, workerClis, concurrent, produceBatch, &created, &completed)
+		runGRPCCycle(mctx, prodSess, workerClis, concurrent, produceBatch, &created, nil)
 		mcancel()
 		elapsed := time.Since(start)
-		return float64(created.Load()) / elapsed.Seconds(),
-			float64(completed.Load()) / elapsed.Seconds()
+		return float64(created.Load()) / elapsed.Seconds(), (counterTotal(t, completions) - before) / elapsed.Seconds()
 	}
 
-	var single, multi struct{ create, complete float64 }
-	t.Run("3-node × 1-shard (raft + gRPC)", func(t *testing.T) {
-		single.create, single.complete = measure(t, 1)
-		t.Logf("1-shard:  create=%.0f/s  complete=%.0f/s", single.create, single.complete)
-	})
-	t.Run("3-node × 4-shard (raft + gRPC)", func(t *testing.T) {
-		multi.create, multi.complete = measure(t, 4)
-		t.Logf("4-shard:  create=%.0f/s  complete=%.0f/s", multi.create, multi.complete)
-	})
-
-	if single.create == 0 || multi.create == 0 {
-		t.Skip("one of the subtests didn't measure")
+	for _, synced := range []bool{true, false} {
+		for _, numShards := range []int{1, 4} {
+			t.Run(fmt.Sprintf("fsyncOnCommit=%t/shards=%d", synced, numShards), func(t *testing.T) {
+				create, complete := measure(t, numShards, synced)
+				t.Logf("fsyncOnCommit=%t, %d nodes, %d shards: create=%.0f/s  complete=%.0f/s", synced, numNodes, numShards, create, complete)
+			})
+		}
 	}
-	t.Logf("multi/single create ratio:   %.2fx", multi.create/single.create)
-	t.Logf("multi/single complete ratio: %.2fx", multi.complete/single.complete)
 }
 
 // grpcNode is one in-process codeq app exposing an HTTP server (for
@@ -158,8 +159,9 @@ type grpcNode struct {
 // startGRPCCluster spins up a 3-node raft cluster where each node also
 // runs producer + worker gRPC stream servers on dedicated ports. Mirrors
 // the topology of startSmartCluster but adds the stream addrs to the
-// Config so NewApplication starts the gRPC servers.
-func startGRPCCluster(t *testing.T, numNodes, numShards int) ([]*grpcNode, func()) {
+// Config so NewApplication starts the gRPC servers. It returns when every
+// Raft group has a leader.
+func startGRPCCluster(t *testing.T, numNodes, numShards int, synced bool) ([]*grpcNode, func()) {
 	t.Helper()
 	raftPorts := pickThreeFreePorts(t)
 	prodPorts := pickThreeFreePorts(t)
@@ -183,10 +185,6 @@ func startGRPCCluster(t *testing.T, numNodes, numShards int) ([]*grpcNode, func(
 
 	nodes := make([]*grpcNode, numNodes)
 	startOne := func(idx int, id string, bootstrap bool) {
-		pcfg, _ := json.Marshal(map[string]any{
-			"path":      t.TempDir() + "/pebble",
-			"numShards": numShards,
-		})
 		producerAddr := "127.0.0.1:" + prodPorts[idx]
 		workerAddr := "127.0.0.1:" + workerPorts[idx]
 		cfg := &config.Config{
@@ -214,7 +212,7 @@ func startGRPCCluster(t *testing.T, numNodes, numShards int) ([]*grpcNode, func(
 			WorkerAuthProvider:                 "static",
 			WorkerAuthConfig:                   json.RawMessage(`{"token":"dev-token","subject":"worker-dev","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],"eventTypes":["*"],"raw":{"tenantId":"dev-tenant"}}`),
 			PersistenceProvider:                "pebble",
-			PersistenceConfig:                  pcfg,
+			PersistenceConfig:                  raftStorage(t.TempDir()+"/pebble", numShards, synced),
 			ProducerStreamAddr:                 producerAddr,
 			WorkerStreamAddr:                   workerAddr,
 			Raft: config.RaftConfig{
@@ -225,13 +223,11 @@ func startGRPCCluster(t *testing.T, numNodes, numShards int) ([]*grpcNode, func(
 				Peers:               peers,
 				PeerHTTPAddrs:       httpAddrs,
 				MuxEnabled:          true,
-				HeartbeatMS:         50,
-				ElectionMS:          50,
-				LeaderLeaseMS:       50,
 				CommitMS:            10,
 				ApplyTimeoutSeconds: 3,
 			},
 		}
+		benchTimeouts(&cfg.Raft)
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("[%s] validate: %v", id, err)
 		}
@@ -260,6 +256,7 @@ func startGRPCCluster(t *testing.T, numNodes, numShards int) ([]*grpcNode, func(
 	// server is ready.
 	waitListening(t, []string{nodes[0].producerAddr, nodes[1].producerAddr, nodes[2].producerAddr})
 	waitListening(t, []string{nodes[0].workerAddr, nodes[1].workerAddr, nodes[2].workerAddr})
+	waitForLeaders(t, nodes[0].app, nodes[1].app, nodes[2].app)
 
 	cleanup := func() {
 		for _, n := range nodes {
@@ -276,6 +273,17 @@ func startGRPCCluster(t *testing.T, numNodes, numShards int) ([]*grpcNode, func(
 		}
 	}
 	return nodes, cleanup
+}
+
+// waitForLeaders returns when every node knows the leader of each of its Raft
+// groups.
+func waitForLeaders(t *testing.T, apps ...*Application) {
+	t.Helper()
+	for _, app := range apps {
+		wait.Until(t, wait.DefaultTimeout, "a leader for every Raft group", func() bool {
+			return raftCheck(app.RaftGroups)(t.Context()) == nil
+		})
+	}
 }
 
 func waitListening(t *testing.T, addrs []string) {
@@ -411,5 +419,4 @@ func runGRPCCycle(
 	}
 
 	wg.Wait()
-	_ = fmt.Sprintf // keep fmt import for future debug
 }

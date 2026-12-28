@@ -6,7 +6,9 @@ codeq ships two complementary perf harnesses:
   HTTP API end-to-end (TCP, JSON, Gin router). These match the
   scenarios defined in Issue #30 and are the closest analogue to a
   production smoke test.
-- **In-process Go benchmarks** in [`internal/bench/`](../internal/bench/)
+- **In-process Go benchmarks** in [`internal/bench/`](../internal/bench/), and those
+  of a Raft cluster in `internal/bootstrap/server`
+  ([figures and how to repeat them](../docs/performance.md))
   — drive the producer + worker streams directly against an embedded
   `internal/bootstrap/server.Application` (loopback gRPC, no Docker). These are the
   canonical numbers cited throughout the docs.
@@ -198,7 +200,7 @@ and the catalog at
 [_STYLE.md § Numbers must come from measurement](../docs/_STYLE.md#7-numbers-must-come-from-measurement).
 The reference box used in those tables is a 12-core Linux host
 (kernel 5.15, WSL2-compatible), Go 1.25.0, local Pebble, loopback gRPC,
-no fsync.
+no fsync (`fsyncOnCommit: false`, the default of a server without Raft).
 
 What to look for:
 
