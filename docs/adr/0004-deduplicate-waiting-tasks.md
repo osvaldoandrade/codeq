@@ -50,7 +50,7 @@ Storage: `codeq/dedupe/<tenant, command, key>` → task ID, with each component
 length-prefixed (`pebble.KeyDedupe`) so no tuple encodes to another. The
 mapping is written in the create batch and deleted in the claim batch, so it
 replicates through the existing Raft batch path and is covered by snapshots
-(`codeq/` range). A create holds one of 4096 striped mutexes for its key from
+(`codeq/` range). A create holds one of 65536 striped mutexes for its key from
 the lookup to the commit, so two concurrent creates of one key never both
 write. The lookup also re-reads the mapped task and treats a missing or
 non-waiting task as a free key, so a stale mapping can never block or misroute

@@ -27,6 +27,9 @@ func (f *policyFixture) sweepAll(t *testing.T) {
 	if _, err := f.reaper.retentionSweep(context.Background()); err != nil {
 		t.Fatalf("sweep of the finished index: %v", err)
 	}
+	if _, err := f.reaper.keySweep(context.Background()); err != nil {
+		t.Fatalf("sweep of the idempotency keys: %v", err)
+	}
 }
 
 // finishNew creates a task, lets it wait and ends it. One that is to end
@@ -111,7 +114,7 @@ func TestRetentionCountsFromTheEndOfTheTask(t *testing.T) {
 // client makes a new task by then.
 func TestAKeyForASingleUseOutlivesItsTask(t *testing.T) {
 	const cmd = domain.Command("plain")
-	key := schedule.SlotKey("acme.nightly", time.Unix(0, 0))
+	key := schedule.SlotKey("acme.nightly", time.Now())
 	plain, once := context.Background(), coretask.WithSingleUseKey(context.Background())
 	for name, end := range map[string]func(f *policyFixture, task *domain.Task){
 		"its retention is over": func(f *policyFixture, task *domain.Task) {

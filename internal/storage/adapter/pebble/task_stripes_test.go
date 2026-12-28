@@ -36,13 +36,14 @@ func interleave(db *DB, first, second func() error) (firstErr, secondErr error) 
 // for window to run in it.
 func interleaveAt(db *DB, at func(window func()), first, second func() error) (firstErr, secondErr error) {
 	waits := make(chan struct{}, 1)
-	db.stripes.onWait = func() {
+	onWait := func() {
 		select {
 		case waits <- struct{}{}:
 		default:
 		}
 	}
-	defer func() { db.stripes.onWait = nil }()
+	db.stripes.onWait, db.keyStripes.onWait = onWait, onWait
+	defer func() { db.stripes.onWait, db.keyStripes.onWait = nil, nil }()
 	done := make(chan error, 1)
 	var started atomic.Bool
 	at(func() {

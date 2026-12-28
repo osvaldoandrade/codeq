@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"hash/maphash"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -157,8 +156,9 @@ type DB struct {
 	// (SetDispatchLimits).
 	dispatchLimitsOn func() bool
 
-	// stripes keep two changes of one task apart (lockTask).
-	stripes taskStripes
+	// stripes keep two changes of one task apart (lockTask), and keyStripes two
+	// creates with one key (lockKey).
+	stripes, keyStripes stripes
 
 	// waiting counts the tasks of this shard that wait for a worker, and its dead
 	// letters.
@@ -397,7 +397,6 @@ func Open(opts Options) (*DB, error) {
 		Leases:   newLeaseTable(),
 		unrouted: newTopicWarnings(),
 	}
-	wrapper.stripes.seed = maphash.MakeSeed()
 	wrapper.ShareInFlight(wrapper.Leases.inFlight)
 	wrapper.CountWaitingIn(NewWaitingTasks(limits.Limits{}))
 	if err := wrapper.recoverSeq(); err != nil {

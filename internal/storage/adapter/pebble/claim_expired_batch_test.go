@@ -590,8 +590,9 @@ func (d *DB) legacyPurgeAbsoluteRow(task *domain.Task) error {
 	if restored {
 		identity = &absoluteIdentity{ID: task.ID, TenantID: task.TenantID, TopicID: taskTopicID(task), Hash: taskContentHash(task.Command, task.Payload), CreatedAt: task.CreatedAt, ExpiresAt: *task.ExpiresAt}
 	}
-	b := d.Batch()
+	b, keys := d.Batch(), d.freeKeys()
 	defer b.Close()
+	defer keys.Unlock()
 	if restored {
 		count, err := d.absoluteCount()
 		if err != nil {
@@ -604,7 +605,7 @@ func (d *DB) legacyPurgeAbsoluteRow(task *domain.Task) error {
 			return err
 		}
 	}
-	if err = d.stageAbsolutePurge(b, identity, task, d.expiryTime()); err != nil {
+	if err = d.stageAbsolutePurge(b, keys, identity, task, d.expiryTime()); err != nil {
 		return err
 	}
 	if err = d.commitBatchRaw(b); err != nil {
@@ -645,13 +646,14 @@ func (d *DB) legacySweepAbsolute(limit int) (int, error) {
 			}
 			continue
 		}
-		b := d.Batch()
-		if err = d.stageAbsolutePurge(b, identity, task, now); err == nil && !now.Before(identity.ReplayUntil) {
+		b, keys := d.Batch(), d.freeKeys()
+		if err = d.stageAbsolutePurge(b, keys, identity, task, now); err == nil && !now.Before(identity.ReplayUntil) {
 			err = d.stageAbsoluteIdentityRemoval(b, identity)
 		}
 		if err == nil {
 			err = d.commitBatchRaw(b)
 		}
+		keys.Unlock()
 		_ = b.Close()
 		if err != nil {
 			return removed, err
