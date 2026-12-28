@@ -378,6 +378,9 @@ The commands are for a release called `codeq` in the current namespace.
      [the next section](#from-a-single-node-to-a-cluster).
    - Delete `secrets.enabled` and `service.targetPort`. A secret is used when it is
      set, and the port is `config.port`.
+   - Delete `config.subscriptionMinIntervalSeconds` and
+     `config.subscriptionCleanupIntervalSeconds`, which the values of the old chart
+     had. The server does not start with either.
    - Add `fullnameOverride: codeq` if the release has another name. The old chart
      called its objects `codeq` whatever the release was called.
    - To be able to go back, hold the
