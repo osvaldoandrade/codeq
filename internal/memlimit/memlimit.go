@@ -10,18 +10,14 @@
 package memlimit
 
 import (
-	"bufio"
-	"bytes"
-	"errors"
 	"fmt"
-	"io/fs"
 	"math"
 	"os"
-	"path/filepath"
 	"runtime/debug"
 	"strconv"
 	"strings"
 
+	"github.com/osvaldoandrade/codeq/internal/cgroup"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 )
 
@@ -57,90 +53,20 @@ const (
 )
 
 // Source locates the cgroup filesystem. Zero values select the real paths.
-type Source struct {
-	Root       string // default /sys/fs/cgroup
-	SelfCgroup string // default /proc/self/cgroup
-}
-
-func (s Source) root() string {
-	if s.Root == "" {
-		return "/sys/fs/cgroup"
-	}
-	return s.Root
-}
-
-func (s Source) selfCgroup() string {
-	if s.SelfCgroup == "" {
-		return "/proc/self/cgroup"
-	}
-	return s.SelfCgroup
-}
+type Source cgroup.Source
 
 // Limit returns the memory limit of this process's cgroup. ok is false
 // when there is no limit ("max"/unlimited) or no cgroup filesystem.
-// cgroup v2 is tried first, then v1; the process's own cgroup path from
-// /proc/self/cgroup is preferred over the namespace root.
+// cgroup v2 is tried first, then v1.
 func (s Source) Limit() (limit int64, ok bool, err error) {
-	v2, v1 := s.selfPaths()
-	for _, p := range candidates(s.root(), v2, "memory.max") {
-		if limit, ok, found, err := readLimit(p); found || err != nil {
-			return limit, ok, err
-		}
+	raw, found, err := cgroup.Source(s).V2("memory.max")
+	if !found {
+		raw, found, err = cgroup.Source(s).V1("memory", "memory.limit_in_bytes")
 	}
-	for _, p := range candidates(filepath.Join(s.root(), "memory"), v1, "memory.limit_in_bytes") {
-		if limit, ok, found, err := readLimit(p); found || err != nil {
-			return limit, ok, err
-		}
+	if err != nil || !found {
+		return 0, false, err
 	}
-	return 0, false, nil
-}
-
-// candidates lists the process-specific file first, then the root one.
-func candidates(base, self, name string) []string {
-	out := make([]string, 0, 2)
-	if self != "" && self != "/" {
-		out = append(out, filepath.Join(base, filepath.Clean(self), name))
-	}
-	return append(out, filepath.Join(base, name))
-}
-
-// selfPaths parses /proc/self/cgroup: "0::/path" (v2) and
-// "N:...memory...:/path" (v1). A missing file yields empty paths.
-func (s Source) selfPaths() (v2, v1 string) {
-	data, err := os.ReadFile(s.selfCgroup())
-	if err != nil {
-		return "", ""
-	}
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	for sc.Scan() {
-		parts := strings.SplitN(sc.Text(), ":", 3)
-		if len(parts) != 3 {
-			continue
-		}
-		if parts[0] == "0" && parts[1] == "" {
-			v2 = parts[2]
-			continue
-		}
-		for _, ctrl := range strings.Split(parts[1], ",") {
-			if ctrl == "memory" {
-				v1 = parts[2]
-			}
-		}
-	}
-	return v2, v1
-}
-
-// readLimit reads one limit file. found is false when it does not exist.
-func readLimit(path string) (limit int64, ok, found bool, err error) {
-	data, err := os.ReadFile(path) // #nosec G304 -- fixed cgroup file names under the cgroup root
-	if errors.Is(err, fs.ErrNotExist) {
-		return 0, false, false, nil
-	}
-	if err != nil {
-		return 0, false, true, fmt.Errorf("memlimit: read %s: %w", path, err)
-	}
-	limit, ok, err = ParseLimit(string(data))
-	return limit, ok, true, err
+	return ParseLimit(raw)
 }
 
 // ParseLimit parses a cgroup memory limit value: "max" (v2) or a byte

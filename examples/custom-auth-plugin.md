@@ -158,8 +158,8 @@ err := server.Run(ctx,
 
 `server.WithConfig(cfg)` serves a `*config.Config` the program built, instead
 of loading one. Run validates it and overlays nothing on it: no configuration
-variable of the environment and no default. `CODEQ_PPROF`, `CODEQ_PPROF_ADDR`
-and `GOMEMLIMIT` are not part of the configuration and are still read.
+variable of the environment and no default. `CODEQ_PPROF`, `CODEQ_PPROF_ADDR`,
+`GOMAXPROCS` and `GOMEMLIMIT` are not part of the configuration and are still read.
 
 ## Coming from `pkg/app`
 
