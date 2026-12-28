@@ -129,3 +129,68 @@ func TestAbsoluteSweepStillPurgesRetiredTombstoneWithRestoredRow(t *testing.T) {
 		t.Fatalf("restored row visible: %+v %v", got, err)
 	}
 }
+
+// TestAnIDInUseAgainWhileItsTombstoneLeaves: the ID of a retired task is free once
+// the replay window is over, and a client may use it for a task without a deadline
+// just when the sweep removes the tombstone. Such a task does not wait for the
+// sweep, and the sweep leaves everything of it alone.
+func TestAnIDInUseAgainWhileItsTombstoneLeaves(t *testing.T) {
+	ctx, queue := context.Background(), domain.Command("first")
+	for moment, arm := range map[string]func(leader *worldLeader, use func()){
+		"while the sweep commits": func(leader *worldLeader, use func()) {
+			leader.before = func() error { use(); return nil }
+		},
+		"right after its commit": func(leader *worldLeader, use func()) { leader.after = use },
+	} {
+		t.Run(moment, func(t *testing.T) {
+			shard, clock := newLedStore(t)
+			results := NewResultRepository(shard.db, time.UTC)
+			create := func(ctx context.Context, cmd domain.Command) {
+				t.Helper()
+				for _, id := range []string{"finished", "held", "waiting"} { // claimed in this order
+					if _, err := shard.repo.Enqueue(ctx, cmd, `{}`, 0, "", 3, "", "", id, time.Time{}, "tenant-a"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			sweep := func(want int) {
+				t.Helper()
+				if n, err := shard.db.sweepAbsolute(ctx, 10); err != nil || n != want {
+					t.Fatalf("the sweep retired %d tasks, %v; want %d", n, err, want)
+				}
+			}
+			create(domain.WithTaskExpiry(ctx, time.Unix(0, clock.Load()).Add(time.Hour)), absoluteTestTopic)
+			clock.Add(int64(time.Hour))
+			sweep(3)
+			clock.Add(int64(absoluteReplayWindow))
+			arm(shard.leader, func() {
+				create(ctx, queue)
+				if tasks, err := shard.repo.ClaimMany(ctx, countWorker, []domain.Command{queue}, 60, 2, 50, 3, "tenant-a"); err != nil || len(tasks) != 2 {
+					t.Fatalf("claimed %d tasks, %v; want 2", len(tasks), err)
+				}
+				if _, err := results.Finish(ctx, submissionBy(countWorker, "tenant-a", "finished", domain.StatusCompleted)); err != nil {
+					t.Fatal(err)
+				}
+			})
+			sweep(0)
+
+			for id, want := range map[string]domain.TaskStatus{
+				"finished": domain.StatusCompleted, "held": domain.StatusInProgress, "waiting": domain.StatusPending,
+			} {
+				if identity, err := shard.db.readAbsoluteIdentity(id); err != nil || identity != nil {
+					t.Errorf("%s: the tombstone is %+v, %v; want none", id, identity, err)
+				}
+				if task, err := shard.repo.Get(ctx, id); err != nil || task.Command != queue || task.Status != want {
+					t.Errorf("%s: the new task is %+v, %v; want it %s", id, task, err, want)
+				}
+			}
+			if _, err := results.GetResult(ctx, "finished"); err != nil {
+				t.Errorf("the result of the new task: %v", err)
+			}
+			if lease, held := shard.db.Leases.Get("held"); !held || lease.workerID != countWorker {
+				t.Errorf("the lease of the new task is %+v, held: %v", lease, held)
+			}
+			requireCounted(t, "after the sweep", shard.db.waiting.tasks, shard.db)
+		})
+	}
+}

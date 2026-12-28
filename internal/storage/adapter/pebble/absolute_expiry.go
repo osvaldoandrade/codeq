@@ -534,9 +534,14 @@ func (d *DB) absoluteReferenceMatches(kind pebbledb.InternalKeyKind, key, value 
 
 func (d *DB) stageAbsolutePurge(b *pebbledb.Batch, identity *absoluteIdentity, task *domain.Task, now time.Time) error {
 	id := identity.ID
-	for _, key := range [][]byte{KeyTask(id), KeyResult(id), KeyLease(id)} {
-		if err := b.Delete(key, nil); err != nil {
-			return err
+	if task != nil {
+		// Without a task all three are gone, because they leave together. Then the ID
+		// may be free, and a create without a deadline can take it while this commits:
+		// it does not wait for absoluteMu.
+		for _, key := range [][]byte{KeyTask(id), KeyResult(id), KeyLease(id)} {
+			if err := b.Delete(key, nil); err != nil {
+				return err
+			}
 		}
 	}
 	hasRefs, err := d.purgeAbsoluteReferences(b, id)
@@ -963,7 +968,7 @@ type absoluteRetirement struct {
 	epoch   uint64
 	count   int64
 	changed bool
-	ids     map[string]struct{}
+	ids     map[string]bool // the staged rows; true for one with a task
 	expired int
 	// marks are set to true once the staged rows they belong to commit.
 	marks []*bool
@@ -979,7 +984,7 @@ func (d *DB) newAbsoluteRetirement() (*absoluteRetirement, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &absoluteRetirement{d: d, b: d.Batch(), scratch: d.Batch(), epoch: epoch, count: count, ids: map[string]struct{}{}}, nil
+	return &absoluteRetirement{d: d, b: d.Batch(), scratch: d.Batch(), epoch: epoch, count: count, ids: map[string]bool{}}, nil
 }
 
 // leadershipEpoch is the replicator's count of transitions to leader, or 0
@@ -1020,7 +1025,7 @@ func (r *absoluteRetirement) stage(id string, expired bool, mark *bool, fn func(
 		r.count = max(0, r.count+delta)
 		r.changed = true
 	}
-	r.ids[id] = struct{}{}
+	r.ids[id] = expired
 	if expired {
 		r.expired++
 	}
@@ -1076,7 +1081,7 @@ func (r *absoluteRetirement) commit() (int, error) {
 	}
 	err := r.replicate()
 	ids, expired, marks := r.ids, r.expired, r.marks
-	r.ids, r.expired, r.changed, r.marks = map[string]struct{}{}, 0, false, nil
+	r.ids, r.expired, r.changed, r.marks = map[string]bool{}, 0, false, nil
 	// The next rows adjust the stored count, which this commit (or another
 	// leader's write, after a failure) may have changed; reread it.
 	countErr := r.rereadCount()
@@ -1086,8 +1091,10 @@ func (r *absoluteRetirement) commit() (int, error) {
 	for _, mark := range marks {
 		*mark = true
 	}
-	for id := range ids {
-		r.d.Leases.Delete(id)
+	for id, hadTask := range ids {
+		if hadTask { // otherwise a lease is that of a task that has the ID now
+			r.d.Leases.Delete(id)
+		}
 	}
 	r.d.observeAbsoluteCount()
 	metrics.AbsoluteExpiredPurged.Add(float64(expired))
