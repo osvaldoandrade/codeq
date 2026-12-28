@@ -43,6 +43,7 @@ import (
 
 	bootstrap "github.com/osvaldoandrade/codeq/internal/bootstrap/server"
 	"github.com/osvaldoandrade/codeq/internal/memlimit"
+	"github.com/osvaldoandrade/codeq/internal/processors"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/jwks"   // Register default JWKS auth provider
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/multi"  // Register bounded multi-provider auth
@@ -88,7 +89,8 @@ func newOptions(opts []Option) *options {
 // CODEQ_CONFIG_PATH and the environment. Run validates cfg and overlays
 // nothing on it: no configuration variable of the environment and no
 // default. What Run reads apart from the configuration (CODEQ_PPROF,
-// CODEQ_PPROF_ADDR, GOMEMLIMIT) is still read. A nil cfg is ignored.
+// CODEQ_PPROF_ADDR, GOMAXPROCS, GOMEMLIMIT) is still read. A nil cfg is
+// ignored.
 func WithConfig(cfg *config.Config) Option {
 	return func(o *options) {
 		if cfg != nil {
@@ -133,9 +135,11 @@ func WithWorkerValidator(v auth.Validator) Option {
 // (config.Check). Run treats the process as its own: it logs to the standard
 // output at the configured logLevel and in the configured logFormat, makes
 // that logger the default of log/slog, sets the Go soft memory limit from the
-// container limit, listens on the configured port and, when CODEQ_PPROF=1,
-// serves net/http/pprof on CODEQ_PPROF_ADDR (127.0.0.1:6060 by default) with
-// mutex and block profiling on.
+// container limit, raises GOMAXPROCS for a node with at least as many shards as
+// processors that syncs every commit (docs/performance.md), listens on the
+// configured port and, when CODEQ_PPROF=1, serves net/http/pprof on
+// CODEQ_PPROF_ADDR (127.0.0.1:6060 by default) with mutex and block profiling
+// on.
 //
 // A listener that the configuration has a certificate for speaks TLS, and Run
 // reads its files again when they change (docs/security/transport.md).
@@ -163,6 +167,7 @@ func Run(ctx context.Context, opts ...Option) error {
 		logConfiguration(logger, cfg)
 	}
 	setMemoryLimit(cfg)
+	defer keepProcessors(logger, cfg)()
 
 	app, err := bootstrap.NewApplication(cfg, o.applicationOptions()...)
 	if err != nil {
@@ -304,6 +309,16 @@ func setMemoryLimit(cfg *config.Config) {
 	}
 	fmt.Fprintf(os.Stderr, "[INFO] memory: container limit=%d (%s), go soft limit=%d (%s)\n",
 		mem.LimitBytes, mem.LimitSource, mem.GoLimitBytes, mem.GoLimitSource)
+}
+
+// keepProcessors chooses GOMAXPROCS for the stores of the node until stop is
+// called; a GOMAXPROCS in the environment wins.
+func keepProcessors(logger *slog.Logger, cfg *config.Config) (stop func()) {
+	stores, err := cfg.Pebble()
+	if err != nil {
+		return func() {} // NewApplication returns it
+	}
+	return processors.Keep(logger, stores.NumShards, stores.FsyncOnCommit)
 }
 
 // closeApplication closes an application that never served: the streams, Raft and

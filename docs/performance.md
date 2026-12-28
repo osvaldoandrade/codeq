@@ -94,29 +94,79 @@ virtual processors (AMD EPYC 9V74) with the clients.
 
 ## Several shards
 
-Each shard has a store of its own, with its own log file to sync. The three nodes of
-the benchmark have twelve stores with four shards, all in one process, and there the
-syncs can stop everything else: a goroutine that waits for the disk occupies one of
-the threads that run Go code until the runtime notices, and there are only as many
-of them as processors. `GOMAXPROCS` sets their number. Four shards with
-`fsyncOnCommit: true` on the second disk of the table above, on a runner with 4
-virtual processors (AMD EPYC 9V74), two runs each:
+Each shard has a store of its own, with its own log file to sync. A goroutine that
+waits for the disk occupies one of the threads that run Go code until the runtime
+notices, which can take 10 ms. By default there are as many of these threads as
+processors. So on a node with as many shards as processors, or more, all of them can
+wait for the disk at once. Nothing else runs then, although the processors are idle.
 
-| `GOMAXPROCS` | gRPC | HTTP |
-| --- | --- | --- |
-| 4, the default there | 2,100 and 6,500 | 430 and 420 |
-| 8 | 6,800 and 6,400 | 1,000 and 1,000 |
-| 16 | 6,600 and 6,500 | 1,200 and 1,200 |
+**So the server gives itself one thread more than it has shards.** It raises
+`GOMAXPROCS`, the number of these threads, if
 
-One shard did 6,100 to 6,300 over gRPC and 1,200 over HTTP with each of them.
+- it has several shards, and at least as many as processors,
+- it syncs every write (`fsyncOnCommit: true`, the default of a cluster),
+- its container has no CPU limit below the number of processors, and
+- its environment does not set `GOMAXPROCS`.
 
-In production every node has a process of its own. Measured that way on four
-processors, a cluster lost nothing with four shards, and with eight it did 890 tasks
-per second over HTTP instead of 1,400 with `GOMAXPROCS=12`. So if a node has more
-shards than processors, set `GOMAXPROCS` in the environment of its server to the
-number of processors plus the number of shards. In a container with a CPU limit, that
-limit is the number of processors. Do not do it without the syncs: 16 instead of 4
-then cost 10% to 15%.
+Its log says at the start which value it has and why (event `codeq_gomaxprocs`). The
+server looks again every 30 seconds, because a CPU limit can change while it runs.
+
+Tasks per second with and without that, on disks that take 0.3 ms for every write:
+
+| Nodes | Processors | Shards | gRPC, without | gRPC, with | HTTP, without | HTTP, with |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 4 | 4 | 15,000 | 15,800 | 3,500 | 3,500 |
+| 1 | 4 | 6 | 14,300 | 15,300 | 2,900 | 3,600 |
+| 1 | 4 | 8 | 9,800 | 14,300 | 1,100 | 3,600 |
+| 1 | 2 | 2 | 6,300 | 10,600 | 3,000 | 3,600 |
+| 1 | 2 | 3 | 3,300 | 11,300 | 650 | 3,500 |
+| 1 | 2 | 4 | 1,840 | 10,700 | 3,300 | 3,500 |
+| 1 | 2 | 8 | 680 | 9,600 | 550 | 3,600 |
+| 3 | 4 | 4 | 6,300 | 6,500 | 1,270 | 1,300 |
+| 3 | 4 | 6 | 5,900 | 6,700 | 1,110 | 1,270 |
+| 3 | 4 | 8 | 5,500 | 6,200 | 920 | 1,310 |
+| 3 | 4 | 12 | 4,700 | 5,500 | 710 | 1,290 |
+| 3 | 2 | 2 | 6,200 | 6,300 | 1,280 | 1,300 |
+| 3 | 2 | 4 | 4,800 | 6,200 | 1,230 | 1,250 |
+| 3 | 2 | 8 | 3,100 | 5,700 | 1,170 | 1,260 |
+
+Each figure is the median of five runs on 2026-12-28 on a runner with 4 virtual
+processors (AMD EPYC 9V74). Every node had `fsyncOnCommit: true`, a process of its own
+and a disk of its own. With 2 processors each process could run on two of the four, and
+two of the three nodes of a cluster shared theirs.
+
+- **Without the additional thread the figures swing.** On two processors a node with
+  three shards did 630 tasks per second over HTTP in one run and 3,500 in another. With
+  it the five runs of a case were at most 12% apart.
+- **Requests wait less.** With two shards on two processors one request in a hundred took
+  25 ms or longer over HTTP, and 5 ms with the third thread.
+- **Several shards do not make this load faster.** With one shard the cluster did 6,400
+  tasks per second over gRPC and 1,330 over HTTP on 4 processors.
+
+### With a CPU limit
+
+A container with a CPU limit is stopped for a moment whenever it has used up its share,
+and more threads use it up sooner. So they can also slow a node down, and the server
+leaves `GOMAXPROCS` to Go there. Go takes the limit, rounded up, and at least 2. If the
+node has as many shards as that, or more, the line in the log names a value to try. Tasks
+per second of three nodes, each with a CPU limit of its own:
+
+| CPU limit of a node | Shards | gRPC, by default | gRPC, shards + 1 | HTTP, by default | HTTP, shards + 1 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 2 | 6,000 | 5,300 | 1,310 | 1,340 |
+| 1 | 4 | 4,900 | 4,600 | 1,220 | 1,280 |
+| 1 | 8 | 3,200 | 3,900 | 490 | 1,200 |
+| 2 | 2 | 6,200 | 6,400 | 1,310 | 1,340 |
+| 2 | 4 | 4,800 | 6,300 | 1,210 | 1,270 |
+| 2 | 8 | 3,200 | 5,900 | 480 | 1,280 |
+
+With a limit of 2 the higher value helped in every case. With a limit of 1 it cost up to
+10% over gRPC here, and up to 19% on a runner with other processors (AMD EPYC 7763). To
+try it, set `GOMAXPROCS` in the environment of the server and compare your own
+throughput.
+
+Do not raise `GOMAXPROCS` for a node that does not sync every write. It has nothing to
+wait for, and more threads cost it up to 5%, or up to 23% with a CPU limit.
 
 ## How to repeat it
 
@@ -127,7 +177,10 @@ go test -tags=bench -v -run='^TestRaftBench_SmartRouting$' -count=3 -timeout=15m
 ```
 
 The two benchmarks of a cluster run with `fsyncOnCommit` on and off, each with one
-shard and with four. Nothing else should run on the machine.
+shard and with four. Nothing else should run on the machine. Their three nodes are in
+one process, for which nothing raises `GOMAXPROCS`. With four shards there are twelve
+stores, so set it to 16. The figures of [several shards](#several-shards) come from
+servers in processes of their own, under the loads of these two benchmarks.
 
 The stores are in the directory for temporary files, so `TMPDIR` chooses the disk.
 Look at what is behind it: some systems keep `/tmp` in memory, where a sync costs
