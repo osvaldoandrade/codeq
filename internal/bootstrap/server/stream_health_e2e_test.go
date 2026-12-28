@@ -106,13 +106,20 @@ func (p streamPort) told(stream healthgrpc.Health_WatchClient, want healthgrpc.H
 	}
 }
 
-// reflect asks the port about itself.
-func (p streamPort) reflect(req *reflectiongrpc.ServerReflectionRequest) *reflectiongrpc.ServerReflectionResponse {
+// reflection opens a stream on which the port answers questions about itself.
+func (p streamPort) reflection() reflectiongrpc.ServerReflection_ServerReflectionInfoClient {
 	p.t.Helper()
 	stream, err := reflectiongrpc.NewServerReflectionClient(p.conn).ServerReflectionInfo(p.ctx)
 	if err != nil {
 		p.t.Fatal(err)
 	}
+	return stream
+}
+
+// reflect asks the port about itself.
+func (p streamPort) reflect(req *reflectiongrpc.ServerReflectionRequest) *reflectiongrpc.ServerReflectionResponse {
+	p.t.Helper()
+	stream := p.reflection()
 	answer := answerTo(p.t, stream, req)
 	if err := stream.CloseSend(); err != nil {
 		p.t.Error(err)
@@ -120,13 +127,16 @@ func (p streamPort) reflect(req *reflectiongrpc.ServerReflectionRequest) *reflec
 	return answer
 }
 
+// listServices asks for the names of the services on a port.
+func listServices() *reflectiongrpc.ServerReflectionRequest {
+	return &reflectiongrpc.ServerReflectionRequest{MessageRequest: &reflectiongrpc.ServerReflectionRequest_ListServices{}}
+}
+
 // services returns the names of the services on the port.
 func (p streamPort) services() []string {
 	p.t.Helper()
 	var names []string
-	for _, service := range p.reflect(&reflectiongrpc.ServerReflectionRequest{
-		MessageRequest: &reflectiongrpc.ServerReflectionRequest_ListServices{},
-	}).GetListServicesResponse().GetService() {
+	for _, service := range p.reflect(listServices()).GetListServicesResponse().GetService() {
 		names = append(names, service.GetName())
 	}
 	slices.Sort(names)
@@ -239,6 +249,32 @@ func TestAServerStopsWhileItsHealthIsWatched(t *testing.T) {
 		}
 		if status.Code(err) != codes.Unavailable || last.GetStatus() != notServing {
 			t.Errorf("the Watch of %s ends with %v after %v, want UNAVAILABLE after NOT_SERVING", port.v1, err, last)
+		}
+	}
+}
+
+// TestAToolDoesNotHoldUpAStop: a tool like grpcurl keeps a stream of the reflection for as
+// long as it runs, and no token is needed for one. The node does not wait for it as it
+// waits for a worker, and ends the stream.
+func TestAToolDoesNotHoldUpAStop(t *testing.T) {
+	s := newBindingSuite(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	ports := []streamPort{workerPort(ctx, t, s.workerAddr, insecure.NewCredentials()), producerPort(ctx, t, s.prodAddr, insecure.NewCredentials())}
+	tools := make([]reflectiongrpc.ServerReflection_ServerReflectionInfoClient, len(ports))
+	for i, port := range ports {
+		tools[i] = port.reflection()
+		answerTo(t, tools[i], listServices())
+	}
+
+	stop := s.app.drain.begin(ctx, "a test")
+	stop.endStreams()
+	if late := time.Since(stop.until.workers); late >= 0 {
+		t.Errorf("without a worker or a producer the streams ended %s after the time of the workers was over", late)
+	}
+	for i, port := range ports {
+		if got, err := tools[i].Recv(); status.Code(err) != codes.Unavailable {
+			t.Errorf("the reflection of %s goes on with %v, %v", port.v1, got, err)
 		}
 	}
 }
