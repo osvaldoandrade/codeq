@@ -281,6 +281,7 @@ func (r *TaskRepository) completeClaim(ctx context.Context, workerID, tenantID s
 		return nil, claimSkipped, fmt.Errorf("commit claim: %w", err)
 	}
 	r.leases.grant(h.id, leaseEntry{workerID: workerID, cmd: cmd, tenantID: tenantID, untilU: taskLeaseUnix(leaseUntil), place: h.place}, h.room)
+	r.db.dropRetiredLease(&t)
 	countWait(row, now)
 	t.AttemptLog = nil // see repository.TaskRepository
 	return &t, claimTaken, nil
@@ -597,6 +598,7 @@ func (r *TaskRepository) ClaimMany(ctx context.Context, workerID string, command
 		taken := &hints[live[i].at].hint
 		r.leases.grant(t.ID, leaseEntry{workerID: workerID, cmd: t.Command, tenantID: tenantID, untilU: leases[i], place: taken.place}, taken.room)
 		taken.place, taken.room = nil, nil
+		r.db.dropRetiredLease(t)
 		countWait(&live[i].row, t.UpdatedAt)
 	}
 	// The leases are durable: a retirement failure now is logged, not

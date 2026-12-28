@@ -339,6 +339,23 @@ func (r *TaskRepository) recoverLeases() error {
 	}, domain.QueueStateInProgress)
 }
 
+// dropRetiredLease drops the lease of t again if t is gone. Whoever puts a lease
+// into the table holds the stripe of the task, but the retirement of a task past its
+// absolute deadline does not take it (taskStripes). It can come between the commit
+// of a claim and the lease, and finds none to drop. The retirement removes the task
+// first and its lease second. So either the task is gone by now, or the retirement
+// will find the lease. A task that is there is still t: the ID of a retired one stays
+// taken for absoluteReplayWindow.
+func (d *DB) dropRetiredLease(t *domain.Task) {
+	if t.ExpiresAt == nil {
+		return
+	}
+	// After an error the sweep of the leases does this, as soon as the lease ends.
+	if stored, err := d.Has(KeyTask(t.ID)); err == nil && !stored {
+		d.Leases.Delete(t.ID)
+	}
+}
+
 // storedLeaseEnd returns when the lease in the body of t ends, in the seconds
 // the lease table counts. The table is a copy of this: whoever ends a lease
 // decides from the body. A body without a worker or without a readable end has
