@@ -232,6 +232,10 @@ func (a *queueActivity) signalAll() {
 	}
 }
 
+// WakeClaims has every claim that waits on this shard look again whether this node
+// still serves it.
+func (d *DB) WakeClaims() { d.activity.signalAll() }
+
 // wakeOne wakes the claim that has slept longest and reports whether there was
 // one. It passes over a claim that was just woken for another of its queues:
 // that claim has yet to look at all of them, this one included.

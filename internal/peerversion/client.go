@@ -1,6 +1,6 @@
 // Package peerversion asks the other nodes of a Raft cluster which cluster
-// versions they support (ADR 0024). A node answers on GET /version, at its
-// HTTP address.
+// versions they support (ADR 0024), and whether they are ready. A node answers
+// on GET /version and GET /readyz, at its HTTP address.
 package peerversion
 
 import (
@@ -99,6 +99,32 @@ func (c *Client) At(ctx context.Context, addr string) (clusterversion.Report, er
 		return clusterversion.Report{}, fmt.Errorf("read its version from %s: %w", url, err)
 	}
 	return report, nil
+}
+
+// Ready asks a member whether it takes requests now, and returns why not. It does not
+// while it shuts down, has no store or misses the leader of a shard, and it does not
+// answer when it is gone. v0.7.0 has the route too.
+func (c *Client) Ready(ctx context.Context, node string) error {
+	addr := c.address(node)
+	if addr == "" {
+		return &NoAddressError{Node: node}
+	}
+	url := strings.TrimSuffix(addr, "/") + "/readyz"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
+	if err != nil {
+		return fmt.Errorf("ask whether it is ready: %w", err)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("ask whether it is ready: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	// Read to the end, the connection serves the next question too.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxBody))
+	if resp.StatusCode != http.StatusOK {
+		return &StatusError{URL: url, Status: resp.StatusCode}
+	}
+	return nil
 }
 
 // NoAddressError reports a member that has no record and that

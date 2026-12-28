@@ -35,6 +35,8 @@ says what each mode can lose.
 A node is multi-shard when `numShards` in `persistenceConfig` is more than one.
 Raft (`raft.enabled`) replicates each shard as its own Raft group, so the two
 combine: three nodes with four shards run four groups of three voters.
+[One node leads them all](docs/cluster-operations.md#one-leader-for-every-shard), so a
+worker can ask any node over HTTP.
 
 ## Architecture
 

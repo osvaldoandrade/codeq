@@ -86,9 +86,10 @@ purged. A schedule that is due while its queue is full
 [misses the slot](schedules.md#missed-slots) and goes on with the next one.
 
 The number of waiting tasks is exact, also right after a restart or a change of
-the leader. A node counts the shards it leads, and one node normally leads them
-all. While they have different leaders, each of these nodes applies the quota to
-its own shards, and the queue can hold more.
+the leader. A node counts the shards it leads, and
+[one node leads them all](cluster-operations.md#one-leader-for-every-shard). While
+they have different leaders, for some seconds after a failure, each of these nodes
+applies the quota to its own shards, and the queue can hold more.
 
 The counter `codeq_quota_refused_total` has every refusal. Its label `quota` is
 the name of the setting, `maxQueuedPerQueue` for example.

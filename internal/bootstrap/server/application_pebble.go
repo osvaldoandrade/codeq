@@ -980,6 +980,7 @@ func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.Schedu
 	}
 	rt.startStorageMonitor()
 	rt.startRaiser()
+	rt.startGathering(app.gatherAfter)
 	rt.watchStanding()
 	rt.followHistory()
 	return app, nil

@@ -164,6 +164,12 @@ type RaftConfig struct {
 	// starts, and v0.9.0 refuses to start, unless this is set.
 	// Env RAFT_ALLOW_INSECURE.
 	AllowInsecure bool `yaml:"allowInsecure"`
+	// KeepLeadersTogether has the node that leads the first shard lead the
+	// others too: a node that leads one of them hands it over some seconds
+	// after an election. A claim only finds the tasks of the shards that its
+	// node leads. Unset is true, and nil after a load says that nobody has
+	// set it. Env RAFT_KEEP_LEADERS_TOGETHER.
+	KeepLeadersTogether *bool `yaml:"keepLeadersTogether"`
 	// PeerDialAddrs maps every other peer ID to the address this node dials
 	// to reach that peer's Raft listener, in place of the peer's address
 	// in Peers. It changes only where this node connects: Peers stays the
@@ -362,6 +368,11 @@ func applyServerEnv(env *environment, c *Config) {
 	env.text(&c.ProducerStreamAddr, "PRODUCER_STREAM_ADDR")
 }
 
+// LeadersTogether resolves KeepLeadersTogether: true while it is not set.
+func (r RaftConfig) LeadersTogether() bool {
+	return r.KeepLeadersTogether == nil || *r.KeepLeadersTogether
+}
+
 // applyRaftEnv reads the Raft overrides. RAFT_PEERS, RAFT_PEER_HTTP_ADDRS and
 // RAFT_PEER_DIAL_ADDRS are "id=addr,id=addr,...".
 func applyRaftEnv(env *environment, c *Config) {
@@ -374,6 +385,7 @@ func applyRaftEnv(env *environment, c *Config) {
 	env.pairs(&c.Raft.PeerHTTPAddrs, "RAFT_PEER_HTTP_ADDRS")
 	env.text(&c.Raft.PeerHTTPCAFile, "RAFT_PEER_HTTP_CA_FILE")
 	env.boolean(&c.Raft.AllowInsecure, "RAFT_ALLOW_INSECURE")
+	env.optionalBoolean(&c.Raft.KeepLeadersTogether, "RAFT_KEEP_LEADERS_TOGETHER")
 	env.pairs(&c.Raft.PeerDialAddrs, "RAFT_PEER_DIAL_ADDRS")
 	env.positive(&c.Raft.HeartbeatMS, "RAFT_HEARTBEAT_MS")
 	env.positive(&c.Raft.ElectionMS, "RAFT_ELECTION_MS")

@@ -169,6 +169,15 @@ var faults = []fault{
 		c.m.move(2)
 		return err
 	}},
+	{name: "the last group is handed to the leader of the first before", goes: func(c *caller, effect func() error) error {
+		c.m.handOver(2)
+		return effect()
+	}},
+	{name: "the last group is handed to the leader of the first after", goes: func(c *caller, effect func() error) error {
+		err := effect()
+		c.m.handOver(2)
+		return err
+	}},
 	{name: "the last group has no leader for a while", goes: func(c *caller, effect func() error) error {
 		c.m.mu.Lock()
 		c.m.groups[2].leader = ""

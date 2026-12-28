@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/internal/testutil/metric"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -133,8 +134,10 @@ func TestRaftMetricsFollowTheLeadersOfTwoShards(t *testing.T) {
 }
 
 // What the process counts about Raft has no shard, and is there when another test of
-// this process has used Raft.
+// this process has used Raft. The handovers are counted for each shard, so the counts of
+// those tests have to go first.
 func TestNoRaftMetricsWithoutRaft(t *testing.T) {
+	metrics.RaftHandovers.Reset()
 	s := newBindingSuite(t)
 	got := metric.Scrape(t, s.base)
 	if len(got) == 0 {

@@ -615,7 +615,9 @@ func TestANewMemberServesOnceItsStoreIsThere(t *testing.T) {
 	var answer string
 	wait.Until(t, 60*time.Second, "an add that waits for the store of node-4", func() bool {
 		status, answer = c.operate(c.nodes[0], http.MethodPost, pathMembers+"?timeoutSeconds=2", memberOf(n), nil)
-		return status != http.StatusServiceUnavailable || strings.Contains(answer, "its store has entry")
+		// The leader also says so before the node has got anything of the log.
+		at := n.groups()[0].Progress()
+		return status != http.StatusServiceUnavailable || strings.Contains(answer, "its store has entry") && at.LastIndex > at.AppliedIndex
 	})
 	if status != http.StatusServiceUnavailable || !strings.Contains(answer, `"error":"member_not_ready"`) {
 		t.Fatalf("an add with a store that is behind = %d %s", status, answer)

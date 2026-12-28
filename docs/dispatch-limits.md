@@ -167,8 +167,10 @@ and the refused one goes to the end when you send it again.
 The node that leads a shard dispatches its tasks and counts them. While one node
 leads every shard, which is the normal state, the limits are exact. When several
 nodes lead, each applies the limits to the shards it leads, so a queue can reach
-its limit, and its rate, once per leading node. The limit and the order of a key
-are always exact, because all tasks of a key are in one shard.
+its limit, and its rate, once per leading node. After a failure that lasts until
+[one node leads them all again](cluster-operations.md#one-leader-for-every-shard),
+some seconds later. The limit and the order of a key are always exact, because all
+tasks of a key are in one shard.
 
 The limits apply from [cluster version](upgrading.md#the-cluster-version) 2 on. A
 Raft cluster reaches it once every node runs v0.7.0 or later. Until then tasks

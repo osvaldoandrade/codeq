@@ -97,6 +97,9 @@ type Application struct {
 	// configuration has no certificate for it, and the listener then speaks
 	// plaintext.
 	HTTPTLS *tls.Config
+	// gatherAfter is how long the leaders of the shards stay as they are before a
+	// shard moves. Zero is membership.GatherAfter. Tests set less.
+	gatherAfter time.Duration
 }
 
 // ApplicationOption configures the Application

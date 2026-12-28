@@ -484,6 +484,16 @@ func (g modelGroups) Leader(group int) string {
 	return g.m.view(g.node, group).Leader
 }
 
+func (g modelGroups) Leadership(group int) core.Leadership {
+	g.m.mu.Lock()
+	defer g.m.mu.Unlock()
+	seen := core.Leadership{Leader: g.m.view(g.node, group).Leader}
+	if group == 0 {
+		seen.Term = g.m.leads
+	}
+	return seen
+}
+
 func (g modelGroups) View(context.Context) (node core.Node, err error) {
 	err = g.do("view itself", func() error {
 		return g.alive(func() error {

@@ -92,6 +92,8 @@ type fwdOptions struct {
 	base      func(t *testing.T) *config.Config
 	// raft, when set, changes the Raft settings of every node.
 	raft func(cfg *config.RaftConfig)
+	// app has the options of every node.
+	app []ApplicationOption
 }
 
 func staticForwardConfig(t *testing.T) *config.Config {
@@ -144,7 +146,7 @@ func startForwardCluster(t *testing.T, opts fwdOptions) *fwdCluster {
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("[%s] validate: %v", ids[i], err)
 		}
-		app, err := NewApplication(cfg)
+		app, err := NewApplication(cfg, opts.app...)
 		if err != nil {
 			t.Fatalf("[%s] app: %v", ids[i], err)
 		}

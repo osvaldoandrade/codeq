@@ -161,3 +161,33 @@ func TestLoadConfig_RaftMaxClusterVersionTellsZeroFromUnset(t *testing.T) {
 		})
 	}
 }
+
+// The leaders of the shards are kept together until somebody turns that off, and
+// whoever reads the setting can tell a default from a choice.
+func TestLoadConfig_RaftKeepLeadersTogetherIsOnUnlessTurnedOff(t *testing.T) {
+	const off = "raft:\n  keepLeadersTogether: false\n"
+	for name, c := range map[string]struct {
+		file, env        string
+		together, chosen bool
+	}{
+		"nowhere":                       {"env: dev\n", "", true, false},
+		"off in the file":               {off, "", false, true},
+		"on in the file":                {"raft:\n  keepLeadersTogether: true\n", "", true, true},
+		"the environment over the file": {off, "true", true, true},
+		"off in the environment":        {"env: dev\n", "no", false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("RAFT_KEEP_LEADERS_TOGETHER", c.env)
+			cfg, err := LoadConfig(writeConfig(t, c.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Raft.LeadersTogether(); got != c.together {
+				t.Errorf("together = %v, want %v", got, c.together)
+			}
+			if chosen := cfg.Raft.KeepLeadersTogether != nil; chosen != c.chosen {
+				t.Errorf("somebody has set it = %v, want %v", chosen, c.chosen)
+			}
+		})
+	}
+}

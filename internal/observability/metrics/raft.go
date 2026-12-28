@@ -27,6 +27,15 @@ type RaftGroup struct {
 	Voters int
 }
 
+// RaftHandovers counts the shards that this node wanted to hand to another one, by
+// why it wanted to and what became of it.
+var RaftHandovers = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Namespace: namespace, Name: "raft_handovers_total",
+	Help: "Shards this node was to hand over to another node, by the reason and by the outcome: moved, failed (the shard took no writes for a moment, and the other node does not lead it) or waits (the other node could not take it now, and nothing was tried).",
+}, []string{shardLabel, labelReason, labelOutcome})
+
+func init() { prometheus.MustRegister(RaftHandovers) }
+
 func raftDesc(name, help string) *prometheus.Desc {
 	return prometheus.NewDesc(prometheus.BuildFQName(namespace, "raft", name), help, []string{shardLabel}, nil)
 }

@@ -35,9 +35,9 @@ func TestClusterWithTLS(t *testing.T) {
 	}
 	expectOneLeaderPerShard(t, servers)
 	for i, server := range servers {
-		// A node passes a task on to the one that leads its shard.
+		// A node passes a task on to the one that leads its shard, and a claim too.
 		tasks := server.createSome(t, podName(i), 5)
-		complete(t, tasks, servers...)
+		complete(t, tasks, server)
 		server.expectAll(t, tasks, "COMPLETED")
 	}
 	expectOnlyTLS(t, servers)
@@ -65,7 +65,7 @@ func TestClusterMovesToTLS(t *testing.T) {
 	}
 	acknowledged := load.finish(t)
 	servers := eachNode(n)
-	complete(t, acknowledged, servers...)
+	complete(t, acknowledged, servers[0])
 	api.expectAll(t, acknowledged, "COMPLETED")
 	expectOnlyTLS(t, servers)
 }

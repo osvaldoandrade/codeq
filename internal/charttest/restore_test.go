@@ -53,7 +53,7 @@ secrets:
 		server.expectAll(t, finished, "COMPLETED")
 		server.expectAll(t, waiting, "PENDING")
 	}
-	complete(t, waiting, servers...)
+	complete(t, waiting, servers[0])
 
 	// The chart goes on with the claim that it did not make, and the volume of the
 	// single node is still there.

@@ -64,7 +64,7 @@ func TestCluster(t *testing.T) {
 
 	api := n.expose(30080)
 	first := api.createSome(t, "first", 20)
-	complete(t, first, servers...)
+	complete(t, first, servers[0])
 	api.expectAll(t, first, "COMPLETED")
 
 	// Every pod is replaced while a producer goes on.
@@ -77,7 +77,7 @@ func TestCluster(t *testing.T) {
 	}
 	servers = eachNode(n)
 	expectOneLeaderPerShard(t, servers)
-	complete(t, acknowledged, servers...)
+	complete(t, acknowledged, servers[0])
 	api.expectAll(t, acknowledged, "COMPLETED")
 
 	// The cluster exists, so no node may form a new one any more.
