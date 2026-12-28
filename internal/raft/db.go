@@ -90,17 +90,20 @@ type Config struct {
 	// value replays on every start and records nothing. Open fills it in.
 	StoreMarks storeopen.Marks
 	// BeforeApply, when set, runs before the state machine applies a
-	// committed write to the store, with the index of its log entry. Tests
-	// hold a voter's state machine back with it, as a slow disk would, or
-	// count what a start applies; production leaves it nil.
+	// committed write to the store, with the index of its log entry. Log
+	// entries can share a commit, and then it runs for each of them before the
+	// commit. Tests hold a voter's state machine back with it, as a slow disk
+	// would, or count what a start applies; production leaves it nil.
 	BeforeApply func(index uint64)
 	// Applied, when set, runs after the state machine has changed the store,
 	// on every node and before the one who waits for the write is answered.
 	// Whoever keeps something from the store in memory brings it up to date
 	// here. writes is the pebble.Batch.Repr of a log entry, which must not be
 	// kept or changed. It is nil when the whole state was replaced, by a
-	// snapshot for example. The function runs on the goroutine that applies
-	// the log, so it must be quick and must not write through Raft.
+	// snapshot for example. After a commit that log entries share it runs for
+	// each of them, in the order of the log, so the store can be ahead of
+	// writes. The function runs on the goroutine that applies the log, so it
+	// must be quick and must not write through Raft.
 	Applied func(writes []byte)
 	// Guard, when set, is asked before one key of the replicated state
 	// changes on this node and can stop the node from applying the log.

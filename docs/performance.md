@@ -6,6 +6,7 @@ on the disks.
 
 - [What the benchmarks do](#what-the-benchmarks-do)
 - [A cluster with and without the syncs](#a-cluster-with-and-without-the-syncs)
+- [A node that was away](#a-node-that-was-away)
 - [Several shards](#several-shards)
 - [How to repeat it](#how-to-repeat-it)
 
@@ -63,6 +64,32 @@ processors kept 86% to 88% over gRPC and 62% to 65% over HTTP.
   long as the server syncs in the background. A cluster does that with v0.7.0, or
   with `fsyncOnCommit: false`. Under load a sync in the background carries more
   data than that of a commit and takes longer.
+
+## A node that was away
+
+A node that comes back applies what it has missed while the others go on. With
+`fsyncOnCommit: true` it applies up to 64 entries of the Raft log with one sync. Up
+to v0.7.0 each entry took a sync of its own. Three nodes under the load of 64
+clients, one of them killed and started again after 30 s:
+
+| Load | Entries missed | Caught up after, a sync per entry | Caught up after, now |
+| --- | --- | --- | --- |
+| HTTP, one shard | 6,600 | 13.2 s | 2.4 s |
+| HTTP, three shards | 16,900 | 17.1 s | 1.6 s |
+| gRPC, three shards | 14,200 | 12.7 s | 6.4 s |
+
+Each figure is the median of three runs on 2026-12-28 on the second disk of the
+table above. Every node had a process and a disk of its own, and all shared 4
+virtual processors (AMD EPYC 9V74) with the clients.
+
+- **The time starts with the first entry that the node gets.** The leader tries a
+  node that does not answer less and less often, after a while every 10 s. Over gRPC
+  the first entry came 11 s after the start of the node, over HTTP within 1 s.
+- **The others are slower meanwhile**, by 8% to 37% here, where they share the
+  processors with the node that catches up.
+- **It does not make a cluster faster in which every node keeps up.** There a node
+  gets one entry at a time, which holds the writes that arrived together. With 1, 16
+  and 64 clients the throughput stayed within 3%.
 
 ## Several shards
 

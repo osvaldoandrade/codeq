@@ -33,9 +33,11 @@ type newLeaderSuite struct {
 type applyBudget struct {
 	hold.Gate
 	left atomic.Int64
+	at   atomic.Uint64 // the newest entry it was asked about
 }
 
-func (b *applyBudget) spend() {
+func (b *applyBudget) spend(index uint64) {
+	b.at.Store(index)
 	if b.left.Add(-1) < 0 {
 		b.Wait()
 	}
@@ -70,7 +72,7 @@ func startNewLeaderSuite(t *testing.T) *newLeaderSuite {
 		s.peers[id] = "127.0.0.1:" + ports[i]
 		s.apply[id] = &applyBudget{}
 	}
-	raftBeforeApply = func(id string, _ uint64) { s.apply[id].spend() }
+	raftBeforeApply = func(id string, index uint64) { s.apply[id].spend(index) }
 	t.Cleanup(func() { raftBeforeApply = nil })
 	for _, id := range ids {
 		s.nodes = append(s.nodes, s.start(t, id))

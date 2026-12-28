@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync/atomic"
 
 	pebbledb "github.com/cockroachdb/pebble"
@@ -55,7 +56,7 @@ var errNoGuard = errors.New("raft: no guarded key is configured")
 // guardedFSM puts a KeyGuard in front of a state machine. hashicorp/raft
 // calls its methods from one goroutine, or before it starts that goroutine.
 type guardedFSM struct {
-	hraft.FSM
+	hraft.BatchingFSM
 	guard KeyGuard
 	// refused is why the state machine has stopped, or nil.
 	refused *RefusedError
@@ -69,13 +70,13 @@ type guardedFSM struct {
 	running atomic.Bool
 }
 
-func newGuardedFSM(inner hraft.FSM, guard KeyGuard) *guardedFSM {
-	return &guardedFSM{FSM: inner, guard: guard}
+func newGuardedFSM(inner hraft.BatchingFSM, guard KeyGuard) *guardedFSM {
+	return &guardedFSM{BatchingFSM: inner, guard: guard}
 }
 
 // guardFSM returns the state machine Raft drives: inner, behind the guard
 // when there is one. The second value is nil without a guard.
-func guardFSM(inner hraft.FSM, guard *KeyGuard) (hraft.FSM, *guardedFSM) {
+func guardFSM(inner hraft.BatchingFSM, guard *KeyGuard) (hraft.BatchingFSM, *guardedFSM) {
 	if guard == nil {
 		return inner, nil
 	}
@@ -90,24 +91,46 @@ func (g *guardedFSM) started() {
 	}
 }
 
-// Apply applies a log entry unless the guard has refused one. SetGuarded
-// carries the guarded value in the entry's extensions as well, so an entry
-// that has none, which is every other entry, costs one length check.
+// writesGuarded reports whether a log entry writes the guarded key. SetGuarded
+// carries the value in the entry's extensions as well, so for every other
+// entry this is one length check.
+func writesGuarded(log *hraft.Log) bool { return log != nil && len(log.Extensions) > 0 }
+
+// Apply applies a log entry unless the guard has refused one.
 func (g *guardedFSM) Apply(log *hraft.Log) any {
 	if g.refused != nil {
 		return g.refused
 	}
-	if log == nil || len(log.Extensions) == 0 {
-		return g.FSM.Apply(log)
+	if !writesGuarded(log) {
+		return g.BatchingFSM.Apply(log)
 	}
 	if err := g.guard.Accept(log.Extensions); err != nil {
 		return g.stop(err)
 	}
-	response := g.FSM.Apply(log)
+	response := g.BatchingFSM.Apply(log)
 	if response == nil {
 		g.guard.Applied(log.Extensions)
 	}
 	return response
+}
+
+// ApplyBatch applies log entries up to the first one that the guard refuses.
+// An entry that writes the guarded key is applied by itself, after those
+// before it.
+func (g *guardedFSM) ApplyBatch(logs []*hraft.Log) []any {
+	responses := make([]any, 0, len(logs))
+	for len(responses) < len(logs) {
+		rest := logs[len(responses):]
+		switch n := slices.IndexFunc(rest, writesGuarded); {
+		case g.refused != nil || n == 0:
+			responses = append(responses, g.Apply(rest[0]))
+		case n > 0:
+			responses = append(responses, g.BatchingFSM.ApplyBatch(rest[:n])...)
+		default:
+			responses = append(responses, g.BatchingFSM.ApplyBatch(rest)...)
+		}
+	}
+	return responses
 }
 
 // Snapshot fails once the guard has refused a value. Raft would record the
@@ -117,7 +140,7 @@ func (g *guardedFSM) Snapshot() (hraft.FSMSnapshot, error) {
 	if g.refused != nil {
 		return nil, g.refused
 	}
-	return g.FSM.Snapshot()
+	return g.BatchingFSM.Snapshot()
 }
 
 // Restore replaces the state with a snapshot, after asking the guard about
@@ -139,7 +162,7 @@ func (g *guardedFSM) Restore(snapshot io.ReadCloser) error {
 			return g.skipped
 		}
 	}
-	if err := g.FSM.Restore(whole); err != nil {
+	if err := g.BatchingFSM.Restore(whole); err != nil {
 		return err
 	}
 	if found {

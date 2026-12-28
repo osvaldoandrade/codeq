@@ -17,6 +17,7 @@ import (
 	"time"
 
 	pebbledb "github.com/cockroachdb/pebble"
+	"github.com/cockroachdb/pebble/vfs"
 	hraft "github.com/hashicorp/raft"
 
 	"github.com/osvaldoandrade/codeq/internal/storage/storeopen"
@@ -31,6 +32,7 @@ type raftVoter struct {
 	*DB
 	cfg     Config
 	network *memoryNetwork
+	disk    vfs.FS // of the store; nil is the one of the machine
 	files   *storeopen.Store
 	// idle, when set, runs once on the open store before the group opens.
 	idle func(cfg Config, w *walsync.Writer) error
@@ -46,7 +48,7 @@ type raftVoter struct {
 func (v *raftVoter) start(t *testing.T) {
 	t.Helper()
 	var err error
-	if v.files, err = storeopen.Open(v.statePath(), &pebbledb.Options{Logger: quiet{}}); err != nil {
+	if v.files, err = storeopen.Open(v.statePath(), &pebbledb.Options{FS: v.disk, Logger: quiet{}}); err != nil {
 		t.Fatalf("open the store of %s: %v", v.cfg.SelfID, err)
 	}
 	db := v.files.DB()

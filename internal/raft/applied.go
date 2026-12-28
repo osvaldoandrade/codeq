@@ -299,19 +299,37 @@ func (f *fsm) replay(through uint64) error {
 	if err != nil {
 		return err
 	}
-	for ; next <= through; next++ {
-		var entry hraft.Log
-		if err := f.log.GetLog(next, &entry); err != nil {
-			return fmt.Errorf("log entry %d: %w", next, err)
-		}
-		if !hasWrites(&entry) {
-			continue
-		}
-		if err := f.apply(&entry); err != nil {
+	for next <= through {
+		var entries []*hraft.Log
+		entries, next, err = f.readLog(next, through)
+		// What was read is applied first, so that the record says how far the
+		// state has come.
+		if err := errors.Join(errors.Join(f.apply(entries)...), err); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// readLog returns the log entries with writes from an index on, up to and
+// including entry through, that share a commit. next is the first entry that
+// it has not looked at.
+func (f *fsm) readLog(from, through uint64) (entries []*hraft.Log, next uint64, err error) {
+	size := 0
+	for next = from; next <= through; next++ {
+		entry := new(hraft.Log)
+		if err := f.log.GetLog(next, entry); err != nil {
+			return entries, next, fmt.Errorf("log entry %d: %w", next, err)
+		}
+		if !hasWrites(entry) {
+			continue
+		}
+		if size += len(entry.Data); size > maxApplyBytes && len(entries) > 0 {
+			break
+		}
+		entries = append(entries, entry)
+	}
+	return entries, next, nil
 }
 
 // restoreNewest loads the newest snapshot into the empty state, if there is

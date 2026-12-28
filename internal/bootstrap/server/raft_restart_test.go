@@ -58,6 +58,7 @@ func TestRaftRestartedNodeNeverReadsOlderState(t *testing.T) {
 	if err := node.shutdown(); err != nil {
 		t.Fatal(err)
 	}
+	had := s.apply[node.id].at.Load()
 	const budget = 8
 	for i := range budget + 1 {
 		s.must(t, leader, http.StatusAccepted, http.MethodPost, "/tasks", fmt.Sprintf(`{"command":"LATER","payload":{},"taskId":"later-%d"}`, i))
@@ -84,8 +85,10 @@ func TestRaftRestartedNodeNeverReadsOlderState(t *testing.T) {
 		return s.apply[node.id].Waiting() == 1
 	})
 	requireCurrent()
-	// What it applied is what it had missed, not the beginning of its log.
-	s.must(t, back, http.StatusOK, http.MethodGet, "/tasks/later-0", "")
+	// What it applies is what it had missed, not the beginning of its log.
+	if at := s.apply[node.id].at.Load(); at <= had {
+		t.Fatalf("the restarted node applies entry %d of its log, it had applied entry %d before", at, had)
+	}
 	s.apply[node.id].Open()
 	wait.Until(t, wait.DefaultTimeout, "the restarted node to catch up", func() bool {
 		return s.call(back, http.MethodGet, fmt.Sprintf("/tasks/later-%d", budget), "").status == http.StatusOK
