@@ -57,7 +57,9 @@ docker compose up -d
 This generates a `codeq-install/` directory with a Compose stack that runs
 the pre-built image `ghcr.io/osvaldoandrade/codeq-service`. `CODEQ_IMAGE` in
 its `.env` names the image, if you want to run one of your own. The server
-listens on `http://localhost:8080` and accepts the token `dev-token`.
+listens on `http://localhost:8080`, takes the gRPC streams of workers on port 9091
+and those of producers on 9092, and accepts the token `dev-token`. The three ports
+are in `.env` too.
 
 For Kubernetes:
 

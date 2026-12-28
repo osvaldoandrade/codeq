@@ -45,6 +45,7 @@ COPY --from=build /out/codeq-server /app/codeq-server
 COPY --from=build --chown=nonroot:nonroot /out/data /var/lib/codeq
 
 USER nonroot:nonroot
-EXPOSE 8080
+# HTTP, and the gRPC streams of workers and of producers when the settings open them.
+EXPOSE 8080 9091 9092
 
 ENTRYPOINT ["/app/codeq-server"]

@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -87,7 +88,7 @@ func TestEveryExampleConfigurationWorks(t *testing.T) {
 
 // passesATask runs a server with the fixed tokens of a configuration, creates a
 // task with the one and claims it with the other. Only what cannot be the same
-// in a test is changed: the port, the directories, and the guard that refuses
+// in a test is changed: the ports, the directories, and the guard that refuses
 // tasks when the disk is nearly full.
 func passesATask(t *testing.T, cfg *config.Config) {
 	t.Helper()
@@ -101,6 +102,11 @@ func passesATask(t *testing.T, cfg *config.Config) {
 		return provider.Token
 	}
 	cfg.Port = 0
+	for _, addr := range []*string{&cfg.WorkerStreamAddr, &cfg.ProducerStreamAddr} {
+		if *addr != "" {
+			*addr = "127.0.0.1:0"
+		}
+	}
 	cfg.LocalArtifactsDir = t.TempDir()
 	cfg.PersistenceConfig = testConfig(t).PersistenceConfig
 	cfg.Storage = config.StorageConfig{}
@@ -127,6 +133,16 @@ func composeFile(t *testing.T, stack, name string) string {
 	return string(data)
 }
 
+// expectStreams fails the test unless the server of a stack listens for HTTP and for both
+// streams, and Docker publishes just these ports, at the wanted ones of the machine.
+func expectStreams(t *testing.T, got map[string]any, stack, service string, published map[string]string) {
+	t.Helper()
+	expect(t, got, map[string]any{"port": 8080, "workerStreamAddr": ":9091", "producerStreamAddr": ":9092"})
+	if ports := shipped.Published(t, composeFile(t, stack, "compose.yaml"), service, nil); !maps.Equal(ports, published) {
+		t.Errorf("%s publishes the ports %v of %s, want %v", stack, ports, service, published)
+	}
+}
+
 func TestTheProductionComposeFileIsValid(t *testing.T) {
 	vars := shipped.DotEnv(composeFile(t, "production", ".env.example"))
 	got := validated(t, shipped.Compose(t, composeFile(t, "production", "compose.yaml"), "codeq", vars))
@@ -135,6 +151,7 @@ func TestTheProductionComposeFileIsValid(t *testing.T) {
 		"identityAudience": "codeq-producer", "workerAudience": "codeq-worker", "webhookHmacSecret": "***",
 		"producerAuthProvider": "jwks", "workerAuthProvider": "jwks",
 	})
+	expectStreams(t, got, "production", "codeq", map[string]string{"8080": "8080", "9091": "9091", "9092": "9092"})
 	expectOutboundPolicy(t, got, true)
 
 	// The variables an operator sets for the stack reach the server.
@@ -154,6 +171,7 @@ func TestTheProductionComposeFileIsValid(t *testing.T) {
 func TestTheDevelopmentComposeFilesAreValid(t *testing.T) {
 	got := validated(t, shipped.Compose(t, composeFile(t, "local-dev", "compose.yaml"), "codeq", nil))
 	expect(t, got, map[string]any{"env": "dev", "logLevel": "debug", "logFormat": "text", "producerAuthProvider": "static"})
+	expectStreams(t, got, "local-dev", "codeq", map[string]string{"8080": "8080", "9091": "9091", "9092": "9092"})
 	expectOutboundPolicy(t, got, false)
 
 	// The override that .env.example of the repository is for.
@@ -164,9 +182,19 @@ func TestTheDevelopmentComposeFilesAreValid(t *testing.T) {
 	got = validated(t, shipped.Compose(t, composeFile(t, "local-dev", "compose.yaml"), "codeq", shipped.DotEnv(string(example))))
 	expect(t, got, map[string]any{"env": "dev", "tracingEnabled": true})
 
-	for _, node := range []string{"node-a", "node-b", "node-c"} {
+	for node, published := range map[string]map[string]string{
+		"node-a": {"8080": "8080", "9091": "9091", "9092": "9092"},
+		"node-b": {"8080": "8081", "9091": "9191", "9092": "9192"},
+		"node-c": {"8080": "8082", "9091": "9291", "9092": "9292"},
+	} {
 		got := validated(t, shipped.Compose(t, composeFile(t, "raft-cluster", "compose.yaml"), node, nil))
 		expect(t, got, map[string]any{"env": "dev", "logLevel": "warn", "defaultLeaseSeconds": 60})
+		expectStreams(t, got, "raft-cluster", node, published)
+		// A node that does not lead sends clients to the leader, and they are on this machine.
+		expect(t, got, map[string]any{
+			"workerStreamAdvertiseAddr":   "localhost:" + published["9091"],
+			"producerStreamAdvertiseAddr": "localhost:" + published["9092"],
+		})
 		expectOutboundPolicy(t, got, false)
 		raft, _ := got["raft"].(map[string]any)
 		peers, _ := raft["peers"].(map[string]any)

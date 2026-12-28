@@ -48,6 +48,30 @@ services:
 	}
 }
 
+func TestPublishedPorts(t *testing.T) {
+	const file = `
+services:
+  codeq:
+    ports:
+      - "${CODEQ_PORT:-8080}:8080"
+      - "19091:9091"
+  worker: {}
+`
+	for name, c := range map[string]struct {
+		service string
+		vars    map[string]string
+		want    map[string]string
+	}{
+		"with the defaults": {"codeq", nil, map[string]string{"8080": "8080", "9091": "19091"}},
+		"with a variable":   {"codeq", map[string]string{"CODEQ_PORT": "80"}, map[string]string{"8080": "80", "9091": "19091"}},
+		"without ports":     {"worker", nil, map[string]string{}},
+	} {
+		if got := Published(t, file, c.service, c.vars); !maps.Equal(got, c.want) {
+			t.Errorf("%s: the published ports are %v, want %v", name, got, c.want)
+		}
+	}
+}
+
 func TestDotEnv(t *testing.T) {
 	got := DotEnv("# comment\nA=1\n\n#B=2\nC={\"x\":\"y=z\"}\nD=\n")
 	if want := map[string]string{"A": "1", "C": `{"x":"y=z"}`, "D": ""}; !maps.Equal(got, want) {

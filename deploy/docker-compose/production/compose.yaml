@@ -5,8 +5,13 @@ services:
     image: ${CODEQ_IMAGE:-ghcr.io/osvaldoandrade/codeq-service:latest}
     ports:
       - "${CODEQ_PORT:-8080}:8080"
+      # The gRPC streams of workers and of producers.
+      - "${CODEQ_WORKER_STREAM_PORT:-9091}:9091"
+      - "${CODEQ_PRODUCER_STREAM_PORT:-9092}:9092"
     environment:
       PORT: "8080"
+      WORKER_STREAM_ADDR: ":9091"
+      PRODUCER_STREAM_ADDR: ":9092"
       CODEQ_ENV: ${CODEQ_ENV:-prod}
       LOG_LEVEL: ${CODEQ_LOG_LEVEL:-info}
       LOG_FORMAT: json
