@@ -445,6 +445,9 @@ func TestKeysHoldAfterAChangeOfLeader(t *testing.T) {
 	requireSame(t, "the claims on the old leader", held, []string{a[0], b[0]})
 	r := c.call(old, http.MethodPost, pathTasks+"/"+b[0]+"/nack", fwdToken, map[string]any{fwdDelay: 3600}, nil)
 	c.expect(r, http.StatusOK, "", "nack of "+b[0])
+	if r.body[fwdDelay] != 3600.0 {
+		t.Fatalf("the nack of %s: %s, want a delay that outlasts the test", b[0], r.raw)
+	}
 
 	c.nodes[old].stop()
 	next := c.waitLeaderOfAll(20 * time.Second)
