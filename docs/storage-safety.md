@@ -76,13 +76,14 @@ this guard the file stays; deleting it is safe and frees its space.
 ## Memory sizing
 
 The server reads the container memory limit (cgroup v2 `memory.max`, then v1
-`memory.limit_in_bytes`, or `limitBytes`). Per Pebble shard it uses 15% of the
-limit for the block cache (8–256 MiB) and 1/32 for each memtable (4–64 MiB);
-without a limit the legacy 256 MiB / 64 MiB remain. It then sets the Go soft
+`memory.limit_in_bytes`, or `limitBytes`). It takes 15% of the limit for the
+block cache (8–256 MiB) and 1/32 for a memtable (4–64 MiB), and divides both by
+the number of Pebble shards; a shard never gets less than 8 MiB and 4 MiB.
+Without a limit every shard gets 256 MiB and 64 MiB. It then sets the Go soft
 memory limit to `goMemoryLimitFraction` of the container limit unless
 `GOMEMLIMIT` is set explicitly. CodeQ builds with `CGO_ENABLED=0`, so Pebble's
-buffers live on the Go heap and are covered by that limit. At a 512 MiB limit:
-76 MiB cache, 16 MiB memtables, ~358 MiB Go soft limit.
+buffers live on the Go heap and are covered by that limit. One shard at a
+512 MiB limit: 76 MiB cache, 16 MiB memtables, ~358 MiB Go soft limit.
 
 GKE Autopilot sets limit = request, so a small request becomes a small limit.
 When the limit is too small for the shard count (below 128 MiB × shards
