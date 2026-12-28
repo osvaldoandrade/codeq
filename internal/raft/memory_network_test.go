@@ -18,8 +18,9 @@ type memoryNetwork struct {
 	nodes map[string]*endpoint
 	// starved is the address that no log entry reaches, or "".
 	starved string
-	// asked counts the requests that were sent to an address.
-	asked map[string]int
+	// asked counts the requests that were sent to an address, and offered the
+	// snapshots among them.
+	asked, offered map[string]int
 	// paused is the address of a voter whose process stands still, or "", and
 	// resumed is closed when it goes on.
 	paused  string
@@ -114,6 +115,21 @@ func (n *memoryNetwork) requests(address string) int {
 	return n.asked[address]
 }
 
+func (n *memoryNetwork) snapshots(address string) int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.offered[address]
+}
+
+func (n *memoryNetwork) offer(address string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.offered == nil {
+		n.offered = map[string]int{}
+	}
+	n.offered[address]++
+}
+
 // starve loses every log entry on its way to an address from now on, and lets
 // the heartbeats through.
 func (n *memoryNetwork) starve(address string) {
@@ -140,9 +156,12 @@ func (c *memoryConn) Write(request []byte) (int, error) {
 	if err := c.network.send(c.from, c.to); err != nil {
 		return 0, err
 	}
-	// Raft sends the names of the fields of an entry along with the entry.
+	// Raft sends the names of the fields along with a request.
 	if bytes.Contains(request, []byte("AppendedAt")) && c.network.starves(c.to) {
 		return len(request), nil
+	}
+	if bytes.Contains(request, []byte("SnapshotVersion")) {
+		c.network.offer(c.to)
 	}
 	return c.Conn.Write(request)
 }

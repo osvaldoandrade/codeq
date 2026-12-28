@@ -268,8 +268,9 @@ func TestWhoIsLeftAgreesOnTheLaterLog(t *testing.T) {
 // Two of three voters were given up for lost, and the third one has gone on
 // alone. Then they start again with the data they had. They are a quorum of the
 // group they know, so one of them leads, and sends its log to the third one as
-// well. That one keeps what it has written. It does not tell the others in which
-// term it is: they would go on from there, and it would have to follow them.
+// well, and a snapshot of its whole state once the log does not reach back far
+// enough. The third one keeps what it has written. It does not tell the others in
+// which term it is: they would go on from there, and it would have to follow them.
 func TestTheLostDoNotOverwriteWhoIsLeft(t *testing.T) {
 	voters := startVoters(t, 3, false)
 	write(t, voters, 1, 20)
@@ -283,9 +284,16 @@ func TestTheLostDoNotOverwriteWhoIsLeft(t *testing.T) {
 
 	lost := left.others(voters)
 	for _, v := range lost {
+		v.cfg.TrailingLogs = 1
 		v.start(t)
 	}
 	write(t, lost, 101, 120)
+	left.stayApartFrom(t, lost)
+	if err := leaderOf(t, lost).Snapshot(); err != nil {
+		t.Fatal(err)
+	}
+	// An answer with a later term would end its leadership after the first one.
+	wait.Until(t, wait.DefaultTimeout, "the leader of the lost to offer its snapshot a second time", func() bool { return left.network.snapshots(left.cfg.BindAddr) >= 2 })
 	left.stayApartFrom(t, lost)
 	if !left.leads() {
 		t.Error("the voter that is left has lost its leadership")
