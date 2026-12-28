@@ -69,6 +69,17 @@ func TestTheTimesOfTheStreams(t *testing.T) {
 	}
 }
 
+// newLeaving is a runtime with what a stop needs, and without stores.
+func newLeaving(t *testing.T, grace time.Duration) *pebbleRuntime {
+	t.Helper()
+	rt := &pebbleRuntime{logger: slog.New(slog.DiscardHandler), cfg: &config.Config{}}
+	rt.cfg.Shutdown.GracePeriodSeconds = int(grace.Seconds())
+	rt.bgCtx, rt.bgCancel = context.WithCancel(t.Context())
+	rt.claims, rt.endClaims = context.WithCancel(t.Context())
+	rt.passedOn, rt.endPassedOn = context.WithCancel(t.Context())
+	return rt
+}
+
 // Whatever hangs, the process ends: when the grace period is over, and two seconds after
 // a second signal. It says that it has not closed its stores then.
 func TestAStopThatHangs(t *testing.T) {
@@ -93,11 +104,7 @@ func TestAStopThatHangs(t *testing.T) {
 						<-over
 					}
 				}
-				rt := &pebbleRuntime{logger: slog.New(slog.DiscardHandler), cfg: &config.Config{}}
-				rt.cfg.Shutdown.GracePeriodSeconds = int(grace.Seconds())
-				rt.bgCtx, rt.bgCancel = context.WithCancel(t.Context())
-				rt.claims, rt.endClaims = context.WithCancel(t.Context())
-				rt.passedOn, rt.endPassedOn = context.WithCancel(t.Context())
+				rt := newLeaving(t, grace)
 				rt.background(func(context.Context) func() { return func() { wait(tc.loop) } })
 				ctx, signal := context.WithCancel(t.Context())
 				defer signal()

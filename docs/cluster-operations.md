@@ -120,20 +120,32 @@ Tasks in progress keep their leases, so a worker over HTTP sends its result to a
 other node.
 
 A single node has nobody who takes over, so it skips the five seconds and ends as soon
-as its workers have finished: at once when nothing is going on. A second signal skips
-every wait, and the node ends within about two seconds. That loses nothing the node has
-acknowledged. The tasks of its workers may run again.
+as its workers have finished. When nothing is going on, that is at once as a rule. Two
+things can hold it up: an HTTP connection that was opened and has not sent a request
+yet, for about six seconds, and a store that Pebble is compacting, until that is done.
+
+A second signal skips every wait but the one for the disk, and the node ends within
+about two seconds. The tasks of its workers may run again.
+
+Neither a second signal nor the end of the grace period loses a write that the node has
+acknowledged. The node syncs all its stores before it closes the first one, and once more
+when it ends without having closed them. That takes a moment, unless the disk is behind.
+Then the node waits for it, also after a second signal, but not for longer than two
+seconds after the grace period. If that is not enough, its error says that the last
+writes can be lost. A third signal ends the node at once, as `kill -9` does, and can lose
+them too.
 
 | Setting | Environment variable | Default | What it does |
 |---|---|---|---|
-| `shutdown.gracePeriodSeconds` | `SHUTDOWN_GRACE_PERIOD_SECONDS` | `30` | How long all of this takes at most, 1 to 3600 seconds |
+| `shutdown.gracePeriodSeconds` | `SHUTDOWN_GRACE_PERIOD_SECONDS` | `30` | How long all of this takes at most, 1 to 3600 seconds. Two seconds more when the disk does not answer to the last sync |
 
 **Set it to the time that your longest task on a stream takes, plus 15 seconds.** The
 last 15 seconds belong to the steps after that, or the second half of a grace
 period below 30 seconds. A worker that has not finished by then loses its stream, and
 its task runs again when the lease is over.
 
-**Whatever sends the signal has to wait for longer than that** before it kills the node:
+**Whatever sends the signal has to wait at least five seconds longer than that** before
+it kills the node:
 
 | The node runs in | Setting | If you do not set it |
 |---|---|---|
@@ -149,6 +161,15 @@ The log has a line for every step, with the `event` `codeq_drain`, the name of t
 | `streams` | `the time was over before all workers had left` | Raise the grace period, or make the tasks shorter. `workersCut` says how many workers it was. |
 | `streams` | `the time was over before all producers had left` | Update the producers. A client from before v0.8.0 does not understand that it is to leave, and goes on creating until its stream is cut, five seconds after the workers have left. Every create that it got an answer to is stored. |
 | `handover` | `no other node could take over all shards of this one` | `err` says why. The other nodes elect a leader when this one is gone, and the shards take no writes for a second or two until then. [Look at the members](#see-the-members) before you stop the next node. |
+| `sync` | `this node waits for its disk` | There was a second signal, and the disk is behind. The node waits until the time in `until` at most. A third signal ends it at once and can lose its last writes. |
+
+A node that has closed its stores ends with status 0. When it has not, or when its last
+sync has failed, it ends with status 1 and says why on the standard error:
+
+| The error begins with | What it means |
+|---|---|
+| `the server has not closed its stores within` | The time was over, as a rule while a store waited for a compaction. Nothing is lost, unless the next error is there too. |
+| `the last writes can be lost` | The last sync of a store has failed, or the disk has not come to it in time. Look at the disk. A single node may have lost what it acknowledged since [the sync before](storage-safety.md#when-an-acknowledged-write-is-on-the-disk). In a cluster the other nodes have it. With `fsyncOnCommit: true` there is no such error, because nothing waits for a last sync. |
 
 ## Add a node
 

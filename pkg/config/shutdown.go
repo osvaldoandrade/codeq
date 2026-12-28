@@ -19,8 +19,9 @@ type ShutdownConfig struct {
 	// GracePeriodSeconds bounds all of it, from the first SIGTERM or SIGINT to the
 	// end of the process (default 30). Within it the workers on the streams report
 	// what they have in progress, another node takes the shards over, the requests in
-	// flight end and the stores close. Whatever sends the signal has to wait for
-	// longer before it kills the process. Zero means the default.
+	// flight end and the stores close. A last sync of the stores that the disk does
+	// not answer takes two seconds more. Whatever sends the signal has to wait at
+	// least five seconds longer before it kills the process. Zero means the default.
 	// Env SHUTDOWN_GRACE_PERIOD_SECONDS.
 	GracePeriodSeconds int `yaml:"gracePeriodSeconds"`
 }

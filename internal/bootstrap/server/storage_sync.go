@@ -1,6 +1,9 @@
 package server
 
 import (
+	"errors"
+	"fmt"
+	"sync"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
@@ -54,11 +57,28 @@ func (rt *pebbleRuntime) observeSync(shard int, took time.Duration, err error) {
 		"event", "codeq_storage_sync_failed", "shard", shard, "err", err)
 }
 
-// stopStorageSync ends the loop before the stores close. Closing a store
-// syncs what is left.
+// stopStorageSync ends the loop before the stores close. What it leaves is for
+// syncStores.
 func (rt *pebbleRuntime) stopStorageSync() {
 	if rt.syncs != nil {
 		rt.syncs.Stop()
 		rt.syncs = nil
 	}
+}
+
+// syncStores syncs what the stores have in memory only, all at the same time and
+// whatever syncIntervalMs says. With Raft that is its log and its vote too. Of a store
+// that is closed it says whether the last sync has failed.
+func (rt *pebbleRuntime) syncStores() error {
+	failed := make([]error, len(rt.dbs))
+	var syncing sync.WaitGroup
+	for shard, db := range rt.dbs {
+		syncing.Go(func() {
+			if err := db.Writer().SyncRest(); err != nil {
+				failed[shard] = &UnsyncedStopError{Err: fmt.Errorf("the sync of shard %d has failed: %w", shard, err)}
+			}
+		})
+	}
+	syncing.Wait()
+	return errors.Join(failed...)
 }

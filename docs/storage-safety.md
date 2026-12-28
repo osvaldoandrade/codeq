@@ -193,12 +193,18 @@ value a configuration leads to. What a crash can take:
 
 | What happens | Without Raft, by default | With Raft, by default | With Raft and `fsyncOnCommit: false` |
 | --- | --- | --- | --- |
-| Normal shutdown (`SIGTERM`) | Nothing | Nothing | Nothing |
-| A node is killed (`kill -9`, the OOM killer) or loses its power | The writes since the last sync | Nothing | Nothing. The leader sends the node what it lost |
+| The node is stopped (`SIGTERM`), also with a second signal or when its grace period is over | Nothing, unless the disk fails or is far behind | Nothing | Nothing |
+| A node is killed (`kill -9`, a third signal while it stops, the OOM killer) or loses its power | The writes since the last sync | Nothing | Nothing. The leader sends the node what it lost |
 | The same happens to a majority of a cluster at about the same time | | Nothing | The writes since the last sync |
 
 The writes since the last sync are those of the last `syncIntervalMs`, or of ten
 times what a sync takes on your disk if that is longer.
+
+A node that is told to stop syncs all its stores before it closes the first one. Closing
+them can take longer than the node has, and this way nothing is lost when it is killed
+meanwhile. A disk that is far behind holds up the sync as well. The node waits for it
+until two seconds after its grace period. If that is not enough, it ends with an error
+that says [that the last writes can be lost](cluster-operations.md#stop-a-node).
 
 ### With `fsyncOnCommit: true`
 
@@ -261,7 +267,8 @@ covers the vote too, which makes this unlikely and does not rule it out.
 stays in the memory of the process until about 32 KiB of later writes push it
 out, or more when the disk or the processor cannot keep up. However long that
 takes, a killed process takes the write along. This is what releases before v0.7.0
-do. The server logs a warning at its start (`event=codeq_storage_unsynced`).
+do. The server logs a warning at its start (`event=codeq_storage_unsynced`). A node
+that is told to stop syncs its stores in this mode too.
 
 `syncIntervalMs` is new in v0.7.0, and v0.6.x does not start with a configuration
 that has it. Set it once every node runs v0.7.0, and remove it before you go back
@@ -286,6 +293,9 @@ lost.
   restarts.
 - The sync of a write that waits for it: Pebble writes `fatal commit error` to the
   standard error and ends the process with status 1.
+- The last sync of a node that is told to stop: it closes its stores, writes
+  `the last writes can be lost` to the standard error and ends with status 1
+  ([Stop a node](cluster-operations.md#stop-a-node)).
 
 ## Restart of a Raft voter
 

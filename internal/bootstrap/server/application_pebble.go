@@ -1155,8 +1155,7 @@ func (rt *pebbleRuntime) shutdown(ctx context.Context, worker, producer *grpcSer
 	rt.flushTracing(ctx)
 	rt.closeRaft("raft close")
 	rt.closeMux("mux acceptor close")
-	rt.closeDBs("pebble close")
-	return nil
+	return rt.closeDBs("pebble close")
 }
 
 func (rt *pebbleRuntime) closeAfterFailure() {
@@ -1169,7 +1168,7 @@ func (rt *pebbleRuntime) closeAfterFailure() {
 	if rt.mux != nil {
 		_ = rt.mux.Close()
 	}
-	rt.closeDBs("pebble close after startup failure")
+	_ = rt.closeDBs("pebble close after startup failure") // it has acknowledged nothing
 }
 
 // closeRaft closes the groups side by side. One of them can take ten seconds: it waits
@@ -1198,13 +1197,19 @@ func (rt *pebbleRuntime) closeMux(msg string) {
 	}
 }
 
-// closeDBs closes the first store last. It holds the topics and subscriptions,
+// closeDBs syncs all stores and then closes them. A store that closes waits for its
+// compaction, for seconds on a busy node, and when the process ends meanwhile, what is in
+// its memory only is gone. An UnsyncedStopError says that a store could not be synced.
+//
+// It closes the first store last. That one holds the topics and subscriptions,
 // and what is still going on in the other shards may ask for them.
-func (rt *pebbleRuntime) closeDBs(msg string) {
+func (rt *pebbleRuntime) closeDBs(msg string) error {
 	rt.stopStorageSync()
+	_ = rt.syncStores() // the store keeps an error for the call below
 	for _, db := range slices.Backward(rt.dbs) {
 		if err := db.Close(); err != nil {
 			rt.logger.Warn(msg, "err", err)
 		}
 	}
+	return rt.syncStores()
 }
