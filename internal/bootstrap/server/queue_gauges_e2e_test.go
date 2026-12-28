@@ -178,6 +178,13 @@ func TestTheQueueGaugesSayWhatTheAdminRouteSays(t *testing.T) {
 				want[command] = way.leaves
 			}
 			expectGauges(t, "at the end", want, c)
+			listed := map[string]float64{}
+			c.call(http.StatusOK, http.MethodGet, "/admin/queues", "", &listed)
+			for label, n := range listed {
+				if paused := label == fmt.Sprintf("codeq:q:paused-%d:dev-tenant:paused", shards); strings.HasSuffix(label, ":paused") != paused || paused && n != 1 {
+					t.Errorf("the list of the queues has %s %v", label, n)
+				}
+			}
 			server.stop()
 
 			c, _ = open()

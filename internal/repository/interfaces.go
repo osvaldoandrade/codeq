@@ -68,9 +68,9 @@ type TaskRepository interface {
 	// for a task that is stored and past its deadline.
 	Get(ctx context.Context, taskID string) (*domain.Task, error)
 	// AdminQueues counts the queue entries of one tenant, by command and
-	// queue. It counts no entry of another tenant.
+	// queue, and names its paused queues. It counts no entry of another tenant.
 	AdminQueues(ctx context.Context, tenantID string) (map[string]any, error)
-	// AdminQueuesAllTenants counts the queue entries of every tenant. It is
+	// AdminQueuesAllTenants does the same for every tenant. It is
 	// the one listing that crosses tenants, so only the view of an operator
 	// may ask for it (ADR 0018 rule 4).
 	AdminQueuesAllTenants(ctx context.Context) (map[string]any, error)

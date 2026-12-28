@@ -49,8 +49,11 @@ func (r *TaskRepository) countStates(cmd domain.Command, tenantID string) (*doma
 // it counts nothing that belongs to another tenant. The queues of an old
 // command with a slash lie elsewhere and are looked up by its name. The labels
 // keep the shape of the original Redis keys.
+//
+// The paused queues are in the list too (addPaused).
 func (r *TaskRepository) AdminQueues(ctx context.Context, tenantID string) (map[string]any, error) {
 	out := make(map[string]any)
+	r.addPaused(out, func(ref queueRef) bool { return ref.tenantID() == tenantID })
 	if err := r.countPlainCommands(tenantID, out); err != nil {
 		return nil, err
 	}
@@ -120,6 +123,7 @@ func (r *TaskRepository) AdminQueuesAllTenants(ctx context.Context) (map[string]
 	defer it.Close()
 
 	out := make(map[string]any)
+	r.addPaused(out, func(queueRef) bool { return true })
 	var entry queuekey.Entry
 	for valid := it.First(); valid; valid = past(it, entry) {
 		if err := ctx.Err(); err != nil {
@@ -131,6 +135,17 @@ func (r *TaskRepository) AdminQueuesAllTenants(ctx context.Context) (map[string]
 		}
 	}
 	return out, it.Error()
+}
+
+// addPaused adds each paused queue that wanted takes, as a label with the number 1.
+// The shard with the records of the paused queues does this for all shards. A queue
+// without a task has no other label.
+func (r *TaskRepository) addPaused(counts map[string]any, wanted func(queueRef) bool) {
+	for ref := range r.db.pausedHere().all() {
+		if wanted(ref) {
+			counts[queueLabel(string(ref.cmd), ref.tenantID())+":paused"] = int64(1)
+		}
+	}
 }
 
 // countIn adds one to the count of the entry's queue. A finished task is in
@@ -145,13 +160,17 @@ func countIn(counts map[string]any, entry queuekey.Entry) {
 	counts[label] = prev + 1
 }
 
+func queueLabel(command, tenantID string) string {
+	if tenantID == "" {
+		return "codeq:q:" + command
+	}
+	return "codeq:q:" + command + ":" + tenantID
+}
+
 // entryLabel names the queue of an entry as the Redis backend did, for example
 // "codeq:q:generate_master:acme:pending:0". Ready entries show their priority.
 func entryLabel(entry queuekey.Entry) string {
-	label := "codeq:q:" + string(entry.Command)
-	if len(entry.Tenant) > 0 {
-		label += ":" + string(entry.Tenant)
-	}
+	label := queueLabel(string(entry.Command), string(entry.Tenant))
 	switch entry.State {
 	case domain.QueueStateReady:
 		return label + ":pending:" + strconv.Itoa(entry.Priority)

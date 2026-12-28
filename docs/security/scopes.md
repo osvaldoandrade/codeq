@@ -71,12 +71,14 @@ curl 'http://localhost:8080/v1/codeq/admin/queues?allTenants=true' \
 ```
 
 ```json
-{"codeq:q:render:acme:pending:0": 12, "codeq:q:render:globex:dlq": 1}
+{"codeq:q:render:acme:pending:0": 12, "codeq:q:render:globex:dlq": 1, "codeq:q:mail:acme:paused": 1}
 ```
 
 A key has the command, the tenant and the queue, and for ready tasks the
-priority. Tasks stored without a tenant have a key without one. The server
-reads every queue entry it stores to answer, so do not poll this often.
+priority. A key that ends with `paused` is no number of tasks: it says that the
+queue is [paused](../../README.md#pause-resume-and-purge-a-queue). Tasks stored
+without a tenant have a key without one. The server reads every queue entry it
+stores to answer, so do not poll this often.
 
 The same parameter on `GET /v1/codeq/admin/audit` lists what the administrators
 of all tenants did ([audit trail](../audit.md)). Without `codeq:operator` it is

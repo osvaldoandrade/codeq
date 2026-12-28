@@ -697,6 +697,9 @@ pause and are notified at its end when tasks wait.
 `GET /v1/codeq/admin/queues/GENERATE_MASTER` shows `paused`, `pausedAt`,
 `pausedBy` (the subject of the token) and `pauseReason`. Both calls can be
 repeated: to pause a paused queue answers with the pause it already has.
+So that nobody forgets one, `GET /v1/codeq/admin/queues` lists every paused queue
+of the tenant as `"codeq:q:generate_master:acme:paused": 1`, and the metric
+[`codeq_queue_paused`](docs/observability.md#queues) is 1 for it.
 
 A purge answers `{"purged":n,"remaining":true|false}`; repeat it while
 `remaining` is true. It deletes the tasks for good, with their results, and

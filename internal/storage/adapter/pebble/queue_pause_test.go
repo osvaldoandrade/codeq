@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
+	"github.com/osvaldoandrade/codeq/internal/repository"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -220,6 +222,48 @@ func TestPauseIsOfOneTenant(t *testing.T) {
 	task := enqueueTask(t, repo, 0, time.Time{}, dlqTenant)
 	if got, ok := claimOne(t, repo); !ok || got.ID != task.ID {
 		t.Fatalf("claim %+v ok=%v: held back by the pause of another tenant", got, ok)
+	}
+}
+
+// The list of the queues has a paused one once, whether it has tasks or not and
+// however many shards there are, for the tenant it belongs to and for the operator.
+func TestTheListOfTheQueuesNamesThePausedOnes(t *testing.T) {
+	for _, shards := range []int{1, 3} {
+		t.Run(fmt.Sprintf("%d shards", shards), func(t *testing.T) {
+			dbs, repos := make([]*DB, shards), make([]*TaskRepository, shards)
+			for i := range dbs {
+				dbs[i] = openTestDB(t)
+				repos[i] = NewTaskRepository(dbs[i], time.UTC, "fixed", 1, 5)
+			}
+			states := openStates(t, dbs[0], dbs[1:]...)
+			var repo repository.TaskRepository = repos[0]
+			if shards > 1 {
+				repo = mustShardedTasks(repos)
+			}
+			if _, err := repo.Enqueue(t.Context(), "Render", `{}`, 0, "", 3, "", "", "", time.Time{}, scopeTenantA); err != nil {
+				t.Fatal(err)
+			}
+			mustPause(t, states, "Render", scopeTenantA)
+			mustPause(t, states, "old/name", scopeTenantB)
+			mustPause(t, states, "mail", "")
+
+			const task, paused = "codeq:q:render:tenant-a:pending:0", "codeq:q:render:tenant-a:paused"
+			for tenant, want := range map[string]map[string]int64{
+				scopeTenantA: {task: 1, paused: 1},
+				scopeTenantB: {"codeq:q:old/name:tenant-b:paused": 1},
+				"":           {"codeq:q:mail:paused": 1},
+				"tenant-c":   {},
+			} {
+				if got := queueCounts(t, repo, tenant); !maps.Equal(got, want) {
+					t.Errorf("%q has the queues %v, want %v", tenant, got, want)
+				}
+			}
+			mustResume(t, states, "Render", scopeTenantA)
+			all, err := repo.AdminQueuesAllTenants(t.Context())
+			if want := map[string]any{task: int64(1), "codeq:q:old/name:tenant-b:paused": int64(1), "codeq:q:mail:paused": int64(1)}; err != nil || !maps.Equal(all, want) {
+				t.Errorf("the operator sees %v, %v, want %v", all, err, want)
+			}
+		})
 	}
 }
 

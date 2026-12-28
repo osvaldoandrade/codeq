@@ -1042,8 +1042,8 @@ paths:
       tags: [queues]
       summary: Count the tasks in every queue
       description: |
-        Counts the tasks in each queue of the tenant. It needs the scope
-        `codeq:queues:read`.
+        Counts the tasks in each queue of the tenant, and names the queues that are
+        paused. It needs the scope `codeq:queues:read`.
 
         With `allTenants=true` it counts the queues of every tenant. That needs
         the scope `codeq:operator`, which `codeq:admin` does not include. The
@@ -1059,7 +1059,7 @@ paths:
           schema: {type: boolean, default: false}
       responses:
         '200':
-          description: The number of tasks in each queue that has any.
+          description: The number of tasks in each queue that has any, and the paused queues.
           headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
           content:
             application/json:
@@ -3621,12 +3621,15 @@ components:
         The number of tasks in each queue. A key is
         `codeq:q:<command>:<tenant>:<state>`, with the command in lower case. The
         state is `pending:<priority>` for the tasks that can be claimed, `delayed`,
-        `inprog` or `dlq`. A queue without tasks is not listed, and the key of tasks
-        without a tenant has no `<tenant>`.
+        `inprog` or `dlq`. The key of tasks without a tenant has no `<tenant>`.
+
+        A key with the state `paused` is no number of tasks. It says that the queue
+        is paused, and its value is always 1. A queue that has no tasks and is not
+        paused is not listed.
       type: object
       additionalProperties: {type: integer, minimum: 1}
       examples:
-        - {'codeq:q:generate_master:acme:pending:3': 12, 'codeq:q:generate_master:acme:dlq': 1}
+        - {'codeq:q:generate_master:acme:pending:3': 12, 'codeq:q:generate_master:acme:dlq': 1, 'codeq:q:generate_master:acme:paused': 1}
     QueueStats:
       description: The tasks of a queue by the state they are in, its pause and its limits.
       allOf:
