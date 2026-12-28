@@ -72,17 +72,14 @@ func TestCluster(t *testing.T) {
 	api.expectAll(t, first, "COMPLETED")
 
 	// Every pod is replaced while two producers go on. One of them keeps its
-	// connection, which ends with the node. A node that stops hands its work over, so
-	// whoever has to repeat a request has to do it once.
+	// connection, which ends with the node.
 	loads := []*load{api.startLoad("upgrade"), api.connectingAgain().startLoad("upgrade-reconnecting")}
 	n.write("my-values.yaml", clusterValues+imageValues(nextServer))
 	n.run("helm", clusterCommand("upgrade", "--wait")...)
 	var acknowledged []string
 	for _, load := range loads {
 		acknowledged = append(acknowledged, load.finish(t)...)
-		if len(load.twice) > 0 {
-			t.Errorf("%d creates failed twice while the nodes were replaced, want none:\n%s", len(load.twice), strings.Join(load.twice, "\n"))
-		}
+		load.expectNoneTwice(t)
 	}
 	images := n.run("kubectl", "get", "pods", "--output", "jsonpath={.items[*].spec.containers[*].image}")
 	if want := strings.TrimSpace(strings.Repeat(image(nextServer)+" ", nodes)); images != want {

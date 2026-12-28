@@ -64,6 +64,7 @@ func TestClusterMovesToTLS(t *testing.T) {
 		n.run("helm", upgrade(step)...)
 	}
 	acknowledged := load.finish(t)
+	load.expectNoneTwice(t)
 	servers := eachNode(n, nodes)
 	complete(t, acknowledged, servers[0])
 	api.expectAll(t, acknowledged, "COMPLETED")

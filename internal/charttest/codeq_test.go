@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,7 +26,8 @@ const (
 	workerAuth   = `{"token":"worker","subject":"worker","raw":{"tenantId":"acme"},"eventTypes":["*"],"scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result"]}`
 
 	// acknowledgedWithin bounds how long a producer repeats a request, and
-	// finishedWithin how long the worker may take for all of its tasks.
+	// finishedWithin how long the worker may take until it has finished its next task.
+	// That is longer than a lease: a task comes again when its result got lost.
 	acknowledgedWithin = time.Minute
 	finishedWithin     = 3 * time.Minute
 )
@@ -168,9 +170,18 @@ func (l *load) finish(t *testing.T) []string {
 	if l.err != nil {
 		t.Fatal(l.err)
 	}
-	t.Logf("%s: %d tasks were acknowledged, the slowest one after %s; %d failed at first, and %d of them twice",
-		l.name, len(l.ids), l.slowest.Round(time.Millisecond), l.again, len(l.twice))
+	t.Logf("%s: %d tasks were acknowledged, the slowest one after %s; %d failed at first, and %d of them twice\n%s",
+		l.name, len(l.ids), l.slowest.Round(time.Millisecond), l.again, len(l.twice), strings.Join(l.twice, "\n"))
 	return l.ids
+}
+
+// expectNoneTwice requires that whoever repeated a request had to do it once. A node
+// that stops hands its work over, and it goes on answering until nobody asks it any more.
+func (l *load) expectNoneTwice(t *testing.T) {
+	t.Helper()
+	if len(l.twice) > 0 {
+		t.Errorf("%s: %d creates failed twice while the nodes were replaced, want none", l.name, len(l.twice))
+	}
 }
 
 // complete is a worker: it claims and finishes tasks until all of ids are done. It
@@ -182,27 +193,31 @@ func complete(t *testing.T, ids []string, server *codeq) {
 	for _, id := range ids {
 		open[id] = true
 	}
-	var last error
-	done := wait.Poll(finishedWithin, func() bool {
-		if len(open) == 0 {
-			return true
+	for len(open) > 0 {
+		var finished string
+		var last error
+		if !wait.Poll(finishedWithin, func() bool { finished, last = server.finishOne(); return finished != "" }) {
+			t.Fatalf("%d of %d tasks are left, and the worker has finished none for %s (last answer: %v)", len(open), len(ids), finishedWithin, last)
 		}
-		var task struct {
-			ID string `json:"id"`
-		}
-		if last = server.call(http.MethodPost, "/v1/codeq/tasks/claim", workerToken,
-			map[string]any{"commands": []string{command}, "leaseSeconds": 60}, &task); last != nil || task.ID == "" {
-			return false
-		}
-		if last = server.call(http.MethodPost, "/v1/codeq/tasks/"+task.ID+"/result", workerToken,
-			map[string]any{"status": "COMPLETED", "result": map[string]bool{"ok": true}}, nil); last == nil {
-			delete(open, task.ID)
-		}
-		return len(open) == 0
-	})
-	if !done {
-		t.Fatalf("%d of %d tasks are not finished after %s (last answer: %v)", len(open), len(ids), finishedWithin, last)
+		delete(open, finished)
 	}
+}
+
+// finishOne claims a task and finishes it. It returns the ID of the task, or none when
+// there is nothing to claim.
+func (c *codeq) finishOne() (id string, err error) {
+	var task struct {
+		ID string `json:"id"`
+	}
+	if err := c.call(http.MethodPost, "/v1/codeq/tasks/claim", workerToken,
+		map[string]any{"commands": []string{command}, "leaseSeconds": 60}, &task); err != nil || task.ID == "" {
+		return "", err
+	}
+	if err := c.call(http.MethodPost, "/v1/codeq/tasks/"+task.ID+"/result", workerToken,
+		map[string]any{"status": "COMPLETED", "result": map[string]bool{"ok": true}}, nil); err != nil {
+		return "", err
+	}
+	return task.ID, nil
 }
 
 // expectAll waits until the server holds every one of ids in a state.

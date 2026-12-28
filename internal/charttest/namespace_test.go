@@ -5,6 +5,7 @@ package charttest
 import (
 	"bufio"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -128,6 +129,8 @@ func (n *namespace) expose(nodePort int) *codeq {
 	n.t.Helper()
 	n.run("kubectl", "patch", "service", "codeq", "--patch", fmt.Sprintf(`{"spec":{"ports":[{"port":80,"nodePort":%d}]}}`, nodePort))
 	api := newCodeQ(n.run("docker", "port", *flagName+"-control-plane", strconv.Itoa(nodePort)+"/tcp"))
+	// Kubernetes opens the port a moment later.
+	wait.Until(n.t, readyTimeout, "the Service to answer", func() bool { return api.call(http.MethodGet, "/livez", "", nil, nil) == nil })
 	n.talkTo(api)
 	return api
 }
