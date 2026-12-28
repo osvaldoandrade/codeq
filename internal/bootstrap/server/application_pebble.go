@@ -1143,15 +1143,21 @@ func (rt *pebbleRuntime) closeAfterFailure() {
 	rt.closeDBs("pebble close after startup failure")
 }
 
+// closeRaft closes the groups side by side. One of them can take ten seconds: it waits
+// for the answer of a member that has accepted a request and says nothing.
 func (rt *pebbleRuntime) closeRaft(msg string) {
+	var closing sync.WaitGroup
 	for _, node := range rt.raftNodes {
 		if node == nil {
 			continue
 		}
-		if err := node.Close(); err != nil {
-			rt.logger.Warn(msg, "err", err)
-		}
+		closing.Go(func() {
+			if err := node.Close(); err != nil {
+				rt.logger.Warn(msg, "err", err)
+			}
+		})
 	}
+	closing.Wait()
 }
 
 func (rt *pebbleRuntime) closeMux(msg string) {
