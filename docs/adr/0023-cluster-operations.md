@@ -168,7 +168,8 @@ Amendment (2026-12-28), from the work on it (#786). The guide for operators is
 - *HTTP goes on for five seconds after the signal.* Load balancers and the Services of
   Kubernetes need that long to notice that a node is not ready. The node passes on
   what they send it. This is no setting: a balancer that needs longer can probe more
-  often. A node that nobody can replace skips it, so a single node ends at once.
+  often. A node that nobody can replace skips it, so a single node ends as soon as its
+  workers have finished.
 - *One node gets all groups, and all at the same time.* It is the leader of group 0
   when that is another node, and otherwise the one that votes, has the newest entry
   and is ready. The groups stay together that way. When a transfer fails the node ends
@@ -182,6 +183,13 @@ Amendment (2026-12-28), from the work on it (#786). The guide for operators is
 - *The grace period is divided from its end.* The steps after the workers have the last
   15 seconds, or half of a period below 30 seconds, and each has a limit of its own. So
   a longer period gives the workers more time and nothing else.
+- *The stores are synced before the first one closes.* A store waits for its compaction
+  when it closes, and Pebble syncs the log only after that. A node that does not sync
+  each commit lost its last writes when it ended meanwhile. It syncs the stores once
+  more when it ends without having closed them. This is the one wait that a second signal
+  does not end, because nobody would tell the producers that their tasks are gone. It
+  ends two seconds after the period at the latest: the node has to stop when its disk
+  does not answer too ([#941](https://github.com/osvaldoandrade/codeq/issues/941)).
 - *A node that was removed from the cluster ends its streams with the same event.*
 - *The Go clients leave and do not connect again.* The ones of v0.9.0 will
   ([#795](https://github.com/osvaldoandrade/codeq/issues/795)).

@@ -30,7 +30,11 @@ func syncRuntime(t *testing.T, pc pebbleConfig) (*pebbleRuntime, *bytes.Buffer) 
 		t.Fatal(err)
 	}
 	rt.dbs = dbs
-	t.Cleanup(func() { rt.closeDBs("close") })
+	t.Cleanup(func() {
+		if err := rt.closeDBs("close"); err != nil {
+			t.Error(err)
+		}
+	})
 	rt.startStorageSync()
 	return rt, &logs
 }

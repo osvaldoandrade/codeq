@@ -125,10 +125,12 @@ func WithWorkerValidator(v auth.Validator) Option {
 // it is not ready, the streams report what they have in progress, a backup that is
 // being sent ends, another node of the cluster takes over the shards, and the
 // requests in flight end. After that it closes the stores and returns nil. All of it
-// takes shutdown.gracePeriodSeconds at most, and a server without other nodes and
-// streams stops at once. A second signal ends every wait, and a third one the
-// process. When the stores are not closed in time, Run returns an error. When ctx is
-// already done, Run returns nil without starting anything.
+// takes shutdown.gracePeriodSeconds at most, and two seconds more when the disk does not
+// answer to the last sync. A server without other nodes and streams stops as soon as the
+// requests in flight have ended. A second signal ends every wait but the one for the
+// disk, and a third one the process. When the stores are not closed in time or their last
+// sync fails, Run returns an error. When ctx is already done, Run returns nil without
+// starting anything.
 //
 // Unless WithConfig is given, the configuration is the file named by
 // CODEQ_CONFIG_PATH, if any, overlaid by the environment and the defaults

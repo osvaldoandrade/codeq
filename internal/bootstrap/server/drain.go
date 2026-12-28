@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -36,6 +37,13 @@ const (
 	closeTime = 5 * time.Second
 	// hurryTime is what the stores get to close after a second signal.
 	hurryTime = 2 * time.Second
+	// lastSyncTime is what the last sync of a node that ends without closing its stores
+	// gets on top of the grace period. A sync takes milliseconds as a rule, but the node has
+	// to end as well when its disk does not answer.
+	lastSyncTime = 2 * time.Second
+	// silentTime is how long that sync takes after a second signal before the log says what
+	// the node waits for.
+	silentTime = time.Second
 	// restTime is what the steps after the workers get together.
 	restTime = 15 * time.Second
 )
@@ -48,8 +56,8 @@ const eventDrain = "codeq_drain"
 const handoverShutdown = "shutdown"
 
 // UnfinishedStopError reports that the time was over before a node had closed its
-// stores. Nothing that it has acknowledged is lost: that is in the stores and in the
-// log, and the next start reads it.
+// stores. What the node has acknowledged is on the disk, and the next start reads it,
+// unless an UnsyncedStopError comes with this one.
 type UnfinishedStopError struct {
 	After time.Duration
 }
@@ -58,12 +66,26 @@ func (e *UnfinishedStopError) Error() string {
 	return fmt.Sprintf("the server has not closed its stores within %s and ends without that", e.After.Round(time.Millisecond))
 }
 
+// UnsyncedStopError reports that the last sync of a store has failed, or has not ended
+// before the node did. What the node has acknowledged since the sync before can be lost.
+type UnsyncedStopError struct {
+	Err error
+}
+
+func (e *UnsyncedStopError) Error() string { return "the last writes can be lost: " + e.Err.Error() }
+
+func (e *UnsyncedStopError) Unwrap() error { return e.Err }
+
+// errSlowSync reports that the time was over before the stores were synced.
+var errSlowSync = errors.New("the sync of the stores has not ended in time")
+
 // Drain ends the service of an application that is told to stop, and returns when
 // everything is closed. Before that it lets the clients go: the workers on the streams
 // report what they have, another node takes over the shards, and HTTP is served until
-// load balancers have noticed. All of it lasts for the grace period at most. ctx ends
-// every wait, for whoever does not want to wait any more. why says in the log what has
-// stopped the server.
+// load balancers have noticed. All of it lasts for the grace period at most, and two
+// seconds more when the disk does not answer to the last sync. ctx ends every wait but
+// the one for that sync, for whoever does not want to wait any more. why says in the log
+// what has stopped the server.
 //
 // srv is what serves the HTTP API of the application.
 func (app *Application) Drain(ctx context.Context, srv *http.Server, why string) error {
@@ -133,7 +155,7 @@ func (d *nodeDrain) begin(ctx context.Context, why string) *stopping {
 	grace := d.rt.cfg.Shutdown.GracePeriod()
 	s := &stopping{nodeDrain: d, ctx: ctx, began: time.Now(), logger: d.rt.logger.With("event", eventDrain)}
 	s.until = deadlinesOf(s.began, grace)
-	s.logger.Info("this node stops, a second signal ends it at once", "step", "begin", "why", why, "gracePeriod", grace.String())
+	s.logger.Info("this node stops, a second signal ends every wait but the one for the disk", "step", "begin", "why", why, "gracePeriod", grace.String())
 	return s
 }
 
@@ -326,33 +348,66 @@ func (s *stopping) endRequests(srv *http.Server) {
 }
 
 // closeAll closes the streams, Raft and the stores. A loop or a request that does not
-// end holds them open, and then the process ends without that.
+// end holds them open, and a store waits for its compaction. When that takes too long,
+// the process ends without it.
 func (s *stopping) closeAll() error {
 	began := time.Now()
+	var failed error // of the close, to be read when closed has ended
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
 		ctx, cancel := s.within(closeTime, s.until.end)
 		defer cancel()
-		_ = s.close(ctx)
+		failed = s.close(ctx)
 	}()
 	over := time.NewTimer(time.Until(s.until.end))
 	defer over.Stop()
 	hurried := make(chan struct{})
 	defer context.AfterFunc(s.ctx, func() { time.AfterFunc(hurryTime, func() { close(hurried) }) })()
+	var unsynced error
 	select {
 	case <-closed:
-		s.did(slog.LevelInfo, "close", began, "Raft and the stores are closed")
 	case <-over.C:
+		unsynced = s.lastSync()
 	case <-hurried:
+		unsynced = s.lastSync()
 	}
 	took := time.Since(s.began)
 	select {
 	case <-closed:
+		s.did(slog.LevelInfo, "close", began, "Raft and the stores are closed")
 		s.logger.Info("this node has stopped", "step", "end", "tookMs", took.Milliseconds())
-		return nil
+		return failed
 	default:
-		return &UnfinishedStopError{After: took}
+		return errors.Join(&UnfinishedStopError{After: took}, unsynced)
+	}
+}
+
+// lastSync syncs the stores of a node that ends without closing them. What it has
+// acknowledged may be nowhere but in the memory of the process. So this is the one wait
+// that a second signal does not end: a disk that is behind gets the rest of the grace
+// period. Whoever has sent that signal expects the end by now, and learns what is missing.
+func (s *stopping) lastSync() error {
+	began := time.Now()
+	synced := make(chan error, 1)
+	go func() { synced <- s.rt.syncStores() }()
+	until := s.until.end.Add(lastSyncTime)
+	over := time.NewTimer(time.Until(until))
+	defer over.Stop()
+	var silent <-chan time.Time
+	if s.ctx.Err() != nil {
+		silent = time.After(silentTime)
+	}
+	for {
+		select {
+		case err := <-synced:
+			return err
+		case <-silent:
+			s.did(slog.LevelWarn, "sync", began, "this node waits for its disk, which does not have all yet that the node has acknowledged; "+
+				"another signal ends the process at once and can lose the last writes", "until", until)
+		case <-over.C:
+			return &UnsyncedStopError{Err: errSlowSync}
+		}
 	}
 }
 

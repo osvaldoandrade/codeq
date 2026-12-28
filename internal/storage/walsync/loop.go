@@ -76,7 +76,7 @@ func start(interval time.Duration, observe Observer, clock clock, writers ...*Wr
 }
 
 // Stop ends the Loop after the syncs that are running. It leaves later commits
-// to the close of the store, which syncs them.
+// to the Close of their Writer, which syncs them.
 func (l *Loop) Stop() {
 	close(l.stop)
 	l.running.Wait()

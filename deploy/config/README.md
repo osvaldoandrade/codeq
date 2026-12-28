@@ -200,8 +200,9 @@ administrative action, 90 days unless you set it.
 ## Shutdown
 
 `shutdown.gracePeriodSeconds` is how long the server takes to stop at most, 30
-seconds unless you set it. Kubernetes, Docker or systemd have to wait for longer
-before they kill it.
+seconds unless you set it, and two seconds more when its disk does not answer at the
+end. Kubernetes, Docker or systemd have to wait at least five seconds longer than the
+setting says before they kill it.
 [docs/cluster-operations.md](../../docs/cluster-operations.md#stop-a-node) says what
 the server does in that time.
 

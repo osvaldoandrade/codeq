@@ -31,7 +31,8 @@ it. validate.yaml runs all of them.
 {{- end -}}
 
 {{- /* 30 is what the server takes unless it is told otherwise. The rest is for
-Kubernetes, which begins to count before the server does. */ -}}
+Kubernetes, which begins to count before the server does, and for the last sync of the
+stores, which gets two seconds on top when the disk does not answer. */ -}}
 {{- $stop := (.Values.config.shutdown | default dict).gracePeriodSeconds | default 30 | int -}}
 {{- $needed := add $stop 5 | int -}}
 {{- if lt (int .Values.terminationGracePeriodSeconds) $needed -}}

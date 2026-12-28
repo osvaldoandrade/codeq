@@ -141,7 +141,12 @@ func TestTheFirstStoreIsClosedLast(t *testing.T) {
 	<-entered
 
 	closed := make(chan struct{})
-	go func() { rt.closeDBs("close"); close(closed) }()
+	go func() {
+		defer close(closed)
+		if err := rt.closeDBs("close"); err != nil {
+			t.Error(err)
+		}
+	}()
 	select {
 	case <-closed:
 		t.Fatal("the stores closed while a notice was on its way")

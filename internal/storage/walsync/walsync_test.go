@@ -18,71 +18,22 @@ import (
 	"github.com/cockroachdb/pebble"
 	"github.com/cockroachdb/pebble/vfs"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/disk"
 	"github.com/osvaldoandrade/codeq/internal/testutil/hold"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
-// disk is a file system that drops what was not synced when power is lost.
-type disk struct {
-	vfs.FS
-	strict *vfs.MemFS
-	// onLogSync runs in place of a sync of the write-ahead log until it
-	// returns, and an error fails the sync.
-	onLogSync func() error
-	// onTable runs before Pebble creates a table, as a flush does.
-	onTable func()
-}
-
-func newDisk(t *testing.T) *disk {
-	t.Helper()
-	strict := vfs.NewStrictMem()
-	root, err := strict.OpenDir("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := errors.Join(strict.MkdirAll(storeDir, 0o755), root.Sync(), root.Close()); err != nil {
-		t.Fatal(err)
-	}
-	return &disk{FS: strict, strict: strict}
-}
-
-func (d *disk) file(f vfs.File, err error, name string) (vfs.File, error) {
-	if err != nil || !strings.HasSuffix(name, ".log") {
-		return f, err
-	}
-	return &logFile{f, d}, nil
-}
-
-func (d *disk) Create(name string) (vfs.File, error) {
-	if d.onTable != nil && strings.HasSuffix(name, ".sst") {
-		d.onTable()
-	}
-	f, err := d.FS.Create(name)
-	return d.file(f, err, name)
-}
-
-func (d *disk) ReuseForWrite(oldName, newName string) (vfs.File, error) {
-	f, err := d.FS.ReuseForWrite(oldName, newName)
-	return d.file(f, err, newName)
-}
-
-type logFile struct {
-	vfs.File
-	disk *disk
-}
-
-func (f *logFile) SyncData() error {
-	if f.disk.onLogSync != nil {
-		if err := f.disk.onLogSync(); err != nil {
-			return err
-		}
-	}
-	return f.File.SyncData()
-}
-
 const storeDir = "store"
 
-func (d *disk) open(t *testing.T, logger pebble.Logger) *pebble.DB {
+// oneStore is a disk with the directory of one store.
+type oneStore struct{ *disk.Disk }
+
+func newDisk(t *testing.T) oneStore {
+	t.Helper()
+	return oneStore{disk.New(t, storeDir)}
+}
+
+func (d oneStore) open(t *testing.T, logger pebble.Logger) *pebble.DB {
 	t.Helper()
 	db, err := pebble.Open(storeDir, &pebble.Options{FS: d, Logger: logger})
 	if err != nil {
@@ -93,16 +44,14 @@ func (d *disk) open(t *testing.T, logger pebble.Logger) *pebble.DB {
 
 // afterPowerLoss closes the store without a last sync, drops everything that
 // never reached the disk, and returns the entries the next start finds.
-func (d *disk) afterPowerLoss(t *testing.T, w *Writer) []int {
+func (d oneStore) afterPowerLoss(t *testing.T, w *Writer) []int {
 	t.Helper()
-	d.strict.SetIgnoreSyncs(true)
-	w.Close()
-	if err := w.DB().Close(); err != nil {
+	d.FailPower()
+	if err := errors.Join(w.Close(), w.DB().Close()); err != nil {
 		t.Fatal(err)
 	}
-	d.strict.ResetToSyncedState()
-	d.strict.SetIgnoreSyncs(false)
-	d.onLogSync = nil
+	d.RestorePower()
+	d.OnLogSync = nil
 	db := d.open(t, quiet{})
 	defer db.Close()
 	var found []int
@@ -418,7 +367,7 @@ func TestAnIntervalBoundsTheLoss(t *testing.T) {
 func TestNothingRunsWhileEverythingIsSynced(t *testing.T) {
 	d, c, synced := newDisk(t), newClock(), make(ends, 1024)
 	var syncs atomic.Int64
-	d.onLogSync = func() error { syncs.Add(1); return nil }
+	d.OnLogSync = func() error { syncs.Add(1); return nil }
 	w := NewWriter(d.open(t, quiet{}), false)
 	l := start(time.Second, synced.observe, c.clock(), w)
 	for i := range 3 {
@@ -432,10 +381,12 @@ func TestNothingRunsWhileEverythingIsSynced(t *testing.T) {
 	if n := len(c.asked); n != 0 {
 		t.Errorf("the Loop asked for %d more timers", n)
 	}
+	if err := errors.Join(w.SyncRest(), w.Close()); err != nil {
+		t.Fatal(err)
+	}
 	if n := syncs.Load(); n != 3 {
 		t.Errorf("%d syncs for 3 commits, each followed by silence", n)
 	}
-	w.Close()
 	if err := w.DB().Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -454,9 +405,9 @@ func TestStartCoversEarlierCommits(t *testing.T) {
 }
 
 // slowSyncs has every sync of the log wait at the gate.
-func slowSyncs(d *disk) *hold.Gate {
+func slowSyncs(d oneStore) *hold.Gate {
 	gate := &hold.Gate{}
-	d.onLogSync = func() error { gate.Wait(); return nil }
+	d.OnLogSync = func() error { gate.Wait(); return nil }
 	return gate
 }
 
@@ -601,7 +552,7 @@ func TestASlowDiskIsSyncedLessOften(t *testing.T) {
 	synced.await(t)
 	l.Stop()
 	for i, w := range []*Writer{a, b} {
-		if got := []*disk{slow, other}[i].afterPowerLoss(t, w); !slices.Equal(got, upTo(2-i)) {
+		if got := []oneStore{slow, other}[i].afterPowerLoss(t, w); !slices.Equal(got, upTo(2-i)) {
 			t.Errorf("store %d holds %v", i, got)
 		}
 	}
@@ -614,7 +565,7 @@ func TestAStalledStoreDoesNotHoldBackTheOthers(t *testing.T) {
 	stalled, healthy := newDisk(t), newDisk(t)
 	flushes := &hold.Gate{}
 	flushes.Close()
-	stalled.onTable = flushes.Wait
+	stalled.OnTable = flushes.Wait
 	var stopped atomic.Bool
 	db, err := pebble.Open(storeDir, &pebble.Options{
 		FS: stalled, Logger: quiet{}, MemTableSize: 128 << 10,
@@ -693,7 +644,7 @@ func TestAFailedSyncIsReportedAndEndsTheProcess(t *testing.T) {
 	broken := errors.New("input/output error")
 	d := newDisk(t)
 	var failing atomic.Bool
-	d.onLogSync = func() error {
+	d.OnLogSync = func() error {
 		if failing.Load() {
 			return broken
 		}
@@ -754,52 +705,82 @@ func TestStopWaitsForTheRunningSync(t *testing.T) {
 	}
 }
 
-// The store must not be closed under a sync, and no sync may follow its close.
-func TestCloseWaitsForTheRunningSync(t *testing.T) {
-	d := newDisk(t)
-	gate := &hold.Gate{}
-	var ended atomic.Bool
-	d.onLogSync = func() error {
-		gate.Wait()
-		ended.Store(true)
-		return nil
+// The store must not be closed under a sync, and no sync may follow its close. Nothing
+// counts as synced before the sync has ended either.
+func TestTheRunningSyncEndsFirst(t *testing.T) {
+	for name, settle := range map[string]func(*Writer) error{"SyncRest": (*Writer).SyncRest, "Close": (*Writer).Close} {
+		t.Run(name, func(t *testing.T) {
+			d := newDisk(t)
+			gate := &hold.Gate{}
+			var ended atomic.Bool
+			d.OnLogSync = func() error {
+				gate.Wait()
+				ended.Store(true)
+				return nil
+			}
+			w := NewWriter(d.open(t, quiet{}), false)
+			l := Start(time.Millisecond, ignore, w)
+			gate.Close()
+			commit(t, w, 1)
+			wait.Until(t, wait.DefaultTimeout, "the sync to be held", func() bool { return gate.Waiting() == 1 })
+			// The delay gives one that does not wait the time to return early. One that
+			// waits passes with any delay.
+			time.AfterFunc(20*time.Millisecond, gate.Open)
+			if err := settle(w); err != nil {
+				t.Fatal(err)
+			}
+			if !ended.Load() {
+				t.Fatal("it returned during a sync")
+			}
+			if err := errors.Join(w.Close(), w.DB().Close()); err != nil {
+				t.Fatal(err)
+			}
+			if err := errors.Join(w.Sync(ignoreDisk), w.SyncRest()); err != nil { // would panic on the closed store
+				t.Fatal(err)
+			}
+			w.giveUp()
+			l.Stop()
+		})
 	}
-	w := NewWriter(d.open(t, quiet{}), false)
-	l := Start(time.Millisecond, ignore, w)
-	gate.Close()
-	commit(t, w, 1)
-	wait.Until(t, wait.DefaultTimeout, "the sync to be held", func() bool { return gate.Waiting() == 1 })
-	// The delay gives a Close that does not wait the time to return early. One
-	// that waits passes with any delay.
-	time.AfterFunc(20*time.Millisecond, gate.Open)
-	w.Close()
-	if !ended.Load() {
-		t.Fatal("Close returned during a sync")
-	}
-	if err := w.DB().Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.Sync(ignoreDisk); err != nil { // would panic on the closed store
-		t.Fatal(err)
-	}
-	w.giveUp()
-	l.Stop()
 }
 
-// A clean stop loses nothing, whatever the interval: closing the store writes
-// and syncs the rest of the log.
-func TestCloseOfTheStoreSyncsTheRest(t *testing.T) {
-	d := newDisk(t)
-	w := NewWriter(d.open(t, quiet{}), false)
-	commit(t, w, upTo(500)...)
-	w.Close()
-	if err := w.DB().Close(); err != nil {
-		t.Fatal(err)
+// Closing a store can take longer than its process has, so nothing is left for it to
+// sync once its Writer is closed.
+func TestNothingIsLeftForTheCloseOfTheStore(t *testing.T) {
+	for name, settle := range map[string]func(*Writer) error{"SyncRest": (*Writer).SyncRest, "Close": (*Writer).Close} {
+		t.Run(name, func(t *testing.T) {
+			d := newDisk(t)
+			w := NewWriter(d.open(t, quiet{}), false)
+			commit(t, w, upTo(500)...)
+			if err := settle(w); err != nil {
+				t.Fatal(err)
+			}
+			if got := d.afterPowerLoss(t, w); !slices.Equal(got, upTo(500)) {
+				t.Fatalf("the store holds %d of 500 commits", len(got))
+			}
+		})
 	}
-	d.strict.ResetToSyncedState()
-	again := NewWriter(d.open(t, quiet{}), false)
-	if got := d.afterPowerLoss(t, again); !slices.Equal(got, upTo(500)) {
-		t.Fatalf("%d of 500 commits after a clean stop", len(got))
+}
+
+// Pebble's log does not recover from a failed sync. Whoever asks later gets the same
+// error, also when the Writer is closed, and Pebble is not asked again.
+func TestAFailedSyncIsRemembered(t *testing.T) {
+	broken := errors.New("input/output error")
+	d := newDisk(t)
+	var syncs atomic.Int64
+	d.OnLogSync = func() error { syncs.Add(1); return broken }
+	w := NewWriter(d.open(t, quiet{}), false)
+	commit(t, w, 1)
+	for i, settle := range []func() error{w.SyncRest, func() error { return w.Sync(ignoreDisk) }, w.Close, w.SyncRest} {
+		if err := settle(); !errors.Is(err, broken) {
+			t.Errorf("call %d returned %v, want the disk's error", i+1, err)
+		}
+	}
+	if n := syncs.Load(); n != 1 {
+		t.Errorf("the log was synced %d times", n)
+	}
+	if err := w.DB().Close(); !errors.Is(err, broken) {
+		t.Errorf("the store closed with %v, want the disk's error", err)
 	}
 }
 
