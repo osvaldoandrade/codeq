@@ -650,9 +650,9 @@ with `retry`, `dlqRetentionSeconds`, `maxDispatchPerSecond`, `maxInFlightPerKey`
 
 `PUT` is idempotent: the first write returns `201`, an identical replay returns
 `200` without changing the version, and a policy update increments the version.
-`GET /v1/codeq/admin/topics/{topicName}` reads the stored policy. Destructive
-removal requires `DELETE ...?deletionPolicy=Delete`; omitting the explicit
-policy returns `400`.
+`GET /v1/codeq/admin/topics/{topicName}` reads the stored policy, also for a token
+with `codeq:queues:read`. Destructive removal requires
+`DELETE ...?deletionPolicy=Delete`; omitting the explicit policy returns `400`.
 
 The catalog is durable in Pebble. In Raft mode, topic
 writes flow through the shard-0 replicated FSM, followers forward writes

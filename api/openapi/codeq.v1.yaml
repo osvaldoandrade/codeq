@@ -113,7 +113,7 @@ tags:
       scope `codeq:topics:manage` is reserved for the
       [topic controller](https://github.com/osvaldoandrade/codeq/blob/main/docs/platform-topic-authority.md)
       of a platform. Any other token needs `codeq:admin` here, or
-      `codeq:queues:read` to list the topics.
+      `codeq:queues:read` for what only reads.
   - name: schedules
     description: Create a task at every slot of a cron rule.
   - name: audit
@@ -1488,9 +1488,11 @@ paths:
       tags: [topics]
       summary: Read a topic
       description: |
-        Returns the topic with its policy. It needs the scope `codeq:admin`, or
-        `codeq:topics:manage` in the token of a topic controller.
+        Returns the topic with its policy. It needs the scope
+        `codeq:queues:read`, or `codeq:topics:manage` in the token of a topic
+        controller.
       security:
+        - producer: ['codeq:queues:read']
         - producer: ['codeq:topics:manage']
         - producer: ['codeq:admin']
       responses:

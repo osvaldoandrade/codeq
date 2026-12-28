@@ -123,11 +123,11 @@ func newBindingRouter(cfg *config.Config) *routerFixture {
 	admin(OperatorForAllTenants(RequireScope(auth.ScopeQueuesRead))).GET("/queues", ok)
 	topicReads := admin(RequireScope(auth.ScopeQueuesRead, auth.ScopeTopicsManage))
 	topicReads.GET("/topics", ok)
+	topicReads.GET("/topics/:topicName", ok)
 	topicReads.GET("/queues/:command", ok)
 	admin(RequireScope(auth.ScopeDLQManage)).POST("/tasks/cleanup", ok)
 	topics := admin(RequireScope(auth.ScopeTopicsManage))
 	topics.PUT("/topics/:topicName", ok)
-	topics.GET("/topics/:topicName", ok)
 	topics.DELETE("/topics/:topicName", ok)
 	return f
 }

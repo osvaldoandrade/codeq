@@ -15,19 +15,21 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/paging"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	"github.com/osvaldoandrade/codeq/pkg/auth"
 )
 
 // catalogListing is one of the two catalogs that an administrator lists.
 type catalogListing struct {
 	key    string // of the list in an answer, and the end of the path
+	scope  string // all that a token needs to read the catalog
 	remove string // the query of a request that deletes an entry
 	// body is what stores an entry. Another version is another entry.
 	body func(version int) map[string]any
 }
 
 var catalogListings = []catalogListing{
-	{key: "topics", remove: "?deletionPolicy=Delete", body: topicBody},
-	{key: "schedules", body: func(version int) map[string]any {
+	{key: "topics", scope: auth.ScopeQueuesRead, remove: "?deletionPolicy=Delete", body: topicBody},
+	{key: "schedules", scope: auth.ScopeSchedulesManage, body: func(version int) map[string]any {
 		body := scheduleBody("listed")
 		body[keyMaxAttempts] = version
 		return body
@@ -68,22 +70,24 @@ func (l catalogListing) nameOf(t *testing.T, entry string) string {
 	return named.Name + named.TopicName
 }
 
-// An entry is in a listing as GET of the entry answers it. One request without
-// parameters gets a page of the default size of the topics, and every schedule,
-// because that listing is older than its pages.
+// An entry is in a listing as GET of the entry answers it, to a token that may do no
+// more than read the catalog. One request without parameters gets a page of the
+// default size of the topics, and every schedule, because that listing is older than
+// its pages.
 func TestCatalogListings(t *testing.T) {
 	s := newBindingSuite(t)
 	s.checked.Allow("limit") // the server reads 0 as none
 	admin := s.adminToken(isoTenantA)
 	names := []string{"a", "a-1", "a0", "b", "z"} // in the order of their bytes
 	for _, l := range catalogListings {
+		reader := s.scopedToken(isoTenantA, []string{l.scope}, nil)
 		put := func(name string, version, status int) {
 			t.Helper()
 			s.expect(s.call(http.MethodPut, l.path()+"/"+name, admin, l.body(version)), status, "", l.key+": store "+name)
 		}
 		get := func(query string) ([]string, string) {
 			t.Helper()
-			r := s.call(http.MethodGet, l.path()+query, admin, nil)
+			r := s.call(http.MethodGet, l.path()+query, reader, nil)
 			s.expect(r, http.StatusOK, "", l.key+query)
 			return l.read(t, r.raw)
 		}
@@ -106,7 +110,7 @@ func TestCatalogListings(t *testing.T) {
 			t.Fatalf("%s: pages of %d entries, want 2, 2 and 1", l.key, sizes)
 		}
 		for i, name := range names {
-			if single := s.call(http.MethodGet, l.path()+"/"+name, admin, nil); listed[i] != single.raw {
+			if single := s.call(http.MethodGet, l.path()+"/"+name, reader, nil); listed[i] != single.raw {
 				t.Errorf("%s: %s is listed as\n%s\nand read as\n%s", l.key, name, listed[i], single.raw)
 			}
 		}

@@ -96,7 +96,6 @@ func SetupMappings(app *Application) {
 		}
 		topicHandler := topicshttp.NewHandler(topicService)
 		topics.PUT("/topics/:topicName", control, fwd.Single(), topicHandler.Upsert)
-		topics.GET("/topics/:topicName", topicHandler.Get)
 		topics.DELETE("/topics/:topicName", control, fwd.Single(), topicHandler.Delete)
 
 		schedules := admin(middleware.RequireScope(auth.ScopeSchedulesManage))
@@ -114,10 +113,11 @@ func SetupMappings(app *Application) {
 
 		queues := admin(middleware.RequireScope(auth.ScopeQueuesRead))
 		queues.GET("/queues/:command/tasks", taskshttp.NewListTasksController(app.Scheduler).Handle)
-		// The topic controller reads the list of the topics it manages, and the
-		// counters of their queues.
+		// The topic controller reads the topics that it manages, and the counters of
+		// their queues.
 		topicReads := admin(middleware.RequireScope(auth.ScopeQueuesRead, auth.ScopeTopicsManage))
 		topicReads.GET("/topics", topicHandler.List)
+		topicReads.GET("/topics/:topicName", topicHandler.Get)
 		topicReads.GET("/queues/:command", taskshttp.NewQueueStatsController(app.Scheduler).Handle)
 		// The list covers every tenant with ?allTenants=true.
 		queueList := admin(middleware.OperatorForAllTenants(middleware.RequireScope(auth.ScopeQueuesRead)))

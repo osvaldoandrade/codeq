@@ -815,7 +815,9 @@ func (w *isolationWorld) putTopicCase() {
 }
 
 func (w *isolationWorld) readTopicCase() {
-	w.expectAsMissing(w.adminB, objectCall{method: http.MethodGet, path: topicPath}, map[string]string{"topic": confTopic}, missingName())
+	for _, token := range []string{w.adminB, w.scopedToken(isoTenantB, []string{auth.ScopeQueuesRead}, nil)} {
+		w.expectAsMissing(token, objectCall{method: http.MethodGet, path: topicPath}, map[string]string{"topic": confTopic}, missingName())
+	}
 }
 
 func (w *isolationWorld) deleteTopicCase() {
