@@ -823,6 +823,35 @@ func TestNoLeaseOfARetiredTask(t *testing.T) {
 	}
 }
 
+// TestALateTaskIsInProgressUntilItIsRetired: a claim looks for leases that have run
+// out and finds a task that is past its deadline as well. It leaves that one to the
+// sweep, in the index as in the lease table.
+func TestALateTaskIsInProgressUntilItIsRetired(t *testing.T) {
+	ctx := context.Background()
+	shard, clock := newLedStore(t)
+	deadline := domain.WithTaskExpiry(ctx, time.Unix(0, clock.Load()).Add(time.Hour))
+	if _, err := shard.repo.Enqueue(deadline, absoluteTestTopic, `{}`, 0, "", 3, "", "", "late", time.Time{}, "tenant-a"); err != nil {
+		t.Fatal(err)
+	}
+	for _, claimed := range []bool{true, false} {
+		if _, ok, err := shard.repo.Claim(ctx, countWorker, []domain.Command{absoluteTestTopic}, 60, 50, 3, "tenant-a"); err != nil || ok != claimed {
+			t.Fatalf("claim: %v, %v; want %v", ok, err, claimed)
+		}
+		requireCounted(t, fmt.Sprintf("claimed: %v", claimed), shard.db.waiting.tasks, shard.db)
+		clock.Add(int64(time.Hour + time.Second))
+	}
+	if _, held := shard.db.Leases.Get("late"); !held {
+		t.Fatal("the sweep of the leases will not find the task")
+	}
+	if n, err := shard.reaper.sweepLeases(ctx); err != nil || n != 1 {
+		t.Fatalf("the sweep moved %d tasks, %v; want the late one", n, err)
+	}
+	if n := shard.db.Leases.Len(); n != 0 {
+		t.Fatalf("%d leases are left", n)
+	}
+	requireCounted(t, "after the sweep", shard.db.waiting.tasks, shard.db)
+}
+
 // TestRecountWaitsForACommitOnItsWay: a create of an earlier leadership is still
 // on its way when the index is counted for the next one. The store has the task
 // already, and its create has yet to count it.
