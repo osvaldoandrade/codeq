@@ -243,13 +243,21 @@ groups:
           description: "{{ $value | humanizePercentage }} of the deliveries of the kind {{ $labels.kind }} fail."
           runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqwebhookfailurerate
 
+      # After an outage all its slots are counted at once, often by a process that did
+      # not have the series before. increase() needs an earlier value, so a series that
+      # began within the hour counts as it is.
       - alert: CodeqSchedulesMissed
-        expr: sum by (job) (increase(codeq_schedule_fires_total{outcome="missed"}[1h])) > 0
+        expr: >-
+          sum by (job, outcome) (
+          increase(codeq_schedule_fires_total{outcome=~"missed|refused"}[1h]) > 0
+          or (codeq_schedule_fires_total{outcome=~"missed|refused"}
+          unless last_over_time(codeq_schedule_fires_total{outcome=~"missed|refused"}[1d] offset 1h))
+          ) > 0
         labels:
           severity: warning
         annotations:
-          summary: "A recurring schedule missed a slot"
-          description: "No task was created for about {{ $value | humanize }} slots within an hour."
+          summary: "A slot of a recurring schedule was {{ $labels.outcome }}"
+          description: "It created no task. The history of the schedule has the slot."
           runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqschedulesmissed
 
       - alert: CodeqTooManyCommands

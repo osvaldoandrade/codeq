@@ -266,9 +266,17 @@ subscription about new ones. The receiver is down, too slow, or refuses them.
 
 ### CodeqSchedulesMissed
 
-A slot of a recurring schedule passed without a task, because nobody led the shard at
-that time or the queue was full. The [history](schedules.md#history) of the schedule
-names the slot, and [missed slots](schedules.md#missed-slots) explains the choices.
+A slot of a recurring schedule passed without a task. The label `outcome` says how:
+
+- `missed`: nobody led the shard at that time, or the queue was full.
+  [Missed slots](schedules.md#missed-slots) explains the choices.
+- `refused`: the server does not take the task, for example because the topic of its
+  command got `absoluteExpiry`. The next slots are refused too, until the topic or the
+  schedule changes.
+
+The [history](schedules.md#history) of the schedule has the slot. For a full queue and
+for a refused task it also has the reason, and the log names the schedule in a line with
+the event `codeq_schedule_slot_missed` or `codeq_schedule_slot_refused`.
 
 ### CodeqTooManyCommands
 
