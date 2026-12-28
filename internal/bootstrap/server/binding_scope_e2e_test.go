@@ -255,7 +255,6 @@ func (s *bindingSuite) config(jwksURL string) *config.Config {
 		DefaultLeaseSeconds: 60, RequeueInspectLimit: 50, LocalArtifactsDir: s.t.TempDir(),
 		MaxAttemptsDefault: 5, BackoffPolicy: topicTestBackoffPolicy, BackoffBaseSeconds: 1, BackoffMaxSeconds: 3,
 		WebhookHmacSecret: topicTestSecret, WorkerAudience: topicTestWorkerAudience, AllowedClockSkewSeconds: 60,
-		SubscriptionMinIntervalSeconds: 5, SubscriptionCleanupIntervalSeconds: 60,
 		ResultWebhookMaxAttempts: 3, ResultWebhookBaseBackoffSeconds: 1, ResultWebhookMaxBackoffSeconds: 2,
 		Webhooks:             localReceivers(),
 		ProducerAuthProvider: "multi", ProducerAuthConfig: producer,

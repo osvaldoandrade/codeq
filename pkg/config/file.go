@@ -27,10 +27,6 @@ type file struct {
 	ProducerAuthConfig    jsonBlock `yaml:"producerAuthConfig"`
 	WorkerAuthConfig      jsonBlock `yaml:"workerAuthConfig"`
 	AllowProducerAsWorker *bool     `yaml:"allowProducerAsWorker,omitempty"`
-
-	// keys has every top-level key of the file. The settings do not tell which
-	// ones it has: a number is 0 without its key, and with one that has no value.
-	keys map[string]yaml.Node `yaml:"-"`
 }
 
 func (f *file) config() *Config {
@@ -123,8 +119,6 @@ func parseFile(path string, data []byte) (*file, []error) {
 	if !usable {
 		return nil, errs
 	}
-	// decodeStrict has reported what this could find wrong with the document.
-	_ = yaml.Unmarshal(data, &f.keys)
 	return &f, errs
 }
 

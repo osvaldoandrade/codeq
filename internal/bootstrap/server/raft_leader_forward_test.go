@@ -104,7 +104,6 @@ func staticForwardConfig(t *testing.T) *config.Config {
 		// The maximum also limits the delay that a worker asks for when it gives a task back.
 		BackoffPolicy: topicTestBackoffPolicy, BackoffBaseSeconds: 1, BackoffMaxSeconds: notInThisTest,
 		WebhookHmacSecret: topicTestSecret, WorkerAudience: topicTestWorkerAudience,
-		SubscriptionMinIntervalSeconds: 5, SubscriptionCleanupIntervalSeconds: 60,
 		ResultWebhookMaxAttempts: 1, ResultWebhookBaseBackoffSeconds: 1, ResultWebhookMaxBackoffSeconds: 2,
 		ProducerAuthProvider: topicTestAuthProvider,
 		ProducerAuthConfig:   json.RawMessage(`{"token":"dev-token","subject":"producer-dev","raw":{"role":"ADMIN","tenantId":"dev-tenant"}}`),

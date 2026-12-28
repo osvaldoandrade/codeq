@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -23,8 +24,8 @@ func writeConfig(t *testing.T, body string) string {
 func cleanEnvironment(t *testing.T) {
 	t.Helper()
 	t.Setenv(envAllowProducerAsWorker, "")
-	for _, name := range removedEnvVars {
-		t.Setenv(name, "")
+	for _, variable := range removedEnvVars {
+		t.Setenv(variable.name, "")
 	}
 }
 
@@ -221,8 +222,55 @@ func TestLoadIgnoresEmptyAndUnrelatedClusterVariables(t *testing.T) {
 	}
 }
 
+// TestLoadRefusesTheSettingsOfWorkerSubscriptions whatever their value, as v0.8.0
+// announced: also with the value of their default, with 0 and without a value, and
+// however they get into the file. An empty variable sets nothing.
+func TestLoadRefusesTheSettingsOfWorkerSubscriptions(t *testing.T) {
+	const (
+		minimum, minimumVariable = "subscriptionMinIntervalSeconds", "SUBSCRIPTION_MIN_INTERVAL_SECONDS"
+		cleanup, cleanupVariable = "subscriptionCleanupIntervalSeconds", "SUBSCRIPTION_CLEANUP_INTERVAL_SECONDS"
+	)
+	for name, tc := range map[string]struct {
+		file             string
+		minimum, cleanup string // the variables
+		want             []string
+	}{
+		"nowhere":                  {file: "port: 8181"},
+		"in the file":              {file: cleanup + ": 300\n" + minimum + ": 7", want: []string{cleanup, minimum}},
+		"the defaults in the file": {file: minimum + ": 5\n" + cleanup + ": 60", want: []string{minimum, cleanup}},
+		"zero":                     {file: minimum + ": 0", want: []string{minimum}},
+		"a key without a value":    {file: cleanup + ":", want: []string{cleanup}},
+		"a value of another type":  {file: minimum + ": soon", want: []string{minimum}},
+		"a key that is merged in":  {file: "<<: {" + minimum + ": 7}", want: []string{minimum}},
+		"in the environment":       {minimum: "7", cleanup: "0", want: []string{minimumVariable, cleanupVariable}},
+		"in both places":           {file: cleanup + ": 60", cleanup: "60", want: []string{cleanup, cleanupVariable}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cleanEnvironment(t)
+			t.Setenv(minimumVariable, tc.minimum)
+			t.Setenv(cleanupVariable, tc.cleanup)
+			path := writeConfig(t, tc.file+"\n")
+			for loader, load := range loaders {
+				_, err := load(path)
+				var got []string
+				for _, removed := range removedKeys(err) {
+					got = append(got, removed.Key)
+					if isVariable := removed.Key == minimumVariable || removed.Key == cleanupVariable; removed.Env != isVariable || removed.RemovedIn != "v0.9.0" || removed.Replacement != "" {
+						t.Errorf("%s: removed = %+v, want a setting of v0.9.0 that no other replaces", loader, removed)
+					}
+					requireMessage(t, removed, "worker subscriptions", "delete this setting")
+				}
+				if !slices.Equal(got, tc.want) || (err == nil) != (len(tc.want) == 0) {
+					t.Errorf("%s: refused for %q, want %q alone (%v)", loader, got, tc.want, err)
+				}
+			}
+		})
+	}
+}
+
 func TestLoadReportsEveryRemovedSettingAtOnce(t *testing.T) {
 	cleanEnvironment(t)
+	t.Setenv("SUBSCRIPTION_MIN_INTERVAL_SECONDS", "5")
 	t.Setenv("CLUSTER_SELF_ID", "node-a")
 	t.Setenv("CLUSTER_ENABLED", "true")
 	_, err := LoadConfig(writeConfig(t, "redisPassword: secret\ncluster:\n  enabled: true\nport: 8080\nsharding: {}\nredisAddr: localhost:6379\n"))
@@ -231,7 +279,7 @@ func TestLoadReportsEveryRemovedSettingAtOnce(t *testing.T) {
 		got = append(got, removed.Key)
 	}
 	// The file first, in document order, then the variables in a fixed order.
-	want := []string{"redisPassword", "cluster", "sharding", "redisAddr", "CLUSTER_ENABLED", "CLUSTER_SELF_ID"}
+	want := []string{"redisPassword", "cluster", "sharding", "redisAddr", "CLUSTER_ENABLED", "CLUSTER_SELF_ID", "SUBSCRIPTION_MIN_INTERVAL_SECONDS"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("removed settings = %v, want %v (%v)", got, want, err)
 	}
