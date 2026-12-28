@@ -324,8 +324,9 @@ If your workers need more than 15 seconds for a task on a stream, raise
 `config.shutdown.gracePeriodSeconds`, and `terminationGracePeriodSeconds` with it. The
 chart refuses an upgrade in which Kubernetes would kill a pod too early.
 
-A pod of a cluster is ready when it has caught up with the others. Under load that
-can take minutes, or not come to an end:
+A pod of a cluster is ready when it has caught up with the others. Until then
+Kubernetes does not replace the next one, and the log of the pod says once a minute how
+many entries it is behind. Under load that can take minutes, or not come to an end:
 [what to do then](../../docs/upgrading.md#when-a-new-node-does-not-catch-up). With
 `helm upgrade --wait`, choose a `--timeout` that is long enough.
 
