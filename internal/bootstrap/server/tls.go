@@ -15,6 +15,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
 
 	"github.com/osvaldoandrade/codeq/internal/certs"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
@@ -258,10 +259,15 @@ func CheckCertificates(cfg *config.Config) (notes []string, err error) {
 	return notes, errors.Join(errs...)
 }
 
-// streamOptions are the options of a gRPC listener: how large a message may
-// be and, unless security is nil, its certificate.
+// streamOptions are the options of a gRPC listener: how large a message may be,
+// the limits of a connection and, unless security is nil, its certificate.
 func streamOptions(declared limits.Limits, security *tls.Config) []grpc.ServerOption {
-	options := []grpc.ServerOption{grpc.MaxRecvMsgSize(maxStreamMessageBytes(declared))}
+	options := []grpc.ServerOption{
+		grpc.MaxRecvMsgSize(maxStreamMessageBytes(declared)),
+		grpc.MaxConcurrentStreams(maxStreamsPerConnection),
+		grpc.ConnectionTimeout(connectTimeout),
+		grpc.KeepaliveParams(keepalive.ServerParameters{Time: silenceTimeout, Timeout: answerTimeout}),
+	}
 	if security != nil {
 		options = append(options, grpc.Creds(credentials.NewTLS(security)))
 	}

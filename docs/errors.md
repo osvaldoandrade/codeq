@@ -131,8 +131,9 @@ over HTTP.
 
 The stream itself ends with a gRPC status and no code: `UNAUTHENTICATED` or
 `PERMISSION_DENIED` when `Hello` was refused, `UNAVAILABLE` when the token
-could not be checked, and `RESOURCE_EXHAUSTED` when a message was larger than
-the listener accepts (see [limits](limits.md)).
+could not be checked, `DEADLINE_EXCEEDED` when `Hello` did not come in time, and
+`RESOURCE_EXHAUSTED` when a message was larger than the listener accepts (see
+[limits](limits.md#on-the-streams)).
 
 ## Go
 

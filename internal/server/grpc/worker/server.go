@@ -30,6 +30,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/safeint"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/crew"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/handshake"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -273,7 +274,7 @@ func (s *Server) Stream(stream workerpb.WorkerStream_StreamServer) error {
 }
 
 func (s *Server) handleHello(stream workerpb.WorkerStream_StreamServer) (*streamSession, error) {
-	first, err := stream.Recv()
+	first, err := handshake.First(stream.Recv)
 	if err != nil {
 		return nil, err
 	}
