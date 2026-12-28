@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -255,19 +256,24 @@ func TestAStaticTokenIsRefusedAtOnce(t *testing.T) {
 	}
 }
 
-func TestANodeThatDoesNotAnswerIsLeft(t *testing.T) {
+func TestANodeThatCannotDoItIsLeft(t *testing.T) {
 	good := serve(t, func(http.ResponseWriter, *http.Request) {})
+	answers := func(status int, code string) string {
+		return serve(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = fmt.Fprintf(w, `{"error":%q,"message":"because"}`, code)
+		})
+	}
 	nodes := map[string]struct {
 		url     string
 		verdict Verdict
 	}{
-		"gone":            {url: nobody(t), verdict: Unsent},
-		"broken":          {url: serve(t, breaks), verdict: Unclear},
-		"without a proxy": {url: serve(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }), verdict: Unclear},
-		"without a leader": {url: serve(t, func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"error":"leader_unavailable","message":"no leader"}`))
-		}), verdict: Later},
+		"gone":                        {url: nobody(t), verdict: Unsent},
+		"broken":                      {url: serve(t, breaks), verdict: Unclear},
+		"without a proxy":             {url: serve(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }), verdict: Unclear},
+		"without a leader":            {url: answers(http.StatusServiceUnavailable, "leader_unavailable"), verdict: Later},
+		"without a way to the leader": {url: answers(http.StatusGatewayTimeout, "leader_forward_timeout"), verdict: Unclear},
+		"with a broken disk":          {url: answers(http.StatusInternalServerError, "internal"), verdict: Unclear},
 	}
 	for name, node := range nodes {
 		t.Run(name, func(t *testing.T) {
@@ -368,20 +374,79 @@ func TestAnAnswerThatBreaksOff(t *testing.T) {
 	}
 }
 
+// into returns a Download that copies the body to a writer.
+func into(w io.Writer) func(io.Reader) error {
+	return func(body io.Reader) error {
+		_, err := io.Copy(w, body)
+		return err
+	}
+}
+
 type fullDisk struct{}
 
 var errFull = errors.New("no space left")
 
 func (fullDisk) Write([]byte) (int, error) { return 0, errFull }
 
-func TestIntoAWriter(t *testing.T) {
+func TestDownload(t *testing.T) {
 	h := client(t, static(), serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("a backup")) }))
 	var file bytes.Buffer
-	if answer, err := h.Try(t.Context(), Request{Method: http.MethodPost, Into: &file}); err != nil || file.String() != "a backup" || answer.Body != nil {
+	if answer, err := h.Try(t.Context(), Request{Method: http.MethodPost, Download: into(&file)}); err != nil || file.String() != "a backup" || answer.Body != nil {
 		t.Errorf("got %q, %v", file.String(), err)
 	}
-	if _, err := h.Try(t.Context(), Request{Method: http.MethodPost, Into: fullDisk{}}); !errors.Is(err, errFull) || errors.Is(err, domain.ErrOutcomeUnknown) {
+	if _, err := h.Try(t.Context(), Request{Method: http.MethodPost, Download: into(fullDisk{})}); !errors.Is(err, errFull) || errors.Is(err, domain.ErrOutcomeUnknown) {
 		t.Errorf("got %v, want the error of the writer", err)
+	}
+}
+
+// The writer has the first half then. A second try would write the whole behind it.
+func TestADownloadThatBreaksOffIsNotRepeated(t *testing.T) {
+	var asked atomic.Int32
+	h := client(t, static(), serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		w.Header().Set("Content-Length", "100")
+		_, _ = w.Write([]byte("half"))
+	}))
+	var file bytes.Buffer
+	_, err := h.Do(t.Context(), Request{Method: http.MethodPost, Download: into(&file)})
+	if !errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, domain.ErrOutcomeUnknown) || !strings.Contains(err.Error(), h.Nodes().Current()) {
+		t.Errorf("got %v, want the node and the early end of the answer", err)
+	}
+	if file.String() != "half" || asked.Load() != 1 {
+		t.Errorf("the file has %q after %d requests", file.String(), asked.Load())
+	}
+}
+
+// slowDisk takes its time for each piece.
+type slowDisk time.Duration
+
+func (d slowDisk) Write(p []byte) (int, error) {
+	time.Sleep(time.Duration(d))
+	return len(p), nil
+}
+
+// Only the server can be silent, not the one who reads.
+func TestADownloadMayBeSlow(t *testing.T) {
+	const silence = 100 * time.Millisecond
+	h := client(t, static(), serve(t, func(w http.ResponseWriter, r *http.Request) {
+		for range 3 {
+			_, _ = w.Write([]byte("piece "))
+			w.(http.Flusher).Flush()
+		}
+		if r.URL.Path == "/stops" {
+			<-r.Context().Done()
+		}
+	}))
+	h.silence = silence
+	if _, err := h.Try(t.Context(), Request{Method: http.MethodPost, Download: into(slowDisk(3 * silence))}); err != nil {
+		t.Errorf("a slow writer: %v", err)
+	}
+	began := time.Now()
+	if _, err := h.Try(t.Context(), Request{Method: http.MethodPost, Path: "/stops", Download: into(io.Discard), Wait: silence}); !errors.Is(err, errSilent) {
+		t.Errorf("a server that says nothing more: %v", err)
+	}
+	if took := time.Since(began); took < 2*silence {
+		t.Errorf("the client gave up after %v, and the server may take %v", took, 2*silence)
 	}
 }
 

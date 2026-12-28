@@ -34,9 +34,14 @@ type Request struct {
 	Body []byte
 	// Wait is how long the server may take on purpose before it answers.
 	Wait time.Duration
-	// Into, if set, gets the body of a good answer in place of Answer.Body.
-	Into io.Writer
+	// Download, if set, reads the body of a good answer while it arrives, in place of
+	// Answer.Body. Such a request only reads. Once its answer has begun it is not sent
+	// again, because Download has seen a part of it: the error is no Failure then.
+	Download func(body io.Reader) error
 }
+
+// OnlyReads reports whether nobody asks if the request was applied.
+func (r *Request) OnlyReads() bool { return r.Method == http.MethodGet || r.Download != nil }
 
 // Answer is a good answer: one with a status of 2xx.
 type Answer struct {
@@ -90,8 +95,7 @@ func (h *HTTP) Nodes() *Addresses { return h.nodes }
 // then Try asks it for another one, and sends r again with that.
 //
 // The error is what the server has answered, a *domain.Error, or a *Failure, or that
-// of the token source. After one that another node may not have, the next request goes
-// to the next node.
+// of the token source. After one that Passes, the next request goes to the next node.
 func (h *HTTP) Try(ctx context.Context, r Request) (*Answer, error) {
 	for first := true; ; first = false {
 		token, err := h.tokens.Get(ctx)
@@ -111,11 +115,10 @@ func (h *HTTP) Do(ctx context.Context, r Request) (*Answer, error) {
 	return answer, certain(r, err)
 }
 
-// certain returns the error of r. Nobody asks whether a request that only reads was
-// applied.
+// certain returns the error of r. It leaves no doubt about a request that only reads.
 func certain(r Request, err error) error {
 	var failure *Failure
-	if r.Method == http.MethodGet && errors.As(err, &failure) {
+	if r.OnlyReads() && errors.As(err, &failure) {
 		failure.Sent = false
 	}
 	return err
@@ -124,7 +127,7 @@ func certain(r Request, err error) error {
 func (h *HTTP) send(ctx context.Context, token string, r Request) (*Answer, error) {
 	node := h.nodes.Current()
 	answer, err := h.exchange(ctx, node, token, r)
-	if err != nil && ctx.Err() == nil && leaves(err) {
+	if err != nil && ctx.Err() == nil && Passes(err) {
 		h.nodes.Leave(node)
 	}
 	return answer, certain(r, err)
@@ -153,16 +156,11 @@ func (h *HTTP) exchange(ctx context.Context, node, token string, r Request) (*An
 		return nil, refusal(node, resp, text)
 	}
 	answer := &Answer{Node: node, Status: resp.StatusCode, Header: resp.Header}
-	if r.Into != nil {
-		_, err = io.Copy(r.Into, body)
-	} else {
-		answer.Body, err = io.ReadAll(body)
+	if r.Download != nil {
+		return answer, e.download(node, resp.Body, r.Download)
 	}
-	switch {
-	case body.err != nil:
-		return nil, e.failure(node, body.err)
-	case err != nil: // of the writer
-		return nil, err
+	if answer.Body, err = io.ReadAll(body); err != nil {
+		return nil, e.failure(node, err)
 	}
 	return answer, nil
 }

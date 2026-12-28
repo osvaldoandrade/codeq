@@ -83,8 +83,6 @@ func (e *exchange) failure(node string, err error) *Failure {
 type tracked struct {
 	io.Reader
 	moved func()
-	// err is why the body could not be read to its end.
-	err error
 }
 
 func (t *tracked) Read(p []byte) (int, error) {
@@ -92,8 +90,34 @@ func (t *tracked) Read(p []byte) (int, error) {
 	if n > 0 {
 		t.moved()
 	}
+	return n, err
+}
+
+// download has the body of an answer read. The reader may take its time: only the server
+// is to go on within the time that it has for an answer.
+func (e *exchange) download(node string, body io.Reader, read func(body io.Reader) error) error {
+	from := &source{Reader: body, exchange: e}
+	err := read(from)
+	if from.err != nil {
+		return e.failure(node, from.err).Err
+	}
+	return err
+}
+
+// source is the body of a download.
+type source struct {
+	io.Reader
+	exchange *exchange
+	// err is why the body could not be read to its end.
+	err error
+}
+
+func (s *source) Read(p []byte) (int, error) {
+	s.exchange.idle.Reset(s.exchange.wait + s.exchange.silence)
+	n, err := s.Reader.Read(p)
+	s.exchange.idle.Stop()
 	if err != nil && !errors.Is(err, io.EOF) {
-		t.err = err
+		s.err = err
 	}
 	return n, err
 }

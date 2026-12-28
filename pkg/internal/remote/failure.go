@@ -94,13 +94,6 @@ func NotHere(err error) bool {
 	return errors.Is(err, domain.ErrLeaderUnavailable) || errors.Is(err, domain.ErrAuthUnavailable)
 }
 
-// leaves reports whether a client goes on to the next node after a try that failed
-// with err: when the node did not answer, or when it cannot do what others may.
-func leaves(err error) bool {
-	var failure *Failure
-	return errors.As(err, &failure) || NotHere(err)
-}
-
 // Ended returns why ctx has ended, as an error that matches ctx.Err(). A client that
 // was closed is the exception: then it returns ErrClosed alone, because the caller's
 // own context goes on.
@@ -127,9 +120,8 @@ func (e *expired) Unwrap() []error { return []error{e.ended, e.last} }
 // ctx ends. The request has to be one that can be applied twice without harm.
 //
 // Repeat goes on while no node answers, while none leads, and while it is not known
-// whether the request was applied. A try that leaves its node is followed by one at
-// the next node at once. There is a pause when every node was asked. The error is
-// Marked.
+// whether the request was applied. It asks one node after the other, and pauses when it
+// has asked them all. The error is Marked.
 func Repeat[T any](ctx context.Context, nodes *Addresses, try func() (T, error)) (T, error) {
 	past, unclear := NewTries(nodes), false
 	for {
@@ -161,14 +153,20 @@ func NewTries(nodes *Addresses) *Tries { return &Tries{nodes: nodes} }
 // Next returns nil when the request that has failed with err can be sent again, and the
 // error of the call when it cannot. That one is not Marked yet.
 func (t *Tries) Next(ctx context.Context, err error) error {
-	switch {
-	case ctx.Err() != nil:
-		return t.gaveUp(ctx, err)
-	case !Passes(err):
+	if ctx.Err() == nil && !Passes(err) {
 		return err
 	}
+	return t.Wait(ctx, err)
+}
+
+// Wait is Next for a caller who sends the request again whatever err is. So its error
+// says that ctx has ended.
+func (t *Tries) Wait(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return t.gaveUp(ctx, err)
+	}
 	t.last = err
-	if leaves(err) {
+	if Passes(err) {
 		if t.moved++; t.moved%t.nodes.Len() != 0 {
 			return nil
 		}
@@ -179,9 +177,10 @@ func (t *Tries) Next(ctx context.Context, err error) error {
 	return nil
 }
 
-// Passes reports whether a request that failed with err is sent again by itself. A
-// refusal that passes, but not at another node, is for the caller to decide about: a
-// full queue, for example, or a rate.
+// Passes reports whether a request that failed with err is sent again by itself. That one
+// goes to the next node, which may do better than one that does not answer, that fails or
+// that does not reach the leader. A refusal that passes, but not at another node, is for
+// the caller to decide about: a full queue, for example, or a rate.
 func Passes(err error) bool {
 	verdict, _ := Judge(err)
 	return verdict == Unsent || verdict == Unclear || NotHere(err)
