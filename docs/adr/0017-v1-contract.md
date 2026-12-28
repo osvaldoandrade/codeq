@@ -55,8 +55,9 @@ several parts of that surface are not in a state worth freezing.
 - metric names and labels;
 - the on-disk format and the upgrade path (ADR 0024).
 
-A minor release only adds. Removal needs a major release and a deprecation
-of at least one minor.
+A minor release only adds. It may also raise a limit, such as the length of a
+name, and clients do not check answers against one. Removal needs a major
+release and a deprecation of at least one minor.
 
 **Before 1.0, an incompatible change is announced one release ahead** in
 `CHANGELOG.md` and `UPGRADING.md`. Where it costs little, the announcing
