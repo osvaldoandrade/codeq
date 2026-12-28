@@ -17,9 +17,9 @@ A cluster needs a majority of its nodes, its quorum: two of three, three of five
 
 | What has happened | What to do |
 |---|---|
-| Some nodes are gone, and the others are a majority | No backup is needed. The cluster goes on. Replace the nodes one at a time ([cluster operations](cluster-operations.md)). |
+| Some nodes are gone, and the others are a majority | No backup is needed. The cluster goes on. [Replace the nodes](cluster-operations.md#replace-a-node) one at a time. |
 | The majority is down, and its disks are there | Start the nodes again. The cluster goes on by itself, and nothing is lost. |
-| The majority has lost its disks, and at least one node is left | Go on with a node that is left ([cluster operations](cluster-operations.md)). It has nearly always more than the last backup. |
+| The majority has lost its disks, and at least one node is left | [Go on with a node that is left](cluster-operations.md#when-the-quorum-is-lost-for-good). It has nearly always more than the last backup. |
 | Every node has lost its disk | [Restore](#restore) the last backup. |
 | Somebody has deleted or purged what is still needed | [Restore](#restore) the last backup into a second cluster, on machines of its own. See [below](#try-a-restore) for what it must not reach. |
 
@@ -110,8 +110,9 @@ being [upgraded](upgrading.md) from v0.7.0 it does not yet: ask the leader. The
 answer of any other node has its name.)
 
 One node has to lead every shard for a backup. When several nodes lead, the answer is
-`409` with the code `leadership_split` and the name of each leader. Move the
-leadership to one of them and repeat the request:
+`409` with the code `leadership_split` and the name of each leader.
+[Move the leadership](cluster-operations.md#move-the-leadership) to one of them and
+repeat the request:
 
 ```bash
 codeq cluster transfer codeq-0
@@ -292,7 +293,8 @@ it is also the way from a server without Raft to a cluster:
    `raft.bootstrap`, and add the others.
 
 The way back from a cluster to a single node is the same, without the last part.
-The number of shards stays what it was.
+The number of shards stays what it was. For a release of the Helm chart, its
+[README](../helm/codeq/README.md#from-a-single-node-to-a-cluster) has the commands.
 
 Turning Raft on in the configuration of a node that already has tasks is not a
 way: the nodes that are added would not get them.
