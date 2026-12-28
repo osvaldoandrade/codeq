@@ -51,6 +51,9 @@ type mockSchedulerService struct {
 	cancelRequested bool
 }
 
+// extendedLease is the end of every lease that a fake scheduler extends.
+const extendedLease = "2026-12-25T10:05:01Z"
+
 func (m *mockSchedulerService) ReleaseClaims(_ context.Context, claimed []*domain.Task) {
 	m.released = append(m.released, claimed...)
 }
@@ -93,8 +96,8 @@ func (m *mockSchedulerService) ClaimManyTasks(ctx context.Context, workerID stri
 	return out, nil
 }
 
-func (m *mockSchedulerService) Heartbeat(_ context.Context, taskID, workerID, tenantID string, _ int) (bool, error) {
-	return m.cancelRequested, m.leaseCall("heartbeat", taskID, workerID, tenantID)
+func (m *mockSchedulerService) Heartbeat(_ context.Context, taskID, workerID, tenantID string, _ int) (coretask.Extended, error) {
+	return coretask.Extended{LeaseUntil: extendedLease, CancelRequested: m.cancelRequested}, m.leaseCall("heartbeat", taskID, workerID, tenantID)
 }
 
 func (m *mockSchedulerService) ReportProgress(_ context.Context, taskID, workerID, tenantID string, _ json.RawMessage) (bool, error) {
@@ -159,6 +162,10 @@ func (m *mockSchedulerService) AdminQueuesAllTenants(ctx context.Context) (map[s
 
 func (m *mockSchedulerService) QueueStats(context.Context, domain.Command, string) (*domain.QueueStats, error) {
 	return nil, nil
+}
+
+func (m *mockSchedulerService) ListQueues(context.Context, domain.QueueQuery) (*domain.QueuePage, error) {
+	return &domain.QueuePage{Queues: []domain.QueueStats{}}, nil
 }
 
 func (m *mockSchedulerService) ListTasks(ctx context.Context, cmd domain.Command, tenantID string, state domain.QueueState, metadata map[string]string, limit int, cursor string) (*domain.TaskPage, error) {

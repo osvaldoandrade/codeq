@@ -1,6 +1,7 @@
 package pebble
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -226,7 +227,7 @@ func (r *ResultRepository) commitCompletions(submissions []coretask.Submission, 
 	for n, i := range positions {
 		ended[n] = *out[i].Task
 		var err error
-		if routes[n], err = r.db.stageCompletion(b, &ended[n], submissions[i].Result, now); err != nil {
+		if routes[n], err = r.db.stageCompletion(b, &ended[n], submissions[i].Result, "", now); err != nil {
 			return err
 		}
 	}
@@ -242,15 +243,16 @@ func (r *ResultRepository) commitCompletions(submissions []coretask.Submission, 
 
 // stageCompletion adds to b the end of t with result, which its worker
 // submitted or which says that the task was cancelled, and starts its
-// retention. The lease is in memory; the caller drops it once b is committed.
-// It returns what stageFinish does.
-func (d *DB) stageCompletion(b *pebbledb.Batch, t *domain.Task, result domain.ResultRecord, now time.Time) (deadLetterRoute, error) {
+// retention. The attempt log has the delivery with why as its error, or with the
+// error of the result if why is empty. The lease is in memory; the caller drops
+// it once b is committed. It returns what stageFinish does.
+func (d *DB) stageCompletion(b *pebbledb.Batch, t *domain.Task, result domain.ResultRecord, why string, now time.Time) (deadLetterRoute, error) {
 	result = coretask.SettledResult(t, result)
 	record, err := sonic.Marshal(result)
 	if err != nil {
 		return deadLetterRoute{}, fmt.Errorf("marshal result: %w", err)
 	}
-	ended := coretask.EndAttempt(t, coretask.OutcomeOf(result.Status), result.Error)
+	ended := coretask.EndAttempt(t, coretask.OutcomeOf(result.Status), cmp.Or(why, result.Error))
 	t.ResultKey = storedResult
 	if err := errors.Join(b.Set(KeyResult(t.ID), record, nil), d.stageTimeEntry(b, t, now)); err != nil {
 		return deadLetterRoute{}, err

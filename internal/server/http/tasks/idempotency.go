@@ -13,7 +13,6 @@ import (
 )
 
 const (
-	maxLoggedRequestID  = 128
 	unmatchedRoute      = "unmatched"
 	conflictKindBinding = "binding"
 	conflictKindToken   = "token"
@@ -64,9 +63,6 @@ func recordIdempotencyConflict(c *gin.Context, tenantID string) {
 		attrs = append(attrs, "topicId", scope.TopicID, "bindingUid", scope.UID)
 	}
 	if id := c.GetString("request_id"); id != "" {
-		if len(id) > maxLoggedRequestID {
-			id = id[:maxLoggedRequestID]
-		}
 		attrs = append(attrs, "requestId", id)
 	}
 	metrics.IdempotencyConflictTotal.WithLabelValues(route, kind).Inc()

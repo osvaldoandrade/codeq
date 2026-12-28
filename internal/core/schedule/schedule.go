@@ -77,8 +77,9 @@ type Schedule struct {
 	Spec       Spec   `json:"spec"`
 	// Version changes only when the spec changes; firing never bumps it.
 	Version int64 `json:"version"`
-	// NextRunAt is the next slot to fire; zero while paused.
-	NextRunAt  time.Time  `json:"nextRunAt"`
+	// NextRunAt is the next slot to fire. It is zero while the schedule is
+	// paused, and when its rule has no slot left.
+	NextRunAt  time.Time  `json:"nextRunAt,omitzero"`
 	LastRunAt  *time.Time `json:"lastRunAt,omitempty"`
 	LastTaskID string     `json:"lastTaskId,omitempty"`
 	// CatchUpRuns counts the missed slots that a catch-up under CatchUpAll has

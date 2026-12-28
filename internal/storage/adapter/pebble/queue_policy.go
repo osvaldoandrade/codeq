@@ -136,3 +136,10 @@ func (d *DB) AllowsPriority(ctx context.Context, cmd domain.Command, tenant stri
 	policy, err := d.policyFor(ctx, cmd, tenant)
 	return err == nil && policy.AllowsPriority(priority), err
 }
+
+// RequiresExpiry reports whether a new task of the queue has to say when it
+// expires, by the policy that is in force now.
+func (d *DB) RequiresExpiry(ctx context.Context, cmd domain.Command, tenant string) (bool, error) {
+	policy, err := d.policyFor(ctx, cmd, tenant)
+	return policy.AbsoluteExpiry, err
+}

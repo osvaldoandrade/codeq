@@ -1,6 +1,7 @@
 package pebble
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -198,8 +199,8 @@ func TestCancelOfAHeldTaskIsARequest(t *testing.T) {
 	f := newFinishFixture(t)
 	const cmd = domain.Command("cancel-held")
 	task := f.claimNew(t, cmd)
-	if told, err := f.repo.Heartbeat(ctx, task.ID, countWorker, countTenant, 60); err != nil || told {
-		t.Fatalf("heartbeat before the cancel: %v, %v", told, err)
+	if got, err := f.repo.Heartbeat(ctx, task.ID, countWorker, countTenant, 60); err != nil || got.CancelRequested {
+		t.Fatalf("heartbeat before the cancel: %+v, %v", got, err)
 	}
 	if told, err := f.repo.Progress(ctx, task.ID, countWorker, countTenant, []byte(`{"step":1}`)); err != nil || told {
 		t.Fatalf("progress before the cancel: %v, %v", told, err)
@@ -225,8 +226,8 @@ func TestCancelOfAHeldTaskIsARequest(t *testing.T) {
 	if again := f.cancel(t, task, secondReason); again.Ended || again.Task.CancelReason != cancelReason || !again.Task.CancelRequestedAt.Equal(*requested.CancelRequestedAt) {
 		t.Fatalf("a repeated cancel answered %+v of %+v", again, again.Task)
 	}
-	if told, err := f.repo.Heartbeat(ctx, task.ID, countWorker, countTenant, 60); err != nil || !told {
-		t.Fatalf("heartbeat after the cancel: %v, %v", told, err)
+	if got, err := f.repo.Heartbeat(ctx, task.ID, countWorker, countTenant, 60); err != nil || !got.CancelRequested {
+		t.Fatalf("heartbeat after the cancel: %+v, %v", got, err)
 	}
 	if told, err := f.repo.Progress(ctx, task.ID, countWorker, countTenant, []byte(`{"step":2}`)); err != nil || !told {
 		t.Fatalf("progress after the cancel: %v, %v", told, err)
@@ -259,12 +260,13 @@ func TestEveryEndOfACancelledDelivery(t *testing.T) {
 	type end struct {
 		run  func(t *testing.T, f *changeFixture, task *domain.Task)
 		want string // the error of the cancelled task
+		why  string // the error of the attempt, if it is another one
 	}
 	endings := map[string]end{
 		"a CANCELLED result": {func(t *testing.T, f *changeFixture, task *domain.Task) {
 			t.Helper()
 			finishAs(t, f.results, countWorker, countTenant, task.ID, domain.StatusCancelled)
-		}, cancelReason},
+		}, cancelReason, ""},
 		"a CANCELLED result with an error of its own": {func(t *testing.T, f *changeFixture, task *domain.Task) {
 			t.Helper()
 			s := submissionBy(countWorker, countTenant, task.ID, domain.StatusCancelled)
@@ -272,21 +274,21 @@ func TestEveryEndOfACancelledDelivery(t *testing.T) {
 			if _, err := f.results.Finish(ctx, s); err != nil {
 				t.Fatal(err)
 			}
-		}, ownError},
+		}, ownError, ""},
 		"the sweep of the reaper": {func(t *testing.T, f *changeFixture, task *domain.Task) {
 			t.Helper()
 			f.expireLease(t, task)
 			if moved, err := f.reaper.sweepLeases(ctx); err != nil || moved != 1 {
 				t.Fatalf("the sweep moved %d tasks, %v", moved, err)
 			}
-		}, cancelReason},
+		}, cancelReason, ""},
 		"the lease repair of a claim": {func(t *testing.T, f *changeFixture, task *domain.Task) {
 			t.Helper()
 			f.expireLease(t, task)
 			if got := f.claim(t, task.Command); got != nil {
 				t.Fatalf("the claim returned %+v", got)
 			}
-		}, cancelReason},
+		}, cancelReason, ""},
 	}
 	for name, nack := range map[string]coretask.Nack{
 		"a nack":                          {Reason: "boom"},
@@ -297,20 +299,22 @@ func TestEveryEndOfACancelledDelivery(t *testing.T) {
 		name, run := back(name, func(f *changeFixture, task *domain.Task) (coretask.Returned, error) {
 			return f.repo.Nack(ctx, task.ID, countWorker, countTenant, nack, limits)
 		})
-		endings[name] = end{run, cancelReason}
+		endings[name] = end{run, cancelReason, nack.Reason}
 	}
 	name, run := back("a nack of the last delivery", func(f *changeFixture, task *domain.Task) (coretask.Returned, error) {
 		return f.repo.Nack(ctx, task.ID, countWorker, countTenant, coretask.Nack{Reason: "boom"}, coretask.Limits{MaxAttempts: 1})
 	})
-	endings[name] = end{run, cancelReason}
-	name, run = back("a defer", func(f *changeFixture, task *domain.Task) (coretask.Returned, error) {
-		return f.repo.Defer(ctx, task.ID, countWorker, countTenant, coretask.Deferral{DelaySeconds: 30}, limits)
-	})
-	endings[name] = end{run, cancelReason}
+	endings[name] = end{run, cancelReason, "boom"}
+	for name, reason := range map[string]string{"a defer": "", "a defer that says why": "no license is free"} {
+		name, run := back(name, func(f *changeFixture, task *domain.Task) (coretask.Returned, error) {
+			return f.repo.Defer(ctx, task.ID, countWorker, countTenant, coretask.Deferral{DelaySeconds: 30, Reason: reason}, limits)
+		})
+		endings[name] = end{run, cancelReason, reason}
+	}
 	name, run = back("a claim the server takes back", func(f *changeFixture, task *domain.Task) (coretask.Returned, error) {
 		return f.repo.Release(ctx, task, limits)
 	})
-	endings[name] = end{run, cancelReason}
+	endings[name] = end{run, cancelReason, coretask.ReasonUndelivered}
 
 	for name, end := range endings {
 		t.Run(name, func(t *testing.T) {
@@ -335,7 +339,7 @@ func TestEveryEndOfACancelledDelivery(t *testing.T) {
 				t.Errorf("%d commits, want one", n)
 			}
 			ended := f.expectCancelled(t, task.ID, end.want)
-			if log := ends(ended.AttemptLog); !slices.Equal(log, []attemptEnd{{1, domain.AttemptCancelled, end.want}}) || ended.AttemptLog[0].WorkerID != countWorker || !ended.AttemptLog[0].EndedAt.Equal(*ended.FinishedAt) {
+			if log := ends(ended.AttemptLog); !slices.Equal(log, []attemptEnd{{1, domain.AttemptCancelled, cmp.Or(end.why, end.want)}}) || ended.AttemptLog[0].WorkerID != countWorker || !ended.AttemptLog[0].EndedAt.Equal(*ended.FinishedAt) {
 				t.Errorf("the log is %+v; want the attempt of %s, cancelled", ended.AttemptLog, countWorker)
 			}
 			got := cancelCountsOf(t, f.db, cmd)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bytedance/sonic"
+	"github.com/bytedance/sonic/ast"
 
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
@@ -287,10 +288,15 @@ func (s *ScheduleStore) scan(prefix []byte, wanted func(record []byte) bool) ([]
 }
 
 // mayBeDue looks up the next slot in a stored schedule. It is false when that
-// slot has yet to come, or when there is none, as for a paused schedule. A
-// record it cannot read is for the decoder, which says what is wrong with it.
+// slot has yet to come, or when there is none, as for a paused schedule. Such a
+// record has no field for it, or the zero time if a release before v0.8.0 wrote
+// it. A record it cannot read is for the decoder, which says what is wrong with
+// it.
 func mayBeDue(record []byte, now time.Time) bool {
 	node, err := sonic.Get(record, "nextRunAt")
+	if errors.Is(err, ast.ErrNotExist) {
+		return false
+	}
 	if err != nil {
 		return true
 	}

@@ -121,6 +121,9 @@ audit:
 # The delay before the next delivery of a task whose lease ran out, or that was
 # nacked with "backoff": true, unless the topic of its queue has a retry of its
 # own. Policies: fixed, linear, exponential, exp_equal_jitter, exp_full_jitter.
+# exponential doubles backoffBaseSeconds with every delivery, the first one
+# included: 10, 20, 40, 80 seconds for a base of 5. exp_full_jitter takes a random
+# time up to that one. The README has the formula of each policy.
 backoffPolicy: exp_full_jitter
 backoffBaseSeconds: 5
 backoffMaxSeconds: 900

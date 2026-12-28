@@ -212,8 +212,8 @@ func TestCancelOfAHeldTaskTellsItsWorker(t *testing.T) {
 					t.Fatalf("cancel %d told %+v; want the worker of the task", i+1, f.told)
 				}
 			}
-			if told, err := f.Heartbeat(ctx, task.ID, deliveryWorker, deliveryTenant, 60); err != nil || !told {
-				t.Fatalf("heartbeat: cancelRequested=%v, %v", told, err)
+			if got, err := f.Heartbeat(ctx, task.ID, deliveryWorker, deliveryTenant, 60); err != nil || !got.CancelRequested {
+				t.Fatalf("heartbeat: %+v, %v", got, err)
 			}
 			if told, err := f.ReportProgress(ctx, task.ID, deliveryWorker, deliveryTenant, []byte(`{"pct":1}`)); err != nil || !told {
 				t.Fatalf("progress: cancelRequested=%v, %v", told, err)

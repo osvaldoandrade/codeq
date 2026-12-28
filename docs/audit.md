@@ -72,8 +72,8 @@ leader, as in every other read.
 
 A record never holds a payload, a result, a token, a webhook or the message of a
 refusal. A text that comes from a client is cut when it is long: `actor` and
-`target` after 256 characters, `requestId` after 128 and a text in `detail` after
-500. One that was cut ends in `…`.
+`target` after 256 characters, and a text in `detail` after 500. One that was cut
+ends in `…`.
 
 The `reason` of a pause, a resume or a cancel is in the record as the client
 wrote it. Everybody who may read the trail reads it, so do not put a secret

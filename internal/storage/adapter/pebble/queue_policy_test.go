@@ -218,6 +218,20 @@ func TestPriorityTiersHoldForNewTasks(t *testing.T) {
 	}
 }
 
+// TestRequiresExpiryOfTheTopic: absolute expiry holds for the spelling of the
+// command that the topic has, as when a task is created.
+func TestRequiresExpiryOfTheTopic(t *testing.T) {
+	f := newPolicyFixture(t)
+	syncCommits(f.db)
+	f.topic(t, "logs", queuetopic.Policy{AbsoluteExpiry: true, RetentionSeconds: 60})
+	f.topic(t, "render", queuetopic.Policy{})
+	for cmd, want := range map[domain.Command]bool{"logs": true, "LOGS": false, "render": false, "no-topic": false} {
+		if got, err := f.db.RequiresExpiry(context.Background(), cmd, countTenant); err != nil || got != want {
+			t.Errorf("%s requires an expiry: %v, %v; want %v", cmd, got, err, want)
+		}
+	}
+}
+
 // TestRetryOfTheQueue: the delay after an expired lease, whoever finds it, and
 // after a nack with backoff follows the topic. A delay the worker chose does
 // not.

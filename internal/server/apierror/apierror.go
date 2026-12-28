@@ -24,6 +24,7 @@ const (
 	keyField   = "field"
 
 	headerRetryAfter = "Retry-After"
+	headerChallenge  = "WWW-Authenticate"
 
 	// statusClientGone marks, in logs and metrics, a request whose client
 	// left before the answer. No client ever reads it.
@@ -134,7 +135,20 @@ func Write(c *gin.Context, err error, extra ...gin.H) {
 	if delay := retryAfter[e.Code]; delay != "" && c.Writer.Header().Get(headerRetryAfter) == "" {
 		c.Header(headerRetryAfter, delay)
 	}
-	c.AbortWithStatusJSON(Status(e.Code), body)
+	status := Status(e.Code)
+	if status == http.StatusUnauthorized {
+		c.Header(headerChallenge, challenge(c.Request))
+	}
+	c.AbortWithStatusJSON(status, body)
+}
+
+// challenge tells the client of a 401 to come with a bearer token (RFC 6750), or
+// that the one it has sent is not good.
+func challenge(r *http.Request) string {
+	if r.Header.Get("Authorization") == "" {
+		return `Bearer realm="codeq"`
+	}
+	return `Bearer realm="codeq", error="invalid_token"`
 }
 
 // Answered returns the code that Write answered the request with, and false

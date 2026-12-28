@@ -155,7 +155,10 @@ func fillQueue(t *testing.T, repo *TaskRepository, cmd domain.Command, tenant st
 
 // oneInEach are the counters of a queue as fillQueue leaves it.
 func oneInEach(cmd domain.Command) domain.QueueStats {
-	return domain.QueueStats{Command: cmd, Ready: 1, Delayed: 1, InProgress: 1, DLQ: 1, DispatchStats: &domain.DispatchStats{InFlight: 1}}
+	return domain.QueueStats{
+		Command: cmd, Ready: 1, Delayed: 1, InProgress: 1, DLQ: 1, ReadyByPriority: []domain.PriorityCount{{Priority: 3, Count: 1}},
+		DispatchStats: &domain.DispatchStats{InFlight: 1},
+	}
 }
 
 // expectFound holds a repository that has just read the index to one ready
@@ -443,6 +446,10 @@ func TestAMovingTaskIsCountedOnce(t *testing.T) {
 			}
 			if len(queues) != 1 {
 				t.Errorf("%s: the listing has the queues %v for one task", cmd, queues)
+				break
+			}
+			if listed := listedQueues(t, f.repo, domain.QueueQuery{TenantID: countTenant, Limit: 5}); len(listed) != 1 || listed[0].Ready+listed[0].InProgress+listed[0].Delayed != 1 {
+				t.Errorf("%s: the list has the queues %+v for one task", cmd, listed)
 				break
 			}
 		}

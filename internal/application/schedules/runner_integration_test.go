@@ -154,7 +154,8 @@ func TestRunnerGoesOnAfterAFullQueue(t *testing.T) {
 		t.Fatal("the slot after the missed ones created no task")
 	}
 	got, err := store.Get(ctx, "tenant-a", "sync")
-	if want := "10:04 fired, 10:03 missed, 10:02 missed, 10:01 fired"; err != nil || history(got) != want {
+	const full = "missed (1 tasks wait in this queue, which may hold 1 (limits.maxQueuedPerQueue))"
+	if want := "10:04 fired, 10:03 " + full + ", 10:02 " + full + ", 10:01 fired"; err != nil || history(got) != want {
 		t.Fatalf("history %q, %v; want %q", history(got), err, want)
 	}
 }

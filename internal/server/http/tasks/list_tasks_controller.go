@@ -43,12 +43,10 @@ func (h *listTasksController) Handle(c *gin.Context) {
 		respondError(c, err)
 		return
 	}
-	limit := 0
-	if raw := c.Query("limit"); raw != "" {
-		if limit, err = strconv.Atoi(raw); err != nil {
-			respondError(c, domain.ErrInvalidListLimit)
-			return
-		}
+	limit, err := limitParam(c)
+	if err != nil {
+		respondError(c, err)
+		return
 	}
 	page, err := h.svc.ListTasks(c.Request.Context(), domain.Command(cmd), middleware.GetTenantID(c), state, metadata, limit, c.Query("cursor"))
 	if err != nil {
@@ -56,6 +54,20 @@ func (h *listTasksController) Handle(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, page)
+}
+
+// limitParam returns the size of the page that a listing is asked for, and 0 when
+// the request leaves it to the server.
+func limitParam(c *gin.Context) (int, error) {
+	raw := c.Query("limit")
+	if raw == "" {
+		return 0, nil
+	}
+	limit, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, domain.ErrInvalidListLimit
+	}
+	return limit, nil
 }
 
 // metadataFilter returns the metadata that the listed tasks must carry, or nil

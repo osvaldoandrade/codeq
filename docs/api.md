@@ -58,6 +58,10 @@ docker run --rm -e REDOCLY_TELEMETRY=off -v "$PWD:/spec" redocly/cli \
   ignores the field. It also ignores an unknown query parameter, except in the
   list of the audit records. When an option seems to have no effect, check the
   request against the document.
+- **Tasks without a payload.** `POST /v1/codeq/tasks` refuses a create whose
+  `payload` is missing or `null`, and so it notices a misspelled `payload`. An item
+  of `POST /v1/codeq/tasks/batch` can do without one, unless it has `expiresAt`:
+  its task has the payload `null`.
 - **Refusals outside the schemas.** A request that fits its schema can still be
   over a [limit](limits.md) that the operator lowered, or name a task that is in
   another state. [Errors](errors.md) says which requests to send again.

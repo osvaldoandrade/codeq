@@ -1,9 +1,9 @@
 package pebble
 
 import (
-	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -11,6 +11,7 @@ import (
 	"github.com/bytedance/sonic"
 	pebbledb "github.com/cockroachdb/pebble"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -22,24 +23,71 @@ func (r *TaskRepository) PendingLength(ctx context.Context, cmd domain.Command) 
 // QueueStats counts the tasks of a queue by state and, on the node that
 // dispatches them, says how many workers hold and may hold.
 func (r *TaskRepository) QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error) {
-	stats, err := r.countStates(cmd, tenantID)
+	return queueStats(ctx, []*TaskRepository{r}, cmd, tenantID)
+}
+
+// queueStats is QueueStats over the shards of a store.
+func queueStats(ctx context.Context, shards []*TaskRepository, cmd domain.Command, tenantID string) (*domain.QueueStats, error) {
+	counter, err := openQueueCounter(shards)
 	if err != nil {
 		return nil, err
 	}
-	stats.DispatchStats, err = dispatchStats(ctx, []*TaskRepository{r}, cmd, tenantID, stats.Ready)
-	return stats, err
+	defer counter.Close()
+	return counter.stats(ctx, cmd, tenantID)
 }
 
-func (r *TaskRepository) countStates(cmd domain.Command, tenantID string) (*domain.QueueStats, error) {
-	stats := &domain.QueueStats{Command: cmd, QueuePause: r.db.queuePause(cmd, tenantID)}
+// queueCounter counts the tasks of queues in the shards of a store. In one shard, all
+// its counts are of the moment at which it was opened.
+type queueCounter struct {
+	shards []*TaskRepository
+	its    []*pebbledb.Iterator // one for each shard
+}
+
+func openQueueCounter(shards []*TaskRepository) (*queueCounter, error) {
+	c := &queueCounter{shards: shards}
+	for _, shard := range shards {
+		it, err := shard.db.Iter(nil, nil)
+		if err != nil {
+			c.Close()
+			return nil, err
+		}
+		c.its = append(c.its, it)
+	}
+	return c, nil
+}
+
+func (c *queueCounter) Close() {
+	for _, it := range c.its {
+		_ = it.Close()
+	}
+}
+
+func (c *queueCounter) stats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error) {
+	// The shards share one set of paused queues.
+	stats := &domain.QueueStats{Command: cmd, QueuePause: c.shards[0].db.queuePause(cmd, tenantID)}
 	counts := map[domain.QueueState]*int64{
 		domain.QueueStateReady: &stats.Ready, domain.QueueStateInProgress: &stats.InProgress,
 		domain.QueueStateDelayed: &stats.Delayed, domain.QueueStateDLQ: &stats.DLQ,
 	}
-	if err := r.db.eachQueued(cmd, tenantID, func(entry queuekey.Entry) { *counts[entry.State]++ }); err != nil {
-		return nil, err
+	var ready [coretask.MaxPriority + 1]int64
+	for i, shard := range c.shards {
+		if err := shard.db.eachQueuedBy(c.its[i], cmd, tenantID, func(entry queuekey.Entry) {
+			*counts[entry.State]++
+			if entry.State == domain.QueueStateReady {
+				ready[entry.Priority]++
+			}
+		}); err != nil {
+			return nil, err
+		}
 	}
-	return stats, nil
+	for priority, count := range slices.Backward(ready[:]) {
+		if count > 0 {
+			stats.ReadyByPriority = append(stats.ReadyByPriority, domain.PriorityCount{Priority: priority, Count: count})
+		}
+	}
+	var err error
+	stats.DispatchStats, err = dispatchStats(ctx, c.shards, cmd, tenantID, stats.Ready)
+	return stats, err
 }
 
 // AdminQueues counts the queue entries of one tenant per command and queue.
@@ -54,7 +102,7 @@ func (r *TaskRepository) countStates(cmd domain.Command, tenantID string) (*doma
 func (r *TaskRepository) AdminQueues(ctx context.Context, tenantID string) (map[string]any, error) {
 	out := make(map[string]any)
 	r.addPaused(out, func(ref queueRef) bool { return ref.tenantID() == tenantID })
-	if err := r.countPlainCommands(tenantID, out); err != nil {
+	if err := r.db.eachPlainCommand(ctx, tenantID, func(entry queuekey.Entry) bool { countIn(out, entry); return true }); err != nil {
 		return nil, err
 	}
 	old, err := r.db.oldCommands()
@@ -67,48 +115,6 @@ func (r *TaskRepository) AdminQueues(ctx context.Context, tenantID string) (map[
 		}
 	}
 	return out, nil
-}
-
-// countPlainCommands counts the entries of the tenant whose command has no
-// slash.
-func (r *TaskRepository) countPlainCommands(tenantID string, counts map[string]any) error {
-	lower := []byte(pQueue)
-	it, err := r.db.Iter(lower, prefixUpper(lower))
-	if err != nil {
-		return err
-	}
-	defer it.Close()
-
-	tenant := tenantSeg(tenantID) + "/"
-	for valid := it.First(); valid; {
-		first, ok := firstSegment(it.Key())
-		if !ok {
-			valid = it.Next()
-			continue
-		}
-		prefix := append(append([]byte(nil), first...), tenant...)
-		var entry queuekey.Entry
-		for valid = it.SeekGE(prefix); valid && bytes.HasPrefix(it.Key(), prefix); valid = past(it, entry) {
-			// An old command can start with these two segments.
-			if entry, ok = r.db.entryOf(it.Key()); ok && bytes.IndexByte(entry.Command, '/') < 0 {
-				countIn(counts, entry)
-			}
-		}
-		valid = it.SeekGE(prefixUpper(first))
-	}
-	return it.Error()
-}
-
-// firstSegment returns the "codeq/q/<segment>/" a queue key starts with, as a
-// copy the caller may keep while the iterator moves. For a command without a
-// slash the segment is the command.
-func firstSegment(key []byte) ([]byte, bool) {
-	rest, ok := bytes.CutPrefix(key, []byte(pQueue))
-	end := bytes.IndexByte(rest, '/')
-	if !ok || end <= 0 {
-		return nil, false
-	}
-	return bytes.Clone(key[:len(pQueue)+end+1]), true
 }
 
 // AdminQueuesAllTenants counts the queue entries of every tenant, with the

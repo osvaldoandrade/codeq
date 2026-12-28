@@ -225,21 +225,29 @@ func TestPauseIsOfOneTenant(t *testing.T) {
 	}
 }
 
+// storeWithPauses returns a store of so many shards that keeps the finished index, and
+// the paused queues in it.
+func storeWithPauses(t *testing.T, shards int) (repository.TaskRepository, *QueueStateStore) {
+	t.Helper()
+	dbs, repos := make([]*DB, shards), make([]*TaskRepository, shards)
+	for i := range dbs {
+		dbs[i] = openTestDB(t)
+		keepFinished(dbs[i])
+		repos[i] = NewTaskRepository(dbs[i], time.UTC, "fixed", 1, 5)
+	}
+	states := openStates(t, dbs[0], dbs[1:]...)
+	if shards == 1 {
+		return repos[0], states
+	}
+	return mustShardedTasks(repos), states
+}
+
 // The list of the queues has a paused one once, whether it has tasks or not and
 // however many shards there are, for the tenant it belongs to and for the operator.
 func TestTheListOfTheQueuesNamesThePausedOnes(t *testing.T) {
 	for _, shards := range []int{1, 3} {
 		t.Run(fmt.Sprintf("%d shards", shards), func(t *testing.T) {
-			dbs, repos := make([]*DB, shards), make([]*TaskRepository, shards)
-			for i := range dbs {
-				dbs[i] = openTestDB(t)
-				repos[i] = NewTaskRepository(dbs[i], time.UTC, "fixed", 1, 5)
-			}
-			states := openStates(t, dbs[0], dbs[1:]...)
-			var repo repository.TaskRepository = repos[0]
-			if shards > 1 {
-				repo = mustShardedTasks(repos)
-			}
+			repo, states := storeWithPauses(t, shards)
 			if _, err := repo.Enqueue(t.Context(), "Render", `{}`, 0, "", 3, "", "", "", time.Time{}, scopeTenantA); err != nil {
 				t.Fatal(err)
 			}
@@ -259,9 +267,9 @@ func TestTheListOfTheQueuesNamesThePausedOnes(t *testing.T) {
 				}
 			}
 			mustResume(t, states, "Render", scopeTenantA)
-			all, err := repo.AdminQueuesAllTenants(t.Context())
-			if want := map[string]any{task: int64(1), "codeq:q:old/name:tenant-b:paused": int64(1), "codeq:q:mail:paused": int64(1)}; err != nil || !maps.Equal(all, want) {
-				t.Errorf("the operator sees %v, %v, want %v", all, err, want)
+			want := map[string]int64{task: 1, "codeq:q:old/name:tenant-b:paused": 1, "codeq:q:mail:paused": 1}
+			if all := allQueueCounts(t, repo); !maps.Equal(all, want) {
+				t.Errorf("the operator sees %v, want %v", all, want)
 			}
 		})
 	}

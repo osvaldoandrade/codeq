@@ -153,6 +153,27 @@ func TestWriteKeepsAHandlersRetryAfter(t *testing.T) {
 	}
 }
 
+// TestWriteChallengesOnlyA401: the client learns which kind of token to send, and
+// that the one it has sent is not good.
+func TestWriteChallengesOnlyA401(t *testing.T) {
+	for _, tc := range []struct {
+		err         *domain.Error
+		token, want string
+	}{
+		{domain.ErrUnauthorized, "", `Bearer realm="codeq"`},
+		{domain.ErrUnauthorized, "Bearer x", `Bearer realm="codeq", error="invalid_token"`},
+		{domain.ErrForbidden, "Bearer x", ""},
+	} {
+		rec, _ := serve(t, func(c *gin.Context) {
+			c.Request.Header.Set("Authorization", tc.token)
+			Write(c, tc.err)
+		})
+		if got := rec.Header().Get("WWW-Authenticate"); got != tc.want {
+			t.Errorf("%s for the token %q: WWW-Authenticate %q, want %q", tc.err.Code, tc.token, got, tc.want)
+		}
+	}
+}
+
 // TestWriteKeepsCausesForTheLog: the client learns that the server failed and
 // the operator learns why.
 func TestWriteKeepsCausesForTheLog(t *testing.T) {

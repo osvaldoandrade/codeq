@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -385,7 +386,7 @@ func TestDeleteTaskRemovesTheTaskAndItsIndexEntries(t *testing.T) {
 			t.Fatalf("%s: second delete err %v, want ErrTaskNotFound", name, err)
 		}
 	}
-	if st := mustStats(t, repo); st != (domain.QueueStats{Command: dlqCmd}) {
+	if st := mustStats(t, repo); !reflect.DeepEqual(st, domain.QueueStats{Command: dlqCmd}) {
 		t.Fatalf("stats after deleting everything %+v", st)
 	}
 	if n := delayedIn(repo, dlqCmd, dlqTenant); n != 0 {

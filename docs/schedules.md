@@ -47,11 +47,15 @@ with a letter or a digit.
 
 The answer has the schedule as it is stored, with `nextRunAt`, `lastRunAt` (the
 last slot that fired), `lastTaskId` (its task) and `recentRuns`. A `PUT` that
-changes neither `cron`, `timezone` nor `paused` keeps `nextRunAt`.
+changes neither `cron`, `timezone` nor `paused` keeps `nextRunAt`. A paused
+schedule has none.
 
 The [topic](../README.md#queue-topic-administration) of the command can say which
 priorities its tasks may have, and a `PUT` with another `priority` answers `422`.
-A schedule that is stored already goes on with its own when the topic changes.
+A schedule that is stored already goes on with its own when the topic changes. A
+topic with [`absoluteExpiry`](absolute-expiry.md) wants an `expiresAt` in each of
+its tasks. A schedule has none for them, so a `PUT` for such a topic answers `422`
+too.
 The tasks of a schedule have no
 [`concurrencyKey`](dispatch-limits.md#tasks-that-share-a-key). To run them one at a
 time, set [`overlap`](#overlap) to `skip`, or `maxConsumers` of the topic to 1.
@@ -79,6 +83,12 @@ with 10:40.
 A slot whose queue is full ([quotas](limits.md#quotas)) is missed too, whatever
 the policy. It creates no task, also not when the queue has room again, and the
 server logs a warning with the event `codeq_schedule_slot_missed`.
+
+A slot whose task the server refuses is given up in the same way. This happens to
+a stored schedule when the topic of its command gets `absoluteExpiry`. The
+[history](#history) has the slot as `refused` with the reason, and the server logs
+a warning with the event `codeq_schedule_slot_refused`. The next slots are refused
+too, until the topic or the schedule changes.
 
 `max` holds for the whole outage, even when the leader changes again while the
 schedule catches up. `catchUpRuns` shows how many missed slots it has gone
@@ -144,7 +154,8 @@ is one.
 |---|---|
 | `fired` | The slot created `taskId` at `firedAt` |
 | `skipped_overlap` | The task before it was not finished |
-| `missed` | Nobody fired the slot in time, and `catchUp` gave it up. Or its queue was full. |
+| `missed` | Nobody fired the slot in time, and `catchUp` gave it up. Or its queue was full: `error` says so. |
+| `refused` | The server refused the task of the slot. `error` says why. |
 | `manual` | Somebody ran the schedule. There is no `slot`. |
 
 After a long outage the entries are the last ten slots before it ended, so the
@@ -179,11 +190,16 @@ back. A node of v0.6 answers as it always did: `400` to a field it does not know
 also when a newer node sends it the `PUT` because it leads, and `404` to a run that
 a client sends to it. Schedules that use none of this work all along.
 
+A node of v0.7.0 knows neither the outcome `refused` nor `error`. Until the cluster
+version is 3, which needs v0.8.0 on every node, a refused slot is in the history as
+`missed`, and no entry has an `error`. This is the feature `schedule-reasons`. The
+log and the metric say `refused` before that.
+
 ## Metrics
 
 - `codeq_schedule_fires_total{outcome}` counts slots as `enqueued` (fired),
   `failed` (retried a second later), `superseded` (the schedule changed while it
-  fired), `skipped_overlap` and `missed` (for an outage at most ten for each
-  schedule), and runs as `manual`.
+  fired), `skipped_overlap`, `missed` (for an outage at most ten for each
+  schedule) and `refused`, and runs as `manual`.
 - `codeq_schedule_fire_delay_seconds` is how long after its slot a task was
   created. It includes the slots that were caught up, and not the jitter.

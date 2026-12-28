@@ -321,7 +321,7 @@ or later.
 | `status` | The status of the answer, or 499 when the client left before there was one. |
 | `durationMs` | How long the answer took. A claim that waits for a task takes as long as it waits. |
 | `tenantId` | The tenant of the token. It is empty when the request had none that the server accepts. |
-| `requestId` | The `X-Request-Id` of the request, cut after 128 characters, or the one that the server gave it. The answer has it too. |
+| `requestId` | The `X-Request-Id` of the request, or the one that the server gave it because it had none, or one of more than 128 bytes. The answer has it too. |
 
 Nothing else of a request is in the line: no token, no header, no query, no task ID
 and no payload. A follower that sends a request on to the leader writes a line, and

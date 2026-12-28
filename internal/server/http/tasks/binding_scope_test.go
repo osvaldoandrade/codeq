@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -123,9 +124,9 @@ func (s *taskScheduler) GetTask(context.Context, string) (*domain.Task, error) {
 	return s.task, s.err
 }
 
-func (s *taskScheduler) Heartbeat(context.Context, string, string, string, int) (bool, error) {
+func (s *taskScheduler) Heartbeat(context.Context, string, string, string, int) (coretask.Extended, error) {
 	atomic.AddInt32(&s.hits, 1)
-	return s.cancelRequested, nil
+	return coretask.Extended{LeaseUntil: extendedLease, CancelRequested: s.cancelRequested}, nil
 }
 
 func TestGetTaskVisibility(t *testing.T) {

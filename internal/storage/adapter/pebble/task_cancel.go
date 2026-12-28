@@ -111,7 +111,7 @@ func (r *TaskRepository) entryToCancel(t *domain.Task) ([]byte, error) {
 func (r *TaskRepository) cancelWaiting(ctx context.Context, t *domain.Task, entry []byte, reason string) (coretask.Cancelled, error) {
 	waited := *t
 	leave := func(b *pebbledb.Batch) error { return errors.Join(r.releaseDedupe(b, &waited), stageDequeue(b, entry)) }
-	if err := r.db.endCancelled(ctx, t, reason, r.now(), leave); err != nil {
+	if err := r.db.endCancelled(ctx, t, reason, "", r.now(), leave); err != nil {
 		if errors.Is(err, domain.ErrTaskNotInProgress) {
 			// The deadline has retired the row since it was read, and somebody
 			// has created another task with its ID.
@@ -148,11 +148,12 @@ func (r *TaskRepository) requestCancel(ctx context.Context, t *domain.Task, reas
 
 // endRequested ends the task t, which is in progress, as CANCELLED: its worker
 // gave it back, or its lease ran out, after somebody had asked to cancel it. It
-// stands in for whatever would have become of the task otherwise. The caller
-// holds the stripe of the task. No administrator acts here: when one asked for
-// the cancel, the audit record came with the request.
-func (d *DB) endRequested(t *domain.Task, now time.Time) error {
-	if err := d.endCancelled(context.Background(), t, t.CancelReason, now, nil); err != nil {
+// stands in for whatever would have become of the task otherwise. why is what
+// the worker said, if it did. The caller holds the stripe of the task. No
+// administrator acts here: when one asked for the cancel, the audit record came
+// with the request.
+func (d *DB) endRequested(t *domain.Task, why string, now time.Time) error {
+	if err := d.endCancelled(context.Background(), t, t.CancelReason, why, now, nil); err != nil {
 		return err
 	}
 	metrics.TaskCancelledTotal.WithLabelValues(metrics.Command(t.Command), coretask.PhaseInProgress).Inc()
@@ -163,26 +164,27 @@ func (d *DB) endRequested(t *domain.Task, now time.Time) error {
 // commit, to which also adds what else has to change. The task has a result that
 // says so and is retained like any finished task. One with an absolute deadline
 // leaves nothing behind, as after an acknowledgement (ADR 0012); every key of
-// it goes. Either way t shows in the end what became of the task, and when ctx is
-// the request of an administrator its audit record is in the commit.
-func (d *DB) endCancelled(ctx context.Context, t *domain.Task, reason string, now time.Time, also func(*pebbledb.Batch) error) error {
+// it goes. Either way t shows in the end what became of the task. The delivery
+// in hand is logged with why, or with reason if nobody said why it ended. When
+// ctx is the request of an administrator, its audit record is in the commit.
+func (d *DB) endCancelled(ctx context.Context, t *domain.Task, reason, why string, now time.Time, also func(*pebbledb.Batch) error) error {
 	if t.ExpiresAt != nil {
 		if err := d.retireCompletedAbsolute(ctx, t); err != nil {
 			return err
 		}
 		t.Status, t.LastKnownLocation, t.Error = domain.StatusCancelled, domain.LocationNone, reason
 		t.WorkerID, t.LeaseUntil, t.ClaimedAt, t.UpdatedAt = "", "", nil, now
-	} else if err := d.commitCancelled(ctx, t, reason, now, also); err != nil {
+	} else if err := d.commitCancelled(ctx, t, reason, why, now, also); err != nil {
 		return err
 	}
 	metrics.TaskCompletedTotal.WithLabelValues(metrics.Command(t.Command), string(t.Status), "").Inc()
 	return nil
 }
 
-func (d *DB) commitCancelled(ctx context.Context, t *domain.Task, reason string, now time.Time, also func(*pebbledb.Batch) error) error {
+func (d *DB) commitCancelled(ctx context.Context, t *domain.Task, reason, why string, now time.Time, also func(*pebbledb.Batch) error) error {
 	b := d.Batch()
 	defer b.Close()
-	route, err := d.stageCompletion(b, t, coretask.CancelledResult(t.ID, reason, now), now)
+	route, err := d.stageCompletion(b, t, coretask.CancelledResult(t.ID, reason, now), why, now)
 	if err == nil && also != nil {
 		err = also(b)
 	}

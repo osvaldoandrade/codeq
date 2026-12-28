@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -565,17 +566,17 @@ func TestNewSchedulerServiceDefaults(t *testing.T) {
 
 func TestListTasksValidatesAndDefaults(t *testing.T) {
 	ctx, svc := setupSchedulerTest(t)
-	for i := range DefaultTaskListLimit + 1 {
+	for i := range DefaultListLimit + 1 {
 		if _, err := svc.CreateTask(ctx, domain.CmdGenerateMaster, `{}`, 5, "", 3, "", "", "", time.Time{}, 0, "tenant-a"); err != nil {
 			t.Fatalf("create %d: %v", i, err)
 		}
 	}
 
 	page, err := svc.ListTasks(ctx, domain.CmdGenerateMaster, "tenant-a", domain.QueueStateReady, nil, 0, "")
-	if err != nil || len(page.Tasks) != DefaultTaskListLimit || page.NextCursor == "" {
-		t.Fatalf("default page = %d tasks, cursor %q, err %v; want %d and a cursor", len(page.Tasks), page.NextCursor, err, DefaultTaskListLimit)
+	if err != nil || len(page.Tasks) != DefaultListLimit || page.NextCursor == "" {
+		t.Fatalf("default page = %d tasks, cursor %q, err %v; want %d and a cursor", len(page.Tasks), page.NextCursor, err, DefaultListLimit)
 	}
-	for _, limit := range []int{-1, MaxTaskListLimit + 1} {
+	for _, limit := range []int{-1, MaxListLimit + 1} {
 		if _, err := svc.ListTasks(ctx, domain.CmdGenerateMaster, "tenant-a", domain.QueueStateReady, nil, limit, ""); !errors.Is(err, domain.ErrInvalidListLimit) {
 			t.Fatalf("limit %d: err %v, want ErrInvalidListLimit", limit, err)
 		}
@@ -585,6 +586,26 @@ func TestListTasksValidatesAndDefaults(t *testing.T) {
 	}
 	if _, err := svc.ListTasks(ctx, " ", "tenant-a", domain.QueueStateReady, nil, 10, ""); err == nil {
 		t.Fatal("blank command: want an error")
+	}
+}
+
+func TestListQueuesValidatesAndDefaults(t *testing.T) {
+	ctx, svc := setupSchedulerTest(t)
+	for i := range DefaultListLimit + 1 {
+		if _, err := svc.CreateTask(ctx, domain.Command(fmt.Sprintf("queue-%d", i)), `{}`, 5, "", 3, "", "", "", time.Time{}, 0, "tenant-a"); err != nil {
+			t.Fatalf("create %d: %v", i, err)
+		}
+	}
+	for limit, want := range map[int]int{0: DefaultListLimit, 7: 7, MaxListLimit: DefaultListLimit + 1} {
+		page, err := svc.ListQueues(ctx, domain.QueueQuery{TenantID: "tenant-a", Limit: limit})
+		if err != nil || len(page.Queues) != want || (page.NextCursor == "") != (want > DefaultListLimit) {
+			t.Fatalf("limit %d: %d queues, cursor %q, err %v; want %d", limit, len(page.Queues), page.NextCursor, err, want)
+		}
+	}
+	for _, limit := range []int{-1, MaxListLimit + 1} {
+		if _, err := svc.ListQueues(ctx, domain.QueueQuery{TenantID: "tenant-a", Limit: limit}); !errors.Is(err, domain.ErrInvalidListLimit) {
+			t.Fatalf("limit %d: err %v, want ErrInvalidListLimit", limit, err)
+		}
 	}
 }
 

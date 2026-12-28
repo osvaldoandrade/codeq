@@ -280,8 +280,8 @@ gives it back:
 | `POST /tasks/<id>/defer` | the task did not run: no free slot, a busy dependency | does not count | waits `delaySeconds` |
 | `POST /tasks/<id>/abandon` | the worker shuts down | does not count | can be claimed at once |
 
-A lease that runs out counts like a nack. The `retry` of the topic sets the
-delay, or the server's backoff if there is none.
+A lease that runs out counts like a nack, and the [server chooses the
+delay](#the-delay-that-the-server-chooses).
 Until the server has taken the task back its worker can still submit the result.
 After that the result is refused with `task_not_in_progress`.
 A `nack` with `"retryable": false` dead-letters the task at once, whatever its
@@ -301,11 +301,10 @@ curl -X POST http://localhost:8080/v1/codeq/tasks/<id>/defer \
 
 `delaySeconds` 0, or none, makes the task claimable at once, and a delay over
 the server's `backoffMaxSeconds` is shortened to it. A `nack` with
-`"backoff": true` leaves the delay to the server, which computes it from the
-`retry` of the topic, or else from its own `backoffPolicy`, and the `attempts`
-of the task, as for an expired lease; `delaySeconds` must then be 0 or absent.
-The answer has the delay that was applied. `defer` and `nack` need the scope
-`codeq:nack`.
+`"backoff": true` leaves the [delay to the
+server](#the-delay-that-the-server-chooses); `delaySeconds` must then be 0 or
+absent. The answer has the delay that was applied. `defer` and `nack` need the
+scope `codeq:nack`.
 
 A claim that does not reach its worker is given back by the server, as if the
 worker had deferred it without a delay: when the caller of `/tasks/claim` or
@@ -322,6 +321,26 @@ moves `expiresAt`.
 
 A server older than v0.6.0 answers `404` on `/defer` without the error code
 `task_not_found`. A client that has to work with both falls back to `nack`.
+
+#### The delay that the server chooses
+
+After an expired lease, and after a `nack` with `"backoff": true`, the server
+computes the delay from the `retry` of the [topic](#queue-topic-administration).
+Without one it takes its own `backoffPolicy`, `backoffBaseSeconds` and
+`backoffMaxSeconds`. `n` is the `attempts` of the task, which is 1 after its
+first delivery:
+
+| `policy` | Seconds until the task can be claimed again |
+|---|---|
+| `fixed` | `baseSeconds` |
+| `linear` | `baseSeconds` × n |
+| `exponential` | `baseSeconds` × 2ⁿ: twice `baseSeconds` after the first delivery, four times after the second |
+| `exp_full_jitter` | a random number from 0 to the one of `exponential` |
+| `exp_equal_jitter` | a random number from half of that one to all of it |
+
+It is never more than `maxSeconds`. The server has `exp_full_jitter` with 5 and
+900 unless it is configured otherwise. A task with five attempts then waits at
+most 10, 20, 40 and 80 seconds, and after its fifth delivery it is dead-lettered.
 
 ### Cancel a task
 
@@ -392,7 +411,7 @@ with its claim:
 | `deferred` | the worker gave the task back without running it; `error` is the `reason`, or `UNDELIVERED` when the claim did not reach the worker and the server took it back |
 | `abandoned` | the worker gave up the task |
 | `lease_expired` | the lease ran out |
-| `cancelled` | the task was cancelled while the worker held it; `error` is the one of the task |
+| `cancelled` | the task was cancelled while the worker held it; `error` is the `reason` with which the worker gave it back, or else the one of the task |
 
 `n` is what `attempts` was during the attempt. An attempt that did not count
 gives its number to the next one, and a requeue from the dead-letter queue
@@ -540,7 +559,7 @@ curl -X PUT http://localhost:8080/v1/codeq/admin/topics/payments-events \
 |---|---|---|
 | `priorityTiers` | The priorities a task may have, within 0 to 9. A create with another one answers `400` `invalid_request`. A create without a priority has 0. | Required |
 | `maxAttempts` | How many deliveries a task gets whose create does not say, 1 to 100. | Required |
-| `retry` | How long a task waits after its lease ran out, or after a `nack` with `"backoff": true`. `policy` is one of the values of `backoffPolicy`. | The backoff of the server |
+| `retry` | How long a task waits after its lease ran out, or after a `nack` with `"backoff": true`: [the table of the policies](#the-delay-that-the-server-chooses). | The backoff of the server |
 | `retentionSeconds` | How long a finished task and its result are kept, counted from when it finished. | 24 hours |
 | `dlqRetentionSeconds` | The same for a dead-lettered task. | 14 days |
 | `deadLetterTopicRef` | The topic whose queue gets a new task for each one that is [dead-lettered](#dead-letter-topics). | None |
@@ -611,6 +630,40 @@ ones behind it.
 [docs/dispatch-limits.md](docs/dispatch-limits.md#tasks-that-share-a-key) has the
 rules. Both need [cluster version](docs/upgrading.md#the-cluster-version) 2; below it
 a create with a `concurrencyKey` answers `503` `feature_unavailable`.
+
+### List the queues
+
+An admin, or a token with `codeq:queues:read`, can list the queues of its tenant:
+
+```bash
+curl 'http://localhost:8080/v1/codeq/admin/queues?format=list' \
+  -H 'Authorization: Bearer <admin-token>'
+```
+
+```json
+{
+  "queues": [
+    {
+      "command": "generate_master", "ready": 12, "delayed": 0, "inProgress": 20, "dlq": 1,
+      "readyByPriority": [{"priority": 3, "count": 12}], "paused": false, "inFlight": 20
+    }
+  ]
+}
+```
+
+Each entry says what `GET /v1/codeq/admin/queues/{command}` says about the queue. A
+queue is in the list as long as it has a task that waits, runs or lies in the
+dead-letter queue, and while it is [paused](#pause-resume-and-purge-a-queue). The
+queues come in the order of their names, which are in lower case.
+
+`limit` defaults to 100 (max 500). A page that is not the last one has a
+`nextCursor`: pass `cursor=<nextCursor>` to get the next page. A queue that is there
+all the time is on one page exactly, whatever else comes and goes meanwhile. For
+every page the server looks for all queues of the tenant, and counts the tasks of
+those on it.
+
+Without `format=list` the answer has a number for each queue and state, such as
+`{"codeq:q:generate_master:acme:pending:3": 12}`. v0.9.0 always answers with the list.
 
 ### List the tasks of a queue state
 
@@ -697,8 +750,8 @@ pause and are notified at its end when tasks wait.
 `GET /v1/codeq/admin/queues/GENERATE_MASTER` shows `paused`, `pausedAt`,
 `pausedBy` (the subject of the token) and `pauseReason`. Both calls can be
 repeated: to pause a paused queue answers with the pause it already has.
-So that nobody forgets one, `GET /v1/codeq/admin/queues` lists every paused queue
-of the tenant as `"codeq:q:generate_master:acme:paused": 1`, and the metric
+So that nobody forgets one, a paused queue is in
+[the list of the queues](#list-the-queues) also when it has no tasks, and the metric
 [`codeq_queue_paused`](docs/observability.md#queues) is 1 for it.
 
 A purge answers `{"purged":n,"remaining":true|false}`; repeat it while
@@ -720,11 +773,12 @@ a moment after the pause was answered. See
 Every task that fails is dead-lettered (`FAILED`), whatever failed it: its last
 delivery was nacked or its lease ran out, its worker submitted a result with
 the status `FAILED`, or it was nacked with `"retryable": false`. `error` says
-why, and `state=dlq` lists them all. An admin, or a token with
-`codeq:dlq:manage`, can put such a task back on its ready queue as a fresh run
-(no attempts, no deferrals, no error, no result), drain the whole dead-letter
-queue of a command, or delete a task no worker holds. The tenant comes from the
-token; a task of another tenant answers `404`.
+why, also in the answer of `GET /v1/codeq/tasks/<id>/result`, and `state=dlq`
+lists them all. An admin, or a token with `codeq:dlq:manage`, can put such a task
+back on its ready queue as a fresh run (no attempts, no deferrals, no error, no
+result), drain the whole dead-letter queue of a command, or delete a task no
+worker holds. The tenant comes from the token; a task of another tenant answers
+`404`.
 A dead letter is kept for 14 days, or for the `dlqRetentionSeconds` of its
 [topic](#queue-topic-administration).
 

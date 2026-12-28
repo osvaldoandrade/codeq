@@ -21,6 +21,10 @@ const (
 	// OutcomeMissed: nobody fired the slot in time, and the catch-up policy
 	// gave it up. Or its queue was full.
 	OutcomeMissed Outcome = "missed"
+	// OutcomeRefused: the server refused the task of the slot for what it is, and
+	// refuses the ones of the next slots until the schedule or the topic of its
+	// command changes.
+	OutcomeRefused Outcome = "refused"
 	// OutcomeManual: somebody ran the schedule by hand, outside its slots.
 	OutcomeManual Outcome = "manual"
 )
@@ -33,6 +37,9 @@ type Run struct {
 	FiredAt time.Time `json:"firedAt,omitzero"`
 	TaskID  string    `json:"taskId,omitempty"`
 	Outcome Outcome   `json:"outcome"`
+	// Error is why the server created no task for the slot, of a full queue or a
+	// refused task.
+	Error string `json:"error,omitempty"`
 }
 
 // Record adds runs to the history, the oldest first, and drops the entries that

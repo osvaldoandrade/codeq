@@ -47,7 +47,7 @@ func deprecatedRoutes(t *testing.T, logger *slog.Logger) *gin.Engine {
 func post(engine *gin.Engine, path, token string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"callbackUrl":"https://worker.example.com/from-the-body"}`))
 	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("X-Request-Id", strings.Repeat("r", maxLoggedRequestID+1))
+	req.Header.Set("X-Request-Id", strings.Repeat("r", maxRequestID))
 	rec := httptest.NewRecorder()
 	engine.ServeHTTP(rec, req)
 	return rec
@@ -81,7 +81,7 @@ func TestDeprecatedMarksEveryAnswer(t *testing.T) {
 // TestWarnFirstUseLogsOneLine: a refused request is no use of the route. Of the
 // requests that are served at the same time one is logged, and none after them,
 // on the other route either. The line has nothing of what the caller sent but
-// the ID of the request, which is cut to a bounded length.
+// the ID of the request.
 func TestWarnFirstUseLogsOneLine(t *testing.T) {
 	var log bytes.Buffer
 	engine := deprecatedRoutes(t, slog.New(slog.NewJSONHandler(&log, nil)))
@@ -113,7 +113,7 @@ func TestWarnFirstUseLogsOneLine(t *testing.T) {
 	delete(entry, slog.TimeKey)
 	want := map[string]any{
 		slog.LevelKey: "WARN", slog.MessageKey: "the route goes away", "event": "codeq_deprecated_route",
-		"method": http.MethodPost, "route": "/old/:id/renew", "requestId": strings.Repeat("r", maxLoggedRequestID),
+		"method": http.MethodPost, "route": "/old/:id/renew", "requestId": strings.Repeat("r", maxRequestID),
 	}
 	if !maps.Equal(entry, want) {
 		t.Errorf("the line has %v, want %v and nothing else", entry, want)

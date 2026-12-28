@@ -270,7 +270,7 @@ func (s *ShardedTaskRepository) ClaimMany(ctx context.Context, workerID string, 
 }
 
 // Heartbeat routes to the shard that owns taskID.
-func (s *ShardedTaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (cancelRequested bool, err error) {
+func (s *ShardedTaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (coretask.Extended, error) {
 	return s.shards[s.shardOf(taskID)].Heartbeat(ctx, taskID, workerID, tenantID, extendSeconds)
 }
 
@@ -353,22 +353,9 @@ func (s *ShardedTaskRepository) sumQueues(counts func(*TaskRepository) (map[stri
 	return out, nil
 }
 
+// QueueStats counts the tasks of a queue in all shards.
 func (s *ShardedTaskRepository) QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error) {
-	out := &domain.QueueStats{Command: cmd}
-	for _, sh := range s.shards {
-		st, err := sh.countStates(cmd, tenantID)
-		if err != nil {
-			return nil, err
-		}
-		out.Ready += st.Ready
-		out.InProgress += st.InProgress
-		out.Delayed += st.Delayed
-		out.DLQ += st.DLQ
-		out.QueuePause = st.QueuePause // the shards share one set of paused queues
-	}
-	var err error
-	out.DispatchStats, err = dispatchStats(ctx, s.shards, cmd, tenantID, out.Ready)
-	return out, err
+	return queueStats(ctx, s.shards, cmd, tenantID)
 }
 
 // ListTasks pages a queue state across the shards in shard order, resuming

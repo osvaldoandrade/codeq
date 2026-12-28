@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -20,8 +19,7 @@ import (
 //	codeq/admin/queues/<tenant>/<cmd> → JSON domain.QueuePause
 //
 // Tenant and command are spelled as in the keys of the queue itself, so the
-// record is about exactly the tasks those keys hold. The command comes last
-// because an old one may contain a '/', which a tenant never does.
+// record is about exactly the tasks those keys hold.
 const queueStateKeyPrefix = "codeq/admin/queues/"
 
 var (
@@ -30,7 +28,7 @@ var (
 )
 
 func (ref queueRef) stateKey() []byte {
-	return []byte(queueStateKeyPrefix + ref.tenant + "/" + string(ref.cmd))
+	return []byte(queueStateKeyPrefix + ref.name())
 }
 
 // refOfStateKey returns the queue a key of the queue states is about, and
@@ -40,8 +38,7 @@ func refOfStateKey(key []byte) (queueRef, bool) {
 	if !isState {
 		return queueRef{}, false
 	}
-	tenant, cmd, ok := strings.Cut(string(name), "/")
-	return queueRef{cmd: domain.Command(cmd), tenant: tenant}, ok
+	return refOfName(string(name))
 }
 
 // QueueStateStore keeps which queues are paused (ADR 0020). A paused queue has

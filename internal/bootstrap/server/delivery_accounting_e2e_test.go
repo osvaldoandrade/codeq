@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -120,6 +119,45 @@ func TestDeliveryAccountingE2E(t *testing.T) {
 	t.Run("past maxDeferrals it counts", func(t *testing.T) { s.t = t; s.deferPastTheBound() })
 	t.Run("who may defer", func(t *testing.T) { s.t = t; s.deferRefusals() })
 	t.Run("every failed task is dead-lettered", func(t *testing.T) { s.t = t; s.failuresAreDeadLettered() })
+	t.Run("a worker can leave out the body", func(t *testing.T) { s.t = t; s.withoutABody() })
+	t.Run("a heartbeat says when the lease ends", func(t *testing.T) { s.t = t; s.heartbeatMovesTheLease() })
+}
+
+// heartbeatMovesTheLease: the answer has the end of the lease that the task shows
+// from then on.
+func (s *bindingSuite) heartbeatMovesTheLease() {
+	const command, until = "long-run", "leaseUntil"
+	id := s.accountedTask(command, nil)
+	s.deliver(command, id, 1, 0)
+	before, _ := s.read(id)[until].(string)
+	r := s.call(http.MethodPost, pathTasks+"/"+id+"/heartbeat", staticWorkerTok, map[string]any{fwdExtend: 1200})
+	s.expect(r, http.StatusOK, "", "heartbeat")
+	if after, _ := r.body[until].(string); after <= before || after != s.read(id)[until] {
+		s.t.Fatalf("the heartbeat answers %s; the lease ended at %s and the task says %v now", r.raw, before, s.read(id)[until])
+	}
+}
+
+// withoutABody: a claim, a heartbeat, a nack and a defer without a body do what
+// they do with an empty object. The claim is for the commands of the token.
+func (s *bindingSuite) withoutABody() {
+	const command = "no-body"
+	worker := s.workerToken(suiteTenant, "terse-worker", command)
+	id := s.accountedTask(command, nil)
+	for i, action := range []struct{ name, want string }{
+		{"nack", `{"status":"requeued","delaySeconds":0}`},
+		{"defer", `{"status":"deferred","delaySeconds":0,"deferrals":1}`},
+	} {
+		claimed := s.call(http.MethodPost, pathClaim, worker, nil)
+		s.expect(claimed, http.StatusOK, "", "claim without a body")
+		if claimed.body[keyID] != id {
+			s.t.Fatalf("claimed %s, want the task %s", claimed.raw, id)
+		}
+		s.expectCounters(claimed.body, i+1, 0, "claimed task")
+		s.expect(s.call(http.MethodPost, pathTasks+"/"+id+"/heartbeat", worker, nil), http.StatusOK, "", "heartbeat without a body")
+		if r := s.call(http.MethodPost, pathTasks+"/"+id+"/"+action.name, worker, nil); r.status != http.StatusOK || r.raw != action.want {
+			s.t.Fatalf("%s without a body answered %d %s, want %s", action.name, r.status, r.raw, action.want)
+		}
+	}
 }
 
 func (s *bindingSuite) attemptsAreDeliveries() {
@@ -301,14 +339,12 @@ func (s *bindingSuite) failuresAreDeadLettered() {
 // the reaper had found the task (#762).
 func TestExpiredLastLeaseCallsTheWebhook(t *testing.T) {
 	const command = "expired-last-lease"
-	hooks := newCaptureSink()
-	receiver := httptest.NewServer(hooks)
-	t.Cleanup(receiver.Close)
+	hooks, hookURL := newCallbacks(t)
 	var id string
 	s := newBindingSuiteWith(t, func(cfg *config.Config) {
 		suiteData(t, cfg, func(db *pebblestore.DB, repo *pebblestore.TaskRepository) {
 			ctx := context.Background()
-			if _, err := repo.Enqueue(ctx, command, `1`, 0, receiver.URL, 1, "", "", "", time.Time{}, "local-tenant"); err != nil {
+			if _, err := repo.Enqueue(ctx, command, `1`, 0, hookURL, 1, "", "", "", time.Time{}, "local-tenant"); err != nil {
 				t.Fatal(err)
 			}
 			held, ok, err := repo.Claim(ctx, "a-worker-that-died", []domain.Command{command}, 60, 50, 1, "local-tenant")
@@ -327,11 +363,36 @@ func TestExpiredLastLeaseCallsTheWebhook(t *testing.T) {
 		})
 	})
 	s.expect(s.call(http.MethodPost, pathClaim, staticWorkerTok, map[string]any{keyCommands: []string{command}}), http.StatusNoContent, "", "claim")
-	if got := hooks.wait(t, id, wait.DefaultTimeout); got[keyStatus] != statusFailed || got[keyError] != "LEASE_EXPIRED" {
-		t.Fatalf("the webhook was told %v", got)
-	}
-	if task := s.read(id); task[keyStatus] != statusFailed || task[keyError] != "LEASE_EXPIRED" {
-		t.Fatalf("the task is %v", task)
+	s.expectEnd(hooks, id, statusFailed, "LEASE_EXPIRED")
+}
+
+// TestAWaiterForTheResultHearsOfTheDeadLetter: a task whose last delivery came
+// back gets no result from a worker. Whoever waits for one is told how the task
+// ended, as soon as it has, and whoever asks later is told the same.
+func TestAWaiterForTheResultHearsOfTheDeadLetter(t *testing.T) {
+	const command = "dead-letter-awaited"
+	hooks, hookURL := newCallbacks(t)
+	s := newBindingSuite(t)
+	for reason, nack := range map[string]map[string]any{
+		"boom":          {keyReason: "boom"},
+		"NOT_RETRYABLE": {"retryable": false},
+	} {
+		id := s.accountedTask(command, map[string]any{keyMaxAttempts: 1, keyWebhook: hookURL})
+		s.deliver(command, id, 1, 0)
+		path := pathTasks + "/" + id + "/result"
+		s.expect(s.call(http.MethodGet, path, staticProducerTok, nil), http.StatusNotFound, "not_found", "result of a task in progress")
+		answer := make(chan apiResult, 1)
+		go func() {
+			defer close(answer)
+			answer <- s.call(http.MethodGet, path+"?waitSeconds=30", staticProducerTok, nil)
+		}()
+		s.giveBack("nack", id, nack, `{"status":"dlq","delaySeconds":0}`)
+		waited := <-answer
+		s.expect(waited, http.StatusOK, "", "wait for the result")
+		if later := s.call(http.MethodGet, path, staticProducerTok, nil); later.raw != waited.raw {
+			t.Errorf("the waiter was answered %s, and a later read %s", waited.raw, later.raw)
+		}
+		s.expectEnd(hooks, id, statusFailed, reason)
 	}
 }
 

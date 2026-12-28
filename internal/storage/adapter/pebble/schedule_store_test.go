@@ -1,6 +1,7 @@
 package pebble
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -369,6 +370,33 @@ func TestDueReadsTheSlotOfTheRecord(t *testing.T) {
 		}
 		if _, err := store.Due(ctx, testNow); err == nil || !strings.Contains(err.Error(), "acme.broken") {
 			t.Errorf("%s: %v, want an error that names the record", name, err)
+		}
+	}
+}
+
+// TestAPausedScheduleHasNoNextSlot in its record, unless a release before v0.8.0
+// wrote it. The scan of the due schedules passes over both without decoding them.
+func TestAPausedScheduleHasNoNextSlot(t *testing.T) {
+	ctx := context.Background()
+	store, db := openWatched(t)
+	sc, _, err := store.Upsert(ctx, fullHistory(t, "resting", schedule.Spec{Paused: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := db.Get(scheduleKey(sc.ScheduleID))
+	if err != nil || bytes.Contains(record, []byte("nextRunAt")) {
+		t.Fatalf("stored as %s, %v; want no nextRunAt", record, err)
+	}
+	before := bytes.Replace(record, []byte(`"version":1,`), []byte(`"version":1,"nextRunAt":"0001-01-01T00:00:00Z",`), 1)
+	for _, record := range [][]byte{record, before} {
+		if err := db.Set(scheduleKey(sc.ScheduleID), record); err != nil {
+			t.Fatal(err)
+		}
+		if mayBeDue(record, testNow) {
+			t.Errorf("the scan decodes %s", record)
+		}
+		if got, err := store.Get(ctx, scheduleTenant, "resting"); err != nil || !got.NextRunAt.IsZero() || got.Version != 1 {
+			t.Errorf("read %+v, %v", got, err)
 		}
 	}
 }

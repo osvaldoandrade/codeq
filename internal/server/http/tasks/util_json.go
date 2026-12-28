@@ -3,10 +3,13 @@ package tasks
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
+
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 )
 
 // nullPayload is the payload of an item of a batch that has none.
@@ -34,6 +37,15 @@ func canonicalPayload(raw json.RawMessage) (string, error) {
 		return "", err
 	}
 	return string(b), nil
+}
+
+// bindOptional reads the body of a request into req, as ShouldBindJSON does, and
+// accepts a request without one, which means the default of each field.
+func bindOptional(c *gin.Context, req any) error {
+	if err := c.ShouldBindJSON(req); err != nil && !errors.Is(err, io.EOF) {
+		return apierror.Body(err)
+	}
+	return nil
 }
 
 // bindResults reads a body that submits results into req, as ShouldBindJSON

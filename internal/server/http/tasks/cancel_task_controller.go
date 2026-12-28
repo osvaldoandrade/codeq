@@ -2,14 +2,11 @@ package tasks
 
 import (
 	"context"
-	"errors"
-	"io"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
 
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
-	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -39,8 +36,8 @@ type cancelReq struct {
 // task_already_finished. The reason is optional, and so is the body.
 func (h *cancelTaskController) Handle(c *gin.Context) {
 	var req cancelReq
-	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
-		respondError(c, apierror.Body(err))
+	if err := bindOptional(c, &req); err != nil {
+		respondError(c, err)
 		return
 	}
 	task, err := h.svc.TaskToCancel(c.Request.Context(), c.Param("id"))

@@ -134,7 +134,7 @@ func TestANewLeaderKeepsCancelRequests(t *testing.T) {
 	deliveries := map[string]struct{ how, body, state, log string }{
 		"result":  {"result", `{"status":"CANCELLED"}`, cancelled, stopped},
 		"done":    {"result", completedBody, done, "1 completed"},
-		"nack":    {"nack", `{"reason":"busy"}`, cancelled, stopped},
+		"nack":    {"nack", `{"reason":"busy"}`, cancelled, "1 cancelled busy"},
 		"defer":   {"defer", `{}`, cancelled, stopped},
 		"abandon": {"abandon", "", cancelled, stopped},
 		"expired": {"heartbeat", `{"extendSeconds":1}`, cancelled, stopped},

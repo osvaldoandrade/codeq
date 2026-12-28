@@ -40,7 +40,7 @@ func TestTheAccessLogHasOneLineForEachRequest(t *testing.T) {
 		},
 		{
 			http.MethodGet, "/" + secret, strings.Repeat("x", 5000),
-			map[string]any{"method": "GET", "route": "unmatched", "status": 404.0, "tenantId": "", "requestId": strings.Repeat("x", 128)},
+			map[string]any{"method": "GET", "route": "unmatched", "status": 404.0, "tenantId": ""},
 		},
 		{
 			strings.Repeat("M", 5000), "/broken", "req-4",
@@ -51,7 +51,8 @@ func TestTheAccessLogHasOneLineForEachRequest(t *testing.T) {
 		req := httptest.NewRequest(tc.method, tc.target, strings.NewReader(`{"payload":"`+secret+`"}`))
 		req.Header.Set("Authorization", "Bearer "+secret)
 		req.Header.Set("X-Request-Id", tc.id)
-		engine.ServeHTTP(httptest.NewRecorder(), req)
+		answer := httptest.NewRecorder()
+		engine.ServeHTTP(answer, req)
 
 		if strings.Count(log.String(), "\n") != 1 || strings.Contains(log.String(), secret) {
 			t.Fatalf("%s %s: want one line that repeats nothing of the request, got %s", tc.method[:1], tc.target, log.String())
@@ -65,6 +66,9 @@ func TestTheAccessLogHasOneLineForEachRequest(t *testing.T) {
 			if line[key] != want {
 				t.Errorf("%s: %s is %v, want %v", tc.target, key, line[key], want)
 			}
+		}
+		if id := answer.Header().Get("X-Request-Id"); line["requestId"] != id || len(id) > maxRequestID {
+			t.Errorf("%s: requestId is %v, and the answer has %q", tc.target, line["requestId"], id)
 		}
 		if took, ok := line["durationMs"].(float64); !ok || took < 0 || took > 60_000 {
 			t.Errorf("%s: durationMs is %v", tc.target, line["durationMs"])

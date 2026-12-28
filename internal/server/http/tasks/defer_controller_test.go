@@ -77,6 +77,7 @@ func TestDeferPassesTheDelayAndTheReason(t *testing.T) {
 // TestNackPassesItsOptions: retryable is true unless the body says false.
 func TestNackPassesItsOptions(t *testing.T) {
 	for body, want := range map[string]coretask.Nack{
+		``:                                      {},
 		`{}`:                                    {},
 		`{"delaySeconds":45,"reason":"busy"}`:   {DelaySeconds: 45, Reason: "busy"},
 		`{"retryable":true,"delaySeconds":5}`:   {DelaySeconds: 5},
@@ -98,7 +99,7 @@ func TestDeferRefusesWhatNackRefuses(t *testing.T) {
 		t.Errorf("a refused %s reached the scheduler", op)
 		return nil
 	}}
-	for name, body := range map[string]string{"no body": "", "malformed": `{"delaySeconds":`, "a delay that is no number": `{"delaySeconds":"soon"}`} {
+	for name, body := range map[string]string{"malformed": `{"delaySeconds":`, "a delay that is no number": `{"delaySeconds":"soon"}`} {
 		for route, handle := range map[string]func(leaseHolder) gin.HandlerFunc{"defer": deferHandler, "nack": nackHandler} {
 			expectCode(t, route+", "+name, giveBack(t, svc, handle, body), domain.ErrInvalidRequest)
 		}

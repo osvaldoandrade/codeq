@@ -14,22 +14,15 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// allQueueCounts reads AdminQueuesAllTenants as plain counts.
+// allQueueCounts reads AdminQueuesAllTenants as plain counts, and holds ListQueues to
+// them.
 func allQueueCounts(t *testing.T, repo repository.TaskRepository) map[string]int64 {
 	t.Helper()
 	raw, err := repo.AdminQueuesAllTenants(context.Background())
 	if err != nil {
 		t.Fatalf("AdminQueuesAllTenants: %v", err)
 	}
-	out := make(map[string]int64, len(raw))
-	for label, v := range raw {
-		n, ok := v.(int64)
-		if !ok {
-			t.Fatalf("count of %s is %T, want int64", label, v)
-		}
-		out[label] = n
-	}
-	return out
+	return sameCounts(t, repo, raw, domain.QueueQuery{AllTenants: true})
 }
 
 // assertAllTenantsAreCounted: the view across tenants is the views of the

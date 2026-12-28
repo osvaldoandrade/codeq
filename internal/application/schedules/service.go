@@ -57,20 +57,24 @@ type WebhookPolicy interface {
 	Check(rawURL string) error
 }
 
-// PriorityPolicy tells whether a task of a queue may have a priority. The topic
-// of the queue decides (ADR 0020).
-type PriorityPolicy interface {
+// QueuePolicy tells what the topic of a queue wants of its tasks (ADR 0020).
+type QueuePolicy interface {
+	// AllowsPriority reports whether a task may have the priority.
 	AllowsPriority(ctx context.Context, cmd domain.Command, tenantID string, priority int) (bool, error)
+	// RequiresExpiry reports whether a task has to say when it expires
+	// (ADR 0012).
+	RequiresExpiry(ctx context.Context, cmd domain.Command, tenantID string) (bool, error)
 }
 
 // Option sets an optional collaborator of the Service.
 type Option func(*Service)
 
-// WithPriorityPolicy makes Upsert refuse a schedule whose tasks could not have
-// their priority. Only storing one is refused. A schedule that a later policy
-// does not allow keeps firing, because its slot could never be recorded.
-func WithPriorityPolicy(policy PriorityPolicy) Option {
-	return func(s *Service) { s.priorities = policy }
+// WithQueuePolicy makes Upsert refuse a schedule whose tasks the topic of their
+// queue does not allow. Only storing one is refused. When the topic changes later
+// a stored schedule goes on with its priority, and the slots of one whose tasks
+// need an expiry are refused in its history.
+func WithQueuePolicy(policy QueuePolicy) Option {
+	return func(s *Service) { s.queues = policy }
 }
 
 // WithWebhookPolicy makes Upsert refuse a schedule whose webhook the
@@ -101,14 +105,14 @@ func WithUpgraded(upgraded func() error) Option {
 
 // Service coordinates validation and persistence without transport concerns.
 type Service struct {
-	store      Store
-	parse      schedule.Parser
-	now        func() time.Time
-	webhooks   WebhookPolicy
-	tasks      TaskCreator
-	limits     limits.Limits
-	upgraded   func() error
-	priorities PriorityPolicy
+	store    Store
+	parse    schedule.Parser
+	now      func() time.Time
+	webhooks WebhookPolicy
+	tasks    TaskCreator
+	limits   limits.Limits
+	upgraded func() error
+	queues   QueuePolicy
 }
 
 // NewService builds the schedule administration service.
@@ -143,7 +147,7 @@ func (s *Service) Upsert(ctx context.Context, tenantID, name string, spec schedu
 			return schedule.Schedule{}, false, err
 		}
 	}
-	if err := s.checkPriority(ctx, desired); err != nil {
+	if err := s.checkQueue(ctx, desired); err != nil {
 		return schedule.Schedule{}, false, err
 	}
 	return s.store.Upsert(ctx, desired)
@@ -220,11 +224,21 @@ func (s *Service) recordManual(ctx context.Context, scheduleID, taskID string) {
 	}
 }
 
-func (s *Service) checkPriority(ctx context.Context, desired schedule.Schedule) error {
-	if s.priorities == nil {
+// checkQueue refuses a schedule whose tasks the topic of its command does not
+// allow.
+func (s *Service) checkQueue(ctx context.Context, desired schedule.Schedule) error {
+	if s.queues == nil {
 		return nil
 	}
-	allowed, err := s.priorities.AllowsPriority(ctx, domain.Command(desired.Spec.Command), desired.TenantID, desired.Spec.Priority)
+	cmd := domain.Command(desired.Spec.Command)
+	expires, err := s.queues.RequiresExpiry(ctx, cmd, desired.TenantID)
+	if err != nil {
+		return err
+	}
+	if expires {
+		return &schedule.ValidationError{Field: "command", Message: "its topic has absoluteExpiry, and a schedule has no expiresAt for its tasks"}
+	}
+	allowed, err := s.queues.AllowsPriority(ctx, cmd, desired.TenantID, desired.Spec.Priority)
 	if err == nil && !allowed {
 		err = &schedule.ValidationError{Field: "priority", Message: "is not one of the priorityTiers of the topic of the command"}
 	}

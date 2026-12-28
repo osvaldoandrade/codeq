@@ -288,7 +288,8 @@ func (w *isolationWorld) snapshot() map[string]string {
 		"topic":                       read(pathAdmin + "/topics/" + confTopic),
 		"schedule":                    read(pathAdmin + "/schedules/" + confSchedule),
 		"schedule list":               read(pathAdmin + "/schedules"),
-		"queue list":                  read(pathAdminQueues),
+		"queue list":                  read(pathQueueList),
+		"queue counts":                read(pathAdminQueues),
 		keyTrail:                      read(pathAudit),
 		replayOfKey:                   replay(map[string]any{keyCommand: confReady, keyIdempotency: confKey}),
 		replayOfStreamKey:             replay(map[string]any{keyCommand: confReady, keyIdempotency: confStreamKey}),
@@ -911,9 +912,30 @@ func (w *isolationWorld) listSchedulesCase() {
 
 // ----------------------------------------------------------------- queues
 
+// queueListCase: nothing of tenant A is in the lists of tenant B, and a cursor from
+// tenant A's list is no cursor for it.
 func (w *isolationWorld) queueListCase() {
-	if got := w.sameAsTenantC(http.MethodGet, pathAdminQueues, nil); got.raw != `{}` {
-		w.t.Fatalf("queue list of tenant B: %s", got.raw)
+	for path, empty := range map[string]string{pathAdminQueues: `{}`, pathQueueList: `{"queues":[]}`} {
+		if got := w.sameAsTenantC(http.MethodGet, path, nil); got.raw != empty {
+			w.t.Fatalf("queue list of tenant B at %s: %s", path, got.raw)
+		}
+	}
+	w.expectNoCursor(pathQueueList)
+}
+
+// expectNoCursor requires that the cursor of tenant A's first page of a listing gets
+// tenant B the answer to a cursor that nobody was given.
+func (w *isolationWorld) expectNoCursor(listing string) {
+	w.t.Helper()
+	page := w.call(http.MethodGet, listing+"&limit=1", w.adminA, nil)
+	cursor, _ := page.body["nextCursor"].(string)
+	if page.status != http.StatusOK || cursor == "" {
+		w.t.Fatalf("tenant A's first page of %s has no cursor: %d %s", listing, page.status, page.raw)
+	}
+	made := w.call(http.MethodGet, listing+"&cursor=bm90LWEtY3Vyc29y", w.adminB, nil)
+	got := w.call(http.MethodGet, listing+"&cursor="+cursor, w.adminB, nil)
+	if got.status != http.StatusBadRequest || got.status != made.status || got.raw != made.raw {
+		w.t.Fatalf("tenant A's cursor of %s as tenant B: %d %s; want the answer for a cursor nobody was given: %d %s", listing, got.status, got.raw, made.status, made.raw)
 	}
 }
 
@@ -943,17 +965,7 @@ func (w *isolationWorld) queueListingCase() {
 	for _, state := range append([]string{"ready", "delayed", "inProgress", "dlq"}, finishedListings...) {
 		w.expectAsUnused(http.MethodGet, func(command string) string { return pathAdminQueues + "/" + command + "/tasks?state=" + state })
 	}
-	page := w.call(http.MethodGet, pathAdminQueues+"/"+confReady+"/tasks?state=ready&limit=1", w.adminA, nil)
-	cursor, _ := page.body["nextCursor"].(string)
-	if page.status != http.StatusOK || cursor == "" {
-		w.t.Fatalf("tenant A's first page of ready tasks has no cursor: %d %s", page.status, page.raw)
-	}
-	listing := func(c string) string { return pathAdminQueues + "/" + confReady + "/tasks?state=ready&cursor=" + c }
-	made := w.call(http.MethodGet, listing("bm90LWEtY3Vyc29y"), w.adminB, nil)
-	got := w.call(http.MethodGet, listing(cursor), w.adminB, nil)
-	if got.status != http.StatusBadRequest || got.status != made.status || got.raw != made.raw {
-		w.t.Fatalf("tenant A's cursor as tenant B: %d %s; want the answer for a cursor nobody was given: %d %s", got.status, got.raw, made.status, made.raw)
-	}
+	w.expectNoCursor(pathAdminQueues + "/" + confReady + "/tasks?state=ready")
 }
 
 // whilePaused runs act while tenant A holds the queues of all its commands

@@ -1,15 +1,12 @@
 package tasks
 
 import (
-	"errors"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -33,8 +30,8 @@ func bindQueueChange(c *gin.Context) (domain.Command, string, error) {
 		return "", "", errCommandRequired
 	}
 	var req changeQueueReq
-	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
-		return "", "", apierror.Body(err)
+	if err := bindOptional(c, &req); err != nil {
+		return "", "", err
 	}
 	return domain.Command(cmd), req.Reason, nil
 }

@@ -46,7 +46,7 @@ type TaskRepository interface {
 	//
 	// Heartbeat and Progress tell the worker whether somebody has asked to
 	// cancel its task. The other two end such a task CANCELLED (ADR 0019).
-	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (cancelRequested bool, err error)
+	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (coretask.Extended, error)
 	// Progress stores the progress value reported by the worker holding the
 	// lease of an in-progress task.
 	Progress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) (cancelRequested bool, err error)
@@ -75,6 +75,12 @@ type TaskRepository interface {
 	// may ask for it (ADR 0018 rule 4).
 	AdminQueuesAllTenants(ctx context.Context) (map[string]any, error)
 	QueueStats(ctx context.Context, cmd domain.Command, tenantID string) (*domain.QueueStats, error)
+	// ListQueues returns the queues that have a task or are paused, in the order
+	// of their tenants and then of their commands: up to query.Limit of them,
+	// resuming after query.Cursor. It lists no queue of another tenant, unless
+	// query asks for all tenants, and what AdminQueuesAllTenants says about that
+	// holds here too. It fails with domain.ErrInvalidCursor.
+	ListQueues(ctx context.Context, query domain.QueueQuery) (*domain.QueuePage, error)
 	// ListTasks returns up to limit tasks of one (cmd, tenant) queue state,
 	// resuming after cursor (empty for the first page). See ADR 0005. It lists
 	// the tasks that carry every entry of metadata, or every task when metadata

@@ -48,7 +48,7 @@ type Scheduler interface {
 	// The lease-holder operations take the session's worker ID and tenant:
 	// the worker ID a client sends in Hello is a label inside the tenant of
 	// its token, never an identity on its own (ADR 0018 rule 2).
-	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (cancelRequested bool, err error)
+	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (coretask.Extended, error)
 	NackTask(ctx context.Context, taskID, workerID, tenantID string, nack coretask.Nack) (coretask.Returned, error)
 	DeferTask(ctx context.Context, taskID, workerID, tenantID string, delaySeconds int, reason string) (coretask.Returned, error)
 	Abandon(ctx context.Context, taskID, workerID, tenantID string) (coretask.Returned, error)
@@ -583,7 +583,7 @@ func nackOf(req *workerpb.Nack) coretask.Nack {
 }
 
 func (s *Server) handleHeartbeat(ctx context.Context, sess *streamSession, req *workerpb.Heartbeat) {
-	cancelRequested, err := s.Scheduler.Heartbeat(ctx, req.TaskId, sess.workerID, sess.tenantID, int(req.ExtendSeconds))
+	extended, err := s.Scheduler.Heartbeat(ctx, req.TaskId, sess.workerID, sess.tenantID, int(req.ExtendSeconds))
 	if err != nil {
 		e := s.refusal(ctx, sess, err)
 		_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_HeartbeatAck{
@@ -592,7 +592,7 @@ func (s *Server) handleHeartbeat(ctx context.Context, sess *streamSession, req *
 		return
 	}
 	_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_HeartbeatAck{
-		HeartbeatAck: &workerpb.HeartbeatAck{TaskId: req.TaskId, Ok: true, CancelRequested: cancelRequested},
+		HeartbeatAck: &workerpb.HeartbeatAck{TaskId: req.TaskId, Ok: true, CancelRequested: extended.CancelRequested},
 	}})
 }
 

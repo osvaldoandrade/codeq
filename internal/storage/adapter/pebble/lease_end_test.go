@@ -20,10 +20,12 @@ func TestLeaseNeverEndsEarly(t *testing.T) {
 		"heartbeat": func(t *testing.T, f *changeFixture) *domain.Task {
 			t.Helper()
 			task := f.claim(t, cmd)
-			if _, err := f.repo.Heartbeat(ctx, task.ID, countWorker, countTenant, int(asked/time.Second)); err != nil {
-				t.Fatalf("heartbeat: %v", err)
+			extended, err := f.repo.Heartbeat(ctx, task.ID, countWorker, countTenant, int(asked/time.Second))
+			stored := f.stored(t, task.ID)
+			if err != nil || extended.LeaseUntil != stored.LeaseUntil {
+				t.Fatalf("heartbeat: %+v, %v; the task says %s", extended, err, stored.LeaseUntil)
 			}
-			return f.stored(t, task.ID)
+			return stored
 		},
 	} {
 		for _, fraction := range []time.Duration{0, time.Nanosecond, 600 * time.Millisecond, time.Second - time.Nanosecond} {

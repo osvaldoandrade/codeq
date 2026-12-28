@@ -41,6 +41,14 @@ type progressReq struct {
 	Progress json.RawMessage `json:"progress"`
 }
 
+// progressResp answers a progress report, which leaves the lease as it is. As in
+// the answer to a heartbeat, CancelRequested is there once somebody has asked to
+// cancel the task.
+type progressResp struct {
+	OK              bool `json:"ok"`
+	CancelRequested bool `json:"cancelRequested,omitempty"`
+}
+
 // Handle stores the progress value. A body that is not exactly one
 // {"progress": <JSON>} object answers 400; a value above maxProgressBytes
 // after compaction answers 413. The other errors are those of a lease-holder
@@ -66,7 +74,7 @@ func (h *progressController) Handle(c *gin.Context) {
 		respondError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, leaseResp{OK: true, CancelRequested: cancelRequested})
+	c.JSON(http.StatusOK, progressResp{OK: true, CancelRequested: cancelRequested})
 }
 
 // decodeProgress strictly decodes a single {"progress": <JSON>} object and

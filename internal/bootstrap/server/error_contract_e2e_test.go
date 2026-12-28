@@ -2,6 +2,8 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -214,7 +216,11 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 			{name: "unknown schedule", path: schedules + "/none/run", token: admin, code: domain.ErrNotFound},
 			{name: "invalid name", path: schedules + "/Not_A_Label/run", token: admin, code: domain.ErrValidationFailed},
 		},
-		"GET /v1/codeq/admin/queues":          {{name: "no administrator", path: pathAdminQueues, token: producer, code: domain.ErrForbidden}},
+		"GET /v1/codeq/admin/queues": {
+			{name: "no administrator", path: pathAdminQueues, token: producer, code: domain.ErrForbidden},
+			{name: "unknown format", path: pathAdminQueues + "?format=table", token: admin, code: domain.ErrInvalidRequest},
+			{name: "malformed cursor", path: pathQueueList + "&cursor=x", token: admin, code: domain.ErrInvalidRequest},
+		},
 		"GET /v1/codeq/admin/queues/:command": {{name: "no administrator", path: pathAdminQueues + "/contract", token: producer, code: domain.ErrForbidden}},
 		"GET /v1/codeq/admin/queues/:command/tasks": {
 			{name: "unknown state", path: pathAdminQueues + "/contract/tasks?state=lost", token: admin, code: domain.ErrInvalidRequest},
@@ -301,6 +307,51 @@ func TestEveryRouteRefusesWithADocumentedCode(t *testing.T) {
 	for key := range refusals {
 		if !registered[key] {
 			t.Errorf("%s: the table has requests for a route the server does not have", key)
+		}
+	}
+}
+
+// TestTheHeadersOfAnAnswerE2E: a 401 says that it wants a bearer token, or that
+// the one of the request is not good. The ID of a request is the one of its
+// caller, as long as the log can take it.
+func TestTheHeadersOfAnAnswerE2E(t *testing.T) {
+	s := newBindingSuite(t)
+	longest := strings.Repeat("r", 128)
+	for what, tc := range map[string]struct {
+		token, id string
+		status    int
+		challenge string
+		another   bool // the server chooses an ID of its own
+	}{
+		"no token":            {"", "r-1", http.StatusUnauthorized, `Bearer realm="codeq"`, false},
+		"a token of nobody":   {"Bearer nobody", "r-2", http.StatusUnauthorized, `Bearer realm="codeq", error="invalid_token"`, false},
+		"the longest ID":      {"Bearer " + staticProducerTok, longest, http.StatusNotFound, "", false},
+		"an ID over the size": {"Bearer " + staticProducerTok, longest + "r", http.StatusNotFound, "", true},
+		"no ID":               {"Bearer " + staticProducerTok, "", http.StatusNotFound, "", true},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, s.base+pathTasks+"/no-task", http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, value := range map[string]string{"Authorization": tc.token, "X-Request-Id": tc.id} {
+			if value != "" {
+				req.Header.Set(name, value)
+			}
+		}
+		resp, err := s.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.Copy(io.Discard, resp.Body)
+		if err = errors.Join(err, resp.Body.Close()); err != nil {
+			t.Fatal(err)
+		}
+		if got := resp.Header.Get("WWW-Authenticate"); resp.StatusCode != tc.status || got != tc.challenge {
+			t.Errorf("%s: %d with the challenge %q, want %d with %q", what, resp.StatusCode, got, tc.status, tc.challenge)
+		}
+		id := resp.Header.Get("X-Request-Id")
+		if tc.another && (len(id) != 32 || id == tc.id) || !tc.another && id != tc.id {
+			t.Errorf("%s: the request %q got the ID %q", what, tc.id, id)
 		}
 	}
 }
