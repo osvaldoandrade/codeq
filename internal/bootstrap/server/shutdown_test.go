@@ -389,7 +389,7 @@ func TestShutdownWaitsForTheWorkOfAStream(t *testing.T) {
 		"create": {
 			serve: func(rt *pebbleRuntime, app *Application, held services.SchedulerService) (stream, stream, error) {
 				rt.cfg.ProducerStreamAddr = addr
-				srv, err := startProducerStreamServer(rt.cfg, held, nil, app.ProducerValidator, nil, nil, rt.logger)
+				srv, err := startProducerStreamServer(rt.cfg, held, nil, nil, app.ProducerValidator, nil, nil, rt.logger)
 				return nil, srv, err
 			},
 			use: func(t *testing.T, addr string) {

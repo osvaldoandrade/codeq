@@ -612,7 +612,8 @@ func (x *CreateTaskBatch) GetTasks() []*CreateTask {
 // CancelTask asks to cancel a task that the producer no longer wants (ADR 0019). A
 // task that waits ends CANCELLED at once. The worker of one that is in progress is
 // told and decides how it ends. A task that has ended is refused with the code
-// task_already_finished. Whoever may create a task may cancel it.
+// task_already_finished. Whoever may create a task may cancel it, and so may a token
+// with the scope codeq:tasks:cancel.
 //
 // Send the cancel of a task after the ack of its create: the server works on
 // several messages at a time.
@@ -934,8 +935,8 @@ type CancelAck struct {
 	// status is CANCELLED, or IN_PROGRESS when a worker holds the task and decides
 	// how it ends.
 	Status string `protobuf:"bytes,4,opt,name=status,proto3" json:"status,omitempty"`
-	// cancel_requested_at is there when a worker holds the task: when somebody first
-	// asked to cancel it.
+	// cancel_requested_at is when somebody first asked to cancel the task while a
+	// worker held it. A task that waited has none.
 	CancelRequestedAt *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=cancel_requested_at,json=cancelRequestedAt,proto3" json:"cancel_requested_at,omitempty"`
 	Refusal           *Refusal               `protobuf:"bytes,15,opt,name=refusal,proto3" json:"refusal,omitempty"` // see CreateAck
 	unknownFields     protoimpl.UnknownFields

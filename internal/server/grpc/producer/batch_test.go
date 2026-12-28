@@ -15,7 +15,7 @@ import (
 // batchRecorder is a scheduler that remembers the batches it gets. It creates no task
 // that comes by itself.
 type batchRecorder struct {
-	singleCreator
+	Scheduler
 	batches [][]coretask.Create
 }
 

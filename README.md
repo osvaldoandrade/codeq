@@ -398,7 +398,8 @@ curl -X POST http://localhost:8080/v1/codeq/tasks/<id>/cancel \
   -d '{"reason":"the user closed the export"}'
 ```
 
-The answer is `200` with the task. The `reason` is optional.
+The answer is `200` with the task. The `reason` is optional. A producer with a gRPC
+stream sends a `CancelTask` on it, and the ack has the `status` of the task.
 
 A task that waits, ready or delayed, ends at once. Its status is `CANCELLED`, its
 `error` is the reason, its result says the same, and the result callback is sent.

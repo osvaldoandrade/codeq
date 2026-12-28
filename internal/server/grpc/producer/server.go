@@ -1,7 +1,7 @@
 // Package producer implements the producer-facing streaming gRPC server.
 // Producers open a long-lived bidirectional stream, send Hello once to
-// authenticate, then pipeline CreateTask events. The server fans out to
-// SchedulerService.CreateTask and acks each event by seq once durable. The
+// authenticate, then pipeline CreateTask and CancelTask events. The server
+// fans out to the scheduler and acks each event by seq once durable. The
 // tasks of a CreateTaskBatch are created together (SchedulerService.CreateTasks).
 // This removes the per-call HTTP middleware tax that dominated CPU at
 // peak load after Phase 2 lifted the worker side.
@@ -38,12 +38,17 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// TaskCreator is what the producer stream needs of the scheduler.
-type TaskCreator interface {
+// Scheduler is what the producer stream needs to create tasks and to cancel
+// them.
+type Scheduler interface {
 	CreateTask(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, runAt time.Time, delaySeconds int, tenantID string) (*domain.Task, error)
 	// CreateTasks creates the tasks of a batch together. Each create has its own
 	// outcome.
 	CreateTasks(creates []coretask.Create) []coretask.Created
+	// CancellationAvailable returns why no task can be cancelled now, or nil.
+	CancellationAvailable() error
+	TaskToCancel(ctx context.Context, id string) (*domain.Task, error)
+	CancelTask(ctx context.Context, cancel coretask.Cancel) (*domain.Task, error)
 }
 
 // Server hosts the ProducerStream service. One instance per codeq
@@ -51,14 +56,17 @@ type TaskCreator interface {
 type Server struct {
 	producerv1.UnimplementedProducerStreamServer
 
-	Scheduler TaskCreator
+	Scheduler Scheduler
 	Validator auth.Validator
 	Logger    *slog.Logger
 	// Limits bounds the payload and the items of one message. The zero value
 	// bounds neither.
 	Limits limits.Limits
-	// RateLimits bounds how many tasks a tenant creates in a time. nil does not.
+	// RateLimits bounds how many tasks a tenant creates and cancels in a time. nil
+	// does not.
 	RateLimits *ratelimit.API
+	// Audit has the cancels of administrators, as over HTTP. nil keeps none.
+	Audit Trail
 	// MaxMessageBytes is the largest message that the listener takes. The producer
 	// is told, so that it does not lose its stream with a larger one.
 	MaxMessageBytes int
@@ -72,7 +80,7 @@ type Server struct {
 
 // New builds a Server. Validator is required — without it the server
 // has no way to authenticate Hello messages.
-func New(scheduler TaskCreator, validator auth.Validator, logger *slog.Logger) *Server {
+func New(scheduler Scheduler, validator auth.Validator, logger *slog.Logger) *Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -102,6 +110,9 @@ type streamSession struct {
 	subject  string
 	// grant decides which reserved cf- commands the stream may create.
 	grant commandgrant.Grant
+	// cancelsAny says that the token holds codeq:tasks:cancel, by itself or as an
+	// administrator: it may cancel what it may not create.
+	cancelsAny bool
 
 	ctx        context.Context
 	sendCh     chan *producerv1.ServerEvent
@@ -160,7 +171,7 @@ func (s *streamSession) send(ev *producerv1.ServerEvent) error {
 	}
 }
 
-// sendError reports a failure that belongs to no create.
+// sendError reports a failure that belongs to no message of the producer.
 func (s *streamSession) sendError(e *domain.Error) error {
 	return s.send(&producerv1.ServerEvent{Event: &producerv1.ServerEvent_Error{
 		Error: &producerv1.ServerError{Refusal: refusalOf(e)},
@@ -178,8 +189,8 @@ func refusalOf(e *domain.Error) *producerv1.Refusal {
 
 // Stream is the bidirectional rpc. First message MUST be Hello; the
 // server validates the token and replies with HelloAck. Subsequent
-// CreateTask events fan out to the goroutines of a crew so a slow Pebble
-// commit can't head-of-line the read loop.
+// events fan out to the goroutines of a crew so a slow Pebble commit
+// can't head-of-line the read loop.
 func (s *Server) Stream(stream producerv1.ProducerStream_StreamServer) error {
 	return ending.Status(s.serve(stream), refusalOf)
 }
@@ -196,13 +207,13 @@ func (s *Server) serve(stream producerv1.ProducerStream_StreamServer) error {
 	// a final CreateAck in flight could race the stream's runtime
 	// teardown.
 	defer sess.closeWriter()
-	creates := crew.New(crew.PerStream)
-	defer creates.Wait()
+	messages := crew.New(crew.PerStream)
+	defer messages.Wait()
 
 	// The stream is read in a goroutine of its own, because a Recv ends only together
 	// with this call.
 	received := make(chan error, 1)
-	go func() { received <- s.receive(ctx, sess, creates) }()
+	go func() { received <- s.receive(ctx, sess, messages) }()
 	select {
 	case err := <-received:
 		return err
@@ -214,7 +225,7 @@ func (s *Server) serve(stream producerv1.ProducerStream_StreamServer) error {
 
 // receive reads the messages of a stream until the client closes it, and until the
 // server has ended it.
-func (s *Server) receive(ctx context.Context, sess *streamSession, creates *crew.Crew) error {
+func (s *Server) receive(ctx context.Context, sess *streamSession, messages *crew.Crew) error {
 	for {
 		ev, err := sess.stream.Recv()
 		if errors.Is(err, io.EOF) {
@@ -234,7 +245,7 @@ func (s *Server) receive(ctx context.Context, sess *streamSession, creates *crew
 			sess.taken.Leave()
 			continue
 		}
-		creates.Do(func() { answer(); sess.taken.Leave() })
+		messages.Do(func() { answer(); sess.taken.Leave() })
 	}
 }
 
@@ -246,6 +257,8 @@ func (s *Server) take(ctx context.Context, sess *streamSession, ev *producerv1.P
 		return func() { s.handleCreate(ctx, sess, e.Create) }
 	case *producerv1.ProducerEvent_CreateBatch:
 		return func() { s.handleCreateBatch(ctx, sess, e.CreateBatch) }
+	case *producerv1.ProducerEvent_Cancel:
+		return func() { s.handleCancel(ctx, sess, e.Cancel) }
 	case *producerv1.ProducerEvent_Hello:
 		_ = sess.sendError(errAlreadyAuthenticated)
 	default:
@@ -288,6 +301,7 @@ func (s *Server) handleHello(stream producerv1.ProducerStream_StreamServer, call
 	sess.tenantID = tenantID
 	sess.subject = claims.Subject
 	sess.grant = commandgrant.FromEventTypes(claims.EventTypes)
+	sess.cancelsAny = authclaims.IsAdmin(claims) || claims.HasScope(auth.ScopeTasksCancel)
 	if err := sess.send(&producerv1.ServerEvent{Event: &producerv1.ServerEvent_HelloAck{
 		HelloAck: &producerv1.HelloAck{TenantId: sess.tenantID, Subject: sess.subject, MaxMessageBytes: int64(s.MaxMessageBytes)},
 	}}); err != nil {
@@ -512,14 +526,18 @@ func (s *Server) batchOverLimit(tasks []*producerv1.CreateTask) error {
 // reservedRefusal is the ack of a create the session's grant may not make,
 // with one secret-free audit line.
 func (s *Server) reservedRefusal(sess *streamSession, seq uint64, cmd domain.Command) *producerv1.CreateAck {
+	s.logReserved(sess, "reserved command create refused", "codeq_reserved_command_create_denied", cmd)
+	return refusedCreate(seq, domain.ErrEventTypeNotAllowed)
+}
+
+// logReserved writes the line about a reserved command that the session's grant does
+// not name.
+func (s *Server) logReserved(sess *streamSession, message, event string, cmd domain.Command) {
 	logged := string(cmd)
 	if len(logged) > maxLoggedCommand {
 		logged = logged[:maxLoggedCommand]
 	}
-	s.Logger.Warn("reserved command create refused",
-		"event", "codeq_reserved_command_create_denied",
-		"route", streamRoute, "tenantId", sess.tenantID, "command", logged)
-	return refusedCreate(seq, domain.ErrEventTypeNotAllowed)
+	s.Logger.Warn(message, "event", event, "route", streamRoute, "tenantId", sess.tenantID, "command", logged)
 }
 
 const (

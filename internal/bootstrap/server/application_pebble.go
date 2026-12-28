@@ -995,7 +995,7 @@ func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.Schedu
 		rt.closeAfterFailure()
 		return nil, err
 	}
-	producerStream, err := startProducerStreamServer(rt.cfg, scheduler, app.RateLimits, app.ProducerValidator, rt.tls.producerStream, app.LeaderForward.Groups(), rt.logger, members)
+	producerStream, err := startProducerStreamServer(rt.cfg, scheduler, app.RateLimits, app.Audit, app.ProducerValidator, rt.tls.producerStream, app.LeaderForward.Groups(), rt.logger, members)
 	if err != nil {
 		stopGRPCServer(context.Background(), workerStream)
 		rt.closeAfterFailure()

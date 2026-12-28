@@ -28,9 +28,9 @@ A token may cancel what it may create. A task of a reserved `cf-` command takes 
 token that names the command in `eventTypes`, or one with `codeq:tasks:cancel`;
 any other gets `403 event_type_not_allowed`.
 
-The producer stream needs no scope either. The token of the
-[topic controller](#administration) is the exception: it opens none of these
-routes and neither of the two streams.
+The producer stream needs no scope either, and a `CancelTask` on it follows the
+same rule. The token of the [topic controller](#administration) is the exception:
+it opens none of these routes and neither of the two streams.
 
 ## Administration
 
@@ -102,7 +102,7 @@ the same scopes, by message.
 | Scope | Routes | On the stream |
 |---|---|---|
 | `codeq:claim` | `POST /v1/codeq/tasks/claim`<br>`POST /v1/codeq/tasks/claim/batch` | `Ready` |
-| `codeq:heartbeat` | `POST /v1/codeq/tasks/{id}/heartbeat`<br>`POST /v1/codeq/tasks/{id}/progress` | `Heartbeat` |
+| `codeq:heartbeat` | `POST /v1/codeq/tasks/{id}/heartbeat`<br>`POST /v1/codeq/tasks/{id}/progress` | `Heartbeat`, `Progress` |
 | `codeq:abandon` | `POST /v1/codeq/tasks/{id}/abandon` | `Abandon` |
 | `codeq:nack` | `POST /v1/codeq/tasks/{id}/nack`<br>`POST /v1/codeq/tasks/{id}/defer` | `Nack`, `Defer` |
 | `codeq:result` | `POST /v1/codeq/tasks/{id}/result`<br>`POST /v1/codeq/tasks/batch/results` | `Result`, `ResultBatch` |
@@ -130,7 +130,7 @@ name no worker does not open.
 A claim is for the commands it names in `commands`. One without any is for the
 commands that the grant lists. `*` lists none, so a worker with that grant alone
 names the commands in each claim: a claim for no command gets
-`400 invalid_request`, and on the stream a `ServerError` with that code.
+`400 invalid_request`, and on the stream a `ReadyRefused` with that code.
 
 ### One token that creates and works
 

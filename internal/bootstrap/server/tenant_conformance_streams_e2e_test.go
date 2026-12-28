@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
@@ -67,6 +68,7 @@ func streamCases() map[string]func(*isolationWorld) {
 		"worker.hello":        (*isolationWorld).workerHelloCase,
 		"worker.ready":        (*isolationWorld).workerReadyCase,
 		"worker.heartbeat":    (*isolationWorld).workerHeartbeatCase,
+		"worker.progress":     (*isolationWorld).workerProgressCase,
 		"worker.nack":         (*isolationWorld).workerNackCase,
 		"worker.defer":        (*isolationWorld).workerDeferCase,
 		"worker.abandon":      (*isolationWorld).workerAbandonCase,
@@ -76,6 +78,7 @@ func streamCases() map[string]func(*isolationWorld) {
 		"producer.hello":        (*isolationWorld).producerHelloCase,
 		"producer.create":       (*isolationWorld).producerCreateCase,
 		"producer.create_batch": (*isolationWorld).producerCreateBatchCase,
+		"producer.cancel":       (*isolationWorld).producerCancelCase,
 	}
 }
 
@@ -220,6 +223,14 @@ func (w *isolationWorld) workerHeartbeatCase() {
 	})
 }
 
+func (w *isolationWorld) workerProgressCase() {
+	w.expectAcksAsMissing("Progress", func(s *workerSession, id string) (bool, string) {
+		s.send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Progress{Progress: &workerv1.Progress{TaskId: id, Value: []byte(`"by tenant B"`)}}})
+		ack := s.next("the progress ack").GetProgressAck()
+		return ack.GetOk(), said(ack.GetRefusal())
+	})
+}
+
 func (w *isolationWorld) workerNackCase() {
 	w.expectAcksAsMissing("Nack", func(s *workerSession, id string) (bool, string) {
 		s.send(&workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Nack{Nack: &workerv1.Nack{TaskId: id, Reason: "by tenant B"}}})
@@ -283,13 +294,18 @@ func (w *isolationWorld) workerResultBatchCase() {
 // its Hello was acknowledged.
 func (w *isolationWorld) producerSession() (producerv1.ProducerStream_StreamClient, *producerv1.HelloAck) {
 	w.t.Helper()
+	return w.producerSessionOf(w.producerB)
+}
+
+func (w *isolationWorld) producerSessionOf(token string) (producerv1.ProducerStream_StreamClient, *producerv1.HelloAck) {
+	w.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), wait.DefaultTimeout)
 	w.t.Cleanup(cancel)
 	stream, err := producerv1.NewProducerStreamClient(w.producerStreams()).Stream(ctx)
 	if err != nil {
 		w.t.Fatalf("producer stream: %v", err)
 	}
-	if err := stream.Send(&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: w.producerB}}}); err != nil {
+	if err := stream.Send(&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Hello{Hello: &producerv1.Hello{Token: token}}}); err != nil {
 		w.t.Fatalf("producer hello: %v", err)
 	}
 	ev, err := stream.Recv()
@@ -374,4 +390,36 @@ func (w *isolationWorld) producerCreateBatchCase() {
 		acks[ack.GetSeq()] = ack
 	}
 	w.expectReusedAcks(acks)
+}
+
+// producerCancelCase: a cancel by a producer of tenant B, and one by its
+// administrator, get for every task of tenant A the ack of a task that does not
+// exist.
+func (w *isolationWorld) producerCancelCase() {
+	ids, names := w.taskIDs()
+	for who, token := range map[string]string{"a producer": w.producerB, "an administrator": w.adminB} {
+		stream, _ := w.producerSessionOf(token)
+		answers := make([]*producerv1.CancelAck, len(ids))
+		for i, id := range ids {
+			cancel := &producerv1.CancelTask{Seq: uint64(i), TaskId: id, Reason: "by tenant B"}
+			if err := stream.Send(&producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Cancel{Cancel: cancel}}); err != nil {
+				w.t.Fatalf("send cancel: %v", err)
+			}
+			ev, err := stream.Recv()
+			if err != nil || ev.GetCancelAck().GetSeq() != uint64(i) {
+				w.t.Fatalf("cancel ack: %v %v", ev, err)
+			}
+			answers[i] = ev.GetCancelAck()
+		}
+		missing := answers[0]
+		if missing.GetOk() || missing.GetRefusal().GetCode() == "" {
+			w.t.Fatalf("%s cancels a task that does not exist: %v; want a refusal", who, missing)
+		}
+		for i := 1; i < len(answers); i++ {
+			want := &producerv1.CancelAck{Seq: uint64(i), TaskId: ids[i], Refusal: missing.GetRefusal()}
+			if !proto.Equal(answers[i], want) {
+				w.t.Errorf("%s of tenant B cancels tenant A's %s task: %v; want the ack of a task that does not exist: %v", who, names[i], answers[i], missing)
+			}
+		}
+	}
 }

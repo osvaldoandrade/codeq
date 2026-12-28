@@ -142,7 +142,8 @@ message CreateTaskBatch {
 // CancelTask asks to cancel a task that the producer no longer wants (ADR 0019). A
 // task that waits ends CANCELLED at once. The worker of one that is in progress is
 // told and decides how it ends. A task that has ended is refused with the code
-// task_already_finished. Whoever may create a task may cancel it.
+// task_already_finished. Whoever may create a task may cancel it, and so may a token
+// with the scope codeq:tasks:cancel.
 //
 // Send the cancel of a task after the ack of its create: the server works on
 // several messages at a time.
@@ -203,8 +204,8 @@ message CancelAck {
   // status is CANCELLED, or IN_PROGRESS when a worker holds the task and decides
   // how it ends.
   string status = 4;
-  // cancel_requested_at is there when a worker holds the task: when somebody first
-  // asked to cancel it.
+  // cancel_requested_at is when somebody first asked to cancel the task while a
+  // worker held it. A task that waited has none.
   google.protobuf.Timestamp cancel_requested_at = 5;
   Refusal refusal = 15; // see CreateAck
 }

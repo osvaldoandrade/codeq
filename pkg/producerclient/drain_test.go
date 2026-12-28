@@ -23,7 +23,7 @@ import (
 )
 
 // slowStore needs three seconds for a create, and for a batch.
-type slowStore struct{}
+type slowStore struct{ producer.Scheduler }
 
 func (slowStore) CreateTask(context.Context, domain.Command, string, int, string, int, string, string, string, time.Time, int, string) (*domain.Task, error) {
 	time.Sleep(3 * time.Second)

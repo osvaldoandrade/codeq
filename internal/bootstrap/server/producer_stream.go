@@ -29,6 +29,7 @@ func startProducerStreamServer(
 	cfg *config.Config,
 	scheduler services.SchedulerService,
 	rates *ratelimit.API,
+	trail producer.Trail,
 	producerValidator auth.Validator,
 	security *tls.Config,
 	groups []leadership.Group,
@@ -49,7 +50,7 @@ func startProducerStreamServer(
 	}
 
 	server := producer.New(scheduler, producerValidator, logger)
-	server.Limits, server.RateLimits = declaredLimits(cfg), rates
+	server.Limits, server.RateLimits, server.Audit = declaredLimits(cfg), rates, trail
 	server.MaxMessageBytes = maxStreamMessageBytes(server.Limits)
 	server.Groups, server.Notice = groups, drain.NewNotice()
 	grpcSrv := grpc.NewServer(append(opts, streamOptions(server.Limits, security)...)...)

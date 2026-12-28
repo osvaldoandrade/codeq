@@ -4746,7 +4746,7 @@ components:
             is for all of them.
           type: string
         requestId:
-          description: The `X-Request-Id` of the request.
+          description: The `X-Request-Id` of the request. Empty for a message on a gRPC stream.
           type: string
         outcome:
           description: |
