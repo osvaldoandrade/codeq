@@ -120,6 +120,7 @@ func (r *run) work() error {
 	done := make(chan struct{})
 	go func() {
 		places.Wait()
+		<-r.held.none() // some may be on their way back
 		close(done)
 	}()
 
@@ -247,7 +248,15 @@ type ending struct {
 const (
 	notBegun = "the worker stopped before a handler took the task"
 	notDone  = "the worker stopped before the handler was done"
+	noPlace  = "the worker had no place for the task any more"
 )
+
+// giveBack returns tasks to the server that no place waits for.
+func (r *run) giveBack(got []delivery) {
+	for _, h := range r.held.take(r, got) {
+		go r.held.do(func() { r.conclude(&ending{of: h, tell: outcome{kind: resultDeferred, reason: noPlace}}) })
+	}
+}
 
 // handle runs the handler for a task, unless there is no need for it any more. It
 // returns nothing when there is nothing to say either.

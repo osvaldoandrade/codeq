@@ -33,8 +33,11 @@ type holdings struct {
 	byID  map[string]*holding
 	early map[string]earlyCancel // by task ID
 
-	// busy counts the renewals and the reports that are under way. None begins once
-	// the holdings are closed.
+	// empty, if set, is closed as soon as byID is empty.
+	empty chan struct{}
+
+	// busy counts what do has begun and is not done with. Nothing begins once the
+	// holdings are closed.
 	busy   sync.WaitGroup
 	closed bool
 }
@@ -97,6 +100,25 @@ func (hs *holdings) forget(h *holding) {
 	defer hs.mu.Unlock()
 	if hs.byID[h.task.ID] == h {
 		delete(hs.byID, h.task.ID)
+	}
+	hs.checkEmpty()
+}
+
+// none returns a channel that is closed as soon as the worker holds no task.
+func (hs *holdings) none() <-chan struct{} {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	empty := make(chan struct{})
+	hs.empty = empty
+	hs.checkEmpty()
+	return empty
+}
+
+// checkEmpty is called with the lock held.
+func (hs *holdings) checkEmpty() {
+	if hs.empty != nil && len(hs.byID) == 0 {
+		close(hs.empty)
+		hs.empty = nil
 	}
 }
 

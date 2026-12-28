@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 	"github.com/osvaldoandrade/codeq/pkg/internal/remote"
@@ -196,7 +197,7 @@ func TestADrain(t *testing.T) {
 
 // A task that comes late, on the last stream, takes a place for which the next stream has a
 // Ready already. That Ready is for the place that is free next. When a task comes for it
-// before that, the task goes back.
+// before that, the task goes back, and once more when the answer to that is lost.
 func TestATaskThatTakesThePlaceOfAnother(t *testing.T) {
 	for name, tooEarly := range map[string]bool{"and is done before the other comes": false, "when the other comes": true} {
 		t.Run(name, func(t *testing.T) {
@@ -211,14 +212,17 @@ func TestATaskThatTakesThePlaceOfAnother(t *testing.T) {
 				synctest.Wait()
 				if tooEarly {
 					next.hand("other")
-					event, _ := next.about("other")
-					if back := event.GetDefer(); back.GetDelaySeconds() != 0 || !strings.Contains(back.GetReason(), "no place") {
-						t.Errorf("the worker said %v, want the task back", event)
+					first, _ := next.told("other")
+					next.end(codes.Unavailable, nil)
+					last := st.node(1).open()
+					again, _ := last.about("other")
+					if back := first.GetDefer(); back.GetDelaySeconds() != 0 || !strings.Contains(back.GetReason(), "no place") || !proto.Equal(first, again) {
+						t.Errorf("the worker said %v and then %v, want the task back", first, again)
 					}
-					if _, readys := next.about("late"); readys == 0 {
-						next.ready(1)
+					if _, readys := last.about("late"); readys == 0 {
+						last.ready(1)
 					}
-					next.Quiet(time.Minute)
+					last.Quiet(time.Minute)
 					return
 				}
 				if _, readys := next.about("late"); readys > 0 {

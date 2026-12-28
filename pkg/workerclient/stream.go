@@ -25,7 +25,9 @@ type overStream struct {
 	log    *slog.Logger
 	outage *outage
 	held   *holdings
-	ready  *workerv1.Ready
+	// giveBack takes the tasks that no place waits for.
+	giveBack func([]delivery)
+	ready    *workerv1.Ready
 	// alone says that the server has refused results that came together.
 	alone atomic.Bool
 
@@ -50,7 +52,7 @@ type claimed struct {
 
 func newOverStream(r *run, server *remote.Remote) *overStream {
 	t := &overStream{
-		cfg: r.cfg, timing: r.timing, log: r.log, outage: &r.outage, held: &r.held,
+		cfg: r.cfg, timing: r.timing, log: r.log, outage: &r.outage, held: &r.held, giveBack: r.giveBack,
 		ready:  &workerv1.Ready{Commands: r.cfg.Commands, LeaseSeconds: wireInt32(r.cfg.LeaseSeconds), Count: wireInt32(r.cfg.BatchSize)},
 		readys: map[*link]int{}, drained: make(chan struct{}),
 	}
@@ -200,29 +202,31 @@ func (t *overStream) failed(l *link, e *workerv1.ServerError) {
 	t.log.Warn("workerclient: the server reports a failure", "addr", l.Node, "err", err)
 }
 
-// assign hands the answer to a Ready to the place that has waited longest. It does not
-// matter which one it is: the Readys of a worker are all the same. When none waits, a task
-// goes back at once.
+// assign finds a place for the tasks with which the server answers a Ready. When none
+// waits, they go back.
 func (t *overStream) assign(l *link, tasks []*workerv1.Task, err error) {
 	got := claimed{err: err}
 	for _, task := range tasks {
 		got.tasks = append(got.tasks, deliveryOf(taskOnStream(task), claimedOnStream(task)))
 	}
+	if !t.answered(l, got) {
+		t.giveBack(got.tasks)
+	}
+}
+
+// answered hands the answer to a Ready to the place that has waited longest, and reports
+// whether one waits. It does not matter which one it is: the Readys of a worker are all
+// the same.
+func (t *overStream) answered(l *link, got claimed) bool {
 	t.Lock()
 	defer t.Unlock()
 	t.readys[l]--
-	if len(t.waiting) > 0 {
-		t.waiting[0] <- got
-		t.waiting = t.waiting[1:]
-		return
+	if len(t.waiting) == 0 {
+		return false
 	}
-	for _, d := range got.tasks {
-		t.Go(func() {
-			if err := t.settle(t.Life(), d.task.ID, outcome{kind: resultDeferred, reason: "the worker had no place for it any more"}); err != nil {
-				t.log.Debug("workerclient: a task comes back when its lease is over", "taskId", d.task.ID, "err", err)
-			}
-		})
-	}
+	t.waiting[0] <- got
+	t.waiting = t.waiting[1:]
+	return true
 }
 
 // call sends a message about a task and returns the answer.
