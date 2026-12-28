@@ -426,6 +426,7 @@ func mustDecode(t *testing.T, db *DB, id string) *domain.Task {
 // lie below the prefix of other queues. To purge those leaves them where they
 // are, whatever the commands and the tenants are called.
 func TestPurgeTakesOnlyItsOwnEntries(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, repo, queues := awkwardStore(t)
 	purged := func(i int) bool { return i%2 == 0 }

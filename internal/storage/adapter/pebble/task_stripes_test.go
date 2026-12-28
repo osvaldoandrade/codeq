@@ -456,6 +456,7 @@ func (f *changeFixture) describe(t *testing.T, task changed) string {
 // the store keeps the finished index and the attempt logs, and while it does not
 // yet, and also where every queue has a dead-letter topic.
 func TestTwoChangesOfATaskEndLikeOneAfterTheOther(t *testing.T) {
+	t.Parallel()
 	t.Run("as v0.6.0 stores tasks", func(t *testing.T) { testTwoChangesOfATask(t, newChangeFixture(t)) })
 	t.Run("with the finished index", func(t *testing.T) {
 		f := newFinishFixture(t)
@@ -482,6 +483,7 @@ func deadLettersOf(cmd domain.Command) domain.Command { return cmd + "-dlq" }
 
 func testTwoChangesOfATask(t *testing.T, f *changeFixture) {
 	t.Helper()
+	t.Parallel()
 	for _, from := range taskStates {
 		t.Run(from.name, func(t *testing.T) {
 			// run brings a new task into the state and changes it twice.

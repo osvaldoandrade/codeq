@@ -66,6 +66,7 @@ func readAs(e queuekey.Entry) written {
 // TestEveryKeyIsReadBackToWhatItWasWrittenFor: whatever the command and the
 // tenant are called, and whatever the raw bytes of a sequence or a score spell.
 func TestEveryKeyIsReadBackToWhatItWasWrittenFor(t *testing.T) {
+	t.Parallel()
 	spells := func(text string) uint64 { return binary.BigEndian.Uint64([]byte(text)) }
 	sequences := []uint64{0, 1, '/', spells("\x00\x00\x00\x00/dlq"), spells("////////"), spells("acme/dlq"), spells("a/ab/dlq"), spells("_/inprog"), math.MaxUint64}
 	scores := []uint64{0, uint64(time.Now().Unix()), spells("\x00\x00\x00\x00/dlq"), spells("\x00\x00\x00\x01/dlq"), 253402300799} // the last second of the year 9999
@@ -197,6 +198,7 @@ func awkwardStore(t *testing.T) (*DB, *TaskRepository, []queueFixture) {
 // and the leases of every queue are found again when a server starts and when
 // it becomes the leader, and the sequence goes on where it was.
 func TestQueuesAreFoundAgainWhateverTheirNames(t *testing.T) {
+	t.Parallel()
 	db, _, queues := awkwardStore(t)
 	last := db.seq.Load()
 	if err := db.recoverSeq(); err != nil || db.seq.Load() != last {
@@ -251,6 +253,7 @@ func TestAWaitingClaimIsWokenPastOtherQueues(t *testing.T) {
 // TestAQueueTouchesOnlyItsOwnEntries: what is done to one queue neither counts
 // nor shows nor removes an entry of a queue whose keys lie below its prefix.
 func TestAQueueTouchesOnlyItsOwnEntries(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, repo, queues := awkwardStore(t)
 	expectAll := func(when string) {
@@ -309,6 +312,7 @@ func TestAQueueTouchesOnlyItsOwnEntries(t *testing.T) {
 // TestQueueListShowsEveryQueueOfATenant: the list of a tenant has its queues
 // under every name, and nothing of another tenant.
 func TestQueueListShowsEveryQueueOfATenant(t *testing.T) {
+	t.Parallel()
 	_, repo, queues := awkwardStore(t)
 	want, all := map[string]map[string]int64{}, map[string]int64{}
 	for _, q := range queues {
@@ -409,6 +413,7 @@ func TestQueueListLearnsOfOldCommandsAgain(t *testing.T) {
 // A task that a worker takes and gives back while somebody counts is in one queue
 // all the time, never in none and never in two.
 func TestAMovingTaskIsCountedOnce(t *testing.T) {
+	t.Parallel()
 	for _, cmd := range []domain.Command{"MOVES", "jobs/moves"} {
 		f := newCountFixture(t)
 		f.enqueue(t, cmd, 5)
