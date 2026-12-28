@@ -64,7 +64,8 @@ func (rt *pebbleRuntime) newReadiness(groups []RaftGroupStatus) *readiness.State
 	checks := []readiness.Check{{Name: checkStorage, Run: storageCheck(shards)}}
 	if rt.cfg.Raft.Enabled {
 		checks = append(checks,
-			readiness.Check{Name: checkMembership, Run: func(context.Context) error { return rt.checkServing() }},
+			// Its reasons name nodes, as GET /version does, and nothing else.
+			readiness.Check{Name: checkMembership, Run: func(context.Context) error { return rt.checkServing() }, Public: true},
 			readiness.Check{Name: checkRaft, Run: raftCheck(groups)})
 	}
 	return readiness.New(rt.logger, checks...)

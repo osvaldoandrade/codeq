@@ -627,7 +627,7 @@ func TestANewMemberServesOnceItsStoreIsThere(t *testing.T) {
 			t.Errorf("group %d of a node with a store that is behind: %s at %+v", i, g.Standing(), at)
 		}
 	}
-	waitReadiness(t, n.server.URL, "/readyz", http.StatusServiceUnavailable, bodyNotServing)
+	waitReadiness(t, n.server.URL, "/readyz", http.StatusServiceUnavailable, bodyNoMember(&membership.NotServingError{Standing: membership.NonVoter}, true))
 
 	store.Open()
 	c.add(c.nodes[0], n)

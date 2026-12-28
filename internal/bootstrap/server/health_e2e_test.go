@@ -22,9 +22,19 @@ const (
 	bodyStorageFailed  = `{"checks":[{"name":"storage","status":"failed"}],"error":"not_ready","message":"the node cannot serve its role now","status":"unavailable"}`
 	bodyReadyRaft      = `{"status":"ok","checks":[{"name":"storage","status":"ok"},{"name":"membership","status":"ok"},{"name":"raft","status":"ok"}]}`
 	bodyRaftLeaderLost = `{"checks":[{"name":"storage","status":"ok"},{"name":"membership","status":"ok"},{"name":"raft","status":"failed"}],"error":"not_ready","message":"the node cannot serve its role now","status":"unavailable"}`
-	bodyNotServing     = `{"checks":[{"name":"storage","status":"ok"},{"name":"membership","status":"failed"},{"name":"raft","status":"ok"}],"error":"not_ready","message":"the node cannot serve its role now","status":"unavailable"}`
-	bodyNoMember       = `{"checks":[{"name":"storage","status":"ok"},{"name":"membership","status":"failed"},{"name":"raft","status":"failed"}],"error":"not_ready","message":"the node cannot serve its role now","status":"unavailable"}`
 )
+
+// bodyNoMember is the answer of /readyz on a node that is no member for a reason, and
+// knows a leader or not.
+func bodyNoMember(reason error, leader bool) string {
+	raft := "failed"
+	if leader {
+		raft = "ok"
+	}
+	why, _ := json.Marshal(reason.Error())
+	return `{"checks":[{"name":"storage","status":"ok"},{"name":"membership","status":"failed","reason":` + string(why) +
+		`},{"name":"raft","status":"` + raft + `"}],"error":"not_ready","message":"the node cannot serve its role now","status":"unavailable"}`
+}
 
 // healthGet calls an endpoint the way a probe does: without a token. It reads
 // the body to its end and closes it, so the polling loops below reuse one

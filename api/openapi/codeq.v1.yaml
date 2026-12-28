@@ -5238,6 +5238,11 @@ components:
         status:
           type: string
           enum: [ok, failed, timeout]
+        reason:
+          description: |
+            Why the check `membership` has failed, for a person. The log has the
+            reason of the others.
+          type: string
     RaftReadiness:
       type: object
       required: [schemaVersion, selfId, numGroups, verifiedGroups]

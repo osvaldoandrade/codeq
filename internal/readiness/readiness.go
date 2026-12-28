@@ -7,6 +7,7 @@ package readiness
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -33,21 +34,25 @@ const (
 )
 
 // Check is one named condition of readiness. Run returns nil while the
-// condition holds. Its error is logged and never sent to the caller of a
-// probe, so it may name what a public answer must not.
+// condition holds. Its error is logged. Only a Public check has it sent to the
+// caller of a probe, so any other may name what a public answer must not.
 type Check struct {
-	Name string
-	Run  func(ctx context.Context) error
+	Name   string
+	Run    func(ctx context.Context) error
+	Public bool
 }
 
-// Result is the outcome of one check: ok, failed or timeout.
+// Result is the outcome of one check: ok, failed or timeout. Reason says why a
+// Public check has failed.
 type Result struct {
 	Name   string `json:"name"`
 	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // Report is the answer to a readiness probe. It names each check and its
-// result and holds no other data, so it is safe to serve unauthenticated.
+// result, and why a Public one has failed. It holds no other data, so it is safe
+// to serve unauthenticated.
 type Report struct {
 	// Status is ok, unavailable or draining.
 	Status string   `json:"status"`
@@ -114,11 +119,14 @@ func (s *State) Probe(ctx context.Context) Report {
 		case <-r.done:
 		case <-waiting.Done():
 		}
-		status := r.status()
-		if status != StatusOK {
+		result := Result{Name: s.checks[i].check.Name, Status: r.status()}
+		if result.Status == StatusFailed { // so the run is over
+			result.Reason = r.reason
+		}
+		if result.Status != StatusOK {
 			report.Status = StatusUnavailable
 		}
-		report.Checks[i] = Result{Name: s.checks[i].check.Name, Status: status}
+		report.Checks[i] = result
 	}
 	// Draining may have begun while the checks ran.
 	if s.draining.Load() {
@@ -141,10 +149,13 @@ type guarded struct {
 	logged string
 }
 
-// run is one execution of a check. result is set before done is closed.
+// run is one execution of a check. result and reason are set before done is
+// closed.
 type run struct {
 	done   chan struct{}
 	result string
+	// reason is why a Public check has failed.
+	reason string
 }
 
 // status reports how the run stands now, without waiting for it.
@@ -186,6 +197,9 @@ func (g *guarded) execute(r *run, timeout time.Duration) {
 		r.result = StatusTimeout
 	case err != nil:
 		r.result = StatusFailed
+		if panicked := (*PanicError)(nil); g.check.Public && !errors.As(err, &panicked) {
+			r.reason = err.Error()
+		}
 		g.note(StatusFailed, err, timeout)
 	default:
 		r.result = StatusOK
