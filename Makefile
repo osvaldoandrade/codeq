@@ -132,7 +132,7 @@ tenant-mutation: ## Mutation-test the tenant claim security boundary.
 .PHONY: test-integration
 test-integration: ## Run only the end-to-end packages (real HTTP, gRPC, Pebble and Raft).
 	$(GO) test -race -count=1 -timeout=25m \
-		./internal/bootstrap/server/... ./pkg/producerclient/... ./pkg/workerclient/...
+		./internal/bootstrap/server/... ./pkg/adminclient/... ./pkg/producerclient/... ./pkg/workerclient/... ./examples/...
 
 .PHONY: test-npm
 test-npm: ## Run the tests of the npm package (needs Node.js 18 or newer).
