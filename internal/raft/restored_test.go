@@ -159,6 +159,23 @@ func TestMembersOfARestoredNodeGetTheBackup(t *testing.T) {
 	first.awaitState(t, written(140))
 }
 
+// A shard that nobody has written to, before the backup or since, says that it holds
+// its log, on the restored node and on one that is added (docs/observability.md).
+func TestARestoredGroupWithoutAWriteLacksNothing(t *testing.T) {
+	network := &memoryNetwork{}
+	first, added := memberAt(t, network, 1, 1), memberAt(t, network, 2)
+	first.restore(t, state{})
+	first.start(t)
+	leaderOf(t, []*raftVoter{first})
+	added.start(t)
+	added.add(t, first)
+	for _, v := range []*raftVoter{first, added} {
+		wait.Until(t, wait.DefaultTimeout, v.cfg.SelfID+" to say that it holds its log", func() bool {
+			return v.GroupState().AppliedIndex > first.cfg.Since && v.caughtUp()
+		})
+	}
+}
+
 var errStopped = errors.New("the process has stopped")
 
 // stoppingSnapshots end the process at one step of a snapshot, as far as the
