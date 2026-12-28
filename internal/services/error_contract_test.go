@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -210,6 +211,37 @@ func TestBatchSubmitReturnsTheErrorThatStoppedEveryItem(t *testing.T) {
 		}
 		if !errors.Is(out[2].Err, domain.ErrTaskNotFound) {
 			t.Fatalf("%s: invalid item: %v, want its own error", name, out[2].Err)
+		}
+	}
+}
+
+// TestARefusedItemNeverAnswersForTheBatch: with any code but the three of a node
+// that failed, a batch that stored nothing has no error of its own. Of these three
+// leader_unavailable comes last, because it sends the whole batch to the leader.
+func TestARefusedItemNeverAnswersForTheBatch(t *testing.T) {
+	stores, items := claimedBatch(t, 2)
+	batch := func(first, second error) error {
+		repo := &failingResults{ResultRepository: stores.results, finish: map[string]error{items[0].TaskID: first, items[1].TaskID: second}}
+		out, err := NewResultsService(repo, nil, nil, slog.Default(), time.Now, time.UTC).BatchSubmit(context.Background(), items)
+		if len(out) != 2 || out[0].Err == nil || out[1].Err == nil {
+			t.Fatalf("items %+v; want both refused", out)
+		}
+		return err
+	}
+	ofTheNode := []string{domain.ErrInternal.Code, domain.ErrLeaderUnavailable.Code, domain.ErrOutcomeUnknown.Code}
+	for _, code := range domain.ErrorCodes() {
+		answer := ""
+		if slices.Contains(ofTheNode, code) {
+			answer = code
+		}
+		item := &domain.Error{Code: code, Message: "refused"}
+		if first, second := batch(item, domain.ErrCancelNotRequested), batch(domain.ErrCancelNotRequested, item); domain.CodeOf(first) != answer || domain.CodeOf(second) != answer {
+			t.Errorf("a batch with an item that got %s: %v, and %v in the other order; want %q", code, first, second, answer)
+		}
+	}
+	for _, stored := range []*domain.Error{domain.ErrInternal, domain.ErrOutcomeUnknown} {
+		if first, second := batch(stored, domain.ErrLeaderUnavailable), batch(domain.ErrLeaderUnavailable, stored); !errors.Is(first, stored) || !errors.Is(second, stored) {
+			t.Errorf("a batch with %s in one shard and no leader in another: %v, and %v in the other order; want %[1]s", stored.Code, first, second)
 		}
 	}
 }

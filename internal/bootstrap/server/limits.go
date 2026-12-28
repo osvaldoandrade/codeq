@@ -1,6 +1,8 @@
 package server
 
 import (
+	"time"
+
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -16,6 +18,19 @@ const (
 	// limits.maxBodyBytes, and minStreamMessageBytes what it has at least.
 	streamMessageFactor   = 4
 	minStreamMessageBytes = 1 << 20
+
+	// maxStreamsPerConnection, connectTimeout, silenceTimeout and answerTimeout
+	// bound a connection to a gRPC listener.
+	maxStreamsPerConnection = 1000
+	// connectTimeout is for the handshakes of TLS and of HTTP/2, which a server
+	// that stops waits for.
+	connectTimeout = 10 * time.Second
+	// The server sends a ping when nothing has come for silenceTimeout, and every
+	// gRPC library answers it by itself. Without an answer within answerTimeout the
+	// connection ends with its streams, and no Ready of a worker that has lost its
+	// network goes on claiming tasks.
+	silenceTimeout = 30 * time.Second
+	answerTimeout  = 10 * time.Second
 )
 
 // declaredLimits returns the limits the configuration declares, with the

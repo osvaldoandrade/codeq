@@ -176,6 +176,9 @@ arrives as the `code` of the ack ([errors](errors.md#streams)):
 - Both listeners receive messages of up to four times `maxBodyBytes`, and at
   least 1 MiB, so that a message somewhat over the limit is still answered. A
   larger one ends the stream with `RESOURCE_EXHAUSTED`.
+- A connection and a stream have [limits without a setting](#limits-without-a-setting)
+  as well. If you write a client, send `Hello` as soon as the stream is open. The
+  gRPC library answers the pings of the server.
 
 ## Command names
 
@@ -212,3 +215,7 @@ refused like any other create.
 | A requeue of a dead-letter queue | 1000 tasks per call | `400 invalid_request` |
 | `waitSeconds` of a claim and of a result | Longer waits end after 30 and 60 seconds | none |
 | `delaySeconds` of a nack or a defer | A longer delay is `backoffMaxSeconds`; the answer says which delay was applied | none |
+| `Hello`, the first message of a stream | Within 10 seconds | The stream ends with `DEADLINE_EXCEEDED` |
+| The streams of one connection | 1000 | The client waits until one of them ends, or uses another connection |
+| The handshakes of a connection to a stream listener | 10 seconds | The connection ends |
+| A connection to a stream listener from which nothing comes | After 30 seconds the server sends a ping, and waits 10 seconds for the answer | The connection ends, and its streams with it |

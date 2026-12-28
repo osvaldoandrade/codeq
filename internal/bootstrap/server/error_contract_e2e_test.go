@@ -142,6 +142,7 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 		},
 		"POST /v1/codeq/tasks/batch": {
 			{name: "no tasks", path: pathTasksBatch, token: admin, body: map[string]any{keyTasks: []any{}}, code: domain.ErrInvalidRequest},
+			{name: "one malformed item", path: pathTasksBatch, token: admin, body: map[string]any{keyTasks: []any{map[string]any{keyCommand: "c"}, 1}}, code: domain.ErrInvalidRequest},
 			{name: "reserved command", path: pathTasksBatch, token: producer, body: map[string]any{keyTasks: []any{map[string]any{keyCommand: "cf-reserved"}}}, code: domain.ErrEventTypeNotAllowed},
 		},
 		"POST /v1/codeq/tasks/:id/cancel": {
@@ -169,6 +170,7 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 		"POST /v1/codeq/tasks/:id/result":    s.leaseHolderRefusals(tasks, "result", map[string]any{keyStatus: statusCompleted, keyResult: okResult}),
 		"POST /v1/codeq/tasks/batch/results": {
 			{name: "no results", path: pathTasks + "/batch/results", token: worker, body: map[string]any{keyResults: []any{}}, code: domain.ErrInvalidRequest},
+			{name: "one malformed item", path: pathTasks + "/batch/results", token: worker, body: map[string]any{keyResults: []any{map[string]any{fwdTaskID: tasks.held, keyStatus: statusCompleted}, 1}}, code: domain.ErrInvalidRequest},
 		},
 		"POST /v1/codeq/workers/subscriptions": {
 			{name: "no callback", path: pathSubscriptions, token: worker, body: map[string]any{}, code: domain.ErrInvalidRequest},
