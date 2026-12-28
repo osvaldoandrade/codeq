@@ -46,6 +46,10 @@ tls:
 - A listener with a certificate takes no plaintext any more. Its clients have to
   change to `https://`, and so have the probes and whatever scrapes `/metrics`.
   Only Raft can take both [for a while](#move-a-running-cluster-to-tls).
+- A node of a cluster sends the clients of its [streams](../streams.md#in-a-cluster) to
+  the leader, by the host in `raft.peerHTTPAddrs`. The certificates of the streams have
+  to be good for these hosts, or for the ones that
+  [two settings](../../deploy/config/README.md#streams) name in their place.
 - Files that cannot be used stop the start: a missing one, one that is not PEM, a
   key that belongs to another certificate. The error names the setting and the
   file. An expired certificate does not stop it, because the server takes a new

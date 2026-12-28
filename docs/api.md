@@ -76,8 +76,7 @@ docker run --rm -e REDOCLY_TELEMETRY=off -v "$PWD:/spec" redocly/cli \
 - `GET /metrics`, which answers in the text format of Prometheus.
 - The routes under `/v1/codeq/admin/cluster/node`, which are the protocol between
   the nodes of a cluster. They can change in any release.
-- The gRPC streams for producers and workers. Their protocol is in
-  [`pkg/api`](../pkg/api).
+- [The gRPC streams](streams.md) for producers and workers.
 - The requests that the server sends: the result it posts to the `webhook` of a
   task.
 

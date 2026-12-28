@@ -26,7 +26,7 @@ The first column is the word that the [list of the pages](#page-by-page) uses.
 | Subject | What is true today |
 | --- | --- |
 | crash | With `fsyncOnCommit: false` a write is acknowledged before it is on the disk. A killed process loses what came after the last background sync, usually about 100 ms. In a cluster it takes a majority of the nodes at about the same time. `fsyncOnCommit: true` loses nothing that was acknowledged, with Raft too. [When an acknowledged write is on the disk](storage-safety.md#when-an-acknowledged-write-is-on-the-disk) names the default. |
-| streams | The gRPC streams are off until `producerStreamAddr` and `workerStreamAddr` are set. They are two services, usually on 9092 for producers and on 9091 for workers. A stream is not forwarded to the leader: on another node a create is refused with `leader_unavailable`, and a worker gets no task. The Go clients do not look for the leader. |
+| streams | The gRPC streams are off until `producerStreamAddr` and `workerStreamAddr` are set. They are two services, usually on 9092 for producers and on 9091 for workers. A stream is not forwarded to the leader: a node that leads no shard ends it with `not_leader` and says where the leader is ([in a cluster](streams.md#in-a-cluster)). |
 | lease | 300 seconds by default, not 60. The Go client sends no heartbeats, so a handler that runs longer than its lease is started a second time and its first result is refused. The leases of a batch all start with the claim, and the client sends the results after the last task. The lease has to cover the whole batch. |
 | ending | A task is `PENDING`, `IN_PROGRESS`, `COMPLETED`, `FAILED` or `CANCELLED`. A result `FAILED` is not retried: the task goes to the dead letters at once. A nack, a defer, an abandon or the end of a lease brings a task back. |
 | attempts | A claim counts an attempt, and nothing else does. After the end of a lease, or a nack with a delay, a task waits in `delayed` and not in `pending`. |
@@ -58,7 +58,7 @@ file without its lines, or to a document.
 | `internal/controllers` | `internal/server/http` |
 | `internal/middleware` | `internal/server/middleware` |
 | `internal/producer`, `internal/worker` | `internal/server/grpc/producer`, `internal/server/grpc/worker` |
-| `producerpb`, `workerpb` | `pkg/api/producerpb`, `pkg/api/workerpb` |
+| `producerpb`, `workerpb` | `codeq.producer.v1`, `codeq.worker.v1`, in `api/proto` ([what is different](streams.md#from-the-names-before-v090)) |
 | `internal/metrics`, `internal/tracing` | `internal/observability/metrics`, `internal/observability/tracing` |
 | the start of the server in `cmd/server/main.go` | `pkg/server/server.go` |
 | `pkg/persistence`, `internal/cluster`, `pkg/cluster` | gone |
@@ -66,6 +66,7 @@ file without its lines, or to a document.
 
 ## Subjects without a page
 
+- A client of the gRPC streams in another language than Go: [streams.md](streams.md).
 - Cancel a task: [README](../README.md#cancel-a-task).
 - Topics, with their retries and retention: [README](../README.md#queue-topic-administration).
 - Schedules: [schedules.md](schedules.md).

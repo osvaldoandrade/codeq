@@ -45,8 +45,8 @@ client of the worker, and a proxy on the way, have to wait for longer than
 A worker with many tasks keeps one gRPC connection open and gets them there,
 without a request for each. The server listens for streams when
 `workerStreamAddr` is set. In Go, `pkg/workerclient` does the work
-([Go SDK](../README.md#go-sdk)); for another language, generate a client from
-[`workerpb.proto`](../pkg/api/workerpb/workerpb.proto).
+([Go SDK](../README.md#go-sdk)). [The gRPC streams](streams.md) says how to write a
+client in another language.
 
 ## What takes the place of each field
 

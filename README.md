@@ -69,6 +69,7 @@ Ports and protocols:
   It is off until `producerStreamAddr` (`PRODUCER_STREAM_ADDR`) names the address.
 - `:9091` — worker gRPC bidirectional stream (`internal/server/grpc/worker/server.go`).
   It is off until `workerStreamAddr` (`WORKER_STREAM_ADDR`) names the address.
+  [docs/streams.md](docs/streams.md) describes both streams.
 - `:7000` — Raft transport, with `raft.enabled` only. With `raft.muxEnabled` the
   shards share the port, told apart by a 4-byte big-endian group-ID prefix
   (`internal/raft/mux_transport.go`). Without it each shard has a port of its own,
@@ -493,7 +494,7 @@ text for people:
 {"error": "task_not_in_progress", "message": "this task is not in progress"}
 ```
 
-The gRPC streams answer with the same codes, in the `code` field of each ack.
+The gRPC streams refuse with the same codes.
 [docs/errors.md](docs/errors.md) lists the codes, with their status and which
 requests are safe to send again.
 
@@ -994,8 +995,8 @@ leaves no record.
 
 For high-throughput producers and workers, use the gRPC streaming API — a
 long-lived bidirectional stream amortizes auth and pipelines acks. The
-[Go SDK](#go-sdk) has a client for each side, and the protocol is in the proto files
-under [`pkg/api`](pkg/api).
+[Go SDK](#go-sdk) has a client for each side, and [docs/streams.md](docs/streams.md)
+is for clients in other languages.
 
 ## Configuration
 
@@ -1152,6 +1153,7 @@ and topology, not throughput — measure each candidate on your own workload.
 
 ```text
 api/openapi/          the HTTP API as an OpenAPI 3.1 document
+api/proto/            the protocols of the gRPC streams
 cmd/                  thin entrypoints (codeq CLI, server)
 internal/             unexported packages
   bench/              throughput + latency benchmarks (source of truth for perf claims)
@@ -1261,7 +1263,8 @@ has 43 pages across six sections:
   harness.
 
 The reference of the HTTP API is an OpenAPI 3.1 document that the tests hold the
-server to: [docs/api.md](docs/api.md) says where to get it and how to read it.
+server to: [docs/api.md](docs/api.md) says where to get it and how to read it. The
+gRPC streams are in [docs/streams.md](docs/streams.md).
 
 The plan to 1.0 (features, their order and the exit criteria) is in
 [docs/roadmap-1.0.md](docs/roadmap-1.0.md). Design decisions are recorded as

@@ -67,7 +67,7 @@ may add codes.
 
 | Answer | Send it again? |
 |---|---|
-| `leader_unavailable`, `not_leader`, `auth_unavailable`, `rate_limited`, `queue_full`, `storage_capacity`, `absolute_expiry_capacity` | Yes, any request, after the seconds in `Retry-After`. Nothing was written. After `not_leader` another node can take it at once ([streams](#streams)). |
+| `leader_unavailable`, `not_leader`, `auth_unavailable`, `rate_limited`, `queue_full`, `storage_capacity`, `absolute_expiry_capacity` | Yes, any request, after the seconds in `Retry-After`, or in `retry_after` on a [stream](#streams). Nothing was written. After `not_leader` another node can take it at once. |
 | `member_not_ready` | Yes, the same request, after the seconds in `Retry-After`. It goes on where the last one stopped. |
 | `outcome_unknown`, `leader_forward_timeout`, `leader_forward_interrupted` | The request may or may not have been applied. Send a create again only with the same `taskId` or `idempotencyKey`, which gives back the task if it exists. Every [run of a schedule](schedules.md#run-now) creates a task, so look for that task first. Any other request is safe to send again. These answers have no `Retry-After`. |
 | `internal` | It may help, with the same care as for an unknown outcome. |
@@ -143,37 +143,46 @@ that it still leads. Nothing was written for that item.
 
 ## Streams
 
-The producer and the worker stream use the same codes. `CreateAck`,
-`ResultAck`, `HeartbeatAck`, `NackAck`, `DeferAck` and `AbandonAck` have a
-`code` when `ok` is false. `error_message` holds `<code>: <message>`, for
-clients that predate the field. A failure that belongs to no ack, such as a
-refused `Ready`, arrives as a `ServerError` with the same `code`.
+[The streams](streams.md) use the same codes. When the server does not do what a message
+asks for, its answer has a `Refusal`:
 
-The server forgets a `Ready` that it refuses. After `invalid_request`,
-`event_type_not_allowed` and `forbidden` the next one would be refused as well.
-After any other code the worker sends another one, or it gets no more tasks. Wait
-a little before that, and longer each time: a node that does not lead answers
-`leader_unavailable` for as long as another one does. The Go client does all of
-this.
+- `code` is a code from the table above, and `message` says the same in words.
+- `retry_after` is how long to wait before the same message can succeed, like
+  `Retry-After` over HTTP. It is there when nothing was written and the reason passes by
+  itself.
 
-A node that stops, or was removed from its cluster, sends a `Drain` once on every
-stream. When it stops, the producers get it after the last worker has left. The node
-gives a worker no more tasks then, and answers no `Ready`. It takes and
-answers everything else, so finish what you have, close your side of the stream when
-the last ack has come, and open another one, which goes to another node behind a load
-balancer. The node ends the stream when nothing is open any more, and at the latest
-after `grace_seconds`. The Go clients leave by themselves, see [below](#go).
+The refusal is in the `refusal` of the ack, whose `ok` is false then, in the
+`ReadyRefused` that answers a `Ready`, or in a `ServerError` when the failure belongs to
+no message of the client.
 
-A stream has no `Retry-After`. The message of a create that was refused with
-`rate_limited` has the seconds to wait. After `queue_full` wait five seconds, as
-over HTTP.
+The server forgets a `Ready` that it refuses. A worker sends another one when
+`retry_after` is over, or it gets no more tasks. Without a `retry_after`, wait a little,
+and longer each time. After `invalid_request`, `event_type_not_allowed` and `forbidden`
+the next one is refused as well, so the worker needs another setting or another token.
 
-The stream itself ends with a gRPC status and no code: `UNAUTHENTICATED` or
-`PERMISSION_DENIED` when `Hello` was refused, `UNAVAILABLE` when the token
-could not be checked or the node has ended the stream after a `Drain`,
-`DEADLINE_EXCEEDED` when `Hello` did not come in time, and
-`RESOURCE_EXHAUSTED` when a message was larger than the listener accepts (see
-[limits](limits.md#on-the-streams)).
+When the server ends a stream, the client gets a gRPC status with the same `Refusal` in
+its details:
+
+| Status | Code | What it means |
+|---|---|---|
+| `UNAUTHENTICATED` | `unauthorized` | The token is missing or not valid. Get another one |
+| `PERMISSION_DENIED` | `forbidden`, `route_not_allowed` | The token is valid and does not allow the stream. The text says what is missing. Another token of the same kind does not help |
+| `INVALID_ARGUMENT` | `invalid_request` | The `worker_id` is not a name that the server takes |
+| `FAILED_PRECONDITION` | `invalid_request` | The first message was not `Hello` |
+| `DEADLINE_EXCEEDED` | `invalid_request` | `Hello` did not come within 10 seconds. The same `Hello` can succeed on another stream |
+| `UNAVAILABLE` | `not_leader` | The node leads no shard. The `ServerError` before the end says where the leader is ([in a cluster](streams.md#in-a-cluster)) |
+| `UNAVAILABLE` | `auth_unavailable` | The server cannot check the token now. Wait for `retry_after` |
+| `RESOURCE_EXHAUSTED` | none | A message was larger than the listener takes ([limits](limits.md#on-the-streams)). Send smaller ones |
+| `UNAVAILABLE` | none | The node has ended the stream after a `Drain`, it is no member of its cluster, or it is gone. Connect again, to another node if there is one, and wait longer each time |
+| Any other | none | The connection is broken. Do the same |
+
+A node that stops, or was removed from its cluster, tells the client with a `Drain` first.
+[In a cluster](streams.md#in-a-cluster) says what the client does then.
+
+A client that uses the names from before v0.9.0 gets the code and the text of a refusal
+in other fields, and no `retry_after`
+([what is different](streams.md#from-the-names-before-v090)). With `rate_limited` the
+text has the seconds to wait. After `queue_full` it waits five seconds.
 
 ## Go
 
