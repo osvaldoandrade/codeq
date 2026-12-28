@@ -860,11 +860,17 @@ func (x *DeadLetter) GetPath() []string {
 }
 
 // Hello is the first message of every stream, and only the first. The server
-// checks the token and answers with a HelloAck. When it refuses the token it ends
-// the stream with the status UNAUTHENTICATED or PERMISSION_DENIED, and with
-// UNAVAILABLE when it cannot check it at the moment. It ends a stream without a
-// Hello after ten seconds, with DEADLINE_EXCEEDED. That status is about the time
-// and not about the message: the same Hello can succeed on another stream.
+// checks the token and answers with a HelloAck, or it ends the stream:
+//
+//   - with UNAUTHENTICATED when the token is not valid;
+//   - with PERMISSION_DENIED when it is valid and does not allow a worker stream,
+//     for example because it has no eventTypes or no scope, or no subject while
+//     worker_id is empty. The message says what it lacks. Another token of the same
+//     kind does not help;
+//   - with UNAVAILABLE when the server cannot check it at the moment;
+//   - with DEADLINE_EXCEEDED when no Hello has come for ten seconds. That is about
+//     the time and not about the message: the same Hello can succeed on another
+//     stream.
 type Hello struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Token string                 `protobuf:"bytes,1,opt,name=token,proto3" json:"token,omitempty"`

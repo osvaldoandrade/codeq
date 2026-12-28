@@ -8,6 +8,7 @@
 package worker
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -501,7 +502,7 @@ func (s *Server) identify(ctx context.Context, hello *workerv1.Hello, old bool) 
 	}
 	claims, err := s.authenticate(ctx, hello.GetToken())
 	if err != nil {
-		return holder{}, nil, ending.Token(err, streamRoute)
+		return holder{}, nil, refusedToken(err, old)
 	}
 	workerID, err := nameOf(hello, claims.Subject, old)
 	if err != nil {
@@ -512,6 +513,18 @@ func (s *Server) identify(ctx context.Context, hello *workerv1.Hello, old bool) 
 		return holder{}, nil, ending.Because(codes.PermissionDenied, domain.ErrForbidden.Withf("invalid tenant claims"))
 	}
 	return holder{tenantID: tenantID, workerID: workerID}, claims, nil
+}
+
+// refusedToken returns the error that ends a stream for its token. A valid token that is
+// no worker's is forbidden in v1, as on the worker routes, and the client is told what it
+// lacks: another token of the same kind would not help. A client of before v0.9.0 is told
+// what it has always been told, that the token is not valid.
+func refusedToken(err error, old bool) error {
+	var lacks notAWorkerError
+	if !old && errors.As(err, &lacks) {
+		return ending.Because(codes.PermissionDenied, domain.ErrForbidden.Withf("%s", lacks))
+	}
+	return ending.Token(err, streamRoute)
 }
 
 // nameOf returns the name under which the worker holds its leases: the one in hello,
@@ -532,7 +545,11 @@ func nameOf(hello *workerv1.Hello, subject string, old bool) (string, error) {
 	// A lease belongs to a worker inside a tenant (ADR 0018 rule 2), so a
 	// session acts for a worker that has a name.
 	if strings.TrimSpace(name) == "" {
-		return "", ending.Because(codes.Unauthenticated, domain.ErrUnauthorized.Withf("a worker token must name its subject, or Hello its worker_id"))
+		status, reason := codes.PermissionDenied, domain.ErrForbidden
+		if old {
+			status, reason = codes.Unauthenticated, domain.ErrUnauthorized
+		}
+		return "", ending.Because(status, reason.Withf("a worker token must name its subject, or Hello its worker_id"))
 	}
 	return name, nil
 }
@@ -832,18 +849,32 @@ func (s *Server) workerFromProducer(ctx context.Context, token string, workerErr
 	if authclaims.IsWorker(claims) {
 		return claims, nil
 	}
-	return nil, workerErr
+	// The token is valid, so the refusal is about what it lacks, unless the worker
+	// validator could not decide about it.
+	return nil, auth.PreferUnavailable(cmp.Or(validateWorkerClaims(claims), error(errNoWorkerScope)), workerErr)
 }
 
+// notAWorkerError refuses a token that is valid and lacks what makes a worker. The client
+// gets this text, and no other one about a token, because a validator may have written it.
+type notAWorkerError string
+
+func (e notAWorkerError) Error() string { return string(e) }
+
+// The worker routes say the same.
+const (
+	errNoEventTypes  = notAWorkerError("the token has no eventTypes")
+	errNoScope       = notAWorkerError("the token has no scope")
+	errNoWorkerScope = notAWorkerError("the token has no worker scope")
+)
+
 func validateWorkerClaims(claims *auth.Claims) error {
-	if claims == nil {
+	switch {
+	case claims == nil:
 		return errors.New("missing claims")
-	}
-	if commandgrant.None(claims.EventTypes) {
-		return errors.New("missing eventTypes")
-	}
-	if len(claims.Scopes) == 0 {
-		return errors.New("missing scope")
+	case commandgrant.None(claims.EventTypes):
+		return errNoEventTypes
+	case len(claims.Scopes) == 0:
+		return errNoScope
 	}
 	return nil
 }

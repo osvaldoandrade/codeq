@@ -68,11 +68,11 @@ func TestTheStreamTakesTheTokensTheWorkerRoutesTake(t *testing.T) {
 		"a reserved command in the grant":    {claims: producerClaims(workerScopes, []string{reserved}), command: reserved},
 		"a command outside the grant":        {claims: producerClaims(workerScopes, []string{render}), command: export, code: "event_type_not_allowed"},
 		"a grant without the scope to claim": {claims: producerClaims([]string{auth.ScopeNack}, []string{render}), command: render, code: "forbidden"},
-		"a producer":                         {claims: producerClaims(nil, nil), command: render, ends: codes.Unauthenticated},
-		"the producer of a reserved command": {claims: producerClaims(nil, []string{reserved}), command: reserved, ends: codes.Unauthenticated},
-		"no worker scope":                    {claims: producerClaims([]string{auth.ScopeAdmin}, []string{render}), command: render, ends: codes.Unauthenticated},
-		"no grant":                           {claims: producerClaims(workerScopes, nil), command: render, ends: codes.Unauthenticated},
-		"a grant of blank entries":           {claims: producerClaims(workerScopes, []string{"", " "}), command: render, ends: codes.Unauthenticated},
+		"a producer":                         {claims: producerClaims(nil, nil), command: render, ends: codes.PermissionDenied},
+		"the producer of a reserved command": {claims: producerClaims(nil, []string{reserved}), command: reserved, ends: codes.PermissionDenied},
+		"no worker scope":                    {claims: producerClaims([]string{auth.ScopeAdmin}, []string{render}), command: render, ends: codes.PermissionDenied},
+		"no grant":                           {claims: producerClaims(workerScopes, nil), command: render, ends: codes.PermissionDenied},
+		"a grant of blank entries":           {claims: producerClaims(workerScopes, []string{"", " "}), command: render, ends: codes.PermissionDenied},
 		"a blank entry next to a command":    {claims: producerClaims(workerScopes, []string{" ", render}), command: render},
 		"a binding":                          {claims: binding, command: render, ends: codes.PermissionDenied},
 		"a topic controller":                 {claims: controller, command: render, ends: codes.PermissionDenied},
@@ -97,13 +97,54 @@ func TestTheStreamTakesTheTokensTheWorkerRoutesTake(t *testing.T) {
 		ends   codes.Code
 	}{
 		"a topic controller":              {controller, codes.PermissionDenied},
-		"no grant":                        {producerClaims(workerScopes, nil), codes.Unauthenticated},
-		"a grant of blank entries":        {producerClaims(workerScopes, []string{"", " "}), codes.Unauthenticated},
+		"no grant":                        {producerClaims(workerScopes, nil), codes.PermissionDenied},
+		"a grant of blank entries":        {producerClaims(workerScopes, []string{"", " "}), codes.PermissionDenied},
 		"a blank entry next to a command": {producerClaims(workerScopes, []string{" ", render}), codes.OK},
 	} {
 		if _, err := open(t, mapValidator{tokenOfTest: tc.claims}, nil, render); status.Code(err) != tc.ends {
 			t.Errorf("%s, accepted by the worker validator: %v, want %s", name, err, tc.ends)
 		}
+	}
+}
+
+// TestAWorkerIsToldWhatItsTokenLacks: a valid token that is no worker's is forbidden,
+// whichever validator has accepted it, and a new one of the same kind would be too. The
+// service with the old name goes on saying that the token is not valid.
+func TestAWorkerIsToldWhatItsTokenLacks(t *testing.T) {
+	claim, grant := []string{auth.ScopeClaim}, []string{"render"}
+	anotherScope := producerClaims([]string{auth.ScopeAdmin}, grant)
+	accepted := func(claims *auth.Claims) mapValidator { return mapValidator{tokenOfTest: claims} }
+	for name, tc := range map[string]struct {
+		worker mapValidator
+		// producer is nil for a server without one.
+		producer auth.Validator
+		lacks    error
+	}{
+		"no grant":                                    {accepted(producerClaims(claim, nil)), nil, errNoEventTypes},
+		"no grant, refused as a producer's":           {accepted(producerClaims(claim, nil)), mapValidator{}, errNoEventTypes},
+		"no grant, a producer's":                      {nil, accepted(producerClaims(claim, nil)), errNoEventTypes},
+		"no grant, for both":                          {accepted(producerClaims(claim, nil)), accepted(producerClaims(claim, nil)), errNoEventTypes},
+		"a blank grant, a producer's":                 {nil, accepted(producerClaims(claim, []string{" "})), errNoEventTypes},
+		"nothing at all, a producer's":                {nil, accepted(producerClaims(nil, nil)), errNoEventTypes},
+		"no scope":                                    {accepted(producerClaims(nil, grant)), nil, errNoScope},
+		"no scope, a producer's":                      {nil, accepted(producerClaims(nil, grant)), errNoScope},
+		"another scope, a producer's":                 {nil, accepted(anotherScope), errNoWorkerScope},
+		"no grant, and as a producer's another scope": {accepted(producerClaims(claim, nil)), accepted(anotherScope), errNoWorkerScope},
+	} {
+		srv := &Server{Validator: tc.worker, ProducerValidator: tc.producer}
+		want := session{ends: codes.PermissionDenied, refusal: domain.ErrForbidden.Code, text: tc.lacks.Error()}
+		if got := hello(srv, "", false); got != want {
+			t.Errorf("%s: %+v, want %+v", name, got, want)
+		}
+		want = session{ends: codes.Unauthenticated, refusal: domain.ErrUnauthorized.Code, text: "invalid token"}
+		if got := hello(srv, "", true); got != want {
+			t.Errorf("%s, on the old name: %+v, want %+v", name, got, want)
+		}
+	}
+	// A token of the worker validator opens the stream with any scope. What the scope does
+	// not cover is refused one by one.
+	if got := hello(&Server{Validator: accepted(anotherScope)}, "", false); got != (session{worker: anotherScope.Subject}) {
+		t.Errorf("a worker's token with another scope: %+v, want a session", got)
 	}
 }
 
@@ -155,8 +196,8 @@ func TestAReadyIsForWhatItRequestsOrWhatTheGrantNames(t *testing.T) {
 
 // session is what became of a Hello: whose the session is, or why there is none.
 type session struct {
-	worker, refusal string
-	ends            codes.Code
+	worker, refusal, text string
+	ends                  codes.Code
 }
 
 // hello opens a stream for a worker of this name, under the name of the service in v1
@@ -166,7 +207,7 @@ func hello(srv *Server, workerID string, old bool) session {
 		{Event: &workerv1.WorkerEvent_Hello{Hello: &workerv1.Hello{Token: tokenOfTest, WorkerId: workerID}}},
 	}}
 	end := status.Convert(srv.open(stream, old))
-	got := session{ends: end.Code()}
+	got := session{ends: end.Code(), text: end.Message()}
 	for _, detail := range end.Details() {
 		if why, ok := detail.(*workerv1.Refusal); ok {
 			got.refusal = why.GetCode()
@@ -186,8 +227,13 @@ func TestASessionActsForAWorkerWithAName(t *testing.T) {
 	const machine, key = "machine-7", "api-key-1"
 	longest := strings.Repeat("w", domain.MaxWorkerIDLength)
 	is := func(worker string) session { return session{worker: worker} }
-	nameless := session{ends: codes.Unauthenticated, refusal: domain.ErrUnauthorized.Code}
-	misnamed := session{ends: codes.InvalidArgument, refusal: domain.ErrInvalidRequest.Code}
+	noName := "a worker token must name its subject, or Hello its worker_id"
+	nameless := session{ends: codes.PermissionDenied, refusal: domain.ErrForbidden.Code, text: noName}
+	before := session{ends: codes.Unauthenticated, refusal: domain.ErrUnauthorized.Code, text: noName}
+	misnamed := session{
+		ends: codes.InvalidArgument, refusal: domain.ErrInvalidRequest.Code,
+		text: "invalid worker_id (use 1 to 255 printable ASCII characters, with no space at either end)",
+	}
 	for _, tc := range []struct {
 		subject, workerID string
 		v1, old           session
@@ -201,10 +247,10 @@ func TestASessionActsForAWorkerWithAName(t *testing.T) {
 		{key, "wörker", misnamed, is("wörker")},
 		{key, "  ", misnamed, is(key)},
 		{"clé", "", is("clé"), is("clé")},
-		{"", "", nameless, nameless},
-		{"", "  ", misnamed, nameless},
-		{" ", "", nameless, nameless},
-		{" ", "\t", misnamed, nameless},
+		{"", "", nameless, before},
+		{"", "  ", misnamed, before},
+		{" ", "", nameless, before},
+		{" ", "\t", misnamed, before},
 	} {
 		claims := producerClaims([]string{auth.ScopeClaim}, []string{"render"})
 		claims.Subject = tc.subject
@@ -223,7 +269,7 @@ func TestASessionActsForAWorkerWithAName(t *testing.T) {
 
 // Only a client with a token hears what is wrong with its name.
 func TestTheTokenIsCheckedBeforeTheNameOfTheWorker(t *testing.T) {
-	want := session{ends: codes.Unauthenticated, refusal: domain.ErrUnauthorized.Code}
+	want := session{ends: codes.Unauthenticated, refusal: domain.ErrUnauthorized.Code, text: "invalid token"}
 	if got := hello(&Server{Validator: mapValidator{}}, "wörker", false); got != want {
 		t.Errorf("a bad name with a bad token: %+v, want %+v", got, want)
 	}
