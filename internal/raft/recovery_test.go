@@ -370,14 +370,18 @@ func TestWhoWasAddedAgainDoesNotFollowTheLost(t *testing.T) {
 func TestWhoIsLeftWaitsForTheOthers(t *testing.T) {
 	voters := startVoters(t, 5, false)
 	write(t, voters, 1, 20)
-	first, second := voters[0], voters[1]
+	second := leaderOf(t, voters)
+	rest := second.others(voters)
+	first, lost := rest[0], rest[1:]
 	both := []*raftVoter{first, second}
 	for _, v := range both {
 		v.awaitState(t, written(20))
 	}
-	for _, v := range voters[2:] {
+	for _, v := range lost {
 		v.stop(t)
 	}
+	// The second one was the leader and is one until it misses its majority.
+	wait.Until(t, wait.DefaultTimeout, "the leader to give up", func() bool { return !second.leads() })
 	goOn := func(v *raftVoter) {
 		v.stop(t)
 		v.idle, v.cfg.Waiting = v.goOnWith(both...), true
