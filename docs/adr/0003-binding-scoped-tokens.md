@@ -159,8 +159,8 @@ in-process. No client ever receives 307.
   the leadership while it waits is forwarded with the rest of its
   `waitSeconds`, so its caller never waits longer than it asked.
 - **Timeout and ambiguous outcomes.** 10 s, or `waitSeconds` (capped at 30,
-  like the scheduler) + 10 s on `POST /tasks/claim`. The answer depends on
-  whether the leader can have received the whole request:
+  like the scheduler) + 10 s on `POST /tasks/claim` and its batch. The answer
+  depends on whether the leader can have received the whole request:
   - not sent (dial or TLS failure, connection refused, or the leader stopped
     reading before the transport accepted every request byte): 503
     `leader_unavailable` with `Retry-After: 1`, like no leader, loop and

@@ -238,6 +238,10 @@ or a delayed task is due, and with `204` when the time is up. On the worker
 stream a `Ready` waits for as long as the worker keeps its side of the stream
 open.
 
+`POST /v1/codeq/tasks/claim/batch` takes a `count` too, and answers with up to
+that many `tasks`. With `waitSeconds` it waits for a first one and then takes what
+is there.
+
 Report progress while holding the lease (any JSON value up to 64 KiB, kept
 across retries and returned by `GET /v1/codeq/tasks/<id>`):
 

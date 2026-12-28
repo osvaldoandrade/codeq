@@ -697,12 +697,15 @@ paths:
       tags: [workers]
       summary: Claim several tasks
       description: |
-        Claims up to `count` tasks, by the rules of a single claim. It does not
-        wait for them. It needs the scope `codeq:claim`.
+        Claims up to `count` tasks, by the rules of a single claim. It needs the
+        scope `codeq:claim`.
 
-        `204` means that there is nothing to claim. A claim that fails after it
-        got some tasks still answers `200` with those tasks, and says in `error`
-        and `message` why there are not more.
+        `204` means that there is nothing to claim. With `waitSeconds` the request
+        waits for a first task before it answers so. Once it has one, it takes what
+        else is there and does not wait for `count` tasks.
+
+        A claim that fails after it got some tasks still answers `200` with those
+        tasks, and says in `error` and `message` why there are not more.
       security:
         - worker: ['codeq:claim']
       requestBody:
@@ -713,7 +716,7 @@ paths:
             examples:
               ten:
                 summary: Up to ten tasks of two commands
-                value: {commands: [GENERATE_MASTER, SEND_INVOICE], count: 10, leaseSeconds: 120}
+                value: {commands: [GENERATE_MASTER, SEND_INVOICE], count: 10, leaseSeconds: 120, waitSeconds: 30}
       responses:
         '200':
           description: The tasks, which the worker now holds.
@@ -3824,6 +3827,10 @@ components:
           items: {type: string}
         leaseSeconds:
           description: How long the worker holds each task, as for a single claim.
+          type: integer
+          minimum: 0
+        waitSeconds:
+          description: How long the request waits for the first task, as for a single claim.
           type: integer
           minimum: 0
     ClaimedTasks:

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -464,6 +465,24 @@ func TestBatchClaimTask_NoTasks(t *testing.T) {
 	// gin's c.Status() sets the writer status without flushing to the recorder
 	if ctx.Writer.Status() != http.StatusNoContent {
 		t.Fatalf("expected 204, got %d", ctx.Writer.Status())
+	}
+}
+
+// The claim waits for a first task, and takes the others only if they are there.
+func TestBatchClaimTask_WaitsForTheFirstTaskOnly(t *testing.T) {
+	var waits []int
+	svc := &mockSchedulerService{
+		claimFunc: func(_ context.Context, _ string, _ []domain.Command, _ int, waitSeconds int, _ string) (*domain.Task, bool, error) {
+			waits = append(waits, waitSeconds)
+			return &domain.Task{ID: "task", Status: domain.StatusInProgress}, len(waits) < 3, nil
+		},
+	}
+	ctx, rec := newTestContext(t, jsonBody(t, map[string]any{"count": 5, "waitSeconds": 20}))
+	setWorkerClaims(ctx, "worker-1", []string{"GENERATE_MASTER"})
+	NewBatchClaimTaskController(svc, testLimits).Handle(ctx)
+
+	if want := []int{20, 0, 0}; rec.Code != http.StatusOK || !slices.Equal(waits, want) {
+		t.Fatalf("answered %d %s after claims that waited %v seconds, want %v", rec.Code, rec.Body.String(), waits, want)
 	}
 }
 
