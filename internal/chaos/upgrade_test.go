@@ -295,6 +295,34 @@ func (u *upgrade) leadFrom(binary string) bool {
 	return false
 }
 
+// refuses requires that a node that is down does not start with another binary on its
+// data directory, for the reason given.
+func (u *upgrade) refuses(id, binary, reason string) error {
+	n := u.cluster.nodes[id]
+	n.mark("start with %s, which has to refuse the data directory", binary)
+	own := n.binary
+	n.binary = binary
+	defer func() { n.binary = own }()
+	if err := n.start(); err != nil {
+		return err
+	}
+	n.mu.Lock()
+	exited := n.exited
+	n.mu.Unlock()
+	select {
+	case <-exited:
+	case <-time.After(startTimeout):
+		return fmt.Errorf("%s runs with the binary that has to refuse its data directory", id)
+	}
+	n.mu.Lock()
+	n.crash = nil // it is what this wants
+	n.mu.Unlock()
+	if said := u.cluster.LogTail(id, 20); !strings.Contains(said, reason) {
+		return fmt.Errorf("%s ends for another reason than %q\n%s", id, reason, said)
+	}
+	return nil
+}
+
 // phase runs the workload against the cluster as it is, until some time has
 // passed and workers have received a number of tasks. That tasks keep being
 // delivered in every state of an upgrade is half of what the scenarios are
@@ -370,12 +398,17 @@ func (u *upgrade) requireVersion(want clusterversion.Version) {
 // awaitVersion waits until every node is at the given cluster version and,
 // above version 0, names the same cluster.
 func (u *upgrade) awaitVersion(want clusterversion.Version) bool {
+	return u.awaitVersionOn(u.cluster.ids, want)
+}
+
+// awaitVersionOn is awaitVersion for some of the nodes.
+func (u *upgrade) awaitVersionOn(ids []string, want clusterversion.Version) bool {
 	started := time.Now()
 	last := map[string]clusterversion.Report{}
 	for time.Since(started) < raiseTimeout {
 		clusters := map[string]bool{}
 		there := 0
-		for _, id := range u.cluster.ids {
+		for _, id := range ids {
 			report, err := u.version(id)
 			if err != nil {
 				continue
@@ -386,8 +419,8 @@ func (u *upgrade) awaitVersion(want clusterversion.Version) bool {
 				there++
 			}
 		}
-		if there == len(u.cluster.ids) && len(clusters) == 1 {
-			u.t.Logf("cluster version %d on every node %s after the last step", want, time.Since(started).Round(time.Millisecond))
+		if there == len(ids) && len(clusters) == 1 {
+			u.t.Logf("cluster version %d on %s %s after the last step", want, strings.Join(ids, ", "), time.Since(started).Round(time.Millisecond))
 			return true
 		}
 		time.Sleep(200 * time.Millisecond)
@@ -612,6 +645,36 @@ func TestUpgrade_BackFromTheRaiseWithABackup(t *testing.T) {
 		}
 		if u.replace(node, u.current, envPin) && u.awaitVersion(clusterversion.Build().Max) && (u.ordered || u.createTheRest()) {
 			u.phase("the same node after another upgrade")
+		}
+	})
+}
+
+// A node loses its disk while the upgrade is half done. With this build it waits to be
+// added, and the commands for that need the next cluster version. The version rises
+// although the node waits. The previous release would take part at once, so it does not
+// start on the directory of a node that waits.
+func TestUpgrade_LoseDisk(t *testing.T) {
+	runUpgrade(t, []string{commandTick}, nil, func(u *upgrade) {
+		if u.start == 0 {
+			t.Logf("nobody can tell whether a cluster at version 0 was there before")
+			return
+		}
+		first, lost, last := u.cluster.ids[0], u.cluster.ids[1], u.cluster.ids[2]
+		if !u.replace(first, u.current) || !u.inject("kill", lost, true, func() error { return u.cluster.Kill(lost) }) {
+			return
+		}
+		u.cluster.nodes[lost].binary = u.current
+		if !u.inject("start-empty", lost, true, func() error { return u.cluster.StartEmpty(lost) }) || !u.settle("start-empty "+lost) ||
+			!u.replace(last, u.current) || !u.awaitVersionOn([]string{first, last}, clusterversion.Build().Max) {
+			return
+		}
+		if !u.inject("go back", lost, true, func() error {
+			return errors.Join(u.cluster.Kill(lost), u.refuses(lost, u.previous, "has data format 2"), u.cluster.StartOutside(lost))
+		}) || !u.settle("go back "+lost) {
+			return
+		}
+		if u.giveBack(lost) && u.awaitVersion(clusterversion.Build().Max) && u.createTheRest() {
+			u.phase("three new nodes, one of them with a new disk")
 		}
 	})
 }

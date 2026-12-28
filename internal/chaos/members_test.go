@@ -123,6 +123,12 @@ func (c *Cluster) StartEmpty(id string, env ...string) error {
 		return err
 	}
 	n.env = append(n.env, env...)
+	return c.StartOutside(id)
+}
+
+// StartOutside starts a node that is down, and returns once it waits to be added.
+func (c *Cluster) StartOutside(id string) error {
+	n := c.nodes[id]
 	if err := n.start(); err != nil {
 		return err
 	}
@@ -137,7 +143,7 @@ func (c *Cluster) StartEmpty(id string, env ...string) error {
 			return fmt.Errorf("%w\n%s", err, c.LogTail(id, 40))
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("%s does not wait to be added %s after an empty start: %s %s\n%s", id, startTimeout, got.body, got.reason(), c.LogTail(id, 40))
+			return fmt.Errorf("%s does not wait to be added %s after its start: %s %s\n%s", id, startTimeout, got.body, got.reason(), c.LogTail(id, 40))
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
