@@ -546,12 +546,7 @@ func (s *schedulerService) sendEndCallback(ctx context.Context, t *domain.Task) 
 	if s.callback == nil {
 		return
 	}
-	s.callback.Send(context.WithoutCancel(ctx), *t, domain.ResultRecord{
-		TaskID:      t.ID,
-		Status:      t.Status,
-		Error:       t.Error,
-		CompletedAt: s.now().In(s.tz),
-	})
+	s.callback.Send(context.WithoutCancel(ctx), *t, coretask.EndRecord(t))
 }
 
 func (s *schedulerService) GetTask(ctx context.Context, id string) (*domain.Task, error) {

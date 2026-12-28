@@ -720,11 +720,12 @@ a moment after the pause was answered. See
 Every task that fails is dead-lettered (`FAILED`), whatever failed it: its last
 delivery was nacked or its lease ran out, its worker submitted a result with
 the status `FAILED`, or it was nacked with `"retryable": false`. `error` says
-why, and `state=dlq` lists them all. An admin, or a token with
-`codeq:dlq:manage`, can put such a task back on its ready queue as a fresh run
-(no attempts, no deferrals, no error, no result), drain the whole dead-letter
-queue of a command, or delete a task no worker holds. The tenant comes from the
-token; a task of another tenant answers `404`.
+why, also in the answer of `GET /v1/codeq/tasks/<id>/result`, and `state=dlq`
+lists them all. An admin, or a token with `codeq:dlq:manage`, can put such a task
+back on its ready queue as a fresh run (no attempts, no deferrals, no error, no
+result), drain the whole dead-letter queue of a command, or delete a task no
+worker holds. The tenant comes from the token; a task of another tenant answers
+`404`.
 A dead letter is kept for 14 days, or for the `dlqRetentionSeconds` of its
 [topic](#queue-topic-administration).
 

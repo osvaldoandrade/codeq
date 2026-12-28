@@ -43,16 +43,21 @@ func (s *bindingSuite) withdraw(id, reason string) apiResult {
 }
 
 // expectEnd holds what the task id, its result and its callback say to status
-// and to the error text.
+// and to the error text. The result and the callback name the same time.
 func (s *bindingSuite) expectEnd(hooks *captureSink, id, status, text string) {
 	s.t.Helper()
 	result := s.call(http.MethodGet, pathTasks+"/"+id+"/result", staticProducerTok, nil)
 	s.expect(result, http.StatusOK, "", "read the result")
 	record, _ := result.body[keyResult].(map[string]any)
-	for what, got := range map[string]map[string]any{"task": s.read(id), "result": record, "callback": hooks.wait(s.t, id, wait.DefaultTimeout)} {
+	told := hooks.wait(s.t, id, wait.DefaultTimeout)
+	for what, got := range map[string]map[string]any{"task": s.read(id), "result": record, "callback": told} {
 		if said, _ := got[keyError].(string); got[keyStatus] != status || said != text {
 			s.t.Errorf("the %s says %v, want %s with the error %q", what, got, status, text)
 		}
+	}
+	const completedAt = "completedAt"
+	if record[completedAt] == nil || record[completedAt] != told[completedAt] {
+		s.t.Errorf("the task ended at %v by its result, and at %v by its callback", record[completedAt], told[completedAt])
 	}
 }
 

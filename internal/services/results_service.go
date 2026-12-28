@@ -32,7 +32,7 @@ type ResultsService interface {
 	// lease-holder operation and fails like the others: see
 	// SchedulerService.Heartbeat.
 	Submit(ctx context.Context, taskID string, req domain.SubmitResultRequest) (*domain.ResultRecord, error)
-	// Get returns a task and its result. A task without a result comes back
+	// Get returns a task and its result. A task that has none yet comes back
 	// with an error that has the code of domain.ErrNotFound.
 	Get(ctx context.Context, taskID string) (*domain.ResultRecord, *domain.Task, error)
 	// BatchSubmit answers for every item. It also returns an error when
@@ -277,9 +277,15 @@ func fitsDouble(value any) bool {
 	return true
 }
 
-// Get returns a task and its result.
+// Get returns a task and its result. A task that was dead-lettered without one,
+// because its last delivery came back or its lease ran out, will not get one, so
+// the result says how the task ended, like the callback does.
 func (s *resultsService) Get(ctx context.Context, taskID string) (*domain.ResultRecord, *domain.Task, error) {
 	task, res, err := s.repo.GetTaskAndResult(ctx, taskID)
+	if task != nil && task.Status == domain.StatusFailed && errors.Is(err, domain.ErrNotFound) {
+		end := coretask.EndRecord(task)
+		return &end, task, nil
+	}
 	if err != nil {
 		return nil, task, expiredIsUnknown(err)
 	}

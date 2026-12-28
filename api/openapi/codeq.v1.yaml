@@ -529,10 +529,12 @@ paths:
         Returns a finished task with its result. It needs the token of a producer
         or of a worker, and no scope.
 
+        A task can be dead-lettered without a result of its worker, because its
+        last attempt was given back or its lease ran out. The answer then says how
+        it ended: `FAILED`, the `error` and the time, as its webhook gets them.
+
         `404` means one of two things: the tenant has no such task
-        (`task_not_found`), or the task has no result (`not_found`). A task that
-        failed without a result, because its last attempt was given back or its
-        lease ran out, never gets one: read the task to see its `error`.
+        (`task_not_found`), or the task has not ended (`not_found`).
       security:
         - producer: []
         - worker: []
@@ -2259,7 +2261,7 @@ components:
     ResultNotFound:
       description: |
         - `task_not_found`: the tenant of the token has no such task.
-        - `not_found`: the task has no result.
+        - `not_found`: the task has no result yet.
       headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
       content:
         application/json:
@@ -3333,14 +3335,16 @@ components:
           type: object
           additionalProperties: true
         error:
-          description: The `error` that the worker submitted, or the reason of the cancel.
+          description: |
+            The `error` that the worker submitted, the reason of the cancel, or why
+            the task was dead-lettered.
           type: string
         artifacts:
           description: The files of the result, in the order the worker sent them.
           type: array
           items: {$ref: '#/components/schemas/Artifact'}
         completedAt:
-          description: When the result was submitted, or when the task was cancelled.
+          description: When the task ended, which is when its worker submitted the result if it did.
           type: string
           format: date-time
       examples:

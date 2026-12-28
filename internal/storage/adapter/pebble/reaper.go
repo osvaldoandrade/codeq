@@ -108,12 +108,7 @@ func (fn DeadLetterCallback) report(ctx context.Context, t *domain.Task) {
 	if fn == nil {
 		return
 	}
-	fn(context.WithoutCancel(ctx), *t, domain.ResultRecord{
-		TaskID:      t.ID,
-		Status:      t.Status,
-		Error:       t.Error,
-		CompletedAt: t.UpdatedAt,
-	})
+	fn(context.WithoutCancel(ctx), *t, coretask.EndRecord(t))
 }
 
 func NewReaper(db *DB, tz *time.Location, logger *slog.Logger, opts ReaperOptions) *Reaper {

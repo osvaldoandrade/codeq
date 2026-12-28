@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -301,14 +300,12 @@ func (s *bindingSuite) failuresAreDeadLettered() {
 // the reaper had found the task (#762).
 func TestExpiredLastLeaseCallsTheWebhook(t *testing.T) {
 	const command = "expired-last-lease"
-	hooks := newCaptureSink()
-	receiver := httptest.NewServer(hooks)
-	t.Cleanup(receiver.Close)
+	hooks, hookURL := newCallbacks(t)
 	var id string
 	s := newBindingSuiteWith(t, func(cfg *config.Config) {
 		suiteData(t, cfg, func(db *pebblestore.DB, repo *pebblestore.TaskRepository) {
 			ctx := context.Background()
-			if _, err := repo.Enqueue(ctx, command, `1`, 0, receiver.URL, 1, "", "", "", time.Time{}, "local-tenant"); err != nil {
+			if _, err := repo.Enqueue(ctx, command, `1`, 0, hookURL, 1, "", "", "", time.Time{}, "local-tenant"); err != nil {
 				t.Fatal(err)
 			}
 			held, ok, err := repo.Claim(ctx, "a-worker-that-died", []domain.Command{command}, 60, 50, 1, "local-tenant")
@@ -327,11 +324,36 @@ func TestExpiredLastLeaseCallsTheWebhook(t *testing.T) {
 		})
 	})
 	s.expect(s.call(http.MethodPost, pathClaim, staticWorkerTok, map[string]any{keyCommands: []string{command}}), http.StatusNoContent, "", "claim")
-	if got := hooks.wait(t, id, wait.DefaultTimeout); got[keyStatus] != statusFailed || got[keyError] != "LEASE_EXPIRED" {
-		t.Fatalf("the webhook was told %v", got)
-	}
-	if task := s.read(id); task[keyStatus] != statusFailed || task[keyError] != "LEASE_EXPIRED" {
-		t.Fatalf("the task is %v", task)
+	s.expectEnd(hooks, id, statusFailed, "LEASE_EXPIRED")
+}
+
+// TestAWaiterForTheResultHearsOfTheDeadLetter: a task whose last delivery came
+// back gets no result from a worker. Whoever waits for one is told how the task
+// ended, as soon as it has, and whoever asks later is told the same.
+func TestAWaiterForTheResultHearsOfTheDeadLetter(t *testing.T) {
+	const command = "dead-letter-awaited"
+	hooks, hookURL := newCallbacks(t)
+	s := newBindingSuite(t)
+	for reason, nack := range map[string]map[string]any{
+		"boom":          {keyReason: "boom"},
+		"NOT_RETRYABLE": {"retryable": false},
+	} {
+		id := s.accountedTask(command, map[string]any{keyMaxAttempts: 1, keyWebhook: hookURL})
+		s.deliver(command, id, 1, 0)
+		path := pathTasks + "/" + id + "/result"
+		s.expect(s.call(http.MethodGet, path, staticProducerTok, nil), http.StatusNotFound, "not_found", "result of a task in progress")
+		answer := make(chan apiResult, 1)
+		go func() {
+			defer close(answer)
+			answer <- s.call(http.MethodGet, path+"?waitSeconds=30", staticProducerTok, nil)
+		}()
+		s.giveBack("nack", id, nack, `{"status":"dlq","delaySeconds":0}`)
+		waited := <-answer
+		s.expect(waited, http.StatusOK, "", "wait for the result")
+		if later := s.call(http.MethodGet, path, staticProducerTok, nil); later.raw != waited.raw {
+			t.Errorf("the waiter was answered %s, and a later read %s", waited.raw, later.raw)
+		}
+		s.expectEnd(hooks, id, statusFailed, reason)
 	}
 }
 
