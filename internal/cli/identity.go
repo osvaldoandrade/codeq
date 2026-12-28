@@ -97,7 +97,7 @@ type identity struct{ base, apiKey string }
 // login returns the token for an email address and a password.
 func (i identity) login(ctx context.Context, cfg loginConfig, email, password string) (string, error) {
 	r := tokenRequest{
-		what: "login", method: cfg.Method, headers: cfg.Headers,
+		what: "login", base: i.base, flag: "--login-url", method: cfg.Method, headers: cfg.Headers,
 		contentType: firstNonEmpty(cfg.ContentType, contentJSON), tokenPath: firstNonEmpty(cfg.TokenPath, "idToken"),
 	}
 	vars := map[string]string{"email": email, "password": password, "apiKey": i.apiKey, "iamBaseUrl": strings.TrimRight(i.base, "/")}
@@ -143,14 +143,17 @@ func (i identity) exchange(ctx context.Context, cfg exchangeConfig, idToken stri
 		return "", err
 	}
 	return tokenRequest{
-		what: "token exchange", method: cfg.Method, url: target, headers: cfg.Headers, body: body,
+		what: "token exchange", base: i.base, flag: "--exchange-url", method: cfg.Method, url: target, headers: cfg.Headers, body: body,
 		contentType: firstNonEmpty(cfg.ContentType, contentJSON), tokenPath: firstNonEmpty(cfg.TokenPath, "accessToken"),
 	}.send(ctx)
 }
 
 // tokenRequest is a request to an identity service that answers with a token.
 type tokenRequest struct {
-	what                                string
+	what string
+	// base is the address of the service, and flag the one that names another URL for this
+	// request.
+	base, flag                          string
 	method, url, contentType, tokenPath string
 	headers                             map[string]string
 	body                                []byte
@@ -169,11 +172,14 @@ func (r tokenRequest) send(ctx context.Context) (string, error) {
 			req.Header.Set(name, value)
 		}
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := identityClient.Do(req)
 	if err != nil {
 		return "", withoutURL(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if to, err := resp.Location(); err == nil && resp.StatusCode/100 == 3 {
+		return "", r.redirected(resp.StatusCode, req.URL, to)
+	}
 	answer, err := io.ReadAll(io.LimitReader(resp.Body, identityAnswer))
 	if err != nil {
 		return "", withoutURL(err)
@@ -182,6 +188,32 @@ func (r tokenRequest) send(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("%s failed (%d): %s", r.what, resp.StatusCode, printable(strings.TrimSpace(string(answer))))
 	}
 	return extractToken(answer, r.tokenPath)
+}
+
+// identityClient follows no redirect. With the status 307 or 308 the next server would get
+// the password as well, whoever that is.
+var identityClient = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+// redirected returns the error for a service that sends a request on to another address. It
+// says how to set that address.
+func (r tokenRequest) redirected(status int, from, to *url.URL) error {
+	address := withoutQuery(to)
+	err := fmt.Errorf("%s failed (%d): the identity service redirects it to %s, and codeq follows no redirect", r.what, status, address)
+	base := strings.TrimRight(r.base, "/")
+	if route, ofBase := strings.CutPrefix(withoutQuery(from), base); ofBase && base != "" {
+		if moved, same := strings.CutSuffix(address, route); same {
+			return advise(err, "Set --iam-base-url or CODEQ_IAM_BASE_URL to %s.", moved)
+		}
+	}
+	return advise(err, "If that is the right address, name it with %s.", r.flag)
+}
+
+// withoutQuery returns a URL without what can be a secret in it: the user, and the query,
+// which has the API key.
+func withoutQuery(u *url.URL) string {
+	return printable(u.Scheme + "://" + u.Host + u.EscapedPath())
 }
 
 // withoutURL returns the error of a request with the server alone in the place of its URL,
