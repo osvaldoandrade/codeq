@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
 	"github.com/osvaldoandrade/codeq/internal/testutil/pki"
 )
 
@@ -78,6 +79,84 @@ func TestASilentConnectionDoesNotHoldUpTheStop(t *testing.T) {
 		})
 	}
 }
+
+// TestAStopWaitsForStreamsOnly: once the last worker or producer has left, a stop goes
+// on, whatever else keeps the gRPC server from its end.
+func TestAStopWaitsForStreamsOnly(t *testing.T) {
+	const patience = 15 * time.Second
+	for name, tc := range map[string]struct {
+		silent bool          // a connection that never says a word
+		other  bool          // a stream of a service that is not told to end
+		worker time.Duration // when the worker leaves, if there is one
+		want   time.Duration
+	}{
+		"nobody is there":                  {},
+		"a silent connection":              {silent: true, want: emptyTime},
+		"a stream that nobody tells":       {other: true, want: emptyTime},
+		"a worker":                         {worker: 3 * time.Second, want: 3 * time.Second},
+		"a worker and a silent connection": {worker: 3 * time.Second, silent: true, want: 3*time.Second + emptyTime},
+		"a worker who does not leave":      {worker: time.Hour, silent: true, want: patience},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				notice := drain.NewNotice()
+				serve := func(_ any, stream grpc.ServerStream) error {
+					if method, _ := grpc.MethodFromServerStream(stream); method != workerMethod {
+						<-stream.Context().Done()
+						return nil
+					}
+					call, leave := notice.Join()
+					defer leave()
+					<-call.Given()
+					select {
+					case <-time.After(tc.worker):
+					case <-stream.Context().Done():
+					}
+					return nil
+				}
+				listener := bufconn.Listen(1 << 20)
+				server := grpc.NewServer(append(streamOptions(limits.Limits{}, nil), grpc.UnknownServiceHandler(serve))...)
+				go func() { _ = server.Serve(listener) }()
+				handle := &grpcServerHandle{srv: server, lis: listener, notice: notice}
+				open := func(method string) {
+					conn := dialMemory(t, listener.DialContext)
+					t.Cleanup(func() { _ = conn.Close() })
+					if _, err := conn.NewStream(t.Context(), &grpc.StreamDesc{ClientStreams: true, ServerStreams: true}, method); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.worker > 0 {
+					open(workerMethod)
+				}
+				if tc.other {
+					open("/any.Service/Stream")
+				}
+				if tc.silent {
+					silent, err := listener.DialContext(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer silent.Close()
+				}
+				synctest.Wait()
+
+				began := time.Now()
+				ctx, cancel := context.WithTimeout(t.Context(), patience)
+				awaitStreams(ctx, handle)
+				took := time.Since(began)
+				cancel()
+				// A stream can end right after it was seen.
+				if took < tc.want-emptyLook || took > tc.want+cutTime {
+					t.Errorf("the stop went on after %s, want %s", took, tc.want)
+				}
+				server.Stop()
+			})
+		})
+	}
+}
+
+// workerMethod is the stream that is told to end in TestAStopWaitsForStreamsOnly.
+const workerMethod = "/worker/Stream"
 
 // cable is the connection of a client that can vanish without a word, as a
 // machine that loses its network does.
