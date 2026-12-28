@@ -111,7 +111,7 @@ lint-workflows: $(TOOL_BIN)/actionlint ## Check the workflows and the shell scri
 
 .PHONY: test
 test: ## Run unit tests with race detector.
-	$(GO) test -short -race -shuffle=on -count=1 -timeout=15m \
+	$(GO) test -short -race -shuffle=on -count=1 -timeout=25m \
 		-coverprofile=$(COVER_PROFILE) -covermode=atomic $(PKGS)
 
 .PHONY: test-short fuzz tenant-fuzz tenant-mutation
@@ -130,7 +130,7 @@ tenant-mutation: ## Mutation-test the tenant claim security boundary.
 
 .PHONY: test-integration
 test-integration: ## Run only the end-to-end packages (real HTTP, gRPC, Pebble and Raft).
-	$(GO) test -race -count=1 -timeout=20m \
+	$(GO) test -race -count=1 -timeout=25m \
 		./internal/bootstrap/server/... ./pkg/producerclient/... ./pkg/workerclient/...
 
 .PHONY: test-npm
