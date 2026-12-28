@@ -185,7 +185,7 @@ func startRaftNodeAt(t *testing.T, path, id string, peers map[string]string, boo
 		ProducerAuthProvider:            "static",
 		ProducerAuthConfig:              json.RawMessage(`{"token":"dev-token","subject":"producer-dev","email":"dev@codeq.local","eventTypes":["cf-logs"],"raw":{"role":"ADMIN","tenantId":"dev-tenant"}}`),
 		WorkerAuthProvider:              "static",
-		WorkerAuthConfig:                json.RawMessage(`{"token":"dev-token","subject":"worker-dev","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],"eventTypes":["*"],"raw":{"tenantId":"dev-tenant"}}`),
+		WorkerAuthConfig:                json.RawMessage(`{"token":"dev-token","subject":"worker-dev","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result"],"eventTypes":["*"],"raw":{"tenantId":"dev-tenant"}}`),
 		PersistenceProvider:             "pebble",
 		PersistenceConfig:               raftStorage(path, 1, fsync),
 		Raft: config.RaftConfig{

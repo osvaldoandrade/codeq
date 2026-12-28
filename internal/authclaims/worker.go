@@ -9,8 +9,7 @@ import (
 
 // workerScopes are the scopes of the worker routes and of the worker stream.
 var workerScopes = []string{
-	auth.ScopeClaim, auth.ScopeHeartbeat, auth.ScopeAbandon,
-	auth.ScopeNack, auth.ScopeResult, auth.ScopeSubscribe,
+	auth.ScopeClaim, auth.ScopeHeartbeat, auth.ScopeAbandon, auth.ScopeNack, auth.ScopeResult,
 }
 
 // IsWorker reports whether a token that the producer validator accepted may act

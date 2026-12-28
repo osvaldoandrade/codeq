@@ -234,7 +234,7 @@ func signWorkerJWT(t *testing.T, key *rsa.PrivateKey, kid, iss, aud, sub string)
 		"jti":        "jid-1",
 		"tenantId":   "test-tenant",
 		"eventTypes": []string{string(domain.CmdGenerateMaster)},
-		"scope":      "codeq:claim codeq:heartbeat codeq:abandon codeq:nack codeq:result codeq:subscribe",
+		"scope":      "codeq:claim codeq:heartbeat codeq:abandon codeq:nack codeq:result",
 	}
 	enc := func(v any) string {
 		b, _ := json.Marshal(v)

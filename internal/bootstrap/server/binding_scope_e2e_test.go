@@ -246,7 +246,7 @@ func (s *bindingSuite) config(jwksURL string) *config.Config {
 	staticProducer := fmt.Sprintf(`{"token":%q,"subject":"codecloud-producer","email":"platform@codecloud.invalid",
  "raw":{"role":"ADMIN","tenantId":"local-tenant"}}`, staticProducerTok)
 	staticWorker := fmt.Sprintf(`{"token":%q,"subject":"codecloud-worker","eventTypes":["*"],
- "scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],
+ "scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result"],
  "raw":{"tenantId":"local-tenant"}}`, staticWorkerTok)
 	producer := json.RawMessage(fmt.Sprintf(providerTemplate, staticProducer, jwksURL, bindingIssuer, producerAudience))
 	worker := json.RawMessage(fmt.Sprintf(providerTemplate, staticWorker, jwksURL, bindingIssuer, topicTestWorkerAudience))

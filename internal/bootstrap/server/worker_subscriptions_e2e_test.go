@@ -10,6 +10,8 @@ import (
 	"time"
 
 	pebbledb "github.com/cockroachdb/pebble"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
@@ -45,7 +47,8 @@ func TestTheSubscriptionRoutesAreGone(t *testing.T) {
 }
 
 // TestATokenMayKeepTheScopeOfSubscriptions: tokens outlive an upgrade, so one
-// with the scope works as it does without it, over HTTP and on the stream.
+// with the scope works as it does without it, over HTTP and on the stream. The
+// scope alone makes no worker of the token of a producer.
 func TestATokenMayKeepTheScopeOfSubscriptions(t *testing.T) {
 	const command = "old-scope"
 	s := newBindingSuite(t)
@@ -61,6 +64,12 @@ func TestATokenMayKeepTheScopeOfSubscriptions(t *testing.T) {
 	streamed := s.createTask(key, command)
 	if task, err := s.streamClaim(key, command); err != nil || task.GetId() != streamed {
 		t.Errorf("claim on the stream: %v, %v; want task %s", task, err, streamed)
+	}
+
+	alone := s.scopedToken(isoTenantA, []string{scopeOfSubscriptions}, []string{command})
+	s.expect(s.call(http.MethodPost, pathClaim, alone, map[string]any{keyCommands: []string{command}}), http.StatusForbidden, domain.ErrForbidden.Code, "claim with the scope alone")
+	if _, err := s.streamClaim(alone, command); status.Code(err) != codes.Unauthenticated {
+		t.Errorf("claim on the stream with the scope alone: %v, want %s", err, codes.Unauthenticated)
 	}
 }
 

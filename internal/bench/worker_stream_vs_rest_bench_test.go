@@ -68,7 +68,7 @@ func newPebbleAppForBench(tb testing.TB, streamAddr string) *httptest.Server {
 	workerCfg, _ := json.Marshal(map[string]any{
 		"token":      phase2WorkerToken,
 		"subject":    "worker-bench",
-		"scopes":     []string{"codeq:claim", "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result", "codeq:subscribe"},
+		"scopes":     []string{"codeq:claim", "codeq:heartbeat", "codeq:abandon", "codeq:nack", "codeq:result"},
 		"eventTypes": []string{"*"},
 		"raw":        map[string]any{"tenantId": phase2Tenant},
 	})

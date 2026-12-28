@@ -34,7 +34,7 @@ const (
 	workerToken   = "worker-token"
 
 	producerAuthConfig = `{"token":"producer-token","subject":"producer","raw":{"tenantId":"acme"}}`
-	workerAuthConfig   = `{"token":"worker-token","subject":"worker","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],"eventTypes":["*"],"raw":{"tenantId":"acme"}}`
+	workerAuthConfig   = `{"token":"worker-token","subject":"worker","scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result"],"eventTypes":["*"],"raw":{"tenantId":"acme"}}`
 
 	// runTimeout bounds every wait for Run to listen or to return.
 	runTimeout = 30 * time.Second

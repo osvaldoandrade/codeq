@@ -109,7 +109,7 @@ func staticForwardConfig(t *testing.T) *config.Config {
 		ProducerAuthConfig:   json.RawMessage(`{"token":"dev-token","subject":"producer-dev","raw":{"role":"ADMIN","tenantId":"dev-tenant"}}`),
 		WorkerAuthProvider:   topicTestAuthProvider,
 		WorkerAuthConfig: json.RawMessage(`{"token":"dev-token","subject":"worker-dev","eventTypes":["*"],
- "scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result","codeq:subscribe"],"raw":{"tenantId":"dev-tenant"}}`),
+ "scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result"],"raw":{"tenantId":"dev-tenant"}}`),
 	}
 }
 

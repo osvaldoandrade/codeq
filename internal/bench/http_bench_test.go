@@ -75,7 +75,6 @@ func newBenchApp(b *testing.B) *server.Application {
 			"codeq:abandon",
 			"codeq:nack",
 			"codeq:result",
-			"codeq:subscribe",
 		},
 		"eventTypes": []string{"*"},
 		"raw": map[string]any{
@@ -124,7 +123,6 @@ func BenchmarkHTTP_CreateClaimComplete(b *testing.B) {
 	claimBody := []byte(`{"commands":["GENERATE_MASTER"],"leaseSeconds":60,"waitSeconds":0}`)
 	resultBody := []byte(`{"status":"COMPLETED","result":{"ok":true}}`)
 
-	// Prefill queue to keep create -> notify path from dominating the benchmark (depth stays > 1).
 	for range prefill {
 		status, resp := doJSONRequest(b, a.Engine, http.MethodPost, "/v1/codeq/tasks", benchProducerToken, createBody)
 		if status != http.StatusAccepted {
@@ -160,14 +158,6 @@ func BenchmarkHTTP_CreateClaimComplete(b *testing.B) {
 func BenchmarkScheduler_CreateOnly(b *testing.B) {
 	a := newBenchApp(b)
 	ctx := context.Background()
-
-	// Keep the priority queue non-empty so the notify side-effect stays a no-op
-	// after the first iteration. This isolates the cost of CreateTask itself
-	// (the put hot path) from the notifier fanout cost.
-	_, err := a.Scheduler.CreateTask(ctx, domain.CmdGenerateMaster, `{"bench":true}`, 0, "", 0, "", "", "", time.Time{}, 0, benchTenant)
-	if err != nil {
-		b.Fatalf("prefill CreateTask: %v", err)
-	}
 
 	b.ResetTimer()
 	for range b.N {
