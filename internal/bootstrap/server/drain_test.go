@@ -10,6 +10,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/readiness"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -85,6 +87,40 @@ func TestAStopThatHangs(t *testing.T) {
 				}
 				if rt.claims.Err() == nil || rt.passedOn.Err() == nil || rt.bgCtx.Err() == nil {
 					t.Error("the node went on with its claims or its background work")
+				}
+			})
+		})
+	}
+}
+
+// Only the leader can write the record that an administrative action leaves, so a node
+// waits for the ones under way before it gives its shards away. It has to stop all the same.
+func TestAStopWaitsForAdministrativeActions(t *testing.T) {
+	for name, tc := range map[string]struct {
+		takes, signal, waits time.Duration
+	}{
+		"none":                          {},
+		"a purge":                       {takes: 2 * time.Second, waits: 2 * time.Second},
+		"a node that is added":          {takes: 10 * time.Minute, waits: actionTime},
+		"a node, and somebody is hasty": {takes: 10 * time.Minute, signal: time.Second, waits: time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				trail := auditapp.NewTrail(nil, func() bool { return false }, time.Now, slog.New(slog.DiscardHandler))
+				if tc.takes > 0 {
+					action := trail.Open(audit.Subject{Action: audit.QueuePurge})
+					time.AfterFunc(tc.takes, func() { trail.Finish(context.Background(), action, audit.Answer{}) })
+				}
+				ctx, signal := context.WithCancel(t.Context())
+				defer signal()
+				if tc.signal > 0 {
+					time.AfterFunc(tc.signal, signal)
+				}
+				began := time.Now()
+				s := &stopping{nodeDrain: &nodeDrain{trail: trail}, ctx: ctx, until: deadlinesOf(began, 30*time.Second), logger: slog.New(slog.DiscardHandler)}
+				s.awaitActions()
+				if waited := time.Since(began); waited != tc.waits {
+					t.Errorf("the node waited for %s, want %s", waited, tc.waits)
 				}
 			})
 		})

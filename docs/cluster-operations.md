@@ -104,9 +104,10 @@ and ends:
    `draining`, and `/livez` goes on with `200`.
 2. It tells the workers and producers on its streams to leave. The workers get no new
    tasks. They finish the ones that they have, and the node stores the results.
-3. It hands out no tasks over HTTP either: a claim that waits gets an empty answer.
-   Another node takes over every shard that this one leads. That takes some
-   milliseconds, and no election.
+3. It hands out no tasks over HTTP either: a claim that waits gets an empty answer. A
+   [backup](recovery.md#take-a-backup) that it sends breaks off. For an administrative
+   request it waits, for five seconds at most. Then another node takes over every shard
+   that this one leads, which takes some milliseconds and no election.
 4. It goes on answering HTTP until five seconds after the signal, and passes the
    requests on to the new leader. A load balancer or a Service of Kubernetes needs some
    seconds to notice that a node is not ready, and sends it requests until then.

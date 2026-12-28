@@ -1015,7 +1015,7 @@ func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.Schedu
 		return rt.shutdown(ctx, workerStream, producerStream)
 	}
 	app.drain = &nodeDrain{
-		rt: rt, ready: app.Readiness, workers: workerStream, producers: producerStream,
+		rt: rt, ready: app.Readiness, workers: workerStream, producers: producerStream, trail: app.Audit,
 		close: app.TracingShutdown, balancer: balancerTime,
 	}
 	if rt.cfg.Raft.Enabled {

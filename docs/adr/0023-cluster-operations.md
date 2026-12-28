@@ -159,7 +159,8 @@ Amendment (2026-12-28), from the work on it (#786). The guide for operators is
   nobody. With the leadership gone first, the results of the last tasks were refused
   and the tasks ran again. The background work ends before the leadership goes too:
   what a loop does as the leader and records afterwards, the next leader would do a
-  second time.
+  second time. And the node waits for the administrative requests under way, for five
+  seconds at most, because only the leader can write their records in the audit trail.
 - *HTTP goes on for five seconds after the signal.* Load balancers and the Services of
   Kubernetes need that long to notice that a node is not ready. The node passes on
   what they send it. This is no setting: a balancer that needs longer can probe more

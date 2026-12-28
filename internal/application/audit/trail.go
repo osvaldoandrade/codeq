@@ -4,6 +4,7 @@ package audit
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
@@ -28,6 +29,12 @@ type Trail struct {
 	kept   func() bool
 	now    func() time.Time
 	logger *slog.Logger
+
+	mu sync.Mutex
+	// open counts the entries that Finish has not closed yet. settled closes with the
+	// last of them.
+	open    int
+	settled chan struct{}
 }
 
 // NewTrail builds the trail over store. kept says whether every member of the
@@ -55,9 +62,33 @@ func (u unavailable) List(context.Context, audit.Query) (audit.Page, error) {
 	return audit.Page{}, u.Append(audit.Record{})
 }
 
-// Open starts the entry of an action that is about to run.
+// Open starts the entry of an action that is about to run. Finish has to close it.
 func (t *Trail) Open(subject audit.Subject) *audit.Entry {
+	t.mu.Lock()
+	if t.open == 0 {
+		t.settled = make(chan struct{})
+	}
+	t.open++
+	t.mu.Unlock()
 	return audit.Open(subject, t.kept(), t.now)
+}
+
+// Settled returns once no action is under way, or with the error of ctx. A leader waits for
+// it before it hands its shards over: the record that an action still owes cannot be
+// written afterwards.
+func (t *Trail) Settled(ctx context.Context) error {
+	t.mu.Lock()
+	open, settled := t.open, t.settled
+	t.mu.Unlock()
+	if open == 0 {
+		return nil
+	}
+	select {
+	case <-settled:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Announce writes the record of the action that ctx belongs to before the action
@@ -70,6 +101,7 @@ func (t *Trail) Announce(ctx context.Context) error {
 // record that cannot be stored never changes that answer, because the action is
 // done: the failure is counted, and the log keeps the record.
 func (t *Trail) Finish(ctx context.Context, entry *audit.Entry, answer audit.Answer) {
+	defer t.finished()
 	record, verdict := entry.Close(answer)
 	if verdict == audit.Silent {
 		return
@@ -82,6 +114,14 @@ func (t *Trail) Finish(ctx context.Context, entry *audit.Entry, answer audit.Ans
 		}
 	}
 	t.log(ctx, slog.LevelInfo, "administrative action", record)
+}
+
+func (t *Trail) finished() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.open--; t.open == 0 {
+		close(t.settled)
+	}
 }
 
 func (t *Trail) log(ctx context.Context, level slog.Level, message string, r audit.Record, extra ...any) {

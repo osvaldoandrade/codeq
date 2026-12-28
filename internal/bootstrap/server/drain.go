@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
 	"github.com/osvaldoandrade/codeq/internal/readiness"
 )
 
@@ -17,6 +18,8 @@ const (
 	// not ready. A load balancer or a Kubernetes Service sends it requests until it has
 	// noticed, and that takes some seconds.
 	balancerTime = 5 * time.Second
+	// actionTime bounds the wait for the administrative actions under way.
+	actionTime = 5 * time.Second
 	// handoverTime bounds the handover of the shards. When it fails, the others elect a
 	// leader, as they do for a node that is killed.
 	handoverTime = 5 * time.Second
@@ -75,6 +78,8 @@ type nodeDrain struct {
 	ready *readiness.State
 	// workers and producers are the servers of the streams, or nil.
 	workers, producers *grpcServerHandle
+	// trail has the administrative actions under way.
+	trail *auditapp.Trail
 	// close closes the streams, Raft and the stores.
 	close func(ctx context.Context) error
 	// balancer is balancerTime. A test has no load balancer.
@@ -88,7 +93,9 @@ type nodeDrain struct {
 //     its stream is stored by a leader and not passed on. A finished task would run
 //     again otherwise.
 //  3. The background work ends BEFORE THE LEADERSHIP GOES. Whatever a loop does as the
-//     leader and records afterwards, the next leader would do again.
+//     leader and records afterwards, the next leader would do again. A backup that a
+//     client is loading breaks off. Like every administrative action it leaves a record
+//     at its end, which only the leader can write.
 //  4. Claims end, and another node takes the shards over.
 //  5. HTTP goes on for a moment. The node passes on what it gets.
 //  6. HTTP, Raft and the stores close.
@@ -105,6 +112,7 @@ func (d *nodeDrain) run(ctx context.Context, srv *http.Server, why string) error
 	s.endBackground()
 	if !alone {
 		s.endClaims()
+		s.awaitActions()
 		s.handOver()
 		s.awaitBalancers()
 	}
@@ -216,6 +224,18 @@ func (s *stopping) endBackground() {
 	case <-ctx.Done():
 		s.did(slog.LevelWarn, "background", began, "some background work goes on until the stores close")
 	}
+}
+
+// awaitActions waits for the records of the administrative actions under way.
+func (s *stopping) awaitActions() {
+	began := time.Now()
+	ctx, cancel := s.within(min(actionTime, time.Until(s.until.handover)/2), s.until.handover)
+	defer cancel()
+	if s.trail.Settled(ctx) != nil {
+		s.did(slog.LevelWarn, "actions", began, "an administrative action goes on, and what this node has done of it is only in the log")
+		return
+	}
+	s.did(slog.LevelInfo, "actions", began, "no administrative action is under way")
 }
 
 // handOver gives the shards of this node to another one.

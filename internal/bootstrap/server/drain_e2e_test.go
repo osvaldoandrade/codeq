@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/archive"
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -203,5 +207,43 @@ func TestANodeWithoutAQuorumStopsAtOnce(t *testing.T) {
 	c.drain(last)
 	if took := time.Since(began); took > balancerTime {
 		t.Errorf("it took %s", took)
+	}
+}
+
+// A backup lasts for as long as its client reads, so a node that stops breaks it off, on
+// its own or on the way from the leader. The client sees that it does not have all of it.
+// The record of the backup gets its end while the node still leads.
+func TestAStopBreaksABackupOff(t *testing.T) {
+	c, leader, follower := newLedCluster(t, 2)
+	fill(t, leader, 40<<20)
+	other := c.nodes[2]
+	for _, tc := range []struct {
+		name  string
+		asked *versionNode
+	}{{"that it passes on", follower}, {"that it takes", leader}} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := askForBackup(t, tc.asked)
+			read := make([]byte, 1<<20)
+			if _, err := io.ReadFull(resp.body, read); resp.status != http.StatusOK || err != nil {
+				t.Fatalf("the backup begins with %d and %v", resp.status, err)
+			}
+			tc.asked.app.drain.balancer = 0
+			began := time.Now()
+			c.drain(tc.asked)
+			if took := time.Since(began); took > actionTime {
+				t.Errorf("the node stopped after %s, and nobody reads the backup", took)
+			}
+			if _, err := archive.Verify(t.Context(), io.MultiReader(bytes.NewReader(read), resp.body)); err == nil {
+				t.Error("the client takes a part of the backup for all of it")
+			}
+			var records []audit.Record
+			if !wait.Poll(wait.DefaultTimeout, func() bool {
+				records = backupRecords(t, other)
+				return len(records) > 0 && records[0].RequestID == resp.requestID && records[0].Outcome == audit.Partial
+			}) {
+				t.Errorf("the next leader has %+v, want the request %s as %s", records, resp.requestID, audit.Partial)
+			}
+			c.comeBack(tc.asked, c.configured(tc.asked, nil))
+		})
 	}
 }
