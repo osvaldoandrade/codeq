@@ -7,9 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -44,11 +42,7 @@ func TestScriptsForV080GoOn(t *testing.T) {
 	home := t.TempDir()
 	hide, show := strings.NewReplacer(srv.URL, "{server}", home, "{home}"), strings.NewReplacer("{server}", srv.URL, "{home}", home)
 
-	text, err := os.ReadFile(recordings)
-	if err != nil {
-		t.Fatal(err)
-	}
-	blocks := parseBlocks(t, string(text))
+	blocks := readBlocks(t, recordings)
 	var then strings.Builder
 	for i := range blocks {
 		b := &blocks[i]
@@ -76,9 +70,7 @@ func TestScriptsForV080GoOn(t *testing.T) {
 		}
 	}
 	if *record != "" {
-		if err := os.WriteFile(recordings, []byte(writeBlocks(blocks)), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		writeBlocks(t, recordings, blocks)
 		return
 	}
 	for _, d := range differs {
@@ -105,90 +97,6 @@ func errorNow(stderr string) string {
 		return fmt.Sprintf("%s: %s (HTTP %s, request r-1)", e.Error, e.Message, parts[1])
 	})
 	return "[ERROR] " + strings.TrimRight(said, "\n")
-}
-
-// block is a command in the recordings, or a comment.
-type block struct {
-	comment string // with everything up to the command
-	command string
-	stdin   string
-	until   string
-	ended
-}
-
-func parseBlocks(t *testing.T, text string) []block {
-	t.Helper()
-	blocks := []block{{}}
-	last := &blocks[0]
-	for line := range strings.Lines(text) {
-		kind, rest, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
-		if last.command != "" && (kind == "" || kind == "#" || kind == "$") {
-			blocks = append(blocks, block{})
-			last = &blocks[len(blocks)-1]
-		}
-		switch kind {
-		case "", "#":
-			last.comment += line
-		case "$":
-			last.command = rest
-		case "<":
-			last.stdin += rest + "\n"
-		case "~":
-			last.until = rest
-		case "1":
-			last.stdout += rest + "\n"
-		case "2":
-			last.stderr += rest + "\n"
-		case "=":
-			status, err := strconv.Atoi(rest)
-			if err != nil {
-				t.Fatal(err)
-			}
-			last.status = status
-		default:
-			t.Fatalf("%s has the line %q", recordings, line)
-		}
-	}
-	return blocks
-}
-
-func writeBlocks(blocks []block) string {
-	var text strings.Builder
-	lines := func(kind, lines string) {
-		for line := range strings.Lines(lines) {
-			line, whole := strings.CutSuffix(line, "\n")
-			if !whole {
-				line += `\ without an end`
-			}
-			text.WriteString(strings.TrimRight(kind+" "+line, " ") + "\n")
-		}
-	}
-	for _, b := range blocks {
-		text.WriteString(b.comment)
-		if b.command == "" {
-			continue
-		}
-		lines("$", b.command+"\n")
-		lines("<", b.stdin)
-		if b.until != "" {
-			lines("~", b.until+"\n")
-		}
-		lines("1", b.stdout)
-		lines("2", b.stderr)
-		lines("=", strconv.Itoa(b.status)+"\n")
-	}
-	return text.String()
-}
-
-// words returns the variables and the arguments of a command.
-func (b *block) words(show *strings.Replacer) (env, args []string) {
-	words := shellWords(show.Replace(b.command))
-	for i, word := range words {
-		if word == program {
-			return words[:i], words[i+1:]
-		}
-	}
-	return nil, nil
 }
 
 // recordedServer answers what the recorded commands ask, always in the same way.
