@@ -252,7 +252,7 @@ func (d *Directory) Claim(index int, db *pebbledb.DB, marks storeopen.Marks) (Ma
 		// Open has compared the layout with the configuration. SetCluster
 		// adds the cluster again, from the replicated state.
 		d.reopened = append(d.reopened, index)
-		m = Marker{NumShards: d.numShards, ShardIndex: index, CreatedBy: m.CreatedBy}.from(m.Restored)
+		m = Marker{FormatVersion: m.FormatVersion, NumShards: d.numShards, ShardIndex: index, CreatedBy: m.CreatedBy, Restored: m.Restored}
 	}
 	// A refused start has opened the store as well. The marker is renewed
 	// before it is judged, so it still counts when the operator has put the

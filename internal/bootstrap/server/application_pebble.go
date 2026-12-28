@@ -22,6 +22,7 @@ import (
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/core/membership"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/leaderforward"
 	"github.com/osvaldoandrade/codeq/internal/memberaddr"
@@ -96,9 +97,11 @@ type pebbleRuntime struct {
 	// directory resolves the HTTP address of every node of the cluster. It is
 	// nil without Raft, as peers is.
 	directory *memberaddr.Directory
-	// joining says that this node has begun with an empty data directory to join
-	// a cluster and does not hold the state of that cluster yet. turn keeps a
-	// change of the members and a raise of the cluster version apart.
+	// asking is set while this node holds nothing of a cluster and does not know
+	// whether it was a member of one before. joining says that it waits to be added
+	// to a cluster, or is being added and does not hold the state of it yet. turn
+	// keeps a change of the members and a raise of the cluster version apart.
+	asking  atomic.Pointer[membership.UndecidedError]
 	joining atomic.Bool
 	turn    *membersapp.Turn
 	// loops holds the wait of every loop that background has started.
@@ -321,7 +324,7 @@ func closePebbleDBs(dbs []*pebblestore.DB) {
 func (rt *pebbleRuntime) openRaft() error {
 	rt.raftNodes = make([]*raftpkg.DB, len(rt.dbs))
 	if !rt.cfg.Raft.Enabled {
-		return nil
+		return rt.stayAlone()
 	}
 	rt.directory = memberaddr.New(pebblestore.NewMemberStore(rt.dbs[0]).All, rt.cfg.Raft.PeerHTTPAddrs, rt.logger)
 	rt.peers = peerversion.New(rt.directory.Of, rt.tls.dialPeers(peerversion.DialTimeout))
@@ -329,7 +332,7 @@ func (rt *pebbleRuntime) openRaft() error {
 	if err != nil {
 		return err
 	}
-	if err := rt.readJoining(); err != nil {
+	if err := rt.readFirstStart(); err != nil {
 		return err
 	}
 	retain := rt.snapshotRetain()
@@ -979,6 +982,7 @@ func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.Schedu
 		return rt.shutdown(ctx, workerStream, producerStream)
 	}
 	rt.startStorageMonitor()
+	rt.findOut()
 	rt.startRaiser()
 	rt.startGathering(app.gatherAfter)
 	rt.watchStanding()

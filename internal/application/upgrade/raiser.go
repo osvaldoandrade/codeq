@@ -199,6 +199,16 @@ func (r *Raiser) agree(ctx context.Context, self clusterversion.Report) (target 
 
 // ask returns the report of one member, and the reason when it holds the
 // cluster at its current version.
+//
+// One that holds nothing of the cluster keeps it at version 0. Above 0 every member has
+// held something, so whoever is empty then has lost it (membership.FirstStart). If the
+// version rose while a node of a new cluster has not found that out yet, the node would
+// take itself for one that has lost its data. The raiser of v0.7.0 does not know the
+// field, which matters only for a new cluster in which the two releases run together.
+//
+// Further up its build and its pin count, like those of any other member. It takes part
+// again once it has been replaced, which needs version 3, and no older release starts on
+// the directory of a node that waits for that (datadir.Joining).
 func (r *Raiser) ask(ctx context.Context, self clusterversion.Report, member string) (clusterversion.Report, string) {
 	ctx, cancel := context.WithTimeout(ctx, reportTimeout)
 	defer cancel()
@@ -210,6 +220,8 @@ func (r *Raiser) ask(ctx context.Context, self clusterversion.Report, member str
 		return report, fmt.Sprintf("%s runs a build that supports cluster version %d at most", member, report.Max)
 	case report.Accepts() <= self.Current:
 		return report, fmt.Sprintf("%s sets raft.maxClusterVersion to %d", member, *report.Pin)
+	case self.Current == 0 && report.Empty != nil && *report.Empty:
+		return report, member + " holds nothing of the cluster yet"
 	}
 	return report, ""
 }

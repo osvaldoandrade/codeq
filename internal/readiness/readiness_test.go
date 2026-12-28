@@ -67,7 +67,7 @@ func TestNodeIsReadyWhileEveryCheckPasses(t *testing.T) {
 
 	report := state.Probe(t.Context())
 
-	want := []Result{{"storage", StatusOK}, {"raft", StatusOK}}
+	want := []Result{{Name: "storage", Status: StatusOK}, {Name: "raft", Status: StatusOK}}
 	if !report.Ready() || report.Status != StatusOK || !slices.Equal(report.Checks, want) {
 		t.Fatalf("report = %+v, want ready with %+v in registration order", report, want)
 	}
@@ -102,6 +102,24 @@ func TestFailedCheckMakesTheNodeUnavailableWithoutLeakingTheError(t *testing.T) 
 	const want = `{"status":"unavailable","checks":[{"name":"storage","status":"failed"},{"name":"raft","status":"ok"}]}`
 	if string(raw) != want {
 		t.Fatalf("body = %s, want %s", raw, want)
+	}
+}
+
+// A check that is Public says why it failed. A panic is never part of an answer.
+func TestAPublicCheckSaysWhyItFailed(t *testing.T) {
+	t.Parallel()
+	public := func(name string, run func(context.Context) error) Check {
+		return Check{Name: name, Run: run, Public: true}
+	}
+	state := patient(quiet(),
+		public("membership", func(context.Context) error { return errors.New("n3 has not answered") }),
+		public("raft", func(context.Context) error { panic(errStorageDown) }),
+		public("storage", func(context.Context) error { return nil }))
+
+	raw, err := json.Marshal(state.Probe(t.Context()))
+	const want = `{"status":"unavailable","checks":[{"name":"membership","status":"failed","reason":"n3 has not answered"},{"name":"raft","status":"failed"},{"name":"storage","status":"ok"}]}`
+	if err != nil || string(raw) != want {
+		t.Fatalf("body = %s, %v, want %s", raw, err, want)
 	}
 }
 
@@ -197,15 +215,15 @@ func TestHungCheckIsReportedAsTimeoutAndStartedOnce(t *testing.T) {
 	}
 	wg.Wait()
 	for _, report := range reports {
-		if report.Ready() || report.Status != StatusUnavailable || report.Checks[0] != (Result{"storage", StatusTimeout}) {
+		if report.Ready() || report.Status != StatusUnavailable || report.Checks[0] != (Result{Name: "storage", Status: StatusTimeout}) {
 			t.Fatalf("report = %+v, want unavailable with the hung check as timeout", report)
 		}
 	}
 
 	// The check beside the hung one is still run for every probe.
-	probesUntil("the other check to pass", Result{"storage", StatusTimeout}, Result{"raft", StatusOK})
+	probesUntil("the other check to pass", Result{Name: "storage", Status: StatusTimeout}, Result{Name: "raft", Status: StatusOK})
 	raftDown.Store(true)
-	probesUntil("the other check to fail", Result{"storage", StatusTimeout}, Result{"raft", StatusFailed})
+	probesUntil("the other check to fail", Result{Name: "storage", Status: StatusTimeout}, Result{Name: "raft", Status: StatusFailed})
 	raftDown.Store(false)
 	if got := hung.runs.Load(); got > 1 {
 		t.Fatalf("the hung check was started %d times: probes must share its run", got)
@@ -264,7 +282,7 @@ func TestPanickingCheckFailsTheProbeNotTheProcess(t *testing.T) {
 
 	report := state.Probe(t.Context())
 
-	want := []Result{{"storage", StatusFailed}, {"raft", StatusOK}}
+	want := []Result{{Name: "storage", Status: StatusFailed}, {Name: "raft", Status: StatusOK}}
 	if report.Ready() || !slices.Equal(report.Checks, want) {
 		t.Fatalf("report = %+v, want %+v", report, want)
 	}

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -19,6 +21,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 )
 
 // The upgrade scenarios run two builds in one cluster (ADR 0024): the server
@@ -295,6 +298,34 @@ func (u *upgrade) leadFrom(binary string) bool {
 	return false
 }
 
+// refuses requires that a node that is down does not start with another binary on its
+// data directory, for the reason given.
+func (c *Cluster) refuses(id, binary, reason string) error {
+	n := c.nodes[id]
+	n.mark("start with %s, which has to refuse the data directory", binary)
+	own := n.binary
+	n.binary = binary
+	defer func() { n.binary = own }()
+	if err := n.start(); err != nil {
+		return err
+	}
+	n.mu.Lock()
+	exited := n.exited
+	n.mu.Unlock()
+	select {
+	case <-exited:
+	case <-time.After(startTimeout):
+		return fmt.Errorf("%s runs with the binary that has to refuse its data directory", id)
+	}
+	n.mu.Lock()
+	n.crash = nil // it is what this wants
+	n.mu.Unlock()
+	if said := c.LogTail(id, 20); !strings.Contains(said, reason) {
+		return fmt.Errorf("%s ends for another reason than %q\n%s", id, reason, said)
+	}
+	return nil
+}
+
 // phase runs the workload against the cluster as it is, until some time has
 // passed and workers have received a number of tasks. That tasks keep being
 // delivered in every state of an upgrade is half of what the scenarios are
@@ -370,12 +401,17 @@ func (u *upgrade) requireVersion(want clusterversion.Version) {
 // awaitVersion waits until every node is at the given cluster version and,
 // above version 0, names the same cluster.
 func (u *upgrade) awaitVersion(want clusterversion.Version) bool {
+	return u.awaitVersionOn(u.cluster.ids, want)
+}
+
+// awaitVersionOn is awaitVersion for some of the nodes.
+func (u *upgrade) awaitVersionOn(ids []string, want clusterversion.Version) bool {
 	started := time.Now()
 	last := map[string]clusterversion.Report{}
 	for time.Since(started) < raiseTimeout {
 		clusters := map[string]bool{}
 		there := 0
-		for _, id := range u.cluster.ids {
+		for _, id := range ids {
 			report, err := u.version(id)
 			if err != nil {
 				continue
@@ -386,8 +422,8 @@ func (u *upgrade) awaitVersion(want clusterversion.Version) bool {
 				there++
 			}
 		}
-		if there == len(u.cluster.ids) && len(clusters) == 1 {
-			u.t.Logf("cluster version %d on every node %s after the last step", want, time.Since(started).Round(time.Millisecond))
+		if there == len(ids) && len(clusters) == 1 {
+			u.t.Logf("cluster version %d on %s %s after the last step", want, strings.Join(ids, ", "), time.Since(started).Round(time.Millisecond))
 			return true
 		}
 		time.Sleep(200 * time.Millisecond)
@@ -614,4 +650,127 @@ func TestUpgrade_BackFromTheRaiseWithABackup(t *testing.T) {
 			u.phase("the same node after another upgrade")
 		}
 	})
+}
+
+// A node loses its disk while the upgrade is half done. With this build it waits to be
+// added, and the commands for that need the next cluster version. The version rises
+// although the node waits. The previous release would take part at once, so it does not
+// start on the directory of a node that waits.
+func TestUpgrade_LoseDisk(t *testing.T) {
+	runUpgrade(t, []string{commandTick}, nil, func(u *upgrade) {
+		if u.start == 0 {
+			t.Logf("nobody can tell whether a cluster at version 0 was there before")
+			return
+		}
+		first, lost, last := u.cluster.ids[0], u.cluster.ids[1], u.cluster.ids[2]
+		if !u.replace(first, u.current) || !u.inject("kill", lost, true, func() error { return u.cluster.Kill(lost) }) {
+			return
+		}
+		u.cluster.nodes[lost].binary = u.current
+		if !u.inject("start-empty", lost, true, func() error { return u.cluster.StartEmpty(lost) }) || !u.settle("start-empty "+lost) ||
+			!u.replace(last, u.current) || !u.awaitVersionOn([]string{first, last}, clusterversion.Build().Max) {
+			return
+		}
+		if !u.inject("go back", lost, true, func() error {
+			return errors.Join(u.cluster.Kill(lost), u.cluster.refuses(lost, u.previous, "has data format 2"), u.cluster.StartOutside(lost))
+		}) || !u.settle("go back "+lost) {
+			return
+		}
+		if u.giveBack(lost) && u.awaitVersion(clusterversion.Build().Max) && u.createTheRest() {
+			u.phase("three new nodes, one of them with a new disk")
+		}
+	})
+}
+
+// Only the first store of a directory says that a node has begun empty and is no member
+// yet (datadir.Joining), and a release opens one store after the other. So the previous
+// one has to refuse the directory at the first store, before it changes any of the
+// others: for a node that waits to be added, and for one that still asks. This build goes
+// on with the directory afterwards.
+func TestUpgrade_GoBackWithoutData(t *testing.T) {
+	version, previous := previousRelease(t)
+	var minor int
+	if n, _ := fmt.Sscanf(version, "v0.%d.", &minor); n == 1 && minor < 7 {
+		t.Skipf("%s does not know that a directory can have a format, and starts on any", version)
+	}
+	const shards = 3
+	c, err := startCluster(clusterSpec{binary: serverBinary(t), shards: shards}, scenarioDir(t, *flagSeed), newEnvironment(*flagRate), *flagLatency, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	// An empty node takes a cluster at version 0 for one that was formed just now.
+	if u := (&upgrade{scenario: &scenario{t: t, cluster: c}}); !u.awaitVersion(clusterversion.Build().Max) {
+		t.FailNow()
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	one, two, lost := c.ids[0], c.ids[1], c.ids[2]
+	data := c.nodes[lost].data()
+	for _, tc := range []struct {
+		stop   []string
+		reason string
+	}{
+		{[]string{lost}, "waits to be added"},
+		{[]string{lost, one, two}, "still without an answer: " + one + ", " + two},
+	} {
+		for _, id := range tc.stop {
+			must(c.Kill(id))
+		}
+		must(errors.Join(os.RemoveAll(data), os.MkdirAll(data, 0o755)))
+		must(c.nodes[lost].start())
+		must(c.awaitReason(lost, tc.reason))
+		must(c.Kill(lost))
+
+		before, err := otherStores(data, shards)
+		must(err)
+		must(c.refuses(lost, previous, datadir.ShardPath(data, shards, 0)+" has data format 2"))
+		after, err := otherStores(data, shards)
+		must(err)
+		if len(before) == 0 || !maps.Equal(before, after) {
+			t.Errorf("%s has changed a store after the first one of a node that %s: %d files before, %d after", version, tc.reason, len(before), len(after))
+		}
+		must(c.nodes[lost].start())
+		must(c.awaitReason(lost, tc.reason))
+	}
+}
+
+// awaitReason waits until a node says on /readyz why it is no member.
+func (c *Cluster) awaitReason(id, reason string) error {
+	deadline := time.Now().Add(startTimeout)
+	for {
+		_, body, err := c.get(id, "/readyz", "", time.Second)
+		if err == nil && strings.Contains(string(body), reason) {
+			return nil
+		}
+		if err := c.nodes[id].crashed(); err != nil {
+			return fmt.Errorf("%w\n%s", err, c.LogTail(id, 40))
+		}
+		if time.Now().After(deadline) {
+			return errors.Join(err, fmt.Errorf("GET /readyz of %s does not say %q within %s: %s\n%s", id, reason, startTimeout, body, c.LogTail(id, 40)))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// otherStores returns every file of every store but the first, with what is in it.
+func otherStores(data string, shards int) (map[string]string, error) {
+	files := map[string]string{}
+	for i := 1; i < shards; i++ {
+		if err := filepath.WalkDir(datadir.ShardPath(data, shards, i), func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			content, err := os.ReadFile(path)
+			files[path] = string(content)
+			return err
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return files, nil
 }

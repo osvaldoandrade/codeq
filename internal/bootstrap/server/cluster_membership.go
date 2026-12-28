@@ -52,7 +52,12 @@ func (rt *pebbleRuntime) checkServing() error {
 }
 
 // checkMember returns why this node is no full member of its cluster, or nil.
-func (rt *pebbleRuntime) checkMember() error { return membership.CheckServing(rt.standing()) }
+func (rt *pebbleRuntime) checkMember() error {
+	if asking := rt.asking.Load(); asking != nil {
+		return asking
+	}
+	return membership.CheckServing(rt.standing())
+}
 
 // requireMember answers 503 while the node must not serve requests.
 func requireMember(check func() error) gin.HandlerFunc {
@@ -92,7 +97,13 @@ func (rt *pebbleRuntime) watchStanding() {
 	l := &standingLog{logger: rt.logger, addCommand: rt.addCommand(), said: membership.Voter, before: rt.standing()}
 	rt.background(func(ctx context.Context) (wait func()) {
 		var looks sync.WaitGroup
-		looks.Go(func() { runEvery(ctx, standingInterval, func() { l.look(rt.standing()) }) })
+		looks.Go(func() {
+			runEvery(ctx, standingInterval, func() {
+				if rt.asking.Load() == nil { // findOut writes about it before
+					l.look(rt.standing())
+				}
+			})
+		})
 		return looks.Wait
 	})
 }
@@ -132,8 +143,11 @@ func (l *standingLog) look(now membership.Standing) {
 	case membership.NonVoter:
 		l.logger.Info("this node has no vote in its cluster and serves no requests: it is being added or removed", attrs...)
 	case membership.NotAdded:
-		l.logger.Info("this node belongs to no cluster and serves no requests; the node that forms the cluster contacts it, or an operator adds it, "+
-			"and removes it before that if it was a member", append(attrs, "add", l.addCommand)...)
+		l.logger.Info("this node belongs to no cluster and serves no requests until an operator adds it, and removes it before that if it was a member",
+			append(attrs, "add", l.addCommand)...)
+	case membership.NotContacted:
+		l.logger.Info("this node belongs to no cluster yet and serves no requests: the node that forms the cluster has to contact it; "+
+			"to add it to one that is there already, start it with raft.join and an empty data directory", attrs...)
 	case membership.Removed:
 		l.logger.Warn("this node is not a member of its cluster and serves no requests: it was removed; add it again, or stop it and delete its data directory",
 			append(attrs, "add", l.addCommand)...)

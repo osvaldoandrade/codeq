@@ -47,7 +47,7 @@ secrets:
 	n.readme(steps[1])
 	n.withCLI(steps[2], newCodeQ(n.forward("service/codeq-cluster", 80)))
 
-	servers := eachNodeOf(n, "codeq-cluster")
+	servers := eachNodeOf(n, "codeq-cluster", nodes)
 	expectOneLeaderPerShard(t, servers)
 	for _, server := range servers {
 		server.expectAll(t, finished, "COMPLETED")

@@ -77,6 +77,54 @@ func TestAnEmptyVoterElectsNobody(t *testing.T) {
 	}
 }
 
+// Nodes without anything wait until one of them forms the group, and until they are
+// told that they belong to it. Before that they hold nothing, also after a restart.
+func TestAGroupIsFormedWhileItsNodesRun(t *testing.T) {
+	voters := startVoters(t, 3, false)
+	for _, v := range voters {
+		v.stop(t)
+		v.loseDisk(t)
+	}
+	for range 2 {
+		for _, v := range voters {
+			v.stop(t)
+			v.start(t)
+			if held, err := HasState(v.pebble); held || err != nil {
+				t.Fatalf("%s holds something before there is a group: %v %v", v.cfg.SelfID, held, err)
+			}
+		}
+	}
+	first := voters[0]
+	if err := first.Form(); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := HasState(first.pebble); !held || err != nil {
+		t.Fatalf("the node that has formed the group holds something: %v %v", held, err)
+	}
+	if err := first.Form(); !errors.Is(err, hraft.ErrCantBootstrap) {
+		t.Errorf("a second group on the same node: %v", err)
+	}
+	if err := first.Arrive(); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range voters[1:] {
+		v.awaitAsked(t, func() bool { return anyLeads(voters...) })
+		if anyLeads(voters...) {
+			t.Fatal("a group has a leader while two of its three nodes do not take part")
+		}
+	}
+	for _, v := range voters[1:] {
+		if err := v.Arrive(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, voters, 1, 10)
+	for _, v := range voters {
+		v.awaitState(t, written(10))
+		v.awaitVotes(t, map[string]bool{"n1": true, "n2": true, "n3": true})
+	}
+}
+
 // The process of a leader stands still while the others go on without it. When it
 // runs again it takes itself for the leader for as long as a quorum answers. The
 // voter that has forgotten the later term is no part of that quorum.

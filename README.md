@@ -91,7 +91,8 @@ data:
   is not. The answer takes at most one second, and its body names each check:
   `{"status":"ok","checks":[{"name":"storage","status":"ok"},{"name":"membership","status":"ok"},{"name":"raft","status":"ok"}]}`.
   A `503` adds the `error` and `message` of every error response. Why a check
-  failed is in the server log. Use it for readiness probes.
+  failed is in the server log, and for `membership` also in its `reason`. Use it for
+  readiness probes.
 - `GET /healthz` — the same answer as `/readyz`, for probes that already call
   it.
 - `GET /version` — `version`, `commit`, `builtAt` and `goVersion` of the running

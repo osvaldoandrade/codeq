@@ -60,9 +60,11 @@ func (rt *pebbleRuntime) openHistory(groups []raftpkg.Config, peers map[string]c
 		}
 		rt.member.setHistory(h)
 	}
+	outside := rt.joining.Load() || rt.asking.Load() != nil
 	for i := range groups {
 		groups[i].Since = h.Since()
-		groups[i].Waiting = rt.joining.Load() || h.Phase == membership.Awaiting
+		groups[i].Waiting = outside || h.Phase == membership.Awaiting
+		groups[i].Bootstrap = groups[i].Bootstrap && !outside
 	}
 	return nil
 }
@@ -160,12 +162,14 @@ func (f *historyFollower) run(ctx context.Context) {
 // look compares this node with the others once. It returns false when this node has
 // to stop: the cluster has gone on without it, or counts on it to start again.
 //
-// A node that is being added cannot do any harm, because it decides nothing.
+// A node that is being added cannot do any harm, because it decides nothing, and
+// neither can one that asks whether it was a member before.
 func (f *historyFollower) look() bool {
-	if f.rt.joining.Load() {
+	if f.rt.asking.Load() != nil || f.rt.joining.Load() {
 		return true
 	}
-	own, others := f.rt.member.report(), f.rt.askPeers()
+	own := f.rt.member.report()
+	others, _ := f.rt.askPeers()
 	missed, err := membership.Missed(own, others)
 	if err == nil && len(missed) > 0 {
 		err = &membership.OutdatedError{Lost: missed}

@@ -244,15 +244,14 @@ func (d *DB) Members() ([]string, error) {
 	return ids, nil
 }
 
-// HasState reports whether a store has ever been part of a Raft group.
+// HasState reports whether a store has ever been part of a Raft group. The term says
+// it: whoever forms a group, votes or gets anything is in term 1 or a later one. A
+// node that has only started has no more than term 0 on record, which hashicorp/raft
+// writes when it opens.
 func HasState(db *pebbledb.DB) (bool, error) {
-	it, err := db.NewIter(&pebbledb.IterOptions{LowerBound: []byte("raft/"), UpperBound: []byte("raft0")})
+	term, err := (&stableStore{pebble: db}).GetUint64(termKey)
 	if err != nil {
 		return false, fmt.Errorf("look for raft state: %w", err)
 	}
-	found := it.First()
-	if err := it.Close(); err != nil {
-		return false, fmt.Errorf("look for raft state: %w", err)
-	}
-	return found, nil
+	return term > 0, nil
 }

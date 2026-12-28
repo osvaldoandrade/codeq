@@ -2179,7 +2179,8 @@ paths:
       description: |
         Answers `200` when the node can do its work: its store can be read and,
         in a Raft cluster, it is a member and every shard group knows its leader. So
-        a node that waits to be added is not ready. It answers `503`
+        a node that waits to be added is not ready, and neither is an empty one
+        that still asks the others whether it was a member before. It answers `503`
         otherwise, and while the server shuts down. The answer takes a second at
         most. Use it for readiness probes, and not for liveness probes: a restart
         does not bring back a leader.
@@ -5238,6 +5239,11 @@ components:
         status:
           type: string
           enum: [ok, failed, timeout]
+        reason:
+          description: |
+            Why the check `membership` has failed, for a person. The log has the
+            reason of the others.
+          type: string
     RaftReadiness:
       type: object
       required: [schemaVersion, selfId, numGroups, verifiedGroups]
@@ -5302,6 +5308,11 @@ components:
         nodeId:
           description: The `raft.selfId` of this node. Left out without Raft.
           type: string
+        empty:
+          description: |
+            Says that this node of a Raft cluster holds nothing of it yet: it is there
+            for the first time, or it has lost its data directory. Left out without Raft.
+          type: boolean
         losses:
           description: |
             The nodes that the cluster has gone on without, each time it had lost its
@@ -5322,3 +5333,4 @@ components:
           clusterVersion: 2
           clusterId: 5b0d6c0e-58f1-4ac5-9d55-1f2a0c7b9e10
           nodeId: codeq-0
+          empty: false

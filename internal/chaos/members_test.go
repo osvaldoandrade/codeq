@@ -102,21 +102,33 @@ func (a *api) Suffrages(through string) (map[string]string, error) {
 	return is, nil
 }
 
-// StartEmpty starts a node that is down the way a machine that replaces it
-// would start: with nothing on its disk, to join the cluster of the others. It
-// returns once the node waits to be added.
-func (c *Cluster) StartEmpty(id string) error {
+// joins has the settings of a machine that replaces a node: it joins the cluster
+// of the others.
+func (c *Cluster) joins(id string) []string {
+	var members []string
+	for _, other := range c.Others(id) {
+		members = append(members, "http://"+c.http[link{id, other}].Addr())
+	}
+	return []string{"RAFT_BOOTSTRAP=false", "RAFT_JOIN=" + strings.Join(members, ",")}
+}
+
+// StartEmpty starts a node that is down with nothing on its disk, and returns once
+// it waits to be added. env changes its settings. Without any it has those of its
+// first day, and has to find out itself that its cluster was formed long ago.
+func (c *Cluster) StartEmpty(id string, env ...string) error {
 	n := c.nodes[id]
 	n.mark("start with an empty data directory")
 	data := filepath.Join(n.dir, "data")
 	if err := errors.Join(os.RemoveAll(data), os.MkdirAll(data, 0o755)); err != nil {
 		return err
 	}
-	var members []string
-	for _, other := range c.Others(id) {
-		members = append(members, "http://"+c.http[link{id, other}].Addr())
-	}
-	n.env = append(n.env, "RAFT_BOOTSTRAP=false", "RAFT_JOIN="+strings.Join(members, ","))
+	n.env = append(n.env, env...)
+	return c.StartOutside(id)
+}
+
+// StartOutside starts a node that is down, and returns once it waits to be added.
+func (c *Cluster) StartOutside(id string) error {
+	n := c.nodes[id]
 	if err := n.start(); err != nil {
 		return err
 	}
@@ -131,7 +143,7 @@ func (c *Cluster) StartEmpty(id string) error {
 			return fmt.Errorf("%w\n%s", err, c.LogTail(id, 40))
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("%s does not wait to be added %s after an empty start: %s %s\n%s", id, startTimeout, got.body, got.reason(), c.LogTail(id, 40))
+			return fmt.Errorf("%s does not wait to be added %s after its start: %s %s\n%s", id, startTimeout, got.body, got.reason(), c.LogTail(id, 40))
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -171,7 +183,7 @@ func (s *scenario) replaceDuringACut(round int, node string, rest []string) bool
 		return false
 	}
 	finished := s.finishedSoFar()
-	if !s.inject("start-empty", node, true, func() error { return s.cluster.StartEmpty(node) }) || !s.settle("start-empty "+node) {
+	if !s.inject("start-empty", node, true, func() error { return s.cluster.StartEmpty(node, s.cluster.joins(node)...) }) || !s.settle("start-empty "+node) {
 		return false
 	}
 	leader := s.leader()
@@ -197,6 +209,51 @@ func (s *scenario) replaceDuringACut(round int, node string, rest []string) bool
 		return false
 	}
 	if !s.inject("add", node, true, func() error { return <-added }) || !s.settle("add "+node) {
+		return false
+	}
+	return s.awaitCaughtUp(node, finished) && s.expectEveryNodeToVote()
+}
+
+// loseDisk takes the disk of a node while the last writes are only there and on
+// other. behind was cut off and lacks them, and other is down, so the empty node is
+// all that behind needs to lead. It must not help. Once other is back, the
+// cluster goes on.
+func (s *scenario) loseDisk(node, other, behind string) bool {
+	both := []string{node, other}
+	target := behind + " | " + strings.Join(both, ",")
+	if !s.inject("partition", target, true, func() error {
+		s.cluster.Partition([]string{behind}, both)
+		_, err := s.cluster.WaitLeaderAmong(both, *flagRecovery)
+		return err
+	}) || !s.settle("partition "+target) {
+		return false
+	}
+	s.dwell(500*time.Millisecond, 1500*time.Millisecond)
+	for _, id := range both {
+		if !s.inject("kill", id, false, func() error { return s.cluster.Kill(id) }) {
+			return false
+		}
+	}
+	if !s.inject("heal", target, false, func() error { s.cluster.Heal(); return nil }) ||
+		!s.inject("start-empty", node, false, func() error { return s.cluster.StartEmpty(node) }) {
+		return false
+	}
+	// Some election timeouts, in which behind asks for votes.
+	s.dwell(2*time.Second, 4*time.Second)
+	if led := s.cluster.leaders([]string{node, behind}); len(led) > 0 {
+		s.problem("%v leads with the vote of %s, which has lost its disk", led, node)
+		return false
+	}
+	return s.inject("restart", other, true, func() error { return s.cluster.Restart(other) }) && s.settle("restart "+other)
+}
+
+// giveBack removes a node that waits with an empty disk, and adds it again.
+func (s *scenario) giveBack(node string) bool {
+	finished, rest := s.finishedSoFar(), s.cluster.Others(node)
+	if !s.inject("remove", node, true, func() error { return s.api.RemoveMember(node, rest) }) || !s.settle("remove "+node) {
+		return false
+	}
+	if !s.inject("add", node, true, func() error { return s.api.AddMember(node, rest) }) || !s.settle("add "+node) {
 		return false
 	}
 	return s.awaitCaughtUp(node, finished) && s.expectEveryNodeToVote()

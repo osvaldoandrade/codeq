@@ -143,27 +143,42 @@ again, the third node can win the election with the vote of the empty one. The w
 is then gone, although the client has its answer, and the old leader drops it too
 when it comes back.
 
-**So such a node is a new one, also under its old ID.** Remove the old member, start
-the node with `raft.join`, and add it: [Replace a
-node](cluster-operations.md#replace-a-node) has the commands. The node then does not
-vote until it has the state of every shard, and the others count without it as long.
+**So such a node is a new one, also under its old ID, and it finds that out by
+itself.** A node with an empty data directory asks the others, at their addresses in
+`raft.peerHTTPAddrs`, whether their cluster was there before. If one of them says so,
+the node takes no part: it gives no vote, confirms no write and answers `503`, like a
+node that is down. Its log has the command that adds it. [Replace a
+node](cluster-operations.md#replace-a-node) has the steps: remove the old member and
+add the node. It needs no restart for that and no other setting, and it votes again
+when it has the state of every shard.
 
-A node that starts empty under its old ID without `raft.join` gets the state from the
-leader too, but it votes at once. Do that only below
-[cluster version](upgrading.md#the-cluster-version) 3, where the commands do not work
-yet, and **only while all other nodes run and are up to date**:
+As long as nobody has said so and some of the others have not answered, the node waits
+too, asks again every second, and names them in its log. So nothing is lost when all
+nodes start at the same time after a power failure and one of them is empty.
 
-1. Bring back every other node that is down. `GET /readyz` has to answer `200` on
-   each of them.
-2. Wait until they are up to date.
-   `GET /v1/codeq/admin/queues?format=list&allTenants=true` (scope `codeq:operator`)
-   then shows the same numbers of ready, delayed and running tasks on each of them
-   while nothing is written: every node answers it from its own store.
-3. Stop the node, empty its data directory and start it. After the loss of a disk,
-   start it with the new one.
-4. Leave the other nodes running until this one shows the same numbers as they
-   do. `GET /readyz` answers `200` before that, as soon as the node knows the
-   leader.
+What the node cannot find out:
+
+- **Where the others are, when `raft.peerHTTPAddrs` does not say it.** The node then
+  takes its old place and votes at once, with a warning in its log. Set the addresses
+  on every node.
+- **That a cluster at [version](upgrading.md#the-cluster-version) 0 was there before.**
+  A cluster stays there while a node runs a release before v0.7.0, or has
+  `raft.maxClusterVersion: 0`.
+- **That only a part of its data is gone.** Always empty the whole data directory, and
+  never that of a single shard.
+- **That there was a cluster, when all nodes are empty**, after a wrong path on each of
+  them, for example. The one with `raft.bootstrap` then forms a new cluster: all nodes
+  are ready, and no task is there. [Without that setting](cluster-operations.md#start-a-new-cluster)
+  they wait. Either way, stop all nodes, put the right directories back and start them,
+  and the old cluster goes on.
+
+In the first two cases start the empty node [with
+`raft.join`](cluster-operations.md#add-a-node). It then waits to be added without
+asking whether it has to.
+
+The two commands need cluster version 3. When a node loses its data while you upgrade
+from v0.7, [the upgrade guide](upgrading.md#a-node-that-loses-its-data-during-the-upgrade)
+says how to go on.
 
 ## When an acknowledged write is on the disk
 

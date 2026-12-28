@@ -104,7 +104,9 @@ func (v *raftVoter) lastApplied(t *testing.T) uint64 {
 	return applied[len(applied)-1]
 }
 
-// startVoters starts a group of n voters.
+// startVoters starts a group of n voters, and waits until all of them follow a leader.
+// A majority elects one, and confirms writes, before the last voter has begun. A test
+// that takes away one of that majority would leave a leader that has reached nobody.
 func startVoters(t *testing.T, n int, durable bool) []*raftVoter {
 	t.Helper()
 	timeout := 200 // ms, enough for an election on a busy machine
@@ -124,6 +126,12 @@ func startVoters(t *testing.T, n int, durable bool) []*raftVoter {
 		}}
 		t.Cleanup(func() { voters[i].stop(t) })
 		voters[i].start(t)
+	}
+	for _, v := range voters {
+		wait.Until(t, wait.DefaultTimeout, v.cfg.SelfID+" to follow a leader", func() bool {
+			leader, _ := v.LeaderInfo()
+			return leader != ""
+		})
 	}
 	return voters
 }

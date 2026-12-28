@@ -70,6 +70,20 @@ func TestNewOverview(t *testing.T) {
 	}
 }
 
+// A voter that has lost its data directory answers, and waits to be added. The
+// overview says what to do about it. A node that is being added waits too, as it should.
+func TestTheOverviewNamesAVoterThatLostItsState(t *testing.T) {
+	t.Parallel()
+	servers := []Server{{ID: "n1", Voter: true}, {ID: "n2", Voter: true}, {ID: "n4"}}
+	empty := Report{Node: Node{Joining: true, Groups: []Group{{}}}}
+	o := NewOverview(Node{ID: "n1", Groups: []Group{{Leader: "n1", Servers: servers}}}, map[string]Report{"n2": empty, "n4": empty}, func(string) string { return "" }, nil)
+	for id, want := range map[int]string{0: "", 1: "it votes in group 0 and its data directory was empty when it started; remove n2 first, then add it", 2: ""} {
+		if m := o.Groups[0].Members[id]; m.Problem != want {
+			t.Errorf("the problem of %s is %q, want %q", m.ID, m.Problem, want)
+		}
+	}
+}
+
 // Whoever has the token of an operator can send this message, so a node believes
 // no more of it than what can have happened.
 func TestWhichTransferANodeKeepsARecordOf(t *testing.T) {

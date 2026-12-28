@@ -9,10 +9,6 @@
   cluster in `raft.join` (`RAFT_JOIN`). It answers `503` on `/readyz` until it is
   added, and votes once it has the state of every shard
   ([#784](https://github.com/osvaldoandrade/codeq/issues/784)).
-- **Replace a node that has lost its data directory in this way too.** Started empty
-  without `raft.join` it votes at once, although it has forgotten which writes it has
-  confirmed, and one of them can be lost
-  ([#784](https://github.com/osvaldoandrade/codeq/issues/784)).
 - Changing the members and moving the leadership turn on at cluster version 3, which a
   cluster reaches by itself once every node runs v0.8.0 or later
   ([#784](https://github.com/osvaldoandrade/codeq/issues/784)).
@@ -21,8 +17,9 @@
   [the steps](https://github.com/osvaldoandrade/codeq/blob/main/docs/cluster-operations.md#when-the-quorum-is-lost-for-good)
   first. The nodes that were given up must never start again with their old data
   ([#784](https://github.com/osvaldoandrade/codeq/issues/784)).
-- In Raft mode `/readyz` and `/healthz` have a check `membership`, `/version` says
-  whom the cluster has gone on without (`losses`, `stayed`), and each group in
+- In Raft mode `/readyz` and `/healthz` have a check `membership`, with the `reason`
+  when it fails. `/version` says whether the node holds nothing of a cluster (`empty`),
+  and whom the cluster has gone on without (`losses`, `stayed`), and each group in
   `/v1/codeq/raft/status` has the `standing` of the node. A node that is not a member
   of its cluster answers all requests for tasks with `503` `leader_unavailable`
   ([#784](https://github.com/osvaldoandrade/codeq/issues/784)).

@@ -32,8 +32,8 @@ can lose and how a node restarts, and
 ```bash
 # Bring the cluster up. The compose file defaults to
 # ghcr.io/osvaldoandrade/codeq-service:latest, pulled automatically.
-# node-a bootstraps; node-b and node-c join via raft replication of
-# the initial configuration.
+# node-a bootstraps once all three run; node-b and node-c join via raft
+# replication of the initial configuration.
 docker compose -f deploy/docker-compose/raft-cluster/compose.yaml up -d
 
 # To run against a locally-built image instead:

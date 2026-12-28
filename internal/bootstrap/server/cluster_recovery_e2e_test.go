@@ -138,11 +138,9 @@ func TestThoseWhoAreLeftGoOnTogether(t *testing.T) {
 		outdated *membership.OutdatedError
 	)
 	if err := one.app.CheckServing(); !errors.As(err, &awaiting) || !slices.Equal(awaiting.Nodes, []string{two.id}) {
-		t.Errorf("node-1 is the only one that goes on: %v", err)
+		t.Fatalf("node-1 is the only one that goes on: %v", err)
 	}
-	if status, body := healthGet(t, one.server.URL, "/readyz"); status != http.StatusServiceUnavailable || !strings.Contains(body, `{"name":"membership","status":"failed"}`) {
-		t.Errorf("node-1 is ready: %d %s", status, body)
-	}
+	waitReadiness(t, one.server.URL, "/readyz", http.StatusServiceUnavailable, bodyNoMember(awaiting, false))
 	select {
 	case err := <-two.app.Fatal:
 		if !errors.As(err, &outdated) || !slices.Equal(outdated.Lost, []string{three.id, four.id, five.id}) {

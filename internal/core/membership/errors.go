@@ -37,6 +37,8 @@ func (e *NotServingError) Error() string {
 		return "this node has no vote in its cluster: it is being added and has not caught up yet, or it is being removed"
 	case Removed:
 		return "this node is not a member of its cluster: it was removed, and what it stores is out of date"
+	case NotContacted:
+		return "this node belongs to no cluster yet: the node that forms the cluster has not contacted it; one that is to join a cluster starts with raft.join"
 	default:
 		return "this node belongs to no cluster and waits to be added to one; if it was a member before, it has to be removed first"
 	}
@@ -46,6 +48,51 @@ func (e *NotServingError) Error() string {
 // written, and the client repeats the request, to another node when it knows
 // one. A node whose cluster is just being formed has always answered that.
 func (e *NotServingError) Unwrap() error { return domain.ErrLeaderUnavailable.Withf("%s", e.Error()) }
+
+// UndecidedError reports a node that holds nothing of a cluster and does not know
+// yet whether it is there for the first time (FirstStart).
+type UndecidedError struct {
+	// Silent are the others that have not answered. When all have, nobody has
+	// formed the cluster yet.
+	Silent []string
+}
+
+func (e *UndecidedError) Error() string {
+	if len(e.Silent) == 0 {
+		return "no node has formed the cluster yet: this one waits for the one that has raft.bootstrap"
+	}
+	return "this node holds nothing of a cluster and asks the others whether it was a member before; still without an answer: " + strings.Join(e.Silent, ", ")
+}
+
+// Unwrap gives the error the code domain.ErrLeaderUnavailable, as for a node that
+// waits to be added.
+func (e *UndecidedError) Unwrap() error { return domain.ErrLeaderUnavailable.Withf("%s", e.Error()) }
+
+// StillAskingError reports a node that is to be added and does not know yet whether
+// it is there for the first time. It finds out by itself.
+type StillAskingError struct {
+	ID string
+}
+
+func (e *StillAskingError) Error() string {
+	return e.ID + " holds nothing of a cluster and still asks the others whether it was a member before; its log and its /readyz say who has not answered"
+}
+
+// Unwrap gives the error the code domain.ErrMemberNotReady.
+func (e *StillAskingError) Unwrap() error { return domain.ErrMemberNotReady.Withf("%s", e.Error()) }
+
+// OwnDataError reports a node that has run without Raft and finds a cluster that
+// was formed before. Only an empty node can join one: the state of the cluster
+// would take the place of what this one has stored.
+type OwnDataError struct {
+	// By is a member of that cluster.
+	By string
+}
+
+func (e *OwnDataError) Error() string {
+	return fmt.Sprintf("the data directory holds tasks from before this node had raft.enabled, and %s is a member of a cluster that was formed before: "+
+		"a node joins it with an empty data directory only", e.By)
+}
 
 // RefusedError reports a node that cannot join. Reason is the typed error that
 // says why: a build the cluster has moved past, a node of another cluster, an
@@ -212,19 +259,31 @@ func (e *NotTakenError) Unwrap() []error {
 	return []error{domain.ErrLeaderUnavailable.Withf("%s", e.Error()), e.Cause}
 }
 
-// MisdirectedStepError reports a step that reached a node of another cluster:
-// the address of the node it was meant for leads somewhere else.
+// MisdirectedStepError reports a step that reached a node of another cluster: the
+// address of the node it was meant for leads somewhere else. Or it reached a node that
+// has lost its data directory, while the others still take it for the leader.
 type MisdirectedStepError struct {
-	// Meant is the cluster the step names, and Here the one of this node.
+	// Meant is the cluster the step names, and Here the one of this node. It is empty
+	// when this node holds nothing of a cluster.
 	Meant, Here string
 }
 
 func (e *MisdirectedStepError) Error() string {
+	if e.Here == "" {
+		return fmt.Sprintf("the step is for cluster %q and this node holds nothing of a cluster", e.Meant)
+	}
 	return fmt.Sprintf("the step is for cluster %q and this node belongs to cluster %q", e.Meant, e.Here)
 }
 
-// Unwrap gives the error the code domain.ErrMemberRefused.
-func (e *MisdirectedStepError) Unwrap() error { return domain.ErrMemberRefused.Withf("%s", e.Error()) }
+// Unwrap gives the error the code domain.ErrMemberRefused. An empty node gets
+// domain.ErrLeaderUnavailable: the others elect another leader in a moment, and the
+// step can be tried again.
+func (e *MisdirectedStepError) Unwrap() error {
+	if e.Here == "" {
+		return domain.ErrLeaderUnavailable.Withf("%s", e.Error())
+	}
+	return domain.ErrMemberRefused.Withf("%s", e.Error())
+}
 
 // NotLostError refuses to go on without a member as if it were lost for good.
 type NotLostError struct {

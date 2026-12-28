@@ -2,6 +2,7 @@ package datadir
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,6 +61,16 @@ func TestARestoredStoreIsKnownUntilItsStateIsInALog(t *testing.T) {
 	expect("after an interrupted start", RestoredFormatVersion, true)
 	if _, _, err := start(t, path, 4); !errors.As(err, new(*ShardCountError)) {
 		t.Fatalf("with another number of shards: %v", err)
+	}
+	// The mark of a node that joins has the same format, and takes it along only when
+	// nothing else needs it.
+	for _, joining := range []bool{true, false} {
+		store := openStore(t, ShardPath(path, 2, 0))
+		if _, err := Joining(store.DB(), true, joining); err != nil {
+			t.Fatal(err)
+		}
+		closeStore(t, store)
+		expect(fmt.Sprintf("on a node that joins: %t", joining), RestoredFormatVersion, true)
 	}
 
 	for i := range 2 {

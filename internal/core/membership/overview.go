@@ -90,7 +90,8 @@ type MemberOverview struct {
 	// group, or nil when it never has or nobody could ask the leader.
 	LastContactMs *int64 `json:"lastContactMs,omitempty"`
 	// AppliedIndex is the last log entry the store of the member holds, or nil
-	// when the member does not say. Problem says why it does not.
+	// when the member does not say. Problem says why it does not, or why it takes no
+	// part in the group.
 	AppliedIndex *uint64 `json:"appliedIndex,omitempty"`
 	Problem      string  `json:"problem,omitempty"`
 }
@@ -142,6 +143,9 @@ func overviewOf(s Server, g Group, reports map[string]Report, httpAddr string) M
 		m.AppliedIndex = &part.AppliedIndex
 	} else {
 		m.Problem = report.Problem
+	}
+	if s.Voter && report.Node.Joining {
+		m.Problem = (&LostStateError{ID: s.ID, Group: g.Number}).Error()
 	}
 	return m
 }

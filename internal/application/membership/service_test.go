@@ -208,6 +208,25 @@ func TestAnAddWaitsForAsLongAsItMay(t *testing.T) {
 	})
 }
 
+// What a new member has to hold is measured by the leaders. A node that has lost its
+// data is none, although the others take it for one until they elect another.
+func TestOnlyALeaderReportsForItsGroup(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		m := newModel(t, 3, "n1", "n2")
+		o := &operation{Service: m.on("n1")}
+		m.lose("n2")
+		var none *core.NoLeaderError
+		if groups, err := o.leading(t.Context()); !errors.As(err, &none) || none.Group != 1 {
+			t.Errorf("while n2 passes for the leader: %+v, %v", groups, err)
+		}
+		time.Sleep(2 * time.Second)
+		if groups, err := o.leading(t.Context()); err != nil || groups[1].AppliedIndex != m.groups[1].last {
+			t.Errorf("with another leader: %+v, %v", groups, err)
+		}
+	})
+}
+
 // The new member can also go away while the others wait for it.
 func TestAnAddDoesNotPromoteAMemberThatIsGone(t *testing.T) {
 	t.Parallel()

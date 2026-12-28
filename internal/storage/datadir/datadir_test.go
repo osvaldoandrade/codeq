@@ -387,9 +387,10 @@ func TestANodeThatBeginsEmptyIsJoining(t *testing.T) {
 		defer closeStore(t, store)
 		stores = append(stores, store.DB())
 	}
+	empty := true
 	joining := func(join, want bool) {
 		t.Helper()
-		if got, err := Joining(stores, join); err != nil || got != want {
+		if got, err := Joining(stores[0], empty, join); err != nil || got != want {
 			t.Fatalf("joining = %v, %v, want %v", got, err, want)
 		}
 	}
@@ -399,16 +400,62 @@ func TestANodeThatBeginsEmptyIsJoining(t *testing.T) {
 	if data, err := holdsData(stores[0]); err != nil || data {
 		t.Fatalf("the mark counts as data: %v, %v", data, err)
 	}
-	// The first entry arrives in the last store.
-	if err := stores[1].Set([]byte("raft/log/1"), []byte("x"), pebbledb.Sync); err != nil {
-		t.Fatal(err)
-	}
+	empty = false // the first entry has arrived
 	joining(false, true)
 	joining(true, true)
 	if err := Joined(stores[0]); err != nil {
 		t.Fatal(err)
 	}
 	joining(true, false)
+
+	// What Raft keeps are no tasks.
+	for i, key := range []string{"raft/stable/CurrentTerm", "codeq/tasks/1"} {
+		if err := stores[1].Set([]byte(key), []byte("x"), pebbledb.Sync); err != nil {
+			t.Fatal(err)
+		}
+		if tasks, err := HoldsTasks(stores[1]); err != nil || tasks != (i == 1) {
+			t.Errorf("a store with %s holds tasks: %v, %v", key, tasks, err)
+		}
+	}
+	if tasks, err := HoldsTasks(stores[0]); err != nil || tasks {
+		t.Errorf("a store with the mark of the node holds tasks: %v, %v", tasks, err)
+	}
+}
+
+// A release that does not know the mark of a node that joins must not start on its
+// directory, and refuses a data format that it does not know. This one starts on it,
+// also after that other release has tried.
+func TestANodeThatJoinsHasADataFormatOfItsOwn(t *testing.T) {
+	t.Parallel()
+	path := t.TempDir()
+	formats := func(first int) {
+		t.Helper()
+		_, markers, err := start(t, path, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, format := range []int{first, FormatVersion} {
+			want := Marker{FormatVersion: format, NumShards: 2, ShardIndex: i, CreatedBy: testBuild, LastOpen: markers[i].LastOpen}
+			if markers[i] != want {
+				t.Fatalf("the marker of store %d is %+v, want %+v", i, markers[i], want)
+			}
+		}
+	}
+	open := func(use func(db *pebbledb.DB) error) {
+		t.Helper()
+		store := openStore(t, ShardPath(path, 2, 0))
+		defer closeStore(t, store)
+		if err := use(store.DB()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	formats(FormatVersion)
+	open(func(db *pebbledb.DB) error { _, err := Joining(db, true, true); return err })
+	formats(joiningFormatVersion)
+	open(func(*pebbledb.DB) error { return nil }) // and nothing says who it was
+	formats(joiningFormatVersion)
+	open(Joined)
+	formats(FormatVersion)
 }
 
 // earlierRelease runs a release that knows no marker on a directory: it takes

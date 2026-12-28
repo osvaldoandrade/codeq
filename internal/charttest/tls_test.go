@@ -28,7 +28,7 @@ func TestClusterWithTLS(t *testing.T) {
 	n.write("my-values.yaml", clusterValues+imageValues(currentServer))
 	n.run("helm", clusterCommand("install", "--wait", "--values", "tls.yaml")...)
 
-	servers := eachNode(n)
+	servers := eachNode(n, nodes)
 	for _, server := range servers {
 		server.url = strings.Replace(server.url, "http://", "https://", 1)
 		server.http.Transport = &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: api.Pool(), ServerName: "codeq.tls.svc"}}
@@ -64,7 +64,7 @@ func TestClusterMovesToTLS(t *testing.T) {
 		n.run("helm", upgrade(step)...)
 	}
 	acknowledged := load.finish(t)
-	servers := eachNode(n)
+	servers := eachNode(n, nodes)
 	complete(t, acknowledged, servers[0])
 	api.expectAll(t, acknowledged, "COMPLETED")
 	expectOnlyTLS(t, servers)

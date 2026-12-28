@@ -120,9 +120,11 @@ type Config struct {
 // MuxEnabled, which announces the entry of the node in Peers instead.
 // Bootstrap must be true on exactly ONE node during initial cluster
 // formation; subsequent restarts ignore it because raft already has
-// state on disk. Peers is read then and never again: the members change
-// through the administrative routes (docs/cluster-operations.md), and a node
-// that is added that way sets Join instead of Bootstrap.
+// state on disk. The node forms the cluster once every other node in
+// PeerHTTPAddrs has answered that it holds nothing of one either. Peers is
+// read then and never again: the members change through the administrative
+// routes (docs/cluster-operations.md), and a node that is added that way
+// sets Join instead of Bootstrap.
 //
 // With persistenceConfig.numShards > 1 every Pebble shard runs its own raft
 // group.
@@ -136,9 +138,10 @@ type RaftConfig struct {
 	// to be added to. At the start the node asks them whether its release can
 	// run there. Then it serves nothing until an operator adds it with
 	// `codeq cluster add`. It excludes Bootstrap, and a node that is a member
-	// already does not need it. The node needs an address of its own that the
-	// members can reach: its entry in Peers, or BindAddr. Env RAFT_JOIN,
-	// "url,url,...".
+	// already does not need it. Neither does one that was a member and has lost
+	// its data: it hears so from the nodes in PeerHTTPAddrs. The node needs an
+	// address of its own that the members can reach: its entry in Peers, or
+	// BindAddr. Env RAFT_JOIN, "url,url,...".
 	Join []string `yaml:"join"`
 	// MuxEnabled puts every Pebble shard's raft group on a single TCP
 	// listener at BindAddr, demuxed by a uint32 group ID prefix. With
@@ -150,7 +153,9 @@ type RaftConfig struct {
 	// PeerHTTPAddrs maps each raft peer ID to its HTTP base URL (e.g.
 	// "http://node-1:8080"). Surfaced in /v1/codeq/raft/status so ops
 	// tooling and smart clients can route writes directly at the
-	// leader's HTTP listener. Optional; status reports an empty URL
+	// leader's HTTP listener. A node with an empty data directory asks the
+	// others here whether there was a cluster before; without their addresses
+	// it takes itself for a new one. Optional; status reports an empty URL
 	// when a peer's HTTP addr isn't configured. A member that is not named
 	// here is known by the record that adding a node to the cluster writes;
 	// an entry here counts for more than the record.
