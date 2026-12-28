@@ -18,6 +18,7 @@ import (
 
 	backupapp "github.com/osvaldoandrade/codeq/internal/application/backup"
 	"github.com/osvaldoandrade/codeq/internal/core/audit"
+	"github.com/osvaldoandrade/codeq/internal/core/callback"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/internal/readiness"
@@ -33,7 +34,8 @@ import (
 // The tests in this file compare the OpenAPI document with the server: its
 // routes, its tokens, its error codes and its fields, and the examples in the
 // document and in README.md. What the server answers is compared in every test
-// of this package that calls one, because openapi.Check stands in front of each.
+// of this package that calls one, because openapi.Check stands in front of each,
+// and what it sends to a webhook in every test with an eventReceiver.
 
 // operationsByRoute returns the operations of the document by the method and the
 // path of their route, as the router writes them.
@@ -272,6 +274,8 @@ func TestOpenAPIHasTheFieldsOfTheTypes(t *testing.T) {
 		"ReadinessCheck":      readiness.Result{},
 		"ShardLeader":         backupapp.Leader{},
 		"Version":             health.Version{},
+		"TaskEvent":           callback.Event{},
+		"TaskEvent.task":      callback.Subject{},
 	})
 }
 

@@ -16,16 +16,21 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/callback"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // eventReceiver is the server of a producer. It answers every callback with the
-// same status and keeps it.
+// same status and keeps it. It fails the test for one that does not fit the OpenAPI
+// document.
 type eventReceiver struct {
+	t      *testing.T
 	url    string
 	status atomic.Int32
+	event  *openapi.Operation
+	before atomic.Bool // the server sends what it did before there were events
 	mu     sync.Mutex
 	got    map[string][]arrival // by task ID
 }
@@ -40,7 +45,7 @@ type arrival struct {
 
 func newEventReceiver(t *testing.T, status int) *eventReceiver {
 	t.Helper()
-	r := &eventReceiver{got: map[string][]arrival{}}
+	r := &eventReceiver{t: t, event: openapi.API(t).Webhooks["taskEnded"], got: map[string][]arrival{}}
 	r.answer(status)
 	server := httptest.NewServer(r)
 	t.Cleanup(server.Close)
@@ -49,7 +54,13 @@ func newEventReceiver(t *testing.T, status int) *eventReceiver {
 }
 
 func (r *eventReceiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	raw, _ := io.ReadAll(req.Body)
+	raw, err := io.ReadAll(req.Body)
+	if err != nil {
+		return // the server is gone, or the test has cut the connection
+	}
+	if err := r.event.CheckDelivery(req.Header, raw); err != nil && !r.before.Load() {
+		r.t.Errorf("a callback does not fit api/openapi/codeq.v1.yaml: %v\n%v\n%s", err, req.Header, raw)
+	}
 	call := arrival{header: req.Header, raw: string(raw), answer: int(r.status.Load())}
 	_ = json.Unmarshal(raw, &call.body)
 	id, _ := call.body[fwdTaskID].(string)
@@ -327,6 +338,7 @@ func TestCallbacksBelowTheClusterVersionE2E(t *testing.T) {
 	}
 
 	previous := int(clusterversion.CallbackOutbox.Since()) - 1
+	hook.before.Store(true)
 	s := startWakeupServerAt(t, dir, 1, tellsReceivers(3), pinAt(previous))
 	before := complete(s)
 	before.expectSigned(t)
@@ -344,6 +356,7 @@ func TestCallbacksBelowTheClusterVersionE2E(t *testing.T) {
 	}
 	s.stop()
 
+	hook.before.Store(false)
 	s = startWakeupServerAt(t, dir, 1, tellsReceivers(3))
 	after := complete(s)
 	if after.eventID() == "" || after.body[keyID] != after.eventID() {
@@ -409,6 +422,21 @@ func TestACallbackAfterTheDeadlineE2E(t *testing.T) {
 	wait.Until(t, wakeupTimeout, "the callback to be delivered", delivered)
 }
 
+// createInBatch creates a task in a batch of one, and returns its ID.
+func (s *wakeupServer) createInBatch(t *testing.T, task map[string]any) string {
+	t.Helper()
+	r := s.call(t, http.MethodPost, pathTasks+"/batch", map[string]any{keyTasks: []any{task}})
+	var answer struct {
+		Results []struct {
+			Task domain.Task `json:"task"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(r.raw), &answer); r.status != http.StatusOK || err != nil || len(answer.Results) != 1 {
+		t.Fatalf("create of a batch: status %d, %s", r.status, r.raw)
+	}
+	return answer.Results[0].Task.ID
+}
+
 // TestEachWayToEndATaskIsToldE2E ends tasks through the API, or lets time end
 // them, and reads what their receivers hear.
 func TestEachWayToEndATaskIsToldE2E(t *testing.T) {
@@ -419,6 +447,7 @@ func TestEachWayToEndATaskIsToldE2E(t *testing.T) {
 		event         callback.Type
 		status, error string
 		create        map[string]any
+		batched       bool          // the task is created in a batch
 		lifetime      time.Duration // of a task with a deadline
 		lease         int           // of the worker that claims the task; none does without
 		end           func(id string)
@@ -428,7 +457,7 @@ func TestEachWayToEndATaskIsToldE2E(t *testing.T) {
 			end: func(id string) { s.complete(t, id) },
 		},
 		"a result in a batch": {
-			event: callback.TaskCompleted, status: statusCompleted, lease: 60,
+			event: callback.TaskCompleted, status: statusCompleted, batched: true, lease: 60,
 			end: func(id string) {
 				batch := map[string]any{keyResults: []any{map[string]any{fwdTaskID: id, keyStatus: statusCompleted, keyResult: okResult}}}
 				if r := s.call(t, http.MethodPost, pathResults, batch); r.status != http.StatusOK {
@@ -484,7 +513,11 @@ func TestEachWayToEndATaskIsToldE2E(t *testing.T) {
 			if tc.lifetime > 0 {
 				task[logsExpiryKey] = deadlineIn(tc.lifetime)
 			}
-			id := s.create(t, task)
+			create := s.create
+			if tc.batched {
+				create = s.createInBatch
+			}
+			id := create(t, task)
 			if tc.lease > 0 {
 				if status, got := s.post(t, pathClaim, map[string]any{keyCommands: []string{command}, fwdLease: tc.lease}); got != id {
 					t.Fatalf("claim: status %d, task %s, want %s", status, got, id)

@@ -65,6 +65,10 @@ A task that is deleted or purged has not ended, and sends nothing.
 Later releases can add fields, and types of events. Ignore the ones you do not
 know.
 
+The [OpenAPI document](api.md) describes the event as the webhook `taskEnded`, with
+its headers and the schema `TaskEvent`. Tools that know OpenAPI 3.1 make the types of
+a receiver from it.
+
 ### Receivers of the older body
 
 Before v0.9.0 the body was not an event. It had `taskId`, `eventType`, `status`,
@@ -89,6 +93,7 @@ A `status` of `FAILED` can be a `task.failed` or a `task.dead_lettered`, and
 | `X-CodeQ-Delivery-Attempt` | `1` on the first attempt, `2` on the second and so on |
 | `X-CodeQ-Timestamp` | When this attempt was sent, in Unix seconds |
 | `X-CodeQ-Signature` | The HMAC-SHA256 of `<timestamp>.<body>`, in hexadecimal digits |
+| `Authorization` | `Basic` with the user name and the password in the URL of the `webhook`, when it has them |
 | `traceparent`, `tracestate` | The [trace](../README.md#follow-a-trace-through-the-queue) of the task |
 
 The timestamp and the signature are there when the server has a

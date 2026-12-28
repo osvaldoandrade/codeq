@@ -2,8 +2,9 @@
 #
 # It is written by hand, and the tests in internal/bootstrap/server hold the
 # server to it: they fail for a route that is not described here, for a
-# description without a route, and for an answer that does not fit. A pull
-# request that changes the API changes this file, and CONTRIBUTING.md says how.
+# description without a route, and for an answer or a callback that does not fit.
+# A pull request that changes the API changes this file, and CONTRIBUTING.md says
+# how.
 # docs/api.md says how to render it and what the tests check.
 openapi: 3.1.0
 
@@ -20,8 +21,9 @@ info:
     submits a result or gives the task back.
 
     This document describes every HTTP route of the server except `/metrics`,
-    which answers in the text format of Prometheus. Producers and workers can
-    also use gRPC streams; their protocol is in
+    which answers in the text format of Prometheus. Its webhook `taskEnded` is the
+    request that the server sends to the `webhook` of a task. Producers and workers
+    can also use gRPC streams; their protocol is in
     [pkg/api](https://github.com/osvaldoandrade/codeq/tree/main/pkg/api).
 
     ## Tokens
@@ -63,10 +65,10 @@ info:
 
     ## Fields and values you do not know
 
-    A later release may add fields to an answer, and values to an `enum` in one:
-    ignore a field that you do not know, and accept such a value. A limit can rise
-    in a later release: a length, a number of items, a largest number. Do not check
-    answers against it.
+    A later release may add fields to an answer or to the body of a webhook, and
+    values to an `enum` in one: ignore a field that you do not know, and accept such
+    a value. A limit can rise in a later release: a length, a number of items, a
+    largest number. Do not check answers against it.
 
     The server ignores unknown fields of a request too, except where the schema of
     the body allows no others. There it answers `400`. It ignores an unknown
@@ -122,7 +124,8 @@ tags:
     description: Create a task at every slot of a cron rule.
   - name: callbacks
     description: >-
-      See which webhooks have not heard yet how a task ended, and tell them again.
+      Hear how a task has ended. See which webhooks have not heard it yet, and tell
+      them again.
   - name: audit
     description: See what administrators did, when, and what came of it.
   - name: cluster
@@ -2318,6 +2321,133 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Version'}
 
+webhooks:
+  # What the server sends to a subscription is not here, because subscriptions are
+  # deprecated.
+
+  taskEnded:
+    post:
+      operationId: taskEnded
+      tags: [callbacks]
+      summary: Hear that a task has ended
+      description: |
+        The server posts this to the `webhook` of a task when the task has ended. It
+        does so until the receiver answers with a `2xx`, for 24 hours unless the
+        operator has set another limit. An event can arrive more than once, also after
+        it has been answered: its `id` tells you that you have it already.
+
+        Check the signature over the body as it arrived, before you parse it.
+        [Result callbacks](https://github.com/osvaldoandrade/codeq/blob/main/docs/callbacks.md)
+        shows how, and says what else a receiver has to do.
+
+        This needs
+        [cluster version](https://github.com/osvaldoandrade/codeq/blob/main/docs/upgrading.md#the-cluster-version)
+        4. Below it, the body has only `result`, `error`, `artifacts` and the fields
+        that are deprecated here, `artifacts` can be `null`, and the headers have
+        neither the ID nor the number of the attempt.
+      security:
+        - {}
+        - webhookUser: []
+      parameters:
+        - name: X-CodeQ-Event-Id
+          in: header
+          required: true
+          description: The `id` of the event.
+          schema: {type: string}
+          example: evt-9f2c51d07a3be846-ws-1.export-42
+        - name: X-CodeQ-Delivery-Attempt
+          in: header
+          required: true
+          description: How often the server has sent the event, this time included.
+          schema: {type: integer, minimum: 1}
+          example: 1
+        - name: X-CodeQ-Timestamp
+          in: header
+          description: |
+            When the server sent this request, in Unix seconds. Refuse one that is some
+            minutes old. This header and the signature are there if the server has a
+            `webhookHmacSecret`.
+          schema: {type: integer}
+          example: 1798192821
+        - name: X-CodeQ-Signature
+          in: header
+          description: |
+            The HMAC-SHA256, in hexadecimal digits, of the timestamp, a dot and the
+            body. Its key is the `webhookHmacSecret` of the server.
+          schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+          example: 5d41b0c1f2f0b8f5c9a3e0f94c1c2d1e6f7a8b9c0d1e2f3a4b5c6d7e8f901234
+        - name: traceparent
+          in: header
+          description: |
+            The [W3C trace context](https://www.w3.org/TR/trace-context/) of the
+            delivery. It belongs to the trace of the task, if the task has one.
+          schema: {type: string}
+          example: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+        - name: tracestate
+          in: header
+          description: The vendor part of the trace context.
+          schema: {type: string}
+          example: congo=t61rcWkgMzE
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TaskEvent'}
+            examples:
+              completed:
+                summary: A worker has completed the task
+                value:
+                  id: evt-9f2c51d07a3be846-ws-1.export-42
+                  type: task.completed
+                  occurredAt: '2026-12-25T10:00:21.4Z'
+                  tenantId: acme
+                  task:
+                    id: ws-1.export-42
+                    command: GENERATE_MASTER
+                    status: COMPLETED
+                    attempts: 1
+                    deferrals: 0
+                    metadata: {owner: billing}
+                  result: {ok: true}
+                  error: ''
+                  artifacts:
+                    - {name: master.csv, url: 'https://files.example.com/master.csv'}
+                  taskId: ws-1.export-42
+                  eventType: GENERATE_MASTER
+                  status: COMPLETED
+                  completedAt: '2026-12-25T10:00:21.4Z'
+              expired:
+                summary: The absolute deadline of the task has passed first
+                value:
+                  id: evt-41b7e09c5d2f8a63-ws-1.export-43
+                  type: task.expired
+                  occurredAt: '2026-12-25T11:00:00Z'
+                  tenantId: acme
+                  task:
+                    id: ws-1.export-43
+                    command: GENERATE_MASTER
+                    status: EXPIRED
+                    attempts: 0
+                    deferrals: 0
+                    metadata: {}
+                  result: null
+                  error: ''
+                  artifacts: []
+                  contentExpired: true
+                  taskId: ws-1.export-43
+                  eventType: GENERATE_MASTER
+                  status: EXPIRED
+                  completedAt: '2026-12-25T11:00:00Z'
+      responses:
+        2XX:
+          description: |
+            The event has arrived. Answer so within 15 seconds, also to an event that you
+            have already or do not know. The server looks at the status only.
+        default:
+          description: |
+            The event has not arrived, and the server sends it again later. It follows a
+            `307` and a `308`, and no other redirect.
+
 components:
   securitySchemes:
     producer:
@@ -2338,6 +2468,12 @@ components:
         `X-Worker-Id` does, the list `eventTypes` of the commands it may claim, and
         a scope for each operation it uses. The server accepts it from workers, or
         from producers that also work.
+    webhookUser:
+      type: http
+      scheme: basic
+      description: |
+        The user name and the password in the URL of a `webhook`, if it has them. The
+        server sends them to the receiver. No operation of the server takes them.
 
   parameters:
     TaskID:
@@ -4791,10 +4927,7 @@ components:
         id:
           description: The ID of the event. The receiver gets it in the header `X-CodeQ-Event-Id`.
           type: string
-        type:
-          description: How the task ended.
-          type: string
-          enum: [task.completed, task.failed, task.dead_lettered, task.cancelled, task.expired]
+        type: {$ref: '#/components/schemas/TaskEventType'}
         state: {$ref: '#/components/schemas/CallbackState'}
         taskId:
           description: The task that has ended.
@@ -4843,6 +4976,103 @@ components:
           description: The ID of the callback.
           type: string
         state: {$ref: '#/components/schemas/CallbackState'}
+    TaskEventType:
+      description: |
+        How the task ended. A later release may add types.
+
+        | Type | What happened |
+        |---|---|
+        | `task.completed` | Its worker submitted a result with `COMPLETED`. |
+        | `task.failed` | Its worker said that no other run can help. |
+        | `task.dead_lettered` | Its last delivery failed, or it came back unused too often. |
+        | `task.cancelled` | Somebody cancelled it. |
+        | `task.expired` | Its absolute deadline passed first. |
+      type: string
+      enum: [task.completed, task.failed, task.dead_lettered, task.cancelled, task.expired]
+    TaskEvent:
+      description: |
+        The end of a task. From v1.0.0 on the server does not send the fields that are
+        deprecated here.
+      type: object
+      required: [id, type, occurredAt, tenantId, task, result, error, artifacts]
+      properties:
+        id:
+          description: |
+            The ID of the event, the same each time it is sent. A task that is requeued
+            and ends again has an event with another ID.
+          type: string
+        type: {$ref: '#/components/schemas/TaskEventType'}
+        occurredAt:
+          description: When the task ended. If its absolute deadline passed first, this is the deadline.
+          type: string
+          format: date-time
+        tenantId:
+          description: The tenant of the task.
+          type: string
+        task:
+          description: The task as it was when it ended.
+          type: object
+          required: [id, command, status, attempts, deferrals, metadata]
+          properties:
+            id:
+              type: string
+            command:
+              type: string
+            status:
+              description: A task whose absolute deadline passed first is `EXPIRED`.
+              type: string
+              enum: [COMPLETED, FAILED, CANCELLED, EXPIRED]
+            attempts:
+              description: How many deliveries to workers counted.
+              type: integer
+              minimum: 0
+            deferrals:
+              description: How often the task was given back without a run.
+              type: integer
+              minimum: 0
+            metadata:
+              description: The metadata of the create.
+              type: object
+              additionalProperties: {type: string}
+        result:
+          description: The `result` that the worker submitted, or `null` if there is none.
+          type: [object, 'null']
+          additionalProperties: true
+        error:
+          description: |
+            The `error` that the worker submitted, the reason of the cancel, or why the
+            task was dead-lettered. Empty if there is none.
+          type: string
+        artifacts:
+          description: The files of the result. The list is empty if there are none.
+          type: array
+          items: {$ref: '#/components/schemas/Artifact'}
+        contentExpired:
+          description: |
+            `true` if the server sends the event after the
+            [absolute deadline](https://github.com/osvaldoandrade/codeq/blob/main/docs/absolute-expiry.md)
+            of the task, and left out otherwise. `result` is `null` then, and `error`,
+            `artifacts` and `metadata` are empty, because the server keeps nothing of
+            what was in a task past its deadline.
+          type: boolean
+        taskId:
+          description: Read `task.id`.
+          type: string
+          deprecated: true
+        eventType:
+          description: The command of the task. Read `task.command`.
+          type: string
+          deprecated: true
+        status:
+          description: Read `task.status`.
+          type: string
+          enum: [COMPLETED, FAILED, CANCELLED, EXPIRED]
+          deprecated: true
+        completedAt:
+          description: Read `occurredAt`.
+          type: string
+          format: date-time
+          deprecated: true
 
     # ----------------------------------------------------------------- audit
 

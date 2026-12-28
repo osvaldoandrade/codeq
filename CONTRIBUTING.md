@@ -243,6 +243,7 @@ The end-to-end tests of the route then check its answers against the document.
 | --- | --- |
 | `TestOpenAPIDescribesEveryRoute` | every route is in the document, and the document has no other |
 | the end-to-end tests, through `openapi.Check` | the document has every status, error code and field that they see, and allows every request that the server accepts |
+| the end-to-end tests with an `eventReceiver` | the webhook `taskEnded` has every header and field of the callbacks that they get |
 | `TestOpenAPINamesTokensAndScopes` | the operation names the token and the scopes that open the route |
 | `TestOpenAPIHasTheFieldsOfTheTypes`, also in the packages of the handlers | a schema has the fields of the Go type it describes |
 | `TestOpenAPIParametersAreRead` | the server reads each query parameter of the document: it refuses a wrong value |

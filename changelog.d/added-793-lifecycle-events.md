@@ -21,6 +21,9 @@
   deadline says `"contentExpired": true` and has no `result`, `error`, `artifacts` or
   `metadata`
   ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
+- The OpenAPI document `api/openapi/codeq.v1.yaml` describes the event and its headers
+  as the webhook `taskEnded`, so a tool can make the types of a receiver from it
+  ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
 - The events start at cluster version 4, together with the stored callbacks. Until
   then the body is the one of v0.8. `docs/callbacks.md` describes the event, how to
   check its signature and what a receiver has to do

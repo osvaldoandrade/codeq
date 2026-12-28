@@ -107,12 +107,14 @@ type Subject struct {
 // Outcome is what is left of the body that callbacks had before they were
 // events. A receiver written for it finds these fields where they were, and the
 // result, the error and the artifacts of the event too. The release after the
-// one that introduced events drops them (ADR 0026).
+// one that introduced events drops them (ADR 0026). None of them is ever empty.
+// They are optional because the document of the API must not promise them to a
+// receiver that is written today.
 type Outcome struct {
-	TaskID      string            `json:"taskId"`
-	EventType   domain.Command    `json:"eventType"`
-	Status      domain.TaskStatus `json:"status"`
-	CompletedAt time.Time         `json:"completedAt"`
+	TaskID      string            `json:"taskId,omitempty"`
+	EventType   domain.Command    `json:"eventType,omitempty"`
+	Status      domain.TaskStatus `json:"status,omitempty"`
+	CompletedAt time.Time         `json:"completedAt,omitzero"`
 }
 
 // NewEvent describes how t has ended. id is what EventID said before it did, t is
