@@ -6,9 +6,9 @@
   ([the streams](https://github.com/osvaldoandrade/codeq/blob/main/docs/streams.md),
   [#796](https://github.com/osvaldoandrade/codeq/issues/796)).
 - In a Raft cluster a node that leads no shard ends a stream of v1 with the code
-  `not_leader`, and names the address at which the leader takes streams. It knows the host
-  from `raft.peerHTTPAddrs` and the port from `GET /version` of the leader. If your clients
-  reach the nodes in another way, tell each node its address for them with
+  `not_leader`, and names the address at which the leader takes streams: the host of its
+  HTTP address, with the port that it says on `GET /version`. If your clients reach the
+  nodes in another way, tell each node its address for them with
   `workerStreamAdvertiseAddr` and `producerStreamAdvertiseAddr`
   (`WORKER_STREAM_ADVERTISE_ADDR`, `PRODUCER_STREAM_ADVERTISE_ADDR`). Set the two on a node
   once it runs v0.9.0, and take them out before it goes back: an older server refuses to

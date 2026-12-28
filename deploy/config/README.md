@@ -169,9 +169,10 @@ The gRPC streams of workers and producers are off until `workerStreamAddr` and
 
 In a cluster a node serves streams while it leads a shard. A node that leads none
 ends a stream with the error `not_leader` and names the address of the leader. That is
-the host at which the nodes reach the leader over HTTP (`raft.peerHTTPAddrs`), with
-the port of its listener. If your clients cannot use this address, because they
-come through a proxy or from a network with other names, give each node its own:
+the host of the leader's
+[HTTP address](../../docs/cluster-operations.md#the-addresses-of-the-nodes), with the
+port of its listener. If your clients cannot use this address, because they come
+through a proxy or from a network with other names, give each node its own:
 
 | Setting | Environment | What it is |
 |---|---|---|
