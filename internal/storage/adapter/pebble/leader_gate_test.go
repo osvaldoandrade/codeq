@@ -1157,22 +1157,15 @@ func TestRebuildCountsOnlyForTheLeadershipItStartedIn(t *testing.T) {
 	f := newFailover(t)
 	v := f.before
 	var once sync.Once
-	v.repl.onBarrier = func() error {
-		// Keep the rebuild from scanning once its barrier is done.
-		once.Do(v.tasks.dispatchMu.Lock)
-		return nil
+	v.tasks.betweenScans = func() {
+		once.Do(func() {
+			f.elect()
+			f.after.create(t, "t1")
+			f.after.repl.leading.Store(false)
+			v.lead(3)
+		})
 	}
-	done := make(chan error, 1)
-	go func() { done <- v.tasks.EnsureLeaderDispatch(context.Background()) }()
-	wait.Until(t, wait.DefaultTimeout, "the barrier of the first leadership", func() bool { return v.db.gate.passed.Load() == 2 })
-
-	v.repl.leading.Store(false)
-	f.after.lead(2)
-	f.after.create(t, "t1")
-	f.after.repl.leading.Store(false)
-	v.lead(3)
-	v.tasks.dispatchMu.Unlock()
-	if err := <-done; err != nil {
+	if err := v.tasks.EnsureLeaderDispatch(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if task := v.claim(t, gateWorker); task.ID != "t1" {
