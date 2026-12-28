@@ -57,10 +57,47 @@ func answeredWithPause(op *Op) bool {
 	return op.Kind == KindPauseQueue && op.Outcome == Ack && op.PausedAt != nil
 }
 
+// pausesDuring returns the parts of the pauses that lie between two instants.
+func pausesDuring(held []heldPause, from, to time.Time) []heldPause {
+	var parts []heldPause
+	for _, h := range held {
+		if h.from.Before(from) {
+			h.from = from
+		}
+		if h.to.After(to) {
+			h.to = to
+		}
+		if h.from.Before(h.to) {
+			parts = append(parts, h)
+		}
+	}
+	return parts
+}
+
+// pauses returns the times in which a queue has to hand out nothing.
+//
+// The record of a pause is in the first shard. The node that leads this shard
+// answers the request once the pause is in force there. A node that leads another
+// shard hears of it a moment later and may hand out tasks until then. So with
+// several shards only the time counts in which one node led them all.
+func (c *checker) pauses() []heldPause {
+	held := heldPauses(c.ops)
+	if c.opt.Shards <= 1 {
+		return held
+	}
+	var parts []heldPause
+	for i := range c.ops {
+		if op := &c.ops[i]; op.Kind == KindOneLeader {
+			parts = append(parts, pausesDuring(held, op.Start, op.End)...)
+		}
+	}
+	return parts
+}
+
 // checkPauses is I10: no task of a queue is delivered while the queue is
 // paused, and an acknowledged pause lasts until the queue is resumed.
 func (c *checker) checkPauses() {
-	for _, held := range heldPauses(c.ops) {
+	for _, held := range c.pauses() {
 		c.checkNothingDelivered(held)
 	}
 	c.checkPausesLast()

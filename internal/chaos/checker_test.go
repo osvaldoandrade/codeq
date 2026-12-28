@@ -667,19 +667,20 @@ func TestCheck_I9_RefusedCreateMadeATask(t *testing.T) {
 	}
 }
 
-// The main queue of the valid run certainly is paused from 6520 to 7500 ms.
+// withDelivery adds to the valid run a task that waits since 6310 ms and is claimed
+// from start to end. The server stamps the lease half way. The main queue of the
+// valid run certainly is paused from 6520 to 7500 ms.
+func withDelivery(command string, start, end int) *run {
+	r := validRun()
+	extra := task("u-x", command, "x", 6310)
+	r.create(6300, 6320, Ack, Op{Logical: "x", Command: command}, &extra)
+	r.claim(start, end, "w2", "d-x", extra, 1)
+	r.result(end+10, end+30, Ack, "w2", "d-x", "u-x", StatusCompleted, "tok-x")
+	return r.finish(extra, StatusCompleted, 1, "tok-x")
+}
+
 func TestCheck_I10_PausedQueueDelivered(t *testing.T) {
-	// delivered adds a task that waits since 6310 ms and is claimed from start
-	// to end. The server stamps the lease half way.
-	delivered := func(command string, start, end int) Report {
-		r := validRun()
-		extra := task("u-x", command, "x", 6310)
-		r.create(6300, 6320, Ack, Op{Logical: "x", Command: command}, &extra)
-		r.claim(start, end, "w2", "d-x", extra, 1)
-		r.result(end+10, end+30, Ack, "w2", "d-x", "u-x", StatusCompleted, "tok-x")
-		r.finish(extra, StatusCompleted, 1, "tok-x")
-		return checkRun(r)
-	}
+	delivered := func(command string, start, end int) Report { return checkRun(withDelivery(command, start, end)) }
 	for name, tc := range map[string]struct {
 		command    string
 		start, end int
@@ -706,6 +707,52 @@ func TestCheck_I10_PausedQueueDelivered(t *testing.T) {
 			t.Errorf("a delivery %s was reported: %v", name, rep.Violations)
 		}
 	}
+}
+
+// With several shards a queue that is paused from 6520 to 7500 ms hands out nothing
+// while one node leads them all. With one shard it never does.
+func TestCheck_I10_OneLeaderOfSeveralShards(t *testing.T) {
+	type span struct{ from, to int }
+	throughout := span{6000, 8000}
+	for name, tc := range map[string]struct {
+		shards int
+		led    []span
+		claim  span
+		broken bool
+	}{
+		"right after the pause, with one shard":                      {1, nil, span{6521, 6541}, true},
+		"right after the pause, and the shards have several leaders": {4, nil, span{6521, 6541}, false},
+		"right after the pause, and one node leads them all later":   {4, []span{{6600, 7400}}, span{6521, 6541}, false},
+		"right after the pause, and one node leads them all":         {4, []span{throughout}, span{6521, 6541}, true},
+		"under a leader of all shards that came after the pause":     {4, []span{{6600, 7400}}, span{6601, 6621}, true},
+		"sent before one node led them all, and leased by it":        {4, []span{{6600, 7400}}, span{6400, 7100}, true},
+		"after an election":                             {4, []span{{6000, 6800}, {7000, 7400}}, span{6801, 6821}, false},
+		"answered after an election":                    {4, []span{{6000, 6800}}, span{6790, 6810}, false},
+		"under the next leader of all shards":           {4, []span{{6000, 6800}, {7000, 7400}}, span{7001, 7021}, true},
+		"before the pause, and one node leads them all": {4, []span{throughout}, span{6400, 6420}, false},
+		"after the pause, and one node leads them all":  {4, []span{throughout}, span{7560, 7580}, false},
+	} {
+		r, opt := withDelivery(cmdMain, tc.claim.from, tc.claim.to), bothSchedules()
+		for _, led := range tc.led {
+			r.oneLeader(led.from, led.to)
+		}
+		opt.Shards = tc.shards
+		rep := Check(r.ops, r.final, opt)
+		if !tc.broken {
+			if !rep.OK() {
+				t.Errorf("a delivery %s was reported: %v", name, rep.Violations)
+			}
+			continue
+		}
+		if len(rep.Violations) != 1 || rep.Violations[0].Rule != "paused-queue-delivered" || rep.Violations[0].Task != "u-x" {
+			t.Errorf("a delivery %s: want one violation about it, got %v", name, rep.Violations)
+		}
+	}
+	// Only the leader of the first shard answers a request to pause, so a pause must
+	// not be lost whoever leads the others.
+	lost, opt := validRun().pauseQueue(3000, 3020, cmdTick, 3010).pauseQueue(4000, 4020, cmdTick, 4010), bothSchedules()
+	opt.Shards = 4
+	wantViolation(t, Check(lost.ops, lost.final, opt), i10, "acknowledged-pause-lost")
 }
 
 // A pause that ends by itself: the request that should confirm it begins a new

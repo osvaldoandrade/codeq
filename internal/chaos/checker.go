@@ -27,6 +27,10 @@ type Options struct {
 	// OrderedCommand is the command whose topic delivers the tasks of a
 	// concurrency key in order. Empty means the run has none.
 	OrderedCommand string
+	// Shards is how many shards the cluster has. With more than one, a paused
+	// queue is held to deliver nothing only while one node leads them all
+	// (KindOneLeader). Zero means one.
+	Shards int
 }
 
 // DefaultOptions are the tolerances the scenarios use.
@@ -177,7 +181,7 @@ func (c *checker) index(op *Op) {
 		c.followups[op.Delivery] = append(c.followups[op.Delivery], op)
 	case KindCancel:
 		c.indexCancel(op)
-	case KindSchedule, KindPauseQueue, KindResumeQueue, KindFault:
+	case KindSchedule, KindPauseQueue, KindResumeQueue, KindFault, KindOneLeader:
 	}
 }
 

@@ -161,6 +161,20 @@ func TestSummarize_CountsWhatTheRunExercised(t *testing.T) {
 	}
 }
 
+// With several shards the pause of the valid run counts for as long as one node leads
+// them all.
+func TestSummarize_CountsPausesUnderOneLeader(t *testing.T) {
+	opt := bothSchedules()
+	opt.Shards = 4
+	if tally := Summarize(validRun().ops, opt); tally.Held != 0 {
+		t.Errorf("held %d queues although no node led every shard", tally.Held)
+	}
+	tally := Summarize(validRun().oneLeader(6600, 7000).ops, opt)
+	if tally.Held != 1 || tally.HeldFor != 400*time.Millisecond || tally.HeldBack != 1 {
+		t.Errorf("held %d queues for %s with %d creates; want 1, 400ms, 1", tally.Held, tally.HeldFor, tally.HeldBack)
+	}
+}
+
 // One task waits when its cancels arrive. Three are in the hands of a worker,
 // and one of those workers stops; the cancel of a finished task counts for
 // neither.
