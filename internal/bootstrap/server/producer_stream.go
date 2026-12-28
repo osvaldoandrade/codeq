@@ -10,6 +10,7 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/osvaldoandrade/codeq/internal/core/leadership"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/producer"
 	"github.com/osvaldoandrade/codeq/internal/services"
@@ -30,6 +31,7 @@ func startProducerStreamServer(
 	rates *ratelimit.API,
 	producerValidator auth.Validator,
 	security *tls.Config,
+	groups []leadership.Group,
 	logger *slog.Logger,
 	opts ...grpc.ServerOption,
 ) (*grpcServerHandle, error) {
@@ -48,6 +50,7 @@ func startProducerStreamServer(
 
 	server := producer.New(scheduler, producerValidator, logger)
 	server.Limits, server.RateLimits = declaredLimits(cfg), rates
+	server.Groups = groups
 	grpcSrv := grpc.NewServer(append(opts, streamOptions(server.Limits, security)...)...)
 	producerpb.RegisterProducerStreamServer(grpcSrv, server)
 	go func() {
