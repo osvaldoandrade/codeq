@@ -1,10 +1,12 @@
 package pebble
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,7 +33,7 @@ type keyFixture struct {
 func newKeyFixture(t *testing.T) *keyFixture {
 	t.Helper()
 	shard, clock := newLedStore(t)
-	shard.reaper.keys.rest, shard.reaper.keys.round = 0, 0
+	shard.reaper.keys.pause, shard.reaper.keys.rest, shard.reaper.keys.round = 0, 0, 0
 	return &keyFixture{worldShard: shard, t: t, clock: clock}
 }
 
@@ -78,31 +80,31 @@ func (f *keyFixture) names(key string) string {
 	return string(id)
 }
 
-// plant stores records of keys whose tasks are gone.
-func plantKeys(t testing.TB, db *DB, count int, key func(i int) string) {
-	t.Helper()
+// plantKeys stores records of keys whose tasks are gone.
+func plantKeys(tb testing.TB, db *DB, count int, key func(i int) string) {
+	tb.Helper()
 	b := db.Raw().NewBatch()
 	for i := range count {
 		if err := b.Set(KeyIdempo(key(i)), fmt.Appendf(nil, "gone-%d", i), nil); err != nil {
-			t.Fatal(err)
+			tb.Fatal(err)
 		}
 		if b.Len() > 4<<20 || i == count-1 {
 			if err := b.Commit(pebbledb.NoSync); err != nil {
-				t.Fatal(err)
+				tb.Fatal(err)
 			}
 			b = db.Raw().NewBatch()
 		}
 	}
 	if err := b.Close(); err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 }
 
-func countKeys(t testing.TB, db *DB) int {
-	t.Helper()
+func countKeys(tb testing.TB, db *DB) int {
+	tb.Helper()
 	it, err := db.Iter([]byte(pIdempo), prefixUpper([]byte(pIdempo)))
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	defer it.Close()
 	n := 0
@@ -266,12 +268,12 @@ func TestAKeyInUseAgainWhileItIsForgotten(t *testing.T) {
 		if err := f.repo.DeleteTask(ctx, first); err != nil {
 			t.Fatal(err)
 		}
-		spent, _, err := f.db.spentKeys([]byte(pIdempo), f.now())
-		if err != nil || len(spent) != 1 {
-			t.Fatalf("the walk found %d keys to remove, %v", len(spent), err)
+		part, err := f.db.lookAtKeys(ctx, []byte(pIdempo), keyScan, f.now())
+		if err != nil || len(part.spent) != 1 {
+			t.Fatalf("the walk found %d keys to remove, %v", len(part.spent), err)
 		}
 		second := f.mustCreate(ctx, cmd, key)
-		if n, err := f.db.forgetKeys(f.db.leadershipEpoch(), spent); err != nil || n != 0 {
+		if n, err := f.db.forgetKeys(f.db.leadershipEpoch(), part.spent); err != nil || n != 0 {
 			t.Fatalf("removed %d keys, %v", n, err)
 		}
 		if got := f.names(key); got != second {
@@ -296,7 +298,7 @@ func TestOneTaskOfAKeyWhateverTheWalkDoes(t *testing.T) {
 	var walks, clients sync.WaitGroup
 	for range 2 {
 		walk := newKeyWalk(f.db)
-		walk.rest, walk.round = 0, 0
+		walk.pause, walk.rest, walk.round = 0, 0, 0
 		walks.Go(func() {
 			for {
 				select {
@@ -356,12 +358,12 @@ func TestOnlyTheCurrentLeaderForgetsKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spent, _, err := f.db.spentKeys([]byte(pIdempo), f.now())
-	if err != nil || len(spent) != 1 {
-		t.Fatalf("the walk found %d keys to remove, %v", len(spent), err)
+	part, err := f.db.lookAtKeys(t.Context(), []byte(pIdempo), keyScan, f.now())
+	if err != nil || len(part.spent) != 1 {
+		t.Fatalf("the walk found %d keys to remove, %v", len(part.spent), err)
 	}
 	f.leader.epoch.Add(1)
-	if n, err := f.db.forgetKeys(epoch, spent); n != 0 || !isNotLeader(err) {
+	if n, err := f.db.forgetKeys(epoch, part.spent); n != 0 || !isNotLeader(err) {
 		t.Fatalf("removed %d keys, %v", n, err)
 	}
 	if f.names("old") == "" {
@@ -393,41 +395,69 @@ func TestAFailedWalkGoesOnFromThere(t *testing.T) {
 	}
 }
 
-// commitSizes notes how large every commit of a store is that this node leads.
-type commitSizes struct {
-	*worldLeader
-	sizes []int
-}
-
-func (c *commitSizes) Replicate(repr []byte) error {
-	c.sizes = append(c.sizes, len(repr))
-	return c.worldLeader.Replicate(repr)
-}
-
 // TestTheWalkGoesInSteps: no commit of it is large, however many keys there are to
 // remove and however long they are.
 func TestTheWalkGoesInSteps(t *testing.T) {
-	for name, tc := range map[string]struct{ keys, length, commits int }{
-		"many keys": {2*keyScan + 1, 0, 3},
-		"long keys": {20, 100 << 10, 7}, // three of them reach keyScanBytes
+	for name, tc := range map[string]struct {
+		length int
+		left   []int // how many keys there are before each commit
+	}{
+		"many keys": {0, []int{2*keyScan + 1, keyScan + 1, 1}},
+		"long keys": {100 << 10, []int{20, 17, 14, 11, 8, 5, 2}}, // three of them reach keyScanBytes
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newKeyFixture(t)
-			sizes := &commitSizes{worldLeader: f.leader}
-			f.db.AttachReplicator(sizes)
-			plantKeys(t, f.db, tc.keys, func(i int) string { return fmt.Sprintf("%08d", i) + strings.Repeat("k", tc.length) })
-			if f.mustWalk(); countKeys(t, f.db) != 0 {
-				t.Fatalf("%d keys are left", countKeys(t, f.db))
+			plantKeys(t, f.db, tc.left[0], func(i int) string { return fmt.Sprintf("%08d", i) + strings.Repeat("k", tc.length) })
+			var left []int
+			var note func() error
+			note = func() error {
+				left, f.leader.before = append(left, countKeys(t, f.db)), note
+				return nil
 			}
-			if len(sizes.sizes) != tc.commits {
-				t.Errorf("%d commits, want %d", len(sizes.sizes), tc.commits)
-			}
-			for _, size := range sizes.sizes {
-				if size > 2*keyScanBytes {
-					t.Errorf("a commit has %d bytes", size)
-				}
+			f.leader.before = note
+			if f.mustWalk(); countKeys(t, f.db) != 0 || !slices.Equal(left, tc.left) {
+				t.Errorf("before its commits there were %v keys, want %v; %d are left", left, tc.left, countKeys(t, f.db))
 			}
 		})
+	}
+}
+
+// TestTheWalkGainsOnTheCreates: when creates add more keys than the walk removes at its
+// normal pace, it goes as much faster, so the store does not grow for ever.
+func TestTheWalkGainsOnTheCreates(t *testing.T) {
+	f := newKeyFixture(t)
+	before := f.db.keysAdded.Load()
+	f.mustCreate(t.Context(), "a", "key")
+	f.mustCreate(t.Context(), "a", "key")
+	f.mustCreate(t.Context(), "a", "")
+	if added := f.db.keysAdded.Load() - before; added != 1 {
+		t.Fatalf("a create, its replay and one without a key count as %d keys, want 1", added)
+	}
+
+	planted := 0
+	plant := func(count int) {
+		plantKeys(t, f.db, count, func(i int) string { return fmt.Sprintf("%08d", planted+i) })
+		planted += count
+	}
+	plant(5 * keyScan)
+	steps := 0
+	var creates func() error
+	creates = func() error {
+		// More keys come while the walk removes some, and behind all others.
+		if steps++; steps < 100 {
+			plant(3 * keyScan / 2)
+			f.db.keysAdded.Add(3 * keyScan / 2)
+			f.leader.before = creates
+		}
+		return nil
+	}
+	f.leader.before = creates
+	if f.mustWalk(); steps > 10 {
+		t.Errorf("the walk came to the end after %d steps, want ten or fewer", steps)
+	}
+	f.leader.before = nil
+	if f.mustWalk(); countKeys(t, f.db) != 1 {
+		t.Errorf("%d keys are left, want that of the task", countKeys(t, f.db))
 	}
 }
 
@@ -456,13 +486,42 @@ func TestTheWalkRests(t *testing.T) {
 	f.clock.Add(int64(keyRound))
 	tick(t.Context(), keyScan)
 
-	// The rest behind the first step would never end.
+	// The rest after the first step would not end.
 	plant()
 	f.clock.Add(int64(keyRound))
-	walk.next, walk.rest, walk.budget = nil, 1<<40, time.Hour
+	walk.next, walk.pause, walk.budget = nil, time.Hour, 2*time.Hour
 	ctx, cancel := context.WithCancel(t.Context())
 	f.leader.after = cancel
 	tick(ctx, keyScan)
+	// A server that is about to go does not begin with another step.
+	f.leader.after = nil
+	tick(ctx, keyScan)
+	part, err := f.db.lookAtKeys(ctx, walk.next, keyScan, f.now())
+	if err != nil || part.looked != 0 || !bytes.Equal(part.next, walk.next) {
+		t.Errorf("looked at %d keys and goes on at %q, %v; want none and %q", part.looked, part.next, err, walk.next)
+	}
+}
+
+// TestTheWalkRestsAfterLooksInVain: only the looks at keys that stay have a rest of
+// their own length behind them.
+func TestTheWalkRestsAfterLooksInVain(t *testing.T) {
+	walk := newKeyWalk(nil)
+	for name, tc := range map[string]struct {
+		took          time.Duration
+		looked, spent int
+		want          time.Duration
+	}{
+		"nothing to look at":            {time.Millisecond, 0, 0, keyPause},
+		"all of them go":                {time.Second, 1000, 1000, keyPause},
+		"none of them goes, in memory":  {time.Millisecond, 1000, 0, keyPause},
+		"none of them goes, on a disk":  {time.Second, 1000, 0, 9 * time.Second},
+		"half of them go":               {time.Second, 1000, 500, 4500 * time.Millisecond},
+		"a disk that is very slow, too": {100 * time.Second, keyScan, 0, 900 * time.Second},
+	} {
+		if got := walk.restAfter(tc.took, keyPart{looked: tc.looked, spent: make([]keyRecord, tc.spent)}); got != tc.want {
+			t.Errorf("%s: the walk rests for %s, want %s", name, got, tc.want)
+		}
+	}
 }
 
 // TestTheReaperForgetsKeys: the walk is one of the loops of a server.

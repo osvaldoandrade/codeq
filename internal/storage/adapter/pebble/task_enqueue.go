@@ -357,6 +357,9 @@ func (r *TaskRepository) commitEnqueue(task *domain.Task, visibleAt time.Time, d
 	if err := r.db.commitBatchKnown(context.Background(), b, !delayed, p); err != nil {
 		return 0, fmt.Errorf("commit enqueue: %w", err)
 	}
+	if idempotencyKey != "" {
+		r.db.keysAdded.Add(1)
+	}
 	return pendingSeq, nil
 }
 

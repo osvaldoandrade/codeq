@@ -159,6 +159,9 @@ type DB struct {
 	// stripes keep two changes of one task apart (lockTask), and keyStripes two
 	// creates with one key (lockKey).
 	stripes, keyStripes stripes
+	// keysAdded counts the idempotency keys that creates have added since the store was
+	// opened. The walk that removes them goes by it (keyWalk).
+	keysAdded atomic.Int64
 
 	// waiting counts the tasks of this shard that wait for a worker, and its dead
 	// letters.
