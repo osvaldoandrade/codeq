@@ -166,7 +166,7 @@ linters:
       # package is clean. Never add a path for newly written code. Only
       # complexity, duplication and documentation findings are deferred:
       # the correctness linters are clean everywhere and stay enforced.
-      - path: internal/cli/(auth|client|config|init|install|prompt|queue|root|task|ui|util|worker)\.go
+      - path: internal/cli/install\.go
         linters: &moved-code-debt
           - cyclop
           - dupl

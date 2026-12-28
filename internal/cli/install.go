@@ -1,12 +1,11 @@
 package cli
 
 import (
-	"bufio"
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,6 +33,9 @@ const (
 	// checkoutChart is the chart next to a CLI that was built from a checkout.
 	checkoutChart = "./helm/codeq"
 )
+
+// devToken is what both of the tokens of the dev size are.
+const devToken = "dev-token"
 
 // The tokens of the dev size. They name the same tenant: a worker only sees
 // the tasks of its own, and without a name each token would have a tenant to
@@ -88,7 +90,7 @@ type installBundle struct {
 	Warnings     []string
 }
 
-func installCmd(ui *ui) *cobra.Command {
+func (a *app) installCmd() *cobra.Command {
 	opts := installOptions{
 		Target:             "",
 		Size:               "small",
@@ -105,10 +107,14 @@ func installCmd(ui *ui) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "install",
-		Short: "Generate a Docker or Helm install bundle",
-		Long: "Generate a Docker Compose or Kubernetes/Helm installation bundle for codeQ.\n" +
-			"By default this command writes files and prints the next command. Use --execute to run it.",
-		RunE: func(cmd *cobra.Command, args []string) error {
+		Short: "Write the files to run a server with Docker or Kubernetes",
+		Long: "Writes a stack for Docker Compose, or the values for the Helm chart, and prints the command that starts it.\n" +
+			"With --execute it runs that command as well.\n\n" +
+			"The size dev is for a machine of a developer: one node, and the token dev-token for everything. With --execute\n" +
+			"the profile is for that server then, unless it has a token of another one.",
+		Example: "codeq install --target docker --size dev --execute --no-prompt",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			out := cmd.OutOrStdout()
 			sizeChanged := cmd.Flags().Changed("size")
 			targetChanged := cmd.Flags().Changed("target")
 			imageChanged := cmd.Flags().Changed("image")
@@ -124,8 +130,8 @@ func installCmd(ui *ui) *cobra.Command {
 				}
 			}
 
-			if !opts.NoPrompt && isTerminal(int(os.Stdin.Fd())) {
-				if err := runInstallWizard(&opts); err != nil {
+			if asks := newDialog(cmd); !opts.NoPrompt && asks.screen != nil {
+				if err := runInstallWizard(asks, &opts); err != nil {
 					return err
 				}
 			}
@@ -159,24 +165,26 @@ func installCmd(ui *ui) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			printInstallBundle(bundle, ui)
-
-			if opts.Execute {
-				if err := validateExecutableInstall(opts, profile); err != nil {
-					return err
+			printInstallBundle(out, bundle, a.ui)
+			if !opts.Execute {
+				return nil
+			}
+			if err := validateExecutableInstall(opts, profile); err != nil {
+				return err
+			}
+			for _, command := range [][]string{bundle.BuildCommand, bundle.Command} {
+				if len(command) == 0 {
+					continue
 				}
-				if len(bundle.BuildCommand) > 0 {
-					fmt.Printf("%s Running: %s\n", ui.info("[INFO]"), shellJoin(bundle.BuildCommand))
-					if err := runInstallCommand(cmd.Context(), bundle.BuildCommand); err != nil {
-						return err
-					}
-				}
-				fmt.Printf("%s Running: %s\n", ui.info("[INFO]"), shellJoin(bundle.Command))
-				if err := runInstallCommand(cmd.Context(), bundle.Command); err != nil {
+				_, _ = fmt.Fprintf(out, "%s Running: %s\n", a.info("[INFO]"), shellJoin(command))
+				if err := runInstallCommand(cmd, command); err != nil {
 					return err
 				}
 			}
-			return nil
+			if !profile.DevAuth {
+				return nil
+			}
+			return a.useDevServer(out, opts)
 		},
 	}
 
@@ -261,32 +269,31 @@ func installProfileFor(size string) (installProfile, error) {
 	return profile, nil
 }
 
-func runInstallWizard(opts *installOptions) error {
-	reader := bufio.NewReader(os.Stdin)
-	fmt.Println("codeQ install wizard")
-	opts.Target = promptChoice(reader, "Target (docker/kubernetes)", emptyOr(opts.Target, "docker"), []string{"docker", "kubernetes", "k8s", "helm"})
+func runInstallWizard(asks *dialog, opts *installOptions) error {
+	_, _ = fmt.Fprintln(asks.out, "codeQ install wizard")
+	opts.Target = asks.choice("Target (docker/kubernetes)", emptyOr(opts.Target, "docker"), "docker", "kubernetes", "k8s", "helm")
 	opts.Target = normalizeInstallTarget(opts.Target)
 	defaultSize := "small"
 	if opts.Target == "docker" {
 		defaultSize = "dev"
 	}
-	opts.Size = promptChoice(reader, "Size (dev/small/medium/large)", emptyOr(opts.Size, defaultSize), []string{"dev", "small", "medium", "large"})
-	opts.OutputDir = prompt(reader, "Output directory", emptyOr(opts.OutputDir, "codeq-install"))
+	opts.Size = asks.choice("Size (dev/small/medium/large)", emptyOr(opts.Size, defaultSize), "dev", "small", "medium", "large")
+	opts.OutputDir = asks.text("Output directory", emptyOr(opts.OutputDir, "codeq-install"))
 	if opts.Target == "docker" {
-		opts.Build = promptYesNo(reader, "Build server image locally with docker build", opts.Build)
+		opts.Build = asks.yes("Build server image locally with docker build", opts.Build)
 		defaultImage := publishedImage
 		if opts.Build {
 			defaultImage = localImage
 		}
-		opts.Image = prompt(reader, "Server image", emptyOr(opts.Image, defaultImage))
+		opts.Image = asks.text("Server image", emptyOr(opts.Image, defaultImage))
 	}
 
 	if opts.Target == "kubernetes" {
-		opts.Release = prompt(reader, "Helm release", emptyOr(opts.Release, "codeq"))
-		opts.Namespace = prompt(reader, "Namespace", emptyOr(opts.Namespace, "codeq"))
-		opts.Chart = prompt(reader, "Chart", opts.Chart)
-		opts.Image = prompt(reader, "Server image (blank for the one of the chart)", opts.Image)
-		opts.Domain = prompt(reader, "Ingress host (optional)", opts.Domain)
+		opts.Release = asks.text("Helm release", emptyOr(opts.Release, "codeq"))
+		opts.Namespace = asks.text("Namespace", emptyOr(opts.Namespace, "codeq"))
+		opts.Chart = asks.text("Chart", opts.Chart)
+		opts.Image = asks.text("Server image (blank for the one of the chart)", opts.Image)
+		opts.Domain = asks.text("Ingress host (optional)", opts.Domain)
 	}
 
 	profile, err := installProfileFor(opts.Size)
@@ -294,16 +301,16 @@ func runInstallWizard(opts *installOptions) error {
 		return err
 	}
 	if !profile.DevAuth {
-		opts.IdentityServiceURL = prompt(reader, "Identity service URL", opts.IdentityServiceURL)
-		opts.IdentityAudience = prompt(reader, "Producer audience", emptyOr(opts.IdentityAudience, defaultIdentityAudience))
-		opts.WorkerJwksURL = prompt(reader, "Worker JWKS URL", opts.WorkerJwksURL)
-		opts.WorkerIssuer = prompt(reader, "Worker issuer", opts.WorkerIssuer)
-		opts.WorkerAudience = prompt(reader, "Worker audience", emptyOr(opts.WorkerAudience, "codeq-worker"))
+		opts.IdentityServiceURL = asks.text("Identity service URL", opts.IdentityServiceURL)
+		opts.IdentityAudience = asks.text("Producer audience", emptyOr(opts.IdentityAudience, defaultIdentityAudience))
+		opts.WorkerJwksURL = asks.text("Worker JWKS URL", opts.WorkerJwksURL)
+		opts.WorkerIssuer = asks.text("Worker issuer", opts.WorkerIssuer)
+		opts.WorkerAudience = asks.text("Worker audience", emptyOr(opts.WorkerAudience, "codeq-worker"))
 	}
 	if opts.WebhookHmacSecret == "" {
-		opts.WebhookHmacSecret = prompt(reader, "Webhook HMAC secret (blank to generate)", "")
+		opts.WebhookHmacSecret = asks.text("Webhook HMAC secret (blank to generate)", "")
 	}
-	opts.Execute = promptYesNo(reader, "Run install command now", opts.Execute)
+	opts.Execute = asks.yes("Run install command now", opts.Execute)
 	return nil
 }
 
@@ -606,34 +613,60 @@ func validateExecutableInstall(opts installOptions, profile installProfile) erro
 	return nil
 }
 
-func runInstallCommand(ctx context.Context, args []string) error {
-	if len(args) == 0 {
-		return errors.New("empty install command")
-	}
+func runInstallCommand(cmd *cobra.Command, args []string) error {
 	// #nosec G204 -- args is an internally generated docker/helm command vector, never a shell string.
-	proc := exec.CommandContext(ctx, args[0], args[1:]...)
-	proc.Stdout = os.Stdout
-	proc.Stderr = os.Stderr
-	proc.Stdin = os.Stdin
+	proc := exec.CommandContext(cmd.Context(), args[0], args[1:]...)
+	proc.Stdin, proc.Stdout, proc.Stderr = cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()
 	return proc.Run()
 }
 
-func printInstallBundle(bundle installBundle, ui *ui) {
-	fmt.Printf("%s Installation bundle written to %s\n", ui.ok("[OK]"), bundle.OutputDir)
+func printInstallBundle(out io.Writer, bundle installBundle, ui *ui) {
+	line := func(format string, args ...any) { _, _ = fmt.Fprintf(out, format+"\n", args...) }
+	line("%s Installation bundle written to %s", ui.ok("[OK]"), bundle.OutputDir)
 	for _, file := range bundle.Files {
-		fmt.Printf("  %s\n", file)
+		line("  %s", file)
 	}
 	for _, warning := range bundle.Warnings {
-		fmt.Printf("%s %s\n", ui.warn("[WARN]"), warning)
+		line("%s %s", ui.warn("[WARN]"), warning)
 	}
-	fmt.Println()
+	line("")
 	if len(bundle.BuildCommand) > 0 {
-		fmt.Println("Build command:")
-		fmt.Printf("  %s\n", shellJoin(bundle.BuildCommand))
-		fmt.Println()
+		line("Build command:\n  %s\n", shellJoin(bundle.BuildCommand))
 	}
-	fmt.Println("Next command:")
-	fmt.Printf("  %s\n", shellJoin(bundle.Command))
+	line("Next command:\n  %s", shellJoin(bundle.Command))
+}
+
+// useDevServer keeps the address and the token of a server of the dev size in the active
+// profile, so that the commands after codeq install use it. A profile with the token of
+// another server stays as it is.
+func (a *app) useDevServer(out io.Writer, opts installOptions) error {
+	if opts.Target == "kubernetes" {
+		service := opts.Release // the chart gives it this name
+		if !strings.Contains(service, "codeq") {
+			service += "-codeq"
+		}
+		_, _ = fmt.Fprintf(out, "%s The server is at %s while this runs:\n  %s\n", a.info("[INFO]"), defaultBaseURL,
+			shellJoin([]string{"kubectl", "port-forward", "--namespace", opts.Namespace, "service/" + service, "8080:80"}))
+	}
+	cfg, path, err := loadConfig()
+	if err != nil {
+		return err
+	}
+	prof := cfg.Profiles[a.profile]
+	for _, token := range []string{prof.Token, prof.ProducerToken, prof.WorkerToken} {
+		if token != "" && token != devToken {
+			_, err := fmt.Fprintf(out, "%s The profile '%s' has another token and stays as it is. For a profile of this server run:\n  %s\n", a.info("[INFO]"), a.profile,
+				shellJoin([]string{"codeq", "init", "--profile", "dev", "--no-prompt", "--producer-token", devToken, "--worker-token", devToken}))
+			return err
+		}
+	}
+	prof.BaseURL, prof.ProducerToken, prof.WorkerToken = defaultBaseURL, devToken, devToken
+	cfg.Profiles[a.profile], cfg.CurrentProfile = prof, a.profile
+	if err := saveConfig(cfg, path); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "%s The profile '%s' is for this server: %s\n", a.ok("[OK]"), a.profile, defaultBaseURL)
+	return err
 }
 
 func randomHex(bytesLen int) (string, error) {

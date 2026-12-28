@@ -1,0 +1,241 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"text/template"
+	"time"
+)
+
+const (
+	// identityIn is how long the identity service may take to answer.
+	identityIn = 30 * time.Second
+	// identityAnswer is how much of its answer is read.
+	identityAnswer = 1 << 20
+
+	contentJSON = "application/json"
+)
+
+// authConfig says how to get a token from the identity service. It is a part of a profile.
+type authConfig struct {
+	Login    loginConfig    `yaml:"login"`
+	Exchange exchangeConfig `yaml:"exchange"`
+}
+
+type loginConfig struct {
+	URLTemplate  string            `yaml:"urlTemplate"`
+	Method       string            `yaml:"method"`
+	Headers      map[string]string `yaml:"headers"`
+	BodyTemplate string            `yaml:"bodyTemplate"`
+	ContentType  string            `yaml:"contentType"`
+	TokenPath    string            `yaml:"tokenPath"`
+}
+
+type exchangeConfig struct {
+	URLTemplate string            `yaml:"urlTemplate"`
+	Method      string            `yaml:"method"`
+	Headers     map[string]string `yaml:"headers"`
+	ContentType string            `yaml:"contentType"`
+	TokenPath   string            `yaml:"tokenPath"`
+
+	// Request fields for Tikti token exchange.
+	Audience string   `yaml:"audience"`
+	TenantID string   `yaml:"tenantId"`
+	Scopes   []string `yaml:"scopes"`
+}
+
+// moved returns the settings for an identity service that was at the address before and is
+// at base now. A profile keeps the URLs whole.
+func (c authConfig) moved(base, before string) authConfig {
+	base, before = strings.TrimRight(base, "/"), strings.TrimRight(before, "/")
+	if base == "" || before == "" {
+		return c
+	}
+	for _, target := range []*string{&c.Login.URLTemplate, &c.Exchange.URLTemplate} {
+		if route, there := strings.CutPrefix(*target, before+"/"); there {
+			*target = base + "/" + route
+		}
+	}
+	return c
+}
+
+// withDefaults returns the settings with the usual routes at base for a request that has
+// none.
+func (c authConfig) withDefaults(base string) authConfig {
+	base = strings.TrimRight(base, "/")
+	if c.Login.URLTemplate == "" && base != "" {
+		c.Login = loginConfig{
+			URLTemplate:  base + "/signInWithPassword?key={{apiKey}}",
+			Method:       http.MethodPost,
+			ContentType:  contentJSON,
+			TokenPath:    "idToken",
+			BodyTemplate: `{"email":"{{email}}","password":"{{password}}"}`,
+		}
+	}
+	if c.Exchange.URLTemplate == "" && base != "" {
+		c.Exchange = exchangeConfig{
+			URLTemplate: base + "/token/exchange?key={{apiKey}}",
+			Method:      http.MethodPost,
+			ContentType: contentJSON,
+			TokenPath:   "accessToken",
+			Audience:    defaultIdentityAudience,
+		}
+	}
+	return c
+}
+
+// identity is an identity service, and who asks it for a token.
+type identity struct{ base, apiKey string }
+
+// login returns the token for an email address and a password.
+func (i identity) login(ctx context.Context, cfg loginConfig, email, password string) (string, error) {
+	r := tokenRequest{
+		what: "login", method: cfg.Method, headers: cfg.Headers,
+		contentType: firstNonEmpty(cfg.ContentType, contentJSON), tokenPath: firstNonEmpty(cfg.TokenPath, "idToken"),
+	}
+	vars := map[string]string{"email": email, "password": password, "apiKey": i.apiKey, "iamBaseUrl": strings.TrimRight(i.base, "/")}
+	var err error
+	if r.url, err = renderTemplate(cfg.URLTemplate, vars); err != nil {
+		return "", err
+	}
+	if strings.HasPrefix(r.contentType, contentJSON) {
+		for name, value := range vars {
+			vars[name] = inJSON(value)
+		}
+	}
+	body, err := renderTemplate(cfg.BodyTemplate, vars)
+	if err != nil {
+		return "", err
+	}
+	r.body = []byte(body)
+	return r.send(ctx)
+}
+
+// inJSON returns a text as it stands between the quotes of a JSON string.
+func inJSON(s string) string {
+	var quoted strings.Builder
+	encoder := json.NewEncoder(&quoted)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(s) // a string has a JSON
+	return strings.TrimSuffix(strings.TrimPrefix(quoted.String(), `"`), "\"\n")
+}
+
+// exchange returns the token for codeQ that belongs to the one of a login.
+func (i identity) exchange(ctx context.Context, cfg exchangeConfig, idToken string) (string, error) {
+	target, err := renderTemplate(cfg.URLTemplate, map[string]string{"apiKey": i.apiKey, "iamBaseUrl": strings.TrimRight(i.base, "/")})
+	if err != nil {
+		return "", err
+	}
+	body, err := json.Marshal(struct {
+		IDToken  string   `json:"idToken"`
+		Audience string   `json:"audience,omitempty"`
+		TenantID string   `json:"tenantId,omitempty"`
+		Scopes   []string `json:"scopes,omitempty"`
+	}{idToken, strings.TrimSpace(cfg.Audience), strings.TrimSpace(cfg.TenantID), withoutBlanks(cfg.Scopes)})
+	if err != nil {
+		return "", err
+	}
+	return tokenRequest{
+		what: "token exchange", method: cfg.Method, url: target, headers: cfg.Headers, body: body,
+		contentType: firstNonEmpty(cfg.ContentType, contentJSON), tokenPath: firstNonEmpty(cfg.TokenPath, "accessToken"),
+	}.send(ctx)
+}
+
+// tokenRequest is a request to an identity service that answers with a token.
+type tokenRequest struct {
+	what                                string
+	method, url, contentType, tokenPath string
+	headers                             map[string]string
+	body                                []byte
+}
+
+func (r tokenRequest) send(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, identityIn)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, firstNonEmpty(r.method, http.MethodPost), r.url, bytes.NewReader(r.body))
+	if err != nil {
+		return "", withoutURL(err)
+	}
+	req.Header.Set("Content-Type", r.contentType)
+	for name, value := range r.headers {
+		if strings.TrimSpace(name) != "" {
+			req.Header.Set(name, value)
+		}
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", withoutURL(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, identityAnswer))
+	if err != nil {
+		return "", withoutURL(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("%s failed (%d): %s", r.what, resp.StatusCode, printable(strings.TrimSpace(string(answer))))
+	}
+	return extractToken(answer, r.tokenPath)
+}
+
+// withoutURL returns the error of a request with the server alone in the place of its URL,
+// which has the API key.
+func withoutURL(err error) error {
+	var failed *url.Error
+	if !errors.As(err, &failed) {
+		return err
+	}
+	server := "the URL of the identity service"
+	if u, invalid := url.Parse(failed.URL); invalid == nil {
+		server = u.Scheme + "://" + u.Host
+	}
+	return fmt.Errorf("%s: %w", server, failed.Err)
+}
+
+func renderTemplate(tpl string, vars map[string]string) (string, error) {
+	if strings.TrimSpace(tpl) == "" {
+		return "", errors.New("payload template is empty")
+	}
+	funcs := template.FuncMap{}
+	for name, value := range vars {
+		funcs[name] = func() string { return value }
+	}
+	t, err := template.New("tpl").Funcs(funcs).Option("missingkey=error").Parse(tpl)
+	if err != nil {
+		return "", err
+	}
+	var buf bytes.Buffer
+	if err := t.Execute(&buf, vars); err != nil {
+		return "", err
+	}
+	return buf.String(), nil
+}
+
+func extractToken(body []byte, path string) (string, error) {
+	var value any
+	if err := json.Unmarshal(body, &value); err != nil {
+		return "", errors.New("invalid JSON response")
+	}
+	for name := range strings.SplitSeq(path, ".") {
+		if name == "" {
+			continue
+		}
+		fields, ok := value.(map[string]any)
+		if !ok {
+			return "", errors.New("token path not found")
+		}
+		if value, ok = fields[name]; !ok {
+			return "", errors.New("token path not found")
+		}
+	}
+	if token, ok := value.(string); ok && strings.TrimSpace(token) != "" {
+		return token, nil
+	}
+	return "", errors.New("token not found at path")
+}

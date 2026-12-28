@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -37,6 +39,8 @@ func configPath() string {
 	return filepath.Join(home, ".codeq", "config.yaml")
 }
 
+var quotedValue = regexp.MustCompile("(!![a-z]+ )?`[^`]*`")
+
 func loadConfig() (cliConfig, string, error) {
 	path := configPath()
 	var cfg cliConfig
@@ -49,7 +53,8 @@ func loadConfig() (cliConfig, string, error) {
 		return cfg, path, err
 	}
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return cfg, path, err
+		// The error quotes the value that is wrong, and that can be a token.
+		return cliConfig{}, path, errors.New(quotedValue.ReplaceAllString(err.Error(), "a value"))
 	}
 	if cfg.Profiles == nil {
 		cfg.Profiles = map[string]profile{}
@@ -68,6 +73,9 @@ func saveConfig(cfg cliConfig, path string) error {
 	return os.WriteFile(path, data, 0o600)
 }
 
+// defaultProfile is the profile of a user who names none.
+const defaultProfile = "default"
+
 func resolveProfileName(flag string, cfg cliConfig) string {
 	if strings.TrimSpace(flag) != "" {
 		return strings.TrimSpace(flag)
@@ -78,15 +86,5 @@ func resolveProfileName(flag string, cfg cliConfig) string {
 	if cfg.CurrentProfile != "" {
 		return cfg.CurrentProfile
 	}
-	return "default"
-}
-
-func profileFromEmail(email string) string {
-	email = strings.TrimSpace(strings.ToLower(email))
-	email = strings.ReplaceAll(email, "@", "_")
-	email = strings.ReplaceAll(email, ".", "_")
-	if email == "" {
-		return "default"
-	}
-	return email
+	return defaultProfile
 }

@@ -1,182 +1,177 @@
 package cli
 
 import (
+	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
-	"github.com/schollz/progressbar/v3"
 	"github.com/spf13/cobra"
+
+	"github.com/osvaldoandrade/codeq/pkg/domain"
+	"github.com/osvaldoandrade/codeq/pkg/workerclient"
 )
 
-func workerCmd(baseURL, producerToken, workerToken *string, admin *bool, security *tlsSettings, ui *ui) *cobra.Command {
+// What codeq worker start does with a task.
+const (
+	ackAbandon  = "abandon"
+	ackComplete = "complete"
+	ackNack     = "nack"
+	ackNone     = "none"
+)
+
+const (
+	// awaySeconds is how long nobody can claim a task that the worker gives back unused.
+	// Otherwise it would get the same one again at once, for ever.
+	awaySeconds = 5
+	// drainIn is how long the worker waits for the last answers when it stops.
+	drainIn = 5 * time.Second
+)
+
+func (a *app) workerCmd() *cobra.Command {
+	return group(&cobra.Command{Use: nameWorker, Short: "A worker to try things out with"}, a.workerStartCmd())
+}
+
+func (a *app) workerStartCmd() *cobra.Command {
 	var (
-		events      string
-		concurrency int
-		leaseSec    int
-		waitSec     int
-		ackMode     string
-		nackDelay   int
+		events             string
+		concurrency, lease int
 	)
-
-	start := &cobra.Command{
-		Use:     "start",
-		Short:   "Start a worker (polling)",
-		Example: "codeq worker start --events render_video --concurrency 5",
+	w := &worker{kept: map[string]bool{}}
+	start := a.online(func(c *conn, _ []string) error {
+		w.conn = c
+		commands := splitEvents(events)
+		if len(commands) == 0 {
+			return errors.New("events are required")
+		}
+		if !slices.Contains([]string{ackAbandon, ackComplete, ackNack, ackNone}, w.ack) {
+			return errors.New("ack must be one of: complete, abandon, nack, none")
+		}
+		return w.run(workerclient.Config{
+			HTTPBaseURL: c.baseURL, Token: c.token, Commands: commands,
+			Concurrency: max(concurrency, 1), LeaseSeconds: cmp.Or(max(lease, 0), 60), DrainTimeout: drainIn,
+			OnSettled: w.settled, HTTPTransport: w, Logger: silent(),
+		})
+	})
+	cmd := &cobra.Command{
+		Use:   "start",
+		Short: "Claim tasks and say which, to try things out",
+		Long: "Claims the tasks of the queues in --events, and prints a line for each. It does no work: --ack says what becomes\n" +
+			"of them.\n\n" +
+			"  abandon   back to the queue for 5 seconds. That does not count as an attempt\n" +
+			"  complete  done, with a small result\n" +
+			"  nack      back to the queue as failed, for --nack-delay seconds\n" +
+			"  none      nothing: they stay claimed until the lease ends\n\n" +
+			"The token needs the scope codeq:claim, codeq:nack for abandon and nack, and codeq:result for complete. The command\n" +
+			"goes on until it is interrupted, or until the server refuses its token or its events.",
+		Example: "codeq worker start --events render_video --ack complete",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			tokenSource := "worker"
-			token := strings.TrimSpace(*workerToken)
-			if token == "" && strings.TrimSpace(*producerToken) != "" {
-				tokenSource = "producer"
-				token = strings.TrimSpace(*producerToken)
-			}
-			if token == "" {
-				return errors.New("token is required (run `codeq auth login` or set token)")
-			}
-			ev := splitEvents(events)
-			if len(ev) == 0 {
-				return errors.New("events are required")
-			}
-			if concurrency <= 0 {
-				concurrency = 1
-			}
-			if leaseSec <= 0 {
-				leaseSec = 60
-			}
-			if waitSec < 0 {
-				waitSec = 0
-			}
-			switch ackMode {
-			case "complete", "abandon", "nack", "none":
-			default:
-				return errors.New("ack must be one of: complete, abandon, nack, none")
-			}
-
-			c, err := newClient(*baseURL, *producerToken, token, *admin, security)
-			if err != nil {
-				return err
-			}
-			bar := progressbar.NewOptions(concurrency,
-				progressbar.OptionSetDescription("Starting worker pool"),
-				progressbar.OptionSetWidth(18),
-				progressbar.OptionShowCount(),
-				progressbar.OptionClearOnFinish(),
-			)
-			for range concurrency {
-				_ = bar.Add(1)
-			}
-			fmt.Printf("%s Worker connected. Listening... (token: %s)\n", ui.info("[INFO]"), tokenSource)
-
-			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-			defer cancel()
-
-			var wg sync.WaitGroup
-			for range concurrency {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					workerLoop(ctx, c, ev, leaseSec, waitSec, ackMode, nackDelay, ui)
-				}()
-			}
-
-			<-ctx.Done()
-			fmt.Println(ui.warn("[WARN]"), "Stopping...")
-			wg.Wait()
-			return nil
+			a.asWorker = true
+			return start(cmd, args)
 		},
 	}
-
-	start.Flags().StringVar(&events, "events", "", "Comma-separated event list")
-	start.Flags().IntVar(&concurrency, "concurrency", 1, "Number of worker threads")
-	start.Flags().IntVar(&leaseSec, "lease-seconds", 60, "Lease seconds")
-	start.Flags().IntVar(&waitSec, "wait-seconds", 10, "Long-poll wait seconds (0-30)")
-	start.Flags().StringVar(&ackMode, "ack", "abandon", "Ack mode: complete|abandon|nack|none")
-	start.Flags().IntVar(&nackDelay, "nack-delay", 5, "Delay seconds for nack")
-
-	cmd := &cobra.Command{
-		Use:   "worker",
-		Short: "Worker operations",
-	}
-	cmd.AddCommand(start)
+	flags := cmd.Flags()
+	flags.StringVar(&events, "events", "", "Queues to claim from, with commas between them (required)")
+	flags.IntVar(&concurrency, "concurrency", 1, "How many tasks to claim at the same time")
+	flags.IntVar(&lease, "lease-seconds", 60, "How long a task stays claimed when the worker is gone")
+	flags.StringVar(&w.ack, "ack", ackAbandon, "What becomes of the tasks: abandon, complete, nack or none")
+	flags.IntVar(&w.nackDelay, "nack-delay", 5, "How many seconds a task waits after a nack")
+	flags.Int("wait-seconds", 0, "")
+	_ = flags.MarkDeprecated("wait-seconds", "it is ignored: the worker waits up to 30 seconds for a task")
+	_ = cmd.RegisterFlagCompletionFunc("ack", cobra.FixedCompletions([]cobra.Completion{ackAbandon, ackComplete, ackNack, ackNone}, cobra.ShellCompDirectiveNoFileComp))
 	return cmd
 }
 
-func workerLoop(ctx context.Context, c *client, events []string, leaseSec int, waitSec int, ackMode string, nackDelay int, ui *ui) {
-	payload := map[string]any{
-		"commands":     events,
-		"leaseSeconds": leaseSec,
-		"waitSeconds":  waitSec,
+func splitEvents(s string) []string { return withoutBlanks(strings.Split(s, ",")) }
+
+// worker is codeq worker start while it runs. It carries its own requests, see RoundTrip.
+type worker struct {
+	*conn
+	ack       string
+	nackDelay int
+
+	mu sync.Mutex
+	// kept has the tasks that --ack none leaves claimed.
+	kept map[string]bool
+	// warned is when the worker has last said that it gets no tasks.
+	warned time.Time
+}
+
+// run claims tasks until somebody interrupts the command, or until the server refuses for
+// good what it asks for.
+func (w *worker) run(cfg workerclient.Config) error {
+	client, err := workerclient.New(cfg)
+	if err != nil {
+		return err
 	}
-	var lastErr time.Time
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		default:
-		}
-		status, resp, err := c.request("POST", "/v1/codeq/tasks/claim", c.workerToken, payload)
-		if err != nil {
-			if time.Since(lastErr) > 3*time.Second {
-				fmt.Printf("%s claim error: %s\n", ui.warn("[WARN]"), err.Error())
-				lastErr = time.Now()
-			}
-			time.Sleep(1 * time.Second)
-			continue
-		}
-		if status == http.StatusNoContent {
-			continue
-		}
-		if status != http.StatusOK {
-			if time.Since(lastErr) > 3*time.Second {
-				fmt.Printf("%s claim denied (%d): %s\n", ui.warn("[WARN]"), status, strings.TrimSpace(string(resp)))
-				lastErr = time.Now()
-			}
-			time.Sleep(1 * time.Second)
-			continue
-		}
-		var task taskResp
-		if err := json.Unmarshal(resp, &task); err != nil {
-			time.Sleep(1 * time.Second)
-			continue
-		}
-		fmt.Printf("%s Task claimed: %s (%s)\n", ui.ok("[OK]"), task.ID, task.Command)
-		switch ackMode {
-		case "complete":
-			_, _, _ = c.request("POST", "/v1/codeq/tasks/"+url.PathEscape(task.ID)+"/result", c.workerToken, map[string]any{
-				"status": "COMPLETED",
-				"result": map[string]any{
-					"handledBy": "codeq",
-					"ts":        time.Now().UTC().Format(time.RFC3339),
-				},
-			})
-		case "nack":
-			_, _, _ = c.request("POST", "/v1/codeq/tasks/"+url.PathEscape(task.ID)+"/nack", c.workerToken, map[string]any{
-				"delaySeconds": nackDelay,
-				"reason":       "codeq",
-			})
-		case "abandon":
-			_, _, _ = c.request("POST", "/v1/codeq/tasks/"+url.PathEscape(task.ID)+"/abandon", c.workerToken, nil)
-		case "none":
-		}
+	defer func() { _ = client.Close() }()
+	source := "producer"
+	if strings.TrimSpace(w.workerToken) != "" {
+		source = nameWorker
+	}
+	w.line("%s Worker connected. Listening... (token: %s)", w.info("[INFO]"), source)
+
+	ctx, stop := signal.NotifyContext(w.cmd.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		err = client.Run(ctx, w.handle)
+	}()
+	select {
+	case <-ctx.Done():
+	case <-ended:
+	}
+	if ctx.Err() != nil {
+		w.line("%s Stopping...", w.warn("[WARN]"))
+		stop() // a second signal ends the process
+	}
+	<-ended
+	return err
+}
+
+// handle says which task the worker has got, and returns what becomes of it.
+func (w *worker) handle(_ context.Context, t workerclient.Task) workerclient.Result {
+	claimed := fmt.Sprintf("%s Task claimed: %s (%s)", w.ok("[OK]"), printable(t.ID), printable(t.Command))
+	if w.ack == ackAbandon {
+		claimed += fmt.Sprintf(", back in the queue in %d s", awaySeconds)
+	}
+	w.line("%s", claimed)
+	switch w.ack {
+	case ackComplete:
+		return workerclient.Completed(map[string]any{"handledBy": program, "ts": time.Now().UTC().Format(time.RFC3339)})
+	case ackNack:
+		return workerclient.Nack(w.nackDelay, program)
+	case ackNone:
+		w.keep(t.ID)
+		return workerclient.Defer(0, "")
+	default:
+		return workerclient.Defer(awaySeconds, program)
 	}
 }
 
-func splitEvents(s string) []string {
-	var out []string
-	for _, e := range strings.Split(s, ",") {
-		e = strings.TrimSpace(e)
-		if e != "" {
-			out = append(out, e)
-		}
+// settled says when what --ack wants for a task has not been done.
+func (w *worker) settled(t workerclient.Task, err error) {
+	if err == nil {
+		return
 	}
-	return out
+	text, _ := withoutPackage(err)
+	if errors.Is(err, domain.ErrForbidden) {
+		text += ". Another --ack does without that scope"
+	}
+	w.line("%s Task %s: --ack %s has failed: %s", w.warn("[WARN]"), printable(t.ID), w.ack, printable(text))
+}
+
+// line writes a line to the output, as a whole.
+func (w *worker) line(format string, args ...any) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, _ = fmt.Fprintf(w.stdout, format+"\n", args...)
 }

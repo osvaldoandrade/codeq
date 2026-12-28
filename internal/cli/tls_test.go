@@ -32,8 +32,8 @@ func TestTheFlagsForAServerWithTLS(t *testing.T) {
 	ca := pki.NewCA(t, "codeq")
 	files := pki.Write(t, t.TempDir(), ca.Issue(t, "operator"), ca)
 	other := pki.Write(t, t.TempDir(), ca.Issue(t, "other"), pki.NewCA(t, "other"))
-	empty := sends([]byte(`{}`))
-	open, closed := tlsServer(t, ca, tls.NoClientCert, empty), tlsServer(t, ca, tls.RequireAndVerifyClientCert, empty)
+	task := sends([]byte(`{"id":"t-1"}`))
+	open, closed := tlsServer(t, ca, tls.NoClientCert, task), tlsServer(t, ca, tls.RequireAndVerifyClientCert, task)
 	for name, tc := range map[string]struct {
 		server *httptest.Server
 		flags  []string

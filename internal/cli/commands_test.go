@@ -58,6 +58,7 @@ func withoutSettings(t *testing.T) {
 	for _, name := range []string{
 		"CODEQ_BASE_URL", "CODEQ_PRODUCER_TOKEN", "CODEQ_WORKER_TOKEN", "CODEQ_ADMIN", "CODEQ_PROFILE",
 		"CODEQ_CA_CERT", "CODEQ_CLIENT_CERT", "CODEQ_CLIENT_KEY", "CODEQ_INSECURE",
+		"CODEQ_IAM_BASE_URL", "CODEQ_IAM_API_KEY",
 	} {
 		t.Setenv(name, "")
 	}
@@ -165,13 +166,13 @@ func TestCommandsSurfaceServerErrors(t *testing.T) {
 	}
 }
 
-func TestTaskGetEscapesTheIDAndFallsBackToTheWorkerToken(t *testing.T) {
-	srv, seen := fakeServer(t, http.StatusOK, `{"id":"a b"}`)
-	if err := run(t, "task", "get", "a b/c", "--base-url", srv.URL, "--producer-token", "", "--worker-token", "wtok"); err != nil {
-		t.Fatalf("task get: %v", err)
+func TestQueueInspectEscapesTheNameAndFallsBackToTheWorkerToken(t *testing.T) {
+	srv, seen := fakeServer(t, http.StatusOK, `{"command":"a b/c"}`)
+	if err := run(t, "queue", "inspect", "a b/c", "--base-url", srv.URL, "--producer-token", "", "--worker-token", "wtok"); err != nil {
+		t.Fatalf("queue inspect: %v", err)
 	}
 	got := seen()[0]
-	if got.method != http.MethodGet || got.path != "/v1/codeq/tasks/a b/c" {
+	if got.method != http.MethodGet || got.path != "/v1/codeq/admin/queues/a b/c" {
 		t.Errorf("request = %s %q", got.method, got.path)
 	}
 	if got.authorization != "Bearer wtok" {

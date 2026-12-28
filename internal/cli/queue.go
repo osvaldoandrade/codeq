@@ -1,70 +1,192 @@
 package cli
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
 	"fmt"
-	"net/url"
-	"time"
+	"strconv"
 
-	"github.com/briandowns/spinner"
 	"github.com/spf13/cobra"
+
+	"github.com/osvaldoandrade/codeq/pkg/adminclient"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-type queueStats struct {
-	Command    string `json:"command"`
-	Ready      int64  `json:"ready"`
-	Delayed    int64  `json:"delayed"`
-	InProgress int64  `json:"inProgress"`
-	DLQ        int64  `json:"dlq"`
+func (a *app) queueCmd() *cobra.Command {
+	return group(
+		&cobra.Command{Use: nameQueue, Short: "See what waits in the queues, and pause or empty one"},
+		a.queueListCmd(), a.queueStatsCmd(), a.queueInspectCmd(), a.queuePauseCmd(), a.queueResumeCmd(), a.queuePurgeCmd(),
+	)
 }
 
-func queueCmd(baseURL, producerToken, workerToken *string, admin *bool, security *tlsSettings, ui *ui) *cobra.Command {
-	inspect := &cobra.Command{
-		Use:     "inspect <event>",
-		Short:   "Inspect queue depth",
+func (a *app) queueListCmd() *cobra.Command {
+	var (
+		q adminclient.QueueQuery
+		s span
+	)
+	cmd := &cobra.Command{
+		Use:   nameList,
+		Short: "List the queues, with how many tasks they have",
+		Long: "Lists the queues, with how many of their tasks are ready, delayed, in progress and dead-lettered. A queue is there\n" +
+			"while it has a task that has not finished or is dead-lettered, and while it is paused.",
+		Example: "codeq queue list",
+		Args:    cobra.NoArgs,
+		RunE: a.online(func(c *conn, _ []string) error {
+			return printList(c, list[*domain.QueueStats]{
+				field: "queues", within: bulkIn,
+				columns: []column[*domain.QueueStats]{
+					{headQueue, func(q *domain.QueueStats) string { return string(q.Command) }},
+					{"READY", func(q *domain.QueueStats) string { return count(q.Ready) }},
+					{"DELAYED", func(q *domain.QueueStats) string { return count(q.Delayed) }},
+					{"IN PROGRESS", func(q *domain.QueueStats) string { return count(q.InProgress) }},
+					{"DLQ", func(q *domain.QueueStats) string { return count(q.DLQ) }},
+					{"PAUSED", func(q *domain.QueueStats) string { return moment(q.PausedAt) }},
+				},
+				page: func(ctx context.Context, limit int, cursor string) ([]*domain.QueueStats, string, error) {
+					q.Limit, q.Cursor = limit, cursor
+					page, err := c.api.ListQueues(ctx, q)
+					if err != nil {
+						return nil, "", err
+					}
+					return page.Queues, page.NextCursor, nil
+				},
+			}, s)
+		}),
+	}
+	cmd.Flags().BoolVar(&q.AllTenants, "all-tenants", false, "The queues of every tenant. Needs the scope codeq:operator")
+	s.flags(cmd, "queues")
+	return prints(cmd, formatTable)
+}
+
+func count(n int64) string { return strconv.FormatInt(n, 10) }
+
+func (a *app) queueStatsCmd() *cobra.Command {
+	return prints(&cobra.Command{
+		Use:     "stats <queue>",
+		Short:   "Show how many tasks a queue has, and what holds them back",
+		Example: "codeq queue stats render_video",
+		Args:    cobra.ExactArgs(1),
+		RunE: a.online(func(c *conn, args []string) error {
+			if _, err := c.api.QueueStats(c.within(answerIn), args[0]); err != nil {
+				return err
+			}
+			return c.printFields(nil)
+		}),
+	}, formatTable)
+}
+
+func (a *app) queueInspectCmd() *cobra.Command {
+	return prints(&cobra.Command{
+		Use:     "inspect <queue>",
+		Short:   "Show how many tasks a queue has, on one line",
 		Example: "codeq queue inspect render_video",
 		Args:    cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			event := args[0]
-			token := producerAuthToken(*producerToken, *workerToken)
-			if token == "" {
-				return errors.New("token is required (run `codeq auth login` or set token)")
-			}
-			c, err := newClient(*baseURL, *producerToken, *workerToken, *admin, security)
+		RunE: a.online(func(c *conn, args []string) error {
+			q, err := c.api.QueueStats(c.within(answerIn), args[0])
 			if err != nil {
 				return err
 			}
-			spin := spinner.New(spinner.CharSets[14], 120*time.Millisecond)
-			spin.Suffix = " Inspecting queue..."
-			spin.Start()
-			status, resp, err := c.request("GET", "/v1/codeq/admin/queues/"+url.PathEscape(event), token, nil)
-			spin.Stop()
-			if err != nil {
-				return err
-			}
-			if status >= 300 {
-				return fmt.Errorf("error (%d): %s", status, string(resp))
-			}
-			var out queueStats
-			if err := json.Unmarshal(resp, &out); err != nil {
-				fmt.Println(string(resp))
-				return nil //nolint:nilerr // a reply that is not the expected JSON is still shown to the operator
-			}
-			fmt.Printf("%s: %d | %s: %d | %s: %d | %s: %d\n",
-				ui.ok("READY"), out.Ready,
-				ui.warn("DELAYED"), out.Delayed,
-				ui.info("IN_PROGRESS"), out.InProgress,
-				ui.err("DLQ"), out.DLQ,
-			)
-			return nil
-		},
-	}
+			return c.tell("%s: %d | %s: %d | %s: %d | %s: %d",
+				c.ok("READY"), q.Ready, c.warn("DELAYED"), q.Delayed, c.info("IN_PROGRESS"), q.InProgress, c.err("DLQ"), q.DLQ)
+		}),
+	}, "")
+}
 
+func (a *app) queuePauseCmd() *cobra.Command {
+	var reason string
 	cmd := &cobra.Command{
-		Use:   "queue",
-		Short: "Queue operations",
+		Use:   "pause <queue>",
+		Short: "Give the tasks of a queue to no worker",
+		Long: "Stops the deliveries of a queue until codeq queue resume. Tasks can still be created, and workers finish the ones\n" +
+			"that they have. A queue that is paused already keeps its reason.",
+		Example: "codeq queue pause render_video --reason 'the GPU nodes are down'",
+		Args:    cobra.ExactArgs(1),
+		RunE: a.online(func(c *conn, args []string) error {
+			pause, err := c.api.PauseQueue(c.within(answerIn), args[0], reason)
+			if err != nil {
+				return err
+			}
+			said := fmt.Sprintf("Queue paused: %s, since %s", args[0], moment(pause.PausedAt))
+			if pause.PausedBy != "" {
+				said += " by " + pause.PausedBy
+			}
+			if pause.PauseReason != "" {
+				said += ", because " + pause.PauseReason
+			}
+			return c.done("%s", said)
+		}),
 	}
-	cmd.AddCommand(inspect)
-	return cmd
+	cmd.Flags().StringVar(&reason, "reason", "", "Why, for people")
+	return prints(cmd, "")
+}
+
+func (a *app) queueResumeCmd() *cobra.Command {
+	return prints(&cobra.Command{
+		Use:     "resume <queue>",
+		Short:   "End the pause of a queue",
+		Example: "codeq queue resume render_video",
+		Args:    cobra.ExactArgs(1),
+		RunE: a.online(func(c *conn, args []string) error {
+			if _, err := c.api.ResumeQueue(c.within(answerIn), args[0], ""); err != nil {
+				return err
+			}
+			return c.done("Queue resumed: %s", args[0])
+		}),
+	}, "")
+}
+
+func (a *app) queuePurgeCmd() *cobra.Command {
+	var state string
+	b := bulk{verb: "deleted", sum: func(total int, more bool) any {
+		return domain.QueuePurge{Purged: total, Remaining: more}
+	}}
+	cmd := &cobra.Command{
+		Use:   "purge <queue>",
+		Short: "Delete the tasks that wait in a queue",
+		Long: "Deletes the tasks of a queue that wait in one state, for good, with their results. It also takes the ones that\n" +
+			"arrive meanwhile, and workers go on claiming unless the queue is paused. Tasks that a worker holds stay.",
+		Example: "codeq queue purge render_video --state dlq",
+		Args:    cobra.ExactArgs(1),
+		RunE: a.online(func(c *conn, args []string) error {
+			queue, from := args[0], domain.QueueState(state)
+			if !from.Purgeable() {
+				return errors.New("--state is ready, delayed or dlq")
+			}
+			if err := c.confirm(func() (string, error) { return c.toPurge(queue, from, b.limit) }); err != nil {
+				return err
+			}
+			c.doubt = "codeq queue stats " + shellQuote(queue) + " shows how many tasks are left."
+			b.step = func(ctx context.Context, most int) (int, bool, error) {
+				done, err := c.api.PurgeQueue(ctx, queue, from, most)
+				if err != nil {
+					return 0, false, err
+				}
+				return done.Purged, done.Remaining, nil
+			}
+			return c.change(b)
+		}),
+	}
+	cmd.Flags().StringVar(&state, flagState, "", "Which tasks: ready, delayed or dlq (required)")
+	_ = cmd.MarkFlagRequired(flagState)
+	_ = cmd.RegisterFlagCompletionFunc(flagState, cobra.FixedCompletions([]cobra.Completion{
+		string(domain.QueueStateReady), string(domain.QueueStateDelayed), string(domain.QueueStateDLQ),
+	}, cobra.ShellCompDirectiveNoFileComp))
+	b.flags(cmd, "Delete")
+	return a.asksFirst(prints(cmd, ""))
+}
+
+// toPurge says what a purge deletes.
+func (c *conn) toPurge(queue string, state domain.QueueState, limit int) (string, error) {
+	q, err := c.api.QueueStats(c.within(answerIn), queue)
+	if errors.Is(err, domain.ErrForbidden) { // that is another scope
+		return fmt.Sprintf("This deletes the %s tasks of the queue %s, with their results.", state, queue), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	there := map[domain.QueueState]int64{domain.QueueStateReady: q.Ready, domain.QueueStateDelayed: q.Delayed, domain.QueueStateDLQ: q.DLQ}[state]
+	if limit > 0 && int64(limit) < there {
+		return fmt.Sprintf("This deletes %d of the %d %s tasks of the queue %s, with their results.", limit, there, state, queue), nil
+	}
+	return fmt.Sprintf("This deletes the %d %s tasks of the queue %s, with their results.", there, state, queue), nil
 }
