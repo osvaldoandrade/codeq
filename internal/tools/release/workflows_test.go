@@ -30,6 +30,7 @@ type workflow struct {
 }
 
 type job struct {
+	Name            string             `yaml:"name"`
 	If              string             `yaml:"if"`
 	Needs           names              `yaml:"needs"`
 	Permissions     *map[string]string `yaml:"permissions"`

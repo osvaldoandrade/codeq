@@ -39,6 +39,9 @@ where the design is argued.
    the official Go SDK and without the workarounds it carries today.
 7. The fault-injection suite passes: no acknowledged task is lost.
 
+What shows each of them, and what is still missing, is in
+[the checklist for 1.0.0](release-1.0-checklist.md).
+
 ## v0.5.16: notice and isolation
 
 Released: [v0.5.16](https://github.com/osvaldoandrade/codeq/releases/tag/v0.5.16).

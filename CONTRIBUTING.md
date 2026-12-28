@@ -535,6 +535,10 @@ of its own. Read the section before you commit it, and take out what repaired
 only a candidate. A few words that you wrote above the changes of a candidate are
 left out, and the command prints them.
 
+What 1.0.0 needs besides, and how far that is, is in
+[its checklist](docs/release-1.0-checklist.md). Go through it with each of its
+candidates.
+
 #### The npm package
 
 The job `publish-npm` runs only when the repository variable `PUBLISH_NPM` is
