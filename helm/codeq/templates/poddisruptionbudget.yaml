@@ -1,0 +1,14 @@
+{{- if include "codeq.clustered" . }}
+# A drained machine takes one node of the cluster at a time.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "codeq.fullname" . }}
+  labels:
+    {{- include "codeq.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "codeq.selectorLabels" . | nindent 6 }}
+{{- end }}

@@ -1,17 +1,35 @@
-codeQ has been installed.
+{{- $fullname := include "codeq.fullname" . -}}
+{{- $namespace := .Release.Namespace -}}
+{{- if include "codeq.clustered" . -}}
+codeQ runs as a Raft cluster of {{ .Values.replicaCount }} nodes, {{ $fullname }}-0 to {{ $fullname }}-{{ sub .Values.replicaCount 1 }}.
+{{- else -}}
+codeQ runs as a single node, {{ $fullname }}-0.
+{{- end }}
 
-Service URL (ClusterIP):
-  http://{{ include "codeq.fullname" . }}:{{ .Values.service.port }}
+Wait until it can serve:
+  kubectl rollout status statefulset/{{ $fullname }} --namespace {{ $namespace }}
 
-Health (no token needed):
+Addresses inside the Kubernetes cluster:
+{{- range $name, $port := include "codeq.clientPorts" . | fromYaml }}
+  {{- if eq $name "http" }}
+  http://{{ $fullname }}.{{ $namespace }}.svc:{{ $.Values.service.port }}/v1/codeq
+  {{- else }}
+  {{ $fullname }}.{{ $namespace }}.svc:{{ $port }} ({{ $name }})
+  {{- end }}
+{{- end }}
+
+On the HTTP port, without a token:
   /livez     the process serves HTTP
-  /readyz    the node can serve: storage answers and, in Raft mode, a leader is known
-  /healthz   the same answer as /readyz
-  /version   version, commit, build time and Go version
+  /readyz    the node can serve: its store answers and, in a cluster, it knows the leader
+  /version   the release, and where an upgrade stands
+  /metrics   for Prometheus
+{{- if and (include "codeq.clustered" .) (include "codeq.bootstrap" .) }}
 
-API base:
-  /v1/codeq
+{{ $fullname }}-0 may still form a new cluster. When all nodes are ready, run helm
+upgrade once with the same values, which ends that and restarts nothing; see
+"Forming the cluster" in the README of the chart.
+{{- end }}
+{{- if not .Values.persistence.pebble.enabled }}
 
-If ingress is enabled, use the configured host(s).
-
-CodeQ persists on Pebble at {{ .Values.persistence.pebble.path }}.
+The tasks are gone when the pod is: persistence.pebble.enabled is false.
+{{- end }}

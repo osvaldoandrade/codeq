@@ -36,16 +36,28 @@ func changelog(t *testing.T, dir string, args ...string) result {
 	return result{status: status, stdout: stdout.String(), stderr: stderr.String()}
 }
 
-// newRepo returns a directory with the two documents, the README of
-// changelog.d and the given fragments, keyed by file name.
+// chartText is the metadata of a chart, with the version of an older release.
+const chartText = `apiVersion: v2
+name: codeq
+# The release that this chart is for.
+version: "0.1.0"
+appVersion: "0.1.0"
+kubeVersion: ">=1.23.0-0"
+`
+
+// newRepo returns a directory with the two documents, the metadata of the chart,
+// the README of changelog.d and the given fragments, keyed by file name.
 func newRepo(t *testing.T, fragments map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, fragmentsDir), 0o755); err != nil {
-		t.Fatal(err)
+	for _, sub := range []string{fragmentsDir, filepath.Dir(filepath.FromSlash(chartFile))} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	writeFile(t, dir, changelogFile, changelogIntro)
 	writeFile(t, dir, upgradingFile, upgradingIntro)
+	writeFile(t, dir, chartFile, chartText)
 	writeFile(t, dir, fragmentsDir+"/"+fragmentsReadme, readmeText)
 	addFragments(t, dir, fragments)
 	return dir
@@ -97,6 +109,9 @@ func requireUnchanged(t *testing.T, dir string, fragments map[string]string) {
 	}
 	if got := readFile(t, dir, upgradingFile); got != upgradingIntro {
 		t.Errorf("%s changed:\n%s", upgradingFile, got)
+	}
+	if got := readFile(t, dir, chartFile); got != chartText {
+		t.Errorf("%s changed:\n%s", chartFile, got)
 	}
 	for name, content := range fragments {
 		if got := readFile(t, dir, fragmentsDir+"/"+name); got != content {

@@ -1,0 +1,187 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "codeq.fullname" . }}
+  labels:
+    {{- include "codeq.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  serviceName: {{ include "codeq.headlessName" . }}
+  # A node of a cluster is ready once a majority runs, so none can wait for the
+  # one before it. An update still replaces one pod at a time.
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      {{- include "codeq.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "codeq.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        # The server reads its settings when it starts, so a change to them
+        # replaces the pods. Who the members are does not count: a node learns
+        # of a change to that from the cluster.
+        checksum/config: {{ include "codeq.sharedConfig" . | sha256sum }}
+        checksum/secrets: {{ include "codeq.secretVariables" . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "codeq.serviceAccountName" . }}
+      # The server never calls Kubernetes.
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      containers:
+        - name: codeq
+          image: {{ include "codeq.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with .Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            {{- range $name, $port := include "codeq.clientPorts" . | fromYaml }}
+            - name: {{ $name }}
+              containerPort: {{ $port }}
+            {{- end }}
+            {{- if include "codeq.clustered" . }}
+            - name: raft
+              containerPort: {{ include "codeq.raftPort" . }}
+            {{- end }}
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: CODEQ_CONFIG_PATH
+              value: /etc/codeq/config/$(POD_NAME).yaml
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- if or (include "codeq.secretName" .) .Values.extraEnvFrom }}
+          envFrom:
+            {{- with include "codeq.secretName" . }}
+            - secretRef:
+                name: {{ . }}
+            {{- end }}
+            {{- with .Values.extraEnvFrom }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/codeq/config
+              readOnly: true
+            - name: pebble
+              mountPath: {{ .Values.persistence.pebble.path }}
+            - name: artifacts
+              mountPath: {{ .Values.config.localArtifactsDir | default "/tmp/codeq-artifacts" }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          # The server opens its store and reads its queues before it answers
+          # /livez, which takes longer the more it holds. Until then the other
+          # two probes do not run.
+          startupProbe:
+            httpGet:
+              path: /livez
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: {{ div (add .Values.startupTimeoutSeconds 4) 5 }}
+          # /livez answers whenever the process serves HTTP. /readyz also needs
+          # the store to answer and, in a cluster, a known leader; a restart
+          # repairs neither, so liveness must not probe it.
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          # The server answers /readyz within one second. A longer timeout lets
+          # the probe read that answer instead of giving up at the same moment.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "codeq.configName" . }}
+        {{- range $volume := list "pebble" "artifacts" }}
+        {{- $claim := include "codeq.claimName" (dict "root" $ "volume" $volume) }}
+        {{- if $claim }}
+        - name: {{ $volume }}
+          persistentVolumeClaim:
+            claimName: {{ $claim }}
+        {{- else if not (index $.Values.persistence $volume).enabled }}
+        - name: {{ $volume }}
+          emptyDir: {}
+        {{- end }}
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.affinity }}
+      affinity:
+        {{- toYaml .Values.affinity | nindent 8 }}
+      {{- else if include "codeq.clustered" . }}
+      affinity:
+        # Two nodes of a cluster on one machine fail together with it.
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "codeq.selectorLabels" . | nindent 20 }}
+      {{- end }}
+  {{- if include "codeq.clustered" . }}
+  # Kubernetes makes a claim of each for every pod, called <name>-<pod>, and
+  # keeps it when the pod, the StatefulSet or the release is deleted. It accepts
+  # no change to this list in a live release.
+  volumeClaimTemplates:
+    {{- range $volume := list "pebble" "artifacts" }}
+    {{- with index $.Values.persistence $volume }}
+    {{- if .enabled }}
+    - metadata:
+        name: {{ $volume }}
+      spec:
+        {{- include "codeq.claimSpec" . | nindent 8 }}
+    {{- end }}
+    {{- end }}
+    {{- end }}
+  {{- end }}

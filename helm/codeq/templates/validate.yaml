@@ -1,0 +1,6 @@
+{{- /* Renders nothing. It stops a release that cannot work; see _checks.tpl. Helm
+renders the templates in the reverse order of their names, so this one is the first
+and its messages come before an error in another one. */ -}}
+{{- include "codeq.checkValues" . -}}
+{{- include "codeq.checkUpgrade" . -}}
+{{- include "codeq.checkMove" . -}}

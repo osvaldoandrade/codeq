@@ -6,9 +6,12 @@ package shipped
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -21,6 +24,57 @@ func Path(elem ...string) string {
 	_, self, _, _ := runtime.Caller(0)
 	root := filepath.Join(filepath.Dir(self), "..", "..", "..")
 	return filepath.Join(append([]string{root}, elem...)...)
+}
+
+// read returns the content of a file whose path is one that Path returns, and of
+// none outside the repository.
+func read(file string) ([]byte, error) {
+	name, err := filepath.Rel(Path(), file)
+	if err != nil {
+		return nil, err
+	}
+	repo, err := os.OpenRoot(Path())
+	if err != nil {
+		return nil, err
+	}
+	defer repo.Close()
+	return repo.ReadFile(name)
+}
+
+// blockOrHeading matches a code block, with its indentation, its language and its
+// text, or the beginning of a heading.
+var blockOrHeading = regexp.MustCompile("(?ms)^( *)```(\\w*)\n(.*?)^ *```$|^#+ ")
+
+// Blocks returns the code blocks that a section of a markdown file of the
+// repository has in one language, without the indentation of a list they are in.
+// A section is the text from its heading to the next one, of whatever level. It
+// fails the test when there is no such block: a test that runs what a document
+// says has nothing to run then.
+func Blocks(tb testing.TB, file, heading, language string) []string {
+	tb.Helper()
+	document, err := read(file)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	found := blocks(string(document), heading, language)
+	if len(found) == 0 {
+		tb.Fatalf("%s has no block of %s under %q", file, language, heading)
+	}
+	return found
+}
+
+func blocks(document, heading, language string) []string {
+	_, section, _ := strings.Cut(document, "\n"+heading+"\n")
+	var found []string
+	for _, match := range blockOrHeading.FindAllStringSubmatch(section, -1) {
+		if strings.HasPrefix(match[0], "#") {
+			break
+		}
+		if match[2] == language {
+			found = append(found, strings.ReplaceAll("\n"+match[3], "\n"+match[1], "\n")[1:])
+		}
+	}
+	return found
 }
 
 // DotEnv returns the variables of a .env file.
@@ -107,15 +161,14 @@ func substitute(tb testing.TB, value string, vars map[string]string) string {
 	return before + result + substitute(tb, rest[end+1:], vars)
 }
 
-// Container returns the environment of the server's container in the output of
-// "helm template codeq helm/codeq", which is one release of the chart. The
-// configuration file that the chart mounts is written to a temporary
-// directory, and the variable that names its place in the container names
-// that file instead.
-func Container(tb testing.TB, rendered string) map[string]string {
+// Pods returns the environment of the server in every pod of a release of the
+// chart, by the name of the pod. The files that the chart mounts from a
+// ConfigMap are written to a temporary directory, and a variable that names one
+// of them names the copy instead.
+func Pods(tb testing.TB, manifests string) map[string]map[string]string {
 	tb.Helper()
-	manifests := make(map[string]manifest)
-	decoder := yaml.NewDecoder(strings.NewReader(rendered))
+	objects := make(map[string]manifest)
+	decoder := yaml.NewDecoder(strings.NewReader(manifests))
 	for {
 		var m manifest
 		err := decoder.Decode(&m)
@@ -123,18 +176,27 @@ func Container(tb testing.TB, rendered string) map[string]string {
 			break
 		}
 		if err != nil {
-			tb.Fatalf("rendered chart: %v\n%s", err, rendered)
+			tb.Fatalf("rendered chart: %v\n%s", err, manifests)
 		}
-		manifests[m.Kind+"/"+m.Metadata.Name] = m
+		objects[m.Kind+"/"+m.Metadata.Name] = m
 	}
-	deployment, ok := manifests["Deployment/codeq"]
-	if !ok || len(deployment.Spec.Template.Spec.Containers) != 1 {
-		tb.Fatalf("the chart renders no deployment with one container:\n%s", rendered)
+	pods := make(map[string]map[string]string)
+	for _, m := range objects {
+		if m.Kind != "StatefulSet" {
+			continue
+		}
+		for ordinal := range m.Spec.Replicas {
+			name := fmt.Sprintf("%s-%d", m.Metadata.Name, ordinal)
+			pods[name] = m.environment(tb, name, objects)
+		}
 	}
-	return deployment.environment(tb, manifests)
+	if len(pods) == 0 {
+		tb.Fatalf("the chart renders no StatefulSet with a pod:\n%s", manifests)
+	}
+	return pods
 }
 
-// manifest is what Container reads of a Kubernetes object.
+// manifest is what Pods reads of a Kubernetes object.
 type manifest struct {
 	Kind     string `yaml:"kind"`
 	Metadata struct {
@@ -142,6 +204,7 @@ type manifest struct {
 	} `yaml:"metadata"`
 	Data map[string]string `yaml:"data"`
 	Spec struct {
+		Replicas int `yaml:"replicas"`
 		Template struct {
 			Spec struct {
 				Containers []container `yaml:"containers"`
@@ -157,49 +220,67 @@ type manifest struct {
 }
 
 type container struct {
+	EnvFrom []struct {
+		SecretRef struct {
+			Name string `yaml:"name"`
+		} `yaml:"secretRef"`
+	} `yaml:"envFrom"`
 	Env []struct {
 		Name      string `yaml:"name"`
 		Value     string `yaml:"value"`
 		ValueFrom struct {
-			SecretKeyRef struct {
-				Name string `yaml:"name"`
-				Key  string `yaml:"key"`
-			} `yaml:"secretKeyRef"`
+			FieldRef struct {
+				FieldPath string `yaml:"fieldPath"`
+			} `yaml:"fieldRef"`
 		} `yaml:"valueFrom"`
 	} `yaml:"env"`
 	VolumeMounts []struct {
 		Name      string `yaml:"name"`
 		MountPath string `yaml:"mountPath"`
-		SubPath   string `yaml:"subPath"`
 	} `yaml:"volumeMounts"`
 }
 
-// environment returns the variables of the container, with the files that the
-// chart mounts from a ConfigMap in place of their paths in the container.
-func (m manifest) environment(tb testing.TB, manifests map[string]manifest) map[string]string {
+// environment returns the variables of one pod the way Kubernetes sets them:
+// those of a Secret first, then the ones of the container, which win and can
+// refer to an earlier one as $(NAME).
+func (m manifest) environment(tb testing.TB, pod string, objects map[string]manifest) map[string]string {
 	tb.Helper()
-	files := m.mountedFiles(tb, manifests)
+	if len(m.Spec.Template.Spec.Containers) != 1 {
+		tb.Fatalf("%s has %d containers, want the server alone", pod, len(m.Spec.Template.Spec.Containers))
+	}
+	server := m.Spec.Template.Spec.Containers[0]
 	environment := make(map[string]string)
-	for _, variable := range m.Spec.Template.Spec.Containers[0].Env {
-		value := variable.Value
-		if ref := variable.ValueFrom.SecretKeyRef; ref.Name != "" {
-			secret, err := base64.StdEncoding.DecodeString(manifests["Secret/"+ref.Name].Data[ref.Key])
+	for _, source := range server.EnvFrom {
+		for name, encoded := range objects["Secret/"+source.SecretRef.Name].Data {
+			value, err := base64.StdEncoding.DecodeString(encoded)
 			if err != nil {
-				tb.Fatalf("secret %s of %s: %v", ref.Key, ref.Name, err)
+				tb.Fatalf("%s of the Secret %s: %v", name, source.SecretRef.Name, err)
 			}
-			value = string(secret)
+			environment[name] = string(value)
 		}
-		if path, mounted := files[value]; mounted {
-			value = path
+	}
+	for _, variable := range server.Env {
+		value := variable.Value
+		if variable.ValueFrom.FieldRef.FieldPath == "metadata.name" {
+			value = pod
+		}
+		for name, earlier := range environment {
+			value = strings.ReplaceAll(value, "$("+name+")", earlier)
 		}
 		environment[variable.Name] = value
+	}
+	files := m.mountedFiles(tb, objects)
+	for name, value := range environment {
+		if copied, mounted := files[value]; mounted {
+			environment[name] = copied
+		}
 	}
 	return environment
 }
 
-// mountedFiles writes the files that the container finds in a ConfigMap and
-// returns where, by their path in the container.
-func (m manifest) mountedFiles(tb testing.TB, manifests map[string]manifest) map[string]string {
+// mountedFiles writes the files that the pods find in a ConfigMap and returns
+// where, by their path in the container.
+func (m manifest) mountedFiles(tb testing.TB, objects map[string]manifest) map[string]string {
 	tb.Helper()
 	configMaps := make(map[string]string) // by the name of the volume
 	for _, volume := range m.Spec.Template.Spec.Volumes {
@@ -207,19 +288,17 @@ func (m manifest) mountedFiles(tb testing.TB, manifests map[string]manifest) map
 	}
 	files := make(map[string]string)
 	for _, mount := range m.Spec.Template.Spec.Containers[0].VolumeMounts {
-		name := configMaps[mount.Name]
-		if name == "" {
+		if configMaps[mount.Name] == "" {
 			continue
 		}
-		content, ok := manifests["ConfigMap/"+name].Data[mount.SubPath]
-		if !ok {
-			tb.Fatalf("the chart mounts %s of the ConfigMap %s, which does not have it", mount.SubPath, name)
+		dir := tb.TempDir()
+		for name, content := range objects["ConfigMap/"+configMaps[mount.Name]].Data {
+			copied := filepath.Join(dir, name)
+			if err := os.WriteFile(copied, []byte(content), 0o600); err != nil {
+				tb.Fatal(err)
+			}
+			files[path.Join(mount.MountPath, name)] = copied
 		}
-		path := filepath.Join(tb.TempDir(), mount.SubPath)
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			tb.Fatal(err)
-		}
-		files[mount.MountPath] = path
 	}
 	return files
 }

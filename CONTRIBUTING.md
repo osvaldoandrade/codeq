@@ -89,7 +89,7 @@ codeq/
 │   ├── bootstrap/       # Wiring invoked by cmd/server
 │   └── cli/             # CLI commands
 ├── docs/                 # ADRs and technical notes
-├── helm/                 # Kubernetes deployment
+├── helm/                 # Helm chart, published with every release
 └── npm/                  # NPM package wrapper
 ````
 
@@ -177,6 +177,8 @@ make fmt
 | `make test-upgrade` | An upgrade from the previous release, node by node, and a rollback, under load; see [docs/upgrading.md](docs/upgrading.md#what-is-tested). Needs the release tags (`git fetch --tags`). |
 | `make test-npm` | The script that the npm package installs codeQ with. Needs Node.js. |
 | `make lint-workflows` | actionlint and shellcheck over the workflows, `install.sh` and `scripts/`. Needs [shellcheck](https://www.shellcheck.net). |
+| `make lint-helm` | `helm lint` and `helm template` of the chart with each of its value files. Needs helm. |
+| `make test-helm` | The Helm chart in a Kubernetes cluster that it makes with kind and removes again: a three-node cluster through an upgrade, and the move from the last chart with a Deployment and back. Needs Docker, helm, kubectl and the release tags; never uses your kubeconfig. |
 | `make fuzz` | Every fuzz target for a short, fixed time. |
 | `make cover` | `make test` plus the floors in `.testcoverage.yml`. |
 
@@ -196,6 +198,12 @@ End-to-end tests open a Pebble store under `t.TempDir()`; no external process is
   reason. A change to how the server replicates, leases or retries is run
   against them with `make test-chaos`. The upgrade scenarios use the same
   harness and also carry the tag `upgrade`.
+- **The chart is held to the server by `pkg/server/chart_test.go`**, which
+  renders it and gives the configuration of every pod to the server. What takes
+  a Kubernetes cluster to see carries `//go:build helm` and is in
+  `internal/charttest`. It runs the commands of the chart's README under "Moving
+  from the chart of v0.7.0" as they are written there, so change the two
+  together.
 - **A change to what a node writes into the replicated state is behind the
   cluster version**, because the other nodes may still run the previous release:
   see [For contributors](docs/upgrading.md#for-contributors) and run
@@ -370,7 +378,8 @@ minor release from its branch `release/x.y`:
    make changelog-release VERSION=x.y.z
    ````
    This adds the section of the release to `CHANGELOG.md` and to
-   `UPGRADING.md` and deletes the fragments it used.
+   `UPGRADING.md`, deletes the fragments it used, and writes the version into
+   `helm/codeq/Chart.yaml`.
    For a minor release, also close its cluster version in the golden list of
    `internal/core/clusterversion/features_test.go`: `make ci` fails until it is.
    Then correct the wiki as [`docs/wiki-review.md`](docs/wiki-review.md) describes:
@@ -399,12 +408,14 @@ succeeded:
 | `plan` | Reads the commit of the tag and the section of the version in `CHANGELOG.md`, which becomes the text of the release. Without the section the run ends here. |
 | `gate` | Needs a run of CI on exactly this commit in which every job has succeeded. When CI has not run on it, starts CI on the tag and waits. |
 | `binaries`, `image` | Build the command and the server for each platform, and the image. The image goes to the registry without a tag. |
+| `chart` | Packages the Helm chart with the version of the release. It is a file of the release from here on, like the binaries. |
 | `sbom` | Writes a bill of materials for each binary and for the image. |
 | `sign`, `sign-sboms` | Write the checksums and make the signatures and the provenance. There is no key to keep: GitHub vouches for the workflow. |
 | `verify` | Checks everything with the commands of [Verifying a release](docs/security/verifying-a-release.md). |
 | `draft` | Creates the GitHub release as a draft and attaches the files. |
 | `publish` | Gives the image the tags `x.y.z` and `vx.y.z`, publishes the draft, and moves the tag `latest` of the image when this is the highest final version. |
 | `install` | Installs the new release with `install.sh`, on Linux and on macOS. |
+| `publish-chart` | Pushes the chart to the registry, as `charts/codeq`. |
 | `publish-npm` | Publishes the npm package; see [below](#the-npm-package). |
 
 #### When a run fails
@@ -412,7 +423,7 @@ succeeded:
 Nobody gets a release before `publish`, so until there nothing has to be taken
 back. Find out what failed, and then run the failed jobs again
 (`gh run rerun <run> --failed`). Each job looks at what is there and does the
-rest: it completes a draft, keeps an image and a version on npm that are
+rest: it completes a draft, keeps an image, a chart and a version on npm that are
 published, and changes nothing about a release that is.
 
 - **`gate` says that CI failed.** Look at that run. If the reason is not in the
@@ -424,9 +435,9 @@ published, and changes nothing about a release that is.
   `gh workflow run release.yml --ref main -f tag=vx.y.z`. It still builds the
   source of the tag. The signatures then name `refs/heads/main` in place of the
   tag, so say in the text of the release that this is the ref to verify it with.
-- **`install` or `publish-npm` fails again.** The release is out by then. What is
-  broken in it is fixed by the next patch release: a version is never published
-  twice.
+- **`install`, `publish-chart` or `publish-npm` fails again.** The release is out
+  by then. What is broken in it is fixed by the next patch release: a version is
+  never published twice.
 
 #### Release candidates
 
@@ -464,6 +475,9 @@ of the repository:
   it attaches everything while the release is a draft.
 - **Read-only permissions for the token of workflows** (under Actions). Every
   workflow here asks for what it needs.
+- **The visibility of the packages.** The registry makes a new package private.
+  After the first release that publishes it, make `charts/codeq` public in the
+  settings of the package, as `codeq-service` is. Later releases keep that.
 
 ## Questions?
 

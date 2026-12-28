@@ -226,12 +226,14 @@ func TestReleaseIsMadeInOrder(t *testing.T) {
 
 	// What a job must not start without.
 	before := map[string][]string{
-		"gate":        {"plan"},
-		"verify":      {"sign", "sign-sboms"},
-		"draft":       {"verify"},
-		"publish":     {"draft"},
-		"install":     {"publish"},
-		"publish-npm": {"publish"},
+		"gate":          {"plan"},
+		"sign":          {"sbom", "chart"},
+		"verify":        {"sign", "sign-sboms"},
+		"draft":         {"verify"},
+		"publish":       {"draft"},
+		"install":       {"publish"},
+		"publish-chart": {"publish"},
+		"publish-npm":   {"publish"},
 	}
 	for name, j := range w.Jobs {
 		wanted := before[name]
@@ -344,7 +346,7 @@ func TestCIRunsTheWholeSuite(t *testing.T) {
 	if len(targets) < 8 {
 		t.Fatalf("make ci has the targets %q", targets)
 	}
-	targets = append(targets, "test-chaos", "test-upgrade", "test-npm", "lint-workflows")
+	targets = append(targets, "test-chaos", "test-upgrade", "test-npm", "lint-workflows", "lint-helm", "test-helm")
 
 	// The targets that CI does not call by their name. Its tests include those
 	// of test-integration, which are the ones without -short.

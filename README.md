@@ -94,7 +94,8 @@ Do not point a liveness probe at `/readyz` or `/healthz`: a Raft node without a
 leader answers `503`, and restarting it does not give it one. In Raft mode a
 node is ready only after it knows a leader, so the addresses the peers use to
 reach one another must not depend on readiness (on Kubernetes, a headless
-Service with `publishNotReadyAddresses: true`). `GET /readyz/raft` is a
+Service with `publishNotReadyAddresses: true`, which the
+[Helm chart](helm/codeq/README.md) has). `GET /readyz/raft` is a
 different, stricter probe: only a leader that has verified its quorum answers
 `200` (see [docs/platform-topic-authority.md](docs/platform-topic-authority.md)).
 
@@ -968,15 +969,16 @@ pkg/                  public packages
   producerclient/     Go producer SDK
   server/             public entry point that runs a server (cmd/server calls it)
   workerclient/       Go worker SDK
-deploy/               docker-compose and Kubernetes config
+deploy/               docker-compose stacks and example configurations
 examples/             example applications and integration patterns
-helm/codeq/           Helm chart and size profiles
+helm/codeq/           Helm chart: a single node or a Raft cluster
 npm/                  npm distribution wrapper for the codeq CLI
 ```
 
 For high availability, use Raft replication: the
 [Compose files of a cluster](deploy/docker-compose/raft-cluster/README.md) start three
-nodes and show what happens when the leader dies.
+nodes and show what happens when the leader dies, and the
+[Helm chart](helm/codeq/README.md) runs a cluster on Kubernetes.
 
 ## Install the CLI
 
@@ -1009,6 +1011,11 @@ defaults to the prebuilt `ghcr.io/osvaldoandrade/codeq-service` image — no
 local build step — and accepts `--target docker|kubernetes`, `--size
 dev|small|medium|large`, and `--execute` to launch immediately. `codeq --help` lists
 the other commands, and `codeq <command> --help` the flags of one.
+
+On Kubernetes it installs the [Helm chart](helm/codeq/README.md), which every
+release from v0.8.0 on publishes as `oci://ghcr.io/osvaldoandrade/charts/codeq`.
+`dev` and `small` are a single node, `medium` is a Raft cluster of three nodes and
+`large` one of five.
 
 ## Documentation
 

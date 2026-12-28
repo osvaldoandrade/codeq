@@ -102,6 +102,10 @@ it is. The version never goes down.
    the release, and restart the nodes one at a time. The version rises when the
    last pinned node is gone. **From then on you cannot go back.**
 
+With the [Helm chart](../helm/codeq/README.md#upgrades), `helm upgrade` is step 4:
+it replaces one pod after the other and waits until each is ready. The addresses
+of step 2 are there already, and the pin of step 3 goes into `extraEnv`.
+
 A pin on a single node is enough to hold the whole cluster. It never lowers a
 version: a pin below the version the cluster has reached is reported in the log
 and has no effect.

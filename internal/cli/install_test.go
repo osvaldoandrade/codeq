@@ -2,12 +2,15 @@ package cli
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/osvaldoandrade/codeq/internal/buildinfo"
 )
 
 func mustProfile(t *testing.T, size string) installProfile {
@@ -39,9 +42,6 @@ func TestInstallProfilesOnlyDevUsesStaticTokens(t *testing.T) {
 		}
 		if profile.DevAuth != (size == "dev") {
 			t.Errorf("profile %q DevAuth = %v; only dev may ship static tokens", size, profile.DevAuth)
-		}
-		if profile.MinReplicas > profile.MaxReplicas {
-			t.Errorf("profile %q: min replicas %d above max %d", size, profile.MinReplicas, profile.MaxReplicas)
 		}
 	}
 	if _, err := installProfileFor("huge"); err == nil {
@@ -189,6 +189,72 @@ func TestHelmBundleWritesValidValuesAndTheHelmCommand(t *testing.T) {
 	want := "helm upgrade --install codeq ./helm/codeq --namespace queues --create-namespace -f " + filepath.Join(outDir, "values.yaml")
 	if got := strings.Join(bundle.Command, " "); got != want {
 		t.Errorf("command = %q\nwant      %q", got, want)
+	}
+}
+
+// A CLI of a release installs the chart of that release, which runs the image
+// of that release. One that was built from a checkout installs what is there.
+func TestTheHelmBundleBelongsToTheReleaseOfTheCLI(t *testing.T) {
+	t.Cleanup(func() { buildinfo.Stamp("", "", "") })
+	for version, want := range map[string]string{
+		"0.8.0":                  "helm upgrade --install codeq oci://ghcr.io/osvaldoandrade/charts/codeq --version 0.8.0 --namespace",
+		"0.9.0-rc.1":             "helm upgrade --install codeq oci://ghcr.io/osvaldoandrade/charts/codeq --version 0.9.0-rc.1 --namespace",
+		"0.8.0-3-gabcdef0-dirty": "helm upgrade --install codeq ./helm/codeq --namespace",
+		"":                       "helm upgrade --install codeq ./helm/codeq --namespace",
+	} {
+		buildinfo.Stamp(version, "", "")
+		opts := installOptions{
+			Target: "kubernetes", OutputDir: t.TempDir(), Release: "codeq", Namespace: "codeq",
+			Chart: defaultChart(buildinfo.Get().Version),
+		}
+		bundle, err := writeInstallBundle(opts, mustProfile(t, "small"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(bundle.Command, " "); !strings.HasPrefix(got, want) {
+			t.Errorf("version %q: command = %q\nwant %q", version, got, want)
+		}
+		values, err := os.ReadFile(bundle.Files[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(values), "image:") {
+			t.Errorf("version %q: the values choose an image, and would keep it after an upgrade of the chart:\n%s", version, values)
+		}
+	}
+
+	// A chart of the operator is used as it is.
+	buildinfo.Stamp("0.8.0", "", "")
+	opts := installOptions{Target: "kubernetes", OutputDir: t.TempDir(), Release: "codeq", Namespace: "codeq", Chart: "oci://registry.example.com/codeq"}
+	bundle, err := writeInstallBundle(opts, mustProfile(t, "small"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(bundle.Command, " "); strings.Contains(got, "--version") {
+		t.Errorf("command = %q, with a version that is not of this chart", got)
+	}
+}
+
+func TestTheImageOfAHelmBundle(t *testing.T) {
+	t.Parallel()
+	for image, want := range map[string]map[string]string{
+		"":                               nil,
+		"ghcr.io/acme/codeq:2.0":         {"repository": "ghcr.io/acme/codeq", "tag": "2.0"},
+		"ghcr.io/acme/codeq@sha256:abcd": {"repository": "ghcr.io/acme/codeq", "digest": "sha256:abcd"},
+	} {
+		var values struct {
+			Image map[string]string `yaml:"image"`
+		}
+		if err := yaml.Unmarshal([]byte(renderHelmInstallValues(installOptions{Image: image}, mustProfile(t, "small"))), &values); err != nil {
+			t.Fatal(err)
+		}
+		if !maps.Equal(values.Image, want) {
+			t.Errorf("--image %q gives the values %v, want %v", image, values.Image, want)
+		}
+	}
+	// Docker has no chart that knows the image.
+	if got := envValue(t, renderDockerInstallEnv(installOptions{}, mustProfile(t, "dev")), "CODEQ_IMAGE"); got != publishedImage {
+		t.Errorf("CODEQ_IMAGE = %q, want %q", got, publishedImage)
 	}
 }
 

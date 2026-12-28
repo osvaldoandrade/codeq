@@ -10,15 +10,30 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/osvaldoandrade/codeq/internal/buildinfo"
 )
 
 // defaultIdentityAudience is the audience of the producer tokens that codeq
 // auth login asks for.
 const defaultIdentityAudience = "codeq-producer"
+
+const (
+	// publishedImage is what Docker runs. A chart runs the image of its own
+	// release instead.
+	publishedImage = "ghcr.io/osvaldoandrade/codeq-service:latest"
+	// publishedChart has a version for every release of codeQ, from v0.8.0 on.
+	publishedChart = "oci://ghcr.io/osvaldoandrade/charts/codeq"
+	// localImage is what --build makes.
+	localImage = "codeq-service:local"
+	// checkoutChart is the chart next to a CLI that was built from a checkout.
+	checkoutChart = "./helm/codeq"
+)
 
 // The tokens of the dev size. They name the same tenant: a worker only sees
 // the tasks of its own, and without a name each token would have a tenant to
@@ -50,12 +65,11 @@ type installOptions struct {
 }
 
 type installProfile struct {
-	Name                string
-	Description         string
+	Name        string
+	Description string
+	// Replicas is what the chart accepts: one node, or a Raft cluster of three
+	// or five.
 	Replicas            int
-	MinReplicas         int
-	MaxReplicas         int
-	TargetCPU           int
 	CPURequest          string
 	MemoryRequest       string
 	CPULimit            string
@@ -80,9 +94,8 @@ func installCmd(ui *ui) *cobra.Command {
 		Size:               "small",
 		Release:            "codeq",
 		Namespace:          "codeq",
-		Chart:              "./helm/codeq",
+		Chart:              defaultChart(buildinfo.Get().Version),
 		OutputDir:          "codeq-install",
-		Image:              "ghcr.io/osvaldoandrade/codeq-service:latest",
 		IdentityServiceURL: "https://issuer.example.com",
 		IdentityAudience:   defaultIdentityAudience,
 		WorkerJwksURL:      "https://issuer.example.com/.well-known/jwks.json",
@@ -131,7 +144,7 @@ func installCmd(ui *ui) *cobra.Command {
 					return errors.New("--build is only supported with --target docker")
 				}
 				if !imageChanged {
-					opts.Image = "codeq-service:local"
+					opts.Image = localImage
 				}
 			}
 			if strings.TrimSpace(opts.WebhookHmacSecret) == "" {
@@ -171,9 +184,9 @@ func installCmd(ui *ui) *cobra.Command {
 	cmd.Flags().StringVar(&opts.Size, "size", opts.Size, "Install size: dev|small|medium|large")
 	cmd.Flags().StringVar(&opts.Release, "release", opts.Release, "Helm release name")
 	cmd.Flags().StringVar(&opts.Namespace, "namespace", opts.Namespace, "Kubernetes namespace")
-	cmd.Flags().StringVar(&opts.Chart, "chart", opts.Chart, "Helm chart path or reference")
+	cmd.Flags().StringVar(&opts.Chart, "chart", opts.Chart, "Helm chart: a path, or a reference such as "+publishedChart)
 	cmd.Flags().StringVar(&opts.OutputDir, "output-dir", opts.OutputDir, "Directory for generated install files")
-	cmd.Flags().StringVar(&opts.Image, "image", opts.Image, "codeQ server image")
+	cmd.Flags().StringVar(&opts.Image, "image", opts.Image, "codeQ server image (default "+publishedImage+" for docker, the one of the chart's release for kubernetes)")
 	cmd.Flags().StringVar(&opts.Domain, "domain", opts.Domain, "Ingress host for Kubernetes")
 	cmd.Flags().StringVar(&opts.IdentityServiceURL, "identity-service-url", opts.IdentityServiceURL, "Producer identity service base URL")
 	cmd.Flags().StringVar(&opts.IdentityAudience, "identity-audience", opts.IdentityAudience, "Producer token audience")
@@ -194,9 +207,6 @@ func installProfiles() map[string]installProfile {
 			Name:                "dev",
 			Description:         "single-node development stack with static dev tokens",
 			Replicas:            1,
-			MinReplicas:         1,
-			MaxReplicas:         1,
-			TargetCPU:           80,
 			CPURequest:          "100m",
 			MemoryRequest:       "256Mi",
 			CPULimit:            "500m",
@@ -207,11 +217,8 @@ func installProfiles() map[string]installProfile {
 		},
 		"small": {
 			Name:                "small",
-			Description:         "small production install",
-			Replicas:            2,
-			MinReplicas:         2,
-			MaxReplicas:         4,
-			TargetCPU:           75,
+			Description:         "production install on a single node",
+			Replicas:            1,
 			CPURequest:          "250m",
 			MemoryRequest:       "512Mi",
 			CPULimit:            "1",
@@ -221,11 +228,8 @@ func installProfiles() map[string]installProfile {
 		},
 		"medium": {
 			Name:                "medium",
-			Description:         "multi-replica production install",
+			Description:         "production install on a Raft cluster of three nodes",
 			Replicas:            3,
-			MinReplicas:         3,
-			MaxReplicas:         8,
-			TargetCPU:           70,
 			CPURequest:          "500m",
 			MemoryRequest:       "1Gi",
 			CPULimit:            "2",
@@ -236,11 +240,8 @@ func installProfiles() map[string]installProfile {
 		},
 		"large": {
 			Name:                "large",
-			Description:         "larger production install",
+			Description:         "production install on a Raft cluster of five nodes",
 			Replicas:            5,
-			MinReplicas:         5,
-			MaxReplicas:         20,
-			TargetCPU:           65,
 			CPURequest:          "1",
 			MemoryRequest:       "2Gi",
 			CPULimit:            "4",
@@ -273,17 +274,18 @@ func runInstallWizard(opts *installOptions) error {
 	opts.OutputDir = prompt(reader, "Output directory", emptyOr(opts.OutputDir, "codeq-install"))
 	if opts.Target == "docker" {
 		opts.Build = promptYesNo(reader, "Build server image locally with docker build", opts.Build)
+		defaultImage := publishedImage
+		if opts.Build {
+			defaultImage = localImage
+		}
+		opts.Image = prompt(reader, "Server image", emptyOr(opts.Image, defaultImage))
 	}
-	defaultImage := "ghcr.io/osvaldoandrade/codeq-service:latest"
-	if opts.Build {
-		defaultImage = "codeq-service:local"
-	}
-	opts.Image = prompt(reader, "Server image", emptyOr(opts.Image, defaultImage))
 
 	if opts.Target == "kubernetes" {
 		opts.Release = prompt(reader, "Helm release", emptyOr(opts.Release, "codeq"))
 		opts.Namespace = prompt(reader, "Namespace", emptyOr(opts.Namespace, "codeq"))
-		opts.Chart = prompt(reader, "Chart", emptyOr(opts.Chart, "./helm/codeq"))
+		opts.Chart = prompt(reader, "Chart", opts.Chart)
+		opts.Image = prompt(reader, "Server image (blank for the one of the chart)", opts.Image)
 		opts.Domain = prompt(reader, "Ingress host (optional)", opts.Domain)
 	}
 
@@ -363,15 +365,19 @@ func writeHelmInstallBundle(opts installOptions, profile installProfile, outDir 
 	if err := os.WriteFile(valuesPath, []byte(values), 0o600); err != nil {
 		return installBundle{}, err
 	}
+	command := []string{"helm", "upgrade", "--install", opts.Release, opts.Chart}
+	if version := buildinfo.Get().Version; opts.Chart == publishedChart && releaseVersion.MatchString(version) {
+		// The chart of the release that this CLI is from. Without a version Helm
+		// takes the newest one, which can have other values.
+		command = append(command, "--version", version)
+	}
 	return installBundle{
 		OutputDir: outDir,
 		Files:     []string{valuesPath},
-		Command: []string{
-			"helm", "upgrade", "--install", opts.Release, opts.Chart,
+		Command: append(command,
 			"--namespace", opts.Namespace,
 			"--create-namespace",
-			"-f", valuesPath,
-		},
+			"-f", valuesPath),
 	}, nil
 }
 
@@ -456,7 +462,7 @@ func renderDockerInstallEnv(opts installOptions, profile installProfile) string 
 		denyPrivateNetworks = "false"
 	}
 	lines := []string{
-		envKV("CODEQ_IMAGE", opts.Image),
+		envKV("CODEQ_IMAGE", emptyOr(opts.Image, publishedImage)),
 		envKV("CODEQ_PORT", "8080"),
 		envKV("CODEQ_ENV", envMode),
 		envKV("CODEQ_LOG_LEVEL", logLevel),
@@ -489,28 +495,18 @@ func renderDockerInstallEnv(opts installOptions, profile installProfile) string 
 }
 
 func renderHelmInstallValues(opts installOptions, profile installProfile) string {
-	imageRepo, imageTag := splitImageRef(opts.Image)
-
-	envMode := "prod"
-	logLevel := "info"
-	extraEnv := "extraEnv: []\n"
+	envMode, logLevel, auth := "prod", "info", ""
+	secrets := fmt.Sprintf("secrets:\n  webhookHmacSecret: %q\n", opts.WebhookHmacSecret)
 	if profile.DevAuth {
-		envMode = "dev"
-		logLevel = "debug"
-		extraEnv = fmt.Sprintf(`extraEnv:
-  - name: PRODUCER_AUTH_PROVIDER
-    value: static
-  - name: PRODUCER_AUTH_CONFIG
-    value: '%s'
-  - name: WORKER_AUTH_PROVIDER
-    value: static
-  - name: WORKER_AUTH_CONFIG
-    value: '%s'
-  - name: WEBHOOKS_DENY_PRIVATE_NETWORKS
-    value: "false"
-`, devProducerAuthConfig, devWorkerAuthConfig)
+		envMode, logLevel = "dev", "debug"
+		// The receivers of a development install run next to it.
+		auth = `  producerAuthProvider: static
+  workerAuthProvider: static
+  webhooks:
+    denyPrivateNetworks: false
+`
+		secrets += fmt.Sprintf("  producerAuthConfig: '%s'\n  workerAuthConfig: '%s'\n", devProducerAuthConfig, devWorkerAuthConfig)
 	}
-
 	ingressBlock := "ingress:\n  enabled: false\n"
 	if strings.TrimSpace(opts.Domain) != "" {
 		ingressBlock = fmt.Sprintf(`ingress:
@@ -523,18 +519,12 @@ func renderHelmInstallValues(opts installOptions, profile installProfile) string
 `, opts.Domain)
 	}
 
-	return fmt.Sprintf(`image:
-  repository: %q
-  tag: %q
-  pullPolicy: IfNotPresent
-
-replicaCount: %d
+	return fmt.Sprintf(`%sreplicaCount: %d
 
 config:
   env: %q
   logLevel: %q
   logFormat: json
-  persistenceProvider: pebble
   identityServiceUrl: %q
   identityAudience: %q
   workerJwksUrl: %q
@@ -546,17 +536,8 @@ config:
   backoffPolicy: exp_full_jitter
   backoffBaseSeconds: 5
   backoffMaxSeconds: 900
-
-secrets:
-  enabled: true
-  webhookHmacSecret: %q
-
-autoscaling:
-  enabled: %t
-  minReplicas: %d
-  maxReplicas: %d
-  targetCPUUtilizationPercentage: %d
-
+%s
+%s
 resources:
   requests:
     cpu: %q
@@ -570,15 +551,26 @@ persistence:
     enabled: %t
     size: %q
 
-%s
-%s`, imageRepo, imageTag, profile.Replicas, envMode, logLevel,
+%s`, helmImageValues(opts.Image), profile.Replicas, envMode, logLevel,
 		opts.IdentityServiceURL, emptyOr(opts.IdentityAudience, defaultIdentityAudience),
 		opts.WorkerJwksURL, opts.WorkerIssuer, emptyOr(opts.WorkerAudience, "codeq-worker"),
-		profile.RequeueInspectLimit, opts.WebhookHmacSecret,
-		profile.Name != "dev", profile.MinReplicas, profile.MaxReplicas, profile.TargetCPU,
+		profile.RequeueInspectLimit, auth, secrets,
 		profile.CPURequest, profile.MemoryRequest, profile.CPULimit, profile.MemoryLimit,
-		profile.ArtifactsEnabled, emptyOr(profile.ArtifactsSize, "1Gi"),
-		ingressBlock, extraEnv)
+		profile.ArtifactsEnabled, emptyOr(profile.ArtifactsSize, "1Gi"), ingressBlock)
+}
+
+// helmImageValues returns the image block of the values. Without an image there
+// is none: the chart runs the one of its own release, also after an upgrade.
+func helmImageValues(image string) string {
+	if strings.TrimSpace(image) == "" {
+		return ""
+	}
+	repository, tag, digest := splitImageRef(image)
+	block := fmt.Sprintf("image:\n  repository: %q\n", repository)
+	if digest != "" {
+		return block + fmt.Sprintf("  digest: %q\n\n", digest)
+	}
+	return block + fmt.Sprintf("  tag: %q\n\n", tag)
 }
 
 func validateExecutableInstall(opts installOptions, profile installProfile) error {
@@ -679,18 +671,32 @@ func shellQuote(arg string) string {
 	return "'" + strings.ReplaceAll(arg, "'", "'\"'\"'") + "'"
 }
 
-func splitImageRef(image string) (string, string) {
-	image = strings.TrimSpace(image)
-	if image == "" {
-		return "ghcr.io/osvaldoandrade/codeq-service", "0.1.0"
+// releaseVersion matches the version of a release. A build from a checkout has
+// more behind it, or none at all.
+var releaseVersion = regexp.MustCompile(`^\d+\.\d+\.\d+(-rc\.\d+)?$`)
+
+// defaultChart returns the chart that belongs to this CLI: the published one
+// for a release, and the one of the checkout for a build from it.
+func defaultChart(version string) string {
+	if releaseVersion.MatchString(version) {
+		return publishedChart
 	}
-	if at := strings.LastIndex(image, "@"); at > -1 {
-		return image[:at], image[at+1:]
+	return checkoutChart
+}
+
+// splitImageRef returns the parts of an image reference. An image with a digest
+// has no tag here, because the digest decides alone.
+func splitImageRef(image string) (repository, tag, digest string) {
+	image, digest, pinned := strings.Cut(strings.TrimSpace(image), "@")
+	if colon := strings.LastIndex(image, ":"); colon > strings.LastIndex(image, "/") {
+		image, tag = image[:colon], image[colon+1:]
 	}
-	lastSlash := strings.LastIndex(image, "/")
-	lastColon := strings.LastIndex(image, ":")
-	if lastColon > lastSlash {
-		return image[:lastColon], image[lastColon+1:]
+	switch {
+	case pinned:
+		return image, "", digest
+	case tag == "":
+		return image, "latest", ""
+	default:
+		return image, tag, ""
 	}
-	return image, "latest"
 }

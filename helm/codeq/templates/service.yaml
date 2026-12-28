@@ -1,15 +1,49 @@
+{{- /* For clients: any pod that is ready. */ -}}
 apiVersion: v1
 kind: Service
 metadata:
   name: {{ include "codeq.fullname" . }}
   labels:
-{{ include "codeq.labels" . | indent 4 }}
+    {{- include "codeq.labels" . | nindent 4 }}
+  {{- with .Values.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   type: {{ .Values.service.type }}
   ports:
-    - name: http
-      port: {{ .Values.service.port }}
-      targetPort: {{ .Values.service.targetPort }}
+    {{- range $name, $port := include "codeq.clientPorts" . | fromYaml }}
+    - name: {{ $name }}
+      port: {{ eq $name "http" | ternary $.Values.service.port $port }}
+      targetPort: {{ $name }}
+    {{- end }}
   selector:
-    app.kubernetes.io/name: {{ include "codeq.name" . }}
-    app.kubernetes.io/instance: {{ .Release.Name }}
+    {{- include "codeq.selectorLabels" . | nindent 4 }}
+---
+{{- /* For the members of a cluster, and for clients that need one certain pod:
+<pod>.<this service> is the address of one pod. */}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "codeq.headlessName" . }}
+  labels:
+    {{- include "codeq.labels" . | nindent 4 }}
+    app.kubernetes.io/component: nodes
+spec:
+  clusterIP: None
+  # The nodes of a cluster have to find each other before any of them is ready:
+  # a node is ready once the cluster has a leader.
+  publishNotReadyAddresses: true
+  ports:
+    {{- range $name, $port := include "codeq.clientPorts" . | fromYaml }}
+    - name: {{ $name }}
+      port: {{ $port }}
+      targetPort: {{ $name }}
+    {{- end }}
+    {{- if include "codeq.clustered" . }}
+    - name: raft
+      port: {{ include "codeq.raftPort" . }}
+      targetPort: raft
+    {{- end }}
+  selector:
+    {{- include "codeq.selectorLabels" . | nindent 4 }}

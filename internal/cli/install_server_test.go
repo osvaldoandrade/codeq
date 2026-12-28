@@ -151,6 +151,9 @@ func TestHelmKeepsTheVolumesOfTheChart(t *testing.T) {
 	}
 }
 
+// helmNodes are the nodes of codeQ that each size installs with Helm.
+var helmNodes = map[string]int{"dev": 1, "small": 1, "medium": 3, "large": 5}
+
 func TestEveryHelmBundleConfiguresTheServer(t *testing.T) {
 	for size, want := range installSizes {
 		t.Run(size, func(t *testing.T) {
@@ -158,7 +161,13 @@ func TestEveryHelmBundleConfiguresTheServer(t *testing.T) {
 			if err := os.WriteFile(values, []byte(bundle(t, []string{"--target", "kubernetes", "--size", size}, "values.yaml")[0]), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			expectServer(t, shipped.Container(t, renderChart(t, "-f", values)), want)
+			pods := shipped.Pods(t, renderChart(t, "-f", values))
+			if len(pods) != helmNodes[size] {
+				t.Errorf("%s has %d nodes, want %d", size, len(pods), helmNodes[size])
+			}
+			for name, env := range pods {
+				t.Run(name, func(t *testing.T) { expectServer(t, env, want) })
+			}
 		})
 	}
 }

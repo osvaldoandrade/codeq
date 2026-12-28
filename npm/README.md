@@ -65,6 +65,10 @@ For Kubernetes:
 codeq install --target kubernetes --size medium --no-prompt
 ```
 
+This writes the values for the Helm chart of the release and the `helm` command
+that installs it: a Raft cluster of three nodes for `medium`, a single node for
+`dev` and `small`.
+
 ## Upgrade
 
 ```bash

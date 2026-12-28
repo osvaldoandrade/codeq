@@ -13,9 +13,10 @@ CODEQ_CONFIG_PATH=./codeq.yml codeq-server --validate
 CODEQ_CONFIG_PATH=./codeq.yml codeq-server
 ```
 
-For Docker Compose and Helm deployments, prefer the templates under
-`deploy/docker-compose` and `helm/codeq`; those paths inject configuration
-through environment variables or chart values.
+For Docker Compose, prefer the templates under `deploy/docker-compose`, which
+configure the server with environment variables. The
+[Helm chart](../../helm/codeq/README.md#configuration) takes the settings of this
+file under `config`.
 
 ## The file and the environment
 

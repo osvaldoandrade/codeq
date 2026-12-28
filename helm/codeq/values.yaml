@@ -1,27 +1,64 @@
+# The values of the chart, with their defaults: a single node. values-raft.yaml
+# is a cluster of three. README.md says how to install, scale and upgrade.
+
 nameOverride: ""
+# The name of the objects of the release. Empty: the name of the release, with
+# "-codeq" behind it unless it has "codeq" in it.
 fullnameOverride: ""
 
 image:
   repository: ghcr.io/osvaldoandrade/codeq-service
-  tag: "0.1.0"
+  # Empty: the release of codeQ that the chart was published with.
+  tag: ""
+  # "sha256:..." runs exactly that image, whatever the tag says.
+  digest: ""
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []
 
+# 1 is a single node. 3 or 5 is a Raft cluster of that many nodes, which goes on
+# while one or two of them are down. A live release cannot go from 1 to a cluster
+# or back, and going from 3 to 5 or back takes more than this value; see
+# "Scaling a cluster" in README.md.
 replicaCount: 1
+
+raft:
+  # Whether the first node of a cluster may form a new one when its volume is
+  # empty. auto: until Helm finds a ready node in an upgrade, and never again.
+  # Set it to false after the first install when something other than helm install
+  # and helm upgrade applies the chart; see "Forming the cluster" in README.md.
+  bootstrap: auto
 
 serviceAccount:
   create: true
   name: ""
 
 podAnnotations: {}
-podSecurityContext: {}
-securityContext: {}
+podLabels: {}
+# 65532 is the user "nonroot" of the image. Kubernetes needs the number to see that
+# it is not root. fsGroup gives that group the volume.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+priorityClassName: ""
 
+# For clients: HTTP, and the streams that config opens.
 service:
   type: ClusterIP
+  # The port of HTTP. The streams have the ports they have in config.
   port: 80
-  targetPort: 8080
+  annotations: {}
 
 ingress:
   enabled: false
@@ -34,27 +71,47 @@ ingress:
           pathType: Prefix
   tls: []
 
-autoscaling:
-  enabled: false
-  minReplicas: 1
-  maxReplicas: 3
-  targetCPUUtilizationPercentage: 80
-
 resources: {}
 nodeSelector: {}
 tolerations: []
+# Empty: the nodes of a cluster prefer different machines.
 affinity: {}
+topologySpreadConstraints: []
+
+# How long the server may take to stop. It finishes the requests in flight and
+# closes its store.
+terminationGracePeriodSeconds: 60
+# How long the server may take to start before Kubernetes starts it again. It
+# opens its store and reads its queues first; a large store needs minutes.
+startupTimeoutSeconds: 600
 
 extraEnv: []
 extraEnvFrom: []
 extraVolumes: []
 extraVolumeMounts: []
 
-# The configuration file of the server, one key per setting. The pods restart
-# when it changes. A variable in extraEnv overrides the setting it stands for.
+# The configuration file of the server. Every setting of the server can be here,
+# not only the ones below: deploy/config/codeq.example.yml has more, and the
+# server refuses a name it does not know. The chart adds the path of the volume
+# and, in a cluster, the settings under raft that say who the members are. The
+# pods restart when this changes. A variable in extraEnv overrides the setting it
+# stands for. Secrets have a place of their own, under secrets.
 config:
-  # The server listens on this port: keep service.targetPort equal to it.
   port: 8080
+  # The addresses the streams listen on. Unset, a stream is not open. Each one
+  # needs a way to check the tokens of its clients; see "Tokens" in README.md.
+  # producerStreamAddr: ":9092"
+  # workerStreamAddr: ":9091"
+  # persistenceConfig:
+  #   # true: a task is on disk before its producer has the answer. That is the
+  #   # default of a cluster, and false the one of a single node.
+  #   fsyncOnCommit: true
+  #   # How many stores share the writes. It cannot change once there is data. In a
+  #   # cluster, the workers have to know about it; see "Streams" in README.md.
+  #   numShards: 1
+  # webhooks:
+  #   # The receivers inside your network. Others in it are refused.
+  #   allowedHosts: ["*.svc.cluster.local"]
   identityServiceUrl: "http://api.codecompany.ai"
   identityAudience: "codeq-producer"
   timezone: "America/Sao_Paulo"
@@ -79,18 +136,55 @@ config:
   resultWebhookBaseBackoffSeconds: 2
   resultWebhookMaxBackoffSeconds: 60
 
+# Settings that are secrets. They reach the server as environment variables from
+# a Secret, never through the ConfigMap.
 secrets:
-  enabled: false
-  identityServiceApiKey: ""
+  # The name of a Secret of yours, in place of the one that the chart makes of
+  # the values below. Its keys are the variables of the server:
+  # WEBHOOK_HMAC_SECRET, IDENTITY_SERVICE_API_KEY, PRODUCER_AUTH_CONFIG and
+  # WORKER_AUTH_CONFIG, each of them optional. Restart the pods when it changes.
+  existingSecret: ""
   webhookHmacSecret: ""
+  identityServiceApiKey: ""
+  # What config.producerAuthProvider and config.workerAuthProvider need, when it
+  # has a token in it: a mapping, or a string with JSON.
+  producerAuthConfig: null
+  workerAuthConfig: null
 
 persistence:
-  artifacts:
-    enabled: false
-    size: 1Gi
-    storageClass: ""
+  # The tasks.
   pebble:
+    # false keeps them only as long as the pod lives.
     enabled: true
+    # A claim of yours for a single node, in place of the one that the chart
+    # makes: a volume from a snapshot, or the one of another release.
+    existingClaim: ""
+    # What each node gets. A cluster keeps the size it was installed with; see
+    # "More disk" in README.md.
     size: 4Gi
+    # Empty: the default class of the Kubernetes cluster. In a Raft cluster every
+    # write waits for these disks, so choose fast ones.
     storageClass: ""
     path: /var/lib/codeq/pebble
+  # The files that workers send with a result. Each one is on the node that took
+  # the result, and only there.
+  artifacts:
+    enabled: false
+    existingClaim: ""
+    size: 1Gi
+    storageClass: ""
+
+# Scrapes GET /metrics of every node. Needs the Prometheus operator.
+serviceMonitor:
+  enabled: false
+  interval: 30s
+  # The labels by which your Prometheus finds its ServiceMonitors.
+  labels: {}
+
+# Lets in clients on the ports of the client Service, and the nodes of the
+# release among themselves. Needs a network plugin that enforces it.
+networkPolicy:
+  enabled: false
+  # Who the clients are, as the "from" of an ingress rule: your workers and
+  # producers, the ingress controller and Prometheus. Empty: everyone.
+  clients: []

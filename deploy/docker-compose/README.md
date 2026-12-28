@@ -38,4 +38,5 @@ docker compose --env-file .env.codeq \
   run --rm codeq --validate
 ```
 
-For multi-replica production, prefer the Helm chart in `helm/codeq`.
+For several nodes in production, use the [Helm chart](../../helm/codeq/README.md),
+which runs a Raft cluster of three or five.

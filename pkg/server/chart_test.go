@@ -1,0 +1,422 @@
+package server
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/osvaldoandrade/codeq/internal/testutil/shipped"
+	"github.com/osvaldoandrade/codeq/pkg/config"
+)
+
+// The Helm chart gives the server its settings and Kubernetes the objects
+// around it. These tests hold the two together: what the server is told about
+// itself and its peers has to be what Kubernetes makes of the same manifests.
+// What needs a Kubernetes cluster is in the helm-e2e job.
+
+const raftValues = "values-raft.yaml"
+
+// chartObjects returns the manifests by kind and name.
+func chartObjects(t *testing.T, manifests string) map[string]map[string]any {
+	t.Helper()
+	all := make(map[string]map[string]any)
+	decoder := yaml.NewDecoder(strings.NewReader(manifests))
+	for {
+		var object map[string]any
+		err := decoder.Decode(&object)
+		if errors.Is(err, io.EOF) {
+			return all
+		}
+		if err != nil {
+			t.Fatalf("%v\n%s", err, manifests)
+		}
+		all[fmt.Sprintf("%v/%v", object["kind"], at(object, "metadata", "name"))] = object
+	}
+}
+
+// at returns what an object has under a path of keys, or nil.
+func at(object any, keys ...string) any {
+	for _, key := range keys {
+		fields, _ := object.(map[string]any)
+		object = fields[key]
+	}
+	return object
+}
+
+// list returns the entries that an object has under a path of keys.
+func list(object any, keys ...string) []any {
+	entries, _ := at(object, keys...).([]any)
+	return entries
+}
+
+// servicePorts returns the ports of a Service by name.
+func servicePorts(service map[string]any) map[string]any {
+	ports := make(map[string]any)
+	for _, port := range list(service, "spec", "ports") {
+		ports[fmt.Sprint(at(port, "name"))] = at(port, "port")
+	}
+	return ports
+}
+
+// Each node of a cluster is told who it is, and where the others are. Kubernetes
+// decides both: the pods of a StatefulSet have its name and a number, and an
+// address under its headless Service.
+func TestEveryNodeOfTheChartsClusterFindsTheOthers(t *testing.T) {
+	for _, replicas := range []int{3, 5} {
+		t.Run(strconv.Itoa(replicas), func(t *testing.T) {
+			manifests := manifestsOf(t, "orders", "--namespace", "queues",
+				"-f", shipped.Path("helm", "codeq", raftValues), "--set", fmt.Sprintf("replicaCount=%d", replicas))
+			all := chartObjects(t, manifests)
+			set := all["StatefulSet/orders-codeq"]
+			headless := all[fmt.Sprintf("Service/%v", at(set, "spec", "serviceName"))]
+			if at(headless, "spec", "clusterIP") != "None" || at(headless, "spec", "publishNotReadyAddresses") != true {
+				t.Fatalf("the Service of the StatefulSet is %v; want a headless one with the pods that are not ready, or no node finds another before there is a leader", headless)
+			}
+			ports := servicePorts(headless)
+
+			peers, httpAddrs := map[string]any{}, map[string]any{}
+			for ordinal := range replicas {
+				pod := fmt.Sprintf("orders-codeq-%d", ordinal)
+				host := fmt.Sprintf("%s.%v.queues.svc", pod, at(headless, "metadata", "name"))
+				peers[pod] = fmt.Sprintf("%s:%v", host, ports["raft"])
+				httpAddrs[pod] = fmt.Sprintf("http://%s:%v", host, ports["http"])
+			}
+			pods := shipped.Pods(t, manifests)
+			if len(pods) != replicas {
+				t.Fatalf("the StatefulSet has %d pods, want %d", len(pods), replicas)
+			}
+			for pod, env := range pods {
+				raft := at(validated(t, env), "raft")
+				expect(t, raft.(map[string]any), map[string]any{
+					"enabled": true, "muxEnabled": true, "selfId": pod, "bindAddr": fmt.Sprintf(":%v", ports["raft"]),
+					"bootstrap": pod == "orders-codeq-0", // one node forms the cluster
+				})
+				if got := at(raft, "peers"); !reflect.DeepEqual(got, peers) {
+					t.Errorf("%s: peers = %v, want %v", pod, got, peers)
+				}
+				if got := at(raft, "peerHTTPAddrs"); !reflect.DeepEqual(got, httpAddrs) {
+					t.Errorf("%s: peerHTTPAddrs = %v, want %v", pod, got, httpAddrs)
+				}
+			}
+			if all["PodDisruptionBudget/orders-codeq"] == nil {
+				t.Error("nothing keeps a drain from taking two nodes at once")
+			}
+		})
+	}
+}
+
+// Clients reach what the server listens on, and only that.
+func TestTheChartExposesThePortsOfTheServer(t *testing.T) {
+	expectPorts := func(t *testing.T, all map[string]map[string]any, client, headless map[string]any) {
+		t.Helper()
+		if got := servicePorts(all["Service/codeq"]); !maps.Equal(got, client) {
+			t.Errorf("the client Service has the ports %v, want %v", got, client)
+		}
+		if got := servicePorts(all["Service/codeq-headless"]); !maps.Equal(got, headless) {
+			t.Errorf("the headless Service has the ports %v, want %v", got, headless)
+		}
+		container := list(all["StatefulSet/codeq"], "spec", "template", "spec", "containers")[0]
+		open := make(map[string]any)
+		for _, port := range list(container, "ports") {
+			open[fmt.Sprint(at(port, "name"))] = at(port, "containerPort")
+		}
+		if !maps.Equal(open, headless) {
+			t.Errorf("the pod has the ports %v, want %v", open, headless)
+		}
+	}
+	expectPorts(t, chartObjects(t, manifestsOf(t, "codeq", "--set", "config.port=8181")),
+		map[string]any{"http": 80}, map[string]any{"http": 8181})
+
+	args := []string{"-f", shipped.Path("helm", "codeq", raftValues), "--set", "config.workerStreamAddr=0.0.0.0:9191"}
+	expectPorts(t, chartObjects(t, manifestsOf(t, "codeq", args...)),
+		map[string]any{"http": 80, "grpc-producer": 9092, "grpc-worker": 9191},
+		map[string]any{"http": 8080, "grpc-producer": 9092, "grpc-worker": 9191, "raft": 7000})
+	expect(t, validated(t, chart(t, args...)), map[string]any{"producerStreamAddr": ":9092", "workerStreamAddr": "0.0.0.0:9191"})
+}
+
+// Kubernetes replaces the pods one after another when their template changes.
+// A cluster that gets a member must not have to restart the ones it has, and a
+// server that is told something new has to restart to hear it.
+func TestWhatRestartsTheNodesOfTheChart(t *testing.T) {
+	template := func(args ...string) any {
+		args = append([]string{"-f", shipped.Path("helm", "codeq", raftValues), "--set", "secrets.webhookHmacSecret=before"}, args...)
+		return at(chartObjects(t, manifestsOf(t, "codeq", args...))["StatefulSet/codeq"], "spec", "template")
+	}
+	before := template()
+	for _, args := range [][]string{
+		{"--set", "replicaCount=5"},
+		{"--set", "raft.bootstrap=false"},
+		{"--set", "service.type=LoadBalancer"},
+	} {
+		if !reflect.DeepEqual(template(args...), before) {
+			t.Errorf("%v restarts the nodes", args)
+		}
+	}
+	for _, args := range [][]string{
+		{"--set", "config.logLevel=debug"},
+		{"--set", "config.persistenceConfig.fsyncOnCommit=false"},
+		{"--set", "secrets.webhookHmacSecret=after"},
+		{"--set", "image.tag=1.2.3"},
+	} {
+		if reflect.DeepEqual(template(args...), before) {
+			t.Errorf("%v does not reach the nodes that run", args)
+		}
+	}
+}
+
+// Tokens and keys are settings that an operator has to be able to give, and that
+// belong in a Secret.
+func TestTheChartConfiguresAuthentication(t *testing.T) {
+	const producer, worker = `{"token":"p-t0ken","subject":"p"}`, `{"token":"w-t0ken","subject":"w"}`
+	providers := []string{"--set", "config.producerAuthProvider=static", "--set", "config.workerAuthProvider=static"}
+	for name, args := range map[string][]string{
+		"as a mapping": {"--set-json", "secrets.producerAuthConfig=" + producer, "--set-json", "secrets.workerAuthConfig=" + worker},
+		"as a string":  {"--set-literal", "secrets.producerAuthConfig=" + producer, "--set-json", fmt.Sprintf("secrets.workerAuthConfig=%q", worker)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			manifests := manifestsOf(t, "codeq", append(args, providers...)...)
+			for _, token := range []string{"p-t0ken", "w-t0ken"} {
+				if strings.Contains(manifests, token) {
+					t.Errorf("the manifests have %q in plain text", token)
+				}
+			}
+			env := shipped.Pods(t, manifests)["codeq-0"]
+			for variable, want := range map[string]string{"PRODUCER_AUTH_CONFIG": producer, "WORKER_AUTH_CONFIG": worker} {
+				var got, wanted map[string]any
+				if err := errors.Join(yaml.Unmarshal([]byte(env[variable]), &got), yaml.Unmarshal([]byte(want), &wanted)); err != nil || !reflect.DeepEqual(got, wanted) {
+					t.Errorf("%s = %q, %v; want %s", variable, env[variable], err, want)
+				}
+			}
+			expect(t, validated(t, env), map[string]any{"producerAuthProvider": "static", "workerAuthProvider": "static"})
+		})
+	}
+
+	// A Secret of the operator is used as it is, and the chart makes none.
+	all := chartObjects(t, manifestsOf(t, "codeq", "--set", "secrets.existingSecret=mine", "--set", "secrets.webhookHmacSecret=unused"))
+	container := list(all["StatefulSet/codeq"], "spec", "template", "spec", "containers")[0]
+	if sources := list(container, "envFrom"); len(sources) != 1 || at(sources[0], "secretRef", "name") != "mine" {
+		t.Errorf("envFrom = %v, want the Secret of the operator", sources)
+	}
+	for name := range all {
+		if strings.HasPrefix(name, "Secret/") {
+			t.Errorf("the chart makes %s next to the Secret of the operator", name)
+		}
+	}
+}
+
+// The README of the chart shows how to name an identity provider, and which fixed
+// tokens to use without one.
+func TestTheTokensInTheREADMEOfTheChart(t *testing.T) {
+	examples := shipped.Blocks(t, shipped.Path("helm", "codeq", "README.md"), "### Tokens", "yaml")
+	if len(examples) != 2 {
+		t.Fatalf("the README has %d examples of tokens, want an identity provider and fixed tokens", len(examples))
+	}
+	values := func(example string) string {
+		path := filepath.Join(t.TempDir(), "values.yaml")
+		if err := os.WriteFile(path, []byte(example), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	// All that production needs besides them is a secret for the webhooks.
+	expect(t, validated(t, chart(t, "-f", values(examples[0]), "--set", "config.env=prod", "--set", "secrets.webhookHmacSecret=s3cr3t")),
+		map[string]any{"env": "prod", "producerAuthProvider": "jwks", "workerAuthProvider": "jwks"})
+
+	env := chart(t, "-f", values(examples[1]))
+	for name, value := range env {
+		t.Setenv(name, value)
+	}
+	cfg, err := config.Check(env["CODEQ_CONFIG_PATH"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	passesATask(t, cfg)
+}
+
+// A single node has the claims that the chart made when it installed a
+// Deployment, under the same names, so an upgrade goes on with their data; the
+// nodes of a cluster have one each, which Kubernetes makes. Both keep them when
+// the release is gone.
+func TestTheVolumesOfTheChart(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		// The size of the claims that Helm makes, and of those that Kubernetes
+		// makes for each pod.
+		ofTheRelease, ofEachPod map[string]any
+		// The claims that the only pod names, by volume.
+		named map[string]any
+	}{
+		{nil, map[string]any{"codeq-pebble": "4Gi"}, nil, map[string]any{"pebble": "codeq-pebble"}},
+		{
+			[]string{"--set", "persistence.artifacts.enabled=true"},
+			map[string]any{"codeq-pebble": "4Gi", "codeq-artifacts": "1Gi"},
+			nil,
+			map[string]any{"pebble": "codeq-pebble", "artifacts": "codeq-artifacts"},
+		},
+		{
+			[]string{"--set", "persistence.pebble.existingClaim=mine", "--set", "persistence.artifacts.existingClaim=mine-too"},
+			nil, nil,
+			map[string]any{"pebble": "mine", "artifacts": "mine-too"},
+		},
+		{[]string{"--set", "persistence.pebble.enabled=false"}, nil, nil, nil},
+		{
+			[]string{"-f", shipped.Path("helm", "codeq", raftValues), "--set", "persistence.artifacts.enabled=true"},
+			nil,
+			map[string]any{"pebble": "20Gi", "artifacts": "1Gi"},
+			nil,
+		},
+	} {
+		all := chartObjects(t, manifestsOf(t, "codeq", c.args...))
+		set := all["StatefulSet/codeq"]
+		ofTheRelease, ofEachPod, named := map[string]any{}, map[string]any{}, map[string]any{}
+		var volumes, mounts []string
+		for name, object := range all {
+			if claim, found := strings.CutPrefix(name, "PersistentVolumeClaim/"); found {
+				ofTheRelease[claim] = at(object, "spec", "resources", "requests", "storage")
+			}
+		}
+		for _, claim := range list(set, "spec", "volumeClaimTemplates") {
+			name := fmt.Sprint(at(claim, "metadata", "name"))
+			ofEachPod[name] = at(claim, "spec", "resources", "requests", "storage")
+			volumes = append(volumes, name)
+		}
+		for _, volume := range list(set, "spec", "template", "spec", "volumes") {
+			name := fmt.Sprint(at(volume, "name"))
+			volumes = append(volumes, name)
+			if claim := at(volume, "persistentVolumeClaim", "claimName"); claim != nil {
+				named[name] = claim
+			}
+		}
+		if !maps.Equal(ofTheRelease, c.ofTheRelease) || !maps.Equal(ofEachPod, c.ofEachPod) || !maps.Equal(named, c.named) {
+			t.Errorf("%v: Helm makes the claims %v, Kubernetes %v, and the pod names %v; want %v, %v and %v",
+				c.args, ofTheRelease, ofEachPod, named, c.ofTheRelease, c.ofEachPod, c.named)
+		}
+		if policy := at(set, "spec", "persistentVolumeClaimRetentionPolicy"); policy != nil {
+			t.Errorf("%v: the retention policy is %v, want the default, which keeps the claims", c.args, policy)
+		}
+		for _, mount := range list(list(set, "spec", "template", "spec", "containers")[0], "volumeMounts") {
+			mounts = append(mounts, fmt.Sprint(at(mount, "name")))
+		}
+		slices.Sort(volumes)
+		slices.Sort(mounts)
+		if !slices.Equal(volumes, mounts) {
+			t.Errorf("%v: the server mounts %v and the pod has %v", c.args, mounts, volumes)
+		}
+	}
+}
+
+// Two releases in one namespace must not write to each other's objects.
+func TestTheChartNamesItsObjectsAfterTheRelease(t *testing.T) {
+	everything := []string{
+		"-f", shipped.Path("helm", "codeq", raftValues), "--set", "secrets.webhookHmacSecret=x", "--set", "ingress.enabled=true",
+		"--set", "serviceMonitor.enabled=true", "--set", "networkPolicy.enabled=true",
+	}
+	orders := chartObjects(t, manifestsOf(t, "orders", everything...))
+	if len(orders) != 10 {
+		t.Errorf("the release has the objects %v; want ten, or this test misses some", slices.Sorted(maps.Keys(orders)))
+	}
+	for name := range chartObjects(t, manifestsOf(t, "invoices", everything...)) {
+		if orders[name] != nil {
+			t.Errorf("two releases have %s", name)
+		}
+	}
+	// A release that is called codeq, or like it, has the name once.
+	for release, want := range map[string]string{"codeq": "codeq", "codeq-orders": "codeq-orders", "orders": "orders-codeq"} {
+		if chartObjects(t, manifestsOf(t, release))["StatefulSet/"+want] == nil {
+			t.Errorf("the release %s has no StatefulSet %s", release, want)
+		}
+	}
+	if chartObjects(t, manifestsOf(t, "orders", "--set", "fullnameOverride=codeq"))["Service/codeq"] == nil {
+		t.Error("fullnameOverride does not give a release the name that every one had before")
+	}
+}
+
+// The chart of a release runs that release.
+func TestTheChartIsTheOneOfTheNewestRelease(t *testing.T) {
+	data, err := os.ReadFile(shipped.Path("CHANGELOG.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	newest := regexp.MustCompile(`(?m)^## \[([^\]]+)\]`).FindSubmatch(data)
+	if newest == nil {
+		t.Fatal("CHANGELOG.md has no release")
+	}
+	release := string(newest[1])
+	data, err = os.ReadFile(shipped.Path("helm", "codeq", "Chart.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var metadata map[string]any
+	if err := yaml.Unmarshal(data, &metadata); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, metadata, map[string]any{"version": release, "appVersion": release})
+
+	const digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	for want, args := range map[string][]string{
+		"ghcr.io/osvaldoandrade/codeq-service:" + release: nil,
+		"registry.example.com/codeq:1.2.3":                {"--set", "image.repository=registry.example.com/codeq", "--set", "image.tag=1.2.3"},
+		"ghcr.io/osvaldoandrade/codeq-service@" + digest:  {"--set", "image.tag=1.2.3", "--set", "image.digest=" + digest},
+	} {
+		set := chartObjects(t, manifestsOf(t, "codeq", args...))["StatefulSet/codeq"]
+		if got := at(list(set, "spec", "template", "spec", "containers")[0], "image"); got != want {
+			t.Errorf("%v: the image is %v, want %v", args, got, want)
+		}
+	}
+}
+
+// What cannot work stops before anything is installed, and the operator hears
+// what to do about it.
+func TestTheChartRefusesWhatCannotWork(t *testing.T) {
+	for _, c := range []struct {
+		set  string
+		says string
+	}{
+		{"replicaCount=0", "3 or 5"},
+		{"replicaCount=2", "3 or 5"},
+		{"replicaCount=4", "3 or 5"},
+		{"replicaCount=7", "3 or 5"},
+		{"raft.bootstrap=no", "auto, true or false"},
+		// What helm upgrade --reuse-values makes of a release of an older chart.
+		{"raft=null,networkPolicy=null,serviceMonitor=null,podSecurityContext=null,terminationGracePeriodSeconds=null", "--reuse-values"},
+		{"autoscaling.enabled=true", "set replicaCount"},
+		{"replicaCount=3,persistence.pebble.existingClaim=codeq-pebble", "replicaCount 1"},
+		{"replicaCount=3,persistence.artifacts.existingClaim=codeq-artifacts", "replicaCount 1"},
+		{"replicaCount=3,persistence.pebble.enabled=false", "needs persistence.pebble.enabled"},
+		{"config.webhookHmacSecret=x", "Set secrets.webhookHmacSecret"},
+		{"config.identityServiceApiKey=x", "Set secrets.identityServiceApiKey"},
+		{"config.persistenceConfig.path=/data", "Set persistence.pebble.path"},
+		{"config.persistenceConfig=x", "has to be a mapping"},
+		{"config.raft.bootstrap=false", "raft.bootstrap. Delete it"},
+		{"config.raft.peers.codeq-0=host:7000", "from replicaCount"},
+	} {
+		if refusal := refusalOf(t, "--set", c.set); !strings.Contains(refusal, c.says) {
+			t.Errorf("%s: helm says %q, want it to say %q", c.set, refusal, c.says)
+		}
+	}
+	// The rest of raft is the operator's, and works without a cluster too: a
+	// single node can be kept from taking a new format before its upgrade.
+	for _, replicas := range []string{"1", "3"} {
+		raft := at(validated(t, chart(t, "--set", "replicaCount="+replicas, "--set", "config.raft.maxClusterVersion=2")), "raft")
+		expect(t, raft.(map[string]any), map[string]any{"enabled": replicas != "1", "maxClusterVersion": 2})
+	}
+}
+
+// Large numbers go through the templates more than once.
+func TestTheChartKeepsLargeNumbers(t *testing.T) {
+	got := validated(t, chart(t, "--set", "config.limits.maxBodyBytes=33554432", "--set", "config.storage.reserveBytes=10737418240"))
+	if body, reserve := at(got, "limits", "maxBodyBytes"), at(got, "storage", "reserveBytes"); body != 33554432 || reserve != 10737418240 {
+		t.Errorf("maxBodyBytes = %v, reserveBytes = %v", body, reserve)
+	}
+}

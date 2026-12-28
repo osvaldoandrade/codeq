@@ -280,3 +280,44 @@ jobs:
             !${{ runner.temp }}/upgrade/**/data
           if-no-files-found: ignore
           retention-days: 14
+
+  # Both Helms in use render the chart, with each of its value files.
+  helm-lint:
+    name: helm-lint
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        helm: [v3.22.2, v4.3.3]
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+      - uses: Azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e  # v5.1.0
+        with:
+          version: ${{ matrix.helm }}
+      - name: Lint and render the chart
+        run: make lint-helm
+
+  # The chart in a Kubernetes cluster made with kind (internal/charttest): three
+  # nodes form a codeQ cluster and work through an upgrade, and a release of the
+  # last chart with a Deployment moves to this one and back.
+  helm-e2e:
+    name: helm-e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          fetch-depth: 0  # the previous chart and its server come from their tag
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: .go-version
+          cache: true
+      - uses: Azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e  # v5.1.0
+        with:
+          version: v4.3.3
+      - name: Install, upgrade and move the chart
+        run: make test-helm
