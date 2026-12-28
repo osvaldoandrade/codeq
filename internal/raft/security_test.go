@@ -88,7 +88,7 @@ func openTestTransport(t *testing.T, mux bool, security *Security) *hraft.Networ
 	}
 	// The library's own transport, without what this package puts around it, can
 	// close the connections that it keeps open.
-	transport := opened.(*heartbeatTransport).networkTransport.(pipelineTransport).networkTransport.(*hraft.NetworkTransport)
+	transport := opened.(*heartbeatTransport).networkTransport.(pipelineTransport).networkTransport.(electionTransport).networkTransport.(*hraft.NetworkTransport)
 	done := make(chan struct{})
 	t.Cleanup(func() {
 		close(done)

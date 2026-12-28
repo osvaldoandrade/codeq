@@ -164,6 +164,8 @@ func (v *scriptedVoter) answer(command any) (any, error) {
 		return &hraft.RequestPreVoteResponse{Term: req.Term, Granted: true}, nil
 	case *hraft.RequestVoteRequest:
 		return &hraft.RequestVoteResponse{Term: req.Term, Granted: true}, nil
+	case *hraft.TimeoutNowRequest:
+		return &hraft.TimeoutNowResponse{}, nil
 	case *hraft.AppendEntriesRequest:
 		resp := &hraft.AppendEntriesResponse{Term: req.Term, Success: true}
 		if len(req.Entries) > 0 {
