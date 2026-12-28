@@ -4,9 +4,11 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
+	audithttp "github.com/osvaldoandrade/codeq/internal/server/http/audit"
 	raftstatushttp "github.com/osvaldoandrade/codeq/internal/server/http/raftstatus"
 	scheduleshttp "github.com/osvaldoandrade/codeq/internal/server/http/schedules"
 	taskshttp "github.com/osvaldoandrade/codeq/internal/server/http/tasks"
@@ -37,12 +39,21 @@ func SetupMappings(app *Application) {
 	fwd := app.LeaderForward
 	limitCreate := middleware.RateLimit(app.RateLimits, ratelimit.CreateTask)
 	limitClaim := middleware.RateLimit(app.RateLimits, ratelimit.Claim)
+	// The audit trail records what administrators write, each request under the
+	// action that adminActions gives its route.
+	trail := app.Audit
+	if trail == nil {
+		trail = auditapp.NewUnavailable("audit trail not configured")
+	}
+	audited := audithttp.Record(trail, adminActions)
 	{
 		producer.POST("/tasks", payload, fwd.Single(), limitCreate, taskshttp.NewCreateTaskController(app.Scheduler).Handle)
 		producer.POST("/tasks/batch", payload, fwd.Batch(), limitCreate, taskshttp.NewBatchCreateTaskController(app.Scheduler, declared).Handle)
 		// Whoever may create a task may cancel it, so the handler decides once
-		// it knows the command; codeq:tasks:cancel opens the other commands.
-		producer.POST("/tasks/:id/cancel", middleware.RequireAvailable(app.Scheduler.CancellationAvailable), control, fwd.Single(), middleware.RateLimit(app.RateLimits, ratelimit.CancelTask), taskshttp.NewCancelTaskController(app.Scheduler).Handle)
+		// it knows the command; codeq:tasks:cancel opens the other commands. The
+		// cancel of a token with that scope is in the audit trail, and a producer
+		// who withdraws a task of its own is not.
+		producer.POST("/tasks/:id/cancel", middleware.IfScope(auth.ScopeTasksCancel, audited), middleware.RequireAvailable(app.Scheduler.CancellationAvailable), control, fwd.Single(), middleware.RateLimit(app.RateLimits, ratelimit.CancelTask), taskshttp.NewCancelTaskController(app.Scheduler).Handle)
 
 		worker.POST("/tasks/claim", middleware.RequireWorkerScope("codeq:claim"), control, fwd.Claim(), limitClaim, taskshttp.NewClaimTaskController(app.Scheduler).Handle)
 		worker.POST("/tasks/claim/batch", middleware.RequireWorkerScope("codeq:claim"), control, fwd.Batch(), limitClaim, taskshttp.NewBatchClaimTaskController(app.Scheduler, declared).Handle)
@@ -67,8 +78,8 @@ func SetupMappings(app *Application) {
 		// The administrative routes, one group per scope that opens them, so
 		// a route cannot be added without choosing its scope. An administrator
 		// holds every scope but codeq:operator. docs/security/scopes.md is the
-		// same table for clients.
-		admin := func(scope gin.HandlerFunc) *gin.RouterGroup { return producer.Group("/admin", scope) }
+		// same table for clients. Every group is behind the audit trail.
+		admin := func(scope gin.HandlerFunc) *gin.RouterGroup { return producer.Group("/admin", scope, audited) }
 
 		topics := admin(middleware.RequireScope(auth.ScopeTopicsManage))
 		topicService := app.Topics
@@ -101,6 +112,9 @@ func SetupMappings(app *Application) {
 		// The list covers every tenant with ?allTenants=true.
 		queueList := admin(middleware.OperatorForAllTenants(middleware.RequireScope(auth.ScopeQueuesRead)))
 		queueList.GET("/queues", taskshttp.NewQueuesAdminController(app.Scheduler).Handle)
+		// So does the trail of what administrators did.
+		records := admin(middleware.OperatorForAllTenants(middleware.RequireScope(auth.ScopeQueuesRead)))
+		records.GET("/audit", audithttp.NewHandler(trail).List)
 
 		// Pause, resume and purge (ADR 0020). A pause is one record and forwards
 		// like a single write; a purge is gated like the bulk requeue.

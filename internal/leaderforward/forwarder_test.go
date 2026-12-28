@@ -189,6 +189,40 @@ func TestForwardPreservesRequestAndRelaysAnswer(t *testing.T) {
 	}
 }
 
+// TestRelayedMarksOnlyTheLeadersAnswer: what runs around the gate learns
+// whether the leader ran the request, also when it refused it.
+func TestRelayedMarksOnlyTheLeadersAnswer(t *testing.T) {
+	conflict := newLeader(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusConflict) })
+	elsewhere := newLeader(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "http://must-not-leak")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	})
+	stopped := newLeader(t, accepted)
+	stopped.Close()
+	for _, tc := range []struct {
+		name   string
+		leader string
+		group  Leadership
+		status int
+		want   bool
+	}{
+		{"the leader answers", conflict.URL, follower(conflict.URL), http.StatusConflict, true},
+		{"this node leads and answers", conflict.URL, leaderGroup, 299, false},
+		{"a redirect of the leader is refused here", elsewhere.URL, follower(elsewhere.URL), http.StatusServiceUnavailable, false},
+		{"the leader cannot be reached", stopped.URL, follower(stopped.URL), http.StatusServiceUnavailable, false},
+	} {
+		f := newForwarder(t, tc.leader, []Leadership{tc.group}, nil)
+		got := false
+		rec := do(engine(func(c *gin.Context) {
+			f.Single()(c)
+			got = Relayed(c)
+		}, nil), testRoute, `{}`, nil)
+		if rec.Code != tc.status || got != tc.want {
+			t.Errorf("%s: status %d, Relayed = %v; want %d and %v", tc.name, rec.Code, got, tc.status, tc.want)
+		}
+	}
+}
+
 // TestForwardKeepsTheTraceContext: the leader gets the trace context the
 // request has on this node, so that what the leader does continues the trace.
 func TestForwardKeepsTheTraceContext(t *testing.T) {

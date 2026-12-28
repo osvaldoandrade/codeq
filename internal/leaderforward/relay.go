@@ -117,6 +117,7 @@ func (f *Forwarder) relayResponse(c *gin.Context, resp *http.Response, target st
 		f.refuse(c, resultRedirect, target)
 		return
 	}
+	c.Set(relayedKey, true)
 	for _, name := range relayedResponseHeaders {
 		if v := resp.Header.Get(name); v != "" {
 			c.Writer.Header().Set(name, v)
@@ -134,6 +135,14 @@ func (f *Forwarder) relayResponse(c *gin.Context, resp *http.Response, target st
 	f.record(c, result, target, resp.StatusCode, time.Since(start))
 	c.Abort()
 }
+
+// relayedKey is set on a request that the leader answered.
+const relayedKey = "codeq.leaderforward.relayed"
+
+// Relayed reports whether the answer of the request is the one that the leader
+// gave. The leader then ran the whole request, and whatever a request leaves
+// behind besides its answer is on its side.
+func Relayed(c *gin.Context) bool { return c.GetBool(relayedKey) }
 
 func (f *Forwarder) newRequest(ctx context.Context, c *gin.Context, st *requestState, target string) (*http.Request, error) {
 	var body io.Reader = http.NoBody

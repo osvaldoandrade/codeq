@@ -101,6 +101,26 @@ func TestAGuardWithSeveralScopesAsksForOne(t *testing.T) {
 	}
 }
 
+// TestIfScopeTellsTheHoldersApart: every token reaches the handler, and what
+// belongs to a scope runs only for those that hold it.
+func TestIfScopeTellsTheHoldersApart(t *testing.T) {
+	for name, tc := range map[string]struct {
+		claims *auth.Claims
+		holds  bool
+	}{
+		"the scope":     {producerWith(auth.ScopeTasksCancel), true},
+		"codeq:admin":   {producerWith(auth.ScopeAdmin), true},
+		"another scope": {producerWith(auth.ScopeDLQManage), false},
+		"no scope":      {producerWith(), false},
+	} {
+		ran := false
+		guard := IfScope(auth.ScopeTasksCancel, func(*gin.Context) { ran = true })
+		if rec, reached := behind(t, guard, &config.Config{}, tc.claims, "", nil); !reached || ran != tc.holds {
+			t.Errorf("%s: %d, and it ran: %v; want the handler reached and %v", name, rec.Code, ran, tc.holds)
+		}
+	}
+}
+
 // The handler learns who asks from the token.
 func TestSubjectIsTheOneOfTheToken(t *testing.T) {
 	var got string

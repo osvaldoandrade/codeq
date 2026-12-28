@@ -96,6 +96,13 @@ limits:
   maxSchedulesPerTenant: 0
   maxTopicsPerTenant: 0
 
+# === Audit trail ===
+# How long the record of an administrative action is kept: 90 days, the
+# default. Set the same value on every node. See docs/audit.md.
+# Env: AUDIT_RETENTION_SECONDS.
+audit:
+  retentionSeconds: 7776000
+
 # === Backoff Configuration ===
 # The delay before the next delivery of a task whose lease ran out, or that was
 # nacked with "backoff": true, unless the topic of its queue has a retry of its

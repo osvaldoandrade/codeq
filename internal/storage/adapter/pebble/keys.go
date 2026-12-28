@@ -39,6 +39,7 @@ import (
 //	codeq/q/<cmd>/<tenant>/dlq/<id>                          → ""
 //	codeq/q/<cmd>/<tenant>/done/<finished_unix_be8>/<id>     → status (task_finish.go)
 //
+//	codeq/admin/audit/<tenant>/<at_be8>/<id>    → JSON audit record (audit_store.go)
 //	codeq/_cluster                              → the cluster record, first shard only (cluster_store.go)
 //
 // tenant=="" is encoded as the literal "_" so that no part of a queue key is

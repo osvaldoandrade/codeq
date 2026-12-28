@@ -92,7 +92,7 @@ func (s *QueueStateStore) Pause(ctx context.Context, cmd domain.Command, tenantI
 	if err != nil {
 		return domain.QueuePause{}, false, fmt.Errorf("marshal the pause of queue %q: %w", cmd, err)
 	}
-	err = s.db.Set(ref.stateKey(), body)
+	err = s.db.SetAudited(ctx, ref.stateKey(), body)
 	s.paused.look(ref) // a write that failed may still have arrived
 	if err != nil {
 		return domain.QueuePause{}, false, fmt.Errorf("store the pause of queue %q: %w", cmd, err)
@@ -114,7 +114,7 @@ func (s *QueueStateStore) Resume(ctx context.Context, cmd domain.Command, tenant
 	if err != nil || !paused {
 		return domain.QueuePause{}, err
 	}
-	err = s.db.Delete(ref.stateKey())
+	err = s.db.DeleteAudited(ctx, ref.stateKey())
 	s.paused.look(ref)
 	if err != nil {
 		return domain.QueuePause{}, fmt.Errorf("end the pause of queue %q: %w", cmd, err)

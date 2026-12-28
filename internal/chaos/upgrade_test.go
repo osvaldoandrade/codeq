@@ -418,9 +418,46 @@ func (u *upgrade) requireCatalogs(open bool) {
 	}
 }
 
+// requireTrail records a problem for every node of this build whose audit trail
+// is not as it should be: empty until the version that opens it, although topics
+// and schedules were written, and with a record of such a write from then on.
+func (u *upgrade) requireTrail(open bool) {
+	for _, id := range u.running(u.current) {
+		started := time.Now()
+		for {
+			records, err := u.trail(id)
+			if err == nil && records > 0 == open {
+				break
+			}
+			// A follower can be behind the leader. A record that is there
+			// too early does not go away.
+			if err == nil && !open || time.Since(started) > raiseTimeout {
+				u.problem("the audit trail of %s has %d records (%v); open: %t", id, records, err, open)
+				break
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+}
+
+// trail counts the records on the first page of the audit trail of a node.
+func (u *upgrade) trail(id string) (int, error) {
+	status, body, err := u.cluster.get(id, "/v1/codeq/admin/audit", producerToken, requestTimeout)
+	if err != nil {
+		return 0, err
+	}
+	if status != http.StatusOK {
+		return 0, fmt.Errorf("status %d: %s", status, body)
+	}
+	var page struct {
+		Records []json.RawMessage `json:"records"`
+	}
+	err = json.Unmarshal(body, &page)
+	return len(page.Records), err
+}
+
 // createTheRest creates the schedules and the ordered queue the cluster does not
-// have yet. The schedule of commandCatchUp and the queue need the cluster version
-// that this build raises it to.
+// have yet. The schedule of commandCatchUp and the queue need cluster version 2.
 func (u *upgrade) createTheRest() bool {
 	for _, command := range scheduleCommands {
 		if slices.Contains(u.schedules, command) {
@@ -475,12 +512,14 @@ func TestUpgrade_NodeByNodeThenTheRaise(t *testing.T) {
 			}
 			u.requireVersion(u.start)
 			u.requireCatalogs(open)
+			u.requireTrail(u.start >= clusterversion.AuditTrail.Since())
 		}
 		if !u.ok() || !u.awaitVersion(clusterversion.Build().Max) {
 			return
 		}
 		u.requireCatalogs(true)
 		if u.createTheRest() {
+			u.requireTrail(true)
 			u.phase("three new nodes after the raise")
 		}
 	})

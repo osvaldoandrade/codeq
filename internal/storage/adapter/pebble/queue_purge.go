@@ -9,6 +9,7 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/metrics"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -42,6 +43,8 @@ func (r *TaskRepository) PurgeQueue(ctx context.Context, cmd domain.Command, ten
 		return nil, err
 	}
 	p := &purge{TaskRepository: r, cmd: cmd, tenantID: tenantID, entries: r.db.entriesOf(cmd, tenantID, state), left: limit}
+	// Also what a call has removed that fails on the way.
+	defer func() { audit.FromContext(ctx).Count(audit.DetailPurged, p.purged) }()
 	for _, span := range spans {
 		if err := p.empty(ctx, span); err != nil {
 			return nil, err

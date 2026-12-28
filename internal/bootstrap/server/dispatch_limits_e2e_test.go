@@ -289,12 +289,12 @@ func TestLimitsWaitForTheClusterVersion(t *testing.T) {
 	}
 }
 
-// waitClusterVersion waits until every node is at version v.
+// waitClusterVersion waits until every node is at version v or a later one.
 func (c *fwdCluster) waitClusterVersion(v clusterversion.Version) {
 	c.t.Helper()
 	wait.Until(c.t, 20*time.Second, "every node to reach the cluster version", func() bool {
 		for _, n := range c.nodes {
-			if n.app.ClusterReport().Current != v {
+			if n.app.ClusterReport().Current < v {
 				return false
 			}
 		}

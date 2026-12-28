@@ -12,6 +12,7 @@ import (
 
 	"github.com/bytedance/sonic"
 
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 )
@@ -58,7 +59,9 @@ func (s *ScheduleStore) Upsert(ctx context.Context, desired schedule.Schedule) (
 	if err != nil {
 		return schedule.Schedule{}, false, err
 	}
+	entry := audit.FromContext(ctx)
 	if exists && schedule.SameSpec(current.Spec, desired.Spec) {
+		entry.Versions(current.Version, current.Version)
 		return current, false, nil
 	}
 	desired.Version = 1
@@ -71,7 +74,11 @@ func (s *ScheduleStore) Upsert(ctx context.Context, desired schedule.Schedule) (
 			desired.NextRunAt, desired.CatchUpRuns = current.NextRunAt, current.CatchUpRuns
 		}
 	}
-	if err := s.write(desired); err != nil {
+	entry.Versions(current.Version, desired.Version)
+	entry.Text(audit.DetailCommand, desired.Spec.Command)
+	entry.Flag(audit.DetailPaused, desired.Spec.Paused)
+	audited := func(key, value []byte) error { return s.db.SetAudited(ctx, key, value) }
+	if err := s.write(desired, audited); err != nil {
 		return schedule.Schedule{}, false, err
 	}
 	return desired, !exists, nil
@@ -134,7 +141,12 @@ func (s *ScheduleStore) Delete(ctx context.Context, tenantID, name string) error
 	}
 	defer unlock()
 	id := schedule.PhysicalID(tenantID, name)
-	if err := s.db.Delete(scheduleKey(id)); err != nil {
+	// The entry is read for the audit trail alone. One that cannot be decoded
+	// is deleted like any other.
+	if current, _, err := s.read(id); err == nil {
+		audit.FromContext(ctx).Versions(current.Version, 0)
+	}
+	if err := s.db.DeleteAudited(ctx, scheduleKey(id)); err != nil {
 		return fmt.Errorf("delete schedule %q: %w", id, err)
 	}
 	return nil
@@ -196,7 +208,7 @@ func (s *ScheduleStore) update(ctx context.Context, scheduleID string, change fu
 	if err != nil || !exists || !change(&current) {
 		return err
 	}
-	return s.write(current)
+	return s.write(current, s.db.Set)
 }
 
 // lockForWrite passes the leader gate, takes the store mutex and passes the
@@ -221,12 +233,15 @@ func (s *ScheduleStore) checkWrite(ctx context.Context) error {
 	return s.db.RequireCurrentLeader(ctx)
 }
 
-func (s *ScheduleStore) write(sc schedule.Schedule) error {
+// write stores sc with set. That is SetAudited when an administrator changes the
+// schedule, and Set for what its runs leave in it: the audit record of a run by
+// hand is about the task that it created, and must not depend on the history.
+func (s *ScheduleStore) write(sc schedule.Schedule, set func(key, value []byte) error) error {
 	payload, err := json.Marshal(sc)
 	if err != nil {
 		return fmt.Errorf("marshal schedule %q: %w", sc.ScheduleID, err)
 	}
-	if err := s.db.Set(scheduleKey(sc.ScheduleID), payload); err != nil {
+	if err := set(scheduleKey(sc.ScheduleID), payload); err != nil {
 		return fmt.Errorf("persist schedule %q: %w", sc.ScheduleID, err)
 	}
 	return nil

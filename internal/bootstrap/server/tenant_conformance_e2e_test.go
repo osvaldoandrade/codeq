@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
@@ -259,6 +260,7 @@ func (w *isolationWorld) finishA(id string) {
 
 // Names of what a snapshot holds besides the objects themselves.
 const (
+	keyTrail            = "audit trail"
 	keyNotifications    = "notifications to its subscription"
 	replayOfKey         = "create with its idempotency key"
 	replayOfStreamKey   = "create with the idempotency key it used on the stream"
@@ -287,6 +289,7 @@ func (w *isolationWorld) snapshot() map[string]string {
 		"schedule":                    read(pathAdmin + "/schedules/" + confSchedule),
 		"schedule list":               read(pathAdmin + "/schedules"),
 		"queue list":                  read(pathAdminQueues),
+		keyTrail:                      read(pathAudit),
 		replayOfKey:                   replay(map[string]any{keyCommand: confReady, keyIdempotency: confKey}),
 		replayOfStreamKey:             replay(map[string]any{keyCommand: confReady, keyIdempotency: confStreamKey}),
 		replayOfDedupe:                replay(map[string]any{keyCommand: confDelayed, keyDelay: 3600, keyDedupe: confDedupe}),
@@ -464,6 +467,7 @@ func isolationCases() map[string]isolationCase {
 		"POST /v1/codeq/admin/tasks/:id/requeue":           adminTask(http.MethodPost, "/requeue"),
 		"DELETE /v1/codeq/admin/tasks/:id":                 adminTask(http.MethodDelete, ""),
 		"POST /v1/codeq/admin/tasks/cleanup":               {run: (*isolationWorld).cleanupCase},
+		"GET /v1/codeq/admin/audit":                        {run: (*isolationWorld).auditCase},
 	}
 }
 
@@ -964,7 +968,7 @@ func (w *isolationWorld) whilePaused(act func()) {
 	}
 	notified := func() string { return strconv.FormatInt(w.hookA.hits.Load(), 10) }
 	view := func() string {
-		all := []string{"notifications: " + notified()}
+		all := []string{"notifications: " + notified(), w.call(http.MethodGet, pathAudit, w.adminA, nil).raw}
 		for _, command := range confCommands {
 			all = append(all, w.call(http.MethodGet, pathAdminQueues+"/"+command, w.adminA, nil).raw)
 		}
@@ -977,8 +981,10 @@ func (w *isolationWorld) whilePaused(act func()) {
 		w.t.Errorf("tenant A's paused queues changed:\n before %s\n after  %s", before, after)
 	}
 	each("resume")
-	// Its own resume tells tenant A's subscription about the tasks that wait.
+	// Its own resume tells tenant A's subscription about the tasks that wait,
+	// and what tenant A did is in its trail.
 	w.baseline[keyNotifications] = notified()
+	w.baseline[keyTrail] = w.snapshot()[keyTrail]
 }
 
 // pauseQueueCase: a pause belongs to the queue of one tenant. Tenant B, who
@@ -1053,5 +1059,42 @@ func (w *isolationWorld) cleanupCase() {
 		w.t.Fatalf("tenant A's cleanup removed %v tasks, want the one whose retention has ended: %s", own.body[keyDeleted], own.raw)
 	default:
 		w.t.Log("the server's own sweep ran before this case, so tenant A's cleanup had nothing left to show")
+	}
+	// Tenant A's own cleanup is in its trail.
+	w.baseline[keyTrail] = w.snapshot()[keyTrail]
+}
+
+// auditCase: the trail of tenant B has what administrators of tenant B did, and
+// the one of a tenant that did nothing is empty. An action of tenant B on a
+// task of tenant A is recorded like one on a task that does not exist: with
+// the ID that tenant B sent and nothing that the server knows about the task.
+func (w *isolationWorld) auditCase() {
+	if nothing := w.call(http.MethodGet, pathAudit, w.adminC, nil); nothing.status != http.StatusOK || nothing.raw != `{"records":[]}` {
+		w.t.Fatalf("trail of a tenant that did nothing: %d %s", nothing.status, nothing.raw)
+	}
+	tried := map[string]bool{uuid.NewString(): true, w.tasks[taskReady]: true, w.tasks[taskClaimed]: true}
+	for id := range tried {
+		w.call(http.MethodDelete, pathAdminTask(id), w.adminB, nil)
+	}
+	refused := 0
+	for _, record := range w.trail(w.adminB, "") {
+		if record.TenantID != isoTenantB || record.Actor != adminSubject(isoTenantB) {
+			w.t.Errorf("tenant B reads a record of somebody else: %+v", record)
+		}
+		if record.Action != audit.TaskDelete || !tried[record.Target] {
+			continue
+		}
+		refused++
+		if record.Code != domain.ErrTaskNotFound.Code || record.Detail != nil {
+			w.t.Errorf("the record of a refused delete tells tenant B about the task: %+v", record)
+		}
+	}
+	if refused != len(tried) {
+		w.t.Errorf("%d of the %d refused deletes have a record", refused, len(tried))
+	}
+	for _, record := range w.trail(w.adminA, "") {
+		if record.TenantID != isoTenantA || record.Actor != adminSubject(isoTenantA) {
+			w.t.Errorf("tenant A reads a record of somebody else: %+v", record)
+		}
 	}
 }

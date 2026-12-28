@@ -800,6 +800,23 @@ schedules turn on by themselves at
 to them at version 2, when no node runs a release before v0.7.0 any more. See
 [ADR 0006](docs/adr/0006-recurring-schedules.md).
 
+### Audit trail
+
+Every request under `/v1/codeq/admin` that changes something, or that a rule of
+codeQ refuses, leaves a record: who did what to what, when, and what came of it.
+So does a task that an administrator cancels. An admin, or a token with
+`codeq:queues:read`, reads the records of its tenant, the newest first:
+
+```bash
+curl 'http://localhost:8080/v1/codeq/admin/audit?action=queue.pause&target=GENERATE_MASTER' \
+  -H 'Authorization: Bearer <admin-token>'
+```
+
+The records are replicated like the tasks and never hold a payload, a token or a
+webhook. They are kept for 90 days unless `audit.retentionSeconds` says
+otherwise. [docs/audit.md](docs/audit.md) has the actions, the filters and what
+leaves no record.
+
 For high-throughput producers and workers, use the gRPC streaming API — a
 long-lived bidirectional stream amortizes auth and pipelines acks. The
 [Go SDK](#go-sdk) has a client for each side, and the protocol is in the proto files
@@ -948,18 +965,18 @@ internal/             unexported packages
   buildinfo/          version, commit and build time of the running binary
   cli/                codeq CLI commands, profile config, installer
   core/               domain rules with no storage or transport imports
-  application/        use-cases (schedules, topics, raising the cluster version)
+  application/        use-cases (schedules, topics, the audit trail, raising the cluster version)
   peerversion/        asks the peers of a node for GET /version
   raft/               replicated log, FSM, mux transport (:7000)
   readiness/          readiness checks and the draining flag behind /readyz
   repository/         storage contracts consumed by the services
   server/
-    http/             HTTP handlers by resource (tasks, subscriptions, topics, schedules, raftstatus, health)
+    http/             HTTP handlers by resource (tasks, subscriptions, topics, schedules, audit, raftstatus, health)
     grpc/             producer (:9092) and worker (:9091) stream servers
     middleware/       auth, tracing, rate-limit, tenant extraction
   observability/      Prometheus collectors and OpenTelemetry setup
   services/           scheduler, results, callbacks, subscriptions
-  storage/adapter/pebble/  Pebble persistence: tasks, results, subscriptions, topics, schedules
+  storage/adapter/pebble/  Pebble persistence: tasks, results, subscriptions, topics, schedules, audit records
   storage/datadir/    the marker of a data directory, checked at every start
 pkg/                  public packages
   api/                gRPC stubs for the producer and worker stream protocols

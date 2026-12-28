@@ -69,7 +69,7 @@ absoluteExpiryMaxIdentitiesPerShard: 1000000
 # environment variable is the better place for it, because the previous release
 # may refuse a key it does not know. Env: RAFT_MAX_CLUSTER_VERSION.
 # raft:
-#   maxClusterVersion: 1
+#   maxClusterVersion: 2
 
 # Scheduling
 defaultLeaseSeconds: 300          # 5 minutes (worker task claim duration)
@@ -93,6 +93,11 @@ backoffBaseSeconds: 5             # base delay for backoff calculation
 #   maxQueuedPerQueue: 0      # waiting tasks of one tenant and command; 0 is no quota
 #   maxSchedulesPerTenant: 0
 #   maxTopicsPerTenant: 0
+
+# How long the record of an administrative action is kept. This is the default;
+# see docs/audit.md.
+# audit:
+#   retentionSeconds: 7776000  # 90 days
 
 # Authentication: one fixed token for producers and one for workers, both in
 # the same tenant, because a worker only sees the tasks of its own. This is for

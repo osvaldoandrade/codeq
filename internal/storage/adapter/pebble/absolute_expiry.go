@@ -824,8 +824,9 @@ func stageAbsoluteIdentityKeysRemoval(b *pebbledb.Batch, identity *absoluteIdent
 // the absolute lock the row is read again and must still be that unexpired,
 // unretired incarnation in the same status; a duplicate acknowledgement, a
 // re-published ID or a row retired by its deadline in between is refused
-// instead of being purged.
-func (d *DB) retireCompletedAbsolute(seen *domain.Task) error {
+// instead of being purged. The cancel of an administrator has its audit record
+// in the same batch.
+func (d *DB) retireCompletedAbsolute(ctx context.Context, seen *domain.Task) error {
 	d.absoluteMu.Lock()
 	defer d.absoluteMu.Unlock()
 	task, err := d.acknowledgedAbsoluteRow(seen)
@@ -837,7 +838,7 @@ func (d *DB) retireCompletedAbsolute(seen *domain.Task) error {
 	if err = d.stageCompletedRetirement(b, task); err != nil {
 		return err
 	}
-	if err = d.commitBatchRaw(b); err != nil {
+	if err = commitAuditedWith(ctx, b, d.commitBatchRaw); err != nil {
 		return fmt.Errorf("retire completed absolute task: %w", err)
 	}
 	d.Leases.Delete(task.ID)

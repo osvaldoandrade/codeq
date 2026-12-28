@@ -167,6 +167,12 @@ variables and their defaults.
 Set the same limits on every node of a cluster. To raise a limit, raise it on
 every node before a client uses it.
 
+## Audit trail
+
+`audit.retentionSeconds` is how long the server keeps the record of an
+administrative action, 90 days unless you set it.
+[docs/audit.md](../../docs/audit.md) describes the trail.
+
 ## Outbound policy for callbacks
 
 Clients give the server URLs to call: the `webhook` of a task or a schedule

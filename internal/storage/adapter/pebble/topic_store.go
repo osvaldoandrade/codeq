@@ -11,6 +11,7 @@ import (
 
 	pebbledb "github.com/cockroachdb/pebble"
 
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 )
@@ -21,7 +22,8 @@ type database interface {
 	RequireCurrentLeader(context.Context) error
 	Get([]byte) ([]byte, error)
 	Set([]byte, []byte) error
-	Delete([]byte) error
+	SetAudited(context.Context, []byte, []byte) error
+	DeleteAudited(context.Context, []byte) error
 	Iter(lower, upper []byte) (*pebbledb.Iterator, error)
 }
 
@@ -102,7 +104,9 @@ func (s *TopicStore) Upsert(ctx context.Context, desired queuetopic.Topic) (queu
 	if err = s.preserveAbsolutePolicy(ctx, current, &desired, exists); err != nil {
 		return queuetopic.Topic{}, false, false, err
 	}
+	entry := audit.FromContext(ctx)
 	if exists && queuetopic.SamePolicy(current.Policy, desired.Policy) {
+		entry.Versions(current.Version, current.Version)
 		return current, false, false, nil
 	}
 	if err := s.checkDeadLetterTopic(desired); err != nil {
@@ -121,7 +125,8 @@ func (s *TopicStore) Upsert(ctx context.Context, desired queuetopic.Topic) (queu
 	if err != nil {
 		return queuetopic.Topic{}, false, false, fmt.Errorf("marshal queue topic %q: %w", desired.TopicID, err)
 	}
-	err = s.db.Set(topicKey(desired.TopicID), payload)
+	entry.Versions(current.Version, desired.Version)
+	err = s.db.SetAudited(ctx, topicKey(desired.TopicID), payload)
 	s.cache.forget(topicName{tenant: desired.TenantID, name: desired.TopicName})
 	if err != nil {
 		return queuetopic.Topic{}, false, false, fmt.Errorf("persist queue topic %q: %w", desired.TopicID, err)
@@ -226,14 +231,17 @@ func (s *TopicStore) Delete(ctx context.Context, tenantID, name string) error {
 	topicID := queuetopic.PhysicalID(tenantID, name)
 	// Absolute policies retain their monotonic cutoff. Removing it while rows
 	// await cleanup would let a recreated catalog entry expose those rows again.
-	if current, exists, err := s.read(topicID); err != nil {
+	current, exists, err := s.read(topicID)
+	if err != nil {
 		return err
-	} else if exists && current.Policy.AbsoluteExpiry {
+	}
+	if exists && current.Policy.AbsoluteExpiry {
 		if err := s.requireEmptyAbsoluteCustody(ctx, current); err != nil {
 			return err
 		}
 	}
-	err := s.db.Delete(topicKey(topicID))
+	audit.FromContext(ctx).Versions(current.Version, 0)
+	err = s.db.DeleteAudited(ctx, topicKey(topicID))
 	s.cache.forget(topicName{tenant: tenantID, name: name})
 	if err != nil {
 		return fmt.Errorf("delete queue topic %q: %w", topicID, err)

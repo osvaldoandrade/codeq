@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/repository"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
@@ -118,6 +120,21 @@ func TestTheTaskToCancelComesFromItsLeader(t *testing.T) {
 		if !errors.Is(err, tc.leader) || (err == nil) != (task != nil) || repo.reads != tc.reads {
 			t.Errorf("%s: %+v, %v after %d reads; want %v after %d", name, task, err, repo.reads, tc.leader, tc.reads)
 		}
+	}
+}
+
+// TestTheAuditTrailSaysWhyATaskWasCancelled, in the words of who asked for it.
+func TestTheAuditTrailSaysWhyATaskWasCancelled(t *testing.T) {
+	f := newWithdrawFixture(t)
+	task := f.held(t.Context(), t, 1)
+	entry := audit.Open(audit.Subject{TenantID: task.TenantID, Action: audit.TaskCancel}, true, time.Now)
+	if _, err := f.CancelTask(audit.NewContext(t.Context(), entry), cancelOf(task)); err != nil {
+		t.Fatal(err)
+	}
+	record, verdict := entry.Close(audit.Answer{})
+	want := map[string]any{audit.DetailCommand: string(task.Command), audit.DetailReason: withdrawn, audit.DetailStatus: string(domain.StatusInProgress)}
+	if verdict != audit.Settled || !maps.Equal(record.Detail, want) {
+		t.Fatalf("verdict %d and detail %v; want %v in the commit of the request", verdict, record.Detail, want)
 	}
 }
 

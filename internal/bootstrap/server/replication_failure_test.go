@@ -13,9 +13,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	auditapp "github.com/osvaldoandrade/codeq/internal/application/audit"
 	queuesapp "github.com/osvaldoandrade/codeq/internal/application/queues"
 	schedulesapp "github.com/osvaldoandrade/codeq/internal/application/schedules"
 	topicsapp "github.com/osvaldoandrade/codeq/internal/application/topics"
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/raft"
@@ -57,6 +59,7 @@ type replicatedApp struct {
 	engine *gin.Engine
 	raft   *failingRaft
 	writes map[string]writeRequest
+	trail  *auditapp.Trail
 }
 
 type writeRequest struct {
@@ -98,6 +101,7 @@ func newReplicatedApp(t *testing.T) *replicatedApp {
 		Queues:    queuesapp.NewService(queueStates, tasks, nil, func() error { return nil }, discard, time.Now),
 		Topics:    topicsapp.NewService(pebblestore.NewTopicStore(db), time.Now),
 		Schedules: schedulesapp.NewService(pebblestore.NewScheduleStore(db), schedulesapp.ParseCron, time.Now, schedulesapp.WithTasks(scheduler)),
+		Audit:     auditapp.NewTrail(pebblestore.NewAuditStore(db), func() bool { return true }, time.Now, discard),
 		Logger:    discard,
 		ProducerValidator: claimsByToken{"admin": {
 			Subject: "admin", Scopes: []string{"codeq:admin"}, Raw: map[string]any{"tenantId": tenant},
@@ -144,7 +148,7 @@ func newReplicatedApp(t *testing.T) *replicatedApp {
 	_, _, err = app.Schedules.Upsert(ctx, tenant, "hourly", schedule.Spec{Cron: "@hourly", Command: command})
 	must(err)
 
-	out := &replicatedApp{engine: app.Engine, raft: &failingRaft{}}
+	out := &replicatedApp{engine: app.Engine, raft: &failingRaft{}, trail: app.Audit}
 	db.AttachReplicator(out.raft)
 	done := map[string]any{keyStatus: statusCompleted, keyResult: okResult}
 	policy := map[string]any{"priorityTiers": []int{0}, "maxAttempts": 1, "deadLetterTopicRef": "dlq"}
@@ -242,6 +246,10 @@ func TestReplicationFailuresAreNeverTheClientsFault(t *testing.T) {
 				t.Errorf("%s, %s: %d %s (Retry-After %q); want %d %s (Retry-After %q)", key, tc.name, rec.Code, rec.Body.String(), rec.Header().Get("Retry-After"), tc.status, body, tc.retryAfter)
 			}
 		}
+	}
+	// Nothing was written, so the audit trail says nothing was done.
+	if page, err := app.trail.List(t.Context(), audit.Query{AllTenants: true}); err != nil || len(page.Records) != 0 {
+		t.Errorf("the audit trail has %+v, %v; want no record", page.Records, err)
 	}
 }
 

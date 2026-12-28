@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
@@ -611,6 +612,7 @@ func (s *schedulerService) CleanupExpired(ctx context.Context, tenantID string, 
 	if limit <= 0 {
 		limit = 1000
 	}
+	audit.FromContext(ctx).Text(audit.DetailBefore, before.UTC().Format(time.RFC3339))
 	return s.repo.CleanupFinished(ctx, tenantID, limit, before)
 }
 
@@ -650,6 +652,7 @@ func (s *schedulerService) RequeueDLQ(ctx context.Context, cmd domain.Command, t
 	if err != nil {
 		return nil, err
 	}
+	audit.FromContext(ctx).Flag(audit.DetailRemaining, out.Remaining)
 	if out.Requeued > 0 {
 		s.notifyReady(ctx, cmd, tenantID)
 	}

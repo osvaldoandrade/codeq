@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/commandgrant"
+	"github.com/osvaldoandrade/codeq/internal/core/audit"
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
@@ -165,6 +166,32 @@ func TestRunFailures(t *testing.T) {
 	store.recordErr = down
 	if task, err := svc.Run(ctx, "tenant-a", "sync", anyCommand); err != nil || task.ID != "manual-1" || len(tasks.calls) != 1 {
 		t.Fatalf("a run that was not recorded: %+v, %v", task, err)
+	}
+}
+
+// TestTheAuditTrailNamesTheTaskOfARun, also when the history does not. A run
+// that created nothing names the command alone.
+func TestTheAuditTrailNamesTheTaskOfARun(t *testing.T) {
+	down := errors.New("not the leader")
+	for _, tc := range []struct {
+		name                 string
+		createErr, recordErr error
+		command, taskID      any
+	}{
+		{"a run", nil, nil, "SYNC", "manual-1"},
+		{"a run that is missing from the history", nil, down, "SYNC", "manual-1"},
+		{"a failed create", down, nil, "SYNC", nil},
+	} {
+		svc, store, tasks := newRunService(t, schedule.Spec{Cron: "@hourly", Command: "SYNC"})
+		tasks.err, store.recordErr = tc.createErr, tc.recordErr
+		entry := audit.Open(audit.Subject{TenantID: "tenant-a", Action: audit.ScheduleRun}, true, time.Now)
+		if _, err := svc.Run(audit.NewContext(t.Context(), entry), "tenant-a", "sync", anyCommand); !errors.Is(err, tc.createErr) {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		record, _ := entry.Close(audit.Answer{})
+		if record.Detail[audit.DetailCommand] != tc.command || record.Detail[audit.DetailTaskID] != tc.taskID {
+			t.Errorf("%s: detail %v, want command %v and task %v", tc.name, record.Detail, tc.command, tc.taskID)
+		}
 	}
 }
 

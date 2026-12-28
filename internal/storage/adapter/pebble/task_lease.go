@@ -142,23 +142,19 @@ func (r *TaskRepository) Progress(ctx context.Context, taskID, workerID, tenantI
 
 	t.Progress = progress
 	t.UpdatedAt = r.now()
-	if err := r.db.rewriteTask(t); err != nil {
+	if err := r.db.rewriteTask(ctx, t); err != nil {
 		return false, err
 	}
 	return coretask.CancelRequested(t), nil
 }
 
 // rewriteTask commits the body of t, whose stripe the caller holds, and nothing
-// else: the task stays where it is.
-func (d *DB) rewriteTask(t *domain.Task) error {
+// else but the audit record of an administrator who asked for it: the task stays
+// where it is.
+func (d *DB) rewriteTask(ctx context.Context, t *domain.Task) error {
 	body, err := sonic.Marshal(t)
 	if err != nil {
 		return fmt.Errorf("marshal task: %w", err)
 	}
-	b := d.Batch()
-	defer b.Close()
-	if err := b.Set(KeyTask(t.ID), body, nil); err != nil {
-		return err
-	}
-	return d.CommitBatch(b)
+	return d.SetAudited(ctx, KeyTask(t.ID), body)
 }

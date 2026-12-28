@@ -34,9 +34,9 @@ release does not know stays off until the cluster has reached the feature's
 version.
 
 Each minor release has one version, shared by all the features it introduces:
-version 1 is what v0.6.x can apply (and v0.5.x), version 2 is v0.7.0, and so
-on. A cluster is at version 0 while one of its nodes runs a release before
-v0.7.0, because that node cannot say what it supports.
+version 1 is what v0.6.x can apply (and v0.5.x), version 2 is v0.7.0, version 3
+is v0.8.0, and so on. A cluster is at version 0 while one of its nodes runs a
+release before v0.7.0, because that node cannot say what it supports.
 
 | Version | Feature | What it is | Below its version |
 |---|---|---|---|
@@ -49,6 +49,7 @@ v0.7.0, because that node cannot say what it supports.
 | 2 | `cancellation` | Canceling a task (`POST /v1/codeq/tasks/{id}/cancel`) | a cancel answers 503 |
 | 2 | `queue-policy` | The policy of a topic applies to the tasks of its queue: attempts, retry, priorities, retention and the dead-letter topic | the policy of a topic is stored and not applied, except absolute expiry, and `retry` and `dlqRetentionSeconds` answer 503 |
 | 2 | `concurrency-keys` | [Concurrency keys](dispatch-limits.md#tasks-that-share-a-key): how many tasks with the same key run at once, and their order | a create with a `concurrencyKey`, and a topic with `maxInFlightPerKey` or `ordered`, answer 503 |
+| 3 | `audit-trail` | The [audit trail](audit.md) of administrative actions, `GET /v1/codeq/admin/audit` | administrative actions are in the log only, and the listing of the trail is empty |
 
 The leader raises the version by itself, once every member of the Raft
 configuration, voter or not, reports a build that supports a higher one. It
@@ -60,9 +61,9 @@ it is. The version never goes down.
 
 ```json
 {
-  "version": "0.7.0", "commit": "…", "builtAt": "…", "goVersion": "…",
-  "minClusterVersion": 0, "maxClusterVersion": 2, "clusterVersion": 1,
-  "pinnedClusterVersion": 1, "clusterId": "…", "nodeId": "codeq-0"
+  "version": "0.8.0", "commit": "…", "builtAt": "…", "goVersion": "…",
+  "minClusterVersion": 0, "maxClusterVersion": 3, "clusterVersion": 2,
+  "pinnedClusterVersion": 2, "clusterId": "…", "nodeId": "codeq-0"
 }
 ```
 
@@ -224,8 +225,9 @@ three-node cluster of real processes with producers, workers and a schedule
 invariants). CI runs it on every pull request, as the job `upgrade`:
 
 - **Upgrade**: one new node and two old, two new and one old, each with an old
-  node leading and then a new one; three new, then the raise. The catalogs
-  answer `503` until the raise and work after it.
+  node leading and then a new one; three new, then the raise. The audit trail
+  stays empty until the raise and has records after it. In a cluster from before
+  v0.7.0 the catalogs answer `503` until the raise.
 - **Rollback**: every node goes to the new release with the version pinned, and
   back to the old release on the marked directories. A cluster from before
   v0.7.0 does this twice, pinned at `0` and at `1`. Then every node goes to the

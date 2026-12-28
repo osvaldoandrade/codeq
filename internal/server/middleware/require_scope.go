@@ -42,6 +42,16 @@ func RequireScope(anyOf ...string) gin.HandlerFunc {
 	}
 }
 
+// IfScope runs then for a request whose token holds scope, by itself or as an
+// administrator, on a route that is open to others too. It refuses nobody.
+func IfScope(scope string, then gin.HandlerFunc) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if holdsScope(c, scope) {
+			then(c)
+		}
+	}
+}
+
 // OperatorForAllTenants guards a route that can also answer for every tenant.
 // A request with ?allTenants=true needs codeq:operator, whatever else its token
 // holds, and the handler learns from AllTenants that it may look past the
