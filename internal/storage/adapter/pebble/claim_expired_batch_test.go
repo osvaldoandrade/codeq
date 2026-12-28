@@ -437,10 +437,9 @@ func TestClaimManyFailedCommitsRestoreHints(t *testing.T) {
 // Due delayed rows that expired retire in one batch inside the claim prelude.
 func TestMoveDueDelayedRetiresExpiredRowsInOneCommit(t *testing.T) {
 	db, repo, _, clock := absoluteFixture(t)
+	repo.clock = db.expiryNow
 	base := time.Unix(0, clock.Load()).UTC()
-	// The rows must be written as delayed: 25 fsync'd enqueues can take over a second under
-	// full-suite load, so leave a wide margin and fail loudly if a row is enqueued ready.
-	visible := time.Now().Add(5 * time.Second)
+	visible := base.Add(5 * time.Second)
 	const n = 25
 	for _, id := range expiredIDs(n) {
 		ctx := domain.WithTaskExpiry(context.Background(), base.Add(time.Minute))
@@ -452,7 +451,6 @@ func TestMoveDueDelayedRetiresExpiredRowsInOneCommit(t *testing.T) {
 			t.Fatalf("row %s was enqueued ready; the delayed fixture needs a later visibleAt", id)
 		}
 	}
-	time.Sleep(time.Until(visible.Truncate(time.Second).Add(time.Second)))
 	clock.Store(base.Add(61 * time.Second).UnixNano())
 	writes := countWrites(db)
 	moved, err := repo.moveDueDelayedForTenant(context.Background(), absoluteTestTopic, 100, "tenant-a")
