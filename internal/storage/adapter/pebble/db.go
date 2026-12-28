@@ -278,6 +278,12 @@ func (d *DB) still(view uint64) error {
 // and ended after it. Nothing was written, so the client repeats the request.
 var errStateReplaced = domain.ErrLeaderUnavailable.Withf("this node has just loaded a snapshot of the shard; repeat the request")
 
+// stateReplaced reports whether a read failed only because a snapshot replaces the state
+// of the shard, or has just done so. A node that starts far behind gets one as soon as
+// its Raft group is open, and that must not end the start: NoteApplied has everything
+// that is kept in memory read again when the new state is there.
+func stateReplaced(err error) bool { return errors.Is(err, domain.ErrLeaderUnavailable) }
+
 // RequireWriteLeader rejects a write when this DB is attached to a raft
 // follower. Standalone Pebble always passes. Callers still use
 // Set/Delete/CommitBatch for the actual write, which performs the same check

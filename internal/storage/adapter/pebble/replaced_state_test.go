@@ -103,6 +103,83 @@ func TestNothingIsReadWhileTheStateIsReplaced(t *testing.T) {
 	}
 }
 
+// The leader sends a snapshot to a node that is far behind as soon as the Raft groups of
+// it are open, and the node opens its repositories meanwhile. That does not end the start,
+// whichever read it meets, and the node goes by the new state afterwards.
+func TestANodeOpensWhileItsStateIsReplaced(t *testing.T) {
+	const tenant, cmd, held = "acme", domain.CmdGenerateMaster, domain.Command("held")
+	for when, view := range map[string]func(look, n int64) (uint64, error){
+		"from a look on": func(look, n int64) (uint64, error) {
+			if look >= n {
+				return 0, errLoading
+			}
+			return 2, nil
+		},
+		"between two looks": func(look, n int64) (uint64, error) {
+			if look > n {
+				return 4, nil
+			}
+			return 2, nil
+		},
+	} {
+		for n, met := int64(1), true; met; n++ {
+			db := openTestDB(t)
+			before, err := OpenQueueStateStore(db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := before.Pause(t.Context(), held, tenant, domain.QueuePause{}); err != nil {
+				t.Fatal(err)
+			}
+			tasks := NewTaskRepository(db, time.UTC, "fixed", 1, 5)
+			create := func() string {
+				task, err := tasks.Enqueue(t.Context(), cmd, `{}`, 0, "", 5, "", "", "", time.Time{}, tenant)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return task.ID
+			}
+			leased := create()
+			if task, _, err := tasks.Claim(t.Context(), "worker-1", []domain.Command{cmd}, 300, 10, 5, tenant); err != nil || task == nil || task.ID != leased {
+				t.Fatalf("claimed %+v, %v; want %s", task, err, leased)
+			}
+			ready := create()
+
+			looks, loaded := new(atomic.Int64), new(atomic.Bool)
+			db.AttachReplicator(watchedState{Replicator: &switchReplicator{db: db.Raw()}, looks: looks, view: func(look int64) (uint64, error) {
+				if loaded.Load() {
+					return 4, nil
+				}
+				return view(look, n)
+			}})
+			states, err := OpenQueueStateStore(db)
+			if err != nil {
+				t.Fatalf("the state is replaced %s, the %dth: the queue states: %v", when, n, err)
+			}
+			if err := db.SetAbsoluteExpiryCapacity(10, "0"); err != nil {
+				t.Fatalf("the state is replaced %s, the %dth: the absolute deadlines: %v", when, n, err)
+			}
+			tasks, err = OpenTaskRepository(db, time.UTC, "fixed", 1, 5)
+			if err != nil {
+				t.Fatalf("the state is replaced %s, the %dth: the tasks: %v", when, n, err)
+			}
+			met = looks.Load() >= n
+
+			loaded.Store(true)
+			db.NoteApplied(nil)
+			if !states.Paused(held, tenant) {
+				t.Errorf("the state is replaced %s, the %dth: the node has forgotten a pause", when, n)
+			}
+			if task, _, err := tasks.Claim(t.Context(), "worker-2", []domain.Command{cmd}, 300, 10, 5, tenant); err != nil || task == nil || task.ID != ready {
+				t.Errorf("the state is replaced %s, the %dth: claimed %+v, %v; want %s", when, n, task, err, ready)
+			}
+			if _, known := db.Leases.Get(leased); !known {
+				t.Errorf("the state is replaced %s, the %dth: the lease of %s is not known", when, n, leased)
+			}
+		}
+	}
+}
+
 // failLook lets one look at the state in the stores fail, the n-th from now on. The
 // function that is returned ends that, and reports whether there was such a look.
 func failLook(n int64, dbs ...*DB) (heal func() bool) {

@@ -302,15 +302,29 @@ func openTaskRepository(db *DB, tz *time.Location, backoffPolicy string, backoff
 	r.dispatchCond = sync.NewCond(&r.dispatchMu)
 	r.db.waiting.lead = r.ensureLeaderDispatch
 	// A member of a Raft group dispatches nothing before it leads, and then it
-	// rebuilds all of this from the log it has applied.
+	// rebuilds all of this from the log it has applied. So it can do without what
+	// it finds now, when a snapshot of the leader is on its way into the store.
 	r.leases.setCounting(db.repl == nil)
 	db.onRouted = r.announceCopy
+	if err := r.recoverDispatch(); err != nil && !stateReplaced(err) {
+		return nil, err
+	}
+	r.noteFootprintLocked()
+	if src, ok := r.db.repl.(leadershipSource); ok {
+		// goroutine: exits when LeaderObservation closes (raft.DB.Close).
+		go r.watchLeadership(src)
+	}
+	return r, nil
+}
+
+// recoverDispatch fills the dispatch state of a repository that is being opened.
+func (r *TaskRepository) recoverDispatch() error {
 	// Re-seed in-memory hint queues from any pending keys that survived a
 	// previous shutdown. Has to happen before any handler starts serving
 	// claims; that's why we do it in the constructor. A queue deeper than
 	// the cap is seeded up to it and refilled by claims, never an error.
 	if err := r.db.waiting.recount(r.recoverQueues); err != nil {
-		return nil, fmt.Errorf("pebble queue recovery: %w", err)
+		return fmt.Errorf("pebble queue recovery: %w", err)
 	}
 	if r.db.repl != nil {
 		// This node may not lead the shard. If it does, the rebuild in front of
@@ -321,14 +335,9 @@ func openTaskRepository(db *DB, tz *time.Location, backoffPolicy string, backoff
 	// KeyLease index. Best-effort recovery — if it fails the worst
 	// case is reaper noticing lease expiry one tick later than ideal.
 	if err := r.recoverLeases(); err != nil {
-		return nil, fmt.Errorf("pebble lease recovery: %w", err)
+		return fmt.Errorf("pebble lease recovery: %w", err)
 	}
-	r.noteFootprintLocked()
-	if src, ok := r.db.repl.(leadershipSource); ok {
-		// goroutine: exits when LeaderObservation closes (raft.DB.Close).
-		go r.watchLeadership(src)
-	}
-	return r, nil
+	return nil
 }
 
 // SetDeadLetterCallback sets what is told of a task that ends because a claim

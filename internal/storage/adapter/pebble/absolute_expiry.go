@@ -66,7 +66,7 @@ func (d *DB) SetAbsoluteExpiryCapacity(capacity int, shard string) error {
 	}
 	d.absoluteCapacity = int64(capacity)
 	d.absoluteShard = shard
-	if _, err := d.absoluteCount(); err != nil {
+	if _, err := d.absoluteCount(); err != nil && !stateReplaced(err) {
 		return err
 	}
 	d.observeAbsoluteCount()

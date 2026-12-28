@@ -62,7 +62,7 @@ func OpenQueueStateStore(catalog *DB, otherShards ...*DB) (*QueueStateStore, err
 	for _, shard := range set.shards {
 		shard.paused.Store(set)
 	}
-	if err := set.lookAll(); err != nil {
+	if err := set.lookAll(); err != nil && !stateReplaced(err) {
 		return nil, err
 	}
 	return &QueueStateStore{db: catalog, paused: set}, nil
