@@ -1,11 +1,14 @@
 package raft
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	pebbledb "github.com/cockroachdb/pebble"
 	"github.com/cockroachdb/pebble/vfs"
@@ -48,22 +51,62 @@ func writeOf(t *testing.T, v *raftVoter, index uint64) (int, uint64) {
 
 // A view taken while the group writes shows every write that was acknowledged
 // before, nothing of one that is half done, and says which entry of the log it
-// goes up to.
+// goes up to. That holds as well for entries that share a commit, because Raft
+// has handed them over together.
 func TestCaptureShowsTheStateAfterOneEntry(t *testing.T) {
-	voters := startVoters(t, 3, false)
+	t.Run("one write at a time", func(t *testing.T) {
+		voters := startVoters(t, 3, false)
+		captureDuring(t, voters, 1, func(i int) error { write(t, voters, i, i); return nil })
+	})
+	t.Run("many at once", func(t *testing.T) {
+		voters := startVoters(t, 1, false)
+		captureDuring(t, voters, 64, func(first int) error { return voters[0].writeTogether(first, 64) })
+		// Entries of one commit find the same state before them.
+		if _, seen := voters[0].sinceStart(); len(slices.Compact(slices.Clone(seen))) == len(seen) {
+			t.Errorf("%d entries, and none shared a commit", len(seen))
+		}
+	})
+}
+
+// writeTogether makes n writes, and proposes each before it knows of the ones
+// before. Their order is safe in a group of one, which has no other leader.
+func (v *raftVoter) writeTogether(first, n int) error {
+	proposed := make([]hraft.ApplyFuture, n)
+	for i := range proposed {
+		b := v.Batch()
+		err := numbered(b, first+i)
+		proposed[i] = v.raft.Apply(bytes.Clone(b.Repr()), time.Minute)
+		if err := errors.Join(err, b.Close()); err != nil {
+			return err
+		}
+	}
+	var err error
+	for _, p := range proposed {
+		err = errors.Join(err, applyResult(p))
+	}
+	return err
+}
+
+// captureDuring takes views while the group writes. more makes the next n writes,
+// and returns when they are acknowledged.
+func captureDuring(t *testing.T, voters []*raftVoter, n int, more func(first int) error) {
+	t.Helper()
 	leader := leaderOf(t, voters)
 	var acknowledged atomic.Int64
 	stop := make(chan struct{})
 	var writer sync.WaitGroup
 	writer.Go(func() {
-		for i := 1; ; i++ {
+		for i := 1; ; i += n {
 			select {
 			case <-stop:
 				return
 			default:
 			}
-			write(t, voters, i, i)
-			acknowledged.Store(int64(i))
+			if err := more(i); err != nil {
+				t.Errorf("%d writes from %d on: %v", n, i, err)
+				return
+			}
+			acknowledged.Store(int64(i + n - 1))
 		}
 	})
 	defer writer.Wait()

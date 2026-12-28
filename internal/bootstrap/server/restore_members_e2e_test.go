@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
@@ -237,12 +238,12 @@ func TestNodesOfTheOldClusterComeBack(t *testing.T) {
 	shared := c.createOn(c.leadsAll(second), 20)
 	backup := c.backUp(second, third)
 	oldID := second.app.ClusterReport().ClusterID
-	// What the old leader sends to a node that lacks something is a snapshot.
+	// What the old leader sends to a node that lacks something is a snapshot. Raft takes
+	// none before the node has applied the newest entry about the members, which a
+	// transfer writes as well, and a follower hears late that it is committed.
 	for _, n := range c.nodes {
 		for i, g := range n.groups() {
-			if err := g.Snapshot(); err != nil {
-				t.Fatalf("snapshot of group %d on %s: %v", i, n.id, err)
-			}
+			wait.Until(t, wait.DefaultTimeout, fmt.Sprintf("a snapshot of group %d on %s", i, n.id), func() bool { return g.Snapshot() == nil })
 		}
 	}
 
