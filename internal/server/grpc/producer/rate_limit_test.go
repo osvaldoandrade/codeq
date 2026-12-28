@@ -19,7 +19,7 @@ func TestStreamCreatesDrawOnTheRateOfTheTenant(t *testing.T) {
 	limiter := ratelimit.NewInMemoryLimiter()
 	t.Cleanup(func() { _ = limiter.Close() })
 	creator := &recordingCreator{}
-	srv := New(creator, nil, nil)
+	srv := New(oneByOne{creator}, nil, nil)
 	srv.Limits = limits.Limits{MaxCreateBatch: 4}
 	srv.RateLimits = ratelimit.NewAPI(limiter, ratelimit.Bucket{RequestsPerMinute: 1, BurstSize: 4}, ratelimit.Bucket{}, ratelimit.Bucket{})
 

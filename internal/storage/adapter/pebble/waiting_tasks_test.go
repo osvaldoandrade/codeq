@@ -369,6 +369,29 @@ var worldDeeds = []deed{
 	{"create with an idempotency key", func(w *waitingWorld, r *rand.Rand) error {
 		return w.create(r, "", fmt.Sprintf("key-%d", r.IntN(10)), time.Time{})
 	}},
+	{"create of a batch", func(w *waitingWorld, r *rand.Rand) error {
+		creates := make([]coretask.Create, 2+r.IntN(4))
+		for i := range creates {
+			q := worldQueues[r.IntN(len(worldQueues)-1)]
+			creates[i] = coretask.Create{
+				Context: context.Background(), Command: q.cmd, Payload: `{}`, Priority: r.IntN(10), MaxAttempts: 3, TaskID: w.aTask(r), TenantID: q.tenant,
+			}
+			if r.IntN(3) == 0 {
+				creates[i].RunAt = w.soon(r)
+			}
+		}
+		made := 0
+		for _, created := range w.tasks.EnqueueMany(creates) {
+			var refused *domain.Error
+			switch {
+			case created.Err == nil:
+				made++
+			case !errors.As(created.Err, &refused):
+				return created.Err
+			}
+		}
+		return some(made, nil)
+	}},
 	{"claim", func(w *waitingWorld, r *rand.Rand) error {
 		q := worldQueues[r.IntN(len(worldQueues))]
 		task, ok, err := w.tasks.Claim(context.Background(), countWorker, []domain.Command{q.cmd}, 60, 50, 3, q.tenant)
@@ -880,23 +903,30 @@ func TestRecountWaitsForACommitOnItsWay(t *testing.T) {
 
 // TestCreateOverAnEntryThatIsThere: the key of a delayed entry is the second and
 // the ID of the task, so an entry that an older release has left behind can be the
-// very one that a create adds.
+// very one that a create adds. In a batch the entries of the other tasks can be new.
 func TestCreateOverAnEntryThatIsThere(t *testing.T) {
 	for name, quota := range map[string]int64{"no quota": 0, "a quota": 10} {
-		t.Run(name, func(t *testing.T) {
-			w := newWaitingWorld(t, 1, false, quota)
-			shard, at := &w.shards[0], w.now().Add(time.Hour)
-			if err := shard.db.Set(KeyDelayed("first", "tenant-a", unixSeconds(at), "task"), nil); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := shard.repo.Enqueue(context.Background(), "first", `{}`, 0, "", 3, "", "", "task", at, "tenant-a"); err != nil {
-				t.Fatal(err)
-			}
-			requireCounted(t, "after the create", w.waiting, w.dbs()...)
-			if got := w.waiting.Of("first", "tenant-a"); got != (WaitingCount{Delayed: 1}) {
-				t.Fatalf("counted %+v, want the one task", got)
-			}
-		})
+		for way, create := range map[string]func(*TaskRepository, []coretask.Create) []coretask.Created{
+			"one by one": func(repo *TaskRepository, creates []coretask.Create) []coretask.Created {
+				return enqueueEach(repo, creates)
+			},
+			"in a batch": (*TaskRepository).EnqueueMany,
+		} {
+			t.Run(name+", "+way, func(t *testing.T) {
+				w := newWaitingWorld(t, 1, false, quota)
+				shard, at := &w.shards[0], w.now().Add(time.Hour)
+				if err := shard.db.Set(KeyDelayed("first", countTenant, unixSeconds(at), "task"), nil); err != nil {
+					t.Fatal(err)
+				}
+				creates := plainCreates("first", 2)
+				creates[1].TaskID, creates[1].RunAt = "task", at
+				mustCreateAll(t, create(shard.repo, creates))
+				requireCounted(t, "after the creates", w.waiting, w.dbs()...)
+				if got := w.waiting.Of("first", countTenant); got != (WaitingCount{Ready: 1, Delayed: 1}) {
+					t.Fatalf("counted %+v, want the two tasks", got)
+				}
+			})
+		}
 	}
 }
 

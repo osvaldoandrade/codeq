@@ -366,12 +366,12 @@ func TestReplicationFailuresAreNeverTheClientsFault(t *testing.T) {
 			if !app.raft.lost {
 				t.Errorf("%s, %s: the request wrote nothing: %d %s", key, tc.name, rec.Code, rec.Body.String())
 			}
-			// Each task of a batch create is a write of its own, so a batch
-			// answers for each. Refused before the first one, it is answered
-			// as a whole, because the new leader can take all of it.
+			// A batch create answers for each of its tasks. They are one write,
+			// so its outcome is that of them all. A batch that was refused is
+			// answered as a whole, because the new leader can take all of it.
 			if key == "POST /v1/codeq/tasks/batch" && tc.want == domain.ErrOutcomeUnknown {
-				if rec.Code != http.StatusOK || strings.Count(rec.Body.String(), `"error":"outcome_unknown"`) != 1 || strings.Count(rec.Body.String(), `"error":"leader_unavailable"`) != 1 {
-					t.Errorf("%s, %s: %d %s; want the first item unknown and the second refused", key, tc.name, rec.Code, rec.Body.String())
+				if rec.Code != http.StatusOK || strings.Count(rec.Body.String(), `"error":"outcome_unknown"`) != 2 || strings.Count(rec.Body.String(), `"error"`) != 2 {
+					t.Errorf("%s, %s: %d %s; want both items unknown", key, tc.name, rec.Code, rec.Body.String())
 				}
 				continue
 			}

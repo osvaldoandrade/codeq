@@ -31,7 +31,7 @@ func TestStreamCreatesAreHeldToTheLimits(t *testing.T) {
 		{"batch with too many tasks", []*producerpb.CreateTask{task(1, 1), nil, task(3, 1), task(4, 1)}, domain.ErrInvalidRequest.Code},
 	} {
 		creator := &recordingCreator{}
-		srv := New(creator, nil, nil)
+		srv := New(oneByOne{creator}, nil, nil)
 		srv.Limits = declared
 		answers := map[string][]*producerpb.CreateAck{"batch": srv.processBatch(context.Background(), &streamSession{}, tc.tasks)}
 		created := len(tc.tasks)
@@ -63,7 +63,7 @@ func TestStreamCreatesAreHeldToTheLimits(t *testing.T) {
 // around a command off first.
 func TestStreamCreatesHoldCommandsToTheRule(t *testing.T) {
 	creator := &recordingCreator{}
-	srv := New(creator, nil, nil)
+	srv := New(oneByOne{creator}, nil, nil)
 	for command, want := range map[string]string{
 		" render ":               "",
 		"ws-1:job@7+x":           "",

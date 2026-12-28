@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -60,6 +61,7 @@ type unsure struct {
 	raw     *pebbledb.DB
 	leads   atomic.Bool
 	asked   atomic.Int32
+	writes  atomic.Int32
 	observe chan bool
 	// term counts the leaderships that have ended, and handsOver says that
 	// this one ends with the next write that a majority takes.
@@ -103,6 +105,7 @@ func (g *unsure) ReplicateIn(repr []byte) (uint64, error) {
 	if err := b.Commit(pebbledb.NoSync); err != nil {
 		return 0, err
 	}
+	g.writes.Add(1)
 	if g.handsOver.Load() {
 		// A majority has the write, and the next thing the node does is to
 		// hand the leadership over.
@@ -422,39 +425,70 @@ func TestABatchKeepsWhatItStoredWhenAnotherShardIsLost(t *testing.T) {
 	}
 }
 
-// One shard. The round for the first item, which wrote nothing, ends without
-// an answer of the majority; the node goes on leading and writes the next
-// item. That one is in the store, whatever the first was told.
-func TestABatchKeepsWhatItStoredAfterARoundThatFailed(t *testing.T) {
+// One shard. The first item and the last one wrote nothing, and the one between them
+// did. A majority took that write after the batch came in, which confirms the
+// leadership for the others too. So nobody is asked, which would get no answer.
+func TestAWriteOfABatchConfirmsWhatTheOthersRead(t *testing.T) {
 	for _, transport := range batchTransports {
 		t.Run(transport, func(t *testing.T) {
 			n := newUnsureNode(t, 1)
 			replayed := n.create(named("there-already"))
 			key := n.dedupOn(0)
 			waiting := n.create(deduplicated(key))
-			n.groups[0].answers(func(g *unsure) error {
-				g.answers(nil) // the next time a majority answers
-				return silent(g)
-			})
+			n.groups[0].answers(silent)
 
 			answers := n.createBatch(transport, []map[string]any{named(replayed), named("new"), deduplicated(key)})
 
-			if answers[0].code != domain.ErrLeaderUnavailable.Code {
-				t.Errorf("the replay, which nobody confirmed, was answered %+v, want leader_unavailable", answers[0])
+			for i, want := range []string{replayed, "new", waiting} {
+				if answers[i].task != want || answers[i].code != "" {
+					t.Errorf("item %d was answered %+v, want the task %s", i, answers[i], want)
+				}
 			}
-			n.holdsTheRule("the item after it", "new", answers[1])
-			if _, there := n.stored("new"); !there || answers[1].task != "new" || answers[1].code != "" {
-				t.Errorf("the new task was answered %+v, in the store: %t; want it stored and acknowledged", answers[1], there)
+			if _, there := n.stored("new"); !there {
+				t.Error("the new task is not in the store")
 			}
-			// The write of the second item was taken by a majority after the
-			// batch came in, which confirms the leadership for the third.
-			if answers[2].task != waiting || answers[2].code != "" {
-				t.Errorf("the create that joined %s was answered %+v, want that task", waiting, answers[2])
-			}
-			if got := n.groups[0].asked.Load(); got != 1 {
-				t.Errorf("the node asked %d times, want once: the second item was a write", got)
+			if got := n.groups[0].asked.Load(); got != 0 {
+				t.Errorf("the node asked %d times, although the batch had written", got)
 			}
 		})
+	}
+}
+
+// TestABatchIsOneWriteForEachShard: fifty tasks cost each shard that they go to what a
+// single one costs it, and they wait there in the order of the batch.
+func TestABatchIsOneWriteForEachShard(t *testing.T) {
+	for _, transport := range batchTransports {
+		for _, shards := range []int{1, 3} {
+			t.Run(fmt.Sprintf("%s, %d shards", transport, shards), func(t *testing.T) {
+				n := newUnsureNode(t, shards)
+				answers := n.createBatch(transport, slices.Repeat([]map[string]any{{keyCommand: unsureCommand, keyPayload: map[string]any{"k": "v"}}}, 50))
+				created := make([][]string, shards)
+				for i, answer := range answers {
+					if answer.code != "" {
+						t.Fatalf("item %d was answered %+v", i, answer)
+					}
+					shard := n.shardOf(answer.task)
+					created[shard] = append(created[shard], answer.task)
+				}
+				for shard, g := range n.groups {
+					if got := g.writes.Load(); got != 1 {
+						t.Errorf("shard %d took %d writes, want one", shard, got)
+					}
+				}
+				tasks, err := n.tasks.ClaimMany(context.Background(), unsureWorker, []domain.Command{unsureCommand}, 60, len(answers), len(answers), 3, unsureTenant)
+				if err != nil {
+					t.Fatal(err)
+				}
+				claimed := make([][]string, shards)
+				for _, task := range tasks {
+					shard := n.shardOf(task.ID)
+					claimed[shard] = append(claimed[shard], task.ID)
+				}
+				if !reflect.DeepEqual(claimed, created) {
+					t.Errorf("the tasks come in the order\n%v\nof the shards, want that of the batch\n%v", claimed, created)
+				}
+			})
+		}
 	}
 }
 

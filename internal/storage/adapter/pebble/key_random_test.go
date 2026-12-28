@@ -18,6 +18,7 @@ import (
 	pebbledb "github.com/cockroachdb/pebble"
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -406,7 +407,32 @@ func (w *keyWorld) choosePolicy() {
 	w.note("policy: %d per key, ordered %v", w.policy.MaxInFlightPerKey, w.policy.Ordered)
 }
 
+// create makes one task as a rule, and now and then a batch of them.
 func (w *keyWorld) create() {
+	w.t.Helper()
+	if w.rng.IntN(6) > 0 {
+		task := w.aNewTask()
+		w.note("create %+v", task)
+		w.createKeyed(w.t, worldCmd, task)
+		return
+	}
+	tasks := make([]keyedTask, 2+w.rng.IntN(4))
+	creates := make([]coretask.Create, len(tasks))
+	for i := range tasks {
+		tasks[i] = w.aNewTask()
+		creates[i] = coretask.Create{
+			Context: domain.WithConcurrency(context.Background(), tasks[i].key, tasks[i].limit), Command: worldCmd, Payload: `{}`,
+			Priority: tasks[i].priority, MaxAttempts: 5, TaskID: tasks[i].id, TenantID: countTenant,
+		}
+		if tasks[i].delay > 0 {
+			creates[i].RunAt = w.repo.now().Add(tasks[i].delay)
+		}
+	}
+	w.note("create together %+v", tasks)
+	mustCreateAll(w.t, w.repo.EnqueueMany(creates))
+}
+
+func (w *keyWorld) aNewTask() keyedTask {
 	w.created++
 	task := keyedTask{id: fmt.Sprint("t", w.created), key: []string{"", "a", "a", "b", "c", "d"}[w.rng.IntN(6)]}
 	if task.key != "" {
@@ -419,8 +445,7 @@ func (w *keyWorld) create() {
 		task.delay = time.Duration(1+w.rng.IntN(20)) * time.Second
 	}
 	w.place[task.id] = w.created
-	w.note("create %+v", task)
-	w.createKeyed(w.t, worldCmd, task)
+	return task
 }
 
 // claim compares a claim of up to n tasks with the prediction. A claim starts by

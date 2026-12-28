@@ -29,6 +29,8 @@ type Tally struct {
 	// Joined is the number of creates with a deduplication key that were
 	// answered with the task of another create.
 	Joined int
+	// Batched is the number of creates that were acknowledged in a batch.
+	Batched int
 	// Deliveries is the number of claims that returned a task, and
 	// Redelivered the number of tasks more than one claim returned.
 	Deliveries, Redelivered int
@@ -207,6 +209,9 @@ func (t *Tally) countCreate(op *Op, sent map[string]int) {
 	if op.Outcome != Ack || op.Task == nil {
 		return
 	}
+	if op.Batched {
+		t.Batched++
+	}
 	if names && op.Task.CreatedAt.Before(op.Start) {
 		t.Replayed++
 	}
@@ -238,7 +243,7 @@ func (t Tally) String() string {
 		}
 		fmt.Fprintf(&b, "%-8s ack %d, rejected %d, not written %d, unknown %d\n", kind, c[Ack], c[Rejected], c[NotWritten], c[Unknown])
 	}
-	fmt.Fprintf(&b, "creates sent again: %d (%d answered with the task an earlier copy made); joined by deduplication: %d\n", t.Resent, t.Replayed, t.Joined)
+	fmt.Fprintf(&b, "creates sent again: %d (%d answered with the task an earlier copy made); joined by deduplication: %d; acknowledged in a batch: %d\n", t.Resent, t.Replayed, t.Joined, t.Batched)
 	fmt.Fprintf(&b, "deliveries: %d (%d tasks delivered more than once); schedule slots seen: %d (%d fired a second or more late)\n",
 		t.Deliveries, t.Redelivered, t.Slots, t.CaughtUp)
 	fmt.Fprintf(&b, "pauses confirmed: %d (%s in all, with %d creates for the paused queue)\n", t.Held, t.HeldFor.Round(time.Millisecond), t.HeldBack)

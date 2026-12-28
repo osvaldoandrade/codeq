@@ -12,7 +12,7 @@ import (
 )
 
 // openDrainable opens a stream on a node whose streams a notice ends.
-func openDrainable(t *testing.T, creator TaskCreator) (stream *liveStream, notice *drain.Notice, ended <-chan error) {
+func openDrainable(t *testing.T, creator singleCreator) (stream *liveStream, notice *drain.Notice, ended <-chan error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)

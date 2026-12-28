@@ -9,8 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
@@ -27,6 +25,10 @@ import (
 // server.
 type SchedulerService interface {
 	CreateTask(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, runAt time.Time, delaySeconds int, tenantID string) (*domain.Task, error)
+	// CreateTasks is CreateTask for the creates of a batch, which are written
+	// together. Each create has the outcome that it would have if it came alone
+	// after the ones before it.
+	CreateTasks(creates []coretask.Create) []coretask.Created
 	// ClaimTask claims one task. When there is none it waits up to
 	// waitSeconds (at most 30) for one, and reports false if none came.
 	ClaimTask(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, waitSeconds int, tenantID string) (*domain.Task, bool, error)
@@ -355,61 +357,6 @@ func (s *schedulerService) visibleAt(runAt time.Time, delaySeconds int) (time.Ti
 		return runAt, nil
 	}
 	return now.Add(time.Duration(delaySeconds) * time.Second), nil
-}
-
-// CreateTask validates and enqueues a task, or returns the task an
-// idempotency or deduplication key resolves to. The task keeps the trace
-// context that is active in ctx.
-func (s *schedulerService) CreateTask(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, runAt time.Time, delaySeconds int, tenantID string) (*domain.Task, error) {
-	request := ctx
-	ctx, span := otel.Tracer("codeq/scheduler").Start(ctx, "codeq.task.create",
-		trace.WithAttributes(
-			attribute.String("codeq.command", string(cmd)),
-			attribute.Int("codeq.priority", priority),
-			attribute.Bool("codeq.has_webhook", strings.TrimSpace(webhook) != ""),
-			attribute.Bool("codeq.has_idempotency_key", strings.TrimSpace(idempotencyKey) != ""),
-			attribute.String("codeq.tenant_id", tenantID),
-		),
-	)
-	defer span.End()
-	if deduplicationKey != "" {
-		// Set only when present: an attribute in the start options costs an
-		// allocation on every create, including the ones without a key.
-		span.SetAttributes(attribute.Bool("codeq.has_deduplication_key", true))
-	}
-
-	if err := validateCreate(cmd, webhook, idempotencyKey, deduplicationKey, taskID); err != nil {
-		return nil, refused(span, err)
-	}
-	if err := s.checkWebhook(webhook); err != nil {
-		return nil, refused(span, err)
-	}
-	visibleAt, err := s.visibleAt(runAt, delaySeconds)
-	if err != nil {
-		return nil, refused(span, err)
-	}
-	if err := s.validateRequested(ctx); err != nil {
-		return nil, refused(span, err)
-	}
-	if maxAttempts <= 0 {
-		maxAttempts = s.maxAttemptsDefault
-		ctx = coretask.WithServerAttempts(ctx)
-	}
-
-	task, ready, err := s.repo.EnqueueWithReady(keepTrace(ctx, request), cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, taskID, visibleAt, tenantID)
-	if err != nil {
-		span.RecordError(err)
-		return nil, refused(span, err)
-	}
-	span.SetAttributes(attribute.String("codeq.task_id", task.ID))
-	if s.notifier != nil && ready {
-		// `ready` is true only when this insert transitioned the priority queue from 0→1
-		// (immediate tasks only). The signal comes from the LPush result inside the enqueue
-		// pipeline, so we no longer pay a separate LLEN RTT on the create hot path.
-		// Only subscriptions of the task's tenant are notified.
-		s.notifier.NotifyQueueReady(ctx, cmd, tenantID)
-	}
-	return task, nil
 }
 
 // ClaimTask claims one task, waiting up to waitSeconds for it.

@@ -34,7 +34,7 @@ func keyedTask(key string, limit int32) *producerpb.CreateTask {
 // order of the batch; one item leaves nothing to the next.
 func TestStreamCreatePassesTheConcurrencyKey(t *testing.T) {
 	rec := &concurrencyRecorder{}
-	srv, sess := New(rec, nil, nil), &streamSession{tenantID: "tenant-a"}
+	srv, sess := New(oneByOne{rec}, nil, nil), &streamSession{tenantID: "tenant-a"}
 	ctx := context.Background()
 	acks := srv.processBatch(ctx, sess, []*producerpb.CreateTask{keyedTask("b", 2), keyedTask("", 0), keyedTask("a", 0), keyedTask("b", 3)})
 	acks = append(acks, srv.processCreate(ctx, sess, keyedTask("alone", 10000)))
@@ -54,7 +54,7 @@ func TestKeyedStreamCreatesDrawOnTheRate(t *testing.T) {
 	limiter := ratelimit.NewInMemoryLimiter()
 	t.Cleanup(func() { _ = limiter.Close() })
 	rec := &concurrencyRecorder{}
-	srv, sess := New(rec, nil, nil), &streamSession{tenantID: "tenant-a"}
+	srv, sess := New(oneByOne{rec}, nil, nil), &streamSession{tenantID: "tenant-a"}
 	srv.RateLimits = ratelimit.NewAPI(limiter, ratelimit.Bucket{RequestsPerMinute: 1, BurstSize: 3}, ratelimit.Bucket{}, ratelimit.Bucket{})
 	ctx := context.Background()
 	acks := srv.processBatch(ctx, sess, []*producerpb.CreateTask{keyedTask("a", 1), keyedTask("a", 2)})

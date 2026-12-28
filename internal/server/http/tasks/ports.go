@@ -18,6 +18,11 @@ type taskCreator interface {
 	CreateTask(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, runAt time.Time, delaySeconds int, tenantID string) (*domain.Task, error)
 }
 
+// batchCreator creates the tasks of a batch together. Each create has its own outcome.
+type batchCreator interface {
+	CreateTasks(creates []coretask.Create) []coretask.Created
+}
+
 type taskClaimer interface {
 	claimReleaser
 	ClaimTask(ctx context.Context, workerID string, commands []domain.Command, leaseSeconds int, waitSeconds int, tenantID string) (*domain.Task, bool, error)

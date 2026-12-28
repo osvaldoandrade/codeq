@@ -371,7 +371,6 @@ func (d *DB) prepareAbsoluteBatch(b *pebbledb.Batch) (func(), error) {
 
 func (d *DB) stageAbsoluteReservation(b *pebbledb.Batch, count, added int64) error {
 	if added > 0 && count+added > d.identityCapacity() {
-		d.noteAbsoluteRefusal()
 		return domain.ErrAbsoluteExpiryCapacity
 	}
 	if added == 0 {
@@ -397,6 +396,7 @@ func (d *DB) stageAbsoluteTasks(b *pebbledb.Batch, tasks map[string]*domain.Task
 	return added, nil
 }
 
+// noteAbsoluteRefusal counts a create that the budget has refused.
 func (d *DB) noteAbsoluteRefusal() {
 	if d.absoluteShard != "" {
 		metrics.AbsoluteIdentityRefused.WithLabelValues(d.absoluteShard).Inc()

@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/osvaldoandrade/codeq/internal/authclaims"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/observability/tracing"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/middleware"
@@ -80,7 +81,7 @@ func (h *createTaskController) Handle(c *gin.Context) {
 		middleware.DenyReservedCreate(c, req.Command)
 		return
 	}
-	task, err := createTask(c.Request.Context(), c, h.svc, scope, req)
+	task, err := createTask(c, h.svc, scope, req)
 	if err != nil {
 		respondError(c, err)
 		return
@@ -123,16 +124,27 @@ func (r createReq) checked() (payloadJSON string, runAt time.Time, err error) {
 	return payloadJSON, runAt, err
 }
 
-// createTask creates the task of one create request, alone or in a batch. The
-// caller has authorized its command. The tenant always comes from the token.
-func createTask(ctx context.Context, c *gin.Context, svc taskCreator, scope *authclaims.BindingScope, req createReq) (*domain.Task, error) {
-	payloadJSON, runAt, err := req.checked()
+// createTask creates the task of one create request. The caller has authorized its
+// command.
+func createTask(c *gin.Context, svc taskCreator, scope *authclaims.BindingScope, req createReq) (*domain.Task, error) {
+	create, err := newCreate(c.Request.Context(), c, scope, req)
 	if err != nil {
 		return nil, err
 	}
+	task, err := svc.CreateTask(create.Context, create.Command, create.Payload, create.Priority, create.Webhook, create.MaxAttempts, create.IdempotencyKey, create.DeduplicationKey, create.TaskID, create.RunAt, create.DelaySeconds, create.TenantID)
+	return createdTask(c, scope, task, err)
+}
+
+// newCreate returns what a create request, alone or in a batch, asks the scheduler for,
+// or what is wrong with it. The tenant always comes from the token.
+func newCreate(ctx context.Context, c *gin.Context, scope *authclaims.BindingScope, req createReq) (coretask.Create, error) {
+	payloadJSON, runAt, err := req.checked()
+	if err != nil {
+		return coretask.Create{}, err
+	}
 	ctx, err = createExpiryContext(ctx, req.ExpiresAt)
 	if err != nil {
-		return nil, err
+		return coretask.Create{}, err
 	}
 	ctx = domain.WithMaxDeferrals(ctx, req.MaxDeferrals)
 	ctx = domain.WithTaskMetadata(ctx, req.Metadata)
@@ -140,13 +152,21 @@ func createTask(ctx context.Context, c *gin.Context, svc taskCreator, scope *aut
 	ctx = tracing.ContextWithRemoteParent(ctx, req.TraceParent, req.TraceState)
 
 	tenantID := middleware.GetTenantID(c)
-	idempotencyKey := storageIdempotencyKey(scope, tenantID, req.Idempotency)
-	task, err := svc.CreateTask(ctx, req.Command, payloadJSON, req.Priority, req.Webhook, req.MaxAttempts, idempotencyKey, req.Deduplication, req.TaskID, runAt, req.DelaySecs, tenantID)
+	return coretask.Create{
+		Context: ctx, Command: req.Command, Payload: payloadJSON, Priority: req.Priority, Webhook: req.Webhook, MaxAttempts: req.MaxAttempts,
+		IdempotencyKey: storageIdempotencyKey(scope, tenantID, req.Idempotency), DeduplicationKey: req.Deduplication, TaskID: req.TaskID,
+		RunAt: runAt, DelaySeconds: req.DelaySecs, TenantID: tenantID,
+	}, nil
+}
+
+// createdTask returns the outcome of a create as the client may know it: a binding does
+// not get the task that its key has made for somebody else.
+func createdTask(c *gin.Context, scope *authclaims.BindingScope, task *domain.Task, err error) (*domain.Task, error) {
 	if err == nil && !bindingMayReplay(scope, task) {
 		err = domain.ErrIdempotencyConflict
 	}
 	if errors.Is(err, domain.ErrIdempotencyConflict) {
-		recordIdempotencyConflict(c, tenantID)
+		recordIdempotencyConflict(c, middleware.GetTenantID(c))
 	}
 	if err != nil {
 		return nil, err

@@ -227,6 +227,12 @@ paths:
         task, or the code and the message of the refusal. A refused item does
         not affect the others.
 
+        The tasks are written together, with one write for each shard. When a
+        write fails, every task in it has the same `error`. After
+        `outcome_unknown` each of them may have been created, so send such an
+        item again only with the same `taskId` or `idempotencyKey`, which gives
+        back the task if it exists.
+
         The whole batch is refused, and nothing is created, when it is over a
         limit, when the token does not allow the command or the webhook of one
         item, or when no leader can take it.

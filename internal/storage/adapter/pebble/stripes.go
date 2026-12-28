@@ -2,6 +2,7 @@ package pebble
 
 import (
 	"hash/maphash"
+	"slices"
 	"sync"
 )
 
@@ -44,6 +45,34 @@ func (s *stripes) lock(stripe int) {
 	}
 	s.noteWait()
 	s.mu[stripe].Lock()
+}
+
+// lockAll takes the stripes of several names, always in the same order, so two
+// callers with names in common never wait for each other.
+func (s *stripes) lockAll(names []string) heldStripes {
+	held := make([]int, len(names))
+	for i, name := range names {
+		held[i] = s.of(name)
+	}
+	slices.Sort(held)
+	held = slices.Compact(held)
+	for _, stripe := range held {
+		s.lock(stripe)
+	}
+	return heldStripes{stripes: s, held: held}
+}
+
+// heldStripes are the stripes of several names.
+type heldStripes struct {
+	stripes *stripes
+	held    []int
+}
+
+// Unlock gives all of them back.
+func (h heldStripes) Unlock() {
+	for _, stripe := range h.held {
+		h.stripes.mu[stripe].Unlock()
+	}
 }
 
 // freeStripes are stripes that somebody took one by one and without waiting. So

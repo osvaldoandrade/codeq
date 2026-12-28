@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -13,6 +14,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/test/bufconn"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/producer"
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
@@ -21,12 +23,17 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
 )
 
-// slowStore needs three seconds for a create.
+// slowStore needs three seconds for a create, and for a batch.
 type slowStore struct{}
 
 func (slowStore) CreateTask(context.Context, domain.Command, string, int, string, int, string, string, string, time.Time, int, string) (*domain.Task, error) {
 	time.Sleep(3 * time.Second)
 	return &domain.Task{ID: "t"}, nil
+}
+
+func (slowStore) CreateTasks(creates []coretask.Create) []coretask.Created {
+	time.Sleep(3 * time.Second)
+	return slices.Repeat([]coretask.Created{{Task: &domain.Task{ID: "t"}}}, len(creates))
 }
 
 type anyToken struct{}

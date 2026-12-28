@@ -44,7 +44,7 @@ func TestCreateAcksCarryTheCodeOfTheRESTAPI(t *testing.T) {
 		{errors.New("pebble: disk on fire"), domain.ErrInternal, true},
 	} {
 		log.Reset()
-		srv := New(failingCreator{tc.err}, nil, logger)
+		srv := New(oneByOne{failingCreator{tc.err}}, nil, logger)
 		sess := &streamSession{tenantID: "tenant-a"}
 		req := &producerpb.CreateTask{Seq: 7, Command: "render", Payload: []byte(`1`)}
 		for _, ack := range append(srv.processBatch(context.Background(), sess, []*producerpb.CreateTask{req}), srv.processCreate(context.Background(), sess, req)) {
@@ -70,7 +70,7 @@ func TestCreatesTheStreamRefusesItself(t *testing.T) {
 		"expires_at too large": {Command: "render", ExpiresAt: outOfRange},
 	} {
 		creator := &recordingCreator{}
-		ack := New(creator, nil, nil).processCreate(context.Background(), &streamSession{}, req)
+		ack := New(oneByOne{creator}, nil, nil).processCreate(context.Background(), &streamSession{}, req)
 		if ack.Ok || ack.Code != domain.ErrInvalidRequest.Code || !strings.HasPrefix(ack.ErrorMessage, "invalid_request: ") {
 			t.Errorf("%s: ack %+v, want invalid_request", name, ack)
 		}

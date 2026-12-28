@@ -94,46 +94,95 @@ func (s *ShardedTaskRepository) Enqueue(ctx context.Context, cmd domain.Command,
 }
 
 // EnqueueWithReady is Enqueue that also reports whether the new task is
-// immediately ready to claim. A client-chosen task ID is stored on the shard
-// that owns that ID, and the existence check runs there. So a store with several
-// shards refuses one together with a concurrency key, which chooses the shard too.
+// immediately ready to claim.
 func (s *ShardedTaskRepository) EnqueueWithReady(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, idempotencyKey, deduplicationKey, taskID string, visibleAt time.Time, tenantID string) (*domain.Task, bool, error) {
-	concurrencyKey, _ := domain.RequestedConcurrency(ctx)
+	c := coretask.Create{Context: ctx, Command: cmd, IdempotencyKey: idempotencyKey, DeduplicationKey: deduplicationKey, TaskID: taskID, TenantID: tenantID}
+	if err := s.checkKeys(&c); err != nil {
+		return nil, false, err
+	}
+	if replay, err := s.replayOf(&c); replay != nil || err != nil {
+		return replay, false, err
+	}
 	if taskID != "" {
-		if idempotencyKey != "" {
-			return nil, false, domain.ErrTaskIDWithIdempotency
-		}
-		if deduplicationKey != "" {
-			return nil, false, domain.ErrTaskIDWithDeduplication
-		}
-		if concurrencyKey != "" && len(s.shards) > 1 {
-			return nil, false, domain.ErrTaskIDWithConcurrencyKey
-		}
 		return s.shards[s.shardOf(taskID)].EnqueueNamed(ctx, taskID, cmd, payload, priority, webhook, maxAttempts, visibleAt, tenantID)
 	}
-	if concurrencyKey == "" && idempotencyKey != "" {
-		if replay, found, err := s.replayIdempotent(ctx, idempotencyKey, tenantID); found || err != nil {
-			return replay, false, err
-		}
+	id := s.newID(&c)
+	return s.shards[s.shardOf(id)].EnqueueWithID(ctx, id, cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, visibleAt, tenantID)
+}
+
+// checkKeys refuses two keys that would each decide what the create does. The
+// scheduler has refused most of them already. A client-chosen task ID is stored on
+// the shard that owns that ID, and the existence check runs there. So a store with
+// several shards refuses one together with a concurrency key, which chooses the shard
+// too.
+func (s *ShardedTaskRepository) checkKeys(c *coretask.Create) error {
+	concurrencyKey, _ := domain.RequestedConcurrency(c.Context)
+	switch {
+	case c.IdempotencyKey != "" && c.DeduplicationKey != "":
+		return domain.ErrDeduplicationWithIdempotency
+	case c.TaskID == "":
+		return nil
+	case c.IdempotencyKey != "":
+		return domain.ErrTaskIDWithIdempotency
+	case c.DeduplicationKey != "":
+		return domain.ErrTaskIDWithDeduplication
+	case concurrencyKey != "" && len(s.shards) > 1:
+		return domain.ErrTaskIDWithConcurrencyKey
+	default:
+		return nil
 	}
-	// Pick an ID and dispatch to its owning shard. With an idempotency key
-	// the ID is chosen on the key's shard, so the task and its idempotency
-	// index are written by one batch on the shard the next replay reads. A
-	// deduplication key routes the same way, so every create of one key meets
-	// the same lookup and lock. The scheduler rejects a create carrying both.
-	// A concurrency key comes before them: the other two count within it, and
-	// its shard finds a replay by itself.
-	id := uuid.NewString()
+}
+
+// newID returns an ID for the task of c, on the shard it has to live on. With an
+// idempotency key that is the key's shard, so the task and its idempotency
+// index are written by one batch on the shard the next replay reads. A
+// deduplication key routes the same way, so every create of one key meets
+// the same lookup and lock. A concurrency key comes before them: the other two
+// count within it, and its shard finds a replay by itself.
+func (s *ShardedTaskRepository) newID(c *coretask.Create) string {
+	concurrencyKey, _ := domain.RequestedConcurrency(c.Context)
 	switch {
 	case concurrencyKey != "":
-		id = s.idOnShard(s.shardOfKey(cmd, tenantID, concurrencyKey))
-	case idempotencyKey != "":
-		id = s.idOnShard(s.shardOf(idempotencyKey))
-	case deduplicationKey != "":
-		id = s.idOnShard(s.shardOf(string(KeyDedupe(cmd, tenantID, deduplicationKey))))
+		return s.idOnShard(s.shardOfKey(c.Command, c.TenantID, concurrencyKey))
+	case c.IdempotencyKey != "":
+		return s.idOnShard(s.shardOf(c.IdempotencyKey))
+	case c.DeduplicationKey != "":
+		return s.idOnShard(s.shardOf(string(KeyDedupe(c.Command, c.TenantID, c.DeduplicationKey))))
+	default:
+		return uuid.NewString()
 	}
-	tShard := s.shardOf(id)
-	return s.shards[tShard].EnqueueWithID(ctx, id, cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, visibleAt, tenantID)
+}
+
+// routeOf returns where a create of a batch goes, or why it goes nowhere.
+func (s *ShardedTaskRepository) routeOf(c *coretask.Create) (createRoute, error) {
+	if err := s.checkKeys(c); err != nil {
+		return createRoute{}, err
+	}
+	route := createRoute{id: c.TaskID, keys: keysOf(c)}
+	switch {
+	case c.TaskID != "":
+		route.lookup = string(KeyTask(c.TaskID))
+	case route.keys.idempotency != "":
+		route.lookup = string(KeyIdempo(route.keys.idempotency))
+	default:
+		route.lookup = string(route.keys.dedupe)
+	}
+	if route.id == "" {
+		route.id = s.newID(c)
+	}
+	route.shard = s.shardOf(route.id)
+	return route, nil
+}
+
+// replayOf returns the task of the idempotency key of c, or nil when there is none, for
+// a key that only the store as a whole can look up: see replayIdempotent.
+func (s *ShardedTaskRepository) replayOf(c *coretask.Create) (*domain.Task, error) {
+	concurrencyKey, _ := domain.RequestedConcurrency(c.Context)
+	if c.IdempotencyKey == "" || concurrencyKey != "" || len(s.shards) == 1 {
+		return nil, nil
+	}
+	replay, _, err := s.replayIdempotent(c.Context, c.IdempotencyKey, c.TenantID)
+	return replay, err
 }
 
 // replayIdempotent resolves a stored idempotency key to its task. A key that
@@ -510,4 +559,14 @@ func (p *shardPinnedRepository) EnqueueWithReady(ctx context.Context, cmd domain
 		return p.ShardedTaskRepository.EnqueueWithReady(ctx, cmd, payload, priority, webhook, maxAttempts, idempotencyKey, deduplicationKey, taskID, visibleAt, tenantID)
 	}
 	return p.shards[p.idx].EnqueueWithID(ctx, p.idOnShard(p.idx), cmd, payload, priority, webhook, maxAttempts, idempotencyKey, "", visibleAt, tenantID)
+}
+
+// EnqueueMany creates the tasks one by one: whoever needs a pinned shard creates one
+// at a time.
+func (p *shardPinnedRepository) EnqueueMany(creates []coretask.Create) []coretask.Created {
+	out := make([]coretask.Created, len(creates))
+	for i, c := range creates {
+		out[i].Task, out[i].Ready, out[i].Err = p.EnqueueWithReady(c.Context, c.Command, c.Payload, c.Priority, c.Webhook, c.MaxAttempts, c.IdempotencyKey, c.DeduplicationKey, c.TaskID, c.RunAt, c.TenantID)
+	}
+	return out
 }

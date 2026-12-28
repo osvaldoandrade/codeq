@@ -14,11 +14,15 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
+	"testing"
 	"time"
+
+	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 )
 
 // What the workload sends.
@@ -277,8 +281,12 @@ type createSpec struct {
 	Timeout time.Duration
 }
 
-// Create sends one POST /tasks and records it.
-func (a *api) Create(client, node string, spec createSpec) Op {
+// repeats reports whether the create says which task it is about, so that a client may
+// send it again whatever became of it.
+func (spec createSpec) repeats() bool { return spec.TaskID != "" || spec.IdemKey != "" }
+
+// body is the create as the server reads it.
+func (spec createSpec) body() map[string]any {
 	attempts := maxAttempts
 	if spec.Poison {
 		attempts = poisonAttempts
@@ -300,17 +308,92 @@ func (a *api) Create(client, node string, spec createSpec) Op {
 			body[field] = value
 		}
 	}
-	op := a.begin(Op{
+	return body
+}
+
+// op is the create in the history, before it is sent.
+func (spec createSpec) op(client, node string) Op {
+	return Op{
 		Kind: KindCreate, Client: client, Node: node,
 		Logical: spec.Logical, Command: spec.Command, TaskID: spec.TaskID, IdemKey: spec.IdemKey, DedupKey: spec.DedupKey,
-	})
-	timeout := spec.Timeout
-	if timeout == 0 {
-		timeout = requestTimeout
 	}
-	ans := a.send(node, http.MethodPost, "/v1/codeq/tasks", producerToken, body, timeout)
+}
+
+// Create sends one POST /tasks and records it.
+func (a *api) Create(client, node string, spec createSpec) Op {
+	op := a.begin(spec.op(client, node))
+	ans := a.send(node, http.MethodPost, "/v1/codeq/tasks", producerToken, spec.body(), cmp.Or(spec.Timeout, requestTimeout))
 	op.Task = decodeTask(&ans)
 	return a.record(op, ans)
+}
+
+// CreateBatch sends one POST /tasks/batch and records each create of it by itself.
+func (a *api) CreateBatch(client, node string, specs []createSpec) []Op {
+	bodies := make([]any, len(specs))
+	for i, spec := range specs {
+		bodies[i] = spec.body()
+	}
+	sent := a.begin(Op{}).Start
+	answers := itemAnswers(a.send(node, http.MethodPost, "/v1/codeq/tasks/batch", producerToken, map[string]any{"tasks": bodies}, requestTimeout), len(specs))
+	ops := make([]Op, len(specs))
+	for i, spec := range specs {
+		op := spec.op(client, node)
+		op.Batched, op.Start, op.Task = true, sent, decodeTask(&answers[i])
+		ops[i] = a.record(op, answers[i])
+	}
+	return ops
+}
+
+// itemAnswers returns what a batch of n creates says of each, as the answer to a create
+// that came alone. A batch that is refused as a whole says the same of all.
+func itemAnswers(whole answer, n int) []answer {
+	answers := slices.Repeat([]answer{whole}, n)
+	if whole.outcome() != Ack {
+		return answers
+	}
+	var body struct {
+		Results []json.RawMessage `json:"results"`
+	}
+	if err := json.Unmarshal(whole.body, &body); err != nil || len(body.Results) != n {
+		whole.err = fmt.Errorf("status %d with a body that is not the outcome of %d creates: %.80q", whole.status, n, whole.body)
+		return slices.Repeat([]answer{whole}, n)
+	}
+	for i, raw := range body.Results {
+		var item struct {
+			Task  json.RawMessage `json:"task"`
+			Error string          `json:"error"`
+		}
+		answers[i].err = json.Unmarshal(raw, &item)
+		answers[i].body = item.Task
+		if item.Error != "" {
+			answers[i].status, answers[i].body = apierror.Status(item.Error), raw
+		}
+	}
+	return answers
+}
+
+func TestItemAnswers(t *testing.T) {
+	const task, noLeader = `{"task":{"id":"a"}}`, `{"error":"leader_unavailable","message":"repeat it"}`
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+		want   []Outcome
+	}{
+		"each create has its own":                 {200, `{"results":[` + task + `,` + noLeader + `,{"error":"outcome_unknown"},{"error":"task_id_conflict"}]}`, []Outcome{Ack, NotWritten, Unknown, Rejected}},
+		"no leader took the batch":                {503, noLeader, []Outcome{NotWritten, NotWritten}},
+		"an answer for another number of creates": {200, `{"results":[` + task + `]}`, []Outcome{Unknown, Unknown}},
+	} {
+		var got []Outcome
+		for _, ans := range itemAnswers(answer{status: tc.status, body: []byte(tc.body)}, len(tc.want)) {
+			if task := decodeTask(&ans); (task != nil) != (ans.outcome() == Ack) {
+				t.Errorf("%s: %s with the task %v", name, ans.outcome(), task)
+			}
+			got = append(got, ans.outcome())
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
 }
 
 // decodeTask returns the task of a 2xx answer. An acknowledgement whose

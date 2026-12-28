@@ -142,6 +142,9 @@ func TestTheLeaderGetsABatchWithARefusedItem(t *testing.T) {
 	app := newReplicatedApp(t)
 	const good, bad = "c", "a/b"
 	create := func(command string) any { return map[string]any{keyCommand: command, keyPayload: 1} }
+	// A create whose task an earlier one of the batch makes waits for the commit of
+	// that one, and the creates after it have another commit.
+	named := func(id string) any { return map[string]any{keyCommand: good, keyPayload: 1, fwdTaskID: id} }
 	result := app.writes[batchResults].body.(map[string]any)[keyResults].([]any)[0]
 	refused := map[string]any{fwdTaskID: result.(map[string]any)[fwdTaskID], keyStatus: statusCancelled}
 	noLeader := &raft.ApplyError{Code: domain.ErrLeaderUnavailable, Cause: raft.ErrNotLeader}
@@ -157,9 +160,12 @@ func TestTheLeaderGetsABatchWithARefusedItem(t *testing.T) {
 	}{
 		{"a create refused, then no leader", batchCreates, keyTasks, []any{create(bad), create(good), create(good)}, failingRaft{err: noLeader}, "leader_unavailable"},
 		{"no leader, then a create refused", batchCreates, keyTasks, []any{create(good), create(bad)}, failingRaft{err: noLeader}, "leader_unavailable"},
-		{"a create stored, then no leader", batchCreates, keyTasks, []any{create(good), create(bad), create(good)}, failingRaft{err: noLeader, store: app.store, takes: 1}, "[ invalid_request leader_unavailable]"},
-		{"a create with an unknown outcome, then no leader", batchCreates, keyTasks, []any{create(good), create(bad), create(good)}, failingRaft{err: unknown}, "[outcome_unknown invalid_request leader_unavailable]"},
-		{"a create that failed, then no leader", batchCreates, keyTasks, []any{create(good), create(good)}, failingRaft{err: errors.New("input/output error")}, "[internal leader_unavailable]"},
+		{"creates that are stored", batchCreates, keyTasks, []any{create(good), create(bad), create(good)}, failingRaft{store: app.store, takes: 1}, "[ invalid_request ]"},
+		{"creates with an unknown outcome", batchCreates, keyTasks, []any{create(good), create(bad), create(good)}, failingRaft{err: unknown}, "[outcome_unknown invalid_request outcome_unknown]"},
+		{"creates that failed", batchCreates, keyTasks, []any{create(good), create(good)}, failingRaft{err: errors.New("input/output error")}, "[internal internal]"},
+		{"a create stored, then no leader", batchCreates, keyTasks, []any{named("one"), create(bad), named("one"), create(good)}, failingRaft{err: noLeader, store: app.store, takes: 1}, "[ invalid_request  leader_unavailable]"},
+		{"a create with an unknown outcome, then no leader", batchCreates, keyTasks, []any{named("two"), create(bad), named("two"), create(good)}, failingRaft{err: unknown}, "[outcome_unknown invalid_request leader_unavailable leader_unavailable]"},
+		{"a create that failed, then no leader", batchCreates, keyTasks, []any{named("three"), named("three")}, failingRaft{err: errors.New("input/output error")}, "[internal leader_unavailable]"},
 		{"a result refused, then no leader", batchResults, keyResults, []any{refused, result}, failingRaft{err: noLeader}, "leader_unavailable"},
 		{"no leader, then a result refused", batchResults, keyResults, []any{result, refused}, failingRaft{err: noLeader}, "leader_unavailable"},
 		{"a result refused, then an unknown outcome", batchResults, keyResults, []any{refused, result}, failingRaft{err: unknown}, "outcome_unknown"},

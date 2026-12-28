@@ -57,7 +57,9 @@ windows that only exist while a message is on its way.
 - Two producers create tasks on any node. Half of the creates carry a
   client-chosen `taskId`, some an `idempotencyKey`; both kinds are sent again
   while the outcome is unknown, and one in four once more after it was
-  acknowledged. Some creates come in pairs that share a `deduplicationKey`.
+  acknowledged. Some creates come in pairs that share a `deduplicationKey`, and
+  some in batches of two to eight, with creates of all these kinds. The checker holds
+  each create of a batch to the same rules as one that comes alone.
   A few tasks are "poison": workers always nack them, so they must end in the
   dead-letter queue.
 - Three more producers create tasks of the same kinds and cancel each of them

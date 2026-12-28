@@ -281,8 +281,8 @@ func TestNewValidatesRequiredFields(t *testing.T) {
 }
 
 // TestProduceBatch_HappyPath drives the Phase 6 / Q3 batch path
-// end-to-end: 16 CreateTasks in one CreateTaskBatch, server fans out
-// in parallel, replies with one CreateAckBatch. All results must come
+// end-to-end: 16 CreateTasks in one CreateTaskBatch, the server creates
+// them together and replies with one CreateAckBatch. All results must come
 // back with non-empty task ids and no error.
 func TestProduceBatch_HappyPath(t *testing.T) {
 	f := newFixture(t)

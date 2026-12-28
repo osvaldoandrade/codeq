@@ -78,15 +78,15 @@ func (s *liveStream) Recv() (*producerpb.ProducerEvent, error) {
 	}
 }
 
-func boundedServer(creator TaskCreator) *Server {
+func boundedServer(creator singleCreator) *Server {
 	claims := &auth.Claims{Subject: "p", EventTypes: []string{"*"}, Raw: map[string]any{"tenantId": "tenant-a"}}
-	return New(creator, tokenValidator{"tok": claims}, nil)
+	return New(oneByOne{creator}, tokenValidator{"tok": claims}, nil)
 }
 
 // openLiveStream runs Stream for an authenticated producer, in the bubble of t,
 // and sends ev so many times. Then the producer closes its side. ended receives
 // what Stream returned.
-func openLiveStream(t *testing.T, creator TaskCreator, ev *producerpb.ProducerEvent, times int) (stream *liveStream, hangUp context.CancelFunc, ended <-chan error) {
+func openLiveStream(t *testing.T, creator singleCreator, ev *producerpb.ProducerEvent, times int) (stream *liveStream, hangUp context.CancelFunc, ended <-chan error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	stream = &liveStream{ctx: ctx, in: make(chan *producerpb.ProducerEvent), sent: make(chan *producerpb.ServerEvent)}

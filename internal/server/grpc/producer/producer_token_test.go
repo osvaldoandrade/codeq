@@ -67,7 +67,7 @@ func TestTokensWithAContractOfTheirOwnOpenNoStream(t *testing.T) {
 				{Event: &producerpb.ProducerEvent_Create{Create: &producerpb.CreateTask{Seq: 1, Command: "render", Payload: []byte(`1`)}}},
 			}}
 			before := bindingDenials(t)
-			err := New(created, tokenValidator{"tok": tc.claims}, nil).Stream(stream)
+			err := New(oneByOne{created}, tokenValidator{"tok": tc.claims}, nil).Stream(stream)
 			if got := bindingDenials(t) - before; got != tc.denials {
 				t.Errorf("%v refusals counted as a binding's, want %v", got, tc.denials)
 			}

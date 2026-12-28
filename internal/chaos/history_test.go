@@ -110,8 +110,8 @@ func TestTask_SameComparesInstantsNotZones(t *testing.T) {
 
 func TestSummarize(t *testing.T) {
 	ops := []Op{
-		{Kind: KindCreate, Outcome: Ack},
-		{Kind: KindCreate, Outcome: Unknown, Status: 504, Error: "outcome_unknown"},
+		{Kind: KindCreate, Outcome: Ack, Task: &Task{}, Batched: true},
+		{Kind: KindCreate, Outcome: Unknown, Status: 504, Error: "outcome_unknown", Batched: true},
 		{Kind: KindCreate, Outcome: Unknown, Status: 504, Error: "outcome_unknown"},
 		{Kind: KindCreate, Outcome: Unknown, Error: "timeout"},
 		{Kind: KindCreate, Outcome: NotWritten, Status: 503, Error: "leader_unavailable"},
@@ -123,7 +123,7 @@ func TestSummarize(t *testing.T) {
 		t.Fatalf("Summarize = %+v", tally)
 	}
 	text := tally.String()
-	for _, want := range []string{"faults injected: 1", "create   ack 1, rejected 0, not written 1, unknown 3", "result   ack 0, rejected 1, not written 0, unknown 0", "2 x create 504 outcome_unknown"} {
+	for _, want := range []string{"faults injected: 1", "create   ack 1, rejected 0, not written 1, unknown 3", "result   ack 0, rejected 1, not written 0, unknown 0", "2 x create 504 outcome_unknown", "acknowledged in a batch: 1\n"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("summary lacks %q:\n%s", want, text)
 		}

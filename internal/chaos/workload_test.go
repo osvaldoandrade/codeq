@@ -205,10 +205,10 @@ func pause(stop <-chan struct{}, d time.Duration) bool {
 
 // produce creates tasks until told to stop. Half of the creates name their
 // task, some carry an idempotency key, some come in pairs that share a
-// deduplication key, and the rest are plain. A create that names its task
-// or carries an idempotency key is sent again until it is acknowledged or
-// rejected, and one in four is sent once more after that, as a client
-// behind a retrying proxy would: the server must answer every copy with the
+// deduplication key, some come together in a batch, and the rest are plain. A
+// create that names its task or carries an idempotency key is sent again until it
+// is acknowledged or rejected, and one in four is sent once more after that, as a
+// client behind a retrying proxy would: the server must answer every copy with the
 // one task of the create.
 func (w *workload) produce(p int, api *api) {
 	defer w.producing.Done()
@@ -227,6 +227,8 @@ func (w *workload) produce(p int, api *api) {
 			key := fmt.Sprintf("k%d", rng.IntN(dedupKeys))
 			createOnce(api, client, pick, createSpec{Logical: logical, Command: commandDedup, DedupKey: key})
 			createOnce(api, client, pick, createSpec{Logical: logical + "b", Command: commandDedup, DedupKey: key})
+		case roll < 92:
+			w.createTogether(api, client, pick, rng, logical)
 		default:
 			createOnce(api, client, pick, createSpec{Logical: logical, Command: commandMain, Poison: poison})
 		}
@@ -251,6 +253,42 @@ func createOnce(api *api, client string, pick *picker, spec createSpec) Op {
 func (w *workload) createRetrying(api *api, client string, pick *picker, rng *rand.Rand, spec createSpec) {
 	send := func(node string) Op { return api.Create(client, node, spec) }
 	if w.untilAnswered(pick, rng, send).Outcome == Ack {
+		w.maybeOnceMore(pick, rng, send)
+	}
+}
+
+// createTogether sends creates of all these kinds in one batch. The ones that a client
+// may repeat are sent again, as a batch, until each of them has its answer, and now and
+// then once more.
+func (w *workload) createTogether(api *api, client string, pick *picker, rng *rand.Rand, logical string) {
+	key := fmt.Sprintf("k%d", rng.IntN(dedupKeys))
+	batch, repeated := make([]createSpec, 2+rng.IntN(7)), []createSpec(nil)
+	for i := range batch {
+		spec := createSpec{Logical: fmt.Sprintf("%s-%d", logical, i), Command: commandMain}
+		switch rng.IntN(4) {
+		case 0:
+			spec.TaskID = "t-" + spec.Logical
+		case 1:
+			spec.IdemKey = "i-" + spec.Logical
+		case 2:
+			spec.Command, spec.DedupKey = commandDedup, key
+		}
+		if batch[i] = spec; spec.repeats() {
+			repeated = append(repeated, spec)
+		}
+	}
+	send := func(node string) Op {
+		open, last := []createSpec(nil), Op{Outcome: Ack}
+		for i, op := range api.CreateBatch(client, node, batch) {
+			if op.Outcome.Again() && batch[i].repeats() {
+				open, last = append(open, batch[i]), op
+			}
+		}
+		batch = open
+		return last
+	}
+	w.untilAnswered(pick, rng, send)
+	if batch = repeated; len(batch) > 0 {
 		w.maybeOnceMore(pick, rng, send)
 	}
 }
@@ -379,7 +417,7 @@ func unwanted(rng *rand.Rand, logical string) createSpec {
 func (w *workload) createUnwanted(api *api, client string, pick *picker, rng *rand.Rand, spec createSpec) string {
 	send := func(node string) Op { return api.Create(client, node, spec) }
 	var op Op
-	if spec.TaskID != "" || spec.IdemKey != "" {
+	if spec.repeats() {
 		op = w.untilAnswered(pick, rng, send)
 	} else {
 		op = createOnce(api, client, pick, spec)
