@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	pebbledb "github.com/cockroachdb/pebble"
+
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
@@ -243,10 +245,11 @@ var (
 	}}
 )
 
-// retention returns the retention entries of a task.
+// retention returns the retention entries of a task, also while the state of the
+// store is being replaced.
 func (f *changeFixture) retention(id string) [][]byte {
 	lower, upper := PrefixTTL()
-	it, err := f.db.Iter(lower, upper)
+	it, err := f.db.Raw().NewIter(&pebbledb.IterOptions{LowerBound: lower, UpperBound: upper})
 	if err != nil {
 		panic(err)
 	}

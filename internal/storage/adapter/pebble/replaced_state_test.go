@@ -26,6 +26,7 @@ type watchedState struct {
 }
 
 func (r watchedState) View() (uint64, error) { return r.view(r.looks.Add(1)) }
+func (watchedState) DurableWrites() bool     { return true }
 
 // While a snapshot replaces the state of a shard, its store has nothing in it, or a
 // part. No read takes that for the state, also not one that was under way before.

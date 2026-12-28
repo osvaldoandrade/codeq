@@ -18,6 +18,7 @@ import (
 	"time"
 
 	pebbledb "github.com/cockroachdb/pebble"
+	"github.com/cockroachdb/pebble/vfs"
 
 	"github.com/osvaldoandrade/codeq/internal/core/callback"
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
@@ -52,7 +53,14 @@ type endingFixture struct {
 
 func newEndingFixture(t *testing.T, outbox bool) *endingFixture {
 	t.Helper()
-	db := openAbsoluteDB(t)
+	// A task with an absolute deadline needs a store that syncs. This one syncs to the
+	// memory, because the tests of the endings open hundreds.
+	db, err := Open(Options{Path: "store", FS: vfs.NewMem(), FsyncOnCommit: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	prepareAbsolute(db)
 	f := &endingFixture{changeFixture: changeFixtureOn(t, db), outbox: NewOutbox(db), callers: map[string]bool{}}
 	f.webhook = endingHook
 	db.expiryNow = f.repo.clock
@@ -882,6 +890,121 @@ func TestOneEndingCommittedTwice(t *testing.T) {
 	}
 	if n := outboxKeys(t, f.db); n != 0 {
 		t.Fatalf("%d keys are left", n)
+	}
+}
+
+// TestAReadThatFailsHidesNoEnd: a snapshot replaces the state while the node reads
+// it, whichever read that is. Whoever tries again finds the task as it was, or it has
+// ended and its producer hears of it.
+func TestAReadThatFailsHidesNoEnd(t *testing.T) {
+	t.Parallel()
+	for _, ending := range endings {
+		t.Run(ending.name, func(t *testing.T) {
+			t.Parallel()
+			for n, failed := int64(1), true; failed && !t.Failed(); n++ {
+				f := newEndingFixture(t, true)
+				task := ending.from(t, f)
+				before, ended := f.stored(t, task.ID), changed{id: task.ID, cmd: task.Command}
+				heal := failLook(n, f.db)
+				first := ending.end(f.changeFixture, ended)
+				if failed = heal(); first != nil && !errors.Is(first, domain.ErrLeaderUnavailable) {
+					t.Errorf("read %d fails: %v", n, first)
+				}
+				// A sweep only logs that it has failed. A result is refused when the first
+				// one counts.
+				if again := ending.end(f.changeFixture, ended); first != nil && again != nil {
+					t.Errorf("once more after read %d has failed: %v", n, again)
+				}
+				// One that did not get into a commit may be announced all the same: then
+				// somebody looks for it and finds nothing.
+				if n := len(f.noted); n > 1 {
+					f.noted = f.noted[n-1:]
+				}
+				if ending.want != "" {
+					f.expectEvent(t, before, ending.want, ending.failure, ending.result)
+				} else if outboxKeys(t, f.db) != 0 {
+					t.Errorf("after read %d has failed the producer hears of %+v", n, pendingOf(t, f.outbox))
+				}
+				if len(f.reported) != 0 {
+					t.Errorf("after read %d has failed the store leaves %+v to somebody else", n, f.reported)
+				}
+				if t.Failed() {
+					t.Logf("read %d has failed", n)
+				}
+			}
+		})
+	}
+}
+
+// TestAReadThatFailsLosesNoCallback: what happens to a callback after the end of its
+// task leaves the same behind, also when a read fails first.
+func TestAReadThatFailsLosesNoCallback(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		givenUp bool
+		run     func(f *endingFixture, d, tried callback.Delivery) error
+	}{
+		"it is read": {false, func(f *endingFixture, _, _ callback.Delivery) error {
+			_, err := readPending(f.outbox)
+			return err
+		}},
+		"it arrives": {false, func(f *endingFixture, d, _ callback.Delivery) error {
+			_, err := f.outbox.Delivered(ctx, d)
+			return err
+		}},
+		"it does not arrive": {false, func(f *endingFixture, d, tried callback.Delivery) error {
+			_, err := f.outbox.Postpone(ctx, d, tried)
+			return err
+		}},
+		"it is given up": {false, func(f *endingFixture, d, tried callback.Delivery) error {
+			_, _, err := f.outbox.GiveUp(ctx, d, tried)
+			return err
+		}},
+		"it is sent again": {true, func(f *endingFixture, d, _ callback.Delivery) error {
+			return f.outbox.Redeliver(ctx, countTenant, d.ID)
+		}},
+		"its task is deleted": {true, func(f *endingFixture, d, _ callback.Delivery) error {
+			return deleteIt.run(f.changeFixture, changed{d.TaskID, d.Command})
+		}},
+		"its task is past the deadline": {true, func(f *endingFixture, _, _ callback.Delivery) error {
+			return pastDeadline(sweepDeadlines)(f.changeFixture, changed{})
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var want []string // what is left when no read fails, which is the first run
+			for n, failed := int64(0), true; failed || n == 1; n++ {
+				f := newEndingFixture(t, true)
+				task := inHand(absoluteTestTopic)(t, f)
+				if err := failIt.run(f.changeFixture, changed{task.ID, task.Command}); err != nil {
+					t.Fatal(err)
+				}
+				d := pendingOf(t, f.outbox)[0].Delivery
+				tried := d
+				tried.Attempts++
+				tried.DueAt = d.DueAt.Add(time.Minute)
+				if tc.givenUp {
+					if _, kept, err := f.outbox.GiveUp(ctx, d, tried); err != nil || !kept {
+						t.Fatalf("give up: %v, %v", kept, err)
+					}
+				}
+				heal := failLook(n, f.db)
+				first := tc.run(f, d, tried)
+				failed = heal()
+				if again := tc.run(f, d, tried); first != nil && (again != nil || !errors.Is(first, domain.ErrLeaderUnavailable)) {
+					t.Errorf("read %d fails: %v, and once more: %v", n, first, again)
+				}
+				left := takeCallbacks(t, f.db)
+				if n == 0 {
+					want = left
+				}
+				if !slices.Equal(left, want) {
+					t.Errorf("after read %d has failed there is %q, want %q", n, left, want)
+				}
+			}
+			t.Logf("left is %q", want)
+		})
 	}
 }
 

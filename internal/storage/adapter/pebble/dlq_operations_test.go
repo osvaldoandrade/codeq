@@ -465,6 +465,7 @@ type switchReplicator struct {
 
 func (s *switchReplicator) IsLeader() bool         { return true }
 func (s *switchReplicator) LeaderHTTPAddr() string { return "" }
+func (s *switchReplicator) DurableWrites() bool    { return true }
 func (s *switchReplicator) Replicate(repr []byte) error {
 	if s.fail.Load() {
 		return errRefused
