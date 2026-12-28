@@ -177,6 +177,7 @@ make fmt
 | `make test-chaos` | Fault injection on three-node clusters of real server processes; see [docs/resilience.md](docs/resilience.md). |
 | `make test-upgrade` | An upgrade from the previous release, node by node, and a rollback, under load; see [docs/upgrading.md](docs/upgrading.md#what-is-tested). Needs the release tags (`git fetch --tags`). |
 | `make test-npm` | The script that the npm package installs codeQ with. Needs Node.js. |
+| `make proto-breaking` | The `.proto` files next to those of the last release: see [Changing the gRPC API](#changing-the-grpc-api). Needs the release tags. |
 | `make lint-workflows` | actionlint and shellcheck over the workflows, `install.sh` and `scripts/`. Needs [shellcheck](https://www.shellcheck.net). |
 | `make lint-helm` | `helm lint` and `helm template` of the chart with each of its value files. Needs helm. |
 | `make test-helm` | The Helm chart in a Kubernetes cluster that it makes with kind and removes again: a three-node cluster through an upgrade, one that was installed with the chart and the image of the last release, another one from plaintext to TLS, and the move from the last chart with a Deployment and back. Needs Docker, helm, kubectl, the network and the release tags; never uses your kubeconfig. |
@@ -275,6 +276,22 @@ schema of an answer with `additionalProperties: false`, because a later release
 may add fields. The tests report a field that is not described. Say in words what
 the server does without a field: generators of clients take one with a `default`
 for a field that every request has to send.
+
+### Changing the gRPC API
+
+The `.proto` files under `api/proto` are the contract of the two streams. A release
+adds messages and fields to them. It does not remove, rename or change one that the
+last release has, because the clients have generated code from it. For something new:
+
+1. Describe it in the `.proto` file, for a person who writes a client and has not read
+   the code, and run `make proto`.
+2. Run `go test ./internal/server/grpc/...`. It names an event of a client that the
+   server or the tests do not know, and an operation or a field of the HTTP API that the
+   streams do not have.
+3. Run `make proto-breaking`, which compares the files with those of the last release.
+
+`pkg/api/workerpb` and `pkg/api/producerpb` have the names from before v0.9.0. They get
+nothing new, and the release after v0.9.0 removes them.
 
 ### Manual Testing
 
@@ -427,7 +444,8 @@ The **CI** workflow runs on every pull request to `main` or to a release branch,
 and on every commit of both:
 
 - **build**, **test**, **lint**, **coverage**, **vulncheck** and **gosec** are
-  `make ci`, with the end-to-end tests of `make test-integration`;
+  `make ci`, with the end-to-end tests of `make test-integration`, `make proto-check`
+  and `make proto-breaking`;
 - **chaos** and **upgrade** are `make test-chaos` and `make test-upgrade`;
 - **scripts** is `make lint-workflows` and `make test-alerts`, and **npm** is
   `make test-npm`;
