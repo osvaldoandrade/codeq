@@ -48,7 +48,7 @@ type memberCluster struct {
 // be changed.
 func newMemberCluster(t *testing.T, shards int, every func(*config.Config)) *memberCluster {
 	t.Helper()
-	return newMemberClusterAt(t, clusterversion.ClusterMembers.Since(), shards, every)
+	return newMemberClusterAt(t, clusterversion.Build().Max, shards, every)
 }
 
 // newMemberClusterAt waits until the cluster is at another version instead.
