@@ -215,6 +215,7 @@ refused like any other create.
 | A page of the list of the queues | 500 queues | `400 invalid_request` |
 | What a listing with a `metadata` filter reads | The page ends after 5,000 tasks, however few of them match, and has a `nextCursor` | none |
 | What a listing of `completed`, `failed` or `cancelled` tasks looks at | The page ends after 10,000 finished tasks of a shard, however few of them have that status, and has a `nextCursor` | none |
+| A page of the [topics](../README.md#list-the-topics) or the [schedules](schedules.md#list-the-schedules) of a tenant | 500 topics or schedules | `400 invalid_request` |
 | A page of the [audit trail](audit.md) | 500 records | `400 invalid_request` |
 | What a listing of the audit trail reads with a filter for the action, the actor or the target | The page ends after 5,000 records, however few of them match, and has a `nextCursor` | none |
 | A requeue of a dead-letter queue | 1000 tasks per call | `400 invalid_request` |
