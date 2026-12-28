@@ -65,7 +65,12 @@ func (b *Backup) Manifest() archive.Manifest { return b.manifest }
 // was sent, and whether that was all.
 func (b *Backup) Send(ctx context.Context, w io.Writer) error {
 	log := b.service.opts.Logger.With("clusterId", b.manifest.ClusterID)
-	out := &checkedWriter{w: w, check: func() error { return errors.Join(ctx.Err(), b.service.interrupted()) }}
+	out := &checkedWriter{w: w, check: func() error {
+		if err := b.service.interrupted(); err != nil {
+			return err
+		}
+		return ctx.Err()
+	}}
 	sent, err := archive.Write(out, b.manifest, b.sendShard)
 	took := b.service.opts.Now().Sub(b.began)
 	entry := audit.FromContext(ctx)
@@ -126,7 +131,9 @@ func (c *checkedWriter) Write(p []byte) (int, error) {
 		sent += n
 		c.written += int64(n)
 		if err != nil {
-			return sent, err
+			// The end of the backup also fails a write that waits for the client, and
+			// is what the log should name then.
+			return sent, errors.Join(c.check(), err)
 		}
 	}
 	return sent, nil

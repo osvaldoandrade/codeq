@@ -3,6 +3,8 @@
 package download
 
 import (
+	"context"
+	"io"
 	"net/http"
 	"time"
 )
@@ -11,31 +13,52 @@ import (
 // only slow reads something in that time.
 const Idle = time.Minute
 
-// Writer writes the body of a response.
-type Writer struct {
+// Send lets write send the body of w. The client may pause for idle: a write to
+// out fails when the client has not made room for it within that time, so each
+// should be small. When ctx ends the body does too, also in the middle of a write.
+//
+// After an error the client sees that the body is not whole. The status is long
+// sent, so the only way to say it is to end the connection, or the stream of
+// HTTP/2, before the end of the body. The handler returns after it.
+func Send(ctx context.Context, w http.ResponseWriter, idle time.Duration, write func(out io.Writer) error) error {
+	out := &writer{ctx: ctx, w: w, conn: http.NewResponseController(w), idle: idle}
+	done := make(chan struct{})
+	release := context.AfterFunc(ctx, func() {
+		defer close(done)
+		out.breakOff()
+	})
+	defer func() {
+		// Nobody may use w after the handler has returned: the connection is for the
+		// next request then, and a stream of HTTP/2 is gone.
+		if !release() {
+			<-done
+		}
+	}()
+	err := write(out)
+	if err != nil {
+		out.breakOff()
+	}
+	return err
+}
+
+type writer struct {
+	ctx  context.Context
 	w    http.ResponseWriter
 	conn *http.ResponseController
 	idle time.Duration
 }
 
-// NewWriter returns a Writer for w whose client may pause for idle.
-func NewWriter(w http.ResponseWriter, idle time.Duration) *Writer {
-	return &Writer{w: w, conn: http.NewResponseController(w), idle: idle}
-}
-
-// Write sends p. It fails when the client has not made room for p within the
-// time it may pause, so p should be small.
-func (w *Writer) Write(p []byte) (int, error) {
+func (w *writer) Write(p []byte) (int, error) {
 	if err := w.conn.SetWriteDeadline(time.Now().Add(w.idle)); err != nil {
+		return 0, err
+	}
+	// Behind the deadline, which may have replaced the one of breakOff.
+	if err := w.ctx.Err(); err != nil {
 		return 0, err
 	}
 	return w.w.Write(p)
 }
 
-// Break makes the client see that the body is not whole. The status is long
-// sent, so the only way to say it is to end the connection, or the stream of
-// HTTP/2, before the end of the body. The handler returns after it.
-func (w *Writer) Break() {
-	// Nothing written from now on goes out, the end of the body included.
-	_ = w.conn.SetWriteDeadline(time.Unix(1, 0))
-}
+// breakOff keeps everything back that is written from now on, the end of the body
+// included, and fails a write that waits for the client.
+func (w *writer) breakOff() { _ = w.conn.SetWriteDeadline(time.Unix(1, 0)) }

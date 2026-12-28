@@ -85,6 +85,9 @@ too.
   store is.
 - **One at a time.** A second request to a node is answered `409` with the code
   `backup_in_progress`.
+- **A stop does not wait for it.** A node that is stopped ends the backup that it
+  sends, or passes on from the leader. The command then fails and leaves no file:
+  repeat it.
 
 ### Which node takes it
 

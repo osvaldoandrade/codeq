@@ -127,12 +127,10 @@ func relayBody(c *gin.Context, st *requestState, body io.Reader) error {
 		_, err := io.Copy(c.Writer, body)
 		return err
 	}
-	out := download.NewWriter(c.Writer, st.idle)
-	_, err := io.CopyBuffer(out, &patientReader{r: body, limit: st.limit, idle: st.idle}, make([]byte, streamBuffer))
-	if err != nil {
-		out.Break()
-	}
-	return err
+	return download.Send(c.Request.Context(), c.Writer, st.idle, func(out io.Writer) error {
+		_, err := io.CopyBuffer(out, &patientReader{r: body, limit: st.limit, idle: st.idle}, make([]byte, streamBuffer))
+		return err
+	})
 }
 
 // patientReader gives the leader idle for every read. Between two reads the

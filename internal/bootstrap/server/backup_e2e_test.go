@@ -393,6 +393,34 @@ func TestABackupNobodyReads(t *testing.T) {
 	}
 }
 
+// A backup goes on for as long as its client reads, and a node that stops waits for the
+// requests in flight. So it ends the backup, also one that it only passes on, while the
+// client reads nothing. The client sees that it did not get all of it.
+func TestANodeThatStopsEndsTheBackup(t *testing.T) {
+	_, leader, follower := newLedCluster(t, 1)
+	fill(t, leader, 40<<20)
+	for _, tc := range []struct {
+		name  string
+		asked *versionNode
+	}{{"that it passes on", follower}, {"that it takes", leader}} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := askForBackup(t, tc.asked)
+			if _, err := io.ReadFull(resp.body, make([]byte, 1<<20)); resp.status != http.StatusOK || err != nil {
+				t.Fatalf("the backup begins with %d and %v", resp.status, err)
+			}
+			tc.asked.app.EndDownloads()
+			wait.Until(t, wait.DefaultTimeout, "the end of the backup", func() bool {
+				last := backupRecords(t, leader)[0]
+				return last.RequestID == resp.requestID && last.Outcome == audit.Partial
+			})
+			if n, err := io.Copy(io.Discard, resp.body); err == nil {
+				t.Fatalf("the client read %d bytes more and saw the end", n)
+			}
+		})
+	}
+	refusedBackup(t, leader, domain.ErrLeaderUnavailable)
+}
+
 // While a cluster is held at the version of the release before, the leader of that
 // release would not know the request. So nobody passes it on, and the answer names
 // the leader, which takes the backup. The state in it is of that version, and stays so

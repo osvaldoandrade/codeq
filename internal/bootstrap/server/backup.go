@@ -17,28 +17,25 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/storage/statecopy"
 )
 
-// startBackups returns the service that copies the stores of this node. announce
-// puts a backup on record before it is sent. The stores close only after the last
-// backup has ended.
-func (rt *pebbleRuntime) startBackups(announce func(context.Context) error) *backupapp.Service {
+// startBackups returns the service that copies the stores of this node until ctx
+// ends. announce puts a backup on record before it is sent. The stores close only
+// after the last backup has ended.
+func (rt *pebbleRuntime) startBackups(ctx context.Context, announce func(context.Context) error) *backupapp.Service {
 	shards := make([]backupapp.Shard, len(rt.dbs))
 	for i, db := range rt.dbs {
 		shards[i] = backupShard{store: db, group: rt.raftNodes[i]}
 	}
 	build := buildinfo.Get()
-	var service *backupapp.Service
-	rt.background(func(ctx context.Context) (wait func()) {
-		service = backupapp.NewService(ctx, backupapp.Options{
-			Shards:     shards,
-			CreatedBy:  archive.Build{Version: build.Version, Commit: build.Commit},
-			DataFormat: datadir.FormatVersion,
-			Announce:   announce,
-			Everywhere: func() bool { return rt.gate.Enabled(clusterversion.ClusterBackup) },
-			VolumeFull: rt.guard.Blocked,
-			Logger:     rt.logger,
-		})
-		return service.Wait
+	service := backupapp.NewService(ctx, backupapp.Options{
+		Shards:     shards,
+		CreatedBy:  archive.Build{Version: build.Version, Commit: build.Commit},
+		DataFormat: datadir.FormatVersion,
+		Announce:   announce,
+		Everywhere: func() bool { return rt.gate.Enabled(clusterversion.ClusterBackup) },
+		VolumeFull: rt.guard.Blocked,
+		Logger:     rt.logger,
 	})
+	rt.background(func(context.Context) (wait func()) { return service.Wait })
 	return service
 }
 

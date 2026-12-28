@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -285,6 +286,7 @@ func TestABackupThatCannotBeginLeavesNothingBehind(t *testing.T) {
 type stepWriter struct {
 	after int
 	then  func()
+	err   error // of the write that then runs in
 }
 
 func (w *stepWriter) Write(p []byte) (int, error) {
@@ -292,19 +294,22 @@ func (w *stepWriter) Write(p []byte) (int, error) {
 	if w.after <= 0 && w.then != nil {
 		w.then()
 		w.then = nil
+		return len(p), w.err
 	}
 	return len(p), nil
 }
 
 func TestABackupEndsEarly(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		then func(f *fixture, client context.CancelFunc)
-		want error
+		name  string
+		then  func(f *fixture, client context.CancelFunc)
+		write error
+		want  error
 	}{
-		{"when its client leaves", func(_ *fixture, client context.CancelFunc) { client() }, context.Canceled},
-		{"when the server stops", func(f *fixture, _ context.CancelFunc) { f.stop() }, domain.ErrLeaderUnavailable},
-		{"when the volume fills up", func(f *fixture, _ context.CancelFunc) { f.full = true }, domain.ErrStorageCapacity},
+		{"when its client leaves", func(_ *fixture, client context.CancelFunc) { client() }, nil, context.Canceled},
+		{"when the server stops", func(f *fixture, _ context.CancelFunc) { f.stop() }, nil, domain.ErrLeaderUnavailable},
+		{"when the server stops and the client reads nothing", func(f *fixture, _ context.CancelFunc) { f.stop() }, os.ErrDeadlineExceeded, domain.ErrLeaderUnavailable},
+		{"when the volume fills up", func(f *fixture, _ context.CancelFunc) { f.full = true }, nil, domain.ErrStorageCapacity},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, 3_000)
@@ -313,7 +318,7 @@ func TestABackupEndsEarly(t *testing.T) {
 			audited, outcome := onRecord()
 			ctx, client := context.WithCancel(audited)
 			defer client()
-			w := &stepWriter{after: 1 << 20, then: func() { tc.then(f, client) }}
+			w := &stepWriter{after: 1 << 20, then: func() { tc.then(f, client) }, err: tc.write}
 			if err := b.Send(ctx, w); !errors.Is(err, tc.want) {
 				t.Fatalf("Send = %v, want %v", err, tc.want)
 			}

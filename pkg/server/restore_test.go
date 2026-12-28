@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -33,8 +34,8 @@ func inDirectory(t *testing.T, path string, shards int) *config.Config {
 	return cfg
 }
 
-// takeBackup writes the backup of the server at url to a file and returns its path.
-func takeBackup(t *testing.T, url string) string {
+// askForBackup returns the answer to a request for a backup, before its body is read.
+func askForBackup(t *testing.T, url string) (status int, body io.Reader) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url+"/v1/codeq/admin/cluster/backup", nil)
 	if err != nil {
@@ -45,10 +46,17 @@ func takeBackup(t *testing.T, url string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("the backup: status %d, %v, %.300q", resp.StatusCode, err, raw)
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	return resp.StatusCode, resp.Body
+}
+
+// takeBackup writes the backup of the server at url to a file and returns its path.
+func takeBackup(t *testing.T, url string) string {
+	t.Helper()
+	status, body := askForBackup(t, url)
+	raw, err := io.ReadAll(body)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("the backup: status %d, %v, %.300q", status, err, raw)
 	}
 	path := filepath.Join(t.TempDir(), "codeq.tar")
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
@@ -68,6 +76,28 @@ func clusterOf(t *testing.T, r *running) string {
 		t.Fatalf("no cluster in %s (%v)", body, err)
 	}
 	return version.ClusterID
+}
+
+// The client reads nothing after the first byte, and the state is more than the
+// connection holds.
+func TestAStopDoesNotWaitForABackup(t *testing.T) {
+	r := start(t, WithConfig(inDirectory(t, filepath.Join(t.TempDir(), "pebble"), 1)), withDrain(time.Hour))
+	task := `{"command":"RENDER","payload":"` + strings.Repeat("x", 1_000_000) + `"}`
+	for range 40 {
+		if status, answer := r.call(t, http.MethodPost, "/v1/codeq/tasks", operatorToken, task); status != http.StatusAccepted {
+			t.Fatalf("create a task: %d %.300s", status, answer)
+		}
+	}
+	status, backup := askForBackup(t, r.url)
+	if _, err := io.ReadFull(backup, make([]byte, 1)); err != nil || status != http.StatusOK {
+		t.Fatalf("the backup begins with %d and %v", status, err)
+	}
+	if err := r.stop(t); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := io.Copy(io.Discard, backup); err == nil {
+		t.Fatalf("the client read %d bytes more and saw the end", n)
+	}
 }
 
 // What an operator does after the loss of a node: the backup, the command, and a

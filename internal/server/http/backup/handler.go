@@ -48,10 +48,8 @@ func (h *Handler) Take(c *gin.Context) {
 	defer backup.Close()
 	c.Header("Content-Type", contentType)
 	c.Status(http.StatusOK)
-	out := download.NewWriter(c.Writer, h.idle)
-	if err := backup.Send(c.Request.Context(), out); err != nil {
-		out.Break()
-	}
+	ctx := c.Request.Context()
+	_ = download.Send(ctx, c.Writer, h.idle, func(out io.Writer) error { return backup.Send(ctx, out) })
 }
 
 func refuse(c *gin.Context, err error) {
