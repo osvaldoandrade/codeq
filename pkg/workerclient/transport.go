@@ -13,11 +13,12 @@ import (
 // decide, so that both behave in the same way.
 type transport interface {
 	// claim asks for the tasks of one place, and waits for them for as long as the
-	// server holds such a request. It returns none when there were none.
+	// server holds such a request. It returns none when there were none. The run holds
+	// them from the moment in which they came.
 	//
 	// When ctx ends it returns soon, and with it the tasks that the server had handed
 	// out by then.
-	claim(ctx context.Context) ([]delivery, error)
+	claim(ctx context.Context) ([]*holding, error)
 	// renew extends the lease of a task from now on. asked says that somebody has
 	// asked to cancel the task.
 	renew(ctx context.Context, taskID string, seconds int) (asked bool, err error)

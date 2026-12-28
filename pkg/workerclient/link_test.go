@@ -91,15 +91,7 @@ func TestAStreamThatIsGoneForAWhile(t *testing.T) {
 func TestAServerThatFallsSilent(t *testing.T) {
 	onStage(t, 2, func(st *stage) {
 		w := st.run(Config{}, done)
-		n, other := st.node(1), st.node(2)
-		var s *side
-		select {
-		case came := <-n.Came:
-			s = came.As.(*side)
-		case came := <-other.Came:
-			s, n, other = came.As.(*side), other, n
-		}
-		s.welcome()
+		s, n, other := st.first()
 		s.ready(1)
 		s.hand("a")
 		s.told("a")
@@ -163,9 +155,10 @@ func TestANodeThatTakesNoStream(t *testing.T) {
 	}
 }
 
-// A node that stops tells its workers to go. They ask for tasks at the next node without
-// a pause, and wait on the old stream for the answers that are still owed.
-func TestADrain(t *testing.T) {
+// A node that is not the leader any more tells its workers to go to the one that is. They
+// ask for tasks there without a pause, and wait on the old stream for the answers that are
+// still owed.
+func TestADrainToTheNextLeader(t *testing.T) {
 	onStage(t, 2, func(st *stage) {
 		w := st.run(Config{Addr: st.node(1).Address, Concurrency: 2}, takes(10*time.Second, Completed(nil)))
 		old := st.node(1).open()
@@ -173,8 +166,8 @@ func TestADrain(t *testing.T) {
 		old.hand("a")
 		result, _ := old.told("a") // and no answer yet
 		began := time.Now()
-		old.drain(st.node(2).Address)
-		old.hand("late") // was claimed when the node began to drain
+		old.hand("late")
+		old.drain(st.node(2).Address, 30*time.Second)
 
 		next := st.node(2).open()
 		tookLess(t, began, moment, "the worker is at the next node")
@@ -205,7 +198,7 @@ func TestATaskThatTakesThePlaceOfAnother(t *testing.T) {
 				st.run(Config{Addr: st.node(1).Address}, takes(10*time.Second, Completed(nil)))
 				old := st.node(1).open()
 				old.ready(1)
-				old.drain(st.node(2).Address)
+				old.drain(st.node(2).Address, 30*time.Second)
 				next := st.node(2).open()
 				next.ready(1)
 				old.hand("late")

@@ -128,6 +128,11 @@ type Config struct {
 	// worker before it gives the task to another one. It does not limit how long
 	// a handler takes, because the client renews the lease. 0 means the default
 	// of the server.
+	//
+	// A node that stops waits for the handlers of a worker on its stream, for a
+	// part of its shutdown.gracePeriodSeconds. It does not have to when the lease
+	// is at least a minute, and half a minute longer than that setting: then the
+	// worker leaves at once, and reports to the next leader.
 	LeaseSeconds int
 
 	// DrainTimeout is how long Run waits for the handlers once its context has
@@ -240,7 +245,7 @@ func New(cfg Config) (*Client, error) {
 		if server.Streams != nil {
 			return newOverStream(r, server)
 		}
-		return newOverHTTP(cfg, server)
+		return newOverHTTP(r, server)
 	}
 	c.life, c.end = context.WithCancelCause(context.Background())
 	return c, nil

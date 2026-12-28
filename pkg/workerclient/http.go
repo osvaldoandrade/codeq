@@ -33,17 +33,20 @@ type overHTTP struct {
 	api      *remote.HTTP
 	log      *slog.Logger
 	workerID string
+	take     func([]delivery) []*holding
 	// one and many are the bodies of the claims for one task and for a batch. many is
 	// nil without a batch size.
 	one, many []byte
 	unnamed   sync.Once
 }
 
-func newOverHTTP(cfg Config, server *remote.Remote) *overHTTP {
+func newOverHTTP(r *run, server *remote.Remote) *overHTTP {
+	cfg := r.cfg
 	t := &overHTTP{
 		api:      server.HTTP(http.Header{workerHeader: {cfg.WorkerID}}),
 		log:      server.Logger,
 		workerID: cfg.WorkerID,
+		take:     r.take,
 		one:      encoded(claimBody{Commands: cfg.Commands, LeaseSeconds: cfg.LeaseSeconds, WaitSeconds: int(longPoll / time.Second)}),
 	}
 	if cfg.BatchSize > 1 {
@@ -84,13 +87,13 @@ func encoded(body any) []byte {
 	return out
 }
 
-func (t *overHTTP) claim(ctx context.Context) ([]delivery, error) {
+func (t *overHTTP) claim(ctx context.Context) ([]*holding, error) {
 	if t.many != nil {
 		began := time.Now()
 		var batch struct{ Tasks []*domain.Task }
 		_, err := t.ask(ctx, "/claim/batch", t.many, &batch)
 		if len(batch.Tasks) > 0 || err != nil || ctx.Err() != nil || time.Since(began) > soon {
-			return t.deliveries(batch.Tasks), err
+			return t.taken(batch.Tasks), err
 		}
 		// A server before v0.8.0 does not wait for a batch, but it does for one task. The
 		// next claim is for a batch again.
@@ -99,7 +102,7 @@ func (t *overHTTP) claim(ctx context.Context) ([]delivery, error) {
 	if came, err := t.ask(ctx, "/claim", t.one, task); !came || err != nil {
 		return nil, err
 	}
-	return t.deliveries([]*domain.Task{task}), nil
+	return t.taken([]*domain.Task{task}), nil
 }
 
 // ask sends one claim and reads the answer into v, if there is one with tasks. When ctx
@@ -118,13 +121,14 @@ func (t *overHTTP) ask(ctx context.Context, route string, body []byte, v any) (c
 	return true, answer.Decode(v)
 }
 
-func (t *overHTTP) deliveries(claimed []*domain.Task) []delivery {
+// taken makes the tasks of an answer those of the worker.
+func (t *overHTTP) taken(claimed []*domain.Task) []*holding {
 	got := make([]delivery, len(claimed))
 	for i, task := range claimed {
 		t.checkName(task.WorkerID)
 		got[i] = deliveryOf(taskOf(task), claimedAt(task))
 	}
-	return got
+	return t.take(got)
 }
 
 func claimedAt(t *domain.Task) time.Time {

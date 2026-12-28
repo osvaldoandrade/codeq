@@ -222,6 +222,9 @@ func (m *Message[Out, In, K, A]) prepare() error {
 	return nil
 }
 
+// Over returns a channel that is closed when the stream has ended.
+func (l *Link[Out, In, K, A]) Over() <-chan struct{} { return l.over }
+
 // Post sends a message that has no answer of its own (locked).
 func (l *Link[Out, In, K, A]) Post(body *Out) { l.push(&Message[Out, In, K, A]{Body: body}) }
 

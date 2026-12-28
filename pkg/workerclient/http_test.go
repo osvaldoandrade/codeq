@@ -18,7 +18,9 @@ func overAPI(t *testing.T, cfg Config, f scripted.HTTP) (*overHTTP, *worker) {
 	t.Helper()
 	cfg.HTTPBaseURL, cfg.HTTPTransport = "http://codeq", f
 	w := newWorker(t, cfg)
-	return newOverHTTP(w.cfg, w.remote), w
+	r := newRun(t.Context(), w.Client, nil)
+	t.Cleanup(r.held.close) // or it would renew the leases of its tasks after the test
+	return r.transport.(*overHTTP), w
 }
 
 // recorded returns an API that writes down the requests and gives the same answer to all.

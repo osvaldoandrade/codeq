@@ -374,7 +374,7 @@ type eagerQueue struct {
 	asked atomic.Int32
 }
 
-func (q *eagerQueue) claim(context.Context) ([]delivery, error) {
+func (q *eagerQueue) claim(context.Context) ([]*holding, error) {
 	q.asked.Add(1)
 	return nil, nil
 }

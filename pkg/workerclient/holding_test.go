@@ -333,7 +333,10 @@ func TestReportsOfATaskGoInTurn(t *testing.T) {
 		q := newQueue("a")
 		slow := &slowReports{queue: q}
 		w := q.client(t, Config{})
-		w.open = func(*run) transport { return slow }
+		w.open = func(r *run) transport {
+			q.worker = r
+			return slow
+		}
 		ctx, cancel := context.WithCancel(t.Context())
 		err := w.Run(ctx, func(ctx context.Context, task Task) Result {
 			reports := make(chan error)

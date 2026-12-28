@@ -122,6 +122,29 @@ func (hs *holdings) checkEmpty() {
 	}
 }
 
+// keptUntil reports whether the leases of all tasks last until then for sure.
+func (hs *holdings) keptUntil(then time.Time) bool {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	for _, h := range hs.byID {
+		if !h.lasts(then) {
+			return false
+		}
+	}
+	return true
+}
+
+// renewFor renews now, and once, the leases that do not last until then.
+func (hs *holdings) renewFor(then time.Time) {
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	for _, h := range hs.byID {
+		if !h.lasts(then) {
+			h.renewNow()
+		}
+	}
+}
+
 // do calls f, unless the run is over.
 func (hs *holdings) do(f func()) {
 	hs.mu.Lock()
@@ -237,6 +260,15 @@ func (h *holding) renewed(began time.Time, err error) {
 	h.renewal.Reset(next)
 }
 
+// renewNow renews the lease before it is time for that.
+func (h *holding) renewNow() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.renewal != nil {
+		h.renewal.Reset(0)
+	}
+}
+
 // release ends the renewals. The task is settled, or lost, or left to its lease.
 func (h *holding) release() {
 	h.mu.Lock()
@@ -279,8 +311,20 @@ func (h *holding) isLost() error {
 func (h *holding) isKept() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	now := time.Now()
-	return now.Before(h.kept) && (h.deadline.IsZero() || now.Before(h.deadline))
+	return h.isKeptAt(time.Now())
+}
+
+// isKeptAt is isKept for that time (locked).
+func (h *holding) isKeptAt(when time.Time) bool {
+	return when.Before(h.kept) && (h.deadline.IsZero() || when.Before(h.deadline))
+}
+
+// lasts reports whether the lease lasts until then for sure. A task that is lost has none
+// that anybody could wait for.
+func (h *holding) lasts(then time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.lost != nil || h.isKeptAt(then)
 }
 
 // askedToCancel is cancel for an answer that does not have the reason.

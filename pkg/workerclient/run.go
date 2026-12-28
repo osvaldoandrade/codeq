@@ -192,7 +192,7 @@ func (r *run) claim() []*holding {
 		switch {
 		case len(got) > 0:
 			r.outage.worked()
-			return r.held.take(r, got)
+			return got
 		case r.stopping.Err() != nil:
 			return nil
 		case err == nil:
@@ -251,9 +251,12 @@ const (
 	noPlace  = "the worker had no place for the task any more"
 )
 
+// take makes the tasks that the server has handed out those of the worker.
+func (r *run) take(got []delivery) []*holding { return r.held.take(r, got) }
+
 // giveBack returns tasks to the server that no place waits for.
-func (r *run) giveBack(got []delivery) {
-	for _, h := range r.held.take(r, got) {
+func (r *run) giveBack(got []*holding) {
+	for _, h := range got {
 		go r.held.do(func() { r.conclude(&ending{of: h, tell: outcome{kind: resultDeferred, reason: noPlace}}) })
 	}
 }

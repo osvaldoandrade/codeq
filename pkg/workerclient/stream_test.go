@@ -208,6 +208,9 @@ type recorder struct {
 	slots  int
 	batch  int
 	sides  []*party
+	// strict says that no task comes after a Drain, which is the rule. A worker that goes
+	// on bears it when a server breaks it, and one that stops may have returned by then.
+	strict bool
 	// held are the tasks that the server has handed out and that are not settled.
 	held  map[string]bool
 	given int
@@ -306,9 +309,12 @@ func (r *recorder) act() {
 	case what == 0:
 		r.end(p)
 	case what < 3 && !p.drained:
-		p.drained = true
 		r.giveUp(p)
-		p.drain("")
+		for ; r.strict && p.late > 0 && !p.gone; p.late-- {
+			r.handOut(p, 1)
+		}
+		p.drained = true
+		p.drain("", time.Duration(r.random.IntN(60))*time.Second)
 	case p.late > 0:
 		p.late--
 		r.handOut(p, 1)
@@ -411,6 +417,7 @@ func TestNoTaskIsLostAtTheStop(t *testing.T) {
 	for seed := range uint64(100) {
 		onStage(t, nodes, func(st *stage) {
 			r, w := playedBy(st, 4, seed)
+			r.strict = true
 			r.play(2 + r.random.IntN(8))
 			w.cancel()
 			given := r.given

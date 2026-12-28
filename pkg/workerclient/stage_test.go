@@ -39,6 +39,8 @@ type side struct {
 	// says that somebody has asked to cancel them.
 	deaf      bool
 	cancelled map[string]bool
+	// refused is why the server renews no lease, if there is a reason.
+	refused *domain.Error
 }
 
 // service is the worker stream of a node.
@@ -62,6 +64,18 @@ func newStage(t *testing.T, count int) *stage {
 }
 
 func (st *stage) node(i int) *node { return &node{Node: st.Node(i), t: st.t} }
+
+// first lets a worker in that knows both nodes of the stage. It returns its stream, the
+// node to which it has come, and the other one.
+func (st *stage) first() (s *side, at, other *node) {
+	st.t.Helper()
+	s = st.Next().As.(*side)
+	s.welcome()
+	if at, other = st.node(1), st.node(2); s.Node != at.Node {
+		at, other = other, at
+	}
+	return s, at, other
+}
 
 // client returns a worker of all nodes.
 func (st *stage) client(cfg Config) *worker {
@@ -89,12 +103,13 @@ func (s *side) beat(event *workerv1.WorkerEvent) (isOne bool) {
 	}
 	s.mu.Lock()
 	s.beats = append(s.beats, beat.GetTaskId())
-	deaf, cancelled := s.deaf, s.cancelled[beat.GetTaskId()]
+	deaf, ack := s.deaf, &workerv1.HeartbeatAck{TaskId: beat.GetTaskId(), Ok: true, CancelRequested: s.cancelled[beat.GetTaskId()]}
+	if s.refused != nil {
+		ack.Ok, ack.Refusal = false, refusal(s.refused)
+	}
 	s.mu.Unlock()
 	if !deaf {
-		s.Send(&workerv1.ServerEvent{Event: &workerv1.ServerEvent_HeartbeatAck{
-			HeartbeatAck: &workerv1.HeartbeatAck{TaskId: beat.GetTaskId(), Ok: true, CancelRequested: cancelled},
-		}})
+		s.Send(&workerv1.ServerEvent{Event: &workerv1.ServerEvent_HeartbeatAck{HeartbeatAck: ack}})
 	}
 	return true
 }
@@ -159,12 +174,15 @@ func (s *side) ready(n int) *workerv1.Ready {
 }
 
 // hand answers a Ready with tasks that have these IDs, and a lease of a minute.
-func (s *side) hand(ids ...string) {
+func (s *side) hand(ids ...string) { s.lend(time.Minute, ids...) }
+
+// lend answers a Ready with tasks that have these IDs and this lease.
+func (s *side) lend(lease time.Duration, ids ...string) {
 	now := time.Now()
 	tasks := make([]*workerv1.Task, len(ids))
 	for i, id := range ids {
 		tasks[i] = &workerv1.Task{
-			Id: id, Command: "WORK", Attempts: 1, ClaimedAt: timestamppb.New(now), LeaseUntil: timestamppb.New(now.Add(time.Minute).Truncate(time.Second)),
+			Id: id, Command: "WORK", Attempts: 1, ClaimedAt: timestamppb.New(now), LeaseUntil: leaseEnd(now, lease),
 		}
 	}
 	if len(tasks) == 1 {
@@ -172,6 +190,11 @@ func (s *side) hand(ids ...string) {
 		return
 	}
 	s.Send(&workerv1.ServerEvent{Event: &workerv1.ServerEvent_TaskBatch{TaskBatch: &workerv1.TaskBatch{Tasks: tasks}}})
+}
+
+// leaseEnd returns the end of a lease as the server says it: without a fraction of a second.
+func leaseEnd(from time.Time, lease time.Duration) *timestamppb.Timestamp {
+	return timestamppb.New(from.Add(lease).Truncate(time.Second))
 }
 
 // refuse answers a Ready with a refusal.
@@ -249,9 +272,10 @@ func (s *side) about(taskID string) (event *workerv1.WorkerEvent, readys int) {
 	return event, readys
 }
 
-// drain tells the worker that the node gives it no more tasks.
-func (s *side) drain(leader string) {
-	s.Send(&workerv1.ServerEvent{Event: &workerv1.ServerEvent_Drain{Drain: &workerv1.Drain{GraceSeconds: 30, LeaderAddr: leader}}})
+// drain tells the worker that the node gives it no more tasks, and for how long it answers
+// what the worker sends.
+func (s *side) drain(leader string, grace time.Duration) {
+	s.Send(&workerv1.ServerEvent{Event: &workerv1.ServerEvent_Drain{Drain: &workerv1.Drain{GraceSeconds: int32(grace / time.Second), LeaderAddr: leader}}})
 }
 
 // notLeader tells the worker that the node leads nothing, and ends the stream.

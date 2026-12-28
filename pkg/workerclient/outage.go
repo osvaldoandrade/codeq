@@ -1,12 +1,14 @@
 package workerclient
 
 import (
+	"errors"
 	"log/slog"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/pkg/domain"
+	"github.com/osvaldoandrade/codeq/pkg/internal/remote"
 )
 
 // outage is a time in which the claims of a worker fail. The places of a worker
@@ -27,12 +29,32 @@ type outage struct {
 	// over ends the outage unless a claim fails before that. It is nil while none has
 	// worked.
 	over *time.Timer
+	// excused is a time until which it is no outage that no node leads.
+	excused time.Time
+}
+
+// excuse sets excused, when the leader has said that it stops. The zero time is for the
+// next leader.
+func (o *outage) excuse(until time.Time) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.excused = until
+}
+
+// noLeader reports whether err is what a client gets from a node that does not lead, or
+// from one that has gone.
+func noLeader(err error) bool {
+	var gone *remote.Failure
+	return errors.Is(err, domain.ErrNotLeader) || errors.As(err, &gone)
 }
 
 // failed notes that a claim has failed, or that the server was not reached for one.
 func (o *outage) failed(err error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if noLeader(err) && time.Now().Before(o.excused) {
+		return
+	}
 	o.stopTimer()
 	o.last = time.Now()
 	if o.count++; o.count == 1 {

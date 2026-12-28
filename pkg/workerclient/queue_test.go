@@ -19,9 +19,10 @@ import (
 // queue is a server in miniature, with the rules that the real one has for leases. It
 // is the transport of a run, and a test can make each of its requests fail.
 type queue struct {
-	lease time.Duration
-	batch int
-	left  time.Duration // from each claim to the deadline of the task; 0 for none
+	worker *run
+	lease  time.Duration
+	batch  int
+	left   time.Duration // from each claim to the deadline of the task; 0 for none
 
 	mu      sync.Mutex
 	waiting []Task
@@ -88,7 +89,7 @@ func answer(hook func(op, taskID string) error, op, taskID string) error {
 	return hook(op, taskID)
 }
 
-func (q *queue) claim(ctx context.Context) ([]delivery, error) {
+func (q *queue) claim(ctx context.Context) ([]*holding, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.claims++
@@ -99,7 +100,7 @@ func (q *queue) claim(ctx context.Context) ([]delivery, error) {
 			return nil, err
 		}
 		if q.sweep(); len(q.waiting) > 0 {
-			return q.handOut(), nil
+			return q.worker.take(q.handOut()), nil
 		}
 		arrived := q.arrived
 		q.mu.Unlock()
@@ -344,7 +345,10 @@ func (q *queue) client(t *testing.T, cfg Config) *worker {
 	t.Helper()
 	cfg.HTTPBaseURL = "http://queue"
 	w := newWorker(t, cfg)
-	w.open = func(*run) transport { return q }
+	w.open = func(r *run) transport {
+		q.worker = r
+		return q
+	}
 	return w
 }
 

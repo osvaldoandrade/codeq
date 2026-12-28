@@ -25,9 +25,13 @@ type overStream struct {
 	log    *slog.Logger
 	outage *outage
 	held   *holdings
-	// giveBack takes the tasks that no place waits for.
-	giveBack func([]delivery)
-	ready    *workerv1.Ready
+	// take makes the worker hold the tasks that have come, and giveBack returns those that
+	// no place waits for.
+	take     func([]delivery) []*holding
+	giveBack func([]*holding)
+	// run ends when the run is to stop.
+	run   context.Context
+	ready *workerv1.Ready
 	// alone says that the server has refused results that came together.
 	alone atomic.Bool
 
@@ -42,17 +46,20 @@ type overStream struct {
 	// drained is closed.
 	stopping bool
 	drained  chan struct{}
+	// leaving is the last link whose node has said that it gives no more tasks. It stays the
+	// current one for as long as the tasks that the worker holds keep it there.
+	leaving *link
 }
 
 // claimed is the answer to a Ready.
 type claimed struct {
-	tasks []delivery
+	tasks []*holding
 	err   error
 }
 
 func newOverStream(r *run, server *remote.Remote) *overStream {
 	t := &overStream{
-		cfg: r.cfg, timing: r.timing, log: r.log, outage: &r.outage, held: &r.held, giveBack: r.giveBack,
+		cfg: r.cfg, timing: r.timing, log: r.log, outage: &r.outage, held: &r.held, take: r.take, giveBack: r.giveBack, run: r.stopping,
 		ready:  &workerv1.Ready{Commands: r.cfg.Commands, LeaseSeconds: wireInt32(r.cfg.LeaseSeconds), Count: wireInt32(r.cfg.BatchSize)},
 		readys: map[*link]int{}, drained: make(chan struct{}),
 	}
@@ -67,7 +74,7 @@ func newOverStream(r *run, server *remote.Remote) *overStream {
 	return t
 }
 
-func (t *overStream) claim(ctx context.Context) ([]delivery, error) {
+func (t *overStream) claim(ctx context.Context) ([]*holding, error) {
 	came := make(chan claimed, 1)
 	t.wait(came)
 	select {
@@ -99,6 +106,7 @@ func (t *overStream) wait(came chan claimed) {
 	case t.stopping:
 	case l == nil:
 		t.Connect()
+	case l == t.leaving: // the next link gets a Ready
 	case t.readys[l] < len(t.waiting):
 		t.askFor(l)
 	}
@@ -111,7 +119,7 @@ func (t *overStream) askFor(l *link) {
 }
 
 // stopClaiming lets the server hand out no more tasks. The current link closes, and the
-// next one gets no Ready.
+// next one gets no Ready. A link that gives no more tasks anyway stays for the reports.
 func (t *overStream) stopClaiming() {
 	t.Lock()
 	defer t.Unlock()
@@ -119,13 +127,14 @@ func (t *overStream) stopClaiming() {
 		return
 	}
 	t.stopping = true
-	if l := t.Current(); l != nil {
+	if l := t.Current(); l != nil && l != t.leaving {
 		t.Detach(l, t.timing.farewell)
 	}
 	t.checkDrained()
 }
 
-// checkDrained is called when a link has ended or the claims stop (locked).
+// checkDrained is called when a link gives no more tasks, and when the claims stop
+// (locked).
 func (t *overStream) checkDrained() {
 	if t.stopping && len(t.readys) == 0 && !isClosed(t.drained) {
 		close(t.drained)
@@ -143,6 +152,7 @@ func isClosed(c chan struct{}) bool {
 
 // attached sends a Ready for every place that waits (locked).
 func (t *overStream) attached(l *link) {
+	t.outage.excuse(time.Time{})
 	t.outage.worked()
 	if t.stopping {
 		return
@@ -181,7 +191,7 @@ func (t *overStream) event(l *link, event *workerv1.ServerEvent) {
 	case *workerv1.ServerEvent_TaskCancel:
 		t.held.cancel(e.TaskCancel.GetTaskId(), e.TaskCancel.GetReason())
 	case *workerv1.ServerEvent_Drain:
-		t.MoveOn(l, e.Drain.GetLeaderAddr(), false)
+		t.drain(l, e.Drain.GetLeaderAddr(), time.Duration(e.Drain.GetGraceSeconds())*time.Second)
 	case *workerv1.ServerEvent_Error:
 		t.failed(l, e.Error)
 	default:
@@ -190,6 +200,63 @@ func (t *overStream) event(l *link, event *workerv1.ServerEvent) {
 			t.log.Debug("workerclient: an unknown event of the server", "addr", l.Node)
 		}
 	}
+}
+
+// succession is how long it can take, after the streams of a node that stops have ended,
+// until the worker is at the next leader. The node has 15 seconds for the rest of its stop.
+// If it could not hand its shards over in that time, the others elect a leader, within
+// about 5 seconds. The worker looks for that one every remote.LongestPause, which is 5
+// seconds as well. The rest is for connections that take their time.
+const succession = 30 * time.Second
+
+// drain is called when the node of a link gives the worker no more tasks, because it stops
+// or has left its cluster. When another node leads already, the worker goes there with its
+// tasks.
+//
+// Otherwise the node leads until its last stream has ended, which it waits for no longer
+// than grace. Until then no other node renews a lease or stores a result. So the worker
+// leaves at once when its leases last for longer than that: a handler that takes long does
+// not hold up everybody else, and its result goes to the next leader. When a lease is too
+// short for that, the worker stays, renews and reports here, and leaves once the leases
+// last or it holds no task any more.
+func (t *overStream) drain(l *link, leader string, grace time.Duration) {
+	t.Lock()
+	current := l == t.Current()
+	if current {
+		t.leaving = l
+	}
+	delete(t.readys, l) // no task comes after a Drain
+	t.checkDrained()
+	t.Unlock()
+	switch {
+	case !current: // the worker has left it already
+		return
+	case leader != "":
+		t.MoveOn(l, leader, false)
+		return
+	}
+	until := time.Now().Add(grace + succession)
+	t.log.Info("workerclient: the node stops, the worker goes on with the next leader", "addr", l.Node, "within", grace+succession)
+	t.outage.excuse(until)
+	t.held.renewFor(until)
+	t.Go(func() {
+		look := time.NewTicker(100 * time.Millisecond)
+		defer look.Stop()
+		for !t.canLeave(until) {
+			select {
+			case <-look.C:
+			case <-l.Over():
+				return // and the worker goes on as after every link that has ended
+			}
+		}
+		t.MoveOn(l, "", false)
+	})
+}
+
+// canLeave reports whether the worker can do without a leader until then. When it stops
+// itself, it may not have the time to wait for the next one with its last results.
+func (t *overStream) canLeave(until time.Time) bool {
+	return t.run.Err() == nil && t.held.keptUntil(until)
 }
 
 // failed takes note of a failure that is not the answer to a message.
@@ -203,25 +270,28 @@ func (t *overStream) failed(l *link, e *workerv1.ServerError) {
 }
 
 // assign finds a place for the tasks with which the server answers a Ready. When none
-// waits, they go back.
+// waits, they go back. The worker holds them from now on, before it hears what the server
+// says next.
 func (t *overStream) assign(l *link, tasks []*workerv1.Task, err error) {
-	got := claimed{err: err}
-	for _, task := range tasks {
-		got.tasks = append(got.tasks, deliveryOf(taskOnStream(task), claimedOnStream(task)))
+	came := make([]delivery, len(tasks))
+	for i, task := range tasks {
+		came[i] = deliveryOf(taskOnStream(task), claimedOnStream(task))
 	}
-	if !t.answered(l, got) {
+	if got := (claimed{tasks: t.take(came), err: err}); !t.answered(l, got) {
 		t.giveBack(got.tasks)
 	}
 }
 
 // answered hands the answer to a Ready to the place that has waited longest, and reports
 // whether one waits. It does not matter which one it is: the Readys of a worker are all
-// the same.
+// the same. Once drained is closed, the places have gone.
 func (t *overStream) answered(l *link, got claimed) bool {
 	t.Lock()
 	defer t.Unlock()
-	t.readys[l]--
-	if len(t.waiting) == 0 {
+	if n, asked := t.readys[l]; asked {
+		t.readys[l] = n - 1
+	}
+	if len(t.waiting) == 0 || isClosed(t.drained) {
 		return false
 	}
 	t.waiting[0] <- got
