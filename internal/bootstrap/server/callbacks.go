@@ -9,15 +9,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
-	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
-
-// callbackOutbox answers whether the cluster keeps the callbacks it owes in the
-// outbox (ADR 0026). A member that does not know the outbox would lead a shard and
-// deliver nothing of what lies there, and no cluster version rules that out yet.
-var callbackOutbox = func(*clusterversion.Gate) error {
-	return domain.ErrFeatureUnavailable.Withf("this cluster does not store callbacks")
-}
 
 // startCallbacks starts what delivers the callbacks in the outboxes, and what
 // reports how many there are. On each shard the node that leads it does both. It
@@ -51,5 +43,5 @@ func (rt *pebbleRuntime) startCallbacks() *callbacksapp.Service {
 	rt.background(func(ctx context.Context) (wait func()) {
 		return callbacksapp.ReportBacklog(ctx, counted, rt.logger)
 	})
-	return callbacksapp.NewService(outboxes, func() error { return callbackOutbox(rt.gate) })
+	return callbacksapp.NewService(outboxes, func() error { return rt.gate.Require(clusterversion.CallbackOutbox) })
 }

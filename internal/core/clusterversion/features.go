@@ -114,6 +114,7 @@ var (
 	WorkerNames     = introduce(3, "worker-names", "the header `X-Worker-Id` has no effect: over HTTP a worker is the subject of its token")
 	ClusterBackup   = introduce(3, "cluster-backup", "the node that leads every shard takes a backup, as at every version, and the others answer 503 with its name")
 	WorkerSubSweep  = introduce(4, "worker-subscription-sweep", "what worker subscriptions have stored stays, because a node of v0.8.0 still uses it")
+	CallbackOutbox  = introduce(4, "callback-outbox", "callbacks are kept in memory and have the body of v0.8, and `/v1/codeq/admin/callbacks` answers 503")
 )
 
 // introduce declares a feature: the cluster version that turns it on, its

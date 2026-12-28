@@ -604,7 +604,7 @@ func (rt *pebbleRuntime) routeRepositories() error {
 		db.ShareInFlight(inFlight)
 		db.SetDispatchLimits(func() bool { return rt.gate.Enabled(clusterversion.DispatchLimits) })
 		db.SetPolicyEnforcement(func() bool { return rt.gate.Enabled(clusterversion.QueuePolicy) })
-		db.SetCallbackOutbox(func() bool { return callbackOutbox(rt.gate) == nil })
+		db.SetCallbackOutbox(func() bool { return rt.gate.Enabled(clusterversion.CallbackOutbox) })
 		if rt.guard != nil {
 			db.SetCreateAdmission(rt.guard.AdmitCreate)
 		}

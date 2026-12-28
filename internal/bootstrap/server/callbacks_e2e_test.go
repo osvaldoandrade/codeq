@@ -21,12 +21,6 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// The clusters of this package keep the callbacks they owe in the outbox from
-// cluster version 2 on.
-func init() {
-	callbackOutbox = func(gate *clusterversion.Gate) error { return gate.Require(clusterversion.QueuePolicy) }
-}
-
 // eventReceiver is the server of a producer. It answers every callback with the
 // same status and keeps it.
 type eventReceiver struct {
@@ -332,7 +326,7 @@ func TestCallbacksBelowTheClusterVersionE2E(t *testing.T) {
 		return hook.wait(t, id, 1)[0]
 	}
 
-	previous := int(clusterversion.QueuePolicy.Since()) - 1
+	previous := int(clusterversion.CallbackOutbox.Since()) - 1
 	s := startWakeupServerAt(t, dir, 1, tellsReceivers(3), pinAt(previous))
 	before := complete(s)
 	before.expectSigned(t)
