@@ -69,10 +69,12 @@ func (app *Application) Shutdown(ctx context.Context, srv *http.Server, why stri
 	return s.finish(srv)
 }
 
-// drain ends the service of a node.
-type drain struct {
+// nodeDrain ends the service of a node.
+type nodeDrain struct {
 	rt    *pebbleRuntime
 	ready *readiness.State
+	// streams are the servers of the worker and the producer streams, or nil.
+	streams []*grpcServerHandle
 	// close closes the streams, Raft and the stores.
 	close func(ctx context.Context) error
 	// balancer is balancerTime. A test has no load balancer.
@@ -93,12 +95,13 @@ type drain struct {
 //
 // A node without others hands out no more tasks from the beginning on. Nobody could
 // take over, so it stops as soon as it can.
-func (d *drain) run(ctx context.Context, srv *http.Server, why string) error {
+func (d *nodeDrain) run(ctx context.Context, srv *http.Server, why string) error {
 	s := d.begin(ctx, why)
 	alone := !d.rt.hasOthers()
 	if alone {
 		s.endClaims()
 	}
+	s.endStreams()
 	s.endBackground()
 	if !alone {
 		s.endClaims()
@@ -109,11 +112,11 @@ func (d *drain) run(ctx context.Context, srv *http.Server, why string) error {
 }
 
 // begin says that the node stops, first of all to those who ask whether it is ready.
-func (d *drain) begin(ctx context.Context, why string) *stopping {
+func (d *nodeDrain) begin(ctx context.Context, why string) *stopping {
 	d.ready.SetDraining(true)
 	d.rt.leaving.Store(true)
 	grace := d.rt.cfg.Shutdown.GracePeriod()
-	s := &stopping{drain: d, ctx: ctx, began: time.Now(), logger: d.rt.logger.With("event", eventDrain)}
+	s := &stopping{nodeDrain: d, ctx: ctx, began: time.Now(), logger: d.rt.logger.With("event", eventDrain)}
 	s.until = deadlinesOf(s.began, grace)
 	s.logger.Info("this node stops, a second signal ends it at once", "step", "begin", "why", why, "gracePeriod", grace.String())
 	return s
@@ -133,7 +136,7 @@ func deadlinesOf(began time.Time, grace time.Duration) deadlines {
 
 // stopping is one stop of a node.
 type stopping struct {
-	*drain
+	*nodeDrain
 	// ctx ends when nobody wants to wait any more.
 	ctx    context.Context
 	began  time.Time
@@ -159,6 +162,46 @@ func (s *stopping) endClaims() {
 	began := time.Now()
 	s.rt.endClaims()
 	s.did(slog.LevelInfo, "claims", began, "this node hands out no more tasks")
+}
+
+// endStreams has the workers and producers on the streams report what they have, and
+// refuses new streams.
+func (s *stopping) endStreams() {
+	began := time.Now()
+	open, _ := countStreams(s.streams)
+	ctx, cancel := context.WithDeadline(s.ctx, s.until.streams)
+	defer cancel()
+	ended := make(chan struct{})
+	go func() { stopGRPCServers(ctx, s.streams); close(ended) }()
+	select {
+	case <-ended:
+	case <-ctx.Done():
+		// The streams are cut now. The work that one has in progress goes on, and
+		// closeAll waits for it before it closes the stores.
+		select {
+		case <-ended:
+		case <-time.After(cutTime):
+		}
+	}
+	left, unfinished := countStreams(s.streams)
+	if left+unfinished > 0 {
+		s.did(slog.LevelWarn, "streams", began, "the time was over before all streams had ended, and a task whose result did not come runs again; "+
+			"a longer shutdown.gracePeriodSeconds gives the workers more time", "streams", open, "unfinished", left+unfinished)
+		return
+	}
+	s.did(slog.LevelInfo, "streams", began, "the streams have ended", "streams", open)
+}
+
+// countStreams returns how many streams are open, and how many had to end before they
+// had finished.
+func countStreams(handles []*grpcServerHandle) (open, unfinished int64) {
+	for _, handle := range handles {
+		if handle != nil {
+			o, u := handle.notice.Streams()
+			open, unfinished = open+o, unfinished+u
+		}
+	}
+	return open, unfinished
 }
 
 // endBackground stops the loops. It leaves some of the time to the handover.

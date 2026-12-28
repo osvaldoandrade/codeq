@@ -16,6 +16,11 @@ type holder struct{ tenantID, workerID string }
 // scheduler, which the Server needs, tells it of cancel requests. A nil Sessions
 // keeps none of them.
 type Sessions struct {
+	// Busy reports whether a worker has a task in progress whose result this node
+	// can store. nil means that nobody knows, and counts as no. Set it before the first
+	// session.
+	Busy func(workerID, tenantID string) bool
+
 	mu   sync.RWMutex
 	open map[holder]map[*streamSession]struct{}
 }
@@ -38,6 +43,10 @@ func (s *Sessions) CancelTask(task *domain.Task) {
 	for sess := range s.open[holder{task.TenantID, task.WorkerID}] {
 		sess.offer(ev)
 	}
+}
+
+func (s *Sessions) busy(sess *streamSession) bool {
+	return s != nil && s.Busy != nil && s.Busy(sess.workerID, sess.tenantID)
 }
 
 func (s *Sessions) add(sess *streamSession) {

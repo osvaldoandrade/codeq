@@ -7,16 +7,19 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
 )
 
 // Timeout is how long a stream waits for its first message.
 const Timeout = 10 * time.Second
 
 // First returns the first message that recv, the Recv of a stream, gets. It waits
-// for Timeout and then returns the status that the stream has to end with. A Recv
-// can only be ended together with its stream, so this one runs in a goroutine of
-// its own, which is gone when the handler of the stream has returned.
-func First[M any](recv func() (M, error)) (M, error) {
+// for Timeout, or until call tells the stream to end, and then returns the status
+// that the stream has to end with. A Recv can only be ended together with its
+// stream, so this one runs in a goroutine of its own, which is gone when the
+// handler of the stream has returned.
+func First[M any](recv func() (M, error), call *drain.Call) (M, error) {
 	type received struct {
 		message M
 		err     error
@@ -28,11 +31,13 @@ func First[M any](recv func() (M, error)) (M, error) {
 	}()
 	timeout := time.NewTimer(Timeout)
 	defer timeout.Stop()
+	var none M
 	select {
 	case got := <-first:
 		return got.message, got.err
+	case <-call.Given():
+		return none, drain.ErrEnded
 	case <-timeout.C:
-		var none M
 		return none, status.Errorf(codes.DeadlineExceeded, "the first message, Hello, did not come within %s", Timeout)
 	}
 }

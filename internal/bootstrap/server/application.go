@@ -76,7 +76,7 @@ type Application struct {
 	// Shutdown end with it.
 	TracingShutdown func(context.Context) error
 	// drain is what Drain and Shutdown do.
-	drain *drain
+	drain *nodeDrain
 	// Readiness decides GET /readyz and GET /healthz: the storage check, the
 	// Raft check in Raft mode, and whether the node stops (Drain).
 	Readiness *readiness.State

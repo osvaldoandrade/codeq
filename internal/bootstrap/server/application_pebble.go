@@ -651,6 +651,7 @@ func policyDefaults(cfg *config.Config) queuetopic.Policy {
 func (rt *pebbleRuntime) finish() (*Application, error) {
 	rt.limiter = ratelimit.NewInMemoryLimiter()
 	rt.workers = worker.NewSessions()
+	rt.workers.Busy = (&leaseHolders{rt: rt}).has
 	rt.startTracing()
 	notifier, callback := rt.notificationServices()
 	rt.startReapers(notifier, callback)
@@ -1010,10 +1011,9 @@ func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.Schedu
 		rt.closeAfterFailure()
 		return nil, err
 	}
-	app.TracingShutdown = func(ctx context.Context) error {
-		return rt.shutdown(ctx, workerStream, producerStream)
-	}
-	app.drain = &drain{rt: rt, ready: app.Readiness, close: app.TracingShutdown, balancer: balancerTime}
+	streams := []*grpcServerHandle{workerStream, producerStream}
+	app.TracingShutdown = func(ctx context.Context) error { return rt.shutdown(ctx, streams...) }
+	app.drain = &nodeDrain{rt: rt, ready: app.Readiness, streams: streams, close: app.TracingShutdown, balancer: balancerTime}
 	if rt.cfg.Raft.Enabled {
 		rt.startHandoverSeries(handoverShutdown)
 	}
@@ -1021,7 +1021,7 @@ func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.Schedu
 	rt.findOut()
 	rt.startRaiser()
 	rt.startGathering(app.gatherAfter)
-	rt.watchStanding()
+	rt.watchStanding(streams)
 	rt.watchCatchUp()
 	rt.followHistory()
 	return app, nil
@@ -1144,11 +1144,10 @@ func (rt *pebbleRuntime) stopLoops() {
 	}
 }
 
-func (rt *pebbleRuntime) shutdown(ctx context.Context, worker, producer *grpcServerHandle) error {
+func (rt *pebbleRuntime) shutdown(ctx context.Context, streams ...*grpcServerHandle) error {
 	_ = rt.limiter.Close()
 	rt.stopLoops()
-	stopGRPCServer(ctx, worker)
-	stopGRPCServer(ctx, producer)
+	stopGRPCServers(ctx, streams)
 	rt.flushTracing(ctx)
 	rt.closeRaft("raft close")
 	rt.closeMux("mux acceptor close")

@@ -31,6 +31,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/safeint"
 	"github.com/osvaldoandrade/codeq/internal/server/apierror"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/crew"
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/handshake"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -85,6 +86,8 @@ type Server struct {
 	// a commit, the refusal of a result for example, is sent only once the
 	// node is confirmed as their leader (ADR 0028). Empty without Raft.
 	Groups []leadership.Group
+	// Notice tells the streams when this node serves them no longer. nil never does.
+	Notice *drain.Notice
 }
 
 // begin returns the context of one message that is not a Ready, in which the
@@ -158,6 +161,9 @@ type streamSession struct {
 	// openReadys counts the Readys without an answer. admitReady adds one and
 	// handleReady takes it off.
 	openReadys atomic.Int64
+	// taken has the messages that the server works on, and held the Readys. The gates
+	// close when the server ends the stream, held first.
+	taken, held *drain.Gate
 }
 
 // sendChanBuffer bounds how many ServerEvents we'll queue ahead of the
@@ -175,6 +181,8 @@ func newStreamSession(ctx context.Context, stream workerpb.WorkerStream_StreamSe
 		sendCh:     make(chan *workerpb.ServerEvent, sendChanBuffer),
 		writerDone: make(chan struct{}),
 		ctx:        ctx,
+		taken:      drain.NewGate(),
+		held:       drain.NewGate(),
 	}
 	go s.writeLoop()
 	return s
@@ -216,8 +224,10 @@ func (s *streamSession) closeWriter() {
 // events fan out to the goroutines of two crews, so the read loop blocks
 // on Pebble or the scheduler only when a whole crew does.
 func (s *Server) Stream(stream workerpb.WorkerStream_StreamServer) error {
+	call, leave := s.Notice.Join()
+	defer leave()
 	ctx := stream.Context()
-	sess, err := s.handleHello(stream)
+	sess, err := s.handleHello(stream, call)
 	if err != nil {
 		return err
 	}
@@ -240,69 +250,99 @@ func (s *Server) Stream(stream workerpb.WorkerStream_StreamServer) error {
 	defer readys.Wait()
 	defer stopWaiting()
 
-	// Read loop runs in the caller goroutine; per-event work goes to the
-	// crews so a slow ClaimTask can't head-of-line a Result.
+	// The read loop has a goroutine of its own, because a Recv ends only together
+	// with this call. Per-event work goes to the crews so a slow ClaimTask can't
+	// head-of-line a Result.
+	received := make(chan error, 1)
+	go func() { received <- s.receive(ctx, wait, sess, readys, messages) }()
+	select {
+	case err := <-received:
+		return err
+	case <-call.Given():
+	}
+	// This node hands out no more tasks. The assignments that are on their way go out
+	// before Drain does.
+	stopWaiting()
+	<-sess.held.Close()
+	_ = sess.send(&workerpb.ServerEvent{Event: &workerpb.ServerEvent_Drain{Drain: &workerpb.Drain{GraceSeconds: call.GraceSeconds()}}})
+	return call.Await(received, sess.taken, func() bool { return s.Sessions.busy(sess) })
+}
+
+// receive reads the messages of a stream until the client closes it, and until the
+// server has ended it.
+func (s *Server) receive(ctx, wait context.Context, sess *streamSession, readys, messages *crew.Crew) error {
 	for {
-		ev, err := stream.Recv()
+		ev, err := sess.stream.Recv()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
 			return err
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-
-		switch e := ev.Event.(type) {
-		case *workerpb.WorkerEvent_Hello:
-			// Re-Hello is a protocol error.
-			_ = sess.sendError(errAlreadyAuthenticated)
-		case *workerpb.WorkerEvent_Ready:
-			if !sess.requireScope("codeq:claim") || !s.admitReady(sess) {
-				continue
-			}
-			readys.Do(func() { s.handleReady(ctx, wait, sess, e.Ready) })
-		case *workerpb.WorkerEvent_Result:
-			if !sess.requireScope("codeq:result") {
-				continue
-			}
-			messages.Do(func() { s.handleResult(s.begin(ctx), sess, e.Result) })
-		case *workerpb.WorkerEvent_ResultBatch:
-			if !sess.requireScope("codeq:result") {
-				continue
-			}
-			messages.Do(func() { s.handleResultBatch(s.begin(ctx), sess, e.ResultBatch) })
-		case *workerpb.WorkerEvent_Nack:
-			if !sess.requireScope("codeq:nack") {
-				continue
-			}
-			messages.Do(func() { s.handleNack(s.begin(ctx), sess, e.Nack) })
-		case *workerpb.WorkerEvent_Defer:
-			if !sess.requireScope("codeq:nack") {
-				continue
-			}
-			messages.Do(func() { s.handleDefer(s.begin(ctx), sess, e.Defer) })
-		case *workerpb.WorkerEvent_Heartbeat:
-			if !sess.requireScope("codeq:heartbeat") {
-				continue
-			}
-			messages.Do(func() { s.handleHeartbeat(s.begin(ctx), sess, e.Heartbeat) })
-		case *workerpb.WorkerEvent_Abandon:
-			if !sess.requireScope("codeq:abandon") {
-				continue
-			}
-			messages.Do(func() { s.handleAbandon(s.begin(ctx), sess, e.Abandon) })
-		default:
-			_ = sess.sendError(errUnknownEvent)
+		if !sess.taken.Enter() {
+			return nil
+		}
+		if e, ok := ev.Event.(*workerpb.WorkerEvent_Ready); ok {
+			s.takeReady(ctx, wait, sess, readys, e.Ready)
+		} else {
+			s.takeMessage(ctx, sess, messages, ev)
 		}
 	}
 }
 
-func (s *Server) handleHello(stream workerpb.WorkerStream_StreamServer) (*streamSession, error) {
-	first, err := handshake.First(stream.Recv)
+// takeMessage has the crew work on a message, which leaves sess.taken when it has its
+// answer.
+func (s *Server) takeMessage(ctx context.Context, sess *streamSession, messages *crew.Crew, ev *workerpb.WorkerEvent) {
+	// answer has the crew work on the message, if the token allows it.
+	answer := func(scope string, work func(context.Context)) {
+		if !sess.requireScope(scope) {
+			sess.taken.Leave()
+			return
+		}
+		messages.Do(func() { work(s.begin(ctx)); sess.taken.Leave() })
+	}
+	switch e := ev.Event.(type) {
+	case *workerpb.WorkerEvent_Result:
+		answer("codeq:result", func(ctx context.Context) { s.handleResult(ctx, sess, e.Result) })
+	case *workerpb.WorkerEvent_ResultBatch:
+		answer("codeq:result", func(ctx context.Context) { s.handleResultBatch(ctx, sess, e.ResultBatch) })
+	case *workerpb.WorkerEvent_Nack:
+		answer("codeq:nack", func(ctx context.Context) { s.handleNack(ctx, sess, e.Nack) })
+	case *workerpb.WorkerEvent_Defer:
+		answer("codeq:nack", func(ctx context.Context) { s.handleDefer(ctx, sess, e.Defer) })
+	case *workerpb.WorkerEvent_Heartbeat:
+		answer("codeq:heartbeat", func(ctx context.Context) { s.handleHeartbeat(ctx, sess, e.Heartbeat) })
+	case *workerpb.WorkerEvent_Abandon:
+		answer("codeq:abandon", func(ctx context.Context) { s.handleAbandon(ctx, sess, e.Abandon) })
+	case *workerpb.WorkerEvent_Hello:
+		// Re-Hello is a protocol error.
+		_ = sess.sendError(errAlreadyAuthenticated)
+		sess.taken.Leave()
+	default:
+		_ = sess.sendError(errUnknownEvent)
+		sess.taken.Leave()
+	}
+}
+
+// takeReady has the crew wait for the tasks of a Ready. One that comes after Drain gets
+// no answer.
+func (s *Server) takeReady(ctx, wait context.Context, sess *streamSession, readys *crew.Crew, req *workerpb.Ready) {
+	defer sess.taken.Leave()
+	if !sess.held.Enter() {
+		return
+	}
+	if !sess.requireScope("codeq:claim") || !s.admitReady(sess) {
+		sess.held.Leave()
+		return
+	}
+	readys.Do(func() { s.handleReady(ctx, wait, sess, req); sess.held.Leave() })
+}
+
+func (s *Server) handleHello(stream workerpb.WorkerStream_StreamServer, call *drain.Call) (*streamSession, error) {
+	first, err := handshake.First(stream.Recv, call)
 	if err != nil {
 		return nil, err
 	}
@@ -314,15 +354,8 @@ func (s *Server) handleHello(stream workerpb.WorkerStream_StreamServer) (*stream
 		return nil, status.Errorf(codes.Internal, "no worker validator configured")
 	}
 	claims, err := s.authenticate(stream.Context(), hello.Hello.Token)
-	if errors.Is(err, authclaims.ErrStreamNotAllowed) {
-		metrics.BindingScopeDeniedTotal.WithLabelValues(authclaims.ErrStreamNotAllowed.Error(), streamRoute).Inc()
-		return nil, status.Error(codes.PermissionDenied, authclaims.ErrStreamNotAllowed.Error())
-	}
-	if errors.Is(err, authclaims.ErrTopicControllerNotAllowed) {
-		return nil, status.Error(codes.PermissionDenied, authclaims.ErrTopicControllerNotAllowed.Error())
-	}
 	if err != nil {
-		return nil, authstatus.Stream(err)
+		return nil, tokenRefused(err)
 	}
 	workerID := strings.TrimSpace(hello.Hello.WorkerId)
 	if workerID == "" {
@@ -354,6 +387,19 @@ func (s *Server) handleHello(stream workerpb.WorkerStream_StreamServer) (*stream
 		return nil, err
 	}
 	return sess, nil
+}
+
+// tokenRefused returns the status of a stream whose token is not accepted.
+func tokenRefused(err error) error {
+	switch {
+	case errors.Is(err, authclaims.ErrStreamNotAllowed):
+		metrics.BindingScopeDeniedTotal.WithLabelValues(authclaims.ErrStreamNotAllowed.Error(), streamRoute).Inc()
+		return status.Error(codes.PermissionDenied, authclaims.ErrStreamNotAllowed.Error())
+	case errors.Is(err, authclaims.ErrTopicControllerNotAllowed):
+		return status.Error(codes.PermissionDenied, authclaims.ErrTopicControllerNotAllowed.Error())
+	default:
+		return authstatus.Stream(err)
+	}
 }
 
 // admitReady opens one more Ready, unless the stream holds as many as it may.

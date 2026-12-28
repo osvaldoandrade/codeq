@@ -186,6 +186,30 @@ func (t *leaseTable) Get(taskID string) (leaseEntry, bool) {
 	return e, ok
 }
 
+// LeaseHolder is a worker that has a task in progress.
+type LeaseHolder struct{ WorkerID, TenantID string }
+
+// holders adds the workers with a lease of this shard that is not over at now. It adds
+// none while this node does not lead the shard.
+func (t *leaseTable) holders(now int64, to map[LeaseHolder]struct{}) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if !t.counts {
+		return
+	}
+	for _, e := range t.m {
+		if e.untilU >= now {
+			to[LeaseHolder{e.workerID, e.tenantID}] = struct{}{}
+		}
+	}
+}
+
+// AddLeaseHolders adds the workers to a set that have a task of this store in progress.
+// Only the leader of the shard knows them.
+func (d *DB) AddLeaseHolders(now time.Time, to map[LeaseHolder]struct{}) {
+	d.Leases.holders(now.Unix(), to)
+}
+
 // Extend updates untilU for taskID, but only if workerID of tenantID still
 // owns the entry: a lease belongs to a worker inside a tenant, so the same
 // worker ID in another tenant is another holder. Returns false if the task

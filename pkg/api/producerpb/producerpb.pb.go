@@ -677,6 +677,59 @@ func (x *CreateAckBatch) GetAcks() []*CreateAck {
 	return nil
 }
 
+// Drain says that this node wants no more messages from the stream: it stops soon,
+// or it no longer serves this cluster. The server sends it once for a stream, and
+// takes and answers what comes until the stream ends.
+//
+// A producer sends what comes next to another node, and closes the stream when it has
+// the acks of what it has sent. The server ends the stream too, with the status
+// Unavailable: when every create has its ack and the producer has been silent for a
+// second, and otherwise when grace_seconds are over.
+type Drain struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// grace_seconds is how long the server keeps the stream open at most.
+	GraceSeconds  int32 `protobuf:"varint,1,opt,name=grace_seconds,json=graceSeconds,proto3" json:"grace_seconds,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Drain) Reset() {
+	*x = Drain{}
+	mi := &file_producerpb_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Drain) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Drain) ProtoMessage() {}
+
+func (x *Drain) ProtoReflect() protoreflect.Message {
+	mi := &file_producerpb_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Drain.ProtoReflect.Descriptor instead.
+func (*Drain) Descriptor() ([]byte, []int) {
+	return file_producerpb_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *Drain) GetGraceSeconds() int32 {
+	if x != nil {
+		return x.GraceSeconds
+	}
+	return 0
+}
+
 type ServerEvent struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Event:
@@ -685,6 +738,7 @@ type ServerEvent struct {
 	//	*ServerEvent_CreateAck
 	//	*ServerEvent_Error
 	//	*ServerEvent_CreateAckBatch
+	//	*ServerEvent_Drain
 	Event         isServerEvent_Event `protobuf_oneof:"event"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -692,7 +746,7 @@ type ServerEvent struct {
 
 func (x *ServerEvent) Reset() {
 	*x = ServerEvent{}
-	mi := &file_producerpb_proto_msgTypes[8]
+	mi := &file_producerpb_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -704,7 +758,7 @@ func (x *ServerEvent) String() string {
 func (*ServerEvent) ProtoMessage() {}
 
 func (x *ServerEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_producerpb_proto_msgTypes[8]
+	mi := &file_producerpb_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -717,7 +771,7 @@ func (x *ServerEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServerEvent.ProtoReflect.Descriptor instead.
 func (*ServerEvent) Descriptor() ([]byte, []int) {
-	return file_producerpb_proto_rawDescGZIP(), []int{8}
+	return file_producerpb_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ServerEvent) GetEvent() isServerEvent_Event {
@@ -763,6 +817,15 @@ func (x *ServerEvent) GetCreateAckBatch() *CreateAckBatch {
 	return nil
 }
 
+func (x *ServerEvent) GetDrain() *Drain {
+	if x != nil {
+		if x, ok := x.Event.(*ServerEvent_Drain); ok {
+			return x.Drain
+		}
+	}
+	return nil
+}
+
 type isServerEvent_Event interface {
 	isServerEvent_Event()
 }
@@ -783,6 +846,10 @@ type ServerEvent_CreateAckBatch struct {
 	CreateAckBatch *CreateAckBatch `protobuf:"bytes,4,opt,name=create_ack_batch,json=createAckBatch,proto3,oneof"`
 }
 
+type ServerEvent_Drain struct {
+	Drain *Drain `protobuf:"bytes,5,opt,name=drain,proto3,oneof"`
+}
+
 func (*ServerEvent_HelloAck) isServerEvent_Event() {}
 
 func (*ServerEvent_CreateAck) isServerEvent_Event() {}
@@ -790,6 +857,8 @@ func (*ServerEvent_CreateAck) isServerEvent_Event() {}
 func (*ServerEvent_Error) isServerEvent_Event() {}
 
 func (*ServerEvent_CreateAckBatch) isServerEvent_Event() {}
+
+func (*ServerEvent_Drain) isServerEvent_Event() {}
 
 var File_producerpb_proto protoreflect.FileDescriptor
 
@@ -845,13 +914,16 @@ const file_producerpb_proto_rawDesc = "" +
 	"\x04code\x18\x01 \x01(\tR\x04code\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\";\n" +
 	"\x0eCreateAckBatch\x12)\n" +
-	"\x04acks\x18\x01 \x03(\v2\x15.producerpb.CreateAckR\x04acks\"\xfc\x01\n" +
+	"\x04acks\x18\x01 \x03(\v2\x15.producerpb.CreateAckR\x04acks\",\n" +
+	"\x05Drain\x12#\n" +
+	"\rgrace_seconds\x18\x01 \x01(\x05R\fgraceSeconds\"\xa7\x02\n" +
 	"\vServerEvent\x123\n" +
 	"\thello_ack\x18\x01 \x01(\v2\x14.producerpb.HelloAckH\x00R\bhelloAck\x126\n" +
 	"\n" +
 	"create_ack\x18\x02 \x01(\v2\x15.producerpb.CreateAckH\x00R\tcreateAck\x12/\n" +
 	"\x05error\x18\x03 \x01(\v2\x17.producerpb.ServerErrorH\x00R\x05error\x12F\n" +
-	"\x10create_ack_batch\x18\x04 \x01(\v2\x1a.producerpb.CreateAckBatchH\x00R\x0ecreateAckBatchB\a\n" +
+	"\x10create_ack_batch\x18\x04 \x01(\v2\x1a.producerpb.CreateAckBatchH\x00R\x0ecreateAckBatch\x12)\n" +
+	"\x05drain\x18\x05 \x01(\v2\x11.producerpb.DrainH\x00R\x05drainB\a\n" +
 	"\x05event2R\n" +
 	"\x0eProducerStream\x12@\n" +
 	"\x06Stream\x12\x19.producerpb.ProducerEvent\x1a\x17.producerpb.ServerEvent(\x010\x01B4Z2github.com/osvaldoandrade/codeq/pkg/api/producerpbb\x06proto3"
@@ -868,7 +940,7 @@ func file_producerpb_proto_rawDescGZIP() []byte {
 	return file_producerpb_proto_rawDescData
 }
 
-var file_producerpb_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_producerpb_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_producerpb_proto_goTypes = []any{
 	(*Hello)(nil),                 // 0: producerpb.Hello
 	(*CreateTask)(nil),            // 1: producerpb.CreateTask
@@ -878,14 +950,15 @@ var file_producerpb_proto_goTypes = []any{
 	(*CreateAck)(nil),             // 5: producerpb.CreateAck
 	(*ServerError)(nil),           // 6: producerpb.ServerError
 	(*CreateAckBatch)(nil),        // 7: producerpb.CreateAckBatch
-	(*ServerEvent)(nil),           // 8: producerpb.ServerEvent
-	nil,                           // 9: producerpb.CreateTask.MetadataEntry
-	(*timestamppb.Timestamp)(nil), // 10: google.protobuf.Timestamp
+	(*Drain)(nil),                 // 8: producerpb.Drain
+	(*ServerEvent)(nil),           // 9: producerpb.ServerEvent
+	nil,                           // 10: producerpb.CreateTask.MetadataEntry
+	(*timestamppb.Timestamp)(nil), // 11: google.protobuf.Timestamp
 }
 var file_producerpb_proto_depIdxs = []int32{
-	10, // 0: producerpb.CreateTask.run_at:type_name -> google.protobuf.Timestamp
-	10, // 1: producerpb.CreateTask.expires_at:type_name -> google.protobuf.Timestamp
-	9,  // 2: producerpb.CreateTask.metadata:type_name -> producerpb.CreateTask.MetadataEntry
+	11, // 0: producerpb.CreateTask.run_at:type_name -> google.protobuf.Timestamp
+	11, // 1: producerpb.CreateTask.expires_at:type_name -> google.protobuf.Timestamp
+	10, // 2: producerpb.CreateTask.metadata:type_name -> producerpb.CreateTask.MetadataEntry
 	1,  // 3: producerpb.CreateTaskBatch.tasks:type_name -> producerpb.CreateTask
 	0,  // 4: producerpb.ProducerEvent.hello:type_name -> producerpb.Hello
 	1,  // 5: producerpb.ProducerEvent.create:type_name -> producerpb.CreateTask
@@ -895,13 +968,14 @@ var file_producerpb_proto_depIdxs = []int32{
 	5,  // 9: producerpb.ServerEvent.create_ack:type_name -> producerpb.CreateAck
 	6,  // 10: producerpb.ServerEvent.error:type_name -> producerpb.ServerError
 	7,  // 11: producerpb.ServerEvent.create_ack_batch:type_name -> producerpb.CreateAckBatch
-	3,  // 12: producerpb.ProducerStream.Stream:input_type -> producerpb.ProducerEvent
-	8,  // 13: producerpb.ProducerStream.Stream:output_type -> producerpb.ServerEvent
-	13, // [13:14] is the sub-list for method output_type
-	12, // [12:13] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	8,  // 12: producerpb.ServerEvent.drain:type_name -> producerpb.Drain
+	3,  // 13: producerpb.ProducerStream.Stream:input_type -> producerpb.ProducerEvent
+	9,  // 14: producerpb.ProducerStream.Stream:output_type -> producerpb.ServerEvent
+	14, // [14:15] is the sub-list for method output_type
+	13, // [13:14] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_producerpb_proto_init() }
@@ -914,11 +988,12 @@ func file_producerpb_proto_init() {
 		(*ProducerEvent_Create)(nil),
 		(*ProducerEvent_CreateBatch)(nil),
 	}
-	file_producerpb_proto_msgTypes[8].OneofWrappers = []any{
+	file_producerpb_proto_msgTypes[9].OneofWrappers = []any{
 		(*ServerEvent_HelloAck)(nil),
 		(*ServerEvent_CreateAck)(nil),
 		(*ServerEvent_Error)(nil),
 		(*ServerEvent_CreateAckBatch)(nil),
+		(*ServerEvent_Drain)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -926,7 +1001,7 @@ func file_producerpb_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_producerpb_proto_rawDesc), len(file_producerpb_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   10,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

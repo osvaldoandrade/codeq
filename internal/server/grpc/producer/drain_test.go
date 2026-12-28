@@ -1,0 +1,77 @@
+package producer
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
+	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
+)
+
+// openDrainable opens a stream on a node whose streams a notice ends.
+func openDrainable(t *testing.T, creator TaskCreator) (stream *liveStream, notice *drain.Notice, ended <-chan error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	stream = &liveStream{ctx: ctx, in: make(chan *producerpb.ProducerEvent), sent: make(chan *producerpb.ServerEvent)}
+	srv, done := boundedServer(creator), make(chan error, 1)
+	srv.Notice = drain.NewNotice()
+	go func() { done <- srv.Stream(stream) }()
+	stream.in <- &producerpb.ProducerEvent{Event: &producerpb.ProducerEvent_Hello{Hello: &producerpb.Hello{Token: "tok"}}}
+	if first := <-stream.sent; first.GetHelloAck() == nil {
+		t.Fatalf("Hello is answered with %v", first)
+	}
+	return stream, srv.Notice, done
+}
+
+// A create gets its ack before and after Drain, until the producer closes the stream.
+func TestAProducerGetsItsAcksAfterDrain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		creator := &quickCreator{gate: make(chan struct{})}
+		stream, notice, ended := openDrainable(t, creator)
+		stream.in <- create(1, "render")
+		synctest.Wait() // the store has the create
+		notice.Give(time.Now().Add(15 * time.Second))
+		if d := (<-stream.sent).GetDrain(); d.GetGraceSeconds() != 15 {
+			t.Fatalf("the producer got %v, want Drain with 15 s", d)
+		}
+		stream.in <- create(2, "render")
+		time.Sleep(5 * time.Second)
+		close(creator.gate)
+		for range 2 {
+			if ack := (<-stream.sent).GetCreateAck(); !ack.GetOk() {
+				t.Errorf("a create got %v", ack)
+			}
+		}
+		close(stream.in)
+		if err := <-ended; err != nil {
+			t.Errorf("the stream ended with %v, the producer has closed it", err)
+		}
+	})
+}
+
+// The server ends the stream of a producer that does not know Drain, and answers what it
+// has taken before.
+func TestTheServerEndsTheStreamOfASilentProducer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stream, notice, ended := openDrainable(t, &quickCreator{})
+		began := time.Now()
+		notice.Give(began.Add(15 * time.Second))
+		if (<-stream.sent).GetDrain() == nil {
+			t.Fatal("no Drain")
+		}
+		stream.in <- create(1, "render")
+		if ack := (<-stream.sent).GetCreateAck(); !ack.GetOk() {
+			t.Errorf("a create got %v", ack)
+		}
+		if err := <-ended; !errors.Is(err, drain.ErrEnded) {
+			t.Errorf("the stream ended with %v", err)
+		}
+		if took := time.Since(began); took < time.Second || took > 2*time.Second {
+			t.Errorf("the stream ended after %s, want a second after the last create", took)
+		}
+	})
+}

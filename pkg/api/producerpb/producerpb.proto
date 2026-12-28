@@ -133,12 +133,26 @@ message CreateAckBatch {
   repeated CreateAck acks = 1;
 }
 
+// Drain says that this node wants no more messages from the stream: it stops soon,
+// or it no longer serves this cluster. The server sends it once for a stream, and
+// takes and answers what comes until the stream ends.
+//
+// A producer sends what comes next to another node, and closes the stream when it has
+// the acks of what it has sent. The server ends the stream too, with the status
+// Unavailable: when every create has its ack and the producer has been silent for a
+// second, and otherwise when grace_seconds are over.
+message Drain {
+  // grace_seconds is how long the server keeps the stream open at most.
+  int32 grace_seconds = 1;
+}
+
 message ServerEvent {
   oneof event {
     HelloAck hello_ack = 1;
     CreateAck create_ack = 2;
     ServerError error = 3;
     CreateAckBatch create_ack_batch = 4;
+    Drain drain = 5;
   }
 }
 
