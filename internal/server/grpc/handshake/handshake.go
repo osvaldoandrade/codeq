@@ -6,10 +6,9 @@ import (
 	"time"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
-	"github.com/osvaldoandrade/codeq/internal/server/grpc/ending"
-	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // Timeout is how long a stream waits for its first message.
@@ -39,6 +38,8 @@ func First[M any](recv func() (M, error), call *drain.Call) (M, error) {
 	case <-call.Given():
 		return none, drain.ErrEnded
 	case <-timeout.C:
-		return none, ending.Because(codes.DeadlineExceeded, domain.ErrInvalidRequest.Withf("the first message, Hello, did not come within %s", Timeout))
+		// No refusal: its code would tell the client not to repeat a Hello that can
+		// succeed on the next stream.
+		return none, status.Errorf(codes.DeadlineExceeded, "the first message, Hello, did not come within %s", Timeout)
 	}
 }

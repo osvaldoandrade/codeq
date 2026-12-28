@@ -54,10 +54,12 @@ type WorkerStreamClient interface {
 	// worker opens another one with the same worker_id and reports on that one what
 	// became of the tasks it holds. It repeats there what had no answer.
 	//
-	// When the server ends a stream by itself, the details of the status have a
-	// Refusal. A status without one is about the connection, such as UNAVAILABLE
-	// when it broke, or about a message that is larger than the server takes
-	// (RESOURCE_EXHAUSTED).
+	// When the server refuses the Hello, or its node leads no shard, it ends the
+	// stream with a status that has a Refusal in its details. Any other end has none:
+	// the node stops (UNAVAILABLE, after a Drain), the Hello came too late
+	// (DEADLINE_EXCEEDED), a message is larger than the server takes
+	// (RESOURCE_EXHAUSTED), or the connection broke. The worker opens another stream
+	// then.
 	Stream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[WorkerEvent, ServerEvent], error)
 }
 
@@ -101,10 +103,12 @@ type WorkerStreamServer interface {
 	// worker opens another one with the same worker_id and reports on that one what
 	// became of the tasks it holds. It repeats there what had no answer.
 	//
-	// When the server ends a stream by itself, the details of the status have a
-	// Refusal. A status without one is about the connection, such as UNAVAILABLE
-	// when it broke, or about a message that is larger than the server takes
-	// (RESOURCE_EXHAUSTED).
+	// When the server refuses the Hello, or its node leads no shard, it ends the
+	// stream with a status that has a Refusal in its details. Any other end has none:
+	// the node stops (UNAVAILABLE, after a Drain), the Hello came too late
+	// (DEADLINE_EXCEEDED), a message is larger than the server takes
+	// (RESOURCE_EXHAUSTED), or the connection broke. The worker opens another stream
+	// then.
 	Stream(grpc.BidiStreamingServer[WorkerEvent, ServerEvent]) error
 	mustEmbedUnimplementedWorkerStreamServer()
 }

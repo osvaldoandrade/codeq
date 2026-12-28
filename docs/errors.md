@@ -160,8 +160,8 @@ The server forgets a `Ready` that it refuses. A worker sends another one when
 and longer each time. After `invalid_request`, `event_type_not_allowed` and `forbidden`
 the next one is refused as well, so the worker needs another setting or another token.
 
-When the server ends a stream, the client gets a gRPC status with the same `Refusal` in
-its details:
+When the server ends a stream, the client gets a gRPC status. If the server has refused
+the `Hello`, or the node leads no shard, the status has the same `Refusal` in its details:
 
 | Status | Code | What it means |
 |---|---|---|
@@ -169,9 +169,9 @@ its details:
 | `PERMISSION_DENIED` | `forbidden`, `route_not_allowed` | The token is valid and does not allow the stream. The text says what is missing. Another token of the same kind does not help |
 | `INVALID_ARGUMENT` | `invalid_request` | The `worker_id` is not a name that the server takes |
 | `FAILED_PRECONDITION` | `invalid_request` | The first message was not `Hello` |
-| `DEADLINE_EXCEEDED` | `invalid_request` | `Hello` did not come within 10 seconds. The same `Hello` can succeed on another stream |
 | `UNAVAILABLE` | `not_leader` | The node leads no shard. The `ServerError` before the end says where the leader is ([in a cluster](streams.md#in-a-cluster)) |
 | `UNAVAILABLE` | `auth_unavailable` | The server cannot check the token now. Wait for `retry_after` |
+| `DEADLINE_EXCEEDED` | none | `Hello` did not come within 10 seconds. The same one can succeed on another stream |
 | `RESOURCE_EXHAUSTED` | none | A message was larger than the listener takes ([limits](limits.md#on-the-streams)). Send smaller ones |
 | `UNAVAILABLE` | none | The node has ended the stream after a `Drain`, it is no member of its cluster, or it is gone. Connect again, to another node if there is one, and wait longer each time |
 | Any other | none | The connection is broken. Do the same |

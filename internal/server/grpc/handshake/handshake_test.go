@@ -115,8 +115,10 @@ func TestAStreamThatSaysNothingEnds(t *testing.T) {
 			c.t.Fatalf("%d goroutines for %d streams; the servers have not got them", open, streams)
 		}
 		for i, stream := range silent {
-			if err := stream.RecvMsg(&emptypb.Empty{}); status.Code(err) != codes.DeadlineExceeded {
-				c.t.Fatalf("stream %d ends with %v, want DEADLINE_EXCEEDED", i, err)
+			// The code of a refusal would say that it is no use to try again.
+			end := status.Convert(stream.RecvMsg(&emptypb.Empty{}))
+			if end.Code() != codes.DeadlineExceeded || len(end.Details()) != 0 {
+				c.t.Fatalf("stream %d ends with %v and the details %v, want DEADLINE_EXCEEDED and none", i, end, end.Details())
 			}
 		}
 		if took := time.Since(began); took != handshake.Timeout {
