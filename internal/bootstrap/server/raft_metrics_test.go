@@ -98,6 +98,7 @@ func (c *versionCluster) waitCaughtUp(shards int) {
 // cluster share a process. A new leader is in the first scrape after its
 // election, and a node that comes back reports where it stands.
 func TestRaftMetricsFollowTheLeadersOfTwoShards(t *testing.T) {
+	parallelCluster(t)
 	const shards = 2
 	c := newVersionCluster(t)
 	for _, n := range slices.Backward(c.nodes) { // the node that bootstraps goes last

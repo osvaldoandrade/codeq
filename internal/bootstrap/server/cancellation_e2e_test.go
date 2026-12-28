@@ -88,6 +88,7 @@ func newCallbacks(t *testing.T) (hooks *captureSink, url string) {
 // TestAWaitingTaskIsCancelledAtOnce, wherever it waits. Nobody gets it. A create
 // under its ID returns it as it is, and its deduplication key is free again.
 func TestAWaitingTaskIsCancelledAtOnce(t *testing.T) {
+	t.Parallel()
 	const byKey = "deduplicationKey"
 	hooks, hookURL := newCallbacks(t)
 	s := newBindingSuite(t)
@@ -289,6 +290,7 @@ func (s *bindingSuite) letLeaseEnd(id string) {
 // and goes on holding it. It hears of the cancel with its next heartbeat and its
 // next progress report, and then ends the delivery in one of the ways there are.
 func TestHowACancelledDeliveryEnds(t *testing.T) {
+	t.Parallel()
 	hooks, hookURL := newCallbacks(t)
 	s := newBindingSuite(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)

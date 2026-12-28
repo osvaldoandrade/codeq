@@ -198,6 +198,7 @@ func TestAStopEndsInTime(t *testing.T) {
 // its stream and says nothing while it works. The node waits for its result all the same,
 // and ends the stream after that.
 func TestAWorkerThatDoesNotKnowDrain(t *testing.T) {
+	t.Parallel()
 	cfg := newTopicPebbleConfig(t, t.TempDir())
 	withBothStreams(t)(cfg)
 	app, err := NewApplication(cfg)

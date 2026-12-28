@@ -77,6 +77,7 @@ func (c finishedClient) deliveries(id, command string) int {
 }
 
 func TestTopicPolicyIsEnforcedE2E(t *testing.T) {
+	t.Parallel()
 	for _, shards := range []int{1, 3} {
 		t.Run(fmt.Sprintf("%d shards", shards), func(t *testing.T) {
 			c := newPolicyServer(t, shards)
@@ -242,6 +243,7 @@ func deadLettersFollowTheTopic(c finishedClient) {
 // commit that dead-letters a task. One made by the leader that goes away is on
 // the others, and the next leader makes the one it had no time for.
 func TestRaftDeadLettersAreCopiedOnceAcrossALeaderChange(t *testing.T) {
+	parallelCluster(t)
 	cluster := startUpgraded(t)
 	leader := cluster.leader()
 	c := newFinishedClient(t, "").at(leader)

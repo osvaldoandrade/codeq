@@ -120,6 +120,7 @@ func TestAFullQueueRefusesNewTasksE2E(t *testing.T) {
 // TestAScheduleMissesItsSlotsWhileItsQueueIsFullE2E: they are in the history,
 // they get no task when there is room again, and the schedule goes on.
 func TestAScheduleMissesItsSlotsWhileItsQueueIsFullE2E(t *testing.T) {
+	t.Parallel()
 	const command, name = "bounded-slots", "every-second"
 	s := newBindingSuiteWith(t, func(cfg *config.Config) { cfg.Limits.MaxQueuedPerQueue = 1 })
 	first := s.createTask(staticProducerTok, command)
@@ -182,6 +183,7 @@ func TestCatalogQuotasE2E(t *testing.T) {
 // over, and a client gets the same answer from every node. A full queue makes
 // room by itself, so the client is told when to try again. The catalogs do not.
 func TestTheNextLeaderAppliesTheQuotas(t *testing.T) {
+	parallelCluster(t)
 	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: func(t *testing.T) *config.Config {
 		t.Helper()
 		cfg := staticForwardConfig(t)

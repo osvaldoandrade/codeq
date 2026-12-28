@@ -49,6 +49,7 @@ func waitReady(t *testing.T, url string, atLeast int, timeout time.Duration) int
 }
 
 func TestSchedulesFireOverHTTP(t *testing.T) {
+	t.Parallel()
 	a, err := NewApplication(newTopicPebbleConfig(t, t.TempDir()+"/pebble"))
 	if err != nil {
 		t.Fatalf("NewApplication: %v", err)
@@ -148,6 +149,7 @@ func TestRaftSchedulesStayClosedBelowTheirClusterVersion(t *testing.T) {
 // keeps firing from the replicated catalog. No more tasks than elapsed
 // slots exist at the end: a slot is never enqueued twice.
 func TestRaftSchedulesSurviveLeaderTransfer(t *testing.T) {
+	parallelCluster(t)
 	ports := pickThreeFreePorts(t)
 	peers := map[string]string{
 		topicNodeOne:   "127.0.0.1:" + ports[0],

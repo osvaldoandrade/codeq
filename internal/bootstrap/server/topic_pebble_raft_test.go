@@ -90,6 +90,7 @@ func TestRaftTopicCatalogStaysClosedBelowItsClusterVersion(t *testing.T) {
 }
 
 func TestRaftTopicCatalogReplicationAndLeaderTransfer(t *testing.T) {
+	parallelCluster(t)
 	ports := pickThreeFreePorts(t)
 	peers := map[string]string{
 		topicNodeOne:   "127.0.0.1:" + ports[0],

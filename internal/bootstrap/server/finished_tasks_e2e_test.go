@@ -343,6 +343,7 @@ func (c *versionCluster) leader() *versionNode {
 // The index and the log are replicated with the tasks: every node lists them,
 // and the next leader goes on where the last one stopped.
 func TestRaftFinishedTasksSurviveALeaderChange(t *testing.T) {
+	parallelCluster(t)
 	cluster := startUpgraded(t)
 	leader := cluster.leader()
 	c := newFinishedClient(t, "").at(leader)

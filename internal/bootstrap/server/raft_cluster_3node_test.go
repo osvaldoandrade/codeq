@@ -28,6 +28,7 @@ import (
 // recovers, and the rest of codeq stays oblivious to which node is
 // leader at any moment.
 func TestRaft3NodeFailover(t *testing.T) {
+	parallelCluster(t)
 	// 1. Pre-grab three free loopback ports so the bootstrap
 	//    configuration can reference them by their final address.
 	ports := pickThreeFreePorts(t)

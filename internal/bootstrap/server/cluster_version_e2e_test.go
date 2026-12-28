@@ -337,6 +337,7 @@ func startBehindAnOldLeader(t *testing.T) (c *versionCluster, old *versionNode, 
 // A pin on any member holds the whole cluster, whoever leads, and the pinned
 // cluster writes nothing the previous release does not know.
 func TestAPinOnOneMemberHoldsTheClusterVersion(t *testing.T) {
+	parallelCluster(t)
 	c := newVersionCluster(t)
 	pinned := c.nodes[2]
 	c.start(c.nodes[1], current, nil)
@@ -404,6 +405,7 @@ func TestAnOlderBuildCannotJoinARaisedCluster(t *testing.T) {
 
 // A volume of another cluster is refused before Raft can mix the two logs.
 func TestANodeOfAnotherClusterRefusesToJoin(t *testing.T) {
+	parallelCluster(t)
 	c := newVersionCluster(t)
 	c.start(c.nodes[1], current, nil)
 	c.start(c.nodes[2], current, nil)
@@ -443,6 +445,7 @@ func TestANodeOfAnotherClusterRefusesToJoin(t *testing.T) {
 // Every shard of every node names the cluster, although only the first shard
 // holds the record.
 func TestEveryShardIsMarkedWithTheCluster(t *testing.T) {
+	parallelCluster(t)
 	c := newVersionCluster(t)
 	sharded := func(cfg *config.Config) {
 		cfg.PersistenceConfig = raftStorage(persistencePath(t, cfg), 3, false)

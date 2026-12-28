@@ -79,6 +79,7 @@ func startScheduleCluster(t *testing.T) (*fwdCluster, int) {
 // every second. The new one goes on where it was, fires the slots of the time
 // without a leader, and repeats none.
 func TestRaftCatchUpAllAcrossALeaderChange(t *testing.T) {
+	parallelCluster(t)
 	c, leader := startScheduleCluster(t)
 	url := c.nodes[leader].server.URL
 	var created scheduleRecord
@@ -119,6 +120,7 @@ func startAlone(t *testing.T, path string, change ...func(*config.Config)) (url 
 // TestCatchUpAllAcrossARestart is the same for a node without peers that is
 // down for a few slots.
 func TestCatchUpAllAcrossARestart(t *testing.T) {
+	t.Parallel()
 	path := t.TempDir() + "/pebble"
 	url, stop := startAlone(t, path)
 	var created scheduleRecord
@@ -141,6 +143,7 @@ func TestCatchUpAllAcrossARestart(t *testing.T) {
 // what v0.6 does not know and says what it waits for. Without the pin the same
 // data directory has all of it.
 func TestSchedulesV2WaitForTheirClusterVersion(t *testing.T) {
+	t.Parallel()
 	path, ctx := t.TempDir()+"/pebble", context.Background()
 	url, stop := startAlone(t, path, pinAt(1))
 	refused := func(part, method, path string, body any) {

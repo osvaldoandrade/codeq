@@ -54,6 +54,7 @@ func TestCancellationOpensWithTheLastUpgradedMember(t *testing.T) {
 // created, on whatever node, reaches the leader of that task, and so does the
 // worker that hears of the request and stops.
 func TestACancelThroughAnyNode(t *testing.T) {
+	parallelCluster(t)
 	c := startForwardCluster(t, fwdOptions{shards: 6, httpPeers: true, base: staticForwardConfig})
 	c.waitClusterVersion(clusterversion.Build().Max)
 	// The first node leads every group, and a request for any task goes there
@@ -123,6 +124,7 @@ func TestACancelThroughAnyNode(t *testing.T) {
 // the end of the delivery. The new leader tells the worker, and ends the task the
 // way the old one would have. What was cancelled while it waited stays so.
 func TestANewLeaderKeepsCancelRequests(t *testing.T) {
+	parallelCluster(t)
 	cluster := startUpgraded(t)
 	old := cluster.leader()
 	c := newFinishedClient(t, "").at(old)

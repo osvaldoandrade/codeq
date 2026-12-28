@@ -334,6 +334,7 @@ func (c *fwdCluster) limitQueue(leader int, command string, limits map[string]an
 // A new leader counts what the old one handed out. The nodes that do not lead
 // say nothing about it.
 func TestCapHoldsAfterAChangeOfLeader(t *testing.T) {
+	parallelCluster(t)
 	// One shard, because the leaders of two could end up on different nodes.
 	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: staticForwardConfig})
 	old := c.waitLeaderOfAll(10 * time.Second)
@@ -412,6 +413,7 @@ func TestClusterAppliesNoCapsBeforeEveryNodeKnowsThem(t *testing.T) {
 // A claim over the rate waits and gets its task when the next token comes, not
 // when it looks again on its own. The deliveries stay at the rate and the burst.
 func TestThrottleSpacesOutDeliveries(t *testing.T) {
+	t.Parallel()
 	const rate, burst = 4, 3
 	s := startWakeupServer(t, 2)
 	s.limitQueue(t, limitedQueue, map[string]any{keyMaxDispatch: rate, keyDispatchBurst: burst})

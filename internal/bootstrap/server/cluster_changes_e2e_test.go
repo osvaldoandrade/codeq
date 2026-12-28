@@ -291,6 +291,7 @@ func did(r audit.Record) string {
 // beginning, so it needs a snapshot of every group. Then it leads, and the nodes
 // that know it from its record only forward to it. In the end it removes itself.
 func TestANodeJoinsUnderLoadLeadsAndLeaves(t *testing.T) {
+	parallelCluster(t)
 	for name, layout := range map[string]struct{ mux, certificates bool }{
 		"one listener":                             {mux: true},
 		"a port for each group":                    {},
@@ -370,6 +371,7 @@ func TestANodeJoinsUnderLoadLeadsAndLeaves(t *testing.T) {
 // A node dies for good. It is removed while it is dead, and a new one with
 // another ID takes its place. No task is lost on the way, whichever node died.
 func TestADeadNodeIsReplacedUnderLoad(t *testing.T) {
+	parallelCluster(t)
 	c := newMemberCluster(t, 2, nil)
 	l := startWorkload(t, c.nodes...)
 	dead := c.leaderOf(0, c.nodes...)
@@ -399,6 +401,7 @@ func TestADeadNodeIsReplacedUnderLoad(t *testing.T) {
 // A removal that would leave too few voters is refused, and force gets as far as
 // the voters that stay can still confirm it.
 func TestARemovalLeavesAQuorum(t *testing.T) {
+	parallelCluster(t)
 	c := newMemberCluster(t, 2, nil)
 	one, two, three := c.nodes[0], c.nodes[1], c.nodes[2]
 	refused := func(through *versionNode, id, query, reason string) {
@@ -435,6 +438,7 @@ func TestARemovalLeavesAQuorum(t *testing.T) {
 
 // A transfer hands over what an election would have to decide after a timeout.
 func TestATransferStopsTheWritesForAMoment(t *testing.T) {
+	parallelCluster(t)
 	const election = 5 * time.Second
 	c := newMemberCluster(t, 2, func(cfg *config.Config) {
 		ms := int(election / time.Millisecond)
@@ -510,6 +514,7 @@ func (s *lateStep) serve(w http.ResponseWriter, r *http.Request, app http.Handle
 // finish the change or take it back, and the step that the dead node has sent
 // does nothing when it arrives after that.
 func TestTheLeaderDiesInTheMiddleOfAChange(t *testing.T) {
+	parallelCluster(t)
 	const add, remove = http.MethodPost, http.MethodDelete
 	for name, tc := range map[string]struct {
 		step        membership.Action // that does not get to the second group in time
@@ -653,6 +658,7 @@ func TestANewMemberServesOnceItsStoreIsThere(t *testing.T) {
 // While one member holds the cluster at the version of the last release, nobody
 // changes the members, whichever node is asked.
 func TestTheMembersStayDuringAnUpgrade(t *testing.T) {
+	parallelCluster(t)
 	version := clusterversion.ClusterMembers.Since()
 	pin, pinned := int(version)-1, true
 	c := newMemberClusterAt(t, version-1, 1, func(cfg *config.Config) {
@@ -684,6 +690,7 @@ func TestTheMembersStayDuringAnUpgrade(t *testing.T) {
 // node that was added knows the others by these alone, and by the new ones once
 // somebody has added a node, or the same one once more.
 func TestTheNodesGetOtherHTTPAddresses(t *testing.T) {
+	parallelCluster(t)
 	c := newMemberCluster(t, 1, nil)
 	one, four := c.nodes[0], c.newcomer("node-4", nil)
 	c.add(one, four)

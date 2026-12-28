@@ -113,6 +113,7 @@ func (s *bindingSuite) metric(series string) float64 {
 }
 
 func TestDeliveryAccountingE2E(t *testing.T) {
+	t.Parallel()
 	s := newBindingSuite(t)
 	t.Run("maxAttempts is the number of deliveries", func(t *testing.T) { s.t = t; s.attemptsAreDeliveries() })
 	t.Run("a deferred delivery does not count", func(t *testing.T) { s.t = t; s.deferralsAreNotDeliveries() })
@@ -371,6 +372,7 @@ func TestExpiredLastLeaseCallsTheWebhook(t *testing.T) {
 // for one is told how the task ended, as soon as it has, and whoever asks later is
 // told the same.
 func TestAWaiterForTheResultHearsOfTheDeadLetter(t *testing.T) {
+	t.Parallel()
 	const command = "dead-letter-awaited"
 	hooks, hookURL := newCallbacks(t)
 	s := newBindingSuite(t)
@@ -442,6 +444,7 @@ func TestRetentionForgetsDeadLetters(t *testing.T) {
 // its policy and the attempts, answers the one it applied and holds the task
 // for that long.
 func TestNackBackoffE2E(t *testing.T) {
+	t.Parallel()
 	s := newBindingSuiteWith(t, func(cfg *config.Config) {
 		cfg.BackoffPolicy, cfg.BackoffBaseSeconds, cfg.BackoffMaxSeconds = "exponential", 1, 3
 	})

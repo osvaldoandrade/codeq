@@ -375,6 +375,7 @@ func TestKeysHoldAfterARestart(t *testing.T) {
 // A server whose version is pinned below the keys, to be able to go back, refuses
 // what the previous release would not understand. Everything else works as before.
 func TestKeysWaitForTheClusterVersion(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	previous := int(clusterversion.ConcurrencyKeys.Since()) - 1
 	addr, stream := withProducerStream(t)
@@ -429,6 +430,7 @@ func (c *fwdCluster) createKeyed(node int, command, key string, n int) []string 
 // wait again, the key of a task in progress and that of a delayed one stay taken,
 // and the order goes on where it was.
 func TestKeysHoldAfterAChangeOfLeader(t *testing.T) {
+	parallelCluster(t)
 	// One shard, because the leaders of two could end up on different nodes.
 	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: staticForwardConfig})
 	old := c.waitLeaderOfAll(10 * time.Second)

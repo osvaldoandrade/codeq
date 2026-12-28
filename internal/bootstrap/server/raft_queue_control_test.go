@@ -144,6 +144,7 @@ func TestNewLeaderHoldsBackAQueueWhosePauseItHasNotApplied(t *testing.T) {
 // each one hands out the tasks of the shards it leads. All of them stop once
 // the pause has reached them, and all go on after the resume.
 func TestPauseReachesTheLeadersOfAllShards(t *testing.T) {
+	parallelCluster(t)
 	c := startForwardCluster(t, fwdOptions{shards: 4, httpPeers: true, base: staticForwardConfig})
 	c.waitPauses()
 	first := c.waitLeaderOfAll(15 * time.Second)

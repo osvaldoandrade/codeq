@@ -106,6 +106,7 @@ func (c *memberCluster) stopWithFormat(n *versionNode, want int) {
 // had. The others tell it that it was there before, so it takes part in nothing, also
 // when it is the node that forms a new cluster. An operator puts it back.
 func TestAMemberThatLostItsDirectoryFindsOut(t *testing.T) {
+	parallelCluster(t)
 	c := newMemberCluster(t, 2, nil)
 	task, through := c.createTask(), c.nodes[1]
 	for _, lost := range []*versionNode{c.nodes[2], c.nodes[0]} {
@@ -142,6 +143,7 @@ func TestAMemberThatLostItsDirectoryFindsOut(t *testing.T) {
 // start with empty directories and the settings they always had. They learn from the
 // restored one that they are no members, whoever starts first, and are added as they are.
 func TestTheOthersFindOutThatTheirClusterIsRestored(t *testing.T) {
+	parallelCluster(t)
 	const shards = 2
 	old := newMemberCluster(t, shards, lastingLead)
 	tasks := old.createOn(old.leadsAll(old.nodes[0]), 20)
@@ -179,6 +181,7 @@ func TestTheOthersFindOutThatTheirClusterIsRestored(t *testing.T) {
 // has a part of the state, with the configuration it always had, and still knows that it
 // has to wait for the rest.
 func TestANodeThatFoundOutKnowsItAfterARestart(t *testing.T) {
+	parallelCluster(t)
 	c := newMemberCluster(t, 2, nil)
 	one, lost := c.nodes[0], c.nodes[2]
 	lost.stop()
@@ -211,6 +214,7 @@ func TestANodeThatFoundOutKnowsItAfterARestart(t *testing.T) {
 // node-3 loses its directory while an upgrade is not finished. The commands that
 // replace it need the next cluster version, so the version rises without it.
 func TestTheVersionRisesPastALostDirectory(t *testing.T) {
+	parallelCluster(t)
 	version := clusterversion.ClusterMembers.Since()
 	pin, pinned := int(version)-1, true
 	c := newMemberClusterAt(t, version-1, 1, func(cfg *config.Config) {
@@ -269,6 +273,7 @@ func newGate(t *testing.T, to string) *gate {
 // version of the cluster waits for it. If it did not, node-3 would take itself for a
 // member that has lost its directory.
 func TestAFoundingMemberCanHearOfItLate(t *testing.T) {
+	parallelCluster(t)
 	c := emptyMemberCluster(t, 2)
 	three := c.nodes[2]
 	gates := map[string]*gate{three.id: newGate(t, three.server.URL)}
@@ -295,6 +300,7 @@ func TestAFoundingMemberCanHearOfItLate(t *testing.T) {
 // node-4 gets no answer from the members yet, and an operator adds it already. The
 // request says that the node is not ready. It works once the node knows what it is.
 func TestANodeThatStillAsksCanBeAdded(t *testing.T) {
+	parallelCluster(t)
 	c := newMemberCluster(t, 2, nil)
 	addrs := map[string]string{}
 	gates := make([]*gate, len(c.nodes))
@@ -375,6 +381,7 @@ func TestANodeWithTasksOfItsOwnDoesNotJoin(t *testing.T) {
 // The nodes of a new cluster start one after the other, and one of them again before
 // the last one is there. The cluster forms when all are, and nobody has to do anything.
 func TestAClusterFormsOnceItsNodesAreThere(t *testing.T) {
+	parallelCluster(t)
 	c := emptyMemberCluster(t, 2)
 	one, two, three := c.nodes[0], c.nodes[1], c.nodes[2]
 	c.begin(one)
@@ -400,6 +407,7 @@ func TestAClusterFormsOnceItsNodesAreThere(t *testing.T) {
 // started. It may once the node has turned out to be new, or has stored something
 // without Raft: that is nowhere else.
 func TestNoOlderReleaseStartsForANodeThatAsks(t *testing.T) {
+	parallelCluster(t)
 	c := emptyMemberCluster(t, 2)
 	one, two, three := c.nodes[0], c.nodes[1], c.nodes[2]
 	for range 2 {
@@ -428,6 +436,7 @@ func TestNoOlderReleaseStartsForANodeThatAsks(t *testing.T) {
 // does not. The next start forms the rest. It must not take the node for one that is
 // being added, although it holds a part of the state only.
 func TestTheNextStartFormsTheRestOfTheCluster(t *testing.T) {
+	parallelCluster(t)
 	c := emptyMemberCluster(t, 2)
 	one, two, three := c.nodes[0], c.nodes[1], c.nodes[2]
 	c.begin(one)
@@ -456,6 +465,7 @@ func TestTheNextStartFormsTheRestOfTheCluster(t *testing.T) {
 // member of a cluster that was formed before. Once its configuration is right, the
 // three form one, which goes on with the ID that node-1 has.
 func TestAClusterFormsWithAServerThatRanWithoutRaft(t *testing.T) {
+	parallelCluster(t)
 	c := emptyMemberCluster(t, 2)
 	one, two, three := c.nodes[0], c.nodes[1], c.nodes[2]
 	c.start(one, current, c.configured(one, func(cfg *config.Config) { cfg.Raft = config.RaftConfig{} }))
@@ -483,6 +493,7 @@ func TestAClusterFormsWithAServerThatRanWithoutRaft(t *testing.T) {
 // form a new cluster, and wait to be added as soon as the third one is back. They do
 // not elect it either: it may lack writes that only they had.
 func TestNoSecondClusterWhileAMemberIsAway(t *testing.T) {
+	parallelCluster(t)
 	c := newMemberCluster(t, 2, nil)
 	one, two, three := c.nodes[0], c.nodes[1], c.nodes[2]
 	for _, n := range c.nodes {

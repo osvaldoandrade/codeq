@@ -42,6 +42,7 @@ func workerRouteCalls(id, command string) map[string]routeCall {
 // asks for about the task afterwards is refused, on the leader and through a follower,
 // and so is a request of the token without a name. The task stays with the second one.
 func TestAWorkerHearsThatItLostItsLease(t *testing.T) {
+	parallelCluster(t)
 	const first, second = "renderer-1", "renderer-2"
 	c := startForwardCluster(t, fwdOptions{shards: 1, httpPeers: true, base: staticForwardConfig})
 	c.waitClusterVersion(clusterversion.WorkerNames.Since())
@@ -204,6 +205,7 @@ func (answer toLeader) RoundTrip(r *http.Request) (*http.Response, error) { retu
 // the leader with the name, and gives a claim that waits, single or not, as much more
 // time as it waits.
 func TestAFollowerPassesOnTheNameAndTheWait(t *testing.T) {
+	t.Parallel()
 	const name, leader, timeout, waitSeconds = "renderer-1", "http://leader.invalid", 100 * time.Millisecond, 2
 	sent := make(chan *http.Request, 1)
 	transport := toLeader(func(r *http.Request) *http.Response {
