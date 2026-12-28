@@ -468,7 +468,7 @@ func TestTypesHaveTheFieldsOfTheDocument(t *testing.T) {
 		"ScheduleSpec": ScheduleSpec{}, "CatchUp": CatchUp{}, "Schedule": Schedule{}, "ScheduleRun": ScheduleRun{}, "Schedules": SchedulePage{},
 		"QueuePage": QueuePage{}, "AuditPage": AuditPage{}, "AuditRecord": AuditRecord{}, "CallbackPage": CallbackPage{}, "Callback": Callback{},
 		"Member": Member{}, "Members": Cluster{}, "MembersOfGroup": Shard{}, "MemberOfGroup": ShardMember{}, "ChangedMember": MemberChange{}, "PlannedRecovery": Recovery{},
-		"RaftStatus": raftStatus{}, "RaftGroup": ShardStatus{}, "Version": ServerVersion{},
+		"RaftStatus": raftStatus{}, "RaftGroup": ShardStatus{}, "Version": ServerVersion{}, "Identity": Identity{},
 	}
 	document := openapi.API(t)
 	for name, value := range types {
