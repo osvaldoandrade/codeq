@@ -141,7 +141,7 @@ func TestAnErrorAnswerIsTheErrorOfTheServer(t *testing.T) {
 		text    string
 	}{
 		"a refusal": {
-			status: 404, body: `{"error":"task_not_found","message":"no such task"}`,
+			status: 404, header: map[string]string{"X-Request-Id": "req-8"}, body: `{"error":"task_not_found","message":"no such task"}`,
 			is: domain.ErrTaskNotFound, verdict: Refused, text: "task_not_found: no such task",
 		},
 		"with a wait": {
@@ -167,7 +167,7 @@ func TestAnErrorAnswerIsTheErrorOfTheServer(t *testing.T) {
 		"a proxy without a server": {status: 502, body: "<html>", is: domain.ErrOutcomeUnknown, verdict: Unclear, text: "502 Bad Gateway"},
 		"a proxy that waited":      {status: 408, is: domain.ErrOutcomeUnknown, verdict: Unclear, text: "408"},
 		"a proxy with a limit":     {status: 413, is: domain.ErrPayloadTooLarge, verdict: Refused},
-		"a proxy with a login":     {status: 401, is: domain.ErrUnauthorized, verdict: Refused},
+		"a proxy with a login":     {status: 401, header: map[string]string{"X-Request-Id": "req-7"}, is: domain.ErrUnauthorized, verdict: Refused},
 		"a proxy with a rate": {
 			status: 429, header: map[string]string{"Retry-After": "3"}, body: `{"detail":"slow"}`,
 			is: domain.ErrRateLimited, verdict: Later, wait: 3 * time.Second,
@@ -191,10 +191,28 @@ func TestAnErrorAnswerIsTheErrorOfTheServer(t *testing.T) {
 			if err == nil || a.is != nil && !errors.Is(err, a.is) || !strings.Contains(err.Error(), a.text) {
 				t.Errorf("got %v, want %v and %q", err, a.is, a.text)
 			}
+			var refused *domain.Error
+			if errors.As(err, &refused); refused != nil && refused != domain.ErrOutcomeUnknown && refused.RequestID != a.header["X-Request-Id"] {
+				t.Errorf("%v has the request %q, want %q", err, refused.RequestID, a.header["X-Request-Id"])
+			}
 			if verdict, wait := Judge(err); verdict != a.verdict || wait != a.wait {
 				t.Errorf("the verdict on %v is %v after %v, want %v after %v", err, verdict, wait, a.verdict, a.wait)
 			}
 		})
+	}
+}
+
+// A good answer can refuse a part of the request.
+func TestARefusalInAGoodAnswer(t *testing.T) {
+	answer := &Answer{Header: http.Header{"X-Request-Id": {"req-9"}}}
+	for code, want := range map[string]domain.Error{
+		"queue_full": {Code: "queue_full", Message: "because", RequestID: "req-9"},
+		"internal":   {Code: "internal", Message: "because (request req-9)", RequestID: "req-9"},
+	} {
+		var refused *domain.Error
+		if err := answer.Refusal(code, "because"); !errors.As(err, &refused) || *refused != want {
+			t.Errorf("%s is %+v, want %+v", code, refused, want)
+		}
 	}
 }
 

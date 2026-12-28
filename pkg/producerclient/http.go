@@ -98,7 +98,7 @@ func (t *overHTTP) create(ctx context.Context, creates []*create) error {
 		return wrongAnswer("%s has answered %d of %d creates", answer.Node, len(got.Results), len(creates))
 	}
 	for i, item := range got.Results {
-		creates[i].answered(item.Task.ID, item.err(answer.Node))
+		creates[i].answered(item.Task.ID, item.err(answer))
 	}
 	if notHere(creates) {
 		t.api.Nodes().Leave(answer.Node)
@@ -114,12 +114,12 @@ type batchItem struct {
 	domain.Error
 }
 
-func (i *batchItem) err(node string) error {
+func (i *batchItem) err(of *remote.Answer) error {
 	switch {
 	case i.Code != "":
-		return &domain.Error{Code: i.Code, Message: i.Message}
+		return of.Refusal(i.Code, i.Message)
 	case i.Task.ID == "":
-		return wrongAnswer("%s has answered a create without a task", node)
+		return wrongAnswer("%s has answered a create without a task", of.Node)
 	default:
 		return nil
 	}

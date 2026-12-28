@@ -273,8 +273,9 @@ func TestAudit(t *testing.T) {
 	must(c.PauseQueue(ctx, "MAIL", "no paper"))(t)
 	must(c.PurgeQueue(ctx, "MAIL", domain.QueueStateReady, 7))(t)
 	must(c.ResumeQueue(ctx, "MAIL"))(t)
-	if _, err := c.PutTopic(ctx, "orders", adminclient.TopicPolicy{}); err == nil {
-		t.Error("a topic without a policy was stored")
+	var refused *domain.Error
+	if _, err := c.PutTopic(ctx, "orders", adminclient.TopicPolicy{}); !errors.As(err, &refused) {
+		t.Fatalf("a topic without a policy: %v", err)
 	}
 
 	actions := func(q adminclient.AuditQuery) (found []string) {
@@ -304,7 +305,10 @@ func TestAudit(t *testing.T) {
 	// Numbers in the detail stay as they are.
 	records := must(c.ListAudit(ctx, adminclient.AuditQuery{Action: "topic.upsert"}))(t).Records
 	if len(records) != 2 || records[1].VersionBefore != 0 || records[1].VersionAfter != 1 {
-		t.Errorf("the records are %+v", records)
+		t.Fatalf("the records are %+v", records)
+	}
+	if records[0].RequestID != refused.RequestID || records[0].Code != refused.Code {
+		t.Errorf("the refusal %+v is on record as %+v", refused, records[0])
 	}
 }
 

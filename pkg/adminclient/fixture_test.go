@@ -32,6 +32,9 @@ var (
 	errBroken = errors.New("connection reset by peer")
 )
 
+// requestID is the ID that every answer has in its header.
+const requestID = "r-1"
+
 // refusal is an error of the server.
 func refusal(status int, code string) reply {
 	return reply{status: status, body: `{"error":"` + code + `","message":"because"}`}
@@ -78,7 +81,7 @@ func (n *nodes) RoundTrip(r *http.Request) (*http.Response, error) {
 	if reply.err != nil {
 		return nil, reply.err
 	}
-	answer := &http.Response{StatusCode: reply.status, Status: http.StatusText(reply.status), Header: http.Header{}, Request: r}
+	answer := &http.Response{StatusCode: reply.status, Status: http.StatusText(reply.status), Header: http.Header{"X-Request-Id": {requestID}}, Request: r}
 	if reply.after != "" {
 		answer.Header.Set("Retry-After", reply.after)
 	}

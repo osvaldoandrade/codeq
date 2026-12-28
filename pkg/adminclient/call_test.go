@@ -27,8 +27,9 @@ func TestEveryCode(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			c := server.client(t, oneNode)
 			err := c.DeleteTopic(within(t, time.Minute), "orders")
-			if !errors.Is(err, want) || !strings.HasPrefix(err.Error(), "adminclient: ") || !strings.Contains(err.Error(), code) {
-				t.Errorf("%s comes back as %v", code, err)
+			var refused *domain.Error
+			if !errors.Is(err, want) || !strings.HasPrefix(err.Error(), "adminclient: ") || !errors.As(err, &refused) || refused.Code != code || refused.RequestID != requestID {
+				t.Errorf("%s comes back as %v, with %+v", code, err, refused)
 			}
 			for other, not := range apicodes.Errors(t) {
 				// Of a request whose outcome is not known, the error says that too.

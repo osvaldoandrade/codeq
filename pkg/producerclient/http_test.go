@@ -51,8 +51,8 @@ func TestEveryCode(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
 				_, err := c.Produce(ctx, CreateRequest{Command: "WORK"})
-				if !errors.Is(err, want) || !strings.HasSuffix(err.Error(), code+": because") {
-					t.Errorf("Produce returned %v over HTTP", err)
+				if !errors.Is(err, want) || !strings.Contains(err.Error(), code+": because") || requestOf(err) != scripted.RequestID {
+					t.Errorf("Produce returned %v over HTTP, for the request %q", err, requestOf(err))
 				}
 				if repeats := slices.Contains(again, code); (requests > 1) != repeats || errors.Is(err, context.DeadlineExceeded) != repeats {
 					t.Errorf("the create was sent %d times over HTTP: %v", requests, err)
@@ -71,8 +71,8 @@ func TestEveryCode(t *testing.T) {
 					}
 				}()
 				_, err := st.Produce(ctx, CreateRequest{Command: "WORK"})
-				if !errors.Is(err, want) || !strings.HasSuffix(err.Error(), code+": because") {
-					t.Errorf("Produce returned %v over a stream", err)
+				if !errors.Is(err, want) || !strings.HasSuffix(err.Error(), code+": because") || requestOf(err) != "" {
+					t.Errorf("Produce returned %v over a stream, for the request %q", err, requestOf(err))
 				}
 				synctest.Wait()
 				if repeats := slices.Contains(again, code); (requests > 1) != repeats || errors.Is(err, context.DeadlineExceeded) != repeats {
@@ -81,6 +81,15 @@ func TestEveryCode(t *testing.T) {
 			})
 		})
 	}
+}
+
+// requestOf returns the ID of the request that failed with err.
+func requestOf(err error) string {
+	var refused *domain.Error
+	if !errors.As(err, &refused) {
+		return ""
+	}
+	return refused.RequestID
 }
 
 func TestABatchOverHTTP(t *testing.T) {
@@ -105,8 +114,8 @@ func TestABatchOverHTTP(t *testing.T) {
 			t.Errorf("the client can try again: %v, after %v", passes, wait)
 		}
 		want := []BatchResult{{TaskID: "a"}, {TaskID: "b"}, {Err: results[2].Err}, {TaskID: "d"}}
-		if !slices.Equal(results, want) || !errors.Is(results[2].Err, domain.ErrQueueFull) {
-			t.Errorf("the results are %v, want %v", results, want)
+		if !slices.Equal(results, want) || !errors.Is(results[2].Err, domain.ErrQueueFull) || requestOf(results[2].Err) != scripted.RequestID {
+			t.Errorf("the results are %v, want %v, and the third create failed with the request %q", results, want, requestOf(results[2].Err))
 		}
 		if took := time.Since(began); took != 0 {
 			t.Errorf("the client has waited for %v before it has asked the other node", took)

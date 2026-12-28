@@ -6,6 +6,9 @@ import (
 	"strings"
 )
 
+// RequestID is the ID that every answer of an HTTP has in the header X-Request-Id.
+const RequestID = "r-1"
+
 // HTTP is the HTTP API of a server whose part a test plays. It is the transport of a
 // client, and answers a request, whose body it has read, with a status and a body.
 type HTTP func(r *http.Request, body string) (status int, answer string)
@@ -21,6 +24,6 @@ func (f HTTP) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	return &http.Response{
-		StatusCode: status, Status: http.StatusText(status), Header: http.Header{}, Body: io.NopCloser(strings.NewReader(answer)), Request: r,
+		StatusCode: status, Status: http.StatusText(status), Header: http.Header{"X-Request-Id": {RequestID}}, Body: io.NopCloser(strings.NewReader(answer)), Request: r,
 	}, nil
 }

@@ -22,6 +22,9 @@
 //
 //	if errors.Is(err, domain.ErrTopicInUse) { ... }
 //
+// errors.As finds the *domain.Error itself. Its RequestID is where to look in the log of
+// the server and in the audit trail.
+//
 // A call tries the addresses in HTTPBaseURL, and returns an error when none of them
 // answers. While the servers answer that no node leads, or that they cannot check the
 // token, it waits for that to end, until its context does. So give it a deadline.

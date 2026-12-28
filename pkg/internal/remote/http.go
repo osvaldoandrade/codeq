@@ -197,22 +197,30 @@ func refusal(node string, resp *http.Response, body []byte) error {
 	if json.Unmarshal(body, answered) != nil || answered.Code == "" {
 		return fromStranger(node, resp)
 	}
+	answered = identified(answered, resp.Header)
 	answered.RetryAfter = retryAfter(resp.Header)
-	if resp.StatusCode < http.StatusInternalServerError {
-		return answered
-	}
-	if answered.Code == domain.ErrInternal.Code {
-		// Only the log of the server says more, and this is where to look.
-		if id := resp.Header.Get("X-Request-Id"); id != "" {
-			answered.Message += " (request " + id + ")"
-		}
-	}
 	// A later release may have a code that this one does not know. Its status says
 	// that the server failed, and nothing says that the request was not applied.
-	if answered.RetryAfter == 0 && !slices.Contains(domain.ErrorCodes(), answered.Code) {
+	if resp.StatusCode >= http.StatusInternalServerError && answered.RetryAfter == 0 && !slices.Contains(domain.ErrorCodes(), answered.Code) {
 		return &Failure{Sent: true, Err: answered}
 	}
 	return answered
+}
+
+// Refusal returns the error for a part of a request, such as one create of a batch, that the
+// server has refused in a good answer.
+func (a *Answer) Refusal(code, message string) error {
+	return identified(&domain.Error{Code: code, Message: message}, a.Header)
+}
+
+// identified returns the error of an answer with the ID of the request.
+func identified(refused *domain.Error, answer http.Header) *domain.Error {
+	refused.RequestID = answer.Get("X-Request-Id")
+	if refused.Code == domain.ErrInternal.Code && refused.RequestID != "" {
+		// Only the log of the server says more, and this is where to look.
+		refused.Message += " (request " + refused.RequestID + ")"
+	}
+	return refused
 }
 
 // fromStranger returns the error for an answer without a codeQ error in it. It comes
@@ -221,13 +229,13 @@ func fromStranger(node string, resp *http.Response) error {
 	text := fmt.Sprintf("%s answered %s without an error of codeQ", node, resp.Status)
 	switch status := resp.StatusCode; {
 	case status == http.StatusUnauthorized:
-		return domain.ErrUnauthorized.Withf("%s", text)
+		return identified(domain.ErrUnauthorized.Withf("%s", text), resp.Header)
 	case status == http.StatusRequestEntityTooLarge:
-		return domain.ErrPayloadTooLarge.Withf("%s", text)
+		return identified(domain.ErrPayloadTooLarge.Withf("%s", text), resp.Header)
 	case status == http.StatusTooManyRequests:
 		limited := domain.ErrRateLimited.Withf("%s", text)
 		limited.RetryAfter = retryAfter(resp.Header)
-		return limited
+		return identified(limited, resp.Header)
 	case status == http.StatusRequestTimeout, status >= http.StatusInternalServerError:
 		return &Failure{Sent: true, Err: errors.New(text)}
 	case status/100 == 3:
