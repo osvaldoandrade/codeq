@@ -5,6 +5,7 @@ package charttest
 import (
 	"bufio"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,8 +49,8 @@ func newNamespace(t *testing.T, name string) *namespace {
 	})
 	n.env = append(n.env, "KUBECONFIG="+filepath.Join(n.dir, "kubeconfig"), "CODEQ_CONFIG_DIR="+n.dir)
 	// The documents name the namespace codeq, so more than one test works there, and
-	// what the one before had goes while the tests run on.
-	n.run("kubectl", "wait", "namespace/"+name, "--for=delete", "--timeout", readyTimeout.String())
+	// what the one before had goes while the tests run on, or now with -kind.keep.
+	n.run("kubectl", "delete", "namespace", name, "--ignore-not-found", "--timeout", readyTimeout.String())
 	n.run("kubectl", "create", "namespace", name)
 	n.run("kubectl", "config", "set-context", "--current", "--namespace", name)
 	t.Cleanup(func() {
@@ -108,12 +109,17 @@ func (n *namespace) refused(reason string, args ...string) string {
 }
 
 // readme runs commands from the README of the chart, with the chart of this tree
-// in place of a published one.
-func (n *namespace) readme(commands string) {
+// in place of a published one, and returns what they say.
+func (n *namespace) readme(commands string) string {
 	n.t.Helper()
 	commands = strings.ReplaceAll(commands, published, shipped.Path("helm", "codeq"))
 	n.t.Logf("as the README says:\n%s", commands)
-	n.run("bash", "-euo", "pipefail", "-c", commands)
+	return n.run("bash", "-euo", "pipefail", "-c", commands)
+}
+
+// talkTo makes server the one that the command codeq talks to from now on.
+func (n *namespace) talkTo(server *codeq) {
+	n.env = append(n.env, "CODEQ_BASE_URL="+server.url, "CODEQ_PRODUCER_TOKEN="+producerToken)
 }
 
 // expose makes the Service for clients reachable from this machine, for the
@@ -123,7 +129,9 @@ func (n *namespace) expose(nodePort int) *codeq {
 	n.t.Helper()
 	n.run("kubectl", "patch", "service", "codeq", "--patch", fmt.Sprintf(`{"spec":{"ports":[{"port":80,"nodePort":%d}]}}`, nodePort))
 	api := newCodeQ(n.run("docker", "port", *flagName+"-control-plane", strconv.Itoa(nodePort)+"/tcp"))
-	n.env = append(n.env, "CODEQ_BASE_URL="+api.url, "CODEQ_PRODUCER_TOKEN="+producerToken)
+	// Kubernetes opens the port a moment later.
+	wait.Until(n.t, readyTimeout, "the Service to answer", func() bool { return api.call(http.MethodGet, "/livez", "", nil, nil) == nil })
+	n.talkTo(api)
 	return api
 }
 
@@ -168,6 +176,15 @@ func (n *namespace) expectReady(count int) {
 	if ready := n.run("kubectl", "get", "statefulset", "codeq", "--output", "jsonpath={.status.readyReplicas}"); ready != strconv.Itoa(count) {
 		n.t.Fatalf("%q nodes are ready, want %d", ready, count)
 	}
+}
+
+// waitForLog waits until the log of a pod has a text.
+func (n *namespace) waitForLog(pod, text string) {
+	n.t.Helper()
+	wait.Until(n.t, readyTimeout, "the log of "+pod+" to say "+text, func() bool {
+		log, err := n.try("kubectl", "logs", pod)
+		return err == nil && strings.Contains(log, text)
+	})
 }
 
 // report prints what there is to know about a test that failed.

@@ -7,8 +7,7 @@ metadata:
 data:
   {{- /* One file for each pod, under its name: the members of a cluster differ in
   who they are. Each file is complete and can be given to codeq-server --validate. */}}
-  {{- $bootstrap := include "codeq.bootstrap" . }}
   {{- range $ordinal := until (int .Values.replicaCount) }}
   {{ include "codeq.fullname" $ }}-{{ $ordinal }}.yaml: |
-    {{- include "codeq.podConfig" (dict "root" $ "ordinal" $ordinal "bootstrap" $bootstrap) | nindent 4 }}
+    {{- include "codeq.podConfig" (dict "root" $ "ordinal" $ordinal) | nindent 4 }}
   {{- end }}

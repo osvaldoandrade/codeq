@@ -22,17 +22,6 @@ imagePullSecrets: []
 # "Scaling a cluster" in README.md.
 replicaCount: 1
 
-raft:
-  # Whether the first node of a cluster may form a new one when its volume is
-  # empty. auto: until Helm finds a ready node in an upgrade, and never again.
-  # Set it to false after the first install when something other than helm install
-  # and helm upgrade applies the chart; see "Forming the cluster" in README.md.
-  bootstrap: auto
-  # The volume of the first node holds a restored backup. That node forms the cluster
-  # alone then, and the others wait until you add them. It means nothing once the
-  # cluster exists; see "From a single node to a cluster" in README.md.
-  restored: false
-
 serviceAccount:
   create: true
   name: ""
@@ -75,6 +64,8 @@ ingress:
           pathType: Prefix
   tls: []
 
+# With several shards (config.persistenceConfig.numShards), give the CPU a request and no
+# limit, or one well above their number. See "With a CPU limit" in docs/performance.md.
 resources: {}
 nodeSelector: {}
 tolerations: []

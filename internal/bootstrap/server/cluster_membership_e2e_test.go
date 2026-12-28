@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"slices"
 	"strings"
 	"testing"
@@ -374,4 +376,51 @@ func TestANodeServesOnlyWhileItIsAMember(t *testing.T) {
 	c.add(c.nodes[0], n)
 	serves()
 	c.expectMembers(n, c.nodes[0], c.nodes[1], c.nodes[2], n)
+}
+
+// A load balancer leads new connections to another node once one was removed, and a
+// client that keeps its connection stays. So the node ends it with the first refusal.
+func TestARemovedNodeSendsItsClientsAway(t *testing.T) {
+	c := newMemberCluster(t, 1, nil)
+	removed := c.nodes[2]
+	client := &http.Client{Transport: &http.Transport{}}
+	defer client.CloseIdleConnections()
+	// ask says too whether the request went over a connection that was open already.
+	ask := func() (answer string, kept bool) {
+		t.Helper()
+		trace := &httptrace.ClientTrace{GotConn: func(conn httptrace.GotConnInfo) { kept = conn.Reused }}
+		req, err := http.NewRequestWithContext(httptrace.WithClientTrace(t.Context(), trace), http.MethodGet, removed.server.URL+pathMembers, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+fwdToken)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body), kept
+	}
+	ask()
+	if answer, kept := ask(); !kept {
+		t.Fatalf("a member ends the connection with its answer %s", answer)
+	}
+
+	c.remove(c.nodes[0], removed.id)
+	kept := false
+	wait.Until(t, wait.DefaultTimeout, "the removed node to refuse requests", func() bool {
+		var answer string
+		answer, kept = ask()
+		return strings.Contains(answer, "it was removed")
+	})
+	if !kept {
+		t.Error("the first refusal came over a new connection, want the one that was open")
+	}
+	if answer, kept := ask(); kept {
+		t.Errorf("the client asks again over the same connection and gets %s", answer)
+	}
 }

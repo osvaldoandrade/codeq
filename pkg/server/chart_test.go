@@ -83,6 +83,9 @@ func TestEveryNodeOfTheChartsClusterFindsTheOthers(t *testing.T) {
 			if at(headless, "spec", "clusterIP") != "None" || at(headless, "spec", "publishNotReadyAddresses") != true {
 				t.Fatalf("the Service of the StatefulSet is %v; want a headless one with the pods that are not ready, or no node finds another before there is a leader", headless)
 			}
+			if policy := at(set, "spec", "podManagementPolicy"); policy != "Parallel" {
+				t.Fatalf("podManagementPolicy is %v; no node is ready before it has reached the others, so they have to start together", policy)
+			}
 			ports := servicePorts(headless)
 
 			peers, httpAddrs := map[string]any{}, map[string]any{}
@@ -113,26 +116,6 @@ func TestEveryNodeOfTheChartsClusterFindsTheOthers(t *testing.T) {
 				t.Error("nothing keeps a drain from taking two nodes at once")
 			}
 		})
-	}
-}
-
-// The first node goes on with a restored volume, and the server lets no node in that
-// does not wait for it. Once the cluster exists a node that lost its volume comes back
-// as the member it is, so nobody waits any more.
-func TestTheOthersWaitForTheRestoredNodeOfTheChart(t *testing.T) {
-	for bootstrap, waiting := range map[string]bool{"auto": true, "true": true, "false": false} {
-		pods := shipped.Pods(t, manifestsOf(t, "codeq", "--namespace", "queues", "-f", shipped.Path("helm", "codeq", raftValues),
-			"--set", "raft.restored=true", "--set", "raft.bootstrap="+bootstrap))
-		for pod, env := range pods {
-			join := list(validated(t, env), "raft", "join")
-			var want []any
-			if waiting && pod != "codeq-0" {
-				want = []any{"http://codeq-0.codeq-headless.queues.svc:8080"}
-			}
-			if len(join) != len(want) || len(want) > 0 && join[0] != want[0] {
-				t.Errorf("raft.bootstrap %s: %s joins %v, want %v", bootstrap, pod, join, want)
-			}
-		}
 	}
 }
 
@@ -176,7 +159,6 @@ func TestWhatRestartsTheNodesOfTheChart(t *testing.T) {
 	before := template()
 	for _, args := range [][]string{
 		{"--set", "replicaCount=5"},
-		{"--set", "raft.bootstrap=false"},
 		{"--set", "service.type=LoadBalancer"},
 	} {
 		if !reflect.DeepEqual(template(args...), before) {
@@ -408,9 +390,10 @@ func TestTheChartRefusesWhatCannotWork(t *testing.T) {
 		{"replicaCount=2", "3 or 5"},
 		{"replicaCount=4", "3 or 5"},
 		{"replicaCount=7", "3 or 5"},
-		{"raft.bootstrap=no", "auto, true or false"},
+		{"raft.bootstrap=auto", "raft.bootstrap was a value of the release candidates"},
+		{"raft.restored=false", "raft.restored was a value of the release candidates"},
 		// What helm upgrade --reuse-values makes of a release of an older chart.
-		{"raft=null,networkPolicy=null,serviceMonitor=null,podSecurityContext=null,terminationGracePeriodSeconds=null", "--reuse-values"},
+		{"networkPolicy=null,serviceMonitor=null,podSecurityContext=null,terminationGracePeriodSeconds=null", "--reuse-values"},
 		{"autoscaling.enabled=true", "set replicaCount"},
 		{"replicaCount=3,persistence.pebble.existingClaim=codeq-pebble", "replicaCount 1"},
 		{"replicaCount=3,persistence.artifacts.existingClaim=codeq-artifacts", "replicaCount 1"},
@@ -422,8 +405,9 @@ func TestTheChartRefusesWhatCannotWork(t *testing.T) {
 		{"config.identityServiceApiKey=x", "Set secrets.identityServiceApiKey"},
 		{"config.persistenceConfig.path=/data", "Set persistence.pebble.path"},
 		{"config.persistenceConfig=x", "has to be a mapping"},
-		{"config.raft.bootstrap=false", "raft.bootstrap. Delete it"},
+		{"config.raft.bootstrap=false", "from replicaCount"},
 		{"config.raft.peers.codeq-0=host:7000", "from replicaCount"},
+		{"config.raft.join[0]=http://codeq-0:8080", "from replicaCount"},
 		{"config.tls.http.certFile=/tls.crt", "belongs under tls"},
 		{"tls.enabled=true", "names a certificate, such as tls.default.secretName"},
 		{"tls.http.secretName=a,tls.http.clientAuth=require", "the kubelet has none for its probes"},

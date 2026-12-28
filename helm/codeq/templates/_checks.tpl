@@ -5,15 +5,17 @@ it. validate.yaml runs all of them.
 
 {{/* Values that cannot work. */}}
 {{- define "codeq.checkValues" -}}
-{{- if not .Values.raft -}}
+{{- if not .Values.networkPolicy -}}
 {{- fail "these are the values of an older chart, which helm upgrade --reuse-values keeps, its image included. Give your own values with -f instead" -}}
 {{- end -}}
 
 {{- if not (has (int .Values.replicaCount) (list 1 3 5)) -}}
 {{- fail (printf "replicaCount is %v. It is 1 for a single node, and 3 or 5 for a Raft cluster of that many nodes" .Values.replicaCount) -}}
 {{- end -}}
-{{- if not (has (toString .Values.raft.bootstrap) (list "auto" "true" "false")) -}}
-{{- fail (printf "raft.bootstrap is %q. It is auto, true or false" (toString .Values.raft.bootstrap)) -}}
+{{- range $setting := list "bootstrap" "restored" -}}
+{{- if hasKey ($.Values.raft | default dict) $setting -}}
+{{- fail (printf "raft.%s was a value of the release candidates of v0.8.0. The nodes now find out by themselves whether they form a cluster or wait to be added. Delete it" $setting) -}}
+{{- end -}}
 {{- end -}}
 {{- if (.Values.autoscaling | default dict).enabled -}}
 {{- fail "autoscaling is gone since v0.8.0: a data directory belongs to one server, and the members of a cluster are added one at a time. Delete autoscaling and set replicaCount" -}}
@@ -51,9 +53,9 @@ Kubernetes, which begins to count before the server does. */ -}}
 {{- if ($persistence | default dict).path -}}
 {{- fail "the chart sets config.persistenceConfig.path. Set persistence.pebble.path, where the volume is mounted" -}}
 {{- end -}}
-{{- range $setting := list "enabled" "selfId" "muxEnabled" "bindAddr" "bootstrap" "peers" "peerHTTPAddrs" -}}
+{{- range $setting := list "enabled" "selfId" "muxEnabled" "bindAddr" "bootstrap" "peers" "peerHTTPAddrs" "join" -}}
 {{- if hasKey ($.Values.config.raft | default dict) $setting -}}
-{{- fail (printf "the chart sets config.raft.%s, from replicaCount and raft.bootstrap. Delete it" $setting) -}}
+{{- fail (printf "config.raft.%s is up to the chart, which knows the nodes from replicaCount. Delete it" $setting) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -94,7 +96,8 @@ to Kubernetes: helm template finds nothing, and neither does this check.
 */}}
 {{- define "codeq.checkUpgrade" -}}
 {{- with include "codeq.liveConfig" . -}}
-{{- $was := ((. | fromYaml).raft | default dict).enabled | default false -}}
+{{- $raft := (. | fromYaml).raft | default dict -}}
+{{- $was := $raft.enabled | default false -}}
 {{- $will := eq (include "codeq.clustered" $) "true" -}}
 {{- if and $will (not $was) -}}
 {{- fail (printf "this release is a single node and replicaCount is now %v. A cluster does not take over the tasks of a single node. Install the cluster as a second release; the README of the chart has the steps under \"From a single node to a cluster\"" $.Values.replicaCount) -}}
@@ -103,12 +106,24 @@ to Kubernetes: helm template finds nothing, and neither does this check.
 {{- fail "this release is a cluster and replicaCount is now 1. One node of a cluster need not have its last writes. Install a single node as a second release; the README of the chart has the steps under \"From a single node to a cluster\", which work in this direction too" -}}
 {{- end -}}
 
+{{- $set := lookup "apps/v1" "StatefulSet" $.Release.Namespace (include "codeq.fullname" $) -}}
+{{- $ready := gt (($set.status | default dict).readyReplicas | default 0 | int) 0 -}}
+
+{{- /* The nodes that start first become the members of the cluster. An empty one that
+comes while they do that could take itself for one of them, and nobody could add it.
+One that comes back with its volume knows better, and a cluster that has lost its
+quorum may need it. */ -}}
+{{- $nodes := len ($raft.peers | default dict) -}}
+{{- $next := printf "pebble-%s-%d" (include "codeq.fullname" $) $nodes -}}
+{{- if and $was $will (not $ready) (ne $nodes (int $.Values.replicaCount)) (not (lookup "v1" "PersistentVolumeClaim" $.Release.Namespace $next)) -}}
+{{- fail (printf "none of the %d nodes of this cluster is ready, so it may not have formed yet. Leave replicaCount at %d until they are, and change it in another upgrade" $nodes $nodes) -}}
+{{- end -}}
+
 {{- /* A node that speaks only plaintext and one that speaks only TLS do not
 understand each other: the first pod that is replaced would never be ready, and
 the cluster would go on without it. A cluster that never had a ready node has
 nothing to lose. */ -}}
-{{- $set := lookup "apps/v1" "StatefulSet" $.Release.Namespace (include "codeq.fullname" $) -}}
-{{- if and $was $will (gt (($set.status | default dict).readyReplicas | default 0 | int) 0) -}}
+{{- if and $was $will $ready -}}
 {{- $steps := list "off" "permissive" "permissive with dialTLS" "strict" -}}
 {{- $from := include "codeq.raftTLSStep" ((. | fromYaml).tls | default dict) | int -}}
 {{- $to := include "codeq.raftTLSStep" (include "codeq.tlsConfig" $ | fromYaml) | int -}}

@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 const (
@@ -25,7 +27,8 @@ const (
 	workerAuth   = `{"token":"worker","subject":"worker","raw":{"tenantId":"acme"},"eventTypes":["*"],"scopes":["codeq:claim","codeq:heartbeat","codeq:abandon","codeq:nack","codeq:result"]}`
 
 	// acknowledgedWithin bounds how long a producer repeats a request, and
-	// finishedWithin how long the worker may take for all of its tasks.
+	// finishedWithin how long the worker may take until it has finished its next task.
+	// That is longer than a lease: a task comes again when the answer to its claim got lost.
 	acknowledgedWithin = time.Minute
 	finishedWithin     = 3 * time.Minute
 )
@@ -40,6 +43,12 @@ type codeq struct {
 
 func newCodeQ(address string) *codeq {
 	return &codeq{url: "http://" + address, http: http.Client{Timeout: 10 * time.Second}}
+}
+
+// connectingAgain returns a client of the same Service that opens a connection for
+// every request, so that each one goes to a node that the Service picks.
+func (c *codeq) connectingAgain() *codeq {
+	return &codeq{url: c.url, http: http.Client{Timeout: c.http.Timeout, Transport: &http.Transport{DisableKeepAlives: true}}}
 }
 
 // call sends a request and decodes the answer into answer, if there is one. Any
@@ -73,20 +82,24 @@ func (c *codeq) call(method, path, token string, body, answer any) error {
 }
 
 // create creates a task and returns its ID. Like any producer it repeats the
-// request, under the same idempotency key, until a server acknowledges it.
-func (c *codeq) create(key string) (id string, err error) {
+// request, under the same idempotency key, until a server acknowledges it. failures
+// has the answers before that.
+func (c *codeq) create(key string) (id string, failures []error, err error) {
 	var task struct {
 		ID string `json:"id"`
 	}
 	acknowledged := wait.Poll(acknowledgedWithin, func() bool {
-		err = c.call(http.MethodPost, "/v1/codeq/tasks", producerToken,
+		err := c.call(http.MethodPost, "/v1/codeq/tasks", producerToken,
 			map[string]any{"command": command, "payload": map[string]string{"key": key}, "idempotencyKey": key}, &task)
+		if err != nil {
+			failures = append(failures, err)
+		}
 		return err == nil
 	})
 	if !acknowledged {
-		return "", fmt.Errorf("%s was not acknowledged within %s: %w", key, acknowledgedWithin, err)
+		return "", failures, fmt.Errorf("%s was not acknowledged within %s: %w", key, acknowledgedWithin, failures[len(failures)-1])
 	}
-	return task.ID, nil
+	return task.ID, failures, nil
 }
 
 // createSome creates tasks, one after the other, and returns their IDs.
@@ -95,7 +108,7 @@ func (c *codeq) createSome(t *testing.T, name string, count int) []string {
 	ids := make([]string, count)
 	for i := range ids {
 		var err error
-		if ids[i], err = c.create(fmt.Sprintf("%s-%d", name, i)); err != nil {
+		if ids[i], _, err = c.create(fmt.Sprintf("%s-%d", name, i)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -104,30 +117,42 @@ func (c *codeq) createSome(t *testing.T, name string, count int) []string {
 
 // load is a producer that goes on creating tasks.
 type load struct {
+	name    string
 	stop    chan struct{}
 	stopped chan struct{}
 	// ids are the tasks that were acknowledged, and slowest is the longest time
 	// one of them took.
 	ids     []string
 	slowest time.Duration
-	err     error
+	// again is how many of them failed at the first request, and twice says what
+	// happened to those that failed at the second one too.
+	again int
+	twice []string
+	err   error
 }
 
 // startLoad creates about ten tasks a second until finish is called.
 func (c *codeq) startLoad(name string) *load {
-	l := &load{stop: make(chan struct{}), stopped: make(chan struct{})}
+	l := &load{name: name, stop: make(chan struct{}), stopped: make(chan struct{})}
 	go func() {
 		defer close(l.stopped)
 		pace := time.NewTicker(100 * time.Millisecond)
 		defer pace.Stop()
 		for n := 0; ; n++ {
 			started := time.Now()
-			id, err := c.create(fmt.Sprintf("%s-%d", name, n))
+			key := fmt.Sprintf("%s-%d", name, n)
+			id, failures, err := c.create(key)
 			if err != nil {
 				l.err = err
 				return
 			}
 			l.ids, l.slowest = append(l.ids, id), max(l.slowest, time.Since(started))
+			if len(failures) > 0 {
+				l.again++
+			}
+			if len(failures) > 1 {
+				l.twice = append(l.twice, fmt.Sprintf("%s failed %d times, first with %q and then with %q", key, len(failures), failures[0], failures[1]))
+			}
 			select {
 			case <-l.stop:
 				return
@@ -146,8 +171,18 @@ func (l *load) finish(t *testing.T) []string {
 	if l.err != nil {
 		t.Fatal(l.err)
 	}
-	t.Logf("%d tasks were acknowledged, the slowest one after %s", len(l.ids), l.slowest.Round(time.Millisecond))
+	t.Logf("%s: %d tasks were acknowledged, the slowest one after %s; %d failed at first, and %d of them twice\n%s",
+		l.name, len(l.ids), l.slowest.Round(time.Millisecond), l.again, len(l.twice), strings.Join(l.twice, "\n"))
 	return l.ids
+}
+
+// expectNoneTwice requires that whoever repeated a request had to do it once. A node
+// that stops hands its work over, and it goes on answering until nobody asks it any more.
+func (l *load) expectNoneTwice(t *testing.T) {
+	t.Helper()
+	if len(l.twice) > 0 {
+		t.Errorf("%s: %d creates failed twice while the nodes were replaced, want none", l.name, len(l.twice))
+	}
 }
 
 // complete is a worker: it claims and finishes tasks until all of ids are done. It
@@ -159,42 +194,69 @@ func complete(t *testing.T, ids []string, server *codeq) {
 	for _, id := range ids {
 		open[id] = true
 	}
-	var last error
-	done := wait.Poll(finishedWithin, func() bool {
-		if len(open) == 0 {
-			return true
+	for len(open) > 0 {
+		var finished string
+		var last error
+		if !wait.Poll(finishedWithin, func() bool { finished, last = server.finishOne(); return finished != "" }) {
+			t.Fatalf("%d of %d tasks are left, and the worker has finished none for %s (last answer: %v). The server has %s",
+				len(open), len(ids), finishedWithin, last, server.states(open))
 		}
-		var task struct {
-			ID string `json:"id"`
-		}
-		if last = server.call(http.MethodPost, "/v1/codeq/tasks/claim", workerToken,
-			map[string]any{"commands": []string{command}, "leaseSeconds": 60}, &task); last != nil || task.ID == "" {
-			return false
-		}
-		if last = server.call(http.MethodPost, "/v1/codeq/tasks/"+task.ID+"/result", workerToken,
-			map[string]any{"status": "COMPLETED", "result": map[string]bool{"ok": true}}, nil); last == nil {
-			delete(open, task.ID)
-		}
-		return len(open) == 0
-	})
-	if !done {
-		t.Fatalf("%d of %d tasks are not finished after %s (last answer: %v)", len(open), len(ids), finishedWithin, last)
+		delete(open, finished)
 	}
+}
+
+// finishOne claims a task and finishes it. It returns the ID of the task, or none when
+// there is nothing to claim.
+func (c *codeq) finishOne() (id string, err error) {
+	var task struct {
+		ID string `json:"id"`
+	}
+	if err := c.call(http.MethodPost, "/v1/codeq/tasks/claim", workerToken,
+		map[string]any{"commands": []string{command}, "leaseSeconds": 60}, &task); err != nil || task.ID == "" {
+		return "", err
+	}
+	// The server can have a result whose answer got lost, and then nobody gets the task
+	// again. So the worker repeats it, and is refused if the first one was stored.
+	if !wait.Poll(acknowledgedWithin, func() bool {
+		err = c.call(http.MethodPost, "/v1/codeq/tasks/"+task.ID+"/result", workerToken,
+			map[string]any{"status": "COMPLETED", "result": map[string]bool{"ok": true}}, nil)
+		return err == nil || strings.Contains(err.Error(), domain.ErrTaskNotInProgress.Code)
+	}) {
+		return "", err
+	}
+	return task.ID, nil
+}
+
+// state returns the state in which the server has a task.
+func (c *codeq) state(id string) (string, error) {
+	var task struct {
+		Status string `json:"status"`
+	}
+	err := c.call(http.MethodGet, "/v1/codeq/tasks/"+id, producerToken, nil, &task)
+	return task.Status, err
+}
+
+// states says in which state the server has some of the tasks.
+func (c *codeq) states(ids map[string]bool) string {
+	var said []string
+	for id := range ids {
+		if len(said) == 10 {
+			return strings.Join(append(said, "and more"), ", ")
+		}
+		state, err := c.state(id)
+		said = append(said, fmt.Sprintf("%s as %q (%v)", id, state, err))
+	}
+	return strings.Join(said, ", ")
 }
 
 // expectAll waits until the server holds every one of ids in a state.
 func (c *codeq) expectAll(t *testing.T, ids []string, state string) {
 	t.Helper()
 	for _, id := range ids {
-		var task struct {
-			Status string `json:"status"`
-		}
+		var now string
 		var err error
-		if !wait.Poll(readyTimeout, func() bool {
-			err = c.call(http.MethodGet, "/v1/codeq/tasks/"+id, producerToken, nil, &task)
-			return err == nil && task.Status == state
-		}) {
-			t.Fatalf("task %s is %q, %v; want %s", id, task.Status, err, state)
+		if !wait.Poll(readyTimeout, func() bool { now, err = c.state(id); return err == nil && now == state }) {
+			t.Fatalf("task %s is %q, %v; want %s", id, now, err, state)
 		}
 	}
 }

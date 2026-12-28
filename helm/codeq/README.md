@@ -91,6 +91,10 @@ CODEQ_CONFIG_PATH=./codeq.yml codeq-server --validate
 - The server posts webhooks to public addresses only. For receivers in the
   Kubernetes cluster, set `config.webhooks.allowedHosts`, for example to
   `["*.svc.cluster.local"]`.
+- With several shards (`config.persistenceConfig.numShards`), set no CPU limit under
+  `resources`, or one well above their number. Under a limit the server has about as
+  many threads as the limit has processors, and nothing else runs while all of them
+  [wait for the disk](../../docs/performance.md#with-a-cpu-limit).
 
 ### Tokens
 
@@ -235,30 +239,24 @@ choose a quiet time.
 
 ## Forming the cluster
 
-The first pod forms the cluster, with all the nodes that `replicaCount` says, the
-first time it starts with an empty volume. It must never do that again: if it came
-back with a new, empty volume, together with others that are empty, they could
-become a cluster without tasks, and the node that still has the tasks would follow
-it.
+The nodes become a cluster by themselves the first time they start, with as many
+members as `replicaCount` says. `codeq-0` forms it when each of the others has
+answered that its volume is empty too. So one pod that cannot start holds up all of
+them, and the log of `codeq-0` names it.
 
-So `raft.bootstrap` is `auto`: the first `helm upgrade` that finds a node ready
-takes the permission away, for good. Run it once after the install, with the
-values of the install. It restarts nothing.
+When the first install fails, correct the values, run `helm upgrade`, and delete the
+pods. They come back with the new values, all of them together. Kubernetes alone may
+replace only one and wait for it, and a node is not ready without the others. Without
+`--wait=false`, kubectl can take a new pod for the old one of that name, and wait for
+ever.
 
-- **When the first install fails**, correct the values, run `helm upgrade`, and
-  delete the pods. They come back with the new values, all of them together.
-  Kubernetes alone may replace only one and wait for it, and a node is not ready
-  without the others. Without `--wait=false`, kubectl can take a new pod for the
-  old one of that name, and wait for ever.
+```bash
+kubectl delete pod --selector app.kubernetes.io/instance=codeq --wait=false
+```
 
-  ```bash
-  kubectl delete pod --selector app.kubernetes.io/instance=codeq --wait=false
-  ```
-
-- **When Helm does not talk to Kubernetes**, because a tool such as Argo CD
-  renders the chart, `auto` cannot see that the cluster exists. Set
-  `raft.bootstrap: false` once it does. The chart cannot check an upgrade there
-  either, so read the notes of the release and do the steps yourself.
+A node that loses its volume later waits until you [add it again](#a-lost-volume). If
+all of them lose their volumes they form a new cluster, without your tasks:
+[restore a backup](../../docs/recovery.md#in-kubernetes).
 
 ## Members of the cluster
 
@@ -282,11 +280,43 @@ with the command that adds it.
 
 ## Scaling a cluster
 
-Choose 3 or 5 when you install. A node that a higher `replicaCount` adds later is
-not a member of the cluster: it gets no tasks and does not become ready. A lower
-one takes nodes away that the others still count on for a majority. The way to
-change the members of a cluster that runs comes with
-[#784](https://github.com/osvaldoandrade/codeq/issues/784).
+The commands are for a release called `codeq` in the namespace `codeq`. Change the
+number of nodes in an upgrade of its own, while all of them are ready.
+
+**From three to five.** Upgrade with `replicaCount: 5`, and without `--wait`, which
+would wait for the new nodes while they wait for you. Then add them. Helm prints the
+commands with the names of your release, and each new node has its own in its log:
+
+```bash
+codeq cluster add codeq-3 --raft-addr codeq-3.codeq-headless.codeq.svc:7000 --http-addr http://codeq-3.codeq-headless.codeq.svc:8080
+codeq cluster add codeq-4 --raft-addr codeq-4.codeq-headless.codeq.svc:7000 --http-addr http://codeq-4.codeq-headless.codeq.svc:8080
+```
+
+Each one ends when the node has all the tasks and a vote.
+
+**From five to three.** The pods with the highest numbers go, so take these nodes
+out of the cluster first. A removed node ends at once when its pod is stopped, so the
+last command waits until the Service sends it no more requests, about 15 seconds:
+
+```bash
+codeq cluster remove codeq-4
+codeq cluster remove codeq-3
+kubectl wait pod codeq-4 codeq-3 --for=condition=Ready=false --timeout=1m
+```
+
+Until then a removed node still gets requests, and refuses them with `503`
+`leader_unavailable`. Nothing was written, and
+[clients send them again](../../docs/errors.md#which-requests-to-send-again). Then
+upgrade with `replicaCount: 3`.
+
+The chart cannot see whether you removed the nodes. If you forget it, the cluster still
+counts five, and the three that are left are just the majority: writes stop whenever
+one of them restarts. `codeq cluster remove` still works while all three run. If one of
+them does not come back, upgrade with `replicaCount: 5` again; the volumes of the
+nodes that went are still there.
+
+Delete the claims of nodes that you do not want back. One that comes back with its
+old volume has to be added like a new one.
 
 ## Upgrades
 
@@ -305,8 +335,9 @@ If your workers need more than 15 seconds for a task on a stream, raise
 `config.shutdown.gracePeriodSeconds`, and `terminationGracePeriodSeconds` with it. The
 chart refuses an upgrade in which Kubernetes would kill a pod too early.
 
-A pod of a cluster is ready when it has caught up with the others. Under load that
-can take minutes, or not come to an end:
+A pod of a cluster is ready when it has caught up with the others. Until then
+Kubernetes does not replace the next one, and the log of the pod says once a minute how
+many entries it is behind. Under load that can take minutes, or not come to an end:
 [what to do then](../../docs/upgrading.md#when-a-new-node-does-not-catch-up). With
 `helm upgrade --wait`, choose a `--timeout` that is long enough.
 
@@ -318,7 +349,9 @@ can take minutes, or not come to an end:
   chart that you had, and a new chart can need values it did not have.
 - The chart looks at what is installed and refuses an upgrade that would lose tasks.
   Whoever runs Helm has to be allowed to list Deployments, StatefulSets, Pods and
-  volume claims in the namespace. The role `edit` of Kubernetes is enough.
+  volume claims in the namespace. The role `edit` of Kubernetes is enough. A tool that
+  renders the chart without asking Kubernetes, such as Argo CD, gets no such check:
+  read the notes of the release, and do the steps yourself.
 
 ### Moving from the chart of v0.7.0
 
@@ -407,29 +440,37 @@ are called `codeq` and `codeq-cluster`, in the namespace `codeq`.
    called `pebble-codeq-cluster-0`, and has the label of the new release.
 
 3. Install the cluster, without `--wait`. Its values begin with `values-raft.yaml`,
-   and `config.persistenceConfig.numShards` stays what it was. With `raft.restored`
-   the first node forms the cluster alone, and the others wait to be added:
+   and `config.persistenceConfig.numShards` stays what it was. The first node forms the
+   cluster alone, with what its volume holds, and the others wait to be added:
 
    ```bash
-   helm install codeq-cluster oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z -f my-cluster.yaml --set raft.restored=true
+   helm install codeq-cluster oci://ghcr.io/osvaldoandrade/charts/codeq --version x.y.z -f my-cluster.yaml
    kubectl wait pod/codeq-cluster-0 --for=create --timeout=1m
    kubectl wait pod/codeq-cluster-0 --for=condition=Ready --timeout=10m
    ```
 
-4. The first node serves already. Add the others to it:
+4. The first node serves already. Look at the members of the cluster:
 
    ```bash
    kubectl port-forward service/codeq-cluster 8081:80 &
    export CODEQ_BASE_URL=http://localhost:8081 CODEQ_PRODUCER_TOKEN=...
+   codeq cluster members
+   ```
+
+   There has to be one, `codeq-cluster-0`. Three mean that the release did not find the
+   volume and formed a cluster without your tasks: nothing is lost, so uninstall it,
+   delete its claims, and begin again with step 2 and the right name for the claim.
+
+   Then add the others:
+
+   ```bash
    codeq cluster add codeq-cluster-1 --raft-addr codeq-cluster-1.codeq-cluster-headless.codeq.svc:7000 --http-addr http://codeq-cluster-1.codeq-cluster-headless.codeq.svc:8080
    codeq cluster add codeq-cluster-2 --raft-addr codeq-cluster-2.codeq-cluster-headless.codeq.svc:7000 --http-addr http://codeq-cluster-2.codeq-cluster-headless.codeq.svc:8080
    kubectl rollout status statefulset/codeq-cluster --timeout=5m
    ```
 
-5. Point your clients at the Service `codeq-cluster`, and run `helm upgrade` once
-   with `my-cluster.yaml`, as after every install of a
-   [cluster](#forming-the-cluster). Uninstall the old release when you are sure. Its
-   volume stays until you delete the claim.
+5. Point your clients at the Service `codeq-cluster`. Uninstall the old release when you
+   are sure. Its volume stays until you delete the claim.
 
 A cluster becomes a single node the same way, without step 4. The claim has a name of
 your choice then, and the new release gets it with

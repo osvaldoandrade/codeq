@@ -23,11 +23,29 @@ On the HTTP port, without a token:
   /readyz    the node can serve: its store answers and, in a cluster, it has caught up with the leader
   /version   the release, and where an upgrade stands
   /metrics   for Prometheus
-{{- if and (include "codeq.clustered" .) (include "codeq.bootstrap" .) }}
+{{- if include "codeq.clustered" . }}
+{{- $raft := (include "codeq.podConfig" (dict "root" . "ordinal" 0) | fromYaml).raft }}
+{{- $before := len ((include "codeq.liveConfig" . | fromYaml).raft | default $raft).peers }}
+{{- $after := len $raft.peers }}
+{{- if gt $after $before }}
 
-{{ $fullname }}-0 may still form a new cluster. When all nodes are ready, run helm
-upgrade once with the same values, which ends that and restarts nothing; see
-"Forming the cluster" in the README of the chart.
+The new nodes are not ready until you make them members of the cluster:
+{{- range $ordinal := untilStep $before $after 1 }}
+{{- $pod := printf "%s-%d" $fullname $ordinal }}
+  codeq cluster add {{ $pod }} --raft-addr {{ index $raft.peers $pod }} --http-addr {{ index $raft.peerHTTPAddrs $pod }}
+{{- end }}
+{{- end }}
+{{- if lt $after $before }}
+
+The nodes that are gone still count as members of the cluster if you did not remove
+them before. Then do it now, while all the others run:
+{{- range $ordinal := untilStep (sub $before 1 | int) (sub $after 1 | int) -1 }}
+  codeq cluster remove {{ $fullname }}-{{ $ordinal }}
+{{- end }}
+{{- end }}
+{{- if ne $after $before }}
+See "Scaling a cluster" in the README of the chart.
+{{- end }}
 {{- end }}
 {{- if not .Values.persistence.pebble.enabled }}
 
