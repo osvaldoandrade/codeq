@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -71,7 +72,7 @@ func TestRaftStatusEndpoint_RaftDisabled(t *testing.T) {
 		}
 	}()
 	SetupMappings(app)
-	srv := httptest.NewServer(app.Engine)
+	srv := httptest.NewServer(openapi.Check(t, app.Engine))
 	defer srv.Close()
 
 	resp := getStatus(t, srv.URL)
@@ -178,7 +179,7 @@ func openSingleNodeRaftApp(t *testing.T) singleNodeRaftApp {
 		t.Fatalf("NewApplication: %v", err)
 	}
 	SetupMappings(app)
-	srv := httptest.NewServer(app.Engine)
+	srv := httptest.NewServer(openapi.Check(t, app.Engine))
 	return singleNodeRaftApp{
 		app:    app,
 		server: srv,

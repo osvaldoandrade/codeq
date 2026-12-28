@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -65,7 +66,7 @@ func startWakeupServerAt(t *testing.T, dir string, shards int, prepare ...func(*
 		t.Fatalf("NewApplication: %v", err)
 	}
 	SetupMappings(app)
-	srv := httptest.NewServer(app.Engine)
+	srv := httptest.NewServer(openapi.Check(t, app.Engine))
 	stop := sync.OnceFunc(func() {
 		srv.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

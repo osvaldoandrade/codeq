@@ -129,6 +129,7 @@ func TestAllTenantsViewIsForOperators(t *testing.T) {
 	if own := s.call(http.MethodGet, pathAdminQueues, both, nil); own.raw != `{"codeq:q:view:tenant-a:pending:0":1}` {
 		t.Fatalf("an operator that reads its own queues: %d %s", own.status, own.raw)
 	}
+	s.checked.Allow("allTenants") // the counters ignore it
 	if stats := s.call(http.MethodGet, pathAdminQueues+"/view-b?allTenants=true", both, nil); stats.status != http.StatusOK || stats.body["ready"] != float64(0) {
 		t.Fatalf("the counters of another tenant's queue: %d %s", stats.status, stats.raw)
 	}

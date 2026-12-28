@@ -15,6 +15,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/osvaldoandrade/codeq/internal/storage/diskguard"
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -50,7 +51,7 @@ func newStorageGuardServer(t *testing.T, path string, mutate func(*config.Config
 		t.Fatalf("NewApplication: %v", err)
 	}
 	SetupMappings(a)
-	srv := httptest.NewServer(a.Engine)
+	srv := httptest.NewServer(openapi.Check(t, a.Engine))
 	t.Cleanup(func() { srv.Close(); _ = a.TracingShutdown(context.Background()) })
 	return srv
 }

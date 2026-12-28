@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
@@ -201,4 +202,13 @@ func TestHeartbeatOfAnotherTenantsSubscriptionIsNotFound(t *testing.T) {
 	if rec := serve(t, NewHeartbeatSubscriptionController(svc).Handle, `{}`, params, []string{"*"}); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("storage failure: %d %s", rec.Code, rec.Body.String())
 	}
+}
+
+// TestOpenAPIHasTheFieldsOfTheTypes: the document of the HTTP API has the fields
+// that these handlers read, also the ones that no test sends.
+func TestOpenAPIHasTheFieldsOfTheTypes(t *testing.T) {
+	openapi.API(t).CheckTypes(t, map[string]any{
+		"CreateSubscription": createSubscriptionReq{},
+		"RenewSubscription":  heartbeatSubReq{},
+	})
 }

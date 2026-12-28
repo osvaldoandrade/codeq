@@ -11,6 +11,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -106,7 +107,7 @@ func startAlone(t *testing.T, path string, change ...func(*config.Config)) (url 
 		t.Fatalf("start: %v", err)
 	}
 	SetupMappings(app)
-	server := httptest.NewServer(app.Engine)
+	server := httptest.NewServer(openapi.Check(t, app.Engine))
 	stop = sync.OnceFunc(func() {
 		server.Close()
 		_ = app.TracingShutdown(context.Background())

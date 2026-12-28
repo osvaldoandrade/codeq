@@ -167,19 +167,20 @@ func TestTheClaimsOfATenantShareOneRateE2E(t *testing.T) {
 	}
 	first, second := s.workerToken(isoTenantA, "worker-1"), s.workerToken(isoTenantA, "worker-2")
 	stream := s.ratedStream(second)
-	claim := map[string]any{keyCommands: []string{command}, "count": 2}
+	claim := map[string]any{keyCommands: []string{command}}
+	batch := map[string]any{keyCommands: []string{command}, "count": 2}
 
 	held := s.call(http.MethodPost, pathClaim, first, claim)
 	s.expect(held, http.StatusOK, "", "claim")
 	stream.ready(command)
 	streamed := stream.task()
-	s.expect(s.call(http.MethodPost, pathClaim+"/batch", first, claim), http.StatusOK, "", "a batch claim, which is one request")
+	s.expect(s.call(http.MethodPost, pathClaim+"/batch", first, batch), http.StatusOK, "", "a batch claim, which is one request")
 
 	before := rateLimitHits(t, "worker", "claim")
 	stream.ready(command)
 	wait.Until(t, 10*time.Second, "the Ready to wait for its token", func() bool { return rateLimitHits(t, "worker", "claim") > before })
 	s.expectRateLimited(s.call(http.MethodPost, pathClaim, second, claim), "worker", "claim", "claim over the rate")
-	s.expectRateLimited(s.call(http.MethodPost, pathClaim+"/batch", first, claim), "worker", "claim", "batch claim over the rate")
+	s.expectRateLimited(s.call(http.MethodPost, pathClaim+"/batch", first, batch), "worker", "claim", "batch claim over the rate")
 
 	id, _ := held.body[keyID].(string)
 	s.expect(s.call(http.MethodPost, pathTasks+"/"+id+"/heartbeat", first, map[string]any{}), http.StatusOK, "", "heartbeat")

@@ -15,6 +15,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -54,7 +55,11 @@ func (n *versionNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	h, _ := n.handler.Load().(http.HandlerFunc)
 	if h == nil {
-		http.Error(w, "down", http.StatusServiceUnavailable)
+		// A follower that still takes this node for the leader passes the answer
+		// on, so it is one that a client may get.
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"leader_unavailable","message":"down"}`))
 		return
 	}
 	h(w, r)
@@ -72,6 +77,7 @@ func (n *versionNode) stop() {
 // versionCluster is a Raft cluster whose nodes can run different builds.
 type versionCluster struct {
 	t         *testing.T
+	allowed   []string // what the test does not hold to the OpenAPI document
 	raftPeers map[string]string
 	httpPeers map[string]string
 	nodes     []*versionNode
@@ -128,7 +134,9 @@ func (c *versionCluster) tryStart(n *versionNode, b build, change func(*config.C
 	}
 	SetupMappings(app)
 	n.app = app
-	n.handler.Store(asBuild(app.Engine, b))
+	checked := openapi.Check(c.t, app.Engine)
+	checked.Allow(c.allowed...)
+	n.handler.Store(asBuild(checked, b))
 	return nil
 }
 
@@ -481,7 +489,7 @@ func TestTheCatalogProtocolSettingsAreStillHonored(t *testing.T) {
 		return a
 	}
 	put := func(a *Application) (topic, schedule int) {
-		srv := httptest.NewServer(a.Engine)
+		srv := httptest.NewServer(openapi.Check(t, a.Engine))
 		defer srv.Close()
 		ctx := context.Background()
 		topic, _ = doJSON(t, ctx, http.MethodPut, srv.URL+topicAdminEndpoint, fwdToken, topicTestPolicy(20), nil)

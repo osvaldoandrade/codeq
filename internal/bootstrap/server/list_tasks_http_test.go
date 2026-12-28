@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -22,7 +23,7 @@ func newListTasksServer(t *testing.T, role string) *httptest.Server {
 		t.Fatalf("NewApplication: %v", err)
 	}
 	SetupMappings(a)
-	srv := httptest.NewServer(a.Engine)
+	srv := httptest.NewServer(openapi.Check(t, a.Engine))
 	t.Cleanup(func() {
 		srv.Close()
 		_ = a.TracingShutdown(context.Background())

@@ -12,6 +12,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/buildinfo"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 )
 
@@ -78,7 +79,7 @@ func TestHealthEndpointsWithoutRaft(t *testing.T) {
 				t.Fatalf("NewApplication: %v", err)
 			}
 			SetupMappings(app)
-			server := httptest.NewServer(app.Engine)
+			server := httptest.NewServer(openapi.Check(t, app.Engine))
 			t.Cleanup(server.Close)
 			stopped := false
 			stop := func() {

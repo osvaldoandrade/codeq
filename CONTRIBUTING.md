@@ -71,6 +71,7 @@ Test every package with `make test-short`. The other suites are under [Testing](
 
 ````
 codeq/
+├── api/openapi/          # The HTTP API as an OpenAPI 3.1 document
 ├── cmd/                  # Thin entrypoints: codeq (CLI) and server
 ├── pkg/                  # Public Go packages; only server/ imports internal/
 │   ├── api/             # gRPC stubs of the producer and worker protocols
@@ -210,6 +211,46 @@ End-to-end tests open a Pebble store under `t.TempDir()`; no external process is
   `make test-upgrade`.
 - **Files under the paths listed in `.testcoverage.yml` have a coverage
   floor per file.** A new file there needs its tests in the same PR.
+- **A test that serves the HTTP API checks it against the document.** Wrap the
+  router: `httptest.NewServer(openapi.Check(t, app.Engine))`, with
+  `internal/testutil/openapi`. A test that sends an unknown name on purpose says
+  so with `Allow`.
+
+### Changing the HTTP API
+
+`api/openapi/codeq.v1.yaml` is the contract of the HTTP API, and
+[docs/api.md](docs/api.md) is what its readers are told about it. A pull request
+that adds or changes a route changes the document with it. For a new route:
+
+1. Describe it in the document: tag, summary, description, token and scopes,
+   parameters, the body with an example, and each status with its error codes.
+2. Add the Go types of its bodies to `TestOpenAPIHasTheFieldsOfTheTypes` in the
+   package that has them, and what an example needs to exist first to the table
+   `before` of `TestOpenAPIExamplesAreAccepted`.
+3. Run the tests, which name what is still missing:
+   `go test ./internal/testutil/openapi/ ./internal/server/http/...` and
+   `go test -run OpenAPI ./internal/bootstrap/server/`.
+
+The end-to-end tests of the route then check its answers against the document.
+
+| Test | What it wants |
+| --- | --- |
+| `TestOpenAPIDescribesEveryRoute` | every route is in the document, and the document has no other |
+| the end-to-end tests, through `openapi.Check` | the document has every status, error code and field that they see, and allows every request that the server accepts |
+| `TestOpenAPINamesTokensAndScopes` | the operation names the token and the scopes that open the route |
+| `TestOpenAPIHasTheFieldsOfTheTypes`, also in the packages of the handlers | a schema has the fields of the Go type it describes |
+| `TestOpenAPIParametersAreRead` | the server reads each query parameter of the document: it refuses a wrong value |
+| `TestOpenAPIHasTheErrorCodes` | the codes are the ones of `pkg/domain`, each with its status |
+| `TestOpenAPIHasTheAuditActions` | the document has every action of the audit trail |
+| `TestOpenAPIExamplesAreAccepted` | the server accepts every example; what has to exist first is in its table `before` |
+| `TestDocumentedRequestsFitOpenAPI` | the `curl` examples of the README and of `docs/` fit the document |
+
+Write for a person who calls the route and has not read the code: a summary, a
+description that says what the caller needs, and an example. Do not close the
+schema of an answer with `additionalProperties: false`, because a later release
+may add fields. The tests report a field that is not described. Say in words what
+the server does without a field: generators of clients take one with a `default`
+for a field that every request has to send.
 
 ### Manual Testing
 
@@ -272,7 +313,9 @@ Documentation is critical! Please update relevant docs when making changes:
 
 - **Adding a feature**: Update `docs/` and the README
 - **Changing the CLI**: Update the help text of the command
-- **API changes**: Update the README, and [`docs/errors.md`](docs/errors.md), [`docs/limits.md`](docs/limits.md) and [`docs/security/scopes.md`](docs/security/scopes.md)
+- **API changes**: Update [`api/openapi/codeq.v1.yaml`](api/openapi/codeq.v1.yaml)
+  as [Changing the HTTP API](#changing-the-http-api) says, the README, and
+  [`docs/errors.md`](docs/errors.md), [`docs/limits.md`](docs/limits.md) and [`docs/security/scopes.md`](docs/security/scopes.md)
 - **Configuration**: Update [`deploy/config/README.md`](deploy/config/README.md) and `deploy/config/codeq.example.yml`
 
 ### Documentation Standards
@@ -407,7 +450,7 @@ succeeded:
 | --- | --- |
 | `plan` | Reads the commit of the tag and the section of the version in `CHANGELOG.md`, which becomes the text of the release. Without the section the run ends here. |
 | `gate` | Needs a run of CI on exactly this commit in which every job has succeeded. When CI has not run on it, starts CI on the tag and waits. |
-| `binaries`, `image` | Build the command and the server for each platform, and the image. The image goes to the registry without a tag. |
+| `binaries`, `image` | Build the command and the server for each platform, and the image. The image goes to the registry without a tag. The OpenAPI document of the commit joins the binaries. |
 | `chart` | Packages the Helm chart with the version of the release. It is a file of the release from here on, like the binaries. |
 | `sbom` | Writes a bill of materials for each binary and for the image. |
 | `sign`, `sign-sboms` | Write the checksums and make the signatures and the provenance. There is no key to keep: GitHub vouches for the workflow. |

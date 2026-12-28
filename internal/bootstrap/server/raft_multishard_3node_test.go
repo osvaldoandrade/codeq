@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
@@ -161,7 +162,7 @@ func startMultiShardRaftNode(t *testing.T, id string, peers map[string]string, n
 		t.Fatalf("[%s] NewApplication: %v", id, err)
 	}
 	SetupMappings(app)
-	server := httptest.NewServer(app.Engine)
+	server := httptest.NewServer(openapi.Check(t, app.Engine))
 	return &raftTestNode{
 		id:       id,
 		app:      app,

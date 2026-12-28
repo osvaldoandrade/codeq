@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -158,7 +159,7 @@ func startLongPollServer(t *testing.T) *httptest.Server {
 		}
 	})
 	SetupMappings(app)
-	srv := httptest.NewServer(app.Engine)
+	srv := httptest.NewServer(openapi.Check(t, app.Engine))
 	t.Cleanup(srv.Close)
 	return srv
 }

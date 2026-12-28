@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
@@ -32,7 +33,7 @@ func newPolicyServer(t *testing.T, numShards int) finishedClient {
 		t.Fatal(err)
 	}
 	SetupMappings(app)
-	server := httptest.NewServer(app.Engine)
+	server := httptest.NewServer(openapi.Check(t, app.Engine))
 	t.Cleanup(func() { server.Close(); _ = app.TracingShutdown(context.Background()) })
 	return newFinishedClient(t, server.URL)
 }
@@ -298,6 +299,7 @@ func TestRaftDeadLettersAreCopiedOnceAcrossALeaderChange(t *testing.T) {
 // nothing. Once the member is upgraded, the same topics apply by themselves.
 func TestRaftPoliciesStartWithTheClusterVersion(t *testing.T) {
 	cluster := newVersionCluster(t)
+	cluster.allowed = []string{"priorityTiers"} // the release before takes a 10
 	last := cluster.nodes[2]
 	// The setting that v0.6.0 needs to have topics in a Raft cluster.
 	withTopics := func(cfg *config.Config) { cfg.Raft.TopicCatalogProtocol = "v1" }

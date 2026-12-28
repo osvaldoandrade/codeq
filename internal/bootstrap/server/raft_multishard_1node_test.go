@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osvaldoandrade/codeq/internal/testutil/openapi"
 	_ "github.com/osvaldoandrade/codeq/pkg/auth/static"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 )
@@ -82,7 +83,7 @@ func TestRaft_MultiShard_1Node(t *testing.T) {
 	}()
 	SetupMappings(app)
 
-	srv := httptest.NewServer(app.Engine)
+	srv := httptest.NewServer(openapi.Check(t, app.Engine))
 	defer srv.Close()
 
 	// Wait for all shards to elect (single-voter, sub-100ms each).
