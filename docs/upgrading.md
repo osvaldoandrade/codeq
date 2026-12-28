@@ -233,12 +233,15 @@ invariants). CI runs it on every pull request, as the job `upgrade`:
   v0.7.0 does this twice, pinned at `0` and at `1`. Then every node goes to the
   new release without the pin, up to the raise.
 
-After the raise each adds what asks for a cluster version: a schedule with `catchUp`
-and an ordered topic.
+After the raise each adds a schedule with `catchUp`, which asks for a cluster
+version. An ordered topic asks for one too. When the previous release is v0.7.0
+or newer the topic exists from the start, and the old and the new nodes work on
+it together. An older release does not offer it, so it comes after the raise.
 
 After each run no acknowledged task may be lost, no task finished under a
-valid lease may be delivered again, tasks must have been delivered in every
-phase, and all nodes must hold the same state.
+valid lease may be delivered again, the concurrency keys must have held their
+limits and their order, tasks must have been delivered in every phase, and all
+nodes must hold the same state.
 
 The previous release is the newest `v*` tag before the checked-out commit. A tag
 on the commit itself does not count, and neither does a release candidate. To
