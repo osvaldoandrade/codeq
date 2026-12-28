@@ -2354,8 +2354,9 @@ components:
       description: |
         `unauthorized`: the request has no token, or one that is not valid. An
         operation for workers also answers this to a valid token without a
-        subject, without `eventTypes` or without any scope. From v0.9.0 such a
-        token gets `403` with `forbidden`.
+        subject, without `eventTypes` or without any scope, and an operation that
+        takes the tokens of producers and of workers to a worker token without
+        `eventTypes`. From v0.9.0 these tokens get `403` with `forbidden`.
       headers:
         X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}
         WWW-Authenticate: {$ref: '#/components/headers/WWW-Authenticate'}
