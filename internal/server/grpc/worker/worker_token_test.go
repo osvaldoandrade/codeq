@@ -114,6 +114,7 @@ func TestAWorkerIsToldWhatItsTokenLacks(t *testing.T) {
 	claim, grant := []string{auth.ScopeClaim}, []string{"render"}
 	anotherScope := producerClaims([]string{auth.ScopeAdmin}, grant)
 	accepted := func(claims *auth.Claims) mapValidator { return mapValidator{tokenOfTest: claims} }
+	notValid := session{ends: codes.Unauthenticated, refusal: domain.ErrUnauthorized.Code, text: "invalid token"}
 	for name, tc := range map[string]struct {
 		worker mapValidator
 		// producer is nil for a server without one.
@@ -136,9 +137,17 @@ func TestAWorkerIsToldWhatItsTokenLacks(t *testing.T) {
 		if got := hello(srv, "", false); got != want {
 			t.Errorf("%s: %+v, want %+v", name, got, want)
 		}
-		want = session{ends: codes.Unauthenticated, refusal: domain.ErrUnauthorized.Code, text: "invalid token"}
-		if got := hello(srv, "", true); got != want {
-			t.Errorf("%s, on the old name: %+v, want %+v", name, got, want)
+		if got := hello(srv, "", true); got != notValid {
+			t.Errorf("%s, on the old name: %+v, want %+v", name, got, notValid)
+		}
+	}
+	// A validator that accepts a token and returns no claims has not said what it lacks.
+	for _, srv := range []*Server{
+		{Validator: accepted(nil)},
+		{Validator: mapValidator{}, ProducerValidator: accepted(nil)},
+	} {
+		if got := hello(srv, "", false); got != notValid {
+			t.Errorf("accepted without claims: %+v, want %+v", got, notValid)
 		}
 	}
 	// A token of the worker validator opens the stream with any scope. What the scope does
