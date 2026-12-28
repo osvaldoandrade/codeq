@@ -85,6 +85,7 @@ type Config struct {
 	Webhooks                           WebhooksConfig  `yaml:"webhooks"`
 	Limits                             LimitsConfig    `yaml:"limits"`
 	Audit                              AuditConfig     `yaml:"audit"`
+	Shutdown                           ShutdownConfig  `yaml:"shutdown"`
 	Metrics                            MetricsConfig   `yaml:"metrics"`
 	Storage                            StorageConfig   `yaml:"storage"`
 	Memory                             MemoryConfig    `yaml:"memory"`
@@ -288,6 +289,7 @@ func overlay(f *file, errs []error) (*Config, []error) {
 	applyWebhooksDefaults(c)
 	applyLimitsDefaults(c)
 	applyAuditDefaults(c)
+	applyShutdownDefaults(c)
 	applyMetricsDefaults(c)
 	applyAuthDefaults(c)
 	return c, errs
@@ -355,6 +357,7 @@ func applyEnvironment(c *Config, get func(string) string) []error {
 	applyMetricsEnv(env, c)
 	applyRateLimitEnv(env, c)
 	applyAuditEnv(env, c)
+	applyShutdownEnv(env, c)
 	return env.errs
 }
 
@@ -554,6 +557,7 @@ func (c *Config) problems() []error {
 	errs := validateStorage(c)
 	errs = append(errs, validateLimits(c)...)
 	errs = append(errs, validateAudit(c)...)
+	errs = append(errs, validateShutdown(c)...)
 	errs = append(errs, validateMetrics(c)...)
 	errs = append(errs, validateListeners(c)...)
 	errs = append(errs, validateTLS(c)...)
