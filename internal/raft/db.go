@@ -68,6 +68,9 @@ type Config struct {
 	// TCP listener via NewTCPTransport. Used by the per-node
 	// MuxAcceptor so every shard shares one listener.
 	StreamLayer hraft.StreamLayer
+	// Security is the TLS of this shard's own listener and of its
+	// connections; nil is plaintext. A StreamLayer brings its own.
+	Security *Security
 	// StoreMarks names this open of the Pebble store and the one before it
 	// (storeopen.Store.Marks). A voter that knows them resumes from what its
 	// store holds instead of applying its log again; see appliedKey. The zero

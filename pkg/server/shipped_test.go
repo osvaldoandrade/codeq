@@ -169,7 +169,7 @@ func TestTheDevelopmentComposeFilesAreValid(t *testing.T) {
 		expectOutboundPolicy(t, got, false)
 		raft, _ := got["raft"].(map[string]any)
 		peers, _ := raft["peers"].(map[string]any)
-		expect(t, raft, map[string]any{"enabled": true, "selfId": node, "bootstrap": node == "node-a", "muxEnabled": true})
+		expect(t, raft, map[string]any{"enabled": true, "selfId": node, "bootstrap": node == "node-a", "muxEnabled": true, "allowInsecure": true})
 		if len(peers) != 3 {
 			t.Errorf("%s: peers = %v, want three", node, peers)
 		}

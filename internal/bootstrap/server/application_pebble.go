@@ -62,6 +62,7 @@ type pebbleRuntime struct {
 	dbs           []*pebblestore.DB
 	raftNodes     []*raftpkg.DB
 	mux           *raftpkg.MuxAcceptor
+	tls           *transportTLS
 	bgCtx         context.Context
 	bgCancel      context.CancelFunc
 	taskShards    []*pebblestore.TaskRepository
@@ -111,14 +112,18 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 	}
 	warnDevelopmentShortcuts(rt.logger, cfg)
 	warnAboutSettings(rt.logger, cfg)
-	// The policy is built before any store opens, so a mistake in it stops
-	// the start without side effects.
+	warnOpenRaft(rt.logger, cfg)
+	// The policy is built and the certificates are read before any store
+	// opens, so a mistake in them stops the start without side effects.
 	policy, err := newWebhookPolicy(cfg)
 	if err != nil {
 		return nil, err
 	}
 	rt.webhookPolicy = policy
 	rt.webhook = policy.HTTPClient(webhookTimeout)
+	if rt.tls, err = openTLS(cfg, rt.logger); err != nil {
+		return nil, err
+	}
 	pc, err := openPebbleDir(cfg)
 	if err != nil {
 		return nil, err
@@ -139,6 +144,7 @@ func newPebbleApplication(cfg *config.Config, opts ...ApplicationOption) (*Appli
 	}
 	rt.startStorageSync()
 	rt.bgCtx, rt.bgCancel = context.WithCancel(context.Background())
+	rt.background(rt.tls.follow)
 	if err = rt.joinCluster(); err != nil {
 		rt.closeAfterFailure()
 		return nil, err
@@ -303,11 +309,11 @@ func (rt *pebbleRuntime) openRaft() error {
 	if !rt.cfg.Raft.Enabled {
 		return nil
 	}
-	rt.peers = newPeers(rt.cfg)
+	rt.peers = peerversion.New(rt.cfg.Raft.PeerHTTPAddrs, rt.tls.dialPeers(peerversion.DialTimeout))
 	if err := rt.checkPeers(); err != nil {
 		return err
 	}
-	mux, err := openMuxAcceptor(rt.cfg)
+	mux, err := openMuxAcceptor(rt.cfg, rt.tls.raft)
 	if err != nil {
 		return err
 	}
@@ -320,7 +326,7 @@ func (rt *pebbleRuntime) openRaft() error {
 			// The cluster record lives in the first shard.
 			guard = rt.member.guard()
 		}
-		rdb, err := openRaftShard(rt.bgCtx, rt.cfg, rt.pc, mux, i, shardDB, retain, guard)
+		rdb, err := rt.openRaftShard(i, shardDB, retain, guard)
 		if err != nil {
 			return err
 		}
@@ -340,6 +346,7 @@ func (rt *pebbleRuntime) openRaft() error {
 		"advertiseAddr", advertiseAddr,
 		"peers", len(rt.cfg.Raft.Peers),
 		"shards", len(rt.dbs),
+		"tls", rt.cfg.TLS.Effective().Raft.Mode,
 		"snapshotRetain", retain)
 	return nil
 }
@@ -433,32 +440,33 @@ func (rt *pebbleRuntime) snapshotFootprint() (diskguard.SnapshotFootprint, error
 	return fp, errors.Join(errs...)
 }
 
-func openMuxAcceptor(cfg *config.Config) (*raftpkg.MuxAcceptor, error) {
+func openMuxAcceptor(cfg *config.Config, security *raftpkg.Security) (*raftpkg.MuxAcceptor, error) {
 	if !cfg.Raft.MuxEnabled {
 		return nil, nil
 	}
-	acc, err := raftpkg.NewMuxAcceptorAdvertising(cfg.Raft.BindAddr, muxAdvertiseAddr(cfg), os.Stderr)
+	acc, err := raftpkg.NewMuxAcceptorAdvertising(cfg.Raft.BindAddr, muxAdvertiseAddr(cfg), security, os.Stderr)
 	if err != nil {
 		return nil, fmt.Errorf("raft mux acceptor: %w", err)
 	}
 	return acc, nil
 }
 
-func openRaftShard(ctx context.Context, cfg *config.Config, pc pebbleConfig, mux *raftpkg.MuxAcceptor, idx int, shardDB *pebblestore.DB, snapshotRetain int, guard *raftpkg.KeyGuard) (*raftpkg.DB, error) {
-	raftCfg := raftSettings(cfg)
-	raftCfg.Path = shardDataPath(pc, idx)
+func (rt *pebbleRuntime) openRaftShard(idx int, shardDB *pebblestore.DB, snapshotRetain int, guard *raftpkg.KeyGuard) (*raftpkg.DB, error) {
+	raftCfg := raftSettings(rt.cfg)
+	raftCfg.Path = shardDataPath(rt.pc, idx)
 	// Resolved by snapshotRetain; zero selects the raft package default (2).
 	raftCfg.SnapshotRetain = snapshotRetain
 	raftCfg.StoreMarks = shardDB.OpenMarks()
 	raftCfg.Applied = shardDB.NoteApplied
 	raftCfg.Guard = guard
-	if err := applyShardTransport(cfg, mux, idx, &raftCfg); err != nil {
+	raftCfg.Security = rt.tls.raft
+	if err := applyShardTransport(rt.cfg, rt.mux, idx, &raftCfg); err != nil {
 		return nil, err
 	}
 	if hook := raftBeforeApply; hook != nil {
-		raftCfg.BeforeApply = func(index uint64) { hook(cfg.Raft.SelfID, index) }
+		raftCfg.BeforeApply = func(index uint64) { hook(rt.cfg.Raft.SelfID, index) }
 	}
-	rdb, err := raftpkg.OpenWithPebble(ctx, raftCfg, shardDB.Writer())
+	rdb, err := raftpkg.OpenWithPebble(rt.bgCtx, raftCfg, shardDB.Writer())
 	if err != nil {
 		return nil, fmt.Errorf("raft open shard %d: %w", idx, err)
 	}
@@ -825,6 +833,7 @@ func (rt *pebbleRuntime) newApplication(engine *gin.Engine, scheduler services.S
 		Logger:     rt.logger,
 		TZ:         rt.loc,
 		RateLimits: ratelimit.NewAPI(rt.limiter, ratelimit.Bucket(rates.Producer), ratelimit.Bucket(rates.Worker), ratelimit.Bucket(rates.Admin)),
+		HTTPTLS:    rt.tls.http,
 
 		ClusterReport: rt.member.report,
 		Fatal:         rt.member.stopped,
@@ -853,6 +862,7 @@ func (rt *pebbleRuntime) attachRaft(app *Application) {
 		SelfID:        rt.cfg.Raft.SelfID,
 		Groups:        groups,
 		Logger:        rt.logger,
+		DialTLS:       rt.tls.dialPeers(leaderforward.DialTimeout),
 	})
 }
 
@@ -904,12 +914,12 @@ func installValidator(scope *auth.Scope, installed *auth.Validator, provider aut
 }
 
 func (rt *pebbleRuntime) openStreams(app *Application, scheduler services.SchedulerService, results services.ResultsService) (*Application, error) {
-	workerStream, err := startWorkerStreamServer(rt.cfg, scheduler, results, app.RateLimits, app.WorkerValidator, app.ProducerValidator, rt.workers, rt.logger)
+	workerStream, err := startWorkerStreamServer(rt.cfg, scheduler, results, app.RateLimits, app.WorkerValidator, app.ProducerValidator, rt.workers, rt.tls.workerStream, rt.logger)
 	if err != nil {
 		rt.closeAfterFailure()
 		return nil, err
 	}
-	producerStream, err := startProducerStreamServer(rt.cfg, scheduler, app.RateLimits, app.ProducerValidator, rt.logger)
+	producerStream, err := startProducerStreamServer(rt.cfg, scheduler, app.RateLimits, app.ProducerValidator, rt.tls.producerStream, rt.logger)
 	if err != nil {
 		stopGRPCServer(context.Background(), workerStream)
 		rt.closeAfterFailure()

@@ -26,6 +26,8 @@ type MuxAcceptor struct {
 	// advertise is what every registered group announces to its peers;
 	// nil announces the listener address (single voter, tests).
 	advertise net.Addr
+	// security is the TLS of every group's connections; nil is plaintext.
+	security *Security
 
 	mu     sync.Mutex
 	groups map[uint32]*muxStreamLayer
@@ -40,7 +42,7 @@ type MuxAcceptor struct {
 // advertise the listener address; a multi-voter deployment that binds a
 // wildcard address must use NewMuxAcceptorAdvertising instead.
 func NewMuxAcceptor(bindAddr string, logOut io.Writer) (*MuxAcceptor, error) {
-	return NewMuxAcceptorAdvertising(bindAddr, "", logOut)
+	return NewMuxAcceptorAdvertising(bindAddr, "", nil, logOut)
 }
 
 // NewMuxAcceptorAdvertising is NewMuxAcceptor whose groups advertise
@@ -49,7 +51,10 @@ func NewMuxAcceptor(bindAddr string, logOut io.Writer) (*MuxAcceptor, error) {
 // An empty advertise keeps the listener address. Peers only see the
 // advertised address in RPC headers; they keep dialing the addresses in
 // the replicated Raft configuration.
-func NewMuxAcceptorAdvertising(bindAddr, advertise string, logOut io.Writer) (*MuxAcceptor, error) {
+//
+// With a security the connections of all groups use TLS, and the group ID
+// travels inside it. A nil one is plaintext.
+func NewMuxAcceptorAdvertising(bindAddr, advertise string, security *Security, logOut io.Writer) (*MuxAcceptor, error) {
 	if logOut == nil {
 		logOut = io.Discard
 	}
@@ -67,6 +72,7 @@ func NewMuxAcceptorAdvertising(bindAddr, advertise string, logOut io.Writer) (*M
 	a := &MuxAcceptor{
 		listener:  l,
 		advertise: adv,
+		security:  security,
 		groups:    make(map[uint32]*muxStreamLayer),
 		logger:    logOut,
 	}
@@ -151,6 +157,12 @@ func (a *MuxAcceptor) acceptLoop() {
 }
 
 func (a *MuxAcceptor) routeConn(conn net.Conn) {
+	if a.security != nil {
+		var err error
+		if conn, err = a.security.accept(conn); err != nil {
+			return
+		}
+	}
 	// Reading the prefix is a tiny operation — a 1s deadline keeps a
 	// half-open connection from blocking the route goroutine forever.
 	_ = conn.SetReadDeadline(time.Now().Add(1 * time.Second))
@@ -166,7 +178,11 @@ func (a *MuxAcceptor) routeConn(conn net.Conn) {
 	sl, ok := a.groups[groupID]
 	a.mu.Unlock()
 	if !ok {
-		fmt.Fprintf(a.logger, "mux: unknown groupID %d, dropping connection\n", groupID)
+		if idBuf[0] == recordHandshake && a.security == nil {
+			fmt.Fprintf(a.logger, "mux: %s uses TLS and this node does not (tls.raft.mode is off), dropping connection\n", conn.RemoteAddr())
+		} else {
+			fmt.Fprintf(a.logger, "mux: unknown groupID %d, dropping connection\n", groupID)
+		}
 		_ = conn.Close()
 		return
 	}
@@ -246,13 +262,12 @@ func (l *muxStreamLayer) Addr() net.Addr { return l.parent.AdvertiseAddr() }
 
 // --- hraft.StreamLayer ---
 
-// Dial opens a TCP connection to address and prefixes it with this
-// group's ID. The returned conn is the raw connection (the prefix
-// has already been written) — hraft.NetworkTransport then runs its
-// usual handshake + RPC protocol on top.
+// Dial opens a connection to address, with TLS if the acceptor has a
+// Security, and prefixes it with this group's ID. The prefix has already
+// been written on the returned conn: hraft.NetworkTransport then runs its
+// usual RPC protocol on top.
 func (l *muxStreamLayer) Dial(address hraft.ServerAddress, timeout time.Duration) (net.Conn, error) {
-	d := net.Dialer{Timeout: timeout}
-	conn, err := d.Dial("tcp", string(address))
+	conn, err := l.parent.security.dial(address, timeout)
 	if err != nil {
 		return nil, err
 	}

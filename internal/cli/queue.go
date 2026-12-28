@@ -19,7 +19,7 @@ type queueStats struct {
 	DLQ        int64  `json:"dlq"`
 }
 
-func queueCmd(baseURL, producerToken, workerToken *string, admin *bool, ui *ui) *cobra.Command {
+func queueCmd(baseURL, producerToken, workerToken *string, admin *bool, security *tlsSettings, ui *ui) *cobra.Command {
 	inspect := &cobra.Command{
 		Use:     "inspect <event>",
 		Short:   "Inspect queue depth",
@@ -31,7 +31,10 @@ func queueCmd(baseURL, producerToken, workerToken *string, admin *bool, ui *ui) 
 			if token == "" {
 				return errors.New("token is required (run `codeq auth login` or set token)")
 			}
-			c := newClient(*baseURL, *producerToken, *workerToken, *admin)
+			c, err := newClient(*baseURL, *producerToken, *workerToken, *admin, security)
+			if err != nil {
+				return err
+			}
 			spin := spinner.New(spinner.CharSets[14], 120*time.Millisecond)
 			spin.Suffix = " Inspecting queue..."
 			spin.Start()

@@ -19,7 +19,7 @@ type taskResp struct {
 	Status  string `json:"status"`
 }
 
-func taskCmd(baseURL, producerToken, workerToken *string, admin *bool, ui *ui) *cobra.Command {
+func taskCmd(baseURL, producerToken, workerToken *string, admin *bool, security *tlsSettings, ui *ui) *cobra.Command {
 	task := &cobra.Command{
 		Use:   "task",
 		Short: "Task operations",
@@ -58,7 +58,10 @@ func taskCmd(baseURL, producerToken, workerToken *string, admin *bool, ui *ui) *
 			if token == "" {
 				return errors.New("token is required (run `codeq auth login` or set token)")
 			}
-			c := newClient(*baseURL, *producerToken, *workerToken, *admin)
+			c, err := newClient(*baseURL, *producerToken, *workerToken, *admin, security)
+			if err != nil {
+				return err
+			}
 			body := map[string]any{
 				"command":  event,
 				"payload":  payloadJSON,
@@ -127,7 +130,10 @@ func taskCmd(baseURL, producerToken, workerToken *string, admin *bool, ui *ui) *
 			if token == "" {
 				return errors.New("token is required (run `codeq auth login` or set token)")
 			}
-			c := newClient(*baseURL, *producerToken, *workerToken, *admin)
+			c, err := newClient(*baseURL, *producerToken, *workerToken, *admin, security)
+			if err != nil {
+				return err
+			}
 			spin := spinner.New(spinner.CharSets[14], 120*time.Millisecond)
 			spin.Suffix = " Fetching task..."
 			spin.Start()
@@ -154,7 +160,10 @@ func taskCmd(baseURL, producerToken, workerToken *string, admin *bool, ui *ui) *
 			if token == "" {
 				return errors.New("token is required (run `codeq auth login` or set token)")
 			}
-			c := newClient(*baseURL, *producerToken, *workerToken, *admin)
+			c, err := newClient(*baseURL, *producerToken, *workerToken, *admin, security)
+			if err != nil {
+				return err
+			}
 			spin := spinner.New(spinner.CharSets[14], 120*time.Millisecond)
 			spin.Suffix = " Fetching result..."
 			spin.Start()

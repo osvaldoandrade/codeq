@@ -33,6 +33,13 @@ func guarded(t networkTransport) networkTransport {
 // StreamLayer in mux mode (every shard shares one listener), otherwise on
 // its own TCP listener at cfg.BindAddr.
 func openTransport(cfg Config) (networkTransport, error) {
+	if cfg.StreamLayer == nil && cfg.Security != nil {
+		layer, err := listenSecure(cfg.BindAddr, cfg.Security)
+		if err != nil {
+			return nil, fmt.Errorf("tcp transport: %w", err)
+		}
+		cfg.StreamLayer = layer
+	}
 	if len(cfg.PeerDialAddrs) > 0 {
 		return openTransportDialing(cfg)
 	}

@@ -17,6 +17,8 @@ type profile struct {
 	WorkerToken   string     `yaml:"workerToken"`
 	Auth          authConfig `yaml:"auth"`
 	Admin         bool       `yaml:"admin"`
+	// TLS is how to connect to the server at BaseURL.
+	TLS tlsSettings `yaml:"tls,omitempty"`
 }
 
 type cliConfig struct {

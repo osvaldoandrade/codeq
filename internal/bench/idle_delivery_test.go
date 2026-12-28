@@ -72,7 +72,7 @@ func percentileMS(took []time.Duration, p int) float64 {
 
 func produceOn(b *testing.B, addr string) func() {
 	b.Helper()
-	cli, err := producerclient.New(producerclient.Config{Addr: addr, Token: phase2ProducerToken})
+	cli, err := producerclient.New(producerclient.Config{Addr: addr, Token: phase2ProducerToken, Insecure: true})
 	if err != nil {
 		b.Fatalf("producerclient.New: %v", err)
 	}
@@ -99,7 +99,7 @@ func produceOn(b *testing.B, addr string) func() {
 func streamDeliveries(b *testing.B, addr string, slots int) <-chan time.Time {
 	b.Helper()
 	cli, err := workerclient.New(workerclient.Config{
-		Addr: addr, Token: phase2WorkerToken, Commands: []string{"GENERATE_MASTER"}, Concurrency: slots, LeaseSeconds: 300,
+		Addr: addr, Token: phase2WorkerToken, Insecure: true, Commands: []string{"GENERATE_MASTER"}, Concurrency: slots, LeaseSeconds: 300,
 	})
 	if err != nil {
 		b.Fatalf("workerclient.New: %v", err)

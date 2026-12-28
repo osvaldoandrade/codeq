@@ -14,7 +14,6 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/application/upgrade"
 	"github.com/osvaldoandrade/codeq/internal/buildinfo"
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
-	"github.com/osvaldoandrade/codeq/internal/peerversion"
 	raftpkg "github.com/osvaldoandrade/codeq/internal/raft"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
 	"github.com/osvaldoandrade/codeq/internal/storage/datadir"
@@ -357,6 +356,3 @@ func (rt *pebbleRuntime) startRaiser() {
 		return rounds.Wait
 	})
 }
-
-// newPeers returns the client that asks the peers for their version.
-func newPeers(cfg *config.Config) *peerversion.Client { return peerversion.New(cfg.Raft.PeerHTTPAddrs) }

@@ -70,8 +70,9 @@ func profileFullCycle(t *testing.T, keys int, outDir string) {
 
 	// Producer side: 32 goroutines pumping creates through the stream.
 	prodCli, err := producerclient.New(producerclient.Config{
-		Addr:  streamProducerAddr,
-		Token: phase2ProducerToken,
+		Addr:     streamProducerAddr,
+		Token:    phase2ProducerToken,
+		Insecure: true,
 	})
 	if err != nil {
 		t.Fatalf("producerclient.New: %v", err)
@@ -93,6 +94,7 @@ func profileFullCycle(t *testing.T, keys int, outDir string) {
 	workerCli, err := workerclient.New(workerclient.Config{
 		Addr:         streamWorkerAddr,
 		Token:        phase2WorkerToken,
+		Insecure:     true,
 		Commands:     []string{"GENERATE_MASTER"},
 		Concurrency:  128,
 		BatchSize:    batchSize,

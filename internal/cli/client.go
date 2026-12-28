@@ -51,14 +51,18 @@ func (c *client) request(method, path string, token string, body any) (int, []by
 	return resp.StatusCode, out, nil
 }
 
-func newClient(baseURL, producerToken, workerToken string, admin bool) *client {
+func newClient(baseURL, producerToken, workerToken string, admin bool, security *tlsSettings) (*client, error) {
+	transport, err := security.transport()
+	if err != nil {
+		return nil, err
+	}
 	return &client{
 		baseURL:       strings.TrimRight(baseURL, "/"),
 		producerToken: producerToken,
 		workerToken:   workerToken,
 		admin:         admin,
-		httpClient:    &http.Client{Timeout: 30 * time.Second},
-	}
+		httpClient:    &http.Client{Timeout: 30 * time.Second, Transport: transport},
+	}, nil
 }
 
 func isLocalURL(u string) bool {

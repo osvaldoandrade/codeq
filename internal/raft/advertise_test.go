@@ -37,7 +37,7 @@ func TestValidateAdvertiseAddr(t *testing.T) {
 // the wildcard listener must therefore advertise its own peer address.
 func TestMuxWildcardBindAdvertisesOwnPeerAddress(t *testing.T) {
 	const advertise = "codeq-1.codecloud-queue.svc.cluster.local:7000"
-	acc, err := NewMuxAcceptorAdvertising("[::]:0", advertise, io.Discard)
+	acc, err := NewMuxAcceptorAdvertising("[::]:0", advertise, nil, io.Discard)
 	if err != nil {
 		t.Fatalf("NewMuxAcceptorAdvertising: %v", err)
 	}
@@ -82,7 +82,7 @@ func TestMuxRejectsWildcardAdvertiseBeforeListening(t *testing.T) {
 	}
 	bind := l.Addr().String()
 	_ = l.Close()
-	if _, err := NewMuxAcceptorAdvertising(bind, "[::]:7000", io.Discard); err == nil {
+	if _, err := NewMuxAcceptorAdvertising(bind, "[::]:7000", nil, io.Discard); err == nil {
 		t.Fatal("wildcard advertise address accepted")
 	}
 	// The rejected call must not have kept the port.

@@ -26,7 +26,7 @@ func ask(t *testing.T, status int, body string) (clusterversion.Report, error) {
 	}))
 	defer srv.Close()
 	// A base URL may end in a slash.
-	return New(map[string]string{askedNode: srv.URL + "/"}).Report(context.Background(), askedNode)
+	return New(map[string]string{askedNode: srv.URL + "/"}, nil).Report(context.Background(), askedNode)
 }
 
 func TestReportReadsTheAnswerOfThePeer(t *testing.T) {
@@ -82,7 +82,7 @@ func TestTheAnswerOfAnotherNodeDoesNotCount(t *testing.T) {
 func TestAPeerThatCannotBeAsked(t *testing.T) {
 	down := httptest.NewServer(http.NotFoundHandler())
 	down.Close()
-	c := New(map[string]string{"down": down.URL, "malformed": "http://bad host"})
+	c := New(map[string]string{"down": down.URL, "malformed": "http://bad host"}, nil)
 	var missing *NoAddressError
 	if _, err := c.Report(context.Background(), "unknown"); !errors.As(err, &missing) || !strings.Contains(err.Error(), "no address for unknown") {
 		t.Errorf("a node without an address: %v", err)

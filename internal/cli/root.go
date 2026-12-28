@@ -32,6 +32,7 @@ func newRootCmd() (*cobra.Command, *ui) {
 	profileName := getenv("CODEQ_PROFILE", "")
 	iamBaseURL := getenv("CODEQ_IAM_BASE_URL", defaultIAMBaseURL)
 	iamAPIKey := getenv("CODEQ_IAM_API_KEY", "")
+	security := &tlsSettings{}
 	ui := newUI()
 
 	root := &cobra.Command{
@@ -52,6 +53,7 @@ func newRootCmd() (*cobra.Command, *ui) {
 	root.PersistentFlags().StringVar(&workerToken, "worker-token", workerToken, "Worker token (JWT)")
 	root.PersistentFlags().BoolVar(&admin, "admin", admin, "Send X-Role: ADMIN (honored only by a server started with devAllowRoleHeader)")
 	root.PersistentFlags().StringVar(&profileName, "profile", profileName, "Config profile")
+	security.addFlags(root)
 
 	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
 		cfg, _, _ := loadConfig()
@@ -113,17 +115,18 @@ func newRootCmd() (*cobra.Command, *ui) {
 				admin = true
 			}
 		}
+		security.useSaved(cmd, prof.TLS)
 		if !flags.Changed("profile") && profileName == "" && active != "" {
 			profileName = active
 		}
 		return nil
 	}
 
-	root.AddCommand(initCmd(&profileName, &iamBaseURL, &iamAPIKey, ui))
+	root.AddCommand(initCmd(&profileName, &iamBaseURL, &iamAPIKey, security, ui))
 	root.AddCommand(authCmd(&profileName, &iamBaseURL, &iamAPIKey, ui))
-	root.AddCommand(taskCmd(&baseURL, &producerToken, &workerToken, &admin, ui))
-	root.AddCommand(workerCmd(&baseURL, &producerToken, &workerToken, &admin, ui))
-	root.AddCommand(queueCmd(&baseURL, &producerToken, &workerToken, &admin, ui))
+	root.AddCommand(taskCmd(&baseURL, &producerToken, &workerToken, &admin, security, ui))
+	root.AddCommand(workerCmd(&baseURL, &producerToken, &workerToken, &admin, security, ui))
+	root.AddCommand(queueCmd(&baseURL, &producerToken, &workerToken, &admin, security, ui))
 	root.AddCommand(installCmd(ui))
 	root.AddCommand(versionCmd())
 

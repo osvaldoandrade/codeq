@@ -139,14 +139,17 @@ func WithWorkerValidator(v auth.Validator) Option {
 // serves net/http/pprof on CODEQ_PPROF_ADDR (127.0.0.1:6060 by default) with
 // mutex and block profiling on.
 //
+// A listener that the configuration has a certificate for speaks TLS, and Run
+// reads its files again when they change (docs/security/transport.md).
+//
 // Run returns an error when the configuration cannot be loaded or is invalid
 // (it joins everything that is wrong with it, a config.RemovedKeyError for a
 // setting that no longer exists included), when the server cannot be built,
-// and when the HTTP listener cannot be opened or fails. It also stops, in the
-// same way, and returns the reason when the node cannot stay in its Raft
-// cluster: its data belongs to another cluster, or the cluster has been
-// upgraded past what this build supports. Everything Run opened is closed
-// before it returns.
+// which includes a certificate that cannot be read, and when the HTTP listener
+// cannot be opened or fails. It also stops, in the same way, and returns the
+// reason when the node cannot stay in its Raft cluster: its data belongs to
+// another cluster, or the cluster has been upgraded past what this build
+// supports. Everything Run opened is closed before it returns.
 func Run(ctx context.Context, opts ...Option) error {
 	if ctx.Err() != nil {
 		return nil
@@ -173,6 +176,7 @@ func Run(ctx context.Context, opts ...Option) error {
 		Addr:              fmt.Sprintf(":%d", cfg.Port),
 		Handler:           app.Engine,
 		ReadHeaderTimeout: readHeaderTimeout,
+		TLSConfig:         app.HTTPTLS,
 	}
 	lis, err := net.Listen("tcp", srv.Addr)
 	if err != nil {
@@ -218,17 +222,22 @@ func untilFatal(ctx context.Context, reason <-chan error) (context.Context, func
 	}
 }
 
-// serve answers requests on lis until ctx ends, then stops accepting and
-// gives the requests in flight up to drain to finish. It returns once Serve
-// has returned, so the listener is closed by then.
+// serve answers requests on lis, with TLS when srv has a certificate, until
+// ctx ends, then stops accepting and gives the requests in flight up to drain
+// to finish. It returns once srv has stopped serving, so the listener is
+// closed by then.
 func serve(ctx context.Context, srv *http.Server, lis net.Listener, drain time.Duration) error {
+	accept := srv.Serve
+	if srv.TLSConfig != nil {
+		accept = func(lis net.Listener) error { return srv.ServeTLS(lis, "", "") }
+	}
 	served := make(chan error, 1)
-	go func() { served <- srv.Serve(lis) }()
+	go func() { served <- accept(lis) }()
 	var err error
 	returned := false
 	select {
 	case err = <-served:
-		// Serve returns before Shutdown only when the listener failed.
+		// It returns before Shutdown only when the listener failed.
 		returned = true
 	case <-ctx.Done():
 	}

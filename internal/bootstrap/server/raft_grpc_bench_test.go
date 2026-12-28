@@ -84,8 +84,9 @@ func TestRaftBench_GRPC(t *testing.T) {
 		for i, n := range nodes {
 			for j := range sessionsPerNode {
 				pcli, err := producerclient.New(producerclient.Config{
-					Addr:  n.producerAddr,
-					Token: "dev-token",
+					Addr:     n.producerAddr,
+					Token:    "dev-token",
+					Insecure: true,
 				})
 				if err != nil {
 					t.Fatalf("[%s sess-%d] producerclient.New: %v", n.id, j, err)
@@ -102,6 +103,7 @@ func TestRaftBench_GRPC(t *testing.T) {
 			wcli, err := workerclient.New(workerclient.Config{
 				Addr:         n.workerAddr,
 				Token:        "dev-token",
+				Insecure:     true,
 				Commands:     []string{"GENERATE_MASTER"},
 				Concurrency:  128,
 				BatchSize:    workerBatch,
@@ -159,9 +161,10 @@ type grpcNode struct {
 // startGRPCCluster spins up a 3-node raft cluster where each node also
 // runs producer + worker gRPC stream servers on dedicated ports. Mirrors
 // the topology of startSmartCluster but adds the stream addrs to the
-// Config so NewApplication starts the gRPC servers. It returns when every
-// Raft group has a leader.
-func startGRPCCluster(t *testing.T, numNodes, numShards int, synced bool) ([]*grpcNode, func()) {
+// Config so NewApplication starts the gRPC servers. The changes are made to
+// the configuration of every node. It returns when every Raft group has a
+// leader.
+func startGRPCCluster(t *testing.T, numNodes, numShards int, synced bool, changes ...func(*config.Config)) ([]*grpcNode, func()) {
 	t.Helper()
 	raftPorts := pickThreeFreePorts(t)
 	prodPorts := pickThreeFreePorts(t)
@@ -228,6 +231,9 @@ func startGRPCCluster(t *testing.T, numNodes, numShards int, synced bool) ([]*gr
 			},
 		}
 		benchTimeouts(&cfg.Raft)
+		for _, change := range changes {
+			change(cfg)
+		}
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("[%s] validate: %v", id, err)
 		}

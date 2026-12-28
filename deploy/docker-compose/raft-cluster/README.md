@@ -84,6 +84,13 @@ curl -s -H "$AUTH" http://localhost:8081/v1/codeq/raft/status | jq -r '.groups[0
 # Submit a write to either of them; it lands and replicates.
 ```
 
+## Certificates
+
+The nodes of this template talk to each other in plaintext, inside the network
+that Docker Compose creates for them, and the port of Raft is not published. For
+nodes on several machines, give them certificates:
+[`docs/security/transport.md`](../../../docs/security/transport.md#raft).
+
 ## Upgrading
 
 Replace one node at a time and wait for `GET /readyz` before the next. The

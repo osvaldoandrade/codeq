@@ -46,6 +46,9 @@ const (
 	// DefaultTimeout bounds one forwarded request (C1.5).
 	DefaultTimeout = 10 * time.Second
 
+	// DialTimeout bounds the connect to the leader, and its TLS handshake.
+	DialTimeout = 5 * time.Second
+
 	// MaxBodyBytes is the largest body a follower buffers for forwarding. The
 	// configured limits.maxBodyBytes is applied before, on every node, and
 	// the configuration keeps it at or below this value in Raft mode
@@ -78,6 +81,10 @@ type Config struct {
 	Groups []Leadership
 	// Logger receives one bounded, secret-free line per failed forward.
 	Logger *slog.Logger
+	// DialTLS opens the connections to the peers with an https:// address.
+	// Without it they have to present a certificate that the system trusts,
+	// and this node presents none.
+	DialTLS func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Timeout overrides DefaultTimeout (tests only).
 	Timeout time.Duration
 	// Transport overrides the HTTP transport (tests only).
@@ -109,7 +116,7 @@ func New(cfg Config) *Forwarder {
 	}
 	transport := cfg.Transport
 	if transport == nil {
-		transport = newTransport()
+		transport = newTransport(cfg.DialTLS)
 	}
 	f := &Forwarder{
 		peers:   make(map[string]struct{}, len(cfg.PeerHTTPAddrs)),
@@ -139,15 +146,16 @@ func New(cfg Config) *Forwarder {
 
 // newTransport never uses an environment proxy, so the bearer token only
 // travels to the configured peer.
-func newTransport() *http.Transport {
-	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
+func newTransport(dialTLS func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Transport {
+	dialer := &net.Dialer{Timeout: DialTimeout, KeepAlive: 30 * time.Second}
 	return &http.Transport{
 		Proxy:                 nil,
 		DialContext:           dialer.DialContext,
+		DialTLSContext:        dialTLS,
 		MaxIdleConns:          64,
 		MaxIdleConnsPerHost:   32,
 		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   5 * time.Second,
+		TLSHandshakeTimeout:   DialTimeout,
 		ExpectContinueTimeout: time.Second,
 		DisableCompression:    true,
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},

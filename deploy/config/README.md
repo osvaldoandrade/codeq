@@ -53,8 +53,9 @@ Run it with the environment the server will have. A valid configuration is
 printed to the standard output, every setting with its effective value, and the
 exit status is 0. A `0` under `raft` or `memory` is a value the server works out
 when it starts. Secrets are masked: every setting with `token`, `secret`,
-`password`, `key` or `authConfig` in its name, and the user and password in a
-URL. An invalid one gives one line per error on the standard error and status 1:
+`password`, `key` or `authConfig` in its name, except the path of a file such as
+`keyFile`, and the user and password in a URL. An invalid one gives one line per
+error on the standard error and status 1:
 
 ```
 [ERROR] ./codeq.yml: line 12: unknown key "raft.selfID"
@@ -69,7 +70,9 @@ the same when it starts, with the event `codeq_deprecated_setting`. A limit unde
 line too, with the event `codeq_rate_limit_incomplete`.
 
 It makes the checks the server makes at startup, the ones of the auth providers
-included, and opens no store and no port. What it accepts can still fail to
+included, and opens no store and no port. It reads the files of the
+[certificates](#certificates) too; one that is missing on this machine, or that has
+expired, gives a `[WARN]` line as well. What it accepts can still fail to
 start because of the machine or the network: a port in use, also by another
 listener of the same server, a directory the server may not write, or a host
 name that does not resolve.
@@ -153,6 +156,22 @@ startup while it is on.
 `env` does not turn it on. A setup that sends the `X-Role` header,
 as `codeq --admin` does, has to set `devAllowRoleHeader: true`, or use a token
 that carries the `ADMIN` role or the `codeq:admin` scope.
+
+## Certificates
+
+A listener speaks TLS once the `tls` block has a certificate for it. The block
+`tls.default` is for every listener that has none of its own:
+
+```yaml
+tls:
+  default:
+    certFile: /etc/codeq/tls/tls.crt
+    keyFile: /etc/codeq/tls/tls.key
+```
+
+[docs/security/transport.md](../../docs/security/transport.md) lists the settings
+and their variables, and says how the nodes of a cluster get theirs. A server older
+than v0.8.0 refuses to start with the block, and ignores the variables.
 
 ## Limits
 

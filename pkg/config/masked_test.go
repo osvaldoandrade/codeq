@@ -85,6 +85,7 @@ unsetSecret: ""
 noKeys: []
 nothingSecret:
 plain: visible
+keyFile: /etc/codeq/tls/tls.key
 `), &tree); err != nil {
 		t.Fatal(err)
 	}
@@ -97,6 +98,7 @@ plain: visible
 		"adminToken": "***", "clientSecret": "***", "dbPassword": "***", "signingKey": "***", "signingKeys": "***",
 		"webhooks":     map[string]any{"headers": map[string]any{"apiKey": "***"}},
 		"maxKeyLength": 200, "requireToken": true, "unsetSecret": "", "noKeys": []any{}, "nothingSecret": nil, "plain": "visible",
+		"keyFile": "/etc/codeq/tls/tls.key", // where a key is, and not the key
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %v\nwant %v", got, want)

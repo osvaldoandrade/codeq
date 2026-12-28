@@ -22,7 +22,8 @@ claimed and completed, with one task per request and a payload of a few bytes.
 | `TestRaftBench_SmartRouting` in `internal/bootstrap/server` | 3 | HTTP, 32 clients that send one request at a time |
 
 The loads differ, so a figure over gRPC and one over HTTP do not compare the two
-protocols.
+protocols. What TLS costs a cluster has
+[a benchmark of its own](security/transport.md#what-it-costs).
 
 ## A cluster with and without the syncs
 

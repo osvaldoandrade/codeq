@@ -17,9 +17,14 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/clusterversion"
 )
 
-// maxBody is far above the size of the answer. A peer address that points to
-// something else must not make this node read without end.
-const maxBody = 64 << 10
+const (
+	// maxBody is far above the size of the answer. A peer address that points
+	// to something else must not make this node read without end.
+	maxBody = 64 << 10
+
+	// DialTimeout bounds the connect to a peer, and its TLS handshake.
+	DialTimeout = 2 * time.Second
+)
 
 // Client asks peers for their report. It is safe for concurrent use.
 type Client struct {
@@ -28,17 +33,20 @@ type Client struct {
 }
 
 // New returns a client for the peers in addrs, a map of node ID to HTTP base
-// URL.
-func New(addrs map[string]string) *Client {
-	dialer := &net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}
+// URL. dialTLS opens the connections to the https:// ones; without it they
+// have to present a certificate that the system trusts, and this node presents
+// none.
+func New(addrs map[string]string, dialTLS func(ctx context.Context, network, addr string) (net.Conn, error)) *Client {
+	dialer := &net.Dialer{Timeout: DialTimeout, KeepAlive: 30 * time.Second}
 	return &Client{addrs: addrs, http: &http.Client{
 		Transport: &http.Transport{
 			// Peers are reached directly, as leader forwarding does.
 			Proxy:               nil,
 			DialContext:         dialer.DialContext,
+			DialTLSContext:      dialTLS,
 			MaxIdleConnsPerHost: 1,
 			IdleConnTimeout:     90 * time.Second,
-			TLSHandshakeTimeout: 2 * time.Second,
+			TLSHandshakeTimeout: DialTimeout,
 			TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

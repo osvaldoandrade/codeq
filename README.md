@@ -71,6 +71,10 @@ Ports and protocols:
   (`internal/raft/mux_transport.go`). Without it each shard has a port of its own,
   counted up from this one.
 
+Each of the four can speak TLS, and speaks plaintext until it is given a
+certificate. How to do that, and how a cluster that runs moves to TLS, is in
+[docs/security/transport.md](docs/security/transport.md).
+
 Health and version, on the HTTP port. They need no token and return no tenant
 data:
 
@@ -840,6 +844,8 @@ rules.
   without the settings of a real installation.
 - `logLevel` (`LOG_LEVEL`: `debug`, `info`, `warn` or `error`) and `logFormat`
   (`LOG_FORMAT`: `json` or `text`) decide what the server logs and how.
+- `tls` gives the listeners their [certificates](docs/security/transport.md). A
+  new certificate on disk is used without a restart.
 
 `--validate` checks a configuration without starting the server. Run it with
 the environment the server will have:
@@ -882,8 +888,9 @@ import (
 )
 
 cli, _ := producerclient.New(producerclient.Config{
-    Addr:  "localhost:9092",
-    Token: producerToken,
+    Addr:     "localhost:9092",
+    Token:    producerToken,
+    Insecure: true, // plaintext, for a server on the same machine
 })
 defer cli.Close()
 
@@ -897,6 +904,11 @@ taskID, _ := sess.Produce(ctx, producerclient.CreateRequest{
     Priority: 3,
 })
 ```
+
+Both clients take a `tls.Config` in `TLS` for a server whose streams have a
+certificate. A client with neither `TLS` nor `Insecure` still connects in
+plaintext and logs a warning
+([transport security](docs/security/transport.md)).
 
 The worker client runs a claim loop for you: pass a `Handler` to
 the `Run` of a client, and return `Completed`, `Failed`, `Cancelled`, `Nack`,
@@ -963,6 +975,7 @@ internal/             unexported packages
   bench/              throughput + latency benchmarks (source of truth for perf claims)
   bootstrap/server/   application wiring (single, sharded, raft)
   buildinfo/          version, commit and build time of the running binary
+  certs/              loads the certificates of the listeners and follows their files
   cli/                codeq CLI commands, profile config, installer
   core/               domain rules with no storage or transport imports
   application/        use-cases (schedules, topics, the audit trail, raising the cluster version)
@@ -1074,6 +1087,10 @@ cluster without downtime, and until when you can go back, is in
 [docs/upgrading.md](docs/upgrading.md). What a worker does in place of the
 deprecated queue-ready subscriptions is in
 [docs/worker-subscriptions.md](docs/worker-subscriptions.md).
+
+What a token may do is in [docs/security/scopes.md](docs/security/scopes.md), and
+how to encrypt the connections in
+[docs/security/transport.md](docs/security/transport.md).
 
 ## Contributing
 
