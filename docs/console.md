@@ -49,16 +49,16 @@ The navigation has only the views that the server offers and that the token may 
 | Dead letters | The queues that have some, with the last error, and the failed tasks of each | Requeue one, or all of a queue | `codeq:queues:read`, and `codeq:dlq:manage` for the actions |
 | Callbacks | The [callbacks](callbacks.md) that the server has given up, with the webhook and the last error, and the ones that are still on their way | Send one again, or all of a page | `codeq:dlq:manage` |
 | Schedules | The rule, the next run, and what became of the last ten | Pause, resume, run now, edit | `codeq:schedules:manage` |
-| Topics | The topics with their policies | Edit a policy, or set one for a queue without a topic | `codeq:queues:read`, and `codeq:admin` for the actions |
+| Topics | The topics with their policies. For one topic its [subscriptions](subscriptions.md): how the queue of each is doing, and which messages it gets | Edit a policy, or set one for a queue without a topic. Add, edit or delete a subscription | `codeq:queues:read`, and `codeq:admin` for the actions |
 | Audit | What administrators did, by action, target, actor and time | – | `codeq:queues:read`, or `codeq:operator` for every tenant |
 | Cluster | The nodes: who leads, who does not answer, how far each is behind. The shards with their leader and applied index. The build of the node that you have opened | – | `codeq:operator` |
 
 `codeq:admin` opens all of them except Cluster.
 
 What you change goes through the API, so it is in the [audit trail](audit.md) like the
-call of a script. To purge a queue, and to cancel or delete a task, you first type its
-name. If the answer to a change does not arrive, the console says that nobody knows
-whether it happened: look before you repeat it.
+call of a script. To purge a queue, to delete a subscription, and to cancel or delete a
+task, you first type its name. If the answer to a change does not arrive, the console
+says that nobody knows whether it happened: look before you repeat it.
 
 ### The state of a queue
 
@@ -67,7 +67,7 @@ whether it happened: look before you repeat it.
 | Working | Workers hold tasks of it |
 | Just arrived | Tasks are ready, and the next one was created less than ten seconds ago |
 | No worker | The next task has been there for longer, and no worker holds one. Look whether the workers run and may claim this queue |
-| At its limit | As many tasks are in progress as the `maxConsumers` of its topic allows |
+| At its limit | As many tasks are in progress as `maxConsumers` in its policy allows |
 | Tenant at its limit | All queues of the tenant together have as many in progress as the server allows a tenant |
 | Waiting for a key | Every task that is ready shares a [concurrency key](dispatch-limits.md#tasks-that-share-a-key) with one in progress |
 | Held to its rate | The next task waits for its turn under `maxDispatchPerSecond` |
@@ -85,6 +85,7 @@ failure it waits longer each time. "Live" turns this off, and "Refresh" asks at 
 The list of queues takes one request for up to 500 queues, and one more for each row in
 view that has ready tasks, for the task that is next. The server counts the entries of a
 queue when it is asked, so the list costs the most in a tenant with many long queues.
+The page of a topic asks in the same way for the queue of each subscription in view.
 For the view Cluster the leader asks every node. What takes long there is a node that is
 away, which is no work for the others, so the console keeps to the five seconds.
 
@@ -129,7 +130,7 @@ narrow screen, and everything in it can be reached with the keyboard.
   ([Operating a cluster](cluster-operations.md)).
 - **Backups.** A backup stays with the command line: `codeq cluster backup` writes all
   that the cluster stores to a file that has to be kept safe ([Recovery](recovery.md)).
-- **Creating and deleting.** Tasks, new schedules, the deletion of a schedule or a topic
-  and the cleanup of finished tasks are for the [API](api.md).
+- **Creating and deleting.** Tasks and messages, new schedules, the deletion of a schedule
+  or a topic and the cleanup of finished tasks are for the [API](api.md).
 - **What happened over time, and how full the disk is.** The metrics have both, with a
   dashboard and alerts ([Observability](observability.md)).

@@ -77,6 +77,22 @@ export async function call(method, path, { query, body, signal, as, bulk } = {})
   }
 }
 
+// The API has at most this many entries on a page.
+const most = 500;
+
+// listAll follows a list of the API to its last page, and returns all of its entries.
+// of is the name that they have in the answer.
+export async function listAll(path, of, signal) {
+  const entries = [];
+  let cursor;
+  do {
+    const answer = await call('GET', path, { signal, query: { limit: most, cursor } });
+    entries.push(...answer[of]);
+    cursor = answer.nextCursor;
+  } while (cursor);
+  return entries;
+}
+
 // build asks which build answers, and for its cluster version. That address is not
 // below the one of the API, so a proxy may lead to another place there: it gets no
 // token, and what is no answer of codeQ is none.

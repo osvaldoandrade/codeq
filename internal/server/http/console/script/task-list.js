@@ -71,8 +71,8 @@ const absent = {
   inProgress: ['No task of ', ' is in progress. A task is in progress while a worker holds it.'],
   delayed: ['No task of ', ' is delayed. A task is delayed when it is created for later, and while it waits for its next attempt.'],
   dlq: ['No task of ', ' is a dead letter. A task becomes one when its last attempt has failed.'],
-  completed: ['No completed task of ', ' is kept. One is listed for a day after its end, unless the topic says otherwise.'],
-  cancelled: ['No cancelled task of ', ' is kept. One is listed for a day after its end, unless the topic says otherwise.'],
+  completed: ['No completed task of ', ' is kept. One is listed for a day after its end, unless the policy of the queue says otherwise.'],
+  cancelled: ['No cancelled task of ', ' is kept. One is listed for a day after its end, unless the policy of the queue says otherwise.'],
 };
 
 // ---------------------------------------------------------------------- tools

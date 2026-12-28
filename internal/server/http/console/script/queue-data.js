@@ -1,4 +1,4 @@
-import { call } from './api.js';
+import { call, listAll } from './api.js';
 import { who } from './session.js';
 
 // What the API says about queues, for the views that show it.
@@ -19,18 +19,9 @@ export async function allQueues({ signal, asked } = {}) {
   return answered.queues;
 }
 
-// The API has at most this many queues on a page.
-const page = 500;
-
 async function listQueues(signal) {
-  const queues = [];
-  let cursor;
-  do {
-    const answer = await call('GET', ['admin', 'queues'], { signal, query: { limit: page, cursor } });
-    for (const { command: name, ...stats } of answer.queues) queues.push({ ...stats, name });
-    cursor = answer.nextCursor;
-  } while (cursor);
-  return queues;
+  const queues = await listAll(['admin', 'queues'], 'queues', signal);
+  return queues.map(({ command: name, ...stats }) => ({ ...stats, name }));
 }
 
 // readQueue asks how a queue is doing, and for the task that is claimed next.
@@ -58,11 +49,21 @@ export async function lastFailure(name, signal) {
   }
 }
 
+// What a topic can have for a name, and a subscription as well.
+const plain = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
+
 // topicOf returns the name of the topic that governs a queue: the queue may have it
 // in upper case, or behind the name of the tenant and a dot. It returns undefined
 // for a queue whose name no topic can have.
 export function topicOf(queue) {
   const tenant = `${who().tenantId}.`;
   const name = (queue.startsWith(tenant) ? queue.slice(tenant.length) : queue).toLowerCase();
-  return /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/.test(name) ? name : undefined;
+  return plain.test(name) ? name : undefined;
+}
+
+// subscriptionOf returns the topic and the name of the subscription that a queue
+// belongs to, or undefined for any other queue.
+export function subscriptionOf(queue) {
+  const [topic, name = '', ...rest] = queue.split(':');
+  return rest.length === 0 && plain.test(topic) && plain.test(name) ? { topic, name } : undefined;
 }

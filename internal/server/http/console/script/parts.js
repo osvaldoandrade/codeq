@@ -200,7 +200,7 @@ function meaning(error) {
     case 403:
       return ['This token may not do that', untouched];
     case 404:
-      return ['Not found', error.code === 'task_not_found' && 'A finished task is deleted a day after its end, or when its topic says.'];
+      return ['Not found', error.code === 'task_not_found' && 'A finished task is deleted a day after its end, unless the policy of its queue says otherwise.'];
     case 409:
     case 410:
       return ['This is not possible now', untouched];

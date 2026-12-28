@@ -3,6 +3,7 @@ import { addressable, call } from './api.js';
 import { h } from './dom.js';
 import { localMinute, number } from './format.js';
 import { choice, copyButton, empty, facts, field, link, named, paging, section, state, table, when } from './parts.js';
+import { subscriptionOf } from './queue-data.js';
 import { screen } from './screen.js';
 import { can, who } from './session.js';
 
@@ -169,6 +170,10 @@ function placeOf({ action, target, outcome, tenantId }) {
   switch (kind) {
     case 'topic':
       return can('codeq:queues:read') && ['topics', { name: target }];
+    case 'subscription': {
+      const of = subscriptionOf(target);
+      return can('codeq:queues:read') && of && ['topics', { name: of.topic, subscription: of.name }];
+    }
     case 'schedule':
       return can('codeq:schedules:manage') && ['schedules', { name: target }];
     case 'queue':

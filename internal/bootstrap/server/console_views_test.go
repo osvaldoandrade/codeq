@@ -103,6 +103,10 @@ func TestConsoleFitsTheScreen(t *testing.T) {
 		{"18-topics", "topics"},
 		{"19-topic", "topics?name=charge-card"},
 		{"20-topic-edit", "topics?name=charge-card&edit=1"},
+		{"36-topic-subscriptions", "topics?name=order-events"},
+		{"37-subscription", "topics?name=order-events&subscription=billing"},
+		{"38-subscription-edit", "topics?name=order-events&subscription=billing&edit=1"},
+		{"39-task-of-a-message", "tasks?id=order-7%3Abilling"},
 		{"21-audit", "audit"},
 		{"22-audit-record", "audit?" + latest("queue.pause")},
 		{"23-audit-filter", "audit?action=queue.purge&target=import-orders"},
@@ -170,6 +174,12 @@ func TestConsoleFitsTheScreen(t *testing.T) {
 		s.expect(s.call(http.MethodPost, pathClaim, worker, map[string]any{keyCommands: []string{command}, "leaseSeconds": 600}), http.StatusOK, "", "claim again")
 		changes(http.MethodPut, pathAdmin+"/schedules/"+name(200), map[string]any{keyCommand: command, "cron": "@daily", keyPayload: name(400)})
 		changes(http.MethodPost, pathAdminQueues+"/"+command+"/pause", map[string]any{keyReason: name(200)})
+		// The name of a topic and of a subscription has 63 characters at most.
+		topic, subscription := name(60), name(60)
+		policy := map[string]any{"priorityTiers": []int{0}, "maxAttempts": 1}
+		changes(http.MethodPut, topicPath(topic), policy)
+		policy["filter"] = map[string]any{keyMetadata: map[string]string{name(64): name(256)}}
+		changes(http.MethodPut, subscriptionPath(topic, subscription), policy)
 		s.t = t
 		s.instead(http.MethodGet, "/admin/callbacks", func(rw http.ResponseWriter, r *http.Request) {
 			rw.Header().Set("Content-Type", "application/json")
@@ -180,7 +190,8 @@ func TestConsoleFitsTheScreen(t *testing.T) {
 		for _, address := range []string{
 			"queues", "queues?name=" + command, "tasks?queue=" + command + "&state=ready", "tasks?queue=" + command + "&state=inProgress",
 			"tasks?id=" + task, "schedules", "schedules?name=" + name(200), "schedules?name=" + name(200) + "&edit=1", "audit",
-			"audit?" + latest("queue.pause"), "topics?name=" + name(60), "callbacks", "callbacks?state=pending",
+			"audit?" + latest("queue.pause"), "topics", "topics?name=" + topic, "topics?name=" + topic + "&subscription=" + subscription,
+			"topics?name=" + topic + "&subscription=" + subscription + "&edit=1", "callbacks", "callbacks?state=pending",
 		} {
 			page.open(s.base + "/console/" + address)
 			page.until("the view "+address, "document.querySelector('h1') && !document.body.innerText.includes('Loading …')")
@@ -368,6 +379,27 @@ func (s *shop) seed() {
 	policy("resize-image", map[string]any{"maxConsumers": 2, "retry": map[string]any{"policy": "exp_full_jitter", "baseSeconds": 5, "maxSeconds": 900}})
 	policy("charge-card", map[string]any{"priorityTiers": []int{0}, "ordered": true, "maxConsumers": 50, "deadLetterTopicRef": "failed-charges", "retentionSeconds": 604800, "dlqRetentionSeconds": 2592000})
 	policy("sync-crm", map[string]any{"maxDispatchPerSecond": 0.01, "maxConsumers": 20})
+
+	policy("order-events", nil)
+	subscribe := func(name string, fields map[string]any) {
+		body := map[string]any{"priorityTiers": []int{0}, "maxAttempts": 10}
+		for name, value := range fields {
+			body[name] = value
+		}
+		admins(http.MethodPut, "/topics/order-events/subscriptions/"+name, body)
+	}
+	subscribe("billing", map[string]any{"filter": map[string]any{keyMetadata: map[string]string{"region": "eu", "kind": "order.paid"}}, "deadLetterTopicRef": "failed-charges", "retentionSeconds": 604800})
+	subscribe("search-index", map[string]any{"maxConsumers": 1})
+	subscribe("audit-log", map[string]any{"maxAttempts": 1})
+	for i := range 46 {
+		message := map[string]any{
+			keyMessageID: fmt.Sprintf("order-%d", i), keyPayload: map[string]any{"orderId": 4700 + i, "total": 12.5},
+			keyMetadata: map[string]string{"region": []string{"eu", "us"}[i%2^1], "kind": "order.paid"},
+		}
+		s.expect(s.call(http.MethodPost, "/v1/codeq/topics/order-events/publish", producer, message), http.StatusAccepted, "", "publish")
+	}
+	claim("order-events:search-index")
+	act(claim("order-events:audit-log"), "nack", map[string]any{keyDelay: 0, keyReason: "disk quota exceeded"})
 
 	create("send_email", 41, nil)
 	for i := range 34 {

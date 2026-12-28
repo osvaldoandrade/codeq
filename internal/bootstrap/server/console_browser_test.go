@@ -211,6 +211,7 @@ func TestConsoleInABrowser(t *testing.T) {
 		{"callbacks", (*consoleWorld).callbacks},
 		{"schedules", (*consoleWorld).schedules},
 		{"topics", (*consoleWorld).topics},
+		{"subscriptions", (*consoleWorld).subscriptions},
 		{"metadata and pages", (*consoleWorld).filterAndPages},
 		{"pages of topics and schedules", (*consoleWorld).catalogPages},
 		{"audit", (*consoleWorld).audit},

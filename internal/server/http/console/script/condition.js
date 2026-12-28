@@ -32,7 +32,7 @@ function pausedBy({ inProgress, pausedAt, pausedBy: by, pauseReason }) {
 function heldBack(queue) {
   const { ready, parked = 0, throttled, inFlight, maxInFlight, tenantInFlight, tenantMaxInFlight } = queue;
   if (maxInFlight && inFlight >= maxInFlight) {
-    return { tone: 'warn', sign: 'triangle', word: 'At its limit', sentence: `${number(inFlight)} tasks are in progress, and the policy of the topic allows ${number(maxInFlight)} at once. The next one starts when one of them ends.` };
+    return { tone: 'warn', sign: 'triangle', word: 'At its limit', sentence: `${number(inFlight)} tasks are in progress, and the policy of the queue allows ${number(maxInFlight)} at once. The next one starts when one of them ends.` };
   }
   if (tenantMaxInFlight && tenantInFlight >= tenantMaxInFlight) {
     return { tone: 'warn', sign: 'triangle', word: 'Tenant at its limit', sentence: `All queues of the tenant together have ${number(tenantInFlight)} tasks in progress, which is as many as the server allows a tenant.` };
@@ -41,7 +41,7 @@ function heldBack(queue) {
     return { tone: 'warn', sign: 'triangle', word: 'Waiting for a key', sentence: 'Every task that is ready shares a concurrency key with tasks in progress, and waits until one of them ends.' };
   }
   if (throttled) {
-    return { tone: 'good', sign: 'dot', word: 'Held to its rate', sentence: `The policy of the topic lets ${number(queue.maxDispatchPerSecond)} tasks go out per second, and the next one waits for its turn.` };
+    return { tone: 'good', sign: 'dot', word: 'Held to its rate', sentence: `The policy of the queue lets ${number(queue.maxDispatchPerSecond)} tasks go out per second, and the next one waits for its turn.` };
   }
   return undefined;
 }

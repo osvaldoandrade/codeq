@@ -112,9 +112,16 @@ func TestConsoleShowsMarkupAsText(t *testing.T) {
 	w.expect(trail, http.StatusOK, "", "the audit trail")
 	pause := trail.body["records"].([]any)[0].(map[string]any)
 
+	const topic = "browser-marked"
+	policy := map[string]any{"priorityTiers": []int{0}, keyMaxAttempts: 1}
+	w.expect(w.call(http.MethodPut, topicPath(topic), w.admin(), policy), http.StatusCreated, "", "create the topic")
+	policy["filter"] = map[string]any{keyMetadata: map[string]string{"customer": markup}}
+	w.expect(w.call(http.MethodPut, subscriptionPath(topic, "one"), w.admin(), policy), http.StatusCreated, "", "subscribe")
+
 	marked := url.QueryEscape(markup)
 	addresses := []string{
-		"callbacks", "callbacks?state=pending",
+		"callbacks", "callbacks?state=pending", "topics?name=" + topic, "topics?name=" + topic + "&subscription=one",
+		"topics?name=" + topic + "&subscription=" + marked, "topics?name=" + topic + "&subscription=" + marked + "&edit=1",
 		"queues", "queues?filter=" + marked, "queues?name=" + marked, "queues?name=" + queue,
 		"tasks?queue=" + marked + "&state=ready", "tasks?id=" + marked,
 		"tasks?queue=" + queue + "&state=ready&metadata.customer=" + marked,

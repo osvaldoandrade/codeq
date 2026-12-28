@@ -33,7 +33,7 @@ function overview() {
     render: () => ({
       body: queues.length > 0
         ? list(queues, last)
-        : empty(h('p', {}, 'No queue has a dead letter. A task becomes one when its last attempt has failed, and stays one for 14 days unless the topic says otherwise.')),
+        : empty(h('p', {}, 'No queue has a dead letter. A task becomes one when its last attempt has failed, and stays one for 14 days unless the policy of its queue says otherwise.')),
     }),
   });
   return self;

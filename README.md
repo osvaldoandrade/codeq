@@ -1062,11 +1062,11 @@ leaves no record.
 
 With `console.enabled: true` the server has a page for the browser at `/console/`. It
 shows the queues and what holds them up, their tasks with payload, error and attempts,
-the dead letters, the callbacks that have not arrived, the schedules, the topics, the
-audit trail and the members of a cluster. It can do what most of the administrative routes
-above do, with the token that you sign in with. It is off by default and loads nothing
-from another server. [docs/console.md](docs/console.md) describes the views, the scopes
-they need and how the page is kept safe.
+the dead letters, the callbacks that have not arrived, the schedules, the topics with
+their subscriptions, the audit trail and the members of a cluster. It can do what most of
+the administrative routes above do, with the token that you sign in with. It is off by
+default and loads nothing from another server. [docs/console.md](docs/console.md)
+describes the views, the scopes they need and how the page is kept safe.
 
 For high-throughput producers and workers, use the gRPC streaming API — a
 long-lived bidirectional stream amortizes auth and pipelines acks. The

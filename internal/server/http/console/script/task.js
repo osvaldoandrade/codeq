@@ -161,6 +161,8 @@ function about(found) {
       ['Lease ends', found.leaseUntil && when(found.leaseUntil)],
       ['Concurrency key', found.concurrencyKey && [named(found.concurrencyKey), found.concurrencyLimit && `, at most ${number(found.concurrencyLimit)} at once`]],
       ['Deduplication key', found.deduplicationKey && named(found.deduplicationKey)],
+      ['Message', found.messageId && [named(found.messageId), copyButton(found.messageId, 'the ID of the message')]],
+      ['Went to', found.recipients?.flat().map((name, i) => [i > 0 && ', ', copyFor(found, name)])],
       ['Webhook', found.webhook && [named(found.webhook), copyButton(found.webhook, 'the webhook')]],
       // The API cannot be asked for the callback of one task.
       ['Callback', found.webhook && found.finishedAt && can('codeq:dlq:manage') && link('callbacks', {}, 'Callbacks that have not arrived')],
@@ -178,6 +180,11 @@ function about(found) {
     ])),
   ];
 }
+
+// copyFor leads to the task that another subscription got for the same message.
+const copyFor = ({ messageId, subscription }, name) => (
+  name === subscription ? named(name) : link('tasks', { id: `${messageId}:${name}` }, named(name))
+);
 
 // -------------------------------------------------------------------- changes
 

@@ -6,7 +6,7 @@ import { ask, repeat } from './dialog.js';
 import { h } from './dom.js';
 import { number, plural } from './format.js';
 import { askForRows, block, button, copyButton, empty, facts, field, link, named, section, state, table, when } from './parts.js';
-import { allQueues, lastFailure, nextTask, readQueue, topicOf } from './queue-data.js';
+import { allQueues, lastFailure, nextTask, readQueue, subscriptionOf, topicOf } from './queue-data.js';
 import { say, screen } from './screen.js';
 import { can } from './session.js';
 
@@ -158,9 +158,16 @@ const lastOne = (task) => task && section('Last dead letter', facts([
 const elsewhere = (name) => section('More of this queue', h('ul', { class: 'links' }, [
   h('li', {}, link('tasks', { queue: name, state: 'completed' }, 'Completed tasks')),
   h('li', {}, link('tasks', { queue: name, state: 'cancelled' }, 'Cancelled tasks')),
-  topicOf(name) && h('li', {}, link('topics', { name: topicOf(name) }, 'Policy of the topic')),
+  policyOf(name),
   h('li', {}, trailOf(name)),
 ]));
+
+// policyOf leads to what governs the queue.
+function policyOf(name) {
+  const of = subscriptionOf(name);
+  if (of) return h('li', {}, link('topics', { name: of.topic, subscription: of.name }, 'Subscription of the topic'));
+  return topicOf(name) && h('li', {}, link('topics', { name: topicOf(name) }, 'Policy of the topic'));
+}
 
 // ------------------------------------------------------------------- changes
 
