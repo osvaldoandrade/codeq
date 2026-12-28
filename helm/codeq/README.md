@@ -235,30 +235,24 @@ choose a quiet time.
 
 ## Forming the cluster
 
-The first pod forms the cluster, with all the nodes that `replicaCount` says, the
-first time it starts with an empty volume. It must never do that again: if it came
-back with a new, empty volume, together with others that are empty, they could
-become a cluster without tasks, and the node that still has the tasks would follow
-it.
+The nodes become a cluster by themselves the first time they start, with as many
+members as `replicaCount` says. `codeq-0` forms it when each of the others has
+answered that its volume is empty too. So one pod that cannot start holds up all of
+them, and the log of `codeq-0` names it.
 
-So `raft.bootstrap` is `auto`: the first `helm upgrade` that finds a node ready
-takes the permission away, for good. Run it once after the install, with the
-values of the install. It restarts nothing.
+When the first install fails, correct the values, run `helm upgrade`, and delete the
+pods. They come back with the new values, all of them together. Kubernetes alone may
+replace only one and wait for it, and a node is not ready without the others. Without
+`--wait=false`, kubectl can take a new pod for the old one of that name, and wait for
+ever.
 
-- **When the first install fails**, correct the values, run `helm upgrade`, and
-  delete the pods. They come back with the new values, all of them together.
-  Kubernetes alone may replace only one and wait for it, and a node is not ready
-  without the others. Without `--wait=false`, kubectl can take a new pod for the
-  old one of that name, and wait for ever.
+```bash
+kubectl delete pod --selector app.kubernetes.io/instance=codeq --wait=false
+```
 
-  ```bash
-  kubectl delete pod --selector app.kubernetes.io/instance=codeq --wait=false
-  ```
-
-- **When Helm does not talk to Kubernetes**, because a tool such as Argo CD
-  renders the chart, `auto` cannot see that the cluster exists. Set
-  `raft.bootstrap: false` once it does. The chart cannot check an upgrade there
-  either, so read the notes of the release and do the steps yourself.
+A node that loses its volume later waits until you [add it again](#a-lost-volume). If
+all of them lose their volumes they form a new cluster, without your tasks:
+[restore a backup](../../docs/recovery.md#in-kubernetes).
 
 ## Members of the cluster
 
@@ -318,7 +312,9 @@ can take minutes, or not come to an end:
   chart that you had, and a new chart can need values it did not have.
 - The chart looks at what is installed and refuses an upgrade that would lose tasks.
   Whoever runs Helm has to be allowed to list Deployments, StatefulSets, Pods and
-  volume claims in the namespace. The role `edit` of Kubernetes is enough.
+  volume claims in the namespace. The role `edit` of Kubernetes is enough. A tool that
+  renders the chart without asking Kubernetes, such as Argo CD, gets no such check:
+  read the notes of the release, and do the steps yourself.
 
 ### Moving from the chart of v0.7.0
 
@@ -426,10 +422,8 @@ are called `codeq` and `codeq-cluster`, in the namespace `codeq`.
    kubectl rollout status statefulset/codeq-cluster --timeout=5m
    ```
 
-5. Point your clients at the Service `codeq-cluster`, and run `helm upgrade` once
-   with `my-cluster.yaml`, as after every install of a
-   [cluster](#forming-the-cluster). Uninstall the old release when you are sure. Its
-   volume stays until you delete the claim.
+5. Point your clients at the Service `codeq-cluster`. Uninstall the old release when you
+   are sure. Its volume stays until you delete the claim.
 
 A cluster becomes a single node the same way, without step 4. The claim has a name of
 your choice then, and the new release gets it with

@@ -381,10 +381,9 @@ node, and the chart goes on with it.
    kubectl wait pod/codeq-0 --for=condition=Ready --timeout=10m
    ```
 
-   Remove `raft.bootstrap: false` from your values if you have set it. The first start
-   writes the state once more: when that needs longer than `startupTimeoutSeconds`, 10
-   minutes, Kubernetes ends it and it begins again, so raise the value for a large
-   state.
+   The first start writes the state once more: when that needs longer than
+   `startupTimeoutSeconds`, 10 minutes, Kubernetes ends it and it begins again, so raise
+   the value for a large state.
 
 5. Add the others. With a certificate for the HTTP listener the second address begins
    with `https://`.
@@ -395,9 +394,6 @@ node, and the chart goes on with it.
    codeq cluster add codeq-1 --raft-addr codeq-1.codeq-headless.codeq.svc:7000 --http-addr http://codeq-1.codeq-headless.codeq.svc:8080
    codeq cluster add codeq-2 --raft-addr codeq-2.codeq-headless.codeq.svc:7000 --http-addr http://codeq-2.codeq-headless.codeq.svc:8080
    ```
-
-   When both are ready, run `helm upgrade` once with `my-values.yaml`, as after every
-   install of a [cluster](../helm/codeq/README.md#forming-the-cluster).
 
 Do not restore in an init container of the StatefulSet. It runs again whenever the
 pod is replaced, finds a directory that is not empty, and keeps the pod from

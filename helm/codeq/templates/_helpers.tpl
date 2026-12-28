@@ -138,7 +138,7 @@ false gets here (codeq.checkValues), which is what the server does anyway.
 
 {{/*
 The configuration file of one pod. In a cluster it also says who the pod is and
-who the members are. Called with a dict: root, ordinal, bootstrap.
+who the members are. Called with a dict: root, ordinal.
 */}}
 {{- define "codeq.podConfig" -}}
 {{- $root := .root -}}
@@ -161,11 +161,14 @@ who the members are. Called with a dict: root, ordinal, bootstrap.
 {{- $_ := set $raft "selfId" (printf "%s-%d" $fullname (int .ordinal)) -}}
 {{- $_ := set $raft "muxEnabled" true -}}
 {{- $_ := set $raft "bindAddr" (printf ":%s" $raftPort) -}}
-{{- $_ := set $raft "bootstrap" (and (eq .bootstrap "true") (eq (int .ordinal) 0)) -}}
+{{- /* The first pod may always form a cluster. The server does it only when it has no
+data and each of the others has answered that it has none either. */ -}}
+{{- $_ := set $raft "bootstrap" (eq (int .ordinal) 0) -}}
 {{- $_ := set $raft "peers" $peers -}}
 {{- $_ := set $raft "peerHTTPAddrs" $peerHTTPAddrs -}}
-{{- /* A node waits to be added when it has raft.join. */ -}}
-{{- if and (eq (toString $root.Values.raft.restored) "true") (eq .bootstrap "true") (gt (int .ordinal) 0) -}}
+{{- /* A node waits to be added when it has raft.join, and does not read it once it has
+data. */ -}}
+{{- if and (eq (toString $root.Values.raft.restored) "true") (gt (int .ordinal) 0) -}}
 {{- $_ := set $raft "join" (list (get $peerHTTPAddrs (printf "%s-0" $fullname))) -}}
 {{- end -}}
 {{- if and $http.caFile (not (hasKey $raft "peerHTTPCAFile")) -}}
@@ -184,27 +187,6 @@ or nothing at the first install and where Helm does not talk to Kubernetes
 {{- define "codeq.liveConfig" -}}
 {{- $live := lookup "v1" "ConfigMap" .Release.Namespace (include "codeq.configName" .) -}}
 {{- index ($live.data | default dict) (printf "%s-0.yaml" (include "codeq.fullname" .)) | default "" -}}
-{{- end -}}
-
-{{/*
-"true" while the first pod may form a new cluster on an empty volume, or nothing.
-
-It has to do that once. Left on, it is a way to lose everything: when the first
-pod and enough others come back with empty volumes, they would form a new cluster
-and make the pod that still has the tasks follow it. With it off, the empty pods
-wait, and get the tasks from that pod. So "auto" turns it off with the first
-upgrade that finds a pod ready, which in a cluster means that it has a leader,
-and leaves it off.
-*/}}
-{{- define "codeq.bootstrap" -}}
-{{- if ne (toString .Values.raft.bootstrap) "auto" -}}
-{{- if eq (toString .Values.raft.bootstrap) "true" -}}true{{- end -}}
-{{- else -}}
-{{- $live := (include "codeq.liveConfig" . | fromYaml).raft | default dict -}}
-{{- $set := lookup "apps/v1" "StatefulSet" .Release.Namespace (include "codeq.fullname" .) -}}
-{{- $ready := ($set.status | default dict).readyReplicas | default 0 | int -}}
-{{- if not (or (gt $ready 0) (and (hasKey $live "bootstrap") (not $live.bootstrap))) -}}true{{- end -}}
-{{- end -}}
 {{- end -}}
 
 {{/*

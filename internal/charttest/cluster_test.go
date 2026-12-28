@@ -56,6 +56,7 @@ func TestCluster(t *testing.T) {
 	if _, err := n.try("helm", clusterCommand("install", "--wait", "--timeout", "5s")...); err == nil {
 		t.Fatal("helm says that nodes without an image are ready")
 	}
+	n.refused("none of the 3 nodes of this cluster is ready", clusterCommand("upgrade", "--set", "replicaCount=5")...)
 	n.write("my-values.yaml", clusterValues+imageValues(currentServer))
 	n.run("helm", clusterCommand("upgrade")...)
 	n.readme(readmeBlocks(t, "## Forming the cluster")[0])
@@ -82,12 +83,6 @@ func TestCluster(t *testing.T) {
 	expectOneLeaderPerShard(t, servers)
 	complete(t, acknowledged, servers[0])
 	api.expectAll(t, acknowledged, "COMPLETED")
-
-	// The cluster exists, so no node may form a new one any more.
-	files := n.run("kubectl", "get", "configmap", "codeq-config", "--output", "jsonpath={.data}")
-	if off, on := strings.Count(files, "bootstrap: false"), strings.Count(files, "bootstrap: true"); off != nodes || on != 0 {
-		t.Errorf("after an upgrade %d nodes may form a cluster and %d may not, want none and %d", on, off, nodes)
-	}
 
 	n.refused("this release is a cluster and replicaCount is now 1", clusterCommand("upgrade", "--set", "replicaCount=1")...)
 	n.refused("the objects of this release are called codeq", clusterCommand("upgrade", "--set", "fullnameOverride=tasks")...)
