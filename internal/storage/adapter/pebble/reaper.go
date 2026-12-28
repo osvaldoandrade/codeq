@@ -541,7 +541,7 @@ func (r *Reaper) retireExpired(expired []*domain.Task, moved *int) error {
 func (r *Reaper) requeueExpiredOne(t *domain.Task, delaySeconds int) error {
 	now := r.clock().In(r.tz)
 	if coretask.CancelRequested(t) {
-		return r.db.endRequested(t, now)
+		return r.db.endRequested(t, "", now)
 	}
 	b := r.db.Batch()
 	defer b.Close()

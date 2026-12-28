@@ -392,7 +392,7 @@ with its claim:
 | `deferred` | the worker gave the task back without running it; `error` is the `reason`, or `UNDELIVERED` when the claim did not reach the worker and the server took it back |
 | `abandoned` | the worker gave up the task |
 | `lease_expired` | the lease ran out |
-| `cancelled` | the task was cancelled while the worker held it; `error` is the one of the task |
+| `cancelled` | the task was cancelled while the worker held it; `error` is the `reason` with which the worker gave it back, or else the one of the task |
 
 `n` is what `attempts` was during the attempt. An attempt that did not count
 gives its number to the next one, and a requeue from the dead-letter queue

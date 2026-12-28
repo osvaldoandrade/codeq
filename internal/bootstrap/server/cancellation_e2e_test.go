@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -235,7 +236,7 @@ func (s *bindingSuite) deliveryEnds(stream workerpb.WorkerStream_StreamClient) m
 		"cancel-then-fail":      {result(map[string]any{keyStatus: statusFailed, keyError: "no such row"}), statusFailed, "no such row"},
 		"cancel-by-nack":        {giveBack("nack", map[string]any{fwdDelay: 5, keyReason: "busy"}, `{"status":"cancelled","delaySeconds":0}`), statusCancelled, withdrawn},
 		"cancel-by-final-nack":  {giveBack("nack", map[string]any{"retryable": false, keyReason: "broken"}, `{"status":"cancelled","delaySeconds":0}`), statusCancelled, withdrawn},
-		"cancel-by-defer":       {giveBack("defer", map[string]any{fwdDelay: 5}, `{"status":"cancelled","delaySeconds":0,"deferrals":0}`), statusCancelled, withdrawn},
+		"cancel-by-defer":       {giveBack("defer", map[string]any{fwdDelay: 5, keyReason: "no license is free"}, `{"status":"cancelled","delaySeconds":0,"deferrals":0}`), statusCancelled, withdrawn},
 		"cancel-by-abandon":     {giveBack("abandon", nil, `{"status":"cancelled"}`), statusCancelled, withdrawn},
 		"cancel-by-lease-end":   {s.letLeaseEnd, statusCancelled, withdrawn},
 		"cancel-stream-nack":    {accepted(nackEvent, func(e *workerpb.ServerEvent) bool { return e.GetNackAck().GetOk() && !e.GetNackAck().GetDlq() }), statusCancelled, withdrawn},
@@ -244,6 +245,12 @@ func (s *bindingSuite) deliveryEnds(stream workerpb.WorkerStream_StreamClient) m
 		"cancel-stream-result":  {accepted(cancelledEvent, func(e *workerpb.ServerEvent) bool { return e.GetResultAck().GetOk() }), statusCancelled, withdrawn},
 		"cancel-stream-batch":   {accepted(cancelledBatchEvent, func(e *workerpb.ServerEvent) bool { return e.GetResultAckBatch().GetAcks()[0].GetOk() }), statusCancelled, withdrawn},
 	}
+}
+
+// whyItCameBack is the reason of the workers that give the task back and say why.
+// The attempt log has it. The task has the reason of the cancel.
+var whyItCameBack = map[string]string{
+	"cancel-by-nack": "busy", "cancel-by-final-nack": "broken", "cancel-by-defer": "no license is free", "cancel-stream-nack": "busy",
 }
 
 func nackEvent(id string) *workerpb.WorkerEvent {
@@ -318,6 +325,11 @@ func TestHowACancelledDeliveryEnds(t *testing.T) {
 
 			end.by(id)
 			s.expectEnd(hooks, id, end.status, end.text)
+			attempts, _ := s.read(id)["attemptLog"].([]any)
+			last, _ := attempts[len(attempts)-1].(map[string]any)
+			if why, _ := last[keyError].(string); why != cmp.Or(whyItCameBack[command], end.text) {
+				t.Errorf("the attempt ended with %q; want the reason of the worker, or else %q", why, end.text)
+			}
 			deadLetters, cancelled := 0, 1
 			if end.status == statusFailed {
 				deadLetters = 1

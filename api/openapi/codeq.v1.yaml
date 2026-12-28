@@ -3122,8 +3122,8 @@ components:
           enum: [completed, failed, nack, deferred, abandoned, lease_expired, cancelled]
         error:
           description: |
-            The error or the reason that the worker gave, or the one of the cancel,
-            cut after 1 KiB.
+            The error or the reason that the worker gave, or else the reason of the
+            cancel. It is cut after 1 KiB.
           type: string
     DeadLetter:
       description: |

@@ -30,7 +30,7 @@ func (r *TaskRepository) Nack(ctx context.Context, taskID, workerID, tenantID st
 	ended := coretask.EndAttempt(t, domain.AttemptNacked, nack.Reason)
 	switch {
 	case coretask.CancelRequested(t):
-		return r.cancelReturned(t)
+		return r.cancelReturned(t, nack.Reason)
 	case nack.NotRetryable:
 		return r.deadLetter(t, coretask.ReasonNotRetryable, nack.Reason, ended)
 	case coretask.AttemptsSpent(t, limits):
@@ -86,7 +86,7 @@ func (r *TaskRepository) releaseClaim(ctx context.Context, claimed *domain.Task,
 // deferHeld gives back the task t, which is in progress and was not run.
 func (r *TaskRepository) deferHeld(t *domain.Task, deferral coretask.Deferral, limits coretask.Limits) (coretask.Returned, error) {
 	if coretask.CancelRequested(t) {
-		return r.cancelReturned(t)
+		return r.cancelReturned(t, deferral.Reason)
 	}
 	ended := coretask.EndAttempt(t, deferral.Outcome(), deferral.Reason)
 	deferred := coretask.UndoDelivery(t, limits)
@@ -139,7 +139,7 @@ func (r *TaskRepository) endLeaseBehind(id string, entry []byte, limits coretask
 	ended := coretask.EndAttempt(t, domain.AttemptLeaseExpired, "")
 	switch {
 	case coretask.CancelRequested(t):
-		return r.cancelReturned(t)
+		return r.cancelReturned(t, "")
 	case coretask.AttemptsSpent(t, limits):
 		return r.deadLetter(t, coretask.ReasonLeaseExpired, "", ended)
 	}
@@ -151,9 +151,10 @@ func (r *TaskRepository) endLeaseBehind(id string, entry []byte, limits coretask
 }
 
 // cancelReturned ends the task t, which is in progress and came back after
-// somebody had asked to cancel it.
-func (r *TaskRepository) cancelReturned(t *domain.Task) (coretask.Returned, error) {
-	if err := r.db.endRequested(t, r.now()); err != nil {
+// somebody had asked to cancel it. why is the reason it came back, for the
+// attempt log.
+func (r *TaskRepository) cancelReturned(t *domain.Task, why string) (coretask.Returned, error) {
+	if err := r.db.endRequested(t, why, r.now()); err != nil {
 		return coretask.Returned{}, err
 	}
 	return coretask.Returned{Task: t, Cancelled: true}, nil
