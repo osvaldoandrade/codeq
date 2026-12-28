@@ -280,8 +280,8 @@ gives it back:
 | `POST /tasks/<id>/defer` | the task did not run: no free slot, a busy dependency | does not count | waits `delaySeconds` |
 | `POST /tasks/<id>/abandon` | the worker shuts down | does not count | can be claimed at once |
 
-A lease that runs out counts like a nack. The `retry` of the topic sets the
-delay, or the server's backoff if there is none.
+A lease that runs out counts like a nack, and the [server chooses the
+delay](#the-delay-that-the-server-chooses).
 Until the server has taken the task back its worker can still submit the result.
 After that the result is refused with `task_not_in_progress`.
 A `nack` with `"retryable": false` dead-letters the task at once, whatever its
@@ -301,11 +301,10 @@ curl -X POST http://localhost:8080/v1/codeq/tasks/<id>/defer \
 
 `delaySeconds` 0, or none, makes the task claimable at once, and a delay over
 the server's `backoffMaxSeconds` is shortened to it. A `nack` with
-`"backoff": true` leaves the delay to the server, which computes it from the
-`retry` of the topic, or else from its own `backoffPolicy`, and the `attempts`
-of the task, as for an expired lease; `delaySeconds` must then be 0 or absent.
-The answer has the delay that was applied. `defer` and `nack` need the scope
-`codeq:nack`.
+`"backoff": true` leaves the [delay to the
+server](#the-delay-that-the-server-chooses); `delaySeconds` must then be 0 or
+absent. The answer has the delay that was applied. `defer` and `nack` need the
+scope `codeq:nack`.
 
 A claim that does not reach its worker is given back by the server, as if the
 worker had deferred it without a delay: when the caller of `/tasks/claim` or
@@ -322,6 +321,26 @@ moves `expiresAt`.
 
 A server older than v0.6.0 answers `404` on `/defer` without the error code
 `task_not_found`. A client that has to work with both falls back to `nack`.
+
+#### The delay that the server chooses
+
+After an expired lease, and after a `nack` with `"backoff": true`, the server
+computes the delay from the `retry` of the [topic](#queue-topic-administration).
+Without one it takes its own `backoffPolicy`, `backoffBaseSeconds` and
+`backoffMaxSeconds`. `n` is the `attempts` of the task, which is 1 after its
+first delivery:
+
+| `policy` | Seconds until the task can be claimed again |
+|---|---|
+| `fixed` | `baseSeconds` |
+| `linear` | `baseSeconds` × n |
+| `exponential` | `baseSeconds` × 2ⁿ: twice `baseSeconds` after the first delivery, four times after the second |
+| `exp_full_jitter` | a random number from 0 to the one of `exponential` |
+| `exp_equal_jitter` | a random number from half of that one to all of it |
+
+It is never more than `maxSeconds`. The server has `exp_full_jitter` with 5 and
+900 unless it is configured otherwise. A task with five attempts then waits at
+most 10, 20, 40 and 80 seconds, and after its fifth delivery it is dead-lettered.
 
 ### Cancel a task
 
@@ -540,7 +559,7 @@ curl -X PUT http://localhost:8080/v1/codeq/admin/topics/payments-events \
 |---|---|---|
 | `priorityTiers` | The priorities a task may have, within 0 to 9. A create with another one answers `400` `invalid_request`. A create without a priority has 0. | Required |
 | `maxAttempts` | How many deliveries a task gets whose create does not say, 1 to 100. | Required |
-| `retry` | How long a task waits after its lease ran out, or after a `nack` with `"backoff": true`. `policy` is one of the values of `backoffPolicy`. | The backoff of the server |
+| `retry` | How long a task waits after its lease ran out, or after a `nack` with `"backoff": true`: [the table of the policies](#the-delay-that-the-server-chooses). | The backoff of the server |
 | `retentionSeconds` | How long a finished task and its result are kept, counted from when it finished. | 24 hours |
 | `dlqRetentionSeconds` | The same for a dead-lettered task. | 14 days |
 | `deadLetterTopicRef` | The topic whose queue gets a new task for each one that is [dead-lettered](#dead-letter-topics). | None |
