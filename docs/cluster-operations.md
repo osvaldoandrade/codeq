@@ -210,7 +210,8 @@ node-4 is no member of the cluster any more
 It does not matter whether the node runs. A leader hands its groups over before it
 goes, and the workers and producers on the streams of the node are told to leave.
 Afterwards stop the node and delete its data directory. Until then it answers
-`503`, and its log says that it was removed.
+`503` and closes the connection, so that a load balancer leads the client to another
+node. Its log says that it was removed.
 
 **Remove a node before you switch it off for good.** A member that is only switched
 off still counts. When two of five are, every write needs all of the other three,

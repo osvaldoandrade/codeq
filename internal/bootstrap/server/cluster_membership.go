@@ -59,13 +59,16 @@ func (rt *pebbleRuntime) checkMember() error {
 	return membership.CheckServing(rt.standing())
 }
 
-// requireMember answers 503 while the node must not serve requests.
+// requireMember answers 503 while the node must not serve requests. It closes the
+// connection with that, because a load balancer leads the next one to another node. A
+// client that keeps its connection would be refused for as long as this node runs.
 func requireMember(check func() error) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if check == nil { // an Application assembled by hand
 			return
 		}
 		if err := check(); err != nil {
+			c.Header("Connection", "close")
 			apierror.Write(c, err)
 		}
 	}
