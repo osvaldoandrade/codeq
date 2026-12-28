@@ -1,6 +1,7 @@
 package pebble
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -13,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	pebbledb "github.com/cockroachdb/pebble"
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
 	"github.com/osvaldoandrade/codeq/internal/storage/queuekey"
@@ -58,7 +61,8 @@ type keyWorld struct {
 	book    *policyBook
 	policy  queuetopic.Policy
 	created int
-	inHand  map[string]bool // tasks an administrator has in hand
+	bodies  map[string]storedBody // the bodies that were read last, by task
+	inHand  map[string]bool       // tasks an administrator has in hand
 	// late are the tasks without a key whose hint may be at the end of its queue,
 	// because a claim that took it could not write.
 	late map[string]bool
@@ -125,6 +129,12 @@ type worldTask struct {
 	held    bool
 }
 
+// storedBody is a task and the text it was decoded from.
+type storedBody struct {
+	text string
+	task *domain.Task
+}
+
 // worldState is the queue as the store has it.
 type worldState struct {
 	ready, running, delayed []worldTask // the ready ones in the order of their turns
@@ -136,21 +146,24 @@ type worldState struct {
 func (w *keyWorld) read() *worldState {
 	w.t.Helper()
 	s := &worldState{policy: w.policy, inHand: w.inHand, used: map[string]int{}}
-	for state, tasks := range map[domain.QueueState]*[]worldTask{
+	tasks := map[domain.QueueState]*[]worldTask{
 		domain.QueueStateReady: &s.ready, domain.QueueStateInProgress: &s.running, domain.QueueStateDelayed: &s.delayed,
-	} {
-		err := w.db.eachEntry(func(entry queuekey.Entry, value []byte) {
-			note := readNote(value)
-			task := worldTask{id: string(entry.ID), key: note.key, limit: note.limit, prio: entry.Priority, seq: entry.Order, held: note.held}
-			stored := w.stored(w.t, task.id)
-			if stored.ConcurrencyKey != note.key || (state == domain.QueueStateReady && stored.ConcurrencyLimit != note.limit) {
-				w.t.Fatalf("the entry of %s says %+v and the task has the key %q with the limit %d", task.id, note, stored.ConcurrencyKey, stored.ConcurrencyLimit)
-			}
-			*tasks = append(*tasks, task)
-		}, state)
-		if err != nil {
-			w.t.Fatal(err)
+	}
+	bodies, err := w.db.Iter(KeyTask(""), prefixUpper(KeyTask("")))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	defer bodies.Close()
+	err = w.db.eachEntry(func(entry queuekey.Entry, value []byte) {
+		note := readNote(value)
+		task := worldTask{id: string(entry.ID), key: note.key, limit: note.limit, prio: entry.Priority, seq: entry.Order, held: note.held}
+		if stored := w.body(bodies, task.id); stored.ConcurrencyKey != note.key || (entry.State == domain.QueueStateReady && stored.ConcurrencyLimit != note.limit) {
+			w.t.Fatalf("the entry of %s says %+v and the task has the key %q with the limit %d", task.id, note, stored.ConcurrencyKey, stored.ConcurrencyLimit)
 		}
+		*tasks[entry.State] = append(*tasks[entry.State], task)
+	}, slices.Collect(maps.Keys(tasks))...)
+	if err != nil {
+		w.t.Fatal(err)
 	}
 	slices.SortFunc(s.ready, func(a, b worldTask) int { return cmp.Or(cmp.Compare(b.prio, a.prio), cmp.Compare(a.seq, b.seq)) })
 	for _, task := range s.running {
@@ -162,6 +175,30 @@ func (w *keyWorld) read() *worldState {
 		}
 	}
 	return s
+}
+
+// body returns the task as it is stored, from an iterator over all bodies. The test
+// reads the whole queue twice for each step. Most of its time would go into opening
+// an iterator for each task, for which Pebble records a stack trace under the race
+// detector, and into decoding bodies that have not changed.
+func (w *keyWorld) body(bodies *pebbledb.Iterator, id string) *domain.Task {
+	w.t.Helper()
+	if !bodies.SeekGE(KeyTask(id)) || !bytes.Equal(bodies.Key(), KeyTask(id)) {
+		w.t.Fatalf("%s has no body: %v", id, bodies.Error())
+	}
+	text := bodies.Value()
+	last, seen := w.bodies[id]
+	if !seen || last.text != string(text) {
+		task, ok := decodeTask(text)
+		if !ok {
+			w.t.Fatalf("the body of %s does not decode: %s", id, text)
+		}
+		if last = (storedBody{string(text), task}); w.bodies == nil {
+			w.bodies = map[string]storedBody{}
+		}
+		w.bodies[id] = last
+	}
+	return last.task
 }
 
 // startable returns the ready tasks a claim may take, in the order of their
