@@ -110,7 +110,8 @@ let live = localStorage.getItem(setting) !== 'off';
 //            change while it is filled in.
 //   follow   says that load gets a part of it only for what is in view, so it has
 //            to run again when the page is scrolled.
-export function screen({ title, named: isName, trail, tools, load = () => undefined, render, refreshes = 'live', follow }) {
+//   idle     says that the server only waits when load takes long.
+export function screen({ title, named: isName, trail, tools, load = () => undefined, render, refreshes = 'live', follow, idle }) {
   const heading = h('h1', { tabindex: '-1' }, isName ? [named(title), copyButton(title, 'the name')] : title);
   const status = h('span', { class: 'updated' });
   const condition = h('div', { class: 'condition' });
@@ -124,7 +125,7 @@ export function screen({ title, named: isName, trail, tools, load = () => undefi
   );
   const element = h(
     'div', { class: 'screen' },
-    h('div', { class: 'top' }, trail && h('p', { class: 'trail' }, link(...trail)), !trail && heading, refreshing),
+    h('div', { class: 'top' }, trail ? h('p', { class: 'trail' }, link(...trail)) : [heading, condition], refreshing),
     trail && h('div', { class: 'title' }, heading, condition, actions),
     tabs, tools, body,
   );
@@ -203,7 +204,7 @@ export function screen({ title, named: isName, trail, tools, load = () => undefi
       fail(error);
     }
     const ended = performance.now();
-    const wait = Math.max(interval, rest * (ended - began)) * 2 ** Math.min(failures, 4);
+    const wait = Math.max(interval, idle ? 0 : rest * (ended - began)) * 2 ** Math.min(failures, 4);
     if (failures > 0) due = undefined;
     else if (!moved) due = ended + wait;
     plan(due === undefined ? wait : due - ended);

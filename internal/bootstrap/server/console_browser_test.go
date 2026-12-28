@@ -206,6 +206,7 @@ func TestConsoleInABrowser(t *testing.T) {
 		{"topics", (*consoleWorld).topics},
 		{"metadata and pages", (*consoleWorld).filterAndPages},
 		{"audit", (*consoleWorld).audit},
+		{"cluster", (*consoleWorld).cluster},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			w.t = t
@@ -763,7 +764,7 @@ func (w *consoleWorld) audit() {
 	operator := w.open(w.scopedToken(consoleTenant, []string{auth.ScopeOperator}, nil), "audit?target="+queue)
 	operator.until("the records of both tenants", rows(2))
 	operator.shows(isoTenantB)
-	if views := navigation(operator); views != "Tasks, Audit" {
+	if views := navigation(operator); views != "Tasks, Audit, Cluster" {
 		w.t.Errorf("the navigation offers an operator %q", views)
 	}
 	var links string
@@ -773,4 +774,81 @@ func (w *consoleWorld) audit() {
 	}
 	operator.click("a", "queue.pause")
 	operator.shows("Who did it")
+}
+
+func (w *consoleWorld) cluster() {
+	operator := w.scopedToken(consoleTenant, []string{auth.ScopeOperator}, nil)
+	page := w.open(operator, "cluster")
+	page.shows("This node runs without raft.enabled and has no other members.")
+	page.shows("This server")
+	page.shows("Cluster version")
+
+	member := func(id string, more string) string {
+		return fmt.Sprintf(`{"id":%q,"raftAddr":"%s:7000","httpAddr":"http://%s:8080"%s}`, id, id, id, more)
+	}
+	const (
+		leads  = `,"suffrage":"voter","leader":true,"lastContactMs":0,"appliedIndex":4711`
+		votes  = `,"suffrage":"voter","leader":false,"lastContactMs":20,"appliedIndex":4709`
+		joins  = `,"suffrage":"non-voter","leader":false,"lastContactMs":20,"appliedIndex":17`
+		silent = `,"suffrage":"voter","leader":false,"lastContactMs":61000,"problem":"http://it has not answered: connection refused"`
+		lost   = `,"suffrage":"voter","leader":false,"problem":"http://it has not answered: connection refused"`
+		alone  = `,"suffrage":"voter","leader":false,"appliedIndex":4709`
+	)
+	group := func(number int, leader string, members ...string) string {
+		return fmt.Sprintf(`{"group":%d,"leader":%q,"members":[%s]}`, number, leader, strings.Join(members, ","))
+	}
+	for name, tc := range map[string]struct {
+		groups, more string
+		says         []string
+	}{
+		"healthy": {
+			groups: group(0, "n-1", member("n-1", leads), member("n-2", votes), member("n-3", votes)),
+			says:   []string{"Healthy", "All 3 nodes answer, and n-1 leads every shard. The cluster goes on when one of them is lost.", "1 of 1 shard", "4,709"},
+		},
+		"two nodes": {
+			groups: group(0, "n-1", member("n-1", leads), member("n-2", votes)),
+			says:   []string{"Healthy", "The cluster stops when one of them is lost."},
+		},
+		"a node that is down": {
+			groups: group(0, "n-1", member("n-1", leads), member("n-2", votes), member("n-3", silent)),
+			says:   []string{"A node is away", "n-3 does not answer. The cluster stops when one more is lost.", "Needs every node", "61 s ago", "http://it has not answered: connection refused"},
+		},
+		"no quorum": {
+			groups: group(0, "", member("n-1", alone), member("n-2", lost), member("n-3", lost)) + "," + group(1, "", member("n-1", alone), member("n-2", lost), member("n-3", lost)),
+			says:   []string{"No leader", "No shard has a leader. Nobody can write to them", "n-2 and n-3 do not answer. Those that are left are no majority"},
+		},
+		"a shard without a leader": {
+			groups: group(0, "n-1", member("n-1", leads), member("n-2", votes), member("n-3", votes)) + "," + group(1, "", member("n-1", alone), member("n-2", alone), member("n-3", alone)),
+			says:   []string{"No leader", "Shard 1 has no leader. Nobody can write to it"},
+		},
+		"leaders on two nodes": {
+			groups: group(0, "n-1", member("n-1", leads), member("n-2", votes)) + "," + group(1, "n-2", member("n-1", votes), member("n-2", leads)),
+			says:   []string{"2 nodes lead", "n-1 and n-2 lead 2 shards between them"},
+		},
+		"a node that joins": {
+			groups: group(0, "n-1", member("n-1", leads), member("n-2", joins)),
+			says:   []string{"Changes its members", "n-2 has no vote", "Non-voter", "4,694"},
+		},
+		"a change that was interrupted": {
+			groups: group(0, "n-1", member("n-1", leads)), more: `,"leftover":[` + member("n-9", "") + `]`,
+			says: []string{"A change is not finished", "The cluster knows n-9, but no shard does"},
+		},
+		"nodes that were given up": {
+			groups: group(0, "", member("n-1", alone), member("n-2", lost)), more: `,"recovery":{"restart":"n-1","lost":["n-2"],"stay":["n-1"]}`,
+			says: []string{"n-1 leaves n-2 behind when it starts the next time"},
+		},
+		"nodes that have to follow": {
+			groups: group(0, "", member("n-1", alone), member("n-2", alone)), more: `,"awaited":["n-2"]`,
+			says: []string{"Waits for others", "once n-2 do so too"},
+		},
+	} {
+		w.instead(http.MethodGet, "/admin/cluster/members", func(rw http.ResponseWriter, _ *http.Request) {
+			rw.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(rw, `{"clusterId":"c-1","groups":[%s]%s}`, tc.groups, tc.more)
+		})
+		page.click("button", "Refresh")
+		for _, text := range tc.says {
+			page.until(name+" to say "+text, fmt.Sprintf("document.body.innerText.includes(%q)", text))
+		}
+	}
 }

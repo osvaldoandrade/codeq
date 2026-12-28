@@ -205,9 +205,9 @@ function meaning(error) {
   }
 }
 
-// full makes a sentence of a message of the server, which begins and ends like a
-// part of one.
-const full = (message) => message.charAt(0).toUpperCase() + message.slice(1) + (/[.!?]$/.test(message) ? '' : '.');
+// sentenceOf makes a sentence of a message of the server, which begins and ends like
+// a part of one.
+export const sentenceOf = (message) => message.charAt(0).toUpperCase() + message.slice(1) + (/[.!?]$/.test(message) ? '' : '.');
 
 // problem shows an error: what it means, what the server said, and the code and
 // the request ID, under which the log of the server has more. again repeats what
@@ -217,7 +217,7 @@ export function problem(error, again) {
   return h(
     'div', { class: 'problem', role: 'alert' },
     h('p', { class: 'title' }, state('bad', 'triangle', title)),
-    h('p', {}, [full(error.message), ...advice].filter(Boolean).join(' ')),
+    h('p', {}, [sentenceOf(error.message), ...advice].filter(Boolean).join(' ')),
     (error.code || error.requestId) && h(
       'p', { class: 'hint' },
       error.code && ['Code ', named(error.code)], error.code && error.requestId && ', ',

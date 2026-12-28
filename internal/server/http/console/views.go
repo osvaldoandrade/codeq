@@ -35,6 +35,7 @@ func allViews() []view {
 		{Path: "topics", Title: "Topics", Scope: auth.ScopeAdmin, route: "GET /v1/codeq/admin/topics/:topicName"},
 		// An operator reads the trail of all tenants, and no queue of a tenant.
 		{Path: "audit", Title: "Audit", Scope: auth.ScopeQueuesRead + " " + auth.ScopeOperator, route: "GET /v1/codeq/admin/audit"},
+		{Path: "cluster", Title: "Cluster", Scope: auth.ScopeOperator, route: "GET /v1/codeq/admin/cluster/members"},
 	}
 }
 

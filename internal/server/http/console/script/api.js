@@ -77,6 +77,20 @@ export async function call(method, path, { query, body, signal, as, bulk } = {})
   }
 }
 
+// build asks which build answers, and for its cluster version. That address is not
+// below the one of the API, so a proxy may lead to another place there: it gets no
+// token, and what is no answer of codeQ is none.
+export async function build(signal) {
+  try {
+    const response = await fetch(new URL('../version', base), { cache: 'no-store', redirect: 'error', signal });
+    const answer = await response.json();
+    return answer.clusterVersion === undefined ? undefined : answer;
+  } catch {
+    signal.throwIfAborted();
+    return undefined;
+  }
+}
+
 // each does the work for every item of a list, a few of them at a time.
 export async function each(items, work) {
   const rest = [...items];
