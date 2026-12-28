@@ -2556,6 +2556,200 @@
       ]
     },
     {
+      "id": 57,
+      "type": "timeseries",
+      "title": "Callbacks",
+      "description": "The ones that are still being sent, and the ones that were given up.",
+      "gridPos": {
+        "h": 9,
+        "w": 8,
+        "x": 0,
+        "y": 85
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "failed"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ],
+          "sortBy": "Last *",
+          "sortDesc": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (state) (codeq_callbacks{job=\"$job\"})",
+          "legendFormat": "{{state}}"
+        }
+      ]
+    },
+    {
+      "id": 58,
+      "type": "timeseries",
+      "title": "Age of the oldest callback",
+      "description": "How long ago the task ended whose callback has waited longest. It grows while a receiver is down.",
+      "gridPos": {
+        "h": 9,
+        "w": 8,
+        "x": 8,
+        "y": 85
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ],
+          "sortBy": "Last *",
+          "sortDesc": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (shard) (codeq_callback_oldest_pending_age_seconds{job=\"$job\"})",
+          "legendFormat": "shard {{shard}}"
+        }
+      ]
+    },
+    {
+      "id": 59,
+      "type": "timeseries",
+      "title": "Attempts to deliver a callback",
+      "description": "What became of each attempt. One that fails is repeated.",
+      "gridPos": {
+        "h": 9,
+        "w": 8,
+        "x": 16,
+        "y": 85
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix:/s",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "delivered"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        },
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ],
+          "sortBy": "Last *",
+          "sortDesc": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (outcome) (rate(codeq_callback_attempts_total{job=\"$job\", instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{outcome}}"
+        }
+      ]
+    },
+    {
       "id": 42,
       "type": "row",
       "title": "Raft",
@@ -2564,7 +2758,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 85
+        "y": 94
       },
       "panels": []
     },
@@ -2577,7 +2771,7 @@
         "h": 7,
         "w": 24,
         "x": 0,
-        "y": 86
+        "y": 95
       },
       "datasource": {
         "type": "prometheus",
@@ -2653,7 +2847,7 @@
         "h": 9,
         "w": 8,
         "x": 0,
-        "y": 93
+        "y": 102
       },
       "datasource": {
         "type": "prometheus",
@@ -2709,7 +2903,7 @@
         "h": 9,
         "w": 8,
         "x": 8,
-        "y": 93
+        "y": 102
       },
       "datasource": {
         "type": "prometheus",
@@ -2763,7 +2957,7 @@
         "h": 9,
         "w": 8,
         "x": 16,
-        "y": 93
+        "y": 102
       },
       "datasource": {
         "type": "prometheus",
@@ -2817,7 +3011,7 @@
         "h": 9,
         "w": 8,
         "x": 0,
-        "y": 102
+        "y": 111
       },
       "datasource": {
         "type": "prometheus",
@@ -2872,7 +3066,7 @@
         "h": 9,
         "w": 8,
         "x": 8,
-        "y": 102
+        "y": 111
       },
       "datasource": {
         "type": "prometheus",
@@ -2926,7 +3120,7 @@
         "h": 9,
         "w": 8,
         "x": 16,
-        "y": 102
+        "y": 111
       },
       "datasource": {
         "type": "prometheus",
@@ -2980,7 +3174,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 111
+        "y": 120
       },
       "panels": []
     },
@@ -2993,7 +3187,7 @@
         "h": 9,
         "w": 8,
         "x": 0,
-        "y": 112
+        "y": 121
       },
       "datasource": {
         "type": "prometheus",
@@ -3091,7 +3285,7 @@
         "h": 9,
         "w": 8,
         "x": 8,
-        "y": 112
+        "y": 121
       },
       "datasource": {
         "type": "prometheus",
@@ -3145,7 +3339,7 @@
         "h": 9,
         "w": 8,
         "x": 16,
-        "y": 112
+        "y": 121
       },
       "datasource": {
         "type": "prometheus",
@@ -3255,7 +3449,7 @@
         "h": 9,
         "w": 8,
         "x": 0,
-        "y": 121
+        "y": 130
       },
       "datasource": {
         "type": "prometheus",
@@ -3311,7 +3505,7 @@
         "h": 9,
         "w": 8,
         "x": 8,
-        "y": 121
+        "y": 130
       },
       "datasource": {
         "type": "prometheus",
@@ -3365,7 +3559,7 @@
         "h": 9,
         "w": 8,
         "x": 16,
-        "y": 121
+        "y": 130
       },
       "datasource": {
         "type": "prometheus",

@@ -1,6 +1,6 @@
-- The callback to the `webhook` of a task is stored by the commit that ends the
-  task and sent afterwards. A restart, a crash or a change of the Raft leader no
-  longer loses the callbacks that have not arrived: the server delivers them when
+- The callback to the `webhook` of a task or a schedule is stored by the commit that
+  ends the task and sent afterwards. A restart, a crash or a change of the Raft leader
+  no longer loses the callbacks that have not arrived: the server delivers them when
   it is back, or the next leader does
   ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
 - `GET /v1/codeq/admin/callbacks?state=failed` lists the callbacks that were given
@@ -23,8 +23,11 @@
   it before a node goes back
   ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
 - `codeq_webhook_deliveries_total{kind="task_result",outcome="failure"}` counts a
-  callback when it is given up, which can be a day after the end of its task. To hear
-  sooner that a receiver is down, watch `codeq_callback_oldest_pending_age_seconds`
+  callback when it is given up, which can be a day after the end of its task, and so
+  the alert `CodeqWebhookFailureRate` comes that late. The new alert
+  `CodeqCallbacksLate` watches `codeq_callback_oldest_pending_age_seconds` and says
+  after 20 minutes that a receiver is down. Load `deploy/observability/alerting-rules.yml`
+  again to have it
   ([#793](https://github.com/osvaldoandrade/codeq/issues/793)).
 - A result callback follows only the redirects `307` and `308`. After a `301`, `302`
   or `303` the server used to send a `GET` without a body to the new URL and to count

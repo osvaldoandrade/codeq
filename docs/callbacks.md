@@ -272,16 +272,11 @@ that had finished after the backup runs again, and its new end has an event of i
 
 ## Metrics and log
 
-| Metric | Meaning |
-|---|---|
-| `codeq_callbacks{shard,state}` | Callbacks that are `pending` or `failed`, on the node that leads the shard |
-| `codeq_callback_oldest_pending_age_seconds{shard}` | How long ago the task of the oldest pending callback ended. It grows while a receiver is down |
-| `codeq_callback_attempts_total{outcome}` | Attempts: `delivered`, `rejected` (an answer other than `2xx`), `unanswered`, or `refused` by the outbound policy |
-| `codeq_webhook_deliveries_total{kind="task_result",command,outcome}` | Callbacks that ended with `success`, or with `failure` because they were given up |
-
-The first two are counted every 15 seconds. A callback is given up a day after the end
-of its task by default, and counts as a `failure` only then. To hear sooner that a
-receiver is down, watch the age of the oldest pending callback.
+The [metrics](observability.md#callbacks) say how many callbacks are pending or were
+given up, how old the oldest pending one is, and what became of the attempts. A callback
+is given up a day after the end of its task by default, and counts as a failure only
+then. The age of the oldest one says much sooner that a receiver is down, and the alert
+[`CodeqCallbacksLate`](observability.md#codeqcallbackslate) watches it.
 
 The server logs a warning with the event `codeq_callback_given_up` for each
 callback that it gives up, with the `id`, the task, the command, the tenant, the
