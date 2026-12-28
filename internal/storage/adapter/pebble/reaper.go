@@ -52,6 +52,8 @@ type Reaper struct {
 	now func() time.Time
 	// retention removes the finished tasks that were kept long enough.
 	retention *retentionWalk
+	// keys removes the idempotency keys of tasks that are gone.
+	keys *keyWalk
 }
 
 // ReaperOptions configures the cadence and batch sizes; zero values pick
@@ -156,6 +158,7 @@ func NewReaper(db *DB, tz *time.Location, logger *slog.Logger, opts ReaperOption
 		leaseBatch:         opts.LeaseBatch,
 		ttlBatch:           opts.TTLBatch,
 		retention:          newRetentionWalk(db),
+		keys:               newKeyWalk(db),
 		audit:              auditWalk{db: db, keep: opts.AuditRetention},
 	}
 }
@@ -170,6 +173,7 @@ func (r *Reaper) Start(ctx context.Context) (wait func()) {
 	loops.Go(func() { r.loop(ctx, r.leaseInterval, r.leaseSweep, sweepLease) })
 	loops.Go(func() { r.loop(ctx, r.ttlInterval, r.ttlSweep, sweepTTLLabel) })
 	loops.Go(func() { r.loop(ctx, r.ttlInterval, r.retentionSweep, sweepRetention) })
+	loops.Go(func() { r.loop(ctx, r.ttlInterval, r.keySweep, sweepKeys) })
 	if r.audit.keep > 0 {
 		loops.Go(func() { r.loop(ctx, r.ttlInterval, r.auditSweep, sweepAudit) })
 	}
@@ -181,6 +185,11 @@ func (r *Reaper) retentionSweep(ctx context.Context) (sweepResult, error) {
 	return r.retention.run(ctx, r.clock())
 }
 
+// keySweep removes the idempotency keys of tasks that are gone.
+func (r *Reaper) keySweep(ctx context.Context) (sweepResult, error) {
+	return r.keys.run(ctx, r.clock())
+}
+
 // auditSweep removes the audit records that were kept long enough.
 func (r *Reaper) auditSweep(ctx context.Context) (sweepResult, error) {
 	return r.audit.run(ctx, r.clock())
@@ -190,6 +199,7 @@ const (
 	sweepLease     = "lease"
 	sweepTTLLabel  = "ttl"
 	sweepRetention = "retention"
+	sweepKeys      = "idempotency"
 	sweepAudit     = "audit"
 
 	outcomeIdle     = "idle"

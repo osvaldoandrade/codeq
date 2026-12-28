@@ -365,7 +365,7 @@ func (r *TaskRepository) recoverLeases() error {
 
 // dropRetiredLease drops the lease of t again if t is gone. Whoever puts a lease
 // into the table holds the stripe of the task, but the retirement of a task past its
-// absolute deadline does not take it (taskStripes). It can come between the commit
+// absolute deadline does not take it (lockTask). It can come between the commit
 // of a claim and the lease, and finds none to drop. The retirement removes the task
 // first and its lease second. So either the task is gone by now, or the retirement
 // will find the lease. A task that is there is still t: the ID of a retired one stays

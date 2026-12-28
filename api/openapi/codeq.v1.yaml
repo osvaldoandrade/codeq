@@ -3361,10 +3361,14 @@ components:
           pattern: '^[A-Za-z0-9][A-Za-z0-9._:@+-]*$'
         idempotencyKey:
           description: |
-            A key for this create. While its task is kept, another create with the
-            same key returns it. Next to a `concurrencyKey` it counts only among the
-            tasks of the command with that key. The key is any text without a NUL
-            character. Use it without `taskId` and `deduplicationKey`.
+            A key for this create. As long as the server keeps the task, another
+            create with the same key returns it: until the task finishes, and then
+            for the `retentionSeconds` or `dlqRetentionSeconds` of its topic, which
+            are 24 hours and 14 days without one. After that, or after somebody
+            deleted the task, a create with the key makes a new task. Next to a
+            `concurrencyKey` it counts only among the tasks of the command with that
+            key. The key is any text without a NUL character. Use it without
+            `taskId` and `deduplicationKey`.
           type: string
         deduplicationKey:
           description: |

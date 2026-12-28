@@ -532,7 +532,9 @@ func (d *DB) absoluteReferenceMatches(kind pebbledb.InternalKeyKind, key, value 
 	return string(holder) == id, nil
 }
 
-func (d *DB) stageAbsolutePurge(b *pebbledb.Batch, identity *absoluteIdentity, task *domain.Task, now time.Time) error {
+// stageAbsolutePurge adds to b the removal of everything that belongs to the task of
+// identity. The caller holds absoluteMu, and gives back keys when b is committed.
+func (d *DB) stageAbsolutePurge(b *pebbledb.Batch, keys *freeStripes, identity *absoluteIdentity, task *domain.Task, now time.Time) error {
 	id := identity.ID
 	if task != nil {
 		// Without a task all three are gone, because they leave together. Then the ID
@@ -544,7 +546,7 @@ func (d *DB) stageAbsolutePurge(b *pebbledb.Batch, identity *absoluteIdentity, t
 			}
 		}
 	}
-	hasRefs, err := d.purgeAbsoluteReferences(b, id)
+	hasRefs, err := d.purgeAbsoluteReferences(b, keys, id)
 	if err != nil {
 		return err
 	}
@@ -565,7 +567,15 @@ func (d *DB) stageAbsolutePurge(b *pebbledb.Batch, identity *absoluteIdentity, t
 	return b.Set(absoluteKey(id), body, nil)
 }
 
-func (d *DB) purgeAbsoluteReferences(b *pebbledb.Batch, id string) (bool, error) {
+// purgeAbsoluteReferences adds to b the removal of every key that refers to the task
+// id.
+//
+// Its idempotency key counts in every queue of its tenant. So a create without a
+// deadline, which never waits for absoluteMu, can use it again as soon as the task
+// is past its own, and the stripe of the key keeps it from doing so between the look
+// at the record and the commit of b. A record whose stripe is taken stays: the
+// create that has it writes it anew, or the walk over the keys finds it (keyWalk).
+func (d *DB) purgeAbsoluteReferences(b *pebbledb.Batch, keys *freeStripes, id string) (bool, error) {
 	prefix := absoluteRefs(id)
 	it, err := d.Iter(prefix, prefixUpper(prefix))
 	if err != nil {
@@ -575,6 +585,9 @@ func (d *DB) purgeAbsoluteReferences(b *pebbledb.Batch, id string) (bool, error)
 	hasRefs := it.First()
 	for valid := hasRefs; valid; valid = it.Next() {
 		key := it.Value()
+		if bytes.HasPrefix(key, []byte(pIdempo)) && !keys.take(string(key)) {
+			continue
+		}
 		keep, err := d.absoluteMappingReused(key, id)
 		if err != nil {
 			return false, err
@@ -752,7 +765,7 @@ func (r *absoluteRetirement) stageSweptIdentity(id string, now time.Time) error 
 		return err
 	}
 	return r.stage(id, task != nil, nil, func(b *pebbledb.Batch) (int64, error) {
-		if err := d.stageAbsolutePurge(b, identity, task, now); err != nil {
+		if err := d.stageAbsolutePurge(b, r.keys, identity, task, now); err != nil {
 			return 0, err
 		}
 		// stageAbsolutePurge restarts the replay window of a row it retires
@@ -838,9 +851,10 @@ func (d *DB) retireCompletedAbsolute(ctx context.Context, seen *domain.Task) err
 	if err != nil {
 		return err
 	}
-	b := d.Batch()
+	b, keys := d.Batch(), d.freeKeys()
 	defer b.Close()
-	if err = d.stageCompletedRetirement(b, task); err != nil {
+	defer keys.Unlock()
+	if err = d.stageCompletedRetirement(b, keys, task); err != nil {
 		return err
 	}
 	if err = commitAuditedWith(ctx, b, d.commitBatchRaw); err != nil {
@@ -879,7 +893,7 @@ func (d *DB) acknowledgedAbsoluteRow(seen *domain.Task) (*domain.Task, error) {
 // stageCompletedRetirement stages the purge of every trace of task and of
 // its identity. A restored row may predate its identity manifest; it was
 // never counted, so only its manifest keys are dropped.
-func (d *DB) stageCompletedRetirement(b *pebbledb.Batch, task *domain.Task) error {
+func (d *DB) stageCompletedRetirement(b *pebbledb.Batch, keys *freeStripes, task *domain.Task) error {
 	identity, err := d.readAbsoluteIdentity(task.ID)
 	if err != nil {
 		return err
@@ -891,7 +905,7 @@ func (d *DB) stageCompletedRetirement(b *pebbledb.Batch, task *domain.Task) erro
 	if restored {
 		identity = &absoluteIdentity{ID: task.ID, TenantID: task.TenantID, TopicID: taskTopicID(task), Hash: taskContentHash(task.Command, task.Payload), CreatedAt: task.CreatedAt, ExpiresAt: *task.ExpiresAt}
 	}
-	if err = d.stageAbsolutePurge(b, identity, task, d.expiryTime()); err != nil {
+	if err = d.stageAbsolutePurge(b, keys, identity, task, d.expiryTime()); err != nil {
 		return err
 	}
 	if restored {
@@ -965,6 +979,7 @@ type absoluteRetirement struct {
 	d       *DB
 	b       *pebbledb.Batch
 	scratch *pebbledb.Batch
+	keys    *freeStripes // of what b removes
 	epoch   uint64
 	count   int64
 	changed bool
@@ -984,7 +999,7 @@ func (d *DB) newAbsoluteRetirement() (*absoluteRetirement, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &absoluteRetirement{d: d, b: d.Batch(), scratch: d.Batch(), epoch: epoch, count: count, ids: map[string]bool{}}, nil
+	return &absoluteRetirement{d: d, b: d.Batch(), scratch: d.Batch(), keys: d.freeKeys(), epoch: epoch, count: count, ids: map[string]bool{}}, nil
 }
 
 // leadershipEpoch is the replicator's count of transitions to leader, or 0
@@ -997,6 +1012,7 @@ func (d *DB) leadershipEpoch() uint64 {
 }
 
 func (r *absoluteRetirement) close() {
+	r.keys.Unlock()
 	_ = r.b.Close()
 	_ = r.scratch.Close()
 }
@@ -1069,7 +1085,7 @@ func (r *absoluteRetirement) stageExpiredRow(task *domain.Task, retired *bool) e
 				return 0, err
 			}
 		}
-		return delta, d.stageAbsolutePurge(b, identity, task, now)
+		return delta, d.stageAbsolutePurge(b, r.keys, identity, task, now)
 	})
 }
 
@@ -1116,6 +1132,7 @@ func (r *absoluteRetirement) replicate() error {
 			err = errAbsoluteRetirementTermChanged
 		}
 	}
+	r.keys.Unlock()
 	_ = r.b.Close()
 	r.b = r.d.Batch()
 	return err

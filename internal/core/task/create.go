@@ -45,6 +45,10 @@ func AcceptedPriority(ctx context.Context) bool {
 // that happens once, as the slot of a schedule does. A client that repeats a key
 // after its task is gone gets a new task. Here the key has done its work, and
 // the create fails with a SpentKeyError.
+//
+// The store forgets a key with its task. It makes an exception for the key of a slot
+// (schedule.SlotKey), because it can tell when a slot is over. Another kind of key
+// for a single use needs one of its own.
 func WithSingleUseKey(ctx context.Context) context.Context {
 	return context.WithValue(ctx, singleUseKey{}, true)
 }
@@ -58,10 +62,14 @@ func SingleUseKey(ctx context.Context) bool {
 // SpentKeyError refuses a create whose key is for a single use and has made a
 // task that is no longer stored: its retention is over, or somebody deleted it.
 type SpentKeyError struct {
-	// TaskID is the task the key has made.
+	// TaskID is the task the key has made. It is empty when the key itself is no
+	// longer stored either.
 	TaskID string
 }
 
 func (e *SpentKeyError) Error() string {
+	if e.TaskID == "" {
+		return "the key was for a single use that is over"
+	}
 	return fmt.Sprintf("the key has made the task %s, which is no longer stored", e.TaskID)
 }

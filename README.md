@@ -493,6 +493,29 @@ group, such as `codeq:schedules:manage`.
 [docs/security/scopes.md](docs/security/scopes.md) lists every scope and the
 routes it opens.
 
+### Repeat a create safely
+
+When the answer to a create gets lost, nobody knows whether the task exists. Give the
+create an `idempotencyKey`, and send it again until an answer comes: the first create
+with a key makes the task, and the others return it.
+
+```bash
+curl -X POST http://localhost:8080/v1/codeq/tasks \
+  -H 'Authorization: Bearer <producer-token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"command":"SEND_INVOICE","payload":{"invoiceId":"42"},"idempotencyKey":"invoice-42"}'
+```
+
+The server remembers a key as long as it keeps the task: until the task finishes, and
+then for the `retentionSeconds` of its [topic](#queue-topic-administration), which is
+24 hours without a topic and 14 days for a dead letter. After that, or after somebody
+deleted the task, a create with the key makes a new task.
+
+A key counts for all commands of the tenant, so let it say what it is for. With a
+token for a single event type it counts only among the tasks of that type.
+`idempotencyKey` is also accepted per item in `POST /tasks/batch` and on the producer
+stream, and cannot be combined with `deduplicationKey` or `taskId` (`400`).
+
 ### Deduplicate while a task waits
 
 Give creates that should collapse the same `deduplicationKey`. While a task of

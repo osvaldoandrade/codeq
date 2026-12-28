@@ -72,12 +72,6 @@ type TaskRepository struct {
 	// NewTaskRepository.
 	leases *leaseTable
 
-	// idempoStripes serialize create-with-key on this process, for both the
-	// idempotency and the deduplication key (lockCreateKey). The lookup and
-	// the batch that records the key are not one Pebble compare-and-swap, so
-	// two creates that both miss the key would both commit a task.
-	idempoStripes [createStripeCount]sync.Mutex
-
 	// dispatchMu guards the hint queues, queued/inflight sets, and the
 	// leadership-rebuild flag. Lock order: dispatchMu, then leaseTable.mu.
 	// Never acquire dispatchMu while holding leaseTable.mu.

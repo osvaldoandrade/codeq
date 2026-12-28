@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/osvaldoandrade/codeq/internal/core/schedule"
 	"github.com/osvaldoandrade/codeq/internal/services"
 	pebblestore "github.com/osvaldoandrade/codeq/internal/storage/adapter/pebble"
+	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
@@ -269,5 +271,157 @@ func TestCatchUpAllAcrossRestarts(t *testing.T) {
 			t.Errorf("entry %d of the history: %+v, want the slot %s with a task of its own", i, run, want)
 		}
 		seen[run.TaskID] = true
+	}
+}
+
+// forgottenKeys is a store that slots fire into while everything they leave behind
+// goes as soon as it can: the task because somebody deletes it, and the key because the
+// server removes the keys that nobody needs (#928).
+type forgottenKeys struct {
+	services.SchedulerService
+	t       *testing.T
+	db      *pebblestore.DB
+	store   *pebblestore.ScheduleStore
+	repo    *pebblestore.TaskRepository
+	created []string
+}
+
+func newForgottenKeys(t *testing.T) *forgottenKeys {
+	t.Helper()
+	f := &forgottenKeys{t: t}
+	f.db, f.store, f.repo, f.SchedulerService = openStorage(t, t.TempDir(), time.Now)
+	t.Cleanup(func() { _ = f.db.Close() })
+	return f
+}
+
+func (f *forgottenKeys) CreateTask(ctx context.Context, cmd domain.Command, payload string, priority int, webhook string, attempts int, key, dedupe, id string, runAt time.Time, delay int, tenant string) (*domain.Task, error) {
+	task, err := f.SchedulerService.CreateTask(ctx, cmd, payload, priority, webhook, attempts, key, dedupe, id, runAt, delay, tenant)
+	if err == nil {
+		f.created = append(f.created, task.ID)
+	}
+	return task, err
+}
+
+// tick looks for due slots at a time, and then everything goes that can.
+func (f *forgottenKeys) tick(store Store, now time.Time) {
+	f.t.Helper()
+	NewRunner(store, f, ParseCron, RunnerOptions{Now: (&clock{t: now}).now}).tick(context.Background())
+	for _, id := range f.created {
+		if err := f.repo.DeleteTask(context.Background(), id); err != nil && !errors.Is(err, domain.ErrTaskNotFound) {
+			f.t.Fatal(err)
+		}
+	}
+	// The keys are looked at in their order, so when this one is gone all of them
+	// have been.
+	last := pebblestore.KeyIdempo("~")
+	if err := f.db.Set(last, []byte("a task that is gone")); err != nil {
+		f.t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	reaper := pebblestore.NewReaper(f.db, time.UTC, slog.New(slog.DiscardHandler), pebblestore.ReaperOptions{TTLInterval: time.Millisecond})
+	defer reaper.Start(ctx)()
+	defer cancel()
+	wait.Until(f.t, wait.DefaultTimeout, "the server to look at every key", func() bool {
+		stored, err := f.db.Has(last)
+		return err == nil && !stored
+	})
+}
+
+func (f *forgottenKeys) keys() (n int) {
+	f.t.Helper()
+	it, err := f.db.Iter(pebblestore.KeyIdempo(""), pebblestore.KeyIdempo("~"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer it.Close()
+	for valid := it.First(); valid; valid = it.Next() {
+		n++
+	}
+	return n
+}
+
+// forgetfulStore fails the first Advance of every slot.
+type forgetfulStore struct {
+	*pebblestore.ScheduleStore
+	failed map[time.Time]bool
+}
+
+func (f *forgetfulStore) Advance(ctx context.Context, id string, step schedule.Step) (schedule.Schedule, bool, error) {
+	if !f.failed[step.Slot] {
+		f.failed[step.Slot] = true
+		return schedule.Schedule{}, false, errors.New("lost leadership")
+	}
+	return f.ScheduleStore.Advance(ctx, id, step)
+}
+
+// TestASlotHasOneTaskAlthoughNothingIsLeftOfIt: nobody led for most of a day, and that
+// is days ago. Every slot that is caught up fires twice, because it is not recorded the
+// first time, and its task is gone in between. It has one task ever.
+func TestASlotHasOneTaskAlthoughNothingIsLeftOfIt(t *testing.T) {
+	const missed = 20
+	for name, tc := range map[string]struct {
+		catchUp *schedule.CatchUp
+		tasks   int
+	}{
+		"default": {nil, 1},
+		"all":     {&schedule.CatchUp{Policy: schedule.CatchUpAll, Max: 100}, missed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newForgottenKeys(t)
+			// The server compares the slots with its own clock.
+			start := time.Now().UTC().Truncate(time.Hour).Add(-schedule.SlotKeyKept - 100*time.Hour)
+			putSchedule(t, f.store, "sync", schedule.Spec{Cron: "0 * * * *", Command: "SYNC", CatchUp: tc.catchUp}, start)
+			store := &forgetfulStore{ScheduleStore: f.store, failed: map[time.Time]bool{}}
+			for range tc.tasks + 1 {
+				f.tick(store, start.Add(missed*time.Hour))
+			}
+			got, err := f.store.Get(context.Background(), "tenant-a", "sync")
+			if err != nil || !got.NextRunAt.Equal(start.Add((missed+1)*time.Hour)) {
+				t.Fatalf("the schedule goes on at %s, %v", got.NextRunAt, err)
+			}
+			if len(f.created) != tc.tasks || got.LastTaskID != f.created[tc.tasks-1] {
+				t.Errorf("%d tasks were created, want %d; the last one is %s of %v", len(f.created), tc.tasks, got.LastTaskID, f.created)
+			}
+			for _, run := range got.RecentRuns {
+				if run.Outcome == schedule.OutcomeFired && run.TaskID == "" {
+					t.Errorf("the history has the slot %s without its task", run.Slot)
+				}
+			}
+			if n := f.keys(); n != 0 {
+				t.Errorf("%d keys are left of slots that are over", n)
+			}
+		})
+	}
+}
+
+// oldView is a catalog as a runner read it some time ago.
+type oldView struct {
+	*pebblestore.ScheduleStore
+	due []schedule.Schedule
+}
+
+func (o oldView) Due(context.Context, time.Time) ([]schedule.Schedule, error) { return o.due, nil }
+
+// TestAnOldViewOfAScheduleFiresNothing: a node was away for a while in the middle of a
+// slot. Another one has fired it since, and nothing is left of that. The slot does not
+// fire again, and the history stays as it is.
+func TestAnOldViewOfAScheduleFiresNothing(t *testing.T) {
+	f := newForgottenKeys(t)
+	slot := time.Now().UTC().Truncate(time.Hour).Add(-schedule.SlotKeyKept)
+	putSchedule(t, f.store, "sync", schedule.Spec{Cron: "0 * * * *", Command: "SYNC"}, slot.Add(-time.Second))
+	due, err := f.store.Due(context.Background(), slot)
+	if err != nil || len(due) != 1 {
+		t.Fatalf("%d schedules are due, %v", len(due), err)
+	}
+	f.tick(f.store, slot)
+	before, err := f.store.Get(context.Background(), "tenant-a", "sync")
+	if err != nil || len(f.created) != 1 || f.keys() != 0 {
+		t.Fatalf("%d tasks and %d keys, %v; want one task, and nothing left of it", len(f.created), f.keys(), err)
+	}
+
+	f.tick(oldView{f.store, due}, slot)
+	after, err := f.store.Get(context.Background(), "tenant-a", "sync")
+	if err != nil || len(f.created) != 1 || history(after) != history(before) || after.LastTaskID != f.created[0] {
+		t.Errorf("%d tasks, the history was %q and is %q, %v", len(f.created), history(before), history(after), err)
 	}
 }

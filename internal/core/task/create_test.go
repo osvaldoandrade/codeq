@@ -21,4 +21,7 @@ func TestASpentKeyNamesItsTask(t *testing.T) {
 	if err := (&SpentKeyError{TaskID: "t-1"}).Error(); !strings.Contains(err, "t-1") {
 		t.Errorf("the error says %q", err)
 	}
+	if err := (&SpentKeyError{}).Error(); strings.Contains(err, "the task") {
+		t.Errorf("the error speaks of a task that nobody knows: %q", err)
+	}
 }

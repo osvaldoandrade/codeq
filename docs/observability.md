@@ -87,6 +87,29 @@ histogram_quantile(0.95, sum by (command, le) (rate(codeq_task_wait_seconds_buck
   worker gave up. `codeq_lease_expired_total` counts those. A task that a worker
   deferred or abandoned is not in it either: it did not run.
 
+## What the server removes by itself
+
+`codeq_reaper_ticks_total{sweep,outcome}` counts the runs of the loops that clean up
+behind the tasks. Only the node that leads a shard cleans it up.
+
+| `sweep` | What it removes |
+|---|---|
+| `lease` | Leases that have run out. Their tasks go back to the queue or to the dead letters |
+| `ttl` | Tasks that are past their [deadline](absolute-expiry.md), and those that a release before v0.7.0 has finished |
+| `retention` | Finished tasks and their results, once their [retention](../README.md#queue-topic-administration) is over |
+| `idempotency` | The [idempotency keys](../README.md#repeat-a-create-safely) of tasks that are gone |
+| `audit` | Records of the [audit trail](audit.md) that are old enough |
+
+The `outcome` is `progress` when a run removed something and `idle` when there was
+nothing to remove. `stalled` means that there was something and none of it could be
+removed, `error` that the run failed, and `deferred` that a new leader was not ready
+for it. When one of these three goes on, the log says why.
+
+The keys go slowly, so that creates and claims do not notice it. Every ten minutes the
+leader of a shard begins to go through all its keys, and it looks at 1,000 of them a
+second at most: a million take about 17 minutes. When creates add more than 500 keys a
+second it looks at two for each new one, so the store does not grow for ever.
+
 ## Raft
 
 A node with Raft has these for each shard. They are read at the moment of the

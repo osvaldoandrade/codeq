@@ -37,6 +37,15 @@ const (
 	legacyTZPrefix     = "TZ="
 	idSeparator        = "."
 	slotKeyNullByte    = "\x00"
+	slotKeyPrefix      = slotKeyNullByte + "schedule" + slotKeyNullByte
+
+	// SlotKeyKept is how long the key of a slot is kept at least, counted from
+	// the slot. A new rule, or a schedule that is resumed or stored again after
+	// it was deleted, goes on from the time of the node that stores it. The
+	// clock of that node can stand behind the one of the node that fired the
+	// slot, and as long as it does not by more than this, the key is still there
+	// when the slot comes up again.
+	SlotKeyKept = 48 * time.Hour
 )
 
 var (
@@ -150,7 +159,30 @@ func SameTiming(a, b Spec) bool {
 // it, so a slot key cannot collide with either; a replay of the same slot,
 // on any leader, resolves to the task already enqueued.
 func SlotKey(scheduleID string, slot time.Time) string {
-	return slotKeyNullByte + "schedule" + slotKeyNullByte + scheduleID + slotKeyNullByte + slot.UTC().Format(time.RFC3339)
+	return slotKeyPrefix + scheduleID + slotKeyNullByte + slot.UTC().Format(time.RFC3339)
+}
+
+// SlotOf returns the schedule and the slot of a key that SlotKey made. ok is
+// false for every other key.
+func SlotOf(key string) (scheduleID string, slot time.Time, ok bool) {
+	rest, ok := strings.CutPrefix(key, slotKeyPrefix)
+	if !ok {
+		return "", time.Time{}, false
+	}
+	scheduleID, at, _ := strings.Cut(rest, slotKeyNullByte)
+	slot, err := time.Parse(time.RFC3339, at)
+	return scheduleID, slot, err == nil
+}
+
+// Past reports whether the schedule has left slot behind. It goes on with a
+// later one, or it has none: it is paused, or its rule never fires again.
+//
+// Until then slot can be tried again, whatever its age. A record of the slot can
+// fail over and over, and a schedule that starts again after an outage, or comes
+// back with a backup, fires the slot it was waiting for (CatchUpOne).
+func (s Schedule) Past(slot time.Time) bool {
+	// The key of a slot has whole seconds.
+	return s.NextRunAt.IsZero() || s.NextRunAt.Truncate(time.Second).After(slot)
 }
 
 // TaskPayload is the payload string handed to the scheduler: the spec's raw

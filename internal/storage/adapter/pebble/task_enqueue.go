@@ -5,8 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"hash/fnv"
-	"sync"
 	"time"
 
 	"github.com/bytedance/sonic"
@@ -48,9 +46,7 @@ func (r *TaskRepository) EnqueueWithReady(ctx context.Context, cmd domain.Comman
 // write. The lookup comes after the leader gate: a new leader first applies
 // the creates its predecessor acknowledged.
 func (r *TaskRepository) EnqueueNamed(ctx context.Context, id string, cmd domain.Command, payload string, priority int, webhook string, maxAttempts int, visibleAt time.Time, tenantID string) (*domain.Task, bool, error) {
-	mu := r.idempoStripe(string(KeyTask(id)))
-	mu.Lock()
-	defer mu.Unlock()
+	defer r.db.lockKey(KeyTask(id)).Unlock()
 	if err := r.ensureLeaderDispatch(ctx); err != nil {
 		return nil, false, err
 	}
@@ -269,10 +265,16 @@ func (r *TaskRepository) replayIdempotencyKey(ctx context.Context, idempotencyKe
 
 // idempotentTask returns the live task a stored idempotency key maps to, or
 // nil when the key is not indexed or its task is gone (deleted or expired). A
-// key for a single use whose task is gone is a coretask.SpentKeyError.
+// key for a single use whose task is gone is a coretask.SpentKeyError, also
+// when it is no longer indexed for that reason.
 func (r *TaskRepository) idempotentTask(ctx context.Context, storedKey string) (*domain.Task, error) {
 	id, err := r.db.Get(KeyIdempo(storedKey))
 	if errors.Is(err, ErrNotFound) {
+		if coretask.SingleUseKey(ctx) {
+			if _, over := r.db.slotsAt(r.now()).look(storedKey); over {
+				return nil, &coretask.SpentKeyError{}
+			}
+		}
 		return nil, nil
 	}
 	if err != nil {
@@ -355,41 +357,27 @@ func (r *TaskRepository) commitEnqueue(task *domain.Task, visibleAt time.Time, d
 	if err := r.db.commitBatchKnown(context.Background(), b, !delayed, p); err != nil {
 		return 0, fmt.Errorf("commit enqueue: %w", err)
 	}
+	if idempotencyKey != "" {
+		r.db.keysAdded.Add(1)
+	}
 	return pendingSeq, nil
 }
-
-// createStripeCount is how many locks the creates with an ID or a key share by its
-// hash. A create holds its lock until its commit is done, and one fsync or one Raft
-// round is for all the commits that wait for it. So with few locks few creates share
-// it: with 32 of them, 256 producers got a fifth of what they get without a key.
-// These take 32 KiB.
-const createStripeCount = 4096
 
 // lockCreateKey holds the stripe of the create's idempotency or
 // deduplication key from its lookup to its commit, and returns the unlock.
 // A create carries at most one of the two keys; taking two stripes could
 // deadlock on one non-reentrant mutex, so both together are refused.
 func (r *TaskRepository) lockCreateKey(idempotencyKey string, dedupeKey []byte) (func(), error) {
-	var key string
 	switch {
 	case idempotencyKey != "" && dedupeKey != nil:
 		return nil, domain.ErrDeduplicationWithIdempotency
 	case idempotencyKey != "":
-		key = idempotencyKey
+		return r.db.lockKey(KeyIdempo(idempotencyKey)).Unlock, nil
 	case dedupeKey != nil:
-		key = string(dedupeKey)
+		return r.db.lockKey(dedupeKey).Unlock, nil
 	default:
 		return func() {}, nil
 	}
-	mu := r.idempoStripe(key)
-	mu.Lock()
-	return mu.Unlock, nil
-}
-
-func (r *TaskRepository) idempoStripe(key string) *sync.Mutex {
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(key))
-	return &r.idempoStripes[h.Sum32()%uint32(len(r.idempoStripes))]
 }
 
 // publishPending pushes a (seq, id) hint onto the per-queue FIFO. A full

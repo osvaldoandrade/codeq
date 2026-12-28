@@ -74,10 +74,12 @@ tokens are refused as on every `/admin` route (ADR 0003).
     and does nothing else; it leaves the same leftovers itself after
     reaping a body. They are gone within the retention window.
   - **The idempotency mapping** (`idempo/<key> → id`). The key is not
-    recorded on the task, and mappings are never deleted (not by retention
-    either), so finding it means scanning all of them. A create with that
-    key finds no body and creates a new task, overwriting the mapping: the
-    key is free after the delete, as it is after retention today.
+    recorded on the task, so finding it means scanning all of them. A create
+    with that key finds no body and creates a new task, overwriting the
+    mapping: the key is free after the delete, as it is after retention
+    today. Nothing deleted a mapping up to v0.7.0. Since v0.8.0 the leader
+    goes over all of them in the background and removes those whose body is
+    gone (#928).
 
 **Concurrency.** Writes happen only on the leader, through
 `ensureLeaderDispatch` and `CommitBatch` like every other mutator; a Raft
@@ -143,10 +145,10 @@ Windows that remain, none of them introduced by this ADR:
 - New wire surface: three HTTP routes and three `TaskNode` RPCs with six new
   messages; no existing message changes. `repository.TaskRepository` gains
   three methods; `pkg/persistence.TaskStorage` is unchanged.
-- `DELETE` leaves TTL entries and the idempotency mapping (above). Recording
-  the idempotency key and the TTL score on the task would let both `DELETE`
-  and the retention sweep remove them exactly; that changes the hot write
-  path and is left to a later decision. It becomes more pressing if client
+- `DELETE` leaves TTL entries and the idempotency mapping to the sweeps
+  (above). Recording the idempotency key and the TTL score on the task would
+  let both `DELETE` and the retention sweep remove them exactly; that changes
+  the hot write path and is left to a later decision. It becomes more pressing if client
   chosen task IDs (ADR 0008) land: a reused ID could then meet a leftover
   TTL entry of its deleted namesake and be reaped early.
 - Interplay with ADR 0004 (deduplication), carried here: a delete of a
