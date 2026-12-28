@@ -112,6 +112,11 @@ opens another one and goes on:
 - A producer sends the creates again that got no answer, with the same `task_id` or
   `idempotency_key`. The ack has the ID of the task, whether it is new or not.
 
+After `UNAVAILABLE`, open the new stream on a new connection. A stream on the old one
+comes to the same node again, and a node that was removed from its cluster refuses it for
+as long as it runs. In the gRPC libraries a connection belongs to a channel: close the
+channel and make another one.
+
 Wait before you connect to the same node again, and longer each time.
 
 ### In a cluster
@@ -127,10 +132,12 @@ the addresses of all nodes. It learns in two ways that it should go to another o
 - **`Drain`.** The node stops soon, or it has left the cluster. It gives a worker no more
   tasks, and takes and answers everything else for up to `grace_seconds`. A worker
   finishes its tasks and reports them on this stream: while the node leads, no other one
-  can store the results. Close your side when the last ack has come, and open a stream to
-  another node. The others answer `not_leader` until one of them has taken over, which is
-  soon after the last stream has ended. When `leader_addr` is not empty, that node leads
-  already: go there at once, and report the tasks there.
+  can store the results. A producer hears of a stop when the workers have left, and goes
+  on creating until then. It has a few seconds from there. Close your side when the last
+  ack has come, and open a stream to another node. The others answer `not_leader` until
+  one of them has taken over, which is soon after the last stream has ended. When
+  `leader_addr` is not empty, that node leads already: go there at once, and report the
+  tasks there.
 
 ## From the names before v0.9.0
 

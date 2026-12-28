@@ -56,10 +56,12 @@ type WorkerStreamClient interface {
 	//
 	// When the server refuses the Hello, or its node leads no shard, it ends the
 	// stream with a status that has a Refusal in its details. Any other end has none:
-	// the node stops (UNAVAILABLE, after a Drain), the Hello came too late
-	// (DEADLINE_EXCEEDED), a message is larger than the server takes
-	// (RESOURCE_EXHAUSTED), or the connection broke. The worker opens another stream
-	// then.
+	// the node stops (UNAVAILABLE, after a Drain) or is no member of its cluster
+	// (UNAVAILABLE), the Hello came too late (DEADLINE_EXCEEDED), a message is larger
+	// than the server takes (RESOURCE_EXHAUSTED), or the connection broke. The worker
+	// opens another stream then. After UNAVAILABLE it does so on a new connection: a
+	// stream on the old one comes to the same node again, and a node that was removed
+	// from its cluster refuses it for as long as it runs.
 	Stream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[WorkerEvent, ServerEvent], error)
 }
 
@@ -105,10 +107,12 @@ type WorkerStreamServer interface {
 	//
 	// When the server refuses the Hello, or its node leads no shard, it ends the
 	// stream with a status that has a Refusal in its details. Any other end has none:
-	// the node stops (UNAVAILABLE, after a Drain), the Hello came too late
-	// (DEADLINE_EXCEEDED), a message is larger than the server takes
-	// (RESOURCE_EXHAUSTED), or the connection broke. The worker opens another stream
-	// then.
+	// the node stops (UNAVAILABLE, after a Drain) or is no member of its cluster
+	// (UNAVAILABLE), the Hello came too late (DEADLINE_EXCEEDED), a message is larger
+	// than the server takes (RESOURCE_EXHAUSTED), or the connection broke. The worker
+	// opens another stream then. After UNAVAILABLE it does so on a new connection: a
+	// stream on the old one comes to the same node again, and a node that was removed
+	// from its cluster refuses it for as long as it runs.
 	Stream(grpc.BidiStreamingServer[WorkerEvent, ServerEvent]) error
 	mustEmbedUnimplementedWorkerStreamServer()
 }

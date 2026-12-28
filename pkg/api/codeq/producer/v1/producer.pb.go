@@ -1023,8 +1023,10 @@ func (x *CancelAck) GetRefusal() *Refusal {
 }
 
 // Drain says that this node wants no more messages from the stream: it stops soon,
-// or it no longer serves this cluster. The server sends it once for a stream, and
-// takes and answers what comes until the stream ends.
+// or it no longer serves this cluster. A node that stops says it to the producers
+// only when its workers have left: until then no other node takes new tasks. The
+// server sends it once for a stream, and takes and answers what comes until the
+// stream ends.
 //
 // The producer closes its side when it has the answers to what it has sent, and
 // sends what comes next on a stream to another node. The server ends the stream too,

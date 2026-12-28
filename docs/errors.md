@@ -173,7 +173,7 @@ the `Hello`, or the node leads no shard, the status has the same `Refusal` in it
 | `UNAVAILABLE` | `auth_unavailable` | The server cannot check the token now. Wait for `retry_after` |
 | `DEADLINE_EXCEEDED` | none | `Hello` did not come within 10 seconds. The same one can succeed on another stream |
 | `RESOURCE_EXHAUSTED` | none | A message was larger than the listener takes ([limits](limits.md#on-the-streams)). Send smaller ones |
-| `UNAVAILABLE` | none | The node has ended the stream after a `Drain`, it is no member of its cluster, or it is gone. Connect again, to another node if there is one, and wait longer each time |
+| `UNAVAILABLE` | none | The node has ended the stream after a `Drain`, it is no member of its cluster, or it is gone. Open a new connection, to another node if there is one, and wait longer each time. A stream on the old connection [comes to the same node again](streams.md#when-a-stream-ends) |
 | Any other | none | The connection is broken. Do the same |
 
 A node that stops, or was removed from its cluster, tells the client with a `Drain` first.
