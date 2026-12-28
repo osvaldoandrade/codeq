@@ -63,7 +63,7 @@ func TestEndingsOverHTTP(t *testing.T) {
 	}
 }
 
-const claimedTask = `{"id":"t-1","command":"WORK","workerId":"me","attempts":1,"claimedAt":"2026-12-25T10:00:00.5Z","leaseUntil":"2026-12-25T10:00:30Z"}`
+const claimedTask = `{"id":"t-1","command":"WORK","workerId":"me","attempts":1,"claimedAt":"2026-12-25T10:00:00.5Z","leaseUntil":"2026-12-25T10:00:31Z"}`
 
 // A claim says who the worker is and waits for tasks. A server that answers at once that
 // it has no batch does not wait for one, and is asked for a single task.
@@ -107,7 +107,7 @@ func TestClaimsOverHTTP(t *testing.T) {
 		if err != nil || !slices.Equal(ids, c.ids) || !slices.Equal(sent, c.sent) {
 			t.Errorf("%s: the worker sent %q and has %q (%v), want %q and %q", name, sent, ids, err, c.sent, c.ids)
 		}
-		if len(got) > 0 && got[0].lease != 30*time.Second {
+		if len(got) > 0 && got[0].lease != 30500*time.Millisecond { // the server rounds the end up
 			t.Errorf("%s: the lease lasts %v", name, got[0].lease)
 		}
 		if w.logged("level=WARN") > 0 {
@@ -189,15 +189,13 @@ func TestAClaimWhenTheWorkerStops(t *testing.T) {
 // The answers to a heartbeat and to a report of progress say that somebody has asked to
 // cancel the task. Why is only in the task.
 func TestACancelOverHTTP(t *testing.T) {
-	f, got := recorded(http.StatusOK, `{"ok":true,"cancelRequested":true,"cancelReason":"withdrawn"}`)
+	f, got := recorded(http.StatusOK, `{"ok":true,"leaseUntil":"2026-12-25T10:07:01Z","cancelRequested":true,"cancelReason":"withdrawn"}`)
 	transport, _ := overAPI(t, Config{}, f)
-	for op, ask := range map[string]func() (bool, error){
-		"heartbeat": func() (bool, error) { return transport.renew(t.Context(), "a", 60) },
-		"progress":  func() (bool, error) { return transport.report(t.Context(), "a", []byte(`{"percent":50}`)) },
-	} {
-		if asked, err := ask(); !asked || err != nil {
-			t.Errorf("%s: asked is %v (%v)", op, asked, err)
-		}
+	if said, err := transport.renew(t.Context(), "a", 60); err != nil || said != (renewal{until: time.Date(2026, 12, 25, 10, 7, 1, 0, time.UTC), asked: true}) {
+		t.Errorf("the answer to a heartbeat is %+v (%v)", said, err)
+	}
+	if asked, err := transport.report(t.Context(), "a", []byte(`{"percent":50}`)); err != nil || !asked {
+		t.Errorf("the answer to a report of progress is %v (%v)", asked, err)
 	}
 	slices.Sort(*got)
 	if want := []string{`POST /v1/codeq/tasks/a/heartbeat {"extendSeconds":60}`, `POST /v1/codeq/tasks/a/progress {"progress":{"percent":50}}`}; !slices.Equal(*got, want) {

@@ -21,6 +21,7 @@ import (
 type queue struct {
 	worker *run
 	lease  time.Duration
+	most   time.Duration // that a renewal brings; 0 for as much as the worker asks for
 	batch  int
 	left   time.Duration // from each claim to the deadline of the task; 0 for none
 
@@ -72,15 +73,21 @@ func (q *queue) put(t Task) {
 	q.arrived = make(chan struct{})
 }
 
-// sweep gives the tasks back whose lease has ended.
+// sweep gives the tasks back whose lease has ended, and forgets those past their deadline.
 func (q *queue) sweep() {
 	for id, until := range q.held {
-		if time.Now().After(until) {
-			delete(q.held, id)
-			q.put(q.tasks[id])
+		if !time.Now().After(until) {
+			continue
+		}
+		delete(q.held, id)
+		if t := q.tasks[id]; !isPast(t.ExpiresAt) {
+			q.put(t)
 		}
 	}
 }
+
+// isPast reports whether a task has reached this deadline, if it has one.
+func isPast(deadline *time.Time) bool { return deadline != nil && !time.Now().Before(*deadline) }
 
 func answer(hook func(op, taskID string) error, op, taskID string) error {
 	if hook == nil {
@@ -125,14 +132,25 @@ func (q *queue) handOut() []delivery {
 	got := make([]delivery, n)
 	for i, t := range q.waiting[:n] {
 		t.Attempts++
-		q.tasks[t.ID], q.held[t.ID] = t, time.Now().Add(q.lease)
-		got[i] = delivery{task: t, lease: q.lease}
 		if q.left > 0 {
-			got[i].deadline = time.Now().Add(q.left)
+			deadline := time.Now().Add(q.left)
+			t.ExpiresAt = &deadline
 		}
+		q.tasks[t.ID], q.held[t.ID] = t, leaseOf(t, q.lease)
+		got[i] = deliveryOf(t, time.Now(), q.held[t.ID])
 	}
 	q.waiting = slices.Clone(q.waiting[n:])
 	return got
+}
+
+// leaseOf returns the end of a lease that begins now. It is not past the deadline of the
+// task.
+func leaseOf(t Task, lease time.Duration) time.Time {
+	until := time.Now().Add(lease)
+	if t.ExpiresAt != nil && t.ExpiresAt.Before(until) {
+		return *t.ExpiresAt
+	}
+	return until
 }
 
 // apply does what a request about a task that the worker holds asks for.
@@ -144,6 +162,9 @@ func (q *queue) apply(op, taskID string, do func() error) error {
 	}
 	q.sweep()
 	if _, holds := q.held[taskID]; !holds {
+		if isPast(q.tasks[taskID].ExpiresAt) {
+			return domain.ErrTaskNotFound
+		}
 		return domain.ErrTaskNotInProgress
 	}
 	if err := do(); err != nil {
@@ -159,13 +180,25 @@ func (q *queue) askedToCancel(taskID string) bool {
 	return asked
 }
 
-func (q *queue) renew(_ context.Context, taskID string, seconds int) (bool, error) {
+func (q *queue) renew(_ context.Context, taskID string, seconds int) (renewal, error) {
+	lease := time.Duration(seconds) * time.Second
+	if seconds == 0 {
+		lease = q.lease
+	}
+	if q.most > 0 {
+		lease = min(lease, q.most)
+	}
+	var until time.Time
 	err := q.apply("renew", taskID, func() error {
-		q.held[taskID] = time.Now().Add(time.Duration(seconds) * time.Second)
+		until = leaseOf(q.tasks[taskID], lease)
+		q.held[taskID] = until
 		q.renewed = append(q.renewed, time.Now())
 		return nil
 	})
-	return err == nil && q.askedToCancel(taskID), err
+	if err != nil {
+		return renewal{}, err
+	}
+	return renewal{until: until, asked: q.askedToCancel(taskID)}, nil
 }
 
 func (q *queue) report(_ context.Context, taskID string, value []byte) (bool, error) {

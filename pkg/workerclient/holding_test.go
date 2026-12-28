@@ -37,6 +37,37 @@ func TestTheLeaseIsKeptWhileAHandlerRuns(t *testing.T) {
 	})
 }
 
+// A renewal can bring less than the claim, when the settings of the server have changed in
+// between. The next one comes in time all the same.
+func TestARenewalThatBringsLess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := newQueue("a", "b")
+		q.lease, q.most = time.Minute, 15*time.Second
+		w := q.run(t, Config{Concurrency: 2}, takes(119*time.Second, Completed(nil)))
+		after(2 * time.Minute)
+		if ends := w.ends(); len(ends) != 2 || ends[0].err != nil || ends[1].err != nil || q.tasks["a"].Attempts != 1 || q.tasks["b"].Attempts != 1 {
+			t.Errorf("OnSettled was told %v after %d and %d deliveries", ends, q.tasks["a"].Attempts, q.tasks["b"].Attempts)
+		}
+		if n := len(q.renewed); n != 2*20 { // after 20 seconds, and then every 5
+			t.Errorf("the leases were renewed %d times", n)
+		}
+	})
+}
+
+// No renewal gets past the deadline of a task, so there are not more and more of them just
+// before that.
+func TestARenewalBeforeTheDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := newQueue("a")
+		q.lease, q.left = 30*time.Second, 65*time.Second
+		w := q.run(t, Config{}, takes(64*time.Second, Completed(nil)))
+		after(64 * time.Second)
+		if n := len(q.renewed); n != 6 || w.onlyEnd(t) != nil {
+			t.Errorf("the lease was renewed %d times, want one for each 10 seconds, and OnSettled was told %v", n, w.onlyEnd(t))
+		}
+	})
+}
+
 func TestTheLeaseSurvivesAnOutage(t *testing.T) {
 	overloaded := domain.ErrRateLimited.Withf("slow")
 	overloaded.RetryAfter = 3 * time.Second
@@ -224,7 +255,7 @@ func TestACancelCanComeBeforeItsTask(t *testing.T) {
 	r := &run{}
 	r.handling, r.interrupt = context.WithCancelCause(t.Context())
 	take := func(id string) *holding {
-		h := r.held.take(r, []delivery{{task: Task{ID: id}, lease: time.Minute}})[0]
+		h := r.held.take(r, []delivery{deliveryOf(Task{ID: id}, time.Time{}, time.Time{})})[0]
 		t.Cleanup(h.release)
 		return h
 	}

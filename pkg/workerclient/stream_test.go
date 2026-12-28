@@ -129,21 +129,21 @@ func TestATaskArrivesWhole(t *testing.T) {
 	}
 }
 
-func TestLeaseOf(t *testing.T) {
+func TestTheLeaseOfADelivery(t *testing.T) {
 	claimed := time.Date(2026, 12, 25, 10, 0, 0, 900_000_000, time.UTC)
-	for until, want := range map[string]time.Duration{
-		"2026-12-25T10:00:30Z":      30 * time.Second, // it ends at 30.9, and the text has no fraction
-		"2026-12-25T10:00:01Z":      time.Second,
-		"2026-12-25T12:00:30+02:00": 30 * time.Second,
-		"2026-12-25T10:00:00Z":      defaultLease,
-		"soon":                      defaultLease,
+	for what, c := range map[string]struct {
+		claimed, until time.Time
+		want           time.Duration
+	}{
+		"a server says both":           {claimed, claimed.Add(30 * time.Second), 30 * time.Second},
+		"it does not say the claim":    {time.Time{}, claimed, defaultLease},
+		"it does not say the end":      {claimed, time.Time{}, defaultLease},
+		"the end comes before":         {claimed, claimed.Add(-time.Second), defaultLease},
+		"the end is that of the claim": {claimed, claimed, defaultLease},
 	} {
-		if got := leaseOf(until, claimed); got != want {
-			t.Errorf("a lease from %v until %s lasts %v, want %v", claimed, until, got, want)
+		if got := deliveryOf(Task{}, c.claimed, c.until).lease; got != c.want {
+			t.Errorf("%s: the lease lasts %v, want %v", what, got, c.want)
 		}
-	}
-	if got := leaseOf("2026-12-25T10:00:30Z", time.Time{}); got != defaultLease {
-		t.Errorf("a lease without a beginning lasts %v", got)
 	}
 }
 
@@ -154,6 +154,7 @@ func TestTheDeadlineOfADelivery(t *testing.T) {
 		now := time.Now()
 		there := now.Add(-time.Hour)
 		deadline := there.Add(30 * time.Second)
+		r := &run{handling: t.Context()}
 		for what, c := range map[string]struct {
 			task    Task
 			claimed time.Time
@@ -163,8 +164,9 @@ func TestTheDeadlineOfADelivery(t *testing.T) {
 			"a task that was claimed at some time":   {Task{ExpiresAt: &deadline}, there, now.Add(30 * time.Second)},
 			"a server that does not say when it was": {Task{ExpiresAt: &deadline}, time.Time{}, deadline},
 		} {
-			if got := deliveryOf(c.task, c.claimed).deadline; !got.Equal(c.want) {
-				t.Errorf("%s: %v, want %v", what, got, c.want)
+			h := newHolding(r, deliveryOf(c.task, c.claimed, time.Time{}))
+			if h.release(); !h.deadline.Equal(c.want) {
+				t.Errorf("%s: %v, want %v", what, h.deadline, c.want)
 			}
 		}
 	})

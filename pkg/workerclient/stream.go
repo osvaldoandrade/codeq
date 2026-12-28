@@ -275,7 +275,7 @@ func (t *overStream) failed(l *link, e *workerv1.ServerError) {
 func (t *overStream) assign(l *link, tasks []*workerv1.Task, err error) {
 	came := make([]delivery, len(tasks))
 	for i, task := range tasks {
-		came[i] = deliveryOf(taskOnStream(task), claimedOnStream(task))
+		came[i] = deliveryOf(taskOnStream(task), claimedOnStream(task), timeOf(task.GetLeaseUntil()))
 	}
 	if got := (claimed{tasks: t.take(came), err: err}); !t.answered(l, got) {
 		t.giveBack(got.tasks)
@@ -308,11 +308,15 @@ func (t *overStream) call(ctx context.Context, m *message) (ack, error) {
 	return a, remote.WhyNot(a.GetOk(), a.GetRefusal())
 }
 
-func (t *overStream) renew(ctx context.Context, taskID string, seconds int) (bool, error) {
+func (t *overStream) renew(ctx context.Context, taskID string, seconds int) (renewal, error) {
 	a, err := t.call(ctx, &message{Key: key{aboutLease, taskID}, Body: &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Heartbeat{
 		Heartbeat: &workerv1.Heartbeat{TaskId: taskID, ExtendSeconds: wireInt32(seconds)},
 	}}})
-	return asked(a), err
+	said := renewal{asked: asked(a)}
+	if beat, is := a.(*workerv1.HeartbeatAck); is {
+		said.until = timeOf(beat.GetLeaseUntil())
+	}
+	return said, err
 }
 
 func (t *overStream) report(ctx context.Context, taskID string, value []byte) (bool, error) {

@@ -20,6 +20,8 @@ import (
 type stage struct {
 	*scripted.Stage[workerv1.WorkerEvent, workerv1.ServerEvent]
 	t *testing.T
+	// leases has the length of the lease of each task, for the renewals that ask for none.
+	leases sync.Map
 }
 
 type node struct {
@@ -31,10 +33,13 @@ type node struct {
 // everything else is for the test.
 type side struct {
 	*scripted.Side[workerv1.WorkerEvent, workerv1.ServerEvent]
-	t *testing.T
+	t     *testing.T
+	stage *stage
 
 	mu    sync.Mutex
 	beats []string // the tasks of the heartbeats
+	// most is how long a lease lasts at most from its renewal, when it is not zero.
+	most time.Duration
 	// deaf says that heartbeats get no answer, and cancelled for which tasks the answer
 	// says that somebody has asked to cancel them.
 	deaf      bool
@@ -57,7 +62,7 @@ func newStage(t *testing.T, count int) *stage {
 		workerv1.RegisterWorkerStreamServer(s, service{serve: serve})
 	})}
 	st.Opened = func(opened *scripted.Side[workerv1.WorkerEvent, workerv1.ServerEvent]) {
-		s := &side{Side: opened, t: t, cancelled: map[string]bool{}}
+		s := &side{Side: opened, t: t, stage: st, cancelled: map[string]bool{}}
 		opened.As, opened.Take = s, s.beat
 	}
 	return st
@@ -101,11 +106,20 @@ func (s *side) beat(event *workerv1.WorkerEvent) (isOne bool) {
 	if beat == nil {
 		return false
 	}
+	lease := time.Duration(beat.GetExtendSeconds()) * time.Second
+	if first, lent := s.stage.leases.Load(beat.GetTaskId()); lent && lease == 0 {
+		lease = first.(time.Duration)
+	}
 	s.mu.Lock()
 	s.beats = append(s.beats, beat.GetTaskId())
-	deaf, ack := s.deaf, &workerv1.HeartbeatAck{TaskId: beat.GetTaskId(), Ok: true, CancelRequested: s.cancelled[beat.GetTaskId()]}
+	if s.most > 0 {
+		lease = min(lease, s.most)
+	}
+	deaf, ack := s.deaf, &workerv1.HeartbeatAck{
+		TaskId: beat.GetTaskId(), Ok: true, CancelRequested: s.cancelled[beat.GetTaskId()], LeaseUntil: leaseEnd(time.Now(), lease),
+	}
 	if s.refused != nil {
-		ack.Ok, ack.Refusal = false, refusal(s.refused)
+		ack.Ok, ack.LeaseUntil, ack.Refusal = false, nil, refusal(s.refused)
 	}
 	s.mu.Unlock()
 	if !deaf {
@@ -181,6 +195,7 @@ func (s *side) lend(lease time.Duration, ids ...string) {
 	now := time.Now()
 	tasks := make([]*workerv1.Task, len(ids))
 	for i, id := range ids {
+		s.stage.leases.Store(id, lease)
 		tasks[i] = &workerv1.Task{
 			Id: id, Command: "WORK", Attempts: 1, ClaimedAt: timestamppb.New(now), LeaseUntil: leaseEnd(now, lease),
 		}
@@ -192,9 +207,9 @@ func (s *side) lend(lease time.Duration, ids ...string) {
 	s.Send(&workerv1.ServerEvent{Event: &workerv1.ServerEvent_TaskBatch{TaskBatch: &workerv1.TaskBatch{Tasks: tasks}}})
 }
 
-// leaseEnd returns the end of a lease as the server says it: without a fraction of a second.
+// leaseEnd returns the end of a lease as the server has it, which rounds it up to a second.
 func leaseEnd(from time.Time, lease time.Duration) *timestamppb.Timestamp {
-	return timestamppb.New(from.Add(lease).Truncate(time.Second))
+	return timestamppb.New(from.Add(lease + time.Second - 1).Truncate(time.Second))
 }
 
 // refuse answers a Ready with a refusal.

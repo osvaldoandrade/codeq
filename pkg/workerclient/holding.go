@@ -170,11 +170,12 @@ func (hs *holdings) close() {
 type holding struct {
 	run  *run
 	task Task
-	// lease is how long the lease lasts from its beginning and from each renewal. It
-	// ends at the deadline at the latest, because the server removes the task then. The
-	// deadline is zero for a task without one.
+	// lease is how long the lease lasts from its beginning and, unless the server says
+	// something else, from each renewal. It ends at the deadline at the latest, because
+	// the server removes the task then. The deadline is zero for a task without one.
 	lease    time.Duration
 	deadline time.Time
+	clock    clock
 
 	// ctx is the context of the handler, and end ends it.
 	ctx context.Context
@@ -199,7 +200,10 @@ var (
 )
 
 func newHolding(r *run, d delivery) *holding {
-	h := &holding{run: r, task: d.task, lease: d.lease, deadline: d.deadline, reporting: make(chan struct{}, 1)}
+	h := &holding{run: r, task: d.task, lease: d.lease, clock: d.clock, reporting: make(chan struct{}, 1)}
+	if d.task.ExpiresAt != nil {
+		h.deadline = d.clock.local(*d.task.ExpiresAt)
+	}
 	h.ctx, h.end = context.WithCancelCause(inTraceOf(r.handling, d.task))
 	h.task.report = h.report
 	// The lease began before the answer came, but not long before.
@@ -217,23 +221,19 @@ func (h *holding) interval() time.Duration { return h.lease / 3 }
 // renew renews the lease, and does so again after a while.
 func (h *holding) renew() {
 	h.run.held.do(func() {
-		seconds := h.run.cfg.LeaseSeconds
-		if seconds == 0 {
-			seconds = int(h.lease / time.Second)
-		}
 		began := time.Now()
-		asked, err := h.run.transport.renew(h.run.wire, h.task.ID, seconds)
-		h.renewed(began, err) // first, because the reason of a cancel can take a while
-		if asked {
+		said, err := h.run.transport.renew(h.run.wire, h.task.ID, h.run.cfg.LeaseSeconds)
+		h.renewed(began, said.until, err) // first, because the reason of a cancel can take a while
+		if said.asked {
 			h.askedToCancel()
 		}
 	})
 }
 
-// renewed takes note of the answer to a renewal that began at that time. Only the
-// server says that a lease is lost: as long as it does not answer it does not give the
-// task to anybody else either.
-func (h *holding) renewed(began time.Time, err error) {
+// renewed takes note of the answer to a renewal that began at that time, and of when the
+// lease ends now, if the server says so. Only the server says that a lease is lost: as
+// long as it does not answer it does not give the task to anybody else either.
+func (h *holding) renewed(began, until time.Time, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.renewal == nil {
@@ -242,7 +242,7 @@ func (h *holding) renewed(began time.Time, err error) {
 	next := h.interval()
 	switch {
 	case err == nil:
-		h.kept = began.Add(h.lease)
+		next = h.extended(began, until)
 		h.pause.Reset()
 	case lost(err):
 		h.loseIt(err)
@@ -258,6 +258,21 @@ func (h *holding) renewed(began time.Time, err error) {
 		next = max(min(h.pause.Next(atLeast), next), atLeast)
 	}
 	h.renewal.Reset(next)
+}
+
+// extended takes note of the new end of the lease, and returns the time until the next
+// renewal (locked). The lease began again when the server got the request, and the server
+// can have granted less than the first time.
+func (h *holding) extended(began, until time.Time) (next time.Duration) {
+	h.kept, next = began.Add(h.lease), h.interval()
+	if end := h.clock.local(until); !until.IsZero() && end.Before(h.kept) {
+		h.kept = end
+		// No renewal gets past the deadline.
+		if h.deadline.IsZero() || end.Before(h.deadline) {
+			next = min(next, max(end.Sub(began)/3, time.Second))
+		}
+	}
+	return next
 }
 
 // renewNow renews the lease before it is time for that.

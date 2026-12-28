@@ -126,7 +126,8 @@ func (t *overHTTP) taken(claimed []*domain.Task) []*holding {
 	got := make([]delivery, len(claimed))
 	for i, task := range claimed {
 		t.checkName(task.WorkerID)
-		got[i] = deliveryOf(taskOf(task), claimedAt(task))
+		until, _ := time.Parse(time.RFC3339, task.LeaseUntil)
+		got[i] = deliveryOf(taskOf(task), claimedAt(task), until)
 	}
 	return t.take(got)
 }
@@ -154,23 +155,27 @@ func (t *overHTTP) post(ctx context.Context, taskID, route string, body any) (*r
 	return t.api.Try(ctx, remote.Request{Method: http.MethodPost, Path: tasksPath + "/" + url.PathEscape(taskID) + route, Body: encoded(body)})
 }
 
-// askedToCancel reads the answer to a heartbeat or to a progress.
-func askedToCancel(answer *remote.Answer, err error) (bool, error) {
+// ofLease reads the answer to a heartbeat or to a progress. The one to a progress does not
+// say when the lease ends.
+func ofLease(answer *remote.Answer, err error) (renewal, error) {
 	if err != nil {
-		return false, err
+		return renewal{}, err
 	}
 	var lease struct {
-		CancelRequested bool `json:"cancelRequested"`
+		LeaseUntil      time.Time `json:"leaseUntil"`
+		CancelRequested bool      `json:"cancelRequested"`
 	}
-	return lease.CancelRequested, answer.Decode(&lease)
+	err = answer.Decode(&lease)
+	return renewal{until: lease.LeaseUntil, asked: lease.CancelRequested}, err
 }
 
-func (t *overHTTP) renew(ctx context.Context, taskID string, seconds int) (bool, error) {
-	return askedToCancel(t.post(ctx, taskID, "/heartbeat", heartbeatBody{ExtendSeconds: seconds}))
+func (t *overHTTP) renew(ctx context.Context, taskID string, seconds int) (renewal, error) {
+	return ofLease(t.post(ctx, taskID, "/heartbeat", heartbeatBody{ExtendSeconds: seconds}))
 }
 
 func (t *overHTTP) report(ctx context.Context, taskID string, value []byte) (bool, error) {
-	return askedToCancel(t.post(ctx, taskID, "/progress", progressBody{Progress: value}))
+	said, err := ofLease(t.post(ctx, taskID, "/progress", progressBody{Progress: value}))
+	return said.asked, err
 }
 
 // statuses are those of the outcomes that end a task. The others give it back.

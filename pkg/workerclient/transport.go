@@ -19,10 +19,10 @@ type transport interface {
 	// When ctx ends it returns soon, and with it the tasks that the server had handed
 	// out by then.
 	claim(ctx context.Context) ([]*holding, error)
-	// renew extends the lease of a task from now on. asked says that somebody has
-	// asked to cancel the task.
-	renew(ctx context.Context, taskID string, seconds int) (asked bool, err error)
-	// report stores the progress of a task. asked is that of renew.
+	// renew lets the lease of a task last for so many seconds from now on, or for the
+	// default of the server when there are none.
+	renew(ctx context.Context, taskID string, seconds int) (renewal, error)
+	// report stores the progress of a task. asked is that of a renewal.
 	report(ctx context.Context, taskID string, value []byte) (asked bool, err error)
 	// settle tells the server what became of a task.
 	settle(ctx context.Context, taskID string, o outcome) error
@@ -37,21 +37,15 @@ type transport interface {
 type delivery struct {
 	task  Task
 	lease time.Duration
-	// deadline is that of the task, on the clock of this machine. It is zero for a task
-	// without one.
-	deadline time.Time
+	clock clock
 }
 
-// deliveryOf returns a task that the server has handed out at claimed. Its clock can
-// differ from the one of this machine.
-func deliveryOf(t Task, claimed time.Time) delivery {
-	d := delivery{task: t, lease: leaseOf(t.LeaseUntil, claimed)}
-	switch {
-	case t.ExpiresAt == nil:
-	case claimed.IsZero():
-		d.deadline = *t.ExpiresAt
-	default:
-		d.deadline = time.Now().Add(t.ExpiresAt.Sub(claimed))
+// deliveryOf returns a task that the server has handed out at claimed, with a lease until
+// then. Both are zero when the server does not say so.
+func deliveryOf(t Task, claimed, until time.Time) delivery {
+	d := delivery{task: t, lease: defaultLease, clock: clock{there: claimed, here: time.Now()}}
+	if !claimed.IsZero() && until.After(claimed) {
+		d.lease = until.Sub(claimed)
 	}
 	return d
 }
@@ -59,15 +53,26 @@ func deliveryOf(t Task, claimed time.Time) delivery {
 // defaultLease is the length of a lease that nothing says.
 const defaultLease = time.Minute
 
-// leaseOf returns how long a lease lasts that ends at until, an RFC 3339 time of the
-// server, and began at from, on the same clock. Leases last whole seconds, and until has
-// lost the rest of the one in which it ends.
-func leaseOf(until string, from time.Time) time.Duration {
-	end, err := time.Parse(time.RFC3339, until)
-	if err != nil || from.IsZero() || !end.After(from) {
-		return defaultLease
+// clock is a moment on the clock of the server and on the one of this machine, which can
+// differ. That of a claim is a little later here, because its answer had to come first.
+type clock struct{ there, here time.Time }
+
+// local returns a time of the server on the clock of this machine. Without a moment both
+// clocks are taken for the same.
+func (c clock) local(t time.Time) time.Time {
+	if c.there.IsZero() {
+		return t
 	}
-	return (end.Sub(from) + time.Second - 1).Truncate(time.Second)
+	return c.here.Add(t.Sub(c.there))
+}
+
+// renewal is what the server says when it extends a lease.
+type renewal struct {
+	// until is when the lease ends now, on the clock of the server. It is zero for a
+	// server before v0.8.0 over HTTP, which does not say so.
+	until time.Time
+	// asked says that somebody has asked to cancel the task.
+	asked bool
 }
 
 // refusedForGood reports whether the answer to a claim is the same next time, because

@@ -122,33 +122,40 @@ func TestTheResultsOfAHandler(t *testing.T) {
 }
 
 // A handler may take as long as it needs: the client keeps the lease, also of the tasks
-// that wait in a batch.
+// that wait in a batch. The default of the server can be the longest lease that it takes.
 func TestAHandlerThatTakesLongerThanItsLease(t *testing.T) {
 	for name, connect := range transports {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			s := startServer(t)
-			for _, id := range []string{"a", "b"} {
-				s.Create(id, "")
-			}
-			var runs atomic.Int32
-			w := s.work(connect, workerclient.Config{LeaseSeconds: 1, BatchSize: 2}, func(context.Context, workerclient.Task) workerclient.Result {
-				runs.Add(1)
-				time.Sleep(3200 * time.Millisecond)
-				return workerclient.Completed(nil)
+		for _, seconds := range []int{0, 1} {
+			t.Run(fmt.Sprintf("%s with %d seconds", name, seconds), func(t *testing.T) {
+				t.Parallel()
+				keepsItsLeases(t, connect, seconds)
 			})
-			for _, id := range []string{"a", "b"} {
-				if err := w.settledAs(t, id); err != nil {
-					t.Errorf("%s: %v", id, err)
-				}
-				if task := s.Task(id); task.Status != domain.StatusCompleted || task.Attempts != 1 {
-					t.Errorf("%s is %s after %d attempts", id, task.Status, task.Attempts)
-				}
-			}
-			if runs.Load() != 2 {
-				t.Errorf("the handler ran %d times for two tasks", runs.Load())
-			}
-		})
+		}
+	}
+}
+
+func keepsItsLeases(t *testing.T, connect connection, leaseSeconds int) {
+	t.Helper()
+	s := startServer(t, func(cfg *config.Config) { cfg.DefaultLeaseSeconds, cfg.Limits.MaxLeaseSeconds = 2, 2 })
+	for _, id := range []string{"a", "b"} {
+		s.Create(id, "")
+	}
+	var runs atomic.Int32
+	w := s.work(connect, workerclient.Config{LeaseSeconds: leaseSeconds, BatchSize: 2}, func(context.Context, workerclient.Task) workerclient.Result {
+		runs.Add(1)
+		time.Sleep(3200 * time.Millisecond)
+		return workerclient.Completed(nil)
+	})
+	for _, id := range []string{"a", "b"} {
+		if err := w.settledAs(t, id); err != nil {
+			t.Errorf("%s: %v", id, err)
+		}
+		if task := s.Task(id); task.Status != domain.StatusCompleted || task.Attempts != 1 {
+			t.Errorf("%s is %s after %d attempts", id, task.Status, task.Attempts)
+		}
+	}
+	if runs.Load() != 2 {
+		t.Errorf("the handler ran %d times for two tasks", runs.Load())
 	}
 }
 

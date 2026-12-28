@@ -101,9 +101,14 @@ func TestAWorkerThatStaysAtANodeThatStops(t *testing.T) {
 		"one of its leases is short": {Config{}, func(s *side, id string) {
 			s.lend(map[string]time.Duration{"early": 5 * time.Minute, "late": 20 * time.Second}[id], id)
 		}, [2]int{2, 2}},
-		"the server grants less than it asks for": {
-			Config{LeaseSeconds: 300}, func(s *side, id string) { s.lend(20*time.Second, id) }, [2]int{3, 3},
-		},
+		"the server grants less than it asks for": {Config{LeaseSeconds: 300}, func(s *side, id string) {
+			s.grant(20 * time.Second)
+			s.lend(20*time.Second, id)
+		}, [2]int{3, 3}},
+		"the server grants less when it renews": {Config{}, func(s *side, id string) {
+			s.grant(20 * time.Second)
+			s.lend(time.Minute, id)
+		}, [2]int{3, 3}},
 		"the deadlines of its tasks come before": {Config{}, func(s *side, id string) {
 			s.lendUntil(time.Now().Add(40*time.Second), 5*time.Minute, id)
 		}, [2]int{2, 2}},
@@ -152,10 +157,18 @@ func TestAWorkerThatStaysAtANodeThatStops(t *testing.T) {
 // lendUntil is lend for a task with a deadline.
 func (s *side) lendUntil(deadline time.Time, lease time.Duration, id string) {
 	now := time.Now()
+	s.stage.leases.Store(id, lease)
 	s.Send(&workerv1.ServerEvent{Event: &workerv1.ServerEvent_Task{Task: &workerv1.TaskAssignment{Task: &workerv1.Task{
 		Id: id, Command: "WORK", Attempts: 1, ClaimedAt: timestamppb.New(now), ExpiresAt: timestamppb.New(deadline),
 		LeaseUntil: leaseEnd(now, lease),
 	}}}})
+}
+
+// grant has the server renew no lease for longer than that.
+func (s *side) grant(most time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.most = most
 }
 
 // refuseBeats has the server refuse to renew leases.
