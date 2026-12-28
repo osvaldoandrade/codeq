@@ -325,9 +325,8 @@ queue is paused.
 
 ### CodeqWebhookFailureRate
 
-More than a fifth of the webhooks for a command fail. The label `kind` says which:
-`task_result` tells a producer about a finished task, `queue_ready` tells a
-subscription about new ones. The receiver is down, too slow, or refuses them.
+More than a fifth of the callbacks that tell producers of a command about finished
+tasks fail. The receiver is down, too slow, or refuses them.
 
 ### CodeqSchedulesMissed
 

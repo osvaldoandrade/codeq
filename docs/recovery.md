@@ -130,8 +130,8 @@ with the reason.
 ## What a backup holds
 
 Everything the cluster stores: tasks in every state with their payloads, results,
-attempts and metadata, topics, schedules with their history, pauses,
-subscriptions, idempotency and deduplication keys, and the audit trail.
+attempts and metadata, topics, schedules with their history, pauses, idempotency
+and deduplication keys, and the audit trail.
 
 - Every write that was acknowledged before the request is in it.
 - Each shard is captured in one moment, and the shards one right after the other.
@@ -276,7 +276,7 @@ on since:
 | Tasks with an [absolute deadline](absolute-expiry.md) that has passed | Are gone. |
 | Paused queues | **Stay paused.** Resume them when you are ready. |
 | Schedules | Go on. What happens to the slots that were missed is up to [`catchUp`](schedules.md#missed-slots): by default the first one fires. A slot that fired at the moment of the backup does not fire twice. |
-| Topics, subscriptions, keys, audit trail | Are as they were. |
+| Topics, keys, audit trail | Are as they were. |
 | The cluster version | Is as it was, and rises [by itself](upgrading.md#the-cluster-version) when every node supports a higher one. |
 | The ID and the members of the cluster | Are new. The log names the cluster the backup was taken of. |
 
