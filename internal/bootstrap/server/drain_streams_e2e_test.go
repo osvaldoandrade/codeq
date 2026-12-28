@@ -113,9 +113,15 @@ func TestTheStreamsOfANodeThatStops(t *testing.T) {
 		return workerclient.Completed(nil)
 	})
 	<-started
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	balancer := workerPort(ctx, t, leader.app.Config.WorkerStreamAddr, insecure.NewCredentials())
+	health := balancer.watch(balancer.v1)
+	balancer.told(health, serving)
 
 	began, stopped := time.Now(), make(chan struct{})
 	go func() { c.drain(leader); close(stopped) }()
+	balancer.told(health, notServing) // long before the node has stopped
 	createUntil := func(enough func(created int) bool) (err error) {
 		for created := 0; err == nil && !enough(created); created++ {
 			var id string

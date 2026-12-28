@@ -151,6 +151,8 @@ func (d *nodeDrain) run(ctx context.Context, srv *http.Server, why string) error
 // begin says that the node stops, first of all to those who ask whether it is ready.
 func (d *nodeDrain) begin(ctx context.Context, why string) *stopping {
 	d.ready.SetDraining(true)
+	d.workers.leave()
+	d.producers.leave()
 	d.rt.leaving.Store(true)
 	grace := d.rt.cfg.Shutdown.GracePeriod()
 	s := &stopping{nodeDrain: d, ctx: ctx, began: time.Now(), logger: d.rt.logger.With("event", eventDrain)}

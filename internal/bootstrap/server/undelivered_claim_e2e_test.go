@@ -77,7 +77,7 @@ func TestUndeliveredClaimsAreTakenBack(t *testing.T) {
 		claims.SchedulerService, app.Scheduler = app.Scheduler, claims
 		cfg := *app.Config
 		cfg.WorkerStreamAddr = streams
-		srv, err := startWorkerStreamServer(&cfg, claims, app.Results, nil, app.WorkerValidator, app.ProducerValidator, worker.NewSessions(), nil, nil, nil, app.Logger)
+		srv, err := startWorkerStreamServer(&cfg, claims, app.Results, nil, app.WorkerValidator, app.ProducerValidator, worker.NewSessions(), nil, app.Readiness, nil, nil, app.Logger)
 		if err != nil {
 			t.Fatalf("worker stream: %v", err)
 		}

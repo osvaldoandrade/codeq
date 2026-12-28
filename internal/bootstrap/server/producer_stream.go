@@ -12,6 +12,7 @@ import (
 
 	"github.com/osvaldoandrade/codeq/internal/core/leadership"
 	"github.com/osvaldoandrade/codeq/internal/ratelimit"
+	"github.com/osvaldoandrade/codeq/internal/readiness"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/drain"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/leaders"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/producer"
@@ -33,6 +34,7 @@ func startProducerStreamServer(
 	trail producer.Trail,
 	producerValidator auth.Validator,
 	guide *leaders.Guide,
+	node *readiness.State,
 	security *tls.Config,
 	groups []leadership.Group,
 	logger *slog.Logger,
@@ -57,6 +59,7 @@ func startProducerStreamServer(
 	server.Groups, server.Notice, server.Leaders = groups, drain.NewNotice(), guide
 	grpcSrv := grpc.NewServer(append(opts, streamOptions(server.Limits, security)...)...)
 	server.Register(grpcSrv)
+	checks := answerAnybody(grpcSrv, node, guide)
 	go func() {
 		if err := grpcSrv.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			logger.Error("producer gRPC server stopped", "err", err)
@@ -64,5 +67,5 @@ func startProducerStreamServer(
 	}()
 	logger.Info("producer streaming gRPC enabled", "addr", addr, "tls", security != nil)
 
-	return &grpcServerHandle{srv: grpcSrv, lis: lis, notice: server.Notice}, nil
+	return &grpcServerHandle{srv: grpcSrv, lis: lis, notice: server.Notice, health: checks}, nil
 }

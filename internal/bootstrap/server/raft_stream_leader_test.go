@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	healthgrpc "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
@@ -27,7 +29,8 @@ type streamsOfCluster struct {
 
 func (s streamsOfCluster) dial(addr string) *grpc.ClientConn {
 	s.t.Helper()
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	// Without passthrough gRPC asks the DNS server of the network about localhost.
+	conn, err := grpc.NewClient("passthrough:///"+addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		s.t.Fatalf("dial %s: %v", addr, err)
 	}
@@ -94,6 +97,30 @@ func (s streamsOfCluster) follow(addr string, visit func(addr string) (next stri
 	return addr
 }
 
+// expectHealth waits until the ports of every node say to a load balancer that streams
+// can work on the leader and on no other node, and to a probe that each node is ready.
+func (s streamsOfCluster) expectHealth(leader int) {
+	s.t.Helper()
+	for i, node := range s.nodes {
+		want := notServing
+		if i == leader {
+			want = serving
+		}
+		plain := insecure.NewCredentials()
+		for _, port := range []streamPort{
+			workerPort(s.ctx, s.t, node.app.Config.WorkerStreamAddr, plain),
+			producerPort(s.ctx, s.t, node.app.Config.ProducerStreamAddr, plain),
+		} {
+			for service, want := range map[string]healthgrpc.HealthCheckResponse_ServingStatus{"": serving, port.v1: want, port.old: want} {
+				wait.Until(s.t, 20*time.Second, fmt.Sprintf("the health of %q on %s to be %v", service, node.id, want), func() bool {
+					got, err := port.health(service)
+					return err == nil && got == want
+				})
+			}
+		}
+	}
+}
+
 // TestStreamsFindTheLeader: a client knows one address, of a node that does not lead. It
 // is sent to the leader. When the leadership moves, the streams that are open there end
 // and name the next leader, and the client goes on with the lease that it had.
@@ -119,6 +146,11 @@ func TestStreamsFindTheLeader(t *testing.T) {
 	second := c.others(first)[0]
 	workersAt := func(node int) string { return c.nodes[node].app.Config.WorkerStreamAdvertiseAddr }
 	producersAt := func(node int) string { return c.nodes[node].app.Config.ProducerStreamAddr }
+
+	s.expectHealth(first)
+	balancer := workerPort(ctx, t, c.nodes[second].app.Config.WorkerStreamAddr, insecure.NewCredentials())
+	watch := balancer.watch(balancer.v1)
+	balancer.told(watch, notServing)
 
 	version := c.call(first, http.MethodGet, "/version", "", nil, nil).body
 	if version["workerStreamAddr"] != workersAt(first) || version["producerStreamAddr"] != portOf(t, producersAt(first)) {
@@ -149,6 +181,7 @@ func TestStreamsFindTheLeader(t *testing.T) {
 	}
 
 	links.lead(c, second)
+	balancer.told(watch, serving)
 	last := heardOn(t, worker)
 	if why := last.GetReadyRefused().GetRefusal(); why != nil {
 		// The Ready that waited has seen the end of the leadership first.
@@ -189,6 +222,7 @@ func TestStreamsFindTheLeader(t *testing.T) {
 	if got := answerTo(t, worker, ready).GetTask().GetTask().GetId(); next == "" || got != next {
 		t.Errorf("the worker got %q, and the producer had created %q", got, next)
 	}
+	s.expectHealth(second)
 }
 
 // portOf returns the port of an address as ":port".

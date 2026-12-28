@@ -307,6 +307,21 @@ func expectRefusals(t *testing.T, n *versionNode, reason string) {
 		if status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), reason) {
 			t.Fatalf("a stream ends with %v, want Unavailable and %q", err, reason)
 		}
+		expectNotServing(t, addr)
+	}
+}
+
+// expectNotServing checks that the port of a stream tells a probe and a load balancer
+// that the node must not serve, and a tool which services it has.
+func expectNotServing(t *testing.T, addr string) {
+	t.Helper()
+	port := workerPort(t.Context(), t, addr, insecure.NewCredentials())
+	if got, err := port.health(""); err != nil || got != notServing {
+		t.Fatalf("the health of the node on %s is %v (%v), want NOT_SERVING", addr, got, err)
+	}
+	port.told(port.watch(""), notServing)
+	if len(port.services()) == 0 {
+		t.Fatalf("%s names no services", addr)
 	}
 }
 

@@ -108,8 +108,8 @@ func (n node) serve() <-chan struct{} {
 func TestANodeWithoutRaftServesEveryStream(t *testing.T) {
 	var none *Watch
 	for name, guide := range map[string]*Guide{"workers": none.Workers(), "producers": none.Producers()} {
-		if over, ok := guide.Serves(); over.Done() != nil || !ok {
-			t.Errorf("%s: over %v, ok %v", name, over, ok)
+		if over, ok := guide.Serves(); over.Done() != nil || !ok || !guide.Leads() {
+			t.Errorf("%s: over %v, ok %v, leads %v", name, over, ok, guide.Leads())
 		}
 		if leader, successor := guide.Leader(t.Context()), guide.Successor(t.Context()); leader != "" || successor != "" {
 			t.Errorf("%s: the leader is at %q, and its successor at %q", name, leader, successor)
@@ -134,6 +134,9 @@ func TestOnlyANodeThatLeadsAShardServes(t *testing.T) {
 			}
 			watched(t, func(n node) {
 				for _, guide := range []*Guide{n.Workers(), n.Producers()} {
+					if leads := guide.Leads(); leads != tc.serves {
+						n.t.Errorf("Leads = %v, want %v", leads, tc.serves)
+					}
 					if _, ok := guide.Serves(); ok != tc.serves {
 						n.t.Errorf("Serves = %v, want %v", ok, tc.serves)
 					}

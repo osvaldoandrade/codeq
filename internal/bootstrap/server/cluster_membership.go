@@ -75,10 +75,11 @@ func requireMember(check func() error) gin.HandlerFunc {
 }
 
 // membersOnly refuses a stream while the node must not serve requests. The
-// client connects again, to another node when it knows one.
+// client connects again, to another node when it knows one. The health and the
+// reflection of gRPC are about the node and not about tasks, so they go through.
 func membersOnly(check func() error) grpc.ServerOption {
-	return grpc.StreamInterceptor(func(srv any, stream grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-		if err := check(); err != nil {
+	return grpc.StreamInterceptor(func(srv any, stream grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		if err := check(); err != nil && !strings.HasPrefix(info.FullMethod, "/grpc.") {
 			return status.Error(codes.Unavailable, err.Error())
 		}
 		return handler(srv, stream)

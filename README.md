@@ -113,6 +113,22 @@ Service with `publishNotReadyAddresses: true`, which the
 different, stricter probe: only a leader that has verified its quorum answers
 `200` (see [docs/platform-topic-authority.md](docs/platform-topic-authority.md)).
 
+The ports of the streams answer the
+[health checks of gRPC](https://grpc.io/docs/guides/health-checking/), without a
+token as well. A client asks about the node or about one service:
+
+- Without a name the answer is about the node. It is `SERVING` while `/readyz` answers
+  `200`. A node that is told to stop says `NOT_SERVING` at once, also to a client that
+  watches.
+- `codeq.worker.v1.WorkerStream` on `:9091` and `codeq.producer.v1.ProducerStream` on
+  `:9092` are `SERVING` while a stream can work on this node. In a cluster the node has
+  to lead a shard for that, so a load balancer that asks for the service sends its
+  clients to the leader. **Do not name the service in a probe of a pod**: a follower
+  would never be ready.
+
+Both ports also have the reflection of gRPC. With it a tool such as `grpcurl` can list
+the services and their messages.
+
 Every write is committed to Pebble. The leases of the tasks in progress are also
 in a table in memory, which a server reads back from Pebble after a restart.
 With Raft enabled, the write is first proposed to the replicated log;

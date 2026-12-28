@@ -209,6 +209,9 @@ func (g *Guide) Serves() (over context.Context, ok bool) {
 	return g.watch.over, true
 }
 
+// Leads reports whether the node leads a shard now, for a question that opens no stream.
+func (g *Guide) Leads() bool { return g == nil || g.watch.leads() }
+
 // Leader returns the address, host:port, at which the leader takes these streams, or ""
 // when this node does not know it. It can take a second to ask.
 func (g *Guide) Leader(ctx context.Context) string {

@@ -82,7 +82,9 @@ Kubernetes restarts the pod for ever.
 `scheme: HTTPS`; the kubelet does not verify the certificate of the server.
 What `request` gives up is small: a client without a certificate reaches the
 probes, `/version` and `/metrics`, which need no token, and every other route
-still asks for one. The streams have no probes and can use `require`.
+still asks for one. The streams can use `require`: no pod needs a probe on their
+ports. A load balancer that asks for [their health](../../README.md#architecture)
+then has to present a certificate.
 
 If the HTTP listener has to refuse such clients too, there are two ways:
 
