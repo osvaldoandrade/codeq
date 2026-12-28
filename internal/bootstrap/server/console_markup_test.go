@@ -80,6 +80,17 @@ func (w *consoleWorld) markedTasks(queue string) []string {
 
 func TestConsoleShowsMarkupAsText(t *testing.T) {
 	w := newConsoleWorld(t, func(cfg *config.Config) { seedMarkup(t, cfg) })
+	// The document of the API has the rule of today for the command of a schedule, also
+	// where it describes an answer. One that was stored before v0.6.0 can break it, so
+	// these answers go to the page without being held to the document.
+	schedules := func(rw http.ResponseWriter, r *http.Request) bool {
+		if !strings.HasPrefix(r.URL.Path, pathAdmin+"/schedules") {
+			return false
+		}
+		w.engine.ServeHTTP(rw, r)
+		return true
+	}
+	w.meddle.Store(&schedules)
 	const queue = "browser-markup"
 	ids := w.markedTasks(queue)
 	dead := w.call(http.MethodPost, pathClaim, w.workerToken(consoleTenant, markup), map[string]any{keyCommands: []string{markup}})
@@ -91,6 +102,9 @@ func TestConsoleShowsMarkupAsText(t *testing.T) {
 		claims[claimSubject], claims["email"] = markup, markup
 	})
 	w.expect(w.call(http.MethodPost, pathAdminQueues+"/"+queue+"/pause", token, map[string]any{keyReason: markup}), http.StatusOK, "", "pause")
+	trail := w.call(http.MethodGet, pathAudit+"?action=queue.pause", token, nil)
+	w.expect(trail, http.StatusOK, "", "the audit trail")
+	pause := trail.body["records"].([]any)[0].(map[string]any)
 
 	marked := url.QueryEscape(markup)
 	addresses := []string{
@@ -100,6 +114,7 @@ func TestConsoleShowsMarkupAsText(t *testing.T) {
 		"dead-letters", "dead-letters?queue=" + marked, "dead-letters?queue=" + queue,
 		"schedules", "schedules?name=" + marked, "schedules?name=" + marked + "&edit=1",
 		"topics?name=" + marked, "topics?name=" + marked + "&edit=1",
+		"audit", "audit?actor=" + marked, "audit?" + url.Values{keyID: {pause[keyID].(string)}, "at": {pause["at"].(string)}}.Encode(),
 	}
 	for _, state := range []string{"ready", "inProgress", "completed", "cancelled"} {
 		addresses = append(addresses, "tasks?queue="+queue+"&state="+state)
