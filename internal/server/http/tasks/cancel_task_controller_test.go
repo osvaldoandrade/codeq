@@ -139,8 +139,8 @@ func TestCancelAnswersWithTheCodeOfItsFailure(t *testing.T) {
 // TestTheWorkerHearsOfACancel with every answer about its lease, and only then.
 func TestTheWorkerHearsOfACancel(t *testing.T) {
 	routes := leaseRoutes()
-	for _, op := range []string{"heartbeat", "progress"} {
-		for requested, want := range map[bool]string{false: `{"ok":true}`, true: `{"ok":true,"cancelRequested":true}`} {
+	for op, lease := range map[string]string{"heartbeat": `,"leaseUntil":"` + extendedLease + `"`, "progress": ""} {
+		for requested, want := range map[bool]string{false: `{"ok":true` + lease + `}`, true: `{"ok":true` + lease + `,"cancelRequested":true}`} {
 			svc := &mockSchedulerService{cancelRequested: requested}
 			c, rec := newTestContext(t, jsonBody(t, routes[op].body))
 			setWorkerClaims(c, scopeWorkerID, []string{"*"})

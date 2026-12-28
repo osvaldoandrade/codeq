@@ -72,6 +72,17 @@ func (d Deferral) Outcome() domain.AttemptOutcome {
 	return domain.AttemptDeferred
 }
 
+// Extended says what a heartbeat gives the worker.
+type Extended struct {
+	// LeaseUntil is the end of the lease now, as the task shows it. It can come
+	// before the time that was asked for, since no lease passes the deadline of
+	// its task.
+	LeaseUntil string
+	// CancelRequested reports that somebody has asked to cancel the task, which
+	// does not end the lease (ADR 0019).
+	CancelRequested bool
+}
+
 // Returned says what became of a task that was given back.
 type Returned struct {
 	// Task is the task as it is stored now.

@@ -120,6 +120,21 @@ func TestDeliveryAccountingE2E(t *testing.T) {
 	t.Run("who may defer", func(t *testing.T) { s.t = t; s.deferRefusals() })
 	t.Run("every failed task is dead-lettered", func(t *testing.T) { s.t = t; s.failuresAreDeadLettered() })
 	t.Run("a worker can leave out the body", func(t *testing.T) { s.t = t; s.withoutABody() })
+	t.Run("a heartbeat says when the lease ends", func(t *testing.T) { s.t = t; s.heartbeatMovesTheLease() })
+}
+
+// heartbeatMovesTheLease: the answer has the end of the lease that the task shows
+// from then on.
+func (s *bindingSuite) heartbeatMovesTheLease() {
+	const command, until = "long-run", "leaseUntil"
+	id := s.accountedTask(command, nil)
+	s.deliver(command, id, 1, 0)
+	before, _ := s.read(id)[until].(string)
+	r := s.call(http.MethodPost, pathTasks+"/"+id+"/heartbeat", staticWorkerTok, map[string]any{fwdExtend: 1200})
+	s.expect(r, http.StatusOK, "", "heartbeat")
+	if after, _ := r.body[until].(string); after <= before || after != s.read(id)[until] {
+		s.t.Fatalf("the heartbeat answers %s; the lease ended at %s and the task says %v now", r.raw, before, s.read(id)[until])
+	}
 }
 
 // withoutABody: a claim, a heartbeat, a nack and a defer without a body do what

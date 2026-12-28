@@ -53,7 +53,7 @@ type SchedulerService interface {
 	//
 	// Heartbeat and ReportProgress tell the worker whether somebody has asked
 	// to cancel its task. The others end such a task CANCELLED (ADR 0019).
-	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (cancelRequested bool, err error)
+	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (coretask.Extended, error)
 	// ReportProgress stores the progress value the lease holder reports for
 	// an in-progress task. It is validated by the caller.
 	ReportProgress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) (cancelRequested bool, err error)
@@ -431,18 +431,18 @@ func namedWorker(workerID string) error {
 }
 
 // Heartbeat extends the lease workerID of tenantID holds on a task.
-func (s *schedulerService) Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (cancelRequested bool, err error) {
+func (s *schedulerService) Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (coretask.Extended, error) {
 	if err := namedWorker(workerID); err != nil {
-		return false, err
+		return coretask.Extended{}, err
 	}
 	if err := s.limits.ExtendLease(extendSeconds); err != nil {
-		return false, err
+		return coretask.Extended{}, err
 	}
 	if extendSeconds <= 0 {
 		extendSeconds = s.defaultLease
 	}
-	cancelRequested, err = s.repo.Heartbeat(ctx, taskID, workerID, tenantID, extendSeconds)
-	return cancelRequested, expiredIsUnknown(err)
+	extended, err := s.repo.Heartbeat(ctx, taskID, workerID, tenantID, extendSeconds)
+	return extended, expiredIsUnknown(err)
 }
 
 // ReportProgress passes the validated progress value to the repository.

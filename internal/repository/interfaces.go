@@ -46,7 +46,7 @@ type TaskRepository interface {
 	//
 	// Heartbeat and Progress tell the worker whether somebody has asked to
 	// cancel its task. The other two end such a task CANCELLED (ADR 0019).
-	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (cancelRequested bool, err error)
+	Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (coretask.Extended, error)
 	// Progress stores the progress value reported by the worker holding the
 	// lease of an in-progress task.
 	Progress(ctx context.Context, taskID, workerID, tenantID string, progress json.RawMessage) (cancelRequested bool, err error)

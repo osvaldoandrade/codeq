@@ -270,7 +270,7 @@ func (s *ShardedTaskRepository) ClaimMany(ctx context.Context, workerID string, 
 }
 
 // Heartbeat routes to the shard that owns taskID.
-func (s *ShardedTaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (cancelRequested bool, err error) {
+func (s *ShardedTaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (coretask.Extended, error) {
 	return s.shards[s.shardOf(taskID)].Heartbeat(ctx, taskID, workerID, tenantID, extendSeconds)
 }
 

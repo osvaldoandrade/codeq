@@ -576,7 +576,8 @@ func requestedCases() []gateCase {
 	stopped := domain.SubmitResultRequest{WorkerID: gateWorker, TenantID: gateTenant, Status: domain.StatusCancelled}
 	return []gateCase{
 		tells("heartbeat", func(v *voter) (bool, error) {
-			return v.scheduler.Heartbeat(ctx, "t1", gateWorker, gateTenant, 60)
+			extended, err := v.scheduler.Heartbeat(ctx, "t1", gateWorker, gateTenant, 60)
+			return extended.CancelRequested, err
 		}),
 		tells("progress", func(v *voter) (bool, error) {
 			return v.scheduler.ReportProgress(ctx, "t1", gateWorker, gateTenant, json.RawMessage(`{"pct":10}`))

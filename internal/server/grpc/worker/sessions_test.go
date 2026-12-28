@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/auth"
@@ -102,8 +103,8 @@ type withdrawnBackend struct {
 	results []domain.TaskStatus
 }
 
-func (b *withdrawnBackend) Heartbeat(context.Context, string, string, string, int) (bool, error) {
-	return true, nil
+func (b *withdrawnBackend) Heartbeat(context.Context, string, string, string, int) (coretask.Extended, error) {
+	return coretask.Extended{CancelRequested: true}, nil
 }
 
 func (b *withdrawnBackend) Submit(_ context.Context, id string, req domain.SubmitResultRequest) (*domain.ResultRecord, error) {

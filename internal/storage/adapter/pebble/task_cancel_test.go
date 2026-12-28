@@ -198,8 +198,8 @@ func TestCancelOfAHeldTaskIsARequest(t *testing.T) {
 	f := newFinishFixture(t)
 	const cmd = domain.Command("cancel-held")
 	task := f.claimNew(t, cmd)
-	if told, err := f.repo.Heartbeat(ctx, task.ID, countWorker, countTenant, 60); err != nil || told {
-		t.Fatalf("heartbeat before the cancel: %v, %v", told, err)
+	if got, err := f.repo.Heartbeat(ctx, task.ID, countWorker, countTenant, 60); err != nil || got.CancelRequested {
+		t.Fatalf("heartbeat before the cancel: %+v, %v", got, err)
 	}
 	if told, err := f.repo.Progress(ctx, task.ID, countWorker, countTenant, []byte(`{"step":1}`)); err != nil || told {
 		t.Fatalf("progress before the cancel: %v, %v", told, err)
@@ -225,8 +225,8 @@ func TestCancelOfAHeldTaskIsARequest(t *testing.T) {
 	if again := f.cancel(t, task, secondReason); again.Ended || again.Task.CancelReason != cancelReason || !again.Task.CancelRequestedAt.Equal(*requested.CancelRequestedAt) {
 		t.Fatalf("a repeated cancel answered %+v of %+v", again, again.Task)
 	}
-	if told, err := f.repo.Heartbeat(ctx, task.ID, countWorker, countTenant, 60); err != nil || !told {
-		t.Fatalf("heartbeat after the cancel: %v, %v", told, err)
+	if got, err := f.repo.Heartbeat(ctx, task.ID, countWorker, countTenant, 60); err != nil || !got.CancelRequested {
+		t.Fatalf("heartbeat after the cancel: %+v, %v", got, err)
 	}
 	if told, err := f.repo.Progress(ctx, task.ID, countWorker, countTenant, []byte(`{"step":2}`)); err != nil || !told {
 		t.Fatalf("progress after the cancel: %v, %v", told, err)

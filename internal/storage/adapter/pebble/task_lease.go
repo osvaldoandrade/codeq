@@ -14,12 +14,11 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// Heartbeat extends the lease workerID holds on a task of tenantID. It reports
-// whether somebody has asked to cancel the task, which does not end the lease.
-func (r *TaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (cancelRequested bool, err error) {
+// Heartbeat extends the lease workerID holds on a task of tenantID.
+func (r *TaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenantID string, extendSeconds int) (coretask.Extended, error) {
 	t, stripe, err := r.lockHeld(ctx, taskID, workerID, tenantID)
 	if err != nil {
-		return false, err
+		return coretask.Extended{}, err
 	}
 	defer stripe.Unlock()
 
@@ -27,7 +26,7 @@ func (r *TaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenant
 	until := now.Add(time.Duration(extendSeconds) * time.Second).UTC()
 	until, err = r.db.limitTaskLease(t, until)
 	if err != nil {
-		return false, err
+		return coretask.Extended{}, err
 	}
 	t.LeaseUntil = taskLeaseText(t, until)
 	t.UpdatedAt = now
@@ -37,17 +36,17 @@ func (r *TaskRepository) Heartbeat(ctx context.Context, taskID, workerID, tenant
 	b := r.db.Batch()
 	defer b.Close()
 	if err := b.Set(KeyTask(taskID), updated, nil); err != nil {
-		return false, err
+		return coretask.Extended{}, err
 	}
 	// Phase 6 / M2: KeyLease eliminated; lease lives in memory.
 	if err := r.db.stageTimeEntry(b, t, now); err != nil {
-		return false, err
+		return coretask.Extended{}, err
 	}
 	if err := r.db.CommitBatch(b); err != nil {
-		return false, err
+		return coretask.Extended{}, err
 	}
 	r.leases.Extend(taskID, workerID, tenantID, taskLeaseUnix(until))
-	return coretask.CancelRequested(t), nil
+	return coretask.Extended{LeaseUntil: t.LeaseUntil, CancelRequested: coretask.CancelRequested(t)}, nil
 }
 
 // lockHeld is the start of every lease-holder operation. It passes the leader

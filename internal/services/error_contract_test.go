@@ -25,8 +25,8 @@ func (expiredTasks) Get(context.Context, string) (*domain.Task, error) {
 	return nil, domain.ErrTaskExpired
 }
 
-func (expiredTasks) Heartbeat(context.Context, string, string, string, int) (bool, error) {
-	return false, domain.ErrTaskExpired
+func (expiredTasks) Heartbeat(context.Context, string, string, string, int) (coretask.Extended, error) {
+	return coretask.Extended{}, domain.ErrTaskExpired
 }
 
 func (expiredTasks) Progress(context.Context, string, string, string, json.RawMessage) (bool, error) {

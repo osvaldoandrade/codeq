@@ -728,9 +728,9 @@ paths:
       tags: [workers]
       summary: Extend the lease on a task
       description: |
-        Moves the end of the lease to `extendSeconds` from now. Send it well
-        before the lease ends. The body is optional. It needs the scope
-        `codeq:heartbeat`.
+        Moves the end of the lease to `extendSeconds` from now and answers with
+        the new end. Send it well before the lease ends. The body is optional. It
+        needs the scope `codeq:heartbeat`.
 
         `task_not_found`, `task_not_in_progress` and `not_lease_owner` mean that
         the worker has lost the task and should stop working on it. This holds
@@ -755,7 +755,7 @@ paths:
           headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/LeaseKept'}
+              schema: {$ref: '#/components/schemas/LeaseExtended'}
         '400': {$ref: '#/components/responses/InvalidRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/LeaseForbidden'}
@@ -3436,6 +3436,27 @@ components:
             server, which is 300 unless it is configured otherwise.
           type: integer
           minimum: 0
+    LeaseExtended:
+      type: object
+      required: [ok, leaseUntil]
+      properties:
+        ok:
+          type: boolean
+          enum: [true]
+        leaseUntil:
+          description: |
+            When the lease ends now. It never passes the `expiresAt` of the task,
+            whatever `extendSeconds` asks for.
+          type: string
+          format: date-time
+        cancelRequested:
+          description: |
+            `true` once somebody has asked to cancel the task, and left out before.
+            The worker keeps the task until it ends it.
+          type: boolean
+      examples:
+        - {ok: true, leaseUntil: '2026-12-25T10:07:01Z'}
+        - {ok: true, leaseUntil: '2026-12-25T10:07:01Z', cancelRequested: true}
     LeaseKept:
       type: object
       required: [ok]

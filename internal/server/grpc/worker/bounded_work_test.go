@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/osvaldoandrade/codeq/internal/core/limits"
+	coretask "github.com/osvaldoandrade/codeq/internal/core/task"
 	"github.com/osvaldoandrade/codeq/internal/server/grpc/crew"
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
@@ -39,8 +40,8 @@ func (b *quickBackend) ReleaseClaims(_ context.Context, claimed []*domain.Task) 
 	b.released.Add(int64(len(claimed)))
 }
 
-func (b *quickBackend) Heartbeat(context.Context, string, string, string, int) (bool, error) {
-	return false, nil
+func (b *quickBackend) Heartbeat(context.Context, string, string, string, int) (coretask.Extended, error) {
+	return coretask.Extended{}, nil
 }
 
 func (b *quickBackend) Submit(ctx context.Context, _ string, _ domain.SubmitResultRequest) (*domain.ResultRecord, error) {

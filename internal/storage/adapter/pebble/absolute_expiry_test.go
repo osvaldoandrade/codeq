@@ -261,8 +261,9 @@ func TestAbsoluteExpiryNeverRenewsAndRejectsLateMutations(t *testing.T) {
 	if e != nil || !ok {
 		t.Fatal(e)
 	}
-	if _, e = repo.Heartbeat(ctx, task.ID, absoluteTestWorker, "tenant-a", 7200); e != nil {
-		t.Fatal(e)
+	extended, e := repo.Heartbeat(ctx, task.ID, absoluteTestWorker, "tenant-a", 7200)
+	if e != nil || extended.LeaseUntil != task.ExpiresAt.UTC().Format(time.RFC3339Nano) {
+		t.Fatalf("a lease of two hours ends at %s, %v; want the deadline %s", extended.LeaseUntil, e, task.ExpiresAt)
 	}
 	if _, e = repo.Progress(ctx, task.ID, absoluteTestWorker, "tenant-a", json.RawMessage(`{"step":0}`)); e != nil {
 		t.Fatal(e)
