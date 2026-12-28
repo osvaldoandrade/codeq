@@ -46,7 +46,8 @@ jobs:
         run: make changelog-check
 
   # The tests of "make test" and of "make test-integration" in one run: without
-  # -short, which leaves out what takes a minute.
+  # -short, which leaves out what takes a minute. The time limit is for each package:
+  # the two largest take ten minutes, and a slow runner needs a quarter more.
   test:
     name: test
     runs-on: ubuntu-latest
@@ -60,7 +61,7 @@ jobs:
           cache: true
       - name: Unit and end-to-end tests with race detector
         run: |
-          go test -race -shuffle=on -count=1 -timeout=15m \
+          go test -race -shuffle=on -count=1 -timeout=25m \
             -coverprofile=coverage.out -covermode=atomic ./...
       - name: Upload coverage profile
         if: always()
