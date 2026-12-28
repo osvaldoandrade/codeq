@@ -180,6 +180,7 @@ make fmt
 | `make lint-workflows` | actionlint and shellcheck over the workflows, `install.sh` and `scripts/`. Needs [shellcheck](https://www.shellcheck.net). |
 | `make lint-helm` | `helm lint` and `helm template` of the chart with each of its value files. Needs helm. |
 | `make test-helm` | The Helm chart in a Kubernetes cluster that it makes with kind and removes again: a three-node cluster through an upgrade, another one from plaintext to TLS, and the move from the last chart with a Deployment and back. Needs Docker, helm, kubectl and the release tags; never uses your kubeconfig. |
+| `make test-alerts` | `promtool` over the [alert rules](deploy/observability/alerting-rules.yml): when each alert fires and when it does not. Needs Docker. |
 | `make fuzz` | Every fuzz target for a short, fixed time. |
 | `make cover` | `make test` plus the floors in `.testcoverage.yml`. |
 
@@ -411,7 +412,8 @@ and on every commit of both:
 - **build**, **test**, **lint**, **coverage**, **vulncheck** and **gosec** are
   `make ci`, with the end-to-end tests of `make test-integration`;
 - **chaos** and **upgrade** are `make test-chaos` and `make test-upgrade`;
-- **scripts** and **npm** are `make lint-workflows` and `make test-npm`;
+- **scripts** is `make lint-workflows` and `make test-alerts`, and **npm** is
+  `make test-npm`;
 - **release-build** builds one binary of each kind and the image, the way a
   release does.
 

@@ -164,7 +164,7 @@ jobs:
       - name: gosec
         run: make gosec
 
-  # The workflows, the installer and the scripts of a release.
+  # The workflows, the installer, the scripts of a release and the alert rules.
   scripts:
     name: scripts
     runs-on: ubuntu-latest
@@ -178,6 +178,8 @@ jobs:
           cache: true
       - name: actionlint and shellcheck
         run: make lint-workflows
+      - name: The alerts fire when they should
+        run: make test-alerts
 
   npm:
     name: npm (node ${{ matrix.node }})

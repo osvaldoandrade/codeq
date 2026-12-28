@@ -1,0 +1,377 @@
+# Tests of alerting-rules.yml for promtool: when each alert fires and when it does not.
+# "make test-alerts" runs them.
+
+rule_files:
+  - alerting-rules.yml
+evaluation_interval: 1m
+tests:
+  - name: target down
+    interval: 1m
+    input_series:
+      - {series: 'up{job="codeq", instance="a"}', values: '1x5 0x20'}
+      - {series: 'up{job="codeq", instance="b"}', values: '1x25'}
+      - {series: 'up{job="other", instance="c"}', values: '0x25'}
+    alert_rule_test:
+      - {eval_time: 7m, alertname: CodeqTargetDown, exp_alerts: []}
+      - eval_time: 9m
+        alertname: CodeqTargetDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: codeq, instance: a}
+            exp_annotations:
+              summary: "codeQ node a cannot be reached"
+              description: "Prometheus gets no metrics from the node: the process or the network is down."
+              runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqtargetdown
+
+  - name: a leader change is no alert, a shard without a leader is
+    interval: 15s
+    input_series:
+      - {series: 'codeq_raft_is_leader{job="codeq", instance="a", shard="0"}', values: '1x20 0x60'}
+      - {series: 'codeq_raft_is_leader{job="codeq", instance="b", shard="0"}', values: '0x22 1x58'}
+      - {series: 'codeq_raft_is_leader{job="codeq", instance="a", shard="1"}', values: '1x20 0x60'}
+      - {series: 'codeq_raft_is_leader{job="codeq", instance="b", shard="1"}', values: '0x80'}
+    promql_expr_test:
+      - {expr: 'ALERTS{alertname="CodeqShardWithoutLeader", alertstate="firing"}', eval_time: 8m, exp_samples: [{labels: 'ALERTS{alertname="CodeqShardWithoutLeader", alertstate="firing", job="codeq", severity="critical", shard="1"}', value: 1}]}
+
+  - name: elections
+    interval: 1m
+    input_series:
+      - {series: 'codeq_raft_term{job="codeq", instance="a", shard="0"}', values: '5x40'}
+      - {series: 'codeq_raft_term{job="codeq", instance="a", shard="1"}', values: '5x5 6x5 7x5 8x5 9x20'}
+      - {series: 'codeq_raft_term{job="codeq", instance="b", shard="1"}', values: '5x5 6x5 7x5 8x5 9x20'}
+      - {series: 'codeq_raft_term{job="codeq", instance="a", shard="2"}', values: '5x10 6x30'}
+    promql_expr_test:
+      - {expr: 'ALERTS{alertname="CodeqLeadershipUnstable"}', eval_time: 30m, exp_samples: [{labels: 'ALERTS{alertname="CodeqLeadershipUnstable", alertstate="firing", job="codeq", severity="warning", shard="1"}', value: 1}]}
+
+  - name: a member that is cut off, and a group without a leader
+    interval: 1m
+    input_series:
+      - {series: 'codeq_raft_is_leader{job="codeq", instance="a", shard="0"}', values: '1x20'}
+      - {series: 'codeq_raft_is_leader{job="codeq", instance="b", shard="0"}', values: '0x20'}
+      - {series: 'codeq_raft_last_contact_seconds{job="codeq", instance="a", shard="0"}', values: '0x20'}
+      - {series: 'codeq_raft_last_contact_seconds{job="codeq", instance="b", shard="0"}', values: '0+60x20'}
+      - {series: 'codeq_raft_is_leader{job="codeq", instance="a", shard="1"}', values: '0x20'}
+      - {series: 'codeq_raft_is_leader{job="codeq", instance="b", shard="1"}', values: '0x20'}
+      - {series: 'codeq_raft_last_contact_seconds{job="codeq", instance="a", shard="1"}', values: '0+60x20'}
+      - {series: 'codeq_raft_last_contact_seconds{job="codeq", instance="b", shard="1"}', values: '0+60x20'}
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CodeqMemberCutOff
+        exp_alerts:
+          - exp_labels: {severity: warning, job: codeq, instance: b, shard: "0"}
+            exp_annotations:
+              summary: "Node b does not hear the leader of shard 0"
+              description: "The last contact was 5m 0s ago. The shard has one copy less that is up to date."
+              runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqmembercutoff
+
+  - name: entries behind
+    interval: 30s
+    input_series:
+      # Shard 0: a restored cluster, nobody has ever written to this group. One election after 40 minutes.
+      - {series: 'codeq_raft_commit_index{job="codeq", instance="a", shard="0"}', values: '1800000000000000x80 1800000000000001x80'}
+      - {series: 'codeq_raft_commit_index{job="codeq", instance="b", shard="0"}', values: '1800000000000000x80 1800000000000001x80'}
+      - {series: 'codeq_raft_applied_index{job="codeq", instance="a", shard="0"}', values: '0x160'}
+      - {series: 'codeq_raft_applied_index{job="codeq", instance="b", shard="0"}', values: '0x160'}
+      # Shard 1: a restored cluster with 100000 entries per second. b is scraped 20 s after a. c stands still.
+      - {series: 'codeq_raft_commit_index{job="codeq", instance="a", shard="1"}', values: '1800000000000000+3000000x160'}
+      - {series: 'codeq_raft_commit_index{job="codeq", instance="b", shard="1"}', values: '1800000002000000+3000000x160'}
+      - {series: 'codeq_raft_commit_index{job="codeq", instance="c", shard="1"}', values: '1800000000000000+3000000x160'}
+      - {series: 'codeq_raft_applied_index{job="codeq", instance="a", shard="1"}', values: '1800000000000000+3000000x160'}
+      - {series: 'codeq_raft_applied_index{job="codeq", instance="b", shard="1"}', values: '1800000002000000+3000000x160'}
+      - {series: 'codeq_raft_applied_index{job="codeq", instance="c", shard="1"}', values: '1800000000000000x160'}
+      # Shard 2: b was away and has caught up after 6 minutes.
+      - {series: 'codeq_raft_commit_index{job="codeq", instance="a", shard="2"}', values: '900000+1000x160'}
+      - {series: 'codeq_raft_commit_index{job="codeq", instance="b", shard="2"}', values: '900000+1000x160'}
+      - {series: 'codeq_raft_applied_index{job="codeq", instance="a", shard="2"}', values: '900000+1000x160'}
+      - {series: 'codeq_raft_applied_index{job="codeq", instance="b", shard="2"}', values: '100000+68000x11 912000+1000x148'}
+      # Shard 3: b gets its log too slowly, so it does not know the newest commits either.
+      - {series: 'codeq_raft_commit_index{job="codeq", instance="a", shard="3"}', values: '900000+1000x160'}
+      - {series: 'codeq_raft_commit_index{job="codeq", instance="b", shard="3"}', values: '900000+800x160'}
+      - {series: 'codeq_raft_applied_index{job="codeq", instance="a", shard="3"}', values: '900000+1000x160'}
+      - {series: 'codeq_raft_applied_index{job="codeq", instance="b", shard="3"}', values: '900000+800x160'}
+      # Shard 4: a quiet one, with a write every 10 minutes.
+      - {series: 'codeq_raft_commit_index{job="codeq", instance="a", shard="4"}', values: '1800000000000000x19 1800000000000001x19 1800000000000002x19 1800000000000003x19 1800000000000004x80'}
+      - {series: 'codeq_raft_commit_index{job="codeq", instance="b", shard="4"}', values: '1800000000000000x20 1800000000000001x19 1800000000000002x19 1800000000000003x19 1800000000000004x79'}
+      - {series: 'codeq_raft_applied_index{job="codeq", instance="a", shard="4"}', values: '1800000000000000x19 1800000000000001x19 1800000000000002x19 1800000000000003x19 1800000000000004x80'}
+      - {series: 'codeq_raft_applied_index{job="codeq", instance="b", shard="4"}', values: '1800000000000000x20 1800000000000001x19 1800000000000002x19 1800000000000003x19 1800000000000004x79'}
+    promql_expr_test:
+      - {expr: 'ALERTS{alertname="CodeqMemberBehind", alertstate="firing"}', eval_time: 9m, exp_samples: []}
+      - expr: 'ALERTS{alertname="CodeqMemberBehind", alertstate="firing"}'
+        eval_time: 60m
+        exp_samples:
+          - {labels: 'ALERTS{alertname="CodeqMemberBehind", alertstate="firing", instance="b", job="codeq", severity="warning", shard="3"}', value: 1}
+          - {labels: 'ALERTS{alertname="CodeqMemberBehind", alertstate="firing", instance="c", job="codeq", severity="warning", shard="1"}', value: 1}
+      - {expr: 'count_over_time(ALERTS{alertname="CodeqMemberBehind", alertstate="firing", shard=~"0|2|4"}[60m])', eval_time: 60m, exp_samples: []}
+
+  - name: the data volume
+    interval: 1m
+    input_series:
+      - {series: 'codeq_storage_data_dir_used_ratio{instance="off"}', values: '0x30'}
+      - {series: 'codeq_storage_admission_threshold_ratio{instance="off"}', values: '0x30'}
+      - {series: 'codeq_storage_admission_effective_threshold_ratio{instance="off"}', values: '0x30'}
+      - {series: 'codeq_storage_data_dir_used_ratio{instance="fine"}', values: '0.5x30'}
+      - {series: 'codeq_storage_admission_threshold_ratio{instance="fine"}', values: '0.8x30'}
+      - {series: 'codeq_storage_admission_effective_threshold_ratio{instance="fine"}', values: '0.8x30'}
+      - {series: 'codeq_storage_data_dir_used_ratio{instance="near"}', values: '0.65x30'}
+      - {series: 'codeq_storage_admission_threshold_ratio{instance="near"}', values: '0.8x30'}
+      - {series: 'codeq_storage_admission_effective_threshold_ratio{instance="near"}', values: '0.7x30'}
+      - {series: 'codeq_storage_admission_blocked{instance="near"}', values: '0x30'}
+      - {series: 'codeq_storage_admission_blocked{instance="full"}', values: '1x30'}
+    promql_expr_test:
+      - {expr: 'ALERTS{alertname="CodeqVolumeFilling"}', eval_time: 20m, exp_samples: [{labels: 'ALERTS{alertname="CodeqVolumeFilling", alertstate="firing", instance="near", severity="warning"}', value: 1}]}
+      - {expr: 'ALERTS{alertname="CodeqVolumeFull"}', eval_time: 20m, exp_samples: [{labels: 'ALERTS{alertname="CodeqVolumeFull", alertstate="firing", instance="full", severity="critical"}', value: 1}]}
+
+  - name: workers
+    interval: 1m
+    input_series:
+      # NEVER had a worker, GONE lost them, BUSY has one with a long task, FINE goes on.
+      - {series: 'codeq_queue_oldest_ready_age_seconds{job="codeq", command="NEVER"}', values: '0+60x60'}
+      - {series: 'codeq_queue_oldest_ready_age_seconds{job="codeq", command="GONE"}', values: '5x12 0+60x47'}
+      - {series: 'codeq_task_claimed_total{job="codeq", command="GONE"}', values: '0+5x10 50x50'}
+      - {series: 'codeq_queue_inflight{job="codeq", command="GONE"}', values: '1x12 0x48'}
+      - {series: 'codeq_queue_oldest_ready_age_seconds{job="codeq", command="BUSY"}', values: '0+60x60'}
+      - {series: 'codeq_task_claimed_total{job="codeq", command="BUSY"}', values: '1x60'}
+      - {series: 'codeq_queue_inflight{job="codeq", command="BUSY"}', values: '1x60'}
+      - {series: 'codeq_queue_oldest_ready_age_seconds{job="codeq", command="FINE"}', values: '3x60'}
+      - {series: 'codeq_task_claimed_total{job="codeq", command="FINE"}', values: '0+5x60'}
+      - {series: 'codeq_queue_inflight{job="codeq", command="FINE"}', values: '0x60'}
+      # Every worker of LOST is gone with its task.
+      - {series: 'codeq_lease_expired_total{job="codeq", command="LOST"}', values: '0+1x60'}
+      - {series: 'codeq_lease_expired_total{job="codeq", command="FINE"}', values: '0x60'}
+      - {series: 'codeq_task_claimed_total{job="codeq", command="LOST"}', values: '9x60'}
+      - {series: 'codeq_task_completed_total{job="codeq", command="FINE", status="COMPLETED", reason=""}', values: '0+95x60'}
+      - {series: 'codeq_task_completed_total{job="codeq", command="FINE", status="FAILED", reason="REJECTED"}', values: '0+5x60'}
+      - {series: 'codeq_task_completed_total{job="codeq", command="BUSY", status="COMPLETED", reason=""}', values: '0+80x60'}
+      - {series: 'codeq_task_completed_total{job="codeq", command="BUSY", status="FAILED", reason="REJECTED"}', values: '0+15x60'}
+      - {series: 'codeq_task_completed_total{job="codeq", command="BUSY", status="FAILED", reason="MAX_ATTEMPTS"}', values: '0+5x60'}
+    promql_expr_test:
+      - {expr: 'ALERTS{alertname="CodeqNoTasksClaimed", alertstate="firing"}', eval_time: 50m, exp_samples: [{labels: 'ALERTS{alertname="CodeqNoTasksClaimed", alertstate="firing", command="GONE", job="codeq", severity="critical"}', value: 1}, {labels: 'ALERTS{alertname="CodeqNoTasksClaimed", alertstate="firing", command="NEVER", job="codeq", severity="critical"}', value: 1}]}
+      - {expr: 'ALERTS{alertname="CodeqLeaseExpirySpiking", alertstate="firing"}', eval_time: 50m, exp_samples: [{labels: 'ALERTS{alertname="CodeqLeaseExpirySpiking", alertstate="firing", command="LOST", job="codeq", severity="warning"}', value: 1}]}
+      - {expr: 'ALERTS{alertname="CodeqHighFailureRate", alertstate="firing"}', eval_time: 50m, exp_samples: [{labels: 'ALERTS{alertname="CodeqHighFailureRate", alertstate="firing", command="BUSY", job="codeq", severity="warning"}', value: 1}]}
+      - {expr: 'ALERTS{alertname="CodeqTasksWaitLong", alertstate="firing"}', eval_time: 50m, exp_samples: [{labels: 'ALERTS{alertname="CodeqTasksWaitLong", alertstate="firing", command="BUSY", job="codeq", severity="warning"}', value: 1}, {labels: 'ALERTS{alertname="CodeqTasksWaitLong", alertstate="firing", command="GONE", job="codeq", severity="warning"}', value: 1}, {labels: 'ALERTS{alertname="CodeqTasksWaitLong", alertstate="firing", command="NEVER", job="codeq", severity="warning"}', value: 1}]}
+      - {expr: 'ALERTS{alertname="CodeqTasksWaitLong", alertstate="firing"}', eval_time: 9m, exp_samples: []}
+
+  - name: the leader of a shard changes while tasks wait
+    interval: 15s
+    input_series:
+      - {series: 'codeq_queue_oldest_ready_age_seconds{job="codeq", instance="a", command="MOVED"}', values: '400+15x40 _x80'}
+      - {series: 'codeq_queue_oldest_ready_age_seconds{job="codeq", instance="b", command="MOVED"}', values: '_x42 1030+15x78'}
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CodeqTasksWaitLong
+        exp_alerts:
+          - exp_labels: {severity: warning, job: codeq, command: MOVED}
+            exp_annotations:
+              summary: "Tasks of MOVED wait too long"
+              description: "The oldest one has been ready for 26m 40s."
+              runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqtaskswaitlong
+      - eval_time: 20m
+        alertname: CodeqNoTasksClaimed
+        exp_alerts:
+          - exp_labels: {severity: critical, job: codeq, command: MOVED}
+            exp_annotations:
+              summary: "Nobody works on MOVED"
+              description: "A task has been ready for 26m 40s, and no worker holds or claims any."
+              runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqnotasksclaimed
+
+  - name: dead letters of two nodes
+    interval: 1m
+    input_series:
+      - {series: 'codeq_queue_tasks{job="codeq", instance="a", command="SICK", state="dlq"}', values: '0x5 2x25'}
+      - {series: 'codeq_queue_tasks{job="codeq", instance="b", command="SICK", state="dlq"}', values: '1x30'}
+      - {series: 'codeq_queue_tasks{job="codeq", instance="a", command="SICK", state="ready"}', values: '9x30'}
+      - {series: 'codeq_queue_tasks{job="codeq", instance="a", command="WELL", state="dlq"}', values: '0x30'}
+      - {series: 'codeq_queue_tasks{job="codeq", instance="a", command="WELL", state="delayed"}', values: '3x30'}
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CodeqDeadLetters
+        exp_alerts:
+          - exp_labels: {severity: warning, job: codeq, command: SICK}
+            exp_annotations:
+              summary: "SICK has dead letters"
+              description: "3 tasks have failed for good. They wait until somebody puts them back or their retention is over."
+              runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqdeadletters
+
+  - name: paused queues
+    interval: 5m
+    input_series:
+      # FORGOTTEN is paused for good, and its leader changes after 10 hours. SHORT is paused for 20 hours.
+      - {series: 'codeq_queue_paused{job="codeq", instance="a", command="FORGOTTEN"}', values: '1x120 _x480'}
+      - {series: 'codeq_queue_paused{job="codeq", instance="b", command="FORGOTTEN"}', values: '_x124 1x476'}
+      - {series: 'codeq_queue_paused{job="codeq", instance="a", command="SHORT"}', values: '_x20 1x240 _x340'}
+    promql_expr_test:
+      - {expr: 'ALERTS{alertname="CodeqQueuePaused"}', eval_time: 22h, exp_samples: []}
+      - {expr: 'ALERTS{alertname="CodeqQueuePaused"}', eval_time: 25h, exp_samples: [{labels: 'ALERTS{alertname="CodeqQueuePaused", alertstate="firing", command="FORGOTTEN", job="codeq", severity="warning"}', value: 1}]}
+      - {expr: 'count_over_time(ALERTS{alertname="CodeqQueuePaused", command="SHORT"}[2d])', eval_time: 48h, exp_samples: []}
+
+  - name: the jobs of the chart, which are called after the Service
+    interval: 15s
+    input_series:
+      - {series: 'up{job="queue-codeq-headless", instance="a"}', values: '1x4 0x40'}
+      - {series: 'up{job="codeq-headless", instance="b"}', values: '1x4 0x40'}
+      - {series: 'up{job="node-exporter", instance="c"}', values: '0x44'}
+    promql_expr_test:
+      - {expr: 'count by (job) (ALERTS{alertname="CodeqTargetDown", alertstate="firing"})', eval_time: 10m, exp_samples: [{labels: '{job="queue-codeq-headless"}', value: 1}, {labels: '{job="codeq-headless"}', value: 1}]}
+
+  - name: certificates and the audit trail
+    interval: 1m
+    input_series:
+      # At 0 the first has 7 days and 30 minutes left, the second 90 days.
+      - {series: 'codeq_tls_certificate_expiry_timestamp_seconds{job="codeq", instance="a", setting="tls.http.certFile"}', values: '606600x120'}
+      - {series: 'codeq_tls_certificate_expiry_timestamp_seconds{job="codeq", instance="a", setting="tls.raft.certFile"}', values: '7776000x120'}
+      - {series: 'codeq_audit_write_failures_total{job="codeq", instance="a"}', values: '0x60 1x60'}
+      - {series: 'codeq_audit_write_failures_total{job="codeq", instance="b"}', values: '3x120'}
+    alert_rule_test:
+      - {eval_time: 35m, alertname: CodeqCertificateExpiring, exp_alerts: []}
+      - eval_time: 60m
+        alertname: CodeqCertificateExpiring
+        exp_alerts:
+          - exp_labels: {severity: critical, job: codeq, instance: a, setting: tls.http.certFile}
+            exp_annotations:
+              summary: "A certificate of the codeQ node a has not been renewed"
+              description: "The certificate of tls.http.certFile has 6d 23h 30m 0s left."
+              runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqcertificateexpiring
+      - {eval_time: 59m, alertname: CodeqAuditRecordLost, exp_alerts: []}
+      - eval_time: 65m
+        alertname: CodeqAuditRecordLost
+        exp_alerts:
+          - exp_labels: {severity: warning, job: codeq, instance: a}
+            exp_annotations:
+              summary: "The audit trail lacks a record of the codeQ node a"
+              description: "The store did not take the record. The log of the node has all of it."
+              runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqauditrecordlost
+      - {eval_time: 90m, alertname: CodeqAuditRecordLost, exp_alerts: []}
+
+  - name: memory pressure, one warning
+    interval: 1m
+    input_series:
+      - {series: 'codeq_memory_pressure_warnings_total{job="codeq", instance="a"}', values: '0x10 1x60'}
+      - {series: 'codeq_memory_pressure_warnings_total{job="codeq", instance="b"}', values: '3x70'}
+    promql_expr_test:
+      - {expr: 'count by (instance) (ALERTS{alertname="CodeqMemoryPressure", alertstate="firing"})', eval_time: 9m, exp_samples: []}
+      - {expr: 'count by (instance) (ALERTS{alertname="CodeqMemoryPressure", alertstate="firing"})', eval_time: 13m, exp_samples: [{labels: '{instance="a"}', value: 1}]}
+      - {expr: 'count by (instance) (ALERTS{alertname="CodeqMemoryPressure", alertstate="firing"})', eval_time: 40m, exp_samples: []}
+
+  - name: a slow disk and a good one
+    interval: 1m
+    input_series:
+      - {series: 'codeq_storage_sync_duration_seconds_bucket{job="codeq", instance="a", le="0.05"}', values: '0+80x60'}
+      - {series: 'codeq_storage_sync_duration_seconds_bucket{job="codeq", instance="a", le="0.1"}', values: '0+95x60'}
+      - {series: 'codeq_storage_sync_duration_seconds_bucket{job="codeq", instance="a", le="0.25"}', values: '0+100x60'}
+      - {series: 'codeq_storage_sync_duration_seconds_bucket{job="codeq", instance="a", le="+Inf"}', values: '0+100x60'}
+      - {series: 'codeq_storage_sync_duration_seconds_bucket{job="codeq", instance="b", le="0.05"}', values: '0+80x60'}
+      - {series: 'codeq_storage_sync_duration_seconds_bucket{job="codeq", instance="b", le="0.1"}', values: '0+100x60'}
+      - {series: 'codeq_storage_sync_duration_seconds_bucket{job="codeq", instance="b", le="0.25"}', values: '0+100x60'}
+      - {series: 'codeq_storage_sync_duration_seconds_bucket{job="codeq", instance="b", le="+Inf"}', values: '0+100x60'}
+    promql_expr_test:
+      - {expr: 'count by (instance) (ALERTS{alertname="CodeqDiskSlow", alertstate="firing"})', eval_time: 30m, exp_samples: [{labels: '{instance="a"}', value: 1}]}
+
+  - name: rate limits, quotas, webhooks and commands
+    interval: 1m
+    input_series:
+      - {series: 'codeq_rate_limit_hits_total{job="codeq", instance="a", scope="producer", operation="create"}', values: '0+60x90'}
+      - {series: 'codeq_rate_limit_hits_total{job="codeq", instance="a", scope="worker", operation="claim"}', values: '0+6x90'}
+      - {series: 'codeq_quota_refused_total{job="codeq", instance="a", quota="maxQueuedPerQueue"}', values: '_x5 1+1x90'}
+      - {series: 'codeq_quota_refused_total{job="codeq", instance="a", quota="maxTopics"}', values: '_x5 3x90'}
+      - {series: 'codeq_webhook_deliveries_total{job="codeq", instance="a", command="A", kind="task_result", outcome="failure"}', values: '0+3x90'}
+      - {series: 'codeq_webhook_deliveries_total{job="codeq", instance="a", command="A", kind="task_result", outcome="success"}', values: '0+7x90'}
+      - {series: 'codeq_webhook_deliveries_total{job="codeq", instance="a", command="B", kind="task_result", outcome="failure"}', values: '0+1x90'}
+      - {series: 'codeq_webhook_deliveries_total{job="codeq", instance="a", command="B", kind="task_result", outcome="success"}', values: '0+9x90'}
+      - {series: 'codeq_webhook_deliveries_total{job="codeq", instance="a", command="C", kind="task_result", outcome="failure"}', values: '0+2x90'}
+      - {series: 'codeq_metrics_folded_total{job="codeq", instance="a", label="command"}', values: '0x10 1x120'}
+      - {series: 'codeq_metrics_folded_total{job="codeq", instance="a", label="tenant"}', values: '0x130'}
+    promql_expr_test:
+      - {expr: 'count by (scope) (ALERTS{alertname="CodeqRateLimitSustained", alertstate="firing"})', eval_time: 30m, exp_samples: [{labels: '{scope="producer"}', value: 1}]}
+      - {expr: 'count by (quota) (ALERTS{alertname="CodeqQuotaReached", alertstate="firing"})', eval_time: 30m, exp_samples: [{labels: '{quota="maxQueuedPerQueue"}', value: 1}]}
+      - {expr: 'count by (command) (ALERTS{alertname="CodeqWebhookFailureRate", alertstate="firing"})', eval_time: 30m, exp_samples: [{labels: '{command="A"}', value: 1}, {labels: '{command="C"}', value: 1}]}
+      - {expr: 'count by (label) (ALERTS{alertname="CodeqTooManyCommands", alertstate="firing"})', eval_time: 9m, exp_samples: []}
+      - {expr: 'count by (label) (ALERTS{alertname="CodeqTooManyCommands", alertstate="firing"})', eval_time: 13m, exp_samples: [{labels: '{label="command"}', value: 1}]}
+      - {expr: 'count by (label) (ALERTS{alertname="CodeqTooManyCommands", alertstate="firing"})', eval_time: 80m, exp_samples: []}
+
+  - name: a node that has run for long takes over and gives up four slots at once
+    interval: 1m
+    input_series:
+      - {series: 'codeq_schedule_fires_total{job="codeq", instance="a", outcome="enqueued"}', values: '50+1x320'}
+      - {series: 'codeq_schedule_fires_total{job="codeq", instance="b", outcome="missed"}', values: '_x139 4x180'}
+    promql_expr_test:
+      - {expr: 'count by (alertname) (ALERTS{alertname="CodeqSchedulesMissed", alertstate="firing"})', eval_time: 138m, exp_samples: []}
+      - {expr: 'count by (alertname) (ALERTS{alertname="CodeqSchedulesMissed", alertstate="firing"})', eval_time: 142m, exp_samples: [{labels: '{alertname="CodeqSchedulesMissed"}', value: 1}]}
+      - {expr: 'count by (alertname) (ALERTS{alertname="CodeqSchedulesMissed", alertstate="firing"})', eval_time: 195m, exp_samples: [{labels: '{alertname="CodeqSchedulesMissed"}', value: 1}]}
+      - {expr: 'count by (alertname) (ALERTS{alertname="CodeqSchedulesMissed", alertstate="firing"})', eval_time: 210m, exp_samples: []}
+
+  - name: the server comes back as another pod, and has counted before its first scrape
+    interval: 1m
+    input_series:
+      - {series: 'codeq_schedule_fires_total{job="codeq", instance="a", outcome="missed"}', values: '7x130'}
+      - {series: 'codeq_schedule_fires_total{job="codeq", instance="b", outcome="missed"}', values: '_x139 3x180'}
+    promql_expr_test:
+      - {expr: 'count by (alertname) (ALERTS{alertname="CodeqSchedulesMissed", alertstate="firing"})', eval_time: 138m, exp_samples: []}
+      - {expr: 'count by (alertname) (ALERTS{alertname="CodeqSchedulesMissed", alertstate="firing"})', eval_time: 142m, exp_samples: [{labels: '{alertname="CodeqSchedulesMissed"}', value: 1}]}
+      - {expr: 'count by (alertname) (ALERTS{alertname="CodeqSchedulesMissed", alertstate="firing"})', eval_time: 195m, exp_samples: [{labels: '{alertname="CodeqSchedulesMissed"}', value: 1}]}
+      - {expr: 'count by (alertname) (ALERTS{alertname="CodeqSchedulesMissed", alertstate="firing"})', eval_time: 210m, exp_samples: []}
+
+  - name: the server comes back under its old name
+    interval: 1m
+    input_series:
+      - {series: 'codeq_schedule_fires_total{job="codeq", instance="a", outcome="missed"}', values: '7x130 _x8 3x180'}
+    promql_expr_test:
+      - {expr: 'count by (alertname) (ALERTS{alertname="CodeqSchedulesMissed", alertstate="firing"})', eval_time: 138m, exp_samples: []}
+      - {expr: 'count by (alertname) (ALERTS{alertname="CodeqSchedulesMissed", alertstate="firing"})', eval_time: 142m, exp_samples: [{labels: '{alertname="CodeqSchedulesMissed"}', value: 1}]}
+      - {expr: 'count by (alertname) (ALERTS{alertname="CodeqSchedulesMissed", alertstate="firing"})', eval_time: 185m, exp_samples: [{labels: '{alertname="CodeqSchedulesMissed"}', value: 1}]}
+      - {expr: 'count by (alertname) (ALERTS{alertname="CodeqSchedulesMissed", alertstate="firing"})', eval_time: 210m, exp_samples: []}
+
+  - name: the server comes back under its old name after three hours, and had counted none before
+    interval: 1m
+    input_series:
+      - {series: 'codeq_schedule_fires_total{job="codeq", instance="a", outcome="enqueued"}', values: '50x20 _x118 1+1x180'}
+      - {series: 'codeq_schedule_fires_total{job="codeq", instance="a", outcome="missed"}', values: '_x139 3x180'}
+    promql_expr_test:
+      - {expr: 'count by (alertname) (ALERTS{alertname="CodeqSchedulesMissed", alertstate="firing"})', eval_time: 138m, exp_samples: []}
+      - {expr: 'count by (alertname) (ALERTS{alertname="CodeqSchedulesMissed", alertstate="firing"})', eval_time: 142m, exp_samples: [{labels: '{alertname="CodeqSchedulesMissed"}', value: 1}]}
+      - {expr: 'count by (alertname) (ALERTS{alertname="CodeqSchedulesMissed", alertstate="firing"})', eval_time: 195m, exp_samples: [{labels: '{alertname="CodeqSchedulesMissed"}', value: 1}]}
+      - {expr: 'count by (alertname) (ALERTS{alertname="CodeqSchedulesMissed", alertstate="firing"})', eval_time: 210m, exp_samples: []}
+
+  - name: one more slot of a node that has missed some long ago
+    interval: 1m
+    input_series:
+      - {series: 'codeq_schedule_fires_total{job="codeq", instance="a", outcome="missed"}', values: '7x138 8x180'}
+    promql_expr_test:
+      - {expr: 'count by (alertname) (ALERTS{alertname="CodeqSchedulesMissed", alertstate="firing"})', eval_time: 138m, exp_samples: []}
+      - {expr: 'count by (alertname) (ALERTS{alertname="CodeqSchedulesMissed", alertstate="firing"})', eval_time: 142m, exp_samples: [{labels: '{alertname="CodeqSchedulesMissed"}', value: 1}]}
+      - {expr: 'count by (alertname) (ALERTS{alertname="CodeqSchedulesMissed", alertstate="firing"})', eval_time: 195m, exp_samples: [{labels: '{alertname="CodeqSchedulesMissed"}', value: 1}]}
+      - {expr: 'count by (alertname) (ALERTS{alertname="CodeqSchedulesMissed", alertstate="firing"})', eval_time: 210m, exp_samples: []}
+
+  - name: the server refuses the task of every slot
+    interval: 1m
+    input_series:
+      - {series: 'codeq_schedule_fires_total{job="codeq", instance="a", outcome="refused"}', values: '_x139 1+1x180'}
+    promql_expr_test:
+      - {expr: 'count by (alertname) (ALERTS{alertname="CodeqSchedulesMissed", alertstate="firing"})', eval_time: 138m, exp_samples: []}
+      - {expr: 'count by (outcome) (ALERTS{alertname="CodeqSchedulesMissed", alertstate="firing"})', eval_time: 142m, exp_samples: [{labels: '{outcome="refused"}', value: 1}]}
+      - {expr: 'count by (outcome) (ALERTS{alertname="CodeqSchedulesMissed", alertstate="firing"})', eval_time: 300m, exp_samples: [{labels: '{outcome="refused"}', value: 1}]}
+
+  - name: old counts, a Prometheus that was away for ten minutes, and slots that are as they should be
+    interval: 1m
+    input_series:
+      - {series: 'codeq_schedule_fires_total{job="codeq", instance="a", outcome="missed"}', values: '7x100 _x10 7x200'}
+      - {series: 'codeq_schedule_fires_total{job="codeq", instance="a", outcome="enqueued"}', values: '_x19 1+1x290'}
+      - {series: 'codeq_schedule_fires_total{job="codeq", instance="a", outcome="skipped_overlap"}', values: '_x19 1+1x290'}
+      - {series: 'codeq_schedule_fires_total{job="codeq", instance="a", outcome="superseded"}', values: '_x19 1x290'}
+    promql_expr_test:
+      - {expr: 'count_over_time(ALERTS{alertname="CodeqSchedulesMissed"}[235m])', eval_time: 300m, exp_samples: []}
+
+  - name: the texts of the alert, and series that a later release may have from the start
+    interval: 1m
+    input_series:
+      - {series: 'codeq_schedule_fires_total{job="codeq", instance="a", outcome="missed"}', values: '0x19 2x60'}
+      - {series: 'codeq_schedule_fires_total{job="codeq", instance="b", outcome="missed"}', values: '0x80'}
+      - {series: 'codeq_schedule_fires_total{job="codeq", instance="b", outcome="refused"}', values: '_x10 0x70'}
+    alert_rule_test:
+      - {eval_time: 18m, alertname: CodeqSchedulesMissed, exp_alerts: []}
+      - eval_time: 22m
+        alertname: CodeqSchedulesMissed
+        exp_alerts:
+          - exp_labels: {severity: warning, job: codeq, outcome: missed}
+            exp_annotations:
+              summary: "A slot of a recurring schedule was missed"
+              description: "It created no task. The history of the schedule has the slot."
+              runbook_url: https://github.com/osvaldoandrade/codeq/blob/main/docs/observability.md#codeqschedulesmissed

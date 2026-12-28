@@ -301,3 +301,15 @@ lint-helm: ## Lint and render the Helm chart with each of its value files (needs
 
 test-helm: $(TOOL_BIN)/kind ## Install, upgrade and move the Helm chart in a kind cluster (needs Docker, helm and kubectl).
 	$(GO) test -tags=$(HELM_TAG) -count=1 -timeout=20m -v ./internal/charttest/ $(HELM_ARGS)
+
+##@ Alert rules
+
+# promtool cannot be installed with "go install", so it comes from the image that
+# the local development stack runs.
+PROMETHEUS_IMAGE = $(shell sed -n 's/^ *image: \(prom\/prometheus:.*\)$$/\1/p' deploy/docker-compose/local-dev/compose.yaml)
+
+.PHONY: test-alerts
+test-alerts: ## Test when each Prometheus alert fires and when it does not (needs Docker).
+	@docker run --rm --network none --entrypoint promtool \
+		--volume "$(CURDIR)/deploy/observability:/rules:ro" \
+		$(PROMETHEUS_IMAGE) test rules /rules/alerting-rules.test.yml
