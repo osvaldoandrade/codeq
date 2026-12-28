@@ -3,6 +3,7 @@ package pebble
 import (
 	"cmp"
 	"context"
+	"errors"
 	"time"
 
 	"github.com/osvaldoandrade/codeq/internal/core/queuetopic"
@@ -123,6 +124,11 @@ func (r *TaskRepository) endLeaseBehind(id string, entry []byte, limits coretask
 	stripe := r.db.lockTask(id)
 	defer stripe.Unlock()
 	t, err := r.db.leasedTask(id)
+	if errors.Is(err, domain.ErrTaskExpired) {
+		// Its retirement takes the entry along with the task and the lease. Until
+		// then the index and the lease table both say that it is in progress.
+		return coretask.Returned{}, nil
+	}
 	if err != nil {
 		return coretask.Returned{}, err
 	}
@@ -133,6 +139,7 @@ func (r *TaskRepository) endLeaseBehind(id string, entry []byte, limits coretask
 	}
 	if until, leased := storedLeaseEnd(t); leased && until > r.now().Unix() {
 		r.leases.restore(t, until)
+		r.db.dropRetiredLease(t)
 		return coretask.Returned{}, nil
 	}
 	metrics.LeaseExpiredTotal.WithLabelValues(metrics.Command(t.Command)).Inc()

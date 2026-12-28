@@ -105,7 +105,8 @@ func (d *DB) inProgressTask(taskID, tenantID string) (*domain.Task, error) {
 
 // leasedTask reads the task id, whose stripe the caller holds, for the end of
 // its lease. It is nil without an error when there is no lease to end: the task
-// is gone, does not decode, is past its deadline or is not in progress.
+// is gone, does not decode or is not in progress. A task that is past its deadline
+// is domain.ErrTaskExpired.
 func (d *DB) leasedTask(id string) (*domain.Task, error) {
 	body, err := d.Get(KeyTask(id))
 	if errors.Is(err, ErrNotFound) {
@@ -119,9 +120,6 @@ func (d *DB) leasedTask(id string) (*domain.Task, error) {
 		return nil, nil
 	}
 	if err := d.checkTaskExpiry(t); err != nil {
-		if errors.Is(err, domain.ErrTaskExpired) {
-			return nil, nil
-		}
 		return nil, err
 	}
 	return t, nil

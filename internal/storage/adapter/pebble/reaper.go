@@ -494,6 +494,7 @@ func (r *Reaper) inspectExpiredLease(id string, now int64) (*domain.Task, leaseA
 	if until, leased := storedLeaseEnd(t); leased && until > now {
 		// The table was behind the task. The lease that counts is the task's.
 		r.db.Leases.restore(t, until)
+		r.db.dropRetiredLease(t)
 		return nil, leaseCleared, nil
 	}
 	return t, leaseRequeue, nil
