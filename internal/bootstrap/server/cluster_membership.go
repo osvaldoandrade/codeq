@@ -52,7 +52,12 @@ func (rt *pebbleRuntime) checkServing() error {
 }
 
 // checkMember returns why this node is no full member of its cluster, or nil.
-func (rt *pebbleRuntime) checkMember() error { return membership.CheckServing(rt.standing()) }
+func (rt *pebbleRuntime) checkMember() error {
+	if asking := rt.asking.Load(); asking != nil {
+		return asking
+	}
+	return membership.CheckServing(rt.standing())
+}
 
 // requireMember answers 503 while the node must not serve requests.
 func requireMember(check func() error) gin.HandlerFunc {
@@ -92,7 +97,13 @@ func (rt *pebbleRuntime) watchStanding() {
 	l := &standingLog{logger: rt.logger, addCommand: rt.addCommand(), said: membership.Voter, before: rt.standing()}
 	rt.background(func(ctx context.Context) (wait func()) {
 		var looks sync.WaitGroup
-		looks.Go(func() { runEvery(ctx, standingInterval, func() { l.look(rt.standing()) }) })
+		looks.Go(func() {
+			runEvery(ctx, standingInterval, func() {
+				if rt.asking.Load() == nil { // findOut writes about it before
+					l.look(rt.standing())
+				}
+			})
+		})
 		return looks.Wait
 	})
 }

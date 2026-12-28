@@ -1,6 +1,7 @@
 package datadir
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 
@@ -11,31 +12,48 @@ import (
 // empty to join a cluster and does not hold the state of that cluster yet.
 var joiningKey = []byte("local/joining")
 
-// Joining reports whether the node that uses these stores still has to get the
-// state of the cluster it joins. While all of them are empty, join decides, and
-// it is remembered: what the node gets later does not show whether it is all.
-// Stores that held something from the start belong to no such node.
-func Joining(stores []*pebbledb.DB, join bool) (bool, error) {
-	was, err := has(stores[0], joiningKey)
-	if err != nil {
-		return false, err
+// Joining reports whether a node still has to get the state of the cluster it joins.
+// first is the first of its stores. While they hold nothing (empty), join decides, and
+// it is remembered: what the node gets later does not show whether it is all. A node
+// that held something before joins nothing.
+func Joining(first *pebbledb.DB, empty, join bool) (bool, error) {
+	was, err := has(first, joiningKey)
+	if err != nil || !empty || was == join {
+		return was, err
 	}
-	for _, db := range stores {
-		if data, err := holdsData(db); err != nil || data {
-			return was, err
-		}
-	}
-	switch {
-	case join && !was:
-		err = stores[0].Set(joiningKey, []byte("true"), pebbledb.Sync)
-	case !join && was:
-		err = Joined(stores[0])
+	if join {
+		err = first.Set(joiningKey, []byte("true"), pebbledb.Sync)
+	} else {
+		err = Joined(first)
 	}
 	if err != nil {
 		return false, fmt.Errorf("mark the data directory of a node that joins: %w", err)
 	}
 	return join, nil
 }
+
+// HoldsTasks reports whether a store holds more than what belongs to the node, and
+// to Raft on it. Without anything of a Raft group that is what the node has stored on
+// its own.
+func HoldsTasks(db *pebbledb.DB) (bool, error) {
+	it, err := db.NewIter(nil)
+	if err != nil {
+		return false, fmt.Errorf("look for tasks in a store: %w", err)
+	}
+	found := it.First()
+	for _, others := range []struct{ start, end []byte }{{localStart, localEnd}, {raftStart, raftEnd}} {
+		if found && bytes.HasPrefix(it.Key(), others.start) {
+			found = it.SeekGE(others.end)
+		}
+	}
+	if err := it.Close(); err != nil {
+		return false, fmt.Errorf("look for tasks in a store: %w", err)
+	}
+	return found, nil
+}
+
+// raftStart and raftEnd enclose what Raft keeps in a store (internal/raft).
+var raftStart, raftEnd = []byte("raft/"), []byte("raft0")
 
 // Joined ends what Joining reports: the stores, of which it gets the first, hold
 // the state of the cluster.

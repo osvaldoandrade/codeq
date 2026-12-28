@@ -377,9 +377,15 @@ func TestARestoredNodeHasToFormTheCluster(t *testing.T) {
 		operated(2)(cfg)
 		cfg.Raft.Bootstrap = false
 	}
+	joining := func(cfg *config.Config) {
+		waiting(cfg)
+		cfg.Raft.Join = []string{c.nodes[1].server.URL}
+	}
 	var restored *raftpkg.RestoredError
-	if err := c.tryStart(c.nodes[0], current, waiting); !errors.As(err, &restored) || !strings.Contains(err.Error(), "raft.bootstrap") {
-		t.Fatalf("a start without raft.bootstrap: %v, want a RestoredError", err)
+	for with, settings := range map[string]func(*config.Config){"without raft.bootstrap": waiting, "with raft.join": joining} {
+		if err := c.tryStart(c.nodes[0], current, settings); !errors.As(err, &restored) || !strings.Contains(err.Error(), "raft.bootstrap") {
+			t.Fatalf("a start %s: %v, want a RestoredError", with, err)
+		}
 	}
 	// It has changed nothing.
 	c.start(c.nodes[0], current, operated(2))

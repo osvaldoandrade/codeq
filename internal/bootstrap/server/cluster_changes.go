@@ -86,10 +86,11 @@ func (g shardGroups) Leadership(group int) membership.Leadership {
 
 // View returns the part of this node in every group.
 func (g shardGroups) View(ctx context.Context) (membership.Node, error) {
+	undecided := g.rt.asking.Load() != nil // before joining, which comes first when it ends
 	h := g.History()
 	node := membership.Node{
 		ID: g.Self(), Cluster: g.rt.member.membership.ID(), Began: h.Began, Losses: h.Losses, Awaited: g.rt.member.history().awaited,
-		Joining: g.rt.joining.Load(), Groups: make([]membership.Group, g.Count()),
+		Undecided: undecided, Joining: g.rt.joining.Load(), Groups: make([]membership.Group, g.Count()),
 	}
 	var asked sync.WaitGroup
 	errs := make([]error, g.Count())
@@ -205,19 +206,4 @@ func (l firstLead) lasts(ctx context.Context) error {
 		err = &membership.LeadLostError{}
 	}
 	return err
-}
-
-// readJoining finds out whether this node still has to get the state of the
-// cluster it joins, before Raft writes anything into its stores.
-func (rt *pebbleRuntime) readJoining() error {
-	stores := make([]*pebbledb.DB, len(rt.dbs))
-	for i, db := range rt.dbs {
-		stores[i] = db.Raw()
-	}
-	joining, err := datadir.Joining(stores, len(rt.cfg.Raft.Join) > 0)
-	if err != nil {
-		return err
-	}
-	rt.joining.Store(joining)
-	return nil
 }

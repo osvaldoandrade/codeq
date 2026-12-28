@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	pebbledb "github.com/cockroachdb/pebble"
 	"github.com/google/uuid"
 
 	"github.com/osvaldoandrade/codeq/internal/application/upgrade"
@@ -73,7 +74,7 @@ func (rt *pebbleRuntime) joinCluster() error {
 		return fmt.Errorf("data directory %s: %w", rt.pc.Path, err)
 	}
 	if rt.cfg.Raft.Enabled {
-		shared, err := recordIsShared(rt.dbs[0])
+		shared, err := inGroup(rt.dbs[0])
 		if err != nil {
 			return err
 		}
@@ -95,15 +96,20 @@ func (rt *pebbleRuntime) joinCluster() error {
 	return nil
 }
 
-// recordIsShared reports whether every member of the Raft group has the cluster
-// record of the first store. The state of a backup is the beginning of a group
-// that opens after this, and every member it gets has the record from there.
-func recordIsShared(first *pebblestore.DB) (bool, error) {
-	marker, _, err := datadir.ReadMarker(first.Raw())
-	if err != nil || marker.Restored != nil {
-		return err == nil, err
-	}
-	return raftpkg.HasState(first.Raw())
+// inGroup reports whether every member of the Raft group has what is in a store. The
+// state of a backup is the beginning of a group that opens after this, and every member
+// it gets has the state from there.
+func inGroup(db *pebblestore.DB) (in bool, err error) {
+	err = db.WhileOpen(func(store *pebbledb.DB) error {
+		marker, _, err := datadir.ReadMarker(store)
+		if err != nil || marker.Restored != nil {
+			in = err == nil
+			return err
+		}
+		in, err = raftpkg.HasState(store)
+		return err
+	})
+	return in, err
 }
 
 // logDataDirectory says when this start has marked a directory that an
@@ -167,6 +173,8 @@ type clusterMember struct {
 	logger     *slog.Logger
 	// known is what this node knows about the history of the cluster.
 	known atomic.Pointer[clusterHistory]
+	// empty says that this node held nothing of a cluster when somebody last looked.
+	empty atomic.Bool
 	// stopped receives the reason when this node cannot stay in its cluster.
 	stopped chan error
 }
@@ -188,10 +196,26 @@ func newClusterMember(cfg *config.Config, clusterID string, gate *clusterversion
 // report is what this node says about itself on GET /version.
 func (m *clusterMember) report() clusterversion.Report {
 	h := m.history()
-	return clusterversion.Report{
+	r := clusterversion.Report{
 		Min: m.build.Min, Max: m.build.Max, Current: m.gate.Version(), Pin: m.pin,
 		ClusterID: m.membership.ID(), NodeID: m.nodeID, Losses: h.Losses, Stayed: h.Stayed,
 	}
+	if m.nodeID != "" {
+		empty := m.holdsNothing()
+		r.Empty = &empty
+	}
+	return r
+}
+
+// holdsNothing reports whether this node holds nothing of a cluster. Once it has
+// something it is never empty again, so the stores are not asked any more.
+func (m *clusterMember) holdsNothing() bool {
+	if m.empty.Load() {
+		if held, err := holdsState(m.stores); held && err == nil {
+			m.empty.Store(false)
+		}
+	}
+	return m.empty.Load()
 }
 
 // logVersion says at startup where the cluster is and whether this node lets
@@ -288,24 +312,25 @@ func earlyFeatures(cfg *config.Config) []clusterversion.Feature {
 }
 
 // askPeers asks the other nodes who they are. The answers have the ID of the node
-// that was asked, or its URL when raft.join names it. One that does not answer in
-// time is left out: when a whole cluster starts, nobody answers yet.
-func (rt *pebbleRuntime) askPeers() map[string]clusterversion.Report {
+// that was asked, or its URL when raft.join names it. silent has the reason for each
+// one that does not answer in time: when a whole cluster starts, nobody does yet.
+func (rt *pebbleRuntime) askPeers() (reports map[string]clusterversion.Report, silent map[string]error) {
 	ctx, cancel := context.WithTimeout(rt.bgCtx, peerCheckTimeout)
 	defer cancel()
 	var (
-		mu      sync.Mutex
-		asked   sync.WaitGroup
-		reports = map[string]clusterversion.Report{}
+		mu    sync.Mutex
+		asked sync.WaitGroup
 	)
+	reports, silent = map[string]clusterversion.Report{}, map[string]error{}
 	ask := func(peer string, question func() (clusterversion.Report, error)) {
 		asked.Go(func() {
 			report, err := question()
-			if err != nil {
-				return
-			}
 			mu.Lock()
 			defer mu.Unlock()
+			if err != nil {
+				silent[peer] = err
+				return
+			}
 			reports[peer] = report
 		})
 	}
@@ -318,7 +343,7 @@ func (rt *pebbleRuntime) askPeers() map[string]clusterversion.Report {
 		ask(addr, func() (clusterversion.Report, error) { return rt.peers.At(ctx, addr) })
 	}
 	asked.Wait()
-	return reports
+	return reports, silent
 }
 
 // checkPeers asks the peers which cluster they belong to, before Raft can
@@ -327,10 +352,10 @@ func (rt *pebbleRuntime) askPeers() map[string]clusterversion.Report {
 func (rt *pebbleRuntime) checkPeers() (peers map[string]clusterversion.Report, err error) {
 	switch own := rt.member.membership.ID(); {
 	case own != "":
-		peers = rt.askPeers()
+		peers, _ = rt.askPeers()
 		return peers, rt.checkCluster(own, peers)
 	case len(rt.cfg.Raft.Join) > 0:
-		peers = rt.askPeers()
+		peers, _ = rt.askPeers()
 		return peers, rt.checkJoin(peers)
 	default:
 		return nil, nil

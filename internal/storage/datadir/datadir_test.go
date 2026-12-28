@@ -387,9 +387,10 @@ func TestANodeThatBeginsEmptyIsJoining(t *testing.T) {
 		defer closeStore(t, store)
 		stores = append(stores, store.DB())
 	}
+	empty := true
 	joining := func(join, want bool) {
 		t.Helper()
-		if got, err := Joining(stores, join); err != nil || got != want {
+		if got, err := Joining(stores[0], empty, join); err != nil || got != want {
 			t.Fatalf("joining = %v, %v, want %v", got, err, want)
 		}
 	}
@@ -399,16 +400,26 @@ func TestANodeThatBeginsEmptyIsJoining(t *testing.T) {
 	if data, err := holdsData(stores[0]); err != nil || data {
 		t.Fatalf("the mark counts as data: %v, %v", data, err)
 	}
-	// The first entry arrives in the last store.
-	if err := stores[1].Set([]byte("raft/log/1"), []byte("x"), pebbledb.Sync); err != nil {
-		t.Fatal(err)
-	}
+	empty = false // the first entry has arrived
 	joining(false, true)
 	joining(true, true)
 	if err := Joined(stores[0]); err != nil {
 		t.Fatal(err)
 	}
 	joining(true, false)
+
+	// What Raft keeps are no tasks.
+	for i, key := range []string{"raft/stable/CurrentTerm", "codeq/tasks/1"} {
+		if err := stores[1].Set([]byte(key), []byte("x"), pebbledb.Sync); err != nil {
+			t.Fatal(err)
+		}
+		if tasks, err := HoldsTasks(stores[1]); err != nil || tasks != (i == 1) {
+			t.Errorf("a store with %s holds tasks: %v, %v", key, tasks, err)
+		}
+	}
+	if tasks, err := HoldsTasks(stores[0]); err != nil || tasks {
+		t.Errorf("a store with the mark of the node holds tasks: %v, %v", tasks, err)
+	}
 }
 
 // earlierRelease runs a release that knows no marker on a directory: it takes

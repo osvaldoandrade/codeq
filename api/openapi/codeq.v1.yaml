@@ -2179,7 +2179,8 @@ paths:
       description: |
         Answers `200` when the node can do its work: its store can be read and,
         in a Raft cluster, it is a member and every shard group knows its leader. So
-        a node that waits to be added is not ready. It answers `503`
+        a node that waits to be added is not ready, and neither is an empty one
+        that still asks the others whether it was a member before. It answers `503`
         otherwise, and while the server shuts down. The answer takes a second at
         most. Use it for readiness probes, and not for liveness probes: a restart
         does not bring back a leader.

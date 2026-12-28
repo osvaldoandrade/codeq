@@ -465,9 +465,17 @@ func (d *DB) bootstrap(rcfg *hraft.Config, files raftFiles) error {
 	if hasState {
 		return nil
 	}
-	peers := d.cfg.PeerAddrs
+	if err := hraft.BootstrapCluster(rcfg, files.logs, files.stable, files.snaps, d.trans, d.cfg.founders()); err != nil {
+		return fmt.Errorf("BootstrapCluster: %w", err)
+	}
+	return nil
+}
+
+// founders is the configuration that a new group begins with.
+func (c Config) founders() hraft.Configuration {
+	peers := c.PeerAddrs
 	if len(peers) == 0 {
-		peers = map[string]string{d.cfg.SelfID: d.cfg.selfAddr()}
+		peers = map[string]string{c.SelfID: c.selfAddr()}
 	}
 	var configuration hraft.Configuration
 	for id, addr := range peers {
@@ -477,8 +485,15 @@ func (d *DB) bootstrap(rcfg *hraft.Config, files raftFiles) error {
 			Address:  hraft.ServerAddress(addr),
 		})
 	}
-	if err := hraft.BootstrapCluster(rcfg, files.logs, files.stable, files.snaps, d.trans, configuration); err != nil {
-		return fmt.Errorf("BootstrapCluster: %w", err)
+	return configuration
+}
+
+// Form begins the group while the node runs, as Config.Bootstrap does when it
+// opens. The node waits (Config.Waiting) and has never held anything of the group,
+// or this fails. It takes part once it has arrived (Arrive).
+func (d *DB) Form() error {
+	if err := d.raft.BootstrapCluster(d.cfg.founders()).Error(); err != nil {
+		return fmt.Errorf("raft: form the group: %w", err)
 	}
 	return nil
 }
