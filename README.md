@@ -1058,6 +1058,16 @@ webhook. They are kept for 90 days unless `audit.retentionSeconds` says
 otherwise. [docs/audit.md](docs/audit.md) has the actions, the filters and what
 leaves no record.
 
+### Web console
+
+With `console.enabled: true` the server has a page for the browser at `/console/`. It
+shows the queues and what holds them up, their tasks with payload, error and attempts,
+the dead letters, the schedules, the topics, the audit trail and the members of a
+cluster. It can do what most of the administrative routes above do, with the token that
+you sign in with. It is off by default and loads nothing from another server.
+[docs/console.md](docs/console.md) describes the views, the scopes they need and how the
+page is kept safe.
+
 For high-throughput producers and workers, use the gRPC streaming API — a
 long-lived bidirectional stream amortizes auth and pipelines acks. The
 [Go SDK](#go-sdk) has a client for each side, and [docs/streams.md](docs/streams.md)
@@ -1344,7 +1354,7 @@ internal/             unexported packages
   readiness/          readiness checks and the draining flag behind /readyz
   repository/         storage contracts consumed by the services
   server/
-    http/             HTTP handlers by resource (tasks, topics, schedules, callbacks, audit, cluster, raftstatus, health)
+    http/             HTTP handlers by resource (tasks, topics, schedules, callbacks, audit, cluster, raftstatus, health) and the web console
     grpc/             producer (:9092) and worker (:9091) stream servers
     middleware/       auth, tracing, rate-limit, tenant extraction
   observability/      Prometheus collectors and OpenTelemetry setup
@@ -1458,6 +1468,9 @@ cluster without downtime, and until when you can go back, is in
 [docs/upgrading.md](docs/upgrading.md). What a worker does in place of the
 queue-ready subscriptions, which v0.9.0 removed, is in
 [docs/worker-subscriptions.md](docs/worker-subscriptions.md).
+
+The web console is in [docs/console.md](docs/console.md): how to turn it on, what it shows
+and what it asks of the server.
 
 What a token may do is in [docs/security/scopes.md](docs/security/scopes.md), and
 how to encrypt the connections in
