@@ -81,6 +81,15 @@ func newChangeFixture(t *testing.T) *changeFixture {
 	return &changeFixture{countFixture: counted, t: t, results: results}
 }
 
+// stopTime makes the clock of the fixture stand still, so that only skew moves it.
+// The store counts in whole seconds: a delay of one second is over when the next one
+// begins, and on a busy machine that is before the test goes on.
+func (f *changeFixture) stopTime() {
+	now := time.Now()
+	f.repo.clock = func() time.Time { return now.Add(f.skew) }
+	f.reaper.now, f.results.clock = f.repo.clock, f.repo.clock
+}
+
 // serve gives the fixture the store db as a server has it, with hint queues that
 // hold hintCap hints.
 func (f *changeFixture) serve(db *DB, hintCap int, clock func() time.Time) {
@@ -484,6 +493,7 @@ func deadLettersOf(cmd domain.Command) domain.Command { return cmd + "-dlq" }
 func testTwoChangesOfATask(t *testing.T, f *changeFixture) {
 	t.Helper()
 	t.Parallel()
+	f.stopTime()
 	for _, from := range taskStates {
 		t.Run(from.name, func(t *testing.T) {
 			// run brings a new task into the state and changes it twice.
