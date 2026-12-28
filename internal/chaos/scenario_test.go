@@ -233,6 +233,11 @@ func (s *scenario) warmUp(ordered bool) error {
 
 // orderQueue makes the queue of commandOrdered an ordered one and starts the
 // producers that rely on its order. From then on the checker holds the queue to it.
+//
+// The topic is in the first shard, and a node that leads another shard hears of it up to
+// 0.2 s later. With several shards one node leads them all here. Only an election without
+// a fault in this very moment can let another leader deliver the first tasks as if the
+// queue had no order: I12, right at the start of a run.
 func (s *scenario) orderQueue() error {
 	if err := s.api.CreateOrderedTopic(startTimeout); err != nil {
 		return err
