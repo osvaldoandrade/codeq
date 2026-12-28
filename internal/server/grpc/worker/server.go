@@ -775,9 +775,9 @@ func (s *Server) heartbeat(ctx context.Context, sess *streamSession, req *worker
 	if err = s.confirmed(ctx, err); err != nil {
 		return nil, err
 	}
-	return &workerv1.ServerEvent{Event: &workerv1.ServerEvent_HeartbeatAck{
-		HeartbeatAck: &workerv1.HeartbeatAck{TaskId: req.TaskId, Ok: true, CancelRequested: extended.CancelRequested},
-	}}, nil
+	return &workerv1.ServerEvent{Event: &workerv1.ServerEvent_HeartbeatAck{HeartbeatAck: &workerv1.HeartbeatAck{
+		TaskId: req.TaskId, Ok: true, CancelRequested: extended.CancelRequested, LeaseUntil: leaseEnd(extended.LeaseUntil),
+	}}}, nil
 }
 
 // progress stores how far a task is. The lease stays as it is.
@@ -936,8 +936,7 @@ func (s *streamSession) offer(ev *workerv1.ServerEvent) {
 	}
 }
 
-// leaseEnd returns the time in the LeaseUntil of a task, a coretask.LeaseText, and nil
-// for a task without a lease.
+// leaseEnd returns the time of a coretask.LeaseText, and nil when there is no lease.
 func leaseEnd(text string) *timestamppb.Timestamp {
 	until, err := time.Parse(time.RFC3339, text)
 	if err != nil {

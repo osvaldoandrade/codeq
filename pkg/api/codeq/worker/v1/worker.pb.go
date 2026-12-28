@@ -1833,10 +1833,13 @@ type HeartbeatAck struct {
 	Ok     bool                   `protobuf:"varint,2,opt,name=ok,proto3" json:"ok,omitempty"`
 	// cancel_requested reports that somebody has asked to cancel the task, as
 	// TaskCancel does. The lease is extended all the same.
-	CancelRequested bool     `protobuf:"varint,5,opt,name=cancel_requested,json=cancelRequested,proto3" json:"cancel_requested,omitempty"`
-	Refusal         *Refusal `protobuf:"bytes,15,opt,name=refusal,proto3" json:"refusal,omitempty"` // see ResultAck
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	CancelRequested bool `protobuf:"varint,5,opt,name=cancel_requested,json=cancelRequested,proto3" json:"cancel_requested,omitempty"`
+	// lease_until is when the lease ends now. It never passes expires_at of the task,
+	// whatever extend_seconds asks for.
+	LeaseUntil    *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=lease_until,json=leaseUntil,proto3" json:"lease_until,omitempty"`
+	Refusal       *Refusal               `protobuf:"bytes,15,opt,name=refusal,proto3" json:"refusal,omitempty"` // see ResultAck
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *HeartbeatAck) Reset() {
@@ -1888,6 +1891,13 @@ func (x *HeartbeatAck) GetCancelRequested() bool {
 		return x.CancelRequested
 	}
 	return false
+}
+
+func (x *HeartbeatAck) GetLeaseUntil() *timestamppb.Timestamp {
+	if x != nil {
+		return x.LeaseUntil
+	}
+	return nil
 }
 
 func (x *HeartbeatAck) GetRefusal() *Refusal {
@@ -2542,11 +2552,13 @@ const file_codeq_worker_v1_worker_proto_rawDesc = "" +
 	"\x02ok\x18\x02 \x01(\bR\x02ok\x122\n" +
 	"\arefusal\x18\x0f \x01(\v2\x18.codeq.worker.v1.RefusalR\arefusalJ\x04\b\x03\x10\x04J\x04\b\x04\x10\x05\"@\n" +
 	"\x0eResultAckBatch\x12.\n" +
-	"\x04acks\x18\x01 \x03(\v2\x1a.codeq.worker.v1.ResultAckR\x04acks\"\xa2\x01\n" +
+	"\x04acks\x18\x01 \x03(\v2\x1a.codeq.worker.v1.ResultAckR\x04acks\"\xdf\x01\n" +
 	"\fHeartbeatAck\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x0e\n" +
 	"\x02ok\x18\x02 \x01(\bR\x02ok\x12)\n" +
-	"\x10cancel_requested\x18\x05 \x01(\bR\x0fcancelRequested\x122\n" +
+	"\x10cancel_requested\x18\x05 \x01(\bR\x0fcancelRequested\x12;\n" +
+	"\vlease_until\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"leaseUntil\x122\n" +
 	"\arefusal\x18\x0f \x01(\v2\x18.codeq.worker.v1.RefusalR\arefusalJ\x04\b\x03\x10\x04J\x04\b\x04\x10\x05\"\x95\x01\n" +
 	"\vProgressAck\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x0e\n" +
@@ -2672,19 +2684,20 @@ var file_codeq_worker_v1_worker_proto_depIdxs = []int32{
 	13, // 35: codeq.worker.v1.ReadyRefused.refusal:type_name -> codeq.worker.v1.Refusal
 	13, // 36: codeq.worker.v1.ResultAck.refusal:type_name -> codeq.worker.v1.Refusal
 	18, // 37: codeq.worker.v1.ResultAckBatch.acks:type_name -> codeq.worker.v1.ResultAck
-	13, // 38: codeq.worker.v1.HeartbeatAck.refusal:type_name -> codeq.worker.v1.Refusal
-	13, // 39: codeq.worker.v1.ProgressAck.refusal:type_name -> codeq.worker.v1.Refusal
-	13, // 40: codeq.worker.v1.NackAck.refusal:type_name -> codeq.worker.v1.Refusal
-	13, // 41: codeq.worker.v1.DeferAck.refusal:type_name -> codeq.worker.v1.Refusal
-	13, // 42: codeq.worker.v1.AbandonAck.refusal:type_name -> codeq.worker.v1.Refusal
-	13, // 43: codeq.worker.v1.ServerError.refusal:type_name -> codeq.worker.v1.Refusal
-	0,  // 44: codeq.worker.v1.WorkerStream.Stream:input_type -> codeq.worker.v1.WorkerEvent
-	1,  // 45: codeq.worker.v1.WorkerStream.Stream:output_type -> codeq.worker.v1.ServerEvent
-	45, // [45:46] is the sub-list for method output_type
-	44, // [44:45] is the sub-list for method input_type
-	44, // [44:44] is the sub-list for extension type_name
-	44, // [44:44] is the sub-list for extension extendee
-	0,  // [0:44] is the sub-list for field type_name
+	29, // 38: codeq.worker.v1.HeartbeatAck.lease_until:type_name -> google.protobuf.Timestamp
+	13, // 39: codeq.worker.v1.HeartbeatAck.refusal:type_name -> codeq.worker.v1.Refusal
+	13, // 40: codeq.worker.v1.ProgressAck.refusal:type_name -> codeq.worker.v1.Refusal
+	13, // 41: codeq.worker.v1.NackAck.refusal:type_name -> codeq.worker.v1.Refusal
+	13, // 42: codeq.worker.v1.DeferAck.refusal:type_name -> codeq.worker.v1.Refusal
+	13, // 43: codeq.worker.v1.AbandonAck.refusal:type_name -> codeq.worker.v1.Refusal
+	13, // 44: codeq.worker.v1.ServerError.refusal:type_name -> codeq.worker.v1.Refusal
+	0,  // 45: codeq.worker.v1.WorkerStream.Stream:input_type -> codeq.worker.v1.WorkerEvent
+	1,  // 46: codeq.worker.v1.WorkerStream.Stream:output_type -> codeq.worker.v1.ServerEvent
+	46, // [46:47] is the sub-list for method output_type
+	45, // [45:46] is the sub-list for method input_type
+	45, // [45:45] is the sub-list for extension type_name
+	45, // [45:45] is the sub-list for extension extendee
+	0,  // [0:45] is the sub-list for field type_name
 }
 
 func init() { file_codeq_worker_v1_worker_proto_init() }

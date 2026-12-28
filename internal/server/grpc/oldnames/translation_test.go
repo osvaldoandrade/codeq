@@ -124,7 +124,7 @@ func otherWorkerEvents() map[*workerv1.ServerEvent]*workerpb.ServerEvent {
 		{Event: &workerv1.ServerEvent_ResultAck{ResultAck: &workerv1.ResultAck{TaskId: task, Ok: true}}}: {
 			Event: &workerpb.ServerEvent_ResultAck{ResultAck: &workerpb.ResultAck{TaskId: task, Ok: true}},
 		},
-		{Event: &workerv1.ServerEvent_HeartbeatAck{HeartbeatAck: &workerv1.HeartbeatAck{TaskId: task, Ok: true, CancelRequested: true}}}: {
+		{Event: &workerv1.ServerEvent_HeartbeatAck{HeartbeatAck: &workerv1.HeartbeatAck{TaskId: task, Ok: true, CancelRequested: true, LeaseUntil: assigned.GetLeaseUntil()}}}: {
 			Event: &workerpb.ServerEvent_HeartbeatAck{HeartbeatAck: &workerpb.HeartbeatAck{TaskId: task, Ok: true, CancelRequested: true}},
 		},
 		{Event: &workerv1.ServerEvent_NackAck{NackAck: &workerv1.NackAck{TaskId: task, Ok: true, AppliedDelaySeconds: 3, Status: "requeued"}}}: {

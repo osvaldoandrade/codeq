@@ -71,7 +71,8 @@ the tasks:
 2. It sends a `Ready` for each task that it has room for. The server keeps a `Ready`
    until it has a task for it, so the worker sends it once and waits.
 3. While it works it sends a `Heartbeat` for each task, well before the lease ends. The
-   lease lasts from `claimed_at` to `lease_until` of the task.
+   lease lasts from `claimed_at` to `lease_until` of the task, and the ack of the
+   `Heartbeat` says when it ends from then on.
 4. It ends the task with `Result`, `Nack`, `Defer` or `Abandon`. The outcome is stored
    when the ack says `ok`. Then it sends the next `Ready`.
 

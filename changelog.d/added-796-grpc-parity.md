@@ -1,7 +1,8 @@
 - A worker and a producer can do on their gRPC stream what they can do over HTTP, with the
   names of v1. A worker reports the progress of a task, and gets the last one with the
-  task and the time of its claim. A producer cancels a task. A refusal says how long to
-  wait when the reason passes by itself
+  task and the time of its claim. The answer to a heartbeat has the new end of the lease.
+  A producer cancels a task. A refusal says how long to wait when the reason passes by
+  itself
   ([the streams](https://github.com/osvaldoandrade/codeq/blob/main/docs/streams.md),
   [#796](https://github.com/osvaldoandrade/codeq/issues/796)).
 - In a Raft cluster a node that leads no shard ends a stream of v1 with the code

@@ -60,8 +60,9 @@ func (s *bindingSuite) producerV1(ctx context.Context, token string) producerv1.
 }
 
 // TestTheStreamsSayWhenALeaseEnds: at the time that the task shows over HTTP, which v1
-// has as a time and the old name as the text itself. The lease of a task with a deadline
-// is the one that does not end at a whole second.
+// has as a time and the old name as the text itself. The ack of a heartbeat has the new
+// end. The lease of a task with a deadline does not pass it, and is the one that does not
+// end at a whole second.
 func TestTheStreamsSayWhenALeaseEnds(t *testing.T) {
 	s := newBindingSuite(t, true)
 	ctx, stop := context.WithTimeout(context.Background(), time.Minute)
@@ -72,9 +73,15 @@ func TestTheStreamsSayWhenALeaseEnds(t *testing.T) {
 		s.accountedTask(command, body)
 		s.accountedTask(command, body)
 		ready := &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{Commands: []string{command}, LeaseSeconds: 60}}}
-		task := answerTo(t, s.workerV1(ctx, staticWorkerTok), ready).GetTask().GetTask()
+		worker := s.workerV1(ctx, staticWorkerTok)
+		task := answerTo(t, worker, ready).GetTask().GetTask()
 		if got, want := task.GetLeaseUntil().AsTime().Format(time.RFC3339Nano), s.read(task.GetId())["leaseUntil"]; got != want {
 			t.Errorf("%s: the lease ends at %v on the stream and at %v over HTTP", command, got, want)
+		}
+		beat := &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Heartbeat{Heartbeat: &workerv1.Heartbeat{TaskId: task.GetId(), ExtendSeconds: 7200}}}
+		extended := answerTo(t, worker, beat).GetHeartbeatAck().GetLeaseUntil().AsTime()
+		if got, want := extended.Format(time.RFC3339Nano), s.read(task.GetId())["leaseUntil"]; got != want || !extended.After(task.GetLeaseUntil().AsTime()) {
+			t.Errorf("%s: a heartbeat extends the lease from %v to %v on the stream and to %v over HTTP", command, task.GetLeaseUntil().AsTime(), got, want)
 		}
 		before, err := s.streamClaim(staticWorkerTok, command)
 		if err != nil {

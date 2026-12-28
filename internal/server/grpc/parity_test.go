@@ -117,7 +117,7 @@ func TestTheMessagesHaveTheFieldsOfTheHTTPAPI(t *testing.T) {
 			"workerId":  "the HTTP API ignores it",
 		}},
 		{schema: "Heartbeat", message: &workerv1.Heartbeat{}},
-		{schema: "LeaseKept", message: &workerv1.HeartbeatAck{}},
+		{schema: "LeaseExtended", message: &workerv1.HeartbeatAck{}},
 		{schema: "ReportProgress", message: &workerv1.Progress{}, renamed: map[string]string{"progress": "value"}},
 		{schema: "LeaseKept", message: &workerv1.ProgressAck{}},
 		{schema: "Nack", message: &workerv1.Nack{}},

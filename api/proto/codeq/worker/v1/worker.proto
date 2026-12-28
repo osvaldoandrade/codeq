@@ -354,6 +354,9 @@ message HeartbeatAck {
   // cancel_requested reports that somebody has asked to cancel the task, as
   // TaskCancel does. The lease is extended all the same.
   bool cancel_requested = 5;
+  // lease_until is when the lease ends now. It never passes expires_at of the task,
+  // whatever extend_seconds asks for.
+  google.protobuf.Timestamp lease_until = 6;
   Refusal refusal = 15; // see ResultAck
 }
 
