@@ -118,8 +118,9 @@ func TestOneNodeLeadsEveryShardAfterAFailover(t *testing.T) {
 	}
 }
 
-// A claim that waits on a node goes along when the node hands over its last shard.
-// The new leader answers it, in the time that is left of its wait.
+// A claim that waits on a node, for one task or for a batch, goes along when the node
+// hands over its last shard. The new leader answers it, in the time that is left of its
+// wait.
 func TestAWaitingClaimFollowsItsShards(t *testing.T) {
 	c := startGatheringCluster(t, nil)
 	first := c.waitLeaderOfAll(gatherTimeout)
@@ -127,8 +128,12 @@ func TestAWaitingClaimFollowsItsShards(t *testing.T) {
 
 	before := claimAttempts(t)
 	const patience = 5
-	answer, nothing := make(chan fwdResp, 1), make(chan time.Duration, 1)
+	const batchCommand = "FOR_THE_BATCH"
+	answer, batch, nothing := make(chan fwdResp, 1), make(chan fwdResp, 1), make(chan time.Duration, 1)
 	go func() { answer <- c.claim(first, fwdToken, 30) }()
+	go func() {
+		batch <- c.call(first, http.MethodPost, pathClaim+"/batch", fwdToken, map[string]any{keyCommands: []string{batchCommand}, "count": 5, "waitSeconds": 30}, nil)
+	}()
 	go func() {
 		began := time.Now()
 		r := c.call(first, http.MethodPost, pathClaim, fwdToken, map[string]any{keyCommands: []string{"NOBODY_SENDS_THIS"}, "waitSeconds": patience}, nil)
@@ -137,16 +142,21 @@ func TestAWaitingClaimFollowsItsShards(t *testing.T) {
 		}
 		nothing <- time.Since(began)
 	}()
-	waitForIdleClaims(t, before, 2)
+	waitForIdleClaims(t, before, 3)
 
 	c.lead(0, next)
 	c.waitTogether(next)
 	created := time.Now()
-	id := c.create(next, fwdToken, fwdCommand)
+	id, inBatch := c.create(next, fwdToken, fwdCommand), c.create(next, fwdToken, batchCommand)
 	r := <-answer
 	c.expect(r, http.StatusOK, "", "the claim that waited")
 	if r.body[keyID] != id {
 		t.Fatalf("claimed %v, want %s", r.body[keyID], id)
+	}
+	r = <-batch
+	c.expect(r, http.StatusOK, "", "the batch claim that waited")
+	if tasks, _ := r.body["tasks"].([]any); len(tasks) != 1 || tasks[0].(map[string]any)[keyID] != inBatch {
+		t.Fatalf("the batch has %v, want %s", r.body["tasks"], inBatch)
 	}
 	// Without the new leader the claim would look again only after wakeupFallback.
 	if took := time.Since(created); took > wakeupFallback/2 {
