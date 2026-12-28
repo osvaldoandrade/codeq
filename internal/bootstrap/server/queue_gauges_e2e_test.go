@@ -25,6 +25,9 @@ type queueState struct {
 	paused                          bool
 }
 
+// queueGaugeNames are the metrics that these tests read from a node.
+var queueGaugeNames = []string{"codeq_queue_tasks", "codeq_queue_oldest_ready_age_seconds", "codeq_queue_paused", "codeq_queue_depth"}
+
 // scraped is one scrape of each of some nodes.
 type scraped []metric.Samples
 
@@ -32,7 +35,7 @@ func scrapeAll(t *testing.T, nodes ...finishedClient) scraped {
 	t.Helper()
 	var all scraped
 	for _, n := range nodes {
-		all = append(all, metric.Scrape(t, strings.TrimSuffix(n.url, "/v1/codeq")))
+		all = append(all, metric.Scrape(t, strings.TrimSuffix(n.url, "/v1/codeq"), queueGaugeNames...))
 	}
 	return all
 }
@@ -286,7 +289,7 @@ func TestTheQueueGaugesFollowTheLeaders(t *testing.T) {
 	})
 	alone := scrapeAll(t, c)
 	for series := range alone[0] {
-		for _, gauge := range []string{"codeq_queue_tasks", "codeq_queue_oldest_ready_age_seconds", "codeq_queue_paused", "codeq_queue_depth"} {
+		for _, gauge := range queueGaugeNames {
 			if strings.HasPrefix(series, gauge+"{") {
 				t.Errorf("a node that leads nothing reports %s", series)
 			}

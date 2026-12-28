@@ -32,12 +32,15 @@ func TestSeriesAreFoundByTheirLabels(t *testing.T) {
 	server := httptest.NewServer(promhttp.Handler())
 	defer server.Close()
 
-	if one := Process(t, "metric_test_runs"); len(one) != 1 {
-		t.Errorf("one metric with one series reads as %v", one)
+	for from, one := range map[string]Samples{"process": Process(t, "metric_test_runs"), "server": Scrape(t, server.URL, "metric_test_runs")} {
+		if len(one) != 1 {
+			t.Errorf("%s: one metric with one series reads as %v", from, one)
+		}
 	}
+	some := []string{"metric_test_tasks", "metric_test_seconds", "metric_test_runs"}
 	for from, s := range map[string]Samples{
-		"process": Process(t), "server": Scrape(t, server.URL),
-		"some metrics": Process(t, "metric_test_tasks", "metric_test_seconds", "metric_test_runs"),
+		"process": Process(t), "some of the process": Process(t, some...),
+		"server": Scrape(t, server.URL), "some of the server": Scrape(t, server.URL, some...),
 	} {
 		for _, tc := range []struct {
 			want              map[string]string
