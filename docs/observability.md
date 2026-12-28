@@ -105,8 +105,16 @@ for it. When one of these three goes on, the log says why.
 
 The keys go slowly, so that creates and claims do not notice it. Every ten minutes the
 leader of a shard begins to go through all its keys, and it looks at 1,000 of them a
-second at most: a million take about 17 minutes. When creates add more than 500 keys a
-second it looks at two for each new one, so the store does not grow for ever.
+second at most: a million take 17 minutes or more. When creates add more than 500 keys
+a second it looks at two for each new one, so that they do not pile up.
+
+What a shard can remove has a limit. The retention reads every finished task once more,
+and it works for 10 seconds in every 30. That is enough for about 14,000 tasks a second
+while they are in memory, and for about 2,500 when they come from a disk that takes
+110 µs for a read. A shard that finishes more than that for days grows without end.
+More memory helps, and so does a shorter retention with which the tasks fit into it.
+More shards help too, but their number is
+[chosen before the first start](upgrading.md#the-data-directory).
 
 ## Raft
 
