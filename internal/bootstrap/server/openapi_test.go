@@ -263,6 +263,7 @@ func TestOpenAPIHasTheFieldsOfTheTypes(t *testing.T) {
 		"ScheduleSpec":        schedule.Spec{},
 		"CatchUp":             schedule.CatchUp{},
 		"Schedule":            schedule.Schedule{},
+		"Schedules":           schedule.Page{},
 		"ScheduleRun":         schedule.Run{},
 		"AuditPage":           audit.Page{},
 		"AuditRecord":         audit.Record{},

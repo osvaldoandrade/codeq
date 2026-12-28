@@ -1548,18 +1548,36 @@ paths:
       tags: [schedules]
       summary: List the schedules
       description: |
-        Returns every schedule of the tenant in one answer, ordered by name and
-        without `recentRuns`. It needs the scope `codeq:schedules:manage`.
+        Returns the schedules of the tenant, ordered by name and without
+        `recentRuns`: one page of them when the request has a `limit` or a
+        `cursor`, and all of them when it has neither. It needs the scope
+        `codeq:schedules:manage`.
+
+        Send the `nextCursor` of a page as `cursor` to get the next one, until a
+        page has none. A schedule that is there all the time is on exactly one
+        page, also when others are created and deleted meanwhile.
       security:
         - producer: ['codeq:schedules:manage']
         - producer: ['codeq:admin']
+      parameters:
+        - name: limit
+          in: query
+          description: |
+            The largest number of schedules on the page. A request with a `cursor`
+            and no `limit` gets at most 100.
+          schema: {type: integer, minimum: 1, maximum: 500}
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the page before.
+          schema: {type: string}
       responses:
         '200':
-          description: The schedules.
+          description: All schedules, or one page of them.
           headers: {X-Request-Id: {$ref: '#/components/headers/X-Request-Id'}}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Schedules'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '500': {$ref: '#/components/responses/Internal'}
@@ -4663,6 +4681,11 @@ components:
         schedules:
           type: array
           items: {$ref: '#/components/schemas/Schedule'}
+        nextCursor:
+          description: |
+            The `cursor` for the next page. The last page has none, and neither has
+            an answer with all schedules.
+          type: string
 
     # ----------------------------------------------------------------- audit
 

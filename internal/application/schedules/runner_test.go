@@ -44,7 +44,11 @@ func (m *memStore) RecordRun(_ context.Context, _ string, run schedule.Run) erro
 	return nil
 }
 func (m *memStore) List(context.Context, string) ([]schedule.Schedule, error) { return nil, nil }
-func (m *memStore) Delete(context.Context, string, string) error              { return nil }
+
+func (m *memStore) ListPage(context.Context, string, int, string) (schedule.Page, error) {
+	return schedule.Page{Schedules: []schedule.Schedule{m.sc}}, nil
+}
+func (m *memStore) Delete(context.Context, string, string) error { return nil }
 
 func (m *memStore) Due(_ context.Context, now time.Time) ([]schedule.Schedule, error) {
 	m.mu.Lock()

@@ -43,6 +43,18 @@ func Only(rawQuery string, names ...string) (url.Values, error) {
 	return params, nil
 }
 
+// Known returns the parameters in names for a route that has always ignored the rest
+// of its query and goes on doing so, whether or not that rest decodes. It is as strict
+// about the ones in names as Only.
+func Known(rawQuery string, names ...string) (url.Values, error) {
+	known := slices.DeleteFunc(strings.Split(rawQuery, "&"), func(part string) bool {
+		name, _, _ := strings.Cut(part, "=")
+		name, err := url.QueryUnescape(name)
+		return err != nil || !slices.Contains(names, name)
+	})
+	return Only(strings.Join(known, "&"), names...)
+}
+
 // PageLimit returns the limit that a request sets for its page, and 0 when it sets
 // none. Which limits are allowed is for the use case to say.
 func PageLimit(params url.Values) (int, error) {

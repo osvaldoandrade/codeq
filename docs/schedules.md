@@ -18,7 +18,7 @@ too ([scopes](security/scopes.md)). The tenant comes from the token.
 |---|---|
 | `PUT /v1/codeq/admin/schedules/{name}` | Create (`201`), replace or confirm (`200`) a schedule |
 | `GET /v1/codeq/admin/schedules/{name}` | One schedule, with its history |
-| `GET /v1/codeq/admin/schedules` | Every schedule of the tenant by name, without the histories |
+| `GET /v1/codeq/admin/schedules` | Every schedule of the tenant, or [a page of them](#list-the-schedules) |
 | `POST /v1/codeq/admin/schedules/{name}/run` | Create one task now (`202` with the task) |
 | `DELETE /v1/codeq/admin/schedules/{name}` | Delete; also `204` when there is none |
 
@@ -143,6 +143,24 @@ before you repeat it: in `recentRuns`, and after `outcome_unknown` among the tas
 of the command too, because the history only has runs whose task is known to
 exist.
 
+## List the schedules
+
+`GET /v1/codeq/admin/schedules` answers every schedule of the tenant in the order of
+their names, without the histories: `{"schedules":[…]}`.
+
+With `limit` or `cursor` it answers one page, `{"schedules":[…],"nextCursor":"…"}`:
+
+```bash
+curl 'http://localhost:8080/v1/codeq/admin/schedules?limit=50' \
+  -H 'Authorization: Bearer <admin-token>'
+```
+
+Pass `cursor=<nextCursor>` to get the next page until `nextCursor` is absent. A page
+has at most `limit` schedules: 1 to 500, and 100 when a request has only a `cursor`.
+A schedule that is there all the time is on exactly one page, also when others are
+created and deleted meanwhile. What the listing of a follower can miss is the same
+as for the [topics](../README.md#list-the-topics).
+
 ## History
 
 `recentRuns` has the last ten entries, the latest first. It is absent until there
@@ -200,6 +218,11 @@ A node of v0.7.0 knows neither the outcome `refused` nor `error`. Until the clus
 version is 3, which needs v0.8.0 on every node, a refused slot is in the history as
 `missed`, and no entry has an `error`. This is the feature `schedule-reasons`. The
 log and the metric say `refused` before that.
+
+A node of a release before v0.9.0 has no pages. It ignores `limit` and `cursor` and
+answers every schedule, without a `nextCursor`. A client that goes on until there is
+no `nextCursor` still gets them all, but some of them twice when one node answers
+with a page and an older one with the whole list.
 
 ## Metrics
 

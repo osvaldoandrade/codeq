@@ -45,6 +45,26 @@ func TestRefusesWhatWouldBeMisread(t *testing.T) {
 	}
 }
 
+func TestKnownIgnoresTheRestOfTheQuery(t *testing.T) {
+	t.Parallel()
+	for _, rest := range []string{"", "tag=a", "tag=a&tag=b", "Limit=8", "tag", "tag=%zz", "%zz=8", "tag=a;limit=8", "limit;cursor=a"} {
+		for query, want := range map[string]string{rest: "", rest + "&limit=7": "limit=7", "%6Cimit=7&" + rest + "&cursor=a%2Bb": "cursor=a%2Bb&limit=7"} {
+			if params, err := Known(query, Limit, Cursor); err != nil || params.Encode() != want {
+				t.Errorf("%q: %v, %v; want %s", query, params, err, want)
+			}
+		}
+	}
+	for query, message := range map[string]string{
+		"tag=a&cursor=a&cursor=b": "'cursor' is given more than once",
+		"cursor=a&%63ursor=b":     "'cursor' is given more than once",
+		"tag=a&cursor=%zz":        "invalid query string (percent-encode the values)",
+		"limit=7;cursor=a":        "invalid query string (percent-encode the values)",
+	} {
+		_, err := Known(query, Limit, Cursor)
+		expectRefusal(t, query, err, message)
+	}
+}
+
 func expectRefusal(t *testing.T, query string, err error, message string) {
 	t.Helper()
 	if refused, ok := errors.AsType[*domain.Error](err); !ok || refused.Code != domain.ErrInvalidRequest.Code || refused.Message != message {

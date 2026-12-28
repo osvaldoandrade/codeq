@@ -220,7 +220,11 @@ func (s *bindingSuite) routeRefusals(tasks contractTasks) map[string][]refusal {
 		"GET /v1/codeq/admin/schedules/:name": {
 			{name: "unknown schedule", path: schedules + "/none", token: admin, code: domain.ErrNotFound},
 		},
-		"GET /v1/codeq/admin/schedules":          {{name: "no administrator", path: schedules, token: producer, code: domain.ErrForbidden}},
+		"GET /v1/codeq/admin/schedules": {
+			{name: "limit out of range", path: schedules + "?limit=501", token: admin, code: domain.ErrInvalidRequest},
+			{name: "malformed cursor", path: schedules + "?cursor=x", token: admin, code: domain.ErrInvalidRequest},
+			{name: "no administrator", path: schedules, token: producer, code: domain.ErrForbidden},
+		},
 		"DELETE /v1/codeq/admin/schedules/:name": {{name: "invalid name", path: schedules + "/Not_A_Label", token: admin, code: domain.ErrValidationFailed}},
 		"POST /v1/codeq/admin/schedules/:name/run": {
 			{name: "unknown schedule", path: schedules + "/none/run", token: admin, code: domain.ErrNotFound},

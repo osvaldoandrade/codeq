@@ -62,10 +62,12 @@ const (
 	// confOwn is a command only tenant B creates tasks for.
 	confOwn = "conf-own"
 
-	// Tenant A has two topics, so its listing has a second page.
-	confTopic      = "conf-topic"
-	confOtherTopic = "conf-topic-2"
-	confSchedule   = "conf-schedule"
+	// Tenant A has two topics and two schedules, so its listings have a second
+	// page.
+	confTopic         = "conf-topic"
+	confOtherTopic    = "conf-topic-2"
+	confSchedule      = "conf-schedule"
+	confOtherSchedule = "conf-schedule-2"
 	// Keys and the task ID tenant A chose. Tenant B uses the same ones.
 	confKey         = "conf-key"
 	confStreamKey   = "conf-stream-key"
@@ -162,8 +164,9 @@ func newIsolationWorld(t *testing.T) *isolationWorld {
 	for _, name := range []string{confTopic, confOtherTopic} {
 		w.expect(w.call(http.MethodPut, topicPath(name), w.adminA, topicBody(20)), http.StatusCreated, "", "topic of tenant A")
 	}
-	schedule := w.call(http.MethodPut, pathAdmin+"/schedules/"+confSchedule, w.adminA, scheduleBody("of-tenant-a"))
-	w.expect(schedule, http.StatusCreated, "", "schedule of tenant A")
+	for _, name := range []string{confSchedule, confOtherSchedule} {
+		w.expect(w.call(http.MethodPut, schedulePath(name), w.adminA, scheduleBody("of-tenant-a")), http.StatusCreated, "", "schedule of tenant A")
+	}
 
 	w.baseline = w.snapshot()
 	for name, view := range w.baseline {
@@ -884,9 +887,13 @@ func (w *isolationWorld) sameAsTenantC(method, path string, body any) apiResult 
 }
 
 func (w *isolationWorld) listSchedulesCase() {
-	if got := w.sameAsTenantC(http.MethodGet, pathAdmin+"/schedules", nil); got.raw != `{"schedules":[]}` {
-		w.t.Fatalf("schedule list of tenant B: %s", got.raw)
+	listing := pathAdmin + "/schedules"
+	for _, path := range []string{listing, listing + "?limit=1"} {
+		if got := w.sameAsTenantC(http.MethodGet, path, nil); got.raw != `{"schedules":[]}` {
+			w.t.Fatalf("%s of tenant B: %s", path, got.raw)
+		}
 	}
+	w.expectNoCursor(listing + "?")
 }
 
 // ----------------------------------------------------------------- queues
