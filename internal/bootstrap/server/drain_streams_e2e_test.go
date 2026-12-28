@@ -9,10 +9,13 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
 	"github.com/osvaldoandrade/codeq/internal/testutil/wait"
+	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/config"
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 	"github.com/osvaldoandrade/codeq/pkg/producerclient"
@@ -178,5 +181,63 @@ func TestAStopEndsInTime(t *testing.T) {
 			}
 			<-answered
 		})
+	}
+}
+
+// TestAWorkerThatDoesNotKnowDrain, as one with a client from before v0.8.0, does not close
+// its stream and says nothing while it works. The node waits for its result all the same,
+// and ends the stream after that.
+func TestAWorkerThatDoesNotKnowDrain(t *testing.T) {
+	cfg := newTopicPebbleConfig(t, t.TempDir())
+	withBothStreams(t)(cfg)
+	app, err := NewApplication(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait.Listening(t, cfg.WorkerStreamAddr)
+	conn, err := grpc.NewClient(cfg.WorkerStreamAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	stream, err := workerpb.NewWorkerStreamClient(conn).Stream(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	say := func(ev *workerpb.WorkerEvent) {
+		t.Helper()
+		if err := stream.Send(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hear := func(what string, heard func(*workerpb.ServerEvent) bool) *workerpb.ServerEvent {
+		t.Helper()
+		ev, err := stream.Recv()
+		if err != nil || !heard(ev) {
+			t.Fatalf("the worker got %v, %v; want %s", ev, err, what)
+		}
+		return ev
+	}
+	say(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Hello{Hello: &workerpb.Hello{Token: fwdToken}}})
+	hear("HelloAck", func(ev *workerpb.ServerEvent) bool { return ev.GetHelloAck() != nil })
+	node := &versionNode{app: app}
+	if _, err := connectProducer(t, node).Produce(t.Context(), producerclient.CreateRequest{Command: "RENDER", Payload: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	say(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Ready{Ready: &workerpb.Ready{Commands: []string{"RENDER"}, Count: 1}}})
+	task := hear("a task", func(ev *workerpb.ServerEvent) bool { return ev.GetTask() != nil }).GetTask().GetTask().GetId()
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- app.Drain(context.Background(), &http.Server{}, "a test") }()
+	hear("Drain", func(ev *workerpb.ServerEvent) bool { return ev.GetDrain().GetGraceSeconds() > 0 })
+	// A stream on which nobody owes anything ends after a second of silence.
+	time.Sleep(1500 * time.Millisecond)
+	say(&workerpb.WorkerEvent{Event: &workerpb.WorkerEvent_Result{Result: &workerpb.Result{TaskId: task, Status: "COMPLETED"}}})
+	hear("the answer to its result", func(ev *workerpb.ServerEvent) bool { return ev.GetResultAck().GetOk() })
+	if ev, err := stream.Recv(); status.Code(err) != codes.Unavailable {
+		t.Errorf("the worker got %v, %v; want the end of the stream with UNAVAILABLE", ev, err)
+	}
+	if err := <-stopped; err != nil {
+		t.Error(err)
 	}
 }
