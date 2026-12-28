@@ -174,7 +174,7 @@ task with a concurrency key, or no two of one key of the ordered queue.
 | `TestChaos_RestartLoop` | shut down and start every node in turn |
 | `TestChaos_FollowerCatchUp` | kill a follower, keep writing for seconds, restart it and wait until it holds everything finished meanwhile |
 | `TestChaos_ReplaceMember` | cut a node off, remove it meanwhile and connect it again; then start it empty and add it while the link to the leader, to the other follower, or between the leader and both is cut |
-| `TestChaos_RestoreBackup` | take a backup while the leader is cut off, killed or shut down, and repeat; then lose every node and go on with a cluster that is restored from the last backup |
+| `TestChaos_RestoreBackup` | take a backup while the leader is cut off, killed or shut down, and repeat; then lose every node, restore the last backup on one of them, add the others to it with empty disks and kill the restored one |
 
 In `TestChaos_RestoreBackup` a leader that was cut off is asked for a backup too, and
 must not send what it has once the others have gone on without it. A leader that is
@@ -182,6 +182,8 @@ killed or shut down is sending one at that moment, to a slow client or to a foll
 that passes it on. Such a backup is found to be incomplete, or it arrives whole. Every
 whole one has all tasks that were acknowledged before the request for it. After the
 restore the same clients go on, and send again what they had created since the backup.
+The two nodes that are added have only what the restored one sends them. When it is
+killed they go on with that, and no task may be missing.
 
 ## Run it
 

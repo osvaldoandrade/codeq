@@ -302,7 +302,8 @@ func (s *scenario) requireAcknowledged(b *backup) {
 }
 
 // goOnFrom ends every node for good a few seconds after a backup, restores the
-// cluster from it, and has the producers send again what they know to be lost.
+// cluster from it, and has the producers send again what they know to be lost. Then
+// the cluster gets its other nodes back.
 func (s *scenario) goOnFrom(b *backup) bool {
 	s.dwell(2*time.Second, 4*time.Second)
 	if !s.inject("lose-every-node", "", false, s.cluster.Lose) {
@@ -310,6 +311,7 @@ func (s *scenario) goOnFrom(b *backup) bool {
 	}
 	s.loss = &Loss{Asked: b.asked, Begun: b.begun, Ended: time.Now()}
 	node := s.pick(s.cluster.ids)
+	others := s.cluster.Others(node)
 	if !s.inject("restore", node, true, func() error { return s.cluster.Restore(node, b.path) }) || !s.settle("restore "+node) {
 		return false
 	}
@@ -317,7 +319,26 @@ func (s *scenario) goOnFrom(b *backup) bool {
 	s.dwell(1*time.Second, 2*time.Second)
 	// What it has now is in a log of its own, and it goes on from there.
 	return s.inject("kill", node, false, func() error { return s.cluster.Kill(node) }) &&
-		s.inject("restart", node, true, func() error { return s.cluster.Restart(node) }) && s.settle("restart "+node)
+		s.inject("restart", node, true, func() error { return s.cluster.Restart(node) }) && s.settle("restart "+node) &&
+		s.growAgain(node, others)
+}
+
+// growAgain adds the other nodes to the restored one, with empty disks. Then that one
+// is killed, and the others have to go on with what they got from it.
+func (s *scenario) growAgain(restored string, others []string) bool {
+	for _, node := range others {
+		if !s.inject("start-empty", node, true, func() error { return s.cluster.StartEmpty(node) }) ||
+			!s.inject("add", node, true, func() error { return s.api.AddMember(node, slices.Clone(s.cluster.ids)) }) || !s.settle("add "+node) {
+			return false
+		}
+		s.cluster.ids = append(s.cluster.ids, node)
+	}
+	slices.Sort(s.cluster.ids)
+	if !s.expectEveryNodeToVote() || !s.inject("kill", restored, true, func() error { return s.cluster.Kill(restored) }) || !s.settle("kill "+restored) {
+		return false
+	}
+	s.dwell(1*time.Second, 2*time.Second)
+	return s.inject("restart", restored, true, func() error { return s.cluster.Restart(restored) }) && s.settle("restart "+restored)
 }
 
 // createAgain repeats every create that names its task and that the lost cluster
@@ -332,7 +353,12 @@ func (s *scenario) createAgain() {
 			continue
 		}
 		sent[op.Logical] = true
-		spec := createSpec{Logical: op.Logical, Command: op.Command, TaskID: op.TaskID, IdemKey: op.IdemKey}
+		// The whole request: with another concurrency key the same idempotency key
+		// names another task.
+		spec := createSpec{
+			Logical: op.Logical, Command: op.Command, TaskID: op.TaskID, IdemKey: op.IdemKey,
+			Key: op.Task.ConcurrencyKey, KeyLimit: op.Task.ConcurrencyLimit,
+		}
 		if again := s.api.Create("producer-again", s.cluster.ids[0], spec); again.Outcome != Ack {
 			s.problem("create %s was sent again after the restore and answered with %d %s", op.Logical, again.Status, again.Error)
 			return

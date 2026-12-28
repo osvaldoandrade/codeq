@@ -176,15 +176,15 @@ func TestChaos_RestoreBackup(t *testing.T) {
 		if !s.addBallast() {
 			return
 		}
+		// A slow machine may take as long for the ballast as the faults are to last.
+		s.deadline = time.Now().Add(*flagDuration)
 		var last *backup
-		for round := 0; s.running(); round++ {
+		for round := 0; last == nil || s.running(); round++ {
 			if last = s.backupsDuringAFault(round); last == nil {
 				return
 			}
 		}
-		if last != nil {
-			s.goOnFrom(last)
-		}
+		s.goOnFrom(last)
 	})
 }
 
