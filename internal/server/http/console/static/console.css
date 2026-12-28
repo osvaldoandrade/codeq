@@ -60,6 +60,7 @@ body {
   color: var(--text);
   font: var(--normal) / 1.5 system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: break-word;
 }
 
 h1,
@@ -164,6 +165,10 @@ footer {
   font-size: var(--small);
 }
 
+.facts + .hint {
+  margin-top: 0.5rem;
+}
+
 :is(.sentence, .hint, .empty) {
   text-wrap: pretty;
 }
@@ -245,6 +250,11 @@ footer {
 
 .menu .facts {
   margin-bottom: 1rem;
+}
+
+.menu .facts > div {
+  grid-template-columns: 5rem minmax(0, 1fr);
+  gap: 0 0.5rem;
 }
 
 /* ---------------------------------------------------------------- a screen */
@@ -333,6 +343,7 @@ footer {
 
 .columns > * {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 1.25rem;
 }
@@ -410,6 +421,14 @@ footer {
 
 /* ------------------------------------------------------------------- tables */
 
+/* A table that is wider than the window scrolls, and the page around it does not. The
+   padding is room for the outline of what has the focus. */
+.table {
+  margin: -0.25rem;
+  padding: 0.25rem;
+  overflow-x: auto;
+}
+
 table {
   width: 100%;
   border-collapse: collapse;
@@ -439,6 +458,11 @@ thead a {
   color: inherit;
 }
 
+thead .breaks {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 [aria-sort] {
   color: var(--text);
   font-weight: 600;
@@ -458,6 +482,12 @@ tbody tr:hover {
 
 .number {
   text-align: right;
+}
+
+/* A long name breaks before it pushes the rest of its row out of the window. */
+:is(th, td):has(.lengthy) {
+  min-width: 20rem;
+  white-space: normal;
 }
 
 .long {
@@ -486,16 +516,14 @@ time {
   position: relative;
 }
 
+/* It takes a line for itself before it breaks, and breaks between the two times. */
 .exact {
+  display: inline-block;
   color: var(--muted);
 }
 
 .exact > * {
   white-space: nowrap;
-}
-
-.exact > :not(:last-child)::after {
-  content: ", ";
 }
 
 table .exact {
@@ -514,6 +542,7 @@ table time:hover .exact {
   background: var(--ground);
   color: var(--text);
   font-size: var(--small);
+  white-space: nowrap;
 }
 
 /* For the keyboard. The row may grow, because no pointer is on what moves. */
@@ -524,10 +553,6 @@ tr:has(:focus-visible) time:not(:hover) .exact {
 
 tr:has(:focus-visible) time:not(:hover) .exact > * {
   display: block;
-}
-
-tr:has(:focus-visible) time:not(:hover) .exact > *::after {
-  content: none;
 }
 
 /* -------------------------------------------------------------------- facts */
@@ -553,6 +578,10 @@ tr:has(:focus-visible) time:not(:hover) .exact > *::after {
 
 .facts .exact {
   font-size: var(--small);
+}
+
+.aside .facts > div {
+  grid-template-columns: 7.5rem minmax(0, 1fr);
 }
 
 /* -------------------------------------------------------------------- texts */
@@ -710,7 +739,7 @@ textarea {
 }
 
 .tools .field {
-  width: 14rem;
+  width: 13rem;
 }
 
 .tools .field:has(> .name) {
@@ -719,6 +748,14 @@ textarea {
 
 .tools .field:has(> select) {
   width: auto;
+}
+
+/* It has no label above it, and stands in the middle of its line. */
+.tools .field:has(> input[type="checkbox"]) {
+  flex: none;
+  align-content: center;
+  width: auto;
+  min-height: 1.875rem;
 }
 
 /* -------------------------------------------------------------------- forms */
@@ -741,7 +778,7 @@ fieldset {
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(20rem, 100%), 1fr));
   gap: 1rem 2rem;
 }
 
@@ -918,8 +955,10 @@ dialog legend {
     grid-template-columns: repeat(2, 1fr);
   }
 
-  .facts > div {
-    grid-template-columns: 7.5rem minmax(0, 1fr);
+  /* At 390 pixels this leaves the line that an exact time needs. */
+  .facts > div,
+  .aside .facts > div {
+    grid-template-columns: 7.25rem minmax(0, 1fr);
     gap: 0 0.5rem;
   }
 
@@ -929,6 +968,11 @@ dialog legend {
 
   .tools .field:has(> .name) {
     flex-basis: 100%;
+  }
+
+  /* What a browser needs to show all of a date. */
+  .tools .field:has(> input[type="datetime-local"]) {
+    flex-basis: 10.875rem;
   }
 
   /* A row becomes a block, and each cell says what it is. */
@@ -959,6 +1003,10 @@ dialog legend {
     white-space: normal;
   }
 
+  :is(th, td):has(.lengthy) {
+    min-width: 0;
+  }
+
   tbody :is(td, .number)::before {
     content: attr(data-label);
     flex: none;
@@ -969,6 +1017,23 @@ dialog legend {
   tbody td {
     text-align: right;
     overflow-wrap: anywhere;
+  }
+
+  /* A number has one line. What says which it is can have two. */
+  tbody .number {
+    overflow-wrap: normal;
+    white-space: nowrap;
+  }
+
+  tbody .number::before {
+    flex: 0 1 auto;
+    text-align: left;
+    white-space: normal;
+  }
+
+  /* Half of the line is too short for the exact time. */
+  tr:has(:focus-visible) .number:has(time) {
+    grid-column: 1 / -1;
   }
 
   tbody :is(th, .long, .wide, .action) {
@@ -1008,6 +1073,17 @@ dialog legend {
 
   tbody .long::before {
     margin-right: 0.75rem;
+  }
+}
+
+/* As much as is left of an ordinary window at 400 percent. */
+@media (max-width: 24rem) {
+  tbody .number {
+    grid-column: 1 / -1;
+  }
+
+  :is(main, .aside) .facts > div {
+    grid-template-columns: 6rem minmax(0, 1fr);
   }
 }
 

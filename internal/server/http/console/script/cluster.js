@@ -40,9 +40,9 @@ function whole(overview, answered) {
     body: [
       sentences.map((sentence) => h('p', { class: 'sentence' }, sentence)),
       section('Nodes', nodeTable(nodes, overview.groups.length)),
-      h('div', { class: 'columns' },
-        h('div', { class: 'main' }, section('Shards', shardTable(overview.groups, nodes))),
-        h('div', { class: 'aside' }, answered && about('The node that has answered', answered, nodes.length > 1))),
+      problemsOf(nodes),
+      section('Shards', shardTable(overview.groups, nodes)),
+      answered && about('The node that has answered', answered, nodes.length > 1),
     ],
   };
 }
@@ -68,9 +68,15 @@ const nodeTable = (nodes, count) => table({
     { title: 'Last contact', kind: 'number', cell: ({ lastContactMs: ago }) => ago !== undefined && `${span(ago)} ago` },
     { title: 'Raft address', kind: 'wide', cell: ({ raftAddr }) => raftAddr && named(raftAddr) },
     { title: 'HTTP address', kind: 'wide', cell: ({ httpAddr }) => httpAddr && named(httpAddr) },
-    ...(nodes.some(({ problem }) => problem) ? [{ title: 'Problem', kind: 'long', cell: ({ problem }) => problem }] : []),
   ],
 });
+
+// problemsOf has what went wrong with a node in the words of the server. They are too
+// many for a cell of the table, and their end says the most.
+function problemsOf(nodes) {
+  const known = nodes.filter(({ problem }) => problem);
+  return known.length > 0 && section('Problems', facts(known.map(({ id, problem }) => [named(id), problem])));
+}
 
 // -------------------------------------------------------------------- shards
 
@@ -89,7 +95,7 @@ const shardTable = (groups, nodes) => table({
     { title: 'State', kind: 'how', cell: (shard) => state(...healthOf(shard)) },
     { title: 'Leader', kind: 'wide', cell: ({ leader }) => leader && named(leader) },
     ...nodes.filter(({ unfinished }) => !unfinished).map(({ id }) => ({
-      title: `Applied by ${id}`, kind: 'number', cell: ({ members }) => appliedBy(members.find((member) => member.id === id)),
+      title: `Applied by ${id}`, kind: 'number wide breaks', cell: ({ members }) => appliedBy(members.find((member) => member.id === id)),
     })),
   ],
 });
@@ -107,10 +113,10 @@ const about = (title, answered, others) => section(
     ['Built', Number.isNaN(Date.parse(answered.builtAt)) ? answered.builtAt : when(answered.builtAt)],
     ['Go', answered.goVersion && named(answered.goVersion)],
     ['Cluster version', clusterVersion(answered)],
-    ['Cluster', answered.clusterId && [named(answered.clusterId), copyButton(answered.clusterId, 'the ID of the cluster')]],
+    ['Cluster ID', answered.clusterId && [named(answered.clusterId), copyButton(answered.clusterId, 'the ID of the cluster')]],
     ['Went on without', answered.losses?.map((id, i) => [i > 0 && ', ', named(id)])],
   ]),
-  others && h('p', { class: 'hint' }, 'A node knows its own build only. The console of another node shows the one of that.'),
+  others && h('p', { class: 'hint' }, 'A node knows only its own build. Open the console of another node to see the one there.'),
 );
 
 function clusterVersion({ clusterVersion: now, maxClusterVersion: most, pinnedClusterVersion: pinned }) {

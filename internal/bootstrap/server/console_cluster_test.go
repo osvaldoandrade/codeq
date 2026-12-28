@@ -24,7 +24,7 @@ func TestConsoleOfACluster(t *testing.T) {
 	page.shows("2 of 2 shards")
 	page.shows("The node that has answered")
 	var node string
-	page.eval("[...document.querySelectorAll('.aside dt')].find((name) => name.textContent === 'Node').nextSibling.textContent", &node)
+	page.eval("[...document.querySelectorAll('.facts dt')].find((name) => name.textContent === 'Node').nextSibling.textContent", &node)
 	if node != c.nodes[1].id {
 		t.Errorf("the page says that %q has answered; want %s, which serves it", node, c.nodes[1].id)
 	}
@@ -32,6 +32,7 @@ func TestConsoleOfACluster(t *testing.T) {
 	c.nodes[2].stop()
 	page.shows("A node is away")
 	page.shows(c.nodes[2].id + " does not answer. The cluster stops when one more is lost.")
+	page.shows("Problems")
 	if complaints := page.complaints(); len(complaints) > 0 {
 		t.Errorf("the browser complained: %q", complaints)
 	}

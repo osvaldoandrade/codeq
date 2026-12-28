@@ -23,17 +23,18 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
-// TestConsolePictures takes a picture of every view of the web console, in
-// light and dark, wide and narrow, and writes them to the directory that
-// CODEQ_PICTURES names. It checks nothing: the pictures are for people. Each view is
-// a subtest, so -run 'TestConsolePictures/(seed|audit)' takes only some.
-func TestConsolePictures(t *testing.T) {
+// TestConsoleFitsTheScreen opens every view of the web console at several widths, and
+// looks for what is cut, broken or wider than its place. Each view is a subtest, so
+// -run 'TestConsoleFitsTheScreen/(seed|audit)' takes only some.
+//
+// With CODEQ_PICTURES, which names a directory, it also writes a picture of each view
+// to it, in light and dark, wide and narrow. They are for people.
+func TestConsoleFitsTheScreen(t *testing.T) {
 	directory := os.Getenv("CODEQ_PICTURES")
-	if directory == "" {
-		t.Skip("CODEQ_PICTURES names no directory")
-	}
-	if err := os.MkdirAll(directory, 0o750); err != nil {
-		t.Fatal(err)
+	if directory != "" {
+		if err := os.MkdirAll(directory, 0o750); err != nil {
+			t.Fatal(err)
+		}
 	}
 	data := json.RawMessage(fmt.Sprintf(`{"path":%q}`, t.TempDir()))
 	t.Run("seed", func(t *testing.T) {
@@ -66,31 +67,20 @@ func TestConsolePictures(t *testing.T) {
 		found := listed.body["records"].([]any)[0].(map[string]any)
 		return url.Values{"id": {found["id"].(string)}, "at": {found["at"].(string)}}.Encode()
 	}
-	picture := func(name string) {
+	view := func(name string) {
 		page.quiet()
-		for _, look := range []struct {
-			name          string
-			width, height int
-			scheme        string
-		}{
-			{"wide-light", 1280, 800, "light"},
-			{"wide-dark", 1280, 800, "dark"},
-			{"narrow-light", 390, 844, "light"},
-			{"narrow-dark", 390, 844, "dark"},
-		} {
-			page.look(look.width, look.height, look.scheme)
-			page.eval("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))", nil)
-			page.picture(filepath.Join(directory, name+"-"+look.name+".png"))
+		page.fits()
+		if directory != "" {
+			page.pictures(filepath.Join(directory, name))
 		}
-		page.look(1280, 800, "light")
 	}
 	page.look(1280, 800, "light")
-	picture("01-sign-in")
+	view("01-sign-in")
 	page.click("input[type=password]", "")
 	page.write(token)
 	page.click("button", "Sign in")
 	page.shows("Tenant " + shopTenant)
-	for _, view := range []struct{ name, address string }{
+	for _, one := range []struct{ name, address string }{
 		{"02-queues", "queues"},
 		{"03-queue", "queues?name=send_email"},
 		{"04-queue-paused", "queues?name=charge-card"},
@@ -119,9 +109,9 @@ func TestConsolePictures(t *testing.T) {
 		{"30-empty", "tasks?queue=no-such-queue&state=ready"},
 		{"31-not-found", "tasks?id=no-such-task"},
 	} {
-		t.Run(view.name, func(t *testing.T) {
+		t.Run(one.name, func(t *testing.T) {
 			page.t = t
-			answers := clusters[view.name]
+			answers := clusters[one.name]
 			meddle := func(rw http.ResponseWriter, r *http.Request) bool {
 				answer, ok := answers[r.URL.Path]
 				if ok {
@@ -131,27 +121,139 @@ func TestConsolePictures(t *testing.T) {
 				return ok
 			}
 			s.meddle.Store(&meddle)
-			page.open(s.base + "/console/" + view.address)
-			page.until("the view "+view.address, "document.querySelector('h1') && !document.body.innerText.includes('Loading …')")
-			picture(view.name)
+			page.open(s.base + "/console/" + one.address)
+			page.until("the view "+one.address, "document.querySelector('h1') && !document.body.innerText.includes('Loading …')")
+			view(one.name)
 		})
 	}
 	t.Run("what opens", func(t *testing.T) {
 		page.t = t
 		page.open(s.base + "/console/queues?name=charge-card")
 		page.click("button", "Purge …")
-		picture("32-purge")
+		view("32-purge")
 		page.open(s.base + "/console/queues?name=send_email")
 		page.click("button", "Pause …")
 		page.click("dialog button", "Pause")
 		page.shows("Paused send_email")
-		picture("33-message")
+		view("33-message")
 		page.click("button", "Tenant "+shopTenant)
-		picture("34-menu")
+		view("34-menu")
+		page.open(s.base + "/console/dead-letters?queue=import-orders")
+		page.shows("Updated")
+		page.press("Tab")
+		page.eval("document.querySelector('tbody a').focus()", nil)
+		view("35-row-with-the-focus")
+	})
+	t.Run("long names", func(t *testing.T) {
+		page.t = t
+		// Nowhere in it a browser would break a line by itself.
+		name := func(length int) string { return strings.Repeat("wide", length/4) }
+		command, person := name(200), name(200)
+		worker := s.workerToken(shopTenant, name(200))
+		changes := func(method, path string, body any) {
+			if r := s.call(method, path, administrator(s.bindingSuite, person), body); r.status >= 300 {
+				t.Fatalf("%s %s: %d %s", method, path, r.status, r.raw)
+			}
+		}
+		for range 2 {
+			s.expect(s.call(http.MethodPost, pathTasks, s.producerToken(shopTenant), map[string]any{
+				keyCommand: command, keyPayload: name(400), keyMetadata: map[string]string{name(64): name(256)}, keyConcurrencyKey: name(128),
+			}), http.StatusAccepted, "", "create")
+		}
+		held := s.call(http.MethodPost, pathClaim, worker, map[string]any{keyCommands: []string{command}, "leaseSeconds": 600})
+		s.expect(held, http.StatusOK, "", "claim")
+		task := held.body[keyID].(string)
+		s.expect(s.call(http.MethodPost, pathTasks+"/"+task+"/nack", worker, map[string]any{keyDelay: 0, keyReason: name(400)}), http.StatusOK, "", "nack")
+		s.expect(s.call(http.MethodPost, pathClaim, worker, map[string]any{keyCommands: []string{command}, "leaseSeconds": 600}), http.StatusOK, "", "claim again")
+		changes(http.MethodPut, pathAdmin+"/schedules/"+name(200), map[string]any{keyCommand: command, "cron": "@daily", keyPayload: name(400)})
+		changes(http.MethodPost, pathAdminQueues+"/"+command+"/pause", map[string]any{keyReason: name(200)})
+		for _, address := range []string{
+			"queues", "queues?name=" + command, "tasks?queue=" + command + "&state=ready", "tasks?queue=" + command + "&state=inProgress",
+			"tasks?id=" + task, "schedules", "schedules?name=" + name(200), "schedules?name=" + name(200) + "&edit=1", "audit",
+			"audit?" + latest("queue.pause"), "topics?name=" + name(60),
+		} {
+			page.open(s.base + "/console/" + address)
+			page.until("the view "+address, "document.querySelector('h1') && !document.body.innerText.includes('Loading …')")
+			page.quiet()
+			page.fits()
+			if t.Failed() {
+				t.Fatalf("this is the view %.30s", address)
+			}
+		}
+		page.open(s.base + "/console/queues?name=" + command)
+		page.click("button", "Purge …")
+		page.fits()
 	})
 	if complaints := page.complaints(); len(complaints) > 0 {
 		t.Errorf("the browser complained: %q", complaints)
 	}
+}
+
+// fits fails the test for what is cut, broken or wider than its place, at widths from
+// a large window down to 320 pixels. That is what the page has left of an ordinary
+// window when somebody enlarges it to 400 percent. In between a table may scroll.
+func (p *chromePage) fits() {
+	p.t.Helper()
+	for _, width := range []int{1280, 1024, 800, 390, 320} {
+		p.look(width, 800, "light")
+		p.settle()
+		var found []string
+		p.eval(fmt.Sprintf("(%s)(%t)", misfits, width == 1024 || width == 800), &found)
+		if len(found) > 0 {
+			p.t.Errorf("at %d pixels: %s", width, strings.Join(found, "; "))
+		}
+	}
+	p.look(1280, 800, "light")
+	p.settle()
+}
+
+// settle waits until the browser has laid out the page for a new look.
+func (p *chromePage) settle() {
+	p.t.Helper()
+	p.eval("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))", nil)
+}
+
+// misfits lists what does not fit. A text that is cut on purpose has an ellipsis, and
+// a text of some lines has a place that scrolls. The place of a table is four pixels
+// wider on each side than what is around it, for the outline of what has the focus.
+const misfits = `(tablesScroll) => {
+	const found = [];
+	const say = (element, what) => found.push(element.localName + '.' + element.className + ' "' + element.textContent.slice(0, 60) + '" ' + what);
+	const visible = [...document.querySelectorAll('body *')].filter((element) => element.checkVisibility() && !element.closest('svg, pre, .unseen, .skip, select, textarea'));
+	const wide = visible.filter((element) => element.localName !== 'input' && element.clientWidth > 0 && !(tablesScroll && element.matches('.table')) &&
+		element.scrollWidth > element.clientWidth + (element.querySelector('.table') ? 5 : 1) && getComputedStyle(element).textOverflow !== 'ellipsis');
+	for (const element of wide) {
+		if (!wide.some((other) => other !== element && element.contains(other))) say(element, 'takes ' + element.scrollWidth + ' pixels and has ' + element.clientWidth);
+	}
+	for (const element of visible.filter((one) => one.matches('td.number:not(:has(time)), .relative, .figures .value, button, .exact > span'))) {
+		const range = document.createRange();
+		range.selectNodeContents(element);
+		const lines = [...range.getClientRects()].filter(({ width }) => width > 0);
+		if (lines.some(({ top }) => top >= lines[0].bottom)) say(element, 'is broken');
+	}
+	if (document.documentElement.scrollWidth > innerWidth) found.push('the page takes ' + document.documentElement.scrollWidth + ' pixels');
+	return found.slice(0, 5);
+}`
+
+// pictures takes a picture of the page in each of its looks. name is the path of the
+// files without their end.
+func (p *chromePage) pictures(name string) {
+	p.t.Helper()
+	for _, look := range []struct {
+		name          string
+		width, height int
+		scheme        string
+	}{
+		{"wide-light", 1280, 800, "light"},
+		{"wide-dark", 1280, 800, "dark"},
+		{"narrow-light", 390, 844, "light"},
+		{"narrow-dark", 390, 844, "dark"},
+	} {
+		p.look(look.width, look.height, look.scheme)
+		p.settle()
+		p.picture(name + "-" + look.name + ".png")
+	}
+	p.look(1280, 800, "light")
 }
 
 // clusters has the answers of a cluster for the pictures of it, by the name of the
@@ -174,12 +276,12 @@ func membersOfThree(away bool) string {
 			id := fmt.Sprintf("codeq-%d", node)
 			applied, contact := uint64(918_204+31_337*shard-node*shard), int64(node*(11+7*shard))
 			m := membership.MemberOverview{
-				ID: id, RaftAddr: id + ".codeq-headless:7000", HTTPAddr: "http://" + id + ".codeq-headless:8080",
+				ID: id, RaftAddr: id + ".codeq-headless.default.svc:7000", HTTPAddr: "http://" + id + ".codeq-headless.default.svc:8080",
 				Suffrage: membership.Voter, Leader: node == 0, LastContactMs: &contact, AppliedIndex: &applied,
 			}
 			if away && node == 2 {
 				contact, m.AppliedIndex = 754_000, nil
-				m.Problem = m.HTTPAddr + ` has not answered: Get "` + m.HTTPAddr + `/v1/codeq/admin/cluster/node": dial tcp: lookup codeq-2.codeq-headless: no such host`
+				m.Problem = m.HTTPAddr + ` has not answered: Get "` + m.HTTPAddr + `/v1/codeq/admin/cluster/node": dial tcp: lookup codeq-2.codeq-headless.default.svc: no such host`
 			}
 			group.Members = append(group.Members, m)
 		}

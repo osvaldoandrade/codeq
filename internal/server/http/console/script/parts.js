@@ -9,8 +9,11 @@ export const link = (view, params, ...children) => h('a', { href: address(view, 
 
 export const button = (label, onclick, props) => h('button', { type: 'button', onclick, ...props }, label);
 
+// An ID that the server makes is shorter than this. A longer name may break in a table.
+const lengthy = 48;
+
 // named shows a name or an ID, which is somebody's data and no word of the console.
-export const named = (text) => h('code', {}, text);
+export const named = (text) => h('code', { class: text?.length > lengthy && 'lengthy' }, text);
 
 // state shows the state of something as a sign, a color and a word. The word says
 // it alone.
@@ -28,9 +31,11 @@ export function when(time) {
   const at = new Date(time ?? NaN);
   // The zero time of Go stands for "never".
   if (Number.isNaN(at.getTime()) || at.getUTCFullYear() < 1970) return none();
+  const [here, utc] = exact(at);
   return h(
     'time', { datetime: time },
-    h('span', { class: 'relative' }, relative(at)), ' ', h('span', { class: 'exact' }, exact(at).map((text) => h('span', {}, text))),
+    h('span', { class: 'relative' }, relative(at)), ' ',
+    h('span', { class: 'exact' }, utc ? [h('span', {}, here, ','), ' ', h('span', {}, utc)] : h('span', {}, here)),
   );
 }
 
@@ -78,6 +83,7 @@ const glimpse = 1000;
 //            of it than the others.
 //   how      is the state of the row. On a narrow screen it is next to its name.
 //   wide     takes a line for itself on a narrow screen.
+//   breaks   has a name in its title, which can be long and may break.
 //
 // There a row is laid out as a block, and a browser then forgets that it is a row.
 // The roles keep it one for a screen reader.
@@ -97,13 +103,13 @@ export function table({ label, columns, rows, key }) {
       missing(content) ? none() : content,
     );
   };
-  return h(
+  return h('div', { class: 'table' }, h(
     'table', { role: 'table', 'aria-label': label },
     h('thead', { role: 'rowgroup' }, h('tr', { role: 'row' }, columns.map(title))),
     h('tbody', { role: 'rowgroup' }, rows.map((row) => h(
       'tr', { role: 'row', 'data-key': key(row) }, columns.map((column, i) => cell(column, row, i === 0)),
     ))),
-  );
+  ));
 }
 
 const rowsInView = (element) => [...element.querySelectorAll('tbody tr')].filter((row) => {
