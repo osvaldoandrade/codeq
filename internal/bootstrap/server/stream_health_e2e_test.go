@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ import (
 	"github.com/osvaldoandrade/codeq/pkg/api/producerpb"
 	"github.com/osvaldoandrade/codeq/pkg/api/workerpb"
 	"github.com/osvaldoandrade/codeq/pkg/config"
+	"github.com/osvaldoandrade/codeq/pkg/domain"
 )
 
 // What the ports of the streams answer without a token: the health of their services,
@@ -237,6 +239,70 @@ func TestAServerStopsWhileItsHealthIsWatched(t *testing.T) {
 		}
 		if status.Code(err) != codes.Unavailable || last.GetStatus() != notServing {
 			t.Errorf("the Watch of %s ends with %v after %v, want UNAVAILABLE after NOT_SERVING", port.v1, err, last)
+		}
+	}
+}
+
+// TestANodeThatStopsSaysSoFirst: its ports are not serving any more as soon as /readyz
+// says it, while the streams go on as before. The end of the streams is the next step:
+// the worker leaves first, and the producer creates its tasks until then.
+func TestANodeThatStopsSaysSoFirst(t *testing.T) {
+	const command = "health-first"
+	s := newBindingSuite(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	producer, worker := s.producerV1(ctx, s.producerToken(isoTenantA)), s.workerV1(ctx, s.workerToken(isoTenantA, "exporter"))
+	ports := []streamPort{workerPort(ctx, t, s.workerAddr, insecure.NewCredentials()), producerPort(ctx, t, s.prodAddr, insecure.NewCredentials())}
+	watches := make([]healthgrpc.Health_WatchClient, len(ports))
+	for i, port := range ports {
+		watches[i] = port.watch(port.v1)
+		port.told(watches[i], serving)
+	}
+
+	stop := s.app.drain.begin(ctx, "a test")
+	if ready := s.call(http.MethodGet, "/readyz", "", nil); ready.status != http.StatusServiceUnavailable {
+		t.Errorf("/readyz answers %d", ready.status)
+	}
+	for i, port := range ports {
+		for _, service := range []string{"", port.v1, port.old} {
+			if got, err := port.health(service); err != nil || got != notServing {
+				t.Errorf("the health of %q is %v, %v", service, got, err)
+			}
+		}
+		port.told(watches[i], notServing)
+	}
+	create := &producerv1.ProducerEvent{Event: &producerv1.ProducerEvent_Create{Create: &producerv1.CreateTask{Seq: 1, Command: command, Payload: []byte(`{}`)}}}
+	created := answerTo(t, producer, create).GetCreateAck()
+	task := answerTo(t, worker, &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Ready{Ready: &workerv1.Ready{Commands: []string{command}}}}).GetTask().GetTask()
+	if task.GetId() == "" || task.GetId() != created.GetTaskId() {
+		t.Fatalf("the producer got %v and the worker %v; want the streams to go on", created, task)
+	}
+
+	ended := make(chan struct{})
+	go func() { stop.endStreams(); close(ended) }()
+	if event := heardOn(t, worker); event.GetDrain() == nil {
+		t.Errorf("the worker got %v, want Drain", event)
+	}
+	if event := answerTo(t, producer, create); !event.GetCreateAck().GetOk() {
+		t.Errorf("a create while the worker has its task is answered with %v", event)
+	}
+	result := &workerv1.WorkerEvent{Event: &workerv1.WorkerEvent_Result{Result: &workerv1.Result{TaskId: task.GetId(), Status: string(domain.StatusCompleted)}}}
+	if ack := answerTo(t, worker, result).GetResultAck(); !ack.GetOk() {
+		t.Errorf("the result is answered with %v", ack)
+	}
+	if err := worker.CloseSend(); err != nil {
+		t.Error(err)
+	}
+	if event := heardOn(t, producer); event.GetDrain() == nil {
+		t.Errorf("the producer got %v once the worker had left, want Drain", event)
+	}
+	if err := producer.CloseSend(); err != nil {
+		t.Error(err)
+	}
+	<-ended
+	for i, stream := range watches {
+		if got, err := stream.Recv(); status.Code(err) != codes.Unavailable {
+			t.Errorf("the Watch of %s goes on with %v, %v", ports[i].v1, got, err)
 		}
 	}
 }
