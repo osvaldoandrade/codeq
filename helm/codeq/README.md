@@ -304,7 +304,10 @@ codeq cluster remove codeq-3
 kubectl wait pod codeq-4 codeq-3 --for=condition=Ready=false --timeout=1m
 ```
 
-Then upgrade with `replicaCount: 3`.
+Until then a removed node still gets requests, and refuses them with `503`
+`leader_unavailable`. Nothing was written, and
+[clients send them again](../../docs/errors.md#which-requests-to-send-again). Then
+upgrade with `replicaCount: 3`.
 
 The chart cannot see whether you removed the nodes. If you forget it, the cluster still
 counts five, and the three that are left are just the majority: writes stop whenever
