@@ -97,6 +97,28 @@ func TestAtAsksWhoeverAnswers(t *testing.T) {
 	}
 }
 
+func TestAPeerIsReadyWhenReadyzSaysSo(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusServiceUnavailable, http.StatusNotFound, http.StatusFound} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.Path != "/readyz" {
+				t.Errorf("request = %s %s", r.Method, r.URL.Path)
+			}
+			w.Header().Set("Location", "/elsewhere")
+			w.WriteHeader(status)
+		}))
+		err := New(at(map[string]string{askedNode: srv.URL + "/"}), nil).Ready(context.Background(), askedNode)
+		srv.Close()
+		var refused *StatusError
+		if status == http.StatusOK {
+			if err != nil {
+				t.Errorf("a node that is ready: %v", err)
+			}
+		} else if !errors.As(err, &refused) || refused.Status != status || !strings.Contains(err.Error(), "/readyz answered") {
+			t.Errorf("status %d: %v, want a StatusError", status, err)
+		}
+	}
+}
+
 func TestAPeerThatCannotBeAsked(t *testing.T) {
 	down := httptest.NewServer(http.NotFoundHandler())
 	down.Close()
@@ -109,5 +131,11 @@ func TestAPeerThatCannotBeAsked(t *testing.T) {
 		if _, err := c.Report(context.Background(), node); err == nil || !strings.Contains(err.Error(), "ask for its version") {
 			t.Errorf("%s: %v", node, err)
 		}
+		if err := c.Ready(context.Background(), node); err == nil || !strings.Contains(err.Error(), "ask whether it is ready") {
+			t.Errorf("%s: %v", node, err)
+		}
+	}
+	if err := c.Ready(context.Background(), "unknown"); !errors.As(err, &missing) {
+		t.Errorf("a node without an address: %v", err)
 	}
 }

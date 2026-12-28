@@ -109,6 +109,19 @@ backup such a shard seems to lack about 1.8 quadrillion entries, and lacks none.
 The first write ends that. The alert and the dashboard look at how fast the log
 grows, so they leave such a shard out.
 
+The leader of a shard can hand it over to another node. That is quicker than an
+election: the shard takes no writes for some milliseconds. The node that led it until
+then counts it and writes it to its log.
+
+| Metric | What it tells |
+|---|---|
+| `codeq_raft_handovers_total{shard,reason,outcome}` | The shards that this node was to hand over, by the reason. The outcome is `moved`; `failed`, if the shard took no writes for a moment and the other node does not lead it; or `waits`, if the other node could not take it now and nothing was tried |
+
+| `event` in the log | What has happened |
+|---|---|
+| `codeq_shard_handed_over` | The node `to` leads the shard now |
+| `codeq_shard_handover_failed` | The shard has not arrived there. `err` says why |
+
 ## What to alert on
 
 Every alert in `alerting-rules.yml` links to its section here. The thresholds are a
