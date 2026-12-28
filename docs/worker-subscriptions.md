@@ -40,13 +40,16 @@ answered with `204` when the time is up, and the worker claims again. The HTTP
 client of the worker, and a proxy on the way, have to wait for longer than
 `waitSeconds`.
 
+In Go, `pkg/workerclient` does all of this with the URL of the server in `HTTPBaseURL`
+([Go SDK](../README.md#run-tasks)).
+
 ## A worker stream
 
 A worker with many tasks keeps one gRPC connection open and gets them there,
 without a request for each. The server listens for streams when
-`workerStreamAddr` is set. In Go, `pkg/workerclient` does the work
-([Go SDK](../README.md#go-sdk)). [The gRPC streams](streams.md) says how to write a
-client in another language.
+`workerStreamAddr` is set. `pkg/workerclient` uses it when it has the address of the
+stream in `Addr` instead. [The gRPC streams](streams.md) says how to write a client in
+another language.
 
 ## What takes the place of each field
 

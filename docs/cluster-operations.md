@@ -103,8 +103,10 @@ and ends:
 1. It is not ready any more. `/readyz` and `/healthz` answer `503` with the status
    `draining`, and `/livez` goes on with `200`.
 2. It tells the workers on its streams to leave. They get no new tasks, finish the ones
-   that they have, and the node stores the results. The producers on its streams go on
-   until then, because no other node takes their tasks yet, and leave after the workers.
+   that they have, and the node stores the results. A worker whose [leases last for long
+   enough](#how-long-a-stop-takes) leaves at once instead, and reports to the next leader.
+   The producers on its streams go on until the workers have left, because no other node
+   takes their tasks yet, and leave then.
 3. It hands out no tasks over HTTP either: a claim that waits gets an empty answer. It
    sends no other [callback](callbacks.md), and those on their way get three seconds to
    arrive. The next leader sends the ones that are left. A
@@ -139,14 +141,23 @@ seconds after the grace period. If that is not enough, its error says that the l
 writes can be lost. A third signal ends the node at once, as `kill -9` does, and can lose
 them too.
 
+### How long a stop takes
+
 | Setting | Environment variable | Default | What it does |
 |---|---|---|---|
 | `shutdown.gracePeriodSeconds` | `SHUTDOWN_GRACE_PERIOD_SECONDS` | `30` | How long all of this takes at most, 1 to 3600 seconds. Two seconds more when the disk does not answer to the last sync |
 
-**Set it to the time that your longest task on a stream takes, plus 15 seconds.** The
-last 15 seconds belong to the steps after that, or the second half of a grace
-period below 30 seconds. A worker that has not finished by then loses its stream, and
-its task runs again when the lease is over.
+The last 15 seconds belong to the steps after the workers, or the second half of a grace
+period below 30 seconds. The time before that is for the workers on the streams:
+
+- **Workers with the Go client of v0.9.0 or later do not need it, however long their tasks
+  take,** if their `LeaseSeconds` are at least 60 and at least 30 more than the grace
+  period. So the default of 300 fits a grace period of up to 270 seconds. They leave at
+  once, their handlers go on, and the next leader gets the results. A single node gets
+  them when it is back.
+- **For all others, set the grace period to the time that the longest task on a stream
+  takes, plus 15 seconds.** A worker that has not finished by then loses its stream, and
+  its task runs again when the lease is over.
 
 **Whatever sends the signal has to wait at least five seconds longer than that** before
 it kills the node:
@@ -162,7 +173,7 @@ The log has a line for every step, with the `event` `codeq_drain`, the name of t
 
 | `step` | The message begins with | What to do |
 |---|---|---|
-| `streams` | `the time was over before all workers had left` | Raise the grace period, or make the tasks shorter. `workersCut` says how many workers it was. |
+| `streams` | `the time was over before all workers had left` | The leases or the grace period are [too short](#how-long-a-stop-takes) for the tasks. `workersCut` says how many workers it was. |
 | `streams` | `the time was over before all producers had left` | Update the producers. A client from before v0.8.0 does not understand that it is to leave, and goes on creating until its stream is cut, five seconds after the workers have left. Every create that it got an answer to is stored. |
 | `handover` | `no other node could take over all shards of this one` | `err` says why. The other nodes elect a leader when this one is gone, and the shards take no writes for a second or two until then. [Look at the members](#see-the-members) before you stop the next node. |
 | `sync` | `this node waits for its disk` | There was a second signal, and the disk is behind. The node waits until the time in `until` at most. A third signal ends it at once and can lose its last writes. |

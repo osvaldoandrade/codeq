@@ -194,26 +194,36 @@ text has the seconds to wait. After `queue_full` it waits five seconds.
 ## Go
 
 `pkg/domain` has one value per code, and `errors.Is` matches it whatever the
-message says:
+message says. `domain.RetryAfter` says whether the same request can succeed later,
+and when:
 
 ```go
-_, err := session.Produce(ctx, request)
+id, err := client.Produce(ctx, request)
+wait, later := domain.RetryAfter(err)
 switch {
+case later:
+	// nothing was written, and the reason passes: try again after wait
 case errors.Is(err, domain.ErrTaskIDConflict):
 	// the ID is taken
-case errors.Is(err, domain.ErrOutcomeUnknown):
-	// send it again with the same task ID or idempotency key
 }
 ```
 
-`domain.CodeOf(err)` returns the code of any error. The body of an HTTP error
-decodes into a `domain.Error`.
+`domain.CodeOf(err)` returns the code of any error, and `errors.As` finds the
+`*domain.Error` itself. For a request over HTTP it has the `RequestID` under which the
+server has the request in its log and in the [audit trail](audit.md). The body of an
+HTTP error decodes into a `domain.Error`.
 
-When a node [stops](cluster-operations.md#stop-a-node), the clients of the streams end
-with an error of their own. Neither connects again by itself. Wait a moment and do it,
-for example with a pause of a second that doubles up to 30 seconds:
+The [three clients](../README.md#go-sdk) send a request again by themselves when that is
+safe, as [the table](#which-requests-to-send-again) says. A full queue, a rate and the
+like are for you to decide about, so these errors come back at once.
 
-- `Run` returns `workerclient.ErrDraining` once the handlers have returned and the node
-  has stored their results.
-- `Produce` and `ProduceBatch` return `producerclient.ErrDraining` for tasks that they
-  have not sent. Close the session and send them on a new one.
+- **`pkg/producerclient`** goes on until the context of the call ends, while no node
+  answers or leads, and while nobody knows whether the request was applied. The error
+  then matches that of the context, such as `context.DeadlineExceeded`, and says why the
+  last try failed. If the task may exist all the same, it matches
+  `domain.ErrOutcomeUnknown` too, and the same create makes no second task.
+- **`pkg/workerclient`** never gives up while it runs: `Run` returns an error only when
+  the server refuses the token or a setting for good. `Config.OnSettled` hears for each
+  task whether the server has stored what the handler returned.
+- **`pkg/adminclient`** returns an error when none of its addresses answers. It does not
+  repeat what would do something twice, such as a run of a schedule.

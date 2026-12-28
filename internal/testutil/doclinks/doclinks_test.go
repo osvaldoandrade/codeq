@@ -3,6 +3,7 @@ package doclinks
 import (
 	"io/fs"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -24,6 +25,24 @@ func TestLinksOfTheRepository(t *testing.T) {
 	}
 	for _, b := range broken {
 		t.Error(b)
+	}
+}
+
+// TestTheGoCodeOfTheReadme holds the Go code in the README to the programs that it is
+// taken from. These have been compiled, and have tests of their own.
+func TestTheGoCodeOfTheReadme(t *testing.T) {
+	indentation := regexp.MustCompile(`(?m)^\t+`) // a part of a program has less of it in the README
+	for heading, example := range map[string]string{"### Create tasks": "producer", "### Run tasks": "worker", "### Administer a server": "admin"} {
+		source, err := os.ReadFile(shipped.Path("examples", example, "main.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		program := indentation.ReplaceAllString(string(source), "")
+		for _, code := range shipped.Blocks(t, shipped.Path("README.md"), heading, "go") {
+			if !strings.Contains(program, indentation.ReplaceAllString(code, "")) {
+				t.Errorf("README.md has this under %q, and examples/%s/main.go has not:\n%s", heading, example, code)
+			}
+		}
 	}
 }
 
